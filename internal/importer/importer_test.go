@@ -1,0 +1,526 @@
+package importer
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/nodes"
+)
+
+func kernelImporter(opts Options) *Importer {
+	opts.Validator = nodes.NewKernel()
+	return New(opts)
+}
+
+const nativeYAML = `
+proxies:
+  - name: US-WS
+    type: vmess
+    server: 127.0.0.1
+    port: 443
+    uuid: 11111111-1111-1111-1111-111111111111
+    alterId: 0
+    cipher: auto
+    udp: true
+    tls: true
+    servername: sni.example.com
+    network: ws
+    ws-opts:
+      path: /ws
+      headers:
+        Host: cdn.example.com
+      max-early-data: 2048
+    smux:
+      enabled: true
+      protocol: h2mux
+  - name: US-Reality
+    type: vless
+    server: 127.0.0.1
+    port: 443
+    uuid: 22222222-2222-2222-2222-222222222222
+    udp: true
+    tls: true
+    servername: reality.example.com
+    network: grpc
+    reality-opts:
+      public-key: jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0
+      short-id: "0123456789abcdef"
+    grpc-opts:
+      grpc-service-name: svc
+  - name: Dup
+    type: trojan
+    server: 127.0.0.1
+    port: 443
+    password: secret
+    udp: true
+  - name: Dup
+    type: ss
+    server: 127.0.0.1
+    port: 8388
+    cipher: aes-128-gcm
+    password: pass
+    udp: true
+    plugin: obfs
+    plugin-opts:
+      mode: http
+      host: example.com
+`
+
+func TestImportNativeYAMLPreservesNestedFields(t *testing.T) {
+	rep := kernelImporter(Options{}).Import(context.Background(), Request{Kind: KindNativeYAML, Content: nativeYAML})
+	if rep.Valid != 4 || rep.Filtered != 4 || len(rep.Nodes) != 4 {
+		t.Fatalf("counts valid=%d filtered=%d nodes=%d failures=%+v invalid=%+v", rep.Valid, rep.Filtered, len(rep.Nodes), rep.Failures, rep.Invalid)
+	}
+	if len(rep.Failures) != 0 {
+		t.Fatalf("unexpected failures: %+v", rep.Failures)
+	}
+	ws := rep.Nodes[0].Config["ws-opts"].(map[string]any)
+	if ws["path"] != "/ws" {
+		t.Fatalf("ws path lost: %#v", ws)
+	}
+	headers := ws["headers"].(map[string]any)
+	if headers["Host"] != "cdn.example.com" {
+		t.Fatalf("ws header lost: %#v", headers)
+	}
+	if ws["max-early-data"] != 2048 {
+		t.Fatalf("ws extension lost: %#v", ws)
+	}
+	if rep.Nodes[0].Config["smux"].(map[string]any)["protocol"] != "h2mux" {
+		t.Fatalf("smux lost: %#v", rep.Nodes[0].Config["smux"])
+	}
+	reality := rep.Nodes[1].Config["reality-opts"].(map[string]any)
+	if reality["public-key"] == "" || reality["short-id"] != "0123456789abcdef" {
+		t.Fatalf("reality lost: %#v", reality)
+	}
+	if rep.Nodes[1].Config["grpc-opts"].(map[string]any)["grpc-service-name"] != "svc" {
+		t.Fatalf("grpc lost: %#v", rep.Nodes[1].Config["grpc-opts"])
+	}
+	plugin := rep.Nodes[3].Config["plugin-opts"].(map[string]any)
+	if plugin["mode"] != "http" || plugin["host"] != "example.com" {
+		t.Fatalf("plugin opts lost: %#v", plugin)
+	}
+
+	if len(rep.Duplicates) != 1 || rep.Duplicates[0] != "Dup" {
+		t.Fatalf("duplicates = %#v", rep.Duplicates)
+	}
+	if rep.Nodes[2].InstanceID == rep.Nodes[3].InstanceID {
+		t.Fatalf("duplicate names share instance id %q", rep.Nodes[2].InstanceID)
+	}
+	if rep.Nodes[2].Name != "Dup" || rep.Nodes[3].Name != "Dup" {
+		t.Fatalf("duplicate names not kept: %q %q", rep.Nodes[2].Name, rep.Nodes[3].Name)
+	}
+}
+
+func TestImportFilterCounts(t *testing.T) {
+	content := `
+proxies:
+  - {name: US-Alpha, type: trojan, server: 127.0.0.1, port: 443, password: a}
+  - {name: US-Expire, type: trojan, server: 127.0.0.1, port: 443, password: b}
+  - {name: JP-Beta, type: trojan, server: 127.0.0.1, port: 443, password: c}
+`
+	rep := kernelImporter(Options{Filter: model.Filter{Include: []string{"us"}, Exclude: []string{"expire"}}}).
+		Import(context.Background(), Request{Kind: KindNativeYAML, Content: content})
+	if rep.Valid != 3 {
+		t.Fatalf("valid = %d", rep.Valid)
+	}
+	if rep.Filtered != 1 || len(rep.Nodes) != 1 || rep.Nodes[0].Name != "US-Alpha" {
+		t.Fatalf("filtered = %d nodes=%+v", rep.Filtered, rep.Nodes)
+	}
+}
+
+func TestImportFilteredEmpty(t *testing.T) {
+	rep := kernelImporter(Options{Filter: model.Filter{Exclude: []string{"US", "Dup"}}}).
+		Import(context.Background(), Request{Kind: KindNativeYAML, Content: nativeYAML})
+	if !rep.HasCode(CodeFilteredEmpty) {
+		t.Fatalf("missing filtered_empty: %+v", rep.Failures)
+	}
+	if rep.Filtered != 0 || len(rep.Nodes) != 0 {
+		t.Fatalf("expected empty output")
+	}
+	if rep.Valid == 0 {
+		t.Fatal("valid count should remain observable")
+	}
+}
+
+func TestImportMixedInvalidEntries(t *testing.T) {
+	content := `
+proxies:
+  - {name: Good-1, type: trojan, server: 127.0.0.1, port: 443, password: a}
+  - {name: Bad-Proto, type: definitely-not-a-protocol, server: 127.0.0.1, port: 443}
+  - {name: Good-2, type: ss, server: 127.0.0.1, port: 8388, cipher: aes-128-gcm, password: b}
+  - {name: Bad-Missing, type: vmess, server: 127.0.0.1, port: 443, alterId: 0}
+`
+	rep := kernelImporter(Options{}).Import(context.Background(), Request{Kind: KindNativeYAML, Content: content})
+	if rep.Valid != 2 || len(rep.Nodes) != 2 {
+		t.Fatalf("valid=%d nodes=%d invalid=%+v", rep.Valid, len(rep.Nodes), rep.Invalid)
+	}
+	if len(rep.Invalid) != 2 {
+		t.Fatalf("invalid = %+v", rep.Invalid)
+	}
+	codes := map[string]int{}
+	for _, e := range rep.Invalid {
+		codes[e.Code]++
+		if e.Message == "" {
+			t.Fatalf("invalid entry lacks message: %+v", e)
+		}
+	}
+	if codes[CodeProtocolUnsupported] != 1 {
+		t.Fatalf("protocol code missing: %+v", rep.Invalid)
+	}
+	if codes[CodeKernelRejected] != 1 {
+		t.Fatalf("kernel rejected code missing: %+v", rep.Invalid)
+	}
+	if rep.Nodes[0].Name != "Good-1" || rep.Nodes[1].Name != "Good-2" {
+		t.Fatalf("valid nodes not kept in order: %+v", rep.Nodes)
+	}
+}
+
+func TestImportEmptyNodeSet(t *testing.T) {
+	rep := kernelImporter(Options{}).Import(context.Background(), Request{Kind: KindNativeYAML, Content: "proxies: []\n"})
+	if !rep.HasCode(CodeEmptyNodeSet) {
+		t.Fatalf("failures = %+v", rep.Failures)
+	}
+	if rep.Recognized != 0 || rep.Valid != 0 {
+		t.Fatalf("counts recognized=%d valid=%d", rep.Recognized, rep.Valid)
+	}
+}
+
+func TestImportUnparsableContent(t *testing.T) {
+	rep := kernelImporter(Options{}).Import(context.Background(), Request{Kind: KindNativeYAML, Content: "this is not a proxy document"})
+	if !rep.HasCode(CodeContentUnparsable) {
+		t.Fatalf("failures = %+v", rep.Failures)
+	}
+}
+
+func vmessLink(name, host, path, sni string) string {
+	obj := map[string]any{
+		"v": "2", "ps": name, "add": "127.0.0.1", "port": "443",
+		"id": "11111111-1111-1111-1111-111111111111", "aid": "0", "scy": "auto",
+		"net": "ws", "type": "none", "host": host, "path": path, "tls": "tls", "sni": sni,
+	}
+	raw, _ := json.Marshal(obj)
+	return "vmess://" + base64.StdEncoding.EncodeToString(raw)
+}
+
+func TestImportShareLinks(t *testing.T) {
+	ssUser := base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:secret"))
+	content := strings.Join([]string{
+		vmessLink("VM-WS", "cdn.example.com", "/ws", "sni.example.com"),
+		"vless://22222222-2222-2222-2222-222222222222@127.0.0.1:443?encryption=none&security=tls&sni=sni.example.com&type=ws&host=cdn.example.com&path=%2Fws&fp=chrome#VL-WS",
+		"trojan://p%40ss@127.0.0.1:443?security=tls&sni=sni.example.com&type=grpc&serviceName=svc#TR-GRPC",
+		"ss://" + ssUser + "@127.0.0.1:8388#SS-1",
+		"ss://" + ssUser + "@127.0.0.1:8389?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dexample.com#SS-OBFS",
+		"hysteria2://password@127.0.0.1:443?sni=example.com&insecure=1#HY2",
+		"ssr://not-supported",
+	}, "\n")
+
+	rep := kernelImporter(Options{}).Import(context.Background(), Request{Kind: KindShareLinks, Content: content})
+	if rep.Valid != 6 || rep.Filtered != 6 {
+		t.Fatalf("valid=%d filtered=%d invalid=%+v failures=%+v", rep.Valid, rep.Filtered, rep.Invalid, rep.Failures)
+	}
+	if len(rep.Invalid) != 1 || rep.Invalid[0].Code != CodeProtocolUnsupported || rep.Invalid[0].Protocol != "ssr" {
+		t.Fatalf("invalid = %+v", rep.Invalid)
+	}
+	byName := map[string]model.ProxyNode{}
+	for _, n := range rep.Nodes {
+		byName[n.Name] = n
+	}
+	vm := byName["VM-WS"]
+	if vm.Protocol != "vmess" || vm.Config["tls"] != true {
+		t.Fatalf("vmess = %+v", vm)
+	}
+	if vm.Config["ws-opts"].(map[string]any)["path"] != "/ws" {
+		t.Fatalf("vmess ws lost: %#v", vm.Config["ws-opts"])
+	}
+	if vm.Config["servername"] != "sni.example.com" {
+		t.Fatalf("vmess sni lost: %q", vm.Config["servername"])
+	}
+	vl := byName["VL-WS"]
+	if vl.Config["reality-opts"] != nil {
+		t.Logf("vless reality not expected: %#v", vl.Config)
+	}
+	if vl.Config["ws-opts"].(map[string]any)["headers"].(map[string]any)["Host"] != "cdn.example.com" {
+		t.Fatalf("vless ws host lost: %#v", vl.Config["ws-opts"])
+	}
+	if vl.Config["client-fingerprint"] != "chrome" {
+		t.Fatalf("vless fp lost: %#v", vl.Config)
+	}
+	tr := byName["TR-GRPC"]
+	if tr.Config["password"] != "p@ss" || tr.Config["grpc-opts"].(map[string]any)["grpc-service-name"] != "svc" {
+		t.Fatalf("trojan = %#v", tr.Config)
+	}
+	ss := byName["SS-1"]
+	if ss.Config["cipher"] != "aes-128-gcm" || ss.Config["password"] != "secret" {
+		t.Fatalf("ss = %#v", ss.Config)
+	}
+	obfs := byName["SS-OBFS"]
+	if obfs.Config["plugin"] != "obfs" || obfs.Config["plugin-opts"].(map[string]any)["mode"] != "http" {
+		t.Fatalf("ss plugin = %#v", obfs.Config)
+	}
+	hy := byName["HY2"]
+	if hy.Protocol != "hysteria2" || hy.Config["skip-cert-verify"] != true {
+		t.Fatalf("hysteria2 = %#v", hy.Config)
+	}
+	if rep.Invalid[0].Line != 7 {
+		t.Fatalf("invalid line = %d", rep.Invalid[0].Line)
+	}
+}
+
+func TestImportBase64File(t *testing.T) {
+	text := vmessLink("VM-B64", "cdn.example.com", "/ws", "sni.example.com")
+	content := base64.StdEncoding.EncodeToString([]byte(text))
+	rep := kernelImporter(Options{}).Import(context.Background(), Request{Kind: KindBase64File, Content: content, FileName: "nodes.txt"})
+	if rep.Valid != 1 || rep.Nodes[0].Name != "VM-B64" {
+		t.Fatalf("valid=%d nodes=%+v failures=%+v", rep.Valid, rep.Nodes, rep.Failures)
+	}
+	if rep.Source != "nodes.txt" {
+		t.Fatalf("source = %q", rep.Source)
+	}
+}
+
+func TestImportAutoDetects(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    Kind
+	}{
+		{"yaml", nativeYAML, KindNativeYAML},
+		{"links", "trojan://secret@127.0.0.1:443#T\n", KindShareLinks},
+		{"base64", base64.StdEncoding.EncodeToString([]byte("trojan://secret@127.0.0.1:443#T\n")), KindBase64File},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rep := kernelImporter(Options{}).Import(context.Background(), Request{Kind: KindAuto, Content: tc.content})
+			if rep.Kind != tc.want {
+				t.Fatalf("kind = %q, want %q", rep.Kind, tc.want)
+			}
+		})
+	}
+}
+
+func TestSubscriptionURLFetch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("User-Agent") == "" {
+			t.Error("missing user agent")
+		}
+		_, _ = w.Write([]byte(nativeYAML))
+	}))
+	defer srv.Close()
+
+	rep := kernelImporter(Options{}).Import(context.Background(), Request{Kind: KindSubscriptionURL, URL: srv.URL + "/sub?token=secret"})
+	if len(rep.Nodes) != 4 || rep.Filtered != 4 {
+		t.Fatalf("nodes=%d failures=%+v", len(rep.Nodes), rep.Failures)
+	}
+	if strings.Contains(rep.Source, "token") || strings.Contains(rep.Source, "secret") {
+		t.Fatalf("source leaks credentials: %q", rep.Source)
+	}
+	if rep.Source != srv.URL {
+		t.Fatalf("source = %q, want %q", rep.Source, srv.URL)
+	}
+}
+
+func TestSubscriptionFetchFailures(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "nope", http.StatusBadGateway)
+	}))
+	defer srv.Close()
+	rep := kernelImporter(Options{}).Import(context.Background(), Request{Kind: KindSubscriptionURL, URL: srv.URL})
+	if !rep.HasCode(CodeSubscriptionFetch) {
+		t.Fatalf("failures = %+v", rep.Failures)
+	}
+
+	closed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	deadURL := closed.URL
+	closed.Close()
+	rep = kernelImporter(Options{}).Import(context.Background(), Request{Kind: KindSubscriptionURL, URL: deadURL})
+	if !rep.HasCode(CodeSubscriptionFetch) {
+		t.Fatalf("failures = %+v", rep.Failures)
+	}
+}
+
+func TestSubStoreDownloadModeEncodedURL(t *testing.T) {
+	var gotURL, gotTarget string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/download/tideecho" {
+			t.Errorf("path = %q", r.URL.Path)
+		}
+		gotURL = r.URL.Query().Get("url")
+		gotTarget = r.URL.Query().Get("target")
+		_, _ = w.Write([]byte(nativeYAML))
+	}))
+	defer srv.Close()
+
+	cfg := NewSubStoreConfig(srv.URL)
+	cfg.SubscriptionName = "tideecho"
+	rep := kernelImporter(Options{SubStore: cfg}).Import(context.Background(), Request{
+		Kind: KindSubscriptionURL,
+		URL:  "https://airport.example/sub?token=abc",
+	})
+	if gotURL != "https://airport.example/sub?token=abc" {
+		t.Fatalf("encoded url query = %q", gotURL)
+	}
+	if gotTarget != "ClashMeta" {
+		t.Fatalf("target = %q", gotTarget)
+	}
+	if rep.SubStore == nil || !rep.SubStore.OK || rep.SubStore.Mode != "download" {
+		t.Fatalf("trace = %+v", rep.SubStore)
+	}
+	if len(rep.Nodes) != 4 {
+		t.Fatalf("nodes=%d failures=%+v", len(rep.Nodes), rep.Failures)
+	}
+}
+
+func TestSubStorePreviewMode(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/preview/sub" || r.Method != http.MethodPost {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		if r.URL.Query().Get("target") != "ClashMeta" {
+			t.Errorf("target = %q", r.URL.Query().Get("target"))
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["url"] != "https://airport.example/sub" {
+			t.Errorf("body url = %v", body["url"])
+		}
+		processed := []map[string]any{
+			{"name": "Sub-1", "type": "trojan", "server": "127.0.0.1", "port": 443, "password": "x", "ws-opts": map[string]any{"path": "/ws"}},
+			{"name": "Sub-2", "type": "ss", "server": "127.0.0.1", "port": 8388, "cipher": "aes-128-gcm", "password": "y"},
+		}
+		out, _ := json.Marshal(map[string]any{"status": "success", "data": map[string]any{"processed": processed}})
+		_, _ = w.Write(out)
+	}))
+	defer srv.Close()
+
+	rep := kernelImporter(Options{SubStore: NewSubStoreConfig(srv.URL)}).Import(context.Background(), Request{
+		Kind: KindSubscriptionURL,
+		URL:  "https://airport.example/sub",
+	})
+	if rep.SubStore == nil || rep.SubStore.Mode != "preview" || !rep.SubStore.OK {
+		t.Fatalf("trace = %+v", rep.SubStore)
+	}
+	if rep.Valid != 2 {
+		t.Fatalf("valid=%d invalid=%+v failures=%+v", rep.Valid, rep.Invalid, rep.Failures)
+	}
+	if rep.Nodes[0].Config["ws-opts"].(map[string]any)["path"] != "/ws" {
+		t.Fatalf("nested field lost: %#v", rep.Nodes[0].Config)
+	}
+}
+
+func TestSubStoreContentConversion(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["source"] != "local" || !strings.Contains(body["content"].(string), "trojan://") {
+			t.Errorf("body = %#v", body)
+		}
+		processed := []map[string]any{{"name": "Converted", "type": "trojan", "server": "127.0.0.1", "port": 443, "password": "x"}}
+		out, _ := json.Marshal(map[string]any{"status": "success", "data": map[string]any{"processed": processed}})
+		_, _ = w.Write(out)
+	}))
+	defer srv.Close()
+
+	rep := kernelImporter(Options{SubStore: NewSubStoreConfig(srv.URL)}).Import(context.Background(), Request{
+		Kind:    KindShareLinks,
+		Content: "trojan://secret@127.0.0.1:443#T\n",
+	})
+	if rep.Valid != 1 || rep.Nodes[0].Name != "Converted" {
+		t.Fatalf("nodes=%+v failures=%+v", rep.Nodes, rep.Failures)
+	}
+}
+
+func TestSubStoreFailures(t *testing.T) {
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"status":"failed","error":{"code":"X","message":"upstream exploded"}}`))
+	}))
+	defer bad.Close()
+	rep := kernelImporter(Options{SubStore: NewSubStoreConfig(bad.URL)}).Import(context.Background(), Request{
+		Kind: KindSubscriptionURL, URL: "https://airport.example/sub",
+	})
+	if !rep.HasCode(CodeSubStoreResponse) {
+		t.Fatalf("failures = %+v", rep.Failures)
+	}
+	if rep.SubStore == nil || rep.SubStore.OK {
+		t.Fatalf("trace = %+v", rep.SubStore)
+	}
+
+	closed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	deadURL := closed.URL
+	closed.Close()
+	rep = kernelImporter(Options{SubStore: NewSubStoreConfig(deadURL)}).Import(context.Background(), Request{
+		Kind: KindSubscriptionURL, URL: "https://airport.example/sub",
+	})
+	if !rep.HasCode(CodeSubStoreUnreachable) {
+		t.Fatalf("failures = %+v", rep.Failures)
+	}
+}
+
+func TestSubStoreOutputFormatMismatch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("<html>not a proxy config</html>"))
+	}))
+	defer srv.Close()
+	rep := kernelImporter(Options{SubStore: NewSubStoreConfig(srv.URL)}).Import(context.Background(), Request{
+		Kind: KindSubscriptionURL, URL: "https://airport.example/sub",
+	})
+	if !rep.HasCode(CodeOutputFormat) {
+		t.Fatalf("failures = %+v", rep.Failures)
+	}
+}
+
+func TestSubStoreEmptyOutput(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"success","data":{"processed":[]}}`))
+	}))
+	defer srv.Close()
+	rep := kernelImporter(Options{SubStore: NewSubStoreConfig(srv.URL)}).Import(context.Background(), Request{
+		Kind: KindSubscriptionURL, URL: "https://airport.example/sub",
+	})
+	if !rep.HasCode(CodeEmptyNodeSet) {
+		t.Fatalf("failures = %+v", rep.Failures)
+	}
+}
+
+func TestRedaction(t *testing.T) {
+	inputs := []string{
+		"trojan://secret@example.com:443",
+		"https://user:pass@example.com/sub?token=abc&password=pw",
+		`{"password":"secret","uuid":"abc","name":"x"}`,
+		"password=hunter2&uuid=1111",
+	}
+	for _, in := range inputs {
+		out := Redact(in)
+		for _, secret := range []string{"secret", "hunter2", "password=pw", "pass@"} {
+			if strings.Contains(out, secret) {
+				t.Fatalf("Redact(%q) = %q leaks %q", in, out, secret)
+			}
+		}
+	}
+	if got := Redact("trojan://secret@example.com:443"); got != "trojan://***@example.com:443" {
+		t.Fatalf("redact result = %q", got)
+	}
+	if got := HostRef("https://user:pass@example.com/sub?token=x"); got != "https://example.com" {
+		t.Fatalf("host ref = %q", got)
+	}
+	if got := Redact("fetch https://example.com/sub/token123 failed"); strings.Contains(got, "token123") {
+		t.Fatalf("redact leaks subscription path: %q", got)
+	}
+}
+
+func TestParseShareLinkUnsupportedScheme(t *testing.T) {
+	for _, line := range []string{"ssr://abc", "wireguard://x", "http://example.com"} {
+		_, err := parseShareLink(line)
+		var ue *UnsupportedError
+		if err == nil || !errors.As(err, &ue) {
+			t.Fatalf("%s => %v", line, err)
+		}
+	}
+}

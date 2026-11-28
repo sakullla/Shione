@@ -1,0 +1,583 @@
+package nodes
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// testSocks5 is a minimal RFC 1928 SOCKS5 server supporting CONNECT and UDP
+// ASSOCIATE. It records every target so tests can prove traffic actually went
+// through the node instead of using a direct connection.
+type testSocks5 struct {
+	ln net.Listener
+
+	mu       sync.Mutex
+	tcpTo    map[string]int
+	udpTo    map[string]int
+	closed   chan struct{}
+	closeOne sync.Once
+}
+
+func newTestSocks5(t *testing.T) *testSocks5 {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen socks5: %v", err)
+	}
+	s := &testSocks5{ln: ln, tcpTo: map[string]int{}, udpTo: map[string]int{}, closed: make(chan struct{})}
+	go s.serve()
+	t.Cleanup(s.Close)
+	return s
+}
+
+func (s *testSocks5) Addr() string { return s.ln.Addr().String() }
+
+func (s *testSocks5) Port() int { return s.ln.Addr().(*net.TCPAddr).Port }
+
+func (s *testSocks5) Close() {
+	s.closeOne.Do(func() {
+		close(s.closed)
+		_ = s.ln.Close()
+	})
+}
+
+func (s *testSocks5) tcpHits(target string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tcpTo[target]
+}
+
+func (s *testSocks5) udpHits(target string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.udpTo[target]
+}
+
+func (s *testSocks5) totalTCP() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	total := 0
+	for _, n := range s.tcpTo {
+		total += n
+	}
+	return total
+}
+
+func (s *testSocks5) serve() {
+	for {
+		conn, err := s.ln.Accept()
+		if err != nil {
+			return
+		}
+		go s.handle(conn)
+	}
+}
+
+func (s *testSocks5) handle(conn net.Conn) {
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+
+	header := make([]byte, 2)
+	if _, err := io.ReadFull(conn, header); err != nil {
+		return
+	}
+	if header[0] != 0x05 {
+		return
+	}
+	methods := make([]byte, int(header[1]))
+	if _, err := io.ReadFull(conn, methods); err != nil {
+		return
+	}
+	if _, err := conn.Write([]byte{0x05, 0x00}); err != nil {
+		return
+	}
+
+	req := make([]byte, 4)
+	if _, err := io.ReadFull(conn, req); err != nil {
+		return
+	}
+	if req[0] != 0x05 {
+		return
+	}
+	host, port, err := readSocksAddr(conn, req[3])
+	if err != nil {
+		return
+	}
+	target := net.JoinHostPort(host, fmt.Sprint(port))
+
+	switch req[1] {
+	case 0x01: // CONNECT
+		dst, err := net.Dial("tcp", target)
+		if err != nil {
+			_, _ = conn.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+			return
+		}
+		defer dst.Close()
+		s.mu.Lock()
+		s.tcpTo[target]++
+		s.mu.Unlock()
+		_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		_ = conn.SetDeadline(time.Time{})
+		go io.Copy(dst, conn)
+		_, _ = io.Copy(conn, dst)
+	case 0x03: // UDP ASSOCIATE
+		relay, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+		if err != nil {
+			_, _ = conn.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+			return
+		}
+		defer relay.Close()
+		local := relay.LocalAddr().(*net.UDPAddr)
+		reply := []byte{0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, byte(local.Port >> 8), byte(local.Port)}
+		if _, err := conn.Write(reply); err != nil {
+			return
+		}
+		go s.relayUDP(relay)
+		_, _ = io.Copy(io.Discard, conn)
+	default:
+		_, _ = conn.Write([]byte{0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+	}
+}
+
+func (s *testSocks5) relayUDP(relay *net.UDPConn) {
+	buf := make([]byte, 64*1024)
+	var client *net.UDPAddr
+	for {
+		n, from, err := relay.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		if n < 4 {
+			continue
+		}
+		client = from
+		atyp := buf[3]
+		host, port, off, err := parseSocksAddr(buf, 4, atyp)
+		if err != nil {
+			continue
+		}
+		payload := buf[off:n]
+		target := net.JoinHostPort(host, fmt.Sprint(port))
+		s.mu.Lock()
+		s.udpTo[target]++
+		s.mu.Unlock()
+
+		out, err := net.DialUDP("udp", nil, &net.UDPAddr{IP: net.ParseIP(host), Port: int(port)})
+		if err != nil {
+			continue
+		}
+		_ = out.SetDeadline(time.Now().Add(2 * time.Second))
+		if _, err := out.Write(payload); err != nil {
+			out.Close()
+			continue
+		}
+		reply := make([]byte, 64*1024)
+		rn, _, err := out.ReadFromUDP(reply)
+		out.Close()
+		if err != nil {
+			continue
+		}
+		packet := []byte{0, 0, 0, 0x01, 127, 0, 0, 1, byte(port >> 8), byte(port)}
+		packet = append(packet, reply[:rn]...)
+		_, _ = relay.WriteToUDP(packet, client)
+	}
+}
+
+func readSocksAddr(r io.Reader, atyp byte) (string, int, error) {
+	switch atyp {
+	case 0x01:
+		buf := make([]byte, 6)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return "", 0, err
+		}
+		return net.IP(buf[:4]).String(), int(binary.BigEndian.Uint16(buf[4:])), nil
+	case 0x03:
+		lenBuf := make([]byte, 1)
+		if _, err := io.ReadFull(r, lenBuf); err != nil {
+			return "", 0, err
+		}
+		buf := make([]byte, int(lenBuf[0])+2)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return "", 0, err
+		}
+		return string(buf[:len(buf)-2]), int(binary.BigEndian.Uint16(buf[len(buf)-2:])), nil
+	case 0x04:
+		buf := make([]byte, 18)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return "", 0, err
+		}
+		return net.IP(buf[:16]).String(), int(binary.BigEndian.Uint16(buf[16:])), nil
+	default:
+		return "", 0, fmt.Errorf("unknown address type %d", atyp)
+	}
+}
+
+func parseSocksAddr(buf []byte, off int, atyp byte) (string, int, int, error) {
+	switch atyp {
+	case 0x01:
+		if len(buf) < off+6 {
+			return "", 0, 0, io.ErrUnexpectedEOF
+		}
+		return net.IP(buf[off : off+4]).String(), int(binary.BigEndian.Uint16(buf[off+4:])), off + 6, nil
+	case 0x03:
+		if len(buf) < off+1 {
+			return "", 0, 0, io.ErrUnexpectedEOF
+		}
+		l := int(buf[off])
+		if len(buf) < off+1+l+2 {
+			return "", 0, 0, io.ErrUnexpectedEOF
+		}
+		return string(buf[off+1 : off+1+l]), int(binary.BigEndian.Uint16(buf[off+1+l:])), off + 1 + l + 2, nil
+	case 0x04:
+		if len(buf) < off+18 {
+			return "", 0, 0, io.ErrUnexpectedEOF
+		}
+		return net.IP(buf[off : off+16]).String(), int(binary.BigEndian.Uint16(buf[off+16:])), off + 18, nil
+	default:
+		return "", 0, 0, fmt.Errorf("unknown address type %d", atyp)
+	}
+}
+
+func tcpEcho(t *testing.T) (string, *int32) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen echo: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	var hits int32
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			atomic.AddInt32(&hits, 1)
+			go func(c net.Conn) {
+				defer c.Close()
+				_, _ = io.Copy(c, c)
+			}(conn)
+		}
+	}()
+	return ln.Addr().String(), &hits
+}
+
+func udpEcho(t *testing.T) (string, *int32, func() int) {
+	t.Helper()
+	pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("listen udp echo: %v", err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+	var hits int32
+	go func() {
+		buf := make([]byte, 64*1024)
+		for {
+			n, from, err := pc.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			atomic.AddInt32(&hits, 1)
+			_, _ = pc.WriteToUDP(buf[:n], from)
+		}
+	}()
+	return pc.LocalAddr().String(), &hits, func() int { return int(atomic.LoadInt32(&hits)) }
+}
+
+func socksNode(t *testing.T, socks *testSocks5, name string) *Node {
+	t.Helper()
+	host, portText, _ := net.SplitHostPort(socks.Addr())
+	port := 0
+	_, _ = fmt.Sscanf(portText, "%d", &port)
+	node, err := NewKernel().Build(map[string]any{
+		"name":   name,
+		"type":   "socks5",
+		"server": host,
+		"port":   port,
+		"udp":    true,
+	})
+	if err != nil {
+		t.Fatalf("build socks node: %v", err)
+	}
+	t.Cleanup(func() { _ = node.Close() })
+	return node
+}
+
+func TestKernelVersion(t *testing.T) {
+	v := Version()
+	if v.Name != "mihomo" {
+		t.Fatalf("kernel name = %q", v.Name)
+	}
+	if v.CoreVersion == "" || v.ModuleVersion == "" {
+		t.Fatalf("missing kernel version: %+v", v)
+	}
+	if v.ModuleVersion != UpstreamVersion {
+		t.Fatalf("module version = %q, want %q", v.ModuleVersion, UpstreamVersion)
+	}
+	t.Logf("kernel: %s core=%s module=%s build_time=%s go=%s", v.Name, v.CoreVersion, v.ModuleVersion, v.BuildTime, v.GoVersion)
+}
+
+func TestBuildPreservesNestedTransport(t *testing.T) {
+	raw := map[string]any{
+		"name":       "nested",
+		"type":       "vmess",
+		"server":     "example.com",
+		"port":       443,
+		"uuid":       "11111111-1111-1111-1111-111111111111",
+		"alterId":    0,
+		"cipher":     "auto",
+		"tls":        true,
+		"servername": "sni.example.com",
+		"network":    "ws",
+		"ws-opts": map[string]any{
+			"path":           "/ws",
+			"headers":        map[string]any{"Host": "cdn.example.com"},
+			"max-early-data": 2048,
+		},
+		"grpc-opts":    map[string]any{"grpc-service-name": "svc"},
+		"h2-opts":      map[string]any{"path": "/h2", "host": []any{"a.example.com"}},
+		"reality-opts": map[string]any{"public-key": "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0", "short-id": "0123456789abcdef"},
+		"smux":         map[string]any{"enabled": true, "protocol": "h2mux", "max-connections": 4},
+		"plugin":       "obfs",
+		"plugin-opts":  map[string]any{"mode": "tls"},
+		"ip-version":   "dual",
+	}
+	node, err := NewKernel().Build(raw)
+	if err != nil {
+		t.Fatalf("kernel rejected nested config: %v", err)
+	}
+	defer node.Close()
+
+	got := node.Config()
+	ws, ok := got["ws-opts"].(map[string]any)
+	if !ok {
+		t.Fatalf("ws-opts lost: %#v", got["ws-opts"])
+	}
+	if ws["path"] != "/ws" {
+		t.Fatalf("ws path = %v", ws["path"])
+	}
+	headers, ok := ws["headers"].(map[string]any)
+	if !ok || headers["Host"] != "cdn.example.com" {
+		t.Fatalf("ws headers lost: %#v", ws["headers"])
+	}
+	if got["smux"].(map[string]any)["protocol"] != "h2mux" {
+		t.Fatalf("smux lost: %#v", got["smux"])
+	}
+	if got["plugin-opts"].(map[string]any)["mode"] != "tls" {
+		t.Fatalf("plugin opts lost: %#v", got["plugin-opts"])
+	}
+	if got["reality-opts"].(map[string]any)["short-id"] != "0123456789abcdef" {
+		t.Fatalf("reality lost: %#v", got["reality-opts"])
+	}
+	if got["ip-version"] != "dual" {
+		t.Fatalf("extension field lost: %#v", got["ip-version"])
+	}
+
+	// Mutating the returned config must not affect the node.
+	ws["path"] = "/mutated"
+	if node.Config()["ws-opts"].(map[string]any)["path"] != "/ws" {
+		t.Fatal("node config leaked mutable state")
+	}
+}
+
+func TestTCPThroughSOCKS5(t *testing.T) {
+	socks := newTestSocks5(t)
+	target, hits := tcpEcho(t)
+	node := socksNode(t, socks, "tcp-node")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := node.DialTCP(ctx, target)
+	if err != nil {
+		t.Fatalf("dial through node: %v", err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("ping-through-node")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	buf := make([]byte, len("ping-through-node"))
+	if _, err := io.ReadFull(conn, buf); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if string(buf) != "ping-through-node" {
+		t.Fatalf("echo = %q", buf)
+	}
+	if std := atomic.LoadInt32(hits); std != 1 {
+		t.Fatalf("target saw %d connections, want 1", std)
+	}
+	if got := socks.tcpHits(target); got != 1 {
+		t.Fatalf("socks5 saw %d connects to %s, want 1", got, target)
+	}
+
+	// A domain target must be passed to the proxy instead of being pre-resolved
+	// into an invisible direct connection.
+	_, port, _ := net.SplitHostPort(target)
+	domainTarget := net.JoinHostPort("localhost", port)
+	conn2, err := node.DialTCP(ctx, domainTarget)
+	if err != nil {
+		t.Fatalf("dial domain through node: %v", err)
+	}
+	conn2.Close()
+	if got := socks.tcpHits(domainTarget); got != 1 {
+		t.Fatalf("socks5 saw %d connects to %s, want 1", got, domainTarget)
+	}
+}
+
+func TestUDPThroughSOCKS5(t *testing.T) {
+	socks := newTestSocks5(t)
+	target, hits, count := udpEcho(t)
+	node := socksNode(t, socks, "udp-node")
+	if !node.SupportsUDP() {
+		t.Fatal("socks5 node should support UDP")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := node.DialUDP(ctx, target)
+	if err != nil {
+		t.Fatalf("udp dial through node: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := conn.Write([]byte("udp-through-node")); err != nil {
+		t.Fatalf("udp write: %v", err)
+	}
+	buf := make([]byte, 64)
+	n, err := conn.Read(buf)
+	if err != nil {
+		t.Fatalf("udp read: %v", err)
+	}
+	if string(buf[:n]) != "udp-through-node" {
+		t.Fatalf("udp echo = %q", buf[:n])
+	}
+	if count() != 1 {
+		t.Fatalf("udp target saw %d packets, want 1", count())
+	}
+	if got := socks.udpHits(target); got != 1 {
+		t.Fatalf("socks5 saw %d udp packets to %s, want 1", got, target)
+	}
+	_ = hits
+}
+
+func TestUDPUnsupportedNoFallback(t *testing.T) {
+	target, _, count := udpEcho(t)
+	node, err := NewKernel().Build(map[string]any{
+		"name":   "http-node",
+		"type":   "http",
+		"server": "127.0.0.1",
+		"port":   1,
+	})
+	if err != nil {
+		t.Fatalf("build http node: %v", err)
+	}
+	defer node.Close()
+	if node.SupportsUDP() {
+		t.Fatal("http node unexpectedly supports UDP")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	conn, err := node.DialUDP(ctx, target)
+	if !errors.Is(err, ErrUDPUnsupported) {
+		t.Fatalf("DialUDP error = %v, want ErrUDPUnsupported", err)
+	}
+	if conn != nil {
+		conn.Close()
+		t.Fatal("unexpected UDP connection")
+	}
+	if count() != 0 {
+		t.Fatalf("target saw %d packets during unsupported UDP path", count())
+	}
+}
+
+func TestDeadNodeDoesNotFallBackToDirect(t *testing.T) {
+	target, hits := tcpEcho(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve port: %v", err)
+	}
+	deadAddr := ln.Addr().String()
+	_ = ln.Close() // guaranteed connection refused
+
+	host, portText, _ := net.SplitHostPort(deadAddr)
+	port := 0
+	_, _ = fmt.Sscanf(portText, "%d", &port)
+	node, err := NewKernel().Build(map[string]any{
+		"name":   "dead-node",
+		"type":   "socks5",
+		"server": host,
+		"port":   port,
+	})
+	if err != nil {
+		t.Fatalf("build dead node: %v", err)
+	}
+	defer node.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	conn, err := node.DialTCP(ctx, target)
+	if err == nil {
+		conn.Close()
+		t.Fatal("dial through dead node unexpectedly succeeded")
+	}
+	if atomic.LoadInt32(hits) != 0 {
+		t.Fatalf("direct target saw %d connections after failed node dial", atomic.LoadInt32(hits))
+	}
+	t.Logf("dead node error: %v", err)
+}
+
+func TestConcurrentNodes(t *testing.T) {
+	target, _ := tcpEcho(t)
+	socksA := newTestSocks5(t)
+	socksB := newTestSocks5(t)
+	nodeA := socksNode(t, socksA, "node-a")
+	nodeB := socksNode(t, socksB, "node-b")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	results := DialTCPAll(ctx, []*Node{nodeA, nodeB}, target)
+	for i, r := range results {
+		if r.Err != nil {
+			t.Fatalf("node %d dial failed: %v", i, r.Err)
+		}
+		r.Conn.Close()
+	}
+	if socksA.tcpHits(target) != 1 || socksB.tcpHits(target) != 1 {
+		t.Fatalf("independent nodes shared state: A=%d B=%d", socksA.tcpHits(target), socksB.tcpHits(target))
+	}
+}
+
+func TestClosedNode(t *testing.T) {
+	node, err := NewKernel().Build(map[string]any{
+		"name": "closed", "type": "socks5", "server": "127.0.0.1", "port": 1,
+	})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if err := node.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	_, err = node.DialTCP(context.Background(), "127.0.0.1:80")
+	var nodeErr *Error
+	if !errors.As(err, &nodeErr) || nodeErr.Kind != ErrorClosed {
+		t.Fatalf("error = %v, want closed error", err)
+	}
+}
+
+func TestKernelValidateRejectsInvalid(t *testing.T) {
+	err := NewKernel().Validate(map[string]any{"name": "x", "type": "definitely-not-a-protocol", "server": "127.0.0.1", "port": 1})
+	if err == nil {
+		t.Fatal("expected kernel rejection")
+	}
+	var nodeErr *Error
+	if !errors.As(err, &nodeErr) || nodeErr.Kind != ErrorUnsupportedProtocol {
+		t.Fatalf("error = %#v, want unsupported protocol", err)
+	}
+}

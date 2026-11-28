@@ -1,0 +1,431 @@
+package importer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/nodes"
+)
+
+// Importer applies one Options set to many requests.
+type Importer struct {
+	opts Options
+}
+
+// New returns an importer. Options are copied; the importer has no mutable
+// state between imports. Unless a different validator is supplied, every
+// imported entry is checked by the real pinned Mihomo kernel.
+func New(opts Options) *Importer {
+	if opts.Validator == nil {
+		opts.Validator = nodes.NewKernel()
+	}
+	return &Importer{opts: opts}
+}
+
+type rawEntry struct {
+	config   map[string]any
+	index    int
+	line     int
+	name     string
+	protocol string
+}
+
+func (i *Importer) Import(ctx context.Context, req Request) *Report {
+	rep := &Report{Kind: req.Kind}
+	if rep.Kind == "" {
+		rep.Kind = KindAuto
+	}
+	switch {
+	case req.URL != "":
+		rep.Source = HostRef(req.URL)
+	case req.FileName != "":
+		rep.Source = req.FileName
+	default:
+		rep.Source = "inline"
+	}
+
+	kind := req.Kind
+	if kind == KindAuto {
+		if req.URL != "" {
+			kind = KindSubscriptionURL
+		} else {
+			kind = detectKind(req.Content)
+			if kind == "" {
+				rep.AddFailure(CodeContentUnparsable, "content is not a recognizable proxy input", model.OwnerInput)
+				return rep
+			}
+		}
+	}
+	rep.Kind = kind
+
+	var (
+		raws    []rawEntry
+		invalid []InvalidEntry
+	)
+	switch kind {
+	case KindSubscriptionURL:
+		raws, invalid = i.importURL(ctx, req, rep)
+	case KindNativeYAML, KindClashMeta:
+		raws, invalid = i.importYAML(req.Content, rep)
+	case KindShareLinks, KindBase64File:
+		raws, invalid = i.importInline(ctx, kind, req.Content, rep)
+	default:
+		rep.AddFailure(CodeContentUnparsable, "unknown import kind "+string(kind), model.OwnerInput)
+		return rep
+	}
+
+	if len(rep.Failures) > 0 && len(raws) == 0 {
+		rep.Invalid = invalid
+		rep.Recognized = len(invalid)
+		return rep
+	}
+	i.finalize(rep, raws, invalid)
+	return rep
+}
+
+func (i *Importer) importURL(ctx context.Context, req Request, rep *Report) ([]rawEntry, []InvalidEntry) {
+	if i.opts.SubStore != nil {
+		converted, trace, err := i.opts.SubStore.convertURL(ctx, req.URL)
+		rep.SubStore = trace
+		if err != nil {
+			code := CodeSubStoreResponse
+			var se *SubStoreError
+			if errors.As(err, &se) && se.Code != "" {
+				code = se.Code
+			}
+			rep.AddFailure(code, "Sub-Store conversion failed: "+err.Error(), model.OwnerInput)
+			return nil, nil
+		}
+		raws, invalid, err := i.parseConverted(converted)
+		if err != nil {
+			rep.AddFailure(CodeOutputFormat, "Sub-Store output is not a proxy document: "+err.Error(), model.OwnerInput)
+			return nil, nil
+		}
+		return raws, invalid
+	}
+
+	res := fetchSubscription(ctx, req.URL, i.opts.Fetch)
+	if res.err != nil {
+		rep.AddFailure(res.code, res.err.Error(), model.OwnerInput)
+		return nil, nil
+	}
+	return i.parseAny(string(res.body), rep)
+}
+
+func (i *Importer) importYAML(content string, rep *Report) ([]rawEntry, []InvalidEntry) {
+	proxies, err := parseYAMLNodes([]byte(content))
+	if err != nil {
+		rep.AddFailure(CodeContentUnparsable, "content is not a Mihomo YAML document: "+err.Error(), model.OwnerInput)
+		return nil, nil
+	}
+	return i.toEntries(proxies), nil
+}
+
+func (i *Importer) importInline(ctx context.Context, kind Kind, content string, rep *Report) ([]rawEntry, []InvalidEntry) {
+	if i.opts.SubStore != nil && i.opts.SubStore.ConvertContent {
+		converted, trace, err := i.opts.SubStore.convertContent(ctx, content)
+		rep.SubStore = trace
+		if err != nil {
+			code := CodeSubStoreResponse
+			var se *SubStoreError
+			if errors.As(err, &se) && se.Code != "" {
+				code = se.Code
+			}
+			rep.AddFailure(code, "Sub-Store conversion failed: "+err.Error(), model.OwnerInput)
+			return nil, nil
+		}
+		raws, invalid, err := i.parseConverted(converted)
+		if err != nil {
+			rep.AddFailure(CodeOutputFormat, "Sub-Store output is not a proxy document: "+err.Error(), model.OwnerInput)
+			return nil, nil
+		}
+		return raws, invalid
+	}
+
+	text := content
+	if kind == KindBase64File {
+		decoded, err := decodeBase64Text(content)
+		if err != nil {
+			rep.AddFailure(CodeContentUnparsable, "base64 file could not be decoded: "+err.Error(), model.OwnerInput)
+			return nil, nil
+		}
+		text = decoded
+	}
+	return i.parseAny(text, rep)
+}
+
+// parseConverted reads the YAML or JSON proxy document returned by Sub-Store.
+func (i *Importer) parseConverted(data []byte) ([]rawEntry, []InvalidEntry, error) {
+	proxies, err := parseYAMLNodes(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	return i.toEntries(proxies), nil, nil
+}
+
+// parseAny recognizes YAML, base64 and line oriented share links.
+func (i *Importer) parseAny(text string, rep *Report) ([]rawEntry, []InvalidEntry) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		rep.AddFailure(CodeEmptyNodeSet, "input is empty", model.OwnerInput)
+		return nil, nil
+	}
+	if proxies, err := parseYAMLNodes([]byte(trimmed)); err == nil {
+		return i.toEntries(proxies), nil
+	}
+	if decoded, err := decodeBase64Text(trimmed); err == nil && looksLikeProxyText(decoded) {
+		if proxies, err := parseYAMLNodes([]byte(decoded)); err == nil {
+			return i.toEntries(proxies), nil
+		}
+		return i.parseLines(decoded)
+	}
+	if strings.Contains(trimmed, "://") {
+		return i.parseLines(trimmed)
+	}
+	rep.AddFailure(CodeContentUnparsable, "content is not YAML, base64 or a share link list", model.OwnerInput)
+	return nil, nil
+}
+
+func (i *Importer) parseLines(text string) ([]rawEntry, []InvalidEntry) {
+	text = strings.TrimPrefix(text, "\ufeff")
+	lines := strings.Split(text, "\n")
+	var (
+		raws    []rawEntry
+		invalid []InvalidEntry
+		seq     int
+	)
+	for n, line := range lines {
+		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
+			continue
+		}
+		cfg, err := parseShareLink(line)
+		if err != nil {
+			entry := InvalidEntry{Index: seq, Line: n + 1, Code: CodeContentUnparsable, Message: Redact(err.Error())}
+			var ue *UnsupportedError
+			if errors.As(err, &ue) {
+				entry.Code = CodeProtocolUnsupported
+				entry.Protocol = ue.Scheme
+			}
+			invalid = append(invalid, entry)
+			seq++
+			continue
+		}
+		name := stringField(cfg, "name")
+		proto := stringField(cfg, "type")
+		raws = append(raws, rawEntry{config: cfg, index: seq, line: n + 1, name: name, protocol: proto})
+		seq++
+	}
+	return raws, invalid
+}
+
+func (i *Importer) toEntries(proxies []map[string]any) []rawEntry {
+	entries := make([]rawEntry, 0, len(proxies))
+	for idx, raw := range proxies {
+		cfg := sanitizeProxyMap(raw)
+		name := stringField(cfg, "name")
+		proto := stringField(cfg, "type")
+		if name == "" {
+			name = fmt.Sprintf("%s-%d", defaultString(proto, "node"), idx+1)
+			cfg["name"] = name
+		}
+		entries = append(entries, rawEntry{config: cfg, index: idx, name: name, protocol: proto})
+	}
+	return entries
+}
+
+func (i *Importer) finalize(rep *Report, raws []rawEntry, invalid []InvalidEntry) {
+	rep.Invalid = invalid
+	rep.Recognized = len(raws) + len(invalid)
+
+	nameCount := map[string]int{}
+	duplicates := map[string]struct{}{}
+	var validNodes []model.ProxyNode
+
+	for _, entry := range raws {
+		nameCount[entry.name]++
+		if i.opts.Validator != nil {
+			if err := i.opts.Validator.Validate(entry.config); err != nil {
+				code := CodeKernelRejected
+				var ne *nodes.Error
+				if errors.As(err, &ne) && ne.Kind == nodes.ErrorUnsupportedProtocol {
+					code = CodeProtocolUnsupported
+				}
+				rep.Invalid = append(rep.Invalid, InvalidEntry{
+					Index:    entry.index,
+					Line:     entry.line,
+					Name:     entry.name,
+					Protocol: entry.protocol,
+					Code:     code,
+					Message:  Redact(err.Error()),
+				})
+				continue
+			}
+		}
+		instanceID := fmt.Sprintf("%s-%04d", kindPrefix(rep.Kind), entry.index+1)
+		validNodes = append(validNodes, model.ProxyNode{
+			InstanceID: instanceID,
+			Name:       entry.name,
+			Protocol:   entry.protocol,
+			Server:     stringField(entry.config, "server"),
+			Port:       intField(entry.config, "port"),
+			Source: model.NodeSource{
+				Kind:      rep.Kind.sourceKind(),
+				Reference: rep.Source,
+				Index:     entry.index,
+				Line:      entry.line,
+			},
+			Config: entry.config,
+		})
+	}
+
+	for name, count := range nameCount {
+		if count > 1 {
+			duplicates[name] = struct{}{}
+		}
+	}
+	if len(duplicates) > 0 {
+		for name := range duplicates {
+			rep.Duplicates = append(rep.Duplicates, name)
+		}
+		sort.Strings(rep.Duplicates)
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("%d duplicate node name(s) kept with independent instance ids", len(rep.Duplicates)))
+	}
+
+	rep.Valid = len(validNodes)
+	kept := validNodes[:0]
+	for _, node := range validNodes {
+		if i.opts.Filter.Match(node.Name) {
+			kept = append(kept, node)
+		}
+	}
+	rep.Nodes = kept
+	rep.Filtered = len(kept)
+
+	switch {
+	case rep.Valid == 0:
+		if len(rep.Failures) == 0 {
+			rep.AddFailure(CodeEmptyNodeSet, fmt.Sprintf("no usable nodes: %d recognized, %d invalid", rep.Recognized, len(rep.Invalid)), model.OwnerKernel)
+		}
+	case rep.Filtered == 0:
+		rep.AddFailure(CodeFilteredEmpty, fmt.Sprintf("filter removed all %d valid node(s)", rep.Valid), model.OwnerInput)
+	}
+}
+
+func (k Kind) sourceKind() model.SourceKind {
+	switch k {
+	case KindSubscriptionURL:
+		return model.SourceSubscription
+	case KindShareLinks:
+		return model.SourceShareLink
+	case KindNativeYAML:
+		return model.SourceNativeYAML
+	case KindBase64File:
+		return model.SourceBase64File
+	case KindClashMeta:
+		return model.SourceClashMeta
+	default:
+		return model.SourceUnknown
+	}
+}
+
+func kindPrefix(kind Kind) string {
+	switch kind {
+	case KindSubscriptionURL:
+		return "sub"
+	case KindNativeYAML, KindClashMeta:
+		return "yaml"
+	case KindBase64File:
+		return "b64"
+	case KindShareLinks:
+		return "link"
+	default:
+		return "node"
+	}
+}
+
+// detectKind labels content for KindAuto. It returns "" when unrecognized.
+func detectKind(content string) Kind {
+	trimmed := strings.TrimSpace(content)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.Contains(trimmed, "proxies:") || strings.HasPrefix(trimmed, "- name:") || strings.HasPrefix(trimmed, "- {") {
+		return KindNativeYAML
+	}
+	if decoded, err := decodeBase64Text(trimmed); err == nil && looksLikeProxyText(decoded) {
+		return KindBase64File
+	}
+	if strings.Contains(trimmed, "://") {
+		return KindShareLinks
+	}
+	return ""
+}
+
+func looksLikeProxyText(text string) bool {
+	return strings.Contains(text, "://") || strings.Contains(text, "proxies:")
+}
+
+func decodeBase64Text(text string) (string, error) {
+	decoded, err := decodeBase64(text)
+	if err != nil {
+		return "", err
+	}
+	s := string(decoded)
+	for _, r := range s {
+		if r == 0 {
+			return "", errors.New("decoded content is binary")
+		}
+	}
+	return s, nil
+}
+
+// sanitizeProxyMap removes Sub-Store internal bookkeeping fields that are not
+// part of the Mihomo proxy schema while keeping every nested transport field.
+func sanitizeProxyMap(in map[string]any) map[string]any {
+	cfg := normalizeMap(in)
+	for key := range cfg {
+		if key == "id" || strings.HasPrefix(key, "_") {
+			delete(cfg, key)
+		}
+	}
+	return cfg
+}
+
+func stringField(m map[string]any, key string) string {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return ""
+	}
+	switch value := v.(type) {
+	case string:
+		return strings.TrimSpace(value)
+	default:
+		return strings.TrimSpace(fmt.Sprint(value))
+	}
+}
+
+func intField(m map[string]any, key string) int {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return 0
+	}
+	switch value := v.(type) {
+	case int:
+		return value
+	case int64:
+		return int(value)
+	case float64:
+		return int(value)
+	case string:
+		n, _ := strconv.Atoi(strings.TrimSpace(value))
+		return n
+	default:
+		return 0
+	}
+}
