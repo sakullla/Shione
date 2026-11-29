@@ -1,0 +1,758 @@
+package telegram
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"image/png"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/control"
+	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/report"
+	"github.com/tideecho/tideecho/internal/worker"
+)
+
+const testToken = "test-token"
+
+const nativeYAML = `proxies:
+  - name: "US Node"
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
+  - name: "US Node"
+    type: socks5
+    server: 127.0.0.1
+    port: 1081
+  - name: "JP Node"
+    type: socks5
+    server: 127.0.0.1
+    port: 1082
+  - name: "Excluded Node"
+    type: socks5
+    server: 127.0.0.1
+    port: 1083
+`
+
+// ---------------------------------------------------------------------------
+// fake Bot API
+
+type sentMessage struct {
+	ChatID int64
+	Text   string
+}
+
+type sentPhoto struct {
+	ChatID   int64
+	Filename string
+	Caption  string
+	Data     []byte
+}
+
+type fakeTelegram struct {
+	t        *testing.T
+	server   *httptest.Server
+	token    string
+	mu       sync.Mutex
+	messages []sentMessage
+	photos   []sentPhoto
+	files    map[string][]byte
+	updates  []Update
+	authFail bool
+	nextID   int64
+}
+
+func newFakeTelegram(t *testing.T) *fakeTelegram {
+	t.Helper()
+	f := &fakeTelegram{t: t, token: testToken, files: map[string][]byte{}}
+	f.server = httptest.NewServer(http.HandlerFunc(f.handle))
+	t.Cleanup(f.server.Close)
+	return f
+}
+
+func (f *fakeTelegram) unauthorized(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusUnauthorized)
+	_, _ = w.Write([]byte(`{"ok":false,"error_code":401,"description":"Unauthorized"}`))
+}
+
+func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	authFail := f.authFail
+	f.mu.Unlock()
+	if strings.HasPrefix(r.URL.Path, "/file/") {
+		rest := strings.TrimPrefix(r.URL.Path, "/file/bot")
+		parts := strings.SplitN(rest, "/", 2)
+		if authFail || len(parts) != 2 || parts[0] != f.token {
+			f.unauthorized(w)
+			return
+		}
+		f.mu.Lock()
+		data, ok := f.files[parts[1]]
+		f.mu.Unlock()
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(data)
+		return
+	}
+	rest := strings.TrimPrefix(r.URL.Path, "/bot")
+	parts := strings.SplitN(rest, "/", 2)
+	if authFail || len(parts) != 2 || parts[0] != f.token {
+		f.unauthorized(w)
+		return
+	}
+	switch parts[1] {
+	case "getUpdates":
+		f.mu.Lock()
+		updates := append([]Update(nil), f.updates...)
+		f.updates = nil
+		f.mu.Unlock()
+		writeAPI(w, http.StatusOK, updates)
+	case "sendMessage":
+		var payload struct {
+			ChatID int64  `json:"chat_id"`
+			Text   string `json:"text"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			writeAPIError(w, 400, "bad json")
+			return
+		}
+		f.mu.Lock()
+		f.messages = append(f.messages, sentMessage{ChatID: payload.ChatID, Text: payload.Text})
+		f.nextID++
+		id := f.nextID
+		f.mu.Unlock()
+		writeAPI(w, http.StatusOK, map[string]any{
+			"message_id": id, "chat": map[string]any{"id": payload.ChatID}, "text": payload.Text,
+		})
+	case "sendPhoto":
+		if err := r.ParseMultipartForm(32 << 20); err != nil {
+			writeAPIError(w, 400, "bad multipart")
+			return
+		}
+		chatID, _ := strconv.ParseInt(r.FormValue("chat_id"), 10, 64)
+		file, header, err := r.FormFile("photo")
+		if err != nil {
+			writeAPIError(w, 400, "missing photo")
+			return
+		}
+		data, _ := io.ReadAll(file)
+		_ = file.Close()
+		f.mu.Lock()
+		f.photos = append(f.photos, sentPhoto{ChatID: chatID, Filename: header.Filename, Caption: r.FormValue("caption"), Data: data})
+		f.nextID++
+		id := f.nextID
+		f.mu.Unlock()
+		writeAPI(w, http.StatusOK, map[string]any{
+			"message_id": id, "chat": map[string]any{"id": chatID},
+			"caption": r.FormValue("caption"), "photo": []map[string]any{{"file_id": "p"}},
+		})
+	case "getFile":
+		var payload struct {
+			FileID string `json:"file_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		writeAPI(w, http.StatusOK, map[string]any{"file_id": payload.FileID, "file_path": "files/" + payload.FileID})
+	case "answerCallbackQuery":
+		writeAPI(w, http.StatusOK, true)
+	default:
+		writeAPIError(w, 404, "unknown method "+parts[1])
+	}
+}
+
+func writeAPI(w http.ResponseWriter, status int, result any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result})
+}
+
+func writeAPIError(w http.ResponseWriter, code int, description string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error_code": code, "description": description})
+}
+
+func (f *fakeTelegram) lastMessage() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.messages) == 0 {
+		return ""
+	}
+	return f.messages[len(f.messages)-1].Text
+}
+
+func (f *fakeTelegram) allMessages() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var b strings.Builder
+	for _, message := range f.messages {
+		b.WriteString(message.Text)
+		b.WriteString("\n---\n")
+	}
+	return b.String()
+}
+
+func (f *fakeTelegram) photoCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.photos)
+}
+
+func (f *fakeTelegram) photo(index int) sentPhoto {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.photos[index]
+}
+
+func (f *fakeTelegram) addFile(fileID string, data []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.files["files/"+fileID] = data
+}
+
+func (f *fakeTelegram) queueUpdate(update Update) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.updates = append(f.updates, update)
+}
+
+// ---------------------------------------------------------------------------
+// deterministic executor
+
+type fakeExecutor struct {
+	mu       sync.Mutex
+	requests []worker.ExecRequest
+}
+
+func (f *fakeExecutor) Run(ctx context.Context, req worker.ExecRequest) (worker.ExecResult, error) {
+	f.mu.Lock()
+	f.requests = append(f.requests, req)
+	f.mu.Unlock()
+	result := worker.ExecResult{TaskID: req.TaskID, BackendID: req.BackendID, Attempt: req.Attempt}
+	now := time.Now()
+	for nodeIndex, node := range req.Nodes {
+		for _, itemID := range req.Selection.Selected {
+			item, _ := req.Selection.Item(itemID)
+			measurement := model.Measurement{
+				TaskID: req.TaskID, NodeID: node.InstanceID, BackendID: req.BackendID,
+				ItemID: itemID, Kind: item.Kind, Unit: item.Unit, Direction: item.Direction,
+				Status: model.StatusSuccess, HasValue: true, TestedAt: now, Attempt: req.Attempt,
+			}
+			switch itemID {
+			case engine.ItemTCPPing:
+				if nodeIndex == 0 {
+					measurement.Value = 0 // valid zero must survive
+				} else {
+					measurement.Value = float64(10 + nodeIndex)
+				}
+			case engine.ItemDownload:
+				if nodeIndex == 2 {
+					measurement.Status = model.StatusFailed
+					measurement.HasValue = false
+					measurement.Message = "dial tcp 127.0.0.1:9: connection refused"
+				} else {
+					measurement.Value = 100.25
+				}
+			default:
+				measurement.Value = 1
+			}
+			result.Measurements = append(result.Measurements, measurement)
+		}
+	}
+	return result, nil
+}
+
+func (f *fakeExecutor) Status(ctx context.Context, taskID, backendID string, attempt int) (worker.ExecStatus, error) {
+	return worker.ExecStatus{State: worker.ExecUnknown}, nil
+}
+
+// ---------------------------------------------------------------------------
+// environment
+
+type botEnv struct {
+	t        *testing.T
+	ctrl     *control.Controller
+	api      *fakeTelegram
+	bot      *Bot
+	executor *fakeExecutor
+}
+
+func newBotEnv(t *testing.T, autoReport bool) *botEnv {
+	t.Helper()
+	api := newFakeTelegram(t)
+	executor := &fakeExecutor{}
+	ctrl, err := control.New(control.Config{
+		Path:         filepath.Join(t.TempDir(), "telegram.db"),
+		Admins:       []string{"100"},
+		AutoDispatch: false,
+		ExecutorFor: func(backend control.Backend) (worker.Executor, error) {
+			return executor, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("open control: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b1", Name: "本地", Kind: model.BackendLocal, State: model.BackendOnline,
+		Targets: []engine.Target{
+			{Purpose: "latency", URL: "http://127.0.0.1:9"},
+			{Purpose: "download", URL: "http://127.0.0.1:9/file", SizeBytes: 1024},
+		},
+	}); err != nil {
+		t.Fatalf("register backend: %v", err)
+	}
+	if _, err := ctrl.CreateUser(ctx, "100", control.UserInput{ID: "200", Name: "Alice"}); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	if _, err := ctrl.Grant(ctx, "100", "200"); err != nil {
+		t.Fatalf("grant user: %v", err)
+	}
+	client := NewClient(testToken, api.server.Client())
+	client.BaseURL = api.server.URL
+	bot, err := New(Config{
+		Controller: ctrl, Client: client, DisableAutoReport: !autoReport,
+		PollInterval: 10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("new bot: %v", err)
+	}
+	env := &botEnv{t: t, ctrl: ctrl, api: api, bot: bot, executor: executor}
+	t.Cleanup(func() {
+		bot.Close()
+		_ = ctrl.Close()
+	})
+	return env
+}
+
+func (e *botEnv) send(userID int64, text string) string {
+	e.t.Helper()
+	err := e.bot.HandleUpdate(context.Background(), Update{
+		UpdateID: 1,
+		Message: &Message{
+			MessageID: 1, From: &User{ID: userID, FirstName: "U"},
+			Chat: Chat{ID: userID, Type: "private"}, Text: text,
+		},
+	})
+	if err != nil {
+		e.t.Fatalf("handle %q: %v", text, err)
+	}
+	return e.api.lastMessage()
+}
+
+func (e *botEnv) sendDocument(userID int64, name string, data []byte) string {
+	e.t.Helper()
+	fileID := name + "-file"
+	e.api.addFile(fileID, data)
+	err := e.bot.HandleUpdate(context.Background(), Update{
+		UpdateID: 1,
+		Message: &Message{
+			MessageID: 1, From: &User{ID: userID, FirstName: "U"},
+			Chat:     Chat{ID: userID, Type: "private"},
+			Document: &Document{FileID: fileID, FileName: name, FileSize: int64(len(data))},
+		},
+	})
+	if err != nil {
+		e.t.Fatalf("handle document %q: %v", name, err)
+	}
+	return e.api.lastMessage()
+}
+
+func (e *botEnv) tasks(userID string) []model.TaskStatus {
+	e.t.Helper()
+	list, err := e.ctrl.Tasks(context.Background(), userID)
+	if err != nil {
+		e.t.Fatalf("list tasks: %v", err)
+	}
+	return list
+}
+
+func (e *botEnv) dispatch(taskID string) {
+	e.t.Helper()
+	if err := e.ctrl.DispatchTask(context.Background(), taskID); err != nil {
+		e.t.Fatalf("dispatch %s: %v", taskID, err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// tests
+
+func TestClientRejectsBadCredentialsAndSupportsPhoto(t *testing.T) {
+	api := newFakeTelegram(t)
+	ctx := context.Background()
+
+	good := NewClient(testToken, api.server.Client())
+	good.BaseURL = api.server.URL
+	if _, err := good.SendMessage(ctx, 7, "hello"); err != nil {
+		t.Fatalf("send message: %v", err)
+	}
+	if err := good.SendPhoto(ctx, 7, "report.png", []byte{0x89, 'P', 'N', 'G'}, "第 1/1 页"); err != nil {
+		t.Fatalf("send photo: %v", err)
+	}
+	if api.photoCount() != 1 || api.photo(0).Caption != "第 1/1 页" {
+		t.Fatalf("photo was not recorded: %+v", api.photo(0))
+	}
+	if !strings.HasPrefix(api.photo(0).Filename, "report") {
+		t.Fatalf("photo filename = %q", api.photo(0).Filename)
+	}
+
+	api.mu.Lock()
+	api.authFail = true
+	api.mu.Unlock()
+	bad := NewClient("bad-token", api.server.Client())
+	bad.BaseURL = api.server.URL
+	if _, err := bad.SendMessage(ctx, 7, "hello"); err == nil {
+		t.Fatal("bad credentials were accepted")
+	} else {
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != http.StatusUnauthorized {
+			t.Fatalf("bad credential error = %v", err)
+		}
+	}
+}
+
+func TestDetectInputClassifiesForms(t *testing.T) {
+	cases := []struct {
+		text string
+		kind model.InputKind
+	}{
+		{"https://example.com/sub?token=x", model.InputSubscriptionURL},
+		{nativeYAML, model.InputAuto},
+		{"ss://YWVzLTEyOC1nY206c2VjcmV0@127.0.0.1:8388#SS", model.InputAuto},
+	}
+	for _, tc := range cases {
+		req, ok := DetectInput(tc.text)
+		if !ok || req.Kind != tc.kind {
+			t.Fatalf("DetectInput(%.20q) = %+v ok=%v, want kind %s", tc.text, req, ok, tc.kind)
+		}
+	}
+	if _, ok := DetectInput("   "); ok {
+		t.Fatal("empty input was accepted")
+	}
+}
+
+func TestUnknownAndUnauthorizedUsersAreRejected(t *testing.T) {
+	env := newBotEnv(t, false)
+	ctx := context.Background()
+
+	reply := env.send(300, nativeYAML)
+	if !strings.Contains(reply, "未授权") || !strings.Contains(reply, "未注册") {
+		t.Fatalf("unknown user reply = %q", reply)
+	}
+	if len(env.tasks("100")) != 0 {
+		t.Fatal("unknown user created a task")
+	}
+
+	if _, err := env.ctrl.CreateUser(ctx, "100", control.UserInput{ID: "201", Name: "Bob"}); err != nil {
+		t.Fatal(err)
+	}
+	reply = env.send(201, nativeYAML)
+	if !strings.Contains(reply, "未授权") || !strings.Contains(reply, "没有测试权限") {
+		t.Fatalf("unauthorized user reply = %q", reply)
+	}
+
+	reply = env.send(200, "/grant 300")
+	if !strings.Contains(reply, "需要管理员权限") {
+		t.Fatalf("non-admin admin command reply = %q", reply)
+	}
+}
+
+func TestAuthorizedUserSubmitsSelectsRunsAndReceivesReport(t *testing.T) {
+	env := newBotEnv(t, false)
+
+	reply := env.send(200, nativeYAML)
+	if !strings.Contains(reply, "识别节点 4") {
+		t.Fatalf("input preview = %q", reply)
+	}
+	if !strings.Contains(strings.ToLower(reply), "native_yaml") {
+		t.Fatalf("preview did not report the detected input kind: %q", reply)
+	}
+
+	reply = env.send(200, "/filter exclude Excluded")
+	if !strings.Contains(reply, "排除 Excluded") {
+		t.Fatalf("filter reply = %q", reply)
+	}
+	reply = env.send(200, "/items latency.tcp,bandwidth.download")
+	if !strings.Contains(reply, "已选择 2 项") {
+		t.Fatalf("items reply = %q", reply)
+	}
+	reply = env.send(200, "/backends b1")
+	if !strings.Contains(reply, "已选择后端：b1") {
+		t.Fatalf("backends reply = %q", reply)
+	}
+	reply = env.send(200, "/preview")
+	if !strings.Contains(reply, "筛选后 3") {
+		t.Fatalf("filtered preview = %q", reply)
+	}
+
+	reply = env.send(200, "/run")
+	if !strings.Contains(reply, "任务已创建") {
+		t.Fatalf("run reply = %q", reply)
+	}
+	tasks := env.tasks("200")
+	if len(tasks) != 1 {
+		t.Fatalf("tasks = %d", len(tasks))
+	}
+	taskID := tasks[0].TaskID
+	env.dispatch(taskID)
+
+	reply = env.send(200, "/status")
+	if !strings.Contains(reply, "部分失败") || !strings.Contains(reply, "进度：6/6") {
+		t.Fatalf("status reply = %q", reply)
+	}
+
+	reply = env.send(200, "/report")
+	_ = reply // successful report delivery sends photos, not an extra text message
+	if env.api.photoCount() != 1 {
+		t.Fatalf("photos = %d, want 1", env.api.photoCount())
+	}
+	photo := env.api.photo(0)
+	if !strings.Contains(photo.Caption, taskID) || !strings.Contains(photo.Caption, "1/1") {
+		t.Fatalf("photo caption = %q", photo.Caption)
+	}
+	img, err := png.Decode(bytes.NewReader(photo.Data))
+	if err != nil {
+		t.Fatalf("report photo is not a PNG: %v", err)
+	}
+	if img.Bounds().Dx() != 1000 {
+		t.Fatalf("report width = %d", img.Bounds().Dx())
+	}
+
+	result, err := env.ctrl.Result(context.Background(), "200", taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Measurements) != 6 {
+		t.Fatalf("measurements = %d", len(result.Measurements))
+	}
+	zero, ok := result.Find("yaml-0001", engine.ItemTCPPing, "b1")
+	if !ok || !zero.HasValue || zero.Value != 0 || zero.Status != model.StatusSuccess {
+		t.Fatalf("valid zero was not preserved in the shared record: %+v", zero)
+	}
+	failed, ok := result.Find("yaml-0003", engine.ItemDownload, "b1")
+	if !ok || failed.Status != model.StatusFailed || !strings.Contains(failed.Message, "connection refused") {
+		t.Fatalf("failure was not preserved: %+v", failed)
+	}
+
+	lines := report.AllLines(result.ResultSet, report.Options{PageSize: 20})
+	text := joinLines(lines)
+	for _, want := range []string{
+		"TCP 延迟：成功 0.00 ms",
+		"下载速度：失败（dial tcp 127.0.0.1:9: connection refused）",
+		"未选择：内核版本",
+		"不可用：",
+		"Netflix",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("report does not match the API record, missing %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestSubscriptionShareLinkAndBase64Inputs(t *testing.T) {
+	env := newBotEnv(t, false)
+
+	subscription := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/yaml")
+		_, _ = io.WriteString(w, nativeYAML)
+	}))
+	t.Cleanup(subscription.Close)
+
+	reply := env.send(200, subscription.URL+"/sub?token=secret")
+	if !strings.Contains(reply, "识别节点 4") || !strings.Contains(reply, "subscription_url") {
+		t.Fatalf("subscription reply = %q", reply)
+	}
+	if strings.Contains(reply, "secret") {
+		t.Fatalf("subscription preview leaked the URL secret: %q", reply)
+	}
+
+	ssUser := base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:secret"))
+	reply = env.send(200, "ss://"+ssUser+"@127.0.0.1:8388#SS-1")
+	if !strings.Contains(reply, "识别节点 1") || !strings.Contains(reply, "share_links") {
+		t.Fatalf("share link reply = %q", reply)
+	}
+
+	encoded := base64.StdEncoding.EncodeToString([]byte(nativeYAML))
+	reply = env.send(200, encoded)
+	if !strings.Contains(reply, "识别节点 4") || !strings.Contains(reply, "base64_file") {
+		t.Fatalf("base64 text reply = %q", reply)
+	}
+
+	reply = env.sendDocument(200, "nodes.b64", []byte(encoded))
+	if !strings.Contains(reply, "识别节点 4") || !strings.Contains(reply, "base64_file") {
+		t.Fatalf("base64 document reply = %q", reply)
+	}
+
+	reply = env.sendDocument(200, "nodes.yaml", []byte(nativeYAML))
+	if !strings.Contains(reply, "识别节点 4") || !strings.Contains(reply, "native_yaml") {
+		t.Fatalf("YAML document reply = %q", reply)
+	}
+}
+
+func TestAdminGrantRevokeBackendAndScripts(t *testing.T) {
+	env := newBotEnv(t, false)
+
+	if reply := env.send(100, "/grant 300"); !strings.Contains(reply, "已授权用户 300") {
+		t.Fatalf("grant reply = %q", reply)
+	}
+	if reply := env.send(300, nativeYAML); !strings.Contains(reply, "识别节点 4") {
+		t.Fatalf("granted user was rejected: %q", reply)
+	}
+	if reply := env.send(100, "/revoke 300"); !strings.Contains(reply, "已撤销用户 300") {
+		t.Fatalf("revoke reply = %q", reply)
+	}
+	if reply := env.send(300, nativeYAML); !strings.Contains(reply, "没有测试权限") {
+		t.Fatalf("revoked user was not rejected: %q", reply)
+	}
+
+	if reply := env.send(100, "/backend_add b2 备用 local latency=http://127.0.0.1:9"); !strings.Contains(reply, "后端 b2 已注册") || !strings.Contains(reply, "目标 1") {
+		t.Fatalf("backend add reply = %q", reply)
+	}
+	if reply := env.send(100, "/backend_add b5 错误 local bogus=http://x"); !strings.Contains(reply, "未知目标类型") {
+		t.Fatalf("unknown target reply = %q", reply)
+	}
+	if reply := env.send(100, "/backend_state b2 offline"); !strings.Contains(reply, "offline") {
+		t.Fatalf("backend state reply = %q", reply)
+	}
+	backends, err := env.ctrl.Backends(context.Background(), "100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundOffline := false
+	for _, backend := range backends {
+		if backend.ID == "b2" && backend.State == model.BackendOffline {
+			foundOffline = true
+		}
+	}
+	if !foundOffline {
+		t.Fatalf("backend state was not updated: %+v", backends)
+	}
+
+	if reply := env.send(100, "/scripts"); !strings.Contains(reply, engine.ExampleExportScriptID) {
+		t.Fatalf("scripts reply = %q", reply)
+	}
+	if reply := env.send(100, "/script_enable "+engine.ExampleExportScriptID); !strings.Contains(reply, "已启用") {
+		t.Fatalf("script enable reply = %q", reply)
+	}
+	env.send(200, nativeYAML)
+	if reply := env.send(200, "/items"); !strings.Contains(reply, "script.example_export") {
+		t.Fatalf("enabled script was not offered to users: %q", reply)
+	}
+	if reply := env.send(100, "/script_disable "+engine.ExampleExportScriptID); !strings.Contains(reply, "已停用") {
+		t.Fatalf("script disable reply = %q", reply)
+	}
+	env.send(200, nativeYAML)
+	if reply := env.send(200, "/items"); strings.Contains(reply, "script.example_export") {
+		t.Fatalf("disabled script was still offered to users: %q", reply)
+	}
+	if reply := env.send(200, "/backend_add b3 越权 local"); !strings.Contains(reply, "需要管理员权限") {
+		t.Fatalf("non-admin backend reply = %q", reply)
+	}
+}
+
+func TestRuleSaveSubmitAndRetestKeepConditions(t *testing.T) {
+	env := newBotEnv(t, false)
+
+	env.send(200, nativeYAML)
+	env.send(200, "/filter exclude Excluded")
+	env.send(200, "/items latency.tcp,bandwidth.download")
+	env.send(200, "/backends b1")
+	reply := env.send(200, "/rule_save 规则A")
+	if !strings.Contains(reply, "规则已保存") {
+		t.Fatalf("rule save reply = %q", reply)
+	}
+	rules, err := env.ctrl.Rules(context.Background(), "200")
+	if err != nil || len(rules) != 1 {
+		t.Fatalf("rules = %+v err=%v", rules, err)
+	}
+	ruleID := rules[0].ID
+
+	if reply := env.send(200, "/run"); !strings.Contains(reply, "任务已创建") {
+		t.Fatalf("run reply = %q", reply)
+	}
+	first := env.tasks("200")[0]
+	if reply := env.send(200, "/retest "+first.TaskID); !strings.Contains(reply, "已按原条件复测") {
+		t.Fatalf("retest reply = %q", reply)
+	}
+	if reply := env.send(200, "/rule_run "+ruleID); !strings.Contains(reply, "已按规则发起任务") {
+		t.Fatalf("rule run reply = %q", reply)
+	}
+	tasks := env.tasks("200")
+	if len(tasks) != 3 {
+		t.Fatalf("tasks = %d, want 3", len(tasks))
+	}
+	for _, task := range tasks {
+		result, err := env.ctrl.Result(context.Background(), "200", task.TaskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.NodeOrder) != 3 {
+			t.Fatalf("task %s nodes = %d, filter was not reused", task.TaskID, len(result.NodeOrder))
+		}
+		if strings.Join(result.SelectedItems, ",") != "latency.tcp,bandwidth.download" {
+			t.Fatalf("task %s items = %v", task.TaskID, result.SelectedItems)
+		}
+		if strings.Join(result.Backends, ",") != "b1" {
+			t.Fatalf("task %s backends = %v", task.TaskID, result.Backends)
+		}
+	}
+}
+
+func TestAutomaticReportAfterTerminalState(t *testing.T) {
+	env := newBotEnv(t, true)
+	env.send(200, nativeYAML)
+	env.send(200, "/items latency.tcp")
+	env.send(200, "/backends b1")
+	if reply := env.send(200, "/run"); !strings.Contains(reply, "任务已创建") {
+		t.Fatalf("run reply = %q", reply)
+	}
+	env.dispatch(env.tasks("200")[0].TaskID)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for env.api.photoCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if env.api.photoCount() == 0 {
+		t.Fatal("automatic report was not delivered after the task became terminal")
+	}
+}
+
+func TestRunLongPollsAndAdvancesOffset(t *testing.T) {
+	env := newBotEnv(t, false)
+	env.api.queueUpdate(Update{UpdateID: 42, Message: &Message{
+		MessageID: 1, From: &User{ID: 200}, Chat: Chat{ID: 200, Type: "private"}, Text: "/whoami",
+	}})
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	if err := env.bot.Run(ctx); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if env.bot.Offset() != 43 {
+		t.Fatalf("offset = %d, want 43", env.bot.Offset())
+	}
+	if !strings.Contains(env.api.allMessages(), "用户 ID：200") {
+		t.Fatalf("queued update was not processed: %q", env.api.allMessages())
+	}
+}
+
+func joinLines(lines []report.Line) string {
+	var b strings.Builder
+	for _, line := range lines {
+		b.WriteString(line.Text)
+		b.WriteString("\n")
+	}
+	return b.String()
+}

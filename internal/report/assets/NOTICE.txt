@@ -1,0 +1,10 @@
+Noto Sans SC (variable) is used as the embedded CJK report font.
+
+Font: NotoSansSC-VF.ttf
+Project: Noto Sans SC (Google / Adobe)
+License: SIL Open Font License, Version 1.1
+License URL: https://openfontlicense.org/open-font-license-official-text/
+Source: https://fonts.google.com/noto/specimen/Noto+Sans+SC
+
+The font file is embedded as a binary package asset only. TideEcho does not
+modify the font. Reports are rendered offline without any font service.

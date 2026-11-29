@@ -1,0 +1,289 @@
+package report
+
+import (
+	"bytes"
+	"fmt"
+	"image/color"
+	"image/png"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/model"
+)
+
+func TestEmbeddedFontRendersChinese(t *testing.T) {
+	face, err := loadedFont()
+	if err != nil {
+		t.Fatalf("parse embedded font: %v", err)
+	}
+	han := face.glyphIndex('香')
+	if han == 0 {
+		t.Fatal("embedded font has no glyph for 香")
+	}
+	ascii := face.glyphIndex('A')
+	if ascii == 0 {
+		t.Fatal("embedded font has no glyph for A")
+	}
+	hanMask := face.mask(han, 20)
+	asciiMask := face.mask(ascii, 20)
+	if ink(hanMask) == 0 {
+		t.Fatal("Chinese glyph rasterized to an empty mask")
+	}
+	if ink(asciiMask) == 0 {
+		t.Fatal("ASCII glyph rasterized to an empty mask")
+	}
+	if bytes.Equal(hanMask.alpha, asciiMask.alpha) && hanMask.w == asciiMask.w && hanMask.h == asciiMask.h {
+		t.Fatal("Chinese and ASCII glyph masks are identical")
+	}
+	if face.measure("节点报告", 16) <= 0 {
+		t.Fatal("measure returned no advance for Chinese text")
+	}
+}
+
+func TestDisplayValueKeepsUnitsAndZero(t *testing.T) {
+	cases := []struct {
+		name string
+		m    model.Measurement
+		want string
+	}{
+		{"zero ms stays a value", model.Measurement{Unit: model.UnitMillisecond, HasValue: true, Value: 0, Status: model.StatusSuccess}, "0.00 ms"},
+		{"latency rounding", model.Measurement{Unit: model.UnitMillisecond, HasValue: true, Value: 12.345}, "12.35 ms"},
+		{"download", model.Measurement{Unit: model.UnitMegabit, HasValue: true, Value: 123.456}, "123.46 Mbps"},
+		{"percent", model.Measurement{Unit: model.UnitPercent, HasValue: true, Value: 33.333}, "33.33%"},
+		{"bool true", model.Measurement{Unit: model.UnitBoolean, HasValue: true, Value: 1}, "是"},
+		{"bool false is a valid zero", model.Measurement{Unit: model.UnitBoolean, HasValue: true, Value: 0}, "否"},
+		{"text observation", model.Measurement{Unit: model.UnitText, HasText: true, Text: "US"}, "US"},
+		{"failed has no display value", model.Measurement{Unit: model.UnitMillisecond, Status: model.StatusFailed, Message: "dial failed"}, ""},
+	}
+	for _, tc := range cases {
+		if got := DisplayValue(tc.m); got != tc.want {
+			t.Errorf("%s: DisplayValue = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestLinesDistinguishZeroUnselectedAndFailed(t *testing.T) {
+	result := sampleResult()
+	lines := AllLines(result, Options{PageSize: 10})
+	var text strings.Builder
+	for _, line := range lines {
+		text.WriteString(line.Text)
+		text.WriteString("\n")
+	}
+	all := text.String()
+	for _, want := range []string{
+		"TCP 延迟：成功 0.00 ms",
+		"下载速度：失败（dial tcp 127.0.0.1:9: connection refused）",
+		"未选择：Netflix 可用性",
+	} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("report lines missing %q:\n%s", want, all)
+		}
+	}
+	if !hasLine(lines, "TCP 延迟：成功 0.00 ms", "success", model.StatusSuccess) {
+		t.Fatal("valid zero was not rendered as a successful value")
+	}
+	if !hasLine(lines, "下载速度：失败", "failure", model.StatusFailed) {
+		t.Fatal("failure was not rendered as a failure")
+	}
+	if !hasLine(lines, "未选择：", "muted", "") {
+		t.Fatal("unselected items were not rendered as an unselected summary")
+	}
+}
+
+func TestRenderPagesProducesPNGWithExpectedSizeAndColors(t *testing.T) {
+	pages, err := RenderPages(sampleResult(), Options{PageSize: 10, Now: time.Unix(0, 0).UTC()})
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if len(pages) != 1 {
+		t.Fatalf("pages = %d, want 1", len(pages))
+	}
+	if !bytes.HasPrefix(pages[0].PNG, []byte{0x89, 'P', 'N', 'G'}) {
+		t.Fatal("output is not a PNG")
+	}
+	img, err := png.Decode(bytes.NewReader(pages[0].PNG))
+	if err != nil {
+		t.Fatalf("decode PNG: %v", err)
+	}
+	if img.Bounds().Dx() != pageWidth {
+		t.Fatalf("width = %d, want %d", img.Bounds().Dx(), pageWidth)
+	}
+	if img.Bounds().Dy() < pageMinH {
+		t.Fatalf("height = %d, want >= %d", img.Bounds().Dy(), pageMinH)
+	}
+	green, red, inked := 0, 0, 0
+	for y := 0; y < img.Bounds().Dy(); y++ {
+		for x := 0; x < img.Bounds().Dx(); x++ {
+			c := color.RGBAModel.Convert(img.At(x, y)).(color.RGBA)
+			if c.R < 250 || c.G < 250 || c.B < 250 {
+				inked++
+			}
+			if c.G > 80 && c.G > c.R+30 && c.G > c.B+30 {
+				green++
+			}
+			if c.R > 120 && c.R > c.G+40 && c.R > c.B+40 {
+				red++
+			}
+		}
+	}
+	if inked < 500 {
+		t.Fatalf("rendered image has only %d non-white pixels", inked)
+	}
+	if green == 0 {
+		t.Fatal("no green success text was rendered")
+	}
+	if red == 0 {
+		t.Fatal("no red failure text was rendered")
+	}
+}
+
+func TestPaginationSplitsNodesAcrossImages(t *testing.T) {
+	result := sampleResult()
+	result.NodeOrder = nil
+	result.NodeNames = map[string]string{}
+	result.Measurements = nil
+	for i := 0; i < 45; i++ {
+		id := "node-" + pad2(i)
+		result.NodeOrder = append(result.NodeOrder, id)
+		result.NodeNames[id] = "节点" + pad2(i)
+		for _, itemID := range result.SelectedItems {
+			result.Measurements = append(result.Measurements, model.Measurement{
+				TaskID: result.TaskID, NodeID: id, BackendID: "b1", ItemID: itemID,
+				Kind: model.MetricLatency, Unit: model.UnitMillisecond,
+				Status: model.StatusSuccess, HasValue: true, Value: float64(i),
+			})
+		}
+	}
+	pages, err := RenderPages(result, Options{PageSize: 20})
+	if err != nil {
+		t.Fatalf("render pages: %v", err)
+	}
+	if len(pages) != 3 {
+		t.Fatalf("pages = %d, want 3", len(pages))
+	}
+	views := BuildViews(result, Options{PageSize: 20})
+	if len(views) != 3 {
+		t.Fatalf("views = %d", len(views))
+	}
+	page0 := lineText(Lines(views[0]))
+	if !strings.Contains(page0, "第 1/3 页") || !strings.Contains(page0, "节点00") || strings.Contains(page0, "节点20") {
+		t.Fatalf("page 0 content is wrong:\n%s", page0)
+	}
+	page2 := lineText(Lines(views[2]))
+	if !strings.Contains(page2, "第 3/3 页") || !strings.Contains(page2, "节点44") || strings.Contains(page2, "节点39") {
+		t.Fatalf("page 2 content is wrong:\n%s", page2)
+	}
+	for i, page := range pages {
+		if page.Index != i || page.Total != 3 {
+			t.Fatalf("page meta = %+v", page)
+		}
+		if _, err := png.Decode(bytes.NewReader(page.PNG)); err != nil {
+			t.Fatalf("page %d is not a PNG: %v", i, err)
+		}
+	}
+}
+
+func TestRenderEmptyResultAndLongFailureReason(t *testing.T) {
+	result := model.ResultSet{
+		TaskID: "task-empty", State: model.TaskFailed,
+		Failure: &model.Failure{Code: "empty_node_set", Message: "没有可用的节点"},
+	}
+	pages, err := RenderPages(result, Options{})
+	if err != nil {
+		t.Fatalf("render empty: %v", err)
+	}
+	if len(pages) != 1 {
+		t.Fatalf("pages = %d, want 1", len(pages))
+	}
+	if !strings.Contains(lineText(AllLines(result, Options{})), "没有可用的节点") {
+		t.Fatal("task failure reason missing from empty report")
+	}
+
+	long := model.ResultSet{
+		TaskID: "task-long", State: model.TaskPartial,
+		NodeOrder: []string{"n1"}, NodeNames: map[string]string{"n1": "名字很长的节点"},
+		Backends: []string{"b1"}, SelectedItems: []string{"bandwidth.download"},
+		Selection: model.ItemSelection{
+			Selected: []string{"bandwidth.download"},
+			Offered:  []model.TestItem{{ID: "bandwidth.download", Label: "下载速度", Kind: model.MetricDownload, Unit: model.UnitMegabit, Enabled: true}},
+		},
+		Measurements: []model.Measurement{{
+			TaskID: "task-long", NodeID: "n1", BackendID: "b1", ItemID: "bandwidth.download",
+			Unit: model.UnitMegabit, Status: model.StatusFailed,
+			Message: strings.Repeat("节点拨号失败原因很长", 20),
+		}},
+	}
+	pages, err = RenderPages(long, Options{PageSize: 5})
+	if err != nil {
+		t.Fatalf("render long reason: %v", err)
+	}
+	img, err := png.Decode(bytes.NewReader(pages[0].PNG))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if img.Bounds().Dy() <= pageMinH {
+		t.Fatalf("wrapped long reason did not grow the image: height=%d", img.Bounds().Dy())
+	}
+}
+
+func sampleResult() model.ResultSet {
+	offered := []model.TestItem{
+		{ID: "latency.tcp", Label: "TCP 延迟", Kind: model.MetricLatency, Unit: model.UnitMillisecond, Enabled: true},
+		{ID: "bandwidth.download", Label: "下载速度", Kind: model.MetricDownload, Unit: model.UnitMegabit, Enabled: true},
+		{ID: "service.netflix", Label: "Netflix 可用性", Kind: model.MetricService, Unit: model.UnitText, Enabled: true},
+	}
+	return model.ResultSet{
+		TaskID: "task-1", State: model.TaskPartial,
+		NodeOrder: []string{"n1"}, NodeNames: map[string]string{"n1": "香港 01"},
+		Backends:      []string{"b1"},
+		SelectedItems: []string{"latency.tcp", "bandwidth.download"},
+		Selection: model.ItemSelection{
+			Selected: []string{"latency.tcp", "bandwidth.download"}, Offered: offered,
+		},
+		Measurements: []model.Measurement{
+			{TaskID: "task-1", NodeID: "n1", BackendID: "b1", ItemID: "latency.tcp",
+				Kind: model.MetricLatency, Unit: model.UnitMillisecond, Status: model.StatusSuccess,
+				HasValue: true, Value: 0},
+			{TaskID: "task-1", NodeID: "n1", BackendID: "b1", ItemID: "bandwidth.download",
+				Kind: model.MetricDownload, Unit: model.UnitMegabit, Status: model.StatusFailed,
+				Message: "dial tcp 127.0.0.1:9: connection refused"},
+		},
+	}
+}
+
+func hasLine(lines []Line, contains, kind string, status model.MeasurementStatus) bool {
+	for _, line := range lines {
+		if !strings.Contains(line.Text, contains) || line.Kind != kind {
+			continue
+		}
+		if status != "" && line.Status != status {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func lineText(lines []Line) string {
+	var b strings.Builder
+	for _, line := range lines {
+		b.WriteString(line.Text)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+func ink(mask *glyphMask) int {
+	if mask == nil {
+		return 0
+	}
+	total := 0
+	for _, a := range mask.alpha {
+		total += int(a)
+	}
+	return total
+}
+
+func pad2(i int) string { return fmt.Sprintf("%02d", i) }
