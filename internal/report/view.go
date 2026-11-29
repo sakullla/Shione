@@ -115,7 +115,7 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 			name = nodeID
 		}
 		node := model.NodeView{NodeID: nodeID, Name: name}
-		observed, failed := false, false
+		observed, failed, missing := false, false, false
 		for _, itemID := range selected {
 			label, unit, direction, kind := itemMeta(result.Selection, itemID)
 			for _, backendID := range backends {
@@ -145,15 +145,22 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 				} else {
 					metric.Status = StatusMissing
 					metric.Reason = "无结果：后端未返回该项"
+					missing = true
 				}
 				node.Metrics = append(node.Metrics, metric)
 			}
 		}
+		// A node only reads as successful when every selected item was
+		// observed; any failed item makes it partial (mixed) or failed, so a
+		// dead node with only the kernel probe succeeding is not reported as a
+		// healthy node (R2 failure attribution readability).
 		switch {
-		case observed:
+		case observed && !failed && !missing:
 			node.State = model.StatusSuccess
-		case failed:
+		case failed && !observed:
 			node.State = model.StatusFailed
+		case failed && observed:
+			node.State = model.StatusPartial
 		default:
 			node.State = model.StatusUnknown
 		}
@@ -323,6 +330,8 @@ func StatusLabel(status model.MeasurementStatus) string {
 		return "跳过"
 	case model.StatusUnknown:
 		return "未知"
+	case model.StatusPartial:
+		return "部分失败"
 	case StatusUnselected:
 		return "未选择"
 	case StatusMissing:
@@ -380,7 +389,18 @@ func Lines(view model.ReportView) []Line {
 	}
 
 	for _, node := range view.Nodes {
-		out = append(out, Line{Text: "节点：" + node.Name + "（" + node.NodeID + "）", Kind: "heading", Status: node.State})
+		kind := "heading"
+		switch node.State {
+		case model.StatusFailed:
+			kind = "failure"
+		case model.StatusPartial:
+			kind = "warning"
+		}
+		heading := "节点：" + node.Name + "（" + node.NodeID + "）"
+		if node.State == model.StatusPartial || node.State == model.StatusFailed {
+			heading += " — " + StatusLabel(node.State)
+		}
+		out = append(out, Line{Text: heading, Kind: kind, Status: node.State})
 		for _, metric := range node.Metrics {
 			out = append(out, metricLine(metric, multiBackend))
 		}

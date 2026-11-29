@@ -42,6 +42,9 @@ const (
 	StatusSkipped     MeasurementStatus = "skipped"
 	StatusRestricted  MeasurementStatus = "restricted"
 	StatusUnknown     MeasurementStatus = "unknown"
+	// StatusPartial marks a node-level summary where some selected items
+	// succeeded and others failed; per-item measurements keep their own state.
+	StatusPartial MeasurementStatus = "partial"
 )
 
 // MetricKind groups metrics by their test category.

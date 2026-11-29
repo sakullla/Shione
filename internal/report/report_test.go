@@ -92,6 +92,50 @@ func TestLinesDistinguishZeroUnselectedAndFailed(t *testing.T) {
 	}
 }
 
+func TestNodeStateReflectsItemOutcomes(t *testing.T) {
+	// Mixed success + failure on the same node must read as partial, not
+	// success: a dead node whose only kernel probe succeeded must not look
+	// healthy when every selected detection item failed.
+	cases := []struct {
+		name      string
+		statuses  []model.MeasurementStatus
+		want      model.MeasurementStatus
+		wantLabel string
+	}{
+		{"all success", []model.MeasurementStatus{model.StatusSuccess, model.StatusSuccess}, model.StatusSuccess, ""},
+		{"mixed", []model.MeasurementStatus{model.StatusSuccess, model.StatusFailed}, model.StatusPartial, "部分失败"},
+		{"all failed", []model.MeasurementStatus{model.StatusFailed, model.StatusTimeout}, model.StatusFailed, "失败"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rs := sampleResult()
+			rs.Measurements = rs.Measurements[:0]
+			for i, id := range rs.SelectedItems {
+				rs.Measurements = append(rs.Measurements, model.Measurement{
+					TaskID: "task-1", NodeID: "n1", BackendID: "b1", ItemID: id,
+					Status: tc.statuses[i], HasValue: tc.statuses[i] == model.StatusSuccess,
+				})
+			}
+			view := BuildView(rs, model.Page{Index: 0, Size: 10}, Options{Now: time.Unix(0, 0).UTC()})
+			if len(view.Nodes) != 1 || view.Nodes[0].State != tc.want {
+				t.Fatalf("node state = %v, want %v", view.Nodes[0].State, tc.want)
+			}
+			if tc.wantLabel != "" {
+				lines := Lines(view)
+				var found bool
+				for _, line := range lines {
+					if strings.HasPrefix(line.Text, "节点：") && strings.Contains(line.Text, tc.wantLabel) {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("heading missing label %q:\n%s", tc.wantLabel, lineText(lines))
+				}
+			}
+		})
+	}
+}
+
 func TestRenderPagesProducesPNGWithExpectedSizeAndColors(t *testing.T) {
 	pages, err := RenderPages(sampleResult(), Options{PageSize: 10, Now: time.Unix(0, 0).UTC()})
 	if err != nil {

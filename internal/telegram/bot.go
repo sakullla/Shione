@@ -349,6 +349,24 @@ func (b *Bot) refreshPreview(ctx context.Context, sess *session) (control.Previe
 	return preview, nil
 }
 
+// effectiveItems resolves the concrete item ids a submission would run: an
+// explicit choice is returned as is, while "all" (ItemsKnown and nil Items)
+// expands to the currently available offered items in screen order. Callers
+// submit these ids so the screen, the task and a saved rule agree, and an
+// empty result means nothing is runnable under the current targets.
+func effectiveItems(sess *session) []string {
+	if sess.ItemsKnown && sess.Items == nil {
+		out := make([]string, 0, len(sess.Offered))
+		for _, item := range sess.Offered {
+			if item.Enabled {
+				out = append(out, item.ID)
+			}
+		}
+		return out
+	}
+	return sess.Items
+}
+
 // intersectAvailable removes ids the current selection marks unavailable, so
 // a forced selection can never contain an item control would reject.
 func intersectAvailable(ids []string, offered []model.TestItem) []string {
@@ -658,12 +676,13 @@ func (b *Bot) handleRun(ctx context.Context, sess *session) error {
 	if err := b.ensureFresh(ctx, sess); err != nil {
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
-	if len(sess.Items) == 0 {
+	items := effectiveItems(sess)
+	if len(items) == 0 {
 		return b.reply(ctx, sess.ChatID, "当前没有可用的检测项（后端目标可能不足）。管理员可用 /backend_add 增加目标，再用 /items 查看。")
 	}
 	params := sess.Params
 	status, err := b.ctrl.Submit(ctx, sess.Actor, control.SubmitRequest{
-		Input: *sess.Input, Filter: sess.Filter, Items: sess.Items,
+		Input: *sess.Input, Filter: sess.Filter, Items: items,
 		Backends: backends, Params: &params,
 	})
 	if err != nil {
@@ -800,12 +819,13 @@ func (b *Bot) handleRuleSave(ctx context.Context, sess *session, args string) er
 	if err := b.ensureFresh(ctx, sess); err != nil {
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
-	if len(sess.Items) == 0 {
+	items := effectiveItems(sess)
+	if len(items) == 0 {
 		return b.reply(ctx, sess.ChatID, "当前没有可用的检测项，无法保存规则。")
 	}
 	params := sess.Params
 	rule, err := b.ctrl.SaveRule(ctx, sess.Actor, control.RuleInput{
-		Name: name, Filter: sess.Filter, Items: sess.Items,
+		Name: name, Filter: sess.Filter, Items: items,
 		Backends: backends, Params: &params,
 	})
 	if err != nil {
@@ -944,8 +964,6 @@ func (b *Bot) handleBackendAdd(ctx context.Context, sess *session, args string) 
 	}
 	msg := fmt.Sprintf("后端 %s 已注册：%s（%s，状态 %s，目标 %d）",
 		backend.ID, backend.Name, backend.Kind, backend.State, len(backend.Targets))
-	if sess.Input != nil {
-	}
 	if sess.Input != nil {
 		// Target availability decides which items are offered; refresh the
 		// selection screen so /items and /run use the new capability.

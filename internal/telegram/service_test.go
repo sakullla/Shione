@@ -132,6 +132,31 @@ func TestFilterRefreshesSelectionBeforeRun(t *testing.T) {
 	}
 }
 
+// TestRuleSaveAllItemsPersistsConcreteItems covers an "all" selection: the rule
+// must store the concrete available items, not an empty list (the screen shows
+// a non-zero item count and /rule_run can reuse the rule).
+func TestRuleSaveAllItemsPersistsConcreteItems(t *testing.T) {
+	env := newBotEnv(t, false)
+	env.send(200, nativeYAML)
+	env.send(200, "/backends b1")
+	if reply := env.send(200, "/items all"); !strings.Contains(reply, "已选择全部") {
+		t.Fatalf("items all reply = %q", reply)
+	}
+	if reply := env.send(200, "/rule_save 全部规则"); !strings.Contains(reply, "规则已保存") {
+		t.Fatalf("rule save reply = %q", reply)
+	}
+	rules, err := env.ctrl.Rules(context.Background(), "200")
+	if err != nil || len(rules) != 1 {
+		t.Fatalf("rules = %+v err=%v", rules, err)
+	}
+	if len(rules[0].Items) == 0 {
+		t.Fatalf("rule saved an empty item list after /items all")
+	}
+	if reply := env.send(200, "/rule_run "+rules[0].ID); !strings.Contains(reply, "已按规则发起任务") {
+		t.Fatalf("rule run reply after all-items save = %q", reply)
+	}
+}
+
 // TestItemsPreselectMatchesSubmissionOnLimitedBackend covers the R1 failure
 // boundary: availability comes from control's selection for the selected
 // backend, unavailable items cannot be chosen, and the preselected screen is
