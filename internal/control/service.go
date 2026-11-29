@@ -303,6 +303,11 @@ func (c *Controller) RegisterBackend(ctx context.Context, actorID string, in Bac
 	if kind == model.BackendRemote && strings.TrimSpace(in.Address) == "" {
 		return Backend{}, requestError(CodeInvalid, "remote backend requires an address")
 	}
+	if problems := validateBackendTargets(in.Targets); len(problems) > 0 {
+		return Backend{}, &RequestError{
+			Code: CodeInvalid, Message: "invalid backend targets", Details: problems,
+		}
+	}
 	kernel := in.Kernel
 	if kernel.Name == "" && kind == model.BackendLocal {
 		kernel = engine.KernelVersion()
@@ -336,6 +341,50 @@ func validBackendState(state model.BackendState) bool {
 	return false
 }
 
+// backendTargetPurposes mirrors the purpose values the engine understands.
+// engine.targetPurpose is not exported, so control cannot construct or compare
+// against the constants directly; keep this list in sync until the engine
+// exposes an exported validator.
+var backendTargetPurposes = map[string]bool{
+	"latency":    true,
+	"download":   true,
+	"upload":     true,
+	"entry_echo": true,
+	"exit_echo":  true,
+	"udp_echo":   true,
+	"dns":        true,
+	"ip_risk":    true,
+	"speedtest":  true,
+	"ssh":        true,
+	"service":    true,
+}
+
+// validateBackendTargets rejects targets the engine would silently ignore. It
+// returns redaction-safe problem descriptions.
+func validateBackendTargets(targets []engine.Target) []string {
+	var problems []string
+	for _, target := range targets {
+		if !backendTargetPurposes[string(target.Purpose)] {
+			problems = append(problems, fmt.Sprintf("target purpose %q is not supported", importer.Redact(string(target.Purpose))))
+		}
+	}
+	for _, err := range engine.ValidateTargets(targets) {
+		problems = append(problems, importer.Redact(err.Error()))
+	}
+	return problems
+}
+
+// redactFailure returns a copy of failure with its message redacted. Callers
+// must use this before storing or returning backend observations.
+func redactFailure(failure *model.Failure) *model.Failure {
+	if failure == nil {
+		return nil
+	}
+	redacted := *failure
+	redacted.Message = importer.Redact(redacted.Message)
+	return &redacted
+}
+
 // Heartbeat records a backend state observation (administrator only).
 func (c *Controller) Heartbeat(ctx context.Context, actorID, backendID string, state model.BackendState, failure *model.Failure) (BackendView, error) {
 	if _, err := c.requireAdmin(actorID); err != nil {
@@ -350,7 +399,7 @@ func (c *Controller) Heartbeat(ctx context.Context, actorID, backendID string, s
 	}
 	now := c.now()
 	backend.State = state
-	backend.Failure = failure
+	backend.Failure = redactFailure(failure)
 	if state == model.BackendOnline || state == model.BackendDegraded {
 		backend.LastSeen = now
 	}
@@ -380,7 +429,7 @@ func (c *Controller) Backends(ctx context.Context, actorID string) ([]BackendVie
 func backendView(b Backend) BackendView {
 	return BackendView{
 		ID: b.ID, Name: b.Name, Kind: b.Kind, State: b.State,
-		Kernel: b.Kernel, LastSeen: b.LastSeen, Failure: b.Failure,
+		Kernel: b.Kernel, LastSeen: b.LastSeen, Failure: redactFailure(b.Failure),
 	}
 }
 
@@ -478,9 +527,12 @@ func redactedInput(in InputRequest, actual model.InputKind) model.InputSpec {
 }
 
 // buildSelection builds the control-level selection catalog from the native
-// specs and the currently enabled scripts. Per-backend target availability is
-// evaluated by the engine at execution and recorded as that item's failure.
-func (c *Controller) buildSelection(ctx context.Context, requested []string) (model.ItemSelection, []string, error) {
+// specs and the currently enabled scripts. When the selected backends are all
+// local, their configured targets are used through engine.BuildSelection so an
+// item no backend can run is offered as disabled instead of failing later.
+// Remote backends carry their own target configuration, so item availability
+// cannot be decided here and the static catalog is used.
+func (c *Controller) buildSelection(ctx context.Context, requested []string, backendIDs []string) (model.ItemSelection, []string, error) {
 	scripts, err := c.store.listScripts()
 	if err != nil {
 		return model.ItemSelection{}, nil, err
@@ -489,11 +541,20 @@ func (c *Controller) buildSelection(ctx context.Context, requested []string) (mo
 	for _, script := range scripts {
 		modelScripts = append(modelScripts, script.Script)
 	}
+	availability, known := c.backendItemAvailability(backendIDs)
 	selection := model.ItemSelection{}
 	found := map[string]bool{}
 	for _, spec := range engine.StaticSpecs() {
-		selection.Offered = append(selection.Offered, spec.TestItem)
-		found[spec.TestItem.ID] = true
+		item := spec.TestItem
+		if known {
+			if resolved, ok := availability[item.ID]; ok {
+				item = resolved
+			} else {
+				item.Enabled = false
+			}
+		}
+		selection.Offered = append(selection.Offered, item)
+		found[item.ID] = true
 	}
 	for _, script := range modelScripts {
 		if !script.Enabled || script.ItemID == "" || found[script.ItemID] {
@@ -533,6 +594,54 @@ func (c *Controller) buildSelection(ctx context.Context, requested []string) (mo
 		selection.Selected = append(selection.Selected, id)
 	}
 	return selection, unavailable, nil
+}
+
+// backendItemAvailability resolves the union of targets declared by the
+// selected backends. The bool is false when availability cannot be decided:
+// no backend is selected, a backend is missing, or one of them is remote. A
+// union means an item is offered while at least one selected backend can run
+// it; per-backend failures remain visible in the result.
+func (c *Controller) backendItemAvailability(backendIDs []string) (map[string]model.TestItem, bool) {
+	var (
+		backends []Backend
+		err      error
+	)
+	if len(backendIDs) == 0 {
+		backends, err = c.store.listBackends()
+		if err != nil {
+			return nil, false
+		}
+	} else {
+		seen := map[string]bool{}
+		for _, id := range backendIDs {
+			id = strings.TrimSpace(id)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			backend, err := c.store.loadBackend(id)
+			if err != nil {
+				return nil, false
+			}
+			backends = append(backends, backend)
+		}
+	}
+	if len(backends) == 0 {
+		return nil, false
+	}
+	var targets []engine.Target
+	for _, backend := range backends {
+		if backend.Kind != model.BackendLocal {
+			return nil, false
+		}
+		targets = append(targets, backend.Targets...)
+	}
+	eng := engine.New(engine.Config{Targets: targets}, nil)
+	availability := map[string]model.TestItem{}
+	for _, item := range eng.BuildSelection(nil).Offered {
+		availability[item.ID] = item
+	}
+	return availability, true
 }
 
 func scriptTestItem(script model.Script) model.TestItem {
@@ -590,7 +699,7 @@ func (c *Controller) Preview(ctx context.Context, actorID string, req PreviewReq
 		return Preview{}, err
 	}
 	report := c.runImport(ctx, req.Input, req.Filter)
-	selection, unavailable, err := c.buildSelection(ctx, req.Items)
+	selection, unavailable, err := c.buildSelection(ctx, req.Items, req.Backends)
 	if err != nil {
 		return Preview{}, err
 	}
@@ -694,7 +803,7 @@ func (c *Controller) submit(ctx context.Context, actorID string, req SubmitReque
 	params = params.Normalized()
 
 	// First pass: reject explicitly unavailable items before doing network IO.
-	if _, unavailable, err := c.buildSelection(ctx, req.Items); err != nil {
+	if _, unavailable, err := c.buildSelection(ctx, req.Items, req.Backends); err != nil {
 		return model.TaskStatus{}, err
 	} else if len(req.Items) > 0 && len(unavailable) > 0 {
 		return model.TaskStatus{}, &RequestError{
@@ -707,7 +816,7 @@ func (c *Controller) submit(ctx context.Context, actorID string, req SubmitReque
 
 	// Re-check after the import: an administrator may have disabled a script
 	// while the user was on the selection screen.
-	selection, unavailable, err := c.buildSelection(ctx, req.Items)
+	selection, unavailable, err := c.buildSelection(ctx, req.Items, req.Backends)
 	if err != nil {
 		return model.TaskStatus{}, err
 	}
@@ -936,7 +1045,7 @@ func (c *Controller) SaveRule(ctx context.Context, actorID string, in RuleInput)
 	if err != nil {
 		return Rule{}, err
 	}
-	selection, unavailable, err := c.buildSelection(ctx, in.Items)
+	selection, unavailable, err := c.buildSelection(ctx, in.Items, in.Backends)
 	if err != nil {
 		return Rule{}, err
 	}
@@ -1133,6 +1242,16 @@ func (c *Controller) DispatchTask(ctx context.Context, taskID string) error {
 			}
 			_ = c.store.setBackendRun(taskID, backendID, RunOffline, run.Attempt, failure, c.now())
 			continue
+		}
+		if backend.Kind == model.BackendLocal {
+			if problems := validateBackendTargets(backend.Targets); len(problems) > 0 {
+				failure := &model.Failure{
+					Code: "invalid_targets", Owner: model.OwnerBackend, TaskID: taskID, BackendID: backendID,
+					Message: importer.Redact(strings.Join(problems, "; ")),
+				}
+				_ = c.store.setBackendRun(taskID, backendID, RunFailed, run.Attempt, failure, c.now())
+				continue
+			}
 		}
 		executor, err := c.executorFor(backend)
 		if err != nil {

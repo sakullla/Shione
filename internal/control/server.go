@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	// UserHeader is the default actor header used when no Authenticate hook is
-	// supplied. Deployment front-ends must authenticate and set it themselves.
+	// UserHeader is the actor header trusted by HeaderAuthenticator. It is not
+	// trusted by default.
 	UserHeader = "X-TideEcho-User"
 	// InternalTokenHeader protects the backend receipt endpoint.
 	InternalTokenHeader = "X-TideEcho-Internal-Token"
@@ -28,15 +28,28 @@ type Server struct {
 	Authenticate func(*http.Request) (string, bool)
 }
 
-// NewServer returns an API server. A nil Authenticate uses the UserHeader.
+// NewServer returns an API server. A nil Authenticate fails closed: every
+// user-scoped request is rejected, so no client can impersonate a persisted
+// user (including an administrator) just by setting a header. Deployments must
+// inject their own authentication. Only an endpoint fronted by a trusted proxy
+// that overwrites the header should opt into HeaderAuthenticator.
 func NewServer(ctrl *Controller, authenticate func(*http.Request) (string, bool)) *Server {
 	if authenticate == nil {
-		authenticate = func(r *http.Request) (string, bool) {
-			id := strings.TrimSpace(r.Header.Get(UserHeader))
-			return id, id != ""
-		}
+		authenticate = func(*http.Request) (string, bool) { return "", false }
 	}
 	return &Server{ctrl: ctrl, Authenticate: authenticate}
+}
+
+// HeaderAuthenticator returns an Authenticate hook that trusts the
+// X-TideEcho-User header. It is unsafe on a directly reachable endpoint: the
+// caller controls the header and can claim any persisted user ID. Use it only
+// behind a trusted front end that strips client-supplied values and sets the
+// header itself.
+func HeaderAuthenticator() func(*http.Request) (string, bool) {
+	return func(r *http.Request) (string, bool) {
+		id := strings.TrimSpace(r.Header.Get(UserHeader))
+		return id, id != ""
+	}
 }
 
 // Handler returns the API routes.

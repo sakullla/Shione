@@ -762,6 +762,232 @@ func TestItemFailureReturnsPartialAndKeepsResults(t *testing.T) {
 	}
 }
 
+func TestProbeFinalReceiptAfterProgress(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b1", model.BackendOnline)
+	ctx := context.Background()
+	status, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
+		Input: yamlInput(), Filter: model.Filter{Exclude: []string{"Excluded"}},
+		Items: []string{engine.ItemTCPPing}, Backends: []string{"b1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := env.ctrl.store.loadTask(status.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeID := rec.Nodes[0].InstanceID
+	measurement := func(value float64) model.Measurement {
+		return model.Measurement{
+			TaskID: status.TaskID, BackendID: "b1", NodeID: nodeID,
+			ItemID: engine.ItemTCPPing, Status: model.StatusSuccess, HasValue: true,
+			Value: value, Attempt: 1,
+		}
+	}
+
+	progress := Receipt{
+		TaskID: status.TaskID, BackendID: "b1", Attempt: 1, Final: false,
+		Measurements: []model.Measurement{measurement(1)},
+	}
+	if applied, err := env.ctrl.ApplyReceipt(ctx, progress); err != nil || !applied {
+		t.Fatalf("progress receipt applied=%v err=%v", applied, err)
+	}
+	result, _ := env.ctrl.Result(ctx, "alice", status.TaskID)
+	if len(result.Measurements) != 1 || result.Measurements[0].Value != 1 {
+		t.Fatalf("progress measurements = %+v", result.Measurements)
+	}
+
+	// The terminal receipt of the same attempt must replace the progress value
+	// and land the backend state even though the attempt number is unchanged.
+	final := Receipt{
+		TaskID: status.TaskID, BackendID: "b1", Attempt: 1, Final: true,
+		Measurements: []model.Measurement{measurement(2)},
+		Failure: &model.Failure{
+			Code: "probe_final", Owner: model.OwnerBackend, TaskID: status.TaskID,
+			BackendID: "b1", Message: "terminal receipt",
+		},
+	}
+	if applied, err := env.ctrl.ApplyReceipt(ctx, final); err != nil || !applied {
+		t.Fatalf("final receipt applied=%v err=%v", applied, err)
+	}
+	result, _ = env.ctrl.Result(ctx, "alice", status.TaskID)
+	found := false
+	for _, m := range result.Measurements {
+		if m.NodeID == nodeID && m.ItemID == engine.ItemTCPPing {
+			found = true
+			if m.Value != 2 || m.Attempt != 1 {
+				t.Fatalf("terminal measurement did not replace progress: %+v", m)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("terminal measurement missing")
+	}
+	if len(result.BackendRuns) != 1 || result.BackendRuns[0].State != RunFailed ||
+		result.BackendRuns[0].Failure == nil || result.BackendRuns[0].Failure.Code != "probe_final" {
+		t.Fatalf("backend run = %+v", result.BackendRuns)
+	}
+	if result.State != model.TaskPartial || result.Failure == nil || result.Failure.Code != "probe_final" {
+		t.Fatalf("task aggregate = state %s failure %+v", result.State, result.Failure)
+	}
+
+	// A repeated terminal receipt and a late progress receipt of the same
+	// attempt are both rejected and cannot change the stored result.
+	if applied, err := env.ctrl.ApplyReceipt(ctx, final); err != nil || applied {
+		t.Fatalf("duplicate final applied=%v err=%v", applied, err)
+	}
+	lateProgress := progress
+	lateProgress.Measurements = []model.Measurement{measurement(99)}
+	if applied, err := env.ctrl.ApplyReceipt(ctx, lateProgress); err != nil || applied {
+		t.Fatalf("progress after final applied=%v err=%v", applied, err)
+	}
+	result, _ = env.ctrl.Result(ctx, "alice", status.TaskID)
+	for _, m := range result.Measurements {
+		if m.NodeID == nodeID && m.ItemID == engine.ItemTCPPing && m.Value != 2 {
+			t.Fatalf("late receipt overwrote terminal value: %+v", m)
+		}
+	}
+}
+
+func TestProbeStaleAttemptAfterNewerProgress(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b1", model.BackendOnline)
+	env.registerBackend("b2", model.BackendOnline)
+	ctx := context.Background()
+	status, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
+		Input: yamlInput(), Filter: model.Filter{Exclude: []string{"Excluded"}},
+		Items: []string{engine.ItemTCPPing}, Backends: []string{"b1", "b2"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := env.ctrl.store.loadTask(status.TaskID)
+	nodeID := rec.Nodes[0].InstanceID
+	makeReceipt := func(attempt int, value float64, final bool) Receipt {
+		return Receipt{
+			TaskID: status.TaskID, BackendID: "b1", Attempt: attempt, Final: final,
+			Measurements: []model.Measurement{{
+				TaskID: status.TaskID, BackendID: "b1", NodeID: nodeID,
+				ItemID: engine.ItemTCPPing, Status: model.StatusSuccess, HasValue: true,
+				Value: value, Attempt: attempt,
+			}},
+		}
+	}
+	if applied, err := env.ctrl.ApplyReceipt(ctx, makeReceipt(2, 20, false)); err != nil || !applied {
+		t.Fatalf("attempt 2 progress applied=%v err=%v", applied, err)
+	}
+	if applied, err := env.ctrl.ApplyReceipt(ctx, makeReceipt(1, 10, true)); err != nil || applied {
+		t.Fatalf("stale attempt 1 final applied=%v err=%v", applied, err)
+	}
+	result, _ := env.ctrl.Result(ctx, "alice", status.TaskID)
+	if len(result.Measurements) != 1 || result.Measurements[0].Value != 20 || result.Measurements[0].Attempt != 2 {
+		t.Fatalf("stale attempt overwrote newer progress: %+v", result.Measurements)
+	}
+}
+
+func TestHeartbeatRedactsFailure(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b1", model.BackendOnline)
+	ctx := context.Background()
+	view, err := env.ctrl.Heartbeat(ctx, "root", "b1", model.BackendOffline, &model.Failure{
+		Code: "heartbeat_failed", Owner: model.OwnerBackend,
+		Message: "probe failed password=secret token=abc",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Failure == nil || strings.Contains(view.Failure.Message, "secret") || strings.Contains(view.Failure.Message, "abc") {
+		t.Fatalf("heartbeat response leaked failure credentials: %+v", view.Failure)
+	}
+	views, err := env.ctrl.Backends(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(views) != 1 || views[0].Failure == nil || strings.Contains(views[0].Failure.Message, "secret") {
+		t.Fatalf("backend view leaked failure credentials: %+v", views)
+	}
+	stored, err := env.ctrl.store.loadBackend("b1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Failure == nil || strings.Contains(stored.Failure.Message, "secret") {
+		t.Fatalf("stored heartbeat failure was not redacted: %+v", stored.Failure)
+	}
+}
+
+func TestBackendTargetsAreValidated(t *testing.T) {
+	env := newTestEnv(t, false)
+	ctx := context.Background()
+	for name, targets := range map[string][]engine.Target{
+		"missing url":     {{Purpose: "latency", URL: ""}},
+		"unknown purpose": {{Purpose: "latencey", URL: "http://127.0.0.1:9"}},
+		"non-http scheme": {{Purpose: "latency", URL: "socks5://127.0.0.1:9"}},
+	} {
+		_, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{
+			ID: name, Kind: model.BackendLocal, State: model.BackendOnline, Targets: targets,
+		})
+		if !IsCode(err, CodeInvalid) {
+			t.Fatalf("register %s error = %v", name, err)
+		}
+	}
+}
+
+func TestSelectionUsesBackendTargets(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	ctx := context.Background()
+	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{
+		ID: "latency-only", Kind: model.BackendLocal, State: model.BackendOnline,
+		Targets: []engine.Target{{Purpose: "latency", URL: "http://127.0.0.1:9"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	items := []string{engine.ItemTCPPing, engine.ItemDownload}
+	preview, err := env.ctrl.Preview(ctx, "alice", PreviewRequest{
+		Input: yamlInput(), Items: items, Backends: []string{"latency-only"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(preview.Selection.Selected, engine.ItemTCPPing) || contains(preview.Selection.Selected, engine.ItemDownload) {
+		t.Fatalf("selected = %v", preview.Selection.Selected)
+	}
+	if !contains(preview.Unavailable, engine.ItemDownload) {
+		t.Fatalf("unavailable = %v", preview.Unavailable)
+	}
+	if item, ok := preview.Selection.Item(engine.ItemDownload); !ok || item.Enabled {
+		t.Fatalf("download item = %+v ok=%v", item, ok)
+	}
+	if _, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
+		Input: yamlInput(), Items: items, Backends: []string{"latency-only"},
+	}); !IsCode(err, CodeItemDisabled) {
+		t.Fatalf("submit of unavailable item error = %v", err)
+	}
+
+	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{
+		ID: "full", Kind: model.BackendLocal, State: model.BackendOnline,
+		Targets: []engine.Target{
+			{Purpose: "latency", URL: "http://127.0.0.1:9"},
+			{Purpose: "download", URL: "http://127.0.0.1:9/file", SizeBytes: 1024},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	preview, err = env.ctrl.Preview(ctx, "alice", PreviewRequest{
+		Input: yamlInput(), Items: items, Backends: []string{"full"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(preview.Selection.Selected) != 2 {
+		t.Fatalf("selected with full backend = %v", preview.Selection.Selected)
+	}
+}
+
 func contains(list []string, want string) bool {
 	for _, item := range list {
 		if item == want {

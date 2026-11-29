@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
 	"github.com/tideecho/tideecho/internal/worker"
 )
@@ -179,10 +180,16 @@ func (e *testEnv) setupUsers(users ...string) {
 	}
 }
 
+// registerBackend registers a local backend with the targets the control tests
+// select: latency and download. The fake executor ignores the URLs.
 func (e *testEnv) registerBackend(id string, state model.BackendState) Backend {
 	e.t.Helper()
 	backend, err := e.ctrl.RegisterBackend(context.Background(), "root", BackendInput{
 		ID: id, Name: id, Kind: model.BackendLocal, State: state,
+		Targets: []engine.Target{
+			{Purpose: "latency", URL: "http://127.0.0.1:9"},
+			{Purpose: "download", URL: "http://127.0.0.1:9/file", SizeBytes: 1024},
+		},
 	})
 	if err != nil {
 		e.t.Fatalf("register backend %s: %v", id, err)

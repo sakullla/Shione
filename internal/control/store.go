@@ -159,6 +159,7 @@ func (s *Store) migrate() error {
 			backend_id TEXT NOT NULL,
 			attempt INTEGER NOT NULL,
 			received_at INTEGER NOT NULL,
+			final INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (task_id, backend_id, attempt)
 		)`,
 		`CREATE TABLE IF NOT EXISTS measurements (
@@ -186,7 +187,60 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("control: migrate: %w", err)
 		}
 	}
+	// Databases created before progress/final receipts were distinguished do
+	// not have the final marker; add it so an earlier progress receipt can be
+	// upgraded by the terminal receipt of the same attempt.
+	if err := s.ensureReceiptFinalColumn(); err != nil {
+		return err
+	}
 	return nil
+}
+
+func (s *Store) ensureReceiptFinalColumn() error {
+	exists, err := s.columnExists("receipts", "final")
+	if err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	if _, err := s.db.Exec(`ALTER TABLE receipts ADD COLUMN final INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return fmt.Errorf("control: migrate receipts.final: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) columnExists(table, column string) (bool, error) {
+	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return false, err
+	}
+	var exists bool
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			columnTyp string
+			notNull   int
+			defaultV  sql.NullString
+			primary   int
+		)
+		if err := rows.Scan(&cid, &name, &columnTyp, &notNull, &defaultV, &primary); err != nil {
+			rows.Close()
+			return false, err
+		}
+		if name == column {
+			exists = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return false, err
+	}
+	// Close before the caller potentially runs ALTER TABLE: the store uses one
+	// connection, so an open result set would deadlock the next statement.
+	rows.Close()
+	return exists, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -762,7 +816,12 @@ func (s *Store) loadMeasurements(taskID string) ([]model.Measurement, error) {
 }
 
 func (s *Store) loadScriptRuns(taskID string) ([]model.ScriptRun, error) {
-	rows, err := s.db.Query(`SELECT data_json FROM script_runs WHERE task_id = ? ORDER BY backend_id, node_id, script_id`, taskID)
+	// Only the current attempt of each backend is part of the result; rows
+	// retained from an earlier attempt must not be mixed into a retest's report.
+	rows, err := s.db.Query(`SELECT sr.data_json FROM script_runs sr
+		JOIN task_backends tb ON tb.task_id = sr.task_id AND tb.backend_id = sr.backend_id
+		WHERE sr.task_id = ? AND sr.attempt = tb.attempt
+		ORDER BY sr.backend_id, sr.node_id, sr.script_id`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -782,8 +841,10 @@ func (s *Store) loadScriptRuns(taskID string) ([]model.ScriptRun, error) {
 	return out, rows.Err()
 }
 
-// applyMeasurements stores measurements with an attempt guard. A measurement
-// from an older attempt can never overwrite a newer one.
+// applyMeasurements stores measurements with an attempt guard. An older attempt
+// can never overwrite a newer one, while a same-attempt update is allowed so
+// the terminal receipt of an attempt can replace the values first reported by
+// its progress receipt.
 func applyMeasurements(tx *sql.Tx, receipt Receipt, at time.Time) error {
 	for _, in := range receipt.Measurements {
 		m := in
@@ -802,7 +863,7 @@ func applyMeasurements(tx *sql.Tx, receipt Receipt, at time.Time) error {
 			VALUES(?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(task_id, backend_id, node_id, item_id) DO UPDATE SET
 			attempt = excluded.attempt, tested_at = excluded.tested_at, data_json = excluded.data_json
-			WHERE excluded.attempt > measurements.attempt`,
+			WHERE excluded.attempt >= measurements.attempt`,
 			m.TaskID, m.BackendID, m.NodeID, m.ItemID, m.Attempt, m.TestedAt.UnixNano(), string(data)); err != nil {
 			return err
 		}
@@ -826,18 +887,44 @@ func applyMeasurements(tx *sql.Tx, receipt Receipt, at time.Time) error {
 	return nil
 }
 
+// insertReceipt records one receipt and reports whether its payload should be
+// applied. Progress (Final=false) and terminal (Final=true) receipts of the
+// same attempt share one row so a terminal receipt can upgrade an earlier
+// progress receipt; a repeated terminal receipt, or any receipt arriving after
+// the attempt's terminal one, is a duplicate and is rejected. Repeated progress
+// receipts are applied again because they may carry additional observations for
+// the same attempt.
 func insertReceipt(tx *sql.Tx, receipt Receipt, at time.Time) (bool, error) {
-	res, err := tx.Exec(`INSERT INTO receipts(task_id, backend_id, attempt, received_at) VALUES(?, ?, ?, ?)
-		ON CONFLICT(task_id, backend_id, attempt) DO NOTHING`,
-		receipt.TaskID, receipt.BackendID, receipt.Attempt, at.UnixNano())
-	if err != nil {
+	final := 0
+	if receipt.Final {
+		final = 1
+	}
+	var existingFinal int
+	err := tx.QueryRow(`SELECT final FROM receipts WHERE task_id = ? AND backend_id = ? AND attempt = ?`,
+		receipt.TaskID, receipt.BackendID, receipt.Attempt).Scan(&existingFinal)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		if _, err := tx.Exec(`INSERT INTO receipts(task_id, backend_id, attempt, received_at, final) VALUES(?, ?, ?, ?, ?)`,
+			receipt.TaskID, receipt.BackendID, receipt.Attempt, at.UnixNano(), final); err != nil {
+			return false, err
+		}
+		return true, nil
+	case err != nil:
 		return false, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
+	if existingFinal != 0 || !receipt.Final {
+		// A terminal receipt already landed, or this is another progress
+		// receipt whose payload may still be upserted.
+		if existingFinal != 0 {
+			return false, nil
+		}
+		return true, nil
+	}
+	if _, err := tx.Exec(`UPDATE receipts SET final = 1, received_at = ? WHERE task_id = ? AND backend_id = ? AND attempt = ?`,
+		at.UnixNano(), receipt.TaskID, receipt.BackendID, receipt.Attempt); err != nil {
 		return false, err
 	}
-	return n > 0, nil
+	return true, nil
 }
 
 // ---------------------------------------------------------------------------

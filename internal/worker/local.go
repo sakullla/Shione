@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -89,7 +90,7 @@ func (e *LocalExecutor) Run(ctx context.Context, req ExecRequest) (ExecResult, e
 	}
 	result := ExecResult{TaskID: req.TaskID, BackendID: req.BackendID, Attempt: req.Attempt}
 	key := execKey(req.TaskID, req.BackendID, req.Attempt)
-	e.setActive(key, ExecStatus{State: ExecRunning, UpdatedAt: time.Now()})
+	e.startAttempt(req.TaskID, req.BackendID, key)
 
 	selected := selectedItems(req.Selection)
 	if len(selected) == 0 {
@@ -175,6 +176,10 @@ func (e *LocalExecutor) runNode(ctx context.Context, req ExecRequest, node model
 		BaseURL:   e.opts.BaseURL,
 		Clock:     e.opts.Clock,
 	}
+	// Apply the task snapshot parameters (latency sample count, bandwidth
+	// duration and the three timeout limits) so execution matches the stored
+	// snapshot instead of the engine defaults (R2/R4).
+	cfg = req.Params.EngineConfig(cfg)
 	eng := engine.NewWithScripts(cfg, req.Scripts)
 	batch := engine.Batch{
 		TaskID: req.TaskID, NodeID: node.InstanceID, BackendID: req.BackendID,
@@ -277,6 +282,61 @@ func (e *LocalExecutor) setActive(key string, status ExecStatus) {
 	e.active[key] = status
 }
 
+// Bounds for the in-process attempt bookkeeping. A long-running control process
+// must not retain every completed attempt forever; the status of an attempt is
+// only needed while control verifies a run it does not have the result for.
+const (
+	maxActiveStatuses     = 1024
+	activeStatusRetention = 6 * time.Hour
+)
+
+// startAttempt records a new attempt and prunes bookkeeping that can no longer
+// be observed: older attempts of the same task/backend are replaced by the new
+// one, expired terminal attempts are dropped, and the map is bounded.
+func (e *LocalExecutor) startAttempt(taskID, backendID, key string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	prefix := taskID + "\x00" + backendID + "\x00"
+	now := time.Now()
+	for existing, status := range e.active {
+		if existing != key && strings.HasPrefix(existing, prefix) {
+			delete(e.active, existing)
+			continue
+		}
+		if terminalExecState(status.State) && !status.UpdatedAt.IsZero() && now.Sub(status.UpdatedAt) > activeStatusRetention {
+			delete(e.active, existing)
+		}
+	}
+	e.active[key] = ExecStatus{State: ExecRunning, UpdatedAt: now}
+	if len(e.active) < maxActiveStatuses {
+		return
+	}
+	// Drop the oldest terminal attempts first; a live running attempt is never
+	// removed here.
+	type expired struct {
+		key string
+		at  time.Time
+	}
+	var terminal []expired
+	for existing, status := range e.active {
+		if terminalExecState(status.State) {
+			terminal = append(terminal, expired{key: existing, at: status.UpdatedAt})
+		}
+	}
+	sort.Slice(terminal, func(i, j int) bool { return terminal[i].at.Before(terminal[j].at) })
+	target := maxActiveStatuses / 2
+	for _, entry := range terminal {
+		if len(e.active) <= target {
+			break
+		}
+		delete(e.active, entry.key)
+	}
+}
+
+func terminalExecState(state ExecState) bool {
+	return state == ExecCompleted || state == ExecFailed
+}
+
 func execKey(taskID, backendID string, attempt int) string {
-	return fmt.Sprintf("%s/%s/%d", taskID, backendID, attempt)
+	return fmt.Sprintf("%s\x00%s\x00%d", taskID, backendID, attempt)
 }

@@ -124,6 +124,115 @@ func TestLocalExecutorRunsRealEngineAgainstControlledPath(t *testing.T) {
 	}
 }
 
+func TestLocalExecutorAppliesTaskParams(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+
+	executor := NewLocalExecutor(LocalOptions{
+		BackendID: "backend-1",
+		Targets:   []engine.Target{{Purpose: "latency", URL: "http://" + listener.Addr().String()}},
+		Paths:     &testPathFactory{},
+	})
+	result, err := executor.Run(context.Background(), ExecRequest{
+		TaskID: "task-params", BackendID: "backend-1", Attempt: 1,
+		Nodes:     []model.ProxyNode{{InstanceID: "node-a", Name: "A"}},
+		Selection: latencySelection(engine.ItemTCPPing),
+		Params:    Params{LatencySamples: 1, SingleTimeoutSeconds: 2, TimeoutSeconds: 5},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Failure != nil || len(result.Measurements) != 1 {
+		t.Fatalf("result = failure %+v measurements %d", result.Failure, len(result.Measurements))
+	}
+	m := result.Measurements[0]
+	if m.Status != model.StatusSuccess {
+		t.Fatalf("measurement = %+v", m)
+	}
+	// The task requested one sample; the engine default is 10.
+	if len(m.Samples) != 1 {
+		t.Fatalf("samples = %d, want the requested 1", len(m.Samples))
+	}
+	if m.Stats == nil || m.Stats.Count != 1 {
+		t.Fatalf("stats = %+v, want one sample", m.Stats)
+	}
+}
+
+func TestParamsEngineConfigMapsAllFields(t *testing.T) {
+	params := Params{
+		LatencySamples: 1, DownloadSeconds: 2, UploadSeconds: 3,
+		TimeoutSeconds: 4, SingleTimeoutSeconds: 5, ScriptTimeoutSeconds: 6,
+	}
+	cfg := params.EngineConfig(engine.Config{})
+	if cfg.LatencySamples != 1 || cfg.DownloadSeconds != 2 || cfg.UploadSeconds != 3 {
+		t.Fatalf("sample/duration fields not mapped: %+v", cfg)
+	}
+	if cfg.Timeout != 4*time.Second || cfg.SingleTimeout != 5*time.Second || cfg.ScriptTimeout != 6*time.Second {
+		t.Fatalf("timeout fields not mapped: %+v", cfg)
+	}
+}
+
+func TestLocalExecutorPrunesOlderAttemptStatus(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	executor := NewLocalExecutor(LocalOptions{
+		BackendID: "backend-1",
+		Targets:   []engine.Target{{Purpose: "latency", URL: "http://" + listener.Addr().String()}},
+		Paths:     &testPathFactory{},
+	})
+	req := ExecRequest{
+		TaskID: "task-prune", BackendID: "backend-1", Attempt: 1,
+		Nodes:     []model.ProxyNode{{InstanceID: "node-a", Name: "A"}},
+		Selection: latencySelection(engine.ItemTCPPing),
+		Params:    Params{LatencySamples: 1, SingleTimeoutSeconds: 2, TimeoutSeconds: 5},
+	}
+	if _, err := executor.Run(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	req.Attempt = 2
+	if _, err := executor.Run(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	old, err := executor.Status(context.Background(), "task-prune", "backend-1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.State != ExecUnknown {
+		t.Fatalf("older attempt status = %q, want pruned unknown", old.State)
+	}
+	current, err := executor.Status(context.Background(), "task-prune", "backend-1", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.State != ExecCompleted {
+		t.Fatalf("current attempt status = %q", current.State)
+	}
+}
+
 func TestLocalExecutorRunsScriptThroughEngine(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/export" {

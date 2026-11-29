@@ -18,7 +18,7 @@ func TestHTTPAPIPreviewTaskAndResult(t *testing.T) {
 	env := newTestEnv(t, false)
 	env.setupUsers("alice")
 	env.registerBackend("b1", model.BackendOnline)
-	api := httptest.NewServer(NewServer(env.ctrl, nil).Handler())
+	api := httptest.NewServer(NewServer(env.ctrl, HeaderAuthenticator()).Handler())
 	defer api.Close()
 	ctx := context.Background()
 
@@ -114,7 +114,7 @@ func TestHTTPAdminScriptSwitchAndReceiptIngestion(t *testing.T) {
 	env.setupUsers("alice")
 	env.registerBackend("b1", model.BackendOnline)
 	env.ctrl.cfg.InternalToken = "internal-secret"
-	api := httptest.NewServer(NewServer(env.ctrl, nil).Handler())
+	api := httptest.NewServer(NewServer(env.ctrl, HeaderAuthenticator()).Handler())
 	defer api.Close()
 	status, body := apiDo(t, api.URL, http.MethodPost,
 		"/v1/admin/scripts/"+engine.ExampleExportScriptID+"/enable", "root", nil)
@@ -191,7 +191,7 @@ func TestHTTPRulesEndpoint(t *testing.T) {
 	env := newTestEnv(t, false)
 	env.setupUsers("alice")
 	env.registerBackend("b1", model.BackendOnline)
-	api := httptest.NewServer(NewServer(env.ctrl, nil).Handler())
+	api := httptest.NewServer(NewServer(env.ctrl, HeaderAuthenticator()).Handler())
 	defer api.Close()
 
 	status, body := apiDo(t, api.URL, http.MethodPost, "/v1/rules", "alice", RuleInput{
@@ -219,6 +219,94 @@ func TestHTTPRulesEndpoint(t *testing.T) {
 	status, body = apiDo(t, api.URL, http.MethodGet, "/v1/rules", "alice", nil)
 	if status != http.StatusOK || !strings.Contains(string(body), rule.ID) {
 		t.Fatalf("list rules status = %d body=%s", status, body)
+	}
+}
+
+func TestProbeHTTPProgressThenFinal(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b1", model.BackendOnline)
+	env.ctrl.cfg.InternalToken = "internal-secret"
+	api := httptest.NewServer(NewServer(env.ctrl, HeaderAuthenticator()).Handler())
+	defer api.Close()
+
+	status, body := apiDo(t, api.URL, http.MethodPost, "/v1/tasks", "alice", map[string]any{
+		"input":    yamlInput(),
+		"filter":   model.Filter{Include: []string{"JP"}},
+		"items":    []string{engine.ItemTCPPing},
+		"backends": []string{"b1"},
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create task status = %d body=%s", status, body)
+	}
+	var created model.TaskStatus
+	if err := json.Unmarshal(body, &created); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := env.ctrl.store.loadTask(created.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.Nodes) != 1 {
+		t.Fatalf("filtered nodes = %d", len(rec.Nodes))
+	}
+	nodeID := rec.Nodes[0].InstanceID
+	receipt := func(value float64, final bool) Receipt {
+		return Receipt{
+			TaskID: created.TaskID, BackendID: "b1", Attempt: 1, Final: final,
+			Measurements: []model.Measurement{{
+				TaskID: created.TaskID, BackendID: "b1", NodeID: nodeID,
+				ItemID: engine.ItemTCPPing, Status: model.StatusSuccess, HasValue: true,
+				Value: value, Attempt: 1,
+			}},
+		}
+	}
+	if status, body = apiDoWithToken(t, api.URL, "/v1/internal/receipts", "internal-secret", receipt(1, false)); status != http.StatusOK || !strings.Contains(string(body), "true") {
+		t.Fatalf("progress receipt status = %d body=%s", status, body)
+	}
+	if status, body = apiDoWithToken(t, api.URL, "/v1/internal/receipts", "internal-secret", receipt(2, true)); status != http.StatusOK || !strings.Contains(string(body), "true") {
+		t.Fatalf("final receipt status = %d body=%s", status, body)
+	}
+	if status, body = apiDoWithToken(t, api.URL, "/v1/internal/receipts", "internal-secret", receipt(3, true)); status != http.StatusOK || !strings.Contains(string(body), "false") {
+		t.Fatalf("duplicate final receipt status = %d body=%s", status, body)
+	}
+	status, body = apiDo(t, api.URL, http.MethodGet, "/v1/tasks/"+created.TaskID+"/result", "alice", nil)
+	if status != http.StatusOK {
+		t.Fatalf("result status = %d body=%s", status, body)
+	}
+	var result TaskResult
+	if err := json.Unmarshal(body, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.State != model.TaskCompleted || len(result.Measurements) != 1 || result.Measurements[0].Value != 2 {
+		t.Fatalf("result = state %s measurements %+v", result.State, result.Measurements)
+	}
+	if len(result.BackendRuns) != 1 || result.BackendRuns[0].State != RunCompleted {
+		t.Fatalf("backend runs = %+v", result.BackendRuns)
+	}
+}
+
+func TestDefaultServerRejectsSpoofedAdmin(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	api := httptest.NewServer(NewServer(env.ctrl, nil).Handler())
+	defer api.Close()
+
+	status, body := apiDo(t, api.URL, http.MethodPost, "/v1/admin/users", "root", UserInput{ID: "mallory", Name: "Mallory"})
+	if status != http.StatusUnauthorized {
+		t.Fatalf("default server accepted a spoofed admin: status=%d body=%s", status, body)
+	}
+	status, body = apiDo(t, api.URL, http.MethodGet, "/v1/tasks", "root", nil)
+	if status != http.StatusUnauthorized {
+		t.Fatalf("default server accepted a spoofed user: status=%d body=%s", status, body)
+	}
+
+	// Header trust is an explicit opt-in, not the default.
+	trusted := httptest.NewServer(NewServer(env.ctrl, HeaderAuthenticator()).Handler())
+	defer trusted.Close()
+	status, body = apiDo(t, trusted.URL, http.MethodPost, "/v1/admin/users", "root", UserInput{ID: "mallory", Name: "Mallory"})
+	if status != http.StatusOK {
+		t.Fatalf("explicit header authenticator status=%d body=%s", status, body)
 	}
 }
 
