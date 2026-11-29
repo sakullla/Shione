@@ -628,3 +628,93 @@ func matrixValue(t *testing.T, slot compat.EntrySlot, matrixType string) uint64 
 	t.Fatalf("matrix %s not found in %+v", matrixType, slot.Matrices)
 	return 0
 }
+
+// TestTelegramFilterThenRunKeepsFilteredNodes drives /filter and /run against
+// the real control service and engine: the final report must contain only the
+// nodes that survived the filter (R1).
+func TestTelegramFilterThenRunKeepsFilteredNodes(t *testing.T) {
+	ctx := context.Background()
+	proxy := newTestSocks5(t)
+	target := newTestTarget(t)
+	fake := newFakeTelegram(t, "bot-token")
+
+	app, err := Start(ctx, Config{
+		Role:    RoleStandalone,
+		DataDir: t.TempDir(),
+		Control: Control{
+			Listen:       "127.0.0.1:0",
+			Admins:       []string{"2002"},
+			AutoDispatch: boolPtr(true),
+			APIAuth: APIAuth{
+				Mode:   "bearer",
+				Tokens: map[string]string{"bot-api-token": "2002"},
+			},
+		},
+		Telegram: Telegram{
+			Token:              "bot-token",
+			BaseURL:            fake.server.URL,
+			FileBaseURL:        fake.server.URL + "/file",
+			PollTimeoutSeconds: 1,
+			DisableAutoReport:  true,
+		},
+		Targets: []Target{{Purpose: "latency", URL: target.URL}},
+	})
+	if err != nil {
+		t.Fatalf("start telegram standalone: %v", err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+	bot := app.Bot()
+	if bot == nil {
+		t.Fatal("telegram bot was not started")
+	}
+
+	from := &telegram.User{ID: 2002}
+	chat := telegram.Chat{ID: 2002}
+	handle := func(id int64, text string) {
+		t.Helper()
+		if err := bot.HandleUpdate(ctx, telegram.Update{
+			UpdateID: id,
+			Message:  &telegram.Message{From: from, Chat: chat, Text: text},
+		}); err != nil {
+			t.Fatalf("handle update %q: %v", text, err)
+		}
+	}
+	last := func() string {
+		texts := fake.messageTexts()
+		if len(texts) == 0 {
+			return ""
+		}
+		return texts[len(texts)-1]
+	}
+
+	handle(1, nativeYAML(proxy.Port()))
+	handle(2, "/filter exclude Dead")
+	if reply := last(); !strings.Contains(reply, "筛选后 1") {
+		t.Fatalf("filter reply = %q", reply)
+	}
+	handle(3, "/items 2")
+	handle(4, "/params latency=2 timeout=10 single=2")
+	handle(5, "/run")
+	if reply := last(); !strings.Contains(reply, "任务已创建") {
+		t.Fatalf("run reply = %q", reply)
+	}
+	taskID := taskFromReply(last())
+	if taskID == "" {
+		t.Fatalf("run reply has no task id: %q", last())
+	}
+
+	waitFor(t, 30*time.Second, "filtered telegram task", func() bool {
+		status, err := app.Controller().Status(ctx, "2002", taskID)
+		if err != nil {
+			return false
+		}
+		return status.State.Terminal()
+	})
+	result, err := app.Controller().Result(ctx, "2002", taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.NodeOrder) != 1 || result.NodeNames[result.NodeOrder[0]] != "Working" {
+		t.Fatalf("filtered task nodes = %v names = %v", result.NodeOrder, result.NodeNames)
+	}
+}
