@@ -222,7 +222,7 @@ func TestDNSRegion(t *testing.T) {
 			if m.Status != tc.want {
 				t.Fatalf("status = %s, want %s (%s)", m.Status, tc.want, m.Message)
 			}
-			if tc.want == model.StatusSuccess && (!m.HasValue || m.Text != "JP") {
+			if tc.want == model.StatusSuccess && (!m.HasText || m.Text != "JP" || m.HasValue) {
 				t.Fatalf("region result = %+v", m)
 			}
 			if tc.want == model.StatusFailed && m.FailureOwner != model.OwnerNode {

@@ -156,6 +156,9 @@ type fakePath struct {
 	dialedTo  sync.Map
 	udpReply  string
 	udpClosed bool
+	// conns, when set, supplies the connection for a successful TCP dial
+	// (e.g. a scripted SSH or HTTP endpoint) instead of dialing address.
+	conns func(network, address string) (net.Conn, error)
 }
 
 func (f *fakePath) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
@@ -163,6 +166,9 @@ func (f *fakePath) DialContext(ctx context.Context, network, address string) (ne
 	f.dialedTo.Store(address, true)
 	if f.tcpErr != nil {
 		return nil, f.tcpErr
+	}
+	if f.conns != nil {
+		return f.conns(network, address)
 	}
 	return net.Dial(network, address)
 }
@@ -176,11 +182,11 @@ func (f *fakePath) DialPacket(ctx context.Context, network, address string) (net
 }
 
 func (f *fakePath) HTTPClient(timeout time.Duration) *http.Client {
-	return &http.Client{Transport: &http.Transport{DialContext: f.DialContext, DisableKeepAlives: true}, Timeout: timeout}
+	return &http.Client{Transport: &http.Transport{DialContext: f.DialContext, Proxy: nil, DisableKeepAlives: true}, Timeout: timeout}
 }
 
 func (f *fakePath) TLSClient(timeout time.Duration, cfg *tls.Config) *http.Client {
-	return &http.Client{Transport: &http.Transport{DialContext: f.DialContext, TLSClientConfig: cfg, DisableKeepAlives: true}, Timeout: timeout}
+	return &http.Client{Transport: &http.Transport{DialContext: f.DialContext, TLSClientConfig: cfg, Proxy: nil, DisableKeepAlives: true}, Timeout: timeout}
 }
 
 func (f *fakePath) Describe() string  { return "fake://" }

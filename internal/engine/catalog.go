@@ -61,7 +61,6 @@ const (
 // administrators ("逐项说明检测条件").
 type ItemSpec struct {
 	TestItem model.TestItem
-	Default  bool
 }
 
 // StoppingCondition returns the documented detection condition.
@@ -84,8 +83,8 @@ const (
 	PurposeService   targetPurpose = "service"
 )
 
-func native(itemID, label string, kind model.MetricKind, unit model.Unit, dir model.Direction, category, description string, def bool) ItemSpec {
-	return ItemSpec{Default: def, TestItem: model.TestItem{
+func native(itemID, label string, kind model.MetricKind, unit model.Unit, dir model.Direction, category, description string) ItemSpec {
+	return ItemSpec{TestItem: model.TestItem{
 		ID: itemID, Label: label, Kind: kind, Unit: unit, Direction: dir,
 		Version: Version, Category: category, Description: description,
 		Enabled: true,
@@ -96,33 +95,33 @@ func native(itemID, label string, kind model.MetricKind, unit model.Unit, dir mo
 func nativeSpecs() []ItemSpec {
 	return append([]ItemSpec{
 		native(ItemKernel, "内核版本", model.MetricTopology, model.UnitText, model.DirectionNone, CategoryConnectivity,
-			"报告后端编译使用的 Mihomo 内核版本（模块名、内核版本号、模块版本）；本机信息，成功即测得", false),
+			"报告后端编译使用的 Mihomo 内核版本（模块名、内核版本号、模块版本）；本机信息，成功即测得"),
 		native(ItemTCPPing, "TCP 延迟", model.MetricLatency, model.UnitMillisecond, model.DirectionRoundTrip, CategoryConnectivity,
-			"经节点对延迟目标各做一次新连接 TCP 握手，以单调时钟计时；单次超过超时记丢包。成功：至少一次握手完成；失败：节点拨号失败或全部超时", true),
+			"经节点对延迟目标各做一次新连接 TCP 握手，以单调时钟计时；单次超过超时记丢包。成功：至少一次握手完成；失败：节点拨号失败或全部超时"),
 		native(ItemHTTP, "HTTP 时延", model.MetricHTTP, model.UnitMillisecond, model.DirectionRoundTrip, CategoryConnectivity,
-			"经节点请求延迟目标的 HTTP 地址，逐次记录请求耗时，文本记录最后一次状态码与协议。2xx/3xx 成功；4xx/5xx 记目标限制；请求超时逐次记丢包", true),
+			"经节点请求延迟目标的 HTTP 地址，逐次记录请求耗时，文本记录最后一次状态码与协议。2xx/3xx 成功；4xx/5xx 记目标限制；请求超时逐次记丢包"),
 		native(ItemPacketLoss, "RTT 丢包率", model.MetricPacketLoss, model.UnitPercent, model.DirectionRoundTrip, CategoryConnectivity,
-			"丢包率 = 超时次数 / 已尝试次数，分母含超时。复用本次 TCP 延迟或 HTTP 时延的样本；未选择任何延迟项时记未知", false),
+			"丢包率 = 超时次数 / 已尝试次数，分母含超时。复用本次 TCP 延迟或 HTTP 时延的样本；未选择任何延迟项时记未知"),
 		native(ItemDownload, "下载速度", model.MetricDownload, model.UnitMegabit, model.DirectionDownload, CategoryBandwidth,
-			"经节点下载受控目标，直到总字节上限或时长上限；由单调时钟逐秒采样，报告平均（累计字节/累计时长）、峰值与标准差，单位 Mbps 方向下载", true),
+			"经节点下载受控目标，直到总字节上限或时长上限；由单调时钟逐秒采样，报告平均（累计字节/累计时长）、峰值与标准差，单位 Mbps 方向下载"),
 		native(ItemUpload, "上传速度", model.MetricUpload, model.UnitMegabit, model.DirectionUpload, CategoryBandwidth,
-			"经节点向上传目标发送数据，直到总字节上限或时长上限；逐秒采样，报告平均、峰值与标准差，单位 Mbps 方向上传", true),
-		native(ItemEntryIP, "入口 IP", model.MetricTopology, model.UnitIP, model.DirectionNone, CategoryTopology,
-			"后端本机直连入口回显服务（不经节点），得到后端所在网络的入口 IP，文本附地区；失败归属检测本身", true),
-		native(ItemExitIP, "出口 IP 与地区", model.MetricTopology, model.UnitIP, model.DirectionNone, CategoryTopology,
-			"经节点访问出口回显服务得到出口 IP；IP 在回显地址名单内标记为回显服务地址段（受限）；回显未给出可判定地区时记未知", true),
+			"经节点向上传目标发送数据，直到总字节上限或时长上限；逐秒采样，报告平均、峰值与标准差，单位 Mbps 方向上传"),
+		native(ItemEntryIP, "入口 IP", model.MetricTopology, model.UnitText, model.DirectionNone, CategoryTopology,
+			"后端本机直连入口回显服务（不经节点），得到后端所在网络的入口 IP，文本附地区；失败归属检测本身"),
+		native(ItemExitIP, "出口 IP 与地区", model.MetricTopology, model.UnitText, model.DirectionNone, CategoryTopology,
+			"经节点访问出口回显服务得到出口 IP，文本附地区；IP 在回显地址名单内标记为回显服务地址段（受限）；回显未给出可判定地区时记未知"),
 		native(ItemUDP, "UDP 类型", model.MetricTopology, model.UnitText, model.DirectionNone, CategoryTopology,
-			"经节点向 UDP 回显目标发送 UDP 并等待回显：适配器不支持 UDP 记不支持；写或读失败记受限（网络屏蔽 UDP）；回显署名无对应规则记未知", true),
-		native(ItemDNSRegion, "DNS 地区", model.MetricTopology, model.UnitDegree, model.DirectionNone, CategoryTopology,
-			"经节点以 DNS over UDP 查询 DNS 回显服务器，返回地址按配置表（region=US:1.1.1.1）映射地区；无映射或解析失败记未知；UDP 不支持时改走 TCP", true),
+			"经节点向 UDP 回显目标发送 UDP 并等待回显：适配器不支持 UDP 记不支持；写或读失败记受限（网络屏蔽 UDP）；回显署名无对应规则记未知"),
+		native(ItemDNSRegion, "DNS 地区", model.MetricTopology, model.UnitText, model.DirectionNone, CategoryTopology,
+			"经节点以 DNS over UDP 查询 DNS 回显服务器，返回地址按配置表（region=US:1.1.1.1）映射地区，以地区文本报告；无映射或解析失败记未知；UDP 不支持时改走 TCP"),
 		native(ItemIPRisk, "IP 风险", model.MetricTopology, model.UnitPercent, model.DirectionNone, CategoryTopology,
-			"经节点访问 IP 风险查询接口获取 0–100 风险分；接口明确拒绝记受限；响应无法解析记未知", false),
+			"经节点访问 IP 风险查询接口获取 0–100 风险分；接口明确拒绝记受限；响应无法解析记未知"),
 		native(ItemSpeedHijack, "测速劫持", model.MetricTopology, model.UnitBoolean, model.DirectionNone, CategoryTopology,
-			"经节点与后端直连分别下载同一测速文件的前若干字节并比较：状态码相同而内容不同判劫持（1），相同判 0；后端直连不可用或状态码不同记未知", false),
+			"经节点与后端直连分别下载同一测速文件的前若干字节并比较：状态码相同而内容不同判劫持（1），相同判 0；后端直连不可用或状态码不同记未知"),
 		native(ItemSSH22, "SSH 22 端口", model.MetricTopology, model.UnitBoolean, model.DirectionNone, CategoryTopology,
-			"经节点连接 SSH 目标端口并发送 SSH-2.0 标识，收到 KEXINIT 判定可用（1）；明确拒绝判 0；超时记超时", true),
+			"经节点连接 SSH 目标端口并发送 SSH-2.0 标识，收到 KEXINIT 判定可用（1）；明确拒绝判 0；超时记超时"),
 		native(ItemSpeedTLSVerify, "测速 TLS 证书", model.MetricTopology, model.UnitText, model.DirectionNone, CategoryTopology,
-			"经节点对测速目标 TLS 握手并校验证书链与主机名；标准校验通过记可用；校验或握手失败且该目标为 http 端点时记可用（不经 TLS 传输），否则记受限", false),
+			"经节点对测速目标 TLS 握手并校验证书链与主机名；标准校验通过记可用；校验或握手失败且该目标为 http 端点时记可用（不经 TLS 传输），否则记受限"),
 	}, serviceSpecs()...)
 }
 
@@ -231,7 +230,14 @@ func (e *Engine) BuildSelection(requested []string) model.ItemSelection {
 		}
 		return selection
 	}
+	// Deduplicate the requested list: a repeated item would otherwise run
+	// twice on the same run and share one latencyRecord, corrupting samples.
+	seen := map[string]bool{}
 	for _, id := range requested {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
 		if item, ok := selection.Item(id); ok && item.Enabled {
 			selection.Selected = append(selection.Selected, id)
 		}

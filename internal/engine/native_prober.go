@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -38,7 +37,10 @@ func (p *serviceProbe) Fetch(ctx context.Context, path NodePath, req FetchReques
 	result := FetchResult{Proto: "http/1.1"}
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		if isTransportDialError(err) {
+		// The node path wraps every dial failure with ErrNodeUnavailable, and
+		// net/http wraps that in *url.Error. errors.Is traverses both, so the
+		// attribution does not depend on the concrete *net.OpError shape.
+		if isNodeError(err) {
 			result.NodeErr = fmtNodeError(err)
 		}
 		result.Err = err
@@ -67,17 +69,8 @@ func (p *serviceProbe) Fetch(ctx context.Context, path NodePath, req FetchReques
 	return result, nil
 }
 
-// isTransportDialError distinguishes "could not connect through the node"
-// (attributed to the node) from HTTP-level errors after the connection
-// existed (attributed to the check/target).
-func isTransportDialError(err error) bool {
-	var opErr *net.OpError
-	if errors.As(err, &opErr) {
-		return opErr.Op == "dial" || opErr.Op == "proxyconnect"
-	}
-	return false
-}
-
+// fmtNodeError strips the *url.Error wrapper (and the node-path marker) so the
+// message shows the underlying adapter failure.
 func fmtNodeError(err error) error {
 	var ue *url.Error
 	if errors.As(err, &ue) {

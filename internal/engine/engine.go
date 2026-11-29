@@ -208,10 +208,6 @@ func (e *Engine) RunNodeWithScriptRuns(ctx context.Context, path NodePath, batch
 	// Phase 1: the latency items, because RTT loss aggregates their samples.
 	// Phase 2: every other item runs concurrently. A failure or panic in one
 	// item never blocks another.
-	index := map[string][]int{}
-	for i, item := range items {
-		index[item.ID] = append(index[item.ID], i)
-	}
 	var wg sync.WaitGroup
 	latencyPhase := func(item model.TestItem) bool {
 		return item.ID == ItemTCPPing || item.ID == ItemHTTP
@@ -261,7 +257,6 @@ type run struct {
 	path   NodePath
 	batch  Batch
 	start  time.Time
-	probe  *probeLog
 
 	mu         sync.Mutex
 	records    map[string]*latencyRecord
@@ -275,16 +270,22 @@ func newRun(e *Engine, path NodePath, batch Batch) *run {
 		batch:   batch,
 		start:   e.Config.Clock.Now(),
 		records: map[string]*latencyRecord{},
-		probe:   &probeLog{},
 	}
 }
 
 // items returns the selected items in selection order. Items not offered by
 // this backend are still returned (Enabled true) so dispatch can report them.
+// A repeated selection is collapsed to one item so two goroutines never share
+// one latencyRecord.
 func (r *run) items() []model.TestItem {
 	selection := r.batch.Selection
 	items := make([]model.TestItem, 0, len(selection.Selected))
+	seen := map[string]bool{}
 	for _, id := range selection.Selected {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
 		item, ok := selection.Item(id)
 		if !ok {
 			item = model.TestItem{ID: id, Enabled: true}
@@ -395,11 +396,13 @@ func (r *run) dispatch(ctx context.Context, item model.TestItem) model.Measureme
 		return fail(r.base(item), model.OwnerInput, "item is disabled on this backend")
 	}
 	m := handler(ctx, r, item)
-	if rec, ok := r.recordIfPresent(item.ID); ok && len(rec.attempts) > 0 {
-		m.Samples = rec.samples()
-		if m.HasValue && m.Status == model.StatusSuccess {
-			stats := rec.stats()
-			m.Stats = &stats
+	if rec, ok := r.recordIfPresent(item.ID); ok {
+		if attempts, _ := rec.snapshot(); len(attempts) > 0 {
+			m.Samples = rec.samples()
+			if m.HasValue && m.Status == model.StatusSuccess {
+				stats := rec.stats()
+				m.Stats = &stats
+			}
 		}
 	}
 	if !m.HasValue {

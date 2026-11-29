@@ -156,16 +156,24 @@ func (r *run) latencyEvidence() (model.Stats, bool, bool, string) {
 	var merged latencyRecord
 	source := ""
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	var recs []*latencyRecord
 	for _, id := range []string{ItemTCPPing, ItemHTTP} {
-		if rec, ok := r.records[id]; ok && len(rec.attempts) > 0 {
-			merged.attempts = append(merged.attempts, rec.attempts...)
-			merged.totals += rec.totals
-			if source == "" {
-				source = id
-			} else {
-				source += "+" + id
-			}
+		if rec, ok := r.records[id]; ok {
+			recs = append(recs, rec)
+		}
+	}
+	r.mu.Unlock()
+	for i, rec := range recs {
+		attempts, totals := rec.snapshot()
+		if len(attempts) == 0 {
+			continue
+		}
+		merged.attempts = append(merged.attempts, attempts...)
+		merged.totals += totals
+		if source == "" {
+			source = []string{ItemTCPPing, ItemHTTP}[i]
+		} else {
+			source += "+" + []string{ItemTCPPing, ItemHTTP}[i]
 		}
 	}
 	if len(merged.attempts) == 0 {

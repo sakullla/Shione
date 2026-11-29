@@ -158,29 +158,6 @@ func firstFloat(text string) (float64, bool) {
 	return f, err == nil
 }
 
-// probeLog collects exchanges of one run so a failure can be attributed.
-type probeLog struct {
-	mu      sync.Mutex
-	nodeErr error
-}
-
-func (l *probeLog) record(nodeErr error) {
-	if nodeErr == nil {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.nodeErr == nil {
-		l.nodeErr = nodeErr
-	}
-}
-
-func (l *probeLog) nodeError() error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.nodeErr
-}
-
 // fetch runs one probe through the engine prober. When the node connection
 // would fail, the result carries NodeErr (node attribution); an HTTP server
 // answering with any status is a valid observation.
@@ -207,13 +184,14 @@ func (r *run) fetch(ctx context.Context, req FetchRequest) FetchResult {
 	if err != nil && result.Err == nil {
 		result.Err = err
 	}
-	r.probe.record(result.NodeErr)
 	return result
 }
 
 // latencyRecord accumulates attempts of one latency item. Every attempt is one
-// sample; a failed attempt is either a node dial failure or a timeout.
+// sample; a failed attempt is either a node dial failure or a timeout. The
+// mutex keeps a record safe even if a selection repeats an item.
 type latencyRecord struct {
+	mu       sync.Mutex
 	attempts []attempt
 	totals   float64 // sum of ok sample durations in ms
 }
@@ -228,16 +206,28 @@ type attempt struct {
 }
 
 func (rec *latencyRecord) add(a attempt) {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
 	rec.attempts = append(rec.attempts, a)
 	if a.ok {
 		rec.totals += a.ms
 	}
 }
 
+// snapshot returns a copy of the attempts and the totals sum.
+func (rec *latencyRecord) snapshot() ([]attempt, float64) {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	out := make([]attempt, len(rec.attempts))
+	copy(out, rec.attempts)
+	return out, rec.totals
+}
+
 // succeeded returns the number of successful attempts.
 func (rec *latencyRecord) succeeded() []float64 {
+	attempts, _ := rec.snapshot()
 	var vals []float64
-	for _, a := range rec.attempts {
+	for _, a := range attempts {
 		if a.ok {
 			vals = append(vals, a.ms)
 		}
@@ -249,8 +239,9 @@ func (rec *latencyRecord) succeeded() []float64 {
 // the timeout duration so Count equals attempts and the RTT loss denominator
 // stays visible.
 func (rec *latencyRecord) samples() []model.Sample {
-	out := make([]model.Sample, len(rec.attempts))
-	for i, a := range rec.attempts {
+	attempts, _ := rec.snapshot()
+	out := make([]model.Sample, len(attempts))
+	for i, a := range attempts {
 		out[i] = model.Sample{Offset: a.offset, Value: a.ms}
 	}
 	return out
@@ -261,16 +252,23 @@ func (rec *latencyRecord) samples() []model.Sample {
 // that failed because the node could not connect count in the denominator
 // but are reported through AllNodeFailures for attribution.
 func (rec *latencyRecord) stats() model.Stats {
+	attempts, totals := rec.snapshot()
 	var st model.Stats
-	st.Count = len(rec.attempts)
+	st.Count = len(attempts)
 	if st.Count > 0 {
 		// RTT loss = attempts that never completed (timeouts and node dial
 		// failures) over all attempts.
-		st.LossPercent = float64(st.Count-len(rec.succeeded())) * 100 / float64(st.Count)
+		ok := 0
+		for _, a := range attempts {
+			if a.ok {
+				ok++
+			}
+		}
+		st.LossPercent = float64(st.Count-ok) * 100 / float64(st.Count)
 	}
 
 	vals := make([]float64, 0, st.Count)
-	for _, a := range rec.attempts {
+	for _, a := range attempts {
 		if a.ok {
 			vals = append(vals, a.ms)
 		}
@@ -281,8 +279,8 @@ func (rec *latencyRecord) stats() model.Stats {
 	sort.Float64s(vals)
 	st.Min = vals[0]
 	st.Max = vals[len(vals)-1]
-	st.Total = rec.totals
-	st.Mean = rec.totals / float64(len(vals))
+	st.Total = totals
+	st.Mean = totals / float64(len(vals))
 	var sq float64
 	for _, v := range vals {
 		sq += (v - st.Mean) * (v - st.Mean)

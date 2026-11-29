@@ -16,6 +16,24 @@ import (
 // failure. It never surfaces as a direct fallback; it only marks the owner.
 var ErrNodeUnavailable = errors.New("node unavailable")
 
+// nodeUnavailableError marks a dial failure through the node. It matches
+// ErrNodeUnavailable through errors.Is while keeping the adapter cause
+// reachable through errors.Unwrap/errors.As, so attribution never depends on
+// the concrete error shape the adapter returns.
+type nodeUnavailableError struct {
+	cause error
+}
+
+func (e *nodeUnavailableError) Error() string {
+	return ErrNodeUnavailable.Error() + ": " + e.cause.Error()
+}
+
+func (e *nodeUnavailableError) Unwrap() error { return e.cause }
+
+func (e *nodeUnavailableError) Is(target error) bool { return target == ErrNodeUnavailable }
+
+func nodeUnavailable(cause error) error { return &nodeUnavailableError{cause: cause} }
+
 // NodePath is the only way detection traffic leaves this package:
 //
 //	DialContext   TCP connection to address through the node (HTTP, SSH, SMTP)
@@ -55,11 +73,13 @@ func (p *nodePath) DialContext(ctx context.Context, network, address string) (ne
 	case "tcp", "tcp4", "tcp6":
 		conn, err := p.node.DialTCP(ctx, address)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrNodeUnavailable, err)
+			// Wrap (not flatten) the adapter error: errors.Is still matches
+			// ErrNodeUnavailable while the underlying cause stays inspectable.
+			return nil, nodeUnavailable(err)
 		}
 		return conn, nil
 	default:
-		return nil, fmt.Errorf("%w: unsupported network %q", ErrNodeUnavailable, network)
+		return nil, nodeUnavailable(fmt.Errorf("unsupported network %q", network))
 	}
 }
 
@@ -71,11 +91,11 @@ func (p *nodePath) DialPacket(ctx context.Context, network, address string) (net
 			if errors.Is(err, nodes.ErrUDPUnsupported) {
 				return nil, err
 			}
-			return nil, fmt.Errorf("%w: %v", ErrNodeUnavailable, err)
+			return nil, nodeUnavailable(err)
 		}
 		return conn, nil
 	default:
-		return nil, fmt.Errorf("%w: unsupported network %q", ErrNodeUnavailable, network)
+		return nil, nodeUnavailable(fmt.Errorf("unsupported network %q", network))
 	}
 }
 

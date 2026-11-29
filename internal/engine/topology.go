@@ -44,9 +44,9 @@ func entryIPItem(ctx context.Context, r *run, item model.TestItem) model.Measure
 		return fail(base, model.OwnerBackend, fmt.Sprintf("entry echo reply %d has no IP", res.StatusCode))
 	}
 	text := fmt.Sprintf("EntryIP: %s Location: %s", ip, orUnknown(location))
-	m := okText(base, text)
-	m.HasValue = true
-	return m
+	// The IP is a textual observation; reporting HasValue=true with Value=0
+	// would claim a numeric zero measurement.
+	return okText(base, text)
 }
 
 // exitIPItem queries the exit echo through the node and reports the exit IP
@@ -76,8 +76,9 @@ func exitIPItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 	}
 	ip = localClashIP(ip, target)
 	text := fmt.Sprintf("ExitIP: %s Location: %s", ip, orUnknown(location))
+	// The IP is textual; HasValue stays false so a textual result is not
+	// mistaken for a numeric zero.
 	m := okText(base, text)
-	m.HasValue = true
 	if r.engine.Config.ExposeIPMapped && ipInList(ip, target.Match) {
 		m.Status = model.StatusRestricted
 		m.FailureOwner = model.OwnerTarget
@@ -294,8 +295,10 @@ func dnsItem(ctx context.Context, r *run, item model.TestItem) model.Measurement
 	case !found || region == "":
 		return unknownMeasurement(base, "dns region undecidable: no configured DNS echo table for the returned address", "")
 	}
-	m := okValue(base, regionToDeg(region))
-	m.Text, m.HasText = region, true
+	// The region is a textual observation; no fabricated numeric encoding is
+	// emitted for a two-letter region code.
+	m := okText(base, region)
+	m.Message = "DNSRegion"
 	return m
 }
 
@@ -303,16 +306,6 @@ func dnsItem(ctx context.Context, r *run, item model.TestItem) model.Measurement
 func equalRegion(a, b string) bool {
 	a, b = strings.ToUpper(strings.TrimSpace(a)), strings.ToUpper(strings.TrimSpace(b))
 	return a == b || strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
-}
-
-// regionToDeg encodes a two-letter region as a stable number so the same
-// value round-trips through reports (A-Z -> 0-25: first*26 + second/26).
-func regionToDeg(region string) float64 {
-	region = strings.ToUpper(strings.TrimSpace(region))
-	if len(region) != 2 {
-		return 0
-	}
-	return float64(region[0]-'A')*26 + float64(region[1]-'A')/26
 }
 
 // ipRiskItem queries the IP risk endpoint through the node for a 0-100 score.
@@ -353,7 +346,7 @@ func hijackItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 	if target == nil {
 		return fail(base, model.OwnerBackend, "no speedtest target configured")
 	}
-	viaNode := r.fetch(ctx, FetchRequest{URL: target.URL, MaxBytes: 128 << 10})
+	viaNode := r.fetch(ctx, FetchRequest{URL: target.URL, MaxBytes: hijackPrefixBytes})
 	switch {
 	case viaNode.NodeErr != nil:
 		return fail(base, model.OwnerNode, "speedtest target unreachable through node: "+viaNode.NodeErr.Error())
@@ -402,15 +395,20 @@ func sshItem(ctx context.Context, r *run, item model.TestItem) model.Measurement
 	conn, err := r.path.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		switch {
+		case isNodeError(err):
+			// The node itself could not carry the connection (e.g. the node
+			// adapter refused or the proxy endpoint is down). Its own error
+			// text may mention "refused", so this check must come before the
+			// target-port refusal check.
+			return fail(base, model.OwnerNode, "ssh dial through node failed: "+err.Error())
 		case isRefused(err):
-			// The remote endpoint actively refused the connection: the port
-			// is decided (not reachable), which is a target observation.
+			// The connection was established through the node and the remote
+			// SSH endpoint actively refused it: the port is decided (not
+			// reachable), which is a target observation.
 			m := okValue(base, 0)
 			m.Text, m.HasText = "ssh22: connection refused", true
 			m.FailureOwner = model.OwnerTarget
 			return m
-		case isNodeError(err):
-			return fail(base, model.OwnerNode, "ssh dial through node failed: "+err.Error())
 		case isDeadline(err):
 			m := fail(base, model.OwnerTarget, "ssh dial timed out: "+err.Error())
 			m.Status = model.StatusTimeout

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -186,6 +187,9 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) model.Measur
 }
 
 // uploadItem sends deterministic bytes to the upload target through the node.
+// The transfer is bounded by both the byte cap and the duration cap: the
+// request context carries UploadSeconds and meteredReader ends the stream as
+// soon as the meter reports the cap.
 func uploadItem(ctx context.Context, r *run, item model.TestItem) model.Measurement {
 	target := r.engine.target(PurposeUpload)
 	if target == nil {
@@ -196,13 +200,16 @@ func uploadItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 		maxBytes = DefaultUploadBytes
 	}
 	meter := newSpeedMeter(r.engine.Config.Clock, model.DirectionUpload, maxBytes, r.engine.Config.UploadSeconds)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.URL, nil)
+	// The duration cap must interrupt a slow peer too, so it is enforced by
+	// the request context and not only by the meter's byte counter.
+	reqCtx, cancel := context.WithTimeout(ctx, time.Duration(r.engine.Config.UploadSeconds)*speedSampleInterval)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, target.URL, nil)
 	if err != nil {
 		return fail(r.base(item), model.OwnerInput, err.Error())
 	}
-	// net/http honors the duration cap by closing the request body once the
-	// context or client deadline fires; the byte cap ends the stream.
-	req.Body = io.NopCloser(&meteredReader{meter: meter, reader: &bodyGenerator{remaining: maxBytes, seed: uploadPattern}})
+	body := &meteredReader{meter: meter, reader: &bodyGenerator{remaining: maxBytes, seed: uploadPattern}}
+	req.Body = io.NopCloser(body)
 	req.ContentLength = maxBytes
 	req.Header.Set("Content-Type", "application/octet-stream")
 	for name, value := range parseHeaderMap(target.HTTPHeader) {
@@ -225,14 +232,17 @@ func uploadItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 	m.Samples = meter.samples
 	m.Stats = &st
 	m.Message = speedNote(model.DirectionUpload, meter.total, elapsed)
-	if err != nil {
-		if ctx.Err() != nil {
-			m.Message += "; stopped at the duration cap"
-		} else if isNodeError(err) {
-			m.Message += "; upload ended: node connection failed"
-		} else {
-			m.Message += "; upload ended early: " + err.Error()
-		}
+	switch {
+	case body.capped:
+		// meteredReader only sets capped when the duration cap fires before the
+		// generated body was exhausted.
+		m.Message += "; stopped at the duration cap"
+	case err != nil && (ctx.Err() != nil || reqCtx.Err() != nil):
+		m.Message += "; stopped at the duration cap"
+	case err != nil && isNodeError(err):
+		m.Message += "; upload ended: node connection failed"
+	case err != nil:
+		m.Message += "; upload ended early: " + err.Error()
 	}
 	if status >= 400 {
 		m.Status = model.StatusRestricted
@@ -248,19 +258,32 @@ func speedNote(direction model.Direction, bytes int64, elapsed time.Duration) st
 	return fmt.Sprintf("direction=%s unit=Mbps total_bytes=%d elapsed=%s", direction, bytes, elapsed.Round(time.Millisecond))
 }
 
-// meteredReader counts sent bytes and ends the stream at the meter cap.
+// meteredReader counts sent bytes and ends the stream at the meter cap. The
+// byte cap is reached exactly when the generated body is exhausted (normal
+// EOF, so the target still answers); the duration cap ends the stream early
+// with errTransferCapped so the transport stops instead of waiting.
 type meteredReader struct {
 	meter  *speedMeter
 	reader *bodyGenerator
+	capped bool
 }
 
 func (m *meteredReader) Read(p []byte) (int, error) {
+	if m.capped {
+		return 0, errTransferCapped
+	}
 	n, err := m.reader.Read(p)
-	if n > 0 {
-		m.meter.add(n)
+	if n > 0 && !m.meter.add(n) && m.reader.remaining > 0 {
+		// The meter stopped before the body was exhausted: the duration cap
+		// fired. Return this read's bytes, then abort the next read.
+		m.capped = true
 	}
 	return n, err
 }
+
+// errTransferCapped ends an upload body at the duration cap; the measurement
+// still keeps the bytes already transferred.
+var errTransferCapped = errors.New("transfer duration cap reached")
 
 func transferError(base model.Measurement, err error, direction model.Direction) model.Measurement {
 	switch {

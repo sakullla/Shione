@@ -325,7 +325,7 @@ func serviceSpecs() []ItemSpec {
 		ServiceWiki, ServiceClaude, ServiceBilibili, ServiceCopilot, ServiceSpotify, ServiceViu} {
 		rule := serviceRules[id]
 		specs = append(specs, native(id, rule.Label, model.MetricService, model.UnitText, model.DirectionNone,
-			CategoryService, rule.Condition, true))
+			CategoryService, rule.Condition))
 	}
 	return specs
 }

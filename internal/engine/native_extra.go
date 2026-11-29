@@ -11,26 +11,43 @@ import (
 	"time"
 )
 
+// hijackPrefixBytes is the body prefix both sides of the hijack comparison
+// read. Node-side and backend-side downloads must use the same cap, otherwise
+// any response longer than the smaller cap would compare unequal prefixes and
+// be reported as a hijack.
+const hijackPrefixBytes = 128 << 10
+
 // FetchDirect queries a URL from the backend's own network side. It is used
-// only by the entry-IP item and the hijack reference download.
+// only by the entry-IP item and the hijack reference download. It uses an
+// explicit Transport with Proxy nil so the backend reference never follows
+// HTTP_PROXY/HTTPS_PROXY environment variables (matching NodePath.HTTPClient).
 func (p *serviceProbe) FetchDirect(ctx context.Context, url string, timeout time.Duration) (FetchResult, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return FetchResult{}, err
 	}
 	req.Header.Set("User-Agent", defaultUserAgent)
-	client := &http.Client{Timeout: timeout}
+	transport := directTransport()
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: timeout}
 	resp, err := client.Do(req)
 	if err != nil {
 		return FetchResult{}, err
 	}
 	defer resp.Body.Close()
-	buf, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	buf, err := io.ReadAll(io.LimitReader(resp.Body, hijackPrefixBytes))
 	if err != nil {
 		return FetchResult{}, err
 	}
 	return FetchResult{StatusCode: resp.StatusCode, Proto: resp.Proto, Length: len(buf), Hash: hashBytes(buf),
 		Body: string(buf), Host: hostOf(url)}, nil
+}
+
+// directTransport returns the backend-side transport used by FetchDirect. It
+// never consults proxy environment variables, so the direct reference cannot
+// silently travel through an operator proxy.
+func directTransport() *http.Transport {
+	return &http.Transport{Proxy: nil, DisableKeepAlives: true}
 }
 
 // UDPReply sends one datagram through the node to the UDP echo target and

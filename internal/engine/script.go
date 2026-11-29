@@ -32,8 +32,11 @@ import (
 //	          elapses; the measurement becomes StatusTimeout/Script owner
 //	network   __request is the only network capability and always uses
 //	          path.HTTPClient (per-node Mihomo dialing). No direct dial exists.
-//	          Function/eval constructor escapes are disabled so a script
-//	          cannot reach Go methods through exported values.
+//	          The global Function constructor is replaced with undefined, but
+//	          the goja eval primitive is still reachable through the runtime
+//	          (see the comment on scriptVM.run); isolation therefore relies on
+//	          the __request bridge returning plain maps of scalars rather than
+//	          on removing every language-level escape hatch.
 //	memory/output  goja exposes no heap cap, so the host bounds what it can:
 //	          fetched bodies are limited by FetchRequest.MaxBytes, the value
 //	          returned to the script is a plain map (nothing for the collector
@@ -106,8 +109,31 @@ func NewWithScripts(cfg Config, sources []ScriptSource) *Engine {
 	return e
 }
 
+// compileScript registers a descriptor passed to New, whose model.Script
+// carries no raw source text. A script whose Source names a compiled-in
+// source ("builtin:<id>") is compiled from it; anything else stays registered
+// with a load error so a selection reports the load failure against that
+// script instead of executing anything. label() is safe for both cases.
 func compileScript(script model.Script) (scriptEntry, error) {
+	if source, ok := builtinSource(script); ok {
+		return compileEntry(script, source), nil
+	}
 	return scriptEntry{script: script}, errors.New("no source registered for script " + script.ID)
+}
+
+// builtinSource resolves a descriptor's Source reference to compiled-in
+// source text. Only "builtin:<id>" references are resolved.
+func builtinSource(script model.Script) (string, bool) {
+	ref := strings.TrimPrefix(script.Source, "builtin:")
+	if ref == script.Source || ref == "" {
+		return "", false
+	}
+	for _, s := range BuiltinScripts() {
+		if s.Script.ID == ref {
+			return s.Source, true
+		}
+	}
+	return "", false
 }
 
 func compileEntry(script model.Script, source string) scriptEntry {
@@ -137,8 +163,16 @@ func ScriptVersion(source, declared string) string {
 	return declared + " sha256:" + d[:16]
 }
 
-// label returns the short version shown on measurements.
+// label returns the short version shown on measurements. An entry without a
+// compiled source (registered through New) has no digest; label stays safe
+// and names the declared version only.
 func (entry scriptEntry) label() string {
+	if entry.digest == "" {
+		if entry.script.Version != "" {
+			return entry.script.Version
+		}
+		return "uncompiled"
+	}
 	if entry.script.Version != "" {
 		return entry.script.Version + " sha256:" + entry.digest[:16]
 	}
@@ -235,12 +269,17 @@ type scriptResult struct {
 // interrupt a non-yielding program at the deadline or on cancellation.
 func (r *run) executeScript(parent context.Context, entry scriptEntry) (scriptResult, error) {
 	timeout := r.scriptTimeout(entry)
+	// The script's request API inherits this context, so the deadline and
+	// cancellation interrupt blocking __request calls too (not only the JS
+	// interpreter).
+	scriptCtx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
 	type outcome struct {
 		result scriptResult
 		err    error
 	}
 	done := make(chan outcome, 1)
-	vm := &scriptVM{engine: r.engine, path: r.path, probe: r.probe, maxOutput: r.engine.Config.ScriptMaxOutput}
+	vm := &scriptVM{engine: r.engine, path: r.path, maxOutput: r.engine.Config.ScriptMaxOutput, ctx: scriptCtx}
 	rt := goja.New()
 	rt.SetMaxCallStackSize(256)
 	go func() {
@@ -251,6 +290,11 @@ func (r *run) executeScript(parent context.Context, entry scriptEntry) (scriptRe
 		}()
 		res, err := vm.run(rt, entry.program)
 		res.nodeFailure = res.nodeFailure || vm.nodeFailure
+		// A blocked request cancelled by the script deadline is a script
+		// timeout, even if the request surfaced its own error first.
+		if vm.deadlineHit && errors.Is(scriptCtx.Err(), context.DeadlineExceeded) && !res.nodeFailure {
+			err = errScriptTimeout
+		}
 		done <- outcome{result: res, err: err}
 	}()
 	timer := time.NewTimer(timeout)
@@ -273,10 +317,17 @@ func (r *run) executeScript(parent context.Context, entry scriptEntry) (scriptRe
 type scriptVM struct {
 	engine      *Engine
 	path        NodePath
-	probe       *probeLog
 	maxOutput   int
 	nodeFailure bool
+	// deadlineHit records that the script context's deadline fired while a
+	// __request was blocked. It lets the host attribute the outcome to the
+	// script timeout instead of whatever the transport happened to return
+	// first when the deadline and the request error race.
+	deadlineHit bool
 	rt          *goja.Runtime
+	// ctx is the script deadline/cancellation context; __request derives its
+	// request context from it so blocking network calls can be interrupted.
+	ctx context.Context
 }
 
 func (vm *scriptVM) run(rt *goja.Runtime, program *goja.Program) (scriptResult, error) {
@@ -285,9 +336,10 @@ func (vm *scriptVM) run(rt *goja.Runtime, program *goja.Program) (scriptResult, 
 		return res, err
 	}
 	// Defense in depth: each fresh runtime has only plain JS values (the one
-	// host bridge returns maps of scalars), and the global Function/eval
-	// constructor is disabled so a script cannot build host-bridge calls
-	// indirectly.
+	// host bridge returns maps of scalars), and the global Function
+	// constructor is replaced with undefined. The goja eval primitive remains
+	// available to the language; isolation rests on the bridge exposing no Go
+	// object to traverse, not on blocking every language construct.
 	if err := rt.Set("Function", goja.Undefined()); err != nil {
 		return res, err
 	}
@@ -388,11 +440,17 @@ func (vm *scriptVM) request(args []goja.Value) interface{} {
 		return mapError("no node path")
 	}
 	start := vm.engine.Config.Clock.Now()
-	res, err := vm.engine.Config.Prober.Fetch(context.Background(), vm.path, req)
+	reqCtx := vm.ctx
+	if reqCtx == nil {
+		reqCtx = context.Background()
+	}
+	res, err := vm.engine.Config.Prober.Fetch(reqCtx, vm.path, req)
 	elapsed := vm.engine.Config.Clock.Now().Sub(start)
+	if err != nil && errors.Is(reqCtx.Err(), context.DeadlineExceeded) && res.NodeErr == nil {
+		vm.deadlineHit = true
+	}
 	if res.NodeErr != nil {
 		vm.nodeFailure = true
-		vm.probe.record(res.NodeErr)
 	}
 	out := map[string]interface{}{
 		"target":      req.URL,
