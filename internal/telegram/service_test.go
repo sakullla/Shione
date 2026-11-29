@@ -1,0 +1,305 @@
+package telegram
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/control"
+	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/model"
+)
+
+func (e *botEnv) result(taskID string) control.TaskResult {
+	e.t.Helper()
+	result, err := e.ctrl.Result(context.Background(), "200", taskID)
+	if err != nil {
+		e.t.Fatalf("result %s: %v", taskID, err)
+	}
+	return result
+}
+
+func nodeNames(result control.TaskResult) []string {
+	names := make([]string, 0, len(result.NodeOrder))
+	for _, id := range result.NodeOrder {
+		names = append(names, result.NodeNames[id])
+	}
+	return names
+}
+
+func waitForTerminal(t *testing.T, env *botEnv, taskID string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		status, err := env.ctrl.Status(context.Background(), "200", taskID)
+		if err == nil && status.State.Terminal() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("task %s did not reach a terminal state", taskID)
+}
+
+func countItemLines(reply string) (enabled, disabled int) {
+	for _, line := range strings.Split(reply, "\n") {
+		if strings.Contains(line, "[x] ") {
+			enabled++
+		}
+		if strings.Contains(line, "不可用") {
+			disabled++
+		}
+	}
+	return enabled, disabled
+}
+
+// netflixLine finds the Netflix row of an /items listing.
+func netflixLine(reply string) (string, bool) {
+	for _, line := range strings.Split(reply, "\n") {
+		if strings.Contains(line, "service.netflix") {
+			return line, true
+		}
+	}
+	return "", false
+}
+
+// TestFilterRefreshesSelectionBeforeRun covers R1 on the Telegram path:
+// /filter re-runs the preview, /items shows the filtered selection, and
+// /rule_save and /run submit the filtered node set.
+func TestFilterRefreshesSelectionBeforeRun(t *testing.T) {
+	env := newBotEnv(t, false)
+	env.send(200, nativeYAML)
+	env.send(200, "/backends b1")
+
+	reply := env.send(200, "/filter exclude Excluded")
+	if !strings.Contains(reply, "排除 Excluded") || !strings.Contains(reply, "筛选后 3") {
+		t.Fatalf("filter reply did not re-run the preview: %q", reply)
+	}
+	if !strings.Contains(reply, "检测项：可选") {
+		t.Fatalf("filter reply carries no refreshed selection counts: %q", reply)
+	}
+	reply = env.send(200, "/items")
+	if !strings.Contains(reply, "[x] TCP 延迟") || !strings.Contains(reply, "已选 5 项") {
+		t.Fatalf("items screen after filter = %q", reply)
+	}
+
+	if reply := env.send(200, "/rule_save 过滤规则"); !strings.Contains(reply, "规则已保存") {
+		t.Fatalf("rule save reply = %q", reply)
+	}
+	rules, err := env.ctrl.Rules(context.Background(), "200")
+	if err != nil || len(rules) != 1 {
+		t.Fatalf("rules = %+v err=%v", rules, err)
+	}
+	if joined := strings.Join(rules[0].Items, ","); !strings.Contains(joined, "latency.tcp") || !strings.Contains(joined, "bandwidth.download") {
+		t.Fatalf("rule items = %v", rules[0].Items)
+	}
+
+	if reply := env.send(200, "/run"); !strings.Contains(reply, "任务已创建") {
+		t.Fatalf("run reply = %q", reply)
+	}
+	if reply := env.send(200, "/rule_run "+rules[0].ID); !strings.Contains(reply, "已按规则发起任务") {
+		t.Fatalf("rule run reply = %q", reply)
+	}
+	tasks := env.tasks("200")
+	if len(tasks) != 2 {
+		t.Fatalf("tasks = %d, want 2", len(tasks))
+	}
+	for _, task := range tasks {
+		env.dispatch(task.TaskID)
+		waitForTerminal(t, env, task.TaskID)
+		result := env.result(task.TaskID)
+		if names := strings.Join(nodeNames(result), ","); strings.Contains(names, "Excluded Node") {
+			t.Fatalf("task %s ran the excluded node: %v", task.TaskID, names)
+		}
+		if len(result.NodeOrder) != 3 {
+			t.Fatalf("task %s nodes = %d, want 3 after filter", task.TaskID, len(result.NodeOrder))
+		}
+	}
+
+	// The screen agrees with control's own preview of the same filter.
+	preview, err := env.ctrl.Preview(context.Background(), "200", control.PreviewRequest{
+		Input:  control.InputRequest{Kind: model.InputAuto, Value: nativeYAML},
+		Filter: model.Filter{Exclude: []string{"Excluded"}}, Backends: []string{"b1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.Filtered != 3 || len(preview.Nodes) != 3 {
+		t.Fatalf("control preview filtered=%d nodes=%d", preview.Filtered, len(preview.Nodes))
+	}
+}
+
+// TestItemsPreselectMatchesSubmissionOnLimitedBackend covers the R1 failure
+// boundary: availability comes from control's selection for the selected
+// backend, unavailable items cannot be chosen, and the preselected screen is
+// accepted by /run unchanged.
+func TestItemsPreselectMatchesSubmissionOnLimitedBackend(t *testing.T) {
+	env := newBotEnv(t, false)
+	ctx := context.Background()
+	if _, err := env.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "weak", Name: "弱后端", Kind: model.BackendLocal, State: model.BackendOnline,
+		Targets: []engine.Target{{Purpose: "latency", URL: "http://127.0.0.1:9"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	env.send(200, nativeYAML)
+	if reply := env.send(200, "/backends weak"); !strings.Contains(reply, "已选择后端：weak") {
+		t.Fatalf("backends reply = %q", reply)
+	}
+
+	reply := env.send(200, "/items")
+	enabled, disabled := countItemLines(reply)
+	if enabled == 0 || disabled == 0 {
+		t.Fatalf("enabled=%d disabled=%d\n%s", enabled, disabled, reply)
+	}
+	if !strings.Contains(reply, "[x] TCP 延迟") || strings.Contains(reply, "[x] 下载速度") {
+		t.Fatalf("items screen preselects items outside the backend capability:\n%s", reply)
+	}
+	if line, ok := netflixLine(reply); !ok || !strings.Contains(line, "不可用") || strings.Contains(line, "[x]") {
+		t.Fatalf("Netflix row without a target = %q", line)
+	}
+	if reply := env.send(200, "/items bandwidth.download"); !strings.Contains(reply, "不可用") {
+		t.Fatalf("unavailable item was selectable: %q", reply)
+	}
+	env.send(200, "/params timeout=60 single=10")
+	if reply := env.send(200, "/run"); !strings.Contains(reply, "任务已创建") {
+		t.Fatalf("run with the preselected screen = %q", reply)
+	}
+	first := env.tasks("200")[0]
+	env.bot.sessions[200].TaskID = first.TaskID
+	env.dispatch(first.TaskID)
+	waitForTerminal(t, env, first.TaskID)
+	if selected := strings.Join(env.result(first.TaskID).SelectedItems, ","); strings.Contains(selected, "bandwidth.download") {
+		t.Fatalf("unavailable item was submitted: %v", selected)
+	}
+}
+
+// TestBackendAddServiceEnablesServiceItems covers R2: an administrator can
+// configure service targets through /backend_add, and the service items
+// (including Netflix) become selectable and runnable for the tester.
+func TestBackendAddServiceEnablesServiceItems(t *testing.T) {
+	env := newBotEnv(t, false)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"promotion_enabled":true,"country":"US"}`)
+	}))
+	t.Cleanup(target.Close)
+
+	if reply := env.send(100, "/backend_add svc 服务 local latency=http://127.0.0.1:9 service="+target.URL); !strings.Contains(reply, "svc 已注册") {
+		t.Fatalf("service backend add reply = %q", reply)
+	}
+	env.send(100, "/backends")
+	if reply := env.send(100, "/backends"); !strings.Contains(reply, "svc 服务") {
+		t.Fatalf("service backend not registered: %q", reply)
+	}
+	env.send(200, nativeYAML)
+	if reply := env.send(200, "/backends svc"); !strings.Contains(reply, "已选择后端：svc") {
+		t.Fatalf("backends reply = %q", reply)
+	}
+	reply := env.send(200, "/items")
+	line, ok := netflixLine(reply)
+	if !ok || !strings.Contains(line, "[x] Netflix") || strings.Contains(line, "不可用") {
+		t.Fatalf("Netflix not preselected after a service target was added: %q", line)
+	}
+
+	if reply := env.send(200, "/items latency.tcp,service.netflix"); !strings.Contains(reply, "已选择 2 项") {
+		t.Fatalf("explicit service selection = %q", reply)
+	}
+	if reply := env.send(200, "/run"); !strings.Contains(reply, "任务已创建") {
+		t.Fatalf("run with service item = %q", reply)
+	}
+	task := env.tasks("200")[0]
+	env.dispatch(task.TaskID)
+	waitForTerminal(t, env, task.TaskID)
+	result := env.result(task.TaskID)
+	if strings.Join(result.SelectedItems, ",") != "latency.tcp,service.netflix" {
+		t.Fatalf("service task items = %v", result.SelectedItems)
+	}
+	if len(result.Backends) != 1 || result.Backends[0] != "svc" {
+		t.Fatalf("service task backends = %v", result.Backends)
+	}
+	netflix, ok := result.Find(result.NodeOrder[0], engine.ServiceNetflix, "svc")
+	// The fake executor returns numeric measurements; only the item binding
+	// and status are asserted here.
+	if !ok || netflix.Status != model.StatusSuccess {
+		t.Fatalf("netflix measurement = %+v", netflix)
+	}
+}
+
+// TestBackendAddServiceTargets covers the /backend_add target syntax.
+func TestBackendAddServiceTargets(t *testing.T) {
+	env := newBotEnv(t, false)
+	ctx := context.Background()
+	base := "http://127.0.0.1:9"
+	if reply := env.send(100, "/backend_add svc-all 全服务 local service="+base); !strings.Contains(reply, "已注册") {
+		t.Fatalf("service= reply = %q", reply)
+	}
+	if reply := env.send(100, "/backend_add svc-nf 网飞 local latency="+base+" service.netflix "+base); !strings.Contains(reply, "已注册") {
+		t.Fatalf("service.netflix reply = %q", reply)
+	}
+	if reply := env.send(100, "/backend_add svc-yt y local service."+engine.ServiceYouTube+"="+base); !strings.Contains(reply, "已注册") {
+		t.Fatalf("service.<item> reply = %q", reply)
+	}
+	if reply := env.send(100, "/backend_add svc-dl d local download="+base+" size=2048 header=\"X-A: b\""); !strings.Contains(reply, "已注册") {
+		t.Fatalf("download modifiers reply = %q", reply)
+	}
+	if reply := env.send(100, "/backend_add bad local latency="+base+" size=abc"); !strings.Contains(reply, "size") {
+		t.Fatalf("bad size accepted: %q", reply)
+	}
+	if reply := env.send(100, "/backend_add bad local size=10"); !strings.Contains(reply, "必须跟在目标之后") {
+		t.Fatalf("orphan modifier accepted: %q", reply)
+	}
+
+	expect := func(backend string, enabled map[string]bool) {
+		t.Helper()
+		preview, err := env.ctrl.Preview(ctx, "200", control.PreviewRequest{
+			Input: control.InputRequest{Kind: model.InputAuto, Value: nativeYAML}, Backends: []string{backend},
+		})
+		if err != nil {
+			t.Fatalf("preview %s: %v", backend, err)
+		}
+		for id, want := range enabled {
+			item, ok := preview.Selection.Item(id)
+			if !ok || item.Enabled != want {
+				t.Fatalf("%s item %s enabled=%v, want %v", backend, id, item.Enabled, want)
+			}
+		}
+	}
+	expect("svc-all", map[string]bool{engine.ServiceNetflix: true, engine.ServiceClaude: true, engine.ServiceWiki: true})
+	expect("svc-nf", map[string]bool{engine.ServiceNetflix: true, engine.ServiceYouTube: false})
+	expect("svc-yt", map[string]bool{engine.ServiceYouTube: true, engine.ServiceNetflix: false})
+	preview, err := env.ctrl.Preview(ctx, "200", control.PreviewRequest{
+		Input: control.InputRequest{Kind: model.InputAuto, Value: nativeYAML}, Backends: []string{"svc-dl"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item, ok := preview.Selection.Item(engine.ItemDownload); !ok || !item.Enabled {
+		t.Fatalf("download target with modifiers not enabled: %+v", item)
+	}
+}
+
+// TestAutoReportIsSentOncePerTask proves duplicate watchers deliver the
+// automatic report once per task.
+func TestAutoReportIsSentOncePerTask(t *testing.T) {
+	env := newBotEnv(t, true)
+	env.send(200, nativeYAML)
+	env.send(200, "/items latency.tcp")
+	env.send(200, "/backends b1")
+	env.send(200, "/run")
+	taskID := env.tasks("200")[0].TaskID
+	env.bot.startWatcher("200", 200, taskID)
+	env.bot.startWatcher("200", 200, taskID)
+	env.dispatch(taskID)
+	waitForTerminal(t, env, taskID)
+	deadline := time.Now().Add(3 * time.Second)
+	for env.api.photoCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := env.api.photoCount(); got != 1 {
+		t.Fatalf("automatic report photos = %d, want 1", got)
+	}
+}
