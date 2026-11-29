@@ -223,18 +223,6 @@ func (rec *latencyRecord) snapshot() ([]attempt, float64) {
 	return out, rec.totals
 }
 
-// succeeded returns the number of successful attempts.
-func (rec *latencyRecord) succeeded() []float64 {
-	attempts, _ := rec.snapshot()
-	var vals []float64
-	for _, a := range attempts {
-		if a.ok {
-			vals = append(vals, a.ms)
-		}
-	}
-	return vals
-}
-
 // samples reports every attempt with its value in ms. Failed attempts keep
 // the timeout duration so Count equals attempts and the RTT loss denominator
 // stays visible.

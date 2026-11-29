@@ -336,12 +336,13 @@ func TestSSH22(t *testing.T) {
 		t.Fatalf("non-ssh answer = %+v", m)
 	}
 
-	// An actively refused connection is decided as not reachable (0) and
-	// attributed to the target.
+	// An unmarked dial failure is not a decided refusal: production node paths
+	// wrap every dial failure with ErrNodeUnavailable, so a bare error is
+	// recorded as a target-side failure rather than success/0.
 	engine = New(Config{Targets: []Target{{Purpose: PurposeSSH, URL: "http://127.0.0.1:22/"}}}, nil)
 	refused := &fakePath{tcpErr: errors.New("connect: connection refused")}
-	if m := runOne(t, engine, refused, ItemSSH22); m.Status != model.StatusSuccess || m.Value != 0 || m.FailureOwner != model.OwnerTarget {
-		t.Fatalf("refused ssh = %+v", m)
+	if m := runOne(t, engine, refused, ItemSSH22); m.Status != model.StatusFailed || m.FailureOwner != model.OwnerTarget {
+		t.Fatalf("unmarked ssh dial failure = %+v", m)
 	}
 }
 

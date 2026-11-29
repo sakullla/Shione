@@ -81,9 +81,6 @@ func TestDNSAnswerParsing(t *testing.T) {
 	if got := regionFromAddress("1.1.1.1", table); got != "JP" {
 		t.Fatalf("regionFromAddress = %q", got)
 	}
-	if got := resolveRegionFromName("us.dns.example"); got != "US" {
-		t.Fatalf("name region = %q", got)
-	}
 }
 
 // TestValidateTargets checks administrator target validation reports problems

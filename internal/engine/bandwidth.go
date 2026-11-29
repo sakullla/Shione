@@ -237,7 +237,11 @@ func uploadItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 		// meteredReader only sets capped when the duration cap fires before the
 		// generated body was exhausted.
 		m.Message += "; stopped at the duration cap"
-	case err != nil && (ctx.Err() != nil || reqCtx.Err() != nil):
+	case err != nil && ctx.Err() != nil:
+		// The task context (cancel or task deadline) ended the upload, not the
+		// per-transfer duration cap.
+		m.Message += "; upload interrupted by task context: " + ctx.Err().Error()
+	case err != nil && errors.Is(reqCtx.Err(), context.DeadlineExceeded):
 		m.Message += "; stopped at the duration cap"
 	case err != nil && isNodeError(err):
 		m.Message += "; upload ended: node connection failed"

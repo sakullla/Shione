@@ -302,12 +302,6 @@ func dnsItem(ctx context.Context, r *run, item model.TestItem) model.Measurement
 	return m
 }
 
-// equalRegion compares two region labels tolerantly ("US" vs "us").
-func equalRegion(a, b string) bool {
-	a, b = strings.ToUpper(strings.TrimSpace(a)), strings.ToUpper(strings.TrimSpace(b))
-	return a == b || strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
-}
-
 // ipRiskItem queries the IP risk endpoint through the node for a 0-100 score.
 func ipRiskItem(ctx context.Context, r *run, item model.TestItem) model.Measurement {
 	base := r.base(item)
@@ -379,9 +373,18 @@ func hijackItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 
 // sshItem connects through the node to the SSH target and performs an SSH
 // handshake: send the client identification, read the server KEXINIT and look
-// for the sftp subsystem. A complete handshake means reachable (1); any
-// readable server banner without KEXINIT is a non-SSH answer (0); a refused
-// connection is 0 with target owner; a timeout is StatusTimeout.
+// for the sftp subsystem. A complete handshake means reachable (1); a readable
+// server banner without KEXINIT is a non-SSH answer (0); a timeout is
+// StatusTimeout.
+//
+// A dial failure marked with ErrNodeUnavailable is attributed to the node: the
+// production NodePath wraps every DialContext failure, so a proxied target-port
+// refusal is not distinguishable from a node failure there and is reported
+// honestly as a node failure. An adapter that returns a connection instead
+// (e.g. one that ignores the SOCKS reply) surfaces the refusal as an EOF during
+// the handshake, which stays a target-side failure. Neither path claims a
+// decided "0"; the decided zero is reserved for an established connection that
+// answers without speaking SSH.
 func sshItem(ctx context.Context, r *run, item model.TestItem) model.Measurement {
 	base := r.base(item)
 	target := r.engine.target(PurposeSSH)
@@ -396,24 +399,22 @@ func sshItem(ctx context.Context, r *run, item model.TestItem) model.Measurement
 	if err != nil {
 		switch {
 		case isNodeError(err):
-			// The node itself could not carry the connection (e.g. the node
-			// adapter refused or the proxy endpoint is down). Its own error
-			// text may mention "refused", so this check must come before the
-			// target-port refusal check.
-			return fail(base, model.OwnerNode, "ssh dial through node failed: "+err.Error())
-		case isRefused(err):
-			// The connection was established through the node and the remote
-			// SSH endpoint actively refused it: the port is decided (not
-			// reachable), which is a target observation.
-			m := okValue(base, 0)
-			m.Text, m.HasText = "ssh22: connection refused", true
-			m.FailureOwner = model.OwnerTarget
+			// The node could not carry the connection. Its own error text may
+			// mention "refused"; attribution stays with the node because the
+			// proxied path cannot prove where the refusal came from.
+			m := fail(base, model.OwnerNode, "ssh dial through node failed: "+err.Error())
+			if isDeadline(err) {
+				m.Status = model.StatusTimeout
+			}
 			return m
 		case isDeadline(err):
 			m := fail(base, model.OwnerTarget, "ssh dial timed out: "+err.Error())
 			m.Status = model.StatusTimeout
 			return m
 		default:
+			// Out-of-contract path: production node paths mark every failure
+			// with ErrNodeUnavailable, so an unmarked failure is recorded as a
+			// target-side failure rather than claimed as a decided refusal.
 			return fail(base, model.OwnerTarget, "ssh dial failed: "+err.Error())
 		}
 	}
@@ -436,10 +437,6 @@ func sshItem(ctx context.Context, r *run, item model.TestItem) model.Measurement
 	default:
 		return fail(base, model.OwnerTarget, "ssh handshake failed: "+err.Error())
 	}
-}
-
-func isRefused(err error) bool {
-	return err != nil && strings.Contains(strings.ToLower(err.Error()), "refused")
 }
 
 const maxSSHWait = 60 * time.Second

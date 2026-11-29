@@ -73,17 +73,6 @@ func (p *serviceProbe) UDPReply(ctx context.Context, path NodePath, target *Targ
 	return string(buf), nil
 }
 
-// resolveAnswerQueries parses an answer for region encoded addresses.
-func resolveRegionFromName(name string) string {
-	parts := strings.Split(strings.ToLower(name), ".")
-	for _, part := range parts {
-		if len(part) == 2 && part[0] >= 'a' && part[0] <= 'z' && part[1] >= 'a' && part[1] <= 'z' {
-			return strings.ToUpper(part)
-		}
-	}
-	return ""
-}
-
 // DNSServerRegion queries an echo DNS server through the node. Each target's
 // URL path names the region and Match carries the IP used to query; the
 // answer encodes the server region in the same way as a real resolver.
@@ -152,6 +141,15 @@ func dnsQueryRegion(path NodePath, addr, name string, timeout time.Duration, tab
 	defer cancel()
 	conn, dialErr := path.DialContext(ctx, "tcp", addr)
 	if dialErr != nil {
+		// The TCP fallback is dialed through the node as well. When that dial
+		// fails because the node is unavailable, the node error is the real
+		// cause: the UDP attempt may only have reported the adapter's UDP
+		// capability limit (ErrUDPUnsupported), which must not mask an
+		// unreachable node. Reporting the dial error keeps the DNS item
+		// attributed to the node instead of the target.
+		if isNodeError(dialErr) {
+			return "", dialErr
+		}
 		return "", err
 	}
 	defer conn.Close()

@@ -54,7 +54,8 @@ func tcpPingItem(ctx context.Context, r *run, item model.TestItem) model.Measure
 	}
 	switch {
 	case success > 0:
-		m := okValue(r.base(item), float64(rec.totals)/float64(success))
+		_, totals := rec.snapshot()
+		m := okValue(r.base(item), totals/float64(success))
 		if nodeFails > 0 {
 			m.Message = fmt.Sprintf("%d/%d TCP dials through the node failed and count as RTT loss", nodeFails, samples)
 		}
@@ -104,16 +105,17 @@ func httpLatencyItem(ctx context.Context, r *run, item model.TestItem) model.Mea
 		}
 	}
 	text := fmt.Sprintf("%d %s", lastStatus, lastProto)
+	_, totals := rec.snapshot()
 	switch {
 	case success > 0 && lastStatus >= 400:
-		m := okValue(r.base(item), float64(rec.totals)/float64(success))
+		m := okValue(r.base(item), totals/float64(success))
 		m.Status = model.StatusRestricted
 		m.FailureOwner = model.OwnerTarget
 		m.Text, m.HasText = text, true
 		m.Message = "target responded with an error status"
 		return m
 	case success > 0:
-		m := okValue(r.base(item), float64(rec.totals)/float64(success))
+		m := okValue(r.base(item), totals/float64(success))
 		m.Text, m.HasText = text, true
 		if !isOKStatus(lastStatus) {
 			m.Message = "target answered with a non-2xx/3xx status"
@@ -155,25 +157,32 @@ func packetLossItem(ctx context.Context, r *run, item model.TestItem) model.Meas
 func (r *run) latencyEvidence() (model.Stats, bool, bool, string) {
 	var merged latencyRecord
 	source := ""
+	// Keep the item ID next to its record so the source label names the real
+	// provider: filtering out an absent record must not shift the label onto
+	// the fixed position of another item.
+	type latencySource struct {
+		id  string
+		rec *latencyRecord
+	}
 	r.mu.Lock()
-	var recs []*latencyRecord
+	var recs []latencySource
 	for _, id := range []string{ItemTCPPing, ItemHTTP} {
 		if rec, ok := r.records[id]; ok {
-			recs = append(recs, rec)
+			recs = append(recs, latencySource{id: id, rec: rec})
 		}
 	}
 	r.mu.Unlock()
-	for i, rec := range recs {
-		attempts, totals := rec.snapshot()
+	for _, src := range recs {
+		attempts, totals := src.rec.snapshot()
 		if len(attempts) == 0 {
 			continue
 		}
 		merged.attempts = append(merged.attempts, attempts...)
 		merged.totals += totals
 		if source == "" {
-			source = []string{ItemTCPPing, ItemHTTP}[i]
+			source = src.id
 		} else {
-			source += "+" + []string{ItemTCPPing, ItemHTTP}[i]
+			source += "+" + src.id
 		}
 	}
 	if len(merged.attempts) == 0 {

@@ -119,7 +119,7 @@ func nativeSpecs() []ItemSpec {
 		native(ItemSpeedHijack, "测速劫持", model.MetricTopology, model.UnitBoolean, model.DirectionNone, CategoryTopology,
 			"经节点与后端直连分别下载同一测速文件的前若干字节并比较：状态码相同而内容不同判劫持（1），相同判 0；后端直连不可用或状态码不同记未知"),
 		native(ItemSSH22, "SSH 22 端口", model.MetricTopology, model.UnitBoolean, model.DirectionNone, CategoryTopology,
-			"经节点连接 SSH 目标端口并发送 SSH-2.0 标识，收到 KEXINIT 判定可用（1）；明确拒绝判 0；超时记超时"),
+			"经节点连接 SSH 目标端口并发送 SSH-2.0 标识，收到 KEXINIT 判定可用（1）；连接成功但不是 SSH 服务判 0；经代理的连接失败无法区分节点故障与目标端口拒绝，归节点或目标失败但不判 0；超时记超时"),
 		native(ItemSpeedTLSVerify, "测速 TLS 证书", model.MetricTopology, model.UnitText, model.DirectionNone, CategoryTopology,
 			"经节点对测速目标 TLS 握手并校验证书链与主机名；标准校验通过记可用；校验或握手失败且该目标为 http 端点时记可用（不经 TLS 传输），否则记受限"),
 	}, serviceSpecs()...)

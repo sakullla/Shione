@@ -240,10 +240,12 @@ func TestHijackLargeIdenticalBody(t *testing.T) {
 	}
 }
 
-// TestSSHNodeFailureVersusTargetRefused is the P1 regression for SSH 22
-// attribution: a dead node whose own error text mentions "refused" is
-// owner=node; a real target port that refuses through a healthy node is a
-// decided target observation (success, value 0).
+// TestSSHNodeFailureVersusTargetRefused is the regression for SSH 22
+// attribution: a dial failure through the production node path is owner=node,
+// never a decided target refusal. The proxied path cannot prove whether a
+// refusal came from the node or from the target port, so the item never
+// claims "decided 0" for a failed dial; the decided zero is reserved for an
+// established connection that answers without speaking SSH.
 func TestSSHNodeFailureVersusTargetRefused(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer srv.Close()
@@ -261,16 +263,22 @@ func TestSSHNodeFailureVersusTargetRefused(t *testing.T) {
 	}
 	t.Logf("observed: dead node ssh owner=%s status=%s msg=%s", m.FailureOwner, m.Status, m.Message)
 
-	// Target port refusal through a healthy node: the dial itself succeeds but
-	// the endpoint answers with a refused-style cause from the target side.
-	refusingPath := &fakePath{conns: func(string, string) (net.Conn, error) {
-		return nil, fmt.Errorf("dial tcp %s: connect: connection refused", "127.0.0.1:22")
-	}}
-	m = runOne(t, engine, refusingPath, ItemSSH22)
-	if m.Status != model.StatusSuccess || !m.HasValue || m.Value != 0 || m.FailureOwner != model.OwnerTarget {
-		t.Fatalf("target refusal = %+v", m)
+	// A real target port that refuses through a real SOCKS5 node. The pinned
+	// adapter does not surface the SOCKS REP failure at dial time, so the dial
+	// returns and the handshake reads EOF: recorded honestly as failed with
+	// target owner, never as success/0.
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("observed: target port refusal owner=%s status=%s value=%v", m.FailureOwner, m.Status, m.Value)
+	closedAddr := closed.Addr().String()
+	_ = closed.Close()
+	engine = New(Config{Targets: []Target{{Purpose: PurposeSSH, URL: "http://" + closedAddr + "/"}}, SingleTimeout: 2 * time.Second}, nil)
+	m = runOne(t, engine, socksPath(t, newTestSocks5(t), false), ItemSSH22)
+	if m.Status != model.StatusFailed || m.FailureOwner != model.OwnerTarget {
+		t.Fatalf("proxied target refusal = %+v (want failed/owner=target)", m)
+	}
+	t.Logf("observed: proxied target-port refusal owner=%s status=%s msg=%s", m.FailureOwner, m.Status, m.Message)
 }
 
 // TestNewScriptsNeverPanic is the P1 regression for New: every script
@@ -487,5 +495,105 @@ func TestNodeUnavailableErrorPreservesCause(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "node unavailable") || !strings.Contains(err.Error(), "dial failed") {
 		t.Fatalf("message = %q", err.Error())
+	}
+}
+
+// TestDNSNodeUnreachableWithUDPUnsupportedOwnedByNode is the regression for DNS
+// attribution: when the UDP attempt fails only because the adapter cannot
+// carry UDP and the TCP fallback cannot dial the node, the node error must win
+// and the item is owner=node, not the target that was never reached.
+func TestDNSNodeUnreachableWithUDPUnsupportedOwnedByNode(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	engine := New(Config{Targets: []Target{{
+		Purpose: PurposeDNS,
+		URL:     "http://dns.example.test/dns",
+		Match:   "region=JP:203.0.113.1",
+	}}}, nil)
+	path := &fakePath{
+		udpErr: nodes.ErrUDPUnsupported,
+		tcpErr: nodeUnavailable(errors.New("proxy connect refused")),
+	}
+	m := runOne(t, engine, path, ItemDNSRegion)
+	if m.Status != model.StatusFailed || m.FailureOwner != model.OwnerNode {
+		t.Fatalf("dns node failure = %+v (want failed/owner=node)", m)
+	}
+	if !strings.Contains(m.Message, "node") {
+		t.Fatalf("dns failure message loses the node cause: %s", m.Message)
+	}
+	t.Logf("observed: udp unsupported + dead tcp fallback -> owner=%s status=%s msg=%s", m.FailureOwner, m.Status, m.Message)
+
+	// The same masking through the real node path: a node that cannot carry UDP
+	// and whose SOCKS endpoint is down. The UDP attempt reports only the
+	// capability limit; the TCP fallback dial failure must supply the node
+	// error.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadPort := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	node, err := nodes.NewKernel().Build(map[string]any{
+		"name": "dns-dead", "type": "socks5", "server": "127.0.0.1", "port": deadPort,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+	got := engine.RunNode(context.Background(), NewNodePath(node), Batch{Selection: selectionOf(ItemDNSRegion)})
+	if len(got) != 1 {
+		t.Fatalf("dns measurements = %d", len(got))
+	}
+	if got[0].Status != model.StatusFailed || got[0].FailureOwner != model.OwnerNode {
+		t.Fatalf("real dead node dns = %+v (want failed/owner=node)", got[0])
+	}
+	t.Logf("observed: real node without UDP + dead endpoint -> owner=%s status=%s msg=%s",
+		got[0].FailureOwner, got[0].Status, got[0].Message)
+}
+
+// TestPacketLossSourceLabelMatchesSelectedItem is the regression for the RTT
+// loss source label: it must name the item that actually contributed samples,
+// not a fixed position in the item list. Selecting only HTTP latency must not
+// report source=latency.tcp.
+func TestPacketLossSourceLabelMatchesSelectedItem(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	runLoss := func(ids ...string) model.Measurement {
+		engine := New(Config{
+			Targets:        []Target{{Purpose: PurposeLatency, URL: srv.URL + "/latency"}},
+			LatencySamples: 2,
+			SingleTimeout:  2 * time.Second,
+		}, nil)
+		got := engine.RunNode(context.Background(), socksPath(t, newTestSocks5(t), false), Batch{Selection: selectionOf(ids...)})
+		for _, m := range got {
+			if m.ItemID == ItemPacketLoss {
+				return m
+			}
+		}
+		t.Fatalf("no packet loss measurement for %v", ids)
+		return model.Measurement{}
+	}
+
+	for _, tc := range []struct {
+		name string
+		ids  []string
+		want string
+	}{
+		{"http only", []string{ItemHTTP, ItemPacketLoss}, "source=" + ItemHTTP},
+		{"tcp only", []string{ItemTCPPing, ItemPacketLoss}, "source=" + ItemTCPPing},
+		{"both", []string{ItemTCPPing, ItemHTTP, ItemPacketLoss}, "source=" + ItemTCPPing + "+" + ItemHTTP},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := runLoss(tc.ids...)
+			if m.Status != model.StatusSuccess || !m.HasValue || m.Value != 0 {
+				t.Fatalf("loss = %+v", m)
+			}
+			if m.Message != tc.want {
+				t.Fatalf("loss source = %q, want %q", m.Message, tc.want)
+			}
+			t.Logf("observed: %v -> %s", tc.ids, m.Message)
+		})
 	}
 }
