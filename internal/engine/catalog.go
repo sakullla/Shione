@@ -1,0 +1,294 @@
+package engine
+
+import (
+	"fmt"
+	"net/url"
+	"strings"
+
+	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/nodes"
+)
+
+// Version is the native detector version. It is stored on every measurement
+// item and reported through the catalog.
+const Version = "engine-1"
+
+// R2 categories.
+const (
+	CategoryConnectivity = "connectivity"
+	CategoryBandwidth    = "bandwidth"
+	CategoryTopology     = "topology"
+	CategoryService      = "service"
+	CategoryScript       = "script"
+)
+
+// Native item identifiers. These are stable: Telegram, API and the compat
+// layer all reference them.
+const (
+	ItemKernel         = "node.kernel"
+	ItemTCPPing        = "latency.tcp"
+	ItemHTTP           = "connectivity.http"
+	ItemPacketLoss     = "latency.loss"
+	ItemDownload       = "bandwidth.download"
+	ItemUpload         = "bandwidth.upload"
+	ItemEntryIP        = "topology.entry_ip"
+	ItemExitIP         = "topology.exit_ip"
+	ItemUDP            = "network.udp"
+	ItemDNSRegion      = "network.dns"
+	ItemIPRisk         = "network.ip_risk"
+	ItemSpeedHijack    = "network.speed_hijack"
+	ItemSSH22          = "network.ssh22"
+	ItemSpeedTLSVerify = "bandwidth.tls_verify"
+)
+
+// Service probe identifiers.
+const (
+	ServiceYouTube  = "service.youtube"
+	ServiceDisney   = "service.disney"
+	ServiceOpenAI   = "service.openai"
+	ServiceNetflix  = "service.netflix"
+	ServiceTikTok   = "service.tiktok"
+	ServiceWiki     = "service.wikipedia"
+	ServiceClaude   = "service.claude"
+	ServiceBilibili = "service.bilibili"
+	ServiceCopilot  = "service.copilot"
+	ServiceSpotify  = "service.spotify"
+	ServiceViu      = "service.viu"
+)
+
+// ItemSpec is the static description of one selectable item. The catalog is
+// the single source for R1/R5 selection and for the description shown to
+// administrators ("逐项说明检测条件").
+type ItemSpec struct {
+	TestItem model.TestItem
+	Default  bool
+}
+
+// StoppingCondition returns the documented detection condition.
+func (s ItemSpec) StoppingCondition() string { return s.TestItem.Description }
+
+type targetPurpose string
+
+// Target purposes.
+const (
+	PurposeLatency   targetPurpose = "latency"
+	PurposeDownload  targetPurpose = "download"
+	PurposeUpload    targetPurpose = "upload"
+	PurposeEntryEcho targetPurpose = "entry_echo"
+	PurposeExitEcho  targetPurpose = "exit_echo"
+	PurposeUDPEcho   targetPurpose = "udp_echo"
+	PurposeDNS       targetPurpose = "dns"
+	PurposeIPRisk    targetPurpose = "ip_risk"
+	PurposeSpeedtest targetPurpose = "speedtest"
+	PurposeSSH       targetPurpose = "ssh"
+	PurposeService   targetPurpose = "service"
+)
+
+func native(itemID, label string, kind model.MetricKind, unit model.Unit, dir model.Direction, category, description string, def bool) ItemSpec {
+	return ItemSpec{Default: def, TestItem: model.TestItem{
+		ID: itemID, Label: label, Kind: kind, Unit: unit, Direction: dir,
+		Version: Version, Category: category, Description: description,
+		Enabled: true,
+	}}
+}
+
+// nativeSpecs returns the built-in R2 catalog in display order.
+func nativeSpecs() []ItemSpec {
+	return append([]ItemSpec{
+		native(ItemKernel, "内核版本", model.MetricTopology, model.UnitText, model.DirectionNone, CategoryConnectivity,
+			"报告后端编译使用的 Mihomo 内核版本（模块名、内核版本号、模块版本）；本机信息，成功即测得", false),
+		native(ItemTCPPing, "TCP 延迟", model.MetricLatency, model.UnitMillisecond, model.DirectionRoundTrip, CategoryConnectivity,
+			"经节点对延迟目标各做一次新连接 TCP 握手，以单调时钟计时；单次超过超时记丢包。成功：至少一次握手完成；失败：节点拨号失败或全部超时", true),
+		native(ItemHTTP, "HTTP 时延", model.MetricHTTP, model.UnitMillisecond, model.DirectionRoundTrip, CategoryConnectivity,
+			"经节点请求延迟目标的 HTTP 地址，逐次记录请求耗时，文本记录最后一次状态码与协议。2xx/3xx 成功；4xx/5xx 记目标限制；请求超时逐次记丢包", true),
+		native(ItemPacketLoss, "RTT 丢包率", model.MetricPacketLoss, model.UnitPercent, model.DirectionRoundTrip, CategoryConnectivity,
+			"丢包率 = 超时次数 / 已尝试次数，分母含超时。复用本次 TCP 延迟或 HTTP 时延的样本；未选择任何延迟项时记未知", false),
+		native(ItemDownload, "下载速度", model.MetricDownload, model.UnitMegabit, model.DirectionDownload, CategoryBandwidth,
+			"经节点下载受控目标，直到总字节上限或时长上限；由单调时钟逐秒采样，报告平均（累计字节/累计时长）、峰值与标准差，单位 Mbps 方向下载", true),
+		native(ItemUpload, "上传速度", model.MetricUpload, model.UnitMegabit, model.DirectionUpload, CategoryBandwidth,
+			"经节点向上传目标发送数据，直到总字节上限或时长上限；逐秒采样，报告平均、峰值与标准差，单位 Mbps 方向上传", true),
+		native(ItemEntryIP, "入口 IP", model.MetricTopology, model.UnitIP, model.DirectionNone, CategoryTopology,
+			"后端本机直连入口回显服务（不经节点），得到后端所在网络的入口 IP，文本附地区；失败归属检测本身", true),
+		native(ItemExitIP, "出口 IP 与地区", model.MetricTopology, model.UnitIP, model.DirectionNone, CategoryTopology,
+			"经节点访问出口回显服务得到出口 IP；IP 在回显地址名单内标记为回显服务地址段（受限）；回显未给出可判定地区时记未知", true),
+		native(ItemUDP, "UDP 类型", model.MetricTopology, model.UnitText, model.DirectionNone, CategoryTopology,
+			"经节点向 UDP 回显目标发送 UDP 并等待回显：适配器不支持 UDP 记不支持；写或读失败记受限（网络屏蔽 UDP）；回显署名无对应规则记未知", true),
+		native(ItemDNSRegion, "DNS 地区", model.MetricTopology, model.UnitDegree, model.DirectionNone, CategoryTopology,
+			"经节点以 DNS over UDP 查询 DNS 回显服务器，返回地址按配置表（region=US:1.1.1.1）映射地区；无映射或解析失败记未知；UDP 不支持时改走 TCP", true),
+		native(ItemIPRisk, "IP 风险", model.MetricTopology, model.UnitPercent, model.DirectionNone, CategoryTopology,
+			"经节点访问 IP 风险查询接口获取 0–100 风险分；接口明确拒绝记受限；响应无法解析记未知", false),
+		native(ItemSpeedHijack, "测速劫持", model.MetricTopology, model.UnitBoolean, model.DirectionNone, CategoryTopology,
+			"经节点与后端直连分别下载同一测速文件的前若干字节并比较：状态码相同而内容不同判劫持（1），相同判 0；后端直连不可用或状态码不同记未知", false),
+		native(ItemSSH22, "SSH 22 端口", model.MetricTopology, model.UnitBoolean, model.DirectionNone, CategoryTopology,
+			"经节点连接 SSH 目标端口并发送 SSH-2.0 标识，收到 KEXINIT 判定可用（1）；明确拒绝判 0；超时记超时", true),
+		native(ItemSpeedTLSVerify, "测速 TLS 证书", model.MetricTopology, model.UnitText, model.DirectionNone, CategoryTopology,
+			"经节点对测速目标 TLS 握手并校验证书链与主机名；标准校验通过记可用；校验或握手失败且该目标为 http 端点时记可用（不经 TLS 传输），否则记受限", false),
+	}, serviceSpecs()...)
+}
+
+// StaticSpecs returns every native spec without applying target
+// availability. It is the stable catalog used for documentation and for
+// target-less submissions (control validates against the full set).
+func StaticSpecs() []ItemSpec { return nativeSpecs() }
+
+// matchesSpec reports whether a spec can be executed with the configured
+// targets and probes.
+func matchesSpec(cfg Config, spec ItemSpec) (bool, string) {
+	id := spec.TestItem.ID
+	switch id {
+	case ItemKernel:
+		return true, ""
+	case ItemPacketLoss:
+		return true, "" // decided by whichever latency item ran
+	case ServiceYouTube, ServiceDisney, ServiceOpenAI, ServiceNetflix, ServiceTikTok,
+		ServiceWiki, ServiceClaude, ServiceBilibili, ServiceCopilot, ServiceSpotify, ServiceViu:
+		if findServiceTarget(cfg.Targets, id) != nil {
+			return true, ""
+		}
+		return false, "未配置该服务的经节点探测地址"
+	}
+	prefix := ""
+	switch id {
+	case ItemDownload:
+		prefix = string(PurposeDownload)
+	case ItemUpload:
+		prefix = string(PurposeUpload)
+	case ItemEntryIP:
+		prefix = string(PurposeEntryEcho)
+	case ItemExitIP:
+		prefix = string(PurposeExitEcho)
+	case ItemUDP:
+		prefix = string(PurposeUDPEcho)
+	case ItemDNSRegion:
+		prefix = string(PurposeDNS)
+	case ItemIPRisk:
+		prefix = string(PurposeIPRisk)
+	case ItemSpeedHijack, ItemSpeedTLSVerify:
+		prefix = string(PurposeSpeedtest)
+	case ItemSSH22:
+		prefix = string(PurposeSSH)
+	case ItemTCPPing, ItemHTTP:
+		prefix = string(PurposeLatency)
+	}
+	if prefix == "" {
+		return false, ""
+	}
+	for _, target := range cfg.Targets {
+		if string(target.Purpose) == prefix && target.ValidURL() {
+			return true, ""
+		}
+	}
+	return false, "未配置 " + prefix + " 目标"
+}
+
+// BuildSelection returns the specs enabled on this backend and the offered
+// ItemSelection snapshot for a task. requested lists the user's selection;
+// nil means "all enabled". Items that are not available are still recorded in
+// the snapshot as disabled with the reason in Description, so reports can
+// distinguish "not selected" from "not available".
+func (e *Engine) BuildSelection(requested []string) model.ItemSelection {
+	selection := model.ItemSelection{}
+	found := map[string]bool{}
+	add := func(spec ItemSpec, available bool, reason string) {
+		item := spec.TestItem
+		item.Enabled = item.Enabled && available
+		if !available {
+			item.Description = item.Description + "（" + reason + "）"
+		}
+		selection.Offered = append(selection.Offered, item)
+		found[item.ID] = true
+	}
+	for _, spec := range nativeSpecs() {
+		ok, reason := matchesSpec(e.Config, spec)
+		add(spec, ok, reason)
+	}
+	for _, script := range e.Scripts {
+		if !script.Enabled || script.ItemID == "" {
+			continue
+		}
+		if _, ok := e.registry[script.ID]; !ok {
+			continue
+		}
+		add(scriptSpec(script), true, "")
+	}
+	// Explicitly requested items that are not part of this backend catalog
+	// (e.g. a disabled script) are reported as unavailable, never silently
+	// dropped; control can then mark them disabled for this task.
+	for _, id := range requested {
+		if id == "" || found[id] {
+			continue
+		}
+		item := model.TestItem{ID: id, Label: id, Enabled: false, Category: CategoryScript,
+			Description: "本后端未注册或未启用该项"}
+		selection.Offered = append(selection.Offered, item)
+		found[id] = true
+	}
+	if requested == nil {
+		for _, item := range selection.Offered {
+			if item.Enabled {
+				selection.Selected = append(selection.Selected, item.ID)
+			}
+		}
+		return selection
+	}
+	for _, id := range requested {
+		if item, ok := selection.Item(id); ok && item.Enabled {
+			selection.Selected = append(selection.Selected, id)
+		}
+	}
+	return selection
+}
+
+// Catalog returns the catalog with availability resolved for this backend
+// configuration, including enabled scripts.
+func (e *Engine) Catalog() []model.TestItem {
+	selection := e.BuildSelection(nil)
+	items := make([]model.TestItem, len(selection.Offered))
+	copy(items, selection.Offered)
+	return items
+}
+
+// scriptSpec converts an enabled administrator script descriptor into an
+// item spec.
+func scriptSpec(script model.Script) ItemSpec {
+	return ItemSpec{TestItem: model.TestItem{
+		ID:          script.ItemID,
+		Label:       script.Name,
+		Description: script.Description,
+		Kind:        model.MetricScript,
+		Unit:        model.UnitText,
+		Version:     script.Version,
+		Category:    CategoryScript,
+		ScriptID:    script.ID,
+		Enabled:     script.Enabled,
+	}}
+}
+
+// ValidateTargets checks configured targets and returns the problems found
+// without dropping valid targets. Control services call it when an
+// administrator saves backend targets and before a task starts.
+func ValidateTargets(targets []Target) []error {
+	var problems []error
+	for _, target := range targets {
+		if !target.ValidURL() {
+			problems = append(problems, fmt.Errorf("target %q: url is required", target.Purpose))
+			continue
+		}
+		if _, err := url.Parse(target.URL); err != nil {
+			problems = append(problems, fmt.Errorf("target %q: %w", target.Purpose, err))
+		}
+		if target.HTTPHeader != "" && strings.ContainsAny(target.HTTPHeader, "\r\n") {
+			problems = append(problems, fmt.Errorf("target %q: header contains newline", target.Purpose))
+		}
+		if target.Purpose == PurposeDownload || target.Purpose == PurposeUpload {
+			if target.SizeBytes < 0 {
+				problems = append(problems, fmt.Errorf("target %q: negative size", target.Purpose))
+			}
+		}
+	}
+	return problems
+}
+
+// KernelVersion returns the compiled-in kernel identity for status
+// reporting.
+func KernelVersion() model.KernelVersion { return nodes.Version() }

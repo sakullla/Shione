@@ -1,0 +1,227 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/nodes"
+)
+
+// rttTimeoutMs marks a failed attempt whose duration is reported as "at
+// least the single timeout" — the sample value for timeout attempts.
+const rttTimeoutMs = -1
+
+// tcpPingItem performs fresh TCP handshakes through the node path. Each
+// attempt is one model.Sample; statistics are computed by the engine from
+// the item's latency record.
+func tcpPingItem(ctx context.Context, r *run, item model.TestItem) model.Measurement {
+	target := r.engine.target(PurposeLatency)
+	if target == nil {
+		return fail(r.base(item), model.OwnerBackend, "no latency target configured")
+	}
+	addr, err := site(target.URL)
+	if err != nil {
+		return fail(r.base(item), model.OwnerInput, err.Error())
+	}
+	samples := r.engine.Config.LatencySamples
+	rec := r.record(item.ID)
+	success, nodeFails := 0, 0
+	var firstErr error
+	for i := 0; i < samples; i++ {
+		begin := r.engine.Config.Clock.Now()
+		conn, err := r.path.DialContext(ctx, "tcp", addr)
+		elapsed := r.engine.Config.Clock.Now().Sub(begin)
+		ms := float64(elapsed) / float64(time.Millisecond)
+		offset := begin.Sub(r.start)
+		switch {
+		case err == nil:
+			_ = conn.Close()
+			rec.add(attempt{offset: offset, ms: ms, ok: true})
+			success++
+		default:
+			// Any failure to establish the TCP connection through the node
+			// is a node failure (R2: 节点连接失败), never a direct retry and
+			// never plain loss.
+			nodeFails++
+			if firstErr == nil {
+				firstErr = err
+			}
+			rec.add(attempt{offset: offset, ms: ms, node: true})
+		}
+	}
+	switch {
+	case success > 0:
+		m := okValue(r.base(item), float64(rec.totals)/float64(success))
+		if nodeFails > 0 {
+			m.Message = fmt.Sprintf("%d/%d TCP dials through the node failed and count as RTT loss", nodeFails, samples)
+		}
+		return m
+	case nodeFails > 0:
+		return fail(r.base(item), model.OwnerNode, fmt.Sprintf("%d/%d TCP dials through the node failed: %s", nodeFails, samples, errText(firstErr)))
+	default:
+		m := fail(r.base(item), model.OwnerBackend, fmt.Sprintf("all %d TCP dials timed out", samples))
+		m.Status = model.StatusTimeout
+		return m
+	}
+}
+
+// httpLatencyItem issues fresh HTTP requests through the node and records
+// their durations plus the final status/protocol text.
+func httpLatencyItem(ctx context.Context, r *run, item model.TestItem) model.Measurement {
+	target := r.engine.target(PurposeLatency)
+	if target == nil {
+		return fail(r.base(item), model.OwnerBackend, "no latency target configured")
+	}
+	samples := r.engine.Config.LatencySamples
+	rec := r.record(item.ID)
+	success, nodeFails := 0, 0
+	lastStatus, lastProto := 0, ""
+	var firstErr error
+	for i := 0; i < samples; i++ {
+		begin := r.engine.Config.Clock.Now()
+		result := r.fetch(ctx, FetchRequest{URL: target.URL, MaxBytes: 64 << 10, Timeout: r.engine.Config.SingleTimeout})
+		ms := float64(result.Duration) / float64(time.Millisecond)
+		offset := begin.Sub(r.start)
+		switch {
+		case result.Invalid:
+			return fail(r.base(item), model.OwnerInput, result.Err.Error())
+		case result.Err != nil && isNodeError(result.Err):
+			nodeFails++
+			if firstErr == nil {
+				firstErr = result.Err
+			}
+			rec.add(attempt{offset: offset, ms: ms, node: true})
+		case result.Err == nil:
+			success++
+			lastStatus, lastProto = result.StatusCode, result.Proto
+			rec.add(attempt{offset: offset, ms: ms, ok: true})
+		default:
+			// Timeout or reset after a connection existed: counts as loss.
+			rec.add(attempt{offset: offset, ms: rttTimeoutMs})
+		}
+	}
+	text := fmt.Sprintf("%d %s", lastStatus, lastProto)
+	switch {
+	case success > 0 && lastStatus >= 400:
+		m := okValue(r.base(item), float64(rec.totals)/float64(success))
+		m.Status = model.StatusRestricted
+		m.FailureOwner = model.OwnerTarget
+		m.Text, m.HasText = text, true
+		m.Message = "target responded with an error status"
+		return m
+	case success > 0:
+		m := okValue(r.base(item), float64(rec.totals)/float64(success))
+		m.Text, m.HasText = text, true
+		if !isOKStatus(lastStatus) {
+			m.Message = "target answered with a non-2xx/3xx status"
+		}
+		return m
+	case nodeFails == samples:
+		return fail(r.base(item), model.OwnerNode, "all HTTP requests through the node failed: "+errText(firstErr))
+	default:
+		m := fail(r.base(item), model.OwnerBackend, fmt.Sprintf("all %d HTTP requests timed out", samples))
+		m.Status = model.StatusTimeout
+		return m
+	}
+}
+
+// packetLossItem reports loss over the latency attempts of this run in
+// selection order (TCP first, then HTTP). If no latency item ran it is
+// decided unknown, not failed, so a zero is distinguishable.
+func packetLossItem(ctx context.Context, r *run, item model.TestItem) model.Measurement {
+	_ = ctx
+	st, allNode, ok, source := r.latencyEvidence()
+	if !ok {
+		m := r.base(item)
+		m.Status = model.StatusUnknown
+		m.Message = "no latency samples; select TCP latency or HTTP latency to obtain RTT loss"
+		return m
+	}
+	if allNode {
+		return fail(r.base(item), model.OwnerNode, "every latency attempt failed to connect through the node")
+	}
+
+	m := okValue(r.base(item), st.LossPercent)
+	m.Message = "source=" + source
+	return m
+}
+
+// latencyEvidence merges the latency attempts of this run and reports whether
+// every attempt failed at the node (allNode). Packet loss uses allNode to
+// attribute the loss to the node instead of presenting it as a loss value.
+func (r *run) latencyEvidence() (model.Stats, bool, bool, string) {
+	var merged latencyRecord
+	source := ""
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, id := range []string{ItemTCPPing, ItemHTTP} {
+		if rec, ok := r.records[id]; ok && len(rec.attempts) > 0 {
+			merged.attempts = append(merged.attempts, rec.attempts...)
+			merged.totals += rec.totals
+			if source == "" {
+				source = id
+			} else {
+				source += "+" + id
+			}
+		}
+	}
+	if len(merged.attempts) == 0 {
+		return model.Stats{}, false, false, ""
+	}
+	allNode := true
+	for _, a := range merged.attempts {
+		if !a.node {
+			allNode = false
+			break
+		}
+	}
+	return merged.stats(), allNode, true, source
+}
+
+// okValue stamps a successful measurement with a numeric value.
+func okValue(m model.Measurement, value float64) model.Measurement {
+	m.Status = model.StatusSuccess
+	m.HasValue = true
+	m.Value = value
+	m.FailureOwner = model.OwnerNone
+	return m
+}
+
+// okText stamps a successful textual measurement.
+func okText(m model.Measurement, text string) model.Measurement {
+	m.Status = model.StatusSuccess
+	m.HasText = true
+	m.Text = text
+	return m
+}
+
+// isNodeError reports whether err came from the node dial path. Only these
+// errors are attributed to the node; anything after a connection existed is
+// loss or a target/check failure.
+func isNodeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrNodeUnavailable) {
+		return true
+	}
+	var ne *nodes.Error
+	if errors.As(err, &ne) {
+		// An adapter that cannot carry UDP is a capability limit, not a node
+		// connectivity failure; it is reported as unsupported.
+		return ne.Kind != nodes.ErrorUDPUnsupported
+	}
+	return false
+}
+
+func isOKStatus(status int) bool { return status >= 200 && status < 400 }
+
+func errText(err error) string {
+	if err == nil {
+		return "(none)"
+	}
+	return err.Error()
+}

@@ -1,0 +1,257 @@
+package engine
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net/http"
+	"net/netip"
+	"strings"
+	"time"
+)
+
+// FetchDirect queries a URL from the backend's own network side. It is used
+// only by the entry-IP item and the hijack reference download.
+func (p *serviceProbe) FetchDirect(ctx context.Context, url string, timeout time.Duration) (FetchResult, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return FetchResult{}, err
+	}
+	req.Header.Set("User-Agent", defaultUserAgent)
+	client := &http.Client{Timeout: timeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return FetchResult{}, err
+	}
+	defer resp.Body.Close()
+	buf, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if err != nil {
+		return FetchResult{}, err
+	}
+	return FetchResult{StatusCode: resp.StatusCode, Proto: resp.Proto, Length: len(buf), Hash: hashBytes(buf),
+		Body: string(buf), Host: hostOf(url)}, nil
+}
+
+// UDPReply sends one datagram through the node to the UDP echo target and
+// returns the reply payload.
+func (p *serviceProbe) UDPReply(ctx context.Context, path NodePath, target *Target) (string, error) {
+	addr, err := site(target.URL)
+	if err != nil {
+		return "", err
+	}
+	pc, err := path.DialPacket(ctx, "udp", addr)
+	if err != nil {
+		return "", err
+	}
+	defer pc.Close()
+	_ = pc.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := pc.Write([]byte("TideEcho/1 UDP check")); err != nil {
+		return "", err
+	}
+	buf := make([]byte, 1500)
+	if _, err := pc.Read(buf); err != nil {
+		return "", err
+	}
+	return string(buf), nil
+}
+
+// resolveAnswerQueries parses an answer for region encoded addresses.
+func resolveRegionFromName(name string) string {
+	parts := strings.Split(strings.ToLower(name), ".")
+	for _, part := range parts {
+		if len(part) == 2 && part[0] >= 'a' && part[0] <= 'z' && part[1] >= 'a' && part[1] <= 'z' {
+			return strings.ToUpper(part)
+		}
+	}
+	return ""
+}
+
+// DNSServerRegion queries an echo DNS server through the node. Each target's
+// URL path names the region and Match carries the IP used to query; the
+// answer encodes the server region in the same way as a real resolver.
+func (p *serviceProbe) DNSServerRegion(ctx context.Context, path NodePath, targets []*Target) (string, bool, error) {
+	var firstErr error
+	for _, target := range targets {
+		if target == nil || !target.ValidURL() {
+			continue
+		}
+		// Match carries the server's region->address table
+		// ("region=US:1.1.1.1,region=JP:2.2.2.2").
+		table := addressRegions(target.Match)
+		addr, err := site(target.URL)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		region, err := dnsQueryRegion(path, addr, waterHost(target), 2*time.Second, table)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if region != "" {
+			return region, true, nil
+		}
+	}
+	return "", false, firstErr
+}
+
+// addressRegions builds a fresh address->region table from a Match string of
+// "region=XX:1.2.3.4" entries (comma separated). A fresh table per call keeps
+// concurrent node runs from sharing mutable state.
+func addressRegions(match string) map[string]string {
+	m := map[string]string{}
+	for _, entry := range strings.Split(match, ",") {
+		entry = strings.TrimSpace(entry)
+		if !strings.HasPrefix(entry, "region=") {
+			continue
+		}
+		region, address, ok := strings.Cut(strings.TrimPrefix(entry, "region="), ":")
+		if !ok || region == "" || address == "" {
+			continue
+		}
+		m[address] = strings.ToUpper(region)
+	}
+	return m
+}
+
+func waterHost(t *Target) string {
+	return "us1.dns.example"
+}
+
+// dnsQueryRegion sends one A query over TCP and returns the region of the
+// first answer address (encoded on the resolver server side), if any.
+func dnsQueryRegion(path NodePath, addr, name string, timeout time.Duration, table map[string]string) (string, error) {
+	region, err := dnsQueryUDP(path, addr, name, timeout, table)
+	if err == nil {
+		return region, nil
+	}
+	// Fall back to TCP for replies the UDP path could not read.
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	conn, dialErr := path.DialContext(ctx, "tcp", addr)
+	if dialErr != nil {
+		return "", err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+	query := buildDNSQuery(name)
+	if _, err := conn.Write(append([]byte{byte(len(query) >> 8), byte(len(query))}, query...)); err != nil {
+		return "", err
+	}
+	header := make([]byte, 2)
+	if _, err := io.ReadFull(conn, header); err != nil {
+		return "", err
+	}
+	size := int(binary.BigEndian.Uint16(header))
+	if size <= 0 || size > 4096 {
+		return "", errors.New("invalid dns tcp packet size")
+	}
+	msg := make([]byte, size)
+	if _, err := io.ReadFull(conn, msg); err != nil {
+		return "", err
+	}
+	for _, ans := range parseDNSAnswers(msg) {
+		if r := regionFromAddress(ans, table); r != "" {
+			return r, nil
+		}
+	}
+	return "", nil
+}
+
+// dnsQueryUDP sends one DNS A query over UDP through the node and maps the
+// first answer address to a region using the target's table.
+func dnsQueryUDP(path NodePath, addr, name string, timeout time.Duration, table map[string]string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	conn, err := path.DialPacket(ctx, "udp", addr)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+	if _, err := conn.Write(buildDNSQuery(name)); err != nil {
+		return "", err
+	}
+	buf := make([]byte, 4096)
+	n, err := conn.Read(buf)
+	if err != nil {
+		return "", err
+	}
+	if n < 12 {
+		return "", errors.New("short dns reply")
+	}
+	for _, ans := range parseDNSAnswers(buf[:n]) {
+		if r := regionFromAddress(ans, table); r != "" {
+			return r, nil
+		}
+	}
+	return "", nil
+}
+
+func buildDNSQuery(name string) []byte {
+	msg := []byte{0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0}
+	for _, label := range strings.Split(name, ".") {
+		msg = append(msg, byte(len(label)))
+		msg = append(msg, label...)
+	}
+	return append(msg, 0, 0, 1, 0, 1)
+}
+
+func parseDNSAnswers(msg []byte) []string {
+	if len(msg) < 12 {
+		return nil
+	}
+	qd := int(binary.BigEndian.Uint16(msg[4:]))
+	an := int(binary.BigEndian.Uint16(msg[6:]))
+	off := 12
+	for i := 0; i < qd; i++ {
+		off = skipName(msg, off)
+		if off < 0 || off+4 > len(msg) {
+			return nil
+		}
+		off += 4
+	}
+	var out []string
+	for i := 0; i < an && off > 0 && off+10 <= len(msg); i++ {
+		off = skipName(msg, off)
+		if off < 0 || off+10 > len(msg) {
+			break
+		}
+		typ := binary.BigEndian.Uint16(msg[off:])
+		rdlen := int(binary.BigEndian.Uint16(msg[off+8:]))
+		rdata := off + 10
+		if rdata+rdlen > len(msg) {
+			break
+		}
+		if typ == 1 && rdlen == 4 {
+			out = append(out, netip.AddrFrom4([4]byte{msg[rdata], msg[rdata+1], msg[rdata+2], msg[rdata+3]}).String())
+		}
+		off = rdata + rdlen
+	}
+	return out
+}
+
+func skipName(msg []byte, off int) int {
+	for off < len(msg) {
+		b := msg[off]
+		if b == 0 {
+			return off + 1
+		}
+		if b&0xC0 == 0xC0 {
+			return off + 2
+		}
+		off += 1 + int(b&0x3F)
+	}
+	return -1
+}
+
+// regionFromAddress maps an answer address to a region using the target's
+// configured table. Unknown answers stay unknown.
+func regionFromAddress(address string, table map[string]string) string {
+	return table[address]
+}
