@@ -33,6 +33,7 @@ func NewPage(index, size, total int) Page {
 // stored value and unit; the renderer must not recompute statistics.
 type MetricView struct {
 	ItemID       string            `json:"item_id"`
+	BackendID    string            `json:"backend_id,omitempty"`
 	Label        string            `json:"label"`
 	Kind         MetricKind        `json:"kind"`
 	Unit         Unit              `json:"unit"`
@@ -41,6 +42,8 @@ type MetricView struct {
 	HasValue     bool              `json:"has_value"`
 	Value        float64           `json:"value"`
 	DisplayValue string            `json:"display_value"`
+	HasText      bool              `json:"has_text,omitempty"`
+	Text         string            `json:"text,omitempty"`
 	Reason       string            `json:"reason,omitempty"`
 	FailureOwner FailureOwner      `json:"failure_owner,omitempty"`
 	Stats        *Stats            `json:"stats,omitempty"`

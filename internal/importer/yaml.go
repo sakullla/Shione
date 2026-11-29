@@ -9,39 +9,99 @@ import (
 
 var errNoProxies = errors.New("document has no proxies list")
 
-// yamlDocument accepts both a full Clash/Mihomo document and a bare list.
-type yamlDocument struct {
-	Proxies []map[string]any `yaml:"proxies"`
+// yamlEntry is one raw sequence item. A non-map item keeps err so the importer
+// can report it without discarding sibling nodes.
+type yamlEntry struct {
+	index  int
+	line   int
+	config map[string]any
+	err    error
 }
 
-// parseYAMLNodes extracts the raw proxies list without narrowing any field.
-func parseYAMLNodes(data []byte) ([]map[string]any, error) {
+// parseYAMLEntries extracts proxies one item at a time. Decoding the whole
+// document into a typed []map[string]any makes one scalar/null item abort or
+// panic the entire import, so the document is walked as yaml.Node instead.
+func parseYAMLEntries(data []byte) ([]yamlEntry, error) {
 	if len(trimSpaceBytes(data)) == 0 {
 		return nil, errNoProxies
 	}
-	var doc yamlDocument
-	if err := yaml.Unmarshal(data, &doc); err == nil && doc.Proxies != nil {
-		return normalizeList(doc.Proxies), nil
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, err
 	}
-	var list []map[string]any
-	if err := yaml.Unmarshal(data, &list); err == nil && list != nil {
-		return normalizeList(list), nil
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
+		return nil, errNoProxies
 	}
-	var single map[string]any
-	if err := yaml.Unmarshal(data, &single); err == nil && single != nil {
-		if _, ok := single["type"]; ok {
-			return []map[string]any{normalizeMap(single)}, nil
+	root := doc.Content[0]
+	switch root.Kind {
+	case yaml.MappingNode:
+		if seq := mappingValue(root, "proxies"); seq != nil {
+			if seq.Kind != yaml.SequenceNode {
+				return nil, errors.New("proxies is not a sequence")
+			}
+			return decodeSequence(seq), nil
 		}
+		if mappingValue(root, "type") != nil {
+			cfg, err := decodeMapping(root)
+			return []yamlEntry{{index: 0, line: root.Line, config: cfg, err: err}}, nil
+		}
+		return nil, errNoProxies
+	case yaml.SequenceNode:
+		return decodeSequence(root), nil
+	default:
+		return nil, errNoProxies
 	}
-	return nil, errNoProxies
 }
 
-func normalizeList(in []map[string]any) []map[string]any {
-	out := make([]map[string]any, len(in))
-	for i, item := range in {
-		out[i] = normalizeMap(item)
+func decodeSequence(seq *yaml.Node) []yamlEntry {
+	entries := make([]yamlEntry, 0, len(seq.Content))
+	for idx, item := range seq.Content {
+		entry := yamlEntry{index: idx, line: item.Line}
+		switch item.Kind {
+		case yaml.MappingNode:
+			entry.config, entry.err = decodeMapping(item)
+		default:
+			entry.err = fmt.Errorf("proxy entry must be a mapping, got %s", nodeKind(item))
+		}
+		entries = append(entries, entry)
 	}
-	return out
+	return entries
+}
+
+func decodeMapping(node *yaml.Node) (map[string]any, error) {
+	var raw map[string]any
+	if err := node.Decode(&raw); err != nil {
+		return nil, fmt.Errorf("decode proxy mapping: %w", err)
+	}
+	return normalizeMap(raw), nil
+}
+
+func mappingValue(node *yaml.Node, key string) *yaml.Node {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value == key {
+			return node.Content[i+1]
+		}
+	}
+	return nil
+}
+
+func nodeKind(node *yaml.Node) string {
+	switch node.Kind {
+	case yaml.ScalarNode:
+		if node.Tag == "!!null" {
+			return "null"
+		}
+		return "scalar"
+	case yaml.SequenceNode:
+		return "sequence"
+	case yaml.AliasNode:
+		return "alias"
+	default:
+		return "unknown"
+	}
 }
 
 func normalizeMap(in map[string]any) map[string]any {
@@ -72,7 +132,11 @@ func normalizeValue(v any) any {
 		}
 		return out
 	case []map[string]any:
-		return normalizeList(value)
+		out := make([]map[string]any, len(value))
+		for i, item := range value {
+			out[i] = normalizeMap(item)
+		}
+		return out
 	default:
 		return v
 	}

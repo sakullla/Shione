@@ -37,11 +37,15 @@ func TestProgress(t *testing.T) {
 }
 
 func TestTaskStateTerminal(t *testing.T) {
-	if !TaskCompleted.Terminal() || !TaskFailed.Terminal() || !TaskCanceled.Terminal() {
+	if !TaskCompleted.Terminal() || !TaskPartial.Terminal() || !TaskFailed.Terminal() || !TaskCanceled.Terminal() {
 		t.Fatal("terminal states not recognized")
 	}
 	if TaskRunning.Terminal() || TaskPending.Terminal() {
 		t.Fatal("non-terminal state marked terminal")
+	}
+	// Partial still means the task is finished; only its summary is partial.
+	if TaskPartial == TaskCompleted || TaskPartial == TaskFailed {
+		t.Fatal("partial must stay a distinct state")
 	}
 }
 
@@ -102,5 +106,13 @@ func TestMeasurementZeroValueDistinguishable(t *testing.T) {
 	failed := Measurement{Status: StatusFailed, FailureOwner: OwnerNode, Message: "refused"}
 	if failed.HasValue || failed.FailureOwner != OwnerNode {
 		t.Fatalf("failed measurement = %+v", failed)
+	}
+	text := Measurement{Status: StatusSuccess, Unit: UnitText, HasText: true, Text: "Netflix: US"}
+	if !text.HasText || text.Text == "" || text.HasValue {
+		t.Fatalf("text measurement = %+v", text)
+	}
+	emptyText := Measurement{Status: StatusSuccess, Unit: UnitText}
+	if emptyText.HasText || emptyText.Text != "" {
+		t.Fatalf("empty text should be distinguishable: %+v", emptyText)
 	}
 }

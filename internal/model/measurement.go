@@ -97,6 +97,12 @@ type Measurement struct {
 	Samples  []Sample `json:"samples,omitempty"`
 	Stats    *Stats   `json:"stats,omitempty"`
 
+	// HasText/Text carry textual observations such as IP, region, UDP type or
+	// a service conclusion. They stay separate from Message so a renderer can
+	// distinguish an empty result from a failure reason.
+	HasText bool   `json:"has_text,omitempty"`
+	Text    string `json:"text,omitempty"`
+
 	Message  string    `json:"message,omitempty"`
 	TestedAt time.Time `json:"tested_at"`
 	// Attempt is the monotonically increasing execution attempt. A stale
@@ -114,9 +120,12 @@ type ResultSet struct {
 	NodeNames     map[string]string `json:"node_names"`
 	SelectedItems []string          `json:"selected_items"`
 	Backends      []string          `json:"backends"`
-	Measurements  []Measurement     `json:"measurements"`
-	Failure       *Failure          `json:"failure,omitempty"`
-	GeneratedAt   time.Time         `json:"generated_at"`
+	// Selection restores which items were offered/selected and which were
+	// disabled (R5) from the same record as the measurements.
+	Selection    ItemSelection `json:"selection,omitempty"`
+	Measurements []Measurement `json:"measurements"`
+	Failure      *Failure      `json:"failure,omitempty"`
+	GeneratedAt  time.Time     `json:"generated_at"`
 }
 
 // Find returns the first measurement matching node/item/backend.

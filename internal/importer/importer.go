@@ -118,12 +118,12 @@ func (i *Importer) importURL(ctx context.Context, req Request, rep *Report) ([]r
 }
 
 func (i *Importer) importYAML(content string, rep *Report) ([]rawEntry, []InvalidEntry) {
-	proxies, err := parseYAMLNodes([]byte(content))
+	entries, err := parseYAMLEntries([]byte(content))
 	if err != nil {
 		rep.AddFailure(CodeContentUnparsable, "content is not a Mihomo YAML document: "+err.Error(), model.OwnerInput)
 		return nil, nil
 	}
-	return i.toEntries(proxies), nil
+	return i.toEntries(entries)
 }
 
 func (i *Importer) importInline(ctx context.Context, kind Kind, content string, rep *Report) ([]rawEntry, []InvalidEntry) {
@@ -161,11 +161,12 @@ func (i *Importer) importInline(ctx context.Context, kind Kind, content string, 
 
 // parseConverted reads the YAML or JSON proxy document returned by Sub-Store.
 func (i *Importer) parseConverted(data []byte) ([]rawEntry, []InvalidEntry, error) {
-	proxies, err := parseYAMLNodes(data)
+	entries, err := parseYAMLEntries(data)
 	if err != nil {
 		return nil, nil, err
 	}
-	return i.toEntries(proxies), nil, nil
+	raws, invalid := i.toEntries(entries)
+	return raws, invalid, nil
 }
 
 // parseAny recognizes YAML, base64 and line oriented share links.
@@ -175,14 +176,16 @@ func (i *Importer) parseAny(text string, rep *Report) ([]rawEntry, []InvalidEntr
 		rep.AddFailure(CodeEmptyNodeSet, "input is empty", model.OwnerInput)
 		return nil, nil
 	}
-	if proxies, err := parseYAMLNodes([]byte(trimmed)); err == nil {
-		return i.toEntries(proxies), nil
+	if entries, err := parseYAMLEntries([]byte(trimmed)); err == nil {
+		return i.toEntries(entries)
 	}
-	if decoded, err := decodeBase64Text(trimmed); err == nil && looksLikeProxyText(decoded) {
-		if proxies, err := parseYAMLNodes([]byte(decoded)); err == nil {
-			return i.toEntries(proxies), nil
+	if decoded, err := decodeBase64Text(trimmed); err == nil {
+		if entries, err := parseYAMLEntries([]byte(decoded)); err == nil {
+			return i.toEntries(entries)
 		}
-		return i.parseLines(decoded)
+		if looksLikeProxyText(decoded) {
+			return i.parseLines(decoded)
+		}
 	}
 	if strings.Contains(trimmed, "://") {
 		return i.parseLines(trimmed)
@@ -224,19 +227,32 @@ func (i *Importer) parseLines(text string) ([]rawEntry, []InvalidEntry) {
 	return raws, invalid
 }
 
-func (i *Importer) toEntries(proxies []map[string]any) []rawEntry {
-	entries := make([]rawEntry, 0, len(proxies))
-	for idx, raw := range proxies {
-		cfg := sanitizeProxyMap(raw)
+func (i *Importer) toEntries(entries []yamlEntry) ([]rawEntry, []InvalidEntry) {
+	raws := make([]rawEntry, 0, len(entries))
+	var invalid []InvalidEntry
+	for _, entry := range entries {
+		if entry.err != nil {
+			invalid = append(invalid, InvalidEntry{
+				Index:   entry.index,
+				Line:    entry.line,
+				Code:    CodeContentUnparsable,
+				Message: Redact(entry.err.Error()),
+			})
+			continue
+		}
+		cfg := sanitizeProxyMap(entry.config)
+		if cfg == nil {
+			cfg = map[string]any{}
+		}
 		name := stringField(cfg, "name")
 		proto := stringField(cfg, "type")
 		if name == "" {
-			name = fmt.Sprintf("%s-%d", defaultString(proto, "node"), idx+1)
+			name = fmt.Sprintf("%s-%d", defaultString(proto, "node"), entry.index+1)
 			cfg["name"] = name
 		}
-		entries = append(entries, rawEntry{config: cfg, index: idx, name: name, protocol: proto})
+		raws = append(raws, rawEntry{config: cfg, index: entry.index, line: entry.line, name: name, protocol: proto})
 	}
-	return entries
+	return raws, invalid
 }
 
 func (i *Importer) finalize(rep *Report, raws []rawEntry, invalid []InvalidEntry) {
@@ -248,7 +264,6 @@ func (i *Importer) finalize(rep *Report, raws []rawEntry, invalid []InvalidEntry
 	var validNodes []model.ProxyNode
 
 	for _, entry := range raws {
-		nameCount[entry.name]++
 		if i.opts.Validator != nil {
 			if err := i.opts.Validator.Validate(entry.config); err != nil {
 				code := CodeKernelRejected
@@ -267,6 +282,7 @@ func (i *Importer) finalize(rep *Report, raws []rawEntry, invalid []InvalidEntry
 				continue
 			}
 		}
+		nameCount[entry.name]++
 		instanceID := fmt.Sprintf("%s-%04d", kindPrefix(rep.Kind), entry.index+1)
 		validNodes = append(validNodes, model.ProxyNode{
 			InstanceID: instanceID,
@@ -310,7 +326,16 @@ func (i *Importer) finalize(rep *Report, raws []rawEntry, invalid []InvalidEntry
 	switch {
 	case rep.Valid == 0:
 		if len(rep.Failures) == 0 {
-			rep.AddFailure(CodeEmptyNodeSet, fmt.Sprintf("no usable nodes: %d recognized, %d invalid", rep.Recognized, len(rep.Invalid)), model.OwnerKernel)
+			unsupported := 0
+			for _, entry := range rep.Invalid {
+				if entry.Code == CodeProtocolUnsupported {
+					unsupported++
+				}
+			}
+			if unsupported > 0 {
+				rep.AddFailure(CodeProtocolUnsupported, fmt.Sprintf("all %d recognized entries use unsupported protocols", unsupported), model.OwnerInput)
+			}
+			rep.AddFailure(CodeEmptyNodeSet, fmt.Sprintf("no usable nodes: %d recognized, %d invalid", rep.Recognized, len(rep.Invalid)), model.OwnerInput)
 		}
 	case rep.Filtered == 0:
 		rep.AddFailure(CodeFilteredEmpty, fmt.Sprintf("filter removed all %d valid node(s)", rep.Valid), model.OwnerInput)
@@ -355,11 +380,16 @@ func detectKind(content string) Kind {
 	if trimmed == "" {
 		return ""
 	}
-	if strings.Contains(trimmed, "proxies:") || strings.HasPrefix(trimmed, "- name:") || strings.HasPrefix(trimmed, "- {") {
+	if entries, err := parseYAMLEntries([]byte(trimmed)); err == nil && len(entries) > 0 {
 		return KindNativeYAML
 	}
-	if decoded, err := decodeBase64Text(trimmed); err == nil && looksLikeProxyText(decoded) {
-		return KindBase64File
+	if decoded, err := decodeBase64Text(trimmed); err == nil {
+		if looksLikeProxyText(decoded) {
+			return KindBase64File
+		}
+		if entries, err := parseYAMLEntries([]byte(decoded)); err == nil && len(entries) > 0 {
+			return KindBase64File
+		}
 	}
 	if strings.Contains(trimmed, "://") {
 		return KindShareLinks

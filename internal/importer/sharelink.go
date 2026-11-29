@@ -145,6 +145,9 @@ func parseVMessLink(raw string) (map[string]any, error) {
 	if tlsMode == "tls" || tlsMode == "reality" || tlsMode == "true" {
 		m["tls"] = true
 	}
+	if mapBool(obj, "allowInsecure") || mapBool(obj, "skip-cert-verify") || mapBool(obj, "allowinsecure") {
+		m["skip-cert-verify"] = true
+	}
 	sni := mapString(obj, "sni")
 	if sni == "" {
 		sni = mapString(obj, "host")
@@ -158,13 +161,26 @@ func parseVMessLink(raw string) (map[string]any, error) {
 	if alpn := mapString(obj, "alpn"); alpn != "" {
 		m["alpn"] = splitList(alpn)
 	}
+	if pe := mapString(obj, "packetEncoding"); pe != "" {
+		m["packet-encoding"] = pe
+	}
+	if mapBool(obj, "globalPadding") {
+		m["global-padding"] = true
+	}
+	if mapBool(obj, "authenticatedLength") {
+		m["authenticated-length"] = true
+	}
 	host := mapString(obj, "host")
 	path := mapString(obj, "path")
+	headerType := strings.ToLower(defaultString(mapString(obj, "type"), "none"))
 	switch network {
 	case "ws":
 		opts := map[string]any{"path": defaultString(path, "/")}
 		if host != "" {
 			opts["headers"] = map[string]any{"Host": host}
+		}
+		if ed := mapInt(obj, "ed"); ed > 0 {
+			opts["max-early-data"] = ed
 		}
 		m["ws-opts"] = opts
 	case "grpc":
@@ -181,6 +197,25 @@ func parseVMessLink(raw string) (map[string]any, error) {
 		} else {
 			m["http-opts"] = map[string]any{"path": []any{defaultString(path, "/")}, "headers": map[string]any{"Host": []any{host}}}
 		}
+	case "xhttp":
+		m["network"] = "xhttp"
+		opts := map[string]any{}
+		if path != "" {
+			opts["path"] = path
+		}
+		if host != "" {
+			opts["host"] = host
+		}
+		if mode := mapString(obj, "mode"); mode != "" {
+			opts["mode"] = mode
+		}
+		if len(opts) > 0 {
+			m["xhttp-opts"] = opts
+		}
+	}
+	if network == "tcp" && headerType == "http" {
+		m["network"] = "http"
+		m["http-opts"] = map[string]any{"path": []any{defaultString(path, "/")}, "headers": map[string]any{"Host": []any{host}}}
 	}
 	return m, nil
 }
@@ -436,6 +471,12 @@ func parseSSLink(raw string) (map[string]any, error) {
 	if method == "" || password == "" {
 		return nil, errors.New("ss link missing cipher or password")
 	}
+	// SIP002 allows a trailing slash before the query, e.g.
+	// ss://userinfo@host:port/?plugin=...#name.
+	hostport = strings.TrimSuffix(hostport, "/")
+	if i := strings.LastIndexByte(hostport, '/'); i >= 0 {
+		hostport = hostport[:i]
+	}
 	host, portText, err := net.SplitHostPort(hostport)
 	if err != nil {
 		return nil, fmt.Errorf("ss link invalid server: %w", err)
@@ -591,6 +632,21 @@ func applyCommonTransport(m map[string]any, q url.Values) {
 			opts["headers"] = map[string]any{"Host": []any{host}}
 		}
 		m["http-opts"] = opts
+	case "xhttp":
+		m["network"] = "xhttp"
+		opts := map[string]any{}
+		if path := q.Get("path"); path != "" {
+			opts["path"] = path
+		}
+		if host := q.Get("host"); host != "" {
+			opts["host"] = host
+		}
+		if mode := q.Get("mode"); mode != "" {
+			opts["mode"] = mode
+		}
+		if len(opts) > 0 {
+			m["xhttp-opts"] = opts
+		}
 	default:
 		m["network"] = network
 	}
@@ -708,6 +764,27 @@ func mapString(m map[string]any, key string) string {
 	default:
 		return fmt.Sprint(value)
 	}
+}
+
+func mapBool(m map[string]any, key string) bool {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return false
+	}
+	switch value := v.(type) {
+	case bool:
+		return value
+	case float64:
+		return value != 0
+	case int:
+		return value != 0
+	case string:
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "1", "true", "yes", "on":
+			return true
+		}
+	}
+	return false
 }
 
 func mapInt(m map[string]any, key string) int {

@@ -20,7 +20,7 @@ const (
 // Terminal reports whether no further transitions are expected.
 func (s TaskState) Terminal() bool {
 	switch s {
-	case TaskCompleted, TaskFailed, TaskCanceled:
+	case TaskCompleted, TaskPartial, TaskFailed, TaskCanceled:
 		return true
 	}
 	return false
@@ -91,6 +91,10 @@ type Task struct {
 	Filter   Filter    `json:"filter"`
 	Items    []string  `json:"items"`
 	Backends []string  `json:"backends"`
+	// Selection snapshots the offered item definitions (label/unit/kind/
+	// version/enabled) at submission time so later admin changes do not alter
+	// an existing task's meaning.
+	Selection ItemSelection `json:"selection,omitempty"`
 
 	State    TaskState `json:"state"`
 	Failure  *Failure  `json:"failure,omitempty"`

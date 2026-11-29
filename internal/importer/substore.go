@@ -193,12 +193,12 @@ func doRequest(ctx context.Context, cfg *SubStoreConfig, method, endpoint string
 	}
 	resp, err := cfg.HTTPClient.Do(req)
 	if err != nil {
-		return nil, 0, &SubStoreError{Code: CodeSubStoreUnreachable, Message: "Sub-Store request failed: " + err.Error()}
+		return nil, 0, &SubStoreError{Code: CodeSubStoreUnreachable, Message: Redact("Sub-Store request failed: " + err.Error())}
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
-		return nil, resp.StatusCode, &SubStoreError{Code: CodeSubStoreUnreachable, HTTPStatus: resp.StatusCode, Message: "read Sub-Store response: " + err.Error()}
+		return nil, resp.StatusCode, &SubStoreError{Code: CodeSubStoreUnreachable, HTTPStatus: resp.StatusCode, Message: Redact("read Sub-Store response: " + err.Error())}
 	}
 	return data, resp.StatusCode, nil
 }
@@ -218,6 +218,8 @@ func responseError(body []byte, status int) error {
 	if len(message) > 500 {
 		message = message[:500] + "..."
 	}
+	// error.details can contain the encoded subscription URL and node secrets.
+	message = Redact(message)
 	return &SubStoreError{Code: CodeSubStoreResponse, HTTPStatus: status, Message: fmt.Sprintf("Sub-Store returned HTTP %d: %s", status, message)}
 }
 
@@ -239,7 +241,7 @@ func extractPreview(body []byte) ([]byte, error) {
 						message += ": " + env.Error.Details
 					}
 				}
-				return nil, &SubStoreError{Code: CodeSubStoreResponse, Message: message}
+				return nil, &SubStoreError{Code: CodeSubStoreResponse, Message: Redact(message)}
 			}
 			if len(env.Data) > 0 {
 				var payload previewPayload

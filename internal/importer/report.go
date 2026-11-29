@@ -6,6 +6,7 @@ package importer
 import (
 	"net/url"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/model"
@@ -120,21 +121,56 @@ type SubStoreTrace struct {
 }
 
 var (
+	// Greedy userinfo matching masks passwords that contain an unescaped '@'
+	// while keeping the scheme and host visible.
+	urlUserPattern = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)([^/\s]+)@`)
+	// vmess and legacy ss/ssr links carry credentials inside a base64 payload
+	// that has no userinfo separator.
+	payloadPattern     = regexp.MustCompile(`(?i)\b(vmess|ss|ssr)://[A-Za-z0-9+/=_-]+`)
 	querySecretPattern = regexp.MustCompile(`(?i)(password|passwd|pwd|uuid|psk|private[-_]?key|obfs[-_]?password|auth(?:[-_]?str)?|token|secret|key)=([^&\s"',}]+)`)
-	urlUserPattern     = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)([^@/\s]+)@`)
 	httpPathPattern    = regexp.MustCompile(`(?i)\b(https?://[^/\s"'<>]+)(/[^\s"'<>]*)?`)
 	jsonSecretPattern  = regexp.MustCompile(`(?i)("(?:password|passwd|pwd|uuid|psk|private[-_]?key|obfs[-_]?password|auth|auth-str|token|secret|key)"\s*:\s*")([^"]*)(")`)
 )
 
 // Redact removes credentials from error and diagnostic text. It is applied to
 // every message that can reach logs, the API or a rendered report.
+//
+// Text is unescaped repeatedly before redacting so nested/composed URLs such as
+// "url=https%3A%2F%2Fhost%2Fsub%3Ftoken%3D..." and double encoded values cannot
+// bypass the filters. Unescaping changes the wording of logs but never retains
+// the secret.
 func Redact(text string) string {
+	out := text
+	for i := 0; i < 6; i++ {
+		out = redactOnce(out)
+		decoded, ok := unescapeOnce(out)
+		if !ok {
+			break
+		}
+		out = decoded
+	}
+	return redactOnce(out)
+}
+
+func redactOnce(text string) string {
 	out := urlUserPattern.ReplaceAllString(text, "${1}***@")
+	out = payloadPattern.ReplaceAllString(out, "${1}://***")
 	out = querySecretPattern.ReplaceAllString(out, "${1}=***")
 	out = jsonSecretPattern.ReplaceAllString(out, "${1}***${3}")
 	// Subscription paths often embed a token. Error text must not expose them.
 	out = httpPathPattern.ReplaceAllString(out, "${1}/***")
 	return out
+}
+
+func unescapeOnce(text string) (string, bool) {
+	if !strings.Contains(text, "%") {
+		return text, false
+	}
+	decoded, err := url.QueryUnescape(text)
+	if err != nil || decoded == text {
+		return text, false
+	}
+	return decoded, true
 }
 
 // HostRef returns a credential-free reference for a subscription URL.

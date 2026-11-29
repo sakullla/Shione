@@ -10,6 +10,8 @@ type TestItem struct {
 	Kind        MetricKind `json:"kind"`
 	Unit        Unit       `json:"unit"`
 	Direction   Direction  `json:"direction"`
+	// Version identifies the detector/script version that produced a result.
+	Version string `json:"version,omitempty"`
 	// Category is the R2 category: connectivity, bandwidth, topology or service.
 	Category string `json:"category,omitempty"`
 	// ScriptID is set when the item is implemented by a detection script.

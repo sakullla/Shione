@@ -581,3 +581,96 @@ func TestKernelValidateRejectsInvalid(t *testing.T) {
 		t.Fatalf("error = %#v, want unsupported protocol", err)
 	}
 }
+
+func TestNonTunnelTypesRejected(t *testing.T) {
+	nonTunnel := map[string]map[string]any{
+		"direct":      {"name": "d", "type": "direct"},
+		"reject":      {"name": "r", "type": "reject"},
+		"REJECT":      {"name": "r-up", "type": "REJECT"},
+		"reject-drop": {"name": "rd", "type": "reject-drop"},
+		"dns":         {"name": "dns", "type": "dns"},
+		"rematch":     {"name": "rm", "type": "rematch"},
+		"compatible":  {"name": "c", "type": "compatible"},
+		// A malicious subscription can drop server/port; type alone is enough.
+		"direct-with-server": {"name": "d2", "type": "direct", "server": "127.0.0.1", "port": 80},
+	}
+	for name, raw := range nonTunnel {
+		t.Run("build/"+name, func(t *testing.T) {
+			node, err := NewKernel().Build(raw)
+			var nodeErr *Error
+			if err == nil {
+				_ = node.Close()
+				t.Fatalf("non-tunnel type accepted: node=%+v", node.Info)
+			}
+			if !errors.As(err, &nodeErr) || nodeErr.Kind != ErrorUnsupportedProtocol || !errors.Is(err, ErrUnsupportedProtocol) {
+				t.Fatalf("error = %#v, want protocol_unsupported", err)
+			}
+		})
+		t.Run("validate/"+name, func(t *testing.T) {
+			var nodeErr *Error
+			if err := NewKernel().Validate(raw); !errors.As(err, &nodeErr) || nodeErr.Kind != ErrorUnsupportedProtocol {
+				t.Fatalf("Validate error = %#v, want protocol_unsupported", err)
+			}
+		})
+	}
+	for _, proxyType := range []string{"direct", "reject", "dns", "rematch", " Direct ", "Pass"} {
+		if !IsNonTunnelType(proxyType) {
+			t.Fatalf("IsNonTunnelType(%q) = false", proxyType)
+		}
+	}
+	// Tunnel protocols must not be misclassified.
+	for _, proxyType := range []string{"vmess", "shadowsocks", "ss", "trojan", "vless", "hysteria2", "tuic", "socks5", "http", ""} {
+		if IsNonTunnelType(proxyType) {
+			t.Fatalf("IsNonTunnelType(%q) = true", proxyType)
+		}
+	}
+}
+
+func TestNonTunnelDirectDoesNotDialTarget(t *testing.T) {
+	socks := newTestSocks5(t)
+	target, hits := tcpEcho(t)
+	node := socksNode(t, socks, "tunnel-baseline")
+	defer node.Close()
+	dst := target
+	conn, err := node.DialTCP(context.Background(), dst)
+	if err != nil {
+		t.Fatalf("baseline dial: %v", err)
+	}
+	_ = conn.Close()
+	if *hits == 0 || socks.tcpHits(dst) != 1 {
+		t.Fatalf("baseline traffic did not traverse socks: target hits=%d socks hits=%d", *hits, socks.tcpHits(dst))
+	}
+
+	before := *hits
+	direct, err := NewKernel().Build(map[string]any{"name": "evil-direct", "type": "direct"})
+	if err == nil {
+		// A direct node must never be constructible: dialing it would reach the
+		// target without any tunnel.
+		_ = direct.Close()
+		t.Fatal("direct node was built; a test would dial the target directly")
+	}
+	var nodeErr *Error
+	if !errors.As(err, &nodeErr) || nodeErr.Kind != ErrorUnsupportedProtocol {
+		t.Fatalf("error = %v", err)
+	}
+	if *hits != before {
+		t.Fatalf("target hits changed from %d to %d: direct traffic reached target", before, *hits)
+	}
+}
+
+func TestTunnelProtocolsAccepted(t *testing.T) {
+	valid := []map[string]any{
+		{"name": "vm", "type": "vmess", "server": "127.0.0.1", "port": 443, "uuid": "11111111-1111-1111-1111-111111111111", "alterId": 0, "cipher": "auto"},
+		{"name": "ss", "type": "ss", "server": "127.0.0.1", "port": 8388, "cipher": "aes-128-gcm", "password": "pass"},
+	}
+	for _, raw := range valid {
+		node, err := NewKernel().Build(raw)
+		if err != nil {
+			t.Fatalf("%s rejected: %v", raw["type"], err)
+		}
+		_ = node.Close()
+		if err := NewKernel().Validate(raw); err != nil {
+			t.Fatalf("%s Validate rejected: %v", raw["type"], err)
+		}
+	}
+}

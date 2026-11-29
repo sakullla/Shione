@@ -524,3 +524,249 @@ func TestParseShareLinkUnsupportedScheme(t *testing.T) {
 		}
 	}
 }
+
+// coresA2: P1-B YAML robustness. A null/scalar/mixed proxies list must report
+// the bad entries per item without panicking and without dropping siblings.
+func TestImportYAMLNullAndScalarEntries(t *testing.T) {
+	good := func(name string) string {
+		return "  - {name: " + name + ", type: trojan, server: 127.0.0.1, port: 443, password: p}\n"
+	}
+	cases := []struct {
+		name      string
+		content   string
+		valid     int
+		invalid   int
+		wantNames []string
+		// wantKinds maps invalid index -> expected line (0 = unchecked).
+		kindChecks []func(t *testing.T, e InvalidEntry)
+	}{
+		{
+			name:      "null entry",
+			content:   "proxies:\n" + good("Good-Null") + "  -\n  - ~\n" + good("Good-After-Null"),
+			valid:     2,
+			invalid:   2,
+			wantNames: []string{"Good-Null", "Good-After-Null"},
+		},
+		{
+			name:      "scalar entries",
+			content:   "proxies:\n" + good("Good-Scalar") + "  - just-a-string\n  - 12345\n" + good("Good-After-Scalar"),
+			valid:     2,
+			invalid:   2,
+			wantNames: []string{"Good-Scalar", "Good-After-Scalar"},
+		},
+		{
+			name: "explicit null with typed items mixed",
+			content: "proxies:\n" +
+				good("A") +
+				"  - null\n" +
+				"  - scalar-value\n" +
+				"  - {name: Bad-Proto, type: definitely-not-a-protocol, server: 127.0.0.1, port: 443}\n" +
+				good("B") +
+				"  - {name: Bad-Direct, type: direct}\n" +
+				good("C"),
+			valid:     3,
+			invalid:   4,
+			wantNames: []string{"A", "B", "C"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("import panicked on %s: %v", tc.name, r)
+				}
+			}()
+			rep := kernelImporter(Options{}).Import(context.Background(), Request{Kind: KindNativeYAML, Content: tc.content})
+			if rep.Valid != tc.valid || len(rep.Nodes) != tc.valid {
+				t.Fatalf("valid=%d nodes=%+v invalid=%+v failures=%+v", rep.Valid, rep.Nodes, rep.Invalid, rep.Failures)
+			}
+			if len(rep.Invalid) != tc.invalid {
+				t.Fatalf("invalid=%+v want %d", rep.Invalid, tc.invalid)
+			}
+			if rep.Recognized != tc.valid+tc.invalid {
+				t.Fatalf("recognized=%d want %d", rep.Recognized, tc.valid+tc.invalid)
+			}
+			for _, e := range rep.Invalid {
+				if e.Message == "" {
+					t.Fatalf("invalid entry lacks redacted message: %+v", e)
+				}
+			}
+			names := make([]string, 0, len(rep.Nodes))
+			for _, n := range rep.Nodes {
+				names = append(names, n.Name)
+			}
+			if strings.Join(names, ",") != strings.Join(tc.wantNames, ",") {
+				t.Fatalf("sibling nodes = %v, want %v", names, tc.wantNames)
+			}
+			// Instance ids stay unique so later test results cannot collide.
+			ids := map[string]bool{}
+			for _, n := range rep.Nodes {
+				if ids[n.InstanceID] {
+					t.Fatalf("duplicate instance id %q", n.InstanceID)
+				}
+				ids[n.InstanceID] = true
+			}
+		})
+	}
+}
+
+func TestImportYAMLNullEntryLineAndMessage(t *testing.T) {
+	content := "proxies:\n  - null\n"
+	rep := kernelImporter(Options{}).Import(context.Background(), Request{Kind: KindNativeYAML, Content: content})
+	if len(rep.Invalid) != 1 || rep.Invalid[0].Code != CodeContentUnparsable {
+		t.Fatalf("invalid = %+v", rep.Invalid)
+	}
+	if rep.Invalid[0].Line != 2 || !strings.Contains(rep.Invalid[0].Message, "null") {
+		t.Fatalf("null entry detail = %+v", rep.Invalid[0])
+	}
+	if !rep.Failed() || !rep.HasCode(CodeEmptyNodeSet) {
+		t.Fatalf("all-invalid report failures = %+v", rep.Failures)
+	}
+}
+
+// coresA2: P1-C. Redact must remove credentials carried inside base64 payloads,
+// userinfo and nested/percent encoded URLs.
+func TestRedactionPayloads(t *testing.T) {
+	vmessPayload := base64.StdEncoding.EncodeToString([]byte(`{"v":"2","ps":"x","add":"a","port":"443","id":"uuid-secret-0001"}`))
+	ssPayload := base64.StdEncoding.EncodeToString([]byte("aes-128-gcm:ss-pass-secret-0002"))
+	nested := "url=https%3A%2F%2Fhost%2Fsub%3Ftoken%3Dsecret-value"
+	double := "url=https%253A%252F%252Fhost%252Fsub%253Ftoken%253Dsecret-value"
+	cases := []struct {
+		in      string
+		mustNot []string
+	}{
+		{"fetch vmess://" + vmessPayload + " failed", []string{vmessPayload, "uuid-secret-0001"}},
+		{"legacy ss://" + ssPayload + "#SS", []string{ssPayload, "ss-pass-secret-0002"}},
+		{"ssr://" + ssPayload, []string{ssPayload}},
+		{nested, []string{"secret-value", "token%3Dsecret-value", "token=secret-value"}},
+		{"upstream error: " + double + " after 3 retries", []string{"secret-value"}},
+		{"trojan://pa%40ss-word@example.com:443", []string{"pa%40ss-word", "pa@ss-word"}},
+		{`{"error":{"details":"` + nested + `"}}`, []string{"secret-value"}},
+	}
+	for _, tc := range cases {
+		out := Redact(tc.in)
+		for _, s := range tc.mustNot {
+			if strings.Contains(out, s) {
+				t.Fatalf("Redact(%q) = %q leaks %q", tc.in, out, s)
+			}
+		}
+	}
+	t.Logf("Redact(vmess payload) = %s", Redact("fetch vmess://"+vmessPayload+" failed"))
+	t.Logf("Redact(nested url) = %s", Redact(nested))
+	t.Logf("Redact(double encoded) = %s", Redact(double))
+}
+
+func TestSubStoreErrorDetailsRedacted(t *testing.T) {
+	vmessPayload := base64.StdEncoding.EncodeToString([]byte(`{"v":"2","id":"uuid-secret-0001","add":"h"}`))
+	details := "fetch failed for vmess://" + vmessPayload + " via url=https%3A%2F%2Fhost%2Fsub%3Ftoken%3Dsecret-value"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		out, _ := json.Marshal(map[string]any{
+			"status": "failed",
+			"error":  map[string]any{"code": "UPSTREAM", "message": "upstream exploded", "details": details},
+		})
+		_, _ = w.Write(out)
+	}))
+	defer srv.Close()
+
+	rep := kernelImporter(Options{SubStore: NewSubStoreConfig(srv.URL)}).Import(context.Background(), Request{
+		Kind: KindSubscriptionURL, URL: "https://airport.example/sub",
+	})
+	if !rep.HasCode(CodeSubStoreResponse) || len(rep.Failures) == 0 {
+		t.Fatalf("failures = %+v", rep.Failures)
+	}
+	msg := rep.Failures[0].Message
+	for _, secret := range []string{vmessPayload, "uuid-secret-0001", "secret-value", "token%3D", "token="} {
+		if strings.Contains(msg, secret) {
+			t.Fatalf("Failure.Message leaks %q: %q", secret, msg)
+		}
+	}
+	if !strings.Contains(msg, "upstream exploded") || !strings.Contains(msg, "HTTP 502") {
+		t.Fatalf("diagnostic lost: %q", msg)
+	}
+	t.Logf("Failure.Message = %q", msg)
+
+	// The "status: failed" envelope on a 200 response reaches the same field.
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		out, _ := json.Marshal(map[string]any{
+			"status": "failed",
+			"error":  map[string]any{"code": "X", "message": "bad", "details": details},
+		})
+		_, _ = w.Write(out)
+	}))
+	defer ok.Close()
+	rep = kernelImporter(Options{SubStore: NewSubStoreConfig(ok.URL)}).Import(context.Background(), Request{
+		Kind: KindSubscriptionURL, URL: "https://airport.example/sub",
+	})
+	if !rep.HasCode(CodeSubStoreResponse) {
+		t.Fatalf("failures = %+v", rep.Failures)
+	}
+	for _, f := range rep.Failures {
+		if strings.Contains(f.Message, "secret-value") || strings.Contains(f.Message, vmessPayload) {
+			t.Fatalf("envelope failure leaks: %q", f.Message)
+		}
+	}
+}
+
+// coresA2: P2 SIP002 trailing slash and vmess transport fields in native
+// share-link fallback.
+func TestShareLinkSIP002TrailingSlash(t *testing.T) {
+	user := base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:secret"))
+	content := "ss://" + user + "@127.0.0.1:8388/?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dexample.com#SS-SIP002\n"
+	rep := kernelImporter(Options{}).Import(context.Background(), Request{Kind: KindShareLinks, Content: content})
+	if rep.Valid != 1 || len(rep.Invalid) != 0 {
+		t.Fatalf("valid=%d invalid=%+v failures=%+v", rep.Valid, rep.Invalid, rep.Failures)
+	}
+	n := rep.Nodes[0]
+	if n.Name != "SS-SIP002" || n.Port != 8388 || n.Protocol != "ss" {
+		t.Fatalf("node = %+v", n)
+	}
+	if n.Config["plugin"] != "obfs" || n.Config["plugin-opts"].(map[string]any)["mode"] != "http" {
+		t.Fatalf("plugin = %#v", n.Config)
+	}
+}
+
+func TestVMessLinkTransportFields(t *testing.T) {
+	obj := map[string]any{
+		"v": "2", "ps": "VM-X", "add": "127.0.0.1", "port": "443",
+		"id": "11111111-1111-1111-1111-111111111111", "aid": "0", "scy": "auto",
+		"net": "ws", "type": "none", "host": "cdn.example.com", "path": "/ws", "tls": "tls",
+		"allowInsecure": true, "ed": 2048, "packetEncoding": "packet",
+	}
+	raw, _ := json.Marshal(obj)
+	link := "vmess://" + base64.StdEncoding.EncodeToString(raw)
+	cfg, err := parseShareLink(link)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if cfg["skip-cert-verify"] != true {
+		t.Fatalf("allowInsecure lost: %#v", cfg)
+	}
+	if cfg["packet-encoding"] != "packet" {
+		t.Fatalf("packetEncoding lost: %#v", cfg)
+	}
+	ws := cfg["ws-opts"].(map[string]any)
+	if ws["max-early-data"] != 2048 || ws["path"] != "/ws" {
+		t.Fatalf("ed/ws lost: %#v", ws)
+	}
+
+	_, err = parseShareLink("wireguard://peer@127.0.0.1:51820#WG")
+	var ue *UnsupportedError
+	if err == nil || !errors.As(err, &ue) {
+		t.Fatalf("wireguard => %v", err)
+	}
+	t.Logf("unsupported scheme = %q", Redact(err.Error()))
+}
+
+func TestImportUnsupportedOnlyReportsUserInput(t *testing.T) {
+	content := "wireguard://peer@127.0.0.1:51820#WG\n"
+	rep := kernelImporter(Options{}).Import(context.Background(), Request{Kind: KindShareLinks, Content: content})
+	if !rep.HasCode(CodeProtocolUnsupported) || !rep.HasCode(CodeEmptyNodeSet) {
+		t.Fatalf("failures = %+v", rep.Failures)
+	}
+	for _, f := range rep.Failures {
+		if f.Owner != model.OwnerInput {
+			t.Fatalf("failure owner = %q (%s)", f.Owner, f.Code)
+		}
+	}
+}

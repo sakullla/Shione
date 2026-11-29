@@ -130,6 +130,15 @@ func (k *Kernel) Build(raw map[string]any) (*Node, error) {
 		return nil, &Error{Kind: ErrorInvalidConfig, Message: "empty proxy configuration"}
 	}
 	cfg := CloneConfig(raw)
+	proto := stringValue(cfg["type"])
+	if IsNonTunnelType(proto) {
+		return nil, &Error{
+			Kind: ErrorUnsupportedProtocol,
+			Message: fmt.Sprintf("non-tunnel outbound type %q cannot be used as a test node: "+
+				"test traffic must traverse the proxy instead of reaching the target directly", proto),
+			Err: ErrUnsupportedProtocol,
+		}
+	}
 	// adapter.ParseProxy is the upstream entry point that decodes the raw
 	// proxy map and dispatches to the real adapter/outbound constructors. It
 	// handles the nested transport/TLS/reality/plugin options for each
@@ -168,6 +177,20 @@ func (k *Kernel) BuildNode(node model.ProxyNode) (*Node, error) {
 		n.Info.Protocol = node.Protocol
 	}
 	return n, nil
+}
+
+// IsNonTunnelType reports whether a Mihomo outbound type does not establish a
+// tunnel to a proxy server. Such adapters (direct, reject, dns, rematch and
+// their aliases) must never be treated as test nodes: measuring them would
+// send test traffic directly to the target and allow a malicious subscription
+// to bypass the proxy.
+func IsNonTunnelType(proxyType string) bool {
+	switch strings.ToLower(strings.TrimSpace(proxyType)) {
+	case "direct", "compatible", "pass", "pass-rule", "reject", "reject-drop", "dns", "rematch":
+		return true
+	default:
+		return false
+	}
 }
 
 // Validate checks that the kernel accepts a raw configuration without keeping
