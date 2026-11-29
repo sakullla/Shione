@@ -39,6 +39,10 @@ type Config struct {
 	UploadEnabled bool
 	// Version is reported in the MiaoSpeedVersion response field.
 	Version string
+	// BackendID is the deployment identity stamped on dispatched tasks so
+	// failure outcomes carry the same backend identity as successful engine
+	// measurements.
+	BackendID string
 	// Executor runs one node. Required.
 	Executor Executor
 	// IDGenerator and Now are injectable for deterministic tests.
@@ -201,6 +205,8 @@ func (s *Server) runTask(ctx context.Context, sess *session, taskID string, req 
 		}
 	}()
 	task := prepareTask(req, s.cfg.UploadEnabled)
+	task.TaskID = taskID
+	task.BackendID = s.cfg.BackendID
 	if req.Configs.ApiVersion >= 2 {
 		_ = sess.write(Response{
 			ID: taskID, MiaoSpeedVersion: s.cfg.Version,
@@ -218,7 +224,7 @@ func (s *Server) runTask(ctx context.Context, sess *session, taskID string, req 
 			outcome = failureOutcome(task, node)
 		} else {
 			outcome = safeRunNode(ctx, s.cfg.Executor, TaskNode{
-				TaskID: taskID, BackendID: "", NodeID: node.NodeID, Node: node.Proxy,
+				TaskID: taskID, BackendID: s.cfg.BackendID, NodeID: node.NodeID, Node: node.Proxy,
 				Selection: task.Selection, Scripts: task.Scripts, Params: task.Params,
 				Upload: task.Upload,
 			})

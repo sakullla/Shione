@@ -73,6 +73,10 @@ var _ Executor = (*EngineExecutor)(nil)
 
 // RunNode implements Executor.
 func (e *EngineExecutor) RunNode(ctx context.Context, task TaskNode) NodeResult {
+	// The engine stamps successful measurements with the executor's backend
+	// identity. Use the same identity on the failure path so both can be
+	// persisted side by side.
+	task.BackendID = e.opts.BackendID
 	if e.opts.Paths == nil {
 		return failedNodeResult(task, model.OwnerBackend, "compat executor has no node path factory")
 	}
@@ -124,7 +128,7 @@ func failedNodeResult(task TaskNode, owner model.FailureOwner, message string) N
 		NodeID: task.NodeID,
 		Failure: &model.Failure{
 			Code: "compat_node_setup", Owner: owner, Message: message,
-			NodeID: task.NodeID, BackendID: task.BackendID,
+			TaskID: task.TaskID, NodeID: task.NodeID, BackendID: task.BackendID,
 		},
 	}
 	for _, id := range task.Selection.Selected {

@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,12 +59,26 @@ func (p *stubPaths) Build(node model.ProxyNode) (engine.NodePath, func() error, 
 }
 
 type stubProber struct {
-	result engine.FetchResult
-	err    error
+	result  engine.FetchResult
+	err     error
+	handler func(engine.FetchRequest) (engine.FetchResult, error)
+	direct  func(url string) (engine.FetchResult, error)
 }
 
 func (p *stubProber) Fetch(ctx context.Context, path engine.NodePath, req engine.FetchRequest) (engine.FetchResult, error) {
+	if p.handler != nil {
+		return p.handler(req)
+	}
 	return p.result, p.err
+}
+
+// FetchDirect makes stubProber a DirectProber so the real engine's entry-IP
+// and hijack-reference paths can be exercised without network access.
+func (p *stubProber) FetchDirect(ctx context.Context, url string, timeout time.Duration) (engine.FetchResult, error) {
+	if p.direct != nil {
+		return p.direct(url)
+	}
+	return engine.FetchResult{}, errors.New("no direct response configured")
 }
 
 func selectionForIDs(ids ...string) model.ItemSelection {
@@ -169,13 +185,120 @@ func TestEngineExecutorAttributesNodeSetupFailure(t *testing.T) {
 }
 
 func TestEngineExecutorWithoutPathFactoryFailsClosed(t *testing.T) {
-	executor := NewEngineExecutor(EngineExecutorOptions{})
+	executor := NewEngineExecutor(EngineExecutorOptions{BackendID: "backend-compat"})
 	outcome := executor.RunNode(context.Background(), TaskNode{
+		TaskID:    "task-1",
 		NodeID:    "node-1",
 		Selection: selectionForIDs(engine.ItemTCPPing),
 	})
 	if outcome.Failure == nil || outcome.Failure.Owner != model.OwnerBackend {
 		t.Fatalf("missing path factory = %+v, want backend owner", outcome.Failure)
+	}
+	if outcome.Failure.TaskID != "task-1" || outcome.Failure.BackendID != "backend-compat" {
+		t.Fatalf("failure identity = %+v", outcome.Failure)
+	}
+	if got := outcome.Measurements[0]; got.TaskID != "task-1" || got.BackendID != "backend-compat" {
+		t.Fatalf("failure measurement identity = %+v", got)
+	}
+}
+
+// TestEngineExecutorHijackRegression exercises the real engine: the hijack
+// item runs through the controlled prober, and the compat mapping must fill
+// SpeedIP/RealIP from the engine's own exit/entry IP measurements without
+// fabricating addresses.
+func TestEngineExecutorHijackRegression(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		nodeHash   string
+		directHash string
+		hijacked   bool
+	}{
+		{name: "identical content", nodeHash: "same-hash", directHash: "same-hash", hijacked: false},
+		{name: "different content", nodeHash: "node-hash", directHash: "direct-hash", hijacked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prober := &stubProber{
+				handler: func(req engine.FetchRequest) (engine.FetchResult, error) {
+					switch {
+					case strings.Contains(req.URL, "speed"):
+						return engine.FetchResult{
+							StatusCode: 200, Hash: tc.nodeHash, Length: 4096,
+							Duration: time.Millisecond,
+						}, nil
+					case strings.Contains(req.URL, "exit"):
+						return engine.FetchResult{
+							StatusCode: 200, Body: "IP: 203.0.113.7 Location: US",
+							Duration: time.Millisecond,
+						}, nil
+					default:
+						return engine.FetchResult{}, fmt.Errorf("unexpected node request %s", req.URL)
+					}
+				},
+				direct: func(url string) (engine.FetchResult, error) {
+					switch {
+					case strings.Contains(url, "speed"):
+						return engine.FetchResult{StatusCode: 200, Hash: tc.directHash, Length: 4096}, nil
+					case strings.Contains(url, "entry"):
+						return engine.FetchResult{StatusCode: 200, Body: "IP: 198.51.100.9 Location: SG"}, nil
+					default:
+						return engine.FetchResult{}, fmt.Errorf("unexpected direct request %s", url)
+					}
+				},
+			}
+			executor := NewEngineExecutor(EngineExecutorOptions{
+				BackendID: "backend-hijack",
+				Paths:     &stubPaths{path: &stubPath{}},
+				Prober:    prober,
+				Targets: []engine.Target{
+					{Purpose: engine.PurposeSpeedtest, URL: "http://speed.test/file.bin"},
+					{Purpose: engine.PurposeExitEcho, URL: "http://exit.test/ip"},
+					{Purpose: engine.PurposeEntryEcho, URL: "http://entry.test/ip"},
+				},
+			})
+			req := Request{
+				Options: Options{Matrices: []MatrixEntry{{Type: MatrixHijack}}},
+				Nodes:   []Node{{Name: "0", Payload: "name: n0\ntype: ss\nserver: 1.2.3.4\nport: 443\n"}},
+			}
+			task := prepareTask(req, false)
+			task.TaskID = "task-hijack"
+			node := task.Nodes[0]
+			outcome := executor.RunNode(context.Background(), TaskNode{
+				TaskID: task.TaskID, NodeID: node.NodeID, Node: node.Proxy,
+				Selection: task.Selection, Params: task.Params,
+			})
+			measured := map[string]model.Measurement{}
+			for _, m := range outcome.Measurements {
+				measured[m.ItemID] = m
+				if m.TaskID != "task-hijack" || m.BackendID != "backend-hijack" {
+					t.Fatalf("measurement identity = %+v", m)
+				}
+			}
+			exit, entry := measured[engine.ItemExitIP], measured[engine.ItemEntryIP]
+			if !exit.HasText || !entry.HasText {
+				t.Fatalf("engine did not measure both IPs: exit=%+v entry=%+v", exit, entry)
+			}
+			slot := buildEntrySlot(task, node, outcome)
+			if len(slot.Matrices) != 1 || slot.Matrices[0].Type != MatrixHijack {
+				t.Fatalf("hijack matrices = %+v", slot.Matrices)
+			}
+			hijack := decodePayload[hijackResult](t, slot.Matrices[0])
+			t.Logf("hijack payload: %s", slot.Matrices[0].Payload)
+			exitIP, _ := parseKeyValue(exit.Text, "ExitIP")
+			entryIP, _ := parseKeyValue(entry.Text, "EntryIP")
+			if hijack.SpeedIP == "" || hijack.SpeedIP != exitIP {
+				t.Fatalf("SpeedIP = %q, want engine exit IP %q", hijack.SpeedIP, exitIP)
+			}
+			if hijack.RealIP == "" || hijack.RealIP != entryIP {
+				t.Fatalf("RealIP = %q, want engine entry IP %q", hijack.RealIP, entryIP)
+			}
+			verdict := measured[engine.ItemSpeedHijack]
+			if hijack.Hijacked == nil || *hijack.Hijacked != (verdict.Value != 0) {
+				t.Fatalf("Hijacked = %v, engine verdict = %+v", hijack.Hijacked, verdict)
+			}
+			if *hijack.Hijacked != tc.hijacked {
+				t.Fatalf("Hijacked = %v, want %v", *hijack.Hijacked, tc.hijacked)
+			}
+		})
 	}
 }
 

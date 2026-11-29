@@ -4,10 +4,19 @@ package compat
 // request/response field layout, matrix identifiers and payload shapes.
 const ReferenceMiaoSpeedVersion = "4.8.0"
 
-// ReferenceKoipyPublicVersion is the published koipy tree whose client
-// exchange was used to check the challenge signature shape. It is not the
-// release used for R6 acceptance.
-const ReferenceKoipyPublicVersion = "koipy-public v1.0 tree"
+// ReferenceMiaoSpeedCommit is the upstream commit the 4.8.0 tag resolved to
+// (github.com/AirportR/miaospeed, read from the public tag reference on
+// 2026-11-30). The package was checked against the tag's message shapes, not
+// against a downloaded release artifact.
+const ReferenceMiaoSpeedCommit = "73799a562b4d6d8601ccd0e2023da5d54325e83a"
+
+// ReferenceKoipyPublicVersion is the published koipy public source tree whose
+// client exchange was used to check the challenge signature shape. The
+// upstream repository (github.com/koipy-org/koipy) publishes no v1.0 tag or
+// commit pin, so this is a tree snapshot source rather than a pinned release
+// (the only tag observed on 2026-11-30 was 1.8.1). It is not the release used
+// for R6 acceptance.
+const ReferenceKoipyPublicVersion = "koipy-public v1.0 tree (snapshot, no tag/commit)"
 
 // ReferenceItems records the exact original-client checks that remain
 // unverified by this package. They require a released koipy deployment with a

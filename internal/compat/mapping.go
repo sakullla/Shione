@@ -69,9 +69,12 @@ type preparedNode struct {
 
 // preparedTask is the immutable request mapping shared by every node. It is
 // built once, before execution, so all nodes see the same selection order and
-// script set.
+// script set. TaskID and BackendID are the execution identity stamped on
+// failure outcomes so they match the engine's successful measurements.
 type preparedTask struct {
 	Request   Request
+	TaskID    string
+	BackendID string
 	Nodes     []preparedNode
 	Plans     []matrixPlan
 	Selection model.ItemSelection
@@ -332,19 +335,59 @@ func buildSelection(plans []matrixPlan) model.ItemSelection {
 		selection.Offered = append(selection.Offered, item)
 		selection.Selected = append(selection.Selected, plan.ItemID)
 	}
+	// A hijack verdict alone does not identify the compared addresses. The
+	// original client reports the IP the speed test observed and the backend's
+	// own IP; the engine exposes those as topology.exit_ip (through the node)
+	// and topology.entry_ip (backend direct). Request both alongside the
+	// comparison so the payload carries real measurements instead of empty
+	// strings. Already-selected geo items are not duplicated.
+	if requestsHijack(plans) {
+		for _, id := range []string{engine.ItemExitIP, engine.ItemEntryIP} {
+			if seen[id] {
+				continue
+			}
+			item, ok := native[id]
+			if !ok {
+				continue
+			}
+			seen[id] = true
+			selection.Offered = append(selection.Offered, item)
+			selection.Selected = append(selection.Selected, id)
+		}
+	}
 	return selection
+}
+
+// requestsHijack reports whether any executable plan asks for the speed-test
+// hijack comparison.
+func requestsHijack(plans []matrixPlan) bool {
+	for _, plan := range plans {
+		if plan.ItemID != "" && plan.Entry.Type == MatrixHijack {
+			return true
+		}
+	}
+	return false
 }
 
 // failureOutcome builds the per-item failure measurements for a node that
 // could not be prepared at all (for example a malformed proxy payload).
 func failureOutcome(task *preparedTask, node preparedNode) NodeResult {
-	out := NodeResult{NodeID: node.NodeID, Failure: node.Failure}
+	out := NodeResult{NodeID: node.NodeID}
+	message := ""
+	if node.Failure != nil {
+		failure := *node.Failure
+		failure.TaskID = task.TaskID
+		failure.BackendID = task.BackendID
+		out.Failure = &failure
+		message = failure.Message
+	}
 	for _, id := range task.Selection.Selected {
 		item, _ := task.Selection.Item(id)
 		out.Measurements = append(out.Measurements, model.Measurement{
-			NodeID: node.NodeID, ItemID: id, Kind: item.Kind, Unit: item.Unit,
+			TaskID: task.TaskID, NodeID: node.NodeID, BackendID: task.BackendID,
+			ItemID: id, Kind: item.Kind, Unit: item.Unit,
 			Direction: item.Direction, Status: model.StatusFailed,
-			FailureOwner: model.OwnerInput, Message: node.Failure.Message,
+			FailureOwner: model.OwnerInput, Message: message,
 			TestedAt: time.Now(),
 		})
 	}
@@ -423,14 +466,17 @@ func matrixResponse(plan matrixPlan, measurements map[string]model.Measurement, 
 	case MatrixInboundGeoIP, MatrixOutboundGeoIP:
 		return MatrixResponse{Type: plan.Entry.Type, Payload: mustJSON(geoFromMeasurement(m))}
 	case MatrixHijack:
-		hijack := hijackResult{}
-		if m.HasText {
-			if value, ok := parseKeyValue(m.Text, "SpeedIP"); ok {
-				hijack.SpeedIP = value
-			}
-			if value, ok := parseKeyValue(m.Text, "RealIP"); ok {
-				hijack.RealIP = value
-			}
+		// The speed-test-side address is the exit IP observed through the node;
+		// the real address is the backend's own (entry) IP. Both come from real
+		// engine measurements requested alongside the hijack comparison. A
+		// missing measurement leaves the field empty rather than inventing one.
+		hijack := hijackResult{
+			SpeedIP: observedIP(measurements[engine.ItemExitIP], "ExitIP"),
+			RealIP:  observedIP(measurements[engine.ItemEntryIP], "EntryIP"),
+		}
+		if verdict, ok := measurements[plan.ItemID]; ok && verdict.HasValue {
+			hijacked := verdict.Value != 0
+			hijack.Hijacked = &hijacked
 		}
 		return MatrixResponse{Type: plan.Entry.Type, Payload: mustJSON(hijack)}
 	default:
@@ -586,10 +632,10 @@ func geoFromMeasurement(m model.Measurement) geoResult {
 		location = ""
 	}
 	info := &geoInfo{IP: ip, Country: location, StackType: "IPv4"}
-	if country := normalizeCountryCode(location); country != "" {
-		info.CountryCode = country
-		info.ContinentCode = country
-	}
+	// The engine has no continent mapping; a two-letter country code is not a
+	// continent code, so only CountryCode is set and ContinentCode stays
+	// omitted.
+	info.CountryCode = normalizeCountryCode(location)
 	if strings.Contains(ip, ":") {
 		info.StackType = "IPv6"
 		out.IPv6Stack = append(out.IPv6Stack, info)
@@ -607,6 +653,16 @@ func normalizeCountryCode(location string) string {
 		}
 	}
 	return ""
+}
+
+// observedIP returns the address a textual engine observation reported under
+// key. Missing text or a failed measurement yields "", never a placeholder.
+func observedIP(m model.Measurement, key string) string {
+	if !m.HasText {
+		return ""
+	}
+	value, _ := parseKeyValue(m.Text, key)
+	return value
 }
 
 // parseKeyValue extracts "Key: value" from the engine's textual observations.

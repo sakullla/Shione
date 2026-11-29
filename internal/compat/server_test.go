@@ -225,7 +225,7 @@ func baseRequest(matrices ...MatrixEntry) Request {
 
 func TestServerValidRequestProgressAndTerminal(t *testing.T) {
 	executor := &fakeExecutor{}
-	server := testServer(t, Config{Executor: executor, UploadEnabled: true})
+	server := testServer(t, Config{Executor: executor, UploadEnabled: true, BackendID: "backend-1"})
 	ts := httptest.NewServer(server)
 	defer ts.Close()
 	conn := dialServer(t, ts, "/miaospeed", nil)
@@ -293,6 +293,9 @@ func TestServerValidRequestProgressAndTerminal(t *testing.T) {
 	}
 	if server, _ := calls[0].Node.Config["server"].(string); server != "127.0.0.1" {
 		t.Fatalf("node payload was not preserved into the executor: %+v", calls[0].Node.Config)
+	}
+	if calls[0].BackendID != "backend-1" || calls[0].TaskID != "task-fixed" {
+		t.Fatalf("dispatched identity = %+v", calls[0])
 	}
 
 	assertNoMoreMessages(t, conn)

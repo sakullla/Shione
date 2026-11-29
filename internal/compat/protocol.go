@@ -191,6 +191,10 @@ type (
 	hijackResult struct {
 		SpeedIP string `json:"SpeedIP"`
 		RealIP  string `json:"RealIP"`
+		// Hijacked carries the engine's content comparison verdict as an
+		// extra field; it is omitted when the comparison was undecidable (the
+		// reference payload only has SpeedIP/RealIP).
+		Hijacked *bool `json:"Hijacked,omitempty"`
 	}
 	geoResult struct {
 		Domain    string     `json:"Domain"`
@@ -200,18 +204,20 @@ type (
 	}
 	// geoInfo keeps the reference's lower-case JSON names.
 	geoInfo struct {
-		Organization  string  `json:"organization"`
-		Longitude     float32 `json:"longitude"`
-		Latitude      float32 `json:"latitude"`
-		TimeZone      string  `json:"timezone"`
-		ISP           string  `json:"isp"`
-		ASN           int     `json:"asn"`
-		ASNOrg        string  `json:"asn_organization"`
-		Country       string  `json:"country"`
-		IP            string  `json:"ip"`
-		ContinentCode string  `json:"continent_code"`
-		CountryCode   string  `json:"country_code"`
-		StackType     string  `json:"stackType"`
+		Organization string  `json:"organization"`
+		Longitude    float32 `json:"longitude"`
+		Latitude     float32 `json:"latitude"`
+		TimeZone     string  `json:"timezone"`
+		ISP          string  `json:"isp"`
+		ASN          int     `json:"asn"`
+		ASNOrg       string  `json:"asn_organization"`
+		Country      string  `json:"country"`
+		IP           string  `json:"ip"`
+		// ContinentCode is omitted when the engine has no continent mapping;
+		// a country code is never used as a substitute.
+		ContinentCode string `json:"continent_code,omitempty"`
+		CountryCode   string `json:"country_code"`
+		StackType     string `json:"stackType"`
 	}
 )
 

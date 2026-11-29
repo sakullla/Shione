@@ -2,6 +2,7 @@ package compat
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -112,6 +113,14 @@ func TestBuildEntrySlotMapsMatricesToReferencePayloads(t *testing.T) {
 		geo.IPv4Stack[0].Country != "US" || geo.IPv4Stack[0].CountryCode != "US" {
 		t.Fatalf("outbound geo = %+v", geo)
 	}
+	if geo.IPv4Stack[0].ContinentCode != "" {
+		t.Fatalf("country code was reported as a continent code: %+v", geo.IPv4Stack[0])
+	}
+	// An unmapped continent must be omitted, not emitted as an empty string or
+	// a country code.
+	if strings.Contains(slot.Matrices[9].Payload, `"continent_code"`) {
+		t.Fatalf("continent_code should be omitted when unmapped: %s", slot.Matrices[9].Payload)
+	}
 	inbound := decodePayload[geoResult](t, slot.Matrices[10])
 	if len(inbound.IPv4Stack) != 1 || inbound.IPv4Stack[0].IP != "5.6.7.8" ||
 		inbound.IPv4Stack[0].Country != "" {
@@ -124,6 +133,59 @@ func TestBuildEntrySlotMapsMatricesToReferencePayloads(t *testing.T) {
 	invalid := slot.Matrices[12]
 	if invalid.Type != MatrixInvalid || invalid.Payload != "{}" {
 		t.Fatalf("unknown matrix = %+v", invalid)
+	}
+}
+
+func TestBuildEntrySlotMapsHijackFromEngineIPMeasurements(t *testing.T) {
+	req := Request{Options: Options{Matrices: []MatrixEntry{{Type: MatrixHijack}}}}
+	plans, scripts := buildPlans(req)
+	task := &preparedTask{Request: req, Plans: plans, Scripts: scripts, Selection: buildSelection(plans)}
+	// The hijack payload needs real addresses, so selection must request the
+	// engine's exit and entry IP items alongside the comparison.
+	for _, id := range []string{engine.ItemSpeedHijack, engine.ItemExitIP, engine.ItemEntryIP} {
+		if !task.Selection.IsSelected(id) {
+			t.Fatalf("hijack selection is missing %s: %+v", id, task.Selection.Selected)
+		}
+		if _, ok := task.Selection.Item(id); !ok {
+			t.Fatalf("hijack selection does not offer %s", id)
+		}
+	}
+	node := preparedNode{Name: "n0", Address: "1.2.3.4:443", Protocol: "ss", NodeID: "n0#0"}
+	outcome := NodeResult{Measurements: []model.Measurement{
+		{ItemID: engine.ItemSpeedHijack, Status: model.StatusSuccess, HasValue: true, Value: 1, HasText: true, Text: "Hijacked=1"},
+		{ItemID: engine.ItemExitIP, Status: model.StatusSuccess, HasText: true, Text: "ExitIP: 203.0.113.7 Location: US"},
+		{ItemID: engine.ItemEntryIP, Status: model.StatusSuccess, HasText: true, Text: "EntryIP: 198.51.100.9 Location: SG"},
+	}}
+	slot := buildEntrySlot(task, node, outcome)
+	if len(slot.Matrices) != 1 || slot.Matrices[0].Type != MatrixHijack {
+		t.Fatalf("hijack matrices = %+v", slot.Matrices)
+	}
+	hijack := decodePayload[hijackResult](t, slot.Matrices[0])
+	if hijack.SpeedIP != "203.0.113.7" {
+		t.Fatalf("SpeedIP = %q, want the engine exit IP", hijack.SpeedIP)
+	}
+	if hijack.RealIP != "198.51.100.9" {
+		t.Fatalf("RealIP = %q, want the engine entry IP", hijack.RealIP)
+	}
+	if hijack.Hijacked == nil || !*hijack.Hijacked {
+		t.Fatalf("Hijacked = %v, want the engine's decision", hijack.Hijacked)
+	}
+}
+
+func TestBuildEntrySlotHijackLeavesUnavailableIPsEmpty(t *testing.T) {
+	req := Request{Options: Options{Matrices: []MatrixEntry{{Type: MatrixHijack}}}}
+	plans, scripts := buildPlans(req)
+	task := &preparedTask{Request: req, Plans: plans, Scripts: scripts, Selection: buildSelection(plans)}
+	node := preparedNode{Name: "n0", Protocol: "ss", NodeID: "n0#0"}
+	outcome := NodeResult{Measurements: []model.Measurement{
+		{ItemID: engine.ItemSpeedHijack, Status: model.StatusUnknown, HasText: false},
+	}}
+	hijack := decodePayload[hijackResult](t, buildEntrySlot(task, node, outcome).Matrices[0])
+	if hijack.SpeedIP != "" || hijack.RealIP != "" {
+		t.Fatalf("unavailable IPs were fabricated: %+v", hijack)
+	}
+	if hijack.Hijacked != nil {
+		t.Fatalf("undecidable verdict was reported: %v", *hijack.Hijacked)
 	}
 }
 
@@ -162,10 +224,19 @@ func TestFailureOutcomeAttributesMalformedPayloadToInput(t *testing.T) {
 	if node.Failure == nil || node.Failure.Owner != model.OwnerInput {
 		t.Fatalf("malformed payload failure = %+v, want input owner", node.Failure)
 	}
-	task := &preparedTask{Selection: selectionForIDs(engine.ItemTCPPing)}
+	task := &preparedTask{
+		TaskID: "task-1", BackendID: "backend-1",
+		Selection: selectionForIDs(engine.ItemTCPPing),
+	}
 	outcome := failureOutcome(task, node)
 	if len(outcome.Measurements) != 1 || outcome.Measurements[0].FailureOwner != model.OwnerInput {
 		t.Fatalf("failure outcome = %+v", outcome)
+	}
+	if got := outcome.Measurements[0]; got.TaskID != "task-1" || got.BackendID != "backend-1" {
+		t.Fatalf("failure measurement identity = %+v", got)
+	}
+	if outcome.Failure == nil || outcome.Failure.TaskID != "task-1" || outcome.Failure.BackendID != "backend-1" {
+		t.Fatalf("failure identity = %+v", outcome.Failure)
 	}
 }
 
