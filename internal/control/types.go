@@ -1,0 +1,295 @@
+// Package control implements the TideEcho control service: SQLite
+// persistence, authorization, task snapshots and dispatch, reusable rules and
+// the HTTP JSON API shared by Telegram and API clients (R1, R3, R4, R5).
+package control
+
+import (
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/importer"
+	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/worker"
+)
+
+// Params is the reusable speed/timeout parameter set stored in task and rule
+// snapshots.
+type Params = worker.Params
+
+// User roles.
+const (
+	RoleAdmin = "admin"
+	RoleUser  = "user"
+)
+
+// Actor identifies the caller after authentication. Admin is resolved from the
+// persisted user record, never trusted from a request header.
+type Actor struct {
+	ID    string `json:"id"`
+	Admin bool   `json:"admin"`
+}
+
+// User is an account and its current test authorization.
+type User struct {
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	Role       string    `json:"role"`
+	Authorized bool      `json:"authorized"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// UserInput creates or updates a user. Role defaults to RoleUser.
+type UserInput struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Role string `json:"role"`
+}
+
+// Backend is a registered execution location together with the deployment
+// configuration used to build its executor. Targets may carry administrator
+// configured endpoint URLs but never node credentials.
+type Backend struct {
+	model.Backend
+	Targets            []engine.Target `json:"targets,omitempty"`
+	BaseURL            string          `json:"base_url,omitempty"`
+	MaxConcurrentNodes int             `json:"max_concurrent_nodes,omitempty"`
+}
+
+// BackendInput registers or updates a backend. Kernel is reported by the
+// backend; the control service records what it is told and never assumes the
+// control build's kernel.
+type BackendInput struct {
+	ID                 string              `json:"id"`
+	Name               string              `json:"name"`
+	Kind               model.BackendKind   `json:"kind"`
+	Address            string              `json:"address,omitempty"`
+	State              model.BackendState  `json:"state,omitempty"`
+	Kernel             model.KernelVersion `json:"kernel,omitempty"`
+	Capacity           model.Capacity      `json:"capacity,omitempty"`
+	Targets            []engine.Target     `json:"targets,omitempty"`
+	BaseURL            string              `json:"base_url,omitempty"`
+	MaxConcurrentNodes int                 `json:"max_concurrent_nodes,omitempty"`
+}
+
+// BackendView is the public backend state returned to users and administrators.
+type BackendView struct {
+	ID       string              `json:"id"`
+	Name     string              `json:"name"`
+	Kind     model.BackendKind   `json:"kind"`
+	State    model.BackendState  `json:"state"`
+	Kernel   model.KernelVersion `json:"kernel"`
+	LastSeen time.Time           `json:"last_seen"`
+	Failure  *model.Failure      `json:"failure,omitempty"`
+}
+
+// Script is a versioned detection script plus its restricted source. Source is
+// never included in user-facing responses.
+type Script struct {
+	model.Script
+	Source string `json:"-"`
+}
+
+// ScriptInput registers a custom detection script.
+type ScriptInput struct {
+	ID             string           `json:"id"`
+	Name           string           `json:"name"`
+	Version        string           `json:"version"`
+	Description    string           `json:"description,omitempty"`
+	Kind           model.ScriptKind `json:"kind,omitempty"`
+	ItemID         string           `json:"item_id"`
+	TimeoutSeconds int              `json:"timeout_seconds,omitempty"`
+	Enabled        bool             `json:"enabled"`
+	Source         string           `json:"source"`
+}
+
+// InputRequest is one submitted input. Value carries a subscription URL, raw
+// share links, YAML or base64 text. It is stored only in restricted storage.
+type InputRequest struct {
+	Kind     model.InputKind `json:"kind"`
+	Value    string          `json:"value"`
+	FileName string          `json:"file_name,omitempty"`
+}
+
+func (in InputRequest) importerKind() importer.Kind {
+	switch in.Kind {
+	case model.InputSubscriptionURL:
+		return importer.KindSubscriptionURL
+	case model.InputShareLinks:
+		return importer.KindShareLinks
+	case model.InputNativeYAML:
+		return importer.KindNativeYAML
+	case model.InputBase64File:
+		return importer.KindBase64File
+	case model.InputClashMeta:
+		return importer.KindClashMeta
+	default:
+		return importer.KindAuto
+	}
+}
+
+func (in InputRequest) importerRequest() importer.Request {
+	kind := in.importerKind()
+	req := importer.Request{Kind: kind, FileName: in.FileName}
+	if kind == importer.KindSubscriptionURL {
+		req.URL = in.Value
+	} else {
+		req.Content = in.Value
+	}
+	return req
+}
+
+// PreviewRequest opens the selection screen for one input.
+type PreviewRequest struct {
+	Input    InputRequest `json:"input"`
+	Filter   model.Filter `json:"filter"`
+	Items    []string     `json:"items,omitempty"`
+	Backends []string     `json:"backends,omitempty"`
+}
+
+// NodeInfo is the credential-free description of one imported node.
+type NodeInfo struct {
+	InstanceID string           `json:"instance_id"`
+	Name       string           `json:"name"`
+	Protocol   string           `json:"protocol"`
+	Source     model.NodeSource `json:"source"`
+}
+
+// Preview is the structured result of a preview request. It reports import
+// counts, filter results, offered items with their enabled state and the
+// backend availability shown with the selection screen.
+type Preview struct {
+	Input       model.InputSpec         `json:"input"`
+	Recognized  int                     `json:"recognized"`
+	Valid       int                     `json:"valid"`
+	Filtered    int                     `json:"filtered"`
+	Nodes       []NodeInfo              `json:"nodes"`
+	Selection   model.ItemSelection     `json:"selection"`
+	Unavailable []string                `json:"unavailable,omitempty"`
+	Backends    []BackendView           `json:"backends,omitempty"`
+	Failures    []model.Failure         `json:"failures,omitempty"`
+	Invalid     []importer.InvalidEntry `json:"invalid,omitempty"`
+	Warnings    []string                `json:"warnings,omitempty"`
+	Duplicates  []string                `json:"duplicate_names,omitempty"`
+}
+
+// SubmitRequest creates a task. Items nil means "all currently enabled items".
+type SubmitRequest struct {
+	Input    InputRequest `json:"input"`
+	Filter   model.Filter `json:"filter"`
+	Items    []string     `json:"items,omitempty"`
+	Backends []string     `json:"backends"`
+	Params   *Params      `json:"params,omitempty"`
+	// RuleID is internal: rule submission records which rule produced the task.
+	RuleID string `json:"rule_id,omitempty"`
+}
+
+// Rule is a reusable parameter set: filter, items, speed parameters and
+// backends. Input is supplied when the rule is used.
+type Rule struct {
+	ID        string       `json:"id"`
+	OwnerID   string       `json:"owner_id"`
+	Name      string       `json:"name"`
+	Filter    model.Filter `json:"filter"`
+	Items     []string     `json:"items,omitempty"`
+	Backends  []string     `json:"backends"`
+	Params    Params       `json:"params"`
+	CreatedAt time.Time    `json:"created_at"`
+	UpdatedAt time.Time    `json:"updated_at"`
+}
+
+// RuleInput saves a rule.
+type RuleInput struct {
+	Name     string       `json:"name"`
+	Filter   model.Filter `json:"filter"`
+	Items    []string     `json:"items,omitempty"`
+	Backends []string     `json:"backends"`
+	Params   *Params      `json:"params,omitempty"`
+}
+
+// BackendRunState is the lifecycle of one backend within a multi-backend task.
+type BackendRunState string
+
+const (
+	RunPending   BackendRunState = "pending"
+	RunRunning   BackendRunState = "running"
+	RunCompleted BackendRunState = "completed"
+	RunPartial   BackendRunState = "partial"
+	RunFailed    BackendRunState = "failed"
+	RunOffline   BackendRunState = "offline"
+)
+
+// BackendRun is the per-backend summary of a task. It makes an offline backend
+// visible without discarding other backends' measurements.
+type BackendRun struct {
+	BackendID string          `json:"backend_id"`
+	State     BackendRunState `json:"state"`
+	Attempt   int             `json:"attempt"`
+	Failure   *model.Failure  `json:"failure,omitempty"`
+	UpdatedAt time.Time       `json:"updated_at"`
+}
+
+// TaskResult is the structured API result. It embeds model.ResultSet (the
+// record shared with the report renderer) and adds per-backend states and the
+// script audit trail. Credentials are never part of this value.
+type TaskResult struct {
+	model.ResultSet
+	BackendRuns []BackendRun      `json:"backend_runs,omitempty"`
+	ScriptRuns  []model.ScriptRun `json:"script_runs,omitempty"`
+}
+
+// Receipt is a backend result delivery. The same receipt may be delivered more
+// than once; (TaskID, BackendID, Attempt) identifies it.
+type Receipt struct {
+	TaskID       string              `json:"task_id"`
+	BackendID    string              `json:"backend_id"`
+	Attempt      int                 `json:"attempt"`
+	Measurements []model.Measurement `json:"measurements,omitempty"`
+	ScriptRuns   []model.ScriptRun   `json:"script_runs,omitempty"`
+	Failure      *model.Failure      `json:"failure,omitempty"`
+	// Final marks the end of that backend's attempt. Control then updates the
+	// backend run state and aggregates the task.
+	Final bool `json:"final"`
+}
+
+// Error codes exposed by the API.
+const (
+	CodeUnauthorized   = "unauthorized"
+	CodeForbidden      = "forbidden"
+	CodeNotFound       = "not_found"
+	CodeInvalid        = "invalid_request"
+	CodeConflict       = "conflict"
+	CodeItemDisabled   = "item_not_available"
+	CodeBackendOffline = "backend_offline"
+)
+
+// RequestError is a stable, redaction-safe API error.
+type RequestError struct {
+	Code    string
+	Message string
+	Err     error
+	Details any
+}
+
+func (e *RequestError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return e.Code
+}
+
+func (e *RequestError) Unwrap() error { return e.Err }
+
+func requestError(code, format string, args ...any) *RequestError {
+	return &RequestError{Code: code, Message: fmt.Sprintf(format, args...)}
+}
+
+// IsCode reports whether err carries code.
+func IsCode(err error, code string) bool {
+	var re *RequestError
+	return errors.As(err, &re) && re.Code == code
+}

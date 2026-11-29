@@ -1,0 +1,142 @@
+package worker
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/importer"
+)
+
+// RemoteOptions configures an HTTP remote backend.
+type RemoteOptions struct {
+	BackendID string
+	// Endpoint is the base URL of the remote worker, for example
+	// "https://worker.example:8443". Paths /run and /status are appended.
+	Endpoint string
+	Token    string
+	Client   *http.Client
+	Timeout  time.Duration
+}
+
+// RemoteExecutor calls a remote TideEcho worker over HTTP. The wire format is
+// the same ExecRequest/ExecResult used locally; node credentials are carried
+// only in the request body to the configured backend.
+type RemoteExecutor struct {
+	opts RemoteOptions
+}
+
+// NewRemoteExecutor returns a remote executor.
+func NewRemoteExecutor(opts RemoteOptions) *RemoteExecutor {
+	opts.Endpoint = strings.TrimRight(strings.TrimSpace(opts.Endpoint), "/")
+	if opts.Timeout <= 0 {
+		opts.Timeout = 10 * time.Minute
+	}
+	if opts.Client == nil {
+		opts.Client = &http.Client{Timeout: opts.Timeout}
+	}
+	return &RemoteExecutor{opts: opts}
+}
+
+var _ Executor = (*RemoteExecutor)(nil)
+
+// Run implements Executor.
+func (r *RemoteExecutor) Run(ctx context.Context, req ExecRequest) (ExecResult, error) {
+	if req.BackendID == "" {
+		req.BackendID = r.opts.BackendID
+	}
+	if r.opts.Endpoint == "" {
+		return ExecResult{TaskID: req.TaskID, BackendID: req.BackendID, Attempt: req.Attempt},
+			errors.New("remote backend has no endpoint")
+	}
+	var result ExecResult
+	if err := r.do(ctx, http.MethodPost, "/run", req, &result); err != nil {
+		return ExecResult{TaskID: req.TaskID, BackendID: req.BackendID, Attempt: req.Attempt}, err
+	}
+	if result.TaskID == "" {
+		result.TaskID = req.TaskID
+	}
+	if result.BackendID == "" {
+		result.BackendID = req.BackendID
+	}
+	if result.Attempt == 0 {
+		result.Attempt = req.Attempt
+	}
+	return result, nil
+}
+
+// Status implements Executor.
+func (r *RemoteExecutor) Status(ctx context.Context, taskID, backendID string, attempt int) (ExecStatus, error) {
+	if r.opts.Endpoint == "" {
+		return ExecStatus{State: ExecUnknown, UpdatedAt: time.Now()}, errors.New("remote backend has no endpoint")
+	}
+	query := url.Values{}
+	query.Set("task_id", taskID)
+	query.Set("backend_id", backendID)
+	query.Set("attempt", fmt.Sprint(attempt))
+	var status ExecStatus
+	if err := r.do(ctx, http.MethodGet, "/status?"+query.Encode(), nil, &status); err != nil {
+		return ExecStatus{State: ExecUnknown, UpdatedAt: time.Now()}, err
+	}
+	if status.State == "" {
+		status.State = ExecUnknown
+	}
+	return status, nil
+}
+
+func (r *RemoteExecutor) do(ctx context.Context, method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		raw, err := json.Marshal(in)
+		if err != nil {
+			return fmt.Errorf("encode remote request: %w", err)
+		}
+		body = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, r.opts.Endpoint+path, body)
+	if err != nil {
+		return fmt.Errorf("build remote request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if r.opts.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+r.opts.Token)
+	}
+	resp, err := r.opts.Client.Do(req)
+	if err != nil {
+		return fmt.Errorf("remote backend request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	limited := io.LimitReader(resp.Body, 64<<20)
+	raw, err := io.ReadAll(limited)
+	if err != nil {
+		return fmt.Errorf("read remote response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("remote backend returned HTTP %d: %s", resp.StatusCode, importer.Redact(clip(string(raw), 512)))
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("decode remote response: %w", err)
+	}
+	return nil
+}
+
+func clip(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "..."
+}

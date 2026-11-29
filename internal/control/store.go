@@ -1,0 +1,959 @@
+package control
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/importer"
+	"github.com/tideecho/tideecho/internal/model"
+
+	_ "modernc.org/sqlite"
+)
+
+// Store is the SQLite persistence layer. It is the only place that touches the
+// database; callers never see the restricted input and node configuration
+// tables through public types.
+type Store struct {
+	db *sql.DB
+}
+
+// OpenStore opens (creating if needed) the SQLite database at path and applies
+// the schema. A single connection serializes writes, which keeps the
+// transaction and progress invariants simple for a single control instance.
+func OpenStore(path string) (*Store, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("control: empty database path")
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, fmt.Errorf("control: open database: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	if _, err := db.Exec("PRAGMA busy_timeout = 5000"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("control: set busy timeout: %w", err)
+	}
+	if _, err := db.Exec("PRAGMA foreign_keys = ON"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("control: enable foreign keys: %w", err)
+	}
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// Close releases the database.
+func (s *Store) Close() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+func (s *Store) migrate() error {
+	statements := []string{
+		`CREATE TABLE IF NOT EXISTS users (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			role TEXT NOT NULL,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS grants (
+			user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+			granted_by TEXT NOT NULL,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS backends (
+			id TEXT PRIMARY KEY,
+			data TEXT NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS scripts (
+			id TEXT PRIMARY KEY,
+			data TEXT NOT NULL,
+			source TEXT NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS rules (
+			id TEXT PRIMARY KEY,
+			owner_id TEXT NOT NULL,
+			name TEXT NOT NULL,
+			filter_json TEXT NOT NULL,
+			items_json TEXT NOT NULL,
+			backends_json TEXT NOT NULL,
+			params_json TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS rules_owner_idx ON rules(owner_id, created_at)`,
+		`CREATE TABLE IF NOT EXISTS tasks (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL,
+			rule_id TEXT NOT NULL DEFAULT '',
+			retry_of TEXT NOT NULL DEFAULT '',
+			state TEXT NOT NULL,
+			input_kind TEXT NOT NULL,
+			input_ref TEXT NOT NULL DEFAULT '',
+			input_file TEXT NOT NULL DEFAULT '',
+			filter_json TEXT NOT NULL,
+			items_json TEXT NOT NULL,
+			backends_json TEXT NOT NULL,
+			selection_json TEXT NOT NULL,
+			params_json TEXT NOT NULL,
+			progress_json TEXT NOT NULL,
+			failure_json TEXT NOT NULL DEFAULT '',
+			recognized INTEGER NOT NULL DEFAULT 0,
+			valid INTEGER NOT NULL DEFAULT 0,
+			filtered INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS tasks_user_idx ON tasks(user_id, created_at)`,
+		`CREATE INDEX IF NOT EXISTS tasks_state_idx ON tasks(state)`,
+		`CREATE TABLE IF NOT EXISTS task_inputs (
+			task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+			kind TEXT NOT NULL,
+			value TEXT NOT NULL,
+			file_name TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS task_nodes (
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			seq INTEGER NOT NULL,
+			instance_id TEXT NOT NULL,
+			name TEXT NOT NULL,
+			protocol TEXT NOT NULL,
+			server TEXT NOT NULL DEFAULT '',
+			port INTEGER NOT NULL DEFAULT 0,
+			source_json TEXT NOT NULL,
+			config_json TEXT NOT NULL,
+			PRIMARY KEY (task_id, instance_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS task_nodes_order_idx ON task_nodes(task_id, seq)`,
+		`CREATE TABLE IF NOT EXISTS task_scripts (
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			script_id TEXT NOT NULL,
+			item_id TEXT NOT NULL,
+			descriptor_json TEXT NOT NULL,
+			source TEXT NOT NULL,
+			PRIMARY KEY (task_id, script_id)
+		)`,
+		`CREATE TABLE IF NOT EXISTS task_backends (
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			backend_id TEXT NOT NULL,
+			state TEXT NOT NULL,
+			attempt INTEGER NOT NULL DEFAULT 0,
+			failure_json TEXT NOT NULL DEFAULT '',
+			updated_at INTEGER NOT NULL,
+			PRIMARY KEY (task_id, backend_id)
+		)`,
+		`CREATE TABLE IF NOT EXISTS receipts (
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			backend_id TEXT NOT NULL,
+			attempt INTEGER NOT NULL,
+			received_at INTEGER NOT NULL,
+			PRIMARY KEY (task_id, backend_id, attempt)
+		)`,
+		`CREATE TABLE IF NOT EXISTS measurements (
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			backend_id TEXT NOT NULL,
+			node_id TEXT NOT NULL,
+			item_id TEXT NOT NULL,
+			attempt INTEGER NOT NULL,
+			tested_at INTEGER NOT NULL,
+			data_json TEXT NOT NULL,
+			PRIMARY KEY (task_id, backend_id, node_id, item_id)
+		)`,
+		`CREATE TABLE IF NOT EXISTS script_runs (
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			backend_id TEXT NOT NULL,
+			node_id TEXT NOT NULL,
+			script_id TEXT NOT NULL,
+			attempt INTEGER NOT NULL,
+			data_json TEXT NOT NULL,
+			PRIMARY KEY (task_id, backend_id, node_id, script_id, attempt)
+		)`,
+	}
+	for _, statement := range statements {
+		if _, err := s.db.Exec(statement); err != nil {
+			return fmt.Errorf("control: migrate: %w", err)
+		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// users and grants
+
+func (s *Store) putUser(id, name, role string, at time.Time) error {
+	if role == "" {
+		role = RoleUser
+	}
+	_, err := s.db.Exec(`INSERT INTO users(id, name, role, created_at) VALUES(?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET name = excluded.name, role = excluded.role`, id, name, role, at.UnixNano())
+	return err
+}
+
+func (s *Store) loadUser(id string) (User, error) {
+	var (
+		user      User
+		createdAt int64
+		granted   bool
+	)
+	err := s.db.QueryRow(`SELECT u.id, u.name, u.role, u.created_at,
+		EXISTS(SELECT 1 FROM grants g WHERE g.user_id = u.id) FROM users u WHERE u.id = ?`, id).
+		Scan(&user.ID, &user.Name, &user.Role, &createdAt, &granted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, notFound("user " + id)
+	}
+	if err != nil {
+		return User{}, err
+	}
+	user.CreatedAt = time.Unix(0, createdAt)
+	user.Authorized = user.Role == RoleAdmin || granted
+	return user, nil
+}
+
+func (s *Store) authorized(id string) (bool, error) {
+	user, err := s.loadUser(id)
+	if err != nil {
+		return false, err
+	}
+	return user.Authorized, nil
+}
+
+func (s *Store) grant(userID, grantedBy string, at time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO grants(user_id, granted_by, created_at) VALUES(?, ?, ?)
+		ON CONFLICT(user_id) DO UPDATE SET granted_by = excluded.granted_by, created_at = excluded.created_at`,
+		userID, grantedBy, at.UnixNano())
+	return err
+}
+
+func (s *Store) revoke(userID string) error {
+	_, err := s.db.Exec(`DELETE FROM grants WHERE user_id = ?`, userID)
+	return err
+}
+
+// ---------------------------------------------------------------------------
+// backends and scripts
+
+func (s *Store) putBackend(backend Backend, at time.Time) error {
+	data, err := json.Marshal(backend)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO backends(id, data, updated_at) VALUES(?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`,
+		backend.ID, string(data), at.UnixNano())
+	return err
+}
+
+func (s *Store) loadBackend(id string) (Backend, error) {
+	var data string
+	err := s.db.QueryRow(`SELECT data FROM backends WHERE id = ?`, id).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Backend{}, notFound("backend " + id)
+	}
+	if err != nil {
+		return Backend{}, err
+	}
+	var backend Backend
+	if err := json.Unmarshal([]byte(data), &backend); err != nil {
+		return Backend{}, err
+	}
+	return backend, nil
+}
+
+func (s *Store) listBackends() ([]Backend, error) {
+	rows, err := s.db.Query(`SELECT data FROM backends ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Backend
+	for rows.Next() {
+		var data string
+		if err := rows.Scan(&data); err != nil {
+			return nil, err
+		}
+		var backend Backend
+		if err := json.Unmarshal([]byte(data), &backend); err != nil {
+			return nil, err
+		}
+		out = append(out, backend)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) putScript(script Script, at time.Time) error {
+	data, err := json.Marshal(script.Script)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO scripts(id, data, source, updated_at) VALUES(?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET data = excluded.data, source = excluded.source, updated_at = excluded.updated_at`,
+		script.ID, string(data), script.Source, at.UnixNano())
+	return err
+}
+
+func (s *Store) loadScript(id string) (Script, error) {
+	var (
+		data   string
+		source string
+	)
+	err := s.db.QueryRow(`SELECT data, source FROM scripts WHERE id = ?`, id).Scan(&data, &source)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Script{}, notFound("script " + id)
+	}
+	if err != nil {
+		return Script{}, err
+	}
+	var script Script
+	if err := json.Unmarshal([]byte(data), &script.Script); err != nil {
+		return Script{}, err
+	}
+	script.Source = source
+	return script, nil
+}
+
+func (s *Store) listScripts() ([]Script, error) {
+	rows, err := s.db.Query(`SELECT data, source FROM scripts ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Script
+	for rows.Next() {
+		var (
+			data   string
+			source string
+		)
+		if err := rows.Scan(&data, &source); err != nil {
+			return nil, err
+		}
+		var script Script
+		if err := json.Unmarshal([]byte(data), &script.Script); err != nil {
+			return nil, err
+		}
+		script.Source = source
+		out = append(out, script)
+	}
+	return out, rows.Err()
+}
+
+// ---------------------------------------------------------------------------
+// tasks
+
+// taskRecord is the internal, fully materialized task snapshot. Restricted
+// fields (raw input, node configs) never leave this package.
+type taskRecord struct {
+	Task    model.Task
+	RuleID  string
+	RetryOf string
+	Input   InputRequest
+	Nodes   []model.ProxyNode
+	Scripts []Script
+	Params  Params
+}
+
+func (s *Store) insertTask(tx *sql.Tx, rec *taskRecord, at time.Time) error {
+	task := rec.Task
+	filter, items, backends, selection, params, progress, failure, err := marshalTaskParts(task, rec.Params)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO tasks(id, user_id, rule_id, retry_of, state, input_kind, input_ref, input_file,
+			filter_json, items_json, backends_json, selection_json, params_json, progress_json, failure_json,
+			recognized, valid, filtered, created_at, updated_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		task.ID, task.UserID, rec.RuleID, rec.RetryOf, string(task.State), string(task.Input.Kind), task.Input.Value,
+		task.Input.FileName, filter, items, backends, selection, params, progress, failure,
+		task.RecognizedNodes, task.ValidNodes, task.FilteredNodes, task.CreatedAt.UnixNano(), at.UnixNano())
+	if err != nil {
+		return err
+	}
+	kind := rec.Input.Kind
+	value := rec.Input.Value
+	fileName := rec.Input.FileName
+	if kind == "" {
+		kind = task.Input.Kind
+	}
+	if value == "" {
+		value = task.Input.Value
+	}
+	if fileName == "" {
+		fileName = task.Input.FileName
+	}
+	if _, err := tx.Exec(`INSERT INTO task_inputs(task_id, kind, value, file_name) VALUES(?, ?, ?, ?)`,
+		task.ID, string(kind), value, fileName); err != nil {
+		return err
+	}
+	for i, node := range rec.Nodes {
+		source, err := json.Marshal(node.Source)
+		if err != nil {
+			return err
+		}
+		config, err := json.Marshal(node.Config)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO task_nodes(task_id, seq, instance_id, name, protocol, server, port, source_json, config_json)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			task.ID, i, node.InstanceID, node.Name, node.Protocol, node.Server, node.Port, string(source), string(config)); err != nil {
+			return err
+		}
+	}
+	for _, script := range rec.Scripts {
+		descriptor, err := json.Marshal(script.Script)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO task_scripts(task_id, script_id, item_id, descriptor_json, source)
+			VALUES(?, ?, ?, ?, ?) ON CONFLICT(task_id, script_id) DO UPDATE SET
+			item_id = excluded.item_id, descriptor_json = excluded.descriptor_json, source = excluded.source`,
+			task.ID, script.ID, script.ItemID, string(descriptor), script.Source); err != nil {
+			return err
+		}
+	}
+	for _, backendID := range task.Backends {
+		if _, err := tx.Exec(`INSERT INTO task_backends(task_id, backend_id, state, attempt, failure_json, updated_at)
+			VALUES(?, ?, ?, 0, '', ?) ON CONFLICT(task_id, backend_id) DO NOTHING`,
+			task.ID, backendID, string(RunPending), at.UnixNano()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func marshalTaskParts(task model.Task, params Params) (filter, items, backends, selection, paramsJSON, progress, failure string, err error) {
+	rawFilter, err := json.Marshal(task.Filter)
+	if err != nil {
+		return
+	}
+	rawItems, err := json.Marshal(nonNilStrings(task.Items))
+	if err != nil {
+		return
+	}
+	rawBackends, err := json.Marshal(nonNilStrings(task.Backends))
+	if err != nil {
+		return
+	}
+	rawSelection, err := json.Marshal(task.Selection)
+	if err != nil {
+		return
+	}
+	rawParams, err := json.Marshal(params)
+	if err != nil {
+		return
+	}
+	rawProgress, err := json.Marshal(task.Progress)
+	if err != nil {
+		return
+	}
+	var rawFailure string
+	if task.Failure != nil {
+		data, mErr := json.Marshal(task.Failure)
+		if mErr != nil {
+			err = mErr
+			return
+		}
+		rawFailure = string(data)
+	}
+	return string(rawFilter), string(rawItems), string(rawBackends), string(rawSelection),
+		string(rawParams), string(rawProgress), rawFailure, nil
+}
+
+func nonNilStrings(in []string) []string {
+	if in == nil {
+		return []string{}
+	}
+	return in
+}
+
+func (s *Store) loadTask(id string) (*taskRecord, error) {
+	row := s.db.QueryRow(`SELECT id, user_id, rule_id, retry_of, state, input_kind, input_ref, input_file,
+		filter_json, items_json, backends_json, selection_json, params_json, progress_json, failure_json,
+		recognized, valid, filtered, created_at, updated_at
+		FROM tasks WHERE id = ?`, id)
+	rec := &taskRecord{}
+	var (
+		state, failureJSON                      string
+		filterJSON, itemsJSON, backendsJSON     string
+		selectionJSON, paramsJSON, progressJSON string
+		createdAt, updatedAt                    int64
+	)
+	task := model.Task{}
+	err := row.Scan(&task.ID, &task.UserID, &rec.RuleID, &rec.RetryOf, &state, &task.Input.Kind,
+		&task.Input.Value, &task.Input.FileName, &filterJSON, &itemsJSON, &backendsJSON, &selectionJSON,
+		&paramsJSON, &progressJSON, &failureJSON, &task.RecognizedNodes, &task.ValidNodes, &task.FilteredNodes,
+		&createdAt, &updatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, notFound("task " + id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	task.State = model.TaskState(state)
+	task.CreatedAt = time.Unix(0, createdAt)
+	task.UpdatedAt = time.Unix(0, updatedAt)
+	if err := json.Unmarshal([]byte(filterJSON), &task.Filter); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(itemsJSON), &task.Items); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(backendsJSON), &task.Backends); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(selectionJSON), &task.Selection); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(paramsJSON), &rec.Params); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(progressJSON), &task.Progress); err != nil {
+		return nil, err
+	}
+	if failureJSON != "" {
+		var failure model.Failure
+		if err := json.Unmarshal([]byte(failureJSON), &failure); err != nil {
+			return nil, err
+		}
+		task.Failure = &failure
+	}
+	rec.Task = task
+	if err := s.loadTaskInput(rec); err != nil {
+		return nil, err
+	}
+	if err := s.loadTaskNodes(rec); err != nil {
+		return nil, err
+	}
+	if err := s.loadTaskScripts(rec); err != nil {
+		return nil, err
+	}
+	return rec, nil
+}
+
+func (s *Store) loadTaskInput(rec *taskRecord) error {
+	var kind string
+	err := s.db.QueryRow(`SELECT kind, value, file_name FROM task_inputs WHERE task_id = ?`, rec.Task.ID).
+		Scan(&kind, &rec.Input.Value, &rec.Input.FileName)
+	if errors.Is(err, sql.ErrNoRows) {
+		rec.Input.Kind = rec.Task.Input.Kind
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	rec.Input.Kind = model.InputKind(kind)
+	return nil
+}
+
+func (s *Store) loadTaskNodes(rec *taskRecord) error {
+	rows, err := s.db.Query(`SELECT instance_id, name, protocol, server, port, source_json, config_json
+		FROM task_nodes WHERE task_id = ? ORDER BY seq`, rec.Task.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			node       model.ProxyNode
+			sourceJSON string
+			configJSON string
+		)
+		if err := rows.Scan(&node.InstanceID, &node.Name, &node.Protocol, &node.Server, &node.Port,
+			&sourceJSON, &configJSON); err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(sourceJSON), &node.Source); err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(configJSON), &node.Config); err != nil {
+			return err
+		}
+		rec.Nodes = append(rec.Nodes, node)
+	}
+	return rows.Err()
+}
+
+func (s *Store) loadTaskScripts(rec *taskRecord) error {
+	rows, err := s.db.Query(`SELECT descriptor_json, source FROM task_scripts WHERE task_id = ? ORDER BY script_id`, rec.Task.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			descriptorJSON string
+			source         string
+		)
+		if err := rows.Scan(&descriptorJSON, &source); err != nil {
+			return err
+		}
+		var script Script
+		if err := json.Unmarshal([]byte(descriptorJSON), &script.Script); err != nil {
+			return err
+		}
+		script.Source = source
+		rec.Scripts = append(rec.Scripts, script)
+	}
+	return rows.Err()
+}
+
+func (s *Store) updateTask(rec *taskRecord, at time.Time) error {
+	filter, items, backends, selection, params, progress, failure, err := marshalTaskParts(rec.Task, rec.Params)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`UPDATE tasks SET state = ?, input_kind = ?, input_ref = ?, input_file = ?,
+		filter_json = ?, items_json = ?, backends_json = ?, selection_json = ?, params_json = ?,
+		progress_json = ?, failure_json = ?, recognized = ?, valid = ?, filtered = ?, updated_at = ?
+		WHERE id = ?`,
+		string(rec.Task.State), string(rec.Task.Input.Kind), rec.Task.Input.Value, rec.Task.Input.FileName,
+		filter, items, backends, selection, params, progress, failure, rec.Task.RecognizedNodes,
+		rec.Task.ValidNodes, rec.Task.FilteredNodes, at.UnixNano(), rec.Task.ID)
+	return err
+}
+
+func (s *Store) listTaskStatuses(userID string, admin bool) ([]model.TaskStatus, error) {
+	query := `SELECT id, state, progress_json, failure_json, updated_at, user_id FROM tasks`
+	args := []any{}
+	if !admin {
+		query += ` WHERE user_id = ?`
+		args = append(args, userID)
+	}
+	query += ` ORDER BY created_at DESC`
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.TaskStatus
+	for rows.Next() {
+		var (
+			status     model.TaskStatus
+			state      string
+			progress   string
+			failure    string
+			updatedAt  int64
+			taskUserID string
+		)
+		if err := rows.Scan(&status.TaskID, &state, &progress, &failure, &updatedAt, &taskUserID); err != nil {
+			return nil, err
+		}
+		status.State = model.TaskState(state)
+		if err := json.Unmarshal([]byte(progress), &status.Progress); err != nil {
+			return nil, err
+		}
+		if failure != "" {
+			var f model.Failure
+			if err := json.Unmarshal([]byte(failure), &f); err != nil {
+				return nil, err
+			}
+			status.Failure = &f
+		}
+		status.UpdatedAt = time.Unix(0, updatedAt)
+		out = append(out, status)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) listNonTerminalTasks() ([]string, error) {
+	rows, err := s.db.Query(`SELECT id FROM tasks WHERE state IN (?, ?) ORDER BY created_at`,
+		string(model.TaskPending), string(model.TaskRunning))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) loadBackendRuns(taskID string) (map[string]BackendRun, error) {
+	rows, err := s.db.Query(`SELECT backend_id, state, attempt, failure_json, updated_at
+		FROM task_backends WHERE task_id = ?`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]BackendRun{}
+	for rows.Next() {
+		var (
+			run       BackendRun
+			state     string
+			failure   string
+			updatedAt int64
+		)
+		if err := rows.Scan(&run.BackendID, &state, &run.Attempt, &failure, &updatedAt); err != nil {
+			return nil, err
+		}
+		run.State = BackendRunState(state)
+		run.UpdatedAt = time.Unix(0, updatedAt)
+		if failure != "" {
+			var f model.Failure
+			if err := json.Unmarshal([]byte(failure), &f); err != nil {
+				return nil, err
+			}
+			run.Failure = &f
+		}
+		out[run.BackendID] = run
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) setBackendRun(taskID, backendID string, state BackendRunState, attempt int, failure *model.Failure, at time.Time) error {
+	failureJSON, err := marshalFailure(failure)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO task_backends(task_id, backend_id, state, attempt, failure_json, updated_at)
+		VALUES(?, ?, ?, ?, ?, ?)
+		ON CONFLICT(task_id, backend_id) DO UPDATE SET state = excluded.state, attempt = excluded.attempt,
+		failure_json = excluded.failure_json, updated_at = excluded.updated_at`,
+		taskID, backendID, string(state), attempt, failureJSON, at.UnixNano())
+	return err
+}
+
+func marshalFailure(failure *model.Failure) (string, error) {
+	if failure == nil {
+		return "", nil
+	}
+	data, err := json.Marshal(failure)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func (s *Store) loadMeasurements(taskID string) ([]model.Measurement, error) {
+	rows, err := s.db.Query(`SELECT data_json FROM measurements WHERE task_id = ?`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Measurement
+	for rows.Next() {
+		var data string
+		if err := rows.Scan(&data); err != nil {
+			return nil, err
+		}
+		var m model.Measurement
+		if err := json.Unmarshal([]byte(data), &m); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) loadScriptRuns(taskID string) ([]model.ScriptRun, error) {
+	rows, err := s.db.Query(`SELECT data_json FROM script_runs WHERE task_id = ? ORDER BY backend_id, node_id, script_id`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.ScriptRun
+	for rows.Next() {
+		var data string
+		if err := rows.Scan(&data); err != nil {
+			return nil, err
+		}
+		var run model.ScriptRun
+		if err := json.Unmarshal([]byte(data), &run); err != nil {
+			return nil, err
+		}
+		out = append(out, run)
+	}
+	return out, rows.Err()
+}
+
+// applyMeasurements stores measurements with an attempt guard. A measurement
+// from an older attempt can never overwrite a newer one.
+func applyMeasurements(tx *sql.Tx, receipt Receipt, at time.Time) error {
+	for _, in := range receipt.Measurements {
+		m := in
+		m.TaskID = receipt.TaskID
+		m.BackendID = receipt.BackendID
+		m.Attempt = receipt.Attempt
+		m.Message = importer.Redact(m.Message)
+		if m.TestedAt.IsZero() {
+			m.TestedAt = at
+		}
+		data, err := json.Marshal(m)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO measurements(task_id, backend_id, node_id, item_id, attempt, tested_at, data_json)
+			VALUES(?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(task_id, backend_id, node_id, item_id) DO UPDATE SET
+			attempt = excluded.attempt, tested_at = excluded.tested_at, data_json = excluded.data_json
+			WHERE excluded.attempt > measurements.attempt`,
+			m.TaskID, m.BackendID, m.NodeID, m.ItemID, m.Attempt, m.TestedAt.UnixNano(), string(data)); err != nil {
+			return err
+		}
+	}
+	for _, in := range receipt.ScriptRuns {
+		run := in
+		run.TaskID = receipt.TaskID
+		run.BackendID = receipt.BackendID
+		run.Message = importer.Redact(run.Message)
+		data, err := json.Marshal(run)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO script_runs(task_id, backend_id, node_id, script_id, attempt, data_json)
+			VALUES(?, ?, ?, ?, ?, ?)
+			ON CONFLICT(task_id, backend_id, node_id, script_id, attempt) DO UPDATE SET data_json = excluded.data_json`,
+			run.TaskID, run.BackendID, run.NodeID, run.ScriptID, receipt.Attempt, string(data)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func insertReceipt(tx *sql.Tx, receipt Receipt, at time.Time) (bool, error) {
+	res, err := tx.Exec(`INSERT INTO receipts(task_id, backend_id, attempt, received_at) VALUES(?, ?, ?, ?)
+		ON CONFLICT(task_id, backend_id, attempt) DO NOTHING`,
+		receipt.TaskID, receipt.BackendID, receipt.Attempt, at.UnixNano())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// ---------------------------------------------------------------------------
+// rules
+
+func (s *Store) putRule(rule Rule, at time.Time) error {
+	filter, err := json.Marshal(rule.Filter)
+	if err != nil {
+		return err
+	}
+	items, err := json.Marshal(nonNilStrings(rule.Items))
+	if err != nil {
+		return err
+	}
+	backends, err := json.Marshal(nonNilStrings(rule.Backends))
+	if err != nil {
+		return err
+	}
+	params, err := json.Marshal(rule.Params)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO rules(id, owner_id, name, filter_json, items_json, backends_json, params_json, created_at, updated_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET name = excluded.name, filter_json = excluded.filter_json,
+		items_json = excluded.items_json, backends_json = excluded.backends_json,
+		params_json = excluded.params_json, updated_at = excluded.updated_at`,
+		rule.ID, rule.OwnerID, rule.Name, string(filter), string(items), string(backends), string(params),
+		rule.CreatedAt.UnixNano(), at.UnixNano())
+	if err != nil {
+		return err
+	}
+	rule.UpdatedAt = at
+	return nil
+}
+
+func (s *Store) loadRule(id string) (Rule, error) {
+	var (
+		rule                            Rule
+		filter, items, backends, params string
+		createdAt, updatedAt            int64
+	)
+	err := s.db.QueryRow(`SELECT id, owner_id, name, filter_json, items_json, backends_json, params_json,
+		created_at, updated_at FROM rules WHERE id = ?`, id).
+		Scan(&rule.ID, &rule.OwnerID, &rule.Name, &filter, &items, &backends, &params, &createdAt, &updatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Rule{}, notFound("rule " + id)
+	}
+	if err != nil {
+		return Rule{}, err
+	}
+	rule.CreatedAt = time.Unix(0, createdAt)
+	rule.UpdatedAt = time.Unix(0, updatedAt)
+	if err := json.Unmarshal([]byte(filter), &rule.Filter); err != nil {
+		return Rule{}, err
+	}
+	if err := json.Unmarshal([]byte(items), &rule.Items); err != nil {
+		return Rule{}, err
+	}
+	if err := json.Unmarshal([]byte(backends), &rule.Backends); err != nil {
+		return Rule{}, err
+	}
+	if err := json.Unmarshal([]byte(params), &rule.Params); err != nil {
+		return Rule{}, err
+	}
+	return rule, nil
+}
+
+func (s *Store) listRules(ownerID string, admin bool) ([]Rule, error) {
+	query := `SELECT id FROM rules`
+	args := []any{}
+	if !admin {
+		query += ` WHERE owner_id = ?`
+		args = append(args, ownerID)
+	}
+	query += ` ORDER BY created_at DESC`
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	// Close before loading each rule: the store uses a single connection, so a
+	// nested query while this result set is open would deadlock.
+	rows.Close()
+	out := make([]Rule, 0, len(ids))
+	for _, id := range ids {
+		rule, err := s.loadRule(id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rule)
+	}
+	return out, nil
+}
+
+func setBackendRunTx(tx *sql.Tx, taskID, backendID string, state BackendRunState, attempt int, failure *model.Failure, at time.Time) error {
+	failureJSON, err := marshalFailure(failure)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO task_backends(task_id, backend_id, state, attempt, failure_json, updated_at)
+		VALUES(?, ?, ?, ?, ?, ?)
+		ON CONFLICT(task_id, backend_id) DO UPDATE SET state = excluded.state, attempt = excluded.attempt,
+		failure_json = excluded.failure_json, updated_at = excluded.updated_at`,
+		taskID, backendID, string(state), attempt, failureJSON, at.UnixNano())
+	return err
+}

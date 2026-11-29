@@ -1,0 +1,279 @@
+package control
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/model"
+)
+
+func TestHTTPAPIPreviewTaskAndResult(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b1", model.BackendOnline)
+	api := httptest.NewServer(NewServer(env.ctrl, nil).Handler())
+	defer api.Close()
+	ctx := context.Background()
+
+	status, body := apiDo(t, api.URL, http.MethodPost, "/v1/preview", "", map[string]any{
+		"input": yamlInput(),
+	})
+	if status != http.StatusUnauthorized {
+		t.Fatalf("missing auth status = %d body=%s", status, body)
+	}
+
+	status, body = apiDo(t, api.URL, http.MethodPost, "/v1/admin/users", "root", UserInput{ID: "bob", Name: "Bob"})
+	if status != http.StatusOK {
+		t.Fatalf("create user status = %d body=%s", status, body)
+	}
+	status, body = apiDo(t, api.URL, http.MethodPost, "/v1/preview", "bob", PreviewRequest{Input: yamlInput()})
+	if status != http.StatusForbidden {
+		t.Fatalf("unauthorized preview status = %d body=%s", status, body)
+	}
+	status, body = apiDo(t, api.URL, http.MethodPost, "/v1/admin/users/bob/grant", "root", nil)
+	if status != http.StatusOK {
+		t.Fatalf("grant status = %d body=%s", status, body)
+	}
+
+	previewBody := map[string]any{
+		"input":  yamlInput(),
+		"filter": model.Filter{Exclude: []string{"Excluded"}},
+		"items":  []string{engine.ItemTCPPing},
+	}
+	status, body = apiDo(t, api.URL, http.MethodPost, "/v1/preview", "bob", previewBody)
+	if status != http.StatusOK {
+		t.Fatalf("preview status = %d body=%s", status, body)
+	}
+	if strings.Contains(string(body), "127.0.0.1") || strings.Contains(string(body), "proxies:") {
+		t.Fatalf("preview leaked restricted input: %s", body)
+	}
+	var preview Preview
+	if err := json.Unmarshal(body, &preview); err != nil {
+		t.Fatal(err)
+	}
+	if len(preview.Nodes) != 3 || len(preview.Selection.Selected) != 1 {
+		t.Fatalf("preview = %+v", preview)
+	}
+
+	status, body = apiDo(t, api.URL, http.MethodPost, "/v1/tasks", "bob", map[string]any{
+		"input":    yamlInput(),
+		"filter":   model.Filter{Exclude: []string{"Excluded"}},
+		"items":    []string{engine.ItemTCPPing, engine.ItemDownload},
+		"backends": []string{"b1"},
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create task status = %d body=%s", status, body)
+	}
+	var created model.TaskStatus
+	if err := json.Unmarshal(body, &created); err != nil {
+		t.Fatal(err)
+	}
+	status, body = apiDo(t, api.URL, http.MethodGet, "/v1/tasks/"+created.TaskID, "bob", nil)
+	if status != http.StatusOK {
+		t.Fatalf("status endpoint = %d body=%s", status, body)
+	}
+	if err := env.ctrl.DispatchTask(ctx, created.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	status, body = apiDo(t, api.URL, http.MethodGet, "/v1/tasks/"+created.TaskID+"/result", "bob", nil)
+	if status != http.StatusOK {
+		t.Fatalf("result endpoint = %d body=%s", status, body)
+	}
+	var result TaskResult
+	if err := json.Unmarshal(body, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.State != model.TaskCompleted || len(result.Measurements) != 6 {
+		t.Fatalf("result = state %s measurements %d", result.State, len(result.Measurements))
+	}
+
+	// A second user cannot read bob's task.
+	status, _ = apiDo(t, api.URL, http.MethodPost, "/v1/admin/users", "root", UserInput{ID: "carol", Name: "Carol"})
+	if status != http.StatusOK {
+		t.Fatalf("create carol status = %d", status)
+	}
+	status, body = apiDo(t, api.URL, http.MethodGet, "/v1/tasks/"+created.TaskID, "carol", nil)
+	if status != http.StatusForbidden {
+		t.Fatalf("cross-user read status = %d body=%s", status, body)
+	}
+	status, body = apiDo(t, api.URL, http.MethodGet, "/v1/tasks", "root", nil)
+	if status != http.StatusOK || !strings.Contains(string(body), created.TaskID) {
+		t.Fatalf("admin task list status = %d body=%s", status, body)
+	}
+}
+
+func TestHTTPAdminScriptSwitchAndReceiptIngestion(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b1", model.BackendOnline)
+	env.ctrl.cfg.InternalToken = "internal-secret"
+	api := httptest.NewServer(NewServer(env.ctrl, nil).Handler())
+	defer api.Close()
+	status, body := apiDo(t, api.URL, http.MethodPost,
+		"/v1/admin/scripts/"+engine.ExampleExportScriptID+"/enable", "root", nil)
+	if status != http.StatusOK {
+		t.Fatalf("enable script status = %d body=%s", status, body)
+	}
+	scriptItem := "script.example_export"
+	status, body = apiDo(t, api.URL, http.MethodPost, "/v1/preview", "alice", PreviewRequest{
+		Input: yamlInput(), Items: []string{scriptItem},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("preview status = %d body=%s", status, body)
+	}
+	var preview Preview
+	if err := json.Unmarshal(body, &preview); err != nil {
+		t.Fatal(err)
+	}
+	item, ok := preview.Selection.Item(scriptItem)
+	if !ok || !item.Enabled {
+		t.Fatalf("enabled script item = %+v ok=%v", item, ok)
+	}
+	status, body = apiDo(t, api.URL, http.MethodPost,
+		"/v1/admin/scripts/"+engine.ExampleExportScriptID+"/disable", "root", nil)
+	if status != http.StatusOK {
+		t.Fatalf("disable script status = %d body=%s", status, body)
+	}
+
+	status, body = apiDo(t, api.URL, http.MethodPost, "/v1/tasks", "alice", map[string]any{
+		"input":    yamlInput(),
+		"filter":   model.Filter{Exclude: []string{"Excluded"}},
+		"items":    []string{engine.ItemTCPPing},
+		"backends": []string{"b1"},
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create task status = %d body=%s", status, body)
+	}
+	var created model.TaskStatus
+	if err := json.Unmarshal(body, &created); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := env.ctrl.store.loadTask(created.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := Receipt{
+		TaskID: created.TaskID, BackendID: "b1", Attempt: 1, Final: true,
+		Measurements: []model.Measurement{{
+			TaskID: created.TaskID, BackendID: "b1", NodeID: rec.Nodes[0].InstanceID,
+			ItemID: engine.ItemTCPPing, Status: model.StatusSuccess, HasValue: true, Value: 7,
+		}},
+	}
+	status, body = apiDo(t, api.URL, http.MethodPost, "/v1/internal/receipts", "", receipt)
+	if status != http.StatusUnauthorized {
+		t.Fatalf("receipt without token status = %d body=%s", status, body)
+	}
+	status, body = apiDoWithToken(t, api.URL, "/v1/internal/receipts", "internal-secret", receipt)
+	if status != http.StatusOK || !strings.Contains(string(body), "true") {
+		t.Fatalf("receipt status = %d body=%s", status, body)
+	}
+	status, body = apiDoWithToken(t, api.URL, "/v1/internal/receipts", "internal-secret", receipt)
+	if status != http.StatusOK || !strings.Contains(string(body), "false") {
+		t.Fatalf("duplicate receipt status = %d body=%s", status, body)
+	}
+	status, body = apiDo(t, api.URL, http.MethodGet, "/v1/tasks/"+created.TaskID+"/result", "alice", nil)
+	if status != http.StatusOK {
+		t.Fatalf("result status = %d body=%s", status, body)
+	}
+	if !strings.Contains(string(body), "\"attempt\":1") {
+		t.Fatalf("receipt attempt not recorded: %s", body)
+	}
+}
+
+func TestHTTPRulesEndpoint(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b1", model.BackendOnline)
+	api := httptest.NewServer(NewServer(env.ctrl, nil).Handler())
+	defer api.Close()
+
+	status, body := apiDo(t, api.URL, http.MethodPost, "/v1/rules", "alice", RuleInput{
+		Name: "http rule", Filter: model.Filter{Exclude: []string{"Excluded"}},
+		Items: []string{engine.ItemTCPPing}, Backends: []string{"b1"},
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("save rule status = %d body=%s", status, body)
+	}
+	var rule Rule
+	if err := json.Unmarshal(body, &rule); err != nil {
+		t.Fatal(err)
+	}
+	status, body = apiDo(t, api.URL, http.MethodPost, "/v1/rules/"+rule.ID+"/submit", "alice", yamlInput())
+	if status != http.StatusCreated {
+		t.Fatalf("submit rule status = %d body=%s", status, body)
+	}
+	var task model.TaskStatus
+	if err := json.Unmarshal(body, &task); err != nil {
+		t.Fatal(err)
+	}
+	if task.TaskID == "" {
+		t.Fatal("no task id")
+	}
+	status, body = apiDo(t, api.URL, http.MethodGet, "/v1/rules", "alice", nil)
+	if status != http.StatusOK || !strings.Contains(string(body), rule.ID) {
+		t.Fatalf("list rules status = %d body=%s", status, body)
+	}
+}
+
+func apiDo(t *testing.T, base, method, path, actor string, body any) (int, []byte) {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, base+path, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if actor != "" {
+		req.Header.Set(UserHeader, actor)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, raw
+}
+
+func apiDoWithToken(t *testing.T, base, path, token string, body any) (int, []byte) {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, base+path, bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(InternalTokenHeader, token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	out, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, out
+}

@@ -1,0 +1,196 @@
+package worker
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/model"
+)
+
+// directPath is a test-only NodePath that dials the configured addresses
+// directly. Production code uses NewKernelPathFactory (real Mihomo adapters).
+type directPath struct{}
+
+func (directPath) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	var dialer net.Dialer
+	return dialer.DialContext(ctx, network, address)
+}
+
+func (directPath) DialPacket(ctx context.Context, network, address string) (net.Conn, error) {
+	var dialer net.Dialer
+	return dialer.DialContext(ctx, network, address)
+}
+
+func (directPath) HTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: &http.Transport{DisableKeepAlives: true}}
+}
+
+func (directPath) TLSClient(timeout time.Duration, cfg *tls.Config) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: &http.Transport{TLSClientConfig: cfg, DisableKeepAlives: true}}
+}
+
+func (directPath) Describe() string  { return "test:direct" }
+func (directPath) SupportsUDP() bool { return true }
+
+type testPathFactory struct {
+	fail map[string]error
+}
+
+func (f *testPathFactory) Build(node model.ProxyNode) (engine.NodePath, func() error, error) {
+	if err, ok := f.fail[node.Name]; ok {
+		return nil, nil, err
+	}
+	return directPath{}, func() error { return nil }, nil
+}
+
+func latencySelection(items ...string) model.ItemSelection {
+	selection := model.ItemSelection{Offered: []model.TestItem{
+		{ID: engine.ItemTCPPing, Label: "TCP 延迟", Kind: model.MetricLatency, Unit: model.UnitMillisecond, Direction: model.DirectionRoundTrip, Enabled: true},
+		{ID: engine.ItemHTTP, Label: "HTTP 时延", Kind: model.MetricHTTP, Unit: model.UnitMillisecond, Direction: model.DirectionRoundTrip, Enabled: true},
+	}}
+	selection.Selected = items
+	return selection
+}
+
+func TestLocalExecutorRunsRealEngineAgainstControlledPath(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+
+	target := engine.Target{Purpose: "latency", URL: "http://" + listener.Addr().String()}
+	executor := NewLocalExecutor(LocalOptions{
+		BackendID: "backend-1", Targets: []engine.Target{target},
+		Paths: &testPathFactory{}, MaxConcurrentNodes: 2,
+	})
+	req := ExecRequest{
+		TaskID: "task-1", BackendID: "backend-1", Attempt: 3,
+		Nodes: []model.ProxyNode{
+			{InstanceID: "node-a", Name: "A"},
+			{InstanceID: "node-b", Name: "B"},
+		},
+		Selection: latencySelection(engine.ItemTCPPing),
+		Params:    Params{LatencySamples: 2, SingleTimeoutSeconds: 2, TimeoutSeconds: 5},
+	}
+	result, err := executor.Run(context.Background(), req)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if result.Failure != nil {
+		t.Fatalf("unexpected backend failure: %+v", result.Failure)
+	}
+	if len(result.Measurements) != 2 {
+		t.Fatalf("measurements = %d, want 2", len(result.Measurements))
+	}
+	for _, m := range result.Measurements {
+		if m.TaskID != "task-1" || m.BackendID != "backend-1" || m.Attempt != 3 {
+			t.Fatalf("identity not stamped: %+v", m)
+		}
+		if m.NodeID != "node-a" && m.NodeID != "node-b" {
+			t.Fatalf("unexpected node id %q", m.NodeID)
+		}
+		if m.Status != model.StatusSuccess || !m.HasValue {
+			t.Fatalf("measurement = %+v, want success with value", m)
+		}
+	}
+	status, err := executor.Status(context.Background(), "task-1", "backend-1", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.State != ExecCompleted || status.Result == nil {
+		t.Fatalf("status = %+v, want completed with result", status)
+	}
+	unknown, _ := executor.Status(context.Background(), "task-1", "backend-1", 99)
+	if unknown.State != ExecUnknown {
+		t.Fatalf("unknown attempt state = %q", unknown.State)
+	}
+}
+
+func TestLocalExecutorRunsScriptThroughEngine(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/export" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+
+	selection := model.ItemSelection{
+		Offered: []model.TestItem{{
+			ID: "script.example_export", Label: "示例检测脚本", Kind: model.MetricScript,
+			Unit: model.UnitText, ScriptID: engine.ExampleExportScriptID, Enabled: true,
+		}},
+		Selected: []string{"script.example_export"},
+	}
+	executor := NewLocalExecutor(LocalOptions{
+		BackendID: "backend-1", BaseURL: server.URL, Paths: &testPathFactory{},
+	})
+	result, err := executor.Run(context.Background(), ExecRequest{
+		TaskID: "task-script", BackendID: "backend-1", Attempt: 1,
+		Nodes:     []model.ProxyNode{{InstanceID: "node-a", Name: "A"}},
+		Selection: selection, Scripts: engine.BuiltinScripts(),
+		Params: Params{ScriptTimeoutSeconds: 2, SingleTimeoutSeconds: 2},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Measurements) != 1 || len(result.ScriptRuns) != 1 {
+		t.Fatalf("measurements=%d scriptRuns=%d", len(result.Measurements), len(result.ScriptRuns))
+	}
+	m := result.Measurements[0]
+	if m.Status != model.StatusSuccess {
+		t.Fatalf("script measurement = %+v", m)
+	}
+	if !strings.Contains(m.Message, "script="+engine.ExampleExportScriptID) {
+		t.Fatalf("script label missing from message %q", m.Message)
+	}
+	if result.ScriptRuns[0].Status != model.StatusSuccess {
+		t.Fatalf("script run = %+v", result.ScriptRuns[0])
+	}
+}
+
+func TestLocalExecutorRecordsNodeSetupFailurePerItem(t *testing.T) {
+	executor := NewLocalExecutor(LocalOptions{
+		BackendID: "backend-1",
+		Paths:     &testPathFactory{fail: map[string]error{"broken": errors.New("kernel rejected: uuid=secret")}},
+	})
+	result, err := executor.Run(context.Background(), ExecRequest{
+		TaskID: "task-fail", BackendID: "backend-1", Attempt: 1,
+		Nodes:     []model.ProxyNode{{InstanceID: "node-bad", Name: "broken"}},
+		Selection: latencySelection(engine.ItemTCPPing, engine.ItemHTTP),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Measurements) != 2 {
+		t.Fatalf("measurements = %d, want one per selected item", len(result.Measurements))
+	}
+	for _, m := range result.Measurements {
+		if m.Status != model.StatusFailed || m.FailureOwner != model.OwnerKernel {
+			t.Fatalf("measurement = %+v", m)
+		}
+		if strings.Contains(m.Message, "secret") {
+			t.Fatalf("credential leaked in message: %q", m.Message)
+		}
+	}
+}

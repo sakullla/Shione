@@ -1,0 +1,126 @@
+// Package worker executes one dispatch of a TideEcho test task on a test
+// backend. The control service talks to test backends only through the
+// Executor interface, so a single process can run the local backend and remote
+// backends (HTTP) behind the same contract.
+//
+// Every execution request carries the frozen task snapshot: the imported nodes
+// (with their nested Mihomo transport configuration), the selected item
+// snapshot, the script sources selected at submission time and the speed
+// parameters. Results are stamped with task, backend, node, item and attempt so
+// the control service can deduplicate receipts and reject stale attempts.
+package worker
+
+import (
+	"context"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/model"
+)
+
+// Params are the per-task speed and timeout parameters stored in the task
+// snapshot. Zero fields fall back to the engine defaults.
+type Params struct {
+	LatencySamples       int `json:"latency_samples,omitempty"`
+	DownloadSeconds      int `json:"download_seconds,omitempty"`
+	UploadSeconds        int `json:"upload_seconds,omitempty"`
+	TimeoutSeconds       int `json:"timeout_seconds,omitempty"`
+	SingleTimeoutSeconds int `json:"single_timeout_seconds,omitempty"`
+	ScriptTimeoutSeconds int `json:"script_timeout_seconds,omitempty"`
+}
+
+// Normalized applies the documented defaults without mutating p.
+func (p Params) Normalized() Params {
+	if p.LatencySamples <= 0 {
+		p.LatencySamples = engine.DefaultLatencySamples
+	}
+	if p.DownloadSeconds <= 0 {
+		p.DownloadSeconds = engine.DefaultDownloadSeconds
+	}
+	if p.UploadSeconds <= 0 {
+		p.UploadSeconds = engine.DefaultUploadSeconds
+	}
+	if p.TimeoutSeconds <= 0 {
+		p.TimeoutSeconds = int(engine.DefaultTimeout / time.Second)
+	}
+	if p.SingleTimeoutSeconds <= 0 {
+		p.SingleTimeoutSeconds = int(engine.DefaultSingleTimeout / time.Second)
+	}
+	if p.ScriptTimeoutSeconds <= 0 {
+		p.ScriptTimeoutSeconds = int(engine.DefaultScriptTimeout / time.Second)
+	}
+	return p
+}
+
+// EngineConfig converts the snapshot into engine configuration. Targets and
+// backend identity are supplied by the executor because they belong to the
+// backend deployment, not to the task.
+func (p Params) EngineConfig(cfg engine.Config) engine.Config {
+	p = p.Normalized()
+	cfg.LatencySamples = p.LatencySamples
+	cfg.DownloadSeconds = p.DownloadSeconds
+	cfg.UploadSeconds = p.UploadSeconds
+	cfg.Timeout = time.Duration(p.TimeoutSeconds) * time.Second
+	cfg.SingleTimeout = time.Duration(p.SingleTimeoutSeconds) * time.Second
+	cfg.ScriptTimeout = time.Duration(p.ScriptTimeoutSeconds) * time.Second
+	return cfg
+}
+
+// ExecRequest is one backend dispatch. Nodes and Scripts are the frozen task
+// snapshot; they can contain node credentials and must only travel to the
+// selected backend.
+type ExecRequest struct {
+	TaskID             string                `json:"task_id"`
+	BackendID          string                `json:"backend_id"`
+	Attempt            int                   `json:"attempt"`
+	Nodes              []model.ProxyNode     `json:"nodes"`
+	Selection          model.ItemSelection   `json:"selection"`
+	Scripts            []engine.ScriptSource `json:"scripts,omitempty"`
+	Params             Params                `json:"params"`
+	MaxConcurrentNodes int                   `json:"max_concurrent_nodes,omitempty"`
+}
+
+// ExecResult is one backend's completed execution. Failure is set when the
+// backend could not execute at all (for example no nodes or an internal
+// error); per-node and per-item failures stay in Measurements.
+type ExecResult struct {
+	TaskID       string              `json:"task_id"`
+	BackendID    string              `json:"backend_id"`
+	Attempt      int                 `json:"attempt"`
+	Measurements []model.Measurement `json:"measurements,omitempty"`
+	ScriptRuns   []model.ScriptRun   `json:"script_runs,omitempty"`
+	Failure      *model.Failure      `json:"failure,omitempty"`
+}
+
+// ExecState is the observed lifecycle of one dispatched attempt.
+type ExecState string
+
+const (
+	ExecPending   ExecState = "pending"
+	ExecRunning   ExecState = "running"
+	ExecCompleted ExecState = "completed"
+	ExecFailed    ExecState = "failed"
+	// ExecUnknown means the executor cannot observe the attempt (for example a
+	// control service that restarted after a local run). The control service
+	// may retry with a new attempt.
+	ExecUnknown ExecState = "unknown"
+)
+
+// ExecStatus is returned when the control service verifies a running attempt
+// before deciding whether to retry it.
+type ExecStatus struct {
+	State     ExecState      `json:"state"`
+	Result    *ExecResult    `json:"result,omitempty"`
+	Failure   *model.Failure `json:"failure,omitempty"`
+	UpdatedAt time.Time      `json:"updated_at"`
+}
+
+// Executor runs and reports task attempts on one backend.
+type Executor interface {
+	// Run executes req synchronously. A returned error means the dispatch could
+	// not reach a decision; a returned result may carry a backend-level
+	// Failure. Partial measurements must be preserved even on error.
+	Run(ctx context.Context, req ExecRequest) (ExecResult, error)
+	// Status reports a previous attempt. ExecUnknown lets control retry.
+	Status(ctx context.Context, taskID, backendID string, attempt int) (ExecStatus, error)
+}
