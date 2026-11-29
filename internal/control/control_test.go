@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -886,6 +888,185 @@ func TestProbeStaleAttemptAfterNewerProgress(t *testing.T) {
 	if len(result.Measurements) != 1 || result.Measurements[0].Value != 20 || result.Measurements[0].Attempt != 2 {
 		t.Fatalf("stale attempt overwrote newer progress: %+v", result.Measurements)
 	}
+}
+
+// currentAttemptMeasurements returns the reported measurements of one backend.
+func currentAttemptMeasurements(result TaskResult, backendID string) []model.Measurement {
+	var out []model.Measurement
+	for _, m := range result.Measurements {
+		if m.BackendID == backendID {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func measurementViews(list []model.Measurement) []string {
+	out := make([]string, len(list))
+	for i, m := range list {
+		out[i] = fmt.Sprintf("%s/%s@%d=%v", m.NodeID, m.ItemID, m.Attempt, m.Value)
+	}
+	return out
+}
+
+// TestResultFiltersByCurrentAttempt covers a retest whose current attempt only
+// reports part of the previous attempt's nodes, and a retest whose current
+// attempt fails without values.
+func TestResultFiltersByCurrentAttempt(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b1", model.BackendOnline)
+	env.registerBackend("b2", model.BackendOnline)
+	ctx := context.Background()
+	// b2 stays pending (no dispatch) so the task remains non-terminal across
+	// the retests of b1.
+	status := mustSubmit(t, env, "alice", []string{"b1", "b2"})
+	rec, err := env.ctrl.store.loadTask(status.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.Nodes) < 2 {
+		t.Fatalf("expected at least two nodes, got %d", len(rec.Nodes))
+	}
+	nodeOne, nodeTwo := rec.Nodes[0].InstanceID, rec.Nodes[1].InstanceID
+	success := func(nodeID string, attempt int, value float64) model.Measurement {
+		return model.Measurement{
+			TaskID: status.TaskID, BackendID: "b1", NodeID: nodeID,
+			ItemID: engine.ItemTCPPing, Status: model.StatusSuccess, HasValue: true,
+			Value: value, Attempt: attempt,
+		}
+	}
+	if applied, err := env.ctrl.ApplyReceipt(ctx, Receipt{
+		TaskID: status.TaskID, BackendID: "b1", Attempt: 1, Final: true,
+		Measurements: []model.Measurement{success(nodeOne, 1, 11), success(nodeTwo, 1, 12)},
+	}); err != nil || !applied {
+		t.Fatalf("attempt 1 applied=%v err=%v", applied, err)
+	}
+
+	// (a) Attempt 2 only reports nodeTwo.
+	if applied, err := env.ctrl.ApplyReceipt(ctx, Receipt{
+		TaskID: status.TaskID, BackendID: "b1", Attempt: 2, Final: true,
+		Measurements: []model.Measurement{success(nodeTwo, 2, 22)},
+	}); err != nil || !applied {
+		t.Fatalf("attempt 2 applied=%v err=%v", applied, err)
+	}
+	result, err := env.ctrl.Result(ctx, "alice", status.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := currentAttemptMeasurements(result, "b1")
+	if want := []string{nodeTwo + "/" + engine.ItemTCPPing + "@2=22"}; !slices.Equal(measurementViews(got), want) {
+		t.Fatalf("retest result = %v, want only %v", measurementViews(got), want)
+	}
+	stored, err := env.ctrl.store.loadMeasurements(status.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) != 1 || stored[0].Attempt != 2 || stored[0].Value != 22 {
+		t.Fatalf("loadMeasurements mixed attempts: %+v", stored)
+	}
+
+	// (b) Attempt 3 fails without reporting values.
+	failure := &model.Failure{
+		Code: "probe_failed", Owner: model.OwnerBackend, TaskID: status.TaskID,
+		BackendID: "b1", Message: "retest failed",
+	}
+	if applied, err := env.ctrl.ApplyReceipt(ctx, Receipt{
+		TaskID: status.TaskID, BackendID: "b1", Attempt: 3, Final: true, Failure: failure,
+	}); err != nil || !applied {
+		t.Fatalf("attempt 3 applied=%v err=%v", applied, err)
+	}
+	result, err = env.ctrl.Result(ctx, "alice", status.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := currentAttemptMeasurements(result, "b1"); len(got) != 0 {
+		t.Fatalf("failed retest exposed older values: %v", measurementViews(got))
+	}
+	var b1 BackendRun
+	for _, run := range result.BackendRuns {
+		if run.BackendID == "b1" {
+			b1 = run
+		}
+	}
+	if b1.State != RunFailed || b1.Attempt != 3 || b1.Failure == nil || b1.Failure.Code != "probe_failed" {
+		t.Fatalf("backend run after failed retest = %+v", b1)
+	}
+}
+
+// TestResultDoesNotMixAttemptsAcrossBackends verifies that every backend is
+// filtered by its own current attempt, which may differ between backends.
+func TestResultDoesNotMixAttemptsAcrossBackends(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b1", model.BackendOnline)
+	env.registerBackend("b2", model.BackendOnline)
+	ctx := context.Background()
+	status := mustSubmit(t, env, "alice", []string{"b1", "b2"})
+	rec, err := env.ctrl.store.loadTask(status.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeID := rec.Nodes[0].InstanceID
+	makeReceipt := func(backendID string, attempt int, value float64) Receipt {
+		return Receipt{
+			TaskID: status.TaskID, BackendID: backendID, Attempt: attempt, Final: true,
+			Measurements: []model.Measurement{{
+				TaskID: status.TaskID, BackendID: backendID, NodeID: nodeID,
+				ItemID: engine.ItemTCPPing, Status: model.StatusSuccess, HasValue: true,
+				Value: value, Attempt: attempt,
+			}},
+		}
+	}
+	// b1 runs attempt 1 then retests at attempt 2; b2 stays on attempt 1.
+	// Middle receipts are non-final so the task stays non-terminal until the
+	// last one.
+	for _, receipt := range []Receipt{
+		nonFinal(makeReceipt("b1", 1, 11)),
+		nonFinal(makeReceipt("b2", 1, 21)),
+		makeReceipt("b1", 2, 12),
+	} {
+		if applied, err := env.ctrl.ApplyReceipt(ctx, receipt); err != nil || !applied {
+			t.Fatalf("receipt %s@%d applied=%v err=%v", receipt.BackendID, receipt.Attempt, applied, err)
+		}
+	}
+	result, err := env.ctrl.Result(ctx, "alice", status.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := measurementViews(currentAttemptMeasurements(result, "b1")), []string{nodeID + "/" + engine.ItemTCPPing + "@2=12"}; !slices.Equal(got, want) {
+		t.Fatalf("b1 result = %v, want %v", got, want)
+	}
+	if got, want := measurementViews(currentAttemptMeasurements(result, "b2")), []string{nodeID + "/" + engine.ItemTCPPing + "@1=21"}; !slices.Equal(got, want) {
+		t.Fatalf("b2 result = %v, want %v", got, want)
+	}
+
+	// The progress aggregate is likewise built only from current attempts:
+	// b1 contributes one current measurement and b2 one, never b1's attempt 1.
+	planned := len(rec.Nodes) * len(rec.Task.Selection.Selected)
+	// b1's partially reported attempt 2 counts as done for the current rows
+	// with the unreported slots failed; a mixed view would inflate the count.
+	want := model.Progress{Total: 2 * planned, Done: 2, Failed: planned - 1}
+	if got, err := env.ctrl.Status(ctx, "alice", status.TaskID); err != nil || got.Progress != want {
+		t.Fatalf("progress = %+v (err %v), want %+v", got.Progress, err, want)
+	}
+}
+
+func nonFinal(receipt Receipt) Receipt {
+	receipt.Final = false
+	return receipt
+}
+
+func mustSubmit(t *testing.T, env *testEnv, actorID string, backends []string) model.TaskStatus {
+	t.Helper()
+	status, err := env.ctrl.Submit(context.Background(), actorID, SubmitRequest{
+		Input: yamlInput(), Filter: model.Filter{Exclude: []string{"Excluded"}},
+		Items: []string{engine.ItemTCPPing}, Backends: backends,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return status
 }
 
 func TestHeartbeatRedactsFailure(t *testing.T) {

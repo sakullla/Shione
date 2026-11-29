@@ -794,8 +794,17 @@ func marshalFailure(failure *model.Failure) (string, error) {
 	return string(data), nil
 }
 
+// loadMeasurements returns the measurements of each backend's current attempt.
+// task_backends.attempt is the attempt currently in effect per backend (and is
+// raised by newer receipts), so a retest only reports its own attempt: rows
+// retained from an earlier attempt, including values the retest no longer
+// reported, are excluded. Rows of a backend without a task_backends record are
+// ignored for the same reason.
 func (s *Store) loadMeasurements(taskID string) ([]model.Measurement, error) {
-	rows, err := s.db.Query(`SELECT data_json FROM measurements WHERE task_id = ?`, taskID)
+	rows, err := s.db.Query(`SELECT m.data_json FROM measurements m
+		JOIN task_backends tb ON tb.task_id = m.task_id AND tb.backend_id = m.backend_id
+		WHERE m.task_id = ? AND m.attempt = tb.attempt
+		ORDER BY m.backend_id, m.node_id, m.item_id`, taskID)
 	if err != nil {
 		return nil, err
 	}
