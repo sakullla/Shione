@@ -1,0 +1,127 @@
+package integration
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/tideecho/tideecho/internal/importer"
+	"github.com/tideecho/tideecho/internal/worker"
+)
+
+// maxWorkerBody bounds one ExecRequest. Node configuration and script sources
+// travel in the body, so it is generous but still bounded.
+const maxWorkerBody = 64 << 20
+
+// workerServer exposes one worker.Executor over the HTTP contract used by
+// worker.RemoteExecutor: POST /run with an ExecRequest and GET /status with
+// task_id, backend_id and attempt query parameters. The optional bearer token
+// is the same token the control service configures for a remote backend.
+type workerServer struct {
+	executor worker.Executor
+	token    string
+}
+
+// NewWorkerServer returns the HTTP handler for a remote test backend. An empty
+// token disables authentication; deployments should set one whenever the
+// listener is reachable beyond loopback.
+func NewWorkerServer(executor worker.Executor, token string) http.Handler {
+	s := &workerServer{executor: executor, token: strings.TrimSpace(token)}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.health)
+	mux.HandleFunc("POST /run", s.run)
+	mux.HandleFunc("GET /status", s.status)
+	return mux
+}
+
+func (s *workerServer) health(w http.ResponseWriter, r *http.Request) {
+	writeWorkerJSON(w, http.StatusOK, map[string]string{"status": "ok", "role": "worker"})
+}
+
+func (s *workerServer) run(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(r) {
+		writeWorkerError(w, http.StatusUnauthorized, "invalid worker token")
+		return
+	}
+	var req worker.ExecRequest
+	if err := decodeWorkerJSON(r, &req); err != nil {
+		writeWorkerError(w, http.StatusBadRequest, "invalid request: "+importer.Redact(err.Error()))
+		return
+	}
+	result, err := s.executor.Run(r.Context(), req)
+	if err != nil {
+		writeWorkerError(w, http.StatusInternalServerError, importer.Redact(err.Error()))
+		return
+	}
+	if result.TaskID == "" {
+		result.TaskID = req.TaskID
+	}
+	if result.BackendID == "" {
+		result.BackendID = req.BackendID
+	}
+	if result.Attempt == 0 {
+		result.Attempt = req.Attempt
+	}
+	if result.Failure != nil {
+		result.Failure.Message = importer.Redact(result.Failure.Message)
+	}
+	writeWorkerJSON(w, http.StatusOK, result)
+}
+
+func (s *workerServer) status(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(r) {
+		writeWorkerError(w, http.StatusUnauthorized, "invalid worker token")
+		return
+	}
+	query := r.URL.Query()
+	attempt, err := strconv.Atoi(query.Get("attempt"))
+	if err != nil || attempt <= 0 {
+		writeWorkerError(w, http.StatusBadRequest, "attempt must be a positive integer")
+		return
+	}
+	status, err := s.executor.Status(r.Context(), query.Get("task_id"), query.Get("backend_id"), attempt)
+	if err != nil {
+		writeWorkerError(w, http.StatusInternalServerError, importer.Redact(err.Error()))
+		return
+	}
+	writeWorkerJSON(w, http.StatusOK, status)
+}
+
+func (s *workerServer) authorized(r *http.Request) bool {
+	if s.token == "" {
+		return true
+	}
+	header := strings.TrimSpace(r.Header.Get("Authorization"))
+	token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+	if token == header {
+		// No bearer prefix: accept an explicit token header for non-Go clients.
+		token = strings.TrimSpace(r.Header.Get("X-TideEcho-Worker-Token"))
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(s.token)) == 1
+}
+
+func decodeWorkerJSON(r *http.Request, out any) error {
+	defer r.Body.Close()
+	decoder := json.NewDecoder(io.LimitReader(r.Body, maxWorkerBody))
+	if err := decoder.Decode(out); err != nil {
+		return err
+	}
+	if decoder.More() {
+		return errors.New("unexpected trailing JSON")
+	}
+	return nil
+}
+
+func writeWorkerJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func writeWorkerError(w http.ResponseWriter, status int, message string) {
+	writeWorkerJSON(w, status, map[string]string{"error": message})
+}

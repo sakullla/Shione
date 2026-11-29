@@ -3,6 +3,7 @@ module github.com/tideecho/tideecho
 go 1.27.3
 
 require (
+	github.com/coder/websocket v1.8.12
 	github.com/dop251/goja v0.0.0-20261127213540-516d13cfa287
 	github.com/metacubex/mihomo v1.19.34
 	go.yaml.in/yaml/v3 v3.0.5
@@ -15,7 +16,6 @@ require (
 	github.com/akutz/memconn v0.1.0 // indirect
 	github.com/andybalholm/brotli v1.1.1 // indirect
 	github.com/bahlo/generic-list-go v0.2.0 // indirect
-	github.com/coder/websocket v1.8.12 // indirect
 	github.com/coreos/go-iptables v0.8.0 // indirect
 	github.com/dlclark/regexp2/v2 v2.11.0 // indirect
 	github.com/dunglas/httpsfv v1.0.2 // indirect

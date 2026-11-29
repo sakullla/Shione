@@ -1,0 +1,41 @@
+# 听潮测试后端样例：运行 worker HTTP 执行器，可选同时提供正向 WSS 兼容入口。
+role: backend
+data_dir: ./data
+
+backend:
+  id: hk-1
+  listen: 0.0.0.0:8443
+  token: "replace-with-the-worker-token"
+  max_concurrent_nodes: 2
+  tls:
+    cert_file: ""
+    key_file: ""
+  # 本后端自己的检测目标；控制端不会把目标下发到异地后端。
+  targets:
+    - purpose: latency
+      url: http://10.0.0.12:8081/ping
+    - purpose: download
+      url: http://10.0.0.12:8081/download.bin
+      size_bytes: 10485760
+    - purpose: upload
+      url: http://10.0.0.12:8081/upload
+    - purpose: entry_echo
+      url: http://10.0.0.12:8081/entry
+    - purpose: exit_echo
+      url: http://10.0.0.12:8081/exit
+    - purpose: service
+      service: netflix
+      url: http://10.0.0.12:8081
+
+# 可选：原版 koipy 直接连接此处的正向 WSS MiaoSpeed 入口。
+compat:
+  enabled: true
+  listen: 0.0.0.0:9443
+  token: "replace-with-the-koipy-shared-token"
+  build_token: ""
+  path: /ws
+  upload_enabled: true      # R6 上行测速需要显式启用
+  backend_id: hk-1
+  tls:
+    cert_file: /etc/tideecho/fullchain.pem
+    key_file: /etc/tideecho/privkey.pem

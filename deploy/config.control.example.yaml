@@ -1,0 +1,52 @@
+# 听潮控制端样例：仅运行 HTTP API、Telegram 与报告，任务派发到异地测试后端。
+role: control
+data_dir: ./data
+
+control:
+  listen: 0.0.0.0:8080
+  db_path: ./data/tideecho.db
+  admins:
+    - "123456789"
+  auto_dispatch: true
+  task_timeout_seconds: 1800
+  max_attempts: 3
+  api_auth:
+    mode: bearer
+    tokens:
+      "replace-with-a-long-random-api-token": "api-user"
+  tls:
+    cert_file: ""
+    key_file: ""
+
+users:
+  - id: "api-user"
+    name: "API user"
+    grant: true
+
+telegram:
+  token: ""
+  poll_timeout_seconds: 30
+  poll_interval_seconds: 2
+  page_size: 20
+
+substore:
+  base_url: "http://127.0.0.1:3000"
+  target: ClashMeta
+  convert_content: true
+  timeout_seconds: 30
+
+# 控制端不执行检测，targets 可省略；异地后端使用各自后端配置中的 targets。
+targets: []
+
+# kind: remote 的后端需要 address（测试后端 HTTP 基址）与 token。
+backends:
+  - id: hk-1
+    name: 香港后端
+    kind: remote
+    address: http://10.0.0.12:8443
+    token: "replace-with-the-worker-token"
+    state: unknown
+    max_concurrent_nodes: 2
+
+compat:
+  enabled: false

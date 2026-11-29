@@ -1,0 +1,16 @@
+# Build output
+/tideecho
+/tideecho.exe
+/dist/
+
+# Runtime data and SQLite files
+/data/
+*.db
+*.db-shm
+*.db-wal
+
+# Local configuration with secrets
+/config.yaml
+/config.local.yaml
+.env
+.env.*

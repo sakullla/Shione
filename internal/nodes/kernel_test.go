@@ -636,12 +636,23 @@ func TestNonTunnelDirectDoesNotDialTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("baseline dial: %v", err)
 	}
+	// Round-trip one byte so the echo server has definitely accepted the
+	// connection before asserting on its counter. DialTCP returns once the
+	// SOCKS CONNECT succeeds, which under parallel test load can happen before
+	// the target's Accept goroutine increments hits.
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := conn.Write([]byte{0x00}); err != nil {
+		t.Fatalf("baseline write through node: %v", err)
+	}
+	if _, err := io.ReadFull(conn, make([]byte, 1)); err != nil {
+		t.Fatalf("baseline echo round-trip: %v", err)
+	}
 	_ = conn.Close()
-	if *hits == 0 || socks.tcpHits(dst) != 1 {
-		t.Fatalf("baseline traffic did not traverse socks: target hits=%d socks hits=%d", *hits, socks.tcpHits(dst))
+	if got := atomic.LoadInt32(hits); got == 0 || socks.tcpHits(dst) != 1 {
+		t.Fatalf("baseline traffic did not traverse socks: target hits=%d socks hits=%d", got, socks.tcpHits(dst))
 	}
 
-	before := *hits
+	before := atomic.LoadInt32(hits)
 	direct, err := NewKernel().Build(map[string]any{"name": "evil-direct", "type": "direct"})
 	if err == nil {
 		// A direct node must never be constructible: dialing it would reach the
@@ -653,8 +664,8 @@ func TestNonTunnelDirectDoesNotDialTarget(t *testing.T) {
 	if !errors.As(err, &nodeErr) || nodeErr.Kind != ErrorUnsupportedProtocol {
 		t.Fatalf("error = %v", err)
 	}
-	if *hits != before {
-		t.Fatalf("target hits changed from %d to %d: direct traffic reached target", before, *hits)
+	if got := atomic.LoadInt32(hits); got != before {
+		t.Fatalf("target hits changed from %d to %d: direct traffic reached target", before, got)
 	}
 }
 

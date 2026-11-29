@@ -1,0 +1,78 @@
+# 听潮单机部署样例：控制端（HTTP API + Telegram + 报告）与本机测试后端同进程。
+# 复制为 config.yaml 后按实际环境修改；含敏感字段的文件不要提交到版本库。
+role: standalone
+data_dir: ./data
+
+control:
+  listen: 127.0.0.1:8080
+  db_path: ./data/tideecho.db
+  admins:
+    - "123456789"            # Telegram 用户 ID；同时作为启动管理员
+  auto_dispatch: true
+  task_timeout_seconds: 1800
+  max_attempts: 3
+  # API 鉴权。bearer：Authorization: Bearer <token>；header：信任反向代理写入的用户头。
+  api_auth:
+    mode: bearer
+    tokens:
+      "replace-with-a-long-random-api-token": "api-user"
+  tls:
+    cert_file: ""
+    key_file: ""             # 两者同时为空表示由反向代理终止 TLS
+
+users:
+  - id: "api-user"
+    name: "API user"
+    grant: true              # 非管理员需要 grant 才能提交任务
+
+telegram:
+  token: ""                  # 填入 @BotFather 发放的 token 后启用机器人
+  poll_timeout_seconds: 30
+  poll_interval_seconds: 2
+  page_size: 20
+  disable_auto_report: false
+
+# 自托管 Sub-Store。留空 base_url 则订阅链接直接下载、原生 YAML/分享链接本地导入。
+substore:
+  base_url: "http://127.0.0.1:3000"
+  target: ClashMeta
+  subscription_name: ""      # 留空使用无状态 /api/preview/sub
+  convert_content: true
+  timeout_seconds: 30
+
+# 检测目标必须由管理员提供；听潮不内置外部目标地址。
+targets:
+  - purpose: latency
+    url: http://127.0.0.1:8081/ping
+  - purpose: download
+    url: http://127.0.0.1:8081/download.bin
+    size_bytes: 10485760
+  - purpose: upload
+    url: http://127.0.0.1:8081/upload
+  - purpose: entry_echo
+    url: http://127.0.0.1:8081/entry
+  - purpose: exit_echo
+    url: http://127.0.0.1:8081/exit
+  - purpose: service
+    service: netflix
+    url: http://127.0.0.1:8081
+
+# standalone 会以本块 id 自动注册一个 local 后端（除非 backends 已列出 local）。
+backend:
+  id: local-1
+  max_concurrent_nodes: 2
+  targets: []                # 空则使用顶层 targets
+
+# 正向 WSS MiaoSpeed 兼容入口。直接对公网提供服务时配置 TLS 证书；
+# 置于反向代理之后时可保持为空，并由代理终止 wss。
+compat:
+  enabled: false
+  listen: 127.0.0.1:9443
+  token: "replace-with-the-koipy-shared-token"
+  build_token: ""            # 留空使用原版客户端默认 build token
+  path: /ws
+  upload_enabled: true
+  backend_id: local-1
+  tls:
+    cert_file: ""
+    key_file: ""
