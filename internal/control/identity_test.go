@@ -198,6 +198,9 @@ func TestBindingProofConflictHistoryAndUnlink(t *testing.T) {
 	if err = c.UnlinkTelegram(ctx, web.ID); err != nil {
 		t.Fatal(err)
 	}
+	if err = c.FinishTelegramLink(ctx, other.ID, b.Code); !IsCode(err, CodeForbidden) {
+		t.Fatalf("proof collected during prior binding survived unlink: %v", err)
+	}
 	if _, err = c.Session(ctx, tg.Token); !IsCode(err, CodeUnauthorized) {
 		t.Fatal("derived session survived unlink")
 	}
@@ -437,5 +440,151 @@ func TestBindingRejectsConflictingRolesAndOtherProofs(t *testing.T) {
 	api.ServeHTTP(w, r)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("legacy API was accepted as independent password proof: %d", w.Code)
+	}
+}
+
+func linkIdentitiesForTest(t *testing.T, c *Controller, web, tg string) error {
+	t.Helper()
+	ctx := context.Background()
+	ch, err := c.BeginTelegramLink(ctx, web, tg)
+	if err != nil {
+		return err
+	}
+	if err = c.ConfirmTelegramLink(ctx, tg, ch.Code); err != nil {
+		return err
+	}
+	return c.FinishTelegramLink(ctx, web, ch.Code)
+}
+
+func TestBoundLegacyHTTPIdentityUsesCanonicalHistory(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	c := env.ctrl
+	env.setupUsers("123")
+	env.registerBackend("b1", model.BackendOnline)
+	old := mustSubmit(t, env, "123", []string{"b1"})
+	web, err := c.CreateAccount(ctx, "root", AccountInput{Username: "dal", Password: "long-passphrase", Grant: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = linkIdentitiesForTest(t, c, web.ID, "123"); err != nil {
+		t.Fatal(err)
+	}
+	legacyAuth := func(r *http.Request) (string, bool) {
+		if r.Header.Get("Authorization") == "Bearer old-token" {
+			return "123", true
+		}
+		return HeaderAuthenticator()(r)
+	}
+	api := NewServer(c, legacyAuth).Handler()
+	call := func(method, path, body string, token bool) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		if token {
+			r.Header.Set("Authorization", "Bearer old-token")
+		} else {
+			r.Header.Set(UserHeader, "123")
+		}
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		return w
+	}
+	for _, token := range []bool{true, false} {
+		w := call("GET", "/v1/tasks/"+old.TaskID, "", token)
+		if w.Code != 200 {
+			t.Fatalf("can't read old task using bound identity: %d", w.Code)
+		}
+		b, _ := json.Marshal(SubmitRequest{Input: yamlInput(), Backends: []string{"b1"}, Items: []string{engine.ItemTCPPing}})
+		w = call("POST", "/v1/tasks", string(b), token)
+		if w.Code != 201 {
+			t.Fatalf("legacy submit %d %s", w.Code, w.Body)
+		}
+		var st model.TaskStatus
+		if err = json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+			t.Fatal(err)
+		}
+		rec, err := c.store.loadTask(st.TaskID)
+		if err != nil || rec.Task.UserID != web.ID {
+			t.Fatalf("split new history %v %v", rec, err)
+		}
+	}
+	st := mustSubmit(t, env, "123", []string{"b1"})
+	rec, err := c.store.loadTask(st.TaskID)
+	if err != nil || rec.Task.UserID != web.ID {
+		t.Fatal("direct controller split task ownership")
+	}
+	rule, err := c.SaveRule(ctx, "123", RuleInput{Name: "personal", Items: []string{engine.ItemTCPPing}, Backends: []string{"b1"}})
+	if err != nil || rule.OwnerID != web.ID {
+		t.Fatalf("split rule: %+v %v", rule, err)
+	}
+	if err = c.UnlinkTelegram(ctx, web.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []bool{true, false} {
+		w := call("GET", "/v1/tasks/"+old.TaskID, "", token)
+		if w.Code != 403 {
+			t.Fatalf("legacy read after unlink: %d", w.Code)
+		}
+	}
+	if _, err = c.Result(ctx, web.ID, old.TaskID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBindingMovesGrantAndCannotReviveAfterRevoke(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	c := env.ctrl
+	env.setupUsers("321")
+	web, err := c.CreateAccount(ctx, "root", AccountInput{Username: "elma", Password: "personal-passphrase"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = linkIdentitiesForTest(t, c, web.ID, "321"); err != nil {
+		t.Fatal(err)
+	}
+	u, err := c.Account(ctx, web.ID)
+	if err != nil || !u.Authorized {
+		t.Fatalf("missing moved grant %+v %v", u, err)
+	}
+	if _, err = c.Revoke(ctx, "root", web.ID); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := c.Grant(ctx, "root", "321"); err != nil || u.ID != web.ID || !u.Authorized {
+		t.Fatalf("grant addressed to TG alias: %+v %v", u, err)
+	}
+	if u, err := c.Revoke(ctx, "root", "321"); err != nil || u.ID != web.ID || u.Authorized {
+		t.Fatalf("revoke addressed to TG alias: %+v %v", u, err)
+	}
+	if err = c.UnlinkTelegram(ctx, web.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Backends(ctx, "321"); !IsCode(err, CodeForbidden) {
+		t.Fatalf("grant revived after unlink: %v", err)
+	}
+	if err = linkIdentitiesForTest(t, c, web.ID, "321"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Backends(ctx, web.ID); !IsCode(err, CodeForbidden) {
+		t.Fatalf("grant revived after relink: %v", err)
+	}
+}
+
+func TestFirstSeenTelegramHasOrdinaryRoleBeforeBinding(t *testing.T) {
+	ctx := context.Background()
+	c := newTestEnv(t, false).ctrl
+	web, err := c.BootstrapAccount(ctx, "owner", "long-passphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = linkIdentitiesForTest(t, c, web.ID, "777"); !IsCode(err, CodeConflict) {
+		t.Fatalf("unregistered Telegram inherited admin: %v", err)
+	}
+	s, err := c.TelegramSession(ctx, "777")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.requireAdmin(s.ActorID); !IsCode(err, CodeForbidden) {
+		t.Fatalf("received admin session: %v", err)
 	}
 }

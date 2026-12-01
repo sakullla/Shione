@@ -54,7 +54,16 @@ func (c *Controller) HTTPAuthenticator(legacy func(*http.Request) (string, bool)
 		if legacy == nil || !sameOrigin(r) && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 			return "", false
 		}
-		return legacy(r)
+		id, ok := legacy(r)
+		if !ok {
+			return "", false
+		}
+		id = strings.TrimSpace(id)
+		if validTelegramID(id) {
+			actor, err := c.ResolveTelegram(r.Context(), id)
+			return actor, err == nil
+		}
+		return id, id != ""
 	}
 }
 
@@ -336,7 +345,7 @@ func (c *Controller) Accounts(ctx context.Context, actor string) ([]Account, err
 	if _, err := c.requireAdmin(actor); err != nil {
 		return nil, err
 	}
-	rows, err := c.store.db.QueryContext(ctx, "SELECT id FROM users ORDER BY created_at,id")
+	rows, err := c.store.db.QueryContext(ctx, "SELECT id FROM users WHERE NOT EXISTS(SELECT 1 FROM telegram_bindings WHERE telegram_id=users.id) ORDER BY created_at,id")
 	if err != nil {
 		return nil, err
 	}

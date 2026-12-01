@@ -208,12 +208,16 @@ func legacySchema(tx *sql.Tx) error {
 // ---------------------------------------------------------------------------
 // users and grants
 
+// Resolve an authenticated legacy identity inside the same SQLite statement as
+// the protected read or write. Both placeholders take the external identity.
+const canonicalUserSQL = "COALESCE((SELECT user_id FROM telegram_bindings WHERE telegram_id = ?), ?)"
+
 func (s *Store) putUser(id, name, role string, at time.Time) error {
 	if role == "" {
 		role = RoleUser
 	}
-	_, err := s.db.Exec(`INSERT INTO users(id, name, role, created_at) VALUES(?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET name = excluded.name, role = excluded.role`, id, name, role, at.UnixNano())
+	_, err := s.db.Exec(`INSERT INTO users(id, name, role, created_at) VALUES(`+canonicalUserSQL+`, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET name = excluded.name, role = excluded.role`, id, id, name, role, at.UnixNano())
 	return err
 }
 
@@ -224,7 +228,7 @@ func (s *Store) loadUser(id string) (User, error) {
 		granted   bool
 	)
 	err := s.db.QueryRow(`SELECT u.id, u.name, u.role, u.created_at,
-		EXISTS(SELECT 1 FROM grants g WHERE g.user_id = u.id) FROM users u WHERE u.id = ?`, id).
+		EXISTS(SELECT 1 FROM grants g WHERE g.user_id = u.id) FROM users u WHERE u.id = `+canonicalUserSQL, id, id).
 		Scan(&user.ID, &user.Name, &user.Role, &createdAt, &granted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, notFound("user " + id)
@@ -246,14 +250,14 @@ func (s *Store) authorized(id string) (bool, error) {
 }
 
 func (s *Store) grant(userID, grantedBy string, at time.Time) error {
-	_, err := s.db.Exec(`INSERT INTO grants(user_id, granted_by, created_at) VALUES(?, ?, ?)
+	_, err := s.db.Exec(`INSERT INTO grants(user_id, granted_by, created_at) VALUES(`+canonicalUserSQL+`, ?, ?)
 		ON CONFLICT(user_id) DO UPDATE SET granted_by = excluded.granted_by, created_at = excluded.created_at`,
-		userID, grantedBy, at.UnixNano())
+		userID, userID, grantedBy, at.UnixNano())
 	return err
 }
 
 func (s *Store) revoke(userID string) error {
-	_, err := s.db.Exec(`DELETE FROM grants WHERE user_id = ?`, userID)
+	_, err := s.db.Exec(`DELETE FROM grants WHERE user_id = `+canonicalUserSQL, userID, userID)
 	return err
 }
 
@@ -388,8 +392,8 @@ func (s *Store) insertTask(tx *sql.Tx, rec *taskRecord, at time.Time) error {
 	_, err = tx.Exec(`INSERT INTO tasks(id, user_id, rule_id, retry_of, state, input_kind, input_ref, input_file,
 			filter_json, items_json, backends_json, selection_json, params_json, progress_json, failure_json,
 			recognized, valid, filtered, created_at, updated_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		task.ID, task.UserID, rec.RuleID, rec.RetryOf, string(task.State), string(task.Input.Kind), task.Input.Value,
+		VALUES(?, `+canonicalUserSQL+`, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		task.ID, task.UserID, task.UserID, rec.RuleID, rec.RetryOf, string(task.State), string(task.Input.Kind), task.Input.Value,
 		task.Input.FileName, filter, items, backends, selection, params, progress, failure,
 		task.RecognizedNodes, task.ValidNodes, task.FilteredNodes, task.CreatedAt.UnixNano(), at.UnixNano())
 	if err != nil {
@@ -919,11 +923,11 @@ func (s *Store) putRule(rule Rule, at time.Time) error {
 		return err
 	}
 	_, err = s.db.Exec(`INSERT INTO rules(id, owner_id, name, filter_json, items_json, backends_json, params_json, created_at, updated_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES(?, `+canonicalUserSQL+`, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET name = excluded.name, filter_json = excluded.filter_json,
 		items_json = excluded.items_json, backends_json = excluded.backends_json,
 		params_json = excluded.params_json, updated_at = excluded.updated_at`,
-		rule.ID, rule.OwnerID, rule.Name, string(filter), string(items), string(backends), string(params),
+		rule.ID, rule.OwnerID, rule.OwnerID, rule.Name, string(filter), string(items), string(backends), string(params),
 		rule.CreatedAt.UnixNano(), at.UnixNano())
 	if err != nil {
 		return err

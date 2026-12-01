@@ -91,7 +91,7 @@ func New(cfg Config) (*Controller, error) {
 		if id == "" {
 			continue
 		}
-		if err := store.putUser(id, id, RoleAdmin, now()); err != nil {
+		if err := c.SeedConfiguredUser(context.Background(), UserInput{ID: id, Name: id, Role: RoleAdmin}, false); err != nil {
 			_ = store.Close()
 			return nil, err
 		}

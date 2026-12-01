@@ -92,7 +92,7 @@ func (c *Controller) Account(ctx context.Context, id string) (Account, error) {
 	}
 	a := Account{User: u}
 	err = c.store.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT username FROM credentials WHERE user_id=?),''),
-COALESCE((SELECT telegram_id FROM telegram_bindings WHERE user_id=?),'')`, id, id).Scan(&a.Username, &a.TelegramID)
+COALESCE((SELECT telegram_id FROM telegram_bindings WHERE user_id=?),'')`, u.ID, u.ID).Scan(&a.Username, &a.TelegramID)
 	return a, err
 }
 
@@ -403,11 +403,11 @@ WHERE c.code_hash=? AND c.user_id=? AND c.proved=1 AND c.expires>?`, tokenHash(c
 		return requestError(CodeConflict, "identity already bound")
 	}
 	var oldRole string
-	err = tx.QueryRow("SELECT role FROM users WHERE id=?", tgID).Scan(&oldRole)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	err = tx.QueryRow("SELECT COALESCE((SELECT role FROM users WHERE id=?), ?)", tgID, RoleUser).Scan(&oldRole)
+	if err != nil {
 		return err
 	}
-	if oldRole != "" && oldRole != role {
+	if oldRole != role {
 		return requestError(CodeConflict, "account roles conflict")
 	}
 	// Ownership of preexisting personal history is explicitly transferred.
@@ -427,6 +427,14 @@ WHERE c.code_hash=? AND c.user_id=? AND c.proved=1 AND c.expires>?`, tokenHash(c
 		}
 	}
 	if _, err = tx.Exec("INSERT OR IGNORE INTO grants SELECT ?,granted_by,created_at FROM grants WHERE user_id=?", actor, tgID); err != nil {
+		return err
+	}
+	// Move grants, rather than retaining a dormant copy on the numeric
+	// identity. Unbinding must not resurrect permissions previously revoked.
+	if _, err = tx.Exec("DELETE FROM grants WHERE user_id=?", tgID); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("UPDATE users SET role=? WHERE id=?", RoleUser, tgID); err != nil {
 		return err
 	}
 	if _, err = tx.Exec("DELETE FROM link_challenges WHERE telegram_id=?", tgID); err != nil {
@@ -453,6 +461,11 @@ func (c *Controller) UnlinkTelegram(ctx context.Context, actor string) error {
 		return err
 	}
 	defer tx.Rollback()
+	// A proof collected while this Telegram identity was owned by a different
+	// account must not become a fresh binding merely because its owner unlinks.
+	if _, err = tx.Exec("DELETE FROM link_challenges WHERE telegram_id=(SELECT telegram_id FROM telegram_bindings WHERE user_id=?)", actor); err != nil {
+		return err
+	}
 	r, err := tx.Exec("DELETE FROM telegram_bindings WHERE user_id=? AND EXISTS(SELECT 1 FROM credentials WHERE user_id=?)", actor, actor)
 	if err != nil {
 		return err
