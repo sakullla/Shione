@@ -17,6 +17,61 @@ function signedLaunch(start) {
   fields.set("hash", createHmac("sha256", key).update(data).digest("hex"));
   return fields.toString();
 }
+async function verifyProxyAndDiscard(page, rule) {
+  const proxy = new URL(process.env.TIDEECHO_FIXTURE_SUB);
+  proxy.protocol = rule ? "https" : "http";
+  proxy.username = "fixture";
+  proxy.password = "fixture";
+  proxy.search = "?flow=proxy";
+  proxy.hash = "office-node";
+  await page.getByLabel("订阅或节点配置").fill(proxy.href);
+  await page.getByLabel("HTTP(S) 地址用途").selectOption("share_links");
+  const response = page.waitForResponse(
+    (r) => r.request().method() === "POST" && r.url().endsWith("/preview"),
+  );
+  await page.getByRole("button", { name: "解析并预览" }).click();
+  const preview = await (await response).json();
+  assert.equal(preview.valid, 1);
+  assert.equal(preview.nodes[0].name, "office-node");
+  await page.getByRole("heading", { name: "调整检测条件" }).waitFor();
+  const other = await page.context().newPage();
+  const draftURL = process.argv[2] + "/#draft/" + preview.draft_id;
+  await other.goto(draftURL);
+  await other.getByRole("heading", { name: "提交前确认" }).waitFor();
+  if (rule) {
+    await page.getByRole("button", { name: "检查额度与测试范围" }).click();
+    await page.getByRole("heading", { name: "提交前确认" }).waitFor();
+  }
+  const canceled = page.waitForResponse(
+    (r) =>
+      r.request().method() === "DELETE" &&
+      r.url().endsWith("/v1/drafts/" + preview.draft_id),
+  );
+  await page
+    .getByRole("button", { name: rule ? "取消草稿" : "重新导入" })
+    .click();
+  assert.equal((await canceled).status(), 200);
+  if (rule) {
+    await page.getByRole("heading", { name: "检测工作台" }).waitFor();
+  } else {
+    assert.equal(new URL(page.url()).hash, "#new");
+    await page.getByLabel("订阅或节点配置").waitFor();
+    assert.equal(await page.getByLabel("订阅或节点配置").inputValue(), "");
+  }
+  const replay = other.waitForResponse(
+    (r) => r.url().endsWith("/v1/tasks") && r.request().method() === "POST",
+  );
+  await other.getByRole("button", { name: "确认并开始测试" }).click();
+  assert.equal((await replay).status(), 404);
+  await other.getByRole("heading", { name: "草稿已失效" }).waitFor();
+  await other.reload();
+  await other.getByText(/此记录不存在或已不可访问/).waitFor();
+  assert.equal(
+    await other.getByRole("button", { name: "确认并开始测试" }).count(),
+    0,
+  );
+  await other.close();
+}
 (async () => {
   const browser = await chromium.launch({
     headless: true,
@@ -45,11 +100,13 @@ function signedLaunch(start) {
     };
     await save("desktop");
     await page.getByRole("link", { name: "＋ 新建测试" }).click();
+    await verifyProxyAndDiscard(page, false);
     await page.getByLabel(/未公布目录的远端/).check();
     await page.getByLabel(/受控执行点/).check();
     await page
       .getByLabel("订阅或节点配置")
       .fill(process.env.TIDEECHO_FIXTURE_SUB + "?flow=ordinary");
+    await page.getByLabel("HTTP(S) 地址用途").selectOption("subscription_url");
     await page.getByRole("button", { name: "解析并预览" }).click();
     await page.getByRole("heading", { name: "调整检测条件" }).waitFor();
     await page.getByText("各后端检测能力", { exact: true }).click();
@@ -102,9 +159,13 @@ function signedLaunch(start) {
     await page.getByRole("link", { name: "常用规则" }).click();
     await page.getByText("浏览器首测", { exact: true }).waitFor();
     await page.getByRole("link", { name: "使用规则" }).click();
+    await verifyProxyAndDiscard(page, true);
+    await page.getByRole("link", { name: "常用规则" }).click();
+    await page.getByRole("link", { name: "使用规则" }).click();
     await page
       .getByLabel("订阅或节点配置")
       .fill(process.env.TIDEECHO_FIXTURE_SUB + "?flow=rule");
+    await page.getByLabel("HTTP(S) 地址用途").selectOption("subscription_url");
     await page.getByRole("button", { name: "解析并预览" }).click();
     await page.getByRole("button", { name: "检查额度与测试范围" }).click();
     await page.getByText("将检测条件保存为规则").click();

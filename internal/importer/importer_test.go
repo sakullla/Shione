@@ -516,11 +516,44 @@ func TestRedaction(t *testing.T) {
 }
 
 func TestParseShareLinkUnsupportedScheme(t *testing.T) {
-	for _, line := range []string{"ssr://abc", "wireguard://x", "http://example.com"} {
+	for _, line := range []string{"ssr://abc", "wireguard://x", "socks5://example.com:1080"} {
 		_, err := parseShareLink(line)
 		var ue *UnsupportedError
 		if err == nil || !errors.As(err, &ue) {
 			t.Fatalf("%s => %v", line, err)
+		}
+	}
+}
+
+func TestHTTPProxyShareLinks(t *testing.T) {
+	for _, tc := range []struct {
+		raw, server, name, user, password, sni string
+		port                                   int
+		tls                                    bool
+	}{
+		{"http://user:pass%40word@127.0.0.1:8080#office", "127.0.0.1", "office", "user", "pass@word", "", 8080, false},
+		{"https://[::1]?sni=proxy.example#secure", "::1", "secure", "", "", "proxy.example", 443, true},
+		{"http://example.org", "example.org", "http-example.org:80", "", "", "", 80, false},
+	} {
+		node, err := parseShareLink(tc.raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		username, _ := node["username"].(string)
+		password, _ := node["password"].(string)
+		sni, _ := node["sni"].(string)
+		tls, _ := node["tls"].(bool)
+		if node["type"] != "http" || node["server"] != tc.server || node["name"] != tc.name || node["port"] != tc.port || username != tc.user || password != tc.password || sni != tc.sni || tls != tc.tls {
+			t.Fatalf("unexpected mapping for %s", tc.name)
+		}
+		report := kernelImporter(Options{}).Import(context.Background(), Request{Kind: KindShareLinks, Content: tc.raw})
+		if report.Valid != 1 || len(report.Nodes) != 1 {
+			t.Fatalf("kernel rejected share link %s: %v", tc.name, report.Invalid)
+		}
+	}
+	for _, raw := range []string{"http://:8080", "http://host:", "https://host:65536"} {
+		if _, err := parseShareLink(raw); err == nil {
+			t.Fatalf("accepted malformed proxy %s", raw)
 		}
 	}
 }

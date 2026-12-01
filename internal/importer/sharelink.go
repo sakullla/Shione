@@ -50,12 +50,27 @@ func parseShareLink(raw string) (map[string]any, error) {
 	switch scheme {
 	case "vmess":
 		return parseVMessLink(line)
-	case "vless", "trojan", "hysteria", "hysteria2", "hy2", "tuic", "anytls":
+	case "vless", "trojan", "hysteria", "hysteria2", "hy2", "tuic", "anytls", "http", "https":
 		parts, err := parseLinkParts(line, scheme)
 		if err != nil {
 			return nil, err
 		}
 		switch scheme {
+		case "http", "https":
+			node := map[string]any{"type": "http", "name": parts.name, "server": parts.server, "port": parts.port}
+			if parts.user != nil {
+				node["username"] = parts.user.Username()
+				if password, set := parts.user.Password(); set {
+					node["password"] = password
+				}
+			}
+			if scheme == "https" {
+				node["tls"] = true
+				if sni := parts.query.Get("sni"); sni != "" {
+					node["sni"] = sni
+				}
+			}
+			return node, nil
 		case "vless":
 			return buildVless(parts)
 		case "trojan":
@@ -73,7 +88,7 @@ func parseShareLink(raw string) (map[string]any, error) {
 		return parseSSLink(line)
 	case "ssr":
 		return nil, unsupported("ssr")
-	case "socks5", "socks", "http", "https":
+	case "socks5", "socks":
 		return nil, unsupported(scheme)
 	default:
 		return nil, unsupported(scheme)
@@ -86,11 +101,20 @@ func parseLinkParts(raw, scheme string) (linkParts, error) {
 	if err != nil {
 		return linkParts{}, fmt.Errorf("parse %s link: %w", scheme, err)
 	}
-	if u.Host == "" {
+	if u.Hostname() == "" {
 		return linkParts{}, fmt.Errorf("%s link has no server", scheme)
 	}
 	server := u.Hostname()
-	port, err := strconv.Atoi(u.Port())
+	rawPort := u.Port()
+	if rawPort == "" && !strings.HasSuffix(u.Host, ":") {
+		switch scheme {
+		case "http":
+			rawPort = "80"
+		case "https":
+			rawPort = "443"
+		}
+	}
+	port, err := strconv.Atoi(rawPort)
 	if err != nil || port <= 0 || port > 65535 {
 		return linkParts{}, fmt.Errorf("%s link has invalid port %q", scheme, u.Port())
 	}

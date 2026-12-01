@@ -173,13 +173,15 @@ func TestWorkspaceInBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	const botToken = "browser-fixture-token"
-	var ordinary, byRule atomic.Int32
+	var ordinary, byRule, fetchedAsProxy atomic.Int32
 	subscription := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("flow") {
 		case "ordinary":
 			ordinary.Add(1)
 		case "rule":
 			byRule.Add(1)
+		case "proxy":
+			fetchedAsProxy.Add(1)
 		default:
 			http.NotFound(w, r)
 			return
@@ -199,6 +201,9 @@ func TestWorkspaceInBrowser(t *testing.T) {
 	}
 	if ordinary.Load() < 1 || byRule.Load() < 1 {
 		t.Fatalf("subscription was not fetched by both workflows: regular=%d rule=%d", ordinary.Load(), byRule.Load())
+	}
+	if fetchedAsProxy.Load() != 0 {
+		t.Fatalf("HTTP proxy was fetched as a subscription %d times", fetchedAsProxy.Load())
 	}
 	t.Log(string(out))
 }

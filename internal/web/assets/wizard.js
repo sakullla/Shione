@@ -19,9 +19,11 @@ import {
   state,
   enc,
   route,
+  reload,
   show,
   link,
   table,
+  select,
 } from "./ui.js";
 
 const picked = (form, key) => form.getAll(key).map(String);
@@ -67,6 +69,18 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
     spellcheck: "false",
     autocomplete: "off",
   });
+  const singleHTTP = (value) => /^https?:\/\/\S+$/i.test(value.trim());
+  const addressKind = select("address_kind", [
+    ["", "选择地址用途"],
+    ["subscription_url", "订阅地址（下载节点列表）"],
+    ["share_links", "HTTP(S) 代理节点（直接解析）"],
+  ]);
+  const addressField = field("HTTP(S) 地址用途", addressKind);
+  addressField.hidden = true;
+  source.addEventListener("input", () => {
+    addressField.hidden = !singleHTTP(source.value);
+    addressKind.required = !addressField.hidden;
+  });
   const root = el("div", { class: "flow" });
   const setup = form(
     async (data) => {
@@ -79,12 +93,12 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
       if (!upload?.size && !text)
         throw Error("请添加订阅、分享链接或节点配置。");
       const content = upload?.size ? await upload.text() : text;
+      const kind =
+        !upload?.size && singleHTTP(text) ? data.get("address_kind") : "auto";
+      if (!kind) throw Error("请选择 HTTP(S) 地址用途。");
       const payload = {
         input: {
-          kind:
-            !upload?.size && /^https?:\/\/\S+$/i.test(content)
-              ? "subscription_url"
-              : "auto",
+          kind,
           value: content,
           file_name: upload?.size ? upload.name : "",
         },
@@ -115,6 +129,7 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
       root.replaceChildren(editor(preview, false, backends, canSave, original));
     },
     field("订阅或节点配置", source),
+    addressField,
     field("从设备导入文件", file, "支持原生 YAML、分享链接、Base64 文本。"),
     !rule &&
       el(
@@ -175,6 +190,58 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
 
 function editor(preview, restored, allBackends, canSave, original) {
   const root = el("div", { class: "flow" });
+  const telegramEntry = Boolean(
+    state.launch || (restored && state.source === "telegram"),
+  );
+  function closed() {
+    root.replaceChildren(
+      panel(
+        "草稿已失效",
+        note(
+          "该草稿已取消或不可访问。" +
+            (telegramEntry ? "请回到原 Telegram 会话重新发起。" : ""),
+        ),
+        link("返回工作台", "home"),
+      ),
+    );
+  }
+  async function withDraft(work) {
+    try {
+      return await work();
+    } catch (e) {
+      if (e.status === 404) {
+        closed();
+        return;
+      }
+      throw e;
+    }
+  }
+  async function discard(p, reimport) {
+    const result = await withDraft(() =>
+      api("/v1/drafts/" + enc(p.draft_id), { method: "DELETE" }),
+    );
+    if (!result) return;
+    if (!root.isConnected) return;
+    state.launch = null;
+    show(
+      telegramEntry
+        ? "草稿已取消，请回到原 Telegram 会话重新发起。"
+        : "草稿已取消。",
+    );
+    const path = reimport
+      ? original
+        ? "rule/" + enc(original.id)
+        : "new"
+      : "home";
+    if (location.hash === "#" + path) reload();
+    else route(path);
+  }
+  function discardActions(p) {
+    return [
+      !telegramEntry && btn("重新导入", () => discard(p, true)),
+      btn("取消草稿", () => discard(p, false)),
+    ];
+  }
   function settings(p) {
     const offered = p.selection?.offered || [],
       chosen = new Set(p.selection?.selected || []);
@@ -223,8 +290,8 @@ function editor(preview, restored, allBackends, canSave, original) {
             throw Error("请同时填写两个方向的上限，禁用的方向填写 0。");
           changes.per_node_limit = { download_bytes: dl, upload_bytes: ul };
         }
-        const next = await post("/v1/preview", changes);
-        confirm(next);
+        const next = await withDraft(() => post("/v1/preview", changes));
+        if (next) confirm(next);
       },
       el(
         "div",
@@ -318,7 +385,7 @@ function editor(preview, restored, allBackends, canSave, original) {
         "div",
         { class: "actions" },
         submit("检查额度与测试范围"),
-        link("重新导入", "new"),
+        discardActions(p),
       ),
     );
     root.replaceChildren(summary(p), panel("调整检测条件", edit));
@@ -439,16 +506,22 @@ function editor(preview, restored, allBackends, canSave, original) {
       "确认并开始测试",
       async () => {
         try {
-          const result = await post("/v1/tasks", {
-            draft_id: p.draft_id,
-            revision: p.revision,
-          });
+          const result = await withDraft(() =>
+            post("/v1/tasks", {
+              draft_id: p.draft_id,
+              revision: p.revision,
+            }),
+          );
+          if (!result) return;
           state.launch = null;
           show("任务已受理。");
           route("task/" + enc(result.task_id));
         } catch (e) {
           if (e.status === 409) {
-            const fresh = await api("/v1/drafts/" + enc(p.draft_id));
+            const fresh = await withDraft(() =>
+              api("/v1/drafts/" + enc(p.draft_id)),
+            );
+            if (!fresh) return;
             settings(fresh);
           }
           throw e;
@@ -493,6 +566,7 @@ function editor(preview, restored, allBackends, canSave, original) {
           { class: "actions" },
           start,
           btn("修改条件", () => settings(p)),
+          discardActions(p),
         ),
         canSave &&
           el(
