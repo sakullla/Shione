@@ -1,0 +1,441 @@
+package control
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/model"
+)
+
+func TestBrowserAccountsAndSessionBoundaries(t *testing.T) {
+	ctx := context.Background()
+	ctrl := newTestEnv(t, false).ctrl
+	admin, err := ctrl.BootstrapAccount(ctx, "Owner", "my-admin-password")
+	if err != nil || admin.Role != RoleAdmin {
+		t.Fatalf("bootstrap %+v %v", admin, err)
+	}
+	if _, err = ctrl.BootstrapAccount(ctx, "Another", "next-admin-password"); !IsCode(err, CodeConflict) {
+		t.Fatalf("second bootstrap: %v", err)
+	}
+	user, err := ctrl.CreateAccount(ctx, admin.ID, AccountInput{Username: "Alice", Password: "first-passphrase", Grant: true})
+	if err != nil || !user.Authorized {
+		t.Fatalf("account %+v %v", user, err)
+	}
+	if _, err = ctrl.CreateAccount(ctx, user.ID, AccountInput{Username: "Eve", Password: "another-passphrase"}); !IsCode(err, CodeForbidden) {
+		t.Fatalf("unauthorized create: %v", err)
+	}
+	if _, err = ctrl.Login(ctx, "alice", "wrong"); !IsCode(err, CodeUnauthorized) {
+		t.Fatalf("wrong pass: %v", err)
+	}
+
+	api := NewServer(ctrl, HeaderAuthenticator()).Handler()
+	call := func(method, path, body string, ck *http.Cookie, csrf, origin string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "https://tide.example"+path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		r.Header.Set(CSRFHeader, csrf)
+		if ck != nil {
+			r.AddCookie(ck)
+			r.Header.Set(UserHeader, admin.ID)
+		}
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		return w
+	}
+	if w := call("POST", "/v1/auth/login", `{"username":"alice","password":"first-passphrase"}`, nil, "", "https://other.example"); w.Code != 400 {
+		t.Fatalf("cross origin login %d", w.Code)
+	}
+	w := call("POST", "/v1/auth/login", `{"username":"ALICE","password":"first-passphrase"}`, nil, "", "")
+	if w.Code != 200 {
+		t.Fatalf("login %d %s", w.Code, w.Body)
+	}
+	var session Session
+	if err = json.Unmarshal(w.Body.Bytes(), &session); err != nil {
+		t.Fatal(err)
+	}
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 || !cookies[0].Secure || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteLaxMode {
+		t.Fatalf("cookie flags: %+v", cookies)
+	}
+	if session.CSRF == "" || strings.Contains(w.Body.String(), cookies[0].Value) {
+		t.Fatal("session response must provide CSRF but hide bearer token")
+	}
+	if w = call("GET", "/v1/auth/me", "", cookies[0], "", ""); w.Code != 200 || !strings.Contains(w.Body.String(), user.ID) {
+		t.Fatalf("me %d %s", w.Code, w.Body)
+	}
+	if w = call("POST", "/v1/admin/accounts", `{}`, cookies[0], session.CSRF, ""); w.Code != 403 {
+		t.Fatalf("spoofed admin header: %d", w.Code)
+	}
+	if w = call("POST", "/v1/auth/logout", "", cookies[0], "", ""); w.Code != 401 {
+		t.Fatalf("unprotected write %d", w.Code)
+	}
+	if w = call("POST", "/v1/auth/logout", "", cookies[0], session.CSRF, "https://other.example"); w.Code != 401 {
+		t.Fatalf("cross origin logout %d", w.Code)
+	}
+	if err = ctrl.ResetPassword(ctx, admin.ID, user.ID, "replacement-password"); err != nil {
+		t.Fatal(err)
+	}
+	if w = call("GET", "/v1/auth/me", "", cookies[0], "", ""); w.Code != 401 {
+		t.Fatalf("stale session %d", w.Code)
+	}
+	if _, err = ctrl.Login(ctx, "alice", "first-passphrase"); !IsCode(err, CodeUnauthorized) {
+		t.Fatal("old password still valid")
+	}
+	s, err := ctrl.Login(ctx, "alice", "replacement-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = ctrl.Logout(ctx, s.Token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ctrl.Session(ctx, s.Token); !IsCode(err, CodeUnauthorized) {
+		t.Fatal("logout did not invalidate")
+	}
+}
+
+func TestBindingProofConflictHistoryAndUnlink(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	c := env.ctrl
+	env.setupUsers("123", "456")
+	env.registerBackend("b1", model.BackendOnline)
+	web, err := c.CreateAccount(ctx, "root", AccountInput{Username: "alice", Password: "personal-password", Grant: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := c.CreateAccount(ctx, "root", AccountInput{Username: "other", Password: "personal-password", Grant: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := mustSubmit(t, env, "123", []string{"b1"})
+	own := mustSubmit(t, env, web.ID, []string{"b1"})
+	rule, err := c.SaveRule(ctx, "123", RuleInput{Name: "old", Items: []string{engine.ItemTCPPing}, Backends: []string{"b1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := c.BeginTelegramLink(ctx, web.ID, "123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.FinishTelegramLink(ctx, web.ID, ch.Code); !IsCode(err, CodeForbidden) {
+		t.Fatalf("missing TG proof %v", err)
+	}
+	if err = c.ConfirmTelegramLink(ctx, "456", ch.Code); !IsCode(err, CodeForbidden) {
+		t.Fatalf("wrong TG %v", err)
+	}
+	if err = c.ConfirmTelegramLink(ctx, "123", ch.Code); err != nil {
+		t.Fatal(err)
+	}
+	status, err := c.TelegramLinkStatus(ctx, web.ID)
+	if err != nil || !status.Proved || status.Tasks != 1 || status.Rules != 1 {
+		t.Fatalf("status %+v %v", status, err)
+	}
+	if err = c.FinishTelegramLink(ctx, other.ID, ch.Code); !IsCode(err, CodeForbidden) {
+		t.Fatalf("wrong account %v", err)
+	}
+	session, err := c.TelegramSession(ctx, "123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetIdentityHistoryTransfer(func(_ context.Context, _ *sql.Tx, _, _ string) error {
+		return errors.New("injected ledger merge failure")
+	})
+	if err = c.FinishTelegramLink(ctx, web.ID, ch.Code); err == nil {
+		t.Fatal("binding survived failed merge")
+	}
+	if _, err = c.Status(ctx, "123", old.TaskID); err != nil {
+		t.Fatalf("failed transfer changed history: %v", err)
+	}
+	c.SetIdentityHistoryTransfer(nil)
+	if err = c.FinishTelegramLink(ctx, web.ID, ch.Code); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Session(ctx, session.Token); !IsCode(err, CodeUnauthorized) {
+		t.Fatal("original TG session survived")
+	}
+	id, err := c.ResolveTelegram(ctx, "123")
+	if err != nil || id != web.ID {
+		t.Fatalf("bound to %s: %v", id, err)
+	}
+	for _, task := range []string{old.TaskID, own.TaskID} {
+		if _, err = c.Status(ctx, id, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rules, err := c.Rules(ctx, id)
+	if err != nil || len(rules) != 1 || rules[0].ID != rule.ID {
+		t.Fatalf("rules %+v %v", rules, err)
+	}
+	if err = c.FinishTelegramLink(ctx, web.ID, ch.Code); !IsCode(err, CodeForbidden) {
+		t.Fatalf("replay: %v", err)
+	}
+	b, err := c.BeginTelegramLink(ctx, other.ID, "123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.ConfirmTelegramLink(ctx, "123", b.Code); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.FinishTelegramLink(ctx, other.ID, b.Code); !IsCode(err, CodeConflict) {
+		t.Fatalf("occupied identity %v", err)
+	}
+	tg, err := c.TelegramSession(ctx, "123")
+	if err != nil || tg.ActorID != web.ID {
+		t.Fatalf("derived session %+v %v", tg, err)
+	}
+	if err = c.UnlinkTelegram(ctx, web.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Session(ctx, tg.Token); !IsCode(err, CodeUnauthorized) {
+		t.Fatal("derived session survived unlink")
+	}
+	if _, err = c.Status(ctx, "123", old.TaskID); !IsCode(err, CodeForbidden) {
+		t.Fatalf("old identity read personal history %v", err)
+	}
+	if _, err = c.Status(ctx, web.ID, old.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Login(ctx, "alice", "personal-password"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGroupHierarchyAndCurrentMembership(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	c := env.ctrl
+	env.registerBackend("b1", model.BackendOnline)
+	env.registerBackend("b2", model.BackendOnline)
+	in := GroupAllocation{ID: "-100", Name: "test", Enabled: true, Backends: []string{"b1"}, Limits: GroupLimits{Tasks: 3, UploadBytes: 120, DownloadBytes: 200}}
+	g, err := c.AllocateGroup(ctx, "root", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.RequireGroup(ctx, "123", g.ID, false); !IsCode(err, CodeForbidden) {
+		t.Fatalf("unknown membership %v", err)
+	}
+	members := map[string]GroupMembership{"123": {Member: true}, "456": {Member: true, Admin: true}}
+	c.SetGroupMemberVerifier(func(_ context.Context, group, tg string) (GroupMembership, error) {
+		if group != "-100" {
+			t.Fatalf("wrong group %s", group)
+		}
+		return members[tg], nil
+	})
+	if _, err = c.RequireGroup(ctx, "123", g.ID, false); err != nil {
+		t.Fatalf("member lacks personal grant: %v", err)
+	}
+	if _, err = c.ConfigureGroup(ctx, "123", g.ID, g.Policy); !IsCode(err, CodeForbidden) {
+		t.Fatalf("member changed policy: %v", err)
+	}
+	p := g.Policy
+	p.Backends = []string{"b2"}
+	if _, err = c.ConfigureGroup(ctx, "456", g.ID, p); !IsCode(err, CodeForbidden) {
+		t.Fatalf("scope escalation: %v", err)
+	}
+	p = g.Policy
+	p.Limits.Tasks = -1
+	if _, err = c.ConfigureGroup(ctx, "456", g.ID, p); !IsCode(err, CodeForbidden) {
+		t.Fatalf("unlimited escalation: %v", err)
+	}
+	p = g.Policy
+	p.ListedOnly = true
+	p.TelegramUsers = []string{"123"}
+	if _, err = c.ConfigureGroup(ctx, "456", g.ID, p); err != nil {
+		t.Fatal(err)
+	}
+	delete(members, "123")
+	if _, err = c.RequireGroup(ctx, "123", g.ID, false); !IsCode(err, CodeForbidden) {
+		t.Fatalf("departed member %v", err)
+	}
+	log, err := c.Audit(ctx, "456", g.ID)
+	if err != nil || len(log) != 2 {
+		t.Fatalf("audit %+v %v", log, err)
+	}
+	in.Enabled = false
+	if _, err = c.AllocateGroup(ctx, "root", in); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.RequireGroup(ctx, "456", g.ID, true); !IsCode(err, CodeForbidden) {
+		t.Fatalf("revoked grant %v", err)
+	}
+}
+
+func TestVersionedUpgradeRestorableSnapshotAndSeed(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "legacy.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = legacySchema(tx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec("INSERT INTO users VALUES('alice','Legacy','user',0),('bob','Bob','user',0)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec("INSERT INTO grants VALUES('alice','old',0)"); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(Config{Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err = c.SeedConfiguredUser(ctx, UserInput{ID: "bob", Name: "Wrong", Role: RoleAdmin}, true); err != nil {
+		t.Fatal(err)
+	}
+	bob, err := c.Account(ctx, "bob")
+	if err != nil || bob.Name != "Bob" || bob.Authorized {
+		t.Fatalf("overwrote runtime policy %+v %v", bob, err)
+	}
+	alice, err := c.Account(ctx, "alice")
+	if err != nil || !alice.Authorized {
+		t.Fatalf("lost grant: %+v %v", alice, err)
+	}
+	backup, err := filepath.Glob(path + ".pre-v1-*.db")
+	if err != nil || len(backup) != 1 {
+		t.Fatalf("backups %v err %v", backup, err)
+	}
+	restore := filepath.Join(dir, "restored.db")
+	bytes, err := os.ReadFile(backup[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(restore, bytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := OpenStore(restore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u, err := restored.loadUser("alice"); err != nil || !u.Authorized {
+		t.Fatalf("restored %+v %v", u, err)
+	}
+	restored.Close()
+	if err = c.store.migrate(); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := filepath.Glob(path + ".pre-v1-*.db")
+	if len(second) != 1 {
+		t.Fatalf("duplicate backups %v", second)
+	}
+	var unknown bool
+	if err = c.store.db.QueryRow("SELECT legacy_usage_unknown FROM migration_history WHERE version=1").Scan(&unknown); err != nil || !unknown {
+		t.Fatalf("old usage attribution %v %v", unknown, err)
+	}
+}
+
+func TestExpiredChallengeAndSession(t *testing.T) {
+	ctx := context.Background()
+	c := newTestEnv(t, false).ctrl
+	a, err := c.CreateAccount(ctx, "root", AccountInput{Username: "timed", Password: "timed-passphrase"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := c.BeginTelegramLink(ctx, a.ID, "111")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := c.Login(ctx, "timed", "timed-passphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.now = func() time.Time { return s.Expires.Add(time.Second) }
+	if err = c.ConfirmTelegramLink(ctx, "111", ch.Code); !IsCode(err, CodeForbidden) {
+		t.Fatalf("stale proof %v", err)
+	}
+	if _, err = c.Session(ctx, s.Token); !IsCode(err, CodeUnauthorized) {
+		t.Fatalf("stale session %v", err)
+	}
+}
+
+func TestFailedUpgradeLeavesOriginalSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT, role TEXT, created_at INTEGER); INSERT INTO users VALUES('123','old','user',0); CREATE TABLE credentials (legacy_custom_field TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := OpenStore(path); err == nil {
+		s.Close()
+		t.Fatal("unexpectedly accepted conflicting schema")
+	}
+	var version, added, present int
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='task_inputs'").Scan(&added); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.QueryRow("SELECT count(*) FROM users WHERE id='123'").Scan(&present); err != nil {
+		t.Fatal(err)
+	}
+	if version != 0 || added != 0 || present != 1 {
+		t.Fatalf("partial upgrade: version=%d new tables=%d original users=%d", version, added, present)
+	}
+}
+
+func TestBindingRejectsConflictingRolesAndOtherProofs(t *testing.T) {
+	ctx := context.Background()
+	c := newTestEnv(t, false).ctrl
+	a, err := c.CreateAccount(ctx, "root", AccountInput{Username: "owner", Password: "personal-passphrase"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.CreateUser(ctx, "root", UserInput{ID: "111", Role: RoleAdmin}); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := c.BeginTelegramLink(ctx, a.ID, "111")
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, err := c.TelegramLinkTarget(ctx, "111", ch.Code)
+	if err != nil || name != "owner" {
+		t.Fatalf("proof target %s %v", name, err)
+	}
+	if err = c.ConfirmTelegramLink(ctx, "111", ch.Code); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.FinishTelegramLink(ctx, a.ID, ch.Code); !IsCode(err, CodeConflict) {
+		t.Fatalf("mixed privilege %v", err)
+	}
+	if id, err := c.ResolveTelegram(ctx, "111"); err != nil || id != "111" {
+		t.Fatalf("restored identity %s %v", id, err)
+	}
+
+	api := NewServer(c, HeaderAuthenticator()).Handler()
+	r := httptest.NewRequest("POST", "http://localhost/v1/auth/telegram/link", strings.NewReader(`{"telegram_id":"111"}`))
+	r.Header.Set(UserHeader, a.ID)
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	api.ServeHTTP(w, r)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("legacy API was accepted as independent password proof: %d", w.Code)
+	}
+}

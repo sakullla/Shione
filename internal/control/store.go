@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/importer"
@@ -18,7 +19,10 @@ import (
 // database; callers never see the restricted input and node configuration
 // tables through public types.
 type Store struct {
-	db *sql.DB
+	db              *sql.DB
+	policyMu        sync.RWMutex
+	memberVerifier  GroupMemberVerifier
+	transferHistory IdentityHistoryTransfer
 }
 
 // OpenStore opens (creating if needed) the SQLite database at path and applies
@@ -58,7 +62,7 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-func (s *Store) migrate() error {
+func legacySchema(tx *sql.Tx) error {
 	statements := []string{
 		`CREATE TABLE IF NOT EXISTS users (
 			id TEXT PRIMARY KEY,
@@ -183,64 +187,22 @@ func (s *Store) migrate() error {
 		)`,
 	}
 	for _, statement := range statements {
-		if _, err := s.db.Exec(statement); err != nil {
+		if _, err := tx.Exec(statement); err != nil {
 			return fmt.Errorf("control: migrate: %w", err)
 		}
 	}
 	// Databases created before progress/final receipts were distinguished do
 	// not have the final marker; add it so an earlier progress receipt can be
 	// upgraded by the terminal receipt of the same attempt.
-	if err := s.ensureReceiptFinalColumn(); err != nil {
+	var count int
+	if err := tx.QueryRow("SELECT count(*) FROM pragma_table_info('receipts') WHERE name='final'").Scan(&count); err != nil {
+		return err
+	}
+	if count == 0 {
+		_, err := tx.Exec("ALTER TABLE receipts ADD COLUMN final INTEGER NOT NULL DEFAULT 0")
 		return err
 	}
 	return nil
-}
-
-func (s *Store) ensureReceiptFinalColumn() error {
-	exists, err := s.columnExists("receipts", "final")
-	if err != nil {
-		return err
-	}
-	if exists {
-		return nil
-	}
-	if _, err := s.db.Exec(`ALTER TABLE receipts ADD COLUMN final INTEGER NOT NULL DEFAULT 0`); err != nil {
-		return fmt.Errorf("control: migrate receipts.final: %w", err)
-	}
-	return nil
-}
-
-func (s *Store) columnExists(table, column string) (bool, error) {
-	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
-	if err != nil {
-		return false, err
-	}
-	var exists bool
-	for rows.Next() {
-		var (
-			cid       int
-			name      string
-			columnTyp string
-			notNull   int
-			defaultV  sql.NullString
-			primary   int
-		)
-		if err := rows.Scan(&cid, &name, &columnTyp, &notNull, &defaultV, &primary); err != nil {
-			rows.Close()
-			return false, err
-		}
-		if name == column {
-			exists = true
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return false, err
-	}
-	// Close before the caller potentially runs ALTER TABLE: the store uses one
-	// connection, so an open result set would deadlock the next statement.
-	rows.Close()
-	return exists, nil
 }
 
 // ---------------------------------------------------------------------------

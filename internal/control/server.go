@@ -37,7 +37,7 @@ func NewServer(ctrl *Controller, authenticate func(*http.Request) (string, bool)
 	if authenticate == nil {
 		authenticate = func(*http.Request) (string, bool) { return "", false }
 	}
-	return &Server{ctrl: ctrl, Authenticate: authenticate}
+	return &Server{ctrl: ctrl, Authenticate: ctrl.HTTPAuthenticator(authenticate)}
 }
 
 // HeaderAuthenticator returns an Authenticate hook that trusts the
@@ -55,6 +55,7 @@ func HeaderAuthenticator() func(*http.Request) (string, bool) {
 // Handler returns the API routes.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	s.identityRoutes(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
