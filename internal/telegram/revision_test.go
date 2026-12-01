@@ -93,11 +93,31 @@ func TestDraftDiscardInvalidatesBothEntrypoints(t *testing.T) {
 			if source == "bot" {
 				e.send(200, "/cancel")
 			} else {
-				server := control.NewServer(e.ctrl, func(*http.Request) (string, bool) { return "200", true })
-				r := httptest.NewRecorder()
-				server.Handler().ServeHTTP(r, httptest.NewRequest("DELETE", "/v1/drafts/"+p.DraftID, nil))
-				if r.Code != 200 {
-					t.Fatalf("discard: %d %s", r.Code, r.Body.String())
+				removeAs := func(actor string) int {
+					server := control.NewServer(e.ctrl, func(*http.Request) (string, bool) { return actor, true })
+					r := httptest.NewRecorder()
+					server.Handler().ServeHTTP(r, httptest.NewRequest(http.MethodDelete, "/v1/drafts/"+p.DraftID, nil))
+					return r.Code
+				}
+				otherWeb, err := e.ctrl.CreateAccount(ctx, "100", control.AccountInput{Username: "other-web", Password: "another-test-password", Grant: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, other := range []string{otherWeb.ID, "301"} {
+					if status := removeAs(other); status != http.StatusNotFound {
+						t.Fatalf("foreign actor %s deleting draft: HTTP %d", other, status)
+					}
+				}
+				e.send(200, "/start launch_"+entry)
+				e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
+				updated, err := e.ctrl.ContinuationDraft(ctx, "200", entry)
+				if err != nil || updated.DraftID != p.DraftID || updated.Revision <= p.Revision {
+					t.Fatalf("owner could not resume original draft %s at revision %d: %v", p.DraftID, p.Revision, err)
+				}
+				p = updated
+				card = e.api.cardAt(t, 200, 0)
+				if status := removeAs("200"); status != http.StatusOK {
+					t.Fatalf("owner discard: HTTP %d", status)
 				}
 			}
 			if _, err = e.ctrl.Submit(ctx, "200", control.SubmitRequest{DraftID: p.DraftID, Revision: p.Revision}); !control.IsCode(err, control.CodeNotFound) {
