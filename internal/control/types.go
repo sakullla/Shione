@@ -142,10 +142,16 @@ func (in InputRequest) importerRequest() importer.Request {
 
 // PreviewRequest opens the selection screen for one input.
 type PreviewRequest struct {
-	Input    InputRequest `json:"input"`
-	Filter   model.Filter `json:"filter"`
-	Items    []string     `json:"items,omitempty"`
-	Backends []string     `json:"backends,omitempty"`
+	DraftID        string              `json:"draft_id,omitempty"`
+	Revision       int                 `json:"revision,omitempty"`
+	GroupID        string              `json:"group_id,omitempty"`
+	ContinuationID string              `json:"continuation_id,omitempty"`
+	PerNodeLimit   *model.PayloadBytes `json:"per_node_limit,omitempty"`
+	Params         *Params             `json:"params,omitempty"`
+	Input          InputRequest        `json:"input"`
+	Filter         model.Filter        `json:"filter"`
+	Items          []string            `json:"items,omitempty"`
+	Backends       []string            `json:"backends,omitempty"`
 }
 
 // NodeInfo is the credential-free description of one imported node.
@@ -160,27 +166,41 @@ type NodeInfo struct {
 // counts, filter results, offered items with their enabled state and the
 // backend availability shown with the selection screen.
 type Preview struct {
-	Input       model.InputSpec         `json:"input"`
-	Recognized  int                     `json:"recognized"`
-	Valid       int                     `json:"valid"`
-	Filtered    int                     `json:"filtered"`
-	Nodes       []NodeInfo              `json:"nodes"`
-	Selection   model.ItemSelection     `json:"selection"`
-	Unavailable []string                `json:"unavailable,omitempty"`
-	Backends    []BackendView           `json:"backends,omitempty"`
-	Failures    []model.Failure         `json:"failures,omitempty"`
-	Invalid     []importer.InvalidEntry `json:"invalid,omitempty"`
-	Warnings    []string                `json:"warnings,omitempty"`
-	Duplicates  []string                `json:"duplicate_names,omitempty"`
+	DraftID          string                  `json:"draft_id"`
+	Revision         int                     `json:"revision"`
+	GroupID          string                  `json:"group_id,omitempty"`
+	Estimate         GroupLimits             `json:"estimate"`
+	Usage            UsageView               `json:"usage"`
+	Filter           model.Filter            `json:"filter"`
+	Params           Params                  `json:"params"`
+	SelectedBackends []string                `json:"selected_backends"`
+	PerNodeLimit     *model.PayloadBytes     `json:"per_node_limit,omitempty"`
+	Restrictions     []string                `json:"restrictions,omitempty"`
+	Input            model.InputSpec         `json:"input"`
+	Recognized       int                     `json:"recognized"`
+	Valid            int                     `json:"valid"`
+	Filtered         int                     `json:"filtered"`
+	Nodes            []NodeInfo              `json:"nodes"`
+	Selection        model.ItemSelection     `json:"selection"`
+	Unavailable      []string                `json:"unavailable,omitempty"`
+	Backends         []BackendView           `json:"backends,omitempty"`
+	Failures         []model.Failure         `json:"failures,omitempty"`
+	Invalid          []importer.InvalidEntry `json:"invalid,omitempty"`
+	Warnings         []string                `json:"warnings,omitempty"`
+	Duplicates       []string                `json:"duplicate_names,omitempty"`
 }
 
 // SubmitRequest creates a task. Items nil means "all currently enabled items".
 type SubmitRequest struct {
-	Input    InputRequest `json:"input"`
-	Filter   model.Filter `json:"filter"`
-	Items    []string     `json:"items,omitempty"`
-	Backends []string     `json:"backends"`
-	Params   *Params      `json:"params,omitempty"`
+	DraftID      string              `json:"draft_id,omitempty"`
+	Revision     int                 `json:"revision,omitempty"`
+	GroupID      string              `json:"group_id,omitempty"`
+	PerNodeLimit *model.PayloadBytes `json:"per_node_limit,omitempty"`
+	Input        InputRequest        `json:"input"`
+	Filter       model.Filter        `json:"filter"`
+	Items        []string            `json:"items,omitempty"`
+	Backends     []string            `json:"backends"`
+	Params       *Params             `json:"params,omitempty"`
 	// RuleID is internal: rule submission records which rule produced the task.
 	RuleID string `json:"rule_id,omitempty"`
 }
@@ -188,36 +208,42 @@ type SubmitRequest struct {
 // Rule is a reusable parameter set: filter, items, speed parameters and
 // backends. Input is supplied when the rule is used.
 type Rule struct {
-	ID        string       `json:"id"`
-	OwnerID   string       `json:"owner_id"`
-	Name      string       `json:"name"`
-	Filter    model.Filter `json:"filter"`
-	Items     []string     `json:"items,omitempty"`
-	Backends  []string     `json:"backends"`
-	Params    Params       `json:"params"`
-	CreatedAt time.Time    `json:"created_at"`
-	UpdatedAt time.Time    `json:"updated_at"`
+	PerNodeLimit *model.PayloadBytes `json:"per_node_limit,omitempty"`
+	GroupID      string              `json:"group_id,omitempty"`
+	ID           string              `json:"id"`
+	OwnerID      string              `json:"owner_id"`
+	Name         string              `json:"name"`
+	Filter       model.Filter        `json:"filter"`
+	Items        []string            `json:"items,omitempty"`
+	Backends     []string            `json:"backends"`
+	Params       Params              `json:"params"`
+	CreatedAt    time.Time           `json:"created_at"`
+	UpdatedAt    time.Time           `json:"updated_at"`
 }
 
 // RuleInput saves a rule.
 type RuleInput struct {
-	Name     string       `json:"name"`
-	Filter   model.Filter `json:"filter"`
-	Items    []string     `json:"items,omitempty"`
-	Backends []string     `json:"backends"`
-	Params   *Params      `json:"params,omitempty"`
+	ID           string              `json:"-"`
+	PerNodeLimit *model.PayloadBytes `json:"per_node_limit,omitempty"`
+	GroupID      string              `json:"group_id,omitempty"`
+	Name         string              `json:"name"`
+	Filter       model.Filter        `json:"filter"`
+	Items        []string            `json:"items,omitempty"`
+	Backends     []string            `json:"backends"`
+	Params       *Params             `json:"params,omitempty"`
 }
 
 // BackendRunState is the lifecycle of one backend within a multi-backend task.
 type BackendRunState string
 
 const (
-	RunPending   BackendRunState = "pending"
-	RunRunning   BackendRunState = "running"
-	RunCompleted BackendRunState = "completed"
-	RunPartial   BackendRunState = "partial"
-	RunFailed    BackendRunState = "failed"
-	RunOffline   BackendRunState = "offline"
+	RunPending     BackendRunState = "pending"
+	RunRunning     BackendRunState = "running"
+	RunCompleted   BackendRunState = "completed"
+	RunPartial     BackendRunState = "partial"
+	RunFailed      BackendRunState = "failed"
+	RunOffline     BackendRunState = "offline"
+	RunReconciling BackendRunState = "reconciling"
 )
 
 // BackendRun is the per-backend summary of a task. It makes an offline backend
@@ -234,6 +260,10 @@ type BackendRun struct {
 // record shared with the report renderer) and adds per-backend states and the
 // script audit trail. Credentials are never part of this value.
 type TaskResult struct {
+	NodeKeys  map[string]string `json:"node_keys,omitempty"`
+	ActorID   string            `json:"actor_id"`
+	CreatedAt time.Time         `json:"created_at"`
+	GroupID   string            `json:"group_id,omitempty"`
 	model.ResultSet
 	BackendRuns []BackendRun      `json:"backend_runs,omitempty"`
 	ScriptRuns  []model.ScriptRun `json:"script_runs,omitempty"`
@@ -242,6 +272,8 @@ type TaskResult struct {
 // Receipt is a backend result delivery. The same receipt may be delivered more
 // than once; (TaskID, BackendID, Attempt) identifies it.
 type Receipt struct {
+	Usage        model.PayloadBytes  `json:"usage"`
+	Sequence     int64               `json:"sequence,omitempty"`
 	TaskID       string              `json:"task_id"`
 	BackendID    string              `json:"backend_id"`
 	Attempt      int                 `json:"attempt"`

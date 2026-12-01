@@ -1,0 +1,283 @@
+package control
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+)
+
+// ContinuationBinder verifies a private callback or Mini App launch and records
+// the original delivery destination in the same transaction as task admission.
+type ContinuationBinder func(ctx context.Context, tx *sql.Tx, actor, groupID, continuationID, taskID string) error
+
+func (c *Controller) SetContinuationBinder(f ContinuationBinder) {
+	c.store.policyMu.Lock()
+	defer c.store.policyMu.Unlock()
+	c.continuationBinder = f
+}
+
+// TelegramDB is for the in-process Bot adapter's private tg_ tables.
+func (c *Controller) TelegramDB() *sql.DB { return c.store.db }
+
+func taskSchema(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+ALTER TABLE tasks ADD COLUMN group_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE rules ADD COLUMN per_node_limit TEXT NOT NULL DEFAULT 'null';
+ALTER TABLE rules ADD COLUMN group_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX tasks_group_time ON tasks(group_id,created_at);
+CREATE INDEX rules_group_time ON rules(group_id,created_at);
+CREATE TABLE drafts(id TEXT PRIMARY KEY, actor TEXT NOT NULL, revision INTEGER NOT NULL, snapshot TEXT NOT NULL, expires INTEGER NOT NULL, task_id TEXT NOT NULL DEFAULT '');
+CREATE INDEX drafts_expiry ON drafts(expires);
+CREATE TABLE personal_limits(actor TEXT PRIMARY KEY, tasks INTEGER NOT NULL, up INTEGER NOT NULL, down INTEGER NOT NULL);
+CREATE TABLE task_budget(task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, period TEXT NOT NULL,
+ cap_tasks INTEGER NOT NULL, cap_up INTEGER NOT NULL, cap_down INTEGER NOT NULL, started INTEGER NOT NULL DEFAULT 0,
+ closed INTEGER NOT NULL DEFAULT 0, unmetered INTEGER NOT NULL DEFAULT 0, uncertain INTEGER NOT NULL DEFAULT 0, strict INTEGER NOT NULL, caps TEXT NOT NULL,requested_limit TEXT NOT NULL DEFAULT 'null');
+CREATE INDEX task_budget_period ON task_budget(period);
+CREATE TABLE attempt_usage(task_id TEXT NOT NULL,backend TEXT NOT NULL,attempt INTEGER NOT NULL,seq INTEGER NOT NULL,up INTEGER NOT NULL,down INTEGER NOT NULL,
+ PRIMARY KEY(task_id,backend,attempt),FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE);
+CREATE TABLE control_secrets(id INTEGER PRIMARY KEY, node_key BLOB NOT NULL);
+INSERT INTO control_secrets VALUES(1,randomblob(32));
+INSERT INTO migration_history VALUES(2,unixepoch(),EXISTS(SELECT 1 FROM tasks));
+PRAGMA user_version=2;
+`)
+	return err
+}
+func (s *Store) upgradeTaskSchema() error {
+	if err := s.backupLegacy(); err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := taskSchema(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func transferTaskHistory(ctx context.Context, tx *sql.Tx, oldID, newID string) error {
+	// Submitted ownership follows tasks.user_id in the identity transaction.
+	// Pending user interactions require a new preview after a principal changes.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM drafts WHERE actor IN (?,?) AND task_id=''", oldID, newID); err != nil {
+		return err
+	}
+	// Explicit per-person limits follow the identity; on overlap keep the stricter grant.
+	var old GroupLimits
+	err := tx.QueryRowContext(ctx, "SELECT tasks,up,down FROM personal_limits WHERE actor=?", oldID).Scan(&old.Tasks, &old.UploadBytes, &old.DownloadBytes)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	other, err := personalLimits(ctx, tx, newID)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO personal_limits VALUES(?,?,?,?)", newID, limited(old.Tasks, other.Tasks), limited(old.UploadBytes, other.UploadBytes), limited(old.DownloadBytes, other.DownloadBytes)); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "DELETE FROM personal_limits WHERE actor=?", oldID)
+	return err
+}
+
+type usageReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+type UsageView struct {
+	Period                string                 `json:"period"`
+	Limits                GroupLimits            `json:"limits"`
+	Used                  GroupLimits            `json:"used"`
+	Reserved              GroupLimits            `json:"reserved"`
+	Remaining             GroupLimits            `json:"remaining"`
+	PendingReconciliation int                    `json:"pending_reconciliation"`
+	LegacyUnknown         bool                   `json:"legacy_unknown"`
+	Members               map[string]GroupLimits `json:"members,omitempty"`
+}
+
+func personalLimits(ctx context.Context, db usageReader, actor string) (GroupLimits, error) {
+	var v GroupLimits
+	err := db.QueryRowContext(ctx, "SELECT tasks,up,down FROM personal_limits WHERE actor=?", actor).Scan(&v.Tasks, &v.UploadBytes, &v.DownloadBytes)
+	if errors.Is(err, sql.ErrNoRows) {
+		return GroupLimits{-1, -1, -1}, nil
+	}
+	return v, err
+}
+func (c *Controller) SetPersonalLimits(ctx context.Context, admin, actor string, v GroupLimits) error {
+	if _, err := c.requireAdmin(admin); err != nil {
+		return err
+	}
+	user, err := c.requireUser(actor)
+	if err != nil {
+		return err
+	}
+	if !validLimits(v) {
+		return requestError(CodeInvalid, "invalid personal limits")
+	}
+	tx, err := c.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO personal_limits VALUES(?,?,?,?)", user.ID, v.Tasks, v.UploadBytes, v.DownloadBytes); err != nil {
+		return err
+	}
+	if err = auditIdentity(tx, c.now().UnixNano(), admin, "", "limits.set", user.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+func available(limit, used, reserved int64) int64 {
+	if limit < 0 {
+		return -1
+	}
+	return max(0, limit-used-reserved)
+}
+func addUsed(a, b GroupLimits) GroupLimits {
+	return GroupLimits{a.Tasks + b.Tasks, a.UploadBytes + b.UploadBytes, a.DownloadBytes + b.DownloadBytes}
+}
+func readUsage(ctx context.Context, db usageReader, at time.Time, actor, group string, limits GroupLimits, members bool) (UsageView, error) {
+	v := UsageView{Period: at.UTC().Format("2006-01"), Limits: limits}
+	if members {
+		v.Members = make(map[string]GroupLimits)
+	}
+	query := `SELECT t.user_id,b.started,coalesce(sum(a.up),0),coalesce(sum(a.down),0),
+ b.cap_tasks,b.cap_up,b.cap_down,b.closed,(b.uncertain OR b.unmetered)
+ FROM task_budget b JOIN tasks t ON t.id=b.task_id LEFT JOIN attempt_usage a ON a.task_id=t.id
+ WHERE b.period=? AND t.group_id=?`
+	args := []any{v.Period, group}
+	if group == "" {
+		query += " AND t.user_id=?"
+		args = append(args, actor)
+	}
+	rows, err := db.QueryContext(ctx, query+" GROUP BY b.task_id", args...)
+	if err != nil {
+		return v, err
+	}
+	for rows.Next() {
+		var owner string
+		var used, cap GroupLimits
+		var closed, pending bool
+		if err = rows.Scan(&owner, &used.Tasks, &used.UploadBytes, &used.DownloadBytes, &cap.Tasks, &cap.UploadBytes, &cap.DownloadBytes, &closed, &pending); err != nil {
+			rows.Close()
+			return v, err
+		}
+		v.Used = addUsed(v.Used, used)
+		if !closed {
+			v.Reserved = addUsed(v.Reserved, GroupLimits{max(0, cap.Tasks-used.Tasks), max(0, cap.UploadBytes-used.UploadBytes), max(0, cap.DownloadBytes-used.DownloadBytes)})
+		}
+		if pending {
+			v.PendingReconciliation++
+		}
+		if members {
+			v.Members[owner] = addUsed(v.Members[owner], used)
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return v, err
+	}
+	v.Remaining = GroupLimits{available(limits.Tasks, v.Used.Tasks, v.Reserved.Tasks), available(limits.UploadBytes, v.Used.UploadBytes, v.Reserved.UploadBytes), available(limits.DownloadBytes, v.Used.DownloadBytes, v.Reserved.DownloadBytes)}
+	if group == "" {
+		err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks t LEFT JOIN task_budget b ON t.id=b.task_id WHERE t.user_id=? AND t.group_id='' AND b.task_id IS NULL)`, actor).Scan(&v.LegacyUnknown)
+	}
+	return v, err
+}
+func (c *Controller) scopeActor(ctx context.Context, actor, group string, manage bool) (string, Group, error) {
+	if group != "" {
+		if validTelegramID(actor) {
+			var err error
+			actor, err = c.ResolveTelegram(ctx, actor)
+			if err != nil {
+				return "", Group{}, err
+			}
+		}
+		g, err := c.RequireGroup(ctx, actor, group, manage)
+		return actor, g, err
+	}
+	u, err := c.requireAuthorized(actor)
+	return u.ID, Group{}, err
+}
+func (c *Controller) Usage(ctx context.Context, actor, group string) (UsageView, error) {
+	actor, g, err := c.scopeActor(ctx, actor, group, false)
+	if err != nil {
+		return UsageView{}, err
+	}
+	limits := g.Policy.Limits
+	members := false
+	if group == "" {
+		limits, err = personalLimits(ctx, c.store.db, actor)
+	} else {
+		_, e := c.RequireGroup(ctx, actor, group, true)
+		members = e == nil
+	}
+	if err != nil {
+		return UsageView{}, err
+	}
+	return readUsage(ctx, c.store.db, c.now(), actor, group, limits, members)
+}
+func overBudget(need, remaining GroupLimits) bool {
+	return (remaining.Tasks >= 0 && need.Tasks > remaining.Tasks) || (remaining.UploadBytes >= 0 && need.UploadBytes > remaining.UploadBytes) || (remaining.DownloadBytes >= 0 && need.DownloadBytes > remaining.DownloadBytes)
+}
+func (c *Controller) ScopedBackends(ctx context.Context, actor, group string) ([]BackendView, error) {
+	_, g, err := c.scopeActor(ctx, actor, group, false)
+	if err != nil {
+		return nil, err
+	}
+	if group == "" {
+		return c.Backends(ctx, actor)
+	}
+	if len(g.Policy.Backends) == 0 {
+		return []BackendView{}, nil
+	}
+	return c.backendViewsFor(ctx, g.Policy.Backends)
+}
+func checkBackends(g Group, ids []string) error {
+	if g.ID != "" {
+		for _, id := range ids {
+			if !slices.Contains(g.Policy.Backends, id) {
+				return requestError(CodeForbidden, "backend is outside group allocation")
+			}
+		}
+	}
+	return nil
+}
+func (c *Controller) nodeKeys(ctx context.Context, rec *taskRecord) (map[string]string, error) {
+	var salt []byte
+	if err := c.store.db.QueryRowContext(ctx, "SELECT node_key FROM control_secrets WHERE id=1").Scan(&salt); err != nil {
+		return nil, err
+	}
+	keys := make(map[string]string, len(rec.Nodes))
+	scope := rec.GroupID
+	if scope == "" {
+		scope = "personal:" + rec.Task.UserID
+	} else {
+		scope = "group:" + scope
+	}
+	for _, n := range rec.Nodes {
+		h := hmac.New(sha256.New, salt)
+		fmt.Fprintln(h, scope)
+		conf := make(map[string]any, len(n.Config))
+		for k, v := range n.Config {
+			if k != "name" {
+				conf[k] = v
+			}
+		}
+		if err := json.NewEncoder(h).Encode(conf); err != nil {
+			return nil, err
+		}
+		keys[n.InstanceID] = hex.EncodeToString(h.Sum(nil))
+	}
+	return keys, nil
+}

@@ -179,6 +179,9 @@ func (c *Controller) AllocateGroup(ctx context.Context, actor string, in GroupAl
 	return Group{GroupAllocation: in, Policy: policy}, tx.Commit()
 }
 
+// ErrMembershipUnavailable marks a temporary verification failure.
+var ErrMembershipUnavailable = errors.New("group membership cannot currently be verified")
+
 func (c *Controller) requireGroupMembership(ctx context.Context, actor, group string) (string, GroupMembership, error) {
 	tgID, err := c.telegramForActor(ctx, actor)
 	if err != nil {
@@ -188,11 +191,11 @@ func (c *Controller) requireGroupMembership(ctx context.Context, actor, group st
 	verify := c.store.memberVerifier
 	c.store.policyMu.RUnlock()
 	if verify == nil {
-		return "", GroupMembership{}, requestError(CodeForbidden, "group membership cannot currently be verified")
+		return "", GroupMembership{}, &RequestError{Code: CodeForbidden, Err: ErrMembershipUnavailable}
 	}
 	m, err := verify(ctx, group, tgID)
 	if err != nil {
-		return "", GroupMembership{}, requestError(CodeForbidden, "group membership cannot currently be verified")
+		return "", GroupMembership{}, &RequestError{Code: CodeForbidden, Err: ErrMembershipUnavailable}
 	}
 	if !m.Member {
 		return "", GroupMembership{}, requestError(CodeForbidden, "current group membership required")

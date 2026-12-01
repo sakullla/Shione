@@ -21,7 +21,7 @@ import (
 func NewControlHandler(ctrl *control.Controller, authenticate func(*http.Request) (string, bool)) http.Handler {
 	api := control.NewServer(ctrl, authenticate)
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/tasks/{id}/report.png", reportPNG(ctrl, authenticate))
+	mux.HandleFunc("GET /v1/tasks/{id}/report.png", reportPNG(ctrl, ctrl.HTTPAuthenticator(authenticate)))
 	mux.Handle("/", api.Handler())
 	return mux
 }

@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -212,7 +213,7 @@ func legacySchema(tx *sql.Tx) error {
 // the protected read or write. Both placeholders take the external identity.
 const canonicalUserSQL = "COALESCE((SELECT user_id FROM telegram_bindings WHERE telegram_id = ?), ?)"
 
-func (s *Store) putUser(id, name, role string, at time.Time) error {
+func (s *Store) putUser(actor, id, name, role string, at time.Time) error {
 	if role == "" {
 		role = RoleUser
 	}
@@ -235,6 +236,9 @@ func (s *Store) putUser(id, name, role string, at time.Time) error {
 			RoleUser, RoleAdmin, id, id); err != nil {
 			return err
 		}
+	}
+	if err := auditIdentity(tx, at.UnixNano(), actor, "", "user.role."+role, id); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -267,27 +271,45 @@ func (s *Store) authorized(id string) (bool, error) {
 	return user.Authorized, nil
 }
 
-func (s *Store) grant(userID, grantedBy string, at time.Time) error {
-	_, err := s.db.Exec(`INSERT INTO grants(user_id, granted_by, created_at) VALUES(`+canonicalUserSQL+`, ?, ?)
-		ON CONFLICT(user_id) DO UPDATE SET granted_by = excluded.granted_by, created_at = excluded.created_at`,
-		userID, userID, grantedBy, at.UnixNano())
-	return err
+// execAdminChange commits the audit entry and its protected write together.
+func (s *Store) execAdminChange(at time.Time, actor, action, subject, query string, args ...any) error {
+	if actor == "" {
+		_, err := s.db.Exec(query, args...)
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(query, args...); err != nil {
+		return err
+	}
+	if err = auditIdentity(tx, at.UnixNano(), actor, "", action, subject); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-func (s *Store) revoke(userID string) error {
-	_, err := s.db.Exec(`DELETE FROM grants WHERE user_id = `+canonicalUserSQL, userID, userID)
-	return err
+func (s *Store) grant(userID, grantedBy string, at time.Time) error {
+	return s.execAdminChange(at, grantedBy, "user.grant", userID, `INSERT INTO grants(user_id, granted_by, created_at) VALUES(`+canonicalUserSQL+`, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET granted_by = excluded.granted_by, created_at = excluded.created_at`,
+		userID, userID, grantedBy, at.UnixNano())
+}
+
+func (s *Store) revoke(userID, actor string, at time.Time) error {
+	return s.execAdminChange(at, actor, "user.revoke", userID, `DELETE FROM grants WHERE user_id = `+canonicalUserSQL, userID, userID)
 }
 
 // ---------------------------------------------------------------------------
 // backends and scripts
 
-func (s *Store) putBackend(backend Backend, at time.Time) error {
+func (s *Store) putBackend(backend Backend, at time.Time, actor string) error {
 	data, err := json.Marshal(backend)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO backends(id, data, updated_at) VALUES(?, ?, ?)
+	err = s.execAdminChange(at, actor, "backend.configure", backend.ID, `INSERT INTO backends(id, data, updated_at) VALUES(?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`,
 		backend.ID, string(data), at.UnixNano())
 	return err
@@ -330,12 +352,12 @@ func (s *Store) listBackends() ([]Backend, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) putScript(script Script, at time.Time) error {
+func (s *Store) putScript(script Script, at time.Time, actor, action string) error {
 	data, err := json.Marshal(script.Script)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO scripts(id, data, source, updated_at) VALUES(?, ?, ?, ?)
+	err = s.execAdminChange(at, actor, action, script.ID, `INSERT INTO scripts(id, data, source, updated_at) VALUES(?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET data = excluded.data, source = excluded.source, updated_at = excluded.updated_at`,
 		script.ID, string(data), script.Source, at.UnixNano())
 	return err
@@ -392,13 +414,15 @@ func (s *Store) listScripts() ([]Script, error) {
 // taskRecord is the internal, fully materialized task snapshot. Restricted
 // fields (raw input, node configs) never leave this package.
 type taskRecord struct {
-	Task    model.Task
-	RuleID  string
-	RetryOf string
-	Input   InputRequest
-	Nodes   []model.ProxyNode
-	Scripts []Script
-	Params  Params
+	Task         model.Task
+	RuleID       string
+	RetryOf      string
+	Input        InputRequest
+	Nodes        []model.ProxyNode
+	Scripts      []Script
+	Params       Params
+	GroupID      string
+	PerNodeLimit *model.PayloadBytes
 }
 
 func (s *Store) insertTask(tx *sql.Tx, rec *taskRecord, at time.Time) error {
@@ -407,11 +431,11 @@ func (s *Store) insertTask(tx *sql.Tx, rec *taskRecord, at time.Time) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO tasks(id, user_id, rule_id, retry_of, state, input_kind, input_ref, input_file,
+	_, err = tx.Exec(`INSERT INTO tasks(id, group_id, user_id, rule_id, retry_of, state, input_kind, input_ref, input_file,
 			filter_json, items_json, backends_json, selection_json, params_json, progress_json, failure_json,
 			recognized, valid, filtered, created_at, updated_at)
-		VALUES(?, `+canonicalUserSQL+`, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		task.ID, task.UserID, task.UserID, rec.RuleID, rec.RetryOf, string(task.State), string(task.Input.Kind), task.Input.Value,
+		VALUES(?, ?, `+canonicalUserSQL+`, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		task.ID, rec.GroupID, task.UserID, task.UserID, rec.RuleID, rec.RetryOf, string(task.State), string(task.Input.Kind), task.Input.Value,
 		task.Input.FileName, filter, items, backends, selection, params, progress, failure,
 		task.RecognizedNodes, task.ValidNodes, task.FilteredNodes, task.CreatedAt.UnixNano(), at.UnixNano())
 	if err != nil {
@@ -516,7 +540,7 @@ func nonNilStrings(in []string) []string {
 }
 
 func (s *Store) loadTask(id string) (*taskRecord, error) {
-	row := s.db.QueryRow(`SELECT id, user_id, rule_id, retry_of, state, input_kind, input_ref, input_file,
+	row := s.db.QueryRow(`SELECT id, group_id, user_id, rule_id, retry_of, state, input_kind, input_ref, input_file,
 		filter_json, items_json, backends_json, selection_json, params_json, progress_json, failure_json,
 		recognized, valid, filtered, created_at, updated_at
 		FROM tasks WHERE id = ?`, id)
@@ -528,7 +552,7 @@ func (s *Store) loadTask(id string) (*taskRecord, error) {
 		createdAt, updatedAt                    int64
 	)
 	task := model.Task{}
-	err := row.Scan(&task.ID, &task.UserID, &rec.RuleID, &rec.RetryOf, &state, &task.Input.Kind,
+	err := row.Scan(&task.ID, &rec.GroupID, &task.UserID, &rec.RuleID, &rec.RetryOf, &state, &task.Input.Kind,
 		&task.Input.Value, &task.Input.FileName, &filterJSON, &itemsJSON, &backendsJSON, &selectionJSON,
 		&paramsJSON, &progressJSON, &failureJSON, &task.RecognizedNodes, &task.ValidNodes, &task.FilteredNodes,
 		&createdAt, &updatedAt)
@@ -565,6 +589,16 @@ func (s *Store) loadTask(id string) (*taskRecord, error) {
 			return nil, err
 		}
 		task.Failure = &failure
+	}
+	var requested string
+	err = s.db.QueryRow("SELECT requested_limit FROM task_budget WHERE task_id=?", id).Scan(&requested)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if requested != "" {
+		if err = json.Unmarshal([]byte(requested), &rec.PerNodeLimit); err != nil {
+			return nil, err
+		}
 	}
 	rec.Task = task
 	if err := s.loadTaskInput(rec); err != nil {
@@ -651,21 +685,34 @@ func (s *Store) updateTask(rec *taskRecord, at time.Time) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`UPDATE tasks SET state = ?, input_kind = ?, input_ref = ?, input_file = ?,
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`UPDATE tasks SET state = ?, input_kind = ?, input_ref = ?, input_file = ?,
 		filter_json = ?, items_json = ?, backends_json = ?, selection_json = ?, params_json = ?,
 		progress_json = ?, failure_json = ?, recognized = ?, valid = ?, filtered = ?, updated_at = ?
 		WHERE id = ?`,
 		string(rec.Task.State), string(rec.Task.Input.Kind), rec.Task.Input.Value, rec.Task.Input.FileName,
 		filter, items, backends, selection, params, progress, failure, rec.Task.RecognizedNodes,
 		rec.Task.ValidNodes, rec.Task.FilteredNodes, at.UnixNano(), rec.Task.ID)
-	return err
+	if err != nil {
+		return err
+	}
+	if rec.Task.State.Terminal() {
+		if _, err = tx.Exec("UPDATE task_budget SET closed=1,uncertain=0 WHERE task_id=?", rec.Task.ID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
-func (s *Store) listTaskStatuses(userID string, admin bool) ([]model.TaskStatus, error) {
-	query := `SELECT id, state, progress_json, failure_json, updated_at, user_id FROM tasks`
-	args := []any{}
+func (s *Store) listTaskStatuses(userID string, admin bool, group string) ([]model.TaskStatus, error) {
+	query := `SELECT id, state, progress_json, failure_json, updated_at, user_id,created_at,group_id FROM tasks WHERE group_id=?`
+	args := []any{group}
 	if !admin {
-		query += ` WHERE user_id = ?`
+		query += ` AND user_id = ?`
 		args = append(args, userID)
 	}
 	query += ` ORDER BY created_at DESC`
@@ -677,16 +724,17 @@ func (s *Store) listTaskStatuses(userID string, admin bool) ([]model.TaskStatus,
 	var out []model.TaskStatus
 	for rows.Next() {
 		var (
-			status     model.TaskStatus
-			state      string
-			progress   string
-			failure    string
-			updatedAt  int64
-			taskUserID string
+			status    model.TaskStatus
+			state     string
+			progress  string
+			failure   string
+			updatedAt int64
+			createdAt int64
 		)
-		if err := rows.Scan(&status.TaskID, &state, &progress, &failure, &updatedAt, &taskUserID); err != nil {
+		if err := rows.Scan(&status.TaskID, &state, &progress, &failure, &updatedAt, &status.ActorID, &createdAt, &status.GroupID); err != nil {
 			return nil, err
 		}
+		status.CreatedAt = time.Unix(0, createdAt)
 		status.State = model.TaskState(state)
 		if err := json.Unmarshal([]byte(progress), &status.Progress); err != nil {
 			return nil, err
@@ -705,8 +753,8 @@ func (s *Store) listTaskStatuses(userID string, admin bool) ([]model.TaskStatus,
 }
 
 func (s *Store) listNonTerminalTasks() ([]string, error) {
-	rows, err := s.db.Query(`SELECT id FROM tasks WHERE state IN (?, ?) ORDER BY created_at`,
-		string(model.TaskPending), string(model.TaskRunning))
+	rows, err := s.db.Query(`SELECT id FROM tasks WHERE state IN (?, ?, ?) ORDER BY created_at`,
+		string(model.TaskPending), string(model.TaskRunning), string(model.TaskCanceling))
 	if err != nil {
 		return nil, err
 	}
@@ -923,7 +971,7 @@ func insertReceipt(tx *sql.Tx, receipt Receipt, at time.Time) (bool, error) {
 // ---------------------------------------------------------------------------
 // rules
 
-func (s *Store) putRule(rule Rule, at time.Time) error {
+func (s *Store) putRule(ctx context.Context, actor, action string, rule Rule, group Group, at time.Time) error {
 	filter, err := json.Marshal(rule.Filter)
 	if err != nil {
 		return err
@@ -940,18 +988,34 @@ func (s *Store) putRule(rule Rule, at time.Time) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO rules(id, owner_id, name, filter_json, items_json, backends_json, params_json, created_at, updated_at)
-		VALUES(?, `+canonicalUserSQL+`, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET name = excluded.name, filter_json = excluded.filter_json,
+	cap, err := json.Marshal(rule.PerNodeLimit)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = recheckScope(ctx, tx, actor, group); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO rules(id, group_id, per_node_limit, owner_id, name, filter_json, items_json, backends_json, params_json, created_at, updated_at)
+		VALUES(?, ?, ?, `+canonicalUserSQL+`, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET name = excluded.name, per_node_limit=excluded.per_node_limit, filter_json = excluded.filter_json,
 		items_json = excluded.items_json, backends_json = excluded.backends_json,
 		params_json = excluded.params_json, updated_at = excluded.updated_at`,
-		rule.ID, rule.OwnerID, rule.OwnerID, rule.Name, string(filter), string(items), string(backends), string(params),
+		rule.ID, rule.GroupID, string(cap), rule.OwnerID, rule.OwnerID, rule.Name, string(filter), string(items), string(backends), string(params),
 		rule.CreatedAt.UnixNano(), at.UnixNano())
 	if err != nil {
 		return err
 	}
-	rule.UpdatedAt = at
-	return nil
+	if group.ID != "" {
+		if err = auditIdentity(tx, at.UnixNano(), actor, group.ID, action, rule.ID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) loadRule(id string) (Rule, error) {
@@ -960,13 +1024,17 @@ func (s *Store) loadRule(id string) (Rule, error) {
 		filter, items, backends, params string
 		createdAt, updatedAt            int64
 	)
-	err := s.db.QueryRow(`SELECT id, owner_id, name, filter_json, items_json, backends_json, params_json,
+	var cap string
+	err := s.db.QueryRow(`SELECT id, group_id, per_node_limit, owner_id, name, filter_json, items_json, backends_json, params_json,
 		created_at, updated_at FROM rules WHERE id = ?`, id).
-		Scan(&rule.ID, &rule.OwnerID, &rule.Name, &filter, &items, &backends, &params, &createdAt, &updatedAt)
+		Scan(&rule.ID, &rule.GroupID, &cap, &rule.OwnerID, &rule.Name, &filter, &items, &backends, &params, &createdAt, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Rule{}, notFound("rule " + id)
 	}
 	if err != nil {
+		return Rule{}, err
+	}
+	if err = json.Unmarshal([]byte(cap), &rule.PerNodeLimit); err != nil {
 		return Rule{}, err
 	}
 	rule.CreatedAt = time.Unix(0, createdAt)
@@ -986,11 +1054,11 @@ func (s *Store) loadRule(id string) (Rule, error) {
 	return rule, nil
 }
 
-func (s *Store) listRules(ownerID string, admin bool) ([]Rule, error) {
-	query := `SELECT id FROM rules`
-	args := []any{}
+func (s *Store) listRules(ownerID string, admin bool, group string) ([]Rule, error) {
+	query := `SELECT id FROM rules WHERE group_id=?`
+	args := []any{group}
 	if !admin {
-		query += ` WHERE owner_id = ?`
+		query += ` AND owner_id = ?`
 		args = append(args, ownerID)
 	}
 	query += ` ORDER BY created_at DESC`

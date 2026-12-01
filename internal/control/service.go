@@ -31,6 +31,8 @@ type Config struct {
 	// AutoDispatch runs submitted tasks in the background. Tests set it false
 	// and call DispatchTask for deterministic execution.
 	AutoDispatch bool
+	// DeferStart lets the host register its backends and verifiers before recovery.
+	DeferStart bool
 	// TaskTimeout bounds one backend dispatch.
 	TaskTimeout time.Duration
 	// MaxAttempts bounds execution retries after a recovery check.
@@ -46,12 +48,18 @@ type Config struct {
 
 // Controller is the control service. It is safe for concurrent use.
 type Controller struct {
+	continuationBinder ContinuationBinder
+	activeDispatch     sync.Map
+	configMu           sync.RWMutex
+
 	store *Store
 	cfg   Config
 	now   func() time.Time
 
 	execMu    sync.Mutex
-	executors map[string]worker.Executor
+	executors map[string]*executorLease
+
+	closeErr error
 
 	dispatchMu sync.Mutex
 	taskLocks  map[string]*sync.Mutex
@@ -81,11 +89,12 @@ func New(cfg Config) (*Controller, error) {
 	}
 	c := &Controller{
 		store: store, cfg: cfg, now: now,
-		executors: map[string]worker.Executor{},
+		executors: map[string]*executorLease{},
 		taskLocks: map[string]*sync.Mutex{},
 		queue:     make(chan string, 256),
 		stopCh:    make(chan struct{}),
 	}
+	c.SetIdentityHistoryTransfer(transferTaskHistory)
 	for _, id := range cfg.Admins {
 		id = strings.TrimSpace(id)
 		if id == "" {
@@ -100,7 +109,7 @@ func New(cfg Config) (*Controller, error) {
 		_ = store.Close()
 		return nil, err
 	}
-	if cfg.AutoDispatch {
+	if cfg.AutoDispatch && !cfg.DeferStart {
 		c.Start()
 	}
 	return c, nil
@@ -120,7 +129,7 @@ func (c *Controller) seedBuiltinScripts() error {
 		// The sample script is available but switched off until an
 		// administrator enables it (R5).
 		descriptor.Enabled = false
-		if err := c.store.putScript(Script{Script: descriptor, Source: src.Source}, at); err != nil {
+		if err := c.store.putScript(Script{Script: descriptor, Source: src.Source}, at, "", ""); err != nil {
 			return err
 		}
 	}
@@ -133,16 +142,25 @@ func (c *Controller) Start() {
 		c.wg.Add(1)
 		go func() {
 			defer c.wg.Done()
+			ticker := time.NewTicker(2 * time.Second)
+			defer ticker.Stop()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() {
+				select {
+				case <-c.stopCh:
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
 			for {
 				select {
-				case taskID := <-c.queue:
-					if err := c.DispatchTask(context.Background(), taskID); err != nil {
-						// Persisted task state already carries the failure when
-						// possible; nothing else to do for a detached dispatch.
-						_ = err
-					}
-				case <-c.stopCh:
+				case <-ctx.Done():
 					return
+				case id := <-c.queue:
+					_ = c.DispatchTask(ctx, id)
+				case <-ticker.C:
+					_ = c.Recover(ctx)
 				}
 			}
 		}()
@@ -153,9 +171,16 @@ func (c *Controller) Start() {
 func (c *Controller) Close() error {
 	c.stopOnce.Do(func() {
 		close(c.stopCh)
+		c.wg.Wait()
+		c.execMu.Lock()
+		for _, e := range c.executors {
+			c.closeErr = errors.Join(c.closeErr, closeExecutor(e.exec))
+		}
+		c.executors = nil
+		c.execMu.Unlock()
+		c.closeErr = errors.Join(c.closeErr, c.store.Close())
 	})
-	c.wg.Wait()
-	return c.store.Close()
+	return c.closeErr
 }
 
 // Store exposes the persistence layer for maintenance and tests. It is not
@@ -230,7 +255,7 @@ func (c *Controller) CreateUser(ctx context.Context, actorID string, in UserInpu
 	if role != RoleAdmin && role != RoleUser {
 		return User{}, requestError(CodeInvalid, "unknown role %q", role)
 	}
-	if err := c.store.putUser(id, name, role, c.now()); err != nil {
+	if err := c.store.putUser(actorID, id, name, role, c.now()); err != nil {
 		return User{}, err
 	}
 	return c.store.loadUser(id)
@@ -264,7 +289,7 @@ func (c *Controller) Revoke(ctx context.Context, actorID, userID string) (User, 
 		// still reported so callers can show the current state.
 		return user, nil
 	}
-	if err := c.store.revoke(userID); err != nil {
+	if err := c.store.revoke(userID, actorID, c.now()); err != nil {
 		return User{}, err
 	}
 	return c.store.loadUser(userID)
@@ -275,6 +300,8 @@ func (c *Controller) Revoke(ctx context.Context, actorID, userID string) (User, 
 
 // RegisterBackend registers or updates a test backend (administrator only).
 func (c *Controller) RegisterBackend(ctx context.Context, actorID string, in BackendInput) (Backend, error) {
+	c.configMu.Lock()
+	defer c.configMu.Unlock()
 	if _, err := c.requireAdmin(actorID); err != nil {
 		return Backend{}, err
 	}
@@ -326,7 +353,7 @@ func (c *Controller) RegisterBackend(ctx context.Context, actorID string, in Bac
 	if backend.MaxConcurrentNodes <= 0 {
 		backend.MaxConcurrentNodes = 1
 	}
-	if err := c.store.putBackend(backend, now); err != nil {
+	if err := c.store.putBackend(backend, now, actorID); err != nil {
 		return Backend{}, err
 	}
 	c.invalidateExecutor(id)
@@ -387,6 +414,8 @@ func redactFailure(failure *model.Failure) *model.Failure {
 
 // Heartbeat records a backend state observation (administrator only).
 func (c *Controller) Heartbeat(ctx context.Context, actorID, backendID string, state model.BackendState, failure *model.Failure) (BackendView, error) {
+	c.configMu.Lock()
+	defer c.configMu.Unlock()
 	if _, err := c.requireAdmin(actorID); err != nil {
 		return BackendView{}, err
 	}
@@ -403,10 +432,9 @@ func (c *Controller) Heartbeat(ctx context.Context, actorID, backendID string, s
 	if state == model.BackendOnline || state == model.BackendDegraded {
 		backend.LastSeen = now
 	}
-	if err := c.store.putBackend(backend, now); err != nil {
+	if err := c.store.putBackend(backend, now, ""); err != nil {
 		return BackendView{}, err
 	}
-	c.invalidateExecutor(backendID)
 	return backendView(backend), nil
 }
 
@@ -435,6 +463,8 @@ func backendView(b Backend) BackendView {
 
 // AddScript registers a custom detection script (administrator only).
 func (c *Controller) AddScript(ctx context.Context, actorID string, in ScriptInput) (model.Script, error) {
+	c.configMu.Lock()
+	defer c.configMu.Unlock()
 	if _, err := c.requireAdmin(actorID); err != nil {
 		return model.Script{}, err
 	}
@@ -459,7 +489,7 @@ func (c *Controller) AddScript(ctx context.Context, actorID string, in ScriptInp
 		ItemID: in.ItemID, Timeout: time.Duration(in.TimeoutSeconds) * time.Second,
 		Source: "db:" + id,
 	}, Source: in.Source}
-	if err := c.store.putScript(script, now); err != nil {
+	if err := c.store.putScript(script, now, actorID, "script.configure"); err != nil {
 		return model.Script{}, err
 	}
 	return script.Script, nil
@@ -467,6 +497,8 @@ func (c *Controller) AddScript(ctx context.Context, actorID string, in ScriptInp
 
 // SetScriptEnabled is the administrator switch for one detection script.
 func (c *Controller) SetScriptEnabled(ctx context.Context, actorID, scriptID string, enabled bool) (model.Script, error) {
+	c.configMu.Lock()
+	defer c.configMu.Unlock()
 	if _, err := c.requireAdmin(actorID); err != nil {
 		return model.Script{}, err
 	}
@@ -475,7 +507,11 @@ func (c *Controller) SetScriptEnabled(ctx context.Context, actorID, scriptID str
 		return model.Script{}, err
 	}
 	script.Enabled = enabled
-	if err := c.store.putScript(script, c.now()); err != nil {
+	action := "script.disable"
+	if enabled {
+		action = "script.enable"
+	}
+	if err := c.store.putScript(script, c.now(), actorID, action); err != nil {
 		return model.Script{}, err
 	}
 	return script.Script, nil
@@ -693,41 +729,6 @@ func scriptsForExecution(ctx context.Context, rec *taskRecord, store *Store) ([]
 // ---------------------------------------------------------------------------
 // preview and submission
 
-// Preview imports an input and returns the selection screen (R1).
-func (c *Controller) Preview(ctx context.Context, actorID string, req PreviewRequest) (Preview, error) {
-	if _, err := c.requireAuthorized(actorID); err != nil {
-		return Preview{}, err
-	}
-	report := c.runImport(ctx, req.Input, req.Filter)
-	selection, unavailable, err := c.buildSelection(ctx, req.Items, req.Backends)
-	if err != nil {
-		return Preview{}, err
-	}
-	preview := Preview{
-		Input:       redactedInput(req.Input, model.InputKind(report.Kind)),
-		Recognized:  report.Recognized,
-		Valid:       report.Valid,
-		Filtered:    report.Filtered,
-		Selection:   selection,
-		Unavailable: unavailable,
-		Failures:    report.Failures,
-		Invalid:     report.Invalid,
-		Warnings:    report.Warnings,
-		Duplicates:  report.Duplicates,
-	}
-	for _, node := range report.Nodes {
-		preview.Nodes = append(preview.Nodes, NodeInfo{
-			InstanceID: node.InstanceID, Name: node.Name, Protocol: node.Protocol, Source: node.Source,
-		})
-	}
-	backends, err := c.backendViewsFor(ctx, req.Backends)
-	if err != nil {
-		return Preview{}, err
-	}
-	preview.Backends = backends
-	return preview, nil
-}
-
 func (c *Controller) backendViewsFor(ctx context.Context, ids []string) ([]BackendView, error) {
 	if len(ids) == 0 {
 		list, err := c.store.listBackends()
@@ -788,105 +789,6 @@ func (c *Controller) Submit(ctx context.Context, actorID string, req SubmitReque
 	return c.submit(ctx, actorID, req, "")
 }
 
-func (c *Controller) submit(ctx context.Context, actorID string, req SubmitRequest, retryOf string) (model.TaskStatus, error) {
-	if _, err := c.requireAuthorized(actorID); err != nil {
-		return model.TaskStatus{}, err
-	}
-	backends, err := c.validateBackends(req.Backends)
-	if err != nil {
-		return model.TaskStatus{}, err
-	}
-	params := Params{}
-	if req.Params != nil {
-		params = *req.Params
-	}
-	params = params.Normalized()
-
-	// First pass: reject explicitly unavailable items before doing network IO.
-	if _, unavailable, err := c.buildSelection(ctx, req.Items, req.Backends); err != nil {
-		return model.TaskStatus{}, err
-	} else if len(req.Items) > 0 && len(unavailable) > 0 {
-		return model.TaskStatus{}, &RequestError{
-			Code: CodeItemDisabled, Message: "selected test item is not available",
-			Details: unavailable,
-		}
-	}
-
-	report := c.runImport(ctx, req.Input, req.Filter)
-
-	// Re-check after the import: an administrator may have disabled a script
-	// while the user was on the selection screen.
-	selection, unavailable, err := c.buildSelection(ctx, req.Items, req.Backends)
-	if err != nil {
-		return model.TaskStatus{}, err
-	}
-	if len(req.Items) > 0 && len(unavailable) > 0 {
-		return model.TaskStatus{}, &RequestError{
-			Code: CodeItemDisabled, Message: "selected test item is not available",
-			Details: unavailable,
-		}
-	}
-	if len(selection.Selected) == 0 {
-		return model.TaskStatus{}, requestError(CodeInvalid, "no test items selected")
-	}
-	// Final authorization check immediately before the enqueue.
-	if ok, err := c.store.authorized(actorID); err != nil {
-		return model.TaskStatus{}, err
-	} else if !ok {
-		return model.TaskStatus{}, &RequestError{Code: CodeForbidden, Message: "test authorization was revoked"}
-	}
-
-	now := c.now()
-	taskID := newID("task")
-	actualKind := model.InputKind(report.Kind)
-	if actualKind == "" {
-		actualKind = req.Input.Kind
-	}
-	task := model.Task{
-		ID: taskID, UserID: actorID,
-		Input: redactedInput(req.Input, actualKind), Filter: req.Filter,
-		Items: selection.Selected, Backends: backends, Selection: selection,
-		State: model.TaskPending, CreatedAt: now, UpdatedAt: now,
-		RecognizedNodes: report.Recognized, ValidNodes: report.Valid, FilteredNodes: report.Filtered,
-	}
-	failure := importTaskFailure(report, taskID)
-	if len(report.Nodes) == 0 || report.Failed() {
-		task.State = model.TaskFailed
-		task.Failure = failure
-	}
-	if task.State == model.TaskFailed && task.Failure == nil {
-		task.Failure = &model.Failure{
-			Code: "task_failed", Owner: model.OwnerTask, TaskID: taskID,
-			Message: "no usable nodes were imported",
-		}
-	}
-	allScripts, err := c.store.listScripts()
-	if err != nil {
-		return model.TaskStatus{}, err
-	}
-	rec := &taskRecord{
-		Task: task, RuleID: req.RuleID, RetryOf: retryOf,
-		Input: req.Input, Nodes: report.Nodes,
-		Scripts: frozenScripts(allScripts, selection), Params: params,
-	}
-	tx, err := c.store.db.Begin()
-	if err != nil {
-		return model.TaskStatus{}, err
-	}
-	if err := c.store.insertTask(tx, rec, now); err != nil {
-		_ = tx.Rollback()
-		return model.TaskStatus{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return model.TaskStatus{}, err
-	}
-	if task.State == model.TaskPending && c.cfg.AutoDispatch {
-		c.Start()
-		c.enqueue(task.ID)
-	}
-	return statusOf(rec), nil
-}
-
 func importTaskFailure(report *importer.Report, taskID string) *model.Failure {
 	if len(report.Failures) > 0 {
 		failure := report.Failures[0]
@@ -906,13 +808,13 @@ func (c *Controller) enqueue(taskID string) {
 	select {
 	case c.queue <- taskID:
 	default:
-		go func() { _ = c.DispatchTask(context.Background(), taskID) }()
+		// The durable recovery scan picks up a full queue.
 	}
 }
 
 func statusOf(rec *taskRecord) model.TaskStatus {
 	return model.TaskStatus{
-		TaskID: rec.Task.ID, State: rec.Task.State, Progress: rec.Task.Progress,
+		TaskID: rec.Task.ID, GroupID: rec.GroupID, ActorID: rec.Task.UserID, CreatedAt: rec.Task.CreatedAt, State: rec.Task.State, Progress: rec.Task.Progress,
 		Failure: rec.Task.Failure, UpdatedAt: rec.Task.UpdatedAt,
 	}
 }
@@ -920,24 +822,9 @@ func statusOf(rec *taskRecord) model.TaskStatus {
 // ---------------------------------------------------------------------------
 // reading tasks
 
-func (c *Controller) viewTask(actorID, taskID string) (*taskRecord, error) {
-	user, err := c.requireUser(actorID)
-	if err != nil {
-		return nil, err
-	}
-	rec, err := c.store.loadTask(taskID)
-	if err != nil {
-		return nil, err
-	}
-	if user.Role != RoleAdmin && rec.Task.UserID != user.ID {
-		return nil, &RequestError{Code: CodeForbidden, Message: "task belongs to another user"}
-	}
-	return rec, nil
-}
-
 // Status returns task lifecycle state to its owner or an administrator.
 func (c *Controller) Status(ctx context.Context, actorID, taskID string) (model.TaskStatus, error) {
-	rec, err := c.viewTask(actorID, taskID)
+	rec, err := c.viewTask(ctx, actorID, taskID)
 	if err != nil {
 		return model.TaskStatus{}, err
 	}
@@ -946,19 +833,12 @@ func (c *Controller) Status(ctx context.Context, actorID, taskID string) (model.
 
 // Tasks lists the caller's tasks (all tasks for administrators).
 func (c *Controller) Tasks(ctx context.Context, actorID string) ([]model.TaskStatus, error) {
-	user, err := c.requireUser(actorID)
-	if err != nil {
-		return nil, err
-	}
-	if user.Role != RoleAdmin && !user.Authorized {
-		return nil, &RequestError{Code: CodeForbidden, Message: "user is not authorized to view tasks"}
-	}
-	return c.store.listTaskStatuses(user.ID, user.Role == RoleAdmin)
+	return c.ScopedTasks(ctx, actorID, "")
 }
 
 // Result returns the structured result shared with the report renderer (R3).
 func (c *Controller) Result(ctx context.Context, actorID, taskID string) (TaskResult, error) {
-	rec, err := c.viewTask(actorID, taskID)
+	rec, err := c.viewTask(ctx, actorID, taskID)
 	if err != nil {
 		return TaskResult{}, err
 	}
@@ -981,13 +861,17 @@ func (c *Controller) Result(ctx context.Context, actorID, taskID string) (TaskRe
 		nodeOrder[i] = node.InstanceID
 		nodeNames[node.InstanceID] = node.Name
 	}
-	result := TaskResult{
+	keys, err := c.nodeKeys(ctx, rec)
+	if err != nil {
+		return TaskResult{}, err
+	}
+	result := TaskResult{NodeKeys: keys, ActorID: rec.Task.UserID, GroupID: rec.GroupID, CreatedAt: rec.Task.CreatedAt,
 		ResultSet: model.ResultSet{
 			TaskID: taskID, State: rec.Task.State, NodeOrder: nodeOrder, NodeNames: nodeNames,
 			SelectedItems: append([]string(nil), rec.Task.Selection.Selected...),
 			Backends:      append([]string(nil), rec.Task.Backends...),
 			Selection:     rec.Task.Selection,
-			Measurements:  measurements, Failure: rec.Task.Failure, GeneratedAt: c.now(),
+			Measurements:  measurements, Failure: rec.Task.Failure, GeneratedAt: rec.Task.UpdatedAt,
 		},
 		ScriptRuns: scriptRuns,
 	}
@@ -1034,8 +918,15 @@ func sortMeasurements(list []model.Measurement, nodes []model.ProxyNode, selecti
 
 // SaveRule stores reusable filter, item, speed and backend parameters (R4).
 func (c *Controller) SaveRule(ctx context.Context, actorID string, in RuleInput) (Rule, error) {
-	if _, err := c.requireAuthorized(actorID); err != nil {
+	actorID, g, err := c.scopeActor(ctx, actorID, in.GroupID, in.GroupID != "")
+	if err != nil {
 		return Rule{}, err
+	}
+	if err = checkBackends(g, in.Backends); err != nil {
+		return Rule{}, err
+	}
+	if in.PerNodeLimit != nil && (in.PerNodeLimit.DownloadBytes < 0 || in.PerNodeLimit.UploadBytes < 0) {
+		return Rule{}, requestError(CodeInvalid, "payload limits must be non-negative")
 	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
@@ -1059,11 +950,23 @@ func (c *Controller) SaveRule(ctx context.Context, actorID string, in RuleInput)
 	params = params.Normalized()
 	now := c.now()
 	rule := Rule{
-		ID: newID("rule"), OwnerID: actorID, Name: name,
+		ID: newID("rule"), GroupID: in.GroupID, PerNodeLimit: in.PerNodeLimit, OwnerID: actorID, Name: name,
 		Filter: in.Filter, Items: selection.Selected, Backends: backends,
 		Params: params, CreatedAt: now, UpdatedAt: now,
 	}
-	if err := c.store.putRule(rule, now); err != nil {
+	action := "rule.create"
+	if in.ID != "" {
+		old, err := c.store.loadRule(in.ID)
+		if err != nil {
+			return Rule{}, err
+		}
+		if old.GroupID != in.GroupID || (old.GroupID == "" && old.OwnerID != actorID) {
+			return Rule{}, requestError(CodeForbidden, "rule is outside your scope")
+		}
+		rule.ID, rule.OwnerID, rule.CreatedAt = old.ID, old.OwnerID, old.CreatedAt
+		action = "rule.update"
+	}
+	if err := c.store.putRule(ctx, actorID, action, rule, g, now); err != nil {
 		return Rule{}, err
 	}
 	return c.store.loadRule(rule.ID)
@@ -1071,29 +974,18 @@ func (c *Controller) SaveRule(ctx context.Context, actorID string, in RuleInput)
 
 // Rules lists the caller's rules (all rules for administrators).
 func (c *Controller) Rules(ctx context.Context, actorID string) ([]Rule, error) {
-	user, err := c.requireAuthorized(actorID)
-	if err != nil {
-		return nil, err
-	}
-	return c.store.listRules(user.ID, user.Role == RoleAdmin)
+	return c.ScopedRules(ctx, actorID, "")
 }
 
 // SubmitRule creates a task from a saved rule and a new input.
 func (c *Controller) SubmitRule(ctx context.Context, actorID, ruleID string, in InputRequest) (model.TaskStatus, error) {
-	user, err := c.requireAuthorized(actorID)
+	rule, err := c.visibleRule(ctx, actorID, ruleID)
 	if err != nil {
 		return model.TaskStatus{}, err
-	}
-	rule, err := c.store.loadRule(ruleID)
-	if err != nil {
-		return model.TaskStatus{}, err
-	}
-	if user.Role != RoleAdmin && rule.OwnerID != user.ID {
-		return model.TaskStatus{}, &RequestError{Code: CodeForbidden, Message: "rule belongs to another user"}
 	}
 	params := rule.Params
 	return c.Submit(ctx, actorID, SubmitRequest{
-		Input: in, Filter: rule.Filter, Items: rule.Items, Backends: rule.Backends,
+		GroupID: rule.GroupID, PerNodeLimit: rule.PerNodeLimit, Input: in, Filter: rule.Filter, Items: rule.Items, Backends: rule.Backends,
 		Params: &params, RuleID: rule.ID,
 	})
 }
@@ -1102,13 +994,13 @@ func (c *Controller) SubmitRule(ctx context.Context, actorID, ruleID string, in 
 // conditions (R4). Import errors are recorded on the new task so a now-invalid
 // subscription is visible.
 func (c *Controller) Retest(ctx context.Context, actorID, taskID string) (model.TaskStatus, error) {
-	rec, err := c.viewTask(actorID, taskID)
+	rec, err := c.actionTask(ctx, actorID, taskID, false)
 	if err != nil {
 		return model.TaskStatus{}, err
 	}
 	params := rec.Params
 	return c.submit(ctx, actorID, SubmitRequest{
-		Input: rec.Input, Filter: rec.Task.Filter, Items: rec.Task.Selection.Selected,
+		GroupID: rec.GroupID, PerNodeLimit: rec.PerNodeLimit, Input: rec.Input, Filter: rec.Task.Filter, Items: rec.Task.Selection.Selected,
 		Backends: rec.Task.Backends, Params: &params, RuleID: rec.RuleID,
 	}, rec.Task.ID)
 }
@@ -1127,18 +1019,56 @@ func (c *Controller) taskLock(taskID string) *sync.Mutex {
 	return lock
 }
 
-func (c *Controller) invalidateExecutor(backendID string) {
-	c.execMu.Lock()
-	defer c.execMu.Unlock()
-	delete(c.executors, backendID)
+type executorLease struct {
+	exec    worker.Executor
+	refs    int
+	retired bool
 }
 
-func (c *Controller) executorFor(backend Backend) (worker.Executor, error) {
+func closeExecutor(e worker.Executor) error {
+	if closer, ok := e.(interface{ Close() error }); ok {
+		return closer.Close()
+	}
+	return nil
+}
+func (c *Controller) invalidateExecutor(id string) {
 	c.execMu.Lock()
 	defer c.execMu.Unlock()
-	if executor, ok := c.executors[backend.ID]; ok {
-		return executor, nil
+	lease := c.executors[id]
+	delete(c.executors, id)
+	if lease != nil {
+		lease.retired = true
+		if lease.refs == 0 {
+			_ = closeExecutor(lease.exec)
+		}
 	}
+}
+func (c *Controller) acquire(backend Backend) (worker.Executor, func(), error) {
+	c.execMu.Lock()
+	defer c.execMu.Unlock()
+	if c.executors == nil {
+		return nil, nil, errors.New("controller closed")
+	}
+	lease := c.executors[backend.ID]
+	if lease == nil {
+		exec, err := c.buildExecutor(backend)
+		if err != nil {
+			return nil, nil, err
+		}
+		lease = &executorLease{exec: exec}
+		c.executors[backend.ID] = lease
+	}
+	lease.refs++
+	return lease.exec, func() {
+		c.execMu.Lock()
+		defer c.execMu.Unlock()
+		lease.refs--
+		if lease.refs == 0 && lease.retired {
+			_ = closeExecutor(lease.exec)
+		}
+	}, nil
+}
+func (c *Controller) buildExecutor(backend Backend) (worker.Executor, error) {
 	var (
 		executor worker.Executor
 		err      error
@@ -1148,8 +1078,12 @@ func (c *Controller) executorFor(backend Backend) (worker.Executor, error) {
 	} else {
 		switch backend.Kind {
 		case model.BackendLocal:
+			stateDir := ""
+			if c.cfg.Path != "" && c.cfg.Path != ":memory:" && !strings.HasPrefix(c.cfg.Path, "file:") {
+				stateDir = c.cfg.Path + ".workers"
+			}
 			executor = worker.NewLocalExecutor(worker.LocalOptions{
-				BackendID: backend.ID, Targets: backend.Targets, BaseURL: backend.BaseURL,
+				StateDir: stateDir, BackendID: backend.ID, Targets: backend.Targets, BaseURL: backend.BaseURL,
 				MaxConcurrentNodes: backend.MaxConcurrentNodes,
 			})
 		case model.BackendRemote:
@@ -1163,211 +1097,12 @@ func (c *Controller) executorFor(backend Backend) (worker.Executor, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.executors[backend.ID] = executor
 	return executor, nil
 }
 
-// DispatchTask executes every pending backend of one task. Backends already in
-// a terminal state are skipped; a running attempt is checked against the
-// executor before any retry.
-func (c *Controller) DispatchTask(ctx context.Context, taskID string) error {
-	lock := c.taskLock(taskID)
-	lock.Lock()
-	defer lock.Unlock()
-
-	rec, err := c.store.loadTask(taskID)
-	if err != nil {
-		return err
-	}
-	if rec.Task.State.Terminal() {
-		return nil
-	}
-	user, err := c.requireUser(rec.Task.UserID)
-	if err != nil {
-		return err
-	}
-	if !user.Authorized {
-		failure := &model.Failure{
-			Code: "permission_revoked", Owner: model.OwnerTask, TaskID: taskID,
-			Message: "test authorization was revoked before the task was dispatched",
-		}
-		rec.Task.State = model.TaskFailed
-		rec.Task.Failure = failure
-		rec.Task.UpdatedAt = c.now()
-		if err := c.store.updateTask(rec, c.now()); err != nil {
-			return err
-		}
-		return nil
-	}
-	if len(rec.Nodes) == 0 {
-		if rec.Task.Failure == nil {
-			rec.Task.Failure = &model.Failure{
-				Code: importer.CodeEmptyNodeSet, Owner: model.OwnerInput, TaskID: taskID,
-				Message: "no usable nodes were imported",
-			}
-		}
-		rec.Task.State = model.TaskFailed
-		rec.Task.UpdatedAt = c.now()
-		return c.store.updateTask(rec, c.now())
-	}
-
-	runs, err := c.store.loadBackendRuns(taskID)
-	if err != nil {
-		return err
-	}
-	scripts, err := scriptsForExecution(ctx, rec, c.store)
-	if err != nil {
-		return err
-	}
-
-	for _, backendID := range rec.Task.Backends {
-		run := runs[backendID]
-		switch run.State {
-		case RunCompleted, RunPartial, RunFailed, RunOffline:
-			continue
-		}
-		backend, err := c.store.loadBackend(backendID)
-		if err != nil {
-			failure := &model.Failure{
-				Code: "backend_unknown", Owner: model.OwnerBackend, TaskID: taskID, BackendID: backendID,
-				Message: "registered backend is missing",
-			}
-			_ = c.store.setBackendRun(taskID, backendID, RunFailed, run.Attempt, failure, c.now())
-			continue
-		}
-		if backend.State == model.BackendOffline {
-			failure := &model.Failure{
-				Code: CodeBackendOffline, Owner: model.OwnerBackend, TaskID: taskID, BackendID: backendID,
-				Message: "backend is offline",
-			}
-			_ = c.store.setBackendRun(taskID, backendID, RunOffline, run.Attempt, failure, c.now())
-			continue
-		}
-		if backend.Kind == model.BackendLocal {
-			if problems := validateBackendTargets(backend.Targets); len(problems) > 0 {
-				failure := &model.Failure{
-					Code: "invalid_targets", Owner: model.OwnerBackend, TaskID: taskID, BackendID: backendID,
-					Message: importer.Redact(strings.Join(problems, "; ")),
-				}
-				_ = c.store.setBackendRun(taskID, backendID, RunFailed, run.Attempt, failure, c.now())
-				continue
-			}
-		}
-		executor, err := c.executorFor(backend)
-		if err != nil {
-			failure := &model.Failure{
-				Code: "executor_unavailable", Owner: model.OwnerBackend, TaskID: taskID, BackendID: backendID,
-				Message: importer.Redact(err.Error()),
-			}
-			_ = c.store.setBackendRun(taskID, backendID, RunFailed, run.Attempt, failure, c.now())
-			continue
-		}
-		if run.State == RunRunning && run.Attempt > 0 {
-			status, statusErr := executor.Status(ctx, taskID, backendID, run.Attempt)
-			if statusErr == nil {
-				switch status.State {
-				case worker.ExecRunning, worker.ExecPending:
-					continue
-				case worker.ExecCompleted:
-					if status.Result == nil {
-						// The attempt finished but the result is not available.
-						// Retry with a new attempt (bounded by MaxAttempts)
-						// rather than pretending the backend produced nothing.
-						break
-					}
-					receipt := receiptFromResult(*status.Result, taskID, backendID, run.Attempt)
-					if _, applyErr := c.applyReceiptLocked(ctx, receipt); applyErr != nil {
-						return applyErr
-					}
-					continue
-				case worker.ExecFailed:
-					failure := status.Failure
-					if failure == nil {
-						failure = &model.Failure{
-							Code: "executor_failed", Owner: model.OwnerBackend, TaskID: taskID, BackendID: backendID,
-							Message: "executor reported failure",
-						}
-					}
-					_ = c.store.setBackendRun(taskID, backendID, RunFailed, run.Attempt, failure, c.now())
-					continue
-				}
-			}
-			// Unknown or unreachable: retry with a new attempt.
-		}
-		attempt := run.Attempt + 1
-		if attempt > c.cfg.MaxAttempts {
-			failure := &model.Failure{
-				Code: "attempts_exhausted", Owner: model.OwnerBackend, TaskID: taskID, BackendID: backendID,
-				Message: fmt.Sprintf("backend exceeded %d execution attempts", c.cfg.MaxAttempts),
-			}
-			_ = c.store.setBackendRun(taskID, backendID, RunFailed, run.Attempt, failure, c.now())
-			continue
-		}
-		if err := c.store.setBackendRun(taskID, backendID, RunRunning, attempt, nil, c.now()); err != nil {
-			return err
-		}
-		if rec.Task.State != model.TaskRunning {
-			rec.Task.State = model.TaskRunning
-			rec.Task.Failure = nil
-			rec.Task.UpdatedAt = c.now()
-			if err := c.store.updateTask(rec, c.now()); err != nil {
-				return err
-			}
-		}
-		execReq := worker.ExecRequest{
-			TaskID: taskID, BackendID: backendID, Attempt: attempt,
-			Nodes: rec.Nodes, Selection: rec.Task.Selection, Scripts: scripts,
-			Params: rec.Params, MaxConcurrentNodes: backend.MaxConcurrentNodes,
-		}
-		runCtx, cancel := context.WithTimeout(ctx, c.cfg.TaskTimeout)
-		result, runErr := executor.Run(runCtx, execReq)
-		cancel()
-		if runErr != nil {
-			result = worker.ExecResult{
-				TaskID: taskID, BackendID: backendID, Attempt: attempt,
-				Failure: &model.Failure{
-					Code: "executor_error", Owner: model.OwnerBackend, TaskID: taskID, BackendID: backendID,
-					Message: importer.Redact(runErr.Error()), Retryable: true,
-				},
-			}
-		}
-		result.TaskID, result.BackendID, result.Attempt = taskID, backendID, attempt
-		if result.Failure == nil && len(result.Measurements) == 0 {
-			result.Failure = &model.Failure{
-				Code: "backend_no_results", Owner: model.OwnerBackend, TaskID: taskID, BackendID: backendID,
-				Message: "backend returned neither measurements nor a failure",
-			}
-		}
-		receipt := Receipt{
-			TaskID: taskID, BackendID: backendID, Attempt: attempt,
-			Measurements: result.Measurements, ScriptRuns: result.ScriptRuns,
-			Failure: result.Failure, Final: true,
-		}
-		if _, err := c.applyReceiptLocked(ctx, receipt); err != nil {
-			return err
-		}
-		if err := c.aggregateTaskLocked(ctx, taskID); err != nil {
-			return err
-		}
-	}
-	return c.aggregateTaskLocked(ctx, taskID)
-}
-
 func receiptFromResult(result worker.ExecResult, fallbackTaskID, fallbackBackendID string, fallbackAttempt int) Receipt {
-	attempt := result.Attempt
-	if attempt == 0 {
-		attempt = fallbackAttempt
-	}
-	taskID := result.TaskID
-	if taskID == "" {
-		taskID = fallbackTaskID
-	}
-	backendID := result.BackendID
-	if backendID == "" {
-		backendID = fallbackBackendID
-	}
 	return Receipt{
-		TaskID: taskID, BackendID: backendID, Attempt: attempt,
+		TaskID: fallbackTaskID, BackendID: fallbackBackendID, Attempt: fallbackAttempt, Usage: result.Usage, Sequence: result.Sequence,
 		Measurements: result.Measurements, ScriptRuns: result.ScriptRuns,
 		Failure: result.Failure, Final: true,
 	}
@@ -1392,7 +1127,7 @@ func (c *Controller) ApplyReceipt(ctx context.Context, receipt Receipt) (bool, e
 	if err != nil {
 		return false, err
 	}
-	if applied && receipt.Final {
+	if applied {
 		if err := c.aggregateTaskLocked(ctx, receipt.TaskID); err != nil {
 			return true, err
 		}
@@ -1451,6 +1186,13 @@ func (c *Controller) applyReceiptLocked(ctx context.Context, receipt Receipt) (b
 		// stale delivery cannot slip through.
 		run := runs[receipt.BackendID]
 		if err := setBackendRunTx(tx, receipt.TaskID, receipt.BackendID, run.State, receipt.Attempt, run.Failure, c.now()); err != nil {
+			_ = tx.Rollback()
+			return false, err
+		}
+	}
+	if receipt.Sequence > 0 {
+		fresh, err := applyUsage(tx, receipt)
+		if err != nil || !fresh {
 			_ = tx.Rollback()
 			return false, err
 		}
@@ -1528,14 +1270,16 @@ func (c *Controller) aggregateTaskLocked(ctx context.Context, taskID string) err
 	plannedPerBackend := len(rec.Nodes) * len(selected)
 	progress := model.Progress{}
 	anyActive := false
+	anyStarted := false
 	anyResults := false
 	anyObserved := false
 	anyPartial := false
 	var failures []*model.Failure
 	for _, backendID := range rec.Task.Backends {
 		run := runs[backendID]
+		anyStarted = anyStarted || run.Attempt > 0
 		switch run.State {
-		case RunPending, RunRunning:
+		case RunPending, RunRunning, RunReconciling:
 			anyActive = true
 		case RunPartial:
 			anyPartial = true
@@ -1580,6 +1324,12 @@ func (c *Controller) aggregateTaskLocked(ctx context.Context, taskID string) err
 	rec.Task.Progress = progress
 	rec.Task.UpdatedAt = c.now()
 	switch {
+	case rec.Task.State == model.TaskCanceling:
+		if !anyActive {
+			rec.Task.State = model.TaskCanceled
+		}
+	case anyActive && !anyStarted:
+		rec.Task.State = model.TaskPending
 	case anyActive:
 		rec.Task.State = model.TaskRunning
 	case !anyResults && !anyObserved:

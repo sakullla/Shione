@@ -1,0 +1,473 @@
+package control
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/importer"
+	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/worker"
+)
+
+const draftLife = 24 * time.Hour
+
+type draftSnapshot struct {
+	Request        PreviewRequest
+	Preview        Preview
+	Nodes          []model.ProxyNode
+	Stamp          string
+	Caps           map[string]model.PayloadBytes
+	Strict         bool
+	RetryOf        string
+	RuleID         string
+	ImportWarnings []string
+}
+
+func (c *Controller) BootstrapAdministrator(ctx context.Context) (string, error) {
+	var actor string
+	err := c.store.db.QueryRowContext(ctx, "SELECT u.id FROM users u JOIN credentials cr ON cr.user_id=u.id WHERE u.role=? ORDER BY u.created_at,u.id LIMIT 1", RoleAdmin).Scan(&actor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", errors.New("no independent administrator; run tideecho -init-admin first")
+	}
+	return actor, err
+}
+
+func (c *Controller) Preview(ctx context.Context, actor string, r PreviewRequest) (Preview, error) {
+	return c.savePreview(ctx, actor, r, "", "")
+}
+func (c *Controller) savePreview(ctx context.Context, actor string, r PreviewRequest, rule, retry string) (Preview, error) {
+	actor, g, err := c.scopeActor(ctx, actor, r.GroupID, false)
+	if err != nil {
+		return Preview{}, err
+	}
+	if err = checkBackends(g, r.Backends); err != nil {
+		return Preview{}, err
+	}
+	if len(r.Backends) > 0 {
+		r.Backends, err = c.validateBackends(r.Backends)
+		if err != nil {
+			return Preview{}, err
+		}
+	}
+	if r.DraftID != "" {
+		old, task, err := c.loadDraft(ctx, actor, r.DraftID)
+		if err != nil {
+			return Preview{}, err
+		}
+		if task != "" || old.Preview.Revision != r.Revision || old.Request.GroupID != r.GroupID {
+			return Preview{}, requestError(CodeConflict, "draft has changed; open the current preview")
+		}
+		if r.Input.Value == "" {
+			r.Input = old.Request.Input
+		}
+		if r.ContinuationID != "" && r.ContinuationID != old.Request.ContinuationID {
+			return Preview{}, requestError(CodeInvalid, "draft origin cannot change")
+		}
+		r.ContinuationID = old.Request.ContinuationID
+		rule, retry = old.RuleID, old.RetryOf
+	}
+	if r.Input.Value == "" {
+		return Preview{}, requestError(CodeInvalid, "input required")
+	}
+	report := c.runImport(ctx, r.Input, r.Filter)
+	d := draftSnapshot{Request: r, Nodes: report.Nodes, ImportWarnings: slices.Clone(report.Warnings), RuleID: rule, RetryOf: retry}
+	d.Preview = Preview{Input: redactedInput(r.Input, model.InputKind(report.Kind)), Recognized: report.Recognized, Valid: report.Valid, Filtered: report.Filtered,
+		Failures: report.Failures, Invalid: report.Invalid, Warnings: report.Warnings, Duplicates: report.Duplicates, GroupID: r.GroupID, Filter: r.Filter, SelectedBackends: r.Backends, PerNodeLimit: r.PerNodeLimit}
+	for _, node := range report.Nodes {
+		d.Preview.Nodes = append(d.Preview.Nodes, NodeInfo{InstanceID: node.InstanceID, Name: node.Name, Protocol: node.Protocol, Source: node.Source})
+	}
+	if err := c.materialize(ctx, actor, g, &d); err != nil {
+		return Preview{}, err
+	}
+	if r.DraftID == "" {
+		d.Preview.DraftID = newID("draft")
+		d.Preview.Revision = 1
+	} else {
+		d.Preview.DraftID = r.DraftID
+		d.Preview.Revision = r.Revision + 1
+	}
+	err = c.storeDraft(ctx, actor, &d, r.Revision)
+	return d.Preview, err
+}
+func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *draftSnapshot) error {
+	r := d.Request
+	p := &d.Preview
+	ids := r.Backends
+	if len(ids) == 0 && r.GroupID != "" {
+		ids = g.Policy.Backends
+	}
+	var err error
+	if r.GroupID != "" && len(ids) == 0 {
+		p.Backends = []BackendView{}
+	} else {
+		p.Backends, err = c.backendViewsFor(ctx, ids)
+		if err != nil {
+			return err
+		}
+	}
+	if g.ID != "" && len(ids) == 0 {
+		p.Selection, p.Unavailable = model.ItemSelection{}, slices.Clone(r.Items)
+	} else {
+		p.Selection, p.Unavailable, err = c.buildSelection(ctx, r.Items, ids)
+	}
+	if err != nil {
+		return err
+	}
+	p.Params = Params{}
+	if r.Params != nil {
+		p.Params = *r.Params
+	}
+	p.Params = p.Params.Normalized()
+	if r.PerNodeLimit != nil && (r.PerNodeLimit.DownloadBytes < 0 || r.PerNodeLimit.UploadBytes < 0) {
+		return requestError(CodeInvalid, "payload limits must be non-negative")
+	}
+	limits := g.Policy.Limits
+	if r.GroupID == "" {
+		limits, err = personalLimits(ctx, c.store.db, actor)
+		if err != nil {
+			return err
+		}
+	}
+	p.Usage, err = readUsage(ctx, c.store.db, c.now(), actor, r.GroupID, limits, false)
+	if err != nil {
+		return err
+	}
+	down, up := slices.Contains(p.Selection.Selected, engine.ItemDownload), slices.Contains(p.Selection.Selected, engine.ItemUpload)
+	d.Strict = (down || up) && (r.PerNodeLimit != nil || r.GroupID != "" || (down && limits.DownloadBytes >= 0) || (up && limits.UploadBytes >= 0))
+	p.Estimate = GroupLimits{}
+	if len(d.Nodes) > 0 && len(p.Selection.Selected) > 0 {
+		p.Estimate.Tasks = 1
+	}
+	d.Caps = make(map[string]model.PayloadBytes)
+	p.Restrictions = nil
+	p.Warnings = slices.Clone(d.ImportWarnings)
+	digest := sha256.New()
+	for _, id := range r.Backends {
+		b, err := c.store.loadBackend(id)
+		if err != nil {
+			return err
+		}
+		info := struct {
+			ID            string
+			State         model.BackendState
+			Kind          model.BackendKind
+			Address       string
+			Targets       []engine.Target
+			BaseURL       string
+			MaxConcurrent int
+		}{b.ID, b.State, b.Kind, b.Address, b.Targets, b.BaseURL, b.MaxConcurrentNodes}
+		if err = json.NewEncoder(digest).Encode(info); err != nil {
+			return err
+		}
+		cap := model.PayloadBytes{}
+		if down {
+			cap.DownloadBytes = engine.DefaultDownloadBytes
+		}
+		if up {
+			cap.UploadBytes = engine.DefaultUploadBytes
+		}
+		needDownload, needUpload := down, up
+		for _, target := range b.Targets {
+			if !target.ValidURL() {
+				continue
+			}
+			switch {
+			case needDownload && target.Purpose == engine.PurposeDownload:
+				needDownload = false
+				if target.SizeBytes > 0 {
+					cap.DownloadBytes = target.SizeBytes
+				}
+			case needUpload && target.Purpose == engine.PurposeUpload:
+				needUpload = false
+				if target.SizeBytes > 0 {
+					cap.UploadBytes = target.SizeBytes
+				}
+			}
+		}
+		if r.PerNodeLimit != nil {
+			cap.UploadBytes = min(cap.UploadBytes, r.PerNodeLimit.UploadBytes)
+			cap.DownloadBytes = min(cap.DownloadBytes, r.PerNodeLimit.DownloadBytes)
+		}
+		if len(d.Nodes) > 0 {
+			n := int64(len(d.Nodes))
+			if cap.UploadBytes > (math.MaxInt64-p.Estimate.UploadBytes)/n || cap.DownloadBytes > (math.MaxInt64-p.Estimate.DownloadBytes)/n {
+				return requestError(CodeInvalid, "payload limit is too large")
+			}
+			p.Estimate.UploadBytes += n * cap.UploadBytes
+			p.Estimate.DownloadBytes += n * cap.DownloadBytes
+		}
+		d.Caps[id] = cap
+		if down || up {
+			exec, release, e := c.acquire(b)
+			if e == nil {
+				defer release()
+			}
+			m, ok := exec.(worker.ManagedExecutor)
+			caps := worker.Capabilities{}
+			if ok && e == nil {
+				timeout, cancel := context.WithTimeout(ctx, 3*time.Second)
+				caps, e = m.Capabilities(timeout)
+				cancel()
+			}
+			if d.Strict && (!ok || e != nil || !caps.Durable || !caps.Metered || !caps.Cancellation) {
+				p.Restrictions = append(p.Restrictions, id+": verified metering, cancellation and durable execution required")
+			} else if !d.Strict && (!ok || e != nil || !caps.Metered || !caps.Cancellation) {
+				warning := id + ": legacy backend cannot verify payload usage or stop an active test"
+				if !slices.Contains(p.Warnings, warning) {
+					p.Warnings = append(p.Warnings, warning)
+				}
+			}
+		}
+	}
+	if err = json.NewEncoder(digest).Encode(p.Selection); err != nil {
+		return err
+	}
+	scripts, err := c.store.listScripts()
+	if err != nil {
+		return err
+	}
+	for _, s := range frozenScripts(scripts, p.Selection) {
+		fmt.Fprintln(digest, s.Source)
+	}
+	if err = json.NewEncoder(digest).Encode([]any{d.Caps, p.Restrictions, p.Warnings, d.Strict, limits}); err != nil {
+		return err
+	}
+	d.Stamp = hex.EncodeToString(digest.Sum(nil))
+	return nil
+}
+func (c *Controller) storeDraft(ctx context.Context, actor string, d *draftSnapshot, previous int) error {
+	raw, err := json.Marshal(d)
+	if err != nil {
+		return err
+	}
+	expires := c.now().Add(draftLife).Unix()
+	if previous == 0 {
+		if _, err = c.store.db.ExecContext(ctx, "DELETE FROM drafts WHERE expires<=?", c.now().Unix()); err != nil {
+			return err
+		}
+		_, err = c.store.db.ExecContext(ctx, "INSERT INTO drafts(id,actor,revision,snapshot,expires) VALUES(?,?,?,?,?)", d.Preview.DraftID, actor, d.Preview.Revision, string(raw), expires)
+		return err
+	}
+	res, err := c.store.db.ExecContext(ctx, "UPDATE drafts SET revision=?,snapshot=?,expires=? WHERE id=? AND actor=? AND revision=? AND task_id=''", d.Preview.Revision, string(raw), expires, d.Preview.DraftID, actor, previous)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n != 1 {
+		return requestError(CodeConflict, "draft already changed or confirmed")
+	}
+	return err
+}
+func (c *Controller) loadDraft(ctx context.Context, actor, id string) (draftSnapshot, string, error) {
+	var d draftSnapshot
+	var data, task string
+	err := c.store.db.QueryRowContext(ctx, "SELECT snapshot,task_id FROM drafts WHERE id=? AND actor=? AND expires>?", id, actor, c.now().Unix()).Scan(&data, &task)
+	if errors.Is(err, sql.ErrNoRows) {
+		return d, "", notFound("draft has expired or is unavailable")
+	}
+	if err != nil {
+		return d, "", err
+	}
+	err = json.Unmarshal([]byte(data), &d)
+	return d, task, err
+}
+func (c *Controller) Draft(ctx context.Context, actor, id string) (Preview, error) {
+	if validTelegramID(actor) {
+		var e error
+		actor, e = c.ResolveTelegram(ctx, actor)
+		if e != nil {
+			return Preview{}, e
+		}
+	}
+	d, _, err := c.loadDraft(ctx, actor, id)
+	if err != nil {
+		return Preview{}, err
+	}
+	_, _, err = c.scopeActor(ctx, actor, d.Request.GroupID, false)
+	return d.Preview, err
+}
+
+func (c *Controller) submit(ctx context.Context, actor string, req SubmitRequest, retry string) (model.TaskStatus, error) {
+	if req.DraftID != "" {
+		return c.confirm(ctx, actor, req.DraftID, req.Revision, false)
+	}
+	if _, _, err := c.scopeActor(ctx, actor, req.GroupID, false); err != nil {
+		return model.TaskStatus{}, err
+	}
+	if _, err := c.validateBackends(req.Backends); err != nil {
+		return model.TaskStatus{}, err
+	}
+	r := PreviewRequest{GroupID: req.GroupID, Input: req.Input, Filter: req.Filter, Items: req.Items, Backends: req.Backends, Params: req.Params, PerNodeLimit: req.PerNodeLimit}
+	p, err := c.savePreview(ctx, actor, r, req.RuleID, retry)
+	if err != nil {
+		return model.TaskStatus{}, err
+	}
+	return c.confirm(ctx, actor, p.DraftID, p.Revision, true)
+}
+
+func (c *Controller) confirm(ctx context.Context, actor, id string, revision int, legacy bool) (model.TaskStatus, error) {
+	var none model.TaskStatus
+	if validTelegramID(actor) {
+		var e error
+		actor, e = c.ResolveTelegram(ctx, actor)
+		if e != nil {
+			return none, e
+		}
+	}
+	d, task, err := c.loadDraft(ctx, actor, id)
+	if err != nil {
+		return none, err
+	}
+	actor, g, err := c.scopeActor(ctx, actor, d.Request.GroupID, false)
+	if err != nil {
+		return none, err
+	}
+	if revision != d.Preview.Revision {
+		return none, requestError(CodeConflict, "draft changed; review the current preview")
+	}
+	if task != "" {
+		return c.Status(ctx, actor, task)
+	}
+	if _, err = c.validateBackends(d.Request.Backends); err != nil {
+		return none, err
+	}
+	if err = checkBackends(g, d.Request.Backends); err != nil {
+		return none, err
+	}
+	// Configuration changes serialize with the last capability check and admission.
+	c.configMu.RLock()
+	defer c.configMu.RUnlock()
+	stamp := d.Stamp
+	if err = c.materialize(ctx, actor, g, &d); err != nil {
+		return none, err
+	}
+	if d.Stamp != stamp {
+		d.Preview.Revision++
+		if err = c.storeDraft(ctx, actor, &d, revision); err != nil {
+			return none, err
+		}
+		return none, &RequestError{Code: CodeConflict, Message: "budget, backend or selection changed; review the new preview", Details: d.Preview}
+	}
+	p := d.Preview
+	if len(p.Unavailable) > 0 {
+		return none, &RequestError{Code: CodeItemDisabled, Message: "selected test item is not available", Details: p.Unavailable}
+	}
+	if len(p.Selection.Selected) == 0 {
+		return none, requestError(CodeInvalid, "no test items selected")
+	}
+	if len(p.Restrictions) > 0 {
+		return none, &RequestError{Code: CodeInvalid, Message: "backend capabilities do not support this budget", Details: p.Restrictions}
+	}
+	if !legacy && len(d.Nodes) == 0 {
+		return none, requestError(CodeInvalid, "no usable nodes in this preview")
+	}
+	scripts, err := c.store.listScripts()
+	if err != nil {
+		return none, err
+	}
+	now := c.now()
+	taskID := newID("task")
+	rec := &taskRecord{GroupID: p.GroupID, RuleID: d.RuleID, RetryOf: d.RetryOf, Params: p.Params, Nodes: d.Nodes, Input: d.Request.Input, Scripts: frozenScripts(scripts, p.Selection), Task: model.Task{
+		ID: taskID, UserID: actor, Input: p.Input, Filter: p.Filter, Items: p.Selection.Selected, Backends: p.SelectedBackends, Selection: p.Selection, State: model.TaskPending,
+		CreatedAt: now, UpdatedAt: now, RecognizedNodes: p.Recognized, ValidNodes: p.Valid, FilteredNodes: p.Filtered}}
+	if len(d.Nodes) == 0 {
+		rec.Task.State = model.TaskFailed
+		rec.Task.Failure = importTaskFailure(&importer.Report{Failures: p.Failures}, taskID)
+	}
+	tx, err := c.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return none, err
+	}
+	defer tx.Rollback()
+	var current string
+	var v int
+	err = tx.QueryRowContext(ctx, "SELECT revision,task_id FROM drafts WHERE id=? AND actor=? AND expires>?", id, actor, now.Unix()).Scan(&v, &current)
+	if err != nil || v != revision {
+		return none, requestError(CodeConflict, "draft expired or changed")
+	}
+	if current != "" {
+		tx.Rollback()
+		return c.Status(ctx, actor, current)
+	}
+	limits, err := recheckScope(ctx, tx, actor, g)
+	if err != nil {
+		return none, err
+	}
+	if p.Usage.Limits != limits {
+		return none, requestError(CodeConflict, "budget policy changed; refresh preview")
+	}
+	u, err := readUsage(ctx, tx, now, actor, p.GroupID, limits, false)
+	if err != nil {
+		return none, err
+	}
+	if overBudget(p.Estimate, u.Remaining) {
+		return none, &RequestError{Code: CodeConflict, Message: "insufficient remaining quota for this scope", Details: u}
+	}
+	if err = c.store.insertTask(tx, rec, now); err != nil {
+		return none, err
+	}
+	capJSON, err := json.Marshal(d.Caps)
+	if err != nil {
+		return none, err
+	}
+	requestLimit, err := json.Marshal(d.Request.PerNodeLimit)
+	if err != nil {
+		return none, err
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO task_budget(task_id,period,cap_tasks,cap_up,cap_down,closed,strict,caps,requested_limit) VALUES(?,?,?,?,?,?,?,?,?)", taskID, u.Period, p.Estimate.Tasks, p.Estimate.UploadBytes, p.Estimate.DownloadBytes, rec.Task.State.Terminal(), d.Strict, string(capJSON), string(requestLimit)); err != nil {
+		return none, err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE drafts SET task_id=? WHERE id=?", taskID, id); err != nil {
+		return none, err
+	}
+	if continuation := d.Request.ContinuationID; continuation != "" {
+		c.store.policyMu.RLock()
+		bind := c.continuationBinder
+		c.store.policyMu.RUnlock()
+		if bind == nil {
+			return none, requestError(CodeForbidden, "Telegram continuation unavailable")
+		}
+		if err = bind(ctx, tx, actor, p.GroupID, continuation, taskID); err != nil {
+			return none, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return none, err
+	}
+	if rec.Task.State == model.TaskPending && c.cfg.AutoDispatch {
+		c.enqueue(taskID)
+	}
+	return statusOf(rec), nil
+}
+
+func recheckScope(ctx context.Context, tx *sql.Tx, actor string, g Group) (GroupLimits, error) {
+	if g.ID != "" {
+		current, err := readGroup(tx.QueryRowContext(ctx, "SELECT allocation,policy FROM group_grants WHERE group_id=?", g.ID))
+		if err != nil {
+			return GroupLimits{}, err
+		}
+		a, _ := json.Marshal(g)
+		b, _ := json.Marshal(current)
+		if string(a) != string(b) {
+			return GroupLimits{}, requestError(CodeConflict, "group authorization changed; refresh preview")
+		}
+		return current.Policy.Limits, nil
+	}
+	var allowed bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users u WHERE u.id=? AND (u.role='admin' OR EXISTS(SELECT 1 FROM grants WHERE user_id=u.id)))", actor).Scan(&allowed); err != nil {
+		return GroupLimits{}, err
+	}
+	if !allowed {
+		return GroupLimits{}, requestError(CodeForbidden, "personal authorization revoked")
+	}
+	return personalLimits(ctx, tx, actor)
+}

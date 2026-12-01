@@ -1,0 +1,364 @@
+package control
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/worker"
+)
+
+func TestConfirmationFreezesImportAndDeduplicates(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b1", model.BackendOnline)
+	ctx := context.Background()
+	var reads atomic.Int32
+	sub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reads.Add(1); w.Write([]byte(nativeYAMLInput)) }))
+	defer sub.Close()
+	p, e := env.ctrl.Preview(ctx, "alice", PreviewRequest{Input: InputRequest{Kind: model.InputSubscriptionURL, Value: sub.URL}, Backends: []string{"b1"}, Items: []string{engine.ItemTCPPing}})
+	if e != nil || p.Valid != 4 {
+		t.Fatalf("preview %+v %v", p, e)
+	}
+	req := SubmitRequest{DraftID: p.DraftID, Revision: p.Revision}
+	var wg sync.WaitGroup
+	ids := make(chan string, 8)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s, e := env.ctrl.Submit(ctx, "alice", req)
+			if e != nil {
+				t.Errorf("confirm: %v", e)
+				return
+			}
+			ids <- s.TaskID
+		}()
+	}
+	wg.Wait()
+	close(ids)
+	var id string
+	for got := range ids {
+		if id != "" && got != id {
+			t.Fatal("duplicate execution")
+		}
+		id = got
+	}
+	if reads.Load() != 1 {
+		t.Fatalf("subscription downloaded %d times", reads.Load())
+	}
+	u, e := env.ctrl.Usage(ctx, "alice", "")
+	if e != nil || u.Reserved.Tasks != 1 || u.Used.Tasks != 0 {
+		t.Fatalf("before cancel %+v %v", u, e)
+	}
+	s, e := env.ctrl.Cancel(ctx, "alice", id)
+	if e != nil || s.State != model.TaskCanceled {
+		t.Fatalf("cancel %v %v", s, e)
+	}
+	if e = env.ctrl.DispatchTask(ctx, id); e != nil || env.executor("b1").calls() != 0 {
+		t.Fatalf("canceled task dispatched: %v", e)
+	}
+	u, _ = env.ctrl.Usage(ctx, "alice", "")
+	if u.Reserved.Tasks != 0 || u.Used.Tasks != 0 {
+		t.Fatalf("after cancel %+v", u)
+	}
+}
+
+type meteredStub struct {
+	fakeExecutor
+	mu          sync.Mutex
+	req         worker.ExecRequest
+	starts      int
+	interrupted bool
+	initialLost bool
+	terminal    bool
+	cancels     int
+	accepted    chan struct{}
+}
+
+func (s *meteredStub) Capabilities(context.Context) (worker.Capabilities, error) {
+	return worker.Capabilities{Durable: true, Metered: true, Cancellation: true}, nil
+}
+func (s *meteredStub) result() worker.ExecStatus {
+	r := defaultSuccessResult(s.req)
+	r.Sequence = 2
+	r.Usage = model.PayloadBytes{DownloadBytes: 7}
+	state := worker.ExecCompleted
+	if s.interrupted {
+		state = worker.ExecInterrupted
+		r.Sequence = 1
+		r.Usage.DownloadBytes = 3
+	}
+	if s.accepted != nil && !s.interrupted {
+		state = worker.ExecRunning
+	}
+	if s.terminal {
+		state = worker.ExecCanceled
+	}
+	return worker.ExecStatus{State: state, Result: &r}
+}
+func (s *meteredStub) Start(_ context.Context, r worker.ExecRequest) (worker.ExecStatus, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.req = r
+	s.starts++
+	if s.accepted != nil && s.starts == 1 {
+		close(s.accepted)
+	}
+	if s.initialLost {
+		return worker.ExecStatus{}, errors.New("lost response")
+	}
+	return s.result(), nil
+}
+func (s *meteredStub) Status(context.Context, string, string, int) (worker.ExecStatus, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.result(), nil
+}
+func (s *meteredStub) Cancel(context.Context, string, string, int) (worker.ExecStatus, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.interrupted = false
+	s.terminal = true
+	s.cancels++
+	return s.result(), nil
+}
+
+func TestGroupQuotaRecoveryAndMemberBoundaries(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b1", model.BackendOnline)
+	m := &meteredStub{initialLost: true, interrupted: true}
+	env.executors["b1"] = m
+	ctx := context.Background()
+	group := "-100012"
+	c := env.ctrl
+	limits := GroupLimits{Tasks: 1, DownloadBytes: 8, UploadBytes: 0}
+	if _, e := c.AllocateGroup(ctx, "root", GroupAllocation{ID: group, Name: "Research", Enabled: true, Backends: []string{"b1"}, Limits: limits}); e != nil {
+		t.Fatal(e)
+	}
+	var revoked atomic.Bool
+	verifier := func(ctx context.Context, g, tg string) (GroupMembership, error) {
+		return GroupMembership{Member: !revoked.Load(), Admin: tg == "103"}, nil
+	}
+	c.SetGroupMemberVerifier(verifier)
+	cap := model.PayloadBytes{DownloadBytes: 2}
+	preview := func(actor string) Preview {
+		p, e := c.Preview(ctx, actor, PreviewRequest{GroupID: group, Input: yamlInput(), Backends: []string{"b1"}, Items: []string{engine.ItemDownload}, PerNodeLimit: &cap})
+		if e != nil || p.Estimate.DownloadBytes != 8 {
+			t.Fatalf("preview %v %v", p, e)
+		}
+		return p
+	}
+	a, b := preview("101"), preview("102")
+	var wg sync.WaitGroup
+	type admission struct {
+		actor  string
+		status model.TaskStatus
+		err    error
+	}
+	out := make(chan admission, 2)
+	for actor, p := range map[string]Preview{"101": a, "102": b} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s, e := c.Submit(ctx, actor, SubmitRequest{DraftID: p.DraftID, Revision: p.Revision})
+			out <- admission{actor, s, e}
+		}()
+	}
+	wg.Wait()
+	close(out)
+	var winner admission
+	denials := 0
+	for x := range out {
+		if IsCode(x.err, CodeConflict) {
+			denials++
+		} else if x.err != nil {
+			t.Fatal(x.err)
+		} else {
+			winner = x
+		}
+	}
+	if denials != 1 {
+		t.Fatalf("quota race: %d denials", denials)
+	}
+	id := winner.status.TaskID
+	if e := c.DispatchTask(ctx, id); e != nil {
+		t.Fatal(e)
+	}
+	u, e := c.Usage(ctx, "103", group)
+	if e != nil || u.PendingReconciliation != 1 || u.Reserved.DownloadBytes != 8 || u.Used.Tasks != 1 {
+		t.Fatalf("unknown %+v %v", u, e)
+	}
+	c = env.reopen(false)
+	c.SetGroupMemberVerifier(verifier)
+	if e = c.Recover(ctx); e != nil {
+		t.Fatal(e)
+	}
+	u, _ = c.Usage(ctx, "103", group)
+	if u.Used.DownloadBytes != 3 || u.Reserved.DownloadBytes != 5 || m.starts != 1 {
+		t.Fatalf("interrupted %+v starts=%d", u, m.starts)
+	}
+	if e = c.Recover(ctx); e != nil {
+		t.Fatal(e)
+	}
+	u, _ = c.Usage(ctx, "103", group)
+	if u.Used.DownloadBytes != 3 {
+		t.Fatal("duplicate cumulative receipt")
+	}
+	m.mu.Lock()
+	m.interrupted = false
+	m.mu.Unlock()
+	if e = c.Recover(ctx); e != nil {
+		t.Fatal(e)
+	}
+	u, _ = c.Usage(ctx, "103", group)
+	if u.Used.DownloadBytes != 7 || u.Reserved.DownloadBytes != 0 || u.Members[winner.actor].DownloadBytes != 7 || u.PendingReconciliation != 0 || m.starts != 1 {
+		t.Fatalf("settled %+v starts=%d", u, m.starts)
+	}
+	p, _ := c.Usage(ctx, "alice", "")
+	if p.Used.Tasks != 0 {
+		t.Fatal("cross charged")
+	}
+	rule, e := c.SaveRule(ctx, "103", RuleInput{GroupID: group, Name: "metered", Backends: []string{"b1"}, Items: []string{engine.ItemDownload}, PerNodeLimit: &cap})
+	if e != nil {
+		t.Fatal(e)
+	}
+	rp, e := c.RulePreview(ctx, winner.actor, rule.ID, yamlInput())
+	if e != nil || rp.PerNodeLimit == nil || rp.PerNodeLimit.DownloadBytes != 2 {
+		t.Fatalf("rule limit %+v %v", rp, e)
+	}
+	newCap := model.PayloadBytes{DownloadBytes: 1}
+	edited, e := c.SaveRule(ctx, "103", RuleInput{ID: rule.ID, GroupID: group, Name: "revised", Items: []string{engine.ItemDownload}, Backends: []string{"b1"}, PerNodeLimit: &newCap})
+	if e != nil || edited.ID != rule.ID || edited.PerNodeLimit.DownloadBytes != 1 {
+		t.Fatalf("edit %+v %v", edited, e)
+	}
+	rp, e = c.RetestPreview(ctx, winner.actor, id)
+	if e != nil || rp.PerNodeLimit == nil || rp.Estimate.DownloadBytes != 8 {
+		t.Fatalf("retest limit %+v %v", rp, e)
+	}
+	if _, e = c.RetestPreview(ctx, "103", id); !IsCode(e, CodeForbidden) {
+		t.Fatalf("unowned input reused %v", e)
+	}
+	revoked.Store(true)
+	if _, e = c.Result(ctx, winner.actor, id); !IsCode(e, CodeForbidden) {
+		t.Fatalf("revoked result %v", e)
+	}
+	if _, e = c.Summary(ctx, winner.actor, id); !IsCode(e, CodeForbidden) {
+		t.Fatalf("revoked summary %v", e)
+	}
+}
+func TestStaleDraftAndLimits(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice", "bob")
+	env.registerBackend("b1", model.BackendOnline)
+	c, ctx := env.ctrl, context.Background()
+	r := PreviewRequest{Input: yamlInput(), Backends: []string{"b1"}, Items: []string{engine.ItemTCPPing}}
+	p, e := c.Preview(ctx, "alice", r)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = c.Draft(ctx, "bob", p.DraftID); !IsCode(e, CodeNotFound) {
+		t.Fatal("draft visible to other actor")
+	}
+	r.Input = InputRequest{}
+	r.Filter = model.Filter{Include: []string{"JP"}}
+	r.DraftID = p.DraftID
+	r.Revision = p.Revision
+	p2, e := c.Preview(ctx, "alice", r)
+	if e != nil || p2.Filtered != 1 {
+		t.Fatalf("edit %+v %v", p2, e)
+	}
+	if _, e = c.Submit(ctx, "alice", SubmitRequest{DraftID: p.DraftID, Revision: p.Revision}); !IsCode(e, CodeConflict) {
+		t.Fatal("stale accepted")
+	}
+	if e = c.SetPersonalLimits(ctx, "root", "alice", GroupLimits{}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = c.Submit(ctx, "alice", SubmitRequest{DraftID: p2.DraftID, Revision: p2.Revision}); !IsCode(e, CodeConflict) {
+		t.Fatal("zero quota accepted")
+	}
+	p, e = c.Preview(ctx, "alice", PreviewRequest{Input: yamlInput(), Backends: []string{"b1"}, Items: []string{engine.ItemDownload}})
+	if e != nil || len(p.Restrictions) == 0 {
+		t.Fatalf("legacy strict backend restriction %+v %v", p, e)
+	}
+}
+
+func TestCancelRunningPreservesMeasurementsAndUsage(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b1", model.BackendOnline)
+	m := &meteredStub{accepted: make(chan struct{})}
+	env.executors["b1"] = m
+	c, ctx := env.ctrl, context.Background()
+	cap := model.PayloadBytes{DownloadBytes: 2}
+	s, err := c.Submit(ctx, "alice", SubmitRequest{Input: yamlInput(), Items: []string{engine.ItemDownload}, Backends: []string{"b1"}, PerNodeLimit: &cap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- c.DispatchTask(ctx, s.TaskID) }()
+	select {
+	case <-m.accepted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker never accepted task")
+	}
+	stopped, err := c.Cancel(ctx, "alice", s.TaskID)
+	if err != nil || stopped.State != model.TaskCanceled {
+		t.Fatalf("cancel %+v %v", stopped, err)
+	}
+	if err = <-done; err != nil {
+		t.Fatal(err)
+	}
+	u, err := c.Usage(ctx, "alice", "")
+	if err != nil || u.Used.Tasks != 1 || u.Used.DownloadBytes != 7 || u.Reserved.DownloadBytes != 0 || u.PendingReconciliation != 0 {
+		t.Fatalf("usage %+v %v", u, err)
+	}
+	r, err := c.Result(ctx, "alice", s.TaskID)
+	if err != nil || len(r.Measurements) == 0 || m.cancels < 1 || m.starts != 1 {
+		t.Fatalf("measurements %d cancels %d starts %d: %v", len(r.Measurements), m.cancels, m.starts, err)
+	}
+}
+
+func TestTemporaryVerificationKeepsQueuedGroupTask(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b1", model.BackendOnline)
+	ctx, c := context.Background(), env.ctrl
+	group := "-104276"
+	_, err := c.AllocateGroup(ctx, "root", GroupAllocation{ID: group, Name: "Team", Enabled: true, Backends: []string{"b1"}, Limits: GroupLimits{Tasks: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier := func(context.Context, string, string) (GroupMembership, error) {
+		return GroupMembership{Member: true}, nil
+	}
+	c.SetGroupMemberVerifier(verifier)
+	st, err := c.Submit(ctx, "111", SubmitRequest{GroupID: group, Input: yamlInput(), Items: []string{engine.ItemTCPPing}, Backends: []string{"b1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetGroupMemberVerifier(nil)
+	if err = c.DispatchTask(ctx, st.TaskID); !errors.Is(err, ErrMembershipUnavailable) {
+		t.Fatalf("verification: %v", err)
+	}
+	c.SetGroupMemberVerifier(verifier)
+	u, err := c.Usage(ctx, "111", group)
+	if err != nil || u.Reserved.Tasks != 1 || u.Used.Tasks != 0 {
+		t.Fatalf("usage %+v %v", u, err)
+	}
+	if err = c.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st, err = c.Status(ctx, "111", st.TaskID)
+	if err != nil || st.State != model.TaskCompleted || env.executor("b1").calls() != 1 {
+		t.Fatalf("recovery %+v %v", st, err)
+	}
+}

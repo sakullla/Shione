@@ -16,11 +16,14 @@ func (s *Store) migrate() error {
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > identitySchemaVersion {
+	if version > 2 {
 		return fmt.Errorf("control: unsupported database version %d", version)
 	}
-	if version == identitySchemaVersion {
+	if version == 2 {
 		return nil
+	}
+	if version == identitySchemaVersion {
+		return s.upgradeTaskSchema()
 	}
 	if err := s.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='users'").Scan(&hasUsers); err != nil {
 		return err
@@ -69,6 +72,9 @@ CREATE TABLE migration_history (version INTEGER PRIMARY KEY, upgraded_at INTEGER
 		return err
 	}
 	if _, err := tx.Exec("PRAGMA user_version=1"); err != nil {
+		return err
+	}
+	if err := taskSchema(tx); err != nil {
 		return err
 	}
 	return tx.Commit()

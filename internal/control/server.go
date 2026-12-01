@@ -56,6 +56,7 @@ func HeaderAuthenticator() func(*http.Request) (string, bool) {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.identityRoutes(mux)
+	s.taskRoutes(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
@@ -66,6 +67,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/tasks/{id}/result", s.taskResult)
 	mux.HandleFunc("POST /v1/tasks/{id}/retest", s.retest)
 	mux.HandleFunc("POST /v1/rules", s.saveRule)
+	mux.HandleFunc("PUT /v1/rules/{id}", s.saveRule)
 	mux.HandleFunc("GET /v1/rules", s.listRules)
 	mux.HandleFunc("POST /v1/rules/{id}/submit", s.submitRule)
 	mux.HandleFunc("GET /v1/backends", s.listBackends)
@@ -133,7 +135,7 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
 		return
 	}
-	tasks, err := s.ctrl.Tasks(r.Context(), actor)
+	tasks, err := s.ctrl.ScopedTasks(r.Context(), actor, r.URL.Query().Get("group_id"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -193,12 +195,17 @@ func (s *Server) saveRule(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
+	req.ID = r.PathValue("id")
 	rule, err := s.ctrl.SaveRule(r.Context(), actor, req)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, rule)
+	status := http.StatusCreated
+	if req.ID != "" {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, rule)
 }
 
 func (s *Server) listRules(w http.ResponseWriter, r *http.Request) {
@@ -207,7 +214,7 @@ func (s *Server) listRules(w http.ResponseWriter, r *http.Request) {
 		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
 		return
 	}
-	rules, err := s.ctrl.Rules(r.Context(), actor)
+	rules, err := s.ctrl.ScopedRules(r.Context(), actor, r.URL.Query().Get("group_id"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -239,7 +246,7 @@ func (s *Server) listBackends(w http.ResponseWriter, r *http.Request) {
 		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
 		return
 	}
-	backends, err := s.ctrl.Backends(r.Context(), actor)
+	backends, err := s.ctrl.ScopedBackends(r.Context(), actor, r.URL.Query().Get("group_id"))
 	if err != nil {
 		writeError(w, err)
 		return

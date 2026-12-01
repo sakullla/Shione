@@ -1,0 +1,220 @@
+package control
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/report"
+)
+
+func (c *Controller) ScopedTasks(ctx context.Context, actor, group string) ([]model.TaskStatus, error) {
+	if group == "" {
+		u, err := c.requireAuthorized(actor)
+		if err != nil {
+			return nil, err
+		}
+		return c.store.listTaskStatuses(u.ID, u.Role == RoleAdmin, "")
+	}
+	actor, g, err := c.scopeActor(ctx, actor, group, false)
+	if err != nil {
+		return nil, err
+	}
+	all := !g.Policy.PrivateDetails
+	if !all {
+		_, e := c.RequireGroup(ctx, actor, group, true)
+		all = e == nil
+	}
+	return c.store.listTaskStatuses(actor, all, group)
+}
+func (c *Controller) ScopedRules(ctx context.Context, actor, group string) ([]Rule, error) {
+	if group == "" {
+		u, err := c.requireAuthorized(actor)
+		if err != nil {
+			return nil, err
+		}
+		return c.store.listRules(u.ID, u.Role == RoleAdmin, "")
+	}
+	if _, _, err := c.scopeActor(ctx, actor, group, false); err != nil {
+		return nil, err
+	}
+	return c.store.listRules("", true, group)
+}
+func (c *Controller) visibleRule(ctx context.Context, actor, ruleID string) (Rule, error) {
+	rule, err := c.store.loadRule(ruleID)
+	if err != nil {
+		return Rule{}, err
+	}
+	if rule.GroupID != "" {
+		_, _, err = c.scopeActor(ctx, actor, rule.GroupID, false)
+		return rule, err
+	}
+	u, err := c.requireAuthorized(actor)
+	if err != nil {
+		return Rule{}, err
+	}
+	if u.Role != RoleAdmin && u.ID != rule.OwnerID {
+		return Rule{}, requestError(CodeForbidden, "rule belongs to another user")
+	}
+	return rule, nil
+}
+func (c *Controller) RulePreview(ctx context.Context, actor, ruleID string, in InputRequest, continuation ...string) (Preview, error) {
+	r, err := c.visibleRule(ctx, actor, ruleID)
+	if err != nil {
+		return Preview{}, err
+	}
+	return c.savePreview(ctx, actor, PreviewRequest{PerNodeLimit: r.PerNodeLimit, ContinuationID: optionalContinuation(continuation), Input: in, Filter: r.Filter, Items: r.Items, Backends: r.Backends, GroupID: r.GroupID, Params: &r.Params}, r.ID, "")
+}
+func (c *Controller) RetestPreview(ctx context.Context, actor, task string, continuation ...string) (Preview, error) {
+	r, err := c.actionTask(ctx, actor, task, false)
+	if err != nil {
+		return Preview{}, err
+	}
+	return c.savePreview(ctx, actor, PreviewRequest{PerNodeLimit: r.PerNodeLimit, ContinuationID: optionalContinuation(continuation), Input: r.Input, Filter: r.Task.Filter, Items: r.Task.Selection.Selected, Backends: r.Task.Backends, GroupID: r.GroupID, Params: &r.Params}, r.RuleID, r.Task.ID)
+}
+func (c *Controller) viewTask(ctx context.Context, actor, id string) (*taskRecord, error) {
+	return c.authorizeRead(ctx, actor, id, false)
+}
+func (c *Controller) authorizeRead(ctx context.Context, actor, id string, summaryOnly bool) (*taskRecord, error) {
+	if actor == "" {
+		return nil, requestError(CodeUnauthorized, "authentication required")
+	}
+	rec, err := c.store.loadTask(id)
+	if err != nil {
+		return nil, err
+	}
+	if rec.GroupID != "" {
+		actor, g, err := c.scopeActor(ctx, actor, rec.GroupID, false)
+		if err != nil {
+			return nil, err
+		}
+		if !summaryOnly && g.Policy.PrivateDetails && actor != rec.Task.UserID {
+			if _, err = c.RequireGroup(ctx, actor, rec.GroupID, true); err != nil {
+				return nil, err
+			}
+		}
+		return rec, nil
+	}
+	u, err := c.requireUser(actor)
+	if err != nil {
+		return nil, err
+	}
+	if rec.Task.UserID != u.ID && u.Role != RoleAdmin {
+		return nil, requestError(CodeForbidden, "task belongs to another user")
+	}
+	return rec, nil
+}
+
+// Reusing the original private subscription requires ownership. A group admin
+// may stop a task charged to their group without gaining reuse of its input.
+func (c *Controller) actionTask(ctx context.Context, actor, id string, stop bool) (*taskRecord, error) {
+	rec, err := c.viewTask(ctx, actor, id)
+	if err != nil {
+		return nil, err
+	}
+	if validTelegramID(actor) {
+		actor, err = c.ResolveTelegram(ctx, actor)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if rec.Task.UserID != actor {
+		if !stop {
+			return nil, requestError(CodeForbidden, "only the initiator can reuse this private input")
+		}
+		if rec.GroupID != "" {
+			if _, err = c.RequireGroup(ctx, actor, rec.GroupID, true); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return rec, nil
+}
+
+type TaskSummary struct {
+	State      model.TaskState `json:"state"`
+	Nodes      int             `json:"nodes"`
+	Successful int             `json:"successful"`
+	Failed     int             `json:"failed"`
+}
+
+func (c *Controller) Summary(ctx context.Context, actor, id string) (TaskSummary, error) {
+	rec, err := c.authorizeRead(ctx, actor, id, true)
+	if err != nil {
+		return TaskSummary{}, err
+	}
+	summary := TaskSummary{State: rec.Task.State, Nodes: len(rec.Nodes)}
+	measurements, err := c.store.loadMeasurements(id)
+	if err != nil {
+		return TaskSummary{}, err
+	}
+	result := model.ResultSet{SelectedItems: rec.Task.Selection.Selected, Selection: rec.Task.Selection, Backends: rec.Task.Backends, Measurements: measurements}
+	for _, n := range rec.Nodes {
+		result.NodeOrder = append(result.NodeOrder, n.InstanceID)
+	}
+	for _, view := range report.BuildViews(result, report.Options{}) {
+		for _, n := range view.Nodes {
+			switch n.State {
+			case model.StatusSuccess:
+				summary.Successful++
+			case model.StatusFailed, model.StatusPartial:
+				summary.Failed++
+			}
+		}
+	}
+	return summary, nil
+}
+func (s *Server) taskRoutes(mux *http.ServeMux) {
+	handle := func(pattern string, fn func(*http.Request, string) (any, error)) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			actor, ok := s.identityActor(w, r)
+			if !ok {
+				return
+			}
+			v, err := fn(r, actor)
+			identityResponse(w, v, err)
+		})
+	}
+	handle("GET /v1/drafts/{id}", func(r *http.Request, a string) (any, error) { return s.ctrl.Draft(r.Context(), a, r.PathValue("id")) })
+	handle("GET /v1/usage", func(r *http.Request, a string) (any, error) {
+		return s.ctrl.Usage(r.Context(), a, r.URL.Query().Get("group_id"))
+	})
+	handle("POST /v1/tasks/{id}/cancel", func(r *http.Request, a string) (any, error) { return s.ctrl.Cancel(r.Context(), a, r.PathValue("id")) })
+	handle("GET /v1/tasks/{id}/summary", func(r *http.Request, a string) (any, error) { return s.ctrl.Summary(r.Context(), a, r.PathValue("id")) })
+	handle("POST /v1/tasks/{id}/retest-preview", func(r *http.Request, a string) (any, error) {
+		return s.ctrl.RetestPreview(r.Context(), a, r.PathValue("id"))
+	})
+	mux.HandleFunc("POST /v1/rules/{id}/preview", func(w http.ResponseWriter, r *http.Request) {
+		a, ok := s.identityActor(w, r)
+		if !ok {
+			return
+		}
+		var v struct {
+			Input InputRequest `json:"input"`
+		}
+		if !decode(w, r, &v) {
+			return
+		}
+		p, err := s.ctrl.RulePreview(r.Context(), a, r.PathValue("id"), v.Input)
+		identityResponse(w, p, err)
+	})
+	mux.HandleFunc("PUT /v1/admin/users/{id}/limits", func(w http.ResponseWriter, r *http.Request) {
+		a, ok := s.identityActor(w, r)
+		if !ok {
+			return
+		}
+		var v GroupLimits
+		if !decode(w, r, &v) {
+			return
+		}
+		err := s.ctrl.SetPersonalLimits(r.Context(), a, r.PathValue("id"), v)
+		identityResponse(w, v, err)
+	})
+}
+
+func optionalContinuation(v []string) string {
+	if len(v) > 0 {
+		return v[0]
+	}
+	return ""
+}

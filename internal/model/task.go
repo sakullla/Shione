@@ -14,6 +14,7 @@ const (
 	TaskPartial   TaskState = "partial"
 	TaskCompleted TaskState = "completed"
 	TaskFailed    TaskState = "failed"
+	TaskCanceling TaskState = "canceling"
 	TaskCanceled  TaskState = "canceled"
 )
 
@@ -131,6 +132,9 @@ func (p Progress) Percent() float64 {
 
 // TaskStatus is the lightweight status returned by the API and Telegram.
 type TaskStatus struct {
+	GroupID   string    `json:"group_id,omitempty"`
+	ActorID   string    `json:"actor_id"`
+	CreatedAt time.Time `json:"created_at"`
 	TaskID    string    `json:"task_id"`
 	State     TaskState `json:"state"`
 	Progress  Progress  `json:"progress"`
