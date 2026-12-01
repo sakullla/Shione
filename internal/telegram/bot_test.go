@@ -49,8 +49,13 @@ const nativeYAML = `proxies:
 // fake Bot API
 
 type sentMessage struct {
-	ChatID int64
-	Text   string
+	ChatID   int64  `json:"chat_id"`
+	ThreadID int64  `json:"message_thread_id"`
+	ID       int64  `json:"message_id"`
+	Text     string `json:"text"`
+	Markup   struct {
+		Rows keyboard `json:"inline_keyboard"`
+	} `json:"reply_markup"`
 }
 
 type sentPhoto struct {
@@ -61,16 +66,22 @@ type sentPhoto struct {
 }
 
 type fakeTelegram struct {
-	t        *testing.T
-	server   *httptest.Server
-	token    string
-	mu       sync.Mutex
-	messages []sentMessage
-	photos   []sentPhoto
-	files    map[string][]byte
-	updates  []Update
-	authFail bool
-	nextID   int64
+	t          *testing.T
+	server     *httptest.Server
+	token      string
+	mu         sync.Mutex
+	messages   []sentMessage
+	photos     []sentPhoto
+	files      map[string][]byte
+	updates    []Update
+	authFail   bool
+	nextID     int64
+	nonMember  map[int64]bool
+	failEdit   bool
+	pollFault  bool
+	photoFault int
+	photoTries int
+	photoCode  int
 }
 
 func newFakeTelegram(t *testing.T) *fakeTelegram {
@@ -117,28 +128,78 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 	switch parts[1] {
 	case "getUpdates":
 		f.mu.Lock()
+		if f.pollFault {
+			f.pollFault = false
+			f.mu.Unlock()
+			writeAPIError(w, 503, "temporary outage")
+			return
+		}
 		updates := append([]Update(nil), f.updates...)
 		f.updates = nil
 		f.mu.Unlock()
 		writeAPI(w, http.StatusOK, updates)
-	case "sendMessage":
+	case "getMe":
+		writeAPI(w, 200, User{ID: 999, IsBot: true, Username: "testbot"})
+	case "getChatMember":
 		var payload struct {
-			ChatID int64  `json:"chat_id"`
-			Text   string `json:"text"`
+			ID int64 `json:"user_id"`
 		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		f.mu.Lock()
+		left := f.nonMember[payload.ID]
+		f.mu.Unlock()
+		status := "member"
+		if left {
+			status = "left"
+		}
+		writeAPI(w, 200, map[string]any{"status": status})
+	case "editMessageText":
+		var payload sentMessage
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		f.mu.Lock()
+		if f.failEdit {
+			f.mu.Unlock()
+			writeAPIError(w, 400, "topic closed")
+			return
+		}
+		for i := range f.messages {
+			if f.messages[i].ID == payload.ID && payload.ChatID == f.messages[i].ChatID {
+				payload.ThreadID = f.messages[i].ThreadID
+				f.messages[i] = payload
+			}
+		}
+		f.mu.Unlock()
+		writeAPI(w, 200, map[string]any{"message_id": payload.ID})
+	case "sendMessage":
+		var payload sentMessage
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			writeAPIError(w, 400, "bad json")
 			return
 		}
 		f.mu.Lock()
-		f.messages = append(f.messages, sentMessage{ChatID: payload.ChatID, Text: payload.Text})
 		f.nextID++
+		payload.ID = f.nextID
+		f.messages = append(f.messages, payload)
 		id := f.nextID
 		f.mu.Unlock()
 		writeAPI(w, http.StatusOK, map[string]any{
 			"message_id": id, "chat": map[string]any{"id": payload.ChatID}, "text": payload.Text,
 		})
 	case "sendPhoto":
+		f.mu.Lock()
+		f.photoTries++
+		fault := f.photoFault > 0 && f.photoTries == f.photoFault
+		code := f.photoCode
+		f.mu.Unlock()
+		if fault {
+			if code == 429 {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"ok":false,"error_code":429,"description":"rate limited","parameters":{"retry_after":1}}`))
+			} else {
+				writeAPIError(w, code, "simulated failure")
+			}
+			return
+		}
 		if err := r.ParseMultipartForm(32 << 20); err != nil {
 			writeAPIError(w, 400, "bad multipart")
 			return
@@ -684,12 +745,15 @@ func TestRuleSaveSubmitAndRetestKeepConditions(t *testing.T) {
 		t.Fatalf("run reply = %q", reply)
 	}
 	first := env.tasks("200")[0]
-	if reply := env.send(200, "/retest "+first.TaskID); !strings.Contains(reply, "已按原条件复测") {
+	if reply := env.send(200, "/retest "+first.TaskID); !strings.Contains(reply, "识别节点") {
 		t.Fatalf("retest reply = %q", reply)
 	}
-	if reply := env.send(200, "/rule_run "+ruleID); !strings.Contains(reply, "已按规则发起任务") {
+	env.send(200, "/run")
+	env.send(200, nativeYAML)
+	if reply := env.send(200, "/rule_run "+ruleID); !strings.Contains(reply, "识别节点") {
 		t.Fatalf("rule run reply = %q", reply)
 	}
+	env.send(200, "/run")
 	tasks := env.tasks("200")
 	if len(tasks) != 3 {
 		t.Fatalf("tasks = %d, want 3", len(tasks))

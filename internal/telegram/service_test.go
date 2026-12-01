@@ -100,9 +100,10 @@ func TestFilterRefreshesSelectionBeforeRun(t *testing.T) {
 	if reply := env.send(200, "/run"); !strings.Contains(reply, "任务已创建") {
 		t.Fatalf("run reply = %q", reply)
 	}
-	if reply := env.send(200, "/rule_run "+rules[0].ID); !strings.Contains(reply, "已按规则发起任务") {
+	if reply := env.send(200, "/rule_run "+rules[0].ID); !strings.Contains(reply, "识别节点") {
 		t.Fatalf("rule run reply = %q", reply)
 	}
+	env.send(200, "/run")
 	tasks := env.tasks("200")
 	if len(tasks) != 2 {
 		t.Fatalf("tasks = %d, want 2", len(tasks))
@@ -152,8 +153,11 @@ func TestRuleSaveAllItemsPersistsConcreteItems(t *testing.T) {
 	if len(rules[0].Items) == 0 {
 		t.Fatalf("rule saved an empty item list after /items all")
 	}
-	if reply := env.send(200, "/rule_run "+rules[0].ID); !strings.Contains(reply, "已按规则发起任务") {
+	if reply := env.send(200, "/rule_run "+rules[0].ID); !strings.Contains(reply, "识别节点") {
 		t.Fatalf("rule run reply after all-items save = %q", reply)
+	}
+	if reply := env.send(200, "/run"); !strings.Contains(reply, "任务已创建") {
+		t.Fatal(reply)
 	}
 }
 
@@ -194,7 +198,6 @@ func TestItemsPreselectMatchesSubmissionOnLimitedBackend(t *testing.T) {
 		t.Fatalf("run with the preselected screen = %q", reply)
 	}
 	first := env.tasks("200")[0]
-	env.bot.sessions[200].TaskID = first.TaskID
 	env.dispatch(first.TaskID)
 	waitForTerminal(t, env, first.TaskID)
 	if selected := strings.Join(env.result(first.TaskID).SelectedItems, ","); strings.Contains(selected, "bandwidth.download") {
@@ -315,8 +318,8 @@ func TestAutoReportIsSentOncePerTask(t *testing.T) {
 	env.send(200, "/backends b1")
 	env.send(200, "/run")
 	taskID := env.tasks("200")[0].TaskID
-	env.bot.startWatcher("200", 200, taskID)
-	env.bot.startWatcher("200", 200, taskID)
+	env.bot.drain(context.Background())
+	env.bot.drain(context.Background())
 	env.dispatch(taskID)
 	waitForTerminal(t, env, taskID)
 	deadline := time.Now().Add(3 * time.Second)

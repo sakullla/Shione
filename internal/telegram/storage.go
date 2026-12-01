@@ -1,0 +1,211 @@
+package telegram
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"github.com/tideecho/tideecho/internal/control"
+	"strconv"
+	"time"
+)
+
+const launchLife = 24 * time.Hour
+
+type launch struct {
+	ID, Actor, GroupID, Task          string
+	TGID, Chat, Thread, Card, Expires int64
+}
+
+const launchColumns = "id,actor,tgid,chat,thread,card,group_id,expires,task"
+
+func (b *Bot) openDelivery() error {
+	if b.db == nil {
+		return errors.New("telegram: control database unavailable")
+	}
+	tx, err := b.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`CREATE TABLE IF NOT EXISTS tg_launches(id TEXT PRIMARY KEY,actor TEXT NOT NULL,tgid INTEGER NOT NULL,chat INTEGER NOT NULL,thread INTEGER NOT NULL,card INTEGER NOT NULL,group_id TEXT NOT NULL,expires INTEGER NOT NULL,task TEXT NOT NULL DEFAULT '')`,
+		`CREATE INDEX IF NOT EXISTS tg_launch_task ON tg_launches(task)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS tg_launch_origin ON tg_launches(chat,thread,card) WHERE chat<0 AND card>0`,
+		`CREATE TABLE IF NOT EXISTS tg_actions(id TEXT PRIMARY KEY,actor TEXT NOT NULL,tgid INTEGER NOT NULL,chat INTEGER NOT NULL,thread INTEGER NOT NULL,slot TEXT NOT NULL,version INTEGER NOT NULL,command TEXT NOT NULL,value TEXT NOT NULL,expires INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS tg_sessions(actor TEXT NOT NULL,tgid INTEGER NOT NULL,slot TEXT NOT NULL,data TEXT NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(actor,tgid,slot))`,
+		`CREATE TABLE IF NOT EXISTS tg_active(tgid INTEGER PRIMARY KEY,slot TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS tg_delivery(task TEXT NOT NULL,actor TEXT NOT NULL,tgid INTEGER NOT NULL,chat INTEGER NOT NULL,thread INTEGER NOT NULL,card INTEGER NOT NULL,kind TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',last_text TEXT NOT NULL DEFAULT '',next INTEGER NOT NULL DEFAULT 0,reason TEXT NOT NULL DEFAULT '',PRIMARY KEY(task,chat,thread,kind))`,
+		`CREATE TABLE IF NOT EXISTS tg_pages(task TEXT NOT NULL,chat INTEGER NOT NULL,page INTEGER NOT NULL,state TEXT NOT NULL,receipt INTEGER NOT NULL DEFAULT 0,next INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(task,chat,page))`,
+	} {
+		if _, err = tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (b *Bot) cleanup(ctx context.Context) error {
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{"DELETE FROM tg_actions WHERE expires<?", "DELETE FROM tg_sessions WHERE expires<?", "DELETE FROM tg_launches WHERE task='' AND expires<?"} {
+		if _, err = tx.ExecContext(ctx, q, b.now().Unix()); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+func (b *Bot) activeKey(ctx context.Context, tg int64) (string, error) {
+	var k string
+	err := b.db.QueryRowContext(ctx, "SELECT slot FROM tg_active WHERE tgid=?", tg).Scan(&k)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "personal", nil
+	}
+	return k, err
+}
+func (b *Bot) loadSession(ctx context.Context, actor string, tg int64, k string) (*session, error) {
+	if k == "" {
+		k = "personal"
+	}
+	var raw []byte
+	err := b.db.QueryRowContext(ctx, "SELECT data FROM tg_sessions WHERE actor=? AND tgid=? AND slot=? AND expires>?", actor, tg, k, b.now().Unix()).Scan(&raw)
+	s := &session{TGID: tg, Actor: actor, ChatID: tg, Key: k}
+	if errors.Is(err, sql.ErrNoRows) {
+		return s, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = json.Unmarshal(raw, s); err != nil {
+		return nil, err
+	}
+	s.previewed = s.currentKey()
+	return s, nil
+}
+func (b *Bot) saveSession(ctx context.Context, s *session, active bool) error {
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `INSERT INTO tg_sessions VALUES(?,?,?,?,?) ON CONFLICT(actor,tgid,slot) DO UPDATE SET data=excluded.data,expires=excluded.expires`, s.Actor, s.TGID, s.Key, string(raw), b.now().Add(launchLife).Unix()); err != nil {
+		return err
+	}
+	if active {
+		_, err = tx.ExecContext(ctx, `INSERT INTO tg_active VALUES(?,?) ON CONFLICT(tgid) DO UPDATE SET slot=excluded.slot`, s.TGID, s.Key)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+func (b *Bot) readLaunch(ctx context.Context, id string) (launch, error) {
+	var l launch
+	err := b.db.QueryRowContext(ctx, "SELECT "+launchColumns+" FROM tg_launches WHERE id=?", id).Scan(&l.ID, &l.Actor, &l.TGID, &l.Chat, &l.Thread, &l.Card, &l.GroupID, &l.Expires, &l.Task)
+	return l, err
+}
+func (b *Bot) lookupLaunch(ctx context.Context, actor, id string) (launch, error) {
+	l, err := b.readLaunch(ctx, id)
+	if err != nil {
+		return l, err
+	}
+	if l.Actor != actor || l.Expires <= b.now().Unix() || l.Task != "" {
+		return l, errors.New("入口已过期、已使用或身份不符")
+	}
+	if l.Chat < 0 {
+		_, err = b.ctrl.RequireGroup(ctx, actor, strconv.FormatInt(l.Chat, 10), false)
+	}
+	if err == nil && l.GroupID == "" {
+		_, err = b.ctrl.Backends(ctx, actor)
+	}
+	return l, err
+}
+func (b *Bot) createLaunch(ctx context.Context, l launch) error {
+	_, err := b.db.ExecContext(ctx, `INSERT INTO tg_launches(id,actor,tgid,chat,thread,card,group_id,expires) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, l.ID, l.Actor, l.TGID, l.Chat, l.Thread, l.Card, l.GroupID, b.now().Add(launchLife).Unix())
+	return err
+}
+func (b *Bot) ensureLaunch(ctx context.Context, s *session) error {
+	if s.Launch != "" {
+		l, err := b.readLaunch(ctx, s.Launch)
+		if err != nil {
+			return err
+		}
+		if l.Task == "" && l.Expires > b.now().Unix() {
+			return nil
+		}
+		if l.Chat < 0 {
+			return errors.New("该群入口已使用或过期。请在原话题新建测试。")
+		}
+	}
+	id := nonce()
+	if err := b.createLaunch(ctx, launch{ID: id, Actor: s.Actor, TGID: s.TGID, Chat: s.ChatID}); err != nil {
+		return err
+	}
+	s.Launch = id
+	return nil
+}
+func (b *Bot) bindLaunch(ctx context.Context, tx *sql.Tx, actor, group, id, task string) error {
+	if id == "" {
+		return nil
+	}
+	var chat, tg, thread, card int64
+	err := tx.QueryRowContext(ctx, `UPDATE tg_launches SET task=? WHERE id=? AND actor=? AND group_id=? AND expires>? AND task='' RETURNING tgid,chat,thread,card`, task, id, actor, group, b.now().Unix()).Scan(&tg, &chat, &thread, &card)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &control.RequestError{Code: control.CodeForbidden, Message: "Telegram 入口已过期或不属于本任务"}
+	}
+	if err != nil {
+		return err
+	}
+	if group == "" {
+		chat = tg
+		thread = 0
+		card = 0
+	}
+	kind := "private"
+	if group != "" {
+		kind = "group"
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO tg_delivery(task,actor,tgid,chat,thread,card,kind) VALUES(?,?,?,?,?,?,?)`, task, actor, tg, chat, thread, card, kind)
+	return err
+}
+func (b *Bot) chooseGroup(ctx context.Context, l launch, kind string) error {
+	group := strconv.FormatInt(l.Chat, 10)
+	if _, err := b.ctrl.RequireGroup(ctx, l.Actor, group, false); err != nil {
+		return b.edit(ctx, l.Chat, l.Card, "群入口不可用，请重新核对成员权限。", nil)
+	}
+	label := "使用本群额度"
+	l.GroupID = group
+	if kind == "personal" {
+		l.GroupID = ""
+		label = "使用个人额度"
+		if _, err := b.ctrl.Backends(ctx, l.Actor); err != nil {
+			return b.edit(ctx, l.Chat, l.Card, "此账号尚无个人测试权限。请在群内重新选择。", nil)
+		}
+	}
+	if err := b.createLaunch(ctx, l); err != nil {
+		return err
+	}
+	var chosen, task string
+	if err := b.db.QueryRowContext(ctx, "SELECT id,task FROM tg_launches WHERE chat=? AND thread=? AND card=?", l.Chat, l.Thread, l.Card).Scan(&chosen, &task); err != nil {
+		return err
+	}
+	if chosen != l.ID || task != "" {
+		return nil
+	}
+	name, err := b.botName(ctx)
+	if err != nil {
+		return err
+	}
+	key := keyboard{{{Text: "在私聊中填写", URL: "https://t.me/" + name + "?start=launch_" + l.ID}}}
+	if b.cfg.MiniAppName != "" {
+		key = append(key, []button{{Text: "打开工作台", URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=launch_" + l.ID}})
+	}
+	return b.edit(ctx, l.Chat, l.Card, label+"。请由发起人私下填写订阅。", key)
+}

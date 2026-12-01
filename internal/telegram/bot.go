@@ -2,8 +2,10 @@ package telegram
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,7 +35,9 @@ type Config struct {
 	// users receive the per-node images after /run or /retest (R3).
 	DisableAutoReport bool
 	// Now is injectable for deterministic timestamps.
-	Now func() time.Time
+	Now         func() time.Time
+	Username    string
+	MiniAppName string
 }
 
 // Bot is the Telegram session state machine. All task operations go through the
@@ -45,30 +49,40 @@ type Bot struct {
 	cfg    Config
 	now    func() time.Time
 
-	mu       sync.Mutex
-	sessions map[int64]*session
-	offset   int64
+	mu          sync.Mutex
+	updates     sync.Mutex
+	deliveryMu  sync.Mutex
+	db          *sql.DB
+	username    string
+	offset      int64
+	nextCleanup time.Time
 
 	watchCtx    context.Context
 	watchCancel context.CancelFunc
 	wg          sync.WaitGroup
-	// autoSent records tasks whose automatic report was already delivered, so
-	// a /run plus /retest (or repeated watchers) send it once.
-	autoSentMu sync.Mutex
-	autoSent   map[string]bool
 }
 
 type session struct {
-	Actor    string
-	ChatID   int64
-	Role     string
-	Input    *control.InputRequest
-	Filter   model.Filter
-	Items    []string
-	Backends []string
-	Params   control.Params
-	TaskID   string
-	Offered  []model.TestItem
+	TGID        int64
+	Key         string
+	GroupID     string
+	Launch      string
+	ThreadID    int64
+	Version     int
+	Pending     string
+	DraftID     string
+	Revision    int
+	LastPreview control.Preview
+	Actor       string
+	ChatID      int64
+	Role        string
+	Input       *control.InputRequest
+	Filter      model.Filter
+	Items       []string
+	Backends    []string
+	Params      control.Params
+	TaskID      string
+	Offered     []model.TestItem
 	// ItemsKnown reports that Items holds the user's explicit choice. When
 	// false, Items nil means "all available items" and the effective item set
 	// is resolved from Offered.
@@ -108,12 +122,22 @@ func New(cfg Config) (*Bot, error) {
 		now = time.Now
 	}
 	watchCtx, cancel := context.WithCancel(context.Background())
-	return &Bot{
+	b := &Bot{
 		ctrl: cfg.Controller, client: cfg.Client, cfg: cfg, now: now,
-		sessions: map[int64]*session{},
+		db: cfg.Controller.TelegramDB(), username: strings.TrimPrefix(cfg.Username, "@"),
 		watchCtx: watchCtx, watchCancel: cancel,
-		autoSent: map[string]bool{},
-	}, nil
+	}
+	if err := b.openDelivery(); err != nil {
+		cancel()
+		return nil, err
+	}
+	b.ctrl.SetGroupMemberVerifier(b.membership)
+	b.ctrl.SetContinuationBinder(b.bindLaunch)
+	if !cfg.DisableAutoReport {
+		b.wg.Add(1)
+		go b.deliveryLoop()
+	}
+	return b, nil
 }
 
 // Close stops automatic report watchers.
@@ -124,35 +148,50 @@ func (b *Bot) Close() {
 
 // Run long-polls the Bot API until ctx is canceled.
 func (b *Bot) Run(ctx context.Context) error {
-	for {
-		if ctx.Err() != nil {
-			return nil
-		}
-		b.mu.Lock()
-		offset := b.offset
-		b.mu.Unlock()
-		updates, err := b.client.GetUpdates(ctx, offset, b.cfg.PollTimeout)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(b.watchCtx, cancel)
+	defer stop()
+	backoff := time.Second
+	for ctx.Err() == nil {
+		updates, err := b.client.GetUpdates(ctx, b.Offset(), b.cfg.PollTimeout)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil
+				break
 			}
-			return err
-		}
-		for _, update := range updates {
-			b.mu.Lock()
-			stale := update.UpdateID < b.offset
-			if !stale && update.UpdateID >= b.offset {
-				b.offset = update.UpdateID + 1
-			}
-			b.mu.Unlock()
-			if stale {
-				continue
-			}
-			if err := b.HandleUpdate(ctx, update); err != nil {
+			state, delay := deliveryFault(err)
+			if state == "failed" {
 				return err
 			}
+			if delay == 0 {
+				delay = backoff
+				backoff = min(30*time.Second, backoff*2)
+			}
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil
+			case <-timer.C:
+			}
+			continue
+		}
+		backoff = time.Second
+		for _, update := range updates {
+			if update.UpdateID < b.Offset() {
+				continue
+			}
+			// One update may already have changed persistent state or sent a
+			// message. Retry safe deliveries through their own checkpoints.
+			if err := b.HandleUpdate(ctx, update); err != nil && ctx.Err() == nil {
+				slog.Warn("Telegram update handling failed", "update_id", update.UpdateID)
+			}
+			b.mu.Lock()
+			b.offset = update.UpdateID + 1
+			b.mu.Unlock()
 		}
 	}
+	return nil
 }
 
 // Offset returns the next getUpdates offset (the last update id + 1).
@@ -165,54 +204,28 @@ func (b *Bot) Offset() int64 {
 // HandleUpdate processes one update. It is exported so tests can drive the
 // session without a network long poll.
 func (b *Bot) HandleUpdate(ctx context.Context, update Update) error {
-	switch {
-	case update.Message != nil:
-		return b.handleMessage(ctx, update.Message)
-	case update.CallbackQuery != nil:
-		return b.handleCallback(ctx, update.CallbackQuery)
+	b.updates.Lock()
+	defer b.updates.Unlock()
+	if !b.now().Before(b.nextCleanup) {
+		if err := b.cleanup(ctx); err != nil {
+			return err
+		}
+		b.nextCleanup = b.now().Add(time.Hour)
 	}
-	return nil
-}
-
-func (b *Bot) handleCallback(ctx context.Context, query *CallbackQuery) error {
-	if query == nil || query.From == nil || query.From.IsBot {
-		return nil
+	if update.CallbackQuery != nil {
+		return b.action(ctx, update.CallbackQuery)
 	}
-	// No inline keyboards are used yet; acknowledge the callback so clients do
-	// not show a spinner forever.
-	return b.client.call(ctx, "answerCallbackQuery", map[string]any{
-		"callback_query_id": query.ID,
-	}, nil)
-}
-
-func (b *Bot) handleMessage(ctx context.Context, msg *Message) error {
+	msg := update.Message
 	if msg == nil || msg.From == nil || msg.From.IsBot || msg.Chat.ID == 0 {
 		return nil
 	}
-	sess := b.sessionFor(msg.From.ID, msg.Chat.ID)
-	text := strings.TrimSpace(msg.Text)
-	if msg.Document != nil {
-		return b.handleDocument(ctx, sess, msg.Document)
+	if msg.Chat.Type == "group" || msg.Chat.Type == "supergroup" || msg.Chat.ID < 0 {
+		return b.groupMessage(ctx, msg)
 	}
-	if text == "" {
+	if msg.Chat.ID != msg.From.ID {
 		return nil
 	}
-	if strings.HasPrefix(text, "/") {
-		return b.handleCommand(ctx, sess, text)
-	}
-	return b.handleInput(ctx, sess, text)
-}
-
-func (b *Bot) sessionFor(fromID, chatID int64) *session {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	sess := b.sessions[fromID]
-	if sess == nil {
-		sess = &session{Actor: strconv.FormatInt(fromID, 10)}
-		b.sessions[fromID] = sess
-	}
-	sess.ChatID = chatID
-	return sess
+	return b.privateMessage(ctx, msg)
 }
 
 // ---------------------------------------------------------------------------
@@ -221,6 +234,12 @@ func (b *Bot) sessionFor(fromID, chatID int64) *session {
 // requireUser resolves the persisted user and test authorization. It replies
 // with the reason and returns false for an unknown or unauthorized user.
 func (b *Bot) requireUser(ctx context.Context, sess *session) (bool, error) {
+	if sess.GroupID != "" {
+		if _, err := b.ctrl.RequireGroup(ctx, sess.Actor, sess.GroupID, false); err != nil {
+			return false, b.replyControlError(ctx, sess.ChatID, err)
+		}
+		return true, nil
+	}
 	role, err := b.ctrl.Role(ctx, sess.Actor)
 	if err != nil {
 		if control.IsCode(err, control.CodeUnauthorized) {
@@ -233,7 +252,7 @@ func (b *Bot) requireUser(ctx context.Context, sess *session) (bool, error) {
 	if role == control.RoleAdmin {
 		return true, nil
 	}
-	if _, err := b.ctrl.Backends(ctx, sess.Actor); err != nil {
+	if _, err := b.ctrl.ScopedBackends(ctx, sess.Actor, sess.GroupID); err != nil {
 		if control.IsCode(err, control.CodeForbidden) {
 			return false, b.reply(ctx, sess.ChatID,
 				"未授权：用户 "+sess.Actor+" 没有测试权限，请联系管理员授权")
@@ -244,11 +263,8 @@ func (b *Bot) requireUser(ctx context.Context, sess *session) (bool, error) {
 }
 
 func (b *Bot) requireAdmin(ctx context.Context, sess *session) (bool, error) {
-	ok, err := b.requireUser(ctx, sess)
-	if !ok || err != nil {
-		return false, err
-	}
-	if sess.Role != control.RoleAdmin {
+	role, err := b.ctrl.Role(ctx, sess.Actor)
+	if err != nil || role != control.RoleAdmin {
 		return false, b.reply(ctx, sess.ChatID, "需要管理员权限")
 	}
 	return true, nil
@@ -267,6 +283,9 @@ func (b *Bot) handleInput(ctx context.Context, sess *session, text string) error
 	}
 	b.resetChoice(sess)
 	sess.Input = &req
+	sess.DraftID = ""
+	sess.Revision = 0
+	sess.TaskID = ""
 	return b.previewAndReply(ctx, sess)
 }
 
@@ -295,6 +314,9 @@ func (b *Bot) handleDocument(ctx context.Context, sess *session, doc *Document) 
 	req := control.InputRequest{Kind: model.InputAuto, Value: string(data), FileName: doc.FileName}
 	b.resetChoice(sess)
 	sess.Input = &req
+	sess.DraftID = ""
+	sess.Revision = 0
+	sess.TaskID = ""
 	return b.previewAndReply(ctx, sess)
 }
 
@@ -314,8 +336,14 @@ func (b *Bot) runPreview(ctx context.Context, sess *session) (control.Preview, e
 	if sess.Input == nil {
 		return control.Preview{}, errNoInput
 	}
+	if err := b.ensureLaunch(ctx, sess); err != nil {
+		return control.Preview{}, err
+	}
+	if _, err := b.ensureBackends(ctx, sess); err != nil {
+		return control.Preview{}, err
+	}
 	pv, perr := b.ctrl.Preview(ctx, sess.Actor, control.PreviewRequest{
-		Input: *sess.Input, Filter: sess.Filter, Items: sess.Items, Backends: sess.Backends,
+		Input: *sess.Input, Filter: sess.Filter, Items: sess.Items, Backends: sess.Backends, GroupID: sess.GroupID, Params: &sess.Params, DraftID: sess.DraftID, Revision: sess.Revision, ContinuationID: sess.Launch,
 	})
 	return pv, perr
 }
@@ -328,6 +356,9 @@ func (b *Bot) refreshPreview(ctx context.Context, sess *session) (control.Previe
 	if err != nil {
 		return control.Preview{}, err
 	}
+	sess.LastPreview = preview
+	sess.DraftID = preview.DraftID
+	sess.Revision = preview.Revision
 	sess.Offered = append([]model.TestItem(nil), preview.Selection.Offered...)
 	key := sess.currentKey()
 	switch {
@@ -411,7 +442,7 @@ func (b *Bot) previewAndReply(ctx context.Context, sess *session) error {
 		}
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
-	return b.reply(ctx, sess.ChatID, formatPreview(preview))
+	return b.previewCard(ctx, sess, preview, "")
 }
 
 // ---------------------------------------------------------------------------
@@ -420,12 +451,23 @@ func (b *Bot) previewAndReply(ctx context.Context, sess *session) error {
 func (b *Bot) handleCommand(ctx context.Context, sess *session, text string) error {
 	cmd, args := splitCommand(text)
 	switch cmd {
-	case "start", "help":
-		return b.reply(ctx, sess.ChatID, helpText()+"\n\n"+b.statusLine(ctx, sess))
+	case "start", "new":
+		return b.home(ctx, sess)
+	case "help":
+		return b.reply(ctx, sess.ChatID, helpText())
+	case "tasks":
+		return b.tasksCard(ctx, sess, 0)
+	case "stop":
+		return b.stopTask(ctx, sess, args)
+	case "link":
+		return b.linkCard(ctx, sess, args)
 	case "whoami":
 		return b.reply(ctx, sess.ChatID, b.statusLine(ctx, sess))
 	case "cancel":
 		sess.Input, sess.TaskID = nil, ""
+		sess.DraftID = ""
+		sess.Revision = 0
+		sess.LastPreview = control.Preview{}
 		sess.Filter, sess.Backends, sess.Params = model.Filter{}, nil, control.Params{}
 		b.resetChoice(sess)
 		return b.reply(ctx, sess.ChatID, "已清除当前输入、筛选、测试项、后端与任务。")
@@ -511,7 +553,7 @@ func (b *Bot) handleFilter(ctx context.Context, sess *session, args string) erro
 	if err != nil {
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
-	return b.reply(ctx, sess.ChatID, formatFilter(sess.Filter)+"\n"+formatPreview(preview))
+	return b.previewCard(ctx, sess, preview, formatFilter(sess.Filter)+"\n")
 }
 
 func firstField(fields []string) string {
@@ -577,7 +619,7 @@ func (b *Bot) handleBackends(ctx context.Context, sess *session, args string) er
 	if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
 		return err
 	}
-	list, err := b.ctrl.Backends(ctx, sess.Actor)
+	list, err := b.ctrl.ScopedBackends(ctx, sess.Actor, sess.GroupID)
 	if err != nil {
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
@@ -628,7 +670,7 @@ func (b *Bot) availabilityNote(ctx context.Context, sess *session) string {
 	if sess.Input == nil || len(sess.Backends) == 0 {
 		return ""
 	}
-	names, err := b.ctrl.Backends(ctx, sess.Actor)
+	names, err := b.ctrl.ScopedBackends(ctx, sess.Actor, sess.GroupID)
 	if err != nil {
 		return ""
 	}
@@ -664,37 +706,21 @@ func (b *Bot) handleRun(ctx context.Context, sess *session) error {
 	if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
 		return err
 	}
+	if sess.Input == nil && sess.DraftID != "" {
+		return b.confirm(ctx, sess, sess.DraftID, sess.Revision)
+	}
 	if sess.Input == nil {
 		return b.reply(ctx, sess.ChatID, "请先发送订阅链接、分享链接、原生 YAML 或 Base64 文件")
 	}
-	backends, err := b.ensureBackends(ctx, sess)
-	if err != nil {
-		return b.reply(ctx, sess.ChatID, err.Error())
+	if len(effectiveItems(sess)) == 0 {
+		return b.reply(ctx, sess.ChatID, "当前没有可用的检测项。")
 	}
-	// Submit against the snapshot for the current filter and backends, never
-	// against a stale selection screen (R1).
-	if err := b.ensureFresh(ctx, sess); err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+	if !sess.matchesPreview() {
+		if _, err := b.refreshPreview(ctx, sess); err != nil {
+			return b.replyControlError(ctx, sess.ChatID, err)
+		}
 	}
-	items := effectiveItems(sess)
-	if len(items) == 0 {
-		return b.reply(ctx, sess.ChatID, "当前没有可用的检测项（后端目标可能不足）。管理员可用 /backend_add 增加目标，再用 /items 查看。")
-	}
-	params := sess.Params
-	status, err := b.ctrl.Submit(ctx, sess.Actor, control.SubmitRequest{
-		Input: *sess.Input, Filter: sess.Filter, Items: items,
-		Backends: backends, Params: &params,
-	})
-	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
-	}
-	sess.TaskID = status.TaskID
-	if err := b.reply(ctx, sess.ChatID, "任务已创建\n"+formatStatus(status)+
-		"\n完成后自动发送报告；也可发送 /report 手动获取。"); err != nil {
-		return err
-	}
-	b.startWatcher(sess.Actor, sess.ChatID, status.TaskID)
-	return nil
+	return b.confirm(ctx, sess, sess.DraftID, sess.Revision)
 }
 
 func (b *Bot) handleStatus(ctx context.Context, sess *session, args string) error {
@@ -709,7 +735,7 @@ func (b *Bot) handleStatus(ctx context.Context, sess *session, args string) erro
 	if err != nil {
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
-	return b.reply(ctx, sess.ChatID, formatStatus(status))
+	return b.card(ctx, sess, formatStatus(status)+b.deliveryNote(ctx, sess.Actor, taskID), b.taskChoices(ctx, taskID, status.State.Terminal(), true)...)
 }
 
 func (b *Bot) handleReport(ctx context.Context, sess *session, args string) error {
@@ -719,6 +745,9 @@ func (b *Bot) handleReport(ctx context.Context, sess *session, args string) erro
 	taskID, errText := b.taskArg(sess, args)
 	if taskID == "" {
 		return b.reply(ctx, sess.ChatID, errText)
+	}
+	if parts := strings.Fields(args); len(parts) == 2 {
+		return b.sendSinglePage(ctx, sess, taskID, atoi(parts[1]))
 	}
 	if err := b.DeliverReport(ctx, sess.Actor, sess.ChatID, taskID); err != nil {
 		return b.replyControlError(ctx, sess.ChatID, err)
@@ -734,16 +763,7 @@ func (b *Bot) handleRetest(ctx context.Context, sess *session, args string) erro
 	if taskID == "" {
 		return b.reply(ctx, sess.ChatID, errText)
 	}
-	status, err := b.ctrl.Retest(ctx, sess.Actor, taskID)
-	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
-	}
-	sess.TaskID = status.TaskID
-	if err := b.reply(ctx, sess.ChatID, "已按原条件复测\n"+formatStatus(status)); err != nil {
-		return err
-	}
-	b.startWatcher(sess.Actor, sess.ChatID, status.TaskID)
-	return nil
+	return b.retestCard(ctx, sess, taskID)
 }
 
 func (b *Bot) handleParams(ctx context.Context, sess *session, args string) error {
@@ -789,7 +809,7 @@ func (b *Bot) handleRules(ctx context.Context, sess *session) error {
 	if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
 		return err
 	}
-	rules, err := b.ctrl.Rules(ctx, sess.Actor)
+	rules, err := b.ctrl.ScopedRules(ctx, sess.Actor, sess.GroupID)
 	if err != nil {
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
@@ -825,7 +845,7 @@ func (b *Bot) handleRuleSave(ctx context.Context, sess *session, args string) er
 	}
 	params := sess.Params
 	rule, err := b.ctrl.SaveRule(ctx, sess.Actor, control.RuleInput{
-		Name: name, Filter: sess.Filter, Items: items,
+		GroupID: sess.GroupID, Name: name, Filter: sess.Filter, Items: items,
 		Backends: backends, Params: &params,
 	})
 	if err != nil {
@@ -845,16 +865,7 @@ func (b *Bot) handleRuleRun(ctx context.Context, sess *session, args string) err
 	if sess.Input == nil {
 		return b.reply(ctx, sess.ChatID, "请先发送订阅链接、分享链接、原生 YAML 或 Base64 文件")
 	}
-	status, err := b.ctrl.SubmitRule(ctx, sess.Actor, ruleID, *sess.Input)
-	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
-	}
-	sess.TaskID = status.TaskID
-	if err := b.reply(ctx, sess.ChatID, "已按规则发起任务\n"+formatStatus(status)); err != nil {
-		return err
-	}
-	b.startWatcher(sess.Actor, sess.ChatID, status.TaskID)
-	return nil
+	return b.ruleCard(ctx, sess, ruleID)
 }
 
 // ---------------------------------------------------------------------------
@@ -1198,6 +1209,16 @@ func (b *Bot) handleScriptToggle(ctx context.Context, sess *session, args string
 // DeliverReport renders and sends every page of a task report. It reads the
 // same control result the JSON API returns.
 func (b *Bot) DeliverReport(ctx context.Context, actorID string, chatID int64, taskID string) error {
+	if chatID <= 0 {
+		return errors.New("逐节点报告只能在私聊获取")
+	}
+	current, err := b.ctrl.ResolveTelegram(ctx, strconv.FormatInt(chatID, 10))
+	if err != nil {
+		return err
+	}
+	if current != actorID {
+		return errors.New("报告目标与操作者不符")
+	}
 	result, err := b.ctrl.Result(ctx, actorID, taskID)
 	if err != nil {
 		return err
@@ -1229,68 +1250,6 @@ func (b *Bot) sendResultReport(ctx context.Context, chatID int64, result control
 	return nil
 }
 
-func (b *Bot) startWatcher(actor string, chatID int64, taskID string) {
-	if b.cfg.DisableAutoReport {
-		return
-	}
-	b.wg.Add(1)
-	go func() {
-		defer b.wg.Done()
-		b.watch(actor, chatID, taskID)
-	}()
-}
-
-// claimAutoReport reserves the automatic report of one task; it returns false
-// when another watcher already claimed or delivered it. A failed result read
-// releases the claim so a later trigger can retry.
-func (b *Bot) claimAutoReport(taskID string) bool {
-	b.autoSentMu.Lock()
-	defer b.autoSentMu.Unlock()
-	if b.autoSent[taskID] {
-		return false
-	}
-	b.autoSent[taskID] = true
-	return true
-}
-
-func (b *Bot) releaseAutoReport(taskID string) {
-	b.autoSentMu.Lock()
-	defer b.autoSentMu.Unlock()
-	delete(b.autoSent, taskID)
-}
-
-func (b *Bot) watch(actor string, chatID int64, taskID string) {
-	ticker := time.NewTicker(b.cfg.PollInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-b.watchCtx.Done():
-			return
-		case <-ticker.C:
-		}
-		status, err := b.ctrl.Status(b.watchCtx, actor, taskID)
-		if err != nil {
-			if control.IsCode(err, control.CodeNotFound) || control.IsCode(err, control.CodeForbidden) {
-				return
-			}
-			continue
-		}
-		if !status.State.Terminal() {
-			continue
-		}
-		if !b.claimAutoReport(taskID) {
-			return
-		}
-		result, err := b.ctrl.Result(b.watchCtx, actor, taskID)
-		if err != nil {
-			b.releaseAutoReport(taskID)
-			return
-		}
-		_ = b.sendResultReport(b.watchCtx, chatID, result)
-		return
-	}
-}
-
 // ---------------------------------------------------------------------------
 // helpers
 
@@ -1318,7 +1277,7 @@ func (b *Bot) statusLine(ctx context.Context, sess *session) string {
 	}
 	authorized := role == control.RoleAdmin
 	if !authorized {
-		if _, err := b.ctrl.Backends(ctx, sess.Actor); err == nil {
+		if _, err := b.ctrl.ScopedBackends(ctx, sess.Actor, sess.GroupID); err == nil {
 			authorized = true
 		}
 	}
@@ -1329,7 +1288,7 @@ func (b *Bot) ensureBackends(ctx context.Context, sess *session) ([]string, erro
 	if len(sess.Backends) > 0 {
 		return append([]string(nil), sess.Backends...), nil
 	}
-	list, err := b.ctrl.Backends(ctx, sess.Actor)
+	list, err := b.ctrl.ScopedBackends(ctx, sess.Actor, sess.GroupID)
 	if err != nil {
 		return nil, err
 	}
@@ -1463,11 +1422,26 @@ func formatPreview(preview control.Preview) string {
 	if len(preview.Backends) > 0 {
 		states := make([]string, 0, len(preview.Backends))
 		for _, backend := range preview.Backends {
-			states = append(states, backend.ID+"="+string(backend.State))
+			entry := backend.ID + "=" + string(backend.State)
+			if capabilities := preview.BackendItems[backend.ID]; len(capabilities) > 0 {
+				var available, unavailable, unknown int
+				for _, state := range capabilities {
+					switch state {
+					case "available":
+						available++
+					case "unavailable":
+						unavailable++
+					default:
+						unknown++
+					}
+				}
+				entry += fmt.Sprintf("（可用 %d、不可用 %d、未知 %d）", available, unavailable, unknown)
+			}
+			states = append(states, entry)
 		}
 		text.WriteString("后端：" + strings.Join(states, "、") + "\n")
 	}
-	text.WriteString("使用 /filter、/items、/backends 调整，/run 发起任务。")
+	text.WriteString("可通过按钮或 /filter、/items、/backends 调整。")
 	return text.String()
 }
 
@@ -1573,14 +1547,19 @@ func formatParams(params control.Params) string {
 func helpText() string {
 	return `听潮 Telegram 入口
 
-用户：
-直接发送订阅链接、分享链接、原生 YAML 或 Base64 文件
+私聊中发送 /start 打开个人工作台，也可直接发送订阅链接、分享链接、原生 YAML 或 Base64 文件。
+群里使用 /test@机器人用户名，在原话题选择个人或群额度，再到私聊或工作台填写订阅。
+
+/tasks    查看当前资源的任务
+/link 绑定码    确认网页发起的 Telegram 绑定
 /filter include 名称1,名称2  /filter exclude 名称  /filter clear
 /items [编号或ID|all|none]
 /backends [编号或ID]
 /preview  查看识别、筛选与可选项
-/run      发起任务
-/status [任务ID]  /report [任务ID]  /retest 任务ID
+/run      确认当前预览并发起任务
+/status [任务ID]  /report [任务ID] [页码]
+/stop [任务ID]    停止测试
+/retest 任务ID    查看复测预览
 /params latency=5 download=10 upload=5 timeout=15
 /rules  /rule_save 名称  /rule_run 规则ID
 /cancel   清除当前条件
