@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN" data-mini="{{.Mini}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b3036">
+<title>听潮 · TideEcho</title>
+<link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/workspace.css">
+{{if .Mini}}<script src="https://telegram.org/js/telegram-web-app.js"></script>{{end}}
+<script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+<a class="skip" href="#content">跳到主要内容</a>
+<div id="login" class="login-shell" hidden>
+ <aside class="login-cover">
+  <a class="brand" href="/"><img src="/assets/mark.svg" alt=""><span>TideEcho</span></a>
+  <div class="cover-title"><p>听潮</p><h1>网络检测工作台</h1></div>
+  <div class="ocean" aria-hidden="true"></div>
+ </aside>
+ <main class="login-main">
+  <div class="login-box">
+   <h2>登录听潮</h2>
+   <form id="login-form">
+    <label>账号<input name="username" autocomplete="username" required></label>
+    <label>密码<input type="password" name="password" autocomplete="current-password" required></label>
+    <button type="submit" class="primary">登录工作台 <span aria-hidden="true">→</span></button>
+   </form>
+   <p id="login-error" role="alert"></p>
+   <details><summary>开通账号或找回密码</summary><p>请联系此实例的管理员开通独立账号，或由管理员重置密码后重新登录。</p></details>
+  </div>
+ </main>
+</div>
+<div id="workspace" class="workspace" hidden>
+ <aside class="sidebar">
+  <a class="brand" href="#home"><img src="/assets/mark.svg" alt=""><span>TideEcho<small>听潮工作台</small></span></a>
+  <nav id="nav" aria-label="主导航"></nav>
+  <div class="user-menu"><div class="avatar" aria-hidden="true" id="avatar"></div><div><strong id="user-name"></strong><small id="role-label"></small></div><button class="icon-button" id="logout" title="退出登录" aria-label="退出登录">↗</button></div>
+ </aside>
+ <div class="right">
+  <header class="topbar"><div><span class="mobile-brand"><img src="/assets/mark.svg" alt="">听潮</span><span id="crumb">工作台</span></div><label class="scope"><span>资源空间</span><select id="scope" aria-label="资源空间"></select></label></header>
+  <main id="content" tabindex="-1"></main>
+ </div>
+</div>
+<p id="initial" role="status">正在打开听潮工作台…</p>
+<div id="notice" role="alert" hidden></div>
+<noscript>请启用 JavaScript，以使用工作台的登录、预览及报告功能。</noscript>
+</body></html>

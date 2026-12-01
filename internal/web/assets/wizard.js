@@ -1,0 +1,462 @@
+import {
+  api,
+  post,
+  el,
+  field,
+  form,
+  input,
+  check,
+  btn,
+  submit,
+  head,
+  panel,
+  empty,
+  note,
+  split,
+  bytes,
+  groupLabel,
+  state,
+  enc,
+  route,
+  show,
+  link,
+} from "./ui.js";
+
+const picked = (form, key) => form.getAll(key).map(String);
+function limitValue(form, key) {
+  const value = String(form.get(key) || "").trim();
+  return value === "" ? undefined : Math.round(Number(value) * 1048576);
+}
+function numberField(label, key, value, extra = {}) {
+  return field(label, input(key, "number", value ?? "", { min: 0, ...extra }));
+}
+
+export async function wizard({ draft = "", rule = "", signal } = {}) {
+  if (draft) {
+    const p = await api("/v1/drafts/" + enc(draft), { signal });
+    const available = await api(
+      "/v1/backends" + (p.group_id ? "?group_id=" + enc(p.group_id) : ""),
+      { signal },
+    );
+    return [
+      head("确认测试", groupLabel(p.group_id)),
+      editor(p, true, available.backends || []),
+    ];
+  }
+  const groupID = state.launch?.group_id ?? state.group;
+  const query = groupID ? "?group_id=" + enc(groupID) : "";
+  const all = await api("/v1/backends" + query, { signal });
+  const backends = all.backends || [];
+  const available = backends.filter((b) => b.state !== "offline");
+  const file = el("input", {
+    type: "file",
+    name: "file",
+    "aria-label": "节点配置文件",
+  });
+  const source = el("textarea", {
+    name: "source",
+    rows: 5,
+    placeholder: "粘贴订阅地址、节点分享链接或配置内容",
+    spellcheck: "false",
+    autocomplete: "off",
+  });
+  const root = el("div", { class: "flow" });
+  const setup = form(
+    async (data) => {
+      const upload = data.get("file"),
+        text = String(data.get("source") || "").trim();
+      if (upload?.size > 16 * 1024 * 1024)
+        throw Error("文件过大，请使用 16 MiB 以内的文件。");
+      if (upload?.size && text)
+        throw Error("请选择上传文件或粘贴内容其中一种。");
+      if (!upload?.size && !text)
+        throw Error("请添加订阅、分享链接或节点配置。");
+      const content = upload?.size ? await upload.text() : text;
+      const payload = {
+        input: {
+          kind: "auto",
+          value: content,
+          file_name: upload?.size ? upload.name : "",
+        },
+        group_id: groupID,
+      };
+      if (state.launch?.continuation_id)
+        payload.continuation_id = state.launch.continuation_id;
+      let preview;
+      if (rule)
+        preview = await post("/v1/rules/" + enc(rule) + "/preview", {
+          input: payload.input,
+          ...(payload.continuation_id
+            ? { continuation_id: payload.continuation_id }
+            : {}),
+        });
+      else {
+        const ids = picked(data, "backends");
+        if (!ids.length) throw Error("请选择至少一个测试后端。");
+        preview = await post("/v1/preview", {
+          ...payload,
+          filter: {
+            include: split(data.get("include")),
+            exclude: split(data.get("exclude")),
+          },
+          backends: ids,
+        });
+      }
+      root.replaceChildren(editor(preview, false, backends));
+    },
+    field("订阅或节点配置", source),
+    field("从设备导入文件", file, "支持原生 YAML、分享链接、Base64 文本。"),
+    !rule &&
+      el(
+        "div",
+        { class: "field-grid" },
+        field(
+          "名称包含",
+          input("include", "text", "", { placeholder: "多个关键词用逗号分隔" }),
+        ),
+        field(
+          "名称排除",
+          input("exclude", "text", "", { placeholder: "可选" }),
+        ),
+      ),
+    !rule &&
+      el(
+        "fieldset",
+        {},
+        el("legend", {}, "测试后端"),
+        backends.length
+          ? el(
+              "div",
+              { class: "check-list" },
+              backends.map((b) =>
+                check(
+                  "backends",
+                  (b.name || b.id) +
+                    " · " +
+                    (b.state === "offline"
+                      ? "离线"
+                      : b.kind === "local"
+                        ? "本机"
+                        : "远端"),
+                  b.id === available[0]?.id,
+                  b.id,
+                  b.state === "offline",
+                ),
+              ),
+            )
+          : empty("这个空间还没有可用的测试后端。"),
+      ),
+    el(
+      "div",
+      { class: "actions" },
+      submit("解析并预览"),
+      link("返回工作台", "home"),
+    ),
+  );
+  root.append(panel(rule ? "按规则导入" : "导入测试节点", setup));
+  return [
+    head(
+      "新建测试",
+      groupLabel(groupID) + (state.launch ? " · 来自 Telegram" : ""),
+    ),
+    root,
+  ];
+}
+
+function editor(preview, restored, allBackends) {
+  const root = el("div", { class: "flow" });
+  function settings(p) {
+    const offered = p.selection?.offered || [],
+      chosen = new Set(p.selection?.selected || []);
+    const opts = offered.filter((i) => i.enabled),
+      light = opts.filter((i) =>
+        ["latency.tcp", "connectivity.http", "latency.http"].includes(i.id),
+      );
+    const selectedBackends = p.selected_backends?.length
+      ? p.selected_backends
+      : (p.backends || []).map((b) => b.id);
+    const checkboxes = el(
+      "div",
+      { class: "check-list" },
+      offered.map((i) =>
+        check("items", i.label || i.id, chosen.has(i.id), i.id, !i.enabled),
+      ),
+    );
+    const per = p.per_node_limit;
+    const edit = form(
+      async (data) => {
+        const items = picked(data, "items"),
+          backends = picked(data, "backends");
+        if (!items.length || !backends.length)
+          throw Error("至少选择一个检测项目和一个后端。");
+        const changes = {
+          draft_id: p.draft_id,
+          revision: p.revision,
+          group_id: p.group_id || "",
+          filter: {
+            include: split(data.get("include")),
+            exclude: split(data.get("exclude")),
+          },
+          backends,
+          items,
+          params: {
+            ...(p.params || {}),
+            latency_samples: Number(data.get("latency_samples")),
+            download_seconds: Number(data.get("download_seconds")),
+            upload_seconds: Number(data.get("upload_seconds")),
+          },
+        };
+        const dl = limitValue(data, "limit_down"),
+          ul = limitValue(data, "limit_up");
+        if (dl !== undefined || ul !== undefined) {
+          if (dl === undefined || ul === undefined)
+            throw Error("请同时填写两个方向的上限，禁用的方向填写 0。");
+          changes.per_node_limit = { download_bytes: dl, upload_bytes: ul };
+        }
+        const next = await post("/v1/preview", changes);
+        confirm(next);
+      },
+      el(
+        "div",
+        { class: "field-grid" },
+        field(
+          "名称包含",
+          input("include", "text", p.filter?.include?.join(", ") || ""),
+        ),
+        field(
+          "名称排除",
+          input("exclude", "text", p.filter?.exclude?.join(", ") || ""),
+        ),
+      ),
+      el(
+        "fieldset",
+        {},
+        el("legend", {}, "执行后端"),
+        el(
+          "div",
+          { class: "check-list" },
+          allBackends.map((b) =>
+            check(
+              "backends",
+              b.name || b.id,
+              selectedBackends.includes(b.id),
+              b.id,
+              b.state === "offline",
+            ),
+          ),
+        ),
+      ),
+      el(
+        "fieldset",
+        {},
+        el("legend", {}, "检测项目"),
+        el(
+          "div",
+          { class: "actions" },
+          light.length &&
+            btn("轻量连通性检查", () => {
+              for (const n of checkboxes.querySelectorAll("input"))
+                n.checked = light.some((i) => i.id === n.value);
+            }),
+          btn("选择全部可用项", () => {
+            for (const n of checkboxes.querySelectorAll("input"))
+              n.checked = !n.disabled;
+          }),
+        ),
+        checkboxes,
+      ),
+      el(
+        "details",
+        {},
+        el("summary", {}, "测速参数与单节点流量上限"),
+        el(
+          "div",
+          { class: "field-grid" },
+          numberField(
+            "延迟采样次数",
+            "latency_samples",
+            p.params?.latency_samples,
+            { min: 1 },
+          ),
+          numberField(
+            "下载时长（秒）",
+            "download_seconds",
+            p.params?.download_seconds,
+            { min: 1 },
+          ),
+          numberField(
+            "上传时长（秒）",
+            "upload_seconds",
+            p.params?.upload_seconds,
+            { min: 1 },
+          ),
+          numberField(
+            "单节点下载（MiB）",
+            "limit_down",
+            per ? per.download_bytes / 1048576 : "",
+            { step: "any", placeholder: "后端默认" },
+          ),
+          numberField(
+            "单节点上传（MiB）",
+            "limit_up",
+            per ? per.upload_bytes / 1048576 : "",
+            { step: "any", placeholder: "后端默认" },
+          ),
+        ),
+      ),
+      el(
+        "div",
+        { class: "actions" },
+        submit("检查额度与测试范围"),
+        link("重新导入", "new"),
+      ),
+    );
+    root.replaceChildren(summary(p), panel("调整检测条件", edit));
+  }
+  function summary(p) {
+    return panel(
+      "节点预览",
+      el(
+        "div",
+        { class: "stats" },
+        counter("已识别", p.recognized),
+        counter("有效节点", p.valid),
+        counter("筛选后", p.filtered),
+      ),
+      (p.failures || []).map((x) => note(x.message || x.code)),
+      (p.warnings || []).map((x) => note(x)),
+      (p.restrictions || []).map((x) => note("执行能力限制 · " + x)),
+      (p.unavailable || []).length > 0 &&
+        note("当前后端无法执行：" + p.unavailable.join("、")),
+      (p.invalid?.length || 0) > 0 &&
+        el(
+          "details",
+          {},
+          el("summary", {}, "无效条目 · " + p.invalid.length),
+          el(
+            "ul",
+            {},
+            p.invalid.map((x) =>
+              el("li", {}, x.reason || x.message || x.code || "无法识别"),
+            ),
+          ),
+        ),
+      p.nodes?.length > 0 &&
+        el(
+          "details",
+          {},
+          el("summary", {}, "查看节点清单"),
+          el(
+            "ul",
+            {},
+            p.nodes.map((n) => el("li", {}, n.name + " · " + n.protocol)),
+          ),
+        ),
+    );
+  }
+  function confirm(p) {
+    const est = p.estimate || {},
+      remain = p.usage?.remaining || {};
+    const chosen = new Set(p.selection?.selected || []),
+      selected = (p.selection?.offered || [])
+        .filter((i) => chosen.has(i.id))
+        .map((i) => i.label || i.id);
+    const backends = (p.selected_backends || []).map(
+      (id) => (p.backends || []).find((b) => b.id === id)?.name || id,
+    );
+    const name = input("name", "text", "", {
+      required: true,
+      placeholder: "例如：常用连通性",
+    });
+    const saveRule = form(
+      async (data) => {
+        await post("/v1/rules", {
+          name: String(data.get("name")).trim(),
+          group_id: p.group_id || "",
+          items: [...chosen],
+          filter: p.filter || {},
+          backends: p.selected_backends || [],
+          params: p.params || {},
+          ...(p.per_node_limit ? { per_node_limit: p.per_node_limit } : {}),
+        });
+        show("规则已保存。");
+        name.value = "";
+      },
+      field("规则名称", name),
+      submit("保存规则", "secondary"),
+    );
+    const start = btn(
+      "确认并开始测试",
+      async () => {
+        try {
+          const result = await post("/v1/tasks", {
+            draft_id: p.draft_id,
+            revision: p.revision,
+          });
+          state.launch = null;
+          show("任务已受理。");
+          route("task/" + enc(result.task_id));
+        } catch (e) {
+          if (e.status === 409) {
+            const fresh = await api("/v1/drafts/" + enc(p.draft_id));
+            settings(fresh);
+          }
+          throw e;
+        }
+      },
+      "primary",
+    );
+    start.disabled =
+      !(p.filtered > 0 && chosen.size > 0 && backends.length > 0) ||
+      !!p.restrictions?.length ||
+      !!p.unavailable?.length;
+    root.replaceChildren(
+      summary(p),
+      panel(
+        "提交前确认",
+        note(
+          "使用" +
+            (p.group_id ? "群「" + groupLabel(p.group_id) + "」" : "我的") +
+            "额度",
+        ),
+        el("p", {}, "执行后端　" + backends.join("、")),
+        el("p", {}, "检测项目　" + selected.join("、")),
+        el(
+          "div",
+          { class: "stats" },
+          counter("任务数", est.tasks ?? "—"),
+          counter("下载上限", bytes(est.download_bytes)),
+          counter("上传上限", bytes(est.upload_bytes)),
+        ),
+        el(
+          "p",
+          { class: "hint" },
+          "当前可用　" +
+            (remain.tasks === -1 ? "不限" : (remain.tasks ?? "未知")) +
+            " 项任务 · 下载 " +
+            bytes(remain.download_bytes) +
+            " · 上传 " +
+            bytes(remain.upload_bytes),
+        ),
+        el(
+          "div",
+          { class: "actions" },
+          start,
+          btn("修改条件", () => settings(p)),
+        ),
+        el("details", {}, el("summary", {}, "将检测条件保存为规则"), saveRule),
+      ),
+    );
+  }
+  if (restored) confirm(preview);
+  else settings(preview);
+  return root;
+}
+function counter(label, value) {
+  return el(
+    "div",
+    { class: "stat" },
+    el("small", {}, label),
+    el("strong", {}, value ?? "—"),
+  );
+}
