@@ -204,6 +204,7 @@ func (e *LocalExecutor) Start(ctx context.Context, req ExecRequest) (ExecStatus,
 }
 
 func (e *LocalExecutor) Run(ctx context.Context, req ExecRequest) (ExecResult, error) {
+	req = req.withCallerDeadline(ctx)
 	id, a, started, err := e.admit(ctx, req)
 	if err != nil {
 		return ExecResult{}, err
@@ -215,7 +216,11 @@ func (e *LocalExecutor) Run(ctx context.Context, req ExecRequest) (ExecResult, e
 			if !started {
 				return ExecResult{}, ctx.Err()
 			}
-			a.cancel()
+			// The accepted attempt has the same or earlier deadline. Let its
+			// deadline timer retain the cause instead of turning it into a stop.
+			if ctx.Err() != context.DeadlineExceeded {
+				a.cancel()
+			}
 			<-a.done
 		}
 		status := a.snapshot()

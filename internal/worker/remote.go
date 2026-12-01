@@ -94,6 +94,7 @@ func (e *remoteHTTPError) Error() string {
 
 // Run implements Executor.
 func (r *RemoteExecutor) Run(ctx context.Context, req ExecRequest) (ExecResult, error) {
+	req = req.withCallerDeadline(ctx)
 	if req.BackendID == "" {
 		req.BackendID = r.opts.BackendID
 	}

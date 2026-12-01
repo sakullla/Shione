@@ -82,6 +82,15 @@ type ExecRequest struct {
 	MaxConcurrentNodes int                   `json:"max_concurrent_nodes,omitempty"`
 }
 
+// A synchronous caller's deadline bounds the attempt even if the HTTP
+// connection to a remote worker later disappears.
+func (req ExecRequest) withCallerDeadline(ctx context.Context) ExecRequest {
+	if deadline, ok := ctx.Deadline(); ok && (req.Deadline.IsZero() || deadline.Before(req.Deadline)) {
+		req.Deadline = deadline
+	}
+	return req
+}
+
 // ExecResult is one backend's completed execution. Failure is set when the
 // backend could not execute at all (for example no nodes or an internal
 // error); per-node and per-item failures stay in Measurements.

@@ -129,7 +129,7 @@ func statsOfSamples(samples []model.Sample) model.Stats {
 // downloadItem streams the download target through the node. The measurement
 // value is the average Mbps; Stats carries peak, min/max per-second samples
 // and the total bytes; Samples are the per-second observations.
-func downloadItem(ctx context.Context, r *run, item model.TestItem) model.Measurement {
+func downloadItem(ctx context.Context, r *run, item model.TestItem) (measurement model.Measurement) {
 	target := r.engine.target(PurposeDownload)
 	if target == nil {
 		return fail(r.base(item), model.OwnerBackend, "no download target configured")
@@ -156,7 +156,16 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) model.Measur
 	meter := newSpeedMeter(r.engine.Config.Clock, model.DirectionDownload, maxBytes, r.engine.Config.DownloadSeconds)
 	meter.onRead = r.engine.Config.PayloadRead
 	req.Header.Set("Accept-Encoding", "identity")
-	resp, err := client.Do(req)
+	// net/http reads short redirect bodies before following them. Meter all
+	// response reads at the transport boundary so every hop shares the limit.
+	transport := client.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	meteredClient := *client
+	meteredClient.Transport = &downloadTransport{transport: transport, meter: meter}
+	defer func() { measurement.PayloadBytes = meter.total }()
+	resp, err := meteredClient.Do(req)
 	if err != nil {
 		return transferError(r.base(item), err, model.DirectionDownload)
 	}
@@ -168,35 +177,55 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) model.Measur
 		}
 		return m
 	}
-	chunk := make([]byte, 32<<10)
-	for {
-		n, readErr := resp.Body.Read(chunk[:min(int64(len(chunk)), maxBytes-meter.total)])
-		if n > 0 {
-			keep := meter.add(n)
-			if !keep {
-				break
-			}
-		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			m := transferError(r.base(item), readErr, model.DirectionDownload)
-			m.PayloadBytes = meter.total
-			return m
-		}
+	before := meter.total
+	if _, err = io.Copy(io.Discard, resp.Body); err != nil {
+		return transferError(r.base(item), err, model.DirectionDownload)
 	}
 	elapsed := r.engine.Config.Clock.Now().Sub(meter.start)
 	avg, st := meter.finish(elapsed)
-	if meter.total == 0 {
+	if meter.total == before {
 		return fail(r.base(item), model.OwnerTarget, "download target returned no bytes")
 	}
 	m := okValue(r.base(item), avg)
 	m.Samples = meter.samples
 	m.Stats = &st
-	m.PayloadBytes = meter.total
 	m.Message = speedNote(model.DirectionDownload, meter.total, elapsed)
 	return m
+}
+
+type downloadTransport struct {
+	transport http.RoundTripper
+	meter     *speedMeter
+	stopped   bool
+}
+
+func (t *downloadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.stopped {
+		return nil, errors.New("download limit reached while following a redirect")
+	}
+	resp, err := t.transport.RoundTrip(req)
+	if err == nil && resp.Body != nil {
+		resp.Body = &downloadBody{ReadCloser: resp.Body, chain: t}
+	}
+	return resp, err
+}
+
+type downloadBody struct {
+	io.ReadCloser
+	chain *downloadTransport
+}
+
+func (b *downloadBody) Read(p []byte) (int, error) {
+	t := b.chain
+	if t.stopped {
+		return 0, io.EOF
+	}
+	p = p[:min(int64(len(p)), t.meter.maxBytes-t.meter.total)]
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 && !t.meter.add(n) {
+		t.stopped = true
+	}
+	return n, err
 }
 
 // uploadItem sends deterministic bytes to the upload target through the node.

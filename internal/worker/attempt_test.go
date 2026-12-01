@@ -216,3 +216,142 @@ func TestPartialReadFailuresKeepStructuredBytes(t *testing.T) {
 		}
 	}
 }
+
+type observedBody struct {
+	io.ReadCloser
+	read *int64
+}
+
+func (b observedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	*b.read += int64(n)
+	return n, err
+}
+
+type redirectPath struct {
+	directPath
+	target *httptest.Server
+	read   *int64
+}
+
+func (p redirectPath) HTTPClient(time.Duration) *http.Client {
+	transport := p.target.Client().Transport
+	return &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		resp, err := transport.RoundTrip(r)
+		if err == nil {
+			resp.Body = observedBody{resp.Body, p.read}
+		}
+		return resp, err
+	})}
+}
+
+type redirectFactory struct{ path redirectPath }
+
+func (f redirectFactory) Build(model.ProxyNode) (engine.NodePath, func() error, error) {
+	return f.path, nil, nil
+}
+
+func TestRedirectDownloadUsesOnePayloadBudget(t *testing.T) {
+	var finalHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			w.Header().Set("Location", "/file")
+			w.WriteHeader(302)
+			_, _ = w.Write(make([]byte, 512))
+			return
+		}
+		finalHits.Add(1)
+		_, _ = w.Write(make([]byte, 128))
+	}))
+	defer srv.Close()
+	for _, limit := range []int64{1, 530} {
+		var read int64
+		before := finalHits.Load()
+		exec := NewLocalExecutor(LocalOptions{BackendID: "b", Paths: redirectFactory{redirectPath{target: srv, read: &read}},
+			Targets: []engine.Target{{Purpose: engine.PurposeDownload, URL: srv.URL + "/redirect"}}})
+		result, err := exec.Run(context.Background(), ExecRequest{TaskID: "redirect", Attempt: 1, Nodes: []model.ProxyNode{{InstanceID: "n"}},
+			Selection: transferSelection(engine.ItemDownload), PerNodeLimit: &model.PayloadBytes{DownloadBytes: limit}})
+		exec.Close()
+		if err != nil || len(result.Measurements) != 1 || read != limit || result.Usage.DownloadBytes != read || result.Measurements[0].PayloadBytes != read {
+			t.Fatalf("limit=%d actual body bytes=%d result=%+v err=%v", limit, read, result, err)
+		}
+		m := result.Measurements[0]
+		if limit < 512 && (finalHits.Load() != before || m.Status != model.StatusFailed) {
+			t.Fatalf("followed exhausted redirect: %+v", m)
+		}
+		if limit > 512 && (finalHits.Load() != before+1 || m.Status != model.StatusSuccess) {
+			t.Fatalf("final file unavailable: %+v", m)
+		}
+	}
+}
+
+func TestExecutionDeadlineAndExplicitStop(t *testing.T) {
+	for _, mode := range []string{"request_deadline", "caller_deadline", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			started := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("sample"))
+				w.(http.Flusher).Flush()
+				close(started)
+				<-r.Context().Done()
+			}))
+			defer srv.Close()
+			exec := NewLocalExecutor(LocalOptions{BackendID: "b", StateDir: t.TempDir(), Paths: &testPathFactory{},
+				Targets: []engine.Target{{Purpose: engine.PurposeDownload, URL: srv.URL}}})
+			defer exec.Close()
+			ctx := context.Background()
+			req := ExecRequest{TaskID: "stop", Attempt: 1, Nodes: []model.ProxyNode{{InstanceID: "n"}}, Selection: transferSelection(engine.ItemDownload)}
+			deadline := time.Now().Add(400 * time.Millisecond)
+			if mode == "request_deadline" {
+				req.Deadline = deadline
+			}
+			if mode == "caller_deadline" {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(ctx, deadline)
+				defer cancel()
+			}
+			finished := make(chan error, 1)
+			go func() { _, err := exec.Run(ctx, req); finished <- err }()
+			select {
+			case <-started:
+			case <-time.After(3 * time.Second):
+				t.Fatal("transfer never started")
+			}
+			if mode == "cancel" {
+				end := time.Now().Add(time.Second)
+				for {
+					s, err := exec.Status(ctx, "stop", "b", 1)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if s.Result != nil && s.Result.Usage.DownloadBytes == 6 {
+						break
+					}
+					if time.Now().After(end) {
+						t.Fatal("missing partial transfer")
+					}
+					time.Sleep(time.Millisecond)
+				}
+				if _, err := exec.Cancel(ctx, "stop", "b", 1); err != nil {
+					t.Fatal(err)
+				}
+			}
+			select {
+			case err := <-finished:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("transfer never stopped")
+			}
+			status, err := exec.Status(context.Background(), "stop", "b", 1)
+			wantState, wantCode := ExecFailed, "execution_timeout"
+			if mode == "cancel" {
+				wantState, wantCode = ExecCanceled, "execution_canceled"
+			}
+			if err != nil || status.State != wantState || status.Failure == nil || status.Failure.Code != wantCode || status.Result.Usage.DownloadBytes != 6 {
+				t.Fatalf("status=%+v failure=%+v err=%v", status, status.Failure, err)
+			}
+		})
+	}
+}

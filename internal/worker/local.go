@@ -141,13 +141,15 @@ func (e *LocalExecutor) execute(ctx context.Context, req ExecRequest, progress *
 	}
 	sortMeasurements(result.Measurements, req.Nodes, req.Selection)
 
-	if ctx.Err() != nil {
-		result.Failure = &model.Failure{
-			Code: "execution_canceled", Owner: model.OwnerTask,
-			Message: importer.Redact("execution canceled: " + ctx.Err().Error()),
-			TaskID:  req.TaskID, BackendID: req.BackendID,
+	if err := ctx.Err(); err != nil {
+		code := "execution_canceled"
+		if err == context.DeadlineExceeded {
+			code = "execution_timeout"
 		}
-
+		result.Failure = &model.Failure{
+			Code: code, Owner: model.OwnerTask, Message: err.Error(),
+			TaskID: req.TaskID, BackendID: req.BackendID,
+		}
 	}
 	return result
 }
