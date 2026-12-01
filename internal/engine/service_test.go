@@ -24,165 +24,135 @@ type serviceBranch struct {
 // every R2 service, following each rule's documented condition.
 var serviceBranches = map[string][]serviceBranch{
 	ServiceYouTube: {
-		{"available", func(w http.ResponseWriter, r *http.Request) {
+		{"insufficient_evidence", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "image/jpeg")
 			_, _ = w.Write([]byte("thumbnail-bytes"))
-		}, model.StatusSuccess},
-		{"restricted", func(w http.ResponseWriter, r *http.Request) {
+		}, model.StatusUnknown},
+		{"denied", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
-		}, model.StatusRestricted},
+		}, model.StatusUnknown},
 		{"unknown", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadGateway)
 		}, model.StatusUnknown},
-		{"timeout", func(w http.ResponseWriter, r *http.Request) {
-			time.Sleep(300 * time.Millisecond)
-		}, model.StatusTimeout},
 	},
 	ServiceDisney: {
-		{"available", func(w http.ResponseWriter, r *http.Request) {
+		{"insufficient_evidence", func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"inServiceArea":true,"country":"US"}`))
-		}, model.StatusSuccess},
-		{"restricted", func(w http.ResponseWriter, r *http.Request) {
+		}, model.StatusUnknown},
+		{"denied", func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"inServiceArea":false,"country":"CA"}`))
 		}, model.StatusRestricted},
 		{"unknown", func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"something":"else"}`))
 		}, model.StatusUnknown},
-		{"timeout", func(w http.ResponseWriter, r *http.Request) {
-			time.Sleep(300 * time.Millisecond)
-		}, model.StatusTimeout},
 	},
 	ServiceOpenAI: {
-		{"available", func(w http.ResponseWriter, r *http.Request) {
+		{"insufficient_evidence", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error":"missing key"}`))
-		}, model.StatusSuccess},
-		{"restricted", func(w http.ResponseWriter, r *http.Request) {
+		}, model.StatusUnknown},
+		{"denied", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`<html>cloudflare</html>`))
-		}, model.StatusRestricted},
+		}, model.StatusUnknown},
 		{"unknown", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadGateway)
 		}, model.StatusUnknown},
-		{"timeout", func(w http.ResponseWriter, r *http.Request) {
-			time.Sleep(300 * time.Millisecond)
-		}, model.StatusTimeout},
 	},
 	ServiceNetflix: {
-		{"available", func(w http.ResponseWriter, r *http.Request) {
+		{"insufficient_evidence", func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"promotion_enabled":true,"country":"US"}`))
-		}, model.StatusSuccess},
-		{"restricted", func(w http.ResponseWriter, r *http.Request) {
+		}, model.StatusUnknown},
+		{"denied", func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"promotion_enabled":false,"country":"CN"}`))
-		}, model.StatusRestricted},
+		}, model.StatusUnknown},
 		{"unknown", func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`<html>no signals</html>`))
 		}, model.StatusUnknown},
-		{"timeout", func(w http.ResponseWriter, r *http.Request) {
-			time.Sleep(300 * time.Millisecond)
-		}, model.StatusTimeout},
 	},
 	ServiceTikTok: {
-		{"available", func(w http.ResponseWriter, r *http.Request) {
+		{"insufficient_evidence", func(w http.ResponseWriter, r *http.Request) {
 			http.SetCookie(w, &http.Cookie{Name: "TTRegionCode", Value: "US"})
 			_, _ = w.Write([]byte(`ok`))
-		}, model.StatusSuccess},
-		{"restricted", func(w http.ResponseWriter, r *http.Request) {
+		}, model.StatusUnknown},
+		{"denied", func(w http.ResponseWriter, r *http.Request) {
 			http.SetCookie(w, &http.Cookie{Name: "TTRegionCode", Value: "CN"})
 			_, _ = w.Write([]byte(`ok`))
-		}, model.StatusRestricted},
+		}, model.StatusUnknown},
 		{"unknown", func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`ok`))
 		}, model.StatusUnknown},
-		{"timeout", func(w http.ResponseWriter, r *http.Request) {
-			time.Sleep(300 * time.Millisecond)
-		}, model.StatusTimeout},
 	},
 	ServiceWiki: {
-		{"available", func(w http.ResponseWriter, r *http.Request) {
+		{"article", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"query":{"pages":{"9228":{"pageid":9228,"title":"Earth","extract":"Earth is the third planet from the Sun and orbits the Sun once a year."}}}}`))
+		}, model.StatusSuccess},
+		{"insufficient_evidence", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Cache", "cp5009 int")
 			_, _ = w.Write([]byte("wiki"))
-		}, model.StatusSuccess},
-		{"restricted", func(w http.ResponseWriter, r *http.Request) {
+		}, model.StatusUnknown},
+		{"denied", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
-		}, model.StatusRestricted},
+		}, model.StatusUnknown},
 		{"unknown", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadGateway)
 		}, model.StatusUnknown},
-		{"timeout", func(w http.ResponseWriter, r *http.Request) {
-			time.Sleep(300 * time.Millisecond)
-		}, model.StatusTimeout},
 	},
 	ServiceClaude: {
-		{"available", func(w http.ResponseWriter, r *http.Request) {
+		{"insufficient_evidence", func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`<html>Claude</html>`))
-		}, model.StatusSuccess},
-		{"restricted", func(w http.ResponseWriter, r *http.Request) {
+		}, model.StatusUnknown},
+		{"denied", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`not available in your region`))
 		}, model.StatusRestricted},
 		{"unknown", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadGateway)
 		}, model.StatusUnknown},
-		{"timeout", func(w http.ResponseWriter, r *http.Request) {
-			time.Sleep(300 * time.Millisecond)
-		}, model.StatusTimeout},
 	},
 	ServiceBilibili: {
-		{"available", func(w http.ResponseWriter, r *http.Request) {
+		{"insufficient_evidence", func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"code":0}`))
-		}, model.StatusSuccess},
-		{"restricted", func(w http.ResponseWriter, r *http.Request) {
+		}, model.StatusUnknown},
+		{"denied", func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"code":-10403,"message":"region"}`))
 		}, model.StatusRestricted},
 		{"unknown", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusPreconditionFailed)
 		}, model.StatusUnknown},
-		{"timeout", func(w http.ResponseWriter, r *http.Request) {
-			time.Sleep(300 * time.Millisecond)
-		}, model.StatusTimeout},
 	},
 	ServiceCopilot: {
-		{"available", func(w http.ResponseWriter, r *http.Request) {
+		{"insufficient_evidence", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
-		}, model.StatusSuccess},
-		{"restricted", func(w http.ResponseWriter, r *http.Request) {
+		}, model.StatusUnknown},
+		{"denied", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
-		}, model.StatusRestricted},
+		}, model.StatusUnknown},
 		{"unknown", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadGateway)
 		}, model.StatusUnknown},
-		{"timeout", func(w http.ResponseWriter, r *http.Request) {
-			time.Sleep(300 * time.Millisecond)
-		}, model.StatusTimeout},
 	},
 	ServiceSpotify: {
-		{"available", func(w http.ResponseWriter, r *http.Request) {
+		{"insufficient_evidence", func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte("spotify"))
-		}, model.StatusSuccess},
-		{"restricted", func(w http.ResponseWriter, r *http.Request) {
+		}, model.StatusUnknown},
+		{"denied", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
-		}, model.StatusRestricted},
+		}, model.StatusUnknown},
 		{"unknown", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadGateway)
 		}, model.StatusUnknown},
-		{"timeout", func(w http.ResponseWriter, r *http.Request) {
-			time.Sleep(300 * time.Millisecond)
-		}, model.StatusTimeout},
 	},
 	ServiceViu: {
-		{"available", func(w http.ResponseWriter, r *http.Request) {
+		{"insufficient_evidence", func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte("viu"))
-		}, model.StatusSuccess},
-		{"restricted", func(w http.ResponseWriter, r *http.Request) {
+		}, model.StatusUnknown},
+		{"denied", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
-		}, model.StatusRestricted},
+		}, model.StatusUnknown},
 		{"unknown", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadGateway)
 		}, model.StatusUnknown},
-		{"timeout", func(w http.ResponseWriter, r *http.Request) {
-			time.Sleep(300 * time.Millisecond)
-		}, model.StatusTimeout},
 	},
 }
 
@@ -192,11 +162,17 @@ var serviceBranches = map[string][]serviceBranch{
 func TestServiceBranches(t *testing.T) {
 	for itemID, branches := range serviceBranches {
 		itemID := itemID
-		for _, branch := range branches {
+		for _, branch := range append(branches, serviceBranch{name: "timeout", want: model.StatusTimeout}) {
 			branch := branch
 			t.Run(itemID+"/"+branch.name, func(t *testing.T) {
-				srv := httptest.NewServer(branch.handler)
+				handler := branch.handler
+				release := make(chan struct{})
+				if branch.name == "timeout" {
+					handler = func(http.ResponseWriter, *http.Request) { <-release }
+				}
+				srv := httptest.NewServer(handler)
 				defer srv.Close()
+				defer close(release)
 				engine := New(Config{
 					Targets:       []Target{{Purpose: PurposeService, ItemID: itemID, URL: srv.URL}},
 					SingleTimeout: 150 * time.Millisecond,

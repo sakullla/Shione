@@ -17,6 +17,12 @@ function signedLaunch(start) {
   fields.set("hash", createHmac("sha256", key).update(data).digest("hex"));
   return fields.toString();
 }
+async function openNav(page, name) {
+  const destination = page.getByRole("link", { name, exact: true });
+  if (!(await destination.isVisible()))
+    await page.getByRole("button", { name: "更多" }).click();
+  await destination.click();
+}
 async function verifyProxyAndDiscard(page, rule) {
   const proxy = new URL(process.env.TIDEECHO_FIXTURE_SUB);
   proxy.protocol = rule ? "https" : "http";
@@ -33,6 +39,9 @@ async function verifyProxyAndDiscard(page, rule) {
   const preview = await (await response).json();
   assert.equal(preview.valid, 1);
   assert.equal(preview.nodes[0].name, "office-node");
+  await page.getByRole("heading", { name: "调整检测条件" }).waitFor();
+  assert.match(page.url(), /[?&]draft=\d+/);
+  await page.reload();
   await page.getByRole("heading", { name: "调整检测条件" }).waitFor();
   const other = await page.context().newPage();
   const draftURL = process.argv[2] + "/#draft/" + preview.draft_id;
@@ -54,8 +63,8 @@ async function verifyProxyAndDiscard(page, rule) {
   if (rule) {
     await page.getByRole("heading", { name: "检测工作台" }).waitFor();
   } else {
-    assert.equal(new URL(page.url()).hash, "#new");
     await page.getByLabel("订阅或节点配置").waitFor();
+    assert.equal(new URL(page.url()).hash, "#new");
     assert.equal(await page.getByLabel("订阅或节点配置").inputValue(), "");
   }
   const replay = other.waitForResponse(
@@ -87,7 +96,7 @@ async function verifyProxyAndDiscard(page, rule) {
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
     await page.goto(process.argv[2]);
-    await page.getByRole("heading", { name: "登录听潮" }).waitFor();
+    await page.getByRole("heading", { name: "登录汐音" }).waitFor();
     await page.getByLabel("账号", { exact: true }).fill("test-admin");
     await page.getByLabel("密码", { exact: true }).fill("workspace-fixture");
     await page.locator("#login-form").evaluate((form) => form.requestSubmit());
@@ -100,6 +109,21 @@ async function verifyProxyAndDiscard(page, rule) {
     };
     await save("desktop");
     await page.getByRole("link", { name: "＋ 新建测试" }).click();
+    await page.getByLabel("订阅或节点配置").fill("https://example.test/sub");
+    assert.equal(
+      await page.getByLabel("HTTP(S) 地址用途").inputValue(),
+      "subscription_url",
+    );
+    await page.getByRole("button", { name: "选择文件" }).click();
+    assert(await page.getByLabel("节点配置文件").isVisible());
+    await page.getByRole("button", { name: "粘贴内容" }).click();
+    assert.equal(
+      await page.getByLabel("订阅或节点配置").inputValue(),
+      "https://example.test/sub",
+    );
+    await page.getByLabel("订阅或节点配置").fill("");
+    await page.getByRole("button", { name: "解析并预览" }).click();
+    await page.getByRole("alert").filter({ hasText: "请添加订阅" }).waitFor();
     await verifyProxyAndDiscard(page, false);
     await page.getByLabel(/未公布目录的远端/).check();
     await page.getByLabel(/受控执行点/).check();
@@ -125,6 +149,7 @@ async function verifyProxyAndDiscard(page, rule) {
     assert.notEqual(await local.nth(2).innerText(), "—");
     assert.notEqual(await remote.nth(3).innerText(), "—");
     await page.getByLabel(/未公布目录的远端/).uncheck();
+    await save("wizard-options");
     await page.getByRole("button", { name: "轻量连通性检查" }).click();
     await page.getByRole("button", { name: "检查额度与测试范围" }).click();
     await page.getByRole("heading", { name: "提交前确认" }).waitFor();
@@ -140,9 +165,20 @@ async function verifyProxyAndDiscard(page, rule) {
     await page
       .getByRole("heading", { name: "检测报告" })
       .waitFor({ timeout: 40000 });
+    await page.evaluate(() => document.querySelector(".result-image").decode());
+    await save("desktop-report");
     const taskURL = page.url();
-    assert.match(taskURL, /#task\/task_/);
+    assert.match(taskURL, /[?&]report=\d+/);
+    assert.equal(new URL(taskURL).hash, "");
     await page.getByRole("link", { name: "下载 JSON" }).waitFor();
+    assert(!/task_[0-9a-f]+/.test(await page.locator("#content").innerText()));
+    assert(
+      !/task_/.test(
+        await page
+          .getByRole("link", { name: "下载 PNG" })
+          .getAttribute("download"),
+      ),
+    );
     await page.getByLabel("节点", { exact: true }).fill("boundary-node");
     await page
       .locator("td")
@@ -155,12 +191,19 @@ async function verifyProxyAndDiscard(page, rule) {
         () => document.documentElement.scrollWidth <= innerWidth,
       ),
     );
+    await page.evaluate(() => document.querySelector(".result-image").decode());
+    assert(
+      await page
+        .locator(".result-image")
+        .evaluate((img) => img.naturalWidth >= 690),
+    );
+    await page.evaluate(() => window.scrollTo(0, 0));
     await save("mobile-report");
-    await page.getByRole("link", { name: "常用规则" }).click();
+    await openNav(page, "常用规则");
     await page.getByText("浏览器首测", { exact: true }).waitFor();
     await page.getByRole("link", { name: "使用规则" }).click();
     await verifyProxyAndDiscard(page, true);
-    await page.getByRole("link", { name: "常用规则" }).click();
+    await openNav(page, "常用规则");
     await page.getByRole("link", { name: "使用规则" }).click();
     await page
       .getByLabel("订阅或节点配置")
@@ -176,23 +219,23 @@ async function verifyProxyAndDiscard(page, rule) {
     await page.getByRole("button", { name: "更新此规则" }).click();
     const updatedResponse = await updated;
     assert(updatedResponse.ok(), await updatedResponse.text());
-    await page.getByRole("link", { name: "常用规则" }).click();
+    await openNav(page, "常用规则");
     await page.getByText("更新后的连通性规则", { exact: true }).waitFor();
     assert.equal(await page.getByRole("link", { name: "使用规则" }).count(), 1);
-    await page.getByRole("link", { name: "资源用量" }).click();
+    await openNav(page, "资源用量");
     await page.getByRole("heading", { name: "当期额度" }).waitFor();
-    await page.getByRole("link", { name: "账号设置" }).click();
+    await openNav(page, "账号设置");
     await page.getByRole("heading", { name: "登录身份" }).waitFor();
-    await page.getByRole("link", { name: "管理", exact: true }).click();
+    await openNav(page, "管理");
     await page.getByRole("heading", { name: "群资源分配" }).waitFor();
     await page.getByRole("link", { name: "工作台", exact: true }).click();
     await page.getByRole("heading", { name: "检测工作台" }).waitFor();
     await save("mobile-home");
     await page.goto(taskURL);
     await page.getByRole("heading", { name: "节点观测" }).waitFor();
-    await page.getByRole("link", { name: "账号设置" }).click();
+    await openNav(page, "账号设置");
     await page.getByRole("button", { name: "退出当前会话" }).click();
-    await page.getByRole("heading", { name: "登录听潮" }).waitFor();
+    await page.getByRole("heading", { name: "登录汐音" }).waitFor();
     assert.deepEqual(errors, []);
     // A native-like Telegram bridge supplies a server-signed fixture. All
     // account and task calls continue to hit the real Go controller.
@@ -212,7 +255,7 @@ async function verifyProxyAndDiscard(page, rule) {
     );
     await mini.goto(process.argv[2] + "/mini-app");
     await mini.getByRole("heading", { name: "检测工作台" }).waitFor();
-    await mini.goto(process.argv[2] + "/mini-app" + new URL(taskURL).hash);
+    await mini.goto(process.argv[2] + "/mini-app" + new URL(taskURL).search);
     await mini.getByRole("heading", { name: "检测报告" }).waitFor();
     await mini
       .locator("#content .note")
@@ -248,17 +291,28 @@ async function verifyProxyAndDiscard(page, rule) {
     assert.equal(await mini.getByLabel("资源空间").inputValue(), groupID);
     await mini.getByRole("button", { name: "确认并开始测试" }).click();
     await mini.getByRole("heading", { name: "检测报告" }).waitFor();
-    const groupHash = new URL(mini.url()).hash;
+    const groupSearch = new URL(mini.url()).search;
     start = "";
     await mini.getByRole("link", { name: "返回历史" }).click();
     await mini.reload();
-    const groupTask = groupHash.split("/")[1];
-    await mini.getByRole("link", { name: groupTask }).waitFor();
+    const reportNumber = new URLSearchParams(groupSearch).get("report");
+    const recent = mini.locator(".task-row").first();
+    await recent.waitFor();
+    assert(!/task_[0-9a-f]+/.test(await recent.innerText()));
+    await mini.getByLabel("搜索任务").fill("无匹配的检测名称");
+    await mini.getByRole("button", { name: "清除筛选" }).click();
+    await recent.waitFor();
+    assert.equal(await recent.getAttribute("href"), "?report=" + reportNumber);
     assert.equal(await mini.getByLabel("资源空间").inputValue(), groupID);
-    await mini.goto(process.argv[2] + "/mini-app" + groupHash);
+    await mini.goto(process.argv[2] + "/mini-app" + groupSearch);
     await mini.getByRole("heading", { name: "节点观测" }).waitFor();
     assert.equal(await mini.getByLabel("资源空间").inputValue(), groupID);
-    start = groupTask;
+    start = await mini.evaluate(
+      async (number) =>
+        (await (await fetch("/v1/workspace/task/" + number)).json()).resource
+          .task_id,
+      reportNumber,
+    );
     await mini.goto(process.argv[2] + "/mini-app");
     await mini.getByRole("heading", { name: "节点观测" }).waitFor();
     assert.equal(await mini.getByLabel("资源空间").inputValue(), groupID);

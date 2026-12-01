@@ -133,7 +133,7 @@ func TestStandaloneFromCleanStartToReportAndAPI(t *testing.T) {
 		t.Fatalf("download = %+v", download)
 	}
 	netflix := find(workingID, engine.ServiceNetflix)
-	if netflix.Status != model.StatusSuccess || !netflix.HasText || !strings.Contains(netflix.Text, "available") {
+	if netflix.Status != model.StatusUnknown || !netflix.HasText || !strings.Contains(netflix.Text, "未验证播放") {
 		t.Fatalf("netflix = %+v", netflix)
 	}
 	deadLatency := find(deadID, engine.ItemTCPPing)
@@ -186,7 +186,7 @@ func TestStandaloneFromCleanStartToReportAndAPI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode report PNG: %v", err)
 	}
-	if imageConfig.Width != 1000 || imageConfig.Height <= 0 {
+	if imageConfig.Width < 690 || imageConfig.Height <= 0 {
 		t.Fatalf("report dimensions = %dx%d", imageConfig.Width, imageConfig.Height)
 	}
 	// The served image and the render of the API ResultSet share the same page
@@ -216,7 +216,7 @@ func TestStandaloneFromCleanStartToReportAndAPI(t *testing.T) {
 		"TCP 延迟：成功",
 		"RTT 丢包率：成功 0.00%",
 		"下载速度：成功",
-		"Netflix：成功",
+		"Netflix：未知",
 		"节点：Dead",
 		"TCP 延迟：失败",
 		"未选择：",
@@ -305,16 +305,11 @@ func TestTelegramCommandFlowFromInputToReport(t *testing.T) {
 	handle(3, "/params latency=2 timeout=10 single=2")
 	handle(4, "/run")
 
-	var taskID string
-	waitFor(t, 5*time.Second, "task id reply", func() bool {
-		for _, text := range fake.messageTexts() {
-			if id := taskFromReply(text); id != "" {
-				taskID = id
-				return true
-			}
-		}
-		return false
-	})
+	jobs, err := app.Controller().Tasks(ctx, "1001")
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("submitted tasks: %v %v", jobs, err)
+	}
+	taskID := jobs[0].TaskID
 
 	var final model.TaskStatus
 	waitFor(t, 30*time.Second, "telegram task completion", func() bool {
@@ -329,7 +324,7 @@ func TestTelegramCommandFlowFromInputToReport(t *testing.T) {
 		t.Fatalf("telegram task state = %s failure=%+v", final.State, final.Failure)
 	}
 
-	handle(5, "/report "+taskID)
+	handle(5, "/report")
 	waitFor(t, 10*time.Second, "report photo", func() bool {
 		return len(fake.photosSnapshot()) > 0
 	})
@@ -337,26 +332,9 @@ func TestTelegramCommandFlowFromInputToReport(t *testing.T) {
 	if _, err := png.DecodeConfig(bytes.NewReader(photo.Data)); err != nil {
 		t.Fatalf("telegram report is not a PNG: %v", err)
 	}
-	if !strings.Contains(photo.Caption, taskID) {
-		t.Fatalf("report caption %q does not name task %s", photo.Caption, taskID)
+	if strings.Contains(photo.Caption, taskID) || !strings.Contains(photo.Caption, "个节点") {
+		t.Fatalf("unexpected report caption %q for task %s", photo.Caption, taskID)
 	}
-}
-
-func taskFromReply(text string) string {
-	marker := "任务："
-	index := strings.Index(text, marker)
-	if index < 0 {
-		return ""
-	}
-	rest := strings.TrimSpace(text[index+len(marker):])
-	if newline := strings.IndexByte(rest, '\n'); newline >= 0 {
-		rest = rest[:newline]
-	}
-	rest = strings.TrimSpace(rest)
-	if strings.HasPrefix(rest, "task_") {
-		return rest
-	}
-	return ""
 }
 
 // TestRemoteWorkerBackendExecution proves the backend role serves the worker
@@ -698,9 +676,13 @@ func TestTelegramFilterThenRunKeepsFilteredNodes(t *testing.T) {
 	if reply := last(); !strings.Contains(reply, "任务已创建") {
 		t.Fatalf("run reply = %q", reply)
 	}
-	taskID := taskFromReply(last())
-	if taskID == "" {
-		t.Fatalf("run reply has no task id: %q", last())
+	jobs, err := app.Controller().Tasks(ctx, "2002")
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("submitted tasks: %v %v", jobs, err)
+	}
+	taskID := jobs[0].TaskID
+	if strings.Contains(last(), taskID) {
+		t.Fatal("internal task key displayed")
 	}
 
 	waitFor(t, 30*time.Second, "filtered telegram task", func() bool {

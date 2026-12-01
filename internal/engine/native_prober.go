@@ -19,7 +19,9 @@ func (p *serviceProbe) Fetch(ctx context.Context, path NodePath, req FetchReques
 		return FetchResult{}, errors.New("no node path")
 	}
 	var reader io.Reader
-	if req.BodyBytes > 0 || req.Method == http.MethodPost || req.Method == http.MethodPut {
+	if req.Body != "" {
+		reader = strings.NewReader(req.Body)
+	} else if req.BodyBytes > 0 || req.Method == http.MethodPost || req.Method == http.MethodPut {
 		reader = &bodyGenerator{remaining: req.BodyBytes, seed: uploadPattern}
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, req.Method, req.URL, reader)
@@ -33,6 +35,11 @@ func (p *serviceProbe) Fetch(ctx context.Context, path NodePath, req FetchReques
 		httpReq.Header.Set("User-Agent", defaultUserAgent)
 	}
 	client := path.HTTPClient(req.Timeout)
+	if req.NoRedirect {
+		copyClient := *client
+		copyClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &copyClient
+	}
 	defer client.CloseIdleConnections()
 	result := FetchResult{Proto: "http/1.1"}
 	resp, err := client.Do(httpReq)

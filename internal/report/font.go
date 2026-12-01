@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"encoding/binary"
 	"fmt"
+	"github.com/tideecho/tideecho/internal/regionflags"
 	"image"
 	"image/color"
 	"math"
@@ -701,7 +702,13 @@ func flattenContour(contour []rawPoint, scale float64) []pixelPoint {
 // measure returns the advance width of text in pixels.
 func (f *fontFace) measure(text string, size int) float64 {
 	total := 0.0
-	for _, r := range text {
+	for text != "" {
+		_, rest, r, flag := regionflags.Next(text)
+		text = rest
+		if flag {
+			total += float64(size + 3)
+			continue
+		}
 		if r == '\n' {
 			continue
 		}
@@ -723,7 +730,14 @@ func (f *fontFace) descentPixels(size int) float64 {
 func (f *fontFace) drawText(dst *image.RGBA, x, top float64, text string, size int, col color.RGBA) float64 {
 	baseline := top + f.ascentPixels(size)
 	pen := x
-	for _, r := range text {
+	for text != "" {
+		token, rest, r, flag := regionflags.Next(text)
+		text = rest
+		if flag {
+			regionflags.Draw(dst, int(math.Round(pen)), int(top)+size/4, size+1, token)
+			pen += float64(size + 3)
+			continue
+		}
 		if r == '\n' {
 			continue
 		}

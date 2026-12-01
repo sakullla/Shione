@@ -2,9 +2,13 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,7 +57,14 @@ func entryIPItem(ctx context.Context, r *run, item model.TestItem) model.Measure
 // plus its decidable region (unknown stays unknown).
 func exitIPItem(ctx context.Context, r *run, item model.TestItem) model.Measurement {
 	base := r.base(item)
-	target := r.engine.target(PurposeExitEcho)
+	purpose := PurposeExitEcho
+	switch item.ID {
+	case ItemExitV4:
+		purpose = PurposeExitV4
+	case ItemExitV6:
+		purpose = PurposeExitV6
+	}
+	target := r.engine.target(purpose)
 	if target == nil {
 		return fail(base, model.OwnerBackend, "no exit echo target configured")
 	}
@@ -73,6 +84,10 @@ func exitIPItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 	ip, location := extractIPAndLocation(res.Body, res.StatusCode)
 	if ip == "" {
 		return fail(base, model.OwnerTarget, "exit echo response has no IP")
+	}
+	addr, _ := netip.ParseAddr(ip)
+	if item.ID == ItemExitV4 && !addr.Unmap().Is4() || item.ID == ItemExitV6 && !addr.Unmap().Is6() {
+		return unknownMeasurement(base, "回显地址族与检测目标不符", "")
 	}
 	ip = localClashIP(ip, target)
 	text := fmt.Sprintf("ExitIP: %s Location: %s", ip, orUnknown(location))
@@ -149,16 +164,54 @@ func ipInList(ip, match string) bool {
 	return false
 }
 
-// extractIPAndLocation parses the two echo forms used by the deployed
-// services: text ("IP: 1.2.3.4 Location: US") and JSON
-// ({"ip":"1.2.3.4","location":"US"}). Location is empty when unknown.
+// Echo providers return plain IPs, labeled text or a JSON ip/location pair.
 func extractIPAndLocation(body string, status int) (string, string) {
 	_ = status
-	text := body
+	text := strings.TrimSpace(body)
+	if ip, err := netip.ParseAddr(text); err == nil {
+		return ip.String(), ""
+	}
+	if strings.HasPrefix(text, "{") {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(text), &obj); err != nil {
+			return "", ""
+		}
+		field := func(k string) string { var v string; _ = json.Unmarshal(obj[k], &v); return strings.TrimSpace(v) }
+		ip, err := netip.ParseAddr(field("ip"))
+		if err != nil {
+			return "", ""
+		}
+		for _, key := range []string{"location", "country_name", "country", "country_code", "region"} {
+			if loc := field(key); loc != "" {
+				return ip.String(), loc
+			}
+		}
+		return ip.String(), ""
+	}
+	// Cloudflare trace uses loc for the visitor's country. colo is the edge PoP.
+	var traceIP, loc string
+	for _, line := range strings.Split(text, "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "ip":
+			traceIP = value
+		case "loc":
+			loc = value
+		}
+	}
+	if ip, err := netip.ParseAddr(traceIP); err == nil {
+		if len(loc) != 2 || loc[0] < 'A' || loc[0] > 'Z' || loc[1] < 'A' || loc[1] > 'Z' || loc == "XX" {
+			loc = ""
+		}
+		return ip.String(), loc
+	}
 	if i := strings.Index(text, "IP:"); i >= 0 {
 		rest := text[i+len("IP:"):]
 		ip := firstToken(rest)
-		if ipv4Re.MatchString(ip) {
+		if _, err := netip.ParseAddr(ip); err == nil {
 			loc := ""
 			if j := strings.Index(rest, "Location:"); j >= 0 {
 				loc = strings.Trim(firstToken(rest[j+len("Location:"):]), `"',`)
@@ -166,21 +219,7 @@ func extractIPAndLocation(body string, status int) (string, string) {
 			return ip, loc
 		}
 	}
-	if strings.Contains(body, `"ip"`) {
-		ip := jsonString(body, "ip")
-		if ipv4Re.MatchString(ip) {
-			return ip, jsonString(body, "location")
-		}
-	}
 	return "", ""
-}
-
-func jsonString(body, key string) string {
-	re := regexp.MustCompile(`"` + key + `"\s*:\s*"([^"]*)"`)
-	if m := re.FindStringSubmatch(body); len(m) == 2 {
-		return m[1]
-	}
-	return ""
 }
 
 func firstToken(s string) string {
@@ -440,3 +479,26 @@ func sshItem(ctx context.Context, r *run, item model.TestItem) model.Measurement
 }
 
 const maxSSHWait = 60 * time.Second
+
+func nodeEntryItem(ctx context.Context, r *run, item model.TestItem) model.Measurement {
+	base := r.base(item)
+	host := strings.Trim(r.batch.Server, "[]")
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return okText(base, ip.Unmap().String())
+	}
+	if host == "" {
+		return unknownMeasurement(base, "未记录入口主机", "")
+	}
+	ctx, cancel := context.WithTimeout(ctx, r.engine.Config.SingleTimeout)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil || len(addrs) == 0 {
+		return unknownMeasurement(base, "入口主机解析无结果", "")
+	}
+	var out []string
+	for _, ip := range addrs {
+		out = append(out, ip.Unmap().String())
+	}
+	slices.Sort(out)
+	return okText(base, strings.Join(slices.Compact(out), " "))
+}

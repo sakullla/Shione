@@ -1,4 +1,4 @@
-# 听潮测试后端样例：运行 worker HTTP 执行器，可选同时提供正向 WSS 兼容入口。
+# 汐音测试后端样例：运行 worker HTTP 执行器，可选同时提供正向 WSS 兼容入口。
 role: backend
 data_dir: ./data
 

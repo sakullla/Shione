@@ -1,6 +1,10 @@
 package model
 
-import "time"
+import (
+	"github.com/tideecho/tideecho/internal/netinfo"
+	"strings"
+	"time"
+)
 
 // Unit is the measurement unit shown next to a value. The renderer converts
 // and rounds; stored values are always in these units.
@@ -90,6 +94,12 @@ type Stats struct {
 // Measurement is one stored observation. Zero values are valid results and
 // are distinguished from failures by Status and HasValue.
 type Measurement struct {
+	Entries       []netinfo.Network `json:"entrances,omitempty"`
+	Network       *netinfo.Network  `json:"network,omitempty"`
+	SiteRegion    string            `json:"site_region,omitempty"`
+	RegionSource  string            `json:"service_region_source,omitempty"`
+	ServiceRegion string            `json:"service_region,omitempty"`
+	Evidence      string            `json:"evidence,omitempty"`
 	// PayloadBytes counts only the upload request or download response body.
 	// It remains available when a partially transferred measurement fails.
 	PayloadBytes int64  `json:"payload_bytes,omitempty"`
@@ -126,12 +136,15 @@ type Measurement struct {
 // submission order and SelectedItems preserves the user selection, including
 // items that were not executed or produced no value.
 type ResultSet struct {
-	TaskID        string            `json:"task_id"`
-	State         TaskState         `json:"state"`
-	NodeOrder     []string          `json:"node_order"`
-	NodeNames     map[string]string `json:"node_names"`
-	SelectedItems []string          `json:"selected_items"`
-	Backends      []string          `json:"backends"`
+	BackendNames  map[string]string            `json:"backend_names,omitempty"`
+	NodeEntrances map[string][]netinfo.Network `json:"node_entrances,omitempty"`
+	TaskID        string                       `json:"task_id"`
+	State         TaskState                    `json:"state"`
+	NodeOrder     []string                     `json:"node_order"`
+	NodeProtocols map[string]string            `json:"node_protocols,omitempty"`
+	NodeNames     map[string]string            `json:"node_names"`
+	SelectedItems []string                     `json:"selected_items"`
+	Backends      []string                     `json:"backends"`
 	// Selection restores which items were offered/selected and which were
 	// disabled (R5) from the same record as the measurements.
 	Selection    ItemSelection `json:"selection,omitempty"`
@@ -148,4 +161,102 @@ func (r ResultSet) Find(nodeID, itemID, backendID string) (Measurement, bool) {
 		}
 	}
 	return Measurement{}, false
+}
+
+// The provider fields have different meanings across products. Keep the scope
+// in the public result even when playback or generation could not be verified.
+func (m *Measurement) DescribeServiceRegion() {
+	if !strings.HasPrefix(m.ItemID, "service.") {
+		return
+	}
+	if m.SiteRegion != "" {
+		suffix := "站点入口 " + m.SiteRegion
+		if strings.HasSuffix(m.Text, suffix) {
+			m.Text = strings.TrimSuffix(m.Text, suffix) + "站点入口 " + netinfo.Region(m.SiteRegion)
+		}
+	}
+	if m.ServiceRegion == "" {
+		return
+	}
+	sources := map[string]string{"service.youtube": "网页市场", "service.disney": "服务区域", "service.netflix": "目录地区", "service.tiktok": "站点 Cookie"}
+	m.RegionSource = sources[m.ItemID]
+	if strings.HasSuffix(m.Text, " "+m.ServiceRegion) {
+		head := strings.TrimSuffix(m.Text, " "+m.ServiceRegion)
+		if strings.HasSuffix(head, "·") && m.RegionSource != "" {
+			head += " " + m.RegionSource
+		}
+		m.Text = head + " " + netinfo.Region(m.ServiceRegion)
+	}
+}
+
+// Old network-access observations do not prove a service feature worked.
+func ReviewServiceEvidence(m *Measurement) {
+	if !strings.HasPrefix(m.ItemID, "service.") {
+		return
+	}
+	if m.Status != StatusSuccess && m.Status != StatusRestricted {
+		return
+	}
+	valid := false
+	switch m.Evidence {
+	case "responses_challenge":
+		valid = m.ItemID == "service.openai" && m.Status == StatusSuccess
+	case "web_chat_challenge":
+		valid = (m.ItemID == "service.chatgpt" || m.ItemID == "service.claude" || m.ItemID == "service.copilot") && m.Status == StatusSuccess
+	case "video_time_advanced":
+		valid = (m.ItemID == "service.youtube" || m.ItemID == "service.bilibili" || m.ItemID == "service.tiktok") && m.Status == StatusSuccess
+	case "article_extract":
+		valid = m.ItemID == "service.wikipedia" && m.Status == StatusSuccess
+	case "explicit_region_denial":
+		valid = m.Status == StatusRestricted
+	}
+	if !valid {
+		m.Status = StatusUnknown
+		m.Text = "功能未验证 · 地区未披露"
+		m.HasText = true
+		m.HasValue = false
+		m.Evidence = ""
+		m.ServiceRegion = ""
+		m.Message = "历史记录缺少服务功能或地区限制证据"
+		m.FailureOwner = OwnerService
+	}
+}
+
+// UnlockSummary keeps the matrix concise; Text and Message retain the evidence.
+func (m Measurement) UnlockSummary() string {
+	if !strings.HasPrefix(m.ItemID, "service.") {
+		return ""
+	}
+	status := "未知"
+	switch m.Status {
+	case StatusSuccess:
+		if m.Evidence == "article_extract" {
+			status = "可读"
+		} else if m.Evidence != "" {
+			status = "解锁"
+		}
+	case StatusRestricted:
+		status = "地区受限"
+	case StatusTimeout:
+		status = "超时"
+	case StatusFailed:
+		status = "失败"
+	case StatusUnsupported, StatusSkipped:
+		status = "N/A"
+	default:
+		switch {
+		case strings.Contains(m.Message, "人机"):
+			status = "需验证"
+		case strings.Contains(m.Message, "登录"):
+			status = "需登录"
+		case strings.Contains(m.Message, "限流"):
+			status = "限流"
+		case strings.Contains(m.Message, "密钥"):
+			status = "需密钥"
+		}
+	}
+	if m.ServiceRegion != "" {
+		status += " " + netinfo.Flag(m.ServiceRegion) + " " + m.ServiceRegion
+	}
+	return strings.TrimSpace(status)
 }

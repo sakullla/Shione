@@ -114,7 +114,7 @@ func TestPreviewSubmitProgressAndResult(t *testing.T) {
 		t.Fatalf("backend runs = %+v", result.BackendRuns)
 	}
 	raw, _ := json.Marshal(result)
-	for _, secret := range []string{"127.0.0.1", "socks5", "proxies:"} {
+	for _, secret := range []string{"127.0.0.1", "socks5://", `"config":`, "proxies:"} {
 		if strings.Contains(string(raw), secret) {
 			t.Fatalf("result leaked restricted input %q: %s", secret, raw)
 		}
@@ -1046,7 +1046,7 @@ func TestResultDoesNotMixAttemptsAcrossBackends(t *testing.T) {
 	planned := len(rec.Nodes) * len(rec.Task.Selection.Selected)
 	// b1's partially reported attempt 2 counts as done for the current rows
 	// with the unreported slots failed; a mixed view would inflate the count.
-	want := model.Progress{Total: 2 * planned, Done: 2, Failed: planned - 1}
+	want := model.Progress{NodesDone: 1, NodesTotal: len(rec.Nodes), Total: 2 * planned, Done: 2, Failed: planned - 1}
 	if got, err := env.ctrl.Status(ctx, "alice", status.TaskID); err != nil || got.Progress != want {
 		t.Fatalf("progress = %+v (err %v), want %+v", got.Progress, err, want)
 	}

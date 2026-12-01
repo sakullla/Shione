@@ -1,14 +1,16 @@
-# 听潮 TideEcho
+# 汐音 Shione
 
-听潮是一套可自行部署的代理节点测试应用。用户可通过独立 Web 工作台、Telegram 私聊、群话题或 HTTP API
+汐音是一套可自行部署的代理节点测试应用。用户可通过独立 Web 工作台、Telegram 私聊、群话题或 HTTP API
 提交订阅、分享链接或原生节点配置，选择检测项与测试后端，得到逐节点 PNG 报告
 与结构化 JSON 结果。节点协议由 MetaCubeX 上游 Mihomo 处理，订阅转换使用
-自托管 Sub-Store；听潮自身实现机器人、任务服务、检测器、报告和 MiaoSpeed
-兼容服务端（R7）。原版 koipy 可以通过正向 WSS 兼容入口直接使用听潮后端（R6）。
+自托管 Sub-Store；汐音自身实现机器人、任务服务、检测器、报告和 MiaoSpeed
+兼容服务端（R7）。原版 koipy 可以通过正向 WSS 兼容入口直接使用汐音后端（R6）。
 
 本仓库不导入、复制或打包 koipy、MiaoSpeed/AirportR 的实现或其内核分支。
 `internal/compat` 按公开协议独立实现消息编解码与任务映射；`internal/nodes`
 只使用 `github.com/metacubex/mihomo` 上游模块。
+
+节点报告的字段、旗帜、CIDR、服务验证与自部署探测目标见[服务检测与网络归属](docs/design/服务检测与网络归属.md)。
 
 ## 运行角色
 
@@ -83,6 +85,8 @@ targets:                    # 管理员提供的检测目标，绝不内置外�
 
 `targets[].purpose` 可为 `latency`、`download`、`upload`、`entry_echo`、
 `exit_echo`、`udp_echo`、`dns`、`ip_risk`、`speedtest`、`ssh`、`service`。
+
+出口地区来自经节点访问的 `exit_echo` 回显。纯 IP 接口只能得到地址；可将该目标配置为 `https://www.cloudflare.com/cdn-cgi/trace`，或返回 `ip` 和 `country_code` 的自有 HTTPS 接口。Cloudflare 响应读取 `ip` 和 `loc`，`colo` 表示处理请求的机房。
 `service` 目标必须给出 `service`（如 `netflix`）或 `item_id`（如
 `service.netflix`）。未配置目标的检测项会在选择页标记为不可用。
 
@@ -189,6 +193,16 @@ curl -s -H "Authorization: Bearer $TOKEN" -o report.png "$BASE/v1/tasks/<task_id
 
 在 `telegram.token` 中填写 BotFather 发放的 token，控制端会启动长轮询。私聊发送 `/start` 后，可按按钮导入、筛选、选择检测项和后端，预览预算并确认，也可继续使用已有命令。`/cancel` 可撤销当前草稿。任务历史保留报告，自动图片可用 `telegram.disable_auto_report` 关闭，私聊进度和原群话题摘要会继续更新。
 
+私聊支持 `/test 订阅链接`，也可以回复节点文本或配置文件并发送 `/test`。预览里可核对筛选后的节点数、检测项、执行后端及上下行流量上限，再确认执行。
+
+机器人启动后自动注册私聊和群组命令，并设置私聊菜单按钮。
+
+私聊发送 `/invite` 可以邀请自己。在已开通的群话题里，回复目标成员的消息并发送 `/invite@机器人用户名`，选择个人或群额度。邀请绑定该成员的 Telegram 账号，有效期 15 分钟。受邀人先点连通性、拓扑、下行、上行、全量、延迟或 UDP 类型，再私聊提交一次订阅或文件，发起人收到预览，选择检测项及后端并确认。群任务在原话题更新进度，发起人可点按钮取回私聊原图。报告以可下载的 PNG 文件交付。
+
+单节点、单后端报告将平均下载、平均上传及实测采样图置顶。多节点或多后端使用节点对照表。手机工作台可查看分段峰值，也可打开原图或导出 PNG。测速目标拒绝连接、会话失败或没有有效采样时，报告保留对应状态。
+
+如果 Windows 测试机同时启用了 TUN 与物理网卡，先用同一条线路检查 HTTP 连通性。若系统把节点域名解析到了 TUN 的 Fake IP，且经该地址无法建立会话，可在本机测试用的 Mihomo 原生 YAML 中将该节点的 `server` 设为其域名当前的真实地址，`interface-name` 设为物理网卡名。保留订阅中的 SNI、证书指纹和认证参数。域名地址可能变化，应在复测时核对。下载和上传应分别使用接受对应请求的测速目标，YouTube 静态资源探测只表明该资源可达。
+
 真实客户端复验需要已配置的机器人、可用 HTTPS 工作台、两个群成员和一个启用话题的超级群。在两个话题分别发起个人及群任务，分别通过私聊或 Mini App 确认，核对原卡片、个人和群用量。退群后重新打开旧报告，检查详情及图片访问被拒。使用已知出口的可用节点和失效节点，核对网页、机器人和 PNG/JSON 中的观测。
 
 ## 原版 koipy 兼容（正向 WSS）
@@ -197,31 +211,36 @@ curl -s -H "Authorization: Bearer $TOKEN" -o report.png "$BASE/v1/tasks/<task_id
 一个 MiaoSpeed 正向 WSS 服务端。原版 koipy 的 `slaveConfig` 示意：
 
 ```yaml
-slaves:
-  - name: tideecho
-    type: miaospeed
-    address: wss://your-host:9443/ws
-    token: replace-with-the-koipy-shared-token
-    tls: true
-    option:
-      apiVersion: 3
-      downloadURL: http://your-target/download.bin
-      downloadDuration: 10
-      uploadURL: http://your-target/upload
-      uploadDuration: 10
-      taskTimeout: 5000
-      pingAverageOver: 5
+slaveConfig:
+  slaves:
+    - id: tideecho
+      type: miaospeed
+      address: "your-host:9443"
+      path: "/ws"
+      token: "replace-with-the-koipy-shared-token"
+      tls: true
+      skipCertVerify: false
+      reverse: false
+      option:
+        apiVersion: 3
+        downloadURL: http://your-target/download.bin
+        downloadDuration: 10
+        uploadURL: http://your-target/upload
+        uploadDuration: 10
+        uploadThreading: 4
+        taskTimeout: 5000
+        pingAverageOver: 5
 ```
 
 要点：
 
-- `address` 的 path 必须与 `compat.path` 一致（样例为 `/ws`）。
+- `address` 填主机和端口，`path` 单独填写并与汐音的 `compat.path` 一致。示例组合为 `wss://your-host:9443/ws`。使用私有 CA 时，可在该后端的 `caCertFile` 中指定 CA 证书。
 - `token` 与 `compat.token` 一致；签名不匹配会被拒绝且不执行任何节点。
 - `upload_enabled: true` 才能执行 `/uspeed`；未启用时服务端明确拒绝上传矩阵。
 - 直接对公网提供 `wss://` 时配置 `compat.tls.cert_file/key_file`；也可置于
   反向代理之后，由代理终止 TLS。
 - 非 WebSocket 的 `GET`/`HEAD` 健康检查返回协议名、版本与上传能力。
-- 兼容层使用与听潮任务相同的真实执行器，节点按请求顺序逐条返回进度，最后
+- 兼容层使用与汐音任务相同的真实执行器，节点按请求顺序逐条返回进度，最后
   返回终态结果。
 
 ## 单机与多地部署
@@ -261,7 +280,7 @@ SQLite 临时库和假 Telegram/远端服务，覆盖：
 ## R6 原版命令复验清单（当前未验证）
 
 以下项目均需要真实原版 koipy 环境；协议级测试不得冒充验收。复验入口统一为：
-按上文启动带正向 WSS 的听潮后端，在真实 koipy `slaveConfig` 中加入
+按上文启动带正向 WSS 的汐音后端，在真实 koipy `slaveConfig` 中加入
 `type: miaospeed` 条目（地址、path、token、TLS 匹配），再从真实机器人执行对应命令。
 
 | 项目 | 命令 | 所需环境 | 复验判定 |
@@ -272,12 +291,15 @@ SQLite 临时库和假 Telegram/远端服务，覆盖：
 | 上行测速 | `/uspeed` | 后端 `upload_enabled: true`；`apiVersion: 3`、`uploadURL`/`uploadDuration`/`uploadThreading` 已设置；支持上传的原版版本 | `USPEED_*` 矩阵有值 |
 | 拓扑 | `/topo` | 已配置入口/出口回显目标 | 可用节点给出出口 IP/地区；失效节点明确未知/失败 |
 | 错误凭据 | `/checkslave` 或 `/test` | slaveConfig token 与服务端不同 | 原版显示拒绝，且不执行任何节点 |
-| 后端不可达 | 任意命令 | 停止听潮后端或破坏 path/TLS | 原版识别连接失败，不挂起 |
+| 后端不可达 | 任意命令 | 停止汐音后端或破坏 path/TLS | 原版识别连接失败，不挂起 |
 | TLS/mTLS | 连接建立 | 服务端证书被原版信任；mTLS 时提供客户端证书 | TLS 握手成功；mTLS 由部署证书配置决定 |
 | 发行物登记 | 不适用 | 选定原版 koipy 发行版与部署配置 | 在兼容验收记录中登记版本、摘要、脱敏 slaveConfig 与逐命令结果 |
 
-当前仓库不具备上述真实 koipy 发行版、激活凭据和已知出口节点，因此这些项目
-保持未验证；听潮自身的构建、启动、协议级兼容与端到端路径已由集成测试覆盖。
+2026-12-01 已核对提供的 `koipy-linux-amd64.zip`，SHA-256 为
+`57c77af70e87af79d73656efdab1604efa9e618f4319820cd8e359b3913db68c`。
+上面的字段取自包内 `resources/config.example.yaml`。在隔离的 Debian Linux/amd64
+容器中，启动器读入该样例后提示缺少 `bot.bot-token` 并退出，尚未连接汐音后端。
+具体发行版本号未确认。原版命令仍需配置了有效激活信息和测试机器人的实例复验。
 
 ## 依赖来源
 

@@ -515,6 +515,18 @@ func TestRedaction(t *testing.T) {
 	}
 }
 
+func TestAnyTLSLinkPreservesTLSAndSessionOptions(t *testing.T) {
+	node, err := parseShareLink("anytls://pass@node.invalid:443?sni=edge.invalid&fp=chrome&pcs=abc&client_metadata=custom&idle_session_timeout=60&udp=0#demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]any{"sni": "edge.invalid", "client-fingerprint": "chrome", "fingerprint": "abc", "client-metadata": "custom", "idle-session-timeout": 60, "udp": false} {
+		if node[key] != want {
+			t.Errorf("%s = %v, want %v", key, node[key], want)
+		}
+	}
+}
+
 func TestParseShareLinkUnsupportedScheme(t *testing.T) {
 	for _, line := range []string{"ssr://abc", "wireguard://x", "socks5://example.com:1080"} {
 		_, err := parseShareLink(line)

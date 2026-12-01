@@ -2,10 +2,12 @@ package control
 
 import (
 	"crypto/subtle"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/tideecho/tideecho/internal/importer"
@@ -63,8 +65,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/preview", s.preview)
 	mux.HandleFunc("POST /v1/tasks", s.createTask)
 	mux.HandleFunc("GET /v1/tasks", s.listTasks)
+	mux.HandleFunc("GET /v1/workspace/{kind}/{key}", s.workspaceLink)
 	mux.HandleFunc("GET /v1/tasks/{id}", s.taskStatus)
 	mux.HandleFunc("GET /v1/tasks/{id}/result", s.taskResult)
+	mux.HandleFunc("GET /v1/tasks/{id}/report.png", s.reportPNG)
+	mux.HandleFunc("GET /v1/reports/{number}/image.png", s.reportPNG)
+	mux.HandleFunc("GET /v1/reports/{number}/data.json", s.taskResult)
 	mux.HandleFunc("POST /v1/tasks/{id}/retest", s.retest)
 	mux.HandleFunc("POST /v1/rules", s.saveRule)
 	mux.HandleFunc("PUT /v1/rules/{id}", s.saveRule)
@@ -143,6 +149,48 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
 }
 
+// Resolve a bookmark through the same authorization checks as its API resource.
+func (s *Server) workspaceLink(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, requestError(CodeUnauthorized, "authentication required"))
+		return
+	}
+	kind, key := r.PathValue("kind"), r.PathValue("key")
+	table := map[string]string{"task": "tasks_links", "draft": "drafts_links", "rule": "rules_links"}[kind]
+	if table == "" {
+		http.NotFound(w, r)
+		return
+	}
+	var number int64
+	var id string
+	query := "SELECT number,resource FROM " + table + " WHERE resource=?"
+	if _, err := strconv.ParseInt(key, 10, 64); err == nil {
+		query = "SELECT number,resource FROM " + table + " WHERE number=?"
+	}
+	ctx := r.Context()
+	err := s.ctrl.store.db.QueryRowContext(ctx, query, key).Scan(&number, &id)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = notFound("workspace record")
+	}
+	var resource any
+	if err == nil {
+		switch kind {
+		case "task":
+			resource, err = s.ctrl.Status(ctx, actor, id)
+		case "draft":
+			resource, err = s.ctrl.Draft(ctx, actor, id)
+		case "rule":
+			resource, err = s.ctrl.visibleRule(ctx, actor, id)
+		}
+	}
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"number": number, "resource": resource})
+}
+
 func (s *Server) taskStatus(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actorID(r)
 	if !ok {
@@ -163,7 +211,16 @@ func (s *Server) taskResult(w http.ResponseWriter, r *http.Request) {
 		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
 		return
 	}
-	result, err := s.ctrl.Result(r.Context(), actor, r.PathValue("id"))
+	id := r.PathValue("id")
+	if number := r.PathValue("number"); number != "" {
+		var err error
+		id, err = s.reportID(r, number)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+	result, err := s.ctrl.Result(r.Context(), actor, id)
 	if err != nil {
 		writeError(w, err)
 		return

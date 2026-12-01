@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/netinfo"
 )
 
 func TestEmbeddedFontRendersChinese(t *testing.T) {
@@ -133,6 +134,48 @@ func TestNodeStateReflectsItemOutcomes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSpeedBarsRequireRecordedSamples(t *testing.T) {
+	result := sampleResult()
+	var speed *model.Measurement
+	for i := range result.Measurements {
+		if result.Measurements[i].ItemID == "bandwidth.download" {
+			speed = &result.Measurements[i]
+			break
+		}
+	}
+	if speed == nil {
+		t.Fatal("missing speed fixture")
+	}
+	speed.Status = model.StatusSuccess
+	speed.HasValue = true
+	speed.Value = 3
+	for _, sampled := range []bool{false, true} {
+		if sampled {
+			speed.Samples = []model.Sample{{Offset: time.Second, Value: 2}, {Offset: 2 * time.Second, Value: 4}}
+		}
+		pages, err := RenderPages(result, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := png.Decode(bytes.NewReader(pages[0].PNG))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bars := 0
+		// Inspect the speed plot itself. Branding and antialiased text may use the same palette.
+		for y := 268; y < 307; y++ {
+			for x := 56; x < 928; x++ {
+				if color.RGBAModel.Convert(img.At(x, y)) == sea {
+					bars++
+				}
+			}
+		}
+		if (bars > 0) != sampled {
+			t.Errorf("samples=%t, chart pixels=%d", sampled, bars)
+		}
 	}
 }
 
@@ -331,3 +374,30 @@ func ink(mask *glyphMask) int {
 }
 
 func pad2(i int) string { return fmt.Sprintf("%02d", i) }
+
+func TestTopologyGroupsNodesByPrefix(t *testing.T) {
+	entry := netinfo.Network{Family: "IPv4", CIDR: "192.0.2.0/24", Country: "JP"}
+	exit := netinfo.Network{Family: "IPv6", CIDR: "2001:db8:12::/48", Country: "US"}
+	v := model.ReportView{}
+	for _, name := range []string{"A", "B", "C"} {
+		m := model.MetricView{ItemID: "topology.exit_v6", BackendID: "test"}
+		if name != "C" {
+			m.Network = &exit
+		}
+		v.Nodes = append(v.Nodes, model.NodeView{NodeID: name, Name: name, Entries: []netinfo.Network{entry}, Metrics: []model.MetricView{m}})
+	}
+	in, out := topologyRows(v)
+	if len(in) != 1 || len(in[0].nodes) != 3 || len(in[0].exits) != 1 || len(out) != 3 {
+		t.Fatalf("entry or exit count mismatch: %v %v", in, out)
+	}
+}
+func TestUnlockCellUsesOnlyProductRegion(t *testing.T) {
+	m := model.Measurement{ItemID: "service.chatgpt", Status: model.StatusUnknown, Message: "需要人机验证", SiteRegion: "JP"}
+	if got := m.UnlockSummary(); got != "需验证" {
+		t.Fatal(got)
+	}
+	m = model.Measurement{ItemID: "service.youtube", Status: model.StatusSuccess, Evidence: "video_time_advanced", ServiceRegion: "JP"}
+	if got := m.UnlockSummary(); got != "解锁 🇯🇵 JP" {
+		t.Fatal(got)
+	}
+}

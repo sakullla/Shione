@@ -59,7 +59,7 @@ func countItemLines(reply string) (enabled, disabled int) {
 // netflixLine finds the Netflix row of an /items listing.
 func netflixLine(reply string) (string, bool) {
 	for _, line := range strings.Split(reply, "\n") {
-		if strings.Contains(line, "service.netflix") {
+		if strings.Contains(line, "Netflix") {
 			return line, true
 		}
 	}
@@ -175,7 +175,7 @@ func TestItemsPreselectMatchesSubmissionOnLimitedBackend(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.send(200, nativeYAML)
-	if reply := env.send(200, "/backends weak"); !strings.Contains(reply, "已选择后端：weak") {
+	if reply := env.send(200, "/backends weak"); !strings.Contains(reply, "已选择后端：弱后端") {
 		t.Fatalf("backends reply = %q", reply)
 	}
 
@@ -219,11 +219,11 @@ func TestBackendAddServiceEnablesServiceItems(t *testing.T) {
 		t.Fatalf("service backend add reply = %q", reply)
 	}
 	env.send(100, "/backends")
-	if reply := env.send(100, "/backends"); !strings.Contains(reply, "svc 服务") {
+	if reply := env.send(100, "/backends"); !strings.Contains(reply, "服务 · ") {
 		t.Fatalf("service backend not registered: %q", reply)
 	}
 	env.send(200, nativeYAML)
-	if reply := env.send(200, "/backends svc"); !strings.Contains(reply, "已选择后端：svc") {
+	if reply := env.send(200, "/backends svc"); !strings.Contains(reply, "已选择后端：服务") {
 		t.Fatalf("backends reply = %q", reply)
 	}
 	reply := env.send(200, "/items")
@@ -251,7 +251,7 @@ func TestBackendAddServiceEnablesServiceItems(t *testing.T) {
 	netflix, ok := result.Find(result.NodeOrder[0], engine.ServiceNetflix, "svc")
 	// The fake executor returns numeric measurements; only the item binding
 	// and status are asserted here.
-	if !ok || netflix.Status != model.StatusSuccess {
+	if !ok || netflix.Status != model.StatusUnknown || netflix.HasValue {
 		t.Fatalf("netflix measurement = %+v", netflix)
 	}
 }

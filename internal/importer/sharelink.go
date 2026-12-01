@@ -451,6 +451,29 @@ func buildAnyTLS(p linkParts) (map[string]any, error) {
 	if alpn := p.query.Get("alpn"); alpn != "" {
 		m["alpn"] = splitList(alpn)
 	}
+	if fp := p.query.Get("fp"); fp != "" {
+		m["client-fingerprint"] = fp
+	}
+	if pin := firstNonEmpty(p.query.Get("fingerprint"), p.query.Get("pcs"), p.query.Get("tls_fingerprint")); pin != "" {
+		m["fingerprint"] = pin
+	}
+	if metadata := p.query.Get("client_metadata"); metadata != "" {
+		m["client-metadata"] = metadata
+	}
+	for _, key := range []string{"idle_session_check_interval", "idle_session_timeout", "min_idle_session"} {
+		if raw := p.query.Get(key); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 0 {
+				return nil, fmt.Errorf("anytls: invalid %s", key)
+			}
+			m[strings.ReplaceAll(key, "_", "-")] = n
+		}
+	}
+	if raw := p.query.Get("udp"); raw != "" {
+		if value, err := strconv.ParseBool(raw); err == nil {
+			m["udp"] = value
+		}
+	}
 	return m, nil
 }
 

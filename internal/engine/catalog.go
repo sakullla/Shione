@@ -32,6 +32,9 @@ const (
 	ItemDownload       = "bandwidth.download"
 	ItemUpload         = "bandwidth.upload"
 	ItemEntryIP        = "topology.entry_ip"
+	ItemNodeEntry      = "topology.node_entry"
+	ItemExitV4         = "topology.exit_v4"
+	ItemExitV6         = "topology.exit_v6"
 	ItemExitIP         = "topology.exit_ip"
 	ItemUDP            = "network.udp"
 	ItemDNSRegion      = "network.dns"
@@ -45,6 +48,7 @@ const (
 const (
 	ServiceYouTube  = "service.youtube"
 	ServiceDisney   = "service.disney"
+	ServiceChatGPT  = "service.chatgpt"
 	ServiceOpenAI   = "service.openai"
 	ServiceNetflix  = "service.netflix"
 	ServiceTikTok   = "service.tiktok"
@@ -74,6 +78,8 @@ const (
 	PurposeDownload  targetPurpose = "download"
 	PurposeUpload    targetPurpose = "upload"
 	PurposeEntryEcho targetPurpose = "entry_echo"
+	PurposeExitV4    targetPurpose = "exit_echo_v4"
+	PurposeExitV6    targetPurpose = "exit_echo_v6"
 	PurposeExitEcho  targetPurpose = "exit_echo"
 	PurposeUDPEcho   targetPurpose = "udp_echo"
 	PurposeDNS       targetPurpose = "dns"
@@ -106,14 +112,17 @@ func nativeSpecs() []ItemSpec {
 			"经节点下载受控目标，直到总字节上限或时长上限；由单调时钟逐秒采样，报告平均（累计字节/累计时长）、峰值与标准差，单位 Mbps 方向下载"),
 		native(ItemUpload, "上传速度", model.MetricUpload, model.UnitMegabit, model.DirectionUpload, CategoryBandwidth,
 			"经节点向上传目标发送数据，直到总字节上限或时长上限；逐秒采样，报告平均、峰值与标准差，单位 Mbps 方向上传"),
-		native(ItemEntryIP, "入口 IP", model.MetricTopology, model.UnitText, model.DirectionNone, CategoryTopology,
+		native(ItemExitV4, "IPv4 出口", model.MetricTopology, model.UnitText, model.DirectionNone, CategoryTopology, "经节点请求 IPv4 专用回显，并校验返回地址族"),
+		native(ItemExitV6, "IPv6 出口", model.MetricTopology, model.UnitText, model.DirectionNone, CategoryTopology, "经节点请求 IPv6 专用回显，并校验返回地址族"),
+		native(ItemNodeEntry, "节点入口解析", model.MetricTopology, model.UnitText, model.DirectionNone, CategoryTopology, "从提交的服务器地址或执行后端的 A/AAAA 解析获得候选入口，按本地数据库查询归属"),
+		native(ItemEntryIP, "后端公网出口", model.MetricTopology, model.UnitText, model.DirectionNone, CategoryTopology,
 			"后端本机直连入口回显服务（不经节点），得到后端所在网络的入口 IP，文本附地区；失败归属检测本身"),
 		native(ItemExitIP, "出口 IP 与地区", model.MetricTopology, model.UnitText, model.DirectionNone, CategoryTopology,
 			"经节点访问出口回显服务得到出口 IP，文本附地区；IP 在回显地址名单内标记为回显服务地址段（受限）；回显未给出可判定地区时记未知"),
 		native(ItemUDP, "UDP 类型", model.MetricTopology, model.UnitText, model.DirectionNone, CategoryTopology,
 			"经节点向 UDP 回显目标发送 UDP 并等待回显：适配器不支持 UDP 记不支持；写或读失败记受限（网络屏蔽 UDP）；回显署名无对应规则记未知"),
 		native(ItemDNSRegion, "DNS 地区", model.MetricTopology, model.UnitText, model.DirectionNone, CategoryTopology,
-			"经节点以 DNS over UDP 查询 DNS 回显服务器，返回地址按配置表（region=US:1.1.1.1）映射地区，以地区文本报告；无映射或解析失败记未知；UDP 不支持时改走 TCP"),
+			"经节点以 DNS over UDP 查询 DNS 回显服务器，返回地址按配置表映射地区，以地区文本报告；无映射或解析失败记未知；UDP 不支持时改走 TCP"),
 		native(ItemIPRisk, "IP 风险", model.MetricTopology, model.UnitPercent, model.DirectionNone, CategoryTopology,
 			"经节点访问 IP 风险查询接口获取 0–100 风险分；接口明确拒绝记受限；响应无法解析记未知"),
 		native(ItemSpeedHijack, "测速劫持", model.MetricTopology, model.UnitBoolean, model.DirectionNone, CategoryTopology,
@@ -139,7 +148,7 @@ func matchesSpec(cfg Config, spec ItemSpec) (bool, string) {
 		return true, ""
 	case ItemPacketLoss:
 		return true, "" // decided by whichever latency item ran
-	case ServiceYouTube, ServiceDisney, ServiceOpenAI, ServiceNetflix, ServiceTikTok,
+	case ServiceChatGPT, ServiceYouTube, ServiceDisney, ServiceOpenAI, ServiceNetflix, ServiceTikTok,
 		ServiceWiki, ServiceClaude, ServiceBilibili, ServiceCopilot, ServiceSpotify, ServiceViu:
 		if findServiceTarget(cfg.Targets, id) != nil {
 			return true, ""
@@ -154,6 +163,17 @@ func matchesSpec(cfg Config, spec ItemSpec) (bool, string) {
 		prefix = string(PurposeUpload)
 	case ItemEntryIP:
 		prefix = string(PurposeEntryEcho)
+	case ItemNodeEntry:
+		for _, t := range cfg.Targets {
+			if t.Purpose == PurposeExitEcho || t.Purpose == PurposeExitV4 || t.Purpose == PurposeExitV6 {
+				return true, ""
+			}
+		}
+		return false, "未配置拓扑检测"
+	case ItemExitV4:
+		prefix = string(PurposeExitV4)
+	case ItemExitV6:
+		prefix = string(PurposeExitV6)
 	case ItemExitIP:
 		prefix = string(PurposeExitEcho)
 	case ItemUDP:

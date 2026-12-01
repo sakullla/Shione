@@ -1,4 +1,4 @@
-# 听潮控制端样例：仅运行 HTTP API、Telegram 与报告，任务派发到异地测试后端。
+# 汐音控制端样例：仅运行 HTTP API、Telegram 与报告，任务派发到异地测试后端。
 role: control
 data_dir: ./data
 
@@ -29,7 +29,8 @@ telegram:
   token: ""
   poll_timeout_seconds: 30
   poll_interval_seconds: 2
-  page_size: 20
+  page_size: 50
+  upload_kib_per_second: 0   # 0 为不限速，上传大图频繁断连的代理线路可设为 14
 
 substore:
   base_url: "http://127.0.0.1:3000"

@@ -414,6 +414,7 @@ func (s *Store) listScripts() ([]Script, error) {
 // taskRecord is the internal, fully materialized task snapshot. Restricted
 // fields (raw input, node configs) never leave this package.
 type taskRecord struct {
+	ReportNumber int64
 	Task         model.Task
 	RuleID       string
 	RetryOf      string
@@ -439,6 +440,9 @@ func (s *Store) insertTask(tx *sql.Tx, rec *taskRecord, at time.Time) error {
 		task.Input.FileName, filter, items, backends, selection, params, progress, failure,
 		task.RecognizedNodes, task.ValidNodes, task.FilteredNodes, task.CreatedAt.UnixNano(), at.UnixNano())
 	if err != nil {
+		return err
+	}
+	if err = tx.QueryRow("SELECT number FROM tasks_links WHERE resource=?", task.ID).Scan(&rec.ReportNumber); err != nil {
 		return err
 	}
 	kind := rec.Input.Kind
@@ -540,7 +544,7 @@ func nonNilStrings(in []string) []string {
 }
 
 func (s *Store) loadTask(id string) (*taskRecord, error) {
-	row := s.db.QueryRow(`SELECT id, group_id, user_id, rule_id, retry_of, state, input_kind, input_ref, input_file,
+	row := s.db.QueryRow(`SELECT (SELECT number FROM tasks_links WHERE resource=tasks.id),id, group_id, user_id, rule_id, retry_of, state, input_kind, input_ref, input_file,
 		filter_json, items_json, backends_json, selection_json, params_json, progress_json, failure_json,
 		recognized, valid, filtered, created_at, updated_at
 		FROM tasks WHERE id = ?`, id)
@@ -552,7 +556,7 @@ func (s *Store) loadTask(id string) (*taskRecord, error) {
 		createdAt, updatedAt                    int64
 	)
 	task := model.Task{}
-	err := row.Scan(&task.ID, &rec.GroupID, &task.UserID, &rec.RuleID, &rec.RetryOf, &state, &task.Input.Kind,
+	err := row.Scan(&rec.ReportNumber, &task.ID, &rec.GroupID, &task.UserID, &rec.RuleID, &rec.RetryOf, &state, &task.Input.Kind,
 		&task.Input.Value, &task.Input.FileName, &filterJSON, &itemsJSON, &backendsJSON, &selectionJSON,
 		&paramsJSON, &progressJSON, &failureJSON, &task.RecognizedNodes, &task.ValidNodes, &task.FilteredNodes,
 		&createdAt, &updatedAt)
@@ -709,7 +713,7 @@ func (s *Store) updateTask(rec *taskRecord, at time.Time) error {
 }
 
 func (s *Store) listTaskStatuses(userID string, admin bool, group string) ([]model.TaskStatus, error) {
-	query := `SELECT id, state, progress_json, failure_json, updated_at, user_id,created_at,group_id FROM tasks WHERE group_id=?`
+	query := `SELECT id, state, progress_json, failure_json, updated_at, user_id,created_at,group_id,selection_json,filtered,(SELECT number FROM tasks_links WHERE resource=tasks.id) FROM tasks WHERE group_id=?`
 	args := []any{group}
 	if !admin {
 		query += ` AND user_id = ?`
@@ -730,8 +734,10 @@ func (s *Store) listTaskStatuses(userID string, admin bool, group string) ([]mod
 			failure   string
 			updatedAt int64
 			createdAt int64
+			selection string
+			filtered  int
 		)
-		if err := rows.Scan(&status.TaskID, &state, &progress, &failure, &updatedAt, &status.ActorID, &createdAt, &status.GroupID); err != nil {
+		if err := rows.Scan(&status.TaskID, &state, &progress, &failure, &updatedAt, &status.ActorID, &createdAt, &status.GroupID, &selection, &filtered, &status.ReportNumber); err != nil {
 			return nil, err
 		}
 		status.CreatedAt = time.Unix(0, createdAt)
@@ -739,12 +745,21 @@ func (s *Store) listTaskStatuses(userID string, admin bool, group string) ([]mod
 		if err := json.Unmarshal([]byte(progress), &status.Progress); err != nil {
 			return nil, err
 		}
+		var items model.ItemSelection
+		if err := json.Unmarshal([]byte(selection), &items); err != nil {
+			return nil, err
+		}
+		status.Title = testTitle(items)
+		status.ItemLabels = selectedLabels(items)
+		if status.Progress.NodesTotal == 0 {
+			status.Progress.NodesTotal = filtered
+		}
 		if failure != "" {
 			var f model.Failure
 			if err := json.Unmarshal([]byte(failure), &f); err != nil {
 				return nil, err
 			}
-			status.Failure = &f
+			status.Failure = publicFailure(&f)
 		}
 		status.UpdatedAt = time.Unix(0, updatedAt)
 		out = append(out, status)
@@ -1028,8 +1043,8 @@ func (s *Store) loadRule(id string) (Rule, error) {
 	)
 	var cap string
 	err := s.db.QueryRow(`SELECT id, group_id, per_node_limit, owner_id, name, filter_json, items_json, backends_json, params_json,
-		created_at, updated_at FROM rules WHERE id = ?`, id).
-		Scan(&rule.ID, &rule.GroupID, &cap, &rule.OwnerID, &rule.Name, &filter, &items, &backends, &params, &createdAt, &updatedAt)
+		created_at, updated_at,(SELECT number FROM rules_links WHERE resource=rules.id) FROM rules WHERE id = ?`, id).
+		Scan(&rule.ID, &rule.GroupID, &cap, &rule.OwnerID, &rule.Name, &filter, &items, &backends, &params, &createdAt, &updatedAt, &rule.Number)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Rule{}, notFound("rule " + id)
 	}

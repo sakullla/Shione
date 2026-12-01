@@ -9,14 +9,14 @@ import (
 
 // nativeHandlers routes native item IDs to their detectors.
 var nativeHandlers = map[string]func(context.Context, *run, model.TestItem) model.Measurement{
-	ItemKernel:         kernelItem,
-	ItemTCPPing:        tcpPingItem,
-	ItemHTTP:           httpLatencyItem,
-	ItemPacketLoss:     packetLossItem,
-	ItemDownload:       downloadItem,
-	ItemUpload:         uploadItem,
-	ItemEntryIP:        entryIPItem,
-	ItemExitIP:         exitIPItem,
+	ItemKernel:     kernelItem,
+	ItemTCPPing:    tcpPingItem,
+	ItemHTTP:       httpLatencyItem,
+	ItemPacketLoss: packetLossItem,
+	ItemDownload:   downloadItem,
+	ItemUpload:     uploadItem,
+	ItemEntryIP:    entryIPItem,
+	ItemExitIP:     exitIPItem, ItemExitV4: exitIPItem, ItemExitV6: exitIPItem, ItemNodeEntry: nodeEntryItem,
 	ItemUDP:            udpItem,
 	ItemDNSRegion:      dnsItem,
 	ItemIPRisk:         ipRiskItem,

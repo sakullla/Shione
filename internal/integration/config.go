@@ -83,6 +83,7 @@ type Telegram struct {
 	PollTimeoutSeconds  int    `yaml:"poll_timeout_seconds,omitempty"`
 	PollIntervalSeconds int    `yaml:"poll_interval_seconds,omitempty"`
 	PageSize            int    `yaml:"page_size,omitempty"`
+	UploadKiBPerSecond  int    `yaml:"upload_kib_per_second,omitempty"`
 	DisableAutoReport   bool   `yaml:"disable_auto_report,omitempty"`
 }
 
@@ -429,6 +430,10 @@ func (c Config) buildTargets(in []Target) ([]engine.Target, error) {
 			target.Purpose = "upload"
 		case "entry_echo":
 			target.Purpose = "entry_echo"
+		case "exit_echo_v4":
+			target.Purpose = "exit_echo_v4"
+		case "exit_echo_v6":
+			target.Purpose = "exit_echo_v6"
 		case "exit_echo":
 			target.Purpose = "exit_echo"
 		case "udp_echo":

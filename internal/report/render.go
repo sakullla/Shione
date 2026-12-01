@@ -2,12 +2,15 @@ package report
 
 import (
 	"bytes"
+	_ "embed"
 	"fmt"
+	"github.com/tideecho/tideecho/internal/regionflags"
 	"image"
 	"image/color"
 	"image/draw"
 	"image/png"
-	"math"
+
+	"sort"
 	"strings"
 	"sync"
 
@@ -15,10 +18,8 @@ import (
 )
 
 const (
-	pageWidth  = 1000
-	pagePad    = 30
-	pageMinH   = 320
-	accentBarH = 6
+	pageWidth = 1000
+	pageMinH  = 320
 )
 
 var (
@@ -27,7 +28,6 @@ var (
 	successColor = color.RGBA{0x1a, 0x7f, 0x37, 0xff}
 	failureColor = color.RGBA{0xcf, 0x22, 0x2e, 0xff}
 	warningColor = color.RGBA{0x9a, 0x67, 0x00, 0xff}
-	accentColor  = color.RGBA{0x09, 0x69, 0xda, 0xff}
 	ruleColor    = color.RGBA{0xd0, 0xd7, 0xde, 0xff}
 	canvasColor  = color.RGBA{0xff, 0xff, 0xff, 0xff}
 )
@@ -45,109 +45,180 @@ func loadedFont() (*fontFace, error) {
 	return parsedFont, fontLoadErr
 }
 
+//go:embed assets/mark.png
+var markPNG []byte
+
+//go:embed assets/portrait.png
+var portraitPNG []byte
+var reportPortrait = sync.OnceValue(func() image.Image {
+	im, err := png.Decode(bytes.NewReader(portraitPNG))
+	if err != nil {
+		panic(err)
+	}
+	return im
+})
+var reportMark = sync.OnceValue(func() image.Image {
+	mark, err := png.Decode(bytes.NewReader(markPNG))
+	if err != nil {
+		panic(err)
+	}
+	return mark
+})
+
+func (c sheetCanvas) brand(x, y int) {
+	if c.img == nil {
+		return
+	}
+	draw.Draw(c.img, image.Rect(x, y, x+48, y+48), reportMark(), image.Point{}, draw.Src)
+	c.text(x+52, y+10, 21, "Shione", canvasColor)
+}
+
 // RenderView draws one report view and returns PNG bytes.
 func RenderView(view model.ReportView) ([]byte, error) {
 	face, err := loadedFont()
 	if err != nil {
 		return nil, err
 	}
-	type renderRow struct {
-		text string
-		size int
-		col  color.RGBA
-		y    float64
-	}
-	var rows []renderRow
-	var rules []float64
-	y := float64(pagePad)
-	contentWidth := pageWidth - 2*pagePad
-	for _, line := range Lines(view) {
-		size, col, gap, rule := styleFor(line)
-		if line.Kind == "blank" {
-			y += 12
-			continue
+	layout := drawNodeSheet
+	width := pageWidth
+	regular, topology := reportSections(view)
+	if topology && len(regular.Nodes) == 0 {
+		width, layout = topoWidth, drawTopology
+	} else if !singleSite(view) {
+		hasService := false
+		for _, n := range regular.Nodes {
+			for _, m := range n.Metrics {
+				if strings.HasPrefix(m.ItemID, "service.") {
+					hasService = true
+					break
+				}
+			}
 		}
-		if rule {
-			y += float64(gap) / 2
-			rules = append(rules, y)
-			y += 10
-		} else if gap > 0 {
-			y += float64(gap)
+		if hasService {
+			regular.Title = "汐音 · 服务解锁测试"
+			for i := range regular.Nodes {
+				regular.Nodes[i].Entrance = ""
+			}
 		}
-		for _, part := range wrapText(face, line.Text, size, contentWidth) {
-			rows = append(rows, renderRow{text: part, size: size, col: col, y: y})
-			y += lineHeight(size)
+		matrix := sizeMatrix(face, regular)
+		width = matrix.width
+		if topology {
+			width = max(width, topoWidth)
+			extra := width - matrix.width
+			if extra > 0 && len(matrix.columns) > 0 {
+				matrix.name += extra / 4
+				extra -= extra / 4
+				for i := range matrix.columns {
+					inc := extra / (len(matrix.columns) - i)
+					matrix.columns[i] += inc
+					extra -= inc
+				}
+				matrix.width = width
+			}
+		}
+		layout = func(img *image.RGBA, f *fontFace, v model.ReportView) int {
+			h := matrix.draw(img, f, regular)
+			if !topology {
+				return h
+			}
+			var bottom *image.RGBA
+			if img != nil {
+				bottom = &image.RGBA{Pix: img.Pix[img.PixOffset(0, h):], Stride: img.Stride, Rect: image.Rect(0, 0, width, img.Rect.Dy()-h)}
+			}
+			return h + drawTopology(bottom, f, v)
 		}
 	}
-	height := int(math.Ceil(y)) + pagePad
-	if height < pageMinH {
-		height = pageMinH
+	height := max(pageMinH, layout(nil, face, view))
+	if int64(width)*int64(height) > 64<<20 {
+		return nil, fmt.Errorf("报告过大，请减少每页节点数")
 	}
-	img := image.NewRGBA(image.Rect(0, 0, pageWidth, height))
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
 	draw.Draw(img, img.Bounds(), &image.Uniform{C: canvasColor}, image.Point{}, draw.Src)
-	// Left accent bar.
-	for py := 0; py < accentBarH; py++ {
-		for px := 0; px < pageWidth; px++ {
-			img.SetRGBA(px, py, accentColor)
-		}
-	}
-	for _, ry := range rules {
-		drawRule(img, pagePad, pageWidth-pagePad, int(math.Round(ry)))
-	}
-	for _, row := range rows {
-		face.drawText(img, pagePad, row.y, row.text, row.size, row.col)
-	}
+	layout(img, face, view)
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
+	encoder := png.Encoder{CompressionLevel: png.BestCompression}
+	if err := encoder.Encode(&buf, indexedReport(img)); err != nil {
 		return nil, fmt.Errorf("report: encode PNG: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+// Report backgrounds are flat. Keep frequent colors exact and map antialiased
+// edge pixels to the nearest palette entry so the original PNG travels well on mobile.
+func indexedReport(src *image.RGBA) *image.Paletted {
+	type swatch struct {
+		color color.RGBA
+		count int
+	}
+	hist := map[color.RGBA]int{}
+	for y := 0; y < src.Bounds().Dy(); y++ {
+		for x := 0; x < src.Bounds().Dx(); x++ {
+			hist[src.RGBAAt(x, y)]++
+		}
+	}
+	swatches := make([]swatch, 0, len(hist))
+	for col, n := range hist {
+		swatches = append(swatches, swatch{col, n})
+	}
+	sort.Slice(swatches, func(i, j int) bool {
+		a, b := swatches[i], swatches[j]
+		if a.count != b.count {
+			return a.count > b.count
+		}
+		if a.color.R != b.color.R {
+			return a.color.R < b.color.R
+		}
+		if a.color.G != b.color.G {
+			return a.color.G < b.color.G
+		}
+		return a.color.B < b.color.B
+	})
+	pal := color.Palette{canvasColor, sea, sheetInk, sheetTeal, sheetBlue, failureColor, warningColor}
+	index := make(map[color.RGBA]uint8, len(hist))
+	for i, c := range pal {
+		index[c.(color.RGBA)] = uint8(i)
+	}
+	for _, s := range swatches {
+		if _, ok := index[s.color]; ok {
+			continue
+		}
+		if len(pal) < 256 {
+			index[s.color] = uint8(len(pal))
+			pal = append(pal, s.color)
+		} else {
+			index[s.color] = uint8(pal.Index(s.color))
+		}
+	}
+	dst := image.NewPaletted(src.Bounds(), pal)
+	for y := 0; y < src.Bounds().Dy(); y++ {
+		for x := 0; x < src.Bounds().Dx(); x++ {
+			dst.Pix[y*dst.Stride+x] = index[src.RGBAAt(x, y)]
+		}
+	}
+	return dst
 }
 
 // RenderPages renders every page of a result. The number of images equals the
 // pagination of result.NodeOrder; a single image is returned for an empty
 // result so the task-level failure reason still has a report.
 func RenderPages(result model.ResultSet, opts Options) ([]PNGPage, error) {
-	views := BuildViews(result, opts)
-	pages := make([]PNGPage, 0, len(views))
-	for _, view := range views {
-		data, err := RenderView(view)
+	total := model.NewPage(0, opts.PageSize, len(result.NodeOrder)).TotalPages
+	pages := make([]PNGPage, 0, total)
+	for i := 0; i < total; i++ {
+		p, err := RenderPage(result, model.NewPage(i, opts.PageSize, len(result.NodeOrder)), opts)
 		if err != nil {
 			return nil, err
 		}
-		pages = append(pages, PNGPage{
-			Index: view.Page.Index, Total: view.Page.TotalPages,
-			NodeCount: len(view.Nodes), PNG: data,
-		})
+		pages = append(pages, p)
 	}
 	return pages, nil
 }
 
-func styleFor(line Line) (size int, col color.RGBA, gap int, rule bool) {
-	switch line.Kind {
-	case "title":
-		return 25, accentColor, 0, true
-	case "meta":
-		return 15, mutedColor, 1, false
-	case "heading":
-		return 18, textColor, 10, true
-	case "success":
-		return 15, successColor, 0, false
-	case "failure":
-		return 15, failureColor, 0, false
-	case "warning":
-		return 15, warningColor, 0, false
-	case "muted":
-		return 14, mutedColor, 0, false
-	case "legend":
-		return 13, mutedColor, 10, true
-	default:
-		return 15, textColor, 0, false
-	}
-}
-
-func lineHeight(size int) float64 {
-	return math.Ceil(float64(size)*1.45) + 2
+// RenderPage renders only the requested slice of nodes.
+func RenderPage(result model.ResultSet, page model.Page, opts Options) (PNGPage, error) {
+	view := BuildView(result, page, opts)
+	data, err := RenderView(view)
+	return PNGPage{Index: page.Index, Total: page.TotalPages, NodeCount: len(view.Nodes), PNG: data}, err
 }
 
 func wrapText(face *fontFace, text string, size, maxWidth int) []string {
@@ -160,15 +231,17 @@ func wrapText(face *fontFace, text string, size, maxWidth int) []string {
 	}
 	var out []string
 	var current strings.Builder
-	for _, r := range text {
-		if current.Len() > 0 && face.measure(current.String()+string(r), size) > float64(maxWidth) {
+	for text != "" {
+		token, rest, r, _ := regionflags.Next(text)
+		text = rest
+		if current.Len() > 0 && face.measure(current.String()+token, size) > float64(maxWidth) {
 			out = append(out, current.String())
 			current.Reset()
 			if r == ' ' {
 				continue
 			}
 		}
-		current.WriteRune(r)
+		current.WriteString(token)
 	}
 	if current.Len() > 0 {
 		out = append(out, current.String())
@@ -177,16 +250,4 @@ func wrapText(face *fontFace, text string, size, maxWidth int) []string {
 		out = []string{""}
 	}
 	return out
-}
-
-func drawRule(img *image.RGBA, x0, x1, y int) {
-	if y < 0 || y >= img.Bounds().Max.Y {
-		return
-	}
-	for x := x0; x < x1; x++ {
-		if x < 0 || x >= img.Bounds().Max.X {
-			continue
-		}
-		img.SetRGBA(x, y, ruleColor)
-	}
 }

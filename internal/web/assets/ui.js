@@ -32,6 +32,7 @@ export function el(tag, attr = {}, ...children) {
 export function show(message, bad = false) {
   const n = $("#notice");
   n.textContent = message;
+  n.setAttribute("role", bad ? "alert" : "status");
   n.className = bad ? "error" : "";
   n.hidden = false;
   clearTimeout(n.hideTimer);
@@ -42,13 +43,19 @@ export function errorText(e) {
 }
 export async function act(target, fn) {
   if (target?.disabled) return;
-  if (target) target.disabled = true;
+  if (target) {
+    target.disabled = true;
+    target.setAttribute("aria-busy", "true");
+  }
   try {
     return await fn();
   } catch (e) {
     if (e.name !== "AbortError") show(errorText(e), true);
   } finally {
-    if (target) target.disabled = false;
+    if (target) {
+      target.disabled = false;
+      target.removeAttribute("aria-busy");
+    }
   }
 }
 export const btn = (text, fn, kind = "secondary") =>
@@ -99,28 +106,47 @@ export const split = (v) =>
     .split(/[,，\n]/)
     .map((x) => x.trim())
     .filter(Boolean);
-export const form = (handler, ...nodes) =>
-  el(
+export function form(handler, ...nodes) {
+  const issue = el("p", { class: "error-text", role: "alert", hidden: true });
+  return el(
     "form",
     {
       class: "flow",
-      onsubmit: (e) => {
-        e.preventDefault();
-        const f = e.currentTarget;
-        act(e.submitter, () => handler(new FormData(f), f));
+      onsubmit: (event) => {
+        event.preventDefault();
+        const f = event.currentTarget;
+        issue.hidden = true;
+        act(event.submitter, async () => {
+          try {
+            await handler(new FormData(f), f);
+          } catch (error) {
+            if (error.name === "AbortError" || !f.isConnected) return;
+            issue.textContent = errorText(error);
+            issue.hidden = false;
+            issue.scrollIntoView({ block: "nearest" });
+          }
+        });
       },
     },
     nodes,
+    issue,
   );
+}
 export const submit = (label, kind = "primary") =>
   el("button", { class: kind, type: "submit" }, label);
 export const empty = (text) => el("p", { class: "empty" }, text);
 export const note = (text) => el("p", { class: "note" }, text);
 export const groupLabel = (id) =>
-  state.groups.find((x) => x.id === id)?.name || id || "个人空间";
+  state.groups.find((x) => x.id === id)?.name ||
+  (id ? "群共享空间" : "个人空间");
 export const groupQuery = () =>
   state.group ? "?group_id=" + encodeURIComponent(state.group) : "";
 export const enc = encodeURIComponent;
+export function openBookmark(key, number) {
+  window.history.pushState(null, "", "?" + new URLSearchParams({[key]:number}));
+  window.scrollTo(0, 0);
+  reload();
+}
 export function route(path) {
   location.hash = path;
 }
@@ -247,14 +273,20 @@ export async function api(path, { method = "GET", body, signal } = {}) {
   const headers = { Accept: "application/json" };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (method !== "GET" && state.csrf) headers["X-CSRF-Token"] = state.csrf;
-  const r = await fetch(path, {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-    credentials: "same-origin",
-    cache: "no-store",
-    signal,
-  });
+  let r;
+  try {
+    r = await fetch(path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      credentials: "same-origin",
+      cache: "no-store",
+      signal,
+    });
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+    throw Error("暂时无法连接工作台，请检查网络后重试。");
+  }
   let data = {};
   try {
     data = await r.json();
@@ -266,14 +298,21 @@ export async function api(path, { method = "GET", body, signal } = {}) {
       404: "此记录不存在或已不可访问。",
       409: "内容已变更，请重新预览并确认。",
     };
-    const error = new Error(
-      [
-        msgs[r.status],
-        data.error || (!msgs[r.status] ? "请求失败（" + r.status + "）" : ""),
-      ]
-        .filter(Boolean)
-        .join(" "),
-    );
+    const message = typeof data.error === "string" ? data.error : "";
+    const useful =
+      /[\u3400-\u9fff]/.test(message) &&
+      !/(?:task|draft|acct|rule)_[0-9a-f]{8}/i.test(message);
+    let detail = msgs[r.status];
+    if (message === "insufficient remaining quota for this scope")
+      detail =
+        "当前空间的剩余额度不足。可减少节点、改做轻量检查，或切换资源空间。";
+    else if (useful && r.status < 500) detail = message;
+    else if (!detail)
+      detail =
+        r.status >= 500
+          ? "工作台暂时没有响应，请稍后重试。"
+          : "未能完成操作，请检查填写的内容后重试。";
+    const error = new Error(detail);
     error.status = r.status;
     error.data = data;
     if (r.status === 401 && state.account && path !== "/v1/auth/mini-app")

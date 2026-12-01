@@ -102,7 +102,10 @@ func (c *Controller) savePreview(ctx context.Context, actor string, r PreviewReq
 		d.Preview.Revision = r.Revision + 1
 	}
 	err = c.storeDraft(ctx, actor, &d, r.Revision)
-	return d.Preview, err
+	if err == nil {
+		err = c.store.db.QueryRowContext(ctx, "SELECT number FROM drafts_links WHERE resource=?", d.Preview.DraftID).Scan(&d.Preview.DraftNumber)
+	}
+	return publicPreview(d.Preview), err
 }
 func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *draftSnapshot) error {
 	r := d.Request
@@ -255,9 +258,9 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 				cancel()
 			}
 			if requireMetering && (!ok || e != nil || !caps.Durable || !caps.Metered || !caps.Cancellation) {
-				p.Restrictions = append(p.Restrictions, id+": verified metering, cancellation and durable execution required")
+				p.Restrictions = append(p.Restrictions, b.Name+" 暂时不能执行限额测速。请选择其他执行位置，或改做轻量检查。")
 			} else if !requireMetering && (!ok || e != nil || !caps.Metered || !caps.Cancellation) {
-				warning := id + ": legacy backend cannot verify payload usage or stop an active test"
+				warning := b.Name + " 使用旧版执行器，测速流量可能无法统计，开始后也可能无法中止。"
 				if !slices.Contains(p.Warnings, warning) {
 					p.Warnings = append(p.Warnings, warning)
 				}
@@ -329,7 +332,7 @@ func (c *Controller) Draft(ctx context.Context, actor, id string) (Preview, erro
 		return Preview{}, err
 	}
 	_, _, err = c.scopeActor(ctx, actor, d.Request.GroupID, false)
-	return d.Preview, err
+	return publicPreview(d.Preview), err
 }
 
 // ContinuationDraft resumes the newest unconfirmed draft for this actor and launch.
@@ -361,7 +364,7 @@ func (c *Controller) ContinuationDraft(ctx context.Context, actor, continuationI
 	if _, _, err = c.scopeActor(ctx, actor, d.Request.GroupID, false); err != nil {
 		return Preview{}, err
 	}
-	return d.Preview, nil
+	return publicPreview(d.Preview), nil
 }
 
 func (c *Controller) submit(ctx context.Context, actor string, req SubmitRequest, retry string) (model.TaskStatus, error) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,13 +49,15 @@ type Bot struct {
 	cfg    Config
 	now    func() time.Time
 
-	mu          sync.Mutex
-	updates     sync.Mutex
-	deliveryMu  sync.Mutex
-	db          *sql.DB
-	username    string
-	offset      int64
-	nextCleanup time.Time
+	mu               sync.Mutex
+	updates          sync.Mutex
+	activeDeliveries sync.Map
+	deliverySlots    chan struct{}
+	deliveryMu       sync.Mutex
+	db               *sql.DB
+	username         string
+	offset           int64
+	nextCleanup      time.Time
 
 	watchCtx    context.Context
 	watchCancel context.CancelFunc
@@ -62,6 +65,8 @@ type Bot struct {
 }
 
 type session struct {
+	confirmCard int64
+	replyTo     int64
 	TGID        int64
 	Key         string
 	GroupID     string
@@ -122,7 +127,7 @@ func New(cfg Config) (*Bot, error) {
 	}
 	watchCtx, cancel := context.WithCancel(context.Background())
 	b := &Bot{
-		ctrl: cfg.Controller, client: cfg.Client, cfg: cfg, now: now,
+		deliverySlots: make(chan struct{}, 6), ctrl: cfg.Controller, client: cfg.Client, cfg: cfg, now: now,
 		db: cfg.Controller.TelegramDB(), username: strings.TrimPrefix(cfg.Username, "@"),
 		watchCtx: watchCtx, watchCancel: cancel,
 	}
@@ -147,7 +152,9 @@ func (b *Bot) Close() {
 // Run long-polls the Bot API until ctx is canceled.
 func (b *Bot) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	menuDone := make(chan struct{})
+	go func() { defer close(menuDone); b.syncMenu(ctx) }()
+	defer func() { cancel(); <-menuDone }()
 	stop := context.AfterFunc(b.watchCtx, cancel)
 	defer stop()
 	backoff := time.Second
@@ -606,7 +613,7 @@ func (b *Bot) handleItems(ctx context.Context, sess *session, args string) error
 		}
 		item, _ := offeredItem(sess.Offered, id)
 		if !item.Enabled {
-			return b.reply(ctx, sess.ChatID, "检测项 "+id+" 当前不可用，无法选择。")
+			return b.reply(ctx, sess.ChatID, "检测项 "+item.Label+" 当前不可用，可以选择其他执行位置。")
 		}
 		if !seen[id] {
 			seen[id] = true
@@ -614,7 +621,12 @@ func (b *Bot) handleItems(ctx context.Context, sess *session, args string) error
 		}
 	}
 	sess.Items, sess.ItemsKnown = selected, true
-	return b.reply(ctx, sess.ChatID, fmt.Sprintf("已选择 %d 项：%s", len(selected), strings.Join(selected, ", ")))
+	var names []string
+	for _, id := range selected {
+		item, _ := offeredItem(sess.Offered, id)
+		names = append(names, item.Label)
+	}
+	return b.reply(ctx, sess.ChatID, fmt.Sprintf("已选择 %d 项：%s", len(selected), strings.Join(names, "、")))
 }
 
 func (b *Bot) handleBackends(ctx context.Context, sess *session, args string) error {
@@ -663,7 +675,13 @@ func (b *Bot) handleBackends(ctx context.Context, sess *session, args string) er
 			note = b.availabilityNote(ctx, sess)
 		}
 	}
-	return b.reply(ctx, sess.ChatID, "已选择后端："+strings.Join(selected, ", ")+note)
+	var labels []string
+	for _, b := range list {
+		if slices.Contains(selected, b.ID) {
+			labels = append(labels, b.Name)
+		}
+	}
+	return b.reply(ctx, sess.ChatID, "已选择后端："+strings.Join(labels, "、")+note)
 }
 
 // availabilityNote tells the user which items the selected backends cannot
@@ -690,7 +708,7 @@ func (b *Bot) availabilityNote(ctx context.Context, sess *session) string {
 	var unavailable []string
 	for _, item := range sess.Offered {
 		if !item.Enabled {
-			unavailable = append(unavailable, item.ID)
+			unavailable = append(unavailable, item.Label)
 		}
 	}
 	if len(unavailable) == 0 {
@@ -749,7 +767,10 @@ func (b *Bot) handleReport(ctx context.Context, sess *session, args string) erro
 		return b.reply(ctx, sess.ChatID, errText)
 	}
 	if parts := strings.Fields(args); len(parts) == 2 {
-		return b.sendSinglePage(ctx, sess, taskID, atoi(parts[1]))
+		if err := b.sendSinglePage(ctx, sess, taskID, atoi(parts[1])); err != nil {
+			return b.replyControlError(ctx, sess.ChatID, err)
+		}
+		return nil
 	}
 	if err := b.DeliverReport(ctx, sess.Actor, sess.ChatID, taskID); err != nil {
 		return b.replyControlError(ctx, sess.ChatID, err)
@@ -811,19 +832,7 @@ func (b *Bot) handleRules(ctx context.Context, sess *session) error {
 	if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
 		return err
 	}
-	rules, err := b.ctrl.ScopedRules(ctx, sess.Actor, sess.GroupID)
-	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
-	}
-	if len(rules) == 0 {
-		return b.reply(ctx, sess.ChatID, "尚无规则。先提交输入并选择条件，再用 /rule_save 名称 保存。")
-	}
-	var text strings.Builder
-	text.WriteString("规则列表：\n")
-	for _, rule := range rules {
-		fmt.Fprintf(&text, "- %s %s｜测试项 %d｜后端 %s\n", rule.ID, rule.Name, len(rule.Items), strings.Join(rule.Backends, ","))
-	}
-	return b.reply(ctx, sess.ChatID, text.String())
+	return b.rulesCard(ctx, sess, 0)
 }
 
 func (b *Bot) handleRuleSave(ctx context.Context, sess *session, args string) error {
@@ -853,7 +862,7 @@ func (b *Bot) handleRuleSave(ctx context.Context, sess *session, args string) er
 	if err != nil {
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
-	return b.reply(ctx, sess.ChatID, "规则已保存："+rule.ID+"（"+rule.Name+"）")
+	return b.reply(ctx, sess.ChatID, "规则已保存："+rule.Name)
 }
 
 func (b *Bot) handleRuleRun(ctx context.Context, sess *session, args string) error {
@@ -994,7 +1003,7 @@ func (b *Bot) handleBackendAdd(ctx context.Context, sess *session, args string) 
 // type is unexported, so each literal is assigned directly; keeping the list
 // here mirrors control's backendTargetPurposes.
 var targetPurposes = []string{
-	"latency", "download", "upload", "entry_echo", "exit_echo", "udp_echo",
+	"latency", "download", "upload", "entry_echo", "exit_echo", "exit_echo_v4", "exit_echo_v6", "udp_echo",
 	"dns", "ip_risk", "speedtest", "ssh", "service",
 }
 
@@ -1049,7 +1058,7 @@ func parseTarget(key, value string) (engine.Target, bool, error) {
 			return target, true, errors.New("service 目标需要服务名：service=URL 或 service.<服务>=URL")
 		}
 		return target, true, nil
-	case "latency", "download", "upload", "entry_echo", "exit_echo", "udp_echo",
+	case "latency", "download", "upload", "entry_echo", "exit_echo", "exit_echo_v4", "exit_echo_v6", "udp_echo",
 		"dns", "ip_risk", "speedtest", "ssh":
 		// The engine purpose type is unexported; the literal assignment
 		// mirrors control's accepted purposes.
@@ -1062,6 +1071,10 @@ func parseTarget(key, value string) (engine.Target, bool, error) {
 			target.Purpose = "upload"
 		case "entry_echo":
 			target.Purpose = "entry_echo"
+		case "exit_echo_v4":
+			target.Purpose = "exit_echo_v4"
+		case "exit_echo_v6":
+			target.Purpose = "exit_echo_v6"
 		case "exit_echo":
 			target.Purpose = "exit_echo"
 		case "udp_echo":
@@ -1222,23 +1235,17 @@ func (b *Bot) sendResultReport(ctx context.Context, actor string, chatID int64, 
 	if len(result.NodeOrder) == 0 && result.Failure == nil {
 		return b.reply(ctx, chatID, "任务没有可渲染的节点")
 	}
-	pages, err := report.RenderPages(result.ResultSet, report.Options{PageSize: b.cfg.PageSize, Now: b.now()})
+	pages, err := report.RenderPages(result.ResultSet, report.Options{PageSize: b.cfg.PageSize})
 	if err != nil {
 		return b.replyControlError(ctx, chatID, err)
 	}
 	for _, page := range pages {
-		caption := fmt.Sprintf("任务 %s · 第 %d/%d 页 · %s",
-			result.TaskID, page.Index+1, page.Total, report.TaskStateLabel(result.State))
-		if len(pages) > 1 {
-			// Telegram treats separate sendPhoto calls as unrelated albums;
-			// the caption says so instead of implying one grouped photo.
-			caption += fmt.Sprintf("（分页图 %d/%d，本页 %d 个节点）", page.Index+1, page.Total, page.NodeCount)
-		}
-		filename := fmt.Sprintf("tideecho-%s-%d.png", result.TaskID, page.Index+1)
+		caption := reportCaption(result, page)
+		filename := reportFilename(result, page.Index+1)
 		if _, err := b.privateResult(ctx, actor, chatID, result.TaskID); err != nil {
 			return err
 		}
-		if err := b.client.SendPhoto(ctx, chatID, filename, page.PNG, caption); err != nil {
+		if _, err := b.client.sendPage(ctx, chatID, filename, page.PNG, caption); err != nil {
 			return err
 		}
 	}
@@ -1256,19 +1263,31 @@ func (b *Bot) reply(ctx context.Context, chatID int64, text string) error {
 func (b *Bot) replyControlError(ctx context.Context, chatID int64, err error) error {
 	var reqErr *control.RequestError
 	if errors.As(err, &reqErr) {
-		text := "操作失败：" + reqErr.Message
+		text := reqErr.Message
+		switch {
+		case text == "insufficient remaining quota for this scope":
+			text = "当前额度不足，可减少节点、改做轻量检查，或切换额度来源。"
+		case reqErr.Code == control.CodeNotFound:
+			text = "这条记录已不可用。发送 /tasks 查看其他测试。"
+		case reqErr.Code == control.CodeForbidden:
+			text = "当前账号暂时无法进行这项操作。可返回原会话或切换资源空间。"
+		case reqErr.Code == control.CodeConflict:
+			text = "测试条件已变更，点开最新预览后可以继续。"
+		case !strings.ContainsFunc(text, func(r rune) bool { return r >= '一' && r <= '鿿' }):
+			text = "未能完成操作。请查看当前测试条件后重试。"
+		}
 		if details, ok := reqErr.Details.([]string); ok && len(details) > 0 {
-			text += "（" + strings.Join(details, "、") + "）"
+			text += "\n" + strings.Join(details, "、")
 		}
 		return b.reply(ctx, chatID, text)
 	}
-	return b.reply(ctx, chatID, "操作失败："+importer.Redact(err.Error()))
+	return b.reply(ctx, chatID, "暂时无法完成这项操作，请稍后重试。")
 }
 
 func (b *Bot) statusLine(ctx context.Context, sess *session) string {
 	role, err := b.ctrl.Role(ctx, sess.Actor)
 	if err != nil {
-		return "用户 ID：" + sess.Actor + "（未注册或未授权）"
+		return "此账号尚未开通个人测试。可以联系实例管理员，或在已开通的群里发起测试。"
 	}
 	authorized := role == control.RoleAdmin
 	if !authorized {
@@ -1276,7 +1295,15 @@ func (b *Bot) statusLine(ctx context.Context, sess *session) string {
 			authorized = true
 		}
 	}
-	return fmt.Sprintf("用户 ID：%s\n角色：%s\n测试权限：%v", sess.Actor, role, authorized)
+	label := "成员"
+	if role == control.RoleAdmin {
+		label = "管理员"
+	}
+	access := "尚未开通"
+	if authorized {
+		access = "已开通"
+	}
+	return fmt.Sprintf("Telegram 用户 ID：%d\n身份：%s\n当前空间测试：%s", sess.TGID, label, access)
 }
 
 func (b *Bot) ensureBackends(ctx context.Context, sess *session) ([]string, error) {
@@ -1305,7 +1332,7 @@ func (b *Bot) taskArg(sess *session, args string) (string, string) {
 	if sess.TaskID != "" {
 		return sess.TaskID, ""
 	}
-	return "", "请指定任务 ID，或先创建一个任务"
+	return "", "发送 /tasks 选择一项测试，或直接发送订阅开始测试。"
 }
 
 func splitCommand(text string) (string, string) {
@@ -1374,14 +1401,22 @@ func offeredItem(offered []model.TestItem, id string) (model.TestItem, bool) {
 
 func formatPreview(preview control.Preview) string {
 	var text strings.Builder
-	text.WriteString("输入识别：" + string(preview.Input.Kind) + "\n")
+	kind := map[model.InputKind]string{
+		model.InputSubscriptionURL: "订阅链接", model.InputNativeYAML: "节点配置",
+		model.InputShareLinks: "分享链接", model.InputBase64File: "Base64 编码配置",
+		model.InputClashMeta: "Clash Meta 配置",
+	}[preview.Input.Kind]
+	if kind == "" {
+		kind = "节点输入"
+	}
+	text.WriteString("输入识别：" + kind + "\n")
 	fmt.Fprintf(&text, "识别节点 %d，有效 %d，筛选后 %d\n",
 		preview.Recognized, preview.Valid, preview.Filtered)
 	if len(preview.Nodes) > 0 {
 		names := make([]string, 0, len(preview.Nodes))
 		for i, node := range preview.Nodes {
-			if i >= 8 {
-				names = append(names, "…")
+			if i >= 3 {
+				names = append(names, fmt.Sprintf("另 %d 个", len(preview.Nodes)-i))
 				break
 			}
 			names = append(names, node.Name)
@@ -1412,12 +1447,20 @@ func formatPreview(preview control.Preview) string {
 	offered := len(preview.Selection.Offered)
 	fmt.Fprintf(&text, "检测项：可选 %d，已选 %d\n", offered, selected)
 	if len(preview.Unavailable) > 0 {
-		text.WriteString("不可用：" + strings.Join(preview.Unavailable, "、") + "\n")
+		var names []string
+		for _, id := range preview.Unavailable {
+			if item, ok := preview.Selection.Item(id); ok {
+				names = append(names, item.Label)
+			}
+		}
+		if len(names) > 0 {
+			text.WriteString("不可用：" + strings.Join(names, "、") + "\n")
+		}
 	}
 	if len(preview.Backends) > 0 {
 		states := make([]string, 0, len(preview.Backends))
 		for _, backend := range preview.Backends {
-			entry := backend.ID + "=" + string(backend.State)
+			entry := backend.Name + " · " + backendStateName(backend.State)
 			if capabilities := preview.BackendItems[backend.ID]; len(capabilities) > 0 {
 				var available, unavailable, unknown int
 				for _, state := range capabilities {
@@ -1436,8 +1479,7 @@ func formatPreview(preview control.Preview) string {
 		}
 		text.WriteString("后端：" + strings.Join(states, "、") + "\n")
 	}
-	text.WriteString("可通过按钮或 /filter、/items、/backends 调整。")
-	return text.String()
+	return strings.TrimSpace(text.String())
 }
 
 func formatFilter(filter model.Filter) string {
@@ -1454,7 +1496,7 @@ func formatFilter(filter model.Filter) string {
 
 func formatItems(sess *session) string {
 	var text strings.Builder
-	text.WriteString("检测项（发送 /items 编号或 ID 选择；/items all /items none）：\n")
+	text.WriteString("检测项（发送 /items 1,2 选择）：\n")
 	selected := 0
 	for i, item := range sess.Offered {
 		mark := " "
@@ -1462,11 +1504,10 @@ func formatItems(sess *session) string {
 			mark = "x"
 			selected++
 		}
-		line := fmt.Sprintf("%d. [%s] %s（%s", i+1, mark, item.Label, item.ID)
-		if item.Unit != model.UnitNone {
-			line += "，" + string(item.Unit)
+		line := fmt.Sprintf("%d. [%s] %s", i+1, mark, item.Label)
+		if item.Unit != model.UnitNone && item.Unit != model.UnitText && item.Unit != model.UnitBoolean {
+			line += " · " + string(item.Unit)
 		}
-		line += "）"
 		if !item.Enabled {
 			line += " 不可用"
 		}
@@ -1493,28 +1534,100 @@ func itemSelected(sess *session, item model.TestItem) bool {
 	return false
 }
 
+func backendStateName(state model.BackendState) string {
+	switch state {
+	case model.BackendOnline:
+		return "在线"
+	case model.BackendOffline:
+		return "离线"
+	case model.BackendDegraded:
+		return "受限"
+	default:
+		return "待确认"
+	}
+}
 func formatBackends(list []control.BackendView) string {
 	if len(list) == 0 {
 		return "尚未注册后端。"
 	}
 	var text strings.Builder
-	text.WriteString("测试后端（发送 /backends ID1,ID2 选择）：\n")
+	text.WriteString("执行位置（发送 /backends 1,2 选择）：\n")
 	for i, backend := range list {
-		fmt.Fprintf(&text, "%d. %s %s（%s，%s）\n", i+1, backend.ID, backend.Name, backend.Kind, backend.State)
+		fmt.Fprintf(&text, "%d. %s · %s\n", i+1, backend.Name, backendStateName(backend.State))
 	}
 	return text.String()
+}
+
+func progressBar(percent float64) string {
+	n := min(10, max(0, int(percent/10)))
+	return strings.Repeat("▰", n) + strings.Repeat("▱", 10-n)
+}
+func statusLocations(status model.TaskStatus) string {
+	var names []string
+	for _, id := range status.Backends {
+		if name := status.BackendNames[id]; name != "" {
+			names = append(names, name)
+		}
+	}
+	return strings.Join(names, "、")
+}
+func liveStatus(status model.TaskStatus, now time.Time) string {
+	p := status.Progress
+	heading := "汐音 · " + report.TaskStateLabel(status.State)
+	done := p.Done + p.Failed + p.Skipped
+	pct := p.Percent()
+	if p.Total == 0 && !status.State.Terminal() {
+		pct = 0
+	}
+	body := fmt.Sprintf("%s\n%s  %.0f%%", heading, progressBar(pct), pct)
+	if p.Total > 0 {
+		body += fmt.Sprintf("\n\n已收齐节点 %d/%d   ·   检测项进度：%d/%d", p.NodesDone, p.NodesTotal, done, p.Total)
+	} else if !status.State.Terminal() {
+		body += "\n\n等待后端开始检测"
+	}
+	if p.StartedAt != nil {
+		end := now
+		if status.State.Terminal() {
+			end = status.UpdatedAt
+		}
+		if !end.Before(*p.StartedAt) {
+			body += "\n耗时 " + end.Sub(*p.StartedAt).Truncate(time.Second).String()
+		}
+	}
+	if name := statusLocations(status); name != "" {
+		body += "   ·   " + name
+	}
+	if p.Failed > 0 || p.Skipped > 0 {
+		body += fmt.Sprintf("\n失败 %d 项   ·   跳过 %d 项", p.Failed, p.Skipped)
+	}
+	if status.Failure != nil {
+		body += "\n" + status.Failure.Message
+	}
+	if status.State.Terminal() {
+		body += "\n\n本次测试已结束。可查看报告、复测或开始新测试。"
+	}
+	return body
 }
 
 func formatStatus(status model.TaskStatus) string {
 	progress := status.Progress
 	done := progress.Done + progress.Failed + progress.Skipped
 	var text strings.Builder
-	text.WriteString("任务：" + status.TaskID + "\n")
+	text.WriteString(status.Title + " · " + status.CreatedAt.Local().Format("01/02 15:04") + "\n")
 	text.WriteString("状态：" + report.TaskStateLabel(status.State) + "\n")
 	if progress.Total == 0 && !status.State.Terminal() {
 		text.WriteString("进度：等待执行\n")
 	} else {
-		fmt.Fprintf(&text, "进度：%d/%d（%.1f%%）\n", done, progress.Total, progress.Percent())
+		fmt.Fprintf(&text, "%s  %.1f%%\n检测项进度：%d/%d\n", progressBar(progress.Percent()), progress.Percent(), done, progress.Total)
+	}
+	if progress.NodesTotal > 0 {
+		fmt.Fprintf(&text, "已收齐节点 %d/%d\n", progress.NodesDone, progress.NodesTotal)
+	}
+	if name := statusLocations(status); name != "" {
+		fmt.Fprintf(&text, "执行位置：%s\n", name)
+	}
+	if len(status.ItemLabels) > 0 {
+		fmt.Fprintf(&text, "检测：%s\n", truncateRunes(strings.Join(status.ItemLabels, "、"), 100))
 	}
 	if progress.Failed > 0 {
 		fmt.Fprintf(&text, "失败项：%d\n", progress.Failed)
@@ -1540,30 +1653,17 @@ func formatParams(params control.Params) string {
 }
 
 func helpText() string {
-	return `听潮 Telegram 入口
+	return `汐音 · 使用帮助
 
-私聊中发送 /start 打开个人工作台，也可直接发送订阅链接、分享链接、原生 YAML 或 Base64 文件。
-群里使用 /test@机器人用户名，在原话题选择个人或群额度，再到私聊或工作台填写订阅。
+直接发送订阅、节点链接或配置文件，即可选择检测项目。点「确认并开始测试」后，在原消息查看进度。
 
-/tasks    查看当前资源的任务
-/link 绑定码    确认网页发起的 Telegram 绑定
-/filter include 名称1,名称2  /filter exclude 名称  /filter clear
-/items [编号或ID|all|none]
-/backends [编号或ID]
-/preview  查看识别、筛选与可选项
-/run      确认当前预览并发起任务
-/status [任务ID]  /report [任务ID] [页码]
-/stop [任务ID]    停止测试
-/retest 任务ID    查看复测预览
-/params latency=5 download=10 upload=5 timeout=15
-/rules  /rule_save 名称  /rule_run 规则ID
-/cancel   清除当前条件
+/test  导入节点，也可以回复配置消息
+/invite  邀请对方在私聊提交订阅
+/tasks  查看进度、领取报告或按原条件复测
+/rules  使用保存的检测条件
+/start  返回工作台
 
-管理员：
-/grant 用户ID  /revoke 用户ID
-/backend_add ID [名称] [local|remote] [地址] [目标...]
-/backend_state ID online|offline|degraded|unknown
-/scripts  /script_enable 脚本ID  /script_disable 脚本ID`
+在群里，回复成员的消息并发送 /invite 即可邀请。用 /test@机器人用户名 可以选择个人额度或群额度。`
 }
 
 const backendAddUsage = `/backend_add ID [名称] [local|remote] [地址] [目标...]

@@ -166,6 +166,7 @@ type NodeInfo struct {
 // counts, filter results, offered items with their enabled state and the
 // backend availability shown with the selection screen.
 type Preview struct {
+	DraftNumber      int64                        `json:"draft_number,omitempty"`
 	BackendItems     map[string]map[string]string `json:"backend_items"`
 	DraftID          string                       `json:"draft_id"`
 	Revision         int                          `json:"revision"`
@@ -209,6 +210,7 @@ type SubmitRequest struct {
 // Rule is a reusable parameter set: filter, items, speed parameters and
 // backends. Input is supplied when the rule is used.
 type Rule struct {
+	Number       int64               `json:"number,omitempty"`
 	PerNodeLimit *model.PayloadBytes `json:"per_node_limit,omitempty"`
 	GroupID      string              `json:"group_id,omitempty"`
 	ID           string              `json:"id"`
@@ -261,6 +263,7 @@ type BackendRun struct {
 // record shared with the report renderer) and adds per-backend states and the
 // script audit trail. Credentials are never part of this value.
 type TaskResult struct {
+	StartedAt *time.Time        `json:"started_at,omitempty"`
 	NodeKeys  map[string]string `json:"node_keys,omitempty"`
 	ActorID   string            `json:"actor_id"`
 	CreatedAt time.Time         `json:"created_at"`

@@ -46,7 +46,12 @@ func (b *Bot) keys(ctx context.Context, s *session, rows [][]choice) (keyboard, 
 		var buttons []button
 		for _, item := range row {
 			key := nonce()
-			_, err = tx.ExecContext(ctx, `INSERT INTO tg_actions(id,actor,tgid,chat,thread,slot,version,command,value,expires) VALUES(?,?,?,?,?,?,?,?,?,?)`, key, s.Actor, s.TGID, s.ChatID, s.ThreadID, s.Key, s.Version, item.command, item.value, b.now().Add(24*time.Hour).Unix())
+			version := s.Version
+			switch item.command {
+			case "status", "pages", "page", "morepages", "retest", "stop", "share":
+				version = 0 // These actions recheck access to a specific submitted task.
+			}
+			_, err = tx.ExecContext(ctx, `INSERT INTO tg_actions(id,actor,tgid,chat,thread,slot,version,command,value,expires) VALUES(?,?,?,?,?,?,?,?,?,?)`, key, s.Actor, s.TGID, s.ChatID, s.ThreadID, s.Key, version, item.command, item.value, b.now().Add(24*time.Hour).Unix())
 			if err != nil {
 				return nil, err
 			}
@@ -101,24 +106,30 @@ func (b *Bot) membership(ctx context.Context, group, tg string) (control.GroupMe
 	return control.GroupMembership{Admin: admin, Member: admin || member.Status == "member" || (member.Status == "restricted" && member.IsMember)}, err
 }
 func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
-	command := strings.Fields(m.Text)
+	text := m.Text
+	if text == "" {
+		text = m.Caption
+	}
+	command := strings.Fields(text)
 	if len(command) == 0 || !strings.HasPrefix(command[0], "/") {
 		return nil
 	}
 	cmd, target, at := strings.Cut(strings.ToLower(command[0]), "@")
 	switch cmd {
-	case "/start", "/new", "/test", "/help":
+	case "/start", "/new", "/test", "/help", "/invite":
 	default:
 		return nil
 	}
-	if !at && (m.ReplyTo == nil || m.ReplyTo.From == nil || !m.ReplyTo.From.IsBot) {
+	inviteReply := cmd == "/invite" && m.ReplyTo != nil && m.ReplyTo.From != nil && !m.ReplyTo.From.IsBot
+	testReply := cmd == "/test" && m.ReplyTo != nil && m.ReplyTo.From != nil && !m.ReplyTo.From.IsBot
+	if !at && !inviteReply && !testReply && (m.ReplyTo == nil || m.ReplyTo.From == nil || !m.ReplyTo.From.IsBot) {
 		return nil
 	}
 	name, err := b.botName(ctx)
 	if err != nil {
 		return err
 	}
-	if at && !strings.EqualFold(target, name) || !at && !strings.EqualFold(m.ReplyTo.From.Username, name) {
+	if at && !strings.EqualFold(target, name) || !at && !inviteReply && !testReply && !strings.EqualFold(m.ReplyTo.From.Username, name) {
 		return nil
 	}
 	actor, err := b.ctrl.ResolveTelegram(ctx, strconv.FormatInt(m.From.ID, 10))
@@ -131,7 +142,48 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 		return err
 	}
 	s := &session{Actor: actor, TGID: m.From.ID, ChatID: m.Chat.ID, ThreadID: m.ThreadID}
-	return b.card(ctx, s, "选择本次测试使用的额度。订阅将在私聊或工作台中填写。", []choice{{"使用我的额度", "personal", ""}, {"使用本群额度", "group", ""}})
+	if cmd == "/help" {
+		_, err := b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, "群组测试\n/test@"+name+" 选择个人或群额度。\n回复成员消息并发送 /invite@"+name+"，邀请对方私聊填写订阅。", nil)
+		return err
+	}
+	if cmd == "/invite" {
+		if !inviteReply {
+			_, err := b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, "请回复受邀成员的消息并发送 /invite@"+name+"。", nil)
+			return err
+		}
+		recipient := strconv.FormatInt(m.ReplyTo.From.ID, 10)
+		if err = b.card(ctx, s, "邀请对方私下提交一次订阅。请选择本次测试使用的额度。", []choice{{"使用我的额度", "personal", recipient}, {"使用本群额度", "group", recipient}}); err != nil {
+			return err
+		}
+		return b.queueGroupCommand(ctx, m.Chat.ID, m.MessageID, m.From.ID)
+	}
+	value := ""
+	prompt := "选择本次测试使用的额度。订阅将在私聊或工作台中填写。"
+	if cmd == "/test" {
+		input, source, ok, e := b.groupTestInput(ctx, m, strings.TrimSpace(strings.TrimPrefix(text, command[0])))
+		if e != nil {
+			_, err = b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, "未能读取配置文件。请重试或在私聊提交。", nil)
+			return err
+		}
+		if ok {
+			raw, e := json.Marshal(input)
+			if e != nil {
+				return e
+			}
+			value = "source_" + nonce()
+			if _, e = b.db.ExecContext(ctx, "INSERT INTO tg_group_sources(id,chat,command,source,input,expires) VALUES(?,?,?,?,?,?)", value, m.Chat.ID, m.MessageID, source, string(raw), b.now().Add(15*time.Minute).Unix()); e != nil {
+				return e
+			}
+			prompt = "请选择本次测试使用的额度。识别成功后会自动清理群内源消息。"
+		}
+	}
+	if err = b.card(ctx, s, prompt, []choice{{"使用我的额度", "personal", value}, {"使用本群额度", "group", value}}); err != nil {
+		return err
+	}
+	if value == "" {
+		return b.queueGroupCommand(ctx, m.Chat.ID, m.MessageID, m.From.ID)
+	}
+	return nil
 }
 func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 	tg := strconv.FormatInt(m.From.ID, 10)
@@ -144,6 +196,15 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 		return err
 	}
 	cmd, args := splitCommand(strings.TrimSpace(m.Text))
+	if cmd == "start" && strings.HasPrefix(m.Text, "/") && strings.HasPrefix(args, "invite_") {
+		return b.openInvite(ctx, actor, m.From.ID, strings.TrimPrefix(args, "invite_"))
+	}
+	if strings.HasPrefix(key, "invite_") {
+		if !strings.HasPrefix(m.Text, "/") {
+			return b.receiveInvite(ctx, m, strings.TrimPrefix(key, "invite_"))
+		}
+		key = "personal"
+	}
 	if strings.HasPrefix(m.Text, "/") {
 		switch cmd {
 		case "start", "new":
@@ -187,12 +248,27 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 	if err != nil {
 		return err
 	}
+	s.replyTo = m.MessageID
 	if key != "personal" && s.Launch == "" {
 		return b.reply(ctx, m.Chat.ID, "当前入口已经过期。请在原群话题重新发起，或发送 /start 返回个人工作台。")
 	}
 	s.Version++
 	var actionErr error
 	switch {
+	case strings.HasPrefix(m.Text, "/") && cmd == "invite":
+		actionErr = b.selfInvite(ctx, m, actor)
+	case strings.HasPrefix(m.Text, "/") && cmd == "test":
+		s.Pending = ""
+		switch {
+		case args != "":
+			actionErr = b.handleInput(ctx, s, args)
+		case m.ReplyTo != nil && m.ReplyTo.Document != nil:
+			actionErr = b.handleDocument(ctx, s, m.ReplyTo.Document)
+		case m.ReplyTo != nil && strings.TrimSpace(m.ReplyTo.Text+m.ReplyTo.Caption) != "":
+			actionErr = b.handleInput(ctx, s, strings.TrimSpace(m.ReplyTo.Text+" "+m.ReplyTo.Caption))
+		default:
+			actionErr = b.reply(ctx, s.ChatID, "发送 /test 订阅链接，或回复节点文本、配置文件并发送 /test。也可以直接把订阅发到这里。")
+		}
 	case m.Document != nil:
 		actionErr = b.handleDocument(ctx, s, m.Document)
 	case strings.TrimSpace(m.Text) == "":
@@ -220,14 +296,14 @@ func scopeLabel(id string) string {
 	if id == "" {
 		return "个人"
 	}
-	return "群 " + id
+	return "群共享"
 }
 func (b *Bot) home(ctx context.Context, s *session) error {
 	rows := [][]choice{{{"新建个人测试", "fresh", ""}, {"我的任务", "history", ""}}, {{"常用规则", "rules", ""}}}
-	if s.Input != nil {
+	if s.Input != nil || s.DraftID != "" && s.TaskID == "" {
 		rows = append(rows, []choice{{"继续当前草稿", "preview", ""}})
 	}
-	return b.card(ctx, s, "听潮 · 节点测试\n选择操作，或直接发送订阅、节点链接或配置文件。", rows...)
+	return b.card(ctx, s, "汐音 · 节点测试\n选择操作，或直接发送订阅、节点链接或配置文件。", rows...)
 }
 func (b *Bot) linkCard(ctx context.Context, s *session, code string) error {
 	target, err := b.ctrl.TelegramLinkTarget(ctx, strconv.FormatInt(s.TGID, 10), code)
@@ -246,14 +322,14 @@ func (b *Bot) tasksCard(ctx context.Context, s *session, offset int) error {
 		offset = 0
 	}
 	for _, task := range tasks[offset:min(len(tasks), offset+12)] {
-		rows = append(rows, []choice{{stateLabel(task.State) + " · " + task.TaskID, "status", task.TaskID}})
+		rows = append(rows, []choice{{task.CreatedAt.Local().Format("01/02 15:04") + " · " + task.Title + " · " + stateLabel(task.State), "status", task.TaskID}})
 	}
 	if nav := listNavigation("history", offset, len(tasks)); len(nav) != 0 {
 		rows = append(rows, nav)
 	}
 	title := scopeLabel(s.GroupID) + "的最近任务"
 	if len(rows) == 0 {
-		title += "\n还没有任务。"
+		title += "\n发送订阅链接或节点配置，可以开始第一次测试。"
 	}
 	return b.card(ctx, s, title, rows...)
 }

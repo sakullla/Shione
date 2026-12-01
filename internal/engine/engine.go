@@ -107,6 +107,7 @@ func (wallClock) Now() time.Time { return time.Now() }
 // offered/selected snapshot; nil means "all enabled items". NodeID and
 // BackendID are recorded on every measurement.
 type Batch struct {
+	Server    string
 	TaskID    string
 	NodeID    string
 	BackendID string

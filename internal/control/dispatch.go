@@ -250,7 +250,7 @@ func (c *Controller) claim(ctx context.Context, actor string, group Group, req w
 	if n == 0 || err != nil {
 		return false, err
 	}
-	if _, err = tx.ExecContext(ctx, "UPDATE tasks SET state=?,updated_at=? WHERE id=?", model.TaskRunning, c.now().UnixNano(), id); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE tasks SET state=?,updated_at=?,progress_json=json_insert(progress_json,'$.started_at',?) WHERE id=?`, model.TaskRunning, c.now().UnixNano(), c.now().UTC().Format(time.RFC3339Nano), id); err != nil {
 		return false, err
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE task_budget SET started=1,unmetered=max(unmetered,?) WHERE task_id=?", unmetered, id); err != nil {

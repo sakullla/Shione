@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -102,6 +103,21 @@ func TestHTTPAPIPreviewTaskAndResult(t *testing.T) {
 	status, body = apiDo(t, api.URL, http.MethodGet, "/v1/tasks/"+created.TaskID, "carol", nil)
 	if status != http.StatusForbidden {
 		t.Fatalf("cross-user read status = %d body=%s", status, body)
+	}
+	jobs, err := env.ctrl.Tasks(ctx, "bob")
+	if err != nil || len(jobs) != 1 || jobs[0].ReportNumber <= 0 || jobs[0].Title != "节点测速" {
+		t.Fatalf("report list: %+v %v", jobs, err)
+	}
+	number := strconv.FormatInt(jobs[0].ReportNumber, 10)
+	for _, path := range []string{"/v1/workspace/task/" + number, "/v1/reports/" + number + "/data.json", "/v1/reports/" + number + "/image.png"} {
+		status, _ = apiDo(t, api.URL, http.MethodGet, path, "carol", nil)
+		if status != http.StatusForbidden {
+			t.Fatalf("foreign report %s returned %d", path, status)
+		}
+		status, _ = apiDo(t, api.URL, http.MethodGet, path, "bob", nil)
+		if status != http.StatusOK {
+			t.Fatalf("own report %s returned %d", path, status)
+		}
 	}
 	status, body = apiDo(t, api.URL, http.MethodGet, "/v1/tasks", "root", nil)
 	if status != http.StatusOK || !strings.Contains(string(body), created.TaskID) {

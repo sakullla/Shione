@@ -31,7 +31,10 @@ func TestLatencyStats(t *testing.T) {
 		d := delays[calls%len(delays)]
 		calls++
 		if d == 0 {
-			time.Sleep(120 * time.Millisecond)
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
 			return
 		}
 		time.Sleep(d)
@@ -41,7 +44,7 @@ func TestLatencyStats(t *testing.T) {
 	engine := New(Config{
 		Targets:        []Target{{Purpose: PurposeLatency, URL: srv.URL + "/latency"}},
 		LatencySamples: 4,
-		SingleTimeout:  60 * time.Millisecond,
+		SingleTimeout:  600 * time.Millisecond,
 	}, nil)
 	m := runOne(t, engine, socksPath(t, newTestSocks5(t), false), ItemHTTP)
 	if m.Status != model.StatusSuccess || !m.HasValue {
@@ -381,7 +384,7 @@ func TestCatalogExplainsEveryItem(t *testing.T) {
 			t.Fatalf("%s missing unit/kind", spec.TestItem.ID)
 		}
 	}
-	if services != 11 {
+	if services != 12 {
 		t.Fatalf("services = %d, want 11", services)
 	}
 }
@@ -416,5 +419,55 @@ func TestNodeFailureIsNotTimeout(t *testing.T) {
 	m := runOne(t, engine, &fakePath{tcpErr: errors.New("boom")}, ItemTCPPing)
 	if m.Status != model.StatusFailed || m.FailureOwner != model.OwnerNode {
 		t.Fatalf("unexpected = %+v", m)
+	}
+}
+func TestPlainAndIPv6ExitEchoReplies(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{" 192.0.2.6\n", "192.0.2.6"},
+		{"2001:db8::1", "2001:db8::1"},
+		{`{"ip":"2001:db8::2"}`, "2001:db8::2"},
+		{`{"ip":"error:192.0.2.9"}`, ""},
+	} {
+		if ip, _ := extractIPAndLocation(tc.body, 200); ip != tc.want {
+			t.Errorf("echo %q: got %q, want %q", tc.body, ip, tc.want)
+		}
+	}
+}
+func TestEchoRegionUsesVisitorLocation(t *testing.T) {
+	for _, tc := range []struct{ body, ip, region string }{
+		{"ip=2001:db8::4\ncolo=LAX\nloc=JP\n", "2001:db8::4", "JP"},
+		{"ip=192.0.2.4\ncolo=HKG\nloc=XX", "192.0.2.4", ""},
+		{"colo=HKG\nloc=HK", "", ""},
+		{`{"ip":"192.0.2.6","country_code":"SG"}`, "192.0.2.6", "SG"},
+		{`{"ip":"192.0.2.1","location":"New Zealand"}`, "192.0.2.1", "New Zealand"},
+	} {
+		ip, region := extractIPAndLocation(tc.body, 200)
+		if ip != tc.ip || region != tc.region {
+			t.Errorf("echo %q returned (%q,%q), want (%q,%q)", tc.body, ip, region, tc.ip, tc.region)
+		}
+	}
+}
+
+func TestExitFamilyRequiresMatchingEcho(t *testing.T) {
+	for _, tc := range []struct {
+		id      string
+		purpose targetPurpose
+		answer  string
+		want    model.MeasurementStatus
+	}{
+		{ItemExitV6, PurposeExitV6, "2001:db8:ac::1", model.StatusSuccess},
+		{ItemExitV6, PurposeExitV6, "192.0.2.5", model.StatusUnknown},
+		{ItemExitV4, PurposeExitV4, "2001:db8:ac::1", model.StatusUnknown},
+		{ItemExitV4, PurposeExitV4, "192.0.2.5", model.StatusSuccess},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprintf(w, `{"ip":"%s"}`, tc.answer) }))
+		func() {
+			defer srv.Close()
+			e := New(Config{Targets: []Target{{Purpose: tc.purpose, URL: srv.URL}}}, nil)
+			m := runOne(t, e, socksPath(t, newTestSocks5(t), false), tc.id)
+			if m.Status != tc.want {
+				t.Fatalf("%s: %v", tc.id, m)
+			}
+		}()
 	}
 }

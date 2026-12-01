@@ -10,9 +10,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"strconv"
 	"strings"
@@ -32,8 +37,9 @@ type Client struct {
 	// BaseURL defaults to DefaultBaseURL. Tests point it at an httptest server.
 	BaseURL string
 	// FileBaseURL defaults to BaseURL + "/file".
-	FileBaseURL string
-	HTTP        *http.Client
+	FileBaseURL        string
+	HTTP               *http.Client
+	UploadKiBPerSecond int
 }
 
 // NewClient returns a client using the supplied HTTP client (nil gets a
@@ -162,6 +168,33 @@ func transportError(method string, err error) error {
 	return fmt.Errorf("telegram %s: %w", method, err)
 }
 
+// pacedBody limits writes on upload-constrained proxy routes. Context cancellation
+// interrupts the wait even if a large report is still being sent.
+type pacedBody struct {
+	data           *bytes.Reader
+	ctx            context.Context
+	next           time.Time
+	bytesPerSecond int64
+}
+
+func (p *pacedBody) Read(buf []byte) (int, error) {
+	if p.data.Len() == 0 {
+		return 0, io.EOF
+	}
+	if delay := time.Until(p.next); delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-p.ctx.Done():
+			return 0, p.ctx.Err()
+		case <-timer.C:
+		}
+	}
+	n, err := p.data.Read(buf[:min(len(buf), 2048)])
+	p.next = time.Now().Add(time.Duration(n) * time.Second / time.Duration(p.bytesPerSecond))
+	return n, err
+}
+
 // do sends a JSON request and decodes the Bot API envelope.
 func (c *Client) do(ctx context.Context, method, contentType string, body []byte) (*envelope, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(method), bytes.NewReader(body))
@@ -169,7 +202,18 @@ func (c *Client) do(ctx context.Context, method, contentType string, body []byte
 		return nil, err
 	}
 	req.Header.Set("Content-Type", contentType)
-	resp, err := c.httpClient().Do(req)
+	client := c.httpClient()
+	if method == "sendDocument" && c.UploadKiBPerSecond > 0 {
+		rate := int64(min(c.UploadKiBPerSecond, 1<<20)) * 1024
+		req.Body = io.NopCloser(&pacedBody{ctx: ctx, data: bytes.NewReader(body), bytesPerSecond: rate})
+		req.GetBody = nil
+		bounded := *client
+		if bounded.Timeout > 0 {
+			bounded.Timeout += time.Duration(len(body)) * time.Second / time.Duration(rate)
+		}
+		client = &bounded
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, transportError(method, err)
 	}
@@ -235,12 +279,18 @@ func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) (*M
 }
 
 func (c *Client) sendCard(ctx context.Context, chatID, thread int64, text string, keys keyboard) (*Message, error) {
+	return c.replyCard(ctx, chatID, thread, text, keys)
+}
+func (c *Client) replyCard(ctx context.Context, chatID, thread int64, text string, keys keyboard, origin ...int64) (*Message, error) {
 	payload := map[string]any{
 		"chat_id": chatID, "text": truncateRunes(text, 4000),
 		"disable_web_page_preview": true,
 	}
 	if len(keys) > 0 {
 		payload["reply_markup"] = map[string]any{"inline_keyboard": keys}
+	}
+	if len(origin) > 0 && origin[0] > 0 {
+		payload["reply_parameters"] = map[string]any{"message_id": origin[0], "allow_sending_without_reply": true}
 	}
 	if thread != 0 {
 		payload["message_thread_id"] = thread
@@ -257,11 +307,18 @@ func (c *Client) sendCard(ctx context.Context, chatID, thread int64, text string
 
 // SendPhoto uploads one PNG report as a photo message.
 func (c *Client) SendPhoto(ctx context.Context, chatID int64, filename string, data []byte, caption string) error {
-	_, err := c.sendPage(ctx, chatID, filename, data, caption)
+	_, err := c.upload(ctx, chatID, filename, data, caption, "photo", 0)
 	return err
 }
 
-func (c *Client) sendPage(ctx context.Context, chatID int64, filename string, data []byte, caption string) (int64, error) {
+func (c *Client) sendPage(ctx context.Context, chatID int64, filename string, data []byte, caption string, origin ...int64) (int64, error) {
+	var reply int64
+	if len(origin) > 0 {
+		reply = origin[0]
+	}
+	return c.upload(ctx, chatID, filename, data, caption, "document", reply)
+}
+func (c *Client) upload(ctx context.Context, chatID int64, filename string, data []byte, caption, field string, reply int64) (int64, error) {
 	var buf bytes.Buffer
 	writer := multipart.NewWriter(&buf)
 	if err := writer.WriteField("chat_id", strconv.FormatInt(chatID, 10)); err != nil {
@@ -272,17 +329,34 @@ func (c *Client) sendPage(ctx context.Context, chatID int64, filename string, da
 			return 0, err
 		}
 	}
-	part, err := writer.CreateFormFile("photo", filename)
+	if reply > 0 {
+		if err := writer.WriteField("reply_parameters", fmt.Sprintf(`{"message_id":%d,"allow_sending_without_reply":true}`, reply)); err != nil {
+			return 0, err
+		}
+	}
+	header := textproto.MIMEHeader{}
+	header.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": field, "filename": filename}))
+	header.Set("Content-Type", "image/png")
+	part, err := writer.CreatePart(header)
 	if err != nil {
 		return 0, err
 	}
 	if _, err := part.Write(data); err != nil {
 		return 0, err
 	}
+	if field == "document" {
+		if err := reportThumbnail(writer, data); err != nil {
+			return 0, err
+		}
+	}
 	if err := writer.Close(); err != nil {
 		return 0, err
 	}
-	env, err := c.do(ctx, "sendPhoto", writer.FormDataContentType(), buf.Bytes())
+	method := "sendDocument"
+	if field == "photo" {
+		method = "sendPhoto"
+	}
+	env, err := c.do(ctx, method, writer.FormDataContentType(), buf.Bytes())
 	if err != nil {
 		return 0, err
 	}
@@ -291,9 +365,34 @@ func (c *Client) sendPage(ctx context.Context, chatID int64, filename string, da
 		return 0, err
 	}
 	if msg.MessageID <= 0 {
-		return 0, fmt.Errorf("telegram: missing photo receipt")
+		return 0, fmt.Errorf("telegram: missing attachment receipt")
 	}
 	return msg.MessageID, nil
+}
+
+// Telegram document thumbnails must be JPEG and at most 320 pixels on either side.
+func reportThumbnail(w *multipart.Writer, data []byte) error {
+	src, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	bounds := src.Bounds()
+	width, height := bounds.Dx(), bounds.Dy()
+	edge := max(width, height, 320)
+	thumb := image.NewRGBA(image.Rect(0, 0, max(1, width*320/edge), max(1, height*320/edge)))
+	for y := 0; y < thumb.Bounds().Dy(); y++ {
+		for x := 0; x < thumb.Bounds().Dx(); x++ {
+			thumb.Set(x, y, src.At(x*width/thumb.Bounds().Dx(), y*height/thumb.Bounds().Dy()))
+		}
+	}
+	h := textproto.MIMEHeader{}
+	h.Set("Content-Disposition", `form-data; name="thumbnail"; filename="preview.jpg"`)
+	h.Set("Content-Type", "image/jpeg")
+	part, err := w.CreatePart(h)
+	if err != nil {
+		return err
+	}
+	return jpeg.Encode(part, thumb, &jpeg.Options{Quality: 83})
 }
 
 // GetFile resolves a file id to a download path.

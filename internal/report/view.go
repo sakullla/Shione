@@ -25,7 +25,7 @@ const (
 
 // Options controls pagination and the report header.
 type Options struct {
-	// PageSize is the maximum number of nodes on one image. Zero uses 20.
+	// PageSize is the maximum number of nodes on one image. Zero uses 50.
 	PageSize int
 	// Title overrides the default report title.
 	Title string
@@ -33,14 +33,14 @@ type Options struct {
 	Now time.Time
 }
 
-const defaultPageSize = 20
+const defaultPageSize = 50
 
 func normalized(opts Options) Options {
 	if opts.PageSize <= 0 {
 		opts.PageSize = defaultPageSize
 	}
 	if strings.TrimSpace(opts.Title) == "" {
-		opts.Title = "听潮测试报告"
+		opts.Title = "汐音测试报告"
 	}
 	return opts
 }
@@ -53,9 +53,7 @@ type PNGPage struct {
 	PNG       []byte `json:"-"`
 }
 
-// Line is one text line of a report view. It exposes the exact text the
-// renderer draws so tests and clients can verify the report without decoding
-// pixels.
+// Line is one line of the plain-text representation of a report view.
 type Line struct {
 	Text   string                  `json:"text"`
 	Kind   string                  `json:"kind"`
@@ -95,6 +93,17 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 		GeneratedAt: now,
 		Failure:     result.Failure,
 	}
+	view.BackendNames = make(map[string]string, len(result.Backends))
+	for index, id := range result.Backends {
+		name := result.BackendNames[id]
+		if name == "" {
+			name = fmt.Sprintf("执行位置 %d", index+1)
+			if id == "local" {
+				name = "本机"
+			}
+		}
+		view.BackendNames[id] = name
+	}
 	view.Items = itemViews(result)
 	start := page.Index * page.Size
 	end := start + page.Size
@@ -109,12 +118,37 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 	if len(backends) == 0 {
 		backends = []string{""}
 	}
-	for _, nodeID := range result.NodeOrder[start:end] {
+	pageNodes := make(map[string]bool, end-start)
+	for _, id := range result.NodeOrder[start:end] {
+		pageNodes[id] = true
+	}
+	type reading struct{ node, item, backend string }
+	observedItems := make(map[reading]*model.Measurement)
+	for i := range result.Measurements {
+		m := &result.Measurements[i]
+		if !pageNodes[m.NodeID] {
+			continue
+		}
+		key := reading{m.NodeID, m.ItemID, m.BackendID}
+		if len(result.Backends) == 0 {
+			key.backend = ""
+		}
+		if _, exists := observedItems[key]; !exists {
+			observedItems[key] = m
+		}
+	}
+	for index, nodeID := range result.NodeOrder[start:end] {
 		name := result.NodeNames[nodeID]
 		if name == "" {
-			name = nodeID
+			name = fmt.Sprintf("节点 %d", start+index+1)
 		}
-		node := model.NodeView{NodeID: nodeID, Name: name}
+		node := model.NodeView{NodeID: nodeID, Name: name, Protocol: result.NodeProtocols[nodeID]}
+		node.Entries = result.NodeEntrances[nodeID]
+		var entries []string
+		for _, entry := range result.NodeEntrances[nodeID] {
+			entries = append(entries, entry.String())
+		}
+		node.Entrance = strings.Join(entries, " / ")
 		observed, failed, missing := false, false, false
 		for _, itemID := range selected {
 			label, unit, direction, kind := itemMeta(result.Selection, itemID)
@@ -123,7 +157,11 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 					ItemID: itemID, BackendID: backendID, Label: label, Kind: kind,
 					Unit: unit, Direction: direction,
 				}
-				if m, ok := result.Find(nodeID, itemID, backendID); ok {
+				if found := observedItems[reading{nodeID, itemID, backendID}]; found != nil {
+					m := *found
+					metric.Entries = m.Entries
+					metric.Network = m.Network
+					metric.Summary = m.UnlockSummary()
 					metric.Kind = m.Kind
 					metric.Unit = m.Unit
 					metric.Direction = m.Direction
@@ -136,11 +174,14 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 					metric.Reason = Reason(m)
 					metric.FailureOwner = m.FailureOwner
 					metric.Stats = m.Stats
+					metric.Samples = m.Samples
 					switch m.Status {
-					case model.StatusSuccess, model.StatusRestricted, model.StatusUnknown, model.StatusUnsupported:
+					case model.StatusSuccess:
 						observed = true
-					case model.StatusFailed, model.StatusTimeout:
+					case model.StatusFailed, model.StatusTimeout, model.StatusRestricted:
 						failed = true
+					default:
+						missing = true
 					}
 				} else {
 					metric.Status = StatusMissing
@@ -159,7 +200,7 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 			node.State = model.StatusSuccess
 		case failed && !observed:
 			node.State = model.StatusFailed
-		case failed && observed:
+		case (failed || missing) && observed:
 			node.State = model.StatusPartial
 		default:
 			node.State = model.StatusUnknown
@@ -359,11 +400,10 @@ func TaskStateLabel(state model.TaskState) string {
 	return string(state)
 }
 
-// Lines returns the exact text lines a view renders.
+// Lines returns a text representation of the report with full metric details.
 func Lines(view model.ReportView) []Line {
 	var out []Line
 	out = append(out, Line{Text: view.Title, Kind: "title"})
-	out = append(out, Line{Text: "任务：" + view.TaskID, Kind: "meta"})
 	out = append(out, Line{Text: "状态：" + TaskStateLabel(view.State), Kind: "meta"})
 	if !view.GeneratedAt.IsZero() {
 		out = append(out, Line{Text: "生成时间：" + view.GeneratedAt.Format("2006-01-02 15:04:05"), Kind: "meta"})
@@ -396,13 +436,13 @@ func Lines(view model.ReportView) []Line {
 		case model.StatusPartial:
 			kind = "warning"
 		}
-		heading := "节点：" + node.Name + "（" + node.NodeID + "）"
+		heading := "节点：" + node.Name
 		if node.State == model.StatusPartial || node.State == model.StatusFailed {
 			heading += " — " + StatusLabel(node.State)
 		}
 		out = append(out, Line{Text: heading, Kind: kind, Status: node.State})
 		for _, metric := range node.Metrics {
-			out = append(out, metricLine(metric, multiBackend))
+			out = append(out, metricLine(metric, multiBackend, view.BackendNames[metric.BackendID]))
 		}
 		out = append(out, itemSummary(view.Items, "未选择", func(item model.ItemView) bool {
 			return !item.Selected && item.Enabled
@@ -423,13 +463,13 @@ func Lines(view model.ReportView) []Line {
 	return out
 }
 
-func metricLine(metric model.MetricView, multiBackend bool) Line {
+func metricLine(metric model.MetricView, multiBackend bool, backendName string) Line {
 	label := metric.Label
 	if label == "" {
 		label = metric.ItemID
 	}
 	if multiBackend && metric.BackendID != "" {
-		label = label + " [" + metric.BackendID + "]"
+		label = label + " [" + backendName + "]"
 	}
 	status := StatusLabel(metric.Status)
 	switch metric.Status {
@@ -448,6 +488,9 @@ func metricLine(metric model.MetricView, multiBackend bool) Line {
 		return Line{Text: text, Kind: "success", Status: metric.Status}
 	case model.StatusRestricted, model.StatusUnknown, model.StatusUnsupported:
 		text := label + "：" + status
+		if strings.HasPrefix(metric.ItemID, "service.") && metric.HasText {
+			return Line{Text: text + "（" + metric.Text + "）", Kind: "warning", Status: metric.Status}
+		}
 		if metric.Reason != "" {
 			text += "（" + metric.Reason + "）"
 		}

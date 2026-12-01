@@ -53,7 +53,10 @@ type sentMessage struct {
 	ThreadID int64  `json:"message_thread_id"`
 	ID       int64  `json:"message_id"`
 	Text     string `json:"text"`
-	Markup   struct {
+	Reply    struct {
+		MessageID int64 `json:"message_id"`
+	} `json:"reply_parameters"`
+	Markup struct {
 		Rows keyboard `json:"inline_keyboard"`
 	} `json:"reply_markup"`
 }
@@ -66,6 +69,7 @@ type sentPhoto struct {
 }
 
 type fakeTelegram struct {
+	deleted    [][2]int64
 	t          *testing.T
 	server     *httptest.Server
 	token      string
@@ -154,6 +158,16 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 			status = "left"
 		}
 		writeAPI(w, 200, map[string]any{"status": status})
+	case "deleteMessage":
+		var req struct {
+			Chat    int64 `json:"chat_id"`
+			Message int64 `json:"message_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		f.mu.Lock()
+		f.deleted = append(f.deleted, [2]int64{req.Chat, req.Message})
+		f.mu.Unlock()
+		writeAPI(w, 200, true)
 	case "editMessageText":
 		var payload sentMessage
 		_ = json.NewDecoder(r.Body).Decode(&payload)
@@ -167,10 +181,13 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 			if f.messages[i].ID == payload.ID && payload.ChatID == f.messages[i].ChatID {
 				payload.ThreadID = f.messages[i].ThreadID
 				f.messages[i] = payload
+				f.mu.Unlock()
+				writeAPI(w, 200, map[string]any{"message_id": payload.ID})
+				return
 			}
 		}
 		f.mu.Unlock()
-		writeAPI(w, 200, map[string]any{"message_id": payload.ID})
+		writeAPIError(w, 400, "Bad Request: message to edit not found")
 	case "sendMessage":
 		var payload sentMessage
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
@@ -186,7 +203,7 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 		writeAPI(w, http.StatusOK, map[string]any{
 			"message_id": id, "chat": map[string]any{"id": payload.ChatID}, "text": payload.Text,
 		})
-	case "sendPhoto":
+	case "sendPhoto", "sendDocument":
 		f.mu.Lock()
 		f.photoTries++
 		fault := f.photoFault > 0 && f.photoTries == f.photoFault
@@ -206,7 +223,11 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		chatID, _ := strconv.ParseInt(r.FormValue("chat_id"), 10, 64)
-		file, header, err := r.FormFile("photo")
+		field := "photo"
+		if parts[1] == "sendDocument" {
+			field = "document"
+		}
+		file, header, err := r.FormFile(field)
 		if err != nil {
 			writeAPIError(w, 400, "missing photo")
 			return
@@ -550,7 +571,7 @@ func TestAuthorizedUserSubmitsSelectsRunsAndReceivesReport(t *testing.T) {
 	if !strings.Contains(reply, "识别节点 4") {
 		t.Fatalf("input preview = %q", reply)
 	}
-	if !strings.Contains(strings.ToLower(reply), "native_yaml") {
+	if !strings.Contains(reply, "输入识别：节点配置") {
 		t.Fatalf("preview did not report the detected input kind: %q", reply)
 	}
 
@@ -563,7 +584,7 @@ func TestAuthorizedUserSubmitsSelectsRunsAndReceivesReport(t *testing.T) {
 		t.Fatalf("items reply = %q", reply)
 	}
 	reply = env.send(200, "/backends b1")
-	if !strings.Contains(reply, "已选择后端：b1") {
+	if !strings.Contains(reply, "已选择后端：本地") {
 		t.Fatalf("backends reply = %q", reply)
 	}
 	reply = env.send(200, "/preview")
@@ -593,14 +614,14 @@ func TestAuthorizedUserSubmitsSelectsRunsAndReceivesReport(t *testing.T) {
 		t.Fatalf("photos = %d, want 1", env.api.photoCount())
 	}
 	photo := env.api.photo(0)
-	if !strings.Contains(photo.Caption, taskID) || !strings.Contains(photo.Caption, "1/1") {
+	if strings.Contains(photo.Caption, taskID) || strings.Contains(photo.Filename, taskID) || !strings.Contains(photo.Caption, "1/1") {
 		t.Fatalf("photo caption = %q", photo.Caption)
 	}
 	img, err := png.Decode(bytes.NewReader(photo.Data))
 	if err != nil {
 		t.Fatalf("report photo is not a PNG: %v", err)
 	}
-	if img.Bounds().Dx() != 1000 {
+	if img.Bounds().Dx() < 690 {
 		t.Fatalf("report width = %d", img.Bounds().Dx())
 	}
 
@@ -624,7 +645,7 @@ func TestAuthorizedUserSubmitsSelectsRunsAndReceivesReport(t *testing.T) {
 	text := joinLines(lines)
 	for _, want := range []string{
 		"TCP 延迟：成功 0.00 ms",
-		"下载速度：失败（dial tcp 127.0.0.1:9: connection refused）",
+		"下载速度：失败（dial tcp 〔IPv4〕:9: connection refused）",
 		"未选择：内核版本",
 		"不可用：",
 		"Netflix",
@@ -645,7 +666,7 @@ func TestSubscriptionShareLinkAndBase64Inputs(t *testing.T) {
 	t.Cleanup(subscription.Close)
 
 	reply := env.send(200, subscription.URL+"/sub?token=secret")
-	if !strings.Contains(reply, "识别节点 4") || !strings.Contains(reply, "subscription_url") {
+	if !strings.Contains(reply, "识别节点 4") || !strings.Contains(reply, "输入识别：订阅链接") {
 		t.Fatalf("subscription reply = %q", reply)
 	}
 	if strings.Contains(reply, "secret") {
@@ -654,23 +675,23 @@ func TestSubscriptionShareLinkAndBase64Inputs(t *testing.T) {
 
 	ssUser := base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:secret"))
 	reply = env.send(200, "ss://"+ssUser+"@127.0.0.1:8388#SS-1")
-	if !strings.Contains(reply, "识别节点 1") || !strings.Contains(reply, "share_links") {
+	if !strings.Contains(reply, "识别节点 1") || !strings.Contains(reply, "输入识别：分享链接") {
 		t.Fatalf("share link reply = %q", reply)
 	}
 
 	encoded := base64.StdEncoding.EncodeToString([]byte(nativeYAML))
 	reply = env.send(200, encoded)
-	if !strings.Contains(reply, "识别节点 4") || !strings.Contains(reply, "base64_file") {
+	if !strings.Contains(reply, "识别节点 4") || !strings.Contains(reply, "输入识别：Base64 编码配置") {
 		t.Fatalf("base64 text reply = %q", reply)
 	}
 
 	reply = env.sendDocument(200, "nodes.b64", []byte(encoded))
-	if !strings.Contains(reply, "识别节点 4") || !strings.Contains(reply, "base64_file") {
+	if !strings.Contains(reply, "识别节点 4") || !strings.Contains(reply, "输入识别：Base64 编码配置") {
 		t.Fatalf("base64 document reply = %q", reply)
 	}
 
 	reply = env.sendDocument(200, "nodes.yaml", []byte(nativeYAML))
-	if !strings.Contains(reply, "识别节点 4") || !strings.Contains(reply, "native_yaml") {
+	if !strings.Contains(reply, "识别节点 4") || !strings.Contains(reply, "输入识别：节点配置") {
 		t.Fatalf("YAML document reply = %q", reply)
 	}
 }
@@ -721,14 +742,14 @@ func TestAdminGrantRevokeBackendAndScripts(t *testing.T) {
 		t.Fatalf("script enable reply = %q", reply)
 	}
 	env.send(200, nativeYAML)
-	if reply := env.send(200, "/items"); !strings.Contains(reply, "script.example_export") {
+	if reply := env.send(200, "/items"); !strings.Contains(reply, "示例检测脚本") {
 		t.Fatalf("enabled script was not offered to users: %q", reply)
 	}
 	if reply := env.send(100, "/script_disable "+engine.ExampleExportScriptID); !strings.Contains(reply, "已停用") {
 		t.Fatalf("script disable reply = %q", reply)
 	}
 	env.send(200, nativeYAML)
-	if reply := env.send(200, "/items"); strings.Contains(reply, "script.example_export") {
+	if reply := env.send(200, "/items"); strings.Contains(reply, "示例检测脚本") {
 		t.Fatalf("disabled script was still offered to users: %q", reply)
 	}
 	if reply := env.send(200, "/backend_add b3 越权 local"); !strings.Contains(reply, "需要管理员权限") {

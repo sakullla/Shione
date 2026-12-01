@@ -29,15 +29,14 @@ const val = (d, k) => String(d.get(k) || "").trim();
 export async function account() {
   const a = state.account;
   const sections = [
-    head("账号设置", a.name || a.username || a.id),
+    head("账号设置", a.name || a.username || "Telegram 用户"),
     panel(
       "登录身份",
       table(
-        ["账号", "账号 ID", "身份", "个人测试"],
+        ["账号", "身份", "个人测试"],
         [
           [
             a.username || "Telegram",
-            a.id,
             a.role === "admin" ? "实例管理员" : "成员",
             a.authorized ? "已授权" : "未授权",
           ],
@@ -123,7 +122,7 @@ export async function account() {
         el(
           "div",
           { class: "flow" },
-          el("p", {}, "在听潮机器人私聊中发送以下命令，并确认目标账号。"),
+          el("p", {}, "在汐音机器人私聊中发送以下命令，并确认目标账号。"),
           el("code", {}, "/link " + code),
         ),
       c.proved
@@ -194,11 +193,45 @@ const limitsFields = (
     ),
     el("p", { class: "hint" }, "填写 -1 表示不限，0 表示没有额度。"),
   );
-function auditTable(entries) {
+function auditTable(entries, records = []) {
+  const names = new Map(
+    [...state.groups, ...records, state.account]
+      .filter(Boolean)
+      .map((r) => [r.id, r.name || r.username]),
+  );
+  const actions = {
+    "account.create": "开通账号",
+    "password.reset": "重置密码",
+    "telegram.bind": "绑定 Telegram",
+    "telegram.unlink": "解绑 Telegram",
+    "group.allocate": "分配群资源",
+    "group.configure": "更新群设置",
+    "user.grant": "开通个人测试",
+    "user.revoke": "收回个人测试",
+    "limits.set": "调整额度",
+    "backend.configure": "配置执行位置",
+    "user.role.admin": "设为管理员",
+    "user.role.user": "设为成员",
+    "rule.create": "新建规则",
+    "rule.update": "更新规则",
+    "script.enable": "启用脚本",
+    "script.disable": "停用脚本",
+    "script.add": "登记脚本",
+  };
   return entries?.length
     ? table(
         ["时间", "操作者", "动作", "对象"],
-        entries.map((e) => [shortDate(e.at), e.actor, e.action, e.subject]),
+        entries.map((e) => [
+          shortDate(e.at),
+          names.get(e.actor) || "成员",
+          actions[e.action] || "更新设置",
+          names.get(e.subject) ||
+            (e.action === "telegram.bind"
+              ? "Telegram 账号"
+              : e.action?.startsWith("rule.")
+                ? "群规则"
+                : "—"),
+        ]),
       )
     : empty("暂无管理记录。");
 }
@@ -268,17 +301,11 @@ export async function administration(signal) {
       submit("设置个人额度", "secondary"),
     );
     return fold(
-      a.name + " · " + (a.username || a.id),
+      [a.name, a.username].filter(Boolean).join(" · ") || "Telegram 用户",
       el(
         "p",
         { class: "hint" },
-        a.id +
-          " · " +
-          (a.role === "admin"
-            ? "实例管理员"
-            : a.authorized
-              ? "已授权"
-              : "未授权"),
+        a.role === "admin" ? "实例管理员" : a.authorized ? "已授权" : "未授权",
       ),
       a.role !== "admin" &&
         btn(
@@ -434,7 +461,7 @@ export async function administration(signal) {
             "div",
             { class: "list" },
             state.groups.map((g) =>
-              listRow(g.name, g.id, g.enabled ? "已启用" : "已停用"),
+              listRow(g.name, "Telegram 群", g.enabled ? "已启用" : "已停用"),
             ),
           )
         : empty("尚未分配群资源。"),
@@ -446,7 +473,13 @@ export async function administration(signal) {
         ? el(
             "div",
             { class: "list" },
-            bs.map((b) => listRow(b.name, b.id, badge(b.state))),
+            bs.map((b) =>
+              listRow(
+                b.name,
+                b.kind === "local" ? "本机执行" : "远端执行",
+                badge(b.state),
+              ),
+            ),
           )
         : empty("暂无后端。"),
       fold("注册或更新后端与目标", backend),
@@ -469,7 +502,10 @@ export async function administration(signal) {
       ),
       fold("登记检测脚本", addScript),
     ),
-    panel("操作记录", auditTable(audit)),
+    panel(
+      "操作记录",
+      auditTable(audit, [...users, ...bs, ...(scripts.scripts || [])]),
+    ),
   ];
 }
 async function groupAdmin(id, signal) {

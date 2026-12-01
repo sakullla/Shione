@@ -180,7 +180,7 @@ func (e *LocalExecutor) runNode(ctx context.Context, req ExecRequest, node model
 	// snapshot instead of the engine defaults (R2/R4).
 	cfg = req.Params.EngineConfig(cfg)
 	eng := engine.NewWithScripts(cfg, req.Scripts)
-	batch := engine.Batch{
+	batch := engine.Batch{Server: node.Server,
 		TaskID: req.TaskID, NodeID: node.InstanceID, BackendID: req.BackendID,
 		Attempt: req.Attempt, Selection: &req.Selection, Selected: req.Selection.Selected,
 	}

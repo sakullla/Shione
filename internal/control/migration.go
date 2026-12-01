@@ -16,11 +16,14 @@ func (s *Store) migrate() error {
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 3 {
+	if version > 4 {
 		return fmt.Errorf("control: unsupported database version %d", version)
 	}
-	if version == 3 {
+	if version == 4 {
 		return nil
+	}
+	if version == 3 {
+		return s.upgradeTaskSchema(workspaceLinksSchema)
 	}
 	if version == 2 {
 		return s.upgradeTaskSchema(replaySchema)
@@ -108,5 +111,22 @@ func (s *Store) backupLegacy() error {
 
 func auditIdentity(tx *sql.Tx, at int64, actor, group, action, subject string) error {
 	_, err := tx.Exec("INSERT INTO identity_audit(at,actor,group_id,action,subject) VALUES(?,?,?,?,?)", at, actor, group, action, subject)
+	return err
+}
+
+// Printed and bookmarked workspace URLs keep their number when records are deleted or SQLite is vacuumed.
+func workspaceLinksSchema(tx *sql.Tx) error {
+	for _, table := range []string{"tasks", "drafts", "rules"} {
+		_, err := tx.Exec(fmt.Sprintf(`
+            CREATE TABLE %[1]s_links(number INTEGER PRIMARY KEY AUTOINCREMENT,resource TEXT UNIQUE NOT NULL REFERENCES %[1]s(id) ON DELETE CASCADE);
+            INSERT INTO %[1]s_links(resource) SELECT id FROM %[1]s ORDER BY rowid;
+            CREATE TRIGGER %[1]s_link_insert AFTER INSERT ON %[1]s BEGIN
+              INSERT INTO %[1]s_links(resource) VALUES(NEW.id);
+            END;`, table))
+		if err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec("INSERT INTO migration_history VALUES(4,unixepoch(),0); PRAGMA user_version=4")
 	return err
 }

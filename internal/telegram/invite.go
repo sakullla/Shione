@@ -1,0 +1,203 @@
+package telegram
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/control"
+)
+
+type inviteMode struct {
+	key, label string
+	items      []string
+}
+
+var inviteModes = []inviteMode{
+	{"check", "连通性", []string{"connectivity.http"}},
+	{"topo", "拓扑", []string{"topology.node_entry", "topology.exit_ip"}},
+	{"down", "下行", []string{"bandwidth.download"}},
+	{"up", "上行", []string{"bandwidth.upload"}},
+	{"all", "全量", nil},
+	{"ping", "延迟", []string{"latency.tcp", "latency.loss"}},
+	{"udp", "UDP 类型", []string{"network.udp"}},
+}
+
+func inviteSelection(payload string) (string, inviteMode) {
+	for _, mode := range inviteModes {
+		if id, ok := strings.CutPrefix(payload, mode.key+"_"); ok && len(id) == 20 {
+			return id, mode
+		}
+	}
+	return payload, inviteModes[4] // Existing invitation links used the default selection.
+}
+
+// Invitees supply only a private input. The launch remains owned by the
+// sponsor, whose ordinary preview, confirmation and delivery rules apply.
+func (b *Bot) selfInvite(ctx context.Context, m *Message, actor string) error {
+	s := &session{Actor: actor, TGID: m.From.ID, ChatID: m.Chat.ID}
+	if ok, err := b.requireUser(ctx, s); !ok || err != nil {
+		return err
+	}
+	l := launch{ID: nonce(), Actor: actor, TGID: m.From.ID, Chat: m.Chat.ID}
+	if err := b.createLaunch(ctx, l); err != nil {
+		return err
+	}
+	return b.inviteCard(ctx, l, m.From.ID, m.MessageID)
+}
+func (b *Bot) inviteCard(ctx context.Context, l launch, recipient int64, origin ...int64) error {
+	name, err := b.botName(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = b.db.ExecContext(ctx, "INSERT INTO tg_invites(id,recipient,expires) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING", l.ID, recipient, b.now().Add(15*time.Minute).Unix())
+	if err != nil {
+		return err
+	}
+	url := "https://t.me/" + name + "?start="
+	var keys keyboard
+	for i, mode := range inviteModes {
+		if i%3 == 0 {
+			keys = append(keys, []button{})
+		}
+		keys[len(keys)-1] = append(keys[len(keys)-1], button{Text: mode.label, URL: url + "invite_" + mode.key + "_" + l.ID})
+	}
+	keys = append(keys, []button{{Text: "发起人查看草稿", URL: url + "launch_" + l.ID}})
+	text := fmt.Sprintf("汐音 · 测试邀请\n选择测试类型，然后私聊发送订阅。\n%s额度 · 15 分钟内有效", scopeLabel(l.GroupID))
+	if l.Chat < 0 {
+		return b.edit(ctx, l.Chat, l.Card, text, keys)
+	}
+	msg, err := b.client.replyCard(ctx, l.Chat, 0, text, keys, origin...)
+	if err == nil {
+		_, err = b.db.ExecContext(ctx, "UPDATE tg_launches SET card=? WHERE id=?", msg.MessageID, l.ID)
+	}
+	return err
+}
+func (b *Bot) invitedLaunch(ctx context.Context, tg int64, id string) (launch, error) {
+	var owner string
+	err := b.db.QueryRowContext(ctx, "SELECT l.actor FROM tg_invites i JOIN tg_launches l ON l.id=i.id WHERE i.id=? AND recipient=? AND i.expires>? AND claimed>=0", id, tg, b.now().Unix()).Scan(&owner)
+	if err != nil {
+		return launch{}, err
+	}
+	l, err := b.lookupLaunch(ctx, owner, id)
+	if err != nil {
+		return l, err
+	}
+	current, err := b.ctrl.ResolveTelegram(ctx, strconv.FormatInt(l.TGID, 10))
+	if err != nil || current != owner {
+		return l, errors.New("邀请账号已变更")
+	}
+	if l.Chat < 0 {
+		membership, err := b.membership(ctx, strconv.FormatInt(l.Chat, 10), strconv.FormatInt(tg, 10))
+		if err != nil || !membership.Member {
+			return l, errors.New("无法核实受邀人的群成员身份")
+		}
+	}
+	return l, nil
+}
+func (b *Bot) openInvite(ctx context.Context, actor string, tg int64, payload string) error {
+	id, mode := inviteSelection(payload)
+	l, err := b.invitedLaunch(ctx, tg, id)
+	if err != nil {
+		return b.reply(ctx, tg, "邀请已过期、已填写或不属于你的账号。")
+	}
+	if err = b.saveSession(ctx, &session{Key: "invite_" + payload, Actor: actor, TGID: tg, ChatID: tg}, true); err != nil {
+		return err
+	}
+	return b.reply(ctx, tg, "已选「"+mode.label+"」。请发送节点链接、订阅或配置文件。发起人可查看节点名称和报告，并使用"+scopeLabel(l.GroupID)+"额度确认测试。发送 /start 可退出。")
+}
+func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) error {
+	id, mode := inviteSelection(payload)
+	tg := m.From.ID
+	l, err := b.invitedLaunch(ctx, tg, id)
+	if err != nil {
+		return b.reply(ctx, tg, "邀请已失效或已经填写，请从原对话重新发起。")
+	}
+	// A lease also serializes two polling processes during a restart. A saved
+	// continuation can be recovered after a crash between preview and handoff.
+	now := b.now()
+	res, err := b.db.ExecContext(ctx, "UPDATE tg_invites SET claimed=? WHERE id=? AND claimed>=0 AND claimed<=? AND expires>?", now.Add(2*time.Minute).Unix(), id, now.Unix(), now.Unix())
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return b.reply(ctx, tg, "邀请已经处理或正在接收订阅。")
+	}
+	defer b.db.ExecContext(ctx, "UPDATE tg_invites SET claimed=0 WHERE id=? AND claimed=?", id, now.Add(2*time.Minute).Unix())
+	sponsor := &session{Key: id, Actor: l.Actor, TGID: l.TGID, ChatID: l.TGID, Launch: id, GroupID: l.GroupID}
+	previous, err := b.ctrl.ContinuationDraft(ctx, l.Actor, id)
+	if err != nil && !control.IsCode(err, control.CodeNotFound) {
+		return b.reply(ctx, tg, "暂时无法读取邀请草稿，请稍后重试。")
+	}
+	if previous.Filtered == 0 {
+		input, ok := DetectInput(m.Text)
+		if doc := m.Document; doc != nil {
+			if doc.FileSize > 16<<20 {
+				return b.reply(ctx, tg, "配置文件请限制在 16 MiB 以内。")
+			}
+			file, err := b.client.GetFile(ctx, doc.FileID)
+			if err != nil {
+				return b.reply(ctx, tg, "无法读取文件，请重新发送。")
+			}
+			data, err := b.client.DownloadFile(ctx, file.FilePath)
+			if err != nil {
+				return b.reply(ctx, tg, "无法下载文件，请重新发送。")
+			}
+			input = control.InputRequest{Value: string(data), FileName: doc.FileName}
+			ok = true
+		}
+		if !ok {
+			return b.reply(ctx, tg, "请发送订阅链接或节点配置文件。")
+		}
+		sponsor.Items = mode.items
+		if mode.key == "topo" || mode.key == "check" {
+			sponsor.Items, err = b.ctrl.AvailableInviteItems(ctx, l.Actor, l.GroupID, mode.key)
+			if err != nil || len(sponsor.Items) == 0 {
+				return b.reply(ctx, tg, "此邀请范围内的后端没有配置所选检测项目。")
+			}
+		}
+		sponsor.Input = &input
+		sponsor.DraftID = previous.DraftID
+		sponsor.Revision = previous.Revision
+		previous, err = b.runPreview(ctx, sponsor)
+		if err != nil || previous.Filtered == 0 {
+			return b.reply(ctx, tg, "未能识别可测试的节点，请检查输入后重试。")
+		}
+	}
+	sponsor.restorePreview(previous)
+	sponsor.Input = &control.InputRequest{}
+	sponsor.Version = previous.Revision
+	if err = b.saveSession(ctx, sponsor, l.TGID == tg); err != nil {
+		return err
+	}
+	if _, err = b.db.ExecContext(ctx, "UPDATE tg_invites SET claimed=-1 WHERE id=?", id); err != nil {
+		return err
+	}
+	prefix := "已提交「" + mode.label + "」测试。确认后可在本对话查看进度和原图。\n"
+	if l.GroupID != "" {
+		prefix = "已提交「" + mode.label + "」测试。确认后请返回原群话题查看进度。\n"
+	}
+	if err = b.previewCard(ctx, sponsor, previous, prefix); err != nil {
+		return b.reply(ctx, tg, "草稿已保存。请发起人在原邀请卡中点击「发起人查看草稿」。")
+	}
+	if tg != l.TGID {
+		_, err = b.db.ExecContext(ctx, "DELETE FROM tg_active WHERE tgid=? AND slot=?", tg, "invite_"+payload)
+		if err != nil {
+			return err
+		}
+		text := "订阅已提交。发起人确认后，将在其私聊收到报告。"
+		if l.GroupID != "" {
+			text = "订阅已提交。发起人确认后，请返回原对话查看进度和结果摘要。"
+			if target, ok := strings.CutPrefix(strconv.FormatInt(l.Chat, 10), "-100"); ok && l.Card > 0 {
+				_, err = b.client.replyCard(ctx, tg, 0, text, keyboard{{{Text: "返回原对话", URL: fmt.Sprintf("https://t.me/c/%s/%d", target, l.Card)}}}, m.MessageID)
+				return err
+			}
+		}
+		_, err = b.client.replyCard(ctx, tg, 0, text, nil, m.MessageID)
+		return err
+	}
+	return nil
+}

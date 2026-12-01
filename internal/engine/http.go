@@ -28,7 +28,9 @@ type FetchRequest struct {
 	Header map[string]string
 	// BodyBytes makes the Prober send a deterministic request body of the
 	// given size (upload and script POST probes).
-	BodyBytes int64
+	BodyBytes  int64
+	Body       string
+	NoRedirect bool
 	// MaxBytes limits how much of the response body is read. Zero means the
 	// Prober default (1 MiB).
 	MaxBytes int64

@@ -111,10 +111,13 @@ type Task struct {
 
 // Progress is the aggregate node/item execution progress of one task.
 type Progress struct {
-	Total   int `json:"total"`
-	Done    int `json:"done"`
-	Failed  int `json:"failed"`
-	Skipped int `json:"skipped"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	NodesDone  int        `json:"nodes_done,omitempty"`
+	NodesTotal int        `json:"nodes_total,omitempty"`
+	Total      int        `json:"total"`
+	Done       int        `json:"done"`
+	Failed     int        `json:"failed"`
+	Skipped    int        `json:"skipped"`
 }
 
 // Percent returns completion in the range [0,100]. A task with no work is
@@ -132,12 +135,17 @@ func (p Progress) Percent() float64 {
 
 // TaskStatus is the lightweight status returned by the API and Telegram.
 type TaskStatus struct {
-	GroupID   string    `json:"group_id,omitempty"`
-	ActorID   string    `json:"actor_id"`
-	CreatedAt time.Time `json:"created_at"`
-	TaskID    string    `json:"task_id"`
-	State     TaskState `json:"state"`
-	Progress  Progress  `json:"progress"`
-	Failure   *Failure  `json:"failure,omitempty"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Title        string            `json:"title,omitempty"`
+	BackendNames map[string]string `json:"backend_names,omitempty"`
+	ReportNumber int64             `json:"report_number,omitempty"`
+	Backends     []string          `json:"backends,omitempty"`
+	ItemLabels   []string          `json:"item_labels,omitempty"`
+	GroupID      string            `json:"group_id,omitempty"`
+	ActorID      string            `json:"actor_id"`
+	CreatedAt    time.Time         `json:"created_at"`
+	TaskID       string            `json:"task_id"`
+	State        TaskState         `json:"state"`
+	Progress     Progress          `json:"progress"`
+	Failure      *Failure          `json:"failure,omitempty"`
+	UpdatedAt    time.Time         `json:"updated_at"`
 }

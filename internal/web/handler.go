@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/tideecho/tideecho/internal/control"
+	"github.com/tideecho/tideecho/internal/regionflags"
 )
 
 //go:embed assets/* index.html
@@ -35,6 +36,10 @@ func NewHandler(ctrl *control.Controller, botToken string, api http.Handler) htt
 	if err != nil {
 		panic(err)
 	}
+	mux.HandleFunc("GET /assets/flags.png", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(regionflags.PNG)
+	})
 	mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServerFS(assets)))
 	mux.HandleFunc("POST /v1/auth/mini-app", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

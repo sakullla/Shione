@@ -1,4 +1,4 @@
-# 听潮单机部署样例：控制端（HTTP API + Telegram + 报告）与本机测试后端同进程。
+# 汐音单机部署样例：控制端（HTTP API + Telegram + 报告）与本机测试后端同进程。
 # 复制为 config.yaml 后按实际环境修改；含敏感字段的文件不要提交到版本库。
 role: standalone
 data_dir: ./data
@@ -31,7 +31,8 @@ telegram:
   token: ""                  # 填入 @BotFather 发放的 token 后启用机器人
   poll_timeout_seconds: 30
   poll_interval_seconds: 2
-  page_size: 20
+  page_size: 50
+  upload_kib_per_second: 0   # 0 为不限速，上传大图频繁断连的代理线路可设为 14
   disable_auto_report: false
 
 # 自托管 Sub-Store。留空 base_url 则订阅链接直接下载、原生 YAML/分享链接本地导入。
@@ -42,7 +43,7 @@ substore:
   convert_content: true
   timeout_seconds: 30
 
-# 检测目标必须由管理员提供；听潮不内置外部目标地址。
+# 检测目标必须由管理员提供；汐音不内置外部目标地址。
 targets:
   - purpose: latency
     url: http://127.0.0.1:8081/ping

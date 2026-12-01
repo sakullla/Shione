@@ -132,6 +132,7 @@ func (c *Controller) actionTask(ctx context.Context, actor, id string, stop bool
 }
 
 type TaskSummary struct {
+	Progress   model.Progress  `json:"progress"`
 	State      model.TaskState `json:"state"`
 	Nodes      int             `json:"nodes"`
 	Successful int             `json:"successful"`
@@ -143,10 +144,13 @@ func (c *Controller) Summary(ctx context.Context, actor, id string) (TaskSummary
 	if err != nil {
 		return TaskSummary{}, err
 	}
-	summary := TaskSummary{State: rec.Task.State, Nodes: len(rec.Nodes)}
+	summary := TaskSummary{Progress: rec.Task.Progress, State: rec.Task.State, Nodes: len(rec.Nodes)}
 	measurements, err := c.store.loadMeasurements(id)
 	if err != nil {
 		return TaskSummary{}, err
+	}
+	for i := range measurements {
+		model.ReviewServiceEvidence(&measurements[i])
 	}
 	result := model.ResultSet{SelectedItems: rec.Task.Selection.Selected, Selection: rec.Task.Selection, Backends: rec.Task.Backends, Measurements: measurements}
 	for _, n := range rec.Nodes {

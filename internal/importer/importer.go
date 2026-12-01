@@ -310,7 +310,7 @@ func (i *Importer) finalize(rep *Report, raws []rawEntry, invalid []InvalidEntry
 			rep.Duplicates = append(rep.Duplicates, name)
 		}
 		sort.Strings(rep.Duplicates)
-		rep.Warnings = append(rep.Warnings, fmt.Sprintf("%d duplicate node name(s) kept with independent instance ids", len(rep.Duplicates)))
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("有 %d 组节点同名，已按导入顺序分别保留。", len(rep.Duplicates)))
 	}
 
 	rep.Valid = len(validNodes)

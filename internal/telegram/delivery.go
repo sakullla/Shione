@@ -19,6 +19,15 @@ type delivery struct {
 }
 
 func stateLabel(s model.TaskState) string { return report.TaskStateLabel(s) }
+
+func (b *Bot) groupTaskKeys(ctx context.Context, d delivery, terminal bool) (keyboard, error) {
+	s := &session{Actor: d.Actor, TGID: d.TG, ChatID: d.Chat, ThreadID: d.Thread}
+	row := []choice{{"实时渲染（私聊）", "group-report", d.Task}, {"中止测试", "group-stop", d.Task}}
+	if terminal {
+		row = []choice{{"私聊查看原图", "group-report", d.Task}, {"开始新测试", "group-new", ""}}
+	}
+	return b.keys(ctx, s, [][]choice{row})
+}
 func (b *Bot) deliveryLoop() {
 	defer b.wg.Done()
 	timer := time.NewTicker(b.cfg.PollInterval)
@@ -28,11 +37,13 @@ func (b *Bot) deliveryLoop() {
 		case <-b.watchCtx.Done():
 			return
 		case <-timer.C:
-			b.drain(b.watchCtx)
+			b.scanDeliveries(b.watchCtx, true)
+			b.cleanGroupSources(b.watchCtx)
 		}
 	}
 }
-func (b *Bot) drain(ctx context.Context) {
+func (b *Bot) drain(ctx context.Context) { b.scanDeliveries(ctx, false) }
+func (b *Bot) scanDeliveries(ctx context.Context, background bool) {
 	rows, err := b.db.QueryContext(ctx, `SELECT task,actor,tgid,chat,thread,card,kind,last_text,state FROM tg_delivery WHERE state='pending' AND next<=? ORDER BY next,rowid LIMIT 50`, b.now().UnixMilli())
 	if err != nil {
 		return
@@ -50,7 +61,29 @@ func (b *Bot) drain(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		_ = b.deliverOne(ctx, d)
+		if !background {
+			_ = b.deliverOne(ctx, d)
+			continue
+		}
+		key := struct {
+			task, kind   string
+			chat, thread int64
+		}{d.Task, d.Kind, d.Chat, d.Thread}
+		if _, busy := b.activeDeliveries.LoadOrStore(key, true); busy {
+			continue
+		}
+		select {
+		case b.deliverySlots <- struct{}{}:
+			b.wg.Add(1)
+			go func() {
+				defer b.wg.Done()
+				defer func() { <-b.deliverySlots; b.activeDeliveries.Delete(key) }()
+				_ = b.deliverOne(ctx, d)
+			}()
+		default:
+			b.activeDeliveries.Delete(key)
+		}
+
 	}
 }
 func (b *Bot) recordDelivery(ctx context.Context, d delivery, state, reason string, next time.Time) error {
@@ -79,7 +112,12 @@ func deliveryFault(err error) (state string, wait time.Duration) {
 }
 func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 	b.deliveryMu.Lock()
-	defer b.deliveryMu.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			b.deliveryMu.Unlock()
+		}
+	}()
 	var next int64
 	err := b.db.QueryRowContext(ctx, `SELECT card,last_text,state,next FROM tg_delivery WHERE task=? AND chat=? AND thread=? AND kind=?`, d.Task, d.Chat, d.Thread, d.Kind).Scan(&d.Card, &d.Last, &d.State, &next)
 	if err != nil || d.State != "pending" || next > b.now().UnixMilli() {
@@ -107,12 +145,24 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 		err = e
 		if err == nil {
 			body = fmt.Sprintf("节点测试 · %s\n节点 %d · 成功 %d · 失败 %d", stateLabel(summary.State), summary.Nodes, summary.Successful, summary.Failed)
+			if p := summary.Progress; p.Total > 0 {
+				body += fmt.Sprintf("\n%s  %.0f%%", progressBar(p.Percent()), p.Percent())
+				if p.NodesTotal > 0 {
+					body += fmt.Sprintf(" · 已收齐 %d/%d 节点", p.NodesDone, p.NodesTotal)
+				}
+			}
+			if p := summary.Progress; p.Total > 0 {
+				body += fmt.Sprintf("\n检测项进度：%d/%d", p.Done+p.Failed+p.Skipped, p.Total)
+			}
+			if summary.Progress.StartedAt != nil && !summary.State.Terminal() {
+				body += " · 已用 " + b.now().Sub(*summary.Progress.StartedAt).Truncate(time.Second).String()
+			}
 			status.State = summary.State
 		}
 	} else {
 		status, err = b.ctrl.Status(ctx, d.Actor, d.Task)
 		if err == nil {
-			body = formatStatus(status)
+			body = liveStatus(status, b.now())
 		}
 	}
 	if err != nil {
@@ -133,6 +183,12 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 				return err
 			}
 		}
+		if d.Chat < 0 {
+			keys, err = b.groupTaskKeys(ctx, d, status.State.Terminal())
+			if err != nil {
+				return err
+			}
+		}
 		if d.Card == 0 {
 			// Mark an unacknowledged send before contacting Telegram. An interrupted
 			// send can only be retried by the user; editing a known card is idempotent.
@@ -148,6 +204,10 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 			err = b.edit(ctx, d.Chat, d.Card, body, keys)
 		}
 		if err != nil {
+			var api *APIError
+			if d.Card > 0 && errors.As(err, &api) && api.Code == 400 && strings.Contains(strings.ToLower(api.Description), "message to edit not found") {
+				return b.setCard(ctx, d, 0, "")
+			}
 			st, delay := deliveryFault(err)
 			if d.Card > 0 && st == "uncertain" {
 				st = "pending"
@@ -163,12 +223,14 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 	if !status.State.Terminal() {
 		return b.recordDelivery(ctx, d, "pending", "", b.now().Add(b.cfg.PollInterval))
 	}
-	if d.Kind == "private" && !b.cfg.DisableAutoReport {
+	b.deliveryMu.Unlock()
+	locked = false
+	if (d.Kind == "private" || d.Kind == "monitor") && !b.cfg.DisableAutoReport {
 		res, err := b.ctrl.Result(ctx, d.Actor, d.Task)
 		if err != nil {
 			return err
 		}
-		pages, err := report.RenderPages(res.ResultSet, report.Options{PageSize: b.cfg.PageSize, Now: b.now()})
+		pages, err := report.RenderPages(res.ResultSet, report.Options{PageSize: b.cfg.PageSize})
 		if err != nil {
 			return err
 		}
@@ -180,6 +242,25 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 				}
 				return err
 			}
+		}
+	}
+	if d.Kind == "group" {
+		keys, err := b.groupTaskKeys(ctx, d, true)
+		if err != nil {
+			return err
+		}
+		// Persist the send intent first; an unacknowledged network send must not be replayed.
+		claim, e := b.db.ExecContext(ctx, "UPDATE tg_delivery SET state='uncertain',reason='完成通知待确认' WHERE task=? AND chat=? AND thread=? AND kind=? AND state='pending'", d.Task, d.Chat, d.Thread, d.Kind)
+		if e != nil {
+			return e
+		}
+		if n, _ := claim.RowsAffected(); n != 1 {
+			return nil
+		}
+		_, err = b.client.replyCard(ctx, d.Chat, d.Thread, body+"\n本次测试已结束。", keys, d.Card)
+		if err != nil {
+			state, wait := deliveryFault(err)
+			return errors.Join(err, b.recordDelivery(ctx, d, state, "群完成通知未确认", b.now().Add(wait)))
 		}
 	}
 	return b.recordDelivery(ctx, d, "sent", "", b.now())
@@ -209,13 +290,14 @@ func (b *Bot) deliverPage(ctx context.Context, d delivery, p report.PNGPage) (st
 	var id int64
 	var delay time.Duration
 	state := "sent"
-	if _, err = b.privateResult(ctx, d.Actor, d.Chat, d.Task); err != nil {
+	res, authErr := b.privateResult(ctx, d.Actor, d.Chat, d.Task)
+	if err = authErr; err != nil {
 		state = "failed"
 		if errors.Is(err, control.ErrMembershipUnavailable) {
 			state, delay = "pending", 10*time.Second
 		}
 	} else {
-		id, err = b.client.sendPage(ctx, d.Chat, fmt.Sprintf("tideecho-%s-%d.png", d.Task, page), p.PNG, fmt.Sprintf("任务 %s · 第 %d/%d 页", d.Task, page, p.Total))
+		id, err = b.client.sendPage(ctx, d.Chat, reportFilename(res, page), p.PNG, reportCaption(res, p), d.Card)
 		if err != nil {
 			state, delay = deliveryFault(err)
 		}
@@ -248,19 +330,22 @@ func (b *Bot) sendSinglePage(ctx context.Context, s *session, task string, page 
 	if err != nil {
 		return b.replyControlError(ctx, s.ChatID, err)
 	}
-	pages, err := report.RenderPages(res.ResultSet, report.Options{PageSize: b.cfg.PageSize, Now: b.now()})
+	selection := model.NewPage(page-1, b.cfg.PageSize, len(res.NodeOrder))
+	if page < 1 || page > selection.TotalPages {
+		return b.reply(ctx, s.ChatID, fmt.Sprintf("页码须在 1–%d 之间。", selection.TotalPages))
+	}
+	p, err := report.RenderPage(res.ResultSet, selection, report.Options{PageSize: b.cfg.PageSize})
 	if err != nil {
 		return err
 	}
-	if page < 1 || page > len(pages) {
-		return b.reply(ctx, s.ChatID, fmt.Sprintf("页码须在 1–%d 之间。", len(pages)))
-	}
-	p := pages[page-1]
 	if _, err := b.privateResult(ctx, s.Actor, s.ChatID, task); err != nil {
 		return b.replyControlError(ctx, s.ChatID, err)
 	}
-	_, err = b.client.sendPage(ctx, s.ChatID, fmt.Sprintf("tideecho-%s-%d.png", task, page), p.PNG, fmt.Sprintf("任务 %s · 第 %d/%d 页", task, page, p.Total))
-	return err
+	_, err = b.client.sendPage(ctx, s.ChatID, reportFilename(res, page), p.PNG, reportCaption(res, p), s.replyTo)
+	if err != nil {
+		return b.reply(ctx, s.ChatID, "报告暂时未能送达，可再次点「获取报告」。")
+	}
+	return nil
 }
 
 // Resolve the destination again immediately before each private upload. A web
@@ -277,4 +362,19 @@ func (b *Bot) privateResult(ctx context.Context, actor string, chat int64, task 
 		return control.TaskResult{}, &control.RequestError{Code: control.CodeForbidden, Message: "报告接收身份已改变"}
 	}
 	return b.ctrl.Result(ctx, actor, task)
+}
+func reportFilename(r control.TaskResult, page int) string {
+	return fmt.Sprintf("Shione-Report-%s-%d.png", r.CreatedAt.Local().Format("2006-01-02-150405"), page)
+}
+func reportCaption(r control.TaskResult, p report.PNGPage) string {
+	text := fmt.Sprintf("汐音 · %s · %d 个节点\n第 %d/%d 页", stateLabel(r.State), len(r.NodeOrder), p.Index+1, p.Total)
+	if r.State.Terminal() {
+		if r.StartedAt != nil && !r.GeneratedAt.Before(*r.StartedAt) {
+			text += "\n测试耗时 " + r.GeneratedAt.Sub(*r.StartedAt).Round(time.Millisecond).String()
+		}
+		if !r.CreatedAt.IsZero() && !r.GeneratedAt.Before(r.CreatedAt) {
+			text += "\n总耗时 " + r.GeneratedAt.Sub(r.CreatedAt).Round(time.Millisecond).String()
+		}
+	}
+	return text
 }

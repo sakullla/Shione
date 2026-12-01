@@ -174,6 +174,7 @@ func (a *App) startBackend(ctx context.Context) error {
 
 func (a *App) startTelegram(ctx context.Context) error {
 	client := telegram.NewClient(a.cfg.Telegram.Token, nil)
+	client.UploadKiBPerSecond = a.cfg.Telegram.UploadKiBPerSecond
 	if strings.TrimSpace(a.cfg.Telegram.BaseURL) != "" {
 		client.BaseURL = strings.TrimSpace(a.cfg.Telegram.BaseURL)
 	}

@@ -58,7 +58,10 @@ func replaySchema(tx *sql.Tx) error {
         CREATE INDEX drafts_continuation ON drafts(actor,json_extract(snapshot,'$.Request.continuation_id'),expires) WHERE task_id='';
         INSERT INTO migration_history VALUES(3,unixepoch(),0);
         PRAGMA user_version=3;`)
-	return err
+	if err != nil {
+		return err
+	}
+	return workspaceLinksSchema(tx)
 }
 
 func (s *Store) upgradeTaskSchema(apply func(*sql.Tx) error) error {
@@ -107,6 +110,7 @@ type usageReader interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 type UsageView struct {
+	MemberNames           map[string]string      `json:"member_names,omitempty"`
 	Period                string                 `json:"period"`
 	Limits                GroupLimits            `json:"limits"`
 	Used                  GroupLimits            `json:"used"`
@@ -162,8 +166,13 @@ func readUsage(ctx context.Context, db usageReader, at time.Time, actor, group s
 	v := UsageView{Period: at.UTC().Format("2006-01"), Limits: limits}
 	if members {
 		v.Members = make(map[string]GroupLimits)
+		v.MemberNames = make(map[string]string)
 	}
-	query := `SELECT t.user_id,b.started,coalesce(sum(a.up),0),coalesce(sum(a.down),0),
+	displayName := "''"
+	if members {
+		displayName = "coalesce((SELECT name FROM users WHERE id=t.user_id AND name<>t.user_id),'')"
+	}
+	query := `SELECT t.user_id,` + displayName + `,b.started,coalesce(sum(a.up),0),coalesce(sum(a.down),0),
  b.cap_tasks,b.cap_up,b.cap_down,b.closed,(b.uncertain OR b.unmetered)
  FROM task_budget b JOIN tasks t ON t.id=b.task_id LEFT JOIN attempt_usage a ON a.task_id=t.id
  WHERE b.period=? AND t.group_id=?`
@@ -177,10 +186,10 @@ func readUsage(ctx context.Context, db usageReader, at time.Time, actor, group s
 		return v, err
 	}
 	for rows.Next() {
-		var owner string
+		var owner, name string
 		var used, cap GroupLimits
 		var closed, pending bool
-		if err = rows.Scan(&owner, &used.Tasks, &used.UploadBytes, &used.DownloadBytes, &cap.Tasks, &cap.UploadBytes, &cap.DownloadBytes, &closed, &pending); err != nil {
+		if err = rows.Scan(&owner, &name, &used.Tasks, &used.UploadBytes, &used.DownloadBytes, &cap.Tasks, &cap.UploadBytes, &cap.DownloadBytes, &closed, &pending); err != nil {
 			rows.Close()
 			return v, err
 		}
@@ -192,6 +201,7 @@ func readUsage(ctx context.Context, db usageReader, at time.Time, actor, group s
 			v.PendingReconciliation++
 		}
 		if members {
+			v.MemberNames[owner] = name
 			v.Members[owner] = addUsed(v.Members[owner], used)
 		}
 	}

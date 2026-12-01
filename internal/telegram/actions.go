@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"maps"
@@ -11,7 +12,7 @@ import (
 
 	"github.com/tideecho/tideecho/internal/control"
 	"github.com/tideecho/tideecho/internal/engine"
-	"github.com/tideecho/tideecho/internal/report"
+	"github.com/tideecho/tideecho/internal/model"
 )
 
 func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
@@ -25,13 +26,38 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		return b.answer(ctx, q.ID, "入口已失效或属于其他人。请打开当前任务。")
 	}
 	if a.Chat < 0 {
+		if a.Command == "group-new" {
+			if _, e := b.ctrl.RequireGroup(ctx, actor, strconv.FormatInt(a.Chat, 10), false); e != nil {
+				return b.answer(ctx, q.ID, "当前群权限不可用")
+			}
+			if e := b.answer(ctx, q.ID, ""); e != nil {
+				return e
+			}
+			return b.card(ctx, &session{Actor: actor, TGID: a.TGID, ChatID: a.Chat, ThreadID: a.Thread}, "发起下一次测试，选择本次额度。", []choice{{"使用我的额度", "personal", ""}, {"使用本群额度", "group", ""}})
+		}
+		if a.Command == "group-report" || a.Command == "group-stop" {
+			status, e := b.ctrl.Status(ctx, actor, a.Value)
+			if e != nil || status.GroupID != strconv.FormatInt(a.Chat, 10) {
+				return b.answer(ctx, q.ID, "群权限已变更，请重新打开任务。")
+			}
+			if a.Command == "group-stop" {
+				if _, e = b.ctrl.Cancel(ctx, actor, a.Value); e != nil {
+					return b.answer(ctx, q.ID, "未能中止，请查看最新状态。")
+				}
+				return b.answer(ctx, q.ID, "已提交中止请求。")
+			}
+			if err = b.answer(ctx, q.ID, "正在发送至你的私聊。"); err != nil {
+				return err
+			}
+			return b.sendSinglePage(ctx, &session{TGID: a.TGID, ChatID: a.TGID, Actor: actor}, a.Value, 1)
+		}
 		if a.Command != "personal" && a.Command != "group" {
 			return b.answer(ctx, q.ID, "此操作只能在私聊使用。")
 		}
 		if err = b.answer(ctx, q.ID, ""); err != nil {
 			return err
 		}
-		return b.chooseGroup(ctx, launch{ID: q.Data, Actor: actor, TGID: a.TGID, Chat: a.Chat, Thread: a.Thread, Card: q.Message.MessageID}, a.Command)
+		return b.chooseGroup(ctx, launch{ID: q.Data, Actor: actor, TGID: a.TGID, Chat: a.Chat, Thread: a.Thread, Card: q.Message.MessageID}, a.Command, a.Value)
 	}
 	s, err := b.loadSession(ctx, actor, a.TGID, a.Key)
 	if err != nil {
@@ -40,7 +66,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	if a.Version != 0 && a.Version != s.Version {
 		if a.Command == "confirm" && s.TaskID != "" && a.Value == draftVersion(s.DraftID, s.Revision) {
 			if _, e := b.ctrl.Status(ctx, actor, s.TaskID); e == nil {
-				return b.answer(ctx, q.ID, "任务已受理："+s.TaskID)
+				return b.answer(ctx, q.ID, "任务已受理，可在当前卡片查看进度。")
 			}
 		}
 		return b.answer(ctx, q.ID, "草稿已更新，请使用最新卡片或 /start。")
@@ -53,6 +79,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 			return b.replyControlError(ctx, s.ChatID, err)
 		}
 	}
+	s.replyTo = q.Message.MessageID
 	s.Version++
 	// Live task buttons use the task ID and always re-check access. Draft
 	// buttons are tied to one actor, private slot and revision.
@@ -74,6 +101,11 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		}
 	case "items":
 		err = b.itemsCard(ctx, s, atoi(a.Value))
+	case "draft-options":
+		err = b.card(ctx, s, "筛选节点或管理常用规则。",
+			[]choice{{"包含关键词", "include", ""}, {"排除关键词", "exclude", ""}, {"清除筛选", "filter-clear", ""}},
+			[]choice{{"保存规则", "save", ""}, {"常用规则", "rules", ""}},
+			[]choice{{"返回预览", "current-preview", ""}})
 	case "backends":
 		err = b.backendsCard(ctx, s)
 	case "capabilities":
@@ -129,6 +161,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		if a.Value != draftVersion(s.DraftID, s.Revision) {
 			err = b.reply(ctx, a.Chat, "草稿已更新，请重新预览。")
 		} else {
+			s.confirmCard = q.Message.MessageID
 			err = b.confirm(ctx, s, s.DraftID, s.Revision)
 		}
 	case "status":
@@ -185,8 +218,14 @@ func (s *session) matchesPreview() bool {
 	return s.DraftID != "" && slices.Equal(s.LastPreview.SelectedBackends, s.Backends) && slices.Equal(s.LastPreview.Selection.Selected, effectiveItems(s)) && s.Params.Normalized() == s.LastPreview.Params.Normalized() && s.previewed == s.currentKey()
 }
 func (b *Bot) previewCard(ctx context.Context, s *session, p control.Preview, prefix string) error {
-	text := prefix + formatPreview(p) + "\n使用额度：" + scopeLabel(p.GroupID) + fmt.Sprintf("\n测速上限：下载 %d B · 上传 %d B", p.Estimate.DownloadBytes, p.Estimate.UploadBytes)
-	text += "\n剩余：" + quotaText(p.Usage.Remaining.Tasks, " 次") + " · 下行 " + quotaText(p.Usage.Remaining.DownloadBytes, " B") + " · 上行 " + quotaText(p.Usage.Remaining.UploadBytes, " B")
+	text := prefix + scopeLabel(p.GroupID) + "测试预览\n\n" + formatPreview(p)
+	if p.Estimate.DownloadBytes > 0 || p.Estimate.UploadBytes > 0 {
+		text += "\n\n测速流量上限   ↓ " + formatBudgetBytes(p.Estimate.DownloadBytes) + "   ↑ " + formatBudgetBytes(p.Estimate.UploadBytes)
+	}
+	left := p.Usage.Remaining
+	if left.Tasks >= 0 || left.DownloadBytes >= 0 || left.UploadBytes >= 0 {
+		text += "\n剩余额度   " + quotaText(left.Tasks, " 次") + "   ↓ " + formatBudgetBytes(left.DownloadBytes) + "   ↑ " + formatBudgetBytes(left.UploadBytes)
+	}
 	rows := [][]choice{}
 	if p.Filtered > 0 && len(p.Selection.Selected) > 0 && len(p.Restrictions) == 0 {
 		rows = append(rows, []choice{{"确认并开始测试", "confirm", draftVersion(p.DraftID, p.Revision)}})
@@ -194,11 +233,16 @@ func (b *Bot) previewCard(ctx context.Context, s *session, p control.Preview, pr
 	if len(p.Restrictions) > 0 {
 		text += "\n限制：" + strings.Join(p.Restrictions, "、")
 	}
-	if len(p.BackendItems) > 0 {
-		rows = append(rows, []choice{{"查看逐后端能力", "capabilities", "0/0"}})
-	}
+	var options []choice
 	if s.Input != nil {
-		rows = append(rows, []choice{{"轻量检查", "light", ""}, {"自选检测项", "items", "0"}, {"执行后端", "backends", ""}}, []choice{{"包含关键词", "include", ""}, {"排除关键词", "exclude", ""}, {"清除筛选", "filter-clear", ""}}, []choice{{"保存规则", "save", ""}, {"常用规则", "rules", ""}})
+		rows = append(rows, []choice{{"轻量检查", "light", ""}, {"自选检测项", "items", "0"}, {"执行后端", "backends", ""}})
+		options = append(options, choice{"筛选与规则", "draft-options", ""})
+	}
+	if len(p.BackendItems) > 0 {
+		options = append(options, choice{"查看逐后端能力", "capabilities", "0/0"})
+	}
+	if len(options) > 0 {
+		rows = append(rows, options)
 	}
 	keys, err := b.keys(ctx, s, rows)
 	if err != nil {
@@ -209,8 +253,26 @@ func (b *Bot) previewCard(ctx context.Context, s *session, p control.Preview, pr
 			keys = append(keys, []button{{Text: "在工作台继续", URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=launch_" + s.Launch}})
 		}
 	}
-	_, err = b.client.sendCard(ctx, s.ChatID, 0, text, keys)
+	msg, err := b.client.sendCard(ctx, s.ChatID, 0, text, keys)
+	if err == nil && s.Launch != "" {
+		_, err = b.db.ExecContext(ctx, `INSERT INTO tg_preview_cards(launch,chat,card) VALUES(?,?,?) ON CONFLICT(launch) DO UPDATE SET chat=excluded.chat,card=excluded.card`, s.Launch, s.ChatID, msg.MessageID)
+	}
 	return err
+}
+func formatBudgetBytes(n int64) string {
+	if n < 0 {
+		return "不限"
+	}
+	for _, unit := range []struct {
+		size int64
+		name string
+	}{{1 << 30, "GiB"}, {1 << 20, "MiB"}, {1 << 10, "KiB"}} {
+		if n >= unit.size {
+			v := strconv.FormatFloat(float64(n)/float64(unit.size), 'f', 2, 64)
+			return strings.TrimRight(strings.TrimRight(v, "0"), ".") + " " + unit.name
+		}
+	}
+	return fmt.Sprintf("%d B", n)
 }
 func quotaText(n int64, unit string) string {
 	if n < 0 {
@@ -256,7 +318,7 @@ func (b *Bot) backendsCard(ctx context.Context, s *session) error {
 		if slices.Contains(s.Backends, backend.ID) {
 			mark = "✓ "
 		}
-		rows = append(rows, []choice{{mark + backend.Name + " · " + string(backend.State), "pick-backend", backend.ID}})
+		rows = append(rows, []choice{{mark + backend.Name + " · " + backendStateName(backend.State), "pick-backend", backend.ID}})
 	}
 	rows = append(rows, []choice{{"查看预览", "ready", ""}})
 	return b.card(ctx, s, "选择执行后端", rows...)
@@ -288,6 +350,18 @@ func (b *Bot) confirm(ctx context.Context, s *session, id string, rev int) error
 	}
 	b.deliveryMu.Lock()
 	defer b.deliveryMu.Unlock()
+	// A button owns its preview bubble. A typed /run starts a new status reply.
+	if s.Launch != "" {
+		var saveErr error
+		if s.confirmCard > 0 {
+			_, saveErr = b.db.ExecContext(ctx, `INSERT INTO tg_preview_cards(launch,chat,card) VALUES(?,?,?) ON CONFLICT(launch) DO UPDATE SET chat=excluded.chat,card=excluded.card`, s.Launch, s.ChatID, s.confirmCard)
+		} else if s.GroupID == "" {
+			_, saveErr = b.db.ExecContext(ctx, "DELETE FROM tg_preview_cards WHERE launch=?", s.Launch)
+		}
+		if saveErr != nil {
+			return saveErr
+		}
+	}
 	status, err := b.ctrl.Submit(ctx, s.Actor, control.SubmitRequest{DraftID: id, Revision: rev})
 	if err != nil {
 		return b.replyControlError(ctx, s.ChatID, err)
@@ -297,12 +371,27 @@ func (b *Bot) confirm(ctx context.Context, s *session, id string, rev int) error
 	if err != nil {
 		return err
 	}
-	body := "任务已创建\n" + formatStatus(status)
+	body := "任务已创建\n" + liveStatus(status, b.now())
+	kind := "private"
 	if s.GroupID != "" {
-		_, err = b.client.sendCard(ctx, s.ChatID, 0, body, res)
+		kind = "monitor"
+	}
+	d := delivery{Task: status.TaskID, Chat: s.ChatID, Kind: kind}
+	var anchor int64
+	err = b.db.QueryRowContext(ctx, "SELECT card FROM tg_delivery WHERE task=? AND chat=? AND kind=?", d.Task, d.Chat, kind).Scan(&anchor)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	d := delivery{Task: status.TaskID, Chat: s.ChatID, Kind: "private"}
+	if anchor > 0 {
+		if err = b.edit(ctx, d.Chat, anchor, body, res); err != nil {
+			return err
+		}
+		return b.setCard(ctx, d, anchor, body)
+	}
+	if kind == "monitor" {
+		_, err = b.client.sendCard(ctx, d.Chat, 0, body, res)
+		return err
+	}
 	result, err := b.db.ExecContext(ctx, "UPDATE tg_delivery SET state='uncertain',reason='尚未确认卡片送达' WHERE task=? AND chat=? AND kind='private' AND card=0 AND state='pending' AND next<=?", d.Task, d.Chat, b.now().UnixMilli())
 	if err != nil {
 		return err
@@ -316,7 +405,7 @@ func (b *Bot) confirm(ctx context.Context, s *session, id string, rev int) error
 		state, delay := deliveryFault(err)
 		return errors.Join(err, b.recordDelivery(ctx, d, state, "卡片投递未完成；可在我的任务中查询", b.now().Add(delay)))
 	}
-	_, err = b.db.ExecContext(ctx, "UPDATE tg_delivery SET card=?,last_text=?,state='pending',reason='' WHERE task=? AND chat=? AND kind='private'", msg.MessageID, formatStatus(status), d.Task, d.Chat)
+	_, err = b.db.ExecContext(ctx, "UPDATE tg_delivery SET card=?,last_text=?,state='pending',reason='' WHERE task=? AND chat=? AND kind='private'", msg.MessageID, body, d.Task, d.Chat)
 	return err
 }
 func (b *Bot) acceptPreview(ctx context.Context, s *session, p control.Preview) error {
@@ -342,9 +431,9 @@ func (s *session) restorePreview(p control.Preview) {
 func (b *Bot) taskChoices(ctx context.Context, id string, terminal, share bool) [][]choice {
 	rows := [][]choice{{{"查看任务", "status", id}}}
 	if terminal {
-		rows = append(rows, []choice{{"获取报告", "pages", id}, {"按原条件复测", "retest", id}})
+		rows = append(rows, []choice{{"获取报告", "pages", id}, {"按原条件复测", "retest", id}}, []choice{{"开始新测试", "fresh", ""}})
 	} else {
-		rows = append(rows, []choice{{"停止测试", "stop", id}})
+		rows = append(rows, []choice{{"实时渲染", "page", id + "|1"}, {"中止测试", "stop", id}})
 	}
 	if share {
 		var count int
@@ -367,7 +456,10 @@ func (b *Bot) pagesCard(ctx context.Context, s *session, id string, offset int) 
 	if err != nil {
 		return err
 	}
-	total := len(report.BuildViews(res.ResultSet, report.Options{PageSize: b.cfg.PageSize}))
+	total := model.NewPage(0, b.cfg.PageSize, len(res.NodeOrder)).TotalPages
+	if total == 1 {
+		return b.sendSinglePage(ctx, s, id, 1)
+	}
 	if offset < 0 || offset >= total {
 		offset = 0
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"github.com/tideecho/tideecho/internal/control"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -30,7 +31,11 @@ func (b *Bot) openDelivery() error {
 	defer tx.Rollback()
 	for _, q := range []string{
 		`CREATE TABLE IF NOT EXISTS tg_launches(id TEXT PRIMARY KEY,actor TEXT NOT NULL,tgid INTEGER NOT NULL,chat INTEGER NOT NULL,thread INTEGER NOT NULL,card INTEGER NOT NULL,group_id TEXT NOT NULL,expires INTEGER NOT NULL,task TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE IF NOT EXISTS tg_preview_cards(launch TEXT PRIMARY KEY,chat INTEGER NOT NULL,card INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS tg_group_sources(id TEXT PRIMARY KEY,chat INTEGER NOT NULL,command INTEGER NOT NULL,source INTEGER NOT NULL,input TEXT NOT NULL,expires INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS tg_source_deletes(chat INTEGER NOT NULL,message INTEGER NOT NULL,submitter INTEGER NOT NULL,next INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(chat,message))`,
 		`CREATE INDEX IF NOT EXISTS tg_launch_task ON tg_launches(task)`,
+		`CREATE TABLE IF NOT EXISTS tg_invites(id TEXT PRIMARY KEY, recipient INTEGER NOT NULL, expires INTEGER NOT NULL, claimed INTEGER NOT NULL DEFAULT 0)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS tg_launch_origin ON tg_launches(chat,thread,card) WHERE chat<0 AND card>0`,
 		`CREATE TABLE IF NOT EXISTS tg_actions(id TEXT PRIMARY KEY,actor TEXT NOT NULL,tgid INTEGER NOT NULL,chat INTEGER NOT NULL,thread INTEGER NOT NULL,slot TEXT NOT NULL,version INTEGER NOT NULL,command TEXT NOT NULL,value TEXT NOT NULL,expires INTEGER NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS tg_sessions(actor TEXT NOT NULL,tgid INTEGER NOT NULL,slot TEXT NOT NULL,data TEXT NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(actor,tgid,slot))`,
@@ -51,7 +56,10 @@ func (b *Bot) cleanup(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, q := range []string{"DELETE FROM tg_actions WHERE expires<?", "DELETE FROM tg_sessions WHERE expires<?", "DELETE FROM tg_launches WHERE task IN ('','discarded') AND expires<?"} {
+	if _, err = tx.ExecContext(ctx, "DELETE FROM tg_preview_cards WHERE launch NOT IN (SELECT id FROM tg_launches WHERE expires>=? AND task='')", b.now().Unix()); err != nil {
+		return err
+	}
+	for _, q := range []string{"DELETE FROM tg_group_sources WHERE expires<?", "DELETE FROM tg_invites WHERE expires<?", "DELETE FROM tg_actions WHERE expires<?", "DELETE FROM tg_sessions WHERE expires<?", "DELETE FROM tg_launches WHERE task IN ('','discarded') AND expires<?"} {
 		if _, err = tx.ExecContext(ctx, q, b.now().Unix()); err != nil {
 			return err
 		}
@@ -193,10 +201,28 @@ func (b *Bot) bindLaunch(ctx context.Context, tx *sql.Tx, actor, group, id, task
 	if err != nil {
 		return err
 	}
+	var preview int64
+	err = tx.QueryRowContext(ctx, "SELECT card FROM tg_preview_cards WHERE launch=? AND chat=?", id, tg).Scan(&preview)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM tg_preview_cards WHERE launch=?", id); err != nil {
+		return err
+	}
+	if group != "" && preview > 0 {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO tg_delivery(task,actor,tgid,chat,thread,card,kind) VALUES(?,?,?,?,0,?,'monitor')`, task, actor, tg, tg, preview); err != nil {
+			return err
+		}
+	}
 	if group == "" {
+		if chat < 0 {
+			card = 0
+		}
 		chat = tg
 		thread = 0
-		card = 0
+		if preview > 0 {
+			card = preview
+		}
 	}
 	kind := "private"
 	if group != "" {
@@ -205,7 +231,7 @@ func (b *Bot) bindLaunch(ctx context.Context, tx *sql.Tx, actor, group, id, task
 	_, err = tx.ExecContext(ctx, `INSERT INTO tg_delivery(task,actor,tgid,chat,thread,card,kind) VALUES(?,?,?,?,?,?,?)`, task, actor, tg, chat, thread, card, kind)
 	return err
 }
-func (b *Bot) chooseGroup(ctx context.Context, l launch, kind string) error {
+func (b *Bot) chooseGroup(ctx context.Context, l launch, kind, recipient string) error {
 	group := strconv.FormatInt(l.Chat, 10)
 	if _, err := b.ctrl.RequireGroup(ctx, l.Actor, group, false); err != nil {
 		return b.edit(ctx, l.Chat, l.Card, "群入口不可用，请重新核对成员权限。", nil)
@@ -228,6 +254,16 @@ func (b *Bot) chooseGroup(ctx context.Context, l launch, kind string) error {
 	}
 	if chosen != l.ID || task != "" {
 		return nil
+	}
+	if strings.HasPrefix(recipient, "source_") {
+		return b.acceptGroupSource(ctx, l, recipient)
+	}
+	if recipient != "" {
+		tg, err := strconv.ParseInt(recipient, 10, 64)
+		if err != nil {
+			return err
+		}
+		return b.inviteCard(ctx, l, tg)
 	}
 	name, err := b.botName(ctx)
 	if err != nil {

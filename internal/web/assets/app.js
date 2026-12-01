@@ -52,7 +52,13 @@ function icon(key) {
   n.append(p);
   return n;
 }
+const bookmarkKeys = { task: "report", draft: "draft", rule: "rule" };
 function parseRoute() {
+  if (!location.hash) {
+    const params = new URL(location.href).searchParams;
+    for (const [kind, key] of Object.entries(bookmarkKeys))
+      if (params.has(key)) return [kind, params.get(key)];
+  }
   const match = location.hash.slice(1).split("/");
   let id = "";
   try {
@@ -64,32 +70,64 @@ function paintNav(page) {
   const options = ["home", "new", "history", "rules", "usage", "account"];
   if (state.group ? canManageGroup : state.account.role === "admin")
     options.push("admin");
-  $("#nav").replaceChildren(
-    ...options.map((k) =>
-      el(
-        "a",
-        {
-          class: "nav-link",
-          href: "#" + k,
-          "aria-current":
-            page === k ||
-            (k === "history" && page === "task") ||
-            (k === "new" && ["draft", "rule"].includes(page))
-              ? "page"
-              : null,
-        },
-        icon(k),
-        names[k],
-      ),
-    ),
+  const nav = $("#nav");
+  const makeLink = (k) =>
+    el(
+      "a",
+      {
+        class: "nav-link",
+        href: "#" + k,
+        "aria-current":
+          page === k ||
+          (k === "history" && page === "task") ||
+          (k === "new" && ["draft", "rule"].includes(page))
+            ? "page"
+            : null,
+      },
+      icon(k),
+      names[k],
+    );
+  const extra = el("div", { id: "nav-extra" }, options.slice(3).map(makeLink));
+  const more = el(
+    "button",
+    {
+      type: "button",
+      id: "nav-more",
+      class: "nav-link",
+      "aria-expanded": "false",
+      "aria-controls": "nav-extra",
+    },
+    el("span", { "aria-hidden": "true" }, "•••"),
+    "更多",
   );
+  more.addEventListener("click", () => {
+    const open = more.getAttribute("aria-expanded") !== "true";
+    more.setAttribute("aria-expanded", String(open));
+    if (open) extra.querySelector("a")?.focus();
+  });
+  if (extra.querySelector('[aria-current="page"]'))
+    more.classList.add("current");
+  nav.replaceChildren(...options.slice(0, 3).map(makeLink), more, extra);
   $("#crumb").textContent = names[page] || names.home;
-  document.title = names[page] + " · 听潮";
+  document.title = names[page] + " · 汐音";
   if (bridge?.isVersionAtLeast?.("6.1")) {
     if (page === "home") bridge.BackButton?.hide();
     else bridge.BackButton?.show();
   }
 }
+function closeMore(restoreFocus = false) {
+  const more = $("#nav-more");
+  if (more?.getAttribute("aria-expanded") !== "true") return;
+  more.setAttribute("aria-expanded", "false");
+  if (restoreFocus) more.focus();
+}
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeMore(true);
+});
+document.addEventListener("click", (event) => {
+  if (!event.target.closest("#nav") || event.target.closest("#nav a"))
+    closeMore();
+});
 function selectGroup() {
   const s = $("#scope");
   s.replaceChildren(
@@ -118,14 +156,21 @@ async function loadGroups() {
   selectGroup();
   await groupPermissions();
 }
-function writeScope(group, path) {
+function writeScope(group, path, bookmark) {
   const url = new URL(location.href);
   if (group) url.searchParams.set("group_id", group);
   else url.searchParams.delete("group_id");
+  if (path || url.hash || bookmark) {
+    for (const key of Object.values(bookmarkKeys)) url.searchParams.delete(key);
+  }
   if (path) url.hash = path;
-  window.history.replaceState(null, "", url);
+  if (bookmark) {
+    url.hash = "";
+    url.searchParams.set(bookmark.key, bookmark.number);
+  }
+  window.history.replaceState(bookmark ? window.history.state : null, "", url);
 }
-async function restoreScope(group, page, signal) {
+async function restoreScope(group, page, signal, bookmark) {
   if (group && !state.groups.some((g) => g.id === group))
     throw Error("此账号没有对应群空间的访问权限。");
   if (state.group !== group) {
@@ -135,7 +180,7 @@ async function restoreScope(group, page, signal) {
     await groupPermissions();
     if (signal.aborted) return;
   }
-  writeScope(group);
+  writeScope(group, null, bookmark);
   paintNav(page);
 }
 async function render() {
@@ -143,28 +188,29 @@ async function render() {
   renderController?.abort();
   const ac = new AbortController();
   renderController = ac;
-  const [path, id] = parseRoute();
-  if (
-    state.launch &&
-    path !== "new" &&
-    !(path === "draft" && state.launch.draft_id === id)
-  )
-    state.launch = null;
+  const [path, key] = parseRoute();
+  let id = key;
+  if (state.launch && path !== "new" && path !== "draft") state.launch = null;
   paintNav(path);
   const target = $("#content");
   target.setAttribute("aria-busy", "true");
   try {
-    let resource;
-    if (path === "task" || path === "draft")
-      resource = await api(
-        (path === "task" ? "/v1/tasks/" : "/v1/drafts/") + enc(id),
-        { signal: ac.signal },
-      );
+    let resource, bookmark;
+    if (Object.hasOwn(bookmarkKeys, path)) {
+      const resolved = await api("/v1/workspace/" + path + "/" + enc(key), {
+        signal: ac.signal,
+      });
+      resource = resolved.resource;
+      id = resource.task_id || resource.draft_id || resource.id;
+      if (path === "draft" && state.launch && state.launch.draft_id !== id)
+        state.launch = null;
+      bookmark = { key: bookmarkKeys[path], number: resolved.number };
+    }
     const group = resource
       ? resource.group_id || ""
       : new URL(location.href).searchParams.get("group_id") || "";
     if (ac.signal.aborted) return;
-    await restoreScope(group, path, ac.signal);
+    await restoreScope(group, path, ac.signal, bookmark);
     if (ac.signal.aborted) return;
     const canSave = !group || canManageGroup;
     let nodes;
@@ -188,7 +234,7 @@ async function render() {
         nodes = await usagePage(ac.signal);
         break;
       case "task":
-        nodes = await detail(id, resource, ac.signal);
+        nodes = await detail(id, resource, ac.signal, bookmark.number);
         break;
       case "account":
         nodes = await account();
@@ -257,11 +303,11 @@ async function enter(start = "", miniCSRF = "") {
   $("#initial").hidden = true;
   $("#workspace").hidden = false;
   $("#user-name").textContent =
-    state.account.name || state.account.username || state.account.id;
+    state.account.name || state.account.username || "Telegram 用户";
   $("#role-label").textContent =
     state.account.role === "admin" ? "实例管理员" : "成员";
   $("#avatar").textContent =
-    Array.from($("#user-name").textContent)[0]?.toUpperCase() || "听";
+    Array.from($("#user-name").textContent)[0]?.toUpperCase() || "汐";
   if (path) window.history.replaceState(null, "", "#" + path);
   await render();
 }
@@ -305,9 +351,7 @@ async function boot() {
           const [p] = parseRoute();
           route(p === "task" ? "history" : "home");
         });
-      const savedRoute = /^(task|draft)\/[A-Za-z0-9_-]+$/.test(
-        location.hash.slice(1),
-      );
+      const savedRoute = ["task", "draft"].includes(parseRoute()[0]);
       await enter(savedRoute ? "" : auth.start_param, auth.csrf_token);
     } catch (e) {
       state.account = null;
@@ -378,9 +422,22 @@ $(".skip").addEventListener("click", (e) => {
   $("#content").focus();
 });
 $("#logout").addEventListener("click", logout);
+$("#content").addEventListener("click", event => {
+  const link = event.target.closest("a");
+  if (!link || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const url = new URL(link.href);
+  if (url.origin !== location.origin || url.pathname !== location.pathname || !Object.values(bookmarkKeys).some(key => url.searchParams.has(key)) || url.hash) return;
+  event.preventDefault();
+  window.history.pushState(null,"",url);
+  window.scrollTo(0,0);
+  render();
+});
 window.addEventListener("hashchange", () => {
   window.scrollTo(0, 0);
   render();
+});
+window.addEventListener("popstate", () => {
+  if (!location.hash) render();
 });
 window.addEventListener("tide-refresh", render);
 window.addEventListener("tide-logout", logout);

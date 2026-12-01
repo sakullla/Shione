@@ -19,6 +19,7 @@ import {
   state,
   enc,
   route,
+  openBookmark,
   reload,
   show,
   link,
@@ -35,16 +36,64 @@ function numberField(label, key, value, extra = {}) {
   return field(label, input(key, "number", value ?? "", { min: 0, ...extra }));
 }
 
+function steps(current) {
+  return el(
+    "ol",
+    { class: "wizard-steps", "aria-label": "新建测试步骤" },
+    ["导入节点", "选择检测", "确认测试"].map((label, index) =>
+      el(
+        "li",
+        {
+          "aria-current": index === current ? "step" : null,
+          class: index < current ? "done" : "",
+        },
+        el(
+          "span",
+          { "aria-hidden": "true" },
+          index < current ? "✓" : index + 1,
+        ),
+        label,
+      ),
+    ),
+  );
+}
+function rememberDraft(p, step, rule) {
+  const url = new URL(location.href);
+  const number = p.draft_number || url.searchParams.get("draft");
+  if (!number) return;
+  url.hash = "";
+  url.searchParams.delete("rule");
+  url.searchParams.delete("report");
+  url.searchParams.set("draft", number);
+  history.replaceState({ step, rule: rule?.id, draft: p.draft_id }, "", url);
+}
+function focusStep(root) {
+  const heading = root.querySelector("h2");
+  if (root.isConnected && heading) {
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+    root.scrollIntoView({ block: "start" });
+  }
+}
+
 export async function wizard({ draft, rule = "", canSave, signal } = {}) {
   if (draft) {
-    const available = await api(
-      "/v1/backends" +
-        (draft.group_id ? "?group_id=" + enc(draft.group_id) : ""),
-      { signal },
-    );
+    const saved = history.state?.draft === draft.draft_id ? history.state : {};
+    const query = draft.group_id ? "?group_id=" + enc(draft.group_id) : "";
+    const [available, rules] = await Promise.all([
+      api("/v1/backends" + query, { signal }),
+      saved.rule ? api("/v1/rules" + query, { signal }) : null,
+    ]);
+    const original = rules?.rules?.find((r) => r.id === saved.rule);
     return [
       head("确认测试", groupLabel(draft.group_id)),
-      editor(draft, true, available.backends || [], canSave),
+      editor(
+        draft,
+        saved.step !== "options",
+        available.backends || [],
+        canSave,
+        original,
+      ),
     ];
   }
   const groupID = state.launch?.group_id ?? state.group;
@@ -71,7 +120,6 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
   });
   const singleHTTP = (value) => /^https?:\/\/\S+$/i.test(value.trim());
   const addressKind = select("address_kind", [
-    ["", "选择地址用途"],
     ["subscription_url", "订阅地址（下载节点列表）"],
     ["share_links", "HTTP(S) 代理节点（直接解析）"],
   ]);
@@ -80,8 +128,37 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
   source.addEventListener("input", () => {
     addressField.hidden = !singleHTTP(source.value);
     addressKind.required = !addressField.hidden;
+    if (singleHTTP(source.value)) {
+      try {
+        const url = new URL(source.value.trim());
+        addressKind.value =
+          url.username || url.password ? "share_links" : "subscription_url";
+      } catch {
+        /* Leave the current choice for an incomplete address. */
+      }
+    }
   });
   const root = el("div", { class: "flow" });
+  const textField = field("订阅或节点配置", source);
+  const fileField = field(
+    "从设备导入文件",
+    file,
+    "支持 YAML、分享链接和 Base64 文本，最大 16 MiB。",
+  );
+  const paste = btn("粘贴内容", () => switchInput(false));
+  const upload = btn("选择文件", () => switchInput(true));
+  function switchInput(useFile) {
+    textField.hidden = source.disabled = useFile;
+    fileField.hidden = file.disabled = !useFile;
+    addressField.hidden = addressKind.disabled =
+      useFile || !singleHTTP(source.value);
+    paste.setAttribute("aria-pressed", String(!useFile));
+    upload.setAttribute("aria-pressed", String(useFile));
+  }
+  switchInput(false);
+  source.addEventListener("input", () => {
+    addressKind.disabled = addressField.hidden;
+  });
   const setup = form(
     async (data) => {
       const upload = data.get("file"),
@@ -126,24 +203,20 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
           backends: ids,
         });
       }
+      if (!root.isConnected || signal?.aborted) return;
+      rememberDraft(preview, "options", original);
       root.replaceChildren(editor(preview, false, backends, canSave, original));
+      focusStep(root);
     },
-    field("订阅或节点配置", source),
+    el(
+      "div",
+      { class: "segmented", role: "group", "aria-label": "输入方式" },
+      paste,
+      upload,
+    ),
+    textField,
     addressField,
-    field("从设备导入文件", file, "支持原生 YAML、分享链接、Base64 文本。"),
-    !rule &&
-      el(
-        "div",
-        { class: "field-grid" },
-        field(
-          "名称包含",
-          input("include", "text", "", { placeholder: "多个关键词用逗号分隔" }),
-        ),
-        field(
-          "名称排除",
-          input("exclude", "text", "", { placeholder: "可选" }),
-        ),
-      ),
+    fileField,
     !rule &&
       el(
         "fieldset",
@@ -178,7 +251,13 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
       link("返回工作台", "home"),
     ),
   );
-  root.append(panel(rule ? "按规则导入" : "导入测试节点", setup));
+  if (!rule && !available.length) {
+    setup.querySelector('button[type="submit"]').disabled = true;
+    setup.append(
+      note("暂时没有在线的执行位置。可以切换资源空间，或稍后再试。"),
+    );
+  }
+  root.append(steps(0), panel(rule ? "按规则导入" : "导入测试节点", setup));
   return [
     head(
       "新建测试",
@@ -243,6 +322,7 @@ function editor(preview, restored, allBackends, canSave, original) {
     ];
   }
   function settings(p) {
+    rememberDraft(p, "options", original);
     const offered = p.selection?.offered || [],
       chosen = new Set(p.selection?.selected || []);
     const opts = offered.filter((i) => i.enabled),
@@ -252,13 +332,64 @@ function editor(preview, restored, allBackends, canSave, original) {
     const selectedBackends = p.selected_backends?.length
       ? p.selected_backends
       : (p.backends || []).map((b) => b.id);
-    const checkboxes = el(
-      "div",
-      { class: "check-list" },
-      offered.map((i) =>
-        check("items", i.label || i.id, chosen.has(i.id), i.id, !i.enabled),
-      ),
-    );
+    const categories = {
+      connectivity: "连通性",
+      bandwidth: "带宽测速",
+      topology: "网络拓扑",
+      service: "服务可用性",
+      script: "扩展脚本",
+    };
+    const checkboxes = el("div", { class: "item-groups" });
+    const groupItems = new Map();
+    for (const item of opts) {
+      const key = categories[item.category] || "其他检测";
+      if (!groupItems.has(key)) groupItems.set(key, []);
+      groupItems
+        .get(key)
+        .push(
+          check(
+            "items",
+            item.label || "扩展检测",
+            chosen.has(item.id),
+            item.id,
+          ),
+        );
+    }
+    for (const [title, controls] of groupItems)
+      checkboxes.append(
+        el(
+          "fieldset",
+          {},
+          el("legend", {}, title),
+          el("div", { class: "check-list" }, controls),
+        ),
+      );
+    const unavailable = offered.filter((item) => !item.enabled);
+    if (unavailable.length)
+      checkboxes.append(
+        el(
+          "details",
+          {},
+          el("summary", {}, "当前执行位置未提供的项目 · " + unavailable.length),
+          el(
+            "p",
+            { class: "muted" },
+            unavailable.map((item) => item.label || "扩展检测").join("、"),
+          ),
+        ),
+      );
+    const count = el("output", {
+      class: "selection-total",
+      "aria-live": "polite",
+    });
+    const updateCount = () => {
+      count.textContent =
+        "已选 " +
+        checkboxes.querySelectorAll("input:checked:not(:disabled)").length +
+        " 项";
+    };
+    checkboxes.addEventListener("change", updateCount);
+    updateCount();
     const per = p.per_node_limit;
     const edit = form(
       async (data) => {
@@ -291,7 +422,7 @@ function editor(preview, restored, allBackends, canSave, original) {
           changes.per_node_limit = { download_bytes: dl, upload_bytes: ul };
         }
         const next = await withDraft(() => post("/v1/preview", changes));
-        if (next) confirm(next);
+        if (next && root.isConnected) confirm(next);
       },
       el(
         "div",
@@ -330,16 +461,31 @@ function editor(preview, restored, allBackends, canSave, original) {
         el(
           "div",
           { class: "actions" },
-          light.length &&
+          light.length > 0 &&
             btn("轻量连通性检查", () => {
               for (const n of checkboxes.querySelectorAll("input"))
                 n.checked = light.some((i) => i.id === n.value);
+              updateCount();
             }),
+          ...["topology", "service"]
+            .filter((category) => opts.some((i) => i.category === category))
+            .map((category) =>
+              btn(categories[category], () => {
+                const selected = new Set(
+                  opts.filter((i) => i.category === category).map((i) => i.id),
+                );
+                for (const n of checkboxes.querySelectorAll("input"))
+                  n.checked = selected.has(n.value);
+                updateCount();
+              }),
+            ),
           btn("选择全部可用项", () => {
             for (const n of checkboxes.querySelectorAll("input"))
               n.checked = !n.disabled;
+            updateCount();
           }),
         ),
+        count,
         checkboxes,
       ),
       el(
@@ -388,7 +534,8 @@ function editor(preview, restored, allBackends, canSave, original) {
         discardActions(p),
       ),
     );
-    root.replaceChildren(summary(p), panel("调整检测条件", edit));
+    root.replaceChildren(steps(1), panel("调整检测条件", edit), summary(p));
+    focusStep(root);
   }
   function summary(p) {
     const labels = new Map(
@@ -422,7 +569,10 @@ function editor(preview, restored, allBackends, canSave, original) {
       (p.warnings || []).map((x) => note(x)),
       (p.restrictions || []).map((x) => note("执行能力限制 · " + x)),
       (p.unavailable || []).length > 0 &&
-        note("当前后端无法执行：" + p.unavailable.join("、")),
+        note(
+          "当前后端无法执行：" +
+            p.unavailable.map((id) => labels.get(id) || "扩展检测").join("、"),
+        ),
       capabilities.length > 0 &&
         el(
           "details",
@@ -457,6 +607,7 @@ function editor(preview, restored, allBackends, canSave, original) {
     );
   }
   function confirm(p) {
+    rememberDraft(p, "confirm", original);
     const est = p.estimate || {},
       remain = p.usage?.remaining || {};
     const chosen = new Set(p.selection?.selected || []),
@@ -514,8 +665,7 @@ function editor(preview, restored, allBackends, canSave, original) {
           );
           if (!result) return;
           state.launch = null;
-          show("任务已受理。");
-          route("task/" + enc(result.task_id));
+          openBookmark("report",result.report_number);
         } catch (e) {
           if (e.status === 409) {
             const fresh = await withDraft(() =>
@@ -534,11 +684,14 @@ function editor(preview, restored, allBackends, canSave, original) {
       !!p.restrictions?.length ||
       !!p.unavailable?.length;
     root.replaceChildren(
-      summary(p),
+      steps(2),
       panel(
         "提交前确认",
         note(
-          "使用" +
+          (p.filtered || 0) +
+            " 个节点 · " +
+            chosen.size +
+            " 项检测 · 使用" +
             (p.group_id ? "群「" + groupLabel(p.group_id) + "」" : "我的") +
             "额度",
         ),
@@ -576,7 +729,9 @@ function editor(preview, restored, allBackends, canSave, original) {
             saveRule,
           ),
       ),
+      summary(p),
     );
+    focusStep(root);
   }
   if (restored) confirm(preview);
   else settings(preview);

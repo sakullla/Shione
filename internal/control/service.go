@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/tideecho/tideecho/internal/netinfo"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -48,6 +50,7 @@ type Config struct {
 
 // Controller is the control service. It is safe for concurrent use.
 type Controller struct {
+	geo                   netinfo.Databases
 	continuationBinder    ContinuationBinder
 	continuationDiscarder ContinuationDiscarder
 	activeDispatch        sync.Map
@@ -88,7 +91,12 @@ func New(cfg Config) (*Controller, error) {
 	if now == nil {
 		now = time.Now
 	}
-	c := &Controller{
+	geo, e := netinfo.Open(os.Getenv("SHIONE_COUNTRY_MMDB"), os.Getenv("SHIONE_ASN_MMDB"))
+	if e != nil {
+		_ = store.Close()
+		return nil, e
+	}
+	c := &Controller{geo: geo,
 		store: store, cfg: cfg, now: now,
 		executors: map[string]*executorLease{},
 		taskLocks: map[string]*sync.Mutex{},
@@ -378,13 +386,13 @@ var backendTargetPurposes = map[string]bool{
 	"download":   true,
 	"upload":     true,
 	"entry_echo": true,
-	"exit_echo":  true,
-	"udp_echo":   true,
-	"dns":        true,
-	"ip_risk":    true,
-	"speedtest":  true,
-	"ssh":        true,
-	"service":    true,
+	"exit_echo":  true, "exit_echo_v4": true, "exit_echo_v6": true,
+	"udp_echo":  true,
+	"dns":       true,
+	"ip_risk":   true,
+	"speedtest": true,
+	"ssh":       true,
+	"service":   true,
 }
 
 // validateBackendTargets rejects targets the engine would silently ignore. It
@@ -409,7 +417,7 @@ func redactFailure(failure *model.Failure) *model.Failure {
 		return nil
 	}
 	redacted := *failure
-	redacted.Message = importer.Redact(redacted.Message)
+	redacted.Message = netinfo.Mask(importer.Redact(redacted.Message))
 	return &redacted
 }
 
@@ -633,6 +641,33 @@ func (c *Controller) buildSelection(ctx context.Context, requested []string, bac
 	return selection, unavailable, nil
 }
 
+// AvailableInviteItems selects the topology measurements offered in this invitation's scope.
+func (c *Controller) AvailableInviteItems(ctx context.Context, actor, group, mode string) ([]string, error) {
+	backends, err := c.ScopedBackends(ctx, actor, group)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, b := range backends {
+		ids = append(ids, b.ID)
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	items := []string{engine.ItemNodeEntry, engine.ItemExitIP, engine.ItemExitV4, engine.ItemExitV6}
+	if mode == "check" {
+		items = []string{engine.ItemTCPPing, engine.ItemHTTP}
+		for _, spec := range engine.StaticSpecs() {
+			if spec.TestItem.Kind == model.MetricService {
+				items = append(items, spec.TestItem.ID)
+			}
+		}
+		items = append(items, engine.ItemDNSRegion, engine.ItemIPRisk)
+	}
+	s, _, err := c.buildSelection(ctx, items, ids)
+	return s.Selected, err
+}
+
 // backendItemAvailability resolves the union of targets declared by the
 // selected backends. The bool is false when availability cannot be decided:
 // no backend is selected, a backend is missing, or one of them is remote. A
@@ -813,10 +848,63 @@ func (c *Controller) enqueue(taskID string) {
 	}
 }
 
+func (c *Controller) backendNames(ctx context.Context, ids []string) map[string]string {
+	names := make(map[string]string, len(ids))
+	for index, id := range ids {
+		var label string
+		err := c.store.db.QueryRowContext(ctx, "SELECT json_extract(data,'$.name') FROM backends WHERE id=?", id).Scan(&label)
+		if err != nil || label == "" || label == id {
+			label = fmt.Sprintf("执行位置 %d", index+1)
+			if id == "local" {
+				label = "本机"
+			}
+		}
+		names[id] = netinfo.Mask(label)
+	}
+	return names
+}
+func testTitle(s model.ItemSelection) string {
+	categories := make(map[string]bool)
+	for _, id := range s.Selected {
+		if item, ok := s.Item(id); ok {
+			if len(s.Selected) == 1 && item.Label != "" {
+				return netinfo.Mask(item.Label)
+			}
+			categories[item.Category] = true
+		}
+	}
+	switch {
+	case categories["bandwidth"] && categories["service"]:
+		return "综合节点检测"
+	case categories["bandwidth"]:
+		return "节点测速"
+	case categories["service"] && categories["topology"]:
+		return "拓扑与服务检测"
+	case categories["service"]:
+		return "服务可用性检测"
+	case categories["topology"]:
+		return "网络拓扑检测"
+	case len(categories) == 1 && categories["connectivity"]:
+		return "连通性检测"
+	default:
+		return "节点检测"
+	}
+}
+func selectedLabels(selection model.ItemSelection) []string {
+	labels := make([]string, 0, len(selection.Selected))
+	for _, id := range selection.Selected {
+		label := "扩展检测"
+		if item, ok := selection.Item(id); ok && item.Label != "" {
+			label = item.Label
+		}
+		labels = append(labels, label)
+	}
+	return labels
+}
 func statusOf(rec *taskRecord) model.TaskStatus {
 	return model.TaskStatus{
-		TaskID: rec.Task.ID, GroupID: rec.GroupID, ActorID: rec.Task.UserID, CreatedAt: rec.Task.CreatedAt, State: rec.Task.State, Progress: rec.Task.Progress,
-		Failure: rec.Task.Failure, UpdatedAt: rec.Task.UpdatedAt,
+		ReportNumber: rec.ReportNumber, Title: testTitle(rec.Task.Selection), Backends: rec.Task.Backends, ItemLabels: selectedLabels(rec.Task.Selection), TaskID: rec.Task.ID, GroupID: rec.GroupID, ActorID: rec.Task.UserID, CreatedAt: rec.Task.CreatedAt, State: rec.Task.State, Progress: rec.Task.Progress,
+		Failure: publicFailure(rec.Task.Failure), UpdatedAt: rec.Task.UpdatedAt,
 	}
 }
 
@@ -829,7 +917,14 @@ func (c *Controller) Status(ctx context.Context, actorID, taskID string) (model.
 	if err != nil {
 		return model.TaskStatus{}, err
 	}
-	return statusOf(rec), nil
+	status := statusOf(rec)
+	status.BackendNames = c.backendNames(ctx, rec.Task.Backends)
+	if status.Progress.NodesTotal == 0 && len(rec.Nodes) > 0 {
+		status.Progress.NodesTotal = len(rec.Nodes)
+		expected := len(rec.Task.Selection.Selected) * len(rec.Task.Backends)
+		err = c.store.db.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT m.node_id FROM measurements m JOIN task_backends b ON m.task_id=b.task_id AND m.backend_id=b.backend_id WHERE m.task_id=? AND (m.attempt=b.attempt OR m.attempt=0) GROUP BY m.node_id HAVING count(*)=?)`, taskID, expected).Scan(&status.Progress.NodesDone)
+	}
+	return status, err
 }
 
 // Tasks lists the caller's tasks (all tasks for administrators).
@@ -857,18 +952,20 @@ func (c *Controller) Result(ctx context.Context, actorID, taskID string) (TaskRe
 	}
 	sortMeasurements(measurements, rec.Nodes, rec.Task.Selection, rec.Task.Backends)
 	nodeOrder := make([]string, len(rec.Nodes))
+	nodeProtocols := make(map[string]string, len(rec.Nodes))
 	nodeNames := make(map[string]string, len(rec.Nodes))
 	for i, node := range rec.Nodes {
 		nodeOrder[i] = node.InstanceID
 		nodeNames[node.InstanceID] = node.Name
+		nodeProtocols[node.InstanceID] = node.Protocol
 	}
 	keys, err := c.nodeKeys(ctx, rec)
 	if err != nil {
 		return TaskResult{}, err
 	}
-	result := TaskResult{NodeKeys: keys, ActorID: rec.Task.UserID, GroupID: rec.GroupID, CreatedAt: rec.Task.CreatedAt,
+	result := TaskResult{StartedAt: rec.Task.Progress.StartedAt, NodeKeys: keys, ActorID: rec.Task.UserID, GroupID: rec.GroupID, CreatedAt: rec.Task.CreatedAt,
 		ResultSet: model.ResultSet{
-			TaskID: taskID, State: rec.Task.State, NodeOrder: nodeOrder, NodeNames: nodeNames,
+			BackendNames: c.backendNames(ctx, rec.Task.Backends), TaskID: taskID, State: rec.Task.State, NodeOrder: nodeOrder, NodeNames: nodeNames, NodeProtocols: nodeProtocols,
 			SelectedItems: append([]string(nil), rec.Task.Selection.Selected...),
 			Backends:      append([]string(nil), rec.Task.Backends...),
 			Selection:     rec.Task.Selection,
@@ -884,6 +981,7 @@ func (c *Controller) Result(ctx context.Context, actorID, taskID string) (TaskRe
 		}
 		result.BackendRuns = append(result.BackendRuns, run)
 	}
+	c.publicResult(&result, rec.Nodes)
 	return result, nil
 }
 
@@ -1275,7 +1373,17 @@ func (c *Controller) aggregateTaskLocked(ctx context.Context, taskID string) err
 	}
 	selected := rec.Task.Selection.Selected
 	plannedPerBackend := len(rec.Nodes) * len(selected)
-	progress := model.Progress{}
+	progress := model.Progress{StartedAt: rec.Task.Progress.StartedAt, NodesTotal: len(rec.Nodes)}
+	byNode := make(map[string]int, len(rec.Nodes))
+	for _, m := range measurements {
+		byNode[m.NodeID]++
+	}
+	expected := len(selected) * len(rec.Task.Backends)
+	for _, node := range rec.Nodes {
+		if expected > 0 && byNode[node.InstanceID] == expected {
+			progress.NodesDone++
+		}
+	}
 	anyActive := false
 	anyStarted := false
 	anyResults := false
