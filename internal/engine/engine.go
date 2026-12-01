@@ -46,6 +46,13 @@ func (t Target) ValidURL() bool {
 // Config configures an Engine for one backend. Node and Targets come from
 // the backend configuration; BackendID is stamped on every measurement.
 type Config struct {
+	// PayloadLimit bounds each direction for one node. A nil limit uses the
+	// backend target caps. A zero directional limit forbids that transfer.
+	PayloadLimit *model.PayloadBytes
+	// PayloadRead observes positive increments as the transport consumes a body.
+	PayloadRead func(model.Direction, int64)
+	// Measured observes completed items, including failures, before the batch ends.
+	Measured  func(model.Measurement)
 	BackendID string
 	// Node is the dialer for the node under test. Run requires it; RunNode
 	// takes the path per call.
@@ -377,6 +384,9 @@ func (r *run) runItem(parent context.Context, item model.TestItem) (m model.Meas
 			m = fail(r.base(item), model.OwnerBackend, fmt.Sprintf("detector panic: %v", rec))
 		}
 		m = r.stamp(m, item)
+		if e.Config.Measured != nil {
+			e.Config.Measured(m)
+		}
 	}()
 	m = r.dispatch(ctx, item)
 	return m

@@ -24,6 +24,12 @@ const (
 // Direction describes the traffic direction of a measurement.
 type Direction string
 
+// PayloadBytes holds cumulative bandwidth-test payloads for a single attempt.
+type PayloadBytes struct {
+	DownloadBytes int64 `json:"download_bytes"`
+	UploadBytes   int64 `json:"upload_bytes"`
+}
+
 const (
 	DirectionNone      Direction = ""
 	DirectionDownload  Direction = "download"
@@ -84,10 +90,13 @@ type Stats struct {
 // Measurement is one stored observation. Zero values are valid results and
 // are distinguished from failures by Status and HasValue.
 type Measurement struct {
-	TaskID    string `json:"task_id"`
-	NodeID    string `json:"node_id"`
-	BackendID string `json:"backend_id"`
-	ItemID    string `json:"item_id"`
+	// PayloadBytes counts only the upload request or download response body.
+	// It remains available when a partially transferred measurement fails.
+	PayloadBytes int64  `json:"payload_bytes,omitempty"`
+	TaskID       string `json:"task_id"`
+	NodeID       string `json:"node_id"`
+	BackendID    string `json:"backend_id"`
+	ItemID       string `json:"item_id"`
 
 	Kind         MetricKind        `json:"kind"`
 	Unit         Unit              `json:"unit"`

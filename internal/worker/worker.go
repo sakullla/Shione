@@ -70,6 +70,8 @@ func (p Params) EngineConfig(cfg engine.Config) engine.Config {
 // snapshot; they can contain node credentials and must only travel to the
 // selected backend.
 type ExecRequest struct {
+	PerNodeLimit       *model.PayloadBytes   `json:"per_node_limit,omitempty"`
+	Deadline           time.Time             `json:"deadline,omitempty"`
 	TaskID             string                `json:"task_id"`
 	BackendID          string                `json:"backend_id"`
 	Attempt            int                   `json:"attempt"`
@@ -84,6 +86,8 @@ type ExecRequest struct {
 // backend could not execute at all (for example no nodes or an internal
 // error); per-node and per-item failures stay in Measurements.
 type ExecResult struct {
+	Usage        model.PayloadBytes  `json:"usage"`
+	Sequence     int64               `json:"sequence,omitempty"`
 	TaskID       string              `json:"task_id"`
 	BackendID    string              `json:"backend_id"`
 	Attempt      int                 `json:"attempt"`
@@ -100,6 +104,10 @@ const (
 	ExecRunning   ExecState = "running"
 	ExecCompleted ExecState = "completed"
 	ExecFailed    ExecState = "failed"
+	ExecCanceled  ExecState = "canceled"
+	// ExecInterrupted means admission is durable but final usage is uncertain.
+	// Keep the reservation and reconcile this attempt without rerunning it.
+	ExecInterrupted ExecState = "interrupted"
 	// ExecUnknown means the executor cannot observe the attempt (for example a
 	// control service that restarted after a local run). The control service
 	// may retry with a new attempt.
@@ -113,6 +121,21 @@ type ExecStatus struct {
 	Result    *ExecResult    `json:"result,omitempty"`
 	Failure   *model.Failure `json:"failure,omitempty"`
 	UpdatedAt time.Time      `json:"updated_at"`
+}
+
+// Capabilities reports the execution guarantees available on a backend.
+type Capabilities struct {
+	Durable      bool `json:"durable"`
+	Cancellation bool `json:"cancellation"`
+	Metered      bool `json:"metered"`
+}
+
+// ManagedExecutor admits an attempt independently of the caller's connection.
+type ManagedExecutor interface {
+	Executor
+	Start(context.Context, ExecRequest) (ExecStatus, error)
+	Cancel(context.Context, string, string, int) (ExecStatus, error)
+	Capabilities(context.Context) (Capabilities, error)
 }
 
 // Executor runs and reports task attempts on one backend.

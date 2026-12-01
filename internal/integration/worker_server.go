@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -35,6 +36,9 @@ func NewWorkerServer(executor worker.Executor, token string) http.Handler {
 	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("POST /run", s.run)
 	mux.HandleFunc("GET /status", s.status)
+	mux.HandleFunc("GET /capabilities", s.capabilities)
+	mux.HandleFunc("POST /start", s.start)
+	mux.HandleFunc("POST /cancel", s.cancel)
 	return mux
 }
 
@@ -52,7 +56,9 @@ func (s *workerServer) run(w http.ResponseWriter, r *http.Request) {
 		writeWorkerError(w, http.StatusBadRequest, "invalid request: "+importer.Redact(err.Error()))
 		return
 	}
-	result, err := s.executor.Run(r.Context(), req)
+	// Preserve the synchronous v1 response while an accepted operation can
+	// finish and be recovered after the HTTP client disconnects.
+	result, err := s.executor.Run(context.WithoutCancel(r.Context()), req)
 	if err != nil {
 		writeWorkerError(w, http.StatusInternalServerError, importer.Redact(err.Error()))
 		return
@@ -67,7 +73,9 @@ func (s *workerServer) run(w http.ResponseWriter, r *http.Request) {
 		result.Attempt = req.Attempt
 	}
 	if result.Failure != nil {
-		result.Failure.Message = importer.Redact(result.Failure.Message)
+		failure := *result.Failure
+		failure.Message = importer.Redact(failure.Message)
+		result.Failure = &failure
 	}
 	writeWorkerJSON(w, http.StatusOK, result)
 }
@@ -86,6 +94,69 @@ func (s *workerServer) status(w http.ResponseWriter, r *http.Request) {
 	status, err := s.executor.Status(r.Context(), query.Get("task_id"), query.Get("backend_id"), attempt)
 	if err != nil {
 		writeWorkerError(w, http.StatusInternalServerError, importer.Redact(err.Error()))
+		return
+	}
+	writeWorkerJSON(w, http.StatusOK, status)
+}
+
+func (s *workerServer) managed(w http.ResponseWriter, r *http.Request) worker.ManagedExecutor {
+	if !s.authorized(r) {
+		writeWorkerError(w, http.StatusUnauthorized, "invalid worker token")
+		return nil
+	}
+	executor, ok := s.executor.(worker.ManagedExecutor)
+	if !ok {
+		writeWorkerError(w, http.StatusNotFound, "worker management unavailable")
+		return nil
+	}
+	return executor
+}
+
+func (s *workerServer) capabilities(w http.ResponseWriter, r *http.Request) {
+	executor := s.managed(w, r)
+	if executor == nil {
+		return
+	}
+	caps, err := executor.Capabilities(r.Context())
+	if err != nil {
+		writeWorkerError(w, http.StatusServiceUnavailable, "worker journal unavailable")
+		return
+	}
+	writeWorkerJSON(w, http.StatusOK, caps)
+}
+
+func (s *workerServer) start(w http.ResponseWriter, r *http.Request) {
+	executor := s.managed(w, r)
+	if executor == nil {
+		return
+	}
+	var req worker.ExecRequest
+	if err := decodeWorkerJSON(r, &req); err != nil {
+		writeWorkerError(w, http.StatusBadRequest, "invalid execution request")
+		return
+	}
+	status, err := executor.Start(r.Context(), req)
+	if err != nil {
+		writeWorkerError(w, http.StatusBadRequest, importer.Redact(err.Error()))
+		return
+	}
+	writeWorkerJSON(w, http.StatusAccepted, status)
+}
+
+func (s *workerServer) cancel(w http.ResponseWriter, r *http.Request) {
+	executor := s.managed(w, r)
+	if executor == nil {
+		return
+	}
+	query := r.URL.Query()
+	attempt, err := strconv.Atoi(query.Get("attempt"))
+	if err != nil || attempt <= 0 {
+		writeWorkerError(w, http.StatusBadRequest, "invalid attempt")
+		return
+	}
+	status, err := executor.Cancel(r.Context(), query.Get("task_id"), query.Get("backend_id"), attempt)
+	if err != nil {
+		writeWorkerError(w, http.StatusBadRequest, importer.Redact(err.Error()))
 		return
 	}
 	writeWorkerJSON(w, http.StatusOK, status)

@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/model"
@@ -30,6 +31,7 @@ const speedSampleInterval = time.Second
 type speedMeter struct {
 	direction model.Direction
 	clock     Clock
+	onRead    func(model.Direction, int64)
 	maxBytes  int64
 	deadline  time.Duration
 	start     time.Time
@@ -58,6 +60,9 @@ func newSpeedMeter(clock Clock, direction model.Direction, maxBytes int64, secon
 func (m *speedMeter) add(n int) bool {
 	now := m.clock.Now()
 	m.total += int64(n)
+	if m.onRead != nil {
+		m.onRead(m.direction, int64(n))
+	}
 	m.windowSize += int64(n)
 	for !now.Before(m.next) {
 		m.samples = append(m.samples, model.Sample{Offset: m.next.Sub(m.start), Value: windowMbps(m.windowSize, speedSampleInterval)})
@@ -133,6 +138,12 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) model.Measur
 	if maxBytes <= 0 {
 		maxBytes = DefaultDownloadBytes
 	}
+	if limits := r.engine.Config.PayloadLimit; limits != nil {
+		maxBytes = min(maxBytes, limits.DownloadBytes)
+	}
+	if maxBytes <= 0 {
+		return fail(r.base(item), model.OwnerInput, "download payload limit exhausted")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.URL, nil)
 	if err != nil {
 		return fail(r.base(item), model.OwnerInput, err.Error())
@@ -143,6 +154,8 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) model.Measur
 	client := r.path.HTTPClient(transferTimeout(r.engine.Config.DownloadSeconds))
 	defer client.CloseIdleConnections()
 	meter := newSpeedMeter(r.engine.Config.Clock, model.DirectionDownload, maxBytes, r.engine.Config.DownloadSeconds)
+	meter.onRead = r.engine.Config.PayloadRead
+	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := client.Do(req)
 	if err != nil {
 		return transferError(r.base(item), err, model.DirectionDownload)
@@ -157,7 +170,7 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) model.Measur
 	}
 	chunk := make([]byte, 32<<10)
 	for {
-		n, readErr := resp.Body.Read(chunk)
+		n, readErr := resp.Body.Read(chunk[:min(int64(len(chunk)), maxBytes-meter.total)])
 		if n > 0 {
 			keep := meter.add(n)
 			if !keep {
@@ -168,10 +181,9 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) model.Measur
 			break
 		}
 		if readErr != nil {
-			if ctx.Err() != nil {
-				break
-			}
-			return transferError(r.base(item), readErr, model.DirectionDownload)
+			m := transferError(r.base(item), readErr, model.DirectionDownload)
+			m.PayloadBytes = meter.total
+			return m
 		}
 	}
 	elapsed := r.engine.Config.Clock.Now().Sub(meter.start)
@@ -182,6 +194,7 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) model.Measur
 	m := okValue(r.base(item), avg)
 	m.Samples = meter.samples
 	m.Stats = &st
+	m.PayloadBytes = meter.total
 	m.Message = speedNote(model.DirectionDownload, meter.total, elapsed)
 	return m
 }
@@ -199,7 +212,14 @@ func uploadItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 	if maxBytes <= 0 {
 		maxBytes = DefaultUploadBytes
 	}
+	if limits := r.engine.Config.PayloadLimit; limits != nil {
+		maxBytes = min(maxBytes, limits.UploadBytes)
+	}
+	if maxBytes <= 0 {
+		return fail(r.base(item), model.OwnerInput, "upload payload limit exhausted")
+	}
 	meter := newSpeedMeter(r.engine.Config.Clock, model.DirectionUpload, maxBytes, r.engine.Config.UploadSeconds)
+	meter.onRead = r.engine.Config.PayloadRead
 	// The duration cap must interrupt a slow peer too, so it is enforced by
 	// the request context and not only by the meter's byte counter.
 	reqCtx, cancel := context.WithTimeout(ctx, time.Duration(r.engine.Config.UploadSeconds)*speedSampleInterval)
@@ -209,7 +229,7 @@ func uploadItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 		return fail(r.base(item), model.OwnerInput, err.Error())
 	}
 	body := &meteredReader{meter: meter, reader: &bodyGenerator{remaining: maxBytes, seed: uploadPattern}}
-	req.Body = io.NopCloser(body)
+	req.Body = body
 	req.ContentLength = maxBytes
 	req.Header.Set("Content-Type", "application/octet-stream")
 	for name, value := range parseHeaderMap(target.HTTPHeader) {
@@ -223,6 +243,9 @@ func uploadItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 		status = resp.StatusCode
 		_ = resp.Body.Close()
 	}
+	// RoundTripper may close/read the request body after Do returns.
+	// Seal the reader before taking the final accounting snapshot.
+	_ = body.Close()
 	if err != nil && meter.total == 0 {
 		return transferError(r.base(item), err, model.DirectionUpload)
 	}
@@ -231,6 +254,7 @@ func uploadItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 	m := okValue(r.base(item), avg)
 	m.Samples = meter.samples
 	m.Stats = &st
+	m.PayloadBytes = meter.total
 	m.Message = speedNote(model.DirectionUpload, meter.total, elapsed)
 	switch {
 	case body.capped:
@@ -240,13 +264,13 @@ func uploadItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 	case err != nil && ctx.Err() != nil:
 		// The task context (cancel or task deadline) ended the upload, not the
 		// per-transfer duration cap.
-		m.Message += "; upload interrupted by task context: " + ctx.Err().Error()
+		m = transferError(m, ctx.Err(), model.DirectionUpload)
 	case err != nil && errors.Is(reqCtx.Err(), context.DeadlineExceeded):
 		m.Message += "; stopped at the duration cap"
 	case err != nil && isNodeError(err):
-		m.Message += "; upload ended: node connection failed"
+		m = transferError(m, err, model.DirectionUpload)
 	case err != nil:
-		m.Message += "; upload ended early: " + err.Error()
+		m = transferError(m, err, model.DirectionUpload)
 	}
 	if status >= 400 {
 		m.Status = model.StatusRestricted
@@ -270,9 +294,23 @@ type meteredReader struct {
 	meter  *speedMeter
 	reader *bodyGenerator
 	capped bool
+	mu     sync.Mutex
+	closed bool
+}
+
+func (m *meteredReader) Close() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.closed = true
+	return nil
 }
 
 func (m *meteredReader) Read(p []byte) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return 0, io.ErrClosedPipe
+	}
 	if m.capped {
 		return 0, errTransferCapped
 	}

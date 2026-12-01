@@ -184,7 +184,7 @@ func TestParamsEngineConfigMapsAllFields(t *testing.T) {
 	}
 }
 
-func TestLocalExecutorPrunesOlderAttemptStatus(t *testing.T) {
+func TestLocalExecutorRetainsPriorAttemptReceipt(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -221,8 +221,8 @@ func TestLocalExecutorPrunesOlderAttemptStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if old.State != ExecUnknown {
-		t.Fatalf("older attempt status = %q, want pruned unknown", old.State)
+	if old.State != ExecCompleted || old.Result == nil {
+		t.Fatalf("older attempt status = %q, want original receipt", old.State)
 	}
 	current, err := executor.Status(context.Background(), "task-prune", "backend-1", 2)
 	if err != nil {

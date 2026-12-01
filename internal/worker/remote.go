@@ -45,7 +45,52 @@ func NewRemoteExecutor(opts RemoteOptions) *RemoteExecutor {
 	return &RemoteExecutor{opts: opts}
 }
 
-var _ Executor = (*RemoteExecutor)(nil)
+var _ ManagedExecutor = (*RemoteExecutor)(nil)
+
+func (r *RemoteExecutor) Capabilities(ctx context.Context) (Capabilities, error) {
+	var caps Capabilities
+	err := r.do(ctx, http.MethodGet, "/capabilities", nil, &caps)
+	var response *remoteHTTPError
+	if errors.As(err, &response) && (response.code == http.StatusNotFound || response.code == http.StatusMethodNotAllowed) {
+		return Capabilities{}, nil
+	}
+	return caps, err
+}
+
+func (r *RemoteExecutor) Start(ctx context.Context, req ExecRequest) (ExecStatus, error) {
+	if req.BackendID == "" {
+		req.BackendID = r.opts.BackendID
+	}
+	var status ExecStatus
+	err := r.do(ctx, http.MethodPost, "/start", req, &status)
+	return status, err
+}
+
+func (r *RemoteExecutor) Cancel(ctx context.Context, taskID, backendID string, attempt int) (ExecStatus, error) {
+	var status ExecStatus
+	err := r.do(ctx, http.MethodPost, "/cancel?"+r.attemptQuery(taskID, backendID, attempt), nil, &status)
+	return status, err
+}
+
+func (r *RemoteExecutor) attemptQuery(taskID, backendID string, attempt int) string {
+	if backendID == "" {
+		backendID = r.opts.BackendID
+	}
+	query := url.Values{}
+	query.Set("task_id", taskID)
+	query.Set("backend_id", backendID)
+	query.Set("attempt", fmt.Sprint(attempt))
+	return query.Encode()
+}
+
+type remoteHTTPError struct {
+	code   int
+	detail string
+}
+
+func (e *remoteHTTPError) Error() string {
+	return fmt.Sprintf("remote backend returned HTTP %d: %s", e.code, e.detail)
+}
 
 // Run implements Executor.
 func (r *RemoteExecutor) Run(ctx context.Context, req ExecRequest) (ExecResult, error) {
@@ -77,12 +122,8 @@ func (r *RemoteExecutor) Status(ctx context.Context, taskID, backendID string, a
 	if r.opts.Endpoint == "" {
 		return ExecStatus{State: ExecUnknown, UpdatedAt: time.Now()}, errors.New("remote backend has no endpoint")
 	}
-	query := url.Values{}
-	query.Set("task_id", taskID)
-	query.Set("backend_id", backendID)
-	query.Set("attempt", fmt.Sprint(attempt))
 	var status ExecStatus
-	if err := r.do(ctx, http.MethodGet, "/status?"+query.Encode(), nil, &status); err != nil {
+	if err := r.do(ctx, http.MethodGet, "/status?"+r.attemptQuery(taskID, backendID, attempt), nil, &status); err != nil {
 		return ExecStatus{State: ExecUnknown, UpdatedAt: time.Now()}, err
 	}
 	if status.State == "" {
@@ -122,7 +163,7 @@ func (r *RemoteExecutor) do(ctx context.Context, method, path string, in, out an
 		return fmt.Errorf("read remote response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("remote backend returned HTTP %d: %s", resp.StatusCode, importer.Redact(clip(string(raw), 512)))
+		return &remoteHTTPError{resp.StatusCode, importer.Redact(clip(string(raw), 512))}
 	}
 	if out == nil {
 		return nil

@@ -2,9 +2,7 @@ package worker
 
 import (
 	"context"
-	"fmt"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -50,6 +48,8 @@ func (f *KernelPathFactory) Build(node model.ProxyNode) (engine.NodePath, func()
 // LocalOptions configures a LocalExecutor. Targets, BaseURL, Prober and Clock
 // belong to the backend deployment and are reused across tasks.
 type LocalOptions struct {
+	// StateDir is the restricted directory for the persistent attempt journal.
+	StateDir           string
 	BackendID          string
 	Targets            []engine.Target
 	BaseURL            string
@@ -66,8 +66,11 @@ type LocalOptions struct {
 type LocalExecutor struct {
 	opts LocalOptions
 
-	mu     sync.Mutex
-	active map[string]ExecStatus
+	mu      sync.Mutex
+	active  map[attemptID]*localAttempt
+	journal *attemptJournal
+	initErr error
+	closed  bool
 }
 
 // NewLocalExecutor returns a local executor.
@@ -78,30 +81,23 @@ func NewLocalExecutor(opts LocalOptions) *LocalExecutor {
 	if opts.MaxConcurrentNodes <= 0 {
 		opts.MaxConcurrentNodes = 1
 	}
-	return &LocalExecutor{opts: opts, active: map[string]ExecStatus{}}
+	journal, err := openJournal(opts.StateDir)
+	return &LocalExecutor{opts: opts, active: make(map[attemptID]*localAttempt), journal: journal, initErr: err}
 }
 
 var _ Executor = (*LocalExecutor)(nil)
 
-// Run implements Executor.
-func (e *LocalExecutor) Run(ctx context.Context, req ExecRequest) (ExecResult, error) {
-	if req.BackendID == "" {
-		req.BackendID = e.opts.BackendID
-	}
+// execute performs the admitted attempt through the engine.
+func (e *LocalExecutor) execute(ctx context.Context, req ExecRequest, progress *localAttempt) ExecResult {
 	result := ExecResult{TaskID: req.TaskID, BackendID: req.BackendID, Attempt: req.Attempt}
-	key := execKey(req.TaskID, req.BackendID, req.Attempt)
-	e.startAttempt(req.TaskID, req.BackendID, key)
-
 	selected := selectedItems(req.Selection)
 	if len(selected) == 0 {
 		result.Failure = backendFailure(req, "no_selected_items", "task has no selected test items")
-		e.setActive(key, ExecStatus{State: ExecFailed, Result: &result, Failure: result.Failure, UpdatedAt: time.Now()})
-		return result, nil
+		return result
 	}
 	if len(req.Nodes) == 0 {
 		result.Failure = backendFailure(req, "backend_no_nodes", "backend received no imported nodes")
-		e.setActive(key, ExecStatus{State: ExecFailed, Result: &result, Failure: result.Failure, UpdatedAt: time.Now()})
-		return result, nil
+		return result
 	}
 
 	concurrency := req.MaxConcurrentNodes
@@ -132,7 +128,7 @@ func (e *LocalExecutor) Run(ctx context.Context, req ExecRequest) (ExecResult, e
 				return
 			}
 			defer func() { <-sem }()
-			measurements, runs := e.runNode(ctx, req, node)
+			measurements, runs := e.runNode(ctx, req, node, progress)
 			nodeResults[i] = measurements
 			nodeRuns[i] = runs
 		}()
@@ -145,20 +141,18 @@ func (e *LocalExecutor) Run(ctx context.Context, req ExecRequest) (ExecResult, e
 	}
 	sortMeasurements(result.Measurements, req.Nodes, req.Selection)
 
-	state := ExecCompleted
 	if ctx.Err() != nil {
 		result.Failure = &model.Failure{
 			Code: "execution_canceled", Owner: model.OwnerTask,
 			Message: importer.Redact("execution canceled: " + ctx.Err().Error()),
 			TaskID:  req.TaskID, BackendID: req.BackendID,
 		}
-		state = ExecFailed
+
 	}
-	e.setActive(key, ExecStatus{State: state, Result: &result, Failure: result.Failure, UpdatedAt: time.Now()})
-	return result, nil
+	return result
 }
 
-func (e *LocalExecutor) runNode(ctx context.Context, req ExecRequest, node model.ProxyNode) ([]model.Measurement, []model.ScriptRun) {
+func (e *LocalExecutor) runNode(ctx context.Context, req ExecRequest, node model.ProxyNode, progress *localAttempt) ([]model.Measurement, []model.ScriptRun) {
 	path, release, err := e.opts.Paths.Build(node)
 	if err != nil {
 		return failedNodeMeasurements(req, node, err), nil
@@ -170,11 +164,14 @@ func (e *LocalExecutor) runNode(ctx context.Context, req ExecRequest, node model
 	}()
 
 	cfg := engine.Config{
-		BackendID: req.BackendID,
-		Targets:   e.opts.Targets,
-		Prober:    e.opts.Prober,
-		BaseURL:   e.opts.BaseURL,
-		Clock:     e.opts.Clock,
+		PayloadLimit: req.PerNodeLimit,
+		PayloadRead:  progress.recordBytes,
+		Measured:     progress.recordMeasurement,
+		BackendID:    req.BackendID,
+		Targets:      e.opts.Targets,
+		Prober:       e.opts.Prober,
+		BaseURL:      e.opts.BaseURL,
+		Clock:        e.opts.Clock,
 	}
 	// Apply the task snapshot parameters (latency sample count, bandwidth
 	// duration and the three timeout limits) so execution matches the stored
@@ -262,81 +259,4 @@ func sortMeasurements(list []model.Measurement, nodes []model.ProxyNode, selecti
 		}
 		return ii < ij
 	})
-}
-
-// Status implements Executor. A local attempt is observable only while this
-// process owns it; after a restart it is unknown and control retries.
-func (e *LocalExecutor) Status(ctx context.Context, taskID, backendID string, attempt int) (ExecStatus, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	status, ok := e.active[execKey(taskID, backendID, attempt)]
-	if !ok {
-		return ExecStatus{State: ExecUnknown, UpdatedAt: time.Now()}, nil
-	}
-	return status, nil
-}
-
-func (e *LocalExecutor) setActive(key string, status ExecStatus) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.active[key] = status
-}
-
-// Bounds for the in-process attempt bookkeeping. A long-running control process
-// must not retain every completed attempt forever; the status of an attempt is
-// only needed while control verifies a run it does not have the result for.
-const (
-	maxActiveStatuses     = 1024
-	activeStatusRetention = 6 * time.Hour
-)
-
-// startAttempt records a new attempt and prunes bookkeeping that can no longer
-// be observed: older attempts of the same task/backend are replaced by the new
-// one, expired terminal attempts are dropped, and the map is bounded.
-func (e *LocalExecutor) startAttempt(taskID, backendID, key string) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	prefix := taskID + "\x00" + backendID + "\x00"
-	now := time.Now()
-	for existing, status := range e.active {
-		if existing != key && strings.HasPrefix(existing, prefix) {
-			delete(e.active, existing)
-			continue
-		}
-		if terminalExecState(status.State) && !status.UpdatedAt.IsZero() && now.Sub(status.UpdatedAt) > activeStatusRetention {
-			delete(e.active, existing)
-		}
-	}
-	e.active[key] = ExecStatus{State: ExecRunning, UpdatedAt: now}
-	if len(e.active) < maxActiveStatuses {
-		return
-	}
-	// Drop the oldest terminal attempts first; a live running attempt is never
-	// removed here.
-	type expired struct {
-		key string
-		at  time.Time
-	}
-	var terminal []expired
-	for existing, status := range e.active {
-		if terminalExecState(status.State) {
-			terminal = append(terminal, expired{key: existing, at: status.UpdatedAt})
-		}
-	}
-	sort.Slice(terminal, func(i, j int) bool { return terminal[i].at.Before(terminal[j].at) })
-	target := maxActiveStatuses / 2
-	for _, entry := range terminal {
-		if len(e.active) <= target {
-			break
-		}
-		delete(e.active, entry.key)
-	}
-}
-
-func terminalExecState(state ExecState) bool {
-	return state == ExecCompleted || state == ExecFailed
-}
-
-func execKey(taskID, backendID string, attempt int) string {
-	return fmt.Sprintf("%s\x00%s\x00%d", taskID, backendID, attempt)
 }
