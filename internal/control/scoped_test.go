@@ -98,6 +98,9 @@ func (s *meteredStub) result() worker.ExecStatus {
 		r.Sequence = 1
 		r.Usage.DownloadBytes = 3
 	}
+	if s.req.Selection.IsSelected(engine.ItemUpload) && !s.req.Selection.IsSelected(engine.ItemDownload) {
+		r.Usage.UploadBytes, r.Usage.DownloadBytes = r.Usage.DownloadBytes, 0
+	}
 	if s.accepted != nil && !s.interrupted {
 		state = worker.ExecRunning
 	}
@@ -564,5 +567,140 @@ func TestRestartBetweenClaimCommitAndFirstStart(t *testing.T) {
 	usage, err := c.Usage(ctx, "alice", "")
 	if err != nil || usage.Reserved.DownloadBytes != 0 || usage.Used.DownloadBytes != 7 || usage.Used.Tasks != 1 || usage.PendingReconciliation != 0 {
 		t.Fatalf("usage %+v %v", usage, err)
+	}
+}
+
+func TestDirectionalBackendReservations(t *testing.T) {
+	for _, tc := range []struct {
+		item  string
+		limit model.PayloadBytes
+		quota GroupLimits
+	}{
+		{engine.ItemDownload, model.PayloadBytes{DownloadBytes: 2}, GroupLimits{Tasks: 1, DownloadBytes: 8}},
+		{engine.ItemUpload, model.PayloadBytes{UploadBytes: 2}, GroupLimits{Tasks: 1, UploadBytes: 8}},
+	} {
+		t.Run(tc.item, func(t *testing.T) {
+			env := newTestEnv(t, false)
+			env.setupUsers("alice")
+			c, ctx := env.ctrl, context.Background()
+			capable := env.registerBackend("transfer", model.BackendOnline)
+			targets := append(capable.Targets, engine.Target{Purpose: engine.PurposeUpload, URL: "http://127.0.0.1:9/upload", SizeBytes: 1024})
+			if _, err := c.RegisterBackend(ctx, "root", BackendInput{ID: "transfer", Kind: model.BackendLocal, State: model.BackendOnline, Targets: targets}); err != nil {
+				t.Fatal(err)
+			}
+			m := &meteredStub{}
+			env.executors["transfer"] = m
+			if _, err := c.RegisterBackend(ctx, "root", BackendInput{ID: "latency", Kind: model.BackendLocal, State: model.BackendOnline, Targets: targets[:1]}); err != nil {
+				t.Fatal(err)
+			}
+			limited := &fakeExecutor{}
+			env.executors["latency"] = limited
+			if err := c.SetPersonalLimits(ctx, "root", "alice", tc.quota); err != nil {
+				t.Fatal(err)
+			}
+			req := PreviewRequest{Input: yamlInput(), Items: []string{tc.item, engine.ItemTCPPing}, Backends: []string{"transfer", "latency"}, PerNodeLimit: &tc.limit}
+			p, err := c.Preview(ctx, "alice", req)
+			if err != nil || p.Estimate != tc.quota || len(p.Restrictions) > 0 {
+				t.Fatalf("estimate %+v restrictions %v err %v", p.Estimate, p.Restrictions, err)
+			}
+			admitted, err := c.Submit(ctx, "alice", SubmitRequest{DraftID: p.DraftID, Revision: p.Revision})
+			if err != nil {
+				t.Fatal(err)
+			}
+			u, err := c.Usage(ctx, "alice", "")
+			if err != nil || u.Reserved != tc.quota {
+				t.Fatalf("reserved %+v %v", u, err)
+			}
+			if err = c.DispatchTask(ctx, admitted.TaskID); err != nil {
+				t.Fatal(err)
+			}
+			got, ok := limited.lastRequest()
+			if !ok || len(got.Selection.Selected) != 1 || got.Selection.Selected[0] != engine.ItemTCPPing || got.PerNodeLimit == nil || *got.PerNodeLimit != (model.PayloadBytes{}) {
+				t.Fatalf("latency-only backend selection %v cap %+v", got.Selection.Selected, got.PerNodeLimit)
+			}
+			if !m.req.Selection.IsSelected(tc.item) || m.req.PerNodeLimit == nil || *m.req.PerNodeLimit != tc.limit {
+				t.Fatalf("transfer backend selection %v cap %+v", m.req.Selection.Selected, m.req.PerNodeLimit)
+			}
+			u, err = c.Usage(ctx, "alice", "")
+			used := GroupLimits{Tasks: 1}
+			if tc.item == engine.ItemDownload {
+				used.DownloadBytes = 7
+			} else {
+				used.UploadBytes = 7
+			}
+			if err != nil || u.Reserved != (GroupLimits{}) || u.Used != used {
+				t.Fatalf("settled usage %+v %v", u, err)
+			}
+			result, err := c.Result(ctx, "alice", admitted.TaskID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			skipped := 0
+			for _, measurement := range result.Measurements {
+				if measurement.BackendID == "latency" && measurement.ItemID == tc.item && measurement.Status == model.StatusSkipped {
+					skipped++
+				}
+			}
+			if skipped != 4 {
+				t.Fatalf("report recorded %d skipped directional checks", skipped)
+			}
+			if err = c.SetPersonalLimits(ctx, "root", "alice", GroupLimits{Tasks: 2, UploadBytes: tc.quota.UploadBytes * 2, DownloadBytes: tc.quota.DownloadBytes * 2}); err != nil {
+				t.Fatal(err)
+			}
+			req.Items = []string{tc.item}
+			p, err = c.Preview(ctx, "alice", req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			single, err := c.Submit(ctx, "alice", SubmitRequest{DraftID: p.DraftID, Revision: p.Revision})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = c.DispatchTask(ctx, single.TaskID); err != nil {
+				t.Fatal(err)
+			}
+			if limited.calls() != 1 {
+				t.Fatal("worker received an empty selection")
+			}
+			if _, err = c.RegisterBackend(ctx, "root", BackendInput{ID: "remote", Kind: model.BackendRemote, Address: "http://127.0.0.1:19", State: model.BackendOnline}); err != nil {
+				t.Fatal(err)
+			}
+			env.executors["remote"] = &meteredStub{}
+			req.Backends = append(req.Backends, "remote")
+			p, err = c.Preview(ctx, "alice", req)
+			if err != nil || p.BackendItems["remote"][tc.item] != "unknown" || p.Estimate.DownloadBytes != 2*tc.quota.DownloadBytes || p.Estimate.UploadBytes != 2*tc.quota.UploadBytes {
+				t.Fatalf("unknown backend estimate %+v %v", p.Estimate, err)
+			}
+		})
+	}
+}
+
+func TestFiniteUploadQuotaDoesNotRequireMeteringOnDownloadOnlyLegacy(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("download", model.BackendOnline)
+	c := env.ctrl
+	if _, err := c.RegisterBackend(ctx, "root", BackendInput{ID: "upload", Kind: model.BackendLocal, State: model.BackendOnline, Targets: []engine.Target{{Purpose: engine.PurposeUpload, URL: "http://127.0.0.1:9/upload", SizeBytes: 2}}}); err != nil {
+		t.Fatal(err)
+	}
+	env.executors["upload"] = &meteredStub{}
+	if err := c.SetPersonalLimits(ctx, "root", "alice", GroupLimits{Tasks: 1, UploadBytes: 8, DownloadBytes: -1}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.Preview(ctx, "alice", PreviewRequest{Input: yamlInput(), Items: []string{engine.ItemDownload, engine.ItemUpload}, Backends: []string{"download", "upload"}})
+	if err != nil || len(p.Restrictions) > 0 || p.Estimate.UploadBytes != 8 || p.Estimate.DownloadBytes != 4096 {
+		t.Fatalf("preview %+v %v %v", p.Estimate, p.Restrictions, err)
+	}
+	task, err := c.Submit(ctx, "alice", SubmitRequest{DraftID: p.DraftID, Revision: p.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.DispatchTask(ctx, task.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	legacy, ok := env.executor("download").lastRequest()
+	if !ok || len(legacy.Selection.Selected) != 1 || legacy.Selection.Selected[0] != engine.ItemDownload {
+		t.Fatalf("legacy dispatch %v", legacy.Selection.Selected)
 	}
 }

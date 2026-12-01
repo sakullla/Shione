@@ -833,9 +833,11 @@ func marshalFailure(failure *model.Failure) (string, error) {
 // reported, are excluded. Rows of a backend without a task_backends record are
 // ignored for the same reason.
 func (s *Store) loadMeasurements(taskID string) ([]model.Measurement, error) {
+	// Attempt zero records a direction skipped at confirmation. All worker
+	// receipts have positive attempt numbers and only the current one is visible.
 	rows, err := s.db.Query(`SELECT m.data_json FROM measurements m
 		JOIN task_backends tb ON tb.task_id = m.task_id AND tb.backend_id = m.backend_id
-		WHERE m.task_id = ? AND m.attempt = tb.attempt
+		WHERE m.task_id = ? AND (m.attempt = tb.attempt OR m.attempt = 0)
 		ORDER BY m.backend_id, m.node_id, m.item_id`, taskID)
 	if err != nil {
 		return nil, err

@@ -147,7 +147,7 @@ func (c *Controller) DispatchTask(ctx context.Context, id string) error {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	caps := map[string]model.PayloadBytes{}
+	caps := map[string]backendBudget{}
 	if capsJSON != "" {
 		if err = json.Unmarshal([]byte(capsJSON), &caps); err != nil {
 			return err
@@ -177,10 +177,14 @@ func (c *Controller) DispatchTask(ctx context.Context, id string) error {
 				}
 			}
 			var limit *model.PayloadBytes
+			backendStrict := strict
 			if v, ok := caps[backendID]; ok {
-				limit = &v
+				limit = &v.PayloadBytes
+				if v.RequireMetering != nil {
+					backendStrict = *v.RequireMetering
+				}
 			}
-			errs <- c.dispatchBackend(ctx, rec, g, backendID, run, scripts, limit, strict)
+			errs <- c.dispatchBackend(ctx, rec, g, backendID, run, scripts, limit, backendStrict)
 		}()
 	}
 	wg.Wait()
@@ -286,6 +290,25 @@ func bindJournal(exec worker.Executor, id string) (worker.ManagedExecutor, error
 	return binder.BindJournal(id)
 }
 
+// Per-backend caps are frozen at confirmation. A known unavailable or
+// zero-budget direction is never offered to a worker, including older workers.
+func projectPayloadSelection(s model.ItemSelection, limit *model.PayloadBytes) (model.ItemSelection, []string) {
+	if limit == nil {
+		return s, nil
+	}
+	var skipped []string
+	selected := make([]string, 0, len(s.Selected))
+	for _, id := range s.Selected {
+		if (id == engine.ItemDownload && limit.DownloadBytes == 0) || (id == engine.ItemUpload && limit.UploadBytes == 0) {
+			skipped = append(skipped, id)
+		} else {
+			selected = append(selected, id)
+		}
+	}
+	s.Selected = selected
+	return s, skipped
+}
+
 func (c *Controller) dispatchBackend(ctx context.Context, rec *taskRecord, group Group, bid string, run BackendRun, scripts []engine.ScriptSource, limit *model.PayloadBytes, strict bool) error {
 	id := rec.Task.ID
 	pending := run.State == RunPending
@@ -295,6 +318,13 @@ func (c *Controller) dispatchBackend(ctx context.Context, rec *taskRecord, group
 			return c.markUncertain(ctx, id, bid)
 		}
 		return c.skip(ctx, id, bid, CodeBackendOffline, "backend is offline", model.OwnerBackend, RunOffline)
+	}
+	selection, _ := projectPayloadSelection(rec.Task.Selection, limit)
+	if pending && len(selection.Selected) == 0 {
+		return c.skip(ctx, id, bid, "no_executable_items", "no selected items are executable within this backend budget", model.OwnerBackend, RunFailed)
+	}
+	if limit != nil && limit.DownloadBytes == 0 && limit.UploadBytes == 0 {
+		strict = false
 	}
 	if b.Kind == model.BackendLocal && len(validateBackendTargets(b.Targets)) > 0 {
 		return c.skip(ctx, id, bid, "invalid_targets", "invalid backend targets", model.OwnerBackend, RunFailed)
@@ -386,7 +416,7 @@ func (c *Controller) dispatchBackend(ctx context.Context, rec *taskRecord, group
 	}
 	unmetered := !managed && limit != nil && (limit.UploadBytes > 0 || limit.DownloadBytes > 0)
 	attempt := run.Attempt + 1
-	req := worker.ExecRequest{TaskID: id, BackendID: bid, Attempt: attempt, Nodes: rec.Nodes, Selection: rec.Task.Selection, Scripts: scripts, Params: rec.Params, PerNodeLimit: limit, Deadline: time.Now().Add(c.cfg.TaskTimeout), MaxConcurrentNodes: b.MaxConcurrentNodes}
+	req := worker.ExecRequest{TaskID: id, BackendID: bid, Attempt: attempt, Nodes: rec.Nodes, Selection: selection, Scripts: scripts, Params: rec.Params, PerNodeLimit: limit, Deadline: time.Now().Add(c.cfg.TaskTimeout), MaxConcurrentNodes: b.MaxConcurrentNodes}
 	ok, err := c.claim(ctx, rec.Task.UserID, group, req, journal, run, unmetered)
 	if err != nil || !ok {
 		return err

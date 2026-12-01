@@ -20,12 +20,18 @@ import (
 
 const draftLife = 24 * time.Hour
 
+// Older budget snapshots store only the byte ceilings and use task_budget.strict.
+type backendBudget struct {
+	model.PayloadBytes
+	RequireMetering *bool `json:"require_metering,omitempty"`
+}
+
 type draftSnapshot struct {
 	Request        PreviewRequest
 	Preview        Preview
 	Nodes          []model.ProxyNode
 	Stamp          string
-	Caps           map[string]model.PayloadBytes
+	Caps           map[string]backendBudget
 	Strict         bool
 	RetryOf        string
 	RuleID         string
@@ -165,12 +171,12 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 		return err
 	}
 	down, up := slices.Contains(p.Selection.Selected, engine.ItemDownload), slices.Contains(p.Selection.Selected, engine.ItemUpload)
-	d.Strict = (down || up) && (r.PerNodeLimit != nil || r.GroupID != "" || (down && limits.DownloadBytes >= 0) || (up && limits.UploadBytes >= 0))
+	d.Strict = false
 	p.Estimate = GroupLimits{}
 	if len(d.Nodes) > 0 && len(p.Selection.Selected) > 0 {
 		p.Estimate.Tasks = 1
 	}
-	d.Caps = make(map[string]model.PayloadBytes)
+	d.Caps = make(map[string]backendBudget)
 	p.Restrictions = nil
 	p.Warnings = slices.Clone(d.ImportWarnings)
 	digest := sha256.New()
@@ -191,14 +197,18 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 		if err = json.NewEncoder(digest).Encode(info); err != nil {
 			return err
 		}
+		// A remote backend with no item catalog may execute the direction.
+		// Only a known unavailable item can be removed from its reservation.
+		backendDown := down && p.BackendItems[id][engine.ItemDownload] != "unavailable"
+		backendUp := up && p.BackendItems[id][engine.ItemUpload] != "unavailable"
 		cap := model.PayloadBytes{}
-		if down {
+		if backendDown {
 			cap.DownloadBytes = engine.DefaultDownloadBytes
 		}
-		if up {
+		if backendUp {
 			cap.UploadBytes = engine.DefaultUploadBytes
 		}
-		needDownload, needUpload := down, up
+		needDownload, needUpload := backendDown, backendUp
 		for _, target := range b.Targets {
 			if !target.ValidURL() {
 				continue
@@ -228,8 +238,11 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 			p.Estimate.UploadBytes += n * cap.UploadBytes
 			p.Estimate.DownloadBytes += n * cap.DownloadBytes
 		}
-		d.Caps[id] = cap
-		if down || up {
+		transfer := cap.DownloadBytes > 0 || cap.UploadBytes > 0
+		requireMetering := transfer && (r.PerNodeLimit != nil || r.GroupID != "" || (cap.DownloadBytes > 0 && limits.DownloadBytes >= 0) || (cap.UploadBytes > 0 && limits.UploadBytes >= 0))
+		d.Strict = d.Strict || requireMetering
+		d.Caps[id] = backendBudget{PayloadBytes: cap, RequireMetering: &requireMetering}
+		if transfer {
 			exec, release, e := c.acquire(b)
 			if e == nil {
 				defer release()
@@ -241,9 +254,9 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 				caps, e = m.Capabilities(timeout)
 				cancel()
 			}
-			if d.Strict && (!ok || e != nil || !caps.Durable || !caps.Metered || !caps.Cancellation) {
+			if requireMetering && (!ok || e != nil || !caps.Durable || !caps.Metered || !caps.Cancellation) {
 				p.Restrictions = append(p.Restrictions, id+": verified metering, cancellation and durable execution required")
-			} else if !d.Strict && (!ok || e != nil || !caps.Metered || !caps.Cancellation) {
+			} else if !requireMetering && (!ok || e != nil || !caps.Metered || !caps.Cancellation) {
 				warning := id + ": legacy backend cannot verify payload usage or stop an active test"
 				if !slices.Contains(p.Warnings, warning) {
 					p.Warnings = append(p.Warnings, warning)
@@ -469,6 +482,30 @@ func (c *Controller) confirm(ctx context.Context, actor, id string, revision int
 	}
 	if err = c.store.insertTask(tx, rec, now); err != nil {
 		return none, err
+	}
+	// Keep the user's full selection visible in reports even when a direction
+	// cannot run on this backend. These entries never count as payload.
+	for bid, cap := range d.Caps {
+		_, skipped := projectPayloadSelection(p.Selection, &cap.PayloadBytes)
+		if len(skipped) == 0 {
+			continue
+		}
+		receipt := Receipt{TaskID: taskID, BackendID: bid}
+		for _, id := range skipped {
+			item, _ := p.Selection.Item(id)
+			reason := "payload limit is zero"
+			if p.BackendItems[bid][id] == "unavailable" {
+				reason = "this backend does not offer the selected direction"
+			}
+			for _, node := range rec.Nodes {
+				receipt.Measurements = append(receipt.Measurements, model.Measurement{
+					NodeID: node.InstanceID, ItemID: id, Kind: item.Kind, Unit: item.Unit, Direction: item.Direction, Status: model.StatusSkipped, Message: reason,
+				})
+			}
+		}
+		if err = applyMeasurements(tx, receipt, now); err != nil {
+			return none, err
+		}
 	}
 	capJSON, err := json.Marshal(d.Caps)
 	if err != nil {
