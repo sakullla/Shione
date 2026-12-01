@@ -588,3 +588,63 @@ func TestFirstSeenTelegramHasOrdinaryRoleBeforeBinding(t *testing.T) {
 		t.Fatalf("received admin session: %v", err)
 	}
 }
+
+func TestPreviouslyAuthorizedAdminSurvivesUnlinkAndConfiguredRestart(t *testing.T) {
+	ctx := context.Background()
+	cfg := Config{Path: filepath.Join(t.TempDir(), "legacy.db"), Admins: []string{"123"}}
+	c, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	web, err := c.BootstrapAccount(ctx, "owner", "admin-passphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = linkIdentitiesForTest(t, c, web.ID, "123"); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.UnlinkTelegram(ctx, web.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c, err = New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.RegisterBackend(ctx, "123", BackendInput{ID: "default", Kind: model.BackendLocal, State: model.BackendOnline})
+	if err != nil {
+		t.Fatalf("original configured administrator cannot register local backend on restart: %v", err)
+	}
+}
+
+func TestDemotionDuringBindingSurvivesUnlink(t *testing.T) {
+	ctx := context.Background()
+	c := newTestEnv(t, false).ctrl
+	if _, err := c.CreateUser(ctx, "root", UserInput{ID: "555", Role: RoleAdmin}); err != nil {
+		t.Fatal(err)
+	}
+	web, err := c.BootstrapAccount(ctx, "owner", "admin-passphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = linkIdentitiesForTest(t, c, web.ID, "555"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.CreateUser(ctx, "root", UserInput{ID: "555", Role: RoleUser}); err != nil {
+		t.Fatal(err)
+	}
+	// A later promotion of the independent account must not silently re-grant
+	// the now-revoked original administrator after its Telegram login separates.
+	if _, err = c.CreateUser(ctx, "root", UserInput{ID: web.ID, Role: RoleAdmin}); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.UnlinkTelegram(ctx, web.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.requireAdmin("555"); !IsCode(err, CodeForbidden) {
+		t.Fatalf("revoked old administrator revived: %v", err)
+	}
+}

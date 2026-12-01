@@ -216,9 +216,27 @@ func (s *Store) putUser(id, name, role string, at time.Time) error {
 	if role == "" {
 		role = RoleUser
 	}
-	_, err := s.db.Exec(`INSERT INTO users(id, name, role, created_at) VALUES(`+canonicalUserSQL+`, ?, ?, ?)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`INSERT INTO users(id, name, role, created_at) VALUES(`+canonicalUserSQL+`, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET name = excluded.name, role = excluded.role`, id, id, name, role, at.UnixNano())
-	return err
+	if err != nil {
+		return err
+	}
+	if role == RoleUser {
+		// The original administrator retains its independently granted role on
+		// unlink unless demoted while the two identities are bound. Apply that
+		// revocation to both rows even if the Web account is promoted later.
+		if _, err = tx.Exec(`UPDATE users SET role=? WHERE role=? AND id=(
+			SELECT telegram_id FROM telegram_bindings WHERE user_id=`+canonicalUserSQL+`)`,
+			RoleUser, RoleAdmin, id, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) loadUser(id string) (User, error) {

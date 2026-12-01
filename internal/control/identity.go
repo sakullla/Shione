@@ -434,9 +434,6 @@ WHERE c.code_hash=? AND c.user_id=? AND c.proved=1 AND c.expires>?`, tokenHash(c
 	if _, err = tx.Exec("DELETE FROM grants WHERE user_id=?", tgID); err != nil {
 		return err
 	}
-	if _, err = tx.Exec("UPDATE users SET role=? WHERE id=?", RoleUser, tgID); err != nil {
-		return err
-	}
 	if _, err = tx.Exec("DELETE FROM link_challenges WHERE telegram_id=?", tgID); err != nil {
 		return err
 	}
