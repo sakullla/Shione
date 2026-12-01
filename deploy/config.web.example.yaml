@@ -1,0 +1,14 @@
+# 本机 Web 实例。先运行 tideecho -config config.yaml -init-admin admin，
+# 按提示设置密码，然后运行 tideecho -config config.yaml。
+role: standalone
+data_dir: ./data
+control:
+  listen: 127.0.0.1:8080
+  api_auth:
+    mode: session
+backend:
+  id: local-1
+# 按部署环境填写检测目标。向公网提供工作台时使用 HTTPS。
+targets:
+  - purpose: latency
+    url: http://127.0.0.1:8081/ping

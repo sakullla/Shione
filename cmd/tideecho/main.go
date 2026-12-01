@@ -5,20 +5,25 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"syscall"
 
 	"github.com/tideecho/tideecho/internal/compat"
+	"github.com/tideecho/tideecho/internal/control"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/integration"
 	"github.com/tideecho/tideecho/internal/nodes"
+	"golang.org/x/term"
 )
 
 func main() {
@@ -26,6 +31,7 @@ func main() {
 	role := flag.String("role", "", "override the configured role: control, backend or standalone")
 	check := flag.Bool("check-config", false, "validate the configuration and exit")
 	version := flag.Bool("version", false, "print build and component information and exit")
+	initAdmin := flag.String("init-admin", "", "create the first Web administrator locally and exit (password from terminal or stdin)")
 	flag.Parse()
 
 	if *version {
@@ -47,6 +53,12 @@ func main() {
 	}
 	if *check {
 		fmt.Fprintf(os.Stdout, "configuration ok: %s\n", cfg.Summary())
+		return
+	}
+	if *initAdmin != "" {
+		if err := createFirstAdmin(cfg, *initAdmin); err != nil {
+			fatalf("%v", err)
+		}
 		return
 	}
 
@@ -80,6 +92,43 @@ func main() {
 		fmt.Fprintf(os.Stderr, "runtime error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func createFirstAdmin(cfg integration.Config, username string) error {
+	if cfg.Role == integration.RoleBackend {
+		return fmt.Errorf("Web accounts belong to a control or standalone instance")
+	}
+	var password string
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		fmt.Fprint(os.Stderr, "Web 管理员密码：")
+		raw, err := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(os.Stderr)
+		if err != nil {
+			return err
+		}
+		password = string(raw)
+	} else {
+		reader := bufio.NewReader(os.Stdin)
+		line, err := reader.ReadString('\n')
+		if err != nil && len(line) == 0 {
+			return fmt.Errorf("read password from stdin: %w", err)
+		}
+		password = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+	}
+	if err := os.MkdirAll(filepath.Dir(cfg.Control.DBPath), 0700); err != nil {
+		return err
+	}
+	ctrl, err := control.New(control.Config{Path: cfg.Control.DBPath, Admins: cfg.Control.Admins})
+	if err != nil {
+		return err
+	}
+	defer ctrl.Close()
+	admin, err := ctrl.BootstrapAccount(context.Background(), username, password)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stdout, "Web 管理员已创建：%s (%s)\n", admin.Username, admin.ID)
+	return nil
 }
 
 func printVersion() {

@@ -64,7 +64,7 @@ type Control struct {
 }
 
 // APIAuth configures how the HTTP JSON API resolves the caller identity.
-// "bearer" maps an Authorization bearer token to a persisted user id.
+// "session" uses browser sessions. "bearer" also accepts configured API tokens.
 // "header" trusts a reverse proxy supplied user header and must only be used
 // behind a front end that strips client supplied values.
 type APIAuth struct {
@@ -75,6 +75,8 @@ type APIAuth struct {
 
 // Telegram configures the Bot API client. An empty token disables the bot.
 type Telegram struct {
+	Username            string `yaml:"username,omitempty"`
+	MiniAppName         string `yaml:"mini_app_name,omitempty"`
 	Token               string `yaml:"token,omitempty"`
 	BaseURL             string `yaml:"base_url,omitempty"`
 	FileBaseURL         string `yaml:"file_base_url,omitempty"`
@@ -223,7 +225,10 @@ func (c *Config) Normalize() error {
 		c.Control.MaxAttempts = 3
 	}
 	if strings.TrimSpace(c.Control.APIAuth.Mode) == "" {
-		c.Control.APIAuth.Mode = "bearer"
+		c.Control.APIAuth.Mode = "session"
+		if len(c.Control.APIAuth.Tokens) > 0 {
+			c.Control.APIAuth.Mode = "bearer"
+		}
 	}
 	if strings.TrimSpace(c.Control.APIAuth.Header) == "" {
 		c.Control.APIAuth.Header = "X-TideEcho-User"
@@ -290,9 +295,6 @@ func (c Config) Validate() error {
 		if strings.TrimSpace(c.Control.DBPath) == "" {
 			return fmt.Errorf("control.db_path is required for role %s", c.Role)
 		}
-		if len(c.Control.Admins) == 0 {
-			return fmt.Errorf("control.admins must contain at least one user id for role %s", c.Role)
-		}
 		for _, admin := range c.Control.Admins {
 			if strings.TrimSpace(admin) == "" {
 				return fmt.Errorf("control.admins contains an empty user id")
@@ -317,9 +319,9 @@ func (c Config) Validate() error {
 				}
 			}
 		}
-	case "header":
+	case "session", "header":
 	default:
-		return fmt.Errorf("control.api_auth.mode must be bearer or header, got %q", c.Control.APIAuth.Mode)
+		return fmt.Errorf("control.api_auth.mode must be session, bearer or header, got %q", c.Control.APIAuth.Mode)
 	}
 	if err := c.Control.TLS.validate("control.tls"); err != nil {
 		return err

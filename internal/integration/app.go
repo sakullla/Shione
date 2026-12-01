@@ -34,9 +34,10 @@ type App struct {
 
 	servers []*managedServer
 
-	controlServer *managedServer
-	workerServer  *managedServer
-	compatServer  *managedServer
+	controlServer  *managedServer
+	workerServer   *managedServer
+	workerExecutor *worker.LocalExecutor
+	compatServer   *managedServer
 
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
@@ -130,16 +131,20 @@ func (a *App) startControl(ctx context.Context, registerLocal bool) error {
 }
 
 func (a *App) startBackend(ctx context.Context) error {
-	_ = ctx
 	targets, err := a.cfg.targetsOrDefault(a.cfg.Backend.Targets)
 	if err != nil {
 		return err
 	}
 	executor := worker.NewLocalExecutor(worker.LocalOptions{
+		StateDir:           filepath.Join(a.cfg.DataDir, "worker-state"),
 		BackendID:          a.cfg.Backend.ID,
 		Targets:            targets,
 		MaxConcurrentNodes: a.cfg.Backend.MaxConcurrentNodes,
 	})
+	a.workerExecutor = executor
+	if _, err := executor.Capabilities(ctx); err != nil {
+		return fmt.Errorf("open worker journal: %w", err)
+	}
 	if strings.TrimSpace(a.cfg.Backend.Listen) != "" {
 		server, err := a.serve("worker", a.cfg.Backend.Listen, a.cfg.Backend.TLS,
 			NewWorkerServer(executor, a.cfg.Backend.Token))
@@ -221,7 +226,20 @@ func (a *App) startCompat() error {
 }
 
 func (a *App) bootstrap(ctx context.Context, registerLocal bool) error {
-	actor := strings.TrimSpace(a.cfg.Control.Admins[0])
+	var actor string
+	for _, id := range a.cfg.Control.Admins {
+		if role, err := a.ctrl.Role(ctx, id); err == nil && role == control.RoleAdmin {
+			actor = id
+			break
+		}
+	}
+	if actor == "" {
+		var err error
+		actor, err = a.ctrl.BootstrapAdministrator(ctx)
+		if err != nil {
+			return fmt.Errorf("resolve startup administrator (use -config <file> -init-admin <name> for a new instance): %w", err)
+		}
+	}
 	for _, user := range a.cfg.Users {
 		role := control.RoleUser
 		if user.Admin {
@@ -231,13 +249,8 @@ func (a *App) bootstrap(ctx context.Context, registerLocal bool) error {
 		if name == "" {
 			name = user.ID
 		}
-		if _, err := a.ctrl.CreateUser(ctx, actor, control.UserInput{ID: user.ID, Name: name, Role: role}); err != nil {
-			return fmt.Errorf("create user %q: %w", user.ID, err)
-		}
-		if user.Grant {
-			if _, err := a.ctrl.Grant(ctx, actor, user.ID); err != nil {
-				return fmt.Errorf("grant user %q: %w", user.ID, err)
-			}
+		if err := a.ctrl.SeedConfiguredUser(ctx, control.UserInput{ID: user.ID, Name: name, Role: role}, user.Grant); err != nil {
+			return fmt.Errorf("seed configured user %q: %w", user.ID, err)
 		}
 	}
 	hasLocal := false
@@ -299,6 +312,7 @@ func (a *App) executorFor(backend control.Backend) (worker.Executor, error) {
 	switch backend.Kind {
 	case model.BackendLocal:
 		return worker.NewLocalExecutor(worker.LocalOptions{
+			StateDir:           filepath.Join(a.cfg.DataDir, "worker-state"),
 			BackendID:          backend.ID,
 			Targets:            backend.Targets,
 			BaseURL:            backend.BaseURL,
@@ -421,8 +435,11 @@ func (a *App) Close() error {
 			_ = server.srv.Shutdown(ctx)
 		}
 		a.wg.Wait()
+		if a.workerExecutor != nil {
+			a.closeErr = a.workerExecutor.Close()
+		}
 		if a.ctrl != nil {
-			a.closeErr = a.ctrl.Close()
+			a.closeErr = errors.Join(a.closeErr, a.ctrl.Close())
 		}
 	})
 	return a.closeErr
