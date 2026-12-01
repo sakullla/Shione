@@ -1208,6 +1208,12 @@ func (c *Controller) applyReceiptLocked(ctx context.Context, receipt Receipt) (b
 			return false, err
 		}
 	}
+	if receipt.Final {
+		if _, err = tx.Exec("UPDATE attempt_dispatch SET request=NULL WHERE task_id=? AND backend=? AND attempt=?", receipt.TaskID, receipt.BackendID, receipt.Attempt); err != nil {
+			tx.Rollback()
+			return false, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
@@ -1281,7 +1287,7 @@ func (c *Controller) aggregateTaskLocked(ctx context.Context, taskID string) err
 		switch run.State {
 		case RunPending, RunRunning, RunReconciling:
 			anyActive = true
-		case RunPartial:
+		case RunPartial, RunFailed, RunOffline:
 			anyPartial = true
 		}
 		if run.Failure != nil {

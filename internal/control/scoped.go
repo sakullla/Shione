@@ -190,12 +190,13 @@ func (s *Server) taskRoutes(mux *http.ServeMux) {
 			return
 		}
 		var v struct {
-			Input InputRequest `json:"input"`
+			Input          InputRequest `json:"input"`
+			ContinuationID string       `json:"continuation_id,omitempty"`
 		}
 		if !decode(w, r, &v) {
 			return
 		}
-		p, err := s.ctrl.RulePreview(r.Context(), a, r.PathValue("id"), v.Input)
+		p, err := s.ctrl.RulePreview(r.Context(), a, r.PathValue("id"), v.Input, v.ContinuationID)
 		identityResponse(w, p, err)
 	})
 	mux.HandleFunc("PUT /v1/admin/users/{id}/limits", func(w http.ResponseWriter, r *http.Request) {

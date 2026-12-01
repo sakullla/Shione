@@ -64,6 +64,16 @@ func (c *Controller) Cancel(ctx context.Context, actor, id string) (model.TaskSt
 		if !ok {
 			continue
 		}
+		prior, e := c.loadDispatch(ctx, id, b.ID, run.Attempt)
+		if e != nil {
+			return model.TaskStatus{}, e
+		}
+		if prior.journal != "" {
+			m, e = bindJournal(executor, prior.journal)
+			if e != nil {
+				continue
+			}
+		}
 		cancelled, e := m.Cancel(ctx, id, b.ID, run.Attempt)
 		if e == nil {
 			_, err = c.observe(ctx, id, b.ID, run.Attempt, cancelled)
@@ -216,33 +226,66 @@ func (c *Controller) markUncertain(ctx context.Context, id, bid string) error {
 }
 
 // claim writes the attempt and the consumed task count before calling a worker.
-func (c *Controller) claim(ctx context.Context, actor string, group Group, id, bid string, old BackendRun, unmetered bool) (int, bool, error) {
+func (c *Controller) claim(ctx context.Context, actor string, group Group, req worker.ExecRequest, journal string, old BackendRun, unmetered bool) (bool, error) {
+	id, bid, attempt := req.TaskID, req.BackendID, req.Attempt
 	tx, err := c.store.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, false, err
+		return false, err
 	}
 	defer tx.Rollback()
 	if _, err = recheckScope(ctx, tx, actor, group); err != nil {
-		return 0, false, err
+		return false, err
 	}
-	attempt := old.Attempt + 1
+
 	res, err := tx.ExecContext(ctx, `UPDATE task_backends SET state=?,attempt=?,updated_at=? WHERE task_id=? AND backend_id=? AND state=? AND attempt=?
  AND EXISTS(SELECT 1 FROM tasks WHERE id=? AND state IN (?,?))`, RunRunning, attempt, c.now().UnixNano(), id, bid, old.State, old.Attempt, id, model.TaskPending, model.TaskRunning)
 	if err != nil {
-		return 0, false, err
+		return false, err
 	}
 	n, err := res.RowsAffected()
 	if n == 0 || err != nil {
-		return 0, false, err
+		return false, err
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE tasks SET state=?,updated_at=? WHERE id=?", model.TaskRunning, c.now().UnixNano(), id); err != nil {
-		return 0, false, err
+		return false, err
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE task_budget SET started=1,unmetered=max(unmetered,?) WHERE task_id=?", unmetered, id); err != nil {
-		return 0, false, err
+		return false, err
 	}
-	return attempt, true, tx.Commit()
+	if journal != "" {
+		raw, err := json.Marshal(req)
+		if err != nil {
+			return false, err
+		}
+		if _, err = tx.ExecContext(ctx, "INSERT INTO attempt_dispatch(task_id,backend,attempt,journal,request) VALUES(?,?,?,?,?)", id, bid, attempt, journal, raw); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit()
 }
+
+type durableDispatch struct {
+	journal string
+	request []byte
+}
+
+func (c *Controller) loadDispatch(ctx context.Context, id, bid string, attempt int) (durableDispatch, error) {
+	var d durableDispatch
+	err := c.store.db.QueryRowContext(ctx, "SELECT journal,request FROM attempt_dispatch WHERE task_id=? AND backend=? AND attempt=?", id, bid, attempt).Scan(&d.journal, &d.request)
+	if errors.Is(err, sql.ErrNoRows) {
+		return d, nil
+	}
+	return d, err
+}
+
+func bindJournal(exec worker.Executor, id string) (worker.ManagedExecutor, error) {
+	binder, ok := exec.(worker.JournalExecutor)
+	if !ok {
+		return nil, errors.New("worker does not support journal-bound requests")
+	}
+	return binder.BindJournal(id)
+}
+
 func (c *Controller) dispatchBackend(ctx context.Context, rec *taskRecord, group Group, bid string, run BackendRun, scripts []engine.ScriptSource, limit *model.PayloadBytes, strict bool) error {
 	id := rec.Task.ID
 	pending := run.State == RunPending
@@ -264,6 +307,14 @@ func (c *Controller) dispatchBackend(ctx context.Context, rec *taskRecord, group
 		return c.skip(ctx, id, bid, "executor_unavailable", "executor unavailable", model.OwnerBackend, RunFailed)
 	}
 	defer release()
+	var prior durableDispatch
+	if !pending {
+		prior, err = c.loadDispatch(ctx, id, bid, run.Attempt)
+		if err != nil {
+			return err
+		}
+	}
+	journal := ""
 	m, managed := exec.(worker.ManagedExecutor)
 	if managed {
 		probe, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -275,10 +326,29 @@ func (c *Controller) dispatchBackend(ctx context.Context, rec *taskRecord, group
 			}
 			return c.skip(ctx, id, bid, "executor_unavailable", "cannot verify backend capabilities", model.OwnerBackend, RunFailed)
 		}
+		if caps.Durable {
+			journal = caps.JournalID
+		}
 		managed = caps.Metered && caps.Cancellation
 		if strict && !caps.Durable {
 			managed = false
 		}
+	}
+	if prior.journal != "" && (!managed || prior.journal != journal) {
+		return c.markUncertain(ctx, id, bid)
+	}
+	if !pending {
+		journal = prior.journal
+	}
+	if managed && journal != "" {
+		m, err = bindJournal(exec, journal)
+		if err != nil {
+			if !pending {
+				return c.markUncertain(ctx, id, bid)
+			}
+			return c.skip(ctx, id, bid, "journal_unavailable", "worker journal is unavailable", model.OwnerBackend, RunFailed)
+		}
+		exec = m
 	}
 	if strict && !managed {
 		if !pending {
@@ -298,6 +368,11 @@ func (c *Controller) dispatchBackend(ctx context.Context, rec *taskRecord, group
 			_, err := c.observe(ctx, id, bid, run.Attempt, st)
 			return err
 		}
+		if prior.journal != "" {
+			// A matching journal reported no admission. Resend the exact original key and deadline.
+			// A lost first response or concurrent arrival is deduplicated by the journal itself.
+			return c.replayDispatch(ctx, m, rec, run, prior)
+		}
 		// Preserve legacy non-transfer recovery for old executors. An unknown
 		// managed or bandwidth attempt may have incurred usage and cannot be rerun.
 		if managed || strict || run.State == RunReconciling || limit != nil && (limit.UploadBytes > 0 || limit.DownloadBytes > 0) {
@@ -310,11 +385,12 @@ func (c *Controller) dispatchBackend(ctx context.Context, rec *taskRecord, group
 		}
 	}
 	unmetered := !managed && limit != nil && (limit.UploadBytes > 0 || limit.DownloadBytes > 0)
-	attempt, ok, err := c.claim(ctx, rec.Task.UserID, group, id, bid, run, unmetered)
+	attempt := run.Attempt + 1
+	req := worker.ExecRequest{TaskID: id, BackendID: bid, Attempt: attempt, Nodes: rec.Nodes, Selection: rec.Task.Selection, Scripts: scripts, Params: rec.Params, PerNodeLimit: limit, Deadline: time.Now().Add(c.cfg.TaskTimeout), MaxConcurrentNodes: b.MaxConcurrentNodes}
+	ok, err := c.claim(ctx, rec.Task.UserID, group, req, journal, run, unmetered)
 	if err != nil || !ok {
 		return err
 	}
-	req := worker.ExecRequest{TaskID: id, BackendID: bid, Attempt: attempt, Nodes: rec.Nodes, Selection: rec.Task.Selection, Scripts: scripts, Params: rec.Params, PerNodeLimit: limit, Deadline: time.Now().Add(c.cfg.TaskTimeout), MaxConcurrentNodes: b.MaxConcurrentNodes}
 	if managed {
 		first, e := m.Start(ctx, req)
 		if e != nil {
@@ -337,6 +413,38 @@ func (c *Controller) dispatchBackend(ctx context.Context, rec *taskRecord, group
 	_, err = c.ApplyReceipt(ctx, receiptFromResult(result, id, bid, attempt))
 	return err
 }
+func (c *Controller) replayDispatch(ctx context.Context, m worker.ManagedExecutor, rec *taskRecord, run BackendRun, prior durableDispatch) error {
+	if len(prior.request) == 0 {
+		return nil
+	} // A concurrent final receipt already settled this attempt.
+	var req worker.ExecRequest
+	if err := json.Unmarshal(prior.request, &req); err != nil {
+		return err
+	}
+	var state model.TaskState
+	if err := c.store.db.QueryRowContext(ctx, "SELECT state FROM tasks WHERE id=?", req.TaskID).Scan(&state); err != nil {
+		return err
+	}
+	if state.Terminal() {
+		return nil
+	}
+	_, group, authErr := c.scopeActor(ctx, rec.Task.UserID, rec.GroupID, false)
+	if authErr != nil && (errors.Is(authErr, ErrMembershipUnavailable) || !IsCode(authErr, CodeForbidden) && !IsCode(authErr, CodeUnauthorized) && !IsCode(authErr, CodeNotFound)) {
+		return authErr
+	}
+	var st worker.ExecStatus
+	var err error
+	if state == model.TaskCanceling || authErr != nil || checkBackends(group, []string{req.BackendID}) != nil || !req.Deadline.After(time.Now()) {
+		st, err = m.Cancel(ctx, req.TaskID, req.BackendID, run.Attempt)
+	} else {
+		st, err = m.Start(ctx, req)
+	}
+	if err != nil {
+		return c.markUncertain(ctx, req.TaskID, req.BackendID)
+	}
+	return c.monitor(ctx, m, req.TaskID, req.BackendID, run.Attempt, st)
+}
+
 func (c *Controller) monitor(ctx context.Context, m worker.ManagedExecutor, id, bid string, attempt int, st worker.ExecStatus) error {
 	for {
 		stop, err := c.observe(ctx, id, bid, attempt, st)

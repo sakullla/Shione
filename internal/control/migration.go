@@ -16,14 +16,17 @@ func (s *Store) migrate() error {
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 2 {
+	if version > 3 {
 		return fmt.Errorf("control: unsupported database version %d", version)
 	}
-	if version == 2 {
+	if version == 3 {
 		return nil
 	}
+	if version == 2 {
+		return s.upgradeTaskSchema(replaySchema)
+	}
 	if version == identitySchemaVersion {
-		return s.upgradeTaskSchema()
+		return s.upgradeTaskSchema(taskSchema)
 	}
 	if err := s.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='users'").Scan(&hasUsers); err != nil {
 		return err

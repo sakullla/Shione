@@ -134,9 +134,17 @@ type ExecStatus struct {
 
 // Capabilities reports the execution guarantees available on a backend.
 type Capabilities struct {
-	Durable      bool `json:"durable"`
-	Cancellation bool `json:"cancellation"`
-	Metered      bool `json:"metered"`
+	JournalID    string `json:"journal_id,omitempty"`
+	Durable      bool   `json:"durable"`
+	Cancellation bool   `json:"cancellation"`
+	Metered      bool   `json:"metered"`
+}
+
+// JournalExecutor binds all attempt operations to the specified durable journal.
+// A replacement worker must reject the request before reading or changing a key.
+type JournalExecutor interface {
+	ManagedExecutor
+	BindJournal(id string) (ManagedExecutor, error)
 }
 
 // ManagedExecutor admits an attempt independently of the caller's connection.

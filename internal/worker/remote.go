@@ -3,6 +3,7 @@ package worker
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,6 +47,16 @@ func NewRemoteExecutor(opts RemoteOptions) *RemoteExecutor {
 }
 
 var _ ManagedExecutor = (*RemoteExecutor)(nil)
+
+func (r *RemoteExecutor) BindJournal(id string) (ManagedExecutor, error) {
+	raw, err := hex.DecodeString(id)
+	if err != nil || len(raw) != 16 {
+		return nil, errors.New("invalid worker journal identity")
+	}
+	opts := r.opts
+	opts.Endpoint += "/journals/" + id
+	return NewRemoteExecutor(opts), nil
+}
 
 func (r *RemoteExecutor) Capabilities(ctx context.Context) (Capabilities, error) {
 	var caps Capabilities

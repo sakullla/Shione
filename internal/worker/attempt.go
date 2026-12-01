@@ -61,7 +61,18 @@ func (a *localAttempt) snapshot() ExecStatus {
 }
 
 func (e *LocalExecutor) Capabilities(context.Context) (Capabilities, error) {
-	return Capabilities{Durable: e.journal != nil, Cancellation: true, Metered: true}, e.initErr
+	caps := Capabilities{Durable: e.journal != nil, Cancellation: true, Metered: true}
+	if e.journal != nil {
+		caps.JournalID = e.journal.id
+	}
+	return caps, e.initErr
+}
+
+func (e *LocalExecutor) BindJournal(id string) (ManagedExecutor, error) {
+	if id == "" || e.journal == nil || e.journal.id != id {
+		return nil, errors.New("worker journal identity changed")
+	}
+	return e, nil
 }
 
 func initialAttempt(id attemptID, state ExecState) ExecStatus {

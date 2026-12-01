@@ -103,3 +103,65 @@ func TestManagedWorkerHTTPReplayAndCapabilityNegotiation(t *testing.T) {
 		t.Fatalf("old backend advertised guarantees %+v %v", caps, err)
 	}
 }
+
+func TestJournalIdentitySurvivesRestartAndRefusesReplacement(t *testing.T) {
+	ctx := context.Background()
+	firstDir := t.TempDir()
+	opts := worker.LocalOptions{BackendID: "b", StateDir: firstDir}
+	first := worker.NewLocalExecutor(opts)
+	caps, err := first.Capabilities(ctx)
+	if err != nil || caps.JournalID == "" {
+		t.Fatalf("first journal %+v %v", caps, err)
+	}
+	if err = first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := worker.NewLocalExecutor(opts)
+	defer reopened.Close()
+	again, err := reopened.Capabilities(ctx)
+	if err != nil || again.JournalID != caps.JournalID {
+		t.Fatalf("journal lost on reopen %+v %v", again, err)
+	}
+	opts.StateDir = t.TempDir()
+	replacement := worker.NewLocalExecutor(opts)
+	defer replacement.Close()
+	var switched atomic.Bool
+	oldServer, newServer := NewWorkerServer(reopened, "token"), NewWorkerServer(replacement, "token")
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if switched.Load() {
+			newServer.ServeHTTP(w, r)
+			return
+		}
+		oldServer.ServeHTTP(w, r)
+	}))
+	defer endpoint.Close()
+	remote := worker.NewRemoteExecutor(worker.RemoteOptions{Endpoint: endpoint.URL, Token: "token", BackendID: "b"})
+	bound, err := remote.BindJournal(caps.JournalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := bound.Cancel(ctx, "t", "b", 1)
+	if err != nil || original.State != worker.ExecCanceled {
+		t.Fatalf("original cancel %+v %v", original, err)
+	}
+	req := worker.ExecRequest{TaskID: "t", BackendID: "b", Attempt: 1}
+	switched.Store(true)
+	if _, err = bound.Start(ctx, req); err == nil {
+		t.Fatal("replacement admitted old request")
+	}
+	if _, err = bound.Cancel(ctx, "t", "b", 1); err == nil {
+		t.Fatal("replacement acknowledged old stop")
+	}
+	if _, err = bound.Status(ctx, "t", "b", 1); err == nil {
+		t.Fatal("replacement returned observation")
+	}
+	st, err := replacement.Status(ctx, "t", "b", 1)
+	if err != nil || st.State != worker.ExecUnknown {
+		t.Fatalf("replacement has key %+v %v", st, err)
+	}
+	switched.Store(false)
+	st, err = bound.Start(ctx, req)
+	if err != nil || st.State != worker.ExecCanceled {
+		t.Fatalf("original key lost %+v %v", st, err)
+	}
+}

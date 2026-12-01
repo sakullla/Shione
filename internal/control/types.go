@@ -166,28 +166,29 @@ type NodeInfo struct {
 // counts, filter results, offered items with their enabled state and the
 // backend availability shown with the selection screen.
 type Preview struct {
-	DraftID          string                  `json:"draft_id"`
-	Revision         int                     `json:"revision"`
-	GroupID          string                  `json:"group_id,omitempty"`
-	Estimate         GroupLimits             `json:"estimate"`
-	Usage            UsageView               `json:"usage"`
-	Filter           model.Filter            `json:"filter"`
-	Params           Params                  `json:"params"`
-	SelectedBackends []string                `json:"selected_backends"`
-	PerNodeLimit     *model.PayloadBytes     `json:"per_node_limit,omitempty"`
-	Restrictions     []string                `json:"restrictions,omitempty"`
-	Input            model.InputSpec         `json:"input"`
-	Recognized       int                     `json:"recognized"`
-	Valid            int                     `json:"valid"`
-	Filtered         int                     `json:"filtered"`
-	Nodes            []NodeInfo              `json:"nodes"`
-	Selection        model.ItemSelection     `json:"selection"`
-	Unavailable      []string                `json:"unavailable,omitempty"`
-	Backends         []BackendView           `json:"backends,omitempty"`
-	Failures         []model.Failure         `json:"failures,omitempty"`
-	Invalid          []importer.InvalidEntry `json:"invalid,omitempty"`
-	Warnings         []string                `json:"warnings,omitempty"`
-	Duplicates       []string                `json:"duplicate_names,omitempty"`
+	BackendItems     map[string]map[string]string `json:"backend_items"`
+	DraftID          string                       `json:"draft_id"`
+	Revision         int                          `json:"revision"`
+	GroupID          string                       `json:"group_id,omitempty"`
+	Estimate         GroupLimits                  `json:"estimate"`
+	Usage            UsageView                    `json:"usage"`
+	Filter           model.Filter                 `json:"filter"`
+	Params           Params                       `json:"params"`
+	SelectedBackends []string                     `json:"selected_backends"`
+	PerNodeLimit     *model.PayloadBytes          `json:"per_node_limit,omitempty"`
+	Restrictions     []string                     `json:"restrictions,omitempty"`
+	Input            model.InputSpec              `json:"input"`
+	Recognized       int                          `json:"recognized"`
+	Valid            int                          `json:"valid"`
+	Filtered         int                          `json:"filtered"`
+	Nodes            []NodeInfo                   `json:"nodes"`
+	Selection        model.ItemSelection          `json:"selection"`
+	Unavailable      []string                     `json:"unavailable,omitempty"`
+	Backends         []BackendView                `json:"backends,omitempty"`
+	Failures         []model.Failure              `json:"failures,omitempty"`
+	Invalid          []importer.InvalidEntry      `json:"invalid,omitempty"`
+	Warnings         []string                     `json:"warnings,omitempty"`
+	Duplicates       []string                     `json:"duplicate_names,omitempty"`
 }
 
 // SubmitRequest creates a task. Items nil means "all currently enabled items".

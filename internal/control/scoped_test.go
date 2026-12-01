@@ -2,6 +2,8 @@ package control
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -360,5 +362,207 @@ func TestTemporaryVerificationKeepsQueuedGroupTask(t *testing.T) {
 	st, err = c.Status(ctx, "111", st.TaskID)
 	if err != nil || st.State != model.TaskCompleted || env.executor("b1").calls() != 1 {
 		t.Fatalf("recovery %+v %v", st, err)
+	}
+}
+
+type dispatchJournalStub struct {
+	meteredStub
+	journal         string
+	beforeAdmission bool
+	afterAdmission  bool
+	callsIn         []worker.ExecRequest
+}
+
+func (s *dispatchJournalStub) Capabilities(context.Context) (worker.Capabilities, error) {
+	return worker.Capabilities{Metered: true, Durable: true, Cancellation: true, JournalID: s.journal}, nil
+}
+func (s *dispatchJournalStub) BindJournal(id string) (worker.ManagedExecutor, error) {
+	if id != s.journal {
+		return nil, errors.New("changed journal")
+	}
+	return s, nil
+}
+func (s *dispatchJournalStub) Start(ctx context.Context, r worker.ExecRequest) (worker.ExecStatus, error) {
+	s.callsIn = append(s.callsIn, r)
+	if s.beforeAdmission {
+		s.beforeAdmission = false
+		return worker.ExecStatus{}, errors.New("request never arrived")
+	}
+	state, e := s.meteredStub.Start(ctx, r)
+	if s.afterAdmission {
+		s.afterAdmission = false
+		return worker.ExecStatus{}, errors.New("reply never arrived")
+	}
+	return state, e
+}
+func (s *dispatchJournalStub) Status(ctx context.Context, t, b string, a int) (worker.ExecStatus, error) {
+	if s.starts == 0 {
+		return worker.ExecStatus{State: worker.ExecUnknown}, nil
+	}
+	return s.meteredStub.Status(ctx, t, b, a)
+}
+
+func TestJournalBoundClaimRecovery(t *testing.T) {
+	for _, when := range []string{"before admission", "after admission"} {
+		t.Run(when, func(t *testing.T) {
+			env := newTestEnv(t, false)
+			env.setupUsers("alice")
+			env.registerBackend("b1", model.BackendOnline)
+			original := &dispatchJournalStub{journal: "original", beforeAdmission: when == "before admission", afterAdmission: when == "after admission"}
+			env.executors["b1"] = original
+			ctx, c := context.Background(), env.ctrl
+			cap := model.PayloadBytes{DownloadBytes: 2}
+			s, e := c.Submit(ctx, "alice", SubmitRequest{Input: yamlInput(), Items: []string{engine.ItemDownload}, Backends: []string{"b1"}, PerNodeLimit: &cap})
+			if e != nil {
+				t.Fatal(e)
+			}
+			if e = c.DispatchTask(ctx, s.TaskID); e != nil {
+				t.Fatal(e)
+			}
+			c = env.reopen(false)
+			replacement := &dispatchJournalStub{journal: "replacement"}
+			env.executors["b1"] = replacement
+			if _, e = c.RegisterBackend(ctx, "root", BackendInput{ID: "b1", Kind: model.BackendRemote, Address: "http://127.0.0.1:19", State: model.BackendOnline}); e != nil {
+				t.Fatal(e)
+			}
+			if e = c.Recover(ctx); e != nil {
+				t.Fatal(e)
+			}
+			usage, e := c.Usage(ctx, "alice", "")
+			if e != nil || usage.Reserved.DownloadBytes != 8 || usage.PendingReconciliation != 1 || len(replacement.callsIn) != 0 {
+				t.Fatalf("replacement used %+v: %v", usage, e)
+			}
+			env.executors["b1"] = original
+			env.registerBackend("b1", model.BackendOnline)
+			if e = c.Recover(ctx); e != nil {
+				t.Fatal(e)
+			}
+			if e = c.Recover(ctx); e != nil {
+				t.Fatal(e)
+			}
+			if original.starts != 1 {
+				t.Fatalf("%d admissions", original.starts)
+			}
+			expected := 1
+			if when == "before admission" {
+				expected = 2
+			}
+			if len(original.callsIn) != expected {
+				t.Fatalf("start calls=%d", len(original.callsIn))
+			}
+			first, _ := json.Marshal(original.callsIn[0])
+			last, _ := json.Marshal(original.callsIn[expected-1])
+			if string(first) != string(last) || original.callsIn[0].Attempt != 1 {
+				t.Fatal("recovery changed key or request")
+			}
+			usage, e = c.Usage(ctx, "alice", "")
+			if e != nil || usage.Reserved.DownloadBytes != 0 || usage.PendingReconciliation != 0 || usage.Used.DownloadBytes != 7 || usage.Used.Tasks != 1 {
+				t.Fatalf("final %+v: %v", usage, e)
+			}
+		})
+	}
+}
+
+func TestBackendCapabilityMatrixAndContinuation(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.setupUsers("alice", "bob")
+	c := env.ctrl
+	env.registerBackend("yes", model.BackendOnline)
+	if _, err := c.RegisterBackend(ctx, "root", BackendInput{ID: "no", Kind: model.BackendLocal, State: model.BackendOnline}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.RegisterBackend(ctx, "root", BackendInput{ID: "remote", Kind: model.BackendRemote, State: model.BackendOnline, Address: "http://127.0.0.1:19"}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.Preview(ctx, "alice", PreviewRequest{ContinuationID: "launch", Input: yamlInput(), Backends: []string{"yes", "no", "remote"}, Items: []string{engine.ItemTCPPing}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.BackendItems["yes"][engine.ItemTCPPing] != "available" || p.BackendItems["no"][engine.ItemTCPPing] != "unavailable" || p.BackendItems["remote"][engine.ItemTCPPing] != "unknown" {
+		t.Fatalf("matrix %+v", p.BackendItems)
+	}
+	if _, err = c.ContinuationDraft(ctx, "bob", "launch"); !IsCode(err, CodeNotFound) {
+		t.Fatalf("another actor read draft %v", err)
+	}
+	env.registerBackend("no", model.BackendOnline)
+	if _, err = c.Submit(ctx, "alice", SubmitRequest{DraftID: p.DraftID, Revision: p.Revision}); !IsCode(err, CodeConflict) {
+		t.Fatalf("changed capability admitted %v", err)
+	}
+	updated, err := c.ContinuationDraft(ctx, "alice", "launch")
+	if err != nil || updated.DraftID != p.DraftID || updated.Revision != p.Revision+1 || updated.BackendItems["no"][engine.ItemTCPPing] != "available" {
+		t.Fatalf("latest %+v %v", updated, err)
+	}
+	c.SetContinuationBinder(func(context.Context, *sql.Tx, string, string, string, string) error { return nil })
+	if _, err = c.Submit(ctx, "alice", SubmitRequest{DraftID: updated.DraftID, Revision: updated.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.ContinuationDraft(ctx, "alice", "launch"); !IsCode(err, CodeNotFound) {
+		t.Fatalf("confirmed draft resumed %v", err)
+	}
+}
+
+func TestMixedBackendMeasurementFailuresArePartial(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("ok", model.BackendOnline)
+	env.registerBackend("bad", model.BackendOnline)
+	env.executor("bad").runFn = func(r worker.ExecRequest) (worker.ExecResult, error) {
+		v := defaultSuccessResult(r)
+		for i := range v.Measurements {
+			v.Measurements[i].Status = model.StatusFailed
+		}
+		return v, nil
+	}
+	ctx, c := context.Background(), env.ctrl
+	s, e := c.Submit(ctx, "alice", SubmitRequest{Input: yamlInput(), Backends: []string{"ok", "bad"}, Items: []string{engine.ItemTCPPing}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = c.DispatchTask(ctx, s.TaskID); e != nil {
+		t.Fatal(e)
+	}
+	s, e = c.Status(ctx, "alice", s.TaskID)
+	if e != nil || s.State != model.TaskPartial || s.Progress.Done != 4 || s.Progress.Failed != 4 {
+		t.Fatalf("mixed backend results %+v %v", s, e)
+	}
+}
+
+func TestRestartBetweenClaimCommitAndFirstStart(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b", model.BackendOnline)
+	m := &dispatchJournalStub{journal: "same-journal"}
+	env.executors["b"] = m
+	c := env.ctrl
+	cap := model.PayloadBytes{DownloadBytes: 2}
+	task, err := c.Submit(ctx, "alice", SubmitRequest{Input: yamlInput(), Items: []string{engine.ItemDownload}, Backends: []string{"b"}, PerNodeLimit: &cap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := c.store.loadTask(task.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := worker.ExecRequest{TaskID: task.TaskID, BackendID: "b", Attempt: 1, Nodes: record.Nodes, Selection: record.Task.Selection, Params: record.Params, PerNodeLimit: &cap, Deadline: time.Now().UTC().Add(time.Minute), MaxConcurrentNodes: 3}
+	claimed, err := c.claim(ctx, "alice", Group{}, req, m.journal, BackendRun{State: RunPending}, false)
+	if err != nil || !claimed {
+		t.Fatalf("claim %v %v", claimed, err)
+	}
+	c = env.reopen(false)
+	if err = c.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.callsIn) != 1 || m.starts != 1 || !m.callsIn[0].Deadline.Equal(req.Deadline) || m.callsIn[0].MaxConcurrentNodes != 3 || m.callsIn[0].Attempt != 1 {
+		t.Fatalf("recovery requests %+v", m.callsIn)
+	}
+	task, err = c.Status(ctx, "alice", task.TaskID)
+	if err != nil || task.State != model.TaskCompleted {
+		t.Fatalf("task %+v %v", task, err)
+	}
+	usage, err := c.Usage(ctx, "alice", "")
+	if err != nil || usage.Reserved.DownloadBytes != 0 || usage.Used.DownloadBytes != 7 || usage.Used.Tasks != 1 || usage.PendingReconciliation != 0 {
+		t.Fatalf("usage %+v %v", usage, err)
 	}
 }

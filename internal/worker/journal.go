@@ -20,7 +20,10 @@ type attemptID struct {
 // A separate journal on each backend stores receipts only. Node configs,
 // scripts and subscription credentials never enter it. Admission commits
 // before the first network operation.
-type attemptJournal struct{ db *sql.DB }
+type attemptJournal struct {
+	db *sql.DB
+	id string
+}
 
 func openJournal(dir string) (*attemptJournal, error) {
 	if dir == "" {
@@ -46,11 +49,18 @@ func openJournal(dir string) (*attemptJournal, error) {
 		CREATE TABLE IF NOT EXISTS attempts (
 			task TEXT NOT NULL, backend TEXT NOT NULL, attempt INTEGER NOT NULL,
 			status BLOB NOT NULL, heartbeat INTEGER NOT NULL, stop INTEGER NOT NULL DEFAULT 0,
-			PRIMARY KEY (task,backend,attempt))`); err != nil {
+			PRIMARY KEY (task,backend,attempt));
+        CREATE TABLE IF NOT EXISTS journal_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1),id TEXT NOT NULL);
+        INSERT OR IGNORE INTO journal_identity VALUES(1,lower(hex(randomblob(16))))`); err != nil {
 		db.Close()
 		return nil, err
 	}
-	return &attemptJournal{db}, nil
+	j := &attemptJournal{db: db}
+	if err = db.QueryRow("SELECT id FROM journal_identity WHERE singleton=1").Scan(&j.id); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return j, nil
 }
 
 func (j *attemptJournal) claim(ctx context.Context, id attemptID, status ExecStatus) (bool, error) {

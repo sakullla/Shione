@@ -122,6 +122,29 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 	if err != nil {
 		return err
 	}
+	p.BackendItems = make(map[string]map[string]string, len(p.Backends))
+	for _, backend := range p.Backends {
+		items := make(map[string]string, len(p.Selection.Offered))
+		local := model.ItemSelection{}
+		if backend.Kind == model.BackendLocal && backend.State != model.BackendOffline {
+			local, _, err = c.buildSelection(ctx, r.Items, []string{backend.ID})
+			if err != nil {
+				return err
+			}
+		}
+		for _, item := range p.Selection.Offered {
+			status := "unavailable"
+			if item.Enabled && backend.State != model.BackendOffline {
+				if backend.Kind == model.BackendRemote {
+					status = "unknown"
+				} else if offered, ok := local.Item(item.ID); ok && offered.Enabled {
+					status = "available"
+				}
+			}
+			items[item.ID] = status
+		}
+		p.BackendItems[backend.ID] = items
+	}
 	p.Params = Params{}
 	if r.Params != nil {
 		p.Params = *r.Params
@@ -238,7 +261,7 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 	for _, s := range frozenScripts(scripts, p.Selection) {
 		fmt.Fprintln(digest, s.Source)
 	}
-	if err = json.NewEncoder(digest).Encode([]any{d.Caps, p.Restrictions, p.Warnings, d.Strict, limits}); err != nil {
+	if err = json.NewEncoder(digest).Encode([]any{p.BackendItems, d.Caps, p.Restrictions, p.Warnings, d.Strict, limits}); err != nil {
 		return err
 	}
 	d.Stamp = hex.EncodeToString(digest.Sum(nil))
@@ -294,6 +317,38 @@ func (c *Controller) Draft(ctx context.Context, actor, id string) (Preview, erro
 	}
 	_, _, err = c.scopeActor(ctx, actor, d.Request.GroupID, false)
 	return d.Preview, err
+}
+
+// ContinuationDraft resumes the newest unconfirmed draft for this actor and launch.
+func (c *Controller) ContinuationDraft(ctx context.Context, actor, continuationID string) (Preview, error) {
+	if continuationID == "" {
+		return Preview{}, notFound("draft unavailable")
+	}
+	if validTelegramID(actor) {
+		var err error
+		actor, err = c.ResolveTelegram(ctx, actor)
+		if err != nil {
+			return Preview{}, err
+		}
+	}
+	var raw string
+	err := c.store.db.QueryRowContext(ctx, `SELECT snapshot FROM drafts WHERE actor=? AND expires>? AND task_id=''
+        AND json_extract(snapshot,'$.Request.continuation_id')=? ORDER BY expires DESC,rowid DESC LIMIT 1`,
+		actor, c.now().Unix(), continuationID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Preview{}, notFound("draft unavailable")
+	}
+	if err != nil {
+		return Preview{}, err
+	}
+	var d draftSnapshot
+	if err = json.Unmarshal([]byte(raw), &d); err != nil {
+		return Preview{}, err
+	}
+	if _, _, err = c.scopeActor(ctx, actor, d.Request.GroupID, false); err != nil {
+		return Preview{}, err
+	}
+	return d.Preview, nil
 }
 
 func (c *Controller) submit(ctx context.Context, actor string, req SubmitRequest, retry string) (model.TaskStatus, error) {

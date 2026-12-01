@@ -47,9 +47,21 @@ INSERT INTO control_secrets VALUES(1,randomblob(32));
 INSERT INTO migration_history VALUES(2,unixepoch(),EXISTS(SELECT 1 FROM tasks));
 PRAGMA user_version=2;
 `)
+	if err != nil {
+		return err
+	}
+	return replaySchema(tx)
+}
+func replaySchema(tx *sql.Tx) error {
+	_, err := tx.Exec(`CREATE TABLE attempt_dispatch(task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,backend TEXT NOT NULL,attempt INTEGER NOT NULL,
+        journal TEXT NOT NULL,request BLOB,PRIMARY KEY(task_id,backend,attempt));
+        CREATE INDEX drafts_continuation ON drafts(actor,json_extract(snapshot,'$.Request.continuation_id'),expires) WHERE task_id='';
+        INSERT INTO migration_history VALUES(3,unixepoch(),0);
+        PRAGMA user_version=3;`)
 	return err
 }
-func (s *Store) upgradeTaskSchema() error {
+
+func (s *Store) upgradeTaskSchema(apply func(*sql.Tx) error) error {
 	if err := s.backupLegacy(); err != nil {
 		return err
 	}
@@ -58,7 +70,7 @@ func (s *Store) upgradeTaskSchema() error {
 		return err
 	}
 	defer tx.Rollback()
-	if err := taskSchema(tx); err != nil {
+	if err := apply(tx); err != nil {
 		return err
 	}
 	return tx.Commit()

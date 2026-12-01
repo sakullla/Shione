@@ -39,7 +39,41 @@ func NewWorkerServer(executor worker.Executor, token string) http.Handler {
 	mux.HandleFunc("GET /capabilities", s.capabilities)
 	mux.HandleFunc("POST /start", s.start)
 	mux.HandleFunc("POST /cancel", s.cancel)
+	mux.HandleFunc("/journals/{journal}/{action}", s.boundJournal)
 	return mux
+}
+
+// The distinct path fails closed on older servers that ignore new request fields.
+func (s *workerServer) boundJournal(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(r) {
+		writeWorkerError(w, http.StatusUnauthorized, "invalid worker token")
+		return
+	}
+	binder, ok := s.executor.(worker.JournalExecutor)
+	if !ok {
+		writeWorkerError(w, http.StatusNotFound, "worker journal unavailable")
+		return
+	}
+	exec, err := binder.BindJournal(r.PathValue("journal"))
+	if err != nil {
+		writeWorkerError(w, http.StatusConflict, "worker journal identity changed")
+		return
+	}
+	scoped := workerServer{executor: exec, token: s.token}
+	switch r.Method + " " + r.PathValue("action") {
+	case "POST run":
+		scoped.run(w, r)
+	case "POST start":
+		scoped.start(w, r)
+	case "GET status":
+		scoped.status(w, r)
+	case "POST cancel":
+		scoped.cancel(w, r)
+	case "GET capabilities":
+		scoped.capabilities(w, r)
+	default:
+		http.NotFound(w, r)
+	}
 }
 
 func (s *workerServer) health(w http.ResponseWriter, r *http.Request) {
