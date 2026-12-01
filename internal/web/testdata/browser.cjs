@@ -1,6 +1,22 @@
 const { chromium } = require(process.argv[3]);
 const assert = require("node:assert/strict");
 const path = require("node:path");
+const { createHmac } = require("node:crypto");
+function signedLaunch(start) {
+  const fields = new URLSearchParams({
+    auth_date: String(Math.floor(Date.now() / 1000)),
+    start_param: start,
+    user: JSON.stringify({ id: 321 }),
+  });
+  const key = createHmac("sha256", "WebAppData")
+    .update(process.env.TIDEECHO_FIXTURE_TOKEN)
+    .digest();
+  const data = Array.from(fields, ([key, value]) => key + "=" + value).join(
+    "\n",
+  );
+  fields.set("hash", createHmac("sha256", key).update(data).digest("hex"));
+  return fields.toString();
+}
 (async () => {
   const browser = await chromium.launch({
     headless: true,
@@ -29,13 +45,29 @@ const path = require("node:path");
     };
     await save("desktop");
     await page.getByRole("link", { name: "＋ 新建测试" }).click();
+    await page.getByLabel(/未公布目录的远端/).check();
+    await page.getByLabel(/受控执行点/).check();
     await page
       .getByLabel("订阅或节点配置")
-      .fill(
-        "proxies:\n  - {name: boundary-node, type: socks5, server: 127.0.0.1, port: 1}",
-      );
+      .fill(process.env.TIDEECHO_FIXTURE_SUB + "?flow=ordinary");
     await page.getByRole("button", { name: "解析并预览" }).click();
     await page.getByRole("heading", { name: "调整检测条件" }).waitFor();
+    await page.getByText("各后端检测能力", { exact: true }).click();
+    const matrix = page
+      .locator("details")
+      .filter({ has: page.getByText("各后端检测能力", { exact: true }) });
+    const local = matrix
+      .getByRole("row")
+      .filter({ hasText: "受控执行点" })
+      .locator("td");
+    const remote = matrix
+      .getByRole("row")
+      .filter({ hasText: "未公布目录的远端" })
+      .locator("td");
+    assert.notEqual(await local.nth(1).innerText(), "—");
+    assert.notEqual(await local.nth(2).innerText(), "—");
+    assert.notEqual(await remote.nth(3).innerText(), "—");
+    await page.getByLabel(/未公布目录的远端/).uncheck();
     await page.getByRole("button", { name: "轻量连通性检查" }).click();
     await page.getByRole("button", { name: "检查额度与测试范围" }).click();
     await page.getByRole("heading", { name: "提交前确认" }).waitFor();
@@ -69,6 +101,23 @@ const path = require("node:path");
     await save("mobile-report");
     await page.getByRole("link", { name: "常用规则" }).click();
     await page.getByText("浏览器首测", { exact: true }).waitFor();
+    await page.getByRole("link", { name: "使用规则" }).click();
+    await page
+      .getByLabel("订阅或节点配置")
+      .fill(process.env.TIDEECHO_FIXTURE_SUB + "?flow=rule");
+    await page.getByRole("button", { name: "解析并预览" }).click();
+    await page.getByRole("button", { name: "检查额度与测试范围" }).click();
+    await page.getByText("将检测条件保存为规则").click();
+    await page.getByLabel("规则名称").fill("更新后的连通性规则");
+    const updated = page.waitForResponse(
+      (r) => r.url().includes("/v1/rules/") && r.request().method() === "PUT",
+    );
+    await page.getByRole("button", { name: "更新此规则" }).click();
+    const updatedResponse = await updated;
+    assert(updatedResponse.ok(), await updatedResponse.text());
+    await page.getByRole("link", { name: "常用规则" }).click();
+    await page.getByText("更新后的连通性规则", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("link", { name: "使用规则" }).count(), 1);
     await page.getByRole("link", { name: "资源用量" }).click();
     await page.getByRole("heading", { name: "当期额度" }).waitFor();
     await page.getByRole("link", { name: "账号设置" }).click();
@@ -90,12 +139,13 @@ const path = require("node:path");
       viewport: { width: 390, height: 844 },
     });
     const mini = await second.newPage();
+    let start = "";
     await mini.route("https://telegram.org/js/telegram-web-app.js", (route) =>
       route.fulfill({
         contentType: "text/javascript",
         body:
           "window.Telegram={WebApp:{initData:" +
-          JSON.stringify(process.env.TIDEECHO_FIXTURE_INIT) +
+          JSON.stringify(signedLaunch(start)) +
           ",ready(){},expand(){},isVersionAtLeast(){return false;}}};",
       }),
     );
@@ -121,10 +171,36 @@ const path = require("node:path");
       );
     await mini.getByRole("button", { name: "解析并预览" }).click();
     await mini.getByRole("button", { name: "轻量连通性检查" }).click();
+    const draftResponse = mini.waitForResponse((r) =>
+      r.url().endsWith("/v1/preview"),
+    );
     await mini.getByRole("button", { name: "检查额度与测试范围" }).click();
     await mini.getByText("使用群「受控测试群」额度").waitFor();
+    const preview = await (await draftResponse).json();
+    const groupID = "-100321";
+    start = "launch_cross_device";
+    await mini.route("**/v1/telegram/launch/cross_device", (r) =>
+      r.fulfill({ json: { group_id: groupID, draft_id: preview.draft_id } }),
+    );
+    await mini.goto(process.argv[2] + "/mini-app");
+    await mini.getByRole("heading", { name: "提交前确认" }).waitFor();
+    assert.equal(await mini.getByLabel("资源空间").inputValue(), groupID);
     await mini.getByRole("button", { name: "确认并开始测试" }).click();
     await mini.getByRole("heading", { name: "检测报告" }).waitFor();
+    const groupHash = new URL(mini.url()).hash;
+    start = "";
+    await mini.getByRole("link", { name: "返回历史" }).click();
+    await mini.reload();
+    const groupTask = groupHash.split("/")[1];
+    await mini.getByRole("link", { name: groupTask }).waitFor();
+    assert.equal(await mini.getByLabel("资源空间").inputValue(), groupID);
+    await mini.goto(process.argv[2] + "/mini-app" + groupHash);
+    await mini.getByRole("heading", { name: "节点观测" }).waitFor();
+    assert.equal(await mini.getByLabel("资源空间").inputValue(), groupID);
+    start = groupTask;
+    await mini.goto(process.argv[2] + "/mini-app");
+    await mini.getByRole("heading", { name: "节点观测" }).waitFor();
+    assert.equal(await mini.getByLabel("资源空间").inputValue(), groupID);
     const selectedUsage = await mini.evaluate(
       async () => await (await fetch("/v1/usage?group_id=-100321")).json(),
     );

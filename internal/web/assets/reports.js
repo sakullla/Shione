@@ -484,9 +484,8 @@ async function comparison(result, signal) {
     view,
   );
 }
-export async function detail(id, signal) {
+export async function detail(id, status, signal) {
   const path = "/v1/tasks/" + enc(id);
-  const status = await api(path, { signal });
   const live = !terminal(status.state);
   const info = panel(
     "执行进度",

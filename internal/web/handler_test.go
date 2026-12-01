@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -154,11 +155,17 @@ func TestWorkspaceInBrowser(t *testing.T) {
 		t.Skip("set TIDEECHO_PLAYWRIGHT_CORE to an installed playwright-core module")
 	}
 	ctrl, admin := newTestControl(t)
+	_, err := ctrl.RegisterBackend(context.Background(), admin.ID, control.BackendInput{
+		ID: "z-remote-fixture", Name: "未公布目录的远端", Kind: model.BackendRemote, State: model.BackendOnline, Address: "http://127.0.0.1:1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	const groupID = "-100321"
 	ctrl.SetGroupMemberVerifier(func(_ context.Context, group, telegramID string) (control.GroupMembership, error) {
 		return control.GroupMembership{Member: group == groupID && telegramID == "321"}, nil
 	})
-	_, err := ctrl.AllocateGroup(context.Background(), admin.ID, control.GroupAllocation{
+	_, err = ctrl.AllocateGroup(context.Background(), admin.ID, control.GroupAllocation{
 		ID: groupID, Name: "受控测试群", Enabled: true, Backends: []string{"local-fixture"},
 		Limits: control.GroupLimits{Tasks: 2, DownloadBytes: 1024, UploadBytes: 1024},
 	})
@@ -166,15 +173,32 @@ func TestWorkspaceInBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	const botToken = "browser-fixture-token"
+	var ordinary, byRule atomic.Int32
+	subscription := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("flow") {
+		case "ordinary":
+			ordinary.Add(1)
+		case "rule":
+			byRule.Add(1)
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintln(w, "proxies:\n  - {name: boundary-node, type: socks5, server: 127.0.0.1, port: 1}")
+	}))
+	defer subscription.Close()
 	s := httptest.NewServer(NewHandler(ctrl, botToken, control.NewServer(ctrl, nil).Handler()))
 	defer s.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", "testdata/browser.cjs", s.URL, core)
-	cmd.Env = append(os.Environ(), "TIDEECHO_FIXTURE_INIT="+signedInit(botToken, 321, time.Now(), ""))
+	cmd.Env = append(os.Environ(), "TIDEECHO_FIXTURE_TOKEN="+botToken, "TIDEECHO_FIXTURE_SUB="+subscription.URL)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("browser check: %v\n%s", err, out)
+	}
+	if ordinary.Load() < 1 || byRule.Load() < 1 {
+		t.Fatalf("subscription was not fetched by both workflows: regular=%d rule=%d", ordinary.Load(), byRule.Load())
 	}
 	t.Log(string(out))
 }

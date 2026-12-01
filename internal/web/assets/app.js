@@ -118,27 +118,65 @@ async function loadGroups() {
   selectGroup();
   await groupPermissions();
 }
+function writeScope(group, path) {
+  const url = new URL(location.href);
+  if (group) url.searchParams.set("group_id", group);
+  else url.searchParams.delete("group_id");
+  if (path) url.hash = path;
+  window.history.replaceState(null, "", url);
+}
+async function restoreScope(group, page, signal) {
+  if (group && !state.groups.some((g) => g.id === group))
+    throw Error("此账号没有对应群空间的访问权限。");
+  if (state.group !== group) {
+    state.group = group;
+    canManageGroup = false;
+    selectGroup();
+    await groupPermissions();
+    if (signal.aborted) return;
+  }
+  writeScope(group);
+  paintNav(page);
+}
 async function render() {
   if (!state.account) return;
   renderController?.abort();
   const ac = new AbortController();
   renderController = ac;
   const [path, id] = parseRoute();
-  if (state.launch && path !== "new") state.launch = null;
+  if (
+    state.launch &&
+    path !== "new" &&
+    !(path === "draft" && state.launch.draft_id === id)
+  )
+    state.launch = null;
   paintNav(path);
   const target = $("#content");
   target.setAttribute("aria-busy", "true");
   try {
+    let resource;
+    if (path === "task" || path === "draft")
+      resource = await api(
+        (path === "task" ? "/v1/tasks/" : "/v1/drafts/") + enc(id),
+        { signal: ac.signal },
+      );
+    const group = resource
+      ? resource.group_id || ""
+      : new URL(location.href).searchParams.get("group_id") || "";
+    if (ac.signal.aborted) return;
+    await restoreScope(group, path, ac.signal);
+    if (ac.signal.aborted) return;
+    const canSave = !group || canManageGroup;
     let nodes;
     switch (path) {
       case "new":
-        nodes = await wizard({ signal: ac.signal });
+        nodes = await wizard({ canSave, signal: ac.signal });
         break;
       case "draft":
-        nodes = await wizard({ draft: id, signal: ac.signal });
+        nodes = await wizard({ draft: resource, canSave, signal: ac.signal });
         break;
       case "rule":
-        nodes = await wizard({ rule: id, signal: ac.signal });
+        nodes = await wizard({ rule: id, canSave, signal: ac.signal });
         break;
       case "history":
         nodes = await history(ac.signal);
@@ -150,7 +188,7 @@ async function render() {
         nodes = await usagePage(ac.signal);
         break;
       case "task":
-        nodes = await detail(id, ac.signal);
+        nodes = await detail(id, resource, ac.signal);
         break;
       case "account":
         nodes = await account();
@@ -209,12 +247,8 @@ async function enter(start = "", miniCSRF = "") {
     if (start.startsWith("launch_")) {
       const launch = await api("/v1/telegram/launch/" + enc(start.slice(7)));
       state.launch = launch;
-      state.group = launch.group_id || "";
-      if (state.group && !state.groups.some((g) => g.id === state.group))
-        throw Error("此账号没有对应群空间的访问权限。");
-      selectGroup();
-      await groupPermissions();
-      path = "new";
+      writeScope(launch.group_id || "");
+      path = launch.draft_id ? "draft/" + enc(launch.draft_id) : "new";
     } else if (start.startsWith("draft_")) path = "draft/" + enc(start);
     else if (start.startsWith("task_")) path = "task/" + enc(start);
     else throw Error("此任务入口无法识别，请重新从机器人打开。");
@@ -336,7 +370,7 @@ $("#scope").addEventListener("change", async (e) => {
   $("#content").setAttribute("aria-busy", "true");
   await groupPermissions();
   if (!state.account || state.group !== id) return;
-  window.history.replaceState(null, "", "#home");
+  writeScope(id, "home");
   render();
 });
 $(".skip").addEventListener("click", (e) => {

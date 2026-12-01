@@ -1,6 +1,7 @@
 import {
   api,
   post,
+  put,
   el,
   field,
   form,
@@ -20,6 +21,7 @@ import {
   route,
   show,
   link,
+  table,
 } from "./ui.js";
 
 const picked = (form, key) => form.getAll(key).map(String);
@@ -31,21 +33,26 @@ function numberField(label, key, value, extra = {}) {
   return field(label, input(key, "number", value ?? "", { min: 0, ...extra }));
 }
 
-export async function wizard({ draft = "", rule = "", signal } = {}) {
+export async function wizard({ draft, rule = "", canSave, signal } = {}) {
   if (draft) {
-    const p = await api("/v1/drafts/" + enc(draft), { signal });
     const available = await api(
-      "/v1/backends" + (p.group_id ? "?group_id=" + enc(p.group_id) : ""),
+      "/v1/backends" +
+        (draft.group_id ? "?group_id=" + enc(draft.group_id) : ""),
       { signal },
     );
     return [
-      head("确认测试", groupLabel(p.group_id)),
-      editor(p, true, available.backends || []),
+      head("确认测试", groupLabel(draft.group_id)),
+      editor(draft, true, available.backends || [], canSave),
     ];
   }
   const groupID = state.launch?.group_id ?? state.group;
   const query = groupID ? "?group_id=" + enc(groupID) : "";
-  const all = await api("/v1/backends" + query, { signal });
+  const [all, catalog] = await Promise.all([
+    api("/v1/backends" + query, { signal }),
+    rule ? api("/v1/rules" + query, { signal }) : null,
+  ]);
+  const original = catalog?.rules?.find((r) => r.id === rule);
+  if (rule && !original) throw Error("当前空间没有这条规则。");
   const backends = all.backends || [];
   const available = backends.filter((b) => b.state !== "offline");
   const file = el("input", {
@@ -74,7 +81,10 @@ export async function wizard({ draft = "", rule = "", signal } = {}) {
       const content = upload?.size ? await upload.text() : text;
       const payload = {
         input: {
-          kind: "auto",
+          kind:
+            !upload?.size && /^https?:\/\/\S+$/i.test(content)
+              ? "subscription_url"
+              : "auto",
           value: content,
           file_name: upload?.size ? upload.name : "",
         },
@@ -102,7 +112,7 @@ export async function wizard({ draft = "", rule = "", signal } = {}) {
           backends: ids,
         });
       }
-      root.replaceChildren(editor(preview, false, backends));
+      root.replaceChildren(editor(preview, false, backends, canSave, original));
     },
     field("订阅或节点配置", source),
     field("从设备导入文件", file, "支持原生 YAML、分享链接、Base64 文本。"),
@@ -163,7 +173,7 @@ export async function wizard({ draft = "", rule = "", signal } = {}) {
   ];
 }
 
-function editor(preview, restored, allBackends) {
+function editor(preview, restored, allBackends, canSave, original) {
   const root = el("div", { class: "flow" });
   function settings(p) {
     const offered = p.selection?.offered || [],
@@ -314,6 +324,24 @@ function editor(preview, restored, allBackends) {
     root.replaceChildren(summary(p), panel("调整检测条件", edit));
   }
   function summary(p) {
+    const labels = new Map(
+      (p.selection?.offered || []).map((item) => [
+        item.id,
+        item.label || item.id,
+      ]),
+    );
+    const capabilities = Object.entries(p.backend_items || {}).map(
+      ([id, items]) => [
+        allBackends.find((b) => b.id === id)?.name || id,
+        ...["available", "unavailable", "unknown"].map(
+          (state) =>
+            Object.entries(items || {})
+              .filter(([, value]) => value === state)
+              .map(([item]) => labels.get(item) || item)
+              .join("、") || "—",
+        ),
+      ],
+    );
     return panel(
       "节点预览",
       el(
@@ -328,6 +356,13 @@ function editor(preview, restored, allBackends) {
       (p.restrictions || []).map((x) => note("执行能力限制 · " + x)),
       (p.unavailable || []).length > 0 &&
         note("当前后端无法执行：" + p.unavailable.join("、")),
+      capabilities.length > 0 &&
+        el(
+          "details",
+          {},
+          el("summary", {}, "各后端检测能力"),
+          table(["后端", "可执行", "不可执行", "能力未知"], capabilities),
+        ),
       (p.invalid?.length || 0) > 0 &&
         el(
           "details",
@@ -364,26 +399,41 @@ function editor(preview, restored, allBackends) {
     const backends = (p.selected_backends || []).map(
       (id) => (p.backends || []).find((b) => b.id === id)?.name || id,
     );
-    const name = input("name", "text", "", {
+    const name = input("name", "text", original?.name || "", {
       required: true,
       placeholder: "例如：常用连通性",
     });
+    function ruleData() {
+      const title = name.value.trim();
+      if (!title) throw Error("请填写规则名称。");
+      return {
+        name: title,
+        group_id: p.group_id || "",
+        items: [...chosen],
+        filter: p.filter || {},
+        backends: p.selected_backends || [],
+        params: p.params || {},
+        ...(p.per_node_limit ? { per_node_limit: p.per_node_limit } : {}),
+      };
+    }
     const saveRule = form(
-      async (data) => {
-        await post("/v1/rules", {
-          name: String(data.get("name")).trim(),
-          group_id: p.group_id || "",
-          items: [...chosen],
-          filter: p.filter || {},
-          backends: p.selected_backends || [],
-          params: p.params || {},
-          ...(p.per_node_limit ? { per_node_limit: p.per_node_limit } : {}),
-        });
+      async () => {
+        await post("/v1/rules", ruleData());
         show("规则已保存。");
-        name.value = "";
+        if (!original) name.value = "";
       },
       field("规则名称", name),
-      submit("保存规则", "secondary"),
+      el(
+        "div",
+        { class: "actions" },
+        original &&
+          (original.group_id || original.owner_id === state.account.id) &&
+          btn("更新此规则", async () => {
+            await put("/v1/rules/" + enc(original.id), ruleData());
+            show("规则已更新。");
+          }),
+        submit(original ? "另存为新规则" : "保存规则", "secondary"),
+      ),
     );
     const start = btn(
       "确认并开始测试",
@@ -444,7 +494,13 @@ function editor(preview, restored, allBackends) {
           start,
           btn("修改条件", () => settings(p)),
         ),
-        el("details", {}, el("summary", {}, "将检测条件保存为规则"), saveRule),
+        canSave &&
+          el(
+            "details",
+            {},
+            el("summary", {}, "将检测条件保存为规则"),
+            saveRule,
+          ),
       ),
     );
   }
