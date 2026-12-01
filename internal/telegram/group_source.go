@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -42,7 +41,7 @@ func (b *Bot) groupTestInput(ctx context.Context, m *Message, args string) (cont
 	input, ok := DetectInput(args)
 	return input, source.MessageID, ok, nil
 }
-func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string) error {
+func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lang) error {
 	var raw string
 	var command, source int64
 	err := b.db.QueryRowContext(ctx, "SELECT input,command,source FROM tg_group_sources WHERE id=? AND chat=? AND expires>?", id, l.Chat, b.now().Unix()).Scan(&raw, &command, &source)
@@ -55,7 +54,7 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string) error 
 			return e
 		}
 		if raw == "" {
-			return b.edit(ctx, l.Chat, l.Card, "输入已过期，请重新发送 /test。", nil)
+			return b.edit(ctx, l.Chat, l.Card, tr(lg, "⌛ 输入已过期，请重新发送 /test"), nil)
 		}
 		var input control.InputRequest
 		if err = json.Unmarshal([]byte(raw), &input); err != nil {
@@ -63,11 +62,11 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string) error 
 		}
 		p, err = b.ctrl.Preview(ctx, l.Actor, control.PreviewRequest{GroupID: l.GroupID, Input: input, ContinuationID: l.ID})
 		if err != nil || p.Filtered == 0 {
-			return b.edit(ctx, l.Chat, l.Card, "未识别到可用节点，请检查输入再发起测试。", nil)
+			return b.edit(ctx, l.Chat, l.Card, tr(lg, "❌ 未识别到可用节点"), nil)
 		}
 	}
 	if p.Filtered == 0 {
-		return b.edit(ctx, l.Chat, l.Card, "输入没有可测试的节点。", nil)
+		return b.edit(ctx, l.Chat, l.Card, tr(lg, "❌ 没有可测试的节点"), nil)
 	}
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -91,12 +90,12 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string) error 
 	if err != nil {
 		return err
 	}
-	key := keyboard{{{Text: "在私聊确认测试", URL: "https://t.me/" + name + "?start=launch_" + l.ID}}}
-	scope := "进度与报告在私聊中查看。"
+	key := keyboard{{{Text: tr(lg, "▶️ 私聊确认"), URL: "https://t.me/" + name + "?start=launch_" + l.ID}}}
+	scope := tr(lg, "进度与报告在私聊查看")
 	if l.GroupID != "" {
-		scope = "群内显示进度与完成摘要。"
+		scope = tr(lg, "进度与摘要显示在本话题")
 	}
-	return b.edit(ctx, l.Chat, l.Card, fmt.Sprintf("已接收 %d 个节点，请在私聊确认。%s", p.Filtered, scope), key)
+	return b.edit(ctx, l.Chat, l.Card, trf(lg, "✅ 已接收 %d 个节点，请在私聊确认", p.Filtered)+"\n"+scope, key)
 }
 
 func (b *Bot) queueGroupCommand(ctx context.Context, chat, msg, submitter int64) error {
@@ -138,7 +137,7 @@ func (b *Bot) cleanGroupSources(ctx context.Context) {
 		if err != nil && api != nil && !strings.Contains(strings.ToLower(api.Description), "not found") {
 			// Notify the submitter privately; never repeat their source in chat.
 			if actor := pair[2]; actor > 0 {
-				_ = b.reply(ctx, actor, "群 "+strconv.FormatInt(chat, 10)+" 的源消息未能删除。请确认机器人有删除消息权限，或手动清理。")
+				_ = b.reply(ctx, actor, trf(b.langOf(ctx, actor), "⚠️ 群 %s 的源消息未能删除，请授予删除权限或手动清理", strconv.FormatInt(chat, 10)))
 			}
 		}
 	}

@@ -241,6 +241,7 @@ async function verifyProxyAndDiscard(page, rule) {
     // account and task calls continue to hit the real Go controller.
     const second = await browser.newContext({
       viewport: { width: 390, height: 844 },
+      locale: "zh-CN",
     });
     const mini = await second.newPage();
     let start = "";

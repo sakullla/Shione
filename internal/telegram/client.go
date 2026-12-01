@@ -70,6 +70,8 @@ type User struct {
 	FirstName string `json:"first_name"`
 	LastName  string `json:"last_name"`
 	Username  string `json:"username"`
+	// LanguageCode is the IETF tag of the user's Telegram interface.
+	LanguageCode string `json:"language_code,omitempty"`
 }
 
 // Chat is the conversation a message belongs to.

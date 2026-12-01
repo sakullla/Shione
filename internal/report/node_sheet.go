@@ -12,10 +12,10 @@ import (
 )
 
 var (
-	sheetPaper = color.RGBA{244, 247, 248, 255}
-	sheetInk   = color.RGBA{16, 47, 58, 255}
-	sheetTeal  = color.RGBA{0, 111, 100, 255}
-	sheetBlue  = color.RGBA{54, 87, 170, 255}
+	sheetPaper = color.RGBA{245, 246, 251, 255}
+	sheetInk   = color.RGBA{19, 26, 46, 255}
+	sheetTeal  = color.RGBA{8, 145, 178, 255}
+	sheetBlue  = color.RGBA{124, 58, 237, 255}
 )
 
 type sheetCanvas struct {
@@ -59,19 +59,18 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView) int {
 		c.rect(0, 0, pageWidth, img.Bounds().Dy(), sheetPaper)
 	}
 	n := v.Nodes[0]
-	c.rect(0, 0, pageWidth, 144, sheetInk)
-	c.text(x, 12, 20, v.Title, color.RGBA{156, 234, 213, 255})
-	c.text(x, 48, 44, fit(face, printableName(n.Name), 44, w-285), canvasColor)
+	c.header(pageWidth, 144)
+	c.text(x, 14, 17, v.Title, lavender)
+	c.text(x, 44, 40, fit(face, printableName(n.Name), 40, w-200), canvasColor)
 	site := ""
 	if len(n.Metrics) > 0 {
 		site = v.BackendNames[n.Metrics[0].BackendID]
 	}
-	c.text(x, 108, 17, fit(face, strings.TrimSpace("执行后端  "+site+"     "+n.Protocol), 17, w-245), color.RGBA{193, 211, 217, 255})
+	px := x + c.pill(x, 102, 15, TaskStateLabel(v.State), stateTone(v.State), canvasColor) + 14
+	c.text(px, 104, 16, fit(face, strings.TrimSpace(site+"   ·   "+n.Protocol), 16, w-260-(px-x)), headerMuted)
 	if img != nil {
-		draw.Draw(img, image.Rect(pageWidth-148, 13, pageWidth-36, 125), reportPortrait(), image.Point{}, draw.Src)
+		draw.Draw(img, image.Rect(pageWidth-148, 13, pageWidth-36, 125), reportPortrait(), image.Point{}, draw.Over)
 	}
-	c.text(pageWidth-284, 34, 27, "Shione", canvasColor)
-	c.text(pageWidth-284, 80, 17, "任务"+TaskStateLabel(v.State), color.RGBA{246, 206, 133, 255})
 	y := 164
 	if n.Entrance != "" && !hasEntryMetric(n) {
 		for _, line := range wrapText(face, "节点入口候选   "+n.Entrance, 17, w) {
@@ -91,8 +90,9 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView) int {
 	}
 	for _, m := range other {
 		if m.ItemID == "latency.tcp" && m.FailureOwner == model.OwnerNode && m.Status == model.StatusFailed {
-			c.rect(x, y, w, 58, color.RGBA{252, 234, 230, 255})
-			c.text(x+16, y+10, 23, fit(face, reportReason(m), 23, w-32), failureColor)
+			c.roundRect(x, y, w, 58, 12, color.RGBA{254, 236, 235, 255})
+			c.roundRect(x, y, 6, 58, 3, failureColor)
+			c.text(x+22, y+12, 22, fit(face, reportReason(m), 22, w-40), failureColor)
 			y += 74
 			break
 		}
@@ -114,6 +114,14 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView) int {
 			}
 		}
 	}
+	type metricRow struct {
+		label string
+		lines []string
+		tone  color.RGBA
+		h     int
+	}
+	var rows []metricRow
+	cardH := 0
 	for _, m := range other {
 		if m.ItemID == "node.kernel" {
 			continue
@@ -139,19 +147,36 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView) int {
 		tone := sheetInk
 		if m.Status != model.StatusSuccess {
 			tone = metricColor(m.Status)
+		} else if m.Unit == model.UnitMillisecond && m.HasValue {
+			tone = latencyColor(m.Value)
 		}
 		if m.ItemID == "latency.loss" && m.HasValue && m.Value >= 100 {
 			tone = failureColor
 		}
-		lines := wrapText(face, val, 23, w-275)
-		h := max(57, len(lines)*34+20)
-		c.rect(x, y, w, h, canvasColor)
-		c.text(x+18, y+12, 20, fit(face, m.Label, 20, 220), mutedColor)
-		for j, line := range lines {
-			c.text(x+248, y+8+j*34, 23, line, tone)
+		lines := wrapText(face, val, 22, w-290)
+		h := max(56, len(lines)*34+20)
+		rows = append(rows, metricRow{m.Label, lines, tone, h})
+		cardH += h
+	}
+	if len(rows) > 0 {
+		c.roundRect(x, y, w, cardH+12, 14, canvasColor)
+		y += 6
+		for i, r := range rows {
+			dot := r.tone
+			if dot == sheetInk {
+				dot = successColor
+			}
+			c.roundRect(x+22, y+r.h/2-5, 10, 10, 5, dot)
+			c.text(x+44, y+15, 19, fit(face, r.label, 19, 210), mutedColor)
+			for j, line := range r.lines {
+				c.text(x+262, y+10+j*34, 22, line, r.tone)
+			}
+			if i < len(rows)-1 {
+				c.rect(x+22, y+r.h-1, w-44, 1, ruleColor)
+			}
+			y += r.h
 		}
-		c.rect(x+18, y+h-1, w-36, 1, pale)
-		y += h
+		y += 6 + 14
 	}
 	// Keep unfamiliar failure messages available in the image. Known wire errors
 	// have short Chinese descriptions; the result JSON always retains the original.
@@ -168,7 +193,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView) int {
 		}
 	}
 	if v.Failure != nil {
-		for _, s := range wrapText(face, v.Failure.Code+"  "+v.Failure.Message, 17, w) {
+		for _, s := range wrapText(face, failureText(v.Failure), 17, w) {
 			c.text(x, y+4, 17, s, failureColor)
 			y += 28
 		}
@@ -185,14 +210,25 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView) int {
 	return y + 46
 }
 
-func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView) {
-	tone, tint := sheetTeal, color.RGBA{225, 244, 238, 255}
-	if m.ItemID == "bandwidth.upload" {
-		tone, tint = sheetBlue, color.RGBA{231, 238, 253, 255}
+func latencyColor(ms float64) color.RGBA {
+	switch {
+	case ms < 200:
+		return successColor
+	case ms < 500:
+		return warningColor
+	default:
+		return color.RGBA{0xea, 0x58, 0x0c, 0xff}
 	}
-	c.rect(x, y, w, h, canvasColor)
-	c.rect(x, y, 5, h, tone)
-	c.text(x+20, y+10, 20, "平均"+m.Label, mutedColor)
+}
+
+func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView) {
+	tone, tint := sheetTeal, color.RGBA{207, 250, 254, 255}
+	if m.ItemID == "bandwidth.upload" {
+		tone, tint = sheetBlue, color.RGBA{237, 233, 254, 255}
+	}
+	c.roundRect(x, y, w, h, 14, canvasColor)
+	c.roundRect(x+20, y+14, 10, 10, 5, tone)
+	c.text(x+38, y+8, 19, "平均"+m.Label, mutedColor)
 	if m.Status != model.StatusSuccess || !m.HasValue {
 		c.text(x+20, y+51, 32, StatusLabel(m.Status), metricColor(m.Status))
 		return

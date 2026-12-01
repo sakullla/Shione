@@ -46,7 +46,7 @@ func waitForTerminal(t *testing.T, env *botEnv, taskID string) {
 
 func countItemLines(reply string) (enabled, disabled int) {
 	for _, line := range strings.Split(reply, "\n") {
-		if strings.Contains(line, "[x] ") {
+		if strings.Contains(line, "✅ ") {
 			enabled++
 		}
 		if strings.Contains(line, "不可用") {
@@ -75,18 +75,18 @@ func TestFilterRefreshesSelectionBeforeRun(t *testing.T) {
 	env.send(200, "/backends b1")
 
 	reply := env.send(200, "/filter exclude Excluded")
-	if !strings.Contains(reply, "排除 Excluded") || !strings.Contains(reply, "筛选后 3") {
+	if !strings.Contains(reply, "排除 Excluded") || !strings.Contains(reply, "节点　3 个") {
 		t.Fatalf("filter reply did not re-run the preview: %q", reply)
 	}
-	if !strings.Contains(reply, "检测项：可选") {
+	if !strings.Contains(reply, "检测　") {
 		t.Fatalf("filter reply carries no refreshed selection counts: %q", reply)
 	}
 	reply = env.send(200, "/items")
-	if !strings.Contains(reply, "[x] TCP 延迟") || !strings.Contains(reply, "已选 5 项") {
+	if !strings.Contains(reply, "✅ TCP 延迟") || !strings.Contains(reply, "已选 5/") {
 		t.Fatalf("items screen after filter = %q", reply)
 	}
 
-	if reply := env.send(200, "/rule_save 过滤规则"); !strings.Contains(reply, "规则已保存") {
+	if reply := env.send(200, "/rule_save 过滤规则"); !strings.Contains(reply, "已保存规则") {
 		t.Fatalf("rule save reply = %q", reply)
 	}
 	rules, err := env.ctrl.Rules(context.Background(), "200")
@@ -97,10 +97,10 @@ func TestFilterRefreshesSelectionBeforeRun(t *testing.T) {
 		t.Fatalf("rule items = %v", rules[0].Items)
 	}
 
-	if reply := env.send(200, "/run"); !strings.Contains(reply, "任务已创建") {
+	if reply := env.send(200, "/run"); !strings.Contains(reply, "⏳ 排队中") {
 		t.Fatalf("run reply = %q", reply)
 	}
-	if reply := env.send(200, "/rule_run "+rules[0].ID); !strings.Contains(reply, "识别节点") {
+	if reply := env.send(200, "/rule_run "+rules[0].ID); !strings.Contains(reply, "📦 测试预览") {
 		t.Fatalf("rule run reply = %q", reply)
 	}
 	env.send(200, "/run")
@@ -140,10 +140,10 @@ func TestRuleSaveAllItemsPersistsConcreteItems(t *testing.T) {
 	env := newBotEnv(t, false)
 	env.send(200, nativeYAML)
 	env.send(200, "/backends b1")
-	if reply := env.send(200, "/items all"); !strings.Contains(reply, "已选择全部") {
+	if reply := env.send(200, "/items all"); !strings.Contains(reply, "已全选") {
 		t.Fatalf("items all reply = %q", reply)
 	}
-	if reply := env.send(200, "/rule_save 全部规则"); !strings.Contains(reply, "规则已保存") {
+	if reply := env.send(200, "/rule_save 全部规则"); !strings.Contains(reply, "已保存规则") {
 		t.Fatalf("rule save reply = %q", reply)
 	}
 	rules, err := env.ctrl.Rules(context.Background(), "200")
@@ -153,10 +153,10 @@ func TestRuleSaveAllItemsPersistsConcreteItems(t *testing.T) {
 	if len(rules[0].Items) == 0 {
 		t.Fatalf("rule saved an empty item list after /items all")
 	}
-	if reply := env.send(200, "/rule_run "+rules[0].ID); !strings.Contains(reply, "识别节点") {
+	if reply := env.send(200, "/rule_run "+rules[0].ID); !strings.Contains(reply, "📦 测试预览") {
 		t.Fatalf("rule run reply after all-items save = %q", reply)
 	}
-	if reply := env.send(200, "/run"); !strings.Contains(reply, "任务已创建") {
+	if reply := env.send(200, "/run"); !strings.Contains(reply, "⏳ 排队中") {
 		t.Fatal(reply)
 	}
 }
@@ -175,7 +175,7 @@ func TestItemsPreselectMatchesSubmissionOnLimitedBackend(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.send(200, nativeYAML)
-	if reply := env.send(200, "/backends weak"); !strings.Contains(reply, "已选择后端：弱后端") {
+	if reply := env.send(200, "/backends weak"); !strings.Contains(reply, "已选后端：弱后端") {
 		t.Fatalf("backends reply = %q", reply)
 	}
 
@@ -184,17 +184,17 @@ func TestItemsPreselectMatchesSubmissionOnLimitedBackend(t *testing.T) {
 	if enabled == 0 || disabled == 0 {
 		t.Fatalf("enabled=%d disabled=%d\n%s", enabled, disabled, reply)
 	}
-	if !strings.Contains(reply, "[x] TCP 延迟") || strings.Contains(reply, "[x] 下载速度") {
+	if !strings.Contains(reply, "✅ TCP 延迟") || strings.Contains(reply, "✅ 下载速度") {
 		t.Fatalf("items screen preselects items outside the backend capability:\n%s", reply)
 	}
-	if line, ok := netflixLine(reply); !ok || !strings.Contains(line, "不可用") || strings.Contains(line, "[x]") {
+	if line, ok := netflixLine(reply); !ok || !strings.Contains(line, "不可用") || strings.Contains(line, "✅") {
 		t.Fatalf("Netflix row without a target = %q", line)
 	}
 	if reply := env.send(200, "/items bandwidth.download"); !strings.Contains(reply, "不可用") {
 		t.Fatalf("unavailable item was selectable: %q", reply)
 	}
 	env.send(200, "/params timeout=60 single=10")
-	if reply := env.send(200, "/run"); !strings.Contains(reply, "任务已创建") {
+	if reply := env.send(200, "/run"); !strings.Contains(reply, "⏳ 排队中") {
 		t.Fatalf("run with the preselected screen = %q", reply)
 	}
 	first := env.tasks("200")[0]
@@ -223,19 +223,19 @@ func TestBackendAddServiceEnablesServiceItems(t *testing.T) {
 		t.Fatalf("service backend not registered: %q", reply)
 	}
 	env.send(200, nativeYAML)
-	if reply := env.send(200, "/backends svc"); !strings.Contains(reply, "已选择后端：服务") {
+	if reply := env.send(200, "/backends svc"); !strings.Contains(reply, "已选后端：服务") {
 		t.Fatalf("backends reply = %q", reply)
 	}
 	reply := env.send(200, "/items")
 	line, ok := netflixLine(reply)
-	if !ok || !strings.Contains(line, "[x] Netflix") || strings.Contains(line, "不可用") {
+	if !ok || !strings.Contains(line, "✅ Netflix") || strings.Contains(line, "不可用") {
 		t.Fatalf("Netflix not preselected after a service target was added: %q", line)
 	}
 
-	if reply := env.send(200, "/items latency.tcp,service.netflix"); !strings.Contains(reply, "已选择 2 项") {
+	if reply := env.send(200, "/items latency.tcp,service.netflix"); !strings.Contains(reply, "已选 2 项") {
 		t.Fatalf("explicit service selection = %q", reply)
 	}
-	if reply := env.send(200, "/run"); !strings.Contains(reply, "任务已创建") {
+	if reply := env.send(200, "/run"); !strings.Contains(reply, "⏳ 排队中") {
 		t.Fatalf("run with service item = %q", reply)
 	}
 	task := env.tasks("200")[0]

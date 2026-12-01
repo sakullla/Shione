@@ -25,108 +25,136 @@ import {
   terminal,
   openBookmark,
   reload,
+  icon,
+  chipIcon,
+  toneColor,
+  stateIcon,
+  sectionHead,
+  meter,
+  t,
 } from "./ui.js";
-function taskName(t) {
-  if (t.title) return t.title;
-  const items = t.item_labels || [];
-  if (!items.length) return "节点检测";
+import { itemLabel } from "./i18n.js";
+function taskName(t0) {
+  if (t0.title) return itemLabel(t0.title);
+  const items = t0.item_labels || [];
+  if (!items.length) return t("节点检测");
   return items.length === 1
-    ? items[0]
-    : items[0] + "等 " + items.length + " 项检测";
+    ? itemLabel(items[0])
+    : t("{0}等 {1} 项检测", itemLabel(items[0]), items.length);
 }
 function historyRows(data) {
   return el(
     "div",
     { class: "task-list" },
-    data.map((t) => {
-      const nodes = t.progress?.nodes_total;
+    data.map((task) => {
+      const nodes = task.progress?.nodes_total;
       return el(
         "a",
-        { class: "task-row", href: "?report=" + t.report_number },
+        { class: "task-row", href: "?report=" + task.report_number },
+        chipIcon(stateIcon(task.state), toneColor(task.state)),
         el(
           "span",
           { class: "task-summary" },
-          el("strong", {}, taskName(t)),
+          el("strong", {}, taskName(task)),
           el(
             "small",
             {},
             [
-              shortDate(t.created_at || t.updated_at),
-              nodes && nodes + " 个节点",
+              shortDate(task.created_at || task.updated_at),
+              nodes && t("{0} 个节点", nodes),
             ]
               .filter(Boolean)
               .join(" · "),
           ),
         ),
-        badge(t.state),
-        el("span", { class: "task-count" }, progress(t)),
-        el("span", { class: "task-arrow", "aria-hidden": "true" }, "›"),
+        badge(task.state),
+        el("span", { class: "task-count" }, progress(task)),
+        el(
+          "span",
+          { class: "task-arrow", "aria-hidden": "true" },
+          icon("chevron"),
+        ),
       );
     }),
   );
 }
-function progress(t) {
-  const p = t.progress || {};
-  if (!p.total) return terminal(t.state) ? "无检测记录" : "等待执行";
+function progress(task) {
+  const p = task.progress || {};
+  if (!p.total) return terminal(task.state) ? t("无检测记录") : t("等待执行");
   const done = (p.done || 0) + (p.failed || 0) + (p.skipped || 0);
-  return done + " / " + p.total + " 项";
+  return t("{0} / {1} 项", done, p.total);
 }
 export async function history(signal) {
   const { tasks } = await api("/v1/tasks" + groupQuery(), { signal });
   const rows = tasks || [];
   const heading = head(
-    "任务历史",
-    groupLabel(state.group),
-    link("新建测试", "new", "primary"),
+    t("任务历史"),
+    [icon("layers"), groupLabel(state.group)],
+    link(t("新建测试"), "new", "primary", "new"),
   );
   if (!rows.length)
-    return [heading, panel(null, empty("这个空间还没有测试记录。"))];
+    return [
+      heading,
+      panel(
+        null,
+        empty(t("还没有测试记录。"), link(t("开始首次检测"), "new", "primary")),
+      ),
+    ];
   const query = input("history-search", "search", "", {
-    placeholder: "搜索检测名称或日期",
+    placeholder: t("名称、项目或日期"),
   });
+  const count = (fn) => rows.filter(fn).length;
   const filter = select("task-state", [
-    ["", "全部状态"],
-    ["active", "进行中"],
-    ["completed", "已完成"],
-    ["partial", "部分完成"],
-    ["failed", "失败"],
-    ["canceled", "已取消"],
+    ["", t("全部状态") + " · " + rows.length],
+    ["active", t("进行中") + " · " + count((x) => !terminal(x.state))],
+    ["completed", t("已完成") + " · " + count((x) => x.state === "completed")],
+    ["partial", t("部分完成") + " · " + count((x) => x.state === "partial")],
+    ["failed", t("失败") + " · " + count((x) => x.state === "failed")],
+    ["canceled", t("已取消") + " · " + count((x) => x.state === "canceled")],
   ]);
   const list = el("div", {});
+  const total = el("span", { class: "result-count", "aria-live": "polite" });
   let limit = 20;
   function draw() {
     const term = query.value.trim().toLocaleLowerCase();
     const hits = rows.filter(
-      (t) =>
+      (x) =>
         (!filter.value ||
           (filter.value === "active"
-            ? !terminal(t.state)
-            : t.state === filter.value)) &&
-        [taskName(t), ...(t.item_labels || []), shortDate(t.created_at)]
+            ? !terminal(x.state)
+            : x.state === filter.value)) &&
+        [taskName(x), ...(x.item_labels || []), shortDate(x.created_at)]
           .join(" ")
           .toLocaleLowerCase()
           .includes(term),
     );
+    total.textContent =
+      hits.length === rows.length
+        ? t("共 {0} 项", rows.length)
+        : t("{0} / {1} 项", hits.length, rows.length);
     list.replaceChildren(
       hits.length
         ? historyRows(hits.slice(0, limit))
-        : empty("没有符合条件的测试。"),
+        : empty(
+            t("没有符合条件的测试。"),
+            btn(t("清除筛选"), () => {
+              query.value = "";
+              filter.value = "";
+              reset();
+              query.focus();
+            }),
+          ),
     );
     if (hits.length > limit)
       list.append(
-        btn("显示更多测试", () => {
-          limit += 20;
-          draw();
-        }),
-      );
-    if (!hits.length)
-      list.append(
-        btn("清除筛选", () => {
-          query.value = "";
-          filter.value = "";
-          reset();
-          query.focus();
-        }),
+        el(
+          "div",
+          { class: "actions pager" },
+          btn(t("显示更多（{0}）", hits.length - limit), () => {
+            limit += 20;
+            draw();
+          }),
+        ),
       );
   }
   function reset() {
@@ -143,9 +171,10 @@ export async function history(signal) {
       el(
         "div",
         { class: "filters" },
-        field("搜索任务", query),
-        field("任务状态", filter),
+        field(t("搜索任务"), query),
+        field(t("任务状态"), filter),
       ),
+      total,
       list,
     ),
   ];
@@ -163,106 +192,213 @@ export async function home(signal) {
     "section",
     { class: "hero" },
     el("div", { class: "ocean", "aria-hidden": "true" }),
-    el("p", { class: "subtitle" }, groupLabel(state.group)),
-    el("h1", {}, "检测工作台"),
-    link("＋ 新建测试", "new", "primary"),
+    el("p", { class: "subtitle" }, icon("layers"), groupLabel(state.group)),
+    el("h1", {}, t("检测工作台")),
+    el(
+      "div",
+      { class: "actions" },
+      link(t("＋ 新建测试"), "new", "primary btn-lg"),
+      rows.length > 0 && link(t("任务历史"), "history", "ghost-light btn-lg"),
+    ),
   );
+  const active = (list) => list.filter((x) => !terminal(x.state)).length;
+  const activeValue = el(
+    "span",
+    {},
+    tasks.status === "fulfilled" ? active(rows) : "—",
+  );
+  const online = bs.filter((b) => b.state === "online").length;
+  const taskLimit = data?.limits?.tasks;
+  const recent = el(
+    "div",
+    {},
+    tasks.status === "rejected"
+      ? note(tasks.reason.message, "bad")
+      : rows.length
+        ? historyRows(rows.slice(0, 6))
+        : empty(t("还没有测试。"), link(t("开始首次检测"), "new", "primary")),
+  );
+  // Keep the recent list current while tasks run, without re-rendering the page.
+  if (rows.some((x) => !terminal(x.state))) {
+    let timer,
+      last = "";
+    const tick = async () => {
+      try {
+        const fresh =
+          (await api("/v1/tasks" + groupQuery(), { signal })).tasks || [];
+        if (signal.aborted) return;
+        const top = fresh.slice(0, 6);
+        const key = top.map((x) => x.task_id + x.state + progress(x)).join();
+        if (key !== last) {
+          last = key;
+          recent.replaceChildren(historyRows(top));
+          activeValue.textContent = active(fresh);
+        }
+        if (fresh.some((x) => !terminal(x.state)))
+          timer = setTimeout(tick, 4000);
+      } catch {
+        if (!signal.aborted) timer = setTimeout(tick, 8000);
+      }
+    };
+    timer = setTimeout(tick, 4000);
+    signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+  }
   return [
     hero,
     el(
       "div",
       { class: "stats" },
+      stat(t("执行中"), activeValue, null, { icon: "activity", color: "violet" }),
       stat(
-        "执行中",
-        tasks.status === "fulfilled"
-          ? rows.filter((t) => !terminal(t.state)).length
+        t("本期任务"),
+        data
+          ? el(
+              "span",
+              {},
+              data.used?.tasks ?? 0,
+              el(
+                "small",
+                {},
+                " / " +
+                  (taskLimit === -1 || taskLimit == null ? t("不限") : taskLimit),
+              ),
+            )
           : "—",
-        "当前空间",
+        data?.period ? data.period + " · UTC" : null,
+        { icon: "rules", color: "blue" },
       ),
       stat(
-        "累计测速流量",
+        t("测速流量"),
         data
           ? bytes(
               (data.used?.download_bytes || 0) + (data.used?.upload_bytes || 0),
             )
           : "—",
-        data?.period ? data.period + " · UTC" : "本计量周期",
+        null,
+        { icon: "download", color: "cyan" },
       ),
       stat(
-        "在线后端",
+        t("在线后端"),
         backends.status === "fulfilled"
-          ? bs.filter((b) => b.state === "online").length
+          ? el("span", {}, online, el("small", {}, " / " + bs.length))
           : "—",
-        "执行位置",
+        null,
+        {
+          icon: "server",
+          color: "green",
+          tone: bs.length && !online ? "bad" : "",
+        },
       ),
     ),
-    panel(
-      null,
-      el(
-        "div",
-        { class: "section-head" },
-        el("h2", {}, "近期任务"),
-        link("查看全部 →", "history", "chip-link"),
+    el(
+      "div",
+      { class: "columns" },
+      panel(
+        null,
+        sectionHead(
+          [t("近期任务"), "history", "teal"],
+          null,
+          rows.length > 0 && link(t("查看全部"), "history", "chip-link"),
+        ),
+        recent,
       ),
-      tasks.status === "rejected"
-        ? note(tasks.reason.message)
-        : rows.length
-          ? historyRows(rows.slice(0, 6))
-          : empty("还没有测试。添加订阅或节点配置，开始首次检测。"),
-    ),
-    panel(
-      null,
-      el("div", { class: "section-head" }, el("h2", {}, "测试后端")),
-      backends.status === "rejected"
-        ? note(backends.reason.message)
-        : bs.length
-          ? el(
-              "div",
-              { class: "list" },
-              bs.map((b) =>
-                listRow(
-                  b.name || b.id,
-                  b.kind === "local" ? "本机执行" : "远端执行",
-                  badge(b.state),
+      panel(
+        null,
+        sectionHead([t("测试后端"), "server", "green"]),
+        backends.status === "rejected"
+          ? note(backends.reason.message, "bad")
+          : bs.length
+            ? el(
+                "div",
+                { class: "list" },
+                bs.map((b) =>
+                  listRow(
+                    {
+                      icon: "server",
+                      color: b.state === "online" ? "green" : "slate",
+                      text: b.name || b.id,
+                    },
+                    b.kind === "local" ? t("本机执行") : t("远端执行"),
+                    badge(b.state),
+                  ),
                 ),
-              ),
-            )
-          : empty("当前空间还没有分配后端。"),
+              )
+            : empty(t("当前空间还没有分配后端。")),
+      ),
     ),
   ];
 }
 export async function usagePage(signal) {
   const u = await api("/v1/usage" + groupQuery(), { signal });
-  const rows = ["tasks", "download_bytes", "upload_bytes"].map((k, i) => {
-    const format = (n) =>
-      k === "tasks" ? (n === -1 ? "不限" : (n ?? "未知")) : bytes(n);
-    return [
-      ["任务数", "下载流量", "上传流量"][i],
-      format(u.limits?.[k]),
-      format(u.used?.[k]),
-      format(u.reserved?.[k]),
-      format(u.remaining?.[k]),
-    ];
-  });
+  const keys = ["tasks", "download_bytes", "upload_bytes"],
+    titles = [t("任务数"), t("下载流量"), t("上传流量")],
+    colors = ["blue", "cyan", "violet"];
+  const format = (k) => (n) =>
+    k === "tasks" ? (n === -1 ? t("不限") : String(n ?? t("未知"))) : bytes(n);
+  const rows = keys.map((k, i) => [
+    titles[i],
+    format(k)(u.limits?.[k]),
+    format(k)(u.used?.[k]),
+    format(k)(u.reserved?.[k]),
+    format(k)(u.remaining?.[k]),
+  ]);
   const members = Object.entries(u.members || {});
   return [
-    head("资源用量", groupLabel(state.group)),
+    head(t("资源用量"), [icon("layers"), groupLabel(state.group)]),
     panel(
-      "当期额度",
-      el("p", { class: "muted" }, u.period + " · UTC 月度周期"),
-      table(["资源", "额度", "已用", "已预留", "可用"], rows),
-      u.legacy_unknown ? note("升级前的历史用量未知。") : null,
+      null,
+      sectionHead([t("当期额度"), "usage", "pink"], (u.period || "") + " · UTC"),
+      el(
+        "div",
+        { class: "stats" },
+        keys.map((k, i) =>
+          el(
+            "div",
+            { class: "stat", "data-color": colors[i] },
+            meter(
+              titles[i],
+              u.used?.[k],
+              u.reserved?.[k],
+              u.limits?.[k],
+              format(k),
+            ),
+            el(
+              "small",
+              {},
+              t("可用") +
+                " " +
+                format(k)(u.remaining?.[k]) +
+                (u.reserved?.[k]
+                  ? " · " + t("预留") + " " + format(k)(u.reserved[k])
+                  : ""),
+            ),
+          ),
+        ),
+      ),
+      u.legacy_unknown ? note(t("升级前的历史用量未知。"), "plain") : null,
       u.pending_reconciliation
-        ? note("有执行用量待核对，相应预留将在后端回报后结算。")
+        ? note(t("有执行用量待核对，后端回报后结算。"), "warn")
         : null,
+      el(
+        "details",
+        {},
+        el("summary", {}, t("额度明细")),
+        table(
+          [t("资源"), t("额度"), t("已用"), t("已预留"), t("可用")],
+          rows,
+          { nowrap: [0] },
+        ),
+      ),
     ),
     members.length > 0 &&
       panel(
-        "群成员用量",
+        null,
+        sectionHead([t("群成员用量"), "users", "violet"]),
         table(
-          ["成员", "任务数", "下载", "上传"],
+          [t("成员"), t("任务数"), t("下载"), t("上传")],
           members.map(([id, v], index) => [
-            u.member_names?.[id] || (id === state.account.id ? "我" : "成员 " + (index + 1)),
+            u.member_names?.[id] ||
+              (id === state.account.id ? t("我") : t("成员 {0}", index + 1)),
             v.tasks,
             bytes(v.download_bytes),
             bytes(v.upload_bytes),
@@ -274,7 +410,7 @@ export async function usagePage(signal) {
 export async function rules(signal) {
   const { rules } = await api("/v1/rules" + groupQuery(), { signal });
   return [
-    head("常用规则", groupLabel(state.group)),
+    head(t("常用规则"), [icon("layers"), groupLabel(state.group)]),
     panel(
       null,
       rules?.length
@@ -283,26 +419,46 @@ export async function rules(signal) {
             { class: "list" },
             rules.map((r) =>
               listRow(
-                r.name,
-                [
-                  r.items?.length + " 项检测",
-                  (r.backends || []).length + " 个执行位置",
-                ].join(" · "),
-                el("a", {class:"secondary", href:"?rule="+r.number}, "使用规则"),
+                { icon: "rules", color: "orange", text: r.name },
+                el(
+                  "span",
+                  { class: "chips" },
+                  el(
+                    "span",
+                    { class: "chip", "data-color": "blue" },
+                    t("{0} 项检测", r.items?.length || 0),
+                  ),
+                  el(
+                    "span",
+                    { class: "chip", "data-color": "green" },
+                    t("{0} 个后端", (r.backends || []).length),
+                  ),
+                ),
+                el(
+                  "a",
+                  { class: "secondary", href: "?rule=" + r.number },
+                  icon("play"),
+                  t("使用规则"),
+                ),
               ),
             ),
           )
-        : empty("在新建测试的确认页可以保存筛选、检测项目和后端为规则。"),
+        : empty(
+            t("在测试确认页可把当前条件存为规则。"),
+            link(t("去新建测试"), "new", "primary"),
+          ),
     ),
   ];
 }
 const labels = (r) =>
-  new Map((r.selection?.offered || []).map((i) => [i.id, i.label || i.id]));
+  new Map(
+    (r.selection?.offered || []).map((i) => [i.id, itemLabel(i.label || i.id)]),
+  );
 const backendLabel = (r, id) =>
   r.backend_names?.[id] ||
   (id === "local"
-    ? "本机"
-    : "执行位置 " + Math.max(1, (r.backends || []).indexOf(id) + 1));
+    ? t("本机")
+    : t("执行位置 {0}", Math.max(1, (r.backends || []).indexOf(id) + 1)));
 function observations(r) {
   const found = new Map(
     (r.measurements || []).map((m) => [
@@ -325,7 +481,7 @@ function observations(r) {
         };
         out.push({
           ...m,
-          name: r.node_names?.[id] || "节点 " + (index + 1),
+          name: r.node_names?.[id] || t("节点 {0}", index + 1),
           label: names.get(item) || item,
         });
       }
@@ -338,13 +494,13 @@ function withFlags(text) {
     .map((part) => {
       if (!/^\p{Regional_Indicator}{2}$/u.test(part)) return part;
       const [a, b] = Array.from(part, (r) => r.codePointAt(0) - 0x1f1e6);
-      const icon = el("span", {
+      const flag = el("span", {
         class: "region-flag",
         role: "img",
         "aria-label": String.fromCharCode(65 + a, 65 + b),
       });
-      icon.style.backgroundPosition = -b * 20 + "px " + -a * 15 + "px";
-      return icon;
+      flag.style.backgroundPosition = -b * 20 + "px " + -a * 15 + "px";
+      return flag;
     });
 }
 function numeric(v) {
@@ -355,35 +511,82 @@ function formatValue(m) {
   if (m.has_text) return m.text;
   return "—";
 }
-function reason(m) {
-  return m.message || "";
+// Worker messages are kept verbatim in JSON. The table shows a short reading
+// first and keeps the original text one click away.
+export function readableReason(raw) {
+  raw = String(raw || "").trim();
+  if (!raw) return { text: "", raw: "" };
+  const kv = Object.fromEntries(
+    [...raw.matchAll(/(\w+)=(\S+)/g)].map((x) => [x[1], x[2]]),
+  );
+  if (kv.total_bytes && kv.elapsed)
+    return {
+      text: t(
+        "传输 {0} · 用时 {1}",
+        bytes(Number(kv.total_bytes)),
+        kv.elapsed.replace(/ms$/, " ms").replace(/(\d)s$/, "$1 s"),
+      ),
+      raw,
+    };
+  let m,
+    text = "";
+  if ((m = raw.match(/(\d+)\/(\d+) TCP dials through the node failed/)))
+    text = t("{0}/{1} 次经节点 TCP 连接失败", m[1], m[2]);
+  else if (/all HTTP requests through the node failed/.test(raw))
+    text = t("经节点的 HTTP 请求全部失败");
+  else if (/failed to create session: EOF/.test(raw))
+    text = t("建立节点会话时连接关闭");
+  else if (/context deadline exceeded|timed out|i\/o timeout/i.test(raw))
+    text = t("请求超时");
+  else if ((m = raw.match(/answered HTTP (\d{3})/)))
+    text = t("目标返回 HTTP {0}", m[1]);
+  else if (/no [\w ]+ target configured/.test(raw))
+    text = t("后端未配置此检测目标");
+  else if (/invalid target addr/.test(raw)) text = t("远端拒绝目标地址");
+  else return { text: t(raw), raw: "" };
+  if (/refused/i.test(raw) && !/timed out|deadline/i.test(raw))
+    text += t("（目标拒绝连接）");
+  return { text, raw };
+}
+function reasonCell(m) {
+  const { text, raw } = readableReason(m.message);
+  if (!text) return el("span", { class: "reason none" }, "—");
+  if (!raw) return el("span", { class: "reason" }, text);
+  return el(
+    "details",
+    { class: "reason" },
+    el("summary", { "data-more": t("原文"), "data-less": t("收起") }, text),
+    el("code", {}, raw),
+  );
 }
 function measurements(r) {
   const all = observations(r),
+    multi = (r.backends || []).length > 1,
     holder = el("div", {}),
-    search = input("search", "search", "", { placeholder: "按名称搜索" });
+    total = el("span", { class: "result-count", "aria-live": "polite" }),
+    search = input("search", "search", "", { placeholder: t("按名称搜索") });
   const where = select("where", [
-    ["", "所有后端"],
+    ["", t("所有后端")],
     ...(r.backends || []).map((b) => [b, backendLabel(r, b)]),
   ]);
   const failure = select("failure", [
-    ["", "已选项目"],
-    ["any", "全部项目"],
-    ["unselected", "未选"],
+    ["", t("已选项目")],
+    ["any", t("全部项目")],
+    ["unselected", t("未选")],
     ...Array.from(
       new Set(all.flatMap((m) => (m.failure_owner ? [m.failure_owner] : []))),
-    ).map((o) => [o, "失败归属 · " + o]),
-    ["failed", "执行失败"],
-    ["timeout", "超时"],
-    ["restricted", "受限"],
-    ["missing", "无结果"],
+    ).map((o) => [o, t("失败归属") + " · " + o]),
+    ["failed", t("执行失败")],
+    ["timeout", t("超时")],
+    ["restricted", t("受限")],
+    ["missing", t("无结果")],
   ]);
-  const metric = select("metric", [["", "全部指标"], ...labels(r).entries()]);
+  const metric = select("metric", [["", t("全部指标")], ...labels(r).entries()]);
   const order = select("order", [
-    ["original", "提交顺序"],
-    ["name", "节点名称"],
-    ["asc", "数值升序"],
-    ["desc", "数值降序"],
+    ["original", t("提交顺序")],
+    ["name", t("节点名称")],
+    ["asc", t("数值升序")],
+    ["desc", t("数值降序")],
   ]);
   let page = 0;
   function redraw() {
@@ -414,41 +617,52 @@ function measurements(r) {
       last = Math.max(0, Math.ceil(rows.length / size) - 1);
     page = Math.min(page, last);
     const slice = rows.slice(page * size, (page + 1) * size);
+    total.textContent = t("共 {0} 条", rows.length);
+    const cols = multi
+      ? [t("节点"), t("后端"), t("指标"), t("结果"), t("状态"), t("说明")]
+      : [t("节点"), t("指标"), t("结果"), t("状态"), t("说明")];
     holder.replaceChildren(
       slice.length
         ? table(
-            ["节点", "后端", "指标", "结果", "状态", "原因"],
-            slice.map((m) => [
-              el("span", {}, ...withFlags(m.name)),
-              backendLabel(r, m.backend_id),
-              m.label,
-              el(
-                "span",
-                { class: "metric-value" },
-                ...withFlags(formatValue(m)),
-              ),
-              badge(m.status),
-              reason(m) || "—",
-            ]),
+            cols,
+            slice.map((m) =>
+              [
+                el("span", { class: "node-name" }, ...withFlags(m.name)),
+                multi && backendLabel(r, m.backend_id),
+                m.label,
+                el(
+                  "span",
+                  {
+                    class:
+                      "metric-value" +
+                      (["failed", "timeout"].includes(m.status) ? " bad" : ""),
+                  },
+                  ...withFlags(formatValue(m)),
+                ),
+                badge(m.status),
+                reasonCell(m),
+              ].filter((c) => c !== false),
+            ),
+            { nowrap: multi ? [1, 2, 4] : [1, 3] },
           )
-        : empty("没有符合条件的观测。"),
+        : empty(t("没有符合条件的观测。")),
     );
     if (last) {
-      const lastBtn = btn("上一页", () => {
+      const prev = btn(t("上一页"), () => {
           page--;
           redraw();
         }),
-        next = btn("下一页", () => {
+        next = btn(t("下一页"), () => {
           page++;
           redraw();
         });
-      lastBtn.disabled = page === 0;
+      prev.disabled = page === 0;
       next.disabled = page === last;
       holder.append(
         el(
           "div",
-          { class: "actions" },
-          lastBtn,
+          { class: "actions pager" },
+          prev,
           el("small", {}, page + 1 + " / " + (last + 1)),
           next,
         ),
@@ -462,16 +676,18 @@ function measurements(r) {
     });
   redraw();
   return panel(
-    "节点观测",
+    null,
+    sectionHead([t("节点观测"), "activity", "blue"]),
     el(
       "div",
       { class: "filters" },
-      field("节点", search),
-      field("执行位置", where),
-      field("指标", metric),
-      field("显示", failure),
-      field("排序", order),
+      field(t("节点"), search),
+      multi && field(t("执行位置"), where),
+      field(t("指标"), metric),
+      field(t("显示"), failure),
+      field(t("排序"), order),
     ),
+    total,
     holder,
   );
 }
@@ -499,7 +715,7 @@ export function compareReports(a, b) {
     rows = [];
   const append = (r, m, valueA, valueB, verdict) =>
     rows.push([
-      r.node_names?.[m.node_id] || "未命名节点",
+      r.node_names?.[m.node_id] || t("未命名节点"),
       backendLabel(r, m.backend_id),
       labels(r).get(m.item_id) || m.item_id,
       valueA,
@@ -522,11 +738,11 @@ export function compareReports(a, b) {
       formatValue(m) + " · " + statusName(m.status),
       n ? formatValue(n) + " · " + statusName(n.status) : "—",
       !unique
-        ? "节点无法唯一匹配"
+        ? t("节点无法唯一匹配")
         : !n
-          ? "对照任务无此后端或项目"
+          ? t("对照任务无此后端或项目")
           : !compatible
-            ? "单位不同"
+            ? t("单位不同")
             : delta,
     );
   }
@@ -537,7 +753,7 @@ export function compareReports(a, b) {
         n,
         "—",
         formatValue(n) + " · " + statusName(n.status),
-        "对照任务独有或无法匹配",
+        t("对照任务独有或无法匹配"),
       );
   return rows;
 }
@@ -547,60 +763,69 @@ async function comparison(result, signal) {
   const options = (tasks || []).filter(
     (x) => x.task_id !== result.task_id && terminal(x.state),
   );
-  if (!options.length) return note("当前空间暂无其他可比较的已结束任务。");
+  if (!options.length) return note(t("暂无可比较的已结束任务。"), "plain");
   const selectTask = select(
     "task",
-    options.map((t) => [
-      t.task_id,
-      shortDate(t.created_at || t.updated_at) + " · " + taskName(t),
+    options.map((x) => [
+      x.task_id,
+      shortDate(x.created_at || x.updated_at) + " · " + taskName(x),
     ]),
   );
-  const view = el("div", {});
+  const view = el("div", { class: "flow" });
+  const names = (r, ids) =>
+    (ids || []).map((id) => backendLabel(r, id)).join("、");
+  const items = (r) =>
+    (r.selected_items || [])
+      .map((id) => labels(r).get(id) || t("扩展检测"))
+      .join("、");
   return el(
     "div",
     { class: "flow" },
-    field("对照任务", selectTask),
-    btn("比较两次测量", async () => {
-      const other = await api(
-        "/v1/tasks/" + enc(selectTask.value) + "/result",
-        { signal },
-      );
-      const rows = compareReports(result, other);
-      view.replaceChildren(
-        note(
-          "本次后端：" +
-            (result.backends || [])
-              .map((id) => backendLabel(result, id))
-              .join("、") +
-            "；对照后端：" +
-            (other.backends || [])
-              .map((id) => backendLabel(other, id))
-              .join("、") +
-            "。本次选项：" +
-            (result.selected_items || [])
-              .map((id) => labels(result).get(id) || "扩展检测")
-              .join("、") +
-            "；对照选项：" +
-            (other.selected_items || [])
-              .map((id) => labels(other).get(id) || "扩展检测")
-              .join("、") +
-            "。",
-        ),
-        rows.length
-          ? table(
-              [
-                "节点",
-                "后端",
-                "项目",
-                "当前任务",
-                "对照任务",
-                "差值（对照−当前）",
-              ],
-              rows,
-            )
-          : empty("这两项任务均无测量。"),
-      );
-    }),
+    el(
+      "div",
+      { class: "toolbar" },
+      el("div", { style: "flex:1;min-width:220px" }, field(t("对照任务"), selectTask)),
+      btn(
+        t("比较两次测量"),
+        async () => {
+          const other = await api(
+            "/v1/tasks/" + enc(selectTask.value) + "/result",
+            { signal },
+          );
+          const rows = compareReports(result, other);
+          view.replaceChildren(
+            el(
+              "dl",
+              { class: "kv" },
+              el("dt", {}, t("本次后端")),
+              el("dd", {}, names(result, result.backends)),
+              el("dt", {}, t("对照后端")),
+              el("dd", {}, names(other, other.backends)),
+              el("dt", {}, t("本次选项")),
+              el("dd", {}, items(result)),
+              el("dt", {}, t("对照选项")),
+              el("dd", {}, items(other)),
+            ),
+            rows.length
+              ? table(
+                  [
+                    t("节点"),
+                    t("后端"),
+                    t("项目"),
+                    t("当前任务"),
+                    t("对照任务"),
+                    t("差值（对照−当前）"),
+                  ],
+                  rows,
+                  { nowrap: [2] },
+                )
+              : empty(t("这两项任务均无测量。")),
+          );
+        },
+        "secondary",
+        "compare",
+      ),
+    ),
     view,
   );
 }
@@ -615,8 +840,7 @@ function speedReadout(m) {
     const width = Math.max(0, s.offset - previous);
     previous = s.offset;
     const b = el("i", {
-      title:
-        (s.offset / 1e9).toFixed(2) + " 秒 · " + numeric(s.value) + " Mbps",
+      title: (s.offset / 1e9).toFixed(2) + " s · " + numeric(s.value) + " Mbps",
     });
     b.style.flexGrow = String(width);
     b.style.height =
@@ -627,7 +851,12 @@ function speedReadout(m) {
   return el(
     "div",
     { class: "speed-readout" + (upload ? " upload" : "") },
-    el("h3", {}, upload ? "↑ 上传" : "↓ 下载"),
+    el(
+      "h3",
+      {},
+      chipIcon(upload ? "upload" : "download", upload ? "violet" : "cyan"),
+      upload ? t("平均上传") : t("平均下载"),
+    ),
     el(
       "div",
       { class: "speed-value" },
@@ -635,37 +864,44 @@ function speedReadout(m) {
       valid && el("small", {}, "Mbps"),
     ),
     samples.length
-      ? el("div", { class: "speed-windows", "aria-label": "分段速率" }, bars)
+      ? el("div", { class: "speed-windows", "aria-label": t("分段速率") }, bars)
       : null,
     el(
       "small",
       {},
-      samples.length ? "峰值 " + peak.toFixed(2) + " Mbps" : "无速率样本",
+      el(
+        "span",
+        {},
+        samples.length
+          ? t("峰值") + " " + peak.toFixed(2) + " Mbps"
+          : t("无速率样本"),
+      ),
+      samples.length > 0 && el("span", {}, t(samples.length === 1 ? "1 段采样" : "{0} 段采样", samples.length)),
     ),
   );
 }
 export async function detail(id, status, signal, number) {
   const path = "/v1/tasks/" + enc(id);
   const live = !terminal(status.state);
-  const actions = [link("返回历史", "history")];
+  const actions = [link(t("返回历史"), "history", "ghost", "back")];
   if (live && !["canceling", "cancelling"].includes(status.state))
     actions.push(
       btn(
-        "取消任务",
+        t("取消任务"),
         async () => {
-          if (
-            window.confirm("停止这项任务？已完成的测量和实际用量将被保留。")
-          ) {
+          if (window.confirm(t("停止这项任务？已完成的测量会保留。"))) {
             await post(path + "/cancel");
             reload();
           }
         },
         "danger",
+        "stop",
       ),
     );
   if (live) {
     const label = el("div", { class: "row", role: "status" });
-    const bar = el("progress", { class: "bar", "aria-label": "检测进度" });
+    const big = el("strong", {}, "—");
+    const bar = el("progress", { class: "bar", "aria-label": t("检测进度") });
     const connection = el("p", { class: "hint", role: "status" });
     const paint = (current) => {
       const p = current.progress || {};
@@ -673,12 +909,15 @@ export async function detail(id, status, signal, number) {
       const text = [
         progress(current),
         p.nodes_total &&
-          "已收齐 " + (p.nodes_done || 0) + " / " + p.nodes_total + " 个节点",
+          t("节点 {0} / {1}", p.nodes_done || 0, p.nodes_total),
       ]
         .filter(Boolean)
         .join(" · ");
       if (label.textContent !== statusName(current.state) + text)
         label.replaceChildren(badge(current.state), el("span", {}, text));
+      big.textContent = p.total
+        ? Math.floor((100 * finished) / p.total) + "%"
+        : t("准备中");
       bar.max = Math.max(1, p.total || 0);
       if (p.total) bar.value = finished;
       else bar.removeAttribute("value");
@@ -701,7 +940,7 @@ export async function detail(id, status, signal, number) {
           reload();
           return;
         }
-        connection.textContent = "进度更新暂时中断，正在重新连接。";
+        connection.textContent = t("连接中断，正在重试…");
       }
       timer = setTimeout(refresh, 2500);
     }
@@ -709,24 +948,36 @@ export async function detail(id, status, signal, number) {
     signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
     return [
       head(
-        "任务进度",
+        t("任务进度"),
         taskName(status) + " · " + shortDate(status.created_at),
         ...actions,
       ),
-      panel("执行进度", label, bar, connection),
+      panel(
+        null,
+        sectionHead([t("执行进度"), "activity", "violet"]),
+        el(
+          "div",
+          { class: "progress-box" },
+          el("div", { class: "progress-numbers" }, big, label),
+          bar,
+          connection,
+        ),
+      ),
     ];
   }
   const result = await api(path + "/result", { signal });
   const keys = result.node_order || [],
+    all = result.measurements || [],
     failed = new Set(
-      (result.measurements || [])
+      all
         .filter((m) => ["failed", "timeout"].includes(m.status))
         .map((m) => m.node_id),
     );
+  const okCount = all.filter((m) => m.status === "success").length;
   const count = Math.max(1, Math.ceil(keys.length / 50));
   const single = keys.length === 1 && result.backends?.length === 1;
   const speeds = single
-    ? (result.measurements || []).filter((m) =>
+    ? all.filter((m) =>
         ["bandwidth.download", "bandwidth.upload"].includes(m.item_id),
       )
     : [];
@@ -734,36 +985,53 @@ export async function detail(id, status, signal, number) {
     "page",
     Array.from({ length: count }, (_, i) => [
       String(i + 1),
-      "图片第 " + (i + 1) + " 页",
+      i + 1 + " / " + count,
     ]),
   );
   const stamp = (result.created_at || status.created_at || "")
     .slice(0, 19)
     .replace(/:/g, "-")
     .replace("T", "_");
-  const filename = ["汐音", "检测报告", stamp].filter(Boolean).join("-");
+  const filename = [t("汐音"), t("检测报告"), stamp].filter(Boolean).join("-");
   const downloadPath = "/v1/reports/" + enc(number);
   const png = el(
     "a",
     {
-      class: "secondary",
+      class: "secondary btn-sm",
       href: downloadPath + "/image.png?page=1&page_size=50",
       download: filename + "-1.png",
     },
-    "下载 PNG",
+    icon("image"),
+    t("下载 PNG"),
+  );
+  const json = el(
+    "a",
+    {
+      href: downloadPath + "/data.json",
+      download: filename + ".json",
+      class: "secondary btn-sm",
+    },
+    icon("code"),
+    t("下载 JSON"),
   );
   const image = el("img", {
     src: png.href,
-    alt: "第 1 页节点检测报告，逐项读数可在下方测量明细中查看",
+    alt: t("节点检测报告图"),
     class: "result-image",
+    decoding: "async",
   });
   const imageIssue = el(
     "div",
     { class: "image-issue", hidden: true },
-    note("报告图暂时未载入，检测明细仍可在下方查看。"),
-    btn("重新载入报告图", () => {
-      image.src = png.href;
-    }),
+    note(t("报告图未载入，明细见下方。"), "warn"),
+    btn(
+      t("重新载入"),
+      () => {
+        image.src = png.href;
+      },
+      "secondary",
+      "refresh",
+    ),
   );
   image.addEventListener("error", () => {
     image.hidden = true;
@@ -780,7 +1048,8 @@ export async function detail(id, status, signal, number) {
       target: "_blank",
       rel: "noopener",
       class: "result-image-link",
-      "aria-label": "查看报告原图",
+      "aria-label": t("查看报告原图"),
+      title: t("查看报告原图"),
     },
     image,
   );
@@ -790,13 +1059,12 @@ export async function detail(id, status, signal, number) {
     png.download = filename + "-" + selected.value + ".png";
     fullSize.href = png.href;
     image.src = png.href;
-    image.alt = "第 " + selected.value + " 页节点检测报告";
   };
   const compareBox = el("div", {});
   const disclosure = el(
     "details",
     {},
-    el("summary", {}, "与历史任务比较"),
+    el("summary", {}, t("与历史任务比较")),
     compareBox,
   );
   disclosure.addEventListener("toggle", async () => {
@@ -804,101 +1072,135 @@ export async function detail(id, status, signal, number) {
     try {
       compareBox.append(await comparison(result, signal));
     } catch (e) {
-      if (!signal.aborted) compareBox.append(note(e.message));
+      if (!signal.aborted) compareBox.append(note(e.message, "bad"));
     }
   });
-  actions.unshift(
+  actions.push(
     btn(
-      "按原条件复测",
+      t("按原条件复测"),
       async () => {
         const p = await post(path + "/retest-preview");
         openBookmark("draft", p.draft_number);
       },
       "primary",
+      "refresh",
     ),
   );
+  const canvas = el("div", { class: "sheet-canvas" }, fullSize, imageIssue);
+  const rate = all.length ? Math.round((100 * okCount) / all.length) : 0;
   return [
     head(
-      "检测报告",
-      withFlags(
-        (single && result.node_names?.[keys[0]]
-          ? result.node_names[keys[0]] + " · "
-          : "") +
-          taskName(status) +
-          " · " +
-          shortDate(result.created_at || status.created_at),
-      ),
+      t("检测报告"),
+      [
+        badge(status.state),
+        ...withFlags(
+          (single && result.node_names?.[keys[0]]
+            ? result.node_names[keys[0]] + " · "
+            : "") +
+            taskName(status) +
+            " · " +
+            shortDate(result.created_at || status.created_at),
+        ),
+      ],
       ...actions,
-    ),
-    el(
-      "section",
-      { class: "result-sheet", "aria-label": "节点检测图" },
-      speeds.length
-        ? el("div", { class: "speed-readouts" }, speeds.map(speedReadout))
-        : [fullSize, imageIssue],
-      speeds.length
-        ? el(
-            "details",
-            { class: "sheet-expand" },
-            el("summary", {}, "查看完整报告图"),
-            fullSize,
-            imageIssue,
-          )
-        : null,
-      el(
-        "div",
-        { class: "actions" },
-        count > 1 && field("报告页", selected),
-        png,
-      ),
     ),
     el(
       "div",
       { class: "stats" },
-      stat("测试节点", keys.length),
-      stat("含失败项的节点", failed.size),
-      stat("执行后端", (result.backends || []).length),
+      stat(t("测试节点"), keys.length, null, { icon: "layers", color: "blue" }),
+      stat(
+        t("成功率"),
+        el("span", {}, rate, el("small", {}, "%")),
+        okCount + " / " + all.length,
+        {
+          icon: "ok",
+          color: "green",
+          tone: all.length && okCount === all.length ? "ok" : "",
+        },
+      ),
+      stat(t("含失败项的节点"), failed.size, null, {
+        icon: "alert",
+        color: failed.size ? "red" : "slate",
+        tone: failed.size ? "bad" : "",
+      }),
+      stat(t("执行后端"), (result.backends || []).length, null, {
+        icon: "server",
+        color: "violet",
+      }),
     ),
-    status.failure && note(status.failure.message || status.failure.code),
+    status.failure &&
+      note(t(status.failure.message || status.failure.code), "bad"),
+    el(
+      "section",
+      { class: "result-sheet", "aria-label": t("报告图") },
+      el(
+        "div",
+        { class: "sheet-bar" },
+        el(
+          "h2",
+          {},
+          chipIcon(speeds.length ? "zap" : "image", speeds.length ? "cyan" : "violet"),
+          speeds.length ? t("测速结果") : t("报告图"),
+        ),
+        el(
+          "div",
+          { class: "actions" },
+          count > 1 && field(t("报告页"), selected),
+          png,
+          json,
+        ),
+      ),
+      speeds.length
+        ? el("div", { class: "speed-readouts" }, speeds.map(speedReadout))
+        : canvas,
+      speeds.length
+        ? el(
+            "details",
+            { class: "sheet-expand" },
+            el("summary", {}, t("查看完整报告图")),
+            canvas,
+          )
+        : null,
+    ),
     measurements(result),
     result.backend_runs?.length > 0 &&
       panel(
-        "各后端执行情况",
+        null,
+        sectionHead([t("各后端执行情况"), "server", "green"]),
         table(
-          ["后端", "状态", "执行次数", "失败原因"],
+          [t("后端"), t("状态"), t("执行次数"), t("失败原因")],
           result.backend_runs.map((run) => [
             backendLabel(result, run.backend_id),
             badge(run.state),
             run.attempt,
             run.failure?.message || run.failure?.code || "—",
           ]),
+          { nowrap: [0, 1, 2] },
         ),
       ),
     panel(
-      "报告操作",
+      null,
+      sectionHead([t("报告信息"), "info", "slate"]),
       el(
-        "p",
-        { class: "muted" },
-        "提交于 " +
-          shortDate(result.created_at || status.created_at) +
-          " · 最近状态 " +
-          shortDate(status.updated_at) +
-          (result.measurements?.[0]?.tested_at
-            ? " · 采样 " + shortDate(result.measurements[0].tested_at)
-            : ""),
-      ),
-      el(
-        "div",
-        { class: "actions" },
+        "dl",
+        { class: "kv" },
+        el("dt", {}, t("提交时间")),
+        el("dd", {}, shortDate(result.created_at || status.created_at)),
+        el("dt", {}, t("最近更新")),
+        el("dd", {}, shortDate(status.updated_at)),
+        result.measurements?.[0]?.tested_at && [
+          el("dt", {}, t("采样时间")),
+          el("dd", {}, shortDate(result.measurements[0].tested_at)),
+        ],
+        el("dt", {}, t("执行后端")),
         el(
-          "a",
-          {
-            href: downloadPath + "/data.json",
-            download: filename + ".json",
-            class: "secondary",
-          },
-          "下载 JSON",
+          "dd",
+          {},
+          (result.backends || []).map((b) => backendLabel(result, b)).join("、") ||
+            "—",
         ),
+        el("dt", {}, t("资源空间")),
+        el("dd", {}, groupLabel(result.group_id || "")),
       ),
       disclosure,
     ),

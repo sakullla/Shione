@@ -1,3 +1,5 @@
+import { t, lang, locale, has } from "./i18n.js";
+export { t, lang };
 export const state = {
   account: null,
   csrf: "",
@@ -7,6 +9,10 @@ export const state = {
   launch: null,
 };
 export const $ = (sel) => document.querySelector(sel);
+export const tg =
+  document.documentElement.dataset.mini === "true"
+    ? window.Telegram?.WebApp
+    : null;
 export function el(tag, attr = {}, ...children) {
   const n = document.createElement(tag);
   for (const [key, v] of Object.entries(attr || {})) {
@@ -29,17 +35,107 @@ export function el(tag, attr = {}, ...children) {
       n.append(c instanceof Node ? c : document.createTextNode(String(c)));
   return n;
 }
+const paths = {
+  home: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+  new: "M12 5v14 M5 12h14",
+  history: "M3 12a9 9 0 1 0 3-6.7 M3 4v5h5 M12 7v5l3 2",
+  rules: "M5 4h14v16H5z M9 8h6 M9 12h6 M9 16h3",
+  usage: "M4 20h16 M7 16v-5 M12 16V6 M17 16v-8",
+  account: "M15.5 7.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0 M4.5 20c.8-4 4-6 7.5-6s6.7 2 7.5 6",
+  admin: "M12 3l8 3v6c0 4.5-3.5 7.5-8 9-4.5-1.5-8-4.5-8-9V6z M9 12l2 2 4-4.5",
+  check: "M5 12.5l4.5 4.5L19 7.5",
+  close: "M6 6l12 12 M18 6L6 18",
+  info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M12 11v5 M12 7.5v.5",
+  alert: "M12 3.5l9.5 16.5h-19z M12 10v4.5 M12 17.5v.5",
+  ok: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M8 12.5l3 3 5-6",
+  x: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M9 9l6 6 M15 9l-6 6",
+  clock: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M12 7v5l3 2",
+  stop: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M9.5 9.5h5v5h-5z",
+  server: "M4 4h16v6H4z M4 14h16v6H4z M8 7h.01 M8 17h.01",
+  download: "M12 4v11 M7 10.5l5 5 5-5 M5 20h14",
+  upload: "M12 20V9 M7 13.5l5-5 5 5 M5 4h14",
+  refresh: "M20 11a8 8 0 0 0-14.6-4.5L4 8 M4 4v4h4 M4 13a8 8 0 0 0 14.6 4.5L20 16 M20 20v-4h-4",
+  back: "M15 6l-6 6 6 6",
+  chevron: "M9 6l6 6-6 6",
+  file: "M14 3H6v18h12V7z M14 3v4h4 M9 13h6 M9 17h4",
+  image: "M4 5h16v14H4z M4 16l4.5-4.5 4 4 3-3L20 17 M15.5 9.5h.01",
+  activity: "M3 12h4l3-8 4 16 3-8h4",
+  layers: "M12 3l9 5-9 5-9-5z M3 13l9 5 9-5",
+  users: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z M2.5 20c.6-3.4 3.2-5.5 6.5-5.5s5.9 2.1 6.5 5.5 M16 4.5a3.3 3.3 0 0 1 0 6.3 M18 14.8c1.9.7 3.1 2.6 3.5 5.2",
+  link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1 M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
+  code: "M8 8l-4 4 4 4 M16 8l4 4-4 4 M13.5 5l-3 14",
+  inbox: "M3 13l3-8h12l3 8 M3 13v6h18v-6 M3 13h5l1.5 2.5h5L16 13h5",
+  play: "M7 4.5v15l12.5-7.5z",
+  compare: "M8 4v16 M16 4v16 M4 8h4 M16 16h4",
+  telegram: "M21 4L3 11l6 2.5 M21 4l-3 16-9-6.5 M21 4L9 13.5V19l3.5-3.5",
+  key: "M15 9a3 3 0 1 0 0-.01z M13 11.5L4 20.5 M7 17.5l2.5 2.5 M5.5 19l1.5 1.5",
+  menu: "M4 7h16 M4 12h16 M4 17h16",
+  sun: "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M12 2v2 M12 20v2 M4.9 4.9l1.4 1.4 M17.7 17.7l1.4 1.4 M2 12h2 M20 12h2 M4.9 19.1l1.4-1.4 M17.7 6.3l1.4-1.4",
+  moon: "M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z",
+  globe: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M3 12h18 M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z",
+  zap: "M13 3L4 14h7l-1 7 9-11h-7z",
+  filter: "M4 5h16l-6 8v6l-4-2v-4z",
+  sliders: "M4 7h10 M18 7h2 M4 17h4 M12 17h8 M14 5v4 M8 15v4",
+  save: "M5 4h11l3 3v13H5z M8 4v5h7V4 M8 20v-6h8v6",
+  logout: "M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3 M10 17l5-5-5-5 M15 12H4",
+  spark: "M12 3l2 5.5L19.5 10 14 12l-2 6-2-6-5.5-2L10 8.5z",
+};
+export function icon(name, cls = "icon") {
+  const ns = "http://www.w3.org/2000/svg",
+    n = document.createElementNS(ns, "svg"),
+    p = document.createElementNS(ns, "path");
+  n.setAttribute("viewBox", "0 0 24 24");
+  n.setAttribute("aria-hidden", "true");
+  n.setAttribute("class", cls);
+  p.setAttribute("d", paths[name] || paths.info);
+  n.append(p);
+  return n;
+}
+// chipIcon is a tinted rounded square; color is one of the palette names.
+export const chipIcon = (name, color = "violet") =>
+  el(
+    "span",
+    { class: "chip-icon", "data-color": color, "aria-hidden": "true" },
+    icon(name),
+  );
+// Telegram haptics are a no-op outside the Mini App.
+export function haptic(kind) {
+  try {
+    if (!tg?.HapticFeedback) return;
+    if (kind === "light") tg.HapticFeedback.impactOccurred("light");
+    else tg.HapticFeedback.notificationOccurred(kind);
+  } catch {}
+}
 export function show(message, bad = false) {
   const n = $("#notice");
-  n.textContent = message;
+  const close = el(
+    "button",
+    { type: "button", class: "toast-close", "aria-label": t("关闭提示") },
+    icon("close"),
+  );
+  close.addEventListener("click", () => (n.hidden = true));
+  n.replaceChildren(
+    icon(bad ? "alert" : "ok"),
+    el("span", { class: "toast-text" }, message),
+    close,
+  );
   n.setAttribute("role", bad ? "alert" : "status");
   n.className = bad ? "error" : "";
   n.hidden = false;
+  n.style.animation = "none";
+  void n.offsetWidth;
+  n.style.animation = "";
+  haptic(bad ? "error" : "success");
   clearTimeout(n.hideTimer);
-  n.hideTimer = setTimeout(() => (n.hidden = true), bad ? 10000 : 5000);
+  const hide = () => {
+    n.hideTimer = setTimeout(() => (n.hidden = true), bad ? 10000 : 4500);
+  };
+  n.onmouseenter = () => clearTimeout(n.hideTimer);
+  n.onmouseleave = hide;
+  hide();
 }
 export function errorText(e) {
-  return e.message || "操作失败，请稍后重试。";
+  return e.message || t("操作失败，请稍后重试。");
 }
 export async function act(target, fn) {
   if (target?.disabled) return;
@@ -58,14 +154,17 @@ export async function act(target, fn) {
     }
   }
 }
-export const btn = (text, fn, kind = "secondary") =>
+// btn(text, fn, kind, iconName) — the icon is decorative; the text stays the
+// accessible name. Pass already-translated text.
+export const btn = (text, fn, kind = "secondary", iconName) =>
   el(
     "button",
     { type: "button", class: kind, onclick: (e) => act(e.currentTarget, fn) },
+    iconName && icon(iconName),
     text,
   );
-export const link = (label, hash, kind = "secondary") =>
-  el("a", { href: "#" + hash, class: kind }, label);
+export const link = (label, hash, kind = "secondary", iconName) =>
+  el("a", { href: "#" + hash, class: kind }, iconName && icon(iconName), label);
 export const head = (title, sub, ...actions) =>
   el(
     "div",
@@ -75,6 +174,28 @@ export const head = (title, sub, ...actions) =>
   );
 export const panel = (title, ...nodes) =>
   el("section", { class: "panel" }, title && el("h2", {}, title), nodes);
+// sectionHead renders a panel heading with optional icon chip, description and actions.
+export const sectionHead = (title, desc, ...actions) => {
+  let lead = null;
+  if (Array.isArray(title)) [title, lead] = [title[0], chipIcon(title[1], title[2])];
+  return el(
+    "div",
+    { class: "section-head" },
+    el("div", {}, el("h2", {}, lead, title), desc && el("p", {}, desc)),
+    actions.filter(Boolean).length ? el("div", { class: "actions" }, actions) : null,
+  );
+};
+export const fold = (label, ...nodes) =>
+  el("details", { class: "fold-card" }, el("summary", {}, label), nodes);
+export function skeleton() {
+  return el(
+    "div",
+    { class: "skeleton", "aria-hidden": "true" },
+    el("i", { class: "sk-title" }),
+    el("div", { class: "sk-row" }, el("i"), el("i"), el("i"), el("i")),
+    el("i", { class: "sk-card" }),
+  );
+}
 export const field = (title, node, hint) =>
   el("label", {}, title, node, hint && el("small", { class: "hint" }, hint));
 export const input = (name, type = "text", value = "", opts = {}) =>
@@ -123,6 +244,7 @@ export function form(handler, ...nodes) {
             if (error.name === "AbortError" || !f.isConnected) return;
             issue.textContent = errorText(error);
             issue.hidden = false;
+            haptic("error");
             issue.scrollIntoView({ block: "nearest" });
           }
         });
@@ -132,18 +254,32 @@ export function form(handler, ...nodes) {
     issue,
   );
 }
-export const submit = (label, kind = "primary") =>
-  el("button", { class: kind, type: "submit" }, label);
-export const empty = (text) => el("p", { class: "empty" }, text);
-export const note = (text) => el("p", { class: "note" }, text);
+export const submit = (label, kind = "primary", iconName) =>
+  el("button", { class: kind, type: "submit" }, iconName && icon(iconName), label);
+export const empty = (text, ...actions) =>
+  el(
+    "div",
+    { class: "empty" },
+    chipIcon("inbox", "slate"),
+    el("p", {}, text),
+    actions.length ? el("div", { class: "actions" }, actions) : null,
+  );
+const noteIcons = { ok: "ok", warn: "alert", bad: "alert", plain: "info" };
+export const note = (text, tone = "") =>
+  el(
+    "p",
+    { class: "note" + (tone ? " " + tone : "") },
+    icon(noteIcons[tone] || "info"),
+    el("span", {}, text),
+  );
 export const groupLabel = (id) =>
   state.groups.find((x) => x.id === id)?.name ||
-  (id ? "群共享空间" : "个人空间");
+  (id ? t("群共享空间") : t("个人空间"));
 export const groupQuery = () =>
   state.group ? "?group_id=" + encodeURIComponent(state.group) : "";
 export const enc = encodeURIComponent;
 export function openBookmark(key, number) {
-  window.history.pushState(null, "", "?" + new URLSearchParams({[key]:number}));
+  window.history.pushState(null, "", "?" + new URLSearchParams({ [key]: number }));
   window.scrollTo(0, 0);
   reload();
 }
@@ -157,7 +293,7 @@ export const shortDate = (value) => {
   const d = new Date(value);
   return !value || isNaN(d)
     ? "—"
-    : d.toLocaleString("zh-CN", {
+    : d.toLocaleString(locale, {
         month: "numeric",
         day: "numeric",
         hour: "2-digit",
@@ -166,8 +302,8 @@ export const shortDate = (value) => {
       });
 };
 export function bytes(n) {
-  if (n === -1) return "不限";
-  if (!Number.isFinite(n)) return "未知";
+  if (n === -1) return t("不限");
+  if (!Number.isFinite(n)) return t("未知");
   const v = Math.abs(n);
   for (const [k, u] of [
     [2 ** 30, "GiB"],
@@ -198,32 +334,50 @@ const states = {
   unselected: "未选",
   missing: "无结果",
 };
-export const statusName = (s) => states[s] || s || "未知";
+export const statusName = (s) => t(states[s] || s || "未知");
+export const tone = (s) =>
+  ["completed", "online", "success"].includes(s)
+    ? "ok"
+    : ["failed", "offline", "timeout"].includes(s)
+      ? "bad"
+      : [
+            "pending",
+            "running",
+            "partial",
+            "restricted",
+            "canceling",
+            "cancelling",
+            "degraded",
+          ].includes(s)
+        ? "warn"
+        : "";
+export const toneColor = (s) =>
+  ({ ok: "green", bad: "red", warn: "orange" })[tone(s)] || "slate";
 export const badge = (s) =>
   el(
     "span",
     {
       class:
         "badge " +
-        (["completed", "online", "success"].includes(s)
-          ? "ok"
-          : ["failed", "offline", "timeout"].includes(s)
-            ? "bad"
-            : [
-                  "pending",
-                  "running",
-                  "partial",
-                  "restricted",
-                  "canceling",
-                ].includes(s)
-              ? "warn"
-              : ""),
+        tone(s) +
+        (["pending", "running", "canceling", "cancelling"].includes(s)
+          ? " live"
+          : ""),
     },
     statusName(s),
   );
+export const stateIcon = (s) =>
+  ({
+    completed: "ok",
+    failed: "x",
+    partial: "alert",
+    canceled: "stop",
+  })[s] || "clock";
 export const terminal = (s) =>
   ["completed", "failed", "partial", "canceled"].includes(s);
-export function table(cols, rows) {
+// table(cols, rows, {nowrap}) — nowrap lists column indexes that hold short
+// values (names, states) so long free-text columns take the remaining width.
+export function table(cols, rows, { nowrap = [] } = {}) {
   return el(
     "div",
     { class: "table-wrap cards" },
@@ -236,7 +390,9 @@ export function table(cols, rows) {
         el(
           "tr",
           {},
-          cols.map((c) => el("th", { scope: "col" }, c)),
+          cols.map((c, i) =>
+            el("th", { scope: "col", class: nowrap.includes(i) ? "nowrap" : null }, c),
+          ),
         ),
       ),
       el(
@@ -246,31 +402,100 @@ export function table(cols, rows) {
           el(
             "tr",
             {},
-            r.map((v, i) => el("td", { "data-label": cols[i] }, v)),
+            r.map((v, i) =>
+              el(
+                "td",
+                {
+                  "data-label": cols[i],
+                  class: nowrap.includes(i) ? "nowrap" : null,
+                },
+                v,
+              ),
+            ),
           ),
         ),
       ),
     ),
   );
 }
-export const stat = (label, value, caption) =>
+// stat(label, value, caption, {icon, color, tone})
+export const stat = (label, value, caption, opts = {}) =>
   el(
     "div",
-    { class: "stat" },
-    el("small", {}, label),
+    {
+      class: "stat" + (opts.tone ? " " + opts.tone : ""),
+      "data-color": opts.color || null,
+    },
+    el(
+      "div",
+      { class: "stat-label" },
+      el("span", {}, label),
+      opts.icon && chipIcon(opts.icon, opts.color),
+    ),
     el("strong", {}, value),
     caption && el("small", {}, caption),
   );
 export function listRow(main, sub, ...end) {
+  let lead = null;
+  if (main && typeof main === "object" && !(main instanceof Node)) {
+    lead = main.icon && chipIcon(main.icon, main.color);
+    main = main.text;
+  }
   return el(
     "div",
     { class: "list-row" },
-    el("div", {}, el("span", {}, main), sub && el("small", {}, sub)),
+    el(
+      "div",
+      {},
+      lead,
+      el("div", { class: "row-text" }, el("span", {}, main), sub && el("small", {}, sub)),
+    ),
     el("div", { class: "actions" }, end),
   );
 }
+// meter renders a used/reserved/limit bar; limit -1 means unlimited.
+export function meter(label, used, reserved, limit, format) {
+  const unlimited = limit === -1 || !Number.isFinite(limit);
+  const pct = (v) =>
+    unlimited || !limit ? 0 : Math.min(100, Math.max(0, (100 * v) / limit));
+  const u = pct(used || 0),
+    r = Math.min(100 - u, pct(reserved || 0));
+  const level = unlimited ? "" : u + r >= 95 ? " bad" : u + r >= 80 ? " warn" : "";
+  const usedBar = el("i");
+  usedBar.style.width = u + "%";
+  const reservedBar = el("i", { class: "reserved" });
+  reservedBar.style.left = u + "%";
+  reservedBar.style.width = r + "%";
+  return el(
+    "div",
+    { class: "meter" + level },
+    el(
+      "div",
+      { class: "meter-head" },
+      el("span", {}, label),
+      el(
+        "span",
+        {},
+        el("strong", {}, format(used || 0)),
+        el("small", {}, " / " + (unlimited ? t("不限") : format(limit))),
+      ),
+    ),
+    el(
+      "div",
+      {
+        class: "meter-track",
+        role: "img",
+        "aria-label": unlimited
+          ? label + " · " + t("不限")
+          : label + " · " + Math.round(u) + "%",
+      },
+      usedBar,
+      r > 0 && reservedBar,
+    ),
+  );
+}
 export async function api(path, { method = "GET", body, signal } = {}) {
-  const headers = { Accept: "application/json" };
+  const headers = { Accept: "application/json", "Accept-Language": locale };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (method !== "GET" && state.csrf) headers["X-CSRF-Token"] = state.csrf;
   let r;
@@ -285,7 +510,7 @@ export async function api(path, { method = "GET", body, signal } = {}) {
     });
   } catch (error) {
     if (error.name === "AbortError") throw error;
-    throw Error("暂时无法连接工作台，请检查网络后重试。");
+    throw Error(t("暂时无法连接工作台，请检查网络后重试。"));
   }
   let data = {};
   try {
@@ -302,16 +527,15 @@ export async function api(path, { method = "GET", body, signal } = {}) {
     const useful =
       /[\u3400-\u9fff]/.test(message) &&
       !/(?:task|draft|acct|rule)_[0-9a-f]{8}/i.test(message);
-    let detail = msgs[r.status];
+    let detail = msgs[r.status] && t(msgs[r.status]);
     if (message === "insufficient remaining quota for this scope")
-      detail =
-        "当前空间的剩余额度不足。可减少节点、改做轻量检查，或切换资源空间。";
-    else if (useful && r.status < 500) detail = message;
+      detail = t("当前空间的剩余额度不足。可减少节点、改做轻量检查，或切换资源空间。");
+    else if (useful && r.status < 500 && has(message)) detail = t(message);
     else if (!detail)
       detail =
         r.status >= 500
-          ? "工作台暂时没有响应，请稍后重试。"
-          : "未能完成操作，请检查填写的内容后重试。";
+          ? t("工作台暂时没有响应，请稍后重试。")
+          : t("未能完成操作，请检查填写的内容后重试。");
     const error = new Error(detail);
     error.status = r.status;
     error.data = data;
@@ -335,22 +559,26 @@ export function waves(box) {
     const g = canvas.getContext("2d");
     g.scale(dpr, dpr);
     for (let i = 0; i < 34; i++) {
-      const t = i / 33;
+      const k = i / 33;
       g.beginPath();
       for (let px = 0; px <= w + 3; px += 3) {
         const x = px / w,
-          depth = h * (0.52 + 0.49 * t);
+          depth = h * (0.52 + 0.49 * k);
         const y =
           depth +
           h *
-            (0.115 * Math.sin(x * 7.2 - t * 1.1) +
-              0.11 * Math.sin(x * 12.7 + t * 1.7)) *
+            (0.115 * Math.sin(x * 7.2 - k * 1.1) +
+              0.11 * Math.sin(x * 12.7 + k * 1.7)) *
             (0.25 + 0.75 * x) +
-          h * 0.084 * Math.cos(x * 4.5 + t * 5);
+          h * 0.084 * Math.cos(x * 4.5 + k * 5);
         if (px === 0) g.moveTo(px, y);
         else g.lineTo(px, y);
       }
-      g.strokeStyle = "rgba(153,232,193," + (0.17 + 0.4 * (1 - t)) + ")";
+      // Lines shift from lavender to cyan with depth.
+      const r = Math.round(196 - 90 * k),
+        gr = Math.round(190 + 40 * k),
+        b = 255;
+      g.strokeStyle = "rgba(" + r + "," + gr + "," + b + "," + (0.14 + 0.36 * (1 - k)) + ")";
       g.lineWidth = 0.85;
       g.stroke();
     }

@@ -11,21 +11,31 @@ type menuCommand struct {
 	Description string `json:"description"`
 }
 
+// Menu descriptions stay within 8 Chinese characters.
 var privateMenu = []menuCommand{
-	{"test", "发送订阅或回复配置，预览节点测试"},
-	{"invite", "创建一次测试邀请"},
-	{"tasks", "查看我的任务和进度"},
-	{"report", "下载任务的 PNG 原图"},
-	{"rules", "查看常用测试规则"},
-	{"stop", "中止执行中的任务"},
-	{"cancel", "清除当前草稿"},
-	{"start", "打开汐音工作台"},
-	{"help", "查看全部命令和用法"},
+	{"test", "导入节点测试"},
+	{"tasks", "我的任务"},
+	{"report", "获取报告"},
+	{"rules", "常用规则"},
+	{"invite", "邀请他人提交"},
+	{"stop", "中止任务"},
+	{"cancel", "清除草稿"},
+	{"start", "主页"},
+	{"help", "命令列表"},
 }
 var groupMenu = []menuCommand{
-	{"test", "在本话题创建测试"},
-	{"invite", "回复成员消息，邀请对方私聊提交订阅"},
-	{"help", "查看群组测试用法"},
+	{"test", "发起测试"},
+	{"invite", "邀请成员提交"},
+	{"help", "群组用法"},
+}
+
+// localizedMenu translates a menu for one interface language.
+func localizedMenu(l lang, menu []menuCommand) []menuCommand {
+	out := make([]menuCommand, len(menu))
+	for i, c := range menu {
+		out[i] = menuCommand{c.Command, tr(l, c.Description)}
+	}
+	return out
 }
 
 // Menu registration runs alongside polling so a transient Telegram configuration
@@ -37,7 +47,11 @@ func (b *Bot) syncMenu(ctx context.Context) {
 	}{
 		{"all_private_chats", privateMenu}, {"all_group_chats", groupMenu},
 	} {
+		// The default list is Chinese; English clients get their own list.
 		if !b.setMenu(ctx, "setMyCommands", map[string]any{"scope": map[string]string{"type": scope.name}, "commands": scope.commands}) {
+			return
+		}
+		if !b.setMenu(ctx, "setMyCommands", map[string]any{"scope": map[string]string{"type": scope.name}, "language_code": "en", "commands": localizedMenu(langEN, scope.commands)}) {
 			return
 		}
 	}

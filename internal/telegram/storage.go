@@ -40,6 +40,7 @@ func (b *Bot) openDelivery() error {
 		`CREATE TABLE IF NOT EXISTS tg_actions(id TEXT PRIMARY KEY,actor TEXT NOT NULL,tgid INTEGER NOT NULL,chat INTEGER NOT NULL,thread INTEGER NOT NULL,slot TEXT NOT NULL,version INTEGER NOT NULL,command TEXT NOT NULL,value TEXT NOT NULL,expires INTEGER NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS tg_sessions(actor TEXT NOT NULL,tgid INTEGER NOT NULL,slot TEXT NOT NULL,data TEXT NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(actor,tgid,slot))`,
 		`CREATE TABLE IF NOT EXISTS tg_active(tgid INTEGER PRIMARY KEY,slot TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS tg_lang(tgid INTEGER PRIMARY KEY,lang TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS tg_delivery(task TEXT NOT NULL,actor TEXT NOT NULL,tgid INTEGER NOT NULL,chat INTEGER NOT NULL,thread INTEGER NOT NULL,card INTEGER NOT NULL,kind TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',last_text TEXT NOT NULL DEFAULT '',next INTEGER NOT NULL DEFAULT 0,reason TEXT NOT NULL DEFAULT '',PRIMARY KEY(task,chat,thread,kind))`,
 		`CREATE TABLE IF NOT EXISTS tg_pages(task TEXT NOT NULL,chat INTEGER NOT NULL,page INTEGER NOT NULL,state TEXT NOT NULL,receipt INTEGER NOT NULL DEFAULT 0,next INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(task,chat,page))`,
 	} {
@@ -80,7 +81,7 @@ func (b *Bot) loadSession(ctx context.Context, actor string, tg int64, k string)
 	}
 	var raw []byte
 	err := b.db.QueryRowContext(ctx, "SELECT data FROM tg_sessions WHERE actor=? AND tgid=? AND slot=? AND expires>?", actor, tg, k, b.now().Unix()).Scan(&raw)
-	s := &session{TGID: tg, Actor: actor, ChatID: tg, Key: k}
+	s := &session{TGID: tg, Actor: actor, ChatID: tg, Key: k, lang: b.langOf(ctx, tg)}
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, nil
 	}
@@ -176,10 +177,10 @@ func (b *Bot) ensureLaunch(ctx context.Context, s *session) error {
 			return nil
 		}
 		if l.Task == "discarded" {
-			return errors.New("草稿已取消。请从个人工作台或原群话题新建测试。")
+			return errors.New(tr(s.lang, "草稿已取消，请重新发起"))
 		}
 		if l.Chat < 0 {
-			return errors.New("该群入口已使用或过期。请在原话题新建测试。")
+			return errors.New(tr(s.lang, "群入口已使用或过期，请在原话题重新发起"))
 		}
 	}
 	id := nonce()
@@ -231,18 +232,18 @@ func (b *Bot) bindLaunch(ctx context.Context, tx *sql.Tx, actor, group, id, task
 	_, err = tx.ExecContext(ctx, `INSERT INTO tg_delivery(task,actor,tgid,chat,thread,card,kind) VALUES(?,?,?,?,?,?,?)`, task, actor, tg, chat, thread, card, kind)
 	return err
 }
-func (b *Bot) chooseGroup(ctx context.Context, l launch, kind, recipient string) error {
+func (b *Bot) chooseGroup(ctx context.Context, l launch, kind, recipient string, lg lang) error {
 	group := strconv.FormatInt(l.Chat, 10)
 	if _, err := b.ctrl.RequireGroup(ctx, l.Actor, group, false); err != nil {
-		return b.edit(ctx, l.Chat, l.Card, "群入口不可用，请重新核对成员权限。", nil)
+		return b.edit(ctx, l.Chat, l.Card, tr(lg, "🚫 群入口不可用，请重新发起"), nil)
 	}
-	label := "使用本群额度"
+	label := tr(lg, "👥 本群额度")
 	l.GroupID = group
 	if kind == "personal" {
 		l.GroupID = ""
-		label = "使用个人额度"
+		label = tr(lg, "👤 个人额度")
 		if _, err := b.ctrl.Backends(ctx, l.Actor); err != nil {
-			return b.edit(ctx, l.Chat, l.Card, "此账号尚无个人测试权限。请在群内重新选择。", nil)
+			return b.edit(ctx, l.Chat, l.Card, tr(lg, "🚫 你还没有个人测试权限，请选择本群额度"), nil)
 		}
 	}
 	if err := b.createLaunch(ctx, l); err != nil {
@@ -256,22 +257,22 @@ func (b *Bot) chooseGroup(ctx context.Context, l launch, kind, recipient string)
 		return nil
 	}
 	if strings.HasPrefix(recipient, "source_") {
-		return b.acceptGroupSource(ctx, l, recipient)
+		return b.acceptGroupSource(ctx, l, recipient, lg)
 	}
 	if recipient != "" {
 		tg, err := strconv.ParseInt(recipient, 10, 64)
 		if err != nil {
 			return err
 		}
-		return b.inviteCard(ctx, l, tg)
+		return b.inviteCard(ctx, l, lg, tg)
 	}
 	name, err := b.botName(ctx)
 	if err != nil {
 		return err
 	}
-	key := keyboard{{{Text: "在私聊中填写", URL: "https://t.me/" + name + "?start=launch_" + l.ID}}}
+	key := keyboard{{{Text: tr(lg, "✍️ 私聊填写"), URL: "https://t.me/" + name + "?start=launch_" + l.ID}}}
 	if b.cfg.MiniAppName != "" {
-		key = append(key, []button{{Text: "打开工作台", URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=launch_" + l.ID}})
+		key = append(key, []button{{Text: tr(lg, "📱 打开工作台"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=launch_" + l.ID}})
 	}
-	return b.edit(ctx, l.Chat, l.Card, label+"。请由发起人私下填写订阅。", key)
+	return b.edit(ctx, l.Chat, l.Card, label+"\n"+tr(lg, "请发起人在私聊发送订阅。"), key)
 }

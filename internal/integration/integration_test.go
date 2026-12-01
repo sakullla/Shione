@@ -294,7 +294,7 @@ func TestTelegramCommandFlowFromInputToReport(t *testing.T) {
 	handle(1, workingOnlyYAML(proxy.Port()))
 	waitFor(t, 5*time.Second, "preview reply", func() bool {
 		for _, text := range fake.messageTexts() {
-			if strings.Contains(text, "输入识别") && strings.Contains(text, "识别节点 1") {
+			if strings.Contains(text, "测试预览") && strings.Contains(text, "节点　1 个") {
 				return true
 			}
 		}
@@ -667,13 +667,13 @@ func TestTelegramFilterThenRunKeepsFilteredNodes(t *testing.T) {
 
 	handle(1, nativeYAML(proxy.Port()))
 	handle(2, "/filter exclude Dead")
-	if reply := last(); !strings.Contains(reply, "筛选后 1") {
+	if reply := last(); !strings.Contains(reply, "节点　1 个（识别 2") {
 		t.Fatalf("filter reply = %q", reply)
 	}
 	handle(3, "/items 2")
 	handle(4, "/params latency=2 timeout=10 single=2")
 	handle(5, "/run")
-	if reply := last(); !strings.Contains(reply, "任务已创建") {
+	if reply := last(); !strings.Contains(reply, "排队中") && !strings.Contains(reply, "检测中") && !strings.Contains(reply, "已完成") {
 		t.Fatalf("run reply = %q", reply)
 	}
 	jobs, err := app.Controller().Tasks(ctx, "2002")

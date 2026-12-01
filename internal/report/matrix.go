@@ -12,9 +12,9 @@ import (
 )
 
 var (
-	navy = color.RGBA{23, 48, 65, 255}
-	pale = color.RGBA{236, 242, 245, 255}
-	sea  = color.RGBA{9, 134, 126, 255}
+	navy = color.RGBA{62, 71, 98, 255}
+	pale = color.RGBA{240, 242, 248, 255}
+	sea  = color.RGBA{6, 182, 212, 255}
 )
 
 type matrixLayout struct {
@@ -43,30 +43,54 @@ func matrixValue(m model.MetricView) string {
 }
 func matrixTint(m model.MetricView) color.RGBA {
 	switch m.Status {
-	case model.StatusTimeout, model.StatusFailed, model.StatusRestricted:
-		return color.RGBA{250, 156, 159, 255}
+	case model.StatusTimeout, model.StatusFailed:
+		return color.RGBA{254, 226, 226, 255}
+	case model.StatusRestricted:
+		return color.RGBA{255, 237, 213, 255}
 	case model.StatusUnknown:
-		return color.RGBA{157, 222, 234, 255}
+		return color.RGBA{224, 242, 254, 255}
 	case model.StatusSuccess:
 		if m.Unit == model.UnitMillisecond && m.HasValue {
 			switch {
 			case m.Value < 200:
-				return color.RGBA{218, 242, 237, 255}
+				return color.RGBA{220, 252, 231, 255}
 			case m.Value < 500:
-				return color.RGBA{173, 225, 215, 255}
+				return color.RGBA{254, 249, 195, 255}
 			default:
-				return color.RGBA{125, 199, 197, 255}
+				return color.RGBA{254, 215, 170, 255}
 			}
 		}
 		if m.ItemID == "latency.loss" && m.Value > 0 {
-			return color.RGBA{250, 220, 157, 255}
+			return color.RGBA{254, 243, 199, 255}
 		}
 		if m.ItemID == "network.ip_risk" {
-			return pale
+			return color.RGBA{237, 233, 254, 255}
 		}
-		return color.RGBA{184, 226, 139, 255}
+		return color.RGBA{209, 250, 229, 255}
 	default:
 		return pale
+	}
+}
+
+// matrixInk keeps failed cells readable in red and everything else in ink.
+func matrixInk(m model.MetricView) color.RGBA {
+	switch m.Status {
+	case model.StatusTimeout, model.StatusFailed:
+		return color.RGBA{185, 28, 28, 255}
+	case model.StatusRestricted:
+		return color.RGBA{194, 65, 12, 255}
+	}
+	return sheetInk
+}
+
+func rateColor(pct float64) color.RGBA {
+	switch {
+	case pct >= 80:
+		return successColor
+	case pct >= 50:
+		return warningColor
+	default:
+		return failureColor
 	}
 }
 func hasEntryMetric(n model.NodeView) bool {
@@ -110,10 +134,14 @@ func sizeMatrix(face *fontFace, v model.ReportView) matrixLayout {
 func (l matrixLayout) draw(img *image.RGBA, face *fontFace, v model.ReportView) int {
 	c := sheetCanvas{img, face}
 	const left = 20
-	c.rect(0, 0, l.width, 88, sheetInk)
-	c.brand(l.width-136, 16)
-	c.text(left, 8, 29, v.Title, canvasColor)
-	meta := fmt.Sprintf("%s   ·   %d 个节点   ·   第 %d/%d 页", TaskStateLabel(v.State), v.Page.Total, v.Page.Index+1, max(1, v.Page.TotalPages))
+	if img != nil {
+		c.rect(0, 0, l.width, img.Bounds().Dy(), canvasColor)
+	}
+	c.header(l.width, 92)
+	c.brand(l.width-136, 20)
+	c.text(left, 8, 28, v.Title, canvasColor)
+	pw := c.pill(left, 54, 14, TaskStateLabel(v.State), stateTone(v.State), canvasColor)
+	meta := fmt.Sprintf("%d 个节点   ·   第 %d/%d 页", v.Page.Total, v.Page.Index+1, max(1, v.Page.TotalPages))
 	if len(l.backends) > 0 {
 		names := make([]string, 0, len(l.backends))
 		for _, id := range l.backends {
@@ -121,13 +149,13 @@ func (l matrixLayout) draw(img *image.RGBA, face *fontFace, v model.ReportView) 
 		}
 		meta += "   ·   " + strings.Join(names, "、")
 	}
-	c.text(left, 53, 16, fit(face, meta, 16, l.width-40), canvasColor)
-	y := 100
+	c.text(left+pw+12, 55, 15, fit(face, meta, 15, l.width-60-pw-150), headerMuted)
+	y := 106
 	headerH := 34
 	if len(l.backends) > 1 {
 		headerH = 54
 	}
-	c.rect(left, y, l.width-2*left, headerH, pale)
+	c.roundRect(left, y, l.width-2*left, headerH, 8, pale)
 	c.text(left+6, y+4, 16, "序号", navy)
 	c.text(left+57, y+4, 16, "节点名称", navy)
 	protoX := left + 50 + l.name
@@ -154,7 +182,7 @@ func (l matrixLayout) draw(img *image.RGBA, face *fontFace, v model.ReportView) 
 	for r, n := range v.Nodes {
 		row := canvasColor
 		if r%2 == 1 {
-			row = sheetPaper
+			row = color.RGBA{250, 251, 254, 255}
 		}
 		names := wrapText(face, printableName(n.Name), 17, l.name-16)
 		entries := []string{}
@@ -183,9 +211,9 @@ func (l matrixLayout) draw(img *image.RGBA, face *fontFace, v model.ReportView) 
 		x = protoX + 92 + l.entry
 		for i, m := range n.Metrics {
 			w := l.columns[i]
-			c.rect(x+1, y+1, w-2, h-2, matrixTint(m))
+			c.roundRect(x+2, y+2, w-4, h-4, 6, matrixTint(m))
 			for j, line := range cells[i] {
-				c.text(x+8, y+4+j*23, 16, line, sheetInk)
+				c.text(x+8, y+4+j*23, 16, line, matrixInk(m))
 			}
 			if m.Status == model.StatusSuccess {
 				success[i]++
@@ -194,7 +222,8 @@ func (l matrixLayout) draw(img *image.RGBA, face *fontFace, v model.ReportView) 
 		}
 		y += h
 	}
-	c.rect(left, y, l.width-2*left, 34, pale)
+	c.roundRect(left, y+4, l.width-2*left, 34, 8, pale)
+	y += 4
 	footer := "本页成功率"
 	if v.Title == "汐音 · 服务解锁测试" {
 		footer = "本页解锁率"
@@ -203,13 +232,14 @@ func (l matrixLayout) draw(img *image.RGBA, face *fontFace, v model.ReportView) 
 	x = protoX + 92 + l.entry
 	for i, w := range l.columns {
 		if len(v.Nodes) > 0 && (footer != "本页解锁率" || strings.HasPrefix(v.Nodes[0].Metrics[i].ItemID, "service.")) {
-			c.text(x+8, y+5, 16, fmt.Sprintf("%.1f%%", 100*float64(success[i])/float64(len(v.Nodes))), navy)
+			pct := 100 * float64(success[i]) / float64(len(v.Nodes))
+			c.text(x+8, y+5, 16, fmt.Sprintf("%.1f%%", pct), rateColor(pct))
 		}
 		x += w
 	}
 	y += 45
 	if v.Failure != nil {
-		for _, line := range wrapText(face, v.Failure.Code+"  "+v.Failure.Message, 15, l.width-2*left) {
+		for _, line := range wrapText(face, failureText(v.Failure), 15, l.width-2*left) {
 			c.text(left, y, 15, line, failureColor)
 			y += 22
 		}

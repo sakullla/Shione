@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"slices"
 	"sort"
 	"strconv"
@@ -163,15 +164,23 @@ func drawTopology(img *image.RGBA, face *fontFace, v model.ReportView) int {
 	c := sheetCanvas{img, face}
 	groups, out := topologyRows(v)
 	y := 14
-	c.text(22, y, 28, "汐音 · 节点拓扑分析", navy)
-	c.brand(topoWidth-153, 10)
+	c.text(22, y, 28, "汐音 · 节点拓扑分析", sheetInk)
+	if img != nil {
+		draw.Draw(img, image.Rect(topoWidth-140, 12, topoWidth-92, 60), reportMark(), image.Point{}, draw.Over)
+	}
+	c.text(topoWidth-88, 22, 21, "Shione", sheetInk)
 	y += 48
 	c.text(22, y, 16, fmt.Sprintf("本页 %d 个节点   ·   %d 个入口网段   ·   第 %d/%d 页", len(v.Nodes), len(groups), v.Page.Index+1, v.Page.TotalPages), mutedColor)
-	y += 32
+	y += 30
+	c.gradRect(18, y, topoWidth-36, 3, accentStops)
+	y += 14
+	accent := accentStops[0]
 	section := func(title string) {
-		c.rect(18, y, topoWidth-36, 34, navy)
-		c.text(30, y+2, 19, title, canvasColor)
-		y += 34
+		c.roundRect(18, y, topoWidth-36, 36, 8, pale)
+		c.roundRect(18, y, 6, 36, 3, accent)
+		c.text(34, y+3, 19, title, sheetInk)
+		y += 40
+		accent = accentStops[2]
 	}
 	row := func(cols []int, values []string, head bool, idx int) {
 		x := 18
@@ -183,14 +192,18 @@ func drawTopology(img *image.RGBA, face *fontFace, v model.ReportView) int {
 		}
 		bg := canvasColor
 		if head {
-			bg = pale
+			bg = canvasColor
 		} else if idx%2 == 1 {
-			bg = sheetPaper
+			bg = color.RGBA{250, 251, 254, 255}
 		}
 		c.rect(18, y, topoWidth-36, h, bg)
+		ink := sheetInk
+		if head {
+			ink = mutedColor
+		}
 		for i := range values {
 			for j, line := range lines[i] {
-				c.text(x+8, y+2+22*j, 16, line, sheetInk)
+				c.text(x+8, y+2+22*j, 16, line, ink)
 			}
 			x += cols[i]
 		}
@@ -257,7 +270,7 @@ func drawExitGroups(c sheetCanvas, face *fontFace, y int, widths []int, rows [][
 			lines := wrapText(face, rows[start][col], 16, w-18)
 			bg := canvasColor
 			if col == 0 {
-				bg = pale
+				bg = color.RGBA{238, 238, 254, 255}
 			}
 			c.rect(x, top, w, h, bg)
 			for j, line := range lines {

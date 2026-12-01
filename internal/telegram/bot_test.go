@@ -70,6 +70,7 @@ type sentPhoto struct {
 
 type fakeTelegram struct {
 	deleted    [][2]int64
+	edits      int
 	t          *testing.T
 	server     *httptest.Server
 	token      string
@@ -179,8 +180,12 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		for i := range f.messages {
 			if f.messages[i].ID == payload.ID && payload.ChatID == f.messages[i].ChatID {
+				// An edited card is the latest state of the chat: move it to the
+				// end so lastMessage and cardAt observe the in-place update.
 				payload.ThreadID = f.messages[i].ThreadID
-				f.messages[i] = payload
+				f.messages = append(f.messages[:i], f.messages[i+1:]...)
+				f.messages = append(f.messages, payload)
+				f.edits++
 				f.mu.Unlock()
 				writeAPI(w, 200, map[string]any{"message_id": payload.ID})
 				return
@@ -568,10 +573,10 @@ func TestAuthorizedUserSubmitsSelectsRunsAndReceivesReport(t *testing.T) {
 	env := newBotEnv(t, false)
 
 	reply := env.send(200, nativeYAML)
-	if !strings.Contains(reply, "识别节点 4") {
+	if !strings.Contains(reply, "节点　4 个") {
 		t.Fatalf("input preview = %q", reply)
 	}
-	if !strings.Contains(reply, "输入识别：节点配置") {
+	if !strings.Contains(reply, "来源　节点配置") {
 		t.Fatalf("preview did not report the detected input kind: %q", reply)
 	}
 
@@ -580,20 +585,20 @@ func TestAuthorizedUserSubmitsSelectsRunsAndReceivesReport(t *testing.T) {
 		t.Fatalf("filter reply = %q", reply)
 	}
 	reply = env.send(200, "/items latency.tcp,bandwidth.download")
-	if !strings.Contains(reply, "已选择 2 项") {
+	if !strings.Contains(reply, "已选 2 项") {
 		t.Fatalf("items reply = %q", reply)
 	}
 	reply = env.send(200, "/backends b1")
-	if !strings.Contains(reply, "已选择后端：本地") {
+	if !strings.Contains(reply, "已选后端：本地") {
 		t.Fatalf("backends reply = %q", reply)
 	}
 	reply = env.send(200, "/preview")
-	if !strings.Contains(reply, "筛选后 3") {
+	if !strings.Contains(reply, "节点　3 个") {
 		t.Fatalf("filtered preview = %q", reply)
 	}
 
 	reply = env.send(200, "/run")
-	if !strings.Contains(reply, "任务已创建") {
+	if !strings.Contains(reply, "⏳ 排队中") {
 		t.Fatalf("run reply = %q", reply)
 	}
 	tasks := env.tasks("200")
@@ -604,7 +609,7 @@ func TestAuthorizedUserSubmitsSelectsRunsAndReceivesReport(t *testing.T) {
 	env.dispatch(taskID)
 
 	reply = env.send(200, "/status")
-	if !strings.Contains(reply, "部分失败") || !strings.Contains(reply, "进度：6/6") {
+	if !strings.Contains(reply, "部分完成") || !strings.Contains(reply, "项目　6/6") {
 		t.Fatalf("status reply = %q", reply)
 	}
 
@@ -666,7 +671,7 @@ func TestSubscriptionShareLinkAndBase64Inputs(t *testing.T) {
 	t.Cleanup(subscription.Close)
 
 	reply := env.send(200, subscription.URL+"/sub?token=secret")
-	if !strings.Contains(reply, "识别节点 4") || !strings.Contains(reply, "输入识别：订阅链接") {
+	if !strings.Contains(reply, "节点　4 个") || !strings.Contains(reply, "来源　订阅链接") {
 		t.Fatalf("subscription reply = %q", reply)
 	}
 	if strings.Contains(reply, "secret") {
@@ -675,23 +680,23 @@ func TestSubscriptionShareLinkAndBase64Inputs(t *testing.T) {
 
 	ssUser := base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:secret"))
 	reply = env.send(200, "ss://"+ssUser+"@127.0.0.1:8388#SS-1")
-	if !strings.Contains(reply, "识别节点 1") || !strings.Contains(reply, "输入识别：分享链接") {
+	if !strings.Contains(reply, "节点　1 个") || !strings.Contains(reply, "来源　分享链接") {
 		t.Fatalf("share link reply = %q", reply)
 	}
 
 	encoded := base64.StdEncoding.EncodeToString([]byte(nativeYAML))
 	reply = env.send(200, encoded)
-	if !strings.Contains(reply, "识别节点 4") || !strings.Contains(reply, "输入识别：Base64 编码配置") {
+	if !strings.Contains(reply, "节点　4 个") || !strings.Contains(reply, "来源　Base64 配置") {
 		t.Fatalf("base64 text reply = %q", reply)
 	}
 
 	reply = env.sendDocument(200, "nodes.b64", []byte(encoded))
-	if !strings.Contains(reply, "识别节点 4") || !strings.Contains(reply, "输入识别：Base64 编码配置") {
+	if !strings.Contains(reply, "节点　4 个") || !strings.Contains(reply, "来源　Base64 配置") {
 		t.Fatalf("base64 document reply = %q", reply)
 	}
 
 	reply = env.sendDocument(200, "nodes.yaml", []byte(nativeYAML))
-	if !strings.Contains(reply, "识别节点 4") || !strings.Contains(reply, "输入识别：节点配置") {
+	if !strings.Contains(reply, "节点　4 个") || !strings.Contains(reply, "来源　节点配置") {
 		t.Fatalf("YAML document reply = %q", reply)
 	}
 }
@@ -702,7 +707,7 @@ func TestAdminGrantRevokeBackendAndScripts(t *testing.T) {
 	if reply := env.send(100, "/grant 300"); !strings.Contains(reply, "已授权用户 300") {
 		t.Fatalf("grant reply = %q", reply)
 	}
-	if reply := env.send(300, nativeYAML); !strings.Contains(reply, "识别节点 4") {
+	if reply := env.send(300, nativeYAML); !strings.Contains(reply, "节点　4 个") {
 		t.Fatalf("granted user was rejected: %q", reply)
 	}
 	if reply := env.send(100, "/revoke 300"); !strings.Contains(reply, "已撤销用户 300") {
@@ -765,7 +770,7 @@ func TestRuleSaveSubmitAndRetestKeepConditions(t *testing.T) {
 	env.send(200, "/items latency.tcp,bandwidth.download")
 	env.send(200, "/backends b1")
 	reply := env.send(200, "/rule_save 规则A")
-	if !strings.Contains(reply, "规则已保存") {
+	if !strings.Contains(reply, "已保存规则") {
 		t.Fatalf("rule save reply = %q", reply)
 	}
 	rules, err := env.ctrl.Rules(context.Background(), "200")
@@ -774,16 +779,16 @@ func TestRuleSaveSubmitAndRetestKeepConditions(t *testing.T) {
 	}
 	ruleID := rules[0].ID
 
-	if reply := env.send(200, "/run"); !strings.Contains(reply, "任务已创建") {
+	if reply := env.send(200, "/run"); !strings.Contains(reply, "⏳ 排队中") {
 		t.Fatalf("run reply = %q", reply)
 	}
 	first := env.tasks("200")[0]
-	if reply := env.send(200, "/retest "+first.TaskID); !strings.Contains(reply, "识别节点") {
+	if reply := env.send(200, "/retest "+first.TaskID); !strings.Contains(reply, "📦 测试预览") {
 		t.Fatalf("retest reply = %q", reply)
 	}
 	env.send(200, "/run")
 	env.send(200, nativeYAML)
-	if reply := env.send(200, "/rule_run "+ruleID); !strings.Contains(reply, "识别节点") {
+	if reply := env.send(200, "/rule_run "+ruleID); !strings.Contains(reply, "📦 测试预览") {
 		t.Fatalf("rule run reply = %q", reply)
 	}
 	env.send(200, "/run")
@@ -813,7 +818,7 @@ func TestAutomaticReportAfterTerminalState(t *testing.T) {
 	env.send(200, nativeYAML)
 	env.send(200, "/items latency.tcp")
 	env.send(200, "/backends b1")
-	if reply := env.send(200, "/run"); !strings.Contains(reply, "任务已创建") {
+	if reply := env.send(200, "/run"); !strings.Contains(reply, "⏳ 排队中") {
 		t.Fatalf("run reply = %q", reply)
 	}
 	env.dispatch(env.tasks("200")[0].TaskID)

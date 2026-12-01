@@ -15,21 +15,21 @@ func TestInvitationIsBoundToRecipientAndSponsor(t *testing.T) {
 	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 51), "使用本群额度")
+	e.click(t, 200, e.api.cardAt(t, -10001, 51), "👥 本群额度")
 	card := e.api.cardAt(t, -10001, 51)
-	_, code, ok := strings.Cut(findButton(t, card, "连通性").URL, "?start=invite_")
+	_, code, ok := strings.Cut(findButton(t, card, "🔵 连通性").URL, "?start=invite_")
 	if !ok {
 		t.Fatal("missing invite link")
 	}
 	if got := e.send(302, "/start invite_"+code); !strings.Contains(got, "不属于") {
 		t.Fatal(got)
 	}
-	if got := e.send(301, "/start invite_"+code); !strings.Contains(got, "发起人可查看") {
+	if got := e.send(301, "/start invite_"+code); !strings.Contains(got, "发起人可见") {
 		t.Fatal(got)
 	}
 	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
 	preview := e.api.cardAt(t, 200, 0)
-	if !strings.Contains(preview.Text, "筛选后 4") {
+	if !strings.Contains(preview.Text, "节点　4 个") {
 		t.Fatal(preview.Text)
 	}
 	if got := e.send(301, "/start invite_"+code); !strings.Contains(got, "已填写") {
@@ -38,15 +38,15 @@ func TestInvitationIsBoundToRecipientAndSponsor(t *testing.T) {
 	if _, err := e.ctrl.Backends(ctx, "301"); err == nil {
 		t.Fatal("guest acquired personal grant")
 	}
-	e.click(t, 200, preview, "轻量检查")
+	e.click(t, 200, preview, "⚡ 轻量检查")
 	preview = e.api.cardAt(t, 200, 0)
-	e.click(t, 301, preview, "确认并开始测试")
+	e.click(t, 301, preview, "▶️ 开始测试")
 	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if len(jobs) != 0 || err != nil {
 		t.Fatalf("before sponsor confirmation: %v %v", jobs, err)
 	}
-	e.click(t, 200, preview, "确认并开始测试")
-	e.click(t, 200, preview, "确认并开始测试")
+	e.click(t, 200, preview, "▶️ 开始测试")
+	e.click(t, 200, preview, "▶️ 开始测试")
 	jobs, err = e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if err != nil || len(jobs) != 1 {
 		t.Fatalf("after sponsor confirmation: %v %v", jobs, err)
@@ -66,14 +66,14 @@ func TestPrivateTestCommandAndExpiredSelfInvitation(t *testing.T) {
 	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.api.cardAt(t, 200, 0).Text; !strings.Contains(got, "识别节点 4") {
+	if got := e.api.cardAt(t, 200, 0).Text; !strings.Contains(got, "节点　4 个") {
 		t.Fatal(got)
 	}
 	if jobs := e.tasks("200"); len(jobs) != 0 {
 		t.Fatal("test ran before confirmation")
 	}
 	e.send(200, "/invite")
-	_, code, _ := strings.Cut(findButton(t, e.api.cardAt(t, 200, 0), "连通性").URL, "?start=invite_")
+	_, code, _ := strings.Cut(findButton(t, e.api.cardAt(t, 200, 0), "🔵 连通性").URL, "?start=invite_")
 	future := e.bot.now().Add(16 * time.Minute)
 	e.bot.now = func() time.Time { return future }
 	if got := e.send(200, "/start invite_"+code); !strings.Contains(got, "过期") {
@@ -98,12 +98,12 @@ func TestGroupReplySourceDeletedAfterDraftAndPrivateCardRestored(t *testing.T) {
 	if beforeDraft != 0 {
 		t.Fatal("source deleted before a usable draft existed")
 	}
-	e.click(t, 200, choice, "使用本群额度")
+	e.click(t, 200, choice, "👥 本群额度")
 	card := e.api.cardAt(t, -10001, 76)
 	if strings.Contains(card.Text, "US Node") {
 		t.Fatal(card.Text)
 	}
-	_, launch, ok := strings.Cut(findButton(t, card, "在私聊确认测试").URL, "?start=launch_")
+	_, launch, ok := strings.Cut(findButton(t, card, "▶️ 私聊确认").URL, "?start=launch_")
 	if !ok {
 		t.Fatal("missing launch")
 	}
@@ -117,11 +117,11 @@ func TestGroupReplySourceDeletedAfterDraftAndPrivateCardRestored(t *testing.T) {
 		t.Fatal(d)
 	}
 	e.send(200, "/start launch_"+launch)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚡ 轻量检查")
 	preview := e.api.cardAt(t, 200, 0)
-	e.click(t, 200, preview, "确认并开始测试")
+	e.click(t, 200, preview, "▶️ 开始测试")
 	live := e.api.cardAt(t, 200, 0)
-	if live.ID != preview.ID || !strings.Contains(live.Text, "任务已创建") {
+	if live.ID != preview.ID || !strings.Contains(live.Text, "⏳ 排队中") {
 		t.Fatal(live)
 	}
 	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
@@ -138,9 +138,9 @@ func TestGroupReplySourceDeletedAfterDraftAndPrivateCardRestored(t *testing.T) {
 		}
 	}
 	e.api.mu.Unlock()
-	findButton(t, terminal, "开始新测试")
+	findButton(t, terminal, "➕ 新测试")
 	notice := e.api.cardAt(t, -10001, 76)
-	if !strings.Contains(notice.Text, "本次测试已结束") || notice.Reply.MessageID != card.ID {
+	if !strings.Contains(notice.Text, "测试已结束") || notice.Reply.MessageID != card.ID {
 		t.Fatal("missing completion reply to original topic card")
 	}
 	var left int
@@ -153,8 +153,8 @@ func TestReportStillArrivesWhenUserDeletesProgressCard(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, true, func(c *Config) { c.PollInterval = time.Hour })
 	e.send(200, nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "确认并开始测试")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚡ 轻量检查")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "▶️ 开始测试")
 	original := e.api.cardAt(t, 200, 0)
 	e.api.mu.Lock()
 	for i, m := range e.api.messages {
@@ -169,7 +169,7 @@ func TestReportStillArrivesWhenUserDeletesProgressCard(t *testing.T) {
 	e.bot.drain(ctx)
 	e.bot.drain(ctx)
 	restored := e.api.cardAt(t, 200, 0)
-	findButton(t, restored, "开始新测试")
+	findButton(t, restored, "➕ 新测试")
 	if restored.ID == original.ID || e.api.photoCount() != 1 {
 		t.Fatal("expected a replacement card and exactly one automatic report")
 	}

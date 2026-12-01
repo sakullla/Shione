@@ -18,13 +18,11 @@ type delivery struct {
 	TG, Chat, Thread, Card         int64
 }
 
-func stateLabel(s model.TaskState) string { return report.TaskStateLabel(s) }
-
 func (b *Bot) groupTaskKeys(ctx context.Context, d delivery, terminal bool) (keyboard, error) {
-	s := &session{Actor: d.Actor, TGID: d.TG, ChatID: d.Chat, ThreadID: d.Thread}
-	row := []choice{{"实时渲染（私聊）", "group-report", d.Task}, {"中止测试", "group-stop", d.Task}}
+	s := &session{Actor: d.Actor, TGID: d.TG, ChatID: d.Chat, ThreadID: d.Thread, lang: b.langOf(ctx, d.TG)}
+	row := []choice{{"🖼 私聊看进度", "group-report", d.Task}, {"⏹ 中止", "group-stop", d.Task}}
 	if terminal {
-		row = []choice{{"私聊查看原图", "group-report", d.Task}, {"开始新测试", "group-new", ""}}
+		row = []choice{{"🖼 私聊看原图", "group-report", d.Task}, {"➕ 新测试", "group-new", ""}}
 	}
 	return b.keys(ctx, s, [][]choice{row})
 }
@@ -140,29 +138,18 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 		}
 	}
 	body := ""
+	l := b.langOf(ctx, d.TG)
 	if d.Chat < 0 {
 		summary, e := b.ctrl.Summary(ctx, d.Actor, d.Task)
 		err = e
 		if err == nil {
-			body = fmt.Sprintf("节点测试 · %s\n节点 %d · 成功 %d · 失败 %d", stateLabel(summary.State), summary.Nodes, summary.Successful, summary.Failed)
-			if p := summary.Progress; p.Total > 0 {
-				body += fmt.Sprintf("\n%s  %.0f%%", progressBar(p.Percent()), p.Percent())
-				if p.NodesTotal > 0 {
-					body += fmt.Sprintf(" · 已收齐 %d/%d 节点", p.NodesDone, p.NodesTotal)
-				}
-			}
-			if p := summary.Progress; p.Total > 0 {
-				body += fmt.Sprintf("\n检测项进度：%d/%d", p.Done+p.Failed+p.Skipped, p.Total)
-			}
-			if summary.Progress.StartedAt != nil && !summary.State.Terminal() {
-				body += " · 已用 " + b.now().Sub(*summary.Progress.StartedAt).Truncate(time.Second).String()
-			}
+			body = groupSummary(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now())
 			status.State = summary.State
 		}
 	} else {
 		status, err = b.ctrl.Status(ctx, d.Actor, d.Task)
 		if err == nil {
-			body = liveStatus(status, b.now())
+			body = liveStatus(l, status, b.now())
 		}
 	}
 	if err != nil {
@@ -177,7 +164,7 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 	if body != d.Last {
 		var keys keyboard
 		if d.Chat > 0 {
-			sess := &session{Actor: d.Actor, TGID: d.TG, ChatID: d.Chat, Key: "personal"}
+			sess := &session{Actor: d.Actor, TGID: d.TG, ChatID: d.Chat, Key: "personal", lang: l}
 			keys, err = b.keys(ctx, sess, b.taskChoices(ctx, d.Task, status.State.Terminal(), true))
 			if err != nil {
 				return err
@@ -257,7 +244,7 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 		if n, _ := claim.RowsAffected(); n != 1 {
 			return nil
 		}
-		_, err = b.client.replyCard(ctx, d.Chat, d.Thread, body+"\n本次测试已结束。", keys, d.Card)
+		_, err = b.client.replyCard(ctx, d.Chat, d.Thread, tr(l, "🏁 测试已结束")+"\n"+body, keys, d.Card)
 		if err != nil {
 			state, wait := deliveryFault(err)
 			return errors.Join(err, b.recordDelivery(ctx, d, state, "群完成通知未确认", b.now().Add(wait)))
@@ -297,7 +284,7 @@ func (b *Bot) deliverPage(ctx context.Context, d delivery, p report.PNGPage) (st
 			state, delay = "pending", 10*time.Second
 		}
 	} else {
-		id, err = b.client.sendPage(ctx, d.Chat, reportFilename(res, page), p.PNG, reportCaption(res, p), d.Card)
+		id, err = b.client.sendPage(ctx, d.Chat, reportFilename(res, page), p.PNG, reportCaption(b.langOf(ctx, d.Chat), res, p), d.Card)
 		if err != nil {
 			state, delay = deliveryFault(err)
 		}
@@ -306,19 +293,53 @@ func (b *Bot) deliverPage(ctx context.Context, d delivery, p report.PNGPage) (st
 	return state, delay, errors.Join(err, writeErr)
 }
 
-func (b *Bot) deliveryNote(ctx context.Context, actor, task string) string {
+// groupSummary is the topic card body: counts only, never node names, inputs
+// or task IDs.
+func groupSummary(l lang, state model.TaskState, nodes, ok, failed int, p model.Progress, now time.Time) string {
+	terminal := state.Terminal()
+	head := stateBadge(l, state)
+	lines := []string{head}
+	if !terminal && p.Total > 0 {
+		lines[0] = fmt.Sprintf("%s · %.0f%%", head, p.Percent())
+		lines = append(lines, progressBar(p.Percent()))
+	}
+	lines = append(lines, trf(l, "节点 %d · 成功 %d · 失败 %d", nodes, ok, failed))
+	if !terminal && p.Total > 0 {
+		facts := []string{trf(l, "项目 %d/%d", p.Done+p.Failed+p.Skipped, p.Total)}
+		if p.NodesTotal > 0 {
+			facts = append([]string{trf(l, "节点 %d/%d", p.NodesDone, p.NodesTotal)}, facts...)
+		}
+		if p.StartedAt != nil {
+			facts = append(facts, trf(l, "用时 %s", now.Sub(*p.StartedAt).Truncate(time.Second).String()))
+		}
+		lines = append(lines, strings.Join(facts, " · "))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// deliveryNote lists delivery problems worth the user's attention.
+func (b *Bot) deliveryNote(ctx context.Context, l lang, actor, task string) string {
 	rows, err := b.db.QueryContext(ctx, `SELECT state,reason FROM tg_delivery WHERE task=? AND actor=?`, task, actor)
 	if err != nil {
 		return ""
 	}
 	defer rows.Close()
 	var notes []string
-	labels := map[string]string{"uncertain": "送达情况不确定", "failed": "投递失败", "pending": "投递进行中", "sent": "已投递"}
+	labels := map[string]string{"uncertain": "📬 送达不确定", "failed": "📬 送达失败", "pending": "📬 投递中"}
 	for rows.Next() {
 		var state, reason string
-		if rows.Scan(&state, &reason) == nil {
-			notes = append(notes, strings.TrimSpace(labels[state]+" "+reason))
+		if rows.Scan(&state, &reason) != nil || state == "sent" || state == "pending" && reason == "" {
+			continue
 		}
+		note := tr(l, labels[state])
+		var page int
+		if _, e := fmt.Sscanf(reason, "第 %d 页待取", &page); e == nil {
+			reason = trf(l, "第 %d 页待取", page)
+		}
+		if reason != "" {
+			note += " · " + tr(l, reason)
+		}
+		notes = append(notes, note)
 	}
 	if len(notes) == 0 {
 		return ""
@@ -332,7 +353,7 @@ func (b *Bot) sendSinglePage(ctx context.Context, s *session, task string, page 
 	}
 	selection := model.NewPage(page-1, b.cfg.PageSize, len(res.NodeOrder))
 	if page < 1 || page > selection.TotalPages {
-		return b.reply(ctx, s.ChatID, fmt.Sprintf("页码须在 1–%d 之间。", selection.TotalPages))
+		return b.reply(ctx, s.ChatID, trf(s.lang, "页码须在 1–%d 之间", selection.TotalPages))
 	}
 	p, err := report.RenderPage(res.ResultSet, selection, report.Options{PageSize: b.cfg.PageSize})
 	if err != nil {
@@ -341,9 +362,9 @@ func (b *Bot) sendSinglePage(ctx context.Context, s *session, task string, page 
 	if _, err := b.privateResult(ctx, s.Actor, s.ChatID, task); err != nil {
 		return b.replyControlError(ctx, s.ChatID, err)
 	}
-	_, err = b.client.sendPage(ctx, s.ChatID, reportFilename(res, page), p.PNG, reportCaption(res, p), s.replyTo)
+	_, err = b.client.sendPage(ctx, s.ChatID, reportFilename(res, page), p.PNG, reportCaption(b.langOf(ctx, s.ChatID), res, p), s.replyTo)
 	if err != nil {
-		return b.reply(ctx, s.ChatID, "报告暂时未能送达，可再次点「获取报告」。")
+		return b.reply(ctx, s.ChatID, "❌ 报告未送达，可再点「获取报告」")
 	}
 	return nil
 }
@@ -352,7 +373,7 @@ func (b *Bot) sendSinglePage(ctx context.Context, s *session, task string, page 
 // account can keep access to the task after its Telegram chat has been unlinked.
 func (b *Bot) privateResult(ctx context.Context, actor string, chat int64, task string) (control.TaskResult, error) {
 	if chat <= 0 {
-		return control.TaskResult{}, errors.New("逐节点报告只能在私聊获取")
+		return control.TaskResult{}, errors.New(tr(b.langOf(ctx, chat), "报告只能在私聊获取"))
 	}
 	current, err := b.ctrl.ResolveTelegram(ctx, strconv.FormatInt(chat, 10))
 	if err != nil {
@@ -366,14 +387,18 @@ func (b *Bot) privateResult(ctx context.Context, actor string, chat int64, task 
 func reportFilename(r control.TaskResult, page int) string {
 	return fmt.Sprintf("Shione-Report-%s-%d.png", r.CreatedAt.Local().Format("2006-01-02-150405"), page)
 }
-func reportCaption(r control.TaskResult, p report.PNGPage) string {
-	text := fmt.Sprintf("汐音 · %s · %d 个节点\n第 %d/%d 页", stateLabel(r.State), len(r.NodeOrder), p.Index+1, p.Total)
+func reportCaption(l lang, r control.TaskResult, p report.PNGPage) string {
+	text := stateBadge(l, r.State) + " · " + trf(l, "%d 个节点 · 第 %d/%d 页", len(r.NodeOrder), p.Index+1, p.Total)
 	if r.State.Terminal() {
+		var facts []string
 		if r.StartedAt != nil && !r.GeneratedAt.Before(*r.StartedAt) {
-			text += "\n测试耗时 " + r.GeneratedAt.Sub(*r.StartedAt).Round(time.Millisecond).String()
+			facts = append(facts, trf(l, "测试 %s", r.GeneratedAt.Sub(*r.StartedAt).Round(time.Millisecond).String()))
 		}
 		if !r.CreatedAt.IsZero() && !r.GeneratedAt.Before(r.CreatedAt) {
-			text += "\n总耗时 " + r.GeneratedAt.Sub(r.CreatedAt).Round(time.Millisecond).String()
+			facts = append(facts, trf(l, "总计 %s", r.GeneratedAt.Sub(r.CreatedAt).Round(time.Millisecond).String()))
+		}
+		if len(facts) > 0 {
+			text += "\n" + strings.Join(facts, " · ")
 		}
 	}
 	return text

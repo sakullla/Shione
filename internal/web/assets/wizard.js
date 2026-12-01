@@ -25,7 +25,13 @@ import {
   link,
   table,
   select,
+  icon,
+  chipIcon,
+  sectionHead,
+  stat,
+  t,
 } from "./ui.js";
+import { itemLabel } from "./i18n.js";
 
 const picked = (form, key) => form.getAll(key).map(String);
 function limitValue(form, key) {
@@ -35,12 +41,26 @@ function limitValue(form, key) {
 function numberField(label, key, value, extra = {}) {
   return field(label, input(key, "number", value ?? "", { min: 0, ...extra }));
 }
+const categoryColor = {
+  connectivity: "blue",
+  bandwidth: "cyan",
+  topology: "violet",
+  service: "pink",
+  script: "orange",
+};
+const categoryName = {
+  connectivity: "连通性",
+  bandwidth: "带宽测速",
+  topology: "网络拓扑",
+  service: "服务可用性",
+  script: "扩展脚本",
+};
 
 function steps(current) {
   return el(
     "ol",
-    { class: "wizard-steps", "aria-label": "新建测试步骤" },
-    ["导入节点", "选择检测", "确认测试"].map((label, index) =>
+    { class: "wizard-steps", "aria-label": t("新建测试步骤") },
+    [t("导入节点"), t("选择检测"), t("确认测试")].map((label, index) =>
       el(
         "li",
         {
@@ -52,7 +72,7 @@ function steps(current) {
           { "aria-hidden": "true" },
           index < current ? "✓" : index + 1,
         ),
-        label,
+        el("em", { class: "step-label", style: "font-style:normal" }, label),
       ),
     ),
   );
@@ -75,6 +95,41 @@ function focusStep(root) {
     root.scrollIntoView({ block: "start" });
   }
 }
+const stateDot = (s) =>
+  s === "online" ? "green" : s === "offline" ? "red" : "orange";
+function backendOption(b, checked, name = "backends") {
+  const kind = b.kind === "local" ? t("本机") : t("远端");
+  const status =
+    b.state === "offline"
+      ? t("离线")
+      : b.state === "online"
+        ? t("在线")
+        : t("服务受限");
+  return el(
+    "label",
+    { class: "option-card" },
+    el("input", {
+      type: "checkbox",
+      name,
+      value: b.id,
+      checked,
+      disabled: b.state === "offline",
+    }),
+    chipIcon("server", stateDot(b.state)),
+    el(
+      "span",
+      { class: "option-main" },
+      el("strong", {}, b.name || b.id),
+      el("small", {}, kind),
+    ),
+    el(
+      "span",
+      { class: "chip", "data-color": stateDot(b.state) },
+      el("i", { class: "dot" }),
+      status,
+    ),
+  );
+}
 
 export async function wizard({ draft, rule = "", canSave, signal } = {}) {
   if (draft) {
@@ -86,7 +141,7 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
     ]);
     const original = rules?.rules?.find((r) => r.id === saved.rule);
     return [
-      head("确认测试", groupLabel(draft.group_id)),
+      head(t("确认测试"), [icon("layers"), groupLabel(draft.group_id)]),
       editor(
         draft,
         saved.step !== "options",
@@ -103,31 +158,34 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
     rule ? api("/v1/rules" + query, { signal }) : null,
   ]);
   const original = catalog?.rules?.find((r) => r.id === rule);
-  if (rule && !original) throw Error("当前空间没有这条规则。");
+  if (rule && !original) throw Error(t("当前空间没有这条规则。"));
   const backends = all.backends || [];
   const available = backends.filter((b) => b.state !== "offline");
   const file = el("input", {
     type: "file",
     name: "file",
-    "aria-label": "节点配置文件",
+    "aria-label": t("节点配置文件"),
   });
+  const fileName = el("span", { class: "file-name" });
   const source = el("textarea", {
     name: "source",
-    rows: 5,
-    placeholder: "粘贴订阅地址、节点分享链接或配置内容",
+    rows: 6,
+    class: "code",
+    placeholder: t("订阅地址、分享链接或配置内容"),
     spellcheck: "false",
     autocomplete: "off",
   });
   const singleHTTP = (value) => /^https?:\/\/\S+$/i.test(value.trim());
   const addressKind = select("address_kind", [
-    ["subscription_url", "订阅地址（下载节点列表）"],
-    ["share_links", "HTTP(S) 代理节点（直接解析）"],
+    ["subscription_url", t("订阅地址（下载节点列表）")],
+    ["share_links", t("HTTP(S) 代理节点（直接解析）")],
   ]);
-  const addressField = field("HTTP(S) 地址用途", addressKind);
+  const addressField = field(t("HTTP(S) 地址用途"), addressKind);
   addressField.hidden = true;
   source.addEventListener("input", () => {
     addressField.hidden = !singleHTTP(source.value);
     addressKind.required = !addressField.hidden;
+    addressKind.disabled = addressField.hidden;
     if (singleHTTP(source.value)) {
       try {
         const url = new URL(source.value.trim());
@@ -139,14 +197,22 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
     }
   });
   const root = el("div", { class: "flow" });
-  const textField = field("订阅或节点配置", source);
-  const fileField = field(
-    "从设备导入文件",
+  const textField = field(t("订阅或节点配置"), source);
+  textField.classList.add("drop-target");
+  const fileField = el(
+    "label",
+    { class: "dropzone" },
+    chipIcon("upload", "violet"),
+    el("strong", {}, t("拖入或点击选择文件")),
+    el("small", {}, "YAML · " + t("分享链接") + " · Base64 · ≤ 16 MiB"),
+    fileName,
     file,
-    "支持 YAML、分享链接和 Base64 文本，最大 16 MiB。",
   );
-  const paste = btn("粘贴内容", () => switchInput(false));
-  const upload = btn("选择文件", () => switchInput(true));
+  file.addEventListener("change", () => {
+    fileName.textContent = file.files?.[0]?.name || "";
+  });
+  const paste = btn(t("粘贴内容"), () => switchInput(false));
+  const upload = btn(t("选择文件"), () => switchInput(true));
   function switchInput(useFile) {
     textField.hidden = source.disabled = useFile;
     fileField.hidden = file.disabled = !useFile;
@@ -156,23 +222,64 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
     upload.setAttribute("aria-pressed", String(useFile));
   }
   switchInput(false);
-  source.addEventListener("input", () => {
-    addressKind.disabled = addressField.hidden;
-  });
+  // Dropping a file anywhere on the text area switches to file mode.
+  for (const zone of [textField, fileField]) {
+    zone.addEventListener("dragover", (e) => {
+      if (![...(e.dataTransfer?.types || [])].includes("Files")) return;
+      e.preventDefault();
+      zone.classList.add("over");
+    });
+    zone.addEventListener("dragleave", () => zone.classList.remove("over"));
+    zone.addEventListener("drop", (e) => {
+      zone.classList.remove("over");
+      if (!e.dataTransfer?.files?.length) return;
+      e.preventDefault();
+      file.files = e.dataTransfer.files;
+      fileName.textContent = file.files[0]?.name || "";
+      switchInput(true);
+    });
+  }
+  const sourceColumn = el(
+    "div",
+    { class: "flow" },
+    el(
+      "div",
+      { class: "segmented", role: "group", "aria-label": t("输入方式") },
+      paste,
+      upload,
+    ),
+    textField,
+    addressField,
+    fileField,
+  );
+  const backendColumn =
+    !rule &&
+    el(
+      "fieldset",
+      { class: "flow", style: "gap:8px" },
+      el("legend", {}, t("测试后端")),
+      backends.length
+        ? el(
+            "div",
+            { class: "option-list" },
+            backends.map((b) => backendOption(b, b.id === available[0]?.id)),
+          )
+        : empty(t("这个空间还没有可用的测试后端。")),
+    );
   const setup = form(
     async (data) => {
       const upload = data.get("file"),
         text = String(data.get("source") || "").trim();
       if (upload?.size > 16 * 1024 * 1024)
-        throw Error("文件过大，请使用 16 MiB 以内的文件。");
+        throw Error(t("文件过大，请使用 16 MiB 以内的文件。"));
       if (upload?.size && text)
-        throw Error("请选择上传文件或粘贴内容其中一种。");
+        throw Error(t("请选择上传文件或粘贴内容其中一种。"));
       if (!upload?.size && !text)
-        throw Error("请添加订阅、分享链接或节点配置。");
+        throw Error(t("请添加订阅、分享链接或节点配置。"));
       const content = upload?.size ? await upload.text() : text;
       const kind =
         !upload?.size && singleHTTP(text) ? data.get("address_kind") : "auto";
-      if (!kind) throw Error("请选择 HTTP(S) 地址用途。");
+      if (!kind) throw Error(t("请选择 HTTP(S) 地址用途。"));
       const payload = {
         input: {
           kind,
@@ -193,7 +300,7 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
         });
       else {
         const ids = picked(data, "backends");
-        if (!ids.length) throw Error("请选择至少一个测试后端。");
+        if (!ids.length) throw Error(t("请选择至少一个测试后端。"));
         preview = await post("/v1/preview", {
           ...payload,
           filter: {
@@ -208,61 +315,49 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
       root.replaceChildren(editor(preview, false, backends, canSave, original));
       focusStep(root);
     },
-    el(
-      "div",
-      { class: "segmented", role: "group", "aria-label": "输入方式" },
-      paste,
-      upload,
-    ),
-    textField,
-    addressField,
-    fileField,
+    backendColumn
+      ? el("div", { class: "import-grid" }, sourceColumn, backendColumn)
+      : sourceColumn,
     !rule &&
-      el(
-        "fieldset",
-        {},
-        el("legend", {}, "测试后端"),
-        backends.length
-          ? el(
-              "div",
-              { class: "check-list" },
-              backends.map((b) =>
-                check(
-                  "backends",
-                  (b.name || b.id) +
-                    " · " +
-                    (b.state === "offline"
-                      ? "离线"
-                      : b.kind === "local"
-                        ? "本机"
-                        : "远端"),
-                  b.id === available[0]?.id,
-                  b.id,
-                  b.state === "offline",
-                ),
-              ),
-            )
-          : empty("这个空间还没有可用的测试后端。"),
-      ),
+      !available.length &&
+      note(t("暂无在线的执行位置，可切换资源空间或稍后再试。"), "warn"),
     el(
       "div",
-      { class: "actions" },
-      submit("解析并预览"),
-      link("返回工作台", "home"),
+      { class: "form-footer" },
+      original
+        ? el("span", { class: "chip", "data-color": "orange" }, icon("rules"), original.name)
+        : el("span"),
+      el(
+        "div",
+        { class: "actions" },
+        link(t("返回"), "home", "ghost"),
+        el(
+          "button",
+          { type: "submit", class: "primary", "data-main": "" },
+          t("解析并预览"),
+          icon("chevron"),
+        ),
+      ),
     ),
   );
-  if (!rule && !available.length) {
+  if (!rule && !available.length)
     setup.querySelector('button[type="submit"]').disabled = true;
-    setup.append(
-      note("暂时没有在线的执行位置。可以切换资源空间，或稍后再试。"),
-    );
-  }
-  root.append(steps(0), panel(rule ? "按规则导入" : "导入测试节点", setup));
-  return [
-    head(
-      "新建测试",
-      groupLabel(groupID) + (state.launch ? " · 来自 Telegram" : ""),
+  root.append(
+    steps(0),
+    panel(
+      null,
+      sectionHead(
+        [rule ? t("按规则导入") : t("导入测试节点"), "inbox", "violet"],
+      ),
+      setup,
     ),
+  );
+  return [
+    head(t("新建测试"), [
+      icon("layers"),
+      groupLabel(groupID),
+      state.launch && el("span", { class: "chip", "data-color": "blue" }, icon("telegram"), "Telegram"),
+    ]),
     root,
   ];
 }
@@ -275,12 +370,14 @@ function editor(preview, restored, allBackends, canSave, original) {
   function closed() {
     root.replaceChildren(
       panel(
-        "草稿已失效",
+        t("草稿已失效"),
         note(
-          "该草稿已取消或不可访问。" +
-            (telegramEntry ? "请回到原 Telegram 会话重新发起。" : ""),
+          telegramEntry
+            ? t("草稿已取消。请回到原 Telegram 会话重新发起。")
+            : t("草稿已取消或不可访问。"),
+          "warn",
         ),
-        link("返回工作台", "home"),
+        link(t("返回工作台"), "home"),
       ),
     );
   }
@@ -302,11 +399,7 @@ function editor(preview, restored, allBackends, canSave, original) {
     if (!result) return;
     if (!root.isConnected) return;
     state.launch = null;
-    show(
-      telegramEntry
-        ? "草稿已取消，请回到原 Telegram 会话重新发起。"
-        : "草稿已取消。",
-    );
+    show(telegramEntry ? t("草稿已取消，请回到 Telegram 重新发起。") : t("草稿已取消。"));
     const path = reimport
       ? original
         ? "rule/" + enc(original.id)
@@ -317,8 +410,8 @@ function editor(preview, restored, allBackends, canSave, original) {
   }
   function discardActions(p) {
     return [
-      !telegramEntry && btn("重新导入", () => discard(p, true)),
-      btn("取消草稿", () => discard(p, false)),
+      btn(t("取消草稿"), () => discard(p, false), "ghost"),
+      !telegramEntry && btn(t("重新导入"), () => discard(p, true), "ghost"),
     ];
   }
   function settings(p) {
@@ -332,49 +425,61 @@ function editor(preview, restored, allBackends, canSave, original) {
     const selectedBackends = p.selected_backends?.length
       ? p.selected_backends
       : (p.backends || []).map((b) => b.id);
-    const categories = {
-      connectivity: "连通性",
-      bandwidth: "带宽测速",
-      topology: "网络拓扑",
-      service: "服务可用性",
-      script: "扩展脚本",
-    };
     const checkboxes = el("div", { class: "item-groups" });
     const groupItems = new Map();
     for (const item of opts) {
-      const key = categories[item.category] || "其他检测";
+      const key = categoryName[item.category] ? item.category : "other";
       if (!groupItems.has(key)) groupItems.set(key, []);
       groupItems
         .get(key)
         .push(
           check(
             "items",
-            item.label || "扩展检测",
+            itemLabel(item.label) || t("扩展检测"),
             chosen.has(item.id),
             item.id,
           ),
         );
     }
-    for (const [title, controls] of groupItems)
+    for (const [key, controls] of groupItems) {
+      const list = el("div", { class: "check-list" }, controls);
+      const toggle = btn(
+        t("全选"),
+        () => {
+          const boxes = [...list.querySelectorAll("input")];
+          const on = !boxes.every((b) => b.checked);
+          for (const b of boxes) b.checked = on;
+          updateCount();
+        },
+        "link-button btn-sm",
+      );
       checkboxes.append(
         el(
           "fieldset",
-          {},
-          el("legend", {}, title),
-          el("div", { class: "check-list" }, controls),
+          { "data-color": categoryColor[key] || "slate" },
+          el(
+            "legend",
+            {},
+            el("i", { class: "dot" }),
+            t(categoryName[key] || "其他检测"),
+            el("small", {}, controls.length),
+            toggle,
+          ),
+          list,
         ),
       );
+    }
     const unavailable = offered.filter((item) => !item.enabled);
     if (unavailable.length)
       checkboxes.append(
         el(
           "details",
           {},
-          el("summary", {}, "当前执行位置未提供的项目 · " + unavailable.length),
+          el("summary", {}, t("当前后端不支持") + " · " + unavailable.length),
           el(
             "p",
             { class: "muted" },
-            unavailable.map((item) => item.label || "扩展检测").join("、"),
+            unavailable.map((item) => itemLabel(item.label) || t("扩展检测")).join("、"),
           ),
         ),
       );
@@ -383,20 +488,25 @@ function editor(preview, restored, allBackends, canSave, original) {
       "aria-live": "polite",
     });
     const updateCount = () => {
-      count.textContent =
-        "已选 " +
-        checkboxes.querySelectorAll("input:checked:not(:disabled)").length +
-        " 项";
+      count.textContent = t(
+        "已选 {0} 项",
+        checkboxes.querySelectorAll("input:checked:not(:disabled)").length,
+      );
     };
     checkboxes.addEventListener("change", updateCount);
     updateCount();
+    const choose = (ids) => {
+      for (const n of checkboxes.querySelectorAll("input"))
+        n.checked = ids.has(n.value);
+      updateCount();
+    };
     const per = p.per_node_limit;
     const edit = form(
       async (data) => {
         const items = picked(data, "items"),
           backends = picked(data, "backends");
         if (!items.length || !backends.length)
-          throw Error("至少选择一个检测项目和一个后端。");
+          throw Error(t("至少选择一个检测项目和一个后端。"));
         const changes = {
           draft_id: p.draft_id,
           revision: p.revision,
@@ -418,190 +528,227 @@ function editor(preview, restored, allBackends, canSave, original) {
           ul = limitValue(data, "limit_up");
         if (dl !== undefined || ul !== undefined) {
           if (dl === undefined || ul === undefined)
-            throw Error("请同时填写两个方向的上限，禁用的方向填写 0。");
+            throw Error(t("请同时填写两个方向的上限，禁用的方向填 0。"));
           changes.per_node_limit = { download_bytes: dl, upload_bytes: ul };
         }
         const next = await withDraft(() => post("/v1/preview", changes));
         if (next && root.isConnected) confirm(next);
       },
       el(
-        "div",
-        { class: "field-grid" },
-        field(
-          "名称包含",
-          input("include", "text", p.filter?.include?.join(", ") || ""),
-        ),
-        field(
-          "名称排除",
-          input("exclude", "text", p.filter?.exclude?.join(", ") || ""),
-        ),
-      ),
-      el(
-        "fieldset",
-        {},
-        el("legend", {}, "执行后端"),
+        "section",
+        { class: "form-section" },
+        el("h3", {}, t("检测项目"), count),
         el(
           "div",
-          { class: "check-list" },
-          allBackends.map((b) =>
-            check(
-              "backends",
-              b.name || b.id,
-              selectedBackends.includes(b.id),
-              b.id,
-              b.state === "offline",
+          { class: "presets" },
+          light.length > 0 &&
+            btn(
+              t("轻量连通性检查"),
+              () => choose(new Set(light.map((i) => i.id))),
+              "secondary btn-sm",
+              "zap",
+            ),
+          ...["topology", "service"]
+            .filter((category) => opts.some((i) => i.category === category))
+            .map((category) =>
+              btn(
+                t(categoryName[category]),
+                () =>
+                  choose(
+                    new Set(
+                      opts.filter((i) => i.category === category).map((i) => i.id),
+                    ),
+                  ),
+                "secondary btn-sm",
+              ),
+            ),
+          btn(
+            t("选择全部可用项"),
+            () => choose(new Set(opts.map((i) => i.id))),
+            "secondary btn-sm",
+          ),
+          btn(t("清空"), () => choose(new Set()), "ghost btn-sm"),
+        ),
+        checkboxes,
+      ),
+      el(
+        "section",
+        { class: "form-section" },
+        el("h3", {}, t("执行后端")),
+        el(
+          "fieldset",
+          {},
+          el("legend", { class: "visually-hidden", style: "position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)" }, t("执行后端")),
+          el(
+            "div",
+            { class: "option-list" },
+            allBackends.map((b) =>
+              backendOption(b, selectedBackends.includes(b.id)),
             ),
           ),
         ),
       ),
       el(
-        "fieldset",
-        {},
-        el("legend", {}, "检测项目"),
+        "section",
+        { class: "form-section" },
+        el("h3", {}, t("节点筛选")),
         el(
           "div",
-          { class: "actions" },
-          light.length > 0 &&
-            btn("轻量连通性检查", () => {
-              for (const n of checkboxes.querySelectorAll("input"))
-                n.checked = light.some((i) => i.id === n.value);
-              updateCount();
+          { class: "field-grid" },
+          field(
+            t("名称包含"),
+            input("include", "text", p.filter?.include?.join(", ") || "", {
+              placeholder: t("关键词，逗号分隔"),
             }),
-          ...["topology", "service"]
-            .filter((category) => opts.some((i) => i.category === category))
-            .map((category) =>
-              btn(categories[category], () => {
-                const selected = new Set(
-                  opts.filter((i) => i.category === category).map((i) => i.id),
-                );
-                for (const n of checkboxes.querySelectorAll("input"))
-                  n.checked = selected.has(n.value);
-                updateCount();
-              }),
-            ),
-          btn("选择全部可用项", () => {
-            for (const n of checkboxes.querySelectorAll("input"))
-              n.checked = !n.disabled;
-            updateCount();
-          }),
+          ),
+          field(
+            t("名称排除"),
+            input("exclude", "text", p.filter?.exclude?.join(", ") || "", {
+              placeholder: t("关键词，逗号分隔"),
+            }),
+          ),
         ),
-        count,
-        checkboxes,
       ),
       el(
         "details",
         {},
-        el("summary", {}, "测速参数与单节点流量上限"),
+        el("summary", {}, t("测速参数与单节点流量上限")),
         el(
           "div",
           { class: "field-grid" },
           numberField(
-            "延迟采样次数",
+            t("延迟采样次数"),
             "latency_samples",
             p.params?.latency_samples,
             { min: 1 },
           ),
           numberField(
-            "下载时长（秒）",
+            t("下载时长（秒）"),
             "download_seconds",
             p.params?.download_seconds,
             { min: 1 },
           ),
           numberField(
-            "上传时长（秒）",
+            t("上传时长（秒）"),
             "upload_seconds",
             p.params?.upload_seconds,
             { min: 1 },
           ),
           numberField(
-            "单节点下载（MiB）",
+            t("单节点下载（MiB）"),
             "limit_down",
             per ? per.download_bytes / 1048576 : "",
-            { step: "any", placeholder: "后端默认" },
+            { step: "any", placeholder: t("后端默认") },
           ),
           numberField(
-            "单节点上传（MiB）",
+            t("单节点上传（MiB）"),
             "limit_up",
             per ? per.upload_bytes / 1048576 : "",
-            { step: "any", placeholder: "后端默认" },
+            { step: "any", placeholder: t("后端默认") },
           ),
         ),
       ),
       el(
         "div",
-        { class: "actions" },
-        submit("检查额度与测试范围"),
-        discardActions(p),
+        { class: "form-footer" },
+        el("div", { class: "actions", style: "margin:0" }, discardActions(p)),
+        el(
+          "div",
+          { class: "actions" },
+          el(
+            "button",
+            { type: "submit", class: "primary", "data-main": "" },
+            t("检查额度与测试范围"),
+            icon("chevron"),
+          ),
+        ),
       ),
     );
-    root.replaceChildren(steps(1), panel("调整检测条件", edit), summary(p));
+    root.replaceChildren(
+      steps(1),
+      el(
+        "div",
+        { class: "split" },
+        panel(null, sectionHead([t("调整检测条件"), "sliders", "violet"]), edit),
+        el("aside", {}, summary(p)),
+      ),
+    );
     focusStep(root);
   }
   function summary(p) {
     const labels = new Map(
       (p.selection?.offered || []).map((item) => [
         item.id,
-        item.label || item.id,
+        itemLabel(item.label || item.id),
       ]),
     );
     const capabilities = Object.entries(p.backend_items || {}).map(
       ([id, items]) => [
         allBackends.find((b) => b.id === id)?.name || id,
         ...["available", "unavailable", "unknown"].map(
-          (state) =>
+          (st) =>
             Object.entries(items || {})
-              .filter(([, value]) => value === state)
+              .filter(([, value]) => value === st)
               .map(([item]) => labels.get(item) || item)
               .join("、") || "—",
         ),
       ],
     );
     return panel(
-      "节点预览",
+      null,
+      sectionHead([t("节点预览"), "layers", "blue"]),
       el(
         "div",
-        { class: "stats" },
-        counter("已识别", p.recognized),
-        counter("有效节点", p.valid),
-        counter("筛选后", p.filtered),
+        { class: "stats inset-stats", style: "grid-template-columns:repeat(3,1fr);gap:8px" },
+        stat(t("已识别"), p.recognized ?? "—", null, { color: "slate" }),
+        stat(t("有效"), p.valid ?? "—", null, { color: "blue" }),
+        stat(t("筛选后"), p.filtered ?? "—", null, { color: "green", tone: p.filtered ? "ok" : "bad" }),
       ),
-      (p.failures || []).map((x) => note(x.message || x.code)),
-      (p.warnings || []).map((x) => note(x)),
-      (p.restrictions || []).map((x) => note("执行能力限制 · " + x)),
+      (p.failures || []).map((x) => note(t(x.message || x.code), "bad")),
+      (p.warnings || []).map((x) => note(t(x), "warn")),
+      (p.restrictions || []).map((x) => note(t("执行能力限制") + " · " + t(x), "warn")),
       (p.unavailable || []).length > 0 &&
         note(
-          "当前后端无法执行：" +
-            p.unavailable.map((id) => labels.get(id) || "扩展检测").join("、"),
-        ),
-      capabilities.length > 0 &&
-        el(
-          "details",
-          {},
-          el("summary", {}, "各后端检测能力"),
-          table(["后端", "可执行", "不可执行", "能力未知"], capabilities),
-        ),
-      (p.invalid?.length || 0) > 0 &&
-        el(
-          "details",
-          {},
-          el("summary", {}, "无效条目 · " + p.invalid.length),
-          el(
-            "ul",
-            {},
-            p.invalid.map((x) =>
-              el("li", {}, x.reason || x.message || x.code || "无法识别"),
-            ),
-          ),
+          t("当前后端无法执行：") +
+            p.unavailable.map((id) => labels.get(id) || t("扩展检测")).join("、"),
+          "warn",
         ),
       p.nodes?.length > 0 &&
         el(
           "details",
           {},
-          el("summary", {}, "查看节点清单"),
+          el("summary", {}, t("节点清单") + " · " + p.nodes.length),
           el(
             "ul",
-            {},
-            p.nodes.map((n) => el("li", {}, n.name + " · " + n.protocol)),
+            { class: "node-list" },
+            p.nodes.map((n) =>
+              el(
+                "li",
+                {},
+                el("span", {}, n.name),
+                el("span", { class: "chip" }, n.protocol),
+              ),
+            ),
+          ),
+        ),
+      capabilities.length > 0 &&
+        el(
+          "details",
+          {},
+          el("summary", {}, t("各后端检测能力")),
+          table([t("后端"), t("可执行"), t("不可执行"), t("能力未知")], capabilities),
+        ),
+      (p.invalid?.length || 0) > 0 &&
+        el(
+          "details",
+          {},
+          el("summary", {}, t("无效条目") + " · " + p.invalid.length),
+          el(
+            "ul",
+            { class: "node-list" },
+            p.invalid.map((x) =>
+              el("li", {}, t(x.reason || x.message || x.code || "无法识别")),
+            ),
           ),
         ),
     );
@@ -611,19 +758,17 @@ function editor(preview, restored, allBackends, canSave, original) {
     const est = p.estimate || {},
       remain = p.usage?.remaining || {};
     const chosen = new Set(p.selection?.selected || []),
-      selected = (p.selection?.offered || [])
-        .filter((i) => chosen.has(i.id))
-        .map((i) => i.label || i.id);
+      selected = (p.selection?.offered || []).filter((i) => chosen.has(i.id));
     const backends = (p.selected_backends || []).map(
       (id) => (p.backends || []).find((b) => b.id === id)?.name || id,
     );
     const name = input("name", "text", original?.name || "", {
       required: true,
-      placeholder: "例如：常用连通性",
+      placeholder: t("例如：常用连通性"),
     });
     function ruleData() {
       const title = name.value.trim();
-      if (!title) throw Error("请填写规则名称。");
+      if (!title) throw Error(t("请填写规则名称。"));
       return {
         name: title,
         group_id: p.group_id || "",
@@ -637,111 +782,160 @@ function editor(preview, restored, allBackends, canSave, original) {
     const saveRule = form(
       async () => {
         await post("/v1/rules", ruleData());
-        show("规则已保存。");
+        show(t("规则已保存。"));
         if (!original) name.value = "";
       },
-      field("规则名称", name),
+      field(t("规则名称"), name),
       el(
         "div",
         { class: "actions" },
         original &&
           (original.group_id || original.owner_id === state.account.id) &&
-          btn("更新此规则", async () => {
+          btn(t("更新此规则"), async () => {
             await put("/v1/rules/" + enc(original.id), ruleData());
-            show("规则已更新。");
+            show(t("规则已更新。"));
           }),
-        submit(original ? "另存为新规则" : "保存规则", "secondary"),
+        submit(original ? t("另存为新规则") : t("保存规则"), "secondary", "save"),
       ),
     );
-    const start = btn(
-      "确认并开始测试",
-      async () => {
-        try {
-          const result = await withDraft(() =>
-            post("/v1/tasks", {
-              draft_id: p.draft_id,
-              revision: p.revision,
-            }),
-          );
-          if (!result) return;
-          state.launch = null;
-          openBookmark("report",result.report_number);
-        } catch (e) {
-          if (e.status === 409) {
-            const fresh = await withDraft(() =>
-              api("/v1/drafts/" + enc(p.draft_id)),
-            );
-            if (!fresh) return;
-            settings(fresh);
-          }
-          throw e;
-        }
-      },
-      "primary",
+    const start = el(
+      "button",
+      { type: "button", class: "primary btn-lg", "data-main": "" },
+      icon("play"),
+      t("确认并开始测试"),
     );
-    start.disabled =
+    start.addEventListener("click", async () => {
+      if (start.disabled) return;
+      start.disabled = true;
+      start.setAttribute("aria-busy", "true");
+      try {
+        const result = await withDraft(() =>
+          post("/v1/tasks", { draft_id: p.draft_id, revision: p.revision }),
+        );
+        if (!result) return;
+        state.launch = null;
+        openBookmark("report", result.report_number);
+      } catch (e) {
+        if (e.status === 409) {
+          const fresh = await withDraft(() =>
+            api("/v1/drafts/" + enc(p.draft_id)),
+          ).catch(() => null);
+          if (fresh) settings(fresh);
+        }
+        show(e.message || t("操作失败，请稍后重试。"), true);
+      } finally {
+        if (start.isConnected) {
+          start.removeAttribute("aria-busy");
+          start.disabled = blocked;
+        }
+      }
+    });
+    const blocked =
       !(p.filtered > 0 && chosen.size > 0 && backends.length > 0) ||
       !!p.restrictions?.length ||
       !!p.unavailable?.length;
+    start.disabled = blocked;
+    const quota = (v) => (v === -1 ? t("不限") : v ?? t("未知"));
     root.replaceChildren(
       steps(2),
-      panel(
-        "提交前确认",
-        note(
-          (p.filtered || 0) +
-            " 个节点 · " +
-            chosen.size +
-            " 项检测 · 使用" +
-            (p.group_id ? "群「" + groupLabel(p.group_id) + "」" : "我的") +
-            "额度",
-        ),
-        el("p", {}, "执行后端　" + backends.join("、")),
-        el("p", {}, "检测项目　" + selected.join("、")),
-        el(
-          "div",
-          { class: "stats" },
-          counter("任务数", est.tasks ?? "—"),
-          counter("下载上限", bytes(est.download_bytes)),
-          counter("上传上限", bytes(est.upload_bytes)),
-        ),
-        el(
-          "p",
-          { class: "hint" },
-          "当前可用　" +
-            (remain.tasks === -1 ? "不限" : (remain.tasks ?? "未知")) +
-            " 项任务 · 下载 " +
-            bytes(remain.download_bytes) +
-            " · 上传 " +
-            bytes(remain.upload_bytes),
-        ),
-        el(
-          "div",
-          { class: "actions" },
-          start,
-          btn("修改条件", () => settings(p)),
-          discardActions(p),
-        ),
-        canSave &&
+      el(
+        "div",
+        { class: "split" },
+        panel(
+          null,
+          sectionHead([t("提交前确认"), "ok", "green"]),
           el(
-            "details",
-            {},
-            el("summary", {}, "将检测条件保存为规则"),
-            saveRule,
+            "div",
+            { class: "confirm-hero" },
+            el(
+              "strong",
+              {},
+              t("{0} 个节点 · {1} 项检测", p.filtered || 0, chosen.size),
+            ),
+            el(
+              "span",
+              { class: "muted" },
+              p.group_id
+                ? t("使用群「{0}」额度", groupLabel(p.group_id))
+                : t("使用我的额度"),
+            ),
           ),
+          el(
+            "dl",
+            { class: "kv" },
+            el("dt", {}, t("执行后端")),
+            el(
+              "dd",
+              { class: "chips" },
+              backends.map((b) =>
+                el("span", { class: "chip", "data-color": "green" }, icon("server"), b),
+              ),
+            ),
+            el("dt", {}, t("检测项目")),
+            el(
+              "dd",
+              { class: "chips" },
+              selected.map((i) =>
+                el(
+                  "span",
+                  { class: "chip", "data-color": categoryColor[i.category] || "slate" },
+                  itemLabel(i.label || i.id),
+                ),
+              ),
+            ),
+          ),
+          el(
+            "div",
+            { class: "stats inset-stats" },
+            stat(t("任务数"), est.tasks ?? "—", t("剩余") + " " + quota(remain.tasks), {
+              icon: "rules",
+              color: "blue",
+            }),
+            stat(
+              t("下载上限"),
+              bytes(est.download_bytes),
+              t("剩余") + " " + bytes(remain.download_bytes),
+              { icon: "download", color: "cyan" },
+            ),
+            stat(
+              t("上传上限"),
+              bytes(est.upload_bytes),
+              t("剩余") + " " + bytes(remain.upload_bytes),
+              { icon: "upload", color: "violet" },
+            ),
+          ),
+          el(
+            "div",
+            { class: "form-footer" },
+            el(
+              "div",
+              { class: "actions", style: "margin:0" },
+              btn(t("修改条件"), () => settings(p), "secondary", "back"),
+              discardActions(p),
+            ),
+            el("div", { class: "actions" }, start),
+          ),
+        ),
+        el(
+          "aside",
+          {},
+          summary(p),
+          canSave &&
+            panel(
+              null,
+              el(
+                "details",
+                { style: "border:0;padding:0" },
+                el("summary", {}, t("将检测条件保存为规则")),
+                saveRule,
+              ),
+            ),
+        ),
       ),
-      summary(p),
     );
     focusStep(root);
   }
   if (restored) confirm(preview);
   else settings(preview);
   return root;
-}
-function counter(label, value) {
-  return el(
-    "div",
-    { class: "stat" },
-    el("small", {}, label),
-    el("strong", {}, value ?? "—"),
-  );
 }

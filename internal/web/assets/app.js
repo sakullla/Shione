@@ -12,46 +12,45 @@ import {
   enc,
   route,
   waves,
+  icon,
+  chipIcon,
+  skeleton,
+  t,
+  lang,
+  haptic,
 } from "./ui.js";
 import { home, history, usagePage, rules, detail } from "./reports.js";
 import { wizard } from "./wizard.js";
 import { account, administration } from "./settings.js";
 
-const names = {
-  home: "工作台",
-  new: "新建测试",
-  history: "任务历史",
-  rules: "常用规则",
-  usage: "资源用量",
-  account: "账号设置",
-  admin: "管理",
-  task: "检测报告",
-  draft: "测试预览",
-  rule: "使用规则",
-};
-const icons = {
-  home: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
-  new: "M12 4v16 M4 12h16",
-  history: "M3 12a9 9 0 1 0 3-6.7 M3 4v5h5 M12 7v5l3 2",
-  rules: "M4 5h16v15H4z M8 9h8 M8 13h6 M8 17h4",
-  usage: "M3 20h18 M6 16v-4 M12 16V5 M18 16V9",
-  account: "M15.5 7.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0 M4 20c0-8 16-8 16 0",
-  admin: "M12 3l8 3v6c0 4-4 7-8 9-4-2-8-5-8-9V6z M9 12l2 2 4-5",
+const names = Object.fromEntries(
+  Object.entries({
+    home: "工作台",
+    new: "新建测试",
+    history: "任务历史",
+    rules: "常用规则",
+    usage: "资源用量",
+    account: "账号设置",
+    admin: "管理",
+    task: "检测报告",
+    draft: "测试预览",
+    rule: "使用规则",
+  }).map(([k, v]) => [k, t(v)]),
+);
+const navColors = {
+  home: "blue",
+  new: "violet",
+  history: "teal",
+  rules: "orange",
+  usage: "pink",
+  account: "cyan",
+  admin: "slate",
 };
 let renderController,
+  renderedPath = "",
   canManageGroup = false;
 const mini = document.documentElement.dataset.mini === "true";
 const bridge = mini ? window.Telegram?.WebApp : null;
-function icon(key) {
-  const ns = "http://www.w3.org/2000/svg",
-    n = document.createElementNS(ns, "svg"),
-    p = document.createElementNS(ns, "path");
-  n.setAttribute("viewBox", "0 0 24 24");
-  n.setAttribute("aria-hidden", "true");
-  p.setAttribute("d", icons[key]);
-  n.append(p);
-  return n;
-}
 const bookmarkKeys = { task: "report", draft: "draft", rule: "rule" };
 function parseRoute() {
   if (!location.hash) {
@@ -77,6 +76,7 @@ function paintNav(page) {
       {
         class: "nav-link",
         href: "#" + k,
+        "data-color": navColors[k],
         "aria-current":
           page === k ||
           (k === "history" && page === "task") ||
@@ -84,10 +84,15 @@ function paintNav(page) {
             ? "page"
             : null,
       },
-      icon(k),
+      chipIcon(k, navColors[k]),
       names[k],
     );
-  const extra = el("div", { id: "nav-extra" }, options.slice(3).map(makeLink));
+  const extra = el(
+    "div",
+    { id: "nav-extra" },
+    el("p", { class: "nav-label", "aria-hidden": "true" }, t("管理与设置")),
+    options.slice(3).map(makeLink),
+  );
   const more = el(
     "button",
     {
@@ -96,9 +101,10 @@ function paintNav(page) {
       class: "nav-link",
       "aria-expanded": "false",
       "aria-controls": "nav-extra",
+      "data-color": "slate",
     },
-    el("span", { "aria-hidden": "true" }, "•••"),
-    "更多",
+    chipIcon("menu", "slate"),
+    t("更多"),
   );
   more.addEventListener("click", () => {
     const open = more.getAttribute("aria-expanded") !== "true";
@@ -109,7 +115,7 @@ function paintNav(page) {
     more.classList.add("current");
   nav.replaceChildren(...options.slice(0, 3).map(makeLink), more, extra);
   $("#crumb").textContent = names[page] || names.home;
-  document.title = names[page] + " · 汐音";
+  document.title = (names[page] || names.home) + " · " + t("汐音");
   if (bridge?.isVersionAtLeast?.("6.1")) {
     if (page === "home") bridge.BackButton?.hide();
     else bridge.BackButton?.show();
@@ -131,7 +137,7 @@ document.addEventListener("click", (event) => {
 function selectGroup() {
   const s = $("#scope");
   s.replaceChildren(
-    el("option", { value: "" }, "个人空间"),
+    el("option", { value: "" }, t("个人空间")),
     ...state.groups.map((g) => el("option", { value: g.id }, g.name)),
   );
   if (state.group && !state.groups.some((g) => g.id === state.group))
@@ -172,7 +178,7 @@ function writeScope(group, path, bookmark) {
 }
 async function restoreScope(group, page, signal, bookmark) {
   if (group && !state.groups.some((g) => g.id === group))
-    throw Error("此账号没有对应群空间的访问权限。");
+    throw Error(t("此账号没有对应群空间的访问权限。"));
   if (state.group !== group) {
     state.group = group;
     canManageGroup = false;
@@ -194,6 +200,11 @@ async function render() {
   paintNav(path);
   const target = $("#content");
   target.setAttribute("aria-busy", "true");
+  // A new destination shows a placeholder at once; refreshing the same page
+  // keeps the current content (and its inputs) until fresh data arrives.
+  const where = path + "/" + key + location.search;
+  if (where !== renderedPath) target.replaceChildren(skeleton());
+  renderedPath = where;
   try {
     let resource, bookmark;
     if (Object.hasOwn(bookmarkKeys, path)) {
@@ -248,24 +259,28 @@ async function render() {
     if (ac.signal.aborted) return;
     target.replaceChildren(...nodes.filter(Boolean));
     target.querySelectorAll(".ocean").forEach(waves);
+    syncMainButton();
   } catch (e) {
-    if (!ac.signal.aborted)
+    if (!ac.signal.aborted) {
+      renderedPath = "";
       target.replaceChildren(
         head(names[path]),
-        note(e.message),
+        note(e.message, [403, 404].includes(e.status) ? "warn" : "bad"),
         el(
           "div",
           { class: "actions" },
-          btn("重试", render),
-          link("返回工作台", "home"),
+          btn(t("重试"), render, "secondary", "refresh"),
+          link(t("返回工作台"), "home", "ghost"),
         ),
       );
+    }
   } finally {
     if (!ac.signal.aborted) target.setAttribute("aria-busy", "false");
   }
 }
 function login(reason = "") {
   renderController?.abort();
+  renderedPath = "";
   state.account = null;
   state.csrf = "";
   state.group = "";
@@ -277,12 +292,15 @@ function login(reason = "") {
   $("#content").replaceChildren();
   $("#login-error").textContent = reason;
   $("#login-form").reset();
+  $('#login-form [name="password"]').type = "password";
+  $("#password-toggle").textContent = t("显示");
+  $("#password-toggle").setAttribute("aria-pressed", "false");
   if (!$("#login .ocean").childElementCount) waves($("#login .ocean"));
 }
 async function enter(start = "", miniCSRF = "") {
   const me = await api("/v1/auth/me");
   if (mini && (me.source !== "telegram" || me.csrf_token !== miniCSRF)) {
-    throw Error("Telegram 会话未建立，请从机器人重新打开。");
+    throw Error(t("Telegram 会话未建立，请从机器人重新打开。"));
   }
   state.account = me.account;
   state.csrf = me.csrf_token || "";
@@ -297,15 +315,15 @@ async function enter(start = "", miniCSRF = "") {
       path = launch.draft_id ? "draft/" + enc(launch.draft_id) : "new";
     } else if (start.startsWith("draft_")) path = "draft/" + enc(start);
     else if (start.startsWith("task_")) path = "task/" + enc(start);
-    else throw Error("此任务入口无法识别，请重新从机器人打开。");
+    else throw Error(t("此任务入口无法识别，请重新从机器人打开。"));
   }
   $("#login").hidden = true;
   $("#initial").hidden = true;
   $("#workspace").hidden = false;
   $("#user-name").textContent =
-    state.account.name || state.account.username || "Telegram 用户";
+    state.account.name || state.account.username || t("Telegram 用户");
   $("#role-label").textContent =
-    state.account.role === "admin" ? "实例管理员" : "成员";
+    state.account.role === "admin" ? t("实例管理员") : t("成员");
   $("#avatar").textContent =
     Array.from($("#user-name").textContent)[0]?.toUpperCase() || "汐";
   if (path) window.history.replaceState(null, "", "#" + path);
@@ -326,7 +344,7 @@ async function logout() {
     $("#workspace").hidden = true;
     $("#content").replaceChildren();
     $("#initial").hidden = false;
-    $("#initial").textContent = "已退出。请从机器人重新打开工作台。";
+    $("#initial").textContent = t("已退出。请从机器人重新打开工作台。");
     bridge.close();
     return;
   }
@@ -336,7 +354,7 @@ async function boot() {
   if (mini) {
     try {
       if (!bridge?.initData)
-        throw Error("请从 Telegram 机器人重新打开此入口。");
+        throw Error(t("请从 Telegram 机器人重新打开此入口。"));
       const auth = await post("/v1/auth/mini-app", {
         init_data: bridge.initData,
         framed: window.top !== window.self,
@@ -346,6 +364,7 @@ async function boot() {
         window.history.replaceState(null, "", location.pathname);
       bridge.ready();
       bridge.expand();
+      setupTelegram();
       if (bridge.isVersionAtLeast?.("6.1"))
         bridge.BackButton?.onClick(() => {
           const [p] = parseRoute();
@@ -362,7 +381,7 @@ async function boot() {
         el(
           "a",
           { href: "/", target: "_blank", rel: "noopener" },
-          "在浏览器使用独立账号",
+          t("在浏览器使用独立账号"),
         ),
       );
     }
@@ -380,6 +399,7 @@ $("#login-form").addEventListener("submit", async (e) => {
     b = e.submitter ?? f.querySelector('button[type="submit"]');
   if (b.disabled) return;
   b.disabled = true;
+  b.setAttribute("aria-busy", "true");
   $("#login-error").textContent = "";
   try {
     const d = new FormData(f);
@@ -391,17 +411,28 @@ $("#login-form").addEventListener("submit", async (e) => {
     await enter();
   } catch (err) {
     $("#login-error").textContent =
-      err.status === 401 ? "账号或密码不正确。" : err.message;
+      err.status === 401 ? t("账号或密码不正确。") : err.message;
+    haptic("error");
+    f.querySelector('[name="password"]').select();
   } finally {
     b.disabled = false;
+    b.removeAttribute("aria-busy");
   }
+});
+$("#password-toggle").addEventListener("click", (e) => {
+  const field = $('#login-form [name="password"]');
+  const visible = field.type === "password";
+  field.type = visible ? "text" : "password";
+  e.currentTarget.textContent = visible ? t("隐藏") : t("显示");
+  e.currentTarget.setAttribute("aria-pressed", String(visible));
+  field.focus();
 });
 $("#scope").addEventListener("change", async (e) => {
   const id = e.target.value;
   if (
     state.launch &&
     id !== (state.launch.group_id || "") &&
-    !window.confirm("切换资源空间并放弃本次群内操作？")
+    !window.confirm(t("切换资源空间并放弃本次群内操作？"))
   ) {
     selectGroup();
     return;
@@ -410,7 +441,8 @@ $("#scope").addEventListener("change", async (e) => {
   state.launch = null;
   renderController?.abort();
   canManageGroup = false;
-  $("#content").replaceChildren();
+  renderedPath = "";
+  $("#content").replaceChildren(skeleton());
   $("#content").setAttribute("aria-busy", "true");
   await groupPermissions();
   if (!state.account || state.group !== id) return;
@@ -448,8 +480,8 @@ window.addEventListener("tide-expired", () => {
     $("#workspace").hidden = true;
     $("#content").replaceChildren();
     $("#initial").hidden = false;
-    $("#initial").textContent = "会话已失效，请从机器人重新进入。";
-  } else login("请重新登录。");
+    $("#initial").textContent = t("会话已失效，请从机器人重新进入。");
+  } else login(t("请重新登录。"));
 });
 window.addEventListener("tide-groups", async () => {
   try {
@@ -459,4 +491,111 @@ window.addEventListener("tide-groups", async () => {
     show(e.message, true);
   }
 });
+
+// ---- appearance: theme and language -------------------------------------
+const root = document.documentElement;
+function paintTheme() {
+  const dark = root.dataset.theme === "dark";
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = dark ? "#0c0f1d" : "#f5f6fb";
+  for (const b of document.querySelectorAll(".theme-toggle")) {
+    b.replaceChildren(icon(dark ? "sun" : "moon"));
+    b.setAttribute("aria-label", dark ? t("切换到浅色") : t("切换到深色"));
+    b.title = b.getAttribute("aria-label");
+  }
+  try {
+    if (bridge?.isVersionAtLeast?.("6.1")) {
+      bridge.setHeaderColor(dark ? "#141829" : "#ffffff");
+      bridge.setBackgroundColor(dark ? "#0c0f1d" : "#f5f6fb");
+    }
+    if (bridge?.isVersionAtLeast?.("7.10")) bridge.setBottomBarColor(dark ? "#141829" : "#ffffff");
+  } catch {}
+}
+function setTheme(theme, remember = true) {
+  root.dataset.theme = theme;
+  if (remember)
+    try {
+      localStorage.setItem("tide-theme", theme);
+    } catch {}
+  paintTheme();
+}
+document.addEventListener("click", (e) => {
+  const toggle = e.target.closest(".theme-toggle");
+  if (toggle) {
+    haptic("light");
+    setTheme(root.dataset.theme === "dark" ? "light" : "dark");
+  }
+  const langBtn = e.target.closest(".lang-toggle");
+  if (langBtn) {
+    try {
+      localStorage.setItem("tide-lang", lang === "en" ? "zh-CN" : "en");
+    } catch {}
+    location.reload();
+  }
+});
+matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", (e) => {
+  let saved = null;
+  try {
+    saved = localStorage.getItem("tide-theme");
+  } catch {}
+  if (!saved && !mini) setTheme(e.matches ? "dark" : "light", false);
+});
+for (const n of document.querySelectorAll("[data-i18n]")) n.textContent = t(n.dataset.i18n);
+for (const n of document.querySelectorAll("[data-i18n-label]")) {
+  n.setAttribute("aria-label", t(n.dataset.i18nLabel));
+  n.title = n.getAttribute("aria-label");
+}
+for (const b of document.querySelectorAll(".lang-toggle")) b.textContent = lang === "en" ? "中文" : "EN";
+paintTheme();
+
+// ---- Telegram Mini App ----------------------------------------------------
+// The native MainButton mirrors the page's primary action ([data-main]), so the
+// call to action stays reachable above the keyboard and Telegram's chrome.
+let mainTarget = null;
+function syncMainButton() {
+  const main = bridge?.MainButton;
+  if (!main || !bridge.isVersionAtLeast?.("6.1")) return;
+  const next = [...document.querySelectorAll("#content [data-main]")].find(
+    (b) => b.isConnected && !b.closest("[hidden]"),
+  );
+  mainTarget = next || null;
+  root.classList.toggle("tg-main", Boolean(next));
+  if (!next) {
+    main.hide();
+    return;
+  }
+  main.setText(next.textContent.trim());
+  if (next.disabled) {
+    main.disable();
+    if (next.getAttribute("aria-busy") === "true") main.showProgress?.(false);
+    else main.hideProgress?.();
+  } else {
+    main.enable();
+    main.hideProgress?.();
+  }
+  main.show();
+}
+function setupTelegram() {
+  if (!bridge) return;
+  paintTheme();
+  bridge.onEvent?.("themeChanged", () => {
+    let saved = null;
+    try {
+      saved = localStorage.getItem("tide-theme");
+    } catch {}
+    if (!saved) setTheme(bridge.colorScheme === "dark" ? "dark" : "light", false);
+  });
+  if (!bridge.MainButton || !bridge.isVersionAtLeast?.("6.1")) return;
+  bridge.MainButton.onClick(() => {
+    haptic("light");
+    mainTarget?.click();
+  });
+  new MutationObserver(() => queueMicrotask(syncMainButton)).observe($("#content"), {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ["disabled", "hidden", "aria-busy"],
+  });
+  bridge.disableVerticalSwipes?.();
+}
 boot();

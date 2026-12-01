@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -35,6 +34,9 @@ func nonce() string {
 	}
 	return base64.RawURLEncoding.EncodeToString(raw[:])
 }
+
+// keys persists one callback action per button. Catalog labels are
+// translated to the session language; composed labels pass through.
 func (b *Bot) keys(ctx context.Context, s *session, rows [][]choice) (keyboard, error) {
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -55,21 +57,45 @@ func (b *Bot) keys(ctx context.Context, s *session, rows [][]choice) (keyboard, 
 			if err != nil {
 				return nil, err
 			}
-			buttons = append(buttons, button{Text: item.label, Data: key})
+			buttons = append(buttons, button{Text: tr(s.lang, item.label), Data: key})
 		}
 		keys = append(keys, buttons)
 	}
 	return keys, tx.Commit()
 }
+
+// card renders a card with buttons. While a callback is handled the tapped
+// message is replaced in place; otherwise (typed input) a new card is sent.
 func (b *Bot) card(ctx context.Context, s *session, text string, rows ...[]choice) error {
 	keys, err := b.keys(ctx, s, rows)
 	if err != nil {
 		return err
 	}
-	_, err = b.client.sendCard(ctx, s.ChatID, s.ThreadID, text, keys)
+	_, err = b.show(ctx, s, tr(s.lang, text), keys)
 	return err
 }
+
+// show edits s.editCard when set and falls back to a new message when the
+// edit is rejected (deleted or too old message). It returns the message ID
+// that now carries the card.
+func (b *Bot) show(ctx context.Context, s *session, text string, keys keyboard) (int64, error) {
+	if s.editCard > 0 {
+		if err := b.edit(ctx, s.ChatID, s.editCard, text, keys); err == nil {
+			return s.editCard, nil
+		}
+		s.editCard = 0
+	}
+	msg, err := b.client.sendCard(ctx, s.ChatID, s.ThreadID, text, keys)
+	if err != nil {
+		return 0, err
+	}
+	return msg.MessageID, nil
+}
+
 func (b *Bot) edit(ctx context.Context, chat, msg int64, text string, keys keyboard) error {
+	if keys == nil {
+		keys = keyboard{}
+	}
 	payload := map[string]any{"chat_id": chat, "message_id": msg, "text": truncateRunes(text, 4000), "reply_markup": map[string]any{"inline_keyboard": keys}}
 	err := b.client.call(ctx, "editMessageText", payload, nil)
 	var api *APIError
@@ -78,6 +104,15 @@ func (b *Bot) edit(ctx context.Context, chat, msg int64, text string, keys keybo
 	}
 	return err
 }
+
+// isDeliveryCard reports whether a message is a progress card owned by the
+// delivery loop. Such cards are never repurposed by navigation.
+func (b *Bot) isDeliveryCard(ctx context.Context, chat, msg int64) bool {
+	var n int
+	err := b.db.QueryRowContext(ctx, "SELECT count(*) FROM tg_delivery WHERE chat=? AND card=?", chat, msg).Scan(&n)
+	return err != nil || n > 0
+}
+
 func (b *Bot) botName(ctx context.Context) (string, error) {
 	if b.username != "" {
 		return b.username, nil
@@ -105,6 +140,12 @@ func (b *Bot) membership(ctx context.Context, group, tg string) (control.GroupMe
 	admin := member.Status == "administrator" || member.Status == "creator"
 	return control.GroupMembership{Admin: admin, Member: admin || member.Status == "member" || (member.Status == "restricted" && member.IsMember)}, err
 }
+
+// quotaChoices is the scope picker shown in groups.
+func quotaChoices(value string) []choice {
+	return []choice{{"👤 我的额度", "personal", value}, {"👥 本群额度", "group", value}}
+}
+
 func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	text := m.Text
 	if text == "" {
@@ -132,38 +173,39 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	if at && !strings.EqualFold(target, name) || !at && !inviteReply && !testReply && !strings.EqualFold(m.ReplyTo.From.Username, name) {
 		return nil
 	}
+	l := langFor(m.From.LanguageCode)
+	say := func(text string) error {
+		_, err := b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, text, nil)
+		return err
+	}
 	actor, err := b.ctrl.ResolveTelegram(ctx, strconv.FormatInt(m.From.ID, 10))
 	if err != nil {
 		return err
 	}
 	_, err = b.ctrl.RequireGroup(ctx, actor, strconv.FormatInt(m.Chat.ID, 10), false)
 	if err != nil {
-		_, err = b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, "该群尚未开通，或暂时无法核实成员权限。", nil)
-		return err
+		return say(tr(l, "🚫 本群未开通，或暂时无法核实成员身份"))
 	}
-	s := &session{Actor: actor, TGID: m.From.ID, ChatID: m.Chat.ID, ThreadID: m.ThreadID}
+	s := &session{Actor: actor, TGID: m.From.ID, ChatID: m.Chat.ID, ThreadID: m.ThreadID, lang: l}
 	if cmd == "/help" {
-		_, err := b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, "群组测试\n/test@"+name+" 选择个人或群额度。\n回复成员消息并发送 /invite@"+name+"，邀请对方私聊填写订阅。", nil)
-		return err
+		return say(trf(l, "🌊 汐音 · 群组\n/test@%s　发起测试\n回复成员 + /invite@%s　邀请提交", name, name))
 	}
 	if cmd == "/invite" {
 		if !inviteReply {
-			_, err := b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, "请回复受邀成员的消息并发送 /invite@"+name+"。", nil)
-			return err
+			return say(trf(l, "↩️ 请回复成员消息后发送 /invite@%s", name))
 		}
 		recipient := strconv.FormatInt(m.ReplyTo.From.ID, 10)
-		if err = b.card(ctx, s, "邀请对方私下提交一次订阅。请选择本次测试使用的额度。", []choice{{"使用我的额度", "personal", recipient}, {"使用本群额度", "group", recipient}}); err != nil {
+		if err = b.card(ctx, s, "📨 邀请测试 · 选择额度", quotaChoices(recipient)); err != nil {
 			return err
 		}
 		return b.queueGroupCommand(ctx, m.Chat.ID, m.MessageID, m.From.ID)
 	}
 	value := ""
-	prompt := "选择本次测试使用的额度。订阅将在私聊或工作台中填写。"
+	prompt := "🧪 新测试 · 选择额度"
 	if cmd == "/test" {
 		input, source, ok, e := b.groupTestInput(ctx, m, strings.TrimSpace(strings.TrimPrefix(text, command[0])))
 		if e != nil {
-			_, err = b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, "未能读取配置文件。请重试或在私聊提交。", nil)
-			return err
+			return say(tr(l, "❌ 无法读取配置文件，请重试或私聊发送"))
 		}
 		if ok {
 			raw, e := json.Marshal(input)
@@ -174,10 +216,10 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 			if _, e = b.db.ExecContext(ctx, "INSERT INTO tg_group_sources(id,chat,command,source,input,expires) VALUES(?,?,?,?,?,?)", value, m.Chat.ID, m.MessageID, source, string(raw), b.now().Add(15*time.Minute).Unix()); e != nil {
 				return e
 			}
-			prompt = "请选择本次测试使用的额度。识别成功后会自动清理群内源消息。"
+			prompt = "🧪 已收到节点 · 选择额度\n源消息识别后自动删除"
 		}
 	}
-	if err = b.card(ctx, s, prompt, []choice{{"使用我的额度", "personal", value}, {"使用本群额度", "group", value}}); err != nil {
+	if err = b.card(ctx, s, prompt, quotaChoices(value)); err != nil {
 		return err
 	}
 	if value == "" {
@@ -211,7 +253,7 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 			if code, ok := strings.CutPrefix(args, "launch_"); ok {
 				launch, err := b.lookupLaunch(ctx, actor, code)
 				if err != nil {
-					return b.reply(ctx, m.Chat.ID, "入口已过期、已使用或不属于你的账号。请返回原话题重开。")
+					return b.reply(ctx, m.Chat.ID, "⌛ 入口已过期、已使用或不属于你，请回原话题重新发起")
 				}
 				s, err := b.loadSession(ctx, actor, m.From.ID, code)
 				if err != nil {
@@ -239,7 +281,7 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 				if err = b.saveSession(ctx, s, true); err != nil {
 					return err
 				}
-				return b.reply(ctx, s.ChatID, fmt.Sprintf("已进入%s草稿。请在这里发送订阅链接或配置文件。", scopeLabel(s.GroupID)))
+				return b.reply(ctx, s.ChatID, trf(s.lang, "📦 %s草稿\n发送订阅链接、节点链接或配置文件。", quotaLabel(s.lang, s.GroupID)))
 			}
 			key = "personal"
 		}
@@ -250,7 +292,7 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 	}
 	s.replyTo = m.MessageID
 	if key != "personal" && s.Launch == "" {
-		return b.reply(ctx, m.Chat.ID, "当前入口已经过期。请在原群话题重新发起，或发送 /start 返回个人工作台。")
+		return b.reply(ctx, m.Chat.ID, "⌛ 入口已过期，请回原话题重新发起，或发送 /start")
 	}
 	s.Version++
 	var actionErr error
@@ -267,7 +309,7 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 		case m.ReplyTo != nil && strings.TrimSpace(m.ReplyTo.Text+m.ReplyTo.Caption) != "":
 			actionErr = b.handleInput(ctx, s, strings.TrimSpace(m.ReplyTo.Text+" "+m.ReplyTo.Caption))
 		default:
-			actionErr = b.reply(ctx, s.ChatID, "发送 /test 订阅链接，或回复节点文本、配置文件并发送 /test。也可以直接把订阅发到这里。")
+			actionErr = b.reply(ctx, s.ChatID, "🧪 用法：/test 订阅链接，或回复节点消息发送 /test")
 		}
 	case m.Document != nil:
 		actionErr = b.handleDocument(ctx, s, m.Document)
@@ -292,25 +334,30 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 	}
 	return errors.Join(actionErr, b.saveSession(ctx, s, true))
 }
+
+// scopeLabel is the resource name exposed to the Mini App launch API.
 func scopeLabel(id string) string {
 	if id == "" {
 		return "个人"
 	}
 	return "群共享"
 }
+
 func (b *Bot) home(ctx context.Context, s *session) error {
-	rows := [][]choice{{{"新建个人测试", "fresh", ""}, {"我的任务", "history", ""}}, {{"常用规则", "rules", ""}}}
+	rows := [][]choice{{{"➕ 新测试", "fresh", ""}, {"📋 我的任务", "history", ""}}}
+	last := []choice{{"⭐ 常用规则", "rules", ""}}
 	if s.Input != nil || s.DraftID != "" && s.TaskID == "" {
-		rows = append(rows, []choice{{"继续当前草稿", "preview", ""}})
+		last = append(last, choice{"↩️ 继续草稿", "preview", ""})
 	}
-	return b.card(ctx, s, "汐音 · 节点测试\n选择操作，或直接发送订阅、节点链接或配置文件。", rows...)
+	rows = append(rows, last)
+	return b.card(ctx, s, "🌊 汐音\n发送订阅链接、节点链接或配置文件开始测试。", rows...)
 }
 func (b *Bot) linkCard(ctx context.Context, s *session, code string) error {
 	target, err := b.ctrl.TelegramLinkTarget(ctx, strconv.FormatInt(s.TGID, 10), code)
 	if err != nil {
-		return b.reply(ctx, s.ChatID, "绑定码无效，请在网页重新发起。")
+		return b.reply(ctx, s.ChatID, "❌ 绑定码无效，请在网页重新发起")
 	}
-	return b.card(ctx, s, "确认将当前 Telegram 身份关联到独立账号 "+target+"？", []choice{{"确认此身份", "link", code}})
+	return b.card(ctx, s, trf(s.lang, "🔗 关联账号\n将当前 Telegram 身份关联到 %s？", target), []choice{{"✅ 确认关联", "link", code}})
 }
 func (b *Bot) tasksCard(ctx context.Context, s *session, offset int) error {
 	tasks, err := b.ctrl.ScopedTasks(ctx, s.Actor, s.GroupID)
@@ -322,24 +369,34 @@ func (b *Bot) tasksCard(ctx context.Context, s *session, offset int) error {
 		offset = 0
 	}
 	for _, task := range tasks[offset:min(len(tasks), offset+12)] {
-		rows = append(rows, []choice{{task.CreatedAt.Local().Format("01/02 15:04") + " · " + task.Title + " · " + stateLabel(task.State), "status", task.TaskID}})
+		title := task.Title
+		if title == "" {
+			title = tr(s.lang, "节点测试")
+		}
+		rows = append(rows, []choice{{stateIcon(task.State) + " " + task.CreatedAt.Local().Format("01/02 15:04") + " · " + title, "status", task.TaskID}})
 	}
 	if nav := listNavigation("history", offset, len(tasks)); len(nav) != 0 {
 		rows = append(rows, nav)
 	}
-	title := scopeLabel(s.GroupID) + "的最近任务"
-	if len(rows) == 0 {
-		title += "\n发送订阅链接或节点配置，可以开始第一次测试。"
+	text := tr(s.lang, "📋 我的任务")
+	if s.GroupID != "" {
+		text = tr(s.lang, "📋 群任务")
 	}
-	return b.card(ctx, s, title, rows...)
+	if len(tasks) == 0 {
+		text += "\n" + tr(s.lang, "暂无任务，发送订阅即可开始。")
+	} else {
+		text += " · " + trf(s.lang, "共 %d 个", len(tasks))
+	}
+	rows = append(rows, []choice{{"🏠 主页", "home", ""}})
+	return b.card(ctx, s, text, rows...)
 }
 func listNavigation(command string, offset, total int) []choice {
 	var nav []choice
 	if offset > 0 {
-		nav = append(nav, choice{"上一页", command, strconv.Itoa(max(0, offset-12))})
+		nav = append(nav, choice{"⬅️ 上一页", command, strconv.Itoa(max(0, offset-12))})
 	}
 	if offset+12 < total {
-		nav = append(nav, choice{"下一页", command, strconv.Itoa(offset + 12)})
+		nav = append(nav, choice{"下一页 ➡️", command, strconv.Itoa(offset + 12)})
 	}
 	return nav
 }
@@ -352,7 +409,7 @@ func (b *Bot) stopTask(ctx context.Context, s *session, id string) error {
 	if err != nil {
 		return b.replyControlError(ctx, s.ChatID, err)
 	}
-	return b.reply(ctx, s.ChatID, formatStatus(status))
+	return b.reply(ctx, s.ChatID, formatStatus(s.lang, status))
 }
 func (b *Bot) LaunchHandler(auth func(*http.Request) (string, bool)) http.Handler {
 	mux := http.NewServeMux()
