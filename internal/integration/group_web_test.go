@@ -1,0 +1,215 @@
+package integration
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"path"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/control"
+	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/telegram"
+)
+
+type topicCard struct {
+	Chat     int64  `json:"chat_id"`
+	Thread   int64  `json:"message_thread_id"`
+	ID       int64  `json:"message_id"`
+	Text     string `json:"text"`
+	Keyboard struct {
+		Rows [][]struct {
+			Text, URL string
+			Data      string `json:"callback_data"`
+		} `json:"inline_keyboard"`
+	} `json:"reply_markup"`
+}
+
+func receiveTopicCard(t *testing.T, cards <-chan topicCard, wanted func(topicCard) bool) topicCard {
+	t.Helper()
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case c := <-cards:
+			if wanted(c) {
+				return c
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for group card")
+		}
+	}
+}
+func TestGroupMiniAppSubmissionUpdatesOriginalTopic(t *testing.T) {
+	ctx := context.Background()
+	const token = "719:synthetic-test-token"
+	const gid = "-10041"
+	const actor = 1201
+	cards := make(chan topicCard, 32)
+	transport := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var result any = true
+		switch path.Base(r.URL.Path) {
+		case "getUpdates":
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+			result = []any{}
+		case "getChatMember":
+			result = map[string]any{"status": "member"}
+		case "getMe":
+			result = map[string]any{"id": 44, "is_bot": true, "username": "fixture_bot"}
+		case "sendMessage", "editMessageText":
+			var card topicCard
+			if err := json.NewDecoder(r.Body).Decode(&card); err != nil {
+				t.Errorf("decode Bot message: %v", err)
+				return
+			}
+			if card.ID == 0 {
+				card.ID = 73
+			}
+			cards <- card
+			result = map[string]any{"message_id": card.ID, "chat": map[string]any{"id": card.Chat}, "message_thread_id": card.Thread}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result})
+	}))
+	defer transport.Close()
+	node, target := newTestSocks5(t), newTestTarget(t)
+	app, err := Start(ctx, Config{Role: RoleStandalone, DataDir: t.TempDir(), Control: Control{Listen: "127.0.0.1:0", Admins: []string{"root"}}, Backend: Worker{ID: "local"}, Targets: latencyTargets(target), Telegram: Telegram{Token: token, Username: "fixture_bot", MiniAppName: "workbench", BaseURL: transport.URL, PollIntervalSeconds: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	limits := control.GroupLimits{Tasks: 1, DownloadBytes: 0, UploadBytes: 0}
+	if _, err = app.Controller().AllocateGroup(ctx, "root", control.GroupAllocation{ID: gid, Name: "Fixture forum", Enabled: true, Backends: []string{"local"}, Limits: limits}); err != nil {
+		t.Fatal(err)
+	}
+	user := &telegram.User{ID: actor}
+	chat := telegram.Chat{ID: -10041, Type: "supergroup"}
+	if err = app.Bot().HandleUpdate(ctx, telegram.Update{Message: &telegram.Message{From: user, Chat: chat, ThreadID: 17, Text: "/test@fixture_bot"}}); err != nil {
+		t.Fatal(err)
+	}
+	menu := receiveTopicCard(t, cards, func(c topicCard) bool { return len(c.Keyboard.Rows) > 0 })
+	if menu.Chat != chat.ID || menu.Thread != 17 {
+		t.Fatalf("wrong topic: %+v", menu)
+	}
+	var action string
+	for _, row := range menu.Keyboard.Rows {
+		for _, button := range row {
+			if strings.Contains(button.Text, "本群") {
+				action = button.Data
+			}
+		}
+	}
+	if action == "" {
+		t.Fatal("group resource option missing")
+	}
+	err = app.Bot().HandleUpdate(ctx, telegram.Update{CallbackQuery: &telegram.CallbackQuery{ID: "cb", From: user, Data: action, Message: &telegram.Message{Chat: chat, ThreadID: 17, MessageID: menu.ID}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch := receiveTopicCard(t, cards, func(c topicCard) bool { return c.ID == menu.ID && strings.Contains(c.Text, "私") })
+	var start string
+	for _, row := range launch.Keyboard.Rows {
+		for _, button := range row {
+			u, _ := url.Parse(button.URL)
+			if u != nil && u.Query().Has("startapp") {
+				start = u.Query().Get("startapp")
+			}
+		}
+	}
+	if !strings.HasPrefix(start, "launch_") {
+		t.Fatal("Mini App link missing")
+	}
+	values := url.Values{"auth_date": {fmt.Sprint(time.Now().Unix())}, "start_param": {start}, "user": {fmt.Sprintf(`{"id":%d}`, actor)}}
+	signed := "auth_date=" + values.Get("auth_date") + "\nstart_param=" + start + "\nuser=" + values.Get("user")
+	secret := hmac.New(sha256.New, []byte("WebAppData"))
+	secret.Write([]byte(token))
+	mac := hmac.New(sha256.New, secret.Sum(nil))
+	mac.Write([]byte(signed))
+	values.Set("hash", hex.EncodeToString(mac.Sum(nil)))
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar, Timeout: 10 * time.Second}
+	csrf := ""
+	request := func(method, route string, body, out any) {
+		t.Helper()
+		var data io.Reader
+		if body != nil {
+			buf, e := json.Marshal(body)
+			if e != nil {
+				t.Fatal(e)
+			}
+			data = bytes.NewReader(buf)
+		}
+		req, e := http.NewRequest(method, app.ControlURL()+route, data)
+		if e != nil {
+			t.Fatal(e)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(control.CSRFHeader, csrf)
+		res, e := client.Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer res.Body.Close()
+		if res.StatusCode < 200 || res.StatusCode >= 300 {
+			b, _ := io.ReadAll(res.Body)
+			t.Fatalf("%s %s: %d %s", method, route, res.StatusCode, b)
+		}
+		if out != nil {
+			if e = json.NewDecoder(res.Body).Decode(out); e != nil {
+				t.Fatal(e)
+			}
+		}
+	}
+	request("POST", "/v1/auth/mini-app", map[string]string{"init_data": values.Encode()}, nil)
+	var me struct {
+		CSRF string `json:"csrf_token"`
+	}
+	request("GET", "/v1/auth/me", nil, &me)
+	csrf = me.CSRF
+	var ref struct {
+		Group string `json:"group_id"`
+		ID    string `json:"continuation_id"`
+	}
+	request("GET", "/v1/telegram/launch/"+strings.TrimPrefix(start, "launch_"), nil, &ref)
+	if ref.Group != gid || ref.ID == "" {
+		t.Fatalf("incorrect launch %+v", ref)
+	}
+	var preview control.Preview
+	request("POST", "/v1/preview", map[string]any{"group_id": gid, "continuation_id": ref.ID, "backends": []string{"local"}, "items": []string{engine.ItemTCPPing}, "input": control.InputRequest{Kind: model.InputNativeYAML, Value: workingOnlyYAML(node.Port())}}, &preview)
+	var st, duplicate model.TaskStatus
+	confirm := map[string]any{"draft_id": preview.DraftID, "revision": preview.Revision}
+	request("POST", "/v1/tasks", confirm, &st)
+	request("POST", "/v1/tasks", confirm, &duplicate)
+	if st.TaskID == "" || st.TaskID != duplicate.TaskID {
+		t.Fatal("confirmation replay created another task")
+	}
+	waitFor(t, 10*time.Second, "group task completed", func() bool {
+		s, e := app.Controller().Status(ctx, fmt.Sprint(actor), st.TaskID)
+		return e == nil && s.State == model.TaskCompleted
+	})
+	card := receiveTopicCard(t, cards, func(c topicCard) bool { return c.ID == menu.ID && strings.Contains(c.Text, "成功 1") })
+	if card.Chat != chat.ID || strings.Contains(card.Text, "socks5") || strings.Contains(card.Text, "127.0.0.1") {
+		t.Fatalf("unexpected group summary: %+v", card)
+	}
+	var usage struct {
+		Used control.GroupLimits `json:"used"`
+	}
+	request("GET", "/v1/usage?group_id="+gid, nil, &usage)
+	if usage.Used.Tasks != 1 {
+		t.Fatalf("group ledger %+v", usage)
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
 	"github.com/tideecho/tideecho/internal/telegram"
+	"github.com/tideecho/tideecho/internal/web"
 	"github.com/tideecho/tideecho/internal/worker"
 )
 
@@ -99,6 +100,7 @@ func (a *App) startControl(ctx context.Context, registerLocal bool) error {
 		SubStore:      a.cfg.substoreConfig(),
 		Admins:        a.cfg.Control.Admins,
 		AutoDispatch:  *a.cfg.Control.AutoDispatch,
+		DeferStart:    true,
 		TaskTimeout:   time.Duration(a.cfg.Control.TaskTimeoutSeconds) * time.Second,
 		MaxAttempts:   a.cfg.Control.MaxAttempts,
 		ExecutorFor:   a.executorFor,
@@ -111,16 +113,22 @@ func (a *App) startControl(ctx context.Context, registerLocal bool) error {
 	if err := a.bootstrap(ctx, registerLocal); err != nil {
 		return err
 	}
-	server, err := a.serve("control", a.cfg.Control.Listen, a.cfg.Control.TLS,
-		NewControlHandler(ctrl, a.authenticate))
-	if err != nil {
-		return err
-	}
-	a.controlServer = server
+	api := http.NewServeMux()
 	if strings.TrimSpace(a.cfg.Telegram.Token) != "" {
 		if err := a.startTelegram(ctx); err != nil {
 			return err
 		}
+		api.Handle("/v1/telegram/launch/", a.bot.LaunchHandler(ctrl.HTTPAuthenticator(a.authenticate)))
+	}
+	api.Handle("/", NewControlHandler(ctrl, a.authenticate))
+	server, err := a.serve("control", a.cfg.Control.Listen, a.cfg.Control.TLS,
+		web.NewHandler(ctrl, a.cfg.Telegram.Token, api))
+	if err != nil {
+		return err
+	}
+	a.controlServer = server
+	if *a.cfg.Control.AutoDispatch {
+		ctrl.Start()
 	}
 	if a.cfg.Compat.Enabled {
 		if err := a.startCompat(); err != nil {
@@ -174,6 +182,8 @@ func (a *App) startTelegram(ctx context.Context) error {
 	}
 	bot, err := telegram.New(telegram.Config{
 		Controller:        a.ctrl,
+		Username:          a.cfg.Telegram.Username,
+		MiniAppName:       a.cfg.Telegram.MiniAppName,
 		Client:            client,
 		PollTimeout:       time.Duration(a.cfg.Telegram.PollTimeoutSeconds) * time.Second,
 		PollInterval:      time.Duration(a.cfg.Telegram.PollIntervalSeconds) * time.Second,

@@ -1,6 +1,6 @@
 # 听潮 TideEcho
 
-听潮是一套可自行部署的代理节点测试应用。用户通过 Telegram 或自定义 HTTP API
+听潮是一套可自行部署的代理节点测试应用。用户可通过独立 Web 工作台、Telegram 私聊、群话题或 HTTP API
 提交订阅、分享链接或原生节点配置，选择检测项与测试后端，得到逐节点 PNG 报告
 与结构化 JSON 结果。节点协议由 MetaCubeX 上游 Mihomo 处理，订阅转换使用
 自托管 Sub-Store；听潮自身实现机器人、任务服务、检测器、报告和 MiaoSpeed
@@ -16,13 +16,13 @@
 
 | role | 组件 | 用途 |
 | --- | --- | --- |
-| `control` | control HTTP JSON API、Telegram bot、PNG 报告、可选兼容入口 | 集中管理授权、规则、任务与结果 |
+| `control` | 独立 Web、HTTP API、可选 Telegram bot、PNG 报告与兼容入口 | 集中管理授权、规则、任务与结果 |
 | `backend` | worker HTTP 执行器、可选正向 WSS 兼容入口 | 在各地执行真实节点检测 |
 | `standalone` | control + 本机 local 后端（同进程）+ 可选兼容入口 | 单机部署 |
 
 控制端通过 SQLite 持久化用户、授权、后端、脚本开关、规则和任务快照。
 local 后端在控制进程内使用真实 Mihomo 内核执行；remote 后端通过 worker
-HTTP 契约执行（`POST /run`、`GET /status`，可选 Bearer token）。
+HTTP 契约执行。新版可查询能力与持久执行记录，支持取消及按回执结算。旧版 `POST /run` 和 `GET /status` 入口保留。
 
 ## 构建
 
@@ -41,6 +41,7 @@ go build -o tideecho ./cmd/tideecho
 
 样例位于 `deploy/`：
 
+- `deploy/config.web.example.yaml`：独立浏览器工作台。
 - `deploy/config.standalone.example.yaml`：单机部署。
 - `deploy/config.control.example.yaml`：控制端 + 异地后端。
 - `deploy/config.backend.example.yaml`：测试后端 + 正向 WSS 兼容入口。
@@ -63,10 +64,10 @@ data_dir: ./data
 control:
   listen: 127.0.0.1:8080
   db_path: ./data/tideecho.db
-  admins: ["123456789"]     # 启动即写入的管理员用户 ID
+  admins: ["123456789"]     # 首次引导使用的管理员 ID
   auto_dispatch: true
   api_auth:
-    mode: bearer             # bearer | header
+    mode: bearer             # session | bearer | header
     tokens: {"long-random-token": "api-user"}
   tls: {cert_file: "", key_file: ""}
 
@@ -88,6 +89,32 @@ targets:                    # 管理员提供的检测目标，绝不内置外�
 `backends[]` 把执行位置注册到控制端；remote 后端需要 `address`，可选
 `token`。standalone 在未显式配置 local 后端时，自动用 `backend.id`
 注册一个 local 后端，并共享顶层 `targets`。
+
+## 独立 Web 工作台
+
+复制 `deploy/config.web.example.yaml` 为 `config.yaml`，将检测目标替换为本实例可用的服务。首次在运行控制端的机器上执行以下命令，按提示创建 Web 管理员。终端不会显示输入的密码。自动化部署也可从标准输入提供一行密码。
+
+```sh
+tideecho -config config.yaml -init-admin admin
+tideecho -config config.yaml
+```
+
+打开配置中的控制端地址（样例为 `http://127.0.0.1:8080/`）。通过「管理」开通个人账号、授予测试权限或重置密码。个人用户在「新建测试」粘贴订阅或上传文件，选择轻量连通性或自定义检测，确认归属、后端和预算后开始。在「任务历史」可重开报告、按节点和后端查找、下载 PNG/JSON，或按原条件复测。手机浏览器与桌面浏览器使用相同地址。
+
+`control.api_auth.mode: session` 只启用浏览器会话；现有 bearer token 或受信反向代理仍可分别使用 `bearer`、`header` 模式。外部访问请给实例配置 HTTPS 或在反向代理终止 TLS。浏览器通过同源 Cookie 登录，修改操作需带登录会话的 CSRF 值。首次管理员只能在实例本机创建。
+
+### 群组与话题
+
+1. 在 BotFather 配置机器人并加入目标群。保留群隐私模式。启用 Mini App 时，将其 HTTPS URL 指向 `/mini-app`，把短名称填入 `telegram.mini_app_name`；`telegram.username` 可选。未配置 Mini App 时成员可从群卡片转入私聊填写。
+2. 实例管理员在 Web 中为群分配后端与额度。群管理员在实例给出的范围内设置成员使用条件、群模板和报告可见性。机器人通过 Telegram 核对当前成员，平台仅在机器人具有群管理员身份时保证查询其他成员成功。[Telegram Bot API](https://core.telegram.org/bots/api#getchatmember)
+3. 在目标话题发送 `/test@机器人用户名`，选择个人或群额度。订阅在私聊或工作台填写。群任务更新原卡片并给出脱敏摘要，个人任务由发起人选择是否发布摘要。旧链接在打开时重新核权。
+4. 已有独立账号的用户可在「账号设置」发起绑定，在指定 Telegram 身份的私聊确认，再回 Web 完成。账号冲突和管理角色不兼容会提示重新核对。解绑会使绑定会话失效，独立账号仍可登录。
+
+### 用量、恢复与升级
+
+任务按个人或群唯一归属结算。用量页分别展示按 UTC 自然月统计的任务数、实际下载及上传有效载荷，以及执行中的预留。测速速度单位是 Mbps，用量单位是字节。取消排队任务释放预留；执行中停止保留已完成测量。后端不可达时在同一受理记录上核对，无法证明的部分保持待核对。报告投递失败与测速失败分别展示，可从历史取回结果。
+
+升级前停止旧实例并备份受限数据目录。数据库迁移保留旧 ID、规则、逐项数据和权限；旧账目缺少可靠字节数时会标注历史用量未知。若需回退，在停止新版后恢复同一时间点的受限数据目录和匹配版本的程序。worker 的持久执行日志位于 `data_dir/worker-state/`，请随该后端数据一起保留；后端日志的身份参与恢复判断。 同一份日志及从它恢复的副本只能有一个活动写入端。
 
 ## 使用 HTTP API
 
@@ -160,14 +187,9 @@ curl -s -H "Authorization: Bearer $TOKEN" -o report.png "$BASE/v1/tasks/<task_id
 
 ## Telegram
 
-在 `telegram.token` 填入 @BotFather 发放的 token 后，`control`/`standalone`
-会启动长轮询。管理员 ID 必须在 `control.admins` 中，其他用户先由管理员
-`/grant` 授权。用户可直接发送订阅链接、分享链接、原生 YAML 或 Base64 文件，
-再用 `/filter`、`/items`、`/backends`、`/run` 发起任务；任务结束后自动发送
-逐节点 PNG，也可 `/report <任务ID>` 手动获取。完整命令列表见机器人 `/help`。
+在 `telegram.token` 中填写 BotFather 发放的 token，控制端会启动长轮询。私聊发送 `/start` 后，可按按钮导入、筛选、选择检测项和后端，预览预算并确认，也可继续使用已有命令。`/cancel` 可撤销当前草稿。任务历史保留报告，自动图片可用 `telegram.disable_auto_report` 关闭，私聊进度和原群话题摘要会继续更新。
 
-真实机器人复验需要：一个 Bot token、至少一个管理员 Telegram 用户 ID、一个
-可用测试节点和一个失效节点，以及管理员配置的检测目标。
+真实客户端复验需要已配置的机器人、可用 HTTPS 工作台、两个群成员和一个启用话题的超级群。在两个话题分别发起个人及群任务，分别通过私聊或 Mini App 确认，核对原卡片、个人和群用量。退群后重新打开旧报告，检查详情及图片访问被拒。使用已知出口的可用节点和失效节点，核对网页、机器人和 PNG/JSON 中的观测。
 
 ## 原版 koipy 兼容（正向 WSS）
 

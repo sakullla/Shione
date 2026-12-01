@@ -141,7 +141,7 @@ func printVersion() {
 		"engine":       engine.Version,
 		"compat":       compat.ReferenceMiaoSpeedVersion,
 		"upstream":     nodes.UpstreamModule + "@" + nodes.UpstreamVersion,
-		"capabilities": "control, backend, standalone, substore, telegram, forward-wss-miaospeed",
+		"capabilities": "control, backend, standalone, substore, telegram, web, mini-app, forward-wss-miaospeed",
 	}
 	encoded, _ := json.MarshalIndent(info, "", "  ")
 	fmt.Fprintln(os.Stdout, string(encoded))

@@ -26,6 +26,8 @@ users:
     grant: true              # 非管理员需要 grant 才能提交任务
 
 telegram:
+  username: ""               # 可选，机器人用户名
+  mini_app_name: ""          # BotFather 中指向 /mini-app 的应用短名称
   token: ""                  # 填入 @BotFather 发放的 token 后启用机器人
   poll_timeout_seconds: 30
   poll_interval_seconds: 2
