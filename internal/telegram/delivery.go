@@ -163,7 +163,7 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 	if !status.State.Terminal() {
 		return b.recordDelivery(ctx, d, "pending", "", b.now().Add(b.cfg.PollInterval))
 	}
-	if d.Kind == "private" {
+	if d.Kind == "private" && !b.cfg.DisableAutoReport {
 		res, err := b.ctrl.Result(ctx, d.Actor, d.Task)
 		if err != nil {
 			return err
@@ -206,15 +206,19 @@ func (b *Bot) deliverPage(ctx context.Context, d delivery, p report.PNGPage) (st
 		err = b.db.QueryRowContext(ctx, `SELECT state,next FROM tg_pages WHERE task=? AND chat=? AND page=?`, d.Task, d.Chat, page).Scan(&state, &next)
 		return state, time.UnixMilli(next).Sub(b.now()), err
 	}
-	_, err = b.ctrl.Result(ctx, d.Actor, d.Task)
-	if err != nil {
-		return "failed", 0, err
-	}
-	id, err := b.client.sendPage(ctx, d.Chat, fmt.Sprintf("tideecho-%s-%d.png", d.Task, page), p.PNG, fmt.Sprintf("任务 %s · 第 %d/%d 页", d.Task, page, p.Total))
-	state := "sent"
+	var id int64
 	var delay time.Duration
-	if err != nil {
-		state, delay = deliveryFault(err)
+	state := "sent"
+	if _, err = b.privateResult(ctx, d.Actor, d.Chat, d.Task); err != nil {
+		state = "failed"
+		if errors.Is(err, control.ErrMembershipUnavailable) {
+			state, delay = "pending", 10*time.Second
+		}
+	} else {
+		id, err = b.client.sendPage(ctx, d.Chat, fmt.Sprintf("tideecho-%s-%d.png", d.Task, page), p.PNG, fmt.Sprintf("任务 %s · 第 %d/%d 页", d.Task, page, p.Total))
+		if err != nil {
+			state, delay = deliveryFault(err)
+		}
 	}
 	_, writeErr := b.db.ExecContext(ctx, `UPDATE tg_pages SET state=?,receipt=?,next=? WHERE task=? AND chat=? AND page=?`, state, id, b.now().Add(delay).UnixMilli(), d.Task, d.Chat, page)
 	return state, delay, errors.Join(err, writeErr)
@@ -240,7 +244,7 @@ func (b *Bot) deliveryNote(ctx context.Context, actor, task string) string {
 	return "\n" + strings.Join(notes, "\n")
 }
 func (b *Bot) sendSinglePage(ctx context.Context, s *session, task string, page int) error {
-	res, err := b.ctrl.Result(ctx, s.Actor, task)
+	res, err := b.privateResult(ctx, s.Actor, s.ChatID, task)
 	if err != nil {
 		return b.replyControlError(ctx, s.ChatID, err)
 	}
@@ -252,6 +256,25 @@ func (b *Bot) sendSinglePage(ctx context.Context, s *session, task string, page 
 		return b.reply(ctx, s.ChatID, fmt.Sprintf("页码须在 1–%d 之间。", len(pages)))
 	}
 	p := pages[page-1]
+	if _, err := b.privateResult(ctx, s.Actor, s.ChatID, task); err != nil {
+		return b.replyControlError(ctx, s.ChatID, err)
+	}
 	_, err = b.client.sendPage(ctx, s.ChatID, fmt.Sprintf("tideecho-%s-%d.png", task, page), p.PNG, fmt.Sprintf("任务 %s · 第 %d/%d 页", task, page, p.Total))
 	return err
+}
+
+// Resolve the destination again immediately before each private upload. A web
+// account can keep access to the task after its Telegram chat has been unlinked.
+func (b *Bot) privateResult(ctx context.Context, actor string, chat int64, task string) (control.TaskResult, error) {
+	if chat <= 0 {
+		return control.TaskResult{}, errors.New("逐节点报告只能在私聊获取")
+	}
+	current, err := b.ctrl.ResolveTelegram(ctx, strconv.FormatInt(chat, 10))
+	if err != nil {
+		return control.TaskResult{}, err
+	}
+	if current != actor {
+		return control.TaskResult{}, &control.RequestError{Code: control.CodeForbidden, Message: "报告接收身份已改变"}
+	}
+	return b.ctrl.Result(ctx, actor, task)
 }

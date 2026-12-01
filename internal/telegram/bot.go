@@ -30,9 +30,8 @@ type Config struct {
 	// PageSize is the maximum number of nodes per report image. Zero uses the
 	// report default.
 	PageSize int
-	// DisableAutoReport turns off automatic report delivery after a submitted
-	// task reaches a terminal state. Automatic delivery is on by default so
-	// users receive the per-node images after /run or /retest (R3).
+	// DisableAutoReport disables automatic private report images. Progress
+	// cards, terminal summaries and explicitly requested reports stay active.
 	DisableAutoReport bool
 	// Now is injectable for deterministic timestamps.
 	Now         func() time.Time
@@ -133,10 +132,9 @@ func New(cfg Config) (*Bot, error) {
 	}
 	b.ctrl.SetGroupMemberVerifier(b.membership)
 	b.ctrl.SetContinuationBinder(b.bindLaunch)
-	if !cfg.DisableAutoReport {
-		b.wg.Add(1)
-		go b.deliveryLoop()
-	}
+	b.ctrl.SetContinuationDiscarder(b.discardLaunch)
+	b.wg.Add(1)
+	go b.deliveryLoop()
 	return b, nil
 }
 
@@ -464,13 +462,17 @@ func (b *Bot) handleCommand(ctx context.Context, sess *session, text string) err
 	case "whoami":
 		return b.reply(ctx, sess.ChatID, b.statusLine(ctx, sess))
 	case "cancel":
+		if err := b.discardDraft(ctx, sess); err != nil {
+			return b.replyControlError(ctx, sess.ChatID, err)
+		}
+		sess.Launch = ""
 		sess.Input, sess.TaskID = nil, ""
 		sess.DraftID = ""
 		sess.Revision = 0
 		sess.LastPreview = control.Preview{}
 		sess.Filter, sess.Backends, sess.Params = model.Filter{}, nil, control.Params{}
 		b.resetChoice(sess)
-		return b.reply(ctx, sess.ChatID, "已清除当前输入、筛选、测试项、后端与任务。")
+		return b.reply(ctx, sess.ChatID, "已清除当前草稿。可从原群话题重新发起，或用 /start 返回个人工作台。")
 	case "filter":
 		return b.handleFilter(ctx, sess, args)
 	case "items":
@@ -1209,24 +1211,14 @@ func (b *Bot) handleScriptToggle(ctx context.Context, sess *session, args string
 // DeliverReport renders and sends every page of a task report. It reads the
 // same control result the JSON API returns.
 func (b *Bot) DeliverReport(ctx context.Context, actorID string, chatID int64, taskID string) error {
-	if chatID <= 0 {
-		return errors.New("逐节点报告只能在私聊获取")
-	}
-	current, err := b.ctrl.ResolveTelegram(ctx, strconv.FormatInt(chatID, 10))
+	result, err := b.privateResult(ctx, actorID, chatID, taskID)
 	if err != nil {
 		return err
 	}
-	if current != actorID {
-		return errors.New("报告目标与操作者不符")
-	}
-	result, err := b.ctrl.Result(ctx, actorID, taskID)
-	if err != nil {
-		return err
-	}
-	return b.sendResultReport(ctx, chatID, result)
+	return b.sendResultReport(ctx, actorID, chatID, result)
 }
 
-func (b *Bot) sendResultReport(ctx context.Context, chatID int64, result control.TaskResult) error {
+func (b *Bot) sendResultReport(ctx context.Context, actor string, chatID int64, result control.TaskResult) error {
 	if len(result.NodeOrder) == 0 && result.Failure == nil {
 		return b.reply(ctx, chatID, "任务没有可渲染的节点")
 	}
@@ -1243,6 +1235,9 @@ func (b *Bot) sendResultReport(ctx context.Context, chatID int64, result control
 			caption += fmt.Sprintf("（分页图 %d/%d，本页 %d 个节点）", page.Index+1, page.Total, page.NodeCount)
 		}
 		filename := fmt.Sprintf("tideecho-%s-%d.png", result.TaskID, page.Index+1)
+		if _, err := b.privateResult(ctx, actor, chatID, result.TaskID); err != nil {
+			return err
+		}
 		if err := b.client.SendPhoto(ctx, chatID, filename, page.PNG, caption); err != nil {
 			return err
 		}

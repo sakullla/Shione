@@ -51,7 +51,7 @@ func (b *Bot) cleanup(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, q := range []string{"DELETE FROM tg_actions WHERE expires<?", "DELETE FROM tg_sessions WHERE expires<?", "DELETE FROM tg_launches WHERE task='' AND expires<?"} {
+	for _, q := range []string{"DELETE FROM tg_actions WHERE expires<?", "DELETE FROM tg_sessions WHERE expires<?", "DELETE FROM tg_launches WHERE task IN ('','discarded') AND expires<?"} {
 		if _, err = tx.ExecContext(ctx, q, b.now().Unix()); err != nil {
 			return err
 		}
@@ -131,6 +131,33 @@ func (b *Bot) createLaunch(ctx context.Context, l launch) error {
 	_, err := b.db.ExecContext(ctx, `INSERT INTO tg_launches(id,actor,tgid,chat,thread,card,group_id,expires) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, l.ID, l.Actor, l.TGID, l.Chat, l.Thread, l.Card, l.GroupID, b.now().Add(launchLife).Unix())
 	return err
 }
+
+func (b *Bot) discardDraft(ctx context.Context, s *session) error {
+	if s.DraftID != "" {
+		err := b.ctrl.DiscardDraft(ctx, s.Actor, s.DraftID)
+		if !control.IsCode(err, control.CodeNotFound) {
+			return err
+		}
+	}
+	if s.Launch != "" {
+		return b.ctrl.DiscardContinuation(ctx, s.Actor, s.Launch)
+	}
+	return nil
+}
+
+func (b *Bot) discardLaunch(ctx context.Context, tx *sql.Tx, actor, id string) error {
+	// Keep the original card claimed until its buttons expire, so replaying
+	// the original callback cannot recreate a canceled continuation.
+	if _, err := tx.ExecContext(ctx, "UPDATE tg_launches SET task='discarded' WHERE id=? AND actor=? AND task=''", id, actor); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tg_actions WHERE actor=? AND version>0 AND slot IN
+		(SELECT slot FROM tg_sessions WHERE actor=? AND json_extract(data,'$.Launch')=?)`, actor, actor, id); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "DELETE FROM tg_sessions WHERE actor=? AND json_extract(data,'$.Launch')=?", actor, id)
+	return err
+}
 func (b *Bot) ensureLaunch(ctx context.Context, s *session) error {
 	if s.Launch != "" {
 		l, err := b.readLaunch(ctx, s.Launch)
@@ -139,6 +166,9 @@ func (b *Bot) ensureLaunch(ctx context.Context, s *session) error {
 		}
 		if l.Task == "" && l.Expires > b.now().Unix() {
 			return nil
+		}
+		if l.Task == "discarded" {
+			return errors.New("草稿已取消。请从个人工作台或原群话题新建测试。")
 		}
 		if l.Chat < 0 {
 			return errors.New("该群入口已使用或过期。请在原话题新建测试。")

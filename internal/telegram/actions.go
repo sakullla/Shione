@@ -426,10 +426,10 @@ func (b *Bot) reuseOrigin(ctx context.Context, s *session, group, previous strin
 		}
 		var origin launch
 		var err error
-		if s.Launch != "" && s.GroupID == group {
-			origin, err = b.readLaunch(ctx, s.Launch)
-		} else if previous != "" {
+		if previous != "" {
 			err = b.db.QueryRowContext(ctx, "SELECT chat,thread FROM tg_launches WHERE task=? AND group_id=?", previous, group).Scan(&origin.Chat, &origin.Thread)
+		} else if s.Launch != "" && s.GroupID == group {
+			origin, err = b.readLaunch(ctx, s.Launch)
 		} else {
 			return "", errors.New("请先从相应群话题发起操作")
 		}
@@ -458,6 +458,7 @@ func (b *Bot) retestCard(ctx context.Context, s *session, id string) error {
 		return b.replyControlError(ctx, s.ChatID, err)
 	}
 	s.Launch = l
+	s.Key = l
 	return b.acceptPreview(ctx, s, p)
 }
 func (b *Bot) ruleCard(ctx context.Context, s *session, id string) error {

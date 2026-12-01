@@ -173,8 +173,7 @@ func TestMiniAppLaunchChecksOwnerMembershipAndOriginalTarget(t *testing.T) {
 }
 func TestPagedDeliveryRetriesOnlyUnsentPageAfterRateLimit(t *testing.T) {
 	ctx := context.Background()
-	e := newBotEnv(t, false)
-	e.bot.cfg.PageSize = 1
+	e := newBotEnv(t, false, pagedReportConfig)
 	e.send(200, nativeYAML)
 	e.send(200, "/items latency.tcp")
 	e.send(200, "/run")
@@ -239,8 +238,7 @@ func TestPersonalShareRequiresExplicitOwnerConsent(t *testing.T) {
 
 func TestUncertainPageRemainsManualAfterRestart(t *testing.T) {
 	ctx := context.Background()
-	e := newBotEnv(t, false)
-	e.bot.cfg.PageSize = 1
+	e := newBotEnv(t, false, pagedReportConfig)
 	e.send(200, nativeYAML)
 	e.send(200, "/items latency.tcp")
 	e.send(200, "/run")

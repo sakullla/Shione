@@ -48,10 +48,10 @@ type Config struct {
 
 // Controller is the control service. It is safe for concurrent use.
 type Controller struct {
-	continuationBinder ContinuationBinder
+	continuationBinder    ContinuationBinder
 	continuationDiscarder ContinuationDiscarder
-	activeDispatch     sync.Map
-	configMu           sync.RWMutex
+	activeDispatch        sync.Map
+	configMu              sync.RWMutex
 
 	store *Store
 	cfg   Config

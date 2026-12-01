@@ -82,6 +82,7 @@ type fakeTelegram struct {
 	photoFault int
 	photoTries int
 	photoCode  int
+	afterPhoto func(int)
 }
 
 func newFakeTelegram(t *testing.T) *fakeTelegram {
@@ -214,9 +215,13 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 		_ = file.Close()
 		f.mu.Lock()
 		f.photos = append(f.photos, sentPhoto{ChatID: chatID, Filename: header.Filename, Caption: r.FormValue("caption"), Data: data})
+		hook, count := f.afterPhoto, len(f.photos)
 		f.nextID++
 		id := f.nextID
 		f.mu.Unlock()
+		if hook != nil {
+			hook(count)
+		}
 		writeAPI(w, http.StatusOK, map[string]any{
 			"message_id": id, "chat": map[string]any{"id": chatID},
 			"caption": r.FormValue("caption"), "photo": []map[string]any{{"file_id": "p"}},
@@ -351,7 +356,7 @@ type botEnv struct {
 	executor *fakeExecutor
 }
 
-func newBotEnv(t *testing.T, autoReport bool) *botEnv {
+func newBotEnv(t *testing.T, autoReport bool, configure ...func(*Config)) *botEnv {
 	t.Helper()
 	api := newFakeTelegram(t)
 	executor := &fakeExecutor{}
@@ -384,10 +389,17 @@ func newBotEnv(t *testing.T, autoReport bool) *botEnv {
 	}
 	client := NewClient(testToken, api.server.Client())
 	client.BaseURL = api.server.URL
-	bot, err := New(Config{
+	cfg := Config{
 		Controller: ctrl, Client: client, DisableAutoReport: !autoReport,
 		PollInterval: 10 * time.Millisecond,
-	})
+	}
+	if !autoReport {
+		cfg.PollInterval = time.Hour
+	}
+	for _, set := range configure {
+		set(&cfg)
+	}
+	bot, err := New(cfg)
 	if err != nil {
 		t.Fatalf("new bot: %v", err)
 	}
