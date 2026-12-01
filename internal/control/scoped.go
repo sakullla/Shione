@@ -176,6 +176,9 @@ func (s *Server) taskRoutes(mux *http.ServeMux) {
 		})
 	}
 	handle("GET /v1/drafts/{id}", func(r *http.Request, a string) (any, error) { return s.ctrl.Draft(r.Context(), a, r.PathValue("id")) })
+	handle("DELETE /v1/drafts/{id}", func(r *http.Request, a string) (any, error) {
+		return map[string]bool{"discarded": true}, s.ctrl.DiscardDraft(r.Context(), a, r.PathValue("id"))
+	})
 	handle("GET /v1/usage", func(r *http.Request, a string) (any, error) {
 		return s.ctrl.Usage(r.Context(), a, r.URL.Query().Get("group_id"))
 	})
