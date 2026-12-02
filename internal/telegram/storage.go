@@ -272,7 +272,7 @@ func (b *Bot) chooseGroup(ctx context.Context, l launch, kind, recipient string,
 	}
 	key := keyboard{{{Text: tr(lg, "✍️ 私聊填写"), URL: "https://t.me/" + name + "?start=launch_" + l.ID}}}
 	if b.cfg.MiniAppName != "" {
-		key = append(key, []button{{Text: tr(lg, "📱 打开工作台"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=launch_" + l.ID}})
+		key = append(key, []button{{Text: tr(lg, "📱 打开工作台"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=launch_" + l.ID, Style: "primary"}})
 	}
 	return b.edit(ctx, l.Chat, l.Card, label+"\n"+tr(lg, "请发起人在私聊发送订阅。"), key)
 }

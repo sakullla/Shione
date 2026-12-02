@@ -15,10 +15,32 @@ import (
 )
 
 type button struct {
-	Text string `json:"text"`
-	Data string `json:"callback_data,omitempty"`
-	URL  string `json:"url,omitempty"`
+	Text  string `json:"text"`
+	Data  string `json:"callback_data,omitempty"`
+	URL   string `json:"url,omitempty"`
+	Style string `json:"style,omitempty"`
 }
+
+// buttonStyle maps a bot action to Telegram Bot API 9.4+ inline button colour
+// styles ("primary" blue, "success" green, "danger" red, "" neutral).
+func buttonStyle(c choice) string {
+	switch c.command {
+	case "confirm", "link", "ready":
+		return "success"
+	case "pick-item", "pick-backend":
+		if strings.HasPrefix(c.label, "✅") {
+			return "success"
+		}
+		return ""
+	case "fresh", "group-new", "pages", "page", "group-report", "retest", "light", "share", "save", "personal", "group":
+		return "primary"
+	case "stop", "group-stop", "items-none", "filter-clear":
+		return "danger"
+	default:
+		return ""
+	}
+}
+
 type keyboard [][]button
 type choice struct{ label, command, value string }
 type actionRecord struct {
@@ -57,7 +79,7 @@ func (b *Bot) keys(ctx context.Context, s *session, rows [][]choice) (keyboard, 
 			if err != nil {
 				return nil, err
 			}
-			buttons = append(buttons, button{Text: tr(s.lang, item.label), Data: key})
+			buttons = append(buttons, button{Text: tr(s.lang, item.label), Data: key, Style: buttonStyle(item)})
 		}
 		keys = append(keys, buttons)
 	}

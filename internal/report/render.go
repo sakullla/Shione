@@ -4,18 +4,16 @@ import (
 	"bytes"
 	_ "embed"
 	"fmt"
-	"github.com/tideecho/tideecho/internal/regionflags"
 	"image"
 	"image/color"
 	"image/draw"
 	"image/png"
 	"math"
-
-	"sort"
 	"strings"
 	"sync"
 
 	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/regionflags"
 )
 
 const (
@@ -23,97 +21,375 @@ const (
 	pageMinH  = 320
 )
 
-// Palette shared with the web workspace: night header, indigo→violet→cyan
-// accents and semantic green/amber/red states.
+// Unified palette shared with the web workspace: deep night header with
+// indigo/violet/cyan ambient glow, cool slate paper, crisp white cards and
+// harmonious semantic states.
 var (
-	textColor    = color.RGBA{0x13, 0x1a, 0x2e, 0xff}
-	mutedColor   = color.RGBA{0x6e, 0x76, 0x90, 0xff}
-	successColor = color.RGBA{0x16, 0xa3, 0x4a, 0xff}
+	textColor    = color.RGBA{0x0f, 0x17, 0x2a, 0xff}
+	inkSecondary = color.RGBA{0x33, 0x41, 0x55, 0xff}
+	mutedColor   = color.RGBA{0x64, 0x74, 0x8b, 0xff}
+	subtleMuted  = color.RGBA{0x94, 0xa3, 0xb8, 0xff}
+	successColor = color.RGBA{0x05, 0x96, 0x69, 0xff}
 	failureColor = color.RGBA{0xdc, 0x26, 0x26, 0xff}
 	warningColor = color.RGBA{0xd9, 0x77, 0x06, 0xff}
-	ruleColor    = color.RGBA{0xe6, 0xe8, 0xf0, 0xff}
+	orangeColor  = color.RGBA{0xea, 0x58, 0x0c, 0xff}
+	infoColor    = color.RGBA{0x02, 0x84, 0xc7, 0xff}
+	ruleColor    = color.RGBA{0xed, 0xf0, 0xf6, 0xff}
+	cardBorder   = color.RGBA{0xe2, 0xe7, 0xf1, 0xff}
 	canvasColor  = color.RGBA{0xff, 0xff, 0xff, 0xff}
-	nightColor   = color.RGBA{0x11, 0x13, 0x2a, 0xff}
+	tableHeadBg  = color.RGBA{0xf7, 0xf9, 0xfc, 0xff}
+	rowStripeBg  = color.RGBA{0xfa, 0xfb, 0xfd, 0xff}
+	nightColor   = color.RGBA{0x0b, 0x10, 0x24, 0xff}
 	lavender     = color.RGBA{0xa5, 0xb4, 0xfc, 0xff}
-	headerMuted  = color.RGBA{0xc7, 0xcd, 0xfb, 0xff}
+	headerMuted  = color.RGBA{0xc7, 0xd2, 0xfe, 0xff}
 	accentStops  = []color.RGBA{{0x63, 0x66, 0xf1, 0xff}, {0x8b, 0x5c, 0xf6, 0xff}, {0x06, 0xb6, 0xd4, 0xff}}
-	headerStops  = []color.RGBA{{0x24, 0x1f, 0x5c, 0xff}, {0x11, 0x13, 0x2a, 0xff}, {0x0a, 0x33, 0x44, 0xff}}
 )
+
+func blendPixel(img *image.RGBA, x, y int, col color.RGBA, alpha float64) {
+	if img == nil || alpha <= 0 {
+		return
+	}
+	b := img.Bounds()
+	if x < b.Min.X || x >= b.Max.X || y < b.Min.Y || y >= b.Max.Y {
+		return
+	}
+	if alpha > 1 {
+		alpha = 1
+	}
+	o := img.PixOffset(x, y)
+	img.Pix[o] = uint8(float64(col.R)*alpha + float64(img.Pix[o])*(1-alpha) + 0.5)
+	img.Pix[o+1] = uint8(float64(col.G)*alpha + float64(img.Pix[o+1])*(1-alpha) + 0.5)
+	img.Pix[o+2] = uint8(float64(col.B)*alpha + float64(img.Pix[o+2])*(1-alpha) + 0.5)
+	img.Pix[o+3] = 255
+}
+
+func lerpColor(a, b color.RGBA, t float64) color.RGBA {
+	if t <= 0 {
+		return a
+	}
+	if t >= 1 {
+		return b
+	}
+	return color.RGBA{
+		R: uint8(float64(a.R) + (float64(b.R)-float64(a.R))*t + 0.5),
+		G: uint8(float64(a.G) + (float64(b.G)-float64(a.G))*t + 0.5),
+		B: uint8(float64(a.B) + (float64(b.B)-float64(a.B))*t + 0.5),
+		A: 255,
+	}
+}
 
 // gradRect fills a horizontal linear gradient through evenly spaced stops.
 func (c sheetCanvas) gradRect(x, y, w, h int, stops []color.RGBA) {
 	if c.img == nil || w <= 0 || h <= 0 || len(stops) == 0 {
 		return
 	}
+	b := c.img.Bounds()
+	if y+h <= b.Min.Y || y >= b.Max.Y {
+		return
+	}
 	for i := 0; i < w; i++ {
-		t := float64(i) / float64(max(1, w-1)) * float64(len(stops)-1)
-		k := min(len(stops)-2, int(t))
 		if len(stops) == 1 {
 			c.rect(x+i, y, 1, h, stops[0])
 			continue
 		}
+		t := float64(i) / float64(max(1, w-1)) * float64(len(stops)-1)
+		k := min(len(stops)-2, int(t))
 		f := t - float64(k)
-		a, b := stops[k], stops[k+1]
-		mix := func(p, q uint8) uint8 { return uint8(float64(p) + (float64(q)-float64(p))*f + 0.5) }
-		c.rect(x+i, y, 1, h, color.RGBA{mix(a.R, b.R), mix(a.G, b.G), mix(a.B, b.B), 255})
+		c.rect(x+i, y, 1, h, lerpColor(stops[k], stops[k+1], f))
+	}
+}
+
+// gradRectV fills a vertical linear gradient from top to bottom.
+func (c sheetCanvas) gradRectV(x, y, w, h int, top, bottom color.RGBA) {
+	if c.img == nil || w <= 0 || h <= 0 {
+		return
+	}
+	b := c.img.Bounds()
+	y0, y1 := max(y, b.Min.Y), min(y+h, b.Max.Y)
+	if y0 >= y1 {
+		return
+	}
+	for py := y0; py < y1; py++ {
+		t := float64(py-y) / float64(max(1, h-1))
+		c.rect(x, py, w, 1, lerpColor(top, bottom, t))
+	}
+}
+
+func cornerDist(px, py, x, y, w, h, r int) (float64, bool) {
+	cx, cy := -1.0, -1.0
+	switch {
+	case px < x+r && py < y+r:
+		cx, cy = float64(x+r), float64(y+r)
+	case px >= x+w-r && py < y+r:
+		cx, cy = float64(x+w-r), float64(y+r)
+	case px < x+r && py >= y+h-r:
+		cx, cy = float64(x+r), float64(y+h-r)
+	case px >= x+w-r && py >= y+h-r:
+		cx, cy = float64(x+w-r), float64(y+h-r)
+	}
+	if cx < 0 {
+		return 0, false
+	}
+	dx, dy := float64(px)+0.5-cx, float64(py)+0.5-cy
+	return math.Sqrt(dx*dx + dy*dy), true
+}
+
+// roundRectAlpha fills a rounded rectangle with an alpha multiplier in [0, 1].
+func (c sheetCanvas) roundRectAlpha(x, y, w, h, r int, col color.RGBA, alpha float64) {
+	if c.img == nil || w <= 0 || h <= 0 || alpha <= 0 {
+		return
+	}
+	r = min(r, w/2, h/2)
+	b := c.img.Bounds()
+	y0, y1 := max(y, b.Min.Y), min(y+h, b.Max.Y)
+	x0, x1 := max(x, b.Min.X), min(x+w, b.Max.X)
+	for py := y0; py < y1; py++ {
+		for px := x0; px < x1; px++ {
+			cover := 1.0
+			if d, inCorner := cornerDist(px, py, x, y, w, h, r); inCorner {
+				cover = math.Max(0, math.Min(1, float64(r)-d+0.5))
+			}
+			if cover <= 0 {
+				continue
+			}
+			blendPixel(c.img, px, py, col, cover*alpha)
+		}
 	}
 }
 
 // roundRect fills a rectangle with anti-aliased rounded corners.
 func (c sheetCanvas) roundRect(x, y, w, h, r int, col color.RGBA) {
+	c.roundRectAlpha(x, y, w, h, r, col, float64(col.A)/255.0)
+}
+
+// roundRectBorder fills a rounded rectangle and strokes an anti-aliased 1px inner border.
+func (c sheetCanvas) roundRectBorder(x, y, w, h, r int, fill, border color.RGBA) {
 	if c.img == nil || w <= 0 || h <= 0 {
 		return
 	}
 	r = min(r, w/2, h/2)
 	b := c.img.Bounds()
-	for py := max(y, b.Min.Y); py < min(y+h, b.Max.Y); py++ {
-		for px := max(x, b.Min.X); px < min(x+w, b.Max.X); px++ {
-			cover := 1.0
-			cx, cy := -1.0, -1.0
-			switch {
-			case px < x+r && py < y+r:
-				cx, cy = float64(x+r), float64(y+r)
-			case px >= x+w-r && py < y+r:
-				cx, cy = float64(x+w-r), float64(y+r)
-			case px < x+r && py >= y+h-r:
-				cx, cy = float64(x+r), float64(y+h-r)
-			case px >= x+w-r && py >= y+h-r:
-				cx, cy = float64(x+w-r), float64(y+h-r)
+	y0, y1 := max(y, b.Min.Y), min(y+h, b.Max.Y)
+	x0, x1 := max(x, b.Min.X), min(x+w, b.Max.X)
+	fillA := float64(fill.A) / 255.0
+	borderA := float64(border.A) / 255.0
+	for py := y0; py < y1; py++ {
+		for px := x0; px < x1; px++ {
+			var outer, inner float64
+			if d, inCorner := cornerDist(px, py, x, y, w, h, r); inCorner {
+				outer = math.Max(0, math.Min(1, float64(r)-d+0.5))
+				inner = math.Max(0, math.Min(1, float64(r-1)-d+0.5))
+			} else {
+				outer = 1.0
+				if px == x || px == x+w-1 || py == y || py == y+h-1 {
+					inner = 0.0
+				} else {
+					inner = 1.0
+				}
 			}
-			if cx >= 0 {
-				dx, dy := float64(px)+0.5-cx, float64(py)+0.5-cy
-				cover = math.Max(0, math.Min(1, float64(r)-math.Sqrt(dx*dx+dy*dy)+0.5))
-			}
-			if cover <= 0 {
+			if outer <= 0 {
 				continue
 			}
-			o := c.img.PixOffset(px, py)
-			a := cover
-			c.img.Pix[o] = uint8(float64(col.R)*a + float64(c.img.Pix[o])*(1-a) + 0.5)
-			c.img.Pix[o+1] = uint8(float64(col.G)*a + float64(c.img.Pix[o+1])*(1-a) + 0.5)
-			c.img.Pix[o+2] = uint8(float64(col.B)*a + float64(c.img.Pix[o+2])*(1-a) + 0.5)
-			c.img.Pix[o+3] = 255
+			if inner > 0 && fillA > 0 {
+				blendPixel(c.img, px, py, fill, inner*fillA)
+			}
+			ring := outer - inner
+			if ring > 0 && borderA > 0 {
+				// Composite border over fill when fill is opaque so the border stays crisp.
+				if fillA > 0 && inner < outer {
+					blendPixel(c.img, px, py, fill, ring*fillA)
+				}
+				blendPixel(c.img, px, py, border, ring*borderA)
+			}
 		}
 	}
 }
 
-// pill draws a rounded label and returns its width.
-func (c sheetCanvas) pill(x, y, size int, text string, bg, fg color.RGBA) int {
-	pad := size * 3 / 4
-	w := int(c.face.measure(text, size)) + 2*pad + 2
-	h := size + size*3/4
-	c.roundRect(x, y, w, h, h/2, bg)
-	c.text(x+pad, y+(h-size)/2-size/8, size, text, fg)
+// card draws an elevated white card with a subtle drop shadow and crisp 1px border.
+func (c sheetCanvas) card(x, y, w, h, r int) {
+	if c.img == nil || w <= 0 || h <= 0 {
+		return
+	}
+	b := c.img.Bounds()
+	if y+h+6 <= b.Min.Y || y-2 >= b.Max.Y {
+		return
+	}
+	shadowCol := color.RGBA{0x0f, 0x17, 0x2a, 0xff}
+	c.roundRectAlpha(x-1, y+3, w+2, h+2, r+2, shadowCol, 0.03)
+	c.roundRectAlpha(x, y+1, w, h+1, r+1, shadowCol, 0.04)
+	c.roundRectBorder(x, y, w, h, r, canvasColor, cardBorder)
+}
+
+// circle fills an anti-aliased circle centered at (cx, cy) with radius r.
+func (c sheetCanvas) circle(cx, cy, r float64, col color.RGBA) {
+	if c.img == nil || r <= 0 {
+		return
+	}
+	b := c.img.Bounds()
+	if cy+r+1 < float64(b.Min.Y) || cy-r-1 >= float64(b.Max.Y) {
+		return
+	}
+	x0, x1 := int(math.Floor(cx-r-1)), int(math.Ceil(cx+r+1))
+	y0, y1 := max(b.Min.Y, int(math.Floor(cy-r-1))), min(b.Max.Y-1, int(math.Ceil(cy+r+1)))
+	a := float64(col.A) / 255.0
+	for py := y0; py <= y1; py++ {
+		for px := x0; px <= x1; px++ {
+			dx, dy := float64(px)+0.5-cx, float64(py)+0.5-cy
+			cover := math.Max(0, math.Min(1, r-math.Sqrt(dx*dx+dy*dy)+0.5))
+			if cover > 0 {
+				blendPixel(c.img, px, py, col, cover*a)
+			}
+		}
+	}
+}
+
+// pill draws a rounded status badge with a leading indicator dot and centered text.
+func (c sheetCanvas) pill(x, y, h, size int, text string, bg, border, fg, dot color.RGBA) int {
+	padL := 12
+	if dot.A > 0 {
+		padL = 22
+	}
+	padR := 12
+	tw := int(math.Ceil(c.face.measureW(text, size, weightSemiBold)))
+	w := tw + padL + padR
+	c.roundRectBorder(x, y, w, h, h/2, bg, border)
+	if dot.A > 0 {
+		c.circle(float64(x+11), float64(y)+float64(h)/2.0, 3.2, dot)
+	}
+	c.textMidW(x+padL, y, h, size, weightSemiBold, text, fg)
 	return w
 }
 
-// header paints the night banner with the brand accent strip along its base.
-func (c sheetCanvas) header(w, h int) {
-	c.gradRect(0, 0, w, h, headerStops)
-	c.gradRect(0, h-4, w, 4, accentStops)
+// tag draws a sleek compact chip (protocol, ASN, address family) and returns its width.
+func (c sheetCanvas) tag(x, y, h, size int, text string, bg, border, fg color.RGBA) int {
+	pad := 8
+	tw := int(math.Ceil(c.face.measureW(text, size, weightMedium)))
+	w := tw + pad*2
+	c.roundRectBorder(x, y, w, h, 6, bg, border)
+	c.textMidW(x+pad, y, h, size, weightMedium, text, fg)
+	return w
 }
 
-// stateTone maps a task state to the pill colour.
+// header paints the signature Shione deep-night ambient gradient banner with
+// subtle tide-wave ribbons and a smooth full-color brand accent strip.
+func (c sheetCanvas) header(w, h int) {
+	if c.img == nil || w <= 0 || h <= 0 {
+		return
+	}
+	b := c.img.Bounds()
+	yStart := max(0, b.Min.Y)
+	yEnd := min(h, b.Max.Y)
+	if yStart >= yEnd {
+		return
+	}
+	xEnd := min(w, b.Max.X)
+	fw, fh := float64(max(1, w)), float64(max(1, h))
+	for py := yStart; py < yEnd; py++ {
+		ny := float64(py) / fh
+		for px := 0; px < xEnd; px++ {
+			nx := float64(px) / fw
+			r, g, bl := 12.0, 16.0, 36.0 // #0C1024 base
+
+			// Left-top indigo radial aura
+			dx1, dy1 := (nx-0.06)*1.35, (ny-0.05)*1.6
+			g1 := math.Exp(-(dx1*dx1 + dy1*dy1) * 2.2)
+			r += 72 * g1
+			g += 62 * g1
+			bl += 165 * g1
+
+			// Upper-right violet glow
+			dx2, dy2 := (nx-0.88)*1.5, (ny-0.08)*1.6
+			g2 := math.Exp(-(dx2*dx2 + dy2*dy2) * 2.6)
+			r += 82 * g2
+			g += 46 * g2
+			bl += 155 * g2
+
+			// Lower-right ocean cyan glow
+			dx3, dy3 := (nx-0.84)*1.3, (ny-1.02)*1.5
+			g3 := math.Exp(-(dx3*dx3 + dy3*dy3) * 2.4)
+			r += 8 * g3
+			g += 112 * g3
+			bl += 140 * g3
+
+			o := c.img.PixOffset(px, py)
+			c.img.Pix[o] = uint8(min(255.0, r))
+			c.img.Pix[o+1] = uint8(min(255.0, g))
+			c.img.Pix[o+2] = uint8(min(255.0, bl))
+			c.img.Pix[o+3] = 255
+		}
+	}
+
+	// Subtle decorative tide-wave contours across the right half (matching web hero).
+	const waves = 10
+	for i := 0; i < waves; i++ {
+		k := float64(i) / float64(waves-1)
+		waveCol := color.RGBA{
+			R: uint8(178 - 96*k),
+			G: uint8(184 + 44*k),
+			B: 255,
+			A: 255,
+		}
+		baseAlpha := 0.055 + 0.085*(1-k)
+		for px := int(fw * 0.28); px < xEnd; px++ {
+			nx := float64(px) / fw
+			fade := math.Max(0, math.Min(1, (nx-0.28)/0.30))
+			wy := fh*(0.42+0.52*k) +
+				fh*(0.11*math.Sin(nx*7.0-k*1.1)+0.08*math.Cos(nx*11.5+k*1.6))*(0.3+0.7*nx)
+			iy := int(math.Floor(wy))
+			frac := wy - float64(iy)
+			a := baseAlpha * fade
+			if iy >= 0 && iy < h-3 {
+				blendPixel(c.img, px, iy, waveCol, a*(1-frac))
+			}
+			if iy+1 >= 0 && iy+1 < h-3 {
+				blendPixel(c.img, px, iy+1, waveCol, a*frac)
+			}
+		}
+	}
+
+	// Smooth 3px indigo -> violet -> cyan accent bar at the bottom edge.
+	c.gradRect(0, h-3, w, 3, accentStops)
+}
+
+type pillColors struct {
+	bg, border, fg, dot color.RGBA
+}
+
+// statePillColors returns dark-header-friendly semantic pill styling for task states.
+func statePillColors(state model.TaskState) pillColors {
+	switch state {
+	case model.TaskCompleted:
+		return pillColors{
+			bg:     color.RGBA{0x06, 0x4e, 0x3b, 0xd8},
+			border: color.RGBA{0x34, 0xd3, 0x99, 0x99},
+			fg:     color.RGBA{0xd1, 0xfa, 0xe5, 0xff},
+			dot:    color.RGBA{0x34, 0xd3, 0x99, 0xff},
+		}
+	case model.TaskFailed:
+		return pillColors{
+			bg:     color.RGBA{0x7f, 0x1d, 0x1d, 0xe0},
+			border: color.RGBA{0xf8, 0x71, 0x71, 0xaa},
+			fg:     color.RGBA{0xfe, 0xe2, 0xe2, 0xff},
+			dot:    color.RGBA{0xf8, 0x71, 0x71, 0xff},
+		}
+	case model.TaskPartial:
+		return pillColors{
+			bg:     color.RGBA{0x78, 0x35, 0x0f, 0xd8},
+			border: color.RGBA{0xfb, 0xbf, 0x24, 0xaa},
+			fg:     color.RGBA{0xfe, 0xf3, 0xc7, 0xff},
+			dot:    color.RGBA{0xfb, 0xbf, 0x24, 0xff},
+		}
+	default:
+		return pillColors{
+			bg:     color.RGBA{0x1e, 0x29, 0x3b, 0xd8},
+			border: color.RGBA{0x94, 0xa3, 0xb8, 0x88},
+			fg:     color.RGBA{0xe2, 0xe8, 0xf0, 0xff},
+			dot:    color.RGBA{0x94, 0xa3, 0xb8, 0xff},
+		}
+	}
+}
+
+// stateTone maps a task state to a single semantic colour.
 func stateTone(state model.TaskState) color.RGBA {
 	switch state {
 	case model.TaskCompleted:
@@ -123,7 +399,7 @@ func stateTone(state model.TaskState) color.RGBA {
 	case model.TaskPartial:
 		return warningColor
 	default:
-		return color.RGBA{0x64, 0x74, 0x8b, 0xff}
+		return mutedColor
 	}
 }
 
@@ -145,97 +421,62 @@ var markPNG []byte
 
 //go:embed assets/portrait.png
 var portraitPNG []byte
+
 var reportPortrait = sync.OnceValue(func() image.Image {
 	im, err := png.Decode(bytes.NewReader(portraitPNG))
 	if err != nil {
 		panic(err)
 	}
-	return keyOut(im)
+	return im
 })
+
 var reportMark = sync.OnceValue(func() image.Image {
 	mark, err := png.Decode(bytes.NewReader(markPNG))
 	if err != nil {
 		panic(err)
 	}
-	return keyOut(mark)
+	return mark
 })
 
-// keyOut makes the flat backdrop of the bundled artwork transparent so the
-// mascot sits on any header colour. Only the region connected to the image
-// border is removed, so dark outlines inside the drawing are kept.
-func keyOut(src image.Image) *image.NRGBA {
-	b := src.Bounds()
-	out := image.NewNRGBA(b)
-	draw.Draw(out, b, src, b.Min, draw.Src)
-	key := out.NRGBAAt(b.Min.X, b.Min.Y)
-	dist := func(x, y int) float64 {
-		c := out.NRGBAAt(x, y)
-		dr, dg, db := float64(c.R)-float64(key.R), float64(c.G)-float64(key.G), float64(c.B)-float64(key.B)
-		return math.Sqrt(dr*dr + dg*dg + db*db)
-	}
-	const hard, soft = 26.0, 70.0
-	seen := make([]bool, b.Dx()*b.Dy())
-	var queue []image.Point
-	push := func(x, y int) {
-		if x < b.Min.X || y < b.Min.Y || x >= b.Max.X || y >= b.Max.Y {
-			return
-		}
-		i := (y-b.Min.Y)*b.Dx() + x - b.Min.X
-		if seen[i] {
-			return
-		}
-		seen[i] = true
-		d := dist(x, y)
-		if d >= soft {
-			return
-		}
-		c := out.NRGBAAt(x, y)
-		if d <= hard {
-			c.A = 0
-			queue = append(queue, image.Point{x, y})
-		} else {
-			c.A = uint8(255 * (d - hard) / (soft - hard))
-		}
-		out.SetNRGBA(x, y, c)
-	}
-	for x := b.Min.X; x < b.Max.X; x++ {
-		push(x, b.Min.Y)
-		push(x, b.Max.Y-1)
-	}
-	for y := b.Min.Y; y < b.Max.Y; y++ {
-		push(b.Min.X, y)
-		push(b.Max.X-1, y)
-	}
-	for len(queue) > 0 {
-		p := queue[len(queue)-1]
-		queue = queue[:len(queue)-1]
-		push(p.X+1, p.Y)
-		push(p.X-1, p.Y)
-		push(p.X, p.Y+1)
-		push(p.X, p.Y-1)
-	}
-	return out
-}
-
-func (c sheetCanvas) brand(x, y int) {
+func (c sheetCanvas) brand(rightX, y int) {
 	if c.img == nil {
 		return
 	}
-	draw.Draw(c.img, image.Rect(x, y, x+48, y+48), reportMark(), image.Point{}, draw.Over)
-	c.text(x+52, y+10, 21, "Shione", canvasColor)
+	mark := reportMark()
+	mw, mh := mark.Bounds().Dx(), mark.Bounds().Dy()
+	b := c.img.Bounds()
+	if y+mh <= b.Min.Y || y >= b.Max.Y {
+		return
+	}
+	labelW := int(math.Ceil(c.face.measureW("Shione", 19, weightBold)))
+	subW := int(math.Ceil(c.face.measureW("汐音检测", 11, weightMedium)))
+	textW := max(labelW, subW)
+	totalW := mw + 10 + textW
+	startX := rightX - totalW
+	draw.Draw(c.img, image.Rect(startX, y, startX+mw, y+mh), mark, image.Point{}, draw.Over)
+	c.textW(startX+mw+10, y+3, 19, weightBold, "Shione", canvasColor)
+	c.textW(startX+mw+10, y+26, 11, weightMedium, "汐音检测", lavender)
 }
 
-// RenderView draws one report view and returns PNG bytes.
+// RenderView draws one report view and returns PNG bytes using constant-memory
+// banded streaming so large unpaginated node lists never spike heap usage.
 func RenderView(view model.ReportView) ([]byte, error) {
 	face, err := loadedFont()
 	if err != nil {
 		return nil, err
 	}
-	layout := drawNodeSheet
 	width := pageWidth
+	var drawBand func(band *image.RGBA)
+	var height int
+
 	regular, topology := reportSections(view)
 	if topology && len(regular.Nodes) == 0 {
-		width, layout = topoWidth, drawTopology
+		width = topoWidth
+		prepared := prepareTopology(face, view, width, true)
+		height = max(pageMinH, prepared.draw(nil, face, view))
+		drawBand = func(band *image.RGBA) {
+			prepared.draw(band, face, view)
+		}
 	} else if !singleSite(view) {
 		hasService := false
 		for _, n := range regular.Nodes {
@@ -268,96 +509,61 @@ func RenderView(view model.ReportView) ([]byte, error) {
 				matrix.width = width
 			}
 		}
-		layout = func(img *image.RGBA, f *fontFace, v model.ReportView) int {
-			h := matrix.draw(img, f, regular)
-			if !topology {
-				return h
+		preparedMatrix := matrix.prepare(face, regular)
+		matrixH := preparedMatrix.draw(nil, face, regular)
+		if !topology {
+			height = max(pageMinH, matrixH)
+			drawBand = func(band *image.RGBA) {
+				preparedMatrix.draw(band, face, regular)
 			}
-			var bottom *image.RGBA
-			if img != nil {
-				bottom = &image.RGBA{Pix: img.Pix[img.PixOffset(0, h):], Stride: img.Stride, Rect: image.Rect(0, 0, width, img.Rect.Dy()-h)}
+		} else {
+			preparedTopo := prepareTopology(face, view, width, false)
+			topoH := preparedTopo.draw(nil, face, view)
+			height = max(pageMinH, matrixH+topoH)
+			drawBand = func(band *image.RGBA) {
+				b := band.Bounds()
+				if b.Min.Y < matrixH {
+					preparedMatrix.draw(band, face, regular)
+				}
+				if b.Max.Y > matrixH {
+					ov0 := max(b.Min.Y, matrixH)
+					ov1 := b.Max.Y
+					off := (ov0 - b.Min.Y) * band.Stride
+					bottom := &image.RGBA{
+						Pix:    band.Pix[off : off+(ov1-ov0)*band.Stride],
+						Stride: band.Stride,
+						Rect:   image.Rect(0, ov0-matrixH, width, ov1-matrixH),
+					}
+					preparedTopo.draw(bottom, face, view)
+				}
 			}
-			return h + drawTopology(bottom, f, v)
+		}
+	} else {
+		height = max(pageMinH, drawNodeSheet(nil, face, view))
+		drawBand = func(band *image.RGBA) {
+			drawNodeSheet(band, face, view)
 		}
 	}
-	height := max(pageMinH, layout(nil, face, view))
-	if int64(width)*int64(height) > 64<<20 {
-		return nil, fmt.Errorf("报告过大，请减少每页节点数")
+
+	if height > maxRenderHeight {
+		return nil, fmt.Errorf("报告过大，请减少节点数或指定分页大小")
 	}
-	img := image.NewRGBA(image.Rect(0, 0, width, height))
-	draw.Draw(img, img.Bounds(), &image.Uniform{C: canvasColor}, image.Point{}, draw.Src)
-	layout(img, face, view)
-	var buf bytes.Buffer
-	encoder := png.Encoder{CompressionLevel: png.BestCompression}
-	if err := encoder.Encode(&buf, indexedReport(img)); err != nil {
+	data, err := encodeBandedPNG(width, height, drawBand)
+	if err != nil {
 		return nil, fmt.Errorf("report: encode PNG: %w", err)
 	}
-	return buf.Bytes(), nil
+	return data, nil
 }
 
-// Report backgrounds are flat. Keep frequent colors exact and map antialiased
-// edge pixels to the nearest palette entry so the original PNG travels well on mobile.
-func indexedReport(src *image.RGBA) *image.Paletted {
-	type swatch struct {
-		color color.RGBA
-		count int
-	}
-	hist := map[color.RGBA]int{}
-	for y := 0; y < src.Bounds().Dy(); y++ {
-		for x := 0; x < src.Bounds().Dx(); x++ {
-			hist[src.RGBAAt(x, y)]++
-		}
-	}
-	swatches := make([]swatch, 0, len(hist))
-	for col, n := range hist {
-		swatches = append(swatches, swatch{col, n})
-	}
-	sort.Slice(swatches, func(i, j int) bool {
-		a, b := swatches[i], swatches[j]
-		if a.count != b.count {
-			return a.count > b.count
-		}
-		if a.color.R != b.color.R {
-			return a.color.R < b.color.R
-		}
-		if a.color.G != b.color.G {
-			return a.color.G < b.color.G
-		}
-		return a.color.B < b.color.B
-	})
-	pal := color.Palette{canvasColor, sea, sheetInk, sheetTeal, sheetBlue, failureColor, warningColor, successColor, nightColor}
-	index := make(map[color.RGBA]uint8, len(hist))
-	for i, c := range pal {
-		index[c.(color.RGBA)] = uint8(i)
-	}
-	for _, s := range swatches {
-		if _, ok := index[s.color]; ok {
-			continue
-		}
-		if len(pal) < 256 {
-			index[s.color] = uint8(len(pal))
-			pal = append(pal, s.color)
-		} else {
-			index[s.color] = uint8(pal.Index(s.color))
-		}
-	}
-	dst := image.NewPaletted(src.Bounds(), pal)
-	for y := 0; y < src.Bounds().Dy(); y++ {
-		for x := 0; x < src.Bounds().Dx(); x++ {
-			dst.Pix[y*dst.Stride+x] = index[src.RGBAAt(x, y)]
-		}
-	}
-	return dst
-}
-
-// RenderPages renders every page of a result. The number of images equals the
-// pagination of result.NodeOrder; a single image is returned for an empty
-// result so the task-level failure reason still has a report.
+// RenderPages renders every page of a result. By default (opts.PageSize <= 0),
+// all nodes render onto a single unpaginated image; an explicit positive
+// PageSize splits the result across pages.
 func RenderPages(result model.ResultSet, opts Options) ([]PNGPage, error) {
-	total := model.NewPage(0, opts.PageSize, len(result.NodeOrder)).TotalPages
+	size := EffectivePageSize(opts.PageSize, len(result.NodeOrder))
+	total := model.NewPage(0, size, len(result.NodeOrder)).TotalPages
 	pages := make([]PNGPage, 0, total)
 	for i := 0; i < total; i++ {
-		p, err := RenderPage(result, model.NewPage(i, opts.PageSize, len(result.NodeOrder)), opts)
+		p, err := RenderPage(result, model.NewPage(i, size, len(result.NodeOrder)), opts)
 		if err != nil {
 			return nil, err
 		}
@@ -374,11 +580,15 @@ func RenderPage(result model.ResultSet, page model.Page, opts Options) (PNGPage,
 }
 
 func wrapText(face *fontFace, text string, size, maxWidth int) []string {
+	return wrapTextW(face, text, size, weightRegular, maxWidth)
+}
+
+func wrapTextW(face *fontFace, text string, size, weight, maxWidth int) []string {
 	text = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(text)
 	if text == "" {
 		return []string{""}
 	}
-	if face.measure(text, size) <= float64(maxWidth) {
+	if face.measureW(text, size, weight) <= float64(maxWidth) {
 		return []string{text}
 	}
 	var out []string
@@ -386,7 +596,7 @@ func wrapText(face *fontFace, text string, size, maxWidth int) []string {
 	for text != "" {
 		token, rest, r, _ := regionflags.Next(text)
 		text = rest
-		if current.Len() > 0 && face.measure(current.String()+token, size) > float64(maxWidth) {
+		if current.Len() > 0 && face.measureW(current.String()+token, size, weight) > float64(maxWidth) {
 			out = append(out, current.String())
 			current.Reset()
 			if r == ' ' {

@@ -1237,13 +1237,16 @@ func (b *Bot) sendResultReport(ctx context.Context, actor string, chatID int64, 
 		return b.reply(ctx, chatID, "📭 任务没有可渲染的节点")
 	}
 	l := b.langOf(ctx, chatID)
-	pages, err := report.RenderPages(result.ResultSet, report.Options{PageSize: b.cfg.PageSize})
-	if err != nil {
-		return b.replyControlError(ctx, chatID, err)
-	}
-	for _, page := range pages {
+	size := report.EffectivePageSize(b.cfg.PageSize, len(result.NodeOrder))
+	total := model.NewPage(0, size, len(result.NodeOrder)).TotalPages
+	opts := report.Options{PageSize: b.cfg.PageSize}
+	for i := 0; i < total; i++ {
+		page, err := report.RenderPage(result.ResultSet, model.NewPage(i, size, len(result.NodeOrder)), opts)
+		if err != nil {
+			return b.replyControlError(ctx, chatID, err)
+		}
 		caption := reportCaption(l, result, page)
-		filename := reportFilename(result, page.Index+1)
+		filename := reportFilename(result, page.Index+1, page.Total)
 		if _, err := b.privateResult(ctx, actor, chatID, result.TaskID); err != nil {
 			return err
 		}

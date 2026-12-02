@@ -260,7 +260,7 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 		writeFakeTelegram(w, map[string]any{"ok": true, "result": map[string]any{
 			"message_id": next, "chat": map[string]any{"id": payload.ChatID}, "text": payload.Text,
 		}})
-	case "sendDocument":
+	case "sendPhoto", "sendDocument":
 		photo, chatID := f.readPhoto(r)
 		f.mu.Lock()
 		f.photos = append(f.photos, sentPhoto{ChatID: chatID, Filename: photo.filename, Caption: photo.caption, Data: photo.data})
@@ -286,10 +286,13 @@ func (f *fakeTelegram) readPhoto(r *http.Request) (receivedPhoto, int64) {
 	var out receivedPhoto
 	chatID, _ := strconv.ParseInt(r.FormValue("chat_id"), 10, 64)
 	out.caption = r.FormValue("caption")
-	if file, header, err := r.FormFile("document"); err == nil {
-		defer file.Close()
-		out.filename = header.Filename
-		out.data, _ = io.ReadAll(file)
+	for _, field := range []string{"document", "photo"} {
+		if file, header, err := r.FormFile(field); err == nil {
+			defer file.Close()
+			out.filename = header.Filename
+			out.data, _ = io.ReadAll(file)
+			break
+		}
 	}
 	return out, chatID
 }

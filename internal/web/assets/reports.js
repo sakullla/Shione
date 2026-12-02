@@ -25,6 +25,7 @@ import {
   terminal,
   openBookmark,
   reload,
+  show,
   icon,
   chipIcon,
   toneColor,
@@ -104,14 +105,42 @@ export async function history(signal) {
     placeholder: t("名称、项目或日期"),
   });
   const count = (fn) => rows.filter(fn).length;
-  const filter = select("task-state", [
-    ["", t("全部状态") + " · " + rows.length],
-    ["active", t("进行中") + " · " + count((x) => !terminal(x.state))],
-    ["completed", t("已完成") + " · " + count((x) => x.state === "completed")],
-    ["partial", t("部分完成") + " · " + count((x) => x.state === "partial")],
-    ["failed", t("失败") + " · " + count((x) => x.state === "failed")],
-    ["canceled", t("已取消") + " · " + count((x) => x.state === "canceled")],
-  ]);
+  const statesList = [
+    ["", t("全部状态"), rows.length],
+    ["active", t("进行中"), count((x) => !terminal(x.state))],
+    ["completed", t("已完成"), count((x) => x.state === "completed")],
+    ["partial", t("部分完成"), count((x) => x.state === "partial")],
+    ["failed", t("失败"), count((x) => x.state === "failed")],
+    ["canceled", t("已取消"), count((x) => x.state === "canceled")],
+  ];
+  let activeState = "";
+  const pillButtons = [];
+  const pillBar = el(
+    "div",
+    { class: "filter-pills", role: "group", "aria-label": t("任务状态") },
+    statesList
+      .filter(([val, , n]) => val === "" || n > 0)
+      .map(([val, label, n]) => {
+        const b = el(
+          "button",
+          {
+            type: "button",
+            class: "filter-pill",
+            "aria-pressed": String(val === activeState),
+            onclick: () => {
+              activeState = val;
+              for (const x of pillButtons)
+                x.btn.setAttribute("aria-pressed", String(x.val === activeState));
+              reset();
+            },
+          },
+          label,
+          el("span", { class: "pill-count" }, n),
+        );
+        pillButtons.push({ val, btn: b });
+        return b;
+      }),
+  );
   const list = el("div", {});
   const total = el("span", { class: "result-count", "aria-live": "polite" });
   let limit = 20;
@@ -119,10 +148,10 @@ export async function history(signal) {
     const term = query.value.trim().toLocaleLowerCase();
     const hits = rows.filter(
       (x) =>
-        (!filter.value ||
-          (filter.value === "active"
+        (!activeState ||
+          (activeState === "active"
             ? !terminal(x.state)
-            : x.state === filter.value)) &&
+            : x.state === activeState)) &&
         [taskName(x), ...(x.item_labels || []), shortDate(x.created_at)]
           .join(" ")
           .toLocaleLowerCase()
@@ -139,7 +168,9 @@ export async function history(signal) {
             t("没有符合条件的测试。"),
             btn(t("清除筛选"), () => {
               query.value = "";
-              filter.value = "";
+              activeState = "";
+              for (const x of pillButtons)
+                x.btn.setAttribute("aria-pressed", String(x.val === ""));
               reset();
               query.focus();
             }),
@@ -162,7 +193,6 @@ export async function history(signal) {
     draw();
   }
   query.addEventListener("input", reset);
-  filter.addEventListener("change", reset);
   draw();
   return [
     heading,
@@ -170,9 +200,9 @@ export async function history(signal) {
       null,
       el(
         "div",
-        { class: "filters" },
+        { class: "history-bar" },
         field(t("搜索任务"), query),
-        field(t("任务状态"), filter),
+        pillBar,
       ),
       total,
       list,
@@ -559,15 +589,70 @@ function reasonCell(m) {
     el("code", {}, raw),
   );
 }
+function metricToneClass(m) {
+  if (["failed", "timeout"].includes(m.status)) return "bad";
+  if (m.status === "restricted") return "warn";
+  if (m.status === "unknown") return "info";
+  if (["unselected", "missing", "skipped", "unsupported"].includes(m.status))
+    return "muted";
+  if (m.status === "success") {
+    if (m.unit === "ms" && m.has_value) {
+      if (m.value < 200) return "ok";
+      if (m.value < 500) return "warn";
+      return "slow";
+    }
+    if (m.item_id === "latency.loss" && m.has_value) {
+      if (m.value >= 50) return "bad";
+      if (m.value > 0) return "warn";
+      return "ok";
+    }
+    if (m.unit === "Mbps" && m.has_value) return "speed";
+    if (String(m.item_id || "").startsWith("service.")) return "ok";
+    return "neutral";
+  }
+  return "neutral";
+}
+function metricPill(m, { compact = false } = {}) {
+  const cls = metricToneClass(m);
+  let text = formatValue(m);
+  if (m.status !== "success" && (text === "—" || !text)) {
+    text = statusName(m.status);
+  }
+  if (compact && m.status === "success" && m.has_value && Number.isFinite(m.value)) {
+    const decimals = m.unit === "%" ? (m.value % 1 === 0 ? 0 : 1) : 2;
+    text = Number(m.value.toFixed(decimals)).toString() + (m.unit ? " " + m.unit : "");
+  }
+  const { text: reason } = readableReason(m.message);
+  return el(
+    "span",
+    {
+      class: "val-pill " + cls,
+      title: reason || undefined,
+    },
+    ...withFlags(text),
+  );
+}
 function measurements(r) {
   const all = observations(r),
-    multi = (r.backends || []).length > 1,
+    nodesOrder = r.node_order || [],
+    selectedItems = r.selected_items || [],
+    backends = r.backends || [],
+    multi = backends.length > 1,
+    namesMap = labels(r),
     holder = el("div", {}),
+    inspector = el("div", { class: "matrix-inspector", hidden: true }),
     total = el("span", { class: "result-count", "aria-live": "polite" }),
     search = input("search", "search", "", { placeholder: t("按名称搜索") });
+
+  const canMatrix = nodesOrder.length > 1 && selectedItems.length > 0;
+  let viewMode = canMatrix ? "matrix" : "list";
+  let matrixFilter = "all"; // all | ok | fail
+  let matrixSortCol = -1; // -1: original, -2: name, >=0: metric col index
+  let matrixSortDir = 1;
+
   const where = select("where", [
     ["", t("所有后端")],
-    ...(r.backends || []).map((b) => [b, backendLabel(r, b)]),
+    ...backends.map((b) => [b, backendLabel(r, b)]),
   ]);
   const failure = select("failure", [
     ["", t("已选项目")],
@@ -581,15 +666,348 @@ function measurements(r) {
     ["restricted", t("受限")],
     ["missing", t("无结果")],
   ]);
-  const metric = select("metric", [["", t("全部指标")], ...labels(r).entries()]);
+  const metric = select("metric", [["", t("全部指标")], ...namesMap.entries()]);
   const order = select("order", [
     ["original", t("提交顺序")],
     ["name", t("节点名称")],
     ["asc", t("数值升序")],
     ["desc", t("数值降序")],
   ]);
+
+  const modeMatrixBtn = el(
+    "button",
+    {
+      type: "button",
+      class: "btn-sm",
+      "aria-pressed": String(viewMode === "matrix"),
+      onclick: () => setViewMode("matrix"),
+    },
+    icon("grid"),
+    t("矩阵视图"),
+  );
+  const modeListBtn = el(
+    "button",
+    {
+      type: "button",
+      class: "btn-sm",
+      "aria-pressed": String(viewMode === "list"),
+      onclick: () => setViewMode("list"),
+    },
+    icon("list"),
+    t("明细列表"),
+  );
+  const modeSwitch =
+    canMatrix &&
+    el(
+      "div",
+      { class: "segmented", role: "group", "aria-label": t("展示方式") },
+      modeMatrixBtn,
+      modeListBtn,
+    );
+
+  // Quick status pills for matrix view
+  const matrixFilterButtons = [];
+  const matrixQuickBar = el(
+    "div",
+    { class: "filter-pills", role: "group", "aria-label": t("快速筛选") },
+    [
+      ["all", t("全部节点")],
+      ["ok", t("全部成功")],
+      ["fail", t("含失败项")],
+    ].map(([val, label]) => {
+      const b = el(
+        "button",
+        {
+          type: "button",
+          class: "filter-pill",
+          "aria-pressed": String(val === matrixFilter),
+          onclick: () => {
+            matrixFilter = val;
+            for (const x of matrixFilterButtons)
+              x.btn.setAttribute("aria-pressed", String(x.val === matrixFilter));
+            page = 0;
+            redraw();
+          },
+        },
+        label,
+      );
+      matrixFilterButtons.push({ val, btn: b });
+      return b;
+    }),
+  );
+
+  const listOnlyControls = [
+    multi && field(t("执行位置"), where),
+    field(t("指标"), metric),
+    field(t("显示"), failure),
+    field(t("排序"), order),
+  ].filter(Boolean);
+
+  function setViewMode(mode) {
+    viewMode = mode;
+    modeMatrixBtn.setAttribute("aria-pressed", String(mode === "matrix"));
+    modeListBtn.setAttribute("aria-pressed", String(mode === "list"));
+    for (const c of listOnlyControls) c.hidden = mode === "matrix";
+    matrixQuickBar.hidden = mode !== "matrix";
+    inspector.hidden = true;
+    page = 0;
+    redraw();
+  }
+
+  // Build lookup for fast matrix rendering
+  const byKey = new Map(
+    all.map((m) => [JSON.stringify([m.node_id, m.backend_id, m.item_id]), m]),
+  );
+  const matrixCols = [];
+  for (const itemID of selectedItems) {
+    for (const b of backends) {
+      matrixCols.push({
+        itemID,
+        backendID: b,
+        label: namesMap.get(itemID) || itemID,
+        backend: multi ? backendLabel(r, b) : "",
+      });
+    }
+  }
+
   let page = 0;
-  function redraw() {
+  function redrawMatrix() {
+    inspector.hidden = true;
+    const term = search.value.trim().toLocaleLowerCase();
+    let nodeRows = nodesOrder.map((id, idx) => {
+      const name = r.node_names?.[id] || t("节点 {0}", idx + 1);
+      const proto = r.node_protocols?.[id] || "";
+      const cells = matrixCols.map(
+        (col) =>
+          byKey.get(JSON.stringify([id, col.backendID, col.itemID])) || {
+            node_id: id,
+            backend_id: col.backendID,
+            item_id: col.itemID,
+            status: "missing",
+          },
+      );
+      const hasFail = cells.some((m) =>
+        ["failed", "timeout", "restricted", "missing"].includes(m.status),
+      );
+      const allOk = cells.length > 0 && cells.every((m) => m.status === "success");
+      return { id, idx, name, proto, cells, hasFail, allOk };
+    });
+
+    nodeRows = nodeRows.filter(
+      (n) =>
+        n.name.toLocaleLowerCase().includes(term) &&
+        (matrixFilter === "all" ||
+          (matrixFilter === "ok" && n.allOk) ||
+          (matrixFilter === "fail" && n.hasFail)),
+    );
+
+    if (matrixSortCol === -2) {
+      nodeRows.sort((a, b) => a.name.localeCompare(b.name, "zh-CN") * matrixSortDir);
+    } else if (matrixSortCol >= 0) {
+      nodeRows.sort((a, b) => {
+        const ma = a.cells[matrixSortCol],
+          mb = b.cells[matrixSortCol];
+        const va = ma?.status === "success" && ma?.has_value ? ma.value : null;
+        const vb = mb?.status === "success" && mb?.has_value ? mb.value : null;
+        if (va === null && vb === null) return 0;
+        if (va === null) return 1;
+        if (vb === null) return -1;
+        return (va - vb) * matrixSortDir;
+      });
+    }
+
+    const size = 50,
+      last = Math.max(0, Math.ceil(nodeRows.length / size) - 1);
+    page = Math.min(page, last);
+    const slice = nodeRows.slice(page * size, (page + 1) * size);
+    total.textContent = t("共 {0} 个节点", nodeRows.length);
+
+    if (!slice.length) {
+      holder.replaceChildren(empty(t("没有符合条件的观测。")));
+      return;
+    }
+
+    const toggleSort = (colIdx) => {
+      if (matrixSortCol === colIdx) {
+        if (matrixSortDir === 1) matrixSortDir = -1;
+        else {
+          matrixSortCol = -1;
+          matrixSortDir = 1;
+        }
+      } else {
+        matrixSortCol = colIdx;
+        matrixSortDir = 1;
+      }
+      redraw();
+    };
+
+    const sortArrow = (colIdx) =>
+      matrixSortCol === colIdx ? (matrixSortDir === 1 ? " ↑" : " ↓") : "";
+
+    const headRow = el(
+      "tr",
+      {},
+      el("th", { scope: "col", class: "col-idx nowrap" }, "#"),
+      el(
+        "th",
+        { scope: "col", class: "col-node sticky-col" },
+        el(
+          "button",
+          {
+            type: "button",
+            class: "th-sort",
+            onclick: () => toggleSort(-2),
+          },
+          t("节点"),
+          sortArrow(-2),
+        ),
+      ),
+      matrixCols.map((col, ci) =>
+        el(
+          "th",
+          { scope: "col", class: "col-metric nowrap" },
+          el(
+            "button",
+            {
+              type: "button",
+              class: "th-sort",
+              onclick: () => toggleSort(ci),
+            },
+            col.label,
+            sortArrow(ci),
+            col.backend && el("small", { class: "th-sub" }, col.backend),
+          ),
+        ),
+      ),
+    );
+
+    const okTotals = matrixCols.map(() => 0);
+    const bodyRows = slice.map((nr) => {
+      const tds = nr.cells.map((m, ci) => {
+        if (m.status === "success") okTotals[ci]++;
+        const { text: reason, raw } = readableReason(m.message);
+        const pill = metricPill(m, { compact: true });
+        const clickable = Boolean(reason);
+        if (clickable) {
+          pill.classList.add("has-detail");
+          pill.setAttribute("tabindex", "0");
+          pill.setAttribute("role", "button");
+          const showDetail = () => {
+            inspector.replaceChildren(
+              el(
+                "div",
+                { class: "inspector-head" },
+                el(
+                  "span",
+                  { class: "node-name" },
+                  ...withFlags(nr.name),
+                  el("small", {}, " · " + matrixCols[ci].label),
+                ),
+                el(
+                  "button",
+                  {
+                    type: "button",
+                    class: "icon-button",
+                    "aria-label": t("关闭提示"),
+                    onclick: () => (inspector.hidden = true),
+                  },
+                  icon("close"),
+                ),
+              ),
+              el("p", { class: "inspector-text" }, reason),
+              raw && el("code", {}, raw),
+            );
+            inspector.hidden = false;
+          };
+          pill.addEventListener("click", showDetail);
+          pill.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              showDetail();
+            }
+          });
+        }
+        return el("td", { class: "col-metric nowrap" }, pill);
+      });
+      return el(
+        "tr",
+        { class: nr.hasFail ? "row-has-fail" : "" },
+        el("td", { class: "col-idx nowrap muted" }, String(nr.idx + 1).padStart(2, "0")),
+        el(
+          "td",
+          { class: "col-node sticky-col" },
+          el(
+            "span",
+            { class: "node-name" },
+            ...withFlags(nr.name),
+            nr.proto && el("span", { class: "proto-tag" }, nr.proto.toUpperCase()),
+          ),
+        ),
+        ...tds,
+      );
+    });
+
+    const summaryRow = el(
+      "tr",
+      { class: "matrix-summary" },
+      el("td", { class: "col-idx" }),
+      el("td", { class: "col-node sticky-col" }, t("本页成功率")),
+      okTotals.map((ok, ci) => {
+        const pct = slice.length ? (100 * ok) / slice.length : 0;
+        const toneCls = pct >= 80 ? "ok" : pct >= 50 ? "warn" : "bad";
+        const bar = el("i");
+        bar.style.width = pct.toFixed(1) + "%";
+        return el(
+          "td",
+          { class: "col-metric nowrap" },
+          el(
+            "div",
+            { class: "rate-cell " + toneCls },
+            el("strong", {}, pct.toFixed(1) + "%"),
+            el("span", { class: "rate-bar", "aria-hidden": "true" }, bar),
+          ),
+        );
+      }),
+    );
+
+    holder.replaceChildren(
+      el(
+        "div",
+        { class: "table-wrap matrix-wrap" },
+        el(
+          "table",
+          { class: "matrix-table" },
+          el("thead", {}, headRow),
+          el("tbody", {}, ...bodyRows),
+          el("tfoot", {}, summaryRow),
+        ),
+      ),
+    );
+
+    if (last) {
+      const prev = btn(t("上一页"), () => {
+          page--;
+          redraw();
+        }),
+        next = btn(t("下一页"), () => {
+          page++;
+          redraw();
+        });
+      prev.disabled = page === 0;
+      next.disabled = page === last;
+      holder.append(
+        el(
+          "div",
+          { class: "actions pager" },
+          prev,
+          el("small", {}, page + 1 + " / " + (last + 1)),
+          next,
+        ),
+      );
+    }
+  }
+
+  function redrawList() {
     let rows = all.filter(
       (m) =>
         m.name.toLowerCase().includes(search.value.toLowerCase()) &&
@@ -630,20 +1048,12 @@ function measurements(r) {
                 el("span", { class: "node-name" }, ...withFlags(m.name)),
                 multi && backendLabel(r, m.backend_id),
                 m.label,
-                el(
-                  "span",
-                  {
-                    class:
-                      "metric-value" +
-                      (["failed", "timeout"].includes(m.status) ? " bad" : ""),
-                  },
-                  ...withFlags(formatValue(m)),
-                ),
+                metricPill(m),
                 badge(m.status),
                 reasonCell(m),
               ].filter((c) => c !== false),
             ),
-            { nowrap: multi ? [1, 2, 4] : [1, 3] },
+            { nowrap: multi ? [1, 2, 3, 4] : [1, 2, 3] },
           )
         : empty(t("没有符合条件的观测。")),
     );
@@ -669,25 +1079,33 @@ function measurements(r) {
       );
     }
   }
+
+  function redraw() {
+    if (viewMode === "matrix") redrawMatrix();
+    else redrawList();
+  }
+
   for (const n of [search, where, failure, metric, order])
     n.addEventListener("input", () => {
       page = 0;
       redraw();
     });
+  for (const c of listOnlyControls) c.hidden = viewMode === "matrix";
+  matrixQuickBar.hidden = viewMode !== "matrix";
   redraw();
+
   return panel(
     null,
-    sectionHead([t("节点观测"), "activity", "blue"]),
+    sectionHead([t("节点观测"), "activity", "blue"], null, modeSwitch),
     el(
       "div",
       { class: "filters" },
       field(t("节点"), search),
-      multi && field(t("执行位置"), where),
-      field(t("指标"), metric),
-      field(t("显示"), failure),
-      field(t("排序"), order),
+      matrixQuickBar,
+      ...listOnlyControls,
     ),
     total,
+    inspector,
     holder,
   );
 }
@@ -829,33 +1247,177 @@ async function comparison(result, signal) {
     view,
   );
 }
+function formatDurationNs(ns) {
+  const sec = ns / 1e9;
+  if (!Number.isFinite(sec) || sec <= 0) return "";
+  if (sec < 1) return Math.round(sec * 1000) + " ms";
+  return sec.toFixed(2) + " s";
+}
+function svgEl(tag, attrs = {}) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v !== undefined && v !== null) node.setAttribute(k, String(v));
+  }
+  return node;
+}
 function speedReadout(m) {
   const upload = m.item_id === "bandwidth.upload";
   const valid =
     m.status === "success" && m.has_value && Number.isFinite(m.value);
   const samples = valid ? m.samples || [] : [];
   const peak = samples.reduce((p, s) => Math.max(p, s.value), 0);
-  let previous = 0;
-  const bars = samples.map((s) => {
-    const width = Math.max(0, s.offset - previous);
-    previous = s.offset;
-    const b = el("i", {
-      title: (s.offset / 1e9).toFixed(2) + " s · " + numeric(s.value) + " Mbps",
+  const totalNs = samples.length ? samples[samples.length - 1].offset : 0;
+  const durText = formatDurationNs(totalNs);
+
+  const defaultSummary = samples.length
+    ? t("峰值") + " " + peak.toFixed(2) + " Mbps"
+    : t("无速率样本");
+  const footLeft = el("span", { class: "speed-foot-main" }, defaultSummary);
+
+  let chart = null;
+  if (samples.length === 1) {
+    const gauge = el("i");
+    gauge.style.width = "100%";
+    chart = el(
+      "div",
+      { class: "speed-single-gauge", "aria-label": t("分段速率") },
+      el("div", { class: "speed-gauge-track" }, gauge),
+    );
+  } else if (samples.length > 1) {
+    const W = 400,
+      H = 74,
+      padY = 6;
+    const gradId =
+      "spg-" + (upload ? "u" : "d") + "-" + Math.random().toString(36).slice(2, 8);
+    const svg = svgEl("svg", {
+      viewBox: `0 0 ${W} ${H}`,
+      class: "speed-chart-svg",
+      preserveAspectRatio: "none",
+      role: "img",
+      "aria-label": t("分段速率"),
     });
-    b.style.flexGrow = String(width);
-    b.style.height =
-      (peak && s.value > 0 ? Math.max(3, (100 * s.value) / peak) : 0) + "%";
-    if (s.value > 0) b.className = "sample-value";
-    return b;
-  });
+    const defs = svgEl("defs");
+    const grad = svgEl("linearGradient", {
+      id: gradId,
+      x1: "0",
+      y1: "0",
+      x2: "0",
+      y2: "1",
+    });
+    grad.append(
+      svgEl("stop", { offset: "0%", "stop-color": "currentColor", "stop-opacity": "0.52" }),
+      svgEl("stop", { offset: "100%", "stop-color": "currentColor", "stop-opacity": "0.06" }),
+    );
+    defs.append(grad);
+    svg.append(defs);
+
+    // Subtle mid reference line + average dashed line
+    const baseY = H - 2;
+    const plotH = H - padY - 4;
+    svg.append(
+      svgEl("line", {
+        x1: 0,
+        y1: (padY + plotH / 2).toFixed(1),
+        x2: W,
+        y2: (padY + plotH / 2).toFixed(1),
+        class: "speed-grid-line",
+      }),
+    );
+    if (peak > 0 && valid && m.value > 0) {
+      const avgY = baseY - (plotH * m.value) / peak;
+      svg.append(
+        svgEl("line", {
+          x1: 0,
+          y1: avgY.toFixed(1),
+          x2: W,
+          y2: avgY.toFixed(1),
+          class: "speed-avg-line",
+        }),
+      );
+    }
+
+    let previous = 0;
+    const end = totalNs > 0 ? totalNs : samples.length;
+    samples.forEach((s, i) => {
+      const x0 =
+        totalNs > 0 ? (previous / end) * W : (i / samples.length) * W;
+      const x1 =
+        totalNs > 0 ? (s.offset / end) * W : ((i + 1) / samples.length) * W;
+      previous = s.offset;
+      const gap = samples.length > 24 ? 1.5 : 3;
+      const bw = Math.max(2, x1 - x0 - gap);
+      const bh = peak > 0 && s.value > 0 ? Math.max(4, (plotH * s.value) / peak) : 0;
+      const by = baseY - bh;
+      const g = svgEl("g", { class: "speed-bar-group" });
+      if (bh > 0) {
+        g.append(
+          svgEl("rect", {
+            x: (x0 + gap / 2).toFixed(1),
+            y: by.toFixed(1),
+            width: bw.toFixed(1),
+            height: bh.toFixed(1),
+            rx: 2.5,
+            fill: `url(#${gradId})`,
+            class: "speed-bar-fill",
+          }),
+          svgEl("rect", {
+            x: (x0 + gap / 2).toFixed(1),
+            y: by.toFixed(1),
+            width: bw.toFixed(1),
+            height: Math.min(3, bh).toFixed(1),
+            rx: 1.5,
+            fill: "currentColor",
+          }),
+        );
+      }
+      // Invisible full-height hit target for smooth hover readout
+      const hit = svgEl("rect", {
+        x: x0.toFixed(1),
+        y: 0,
+        width: Math.max(4, x1 - x0).toFixed(1),
+        height: H,
+        fill: "transparent",
+      });
+      const tip = (s.offset / 1e9).toFixed(2) + " s · " + numeric(s.value) + " Mbps";
+      const titleEl = svgEl("title");
+      titleEl.textContent = tip;
+      hit.append(titleEl);
+      g.append(hit);
+      g.addEventListener("mouseenter", () => {
+        footLeft.textContent = tip;
+        footLeft.classList.add("active");
+      });
+      g.addEventListener("mouseleave", () => {
+        footLeft.textContent = defaultSummary;
+        footLeft.classList.remove("active");
+      });
+      svg.append(g);
+    });
+    svg.append(
+      svgEl("line", {
+        x1: 0,
+        y1: baseY,
+        x2: W,
+        y2: baseY,
+        class: "speed-base-line",
+      }),
+    );
+    chart = el("div", { class: "speed-chart-box" }, svg);
+  }
+
   return el(
     "div",
     { class: "speed-readout" + (upload ? " upload" : "") },
     el(
-      "h3",
-      {},
-      chipIcon(upload ? "upload" : "download", upload ? "violet" : "cyan"),
-      upload ? t("平均上传") : t("平均下载"),
+      "div",
+      { class: "speed-head" },
+      el(
+        "h3",
+        {},
+        chipIcon(upload ? "upload" : "download", upload ? "violet" : "cyan"),
+        upload ? t("平均上传") : t("平均下载"),
+      ),
+      durText && el("span", { class: "speed-dur" }, durText),
     ),
     el(
       "div",
@@ -863,22 +1425,168 @@ function speedReadout(m) {
       valid ? m.value.toFixed(2) : statusName(m.status),
       valid && el("small", {}, "Mbps"),
     ),
-    samples.length
-      ? el("div", { class: "speed-windows", "aria-label": t("分段速率") }, bars)
-      : null,
+    chart,
     el(
       "small",
-      {},
-      el(
-        "span",
-        {},
-        samples.length
-          ? t("峰值") + " " + peak.toFixed(2) + " Mbps"
-          : t("无速率样本"),
-      ),
-      samples.length > 0 && el("span", {}, t(samples.length === 1 ? "1 段采样" : "{0} 段采样", samples.length)),
+      { class: "speed-foot" },
+      footLeft,
+      samples.length > 0 &&
+        el(
+          "span",
+          {},
+          t(samples.length === 1 ? "1 段采样" : "{0} 段采样", samples.length),
+        ),
     ),
   );
+}
+async function copyPNG(href) {
+  if (!navigator.clipboard || typeof ClipboardItem === "undefined") {
+    show(t("当前浏览器不支持直接复制图片，请点击下载 PNG。"), true);
+    return;
+  }
+  const res = await fetch(href, { credentials: "same-origin" });
+  if (!res.ok) throw Error(t("无法获取报告图，请重试。"));
+  const blob = await res.blob();
+  await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+  show(t("已复制报告图到剪贴板。"));
+}
+function openLightbox({ getSrc, getDownload, count, getPage, setPage }) {
+  let zoomed = false;
+  const img = el("img", {
+    src: getSrc(),
+    alt: t("节点检测报告图"),
+    class: "lightbox-img",
+  });
+  const pageText = el("span", { class: "lightbox-page" });
+  const prevBtn = el(
+    "button",
+    {
+      type: "button",
+      class: "secondary btn-sm",
+      onclick: () => {
+        if (getPage() > 1) {
+          setPage(getPage() - 1);
+          sync();
+        }
+      },
+    },
+    icon("back"),
+    t("上一页"),
+  );
+  const nextBtn = el(
+    "button",
+    {
+      type: "button",
+      class: "secondary btn-sm",
+      onclick: () => {
+        if (getPage() < count) {
+          setPage(getPage() + 1);
+          sync();
+        }
+      },
+    },
+    t("下一页"),
+    icon("chevron"),
+  );
+  const dlLink = el(
+    "a",
+    { class: "secondary btn-sm", href: getSrc(), download: getDownload() },
+    icon("download"),
+    t("下载 PNG"),
+  );
+  const rawLink = el(
+    "a",
+    {
+      class: "secondary btn-sm",
+      href: getSrc(),
+      target: "_blank",
+      rel: "noopener",
+    },
+    icon("external"),
+    t("新窗口打开"),
+  );
+  const copyBtn = btn(
+    t("复制图片"),
+    () => copyPNG(getSrc()),
+    "secondary btn-sm",
+    "copy",
+  );
+  const closeBtn = el(
+    "button",
+    {
+      type: "button",
+      class: "icon-button lightbox-close",
+      "aria-label": t("关闭预览"),
+      onclick: close,
+    },
+    icon("close"),
+  );
+  const stage = el(
+    "div",
+    {
+      class: "lightbox-stage",
+      onclick: (e) => {
+        if (e.target === stage) close();
+      },
+    },
+    img,
+  );
+  img.addEventListener("click", () => {
+    zoomed = !zoomed;
+    img.classList.toggle("zoomed", zoomed);
+  });
+  function sync() {
+    img.src = getSrc();
+    dlLink.href = getSrc();
+    dlLink.download = getDownload();
+    rawLink.href = getSrc();
+    pageText.textContent = getPage() + " / " + count;
+    prevBtn.disabled = getPage() <= 1;
+    nextBtn.disabled = getPage() >= count;
+  }
+  const dialog = el(
+    "div",
+    {
+      class: "lightbox-backdrop",
+      role: "dialog",
+      "aria-modal": "true",
+      "aria-label": t("查看报告原图"),
+      onclick: (e) => {
+        if (e.target === dialog) close();
+      },
+    },
+    el(
+      "div",
+      { class: "lightbox-bar" },
+      el(
+        "div",
+        { class: "actions" },
+        count > 1 && prevBtn,
+        count > 1 && pageText,
+        count > 1 && nextBtn,
+      ),
+      el("div", { class: "actions" }, copyBtn, dlLink, rawLink, closeBtn),
+    ),
+    stage,
+  );
+  function onKey(e) {
+    if (e.key === "Escape") close();
+    else if (e.key === "ArrowLeft" && count > 1 && getPage() > 1) {
+      setPage(getPage() - 1);
+      sync();
+    } else if (e.key === "ArrowRight" && count > 1 && getPage() < count) {
+      setPage(getPage() + 1);
+      sync();
+    }
+  }
+  function close() {
+    document.removeEventListener("keydown", onKey);
+    dialog.remove();
+  }
+  document.addEventListener("keydown", onKey);
+  sync();
+  document.body.append(dialog);
+  closeBtn.focus();
 }
 export async function detail(id, status, signal, number) {
   const path = "/v1/tasks/" + enc(id);
@@ -974,20 +1682,12 @@ export async function detail(id, status, signal, number) {
         .map((m) => m.node_id),
     );
   const okCount = all.filter((m) => m.status === "success").length;
-  const count = Math.max(1, Math.ceil(keys.length / 50));
   const single = keys.length === 1 && result.backends?.length === 1;
   const speeds = single
     ? all.filter((m) =>
         ["bandwidth.download", "bandwidth.upload"].includes(m.item_id),
       )
     : [];
-  const selected = select(
-    "page",
-    Array.from({ length: count }, (_, i) => [
-      String(i + 1),
-      i + 1 + " / " + count,
-    ]),
-  );
   const stamp = (result.created_at || status.created_at || "")
     .slice(0, 19)
     .replace(/:/g, "-")
@@ -998,11 +1698,17 @@ export async function detail(id, status, signal, number) {
     "a",
     {
       class: "secondary btn-sm",
-      href: downloadPath + "/image.png?page=1&page_size=50",
-      download: filename + "-1.png",
+      href: downloadPath + "/image.png",
+      download: filename + ".png",
     },
     icon("image"),
     t("下载 PNG"),
+  );
+  const copyImgBtn = btn(
+    t("复制图片"),
+    () => copyPNG(png.href),
+    "secondary btn-sm",
+    "copy",
   );
   const json = el(
     "a",
@@ -1049,17 +1755,23 @@ export async function detail(id, status, signal, number) {
       rel: "noopener",
       class: "result-image-link",
       "aria-label": t("查看报告原图"),
-      title: t("查看报告原图"),
+      title: t("点击放大查看原图"),
+      onclick: (e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0)
+          return;
+        e.preventDefault();
+        openLightbox({
+          getSrc: () => png.href,
+          getDownload: () => png.download,
+          count: 1,
+          getPage: () => 1,
+          setPage: () => {},
+        });
+      },
     },
     image,
+    el("span", { class: "zoom-hint", "aria-hidden": "true" }, icon("zoom"), t("点击放大")),
   );
-  selected.onchange = () => {
-    png.href =
-      downloadPath + "/image.png?page=" + selected.value + "&page_size=50";
-    png.download = filename + "-" + selected.value + ".png";
-    fullSize.href = png.href;
-    image.src = png.href;
-  };
   const compareBox = el("div", {});
   const disclosure = el(
     "details",
@@ -1088,6 +1800,65 @@ export async function detail(id, status, signal, number) {
   );
   const canvas = el("div", { class: "sheet-canvas" }, fullSize, imageIssue);
   const rate = all.length ? Math.round((100 * okCount) / all.length) : 0;
+  const rateTone = !all.length
+    ? ""
+    : rate >= 80
+      ? "ok"
+      : rate >= 50
+        ? "warn"
+        : "bad";
+  const rateColor = !all.length
+    ? "slate"
+    : rate >= 80
+      ? "green"
+      : rate >= 50
+        ? "orange"
+        : "red";
+
+  const backendPanel =
+    result.backend_runs?.length > 0 &&
+    panel(
+      null,
+      sectionHead([t("各后端执行情况"), "server", "green"]),
+      table(
+        [t("后端"), t("状态"), t("执行次数"), t("失败原因")],
+        result.backend_runs.map((run) => [
+          backendLabel(result, run.backend_id),
+          badge(run.state),
+          run.attempt,
+          run.failure?.message || run.failure?.code || "—",
+        ]),
+        { nowrap: [0, 1, 2] },
+      ),
+    );
+
+  const infoPanel = panel(
+    null,
+    sectionHead([t("报告信息"), "info", "slate"]),
+    el(
+      "dl",
+      { class: "kv" },
+      el("dt", {}, t("提交时间")),
+      el("dd", {}, shortDate(result.created_at || status.created_at)),
+      el("dt", {}, t("最近更新")),
+      el("dd", {}, shortDate(status.updated_at)),
+      result.measurements?.[0]?.tested_at && [
+        el("dt", {}, t("采样时间")),
+        el("dd", {}, shortDate(result.measurements[0].tested_at)),
+      ],
+      el("dt", {}, t("执行后端")),
+      el(
+        "dd",
+        {},
+        (result.backends || []).map((b) => backendLabel(result, b)).join("、") ||
+          "—",
+      ),
+      el("dt", {}, t("资源空间")),
+      el("dd", {}, groupLabel(result.group_id || "")),
+    ),
+    disclosure,
+  );
+
   return [
     head(
       t("检测报告"),
@@ -1114,8 +1885,9 @@ export async function detail(id, status, signal, number) {
         okCount + " / " + all.length,
         {
           icon: "ok",
-          color: "green",
-          tone: all.length && okCount === all.length ? "ok" : "",
+          color: rateColor,
+          tone: rateTone,
+          progress: all.length ? rate : undefined,
         },
       ),
       stat(t("含失败项的节点"), failed.size, null, {
@@ -1145,7 +1917,7 @@ export async function detail(id, status, signal, number) {
         el(
           "div",
           { class: "actions" },
-          count > 1 && field(t("报告页"), selected),
+          copyImgBtn,
           png,
           json,
         ),
@@ -1157,52 +1929,14 @@ export async function detail(id, status, signal, number) {
         ? el(
             "details",
             { class: "sheet-expand" },
-            el("summary", {}, t("查看完整报告图")),
+            el("summary", {}, icon("image"), t("查看完整报告图")),
             canvas,
           )
         : null,
     ),
     measurements(result),
-    result.backend_runs?.length > 0 &&
-      panel(
-        null,
-        sectionHead([t("各后端执行情况"), "server", "green"]),
-        table(
-          [t("后端"), t("状态"), t("执行次数"), t("失败原因")],
-          result.backend_runs.map((run) => [
-            backendLabel(result, run.backend_id),
-            badge(run.state),
-            run.attempt,
-            run.failure?.message || run.failure?.code || "—",
-          ]),
-          { nowrap: [0, 1, 2] },
-        ),
-      ),
-    panel(
-      null,
-      sectionHead([t("报告信息"), "info", "slate"]),
-      el(
-        "dl",
-        { class: "kv" },
-        el("dt", {}, t("提交时间")),
-        el("dd", {}, shortDate(result.created_at || status.created_at)),
-        el("dt", {}, t("最近更新")),
-        el("dd", {}, shortDate(status.updated_at)),
-        result.measurements?.[0]?.tested_at && [
-          el("dt", {}, t("采样时间")),
-          el("dd", {}, shortDate(result.measurements[0].tested_at)),
-        ],
-        el("dt", {}, t("执行后端")),
-        el(
-          "dd",
-          {},
-          (result.backends || []).map((b) => backendLabel(result, b)).join("、") ||
-            "—",
-        ),
-        el("dt", {}, t("资源空间")),
-        el("dd", {}, groupLabel(result.group_id || "")),
-      ),
-      disclosure,
-    ),
+    backendPanel
+      ? el("div", { class: "report-meta-grid" }, backendPanel, infoPanel)
+      : infoPanel,
   ];
 }

@@ -130,8 +130,10 @@ def main():
     portrait.resize((384,384),Image.Resampling.LANCZOS).save(WEB/"shione.png", optimize=True)
     MASTER.parent.mkdir(parents=True, exist_ok=True)
     image.save(MASTER, optimize=True)
-    for size, path in [(180, WEB/"touch-icon.png"), (64, WEB/"mark.png"), (48, REPORT/"mark.png"), (112, REPORT/"portrait.png")]:
+    for size, path in [(180, WEB/"touch-icon.png"), (64, WEB/"mark.png")]:
         image.resize((size, size), Image.Resampling.LANCZOS).save(path, optimize=True)
+    for size, path in [(44, REPORT/"mark.png"), (104, REPORT/"portrait.png")]:
+        portrait.resize((size, size), Image.Resampling.LANCZOS).save(path, optimize=True)
     wave.save(WEB/"favicon.ico", sizes=[(16,16), (32,32), (48,48)])
 
 if __name__ == "__main__":

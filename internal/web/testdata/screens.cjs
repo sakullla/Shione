@@ -67,7 +67,10 @@ async function runTask(page, speed) {
 }
 
 (async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath: process.env.TIDEECHO_CHROME || undefined,
+  });
   try {
     const desk = await browser.newContext({
       viewport: { width: 1440, height: 900 },

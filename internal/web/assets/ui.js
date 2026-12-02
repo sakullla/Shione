@@ -79,6 +79,11 @@ const paths = {
   save: "M5 4h11l3 3v13H5z M8 4v5h7V4 M8 20v-6h8v6",
   logout: "M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3 M10 17l5-5-5-5 M15 12H4",
   spark: "M12 3l2 5.5L19.5 10 14 12l-2 6-2-6-5.5-2L10 8.5z",
+  copy: "M9 9h10v11H9z M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
+  zoom: "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z M21 21l-4.35-4.35 M11 8v6 M8 11h6",
+  grid: "M3 5h18v14H3z M3 10h18 M9 5v14 M15 5v14",
+  list: "M8 6h13 M8 12h13 M8 18h13 M3.5 6h.01 M3.5 12h.01 M3.5 18h.01",
+  external: "M14 4h6v6 M10 14L20 4 M18 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h6",
 };
 export function icon(name, cls = "icon") {
   const ns = "http://www.w3.org/2000/svg",
@@ -418,9 +423,20 @@ export function table(cols, rows, { nowrap = [] } = {}) {
     ),
   );
 }
-// stat(label, value, caption, {icon, color, tone})
-export const stat = (label, value, caption, opts = {}) =>
-  el(
+// stat(label, value, caption, {icon, color, tone, progress})
+export const stat = (label, value, caption, opts = {}) => {
+  const bar =
+    Number.isFinite(opts.progress) &&
+    el(
+      "div",
+      { class: "stat-progress", "aria-hidden": "true" },
+      (() => {
+        const fill = el("i");
+        fill.style.width = Math.max(0, Math.min(100, opts.progress)) + "%";
+        return fill;
+      })(),
+    );
+  return el(
     "div",
     {
       class: "stat" + (opts.tone ? " " + opts.tone : ""),
@@ -433,8 +449,10 @@ export const stat = (label, value, caption, opts = {}) =>
       opts.icon && chipIcon(opts.icon, opts.color),
     ),
     el("strong", {}, value),
+    bar,
     caption && el("small", {}, caption),
   );
+};
 export function listRow(main, sub, ...end) {
   let lead = null;
   if (main && typeof main === "object" && !(main instanceof Node)) {

@@ -124,6 +124,7 @@ var enDict = map[string]string{
 	"失败 %d · 跳过 %d":         "%d failed · %d skipped",
 	"节点 %d · 成功 %d · 失败 %d": "Nodes %d · %d ok · %d failed",
 	"🏁 测试已结束":               "🏁 Test finished",
+	"%d 个节点":                "%d nodes",
 	"%d 个节点 · 第 %d/%d 页":    "%d nodes · page %d/%d",
 	"测试 %s":                 "Test %s",
 	"总计 %s":                 "Total %s",

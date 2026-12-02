@@ -185,3 +185,29 @@ func TestHomeAndTaskListNavigateInPlace(t *testing.T) {
 		t.Fatalf("navigation sent messages or lost the card: %+v", c)
 	}
 }
+
+func TestButtonStylesReflectActionSemantics(t *testing.T) {
+	e := newBotEnv(t, false)
+	e.send(200, nativeYAML)
+	preview := e.api.cardAt(t, 200, 0)
+	if got := findButton(t, preview, "▶️ 开始测试").Style; got != "success" {
+		t.Fatalf("start button style = %q, want success", got)
+	}
+	if got := findButton(t, preview, "⚡ 轻量检查").Style; got != "primary" {
+		t.Fatalf("light button style = %q, want primary", got)
+	}
+	if got := findButton(t, preview, "🔍 筛选").Style; got != "" {
+		t.Fatalf("filter button style = %q, want neutral empty", got)
+	}
+	e.click(t, 200, preview, "☑️ 检测项")
+	items := e.api.cardAt(t, 200, 0)
+	if got := findButton(t, items, "清空").Style; got != "danger" {
+		t.Fatalf("clear button style = %q, want danger", got)
+	}
+	if got := findButton(t, items, "✔️ 完成").Style; got != "success" {
+		t.Fatalf("done button style = %q, want success", got)
+	}
+	if got := findButton(t, items, "✅ TCP 延迟").Style; got != "success" {
+		t.Fatalf("selected item style = %q, want success", got)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"github.com/tideecho/tideecho/internal/control"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/report"
 )
 
 // itemsPerPage is the number of item toggles on one page of the items card.
@@ -295,7 +296,7 @@ func (b *Bot) previewCard(ctx context.Context, s *session, p control.Preview, pr
 	}
 	if b.cfg.MiniAppName != "" && s.Launch != "" {
 		if name, err := b.botName(ctx); err == nil {
-			keys = append(keys, []button{{Text: tr(s.lang, "📱 在工作台继续"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=launch_" + s.Launch}})
+			keys = append(keys, []button{{Text: tr(s.lang, "📱 在工作台继续"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=launch_" + s.Launch, Style: "primary"}})
 		}
 	}
 	msg, err := b.show(ctx, s, text, keys)
@@ -552,7 +553,8 @@ func (b *Bot) pagesCard(ctx context.Context, s *session, id string, offset int) 
 	if err != nil {
 		return err
 	}
-	total := model.NewPage(0, b.cfg.PageSize, len(res.NodeOrder)).TotalPages
+	size := report.EffectivePageSize(b.cfg.PageSize, len(res.NodeOrder))
+	total := model.NewPage(0, size, len(res.NodeOrder)).TotalPages
 	if total == 1 {
 		return b.sendSinglePage(ctx, s, id, 1)
 	}

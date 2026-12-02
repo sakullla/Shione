@@ -25,7 +25,8 @@ const (
 
 // Options controls pagination and the report header.
 type Options struct {
-	// PageSize is the maximum number of nodes on one image. Zero uses 50.
+	// PageSize is the maximum number of nodes on one image. Zero or negative
+	// renders all nodes onto a single unpaginated image.
 	PageSize int
 	// Title overrides the default report title.
 	Title string
@@ -33,12 +34,16 @@ type Options struct {
 	Now time.Time
 }
 
-const defaultPageSize = 50
+// EffectivePageSize returns the node count per page. Zero or negative disables
+// pagination so all nodes render onto a single image.
+func EffectivePageSize(pageSize, total int) int {
+	if pageSize > 0 {
+		return pageSize
+	}
+	return max(1, total)
+}
 
 func normalized(opts Options) Options {
-	if opts.PageSize <= 0 {
-		opts.PageSize = defaultPageSize
-	}
 	if strings.TrimSpace(opts.Title) == "" {
 		opts.Title = "汐音测试报告"
 	}
@@ -64,9 +69,10 @@ type Line struct {
 func BuildViews(result model.ResultSet, opts Options) []model.ReportView {
 	opts = normalized(opts)
 	total := len(result.NodeOrder)
+	size := EffectivePageSize(opts.PageSize, total)
 	views := make([]model.ReportView, 0, 1)
 	for index := 0; ; index++ {
-		page := model.NewPage(index, opts.PageSize, total)
+		page := model.NewPage(index, size, total)
 		views = append(views, BuildView(result, page, opts))
 		if index+1 >= page.TotalPages {
 			break

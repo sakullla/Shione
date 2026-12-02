@@ -40,6 +40,11 @@ func TestEmbeddedFontRendersChinese(t *testing.T) {
 	if face.measure("节点报告", 16) <= 0 {
 		t.Fatal("measure returned no advance for Chinese text")
 	}
+	regMask := face.maskW(han, 28, weightRegular)
+	boldMask := face.maskW(han, 28, weightBold)
+	if ink(boldMask) <= ink(regMask) {
+		t.Fatalf("expected Bold variable weight to have more ink than Regular: bold=%d regular=%d", ink(boldMask), ink(regMask))
+	}
 }
 
 func TestDisplayValueKeepsUnitsAndZero(t *testing.T) {
@@ -400,4 +405,48 @@ func TestUnlockCellUsesOnlyProductRegion(t *testing.T) {
 	if got := m.UnlockSummary(); got != "解锁 🇯🇵 JP" {
 		t.Fatal(got)
 	}
+}
+
+func TestUnpaginatedLargeNodeSetRendersSinglePNG(t *testing.T) {
+	result := sampleResult()
+	result.NodeOrder = nil
+	result.NodeNames = map[string]string{}
+	result.NodeProtocols = map[string]string{}
+	result.Measurements = nil
+	const totalNodes = 300
+	for i := 0; i < totalNodes; i++ {
+		id := fmt.Sprintf("node-%03d", i)
+		result.NodeOrder = append(result.NodeOrder, id)
+		result.NodeNames[id] = fmt.Sprintf("🇭🇰 香港 %03d", i+1)
+		result.NodeProtocols[id] = "vless"
+		for _, itemID := range result.SelectedItems {
+			result.Measurements = append(result.Measurements, model.Measurement{
+				TaskID: result.TaskID, NodeID: id, BackendID: "b1", ItemID: itemID,
+				Kind: model.MetricLatency, Unit: model.UnitMillisecond,
+				Status: model.StatusSuccess, HasValue: true, Value: float64(20 + i%300),
+			})
+		}
+	}
+	// Default PageSize (0) renders all nodes into a single unpaginated PNG.
+	start := time.Now()
+	pages, err := RenderPages(result, Options{})
+	if err != nil {
+		t.Fatalf("render 300 nodes: %v", err)
+	}
+	if len(pages) != 1 || pages[0].Total != 1 || pages[0].NodeCount != totalNodes {
+		t.Fatalf("pages = %d (total=%d nodes=%d), want 1 unpaginated page with %d nodes",
+			len(pages), pages[0].Total, pages[0].NodeCount, totalNodes)
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(pages[0].PNG))
+	if err != nil {
+		t.Fatalf("decode config: %v", err)
+	}
+	if cfg.Height < totalNodes*40 {
+		t.Fatalf("tall PNG height = %d, expected >= %d", cfg.Height, totalNodes*40)
+	}
+	if _, err := png.Decode(bytes.NewReader(pages[0].PNG)); err != nil {
+		t.Fatalf("decode full tall PNG: %v", err)
+	}
+	t.Logf("300-node single PNG: %dx%d, %.1f KiB, rendered in %v",
+		cfg.Width, cfg.Height, float64(len(pages[0].PNG))/1024.0, time.Since(start))
 }

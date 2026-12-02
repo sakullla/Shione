@@ -496,8 +496,21 @@ window.addEventListener("tide-groups", async () => {
 const root = document.documentElement;
 function paintTheme() {
   const dark = root.dataset.theme === "dark";
+  let saved = null;
+  try {
+    saved = localStorage.getItem("tide-theme");
+  } catch {}
+  const native =
+    mini && !saved && typeof window.__applyTelegramTheme === "function"
+      ? window.__applyTelegramTheme(true)
+      : (typeof window.__applyTelegramTheme === "function" &&
+          window.__applyTelegramTheme(false),
+        null);
+  const bg = native?.bg || (dark ? "#0c0f1d" : "#f5f6fb");
+  const header = native?.header || (dark ? "#141829" : "#ffffff");
+  const bottom = native?.bottom || header;
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.content = dark ? "#0c0f1d" : "#f5f6fb";
+  if (meta) meta.content = bg;
   for (const b of document.querySelectorAll(".theme-toggle")) {
     b.replaceChildren(icon(dark ? "sun" : "moon"));
     b.setAttribute("aria-label", dark ? t("切换到浅色") : t("切换到深色"));
@@ -505,10 +518,16 @@ function paintTheme() {
   }
   try {
     if (bridge?.isVersionAtLeast?.("6.1")) {
-      bridge.setHeaderColor(dark ? "#141829" : "#ffffff");
-      bridge.setBackgroundColor(dark ? "#0c0f1d" : "#f5f6fb");
+      bridge.setHeaderColor(header);
+      bridge.setBackgroundColor(bg);
+      if (bridge.MainButton?.setParams) {
+        bridge.MainButton.setParams({
+          color: native?.button || (dark ? "#8183ff" : "#5b5cf0"),
+          text_color: native?.buttonText || "#ffffff",
+        });
+      }
     }
-    if (bridge?.isVersionAtLeast?.("7.10")) bridge.setBottomBarColor(dark ? "#141829" : "#ffffff");
+    if (bridge?.isVersionAtLeast?.("7.10")) bridge.setBottomBarColor(bottom);
   } catch {}
 }
 function setTheme(theme, remember = true) {

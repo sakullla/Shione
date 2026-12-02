@@ -47,7 +47,8 @@ func (s *Server) reportPNG(w http.ResponseWriter, r *http.Request) {
 			index = parsed
 		}
 	}
-	selected := model.NewPage(index-1, opts.PageSize, len(result.NodeOrder))
+	size := report.EffectivePageSize(opts.PageSize, len(result.NodeOrder))
+	selected := model.NewPage(index-1, size, len(result.NodeOrder))
 	if index > selected.TotalPages {
 		http.Error(w, `{"error":"page out of range","code":"invalid_request"}`, http.StatusBadRequest)
 		return

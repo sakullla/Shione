@@ -64,7 +64,7 @@ func (b *Bot) inviteCard(ctx context.Context, l launch, lg lang, recipient int64
 		if i%3 == 0 {
 			keys = append(keys, []button{})
 		}
-		keys[len(keys)-1] = append(keys[len(keys)-1], button{Text: mode.dot + " " + tr(lg, mode.label), URL: url + "invite_" + mode.key + "_" + l.ID})
+		keys[len(keys)-1] = append(keys[len(keys)-1], button{Text: mode.dot + " " + tr(lg, mode.label), URL: url + "invite_" + mode.key + "_" + l.ID, Style: "primary"})
 	}
 	keys = append(keys, []button{{Text: tr(lg, "👀 发起人查看草稿"), URL: url + "launch_" + l.ID}})
 	text := trf(lg, "📨 测试邀请 · %s\n选择类型后私聊发送订阅 · 15 分钟内有效", quotaLabel(lg, l.GroupID))

@@ -217,11 +217,14 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 		if err != nil {
 			return err
 		}
-		pages, err := report.RenderPages(res.ResultSet, report.Options{PageSize: b.cfg.PageSize})
-		if err != nil {
-			return err
-		}
-		for _, page := range pages {
+		size := report.EffectivePageSize(b.cfg.PageSize, len(res.NodeOrder))
+		total := model.NewPage(0, size, len(res.NodeOrder)).TotalPages
+		opts := report.Options{PageSize: b.cfg.PageSize}
+		for i := 0; i < total; i++ {
+			page, err := report.RenderPage(res.ResultSet, model.NewPage(i, size, len(res.NodeOrder)), opts)
+			if err != nil {
+				return err
+			}
 			state, delay, err := b.deliverPage(ctx, d, page)
 			if err != nil || state != "sent" {
 				if state != "" {
@@ -284,7 +287,7 @@ func (b *Bot) deliverPage(ctx context.Context, d delivery, p report.PNGPage) (st
 			state, delay = "pending", 10*time.Second
 		}
 	} else {
-		id, err = b.client.sendPage(ctx, d.Chat, reportFilename(res, page), p.PNG, reportCaption(b.langOf(ctx, d.Chat), res, p), d.Card)
+		id, err = b.client.sendPage(ctx, d.Chat, reportFilename(res, page, p.Total), p.PNG, reportCaption(b.langOf(ctx, d.Chat), res, p), d.Card)
 		if err != nil {
 			state, delay = deliveryFault(err)
 		}
@@ -351,7 +354,8 @@ func (b *Bot) sendSinglePage(ctx context.Context, s *session, task string, page 
 	if err != nil {
 		return b.replyControlError(ctx, s.ChatID, err)
 	}
-	selection := model.NewPage(page-1, b.cfg.PageSize, len(res.NodeOrder))
+	size := report.EffectivePageSize(b.cfg.PageSize, len(res.NodeOrder))
+	selection := model.NewPage(page-1, size, len(res.NodeOrder))
 	if page < 1 || page > selection.TotalPages {
 		return b.reply(ctx, s.ChatID, trf(s.lang, "页码须在 1–%d 之间", selection.TotalPages))
 	}
@@ -362,7 +366,7 @@ func (b *Bot) sendSinglePage(ctx context.Context, s *session, task string, page 
 	if _, err := b.privateResult(ctx, s.Actor, s.ChatID, task); err != nil {
 		return b.replyControlError(ctx, s.ChatID, err)
 	}
-	_, err = b.client.sendPage(ctx, s.ChatID, reportFilename(res, page), p.PNG, reportCaption(b.langOf(ctx, s.ChatID), res, p), s.replyTo)
+	_, err = b.client.sendPage(ctx, s.ChatID, reportFilename(res, page, p.Total), p.PNG, reportCaption(b.langOf(ctx, s.ChatID), res, p), s.replyTo)
 	if err != nil {
 		return b.reply(ctx, s.ChatID, "❌ 报告未送达，可再点「获取报告」")
 	}
@@ -384,11 +388,19 @@ func (b *Bot) privateResult(ctx context.Context, actor string, chat int64, task 
 	}
 	return b.ctrl.Result(ctx, actor, task)
 }
-func reportFilename(r control.TaskResult, page int) string {
-	return fmt.Sprintf("Shione-Report-%s-%d.png", r.CreatedAt.Local().Format("2006-01-02-150405"), page)
+func reportFilename(r control.TaskResult, page, total int) string {
+	stamp := r.CreatedAt.Local().Format("2006-01-02-150405")
+	if total <= 1 {
+		return fmt.Sprintf("Shione-Report-%s.png", stamp)
+	}
+	return fmt.Sprintf("Shione-Report-%s-%d.png", stamp, page)
 }
 func reportCaption(l lang, r control.TaskResult, p report.PNGPage) string {
-	text := stateBadge(l, r.State) + " · " + trf(l, "%d 个节点 · 第 %d/%d 页", len(r.NodeOrder), p.Index+1, p.Total)
+	summary := trf(l, "%d 个节点", len(r.NodeOrder))
+	if p.Total > 1 {
+		summary = trf(l, "%d 个节点 · 第 %d/%d 页", len(r.NodeOrder), p.Index+1, p.Total)
+	}
+	text := stateBadge(l, r.State) + " · " + summary
 	if r.State.Terminal() {
 		var facts []string
 		if r.StartedAt != nil && !r.GeneratedAt.Before(*r.StartedAt) {

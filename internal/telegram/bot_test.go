@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image"
 	"image/png"
 	"io"
 	"net/http"
@@ -619,7 +620,7 @@ func TestAuthorizedUserSubmitsSelectsRunsAndReceivesReport(t *testing.T) {
 		t.Fatalf("photos = %d, want 1", env.api.photoCount())
 	}
 	photo := env.api.photo(0)
-	if strings.Contains(photo.Caption, taskID) || strings.Contains(photo.Filename, taskID) || !strings.Contains(photo.Caption, "1/1") {
+	if strings.Contains(photo.Caption, taskID) || strings.Contains(photo.Filename, taskID) || !strings.Contains(photo.Caption, "3 个节点") {
 		t.Fatalf("photo caption = %q", photo.Caption)
 	}
 	img, err := png.Decode(bytes.NewReader(photo.Data))
@@ -847,6 +848,57 @@ func TestRunLongPollsAndAdvancesOffset(t *testing.T) {
 	}
 	if !strings.Contains(env.api.allMessages(), "用户 ID：200") {
 		t.Fatalf("queued update was not processed: %q", env.api.allMessages())
+	}
+}
+
+func TestSendPageUsesPhotoForCompactAndDocumentForTall(t *testing.T) {
+	var methods []string
+	var mu sync.Mutex
+	var rejectPhoto bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		method := parts[len(parts)-1]
+		mu.Lock()
+		methods = append(methods, method)
+		reject := rejectPhoto && method == "sendPhoto"
+		mu.Unlock()
+		if reject {
+			writeAPIError(w, 400, "Bad Request: PHOTO_INVALID_DIMENSIONS")
+			return
+		}
+		writeAPI(w, http.StatusOK, map[string]any{"message_id": len(methods)})
+	}))
+	defer srv.Close()
+
+	client := NewClient(testToken, srv.Client())
+	client.BaseURL = srv.URL
+
+	makePNG := func(w, h int) []byte {
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, w, h))); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+
+	compact := makePNG(800, 600)
+	if _, err := client.sendPage(context.Background(), 1, "compact.png", compact, "ok"); err != nil {
+		t.Fatalf("compact sendPage: %v", err)
+	}
+	tall := makePNG(900, 6000)
+	if _, err := client.sendPage(context.Background(), 1, "tall.png", tall, "tall"); err != nil {
+		t.Fatalf("tall sendPage: %v", err)
+	}
+	mu.Lock()
+	rejectPhoto = true
+	mu.Unlock()
+	if _, err := client.sendPage(context.Background(), 1, "fallback.png", compact, "fb"); err != nil {
+		t.Fatalf("fallback sendPage: %v", err)
+	}
+
+	want := []string{"sendPhoto", "sendDocument", "sendPhoto", "sendDocument"}
+	if strings.Join(methods, ",") != strings.Join(want, ",") {
+		t.Fatalf("methods = %v, want %v", methods, want)
 	}
 }
 

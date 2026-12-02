@@ -39,10 +39,31 @@ type cmap12Group struct {
 	glyph      uint32
 }
 
+const (
+	weightRegular  = 400
+	weightMedium   = 500
+	weightSemiBold = 600
+	weightBold     = 700
+)
+
+type avarPair struct {
+	from, to float64
+}
+
+type gvarInfo struct {
+	off          uint32
+	length       uint32
+	axisCount    int
+	sharedTuples [][]float64
+	offsets      []uint32
+	dataOff      uint32
+}
+
 // fontFace is a deliberately small TrueType reader. It supports the subset of
 // sfnt needed to rasterize left-to-right glyphs: cmap format 4 and 12, glyf
-// outline contours, hmtx advances and hhea vertical metrics. Noto Sans SC uses
-// only simple (non-composite) glyph outlines, so composite glyphs render empty.
+// outline contours, hmtx advances, hhea vertical metrics, and OpenType variable
+// font weight variation (fvar/avar/gvar/HVAR) so Noto Sans SC renders in true
+// Regular/Medium/SemiBold/Bold weights instead of the hairline 100 master.
 type fontFace struct {
 	data       []byte
 	tables     map[string]fontTable
@@ -60,12 +81,23 @@ type fontFace struct {
 	groups     []cmap12Group
 	rangeStart uint32
 
+	// Single-axis (wght) variable font metadata.
+	hasVar      bool
+	wghtMin     float64
+	wghtDef     float64
+	wghtMax     float64
+	avarMap     []avarPair
+	gvar        *gvarInfo
+	hvarDeltas  []int16
+	hvarRegPeak float64
+
 	cache sync.Map // map[glyphKey]*glyphMask
 }
 
 type glyphKey struct {
-	gid  uint16
-	size int
+	gid    uint16
+	size   int
+	weight int
 }
 
 func be16(b []byte) uint16 { return binary.BigEndian.Uint16(b) }
@@ -180,7 +212,158 @@ func parseFont(data []byte) (*fontFace, error) {
 	if err := f.parseCmap(cmap); err != nil {
 		return nil, err
 	}
+	f.parseVariations()
 	return f, nil
+}
+
+// parseVariations reads fvar, avar, gvar and HVAR when present so variable
+// fonts with a wght axis render authentic Regular/Medium/SemiBold/Bold weights.
+func (f *fontFace) parseVariations() {
+	fvar, ok := f.tables["fvar"]
+	if !ok || fvar.length < 16 {
+		return
+	}
+	d := f.data[fvar.off : fvar.off+fvar.length]
+	axisOff := int(be16(d[4:6]))
+	axisCount := int(be16(d[8:10]))
+	axisSize := int(be16(d[10:12]))
+	if axisCount < 1 || axisSize < 20 || axisOff+axisSize > len(d) {
+		return
+	}
+	if string(d[axisOff:axisOff+4]) != "wght" {
+		return
+	}
+	f.wghtMin = float64(int32(be32(d[axisOff+4:]))) / 65536.0
+	f.wghtDef = float64(int32(be32(d[axisOff+8:]))) / 65536.0
+	f.wghtMax = float64(int32(be32(d[axisOff+12:]))) / 65536.0
+
+	if avar, ok := f.tables["avar"]; ok && avar.length >= 10 {
+		ad := f.data[avar.off : avar.off+avar.length]
+		cnt := int(be16(ad[8:10]))
+		if 10+cnt*4 <= len(ad) {
+			f.avarMap = make([]avarPair, cnt)
+			for i := 0; i < cnt; i++ {
+				p := 10 + i*4
+				f.avarMap[i] = avarPair{
+					from: float64(int16(be16(ad[p:]))) / 16384.0,
+					to:   float64(int16(be16(ad[p+2:]))) / 16384.0,
+				}
+			}
+		}
+	}
+
+	if gv, ok := f.tables["gvar"]; ok && gv.length >= 20 {
+		gd := f.data[gv.off : gv.off+gv.length]
+		ac := int(be16(gd[4:6]))
+		sharedCnt := int(be16(gd[6:8]))
+		sharedOff := be32(gd[8:12])
+		glyphCnt := int(be16(gd[12:14]))
+		flags := be16(gd[14:16])
+		dataOff := be32(gd[16:20])
+		info := &gvarInfo{
+			off:       gv.off,
+			length:    gv.length,
+			axisCount: ac,
+			dataOff:   dataOff,
+		}
+		if ac > 0 && uint64(sharedOff)+uint64(sharedCnt*ac*2) <= uint64(len(gd)) {
+			info.sharedTuples = make([][]float64, sharedCnt)
+			for i := 0; i < sharedCnt; i++ {
+				tuple := make([]float64, ac)
+				for a := 0; a < ac; a++ {
+					pos := sharedOff + uint32((i*ac+a)*2)
+					tuple[a] = float64(int16(be16(gd[pos:]))) / 16384.0
+				}
+				info.sharedTuples[i] = tuple
+			}
+		}
+		offCount := glyphCnt + 1
+		if flags&1 == 0 {
+			if 20+offCount*2 <= len(gd) {
+				info.offsets = make([]uint32, offCount)
+				for i := 0; i < offCount; i++ {
+					info.offsets[i] = uint32(be16(gd[20+i*2:])) * 2
+				}
+			}
+		} else {
+			if 20+offCount*4 <= len(gd) {
+				info.offsets = make([]uint32, offCount)
+				for i := 0; i < offCount; i++ {
+					info.offsets[i] = be32(gd[20+i*4:])
+				}
+			}
+		}
+		if len(info.offsets) == offCount {
+			f.gvar = info
+			f.hasVar = true
+		}
+	}
+
+	if hv, ok := f.tables["HVAR"]; ok && hv.length >= 20 {
+		hd := f.data[hv.off : hv.off+hv.length]
+		ivsOff := be32(hd[4:8])
+		advMapOff := be32(hd[8:12])
+		if advMapOff == 0 && ivsOff+8 <= hv.length {
+			regOff := be32(hd[ivsOff+2:])
+			ivdCnt := int(be16(hd[ivsOff+6:]))
+			if ivdCnt >= 1 && ivsOff+regOff+10 <= hv.length && ivsOff+12 <= hv.length {
+				rc := int(be16(hd[ivsOff+regOff+2:]))
+				if rc >= 1 {
+					f.hvarRegPeak = float64(int16(be16(hd[ivsOff+regOff+6:]))) / 16384.0
+				}
+				doff := be32(hd[ivsOff+8:])
+				dp := ivsOff + doff
+				if dp+6 <= hv.length {
+					itemCnt := int(be16(hd[dp:]))
+					wdc := int(be16(hd[dp+2:]))
+					rcnt := int(be16(hd[dp+4:]))
+					wordCount := wdc & 0x7FFF
+					longWords := (wdc & 0x8000) != 0
+					if !longWords && wordCount == 1 && rcnt == 1 {
+						deltasStart := dp + 6 + uint32(rcnt)*2
+						if deltasStart+uint32(itemCnt*2) <= hv.length {
+							f.hvarDeltas = make([]int16, itemCnt)
+							for i := 0; i < itemCnt; i++ {
+								f.hvarDeltas[i] = int16(be16(hd[deltasStart+uint32(i*2):]))
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func (f *fontFace) normalizeWeight(weight int) float64 {
+	if !f.hasVar || weight <= 0 {
+		return 0
+	}
+	w := float64(weight)
+	if w < f.wghtMin {
+		w = f.wghtMin
+	}
+	if w > f.wghtMax {
+		w = f.wghtMax
+	}
+	var u float64
+	if w > f.wghtDef && f.wghtMax > f.wghtDef {
+		u = (w - f.wghtDef) / (f.wghtMax - f.wghtDef)
+	} else if w < f.wghtDef && f.wghtDef > f.wghtMin {
+		u = (w - f.wghtDef) / (f.wghtDef - f.wghtMin)
+	}
+	if len(f.avarMap) >= 2 {
+		for i := 1; i < len(f.avarMap); i++ {
+			a, b := f.avarMap[i-1], f.avarMap[i]
+			if u <= b.from {
+				if b.from == a.from {
+					return b.to
+				}
+				return a.to + (u-a.from)*(b.to-a.to)/(b.from-a.from)
+			}
+		}
+		return f.avarMap[len(f.avarMap)-1].to
+	}
+	return u
 }
 
 // parseCmap selects the most capable Unicode subtable: format 12 (full
@@ -473,6 +656,315 @@ func (f *fontFace) glyphContours(gid uint16) ([][]rawPoint, error) {
 	return contours, nil
 }
 
+// applyGvar applies single-axis wght variations (including TrueType IUP) to
+// glyph contours in font units.
+func (f *fontFace) applyGvar(gid uint16, weight int, contours [][]rawPoint) {
+	if !f.hasVar || f.gvar == nil || len(contours) == 0 {
+		return
+	}
+	n := f.normalizeWeight(weight)
+	if n == 0 {
+		return
+	}
+	gv := f.gvar
+	if int(gid)+1 >= len(gv.offsets) {
+		return
+	}
+	start, end := gv.offsets[gid], gv.offsets[gid+1]
+	if end <= start {
+		return
+	}
+	base := uint64(gv.off) + uint64(gv.dataOff) + uint64(start)
+	limit := uint64(gv.off) + uint64(gv.dataOff) + uint64(end)
+	if limit > uint64(len(f.data)) || limit-base < 4 {
+		return
+	}
+	d := f.data[base:limit]
+	tvCountRaw := be16(d[0:2])
+	tvCount := int(tvCountRaw & 0x0FFF)
+	hasSharedPts := (tvCountRaw & 0x8000) != 0
+	serialOff := int(be16(d[2:4]))
+	if serialOff > len(d) || tvCount == 0 {
+		return
+	}
+
+	numOutline := 0
+	for _, c := range contours {
+		numOutline += len(c)
+	}
+	numTotal := numOutline + 4
+	origX := make([]float64, numOutline)
+	origY := make([]float64, numOutline)
+	idx := 0
+	for _, c := range contours {
+		for _, pt := range c {
+			origX[idx] = pt.x
+			origY[idx] = pt.y
+			idx++
+		}
+	}
+	accX := make([]float64, numOutline)
+	accY := make([]float64, numOutline)
+
+	serPos := serialOff
+	var sharedPts []int
+	sharedAll := true
+	if hasSharedPts {
+		sharedPts, sharedAll, serPos = decodePointNumbers(d, serPos)
+	}
+
+	hdrPos := 4
+	for t := 0; t < tvCount; t++ {
+		if hdrPos+4 > len(d) {
+			break
+		}
+		varSize := int(be16(d[hdrPos:]))
+		tupleIdx := be16(d[hdrPos+2:])
+		hdrPos += 4
+
+		var peak float64
+		if tupleIdx&0x8000 != 0 {
+			if hdrPos+gv.axisCount*2 > len(d) {
+				break
+			}
+			peak = float64(int16(be16(d[hdrPos:]))) / 16384.0
+			hdrPos += gv.axisCount * 2
+		} else {
+			si := int(tupleIdx & 0x0FFF)
+			if si < len(gv.sharedTuples) && len(gv.sharedTuples[si]) > 0 {
+				peak = gv.sharedTuples[si][0]
+			}
+		}
+
+		startCoord, endCoord := 0.0, peak
+		if peak < 0 {
+			startCoord, endCoord = peak, 0.0
+		}
+		if tupleIdx&0x4000 != 0 {
+			if hdrPos+gv.axisCount*4 > len(d) {
+				break
+			}
+			startCoord = float64(int16(be16(d[hdrPos:]))) / 16384.0
+			hdrPos += gv.axisCount * 2
+			endCoord = float64(int16(be16(d[hdrPos:]))) / 16384.0
+			hdrPos += gv.axisCount * 2
+		}
+
+		sliceStart := serPos
+		sliceEnd := serPos + varSize
+		serPos = sliceEnd
+		if sliceEnd > len(d) {
+			break
+		}
+
+		scalar := 1.0
+		if peak != 0 {
+			if n < startCoord || n > endCoord {
+				scalar = 0
+			} else if n == peak {
+				scalar = 1
+			} else if n < peak {
+				if peak == startCoord {
+					scalar = 0
+				} else {
+					scalar = (n - startCoord) / (peak - startCoord)
+				}
+			} else {
+				if endCoord == peak {
+					scalar = 0
+				} else {
+					scalar = (endCoord - n) / (endCoord - peak)
+				}
+			}
+		}
+		if scalar == 0 {
+			continue
+		}
+
+		p := sliceStart
+		pts := sharedPts
+		allPts := sharedAll
+		if tupleIdx&0x2000 != 0 {
+			pts, allPts, p = decodePointNumbers(d, p)
+		}
+		deltaCount := numTotal
+		if !allPts {
+			deltaCount = len(pts)
+		}
+		dxVals, p2 := decodePackedDeltas(d, p, sliceEnd, deltaCount)
+		dyVals, _ := decodePackedDeltas(d, p2, sliceEnd, deltaCount)
+
+		if allPts {
+			for i := 0; i < numOutline && i < len(dxVals) && i < len(dyVals); i++ {
+				accX[i] += scalar * float64(dxVals[i])
+				accY[i] += scalar * float64(dyVals[i])
+			}
+		} else {
+			tdx := make([]float64, numOutline)
+			tdy := make([]float64, numOutline)
+			touched := make([]bool, numOutline)
+			for i, ptIdx := range pts {
+				if ptIdx >= 0 && ptIdx < numOutline && i < len(dxVals) && i < len(dyVals) {
+					tdx[ptIdx] = float64(dxVals[i])
+					tdy[ptIdx] = float64(dyVals[i])
+					touched[ptIdx] = true
+				}
+			}
+			first := 0
+			for _, c := range contours {
+				last := first + len(c) - 1
+				applyIUP(origX, tdx, touched, first, last)
+				applyIUP(origY, tdy, touched, first, last)
+				first = last + 1
+			}
+			for i := 0; i < numOutline; i++ {
+				accX[i] += scalar * tdx[i]
+				accY[i] += scalar * tdy[i]
+			}
+		}
+	}
+
+	idx = 0
+	for ci := range contours {
+		for pi := range contours[ci] {
+			contours[ci][pi].x += accX[idx]
+			contours[ci][pi].y += accY[idx]
+			idx++
+		}
+	}
+}
+
+func decodePointNumbers(d []byte, p int) ([]int, bool, int) {
+	if p >= len(d) {
+		return nil, true, p
+	}
+	b := d[p]
+	p++
+	if b == 0 {
+		return nil, true, p
+	}
+	total := int(b)
+	if b&0x80 != 0 {
+		if p >= len(d) {
+			return nil, true, p
+		}
+		total = (int(b&0x7F) << 8) | int(d[p])
+		p++
+	}
+	pts := make([]int, 0, total)
+	cur := 0
+	for len(pts) < total && p < len(d) {
+		hdr := d[p]
+		p++
+		words := (hdr & 0x80) != 0
+		run := int(hdr&0x7F) + 1
+		for k := 0; k < run && len(pts) < total; k++ {
+			if words {
+				if p+2 > len(d) {
+					return pts, false, len(d)
+				}
+				cur += int(be16(d[p:]))
+				p += 2
+			} else {
+				if p >= len(d) {
+					return pts, false, len(d)
+				}
+				cur += int(d[p])
+				p++
+			}
+			pts = append(pts, cur)
+		}
+	}
+	return pts, false, p
+}
+
+func decodePackedDeltas(d []byte, p, limit, count int) ([]int32, int) {
+	out := make([]int32, 0, count)
+	for len(out) < count && p < limit {
+		hdr := d[p]
+		p++
+		run := int(hdr&0x3F) + 1
+		if hdr&0x80 != 0 {
+			for k := 0; k < run && len(out) < count; k++ {
+				out = append(out, 0)
+			}
+		} else if hdr&0x40 != 0 {
+			for k := 0; k < run && len(out) < count; k++ {
+				if p+2 > limit {
+					return out, limit
+				}
+				out = append(out, int32(int16(be16(d[p:]))))
+				p += 2
+			}
+		} else {
+			for k := 0; k < run && len(out) < count; k++ {
+				if p >= limit {
+					return out, limit
+				}
+				out = append(out, int32(int8(d[p])))
+				p++
+			}
+		}
+	}
+	return out, p
+}
+
+func applyIUP(orig, delta []float64, touched []bool, first, last int) {
+	if last < first {
+		return
+	}
+	var ti []int
+	for i := first; i <= last; i++ {
+		if touched[i] {
+			ti = append(ti, i)
+		}
+	}
+	if len(ti) == 0 {
+		return
+	}
+	if len(ti) == 1 {
+		d := delta[ti[0]]
+		for i := first; i <= last; i++ {
+			delta[i] = d
+		}
+		return
+	}
+	n := last - first + 1
+	for idx := 0; idx < len(ti); idx++ {
+		i1 := ti[idx]
+		i2 := ti[(idx+1)%len(ti)]
+		c1, c2 := orig[i1], orig[i2]
+		d1, d2 := delta[i1], delta[i2]
+		k := first + (i1-first+1)%n
+		for k != i2 {
+			c := orig[k]
+			switch {
+			case c1 == c2:
+				if d1 == d2 {
+					delta[k] = d1
+				}
+			case c1 < c2:
+				if c <= c1 {
+					delta[k] = d1
+				} else if c >= c2 {
+					delta[k] = d2
+				} else {
+					delta[k] = d1 + (c-c1)*(d2-d1)/(c2-c1)
+				}
+			default:
+				if c >= c1 {
+					delta[k] = d1
+				} else if c <= c2 {
+					delta[k] = d2
+				} else {
+					delta[k] = d1 + (c-c1)*(d2-d1)/(c2-c1)
+				}
+			}
+			k = first + (k-first+1)%n
+		}
+	}
+}
+
 // glyphMask is a rasterized glyph in local pixel space. xoff/yoff are the
 // offsets from the pen start and baseline.
 type glyphMask struct {
@@ -483,30 +975,47 @@ type glyphMask struct {
 }
 
 func (f *fontFace) advanceFor(gid uint16, size int) float64 {
+	return f.advanceForW(gid, size, weightRegular)
+}
+
+func (f *fontFace) advanceForW(gid uint16, size, weight int) float64 {
 	if int(gid) >= len(f.advances) {
 		return 0
 	}
-	return float64(f.advances[gid]) * float64(size) / f.unitsPerEm
+	adv := float64(f.advances[gid])
+	if f.hasVar && int(gid) < len(f.hvarDeltas) && f.hvarRegPeak > 0 {
+		n := f.normalizeWeight(weight)
+		adv += float64(f.hvarDeltas[gid]) * (n / f.hvarRegPeak)
+	}
+	return adv * float64(size) / f.unitsPerEm
 }
 
-// mask returns the cached anti-aliased glyph mask.
+// mask returns the cached anti-aliased glyph mask at Regular weight.
 func (f *fontFace) mask(gid uint16, size int) *glyphMask {
-	key := glyphKey{gid: gid, size: size}
+	return f.maskW(gid, size, weightRegular)
+}
+
+func (f *fontFace) maskW(gid uint16, size, weight int) *glyphMask {
+	if weight <= 0 {
+		weight = weightRegular
+	}
+	key := glyphKey{gid: gid, size: size, weight: weight}
 	if cached, ok := f.cache.Load(key); ok {
 		return cached.(*glyphMask)
 	}
-	mask := f.rasterize(gid, size)
+	mask := f.rasterizeW(gid, size, weight)
 	f.cache.Store(key, mask)
 	return mask
 }
 
-func (f *fontFace) rasterize(gid uint16, size int) *glyphMask {
+func (f *fontFace) rasterizeW(gid uint16, size, weight int) *glyphMask {
 	scale := float64(size) / f.unitsPerEm
-	mask := &glyphMask{advance: f.advanceFor(gid, size)}
+	mask := &glyphMask{advance: f.advanceForW(gid, size, weight)}
 	contours, err := f.glyphContours(gid)
 	if err != nil || len(contours) == 0 {
 		return mask
 	}
+	f.applyGvar(gid, weight, contours)
 	var polys [][]pixelPoint
 	for _, contour := range contours {
 		poly := flattenContour(contour, scale)
@@ -699,20 +1208,24 @@ func flattenContour(contour []rawPoint, scale float64) []pixelPoint {
 	return out
 }
 
-// measure returns the advance width of text in pixels.
+// measure returns the advance width of text in pixels at Regular weight.
 func (f *fontFace) measure(text string, size int) float64 {
+	return f.measureW(text, size, weightRegular)
+}
+
+func (f *fontFace) measureW(text string, size, weight int) float64 {
 	total := 0.0
 	for text != "" {
 		_, rest, r, flag := regionflags.Next(text)
 		text = rest
 		if flag {
-			total += float64(size + 3)
+			total += float64(size + 5)
 			continue
 		}
 		if r == '\n' {
 			continue
 		}
-		total += f.advanceFor(f.glyphIndex(r), size)
+		total += f.advanceForW(f.glyphIndex(r), size, weight)
 	}
 	return total
 }
@@ -725,24 +1238,49 @@ func (f *fontFace) descentPixels(size int) float64 {
 	return -f.descent * float64(size) / f.unitsPerEm
 }
 
-// drawText draws one line at a top-left position and returns the pen x after
-// the last glyph.
+// centerTop returns the top coordinate that visually centers a single line of
+// text (CJK + Latin caps) inside [boxY, boxY+boxH].
+func (f *fontFace) centerTop(boxY, boxH, size int) float64 {
+	// Visual ink of Noto Sans SC spans roughly [baseline-0.78*size, baseline+0.08*size],
+	// centered at baseline - 0.35*size. Since baseline = top + ascentPixels(size),
+	// visual center = top + ascentPixels(size) - 0.35*size.
+	visCenterOffset := f.ascentPixels(size) - 0.35*float64(size)
+	return float64(boxY) + float64(boxH)/2.0 - visCenterOffset
+}
+
+// drawText draws one line at a top-left position in Regular weight.
 func (f *fontFace) drawText(dst *image.RGBA, x, top float64, text string, size int, col color.RGBA) float64 {
+	return f.drawTextW(dst, x, top, text, size, weightRegular, col)
+}
+
+// drawTextW draws one line at a top-left position with the requested font weight
+// and returns the pen x after the last glyph.
+func (f *fontFace) drawTextW(dst *image.RGBA, x, top float64, text string, size, weight int, col color.RGBA) float64 {
+	if dst == nil || text == "" {
+		return x
+	}
 	baseline := top + f.ascentPixels(size)
+	b := dst.Bounds()
+	if top > float64(b.Max.Y)+2 || baseline+f.descentPixels(size) < float64(b.Min.Y)-2 {
+		return x
+	}
 	pen := x
 	for text != "" {
 		token, rest, r, flag := regionflags.Next(text)
 		text = rest
 		if flag {
-			regionflags.Draw(dst, int(math.Round(pen)), int(top)+size/4, size+1, token)
-			pen += float64(size + 3)
+			fw := size + 2
+			fh := max(1, fw*3/4)
+			fy := int(math.Round(baseline - 0.36*float64(size) - float64(fh)/2.0))
+			regionflags.Draw(dst, int(math.Round(pen)), fy, fw, token)
+			pen += float64(size + 5)
 			continue
 		}
 		if r == '\n' {
 			continue
 		}
 		gid := f.glyphIndex(r)
-		mask := f.mask(gid, size)
+		mask := f.maskW(gid, size, weight)
 		if mask != nil && mask.w > 0 && mask.h > 0 {
 			ox := int(math.Round(pen)) + mask.xoff
 			oy := int(math.Round(baseline)) + mask.yoff
@@ -752,7 +1290,7 @@ func (f *fontFace) drawText(dst *image.RGBA, x, top float64, text string, size i
 				continue
 			}
 		}
-		pen += f.advanceFor(gid, size)
+		pen += f.advanceForW(gid, size, weight)
 	}
 	return pen
 }
@@ -773,7 +1311,7 @@ func blendMask(dst *image.RGBA, x, y int, mask *glyphMask, col color.RGBA) {
 			if dx < bounds.Min.X || dx >= bounds.Max.X {
 				continue
 			}
-			offset := dy*dst.Stride + dx*4
+			offset := dst.PixOffset(dx, dy)
 			a := uint32(alpha)
 			dst.Pix[offset] = uint8((uint32(col.R)*a + uint32(dst.Pix[offset])*(255-a)) / 255)
 			dst.Pix[offset+1] = uint8((uint32(col.G)*a + uint32(dst.Pix[offset+1])*(255-a)) / 255)

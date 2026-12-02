@@ -205,7 +205,7 @@ func (c *Client) do(ctx context.Context, method, contentType string, body []byte
 	}
 	req.Header.Set("Content-Type", contentType)
 	client := c.httpClient()
-	if method == "sendDocument" && c.UploadKiBPerSecond > 0 {
+	if (method == "sendDocument" || method == "sendPhoto") && c.UploadKiBPerSecond > 0 {
 		rate := int64(min(c.UploadKiBPerSecond, 1<<20)) * 1024
 		req.Body = io.NopCloser(&pacedBody{ctx: ctx, data: bytes.NewReader(body), bytesPerSecond: rate})
 		req.GetBody = nil
@@ -313,10 +313,41 @@ func (c *Client) SendPhoto(ctx context.Context, chatID int64, filename string, d
 	return err
 }
 
+// shouldSendAsPhoto returns true when a PNG fits comfortably within Telegram's
+// inline photo limits without aggressive downscaling or rejection. Taller or
+// larger reports (many nodes) are uploaded lossless via sendDocument.
+func shouldSendAsPhoto(data []byte) bool {
+	if len(data) == 0 || len(data) > 4<<20 {
+		return false
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return false
+	}
+	if cfg.Width+cfg.Height > 3200 {
+		return false
+	}
+	if cfg.Height > cfg.Width*2 || cfg.Width > cfg.Height*2 {
+		return false
+	}
+	return true
+}
+
 func (c *Client) sendPage(ctx context.Context, chatID int64, filename string, data []byte, caption string, origin ...int64) (int64, error) {
 	var reply int64
 	if len(origin) > 0 {
 		reply = origin[0]
+	}
+	if shouldSendAsPhoto(data) {
+		id, err := c.upload(ctx, chatID, filename, data, caption, "photo", reply)
+		if err == nil {
+			return id, nil
+		}
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != 400 {
+			return 0, err
+		}
+		// Fall back to lossless file upload if Telegram rejects photo dimensions/format.
 	}
 	return c.upload(ctx, chatID, filename, data, caption, "document", reply)
 }
@@ -373,7 +404,15 @@ func (c *Client) upload(ctx context.Context, chatID int64, filename string, data
 }
 
 // Telegram document thumbnails must be JPEG and at most 320 pixels on either side.
+// Large/tall PNGs skip full-frame decode to avoid unnecessary memory spikes.
 func reportThumbnail(w *multipart.Writer, data []byte) error {
+	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil
+	}
+	if int64(cfg.Width)*int64(cfg.Height) > 6<<20 {
+		return nil
+	}
 	src, err := png.Decode(bytes.NewReader(data))
 	if err != nil {
 		return err
