@@ -64,7 +64,7 @@ func (b *Bot) inviteCard(ctx context.Context, l launch, lg lang, recipient int64
 	if err = b.registerInvite(ctx, l.ID, recipient); err != nil {
 		return err
 	}
-	keys := keyboard{{{Text: tr(lg, "⚡ 私聊测速"), URL: "https://t.me/" + name + "?start=invite_speed_" + l.ID, Style: "primary"}}}
+	keys := keyboard{{{Text: tr(lg, "私聊测速"), URL: "https://t.me/" + name + "?start=invite_speed_" + l.ID, Style: "primary"}}}
 	text := tr(lg, "受邀成员请在 15 分钟内私聊提交节点，结果回到本话题。")
 	if l.Card > 0 {
 		return b.edit(ctx, l.Chat, l.Card, text, keys)
@@ -178,24 +178,45 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 		sponsor.DraftID = previous.DraftID
 		sponsor.Revision = previous.Revision
 		previous, err = b.runPreview(ctx, sponsor)
-		if err != nil && mode.key == "speed" {
-			return b.replyControlError(ctx, tg, err)
+		if err != nil {
+			if mode.key == "speed" {
+				return b.replyControlError(ctx, tg, err)
+			}
+			return b.reply(ctx, tg, formatInputFailure(lg, previous, err))
 		}
-		if err != nil || previous.Filtered == 0 {
-			return b.reply(ctx, tg, "❌ 未识别到可用节点")
+		if previous.Filtered == 0 {
+			return b.reply(ctx, tg, formatInputFailure(lg, previous, nil))
 		}
 	}
 	if mode.key == "speed" {
-		if _, err = b.ctrl.Submit(ctx, l.Actor, control.SubmitRequest{DraftID: previous.DraftID, Revision: previous.Revision}); err != nil {
-			return b.replyControlError(ctx, tg, err)
+		b.deliveryMu.Lock()
+		status, submitErr := b.ctrl.Submit(ctx, l.Actor, control.SubmitRequest{DraftID: previous.DraftID, Revision: previous.Revision})
+		if submitErr != nil {
+			b.deliveryMu.Unlock()
+			return b.replyControlError(ctx, tg, submitErr)
 		}
-		if _, err = b.db.ExecContext(ctx, "DELETE FROM tg_active WHERE tgid=? AND slot=?", tg, "invite_"+payload); err != nil {
+		_, delErr := b.db.ExecContext(ctx, "DELETE FROM tg_active WHERE tgid=? AND slot=?", tg, "invite_"+payload)
+		var cardErr error
+		if l.GroupID == "" {
+			cardSess := &session{Actor: l.Actor, TGID: l.TGID, ChatID: l.TGID, Key: "personal", lang: sponsor.lang, TaskID: status.TaskID}
+			cardErr = b.bindPrivateProgressCard(ctx, cardSess, status)
+		}
+		b.deliveryMu.Unlock()
+		if err := errors.Join(delErr, cardErr); err != nil {
 			return err
 		}
 		if l.GroupID != "" {
-			return b.reply(ctx, tg, tr(lg, "已提交测速，进度见原话题。"))
+			text := tr(lg, "已提交测速，进度见原话题。")
+			if target, ok := strings.CutPrefix(strconv.FormatInt(l.Chat, 10), "-100"); ok && l.Card > 0 {
+				_, err = b.client.replyCard(ctx, tg, 0, text, keyboard{{{Text: tr(lg, "返回原对话"), URL: fmt.Sprintf("https://t.me/c/%s/%d", target, l.Card)}}}, m.MessageID)
+				return err
+			}
+			return b.reply(ctx, tg, text)
 		}
-		return b.reply(ctx, tg, tr(lg, "已提交测速，报告将发送到本对话。"))
+		if tg != l.TGID {
+			return b.reply(ctx, tg, tr(lg, "✅ 已提交测速"))
+		}
+		return nil
 	}
 	sponsor.restorePreview(previous)
 	sponsor.Input = &control.InputRequest{}
@@ -223,7 +244,7 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 		if l.GroupID != "" {
 			text = tr(lg, "✅ 已提交 · 发起人确认后在原话题看进度")
 			if target, ok := strings.CutPrefix(strconv.FormatInt(l.Chat, 10), "-100"); ok && l.Card > 0 {
-				_, err = b.client.replyCard(ctx, tg, 0, text, keyboard{{{Text: tr(lg, "↩️ 返回原对话"), URL: fmt.Sprintf("https://t.me/c/%s/%d", target, l.Card)}}}, m.MessageID)
+				_, err = b.client.replyCard(ctx, tg, 0, text, keyboard{{{Text: tr(lg, "返回原对话"), URL: fmt.Sprintf("https://t.me/c/%s/%d", target, l.Card)}}}, m.MessageID)
 				return err
 			}
 		}

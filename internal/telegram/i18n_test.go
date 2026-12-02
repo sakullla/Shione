@@ -23,7 +23,9 @@ var untranslated = map[string]bool{
 	"Telegram 未返回机器人用户名":    true,
 	"Telegram 入口已过期或不属于本任务": true,
 	"入口已过期、已使用或身份不符":        true,
-	"尚未提交订阅、分享链接或节点配置":      true,
+	"尚未提交订阅、分享链接或节点配置": true,
+	legacyExecutorWarningSuffix:   true, // control-owned suffix matched for cross-backend aggregation
+	meteredSpeedRestrictionSuffix: true, // control-owned suffix matched for cross-backend aggregation
 }
 
 func hasHan(s string) bool {
@@ -130,10 +132,9 @@ func TestEnglishUserGetsEnglishCards(t *testing.T) {
 	}
 	noChinese := func(what string, c sentMessage) {
 		t.Helper()
-		// Backend names and control-owned import warnings are data, not
-		// interface copy of this package.
+		// Backend names are data, not interface copy of this package.
 		for _, line := range strings.Split(strings.ReplaceAll(c.Text, "本地", ""), "\n") {
-			if hasHan(line) && !strings.HasPrefix(line, "⚠️ ") {
+			if hasHan(line) {
 				t.Fatalf("%s text has Chinese: %q", what, c.Text)
 			}
 		}
@@ -150,23 +151,39 @@ func TestEnglishUserGetsEnglishCards(t *testing.T) {
 	if !strings.Contains(home.Text, "Send a subscription link") {
 		t.Fatalf("home = %q", home.Text)
 	}
-	findButton(t, home, "➕ New test")
-	findButton(t, home, "📋 My tasks")
+	findButton(t, home, "New test")
+	findButton(t, home, "My tasks")
 	noChinese("home", home)
 
 	send(nativeYAML)
 	preview := e.api.cardAt(t, 200, 0)
-	if !strings.Contains(preview.Text, "📦 Test preview · Personal quota") || !strings.Contains(preview.Text, "Nodes: 4") || !strings.Contains(preview.Text, "Source: Node config") {
+	if !strings.Contains(preview.Text, "Test preview · Personal quota") || !strings.Contains(preview.Text, "Nodes: 4") || !strings.Contains(preview.Text, "Source: Node config") {
 		t.Fatalf("preview = %q", preview.Text)
 	}
-	findButton(t, preview, "▶️ Start test")
-	findButton(t, preview, "⚡ Quick check")
+	findButton(t, preview, "Start test")
+	findButton(t, preview, "Tests")
+	findButton(t, preview, "Backend")
+	findButton(t, preview, "More")
 	noChinese("preview", preview)
 
+	// Tap "More" in English and verify secondary options are localized.
+	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, preview, "More")
+	more := e.api.cardAt(t, 200, 0)
+	if more.ID != preview.ID || !strings.Contains(more.Text, "More options") {
+		t.Fatalf("more card = %+v", more)
+	}
+	findButton(t, more, "Quick check")
+	findButton(t, more, "Filter nodes")
+	findButton(t, more, "Back to preview")
+	noChinese("more", more)
+
+	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, more, "Back to preview")
+	preview = e.api.cardAt(t, 200, 0)
+
 	// A callback edits the same card and keeps the language.
-	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, preview, "🖥 Backends")
+	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, preview, "Backend")
 	backends := e.api.cardAt(t, 200, 0)
-	if backends.ID != preview.ID || !strings.Contains(backends.Text, "🖥 Backends · 1/1 selected") || !strings.Contains(backends.Text, "online") {
+	if backends.ID != preview.ID || !strings.Contains(backends.Text, "Backends · 1/1 selected") || !strings.Contains(backends.Text, "online") {
 		t.Fatalf("backends card = %+v", backends)
 	}
 	noChinese("backends", backends)

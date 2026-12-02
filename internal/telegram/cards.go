@@ -23,17 +23,12 @@ type button struct {
 
 // buttonStyle maps a bot action to Telegram Bot API 9.4+ inline button colour
 // styles ("primary" blue, "success" green, "danger" red, "" neutral).
+// Colour is reserved strictly for single final confirmation ("confirm", "link")
+// and explicit destructive/stop actions; all other controls stay neutral.
 func buttonStyle(c choice) string {
 	switch c.command {
-	case "confirm", "link", "ready":
+	case "confirm", "link":
 		return "success"
-	case "pick-item", "pick-backend":
-		if strings.HasPrefix(c.label, "✅") {
-			return "success"
-		}
-		return ""
-	case "fresh", "group-new", "pages", "page", "group-report", "retest", "light", "share", "save", "personal", "group":
-		return "primary"
 	case "stop", "group-stop", "items-none", "filter-clear":
 		return "danger"
 	default:
@@ -165,7 +160,7 @@ func (b *Bot) membership(ctx context.Context, group, tg string) (control.GroupMe
 
 // quotaChoices is the scope picker shown in groups.
 func quotaChoices(value string) []choice {
-	return []choice{{"👤 我的额度", "personal", value}, {"👥 本群额度", "group", value}}
+	return []choice{{"我的额度", "personal", value}, {"本群额度", "group", value}}
 }
 
 func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
@@ -210,11 +205,11 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	}
 	s := &session{Actor: actor, TGID: m.From.ID, ChatID: m.Chat.ID, ThreadID: m.ThreadID, lang: l}
 	if cmd == "/help" {
-		return say(trf(l, "🌊 汐音 · 群组\n/test@%s　发起测试\n回复成员 + /invite@%s　邀请提交", name, name))
+		return say(trf(l, "汐音 · 群组\n/test@%s　发起测试\n回复成员 + /invite@%s　邀请提交", name, name))
 	}
 	if cmd == "/invite" {
 		if !inviteReply {
-			return say(trf(l, "↩️ 请回复成员消息后发送 /invite@%s", name))
+			return say(trf(l, "请回复成员消息后发送 /invite@%s", name))
 		}
 		launch := launch{ID: nonce(), Actor: actor, TGID: m.From.ID, Chat: m.Chat.ID, Thread: m.ThreadID, GroupID: strconv.FormatInt(m.Chat.ID, 10)}
 		if err = b.createLaunch(ctx, launch); err != nil {
@@ -226,7 +221,7 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 		return b.queueGroupCommand(ctx, m.Chat.ID, m.MessageID, m.From.ID)
 	}
 	value := ""
-	prompt := "🧪 新测试 · 选择额度"
+	prompt := "新测试 · 选择额度"
 	if cmd == "/test" {
 		input, source, ok, e := b.groupTestInput(ctx, m, strings.TrimSpace(strings.TrimPrefix(text, command[0])))
 		if e != nil {
@@ -241,7 +236,7 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 			if _, e = b.db.ExecContext(ctx, "INSERT INTO tg_group_sources(id,chat,command,source,input,expires) VALUES(?,?,?,?,?,?)", value, m.Chat.ID, m.MessageID, source, string(raw), b.now().Add(15*time.Minute).Unix()); e != nil {
 				return e
 			}
-			prompt = "🧪 已收到节点 · 选择额度\n源消息识别后自动删除"
+			prompt = "已收到节点 · 选择额度\n源消息识别后自动删除"
 		}
 	}
 	if err = b.card(ctx, s, prompt, quotaChoices(value)); err != nil {
@@ -306,7 +301,7 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 				if err = b.saveSession(ctx, s, true); err != nil {
 					return err
 				}
-				return b.reply(ctx, s.ChatID, trf(s.lang, "📦 %s草稿\n发送订阅链接、节点链接或配置文件。", quotaLabel(s.lang, s.GroupID)))
+				return b.reply(ctx, s.ChatID, trf(s.lang, "%s草稿\n发送订阅链接、节点链接或配置文件。", quotaLabel(s.lang, s.GroupID)))
 			}
 			key = "personal"
 		}
@@ -334,7 +329,7 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 		case m.ReplyTo != nil && strings.TrimSpace(m.ReplyTo.Text+m.ReplyTo.Caption) != "":
 			actionErr = b.handleInput(ctx, s, strings.TrimSpace(m.ReplyTo.Text+" "+m.ReplyTo.Caption))
 		default:
-			actionErr = b.reply(ctx, s.ChatID, "🧪 用法：/test 订阅链接，或回复节点消息发送 /test")
+			actionErr = b.reply(ctx, s.ChatID, "用法：/test 订阅链接，或回复节点消息发送 /test")
 		}
 	case m.Document != nil:
 		actionErr = b.handleDocument(ctx, s, m.Document)
@@ -369,20 +364,20 @@ func scopeLabel(id string) string {
 }
 
 func (b *Bot) home(ctx context.Context, s *session) error {
-	rows := [][]choice{{{"➕ 新测试", "fresh", ""}, {"📋 我的任务", "history", ""}}}
-	last := []choice{{"⭐ 常用规则", "rules", ""}}
+	rows := [][]choice{{{"新测试", "fresh", ""}, {"我的任务", "history", ""}}}
+	last := []choice{{"常用规则", "rules", ""}}
 	if s.Input != nil || s.DraftID != "" && s.TaskID == "" {
-		last = append(last, choice{"↩️ 继续草稿", "preview", ""})
+		last = append(last, choice{"继续草稿", "preview", ""})
 	}
 	rows = append(rows, last)
-	return b.card(ctx, s, "🌊 汐音\n发送订阅链接、节点链接或配置文件开始测试。", rows...)
+	return b.card(ctx, s, "汐音\n发送订阅链接、节点链接或配置文件开始测试。", rows...)
 }
 func (b *Bot) linkCard(ctx context.Context, s *session, code string) error {
 	target, err := b.ctrl.TelegramLinkTarget(ctx, strconv.FormatInt(s.TGID, 10), code)
 	if err != nil {
 		return b.reply(ctx, s.ChatID, "❌ 绑定码无效，请在网页重新发起")
 	}
-	return b.card(ctx, s, trf(s.lang, "🔗 关联账号\n将当前 Telegram 身份关联到 %s？", target), []choice{{"✅ 确认关联", "link", code}})
+	return b.card(ctx, s, trf(s.lang, "关联账号\n将当前 Telegram 身份关联到 %s？", target), []choice{{"确认关联", "link", code}})
 }
 func (b *Bot) tasksCard(ctx context.Context, s *session, offset int) error {
 	tasks, err := b.ctrl.ScopedTasks(ctx, s.Actor, s.GroupID)
@@ -403,25 +398,25 @@ func (b *Bot) tasksCard(ctx context.Context, s *session, offset int) error {
 	if nav := listNavigation("history", offset, len(tasks)); len(nav) != 0 {
 		rows = append(rows, nav)
 	}
-	text := tr(s.lang, "📋 我的任务")
+	text := tr(s.lang, "我的任务")
 	if s.GroupID != "" {
-		text = tr(s.lang, "📋 群任务")
+		text = tr(s.lang, "群任务")
 	}
 	if len(tasks) == 0 {
 		text += "\n" + tr(s.lang, "暂无任务，发送订阅即可开始。")
 	} else {
 		text += " · " + trf(s.lang, "共 %d 个", len(tasks))
 	}
-	rows = append(rows, []choice{{"🏠 主页", "home", ""}})
+	rows = append(rows, []choice{{"主页", "home", ""}})
 	return b.card(ctx, s, text, rows...)
 }
 func listNavigation(command string, offset, total int) []choice {
 	var nav []choice
 	if offset > 0 {
-		nav = append(nav, choice{"⬅️ 上一页", command, strconv.Itoa(max(0, offset-12))})
+		nav = append(nav, choice{"上一页", command, strconv.Itoa(max(0, offset-12))})
 	}
 	if offset+12 < total {
-		nav = append(nav, choice{"下一页 ➡️", command, strconv.Itoa(offset + 12)})
+		nav = append(nav, choice{"下一页", command, strconv.Itoa(offset + 12)})
 	}
 	return nav
 }

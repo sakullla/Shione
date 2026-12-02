@@ -4,6 +4,10 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/tideecho/tideecho/internal/control"
+	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/model"
 )
 
 func (f *fakeTelegram) count() int {
@@ -39,9 +43,9 @@ func TestCallbacksEditTheTappedCard(t *testing.T) {
 		return c
 	}
 
-	e.click(t, 200, preview, "☑️ 检测项")
+	e.click(t, 200, preview, "检测项")
 	items := same("items")
-	if !strings.Contains(items.Text, "☑️ 检测项 · 已选 5/") || !strings.Contains(items.Text, "🔵 连通性") {
+	if !strings.Contains(items.Text, "检测项 · 已选 5/") || !strings.Contains(items.Text, "🔵 连通性") {
 		t.Fatalf("items card = %q", items.Text)
 	}
 	e.click(t, 200, items, "清空")
@@ -49,35 +53,41 @@ func TestCallbacksEditTheTappedCard(t *testing.T) {
 	if !strings.Contains(items.Text, "已选 0/") {
 		t.Fatalf("cleared items = %q", items.Text)
 	}
-	e.click(t, 200, items, "✔️ 完成") // rejected with a toast; card stays
+	e.click(t, 200, items, "完成") // rejected with a toast; card stays
 	if c := same("empty done"); c.Text != items.Text {
 		t.Fatalf("empty selection left the items card: %q", c.Text)
 	}
-	e.click(t, 200, items, "⬜ TCP 延迟")
+	e.click(t, 200, items, "○ TCP 延迟")
 	items = same("toggle")
-	findButton(t, items, "✅ TCP 延迟")
-	e.click(t, 200, items, "✔️ 完成")
+	findButton(t, items, "✓ TCP 延迟")
+	e.click(t, 200, items, "完成")
 	back := same("done")
-	if !strings.Contains(back.Text, "📦 测试预览") || !strings.Contains(back.Text, "检测　1 项：TCP 延迟") {
+	if !strings.Contains(back.Text, "测试预览") || !strings.Contains(back.Text, "检测　1 项：TCP 延迟") {
 		t.Fatalf("preview after items = %q", back.Text)
 	}
 
-	e.click(t, 200, back, "🖥 后端")
+	e.click(t, 200, back, "后端")
 	backends := same("backends")
 	if !strings.Contains(backends.Text, "🟢 本地　在线") {
 		t.Fatalf("backends card = %q", backends.Text)
 	}
-	findButton(t, backends, "✅ 本地")
-	e.click(t, 200, backends, "✔️ 完成")
+	findButton(t, backends, "✓ 本地")
+	e.click(t, 200, backends, "完成")
 
-	e.click(t, 200, same("backends done"), "🔍 筛选")
-	e.click(t, 200, same("filter"), "➖ 排除")
+	// Secondary controls live inside the in-place "更多" panel.
+	e.click(t, 200, same("backends done"), "更多")
+	more := same("more")
+	if !strings.Contains(more.Text, "更多设置") {
+		t.Fatalf("more card = %q", more.Text)
+	}
+	e.click(t, 200, more, "筛选节点")
+	e.click(t, 200, same("filter"), "排除")
 	prompt := same("exclude prompt")
-	if !strings.HasPrefix(prompt.Text, "➖ 排除关键词") {
+	if !strings.HasPrefix(prompt.Text, "排除关键词") {
 		t.Fatalf("prompt = %q", prompt.Text)
 	}
-	e.click(t, 200, prompt, "↩️ 返回")
-	if c := same("prompt back"); !strings.Contains(c.Text, "📦 测试预览") {
+	e.click(t, 200, prompt, "返回")
+	if c := same("prompt back"); !strings.Contains(c.Text, "测试预览") {
 		t.Fatalf("back from prompt = %q", c.Text)
 	}
 	if got := e.previewCardID(t); got != preview.ID {
@@ -85,8 +95,9 @@ func TestCallbacksEditTheTappedCard(t *testing.T) {
 	}
 
 	// The keyword prompt still accepts typed input, which answers with a new card.
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "🔍 筛选")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "➖ 排除")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "筛选节点")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "排除")
 	filtered := e.send(200, "Excluded")
 	if !strings.Contains(filtered, "排除 Excluded") || !strings.Contains(filtered, "节点　3 个") {
 		t.Fatalf("filtered preview = %q", filtered)
@@ -98,13 +109,15 @@ func TestCallbacksEditTheTappedCard(t *testing.T) {
 
 	// A rejected edit (e.g. a deleted or too old message) sends a new card
 	// and moves the anchor to it.
+	e.click(t, 200, typed, "更多")
+	typedMore := e.api.cardAt(t, 200, 0)
 	e.api.mu.Lock()
 	e.api.failEdit = true
 	e.api.mu.Unlock()
 	before := e.api.count()
-	e.click(t, 200, typed, "⚡ 轻量检查")
+	e.click(t, 200, typedMore, "轻量检查")
 	fallback := e.api.cardAt(t, 200, 0)
-	if e.api.count() != before+1 || fallback.ID == typed.ID || !strings.Contains(fallback.Text, "📦 测试预览") {
+	if e.api.count() != before+1 || fallback.ID == typed.ID || !strings.Contains(fallback.Text, "测试预览") {
 		t.Fatalf("edit failure fallback = %+v", fallback)
 	}
 	if e.previewCardID(t) != fallback.ID {
@@ -118,8 +131,9 @@ func TestProgressCardIsNotRepurposed(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
 	e.send(200, nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚡ 轻量检查")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "▶️ 开始测试")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "开始测试")
 	progress := e.api.cardAt(t, 200, 0)
 	if !strings.HasPrefix(progress.Text, "⏳ 排队中 · 0%") {
 		t.Fatalf("progress card = %q", progress.Text)
@@ -130,10 +144,19 @@ func TestProgressCardIsNotRepurposed(t *testing.T) {
 	if terminal.ID != progress.ID || !strings.HasPrefix(terminal.Text, "✅ 已完成") {
 		t.Fatalf("terminal card = %+v", terminal)
 	}
-	findButton(t, terminal, "🔁 复测")
-	e.click(t, 200, terminal, "🔁 复测")
+	// Terminal task buttons are converged into a single compact neutral row.
+	if len(terminal.Markup.Rows) != 1 || len(terminal.Markup.Rows[0]) != 3 {
+		t.Fatalf("terminal rows = %+v, want 1 row with 3 buttons", terminal.Markup.Rows)
+	}
+	for _, b := range terminal.Markup.Rows[0] {
+		if b.Style != "" {
+			t.Fatalf("terminal button %q style = %q, want neutral", b.Text, b.Style)
+		}
+	}
+	findButton(t, terminal, "复测")
+	e.click(t, 200, terminal, "复测")
 	retest := e.api.cardAt(t, 200, 0)
-	if retest.ID == terminal.ID || !strings.Contains(retest.Text, "📦 测试预览") {
+	if retest.ID == terminal.ID || !strings.Contains(retest.Text, "测试预览") {
 		t.Fatalf("retest replaced the progress card: %+v", retest)
 	}
 	e.api.mu.Lock()
@@ -153,14 +176,14 @@ func TestHomeAndTaskListNavigateInPlace(t *testing.T) {
 	e.send(200, "/items latency.tcp")
 	e.send(200, "/run")
 	home := e.send(200, "/start")
-	if home != "🌊 汐音\n发送订阅链接、节点链接或配置文件开始测试。" {
+	if home != "汐音\n发送订阅链接、节点链接或配置文件开始测试。" {
 		t.Fatalf("home = %q", home)
 	}
 	card := e.api.cardAt(t, 200, 0)
 	sent := e.api.count()
-	e.click(t, 200, card, "📋 我的任务")
+	e.click(t, 200, card, "我的任务")
 	list := e.api.cardAt(t, 200, 0)
-	if list.ID != card.ID || !strings.HasPrefix(list.Text, "📋 我的任务 · 共 1 个") {
+	if list.ID != card.ID || !strings.HasPrefix(list.Text, "我的任务 · 共 1 个") {
 		t.Fatalf("task list = %+v", list)
 	}
 	task := e.tasks("200")[0]
@@ -173,14 +196,17 @@ func TestHomeAndTaskListNavigateInPlace(t *testing.T) {
 	if detail.ID != card.ID || !strings.HasPrefix(detail.Text, "⏳ 排队中") || strings.Contains(detail.Text, task.TaskID) {
 		t.Fatalf("task detail = %+v", detail)
 	}
-	findButton(t, detail, "🔄 刷新")
-	e.click(t, 200, detail, "⏹ 中止")
+	findButton(t, detail, "刷新")
+	if got := findButton(t, detail, "中止").Style; got != "danger" {
+		t.Fatalf("stop button style = %q, want danger", got)
+	}
+	e.click(t, 200, detail, "中止")
 	stopped := e.api.cardAt(t, 200, 0)
 	if stopped.ID != card.ID || !strings.HasPrefix(stopped.Text, "⏹") {
 		t.Fatalf("stopped detail = %+v", stopped)
 	}
-	e.click(t, 200, stopped, "📋 我的任务")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "🏠 主页")
+	e.click(t, 200, stopped, "我的任务")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "主页")
 	if c := e.api.cardAt(t, 200, 0); c.ID != card.ID || c.Text != home || e.api.count() != sent {
 		t.Fatalf("navigation sent messages or lost the card: %+v", c)
 	}
@@ -190,24 +216,157 @@ func TestButtonStylesReflectActionSemantics(t *testing.T) {
 	e := newBotEnv(t, false)
 	e.send(200, nativeYAML)
 	preview := e.api.cardAt(t, 200, 0)
-	if got := findButton(t, preview, "▶️ 开始测试").Style; got != "success" {
+	// Main preview card converges to 2 rows: confirm + Tests/Backend/More.
+	if len(preview.Markup.Rows) != 2 {
+		t.Fatalf("preview rows = %d, want 2: %+v", len(preview.Markup.Rows), preview.Markup.Rows)
+	}
+	if got := findButton(t, preview, "开始测试").Style; got != "success" {
 		t.Fatalf("start button style = %q, want success", got)
 	}
-	if got := findButton(t, preview, "⚡ 轻量检查").Style; got != "primary" {
-		t.Fatalf("light button style = %q, want primary", got)
+	for _, label := range []string{"检测项", "后端", "更多"} {
+		if got := findButton(t, preview, label).Style; got != "" {
+			t.Fatalf("%s button style = %q, want neutral empty", label, got)
+		}
 	}
-	if got := findButton(t, preview, "🔍 筛选").Style; got != "" {
-		t.Fatalf("filter button style = %q, want neutral empty", got)
+	// Secondary panel keeps all controls neutral.
+	e.click(t, 200, preview, "更多")
+	more := e.api.cardAt(t, 200, 0)
+	for _, label := range []string{"轻量检查", "筛选节点", "套用规则", "存为规则", "后端能力", "返回预览"} {
+		if got := findButton(t, more, label).Style; got != "" {
+			t.Fatalf("more button %q style = %q, want neutral empty", label, got)
+		}
 	}
-	e.click(t, 200, preview, "☑️ 检测项")
+	e.click(t, 200, more, "返回预览")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "检测项")
 	items := e.api.cardAt(t, 200, 0)
 	if got := findButton(t, items, "清空").Style; got != "danger" {
 		t.Fatalf("clear button style = %q, want danger", got)
 	}
-	if got := findButton(t, items, "✔️ 完成").Style; got != "success" {
-		t.Fatalf("done button style = %q, want success", got)
+	if got := findButton(t, items, "完成").Style; got != "" {
+		t.Fatalf("done button style = %q, want neutral empty", got)
 	}
-	if got := findButton(t, items, "✅ TCP 延迟").Style; got != "success" {
-		t.Fatalf("selected item style = %q, want success", got)
+	if got := findButton(t, items, "✓ TCP 延迟").Style; got != "" {
+		t.Fatalf("selected item style = %q, want neutral empty", got)
+	}
+}
+
+func TestMultiBackendWarningsMergedAndStatesSimplified(t *testing.T) {
+	e := newBotEnv(t, false)
+	ctx := context.Background()
+	for _, b := range []struct {
+		id, name string
+		state    string
+	}{
+		{"b2", "香港", "unknown"},
+		{"b3", "日本", "offline"},
+		{"b4", "新加坡", "degraded"},
+	} {
+		if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+			ID: b.id, Name: b.name, Kind: model.BackendLocal, State: model.BackendState(b.state),
+			Targets: []engine.Target{
+				{Purpose: "latency", URL: "http://127.0.0.1:9"},
+				{Purpose: "download", URL: "http://127.0.0.1:9/file", SizeBytes: 1024},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.send(200, nativeYAML)
+	preview := e.api.cardAt(t, 200, 0).Text
+	// Legacy executor warnings from multiple backends merge into one line.
+	if got := strings.Count(preview, "旧版执行器"); got != 1 {
+		t.Fatalf("expected 1 merged legacy warning, got %d:\n%s", got, preview)
+	}
+	// Online and unknown backends do not append state parentheses; offline/degraded do.
+	if strings.Contains(preview, "待确认") || strings.Contains(preview, "本地（在线）") {
+		t.Fatalf("preview repeated non-abnormal backend states:\n%s", preview)
+	}
+	if !strings.Contains(preview, "日本（离线）") || !strings.Contains(preview, "新加坡（受限）") {
+		t.Fatalf("preview omitted abnormal backend states:\n%s", preview)
+	}
+
+	// English preview merges and localizes legacy warnings without Chinese leakage.
+	if err := e.bot.HandleUpdate(ctx, Update{Message: &Message{MessageID: 9, From: &User{ID: 200, LanguageCode: "en-US"}, Chat: Chat{ID: 200, Type: "private"}, Text: nativeYAML}}); err != nil {
+		t.Fatal(err)
+	}
+	enPreview := e.api.cardAt(t, 200, 0).Text
+	if !strings.Contains(enPreview, "Legacy executor") {
+		t.Fatalf("expected localized English legacy warning:\n%s", enPreview)
+	}
+	if strings.Contains(enPreview, "旧版执行器") {
+		t.Fatalf("Chinese legacy warning leaked into English preview:\n%s", enPreview)
+	}
+
+	// Metered speed restrictions also merge across backends in both ZH and EN.
+	restrictions := []string{
+		"HK" + meteredSpeedRestrictionSuffix,
+		"JP" + meteredSpeedRestrictionSuffix,
+		"SG" + meteredSpeedRestrictionSuffix,
+		"US" + meteredSpeedRestrictionSuffix,
+	}
+	zhRes := summarizeRestrictions(langZH, restrictions)
+	if len(zhRes) != 1 || !strings.Contains(zhRes[0], "等 4 个后端") {
+		t.Fatalf("zh restrictions = %v", zhRes)
+	}
+	enRes := summarizeRestrictions(langEN, restrictions)
+	if len(enRes) != 1 || !strings.Contains(enRes[0], "4 backends") || hasHan(enRes[0]) {
+		t.Fatalf("en restrictions = %v", enRes)
+	}
+}
+
+func TestUnsupportedProtocolShowsActionableGuidanceWithoutButtons(t *testing.T) {
+	e := newBotEnv(t, false)
+	ctx := context.Background()
+
+	// Chinese private chat
+	reply := e.send(200, "socks5://user:pass@127.0.0.1:1080#my-socks")
+	if !strings.Contains(reply, "socks5://") || !strings.Contains(reply, "Clash/Mihomo YAML") {
+		t.Fatalf("expected actionable socks5 guidance, got: %q", reply)
+	}
+	card := e.api.cardAt(t, 200, 0)
+	if len(card.Markup.Rows) != 0 {
+		t.Fatalf("zero-valid-node card should not show config buttons: %+v", card.Markup.Rows)
+	}
+
+	// English private chat
+	if err := e.bot.HandleUpdate(ctx, Update{Message: &Message{MessageID: 10, From: &User{ID: 200, LanguageCode: "en-US"}, Chat: Chat{ID: 200, Type: "private"}, Text: "socks5://127.0.0.1:1080"}}); err != nil {
+		t.Fatal(err)
+	}
+	enCard := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(enCard.Text, "Unsupported share link protocol: socks5://") || hasHan(enCard.Text) {
+		t.Fatalf("unexpected English socks5 error: %q", enCard.Text)
+	}
+	if len(enCard.Markup.Rows) != 0 {
+		t.Fatalf("English zero-valid-node card had buttons: %+v", enCard.Markup.Rows)
+	}
+
+	// Valid nodes excluded by filter keep actionable filter-clear recovery.
+	e.send(200, nativeYAML)
+	filteredReply := e.send(200, "/filter include NoSuchNode")
+	if !strings.Contains(filteredReply, "筛选排除") {
+		t.Fatalf("filtered empty reply = %q", filteredReply)
+	}
+	filteredCard := e.api.cardAt(t, 200, 0)
+	if got := findButton(t, filteredCard, "清除筛选").Style; got != "danger" {
+		t.Fatalf("clear filter button style = %q, want danger", got)
+	}
+
+	// Group /test replying to socks5:// shows actionable guidance without leaking credentials.
+	setupGroup(t, e)
+	group := Chat{ID: -10001, Type: "supergroup"}
+	msg := &Message{
+		From: &User{ID: 200}, Chat: group, ThreadID: 88, MessageID: 91, Text: "/test@TestBot",
+		ReplyTo: &Message{From: &User{ID: 200}, Chat: group, ThreadID: 88, MessageID: 90, Text: "socks5://secretuser:secretpass@1.2.3.4:1080#PrivateNode"},
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
+		t.Fatal(err)
+	}
+	e.click(t, 200, e.api.cardAt(t, -10001, 88), "本群额度")
+	groupErr := e.api.cardAt(t, -10001, 88).Text
+	if !strings.Contains(groupErr, "socks5://") || !strings.Contains(groupErr, "Clash/Mihomo YAML") {
+		t.Fatalf("group socks5 error = %q", groupErr)
+	}
+	if strings.Contains(groupErr, "secret") || strings.Contains(groupErr, "PrivateNode") {
+		t.Fatalf("group error leaked source secrets: %q", groupErr)
 	}
 }

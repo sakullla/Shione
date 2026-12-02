@@ -1290,7 +1290,7 @@ func (b *Bot) replyControlError(ctx context.Context, chatID int64, err error) er
 			text = "❌ " + tr(l, text)
 		}
 		if details, ok := reqErr.Details.([]string); ok && len(details) > 0 {
-			text += "\n" + listJoin(l, details)
+			text += "\n" + listJoin(l, summarizeRestrictions(l, details))
 		}
 		_, err := b.client.SendMessage(ctx, chatID, text)
 		return err

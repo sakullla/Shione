@@ -794,12 +794,12 @@ func TestRuleSaveSubmitAndRetestKeepConditions(t *testing.T) {
 		t.Fatalf("run reply = %q", reply)
 	}
 	first := env.tasks("200")[0]
-	if reply := env.send(200, "/retest "+first.TaskID); !strings.Contains(reply, "📦 测试预览") {
+	if reply := env.send(200, "/retest "+first.TaskID); !strings.Contains(reply, "测试预览") {
 		t.Fatalf("retest reply = %q", reply)
 	}
 	env.send(200, "/run")
 	env.send(200, nativeYAML)
-	if reply := env.send(200, "/rule_run "+ruleID); !strings.Contains(reply, "📦 测试预览") {
+	if reply := env.send(200, "/rule_run "+ruleID); !strings.Contains(reply, "测试预览") {
 		t.Fatalf("rule run reply = %q", reply)
 	}
 	env.send(200, "/run")

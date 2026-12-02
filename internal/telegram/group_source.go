@@ -62,11 +62,11 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 		}
 		p, err = b.ctrl.Preview(ctx, l.Actor, control.PreviewRequest{GroupID: l.GroupID, Input: input, ContinuationID: l.ID})
 		if err != nil || p.Filtered == 0 {
-			return b.edit(ctx, l.Chat, l.Card, tr(lg, "❌ 未识别到可用节点"), nil)
+			return b.edit(ctx, l.Chat, l.Card, formatInputFailure(lg, p, err), nil)
 		}
 	}
 	if p.Filtered == 0 {
-		return b.edit(ctx, l.Chat, l.Card, tr(lg, "❌ 没有可测试的节点"), nil)
+		return b.edit(ctx, l.Chat, l.Card, formatInputFailure(lg, p, nil), nil)
 	}
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -90,7 +90,7 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 	if err != nil {
 		return err
 	}
-	key := keyboard{{{Text: tr(lg, "▶️ 私聊确认"), URL: "https://t.me/" + name + "?start=launch_" + l.ID}}}
+	key := keyboard{{{Text: tr(lg, "私聊确认"), URL: "https://t.me/" + name + "?start=launch_" + l.ID, Style: "primary"}}}
 	scope := tr(lg, "进度与报告在私聊查看")
 	if l.GroupID != "" {
 		scope = tr(lg, "进度与摘要显示在本话题")

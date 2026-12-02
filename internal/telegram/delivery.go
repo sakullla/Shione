@@ -20,9 +20,9 @@ type delivery struct {
 
 func (b *Bot) groupTaskKeys(ctx context.Context, d delivery, terminal bool) (keyboard, error) {
 	s := &session{Actor: d.Actor, TGID: d.TG, ChatID: d.Chat, ThreadID: d.Thread, lang: b.langOf(ctx, d.TG)}
-	row := []choice{{"🖼 私聊看进度", "group-report", d.Task}, {"⏹ 中止", "group-stop", d.Task}}
+	row := []choice{{"私聊看进度", "group-report", d.Task}, {"中止", "group-stop", d.Task}}
 	if terminal {
-		row = []choice{{"🖼 私聊看原图", "group-report", d.Task}, {"➕ 新测试", "group-new", ""}}
+		row = []choice{{"私聊看原图", "group-report", d.Task}, {"新测试", "group-new", ""}}
 	}
 	return b.keys(ctx, s, [][]choice{row})
 }

@@ -100,7 +100,7 @@ func TestFilterRefreshesSelectionBeforeRun(t *testing.T) {
 	if reply := env.send(200, "/run"); !strings.Contains(reply, "⏳ 排队中") {
 		t.Fatalf("run reply = %q", reply)
 	}
-	if reply := env.send(200, "/rule_run "+rules[0].ID); !strings.Contains(reply, "📦 测试预览") {
+	if reply := env.send(200, "/rule_run "+rules[0].ID); !strings.Contains(reply, "测试预览") {
 		t.Fatalf("rule run reply = %q", reply)
 	}
 	env.send(200, "/run")
@@ -153,7 +153,7 @@ func TestRuleSaveAllItemsPersistsConcreteItems(t *testing.T) {
 	if len(rules[0].Items) == 0 {
 		t.Fatalf("rule saved an empty item list after /items all")
 	}
-	if reply := env.send(200, "/rule_run "+rules[0].ID); !strings.Contains(reply, "📦 测试预览") {
+	if reply := env.send(200, "/rule_run "+rules[0].ID); !strings.Contains(reply, "测试预览") {
 		t.Fatalf("rule run reply after all-items save = %q", reply)
 	}
 	if reply := env.send(200, "/run"); !strings.Contains(reply, "⏳ 排队中") {

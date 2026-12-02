@@ -64,7 +64,7 @@ func (e *botEnv) launchFor(t *testing.T, user, thread int64, label string) strin
 	e.groupSend(t, user, thread, "/test@TestBot")
 	card := e.api.cardAt(t, -10001, thread)
 	e.click(t, user, card, label)
-	target := findButton(t, e.api.cardAt(t, -10001, thread), "✍️ 私聊填写").URL
+	target := findButton(t, e.api.cardAt(t, -10001, thread), "私聊填写").URL
 	_, code, ok := strings.Cut(target, "?start=launch_")
 	if !ok {
 		t.Fatal(target)
@@ -83,20 +83,22 @@ func TestTopicInputsAndPrivateDraftRemainIsolated(t *testing.T) {
 	}
 	e.send(200, nativeYAML)
 	personal := e.api.cardAt(t, 200, 0)
-	c1 := e.launchFor(t, 200, 19, "👥 本群额度")
-	c2 := e.launchFor(t, 301, 29, "👥 本群额度") // No personal grant or existing account.
+	c1 := e.launchFor(t, 200, 19, "本群额度")
+	c2 := e.launchFor(t, 301, 29, "本群额度") // No personal grant or existing account.
 	e.send(200, "/start launch_"+c1)
 	e.send(200, strings.ReplaceAll(nativeYAML, "US Node", "secret-a"))
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚡ 轻量检查")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
 	confirm := e.api.cardAt(t, 200, 0)
-	e.click(t, 301, confirm, "▶️ 开始测试")
-	e.click(t, 200, confirm, "▶️ 开始测试")
-	e.click(t, 200, confirm, "▶️ 开始测试")
+	e.click(t, 301, confirm, "开始测试")
+	e.click(t, 200, confirm, "开始测试")
+	e.click(t, 200, confirm, "开始测试")
 	e.send(301, "/start launch_"+c2)
 	e.send(301, strings.ReplaceAll(nativeYAML, "US Node", "secret-b"))
-	e.click(t, 301, e.api.cardAt(t, 301, 0), "⚡ 轻量检查")
-	e.click(t, 301, e.api.cardAt(t, 301, 0), "▶️ 开始测试")
-	e.click(t, 200, personal, "▶️ 开始测试")
+	e.click(t, 301, e.api.cardAt(t, 301, 0), "更多")
+	e.click(t, 301, e.api.cardAt(t, 301, 0), "轻量检查")
+	e.click(t, 301, e.api.cardAt(t, 301, 0), "开始测试")
+	e.click(t, 200, personal, "开始测试")
 	my, err := e.ctrl.ScopedTasks(ctx, "200", "")
 	if err != nil || len(my) != 1 {
 		t.Fatalf("personal tasks=%v err=%v", my, err)
@@ -127,7 +129,7 @@ func TestMiniAppLaunchChecksOwnerMembershipAndOriginalTarget(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
 	setupGroup(t, e)
-	code := e.launchFor(t, 200, 123, "👥 本群额度")
+	code := e.launchFor(t, 200, 123, "本群额度")
 	read := func(actor string) int {
 		h := e.bot.LaunchHandler(func(*http.Request) (string, bool) { return actor, true })
 		w := httptest.NewRecorder()
@@ -213,7 +215,7 @@ func TestPersonalShareRequiresExplicitOwnerConsent(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
 	setupGroup(t, e)
-	code := e.launchFor(t, 200, 71, "👤 我的额度")
+	code := e.launchFor(t, 200, 71, "我的额度")
 	e.send(200, "/start launch_"+code)
 	e.send(200, nativeYAML)
 	e.send(200, "/items latency.tcp")
@@ -225,11 +227,11 @@ func TestPersonalShareRequiresExplicitOwnerConsent(t *testing.T) {
 		t.Fatalf("personal result leaked to group: %q", got)
 	}
 	card := e.api.cardAt(t, 200, 0)
-	e.click(t, 301, card, "📣 分享到原话题")
+	e.click(t, 301, card, "分享到原话题")
 	if got := e.api.cardAt(t, -10001, 71).Text; strings.Contains(got, "节点 4") {
 		t.Fatalf("foreign callback shared personal result: %q", got)
 	}
-	e.click(t, 200, card, "📣 分享到原话题")
+	e.click(t, 200, card, "分享到原话题")
 	got := e.api.cardAt(t, -10001, 71).Text
 	if !strings.Contains(got, "节点 4") || strings.Contains(got, task) || strings.Contains(got, "US Node") {
 		t.Fatalf("shared summary %q", got)
@@ -257,7 +259,7 @@ func TestUncertainPageRemainsManualAfterRestart(t *testing.T) {
 	if e.api.photoCount() != 1 || !strings.Contains(next.deliveryNote(ctx, langZH, "200", task), "不确定") {
 		t.Fatalf("automatic replay or missing status: %v", e.api.photoCount())
 	}
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "🖼 获取报告")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "获取报告")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "第 2 页")
 	if e.api.photoCount() != 2 || !strings.Contains(e.api.photo(1).Filename, "-2.png") {
 		t.Fatal("manual page selection did not deliver the requested page")
@@ -270,10 +272,10 @@ func TestGroupCardCannotSwitchResourceOnReplay(t *testing.T) {
 	setupGroup(t, e)
 	e.groupSend(t, 200, 79, "/test@TestBot")
 	card := e.api.cardAt(t, -10001, 79)
-	e.click(t, 200, card, "👤 我的额度")
-	first := findButton(t, e.api.cardAt(t, -10001, 79), "✍️ 私聊填写")
-	e.click(t, 200, card, "👥 本群额度")
-	after := findButton(t, e.api.cardAt(t, -10001, 79), "✍️ 私聊填写")
+	e.click(t, 200, card, "我的额度")
+	first := findButton(t, e.api.cardAt(t, -10001, 79), "私聊填写")
+	e.click(t, 200, card, "本群额度")
+	after := findButton(t, e.api.cardAt(t, -10001, 79), "私聊填写")
 	var n int
 	if err := e.bot.db.QueryRowContext(ctx, "SELECT count(*) FROM tg_launches WHERE card=? AND chat=?", card.ID, card.ChatID).Scan(&n); err != nil || n != 1 || first.URL != after.URL {
 		t.Fatalf("origin has %d launches: %v", n, err)
@@ -313,11 +315,11 @@ func TestTelegramLinkButtonVerifiesBothParticipants(t *testing.T) {
 	if !strings.Contains(card.Text, "browser-user") {
 		t.Fatal(card.Text)
 	}
-	e.click(t, 301, card, "✅ 确认关联")
+	e.click(t, 301, card, "确认关联")
 	if err = e.ctrl.FinishTelegramLink(ctx, account.ID, challenge.Code); !control.IsCode(err, control.CodeForbidden) {
 		t.Fatalf("accepted forwarded button, err=%v", err)
 	}
-	e.click(t, 200, card, "✅ 确认关联")
+	e.click(t, 200, card, "确认关联")
 	before, err := e.ctrl.ResolveTelegram(ctx, "200")
 	if err != nil || before != "200" {
 		t.Fatalf("linked before browser confirmation: %s %v", before, err)
@@ -335,13 +337,14 @@ func TestContinuationRestoresLatestDraftInBothClients(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
 	setupGroup(t, e)
-	code := e.launchFor(t, 200, 53, "👥 本群额度")
+	code := e.launchFor(t, 200, 53, "本群额度")
 	p, err := e.ctrl.Preview(ctx, "200", control.PreviewRequest{GroupID: "-10001", ContinuationID: code, Input: control.InputRequest{Value: nativeYAML}, Items: []string{"latency.tcp"}, Backends: []string{"b1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.send(200, "/start launch_"+code)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚡ 轻量检查")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
 	var launchInfo struct {
 		Draft string `json:"draft_id"`
 	}
@@ -368,18 +371,18 @@ func TestCapabilityCardsKeepUnknownSeparateFromUnavailable(t *testing.T) {
 	if err := e.bot.previewCard(ctx, s, p, ""); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "📊 后端能力")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "后端能力")
 	card := e.api.cardAt(t, 200, 0)
 	if !strings.Contains(card.Text, "speed.upload · 不可用") || !strings.Contains(card.Text, "latency.tcp · 可用") {
 		t.Fatal(card.Text)
 	}
-	e.click(t, 200, card, "下个后端 ▶️")
+	e.click(t, 200, card, "下个后端")
 	card = e.api.cardAt(t, 200, 0)
 	if !strings.Contains(card.Text, "latency.tcp · 未知") {
 		t.Fatal(card.Text)
 	}
-	e.click(t, 200, card, "↩️ 返回预览")
-	findButton(t, e.api.cardAt(t, 200, 0), "📊 后端能力")
+	e.click(t, 200, card, "返回预览")
+	findButton(t, e.api.cardAt(t, 200, 0), "后端能力")
 }
 
 // clickAs taps a button as a specific Telegram user (with language code).

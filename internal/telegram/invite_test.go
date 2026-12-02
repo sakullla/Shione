@@ -19,7 +19,11 @@ func TestInvitationIsBoundToRecipientAndSponsor(t *testing.T) {
 		t.Fatal(err)
 	}
 	card := e.api.cardAt(t, -10001, 51)
-	_, code, ok := strings.Cut(findButton(t, card, "⚡ 私聊测速").URL, "?start=invite_")
+	inviteBtn := findButton(t, card, "私聊测速")
+	if inviteBtn.Style != "primary" {
+		t.Fatalf("invite CTA style = %q, want primary", inviteBtn.Style)
+	}
+	_, code, ok := strings.Cut(inviteBtn.URL, "?start=invite_")
 	if !ok {
 		t.Fatal("missing invite link")
 	}
@@ -54,7 +58,7 @@ func TestRestrictedGroupReceivesOnlySummary(t *testing.T) {
 			e := newBotEnv(t, true, func(c *Config) { c.PollInterval = time.Hour })
 			setupGroup(t, e)
 			ctx := context.Background()
-			code := e.launchFor(t, 200, 42, "👥 本群额度")
+			code := e.launchFor(t, 200, 42, "本群额度")
 			p, err := e.ctrl.Preview(ctx, "200", control.PreviewRequest{GroupID: "-10001", ContinuationID: code, Input: control.InputRequest{Value: nativeYAML}, Items: []string{"latency.tcp"}, Backends: []string{"b1"}})
 			if err != nil {
 				t.Fatal(err)
@@ -128,12 +132,12 @@ func TestGroupReplySourceDeletedAfterDraftAndPrivateCardRestored(t *testing.T) {
 	if beforeDraft != 0 {
 		t.Fatal("source deleted before a usable draft existed")
 	}
-	e.click(t, 200, choice, "👥 本群额度")
+	e.click(t, 200, choice, "本群额度")
 	card := e.api.cardAt(t, -10001, 76)
 	if strings.Contains(card.Text, "US Node") {
 		t.Fatal(card.Text)
 	}
-	_, launch, ok := strings.Cut(findButton(t, card, "▶️ 私聊确认").URL, "?start=launch_")
+	_, launch, ok := strings.Cut(findButton(t, card, "私聊确认").URL, "?start=launch_")
 	if !ok {
 		t.Fatal("missing launch")
 	}
@@ -147,9 +151,10 @@ func TestGroupReplySourceDeletedAfterDraftAndPrivateCardRestored(t *testing.T) {
 		t.Fatal(d)
 	}
 	e.send(200, "/start launch_"+launch)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚡ 轻量检查")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
 	preview := e.api.cardAt(t, 200, 0)
-	e.click(t, 200, preview, "▶️ 开始测试")
+	e.click(t, 200, preview, "开始测试")
 	live := e.api.cardAt(t, 200, 0)
 	if live.ID != preview.ID || !strings.Contains(live.Text, "⏳ 排队中") {
 		t.Fatal(live)
@@ -168,7 +173,7 @@ func TestGroupReplySourceDeletedAfterDraftAndPrivateCardRestored(t *testing.T) {
 		}
 	}
 	e.api.mu.Unlock()
-	findButton(t, terminal, "➕ 新测试")
+	findButton(t, terminal, "新测试")
 	notice := e.api.cardAt(t, -10001, 76)
 	if !strings.Contains(notice.Text, "已完成") || notice.ID != card.ID {
 		t.Fatalf("topic card %d, expected %d, body %s", notice.ID, card.ID, notice.Text)
@@ -196,8 +201,9 @@ func TestReportStillArrivesWhenUserDeletesProgressCard(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, true, func(c *Config) { c.PollInterval = time.Hour })
 	e.send(200, nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚡ 轻量检查")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "▶️ 开始测试")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "开始测试")
 	original := e.api.cardAt(t, 200, 0)
 	e.api.mu.Lock()
 	for i, m := range e.api.messages {
@@ -212,8 +218,54 @@ func TestReportStillArrivesWhenUserDeletesProgressCard(t *testing.T) {
 	e.bot.drain(ctx)
 	e.bot.drain(ctx)
 	restored := e.api.cardAt(t, 200, 0)
-	findButton(t, restored, "➕ 新测试")
+	findButton(t, restored, "新测试")
 	if restored.ID == original.ID || e.api.photoCount() != 1 {
 		t.Fatal("expected a replacement card and exactly one automatic report")
+	}
+}
+
+func TestPrivateSelfInviteUsesSingleLiveProgressCardAndActionableErrors(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, true, func(c *Config) { c.PollInterval = time.Hour })
+
+	e.send(200, "/invite")
+	afterPrompt := e.api.count()
+
+	// Unsupported protocol returns clear reason + format guidance without consuming the invite.
+	bad := e.send(200, "socks5://127.0.0.1:1080#bad")
+	if !strings.Contains(bad, "socks5://") || !strings.Contains(bad, "Clash/Mihomo YAML") {
+		t.Fatalf("unexpected invite error: %q", bad)
+	}
+	beforeValid := e.api.count()
+
+	// Valid YAML submits immediately and binds ONE live progress card (no extra text confirmation).
+	e.send(200, nativeYAML)
+	if got := e.api.count(); got != beforeValid+1 {
+		t.Fatalf("messages after submit = %d (was %d, prompt %d); history:\n%s", got, beforeValid, afterPrompt, e.api.allMessages())
+	}
+	progress := e.api.cardAt(t, 200, 0)
+	if !strings.HasPrefix(progress.Text, "⏳ 排队中 · 0%") {
+		t.Fatalf("expected live progress card immediately, got: %q", progress.Text)
+	}
+	if strings.Contains(e.api.allMessages(), "报告将发送到本对话") {
+		t.Fatalf("redundant plain-text confirmation was sent:\n%s", e.api.allMessages())
+	}
+
+	// Draining edits the same progress card in place and delivers the report.
+	jobs := e.tasks("200")
+	if len(jobs) != 1 {
+		t.Fatalf("tasks = %d, want 1", len(jobs))
+	}
+	e.dispatch(jobs[0].TaskID)
+	e.bot.drain(ctx)
+	terminal := e.api.cardAt(t, 200, 0)
+	if terminal.ID != progress.ID {
+		t.Fatalf("terminal card ID %d != progress card ID %d", terminal.ID, progress.ID)
+	}
+	if e.api.count() != beforeValid+1 {
+		t.Fatalf("drain created extra text messages: %d (want %d)", e.api.count(), beforeValid+1)
+	}
+	if e.api.photoCount() != 1 {
+		t.Fatalf("photos = %d, want 1", e.api.photoCount())
 	}
 }

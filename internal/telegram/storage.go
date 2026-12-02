@@ -237,11 +237,11 @@ func (b *Bot) chooseGroup(ctx context.Context, l launch, kind, recipient string,
 	if _, err := b.ctrl.RequireGroup(ctx, l.Actor, group, false); err != nil {
 		return b.edit(ctx, l.Chat, l.Card, tr(lg, "🚫 群入口不可用，请重新发起"), nil)
 	}
-	label := tr(lg, "👥 本群额度")
+	label := tr(lg, "本群额度")
 	l.GroupID = group
 	if kind == "personal" {
 		l.GroupID = ""
-		label = tr(lg, "👤 个人额度")
+		label = tr(lg, "个人额度")
 		if _, err := b.ctrl.Backends(ctx, l.Actor); err != nil {
 			return b.edit(ctx, l.Chat, l.Card, tr(lg, "🚫 你还没有个人测试权限，请选择本群额度"), nil)
 		}
@@ -270,9 +270,9 @@ func (b *Bot) chooseGroup(ctx context.Context, l launch, kind, recipient string,
 	if err != nil {
 		return err
 	}
-	key := keyboard{{{Text: tr(lg, "✍️ 私聊填写"), URL: "https://t.me/" + name + "?start=launch_" + l.ID}}}
+	key := keyboard{{{Text: tr(lg, "私聊填写"), URL: "https://t.me/" + name + "?start=launch_" + l.ID}}}
 	if b.cfg.MiniAppName != "" {
-		key = append(key, []button{{Text: tr(lg, "📱 打开工作台"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=launch_" + l.ID, Style: "primary"}})
+		key = append(key, []button{{Text: tr(lg, "打开工作台"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=launch_" + l.ID}})
 	}
 	return b.edit(ctx, l.Chat, l.Card, label+"\n"+tr(lg, "请发起人在私聊发送订阅。"), key)
 }

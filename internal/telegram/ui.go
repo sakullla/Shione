@@ -8,6 +8,7 @@ import (
 
 	"github.com/tideecho/tideecho/internal/control"
 	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/importer"
 	"github.com/tideecho/tideecho/internal/model"
 )
 
@@ -149,9 +150,190 @@ func filterSummary(l lang, filter model.Filter) string {
 	return strings.Join(parts, " · ")
 }
 
+const (
+	legacyExecutorWarningSuffix   = " 使用旧版执行器，测速流量可能无法统计，开始后也可能无法中止。"
+	meteredSpeedRestrictionSuffix = " 暂时不能执行限额测速。请选择其他执行位置，或改做轻量检查。"
+)
+
+// summarizeWarnings merges repeated per-backend warnings (such as legacy
+// executor notices) into one localized line and deduplicates the rest.
+func summarizeWarnings(l lang, warnings []string) []string {
+	var legacy []string
+	var others []string
+	seenLegacy := map[string]bool{}
+	seenOther := map[string]bool{}
+	for _, w := range warnings {
+		w = strings.TrimSpace(w)
+		if w == "" {
+			continue
+		}
+		if name, ok := strings.CutSuffix(w, legacyExecutorWarningSuffix); ok {
+			name = strings.TrimSpace(name)
+			if name != "" && !seenLegacy[name] {
+				seenLegacy[name] = true
+				legacy = append(legacy, name)
+			}
+			continue
+		}
+		var dup int
+		if _, err := fmt.Sscanf(w, "有 %d 组节点同名，已按导入顺序分别保留。", &dup); err == nil && w == fmt.Sprintf("有 %d 组节点同名，已按导入顺序分别保留。", dup) {
+			w = trf(l, "有 %d 组节点同名，已按导入顺序分别保留。", dup)
+		}
+		if !seenOther[w] {
+			seenOther[w] = true
+			others = append(others, w)
+		}
+	}
+	var out []string
+	if len(legacy) > 0 {
+		if len(legacy) <= 3 {
+			out = append(out, trf(l, "%s 使用旧版执行器，流量统计与中止可能受限", listJoin(l, legacy)))
+		} else {
+			out = append(out, trf(l, "%s 等 %d 个后端使用旧版执行器，流量统计与中止可能受限", listJoin(l, legacy[:3]), len(legacy)))
+		}
+	}
+	for _, w := range others {
+		if len(out) >= 3 {
+			break
+		}
+		out = append(out, truncateRunes(w, 80))
+	}
+	return out
+}
+
+// summarizeRestrictions merges repeated per-backend metered speed restrictions
+// into one localized line and deduplicates the rest.
+func summarizeRestrictions(l lang, restrictions []string) []string {
+	var metered []string
+	var others []string
+	seenMetered := map[string]bool{}
+	seenOther := map[string]bool{}
+	for _, r := range restrictions {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			continue
+		}
+		if name, ok := strings.CutSuffix(r, meteredSpeedRestrictionSuffix); ok {
+			name = strings.TrimSpace(name)
+			if name != "" && !seenMetered[name] {
+				seenMetered[name] = true
+				metered = append(metered, name)
+			}
+			continue
+		}
+		if !seenOther[r] {
+			seenOther[r] = true
+			others = append(others, r)
+		}
+	}
+	var out []string
+	if len(metered) > 0 {
+		if len(metered) <= 3 {
+			out = append(out, trf(l, "%s 暂不支持限额测速，请切换后端或改做轻量检查", listJoin(l, metered)))
+		} else {
+			out = append(out, trf(l, "%s 等 %d 个后端暂不支持限额测速，请切换后端或改做轻量检查", listJoin(l, metered[:3]), len(metered)))
+		}
+	}
+	out = append(out, others...)
+	return out
+}
+
+func unsupportedProtocols(p control.Preview) []string {
+	var schemes []string
+	seen := map[string]bool{}
+	for _, entry := range p.Invalid {
+		if entry.Code != importer.CodeProtocolUnsupported {
+			continue
+		}
+		scheme := strings.ToLower(strings.TrimSpace(entry.Protocol))
+		if scheme == "" {
+			if rest, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(entry.Message)), "unsupported share link protocol:"); ok {
+				scheme = strings.TrimSpace(rest)
+			}
+		}
+		if scheme != "" && !seen[scheme] {
+			seen[scheme] = true
+			schemes = append(schemes, scheme+"://")
+		}
+	}
+	return schemes
+}
+
+func hasFailureCode(p control.Preview, code string) bool {
+	for _, f := range p.Failures {
+		if f.Code == code {
+			return true
+		}
+	}
+	return false
+}
+
+func friendlyInvalidReason(l lang, entry importer.InvalidEntry) string {
+	switch entry.Code {
+	case importer.CodeProtocolUnsupported:
+		if scheme := strings.ToLower(strings.TrimSpace(entry.Protocol)); scheme != "" {
+			return trf(l, "暂不支持 %s:// 协议", scheme)
+		}
+		return tr(l, "暂不支持的协议")
+	case importer.CodeKernelRejected:
+		return tr(l, "节点配置校验未通过")
+	case importer.CodeContentUnparsable:
+		return tr(l, "链接或配置格式无法解析")
+	default:
+		return tr(l, "节点格式无效")
+	}
+}
+
+// formatInputFailure explains why an import produced no runnable nodes and
+// tells the user what input format or action to try next.
+func formatInputFailure(l lang, p control.Preview, err error) string {
+	if err != nil {
+		if control.IsCode(err, control.CodeForbidden) {
+			return tr(l, "🚫 当前账号无权执行此操作")
+		}
+		if control.IsCode(err, control.CodeNotFound) {
+			return tr(l, "🔍 记录已不可用 · /tasks 查看其他任务")
+		}
+	}
+	if schemes := unsupportedProtocols(p); len(schemes) > 0 {
+		return trf(l, "❌ 暂不支持 %s 分享链接\n请改发订阅链接、支持的分享链接（vmess/vless/trojan/ss/hy2/tuic/anytls/http）或 Clash/Mihomo YAML 配置。", listJoin(l, schemes))
+	}
+	if hasFailureCode(p, importer.CodeProtocolUnsupported) {
+		return tr(l, "❌ 暂不支持该分享链接协议\n请改发订阅链接、支持的分享链接（vmess/vless/trojan/ss/hy2/tuic/anytls/http）或 Clash/Mihomo YAML 配置。")
+	}
+	if p.Valid > 0 && p.Filtered == 0 {
+		return trf(l, "⚠️ 识别到 %d 个有效节点，但均被当前筛选排除\n请调整或清除筛选条件。", p.Valid)
+	}
+	switch {
+	case hasFailureCode(p, importer.CodeSubscriptionFetch):
+		return tr(l, "❌ 无法拉取订阅链接\n请检查链接是否可访问、未过期，或直接发送配置文件。")
+	case hasFailureCode(p, importer.CodeInputTooLarge):
+		return tr(l, "❌ 输入内容过大\n请精简节点数量或拆分后重试。")
+	case hasFailureCode(p, importer.CodeSubStoreUnreachable), hasFailureCode(p, importer.CodeSubStoreResponse):
+		return tr(l, "❌ 订阅转换服务暂时不可用\n请稍后重试，或直接发送 Clash/Mihomo YAML 或分享链接。")
+	case hasFailureCode(p, importer.CodeKernelRejected):
+		return tr(l, "❌ 节点配置校验未通过\n请检查节点参数是否完整，或改发标准 Clash/Mihomo YAML 配置。")
+	}
+	if p.Recognized > 0 && p.Valid == 0 {
+		if len(p.Invalid) > 0 {
+			first := p.Invalid[0]
+			where := fmt.Sprintf("#%d", first.Index+1)
+			if first.Line > 0 {
+				where = trf(l, "第 %d 行", first.Line)
+			}
+			return trf(l, "❌ 识别到 %d 条节点但均无效（%s：%s）\n请改发订阅链接、支持的分享链接或 Clash/Mihomo YAML 配置。", p.Recognized, where, friendlyInvalidReason(l, first))
+		}
+		return trf(l, "❌ 识别到 %d 条节点但均无效\n请检查节点配置，支持订阅链接、分享链接或 Clash/Mihomo YAML。", p.Recognized)
+	}
+	return tr(l, "❌ 未识别到可用节点\n请发送订阅链接、支持的分享链接（vmess/vless/trojan/ss/hy2/tuic/anytls/http）或 Clash/Mihomo YAML 配置。")
+}
+
 // formatPreview renders the draft card body.
 func formatPreview(l lang, p control.Preview) string {
-	lines := []string{trf(l, "📦 测试预览 · %s", quotaLabel(l, p.GroupID))}
+	if p.Filtered == 0 && p.Valid == 0 && (len(p.Failures) > 0 || len(p.Invalid) > 0) {
+		return formatInputFailure(l, p, nil)
+	}
+	lines := []string{trf(l, "测试预览 · %s", quotaLabel(l, p.GroupID))}
 	nodes := trf(l, "%d 个", p.Filtered)
 	if p.Recognized != p.Filtered || p.Valid != p.Filtered {
 		nodes += trf(l, "（识别 %d · 有效 %d）", p.Recognized, p.Valid)
@@ -174,7 +356,11 @@ func formatPreview(l lang, p control.Preview) string {
 	if len(p.Backends) > 0 {
 		names := make([]string, 0, len(p.Backends))
 		for _, backend := range p.Backends {
-			names = append(names, backend.Name+trf(l, "（%s）", backendStateName(l, backend.State)))
+			name := backend.Name
+			if backend.State == model.BackendOffline || backend.State == model.BackendDegraded {
+				name += trf(l, "（%s）", backendStateName(l, backend.State))
+			}
+			names = append(names, name)
 		}
 		lines = append(lines, fact(l, "后端", listJoin(l, names)))
 	}
@@ -190,25 +376,26 @@ func formatPreview(l lang, p control.Preview) string {
 	if limited {
 		lines = append(lines, fact(l, "额度", trf(l, "剩余 %s · ↓ %s ↑ %s", quotaText(l, left.Tasks), formatBudgetBytes(l, left.DownloadBytes), formatBudgetBytes(l, left.UploadBytes))))
 	}
-	for i, failure := range p.Failures {
-		if i == 3 {
-			break
+	if p.Valid > 0 && p.Filtered == 0 {
+		lines = append(lines, formatInputFailure(l, p, nil))
+	} else {
+		for i, failure := range p.Failures {
+			if i == 3 {
+				break
+			}
+			lines = append(lines, "❌ "+truncateRunes(failure.Message, 80))
 		}
-		lines = append(lines, "❌ "+truncateRunes(failure.Message, 80))
 	}
 	if n := len(p.Invalid); n > 0 {
 		first := p.Invalid[0]
-		where := fmt.Sprintf("#%d", first.Index)
+		where := fmt.Sprintf("#%d", first.Index+1)
 		if first.Line > 0 {
 			where = trf(l, "第 %d 行", first.Line)
 		}
-		lines = append(lines, truncateRunes(trf(l, "⚠️ 无效 %d 条：%s %s", n, where, first.Message), 80))
+		lines = append(lines, truncateRunes(trf(l, "⚠️ 无效 %d 条：%s %s", n, where, friendlyInvalidReason(l, first)), 80))
 	}
-	for i, warning := range p.Warnings {
-		if i == 3 {
-			break
-		}
-		lines = append(lines, "⚠️ "+truncateRunes(warning, 80))
+	for _, warning := range summarizeWarnings(l, p.Warnings) {
+		lines = append(lines, "⚠️ "+warning)
 	}
 	var unavailable []string
 	for _, id := range p.Unavailable {
@@ -222,8 +409,12 @@ func formatPreview(l lang, p control.Preview) string {
 	case n > 0:
 		lines = append(lines, trf(l, "⚠️ 不可用：%s", listJoin(l, unavailable)))
 	}
-	if len(p.Restrictions) > 0 {
-		lines = append(lines, "⛔ "+strings.Join(p.Restrictions, "；"))
+	if restrictions := summarizeRestrictions(l, p.Restrictions); len(restrictions) > 0 {
+		sep := "；"
+		if l == langEN {
+			sep = "; "
+		}
+		lines = append(lines, "⛔ "+strings.Join(restrictions, sep))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -259,7 +450,7 @@ func formatFilter(l lang, filter model.Filter) string {
 	if len(filter.Exclude) > 0 {
 		exclude = listJoin(l, filter.Exclude)
 	}
-	return tr(l, "🔍 筛选") + "\n" + fact(l, "包含", include) + "\n" + fact(l, "排除", exclude)
+	return tr(l, "筛选") + "\n" + fact(l, "包含", include) + "\n" + fact(l, "排除", exclude)
 }
 
 // itemCounts reports, per category in display order, how many available
@@ -296,7 +487,7 @@ func itemCounts(l lang, sess *session) (lines []string, selected, available, una
 // formatItems is the typed /items listing; numbers address Offered.
 func formatItems(l lang, sess *session) string {
 	_, selected, available, _ := itemCounts(l, sess)
-	lines := []string{trf(l, "☑️ 检测项 · 已选 %d/%d", selected, available)}
+	lines := []string{trf(l, "检测项 · 已选 %d/%d", selected, available)}
 	for _, c := range categories {
 		header := false
 		for i, item := range sess.Offered {
@@ -342,9 +533,9 @@ func itemSelected(sess *session, item model.TestItem) bool {
 
 func formatBackends(l lang, list []control.BackendView) string {
 	if len(list) == 0 {
-		return tr(l, "🖥 尚未注册后端")
+		return tr(l, "尚未注册后端")
 	}
-	lines := []string{tr(l, "🖥 后端")}
+	lines := []string{tr(l, "后端")}
 	for i, backend := range list {
 		lines = append(lines, fmt.Sprintf("%d. %s %s · %s", i+1, backendDot(backend.State), backend.Name, backendStateName(l, backend.State)))
 	}
@@ -472,12 +663,12 @@ func formatStatus(l lang, status model.TaskStatus) string {
 
 func formatParams(l lang, params control.Params) string {
 	n := params.Normalized()
-	return tr(l, "⚙️ 参数") + "\n" +
+	return tr(l, "参数") + "\n" +
 		fact(l, "测速", trf(l, "延迟样本 %d · 下载 %ds · 上传 %ds", n.LatencySamples, n.DownloadSeconds, n.UploadSeconds)) + "\n" +
 		fact(l, "超时", trf(l, "总 %ds · 单项 %ds · 脚本 %ds", n.TimeoutSeconds, n.SingleTimeoutSeconds, n.ScriptTimeoutSeconds))
 }
 
-const helpZH = `🌊 汐音 · 命令
+const helpZH = `汐音 · 命令
 发送订阅、节点链接或配置文件即可开始。
 
 /test　导入节点（可回复消息）

@@ -36,7 +36,7 @@ func TestPageDeliveryReauthorizesAfterFirstPhoto(t *testing.T) {
 			if mode == "manual-left-group" {
 				group = "-10001"
 				setupGroup(t, e)
-				e.send(200, "/start launch_"+e.launchFor(t, 200, 31, "👥 本群额度"))
+				e.send(200, "/start launch_"+e.launchFor(t, 200, 31, "本群额度"))
 			}
 			e.send(200, nativeYAML)
 			e.send(200, "/items latency.tcp")
@@ -81,10 +81,11 @@ func TestDraftDiscardInvalidatesBothEntrypoints(t *testing.T) {
 			ctx := context.Background()
 			e := newBotEnv(t, false)
 			setupGroup(t, e)
-			entry := e.launchFor(t, 200, 7, "👥 本群额度")
+			entry := e.launchFor(t, 200, 7, "本群额度")
 			e.send(200, "/start launch_"+entry)
 			e.send(200, nativeYAML)
-			e.click(t, 200, e.api.cardAt(t, 200, 0), "⚡ 轻量检查")
+			e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
+			e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
 			card := e.api.cardAt(t, 200, 0)
 			p, err := e.ctrl.ContinuationDraft(ctx, "200", entry)
 			if err != nil {
@@ -109,7 +110,8 @@ func TestDraftDiscardInvalidatesBothEntrypoints(t *testing.T) {
 					}
 				}
 				e.send(200, "/start launch_"+entry)
-				e.click(t, 200, e.api.cardAt(t, 200, 0), "⚡ 轻量检查")
+				e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
+				e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
 				updated, err := e.ctrl.ContinuationDraft(ctx, "200", entry)
 				if err != nil || updated.DraftID != p.DraftID || updated.Revision <= p.Revision {
 					t.Fatalf("owner could not resume original draft %s at revision %d: %v", p.DraftID, p.Revision, err)
@@ -129,16 +131,17 @@ func TestDraftDiscardInvalidatesBothEntrypoints(t *testing.T) {
 			if _, err = e.bot.lookupLaunch(ctx, "200", entry); err == nil {
 				t.Fatal("old continuation valid")
 			}
-			e.click(t, 200, card, "▶️ 开始测试")
+			e.click(t, 200, card, "开始测试")
 			e.send(200, "/start launch_"+entry)
 			if !strings.Contains(e.api.cardAt(t, 200, 0).Text, "过期") {
 				t.Fatal("old private link restored")
 			}
-			fresh := e.launchFor(t, 200, 7, "👥 本群额度")
+			fresh := e.launchFor(t, 200, 7, "本群额度")
 			e.send(200, "/start launch_"+fresh)
 			e.send(200, nativeYAML)
-			e.click(t, 200, e.api.cardAt(t, 200, 0), "⚡ 轻量检查")
-			e.click(t, 200, e.api.cardAt(t, 200, 0), "▶️ 开始测试")
+			e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
+			e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
+			e.click(t, 200, e.api.cardAt(t, 200, 0), "开始测试")
 			jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 			if err != nil || len(jobs) != 1 {
 				t.Fatalf("new tasks=%v err=%v", jobs, err)
@@ -151,20 +154,21 @@ func TestRetestUsesSourceTopicAndPreservesOtherDraft(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
 	setupGroup(t, e)
-	a := e.launchFor(t, 200, 11, "👥 本群额度")
+	a := e.launchFor(t, 200, 11, "本群额度")
 	e.send(200, "/start launch_"+a)
 	e.send(200, nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚡ 轻量检查")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "▶️ 开始测试")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "开始测试")
 	src, _ := e.bot.readLaunch(ctx, a)
 	e.dispatch(src.Task)
 	e.bot.drain(ctx)
-	b := e.launchFor(t, 200, 22, "👥 本群额度")
+	b := e.launchFor(t, 200, 22, "本群额度")
 	e.send(200, "/start launch_"+b)
 	e.send(200, nativeYAML)
 	before, _ := e.ctrl.ContinuationDraft(ctx, "200", b)
 	e.send(200, "/retest "+src.Task)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "▶️ 开始测试")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "开始测试")
 	var newTask string
 	var thread int64
 	err := e.bot.db.QueryRow("SELECT task,thread FROM tg_delivery WHERE task<>? AND kind='group'", src.Task).Scan(&newTask, &thread)
@@ -200,11 +204,12 @@ func TestDisableAutoReportKeepsLiveProgressAndGroupSummary(t *testing.T) {
 			break
 		}
 	}
-	g := e.launchFor(t, 200, 52, "👥 本群额度")
+	g := e.launchFor(t, 200, 52, "本群额度")
 	e.send(200, "/start launch_"+g)
 	e.send(200, nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚡ 轻量检查")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "▶️ 开始测试")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "开始测试")
 	launch, _ := e.bot.readLaunch(ctx, g)
 	e.dispatch(launch.Task)
 	deadline := time.Now().Add(4 * time.Second)
