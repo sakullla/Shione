@@ -16,17 +16,13 @@ import (
 
 func TestCardClippingMatchesCompositedLayers(t *testing.T) {
 	for _, bounds := range []image.Rectangle{
-		image.Rect(0, 0, 100, 130),   // whole card and shadow
+		image.Rect(0, 0, 100, 130),   // whole card
 		image.Rect(0, 42, 100, 65),   // band through the opaque interior
-		image.Rect(25, 105, 98, 117), // clipped lower corners and shadow
+		image.Rect(25, 105, 98, 117), // clipped lower corners and border
 	} {
 		got, want := image.NewRGBA(bounds), image.NewRGBA(bounds)
-		sheetCanvas{img: got}.card(4, 6, 88, 105, 14)
-		canvas := sheetCanvas{img: want}
-		shadow := color.RGBA{0x0f, 0x17, 0x2a, 0xff}
-		canvas.roundRectAlpha(3, 9, 90, 107, 16, shadow, 0.03)
-		canvas.roundRectAlpha(4, 7, 88, 106, 15, shadow, 0.04)
-		canvas.roundRectBorder(4, 6, 88, 105, 14, canvasColor, cardBorder)
+		sheetCanvas{img: got}.card(4, 6, 88, 105, 10)
+		sheetCanvas{img: want}.roundRectBorder(4, 6, 88, 105, 10, canvasColor, cardBorder)
 		if !bytes.Equal(got.Pix, want.Pix) {
 			t.Errorf("card pixels changed in %v", bounds)
 		}
@@ -197,6 +193,7 @@ func TestSpeedBarsRequireRecordedSamples(t *testing.T) {
 	speed.Status = model.StatusSuccess
 	speed.HasValue = true
 	speed.Value = 3
+	heights := map[bool]int{}
 	for _, sampled := range []bool{false, true} {
 		if sampled {
 			speed.Samples = []model.Sample{{Offset: time.Second, Value: 2}, {Offset: 2 * time.Second, Value: 4}}
@@ -209,18 +206,36 @@ func TestSpeedBarsRequireRecordedSamples(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if img.Bounds().Dx() != singleNarrowWidth {
+			t.Fatalf("samples=%t: width = %d, want %d", sampled, img.Bounds().Dx(), singleNarrowWidth)
+		}
+		heights[sampled] = img.Bounds().Dy()
+		// Inspect the speed plot box: headerH(104) + gap(16) + plotYOffset(90) = 210..286
 		bars := 0
-		// Inspect the speed plot itself. Branding and antialiased text may use the same palette.
-		for y := 268; y < 307; y++ {
-			for x := 56; x < 928; x++ {
-				if color.RGBAModel.Convert(img.At(x, y)) == sea {
+		maxRun := 0
+		for y := 215; y < 282; y++ {
+			run := 0
+			for x := 40; x < singleNarrowWidth-40; x++ {
+				if color.RGBAModel.Convert(img.At(x, y)) == speedDownColor {
 					bars++
+					run++
+					if run > maxRun {
+						maxRun = run
+					}
+				} else {
+					run = 0
 				}
 			}
 		}
 		if (bars > 0) != sampled {
 			t.Errorf("samples=%t, chart pixels=%d", sampled, bars)
 		}
+		if sampled && maxRun > 32 {
+			t.Errorf("sampled bar width = %d px, expected bounded <= 32 px", maxRun)
+		}
+	}
+	if heights[false] >= heights[true] {
+		t.Errorf("unsampled height (%d) should be more compact than sampled height (%d)", heights[false], heights[true])
 	}
 }
 
@@ -239,11 +254,14 @@ func TestRenderPagesProducesPNGWithExpectedSizeAndColors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode PNG: %v", err)
 	}
-	if img.Bounds().Dx() != pageWidth {
-		t.Fatalf("width = %d, want %d", img.Bounds().Dx(), pageWidth)
+	if img.Bounds().Dx() != singleNarrowWidth {
+		t.Fatalf("width = %d, want %d", img.Bounds().Dx(), singleNarrowWidth)
 	}
 	if img.Bounds().Dy() < pageMinH {
 		t.Fatalf("height = %d, want >= %d", img.Bounds().Dy(), pageMinH)
+	}
+	if topLeft := color.RGBAModel.Convert(img.At(2, 2)); topLeft != canvasColor {
+		t.Fatalf("header top-left = %v, want pure white %v", topLeft, canvasColor)
 	}
 	green, red, inked := 0, 0, 0
 	for y := 0; y < img.Bounds().Dy(); y++ {
@@ -481,12 +499,180 @@ func TestUnpaginatedLargeNodeSetRendersSinglePNG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode config: %v", err)
 	}
-	if cfg.Height < totalNodes*40 {
-		t.Fatalf("tall PNG height = %d, expected >= %d", cfg.Height, totalNodes*40)
+	if cfg.Height < totalNodes*38 {
+		t.Fatalf("tall PNG height = %d, expected >= %d", cfg.Height, totalNodes*38)
 	}
 	if _, err := png.Decode(bytes.NewReader(pages[0].PNG)); err != nil {
 		t.Fatalf("decode full tall PNG: %v", err)
 	}
 	t.Logf("300-node single PNG: %dx%d, %.1f KiB, rendered in %v",
 		cfg.Width, cfg.Height, float64(len(pages[0].PNG))/1024.0, time.Since(start))
+}
+
+func TestSingleNodeCompactWidths(t *testing.T) {
+	at := time.Date(2026, 12, 2, 10, 30, 0, 0, time.UTC)
+	mkView := func(metrics ...model.MetricView) model.ReportView {
+		return model.ReportView{
+			Title:        "汐音测试报告",
+			State:        model.TaskCompleted,
+			BackendNames: map[string]string{"b1": "上海"},
+			Page:         model.NewPage(0, 10, 1),
+			GeneratedAt:  at,
+			Nodes:        []model.NodeView{{NodeID: "n1", Name: "🇭🇰 香港 01", Protocol: "vless", Metrics: metrics}},
+		}
+	}
+	down := model.MetricView{
+		ItemID: "bandwidth.download", BackendID: "b1", Label: "下载速度",
+		Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: 53.61, DisplayValue: "53.61 Mbps",
+		Samples: []model.Sample{{Offset: time.Second, Value: 52.4}, {Offset: 2 * time.Second, Value: 54.79}},
+	}
+	up := model.MetricView{
+		ItemID: "bandwidth.upload", BackendID: "b1", Label: "上传速度",
+		Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: 41.2, DisplayValue: "41.20 Mbps",
+		Samples: []model.Sample{{Offset: time.Second, Value: 39.1}, {Offset: 2 * time.Second, Value: 43.3}},
+	}
+	tcp := model.MetricView{
+		ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟",
+		Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 42.5, DisplayValue: "42.50 ms",
+	}
+
+	for _, tc := range []struct {
+		name  string
+		view  model.ReportView
+		wantW int
+	}{
+		{"single download only", mkView(down), singleNarrowWidth},
+		{"non-speed only", mkView(tcp), singleNarrowWidth},
+		{"dual speed download+upload", mkView(down, up, tcp), singleWideWidth},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := RenderView(tc.view)
+			if err != nil {
+				t.Fatalf("RenderView: %v", err)
+			}
+			cfg, err := png.DecodeConfig(bytes.NewReader(data))
+			if err != nil {
+				t.Fatalf("DecodeConfig: %v", err)
+			}
+			if cfg.Width != tc.wantW {
+				t.Fatalf("width = %d, want %d", cfg.Width, tc.wantW)
+			}
+		})
+	}
+}
+
+func TestLightHeaderAcrossAllReportLayouts(t *testing.T) {
+	at := time.Date(2026, 12, 2, 10, 30, 0, 0, time.UTC)
+	entry := netinfo.Network{Family: "IPv4", CIDR: "203.0.113.0/24", Country: "HK", ASN: 4515, Organization: "HKT"}
+	exit := netinfo.Network{Family: "IPv4", CIDR: "198.51.100.0/24", Country: "JP", ASN: 2914, Organization: "NTT"}
+	backends := map[string]string{"b1": "上海"}
+
+	cases := map[string]model.ReportView{
+		"single": {
+			Title: "汐音测试报告", State: model.TaskCompleted, BackendNames: backends, Page: model.NewPage(0, 10, 1), GeneratedAt: at,
+			Nodes: []model.NodeView{{NodeID: "n1", Name: "🇭🇰 香港 01", Protocol: "vless", Metrics: []model.MetricView{
+				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 35, DisplayValue: "35.00 ms"},
+			}}},
+		},
+		"matrix": {
+			Title: "汐音测试报告", State: model.TaskCompleted, BackendNames: backends, Page: model.NewPage(0, 10, 2), GeneratedAt: at,
+			Nodes: []model.NodeView{
+				{NodeID: "n1", Name: "🇭🇰 香港 01", Protocol: "vless", Metrics: []model.MetricView{{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 35, DisplayValue: "35.00 ms"}}},
+				{NodeID: "n2", Name: "🇯🇵 东京 01", Protocol: "trojan", Metrics: []model.MetricView{{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 65, DisplayValue: "65.00 ms"}}},
+			},
+		},
+		"topology-standalone": {
+			Title: "汐音测试报告", State: model.TaskCompleted, BackendNames: backends, Page: model.NewPage(0, 10, 2), GeneratedAt: at,
+			Nodes: []model.NodeView{
+				{NodeID: "n1", Name: "🇭🇰 香港 01", Entries: []netinfo.Network{entry}, Metrics: []model.MetricView{{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &exit}}},
+				{NodeID: "n2", Name: "🇯🇵 东京 01", Entries: []netinfo.Network{entry}, Metrics: []model.MetricView{{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &exit}}},
+			},
+		},
+		"matrix-plus-topology": {
+			Title: "汐音测试报告", State: model.TaskCompleted, BackendNames: backends, Page: model.NewPage(0, 10, 2), GeneratedAt: at,
+			Nodes: []model.NodeView{
+				{NodeID: "n1", Name: "🇭🇰 香港 01", Protocol: "vless", Entries: []netinfo.Network{entry}, Metrics: []model.MetricView{
+					{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 35, DisplayValue: "35.00 ms"},
+					{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &exit},
+				}},
+				{NodeID: "n2", Name: "🇯🇵 东京 01", Protocol: "trojan", Entries: []netinfo.Network{entry}, Metrics: []model.MetricView{
+					{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 65, DisplayValue: "65.00 ms"},
+					{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &exit},
+				}},
+			},
+		},
+	}
+
+	for name, view := range cases {
+		t.Run(name, func(t *testing.T) {
+			data, err := RenderView(view)
+			if err != nil {
+				t.Fatalf("RenderView(%s): %v", name, err)
+			}
+			img, err := png.Decode(bytes.NewReader(data))
+			if err != nil {
+				t.Fatalf("decode(%s): %v", name, err)
+			}
+			// Top corners must be crisp white (no dark night gradient banner).
+			for _, pt := range []image.Point{{2, 2}, {img.Bounds().Dx() - 3, 2}} {
+				got := color.RGBAModel.Convert(img.At(pt.X, pt.Y))
+				if got != canvasColor {
+					t.Errorf("%s header pixel at %v = %v, want white %v", name, pt, got, canvasColor)
+				}
+			}
+		})
+	}
+}
+
+func TestUnifiedPacketLossSemantics(t *testing.T) {
+	for _, tc := range []struct {
+		pct      float64
+		wantTone color.RGBA
+		wantBg   color.RGBA
+	}{
+		{0, successColor, color.RGBA{0xec, 0xfd, 0xf5, 0xff}},
+		{10, warningColor, color.RGBA{0xff, 0xfb, 0xeb, 0xff}},
+		{49.9, warningColor, color.RGBA{0xff, 0xfb, 0xeb, 0xff}},
+		{50, failureColor, color.RGBA{0xfe, 0xf2, 0xf2, 0xff}},
+		{100, failureColor, color.RGBA{0xfe, 0xf2, 0xf2, 0xff}},
+	} {
+		if got := lossColor(tc.pct); got != tc.wantTone {
+			t.Errorf("lossColor(%.1f) = %v, want %v", tc.pct, got, tc.wantTone)
+		}
+		bg, _, _ := metricBadgeColors(model.MetricView{
+			ItemID: "latency.loss", Status: model.StatusSuccess, HasValue: true, Value: tc.pct,
+		})
+		if bg != tc.wantBg {
+			t.Errorf("metricBadgeColors(loss=%.1f) bg = %v, want %v", tc.pct, bg, tc.wantBg)
+		}
+	}
+}
+
+func TestLongNamesAndFlagsWrapWithoutError(t *testing.T) {
+	at := time.Date(2026, 12, 2, 10, 30, 0, 0, time.UTC)
+	longName := "🇭🇰 " + strings.Repeat("超长香港中转专线节点名称-IPLC-", 4)
+	longOrg := strings.Repeat("Very Long International Transit Carrier Organization Ltd. ", 3)
+	entry := netinfo.Network{Family: "IPv4", CIDR: "203.0.113.0/24", Country: "HK", ASN: 4515, Organization: longOrg}
+	exit := netinfo.Network{Family: "IPv6", CIDR: "2001:db8:abcd:ef01::/64", Country: "US", ASN: 2914, Organization: longOrg}
+	view := model.ReportView{
+		Title: "汐音测试报告", State: model.TaskPartial, BackendNames: map[string]string{"b1": "上海 · 本机执行点"},
+		Page: model.NewPage(0, 10, 2), GeneratedAt: at,
+		Nodes: []model.NodeView{
+			{NodeID: "n1", Name: longName, Protocol: "vless", Entrance: "香港 · AS4515 · " + longOrg, Entries: []netinfo.Network{entry}, Metrics: []model.MetricView{
+				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 185.4, DisplayValue: "185.40 ms"},
+				{ItemID: "topology.exit_v6", BackendID: "b1", Label: "IPv6 出口", Status: model.StatusSuccess, Network: &exit},
+			}},
+			{NodeID: "n2", Name: "🇯🇵 " + strings.Repeat("东京高速节点", 8), Protocol: "hysteria2", Entries: []netinfo.Network{entry}, Metrics: []model.MetricView{
+				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusTimeout, Reason: strings.Repeat("context deadline exceeded ", 6)},
+				{ItemID: "topology.exit_v6", BackendID: "b1", Label: "IPv6 出口", Status: model.StatusSuccess, Network: &exit},
+			}},
+		},
+	}
+	data, err := RenderView(view)
+	if err != nil {
+		t.Fatalf("RenderView(long combined): %v", err)
+	}
+	if _, err := png.Decode(bytes.NewReader(data)); err != nil {
+		t.Fatalf("decode PNG: %v", err)
+	}
 }

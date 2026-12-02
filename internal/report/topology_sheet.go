@@ -186,7 +186,7 @@ type preparedTopology struct {
 }
 
 func prepareTopology(face *fontFace, v model.ReportView, width int, standalone bool) preparedTopology {
-	const margin = 28
+	const margin = 24
 	if width < topoWidth {
 		width = topoWidth
 	}
@@ -228,16 +228,16 @@ func prepareTopology(face *fontFace, v model.ReportView, width int, standalone b
 			vals = []string{"#" + strconv.Itoa(i+1), location(n), asLabel(n), valueOrDash(n.Organization), valueOrDash(n.Family), valueOrDash(n.CIDR), strconv.Itoa(len(g.nodes)), strconv.Itoa(len(g.exits))}
 		}
 		lines := make([][]string, len(vals))
-		rh := 44
+		rh := 38
 		for k, s := range vals {
-			lines[k] = wrapTextW(face, s, 14, weightRegular, inWidths[k]-20)
-			rh = max(rh, len(lines[k])*21+20)
+			lines[k] = wrapTextW(face, s, 13, weightRegular, inWidths[k]-20)
+			rh = max(rh, len(lines[k])*19+18)
 		}
 		inRows[i] = entryRowData{vals: vals, lines: lines, h: rh}
 		inBodyH += rh
 	}
 	if len(groups) == 0 {
-		inBodyH = 54
+		inBodyH = 48
 	}
 
 	outWidths := scaleCols([]int{76, 172, 112, 250, 142, 222, 330}, cardW)
@@ -264,19 +264,19 @@ func prepareTopology(face *fontFace, v model.ReportView, width int, standalone b
 	offsets := make([]int, 0, len(rows)+1)
 	offsets = append(offsets, 0)
 	for _, row := range rows {
-		rh := 44
+		rh := 38
 		for k, val := range row {
 			wt := weightRegular
 			if k == 1 || k == 6 {
 				wt = weightMedium
 			}
-			rh = max(rh, 21*len(wrapTextW(face, val, 14, wt, outWidths[k]-22))+20)
+			rh = max(rh, 19*len(wrapTextW(face, val, 13, wt, outWidths[k]-20))+18)
 		}
 		offsets = append(offsets, offsets[len(offsets)-1]+rh)
 	}
 	outBodyH := offsets[len(offsets)-1]
 	if len(rows) == 0 {
-		outBodyH = 54
+		outBodyH = 48
 	}
 
 	return preparedTopology{
@@ -298,7 +298,7 @@ func prepareTopology(face *fontFace, v model.ReportView, width int, standalone b
 
 func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportView) int {
 	c := sheetCanvas{img, face}
-	const margin = 28
+	const margin = 24
 	width := pt.width
 	cardW := width - 2*margin
 	var bandMinY, bandMaxY int
@@ -306,56 +306,61 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 		bandMinY, bandMaxY = img.Bounds().Min.Y, img.Bounds().Max.Y
 	}
 
+	entryTagBg := color.RGBA{0xef, 0xf6, 0xff, 0xff}
+	entryTagBrd := color.RGBA{0xbf, 0xdb, 0xfe, 0xff}
+	entryTagFg := color.RGBA{0x1d, 0x4e, 0xd8, 0xff}
+	familyTagBg := color.RGBA{0xf0, 0xf9, 0xff, 0xff}
+	familyTagBrd := color.RGBA{0xba, 0xe6, 0xfd, 0xff}
+	familyTagFg := color.RGBA{0x03, 0x69, 0xa1, 0xff}
+
 	y := 0
 	if pt.standalone {
-		const headerH = 104
-		c.header(width, headerH)
-		c.brand(width-margin, 28)
-		c.textW(margin, 15, 25, weightBold, "汐音 · 节点拓扑分析", canvasColor)
-		pc := statePillColors(v.State)
-		metaY := 58
-		pw := c.pill(margin, metaY, 26, 12, TaskStateLabel(v.State), pc.bg, pc.border, pc.fg, pc.dot)
-		meta := fmt.Sprintf("%d 个节点  ·  %d 个入口网段  ·  %d 个出口网段",
+		const headerH = 78
+		c.sheetHeader(width, headerH)
+		c.textW(margin, 13, 22, weightBold, "汐音 · 节点拓扑分析", sheetInk)
+		c.brandWordmark(width-margin, 14, 24)
+		pc := lightStatePillColors(v.State)
+		metaY := 44
+		pw := c.pill(margin, metaY, 22, 11, TaskStateLabel(v.State), pc.bg, pc.border, pc.fg, pc.dot)
+		meta := fmt.Sprintf("%d 个节点 · %d 个入口网段 · %d 个出口网段",
 			len(v.Nodes), len(pt.groups), pt.uniqueExits)
 		if v.Page.TotalPages > 1 {
-			meta += fmt.Sprintf("  ·  第 %d/%d 页", v.Page.Index+1, v.Page.TotalPages)
+			meta += fmt.Sprintf(" · 第 %d/%d 页", v.Page.Index+1, v.Page.TotalPages)
 		}
-		c.textMidW(margin+pw+12, metaY, 26, 13, weightMedium, fitW(face, meta, 13, weightMedium, width-margin*2-pw-185), headerMuted)
-		y = headerH + 22
+		c.textMidW(margin+pw+10, metaY, 22, 12, weightMedium, fitW(face, meta, 12, weightMedium, width-margin*2-pw-12), mutedColor)
+		y = headerH + 16
 	} else {
-		y = 8
-		c.gradRect(margin, y, cardW, 2, accentStops)
-		y += 16
-		c.textW(margin, y, 20, weightBold, "节点拓扑分析", sheetInk)
-		sub := fmt.Sprintf("%d 个入口网段  ·  %d 个出口网段", len(pt.groups), pt.uniqueExits)
-		c.textRightMidW(width-margin, y, 28, 13, weightMedium, sub, mutedColor)
-		y += 38
+		y = 4
+		c.rect(margin, y, cardW, 1, cardBorder)
+		y += 14
+		c.textMidW(margin, y, 26, 17, weightBold, "节点拓扑分析", sheetInk)
+		sub := fmt.Sprintf("%d 个入口网段 · %d 个出口网段", len(pt.groups), pt.uniqueExits)
+		c.textRightMidW(width-margin, y, 26, 12, weightMedium, sub, mutedColor)
+		y += 34
 	}
 
 	// --- Section 1: Entry Summary Card ---
-	const secHeadH = 44
-	const colHeadH = 36
+	const secHeadH = 38
+	const colHeadH = 32
 	inCardH := secHeadH + colHeadH + pt.inBodyH
-	c.card(margin, y, cardW, inCardH, 14)
+	c.card(margin, y, cardW, inCardH, 10)
 
 	if img != nil && y+secHeadH+colHeadH > bandMinY && y < bandMaxY {
-		c.roundRect(margin+1, y+1, cardW-2, secHeadH, 13, tableHeadBg)
-		c.rect(margin+1, y+secHeadH-10, cardW-2, 10, tableHeadBg)
+		c.roundRect(margin+1, y+1, cardW-2, secHeadH, 9, canvasColor)
+		c.rect(margin+1, y+secHeadH-8, cardW-2, 8, canvasColor)
 		c.rect(margin+1, y+secHeadH, cardW-2, 1, cardBorder)
-		c.roundRect(margin+16, y+12, 4, 20, 2, accentStops[0])
-		c.textMidW(margin+28, y, secHeadH, 16, weightBold, "入口汇总", sheetInk)
-		c.tag(margin+104, y+10, 24, 12, fmt.Sprintf("%d 组", len(pt.groups)),
-			color.RGBA{0xee, 0xf2, 0xff, 0xff}, color.RGBA{0xc7, 0xd2, 0xfe, 0xff}, color.RGBA{0x43, 0x38, 0xca, 0xff})
+		c.textMidW(margin+16, y, secHeadH, 15, weightBold, "入口汇总", sheetInk)
+		c.tag(margin+86, y+(secHeadH-22)/2, 22, 11, fmt.Sprintf("%d 组", len(pt.groups)), tableHeadBg, cardBorder, inkSecondary)
 
 		ry := y + secHeadH
-		c.rect(margin+1, ry, cardW-2, colHeadH, rowStripeBg)
-		c.rect(margin+1, ry+colHeadH-1, cardW-2, 1, ruleColor)
+		c.rect(margin+1, ry, cardW-2, colHeadH, tableHeadBg)
+		c.rect(margin+1, ry+colHeadH-1, cardW-2, 1, cardBorder)
 		cx := margin
 		for i, title := range pt.inHeaders {
 			if i == 0 || i >= len(pt.inHeaders)-2 {
 				c.textCenterMidW(cx, pt.inWidths[i], ry, colHeadH, 12, weightSemiBold, title, mutedColor)
 			} else {
-				c.textMidW(cx+12, ry, colHeadH, 12, weightSemiBold, title, mutedColor)
+				c.textMidW(cx+10, ry, colHeadH, 12, weightSemiBold, title, mutedColor)
 			}
 			cx += pt.inWidths[i]
 		}
@@ -363,7 +368,7 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 
 	ry := y + secHeadH + colHeadH
 	if len(pt.groups) == 0 {
-		c.textMidW(margin+20, ry, 54, 14, weightMedium, "未取得入口网段", mutedColor)
+		c.textMidW(margin+16, ry, 48, 13, weightMedium, "未取得入口网段", mutedColor)
 	} else {
 		for idx, er := range pt.inRows {
 			if img == nil || ry+er.h <= bandMinY || ry >= bandMaxY {
@@ -371,24 +376,29 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 				continue
 			}
 			if idx%2 == 1 {
-				c.rect(margin+1, ry, cardW-2, er.h-1, rowStripeBg)
+				if idx == len(pt.inRows)-1 {
+					c.roundRect(margin+1, ry, cardW-2, er.h-1, 9, rowStripeBg)
+					c.rect(margin+1, ry, cardW-2, min(9, er.h-1), rowStripeBg)
+				} else {
+					c.rect(margin+1, ry, cardW-2, er.h-1, rowStripeBg)
+				}
 			}
 			cx := margin
 			for k, cw := range pt.inWidths {
 				switch {
 				case k == 0:
-					bw := 38
-					bh := 24
+					bw := 36
+					bh := 22
 					bx := cx + (cw-bw)/2
 					by := ry + (er.h-bh)/2
-					c.roundRectBorder(bx, by, bw, bh, 7, color.RGBA{0xee, 0xf2, 0xff, 0xff}, color.RGBA{0xc7, 0xd2, 0xfe, 0xff})
-					c.textCenterMidW(bx, bw, by, bh, 12, weightBold, er.vals[k], color.RGBA{0x43, 0x38, 0xca, 0xff})
+					c.roundRectBorder(bx, by, bw, bh, 6, entryTagBg, entryTagBrd)
+					c.textCenterMidW(bx, bw, by, bh, 11, weightBold, er.vals[k], entryTagFg)
 				case k == 2 && er.vals[k] != "—":
-					c.tag(cx+12, ry+(er.h-24)/2, 24, 12, er.vals[k], tableHeadBg, cardBorder, inkSecondary)
+					c.tag(cx+10, ry+(er.h-22)/2, 22, 11, er.vals[k], tableHeadBg, cardBorder, inkSecondary)
 				case k == 4 && er.vals[k] != "—":
-					c.tag(cx+12, ry+(er.h-24)/2, 24, 12, er.vals[k], color.RGBA{0xec, 0xfe, 0xff, 0xff}, color.RGBA{0xa5, 0xf3, 0xfc, 0xff}, color.RGBA{0x0e, 0x74, 0x90, 0xff})
+					c.tag(cx+10, ry+(er.h-22)/2, 22, 11, er.vals[k], familyTagBg, familyTagBrd, familyTagFg)
 				case k >= len(pt.inWidths)-2:
-					c.textCenterMidW(cx, cw, ry, er.h, 14, weightSemiBold, er.vals[k], sheetInk)
+					c.textCenterMidW(cx, cw, ry, er.h, 13, weightSemiBold, er.vals[k], sheetInk)
 				default:
 					wt := weightRegular
 					col := inkSecondary
@@ -397,11 +407,11 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 						col = sheetInk
 					}
 					if len(er.lines[k]) == 1 {
-						c.textMidW(cx+12, ry, er.h, 14, wt, er.lines[k][0], col)
+						c.textMidW(cx+10, ry, er.h, 13, wt, er.lines[k][0], col)
 					} else {
-						startY := ry + (er.h-len(er.lines[k])*21)/2
+						startY := ry + (er.h-len(er.lines[k])*19)/2
 						for j, line := range er.lines[k] {
-							c.textW(cx+12, startY+j*21, 14, wt, line, col)
+							c.textW(cx+10, startY+j*19, 13, wt, line, col)
 						}
 					}
 				}
@@ -413,30 +423,28 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 			ry += er.h
 		}
 	}
-	y += inCardH + 20
+	y += inCardH + 16
 
 	// --- Section 2: Exit Analysis Card ---
 	outCardH := secHeadH + colHeadH + pt.outBodyH
-	c.card(margin, y, cardW, outCardH, 14)
+	c.card(margin, y, cardW, outCardH, 10)
 
 	if img != nil && y+secHeadH+colHeadH > bandMinY && y < bandMaxY {
-		c.roundRect(margin+1, y+1, cardW-2, secHeadH, 13, tableHeadBg)
-		c.rect(margin+1, y+secHeadH-10, cardW-2, 10, tableHeadBg)
+		c.roundRect(margin+1, y+1, cardW-2, secHeadH, 9, canvasColor)
+		c.rect(margin+1, y+secHeadH-8, cardW-2, 8, canvasColor)
 		c.rect(margin+1, y+secHeadH, cardW-2, 1, cardBorder)
-		c.roundRect(margin+16, y+12, 4, 20, 2, accentStops[2])
-		c.textMidW(margin+28, y, secHeadH, 16, weightBold, "出口分析", sheetInk)
-		c.tag(margin+104, y+10, 24, 12, fmt.Sprintf("%d 条记录", len(pt.rows)),
-			color.RGBA{0xec, 0xfe, 0xff, 0xff}, color.RGBA{0xa5, 0xf3, 0xfc, 0xff}, color.RGBA{0x0e, 0x74, 0x90, 0xff})
+		c.textMidW(margin+16, y, secHeadH, 15, weightBold, "出口分析", sheetInk)
+		c.tag(margin+86, y+(secHeadH-22)/2, 22, 11, fmt.Sprintf("%d 条记录", len(pt.rows)), tableHeadBg, cardBorder, inkSecondary)
 
 		ry = y + secHeadH
-		c.rect(margin+1, ry, cardW-2, colHeadH, rowStripeBg)
-		c.rect(margin+1, ry+colHeadH-1, cardW-2, 1, ruleColor)
+		c.rect(margin+1, ry, cardW-2, colHeadH, tableHeadBg)
+		c.rect(margin+1, ry+colHeadH-1, cardW-2, 1, cardBorder)
 		cx := margin
 		for i, title := range pt.outHeaders {
 			if i == 0 {
 				c.textCenterMidW(cx, pt.outWidths[i], ry, colHeadH, 12, weightSemiBold, title, mutedColor)
 			} else {
-				c.textMidW(cx+12, ry, colHeadH, 12, weightSemiBold, title, mutedColor)
+				c.textMidW(cx+10, ry, colHeadH, 12, weightSemiBold, title, mutedColor)
 			}
 			cx += pt.outWidths[i]
 		}
@@ -444,16 +452,16 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 
 	ry = y + secHeadH + colHeadH
 	if len(pt.rows) == 0 {
-		c.textMidW(margin+20, ry, 54, 14, weightMedium, "未取得出口分析数据", mutedColor)
+		c.textMidW(margin+16, ry, 48, 13, weightMedium, "未取得出口分析数据", mutedColor)
 	} else if img != nil && ry+pt.outBodyH > bandMinY && ry < bandMaxY {
 		drawExitGroups(c, face, margin, ry, pt.outWidths, pt.rows, pt.offsets)
 	}
 
-	y += outCardH + 14
+	y += outCardH + 12
 
-	c.textMidW(margin+2, y, 22, 12, weightMedium, "入口按候选网段归组 · 出口网段按 CIDR 去重，同一节点的不同出口分别列出", subtleMuted)
-	c.textRightMidW(width-margin-2, y, 22, 12, weightRegular, "生成于 "+v.GeneratedAt.Format("2006-01-02 15:04 MST"), subtleMuted)
-	return y + 36
+	c.textMidW(margin, y, 22, 12, weightMedium, "Shione · 入口按候选网段归组 · 出口网段按 CIDR 去重", subtleMuted)
+	c.textRightMidW(width-margin, y, 22, 12, weightRegular, v.GeneratedAt.Format("2006-01-02 15:04 MST"), subtleMuted)
+	return y + 30
 }
 
 func scaleCols(base []int, total int) []int {
@@ -478,6 +486,13 @@ func drawExitGroups(c sheetCanvas, face *fontFace, startX, baseY int, widths []i
 	if c.img == nil {
 		return
 	}
+	entryTagBg := color.RGBA{0xef, 0xf6, 0xff, 0xff}
+	entryTagBrd := color.RGBA{0xbf, 0xdb, 0xfe, 0xff}
+	entryTagFg := color.RGBA{0x1d, 0x4e, 0xd8, 0xff}
+	familyTagBg := color.RGBA{0xf0, 0xf9, 0xff, 0xff}
+	familyTagBrd := color.RGBA{0xba, 0xe6, 0xfd, 0xff}
+	familyTagFg := color.RGBA{0x03, 0x69, 0xa1, 0xff}
+
 	b := c.img.Bounds()
 	x := startX
 	for col, cw := range widths {
@@ -501,9 +516,9 @@ func drawExitGroups(c sheetCanvas, face *fontFace, startX, baseY int, widths []i
 			bg := canvasColor
 			if col == 0 {
 				if groupIdx%2 == 0 {
-					bg = color.RGBA{0xf8, 0xf9, 0xfe, 0xff}
+					bg = sheetPaper
 				} else {
-					bg = color.RGBA{0xf3, 0xf5, 0xfc, 0xff}
+					bg = tableHeadBg
 				}
 			} else if col == len(widths)-1 && start%2 == 1 {
 				bg = rowStripeBg
@@ -516,20 +531,33 @@ func drawExitGroups(c sheetCanvas, face *fontFace, startX, baseY int, widths []i
 			if col == len(widths)-1 {
 				rw -= 1
 			}
-			c.rect(rx, top, rw, h-1, bg)
+			if bg != canvasColor {
+				if end == len(rows) && (col == 0 || col == len(widths)-1) {
+					c.roundRect(rx, top, rw, h-1, 9, bg)
+					c.rect(rx, top, rw, min(9, h-1), bg)
+					if col == 0 && rw > 9 {
+						c.rect(rx+rw-9, top+h-1-min(9, h-1), 9, min(9, h-1), bg)
+					}
+					if col == len(widths)-1 && rw > 9 {
+						c.rect(rx, top+h-1-min(9, h-1), 9, min(9, h-1), bg)
+					}
+				} else {
+					c.rect(rx, top, rw, h-1, bg)
+				}
+			}
 
 			switch {
 			case col == 0 && val != "—":
-				bw := min(cw-20, 44)
-				bh := 24
+				bw := min(cw-18, 42)
+				bh := 22
 				bx := x + (cw-bw)/2
 				by := top + (h-bh)/2
-				c.roundRectBorder(bx, by, bw, bh, 7, color.RGBA{0xee, 0xf2, 0xff, 0xff}, color.RGBA{0xc7, 0xd2, 0xfe, 0xff})
-				c.textCenterMidW(bx, bw, by, bh, 12, weightBold, val, color.RGBA{0x43, 0x38, 0xca, 0xff})
+				c.roundRectBorder(bx, by, bw, bh, 6, entryTagBg, entryTagBrd)
+				c.textCenterMidW(bx, bw, by, bh, 11, weightBold, val, entryTagFg)
 			case col == 2 && val != "—":
-				c.tag(x+12, top+(h-24)/2, 24, 12, val, tableHeadBg, cardBorder, inkSecondary)
+				c.tag(x+10, top+(h-22)/2, 22, 11, val, tableHeadBg, cardBorder, inkSecondary)
 			case col == 4 && val != "—" && !strings.Contains(val, "/"):
-				c.tag(x+12, top+(h-24)/2, 24, 12, val, color.RGBA{0xec, 0xfe, 0xff, 0xff}, color.RGBA{0xa5, 0xf3, 0xfc, 0xff}, color.RGBA{0x0e, 0x74, 0x90, 0xff})
+				c.tag(x+10, top+(h-22)/2, 22, 11, val, familyTagBg, familyTagBrd, familyTagFg)
 			default:
 				wt := weightRegular
 				colInk := inkSecondary
@@ -540,13 +568,13 @@ func drawExitGroups(c sheetCanvas, face *fontFace, startX, baseY int, widths []i
 					wt = weightSemiBold
 					colInk = sheetInk
 				}
-				lines := wrapTextW(face, val, 14, wt, cw-22)
+				lines := wrapTextW(face, val, 13, wt, cw-20)
 				if len(lines) == 1 {
-					c.textMidW(x+12, top, h, 14, wt, lines[0], colInk)
+					c.textMidW(x+10, top, h, 13, wt, lines[0], colInk)
 				} else {
-					startY := top + (h-len(lines)*21)/2
+					startY := top + (h-len(lines)*19)/2
 					for j, line := range lines {
-						c.textW(x+12, startY+j*21, 14, wt, line, colInk)
+						c.textW(x+10, startY+j*19, 13, wt, line, colInk)
 					}
 				}
 			}
