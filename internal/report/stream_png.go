@@ -11,8 +11,8 @@ import (
 
 const (
 	// renderBandHeight bounds peak pixel buffer memory during PNG rendering.
-	// A 1360x512 RGBA scratch band uses only ~2.7 MiB regardless of total height.
-	renderBandHeight = 512
+	// A 1360x256 RGBA scratch band uses ~1.3 MiB regardless of total height.
+	renderBandHeight = 256
 	// maxRenderHeight allows ~4,000+ nodes in a single image while guarding against
 	// pathological inputs.
 	maxRenderHeight = 200000
@@ -65,10 +65,10 @@ func writePNGChunk(dst *bytes.Buffer, kind string, payload []byte) {
 
 // encodeBandedPNG renders an opaque width x height image in horizontal strips
 // and streams 24-bit RGB PNG scanlines directly into zlib, keeping pixel RAM
-// constant (~2-3 MiB) even for very tall reports with thousands of nodes.
+// independent of height even for very tall reports with thousands of nodes.
 func encodeBandedPNG(width, height int, drawBand func(band *image.RGBA)) ([]byte, error) {
 	var out bytes.Buffer
-	out.Grow(max(32<<10, width*min(height, 2048)/4))
+	out.Grow(64 << 10)
 	out.Write(pngSignature)
 
 	var ihdr [13]byte

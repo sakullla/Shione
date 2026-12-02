@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"math"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/tideecho/tideecho/internal/model"
@@ -147,6 +148,7 @@ type measuredMatrixRow struct {
 	entries []string
 	cells   [][]string
 	h       int
+	offset  int // distance from the top of the table body
 }
 
 type preparedMatrix struct {
@@ -180,7 +182,7 @@ func (l matrixLayout) prepare(face *fontFace, v model.ReportView) preparedMatrix
 				success[i]++
 			}
 		}
-		mRows[r] = measuredMatrixRow{names: names, entries: entries, cells: cells, h: rh}
+		mRows[r] = measuredMatrixRow{names: names, entries: entries, cells: cells, h: rh, offset: bodyH}
 		bodyH += rh
 	}
 	return preparedMatrix{
@@ -282,18 +284,24 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 		}
 	}
 
-	// 3. Data Rows (fast-skip rows outside current band)
-	ry := y + headerRowH
+	// 3. Draw only rows intersecting the current band.
+	bodyY := y + headerRowH
 	var bandMinY, bandMaxY int
+	first := len(p.rows)
 	if img != nil {
 		bandMinY, bandMaxY = img.Bounds().Min.Y, img.Bounds().Max.Y
+		first = sort.Search(len(p.rows), func(i int) bool {
+			row := &p.rows[i]
+			return bodyY+row.offset+row.h > bandMinY
+		})
 	}
-	for r, n := range v.Nodes {
+	for r := first; r < len(p.rows); r++ {
 		mr := p.rows[r]
-		if img == nil || ry+mr.h <= bandMinY || ry >= bandMaxY {
-			ry += mr.h
-			continue
+		ry := bodyY + mr.offset
+		if ry >= bandMaxY {
+			break
 		}
+		n := v.Nodes[r]
 		if r%2 == 1 {
 			c.rect(margin+1, ry, cardW-2, mr.h-1, rowStripeBg)
 		}
@@ -347,10 +355,10 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 		}
 
 		c.rect(margin+1, ry+mr.h-1, cardW-2, 1, ruleColor)
-		ry += mr.h
 	}
 
 	// 4. Summary Footer Row inside Card (with mini progress bars!)
+	ry := bodyY + p.bodyH
 	if img != nil && ry+footerRowH > bandMinY && ry < bandMaxY {
 		c.roundRect(margin+1, ry, cardW-2, footerRowH-1, 13, tableHeadBg)
 		c.rect(margin+1, ry, cardW-2, 12, tableHeadBg)

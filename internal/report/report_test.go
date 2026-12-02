@@ -3,6 +3,7 @@ package report
 import (
 	"bytes"
 	"fmt"
+	"image"
 	"image/color"
 	"image/png"
 	"strings"
@@ -12,6 +13,45 @@ import (
 	"github.com/tideecho/tideecho/internal/model"
 	"github.com/tideecho/tideecho/internal/netinfo"
 )
+
+func TestCardClippingMatchesCompositedLayers(t *testing.T) {
+	for _, bounds := range []image.Rectangle{
+		image.Rect(0, 0, 100, 130),   // whole card and shadow
+		image.Rect(0, 42, 100, 65),   // band through the opaque interior
+		image.Rect(25, 105, 98, 117), // clipped lower corners and shadow
+	} {
+		got, want := image.NewRGBA(bounds), image.NewRGBA(bounds)
+		sheetCanvas{img: got}.card(4, 6, 88, 105, 14)
+		canvas := sheetCanvas{img: want}
+		shadow := color.RGBA{0x0f, 0x17, 0x2a, 0xff}
+		canvas.roundRectAlpha(3, 9, 90, 107, 16, shadow, 0.03)
+		canvas.roundRectAlpha(4, 7, 88, 106, 15, shadow, 0.04)
+		canvas.roundRectBorder(4, 6, 88, 105, 14, canvasColor, cardBorder)
+		if !bytes.Equal(got.Pix, want.Pix) {
+			t.Errorf("card pixels changed in %v", bounds)
+		}
+	}
+}
+
+func BenchmarkRenderNodeMatrix(b *testing.B) {
+	view := model.ReportView{State: model.TaskCompleted, Page: model.NewPage(0, 40, 40)}
+	for i := range 40 {
+		view.Nodes = append(view.Nodes, model.NodeView{
+			Name: fmt.Sprintf("🇭🇰 香港 %02d · Hong Kong · 中转线路", i+1), Protocol: "vless",
+			Metrics: []model.MetricView{
+				{ItemID: "latency.tcp", Label: "TCP 延迟", Status: model.StatusSuccess, DisplayValue: "38.50 ms"},
+				{ItemID: "latency.http", Label: "HTTP 延迟", Status: model.StatusSuccess, DisplayValue: "120.00 ms"},
+				{ItemID: "latency.loss", Label: "丢包率", Status: model.StatusSuccess, DisplayValue: "0%"},
+			},
+		})
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := RenderView(view); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
 
 func TestEmbeddedFontRendersChinese(t *testing.T) {
 	face, err := loadedFont()

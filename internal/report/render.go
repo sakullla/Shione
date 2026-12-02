@@ -214,10 +214,31 @@ func (c sheetCanvas) card(x, y, w, h, r int) {
 	if y+h+6 <= b.Min.Y || y-2 >= b.Max.Y {
 		return
 	}
-	shadowCol := color.RGBA{0x0f, 0x17, 0x2a, 0xff}
-	c.roundRectAlpha(x-1, y+3, w+2, h+2, r+2, shadowCol, 0.03)
-	c.roundRectAlpha(x, y+1, w, h+1, r+1, shadowCol, 0.04)
-	c.roundRectBorder(x, y, w, h, r, canvasColor, cardBorder)
+	drawLayers := func(c sheetCanvas) {
+		shadowCol := color.RGBA{0x0f, 0x17, 0x2a, 0xff}
+		c.roundRectAlpha(x-1, y+3, w+2, h+2, r+2, shadowCol, 0.03)
+		c.roundRectAlpha(x, y+1, w, h+1, r+1, shadowCol, 0.04)
+		c.roundRectBorder(x, y, w, h, r, canvasColor, cardBorder)
+	}
+	// The opaque interior hides both shadows. Composite only the four
+	// surrounding strips, preserving the original antialiasing at the edges.
+	inner := image.Rect(x, y, x+w, y+h).Inset(max(1, r))
+	if inner.Empty() {
+		drawLayers(c)
+		return
+	}
+	c.rect(inner.Min.X, inner.Min.Y, inner.Dx(), inner.Dy(), canvasColor)
+	outer := image.Rect(x-1, y, x+w+1, y+h+5)
+	for _, strip := range [...]image.Rectangle{
+		image.Rect(outer.Min.X, outer.Min.Y, outer.Max.X, inner.Min.Y),
+		image.Rect(outer.Min.X, inner.Max.Y, outer.Max.X, outer.Max.Y),
+		image.Rect(outer.Min.X, inner.Min.Y, inner.Min.X, inner.Max.Y),
+		image.Rect(inner.Max.X, inner.Min.Y, outer.Max.X, inner.Max.Y),
+	} {
+		if strip.Overlaps(b) {
+			drawLayers(sheetCanvas{c.img.SubImage(strip).(*image.RGBA), c.face})
+		}
+	}
 }
 
 // circle fills an anti-aliased circle centered at (cx, cy) with radius r.
@@ -583,33 +604,29 @@ func wrapText(face *fontFace, text string, size, maxWidth int) []string {
 	return wrapTextW(face, text, size, weightRegular, maxWidth)
 }
 
+var reportLineBreaks = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
+
 func wrapTextW(face *fontFace, text string, size, weight, maxWidth int) []string {
-	text = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(text)
-	if text == "" {
-		return []string{""}
-	}
-	if face.measureW(text, size, weight) <= float64(maxWidth) {
-		return []string{text}
-	}
+	text = reportLineBreaks.Replace(text)
 	var out []string
-	var current strings.Builder
-	for text != "" {
-		token, rest, r, _ := regionflags.Next(text)
-		text = rest
-		if current.Len() > 0 && face.measureW(current.String()+token, size, weight) > float64(maxWidth) {
-			out = append(out, current.String())
-			current.Reset()
+	start, width := 0, 0.0
+	for i := 0; i < len(text); {
+		token, _, r, _ := regionflags.Next(text[i:])
+		advance := face.measureW(token, size, weight)
+		if i > start && width+advance > float64(maxWidth) {
+			out = append(out, text[start:i])
+			start, width = i, 0
 			if r == ' ' {
+				i += len(token)
+				start = i
 				continue
 			}
 		}
-		current.WriteString(token)
+		width += advance
+		i += len(token)
 	}
-	if current.Len() > 0 {
-		out = append(out, current.String())
-	}
-	if len(out) == 0 {
-		out = []string{""}
+	if start < len(text) || len(out) == 0 {
+		out = append(out, text[start:])
 	}
 	return out
 }

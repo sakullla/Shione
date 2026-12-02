@@ -5,7 +5,7 @@ import (
 	"bytes"
 	_ "embed"
 	"image"
-
+	"image/draw"
 	"image/png"
 	"sync"
 	"unicode/utf8"
@@ -13,12 +13,17 @@ import (
 
 //go:embed flags.png
 var PNG []byte
-var atlas = sync.OnceValue(func() image.Image {
+var atlas = sync.OnceValue(func() *image.NRGBA {
 	im, err := png.Decode(bytes.NewReader(PNG))
 	if err != nil {
 		panic(err)
 	}
-	return im
+	if src, ok := im.(*image.NRGBA); ok {
+		return src
+	}
+	src := image.NewNRGBA(im.Bounds())
+	draw.Draw(src, src.Bounds(), im, im.Bounds().Min, draw.Src)
+	return src
 })
 
 func indicator(r rune) bool { return r >= 0x1f1e6 && r <= 0x1f1ff }
@@ -110,10 +115,10 @@ func Draw(dst *image.RGBA, x, y, width int, pair string) {
 			x1 := min(47, x0+1)
 			wx := fx - float64(x0)
 
-			r00, g00, b00, a00 := src.At(sx+x0, sy+y0).RGBA()
-			r10, g10, b10, a10 := src.At(sx+x1, sy+y0).RGBA()
-			r01, g01, b01, a01 := src.At(sx+x0, sy+y1).RGBA()
-			r11, g11, b11, a11 := src.At(sx+x1, sy+y1).RGBA()
+			r00, g00, b00, a00 := src.NRGBAAt(sx+x0, sy+y0).RGBA()
+			r10, g10, b10, a10 := src.NRGBAAt(sx+x1, sy+y0).RGBA()
+			r01, g01, b01, a01 := src.NRGBAAt(sx+x0, sy+y1).RGBA()
+			r11, g11, b11, a11 := src.NRGBAAt(sx+x1, sy+y1).RGBA()
 
 			w00 := (1 - wx) * (1 - wy)
 			w10 := wx * (1 - wy)
