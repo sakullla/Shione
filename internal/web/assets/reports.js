@@ -28,10 +28,11 @@ import {
   show,
   icon,
   chipIcon,
-  toneColor,
+  tone,
   stateIcon,
   sectionHead,
   meter,
+  friendlyMessage,
   t,
 } from "./ui.js";
 import { itemLabel } from "./i18n.js";
@@ -52,7 +53,7 @@ function historyRows(data) {
       return el(
         "a",
         { class: "task-row", href: "?report=" + task.report_number },
-        chipIcon(stateIcon(task.state), toneColor(task.state)),
+        chipIcon(stateIcon(task.state), tone(task.state)),
         el(
           "span",
           { class: "task-summary" },
@@ -87,7 +88,7 @@ function progress(task) {
 }
 export async function history(signal) {
   const { tasks } = await api("/v1/tasks" + groupQuery(), { signal });
-  const rows = tasks || [];
+  let rows = tasks || [];
   const heading = head(
     t("任务历史"),
     [icon("layers"), groupLabel(state.group)],
@@ -102,48 +103,74 @@ export async function history(signal) {
       ),
     ];
   const query = input("history-search", "search", "", {
-    placeholder: t("名称、项目或日期"),
+    placeholder: t("名称、项目、后端或日期"),
   });
-  const count = (fn) => rows.filter(fn).length;
-  const statesList = [
-    ["", t("全部状态"), rows.length],
-    ["active", t("进行中"), count((x) => !terminal(x.state))],
-    ["completed", t("已完成"), count((x) => x.state === "completed")],
-    ["partial", t("部分完成"), count((x) => x.state === "partial")],
-    ["failed", t("失败"), count((x) => x.state === "failed")],
-    ["canceled", t("已取消"), count((x) => x.state === "canceled")],
-  ];
   let activeState = "";
-  const pillButtons = [];
-  const pillBar = el(
-    "div",
-    { class: "filter-pills", role: "group", "aria-label": t("任务状态") },
-    statesList
-      .filter(([val, , n]) => val === "" || n > 0)
-      .map(([val, label, n]) => {
-        const b = el(
-          "button",
-          {
-            type: "button",
-            class: "filter-pill",
-            "aria-pressed": String(val === activeState),
-            onclick: () => {
-              activeState = val;
-              for (const x of pillButtons)
-                x.btn.setAttribute("aria-pressed", String(x.val === activeState));
-              reset();
+  const pillBar = el("div", {
+    class: "filter-pills",
+    role: "group",
+    "aria-label": t("任务状态"),
+  });
+  function renderPills() {
+    const count = (fn) => rows.filter(fn).length;
+    const statesList = [
+      ["", t("全部状态"), rows.length],
+      ["active", t("进行中"), count((x) => !terminal(x.state))],
+      ["completed", t("已完成"), count((x) => x.state === "completed")],
+      ["partial", t("部分完成"), count((x) => x.state === "partial")],
+      ["failed", t("失败"), count((x) => x.state === "failed")],
+      ["canceled", t("已取消"), count((x) => x.state === "canceled")],
+    ];
+    if (
+      activeState &&
+      !statesList.some(([val, , n]) => val === activeState && n > 0)
+    ) {
+      activeState = "";
+    }
+    pillBar.replaceChildren(
+      ...statesList
+        .filter(([val, , n]) => val === "" || n > 0)
+        .map(([val, label, n]) =>
+          el(
+            "button",
+            {
+              type: "button",
+              class: "filter-pill",
+              "aria-pressed": String(val === activeState),
+              onclick: () => {
+                activeState = val;
+                renderPills();
+                reset();
+              },
             },
-          },
-          label,
-          el("span", { class: "pill-count" }, n),
-        );
-        pillButtons.push({ val, btn: b });
-        return b;
-      }),
-  );
+            label,
+            el("span", { class: "pill-count" }, n),
+          ),
+        ),
+    );
+  }
   const list = el("div", {});
   const total = el("span", { class: "result-count", "aria-live": "polite" });
   let limit = 20;
+  function taskSearchText(x) {
+    const rawItems = x.item_labels || [];
+    const translatedItems = rawItems.map(itemLabel);
+    const backends = [
+      ...Object.values(x.backend_names || {}),
+      ...(x.backends || []),
+    ];
+    return [
+      taskName(x),
+      x.title || "",
+      ...rawItems,
+      ...translatedItems,
+      ...backends,
+      statusName(x.state),
+      shortDate(x.created_at || x.updated_at),
+    ]
+      .join(" ")
+      .toLocaleLowerCase();
+  }
   function draw() {
     const term = query.value.trim().toLocaleLowerCase();
     const hits = rows.filter(
@@ -152,10 +179,7 @@ export async function history(signal) {
           (activeState === "active"
             ? !terminal(x.state)
             : x.state === activeState)) &&
-        [taskName(x), ...(x.item_labels || []), shortDate(x.created_at)]
-          .join(" ")
-          .toLocaleLowerCase()
-          .includes(term),
+        (!term || taskSearchText(x).includes(term)),
     );
     total.textContent =
       hits.length === rows.length
@@ -169,8 +193,7 @@ export async function history(signal) {
             btn(t("清除筛选"), () => {
               query.value = "";
               activeState = "";
-              for (const x of pillButtons)
-                x.btn.setAttribute("aria-pressed", String(x.val === ""));
+              renderPills();
               reset();
               query.focus();
             }),
@@ -193,7 +216,32 @@ export async function history(signal) {
     draw();
   }
   query.addEventListener("input", reset);
+  renderPills();
   draw();
+  if (rows.some((x) => !terminal(x.state))) {
+    let timer,
+      last = rows.map((x) => x.task_id + x.state + progress(x)).join();
+    const tick = async () => {
+      try {
+        const fresh =
+          (await api("/v1/tasks" + groupQuery(), { signal })).tasks || [];
+        if (signal.aborted) return;
+        const key = fresh.map((x) => x.task_id + x.state + progress(x)).join();
+        if (key !== last) {
+          last = key;
+          rows = fresh;
+          renderPills();
+          draw();
+        }
+        if (fresh.some((x) => !terminal(x.state)))
+          timer = setTimeout(tick, 4000);
+      } catch {
+        if (!signal.aborted) timer = setTimeout(tick, 8000);
+      }
+    };
+    timer = setTimeout(tick, 4000);
+    signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+  }
   return [
     heading,
     panel(
@@ -218,18 +266,11 @@ export async function home(signal) {
   const rows = tasks.value?.tasks || [],
     data = usage.value,
     bs = backends.value?.backends || [];
-  const hero = el(
-    "section",
-    { class: "hero" },
-    el("div", { class: "ocean", "aria-hidden": "true" }),
-    el("p", { class: "subtitle" }, icon("layers"), groupLabel(state.group)),
-    el("h1", {}, t("检测工作台")),
-    el(
-      "div",
-      { class: "actions" },
-      link(t("＋ 新建测试"), "new", "primary btn-lg"),
-      rows.length > 0 && link(t("任务历史"), "history", "ghost-light btn-lg"),
-    ),
+  const header = head(
+    t("检测工作台"),
+    [icon("layers"), groupLabel(state.group)],
+    link(t("＋ 新建测试"), "new", "primary"),
+    rows.length > 0 && link(t("任务历史"), "history", "secondary"),
   );
   const active = (list) => list.filter((x) => !terminal(x.state)).length;
   const activeValue = el(
@@ -274,11 +315,13 @@ export async function home(signal) {
     signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
   }
   return [
-    hero,
+    header,
+    usage.status === "rejected" &&
+      note(t("当前无法加载资源用量：") + usage.reason.message, "warn"),
     el(
       "div",
       { class: "stats" },
-      stat(t("执行中"), activeValue, null, { icon: "activity", color: "violet" }),
+      stat(t("执行中"), activeValue, null, { icon: "activity" }),
       stat(
         t("本期任务"),
         data
@@ -295,7 +338,7 @@ export async function home(signal) {
             )
           : "—",
         data?.period ? data.period + " · UTC" : null,
-        { icon: "rules", color: "blue" },
+        { icon: "rules" },
       ),
       stat(
         t("测速流量"),
@@ -305,7 +348,7 @@ export async function home(signal) {
             )
           : "—",
         null,
-        { icon: "download", color: "cyan" },
+        { icon: "download" },
       ),
       stat(
         t("在线后端"),
@@ -315,7 +358,6 @@ export async function home(signal) {
         null,
         {
           icon: "server",
-          color: "green",
           tone: bs.length && !online ? "bad" : "",
         },
       ),
@@ -326,7 +368,7 @@ export async function home(signal) {
       panel(
         null,
         sectionHead(
-          [t("近期任务"), "history", "teal"],
+          [t("近期任务"), "history"],
           null,
           rows.length > 0 && link(t("查看全部"), "history", "chip-link"),
         ),
@@ -334,7 +376,7 @@ export async function home(signal) {
       ),
       panel(
         null,
-        sectionHead([t("测试后端"), "server", "green"]),
+        sectionHead([t("测试后端"), "server"]),
         backends.status === "rejected"
           ? note(backends.reason.message, "bad")
           : bs.length
@@ -345,7 +387,7 @@ export async function home(signal) {
                   listRow(
                     {
                       icon: "server",
-                      color: b.state === "online" ? "green" : "slate",
+                      tone: tone(b.state),
                       text: b.name || b.id,
                     },
                     b.kind === "local" ? t("本机执行") : t("远端执行"),
@@ -361,8 +403,7 @@ export async function home(signal) {
 export async function usagePage(signal) {
   const u = await api("/v1/usage" + groupQuery(), { signal });
   const keys = ["tasks", "download_bytes", "upload_bytes"],
-    titles = [t("任务数"), t("下载流量"), t("上传流量")],
-    colors = ["blue", "cyan", "violet"];
+    titles = [t("任务数"), t("下载流量"), t("上传流量")];
   const format = (k) => (n) =>
     k === "tasks" ? (n === -1 ? t("不限") : String(n ?? t("未知"))) : bytes(n);
   const rows = keys.map((k, i) => [
@@ -377,14 +418,14 @@ export async function usagePage(signal) {
     head(t("资源用量"), [icon("layers"), groupLabel(state.group)]),
     panel(
       null,
-      sectionHead([t("当期额度"), "usage", "pink"], (u.period || "") + " · UTC"),
+      sectionHead([t("当期额度"), "usage"], (u.period || "") + " · UTC"),
       el(
         "div",
         { class: "stats" },
         keys.map((k, i) =>
           el(
             "div",
-            { class: "stat", "data-color": colors[i] },
+            { class: "stat" },
             meter(
               titles[i],
               u.used?.[k],
@@ -423,7 +464,7 @@ export async function usagePage(signal) {
     members.length > 0 &&
       panel(
         null,
-        sectionHead([t("群成员用量"), "users", "violet"]),
+        sectionHead([t("群成员用量"), "users"]),
         table(
           [t("成员"), t("任务数"), t("下载"), t("上传")],
           members.map(([id, v], index) => [
@@ -449,18 +490,18 @@ export async function rules(signal) {
             { class: "list" },
             rules.map((r) =>
               listRow(
-                { icon: "rules", color: "orange", text: r.name },
+                { icon: "rules", text: r.name },
                 el(
                   "span",
                   { class: "chips" },
                   el(
                     "span",
-                    { class: "chip", "data-color": "blue" },
+                    { class: "chip" },
                     t("{0} 项检测", r.items?.length || 0),
                   ),
                   el(
                     "span",
-                    { class: "chip", "data-color": "green" },
+                    { class: "chip" },
                     t("{0} 个后端", (r.backends || []).length),
                   ),
                 ),
@@ -546,6 +587,8 @@ function formatValue(m) {
 export function readableReason(raw) {
   raw = String(raw || "").trim();
   if (!raw) return { text: "", raw: "" };
+  const friendly = friendlyMessage(raw);
+  if (friendly) return { text: friendly, raw };
   const kv = Object.fromEntries(
     [...raw.matchAll(/(\w+)=(\S+)/g)].map((x) => [x[1], x[2]]),
   );
@@ -736,12 +779,12 @@ function measurements(r) {
     }),
   );
 
+  const whereField = multi ? field(t("执行位置"), where) : null;
   const listOnlyControls = [
-    multi && field(t("执行位置"), where),
     field(t("指标"), metric),
     field(t("显示"), failure),
     field(t("排序"), order),
-  ].filter(Boolean);
+  ];
 
   function setViewMode(mode) {
     viewMode = mode;
@@ -758,10 +801,10 @@ function measurements(r) {
   const byKey = new Map(
     all.map((m) => [JSON.stringify([m.node_id, m.backend_id, m.item_id]), m]),
   );
-  const matrixCols = [];
+  const allMatrixCols = [];
   for (const itemID of selectedItems) {
     for (const b of backends) {
-      matrixCols.push({
+      allMatrixCols.push({
         itemID,
         backendID: b,
         label: namesMap.get(itemID) || itemID,
@@ -771,8 +814,17 @@ function measurements(r) {
   }
 
   let page = 0;
+  let selectedPill = null;
   function redrawMatrix() {
     inspector.hidden = true;
+    selectedPill = null;
+    const matrixCols = where.value
+      ? allMatrixCols.filter((col) => col.backendID === where.value)
+      : allMatrixCols;
+    if (matrixSortCol >= matrixCols.length) {
+      matrixSortCol = -1;
+      matrixSortDir = 1;
+    }
     const term = search.value.trim().toLocaleLowerCase();
     let nodeRows = nodesOrder.map((id, idx) => {
       const name = r.node_names?.[id] || t("节点 {0}", idx + 1);
@@ -893,6 +945,9 @@ function measurements(r) {
           pill.setAttribute("tabindex", "0");
           pill.setAttribute("role", "button");
           const showDetail = () => {
+            if (selectedPill) selectedPill.classList.remove("is-selected");
+            selectedPill = pill;
+            pill.classList.add("is-selected");
             inspector.replaceChildren(
               el(
                 "div",
@@ -909,7 +964,13 @@ function measurements(r) {
                     type: "button",
                     class: "icon-button",
                     "aria-label": t("关闭提示"),
-                    onclick: () => (inspector.hidden = true),
+                    onclick: () => {
+                      inspector.hidden = true;
+                      if (selectedPill) {
+                        selectedPill.classList.remove("is-selected");
+                        selectedPill = null;
+                      }
+                    },
                   },
                   icon("close"),
                 ),
@@ -918,6 +979,7 @@ function measurements(r) {
               raw && el("code", {}, raw),
             );
             inspector.hidden = false;
+            inspector.scrollIntoView({ behavior: "smooth", block: "nearest" });
           };
           pill.addEventListener("click", showDetail);
           pill.addEventListener("keydown", (e) => {
@@ -1096,11 +1158,12 @@ function measurements(r) {
 
   return panel(
     null,
-    sectionHead([t("节点观测"), "activity", "blue"], null, modeSwitch),
+    sectionHead([t("节点观测"), "activity"], null, modeSwitch),
     el(
       "div",
       { class: "filters" },
       field(t("节点"), search),
+      whereField,
       matrixQuickBar,
       ...listOnlyControls,
     ),
@@ -1253,13 +1316,6 @@ function formatDurationNs(ns) {
   if (sec < 1) return Math.round(sec * 1000) + " ms";
   return sec.toFixed(2) + " s";
 }
-function svgEl(tag, attrs = {}) {
-  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (v !== undefined && v !== null) node.setAttribute(k, String(v));
-  }
-  return node;
-}
 function speedReadout(m) {
   const upload = m.item_id === "bandwidth.upload";
   const valid =
@@ -1268,11 +1324,16 @@ function speedReadout(m) {
   const peak = samples.reduce((p, s) => Math.max(p, s.value), 0);
   const totalNs = samples.length ? samples[samples.length - 1].offset : 0;
   const durText = formatDurationNs(totalNs);
+  const metaParts = [
+    durText,
+    samples.length > 0 &&
+      t(samples.length === 1 ? "1 段采样" : "{0} 段采样", samples.length),
+  ].filter(Boolean);
 
   const defaultSummary = samples.length
     ? t("峰值") + " " + peak.toFixed(2) + " Mbps"
     : t("无速率样本");
-  const footLeft = el("span", { class: "speed-foot-main" }, defaultSummary);
+  const hoverLabel = el("span", { class: "speed-hover-readout" }, "");
 
   let chart = null;
   if (samples.length === 1) {
@@ -1284,125 +1345,43 @@ function speedReadout(m) {
       el("div", { class: "speed-gauge-track" }, gauge),
     );
   } else if (samples.length > 1) {
-    const W = 400,
-      H = 74,
-      padY = 6;
-    const gradId =
-      "spg-" + (upload ? "u" : "d") + "-" + Math.random().toString(36).slice(2, 8);
-    const svg = svgEl("svg", {
-      viewBox: `0 0 ${W} ${H}`,
-      class: "speed-chart-svg",
-      preserveAspectRatio: "none",
+    const plot = el("div", {
+      class: "speed-bars",
       role: "img",
       "aria-label": t("分段速率"),
     });
-    const defs = svgEl("defs");
-    const grad = svgEl("linearGradient", {
-      id: gradId,
-      x1: "0",
-      y1: "0",
-      x2: "0",
-      y2: "1",
-    });
-    grad.append(
-      svgEl("stop", { offset: "0%", "stop-color": "currentColor", "stop-opacity": "0.52" }),
-      svgEl("stop", { offset: "100%", "stop-color": "currentColor", "stop-opacity": "0.06" }),
-    );
-    defs.append(grad);
-    svg.append(defs);
-
-    // Subtle mid reference line + average dashed line
-    const baseY = H - 2;
-    const plotH = H - padY - 4;
-    svg.append(
-      svgEl("line", {
-        x1: 0,
-        y1: (padY + plotH / 2).toFixed(1),
-        x2: W,
-        y2: (padY + plotH / 2).toFixed(1),
-        class: "speed-grid-line",
-      }),
-    );
     if (peak > 0 && valid && m.value > 0) {
-      const avgY = baseY - (plotH * m.value) / peak;
-      svg.append(
-        svgEl("line", {
-          x1: 0,
-          y1: avgY.toFixed(1),
-          x2: W,
-          y2: avgY.toFixed(1),
-          class: "speed-avg-line",
-        }),
-      );
+      const avgPct = Math.min(100, Math.max(0, (100 * m.value) / peak));
+      const avgLine = el("div", {
+        class: "speed-avg-line",
+        "aria-hidden": "true",
+      });
+      avgLine.style.bottom = avgPct.toFixed(1) + "%";
+      plot.append(avgLine);
     }
-
-    let previous = 0;
-    const end = totalNs > 0 ? totalNs : samples.length;
-    samples.forEach((s, i) => {
-      const x0 =
-        totalNs > 0 ? (previous / end) * W : (i / samples.length) * W;
-      const x1 =
-        totalNs > 0 ? (s.offset / end) * W : ((i + 1) / samples.length) * W;
-      previous = s.offset;
-      const gap = samples.length > 24 ? 1.5 : 3;
-      const bw = Math.max(2, x1 - x0 - gap);
-      const bh = peak > 0 && s.value > 0 ? Math.max(4, (plotH * s.value) / peak) : 0;
-      const by = baseY - bh;
-      const g = svgEl("g", { class: "speed-bar-group" });
-      if (bh > 0) {
-        g.append(
-          svgEl("rect", {
-            x: (x0 + gap / 2).toFixed(1),
-            y: by.toFixed(1),
-            width: bw.toFixed(1),
-            height: bh.toFixed(1),
-            rx: 2.5,
-            fill: `url(#${gradId})`,
-            class: "speed-bar-fill",
-          }),
-          svgEl("rect", {
-            x: (x0 + gap / 2).toFixed(1),
-            y: by.toFixed(1),
-            width: bw.toFixed(1),
-            height: Math.min(3, bh).toFixed(1),
-            rx: 1.5,
-            fill: "currentColor",
-          }),
-        );
-      }
-      // Invisible full-height hit target for smooth hover readout
-      const hit = svgEl("rect", {
-        x: x0.toFixed(1),
-        y: 0,
-        width: Math.max(4, x1 - x0).toFixed(1),
-        height: H,
-        fill: "transparent",
+    samples.forEach((s) => {
+      const pct =
+        peak > 0 && s.value > 0 ? Math.max(6, (100 * s.value) / peak) : 0;
+      const tip =
+        (s.offset / 1e9).toFixed(2) + " s · " + numeric(s.value) + " Mbps";
+      const fill = el("span", { class: "speed-bar-fill" });
+      fill.style.height = pct.toFixed(1) + "%";
+      const slot = el(
+        "div",
+        { class: "speed-bar-slot", title: tip },
+        fill,
+      );
+      slot.addEventListener("mouseenter", () => {
+        hoverLabel.textContent = tip;
+        hoverLabel.classList.add("active");
       });
-      const tip = (s.offset / 1e9).toFixed(2) + " s · " + numeric(s.value) + " Mbps";
-      const titleEl = svgEl("title");
-      titleEl.textContent = tip;
-      hit.append(titleEl);
-      g.append(hit);
-      g.addEventListener("mouseenter", () => {
-        footLeft.textContent = tip;
-        footLeft.classList.add("active");
+      slot.addEventListener("mouseleave", () => {
+        hoverLabel.textContent = "";
+        hoverLabel.classList.remove("active");
       });
-      g.addEventListener("mouseleave", () => {
-        footLeft.textContent = defaultSummary;
-        footLeft.classList.remove("active");
-      });
-      svg.append(g);
+      plot.append(slot);
     });
-    svg.append(
-      svgEl("line", {
-        x1: 0,
-        y1: baseY,
-        x2: W,
-        y2: baseY,
-        class: "speed-base-line",
-      }),
-    );
-    chart = el("div", { class: "speed-chart-box" }, svg);
+    chart = el("div", { class: "speed-chart-box" }, plot);
   }
 
   return el(
@@ -1414,29 +1393,25 @@ function speedReadout(m) {
       el(
         "h3",
         {},
-        chipIcon(upload ? "upload" : "download", upload ? "violet" : "cyan"),
+        icon(upload ? "upload" : "download"),
         upload ? t("平均上传") : t("平均下载"),
       ),
-      durText && el("span", { class: "speed-dur" }, durText),
+      metaParts.length > 0 &&
+        el("span", { class: "speed-dur" }, metaParts.join(" · ")),
     ),
     el(
       "div",
-      { class: "speed-value" },
-      valid ? m.value.toFixed(2) : statusName(m.status),
-      valid && el("small", {}, "Mbps"),
+      { class: "speed-metric-row" },
+      el(
+        "div",
+        { class: "speed-value" },
+        valid ? m.value.toFixed(2) : statusName(m.status),
+        valid && el("small", {}, "Mbps"),
+      ),
+      el("span", { class: "speed-peak" }, defaultSummary),
     ),
     chart,
-    el(
-      "small",
-      { class: "speed-foot" },
-      footLeft,
-      samples.length > 0 &&
-        el(
-          "span",
-          {},
-          t(samples.length === 1 ? "1 段采样" : "{0} 段采样", samples.length),
-        ),
-    ),
+    samples.length > 1 && el("small", { class: "speed-foot" }, hoverLabel),
   );
 }
 async function copyPNG(href) {
@@ -1662,7 +1637,7 @@ export async function detail(id, status, signal, number) {
       ),
       panel(
         null,
-        sectionHead([t("执行进度"), "activity", "violet"]),
+        sectionHead([t("执行进度"), "activity"]),
         el(
           "div",
           { class: "progress-box" },
@@ -1747,6 +1722,17 @@ export async function detail(id, status, signal, number) {
     image.hidden = false;
     imageIssue.hidden = true;
   });
+  const openOriginal = () =>
+    openLightbox({
+      getSrc: () => png.href,
+      getDownload: () => png.download,
+      count: 1,
+      getPage: () => 1,
+      setPage: () => {},
+    });
+  const viewImgBtn =
+    speeds.length > 0 &&
+    btn(t("查看报告原图"), openOriginal, "secondary btn-sm", "zoom");
   const fullSize = el(
     "a",
     {
@@ -1760,13 +1746,7 @@ export async function detail(id, status, signal, number) {
         if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0)
           return;
         e.preventDefault();
-        openLightbox({
-          getSrc: () => png.href,
-          getDownload: () => png.download,
-          count: 1,
-          getPage: () => 1,
-          setPage: () => {},
-        });
+        openOriginal();
       },
     },
     image,
@@ -1807,19 +1787,12 @@ export async function detail(id, status, signal, number) {
       : rate >= 50
         ? "warn"
         : "bad";
-  const rateColor = !all.length
-    ? "slate"
-    : rate >= 80
-      ? "green"
-      : rate >= 50
-        ? "orange"
-        : "red";
 
   const backendPanel =
     result.backend_runs?.length > 0 &&
     panel(
       null,
-      sectionHead([t("各后端执行情况"), "server", "green"]),
+      sectionHead([t("各后端执行情况"), "server"]),
       table(
         [t("后端"), t("状态"), t("执行次数"), t("失败原因")],
         result.backend_runs.map((run) => [
@@ -1834,7 +1807,7 @@ export async function detail(id, status, signal, number) {
 
   const infoPanel = panel(
     null,
-    sectionHead([t("报告信息"), "info", "slate"]),
+    sectionHead([t("报告信息"), "info"]),
     el(
       "dl",
       { class: "kv" },
@@ -1878,26 +1851,23 @@ export async function detail(id, status, signal, number) {
     el(
       "div",
       { class: "stats" },
-      stat(t("测试节点"), keys.length, null, { icon: "layers", color: "blue" }),
+      stat(t("测试节点"), keys.length, null, { icon: "layers" }),
       stat(
         t("成功率"),
         el("span", {}, rate, el("small", {}, "%")),
         okCount + " / " + all.length,
         {
           icon: "ok",
-          color: rateColor,
           tone: rateTone,
           progress: all.length ? rate : undefined,
         },
       ),
       stat(t("含失败项的节点"), failed.size, null, {
         icon: "alert",
-        color: failed.size ? "red" : "slate",
         tone: failed.size ? "bad" : "",
       }),
       stat(t("执行后端"), (result.backends || []).length, null, {
         icon: "server",
-        color: "violet",
       }),
     ),
     status.failure &&
@@ -1911,12 +1881,13 @@ export async function detail(id, status, signal, number) {
         el(
           "h2",
           {},
-          chipIcon(speeds.length ? "zap" : "image", speeds.length ? "cyan" : "violet"),
+          icon(speeds.length ? "zap" : "image", "icon section-icon"),
           speeds.length ? t("测速结果") : t("报告图"),
         ),
         el(
           "div",
           { class: "actions" },
+          viewImgBtn,
           copyImgBtn,
           png,
           json,
@@ -1928,7 +1899,7 @@ export async function detail(id, status, signal, number) {
       speeds.length
         ? el(
             "details",
-            { class: "sheet-expand" },
+            { class: "sheet-expand", open: "open" },
             el("summary", {}, icon("image"), t("查看完整报告图")),
             canvas,
           )

@@ -11,9 +11,7 @@ import {
   link,
   enc,
   route,
-  waves,
   icon,
-  chipIcon,
   skeleton,
   t,
   lang,
@@ -37,15 +35,6 @@ const names = Object.fromEntries(
     rule: "使用规则",
   }).map(([k, v]) => [k, t(v)]),
 );
-const navColors = {
-  home: "blue",
-  new: "violet",
-  history: "teal",
-  rules: "orange",
-  usage: "pink",
-  account: "cyan",
-  admin: "slate",
-};
 let renderController,
   renderedPath = "",
   canManageGroup = false;
@@ -76,7 +65,6 @@ function paintNav(page) {
       {
         class: "nav-link",
         href: "#" + k,
-        "data-color": navColors[k],
         "aria-current":
           page === k ||
           (k === "history" && page === "task") ||
@@ -84,7 +72,7 @@ function paintNav(page) {
             ? "page"
             : null,
       },
-      chipIcon(k, navColors[k]),
+      icon(k),
       names[k],
     );
   const extra = el(
@@ -101,9 +89,8 @@ function paintNav(page) {
       class: "nav-link",
       "aria-expanded": "false",
       "aria-controls": "nav-extra",
-      "data-color": "slate",
     },
-    chipIcon("menu", "slate"),
+    icon("menu"),
     t("更多"),
   );
   more.addEventListener("click", () => {
@@ -258,7 +245,6 @@ async function render() {
     }
     if (ac.signal.aborted) return;
     target.replaceChildren(...nodes.filter(Boolean));
-    target.querySelectorAll(".ocean").forEach(waves);
     syncMainButton();
   } catch (e) {
     if (!ac.signal.aborted) {
@@ -295,7 +281,6 @@ function login(reason = "") {
   $('#login-form [name="password"]').type = "password";
   $("#password-toggle").textContent = t("显示");
   $("#password-toggle").setAttribute("aria-pressed", "false");
-  if (!$("#login .ocean").childElementCount) waves($("#login .ocean"));
 }
 async function enter(start = "", miniCSRF = "") {
   const me = await api("/v1/auth/me");
@@ -506,8 +491,8 @@ function paintTheme() {
       : (typeof window.__applyTelegramTheme === "function" &&
           window.__applyTelegramTheme(false),
         null);
-  const bg = native?.bg || (dark ? "#0c0f1d" : "#f5f6fb");
-  const header = native?.header || (dark ? "#141829" : "#ffffff");
+  const bg = native?.bg || (dark ? "#0b0f17" : "#f8fafc");
+  const header = native?.header || (dark ? "#111827" : "#ffffff");
   const bottom = native?.bottom || header;
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.content = bg;
@@ -522,7 +507,7 @@ function paintTheme() {
       bridge.setBackgroundColor(bg);
       if (bridge.MainButton?.setParams) {
         bridge.MainButton.setParams({
-          color: native?.button || (dark ? "#8183ff" : "#5b5cf0"),
+          color: native?.button || (dark ? "#3b82f6" : "#2563eb"),
           text_color: native?.buttonText || "#ffffff",
         });
       }

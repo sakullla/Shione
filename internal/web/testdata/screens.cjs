@@ -151,7 +151,7 @@ async function runTask(page, speed) {
       await p.locator('#login-form [name="username"]').fill("test-admin");
       await p.locator('#login-form [name="password"]').fill("workspace-fixture");
       await p.locator("#login-form").evaluate((f) => f.requestSubmit());
-      await p.locator(".hero").waitFor();
+      await p.locator("#content .page-head h1").waitFor();
       await settled(p);
       await shot(p, prefix + "02-home");
       for (const [hash, name] of [

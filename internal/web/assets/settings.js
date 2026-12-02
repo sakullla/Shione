@@ -27,6 +27,8 @@ import {
   sectionHead,
   fold,
   icon,
+  tone,
+  copyText,
   t,
 } from "./ui.js";
 const val = (d, k) => String(d.get(k) || "").trim();
@@ -50,12 +52,12 @@ export async function account() {
             { class: "chips" },
             el(
               "span",
-              { class: "chip", "data-color": a.role === "admin" ? "violet" : "blue" },
+              { class: "chip" },
               a.role === "admin" ? t("实例管理员") : t("成员"),
             ),
             el(
               "span",
-              { class: "chip", "data-color": a.authorized ? "green" : "orange" },
+              { class: "chip " + (a.authorized ? "ok" : "warn") },
               a.authorized ? t("个人测试已开通") : t("个人测试未开通"),
             ),
           ),
@@ -64,7 +66,7 @@ export async function account() {
     ),
     panel(
       null,
-      sectionHead([t("登录身份"), "key", "orange"]),
+      sectionHead([t("登录身份"), "key"]),
       el(
         "dl",
         { class: "kv" },
@@ -85,7 +87,7 @@ export async function account() {
       ),
     ),
   ];
-  const tgHead = sectionHead([t("Telegram 绑定"), "telegram", "cyan"]);
+  const tgHead = sectionHead([t("Telegram 绑定"), "telegram"]);
   if (state.source !== "password") {
     sections.push(panel(null, tgHead, note(t("请在浏览器中用账号密码登录后管理绑定。"), "plain")));
     return sections;
@@ -155,7 +157,23 @@ export async function account() {
         el(
           "ol",
           { class: "steps-list" },
-          el("li", {}, t("在汐音机器人私聊发送："), " ", el("code", {}, "/link " + code)),
+          el(
+            "li",
+            {},
+            t("在汐音机器人私聊发送："),
+            " ",
+            el(
+              "span",
+              { class: "inline-copy" },
+              el("code", {}, "/link " + code),
+              btn(
+                t("复制命令"),
+                () => copyText("/link " + code, t("已复制绑定命令。")),
+                "secondary btn-sm",
+                "copy",
+              ),
+            ),
+          ),
           el("li", {}, t("在私聊中确认目标账号。")),
           el("li", {}, t("回到这里检查状态。")),
         ),
@@ -175,6 +193,7 @@ export async function account() {
               ),
               "ok",
             ),
+            note(t("完成绑定后当前会话将失效，需重新登录。"), "plain"),
             field(t("绑定码"), secret),
             el("div", { class: "actions" }, submit(t("完成绑定"))),
           )
@@ -341,10 +360,10 @@ export async function administration(signal) {
     );
     const role =
       a.role === "admin"
-        ? el("span", { class: "chip", "data-color": "violet" }, t("实例管理员"))
+        ? el("span", { class: "chip" }, t("实例管理员"))
         : el(
             "span",
-            { class: "chip", "data-color": a.authorized ? "green" : "slate" },
+            { class: "chip" + (a.authorized ? " ok" : "") },
             a.authorized ? t("已授权") : t("未授权"),
           );
     return el(
@@ -522,24 +541,24 @@ export async function administration(signal) {
     head(t("实例管理")),
     panel(
       null,
-      sectionHead([t("账号与授权"), "users", "blue"], null, el("span", { class: "chip" }, users.length)),
+      sectionHead([t("账号与授权"), "users"], null, el("span", { class: "chip" }, users.length)),
       fold(t("开通独立账号"), accountForm),
       usersUI,
     ),
     panel(
       null,
-      sectionHead([t("群资源分配"), "telegram", "cyan"]),
+      sectionHead([t("群资源分配"), "telegram"]),
       state.groups.length
         ? el(
             "div",
             { class: "list" },
             state.groups.map((g) =>
               listRow(
-                { icon: "users", color: g.enabled ? "cyan" : "slate", text: g.name },
+                { icon: "users", tone: g.enabled ? "ok" : "", text: g.name },
                 t("Telegram 群"),
                 el(
                   "span",
-                  { class: "chip", "data-color": g.enabled ? "green" : "slate" },
+                  { class: "chip" + (g.enabled ? " ok" : "") },
                   g.enabled ? t("已启用") : t("已停用"),
                 ),
               ),
@@ -550,7 +569,7 @@ export async function administration(signal) {
     ),
     panel(
       null,
-      sectionHead([t("执行后端"), "server", "green"]),
+      sectionHead([t("执行后端"), "server"]),
       bs.length
         ? el(
             "div",
@@ -559,7 +578,7 @@ export async function administration(signal) {
               listRow(
                 {
                   icon: "server",
-                  color: b.state === "online" ? "green" : b.state === "offline" ? "red" : "orange",
+                  tone: tone(b.state),
                   text: b.name,
                 },
                 b.kind === "local" ? t("本机执行") : t("远端执行"),
@@ -572,14 +591,14 @@ export async function administration(signal) {
     ),
     panel(
       null,
-      sectionHead([t("检测脚本"), "code", "orange"]),
+      sectionHead([t("检测脚本"), "code"]),
       scriptList.length
         ? el(
             "div",
             { class: "list" },
             scriptList.map((s) =>
               listRow(
-                { icon: "code", color: s.enabled ? "orange" : "slate", text: s.name },
+                { icon: "code", tone: s.enabled ? "ok" : "", text: s.name },
                 el("code", {}, s.item_id),
                 btn(
                   s.enabled ? t("停用") : t("启用"),
@@ -601,7 +620,7 @@ export async function administration(signal) {
     ),
     panel(
       null,
-      sectionHead([t("操作记录"), "history", "slate"]),
+      sectionHead([t("操作记录"), "history"]),
       auditTable(audit, [...users, ...bs, ...scriptList]),
     ),
   ];
@@ -652,7 +671,7 @@ async function groupAdmin(id, signal) {
   );
   return [
     head(t("群管理"), [icon("users"), groupLabel(id)]),
-    panel(null, sectionHead([t("成员与资源策略"), "admin", "violet"]), f),
-    panel(null, sectionHead([t("群操作记录"), "history", "slate"]), auditTable(audit)),
+    panel(null, sectionHead([t("成员与资源策略"), "admin"]), f),
+    panel(null, sectionHead([t("群操作记录"), "history"]), auditTable(audit)),
   ];
 }

@@ -96,13 +96,44 @@ export function icon(name, cls = "icon") {
   n.append(p);
   return n;
 }
-// chipIcon is a tinted rounded square; color is one of the palette names.
-export const chipIcon = (name, color = "violet") =>
+// chipIcon renders a subtle icon container; tone is only used for semantic states (ok/warn/bad/info).
+const semanticTones = new Set(["ok", "warn", "bad", "info"]);
+export const chipIcon = (name, semanticTone = "") =>
   el(
     "span",
-    { class: "chip-icon", "data-color": color, "aria-hidden": "true" },
+    {
+      class:
+        "chip-icon" +
+        (semanticTones.has(semanticTone) ? " " + semanticTone : ""),
+      "aria-hidden": "true",
+    },
     icon(name),
   );
+export async function copyText(text, successMsg) {
+  const value = String(text || "");
+  if (!value) return;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value);
+      show(successMsg || t("已复制到剪贴板。"));
+      return;
+    }
+  } catch {}
+  const area = el("textarea", {
+    readonly: "readonly",
+    style: "position:fixed;opacity:0;pointer-events:none",
+  });
+  area.value = value;
+  document.body.append(area);
+  area.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch {}
+  area.remove();
+  if (ok) show(successMsg || t("已复制到剪贴板。"));
+  else show(t("无法自动复制，请手动选择复制。"), true);
+}
 // Telegram haptics are a no-op outside the Mini App.
 export function haptic(kind) {
   try {
@@ -179,10 +210,10 @@ export const head = (title, sub, ...actions) =>
   );
 export const panel = (title, ...nodes) =>
   el("section", { class: "panel" }, title && el("h2", {}, title), nodes);
-// sectionHead renders a panel heading with optional icon chip, description and actions.
+// sectionHead renders a clean panel heading with optional monochrome icon, description and actions.
 export const sectionHead = (title, desc, ...actions) => {
   let lead = null;
-  if (Array.isArray(title)) [title, lead] = [title[0], chipIcon(title[1], title[2])];
+  if (Array.isArray(title)) [title, lead] = [title[0], title[1] ? icon(title[1], "icon section-icon") : null];
   return el(
     "div",
     { class: "section-head" },
@@ -265,7 +296,7 @@ export const empty = (text, ...actions) =>
   el(
     "div",
     { class: "empty" },
-    chipIcon("inbox", "slate"),
+    icon("inbox", "icon empty-icon"),
     el("p", {}, text),
     actions.length ? el("div", { class: "actions" }, actions) : null,
   );
@@ -356,8 +387,7 @@ export const tone = (s) =>
           ].includes(s)
         ? "warn"
         : "";
-export const toneColor = (s) =>
-  ({ ok: "green", bad: "red", warn: "orange" })[tone(s)] || "slate";
+export const toneColor = (s) => tone(s);
 export const badge = (s) =>
   el(
     "span",
@@ -423,7 +453,7 @@ export function table(cols, rows, { nowrap = [] } = {}) {
     ),
   );
 }
-// stat(label, value, caption, {icon, color, tone, progress})
+// stat(label, value, caption, {icon, tone, progress})
 export const stat = (label, value, caption, opts = {}) => {
   const bar =
     Number.isFinite(opts.progress) &&
@@ -440,13 +470,12 @@ export const stat = (label, value, caption, opts = {}) => {
     "div",
     {
       class: "stat" + (opts.tone ? " " + opts.tone : ""),
-      "data-color": opts.color || null,
     },
     el(
       "div",
       { class: "stat-label" },
       el("span", {}, label),
-      opts.icon && chipIcon(opts.icon, opts.color),
+      opts.icon && icon(opts.icon, "icon stat-icon"),
     ),
     el("strong", {}, value),
     bar,
@@ -456,7 +485,7 @@ export const stat = (label, value, caption, opts = {}) => {
 export function listRow(main, sub, ...end) {
   let lead = null;
   if (main && typeof main === "object" && !(main instanceof Node)) {
-    lead = main.icon && chipIcon(main.icon, main.color);
+    lead = main.icon && chipIcon(main.icon, main.tone || "");
     main = main.text;
   }
   return el(
@@ -512,6 +541,32 @@ export function meter(label, used, reserved, limit, format) {
     ),
   );
 }
+export function friendlyMessage(raw) {
+  const message = String(raw || "").trim();
+  if (!message) return "";
+  let m;
+  if ((m = message.match(/unsupported share link protocol:\s*([a-z0-9+.-]+)/i))) {
+    return t(
+      "暂不支持 {0}:// 分享链接。请改用订阅链接、支持的分享链接（vmess/vless/trojan/ss/hy2/tuic/anytls/http）或 Clash/Mihomo YAML 配置。",
+      m[1].toLowerCase(),
+    );
+  }
+  if (message === "insufficient remaining quota for this scope")
+    return t("当前空间的剩余额度不足。可减少节点、改做轻量检查，或切换资源空间。");
+  if (message === "payload limit is too large")
+    return t("单节点流量上限过大，请调小后重试。");
+  if (message === "input required")
+    return t("请添加订阅、分享链接或节点配置。");
+  if (message === "draft has changed; open the current preview")
+    return t("内容已变更，请重新预览并确认。");
+  if (/^no valid nodes\b/i.test(message) || message === "empty_node_set")
+    return t("未解析到有效节点，请检查链接格式或改发订阅链接 / YAML 配置。");
+  if (message === "protocol_unsupported")
+    return t(
+      "包含暂不支持的分享链接协议。请改用订阅链接、支持的分享链接（vmess/vless/trojan/ss/hy2/tuic/anytls/http）或 Clash/Mihomo YAML 配置。",
+    );
+  return "";
+}
 export async function api(path, { method = "GET", body, signal } = {}) {
   const headers = { Accept: "application/json", "Accept-Language": locale };
   if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -545,10 +600,9 @@ export async function api(path, { method = "GET", body, signal } = {}) {
     const useful =
       /[\u3400-\u9fff]/.test(message) &&
       !/(?:task|draft|acct|rule)_[0-9a-f]{8}/i.test(message);
-    let detail = msgs[r.status] && t(msgs[r.status]);
-    if (message === "insufficient remaining quota for this scope")
-      detail = t("当前空间的剩余额度不足。可减少节点、改做轻量检查，或切换资源空间。");
-    else if (useful && r.status < 500 && has(message)) detail = t(message);
+    let detail = friendlyMessage(message) || (msgs[r.status] && t(msgs[r.status]));
+    if (!friendlyMessage(message) && useful && r.status < 500 && has(message))
+      detail = t(message);
     else if (!detail)
       detail =
         r.status >= 500
@@ -565,52 +619,3 @@ export async function api(path, { method = "GET", body, signal } = {}) {
 }
 export const post = (p, body = {}) => api(p, { method: "POST", body });
 export const put = (p, body) => api(p, { method: "PUT", body });
-export function waves(box) {
-  const canvas = document.createElement("canvas");
-  box.append(canvas);
-  const draw = () => {
-    const { width: w, height: h } = box.getBoundingClientRect();
-    if (!w || !h) return;
-    const dpr = Math.min(2, devicePixelRatio || 1);
-    canvas.width = w * dpr;
-    canvas.height = h * dpr;
-    const g = canvas.getContext("2d");
-    g.scale(dpr, dpr);
-    for (let i = 0; i < 34; i++) {
-      const k = i / 33;
-      g.beginPath();
-      for (let px = 0; px <= w + 3; px += 3) {
-        const x = px / w,
-          depth = h * (0.52 + 0.49 * k);
-        const y =
-          depth +
-          h *
-            (0.115 * Math.sin(x * 7.2 - k * 1.1) +
-              0.11 * Math.sin(x * 12.7 + k * 1.7)) *
-            (0.25 + 0.75 * x) +
-          h * 0.084 * Math.cos(x * 4.5 + k * 5);
-        if (px === 0) g.moveTo(px, y);
-        else g.lineTo(px, y);
-      }
-      // Lines shift from lavender to cyan with depth.
-      const r = Math.round(196 - 90 * k),
-        gr = Math.round(190 + 40 * k),
-        b = 255;
-      g.strokeStyle = "rgba(" + r + "," + gr + "," + b + "," + (0.14 + 0.36 * (1 - k)) + ")";
-      g.lineWidth = 0.85;
-      g.stroke();
-    }
-  };
-  draw();
-  if (!box.resizeObserver) {
-    const observer = new ResizeObserver(() => {
-      if (!box.isConnected) {
-        observer.disconnect();
-        return;
-      }
-      draw();
-    });
-    observer.observe(box);
-    box.resizeObserver = observer;
-  }
-}

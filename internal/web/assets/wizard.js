@@ -26,10 +26,12 @@ import {
   table,
   select,
   icon,
-  chipIcon,
   sectionHead,
   stat,
+  tone,
+  friendlyMessage,
   t,
+  lang,
 } from "./ui.js";
 import { itemLabel } from "./i18n.js";
 
@@ -41,13 +43,6 @@ function limitValue(form, key) {
 function numberField(label, key, value, extra = {}) {
   return field(label, input(key, "number", value ?? "", { min: 0, ...extra }));
 }
-const categoryColor = {
-  connectivity: "blue",
-  bandwidth: "cyan",
-  topology: "violet",
-  service: "pink",
-  script: "orange",
-};
 const categoryName = {
   connectivity: "连通性",
   bandwidth: "带宽测速",
@@ -55,6 +50,127 @@ const categoryName = {
   service: "服务可用性",
   script: "扩展脚本",
 };
+
+const legacyWarningSuffix =
+  " 使用旧版执行器，测速流量可能无法统计，开始后也可能无法中止。";
+const meteredRestrictionSuffix =
+  " 暂时不能执行限额测速。请选择其他执行位置，或改做轻量检查。";
+
+export function summarizeWarnings(warnings) {
+  const list = Array.isArray(warnings) ? warnings : [];
+  const legacyNames = [];
+  const legacySeen = new Set();
+  const others = [];
+  const otherSeen = new Set();
+  for (const raw of list) {
+    const s = String(raw || "").trim();
+    if (!s) continue;
+    if (s.endsWith(legacyWarningSuffix)) {
+      const name = s.slice(0, -legacyWarningSuffix.length).trim();
+      if (name && !legacySeen.has(name)) {
+        legacySeen.add(name);
+        legacyNames.push(name);
+      }
+      continue;
+    }
+    if (!otherSeen.has(s)) {
+      otherSeen.add(s);
+      others.push(t(s));
+    }
+  }
+  const out = [];
+  if (legacyNames.length) {
+    out.push(
+      t(
+        "{0} 使用旧版执行器，测速流量可能无法统计，开始后也可能无法中止。",
+        legacyNames.join(lang === "en" ? ", " : "、"),
+      ),
+    );
+  }
+  return out.concat(others);
+}
+
+export function summarizeRestrictions(restrictions) {
+  const list = Array.isArray(restrictions) ? restrictions : [];
+  const meteredNames = [];
+  const meteredSeen = new Set();
+  const others = [];
+  const otherSeen = new Set();
+  for (const raw of list) {
+    const s = String(raw || "").trim();
+    if (!s) continue;
+    if (s.endsWith(meteredRestrictionSuffix)) {
+      const name = s.slice(0, -meteredRestrictionSuffix.length).trim();
+      if (name && !meteredSeen.has(name)) {
+        meteredSeen.add(name);
+        meteredNames.push(name);
+      }
+      continue;
+    }
+    if (!otherSeen.has(s)) {
+      otherSeen.add(s);
+      others.push(t(s));
+    }
+  }
+  const out = [];
+  if (meteredNames.length) {
+    out.push(
+      t(
+        "{0} 暂时不能执行限额测速。请选择其他执行位置，或改做轻量检查。",
+        meteredNames.join(lang === "en" ? ", " : "、"),
+      ),
+    );
+  }
+  return out.concat(others);
+}
+
+function formatImportFailure(x) {
+  if (!x) return "";
+  if (x.code === "protocol_unsupported" && x.protocol) {
+    return t(
+      "暂不支持 {0}:// 分享链接。请改用订阅链接、支持的分享链接（vmess/vless/trojan/ss/hy2/tuic/anytls/http）或 Clash/Mihomo YAML 配置。",
+      String(x.protocol).toLowerCase(),
+    );
+  }
+  const raw = x.reason || x.message || x.code || "";
+  return friendlyMessage(raw) || t(raw || "无法识别");
+}
+
+function uniqueFailureMessages(p) {
+  const msgs = [];
+  const seen = new Set();
+  const push = (m) => {
+    if (m && !seen.has(m)) {
+      seen.add(m);
+      msgs.push(m);
+    }
+  };
+  const unsupportedProtocols = [
+    ...new Set(
+      (p.invalid || [])
+        .filter((x) => x.code === "protocol_unsupported" && x.protocol)
+        .map((x) => String(x.protocol).toLowerCase()),
+    ),
+  ];
+  if (unsupportedProtocols.length) {
+    push(
+      t(
+        "暂不支持 {0}:// 分享链接。请改用订阅链接、支持的分享链接（vmess/vless/trojan/ss/hy2/tuic/anytls/http）或 Clash/Mihomo YAML 配置。",
+        unsupportedProtocols.join(" / "),
+      ),
+    );
+  }
+  for (const x of p.failures || []) {
+    if (
+      unsupportedProtocols.length &&
+      (x.code === "protocol_unsupported" || x.code === "empty_node_set")
+    ) {
+      continue;
+    }
+    push(formatImportFailure(x));
+  }
+  return msgs;
+}
 
 function steps(current) {
   return el(
@@ -95,8 +211,6 @@ function focusStep(root) {
     root.scrollIntoView({ block: "start" });
   }
 }
-const stateDot = (s) =>
-  s === "online" ? "green" : s === "offline" ? "red" : "orange";
 function backendOption(b, checked, name = "backends") {
   const kind = b.kind === "local" ? t("本机") : t("远端");
   const status =
@@ -105,6 +219,7 @@ function backendOption(b, checked, name = "backends") {
       : b.state === "online"
         ? t("在线")
         : t("服务受限");
+  const statusTone = tone(b.state);
   return el(
     "label",
     { class: "option-card" },
@@ -115,7 +230,7 @@ function backendOption(b, checked, name = "backends") {
       checked,
       disabled: b.state === "offline",
     }),
-    chipIcon("server", stateDot(b.state)),
+    icon("server", "icon option-icon"),
     el(
       "span",
       { class: "option-main" },
@@ -124,8 +239,7 @@ function backendOption(b, checked, name = "backends") {
     ),
     el(
       "span",
-      { class: "chip", "data-color": stateDot(b.state) },
-      el("i", { class: "dot" }),
+      { class: "badge" + (statusTone ? " " + statusTone : "") },
       status,
     ),
   );
@@ -182,11 +296,20 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
   ]);
   const addressField = field(t("HTTP(S) 地址用途"), addressKind);
   addressField.hidden = true;
+  let addressKindManual = false;
+  addressKind.addEventListener("change", () => {
+    addressKindManual = true;
+  });
   source.addEventListener("input", () => {
-    addressField.hidden = !singleHTTP(source.value);
-    addressKind.required = !addressField.hidden;
-    addressKind.disabled = addressField.hidden;
-    if (singleHTTP(source.value)) {
+    const isHTTP = singleHTTP(source.value);
+    addressField.hidden = !isHTTP;
+    addressKind.required = isHTTP;
+    addressKind.disabled = !isHTTP;
+    if (!isHTTP) {
+      addressKindManual = false;
+      return;
+    }
+    if (!addressKindManual) {
       try {
         const url = new URL(source.value.trim());
         addressKind.value =
@@ -202,7 +325,7 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
   const fileField = el(
     "label",
     { class: "dropzone" },
-    chipIcon("upload", "violet"),
+    icon("upload", "icon dropzone-icon"),
     el("strong", {}, t("拖入或点击选择文件")),
     el("small", {}, "YAML · " + t("分享链接") + " · Base64 · ≤ 16 MiB"),
     fileName,
@@ -303,10 +426,6 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
         if (!ids.length) throw Error(t("请选择至少一个测试后端。"));
         preview = await post("/v1/preview", {
           ...payload,
-          filter: {
-            include: split(data.get("include")),
-            exclude: split(data.get("exclude")),
-          },
           backends: ids,
         });
       }
@@ -325,7 +444,7 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
       "div",
       { class: "form-footer" },
       original
-        ? el("span", { class: "chip", "data-color": "orange" }, icon("rules"), original.name)
+        ? el("span", { class: "chip" }, icon("rules"), original.name)
         : el("span"),
       el(
         "div",
@@ -346,9 +465,7 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
     steps(0),
     panel(
       null,
-      sectionHead(
-        [rule ? t("按规则导入") : t("导入测试节点"), "inbox", "violet"],
-      ),
+      sectionHead([rule ? t("按规则导入") : t("导入测试节点"), "inbox"]),
       setup,
     ),
   );
@@ -356,7 +473,7 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
     head(t("新建测试"), [
       icon("layers"),
       groupLabel(groupID),
-      state.launch && el("span", { class: "chip", "data-color": "blue" }, icon("telegram"), "Telegram"),
+      state.launch && el("span", { class: "chip" }, icon("telegram"), "Telegram"),
     ]),
     root,
   ];
@@ -456,11 +573,10 @@ function editor(preview, restored, allBackends, canSave, original) {
       checkboxes.append(
         el(
           "fieldset",
-          { "data-color": categoryColor[key] || "slate" },
+          {},
           el(
             "legend",
             {},
-            el("i", { class: "dot" }),
             t(categoryName[key] || "其他检测"),
             el("small", {}, controls.length),
             toggle,
@@ -669,13 +785,13 @@ function editor(preview, restored, allBackends, canSave, original) {
       el(
         "div",
         { class: "split" },
-        panel(null, sectionHead([t("调整检测条件"), "sliders", "violet"]), edit),
+        panel(null, sectionHead([t("调整检测条件"), "sliders"]), edit),
         el("aside", {}, summary(p)),
       ),
     );
     focusStep(root);
   }
-  function summary(p) {
+  function summary(p, { omitAlerts = false } = {}) {
     const labels = new Map(
       (p.selection?.offered || []).map((item) => [
         item.id,
@@ -694,20 +810,24 @@ function editor(preview, restored, allBackends, canSave, original) {
         ),
       ],
     );
+    const mergedWarnings = omitAlerts ? [] : summarizeWarnings(p.warnings);
+    const mergedRestrictions = omitAlerts ? [] : summarizeRestrictions(p.restrictions);
+    const failureMsgs = omitAlerts ? [] : uniqueFailureMessages(p);
     return panel(
       null,
-      sectionHead([t("节点预览"), "layers", "blue"]),
+      sectionHead([t("节点预览"), "layers"]),
       el(
         "div",
         { class: "stats inset-stats", style: "grid-template-columns:repeat(3,1fr);gap:8px" },
-        stat(t("已识别"), p.recognized ?? "—", null, { color: "slate" }),
-        stat(t("有效"), p.valid ?? "—", null, { color: "blue" }),
-        stat(t("筛选后"), p.filtered ?? "—", null, { color: "green", tone: p.filtered ? "ok" : "bad" }),
+        stat(t("已识别"), p.recognized ?? "—", null),
+        stat(t("有效"), p.valid ?? "—", null),
+        stat(t("筛选后"), p.filtered ?? "—", null, { tone: p.filtered ? "ok" : "bad" }),
       ),
-      (p.failures || []).map((x) => note(t(x.message || x.code), "bad")),
-      (p.warnings || []).map((x) => note(t(x), "warn")),
-      (p.restrictions || []).map((x) => note(t("执行能力限制") + " · " + t(x), "warn")),
-      (p.unavailable || []).length > 0 &&
+      failureMsgs.map((x) => note(x, "bad")),
+      mergedWarnings.map((x) => note(x, "warn")),
+      mergedRestrictions.map((x) => note(t("执行能力限制") + " · " + x, "warn")),
+      !omitAlerts &&
+        (p.unavailable || []).length > 0 &&
         note(
           t("当前后端无法执行：") +
             p.unavailable.map((id) => labels.get(id) || t("扩展检测")).join("、"),
@@ -746,9 +866,7 @@ function editor(preview, restored, allBackends, canSave, original) {
           el(
             "ul",
             { class: "node-list" },
-            p.invalid.map((x) =>
-              el("li", {}, t(x.reason || x.message || x.code || "无法识别")),
-            ),
+            p.invalid.map((x) => el("li", {}, formatImportFailure(x))),
           ),
         ),
     );
@@ -835,6 +953,40 @@ function editor(preview, restored, allBackends, canSave, original) {
       !!p.restrictions?.length ||
       !!p.unavailable?.length;
     start.disabled = blocked;
+    const labelMap = new Map(
+      (p.selection?.offered || []).map((item) => [
+        item.id,
+        itemLabel(item.label || item.id),
+      ]),
+    );
+    const mergedRestrictions = summarizeRestrictions(p.restrictions);
+    const mergedWarnings = summarizeWarnings(p.warnings);
+    const failureMsgs = uniqueFailureMessages(p);
+    const confirmAlerts = [
+      ...failureMsgs.map((x) => note(x, "bad")),
+      ...(p.filtered === 0 && !failureMsgs.length
+        ? [note(t("当前筛选后没有可用节点，请返回调整筛选或重新导入。"), "bad")]
+        : []),
+      ...(chosen.size === 0
+        ? [note(t("未选择任何检测项目，请返回修改条件。"), "warn")]
+        : []),
+      ...(backends.length === 0
+        ? [note(t("未选择任何执行后端，请返回修改条件。"), "warn")]
+        : []),
+      ...mergedRestrictions.map((x) => note(t("执行能力限制") + " · " + x, "warn")),
+      ...((p.unavailable || []).length > 0
+        ? [
+            note(
+              t("当前后端无法执行：") +
+                p.unavailable
+                  .map((id) => labelMap.get(id) || t("扩展检测"))
+                  .join("、"),
+              "warn",
+            ),
+          ]
+        : []),
+      ...mergedWarnings.map((x) => note(x, "warn")),
+    ];
     const quota = (v) => (v === -1 ? t("不限") : v ?? t("未知"));
     root.replaceChildren(
       steps(2),
@@ -843,7 +995,9 @@ function editor(preview, restored, allBackends, canSave, original) {
         { class: "split" },
         panel(
           null,
-          sectionHead([t("提交前确认"), "ok", "green"]),
+          sectionHead([t("提交前确认"), "ok"]),
+          confirmAlerts.length > 0 &&
+            el("div", { class: "confirm-alerts" }, ...confirmAlerts),
           el(
             "div",
             { class: "confirm-hero" },
@@ -868,7 +1022,7 @@ function editor(preview, restored, allBackends, canSave, original) {
               "dd",
               { class: "chips" },
               backends.map((b) =>
-                el("span", { class: "chip", "data-color": "green" }, icon("server"), b),
+                el("span", { class: "chip" }, icon("server"), b),
               ),
             ),
             el("dt", {}, t("检测项目")),
@@ -876,11 +1030,7 @@ function editor(preview, restored, allBackends, canSave, original) {
               "dd",
               { class: "chips" },
               selected.map((i) =>
-                el(
-                  "span",
-                  { class: "chip", "data-color": categoryColor[i.category] || "slate" },
-                  itemLabel(i.label || i.id),
-                ),
+                el("span", { class: "chip" }, itemLabel(i.label || i.id)),
               ),
             ),
           ),
@@ -889,19 +1039,18 @@ function editor(preview, restored, allBackends, canSave, original) {
             { class: "stats inset-stats" },
             stat(t("任务数"), est.tasks ?? "—", t("剩余") + " " + quota(remain.tasks), {
               icon: "rules",
-              color: "blue",
             }),
             stat(
               t("下载上限"),
               bytes(est.download_bytes),
               t("剩余") + " " + bytes(remain.download_bytes),
-              { icon: "download", color: "cyan" },
+              { icon: "download" },
             ),
             stat(
               t("上传上限"),
               bytes(est.upload_bytes),
               t("剩余") + " " + bytes(remain.upload_bytes),
-              { icon: "upload", color: "violet" },
+              { icon: "upload" },
             ),
           ),
           el(
@@ -919,7 +1068,7 @@ function editor(preview, restored, allBackends, canSave, original) {
         el(
           "aside",
           {},
-          summary(p),
+          summary(p, { omitAlerts: true }),
           canSave &&
             panel(
               null,

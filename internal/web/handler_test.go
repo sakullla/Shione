@@ -148,6 +148,95 @@ func TestPublicPageSessionsAndMiniApp(t *testing.T) {
 	}
 }
 
+func TestMinimalistVisualAssets(t *testing.T) {
+	read := func(name string) string {
+		t.Helper()
+		b, err := files.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		return string(b)
+	}
+	html := read("index.html")
+	css := read("assets/workspace.css")
+	themeJS := read("assets/theme.js")
+	appJS := read("assets/app.js")
+	uiJS := read("assets/ui.js")
+	wizardJS := read("assets/wizard.js")
+	reportsJS := read("assets/reports.js")
+	settingsJS := read("assets/settings.js")
+
+	for _, tc := range []struct {
+		name      string
+		content   string
+		forbidden []string
+		required  []string
+	}{
+		{
+			name:      "index.html",
+			content:   html,
+			forbidden: []string{"login-cover", "cover-tags", `class="ocean"`, "shione.png"},
+			required:  []string{`id="login-form"`, `id="content"`, "lang-toggle", "theme-toggle"},
+		},
+		{
+			name:      "assets/workspace.css",
+			content:   css,
+			forbidden: []string{"--grad", "--grad-soft", "--bg-tint", "shione.png", ".login-cover", ".hero", "--c-violet", "--c-pink"},
+			required:  []string{`:root[data-theme="dark"]`, ".confirm-alerts", ".inline-copy", ".is-selected"},
+		},
+		{
+			name:      "assets/theme.js",
+			content:   themeJS,
+			forbidden: []string{"--grad", "--bg-tint"},
+			required:  []string{"tide-theme", "tide-lang", "__applyTelegramTheme"},
+		},
+		{
+			name:      "assets/app.js",
+			content:   appJS,
+			forbidden: []string{"navColors", "waves(", ".ocean"},
+			required:  []string{`id: "nav-more"`, "MainButton", "BackButton"},
+		},
+		{
+			name:      "assets/ui.js",
+			content:   uiJS,
+			forbidden: []string{"function waves("},
+			required:  []string{"export function friendlyMessage(", "export async function copyText("},
+		},
+		{
+			name:      "assets/wizard.js",
+			content:   wizardJS,
+			forbidden: []string{"categoryColor"},
+			required:  []string{"summarizeWarnings", "summarizeRestrictions", "addressKindManual", "confirm-alerts"},
+		},
+		{
+			name:      "assets/reports.js",
+			content:   reportsJS,
+			forbidden: []string{`class: "hero"`, `class: "ocean"`, "linearGradient"},
+			required:  []string{"scrollIntoView", "taskSearchText", "当前无法加载资源用量："},
+		},
+		{
+			name:      "assets/settings.js",
+			content:   settingsJS,
+			forbidden: []string{`"data-color": "violet"`, `"data-color": "cyan"`},
+			required:  []string{"copyText(", `"/link " + code`, "完成绑定后当前会话将失效，需重新登录。"},
+		},
+	} {
+		for _, bad := range tc.forbidden {
+			if strings.Contains(tc.content, bad) {
+				t.Errorf("%s still contains forbidden token %q", tc.name, bad)
+			}
+		}
+		for _, req := range tc.required {
+			if !strings.Contains(tc.content, req) {
+				t.Errorf("%s missing expected token %q", tc.name, req)
+			}
+		}
+	}
+	if got := strings.Count(wizardJS, `split(data.get("include"))`); got != 1 {
+		t.Errorf("assets/wizard.js should read include filter only in step 1 (got %d occurrences)", got)
+	}
+}
+
 func TestWorkspaceInBrowser(t *testing.T) {
 	// Optional browser run with the host's installed Playwright and Chromium.
 	core := os.Getenv("TIDEECHO_PLAYWRIGHT_CORE")

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#f5f6fb">
+<meta name="theme-color" content="#f8fafc">
 <meta name="color-scheme" content="light dark">
 <title>汐音 · Shione</title>
 <link rel="icon" href="/assets/favicon.ico"><link rel="apple-touch-icon" href="/assets/touch-icon.png">
@@ -15,13 +15,12 @@
 <body>
 <a class="skip" href="#content" data-i18n="跳到主要内容">跳到主要内容</a>
 <div id="login" class="login-shell" hidden>
- <aside class="login-cover">
-  <a class="brand" href="/"><img src="/assets/mark.png" alt=""><span>Shione</span></a>
-  <div class="cover-title"><p>SHIONE · 汐音</p><h1 data-i18n="网络检测工作台">网络检测工作台</h1><div class="cover-tags" aria-hidden="true"><span data-i18n="连通性">连通性</span><span data-i18n="带宽测速">带宽测速</span><span data-i18n="网络拓扑">网络拓扑</span><span data-i18n="服务解锁">服务解锁</span></div></div>
-  <div class="ocean" aria-hidden="true"></div>
- </aside>
  <main class="login-main">
   <div class="login-box">
+   <div class="login-head">
+    <a class="brand" href="/"><span class="brand-name">Shione<small data-i18n="汐音工作台">汐音工作台</small></span></a>
+    <div class="actions"><button type="button" class="ghost btn-sm lang-toggle">EN</button><button type="button" class="icon-button theme-toggle"></button></div>
+   </div>
    <h2 data-i18n="登录汐音">登录汐音</h2>
    <form id="login-form">
     <label><span data-i18n="账号">账号</span><input name="username" autocomplete="username" autocapitalize="off" spellcheck="false" required></label>
@@ -30,18 +29,17 @@
    </form>
    <p id="login-error" role="alert"></p>
    <details><summary data-i18n="没有账号？">没有账号？</summary><p data-i18n="请联系实例管理员开通或重置密码。">请联系实例管理员开通或重置密码。</p></details>
-   <div class="actions" style="margin-top:24px"><button type="button" class="ghost btn-sm lang-toggle">EN</button><button type="button" class="icon-button theme-toggle"></button></div>
   </div>
  </main>
 </div>
 <div id="workspace" class="workspace" hidden>
  <aside class="sidebar">
-  <a class="brand" href="#home"><img src="/assets/mark.png" alt=""><span>Shione<small data-i18n="汐音工作台">汐音工作台</small></span></a>
+  <a class="brand" href="#home"><span class="brand-name">Shione<small data-i18n="汐音工作台">汐音工作台</small></span></a>
   <nav id="nav" aria-label="主导航" data-i18n-label="主导航"></nav>
   <div class="user-menu"><div class="avatar" aria-hidden="true" id="avatar"></div><div><strong id="user-name"></strong><small id="role-label"></small></div><button class="icon-button" id="logout" data-i18n-label="退出登录"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H4"/></svg></button></div>
  </aside>
  <div class="right">
-  <header class="topbar"><div><span class="mobile-brand"><img src="/assets/mark.png" alt=""><span data-i18n="汐音">汐音</span></span><nav class="crumbs" aria-label="当前位置" data-i18n-label="当前位置"><span data-i18n="汐音">汐音</span><span class="sep" aria-hidden="true">/</span><span id="crumb" aria-current="page"></span></nav></div>
+  <header class="topbar"><div><span class="mobile-brand"><span>Shione</span></span><nav class="crumbs" aria-label="当前位置" data-i18n-label="当前位置"><span data-i18n="汐音">汐音</span><span class="sep" aria-hidden="true">/</span><span id="crumb" aria-current="page"></span></nav></div>
    <div><button type="button" class="ghost btn-sm lang-toggle">EN</button><button type="button" class="icon-button theme-toggle"></button><label class="scope"><span data-i18n="资源空间">资源空间</span><select id="scope" aria-label="资源空间" data-i18n-label="资源空间"></select></label></div></header>
   <main id="content" tabindex="-1"></main>
  </div>

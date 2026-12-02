@@ -21,11 +21,9 @@
   var hex = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
   var tgKeys = [
     "--bg",
-    "--bg-tint",
     "--surface",
     "--surface-2",
     "--surface-3",
-    "--glass",
     "--line",
     "--line-strong",
     "--ink",
@@ -37,7 +35,6 @@
     "--brand-line",
     "--brand-ink",
     "--ring",
-    "--grad",
   ];
   window.__applyTelegramTheme = function (useNative) {
     var tp = useNative && tg && tg.themeParams;
@@ -67,9 +64,8 @@
     if (bg) root.style.setProperty("--bg", bg);
     if (surface) {
       root.style.setProperty("--surface", surface);
-      root.style.setProperty("--surface-2", "color-mix(in srgb, " + surface + " 92%, var(--ink))");
-      root.style.setProperty("--surface-3", "color-mix(in srgb, " + surface + " 84%, var(--ink))");
-      root.style.setProperty("--glass", "color-mix(in srgb, " + surface + " 86%, transparent)");
+      root.style.setProperty("--surface-2", "color-mix(in srgb, " + surface + " 93%, var(--ink))");
+      root.style.setProperty("--surface-3", "color-mix(in srgb, " + surface + " 86%, var(--ink))");
     }
     if (ink) {
       root.style.setProperty("--ink", ink);
@@ -86,20 +82,10 @@
     if (brand) {
       root.style.setProperty("--brand", brand);
       root.style.setProperty("--brand-hover", "color-mix(in srgb, " + brand + " 88%, var(--ink))");
-      root.style.setProperty("--brand-soft", "color-mix(in srgb, " + brand + " 14%, transparent)");
-      root.style.setProperty("--brand-line", "color-mix(in srgb, " + brand + " 42%, transparent)");
+      root.style.setProperty("--brand-soft", "color-mix(in srgb, " + brand + " 12%, transparent)");
+      root.style.setProperty("--brand-line", "color-mix(in srgb, " + brand + " 36%, transparent)");
       root.style.setProperty("--brand-ink", accentText || brand);
-      root.style.setProperty("--ring", "color-mix(in srgb, " + brand + " 30%, transparent)");
-      root.style.setProperty(
-        "--grad",
-        "linear-gradient(135deg, " + brand + " 0%, color-mix(in srgb, " + brand + " 68%, #06b6d4) 100%)",
-      );
-      root.style.setProperty(
-        "--bg-tint",
-        "radial-gradient(960px 420px at 100% -10%, color-mix(in srgb, " +
-          brand +
-          " 14%, transparent) 0%, transparent 62%)",
-      );
+      root.style.setProperty("--ring", "color-mix(in srgb, " + brand + " 26%, transparent)");
     }
     return {
       bg: bg || surface,
