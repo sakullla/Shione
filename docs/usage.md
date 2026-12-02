@@ -4,7 +4,7 @@
 
 ## 下载安装
 
-在 [GitHub Releases](https://github.com/sakullla/TideEcho/releases) 选择版本，下载与你的系统和处理器匹配的包，以及同一版本的 `SHA256SUMS`。Intel 和 AMD 的 64 位处理器选 `amd64`，Apple 芯片和其他 64 位 ARM 设备选 `arm64`。macOS 的包名使用 `darwin`。
+在 [GitHub Releases](https://github.com/sakullla/Shione/releases) 选择版本，下载与你的系统和处理器匹配的包，以及同一版本的 `SHA256SUMS`。Intel 和 AMD 的 64 位处理器选 `amd64`，Apple 芯片和其他 64 位 ARM 设备选 `arm64`。macOS 的包名使用 `darwin`。
 
 Linux x86-64 示例。先核对摘要，显示 `OK` 后解压。
 
