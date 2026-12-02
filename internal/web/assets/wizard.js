@@ -132,8 +132,12 @@ function formatImportFailure(x) {
       String(x.protocol).toLowerCase(),
     );
   }
-  const raw = x.reason || x.message || x.code || "";
-  return friendlyMessage(raw) || t(raw || "无法识别");
+  const raw = x.reason || x.message || "";
+  return (
+    friendlyMessage(raw) ||
+    friendlyMessage(x.code) ||
+    t(raw || x.code || "无法识别")
+  );
 }
 
 function uniqueFailureMessages(p) {

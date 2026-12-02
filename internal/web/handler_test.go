@@ -182,7 +182,7 @@ func TestMinimalistVisualAssets(t *testing.T) {
 			name:      "assets/workspace.css",
 			content:   css,
 			forbidden: []string{"--grad", "--grad-soft", "--bg-tint", "shione.png", ".login-cover", ".hero", "--c-violet", "--c-pink"},
-			required:  []string{`:root[data-theme="dark"]`, ".confirm-alerts", ".inline-copy", ".is-selected"},
+			required:  []string{`:root[data-theme="dark"]`, ".confirm-alerts", ".note > span", "#nav-more.current", "background-color: var(--surface);", ".inline-copy", ".is-selected"},
 		},
 		{
 			name:      "assets/theme.js",
@@ -200,7 +200,7 @@ func TestMinimalistVisualAssets(t *testing.T) {
 			name:      "assets/ui.js",
 			content:   uiJS,
 			forbidden: []string{"function waves("},
-			required:  []string{"export function friendlyMessage(", "export async function copyText("},
+			required:  []string{"export function friendlyMessage(", "export async function copyText(", "content_unparsable", "no (?:valid|usable) nodes"},
 		},
 		{
 			name:      "assets/wizard.js",
@@ -211,8 +211,8 @@ func TestMinimalistVisualAssets(t *testing.T) {
 		{
 			name:      "assets/reports.js",
 			content:   reportsJS,
-			forbidden: []string{`class: "hero"`, `class: "ocean"`, "linearGradient"},
-			required:  []string{"scrollIntoView", "taskSearchText", "当前无法加载资源用量："},
+			forbidden: []string{`class: "hero"`, `class: "ocean"`, "linearGradient", "名称、项目、后端或日期"},
+			required:  []string{"scrollIntoView", "taskSearchText", "当前无法加载资源用量：", "名称、项目或日期"},
 		},
 		{
 			name:      "assets/settings.js",

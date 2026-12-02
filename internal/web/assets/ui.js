@@ -559,8 +559,13 @@ export function friendlyMessage(raw) {
     return t("请添加订阅、分享链接或节点配置。");
   if (message === "draft has changed; open the current preview")
     return t("内容已变更，请重新预览并确认。");
-  if (/^no valid nodes\b/i.test(message) || message === "empty_node_set")
+  if (/^no (?:valid|usable) nodes\b/i.test(message) || message === "empty_node_set")
     return t("未解析到有效节点，请检查链接格式或改发订阅链接 / YAML 配置。");
+  if (
+    message === "content_unparsable" ||
+    /content is not a recognizable proxy input/i.test(message)
+  )
+    return t("无法解析输入内容，请改发订阅链接、支持的分享链接或 Clash/Mihomo YAML 配置。");
   if (message === "protocol_unsupported")
     return t(
       "包含暂不支持的分享链接协议。请改用订阅链接、支持的分享链接（vmess/vless/trojan/ss/hy2/tuic/anytls/http）或 Clash/Mihomo YAML 配置。",

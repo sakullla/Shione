@@ -815,10 +815,14 @@ code {
   position: sticky;
   top: calc(var(--topbar) + 16px);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 14px;
 }
 .flow {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 16px;
 }
 .flow > * + * {
@@ -869,7 +873,7 @@ textarea {
   min-height: 38px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
-  background: var(--surface);
+  background-color: var(--surface);
   color: var(--ink);
   padding: 7px 11px;
   font-weight: 400;
@@ -895,7 +899,7 @@ textarea:focus {
 input:disabled,
 select:disabled,
 textarea:disabled {
-  background: var(--surface-2);
+  background-color: var(--surface-2);
   color: var(--muted);
 }
 input:user-invalid {
@@ -1461,6 +1465,8 @@ details > * + * {
   display: flex;
   gap: 9px;
   align-items: flex-start;
+  min-width: 0;
+  max-width: 100%;
   background: var(--info-soft);
   border: 1px solid var(--info-line);
   color: var(--info-ink);
@@ -1469,6 +1475,11 @@ details > * + * {
   white-space: pre-line;
   font-size: 0.84rem;
   line-height: 1.55;
+}
+.note > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .note > .icon {
   margin-top: 2px;
@@ -2494,6 +2505,8 @@ details > * + * {
 }
 .confirm-alerts {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 8px;
 }
 .confirm-hero {
@@ -2649,21 +2662,25 @@ details > * + * {
     color: var(--ink);
   }
   .sidebar .nav-link[aria-current="page"],
-  .sidebar .nav-link.current {
+  .sidebar .nav-link.current,
+  #nav-more.current {
     color: var(--brand-ink);
     background: var(--brand-soft);
     font-weight: 620;
   }
   .sidebar .nav-link[aria-current="page"] .icon,
-  .sidebar .nav-link.current .icon {
+  .sidebar .nav-link.current .icon,
+  #nav-more.current .icon {
     color: var(--brand-ink);
   }
   #nav-more {
     display: flex;
     border: 0;
-    background: transparent;
     font: inherit;
     font-size: 0.6875rem;
+  }
+  #nav-more:not(.current) {
+    background: transparent;
     font-weight: 560;
   }
   #nav-extra {

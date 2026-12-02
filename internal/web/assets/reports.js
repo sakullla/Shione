@@ -103,7 +103,7 @@ export async function history(signal) {
       ),
     ];
   const query = input("history-search", "search", "", {
-    placeholder: t("名称、项目、后端或日期"),
+    placeholder: t("名称、项目或日期"),
   });
   let activeState = "";
   const pillBar = el("div", {
