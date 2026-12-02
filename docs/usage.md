@@ -33,17 +33,23 @@ Copy-Item .\deploy\config.web.example.yaml .\config.yaml
 
 ### Docker Compose
 
-在有 Docker Compose 的机器上检出本仓库，在仓库根目录运行：
+在安装了 Docker Compose 的机器上，新建一个部署目录，下载同一版的 Compose 文件和配置样例。以下命令拉取支持 Linux amd64 和 arm64 的完整镜像，包含 Shione、Web 工作台、报告字体、CA 证书和 Chromium。
 
 ```sh
-cp deploy/config.docker.example.yaml config.yaml
-docker compose build
+mkdir shione && cd shione
+export SHIONE_TAG=v0.2.2
+curl -fLO "https://github.com/sakullla/Shione/releases/download/$SHIONE_TAG/compose.yaml"
+curl -fL "https://github.com/sakullla/Shione/releases/download/$SHIONE_TAG/config.docker.example.yaml" -o config.yaml
+printf 'SHIONE_TAG=%s\n' "$SHIONE_TAG" > .env
+docker compose pull
 docker compose run --rm shione -config /etc/shione/config.yaml -check-config
 docker compose run --rm shione -config /etc/shione/config.yaml -init-admin admin
 docker compose up -d
 ```
 
-浏览器打开 `http://127.0.0.1:8080/`。设置环境变量 `SHIONE_PORT` 可以更换宿主机端口，`SHIONE_CONFIG` 可以指定宿主机上的配置文件。容器以 UID 10001 运行。配置只读挂载，数据库和报告数据保存在 `shione-data` 卷。升级前停服务并备份数据卷和配置，随后运行 `docker compose up -d --build`。本机后端需要配置测速目标，可参照 `deploy/config.web.example.yaml`。
+浏览器打开 `http://127.0.0.1:8080/`。`SHIONE_PORT` 设置宿主机端口，`SHIONE_CONFIG` 指向宿主机配置。容器以 UID 10001 运行，配置只读挂载，数据库保存在 `shione-data` 卷。本机后端的测速目标可参照 `deploy/config.web.example.yaml`。
+
+升级前停服务并备份数据卷和配置。将 `.env` 中的 `SHIONE_TAG` 改为目标标签，在新的 shell 中运行 `docker compose pull` 和 `docker compose up -d`。将标签设为 `latest` 会在下次拉取时使用最新稳定版。自行构建时，在源码目录运行 `docker build -t ghcr.io/sakullla/shione:local .`，再用 `SHIONE_TAG=local docker compose up -d --pull never` 启动。
 
 ### 沿用 koipy 的测速后端
 

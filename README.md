@@ -1,5 +1,7 @@
 # 汐音 Shione
 
+Docker 镜像支持 Linux amd64 和 arm64，可直接运行 `docker pull ghcr.io/sakullla/shione:latest` 拉取。首次部署、固定版本和升级步骤见 [Docker Compose 使用指南](docs/usage.md#docker-compose)。
+
 首次部署可从[中文使用指南](docs/usage.md)开始，按步骤下载发行包、创建管理员，并从 Web 工作台完成第一次节点测试。
 
 汐音是一套可自行部署的代理节点测试应用。用户可通过独立 Web 工作台、Telegram 私聊、群话题或 HTTP API

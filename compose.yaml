@@ -1,6 +1,6 @@
 services:
   shione:
-    build: .
+    image: ghcr.io/sakullla/shione:${SHIONE_TAG:-latest}
     init: true
     restart: unless-stopped
     ports:

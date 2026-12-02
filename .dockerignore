@@ -13,4 +13,7 @@
 !internal/report/assets/
 !internal/report/assets/*
 !internal/regionflags/flags.png
+!internal/regionflags/LICENSE-flag-icons
+!deploy/
+!deploy/config.docker.example.yaml
 **/*_test.go
