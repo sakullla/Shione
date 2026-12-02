@@ -63,6 +63,8 @@ type sentMessage struct {
 }
 
 type sentPhoto struct {
+	ThreadID int64
+	Method   string
 	ChatID   int64
 	Filename string
 	Caption  string
@@ -241,7 +243,8 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 		data, _ := io.ReadAll(file)
 		_ = file.Close()
 		f.mu.Lock()
-		f.photos = append(f.photos, sentPhoto{ChatID: chatID, Filename: header.Filename, Caption: r.FormValue("caption"), Data: data})
+		thread, _ := strconv.ParseInt(r.FormValue("message_thread_id"), 10, 64)
+		f.photos = append(f.photos, sentPhoto{ChatID: chatID, ThreadID: thread, Method: parts[1], Filename: header.Filename, Caption: r.FormValue("caption"), Data: data})
 		hook, count := f.afterPhoto, len(f.photos)
 		f.nextID++
 		id := f.nextID

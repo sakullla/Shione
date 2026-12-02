@@ -309,28 +309,26 @@ func (c *Client) replyCard(ctx context.Context, chatID, thread int64, text strin
 
 // SendPhoto uploads one PNG report as a photo message.
 func (c *Client) SendPhoto(ctx context.Context, chatID int64, filename string, data []byte, caption string) error {
-	_, err := c.upload(ctx, chatID, filename, data, caption, "photo", 0)
+	_, err := c.upload(ctx, chatID, filename, data, caption, "photo", 0, 0)
 	return err
 }
 
 // shouldSendAsPhoto returns true when a PNG fits comfortably within Telegram's
 // inline photo limits without aggressive downscaling or rejection. Taller or
 // larger reports (many nodes) are uploaded lossless via sendDocument.
-func shouldSendAsPhoto(data []byte) bool {
-	if len(data) == 0 || len(data) > 4<<20 {
+func shouldSendAsPhoto(data []byte, group bool) bool {
+	maxBytes, maxDimensions, maxRatio := 4<<20, 3200, 2
+	if group {
+		maxBytes, maxDimensions, maxRatio = 10_000_000, 10000, 20
+	}
+	if len(data) == 0 || len(data) > maxBytes {
 		return false
 	}
 	cfg, err := png.DecodeConfig(bytes.NewReader(data))
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
 		return false
 	}
-	if cfg.Width+cfg.Height > 3200 {
-		return false
-	}
-	if cfg.Height > cfg.Width*2 || cfg.Width > cfg.Height*2 {
-		return false
-	}
-	return true
+	return cfg.Width+cfg.Height <= maxDimensions && max(cfg.Width, cfg.Height) <= maxRatio*min(cfg.Width, cfg.Height)
 }
 
 func (c *Client) sendPage(ctx context.Context, chatID int64, filename string, data []byte, caption string, origin ...int64) (int64, error) {
@@ -338,8 +336,12 @@ func (c *Client) sendPage(ctx context.Context, chatID int64, filename string, da
 	if len(origin) > 0 {
 		reply = origin[0]
 	}
-	if shouldSendAsPhoto(data) {
-		id, err := c.upload(ctx, chatID, filename, data, caption, "photo", reply)
+	return c.sendPageTo(ctx, chatID, filename, data, caption, 0, reply)
+}
+
+func (c *Client) sendPageTo(ctx context.Context, chatID int64, filename string, data []byte, caption string, thread, reply int64) (int64, error) {
+	if shouldSendAsPhoto(data, chatID < 0) {
+		id, err := c.upload(ctx, chatID, filename, data, caption, "photo", thread, reply)
 		if err == nil {
 			return id, nil
 		}
@@ -349,13 +351,18 @@ func (c *Client) sendPage(ctx context.Context, chatID int64, filename string, da
 		}
 		// Fall back to lossless file upload if Telegram rejects photo dimensions/format.
 	}
-	return c.upload(ctx, chatID, filename, data, caption, "document", reply)
+	return c.upload(ctx, chatID, filename, data, caption, "document", thread, reply)
 }
-func (c *Client) upload(ctx context.Context, chatID int64, filename string, data []byte, caption, field string, reply int64) (int64, error) {
+func (c *Client) upload(ctx context.Context, chatID int64, filename string, data []byte, caption, field string, thread, reply int64) (int64, error) {
 	var buf bytes.Buffer
 	writer := multipart.NewWriter(&buf)
 	if err := writer.WriteField("chat_id", strconv.FormatInt(chatID, 10)); err != nil {
 		return 0, err
+	}
+	if thread > 0 {
+		if err := writer.WriteField("message_thread_id", strconv.FormatInt(thread, 10)); err != nil {
+			return 0, err
+		}
 	}
 	if caption != "" {
 		if err := writer.WriteField("caption", truncateRunes(caption, 1000)); err != nil {

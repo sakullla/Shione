@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tideecho/tideecho/internal/control"
 	"github.com/tideecho/tideecho/internal/worker"
 )
 
@@ -47,6 +48,40 @@ func TestInvitationIsBoundToRecipientAndSponsor(t *testing.T) {
 	}
 }
 
+func TestRestrictedGroupReceivesOnlySummary(t *testing.T) {
+	for _, mode := range []string{"private", "listed"} {
+		t.Run(mode, func(t *testing.T) {
+			e := newBotEnv(t, true, func(c *Config) { c.PollInterval = time.Hour })
+			setupGroup(t, e)
+			ctx := context.Background()
+			code := e.launchFor(t, 200, 42, "👥 本群额度")
+			p, err := e.ctrl.Preview(ctx, "200", control.PreviewRequest{GroupID: "-10001", ContinuationID: code, Input: control.InputRequest{Value: nativeYAML}, Items: []string{"latency.tcp"}, Backends: []string{"b1"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			task, err := e.ctrl.Submit(ctx, "200", control.SubmitRequest{DraftID: p.DraftID, Revision: p.Revision})
+			if err != nil {
+				t.Fatal(err)
+			}
+			g, err := e.ctrl.Group(ctx, "-10001")
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.Policy.PrivateDetails = mode == "private"
+			g.Policy.ListedOnly = mode == "listed"
+			g.Policy.TelegramUsers = []string{"200"}
+			if _, err = e.ctrl.ConfigureGroup(ctx, "100", g.ID, g.Policy); err != nil {
+				t.Fatal(err)
+			}
+			e.dispatch(task.TaskID)
+			e.bot.drain(ctx)
+			if e.api.photoCount() != 0 || !strings.Contains(e.api.cardAt(t, -10001, 42).Text, "测试已结束") {
+				t.Fatal("expected summary only")
+			}
+		})
+	}
+}
+
 func TestPrivateTestCommandAndExpiredSelfInvitation(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
@@ -78,7 +113,7 @@ func TestPrivateTestCommandAndExpiredSelfInvitation(t *testing.T) {
 
 func TestGroupReplySourceDeletedAfterDraftAndPrivateCardRestored(t *testing.T) {
 	ctx := context.Background()
-	e := newBotEnv(t, false)
+	e := newBotEnv(t, true, func(c *Config) { c.PollInterval = time.Hour })
 	setupGroup(t, e)
 	group := Chat{ID: -10001, Type: "supergroup"}
 	msg := &Message{From: &User{ID: 200}, Chat: group, ThreadID: 76, MessageID: 81, Text: "/test@TestBot", ReplyTo: &Message{From: &User{ID: 200}, Chat: group, ThreadID: 76, MessageID: 79, Text: nativeYAML}}
@@ -135,8 +170,21 @@ func TestGroupReplySourceDeletedAfterDraftAndPrivateCardRestored(t *testing.T) {
 	e.api.mu.Unlock()
 	findButton(t, terminal, "➕ 新测试")
 	notice := e.api.cardAt(t, -10001, 76)
-	if !strings.Contains(notice.Text, "测试已结束") || notice.Reply.MessageID != card.ID {
-		t.Fatal("missing completion reply to original topic card")
+	if !strings.Contains(notice.Text, "已完成") || notice.ID != card.ID {
+		t.Fatalf("topic card %d, expected %d, body %s", notice.ID, card.ID, notice.Text)
+	}
+	var groupPages int
+	for i := range e.api.photoCount() {
+		p := e.api.photo(i)
+		if p.ChatID == -10001 {
+			groupPages++
+			if p.ThreadID != 76 || p.Method != "sendPhoto" {
+				t.Fatalf("group report destination or format: %d, %s", p.ThreadID, p.Method)
+			}
+		}
+	}
+	if groupPages != 1 {
+		t.Fatalf("expected one group image, got %d", groupPages)
 	}
 	var left int
 	if err = e.bot.db.QueryRow("SELECT count(*) FROM tg_group_sources").Scan(&left); err != nil || left != 0 {

@@ -129,13 +129,16 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 		return b.recordDelivery(ctx, d, "failed", "绑定身份已改变", b.now())
 	}
 	var status model.TaskStatus
+	var groupImage bool
 	if d.Chat < 0 {
-		if _, err = b.ctrl.RequireGroup(ctx, d.Actor, strconv.FormatInt(d.Chat, 10), false); err != nil {
+		var g control.Group
+		if g, err = b.ctrl.RequireGroup(ctx, d.Actor, strconv.FormatInt(d.Chat, 10), false); err != nil {
 			if errors.Is(err, control.ErrMembershipUnavailable) {
 				return b.recordDelivery(ctx, d, "pending", "等待核实群成员身份", b.now().Add(10*time.Second))
 			}
 			return b.recordDelivery(ctx, d, "failed", "群成员或策略不再允许投递", b.now())
 		}
+		groupImage = d.Kind == "group" && !g.Policy.PrivateDetails && !g.Policy.ListedOnly && !b.cfg.DisableAutoReport
 	}
 	body := ""
 	l := b.langOf(ctx, d.TG)
@@ -212,7 +215,7 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 	}
 	b.deliveryMu.Unlock()
 	locked = false
-	if (d.Kind == "private" || d.Kind == "monitor") && !b.cfg.DisableAutoReport {
+	if groupImage || (d.Kind == "private" || d.Kind == "monitor") && !b.cfg.DisableAutoReport {
 		res, err := b.ctrl.Result(ctx, d.Actor, d.Task)
 		if err != nil {
 			return err
@@ -234,7 +237,7 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 			}
 		}
 	}
-	if d.Kind == "group" {
+	if d.Kind == "group" && !groupImage {
 		keys, err := b.groupTaskKeys(ctx, d, true)
 		if err != nil {
 			return err
@@ -280,20 +283,40 @@ func (b *Bot) deliverPage(ctx context.Context, d delivery, p report.PNGPage) (st
 	var id int64
 	var delay time.Duration
 	state := "sent"
-	res, authErr := b.privateResult(ctx, d.Actor, d.Chat, d.Task)
+	res, authErr := b.deliveryResult(ctx, d)
 	if err = authErr; err != nil {
 		state = "failed"
 		if errors.Is(err, control.ErrMembershipUnavailable) {
 			state, delay = "pending", 10*time.Second
 		}
 	} else {
-		id, err = b.client.sendPage(ctx, d.Chat, reportFilename(res, page, p.Total), p.PNG, reportCaption(b.langOf(ctx, d.Chat), res, p), d.Card)
+		id, err = b.client.sendPageTo(ctx, d.Chat, reportFilename(res, page, p.Total), p.PNG, reportCaption(b.langOf(ctx, d.TG), res, p), d.Thread, d.Card)
 		if err != nil {
 			state, delay = deliveryFault(err)
 		}
 	}
 	_, writeErr := b.db.ExecContext(ctx, `UPDATE tg_pages SET state=?,receipt=?,next=? WHERE task=? AND chat=? AND page=?`, state, id, b.now().Add(delay).UnixMilli(), d.Task, d.Chat, page)
 	return state, delay, errors.Join(err, writeErr)
+}
+
+// Recheck the audience immediately before each upload, including after a retry.
+func (b *Bot) deliveryResult(ctx context.Context, d delivery) (control.TaskResult, error) {
+	if d.Kind != "group" {
+		return b.privateResult(ctx, d.Actor, d.Chat, d.Task)
+	}
+	groupID := strconv.FormatInt(d.Chat, 10)
+	g, err := b.ctrl.RequireGroup(ctx, d.Actor, groupID, false)
+	if err != nil {
+		return control.TaskResult{}, err
+	}
+	if g.Policy.PrivateDetails || g.Policy.ListedOnly {
+		return control.TaskResult{}, errors.New("group report details are restricted")
+	}
+	res, err := b.ctrl.Result(ctx, d.Actor, d.Task)
+	if err == nil && res.GroupID != groupID {
+		return control.TaskResult{}, errors.New("report belongs to another audience")
+	}
+	return res, err
 }
 
 // groupSummary is the topic card body: counts only, never node names, inputs
