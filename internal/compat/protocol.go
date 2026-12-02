@@ -70,22 +70,22 @@ type MatrixEntry struct {
 // older API revisions leave the V3-only fields at their zero values; the
 // signature canonicalisation projects them away for those revisions.
 type Configs struct {
-	STUNURL           string   `json:"STUNURL"`
-	DownloadURL       string   `json:"DownloadURL"`
-	DownloadDuration  int64    `json:"DownloadDuration"`
-	DownloadThreading int      `json:"DownloadThreading"`
-	PingAverageOver   int      `json:"PingAverageOver"`
-	PingAddress       string   `json:"PingAddress"`
-	TaskRetry         int      `json:"TaskRetry"`
-	DNSServers        []string `json:"DNSServers"`
-	TaskTimeout       int      `json:"TaskTimeout"`
-	Scripts           []Script `json:"Scripts"`
+	STUNURL           string   `json:"STUNURL" yaml:"stunURL"`
+	DownloadURL       string   `json:"DownloadURL" yaml:"downloadURL"`
+	DownloadDuration  int64    `json:"DownloadDuration" yaml:"downloadDuration"`
+	DownloadThreading int      `json:"DownloadThreading" yaml:"downloadThreading"`
+	PingAverageOver   int      `json:"PingAverageOver" yaml:"pingAverageOver"`
+	PingAddress       string   `json:"PingAddress" yaml:"pingAddress"`
+	TaskRetry         int      `json:"TaskRetry" yaml:"taskRetry"`
+	DNSServers        []string `json:"DNSServers" yaml:"dnsServer"`
+	TaskTimeout       int      `json:"TaskTimeout" yaml:"taskTimeout"`
+	Scripts           []Script `json:"Scripts" yaml:"scripts"`
 
-	ApiVersion int `json:"ApiVersion"`
+	ApiVersion int `json:"ApiVersion" yaml:"apiVersion"`
 
-	UploadURL       string `json:"UploadURL"`
-	UploadDuration  int64  `json:"UploadDuration"`
-	UploadThreading int    `json:"UploadThreading"`
+	UploadURL       string `json:"UploadURL" yaml:"uploadURL"`
+	UploadDuration  int64  `json:"UploadDuration" yaml:"uploadDuration"`
+	UploadThreading int    `json:"UploadThreading" yaml:"uploadThreading"`
 }
 
 // Script is one script supplied with the task. Type is "media" or "ip";

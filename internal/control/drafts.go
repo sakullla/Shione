@@ -135,7 +135,7 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 	for _, backend := range p.Backends {
 		items := make(map[string]string, len(p.Selection.Offered))
 		local := model.ItemSelection{}
-		if backend.Kind == model.BackendLocal && backend.State != model.BackendOffline {
+		if backend.Kind != model.BackendRemote && backend.State != model.BackendOffline {
 			local, _, err = c.buildSelection(ctx, r.Items, []string{backend.ID})
 			if err != nil {
 				return err
@@ -242,7 +242,9 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 			p.Estimate.DownloadBytes += n * cap.DownloadBytes
 		}
 		transfer := cap.DownloadBytes > 0 || cap.UploadBytes > 0
-		requireMetering := transfer && (r.PerNodeLimit != nil || r.GroupID != "" || (cap.DownloadBytes > 0 && limits.DownloadBytes >= 0) || (cap.UploadBytes > 0 && limits.UploadBytes >= 0))
+		// A koipy slave returns rates, not exact payload bytes. A group can
+		// use it only when the measured directions have unlimited budgets.
+		requireMetering := transfer && (r.PerNodeLimit != nil || (r.GroupID != "" && b.Kind != model.BackendMiaoSpeed) || (cap.DownloadBytes > 0 && limits.DownloadBytes >= 0) || (cap.UploadBytes > 0 && limits.UploadBytes >= 0))
 		d.Strict = d.Strict || requireMetering
 		d.Caps[id] = backendBudget{PayloadBytes: cap, RequireMetering: &requireMetering}
 		if transfer {

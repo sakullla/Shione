@@ -7,8 +7,9 @@ import "time"
 type BackendKind string
 
 const (
-	BackendLocal  BackendKind = "local"
-	BackendRemote BackendKind = "remote"
+	BackendLocal     BackendKind = "local"
+	BackendRemote    BackendKind = "remote"
+	BackendMiaoSpeed BackendKind = "miaospeed"
 )
 
 // BackendState is the observed reachability of a registered backend.

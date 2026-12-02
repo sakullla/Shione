@@ -17,6 +17,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/tideecho/tideecho/internal/compat"
 	"github.com/tideecho/tideecho/internal/control"
@@ -30,6 +31,7 @@ func main() {
 	configPath := flag.String("config", "", "path to the YAML configuration file")
 	role := flag.String("role", "", "override the configured role: control, backend or standalone")
 	check := flag.Bool("check-config", false, "validate the configuration and exit")
+	checkSlaves := flag.Bool("check-slaves", false, "probe koipy forward slaves with a signed request and exit")
 	version := flag.Bool("version", false, "print build and component information and exit")
 	initAdmin := flag.String("init-admin", "", "create the first Web administrator locally and exit (password from terminal or stdin)")
 	flag.Parse()
@@ -53,6 +55,12 @@ func main() {
 	}
 	if *check {
 		fmt.Fprintf(os.Stdout, "configuration ok: %s\n", cfg.Summary())
+		return
+	}
+	if *checkSlaves {
+		if err := cfg.CheckSlaves(context.Background(), os.Stdout, 15*time.Second); err != nil {
+			fatalf("%v", err)
+		}
 		return
 	}
 	if *initAdmin != "" {

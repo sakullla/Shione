@@ -6,12 +6,16 @@
 package integration
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/tideecho/tideecho/internal/compat"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/tideecho/tideecho/internal/engine"
@@ -38,16 +42,50 @@ const (
 // live here; node credentials and subscriptions arrive through the user-facing
 // entry points and are stored in the restricted database.
 type Config struct {
-	Role     Role      `yaml:"role"`
-	DataDir  string    `yaml:"data_dir,omitempty"`
-	Control  Control   `yaml:"control"`
-	Telegram Telegram  `yaml:"telegram"`
-	SubStore SubStore  `yaml:"substore"`
-	Targets  []Target  `yaml:"targets,omitempty"`
-	Backends []Backend `yaml:"backends,omitempty"`
-	Users    []User    `yaml:"users,omitempty"`
-	Backend  Worker    `yaml:"backend"`
-	Compat   Compat    `yaml:"compat"`
+	KoipyConfig string `yaml:"koipy_config,omitempty"`
+	slaves      []compat.Slave
+	Role        Role      `yaml:"role"`
+	DataDir     string    `yaml:"data_dir,omitempty"`
+	Control     Control   `yaml:"control"`
+	Telegram    Telegram  `yaml:"telegram"`
+	SubStore    SubStore  `yaml:"substore"`
+	Targets     []Target  `yaml:"targets,omitempty"`
+	Backends    []Backend `yaml:"backends,omitempty"`
+	Users       []User    `yaml:"users,omitempty"`
+	Backend     Worker    `yaml:"backend"`
+	Compat      Compat    `yaml:"compat"`
+}
+
+// CheckSlaves tests the configured credentials without executing network probes
+// through any node. Reverse endpoints are verified through their live listener.
+func (c Config) CheckSlaves(ctx context.Context, w io.Writer, timeout time.Duration) error {
+	if len(c.slaves) == 0 {
+		return errors.New("configure koipy_config first")
+	}
+	invoker, _, _ := strings.Cut(c.Telegram.Token, ":")
+	var failed bool
+	for i, s := range c.slaves {
+		if s.Reverse {
+			fmt.Fprintf(w, "slave %d: reverse (requires an incoming connection)\n", i+1)
+			continue
+		}
+		client, err := compat.NewSlaveClient(s, invoker)
+		if err == nil {
+			check, cancel := context.WithTimeout(ctx, timeout)
+			err = client.Probe(check)
+			cancel()
+		}
+		if err != nil {
+			fmt.Fprintf(w, "slave %d: %s\n", i+1, err)
+			failed = true
+			continue
+		}
+		fmt.Fprintf(w, "slave %d: signed task completed\n", i+1)
+	}
+	if failed {
+		return errors.New("one or more forward slaves failed")
+	}
+	return nil
 }
 
 // Control configures the control service process.
@@ -188,6 +226,25 @@ func LoadConfig(path string) (Config, error) {
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	if cfg.KoipyConfig != "" {
+		source := cfg.KoipyConfig
+		if !filepath.IsAbs(source) {
+			source = filepath.Join(filepath.Dir(path), source)
+		}
+		cfg.slaves, err = compat.ReadSlaves(source)
+		if err != nil {
+			return Config{}, fmt.Errorf("koipy_config: %w", err)
+		}
+		for _, s := range cfg.slaves {
+			id := "koipy-" + s.ID
+			for _, b := range cfg.Backends {
+				if b.ID == id {
+					return Config{}, fmt.Errorf("duplicate configured backend %q", id)
+				}
+			}
+			cfg.Backends = append(cfg.Backends, Backend{ID: id, Name: s.Comment, Kind: string(model.BackendMiaoSpeed), State: string(model.BackendUnknown)})
+		}
 	}
 	if err := cfg.Normalize(); err != nil {
 		return Config{}, err
@@ -355,7 +412,7 @@ func (c Config) Validate() error {
 		}
 		seen[id] = true
 		switch model.BackendKind(backend.Kind) {
-		case model.BackendLocal, model.BackendRemote:
+		case model.BackendLocal, model.BackendRemote, model.BackendMiaoSpeed:
 		default:
 			return fmt.Errorf("backend %q has unknown kind %q", id, backend.Kind)
 		}

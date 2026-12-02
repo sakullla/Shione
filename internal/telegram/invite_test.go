@@ -5,51 +5,42 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tideecho/tideecho/internal/worker"
 )
 
 func TestInvitationIsBoundToRecipientAndSponsor(t *testing.T) {
 	ctx := context.Background()
-	e := newBotEnv(t, false)
+	e := newBotEnvWithExecutor(t, false, worker.NewLocalExecutor(worker.LocalOptions{StateDir: t.TempDir(), BackendID: "b1"}))
 	setupGroup(t, e)
 	msg := &Message{From: &User{ID: 200}, Chat: Chat{ID: -10001, Type: "supergroup"}, ThreadID: 51, Text: "/invite@TestBot", ReplyTo: &Message{From: &User{ID: 301}}}
 	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 51), "👥 本群额度")
 	card := e.api.cardAt(t, -10001, 51)
-	_, code, ok := strings.Cut(findButton(t, card, "🔵 连通性").URL, "?start=invite_")
+	_, code, ok := strings.Cut(findButton(t, card, "⚡ 私聊测速").URL, "?start=invite_")
 	if !ok {
 		t.Fatal("missing invite link")
 	}
 	if got := e.send(302, "/start invite_"+code); !strings.Contains(got, "不属于") {
 		t.Fatal(got)
 	}
-	if got := e.send(301, "/start invite_"+code); !strings.Contains(got, "发起人可见") {
+	if got := e.send(301, "/start invite_"+code); !strings.Contains(got, "下载速度") {
 		t.Fatal(got)
 	}
 	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
-	preview := e.api.cardAt(t, 200, 0)
-	if !strings.Contains(preview.Text, "节点　4 个") {
-		t.Fatal(preview.Text)
-	}
 	if got := e.send(301, "/start invite_"+code); !strings.Contains(got, "已填写") {
-		t.Fatal(got)
+		t.Fatalf("replay: %s; history: %s", got, e.api.allMessages())
 	}
 	if _, err := e.ctrl.Backends(ctx, "301"); err == nil {
 		t.Fatal("guest acquired personal grant")
 	}
-	e.click(t, 200, preview, "⚡ 轻量检查")
-	preview = e.api.cardAt(t, 200, 0)
-	e.click(t, 301, preview, "▶️ 开始测试")
 	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
-	if len(jobs) != 0 || err != nil {
-		t.Fatalf("before sponsor confirmation: %v %v", jobs, err)
-	}
-	e.click(t, 200, preview, "▶️ 开始测试")
-	e.click(t, 200, preview, "▶️ 开始测试")
-	jobs, err = e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if err != nil || len(jobs) != 1 {
-		t.Fatalf("after sponsor confirmation: %v %v", jobs, err)
+		t.Fatalf("expected one group speed test: %v %v %s", jobs, err, e.api.allMessages())
+	}
+	if got := strings.Join(e.result(jobs[0].TaskID).SelectedItems, ","); got != "bandwidth.download" {
+		t.Fatal(got)
 	}
 	if got := e.api.cardAt(t, -10001, 51).Text; strings.Contains(got, "US Node") {
 		t.Fatal("group saw input")
@@ -73,7 +64,11 @@ func TestPrivateTestCommandAndExpiredSelfInvitation(t *testing.T) {
 		t.Fatal("test ran before confirmation")
 	}
 	e.send(200, "/invite")
-	_, code, _ := strings.Cut(findButton(t, e.api.cardAt(t, 200, 0), "🔵 连通性").URL, "?start=invite_")
+	slot, err := e.bot.activeKey(ctx, 200)
+	if err != nil || !strings.HasPrefix(slot, "invite_speed_") {
+		t.Fatalf("expected a private speed invitation: %s %v", slot, err)
+	}
+	code := strings.TrimPrefix(slot, "invite_")
 	future := e.bot.now().Add(16 * time.Minute)
 	e.bot.now = func() time.Time { return future }
 	if got := e.send(200, "/start invite_"+code); !strings.Contains(got, "过期") {

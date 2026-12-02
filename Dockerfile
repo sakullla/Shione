@@ -1,0 +1,23 @@
+FROM golang:1.27.3-bookworm AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY cmd ./cmd
+COPY internal ./internal
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/shione ./cmd/tideecho
+
+FROM debian:bookworm-slim
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get -o Acquire::Retries=3 update \
+    && apt-get -o Acquire::Retries=3 install -y --no-install-recommends ca-certificates chromium chromium-sandbox \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 10001 shione \
+    && install -d -o shione -g shione /var/lib/shione
+WORKDIR /var/lib/shione
+USER shione
+EXPOSE 8080
+COPY --from=build /out/shione /usr/local/bin/shione
+ENTRYPOINT ["shione"]
+CMD ["-config", "/etc/shione/config.yaml"]

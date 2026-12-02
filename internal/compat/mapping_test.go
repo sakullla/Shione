@@ -109,7 +109,7 @@ func TestBuildEntrySlotMapsMatricesToReferencePayloads(t *testing.T) {
 		t.Fatalf("UDP type = %q", got)
 	}
 	geo := decodePayload[geoResult](t, slot.Matrices[9])
-	if len(geo.IPv4Stack) != 1 || geo.IPv4Stack[0].IP != "1.2.3.4" ||
+	if geo.MainStack == nil || geo.MainStack.IP != "1.2.3.4" || len(geo.IPv4Stack) != 1 || geo.IPv4Stack[0].IP != "1.2.3.4" ||
 		geo.IPv4Stack[0].Country != "US" || geo.IPv4Stack[0].CountryCode != "US" {
 		t.Fatalf("outbound geo = %+v", geo)
 	}

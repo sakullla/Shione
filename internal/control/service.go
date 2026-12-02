@@ -21,6 +21,7 @@ import (
 
 // Config configures a Controller.
 type Config struct {
+	SlaveSupports map[string]func(itemID string) bool
 	// Path is the SQLite database file. It holds restricted input and node
 	// credential tables; operators must protect the file.
 	Path string
@@ -326,7 +327,7 @@ func (c *Controller) RegisterBackend(ctx context.Context, actorID string, in Bac
 	if kind == "" {
 		kind = model.BackendLocal
 	}
-	if kind != model.BackendLocal && kind != model.BackendRemote {
+	if kind != model.BackendLocal && kind != model.BackendRemote && kind != model.BackendMiaoSpeed {
 		return Backend{}, requestError(CodeInvalid, "unknown backend kind %q", kind)
 	}
 	state := in.State
@@ -452,15 +453,7 @@ func (c *Controller) Backends(ctx context.Context, actorID string) ([]BackendVie
 	if _, err := c.requireAuthorized(actorID); err != nil {
 		return nil, err
 	}
-	list, err := c.store.listBackends()
-	if err != nil {
-		return nil, err
-	}
-	out := make([]BackendView, len(list))
-	for i, backend := range list {
-		out[i] = backendView(backend)
-	}
-	return out, nil
+	return c.backendViewsFor(ctx, nil)
 }
 
 func backendView(b Backend) BackendView {
@@ -641,7 +634,35 @@ func (c *Controller) buildSelection(ctx context.Context, requested []string, bac
 	return selection, unavailable, nil
 }
 
-// AvailableInviteItems selects the topology measurements offered in this invitation's scope.
+// InviteSpeedBackend selects one download backend within the sponsor's scope.
+func (c *Controller) InviteSpeedBackend(ctx context.Context, actor, group string) (string, error) {
+	backends, err := c.ScopedBackends(ctx, actor, group)
+	if err != nil {
+		return "", err
+	}
+	var fallback string
+	for _, b := range backends {
+		if b.State == model.BackendOffline {
+			continue
+		}
+		items, known := c.backendItemAvailability([]string{b.ID})
+		if known && !items[engine.ItemDownload].Enabled {
+			continue
+		}
+		if b.State == model.BackendOnline && known {
+			return b.ID, nil
+		}
+		if fallback == "" {
+			fallback = b.ID
+		}
+	}
+	if fallback != "" {
+		return fallback, nil
+	}
+	return "", requestError(CodeInvalid, "没有可执行下载测速的后端")
+}
+
+// AvailableInviteItems selects measurements offered in the invitation's scope.
 func (c *Controller) AvailableInviteItems(ctx context.Context, actor, group, mode string) ([]string, error) {
 	backends, err := c.ScopedBackends(ctx, actor, group)
 	if err != nil {
@@ -702,15 +723,29 @@ func (c *Controller) backendItemAvailability(backendIDs []string) (map[string]mo
 		return nil, false
 	}
 	var targets []engine.Target
+	var slaves []string
+	hasLocal := false
 	for _, backend := range backends {
+		if backend.Kind == model.BackendMiaoSpeed {
+			slaves = append(slaves, backend.ID)
+			continue
+		}
 		if backend.Kind != model.BackendLocal {
 			return nil, false
 		}
+		hasLocal = true
 		targets = append(targets, backend.Targets...)
 	}
 	eng := engine.New(engine.Config{Targets: targets}, nil)
 	availability := map[string]model.TestItem{}
 	for _, item := range eng.BuildSelection(nil).Offered {
+		item.Enabled = hasLocal && item.Enabled
+		for _, id := range slaves {
+			if supports := c.cfg.SlaveSupports[id]; supports != nil && supports(item.ID) {
+				item.Enabled = true
+				break
+			}
+		}
 		availability[item.ID] = item
 	}
 	return availability, true
@@ -771,9 +806,11 @@ func (c *Controller) backendViewsFor(ctx context.Context, ids []string) ([]Backe
 		if err != nil {
 			return nil, err
 		}
-		out := make([]BackendView, len(list))
-		for i, backend := range list {
-			out[i] = backendView(backend)
+		out := make([]BackendView, 0, len(list))
+		for _, backend := range list {
+			if backend.Kind != model.BackendMiaoSpeed || c.cfg.SlaveSupports[backend.ID] != nil {
+				out = append(out, backendView(backend))
+			}
 		}
 		return out, nil
 	}
@@ -791,7 +828,9 @@ func (c *Controller) backendViewsFor(ctx context.Context, ids []string) ([]Backe
 			}
 			return nil, err
 		}
-		out = append(out, backendView(backend))
+		if backend.Kind != model.BackendMiaoSpeed || c.cfg.SlaveSupports[backend.ID] != nil {
+			out = append(out, backendView(backend))
+		}
 	}
 	return out, nil
 }
@@ -805,11 +844,15 @@ func (c *Controller) validateBackends(ids []string) ([]string, error) {
 			continue
 		}
 		seen[id] = true
-		if _, err := c.store.loadBackend(id); err != nil {
+		backend, err := c.store.loadBackend(id)
+		if err != nil {
 			if IsCode(err, CodeNotFound) {
 				return nil, requestError(CodeInvalid, "unknown backend %q", id)
 			}
 			return nil, err
+		}
+		if backend.Kind == model.BackendMiaoSpeed && c.cfg.SlaveSupports[id] == nil {
+			return nil, requestError(CodeInvalid, "slave %q is no longer configured", id)
 		}
 		out = append(out, id)
 	}

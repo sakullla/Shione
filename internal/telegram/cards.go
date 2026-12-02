@@ -216,8 +216,11 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 		if !inviteReply {
 			return say(trf(l, "↩️ 请回复成员消息后发送 /invite@%s", name))
 		}
-		recipient := strconv.FormatInt(m.ReplyTo.From.ID, 10)
-		if err = b.card(ctx, s, "📨 邀请测试 · 选择额度", quotaChoices(recipient)); err != nil {
+		launch := launch{ID: nonce(), Actor: actor, TGID: m.From.ID, Chat: m.Chat.ID, Thread: m.ThreadID, GroupID: strconv.FormatInt(m.Chat.ID, 10)}
+		if err = b.createLaunch(ctx, launch); err != nil {
+			return err
+		}
+		if err = b.inviteCard(ctx, launch, l, m.ReplyTo.From.ID, m.MessageID); err != nil {
 			return err
 		}
 		return b.queueGroupCommand(ctx, m.Chat.ID, m.MessageID, m.From.ID)
@@ -320,7 +323,7 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 	var actionErr error
 	switch {
 	case strings.HasPrefix(m.Text, "/") && cmd == "invite":
-		actionErr = b.selfInvite(ctx, m, actor)
+		return b.selfInvite(ctx, m, actor)
 	case strings.HasPrefix(m.Text, "/") && cmd == "test":
 		s.Pending = ""
 		switch {

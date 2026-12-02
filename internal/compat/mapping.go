@@ -619,7 +619,8 @@ func httpCodes(m model.Measurement) []int {
 // reference MultiStacks payload. Location text without a decidable region
 // stays empty rather than being invented.
 func geoFromMeasurement(m model.Measurement) geoResult {
-	out := geoResult{IPv4Stack: []*geoInfo{}, IPv6Stack: []*geoInfo{}}
+	// koipy 2.1 reads MainStack even for an unavailable observation.
+	out := geoResult{MainStack: &geoInfo{}, IPv4Stack: []*geoInfo{}, IPv6Stack: []*geoInfo{}}
 	if !m.HasText {
 		return out
 	}
@@ -632,6 +633,7 @@ func geoFromMeasurement(m model.Measurement) geoResult {
 		location = ""
 	}
 	info := &geoInfo{IP: ip, Country: location, StackType: "IPv4"}
+	out.MainStack = info
 	// The engine has no continent mapping; a two-letter country code is not a
 	// continent code, so only CountryCode is set and ContinentCode stays
 	// omitted.

@@ -1,0 +1,18 @@
+services:
+  shione:
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SHIONE_PORT:-8080}:8080"
+    volumes:
+      - type: bind
+        source: ${SHIONE_CONFIG:-./config.yaml}
+        target: /etc/shione/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - shione-data:/var/lib/shione
+
+volumes:
+  shione-data:

@@ -1,0 +1,10 @@
+role: standalone
+data_dir: /var/lib/shione
+control:
+  listen: 0.0.0.0:8080
+  api_auth:
+    mode: session
+backend:
+  id: local-1
+# Replace with HTTP(S) targets reachable through the nodes being tested.
+targets: []

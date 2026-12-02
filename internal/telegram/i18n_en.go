@@ -3,6 +3,12 @@ package telegram
 // enDict translates the Chinese source phrases of this package to English.
 // TestEnglishCatalogCoversSources keeps it complete.
 var enDict = map[string]string{
+	"⚡ 私聊测速": "⚡ Start speed test privately",
+	"受邀成员请在 15 分钟内私聊提交节点，结果回到本话题。":   "Send your nodes privately within 15 minutes. Results will appear in this topic.",
+	"结果将回到发起邀请的群话题。":                 "Results will be posted in the group topic where you were invited.",
+	"请在私聊发送订阅、节点链接或配置文件，收到后立即测下载速度。": "Send a subscription, node link or config file here to start the download speed test.",
+	"已提交测速，进度见原话题。":                  "Speed test queued. Follow progress in the original topic.",
+	"已提交测速，报告将发送到本对话。":               "Speed test queued. Your report will arrive here.",
 	// --- shared vocabulary -------------------------------------------------
 	"个人额度": "Personal quota", "群额度": "Group quota",
 	"在线": "online", "离线": "offline", "受限": "limited", "待确认": "unknown",

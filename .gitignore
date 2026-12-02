@@ -12,6 +12,7 @@
 # Local configuration with secrets
 /config.yaml
 /config.local.yaml
+/koipy.yaml
 .env
 .env.*
 /docs/sakullla-workflow

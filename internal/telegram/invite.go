@@ -25,6 +25,7 @@ var inviteModes = []inviteMode{
 	{"all", "🌈", "全量", nil},
 	{"ping", "🔵", "延迟", []string{"latency.tcp", "latency.loss"}},
 	{"udp", "🟣", "UDP 类型", []string{"network.udp"}},
+	{"speed", "", "测速", []string{"bandwidth.download"}},
 }
 
 func inviteSelection(payload string) (string, inviteMode) {
@@ -36,8 +37,7 @@ func inviteSelection(payload string) (string, inviteMode) {
 	return payload, inviteModes[4] // Existing invitation links used the default selection.
 }
 
-// Invitees supply only a private input. The launch remains owned by the
-// sponsor, whose ordinary preview, confirmation and delivery rules apply.
+// Self-invites use the same one-time private input as group invitations.
 func (b *Bot) selfInvite(ctx context.Context, m *Message, actor string) error {
 	s := &session{Actor: actor, TGID: m.From.ID, ChatID: m.Chat.ID, lang: b.langOf(ctx, m.From.ID)}
 	if ok, err := b.requireUser(ctx, s); !ok || err != nil {
@@ -47,31 +47,29 @@ func (b *Bot) selfInvite(ctx context.Context, m *Message, actor string) error {
 	if err := b.createLaunch(ctx, l); err != nil {
 		return err
 	}
-	return b.inviteCard(ctx, l, s.lang, m.From.ID, m.MessageID)
+	if err := b.registerInvite(ctx, l.ID, m.From.ID); err != nil {
+		return err
+	}
+	return b.openInvite(ctx, actor, m.From.ID, "speed_"+l.ID)
+}
+func (b *Bot) registerInvite(ctx context.Context, id string, recipient int64) error {
+	_, err := b.db.ExecContext(ctx, "INSERT INTO tg_invites(id,recipient,expires) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING", id, recipient, b.now().Add(15*time.Minute).Unix())
+	return err
 }
 func (b *Bot) inviteCard(ctx context.Context, l launch, lg lang, recipient int64, origin ...int64) error {
 	name, err := b.botName(ctx)
 	if err != nil {
 		return err
 	}
-	_, err = b.db.ExecContext(ctx, "INSERT INTO tg_invites(id,recipient,expires) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING", l.ID, recipient, b.now().Add(15*time.Minute).Unix())
-	if err != nil {
+	if err = b.registerInvite(ctx, l.ID, recipient); err != nil {
 		return err
 	}
-	url := "https://t.me/" + name + "?start="
-	var keys keyboard
-	for i, mode := range inviteModes {
-		if i%3 == 0 {
-			keys = append(keys, []button{})
-		}
-		keys[len(keys)-1] = append(keys[len(keys)-1], button{Text: mode.dot + " " + tr(lg, mode.label), URL: url + "invite_" + mode.key + "_" + l.ID, Style: "primary"})
-	}
-	keys = append(keys, []button{{Text: tr(lg, "👀 发起人查看草稿"), URL: url + "launch_" + l.ID}})
-	text := trf(lg, "📨 测试邀请 · %s\n选择类型后私聊发送订阅 · 15 分钟内有效", quotaLabel(lg, l.GroupID))
-	if l.Chat < 0 {
+	keys := keyboard{{{Text: tr(lg, "⚡ 私聊测速"), URL: "https://t.me/" + name + "?start=invite_speed_" + l.ID, Style: "primary"}}}
+	text := tr(lg, "受邀成员请在 15 分钟内私聊提交节点，结果回到本话题。")
+	if l.Card > 0 {
 		return b.edit(ctx, l.Chat, l.Card, text, keys)
 	}
-	msg, err := b.client.replyCard(ctx, l.Chat, 0, text, keys, origin...)
+	msg, err := b.client.replyCard(ctx, l.Chat, l.Thread, text, keys, origin...)
 	if err == nil {
 		_, err = b.db.ExecContext(ctx, "UPDATE tg_launches SET card=? WHERE id=?", msg.MessageID, l.ID)
 	}
@@ -109,6 +107,13 @@ func (b *Bot) openInvite(ctx context.Context, actor string, tg int64, payload st
 		return err
 	}
 	lg := b.langOf(ctx, tg)
+	if mode.key == "speed" {
+		prompt := tr(lg, "请在私聊发送订阅、节点链接或配置文件，收到后立即测下载速度。")
+		if l.GroupID != "" {
+			prompt += "\n" + tr(lg, "结果将回到发起邀请的群话题。")
+		}
+		return b.reply(ctx, tg, prompt)
+	}
 	return b.reply(ctx, tg, trf(lg, "📨 邀请 · %s\n请发送订阅链接、节点链接或配置文件。\n发起人可见节点名称和报告，使用%s确认 · /start 退出", tr(lg, mode.label), quotaLabel(lg, l.GroupID)))
 }
 func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) error {
@@ -156,6 +161,13 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 			return b.reply(ctx, tg, msgNoInput)
 		}
 		sponsor.Items = mode.items
+		if mode.key == "speed" {
+			id, err := b.ctrl.InviteSpeedBackend(ctx, l.Actor, l.GroupID)
+			if err != nil {
+				return b.replyControlError(ctx, tg, err)
+			}
+			sponsor.Backends = []string{id}
+		}
 		if mode.key == "topo" || mode.key == "check" {
 			sponsor.Items, err = b.ctrl.AvailableInviteItems(ctx, l.Actor, l.GroupID, mode.key)
 			if err != nil || len(sponsor.Items) == 0 {
@@ -166,9 +178,24 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 		sponsor.DraftID = previous.DraftID
 		sponsor.Revision = previous.Revision
 		previous, err = b.runPreview(ctx, sponsor)
+		if err != nil && mode.key == "speed" {
+			return b.replyControlError(ctx, tg, err)
+		}
 		if err != nil || previous.Filtered == 0 {
 			return b.reply(ctx, tg, "❌ 未识别到可用节点")
 		}
+	}
+	if mode.key == "speed" {
+		if _, err = b.ctrl.Submit(ctx, l.Actor, control.SubmitRequest{DraftID: previous.DraftID, Revision: previous.Revision}); err != nil {
+			return b.replyControlError(ctx, tg, err)
+		}
+		if _, err = b.db.ExecContext(ctx, "DELETE FROM tg_active WHERE tgid=? AND slot=?", tg, "invite_"+payload); err != nil {
+			return err
+		}
+		if l.GroupID != "" {
+			return b.reply(ctx, tg, tr(lg, "已提交测速，进度见原话题。"))
+		}
+		return b.reply(ctx, tg, tr(lg, "已提交测速，报告将发送到本对话。"))
 	}
 	sponsor.restorePreview(previous)
 	sponsor.Input = &control.InputRequest{}

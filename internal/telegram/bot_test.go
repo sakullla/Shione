@@ -384,6 +384,10 @@ type botEnv struct {
 }
 
 func newBotEnv(t *testing.T, autoReport bool, configure ...func(*Config)) *botEnv {
+	return newBotEnvWithExecutor(t, autoReport, nil, configure...)
+}
+
+func newBotEnvWithExecutor(t *testing.T, autoReport bool, backendExecutor worker.Executor, configure ...func(*Config)) *botEnv {
 	t.Helper()
 	api := newFakeTelegram(t)
 	executor := &fakeExecutor{}
@@ -392,6 +396,9 @@ func newBotEnv(t *testing.T, autoReport bool, configure ...func(*Config)) *botEn
 		Admins:       []string{"100"},
 		AutoDispatch: false,
 		ExecutorFor: func(backend control.Backend) (worker.Executor, error) {
+			if backendExecutor != nil {
+				return backendExecutor, nil
+			}
 			return executor, nil
 		},
 	})

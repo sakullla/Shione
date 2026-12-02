@@ -31,6 +31,41 @@ Copy-Item .\deploy\config.web.example.yaml .\config.yaml
 
 ## 启动 Web 工作台
 
+### Docker Compose
+
+在有 Docker Compose 的机器上检出本仓库，在仓库根目录运行：
+
+```sh
+cp deploy/config.docker.example.yaml config.yaml
+docker compose build
+docker compose run --rm shione -config /etc/shione/config.yaml -check-config
+docker compose run --rm shione -config /etc/shione/config.yaml -init-admin admin
+docker compose up -d
+```
+
+浏览器打开 `http://127.0.0.1:8080/`。设置环境变量 `SHIONE_PORT` 可以更换宿主机端口，`SHIONE_CONFIG` 可以指定宿主机上的配置文件。容器以 UID 10001 运行。配置只读挂载，数据库和报告数据保存在 `shione-data` 卷。升级前停服务并备份数据卷和配置，随后运行 `docker compose up -d --build`。本机后端需要配置测速目标，可参照 `deploy/config.web.example.yaml`。
+
+### 沿用 koipy 的测速后端
+
+在 Shione 的 `config.yaml` 顶层加入 `koipy_config: /etc/shione/koipy.yaml`。将旧配置作为第二个只读文件挂载，例如在同目录创建 `compose.override.yaml`：
+
+```yaml
+services:
+  shione:
+    volumes:
+      - ./koipy.yaml:/etc/shione/koipy.yaml:ro
+```
+
+将旧配置的副本放在 `./koipy.yaml`，或把挂载左侧替换为原文件的绝对路径。也可以仅保留其中的 `slaveConfig.slaves`。私有 CA 和客户端证书按配置的相对目录挂载。需要 Telegram 时，在 Shione 配置中填写自己的 `telegram.token` 和管理员；远端启用了 Bot 白名单时须允许该 Bot ID。只运行旧后端可使用 `role: control`。
+
+执行 `docker compose run --rm shione -config /etc/shione/config.yaml -check-slaves` 可以发送签名探针检查正向后端。反向后端需要从远端主动回连。将旧配置的 `reverseListen` 端口发布到宿主机，把远端服务的回连地址指向该监听器。对公网开放时配置 `reverseTLS`、证书和私钥。调整配置后执行 `docker compose up -d --force-recreate`。
+
+Web「新建测试」和 Telegram 常规测试的后端选择器使用旧配置的 `comment` 显示名称，ID 为 `koipy-<原 ID>`。支持下载、TCP/HTTP 延迟，以及配置了上传目标的 API 3 后端的上传。旧协议不返回精确字节账单；有硬字节额度或单节点流量上限时需要能精确计量的 Shione worker。
+
+私聊发送 `/invite`，再发订阅或节点 YAML 即开始一次下载测速。在已开通的群里回复受邀成员并发 `/invite`，对方在 15 分钟内点「私聊测速」提交配置即可。任务自动使用群归属，在原话题显示进度和结果。群后端授权仍然生效。
+
+### 直接运行发行包
+
 1. 编辑解压目录中的 `config.yaml`。保留 `role: standalone`、`control.api_auth.mode: session` 和后端 ID `local-1`。将 `targets` 中 `purpose: latency` 的 URL 改为节点出口能访问的实际 HTTP(S) 服务。示例中的 `127.0.0.1:8081/ping` 是占位地址，通过远端节点访问时指向对方的回环地址。
 2. 在解压目录执行以下命令，校验配置并创建首个管理员。按终端提示设置密码，输入时字符不会回显。Windows 将 `./tideecho` 换成 `.\tideecho.exe`。
 

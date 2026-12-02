@@ -1,0 +1,16 @@
+**
+!go.mod
+!go.sum
+!cmd/
+!cmd/tideecho/
+!cmd/tideecho/*.go
+!internal/
+!internal/*/
+!internal/*/*.go
+!internal/web/index.html
+!internal/web/assets/
+!internal/web/assets/*
+!internal/report/assets/
+!internal/report/assets/*
+!internal/regionflags/flags.png
+**/*_test.go

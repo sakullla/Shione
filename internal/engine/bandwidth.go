@@ -93,13 +93,13 @@ func (m *speedMeter) finish(elapsed time.Duration) (float64, model.Stats) {
 		elapsed = time.Nanosecond
 	}
 	avg := 8 * float64(m.total) / elapsed.Seconds() / 1e6
-	st := statsOfSamples(m.samples)
+	st := SampleStats(m.samples)
 	st.Total = float64(m.total)
 	return avg, st
 }
 
-// statsOfSamples computes min/max/peak/mean/stddev over window samples.
-func statsOfSamples(samples []model.Sample) model.Stats {
+// SampleStats computes min/max/peak/mean/stddev over window samples.
+func SampleStats(samples []model.Sample) model.Stats {
 	var st model.Stats
 	if len(samples) == 0 {
 		return st

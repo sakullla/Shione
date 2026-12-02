@@ -32,6 +32,7 @@ type App struct {
 	bot  *telegram.Bot
 
 	remoteTokens map[string]string
+	slaves       map[string]*compat.SlaveClient
 
 	servers []*managedServer
 
@@ -90,6 +91,27 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 }
 
 func (a *App) startControl(ctx context.Context, registerLocal bool) error {
+	a.slaves = make(map[string]*compat.SlaveClient)
+	slaveItems := make(map[string]func(string) bool)
+	invoker, _, _ := strings.Cut(a.cfg.Telegram.Token, ":")
+	for _, s := range a.cfg.slaves {
+		id := "koipy-" + s.ID
+		client, err := compat.NewSlaveClient(s, invoker)
+		if err != nil {
+			return fmt.Errorf("initialize imported slave %s: %w", id, err)
+		}
+		a.slaves[id] = client
+		slaveItems[id] = client.Supports
+		if s.Reverse {
+			var tlsSettings TLS
+			if s.ReverseTLS {
+				tlsSettings = TLS{CertFile: s.ReverseCert, KeyFile: s.ReverseKey}
+			}
+			if _, err = a.serve("reverse "+id, s.Listen, tlsSettings, client.ReverseHandler(ctx)); err != nil {
+				return err
+			}
+		}
+	}
 	if dir := filepath.Dir(a.cfg.Control.DBPath); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			return fmt.Errorf("create database directory: %w", err)
@@ -104,6 +126,7 @@ func (a *App) startControl(ctx context.Context, registerLocal bool) error {
 		TaskTimeout:   time.Duration(a.cfg.Control.TaskTimeoutSeconds) * time.Second,
 		MaxAttempts:   a.cfg.Control.MaxAttempts,
 		ExecutorFor:   a.executorFor,
+		SlaveSupports: slaveItems,
 		InternalToken: a.cfg.Control.InternalToken,
 	})
 	if err != nil {
@@ -321,6 +344,12 @@ func (a *App) registerBackend(ctx context.Context, actor string, backend Backend
 // configured bearer token, task-scoped timeout and base URL for remote ones.
 func (a *App) executorFor(backend control.Backend) (worker.Executor, error) {
 	switch backend.Kind {
+	case model.BackendMiaoSpeed:
+		client := a.slaves[backend.ID]
+		if client == nil {
+			return nil, fmt.Errorf("slave %q missing from koipy_config", backend.ID)
+		}
+		return client, nil
 	case model.BackendLocal:
 		return worker.NewLocalExecutor(worker.LocalOptions{
 			StateDir:           filepath.Join(a.cfg.DataDir, "worker-state"),
