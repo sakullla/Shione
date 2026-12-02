@@ -2,11 +2,13 @@ package telegram
 
 import (
 	"context"
+	"encoding/base64"
 	"strings"
 	"testing"
 
 	"github.com/tideecho/tideecho/internal/control"
 	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/importer"
 	"github.com/tideecho/tideecho/internal/model"
 )
 
@@ -368,5 +370,49 @@ func TestUnsupportedProtocolShowsActionableGuidanceWithoutButtons(t *testing.T) 
 	}
 	if strings.Contains(groupErr, "secret") || strings.Contains(groupErr, "PrivateNode") {
 		t.Fatalf("group error leaked source secrets: %q", groupErr)
+	}
+
+	// Group /test replying to text with secrets/spaces before "://" must not echo raw prefix.
+	msgPrefixSecret := &Message{
+		From: &User{ID: 200}, Chat: group, ThreadID: 89, MessageID: 93, Text: "/test@TestBot",
+		ReplyTo: &Message{From: &User{ID: 200}, Chat: group, ThreadID: 89, MessageID: 92, Text: "token=secret123 socks5://1.2.3.4:1080"},
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: msgPrefixSecret}); err != nil {
+		t.Fatal(err)
+	}
+	e.click(t, 200, e.api.cardAt(t, -10001, 89), "本群额度")
+	groupSecretErr := e.api.cardAt(t, -10001, 89).Text
+	if !strings.Contains(groupSecretErr, "暂不支持该分享链接协议") || strings.Contains(groupSecretErr, "secret123") || strings.Contains(groupSecretErr, "token=") {
+		t.Fatalf("group error leaked prefix before '://': %q", groupSecretErr)
+	}
+
+	// unsupportedProtocols validates RFC 3986 scheme syntax and caps listed schemes at 3.
+	capped := unsupportedProtocols(control.Preview{
+		Invalid: []importer.InvalidEntry{
+			{Code: importer.CodeProtocolUnsupported, Protocol: "token=secret socks5"},
+			{Code: importer.CodeProtocolUnsupported, Protocol: "socks5"},
+			{Code: importer.CodeProtocolUnsupported, Protocol: "ssr"},
+			{Code: importer.CodeProtocolUnsupported, Protocol: "wireguard"},
+			{Code: importer.CodeProtocolUnsupported, Protocol: "extra-proto"},
+		},
+	})
+	if got := strings.Join(capped, ","); got != "socks5://,ssr://,wireguard://" {
+		t.Fatalf("unsupportedProtocols = %v, want 3 valid schemes", capped)
+	}
+	if reason := friendlyInvalidReason(langZH, importer.InvalidEntry{Code: importer.CodeProtocolUnsupported, Protocol: "token=secret socks5"}); strings.Contains(reason, "secret") || reason != "暂不支持的协议" {
+		t.Fatalf("friendlyInvalidReason leaked non-scheme: %q", reason)
+	}
+
+	// Mixed input (valid share link + unsupported link) where valid nodes are excluded by filter
+	// must explain filter exclusion rather than reporting an unsupported-protocol failure.
+	ssUser := base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:secret"))
+	mixed := "ss://" + ssUser + "@127.0.0.1:8388#Valid-SS\nsocks5://127.0.0.1:1080#Bad-Socks"
+	e.send(200, mixed)
+	mixedFiltered := e.send(200, "/filter include NoSuchNode")
+	if !strings.Contains(mixedFiltered, "筛选排除") {
+		t.Fatalf("mixed filtered preview did not explain filter exclusion: %q", mixedFiltered)
+	}
+	if strings.Contains(mixedFiltered, "暂不支持 socks5:// 分享链接") {
+		t.Fatalf("mixed filtered preview showed unsupported-protocol block instead of filter exclusion: %q", mixedFiltered)
 	}
 }

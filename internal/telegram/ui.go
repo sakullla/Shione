@@ -238,6 +238,25 @@ func summarizeRestrictions(l lang, restrictions []string) []string {
 	return out
 }
 
+// validScheme validates a candidate URI scheme against RFC 3986
+// (^[a-z][a-z0-9+.-]{0,23}$) so arbitrary text before "://" is never echoed.
+func validScheme(raw string) (string, bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if len(s) == 0 || len(s) > 24 {
+		return "", false
+	}
+	if s[0] < 'a' || s[0] > 'z' {
+		return "", false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '.' || c == '-') {
+			return "", false
+		}
+	}
+	return s, true
+}
+
 func unsupportedProtocols(p control.Preview) []string {
 	var schemes []string
 	seen := map[string]bool{}
@@ -245,15 +264,20 @@ func unsupportedProtocols(p control.Preview) []string {
 		if entry.Code != importer.CodeProtocolUnsupported {
 			continue
 		}
-		scheme := strings.ToLower(strings.TrimSpace(entry.Protocol))
-		if scheme == "" {
+		candidate := entry.Protocol
+		if strings.TrimSpace(candidate) == "" {
 			if rest, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(entry.Message)), "unsupported share link protocol:"); ok {
-				scheme = strings.TrimSpace(rest)
+				candidate = rest
 			}
 		}
-		if scheme != "" && !seen[scheme] {
-			seen[scheme] = true
-			schemes = append(schemes, scheme+"://")
+		scheme, ok := validScheme(candidate)
+		if !ok || seen[scheme] {
+			continue
+		}
+		seen[scheme] = true
+		schemes = append(schemes, scheme+"://")
+		if len(schemes) >= 3 {
+			break
 		}
 	}
 	return schemes
@@ -271,7 +295,7 @@ func hasFailureCode(p control.Preview, code string) bool {
 func friendlyInvalidReason(l lang, entry importer.InvalidEntry) string {
 	switch entry.Code {
 	case importer.CodeProtocolUnsupported:
-		if scheme := strings.ToLower(strings.TrimSpace(entry.Protocol)); scheme != "" {
+		if scheme, ok := validScheme(entry.Protocol); ok {
 			return trf(l, "暂不支持 %s:// 协议", scheme)
 		}
 		return tr(l, "暂不支持的协议")
@@ -295,14 +319,14 @@ func formatInputFailure(l lang, p control.Preview, err error) string {
 			return tr(l, "🔍 记录已不可用 · /tasks 查看其他任务")
 		}
 	}
+	if p.Valid > 0 && p.Filtered == 0 {
+		return trf(l, "⚠️ 识别到 %d 个有效节点，但均被当前筛选排除\n请调整或清除筛选条件。", p.Valid)
+	}
 	if schemes := unsupportedProtocols(p); len(schemes) > 0 {
 		return trf(l, "❌ 暂不支持 %s 分享链接\n请改发订阅链接、支持的分享链接（vmess/vless/trojan/ss/hy2/tuic/anytls/http）或 Clash/Mihomo YAML 配置。", listJoin(l, schemes))
 	}
 	if hasFailureCode(p, importer.CodeProtocolUnsupported) {
 		return tr(l, "❌ 暂不支持该分享链接协议\n请改发订阅链接、支持的分享链接（vmess/vless/trojan/ss/hy2/tuic/anytls/http）或 Clash/Mihomo YAML 配置。")
-	}
-	if p.Valid > 0 && p.Filtered == 0 {
-		return trf(l, "⚠️ 识别到 %d 个有效节点，但均被当前筛选排除\n请调整或清除筛选条件。", p.Valid)
 	}
 	switch {
 	case hasFailureCode(p, importer.CodeSubscriptionFetch):

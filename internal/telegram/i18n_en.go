@@ -219,7 +219,7 @@ var enDict = map[string]string{
 	"文件过大：请上传 16 MiB 以内的文件": "File too large: upload 16 MiB or less",
 	"⌛ 入口已过期、已使用或不属于你，请回原话题重新发起":      "⌛ This entry expired, was used or isn't yours; start again in the topic",
 	"⌛ 入口已过期，请回原话题重新发起，或发送 /start":    "⌛ This entry expired; start again in the topic or send /start",
-	"🧪 用法：/test 订阅链接，或回复节点消息发送 /test": "🧪 Usage: /test <subscription link>, or reply /test to a node message",
+	"用法：/test 订阅链接，或回复节点消息发送 /test": "Usage: /test <subscription link>, or reply /test to a node message",
 	"草稿已取消，请重新发起":                     "Draft canceled; start a new one",
 	"群入口已使用或过期，请在原话题重新发起":             "Group entry used or expired; start again in the topic",
 

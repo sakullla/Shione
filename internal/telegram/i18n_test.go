@@ -192,4 +192,9 @@ func TestEnglishUserGetsEnglishCards(t *testing.T) {
 	if help := e.api.lastMessage(); !strings.Contains(help, "/tasks") || hasHan(help) {
 		t.Fatalf("help = %q", help)
 	}
+
+	send("/test")
+	if usage := e.api.lastMessage(); !strings.Contains(usage, "Usage: /test") || hasHan(usage) {
+		t.Fatalf("bare /test usage = %q", usage)
+	}
 }
