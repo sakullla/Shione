@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/tideecho/tideecho/internal/engine"
 )
@@ -79,10 +80,38 @@ func SaveState(dir string, s State) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("write agent state: %w", err)
 	}
-	if err := os.Rename(name, filepath.Join(dir, StateFile)); err != nil {
+	if err := replaceFile(name, filepath.Join(dir, StateFile)); err != nil {
 		return fmt.Errorf("write agent state: %w", err)
 	}
 	return nil
+}
+
+var (
+	// renameFile and renameRetryable are replaced by tests.
+	renameFile      = os.Rename
+	renameRetryable = isTransientRenameError
+	// renameBackoff spaces the retries of a transient rename failure; about
+	// 1.6s in total, far below the control service's push timeout.
+	renameBackoff = []time.Duration{
+		10 * time.Millisecond, 20 * time.Millisecond, 50 * time.Millisecond,
+		100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond, 800 * time.Millisecond,
+	}
+)
+
+// replaceFile renames from over to. On Windows, replacing a file that another
+// process (an operator, a backup tool, a test) is reading fails with a
+// sharing or access-denied error until the reader closes it, so those errors
+// are retried with a short backoff instead of losing the write.
+func replaceFile(from, to string) error {
+	err := renameFile(from, to)
+	for _, wait := range renameBackoff {
+		if err == nil || !renameRetryable(err) {
+			return err
+		}
+		time.Sleep(wait)
+		err = renameFile(from, to)
+	}
+	return err
 }
 
 // prepareDataDir creates the data directory and proves it is writable.

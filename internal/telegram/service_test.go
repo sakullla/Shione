@@ -420,3 +420,39 @@ func TestRunRepreviewsWhenDurationMeaningChanges(t *testing.T) {
 	env.send(200, "/params download=0")
 	run(5)
 }
+
+// TestRunRefusesParamsChangedAfterInputlessPreview: a retest draft has no
+// input to preview again, so /params changed after it must not be silently
+// ignored by /run; restoring the previewed values lets it run.
+func TestRunRefusesParamsChangedAfterInputlessPreview(t *testing.T) {
+	env := newBotEnv(t, false)
+	env.send(200, nativeYAML)
+	env.send(200, "/params download=6")
+	if reply := env.send(200, "/run"); !strings.Contains(reply, "⏳ 排队中") {
+		t.Fatalf("run reply = %q", reply)
+	}
+	first := env.tasks("200")[0]
+	if reply := env.send(200, "/retest "+first.TaskID); !strings.Contains(reply, "测试预览") {
+		t.Fatalf("retest reply = %q", reply)
+	}
+	env.send(200, "/params download=9")
+	if reply := env.send(200, "/run"); !strings.Contains(reply, "预览后修改了参数") {
+		t.Fatalf("run with changed params = %q", reply)
+	}
+	if n := len(env.tasks("200")); n != 1 {
+		t.Fatalf("tasks after refused run = %d, want 1", n)
+	}
+	env.send(200, "/params download=6")
+	if reply := env.send(200, "/run"); !strings.Contains(reply, "⏳ 排队中") {
+		t.Fatalf("run with restored params = %q", reply)
+	}
+	tasks := env.tasks("200")
+	if len(tasks) != 2 {
+		t.Fatalf("tasks = %d, want 2", len(tasks))
+	}
+	for _, task := range tasks {
+		if got := env.result(task.TaskID).BackendSpeed["b1"]; got.DownloadSeconds != 6 {
+			t.Fatalf("task %s frozen speed = %+v, want download 6", task.TaskID, got)
+		}
+	}
+}

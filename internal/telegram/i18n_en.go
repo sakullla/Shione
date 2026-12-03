@@ -223,6 +223,8 @@ var enDict = map[string]string{
 	"草稿已取消，请重新发起":                   "Draft canceled; start a new one",
 	"群入口已使用或过期，请在原话题重新发起":           "Group entry used or expired; start again in the topic",
 
+	"⚠️ 预览后修改了参数，此预览无法采用新参数。请用 /params 改回预览中的参数后再 /run，或重新发送订阅以新参数预览": "⚠️ Parameters changed after this preview and cannot be applied to it. Use /params to restore the previewed values before /run, or send the subscription again to preview with the new parameters",
+
 	// --- errors -------------------------------------------------------------------------
 	"💳 额度不足，可减少节点或改做轻量检查":               "💳 Not enough quota; use fewer nodes or a quick check",
 	"💳 后端 %s 的%s总额度不足，请换用其他后端":          "💳 Backend %s has not enough total %s quota; choose another backend",

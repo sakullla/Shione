@@ -785,3 +785,131 @@ func waitUntil(t *testing.T, timeout time.Duration, ok func() bool) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// probeFailExecutor answers every status probe with an error, like a busy
+// agent whose probe times out.
+type probeFailExecutor struct{ *fakeExecutor }
+
+func (probeFailExecutor) Status(context.Context, string, string, int) (worker.ExecStatus, error) {
+	return worker.ExecStatus{}, errors.New("probe timed out")
+}
+
+// TestFailedProbeKeepsConnectedAgentOnline: an agent's state follows its
+// tunnel. A failed probe or an offline heartbeat while the session is live
+// leaves it online and selectable; without a session neither can mark it
+// online.
+func TestFailedProbeKeepsConnectedAgentOnline(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	c := env.ctrl
+	ctx := context.Background()
+	bid := enrollTestAgent(t, c)
+	env.executors[bid] = probeFailExecutor{&fakeExecutor{}}
+	s := &agentSession{backendID: bid}
+	attachTestSession(t, c, s)
+	if !c.setAgentConnected(bid, s, true, "v1") {
+		t.Fatal("session not online")
+	}
+	res, err := c.ProbeBackend(ctx, "root", bid)
+	if err != nil || res.Error == "" {
+		t.Fatalf("probe = %+v err=%v; want a reported probe error", res, err)
+	}
+	if res.State != model.BackendOnline {
+		t.Fatalf("probe view state = %s", res.State)
+	}
+	if b, _ := c.store.loadBackend(bid); b.State != model.BackendOnline || b.Failure != nil {
+		t.Fatalf("stored backend after failed probe = %s failure=%+v", b.State, b.Failure)
+	}
+	if view, err := c.Heartbeat(ctx, "root", bid, model.BackendOffline, &model.Failure{Code: CodeBackendOffline, Message: "manual"}); err != nil || view.State != model.BackendOnline {
+		t.Fatalf("offline heartbeat on a live agent = %+v err=%v", view, err)
+	}
+	preview, err := c.Preview(ctx, "alice", PreviewRequest{Input: yamlInput(), Items: []string{engine.ItemTCPPing}, Backends: []string{bid}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := preview.BackendItems[bid][engine.ItemTCPPing]; got != "unknown" {
+		t.Fatalf("agent item status after failed probe = %q; backend not selectable", got)
+	}
+
+	// Without a session the agent is offline and a probe or heartbeat
+	// cannot bring it back.
+	s.close()
+	c.agents.detach(s)
+	c.setAgentConnected(bid, s, false, "")
+	if view, err := c.Heartbeat(ctx, "root", bid, model.BackendOnline, nil); err != nil || view.State != model.BackendOffline {
+		t.Fatalf("online heartbeat without a tunnel = %+v err=%v", view, err)
+	}
+	if res, _ := c.ProbeBackend(ctx, "root", bid); res.State != model.BackendOffline || res.Error == "" {
+		t.Fatalf("probe without a tunnel = %+v", res)
+	}
+}
+
+// TestAgentConfigPushRetriesServerErrors: an agent that could not persist a
+// pushed configuration answers 5xx; control pushes again until it is stored.
+// A 4xx rejection of the targets is final and does not end the session.
+func TestAgentConfigPushRetriesServerErrors(t *testing.T) {
+	previous := agentPushRetryDelays
+	agentPushRetryDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { agentPushRetryDelays = previous })
+	env := newTestEnv(t, false)
+	c := env.ctrl
+	ctx := context.Background()
+
+	pushes := func(statuses ...int) (*agentSession, func() int) {
+		bid := enrollTestAgent(t, c)
+		var mu sync.Mutex
+		count := 0
+		s := pipeAgentSession(t, bid, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			mu.Lock()
+			status := http.StatusOK
+			if count < len(statuses) {
+				status = statuses[count]
+			}
+			count++
+			mu.Unlock()
+			w.WriteHeader(status)
+		}))
+		attachTestSession(t, c, s)
+		return s, func() int { mu.Lock(); defer mu.Unlock(); return count }
+	}
+
+	// Two persistence failures, then success: three pushes, online.
+	s, count := pushes(http.StatusInternalServerError, http.StatusServiceUnavailable)
+	if !c.activateAgentSession(ctx, s, "v1") {
+		t.Fatal("activation failed")
+	}
+	if got := count(); got != 3 {
+		t.Fatalf("pushes after two 5xx = %d, want 3", got)
+	}
+	if err := c.pushAgentConfig(ctx, s.backendID); err != nil {
+		t.Fatalf("later push = %v", err)
+	}
+
+	// A persistent 5xx is retried len(agentPushRetryDelays) times and then
+	// reported; activation still succeeds since the agent applied it.
+	s, count = pushes(500, 500, 500, 500)
+	if !c.activateAgentSession(ctx, s, "v1") {
+		t.Fatal("activation failed after persistent 5xx")
+	}
+	if got := count(); got != 1+len(agentPushRetryDelays) {
+		t.Fatalf("pushes after persistent 5xx = %d", got)
+	}
+	if err := c.pushAgentConfig(ctx, s.backendID); err != nil {
+		t.Fatalf("push after the agent recovered = %v", err)
+	}
+
+	// A 4xx rejection is not retried.
+	s, count = pushes(http.StatusBadRequest)
+	if !c.activateAgentSession(ctx, s, "v1") {
+		t.Fatal("activation failed after 4xx")
+	}
+	if got := count(); got != 1 {
+		t.Fatalf("pushes after 4xx = %d, want 1", got)
+	}
+	s, _ = pushes(http.StatusBadRequest)
+	var rejected *agentConfigRejected
+	if err := c.pushLatestConfig(ctx, s); !errors.As(err, &rejected) || rejected.temporary() {
+		t.Fatalf("4xx push error = %v", err)
+	}
+}

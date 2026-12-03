@@ -507,6 +507,19 @@ func (c *Controller) Heartbeat(ctx context.Context, actorID, backendID string, s
 	if err != nil {
 		return BackendView{}, err
 	}
+	if backend.Kind == model.BackendAgent {
+		// An agent's state follows its tunnel (setAgentConnected); an
+		// observation cannot mark a connected agent offline or a
+		// disconnected one online. configMu orders this against the tunnel.
+		if c.agents.get(backendID) != nil {
+			state, failure = model.BackendOnline, nil
+		} else {
+			state = model.BackendOffline
+			if failure == nil {
+				failure = backend.Failure
+			}
+		}
+	}
 	now := c.now()
 	backend.State = state
 	backend.Failure = redactFailure(failure)

@@ -292,7 +292,12 @@ func (r *runner) applyConfig(w http.ResponseWriter, req *http.Request) {
 	err := SaveState(r.opts.DataDir, r.state)
 	r.mu.Unlock()
 	if err != nil {
+		// The executor already runs with the new targets, but they would be
+		// lost on restart: report a server error so the control service
+		// pushes again instead of counting this as delivered.
 		r.opts.logf("cannot persist pushed configuration: %v", err)
+		http.Error(w, `{"error":"cannot persist configuration"}`, http.StatusInternalServerError)
+		return
 	}
 	if len(cfg.Targets) == 0 {
 		r.opts.logf("control service has no detection targets configured for this backend")

@@ -36,6 +36,10 @@ var (
 	agentPingTimeout  = 10 * time.Second
 
 	errAgentNotConnected = errors.New("agent backend is not connected")
+
+	// agentPushRetryDelays spaces the re-pushes of a configuration the agent
+	// could not persist (HTTP 5xx).
+	agentPushRetryDelays = []time.Duration{250 * time.Millisecond, time.Second, 3 * time.Second}
 )
 
 // agentSession is one live tunnel. The agent serves HTTP/2 inside the
@@ -214,14 +218,31 @@ func (c *Controller) pushAgentConfig(ctx context.Context, id string) error {
 // pushLatestConfig reads the stored backend and sends it while holding the
 // session's push lock. Pushes therefore arrive in order and the last one
 // always reflects the latest save, whatever order the triggers ran in.
+//
+// An agent that answers 5xx applied the configuration but could not persist
+// it; the push is repeated (re-reading the stored backend) after each of
+// agentPushRetryDelays. A 4xx rejects the targets themselves and is final.
 func (c *Controller) pushLatestConfig(ctx context.Context, s *agentSession) error {
 	s.pushMu.Lock()
 	defer s.pushMu.Unlock()
-	backend, err := c.store.loadBackend(s.backendID)
-	if err != nil {
-		return err
+	for attempt := 0; ; attempt++ {
+		backend, err := c.store.loadBackend(s.backendID)
+		if err != nil {
+			return err
+		}
+		err = s.pushConfig(ctx, backend)
+		var rejected *agentConfigRejected
+		if err == nil || !errors.As(err, &rejected) || !rejected.temporary() || attempt >= len(agentPushRetryDelays) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-s.done:
+			return err
+		case <-time.After(agentPushRetryDelays[attempt]):
+		}
 	}
-	return s.pushConfig(ctx, backend)
 }
 
 func (s *agentSession) pushConfig(ctx context.Context, backend Backend) error {
@@ -250,6 +271,10 @@ func (s *agentSession) pushConfig(ctx context.Context, backend Backend) error {
 }
 
 type agentConfigRejected struct{ status int }
+
+// temporary reports a server-side failure (the agent could not persist the
+// configuration) as opposed to a rejection of the configuration itself.
+func (e *agentConfigRejected) temporary() bool { return e.status >= 500 }
 
 func (e *agentConfigRejected) Error() string {
 	return fmt.Sprintf("agent rejected configuration with HTTP %d", e.status)
@@ -320,7 +345,9 @@ func (c *Controller) activateAgentSession(ctx context.Context, s *agentSession, 
 		// A deleted backend fails the load; a dead tunnel fails the push.
 		return false
 	}
-	// An agent that refuses the targets still runs target-free items.
+	// An agent that refuses the targets still runs target-free items; one
+	// that kept failing to persist them (after the retries) runs them from
+	// memory and receives them again on its next connect.
 	return c.setAgentConnected(s.backendID, s, true, version)
 }
 

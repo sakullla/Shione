@@ -235,10 +235,19 @@ func TestAgentReverseBackendLifecycle(t *testing.T) {
 	if code := postJSON(t, client, base+"/v1/admin/backends", "root-token", control.BackendInput{ID: backendID, Name: "edge", Targets: targets, MaxConcurrentNodes: 2}, nil); code != http.StatusOK {
 		t.Fatalf("save agent targets status = %d", code)
 	}
-	waitFor(t, 30*time.Second, "pushed targets", func() bool {
-		st, _, _ := agent.LoadState(dataDir)
-		return len(st.Targets) == 2 && st.MaxConcurrentNodes == 2
-	})
+	// The agent logs "applied" only after agent.json was written, so the
+	// file is read once, after that signal, instead of being polled while
+	// the agent replaces it.
+	deadline := time.Now().Add(30 * time.Second)
+	for !strings.Contains(agentLog.String(), "applied 2 detection targets") {
+		if time.Now().After(deadline) {
+			t.Fatalf("agent never applied the pushed targets\n%s", agentLog.String())
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if st, _, err := agent.LoadState(dataDir); err != nil || len(st.Targets) != 2 || st.MaxConcurrentNodes != 2 {
+		t.Fatalf("agent.json after push = %+v err=%v\n%s", st, err, agentLog.String())
+	}
 	if v, _ := agentView(t, client, base, backendID); v.TargetsMissing || v.State != model.BackendOnline {
 		t.Fatalf("agent view after targets = %+v", v)
 	}

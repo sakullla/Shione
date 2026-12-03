@@ -4,6 +4,7 @@
 package control
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -84,6 +85,74 @@ type BackendInput struct {
 	// SpeedLimits is nil when the request carries none of the four duration
 	// fields; the stored values are then kept.
 	*SpeedLimits
+}
+
+// backendTargetJSON is one posted backend target. It accepts both the
+// snake_case keys GET /v1/admin/backends returns (TargetSpec) and the Go
+// field names engine.Target encodes with, so a client can post back exactly
+// what it read without losing size_bytes, item_id or http_header.
+type backendTargetJSON struct {
+	Purpose      string `json:"purpose"`
+	URL          string `json:"url"`
+	SizeBytes    int64  `json:"size_bytes"`
+	SizeBytesGo  int64  `json:"SizeBytes"`
+	Match        string `json:"match"`
+	Service      string `json:"service"`
+	ItemID       string `json:"item_id"`
+	ItemIDGo     string `json:"ItemID"`
+	HTTPHeader   string `json:"http_header"`
+	HTTPHeaderGo string `json:"HTTPHeader"`
+}
+
+func (raw backendTargetJSON) target() (engine.Target, error) {
+	t := engine.Target{
+		URL: raw.URL, SizeBytes: raw.SizeBytes, Match: raw.Match, Service: raw.Service,
+		ItemID: raw.ItemID, HTTPHeader: raw.HTTPHeader,
+	}
+	if t.SizeBytes == 0 {
+		t.SizeBytes = raw.SizeBytesGo
+	}
+	if t.ItemID == "" {
+		t.ItemID = raw.ItemIDGo
+	}
+	if t.HTTPHeader == "" {
+		t.HTTPHeader = raw.HTTPHeaderGo
+	}
+	// The purpose type is unexported; decoding keeps the raw value so an
+	// unsupported purpose is still reported by validateBackendTargets.
+	purpose, err := json.Marshal(raw.Purpose)
+	if err != nil {
+		return engine.Target{}, err
+	}
+	if err := json.Unmarshal(purpose, &t.Purpose); err != nil {
+		return engine.Target{}, err
+	}
+	return t, nil
+}
+
+// UnmarshalJSON decodes a backend registration, reading targets in either
+// key style (see backendTargetJSON).
+func (in *BackendInput) UnmarshalJSON(data []byte) error {
+	type plain BackendInput
+	aux := struct {
+		*plain
+		Targets []backendTargetJSON `json:"targets,omitempty"`
+	}{plain: (*plain)(in)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	in.Targets = nil
+	if aux.Targets != nil {
+		in.Targets = make([]engine.Target, 0, len(aux.Targets))
+	}
+	for _, raw := range aux.Targets {
+		t, err := raw.target()
+		if err != nil {
+			return err
+		}
+		in.Targets = append(in.Targets, t)
+	}
+	return nil
 }
 
 // BackendView is the public backend state returned to users and administrators.

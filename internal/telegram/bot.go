@@ -730,6 +730,12 @@ func (b *Bot) handleRun(ctx context.Context, sess *session) error {
 		return err
 	}
 	if sess.Input == nil && sess.DraftID != "" {
+		// A retest, rule or continuation draft has no input to preview
+		// again, so /params changed after it cannot be applied; refuse
+		// instead of silently running the previewed parameters.
+		if !sameParams(sess.Params, sess.LastPreview.Params) {
+			return b.reply(ctx, sess.ChatID, msgParamsAfterPreview)
+		}
 		return b.confirm(ctx, sess, sess.DraftID, sess.Revision)
 	}
 	if sess.Input == nil {
@@ -1276,6 +1282,10 @@ func (b *Bot) sendResultReport(ctx context.Context, actor string, chatID int64, 
 
 // msgNoInput asks for the first input of a draft.
 const msgNoInput = "📭 请先发送订阅链接、节点链接或配置文件"
+
+// msgParamsAfterPreview refuses /run of a draft without input (retest, rule,
+// continuation) whose parameters were changed after its preview.
+const msgParamsAfterPreview = "⚠️ 预览后修改了参数，此预览无法采用新参数。请用 /params 改回预览中的参数后再 /run，或重新发送订阅以新参数预览"
 
 // reply sends plain text to a chat. Catalog phrases are translated to the
 // language remembered for that chat; composed text passes through unchanged.

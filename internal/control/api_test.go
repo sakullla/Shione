@@ -381,3 +381,95 @@ func apiDoWithToken(t *testing.T, base, path, token string, body any) (int, []by
 	}
 	return resp.StatusCode, out
 }
+
+// TestAdminBackendTargetsRoundTrip: a client that posts back the backend it
+// read from GET /v1/admin/backends (snake_case TargetSpec keys) keeps every
+// target field, and the Go field names engine.Target encodes with still work.
+func TestAdminBackendTargetsRoundTrip(t *testing.T) {
+	env := newTestEnv(t, false)
+	api := httptest.NewServer(NewServer(env.ctrl, HeaderAuthenticator()).Handler())
+	defer api.Close()
+	want := []TargetSpec{
+		{Purpose: "download", URL: "https://speed.example/100mb", SizeBytes: 100 << 20},
+		{Purpose: "service", URL: "https://www.youtube.com/", Service: "youtube", HTTPHeader: "X-Probe: 1"},
+		{Purpose: "service", URL: "https://www.netflix.com/title/1", ItemID: "netflix", HTTPHeader: "Accept-Language: en"},
+	}
+	targets, err := toEngineTargets(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.RegisterBackend(context.Background(), "root", BackendInput{
+		ID: "rb", Name: "remote", Kind: model.BackendRemote, Address: "http://127.0.0.1:9", Targets: targets,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	read := func() map[string]any {
+		t.Helper()
+		status, body := apiDo(t, api.URL, http.MethodGet, "/v1/admin/backends", "root", nil)
+		if status != http.StatusOK {
+			t.Fatalf("list status=%d body=%s", status, body)
+		}
+		var list struct {
+			Backends []map[string]any `json:"backends"`
+		}
+		if err := json.Unmarshal(body, &list); err != nil {
+			t.Fatal(err)
+		}
+		for _, b := range list.Backends {
+			if b["id"] == "rb" {
+				return b
+			}
+		}
+		t.Fatalf("backend rb missing: %s", body)
+		return nil
+	}
+	specs := func(b map[string]any) []TargetSpec {
+		t.Helper()
+		raw, _ := json.Marshal(b["targets"])
+		var out []TargetSpec
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	first := read()
+	if got := specs(first); !equalTargetSpecs(got, want) {
+		t.Fatalf("GET targets = %+v", got)
+	}
+	// GET -> POST the same object -> GET.
+	if status, body := apiDo(t, api.URL, http.MethodPost, "/v1/admin/backends", "root", first); status != http.StatusOK {
+		t.Fatalf("post back status=%d body=%s", status, body)
+	}
+	if got := specs(read()); !equalTargetSpecs(got, want) {
+		t.Fatalf("targets after GET->POST->GET = %+v, want %+v", got, want)
+	}
+	// Go field names (what engine.Target marshals to) remain accepted.
+	if status, body := apiDo(t, api.URL, http.MethodPost, "/v1/admin/backends", "root", BackendInput{
+		ID: "rb", Name: "remote", Kind: model.BackendRemote, Address: "http://127.0.0.1:9", Targets: targets,
+	}); status != http.StatusOK {
+		t.Fatalf("post Go keys status=%d body=%s", status, body)
+	}
+	if got := specs(read()); !equalTargetSpecs(got, want) {
+		t.Fatalf("targets after Go-key POST = %+v", got)
+	}
+	// An unsupported purpose is still reported, not silently dropped.
+	status, body := apiDo(t, api.URL, http.MethodPost, "/v1/admin/backends", "root", map[string]any{
+		"id": "rb", "name": "remote", "kind": "remote", "address": "http://127.0.0.1:9",
+		"targets": []map[string]any{{"purpose": "bogus", "url": "https://x.example/"}},
+	})
+	if status != http.StatusBadRequest || !strings.Contains(string(body), "bogus") {
+		t.Fatalf("bogus purpose status=%d body=%s", status, body)
+	}
+}
+
+func equalTargetSpecs(a, b []TargetSpec) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}

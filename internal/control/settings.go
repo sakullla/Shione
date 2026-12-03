@@ -922,6 +922,12 @@ func (c *Controller) ProbeBackend(ctx context.Context, actor, id string) (Backen
 	}
 	elapsed := time.Since(start).Milliseconds()
 	if err != nil {
+		if b.Kind == model.BackendAgent && c.agents.get(b.ID) != nil {
+			// An agent's state follows its tunnel: a failed probe over a
+			// live session (a busy agent timing out) is reported, not
+			// recorded as offline.
+			return BackendProbeResult{BackendView: backendView(b), LatencyMS: elapsed, Error: importer.Redact(err.Error())}, nil
+		}
 		fail := &model.Failure{Code: CodeBackendOffline, Owner: model.OwnerBackend, BackendID: b.ID, Message: importer.Redact(err.Error())}
 		view, _ := c.Heartbeat(ctx, actor, b.ID, model.BackendOffline, fail)
 		return BackendProbeResult{BackendView: view, LatencyMS: elapsed, Error: importer.Redact(err.Error())}, nil
