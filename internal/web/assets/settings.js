@@ -33,6 +33,7 @@ import {
   stat,
   tone,
   copyText,
+  errorText,
   confirmDialog,
   retentionLabel,
   t,
@@ -955,20 +956,277 @@ function buildTargetsTab(settingsData) {
   ];
 }
 
-function buildBackendsTab(backendsList) {
+// Reverse (agent) backends dial the control service themselves. The helpers
+// below build the one-time install commands shown after a code is issued.
+const AGENT_IMAGE = "ghcr.io/sakullla/shione";
+const AGENT_REFRESH_MS = 10000;
+const shellQuote = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
+
+// agentServer mirrors agent.NormalizeServer: an absolute http(s) URL without
+// credentials, query or fragment. It returns null when the address is unusable.
+export function agentServer(raw) {
+  const v = String(raw || "").trim();
+  if (!/^https?:\/\/[^/?#]/i.test(v)) return null;
+  let u;
+  try {
+    u = new URL(v);
+  } catch {
+    return null;
+  }
+  if (
+    !/^https?:$/.test(u.protocol) ||
+    !u.host ||
+    u.username ||
+    u.password ||
+    /[?#]/.test(v)
+  )
+    return null;
+  return u.origin + u.pathname.replace(/\/+$/, "");
+}
+
+// agentImageTag pins the agent image to the control build; development or
+// unrecognised builds use the latest stable image.
+export function agentImageTag(version) {
+  const v = String(version || "").trim();
+  return v && v !== "dev" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v)
+    ? v
+    : "latest";
+}
+
+export function agentCommands(server, code, version) {
+  const image = AGENT_IMAGE + ":" + agentImageTag(version);
+  const s = shellQuote(server),
+    c = shellQuote(code);
+  return {
+    docker:
+      "docker run --rm -v shione-agent:/var/lib/shione " +
+      image +
+      " agent enroll --server " +
+      s +
+      " --code " +
+      c +
+      " && docker run -d --name shione-agent --init --restart unless-stopped -v shione-agent:/var/lib/shione " +
+      image +
+      " agent run",
+    shell:
+      "curl -fsSL " +
+      shellQuote(server + "/install/agent.sh") +
+      " | sudo sh -s -- --server " +
+      s +
+      " --code " +
+      c,
+  };
+}
+
+const TTL_OPTIONS = [
+  ["1", "1 小时"],
+  ["24", "24 小时"],
+  ["168", "7 天"],
+];
+
+function buildAgentEnrollment(signal) {
+  const listHost = el("div", { class: "flow" });
+  const resultHost = el("div", { class: "flow agent-result" });
+  const formHost = el("div", { class: "flow", hidden: true });
+  let issuedID = "";
+
+  async function refresh() {
+    let list;
+    try {
+      list = (await api("/v1/admin/agent-enrollments", { signal }))?.enrollments || [];
+    } catch (e) {
+      if (e.name !== "AbortError" && listHost.isConnected)
+        listHost.replaceChildren(note(errorText(e), "bad"));
+      return;
+    }
+    if (issuedID && !list.some((x) => x.id === issuedID)) {
+      // The shown code was used, revoked or expired: its commands are void.
+      issuedID = "";
+      resultHost.replaceChildren();
+    }
+    listHost.replaceChildren(
+      list.length
+        ? el(
+            "div",
+            { class: "list" },
+            list.map((x) =>
+              listRow(
+                { icon: "key", text: x.name || t("未命名") },
+                t("有效期至 {0}", shortDate(x.expires_at)),
+                btn(
+                  t("撤销"),
+                  async () => {
+                    if (
+                      !(await confirmDialog({
+                        title: t("撤销注册码"),
+                        message: t("撤销后使用该注册码的命令将无法接入。确定撤销「{0}」？", x.name || x.id),
+                        confirmText: t("确认撤销"),
+                        danger: true,
+                      }))
+                    )
+                      return;
+                    await del("/v1/admin/agent-enrollments/" + enc(x.id));
+                    show(t("注册码已撤销。"));
+                    await refresh();
+                  },
+                  "ghost btn-sm",
+                  "trash",
+                ),
+              ),
+            ),
+          )
+        : empty(t("暂无未使用的注册码。")),
+    );
+  }
+
+  function commandBlock(title, text, done) {
+    return el(
+      "div",
+      { class: "flow" },
+      el(
+        "div",
+        { class: "section-head" },
+        el("h3", {}, title),
+        btn(t("复制命令"), () => copyText(text, done), "secondary btn-sm", "copy"),
+      ),
+      el("pre", { class: "code-block wrap" }, text),
+    );
+  }
+
+  function showIssued(issued, server) {
+    issuedID = issued.id;
+    const cmd = agentCommands(server, issued.code, issued.version);
+    resultHost.replaceChildren(
+      note(
+        t("注册码只显示一次，离开或刷新页面后无法再次查看，请立即复制命令。有效期至 {0}，用过一次即失效。", shortDate(issued.expires_at)),
+        "warn",
+      ),
+      commandBlock(t("Docker 命令"), cmd.docker, t("已复制 Docker 命令。")),
+      commandBlock(t("Shell 命令（systemd）"), cmd.shell, t("已复制 Shell 命令。")),
+    );
+  }
+
+  function renderForm() {
+    const serverInput = input("server", "text", location.origin, {
+      required: true,
+      spellcheck: "false",
+      autocomplete: "off",
+      placeholder: "https://shione.example.org",
+    });
+    const hint = el("div", { "aria-live": "polite" });
+    const sync = () => {
+      const raw = serverInput.value.trim();
+      const server = agentServer(raw);
+      hint.replaceChildren(
+        !raw
+          ? ""
+          : !server
+            ? note(t("控制端地址需为 http:// 或 https:// 开头的绝对地址，且不能包含账号、查询参数或 #。"), "bad")
+            : server.startsWith("http:")
+              ? note(t("使用 http:// 时注册码与凭据以明文传输，仅建议在可信内网中使用。"), "warn")
+              : "",
+      );
+    };
+    serverInput.addEventListener("input", sync);
+    sync();
+    const f = form(
+      async (d) => {
+        const server = agentServer(val(d, "server"));
+        sync();
+        if (!server)
+          throw Error(t("控制端地址需为 http:// 或 https:// 开头的绝对地址，且不能包含账号、查询参数或 #。"));
+        const issued = await post("/v1/admin/agent-enrollments", {
+          name: val(d, "name"),
+          ttl_hours: Number(d.get("ttl_hours") || 24),
+        });
+        showIssued(issued, server);
+        show(t("接入命令已生成。"));
+        f.querySelector("[name=name]").value = "";
+        await refresh();
+        resultHost.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      },
+      el(
+        "div",
+        { class: "field-grid" },
+        field(
+          t("名称"),
+          input("name", "text", "", {
+            maxlength: 64,
+            placeholder: t("例如：家里的 NAS"),
+          }),
+          t("留空时使用执行机器的主机名。"),
+        ),
+        field(
+          t("注册码有效期"),
+          select(
+            "ttl_hours",
+            TTL_OPTIONS.map(([v, l]) => [v, t(l)]),
+            "24",
+          ),
+        ),
+      ),
+      field(
+        t("控制端地址"),
+        serverInput,
+        t("执行机器访问控制端使用的地址，默认取当前浏览器地址。"),
+      ),
+      hint,
+      el(
+        "div",
+        { class: "actions" },
+        submit(t("生成接入命令"), "primary", "terminal"),
+        btn(
+          t("收起"),
+          () => {
+            formHost.hidden = true;
+          },
+          "ghost",
+        ),
+      ),
+    );
+    formHost.replaceChildren(f);
+  }
+  renderForm();
+  refresh();
+
+  const open = () => {
+    formHost.hidden = false;
+    formHost.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    formHost.querySelector("[name=name]")?.focus({ preventScroll: true });
+  };
+
+  const node = panel(
+    null,
+    sectionHead(
+      [t("反向后端接入"), "link"],
+      t("执行机器主动连接控制端，无需公网地址或开放端口。生成一次性注册码后，在执行机器上运行 Docker 或 Shell 命令即可接入。"),
+    ),
+    formHost,
+    resultHost,
+    el("h3", { class: "sub-heading" }, t("未使用的注册码")),
+    listHost,
+  );
+  return { node, open, refresh };
+}
+
+function buildBackendsTab(backendsList, signal) {
   let editing = null;
   const formHost = el("div", { class: "flow" });
 
   function renderForm() {
     const b = editing || {};
+    const agent = b.kind === "agent";
     const kindSel = select(
       "kind",
-      [
-        ["local", t("本机")],
-        ["remote", t("远端")],
-      ],
+      agent
+        ? [["agent", t("反向")]]
+        : [
+            ["local", t("本机")],
+            ["remote", t("远端")],
+          ],
       b.kind || "remote",
     );
+    if (agent) kindSel.disabled = true;
     const addrInput = input("address", "url", b.address || "", {
       placeholder: "https://worker.example.org",
     });
@@ -983,6 +1241,24 @@ function buildBackendsTab(backendsList) {
     const clearToken =
       b.has_token && check("clear_token", t("清除已保存的 Token"), false);
 
+    const statusField = field(
+      t("状态"),
+      select(
+        "status",
+        [
+          ["online", t("在线")],
+          ["offline", t("离线")],
+          ["degraded", t("服务受限")],
+        ],
+        b.state || "online",
+      ),
+    );
+    const baseField = field(
+      t("基础 URL（可选）"),
+      input("base_url", "url", b.base_url || ""),
+    );
+    statusField.hidden = agent;
+    baseField.hidden = agent;
     const syncKind = () => {
       const remote = kindSel.value === "remote";
       addrField.hidden = !remote;
@@ -1019,7 +1295,7 @@ function buildBackendsTab(backendsList) {
         const payload = {
           id,
           name: val(d, "name"),
-          kind: val(d, "kind"),
+          kind: agent ? "agent" : val(d, "kind"),
           state: val(d, "status"),
           address: val(d, "address"),
           base_url: val(d, "base_url"),
@@ -1052,19 +1328,13 @@ function buildBackendsTab(backendsList) {
           }),
         ),
         field(t("后端类型"), kindSel),
-        field(
-          t("状态"),
-          select(
-            "status",
-            [
-              ["online", t("在线")],
-              ["offline", t("离线")],
-              ["degraded", t("服务受限")],
-            ],
-            b.state || "online",
-          ),
-        ),
+        statusField,
       ),
+      agent &&
+        note(
+          t("反向后端的在线状态由连接自动维护；保存后名称、并发与检测目标会经隧道下发到执行机器。"),
+          "plain",
+        ),
       el("div", { class: "field-grid" }, addrField, tokenField),
       clearToken,
       el(
@@ -1077,23 +1347,29 @@ function buildBackendsTab(backendsList) {
             max: 32,
           }),
         ),
-        field(t("基础 URL（可选）"), input("base_url", "url", b.base_url || "")),
+        baseField,
       ),
-      fold(
-        t("专属检测目标 JSON（留空则沿用全局检测目标）"),
-        el(
-          "textarea",
-          {
-            name: "targets",
-            class: "code",
-            rows: 5,
-            spellcheck: false,
-            placeholder:
-              '[{"purpose":"latency","url":"https://your-target.example/ping"}]',
-          },
-          b.targets?.length ? JSON.stringify(b.targets, null, 2) : "",
-        ),
-      ),
+      (() => {
+        const targetsFold = fold(
+          agent
+            ? t("检测目标 JSON（反向后端需配置后才能执行依赖目标的检测）")
+            : t("专属检测目标 JSON（留空则沿用全局检测目标）"),
+          el(
+            "textarea",
+            {
+              name: "targets",
+              class: "code",
+              rows: 5,
+              spellcheck: false,
+              placeholder:
+                '[{"purpose":"latency","url":"https://your-target.example/ping"}]',
+            },
+            b.targets?.length ? JSON.stringify(b.targets, null, 2) : "",
+          ),
+        );
+        if (agent && !b.targets?.length) targetsFold.open = true;
+        return targetsFold;
+      })(),
       el(
         "div",
         { class: "actions" },
@@ -1113,85 +1389,145 @@ function buildBackendsTab(backendsList) {
   }
   renderForm();
 
+  const listHost = el("div", { class: "flow" });
+  const agentPanel = buildAgentEnrollment(signal);
+
+  function backendRow(b) {
+    const agent = b.kind === "agent";
+    const kindLabel = agent
+      ? t("反向执行")
+      : b.kind === "local"
+        ? t("本机执行")
+        : t("远端执行");
+    const sub = agent
+      ? [
+          kindLabel,
+          !(new Date(b.last_seen).getFullYear() > 2000)
+            ? t("尚未连接")
+            : b.state === "online"
+              ? t("已连接，自 {0}", shortDate(b.last_seen))
+              : t("最后连接 {0}", shortDate(b.last_seen)),
+          b.version && t("版本 {0}", b.version),
+          b.platform,
+          b.targets?.length ? t("{0} 个目标", b.targets.length) : null,
+        ]
+      : [
+          kindLabel,
+          b.address || b.id,
+          b.targets?.length ? t("{0} 个目标", b.targets.length) : null,
+        ];
+    return listRow(
+      {
+        icon: "server",
+        tone: tone(b.state),
+        text: [
+          b.name || b.id,
+          agent && [" ", el("span", { class: "chip info" }, t("反向"))],
+          agent &&
+            b.targets_missing && [
+              " ",
+              el(
+                "span",
+                {
+                  class: "chip warn",
+                  title: t("尚未配置检测目标，只能执行不依赖目标的检测项。请编辑后端补充目标。"),
+                },
+                icon("alert"),
+                t("未配置检测目标"),
+              ),
+            ],
+        ],
+      },
+      sub.filter(Boolean).join(" · "),
+      badge(b.state),
+      btn(
+        t("探活"),
+        async () => {
+          const res = await post("/v1/admin/backends/" + enc(b.id) + "/probe");
+          if (res.error) show(t("探活失败：{0}", res.error), true);
+          else show(t("后端在线 · 响应耗时 {0} ms", res.latency_ms ?? 0));
+          reload();
+        },
+        "secondary btn-sm",
+        "activity",
+      ),
+      btn(
+        t("编辑"),
+        () => {
+          editing = b;
+          renderForm();
+          formHost.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        },
+        "ghost btn-sm",
+        "edit",
+      ),
+      btn(
+        t("删除"),
+        async () => {
+          if (
+            !(await confirmDialog({
+              title: t("删除执行后端"),
+              message: agent
+                ? t(
+                    "确定删除反向后端「{0}」？其凭据会被吊销并立即断开，执行机器需使用新命令才能再次接入。已有历史报告不会丢失。",
+                    b.name || b.id,
+                  )
+                : t("确定删除后端「{0}」？已有历史报告不会丢失。", b.name || b.id),
+              confirmText: t("确认删除"),
+              danger: true,
+            }))
+          )
+            return;
+          await del("/v1/admin/backends/" + enc(b.id));
+          show(t("后端已删除。"));
+          reload();
+        },
+        "ghost btn-sm",
+        "trash",
+      ),
+    );
+  }
+
+  function renderList() {
+    listHost.replaceChildren(
+      backendsList.length
+        ? el("div", { class: "list" }, backendsList.map(backendRow))
+        : empty(t("暂无后端。")),
+    );
+  }
+  renderList();
+
+  // Reverse backends go online and offline on their own; poll while this tab
+  // is shown so connection state and used codes appear without a reload.
+  const timer = setInterval(async () => {
+    if (signal?.aborted || !listHost.isConnected) {
+      clearInterval(timer);
+      return;
+    }
+    if (document.hidden) return;
+    try {
+      const res = await api("/v1/admin/backends", { signal });
+      if (!listHost.isConnected) return;
+      backendsList.splice(0, backendsList.length, ...(res?.backends || []));
+      renderList();
+      await agentPanel.refresh();
+    } catch {}
+  }, AGENT_REFRESH_MS);
+
   return [
     panel(
       null,
       sectionHead(
         [t("执行后端"), "server"],
-        t("支持本机同进程执行器与多地远端 Worker，可随时一键探活或在线编辑。"),
+        t("支持本机同进程执行器、多地远端 Worker 与主动连接的反向后端，可随时一键探活或在线编辑。"),
+        btn(t("添加反向后端"), agentPanel.open, "secondary btn-sm", "plus"),
       ),
-      backendsList.length
-        ? el(
-            "div",
-            { class: "list" },
-            backendsList.map((b) =>
-              listRow(
-                {
-                  icon: "server",
-                  tone: tone(b.state),
-                  text: b.name || b.id,
-                },
-                [
-                  b.kind === "local" ? t("本机执行") : t("远端执行"),
-                  b.address || b.id,
-                  b.targets?.length ? t("{0} 个目标", b.targets.length) : null,
-                ]
-                  .filter(Boolean)
-                  .join(" · "),
-                badge(b.state),
-                btn(
-                  t("探活"),
-                  async () => {
-                    const res = await post(
-                      "/v1/admin/backends/" + enc(b.id) + "/probe",
-                    );
-                    if (res.error) show(t("探活失败：{0}", res.error), true);
-                    else
-                      show(
-                        t("后端在线 · 响应耗时 {0} ms", res.latency_ms ?? 0),
-                      );
-                    reload();
-                  },
-                  "secondary btn-sm",
-                  "activity",
-                ),
-                btn(
-                  t("编辑"),
-                  () => {
-                    editing = b;
-                    renderForm();
-                    formHost.scrollIntoView({ behavior: "smooth", block: "nearest" });
-                  },
-                  "ghost btn-sm",
-                  "edit",
-                ),
-                btn(
-                  t("删除"),
-                  async () => {
-                    if (
-                      !(await confirmDialog({
-                        title: t("删除执行后端"),
-                        message: t("确定删除后端「{0}」？已有历史报告不会丢失。", b.name || b.id),
-                        confirmText: t("确认删除"),
-                        danger: true,
-                      }))
-                    )
-                      return;
-                    await del("/v1/admin/backends/" + enc(b.id));
-                    show(t("后端已删除。"));
-                    reload();
-                  },
-                  "ghost btn-sm",
-                  "trash",
-                ),
-              ),
-            ),
-          )
-        : empty(t("暂无后端。")),
+      listHost,
       el("hr", { class: "divider" }),
       el("h3", { class: "sub-heading" }, t("注册或更新后端")),
       formHost,
     ),
+    agentPanel.node,
   ];
 }
 
@@ -1857,7 +2193,7 @@ export async function administration(signal, initialTab = "") {
         nodes = buildTargetsTab(settingsData);
         break;
       case "backends":
-        nodes = buildBackendsTab(bs);
+        nodes = buildBackendsTab(bs, signal);
         break;
       case "telegram":
         nodes = buildTelegramTab(settingsData);

@@ -81,6 +81,126 @@ async function verifyProxyAndDiscard(page, rule) {
   );
   await other.close();
 }
+// Reverse backend onboarding: address validation, one-time commands, enrollment
+// picked up by the 10 s refresh, agent row labels, and code revocation.
+async function verifyAgentOnboarding(page) {
+  const base = process.argv[2];
+  await page.goto(base + "/#admin/backends");
+  await page.getByRole("heading", { name: "反向后端接入" }).waitFor();
+  await page.getByRole("button", { name: "添加反向后端" }).click();
+  const server = page.getByLabel("控制端地址");
+  assert.equal(await server.inputValue(), new URL(base).origin);
+  // The fixture is served over http, so the plaintext warning is shown.
+  await page.getByText(/明文传输/).waitFor();
+  let created = 0;
+  const countCreate = (r) => {
+    if (r.method() === "POST" && r.url().endsWith("/v1/admin/agent-enrollments"))
+      created++;
+  };
+  page.on("request", countCreate);
+  for (const bad of ["ftp://shione.example", "shione.example", "https://a.example/?x=1"]) {
+    await server.fill(bad);
+    await page.locator("#content .note.bad").filter({ hasText: "绝对地址" }).waitFor();
+    await page.getByRole("button", { name: "生成接入命令" }).click();
+    await page.getByRole("alert").filter({ hasText: "绝对地址" }).waitFor();
+  }
+  assert.equal(created, 0);
+  await server.fill("https://shione.example/base/");
+  assert.equal(await page.getByText(/明文传输/).count(), 0);
+  const generate = async (name, ttl) => {
+    await page.getByLabel(/^名称/).fill(name);
+    await page.getByLabel("注册码有效期").selectOption(ttl);
+    const response = page.waitForResponse(
+      (r) => r.url().endsWith("/v1/admin/agent-enrollments") && r.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "生成接入命令" }).click();
+    const issued = await (await response).json();
+    assert.match(issued.code, /^shn_/);
+    await page.getByText(/注册码只显示一次/).waitFor();
+    return issued;
+  };
+  const issued = await generate("家里的执行机", "168");
+  if (process.env.TIDEECHO_SCREENSHOT_DIR)
+    await page.screenshot({
+      path: path.join(process.env.TIDEECHO_SCREENSHOT_DIR, "admin-agent.png"),
+      fullPage: true,
+    });
+  page.off("request", countCreate);
+  assert.equal(created, 1);
+  const blocks = page.locator(".agent-result pre");
+  const docker = await blocks.nth(0).innerText();
+  const shell = await blocks.nth(1).innerText();
+  const image = "ghcr.io/sakullla/shione:latest";
+  assert.equal(
+    docker,
+    `docker run --rm -v shione-agent:/var/lib/shione ${image} agent enroll --server 'https://shione.example/base' --code '${issued.code}' && docker run -d --name shione-agent --init --restart unless-stopped -v shione-agent:/var/lib/shione ${image} agent run`,
+  );
+  assert.equal(
+    shell,
+    `curl -fsSL 'https://shione.example/base/install/agent.sh' | sudo sh -s -- --server 'https://shione.example/base' --code '${issued.code}'`,
+  );
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });
+  await page
+    .locator(".agent-result")
+    .getByRole("button", { name: "复制命令" })
+    .nth(1)
+    .click();
+  await page.locator("#notice").filter({ hasText: "已复制 Shell 命令" }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), shell);
+  const pending = page.locator(".list-row").filter({ hasText: "家里的执行机" });
+  await pending.getByText(/有效期至/).waitFor();
+  assert(!(await page.locator(".list").allInnerTexts()).join("\n").includes(issued.code));
+
+  // An agent redeems the code; the open page picks the backend up by itself.
+  const enrolled = await page.request.post(base + "/v1/agent/enroll", {
+    headers: { Authorization: "Enrollment " + issued.code },
+    data: { hostname: "nas", version: "v9.9.9", platform: "linux/arm64" },
+  });
+  assert.equal(enrolled.status(), 200, await enrolled.text());
+  const backendID = (await enrolled.json()).backend_id;
+  const row = page
+    .locator(".list-row")
+    .filter({ hasText: "家里的执行机" })
+    .filter({ hasText: "反向执行" });
+  await row.waitFor({ timeout: 25000 });
+  await row.getByText("反向", { exact: true }).waitFor();
+  await row.getByText(/尚未连接 · 版本 v9\.9\.9 · linux\/arm64/).waitFor();
+  await row.getByText("离线", { exact: true }).waitFor();
+  if (process.env.TIDEECHO_SCREENSHOT_DIR)
+    await page.screenshot({
+      path: path.join(process.env.TIDEECHO_SCREENSHOT_DIR, "admin-agent-row.png"),
+      fullPage: true,
+    });
+  const view = (await (await page.request.get(base + "/v1/admin/backends")).json()).backends.find(
+    (b) => b.id === backendID,
+  );
+  assert.equal(view.kind, "agent");
+  assert.equal(await row.getByText("未配置检测目标").count(), view.targets_missing ? 1 : 0);
+  // The used code leaves the unused list and its commands are withdrawn.
+  assert.equal(await page.locator(".agent-result pre").count(), 0);
+  assert.equal(await page.locator(".list-row").filter({ hasText: "有效期至" }).count(), 0);
+
+  // An agent without targets is flagged.
+  await row.getByRole("button", { name: "编辑" }).click();
+  assert(await page.locator("select[name=kind]").isDisabled());
+  await page.locator("textarea[name=targets]").fill("");
+  await page.getByRole("button", { name: "保存修改" }).click();
+  await page
+    .locator(".list-row")
+    .filter({ hasText: "家里的执行机" })
+    .getByText("未配置检测目标")
+    .waitFor();
+
+  await page.getByRole("button", { name: "添加反向后端" }).click();
+  await page.getByLabel("控制端地址").fill("https://shione.example");
+  await generate("待撤销的码", "1");
+  const revocable = page.locator(".list-row").filter({ hasText: "待撤销的码" });
+  await revocable.getByRole("button", { name: "撤销" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "确认撤销" }).click();
+  await revocable.waitFor({ state: "detached" });
+  await page.getByText("暂无未使用的注册码。").waitFor();
+  assert.equal(await page.locator(".agent-result pre").count(), 0);
+}
 (async () => {
   const browser = await chromium.launch({
     headless: true,
@@ -227,12 +347,17 @@ async function verifyProxyAndDiscard(page, rule) {
     await openNav(page, "账号设置");
     await page.getByRole("heading", { name: "登录身份" }).waitFor();
     await openNav(page, "管理");
+    // Administration opens on its first tab; group allocation is under accounts.
+    await page.getByRole("tab", { name: /账号与群组/ }).click();
     await page.getByRole("heading", { name: "群资源分配" }).waitFor();
     await page.getByRole("link", { name: "工作台", exact: true }).click();
     await page.getByRole("heading", { name: "检测工作台" }).waitFor();
     await save("mobile-home");
     await page.goto(taskURL);
     await page.getByRole("heading", { name: "节点观测" }).waitFor();
+    await page.setViewportSize({ width: 1360, height: 850 });
+    await verifyAgentOnboarding(page);
+    await page.setViewportSize({ width: 390, height: 844 });
     await openNav(page, "账号设置");
     await page.getByRole("button", { name: "退出当前会话" }).click();
     await page.getByRole("heading", { name: "登录汐音" }).waitFor();
@@ -353,7 +478,7 @@ async function verifyProxyAndDiscard(page, rule) {
     assert.deepEqual(comparison, ["2 ms", "节点无法唯一匹配"]);
     await second.close();
     console.log(
-      "PASS independent Chrome desktop/mobile: login, task preview and confirm, rule, completed report, usage, account, management, history, logout; signed Mini App fixture, cross-account denial, group billing, zero-value and ambiguous-node report comparisons",
+      "PASS independent Chrome desktop/mobile: login, task preview and confirm, rule, completed report, usage, account, management, history, reverse backend onboarding, logout; signed Mini App fixture, cross-account denial, group billing, zero-value and ambiguous-node report comparisons",
     );
   } finally {
     await browser.close();

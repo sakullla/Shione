@@ -1285,6 +1285,16 @@ button[aria-busy="true"]::after {
   border-color: var(--bad-line);
   color: var(--bad-ink);
 }
+.chip.info {
+  background: var(--info-soft);
+  border-color: var(--info-line);
+  color: var(--info-ink);
+}
+.list-row .row-text > span > .chip {
+  margin-left: 2px;
+  vertical-align: 1px;
+  font-weight: 560;
+}
 .chips {
   display: flex;
   flex-wrap: wrap;
@@ -3441,6 +3451,11 @@ form.quick-launch input[type="text"],
   line-height: 1.55;
   overflow-x: auto;
   color: var(--ink);
+}
+/* Long one-line shell commands wrap so the whole command stays visible. */
+.code-block.wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* Accessible confirmation modal */
