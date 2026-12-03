@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -339,4 +340,100 @@ func TestQuotaHTTPAccessAndValidation(t *testing.T) {
 func jsonString(s string) string {
 	raw, _ := json.Marshal(s)
 	return string(raw)
+}
+
+func TestDeletedBackendLeavesGroupUsable(t *testing.T) {
+	f := newQuotaFixture(t)
+	group := "-100778"
+	if _, err := f.c.AllocateGroup(f.ctx, "root", GroupAllocation{ID: group, Name: "G", Enabled: true, Backends: []string{"A", "B"}, Limits: GroupLimits{-1, -1, -1}}); err != nil {
+		t.Fatal(err)
+	}
+	f.c.SetGroupMemberVerifier(func(context.Context, string, string) (GroupMembership, error) {
+		return GroupMembership{Member: true}, nil
+	})
+	if _, err := f.c.Usage(f.ctx, "101", group); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.c.DeleteBackend(f.ctx, "root", "A"); err != nil {
+		t.Fatal(err)
+	}
+	g, err := f.c.Group(f.ctx, group)
+	if err != nil || !slices.Equal(g.Backends, []string{"B"}) || !slices.Equal(g.Policy.Backends, []string{"B"}) {
+		t.Fatalf("group after delete %+v %v", g, err)
+	}
+	u, err := f.c.Usage(f.ctx, "101", group)
+	if err != nil || len(u.Backends) != 1 || u.Backends[0].ID != "B" {
+		t.Fatalf("member usage after delete %+v %v", u, err)
+	}
+	scoped, err := f.c.ScopedBackends(f.ctx, "101", group)
+	if err != nil || len(scoped) != 1 || scoped[0].ID != "B" {
+		t.Fatalf("scoped backends %+v %v", scoped, err)
+	}
+	if _, err = f.c.Preview(f.ctx, "101", PreviewRequest{GroupID: group, Input: yamlInput(), Backends: []string{"B"}, Items: []string{engine.ItemTCPPing}}); err != nil {
+		t.Fatalf("preview after delete: %v", err)
+	}
+
+	// A grant written before deletion pruned groups still names the backend;
+	// the usage view skips it instead of failing.
+	if _, err = f.c.store.db.Exec("UPDATE group_grants SET policy=json_set(policy,'$.backends',json('[\"A\",\"B\"]')) WHERE group_id=?", group); err != nil {
+		t.Fatal(err)
+	}
+	u, err = f.c.Usage(f.ctx, "101", group)
+	if err != nil || len(u.Backends) != 1 || u.Backends[0].ID != "B" {
+		t.Fatalf("legacy grant usage %+v %v", u, err)
+	}
+}
+
+func TestCleanupMatchesLiveBackendUsageWithoutCaps(t *testing.T) {
+	f := newQuotaFixture(t)
+	st, err := f.download("alice", "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.c.DispatchTask(f.ctx, st.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	// A legacy task confirmed before per-backend caps counts for no backend.
+	if _, err = f.c.store.db.Exec("UPDATE task_budget SET caps='{}' WHERE task_id=?", st.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	before, err := f.c.Usage(f.ctx, "root", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.c.DeleteTask(f.ctx, "alice", st.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	after, err := f.c.Usage(f.ctx, "root", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, a := backendRow(t, before, "A"), backendRow(t, after, "A")
+	if *a.TotalUsed != *b.TotalUsed || a.TotalUsed.Tasks != 0 || a.TotalUsed.DownloadBytes != 0 {
+		t.Fatalf("backend usage changed by cleanup %+v -> %+v", *b.TotalUsed, *a.TotalUsed)
+	}
+	alice, _ := f.c.Usage(f.ctx, "alice", "")
+	if alice.Used.Tasks != 1 {
+		t.Fatalf("space total lost %+v", alice.Used)
+	}
+}
+
+func TestGroupOverallQuotaKeepsStricterPolicy(t *testing.T) {
+	f := newQuotaFixture(t)
+	group := "-100779"
+	if _, err := f.c.AllocateGroup(f.ctx, "root", GroupAllocation{ID: group, Name: "G", Enabled: true, Backends: []string{"A", "B"}, Limits: GroupLimits{-1, -1, -1}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.c.ConfigureGroup(f.ctx, "root", group, GroupPolicy{Enabled: true, Backends: []string{"A"}, Limits: GroupLimits{Tasks: 3, UploadBytes: -1, DownloadBytes: 50}}); err != nil {
+		t.Fatal(err)
+	}
+	f.setQuota(t, "g:"+group, "", GroupLimits{Tasks: 10, UploadBytes: 7, DownloadBytes: 20})
+	g, err := f.c.Group(f.ctx, group)
+	if err != nil || g.Limits != (GroupLimits{10, 7, 20}) || g.Policy.Limits != (GroupLimits{3, 7, 20}) || !slices.Equal(g.Policy.Backends, []string{"A"}) || !g.Policy.Enabled {
+		t.Fatalf("group %+v %v", g, err)
+	}
+	f.setQuota(t, "g:"+group, "", GroupLimits{Tasks: 2, UploadBytes: -1, DownloadBytes: -1})
+	if g, err = f.c.Group(f.ctx, group); err != nil || g.Limits != (GroupLimits{2, -1, -1}) || g.Policy.Limits != (GroupLimits{2, 7, 20}) {
+		t.Fatalf("group shrink %+v %v", g, err)
+	}
 }

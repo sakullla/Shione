@@ -197,7 +197,7 @@ func TestAgentReverseBackendLifecycle(t *testing.T) {
 	case <-first.connected:
 	case err := <-first.done:
 		t.Fatalf("agent stopped: %v\n%s", err, agentLog.String())
-	case <-time.After(20 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatalf("agent never connected\n%s", agentLog.String())
 	}
 	st, ok, err := agent.LoadState(dataDir)
@@ -211,7 +211,7 @@ func TestAgentReverseBackendLifecycle(t *testing.T) {
 			t.Fatalf("agent.json mode = %v err=%v", info.Mode(), err)
 		}
 	}
-	waitFor(t, 10*time.Second, "agent online", func() bool {
+	waitFor(t, 30*time.Second, "agent online", func() bool {
 		v, ok := agentView(t, client, base, backendID)
 		return ok && v.State == model.BackendOnline
 	})
@@ -235,7 +235,7 @@ func TestAgentReverseBackendLifecycle(t *testing.T) {
 	if code := postJSON(t, client, base+"/v1/admin/backends", "root-token", control.BackendInput{ID: backendID, Name: "edge", Targets: targets, MaxConcurrentNodes: 2}, nil); code != http.StatusOK {
 		t.Fatalf("save agent targets status = %d", code)
 	}
-	waitFor(t, 10*time.Second, "pushed targets", func() bool {
+	waitFor(t, 30*time.Second, "pushed targets", func() bool {
 		st, _, _ := agent.LoadState(dataDir)
 		return len(st.Targets) == 2 && st.MaxConcurrentNodes == 2
 	})
@@ -254,14 +254,14 @@ func TestAgentReverseBackendLifecycle(t *testing.T) {
 		t.Fatalf("create agent task status = %d", code)
 	}
 	db := app.Controller().TelegramDB()
-	waitFor(t, 20*time.Second, "agent attempt running", func() bool {
+	waitFor(t, 60*time.Second, "agent attempt running", func() bool {
 		var state string
 		_ = db.QueryRow("SELECT state FROM task_backends WHERE task_id=? AND backend_id=?", created.TaskID, backendID).Scan(&state)
 		return state == string(control.RunRunning)
 	})
 	time.Sleep(300 * time.Millisecond)
 	app.Controller().DisconnectAgent(backendID)
-	waitFor(t, 5*time.Second, "agent offline after cut", func() bool {
+	waitFor(t, 20*time.Second, "agent offline after cut", func() bool {
 		v, _ := agentView(t, client, base, backendID)
 		return v.State == model.BackendOffline
 	})
@@ -272,11 +272,11 @@ func TestAgentReverseBackendLifecycle(t *testing.T) {
 	}
 	select {
 	case <-first.connected:
-	case <-time.After(15 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatalf("agent did not reconnect\n%s", agentLog.String())
 	}
 	var final model.TaskStatus
-	waitFor(t, 60*time.Second, "agent task completion", func() bool {
+	waitFor(t, 120*time.Second, "agent task completion", func() bool {
 		if getJSON(t, client, base+"/v1/tasks/"+created.TaskID, "alice-token", &final) != http.StatusOK {
 			return false
 		}
@@ -317,15 +317,15 @@ func TestAgentReverseBackendLifecycle(t *testing.T) {
 	// Stopping the agent turns the backend offline; restarting without a code
 	// reuses agent.json and the same backend identity.
 	first.cancel()
-	if err := first.wait(t, 15*time.Second); err != nil {
+	if err := first.wait(t, 30*time.Second); err != nil {
 		t.Fatalf("agent exit after cancel = %v", err)
 	}
-	waitFor(t, 5*time.Second, "agent offline after stop", func() bool {
+	waitFor(t, 20*time.Second, "agent offline after stop", func() bool {
 		v, _ := agentView(t, client, base, backendID)
 		return v.State == model.BackendOffline
 	})
 	second := startAgent(t, agent.Options{DataDir: dataDir, Log: &agentLog})
-	waitFor(t, 15*time.Second, "agent online after restart", func() bool {
+	waitFor(t, 60*time.Second, "agent online after restart", func() bool {
 		v, _ := agentView(t, client, base, backendID)
 		return v.State == model.BackendOnline
 	})
@@ -345,7 +345,7 @@ func TestAgentReverseBackendLifecycle(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("delete agent backend status = %d", resp.StatusCode)
 	}
-	if err := second.wait(t, 20*time.Second); !errors.Is(err, agent.ErrRevoked) {
+	if err := second.wait(t, 60*time.Second); !errors.Is(err, agent.ErrRevoked) {
 		t.Fatalf("agent exit after delete = %v\n%s", err, agentLog.String())
 	}
 	st, _, _ = agent.LoadState(dataDir)

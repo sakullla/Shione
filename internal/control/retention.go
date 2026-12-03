@@ -411,16 +411,17 @@ func rollupAndDeleteTaskTx(ctx context.Context, tx *sql.Tx, taskID string) error
 }
 
 // archiveBackendUsageTx splits a task's usage by backend so backend quotas
-// keep counting it after the task is deleted. Every selected backend counts the
-// task once when it started; bytes come from that backend's attempts. The
-// row with an empty backend_id written by the caller stays the space total.
+// keep counting it after the task is deleted. It follows readBackendUsage
+// exactly: only the backends frozen in task_budget.caps are counted, each once
+// when the task started, with bytes from that backend's attempts; so cleanup
+// never changes backend usage. The row with an empty backend_id written by the
+// caller stays the space total.
 func archiveBackendUsageTx(ctx context.Context, tx *sql.Tx, taskID, period, groupID, userID string, started int64) error {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT k.backend, coalesce(sum(a.up),0), coalesce(sum(a.down),0)
-		FROM (SELECT j.key AS backend FROM task_budget b, json_each(CASE WHEN json_valid(b.caps) THEN b.caps ELSE '{}' END) j WHERE b.task_id = ?
-		      UNION SELECT backend FROM attempt_usage WHERE task_id = ?) k
+		FROM (SELECT DISTINCT j.key AS backend FROM task_budget b, json_each(CASE WHEN json_valid(b.caps) THEN b.caps ELSE '{}' END) j WHERE b.task_id = ?) k
 		LEFT JOIN attempt_usage a ON a.task_id = ? AND a.backend = k.backend
-		GROUP BY k.backend`, taskID, taskID, taskID)
+		GROUP BY k.backend`, taskID, taskID)
 	if err != nil {
 		return err
 	}

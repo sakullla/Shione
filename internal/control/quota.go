@@ -338,7 +338,12 @@ func (c *Controller) usageBackends(ctx context.Context, actor, group string, g G
 	if group == "" {
 		backends, err = c.backendViewsFor(ctx, nil)
 	} else if len(g.Policy.Backends) > 0 {
-		backends, err = c.backendViewsFor(ctx, g.Policy.Backends)
+		// Older rows may still name a backend deleted before deletion pruned
+		// group grants; it has no quota to show, so skip it.
+		var live []string
+		if live, err = c.existingBackendIDs(g.Policy.Backends); err == nil && len(live) > 0 {
+			backends, err = c.backendViewsFor(ctx, live)
+		}
 	}
 	if err != nil {
 		return nil, admin, err
@@ -423,8 +428,9 @@ func (c *Controller) SetQuota(ctx context.Context, admin string, in QuotaInput) 
 		if err != nil {
 			return QuotaInput{}, err
 		}
+		// The policy keeps any stricter limits the group admin chose.
 		g.GroupAllocation.Limits = in.Limits
-		g.Policy.Limits = in.Limits
+		g.Policy = constrained(g.Policy, g.GroupAllocation)
 		a, err := json.Marshal(g.GroupAllocation)
 		if err != nil {
 			return QuotaInput{}, err
@@ -462,6 +468,87 @@ func (c *Controller) SetQuota(ctx context.Context, admin string, in QuotaInput) 
 		return QuotaInput{}, err
 	}
 	return in, tx.Commit()
+}
+
+// existingBackendIDs returns the ids that still name a stored backend, in
+// their original order.
+func (c *Controller) existingBackendIDs(ids []string) ([]string, error) {
+	list, err := c.store.listBackends()
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]bool, len(list))
+	for _, b := range list {
+		known[b.ID] = true
+	}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if known[id] {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+// pruneGroupBackendTx removes a deleted backend from every group allocation
+// and policy so group views and submissions never reference it.
+func pruneGroupBackendTx(ctx context.Context, tx *sql.Tx, id string) error {
+	rows, err := tx.QueryContext(ctx, "SELECT group_id,allocation,policy FROM group_grants")
+	if err != nil {
+		return err
+	}
+	type grant struct{ id, allocation, policy string }
+	var grants []grant
+	for rows.Next() {
+		var g grant
+		if err = rows.Scan(&g.id, &g.allocation, &g.policy); err != nil {
+			rows.Close()
+			return err
+		}
+		grants = append(grants, g)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	drop := func(list []string) ([]string, bool) {
+		out := make([]string, 0, len(list))
+		for _, b := range list {
+			if b != id {
+				out = append(out, b)
+			}
+		}
+		return out, len(out) != len(list)
+	}
+	for _, g := range grants {
+		var a GroupAllocation
+		var p GroupPolicy
+		if err = json.Unmarshal([]byte(g.allocation), &a); err != nil {
+			return err
+		}
+		if err = json.Unmarshal([]byte(g.policy), &p); err != nil {
+			return err
+		}
+		var changedA, changedP bool
+		a.Backends, changedA = drop(a.Backends)
+		p.Backends, changedP = drop(p.Backends)
+		if !changedA && !changedP {
+			continue
+		}
+		rawA, err := json.Marshal(a)
+		if err != nil {
+			return err
+		}
+		rawP, err := json.Marshal(p)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE group_grants SET allocation=?,policy=? WHERE group_id=?", string(rawA), string(rawP), g.id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // moveBackendQuotas carries a merged identity's per-backend quotas to the

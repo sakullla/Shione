@@ -438,6 +438,48 @@ func loadLostAttemptFacts(t *testing.T, c *Controller, id, bid string) lostAttem
 	return f
 }
 
+// expireStoredDeadline rewrites the durable request deadline of every
+// attempt of a backend run, standing in for the wall clock passing it.
+func expireStoredDeadline(t *testing.T, c *Controller, id, bid string, at time.Time) {
+	t.Helper()
+	rows, err := c.store.db.Query("SELECT attempt,request FROM attempt_dispatch WHERE task_id=? AND backend=?", id, bid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type stored struct {
+		attempt int
+		request []byte
+	}
+	var all []stored
+	for rows.Next() {
+		var s stored
+		if err = rows.Scan(&s.attempt, &s.request); err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, s)
+	}
+	rows.Close()
+	if len(all) == 0 {
+		t.Fatal("no stored dispatch request to expire")
+	}
+	for _, s := range all {
+		var fields map[string]json.RawMessage
+		if err = json.Unmarshal(s.request, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if fields["deadline"], err = json.Marshal(at); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = c.store.db.Exec("UPDATE attempt_dispatch SET request=? WHERE task_id=? AND backend=? AND attempt=?", raw, id, bid, s.attempt); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // TestLostAgentAttemptEndsWithExplicitFailure covers attempts whose agent
 // can no longer report: the tunnel never returns, the agent crashed and
 // reports the attempt interrupted, or the backend was deleted. Each one stays
@@ -496,7 +538,10 @@ func TestLostAgentAttemptEndsWithExplicitFailure(t *testing.T) {
 			env.setupUsers("alice")
 			c := env.ctrl
 			ctx := context.Background()
-			c.cfg.TaskTimeout = 600 * time.Millisecond
+			// A long deadline keeps the "before the deadline" checks independent
+			// of machine load; the test then moves the stored deadline into the
+			// past instead of sleeping through it.
+			c.cfg.TaskTimeout = time.Minute
 			c.cfg.AgentAttemptGrace = 300 * time.Millisecond
 			targets := []engine.Target{{Purpose: "latency", URL: "http://127.0.0.1:9"}, {Purpose: "download", URL: "http://127.0.0.1:9/f", SizeBytes: 1024}}
 			var bid string
@@ -544,8 +589,7 @@ func TestLostAgentAttemptEndsWithExplicitFailure(t *testing.T) {
 					t.Fatalf("after cancel: %+v", f)
 				}
 			}
-			_, req := stub.snapshot()
-			time.Sleep(time.Until(req.Deadline.Add(c.cfg.AgentAttemptGrace)) + 50*time.Millisecond)
+			expireStoredDeadline(t, c, st.TaskID, bid, time.Now().Add(-c.cfg.AgentAttemptGrace-time.Second))
 			for i := 0; i < 2; i++ {
 				if err = c.Recover(ctx); err != nil {
 					t.Fatal(err)
