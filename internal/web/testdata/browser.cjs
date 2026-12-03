@@ -93,6 +93,31 @@ async function verifyAgentOnboarding(page) {
     return ["v1.2.3", "v1.2.3-rc.1", "dev", "", "v1.2.3-4-gabc1234", "v1.2.3-dirty", "1.2.3", "main"].map(agentImageTag);
   });
   assert.deepEqual(tags, ["v1.2.3", "v1.2.3-rc.1", "latest", "latest", "latest", "latest", "latest", "latest"]);
+  // Target keys match regardless of case and separators; strict mode rejects
+  // unknown keys instead of dropping them.
+  const mapped = await page.evaluate(async () => {
+    const { toBackendTarget } = await import("/assets/settings.js");
+    const strictErr = (x) => {
+      try {
+        toBackendTarget(x, true);
+        return "";
+      } catch (e) {
+        return e.message;
+      }
+    };
+    return {
+      camel: toBackendTarget({ purpose: "download", Url: "https://d.example/x", sizeBytes: 5, itemId: "a", "http-header": "H: v" }, true),
+      snake: toBackendTarget({ purpose: "download", url: "https://d.example/x", size_bytes: 5 }, true),
+      unknown: strictErr({ purpose: "latency", url: "https://d.example/", size: 5 }),
+      scalar: strictErr("x"),
+      lenient: toBackendTarget({ purpose: "latency", extra: 1 }),
+    };
+  });
+  assert.deepEqual(mapped.camel, { Purpose: "download", URL: "https://d.example/x", SizeBytes: 5, ItemID: "a", HTTPHeader: "H: v" });
+  assert.deepEqual(mapped.snake, { Purpose: "download", URL: "https://d.example/x", SizeBytes: 5 });
+  assert.match(mapped.unknown, /未知字段「size」/);
+  assert.match(mapped.scalar, /JSON 对象/);
+  assert.deepEqual(mapped.lenient, { Purpose: "latency" });
   await page.getByRole("button", { name: "添加反向后端" }).click();
   const server = page.getByLabel("控制端地址");
   assert.equal(await server.inputValue(), new URL(base).origin);
@@ -197,7 +222,14 @@ async function verifyAgentOnboarding(page) {
   await row.getByRole("button", { name: "编辑" }).click();
   assert(await page.locator("select[name=kind]").isDisabled());
   await page.locator("textarea[name=targets]").fill("");
+  // Wait for the save to finish: it resets the form, which would otherwise
+  // detach the next edit form opened below.
+  const cleared = page.waitForResponse(
+    (r) => r.url().endsWith("/v1/admin/backends") && r.request().method() === "POST",
+  );
   await page.getByRole("button", { name: "保存修改" }).click();
+  assert.equal((await cleared).status(), 200);
+  await page.getByRole("button", { name: "保存后端" }).waitFor();
   await page
     .locator(".list-row")
     .filter({ hasText: "家里的执行机" })
@@ -247,6 +279,27 @@ async function verifyAgentOnboarding(page) {
     (b) => b.id === backendID,
   );
   assert.deepEqual(again.targets, stored);
+  // The edit form says shared targets only seed a reverse backend once, and
+  // an unknown target key is rejected with its name instead of being dropped.
+  await row.getByRole("button", { name: "编辑" }).click();
+  await page
+    .locator("#content form .note")
+    .filter({ hasText: "之后修改全局检测目标不会同步到已注册的反向后端" })
+    .waitFor();
+  const keptTargets = await targetsArea.inputValue();
+  let posted = 0;
+  const countPost = (r) => {
+    if (r.method() === "POST" && r.url().endsWith("/v1/admin/backends")) posted++;
+  };
+  page.on("request", countPost);
+  await page.locator("#content form summary").filter({ hasText: "检测目标 JSON" }).click();
+  await targetsArea.fill('[{"purpose":"latency","url":"https://d.example/","bogus":1}]');
+  await page.getByRole("button", { name: "保存修改" }).click();
+  await page.getByRole("alert").filter({ hasText: "未知字段「bogus」" }).waitFor();
+  page.off("request", countPost);
+  assert.equal(posted, 0);
+  await targetsArea.fill(keptTargets);
+  await page.getByRole("button", { name: "取消编辑" }).click();
 
   await page.getByRole("button", { name: "添加反向后端" }).click();
   await page.getByLabel("控制端地址").fill("https://shione.example");
@@ -261,6 +314,12 @@ async function verifyAgentOnboarding(page) {
   await revocable.waitFor({ state: "detached" });
   await page.getByText("暂无未使用的注册码。").waitFor();
   assert.equal(await page.locator(".agent-result pre").count(), 0);
+  // The shared targets tab warns that changes do not reach enrolled agents.
+  await page.getByRole("tab", { name: /检测目标/ }).click();
+  await page
+    .locator("#content .note")
+    .filter({ hasText: "只在反向后端注册时复制一次" })
+    .waitFor();
 }
 (async () => {
   const browser = await chromium.launch({

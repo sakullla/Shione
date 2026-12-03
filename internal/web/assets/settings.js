@@ -932,6 +932,7 @@ function buildTargetsTab(settingsData) {
     panel(
       null,
       sectionHead([t("已配置的检测目标"), "target"], null, saveAllBtn),
+      note(AGENT_TARGETS_NOTE(), "plain"),
       listBox,
       el("hr", { class: "divider" }),
       el("h3", { class: "sub-heading" }, t("新增或修改目标")),
@@ -999,24 +1000,33 @@ export function agentImageTag(version) {
 // The admin API lists backend targets in the snake_case TargetSpec form, but
 // POST /v1/admin/backends decodes engine.Target (Go field names). Without this
 // mapping size_bytes, item_id and http_header would be dropped on save.
-const TARGET_FIELDS = [
-  ["purpose", "Purpose"],
-  ["url", "URL"],
-  ["size_bytes", "SizeBytes"],
-  ["match", "Match"],
-  ["service", "Service"],
-  ["item_id", "ItemID"],
-  ["http_header", "HTTPHeader"],
-];
-export function toBackendTarget(item) {
-  if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+// Keys match case-insensitively and ignore "_"/"-" (size_bytes, sizeBytes and
+// SizeBytes are the same field). With strict, unknown keys are rejected
+// instead of being silently dropped.
+const TARGET_FIELDS = ["Purpose", "URL", "SizeBytes", "Match", "Service", "ItemID", "HTTPHeader"];
+const targetFieldKey = (k) => String(k).replace(/[_-]/g, "").toLowerCase();
+const TARGET_FIELD_BY_KEY = new Map(TARGET_FIELDS.map((f) => [targetFieldKey(f), f]));
+export function toBackendTarget(item, strict = false) {
+  if (!item || typeof item !== "object" || Array.isArray(item)) {
+    if (strict) throw Error(t("检测目标数组中的每一项都需为 JSON 对象。"));
+    return item;
+  }
   const out = {};
-  for (const [snake, goName] of TARGET_FIELDS) {
-    const v = item[snake] ?? item[goName];
-    if (v !== undefined && v !== null && v !== "") out[goName] = v;
+  for (const [k, v] of Object.entries(item)) {
+    const goName = TARGET_FIELD_BY_KEY.get(targetFieldKey(k));
+    if (!goName) {
+      if (strict) throw Error(t("检测目标包含未知字段「{0}」。", k));
+      continue;
+    }
+    if (v !== undefined && v !== null && v !== "" && out[goName] === undefined) out[goName] = v;
   }
   return out;
 }
+
+// Shared targets only seed a reverse backend once, at enrollment; later
+// changes are never pushed to already enrolled reverse backends.
+const AGENT_TARGETS_NOTE = () =>
+  t("全局检测目标只在反向后端注册时复制一次作为其初始目标；之后修改全局检测目标不会同步到已注册的反向后端，需在「执行后端」中逐个编辑。");
 
 const backendTargetKey = (x) => {
   const g = toBackendTarget(x) || {};
@@ -1338,7 +1348,7 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
           }
           if (!Array.isArray(targets))
             throw Error(t("检测目标需为 JSON 数组。"));
-          targets = targets.map(toBackendTarget);
+          targets = targets.map((x) => toBackendTarget(x, true));
         }
         const id = val(d, "id");
         if (
@@ -1469,7 +1479,8 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
           el("div", { class: "flow" }, presetBar, area),
         );
         if (agent && !b.targets?.length) targetsFold.open = true;
-        return targetsFold;
+        // Kept outside the fold so it is seen even when the targets are folded.
+        return [agent && note(AGENT_TARGETS_NOTE(), "plain"), targetsFold];
       })(),
       el(
         "div",
