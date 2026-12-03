@@ -698,7 +698,7 @@ func writeError(w http.ResponseWriter, err error) {
 			status = http.StatusNotFound
 		case CodeInvalid, CodeItemDisabled:
 			status = http.StatusBadRequest
-		case CodeConflict, CodeEnrollmentUsed:
+		case CodeConflict, CodeEnrollmentUsed, CodeQuotaExceeded:
 			status = http.StatusConflict
 		case CodeEnrollmentUnknown, CodeCredentialRevoked:
 			status = http.StatusUnauthorized

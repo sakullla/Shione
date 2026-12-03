@@ -861,6 +861,9 @@ func (c *Controller) deleteBackendRecord(ctx context.Context, actor, id string) 
 	if _, err = tx.ExecContext(ctx, "DELETE FROM agent_credentials WHERE backend_id=?", id); err != nil {
 		return err
 	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM backend_quota WHERE backend_id=?", id); err != nil {
+		return err
+	}
 	if actor != "" {
 		if err = auditIdentity(tx, c.now().UnixNano(), actor, "", "backend.delete", id); err != nil {
 			return err

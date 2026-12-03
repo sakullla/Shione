@@ -394,3 +394,44 @@ func (e *botEnv) clickAs(t *testing.T, user *User, c sentMessage, label string) 
 		t.Fatal(err)
 	}
 }
+
+func TestQuotaExceededRepliesNameBackendAndResource(t *testing.T) {
+	e := newBotEnv(t, false)
+	ctx := context.Background()
+	if _, err := e.ctrl.SetQuota(ctx, "100", control.QuotaInput{Scope: "u:200", BackendID: "b1", Limits: control.GroupLimits{Tasks: 0, UploadBytes: -1, DownloadBytes: -1}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.ctrl.Submit(ctx, "200", control.SubmitRequest{Input: control.InputRequest{Kind: "native_yaml", Value: "proxies:\n  - {name: a, type: socks5, server: 127.0.0.1, port: 1080}\n"}, Items: []string{"latency.tcp"}, Backends: []string{"b1"}})
+	if !control.IsCode(err, control.CodeQuotaExceeded) {
+		t.Fatalf("want quota_exceeded, got %v", err)
+	}
+	if err = e.bot.replyControlError(ctx, 200, err); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.api.lastMessage(); !strings.Contains(got, "后端 本地") || !strings.Contains(got, "任务数") {
+		t.Fatalf("zh reply %q", got)
+	}
+	e.bot.rememberLang(ctx, 200, langEN)
+	cases := map[control.QuotaExceeded]string{
+		{LimitKind: control.QuotaLimitBackend, BackendID: "b1", BackendName: "Tokyo", Resource: control.QuotaResourceDownload}:    "Backend Tokyo has not enough total download traffic quota",
+		{LimitKind: control.QuotaLimitScopeBackend, BackendID: "b1", BackendName: "Tokyo", Resource: control.QuotaResourceUpload}: "not enough upload traffic quota on backend Tokyo",
+		{LimitKind: control.QuotaLimitScope, Resource: control.QuotaResourceTasks}:                                                "This space has not enough task quota",
+	}
+	for details, want := range cases {
+		err := &control.RequestError{Code: control.CodeQuotaExceeded, Message: "x", Details: details}
+		if e := e.bot.replyControlError(ctx, 200, err); e != nil {
+			t.Fatal(e)
+		}
+		if got := e.api.lastMessage(); !strings.Contains(got, want) {
+			t.Fatalf("en reply %q, want %q", got, want)
+		}
+	}
+	preview := control.Preview{Usage: control.UsageView{Remaining: control.GroupLimits{Tasks: -1, UploadBytes: -1, DownloadBytes: -1}, Backends: []control.BackendQuotaView{
+		{ID: "b1", Name: "Tokyo", Remaining: control.GroupLimits{Tasks: 2, UploadBytes: -1, DownloadBytes: 1 << 20}},
+		{ID: "b2", Name: "Free", Remaining: control.GroupLimits{Tasks: -1, UploadBytes: -1, DownloadBytes: -1}},
+	}}}
+	text := formatPreview(langZH, preview)
+	if !strings.Contains(text, "后端额度　Tokyo") || strings.Contains(text, "Free") {
+		t.Fatalf("preview %q", text)
+	}
+}

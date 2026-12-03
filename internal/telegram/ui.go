@@ -400,6 +400,17 @@ func formatPreview(l lang, p control.Preview) string {
 	if limited {
 		lines = append(lines, fact(l, "额度", trf(l, "剩余 %s · ↓ %s ↑ %s", quotaText(l, left.Tasks), formatBudgetBytes(l, left.DownloadBytes), formatBudgetBytes(l, left.UploadBytes))))
 	}
+	for _, bq := range p.Usage.Backends {
+		r := bq.Remaining
+		if r.Tasks < 0 && r.DownloadBytes < 0 && r.UploadBytes < 0 {
+			continue
+		}
+		name := bq.Name
+		if name == "" {
+			name = bq.ID
+		}
+		lines = append(lines, fact(l, "后端额度", name+" · "+trf(l, "剩余 %s · ↓ %s ↑ %s", quotaText(l, r.Tasks), formatBudgetBytes(l, r.DownloadBytes), formatBudgetBytes(l, r.UploadBytes))))
+	}
 	if p.Valid > 0 && p.Filtered == 0 {
 		lines = append(lines, formatInputFailure(l, p, nil))
 	} else {
@@ -441,6 +452,35 @@ func formatPreview(l lang, p control.Preview) string {
 		lines = append(lines, "⛔ "+strings.Join(restrictions, sep))
 	}
 	return strings.Join(lines, "\n")
+}
+
+func quotaResourceName(l lang, resource string) string {
+	switch resource {
+	case control.QuotaResourceTasks:
+		return tr(l, "任务数")
+	case control.QuotaResourceUpload:
+		return tr(l, "上传流量")
+	default:
+		return tr(l, "下载流量")
+	}
+}
+
+// quotaExceededText names which limit refused the task: the space, the
+// backend's total or the space's share of that backend.
+func quotaExceededText(l lang, q control.QuotaExceeded) string {
+	resource := quotaResourceName(l, q.Resource)
+	name := q.BackendName
+	if name == "" {
+		name = q.BackendID
+	}
+	switch q.LimitKind {
+	case control.QuotaLimitBackend:
+		return trf(l, "💳 后端 %s 的%s总额度不足，请换用其他后端", name, resource)
+	case control.QuotaLimitScopeBackend:
+		return trf(l, "💳 当前空间在后端 %s 的%s额度不足，可减少节点或换用其他后端", name, resource)
+	default:
+		return trf(l, "💳 当前空间%s额度不足，可减少节点或改做轻量检查", resource)
+	}
 }
 
 func formatBudgetBytes(l lang, n int64) string {

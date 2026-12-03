@@ -85,6 +85,9 @@ func transferTaskHistory(ctx context.Context, tx *sql.Tx, oldID, newID string) e
 	if _, err := tx.ExecContext(ctx, "DELETE FROM drafts WHERE actor IN (?,?) AND task_id=''", oldID, newID); err != nil {
 		return err
 	}
+	if err := moveBackendQuotas(ctx, tx, oldID, newID); err != nil {
+		return err
+	}
 	// Explicit per-person limits follow the identity; on overlap keep the stricter grant.
 	var old GroupLimits
 	err := tx.QueryRowContext(ctx, "SELECT tasks,up,down FROM personal_limits WHERE actor=?", oldID).Scan(&old.Tasks, &old.UploadBytes, &old.DownloadBytes)
@@ -119,6 +122,11 @@ type UsageView struct {
 	PendingReconciliation int                    `json:"pending_reconciliation"`
 	LegacyUnknown         bool                   `json:"legacy_unknown"`
 	Members               map[string]GroupLimits `json:"members,omitempty"`
+	// Backends lists the space's per-backend usage. Usage() covers every
+	// backend the space may use; a preview covers the selected backends.
+	Backends []BackendQuotaView `json:"backends,omitempty"`
+	// Editable is true when the caller may change these quotas.
+	Editable bool `json:"editable"`
 }
 
 func personalLimits(ctx context.Context, db usageReader, actor string) (GroupLimits, error) {
@@ -217,7 +225,9 @@ func readUsage(ctx context.Context, db usageReader, at time.Time, actor, group s
 	} else {
 		archQuery += `'',`
 	}
-	archQuery += `a.tasks,a.up,a.down FROM usage_archive a WHERE a.period=? AND a.group_id=?`
+	// Rows with a backend_id are the per-backend split of the same tasks; the
+	// space total lives in the backend_id='' row.
+	archQuery += `a.tasks,a.up,a.down FROM usage_archive a WHERE a.period=? AND a.group_id=? AND a.backend_id=''`
 	archArgs := []any{v.Period, group}
 	if group == "" {
 		archQuery += ` AND a.user_id=?`
@@ -284,10 +294,12 @@ func (c *Controller) Usage(ctx context.Context, actor, group string) (UsageView,
 	if err != nil {
 		return UsageView{}, err
 	}
-	return readUsage(ctx, c.store.db, c.now(), actor, group, limits, members)
-}
-func overBudget(need, remaining GroupLimits) bool {
-	return (remaining.Tasks >= 0 && need.Tasks > remaining.Tasks) || (remaining.UploadBytes >= 0 && need.UploadBytes > remaining.UploadBytes) || (remaining.DownloadBytes >= 0 && need.DownloadBytes > remaining.DownloadBytes)
+	v, err := readUsage(ctx, c.store.db, c.now(), actor, group, limits, members)
+	if err != nil {
+		return v, err
+	}
+	v.Backends, v.Editable, err = c.usageBackends(ctx, actor, group, g)
+	return v, err
 }
 func (c *Controller) ScopedBackends(ctx context.Context, actor, group string) ([]BackendView, error) {
 	_, g, err := c.scopeActor(ctx, actor, group, false)

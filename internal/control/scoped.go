@@ -222,6 +222,21 @@ func (s *Server) taskRoutes(mux *http.ServeMux) {
 		p, err := s.ctrl.RulePreview(r.Context(), a, r.PathValue("id"), v.Input, v.ContinuationID)
 		identityResponse(w, p, err)
 	})
+	handle("GET /v1/admin/users/{id}/limits", func(r *http.Request, a string) (any, error) {
+		return s.ctrl.PersonalLimits(r.Context(), a, r.PathValue("id"))
+	})
+	mux.HandleFunc("PUT /v1/admin/quota", func(w http.ResponseWriter, r *http.Request) {
+		a, ok := s.identityActor(w, r)
+		if !ok {
+			return
+		}
+		var v QuotaInput
+		if !decode(w, r, &v) {
+			return
+		}
+		saved, err := s.ctrl.SetQuota(r.Context(), a, v)
+		identityResponse(w, saved, err)
+	})
 	mux.HandleFunc("PUT /v1/admin/users/{id}/limits", func(w http.ResponseWriter, r *http.Request) {
 		a, ok := s.identityActor(w, r)
 		if !ok {

@@ -183,7 +183,7 @@ func TestGroupQuotaRecoveryAndMemberBoundaries(t *testing.T) {
 	var winner admission
 	denials := 0
 	for x := range out {
-		if IsCode(x.err, CodeConflict) {
+		if IsCode(x.err, CodeQuotaExceeded) {
 			denials++
 		} else if x.err != nil {
 			t.Fatal(x.err)

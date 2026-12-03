@@ -225,6 +225,10 @@ var enDict = map[string]string{
 
 	// --- errors -------------------------------------------------------------------------
 	"💳 额度不足，可减少节点或改做轻量检查":                              "💳 Not enough quota; use fewer nodes or a quick check",
+	"💳 后端 %s 的%s总额度不足，请换用其他后端":                          "💳 Backend %s has not enough total %s quota; choose another backend",
+	"💳 当前空间在后端 %s 的%s额度不足，可减少节点或换用其他后端":                "💳 This space has not enough %[2]s quota on backend %[1]s; use fewer nodes or another backend",
+	"💳 当前空间%s额度不足，可减少节点或改做轻量检查":                         "💳 This space has not enough %s quota; use fewer nodes or a quick check",
+	"任务数": "task", "下载流量": "download traffic", "上传流量": "upload traffic", "后端额度": "Backend quota",
 	"🔍 记录已不可用 · /tasks 查看其他任务":                         "🔍 Record no longer available · see /tasks",
 	"🚫 当前账号无权执行此操作":                                    "🚫 This account can't do that",
 	"🔄 条件已变更，请打开最新预览":                                  "🔄 Conditions changed; open the latest preview",

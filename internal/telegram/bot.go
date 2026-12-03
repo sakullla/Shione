@@ -1275,7 +1275,10 @@ func (b *Bot) replyControlError(ctx context.Context, chatID int64, err error) er
 	var reqErr *control.RequestError
 	if errors.As(err, &reqErr) {
 		text := reqErr.Message
+		quota, isQuota := reqErr.Details.(control.QuotaExceeded)
 		switch {
+		case reqErr.Code == control.CodeQuotaExceeded && isQuota:
+			text = quotaExceededText(l, quota)
 		case text == "insufficient remaining quota for this scope":
 			text = tr(l, "💳 额度不足，可减少节点或改做轻量检查")
 		case reqErr.Code == control.CodeNotFound:

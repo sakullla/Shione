@@ -396,11 +396,66 @@ func rollupAndDeleteTaskTx(ctx context.Context, tx *sql.Tx, taskID string) error
 			return err
 		}
 	}
+	if err == nil && period != "" {
+		if err = archiveBackendUsageTx(ctx, tx, taskID, period, groupID, userID, started); err != nil {
+			return err
+		}
+	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM drafts WHERE task_id = ?", taskID); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM tasks WHERE id = ?", taskID); err != nil {
 		return err
+	}
+	return nil
+}
+
+// archiveBackendUsageTx splits a task's usage by backend so backend quotas
+// keep counting it after the task is deleted. Every selected backend counts the
+// task once when it started; bytes come from that backend's attempts. The
+// row with an empty backend_id written by the caller stays the space total.
+func archiveBackendUsageTx(ctx context.Context, tx *sql.Tx, taskID, period, groupID, userID string, started int64) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT k.backend, coalesce(sum(a.up),0), coalesce(sum(a.down),0)
+		FROM (SELECT j.key AS backend FROM task_budget b, json_each(CASE WHEN json_valid(b.caps) THEN b.caps ELSE '{}' END) j WHERE b.task_id = ?
+		      UNION SELECT backend FROM attempt_usage WHERE task_id = ?) k
+		LEFT JOIN attempt_usage a ON a.task_id = ? AND a.backend = k.backend
+		GROUP BY k.backend`, taskID, taskID, taskID)
+	if err != nil {
+		return err
+	}
+	type split struct {
+		backend  string
+		up, down int64
+	}
+	var splits []split
+	for rows.Next() {
+		var s split
+		if err = rows.Scan(&s.backend, &s.up, &s.down); err != nil {
+			rows.Close()
+			return err
+		}
+		splits = append(splits, s)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, s := range splits {
+		if s.backend == "" || (started == 0 && s.up == 0 && s.down == 0) {
+			continue
+		}
+		if _, err = tx.ExecContext(ctx, `
+			INSERT INTO usage_archive(period, group_id, user_id, backend_id, tasks, up, down)
+			VALUES(?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(period, group_id, user_id, backend_id) DO UPDATE SET
+				tasks = tasks + excluded.tasks,
+				up = up + excluded.up,
+				down = down + excluded.down`,
+			period, groupID, userID, s.backend, started, s.up, s.down); err != nil {
+			return err
+		}
 	}
 	return nil
 }

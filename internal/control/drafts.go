@@ -24,6 +24,10 @@ const draftLife = 24 * time.Hour
 type backendBudget struct {
 	model.PayloadBytes
 	RequireMetering *bool `json:"require_metering,omitempty"`
+	// Estimate is this backend's share of the task reservation: one task plus
+	// the byte ceilings of every node. Budgets confirmed before backend quotas
+	// existed have none and reserve nothing on the backend.
+	Estimate *GroupLimits `json:"estimate,omitempty"`
 }
 
 type draftSnapshot struct {
@@ -32,6 +36,7 @@ type draftSnapshot struct {
 	Nodes          []model.ProxyNode
 	Stamp          string
 	Caps           map[string]backendBudget
+	BackendLimits  map[string]backendLimitPair
 	Strict         bool
 	RetryOf        string
 	RuleID         string
@@ -175,6 +180,10 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 	if err != nil {
 		return err
 	}
+	d.BackendLimits, err = loadBackendLimits(ctx, c.store.db, quotaScopeKey(actor, r.GroupID), r.Backends)
+	if err != nil {
+		return err
+	}
 	down, up := slices.Contains(p.Selection.Selected, engine.ItemDownload), slices.Contains(p.Selection.Selected, engine.ItemUpload)
 	d.Strict = false
 	p.Estimate = GroupLimits{}
@@ -246,9 +255,17 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 		transfer := cap.DownloadBytes > 0 || cap.UploadBytes > 0
 		// A koipy slave returns rates, not exact payload bytes. A group can
 		// use it only when the measured directions have unlimited budgets.
-		requireMetering := transfer && (r.PerNodeLimit != nil || (r.GroupID != "" && b.Kind != model.BackendMiaoSpeed) || (cap.DownloadBytes > 0 && limits.DownloadBytes >= 0) || (cap.UploadBytes > 0 && limits.UploadBytes >= 0))
+		// Any finite byte limit that applies here (space, backend total or
+		// space-by-backend) requires exact metering.
+		bl := d.BackendLimits[id]
+		backendBytes := (cap.DownloadBytes > 0 && (bl.Total.DownloadBytes >= 0 || bl.Scope.DownloadBytes >= 0)) || (cap.UploadBytes > 0 && (bl.Total.UploadBytes >= 0 || bl.Scope.UploadBytes >= 0))
+		requireMetering := transfer && (r.PerNodeLimit != nil || (r.GroupID != "" && b.Kind != model.BackendMiaoSpeed) || (cap.DownloadBytes > 0 && limits.DownloadBytes >= 0) || (cap.UploadBytes > 0 && limits.UploadBytes >= 0) || backendBytes)
 		d.Strict = d.Strict || requireMetering
-		d.Caps[id] = backendBudget{PayloadBytes: cap, RequireMetering: &requireMetering}
+		estimate := GroupLimits{Tasks: p.Estimate.Tasks}
+		if n := int64(len(d.Nodes)); n > 0 {
+			estimate.UploadBytes, estimate.DownloadBytes = n*cap.UploadBytes, n*cap.DownloadBytes
+		}
+		d.Caps[id] = backendBudget{PayloadBytes: cap, RequireMetering: &requireMetering, Estimate: &estimate}
 		if transfer {
 			exec, release, e := c.acquire(b)
 			if e == nil {
@@ -281,7 +298,17 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 	for _, s := range frozenScripts(scripts, p.Selection) {
 		fmt.Fprintln(digest, s.Source)
 	}
-	if err = json.NewEncoder(digest).Encode([]any{p.BackendItems, d.Caps, p.Restrictions, p.Warnings, d.Strict, limits}); err != nil {
+	if err = json.NewEncoder(digest).Encode([]any{p.BackendItems, d.Caps, p.Restrictions, p.Warnings, d.Strict, limits, d.BackendLimits}); err != nil {
+		return err
+	}
+	selected := make([]BackendView, 0, len(r.Backends))
+	for _, b := range p.Backends {
+		if slices.Contains(r.Backends, b.ID) {
+			selected = append(selected, b)
+		}
+	}
+	_, adminErr := c.requireAdmin(actor)
+	if p.Usage.Backends, err = backendQuotaViews(ctx, c.store.db, c.now(), actor, r.GroupID, selected, d.BackendLimits, adminErr == nil); err != nil {
 		return err
 	}
 	d.Stamp = hex.EncodeToString(digest.Sum(nil))
@@ -484,8 +511,15 @@ func (c *Controller) confirm(ctx context.Context, actor, id string, revision int
 	if err != nil {
 		return none, err
 	}
-	if overBudget(p.Estimate, u.Remaining) {
-		return none, &RequestError{Code: CodeConflict, Message: "insufficient remaining quota for this scope", Details: u}
+	if res, left, over := exceededResource(p.Estimate, u.Remaining); over {
+		return none, quotaExceeded("insufficient remaining quota for this scope", QuotaExceeded{LimitKind: QuotaLimitScope, Resource: res, Remaining: left})
+	}
+	names := make(map[string]string, len(p.Backends))
+	for _, b := range p.Backends {
+		names[b.ID] = b.Name
+	}
+	if err = admitBackendQuotas(ctx, tx, now, actor, p.GroupID, &d, names); err != nil {
+		return none, err
 	}
 	if err = c.store.insertTask(tx, rec, now); err != nil {
 		return none, err

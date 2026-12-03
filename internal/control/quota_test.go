@@ -1,0 +1,342 @@
+package control
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/model"
+)
+
+type quotaFixture struct {
+	env *testEnv
+	c   *Controller
+	ctx context.Context
+	cap model.PayloadBytes
+}
+
+func newQuotaFixture(t *testing.T) *quotaFixture {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice", "bob")
+	for _, id := range []string{"A", "B"} {
+		env.registerBackend(id, model.BackendOnline)
+		env.executors[id] = &meteredStub{}
+	}
+	return &quotaFixture{env: env, c: env.ctrl, ctx: context.Background(), cap: model.PayloadBytes{DownloadBytes: 2}}
+}
+
+// download submits a metered download over 4 nodes: 8 bytes per backend.
+func (f *quotaFixture) download(actor string, backends ...string) (model.TaskStatus, error) {
+	return f.c.Submit(f.ctx, actor, SubmitRequest{Input: yamlInput(), Items: []string{engine.ItemDownload}, Backends: backends, PerNodeLimit: &f.cap})
+}
+
+func (f *quotaFixture) ping(actor string, backends ...string) (model.TaskStatus, error) {
+	return f.c.Submit(f.ctx, actor, SubmitRequest{Input: yamlInput(), Items: []string{engine.ItemTCPPing}, Backends: backends})
+}
+
+func (f *quotaFixture) setQuota(t *testing.T, scope, backend string, l GroupLimits) {
+	t.Helper()
+	if _, err := f.c.SetQuota(f.ctx, "root", QuotaInput{Scope: scope, BackendID: backend, Limits: l}); err != nil {
+		t.Fatalf("set quota %s@%s: %v", scope, backend, err)
+	}
+}
+
+func quotaDetails(t *testing.T, err error) QuotaExceeded {
+	t.Helper()
+	var re *RequestError
+	if !errors.As(err, &re) || re.Code != CodeQuotaExceeded {
+		t.Fatalf("want quota_exceeded, got %v", err)
+	}
+	d, ok := re.Details.(QuotaExceeded)
+	if !ok {
+		t.Fatalf("details %T", re.Details)
+	}
+	return d
+}
+
+func backendRow(t *testing.T, u UsageView, id string) BackendQuotaView {
+	t.Helper()
+	for _, b := range u.Backends {
+		if b.ID == id {
+			return b
+		}
+	}
+	t.Fatalf("backend %s missing from %+v", id, u.Backends)
+	return BackendQuotaView{}
+}
+
+func TestBackendTotalQuotaIsolatesBackendsAndSurvivesCleanup(t *testing.T) {
+	f := newQuotaFixture(t)
+	f.setQuota(t, "*", "A", GroupLimits{Tasks: -1, UploadBytes: -1, DownloadBytes: 10})
+	first, err := f.download("alice", "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.c.DispatchTask(f.ctx, first.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.download("bob", "A")
+	d := quotaDetails(t, err)
+	if d != (QuotaExceeded{LimitKind: QuotaLimitBackend, BackendID: "A", BackendName: "A", Resource: QuotaResourceDownload, Remaining: 3}) {
+		t.Fatalf("details %+v", d)
+	}
+	if _, err = f.download("bob", "B"); err != nil {
+		t.Fatalf("backend B affected: %v", err)
+	}
+	admin, err := f.c.Usage(f.ctx, "root", "")
+	if err != nil || !admin.Editable {
+		t.Fatalf("admin usage %+v %v", admin, err)
+	}
+	a := backendRow(t, admin, "A")
+	if a.TotalLimits == nil || a.TotalUsed == nil || a.TotalUsed.DownloadBytes != 7 || a.TotalUsed.Tasks != 1 || a.TotalRemaining.DownloadBytes != 3 {
+		t.Fatalf("admin backend view %+v", a)
+	}
+	bob, err := f.c.Usage(f.ctx, "bob", "")
+	if err != nil || bob.Editable {
+		t.Fatalf("bob usage %+v %v", bob, err)
+	}
+	if v := backendRow(t, bob, "A"); v.TotalLimits != nil || v.TotalUsed != nil || v.Remaining.DownloadBytes != 3 || v.ScopeUsed != (GroupLimits{}) {
+		t.Fatalf("member sees totals or wrong remaining %+v", v)
+	}
+	if v := backendRow(t, bob, "B"); v.ScopeReserved != (GroupLimits{Tasks: 1, DownloadBytes: 8}) {
+		t.Fatalf("bob B %+v", v)
+	}
+
+	// Cleaning up the task keeps both the space and the backend counters.
+	spaceBefore, _ := f.c.Usage(f.ctx, "alice", "")
+	if err = f.c.DeleteTask(f.ctx, "alice", first.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	spaceAfter, _ := f.c.Usage(f.ctx, "alice", "")
+	if spaceAfter.Used != spaceBefore.Used || spaceAfter.Used != (GroupLimits{Tasks: 1, DownloadBytes: 7}) {
+		t.Fatalf("space usage changed by cleanup %+v -> %+v", spaceBefore.Used, spaceAfter.Used)
+	}
+	if backendRow(t, spaceAfter, "A").ScopeUsed != backendRow(t, spaceBefore, "A").ScopeUsed {
+		t.Fatalf("space×backend usage changed by cleanup")
+	}
+	adminAfter, _ := f.c.Usage(f.ctx, "root", "")
+	if got := backendRow(t, adminAfter, "A"); *got.TotalUsed != *a.TotalUsed {
+		t.Fatalf("backend total changed by cleanup %+v -> %+v", *a.TotalUsed, *got.TotalUsed)
+	}
+	if _, err = f.download("bob", "A"); !IsCode(err, CodeQuotaExceeded) {
+		t.Fatalf("archived usage no longer counted: %v", err)
+	}
+
+	// Deleting the backend removes its quota rows.
+	f.setQuota(t, "u:bob", "A", GroupLimits{Tasks: 3, UploadBytes: -1, DownloadBytes: -1})
+	if err = f.c.DeleteBackend(f.ctx, "root", "A"); err != nil {
+		t.Fatal(err)
+	}
+	var rows int
+	if err = f.c.store.db.QueryRow("SELECT count(*) FROM backend_quota WHERE backend_id='A'").Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("quota rows after delete %d %v", rows, err)
+	}
+}
+
+func TestScopeBackendAndScopeQuotaDetails(t *testing.T) {
+	f := newQuotaFixture(t)
+	f.setQuota(t, "u:alice", "A", GroupLimits{Tasks: 1, UploadBytes: -1, DownloadBytes: -1})
+	if _, err := f.ping("alice", "A"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.ping("alice", "A")
+	if d := quotaDetails(t, err); d != (QuotaExceeded{LimitKind: QuotaLimitScopeBackend, BackendID: "A", BackendName: "A", Resource: QuotaResourceTasks, Remaining: 0}) {
+		t.Fatalf("details %+v", d)
+	}
+	if _, err = f.ping("bob", "A"); err != nil {
+		t.Fatalf("another space affected: %v", err)
+	}
+	if _, err = f.ping("alice", "B"); err != nil {
+		t.Fatal(err)
+	}
+	// The space quota still refuses first and keeps its message text.
+	f.setQuota(t, "u:alice", "", GroupLimits{Tasks: 2, UploadBytes: -1, DownloadBytes: -1})
+	_, err = f.ping("alice", "B")
+	if d := quotaDetails(t, err); d != (QuotaExceeded{LimitKind: QuotaLimitScope, Resource: QuotaResourceTasks, Remaining: 0}) || err.Error() != "insufficient remaining quota for this scope" {
+		t.Fatalf("scope details %+v %q", d, err.Error())
+	}
+	if l, err := f.c.PersonalLimits(f.ctx, "root", "alice"); err != nil || l != (GroupLimits{Tasks: 2, UploadBytes: -1, DownloadBytes: -1}) {
+		t.Fatalf("personal limits %+v %v", l, err)
+	}
+
+	// Group quotas: the overall value updates allocation and policy; a
+	// space-by-backend download quota requires metering and refuses overuse.
+	group := "-100777"
+	if _, err = f.c.AllocateGroup(f.ctx, "root", GroupAllocation{ID: group, Name: "G", Enabled: true, Backends: []string{"A", "B"}, Limits: GroupLimits{-1, -1, -1}}); err != nil {
+		t.Fatal(err)
+	}
+	f.setQuota(t, "g:"+group, "", GroupLimits{Tasks: 5, UploadBytes: -1, DownloadBytes: -1})
+	g, err := f.c.Group(f.ctx, group)
+	if err != nil || g.Limits.Tasks != 5 || g.Policy.Limits.Tasks != 5 {
+		t.Fatalf("group quota %+v %v", g, err)
+	}
+	f.setQuota(t, "g:"+group, "B", GroupLimits{Tasks: -1, UploadBytes: -1, DownloadBytes: 4})
+	var n int
+	if err = f.c.store.db.QueryRow("SELECT count(*) FROM backend_quota WHERE scope=? AND backend_id='B' AND down=4", "g:"+group).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("group backend quota row %d %v", n, err)
+	}
+	// Writing all -1 removes the row (unlimited).
+	f.setQuota(t, "g:"+group, "B", GroupLimits{-1, -1, -1})
+	if err = f.c.store.db.QueryRow("SELECT count(*) FROM backend_quota WHERE scope=?", "g:"+group).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("unlimited row kept %d %v", n, err)
+	}
+	for _, bad := range []QuotaInput{
+		{Scope: "*", Limits: GroupLimits{1, -1, -1}},
+		{Scope: "u:alice", BackendID: "A", Limits: GroupLimits{-2, -1, -1}},
+		{Scope: "u:nobody", BackendID: "A", Limits: GroupLimits{1, -1, -1}},
+		{Scope: "u:alice", BackendID: "missing", Limits: GroupLimits{1, -1, -1}},
+		{Scope: "x:1", Limits: GroupLimits{1, -1, -1}},
+	} {
+		if _, err = f.c.SetQuota(f.ctx, "root", bad); !IsCode(err, CodeInvalid) {
+			t.Fatalf("accepted %+v: %v", bad, err)
+		}
+	}
+	if _, err = f.c.SetQuota(f.ctx, "alice", QuotaInput{Scope: "*", BackendID: "A", Limits: GroupLimits{1, 1, 1}}); !IsCode(err, CodeForbidden) {
+		t.Fatalf("member wrote quota: %v", err)
+	}
+}
+
+func TestMultiBackendTaskCountsOncePerBackend(t *testing.T) {
+	f := newQuotaFixture(t)
+	if _, err := f.download("alice", "A", "B"); err != nil {
+		t.Fatal(err)
+	}
+	u, err := f.c.Usage(f.ctx, "alice", "")
+	if err != nil || u.Reserved.Tasks != 1 || u.Reserved.DownloadBytes != 16 {
+		t.Fatalf("space %+v %v", u, err)
+	}
+	for _, id := range []string{"A", "B"} {
+		if v := backendRow(t, u, id); v.ScopeReserved != (GroupLimits{Tasks: 1, DownloadBytes: 8}) {
+			t.Fatalf("%s %+v", id, v)
+		}
+	}
+	f.setQuota(t, "*", "B", GroupLimits{Tasks: 1, UploadBytes: -1, DownloadBytes: -1})
+	_, err = f.ping("bob", "A", "B")
+	if d := quotaDetails(t, err); d.LimitKind != QuotaLimitBackend || d.BackendID != "B" || d.Resource != QuotaResourceTasks {
+		t.Fatalf("details %+v", d)
+	}
+}
+
+func TestConcurrentSubmissionsNeverExceedBackendQuota(t *testing.T) {
+	f := newQuotaFixture(t)
+	f.setQuota(t, "*", "A", GroupLimits{Tasks: -1, UploadBytes: -1, DownloadBytes: 16})
+	f.setQuota(t, "u:alice", "B", GroupLimits{Tasks: 2, UploadBytes: -1, DownloadBytes: -1})
+	type outcome struct{ err error }
+	run := func(n int, submit func(i int) error) (ok, denied int) {
+		var wg sync.WaitGroup
+		out := make(chan outcome, n)
+		for i := range n {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				out <- outcome{submit(i)}
+			}()
+		}
+		wg.Wait()
+		close(out)
+		for o := range out {
+			switch {
+			case o.err == nil:
+				ok++
+			case IsCode(o.err, CodeQuotaExceeded):
+				denied++
+			default:
+				t.Errorf("unexpected %v", o.err)
+			}
+		}
+		return ok, denied
+	}
+	users := []string{"alice", "bob"}
+	if ok, denied := run(5, func(i int) error { _, e := f.download(users[i%2], "A"); return e }); ok != 2 || denied != 3 {
+		t.Fatalf("backend total: %d admitted %d denied", ok, denied)
+	}
+	if ok, denied := run(5, func(int) error { _, e := f.ping("alice", "B"); return e }); ok != 2 || denied != 3 {
+		t.Fatalf("space×backend: %d admitted %d denied", ok, denied)
+	}
+	admin, _ := f.c.Usage(f.ctx, "root", "")
+	a := backendRow(t, admin, "A")
+	if a.TotalUsed.DownloadBytes+a.TotalReserved.DownloadBytes > 16 {
+		t.Fatalf("over-reserved %+v %+v", *a.TotalUsed, *a.TotalReserved)
+	}
+	alice, _ := f.c.Usage(f.ctx, "alice", "")
+	if b := backendRow(t, alice, "B"); b.ScopeUsed.Tasks+b.ScopeReserved.Tasks > 2 {
+		t.Fatalf("over-reserved tasks %+v", b)
+	}
+}
+
+func TestQuotaHTTPAccessAndValidation(t *testing.T) {
+	f := newQuotaFixture(t)
+	f.setQuota(t, "*", "A", GroupLimits{Tasks: 0, UploadBytes: -1, DownloadBytes: -1})
+	api := httptest.NewServer(NewServer(f.c, HeaderAuthenticator()).Handler())
+	defer api.Close()
+	call := func(method, path, user, body string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(method, api.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set(UserHeader, user)
+		req.Header.Set("Content-Type", "application/json")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		raw, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(raw)
+	}
+	status, body := call("GET", "/v1/usage", "alice", "")
+	if status != 200 || strings.Contains(body, "total_") || !strings.Contains(body, `"backends"`) || !strings.Contains(body, `"editable":false`) {
+		t.Fatalf("member usage %d %s", status, body)
+	}
+	status, body = call("GET", "/v1/usage", "root", "")
+	if status != 200 || !strings.Contains(body, `"total_limits"`) || !strings.Contains(body, `"editable":true`) {
+		t.Fatalf("admin usage %d %s", status, body)
+	}
+	valid := `{"scope":"u:alice","backend_id":"B","limits":{"tasks":3,"upload_bytes":-1,"download_bytes":100}}`
+	if status, body = call("PUT", "/v1/admin/quota", "alice", valid); status != 403 {
+		t.Fatalf("member quota write %d %s", status, body)
+	}
+	for _, bad := range []string{
+		`{"scope":"u:alice","backend_id":"B","limits":{"tasks":-2,"upload_bytes":-1,"download_bytes":-1}}`,
+		`{"scope":"u:alice","backend_id":"B","limits":{"tasks":1.5,"upload_bytes":-1,"download_bytes":-1}}`,
+	} {
+		if status, body = call("PUT", "/v1/admin/quota", "root", bad); status != 400 {
+			t.Fatalf("invalid quota %s -> %d %s", bad, status, body)
+		}
+	}
+	if status, body = call("PUT", "/v1/admin/quota", "root", valid); status != 200 {
+		t.Fatalf("admin quota write %d %s", status, body)
+	}
+	if status, body = call("PUT", "/v1/admin/users/alice/limits", "root", `{"tasks":4,"upload_bytes":-1,"download_bytes":9}`); status != 200 {
+		t.Fatalf("personal write %d %s", status, body)
+	}
+	if status, body = call("GET", "/v1/admin/users/alice/limits", "alice", ""); status != 403 {
+		t.Fatalf("member read limits %d %s", status, body)
+	}
+	status, body = call("GET", "/v1/admin/users/alice/limits", "root", "")
+	var limits GroupLimits
+	if status != 200 || json.Unmarshal([]byte(body), &limits) != nil || limits != (GroupLimits{Tasks: 4, UploadBytes: -1, DownloadBytes: 9}) {
+		t.Fatalf("admin read limits %d %s", status, body)
+	}
+	status, body = call("POST", "/v1/tasks", "bob", `{"input":{"kind":"native_yaml","value":`+jsonString(nativeYAMLInput)+`},"items":["`+engine.ItemTCPPing+`"],"backends":["A"]}`)
+	var e struct {
+		Code    string        `json:"code"`
+		Details QuotaExceeded `json:"details"`
+	}
+	if status != 409 || json.Unmarshal([]byte(body), &e) != nil || e.Code != CodeQuotaExceeded || e.Details.LimitKind != QuotaLimitBackend || e.Details.BackendID != "A" || e.Details.Resource != QuotaResourceTasks {
+		t.Fatalf("quota refusal %d %s", status, body)
+	}
+}
+
+func jsonString(s string) string {
+	raw, _ := json.Marshal(s)
+	return string(raw)
+}

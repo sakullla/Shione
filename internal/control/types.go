@@ -314,6 +314,9 @@ const (
 	CodeConflict       = "conflict"
 	CodeItemDisabled   = "item_not_available"
 	CodeBackendOffline = "backend_offline"
+	// CodeQuotaExceeded (HTTP 409) carries QuotaExceeded details naming the
+	// space, backend total or space-by-backend limit and the resource.
+	CodeQuotaExceeded = "quota_exceeded"
 
 	// Agent enrollment and connection outcomes. They are distinct so the agent
 	// and the operator can tell why a code or credential was refused.
