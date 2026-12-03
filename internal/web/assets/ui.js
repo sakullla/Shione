@@ -648,12 +648,16 @@ function quotaUnit(...values) {
   for (const u of [GiB, MiB]) if (set.every((b) => b % u === 0)) return u;
   return 1;
 }
-// limitsFromForm reads the fields rendered by limitsFields (-1 unlimited).
+// limitsFromForm reads the fields rendered by limitsFields. Only exactly -1
+// means unlimited; any other negative traffic value is rejected instead of
+// being silently saved as unlimited.
 export const limitsFromForm = (d) => {
   const unit = Number(d.get("quota_unit") || 1);
   const scale = (raw) => {
     const n = Number(raw);
-    if (!Number.isFinite(n) || n < 0) return -1;
+    if (n === -1) return -1;
+    if (!Number.isFinite(n) || n < 0)
+      throw new Error(t("流量额度只能填 -1（不限）或不小于 0 的数值。"));
     if (n === 0) return 0;
     return Math.round(n * unit);
   };

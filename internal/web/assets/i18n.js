@@ -392,6 +392,7 @@ const en = {
   "月下载量（字节）": "Download / month (bytes)",
   "月上传量（字节）": "Upload / month (bytes)",
   "-1 不限，0 无额度": "-1 unlimited, 0 none",
+  "流量额度只能填 -1（不限）或不小于 0 的数值。": "Traffic quotas must be -1 (unlimited) or a value of 0 or more.",
   "时间": "Time",
   "操作者": "Actor",
   "动作": "Action",

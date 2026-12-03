@@ -559,3 +559,72 @@ func TestGroupOverallQuotaLowerBelowNarrowedLimit(t *testing.T) {
 		t.Fatalf("unlimited allocation %+v policy %+v", a, p)
 	}
 }
+
+// allocate replaces the group allocation through the management-page entry
+// point (PUT /v1/admin/groups/{id}) and returns the stored limits.
+func (f *quotaFixture) allocate(t *testing.T, group string, backends []string, l GroupLimits) (GroupLimits, GroupLimits) {
+	t.Helper()
+	g, err := f.c.AllocateGroup(f.ctx, "root", GroupAllocation{ID: group, Name: "G", Enabled: true, Backends: backends, Limits: l})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, p := f.groupLimits(t, group)
+	if a != g.Limits || p != g.Policy.Limits {
+		t.Fatalf("returned %+v/%+v, stored %+v/%+v", g.Limits, g.Policy.Limits, a, p)
+	}
+	return a, p
+}
+
+// AllocateGroup follows the same per-field rule as the usage-page quota
+// editor: unnarrowed values follow the allocation up and down, narrowed values
+// are kept and capped, and survive an unlimited allocation.
+func TestAllocateGroupFollowsAllocation(t *testing.T) {
+	group := "-100782"
+	f := groupQuotaFixture(t, group, GroupLimits{2, -1, -1})
+	if err := f.groupConfirm(group, f.groupPreview(t, group)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Raise: 2 -> 10 takes effect in policy, usage and preview.
+	if a, p := f.allocate(t, group, []string{"A"}, GroupLimits{10, -1, 100}); a != (GroupLimits{10, -1, 100}) || p != (GroupLimits{10, -1, 100}) {
+		t.Fatalf("raise allocation %+v policy %+v", a, p)
+	}
+	if u, err := f.c.Usage(f.ctx, "101", group); err != nil || u.Limits != (GroupLimits{10, -1, 100}) || u.Remaining.Tasks != 9 {
+		t.Fatalf("usage after raise %+v %v", u, err)
+	}
+	if p := f.groupPreview(t, group); p.Usage.Limits != (GroupLimits{10, -1, 100}) {
+		t.Fatalf("preview after raise %+v", p.Usage)
+	}
+
+	// Lower: 10 -> 1 (1 used) is enforced.
+	if a, p := f.allocate(t, group, []string{"A"}, GroupLimits{1, -1, 100}); a != (GroupLimits{1, -1, 100}) || p != (GroupLimits{1, -1, 100}) {
+		t.Fatalf("lower allocation %+v policy %+v", a, p)
+	}
+	if err := f.groupConfirm(group, f.groupPreview(t, group)); quotaDetails(t, err).LimitKind != QuotaLimitScope {
+		t.Fatalf("lowered limit not enforced: %v", err)
+	}
+
+	// Narrowed by the group admin: tasks 3 < 8, download 40 < 100.
+	f.allocate(t, group, []string{"A"}, GroupLimits{8, -1, 100})
+	if _, err := f.c.ConfigureGroup(f.ctx, "root", group, GroupPolicy{Enabled: true, Backends: []string{"A"}, Limits: GroupLimits{Tasks: 3, UploadBytes: -1, DownloadBytes: 40}}); err != nil {
+		t.Fatal(err)
+	}
+	// Finite new allocation: tasks kept (3 < 20), download capped (min(40, 30)),
+	// upload unnarrowed follows the new value.
+	if a, p := f.allocate(t, group, []string{"A", "B"}, GroupLimits{20, 50, 30}); a != (GroupLimits{20, 50, 30}) || p != (GroupLimits{3, 50, 30}) {
+		t.Fatalf("narrowed finite allocation %+v policy %+v", a, p)
+	}
+	g, err := f.c.Group(f.ctx, group)
+	if err != nil || !slices.Equal(g.Policy.Backends, []string{"A"}) {
+		t.Fatalf("newly granted backend must stay opt-in %+v %v", g.Policy, err)
+	}
+	// Unlimited new allocation keeps the narrowed tasks value; upload and
+	// download now equal the allocation (download was capped to it), so they
+	// follow it to unlimited.
+	if a, p := f.allocate(t, group, []string{"A"}, GroupLimits{-1, -1, -1}); a != (GroupLimits{-1, -1, -1}) || p != (GroupLimits{3, -1, -1}) {
+		t.Fatalf("narrowed unlimited allocation %+v policy %+v", a, p)
+	}
+	if u, err := f.c.Usage(f.ctx, "101", group); err != nil || u.Limits != (GroupLimits{3, -1, -1}) {
+		t.Fatalf("usage after unlimited %+v %v", u, err)
+	}
+}

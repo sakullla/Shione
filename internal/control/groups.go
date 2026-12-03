@@ -131,8 +131,11 @@ func (c *Controller) Group(ctx context.Context, id string) (Group, error) {
 	return readGroup(c.store.db.QueryRowContext(ctx, "SELECT allocation,policy FROM group_grants WHERE group_id=?", id))
 }
 
-// AllocateGroup is the instance-admin boundary. Shrinking a grant constrains
-// the existing policy immediately. Increasing it leaves local opt-ins intact.
+// AllocateGroup is the instance-admin boundary. Per limit field, a policy value
+// the group admin did not narrow follows the new allocation (so raising a
+// grant takes effect), while a narrowed value is kept and capped by the new
+// allocation. Backends removed from the grant are dropped from the policy;
+// newly granted backends stay opt-in for the group admin.
 func (c *Controller) AllocateGroup(ctx context.Context, actor string, in GroupAllocation) (Group, error) {
 	if _, err := c.requireAdmin(actor); err != nil {
 		return Group{}, err
@@ -158,7 +161,13 @@ func (c *Controller) AllocateGroup(ctx context.Context, actor string, in GroupAl
 	old, err := readGroup(tx.QueryRow("SELECT allocation,policy FROM group_grants WHERE group_id=?", in.ID))
 	policy := GroupPolicy{Enabled: true, Backends: in.Backends, Limits: in.Limits}
 	if err == nil {
-		policy = constrained(old.Policy, in)
+		policy = old.Policy
+		policy.Limits = GroupLimits{
+			Tasks:         followAllocation(old.Limits.Tasks, old.Policy.Limits.Tasks, in.Limits.Tasks),
+			UploadBytes:   followAllocation(old.Limits.UploadBytes, old.Policy.Limits.UploadBytes, in.Limits.UploadBytes),
+			DownloadBytes: followAllocation(old.Limits.DownloadBytes, old.Policy.Limits.DownloadBytes, in.Limits.DownloadBytes),
+		}
+		policy = constrained(policy, in)
 	} else if !IsCode(err, CodeNotFound) {
 		return Group{}, err
 	}
