@@ -105,12 +105,93 @@ Web「新建测试」和 Telegram 常规测试的后端选择器使用旧配置�
 - **Telegram**。在控制端配置 `telegram.token` 并重启。在机器人私聊发送 `/start`，按提示导入、选择后端、核对预算并提交。测试权限由实例管理员授予。
 - **HTTP API**。需要自动化提交时，可使用 bearer 配置，将 token 映射到有测试权限的用户。预览、创建任务和取回结果的请求示例见 [README 的 HTTP API 章节](../README.md#使用-http-api)。
 
+## 一键接入反向后端
+
+反向后端由执行机器主动连接控制端，执行机器不需要公网地址，也不监听任何端口。控制端的 Web 入口需要能从执行机器访问。
+
+1. 管理员在「管理 → 执行后端」点「添加反向后端」，填写名称、注册码有效期（1 小时、24 小时或 7 天，默认 24 小时）和控制端地址。控制端地址默认取当前浏览器地址，执行机器访问控制端的地址不同时请改成那个地址。
+2. 生成后页面给出 Docker 与 Shell 两条命令，任选其一在执行机器上运行。注册码只显示一次，用过一次即失效。未使用的注册码可在同一页撤销。
+3. 执行机器注册成功后，后端列表出现带「反向」标签的新后端，连接期间自动显示在线。为它配置检测目标后即可在新建测试中选择。
+
+控制端地址使用 `http://` 时，注册码和凭据以明文传输，只建议在可信内网中使用。
+
+### Docker
+
+需要已安装 Docker，支持 amd64 与 arm64。命令先用一次性容器注册，成功后才创建常驻容器，不发布任何端口：
+
+```sh
+docker run --rm -v shione-agent:/var/lib/shione ghcr.io/sakullla/shione:<版本> agent enroll --server 'https://控制端地址' --code '<注册码>' && docker run -d --name shione-agent --init --restart unless-stopped -v shione-agent:/var/lib/shione ghcr.io/sakullla/shione:<版本> agent run
+```
+
+凭据保存在 `shione-agent` 卷的 `agent.json` 中，重建容器时只要挂载同一个卷，就不需要新的注册码。升级时先 `docker pull` 新镜像，再执行 `docker rm -f shione-agent`，然后重新运行上面 `&&` 之后的 `docker run -d …` 部分。镜像自带 chromium，浏览器类服务检测可直接使用。
+
+卸载时先执行 `docker rm -f shione-agent`；确定不再使用这台机器时再执行 `docker volume rm shione-agent`，这会删除凭据和执行记录。
+
+### Shell（systemd）
+
+适用于使用 systemd 的 Linux（amd64 或 arm64），需要 root 权限、`curl` 或 `wget`，以及 `sha256sum`：
+
+```sh
+curl -fsSL 'https://控制端地址/install/agent.sh' | sudo sh -s -- --server 'https://控制端地址' --code '<注册码>'
+```
+
+安装脚本由控制端在 `/install/agent.sh` 提供，可以先下载下来审阅。每个 GitHub Release 也附带同版本的 `agent.sh`，并列在 `SHA256SUMS` 中。脚本按以下顺序执行：
+
+1. 检查系统、处理器架构、systemd 和 root 权限，不满足时给出原因并退出。
+2. 从 GitHub Releases 下载 `tideecho-linux-<arch>.tar.gz` 与 `SHA256SUMS` 并校验。默认下载与控制端相同的版本，控制端是开发构建时下载最新稳定版。校验和不符时立即停止，系统不会有任何改动。
+3. 安装程序到 `/opt/shione-agent/bin/tideecho`，创建系统用户 `shione-agent`，数据目录为 `/var/lib/shione-agent`。
+4. 用注册码向控制端注册。注册失败时回滚本次安装的文件和用户，不写入服务。
+5. 写入 `/etc/systemd/system/shione-agent.service` 并启动服务。服务异常退出 5 秒后自动重启，开机自启。
+
+已安装的机器再次执行同一条命令，只更新程序并重启服务，不会重复注册，注册码也不会被消耗。可选参数：`--version v1.2.3` 指定版本，`--download-base URL` 改用镜像（该地址下需有发行包和 `SHA256SUMS`）。未检测到 chromium 时脚本会提示浏览器类服务检测不可用，其他检测不受影响；需要时安装 chromium，再执行 `systemctl restart shione-agent`。
+
+运行状态用 `systemctl status shione-agent` 查看，日志用 `journalctl -u shione-agent -f` 查看。
+
+卸载：
+
+```sh
+curl -fsSL 'https://控制端地址/install/agent.sh' | sudo sh -s -- uninstall
+```
+
+卸载会删除服务和程序，保留 `/var/lib/shione-agent`（含凭据），以后重装时不需要新的注册码。加 `--purge` 会同时删除数据目录和系统用户。
+
+### 删除与重新接入
+
+在 Web 删除反向后端会吊销它的凭据并断开连接。执行机器随后清除本地凭据，以退出码 78 结束。systemd 服务遇到 78 不再重启；Docker 容器重启后不会再连接，只在日志中说明原因。要重新接入，在 Web 生成新的命令并重新运行。
+
+### 经反向代理访问控制端
+
+执行机器通过 `GET /v1/agent/connect` 建立 WebSocket 长连接，它与 Web 工作台使用同一个端口。控制端在反向代理之后时，代理必须转发 WebSocket 升级请求（`Upgrade` 和 `Connection` 头），否则后端无法上线。Caddy 默认支持。nginx 示例：
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    # listen、server_name 与 TLS 配置略
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_read_timeout 300s;
+    }
+}
+```
+
+使用 Cloudflare 等 CDN 时，需要在其设置中开启 WebSockets。
+
 ## 升级和恢复
 
 停止进程后，备份 `config.yaml`、整个 `data_dir`，以及放在自定义路径上的 `control.db_path` 数据库。异地后端也要保留它自己的 `data_dir/worker-state/`。这些文件包含凭据或任务数据，应限制访问。
+
+包含反向后端的版本把控制端数据库升级到 schema v6。升级后旧版本程序无法再打开该数据库，务必先停服务并备份数据目录（Docker 部署备份 `shione-data` 卷），需要回退时用该备份恢复。反向后端的凭据保存在执行机器的 `agent.json`（Docker 卷 `shione-agent` 或 `/var/lib/shione-agent`），重装执行机器时保留它即可免去重新注册。
 
 在原工作目录中替换程序，使用原配置运行 `-check-config` 后启动。相对数据路径会受到启动目录影响。登录后，从「任务历史」打开一份旧报告核对。需要回退时，停止新版，恢复同一备份时间点的程序、配置和数据。
 
 ## 维护者发布版本
 
-在 GitHub Actions 的 **Release** 工作流选择 **Run workflow**，可先对选定分支执行全量 Go 测试并试打六个平台包，在运行页面下载 artifacts。正式发布时，将形如 `v1.2.3` 的标签推送到包含该工作流的提交。测试和所有打包任务成功后，工作流创建 GitHub Release，上传六个压缩包及 `SHA256SUMS`。形如 `v1.2.3-rc.1` 的标签会标记为预发布。
+在 GitHub Actions 的 **Release** 工作流选择 **Run workflow**，可先对选定分支执行全量 Go 测试并试打六个平台包，在运行页面下载 artifacts。正式发布时，将形如 `v1.2.3` 的标签推送到包含该工作流的提交。测试和所有打包任务成功后，工作流创建 GitHub Release，上传六个压缩包、反向后端安装脚本 `agent.sh`（默认版本为该标签）及 `SHA256SUMS`。形如 `v1.2.3-rc.1` 的标签会标记为预发布。

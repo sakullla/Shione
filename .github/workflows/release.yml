@@ -117,7 +117,7 @@ jobs:
           pattern: tideecho-*
           merge-multiple: true
           path: dist
-      - name: Publish archives and checksums
+      - name: Publish archives, installer and checksums
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
@@ -125,7 +125,12 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           cp ../compose.yaml ../deploy/config.docker.example.yaml .
-          sha256sum *.tar.gz *.zip compose.yaml config.docker.example.yaml > SHA256SUMS
+          # The reverse-agent installer defaults to this release; the control
+          # service serves the same embedded script at /install/agent.sh.
+          sed -e "s|@@SHIONE_DEFAULT_VERSION@@|$RELEASE_TAG|g" -e "s|@@SHIONE_DEFAULT_REPO@@|$GH_REPO|g" ../internal/agent/install/agent.sh > agent.sh
+          if grep -q '@@SHIONE_' agent.sh; then echo "agent.sh placeholders not substituted" >&2; exit 1; fi
+          sh -n agent.sh
+          sha256sum *.tar.gz *.zip compose.yaml config.docker.example.yaml agent.sh > SHA256SUMS
           flags=(--verify-tag --generate-notes)
           if [[ "$RELEASE_TAG" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$RELEASE_TAG" "${flags[@]}" *.tar.gz *.zip compose.yaml config.docker.example.yaml SHA256SUMS
+          gh release create "$RELEASE_TAG" "${flags[@]}" *.tar.gz *.zip compose.yaml config.docker.example.yaml agent.sh SHA256SUMS

@@ -303,3 +303,28 @@ func TestWorkspaceInBrowser(t *testing.T) {
 	}
 	t.Log(string(out))
 }
+
+func TestInstallScriptIsPublic(t *testing.T) {
+	ctrl, _ := newTestControl(t)
+	s := httptest.NewServer(NewHandler(ctrl, "", control.NewServer(ctrl, nil).Handler()))
+	defer s.Close()
+	res, err := http.Get(s.URL + "/install/agent.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "text/x-shellscript; charset=utf-8" {
+		t.Fatalf("status %d type %q", res.StatusCode, res.Header.Get("Content-Type"))
+	}
+	text := string(body)
+	// Test binaries carry the "dev" build version, which maps to the latest release.
+	if !strings.HasPrefix(text, "#!/bin/sh\n") || !strings.Contains(text, "DEFAULT_VERSION='latest'") || !strings.Contains(text, "DEFAULT_REPO='sakullla/Shione'") {
+		t.Fatalf("unexpected installer:\n%.300s", text)
+	}
+	if res, err := http.Post(s.URL+"/install/agent.sh", "text/plain", nil); err != nil || res.StatusCode == http.StatusOK {
+		t.Fatalf("POST accepted: %v", err)
+	} else {
+		res.Body.Close()
+	}
+}

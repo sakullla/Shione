@@ -19,6 +19,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tideecho/tideecho/internal/agent/install"
+	"github.com/tideecho/tideecho/internal/buildinfo"
 	"github.com/tideecho/tideecho/internal/control"
 	"github.com/tideecho/tideecho/internal/regionflags"
 )
@@ -47,6 +49,9 @@ func NewHandlerWithTokenSource(ctrl *control.Controller, tokenSource func() stri
 		_, _ = w.Write(regionflags.PNG)
 	})
 	mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServerFS(assets)))
+	// The reverse-agent installer is public: remote hosts fetch it with curl
+	// before they hold any credential. It carries no secrets.
+	mux.Handle("GET /install/agent.sh", install.Handler(buildinfo.Version))
 	mux.HandleFunc("POST /v1/auth/mini-app", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")

@@ -275,6 +275,13 @@ slaveConfig:
 `kind: remote`、`address` 和 `token`。控制端只派发冻结的任务快照；后端离线时
 其他后端已完成的结果仍会保留。多后端同名节点按后端分别展示。
 
+反向接入：执行机器没有公网地址时，管理员在 Web「管理 → 执行后端」生成一次性
+注册码，在执行机器上运行页面给出的 Docker 命令或
+`curl -fsSL '<控制端>/install/agent.sh' | sudo sh -s -- --server '<控制端>' --code '<注册码>'`。
+后端经控制端主端口的 WebSocket（`/v1/agent/connect`）主动回连，不监听端口；
+控制端在反向代理之后时需允许 WebSocket 升级。该版本把数据库升级到 schema v6，
+升级前请备份数据目录。详见[使用指南](docs/usage.md#一键接入反向后端)。
+
 ## 验证
 
 本机开发验证（不需要外网、真实机器人或激活凭据）：
