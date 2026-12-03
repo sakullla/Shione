@@ -272,7 +272,15 @@ func toggled(ids []string, id string) []string {
 }
 func draftVersion(id string, rev int) string { return fmt.Sprintf("%s/%d", id, rev) }
 func (s *session) matchesPreview() bool {
-	return s.DraftID != "" && slices.Equal(s.LastPreview.SelectedBackends, s.Backends) && slices.Equal(s.LastPreview.Selection.Selected, effectiveItems(s)) && s.Params.Normalized() == s.LastPreview.Params.Normalized() && s.previewed == s.currentKey()
+	return s.DraftID != "" && slices.Equal(s.LastPreview.SelectedBackends, s.Backends) && slices.Equal(s.LastPreview.Selection.Selected, effectiveItems(s)) && sameParams(s.Params, s.LastPreview.Params) && s.previewed == s.currentKey()
+}
+
+// sameParams compares the parameters the way control stores them. The speed
+// durations are compared as entered: 0 means the effective default of each
+// backend, which is not necessarily the engine default an explicit value may
+// equal, so a draft previewed with one cannot be confirmed for the other.
+func sameParams(a, b control.Params) bool {
+	return a.Normalized() == b.Normalized() && a.DownloadSeconds == b.DownloadSeconds && a.UploadSeconds == b.UploadSeconds
 }
 
 // previewCard shows the draft. During a callback it replaces the tapped card;

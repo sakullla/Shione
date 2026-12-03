@@ -373,3 +373,50 @@ func TestParamsShowsEffectiveSpeedAndLimit(t *testing.T) {
 		t.Fatalf("over-limit preview = %q", reply)
 	}
 }
+
+// TestRunRepreviewsWhenDurationMeaningChanges covers R16 on /run: an empty
+// duration (each backend's effective default) and an explicit value equal to
+// the engine default are different requests, so switching between them after
+// the preview must not reuse the old draft.
+func TestRunRepreviewsWhenDurationMeaningChanges(t *testing.T) {
+	env := newBotEnv(t, false)
+	ctx := context.Background()
+	if _, err := env.ctrl.SaveSpeed(ctx, "100", control.SpeedLimits{DefaultDownloadSeconds: 5}); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	run := func(want int) {
+		t.Helper()
+		if reply := env.send(200, "/run"); !strings.Contains(reply, "⏳ 排队中") {
+			t.Fatalf("run reply = %q", reply)
+		}
+		var created []string
+		for _, task := range env.tasks("200") {
+			if !seen[task.TaskID] {
+				seen[task.TaskID] = true
+				created = append(created, task.TaskID)
+			}
+		}
+		if len(created) != 1 {
+			t.Fatalf("new tasks = %v, want one", created)
+		}
+		if got := env.result(created[0]).BackendSpeed["b1"]; got.DownloadSeconds != want {
+			t.Fatalf("frozen speed = %+v, want download %d", got, want)
+		}
+	}
+
+	// Previewed with the default (5), then an explicit 10 before /run.
+	if reply := env.send(200, nativeYAML); !strings.Contains(reply, "测试预览") {
+		t.Fatalf("preview reply = %q", reply)
+	}
+	env.send(200, "/params download=10")
+	run(10)
+
+	// Previewed with an explicit 10, then back to the default before /run.
+	env.send(200, "/params download=10")
+	if reply := env.send(200, nativeYAML); !strings.Contains(reply, "测试预览") {
+		t.Fatalf("preview reply = %q", reply)
+	}
+	env.send(200, "/params download=0")
+	run(5)
+}
