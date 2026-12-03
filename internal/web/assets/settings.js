@@ -468,6 +468,7 @@ function auditTable(entries, records = []) {
     "settings.substore": "更新 Sub-Store 配置",
     "settings.telegram": "更新 Telegram 配置",
     "settings.compat": "更新兼容入口配置",
+    "settings.speed": "更新测速参数",
     "tasks.purge_all": "清空全部测试记录",
   };
   return entries?.length
@@ -1278,12 +1279,15 @@ function buildAgentEnrollment(signal) {
 function buildBackendsTab(backendsList, signal, opts = {}) {
   const presets = opts.presets || [];
   const globalTargets = opts.globalTargets || [];
+  const globalSpeed = opts.speed || {};
   let editing = null;
   const formHost = el("div", { class: "flow" });
 
   function renderForm() {
     const b = editing || {};
     const agent = b.kind === "agent";
+    // A koipy slave runs the durations of its own koipy configuration.
+    const speedEditable = b.speed_configurable !== false;
     const kindSel = select(
       "kind",
       agent
@@ -1370,6 +1374,7 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
           base_url: val(d, "base_url"),
           max_concurrent_nodes: Math.max(1, Number(d.get("max_concurrent_nodes") || 1)),
           targets,
+          ...(speedEditable ? speedPayload(d) : {}),
         };
         const tok = val(d, "token");
         if (tok) payload.token = tok;
@@ -1420,6 +1425,19 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
         ),
         baseField,
       ),
+      speedEditable
+        ? fold(
+            t("测速时长（留空沿用全局设置）"),
+            el(
+              "div",
+              { class: "flow" },
+              speedFields(b, {
+                default: (k) =>
+                  t("沿用全局：{0}", globalSpeed[k] ? globalSpeed[k] + "s" : k.startsWith("max") ? t("不限") : "10s"),
+              }),
+            ),
+          )
+        : note(t("该后端的测速时长由 koipy 配置决定，不受此处设置影响。"), "plain"),
       (() => {
         const area = el(
           "textarea",
@@ -1651,6 +1669,79 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
       formHost,
     ),
     agentPanel.node,
+  ];
+}
+
+const SPEED_FIELDS = [
+  ["default_download_seconds", "默认下载时长（秒）"],
+  ["default_upload_seconds", "默认上传时长（秒）"],
+  ["max_download_seconds", "最大下载时长（秒）"],
+  ["max_upload_seconds", "最大上传时长（秒）"],
+];
+
+// speedFields renders the four duration inputs. Zero is shown empty: unset.
+function speedFields(values, { default: placeholder } = {}) {
+  return el(
+    "div",
+    { class: "field-grid" },
+    SPEED_FIELDS.map(([key, label]) =>
+      field(
+        t(label),
+        input(key, "number", values?.[key] > 0 ? values[key] : "", {
+          min: 1,
+          step: 1,
+          placeholder: placeholder ? placeholder(key) : "",
+        }),
+      ),
+    ),
+  );
+}
+
+// speedPayload reads the four duration inputs; empty means 0 (unset). A
+// default above its own maximum is refused before it reaches the server.
+export function speedPayload(d) {
+  const out = {};
+  for (const [key] of SPEED_FIELDS) {
+    const raw = String(d.get(key) || "").trim();
+    const n = raw === "" ? 0 : Number(raw);
+    if (!Number.isInteger(n) || n < 0) throw Error(t("测速时长须为非负整数秒。"));
+    out[key] = n;
+  }
+  for (const dir of ["download", "upload"]) {
+    const def = out["default_" + dir + "_seconds"],
+      max = out["max_" + dir + "_seconds"];
+    if (max > 0 && def > max) throw Error(t("默认时长不能大于最大时长。"));
+  }
+  return out;
+}
+
+function buildSpeedTab(settingsData) {
+  const speed = settingsData.speed || {};
+  const f = form(
+    async (d) => {
+      await put("/v1/admin/settings/speed", speedPayload(d));
+      show(t("测速参数已保存，新建任务立即生效。"));
+      reload();
+    },
+    speedFields(speed, {
+      default: (k) => (k.startsWith("max") ? t("不限") : "10"),
+    }),
+    note(
+      t("留空表示未设置：默认时长为 10 秒，最大时长不限。每个执行后端可在后端表单中单独覆盖；新建测试未填写时长时使用所选后端的生效默认值，填写值超过任一所选后端的上限时拒绝提交。已创建的任务沿用创建时的时长。"),
+      "plain",
+    ),
+    note(
+      t("koipy 兼容入口的请求超过上限时按上限截断执行；koipy 从端（miaospeed）后端的时长由 koipy 配置决定。"),
+      "plain",
+    ),
+    el("div", { class: "actions" }, submit(t("保存并即时生效"), "primary", "save")),
+  );
+  return [
+    panel(
+      null,
+      sectionHead([t("测速参数"), "activity"], t("设置测速下载/上传时长的全局默认值与上限。")),
+      f,
+    ),
   ];
 }
 
@@ -2282,6 +2373,7 @@ export async function administration(signal, initialTab = "") {
   const tabs = [
     { id: "targets", label: t("检测目标"), icon: "target", badge: settingsData.targets?.length || 0 },
     { id: "retention", label: t("留存与隐私"), icon: "shield" },
+    { id: "speed", label: t("测速参数"), icon: "activity" },
     { id: "backends", label: t("执行后端"), icon: "server", badge: bs.length },
     { id: "telegram", label: t("Telegram"), icon: "telegram" },
     { id: "substore", label: "Sub-Store", icon: "globe" },
@@ -2312,6 +2404,9 @@ export async function administration(signal, initialTab = "") {
       case "retention":
         nodes = buildRetentionTab(settingsData);
         break;
+      case "speed":
+        nodes = buildSpeedTab(settingsData);
+        break;
       case "targets":
         nodes = buildTargetsTab(settingsData);
         break;
@@ -2319,6 +2414,7 @@ export async function administration(signal, initialTab = "") {
         nodes = buildBackendsTab(bs, signal, {
           presets: settingsData.target_presets || [],
           globalTargets: settingsData.targets || [],
+          speed: settingsData.speed || {},
           onCount: (n) => {
             const count = tabButtons.get("backends")?.querySelector(".tab-count");
             if (count) count.textContent = String(n);

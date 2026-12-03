@@ -60,6 +60,9 @@ type Backend struct {
 	Version  string `json:"version,omitempty"`
 	Platform string `json:"platform,omitempty"`
 	Hostname string `json:"hostname,omitempty"`
+	// SpeedLimits override the instance duration defaults and limits; zero
+	// fields use the instance value. A koipy slave ignores them.
+	SpeedLimits
 }
 
 // BackendInput registers or updates a backend. Kernel is reported by the
@@ -78,6 +81,9 @@ type BackendInput struct {
 	Token              string              `json:"token,omitempty"`
 	ClearToken         bool                `json:"clear_token,omitempty"`
 	MaxConcurrentNodes int                 `json:"max_concurrent_nodes,omitempty"`
+	// SpeedLimits is nil when the request carries none of the four duration
+	// fields; the stored values are then kept.
+	*SpeedLimits
 }
 
 // BackendView is the public backend state returned to users and administrators.
@@ -203,6 +209,9 @@ type Preview struct {
 	Invalid          []importer.InvalidEntry      `json:"invalid,omitempty"`
 	Warnings         []string                     `json:"warnings,omitempty"`
 	Duplicates       []string                     `json:"duplicate_names,omitempty"`
+	// BackendSpeed is the effective duration default and limit of each
+	// backend in scope whose durations follow task parameters.
+	BackendSpeed map[string]SpeedEffective `json:"backend_speed,omitempty"`
 }
 
 // SubmitRequest creates a task. Items nil means "all currently enabled items".
@@ -287,6 +296,9 @@ type TaskResult struct {
 	model.ResultSet
 	BackendRuns []BackendRun      `json:"backend_runs,omitempty"`
 	ScriptRuns  []model.ScriptRun `json:"script_runs,omitempty"`
+	// BackendSpeed is the speed duration frozen for each backend at
+	// confirmation. Tasks created before duration limits have none.
+	BackendSpeed map[string]FrozenSpeed `json:"backend_speed,omitempty"`
 }
 
 // Receipt is a backend result delivery. The same receipt may be delivered more

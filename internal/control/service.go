@@ -370,10 +370,21 @@ func (c *Controller) RegisterBackend(ctx context.Context, actorID string, in Bac
 	if loadErr != nil && !IsCode(loadErr, CodeNotFound) {
 		return Backend{}, loadErr
 	}
+	speed := SpeedLimits{}
+	if loadErr == nil {
+		speed = existing.SpeedLimits
+	}
+	if in.SpeedLimits != nil {
+		if err := in.SpeedLimits.validate(); err != nil {
+			return Backend{}, err
+		}
+		speed = *in.SpeedLimits
+	}
 	if loadErr == nil && existing.Kind == model.BackendAgent {
 		if in.Kind != "" && in.Kind != model.BackendAgent {
 			return Backend{}, requestError(CodeInvalid, "the kind of an agent backend cannot be changed")
 		}
+		existing.SpeedLimits = speed
 		return c.updateAgentBackendLocked(ctx, actorID, existing, name, in)
 	}
 	kind := in.Kind
@@ -415,6 +426,7 @@ func (c *Controller) RegisterBackend(ctx context.Context, actorID string, in Bac
 		Targets:            in.Targets,
 		BaseURL:            in.BaseURL,
 		MaxConcurrentNodes: in.MaxConcurrentNodes,
+		SpeedLimits:        speed,
 	}
 	if backend.MaxConcurrentNodes <= 0 {
 		backend.MaxConcurrentNodes = 1
@@ -1100,6 +1112,9 @@ func (c *Controller) Result(ctx context.Context, actorID, taskID string) (TaskRe
 		}
 		result.BackendRuns = append(result.BackendRuns, run)
 	}
+	if result.BackendSpeed, err = c.frozenSpeeds(ctx, taskID); err != nil {
+		return TaskResult{}, err
+	}
 	c.publicResult(&result, rec.Nodes)
 	return result, nil
 }
@@ -1165,7 +1180,12 @@ func (c *Controller) SaveRule(ctx context.Context, actorID string, in RuleInput)
 	if in.Params != nil {
 		params = *in.Params
 	}
-	params = params.Normalized()
+	// Durations stay as entered (zero: backend default) and use the same
+	// limit check as submission, retest and rule use.
+	if err = c.checkSpeed(ctx, params, backends); err != nil {
+		return Rule{}, err
+	}
+	params = normalizedParams(params)
 	now := c.now()
 	rule := Rule{
 		ID: newID("rule"), GroupID: in.GroupID, PerNodeLimit: in.PerNodeLimit, OwnerID: actorID, Name: name,

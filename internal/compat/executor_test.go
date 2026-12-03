@@ -337,3 +337,28 @@ func TestEngineExecutorRunsRequestScript(t *testing.T) {
 		t.Fatalf("script audit trail missing: %+v", outcome.ScriptRuns)
 	}
 }
+
+// TestEngineConfigTruncatesDurations covers R16: a koipy forward request
+// asking for 60 s against a 15 s limit runs 15 s; an empty duration takes the
+// effective default. The request is never rejected.
+func TestEngineConfigTruncatesDurations(t *testing.T) {
+	limit := func(ctx context.Context, download, upload int) (int, int) {
+		if download == 0 {
+			download = 5
+		}
+		if upload == 0 {
+			upload = 6
+		}
+		return min(download, 15), upload
+	}
+	exec := NewEngineExecutor(EngineExecutorOptions{BackendID: "compat", Durations: limit})
+	cfg := exec.engineConfig(context.Background(), ExecParams{DownloadSeconds: 60, UploadSeconds: 0, LatencySamples: 3})
+	if cfg.DownloadSeconds != 15 || cfg.UploadSeconds != 6 || cfg.LatencySamples != 3 || cfg.BackendID != "compat" {
+		t.Fatalf("engine config = download %d upload %d samples %d backend %q, want 15/6/3/compat",
+			cfg.DownloadSeconds, cfg.UploadSeconds, cfg.LatencySamples, cfg.BackendID)
+	}
+	plain := NewEngineExecutor(EngineExecutorOptions{BackendID: "compat"})
+	if cfg := plain.engineConfig(context.Background(), ExecParams{DownloadSeconds: 60}); cfg.DownloadSeconds != 60 || cfg.UploadSeconds != 0 {
+		t.Fatalf("without limits engine config = download %d upload %d", cfg.DownloadSeconds, cfg.UploadSeconds)
+	}
+}

@@ -359,6 +359,8 @@ type SystemSettingsView struct {
 	Telegram      TelegramSettings `json:"telegram"`
 	Compat        CompatSettings   `json:"compat"`
 	Runtime       RuntimeStatus    `json:"runtime"`
+	// Speed holds the instance-wide speed duration defaults and limits.
+	Speed SpeedLimits `json:"speed"`
 }
 
 // SystemInfoView is lightweight non-secret metadata accessible to any signed-in user.
@@ -514,6 +516,10 @@ func (c *Controller) AdminSettings(ctx context.Context, actor string) (SystemSet
 	if applier != nil {
 		rt = applier.RuntimeStatus()
 	}
+	speed, err := loadSpeedSettings(ctx, c.store.db)
+	if err != nil {
+		return SystemSettingsView{}, err
+	}
 
 	return SystemSettingsView{
 		Retention:     ret,
@@ -523,6 +529,7 @@ func (c *Controller) AdminSettings(ctx context.Context, actor string) (SystemSet
 		Telegram:      tgSanitized,
 		Compat:        compSanitized,
 		Runtime:       rt,
+		Speed:         speed,
 	}, nil
 }
 
@@ -781,6 +788,11 @@ type AdminBackendDetail struct {
 	Targets            []TargetSpec `json:"targets"`
 	HasToken           bool         `json:"has_token,omitempty"`
 	TokenHint          string       `json:"token_hint,omitempty"`
+	// SpeedLimits are the backend's own duration overrides (zero: instance
+	// value). SpeedConfigurable is false for a koipy slave, whose durations
+	// come from its koipy configuration.
+	SpeedLimits
+	SpeedConfigurable bool `json:"speed_configurable"`
 }
 
 // AdminBackends returns full backend definitions for the admin UI.
@@ -807,6 +819,8 @@ func (c *Controller) AdminBackends(ctx context.Context, actor string) ([]AdminBa
 			Targets:            fromEngineTargets(b.Targets),
 			HasToken:           tok != "",
 			TokenHint:          maskSecret(tok),
+			SpeedLimits:        b.SpeedLimits,
+			SpeedConfigurable:  speedConfigurable(b.Kind),
 		})
 	}
 	return out, nil

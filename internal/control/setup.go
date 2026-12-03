@@ -271,11 +271,14 @@ func (c *Controller) SeedConfiguredBackend(ctx context.Context, in BackendInput)
 	if state == "" {
 		state = model.BackendOnline
 	}
+	var speed SpeedLimits
 	if existing, err := c.store.loadBackend(id); err == nil {
 		// Preserve Web-managed targets if startup config has none.
 		if len(in.Targets) == 0 && len(existing.Targets) > 0 {
 			in.Targets = existing.Targets
 		}
+		// Speed durations are only managed via Web.
+		speed = existing.SpeedLimits
 	}
 	now := c.now()
 	backend := Backend{
@@ -292,6 +295,7 @@ func (c *Controller) SeedConfiguredBackend(ctx context.Context, in BackendInput)
 		Targets:            in.Targets,
 		BaseURL:            strings.TrimSpace(in.BaseURL),
 		MaxConcurrentNodes: in.MaxConcurrentNodes,
+		SpeedLimits:        speed,
 	}
 	if backend.MaxConcurrentNodes <= 0 {
 		backend.MaxConcurrentNodes = 1

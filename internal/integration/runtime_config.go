@@ -253,6 +253,7 @@ func (a *App) ApplyCompat(ctx context.Context, cfg control.CompatSettings) error
 		Paths:     worker.NewKernelPathFactory(),
 		Targets:   targets,
 		BaseURL:   a.cfg.Compat.BaseURL,
+		Durations: a.compatDurations(backendID),
 	})
 	compatServer, err := compat.NewServer(compat.Config{
 		Token:         cfg.Token,

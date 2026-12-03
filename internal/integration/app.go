@@ -242,6 +242,7 @@ func (a *App) startCompat() error {
 		Paths:     worker.NewKernelPathFactory(),
 		Targets:   targets,
 		BaseURL:   a.cfg.Compat.BaseURL,
+		Durations: a.compatDurations(a.cfg.Compat.BackendID),
 	})
 	compatServer, err := compat.NewServer(compat.Config{
 		Token:         a.cfg.Compat.Token,
@@ -261,6 +262,23 @@ func (a *App) startCompat() error {
 	}
 	a.compatServer = server
 	return nil
+}
+
+// compatDurations applies the control service's effective duration default
+// and limit of the compatibility backend ID to forward koipy requests. A
+// backend-role process has no control service and keeps requested values.
+func (a *App) compatDurations(backendID string) func(context.Context, int, int) (int, int) {
+	if a.ctrl == nil {
+		return nil
+	}
+	ctrl := a.ctrl
+	return func(ctx context.Context, download, upload int) (int, int) {
+		speed, err := ctrl.EffectiveSpeed(ctx, backendID)
+		if err != nil {
+			return download, upload
+		}
+		return speed.Clamp(download, upload)
+	}
 }
 
 func (a *App) bootstrap(ctx context.Context, registerLocal bool) error {

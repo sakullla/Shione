@@ -331,3 +331,45 @@ func TestAutoReportIsSentOncePerTask(t *testing.T) {
 		t.Fatalf("automatic report photos = %d, want 1", got)
 	}
 }
+
+// TestParamsShowsEffectiveSpeedAndLimit covers R16 in Telegram: /params shows
+// the effective default and limit of the selected backends, refuses a value
+// above the limit and a preview against a lowered limit names the backend.
+func TestParamsShowsEffectiveSpeedAndLimit(t *testing.T) {
+	env := newBotEnv(t, false)
+	ctx := context.Background()
+	if reply := env.send(200, "/params"); !strings.Contains(reply, "下载 默认 10s") || !strings.Contains(reply, "上限\u3000下载 不限 · 上传 不限") {
+		t.Fatalf("unconfigured /params = %q", reply)
+	}
+	if _, err := env.ctrl.SaveSpeed(ctx, "100", control.SpeedLimits{DefaultDownloadSeconds: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b1", Name: "本地", Kind: model.BackendLocal, State: model.BackendOnline,
+		SpeedLimits: &control.SpeedLimits{MaxDownloadSeconds: 15},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reply := env.send(200, "/params")
+	if !strings.Contains(reply, "下载 默认 5s") || !strings.Contains(reply, "上限\u3000下载 15s · 上传 不限") {
+		t.Fatalf("configured /params = %q", reply)
+	}
+	if reply := env.send(200, "/params download=30"); !strings.Contains(reply, "下载时长不能超过 15s") || !strings.Contains(reply, "本地") {
+		t.Fatalf("over-limit /params = %q", reply)
+	}
+	if reply := env.send(200, "/params download=12"); !strings.Contains(reply, "下载 12s") {
+		t.Fatalf("within-limit /params = %q", reply)
+	}
+	// The limit drops below the stored value before the preview: the preview
+	// is refused and names the backend and its limit.
+	if _, err := env.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b1", Name: "本地", Kind: model.BackendLocal, State: model.BackendOnline,
+		SpeedLimits: &control.SpeedLimits{MaxDownloadSeconds: 8},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reply = env.send(200, nativeYAML)
+	if !strings.Contains(reply, "下载时长 12s 超过后端 本地 的上限 8s") {
+		t.Fatalf("over-limit preview = %q", reply)
+	}
+}

@@ -41,6 +41,28 @@ function limitValue(form, key) {
   const value = String(form.get(key) || "").trim();
   return value === "" ? undefined : Math.round(Number(value) * 1048576);
 }
+// speedFor combines the effective durations of the chosen backends: the
+// smallest default and the smallest limit (0 = unlimited) so one value is
+// accepted by all of them. Backends whose durations come from koipy have no
+// entry and are ignored.
+export function speedFor(backendSpeed, ids) {
+  const list = (ids || []).map((id) => backendSpeed?.[id]).filter(Boolean);
+  if (!list.length) return null;
+  const smallest = (values) => {
+    const set = values.filter((v) => v > 0);
+    return set.length ? Math.min(...set) : 0;
+  };
+  return {
+    download: {
+      default: smallest(list.map((s) => s.default_download_seconds || 0)),
+      max: smallest(list.map((s) => s.max_download_seconds || 0)),
+    },
+    upload: {
+      default: smallest(list.map((s) => s.default_upload_seconds || 0)),
+      max: smallest(list.map((s) => s.max_upload_seconds || 0)),
+    },
+  };
+}
 function numberField(label, key, value, extra = {}) {
   return field(label, input(key, "number", value ?? "", { min: 0, ...extra }));
 }
@@ -650,6 +672,13 @@ function editor(preview, restored, allBackends, canSave, original) {
         n.checked = ids.has(n.value);
       updateCount();
     };
+    // Durations stay empty to use each backend's effective default. The
+    // placeholder and max follow the backends currently ticked.
+    const speedInputs = {
+      download: input("download_seconds", "number", p.params?.download_seconds || "", { min: 1 }),
+      upload: input("upload_seconds", "number", p.params?.upload_seconds || "", { min: 1 }),
+    };
+    const speedHints = { download: el("span"), upload: el("span") };
     const per = p.per_node_limit;
     const edit = form(
       async (data) => {
@@ -670,8 +699,8 @@ function editor(preview, restored, allBackends, canSave, original) {
           params: {
             ...(p.params || {}),
             latency_samples: Number(data.get("latency_samples")),
-            download_seconds: Number(data.get("download_seconds")),
-            upload_seconds: Number(data.get("upload_seconds")),
+            download_seconds: Number(data.get("download_seconds") || 0),
+            upload_seconds: Number(data.get("upload_seconds") || 0),
           },
         };
         const dl = limitValue(data, "limit_down"),
@@ -772,18 +801,8 @@ function editor(preview, restored, allBackends, canSave, original) {
             p.params?.latency_samples,
             { min: 1 },
           ),
-          numberField(
-            t("下载时长（秒）"),
-            "download_seconds",
-            p.params?.download_seconds,
-            { min: 1 },
-          ),
-          numberField(
-            t("上传时长（秒）"),
-            "upload_seconds",
-            p.params?.upload_seconds,
-            { min: 1 },
-          ),
+          field(t("下载时长（秒）"), speedInputs.download, speedHints.download),
+          field(t("上传时长（秒）"), speedInputs.upload, speedHints.upload),
           numberField(
             t("单节点下载（MiB）"),
             "limit_down",
@@ -814,6 +833,29 @@ function editor(preview, restored, allBackends, canSave, original) {
         ),
       ),
     );
+    const syncSpeed = () => {
+      const ids = [...edit.querySelectorAll('input[name="backends"]:checked')].map((n) => n.value);
+      const s = speedFor(p.backend_speed, ids);
+      for (const dir of ["download", "upload"]) {
+        const box = speedInputs[dir];
+        if (!s) {
+          box.placeholder = "";
+          box.removeAttribute("max");
+          speedHints[dir].textContent = "";
+          continue;
+        }
+        box.placeholder = String(s[dir].default);
+        if (s[dir].max > 0) box.max = String(s[dir].max);
+        else box.removeAttribute("max");
+        speedHints[dir].textContent = s[dir].max > 0
+          ? t("默认 {0} 秒，最大 {1} 秒", s[dir].default, s[dir].max)
+          : t("默认 {0} 秒，不限最大值", s[dir].default);
+      }
+    };
+    edit.addEventListener("change", (e) => {
+      if (e.target?.name === "backends") syncSpeed();
+    });
+    syncSpeed();
     root.replaceChildren(
       steps(1),
       el(

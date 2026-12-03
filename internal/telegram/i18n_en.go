@@ -257,7 +257,14 @@ var enDict = map[string]string{
 	"☑️ 检测项已按新后端刷新":                    "☑️ Tests refreshed for the new backend",
 	"后端类型须为 local 或 remote":            "Backend type must be local or remote",
 	"参数":                               "Parameters",
-	"延迟样本 %d · 下载 %ds · 上传 %ds":        "latency samples %d · download %ds · upload %ds",
+	"延迟样本 %d · 下载 %s · 上传 %s":          "latency samples %d · download %s · upload %s",
+	"默认 %ds":                           "default %ds",
+	"上限":                               "Limits",
+	"下载 %s · 上传 %s":                    "download %s · upload %s",
+	"⏱ 上传时长 %ds 超过后端 %s 的上限 %ds":       "⏱ Upload duration %ds exceeds the %[3]ds limit of backend %[2]s",
+	"⏱ 下载时长 %ds 超过后端 %s 的上限 %ds":       "⏱ Download duration %ds exceeds the %[3]ds limit of backend %[2]s",
+	"⏱ 上传时长不能超过 %ds（后端 %s 的上限）":        "⏱ Upload duration cannot exceed %ds (limit of backend %s)",
+	"⏱ 下载时长不能超过 %ds（后端 %s 的上限）":        "⏱ Download duration cannot exceed %ds (limit of backend %s)",
 	"总 %ds · 单项 %ds · 脚本 %ds":          "total %ds · per item %ds · script %ds",
 
 	// --- groups -------------------------------------------------------------------------

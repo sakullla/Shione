@@ -95,6 +95,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/admin/settings/substore/test", s.adminTestSubStore)
 	mux.HandleFunc("PUT /v1/admin/settings/telegram", s.adminSaveTelegram)
 	mux.HandleFunc("PUT /v1/admin/settings/compat", s.adminSaveCompat)
+	mux.HandleFunc("PUT /v1/admin/settings/speed", s.adminSaveSpeed)
 	mux.HandleFunc("GET /v1/admin/scripts", s.adminScripts)
 	mux.HandleFunc("POST /v1/admin/scripts", s.adminAddScript)
 	mux.HandleFunc("POST /v1/admin/scripts/{id}/enable", s.adminEnableScript)
@@ -540,6 +541,20 @@ func (s *Server) adminSaveSubStore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	saved, err := s.ctrl.SaveSubStore(r.Context(), actor, req)
+	identityResponse(w, saved, err)
+}
+
+func (s *Server) adminSaveSpeed(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req SpeedLimits
+	if !decode(w, r, &req) {
+		return
+	}
+	saved, err := s.ctrl.SaveSpeed(r.Context(), actor, req)
 	identityResponse(w, saved, err)
 }
 

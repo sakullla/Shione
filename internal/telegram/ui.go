@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -483,6 +484,47 @@ func quotaExceededText(l lang, q control.QuotaExceeded) string {
 	}
 }
 
+// speedExceededText names the backend whose duration limit refused a task.
+func speedExceededText(l lang, e control.SpeedLimitExceeded) string {
+	name := e.BackendName
+	if name == "" {
+		name = e.BackendID
+	}
+	if e.Direction == "upload" {
+		return trf(l, "⏱ 上传时长 %ds 超过后端 %s 的上限 %ds", e.Requested, name, e.MaxSeconds)
+	}
+	return trf(l, "⏱ 下载时长 %ds 超过后端 %s 的上限 %ds", e.Requested, name, e.MaxSeconds)
+}
+
+// speedLimitText refuses a /params duration above the smallest limit of the
+// selected backends and names the backends that impose it.
+func speedLimitText(l lang, direction string, limit int, speed control.SpeedSummary, max func(control.SpeedEffective) int) string {
+	var names []string
+	for id, e := range speed.Backends {
+		if max(e) == limit {
+			name := speed.Names[id]
+			if name == "" {
+				name = id
+			}
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	who := strings.Join(names, ", ")
+	if direction == "upload" {
+		return trf(l, "⏱ 上传时长不能超过 %ds（后端 %s 的上限）", limit, who)
+	}
+	return trf(l, "⏱ 下载时长不能超过 %ds（后端 %s 的上限）", limit, who)
+}
+
+// secondsLimit renders a duration limit; zero means unlimited.
+func secondsLimit(l lang, seconds int) string {
+	if seconds <= 0 {
+		return tr(l, "不限")
+	}
+	return fmt.Sprintf("%ds", seconds)
+}
+
 func formatBudgetBytes(l lang, n int64) string {
 	if n < 0 {
 		return tr(l, "不限")
@@ -725,10 +767,20 @@ func formatStatus(l lang, status model.TaskStatus) string {
 	return strings.Join(lines, "\n")
 }
 
-func formatParams(l lang, params control.Params) string {
+// formatParams shows the session parameters. An empty duration shows the
+// effective default of the selected backends; the limit line shows the
+// smallest limit among them.
+func formatParams(l lang, params control.Params, speed control.SpeedEffective) string {
 	n := params.Normalized()
+	duration := func(value, def int) string {
+		if value > 0 {
+			return fmt.Sprintf("%ds", value)
+		}
+		return trf(l, "默认 %ds", def)
+	}
 	return tr(l, "参数") + "\n" +
-		fact(l, "测速", trf(l, "延迟样本 %d · 下载 %ds · 上传 %ds", n.LatencySamples, n.DownloadSeconds, n.UploadSeconds)) + "\n" +
+		fact(l, "测速", trf(l, "延迟样本 %d · 下载 %s · 上传 %s", n.LatencySamples, duration(params.DownloadSeconds, speed.DefaultDownloadSeconds), duration(params.UploadSeconds, speed.DefaultUploadSeconds))) + "\n" +
+		fact(l, "上限", trf(l, "下载 %s · 上传 %s", secondsLimit(l, speed.MaxDownloadSeconds), secondsLimit(l, speed.MaxUploadSeconds))) + "\n" +
 		fact(l, "超时", trf(l, "总 %ds · 单项 %ds · 脚本 %ds", n.TimeoutSeconds, n.SingleTimeoutSeconds, n.ScriptTimeoutSeconds))
 }
 

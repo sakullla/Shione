@@ -1,0 +1,344 @@
+package control
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/model"
+)
+
+// speedSettingKey is the system_settings key of the instance-wide speed
+// duration defaults and limits.
+const speedSettingKey = "speed"
+
+// SpeedLimits are the speed test duration defaults and limits, in seconds.
+// The same shape is stored instance-wide (system_settings key "speed") and on
+// each backend. Zero means "not set": a backend falls back to the instance
+// value and the instance falls back to the engine default (10 s) and no limit.
+type SpeedLimits struct {
+	DefaultDownloadSeconds int `json:"default_download_seconds"`
+	DefaultUploadSeconds   int `json:"default_upload_seconds"`
+	MaxDownloadSeconds     int `json:"max_download_seconds"`
+	MaxUploadSeconds       int `json:"max_upload_seconds"`
+}
+
+// SpeedEffective is the duration one backend actually applies: the default
+// used when a task leaves the duration empty and the largest accepted value.
+// A zero maximum means unlimited.
+type SpeedEffective struct {
+	DefaultDownloadSeconds int `json:"default_download_seconds"`
+	DefaultUploadSeconds   int `json:"default_upload_seconds"`
+	MaxDownloadSeconds     int `json:"max_download_seconds,omitempty"`
+	MaxUploadSeconds       int `json:"max_upload_seconds,omitempty"`
+}
+
+// FrozenSpeed is the duration a task uses on one backend, fixed when the task
+// is confirmed so later setting changes never alter an existing task.
+type FrozenSpeed struct {
+	DownloadSeconds int `json:"download_seconds"`
+	UploadSeconds   int `json:"upload_seconds"`
+}
+
+// SpeedLimitExceeded is the RequestError detail of a duration above the
+// effective limit of a selected backend.
+type SpeedLimitExceeded struct {
+	BackendID   string `json:"backend_id"`
+	BackendName string `json:"backend_name"`
+	// Direction is "download" or "upload".
+	Direction  string `json:"direction"`
+	Requested  int    `json:"requested_seconds"`
+	MaxSeconds int    `json:"max_seconds"`
+}
+
+// SpeedSummary describes the effective durations of a backend selection.
+// Combined uses the smallest limit and the smallest default of the backends
+// so a single value is accepted by every one of them.
+type SpeedSummary struct {
+	Backends map[string]SpeedEffective `json:"backends"`
+	Names    map[string]string         `json:"names"`
+	Combined SpeedEffective            `json:"combined"`
+}
+
+// validate rejects negative values and a default above its own limit.
+func (l SpeedLimits) validate() error {
+	if l.DefaultDownloadSeconds < 0 || l.DefaultUploadSeconds < 0 || l.MaxDownloadSeconds < 0 || l.MaxUploadSeconds < 0 {
+		return requestError(CodeInvalid, "speed durations must be non-negative")
+	}
+	if l.MaxDownloadSeconds > 0 && l.DefaultDownloadSeconds > l.MaxDownloadSeconds {
+		return requestError(CodeInvalid, "default download duration %ds exceeds the maximum %ds", l.DefaultDownloadSeconds, l.MaxDownloadSeconds)
+	}
+	if l.MaxUploadSeconds > 0 && l.DefaultUploadSeconds > l.MaxUploadSeconds {
+		return requestError(CodeInvalid, "default upload duration %ds exceeds the maximum %ds", l.DefaultUploadSeconds, l.MaxUploadSeconds)
+	}
+	return nil
+}
+
+// speedConfigurable reports whether a backend honours task durations. A koipy
+// (miaospeed) slave uses the durations of its own koipy configuration.
+func speedConfigurable(kind model.BackendKind) bool {
+	return kind != model.BackendMiaoSpeed
+}
+
+func pick(values ...int) int {
+	for _, v := range values {
+		if v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+// effectiveSpeed resolves one backend's durations: backend value, then the
+// instance value, then the engine default. A default above the resolved limit
+// is lowered to the limit.
+func effectiveSpeed(global, backend SpeedLimits) SpeedEffective {
+	e := SpeedEffective{
+		MaxDownloadSeconds:     pick(backend.MaxDownloadSeconds, global.MaxDownloadSeconds),
+		MaxUploadSeconds:       pick(backend.MaxUploadSeconds, global.MaxUploadSeconds),
+		DefaultDownloadSeconds: pick(backend.DefaultDownloadSeconds, global.DefaultDownloadSeconds, engine.DefaultDownloadSeconds),
+		DefaultUploadSeconds:   pick(backend.DefaultUploadSeconds, global.DefaultUploadSeconds, engine.DefaultUploadSeconds),
+	}
+	if e.MaxDownloadSeconds > 0 && e.DefaultDownloadSeconds > e.MaxDownloadSeconds {
+		e.DefaultDownloadSeconds = e.MaxDownloadSeconds
+	}
+	if e.MaxUploadSeconds > 0 && e.DefaultUploadSeconds > e.MaxUploadSeconds {
+		e.DefaultUploadSeconds = e.MaxUploadSeconds
+	}
+	return e
+}
+
+// freeze returns the durations a task requesting params uses on this backend,
+// or a SpeedLimitExceeded error when a requested value is above the limit.
+func (e SpeedEffective) freeze(params Params, b Backend) (FrozenSpeed, error) {
+	f := FrozenSpeed{DownloadSeconds: pick(params.DownloadSeconds, e.DefaultDownloadSeconds), UploadSeconds: pick(params.UploadSeconds, e.DefaultUploadSeconds)}
+	exceeded := func(direction string, requested, limit int) error {
+		return &RequestError{Code: CodeInvalid,
+			Message: fmt.Sprintf("the %s duration of %ds exceeds the %ds limit of backend %s", direction, requested, limit, b.Name),
+			Details: SpeedLimitExceeded{BackendID: b.ID, BackendName: b.Name, Direction: direction, Requested: requested, MaxSeconds: limit}}
+	}
+	if e.MaxDownloadSeconds > 0 && f.DownloadSeconds > e.MaxDownloadSeconds {
+		return f, exceeded("download", f.DownloadSeconds, e.MaxDownloadSeconds)
+	}
+	if e.MaxUploadSeconds > 0 && f.UploadSeconds > e.MaxUploadSeconds {
+		return f, exceeded("upload", f.UploadSeconds, e.MaxUploadSeconds)
+	}
+	return f, nil
+}
+
+// Clamp applies the effective default to an empty duration and lowers a
+// duration above the limit to the limit. The koipy forward entry uses it
+// because a compatibility request is truncated, never rejected.
+func (e SpeedEffective) Clamp(download, upload int) (int, int) {
+	download, upload = pick(download, e.DefaultDownloadSeconds), pick(upload, e.DefaultUploadSeconds)
+	if e.MaxDownloadSeconds > 0 {
+		download = min(download, e.MaxDownloadSeconds)
+	}
+	if e.MaxUploadSeconds > 0 {
+		upload = min(upload, e.MaxUploadSeconds)
+	}
+	return download, upload
+}
+
+// validateParamDurations rejects negative durations. Zero keeps its meaning
+// "use the backend default".
+func validateParamDurations(p Params) error {
+	if p.DownloadSeconds < 0 || p.UploadSeconds < 0 {
+		return requestError(CodeInvalid, "speed durations must be non-negative")
+	}
+	return nil
+}
+
+// normalizedParams fills the documented defaults of every field except the
+// speed durations, which stay as requested so each backend applies its own
+// effective default when the task is confirmed.
+func normalizedParams(p Params) Params {
+	n := p.Normalized()
+	n.DownloadSeconds, n.UploadSeconds = p.DownloadSeconds, p.UploadSeconds
+	return n
+}
+
+// loadSpeedSettings returns the stored instance-wide duration settings.
+// Missing settings are all zero (engine default, no limit).
+func loadSpeedSettings(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) (SpeedLimits, error) {
+	var s SpeedLimits
+	var raw string
+	err := q.QueryRowContext(ctx, "SELECT value FROM system_settings WHERE key=?", speedSettingKey).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s, nil
+	}
+	if err != nil {
+		return s, err
+	}
+	return s, json.Unmarshal([]byte(raw), &s)
+}
+
+// SaveSpeed validates and stores the instance-wide duration settings (admin
+// only). Existing tasks keep their frozen durations.
+func (c *Controller) SaveSpeed(ctx context.Context, actor string, in SpeedLimits) (SpeedLimits, error) {
+	if _, err := c.requireAdmin(actor); err != nil {
+		return SpeedLimits{}, err
+	}
+	if err := in.validate(); err != nil {
+		return SpeedLimits{}, err
+	}
+	// Serialize with confirmation so a task is admitted under one setting.
+	c.configMu.Lock()
+	defer c.configMu.Unlock()
+	if err := c.saveSettingJSON(ctx, actor, speedSettingKey, "settings.speed", in); err != nil {
+		return SpeedLimits{}, err
+	}
+	return in, nil
+}
+
+// EffectiveSpeed reports the effective durations of a backend by ID. An
+// unknown ID (for example a compatibility entry that is not registered as a
+// backend) uses the instance-wide settings only.
+func (c *Controller) EffectiveSpeed(ctx context.Context, backendID string) (SpeedEffective, error) {
+	global, err := loadSpeedSettings(ctx, c.store.db)
+	if err != nil {
+		return SpeedEffective{}, err
+	}
+	b, err := c.store.loadBackend(backendID)
+	if err != nil {
+		if IsCode(err, CodeNotFound) {
+			return effectiveSpeed(global, SpeedLimits{}), nil
+		}
+		return SpeedEffective{}, err
+	}
+	return effectiveSpeed(global, b.SpeedLimits), nil
+}
+
+// ScopedSpeed reports the effective durations of the given backends (or of
+// every backend visible in the scope when ids is empty). Backends whose
+// durations are set by koipy are left out.
+func (c *Controller) ScopedSpeed(ctx context.Context, actor, group string, ids []string) (SpeedSummary, error) {
+	visible, err := c.ScopedBackends(ctx, actor, group)
+	if err != nil {
+		return SpeedSummary{}, err
+	}
+	global, err := loadSpeedSettings(ctx, c.store.db)
+	if err != nil {
+		return SpeedSummary{}, err
+	}
+	out := SpeedSummary{Backends: map[string]SpeedEffective{}, Names: map[string]string{}}
+	first := true
+	for _, view := range visible {
+		if len(ids) > 0 && !slices.Contains(ids, view.ID) {
+			continue
+		}
+		b, err := c.store.loadBackend(view.ID)
+		if err != nil {
+			if IsCode(err, CodeNotFound) {
+				continue
+			}
+			return SpeedSummary{}, err
+		}
+		if !speedConfigurable(b.Kind) {
+			continue
+		}
+		e := effectiveSpeed(global, b.SpeedLimits)
+		out.Backends[b.ID] = e
+		out.Names[b.ID] = b.Name
+		out.Combined = combineSpeed(out.Combined, e, first)
+		first = false
+	}
+	if first {
+		out.Combined = effectiveSpeed(global, SpeedLimits{})
+	}
+	return out, nil
+}
+
+// combineSpeed narrows acc by e: the smallest non-zero limit and the smallest
+// default. Each default is at most its own limit, so the smallest default is
+// within the smallest limit.
+func combineSpeed(acc, e SpeedEffective, first bool) SpeedEffective {
+	if first {
+		return e
+	}
+	minLimit := func(a, b int) int {
+		switch {
+		case a == 0:
+			return b
+		case b == 0:
+			return a
+		}
+		return min(a, b)
+	}
+	return SpeedEffective{
+		DefaultDownloadSeconds: min(acc.DefaultDownloadSeconds, e.DefaultDownloadSeconds),
+		DefaultUploadSeconds:   min(acc.DefaultUploadSeconds, e.DefaultUploadSeconds),
+		MaxDownloadSeconds:     minLimit(acc.MaxDownloadSeconds, e.MaxDownloadSeconds),
+		MaxUploadSeconds:       minLimit(acc.MaxUploadSeconds, e.MaxUploadSeconds),
+	}
+}
+
+// checkSpeed validates params against every selected backend that honours
+// task durations. Rules use it so a saved rule cannot exceed a limit.
+func (c *Controller) checkSpeed(ctx context.Context, params Params, backendIDs []string) error {
+	if err := validateParamDurations(params); err != nil {
+		return err
+	}
+	if params.DownloadSeconds == 0 && params.UploadSeconds == 0 {
+		return nil
+	}
+	global, err := loadSpeedSettings(ctx, c.store.db)
+	if err != nil {
+		return err
+	}
+	for _, id := range backendIDs {
+		b, err := c.store.loadBackend(id)
+		if err != nil {
+			return err
+		}
+		if !speedConfigurable(b.Kind) {
+			continue
+		}
+		if _, err = effectiveSpeed(global, b.SpeedLimits).freeze(params, b); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// frozenSpeeds returns the per-backend durations frozen at confirmation.
+// Tasks confirmed before duration limits existed have none.
+func (c *Controller) frozenSpeeds(ctx context.Context, taskID string) (map[string]FrozenSpeed, error) {
+	var raw string
+	err := c.store.db.QueryRowContext(ctx, "SELECT caps FROM task_budget WHERE task_id=?", taskID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) || raw == "" {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	caps := map[string]backendBudget{}
+	if err = json.Unmarshal([]byte(raw), &caps); err != nil {
+		return nil, err
+	}
+	var out map[string]FrozenSpeed
+	for id, cap := range caps {
+		if cap.Speed == nil {
+			continue
+		}
+		if out == nil {
+			out = map[string]FrozenSpeed{}
+		}
+		out[id] = *cap.Speed
+	}
+	return out, nil
+}
+
+// withFrozenSpeed applies a backend's frozen durations to the task params.
+func withFrozenSpeed(p Params, f *FrozenSpeed) Params {
+	if f != nil {
+		p.DownloadSeconds, p.UploadSeconds = f.DownloadSeconds, f.UploadSeconds
+	}
+	return p
+}

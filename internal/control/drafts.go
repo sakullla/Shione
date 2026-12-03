@@ -28,6 +28,10 @@ type backendBudget struct {
 	// the byte ceilings of every node. Budgets confirmed before backend quotas
 	// existed have none and reserve nothing on the backend.
 	Estimate *GroupLimits `json:"estimate,omitempty"`
+	// Speed is the duration this backend runs, frozen so later setting changes
+	// do not affect the task. Older budgets and koipy slaves have none and
+	// use the task parameters as stored.
+	Speed *FrozenSpeed `json:"speed,omitempty"`
 }
 
 type draftSnapshot struct {
@@ -165,7 +169,33 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 	if r.Params != nil {
 		p.Params = *r.Params
 	}
-	p.Params = p.Params.Normalized()
+	// Durations stay as requested: zero means each backend's own default.
+	if err = validateParamDurations(p.Params); err != nil {
+		return err
+	}
+	p.Params = normalizedParams(p.Params)
+	speed, err := loadSpeedSettings(ctx, c.store.db)
+	if err != nil {
+		return err
+	}
+	// Report every backend in scope so a client can show the limit of any
+	// selection it is about to make.
+	p.BackendSpeed = nil
+	scope, err := c.store.listBackends()
+	if err != nil {
+		return err
+	}
+	for _, b := range scope {
+		if r.GroupID != "" && !slices.Contains(g.Policy.Backends, b.ID) {
+			continue
+		}
+		if speedConfigurable(b.Kind) {
+			if p.BackendSpeed == nil {
+				p.BackendSpeed = map[string]SpeedEffective{}
+			}
+			p.BackendSpeed[b.ID] = effectiveSpeed(speed, b.SpeedLimits)
+		}
+	}
 	if r.PerNodeLimit != nil && (r.PerNodeLimit.DownloadBytes < 0 || r.PerNodeLimit.UploadBytes < 0) {
 		return requestError(CodeInvalid, "payload limits must be non-negative")
 	}
@@ -210,6 +240,14 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 		}{b.ID, b.State, b.Kind, b.Address, b.Targets, b.BaseURL, b.MaxConcurrentNodes}
 		if err = json.NewEncoder(digest).Encode(info); err != nil {
 			return err
+		}
+		var frozen *FrozenSpeed
+		if speedConfigurable(b.Kind) {
+			f, e := effectiveSpeed(speed, b.SpeedLimits).freeze(p.Params, b)
+			if e != nil {
+				return e
+			}
+			frozen = &f
 		}
 		// A remote backend with no item catalog may execute the direction.
 		// Only a known unavailable item can be removed from its reservation.
@@ -265,7 +303,7 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 		if n := int64(len(d.Nodes)); n > 0 {
 			estimate.UploadBytes, estimate.DownloadBytes = n*cap.UploadBytes, n*cap.DownloadBytes
 		}
-		d.Caps[id] = backendBudget{PayloadBytes: cap, RequireMetering: &requireMetering, Estimate: &estimate}
+		d.Caps[id] = backendBudget{PayloadBytes: cap, RequireMetering: &requireMetering, Estimate: &estimate, Speed: frozen}
 		if transfer {
 			exec, release, e := c.acquire(b)
 			if e == nil {

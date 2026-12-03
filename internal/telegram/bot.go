@@ -797,9 +797,16 @@ func (b *Bot) handleParams(ctx context.Context, sess *session, args string) erro
 		return err
 	}
 	fields := strings.Fields(args)
-	if len(fields) == 0 {
-		return b.reply(ctx, sess.ChatID, formatParams(sess.lang, sess.Params))
+	// The selected backends (or every backend in scope) decide the effective
+	// duration default and limit; the session's selection is left untouched.
+	speed, err := b.ctrl.ScopedSpeed(ctx, sess.Actor, sess.GroupID, sess.Backends)
+	if err != nil {
+		return b.replyControlError(ctx, sess.ChatID, err)
 	}
+	if len(fields) == 0 {
+		return b.reply(ctx, sess.ChatID, formatParams(sess.lang, sess.Params, speed.Combined))
+	}
+	next := sess.Params
 	for _, field := range fields {
 		key, value, ok := strings.Cut(field, "=")
 		if !ok {
@@ -811,24 +818,31 @@ func (b *Bot) handleParams(ctx context.Context, sess *session, args string) erro
 		}
 		switch strings.ToLower(key) {
 		case "latency", "samples":
-			sess.Params.LatencySamples = n
+			next.LatencySamples = n
 		case "download":
-			sess.Params.DownloadSeconds = n
+			if limit := speed.Combined.MaxDownloadSeconds; limit > 0 && n > limit {
+				return b.reply(ctx, sess.ChatID, speedLimitText(sess.lang, "download", limit, speed, func(e control.SpeedEffective) int { return e.MaxDownloadSeconds }))
+			}
+			next.DownloadSeconds = n
 		case "upload":
-			sess.Params.UploadSeconds = n
+			if limit := speed.Combined.MaxUploadSeconds; limit > 0 && n > limit {
+				return b.reply(ctx, sess.ChatID, speedLimitText(sess.lang, "upload", limit, speed, func(e control.SpeedEffective) int { return e.MaxUploadSeconds }))
+			}
+			next.UploadSeconds = n
 		case "timeout":
-			sess.Params.TimeoutSeconds = n
+			next.TimeoutSeconds = n
 		case "single":
-			sess.Params.SingleTimeoutSeconds = n
+			next.SingleTimeoutSeconds = n
 		case "script":
-			sess.Params.ScriptTimeoutSeconds = n
+			next.ScriptTimeoutSeconds = n
 		case "reset":
-			sess.Params = control.Params{}
+			next = control.Params{}
 		default:
 			return b.reply(ctx, sess.ChatID, trf(sess.lang, "❓ 未知参数：%s", key))
 		}
 	}
-	return b.reply(ctx, sess.ChatID, formatParams(sess.lang, sess.Params))
+	sess.Params = next
+	return b.reply(ctx, sess.ChatID, formatParams(sess.lang, sess.Params, speed.Combined))
 }
 
 func (b *Bot) handleRules(ctx context.Context, sess *session) error {
@@ -1276,9 +1290,12 @@ func (b *Bot) replyControlError(ctx context.Context, chatID int64, err error) er
 	if errors.As(err, &reqErr) {
 		text := reqErr.Message
 		quota, isQuota := reqErr.Details.(control.QuotaExceeded)
+		speed, isSpeed := reqErr.Details.(control.SpeedLimitExceeded)
 		switch {
 		case reqErr.Code == control.CodeQuotaExceeded && isQuota:
 			text = quotaExceededText(l, quota)
+		case reqErr.Code == control.CodeInvalid && isSpeed:
+			text = speedExceededText(l, speed)
 		case text == "insufficient remaining quota for this scope":
 			text = tr(l, "💳 额度不足，可减少节点或改做轻量检查")
 		case reqErr.Code == control.CodeNotFound:

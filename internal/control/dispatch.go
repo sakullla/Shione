@@ -180,14 +180,16 @@ func (c *Controller) DispatchTask(ctx context.Context, id string) error {
 				}
 			}
 			var limit *model.PayloadBytes
+			var speed *FrozenSpeed
 			backendStrict := strict
 			if v, ok := caps[backendID]; ok {
 				limit = &v.PayloadBytes
+				speed = v.Speed
 				if v.RequireMetering != nil {
 					backendStrict = *v.RequireMetering
 				}
 			}
-			errs <- c.dispatchBackend(ctx, rec, g, backendID, run, scripts, limit, backendStrict)
+			errs <- c.dispatchBackend(ctx, rec, g, backendID, run, scripts, limit, speed, backendStrict)
 		}()
 	}
 	wg.Wait()
@@ -312,8 +314,8 @@ func projectPayloadSelection(s model.ItemSelection, limit *model.PayloadBytes) (
 	return s, skipped
 }
 
-func (c *Controller) dispatchBackend(ctx context.Context, rec *taskRecord, group Group, bid string, run BackendRun, scripts []engine.ScriptSource, limit *model.PayloadBytes, strict bool) error {
-	if err := c.dispatchBackendOnce(ctx, rec, group, bid, run, scripts, limit, strict); err != nil {
+func (c *Controller) dispatchBackend(ctx context.Context, rec *taskRecord, group Group, bid string, run BackendRun, scripts []engine.ScriptSource, limit *model.PayloadBytes, speed *FrozenSpeed, strict bool) error {
+	if err := c.dispatchBackendOnce(ctx, rec, group, bid, run, scripts, limit, speed, strict); err != nil {
 		return err
 	}
 	return c.settleLostAgentAttempt(ctx, rec.Task.ID, bid)
@@ -379,7 +381,9 @@ func (c *Controller) settleLostAgentAttempt(ctx context.Context, id, bid string)
 	return err
 }
 
-func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, group Group, bid string, run BackendRun, scripts []engine.ScriptSource, limit *model.PayloadBytes, strict bool) error {
+// speed is the backend's frozen duration; it overrides the task parameters so
+// setting changes after confirmation never alter the dispatched request.
+func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, group Group, bid string, run BackendRun, scripts []engine.ScriptSource, limit *model.PayloadBytes, speed *FrozenSpeed, strict bool) error {
 	id := rec.Task.ID
 	pending := run.State == RunPending
 	b, err := c.store.loadBackend(bid)
@@ -486,7 +490,7 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 	}
 	unmetered := !managed && limit != nil && (limit.UploadBytes > 0 || limit.DownloadBytes > 0)
 	attempt := run.Attempt + 1
-	req := worker.ExecRequest{TaskID: id, BackendID: bid, Attempt: attempt, Nodes: rec.Nodes, Selection: selection, Scripts: scripts, Params: rec.Params, PerNodeLimit: limit, Deadline: time.Now().Add(c.cfg.TaskTimeout), MaxConcurrentNodes: b.MaxConcurrentNodes}
+	req := worker.ExecRequest{TaskID: id, BackendID: bid, Attempt: attempt, Nodes: rec.Nodes, Selection: selection, Scripts: scripts, Params: withFrozenSpeed(rec.Params, speed), PerNodeLimit: limit, Deadline: time.Now().Add(c.cfg.TaskTimeout), MaxConcurrentNodes: b.MaxConcurrentNodes}
 	ok, err := c.claim(ctx, rec.Task.UserID, group, req, journal, run, unmetered)
 	if err != nil || !ok {
 		return err

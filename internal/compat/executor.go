@@ -57,6 +57,11 @@ type EngineExecutorOptions struct {
 	BaseURL   string
 	Prober    engine.Prober
 	Clock     engine.Clock
+	// Durations resolves the speed durations a request runs with: an empty
+	// value takes the effective default and a value above the effective limit
+	// is lowered to it, so a compatibility request is truncated, never
+	// rejected. Nil keeps the requested durations (engine default when empty).
+	Durations func(ctx context.Context, download, upload int) (int, int)
 }
 
 // EngineExecutor runs the real TideEcho detection engine for each node.
@@ -87,31 +92,7 @@ func (e *EngineExecutor) RunNode(ctx context.Context, task TaskNode) NodeResult 
 	if release != nil {
 		defer func() { _ = release() }()
 	}
-	cfg := engine.Config{
-		BackendID: e.opts.BackendID,
-		Targets:   e.opts.Targets,
-		Prober:    e.opts.Prober,
-		BaseURL:   e.opts.BaseURL,
-		Clock:     e.opts.Clock,
-	}
-	if task.Params.LatencySamples > 0 {
-		cfg.LatencySamples = task.Params.LatencySamples
-	}
-	if task.Params.DownloadSeconds > 0 {
-		cfg.DownloadSeconds = task.Params.DownloadSeconds
-	}
-	if task.Params.UploadSeconds > 0 {
-		cfg.UploadSeconds = task.Params.UploadSeconds
-	}
-	if task.Params.Timeout > 0 {
-		cfg.Timeout = task.Params.Timeout
-	}
-	if task.Params.SingleTimeout > 0 {
-		cfg.SingleTimeout = task.Params.SingleTimeout
-	}
-	if task.Params.ScriptTimeout > 0 {
-		cfg.ScriptTimeout = task.Params.ScriptTimeout
-	}
+	cfg := e.engineConfig(ctx, task.Params)
 	eng := engine.NewWithScripts(cfg, task.Scripts)
 	batch := engine.Batch{
 		TaskID: task.TaskID, NodeID: task.NodeID, BackendID: e.opts.BackendID,
@@ -119,6 +100,41 @@ func (e *EngineExecutor) RunNode(ctx context.Context, task TaskNode) NodeResult 
 	}
 	measurements, scriptRuns := eng.RunNodeWithScriptRuns(ctx, path, batch)
 	return NodeResult{NodeID: task.NodeID, Measurements: measurements, ScriptRuns: scriptRuns}
+}
+
+// engineConfig maps the request parameters onto the engine configuration of
+// this backend, applying the duration defaults and limits.
+func (e *EngineExecutor) engineConfig(ctx context.Context, params ExecParams) engine.Config {
+	cfg := engine.Config{
+		BackendID: e.opts.BackendID,
+		Targets:   e.opts.Targets,
+		Prober:    e.opts.Prober,
+		BaseURL:   e.opts.BaseURL,
+		Clock:     e.opts.Clock,
+	}
+	download, upload := params.DownloadSeconds, params.UploadSeconds
+	if e.opts.Durations != nil {
+		download, upload = e.opts.Durations(ctx, max(download, 0), max(upload, 0))
+	}
+	if params.LatencySamples > 0 {
+		cfg.LatencySamples = params.LatencySamples
+	}
+	if download > 0 {
+		cfg.DownloadSeconds = download
+	}
+	if upload > 0 {
+		cfg.UploadSeconds = upload
+	}
+	if params.Timeout > 0 {
+		cfg.Timeout = params.Timeout
+	}
+	if params.SingleTimeout > 0 {
+		cfg.SingleTimeout = params.SingleTimeout
+	}
+	if params.ScriptTimeout > 0 {
+		cfg.ScriptTimeout = params.ScriptTimeout
+	}
+	return cfg
 }
 
 // failedNodeResult records one failure for every selected item. The owner is
