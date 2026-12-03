@@ -70,6 +70,8 @@ type BackendInput struct {
 	Capacity           model.Capacity      `json:"capacity,omitempty"`
 	Targets            []engine.Target     `json:"targets,omitempty"`
 	BaseURL            string              `json:"base_url,omitempty"`
+	Token              string              `json:"token,omitempty"`
+	ClearToken         bool                `json:"clear_token,omitempty"`
 	MaxConcurrentNodes int                 `json:"max_concurrent_nodes,omitempty"`
 }
 
@@ -204,7 +206,8 @@ type SubmitRequest struct {
 	Backends     []string            `json:"backends"`
 	Params       *Params             `json:"params,omitempty"`
 	// RuleID is internal: rule submission records which rule produced the task.
-	RuleID string `json:"rule_id,omitempty"`
+	RuleID    string `json:"rule_id,omitempty"`
+	Ephemeral bool   `json:"ephemeral,omitempty"`
 }
 
 // Rule is a reusable parameter set: filter, items, speed parameters and
@@ -268,6 +271,8 @@ type TaskResult struct {
 	ActorID   string            `json:"actor_id"`
 	CreatedAt time.Time         `json:"created_at"`
 	GroupID   string            `json:"group_id,omitempty"`
+	Ephemeral bool              `json:"ephemeral,omitempty"`
+	ExpiresAt *time.Time        `json:"expires_at,omitempty"`
 	model.ResultSet
 	BackendRuns []BackendRun      `json:"backend_runs,omitempty"`
 	ScriptRuns  []model.ScriptRun `json:"script_runs,omitempty"`

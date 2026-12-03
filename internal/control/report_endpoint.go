@@ -15,6 +15,11 @@ func (s *Server) reportID(r *http.Request, number string) (string, error) {
 	var id string
 	err := s.ctrl.store.db.QueryRowContext(r.Context(), "SELECT resource FROM tasks_links WHERE number=?", number).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
+		if num, parseErr := strconv.ParseInt(number, 10, 64); parseErr == nil {
+			if entry, ok := s.ctrl.getEphemeralByNumber(num); ok {
+				return entry.TaskID, nil
+			}
+		}
 		err = notFound("report")
 	}
 	return id, err

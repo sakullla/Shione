@@ -371,7 +371,7 @@ func (c *Controller) ContinuationDraft(ctx context.Context, actor, continuationI
 
 func (c *Controller) submit(ctx context.Context, actor string, req SubmitRequest, retry string) (model.TaskStatus, error) {
 	if req.DraftID != "" {
-		return c.confirm(ctx, actor, req.DraftID, req.Revision, false)
+		return c.confirm(ctx, actor, req.DraftID, req.Revision, false, req.Ephemeral)
 	}
 	if _, _, err := c.scopeActor(ctx, actor, req.GroupID, false); err != nil {
 		return model.TaskStatus{}, err
@@ -384,10 +384,10 @@ func (c *Controller) submit(ctx context.Context, actor string, req SubmitRequest
 	if err != nil {
 		return model.TaskStatus{}, err
 	}
-	return c.confirm(ctx, actor, p.DraftID, p.Revision, true)
+	return c.confirm(ctx, actor, p.DraftID, p.Revision, true, req.Ephemeral)
 }
 
-func (c *Controller) confirm(ctx context.Context, actor, id string, revision int, legacy bool) (model.TaskStatus, error) {
+func (c *Controller) confirm(ctx context.Context, actor, id string, revision int, legacy bool, ephemeral bool) (model.TaskStatus, error) {
 	var none model.TaskStatus
 	if validTelegramID(actor) {
 		var e error
@@ -540,10 +540,25 @@ func (c *Controller) confirm(ctx context.Context, actor, id string, revision int
 	if err = tx.Commit(); err != nil {
 		return none, err
 	}
+	isEphemeral := ephemeral || c.RetentionDays(ctx) == 0
+	if isEphemeral {
+		c.markEphemeralPending(taskID)
+		if rec.Task.State.Terminal() {
+			lock := c.taskLock(taskID)
+			lock.Lock()
+			_ = c.finalizeEphemeralLocked(ctx, taskID)
+			lock.Unlock()
+			if entry, ok := c.getEphemeral(taskID); ok {
+				return entry.Status, nil
+			}
+		}
+	}
 	if rec.Task.State == model.TaskPending && c.cfg.AutoDispatch {
 		c.enqueue(taskID)
 	}
-	return statusOf(rec), nil
+	st := statusOf(rec)
+	st.Ephemeral = isEphemeral
+	return st, nil
 }
 
 func recheckScope(ctx context.Context, tx *sql.Tx, actor string, g Group) (GroupLimits, error) {

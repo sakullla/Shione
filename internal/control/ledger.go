@@ -210,6 +210,43 @@ func readUsage(ctx context.Context, db usageReader, at time.Time, actor, group s
 	if err != nil {
 		return v, err
 	}
+	// Include sanitized archived usage from expired, deleted, or zero-retention tasks.
+	archQuery := `SELECT a.user_id,`
+	if members {
+		archQuery += `coalesce((SELECT name FROM users WHERE id=a.user_id AND name<>a.user_id),''),`
+	} else {
+		archQuery += `'',`
+	}
+	archQuery += `a.tasks,a.up,a.down FROM usage_archive a WHERE a.period=? AND a.group_id=?`
+	archArgs := []any{v.Period, group}
+	if group == "" {
+		archQuery += ` AND a.user_id=?`
+		archArgs = append(archArgs, actor)
+	}
+	archRows, err := db.QueryContext(ctx, archQuery, archArgs...)
+	if err != nil {
+		return v, err
+	}
+	for archRows.Next() {
+		var owner, name string
+		var used GroupLimits
+		if err = archRows.Scan(&owner, &name, &used.Tasks, &used.UploadBytes, &used.DownloadBytes); err != nil {
+			archRows.Close()
+			return v, err
+		}
+		v.Used = addUsed(v.Used, used)
+		if members {
+			if _, ok := v.MemberNames[owner]; !ok {
+				v.MemberNames[owner] = name
+			}
+			v.Members[owner] = addUsed(v.Members[owner], used)
+		}
+	}
+	err = archRows.Err()
+	archRows.Close()
+	if err != nil {
+		return v, err
+	}
 	v.Remaining = GroupLimits{available(limits.Tasks, v.Used.Tasks, v.Reserved.Tasks), available(limits.UploadBytes, v.Used.UploadBytes, v.Reserved.UploadBytes), available(limits.DownloadBytes, v.Used.DownloadBytes, v.Reserved.DownloadBytes)}
 	if group == "" {
 		err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks t LEFT JOIN task_budget b ON t.id=b.task_id WHERE t.user_id=? AND t.group_id='' AND b.task_id IS NULL)`, actor).Scan(&v.LegacyUnknown)

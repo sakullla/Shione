@@ -31,6 +31,12 @@ var page = template.Must(template.ParseFS(files, "index.html"))
 // NewHandler wraps the existing authenticated API and PNG handler. Only the Mini
 // App entry loads Telegram's bridge; standalone deployments have no CDN dependencies.
 func NewHandler(ctrl *control.Controller, botToken string, api http.Handler) http.Handler {
+	return NewHandlerWithTokenSource(ctrl, func() string { return botToken }, api)
+}
+
+// NewHandlerWithTokenSource reads the active Telegram bot token dynamically so
+// Web-configured Telegram settings take effect for Mini App auth without restart.
+func NewHandlerWithTokenSource(ctrl *control.Controller, tokenSource func() string, api http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	assets, err := fs.Sub(files, "assets")
 	if err != nil {
@@ -47,6 +53,10 @@ func NewHandler(ctrl *control.Controller, botToken string, api http.Handler) htt
 		fail := func(code int, msg string) {
 			w.WriteHeader(code)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+		}
+		botToken := ""
+		if tokenSource != nil {
+			botToken = strings.TrimSpace(tokenSource())
 		}
 		if botToken == "" {
 			fail(http.StatusServiceUnavailable, "此实例尚未启用 Telegram。")

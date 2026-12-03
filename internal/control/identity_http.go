@@ -74,9 +74,13 @@ func SetSessionCookie(w http.ResponseWriter, r *http.Request, session Session) {
 }
 
 func (s *Server) identityRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /v1/setup/status", s.setupStatus)
+	mux.HandleFunc("POST /v1/setup/complete", s.setupComplete)
 	mux.HandleFunc("POST /v1/auth/login", s.login)
 	mux.HandleFunc("POST /v1/auth/logout", s.logout)
 	mux.HandleFunc("GET /v1/auth/me", s.me)
+	mux.HandleFunc("PUT /v1/auth/profile", s.updateProfile)
+	mux.HandleFunc("POST /v1/auth/password", s.changePassword)
 	mux.HandleFunc("POST /v1/auth/telegram/link", s.linkStart)
 	mux.HandleFunc("GET /v1/auth/telegram/link", s.linkStatus)
 	mux.HandleFunc("POST /v1/auth/telegram/confirm", s.linkFinish)
@@ -84,6 +88,7 @@ func (s *Server) identityRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/admin/accounts", s.accountCreate)
 	mux.HandleFunc("GET /v1/admin/accounts", s.accountList)
 	mux.HandleFunc("POST /v1/admin/accounts/{id}/reset", s.accountReset)
+	mux.HandleFunc("PUT /v1/admin/accounts/{id}/role", s.accountRole)
 	mux.HandleFunc("GET /v1/groups", s.groupList)
 	mux.HandleFunc("GET /v1/groups/{id}/policy", s.groupPolicy)
 	mux.HandleFunc("PUT /v1/admin/groups/{id}", s.groupAllocate)
@@ -146,6 +151,76 @@ func (s *Server) passwordActor(w http.ResponseWriter, r *http.Request) (string, 
 	}
 	writeError(w, requestError(CodeForbidden, "log in with your independent password first"))
 	return "", false
+}
+
+func (s *Server) setupStatus(w http.ResponseWriter, r *http.Request) {
+	v, err := s.ctrl.SetupStatusInfo(r.Context())
+	identityResponse(w, v, err)
+}
+
+func (s *Server) setupComplete(w http.ResponseWriter, r *http.Request) {
+	var in SetupRequest
+	if !identityBody(w, r, &in) {
+		return
+	}
+	acc, session, err := s.ctrl.CompleteSetup(r.Context(), in)
+	if err == nil {
+		SetSessionCookie(w, r, session)
+	}
+	identityResponse(w, map[string]any{
+		"account":    acc,
+		"csrf_token": session.CSRF,
+		"source":     session.Source,
+	}, err)
+}
+
+func (s *Server) updateProfile(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.identityActor(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Name string `json:"name"`
+	}
+	if !identityBody(w, r, &in) {
+		return
+	}
+	a, err := s.ctrl.UpdateProfile(r.Context(), id, in.Name)
+	identityResponse(w, a, err)
+}
+
+func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.passwordActor(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+	}
+	if !identityBody(w, r, &in) {
+		return
+	}
+	session, err := s.ctrl.ChangePassword(r.Context(), id, in.CurrentPassword, in.NewPassword)
+	if err == nil {
+		SetSessionCookie(w, r, session)
+	}
+	identityResponse(w, session, err)
+}
+
+func (s *Server) accountRole(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.identityActor(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Role string `json:"role"`
+	}
+	if !identityBody(w, r, &in) {
+		return
+	}
+	a, err := s.ctrl.SetUserRole(r.Context(), actor, r.PathValue("id"), in.Role)
+	identityResponse(w, a, err)
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {

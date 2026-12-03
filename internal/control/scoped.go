@@ -140,6 +140,12 @@ type TaskSummary struct {
 }
 
 func (c *Controller) Summary(ctx context.Context, actor, id string) (TaskSummary, error) {
+	if entry, ok := c.getEphemeral(id); ok {
+		if err := c.authorizeEphemeral(ctx, actor, entry, true); err != nil {
+			return TaskSummary{}, err
+		}
+		return entry.Summary, nil
+	}
 	rec, err := c.authorizeRead(ctx, actor, id, true)
 	if err != nil {
 		return TaskSummary{}, err
@@ -187,6 +193,16 @@ func (s *Server) taskRoutes(mux *http.ServeMux) {
 		return s.ctrl.Usage(r.Context(), a, r.URL.Query().Get("group_id"))
 	})
 	handle("POST /v1/tasks/{id}/cancel", func(r *http.Request, a string) (any, error) { return s.ctrl.Cancel(r.Context(), a, r.PathValue("id")) })
+	handle("DELETE /v1/tasks/{id}", func(r *http.Request, a string) (any, error) {
+		return map[string]bool{"deleted": true}, s.ctrl.DeleteTask(r.Context(), a, r.PathValue("id"))
+	})
+	handle("POST /v1/tasks/clear", func(r *http.Request, a string) (any, error) {
+		n, err := s.ctrl.ClearTasks(r.Context(), a, r.URL.Query().Get("group_id"))
+		return map[string]int{"deleted": n}, err
+	})
+	handle("DELETE /v1/rules/{id}", func(r *http.Request, a string) (any, error) {
+		return map[string]bool{"deleted": true}, s.ctrl.DeleteRule(r.Context(), a, r.PathValue("id"))
+	})
 	handle("GET /v1/tasks/{id}/summary", func(r *http.Request, a string) (any, error) { return s.ctrl.Summary(r.Context(), a, r.PathValue("id")) })
 	handle("POST /v1/tasks/{id}/retest-preview", func(r *http.Request, a string) (any, error) {
 		return s.ctrl.RetestPreview(r.Context(), a, r.PathValue("id"))

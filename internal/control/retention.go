@@ -1,0 +1,682 @@
+package control
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/model"
+)
+
+const (
+	// DefaultRetentionDays is the default test record retention window (7 days).
+	DefaultRetentionDays = 7
+	// MaxRetentionDays is the upper bound for timed retention in days.
+	MaxRetentionDays = 3650
+	// EphemeralTTL is the in-memory viewing/export window for zero-retention tasks.
+	EphemeralTTL = 15 * time.Minute
+)
+
+// RetentionPolicy controls how long completed test records are retained.
+// Days == 0 means zero-retention (in-memory viewing window only; scrubbed from
+// SQLite on completion). Days == -1 means keep forever. Days > 0 retains N days.
+type RetentionPolicy struct {
+	Days int `json:"days"`
+}
+
+// RetentionStatus reports the active policy and stored task footprint.
+type RetentionStatus struct {
+	Days            int        `json:"days"`
+	StoredTasks     int        `json:"stored_tasks"`
+	EphemeralTasks  int        `json:"ephemeral_tasks"`
+	OldestTaskAt    *time.Time `json:"oldest_task_at,omitempty"`
+	LastCleanupAt   *time.Time `json:"last_cleanup_at,omitempty"`
+	LastPurgedCount int        `json:"last_purged_count"`
+}
+
+type ephemeralEntry struct {
+	TaskID       string
+	ReportNumber int64
+	ActorID      string
+	GroupID      string
+	ExpiresAt    time.Time
+	Status       model.TaskStatus
+	Result       TaskResult
+	Summary      TaskSummary
+}
+
+func validateRetentionDays(days int) error {
+	if days == -1 || days == 0 || (days >= 1 && days <= MaxRetentionDays) {
+		return nil
+	}
+	return requestError(CodeInvalid, "retention days must be -1 (forever), 0 (zero-retention), or between 1 and %d", MaxRetentionDays)
+}
+
+// RetentionDays returns the effective retention days (persisted setting -> config default -> 7).
+func (c *Controller) RetentionDays(ctx context.Context) int {
+	var raw string
+	err := c.store.db.QueryRowContext(ctx, "SELECT value FROM system_settings WHERE key='retention'").Scan(&raw)
+	if err == nil && raw != "" {
+		var p RetentionPolicy
+		if json.Unmarshal([]byte(raw), &p) == nil && validateRetentionDays(p.Days) == nil {
+			return p.Days
+		}
+	}
+	if c.cfg.DefaultRetentionDays != nil && validateRetentionDays(*c.cfg.DefaultRetentionDays) == nil {
+		return *c.cfg.DefaultRetentionDays
+	}
+	return DefaultRetentionDays
+}
+
+// SetRetentionDays updates the instance retention policy (admin only) and
+// immediately purges newly expired terminal tasks when Days >= 0.
+func (c *Controller) SetRetentionDays(ctx context.Context, actor string, days int) (RetentionStatus, int, error) {
+	if _, err := c.requireAdmin(actor); err != nil {
+		return RetentionStatus{}, 0, err
+	}
+	if err := validateRetentionDays(days); err != nil {
+		return RetentionStatus{}, 0, err
+	}
+	if err := c.saveRetentionSetting(ctx, actor, days); err != nil {
+		return RetentionStatus{}, 0, err
+	}
+	purged := 0
+	if days >= 0 {
+		n, err := c.PurgeExpiredTasks(ctx)
+		if err != nil {
+			return RetentionStatus{}, 0, err
+		}
+		purged = n
+	}
+	status, err := c.RetentionStatus(ctx, actor)
+	return status, purged, err
+}
+
+func (c *Controller) saveRetentionSetting(ctx context.Context, actor string, days int) error {
+	raw, err := json.Marshal(RetentionPolicy{Days: days})
+	if err != nil {
+		return err
+	}
+	now := c.now().UnixNano()
+	tx, err := c.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `INSERT INTO system_settings(key,value,updated_at) VALUES('retention',?,?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`, string(raw), now); err != nil {
+		return err
+	}
+	if actor != "" {
+		if err = auditIdentity(tx, now, actor, "", "settings.retention", strconv.Itoa(days)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// RetentionStatus returns the current retention policy and storage counts (admin only).
+func (c *Controller) RetentionStatus(ctx context.Context, actor string) (RetentionStatus, error) {
+	if _, err := c.requireAdmin(actor); err != nil {
+		return RetentionStatus{}, err
+	}
+	return c.retentionStatus(ctx)
+}
+
+func (c *Controller) retentionStatus(ctx context.Context) (RetentionStatus, error) {
+	c.sweepEphemeral()
+	st := RetentionStatus{Days: c.RetentionDays(ctx)}
+	var oldest sql.NullInt64
+	if err := c.store.db.QueryRowContext(ctx, "SELECT count(*), min(created_at) FROM tasks").Scan(&st.StoredTasks, &oldest); err != nil {
+		return st, err
+	}
+	if oldest.Valid && oldest.Int64 > 0 {
+		t := time.Unix(0, oldest.Int64)
+		st.OldestTaskAt = &t
+	}
+	c.ephemeralMu.RLock()
+	st.EphemeralTasks = len(c.ephemeral)
+	if !c.lastCleanupAt.IsZero() {
+		t := c.lastCleanupAt
+		st.LastCleanupAt = &t
+	}
+	st.LastPurgedCount = c.lastPurgedCount
+	c.ephemeralMu.RUnlock()
+	return st, nil
+}
+
+func (c *Controller) markEphemeralPending(taskID string) {
+	c.ephemeralMu.Lock()
+	c.ephemeralPending[taskID] = true
+	c.ephemeralMu.Unlock()
+}
+
+func (c *Controller) isEphemeralPending(taskID string) bool {
+	c.ephemeralMu.RLock()
+	ok := c.ephemeralPending[taskID]
+	c.ephemeralMu.RUnlock()
+	return ok
+}
+
+func (c *Controller) sweepEphemeral() {
+	now := c.now()
+	c.ephemeralMu.Lock()
+	defer c.ephemeralMu.Unlock()
+	for id, entry := range c.ephemeral {
+		if !now.Before(entry.ExpiresAt) {
+			delete(c.ephemeralByNum, entry.ReportNumber)
+			delete(c.ephemeral, id)
+		}
+	}
+}
+
+func (c *Controller) getEphemeral(id string) (*ephemeralEntry, bool) {
+	c.sweepEphemeral()
+	c.ephemeralMu.RLock()
+	entry, ok := c.ephemeral[id]
+	c.ephemeralMu.RUnlock()
+	return entry, ok
+}
+
+func (c *Controller) getEphemeralByNumber(num int64) (*ephemeralEntry, bool) {
+	c.sweepEphemeral()
+	c.ephemeralMu.RLock()
+	id, ok := c.ephemeralByNum[num]
+	var entry *ephemeralEntry
+	if ok {
+		entry, ok = c.ephemeral[id]
+	}
+	c.ephemeralMu.RUnlock()
+	return entry, ok
+}
+
+func (c *Controller) authorizeEphemeral(ctx context.Context, actor string, entry *ephemeralEntry, summaryOnly bool) error {
+	if actor == "" {
+		return requestError(CodeUnauthorized, "authentication required")
+	}
+	if entry.GroupID != "" {
+		resolved, g, err := c.scopeActor(ctx, actor, entry.GroupID, false)
+		if err != nil {
+			return err
+		}
+		if !summaryOnly && g.Policy.PrivateDetails && resolved != entry.ActorID {
+			if _, err = c.RequireGroup(ctx, resolved, entry.GroupID, true); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	u, err := c.requireUser(actor)
+	if err != nil {
+		return err
+	}
+	if entry.ActorID != u.ID && u.Role != RoleAdmin {
+		return requestError(CodeForbidden, "task belongs to another user")
+	}
+	return nil
+}
+
+// finalizeEphemeralLocked snapshots a completed zero-retention task into the
+// in-memory viewing window and scrubs all persistent SQLite records while
+// preserving sanitized monthly usage counters. Caller must hold taskLock(taskID).
+func (c *Controller) finalizeEphemeralLocked(ctx context.Context, taskID string) error {
+	rec, err := c.store.loadTask(taskID)
+	if err != nil {
+		if IsCode(err, CodeNotFound) {
+			c.ephemeralMu.Lock()
+			delete(c.ephemeralPending, taskID)
+			c.ephemeralMu.Unlock()
+			return nil
+		}
+		return err
+	}
+	if !rec.Task.State.Terminal() {
+		return nil
+	}
+	status, result, summary, err := c.buildTaskSnapshots(ctx, rec)
+	if err != nil {
+		return err
+	}
+	expires := c.now().Add(EphemeralTTL)
+	status.Ephemeral = true
+	status.ExpiresAt = &expires
+	result.Ephemeral = true
+	result.ExpiresAt = &expires
+
+	tx, err := c.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := rollupAndDeleteTaskTx(ctx, tx, taskID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+
+	entry := &ephemeralEntry{
+		TaskID:       taskID,
+		ReportNumber: rec.ReportNumber,
+		ActorID:      rec.Task.UserID,
+		GroupID:      rec.GroupID,
+		ExpiresAt:    expires,
+		Status:       status,
+		Result:       result,
+		Summary:      summary,
+	}
+	c.ephemeralMu.Lock()
+	delete(c.ephemeralPending, taskID)
+	c.ephemeral[taskID] = entry
+	if rec.ReportNumber > 0 {
+		c.ephemeralByNum[rec.ReportNumber] = taskID
+	}
+	c.ephemeralMu.Unlock()
+	return nil
+}
+
+func (c *Controller) buildTaskSnapshots(ctx context.Context, rec *taskRecord) (model.TaskStatus, TaskResult, TaskSummary, error) {
+	status := statusOf(rec)
+	status.BackendNames = c.backendNames(ctx, rec.Task.Backends)
+	if status.Progress.NodesTotal == 0 && len(rec.Nodes) > 0 {
+		status.Progress.NodesTotal = len(rec.Nodes)
+	}
+	measurements, err := c.store.loadMeasurements(rec.Task.ID)
+	if err != nil {
+		return model.TaskStatus{}, TaskResult{}, TaskSummary{}, err
+	}
+	scriptRuns, err := c.store.loadScriptRuns(rec.Task.ID)
+	if err != nil {
+		return model.TaskStatus{}, TaskResult{}, TaskSummary{}, err
+	}
+	runs, err := c.store.loadBackendRuns(rec.Task.ID)
+	if err != nil {
+		return model.TaskStatus{}, TaskResult{}, TaskSummary{}, err
+	}
+	sortMeasurements(measurements, rec.Nodes, rec.Task.Selection, rec.Task.Backends)
+	nodeOrder := make([]string, len(rec.Nodes))
+	nodeProtocols := make(map[string]string, len(rec.Nodes))
+	nodeNames := make(map[string]string, len(rec.Nodes))
+	for i, node := range rec.Nodes {
+		nodeOrder[i] = node.InstanceID
+		nodeNames[node.InstanceID] = node.Name
+		nodeProtocols[node.InstanceID] = node.Protocol
+	}
+	keys, err := c.nodeKeys(ctx, rec)
+	if err != nil {
+		return model.TaskStatus{}, TaskResult{}, TaskSummary{}, err
+	}
+	result := TaskResult{
+		StartedAt: rec.Task.Progress.StartedAt,
+		NodeKeys:  keys,
+		ActorID:   rec.Task.UserID,
+		GroupID:   rec.GroupID,
+		CreatedAt: rec.Task.CreatedAt,
+		ResultSet: model.ResultSet{
+			BackendNames:  status.BackendNames,
+			TaskID:        rec.Task.ID,
+			State:         rec.Task.State,
+			NodeOrder:     nodeOrder,
+			NodeNames:     nodeNames,
+			NodeProtocols: nodeProtocols,
+			SelectedItems: append([]string(nil), rec.Task.Selection.Selected...),
+			Backends:      append([]string(nil), rec.Task.Backends...),
+			Selection:     rec.Task.Selection,
+			Measurements:  measurements,
+			Failure:       rec.Task.Failure,
+			GeneratedAt:   rec.Task.UpdatedAt,
+		},
+		ScriptRuns: scriptRuns,
+	}
+	for _, id := range rec.Task.Backends {
+		run := runs[id]
+		if run.BackendID == "" {
+			run.BackendID = id
+			run.State = RunPending
+		}
+		result.BackendRuns = append(result.BackendRuns, run)
+	}
+	c.publicResult(&result, rec.Nodes)
+
+	summary := TaskSummary{
+		Progress: rec.Task.Progress,
+		State:    rec.Task.State,
+		Nodes:    len(rec.Nodes),
+	}
+	byNodeOK := make(map[string]bool, len(rec.Nodes))
+	byNodeFail := make(map[string]bool, len(rec.Nodes))
+	for _, m := range result.Measurements {
+		if observationCompleted(m.Status) {
+			byNodeOK[m.NodeID] = true
+		} else if m.Status != model.StatusSkipped {
+			byNodeFail[m.NodeID] = true
+		}
+	}
+	for _, n := range rec.Nodes {
+		if byNodeFail[n.InstanceID] {
+			summary.Failed++
+		} else if byNodeOK[n.InstanceID] {
+			summary.Successful++
+		}
+	}
+	return status, result, summary, nil
+}
+
+// rollupAndDeleteTaskTx preserves sanitized monthly usage counters before
+// removing the task and all cascading child records (inputs, nodes, measurements).
+func rollupAndDeleteTaskTx(ctx context.Context, tx *sql.Tx, taskID string) error {
+	var (
+		userID, groupID, period string
+		started, up, down       int64
+	)
+	err := tx.QueryRowContext(ctx, `
+		SELECT t.user_id, t.group_id, b.period, b.started, coalesce(sum(a.up),0), coalesce(sum(a.down),0)
+		FROM tasks t
+		JOIN task_budget b ON b.task_id = t.id
+		LEFT JOIN attempt_usage a ON a.task_id = t.id
+		WHERE t.id = ?
+		GROUP BY t.id`, taskID).Scan(&userID, &groupID, &period, &started, &up, &down)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil && period != "" && (started > 0 || up > 0 || down > 0) {
+		if _, err = tx.ExecContext(ctx, `
+			INSERT INTO usage_archive(period, group_id, user_id, tasks, up, down)
+			VALUES(?, ?, ?, ?, ?, ?)
+			ON CONFLICT(period, group_id, user_id) DO UPDATE SET
+				tasks = tasks + excluded.tasks,
+				up = up + excluded.up,
+				down = down + excluded.down`,
+			period, groupID, userID, started, up, down); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM drafts WHERE task_id = ?", taskID); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM tasks WHERE id = ?", taskID); err != nil {
+		return err
+	}
+	return nil
+}
+
+// PurgeExpiredTasks physically removes terminal tasks older than the configured
+// retention window (or all terminal tasks when retention is 0) and expired drafts.
+func (c *Controller) PurgeExpiredTasks(ctx context.Context) (int, error) {
+	c.sweepEphemeral()
+	now := c.now()
+	days := c.RetentionDays(ctx)
+	if _, err := c.store.db.ExecContext(ctx, "DELETE FROM drafts WHERE expires <= ?", now.Unix()); err != nil {
+		return 0, err
+	}
+	if days < 0 {
+		return 0, nil
+	}
+	var cutoff int64
+	if days == 0 {
+		cutoff = now.Add(time.Second).UnixNano()
+	} else {
+		cutoff = now.Add(-time.Duration(days) * 24 * time.Hour).UnixNano()
+	}
+	rows, err := c.store.db.QueryContext(ctx,
+		`SELECT id FROM tasks WHERE state IN (?,?,?,?) AND updated_at < ? ORDER BY updated_at`,
+		string(model.TaskCompleted), string(model.TaskPartial), string(model.TaskFailed), string(model.TaskCanceled), cutoff)
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+
+	purged := 0
+	if len(ids) > 0 {
+		tx, err := c.store.db.BeginTx(ctx, nil)
+		if err != nil {
+			return 0, err
+		}
+		defer tx.Rollback()
+		for _, id := range ids {
+			if err := rollupAndDeleteTaskTx(ctx, tx, id); err != nil {
+				return 0, err
+			}
+			purged++
+		}
+		if err := tx.Commit(); err != nil {
+			return 0, err
+		}
+	}
+	c.ephemeralMu.Lock()
+	c.lastCleanupAt = now
+	c.lastPurgedCount = purged
+	c.ephemeralMu.Unlock()
+	return purged, nil
+}
+
+// PurgeAllTasks removes every terminal task across the instance (admin only).
+func (c *Controller) PurgeAllTasks(ctx context.Context, actor string) (int, RetentionStatus, error) {
+	if _, err := c.requireAdmin(actor); err != nil {
+		return 0, RetentionStatus{}, err
+	}
+	rows, err := c.store.db.QueryContext(ctx,
+		`SELECT id FROM tasks WHERE state IN (?,?,?,?)`,
+		string(model.TaskCompleted), string(model.TaskPartial), string(model.TaskFailed), string(model.TaskCanceled))
+	if err != nil {
+		return 0, RetentionStatus{}, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, RetentionStatus{}, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, RetentionStatus{}, err
+	}
+	rows.Close()
+
+	purged := 0
+	tx, err := c.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, RetentionStatus{}, err
+	}
+	defer tx.Rollback()
+	for _, id := range ids {
+		if err := rollupAndDeleteTaskTx(ctx, tx, id); err != nil {
+			return 0, RetentionStatus{}, err
+		}
+		purged++
+	}
+	if err := auditIdentity(tx, c.now().UnixNano(), actor, "", "tasks.purge_all", fmt.Sprintf("%d", purged)); err != nil {
+		return 0, RetentionStatus{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, RetentionStatus{}, err
+	}
+	c.ephemeralMu.Lock()
+	c.ephemeral = map[string]*ephemeralEntry{}
+	c.ephemeralByNum = map[int64]string{}
+	c.lastCleanupAt = c.now()
+	c.lastPurgedCount = purged
+	c.ephemeralMu.Unlock()
+
+	status, err := c.retentionStatus(ctx)
+	return purged, status, err
+}
+
+// DeleteTask destroys an in-memory ephemeral task immediately or deletes a
+// persisted terminal task owned by actor (or managed by an admin).
+func (c *Controller) DeleteTask(ctx context.Context, actor, id string) error {
+	if entry, ok := c.getEphemeral(id); ok {
+		if err := c.authorizeEphemeral(ctx, actor, entry, false); err != nil {
+			return err
+		}
+		c.ephemeralMu.Lock()
+		delete(c.ephemeralByNum, entry.ReportNumber)
+		delete(c.ephemeral, id)
+		c.ephemeralMu.Unlock()
+		return nil
+	}
+	rec, err := c.viewTask(ctx, actor, id)
+	if err != nil {
+		return err
+	}
+	if !rec.Task.State.Terminal() {
+		return requestError(CodeConflict, "active task cannot be deleted; cancel it first")
+	}
+	if validTelegramID(actor) {
+		actor, err = c.ResolveTelegram(ctx, actor)
+		if err != nil {
+			return err
+		}
+	}
+	if rec.GroupID != "" {
+		if rec.Task.UserID != actor {
+			if _, err = c.RequireGroup(ctx, actor, rec.GroupID, true); err != nil {
+				return err
+			}
+		}
+	} else {
+		u, err := c.requireUser(actor)
+		if err != nil {
+			return err
+		}
+		if rec.Task.UserID != u.ID && u.Role != RoleAdmin {
+			return requestError(CodeForbidden, "task belongs to another user")
+		}
+	}
+	tx, err := c.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := rollupAndDeleteTaskTx(ctx, tx, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ClearTasks deletes all terminal tasks visible to actor in the specified scope.
+func (c *Controller) ClearTasks(ctx context.Context, actor, groupID string) (int, error) {
+	var (
+		query string
+		args  []any
+	)
+	if groupID == "" {
+		u, err := c.requireAuthorized(actor)
+		if err != nil {
+			return 0, err
+		}
+		if u.Role == RoleAdmin {
+			query = `SELECT id FROM tasks WHERE group_id='' AND state IN (?,?,?,?)`
+			args = []any{string(model.TaskCompleted), string(model.TaskPartial), string(model.TaskFailed), string(model.TaskCanceled)}
+		} else {
+			query = `SELECT id FROM tasks WHERE group_id='' AND user_id=? AND state IN (?,?,?,?)`
+			args = []any{u.ID, string(model.TaskCompleted), string(model.TaskPartial), string(model.TaskFailed), string(model.TaskCanceled)}
+		}
+	} else {
+		resolved, _, err := c.scopeActor(ctx, actor, groupID, true)
+		if err != nil {
+			return 0, err
+		}
+		_ = resolved
+		query = `SELECT id FROM tasks WHERE group_id=? AND state IN (?,?,?,?)`
+		args = []any{groupID, string(model.TaskCompleted), string(model.TaskPartial), string(model.TaskFailed), string(model.TaskCanceled)}
+	}
+	rows, err := c.store.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	tx, err := c.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	for _, id := range ids {
+		if err := rollupAndDeleteTaskTx(ctx, tx, id); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(ids), nil
+}
+
+// DeleteRule removes a saved rule owned by actor (or managed by admin / group admin).
+func (c *Controller) DeleteRule(ctx context.Context, actor, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return requestError(CodeInvalid, "rule id is required")
+	}
+	rule, err := c.store.loadRule(id)
+	if err != nil {
+		return err
+	}
+	if rule.GroupID != "" {
+		resolved, _, err := c.scopeActor(ctx, actor, rule.GroupID, true)
+		if err != nil {
+			return err
+		}
+		actor = resolved
+	} else {
+		u, err := c.requireAuthorized(actor)
+		if err != nil {
+			return err
+		}
+		if u.Role != RoleAdmin && u.ID != rule.OwnerID {
+			return requestError(CodeForbidden, "rule belongs to another user")
+		}
+		actor = u.ID
+	}
+	tx, err := c.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "DELETE FROM rules WHERE id=?", id); err != nil {
+		return err
+	}
+	if rule.GroupID != "" {
+		if err = auditIdentity(tx, c.now().UnixNano(), actor, rule.GroupID, "rule.delete", id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

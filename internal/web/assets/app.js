@@ -16,10 +16,13 @@ import {
   t,
   lang,
   haptic,
+  confirmDialog,
+  retentionLabel,
 } from "./ui.js";
 import { home, history, usagePage, rules, detail } from "./reports.js";
 import { wizard } from "./wizard.js";
 import { account, administration } from "./settings.js";
+import { renderSetupWizard } from "./setup.js";
 
 const names = Object.fromEntries(
   Object.entries({
@@ -238,7 +241,7 @@ async function render() {
         nodes = await account();
         break;
       case "admin":
-        nodes = await administration(ac.signal);
+        nodes = await administration(ac.signal, key);
         break;
       default:
         nodes = await home(ac.signal);
@@ -264,6 +267,49 @@ async function render() {
     if (!ac.signal.aborted) target.setAttribute("aria-busy", "false");
   }
 }
+function paintRetentionPill() {
+  const pill = $("#retention-pill");
+  if (!pill) return;
+  if (!state.system || state.group) {
+    pill.hidden = true;
+    return;
+  }
+  const days = state.system.retention_days;
+  pill.hidden = false;
+  pill.replaceChildren(icon("shield"), el("span", {}, retentionLabel(days)));
+  pill.className = "retention-pill" + (days === 0 ? " is-zero" : "");
+  if (state.account?.role === "admin") {
+    pill.setAttribute("href", "#admin/retention");
+    pill.title = t("点击管理测试记录留存策略");
+  } else {
+    pill.removeAttribute("href");
+    pill.title = t("当前实例测试记录留存策略");
+  }
+}
+async function loadSystemInfo() {
+  try {
+    state.system = await api("/v1/system/info");
+  } catch {
+    state.system = null;
+  }
+  paintRetentionPill();
+}
+function showSetup(info) {
+  renderController?.abort();
+  renderedPath = "";
+  state.account = null;
+  state.csrf = "";
+  $("#workspace").hidden = true;
+  $("#login").hidden = true;
+  $("#initial").hidden = true;
+  const setupEl = $("#setup");
+  setupEl.hidden = false;
+  renderSetupWizard(setupEl, info, async () => {
+    setupEl.hidden = true;
+    setupEl.replaceChildren();
+    await enter();
+  });
+}
 function login(reason = "") {
   renderController?.abort();
   renderedPath = "";
@@ -272,6 +318,8 @@ function login(reason = "") {
   state.group = "";
   state.groups = [];
   state.launch = null;
+  state.system = null;
+  $("#setup").hidden = true;
   $("#workspace").hidden = true;
   $("#login").hidden = false;
   $("#initial").hidden = true;
@@ -290,7 +338,7 @@ async function enter(start = "", miniCSRF = "") {
   state.account = me.account;
   state.csrf = me.csrf_token || "";
   state.source = me.source || "";
-  await loadGroups();
+  await Promise.all([loadGroups(), loadSystemInfo()]);
   let path;
   if (start) {
     if (start.startsWith("launch_")) {
@@ -302,6 +350,7 @@ async function enter(start = "", miniCSRF = "") {
     else if (start.startsWith("task_")) path = "task/" + enc(start);
     else throw Error(t("此任务入口无法识别，请重新从机器人打开。"));
   }
+  $("#setup").hidden = true;
   $("#login").hidden = true;
   $("#initial").hidden = true;
   $("#workspace").hidden = false;
@@ -311,6 +360,7 @@ async function enter(start = "", miniCSRF = "") {
     state.account.role === "admin" ? t("实例管理员") : t("成员");
   $("#avatar").textContent =
     Array.from($("#user-name").textContent)[0]?.toUpperCase() || "汐";
+  paintRetentionPill();
   if (path) window.history.replaceState(null, "", "#" + path);
   await render();
 }
@@ -375,6 +425,15 @@ async function boot() {
   try {
     await enter();
   } catch (e) {
+    if (e.status === 401) {
+      try {
+        const st = await api("/v1/setup/status");
+        if (st.needs_setup) {
+          showSetup(st);
+          return;
+        }
+      } catch {}
+    }
     login(e.status === 401 ? "" : e.message);
   }
 }
@@ -417,7 +476,11 @@ $("#scope").addEventListener("change", async (e) => {
   if (
     state.launch &&
     id !== (state.launch.group_id || "") &&
-    !window.confirm(t("切换资源空间并放弃本次群内操作？"))
+    !(await confirmDialog({
+      title: t("切换资源空间"),
+      message: t("切换资源空间并放弃本次群内操作？"),
+      confirmText: t("切换空间"),
+    }))
   ) {
     selectGroup();
     return;
@@ -427,6 +490,7 @@ $("#scope").addEventListener("change", async (e) => {
   renderController?.abort();
   canManageGroup = false;
   renderedPath = "";
+  paintRetentionPill();
   $("#content").replaceChildren(skeleton());
   $("#content").setAttribute("aria-busy", "true");
   await groupPermissions();
@@ -476,6 +540,18 @@ window.addEventListener("tide-groups", async () => {
     show(e.message, true);
   }
 });
+window.addEventListener("tide-system", async () => {
+  await loadSystemInfo();
+});
+window.addEventListener("tide-profile", (e) => {
+  if (!state.account) return;
+  if (e.detail?.name) state.account.name = e.detail.name;
+  $("#user-name").textContent =
+    state.account.name || state.account.username || t("Telegram 用户");
+  $("#avatar").textContent =
+    Array.from($("#user-name").textContent)[0]?.toUpperCase() || "汐";
+});
+window.addEventListener("tide-paint-theme", paintTheme);
 
 // ---- appearance: theme and language -------------------------------------
 const root = document.documentElement;

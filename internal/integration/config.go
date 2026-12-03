@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -90,15 +91,68 @@ func (c Config) CheckSlaves(ctx context.Context, w io.Writer, timeout time.Durat
 
 // Control configures the control service process.
 type Control struct {
-	Listen             string   `yaml:"listen"`
-	DBPath             string   `yaml:"db_path,omitempty"`
-	Admins             []string `yaml:"admins,omitempty"`
-	AutoDispatch       *bool    `yaml:"auto_dispatch,omitempty"`
-	TaskTimeoutSeconds int      `yaml:"task_timeout_seconds,omitempty"`
-	MaxAttempts        int      `yaml:"max_attempts,omitempty"`
-	InternalToken      string   `yaml:"internal_token,omitempty"`
-	APIAuth            APIAuth  `yaml:"api_auth"`
-	TLS                TLS      `yaml:"tls"`
+	Listen              string   `yaml:"listen"`
+	DBPath              string   `yaml:"db_path,omitempty"`
+	Admins              []string `yaml:"admins,omitempty"`
+	AutoDispatch        *bool    `yaml:"auto_dispatch,omitempty"`
+	TaskTimeoutSeconds  int      `yaml:"task_timeout_seconds,omitempty"`
+	MaxAttempts         int      `yaml:"max_attempts,omitempty"`
+	RecordRetentionDays *int     `yaml:"record_retention_days,omitempty"`
+	InternalToken       string   `yaml:"internal_token,omitempty"`
+	APIAuth             APIAuth  `yaml:"api_auth"`
+	TLS                 TLS      `yaml:"tls"`
+}
+
+// DefaultConfig returns an out-of-the-box standalone configuration that starts
+// cleanly without a YAML file and opens the browser first-run setup wizard.
+func DefaultConfig() Config {
+	days := 7
+	return Config{
+		Role:    RoleStandalone,
+		DataDir: "data",
+		Control: Control{
+			Listen:              "127.0.0.1:8080",
+			RecordRetentionDays: &days,
+			APIAuth:             APIAuth{Mode: "session"},
+		},
+		Backend: Worker{ID: "local-1"},
+	}
+}
+
+// ApplyEnv overlays SHIONE_* environment variables on top of c.
+func (c *Config) ApplyEnv() error {
+	if v := strings.TrimSpace(os.Getenv("SHIONE_ROLE")); v != "" {
+		c.Role = Role(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("SHIONE_DATA_DIR")); v != "" {
+		c.DataDir = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SHIONE_LISTEN")); v != "" {
+		c.Control.Listen = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SHIONE_DB_PATH")); v != "" {
+		c.Control.DBPath = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SHIONE_RETENTION_DAYS")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return fmt.Errorf("SHIONE_RETENTION_DAYS: %w", err)
+		}
+		c.Control.RecordRetentionDays = &n
+	}
+	if v := strings.TrimSpace(os.Getenv("SHIONE_TELEGRAM_TOKEN")); v != "" {
+		c.Telegram.Token = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SHIONE_TELEGRAM_USERNAME")); v != "" {
+		c.Telegram.Username = strings.TrimPrefix(v, "@")
+	}
+	if v := strings.TrimSpace(os.Getenv("SHIONE_TELEGRAM_MINI_APP_NAME")); v != "" {
+		c.Telegram.MiniAppName = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SHIONE_SUBSTORE_URL")); v != "" {
+		c.SubStore.BaseURL = v
+	}
+	return nil
 }
 
 // APIAuth configures how the HTTP JSON API resolves the caller identity.
@@ -356,6 +410,12 @@ func (c Config) Validate() error {
 		for _, admin := range c.Control.Admins {
 			if strings.TrimSpace(admin) == "" {
 				return fmt.Errorf("control.admins contains an empty user id")
+			}
+		}
+		if c.Control.RecordRetentionDays != nil {
+			d := *c.Control.RecordRetentionDays
+			if d != -1 && d != 0 && (d < 1 || d > 3650) {
+				return fmt.Errorf("control.record_retention_days must be -1, 0, or 1..3650, got %d", d)
 			}
 		}
 	case RoleBackend:

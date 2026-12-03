@@ -18,8 +18,10 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.l
 WORKDIR /var/lib/shione
 USER shione
 EXPOSE 8080
+ENV SHIONE_LISTEN=0.0.0.0:8080 \
+    SHIONE_DATA_DIR=/var/lib/shione
 COPY deploy/config.docker.example.yaml /etc/shione/config.yaml
 COPY internal/report/assets/NOTICE.txt internal/regionflags/LICENSE-flag-icons /usr/share/doc/shione/
 COPY --from=build /out/shione /usr/local/bin/shione
 ENTRYPOINT ["shione"]
-CMD ["-config", "/etc/shione/config.yaml"]
+CMD []

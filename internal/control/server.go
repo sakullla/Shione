@@ -77,11 +77,23 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/rules", s.listRules)
 	mux.HandleFunc("POST /v1/rules/{id}/submit", s.submitRule)
 	mux.HandleFunc("GET /v1/backends", s.listBackends)
+	mux.HandleFunc("GET /v1/system/info", s.systemInfo)
 	mux.HandleFunc("POST /v1/admin/users", s.adminCreateUser)
 	mux.HandleFunc("POST /v1/admin/users/{id}/grant", s.adminGrant)
 	mux.HandleFunc("POST /v1/admin/users/{id}/revoke", s.adminRevoke)
+	mux.HandleFunc("GET /v1/admin/backends", s.adminBackends)
 	mux.HandleFunc("POST /v1/admin/backends", s.adminRegisterBackend)
+	mux.HandleFunc("DELETE /v1/admin/backends/{id}", s.adminDeleteBackend)
+	mux.HandleFunc("POST /v1/admin/backends/{id}/probe", s.adminProbeBackend)
 	mux.HandleFunc("POST /v1/admin/backends/{id}/heartbeat", s.adminHeartbeat)
+	mux.HandleFunc("GET /v1/admin/settings", s.adminSettings)
+	mux.HandleFunc("PUT /v1/admin/settings/retention", s.adminSaveRetention)
+	mux.HandleFunc("POST /v1/admin/retention/purge", s.adminPurgeRetention)
+	mux.HandleFunc("PUT /v1/admin/settings/targets", s.adminSaveTargets)
+	mux.HandleFunc("PUT /v1/admin/settings/substore", s.adminSaveSubStore)
+	mux.HandleFunc("POST /v1/admin/settings/substore/test", s.adminTestSubStore)
+	mux.HandleFunc("PUT /v1/admin/settings/telegram", s.adminSaveTelegram)
+	mux.HandleFunc("PUT /v1/admin/settings/compat", s.adminSaveCompat)
 	mux.HandleFunc("GET /v1/admin/scripts", s.adminScripts)
 	mux.HandleFunc("POST /v1/admin/scripts", s.adminAddScript)
 	mux.HandleFunc("POST /v1/admin/scripts/{id}/enable", s.adminEnableScript)
@@ -170,6 +182,15 @@ func (s *Server) workspaceLink(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	err := s.ctrl.store.db.QueryRowContext(ctx, query, key).Scan(&number, &id)
+	if errors.Is(err, sql.ErrNoRows) && kind == "task" {
+		if num, parseErr := strconv.ParseInt(key, 10, 64); parseErr == nil {
+			if entry, ok := s.ctrl.getEphemeralByNumber(num); ok {
+				number, id, err = entry.ReportNumber, entry.TaskID, nil
+			}
+		} else if entry, ok := s.ctrl.getEphemeral(key); ok {
+			number, id, err = entry.ReportNumber, entry.TaskID, nil
+		}
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		err = notFound("workspace record")
 	}
@@ -397,6 +418,172 @@ func (s *Server) adminHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	info, err := s.ctrl.SystemInfo(r.Context(), actor)
+	identityResponse(w, info, err)
+}
+
+func (s *Server) adminBackends(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	list, err := s.ctrl.AdminBackends(r.Context(), actor)
+	identityResponse(w, map[string]any{"backends": list}, err)
+}
+
+func (s *Server) adminDeleteBackend(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	err := s.ctrl.DeleteBackend(r.Context(), actor, r.PathValue("id"))
+	identityResponse(w, map[string]bool{"deleted": err == nil}, err)
+}
+
+func (s *Server) adminProbeBackend(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	res, err := s.ctrl.ProbeBackend(r.Context(), actor, r.PathValue("id"))
+	identityResponse(w, res, err)
+}
+
+func (s *Server) adminSettings(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	view, err := s.ctrl.AdminSettings(r.Context(), actor)
+	identityResponse(w, view, err)
+}
+
+func (s *Server) adminSaveRetention(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req RetentionPolicy
+	if !decode(w, r, &req) {
+		return
+	}
+	status, purged, err := s.ctrl.SetRetentionDays(r.Context(), actor, req.Days)
+	identityResponse(w, map[string]any{"retention": status, "purged": purged}, err)
+}
+
+func (s *Server) adminPurgeRetention(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req struct {
+		All bool `json:"all"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req)
+	if req.All {
+		purged, status, err := s.ctrl.PurgeAllTasks(r.Context(), actor)
+		identityResponse(w, map[string]any{"purged": purged, "retention": status}, err)
+		return
+	}
+	if _, err := s.ctrl.requireAdmin(actor); err != nil {
+		writeError(w, err)
+		return
+	}
+	purged, err := s.ctrl.PurgeExpiredTasks(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	status, err := s.ctrl.RetentionStatus(r.Context(), actor)
+	identityResponse(w, map[string]any{"purged": purged, "retention": status}, err)
+}
+
+func (s *Server) adminSaveTargets(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req struct {
+		Targets []TargetSpec `json:"targets"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	saved, err := s.ctrl.SaveTargets(r.Context(), actor, req.Targets)
+	identityResponse(w, map[string]any{"targets": saved}, err)
+}
+
+func (s *Server) adminSaveSubStore(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req SubStoreSettings
+	if !decode(w, r, &req) {
+		return
+	}
+	saved, err := s.ctrl.SaveSubStore(r.Context(), actor, req)
+	identityResponse(w, saved, err)
+}
+
+func (s *Server) adminTestSubStore(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req struct {
+		BaseURL string `json:"base_url"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	res, err := s.ctrl.TestSubStore(r.Context(), actor, req.BaseURL)
+	identityResponse(w, res, err)
+}
+
+func (s *Server) adminSaveTelegram(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req TelegramSettings
+	if !decode(w, r, &req) {
+		return
+	}
+	saved, err := s.ctrl.SaveTelegram(r.Context(), actor, req)
+	identityResponse(w, saved, err)
+}
+
+func (s *Server) adminSaveCompat(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req CompatSettings
+	if !decode(w, r, &req) {
+		return
+	}
+	saved, err := s.ctrl.SaveCompat(r.Context(), actor, req)
+	identityResponse(w, saved, err)
 }
 
 func (s *Server) adminScripts(w http.ResponseWriter, r *http.Request) {

@@ -98,18 +98,36 @@ targets:                    # 管理员提供的检测目标，绝不内置外�
 `token`。standalone 在未显式配置 local 后端时，自动用 `backend.id`
 注册一个 local 后端，并共享顶层 `targets`。
 
-## 独立 Web 工作台
+## 独立 Web 工作台（开箱即用）
 
-复制 `deploy/config.web.example.yaml` 为 `config.yaml`，将检测目标替换为本实例可用的服务。首次在运行控制端的机器上执行以下命令，按提示创建 Web 管理员。终端不会显示输入的密码。自动化部署也可从标准输入提供一行密码。
+无需预先编写 YAML 或执行命令行初始化，直接运行可执行文件或 Docker 即可开箱启动：
 
 ```sh
-tideecho -config config.yaml -init-admin admin
-tideecho -config config.yaml
+# 方式一：直接运行二进制（默认 standalone，监听 127.0.0.1:8080，数据保存在 ./data）
+./tideecho
+
+# 方式二：Docker Compose 一键启动（无需提前准备 config.yaml）
+docker compose up -d
+
+# 方式三：Docker 单命令启动
+docker run -d --name shione -p 8080:8080 -v shione-data:/var/lib/shione ghcr.io/sakullla/shione:latest
 ```
 
-打开配置中的控制端地址（样例为 `http://127.0.0.1:8080/`）。通过「管理」开通个人账号、授予测试权限或重置密码。个人用户在「新建测试」粘贴订阅或上传文件，选择轻量连通性或自定义检测，确认归属、后端和预算后开始。在「任务历史」可重开报告、按节点和后端查找、下载 PNG/JSON，或按原条件复测。手机浏览器与桌面浏览器使用相同地址。
+浏览器打开 `http://127.0.0.1:8080/`，首次访问将自动进入「首次使用引导」：
 
-`control.api_auth.mode: session` 只启用浏览器会话；现有 bearer token 或受信反向代理仍可分别使用 `bearer`、`header` 模式。外部访问请给实例配置 HTTPS 或在反向代理终止 TLS。浏览器通过同源 Cookie 登录，修改操作需带登录会话的 CSRF 值。首次管理员只能在实例本机创建。
+1. 创建首位实例管理员账号（完成后初始化入口自动锁定）；
+2. 按需一键启用推荐检测目标预设、选择测试记录留存策略（默认保留 **7 天**，支持配置 **零存留**、自定义保留天数或永久保留），以及可选填入 Telegram 机器人或 Sub-Store 地址。
+
+进入工作台后，管理员可在「管理」页面一站式可视化管理检测目标、测试记录留存与清理、执行后端（支持在线探活/编辑/删除）、Telegram 机器人、Sub-Store 转换、Koipy/MiaoSpeed 兼容入口、账号权限与群组资源，所有修改持久化至数据目录并即时热生效，无需重启服务。
+
+仍完全兼容传统 YAML 配置文件部署与环境变量覆盖（`SHIONE_LISTEN`、`SHIONE_DATA_DIR`、`SHIONE_ROLE`、`SHIONE_RETENTION_DAYS`、`SHIONE_ADMIN_USER`、`SHIONE_ADMIN_PASS`、`SHIONE_CONFIG`）：
+
+```sh
+./tideecho -config config.yaml -init-admin admin
+./tideecho -config config.yaml
+```
+
+`control.api_auth.mode: session` 只启用浏览器会话；现有 bearer token 或受信反向代理仍可分别使用 `bearer`、`header` 模式。外部访问请给实例配置 HTTPS 或在反向代理终止 TLS。浏览器通过同源 Cookie 登录，修改操作需带登录会话的 CSRF 值。
 
 ### 群组与话题
 

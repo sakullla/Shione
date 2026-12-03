@@ -4,15 +4,22 @@ services:
     init: true
     restart: unless-stopped
     ports:
-      - "127.0.0.1:${SHIONE_PORT:-8080}:8080"
+      - "${SHIONE_BIND:-127.0.0.1}:${SHIONE_PORT:-8080}:8080"
+    environment:
+      SHIONE_LISTEN: "0.0.0.0:8080"
+      SHIONE_DATA_DIR: "/var/lib/shione"
+      # Optional: default test record retention in days (default: 7, 0 = zero-retention, -1 = forever)
+      # SHIONE_RETENTION_DAYS: "7"
+      # Optional: pre-seed the first admin account automatically (otherwise use the browser setup wizard)
+      # SHIONE_ADMIN_USER: "admin"
+      # SHIONE_ADMIN_PASS: "replace-with-strong-password"
     volumes:
-      - type: bind
-        source: ${SHIONE_CONFIG:-./config.yaml}
-        target: /etc/shione/config.yaml
-        read_only: true
-        bind:
-          create_host_path: false
       - shione-data:/var/lib/shione
+      # Optional: mount a custom YAML configuration file and set SHIONE_CONFIG=/etc/shione/config.yaml
+      # - type: bind
+      #   source: ./config.yaml
+      #   target: /etc/shione/config.yaml
+      #   read_only: true
 
 volumes:
   shione-data:

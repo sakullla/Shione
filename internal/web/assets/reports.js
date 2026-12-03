@@ -1,6 +1,7 @@
 import {
   api,
   post,
+  del,
   el,
   head,
   panel,
@@ -24,6 +25,7 @@ import {
   statusName,
   terminal,
   openBookmark,
+  route,
   reload,
   show,
   icon,
@@ -33,6 +35,8 @@ import {
   sectionHead,
   meter,
   friendlyMessage,
+  confirmDialog,
+  retentionLabel,
   t,
 } from "./ui.js";
 import { itemLabel } from "./i18n.js";
@@ -44,38 +48,61 @@ function taskName(t0) {
     ? itemLabel(items[0])
     : t("{0}等 {1} 项检测", itemLabel(items[0]), items.length);
 }
-function historyRows(data) {
+function historyRows(data, { onDelete } = {}) {
   return el(
     "div",
     { class: "task-list" },
     data.map((task) => {
       const nodes = task.progress?.nodes_total;
-      return el(
-        "a",
-        { class: "task-row", href: "?report=" + task.report_number },
-        chipIcon(stateIcon(task.state), tone(task.state)),
+      const canDel = onDelete && terminal(task.state);
+      const delBtn =
+        canDel &&
         el(
-          "span",
-          { class: "task-summary" },
-          el("strong", {}, taskName(task)),
+          "button",
+          {
+            type: "button",
+            class: "icon-button row-delete",
+            "aria-label": t("删除记录"),
+            title: t("删除记录"),
+            onclick: async (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              await onDelete(task);
+            },
+          },
+          icon("trash"),
+        );
+      return el(
+        "div",
+        { class: "task-row-wrap" },
+        el(
+          "a",
+          { class: "task-row", href: "?report=" + task.report_number },
+          chipIcon(stateIcon(task.state), tone(task.state)),
           el(
-            "small",
-            {},
-            [
-              shortDate(task.created_at || task.updated_at),
-              nodes && t("{0} 个节点", nodes),
-            ]
-              .filter(Boolean)
-              .join(" · "),
+            "span",
+            { class: "task-summary" },
+            el("strong", {}, taskName(task)),
+            el(
+              "small",
+              {},
+              [
+                shortDate(task.created_at || task.updated_at),
+                nodes && t("{0} 个节点", nodes),
+              ]
+                .filter(Boolean)
+                .join(" · "),
+            ),
+          ),
+          badge(task.state),
+          el("span", { class: "task-count" }, progress(task)),
+          el(
+            "span",
+            { class: "task-arrow", "aria-hidden": "true" },
+            icon("chevron"),
           ),
         ),
-        badge(task.state),
-        el("span", { class: "task-count" }, progress(task)),
-        el(
-          "span",
-          { class: "task-arrow", "aria-hidden": "true" },
-          icon("chevron"),
-        ),
+        delBtn,
       );
     }),
   );
@@ -89,14 +116,49 @@ function progress(task) {
 export async function history(signal) {
   const { tasks } = await api("/v1/tasks" + groupQuery(), { signal });
   let rows = tasks || [];
+  const hasFinished = rows.some((x) => terminal(x.state));
+  const retentionNote =
+    state.system && !state.group
+      ? el(
+          "span",
+          { class: "chip" + (state.system.retention_days === 0 ? " warn" : "") },
+          icon("shield"),
+          retentionLabel(state.system.retention_days),
+        )
+      : null;
+  const clearBtn =
+    hasFinished &&
+    btn(
+      t("清空历史"),
+      async () => {
+        if (
+          !(await confirmDialog({
+            title: t("清空已完成的历史记录"),
+            message: t("将永久删除当前空间全部已完成的测试记录（月度用量统计会保留），确认继续？"),
+            confirmText: t("确认清空"),
+            danger: true,
+          }))
+        )
+          return;
+        const res = await post("/v1/tasks/clear" + groupQuery());
+        show(t("已清理 {0} 条历史记录。", res.deleted || 0));
+        reload();
+      },
+      "ghost",
+      "trash",
+    );
   const heading = head(
     t("任务历史"),
-    [icon("layers"), groupLabel(state.group)],
+    [icon("layers"), groupLabel(state.group), retentionNote].filter(Boolean),
+    clearBtn,
     link(t("新建测试"), "new", "primary", "new"),
   );
   if (!rows.length)
     return [
       heading,
+      state.system?.retention_days === 0 &&
+        !state.group &&
+        note(t("当前实例已启用全局零存留模式，已完成的测试记录不会保存在历史列表中。"), "plain"),
       panel(
         null,
         empty(t("还没有测试记录。"), link(t("开始首次检测"), "new", "primary")),
@@ -171,6 +233,26 @@ export async function history(signal) {
       .join(" ")
       .toLocaleLowerCase();
   }
+  async function handleDelete(task) {
+    if (
+      !(await confirmDialog({
+        title: t("删除测试记录"),
+        message: t("删除后无法恢复该任务的报告和节点明细（月度用量统计会保留）。"),
+        confirmText: t("确认删除"),
+        danger: true,
+      }))
+    )
+      return;
+    await del("/v1/tasks/" + enc(task.task_id));
+    show(t("测试记录已删除。"));
+    rows = rows.filter((x) => x.task_id !== task.task_id);
+    if (!rows.length) {
+      reload();
+      return;
+    }
+    renderPills();
+    draw();
+  }
   function draw() {
     const term = query.value.trim().toLocaleLowerCase();
     const hits = rows.filter(
@@ -187,7 +269,7 @@ export async function history(signal) {
         : t("{0} / {1} 项", hits.length, rows.length);
     list.replaceChildren(
       hits.length
-        ? historyRows(hits.slice(0, limit))
+        ? historyRows(hits.slice(0, limit), { onDelete: handleDelete })
         : empty(
             t("没有符合条件的测试。"),
             btn(t("清除筛选"), () => {
@@ -314,8 +396,66 @@ export async function home(signal) {
     timer = setTimeout(tick, 4000);
     signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
   }
+  const quickInput = input("quick-source", "text", "", {
+    placeholder: t("粘贴订阅链接或分享链接，一键进入节点预览…"),
+    autocomplete: "off",
+    spellcheck: "false",
+  });
+  const quickLaunch =
+    online > 0 &&
+    el(
+      "form",
+      {
+        class: "quick-launch",
+        onsubmit: (e) => {
+          e.preventDefault();
+          const v = quickInput.value.trim();
+          if (v) state.quickInput = v;
+          route("new");
+        },
+      },
+      icon("zap", "icon quick-launch-icon"),
+      quickInput,
+      el(
+        "button",
+        { type: "submit", class: "primary btn-sm" },
+        t("快速检测"),
+        icon("chevron"),
+      ),
+    );
+  const setupGuide =
+    state.account?.role === "admin" &&
+    !state.group &&
+    state.system &&
+    !state.system.has_targets &&
+    el(
+      "section",
+      { class: "guide-card" },
+      el(
+        "div",
+        { class: "guide-body" },
+        chipIcon("target", "info"),
+        el(
+          "div",
+          { class: "guide-copy" },
+          el("strong", {}, t("还差一步即可开始测速")),
+          el(
+            "p",
+            { class: "muted" },
+            t("当前尚未配置检测目标。在系统设置中一键启用推荐目标模板或添加自有探测地址，立即生效无需重启。"),
+          ),
+        ),
+      ),
+      el(
+        "div",
+        { class: "actions" },
+        link(t("前往配置检测目标"), "admin/targets", "primary", "target"),
+      ),
+    );
   return [
     header,
+    setupGuide,
+    quickLaunch,
     usage.status === "rejected" &&
       note(t("当前无法加载资源用量：") + usage.reason.message, "warn"),
     el(
@@ -376,7 +516,13 @@ export async function home(signal) {
       ),
       panel(
         null,
-        sectionHead([t("测试后端"), "server"]),
+        sectionHead(
+          [t("测试后端"), "server"],
+          null,
+          state.account?.role === "admin" &&
+            !state.group &&
+            link(t("管理后端"), "admin/backends", "chip-link"),
+        ),
         backends.status === "rejected"
           ? note(backends.reason.message, "bad")
           : bs.length
@@ -511,6 +657,27 @@ export async function rules(signal) {
                   icon("play"),
                   t("使用规则"),
                 ),
+                (state.account?.role === "admin" ||
+                  r.owner_id === state.account?.id) &&
+                  btn(
+                    t("删除"),
+                    async () => {
+                      if (
+                        !(await confirmDialog({
+                          title: t("删除常用规则"),
+                          message: t("确定删除规则「{0}」？此操作不可撤销。", r.name),
+                          confirmText: t("确认删除"),
+                          danger: true,
+                        }))
+                      )
+                        return;
+                      await del("/v1/rules/" + enc(r.id));
+                      show(t("规则已删除。"));
+                      reload();
+                    },
+                    "ghost btn-sm",
+                    "trash",
+                  ),
               ),
             ),
           )
@@ -1572,7 +1739,14 @@ export async function detail(id, status, signal, number) {
       btn(
         t("取消任务"),
         async () => {
-          if (window.confirm(t("停止这项任务？已完成的测量会保留。"))) {
+          if (
+            await confirmDialog({
+              title: t("取消测试任务"),
+              message: t("停止这项任务？已完成的测量会保留。"),
+              confirmText: t("确认停止"),
+              danger: true,
+            })
+          ) {
             await post(path + "/cancel");
             reload();
           }
@@ -1767,17 +1941,64 @@ export async function detail(id, status, signal, number) {
       if (!signal.aborted) compareBox.append(note(e.message, "bad"));
     }
   });
-  actions.push(
-    btn(
-      t("按原条件复测"),
-      async () => {
-        const p = await post(path + "/retest-preview");
-        openBookmark("draft", p.draft_number);
-      },
-      "primary",
-      "refresh",
-    ),
-  );
+  const isEphemeral = Boolean(status.ephemeral || result.ephemeral);
+  const expiresAt = status.expires_at || result.expires_at;
+  const destroyRecord = async () => {
+    if (
+      !(await confirmDialog({
+        title: isEphemeral ? t("立即销毁临时报告") : t("删除测试记录"),
+        message: isEphemeral
+          ? t("销毁后该零存留报告将立刻从内存中清除，无法再次打开。")
+          : t("删除后无法恢复该任务的报告和节点明细（月度用量统计会保留）。"),
+        confirmText: isEphemeral ? t("立即销毁") : t("确认删除"),
+        danger: true,
+      }))
+    )
+      return;
+    await del(path);
+    show(isEphemeral ? t("临时报告已彻底销毁。") : t("测试记录已删除。"));
+    route("history");
+  };
+  if (!isEphemeral) {
+    actions.push(
+      btn(t("删除记录"), destroyRecord, "ghost", "trash"),
+      btn(
+        t("按原条件复测"),
+        async () => {
+          const p = await post(path + "/retest-preview");
+          openBookmark("draft", p.draft_number);
+        },
+        "primary",
+        "refresh",
+      ),
+    );
+  }
+  let ephemeralBanner = null;
+  if (isEphemeral) {
+    const minsLeft = expiresAt
+      ? Math.max(1, Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 60000))
+      : 15;
+    ephemeralBanner = el(
+      "div",
+      { class: "ephemeral-banner", role: "status" },
+      el(
+        "div",
+        { class: "ephemeral-copy" },
+        chipIcon("shield", "warn"),
+        el(
+          "div",
+          {},
+          el("strong", {}, t("零存留模式 · 未写入历史数据库")),
+          el(
+            "p",
+            { class: "muted" },
+            t("此报告仅保存在当前服务内存中，预计约 {0} 分钟后自动过期销毁，请及时下载 PNG 或 JSON。", minsLeft),
+          ),
+        ),
+      ),
+      btn(t("立即销毁记录"), destroyRecord, "danger btn-sm", "trash"),
+    );
+  }
   const canvas = el("div", { class: "sheet-canvas" }, fullSize, imageIssue);
   const rate = all.length ? Math.round((100 * okCount) / all.length) : 0;
   const rateTone = !all.length
@@ -1848,6 +2069,7 @@ export async function detail(id, status, signal, number) {
       ],
       ...actions,
     ),
+    ephemeralBanner,
     el(
       "div",
       { class: "stats" },

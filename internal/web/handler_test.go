@@ -165,6 +165,7 @@ func TestMinimalistVisualAssets(t *testing.T) {
 	wizardJS := read("assets/wizard.js")
 	reportsJS := read("assets/reports.js")
 	settingsJS := read("assets/settings.js")
+	setupJS := read("assets/setup.js")
 
 	for _, tc := range []struct {
 		name      string
@@ -176,13 +177,13 @@ func TestMinimalistVisualAssets(t *testing.T) {
 			name:      "index.html",
 			content:   html,
 			forbidden: []string{"login-cover", "cover-tags", `class="ocean"`, "shione.png"},
-			required:  []string{`id="login-form"`, `id="content"`, "lang-toggle", "theme-toggle"},
+			required:  []string{`id="login-form"`, `id="setup"`, `id="retention-pill"`, `id="content"`, "lang-toggle", "theme-toggle"},
 		},
 		{
 			name:      "assets/workspace.css",
 			content:   css,
 			forbidden: []string{"--grad", "--grad-soft", "--bg-tint", "shione.png", ".login-cover", ".hero", "--c-violet", "--c-pink"},
-			required:  []string{`:root[data-theme="dark"]`, ".confirm-alerts", ".note > span", "#nav-more.current", "background-color: var(--surface);", ".inline-copy", ".is-selected"},
+			required:  []string{`:root[data-theme="dark"]`, ".confirm-alerts", ".note > span", "#nav-more.current", "background-color: var(--surface);", ".inline-copy", ".is-selected", ".setup-card", ".admin-tabs", ".retention-tile", ".ephemeral-banner", ".modal-dialog"},
 		},
 		{
 			name:      "assets/theme.js",
@@ -193,32 +194,38 @@ func TestMinimalistVisualAssets(t *testing.T) {
 		{
 			name:      "assets/app.js",
 			content:   appJS,
-			forbidden: []string{"navColors", "waves(", ".ocean"},
-			required:  []string{`id: "nav-more"`, "MainButton", "BackButton"},
+			forbidden: []string{"navColors", "waves(", ".ocean", "window.confirm"},
+			required:  []string{`id: "nav-more"`, "MainButton", "BackButton", "/v1/setup/status", "/v1/system/info"},
 		},
 		{
 			name:      "assets/ui.js",
 			content:   uiJS,
-			forbidden: []string{"function waves("},
-			required:  []string{"export function friendlyMessage(", "export async function copyText(", "content_unparsable", "no (?:valid|usable) nodes"},
+			forbidden: []string{"function waves(", "window.confirm"},
+			required:  []string{"export function friendlyMessage(", "export async function copyText(", "export function confirmDialog(", "export function retentionLabel(", "content_unparsable", "no (?:valid|usable) nodes"},
 		},
 		{
 			name:      "assets/wizard.js",
 			content:   wizardJS,
-			forbidden: []string{"categoryColor"},
-			required:  []string{"summarizeWarnings", "summarizeRestrictions", "addressKindManual", "confirm-alerts"},
+			forbidden: []string{"categoryColor", "window.confirm"},
+			required:  []string{"summarizeWarnings", "summarizeRestrictions", "addressKindManual", "confirm-alerts", "ephemeral", "format-hint"},
 		},
 		{
 			name:      "assets/reports.js",
 			content:   reportsJS,
-			forbidden: []string{`class: "hero"`, `class: "ocean"`, "linearGradient", "名称、项目、后端或日期"},
-			required:  []string{"scrollIntoView", "taskSearchText", "当前无法加载资源用量：", "名称、项目或日期"},
+			forbidden: []string{`class: "hero"`, `class: "ocean"`, "linearGradient", "名称、项目、后端或日期", "window.confirm"},
+			required:  []string{"scrollIntoView", "taskSearchText", "当前无法加载资源用量：", "名称、项目或日期", "ephemeral-banner", "quick-launch", "guide-card"},
 		},
 		{
 			name:      "assets/settings.js",
 			content:   settingsJS,
-			forbidden: []string{`"data-color": "violet"`, `"data-color": "cyan"`},
-			required:  []string{"copyText(", `"/link " + code`, "完成绑定后当前会话将失效，需重新登录。"},
+			forbidden: []string{`"data-color": "violet"`, `"data-color": "cyan"`, "window.confirm"},
+			required:  []string{"copyText(", `"/link " + code`, "完成绑定后当前会话将失效，需重新登录。", "/v1/admin/settings", "/v1/auth/password", "admin-tabs"},
+		},
+		{
+			name:      "assets/setup.js",
+			content:   setupJS,
+			forbidden: []string{"window.confirm"},
+			required:  []string{"/v1/setup/complete", "preset-card", "retention-tile"},
 		},
 	} {
 		for _, bad := range tc.forbidden {

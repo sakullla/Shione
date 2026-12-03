@@ -7,7 +7,7 @@ const path = require("node:path");
 const dir = path.join(__dirname, "..");
 const keys = new Set();
 const add = (s) => s && /[\u4e00-\u9fff]/.test(s) && keys.add(s);
-for (const f of ["app.js", "ui.js", "reports.js", "wizard.js", "settings.js"]) {
+for (const f of ["app.js", "ui.js", "reports.js", "wizard.js", "settings.js", "setup.js"]) {
   const src = fs.readFileSync(path.join(dir, "assets", f), "utf8");
   for (const m of src.matchAll(/\bt\(\s*"((?:[^"\\]|\\.)*)"/g)) add(m[1]);
   // Lookup tables whose values are translated at use (states, categories, audit actions).

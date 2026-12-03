@@ -1,0 +1,925 @@
+package control
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/importer"
+	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/worker"
+)
+
+// TargetSpec is the clean JSON representation of one detection target managed via Web.
+type TargetSpec struct {
+	Purpose    string `json:"purpose"`
+	URL        string `json:"url"`
+	SizeBytes  int64  `json:"size_bytes,omitempty"`
+	Match      string `json:"match,omitempty"`
+	Service    string `json:"service,omitempty"`
+	ItemID     string `json:"item_id,omitempty"`
+	HTTPHeader string `json:"http_header,omitempty"`
+}
+
+// TargetPreset groups curated public detection targets so an administrator can
+// review every URL and apply them in one click during onboarding or settings.
+type TargetPreset struct {
+	ID          string       `json:"id"`
+	Name        string       `json:"name"`
+	Description string       `json:"description"`
+	Targets     []TargetSpec `json:"targets"`
+}
+
+// TargetPresets returns the built-in curated target presets. Nothing is active
+// until the administrator explicitly enables or saves it.
+func TargetPresets() []TargetPreset {
+	return []TargetPreset{
+		{
+			ID:          "basic",
+			Name:        "基础连通性与出口归属",
+			Description: "包含延迟探测、出口 IP/地区归属与 DNS 地区检测，轻量低流量",
+			Targets: []TargetSpec{
+				{Purpose: "latency", URL: "https://www.gstatic.com/generate_204"},
+				{Purpose: "exit_echo", URL: "https://www.cloudflare.com/cdn-cgi/trace"},
+				{Purpose: "dns", URL: "https://1.1.1.1/cdn-cgi/trace"},
+			},
+		},
+		{
+			ID:          "bandwidth",
+			Name:        "带宽测速（下载与上传）",
+			Description: "使用 Cloudflare 公共测速端点进行下载/上传吞吐采样",
+			Targets: []TargetSpec{
+				{Purpose: "download", URL: "https://speed.cloudflare.com/__down?bytes=26214400", SizeBytes: 26214400},
+				{Purpose: "upload", URL: "https://speed.cloudflare.com/__up", SizeBytes: 10485760},
+			},
+		},
+		{
+			ID:          "streaming",
+			Name:        "常见流媒体与 AI 服务解锁",
+			Description: "Netflix、YouTube、Disney+、OpenAI、TikTok、Spotify 可用性探测",
+			Targets: []TargetSpec{
+				{Purpose: "service", Service: "netflix", URL: "https://www.netflix.com/title/80018499"},
+				{Purpose: "service", Service: "youtube", URL: "https://www.youtube.com/premium"},
+				{Purpose: "service", Service: "disney", URL: "https://www.disneyplus.com/"},
+				{Purpose: "service", Service: "openai", URL: "https://chatgpt.com/cdn-cgi/trace"},
+				{Purpose: "service", Service: "tiktok", URL: "https://www.tiktok.com/"},
+				{Purpose: "service", Service: "spotify", URL: "https://open.spotify.com/"},
+			},
+		},
+	}
+}
+
+func mergePresetAndCustomTargets(presetIDs []string, custom []TargetSpec) ([]TargetSpec, error) {
+	byID := map[string]TargetPreset{}
+	for _, p := range TargetPresets() {
+		byID[p.ID] = p
+	}
+	var out []TargetSpec
+	seen := map[string]bool{}
+	add := func(t TargetSpec) {
+		key := strings.ToLower(strings.TrimSpace(t.Purpose)) + "|" + strings.ToLower(strings.TrimSpace(t.Service)) + "|" + strings.ToLower(strings.TrimSpace(t.ItemID)) + "|" + strings.TrimSpace(t.URL)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, t)
+	}
+	for _, id := range presetIDs {
+		p, ok := byID[strings.TrimSpace(id)]
+		if !ok {
+			return nil, requestError(CodeInvalid, "unknown target preset %q", id)
+		}
+		for _, t := range p.Targets {
+			add(t)
+		}
+	}
+	for _, t := range custom {
+		add(t)
+	}
+	return out, nil
+}
+
+func toEngineTargets(in []TargetSpec) ([]engine.Target, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	out := make([]engine.Target, 0, len(in))
+	for i, raw := range in {
+		var t engine.Target
+		switch strings.ToLower(strings.TrimSpace(raw.Purpose)) {
+		case "latency":
+			t.Purpose = engine.PurposeLatency
+		case "download":
+			t.Purpose = engine.PurposeDownload
+		case "upload":
+			t.Purpose = engine.PurposeUpload
+		case "entry_echo":
+			t.Purpose = engine.PurposeEntryEcho
+		case "exit_echo_v4":
+			t.Purpose = engine.PurposeExitV4
+		case "exit_echo_v6":
+			t.Purpose = engine.PurposeExitV6
+		case "exit_echo":
+			t.Purpose = engine.PurposeExitEcho
+		case "udp_echo":
+			t.Purpose = engine.PurposeUDPEcho
+		case "dns":
+			t.Purpose = engine.PurposeDNS
+		case "ip_risk":
+			t.Purpose = engine.PurposeIPRisk
+		case "speedtest":
+			t.Purpose = engine.PurposeSpeedtest
+		case "ssh":
+			t.Purpose = engine.PurposeSSH
+		case "service":
+			t.Purpose = engine.PurposeService
+			if strings.TrimSpace(raw.Service) == "" && strings.TrimSpace(raw.ItemID) == "" {
+				return nil, requestError(CodeInvalid, "target #%d: service target requires service or item_id", i+1)
+			}
+		default:
+			return nil, requestError(CodeInvalid, "target #%d: unknown purpose %q", i+1, raw.Purpose)
+		}
+		t.URL = strings.TrimSpace(raw.URL)
+		t.SizeBytes = raw.SizeBytes
+		t.Match = raw.Match
+		t.Service = strings.TrimSpace(raw.Service)
+		t.ItemID = strings.TrimSpace(raw.ItemID)
+		t.HTTPHeader = raw.HTTPHeader
+		out = append(out, t)
+	}
+	for _, problem := range engine.ValidateTargets(out) {
+		return nil, requestError(CodeInvalid, "%s", problem.Error())
+	}
+	return out, nil
+}
+
+func fromEngineTargets(in []engine.Target) []TargetSpec {
+	if len(in) == 0 {
+		return []TargetSpec{}
+	}
+	out := make([]TargetSpec, 0, len(in))
+	for _, t := range in {
+		out = append(out, TargetSpec{
+			Purpose:    string(t.Purpose),
+			URL:        t.URL,
+			SizeBytes:  t.SizeBytes,
+			Match:      t.Match,
+			Service:    t.Service,
+			ItemID:     t.ItemID,
+			HTTPHeader: t.HTTPHeader,
+		})
+	}
+	return out
+}
+
+// SubStoreSettings is the persisted Sub-Store configuration managed via Web.
+type SubStoreSettings struct {
+	BaseURL          string `json:"base_url"`
+	Target           string `json:"target"`
+	SubscriptionName string `json:"subscription_name"`
+	ConvertContent   bool   `json:"convert_content"`
+	TimeoutSeconds   int    `json:"timeout_seconds"`
+}
+
+// TelegramSettings is the persisted Telegram Bot configuration managed via Web.
+type TelegramSettings struct {
+	Token              string `json:"token,omitempty"`
+	ClearToken         bool   `json:"clear_token,omitempty"`
+	HasToken           bool   `json:"has_token,omitempty"`
+	TokenHint          string `json:"token_hint,omitempty"`
+	Username           string `json:"username"`
+	MiniAppName        string `json:"mini_app_name"`
+	BaseURL            string `json:"base_url"`
+	FileBaseURL        string `json:"file_base_url"`
+	PageSize           int    `json:"page_size"`
+	UploadKiBPerSecond int    `json:"upload_kib_per_second"`
+	DisableAutoReport  bool   `json:"disable_auto_report"`
+}
+
+// CompatSettings is the persisted forward WSS MiaoSpeed compat configuration.
+type CompatSettings struct {
+	Enabled       bool   `json:"enabled"`
+	Listen        string `json:"listen"`
+	Path          string `json:"path"`
+	Token         string `json:"token,omitempty"`
+	ClearToken    bool   `json:"clear_token,omitempty"`
+	HasToken      bool   `json:"has_token,omitempty"`
+	TokenHint     string `json:"token_hint,omitempty"`
+	BuildToken    string `json:"build_token,omitempty"`
+	UploadEnabled bool   `json:"upload_enabled"`
+	BackendID     string `json:"backend_id"`
+	Version       string `json:"version"`
+}
+
+// RuntimeStatus reports live status of dynamically managed components.
+type RuntimeStatus struct {
+	TelegramRunning bool   `json:"telegram_running"`
+	TelegramError   string `json:"telegram_error,omitempty"`
+	CompatRunning   bool   `json:"compat_running"`
+	CompatURL       string `json:"compat_url,omitempty"`
+	CompatError     string `json:"compat_error,omitempty"`
+}
+
+// SettingsApplier lets the integration host apply Web-saved runtime settings
+// live without restarting the process.
+type SettingsApplier interface {
+	ApplyTelegram(ctx context.Context, cfg TelegramSettings) error
+	ApplyCompat(ctx context.Context, cfg CompatSettings) error
+	ApplyRemoteTokens(tokens map[string]string)
+	RuntimeStatus() RuntimeStatus
+	DefaultTelegram() TelegramSettings
+	DefaultCompat() CompatSettings
+}
+
+// SetSettingsApplier registers the live runtime configuration applier.
+func (c *Controller) SetSettingsApplier(a SettingsApplier) {
+	c.settingsMu.Lock()
+	c.applier = a
+	c.settingsMu.Unlock()
+}
+
+// SetSubStoreConfig hot-updates the controller's Sub-Store importer settings.
+func (c *Controller) SetSubStoreConfig(cfg *importer.SubStoreConfig) {
+	c.settingsMu.Lock()
+	c.cfg.SubStore = cfg
+	c.settingsMu.Unlock()
+}
+
+func (c *Controller) currentSubStore() *importer.SubStoreConfig {
+	c.settingsMu.RLock()
+	defer c.settingsMu.RUnlock()
+	if c.cfg.SubStore == nil {
+		return nil
+	}
+	cp := *c.cfg.SubStore
+	return &cp
+}
+
+func maskSecret(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if len(s) <= 8 {
+		return "••••"
+	}
+	return s[:4] + "••••" + s[len(s)-4:]
+}
+
+func (c *Controller) loadSettingJSON(ctx context.Context, key string, dst any) (bool, error) {
+	var raw string
+	err := c.store.db.QueryRowContext(ctx, "SELECT value FROM system_settings WHERE key=?", key).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal([]byte(raw), dst); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (c *Controller) saveSettingJSON(ctx context.Context, actor, key, action string, val any) error {
+	raw, err := json.Marshal(val)
+	if err != nil {
+		return err
+	}
+	now := c.now().UnixNano()
+	tx, err := c.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `INSERT INTO system_settings(key,value,updated_at) VALUES(?,?,?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`, key, string(raw), now); err != nil {
+		return err
+	}
+	if actor != "" && action != "" {
+		if err = auditIdentity(tx, now, actor, "", action, key); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// LoadStoredSubStore returns the persisted Sub-Store settings if present.
+func (c *Controller) LoadStoredSubStore(ctx context.Context) (SubStoreSettings, bool, error) {
+	var s SubStoreSettings
+	ok, err := c.loadSettingJSON(ctx, "substore", &s)
+	return s, ok, err
+}
+
+// LoadStoredTelegram returns the persisted Telegram settings (including token) if present.
+func (c *Controller) LoadStoredTelegram(ctx context.Context) (TelegramSettings, bool, error) {
+	var s TelegramSettings
+	ok, err := c.loadSettingJSON(ctx, "telegram", &s)
+	return s, ok, err
+}
+
+// LoadStoredCompat returns the persisted Compat settings (including token) if present.
+func (c *Controller) LoadStoredCompat(ctx context.Context) (CompatSettings, bool, error) {
+	var s CompatSettings
+	ok, err := c.loadSettingJSON(ctx, "compat", &s)
+	return s, ok, err
+}
+
+// LoadStoredRemoteTokens returns persisted remote worker tokens keyed by backend ID.
+func (c *Controller) LoadStoredRemoteTokens(ctx context.Context) (map[string]string, error) {
+	out := map[string]string{}
+	_, err := c.loadSettingJSON(ctx, "remote_tokens", &out)
+	return out, err
+}
+
+// LoadStoredTargets returns persisted shared detection targets if present.
+func (c *Controller) LoadStoredTargets(ctx context.Context) ([]engine.Target, bool, error) {
+	var specs []TargetSpec
+	ok, err := c.loadSettingJSON(ctx, "targets", &specs)
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	targets, err := toEngineTargets(specs)
+	return targets, true, err
+}
+
+// SystemSettingsView is the complete sanitized configuration payload for the admin Settings Center.
+type SystemSettingsView struct {
+	Retention     RetentionStatus  `json:"retention"`
+	Targets       []TargetSpec     `json:"targets"`
+	TargetPresets []TargetPreset   `json:"target_presets"`
+	SubStore      SubStoreSettings `json:"substore"`
+	Telegram      TelegramSettings `json:"telegram"`
+	Compat        CompatSettings   `json:"compat"`
+	Runtime       RuntimeStatus    `json:"runtime"`
+}
+
+// SystemInfoView is lightweight non-secret metadata accessible to any signed-in user.
+type SystemInfoView struct {
+	RetentionDays   int  `json:"retention_days"`
+	HasTargets      bool `json:"has_targets"`
+	TelegramEnabled bool `json:"telegram_enabled"`
+	BackendsOnline  int  `json:"backends_online"`
+	BackendsTotal   int  `json:"backends_total"`
+}
+
+func (c *Controller) hasAnyTargets() bool {
+	backends, err := c.store.listBackends()
+	if err != nil {
+		return false
+	}
+	for _, b := range backends {
+		if len(b.Targets) > 0 || b.Kind == model.BackendRemote || b.Kind == model.BackendMiaoSpeed {
+			return true
+		}
+	}
+	return false
+}
+
+// SystemInfo returns lightweight workspace readiness and retention info for any signed-in user.
+func (c *Controller) SystemInfo(ctx context.Context, actor string) (SystemInfoView, error) {
+	if _, err := c.requireUser(actor); err != nil {
+		return SystemInfoView{}, err
+	}
+	backends, err := c.store.listBackends()
+	if err != nil {
+		return SystemInfoView{}, err
+	}
+	online := 0
+	hasTargets := false
+	for _, b := range backends {
+		if b.State == model.BackendOnline {
+			online++
+		}
+		if len(b.Targets) > 0 || b.Kind == model.BackendRemote || b.Kind == model.BackendMiaoSpeed {
+			hasTargets = true
+		}
+	}
+	tgRunning := false
+	c.settingsMu.RLock()
+	applier := c.applier
+	c.settingsMu.RUnlock()
+	if applier != nil {
+		tgRunning = applier.RuntimeStatus().TelegramRunning
+	}
+	return SystemInfoView{
+		RetentionDays:   c.RetentionDays(ctx),
+		HasTargets:      hasTargets,
+		TelegramEnabled: tgRunning,
+		BackendsOnline:  online,
+		BackendsTotal:   len(backends),
+	}, nil
+}
+
+// AdminSettings returns the sanitized full system settings view (admin only).
+func (c *Controller) AdminSettings(ctx context.Context, actor string) (SystemSettingsView, error) {
+	if _, err := c.requireAdmin(actor); err != nil {
+		return SystemSettingsView{}, err
+	}
+	ret, err := c.retentionStatus(ctx)
+	if err != nil {
+		return SystemSettingsView{}, err
+	}
+
+	// Shared targets: prefer stored targets; otherwise read from first local backend.
+	var targets []TargetSpec
+	ok, err := c.loadSettingJSON(ctx, "targets", &targets)
+	if err != nil {
+		return SystemSettingsView{}, err
+	}
+	if !ok {
+		if backends, bErr := c.store.listBackends(); bErr == nil {
+			for _, b := range backends {
+				if b.Kind == model.BackendLocal && len(b.Targets) > 0 {
+					targets = fromEngineTargets(b.Targets)
+					break
+				}
+			}
+		}
+	}
+	if targets == nil {
+		targets = []TargetSpec{}
+	}
+
+	// SubStore
+	sub := SubStoreSettings{Target: "ClashMeta", TimeoutSeconds: 30}
+	if ok, err := c.loadSettingJSON(ctx, "substore", &sub); err != nil {
+		return SystemSettingsView{}, err
+	} else if !ok {
+		if cur := c.currentSubStore(); cur != nil {
+			sub = SubStoreSettings{
+				BaseURL:          cur.BaseURL,
+				Target:           cur.Target,
+				SubscriptionName: cur.SubscriptionName,
+				ConvertContent:   cur.ConvertContent,
+				TimeoutSeconds:   int(cur.Timeout / time.Second),
+			}
+		}
+	}
+	if sub.Target == "" {
+		sub.Target = "ClashMeta"
+	}
+	if sub.TimeoutSeconds <= 0 {
+		sub.TimeoutSeconds = 30
+	}
+
+	c.settingsMu.RLock()
+	applier := c.applier
+	c.settingsMu.RUnlock()
+
+	// Telegram (sanitized)
+	var tg TelegramSettings
+	if ok, err := c.loadSettingJSON(ctx, "telegram", &tg); err != nil {
+		return SystemSettingsView{}, err
+	} else if !ok && applier != nil {
+		tg = applier.DefaultTelegram()
+	}
+	tgSanitized := tg
+	tgSanitized.HasToken = strings.TrimSpace(tg.Token) != ""
+	tgSanitized.TokenHint = maskSecret(tg.Token)
+	tgSanitized.Token = ""
+	tgSanitized.ClearToken = false
+
+	// Compat (sanitized)
+	var comp CompatSettings
+	if ok, err := c.loadSettingJSON(ctx, "compat", &comp); err != nil {
+		return SystemSettingsView{}, err
+	} else if !ok && applier != nil {
+		comp = applier.DefaultCompat()
+	}
+	if comp.Path == "" {
+		comp.Path = "/ws"
+	}
+	compSanitized := comp
+	compSanitized.HasToken = strings.TrimSpace(comp.Token) != ""
+	compSanitized.TokenHint = maskSecret(comp.Token)
+	compSanitized.Token = ""
+	compSanitized.ClearToken = false
+
+	var rt RuntimeStatus
+	if applier != nil {
+		rt = applier.RuntimeStatus()
+	}
+
+	return SystemSettingsView{
+		Retention:     ret,
+		Targets:       targets,
+		TargetPresets: TargetPresets(),
+		SubStore:      sub,
+		Telegram:      tgSanitized,
+		Compat:        compSanitized,
+		Runtime:       rt,
+	}, nil
+}
+
+// SaveTargets validates and persists shared detection targets, then immediately
+// updates all local backends so new capabilities take effect without restart.
+func (c *Controller) SaveTargets(ctx context.Context, actor string, specs []TargetSpec) ([]TargetSpec, error) {
+	if _, err := c.requireAdmin(actor); err != nil {
+		return nil, err
+	}
+	engineTargets, err := toEngineTargets(specs)
+	if err != nil {
+		return nil, err
+	}
+	clean := fromEngineTargets(engineTargets)
+	c.configMu.Lock()
+	defer c.configMu.Unlock()
+	if err := c.saveSettingJSON(ctx, actor, "targets", "settings.targets", clean); err != nil {
+		return nil, err
+	}
+	backends, err := c.store.listBackends()
+	if err != nil {
+		return nil, err
+	}
+	now := c.now()
+	for _, b := range backends {
+		if b.Kind != model.BackendLocal {
+			continue
+		}
+		b.Targets = engineTargets
+		b.LastSeen = now
+		if err := c.store.putBackend(b, now, actor); err != nil {
+			return nil, err
+		}
+		c.retireExecutor(b.ID)
+	}
+	return clean, nil
+}
+
+// SaveSubStore validates, persists, and hot-applies Sub-Store conversion settings.
+func (c *Controller) SaveSubStore(ctx context.Context, actor string, in SubStoreSettings) (SubStoreSettings, error) {
+	if _, err := c.requireAdmin(actor); err != nil {
+		return SubStoreSettings{}, err
+	}
+	in.BaseURL = strings.TrimSpace(in.BaseURL)
+	if in.BaseURL != "" {
+		u, err := url.Parse(in.BaseURL)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return SubStoreSettings{}, requestError(CodeInvalid, "invalid Sub-Store URL (must be http:// or https://)")
+		}
+	}
+	in.Target = strings.TrimSpace(in.Target)
+	if in.Target == "" {
+		in.Target = "ClashMeta"
+	}
+	in.SubscriptionName = strings.TrimSpace(in.SubscriptionName)
+	if in.TimeoutSeconds <= 0 {
+		in.TimeoutSeconds = 30
+	}
+	if in.TimeoutSeconds > 120 {
+		in.TimeoutSeconds = 120
+	}
+	if err := c.saveSettingJSON(ctx, actor, "substore", "settings.substore", in); err != nil {
+		return SubStoreSettings{}, err
+	}
+	if in.BaseURL == "" {
+		c.SetSubStoreConfig(nil)
+	} else {
+		c.SetSubStoreConfig(&importer.SubStoreConfig{
+			BaseURL:          in.BaseURL,
+			Target:           in.Target,
+			SubscriptionName: in.SubscriptionName,
+			ConvertContent:   in.ConvertContent,
+			Timeout:          time.Duration(in.TimeoutSeconds) * time.Second,
+		})
+	}
+	return in, nil
+}
+
+// SubStoreTestResult reports the reachability test outcome for a Sub-Store endpoint.
+type SubStoreTestResult struct {
+	OK        bool   `json:"ok"`
+	Status    int    `json:"status,omitempty"`
+	LatencyMS int64  `json:"latency_ms"`
+	Error     string `json:"error,omitempty"`
+}
+
+// TestSubStore probes the given (or saved) Sub-Store base URL with a short timeout.
+func (c *Controller) TestSubStore(ctx context.Context, actor, rawURL string) (SubStoreTestResult, error) {
+	if _, err := c.requireAdmin(actor); err != nil {
+		return SubStoreTestResult{}, err
+	}
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		if cur := c.currentSubStore(); cur != nil {
+			rawURL = cur.BaseURL
+		}
+	}
+	if rawURL == "" {
+		return SubStoreTestResult{}, requestError(CodeInvalid, "Sub-Store URL is required")
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return SubStoreTestResult{}, requestError(CodeInvalid, "invalid Sub-Store URL")
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return SubStoreTestResult{OK: false, Error: err.Error()}, nil
+	}
+	start := time.Now()
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	elapsed := time.Since(start).Milliseconds()
+	if err != nil {
+		return SubStoreTestResult{OK: false, LatencyMS: elapsed, Error: importer.Redact(err.Error())}, nil
+	}
+	resp.Body.Close()
+	return SubStoreTestResult{
+		OK:        resp.StatusCode < 500,
+		Status:    resp.StatusCode,
+		LatencyMS: elapsed,
+	}, nil
+}
+
+// SaveTelegram validates, persists, and hot-reloads the Telegram bot configuration.
+func (c *Controller) SaveTelegram(ctx context.Context, actor string, in TelegramSettings) (TelegramSettings, error) {
+	if _, err := c.requireAdmin(actor); err != nil {
+		return TelegramSettings{}, err
+	}
+	c.settingsMu.RLock()
+	applier := c.applier
+	c.settingsMu.RUnlock()
+
+	var existing TelegramSettings
+	ok, err := c.loadSettingJSON(ctx, "telegram", &existing)
+	if err != nil {
+		return TelegramSettings{}, err
+	}
+	if !ok && applier != nil {
+		existing = applier.DefaultTelegram()
+	}
+
+	merged := TelegramSettings{
+		Token:              strings.TrimSpace(in.Token),
+		Username:           strings.TrimPrefix(strings.TrimSpace(in.Username), "@"),
+		MiniAppName:        strings.TrimSpace(in.MiniAppName),
+		BaseURL:            strings.TrimSpace(in.BaseURL),
+		FileBaseURL:        strings.TrimSpace(in.FileBaseURL),
+		PageSize:           in.PageSize,
+		UploadKiBPerSecond: in.UploadKiBPerSecond,
+		DisableAutoReport:  in.DisableAutoReport,
+	}
+	if merged.PageSize < 0 {
+		merged.PageSize = 0
+	}
+	if merged.UploadKiBPerSecond < 0 {
+		merged.UploadKiBPerSecond = 0
+	}
+	if in.ClearToken {
+		merged.Token = ""
+	} else if merged.Token == "" {
+		merged.Token = existing.Token
+	}
+	for _, field := range []string{merged.BaseURL, merged.FileBaseURL} {
+		if field != "" {
+			u, uErr := url.Parse(field)
+			if uErr != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+				return TelegramSettings{}, requestError(CodeInvalid, "invalid Telegram API URL")
+			}
+		}
+	}
+	if err := c.saveSettingJSON(ctx, actor, "telegram", "settings.telegram", merged); err != nil {
+		return TelegramSettings{}, err
+	}
+	if applier != nil {
+		if err := applier.ApplyTelegram(ctx, merged); err != nil {
+			return TelegramSettings{}, requestError(CodeInvalid, "telegram reload failed: %s", err.Error())
+		}
+	}
+	sanitized := merged
+	sanitized.HasToken = merged.Token != ""
+	sanitized.TokenHint = maskSecret(merged.Token)
+	sanitized.Token = ""
+	return sanitized, nil
+}
+
+// SaveCompat validates, persists, and hot-reloads the forward WSS MiaoSpeed compatibility server.
+func (c *Controller) SaveCompat(ctx context.Context, actor string, in CompatSettings) (CompatSettings, error) {
+	if _, err := c.requireAdmin(actor); err != nil {
+		return CompatSettings{}, err
+	}
+	c.settingsMu.RLock()
+	applier := c.applier
+	c.settingsMu.RUnlock()
+
+	var existing CompatSettings
+	ok, err := c.loadSettingJSON(ctx, "compat", &existing)
+	if err != nil {
+		return CompatSettings{}, err
+	}
+	if !ok && applier != nil {
+		existing = applier.DefaultCompat()
+	}
+
+	merged := CompatSettings{
+		Enabled:       in.Enabled,
+		Listen:        strings.TrimSpace(in.Listen),
+		Path:          strings.TrimSpace(in.Path),
+		Token:         strings.TrimSpace(in.Token),
+		BuildToken:    strings.TrimSpace(in.BuildToken),
+		UploadEnabled: in.UploadEnabled,
+		BackendID:     strings.TrimSpace(in.BackendID),
+		Version:       strings.TrimSpace(in.Version),
+	}
+	if merged.Path == "" {
+		merged.Path = "/ws"
+	}
+	if !strings.HasPrefix(merged.Path, "/") {
+		merged.Path = "/" + merged.Path
+	}
+	if in.ClearToken {
+		merged.Token = ""
+	} else if merged.Token == "" {
+		merged.Token = existing.Token
+	}
+	if merged.Enabled {
+		if merged.Listen == "" {
+			return CompatSettings{}, requestError(CodeInvalid, "compat listen address is required when enabled")
+		}
+		if merged.Token == "" {
+			return CompatSettings{}, requestError(CodeInvalid, "compat token is required when enabled")
+		}
+	}
+	if applier != nil {
+		if err := applier.ApplyCompat(ctx, merged); err != nil {
+			return CompatSettings{}, requestError(CodeInvalid, "compat reload failed: %s", err.Error())
+		}
+	}
+	if err := c.saveSettingJSON(ctx, actor, "compat", "settings.compat", merged); err != nil {
+		return CompatSettings{}, err
+	}
+	sanitized := merged
+	sanitized.HasToken = merged.Token != ""
+	sanitized.TokenHint = maskSecret(merged.Token)
+	sanitized.Token = ""
+	return sanitized, nil
+}
+
+// AdminBackendDetail exposes full backend configuration for the admin edit form
+// (tokens remain masked).
+type AdminBackendDetail struct {
+	BackendView
+	Address            string       `json:"address,omitempty"`
+	BaseURL            string       `json:"base_url,omitempty"`
+	MaxConcurrentNodes int          `json:"max_concurrent_nodes"`
+	Targets            []TargetSpec `json:"targets"`
+	HasToken           bool         `json:"has_token,omitempty"`
+	TokenHint          string       `json:"token_hint,omitempty"`
+}
+
+// AdminBackends returns full backend definitions for the admin UI.
+func (c *Controller) AdminBackends(ctx context.Context, actor string) ([]AdminBackendDetail, error) {
+	if _, err := c.requireAdmin(actor); err != nil {
+		return nil, err
+	}
+	list, err := c.store.listBackends()
+	if err != nil {
+		return nil, err
+	}
+	tokens, _ := c.LoadStoredRemoteTokens(ctx)
+	out := make([]AdminBackendDetail, 0, len(list))
+	for _, b := range list {
+		if b.Kind == model.BackendMiaoSpeed && c.cfg.SlaveSupports[b.ID] == nil {
+			continue
+		}
+		tok := tokens[b.ID]
+		out = append(out, AdminBackendDetail{
+			BackendView:        backendView(b),
+			Address:            b.Address,
+			BaseURL:            b.BaseURL,
+			MaxConcurrentNodes: max(1, b.MaxConcurrentNodes),
+			Targets:            fromEngineTargets(b.Targets),
+			HasToken:           tok != "",
+			TokenHint:          maskSecret(tok),
+		})
+	}
+	return out, nil
+}
+
+// DeleteBackend removes a configured backend (admin only).
+func (c *Controller) DeleteBackend(ctx context.Context, actor, id string) error {
+	if _, err := c.requireAdmin(actor); err != nil {
+		return err
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return requestError(CodeInvalid, "backend id is required")
+	}
+	if _, err := c.store.loadBackend(id); err != nil {
+		return err
+	}
+	c.configMu.Lock()
+	defer c.configMu.Unlock()
+	if err := c.store.execAdminChange(c.now(), actor, "backend.delete", id, "DELETE FROM backends WHERE id=?", id); err != nil {
+		return err
+	}
+	c.retireExecutor(id)
+	tokens, err := c.LoadStoredRemoteTokens(ctx)
+	if err == nil {
+		if _, exists := tokens[id]; exists {
+			delete(tokens, id)
+			_ = c.saveSettingJSON(ctx, "", "remote_tokens", "", tokens)
+			c.settingsMu.RLock()
+			applier := c.applier
+			c.settingsMu.RUnlock()
+			if applier != nil {
+				applier.ApplyRemoteTokens(tokens)
+			}
+		}
+	}
+	return nil
+}
+
+// BackendProbeResult reports live connectivity and capability check results.
+type BackendProbeResult struct {
+	BackendView
+	LatencyMS    int64               `json:"latency_ms"`
+	Capabilities worker.Capabilities `json:"capabilities"`
+	Error        string              `json:"error,omitempty"`
+}
+
+// ProbeBackend queries a backend's live capabilities and updates its status.
+func (c *Controller) ProbeBackend(ctx context.Context, actor, id string) (BackendProbeResult, error) {
+	if _, err := c.requireAdmin(actor); err != nil {
+		return BackendProbeResult{}, err
+	}
+	b, err := c.store.loadBackend(id)
+	if err != nil {
+		return BackendProbeResult{}, err
+	}
+	exec, release, err := c.acquire(b)
+	if err != nil {
+		return BackendProbeResult{BackendView: backendView(b), Error: err.Error()}, nil
+	}
+	defer release()
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	var caps worker.Capabilities
+	if m, ok := exec.(worker.ManagedExecutor); ok {
+		caps, err = m.Capabilities(probeCtx)
+	} else {
+		_, err = exec.Status(probeCtx, "_probe", b.ID, 1)
+	}
+	elapsed := time.Since(start).Milliseconds()
+	if err != nil {
+		fail := &model.Failure{Code: CodeBackendOffline, Owner: model.OwnerBackend, BackendID: b.ID, Message: importer.Redact(err.Error())}
+		view, _ := c.Heartbeat(ctx, actor, b.ID, model.BackendOffline, fail)
+		return BackendProbeResult{BackendView: view, LatencyMS: elapsed, Error: importer.Redact(err.Error())}, nil
+	}
+	view, _ := c.Heartbeat(ctx, actor, b.ID, model.BackendOnline, nil)
+	return BackendProbeResult{BackendView: view, LatencyMS: elapsed, Capabilities: caps}, nil
+}
+
+// SaveRemoteBackendToken updates and hot-applies a remote backend's bearer token.
+func (c *Controller) SaveRemoteBackendToken(ctx context.Context, backendID, token string, clear bool) error {
+	if !clear && strings.TrimSpace(token) == "" {
+		return nil
+	}
+	tokens, err := c.LoadStoredRemoteTokens(ctx)
+	if err != nil {
+		return err
+	}
+	if clear {
+		delete(tokens, backendID)
+	} else {
+		tokens[backendID] = strings.TrimSpace(token)
+	}
+	if err := c.saveSettingJSON(ctx, "", "remote_tokens", "", tokens); err != nil {
+		return err
+	}
+	c.settingsMu.RLock()
+	applier := c.applier
+	c.settingsMu.RUnlock()
+	if applier != nil {
+		applier.ApplyRemoteTokens(tokens)
+	}
+	c.retireExecutor(backendID)
+	return nil
+}
+
+func (c *Controller) retireExecutor(id string) {
+	c.execMu.Lock()
+	if old, ok := c.executors[id]; ok {
+		delete(c.executors, id)
+		old.retired = true
+		if old.refs == 0 {
+			_ = closeExecutor(old.exec)
+		}
+	}
+	c.execMu.Unlock()
+}
+
+// Helper for audit strings when formatting target counts
+func formatSettingSummary(kind string, count int) string {
+	return fmt.Sprintf("%s:%d", kind, count)
+}

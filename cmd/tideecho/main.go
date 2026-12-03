@@ -40,18 +40,34 @@ func main() {
 		printVersion()
 		return
 	}
-	if *configPath == "" {
-		fatalf("--config is required")
+	cfgPath := strings.TrimSpace(*configPath)
+	if cfgPath == "" {
+		if envCfg := strings.TrimSpace(os.Getenv("SHIONE_CONFIG")); envCfg != "" {
+			if _, err := os.Stat(envCfg); err == nil {
+				cfgPath = envCfg
+			}
+		}
 	}
-	cfg, err := integration.LoadConfig(*configPath)
-	if err != nil {
+	var (
+		cfg integration.Config
+		err error
+	)
+	if cfgPath != "" {
+		cfg, err = integration.LoadConfig(cfgPath)
+		if err != nil {
+			fatalf("%v", err)
+		}
+	} else {
+		cfg = integration.DefaultConfig()
+	}
+	if err := cfg.ApplyEnv(); err != nil {
 		fatalf("%v", err)
 	}
 	if *role != "" {
 		cfg.Role = integration.Role(*role)
-		if err := cfg.Normalize(); err != nil {
-			fatalf("%v", err)
-		}
+	}
+	if err := cfg.Normalize(); err != nil {
+		fatalf("%v", err)
 	}
 	if *check {
 		fmt.Fprintf(os.Stdout, "configuration ok: %s\n", cfg.Summary())
@@ -86,6 +102,11 @@ func main() {
 	fmt.Fprintf(os.Stdout, "TideEcho started: %s\n", app.Config().Summary())
 	if url := app.ControlURL(); url != "" {
 		fmt.Fprintf(os.Stdout, "control API: %s\n", url)
+		if ctrl := app.Controller(); ctrl != nil {
+			if needs, err := ctrl.NeedsSetup(ctx); err == nil && needs {
+				fmt.Fprintf(os.Stdout, "first-run setup: open %s in your browser to create the administrator account\n", url)
+			}
+		}
 	}
 	if url := app.WorkerURL(); url != "" {
 		fmt.Fprintf(os.Stdout, "test backend: %s\n", url)

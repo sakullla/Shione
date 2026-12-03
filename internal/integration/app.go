@@ -26,10 +26,19 @@ import (
 // App is a running TideEcho process. Which components exist depends on the
 // configured role; accessors return empty values for disabled components.
 type App struct {
-	cfg Config
+	cfg    Config
+	runCtx context.Context
 
 	ctrl *control.Controller
-	bot  *telegram.Bot
+
+	rtMu          sync.Mutex
+	bot           *telegram.Bot
+	botCancel     context.CancelFunc
+	botDone       chan struct{}
+	telegramToken string
+	telegramErr   string
+	compatPath    string
+	compatErr     string
 
 	remoteTokens map[string]string
 	slaves       map[string]*compat.SlaveClient
@@ -66,7 +75,7 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 		return nil, err
 	}
 	runCtx, cancel := context.WithCancel(ctx)
-	app := &App{cfg: cfg, cancel: cancel, remoteTokens: map[string]string{}}
+	app := &App{cfg: cfg, runCtx: runCtx, cancel: cancel, remoteTokens: map[string]string{}, telegramToken: strings.TrimSpace(cfg.Telegram.Token), compatPath: cfg.Compat.Path}
 	for _, backend := range cfg.Backends {
 		if strings.TrimSpace(backend.Token) != "" {
 			app.remoteTokens[backend.ID] = backend.Token
@@ -118,45 +127,40 @@ func (a *App) startControl(ctx context.Context, registerLocal bool) error {
 		}
 	}
 	ctrl, err := control.New(control.Config{
-		Path:          a.cfg.Control.DBPath,
-		SubStore:      a.cfg.substoreConfig(),
-		Admins:        a.cfg.Control.Admins,
-		AutoDispatch:  *a.cfg.Control.AutoDispatch,
-		DeferStart:    true,
-		TaskTimeout:   time.Duration(a.cfg.Control.TaskTimeoutSeconds) * time.Second,
-		MaxAttempts:   a.cfg.Control.MaxAttempts,
-		ExecutorFor:   a.executorFor,
-		SlaveSupports: slaveItems,
-		InternalToken: a.cfg.Control.InternalToken,
+		Path:                 a.cfg.Control.DBPath,
+		SubStore:             a.cfg.substoreConfig(),
+		Admins:               a.cfg.Control.Admins,
+		AutoDispatch:         *a.cfg.Control.AutoDispatch,
+		DeferStart:           true,
+		TaskTimeout:          time.Duration(a.cfg.Control.TaskTimeoutSeconds) * time.Second,
+		MaxAttempts:          a.cfg.Control.MaxAttempts,
+		DefaultRetentionDays: a.cfg.Control.RecordRetentionDays,
+		ExecutorFor:          a.executorFor,
+		SlaveSupports:        slaveItems,
+		InternalToken:        a.cfg.Control.InternalToken,
 	})
 	if err != nil {
 		return fmt.Errorf("open control service: %w", err)
 	}
 	a.ctrl = ctrl
+	a.ctrl.SetSettingsApplier(a)
 	if err := a.bootstrap(ctx, registerLocal); err != nil {
 		return err
 	}
-	api := http.NewServeMux()
-	if strings.TrimSpace(a.cfg.Telegram.Token) != "" {
-		if err := a.startTelegram(ctx); err != nil {
-			return err
-		}
-		api.Handle("/v1/telegram/launch/", a.bot.LaunchHandler(ctrl.HTTPAuthenticator(a.authenticate)))
+	if err := a.applyStoredSettings(ctx); err != nil {
+		return err
 	}
+	api := http.NewServeMux()
+	api.Handle("/v1/telegram/launch/", a.launchHandler(ctrl.HTTPAuthenticator(a.authenticate)))
 	api.Handle("/", NewControlHandler(ctrl, a.authenticate))
 	server, err := a.serve("control", a.cfg.Control.Listen, a.cfg.Control.TLS,
-		web.NewHandler(ctrl, a.cfg.Telegram.Token, api))
+		web.NewHandlerWithTokenSource(ctrl, a.activeTelegramToken, api))
 	if err != nil {
 		return err
 	}
 	a.controlServer = server
 	if *a.cfg.Control.AutoDispatch {
 		ctrl.Start()
-	}
-	if a.cfg.Compat.Enabled {
-		if err := a.startCompat(); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -260,6 +264,14 @@ func (a *App) startCompat() error {
 }
 
 func (a *App) bootstrap(ctx context.Context, registerLocal bool) error {
+	// Optional automated first-admin provisioning from environment variables.
+	if envUser, envPass := strings.TrimSpace(os.Getenv("SHIONE_ADMIN_USER")), os.Getenv("SHIONE_ADMIN_PASS"); envUser != "" && envPass != "" {
+		if needs, err := a.ctrl.NeedsSetup(ctx); err == nil && needs {
+			if _, err := a.ctrl.BootstrapAccount(ctx, envUser, envPass); err != nil {
+				return fmt.Errorf("seed admin from SHIONE_ADMIN_USER: %w", err)
+			}
+		}
+	}
 	var actor string
 	for _, id := range a.cfg.Control.Admins {
 		if role, err := a.ctrl.Role(ctx, id); err == nil && role == control.RoleAdmin {
@@ -268,10 +280,8 @@ func (a *App) bootstrap(ctx context.Context, registerLocal bool) error {
 		}
 	}
 	if actor == "" {
-		var err error
-		actor, err = a.ctrl.BootstrapAdministrator(ctx)
-		if err != nil {
-			return fmt.Errorf("resolve startup administrator (use -config <file> -init-admin <name> for a new instance): %w", err)
+		if id, err := a.ctrl.BootstrapAdministrator(ctx); err == nil {
+			actor = id
 		}
 	}
 	for _, user := range a.cfg.Users {
@@ -287,12 +297,13 @@ func (a *App) bootstrap(ctx context.Context, registerLocal bool) error {
 			return fmt.Errorf("seed configured user %q: %w", user.ID, err)
 		}
 	}
+	storedTargets, hasStoredTargets, _ := a.ctrl.LoadStoredTargets(ctx)
 	hasLocal := false
 	for _, backend := range a.cfg.Backends {
 		if model.BackendKind(backend.Kind) == model.BackendLocal {
 			hasLocal = true
 		}
-		if err := a.registerBackend(ctx, actor, backend); err != nil {
+		if err := a.registerBackend(ctx, actor, backend, storedTargets, hasStoredTargets); err != nil {
 			return err
 		}
 	}
@@ -305,17 +316,20 @@ func (a *App) bootstrap(ctx context.Context, registerLocal bool) error {
 			State:              string(model.BackendOnline),
 			MaxConcurrentNodes: a.cfg.Backend.MaxConcurrentNodes,
 		}
-		if err := a.registerBackend(ctx, actor, auto); err != nil {
+		if err := a.registerBackend(ctx, actor, auto, storedTargets, hasStoredTargets); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (a *App) registerBackend(ctx context.Context, actor string, backend Backend) error {
+func (a *App) registerBackend(ctx context.Context, actor string, backend Backend, storedTargets []engine.Target, hasStoredTargets bool) error {
 	targets, err := a.cfg.targetsOrDefault(backend.Targets)
 	if err != nil {
 		return fmt.Errorf("backend %q: %w", backend.ID, err)
+	}
+	if model.BackendKind(backend.Kind) == model.BackendLocal && hasStoredTargets {
+		targets = storedTargets
 	}
 	name := strings.TrimSpace(backend.Name)
 	if name == "" {
@@ -325,7 +339,7 @@ func (a *App) registerBackend(ctx context.Context, actor string, backend Backend
 	if state == "" {
 		state = model.BackendOnline
 	}
-	if _, err := a.ctrl.RegisterBackend(ctx, actor, control.BackendInput{
+	in := control.BackendInput{
 		ID:                 backend.ID,
 		Name:               name,
 		Kind:               model.BackendKind(backend.Kind),
@@ -334,7 +348,14 @@ func (a *App) registerBackend(ctx context.Context, actor string, backend Backend
 		Targets:            targets,
 		BaseURL:            backend.BaseURL,
 		MaxConcurrentNodes: backend.MaxConcurrentNodes,
-	}); err != nil {
+	}
+	if actor == "" {
+		if _, err := a.ctrl.SeedConfiguredBackend(ctx, in); err != nil {
+			return fmt.Errorf("register backend %q: %w", backend.ID, err)
+		}
+		return nil
+	}
+	if _, err := a.ctrl.RegisterBackend(ctx, actor, in); err != nil {
 		return fmt.Errorf("register backend %q: %w", backend.ID, err)
 	}
 	return nil
@@ -362,7 +383,7 @@ func (a *App) executorFor(backend control.Backend) (worker.Executor, error) {
 		return worker.NewRemoteExecutor(worker.RemoteOptions{
 			BackendID: backend.ID,
 			Endpoint:  backend.Address,
-			Token:     a.remoteTokens[backend.ID],
+			Token:     a.remoteToken(backend.ID),
 			Timeout:   time.Duration(a.cfg.Control.TaskTimeoutSeconds) * time.Second,
 		}), nil
 	default:
@@ -411,7 +432,9 @@ func (a *App) serve(name, addr string, tlsConfig TLS, handler http.Handler) (*ma
 		IdleTimeout:       120 * time.Second,
 	}
 	managed := &managedServer{srv: server, ln: ln, url: scheme + "://" + ln.Addr().String()}
+	a.rtMu.Lock()
 	a.servers = append(a.servers, managed)
+	a.rtMu.Unlock()
 	a.wg.Add(1)
 	go func() {
 		defer a.wg.Done()
@@ -466,12 +489,22 @@ func (a *App) Close() error {
 		if a.cancel != nil {
 			a.cancel()
 		}
-		if a.bot != nil {
-			a.bot.Close()
+		a.rtMu.Lock()
+		bot := a.bot
+		botCancel := a.botCancel
+		a.rtMu.Unlock()
+		if botCancel != nil {
+			botCancel()
+		}
+		if bot != nil {
+			bot.Close()
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		for _, server := range a.servers {
+		a.rtMu.Lock()
+		servers := append([]*managedServer(nil), a.servers...)
+		a.rtMu.Unlock()
+		for _, server := range servers {
 			_ = server.srv.Shutdown(ctx)
 		}
 		a.wg.Wait()
@@ -492,7 +525,7 @@ func (a *App) Config() Config { return a.cfg }
 func (a *App) Controller() *control.Controller { return a.ctrl }
 
 // Bot returns the Telegram bot, or nil when Telegram is disabled.
-func (a *App) Bot() *telegram.Bot { return a.bot }
+func (a *App) Bot() *telegram.Bot { return a.activeBot() }
 
 // ControlURL is the JSON API base URL, or "" when the role has no control
 // listener.
@@ -514,6 +547,8 @@ func (a *App) WorkerURL() string {
 // CompatURL is the forward WSS compatibility HTTP base URL, or "" when compat
 // is disabled.
 func (a *App) CompatURL() string {
+	a.rtMu.Lock()
+	defer a.rtMu.Unlock()
 	if a.compatServer == nil {
 		return ""
 	}
@@ -527,7 +562,9 @@ func (a *App) CompatWSURL() string {
 	if base == "" {
 		return ""
 	}
-	path := a.cfg.Compat.Path
+	a.rtMu.Lock()
+	path := a.compatPath
+	a.rtMu.Unlock()
 	if path == "" {
 		path = "/"
 	}

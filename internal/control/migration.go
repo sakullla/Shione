@@ -16,11 +16,14 @@ func (s *Store) migrate() error {
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 4 {
+	if version > 5 {
 		return fmt.Errorf("control: unsupported database version %d", version)
 	}
-	if version == 4 {
+	if version == 5 {
 		return nil
+	}
+	if version == 4 {
+		return s.upgradeTaskSchema(retentionAndSettingsSchema)
 	}
 	if version == 3 {
 		return s.upgradeTaskSchema(workspaceLinksSchema)
@@ -127,6 +130,30 @@ func workspaceLinksSchema(tx *sql.Tx) error {
 			return err
 		}
 	}
-	_, err := tx.Exec("INSERT INTO migration_history VALUES(4,unixepoch(),0); PRAGMA user_version=4")
+	if _, err := tx.Exec("INSERT INTO migration_history VALUES(4,unixepoch(),0); PRAGMA user_version=4"); err != nil {
+		return err
+	}
+	return retentionAndSettingsSchema(tx)
+}
+
+func retentionAndSettingsSchema(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+CREATE TABLE IF NOT EXISTS system_settings (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS usage_archive (
+	period TEXT NOT NULL,
+	group_id TEXT NOT NULL,
+	user_id TEXT NOT NULL,
+	tasks INTEGER NOT NULL DEFAULT 0,
+	up INTEGER NOT NULL DEFAULT 0,
+	down INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (period, group_id, user_id)
+);
+INSERT INTO migration_history VALUES(5,unixepoch(),0);
+PRAGMA user_version=5;
+`)
 	return err
 }

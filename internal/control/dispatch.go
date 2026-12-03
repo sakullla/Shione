@@ -37,6 +37,9 @@ func (c *Controller) Cancel(ctx context.Context, actor, id string) (model.TaskSt
 	lock := c.taskLock(id)
 	lock.Lock()
 	err := c.cancelState(ctx, id)
+	if err == nil && (c.isEphemeralPending(id) || c.RetentionDays(ctx) == 0) {
+		_ = c.finalizeEphemeralLocked(ctx, id)
+	}
 	lock.Unlock()
 	if err != nil {
 		return model.TaskStatus{}, err

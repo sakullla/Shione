@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/tideecho/tideecho/internal/control"
@@ -21,10 +20,17 @@ func TestBrowserOnlyStartupAndRevokeSurvivesRestart(t *testing.T) {
 	if cfg.Control.APIAuth.Mode != "session" {
 		t.Fatal(cfg.Control.APIAuth.Mode)
 	}
-	if app, err := Start(ctx, cfg); err == nil {
-		app.Close()
-		t.Fatal("expected local admin setup before startup")
-	} else if !strings.Contains(err.Error(), "-init-admin") {
+	// Out-of-the-box startup succeeds even before any administrator exists,
+	// entering browser first-run setup mode.
+	app0, err := Start(ctx, cfg)
+	if err != nil {
+		t.Fatalf("expected zero-config startup to succeed: %v", err)
+	}
+	if needs, err := app0.Controller().NeedsSetup(ctx); err != nil || !needs {
+		app0.Close()
+		t.Fatalf("expected NeedsSetup=true, got %v %v", needs, err)
+	}
+	if err = app0.Close(); err != nil {
 		t.Fatal(err)
 	}
 	ctrl, err := control.New(control.Config{Path: cfg.Control.DBPath})

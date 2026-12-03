@@ -2,6 +2,7 @@ import {
   api,
   post,
   put,
+  del,
   el,
   field,
   form,
@@ -22,19 +23,85 @@ import {
   state,
   show,
   reload,
+  route,
   groupLabel,
   listRow,
   sectionHead,
   fold,
   icon,
+  chipIcon,
+  stat,
   tone,
   copyText,
+  confirmDialog,
+  retentionLabel,
   t,
 } from "./ui.js";
+
 const val = (d, k) => String(d.get(k) || "").trim();
+
+const PURPOSE_OPTIONS = [
+  ["latency", "延迟与连通性 (latency)"],
+  ["download", "下载测速 (download)"],
+  ["upload", "上传测速 (upload)"],
+  ["exit_echo", "出口 IP 与归属 (exit_echo)"],
+  ["exit_echo_v4", "IPv4 出口回显 (exit_echo_v4)"],
+  ["exit_echo_v6", "IPv6 出口回显 (exit_echo_v6)"],
+  ["entry_echo", "后端入口回显 (entry_echo)"],
+  ["dns", "DNS 地区检测 (dns)"],
+  ["udp_echo", "UDP 类型检测 (udp_echo)"],
+  ["ip_risk", "IP 风险检测 (ip_risk)"],
+  ["speedtest", "测速劫持与 TLS (speedtest)"],
+  ["ssh", "SSH 22 端口检测 (ssh)"],
+  ["service", "流媒体 / 服务解锁 (service)"],
+];
+
+const SERVICE_OPTIONS = [
+  ["netflix", "Netflix"],
+  ["youtube", "YouTube"],
+  ["disney", "Disney+"],
+  ["openai", "OpenAI"],
+  ["chatgpt", "ChatGPT"],
+  ["tiktok", "TikTok"],
+  ["spotify", "Spotify"],
+  ["claude", "Claude"],
+  ["bilibili", "Bilibili"],
+  ["copilot", "Copilot"],
+  ["viu", "Viu"],
+  ["wikipedia", "Wikipedia"],
+];
+
+function purposeLabel(p) {
+  const hit = PURPOSE_OPTIONS.find(([k]) => k === p);
+  return hit ? t(hit[1]) : p;
+}
+
 export async function account() {
   const a = state.account;
   const display = a.name || a.username || t("Telegram 用户");
+  const profileForm = form(
+    async (d) => {
+      const name = val(d, "name");
+      if (!name) throw Error(t("请填写显示名称。"));
+      const updated = await put("/v1/auth/profile", { name });
+      state.account.name = updated.name;
+      window.dispatchEvent(
+        new CustomEvent("tide-profile", { detail: { name: updated.name } }),
+      );
+      show(t("显示名称已更新。"));
+      reload();
+    },
+    el(
+      "div",
+      { class: "inline-form-row" },
+      field(
+        t("显示名称"),
+        input("name", "text", a.name || "", { required: true, maxlength: 128 }),
+      ),
+      submit(t("保存资料"), "secondary", "save"),
+    ),
+  );
+
   const sections = [
     head(t("账号设置")),
     panel(
@@ -42,7 +109,11 @@ export async function account() {
       el(
         "div",
         { class: "user-card" },
-        el("div", { class: "avatar", "aria-hidden": "true" }, Array.from(display)[0]?.toUpperCase() || "汐"),
+        el(
+          "div",
+          { class: "avatar", "aria-hidden": "true" },
+          Array.from(display)[0]?.toUpperCase() || "汐",
+        ),
         el(
           "div",
           { class: "stack" },
@@ -63,6 +134,7 @@ export async function account() {
           ),
         ),
       ),
+      profileForm,
     ),
     panel(
       null,
@@ -87,9 +159,71 @@ export async function account() {
       ),
     ),
   ];
+
+  if (state.source === "password") {
+    const changePw = form(
+      async (d, f) => {
+        const cur = String(d.get("current_password") || "");
+        const next = String(d.get("new_password") || "");
+        const confirm = String(d.get("confirm_password") || "");
+        if (next.length < 8) throw Error(t("密码长度需至少 8 位。"));
+        if (next !== confirm) throw Error(t("两次输入的密码不一致。"));
+        const sess = await post("/v1/auth/password", {
+          current_password: cur,
+          new_password: next,
+        });
+        if (sess?.csrf_token) state.csrf = sess.csrf_token;
+        f.reset();
+        show(t("密码已更新，其他设备会话已自动失效。"));
+      },
+      el(
+        "div",
+        { class: "field-grid" },
+        field(
+          t("当前密码"),
+          input("current_password", "password", "", {
+            required: true,
+            autocomplete: "current-password",
+          }),
+        ),
+        field(
+          t("新密码"),
+          input("new_password", "password", "", {
+            required: true,
+            minlength: 8,
+            autocomplete: "new-password",
+            placeholder: t("至少 8 位字符"),
+          }),
+        ),
+        field(
+          t("确认新密码"),
+          input("confirm_password", "password", "", {
+            required: true,
+            minlength: 8,
+            autocomplete: "new-password",
+            placeholder: t("再次输入新密码"),
+          }),
+        ),
+      ),
+      el("div", { class: "actions" }, submit(t("更新密码"), "primary", "key")),
+    );
+    sections.push(
+      panel(
+        null,
+        sectionHead(
+          [t("修改登录密码"), "shield"],
+          t("修改后当前浏览器保持登录，其余旧会话将立即失效。"),
+        ),
+        changePw,
+      ),
+    );
+  }
+
   const tgHead = sectionHead([t("Telegram 绑定"), "telegram"]);
   if (state.source !== "password") {
-    sections.push(panel(null, tgHead, note(t("请在浏览器中用账号密码登录后管理绑定。"), "plain")));
+    sections.push(
+      panel(null, tgHead, note(t("请在浏览器中用账号密码登录后管理绑定。"), "plain")),
+    );
     return sections;
   }
   if (a.telegram_id) {
@@ -106,7 +240,14 @@ export async function account() {
         btn(
           t("解除绑定"),
           async () => {
-            if (!window.confirm(t("解除 Telegram 绑定并结束现有会话？")))
+            if (
+              !(await confirmDialog({
+                title: t("解除 Telegram 绑定"),
+                message: t("解除 Telegram 绑定并结束现有会话？"),
+                confirmText: t("确认解绑"),
+                danger: true,
+              }))
+            )
               return;
             await post("/v1/auth/telegram/unlink");
             window.dispatchEvent(new Event("tide-expired"));
@@ -136,8 +277,6 @@ export async function account() {
     ),
     el("div", { class: "actions" }, submit(t("开始绑定"), "primary", "link")),
   );
-  // The plain challenge is returned once. If the page was refreshed a proved
-  // challenge may still be finished by pasting the private-chat command's code.
   function display2(c, code) {
     const secret = input("code", "text", code || "", {
       required: true,
@@ -149,7 +288,12 @@ export async function account() {
     };
     box.replaceChildren(
       note(
-        "Telegram ID " + c.telegram_id + " · " + t("有效期至") + " " + shortDate(c.expires_at),
+        "Telegram ID " +
+          c.telegram_id +
+          " · " +
+          t("有效期至") +
+          " " +
+          shortDate(c.expires_at),
         "plain",
       ),
       code &&
@@ -180,7 +324,13 @@ export async function account() {
       c.proved
         ? form(
             async (d) => {
-              if (!window.confirm(t("将该 Telegram 身份的历史和规则归入当前账号？")))
+              if (
+                !(await confirmDialog({
+                  title: t("确认完成绑定"),
+                  message: t("将该 Telegram 身份的历史和规则归入当前账号？"),
+                  confirmText: t("完成绑定"),
+                }))
+              )
                 return;
               await post("/v1/auth/telegram/confirm", { code: val(d, "code") });
               window.dispatchEvent(new Event("tide-expired"));
@@ -215,36 +365,75 @@ export async function account() {
   sections.push(panel(null, tgHead, box));
   return sections;
 }
-const limits = (d) =>
-  Object.fromEntries(
-    ["tasks", "download_bytes", "upload_bytes"].map((k) => [
-      k,
-      Number(d.get(k)),
-    ]),
-  );
+
+const limitsFromForm = (d) => {
+  const unit = Number(d.get("quota_unit") || 1);
+  const scale = (raw) => {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < 0) return -1;
+    if (n === 0) return 0;
+    return Math.round(n * unit);
+  };
+  return {
+    tasks: Number(d.get("tasks")),
+    download_bytes: scale(d.get("download_val")),
+    upload_bytes: scale(d.get("upload_val")),
+  };
+};
+
 const limitsFields = (
   v = { tasks: -1, download_bytes: -1, upload_bytes: -1 },
-) =>
-  el(
+) => {
+  const unitVal = 1073741824; // default GiB for friendly editing
+  const toUnit = (b) => {
+    if (b === undefined || b === null || b < 0) return -1;
+    if (b === 0) return 0;
+    return Number((b / unitVal).toFixed(3));
+  };
+  const unitSelect = select(
+    "quota_unit",
+    [
+      [String(1073741824), "GiB"],
+      [String(1048576), "MiB"],
+      ["1", t("字节 (B)")],
+    ],
+    String(unitVal),
+  );
+  return el(
     "div",
     { class: "field-grid" },
-    ...[
-      [t("月任务数"), "tasks"],
-      [t("月下载量（字节）"), "download_bytes"],
-      [t("月上传量（字节）"), "upload_bytes"],
-    ].map(([l, k]) =>
-      field(
-        l,
-        input(k, "number", v[k] ?? -1, {
-          min: -1,
-          max: Number.MAX_SAFE_INTEGER,
-          step: 1,
-          required: true,
-        }),
-        k === "tasks" ? t("-1 不限，0 无额度") : null,
-      ),
+    field(
+      t("月任务数"),
+      input("tasks", "number", v.tasks ?? -1, {
+        min: -1,
+        max: Number.MAX_SAFE_INTEGER,
+        step: 1,
+        required: true,
+      }),
+      t("-1 不限，0 无额度"),
     ),
+    field(
+      t("月下载额度"),
+      input("download_val", "number", toUnit(v.download_bytes), {
+        min: -1,
+        step: "any",
+        required: true,
+      }),
+      t("-1 不限"),
+    ),
+    field(
+      t("月上传额度"),
+      input("upload_val", "number", toUnit(v.upload_bytes), {
+        min: -1,
+        step: "any",
+        required: true,
+      }),
+      t("-1 不限"),
+    ),
+    field(t("流量单位"), unitSelect),
   );
+};
+
 function auditTable(entries, records = []) {
   const names = new Map(
     [...state.groups, ...records, state.account]
@@ -254,6 +443,7 @@ function auditTable(entries, records = []) {
   const actions = {
     "account.create": "开通账号",
     "password.reset": "重置密码",
+    "password.change": "修改密码",
     "telegram.bind": "绑定 Telegram",
     "telegram.unlink": "解绑 Telegram",
     "group.allocate": "分配群资源",
@@ -262,13 +452,22 @@ function auditTable(entries, records = []) {
     "user.revoke": "收回个人测试",
     "limits.set": "调整额度",
     "backend.configure": "配置执行位置",
+    "backend.delete": "删除执行位置",
     "user.role.admin": "设为管理员",
     "user.role.user": "设为成员",
     "rule.create": "新建规则",
     "rule.update": "更新规则",
+    "rule.delete": "删除规则",
     "script.enable": "启用脚本",
     "script.disable": "停用脚本",
     "script.add": "登记脚本",
+    "script.configure": "登记脚本",
+    "settings.retention": "更新记录留存策略",
+    "settings.targets": "更新检测目标",
+    "settings.substore": "更新 Sub-Store 配置",
+    "settings.telegram": "更新 Telegram 配置",
+    "settings.compat": "更新兼容入口配置",
+    "tasks.purge_all": "清空全部测试记录",
   };
   return entries?.length
     ? table(
@@ -282,23 +481,1035 @@ function auditTable(entries, records = []) {
               ? t("Telegram 账号")
               : e.action?.startsWith("rule.")
                 ? t("群规则")
-                : "—"),
+                : e.subject || "—"),
         ]),
         { nowrap: [0, 2] },
       )
     : empty(t("暂无管理记录。"));
 }
-export async function administration(signal) {
-  if (state.group) return groupAdmin(state.group, signal);
-  if (state.account.role !== "admin") throw Error(t("需要实例管理员权限。"));
-  const [accounts, scripts, backends, audit] = await Promise.all([
-    api("/v1/admin/accounts", { signal }),
-    api("/v1/admin/scripts", { signal }),
-    api("/v1/backends", { signal }),
-    api("/v1/admin/audit", { signal }),
-  ]);
-  const users = accounts || [],
-    bs = backends.backends || [];
+
+// ---- Tab builders ----------------------------------------------------------
+
+function buildRetentionTab(settingsData) {
+  const ret = settingsData.retention || { days: 7, stored_tasks: 0, ephemeral_tasks: 0 };
+  let selectedDays = ret.days;
+  const presets = [
+    [0, t("零存留"), t("不写入历史库，仅内存中保留 15 分钟供查看导出")],
+    [1, t("1 天"), t("保留最近 24 小时已完成记录")],
+    [3, t("3 天"), t("短期留存，轻量化管理")],
+    [7, t("7 天（默认）"), t("平衡隐私与日常对比需求")],
+    [30, t("30 天"), t("保留近一个月测试记录")],
+    [90, t("90 天"), t("适合长期质量追踪")],
+    [-1, t("永久保留"), t("不自动清理，仅手动删除")],
+  ];
+
+  const customInput = input(
+    "custom_days",
+    "number",
+    selectedDays > 0 ? selectedDays : 7,
+    { min: 1, max: 3650, step: 1 },
+  );
+  const tiles = presets.map(([val, label, desc]) =>
+    el(
+      "button",
+      {
+        type: "button",
+        class: "retention-tile",
+        "data-val": String(val),
+        onclick: () => {
+          selectedDays = val;
+          if (val > 0) customInput.value = String(val);
+          syncTiles();
+        },
+      },
+      el("strong", {}, label),
+      el("small", {}, desc),
+    ),
+  );
+  function syncTiles() {
+    for (const tile of tiles) {
+      const active = Number(tile.dataset.val) === selectedDays;
+      tile.classList.toggle("is-selected", active);
+      tile.setAttribute("aria-pressed", String(active));
+    }
+  }
+  customInput.addEventListener("input", () => {
+    const n = Number(customInput.value);
+    if (n >= 1 && n <= 3650) {
+      selectedDays = n;
+      syncTiles();
+    }
+  });
+  syncTiles();
+
+  const saveBtn = btn(
+    t("保存留存策略"),
+    async () => {
+      const res = await put("/v1/admin/settings/retention", {
+        days: selectedDays,
+      });
+      window.dispatchEvent(new Event("tide-system"));
+      const msg =
+        res.purged > 0
+          ? t("留存策略已更新，并已自动清理 {0} 条过期记录。", res.purged)
+          : t("留存策略已保存并立即生效。");
+      show(msg);
+      reload();
+    },
+    "primary",
+    "save",
+  );
+
+  const purgeExpiredBtn = btn(
+    t("立即清理过期记录"),
+    async () => {
+      const res = await post("/v1/admin/retention/purge", { all: false });
+      show(t("清理完成，共移除 {0} 条过期记录。", res.purged || 0));
+      reload();
+    },
+    "secondary",
+    "refresh",
+  );
+
+  const purgeAllBtn = btn(
+    t("清空全部历史记录"),
+    async () => {
+      if (
+        !(await confirmDialog({
+          title: t("清空全站历史测试记录"),
+          message: t("将永久删除所有用户的已完成测试记录与节点明细（月度用量统计不受影响）。确认继续？"),
+          confirmText: t("确认清空全部"),
+          danger: true,
+        }))
+      )
+        return;
+      const res = await post("/v1/admin/retention/purge", { all: true });
+      show(t("已清空 {0} 条历史记录。", res.purged || 0));
+      reload();
+    },
+    "danger",
+    "trash",
+  );
+
+  return [
+    panel(
+      null,
+      sectionHead(
+        [t("数据概览"), "shield"],
+        t("删除或自动过期清理仅移除测试任务与节点明细，月度流量与次数统计不受影响。"),
+      ),
+      el(
+        "div",
+        { class: "stats" },
+        stat(t("当前策略"), retentionLabel(ret.days), null, {
+          icon: "shield",
+          tone: ret.days === 0 ? "warn" : "ok",
+        }),
+        stat(t("已保存记录"), ret.stored_tasks ?? 0, null, { icon: "history" }),
+        stat(t("内存临时报告"), ret.ephemeral_tasks ?? 0, t("零存留查看窗口"), {
+          icon: "clock",
+        }),
+        stat(
+          t("最早记录时间"),
+          ret.oldest_task_at ? shortDate(ret.oldest_task_at) : "—",
+          ret.last_cleanup_at
+            ? t("上次清理：{0}", shortDate(ret.last_cleanup_at))
+            : null,
+          { icon: "activity" },
+        ),
+      ),
+    ),
+    panel(
+      null,
+      sectionHead(
+        [t("测试记录保留周期"), "sliders"],
+        t("默认保留 7 天。调低天数或设为零存留时将自动清理超期的已完成记录。"),
+      ),
+      el("div", { class: "retention-grid" }, tiles),
+      el(
+        "div",
+        { class: "custom-days-row" },
+        el("span", { class: "muted" }, t("或自定义保留天数（1–3650 天）：")),
+        customInput,
+      ),
+      el(
+        "div",
+        { class: "form-footer" },
+        el("div", { class: "actions" }, purgeExpiredBtn, purgeAllBtn),
+        el("div", { class: "actions" }, saveBtn),
+      ),
+    ),
+  ];
+}
+
+function buildTargetsTab(settingsData) {
+  let targets = (settingsData.targets || []).map((x) => ({ ...x }));
+  const presets = settingsData.target_presets || [];
+  let editIndex = -1;
+
+  const listBox = el("div", { class: "flow" });
+  const formHost = el("div", { class: "flow" });
+
+  function renderList() {
+    if (!targets.length) {
+      listBox.replaceChildren(
+        empty(t("尚未配置检测目标，可点击上方推荐模板一键填入，或在下方手动添加。")),
+      );
+      return;
+    }
+    listBox.replaceChildren(
+      el(
+        "div",
+        { class: "list" },
+        targets.map((item, idx) =>
+          el(
+            "div",
+            { class: "list-row target-row" },
+            el(
+              "div",
+              {},
+              chipIcon("target", "info"),
+              el(
+                "div",
+                { class: "row-text" },
+                el(
+                  "span",
+                  { class: "target-title-line" },
+                  el("strong", {}, purposeLabel(item.purpose)),
+                  item.service && el("span", { class: "chip" }, item.service),
+                  item.size_bytes > 0 &&
+                    el(
+                      "span",
+                      { class: "chip" },
+                      Math.round((item.size_bytes / 1048576) * 10) / 10 + " MiB",
+                    ),
+                ),
+                el("small", { class: "mono" }, item.url),
+              ),
+            ),
+            el(
+              "div",
+              { class: "actions" },
+              btn(
+                t("编辑"),
+                () => {
+                  editIndex = idx;
+                  renderEditor();
+                },
+                "ghost btn-sm",
+                "edit",
+              ),
+              btn(
+                t("移除"),
+                () => {
+                  targets.splice(idx, 1);
+                  if (editIndex === idx) editIndex = -1;
+                  renderList();
+                  renderEditor();
+                },
+                "ghost btn-sm",
+                "trash",
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  function renderEditor() {
+    const editing = editIndex >= 0 ? targets[editIndex] : null;
+    const purposeSel = select(
+      "purpose",
+      PURPOSE_OPTIONS.map(([k, l]) => [k, t(l)]),
+      editing?.purpose || "latency",
+    );
+    const serviceSel = select("service", SERVICE_OPTIONS, editing?.service || "netflix");
+    const serviceField = field(t("目标服务"), serviceSel);
+    const urlInput = input("url", "url", editing?.url || "", {
+      required: true,
+      placeholder: "https://www.gstatic.com/generate_204",
+    });
+    const sizeMiBInput = input(
+      "size_mib",
+      "number",
+      editing?.size_bytes ? Number((editing.size_bytes / 1048576).toFixed(2)) : "",
+      { min: 0, step: "any", placeholder: t("例如：25") },
+    );
+    const sizeField = field(t("测速体大小（MiB，可选）"), sizeMiBInput);
+    const matchInput = input("match", "text", editing?.match || "", {
+      placeholder: t("可选：回显匹配规则"),
+    });
+    const headerInput = input("http_header", "text", editing?.http_header || "", {
+      placeholder: t("可选：Name: Value"),
+    });
+
+    const syncVisibility = () => {
+      const p = purposeSel.value;
+      serviceField.hidden = p !== "service";
+      sizeField.hidden = !["download", "upload"].includes(p);
+    };
+    purposeSel.addEventListener("change", syncVisibility);
+    syncVisibility();
+
+    const editorForm = form(
+      async (d) => {
+        const p = val(d, "purpose");
+        const u = val(d, "url");
+        if (!/^https?:\/\/\S+$/i.test(u))
+          throw Error(t("请填写以 http:// 或 https:// 开头的有效地址。"));
+        const entry = { purpose: p, url: u };
+        if (p === "service") entry.service = val(d, "service");
+        if (["download", "upload"].includes(p)) {
+          const mib = Number(d.get("size_mib"));
+          if (Number.isFinite(mib) && mib > 0)
+            entry.size_bytes = Math.round(mib * 1048576);
+        }
+        const m = val(d, "match");
+        if (m) entry.match = m;
+        const h = val(d, "http_header");
+        if (h) entry.http_header = h;
+
+        if (editIndex >= 0) {
+          targets[editIndex] = entry;
+          editIndex = -1;
+        } else {
+          targets.push(entry);
+        }
+        renderList();
+        renderEditor();
+        show(t("已加入待保存列表，请点击「保存并即时生效」。"));
+      },
+      el(
+        "div",
+        { class: "field-grid" },
+        field(t("检测用途"), purposeSel),
+        serviceField,
+        sizeField,
+      ),
+      field(t("探测 URL"), urlInput),
+      el(
+        "div",
+        { class: "field-grid" },
+        field(t("匹配规则（可选）"), matchInput),
+        field(t("附加请求头（可选）"), headerInput),
+      ),
+      el(
+        "div",
+        { class: "actions" },
+        submit(editing ? t("更新条目") : t("添加目标"), "secondary", "plus"),
+        editing &&
+          btn(
+            t("取消编辑"),
+            () => {
+              editIndex = -1;
+              renderEditor();
+            },
+            "ghost",
+          ),
+      ),
+    );
+    formHost.replaceChildren(editorForm);
+  }
+
+  function applyPresetTargets(presetTargets) {
+    const key = (x) =>
+      [x.purpose || "", x.service || "", x.item_id || "", x.url || ""].join("|");
+    const existing = new Set(targets.map(key));
+    let added = 0;
+    for (const item of presetTargets) {
+      if (!existing.has(key(item))) {
+        targets.push({ ...item });
+        existing.add(key(item));
+        added++;
+      }
+    }
+    renderList();
+    show(
+      added > 0
+        ? t("已填入 {0} 个预设目标，请点击「保存并即时生效」。", added)
+        : t("该模板中的目标已全部在列表中。"),
+    );
+  }
+
+  const presetCards = presets.map((p) =>
+    el(
+      "div",
+      { class: "preset-card" },
+      el(
+        "div",
+        { class: "preset-head" },
+        el(
+          "div",
+          { class: "preset-copy" },
+          el("strong", {}, t(p.name)),
+          el("small", { class: "muted" }, t(p.description)),
+        ),
+        btn(
+          t("套用模板"),
+          () => applyPresetTargets(p.targets || []),
+          "secondary btn-sm",
+          "plus",
+        ),
+      ),
+      el(
+        "details",
+        { class: "preset-urls" },
+        el("summary", {}, t("查看包含的探测地址") + " · " + (p.targets || []).length),
+        el(
+          "ul",
+          { class: "url-preview-list" },
+          (p.targets || []).map((item) =>
+            el(
+              "li",
+              {},
+              el("span", { class: "chip" }, item.service || item.purpose),
+              el("code", {}, item.url),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  const jsonArea = el("textarea", {
+    class: "code",
+    rows: 6,
+    spellcheck: false,
+    placeholder: '[{"purpose":"latency","url":"https://www.gstatic.com/generate_204"}]',
+  });
+  const importJsonBtn = btn(
+    t("从 JSON 替换列表"),
+    () => {
+      let parsed;
+      try {
+        parsed = JSON.parse(jsonArea.value.trim() || "[]");
+      } catch {
+        throw Error(t("检测目标需为 JSON 数组。"));
+      }
+      if (!Array.isArray(parsed)) throw Error(t("检测目标需为 JSON 数组。"));
+      targets = parsed;
+      editIndex = -1;
+      renderList();
+      renderEditor();
+      show(t("已从 JSON 加载 {0} 个目标，请点击「保存并即时生效」。", targets.length));
+    },
+    "secondary btn-sm",
+  );
+
+  const saveAllBtn = btn(
+    t("保存并即时生效"),
+    async () => {
+      await put("/v1/admin/settings/targets", { targets });
+      window.dispatchEvent(new Event("tide-system"));
+      show(t("检测目标已保存并即时同步至本机执行器！"));
+      reload();
+    },
+    "primary",
+    "save",
+  );
+
+  renderList();
+  renderEditor();
+
+  return [
+    panel(
+      null,
+      sectionHead(
+        [t("推荐探测目标预设"), "spark"],
+        t("可先展开核对探测 URL，再一键填入列表。保存后本机后端立即生效，无需重启服务。"),
+        presets.length > 0 &&
+          btn(
+            t("一键填入全部推荐"),
+            () => applyPresetTargets(presets.flatMap((p) => p.targets || [])),
+            "secondary btn-sm",
+            "zap",
+          ),
+      ),
+      el("div", { class: "preset-list" }, presetCards),
+    ),
+    panel(
+      null,
+      sectionHead([t("已配置的检测目标"), "target"], null, saveAllBtn),
+      listBox,
+      el("hr", { class: "divider" }),
+      el("h3", { class: "sub-heading" }, t("新增或修改目标")),
+      formHost,
+      fold(
+        t("高级：JSON 批量查看与导入"),
+        el(
+          "div",
+          { class: "flow" },
+          btn(
+            t("导出当前列表到文本框"),
+            () => {
+              jsonArea.value = JSON.stringify(targets, null, 2);
+            },
+            "ghost btn-sm",
+          ),
+          jsonArea,
+          el("div", { class: "actions" }, importJsonBtn),
+        ),
+      ),
+    ),
+  ];
+}
+
+function buildBackendsTab(backendsList) {
+  let editing = null;
+  const formHost = el("div", { class: "flow" });
+
+  function renderForm() {
+    const b = editing || {};
+    const kindSel = select(
+      "kind",
+      [
+        ["local", t("本机")],
+        ["remote", t("远端")],
+      ],
+      b.kind || "remote",
+    );
+    const addrInput = input("address", "url", b.address || "", {
+      placeholder: "https://worker.example.org",
+    });
+    const tokenInput = input("token", "password", "", {
+      placeholder: b.has_token
+        ? t("已保存 ({0})，留空保持不变", b.token_hint)
+        : t("可选：远端 Worker Bearer Token"),
+      autocomplete: "new-password",
+    });
+    const addrField = field(t("远端 Worker 地址"), addrInput);
+    const tokenField = field(t("远端认证 Token"), tokenInput);
+    const clearToken =
+      b.has_token && check("clear_token", t("清除已保存的 Token"), false);
+
+    const syncKind = () => {
+      const remote = kindSel.value === "remote";
+      addrField.hidden = !remote;
+      tokenField.hidden = !remote;
+      if (clearToken) clearToken.hidden = !remote;
+    };
+    kindSel.addEventListener("change", syncKind);
+    syncKind();
+
+    const f = form(
+      async (d) => {
+        let targets = [];
+        const rawT = val(d, "targets");
+        if (rawT) {
+          try {
+            targets = JSON.parse(rawT);
+          } catch {
+            throw Error(t("检测目标需为 JSON 数组。"));
+          }
+          if (!Array.isArray(targets))
+            throw Error(t("检测目标需为 JSON 数组。"));
+        }
+        const id = val(d, "id");
+        if (
+          !editing &&
+          backendsList.some((x) => x.id === id) &&
+          !(await confirmDialog({
+            title: t("覆盖同名后端"),
+            message: t("同名后端已存在，确认替换？"),
+            confirmText: t("确认替换"),
+          }))
+        )
+          return;
+        const payload = {
+          id,
+          name: val(d, "name"),
+          kind: val(d, "kind"),
+          state: val(d, "status"),
+          address: val(d, "address"),
+          base_url: val(d, "base_url"),
+          max_concurrent_nodes: Math.max(1, Number(d.get("max_concurrent_nodes") || 1)),
+          targets,
+        };
+        const tok = val(d, "token");
+        if (tok) payload.token = tok;
+        if (d.has("clear_token")) payload.clear_token = true;
+        await post("/v1/admin/backends", payload);
+        show(t("后端已保存并生效。"));
+        reload();
+      },
+      el(
+        "div",
+        { class: "field-grid" },
+        field(
+          t("后端 ID"),
+          input("id", "text", b.id || "", {
+            required: true,
+            readonly: editing ? "readonly" : null,
+            placeholder: "hk-worker-1",
+          }),
+        ),
+        field(
+          t("显示名称"),
+          input("name", "text", b.name || "", {
+            required: true,
+            placeholder: t("例如：香港测速节点"),
+          }),
+        ),
+        field(t("后端类型"), kindSel),
+        field(
+          t("状态"),
+          select(
+            "status",
+            [
+              ["online", t("在线")],
+              ["offline", t("离线")],
+              ["degraded", t("服务受限")],
+            ],
+            b.state || "online",
+          ),
+        ),
+      ),
+      el("div", { class: "field-grid" }, addrField, tokenField),
+      clearToken,
+      el(
+        "div",
+        { class: "field-grid" },
+        field(
+          t("并发节点数"),
+          input("max_concurrent_nodes", "number", b.max_concurrent_nodes || 1, {
+            min: 1,
+            max: 32,
+          }),
+        ),
+        field(t("基础 URL（可选）"), input("base_url", "url", b.base_url || "")),
+      ),
+      fold(
+        t("专属检测目标 JSON（留空则沿用全局检测目标）"),
+        el(
+          "textarea",
+          {
+            name: "targets",
+            class: "code",
+            rows: 5,
+            spellcheck: false,
+            placeholder:
+              '[{"purpose":"latency","url":"https://your-target.example/ping"}]',
+          },
+          b.targets?.length ? JSON.stringify(b.targets, null, 2) : "",
+        ),
+      ),
+      el(
+        "div",
+        { class: "actions" },
+        submit(editing ? t("保存修改") : t("保存后端"), "primary", "save"),
+        editing &&
+          btn(
+            t("取消编辑"),
+            () => {
+              editing = null;
+              renderForm();
+            },
+            "ghost",
+          ),
+      ),
+    );
+    formHost.replaceChildren(f);
+  }
+  renderForm();
+
+  return [
+    panel(
+      null,
+      sectionHead(
+        [t("执行后端"), "server"],
+        t("支持本机同进程执行器与多地远端 Worker，可随时一键探活或在线编辑。"),
+      ),
+      backendsList.length
+        ? el(
+            "div",
+            { class: "list" },
+            backendsList.map((b) =>
+              listRow(
+                {
+                  icon: "server",
+                  tone: tone(b.state),
+                  text: b.name || b.id,
+                },
+                [
+                  b.kind === "local" ? t("本机执行") : t("远端执行"),
+                  b.address || b.id,
+                  b.targets?.length ? t("{0} 个目标", b.targets.length) : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · "),
+                badge(b.state),
+                btn(
+                  t("探活"),
+                  async () => {
+                    const res = await post(
+                      "/v1/admin/backends/" + enc(b.id) + "/probe",
+                    );
+                    if (res.error) show(t("探活失败：{0}", res.error), true);
+                    else
+                      show(
+                        t("后端在线 · 响应耗时 {0} ms", res.latency_ms ?? 0),
+                      );
+                    reload();
+                  },
+                  "secondary btn-sm",
+                  "activity",
+                ),
+                btn(
+                  t("编辑"),
+                  () => {
+                    editing = b;
+                    renderForm();
+                    formHost.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                  },
+                  "ghost btn-sm",
+                  "edit",
+                ),
+                btn(
+                  t("删除"),
+                  async () => {
+                    if (
+                      !(await confirmDialog({
+                        title: t("删除执行后端"),
+                        message: t("确定删除后端「{0}」？已有历史报告不会丢失。", b.name || b.id),
+                        confirmText: t("确认删除"),
+                        danger: true,
+                      }))
+                    )
+                      return;
+                    await del("/v1/admin/backends/" + enc(b.id));
+                    show(t("后端已删除。"));
+                    reload();
+                  },
+                  "ghost btn-sm",
+                  "trash",
+                ),
+              ),
+            ),
+          )
+        : empty(t("暂无后端。")),
+      el("hr", { class: "divider" }),
+      el("h3", { class: "sub-heading" }, t("注册或更新后端")),
+      formHost,
+    ),
+  ];
+}
+
+function buildTelegramTab(settingsData) {
+  const tg = settingsData.telegram || {};
+  const rt = settingsData.runtime || {};
+
+  const statusChip = rt.telegram_running
+    ? badge("online")
+    : rt.telegram_error
+      ? badge("failed")
+      : el("span", { class: "chip" }, t("未启用"));
+
+  const f = form(
+    async (d) => {
+      await put("/v1/admin/settings/telegram", {
+        token: val(d, "token"),
+        clear_token: d.has("clear_token"),
+        username: val(d, "username"),
+        mini_app_name: val(d, "mini_app_name"),
+        base_url: val(d, "base_url"),
+        file_base_url: val(d, "file_base_url"),
+        page_size: Number(d.get("page_size") || 0),
+        upload_kib_per_second: Number(d.get("upload_kib_per_second") || 0),
+        disable_auto_report: d.has("disable_auto_report"),
+      });
+      window.dispatchEvent(new Event("tide-system"));
+      show(t("Telegram 机器人配置已保存并热重载。"));
+      reload();
+    },
+    el(
+      "div",
+      { class: "field-grid" },
+      field(
+        t("Bot Token"),
+        input("token", "password", "", {
+          autocomplete: "new-password",
+          placeholder: tg.has_token
+            ? t("已保存 ({0})，留空保持不变", tg.token_hint)
+            : t("从 @BotFather 获取的 Token"),
+        }),
+      ),
+      field(
+        t("机器人用户名（可选）"),
+        input("username", "text", tg.username || "", {
+          placeholder: t("不含 @，例如 shione_bot"),
+        }),
+      ),
+      field(
+        t("Mini App 短名称（可选）"),
+        input("mini_app_name", "text", tg.mini_app_name || "", {
+          placeholder: t("在 BotFather 配置的短名称"),
+        }),
+      ),
+    ),
+    tg.has_token && check("clear_token", t("清除 Bot Token 并停用机器人"), false),
+    check(
+      "disable_auto_report",
+      t("关闭任务完成后自动发送报告图片（仍可点击按钮按页查看）"),
+      Boolean(tg.disable_auto_report),
+    ),
+    fold(
+      t("高级选项（分页、限速与自建 Bot API）"),
+      el(
+        "div",
+        { class: "field-grid" },
+        field(
+          t("单页节点数（0 为自动）"),
+          input("page_size", "number", tg.page_size || 0, { min: 0 }),
+        ),
+        field(
+          t("上传限速 KiB/s（0 不限）"),
+          input("upload_kib_per_second", "number", tg.upload_kib_per_second || 0, {
+            min: 0,
+          }),
+        ),
+        field(
+          t("自定义 Bot API Base URL"),
+          input("base_url", "url", tg.base_url || "", {
+            placeholder: "https://api.telegram.org",
+          }),
+        ),
+        field(
+          t("自定义 File Base URL"),
+          input("file_base_url", "url", tg.file_base_url || ""),
+        ),
+      ),
+    ),
+    el("div", { class: "actions" }, submit(t("保存并热重载"), "primary", "save")),
+  );
+
+  return [
+    panel(
+      null,
+      sectionHead(
+        [t("Telegram 机器人"), "telegram"],
+        t("直接在此填写或更换 Bot Token，保存后立即启动或重载长轮询与 Mini App 鉴权，无需重启容器。"),
+        statusChip,
+      ),
+      rt.telegram_error && note(t("机器人运行异常：") + rt.telegram_error, "bad"),
+      f,
+    ),
+  ];
+}
+
+function buildSubStoreTab(settingsData) {
+  const sub = settingsData.substore || { target: "ClashMeta", timeout_seconds: 30 };
+  const urlInput = input("base_url", "url", sub.base_url || "", {
+    placeholder: "http://127.0.0.1:3001",
+  });
+  const probeNote = el("div", { class: "flow" });
+
+  const testBtn = btn(
+    t("测试连通性"),
+    async () => {
+      const targetUrl = urlInput.value.trim();
+      if (!targetUrl) throw Error(t("请先填写 Sub-Store 服务地址。"));
+      const res = await post("/v1/admin/settings/substore/test", {
+        base_url: targetUrl,
+      });
+      if (res.ok) {
+        probeNote.replaceChildren(
+          note(
+            t("连接正常 · HTTP {0} · 耗时 {1} ms", res.status, res.latency_ms),
+            "ok",
+          ),
+        );
+      } else {
+        probeNote.replaceChildren(
+          note(
+            t("连接失败：{0}", res.error || "HTTP " + res.status),
+            "bad",
+          ),
+        );
+      }
+    },
+    "secondary",
+    "activity",
+  );
+
+  const f = form(
+    async (d) => {
+      await put("/v1/admin/settings/substore", {
+        base_url: val(d, "base_url"),
+        target: val(d, "target") || "ClashMeta",
+        subscription_name: val(d, "subscription_name"),
+        convert_content: d.has("convert_content"),
+        timeout_seconds: Number(d.get("timeout_seconds") || 30),
+      });
+      show(t("Sub-Store 配置已保存并立即生效。"));
+      reload();
+    },
+    el(
+      "div",
+      { class: "field-grid" },
+      field(
+        t("Sub-Store 服务地址（留空则直接内置解析）"),
+        urlInput,
+      ),
+      field(
+        t("转换目标格式"),
+        input("target", "text", sub.target || "ClashMeta"),
+      ),
+    ),
+    el(
+      "div",
+      { class: "field-grid" },
+      field(
+        t("固定订阅名称（可选）"),
+        input("subscription_name", "text", sub.subscription_name || "", {
+          placeholder: t("留空使用无状态预览接口"),
+        }),
+      ),
+      field(
+        t("请求超时（秒）"),
+        input("timeout_seconds", "number", sub.timeout_seconds || 30, {
+          min: 5,
+          max: 120,
+        }),
+      ),
+    ),
+    check(
+      "convert_content",
+      t("同时通过 Sub-Store 转换粘贴的分享链接与 Base64 文本"),
+      Boolean(sub.convert_content),
+    ),
+    probeNote,
+    el(
+      "div",
+      { class: "actions" },
+      testBtn,
+      submit(t("保存并即时生效"), "primary", "save"),
+    ),
+  );
+
+  return [
+    panel(
+      null,
+      sectionHead(
+        [t("Sub-Store 订阅转换"), "globe"],
+        t("不配置时汐音会自动直接下载订阅并在本地解析常见协议与 Clash/Mihomo YAML。"),
+      ),
+      f,
+    ),
+  ];
+}
+
+function buildCompatTab(settingsData) {
+  const c = settingsData.compat || { path: "/ws" };
+  const rt = settingsData.runtime || {};
+  const statusChip = rt.compat_running
+    ? badge("online")
+    : rt.compat_error
+      ? badge("failed")
+      : el("span", { class: "chip" }, t("未启用"));
+
+  const snippet = [
+    "slaveConfig:",
+    "  slaves:",
+    "    - id: " + (c.backend_id || "shione"),
+    "      type: miaospeed",
+    '      address: "' + (c.listen || "your-host:9443") + '"',
+    '      path: "' + (c.path || "/ws") + '"',
+    '      token: "<your-shared-token>"',
+    "      tls: true",
+    "      reverse: false",
+  ].join("\n");
+
+  const f = form(
+    async (d) => {
+      await put("/v1/admin/settings/compat", {
+        enabled: d.has("enabled"),
+        listen: val(d, "listen"),
+        path: val(d, "path") || "/ws",
+        token: val(d, "token"),
+        clear_token: d.has("clear_token"),
+        build_token: val(d, "build_token"),
+        upload_enabled: d.has("upload_enabled"),
+        backend_id: val(d, "backend_id"),
+        version: val(d, "version"),
+      });
+      show(t("兼容入口配置已保存并热生效。"));
+      reload();
+    },
+    check("enabled", t("启用 MiaoSpeed / Koipy 正向 WSS 兼容服务端"), Boolean(c.enabled)),
+    el(
+      "div",
+      { class: "field-grid" },
+      field(
+        t("监听地址"),
+        input("listen", "text", c.listen || "0.0.0.0:9443", {
+          placeholder: "0.0.0.0:9443",
+        }),
+      ),
+      field(
+        t("WebSocket 路径"),
+        input("path", "text", c.path || "/ws", { placeholder: "/ws" }),
+      ),
+      field(
+        t("共享 Token"),
+        input("token", "password", "", {
+          autocomplete: "new-password",
+          placeholder: c.has_token
+            ? t("已保存 ({0})，留空保持不变", c.token_hint)
+            : t("与客户端一致的签名密钥"),
+        }),
+      ),
+    ),
+    c.has_token && check("clear_token", t("清除共享 Token"), false),
+    check("upload_enabled", t("允许兼容客户端执行上传测速 (/uspeed)"), Boolean(c.upload_enabled)),
+    fold(
+      t("高级参数"),
+      el(
+        "div",
+        { class: "field-grid" },
+        field(t("兼容后端 ID（可选）"), input("backend_id", "text", c.backend_id || "")),
+        field(t("Build Token（可选）"), input("build_token", "text", c.build_token || "")),
+        field(t("兼容版本号（可选）"), input("version", "text", c.version || "")),
+      ),
+    ),
+    el("div", { class: "actions" }, submit(t("保存并热重载"), "primary", "save")),
+  );
+
+  return [
+    panel(
+      null,
+      sectionHead(
+        [t("Koipy / MiaoSpeed 兼容入口"), "terminal"],
+        t("启用后可让原版 koipy 机器人通过正向 WSS 直接调用汐音检测能力。"),
+        statusChip,
+      ),
+      rt.compat_url &&
+        note(t("当前监听地址：") + rt.compat_url, "ok"),
+      rt.compat_error && note(t("启动失败：") + rt.compat_error, "bad"),
+      f,
+      el("hr", { class: "divider" }),
+      el(
+        "div",
+        { class: "section-head" },
+        el("h3", {}, t("Koipy 客户端参考配置")),
+        btn(
+          t("复制配置片段"),
+          () => copyText(snippet, t("已复制配置片段。")),
+          "secondary btn-sm",
+          "copy",
+        ),
+      ),
+      el("pre", { class: "code-block" }, snippet),
+    ),
+  ];
+}
+
+function buildAccountsTab(users, bs) {
+  const searchInput = input("account-search", "search", "", {
+    placeholder: t("按名称或登录名搜索账号…"),
+  });
+  const listHost = el("div", { class: "flow" });
+
   const accountForm = form(
     async (d) => {
       await post("/v1/admin/accounts", {
@@ -329,174 +1540,123 @@ export async function administration(signal) {
       ),
     ),
     check("grant", t("同时开通个人测试"), true),
-    el("div", { class: "actions" }, submit(t("开通账号"))),
+    el("div", { class: "actions" }, submit(t("开通账号"), "primary", "plus")),
   );
-  const usersUI = users.map((a) => {
-    const reset = form(
-      async (d) => {
-        await post("/v1/admin/accounts/" + enc(a.id) + "/reset", {
-          password: String(d.get("password")),
-        });
-        show(t("密码已重置，旧会话已失效。"));
-        reload();
-      },
-      field(
-        t("新密码"),
-        input("password", "password", "", {
-          required: true,
-          minlength: 8,
-          autocomplete: "new-password",
-        }),
-      ),
-      el("div", { class: "actions" }, submit(t("重置密码"), "secondary")),
+
+  function renderUsers() {
+    const q = searchInput.value.trim().toLowerCase();
+    const filtered = users.filter(
+      (a) =>
+        !q ||
+        [a.name, a.username, a.id, a.telegram_id]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase()
+          .includes(q),
     );
-    const setLimit = form(
-      async (d) => {
-        await put("/v1/admin/users/" + enc(a.id) + "/limits", limits(d));
-        show(t("个人额度已保存。"));
-      },
-      limitsFields(),
-      el("div", { class: "actions" }, submit(t("设置个人额度"), "secondary")),
-    );
-    const role =
-      a.role === "admin"
-        ? el("span", { class: "chip" }, t("实例管理员"))
-        : el(
-            "span",
-            { class: "chip" + (a.authorized ? " ok" : "") },
-            a.authorized ? t("已授权") : t("未授权"),
-          );
-    return el(
-      "details",
-      { class: "fold-card" },
-      el(
-        "summary",
-        {},
-        [a.name, a.username].filter(Boolean).join(" · ") || t("Telegram 用户"),
-        role,
-      ),
-      a.role !== "admin" &&
-        el(
-          "div",
-          { class: "actions" },
-          btn(
-            a.authorized ? t("撤销测试权限") : t("授予测试权限"),
-            async () => {
-              await post(
-                "/v1/admin/users/" +
-                  enc(a.id) +
-                  (a.authorized ? "/revoke" : "/grant"),
-              );
-              reload();
-            },
-            a.authorized ? "danger" : "primary",
+    if (!filtered.length) {
+      listHost.replaceChildren(empty(t("没有匹配的账号。")));
+      return;
+    }
+    listHost.replaceChildren(
+      ...filtered.map((a) => {
+        const reset = form(
+          async (d) => {
+            await post("/v1/admin/accounts/" + enc(a.id) + "/reset", {
+              password: String(d.get("password")),
+            });
+            show(t("密码已重置，旧会话已失效。"));
+            reload();
+          },
+          field(
+            t("新密码"),
+            input("password", "password", "", {
+              required: true,
+              minlength: 8,
+              autocomplete: "new-password",
+            }),
           ),
-        ),
-      a.username && el("details", {}, el("summary", {}, t("重置密码")), reset),
-      el("details", {}, el("summary", {}, t("替换月度额度")), setLimit),
-    );
-  });
-  const backend = form(
-    async (d) => {
-      let targets;
-      try {
-        targets = JSON.parse(val(d, "targets") || "[]");
-      } catch {
-        throw Error(t("检测目标需为 JSON 数组。"));
-      }
-      if (!Array.isArray(targets)) throw Error(t("检测目标需为 JSON 数组。"));
-      const id = val(d, "id");
-      if (
-        bs.some((b) => b.id === id) &&
-        !window.confirm(t("同名后端已存在，确认替换？"))
-      )
-        return;
-      await post("/v1/admin/backends", {
-        id,
-        name: val(d, "name"),
-        kind: val(d, "kind"),
-        state: val(d, "status"),
-        address: val(d, "address"),
-        base_url: val(d, "base_url"),
-        targets,
-      });
-      show(t("后端已保存。"));
-      reload();
-    },
-    el(
-      "div",
-      { class: "field-grid" },
-      field(t("后端 ID"), input("id", "text", "", { required: true })),
-      field(t("显示名称"), input("name", "text", "", { required: true })),
-      field(
-        t("后端类型"),
-        select("kind", [
-          ["local", t("本机")],
-          ["remote", t("远端")],
-        ]),
-      ),
-      field(
-        t("状态"),
-        select("status", [
-          ["online", t("在线")],
-          ["offline", t("离线")],
-          ["degraded", t("服务受限")],
-        ]),
-      ),
-    ),
-    el(
-      "div",
-      { class: "field-grid" },
-      field(
-        t("远端 Worker 地址"),
-        input("address", "url", "", {
-          placeholder: "https://worker.example.org",
-        }),
-      ),
-      field(t("基础 URL（可选）"), input("base_url", "url")),
-    ),
-    field(
-      t("检测目标 JSON"),
-      el("textarea", {
-        name: "targets",
-        class: "code",
-        spellcheck: false,
-        placeholder:
-          '[{"purpose":"latency","url":"https://your-target.example/ping"}]',
+          el("div", { class: "actions" }, submit(t("重置密码"), "secondary")),
+        );
+        const setLimit = form(
+          async (d) => {
+            await put(
+              "/v1/admin/users/" + enc(a.id) + "/limits",
+              limitsFromForm(d),
+            );
+            show(t("个人额度已保存。"));
+          },
+          limitsFields(),
+          el("div", { class: "actions" }, submit(t("设置个人额度"), "secondary")),
+        );
+        const roleChip =
+          a.role === "admin"
+            ? el("span", { class: "chip ok" }, t("实例管理员"))
+            : el(
+                "span",
+                { class: "chip" + (a.authorized ? " ok" : "") },
+                a.authorized ? t("已授权") : t("未授权"),
+              );
+        return el(
+          "details",
+          { class: "fold-card" },
+          el(
+            "summary",
+            {},
+            [a.name, a.username].filter(Boolean).join(" · ") || t("Telegram 用户"),
+            roleChip,
+          ),
+          el(
+            "div",
+            { class: "actions" },
+            a.role !== "admin" &&
+              btn(
+                a.authorized ? t("撤销测试权限") : t("授予测试权限"),
+                async () => {
+                  await post(
+                    "/v1/admin/users/" +
+                      enc(a.id) +
+                      (a.authorized ? "/revoke" : "/grant"),
+                  );
+                  reload();
+                },
+                a.authorized ? "danger btn-sm" : "primary btn-sm",
+              ),
+            a.id !== state.account.id &&
+              btn(
+                a.role === "admin" ? t("降为普通成员") : t("设为管理员"),
+                async () => {
+                  const nextRole = a.role === "admin" ? "user" : "admin";
+                  if (
+                    !(await confirmDialog({
+                      title: t("变更账号角色"),
+                      message:
+                        nextRole === "admin"
+                          ? t("确认授予「{0}」实例管理员权限？", a.name || a.username)
+                          : t("确认将「{0}」调整为普通成员？", a.name || a.username),
+                      confirmText: t("确认变更"),
+                      danger: nextRole === "user",
+                    }))
+                  )
+                    return;
+                  await put("/v1/admin/accounts/" + enc(a.id) + "/role", {
+                    role: nextRole,
+                  });
+                  show(t("账号角色已更新。"));
+                  reload();
+                },
+                "secondary btn-sm",
+              ),
+          ),
+          a.username && el("details", {}, el("summary", {}, t("重置密码")), reset),
+          el("details", {}, el("summary", {}, t("替换月度额度")), setLimit),
+        );
       }),
-    ),
-    el("div", { class: "actions" }, submit(t("保存后端"))),
-  );
-  const addScript = form(
-    async (d) => {
-      await post("/v1/admin/scripts", {
-        id: val(d, "id"),
-        name: val(d, "name"),
-        item_id: val(d, "item_id"),
-        version: val(d, "version"),
-        source: String(d.get("source")),
-        enabled: d.has("enabled"),
-      });
-      show(t("脚本已登记。"));
-      reload();
-    },
-    el(
-      "div",
-      { class: "field-grid" },
-      ...["id", "name", "item_id", "version"].map((k, i) =>
-        field(
-          t(["脚本 ID", "名称", "项目 ID", "版本"][i]),
-          input(k, "text", "", { required: true }),
-        ),
-      ),
-    ),
-    field(
-      t("脚本源码"),
-      el("textarea", { name: "source", class: "code", required: true, spellcheck: false }),
-    ),
-    check("enabled", t("保存后启用")),
-    el("div", { class: "actions" }, submit(t("保存脚本"))),
-  );
+    );
+  }
+  searchInput.addEventListener("input", renderUsers);
+  renderUsers();
+
   const groupGrant = form(
     async (d) => {
       const id = val(d, "id");
@@ -504,7 +1664,7 @@ export async function administration(signal) {
         name: val(d, "name"),
         enabled: d.has("enabled"),
         backends: d.getAll("backends"),
-        limits: limits(d),
+        limits: limitsFromForm(d),
       });
       show(t("群资源分配已保存。"));
       window.dispatchEvent(new Event("tide-groups"));
@@ -534,16 +1694,20 @@ export async function administration(signal) {
       ),
     ),
     limitsFields(),
-    el("div", { class: "actions" }, submit(t("保存分配"))),
+    el("div", { class: "actions" }, submit(t("保存分配"), "primary", "save")),
   );
-  const scriptList = scripts.scripts || [];
+
   return [
-    head(t("实例管理")),
     panel(
       null,
-      sectionHead([t("账号与授权"), "users"], null, el("span", { class: "chip" }, users.length)),
+      sectionHead(
+        [t("账号与授权"), "users"],
+        null,
+        el("span", { class: "chip" }, users.length),
+      ),
       fold(t("开通独立账号"), accountForm),
-      usersUI,
+      searchInput,
+      listHost,
     ),
     panel(
       null,
@@ -567,28 +1731,47 @@ export async function administration(signal) {
         : empty(t("尚未分配群资源。")),
       fold(t("创建或替换群分配"), groupGrant),
     ),
-    panel(
-      null,
-      sectionHead([t("执行后端"), "server"]),
-      bs.length
-        ? el(
-            "div",
-            { class: "list" },
-            bs.map((b) =>
-              listRow(
-                {
-                  icon: "server",
-                  tone: tone(b.state),
-                  text: b.name,
-                },
-                b.kind === "local" ? t("本机执行") : t("远端执行"),
-                badge(b.state),
-              ),
-            ),
-          )
-        : empty(t("暂无后端。")),
-      fold(t("注册或更新后端"), backend),
+  ];
+}
+
+function buildScriptsTab(scriptList) {
+  const addScript = form(
+    async (d) => {
+      await post("/v1/admin/scripts", {
+        id: val(d, "id"),
+        name: val(d, "name"),
+        item_id: val(d, "item_id"),
+        version: val(d, "version"),
+        source: String(d.get("source")),
+        enabled: d.has("enabled"),
+      });
+      show(t("脚本已登记。"));
+      reload();
+    },
+    el(
+      "div",
+      { class: "field-grid" },
+      ...["id", "name", "item_id", "version"].map((k, i) =>
+        field(
+          t(["脚本 ID", "名称", "项目 ID", "版本"][i]),
+          input(k, "text", "", { required: true }),
+        ),
+      ),
     ),
+    field(
+      t("脚本源码"),
+      el("textarea", {
+        name: "source",
+        class: "code",
+        required: true,
+        spellcheck: false,
+      }),
+    ),
+    check("enabled", t("保存后启用")),
+    el("div", { class: "actions" }, submit(t("保存脚本"), "primary", "save")),
+  );
+
+  return [
     panel(
       null,
       sectionHead([t("检测脚本"), "code"]),
@@ -610,7 +1793,7 @@ export async function administration(signal) {
                     );
                     reload();
                   },
-                  s.enabled ? "secondary" : "primary",
+                  s.enabled ? "secondary btn-sm" : "primary btn-sm",
                 ),
               ),
             ),
@@ -618,13 +1801,133 @@ export async function administration(signal) {
         : empty(t("暂无脚本。")),
       fold(t("登记检测脚本"), addScript),
     ),
-    panel(
-      null,
-      sectionHead([t("操作记录"), "history"]),
-      auditTable(audit, [...users, ...bs, ...scriptList]),
-    ),
   ];
 }
+
+export async function administration(signal, initialTab = "") {
+  if (state.group) return groupAdmin(state.group, signal);
+  if (state.account.role !== "admin") throw Error(t("需要实例管理员权限。"));
+  const [settingsData, adminBackends, accounts, scripts, audit] =
+    await Promise.all([
+      api("/v1/admin/settings", { signal }),
+      api("/v1/admin/backends", { signal }),
+      api("/v1/admin/accounts", { signal }),
+      api("/v1/admin/scripts", { signal }),
+      api("/v1/admin/audit", { signal }),
+    ]);
+
+  const users = accounts || [];
+  const bs = adminBackends?.backends || [];
+  const scriptList = scripts?.scripts || [];
+
+  const tabs = [
+    { id: "targets", label: t("检测目标"), icon: "target", badge: settingsData.targets?.length || 0 },
+    { id: "retention", label: t("留存与隐私"), icon: "shield" },
+    { id: "backends", label: t("执行后端"), icon: "server", badge: bs.length },
+    { id: "telegram", label: t("Telegram"), icon: "telegram" },
+    { id: "substore", label: "Sub-Store", icon: "globe" },
+    { id: "compat", label: t("兼容入口"), icon: "terminal" },
+    { id: "accounts", label: t("账号与群组"), icon: "users", badge: users.length },
+    { id: "scripts", label: t("扩展脚本"), icon: "code" },
+    { id: "audit", label: t("操作记录"), icon: "history" },
+  ];
+
+  const validTab = tabs.some((x) => x.id === initialTab)
+    ? initialTab
+    : !settingsData.targets?.length
+      ? "targets"
+      : "targets";
+  let activeTab = tabs.some((x) => x.id === initialTab) ? initialTab : validTab;
+
+  const contentHost = el("div", { class: "flow" });
+  const tabButtons = new Map();
+
+  function renderTab(id) {
+    activeTab = id;
+    for (const [k, b] of tabButtons) {
+      b.setAttribute("aria-selected", String(k === id));
+      b.classList.toggle("is-selected", k === id);
+    }
+    let nodes;
+    switch (id) {
+      case "retention":
+        nodes = buildRetentionTab(settingsData);
+        break;
+      case "targets":
+        nodes = buildTargetsTab(settingsData);
+        break;
+      case "backends":
+        nodes = buildBackendsTab(bs);
+        break;
+      case "telegram":
+        nodes = buildTelegramTab(settingsData);
+        break;
+      case "substore":
+        nodes = buildSubStoreTab(settingsData);
+        break;
+      case "compat":
+        nodes = buildCompatTab(settingsData);
+        break;
+      case "accounts":
+        nodes = buildAccountsTab(users, bs);
+        break;
+      case "scripts":
+        nodes = buildScriptsTab(scriptList);
+        break;
+      case "audit":
+        nodes = [
+          panel(
+            null,
+            sectionHead([t("操作记录"), "history"]),
+            auditTable(audit, [...users, ...bs, ...scriptList]),
+          ),
+        ];
+        break;
+      default:
+        nodes = buildTargetsTab(settingsData);
+    }
+    contentHost.replaceChildren(...nodes.filter(Boolean));
+  }
+
+  const tabBar = el(
+    "div",
+    { class: "admin-tabs", role: "tablist", "aria-label": t("系统管理分类") },
+    tabs.map((tab) => {
+      const b = el(
+        "button",
+        {
+          type: "button",
+          role: "tab",
+          class: "admin-tab",
+          "aria-selected": String(tab.id === activeTab),
+          onclick: () => {
+            if (location.hash !== "#admin/" + tab.id) {
+              window.history.replaceState(null, "", "#admin/" + tab.id);
+            }
+            renderTab(tab.id);
+          },
+        },
+        icon(tab.icon),
+        el("span", {}, tab.label),
+        tab.badge !== undefined && el("small", { class: "tab-count" }, tab.badge),
+      );
+      tabButtons.set(tab.id, b);
+      return b;
+    }),
+  );
+
+  renderTab(activeTab);
+
+  return [
+    head(
+      t("实例管理"),
+      t("在 Web 中一站式完成检测目标、留存策略、后端与集成配置，保存即热生效。"),
+    ),
+    tabBar,
+    contentHost,
+  ];
+}
+
 async function groupAdmin(id, signal) {
   const path = "/v1/groups/" + enc(id);
   const [g, audit] = await Promise.all([
@@ -637,7 +1940,7 @@ async function groupAdmin(id, signal) {
       await put(path + "/policy", {
         enabled: d.has("enabled"),
         backends: d.getAll("backends"),
-        limits: limits(d),
+        limits: limitsFromForm(d),
         listed_only: d.has("listed_only"),
         telegram_users: split(d.get("members")),
         private_details: d.has("private_details"),
@@ -666,8 +1969,12 @@ async function groupAdmin(id, signal) {
         (p.telegram_users || []).join("\n"),
       ),
     ),
-    check("private_details", t("逐节点详情仅发起人和管理员可见"), p.private_details),
-    el("div", { class: "actions" }, submit(t("保存群策略"))),
+    check(
+      "private_details",
+      t("逐节点详情仅发起人和管理员可见"),
+      p.private_details,
+    ),
+    el("div", { class: "actions" }, submit(t("保存群策略"), "primary", "save")),
   );
   return [
     head(t("群管理"), [icon("users"), groupLabel(id)]),

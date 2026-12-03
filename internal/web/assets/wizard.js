@@ -30,6 +30,7 @@ import {
   stat,
   tone,
   friendlyMessage,
+  retentionLabel,
   t,
   lang,
 } from "./ui.js";
@@ -293,6 +294,18 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
     spellcheck: "false",
     autocomplete: "off",
   });
+  const formatHint = el("div", { class: "format-hint", hidden: true });
+  function detectInputKind(raw) {
+    const v = raw.trim();
+    if (!v) return "";
+    if (/^https?:\/\/\S+$/i.test(v)) return t("已识别：单条 HTTP(S) 链接");
+    if (/^\s*proxies\s*:/m.test(v)) return t("已识别：Clash / Mihomo YAML 配置");
+    const lines = v.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    const links = lines.filter((l) => /^(vmess|vless|trojan|ss|ssr|hy2|hysteria2|tuic|anytls|https?):\/\//i.test(l));
+    if (links.length > 0) return t("已识别：{0} 条分享链接", links.length);
+    if (/^[A-Za-z0-9+/=_-]{32,}$/.test(v.replace(/\s+/g, ""))) return t("已识别：Base64 编码订阅");
+    return t("已输入 {0} 行文本", lines.length);
+  }
   const singleHTTP = (value) => /^https?:\/\/\S+$/i.test(value.trim());
   const addressKind = select("address_kind", [
     ["subscription_url", t("订阅地址（下载节点列表）")],
@@ -304,7 +317,10 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
   addressKind.addEventListener("change", () => {
     addressKindManual = true;
   });
-  source.addEventListener("input", () => {
+  const syncSourceInput = () => {
+    const detected = detectInputKind(source.value);
+    formatHint.hidden = !detected;
+    if (detected) formatHint.replaceChildren(icon("spark"), el("span", {}, detected));
     const isHTTP = singleHTTP(source.value);
     addressField.hidden = !isHTTP;
     addressKind.required = isHTTP;
@@ -322,7 +338,13 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
         /* Leave the current choice for an incomplete address. */
       }
     }
-  });
+  };
+  source.addEventListener("input", syncSourceInput);
+  if (state.quickInput) {
+    source.value = state.quickInput;
+    state.quickInput = "";
+    syncSourceInput();
+  }
   const root = el("div", { class: "flow" });
   const textField = field(t("订阅或节点配置"), source);
   textField.classList.add("drop-target");
@@ -376,6 +398,7 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
       upload,
     ),
     textField,
+    formatHint,
     addressField,
     fileField,
   );
@@ -601,6 +624,13 @@ function editor(preview, restored, allBackends, canSave, original) {
             { class: "muted" },
             unavailable.map((item) => itemLabel(item.label) || t("扩展检测")).join("、"),
           ),
+          state.account?.role === "admin" &&
+            !state.group &&
+            el(
+              "div",
+              { class: "actions" },
+              link(t("前往配置检测目标"), "admin/targets", "secondary btn-sm", "target"),
+            ),
         ),
       );
     const count = el("output", {
@@ -920,6 +950,37 @@ function editor(preview, restored, allBackends, canSave, original) {
         submit(original ? t("另存为新规则") : t("保存规则"), "secondary", "save"),
       ),
     );
+    const globalZeroRetention = state.system?.retention_days === 0;
+    const ephemeralBox = check(
+      "ephemeral",
+      t("本次测试零存留（完成后仅内存中保留 15 分钟供查看导出，不写入任务历史）"),
+      globalZeroRetention,
+      "1",
+      globalZeroRetention,
+    );
+    const ephemeralInput = ephemeralBox.querySelector("input");
+    const retentionBox = el(
+      "div",
+      { class: "retention-confirm-box" },
+      el(
+        "div",
+        { class: "retention-confirm-head" },
+        icon("shield", "icon"),
+        el("strong", {}, t("记录留存策略")),
+        el(
+          "span",
+          { class: "chip" + (globalZeroRetention ? " warn" : "") },
+          retentionLabel(state.system?.retention_days),
+        ),
+      ),
+      globalZeroRetention
+        ? el(
+            "p",
+            { class: "muted" },
+            t("当前实例已开启全局零存留，测试完成后不会写入历史记录。"),
+          )
+        : ephemeralBox,
+    );
     const start = el(
       "button",
       { type: "button", class: "primary btn-lg", "data-main": "" },
@@ -931,9 +992,11 @@ function editor(preview, restored, allBackends, canSave, original) {
       start.disabled = true;
       start.setAttribute("aria-busy", "true");
       try {
-        const result = await withDraft(() =>
-          post("/v1/tasks", { draft_id: p.draft_id, revision: p.revision }),
-        );
+        const body = { draft_id: p.draft_id, revision: p.revision };
+        if (ephemeralInput?.checked && !globalZeroRetention) {
+          body.ephemeral = true;
+        }
+        const result = await withDraft(() => post("/v1/tasks", body));
         if (!result) return;
         state.launch = null;
         openBookmark("report", result.report_number);
@@ -1057,6 +1120,7 @@ function editor(preview, restored, allBackends, canSave, original) {
               { icon: "upload" },
             ),
           ),
+          retentionBox,
           el(
             "div",
             { class: "form-footer" },

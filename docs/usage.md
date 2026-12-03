@@ -31,23 +31,25 @@ Copy-Item .\deploy\config.web.example.yaml .\config.yaml
 
 ## 启动 Web 工作台
 
-### Docker Compose
+### Docker Compose（开箱即用）
 
-在安装了 Docker Compose 的机器上，新建一个部署目录，下载同一版的 Compose 文件和配置样例。以下命令拉取支持 Linux amd64 和 arm64 的完整镜像，包含 Shione、Web 工作台、报告字体、CA 证书和 Chromium。
+在安装了 Docker Compose 的机器上，无需提前准备 `config.yaml`，直接下载 `compose.yaml` 并启动即可：
 
 ```sh
 mkdir shione && cd shione
-export SHIONE_TAG=v0.2.2
-curl -fLO "https://github.com/sakullla/Shione/releases/download/$SHIONE_TAG/compose.yaml"
-curl -fL "https://github.com/sakullla/Shione/releases/download/$SHIONE_TAG/config.docker.example.yaml" -o config.yaml
-printf 'SHIONE_TAG=%s\n' "$SHIONE_TAG" > .env
-docker compose pull
-docker compose run --rm shione -config /etc/shione/config.yaml -check-config
-docker compose run --rm shione -config /etc/shione/config.yaml -init-admin admin
+curl -fLO "https://raw.githubusercontent.com/sakullla/Shione/main/compose.yaml"
 docker compose up -d
 ```
 
-浏览器打开 `http://127.0.0.1:8080/`。`SHIONE_PORT` 设置宿主机端口，`SHIONE_CONFIG` 指向宿主机配置。容器以 UID 10001 运行，配置只读挂载，数据库保存在 `shione-data` 卷。本机后端的测速目标可参照 `deploy/config.web.example.yaml`。
+或使用 `docker run` 单命令直接启动：
+
+```sh
+docker run -d --name shione -p 127.0.0.1:8080:8080 -v shione-data:/var/lib/shione ghcr.io/sakullla/shione:latest
+```
+
+随后在浏览器打开 `http://127.0.0.1:8080/`，跟随首次引导创建管理员账号、按需一键启用推荐检测目标与测试记录留存策略（默认保留 7 天，也支持零存留或自定义天数），即可直接开始测速。
+
+`SHIONE_PORT` 设置宿主机端口，`SHIONE_BIND` 设置绑定地址（默认 `127.0.0.1`），`SHIONE_RETENTION_DAYS` 设置默认保留天数（`0` 为零存留、`-1` 为永久保留）。如需使用自定义 YAML 配置，可将文件挂载至 `/etc/shione/config.yaml` 并设置 `SHIONE_CONFIG=/etc/shione/config.yaml`。容器以 UID 10001 运行，数据保存在 `shione-data` 卷。
 
 升级前停服务并备份数据卷和配置。将 `.env` 中的 `SHIONE_TAG` 改为目标标签，在新的 shell 中运行 `docker compose pull` 和 `docker compose up -d`。将标签设为 `latest` 会在下次拉取时使用最新稳定版。自行构建时，在源码目录运行 `docker build -t ghcr.io/sakullla/shione:local .`，再用 `SHIONE_TAG=local docker compose up -d --pull never` 启动。
 

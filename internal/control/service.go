@@ -45,6 +45,8 @@ type Config struct {
 	ExecutorFor func(Backend) (worker.Executor, error)
 	// InternalToken protects the receipt ingestion endpoint.
 	InternalToken string
+	// DefaultRetentionDays overrides the initial default retention window (7 days when nil).
+	DefaultRetentionDays *int
 	// Now is injectable for deterministic timestamps.
 	Now func() time.Time
 }
@@ -56,6 +58,15 @@ type Controller struct {
 	continuationDiscarder ContinuationDiscarder
 	activeDispatch        sync.Map
 	configMu              sync.RWMutex
+	settingsMu            sync.RWMutex
+	applier               SettingsApplier
+
+	ephemeralMu      sync.RWMutex
+	ephemeral        map[string]*ephemeralEntry
+	ephemeralByNum   map[int64]string
+	ephemeralPending map[string]bool
+	lastCleanupAt    time.Time
+	lastPurgedCount  int
 
 	store *Store
 	cfg   Config
@@ -99,10 +110,13 @@ func New(cfg Config) (*Controller, error) {
 	}
 	c := &Controller{geo: geo,
 		store: store, cfg: cfg, now: now,
-		executors: map[string]*executorLease{},
-		taskLocks: map[string]*sync.Mutex{},
-		queue:     make(chan string, 256),
-		stopCh:    make(chan struct{}),
+		executors:        map[string]*executorLease{},
+		taskLocks:        map[string]*sync.Mutex{},
+		ephemeral:        map[string]*ephemeralEntry{},
+		ephemeralByNum:   map[int64]string{},
+		ephemeralPending: map[string]bool{},
+		queue:            make(chan string, 256),
+		stopCh:           make(chan struct{}),
 	}
 	c.SetIdentityHistoryTransfer(transferTaskHistory)
 	for _, id := range cfg.Admins {
@@ -154,8 +168,13 @@ func (c *Controller) Start() {
 			defer c.wg.Done()
 			ticker := time.NewTicker(2 * time.Second)
 			defer ticker.Stop()
+			retentionTicker := time.NewTicker(1 * time.Hour)
+			defer retentionTicker.Stop()
+			ephemeralTicker := time.NewTicker(1 * time.Minute)
+			defer ephemeralTicker.Stop()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
+			_, _ = c.PurgeExpiredTasks(ctx)
 			go func() {
 				select {
 				case <-c.stopCh:
@@ -171,6 +190,10 @@ func (c *Controller) Start() {
 					_ = c.DispatchTask(ctx, id)
 				case <-ticker.C:
 					_ = c.Recover(ctx)
+				case <-retentionTicker.C:
+					_, _ = c.PurgeExpiredTasks(ctx)
+				case <-ephemeralTicker.C:
+					c.sweepEphemeral()
 				}
 			}
 		}()
@@ -366,6 +389,9 @@ func (c *Controller) RegisterBackend(ctx context.Context, actorID string, in Bac
 	if err := c.store.putBackend(backend, now, actorID); err != nil {
 		return Backend{}, err
 	}
+	if err := c.SaveRemoteBackendToken(ctx, id, in.Token, in.ClearToken); err != nil {
+		return Backend{}, err
+	}
 	c.invalidateExecutor(id)
 	return backend, nil
 }
@@ -548,7 +574,7 @@ func firstNonEmpty(values ...string) string {
 // import and selection
 
 func (c *Controller) runImport(ctx context.Context, in InputRequest, filter model.Filter) *importer.Report {
-	opts := importer.Options{Filter: filter, SubStore: c.cfg.SubStore, Fetch: c.cfg.Fetch}
+	opts := importer.Options{Filter: filter, SubStore: c.currentSubStore(), Fetch: c.cfg.Fetch}
 	return importer.New(opts).Import(ctx, in.importerRequest())
 }
 
@@ -956,11 +982,20 @@ func statusOf(rec *taskRecord) model.TaskStatus {
 
 // Status returns task lifecycle state to its owner or an administrator.
 func (c *Controller) Status(ctx context.Context, actorID, taskID string) (model.TaskStatus, error) {
+	if entry, ok := c.getEphemeral(taskID); ok {
+		if err := c.authorizeEphemeral(ctx, actorID, entry, false); err != nil {
+			return model.TaskStatus{}, err
+		}
+		return entry.Status, nil
+	}
 	rec, err := c.viewTask(ctx, actorID, taskID)
 	if err != nil {
 		return model.TaskStatus{}, err
 	}
 	status := statusOf(rec)
+	if c.isEphemeralPending(taskID) {
+		status.Ephemeral = true
+	}
 	status.BackendNames = c.backendNames(ctx, rec.Task.Backends)
 	if status.Progress.NodesTotal == 0 && len(rec.Nodes) > 0 {
 		status.Progress.NodesTotal = len(rec.Nodes)
@@ -977,6 +1012,12 @@ func (c *Controller) Tasks(ctx context.Context, actorID string) ([]model.TaskSta
 
 // Result returns the structured result shared with the report renderer (R3).
 func (c *Controller) Result(ctx context.Context, actorID, taskID string) (TaskResult, error) {
+	if entry, ok := c.getEphemeral(taskID); ok {
+		if err := c.authorizeEphemeral(ctx, actorID, entry, false); err != nil {
+			return TaskResult{}, err
+		}
+		return entry.Result, nil
+	}
 	rec, err := c.viewTask(ctx, actorID, taskID)
 	if err != nil {
 		return TaskResult{}, err
@@ -1401,6 +1442,11 @@ func observationCompleted(status model.MeasurementStatus) bool {
 func (c *Controller) aggregateTaskLocked(ctx context.Context, taskID string) error {
 	rec, err := c.store.loadTask(taskID)
 	if err != nil {
+		if IsCode(err, CodeNotFound) {
+			if _, ok := c.getEphemeral(taskID); ok {
+				return nil
+			}
+		}
 		return err
 	}
 	if rec.Task.State.Terminal() {
@@ -1511,7 +1557,13 @@ func (c *Controller) aggregateTaskLocked(ctx context.Context, taskID string) err
 	} else {
 		rec.Task.Failure = nil
 	}
-	return c.store.updateTask(rec, rec.Task.UpdatedAt)
+	if err := c.store.updateTask(rec, rec.Task.UpdatedAt); err != nil {
+		return err
+	}
+	if rec.Task.State.Terminal() && (c.isEphemeralPending(taskID) || c.RetentionDays(ctx) == 0) {
+		return c.finalizeEphemeralLocked(ctx, taskID)
+	}
+	return nil
 }
 
 func backendTerminal(state BackendRunState) bool {

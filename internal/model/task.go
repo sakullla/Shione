@@ -148,4 +148,6 @@ type TaskStatus struct {
 	Progress     Progress          `json:"progress"`
 	Failure      *Failure          `json:"failure,omitempty"`
 	UpdatedAt    time.Time         `json:"updated_at"`
+	Ephemeral    bool              `json:"ephemeral,omitempty"`
+	ExpiresAt    *time.Time        `json:"expires_at,omitempty"`
 }

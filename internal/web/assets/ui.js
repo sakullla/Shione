@@ -7,6 +7,8 @@ export const state = {
   groups: [],
   group: "",
   launch: null,
+  system: null,
+  quickInput: "",
 };
 export const $ = (sel) => document.querySelector(sel);
 export const tg =
@@ -84,6 +86,13 @@ const paths = {
   grid: "M3 5h18v14H3z M3 10h18 M9 5v14 M15 5v14",
   list: "M8 6h13 M8 12h13 M8 18h13 M3.5 6h.01 M3.5 12h.01 M3.5 18h.01",
   external: "M14 4h6v6 M10 14L20 4 M18 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h6",
+  trash: "M4 7h16 M10 11v6 M14 11v6 M6 7l1 13a1.5 1.5 0 0 0 1.5 1.4h7A1.5 1.5 0 0 0 17 20l1-13 M9 7V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V7",
+  shield: "M12 3l7.5 3v6c0 4.5-3.2 7.5-7.5 9-4.3-1.5-7.5-4.5-7.5-9V6z",
+  target: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M12 12.5a.5.5 0 1 0 0-1 .5.5 0 0 0 0 1z",
+  edit: "M4 20h4l10.5-10.5a2 2 0 0 0-2.8-2.8L5.2 17.2 4 20z M13.5 6.5l4 4",
+  plus: "M12 5v14 M5 12h14",
+  terminal: "M4 5h16v14H4z M8 9l3 3-3 3 M13 15h4",
+  settings: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z",
 };
 export function icon(name, cls = "icon") {
   const ns = "http://www.w3.org/2000/svg",
@@ -570,7 +579,99 @@ export function friendlyMessage(raw) {
     return t(
       "包含暂不支持的分享链接协议。请改用订阅链接、支持的分享链接（vmess/vless/trojan/ss/hy2/tuic/anytls/http）或 Clash/Mihomo YAML 配置。",
     );
+  if (message === "current password is incorrect")
+    return t("当前密码不正确，请核对后重试。");
+  if (message === "cannot demote the last instance administrator")
+    return t("至少需要保留一位实例管理员。");
+  if (message === "active task cannot be deleted; cancel it first")
+    return t("进行中的任务无法直接删除，请先取消任务。");
+  if (message === "instance is already initialized")
+    return t("实例已完成初始化，请直接登录。");
+  if (message === "login name already in use")
+    return t("该登录名已被使用，请更换。");
+  if (/password must be between/i.test(message))
+    return t("密码长度需至少 8 位。");
+  if (/invalid Sub-Store URL/i.test(message))
+    return t("Sub-Store 地址格式无效，需以 http:// 或 https:// 开头。");
+  if (/compat listen address is required/i.test(message))
+    return t("启用兼容入口时请填写监听地址（如 0.0.0.0:9443）。");
+  if (/compat token is required/i.test(message))
+    return t("启用兼容入口时请设置共享 Token。");
   return "";
+}
+export function retentionLabel(days) {
+  if (days === 0) return t("零存留");
+  if (days === -1) return t("永久保留");
+  if (Number.isFinite(days) && days > 0) return t("保留 {0} 天", days);
+  return t("保留 {0} 天", 7);
+}
+export function confirmDialog({
+  title,
+  message,
+  confirmText,
+  cancelText,
+  danger = false,
+} = {}) {
+  return new Promise((resolve) => {
+    const prevFocus = document.activeElement;
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      document.removeEventListener("keydown", onKey);
+      backdrop.remove();
+      if (prevFocus && typeof prevFocus.focus === "function" && prevFocus.isConnected) {
+        prevFocus.focus();
+      }
+      resolve(ok);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        finish(false);
+      }
+    };
+    const cancelBtn = el(
+      "button",
+      { type: "button", class: "secondary", onclick: () => finish(false) },
+      cancelText || t("取消"),
+    );
+    const okBtn = el(
+      "button",
+      {
+        type: "button",
+        class: danger ? "danger" : "primary",
+        onclick: () => finish(true),
+      },
+      confirmText || t("确认"),
+    );
+    const dialog = el(
+      "div",
+      {
+        class: "modal-dialog",
+        role: "alertdialog",
+        "aria-modal": "true",
+        "aria-labelledby": "modal-title",
+        onclick: (e) => e.stopPropagation(),
+      },
+      el(
+        "div",
+        { class: "modal-head" },
+        chipIcon(danger ? "alert" : "info", danger ? "bad" : "info"),
+        el("h2", { id: "modal-title" }, title || t("确认操作")),
+      ),
+      message && el("p", { class: "modal-body" }, message),
+      el("div", { class: "modal-actions" }, cancelBtn, okBtn),
+    );
+    const backdrop = el(
+      "div",
+      { class: "modal-backdrop", onclick: () => finish(false) },
+      dialog,
+    );
+    document.body.append(backdrop);
+    document.addEventListener("keydown", onKey);
+    (danger ? cancelBtn : okBtn).focus();
+  });
 }
 export async function api(path, { method = "GET", body, signal } = {}) {
   const headers = { Accept: "application/json", "Accept-Language": locale };
@@ -624,3 +725,4 @@ export async function api(path, { method = "GET", body, signal } = {}) {
 }
 export const post = (p, body = {}) => api(p, { method: "POST", body });
 export const put = (p, body) => api(p, { method: "PUT", body });
+export const del = (p) => api(p, { method: "DELETE" });
