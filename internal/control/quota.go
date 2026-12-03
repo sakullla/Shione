@@ -428,8 +428,17 @@ func (c *Controller) SetQuota(ctx context.Context, admin string, in QuotaInput) 
 		if err != nil {
 			return QuotaInput{}, err
 		}
-		// The policy keeps any stricter limits the group admin chose.
+		// Per field, a policy value the group admin did not narrow (equal to
+		// the old allocation) follows the new allocation, so raising a limit
+		// takes effect; a stricter value chosen by the group admin is kept,
+		// capped by the new allocation.
+		old := g.GroupAllocation.Limits
 		g.GroupAllocation.Limits = in.Limits
+		g.Policy.Limits = GroupLimits{
+			Tasks:         followAllocation(old.Tasks, g.Policy.Limits.Tasks, in.Limits.Tasks),
+			UploadBytes:   followAllocation(old.UploadBytes, g.Policy.Limits.UploadBytes, in.Limits.UploadBytes),
+			DownloadBytes: followAllocation(old.DownloadBytes, g.Policy.Limits.DownloadBytes, in.Limits.DownloadBytes),
+		}
 		g.Policy = constrained(g.Policy, g.GroupAllocation)
 		a, err := json.Marshal(g.GroupAllocation)
 		if err != nil {
@@ -468,6 +477,16 @@ func (c *Controller) SetQuota(ctx context.Context, admin string, in QuotaInput) 
 		return QuotaInput{}, err
 	}
 	return in, tx.Commit()
+}
+
+// followAllocation returns the group policy value after the allocation changes
+// from oldAllocation to newAllocation. An unnarrowed policy value follows the
+// allocation; a narrowed one is kept, capped by the new allocation.
+func followAllocation(oldAllocation, policy, newAllocation int64) int64 {
+	if policy == oldAllocation {
+		return newAllocation
+	}
+	return limited(newAllocation, policy)
 }
 
 // existingBackendIDs returns the ids that still name a stored backend, in

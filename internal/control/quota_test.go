@@ -433,7 +433,42 @@ func TestGroupOverallQuotaKeepsStricterPolicy(t *testing.T) {
 		t.Fatalf("group %+v %v", g, err)
 	}
 	f.setQuota(t, "g:"+group, "", GroupLimits{Tasks: 2, UploadBytes: -1, DownloadBytes: -1})
-	if g, err = f.c.Group(f.ctx, group); err != nil || g.Limits != (GroupLimits{2, -1, -1}) || g.Policy.Limits != (GroupLimits{2, 7, 20}) {
+	// Tasks was narrowed by the group admin (3 < 10) and is capped by the new
+	// allocation; upload and download were not narrowed and follow it.
+	if g, err = f.c.Group(f.ctx, group); err != nil || g.Limits != (GroupLimits{2, -1, -1}) || g.Policy.Limits != (GroupLimits{2, -1, -1}) {
 		t.Fatalf("group shrink %+v %v", g, err)
+	}
+}
+
+func TestGroupOverallQuotaRaiseTakesEffect(t *testing.T) {
+	f := newQuotaFixture(t)
+	group := "-100780"
+	if _, err := f.c.AllocateGroup(f.ctx, "root", GroupAllocation{ID: group, Name: "G", Enabled: true, Backends: []string{"A"}, Limits: GroupLimits{1, -1, -1}}); err != nil {
+		t.Fatal(err)
+	}
+	f.setQuota(t, "g:"+group, "", GroupLimits{Tasks: 5, UploadBytes: -1, DownloadBytes: -1})
+	g, err := f.c.Group(f.ctx, group)
+	if err != nil || g.Limits != (GroupLimits{5, -1, -1}) || g.Policy.Limits != (GroupLimits{5, -1, -1}) {
+		t.Fatalf("group raise %+v %v", g, err)
+	}
+	f.c.SetGroupMemberVerifier(func(context.Context, string, string) (GroupMembership, error) {
+		return GroupMembership{Member: true}, nil
+	})
+	u, err := f.c.Usage(f.ctx, "101", group)
+	if err != nil || u.Limits != (GroupLimits{5, -1, -1}) {
+		t.Fatalf("usage after raise %+v %v", u, err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err = f.c.Submit(f.ctx, "101", SubmitRequest{GroupID: group, Input: yamlInput(), Items: []string{engine.ItemTCPPing}, Backends: []string{"A"}}); err != nil {
+			t.Fatalf("submit %d after raise: %v", i, err)
+		}
+	}
+	// A stricter group-admin choice survives a raise.
+	if _, err = f.c.ConfigureGroup(f.ctx, "root", group, GroupPolicy{Enabled: true, Backends: []string{"A"}, Limits: GroupLimits{Tasks: 2, UploadBytes: -1, DownloadBytes: -1}}); err != nil {
+		t.Fatal(err)
+	}
+	f.setQuota(t, "g:"+group, "", GroupLimits{Tasks: 8, UploadBytes: -1, DownloadBytes: 100})
+	if g, err = f.c.Group(f.ctx, group); err != nil || g.Limits != (GroupLimits{8, -1, 100}) || g.Policy.Limits != (GroupLimits{2, -1, 100}) {
+		t.Fatalf("group raise narrowed %+v %v", g, err)
 	}
 }
