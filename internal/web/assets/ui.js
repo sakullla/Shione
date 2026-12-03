@@ -550,7 +550,47 @@ export function meter(label, used, reserved, limit, format) {
     ),
   );
 }
-export function friendlyMessage(raw) {
+const quotaResources = {
+  tasks: "任务数",
+  download: "下载流量",
+  upload: "上传流量",
+};
+// quotaMessage explains a quota_exceeded refusal from its details: the space's
+// overall quota, a backend's instance-wide total, or the space's share of one
+// backend.
+export function quotaMessage(d) {
+  if (!d || typeof d !== "object" || !d.limit_kind) return "";
+  const res = t(quotaResources[d.resource] || "下载流量");
+  const remaining = Number(d.remaining) || 0;
+  const left = d.resource === "tasks" ? String(remaining) : bytes(remaining);
+  const name = d.backend_name || d.backend_id || "";
+  if (d.limit_kind === "backend")
+    return t(
+      "后端「{0}」的{1}总额度不足（剩余 {2}），请改选其他后端或等待下月额度重置。",
+      name,
+      res,
+      left,
+    );
+  if (d.limit_kind === "scope_backend")
+    return t(
+      "当前空间在后端「{0}」上的{1}额度不足（剩余 {2}）。可减少节点、改选其他后端或切换资源空间。",
+      name,
+      res,
+      left,
+    );
+  return t(
+    "当前空间的{0}额度不足（剩余 {1}）。可减少节点、改做轻量检查，或切换资源空间。",
+    res,
+    left,
+  );
+}
+// friendlyMessage maps a server error to user-facing text. data is the full
+// error body; quota_exceeded uses its details to name the refusing limit.
+export function friendlyMessage(raw, data) {
+  if (data?.code === "quota_exceeded") {
+    const q = quotaMessage(data.details);
+    if (q) return q;
+  }
   const message = String(raw || "").trim();
   if (!message) return "";
   let m;
@@ -599,6 +639,84 @@ export function friendlyMessage(raw) {
     return t("启用兼容入口时请设置共享 Token。");
   return "";
 }
+const GiB = 1073741824,
+  MiB = 1048576;
+// quotaUnit picks the largest unit that shows every given byte limit exactly,
+// so a prefilled form saves back the same values.
+function quotaUnit(...values) {
+  const set = values.filter((b) => Number.isFinite(b) && b > 0);
+  for (const u of [GiB, MiB]) if (set.every((b) => b % u === 0)) return u;
+  return 1;
+}
+// limitsFromForm reads the fields rendered by limitsFields (-1 unlimited).
+export const limitsFromForm = (d) => {
+  const unit = Number(d.get("quota_unit") || 1);
+  const scale = (raw) => {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < 0) return -1;
+    if (n === 0) return 0;
+    return Math.round(n * unit);
+  };
+  return {
+    tasks: Number(d.get("tasks")),
+    download_bytes: scale(d.get("download_val")),
+    upload_bytes: scale(d.get("upload_val")),
+  };
+};
+// limitsFields renders monthly quota inputs prefilled with v (GroupLimits).
+export const limitsFields = (
+  v = { tasks: -1, download_bytes: -1, upload_bytes: -1 },
+) => {
+  v = v || {};
+  const unitVal = quotaUnit(v.download_bytes, v.upload_bytes);
+  const toUnit = (b) => {
+    if (b === undefined || b === null || b < 0) return -1;
+    if (b === 0) return 0;
+    return b / unitVal;
+  };
+  const unitSelect = select(
+    "quota_unit",
+    [
+      [String(GiB), "GiB"],
+      [String(MiB), "MiB"],
+      ["1", t("字节 (B)")],
+    ],
+    String(unitVal),
+  );
+  return el(
+    "div",
+    { class: "field-grid" },
+    field(
+      t("月任务数"),
+      input("tasks", "number", v.tasks ?? -1, {
+        min: -1,
+        max: Number.MAX_SAFE_INTEGER,
+        step: 1,
+        required: true,
+      }),
+      t("-1 不限，0 无额度"),
+    ),
+    field(
+      t("月下载额度"),
+      input("download_val", "number", toUnit(v.download_bytes), {
+        min: -1,
+        step: "any",
+        required: true,
+      }),
+      t("-1 不限"),
+    ),
+    field(
+      t("月上传额度"),
+      input("upload_val", "number", toUnit(v.upload_bytes), {
+        min: -1,
+        step: "any",
+        required: true,
+      }),
+      t("-1 不限"),
+    ),
+    field(t("流量单位"), unitSelect),
+  );
+};
 export function retentionLabel(days) {
   if (days === 0) return t("零存留");
   if (days === -1) return t("永久保留");
@@ -706,8 +824,9 @@ export async function api(path, { method = "GET", body, signal } = {}) {
     const useful =
       /[\u3400-\u9fff]/.test(message) &&
       !/(?:task|draft|acct|rule)_[0-9a-f]{8}/i.test(message);
-    let detail = friendlyMessage(message) || (msgs[r.status] && t(msgs[r.status]));
-    if (!friendlyMessage(message) && useful && r.status < 500 && has(message))
+    const friendly = friendlyMessage(message, data);
+    let detail = friendly || (msgs[r.status] && t(msgs[r.status]));
+    if (!friendly && useful && r.status < 500 && has(message))
       detail = t(message);
     else if (!detail)
       detail =

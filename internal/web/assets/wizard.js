@@ -1097,6 +1097,26 @@ function editor(preview, restored, allBackends, canSave, original) {
       ...mergedWarnings.map((x) => note(x, "warn")),
     ];
     const quota = (v) => (v === -1 ? t("不限") : v ?? t("未知"));
+    // Remaining capacity of each selected backend after both the space's share
+    // of it and the backend's total apply.
+    const backendQuota = p.usage?.backends || [];
+    const backendRemaining =
+      backendQuota.length > 0 &&
+      el(
+        "div",
+        { class: "backend-remaining" },
+        el("h3", { class: "sub-heading" }, t("各后端剩余额度")),
+        table(
+          [t("执行后端"), t("任务数"), t("下载流量"), t("上传流量")],
+          backendQuota.map((b) => [
+            b.name || b.id,
+            quota(b.remaining?.tasks),
+            bytes(b.remaining?.download_bytes),
+            bytes(b.remaining?.upload_bytes),
+          ]),
+          { nowrap: [0] },
+        ),
+      );
     root.replaceChildren(
       steps(2),
       el(
@@ -1162,6 +1182,7 @@ function editor(preview, restored, allBackends, canSave, original) {
               { icon: "upload" },
             ),
           ),
+          backendRemaining,
           retentionBox,
           el(
             "div",

@@ -36,6 +36,8 @@ import {
   errorText,
   confirmDialog,
   retentionLabel,
+  limitsFields,
+  limitsFromForm,
   t,
 } from "./ui.js";
 
@@ -366,74 +368,6 @@ export async function account() {
   sections.push(panel(null, tgHead, box));
   return sections;
 }
-
-const limitsFromForm = (d) => {
-  const unit = Number(d.get("quota_unit") || 1);
-  const scale = (raw) => {
-    const n = Number(raw);
-    if (!Number.isFinite(n) || n < 0) return -1;
-    if (n === 0) return 0;
-    return Math.round(n * unit);
-  };
-  return {
-    tasks: Number(d.get("tasks")),
-    download_bytes: scale(d.get("download_val")),
-    upload_bytes: scale(d.get("upload_val")),
-  };
-};
-
-const limitsFields = (
-  v = { tasks: -1, download_bytes: -1, upload_bytes: -1 },
-) => {
-  const unitVal = 1073741824; // default GiB for friendly editing
-  const toUnit = (b) => {
-    if (b === undefined || b === null || b < 0) return -1;
-    if (b === 0) return 0;
-    return Number((b / unitVal).toFixed(3));
-  };
-  const unitSelect = select(
-    "quota_unit",
-    [
-      [String(1073741824), "GiB"],
-      [String(1048576), "MiB"],
-      ["1", t("字节 (B)")],
-    ],
-    String(unitVal),
-  );
-  return el(
-    "div",
-    { class: "field-grid" },
-    field(
-      t("月任务数"),
-      input("tasks", "number", v.tasks ?? -1, {
-        min: -1,
-        max: Number.MAX_SAFE_INTEGER,
-        step: 1,
-        required: true,
-      }),
-      t("-1 不限，0 无额度"),
-    ),
-    field(
-      t("月下载额度"),
-      input("download_val", "number", toUnit(v.download_bytes), {
-        min: -1,
-        step: "any",
-        required: true,
-      }),
-      t("-1 不限"),
-    ),
-    field(
-      t("月上传额度"),
-      input("upload_val", "number", toUnit(v.upload_bytes), {
-        min: -1,
-        step: "any",
-        required: true,
-      }),
-      t("-1 不限"),
-    ),
-    field(t("流量单位"), unitSelect),
-  );
-};
 
 function auditTable(entries, records = []) {
   const names = new Map(
@@ -2128,17 +2062,45 @@ function buildAccountsTab(users, bs) {
           ),
           el("div", { class: "actions" }, submit(t("重置密码"), "secondary")),
         );
-        const setLimit = form(
-          async (d) => {
-            await put(
-              "/v1/admin/users/" + enc(a.id) + "/limits",
-              limitsFromForm(d),
-            );
-            show(t("个人额度已保存。"));
-          },
-          limitsFields(),
-          el("div", { class: "actions" }, submit(t("设置个人额度"), "secondary")),
+        // The quota form opens prefilled with the account's current limits.
+        const setLimit = el(
+          "div",
+          { class: "flow" },
+          note(t("正在读取当前额度…"), "plain"),
         );
+        let limitLoaded = false;
+        const loadLimit = async () => {
+          try {
+            const current = await api(
+              "/v1/admin/users/" + enc(a.id) + "/limits",
+            );
+            setLimit.replaceChildren(
+              form(
+                async (d) => {
+                  await put(
+                    "/v1/admin/users/" + enc(a.id) + "/limits",
+                    limitsFromForm(d),
+                  );
+                  show(t("个人额度已保存。"));
+                },
+                limitsFields(current),
+                el(
+                  "div",
+                  { class: "actions" },
+                  submit(t("设置个人额度"), "secondary"),
+                ),
+              ),
+            );
+          } catch (e) {
+            limitLoaded = false;
+            setLimit.replaceChildren(note(errorText(e), "bad"));
+          }
+        };
+        const openLimit = (e) => {
+          if (!e.currentTarget.open || limitLoaded) return;
+          limitLoaded = true;
+          loadLimit();
+        };
         const roleChip =
           a.role === "admin"
             ? el("span", { class: "chip ok" }, t("实例管理员"))
@@ -2199,7 +2161,12 @@ function buildAccountsTab(users, bs) {
               ),
           ),
           a.username && el("details", {}, el("summary", {}, t("重置密码")), reset),
-          el("details", {}, el("summary", {}, t("替换月度额度")), setLimit),
+          el(
+            "details",
+            { ontoggle: openLimit },
+            el("summary", {}, t("替换月度额度")),
+            setLimit,
+          ),
         );
       }),
     );
@@ -2207,45 +2174,77 @@ function buildAccountsTab(users, bs) {
   searchInput.addEventListener("input", renderUsers);
   renderUsers();
 
-  const groupGrant = form(
-    async (d) => {
-      const id = val(d, "id");
-      await put("/v1/admin/groups/" + enc(id), {
-        name: val(d, "name"),
-        enabled: d.has("enabled"),
-        backends: d.getAll("backends"),
-        limits: limitsFromForm(d),
-      });
-      show(t("群资源分配已保存。"));
-      window.dispatchEvent(new Event("tide-groups"));
-    },
-    el(
-      "div",
-      { class: "field-grid" },
-      field(
-        t("群 ID"),
-        input("id", "text", "", {
-          required: true,
-          pattern: "-[1-9][0-9]*",
-          placeholder: "-100…",
-        }),
-      ),
-      field(t("群名称"), input("name", "text", "", { required: true })),
-    ),
-    check("enabled", t("启用群入口"), true),
-    el(
-      "fieldset",
-      {},
-      el("legend", {}, t("可分配后端")),
+  // The allocation form is prefilled from an existing group, chosen from its
+  // row or by typing its ID, so a replacement starts from the current values.
+  const grantHost = el("div", { class: "flow" });
+  const grantFold = fold(t("创建或替换群分配"), grantHost);
+  const knownGroup = (id) => state.groups.find((g) => g.id === id);
+  function groupGrantForm(g) {
+    const idInput = input("id", "text", g?.id || "", {
+      required: true,
+      pattern: "-[1-9][0-9]*",
+      placeholder: "-100…",
+    });
+    idInput.addEventListener("change", () => {
+      const found = knownGroup(idInput.value.trim());
+      if (found && found !== g) editGrant(found, "name");
+    });
+    return form(
+      async (d) => {
+        const id = val(d, "id");
+        await put("/v1/admin/groups/" + enc(id), {
+          name: val(d, "name"),
+          enabled: d.has("enabled"),
+          backends: d.getAll("backends"),
+          limits: limitsFromForm(d),
+        });
+        show(t("群资源分配已保存。"));
+        window.dispatchEvent(new Event("tide-groups"));
+      },
+      g &&
+        note(t("正在修改「{0}」的现有分配。", g.name || g.id), "plain"),
       el(
         "div",
-        { class: "check-list" },
-        bs.map((b) => check("backends", b.name || b.id, false, b.id)),
+        { class: "field-grid" },
+        field(t("群 ID"), idInput),
+        field(
+          t("群名称"),
+          input("name", "text", g?.name || "", { required: true }),
+        ),
       ),
-    ),
-    limitsFields(),
-    el("div", { class: "actions" }, submit(t("保存分配"), "primary", "save")),
-  );
+      check("enabled", t("启用群入口"), g ? g.enabled : true),
+      el(
+        "fieldset",
+        {},
+        el("legend", {}, t("可分配后端")),
+        el(
+          "div",
+          { class: "check-list" },
+          bs.map((b) =>
+            check(
+              "backends",
+              b.name || b.id,
+              !!g?.backends?.includes(b.id),
+              b.id,
+            ),
+          ),
+        ),
+      ),
+      limitsFields(g?.limits),
+      el(
+        "div",
+        { class: "actions" },
+        submit(t("保存分配"), "primary", "save"),
+        g && btn(t("新建其他群分配"), () => editGrant(null, "id"), "ghost"),
+      ),
+    );
+  }
+  function editGrant(g, focus) {
+    grantHost.replaceChildren(groupGrantForm(g));
+    grantFold.open = true;
+    grantHost.querySelector(`[name="${focus}"]`)?.focus();
+  }
+  grantHost.append(groupGrantForm(null));
 
   return [
     panel(
@@ -2275,11 +2274,20 @@ function buildAccountsTab(users, bs) {
                   { class: "chip" + (g.enabled ? " ok" : "") },
                   g.enabled ? t("已启用") : t("已停用"),
                 ),
+                btn(
+                  t("修改分配"),
+                  () => {
+                    editGrant(g, "name");
+                    grantFold.scrollIntoView({ block: "nearest" });
+                  },
+                  "secondary btn-sm",
+                  "edit",
+                ),
               ),
             ),
           )
         : empty(t("尚未分配群资源。")),
-      fold(t("创建或替换群分配"), groupGrant),
+      grantFold,
     ),
   ];
 }

@@ -321,6 +321,151 @@ async function verifyAgentOnboarding(page) {
     .filter({ hasText: "只在反向后端注册时复制一次" })
     .waitFor();
 }
+// Administrators edit quotas in place; forms open with the current values and
+// a backend quota refusal names the backend and the resource.
+async function verifyQuotaEditing(page) {
+  const base = process.argv[2];
+  const GiB = 1073741824;
+  await page.goto(base + "/#usage");
+  await page.getByRole("heading", { name: "当期额度" }).waitFor();
+  const download = page.locator(".stats .meter").filter({ hasText: "下载流量" });
+  assert.match(await download.innerText(), /不限/);
+  await page.getByRole("button", { name: "编辑额度" }).click();
+  const space = page.locator(".quota-editor").first();
+  assert.equal(await space.getByLabel("月任务数").inputValue(), "-1");
+  assert.equal(await space.getByLabel("月下载额度").inputValue(), "-1");
+  await space.getByLabel("月下载额度").fill("5");
+  await space.getByRole("button", { name: "保存额度" }).click();
+  await page.locator("#notice").filter({ hasText: "额度已保存。" }).waitFor();
+  await page
+    .locator(".stats .meter")
+    .filter({ hasText: "下载流量" })
+    .filter({ hasText: "5 GiB" })
+    .waitFor();
+  await page.reload();
+  await page
+    .locator(".stats .meter")
+    .filter({ hasText: "下载流量" })
+    .filter({ hasText: "5 GiB" })
+    .waitFor();
+  const usage = await page.evaluate(async () => (await fetch("/v1/usage")).json());
+  assert.equal(usage.limits.download_bytes, 5 * GiB);
+  assert.equal(usage.editable, true);
+
+  // The per-backend table shows the space's share and, to administrators, the
+  // backend total; both are editable with prefilled forms.
+  await page.getByRole("heading", { name: "按后端" }).waitFor();
+  assert.equal(
+    await page.getByRole("columnheader", { name: "后端总量已用 / 上限" }).count(),
+    1,
+  );
+  const row = () =>
+    page.locator("tr").filter({ has: page.getByRole("cell", { name: "受控执行点", exact: true }) });
+  await row().getByRole("button", { name: "编辑" }).click();
+  const editor = page.locator(".quota-editor").last();
+  const forms = editor.locator("form");
+  assert.equal(await forms.nth(0).getByLabel("月任务数").inputValue(), "-1");
+  await forms.nth(0).getByLabel("月任务数").fill("7");
+  await forms.nth(0).getByRole("button", { name: "保存本空间额度" }).click();
+  await row().getByRole("cell").nth(1).filter({ hasText: /任务数 \d+ \/ 7/ }).waitFor();
+  // Exhaust the backend total so the next submission is refused.
+  await row().getByRole("button", { name: "编辑" }).click();
+  assert.equal(await forms.nth(0).getByLabel("月任务数").inputValue(), "7");
+  assert.equal(await forms.nth(1).getByLabel("月任务数").inputValue(), "-1");
+  await forms.nth(1).getByLabel("月任务数").fill("0");
+  await forms.nth(1).getByRole("button", { name: "保存后端总量" }).click();
+  await row().getByRole("cell").nth(2).filter({ hasText: /任务数 \d+ \/ 0/ }).waitFor();
+
+  // The account quota form opens with the saved personal quota.
+  await page.goto(base + "/#admin");
+  await page.getByRole("tab", { name: /账号与群组/ }).click();
+  const account = page.locator("details.fold-card").filter({ hasText: "test-admin" });
+  await account.locator("summary").first().click();
+  await account.getByText("替换月度额度").click();
+  const limitForm = account.locator("form").filter({ has: page.getByLabel("月下载额度") });
+  await limitForm.waitFor();
+  assert.equal(await limitForm.getByLabel("月下载额度").inputValue(), "5");
+  assert.equal(await limitForm.getByLabel("流量单位").inputValue(), String(GiB));
+  assert.equal(await limitForm.getByLabel("月任务数").inputValue(), "-1");
+  await limitForm.getByLabel("月下载额度").fill("-1");
+  await limitForm.getByRole("button", { name: "设置个人额度" }).click();
+  await page.locator("#notice").filter({ hasText: "个人额度已保存。" }).waitFor();
+  // The group allocation form opens with the group's current allocation.
+  await page
+    .locator(".list-row")
+    .filter({ hasText: "受控测试群" })
+    .getByRole("button", { name: "修改分配" })
+    .click();
+  const grant = page
+    .locator("details.fold-card")
+    .filter({ hasText: "创建或替换群分配" });
+  assert.equal(await grant.getByLabel("群 ID").inputValue(), "-100321");
+  assert.equal(await grant.getByLabel("群名称").inputValue(), "受控测试群");
+  assert.equal(await grant.getByLabel("月任务数").inputValue(), "2");
+  assert.equal(await grant.getByLabel("月下载额度").inputValue(), "1024");
+  assert.equal(await grant.getByLabel("流量单位").inputValue(), "1");
+  assert(await grant.getByLabel("受控执行点").isChecked());
+  assert(await grant.getByLabel("启用群入口").isChecked());
+  // Typing the ID of an existing group in a blank form fills it too.
+  await grant.getByRole("button", { name: "新建其他群分配" }).click();
+  assert.equal(await grant.getByLabel("月任务数").inputValue(), "-1");
+  await grant.getByLabel("群 ID").fill("-100321");
+  await grant.getByLabel("群 ID").blur();
+  await grant.getByText("正在修改「受控测试群」的现有分配。").waitFor();
+  assert.equal(await grant.getByLabel("月任务数").inputValue(), "2");
+
+  // The confirm step lists each selected backend's remaining quota, and the
+  // refusal names the backend and the resource.
+  await page.goto(base + "/#new");
+  await page.getByRole("heading", { name: "导入测试节点" }).waitFor();
+  await page
+    .getByLabel("订阅或节点配置")
+    .fill("proxies:\n  - {name: quota-node, type: socks5, server: 127.0.0.1, port: 1}");
+  await page.getByRole("button", { name: "解析并预览" }).click();
+  await page.getByRole("heading", { name: "调整检测条件" }).waitFor();
+  for (const box of await page.locator('input[name="backends"]').all())
+    if (await box.isEnabled()) await box.uncheck();
+  await page.getByLabel(/受控执行点/).check();
+  await page.getByRole("button", { name: "轻量连通性检查" }).click();
+  await page.getByRole("button", { name: "检查额度与测试范围" }).click();
+  await page.getByRole("heading", { name: "提交前确认" }).waitFor();
+  await page.getByRole("heading", { name: "各后端剩余额度" }).waitFor();
+  const remaining = page
+    .locator(".backend-remaining tr")
+    .filter({ hasText: "受控执行点" })
+    .locator("td");
+  assert.equal(await remaining.nth(1).innerText(), "0");
+  assert.equal(await remaining.nth(2).innerText(), "不限");
+  await page.getByRole("button", { name: "确认并开始测试" }).click();
+  await page
+    .locator("#notice")
+    .filter({ hasText: "后端「受控执行点」的任务数总额度不足（剩余 0）" })
+    .waitFor();
+  // Restore the backend so later steps can submit to it.
+  const restore = await page.evaluate(async () => {
+    const { put } = await import("/assets/ui.js");
+    await put("/v1/admin/quota", {
+      scope: "*",
+      backend_id: "local-fixture",
+      limits: { tasks: -1, download_bytes: -1, upload_bytes: -1 },
+    });
+    return (await (await fetch("/v1/usage")).json()).backends.find((b) => b.id === "local-fixture");
+  });
+  assert.equal(restore.total_limits.tasks, -1);
+  assert.equal(restore.scope_limits.tasks, 7);
+  // Other refusal kinds name their source as well.
+  const texts = await page.evaluate(async () => {
+    const { friendlyMessage } = await import("/assets/ui.js");
+    const q = (details) => friendlyMessage("insufficient remaining quota for this scope", { code: "quota_exceeded", details });
+    return [
+      q({ limit_kind: "scope_backend", backend_id: "b", backend_name: "东京", resource: "download", remaining: 1048576 }),
+      q({ limit_kind: "scope", resource: "upload", remaining: 0 }),
+    ];
+  });
+  assert.equal(texts[0], "当前空间在后端「东京」上的下载流量额度不足（剩余 1 MiB）。可减少节点、改选其他后端或切换资源空间。");
+  assert.match(texts[1], /^当前空间的上传流量额度不足（剩余 0 B）/);
+}
+
 (async () => {
   const browser = await chromium.launch({
     headless: true,
@@ -477,6 +622,7 @@ async function verifyAgentOnboarding(page) {
     await page.getByRole("heading", { name: "节点观测" }).waitFor();
     await page.setViewportSize({ width: 1360, height: 850 });
     await verifyAgentOnboarding(page);
+    await verifyQuotaEditing(page);
     await page.setViewportSize({ width: 390, height: 844 });
     await openNav(page, "账号设置");
     await page.getByRole("button", { name: "退出当前会话" }).click();
@@ -566,6 +712,16 @@ async function verifyAgentOnboarding(page) {
       async () => await (await fetch("/v1/usage?group_id=-100321")).json(),
     );
     assert.equal(selectedUsage.used.tasks, 1);
+    // Members see their space's per-backend usage without edit controls or
+    // backend totals.
+    assert.equal(selectedUsage.editable, false);
+    assert(selectedUsage.backends.every((b) => !("total_limits" in b)));
+    await openNav(mini, "资源用量");
+    await mini.getByRole("heading", { name: "按后端" }).waitFor();
+    await mini.getByText("受控执行点", { exact: true }).first().waitFor();
+    assert.equal(await mini.getByRole("button", { name: "编辑额度" }).count(), 0);
+    assert.equal(await mini.getByRole("button", { name: "编辑" }).count(), 0);
+    assert.equal(await mini.getByText("后端总量已用 / 上限").count(), 0);
     const comparison = await mini.evaluate(async () => {
       const { compareReports } = await import("/assets/reports.js");
       const result = (id, keys) => ({
@@ -598,7 +754,7 @@ async function verifyAgentOnboarding(page) {
     assert.deepEqual(comparison, ["2 ms", "节点无法唯一匹配"]);
     await second.close();
     console.log(
-      "PASS independent Chrome desktop/mobile: login, task preview and confirm, rule, completed report, usage, account, management, history, reverse backend onboarding, logout; signed Mini App fixture, cross-account denial, group billing, zero-value and ambiguous-node report comparisons",
+      "PASS independent Chrome desktop/mobile: login, task preview and confirm, rule, completed report, usage, account, management, history, reverse backend onboarding, quota editing and backend quota refusal, logout; signed Mini App fixture, cross-account denial, group billing, zero-value and ambiguous-node report comparisons",
     );
   } finally {
     await browser.close();

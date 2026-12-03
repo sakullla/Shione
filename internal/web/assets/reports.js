@@ -37,6 +37,11 @@ import {
   friendlyMessage,
   confirmDialog,
   retentionLabel,
+  put,
+  form,
+  submit,
+  limitsFields,
+  limitsFromForm,
   t,
 } from "./ui.js";
 import { itemLabel } from "./i18n.js";
@@ -560,11 +565,152 @@ export async function usagePage(signal) {
     format(k)(u.remaining?.[k]),
   ]);
   const members = Object.entries(u.members || {});
+  // Administrators edit the viewed space's quotas in place; the server marks
+  // the view editable and rejects writes from anyone else.
+  const group = state.group;
+  const scope = group ? "g:" + group : "u:" + state.account.id;
+  const spaceName = groupLabel(group);
+  const editable = !!u.editable;
+  const quotaBackends = u.backends || [];
+  const showTotals = editable && quotaBackends.some((b) => b.total_limits);
+  const saved = (groupAllocation) => {
+    show(t("额度已保存。"));
+    // A group's overall quota is its allocation, cached in state.groups.
+    if (groupAllocation) window.dispatchEvent(new Event("tide-groups"));
+    else reload();
+  };
+  const closeEditor = (host) => {
+    host.hidden = true;
+    host.replaceChildren();
+  };
+  const editorActions = (label, host) =>
+    el(
+      "div",
+      { class: "actions" },
+      submit(label, "primary", "save"),
+      btn(t("取消"), () => closeEditor(host), "ghost"),
+    );
+  const openEditor = (host, ...nodes) => {
+    host.replaceChildren(...nodes);
+    host.hidden = false;
+    host.scrollIntoView({ block: "nearest" });
+    host.querySelector("input")?.focus();
+  };
+  const spaceEditor = el("div", { class: "quota-editor flow", hidden: true });
+  const editSpace = () =>
+    openEditor(
+      spaceEditor,
+      el("h3", { class: "sub-heading" }, t("编辑「{0}」的月度额度", spaceName)),
+      group &&
+        note(
+          t("群额度即群分配额度；群管理员设置的更严格限制会保留。"),
+          "plain",
+        ),
+      form(
+        async (d) => {
+          await put("/v1/admin/quota", { scope, limits: limitsFromForm(d) });
+          saved(!!group);
+        },
+        limitsFields(
+          (group && state.groups.find((g) => g.id === group)?.limits) ||
+            u.limits,
+        ),
+        editorActions(t("保存额度"), spaceEditor),
+      ),
+    );
+  const backendEditor = el("div", { class: "quota-editor flow", hidden: true });
+  const editBackend = (b) => {
+    const name = b.name || b.id;
+    const write = (key) => async (d) => {
+      await put("/v1/admin/quota", {
+        scope: key,
+        backend_id: b.id,
+        limits: limitsFromForm(d),
+      });
+      saved(false);
+    };
+    openEditor(
+      backendEditor,
+      el(
+        "h3",
+        { class: "sub-heading" },
+        t("「{0}」在后端「{1}」上的额度", spaceName, name),
+      ),
+      form(
+        write(scope),
+        limitsFields(b.scope_limits),
+        editorActions(t("保存本空间额度"), backendEditor),
+      ),
+      el("h3", { class: "sub-heading" }, t("后端「{0}」的总量额度", name)),
+      note(t("后端总量限制所有空间在该后端上的当月合计用量。"), "plain"),
+      form(
+        write("*"),
+        limitsFields(b.total_limits),
+        editorActions(t("保存后端总量"), backendEditor),
+      ),
+    );
+  };
+  const short = [t("任务数"), t("下载"), t("上传")];
+  // lines lists used / limit (and the reservation) of each resource.
+  const lines = (used, reserved, limit) =>
+    el(
+      "span",
+      { class: "quota-lines" },
+      keys.map((k, i) =>
+        el(
+          "span",
+          {},
+          short[i] +
+            " " +
+            format(k)(used?.[k] ?? 0) +
+            " / " +
+            format(k)(limit?.[k] ?? -1) +
+            (reserved?.[k] > 0
+              ? " · " + t("预留") + " " + format(k)(reserved[k])
+              : ""),
+        ),
+      ),
+    );
+  const remainingLines = (r) =>
+    el(
+      "span",
+      { class: "quota-lines" },
+      keys.map((k, i) =>
+        el("span", {}, short[i] + " " + format(k)(r?.[k] ?? -1)),
+      ),
+    );
+  const backendCols = [
+    t("执行后端"),
+    t("本空间已用 / 上限"),
+    showTotals && t("后端总量已用 / 上限"),
+    t("可用"),
+    editable && t("操作"),
+  ].filter(Boolean);
+  const backendRows = quotaBackends.map((b) =>
+    [
+      b.name || b.id,
+      lines(b.scope_used, b.scope_reserved, b.scope_limits),
+      showTotals && lines(b.total_used, b.total_reserved, b.total_limits),
+      remainingLines(b.remaining),
+      editable &&
+        btn(
+          t("编辑"),
+          () => editBackend(b),
+          "secondary btn-sm",
+          "edit",
+        ),
+    ].filter((v) => v !== false),
+  );
   return [
     head(t("资源用量"), [icon("layers"), groupLabel(state.group)]),
     panel(
       null,
-      sectionHead([t("当期额度"), "usage"], (u.period || "") + " · UTC"),
+      sectionHead(
+        [t("当期额度"), "usage"],
+        (u.period || "") + " · UTC",
+        editable &&
+          btn(t("编辑额度"), editSpace, "secondary btn-sm", "edit"),
+      ),
       el(
         "div",
         { class: "stats" },
@@ -606,7 +752,18 @@ export async function usagePage(signal) {
           { nowrap: [0] },
         ),
       ),
+      spaceEditor,
     ),
+    quotaBackends.length > 0 &&
+      panel(
+        null,
+        sectionHead(
+          [t("按后端"), "server"],
+          t("本空间在各执行后端上的当月用量。可用为本空间额度与后端总量共同限制后的剩余。"),
+        ),
+        table(backendCols, backendRows, { nowrap: [0] }),
+        backendEditor,
+      ),
     members.length > 0 &&
       panel(
         null,

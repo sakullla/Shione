@@ -3440,6 +3440,24 @@ form.quick-launch input[type="text"],
   font-weight: 650;
   color: var(--ink);
 }
+/* Per-backend quota cells list one resource per line. */
+.quota-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.quota-editor {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.backend-remaining {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 14px 0;
+}
 .code-block {
   margin: 0;
   padding: 14px 16px;
