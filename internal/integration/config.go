@@ -473,6 +473,8 @@ func (c Config) Validate() error {
 		seen[id] = true
 		switch model.BackendKind(backend.Kind) {
 		case model.BackendLocal, model.BackendRemote, model.BackendMiaoSpeed:
+		case model.BackendAgent:
+			return fmt.Errorf("backend %q: agent backends join with an enrollment code and cannot be configured", id)
 		default:
 			return fmt.Errorf("backend %q has unknown kind %q", id, backend.Kind)
 		}

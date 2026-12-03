@@ -8,8 +8,10 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -19,16 +21,87 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tideecho/tideecho/internal/agent"
 	"github.com/tideecho/tideecho/internal/buildinfo"
 	"github.com/tideecho/tideecho/internal/compat"
 	"github.com/tideecho/tideecho/internal/control"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/integration"
 	"github.com/tideecho/tideecho/internal/nodes"
+	"github.com/tideecho/tideecho/internal/worker"
 	"golang.org/x/term"
 )
 
+const agentUsage = `usage:
+  shione agent enroll --server URL --code CODE [--data-dir DIR]
+  shione agent run [--data-dir DIR] [--server URL --code CODE]
+
+Environment: SHIONE_AGENT_SERVER, SHIONE_AGENT_CODE and SHIONE_DATA_DIR
+provide the same values. Exit status 78 means the code or credential was
+refused and the join command must be generated again.
+`
+
+// runAgent implements the reverse-connected backend subcommands and returns
+// the process exit status.
+func runAgent(args []string) int {
+	if len(args) == 0 || (args[0] != "enroll" && args[0] != "run") {
+		fmt.Fprint(os.Stderr, agentUsage)
+		return 2
+	}
+	command := args[0]
+	fs := flag.NewFlagSet("agent "+command, flag.ContinueOnError)
+	fs.Usage = func() { fmt.Fprint(os.Stderr, agentUsage) }
+	dataDir := fs.String("data-dir", envOr("SHIONE_DATA_DIR", "data"), "agent data directory")
+	server := fs.String("server", os.Getenv("SHIONE_AGENT_SERVER"), "control service URL")
+	code := fs.String("code", os.Getenv("SHIONE_AGENT_CODE"), "one-time enrollment code")
+	if err := fs.Parse(args[1:]); err != nil {
+		return 2
+	}
+	opts := agent.Options{
+		DataDir:       strings.TrimSpace(*dataDir),
+		Server:        *server,
+		Code:          *code,
+		Log:           os.Stderr,
+		WorkerHandler: func(exec worker.Executor) http.Handler { return integration.NewWorkerServer(exec, "") },
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	var err error
+	if command == "enroll" {
+		if strings.TrimSpace(opts.Server) == "" || strings.TrimSpace(opts.Code) == "" {
+			if st, _, loadErr := agent.LoadState(opts.DataDir); loadErr != nil || !st.Enrolled() {
+				fmt.Fprint(os.Stderr, agentUsage)
+				return 2
+			}
+		}
+		_, err = agent.Enroll(ctx, opts)
+	} else {
+		err = agent.Run(ctx, opts)
+	}
+	var rejected *agent.RejectedError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &rejected), errors.Is(err, agent.ErrRevoked):
+		fmt.Fprintf(os.Stderr, "shione agent: %v\n", err)
+		return agent.ExitRevoked
+	default:
+		fmt.Fprintf(os.Stderr, "shione agent: %v\n", err)
+		return 1
+	}
+}
+
+func envOr(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "agent" {
+		os.Exit(runAgent(os.Args[2:]))
+	}
 	configPath := flag.String("config", "", "path to the YAML configuration file")
 	role := flag.String("role", "", "override the configured role: control, backend or standalone")
 	check := flag.Bool("check-config", false, "validate the configuration and exit")
@@ -172,7 +245,7 @@ func printVersion() {
 		"engine":       engine.Version,
 		"compat":       compat.ReferenceMiaoSpeedVersion,
 		"upstream":     nodes.UpstreamModule + "@" + nodes.UpstreamVersion,
-		"capabilities": "control, backend, standalone, substore, telegram, web, mini-app, forward-wss-miaospeed",
+		"capabilities": "control, backend, standalone, agent, substore, telegram, web, mini-app, forward-wss-miaospeed",
 	}
 	encoded, _ := json.MarshalIndent(info, "", "  ")
 	fmt.Fprintln(os.Stdout, string(encoded))

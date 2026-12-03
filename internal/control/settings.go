@@ -376,11 +376,18 @@ func (c *Controller) hasAnyTargets() bool {
 		return false
 	}
 	for _, b := range backends {
-		if len(b.Targets) > 0 || b.Kind == model.BackendRemote || b.Kind == model.BackendMiaoSpeed {
+		if backendHasTargets(b) {
 			return true
 		}
 	}
 	return false
+}
+
+// backendHasTargets reports whether a backend can run target-based items.
+// Remote and koipy backends keep their targets themselves; local and agent
+// backends use the targets stored here (pushed to the agent over its tunnel).
+func backendHasTargets(b Backend) bool {
+	return len(b.Targets) > 0 || b.Kind == model.BackendRemote || b.Kind == model.BackendMiaoSpeed
 }
 
 // SystemInfo returns lightweight workspace readiness and retention info for any signed-in user.
@@ -398,7 +405,7 @@ func (c *Controller) SystemInfo(ctx context.Context, actor string) (SystemInfoVi
 		if b.State == model.BackendOnline {
 			online++
 		}
-		if len(b.Targets) > 0 || b.Kind == model.BackendRemote || b.Kind == model.BackendMiaoSpeed {
+		if backendHasTargets(b) {
 			hasTargets = true
 		}
 	}
@@ -819,9 +826,12 @@ func (c *Controller) DeleteBackend(ctx context.Context, actor, id string) error 
 	}
 	c.configMu.Lock()
 	defer c.configMu.Unlock()
-	if err := c.store.execAdminChange(c.now(), actor, "backend.delete", id, "DELETE FROM backends WHERE id=?", id); err != nil {
+	// An agent's credential goes with its backend in the same transaction, so a
+	// reconnect after deletion is refused with credential_revoked.
+	if err := c.deleteBackendRecord(ctx, actor, id); err != nil {
 		return err
 	}
+	c.agents.disconnect(id)
 	c.retireExecutor(id)
 	tokens, err := c.LoadStoredRemoteTokens(ctx)
 	if err == nil {
@@ -837,6 +847,26 @@ func (c *Controller) DeleteBackend(ctx context.Context, actor, id string) error 
 		}
 	}
 	return nil
+}
+
+func (c *Controller) deleteBackendRecord(ctx context.Context, actor, id string) error {
+	tx, err := c.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "DELETE FROM backends WHERE id=?", id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM agent_credentials WHERE backend_id=?", id); err != nil {
+		return err
+	}
+	if actor != "" {
+		if err = auditIdentity(tx, c.now().UnixNano(), actor, "", "backend.delete", id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // BackendProbeResult reports live connectivity and capability check results.

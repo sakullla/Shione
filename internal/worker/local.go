@@ -87,6 +87,26 @@ func NewLocalExecutor(opts LocalOptions) *LocalExecutor {
 
 var _ Executor = (*LocalExecutor)(nil)
 
+// SetTargets replaces the detection targets and, when positive, the default
+// node concurrency used by attempts admitted from now on. Attempts already
+// running keep the snapshot taken when they were admitted. A reverse-connected
+// agent receives these values from the control service at run time.
+func (e *LocalExecutor) SetTargets(targets []engine.Target, maxConcurrentNodes int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.opts.Targets = append([]engine.Target(nil), targets...)
+	if maxConcurrentNodes > 0 {
+		e.opts.MaxConcurrentNodes = maxConcurrentNodes
+	}
+}
+
+// Targets returns the detection targets new attempts will use.
+func (e *LocalExecutor) Targets() []engine.Target {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]engine.Target(nil), e.opts.Targets...)
+}
+
 // execute performs the admitted attempt through the engine.
 func (e *LocalExecutor) execute(ctx context.Context, req ExecRequest, progress *localAttempt) ExecResult {
 	result := ExecResult{TaskID: req.TaskID, BackendID: req.BackendID, Attempt: req.Attempt}
@@ -102,7 +122,7 @@ func (e *LocalExecutor) execute(ctx context.Context, req ExecRequest, progress *
 
 	concurrency := req.MaxConcurrentNodes
 	if concurrency <= 0 {
-		concurrency = e.opts.MaxConcurrentNodes
+		concurrency = progress.maxNodes
 	}
 	if concurrency <= 0 {
 		concurrency = 1
@@ -170,7 +190,7 @@ func (e *LocalExecutor) runNode(ctx context.Context, req ExecRequest, node model
 		PayloadRead:  progress.recordBytes,
 		Measured:     progress.recordMeasurement,
 		BackendID:    req.BackendID,
-		Targets:      e.opts.Targets,
+		Targets:      progress.targets,
 		Prober:       e.opts.Prober,
 		BaseURL:      e.opts.BaseURL,
 		Clock:        e.opts.Clock,

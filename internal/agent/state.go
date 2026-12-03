@@ -1,0 +1,104 @@
+// Package agent implements the reverse-connected test backend: "shione agent
+// enroll" redeems a one-time code for a long-lived credential, and "shione
+// agent run" dials the control service, serves the worker protocol inside the
+// tunnel and reconnects with exponential backoff. The agent listens on no
+// port.
+package agent
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/tideecho/tideecho/internal/engine"
+)
+
+// StateFile is the agent's persistent identity inside the data directory.
+const StateFile = "agent.json"
+
+// State is the content of agent.json. Credential is a secret; the file is
+// written with mode 0600.
+type State struct {
+	Server             string          `json:"server,omitempty"`
+	BackendID          string          `json:"backend_id,omitempty"`
+	Credential         string          `json:"credential,omitempty"`
+	Targets            []engine.Target `json:"targets,omitempty"`
+	MaxConcurrentNodes int             `json:"max_concurrent_nodes,omitempty"`
+	// Revoked records why the credential was cleared, so a later start can
+	// explain why it stays idle.
+	Revoked string `json:"revoked,omitempty"`
+}
+
+// Enrolled reports whether the state holds a usable identity.
+func (s State) Enrolled() bool {
+	return s.Server != "" && s.BackendID != "" && s.Credential != ""
+}
+
+// LoadState reads agent.json. A missing file returns an empty state and false.
+func LoadState(dir string) (State, bool, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, StateFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return State{}, false, nil
+	}
+	if err != nil {
+		return State{}, false, fmt.Errorf("read agent state: %w", err)
+	}
+	var s State
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return State{}, false, fmt.Errorf("agent state %s is corrupt: %w", filepath.Join(dir, StateFile), err)
+	}
+	return s, true, nil
+}
+
+// SaveState atomically replaces agent.json with mode 0600.
+func SaveState(dir string, s State) error {
+	raw, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".agent-*.json")
+	if err != nil {
+		return fmt.Errorf("write agent state: %w", err)
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write agent state: %w", err)
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write agent state: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write agent state: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("write agent state: %w", err)
+	}
+	if err := os.Rename(name, filepath.Join(dir, StateFile)); err != nil {
+		return fmt.Errorf("write agent state: %w", err)
+	}
+	return nil
+}
+
+// prepareDataDir creates the data directory and proves it is writable.
+func prepareDataDir(dir string) error {
+	if dir == "" {
+		return errors.New("agent data directory is empty")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("agent data directory %s is not usable: %w", dir, err)
+	}
+	probe, err := os.CreateTemp(dir, ".probe-*")
+	if err != nil {
+		return fmt.Errorf("agent data directory %s is not writable: %w", dir, err)
+	}
+	name := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(name)
+	return nil
+}

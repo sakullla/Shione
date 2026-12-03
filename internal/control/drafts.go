@@ -135,7 +135,9 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 	for _, backend := range p.Backends {
 		items := make(map[string]string, len(p.Selection.Offered))
 		local := model.ItemSelection{}
-		if backend.Kind != model.BackendRemote && backend.State != model.BackendOffline {
+		// Remote and agent backends decide item support themselves.
+		decidesRemotely := backend.Kind == model.BackendRemote || backend.Kind == model.BackendAgent
+		if !decidesRemotely && backend.State != model.BackendOffline {
 			local, _, err = c.buildSelection(ctx, r.Items, []string{backend.ID})
 			if err != nil {
 				return err
@@ -144,7 +146,7 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 		for _, item := range p.Selection.Offered {
 			status := "unavailable"
 			if item.Enabled && backend.State != model.BackendOffline {
-				if backend.Kind == model.BackendRemote {
+				if decidesRemotely {
 					status = "unknown"
 				} else if offered, ok := local.Item(item.ID); ok && offered.Enabled {
 					status = "available"

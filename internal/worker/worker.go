@@ -132,6 +132,14 @@ type ExecStatus struct {
 	UpdatedAt time.Time      `json:"updated_at"`
 }
 
+// AgentConfig is the deployment configuration the control service pushes to a
+// reverse-connected agent with PUT /agent/config. Targets belong to the
+// backend, not to a task, so they travel separately from ExecRequest.
+type AgentConfig struct {
+	Targets            []engine.Target `json:"targets"`
+	MaxConcurrentNodes int             `json:"max_concurrent_nodes,omitempty"`
+}
+
 // Capabilities reports the execution guarantees available on a backend.
 type Capabilities struct {
 	JournalID    string `json:"journal_id,omitempty"`

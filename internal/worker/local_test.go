@@ -303,3 +303,61 @@ func TestLocalExecutorRecordsNodeSetupFailurePerItem(t *testing.T) {
 		}
 	}
 }
+
+// gatedPathFactory holds every Build until gate is closed.
+type gatedPathFactory struct{ gate chan struct{} }
+
+func (f gatedPathFactory) Build(model.ProxyNode) (engine.NodePath, func() error, error) {
+	<-f.gate
+	return directPath{}, func() error { return nil }, nil
+}
+
+func TestSetTargetsAppliesToLaterAttemptsOnly(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	gate := make(chan struct{})
+	executor := NewLocalExecutor(LocalOptions{BackendID: "agent-1", Paths: gatedPathFactory{gate: gate}})
+	defer executor.Close()
+	req := ExecRequest{
+		TaskID: "task-1", BackendID: "agent-1", Attempt: 1,
+		Nodes:     []model.ProxyNode{{InstanceID: "node-a", Name: "A"}},
+		Selection: latencySelection(engine.ItemTCPPing),
+		Params:    Params{LatencySamples: 1, SingleTimeoutSeconds: 2, TimeoutSeconds: 5},
+	}
+	if _, err := executor.Start(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	target := engine.Target{Purpose: "latency", URL: "http://" + listener.Addr().String()}
+	executor.SetTargets([]engine.Target{target}, 3)
+	if got := executor.Targets(); len(got) != 1 || got[0].URL != target.URL {
+		t.Fatalf("Targets() = %+v", got)
+	}
+	close(gate)
+	first, err := executor.Run(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Measurements) != 1 || first.Measurements[0].Status == model.StatusSuccess {
+		t.Fatalf("attempt admitted before SetTargets used the new targets: %+v", first.Measurements)
+	}
+	req.Attempt = 2
+	second, err := executor.Run(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Measurements) != 1 || second.Measurements[0].Status != model.StatusSuccess {
+		t.Fatalf("attempt after SetTargets = %+v", second.Measurements)
+	}
+}

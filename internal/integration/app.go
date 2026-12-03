@@ -386,6 +386,9 @@ func (a *App) executorFor(backend control.Backend) (worker.Executor, error) {
 			Token:     a.remoteToken(backend.ID),
 			Timeout:   time.Duration(a.cfg.Control.TaskTimeoutSeconds) * time.Second,
 		}), nil
+	case model.BackendAgent:
+		// Requests travel through the agent's own reverse tunnel.
+		return a.ctrl.AgentExecutor(backend.ID, time.Duration(a.cfg.Control.TaskTimeoutSeconds)*time.Second), nil
 	default:
 		return nil, fmt.Errorf("backend %q has unknown kind %q", backend.ID, backend.Kind)
 	}

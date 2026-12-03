@@ -59,6 +59,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.identityRoutes(mux)
 	s.taskRoutes(mux)
+	s.agentRoutes(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
@@ -697,8 +698,14 @@ func writeError(w http.ResponseWriter, err error) {
 			status = http.StatusNotFound
 		case CodeInvalid, CodeItemDisabled:
 			status = http.StatusBadRequest
-		case CodeConflict:
+		case CodeConflict, CodeEnrollmentUsed:
 			status = http.StatusConflict
+		case CodeEnrollmentUnknown, CodeCredentialRevoked:
+			status = http.StatusUnauthorized
+		case CodeEnrollmentExpired, CodeEnrollmentRevoked:
+			status = http.StatusGone
+		case CodeRateLimited:
+			status = http.StatusTooManyRequests
 		}
 	}
 	payload := map[string]any{"error": message, "code": code}

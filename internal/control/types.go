@@ -55,6 +55,11 @@ type Backend struct {
 	Targets            []engine.Target `json:"targets,omitempty"`
 	BaseURL            string          `json:"base_url,omitempty"`
 	MaxConcurrentNodes int             `json:"max_concurrent_nodes,omitempty"`
+	// Version, Platform and Hostname are reported by a reverse-connected agent
+	// when it enrolls or connects. Other kinds leave them empty.
+	Version  string `json:"version,omitempty"`
+	Platform string `json:"platform,omitempty"`
+	Hostname string `json:"hostname,omitempty"`
 }
 
 // BackendInput registers or updates a backend. Kernel is reported by the
@@ -84,6 +89,12 @@ type BackendView struct {
 	Kernel   model.KernelVersion `json:"kernel"`
 	LastSeen time.Time           `json:"last_seen"`
 	Failure  *model.Failure      `json:"failure,omitempty"`
+	// Version and Platform are the agent-reported build and OS/arch.
+	Version  string `json:"version,omitempty"`
+	Platform string `json:"platform,omitempty"`
+	// TargetsMissing marks an agent backend that has no detection targets
+	// configured yet; it can only run items that need no target.
+	TargetsMissing bool `json:"targets_missing,omitempty"`
 }
 
 // Script is a versioned detection script plus its restricted source. Source is
@@ -303,6 +314,15 @@ const (
 	CodeConflict       = "conflict"
 	CodeItemDisabled   = "item_not_available"
 	CodeBackendOffline = "backend_offline"
+
+	// Agent enrollment and connection outcomes. They are distinct so the agent
+	// and the operator can tell why a code or credential was refused.
+	CodeEnrollmentUnknown = "enrollment_unknown"
+	CodeEnrollmentUsed    = "enrollment_used"
+	CodeEnrollmentExpired = "enrollment_expired"
+	CodeEnrollmentRevoked = "enrollment_revoked"
+	CodeCredentialRevoked = "credential_revoked"
+	CodeRateLimited       = "rate_limited"
 )
 
 // RequestError is a stable, redaction-safe API error.

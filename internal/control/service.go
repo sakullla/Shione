@@ -75,6 +75,10 @@ type Controller struct {
 	execMu    sync.Mutex
 	executors map[string]*executorLease
 
+	// agents holds the live reverse tunnels of agent backends.
+	agents        *agentHub
+	enrollLimiter *rateLimiter
+
 	closeErr error
 
 	dispatchMu sync.Mutex
@@ -117,8 +121,15 @@ func New(cfg Config) (*Controller, error) {
 		ephemeralPending: map[string]bool{},
 		queue:            make(chan string, 256),
 		stopCh:           make(chan struct{}),
+		agents:           newAgentHub(),
+		enrollLimiter:    &rateLimiter{limit: enrollLimit, window: enrollWindow},
 	}
 	c.SetIdentityHistoryTransfer(transferTaskHistory)
+	// No tunnel survives a restart: every agent is offline until it dials in.
+	if err := c.resetAgentStates(); err != nil {
+		_ = store.Close()
+		return nil, err
+	}
 	for _, id := range cfg.Admins {
 		id = strings.TrimSpace(id)
 		if id == "" {
@@ -204,6 +215,7 @@ func (c *Controller) Start() {
 func (c *Controller) Close() error {
 	c.stopOnce.Do(func() {
 		close(c.stopCh)
+		c.agents.closeAll()
 		c.wg.Wait()
 		c.execMu.Lock()
 		for _, e := range c.executors {
@@ -346,9 +358,22 @@ func (c *Controller) RegisterBackend(ctx context.Context, actorID string, in Bac
 	if name == "" {
 		name = id
 	}
+	existing, loadErr := c.store.loadBackend(id)
+	if loadErr != nil && !IsCode(loadErr, CodeNotFound) {
+		return Backend{}, loadErr
+	}
+	if loadErr == nil && existing.Kind == model.BackendAgent {
+		if in.Kind != "" && in.Kind != model.BackendAgent {
+			return Backend{}, requestError(CodeInvalid, "the kind of an agent backend cannot be changed")
+		}
+		return c.updateAgentBackendLocked(ctx, actorID, existing, name, in)
+	}
 	kind := in.Kind
 	if kind == "" {
 		kind = model.BackendLocal
+	}
+	if kind == model.BackendAgent {
+		return Backend{}, requestError(CodeInvalid, "agent backends are created by enrollment, not registration")
 	}
 	if kind != model.BackendLocal && kind != model.BackendRemote && kind != model.BackendMiaoSpeed {
 		return Backend{}, requestError(CodeInvalid, "unknown backend kind %q", kind)
@@ -486,6 +511,8 @@ func backendView(b Backend) BackendView {
 	return BackendView{
 		ID: b.ID, Name: b.Name, Kind: b.Kind, State: b.State,
 		Kernel: b.Kernel, LastSeen: b.LastSeen, Failure: redactFailure(b.Failure),
+		Version: b.Version, Platform: b.Platform,
+		TargetsMissing: b.Kind == model.BackendAgent && len(b.Targets) == 0,
 	}
 }
 
@@ -1273,6 +1300,8 @@ func (c *Controller) buildExecutor(backend Backend) (worker.Executor, error) {
 			executor = worker.NewRemoteExecutor(worker.RemoteOptions{
 				BackendID: backend.ID, Endpoint: backend.Address,
 			})
+		case model.BackendAgent:
+			executor = c.AgentExecutor(backend.ID, c.cfg.TaskTimeout)
 		default:
 			err = fmt.Errorf("backend %q has unknown kind %q", backend.ID, backend.Kind)
 		}

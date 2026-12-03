@@ -127,9 +127,14 @@ var (
 	// vmess and legacy ss/ssr links carry credentials inside a base64 payload
 	// that has no userinfo separator.
 	payloadPattern     = regexp.MustCompile(`(?i)\b(vmess|ss|ssr)://[A-Za-z0-9+/=_-]+`)
-	querySecretPattern = regexp.MustCompile(`(?i)(password|passwd|pwd|uuid|psk|private[-_]?key|obfs[-_]?password|auth(?:[-_]?str)?|token|secret|key)=([^&\s"',}]+)`)
+	querySecretPattern = regexp.MustCompile(`(?i)(password|passwd|pwd|uuid|psk|private[-_]?key|obfs[-_]?password|auth(?:[-_]?str)?|token|secret|key|credential|enrollment[-_]?code|code)=([^&\s"',}]+)`)
 	httpPathPattern    = regexp.MustCompile(`(?i)\b(https?://[^/\s"'<>]+)(/[^\s"'<>]*)?`)
-	jsonSecretPattern  = regexp.MustCompile(`(?i)("(?:password|passwd|pwd|uuid|psk|private[-_]?key|obfs[-_]?password|auth|auth-str|token|secret|key)"\s*:\s*")([^"]*)(")`)
+	jsonSecretPattern  = regexp.MustCompile(`(?i)("(?:password|passwd|pwd|uuid|psk|private[-_]?key|obfs[-_]?password|auth|auth-str|token|secret|key|credential|enrollment[-_]?code)"\s*:\s*")([^"]*)(")`)
+	// Agent enrollment codes are recognizable by their prefix wherever they
+	// appear, for example in a pasted command line.
+	enrollmentCodePattern = regexp.MustCompile(`\bshn_[A-Za-z0-9_-]{8,}`)
+	// "Authorization: Bearer|Enrollment <secret>" headers echoed in text.
+	authHeaderPattern = regexp.MustCompile(`(?i)\b(bearer|enrollment)\s+[A-Za-z0-9._~+/=-]{16,}`)
 )
 
 // Redact removes credentials from error and diagnostic text. It is applied to
@@ -157,6 +162,8 @@ func redactOnce(text string) string {
 	out = payloadPattern.ReplaceAllString(out, "${1}://***")
 	out = querySecretPattern.ReplaceAllString(out, "${1}=***")
 	out = jsonSecretPattern.ReplaceAllString(out, "${1}***${3}")
+	out = enrollmentCodePattern.ReplaceAllString(out, "shn_***")
+	out = authHeaderPattern.ReplaceAllString(out, "${1} ***")
 	// Subscription paths often embed a token. Error text must not expose them.
 	out = httpPathPattern.ReplaceAllString(out, "${1}/***")
 	return out
