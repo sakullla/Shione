@@ -984,13 +984,69 @@ export function agentServer(raw) {
   return u.origin + u.pathname.replace(/\/+$/, "");
 }
 
-// agentImageTag pins the agent image to the control build; development or
-// unrecognised builds use the latest stable image.
+// agentImageTag pins the agent image to the control build when it is a
+// published release tag (vX.Y.Z or vX.Y.Z-pre). Development, git-describe
+// (vX.Y.Z-N-gHASH) and dirty builds have no image and use latest.
 export function agentImageTag(version) {
   const v = String(version || "").trim();
-  return v && v !== "dev" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v)
+  return /^v\d+\.\d+\.\d+(-[0-9A-Za-z][0-9A-Za-z.]*)?$/.test(v) &&
+    !/-\d+-g[0-9a-f]{4,}$|dirty/i.test(v) &&
+    v.length <= 64
     ? v
     : "latest";
+}
+
+// The admin API lists backend targets in the snake_case TargetSpec form, but
+// POST /v1/admin/backends decodes engine.Target (Go field names). Without this
+// mapping size_bytes, item_id and http_header would be dropped on save.
+const TARGET_FIELDS = [
+  ["purpose", "Purpose"],
+  ["url", "URL"],
+  ["size_bytes", "SizeBytes"],
+  ["match", "Match"],
+  ["service", "Service"],
+  ["item_id", "ItemID"],
+  ["http_header", "HTTPHeader"],
+];
+export function toBackendTarget(item) {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+  const out = {};
+  for (const [snake, goName] of TARGET_FIELDS) {
+    const v = item[snake] ?? item[goName];
+    if (v !== undefined && v !== null && v !== "") out[goName] = v;
+  }
+  return out;
+}
+
+const backendTargetKey = (x) => {
+  const g = toBackendTarget(x) || {};
+  return [g.Purpose, g.Service, g.ItemID, g.URL]
+    .map((v) => String(v || "").trim().toLowerCase())
+    .join("|");
+};
+
+// mergeBackendTargets appends specs missing from the JSON array in text and
+// returns the new text with the number of targets added.
+export function mergeBackendTargets(text, specs) {
+  let list = [];
+  if (String(text || "").trim()) {
+    try {
+      list = JSON.parse(text);
+    } catch {
+      list = null;
+    }
+    if (!Array.isArray(list)) throw Error(t("检测目标需为 JSON 数组。"));
+  }
+  const seen = new Set(list.map(backendTargetKey));
+  let added = 0;
+  for (const spec of specs) {
+    const key = backendTargetKey(spec);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    list.push({ ...spec });
+    added++;
+  }
+  return { text: list.length ? JSON.stringify(list, null, 2) : "", added };
 }
 
 export function agentCommands(server, code, version) {
@@ -1098,7 +1154,7 @@ function buildAgentEnrollment(signal) {
     const cmd = agentCommands(server, issued.code, issued.version);
     resultHost.replaceChildren(
       note(
-        t("注册码只显示一次，离开或刷新页面后无法再次查看，请立即复制命令。有效期至 {0}，用过一次即失效。", shortDate(issued.expires_at)),
+        t("注册码只显示一次，离开、刷新页面或切换分类后无法再次查看，请立即复制命令。有效期至 {0}，用过一次即失效。", shortDate(issued.expires_at)),
         "warn",
       ),
       commandBlock(t("Docker 命令"), cmd.docker, t("已复制 Docker 命令。")),
@@ -1209,7 +1265,9 @@ function buildAgentEnrollment(signal) {
   return { node, open, refresh };
 }
 
-function buildBackendsTab(backendsList, signal) {
+function buildBackendsTab(backendsList, signal, opts = {}) {
+  const presets = opts.presets || [];
+  const globalTargets = opts.globalTargets || [];
   let editing = null;
   const formHost = el("div", { class: "flow" });
 
@@ -1280,6 +1338,7 @@ function buildBackendsTab(backendsList, signal) {
           }
           if (!Array.isArray(targets))
             throw Error(t("检测目标需为 JSON 数组。"));
+          targets = targets.map(toBackendTarget);
         }
         const id = val(d, "id");
         if (
@@ -1307,7 +1366,9 @@ function buildBackendsTab(backendsList, signal) {
         if (d.has("clear_token")) payload.clear_token = true;
         await post("/v1/admin/backends", payload);
         show(t("后端已保存并生效。"));
-        reload();
+        editing = null;
+        renderForm();
+        await refreshBackends();
       },
       el(
         "div",
@@ -1350,22 +1411,62 @@ function buildBackendsTab(backendsList, signal) {
         baseField,
       ),
       (() => {
+        const area = el(
+          "textarea",
+          {
+            name: "targets",
+            class: "code",
+            rows: 5,
+            spellcheck: false,
+            placeholder:
+              '[{"purpose":"latency","url":"https://your-target.example/ping"}]',
+          },
+          b.targets?.length ? JSON.stringify(b.targets, null, 2) : "",
+        );
+        // Recommended presets (and the global list) can be merged into the
+        // JSON so a reverse backend needs no hand-written targets.
+        const fill = (specs) => {
+          const res = mergeBackendTargets(area.value, specs);
+          area.value = res.text;
+          show(
+            res.added > 0
+              ? t("已填入 {0} 个目标，请保存后端使其生效。", res.added)
+              : t("该模板中的目标已全部在列表中。"),
+          );
+        };
+        const presetBar =
+          (presets.length > 0 || globalTargets.length > 0) &&
+          el(
+            "div",
+            { class: "flow" },
+            el("small", { class: "muted" }, t("可套用推荐目标，填入后可继续编辑：")),
+            el(
+              "div",
+              { class: "actions preset-fill" },
+              presets.length > 0 &&
+                btn(
+                  t("一键填入全部推荐"),
+                  () => fill(presets.flatMap((p) => p.targets || [])),
+                  "secondary btn-sm",
+                  "zap",
+                ),
+              presets.map((p) =>
+                btn(t(p.name), () => fill(p.targets || []), "ghost btn-sm", "plus"),
+              ),
+              globalTargets.length > 0 &&
+                btn(
+                  t("填入全局检测目标"),
+                  () => fill(globalTargets),
+                  "ghost btn-sm",
+                  "target",
+                ),
+            ),
+          );
         const targetsFold = fold(
           agent
             ? t("检测目标 JSON（反向后端需配置后才能执行依赖目标的检测）")
             : t("专属检测目标 JSON（留空则沿用全局检测目标）"),
-          el(
-            "textarea",
-            {
-              name: "targets",
-              class: "code",
-              rows: 5,
-              spellcheck: false,
-              placeholder:
-                '[{"purpose":"latency","url":"https://your-target.example/ping"}]',
-            },
-            b.targets?.length ? JSON.stringify(b.targets, null, 2) : "",
-          ),
+          el("div", { class: "flow" }, presetBar, area),
         );
         if (agent && !b.targets?.length) targetsFold.open = true;
         return targetsFold;
@@ -1405,7 +1506,7 @@ function buildBackendsTab(backendsList, signal) {
           !(new Date(b.last_seen).getFullYear() > 2000)
             ? t("尚未连接")
             : b.state === "online"
-              ? t("已连接，自 {0}", shortDate(b.last_seen))
+              ? t("已连接 · 最近活动 {0}", shortDate(b.last_seen))
               : t("最后连接 {0}", shortDate(b.last_seen)),
           b.version && t("版本 {0}", b.version),
           b.platform,
@@ -1430,7 +1531,7 @@ function buildBackendsTab(backendsList, signal) {
                 "span",
                 {
                   class: "chip warn",
-                  title: t("尚未配置检测目标，只能执行不依赖目标的检测项。请编辑后端补充目标。"),
+                  title: t("尚未配置检测目标，只能执行不依赖目标的检测项。请编辑后端套用推荐目标或手动补充。"),
                 },
                 icon("alert"),
                 t("未配置检测目标"),
@@ -1446,7 +1547,7 @@ function buildBackendsTab(backendsList, signal) {
           const res = await post("/v1/admin/backends/" + enc(b.id) + "/probe");
           if (res.error) show(t("探活失败：{0}", res.error), true);
           else show(t("后端在线 · 响应耗时 {0} ms", res.latency_ms ?? 0));
-          reload();
+          await refreshBackends();
         },
         "secondary btn-sm",
         "activity",
@@ -1480,7 +1581,11 @@ function buildBackendsTab(backendsList, signal) {
             return;
           await del("/v1/admin/backends/" + enc(b.id));
           show(t("后端已删除。"));
-          reload();
+          if (editing?.id === b.id) {
+            editing = null;
+            renderForm();
+          }
+          await refreshBackends();
         },
         "ghost btn-sm",
         "trash",
@@ -1497,6 +1602,16 @@ function buildBackendsTab(backendsList, signal) {
   }
   renderList();
 
+  // Backend changes refresh this tab in place rather than re-rendering the
+  // page, so a one-time install command on screen survives probe/edit/delete.
+  async function refreshBackends() {
+    const res = await api("/v1/admin/backends", { signal });
+    if (!listHost.isConnected) return;
+    backendsList.splice(0, backendsList.length, ...(res?.backends || []));
+    renderList();
+    opts.onCount?.(backendsList.length);
+  }
+
   // Reverse backends go online and offline on their own; poll while this tab
   // is shown so connection state and used codes appear without a reload.
   const timer = setInterval(async () => {
@@ -1506,10 +1621,7 @@ function buildBackendsTab(backendsList, signal) {
     }
     if (document.hidden) return;
     try {
-      const res = await api("/v1/admin/backends", { signal });
-      if (!listHost.isConnected) return;
-      backendsList.splice(0, backendsList.length, ...(res?.backends || []));
-      renderList();
+      await refreshBackends();
       await agentPanel.refresh();
     } catch {}
   }, AGENT_REFRESH_MS);
@@ -2193,7 +2305,14 @@ export async function administration(signal, initialTab = "") {
         nodes = buildTargetsTab(settingsData);
         break;
       case "backends":
-        nodes = buildBackendsTab(bs, signal);
+        nodes = buildBackendsTab(bs, signal, {
+          presets: settingsData.target_presets || [],
+          globalTargets: settingsData.targets || [],
+          onCount: (n) => {
+            const count = tabButtons.get("backends")?.querySelector(".tab-count");
+            if (count) count.textContent = String(n);
+          },
+        });
         break;
       case "telegram":
         nodes = buildTelegramTab(settingsData);

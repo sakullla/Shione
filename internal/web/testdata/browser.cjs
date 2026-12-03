@@ -87,6 +87,12 @@ async function verifyAgentOnboarding(page) {
   const base = process.argv[2];
   await page.goto(base + "/#admin/backends");
   await page.getByRole("heading", { name: "反向后端接入" }).waitFor();
+  // Only published release tags pin the image; other builds use latest.
+  const tags = await page.evaluate(async () => {
+    const { agentImageTag } = await import("/assets/settings.js");
+    return ["v1.2.3", "v1.2.3-rc.1", "dev", "", "v1.2.3-4-gabc1234", "v1.2.3-dirty", "1.2.3", "main"].map(agentImageTag);
+  });
+  assert.deepEqual(tags, ["v1.2.3", "v1.2.3-rc.1", "latest", "latest", "latest", "latest", "latest", "latest"]);
   await page.getByRole("button", { name: "添加反向后端" }).click();
   const server = page.getByLabel("控制端地址");
   assert.equal(await server.inputValue(), new URL(base).origin);
@@ -176,6 +182,13 @@ async function verifyAgentOnboarding(page) {
   );
   assert.equal(view.kind, "agent");
   assert.equal(await row.getByText("未配置检测目标").count(), view.targets_missing ? 1 : 0);
+  // The tab badge follows the polled backend count.
+  const backendCount = (await (await page.request.get(base + "/v1/admin/backends")).json()).backends.length;
+  await page
+    .getByRole("tab", { name: /执行后端/ })
+    .locator(".tab-count")
+    .filter({ hasText: new RegExp("^" + backendCount + "$") })
+    .waitFor();
   // The used code leaves the unused list and its commands are withdrawn.
   assert.equal(await page.locator(".agent-result pre").count(), 0);
   assert.equal(await page.locator(".list-row").filter({ hasText: "有效期至" }).count(), 0);
@@ -191,9 +204,57 @@ async function verifyAgentOnboarding(page) {
     .getByText("未配置检测目标")
     .waitFor();
 
+  // Recommended presets fill the agent's targets without hand-written JSON.
+  await row.getByRole("button", { name: "编辑" }).click();
+  const targetsArea = page.locator("textarea[name=targets]");
+  assert.equal(await targetsArea.inputValue(), "");
+  await page.getByRole("button", { name: "基础连通性与出口归属" }).click();
+  await page.getByRole("button", { name: "一键填入全部推荐" }).click();
+  const filled = JSON.parse(await targetsArea.inputValue());
+  assert.equal(filled.length, 11);
+  assert.equal(new Set(filled.map((x) => x.purpose + x.service + x.url)).size, 11);
+  // Applying the same preset twice adds nothing.
+  await page.getByRole("button", { name: "带宽测速（下载与上传）" }).click();
+  await page.locator("#notice").filter({ hasText: "已全部在列表中" }).waitFor();
+  assert.equal(JSON.parse(await targetsArea.inputValue()).length, 11);
+  const saved = page.waitForResponse(
+    (r) => r.url().endsWith("/v1/admin/backends") && r.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "保存修改" }).click();
+  assert.equal((await saved).status(), 200);
+  await page
+    .locator(".list-row")
+    .filter({ hasText: "家里的执行机" })
+    .getByText("11 个目标")
+    .waitFor();
+  assert.equal(await row.getByText("未配置检测目标").count(), 0);
+  const withTargets = (await (await page.request.get(base + "/v1/admin/backends")).json()).backends.find(
+    (b) => b.id === backendID,
+  );
+  assert(!withTargets.targets_missing);
+  const stored = withTargets.targets || [];
+  assert.equal(stored.length, 11);
+  assert(stored.some((x) => x.purpose === "download" && x.size_bytes === 26214400));
+  assert(stored.some((x) => x.purpose === "service" && x.service === "netflix"));
+  // Editing again round-trips the listed form without losing sizes.
+  await row.getByRole("button", { name: "编辑" }).click();
+  const resaved = page.waitForResponse(
+    (r) => r.url().endsWith("/v1/admin/backends") && r.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "保存修改" }).click();
+  assert.equal((await resaved).status(), 200);
+  const again = (await (await page.request.get(base + "/v1/admin/backends")).json()).backends.find(
+    (b) => b.id === backendID,
+  );
+  assert.deepEqual(again.targets, stored);
+
   await page.getByRole("button", { name: "添加反向后端" }).click();
   await page.getByLabel("控制端地址").fill("https://shione.example");
   await generate("待撤销的码", "1");
+  // In-page backend actions keep the one-time command on screen.
+  await row.getByRole("button", { name: "探活" }).click();
+  await page.locator("#notice").filter({ hasText: /探活失败|后端在线/ }).waitFor();
+  assert.equal(await page.locator(".agent-result pre").count(), 2);
   const revocable = page.locator(".list-row").filter({ hasText: "待撤销的码" });
   await revocable.getByRole("button", { name: "撤销" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "确认撤销" }).click();
