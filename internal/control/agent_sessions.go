@@ -48,15 +48,27 @@ type agentSession struct {
 	cancel    context.CancelFunc
 	done      chan struct{}
 	once      sync.Once
+	// pushMu serializes configuration pushes. Each push reads the stored
+	// backend while holding it, so the last push to arrive carries the
+	// latest saved targets.
+	pushMu sync.Mutex
 }
 
 func (s *agentSession) close() {
 	s.once.Do(func() {
 		close(s.done)
-		_ = s.cc.Close()
-		_ = s.conn.Close()
-		_ = s.ws.CloseNow()
-		s.cancel()
+		if s.cc != nil {
+			_ = s.cc.Close()
+		}
+		if s.conn != nil {
+			_ = s.conn.Close()
+		}
+		if s.ws != nil {
+			_ = s.ws.CloseNow()
+		}
+		if s.cancel != nil {
+			s.cancel()
+		}
 	})
 }
 
@@ -196,7 +208,16 @@ func (c *Controller) pushAgentConfig(ctx context.Context, id string) error {
 	if s == nil {
 		return nil
 	}
-	backend, err := c.store.loadBackend(id)
+	return c.pushLatestConfig(ctx, s)
+}
+
+// pushLatestConfig reads the stored backend and sends it while holding the
+// session's push lock. Pushes therefore arrive in order and the last one
+// always reflects the latest save, whatever order the triggers ran in.
+func (c *Controller) pushLatestConfig(ctx context.Context, s *agentSession) error {
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	backend, err := c.store.loadBackend(s.backendID)
 	if err != nil {
 		return err
 	}
@@ -204,6 +225,9 @@ func (c *Controller) pushAgentConfig(ctx context.Context, id string) error {
 }
 
 func (s *agentSession) pushConfig(ctx context.Context, backend Backend) error {
+	if s.cc == nil {
+		return errAgentNotConnected
+	}
 	body, err := json.Marshal(worker.AgentConfig{Targets: backend.Targets, MaxConcurrentNodes: backend.MaxConcurrentNodes})
 	if err != nil {
 		return err
@@ -269,14 +293,7 @@ func (c *Controller) serveAgentConnect(w http.ResponseWriter, r *http.Request) {
 	if old != nil {
 		old.close()
 	}
-	// Deliver the configuration before the backend is offered for dispatch.
-	pushCtx, pushCancel := context.WithTimeout(ctx, 15*time.Second)
-	err = s.pushConfig(pushCtx, backend)
-	pushCancel()
-	var rejected *agentConfigRejected
-	if err == nil || errors.As(err, &rejected) {
-		// An agent that refuses the targets still runs target-free items.
-		c.setAgentConnected(backend.ID, true, clipText(r.Header.Get(AgentVersionHeader), 64))
+	if c.activateAgentSession(ctx, s, clipText(r.Header.Get(AgentVersionHeader), 64)) {
 		go s.keepAlive(ctx)
 		select {
 		case <-s.done:
@@ -285,8 +302,26 @@ func (c *Controller) serveAgentConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	s.close()
 	if c.agents.detach(s) {
-		c.setAgentConnected(backend.ID, false, "")
+		c.setAgentConnected(backend.ID, s, false, "")
 	}
+}
+
+// activateAgentSession runs after the session is attached. It delivers the
+// configuration stored now (not the snapshot read during authentication, so
+// a save in between is not lost) before the backend is offered for dispatch,
+// then marks the backend online. It reports false when the session must end:
+// the push failed, or the backend was deleted after authentication.
+func (c *Controller) activateAgentSession(ctx context.Context, s *agentSession, version string) bool {
+	pushCtx, pushCancel := context.WithTimeout(ctx, 15*time.Second)
+	err := c.pushLatestConfig(pushCtx, s)
+	pushCancel()
+	var rejected *agentConfigRejected
+	if err != nil && !errors.As(err, &rejected) {
+		// A deleted backend fails the load; a dead tunnel fails the push.
+		return false
+	}
+	// An agent that refuses the targets still runs target-free items.
+	return c.setAgentConnected(s.backendID, s, true, version)
 }
 
 func (s *agentSession) keepAlive(ctx context.Context) {

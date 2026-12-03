@@ -393,15 +393,36 @@ func (c *Controller) resetAgentStates() error {
 	return nil
 }
 
-// setAgentConnected records an agent tunnel opening or closing. It is an
-// internal state change, not an administrator heartbeat.
-func (c *Controller) setAgentConnected(id string, connected bool, version string) {
+// setAgentConnected records session s opening or closing. It is an internal
+// state change, not an administrator heartbeat. configMu orders it against
+// DeleteBackend and against other sessions of the same backend:
+//   - online is written only while s is the current session and the backend
+//     and its credential still exist; otherwise s is closed and false is
+//     returned (a delete that raced the connect ends the tunnel here);
+//   - offline is skipped when a newer session is already attached, so a late
+//     close of an old tunnel cannot hide a live reconnect.
+func (c *Controller) setAgentConnected(id string, s *agentSession, connected bool, version string) bool {
 	c.configMu.Lock()
 	defer c.configMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	current := c.agents.get(id)
+	if !connected && current != nil {
+		return false
+	}
+	if connected {
+		if current != s {
+			return false // replaced; the newer session reports itself
+		}
+		var enrolled bool
+		err := c.store.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM agent_credentials WHERE backend_id=?)", id).Scan(&enrolled)
+		if err != nil || !enrolled {
+			s.close()
+			return false
+		}
+	}
 	now := c.now()
-	_ = c.updateBackend(ctx, id, func(b *Backend) {
+	err := c.updateBackend(ctx, id, func(b *Backend) {
 		b.LastSeen = now
 		b.Failure = nil
 		if connected {
@@ -414,4 +435,9 @@ func (c *Controller) setAgentConnected(id string, connected bool, version string
 		b.State = model.BackendOffline
 		b.Failure = &model.Failure{Code: CodeBackendOffline, Owner: model.OwnerBackend, BackendID: id, Message: "agent disconnected"}
 	})
+	if connected && err != nil {
+		s.close()
+		return false
+	}
+	return err == nil
 }

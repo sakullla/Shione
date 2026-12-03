@@ -313,6 +313,73 @@ func projectPayloadSelection(s model.ItemSelection, limit *model.PayloadBytes) (
 }
 
 func (c *Controller) dispatchBackend(ctx context.Context, rec *taskRecord, group Group, bid string, run BackendRun, scripts []engine.ScriptSource, limit *model.PayloadBytes, strict bool) error {
+	if err := c.dispatchBackendOnce(ctx, rec, group, bid, run, scripts, limit, strict); err != nil {
+		return err
+	}
+	return c.settleLostAgentAttempt(ctx, rec.Task.ID, bid)
+}
+
+// isAgentBackend reports whether bid is (or was, before deletion) a
+// reverse-connected agent backend. Enrollment rows outlive the backend.
+func (c *Controller) isAgentBackend(ctx context.Context, bid string) (exists, agent bool, err error) {
+	b, err := c.store.loadBackend(bid)
+	if err == nil {
+		return true, b.Kind == model.BackendAgent, nil
+	}
+	if !IsCode(err, CodeNotFound) {
+		return false, false, err
+	}
+	err = c.store.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM agent_enrollments WHERE used_by_backend=?)", bid).Scan(&agent)
+	return false, agent, err
+}
+
+// settleLostAgentAttempt ends an agent attempt that is still reconciling once
+// its deadline plus AgentAttemptGrace has passed. By then the agent has
+// stopped the attempt itself (it enforces the same deadline), so waiting
+// longer can only leave the task running and its budget reserved forever:
+// the agent stays offline, its backend was deleted, or it came back after a
+// crash and reports the attempt interrupted. The attempt ends with an
+// explicit failure; the last accepted usage receipt stays as recorded and
+// the attempt is never rerun. Remote and local backends keep the existing
+// reconcile-until-reported behaviour.
+func (c *Controller) settleLostAgentAttempt(ctx context.Context, id, bid string) error {
+	runs, err := c.store.loadBackendRuns(id)
+	if err != nil {
+		return err
+	}
+	run := runs[bid]
+	if run.State != RunReconciling || run.Attempt <= 0 {
+		return nil
+	}
+	exists, agent, err := c.isAgentBackend(ctx, bid)
+	if err != nil || !agent {
+		return err
+	}
+	prior, err := c.loadDispatch(ctx, id, bid, run.Attempt)
+	if err != nil {
+		return err
+	}
+	if len(prior.request) > 0 {
+		var req worker.ExecRequest
+		if err := json.Unmarshal(prior.request, &req); err != nil {
+			return err
+		}
+		if !req.Deadline.IsZero() && time.Now().Before(req.Deadline.Add(c.cfg.AgentAttemptGrace)) {
+			return nil
+		}
+	}
+	failure := &model.Failure{Code: "execution_interrupted", Owner: model.OwnerBackend, TaskID: id, BackendID: bid,
+		Message: "the agent did not report this attempt's result before its deadline; it was interrupted and is not rerun"}
+	if !exists {
+		failure.Code, failure.Message = "backend_deleted", "the agent backend was deleted before it reported this attempt's result"
+	} else if b, e := c.store.loadBackend(bid); e == nil && b.State == model.BackendOffline {
+		failure.Code, failure.Message = "backend_disconnected", "the agent stayed disconnected past this attempt's deadline"
+	}
+	_, err = c.ApplyReceipt(ctx, Receipt{TaskID: id, BackendID: bid, Attempt: run.Attempt, Final: true, Failure: failure})
+	return err
+}
+
+func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, group Group, bid string, run BackendRun, scripts []engine.ScriptSource, limit *model.PayloadBytes, strict bool) error {
 	id := rec.Task.ID
 	pending := run.State == RunPending
 	b, err := c.store.loadBackend(bid)

@@ -40,6 +40,11 @@ type Config struct {
 	TaskTimeout time.Duration
 	// MaxAttempts bounds execution retries after a recovery check.
 	MaxAttempts int
+	// AgentAttemptGrace is how long after an attempt's deadline control keeps
+	// waiting for an agent backend that is offline, deleted or reports the
+	// attempt interrupted before it ends the attempt with an explicit failure.
+	// It covers clock skew and the agent's final checkpoint. Default 2 minutes.
+	AgentAttemptGrace time.Duration
 	// ExecutorFor builds the executor for a backend. When nil, local backends
 	// use the in-process engine and remote backends use the HTTP executor.
 	ExecutorFor func(Backend) (worker.Executor, error)
@@ -102,6 +107,9 @@ func New(cfg Config) (*Controller, error) {
 	}
 	if cfg.MaxAttempts <= 0 {
 		cfg.MaxAttempts = 3
+	}
+	if cfg.AgentAttemptGrace <= 0 {
+		cfg.AgentAttemptGrace = 2 * time.Minute
 	}
 	now := cfg.Now
 	if now == nil {

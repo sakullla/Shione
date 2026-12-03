@@ -281,8 +281,10 @@ func (r *runner) applyConfig(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, `{"error":"invalid targets"}`, http.StatusBadRequest)
 		return
 	}
-	r.exec.SetTargets(cfg.Targets, cfg.MaxConcurrentNodes)
+	// The executor and agent.json change together so concurrent pushes cannot
+	// leave them disagreeing.
 	r.mu.Lock()
+	r.exec.SetTargets(cfg.Targets, cfg.MaxConcurrentNodes)
 	r.state.Targets = cfg.Targets
 	if cfg.MaxConcurrentNodes > 0 {
 		r.state.MaxConcurrentNodes = cfg.MaxConcurrentNodes

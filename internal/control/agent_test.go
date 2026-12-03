@@ -3,15 +3,22 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/net/http2"
 
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/importer"
 	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/worker"
 )
 
 func enrollOverHTTP(t *testing.T, base, code string) (int, map[string]string) {
@@ -293,5 +300,444 @@ func TestRedactHidesAgentSecrets(t *testing.T) {
 		if strings.Contains(out, "s3cr3t") || strings.Contains(out, "AbCdEf") {
 			t.Fatalf("Redact(%q) = %q", text, out)
 		}
+	}
+}
+
+// enrollTestAgent creates an agent backend through a real enrollment.
+func enrollTestAgent(t *testing.T, c *Controller) string {
+	id, _ := enrollTestAgentCredential(t, c)
+	return id
+}
+
+func enrollTestAgentCredential(t *testing.T, c *Controller) (string, string) {
+	t.Helper()
+	ctx := context.Background()
+	issued, err := c.CreateAgentEnrollment(ctx, "root", AgentEnrollmentInput{Name: "edge"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.EnrollAgent(ctx, issued.Code, AgentEnrollRequest{Hostname: "edge"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.BackendID, res.Credential
+}
+
+// attachTestSession attaches a session without a tunnel; it is enough for
+// the hub and online-state bookkeeping.
+func attachTestSession(t *testing.T, c *Controller, s *agentSession) {
+	t.Helper()
+	if s.done == nil {
+		s.done = make(chan struct{})
+	}
+	if _, ok := c.agents.attach(s); !ok {
+		t.Fatal("attach refused")
+	}
+	var once sync.Once
+	t.Cleanup(func() {
+		c.agents.detach(s)
+		once.Do(c.agents.active.Done)
+	})
+}
+
+// pipeAgentSession is a session whose HTTP/2 tunnel runs over an in-memory
+// pipe to handler, standing in for the agent side.
+func pipeAgentSession(t *testing.T, id string, handler http.Handler) *agentSession {
+	t.Helper()
+	client, server := net.Pipe()
+	go (&http2.Server{}).ServeConn(server, &http2.ServeConnOpts{Handler: handler})
+	cc, err := (&http2.Transport{}).NewClientConn(client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &agentSession{backendID: id, cc: cc, conn: client, done: make(chan struct{})}
+	t.Cleanup(func() { s.close(); _ = server.Close() })
+	return s
+}
+
+// lostAgentStub is a journal-backed agent worker. Start admits the attempt
+// and reports one usage receipt; Status and Cancel fail while unreachable and
+// otherwise report status.
+type lostAgentStub struct {
+	fakeExecutor
+	mu        sync.Mutex
+	starts    int
+	req       worker.ExecRequest
+	reachable bool
+	status    worker.ExecStatus
+}
+
+func (s *lostAgentStub) Capabilities(context.Context) (worker.Capabilities, error) {
+	return worker.Capabilities{Durable: true, Metered: true, Cancellation: true, JournalID: "agent-journal"}, nil
+}
+func (s *lostAgentStub) BindJournal(id string) (worker.ManagedExecutor, error) {
+	if id != "agent-journal" {
+		return nil, errors.New("changed journal")
+	}
+	return s, nil
+}
+func (s *lostAgentStub) usageReceipt(state worker.ExecState) worker.ExecStatus {
+	return worker.ExecStatus{State: state, Result: &worker.ExecResult{Sequence: 1, Usage: model.PayloadBytes{DownloadBytes: 5}}}
+}
+func (s *lostAgentStub) Start(_ context.Context, req worker.ExecRequest) (worker.ExecStatus, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.starts++
+	s.req = req
+	return s.usageReceipt(worker.ExecRunning), nil
+}
+func (s *lostAgentStub) Status(context.Context, string, string, int) (worker.ExecStatus, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.reachable {
+		return worker.ExecStatus{}, errAgentNotConnected
+	}
+	return s.status, nil
+}
+func (s *lostAgentStub) Cancel(ctx context.Context, task, backend string, attempt int) (worker.ExecStatus, error) {
+	return s.Status(ctx, task, backend, attempt)
+}
+func (s *lostAgentStub) set(reachable bool, status worker.ExecStatus) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reachable, s.status = reachable, status
+}
+func (s *lostAgentStub) snapshot() (int, worker.ExecRequest) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.starts, s.req
+}
+
+type lostAttemptFacts struct {
+	task      model.TaskState
+	run       BackendRun
+	closed    bool
+	uncertain bool
+	usageRows int
+	seq       int64
+	down      int64
+}
+
+func loadLostAttemptFacts(t *testing.T, c *Controller, id, bid string) lostAttemptFacts {
+	t.Helper()
+	var f lostAttemptFacts
+	if err := c.store.db.QueryRow("SELECT state FROM tasks WHERE id=?", id).Scan(&f.task); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := c.store.loadBackendRuns(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.run = runs[bid]
+	if err := c.store.db.QueryRow("SELECT closed,uncertain FROM task_budget WHERE task_id=?", id).Scan(&f.closed, &f.uncertain); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.db.QueryRow("SELECT count(*),coalesce(max(seq),0),coalesce(sum(down),0) FROM attempt_usage WHERE task_id=?", id).Scan(&f.usageRows, &f.seq, &f.down); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// TestLostAgentAttemptEndsWithExplicitFailure covers attempts whose agent
+// can no longer report: the tunnel never returns, the agent crashed and
+// reports the attempt interrupted, or the backend was deleted. Each one stays
+// reconciling until its deadline plus grace, then ends with an explicit
+// failure; the budget is closed, usage is counted once and nothing reruns. A
+// remote backend in the same situation keeps reconciling as before.
+func TestLostAgentAttemptEndsWithExplicitFailure(t *testing.T) {
+	cases := []struct {
+		name   string
+		remote bool
+		cancel bool
+		lose   func(t *testing.T, c *Controller, stub *lostAgentStub, s *agentSession, bid string)
+		code   string
+		final  model.TaskState
+	}{
+		{
+			name: "tunnel never returns",
+			lose: func(t *testing.T, c *Controller, _ *lostAgentStub, s *agentSession, bid string) {
+				s.close()
+				c.agents.detach(s)
+				c.setAgentConnected(bid, s, false, "")
+			},
+			code: "backend_disconnected", final: model.TaskFailed,
+		},
+		{
+			name: "agent crashed and reports interrupted",
+			lose: func(t *testing.T, c *Controller, stub *lostAgentStub, _ *agentSession, _ string) {
+				stub.set(true, stub.usageReceipt(worker.ExecInterrupted))
+			},
+			cancel: true,
+			code:   "execution_interrupted", final: model.TaskCanceled,
+		},
+		{
+			name: "backend deleted mid task",
+			lose: func(t *testing.T, c *Controller, _ *lostAgentStub, s *agentSession, bid string) {
+				if err := c.DeleteBackend(context.Background(), "root", bid); err != nil {
+					t.Fatal(err)
+				}
+				c.agents.detach(s)
+			},
+			code: "backend_deleted", final: model.TaskFailed,
+		},
+		{
+			name:   "remote backend keeps reconciling",
+			remote: true,
+			lose: func(t *testing.T, c *Controller, _ *lostAgentStub, _ *agentSession, bid string) {
+				if err := c.updateBackend(context.Background(), bid, func(b *Backend) { b.State = model.BackendOffline }); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t, false)
+			env.setupUsers("alice")
+			c := env.ctrl
+			ctx := context.Background()
+			c.cfg.TaskTimeout = 600 * time.Millisecond
+			c.cfg.AgentAttemptGrace = 300 * time.Millisecond
+			targets := []engine.Target{{Purpose: "latency", URL: "http://127.0.0.1:9"}, {Purpose: "download", URL: "http://127.0.0.1:9/f", SizeBytes: 1024}}
+			var bid string
+			var session *agentSession
+			if tc.remote {
+				bid = "r1"
+				if _, err := c.RegisterBackend(ctx, "root", BackendInput{ID: bid, Kind: model.BackendRemote, Address: "http://127.0.0.1:19", State: model.BackendOnline, Targets: targets}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				bid = enrollTestAgent(t, c)
+				if _, err := c.RegisterBackend(ctx, "root", BackendInput{ID: bid, Name: "edge", Targets: targets}); err != nil {
+					t.Fatal(err)
+				}
+				session = &agentSession{backendID: bid}
+				attachTestSession(t, c, session)
+				if !c.setAgentConnected(bid, session, true, "v1") {
+					t.Fatal("agent not marked online")
+				}
+			}
+			stub := &lostAgentStub{}
+			env.executors[bid] = stub
+			limit := model.PayloadBytes{DownloadBytes: 64}
+			st, err := c.Submit(ctx, "alice", SubmitRequest{Input: yamlInput(), Items: []string{engine.ItemDownload}, Backends: []string{bid}, PerNodeLimit: &limit})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The attempt is admitted and reports usage, then the tunnel drops.
+			if err = c.DispatchTask(ctx, st.TaskID); err != nil {
+				t.Fatal(err)
+			}
+			tc.lose(t, c, stub, session, bid)
+			if err = c.Recover(ctx); err != nil {
+				t.Fatal(err)
+			}
+			f := loadLostAttemptFacts(t, c, st.TaskID, bid)
+			if f.task.Terminal() || f.run.State != RunReconciling || f.closed || !f.uncertain {
+				t.Fatalf("before the deadline: %+v", f)
+			}
+			if tc.cancel {
+				if _, err = c.Cancel(ctx, "alice", st.TaskID); err != nil {
+					t.Fatal(err)
+				}
+				if f = loadLostAttemptFacts(t, c, st.TaskID, bid); f.task != model.TaskCanceling {
+					t.Fatalf("after cancel: %+v", f)
+				}
+			}
+			_, req := stub.snapshot()
+			time.Sleep(time.Until(req.Deadline.Add(c.cfg.AgentAttemptGrace)) + 50*time.Millisecond)
+			for i := 0; i < 2; i++ {
+				if err = c.Recover(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f = loadLostAttemptFacts(t, c, st.TaskID, bid)
+			starts, _ := stub.snapshot()
+			if starts != 1 || f.usageRows != 1 || f.seq != 1 || f.down != 5 || f.run.Attempt != 1 {
+				t.Fatalf("rerun or usage counted again: starts=%d %+v", starts, f)
+			}
+			usage, err := c.Usage(ctx, "alice", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.remote {
+				if f.task.Terminal() || f.run.State != RunReconciling || !f.uncertain || usage.PendingReconciliation != 1 {
+					t.Fatalf("remote backend behaviour changed: %+v usage=%+v", f, usage)
+				}
+				return
+			}
+			if f.task != tc.final || f.run.State != RunFailed || f.run.Failure == nil || f.run.Failure.Code != tc.code {
+				t.Fatalf("final: task=%s run=%+v failure=%+v", f.task, f.run, f.run.Failure)
+			}
+			if !f.closed || f.uncertain || usage.PendingReconciliation != 0 || usage.Reserved.DownloadBytes != 0 || usage.Used.DownloadBytes != 5 {
+				t.Fatalf("budget not settled: %+v usage=%+v", f, usage)
+			}
+		})
+	}
+}
+
+// TestAgentConfigPushesFollowLatestSave proves that activation delivers the
+// configuration stored at that moment (not the authentication snapshot), that
+// pushes on one session never overlap, and that the last push delivered
+// carries the latest save even when an earlier push stalls on the agent.
+func TestAgentConfigPushesFollowLatestSave(t *testing.T) {
+	env := newTestEnv(t, false)
+	c := env.ctrl
+	ctx := context.Background()
+	bid := enrollTestAgent(t, c)
+	var mu sync.Mutex
+	var received []string
+	inFlight, overlapped := 0, false
+	holding := false
+	held := make(chan struct{})
+	release := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var cfg worker.AgentConfig
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &cfg)
+		url := ""
+		if len(cfg.Targets) > 0 {
+			url = cfg.Targets[0].URL
+		}
+		mu.Lock()
+		received = append(received, url)
+		inFlight++
+		overlapped = overlapped || inFlight > 1
+		hold := holding
+		holding = false
+		mu.Unlock()
+		if hold {
+			close(held)
+			<-release
+		}
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"applied":true}`))
+	})
+	s := pipeAgentSession(t, bid, handler)
+	target := func(name string) []engine.Target {
+		return []engine.Target{{Purpose: "latency", URL: "http://127.0.0.1:9/" + name}}
+	}
+	// Saved after authentication but before the session was attached.
+	if err := c.updateBackend(ctx, bid, func(b *Backend) { b.Targets = target("v1") }); err != nil {
+		t.Fatal(err)
+	}
+	attachTestSession(t, c, s)
+	if !c.activateAgentSession(ctx, s, "v1") {
+		t.Fatal("activation failed")
+	}
+	mu.Lock()
+	if len(received) != 1 || received[0] != "http://127.0.0.1:9/v1" {
+		t.Fatalf("activation push = %v", received)
+	}
+	holding = true
+	mu.Unlock()
+	if b, _ := c.store.loadBackend(bid); b.State != model.BackendOnline {
+		t.Fatalf("state after activation = %s", b.State)
+	}
+	// Two quick saves: the first push stalls on the agent. The second waits
+	// for it instead of racing it, and is delivered last.
+	if _, err := c.RegisterBackend(ctx, "root", BackendInput{ID: bid, Name: "edge", Targets: target("v2")}); err != nil {
+		t.Fatal(err)
+	}
+	<-held
+	if _, err := c.RegisterBackend(ctx, "root", BackendInput{ID: bid, Name: "edge", Targets: target("v3")}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	mu.Lock()
+	during := len(received)
+	mu.Unlock()
+	close(release)
+	if during != 2 {
+		t.Fatalf("a push was sent while another was in flight: %d received", during)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(received) == 3 && received[2] == "http://127.0.0.1:9/v3"
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if overlapped {
+		t.Fatal("pushes overlapped")
+	}
+}
+
+// TestAgentSessionRacingDeleteIsClosed covers a connect that authenticated
+// just before the backend was deleted: DeleteBackend found no session to
+// close, so activation must refuse and close it.
+func TestAgentSessionRacingDeleteIsClosed(t *testing.T) {
+	env := newTestEnv(t, false)
+	c := env.ctrl
+	ctx := context.Background()
+	bid, credential := enrollTestAgentCredential(t, c)
+	// Authentication succeeds, then the backend is deleted before attach.
+	if _, err := c.authenticateAgent(ctx, bid, credential); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DeleteBackend(ctx, "root", bid); err != nil {
+		t.Fatal(err)
+	}
+	s := &agentSession{backendID: bid}
+	attachTestSession(t, c, s)
+	if c.setAgentConnected(bid, s, true, "v1") {
+		t.Fatal("deleted backend was marked online")
+	}
+	select {
+	case <-s.done:
+	default:
+		t.Fatal("session for a deleted backend left open")
+	}
+	if _, err := c.store.loadBackend(bid); !IsCode(err, CodeNotFound) {
+		t.Fatalf("deleted backend recreated: %v", err)
+	}
+}
+
+// TestLateOfflineDoesNotHideReconnect: an old session's close that lands
+// after a new session went online must not mark the backend offline.
+func TestLateOfflineDoesNotHideReconnect(t *testing.T) {
+	env := newTestEnv(t, false)
+	c := env.ctrl
+	bid := enrollTestAgent(t, c)
+	old := &agentSession{backendID: bid}
+	attachTestSession(t, c, old)
+	if !c.setAgentConnected(bid, old, true, "v1") {
+		t.Fatal("old session not online")
+	}
+	old.close()
+	c.agents.detach(old)
+	fresh := &agentSession{backendID: bid}
+	attachTestSession(t, c, fresh)
+	if !c.setAgentConnected(bid, fresh, true, "v2") {
+		t.Fatal("new session not online")
+	}
+	// The old handler's offline write arrives late.
+	c.setAgentConnected(bid, old, false, "")
+	// A replaced session cannot report itself online either.
+	if c.setAgentConnected(bid, old, true, "v1") {
+		t.Fatal("replaced session marked online")
+	}
+	b, err := c.store.loadBackend(bid)
+	if err != nil || b.State != model.BackendOnline || b.Version != "v2" {
+		t.Fatalf("backend after late offline = %+v err=%v", b, err)
+	}
+	fresh.close()
+	c.agents.detach(fresh)
+	c.setAgentConnected(bid, fresh, false, "")
+	if b, _ = c.store.loadBackend(bid); b.State != model.BackendOffline {
+		t.Fatalf("backend after last close = %s", b.State)
+	}
+}
+
+func waitUntil(t *testing.T, timeout time.Duration, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not reached")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

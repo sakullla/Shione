@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/worker"
 )
 
@@ -175,5 +176,40 @@ func TestNormalizeServer(t *testing.T) {
 	}
 	if got, err := NormalizeServer(" https://ctl.example/base/ "); err != nil || got != "https://ctl.example/base" {
 		t.Fatalf("NormalizeServer = %q %v", got, err)
+	}
+}
+
+// TestConcurrentConfigPushesKeepExecutorAndStateInStep: whichever push is
+// applied last, the executor and agent.json hold the same targets.
+func TestConcurrentConfigPushesKeepExecutorAndStateInStep(t *testing.T) {
+	dir := t.TempDir()
+	exec := worker.NewLocalExecutor(worker.LocalOptions{BackendID: "agent-00000003"})
+	defer exec.Close()
+	opts := &Options{DataDir: dir, Log: &bytes.Buffer{}}
+	opts.defaults()
+	r := &runner{opts: opts, exec: exec, state: State{Server: "http://control", BackendID: "agent-00000003", Credential: "c"}}
+	for round := 0; round < 20; round++ {
+		var wg sync.WaitGroup
+		for i := 0; i < 4; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				body, _ := json.Marshal(worker.AgentConfig{Targets: []engine.Target{{Purpose: "latency", URL: "http://127.0.0.1:9/" + string(rune('a'+i))}}, MaxConcurrentNodes: i + 1})
+				rec := httptest.NewRecorder()
+				r.applyConfig(rec, httptest.NewRequest(http.MethodPut, "/agent/config", bytes.NewReader(body)))
+				if rec.Code != http.StatusOK {
+					t.Errorf("apply status = %d", rec.Code)
+				}
+			}(i)
+		}
+		wg.Wait()
+		st, _, err := LoadState(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := exec.Targets()
+		if len(got) != 1 || len(st.Targets) != 1 || got[0].URL != st.Targets[0].URL {
+			t.Fatalf("round %d: executor %+v, agent.json %+v", round, got, st.Targets)
+		}
 	}
 }
