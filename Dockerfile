@@ -4,8 +4,10 @@ COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY cmd ./cmd
 COPY internal ./internal
+ARG VERSION=dev
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/shione ./cmd/tideecho
+    CGO_ENABLED=0 go build -mod=readonly -trimpath \
+    -ldflags="-s -w -X github.com/tideecho/tideecho/internal/buildinfo.Version=${VERSION}" -o /out/shione ./cmd/tideecho
 
 FROM debian:bookworm-slim
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt

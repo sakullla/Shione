@@ -386,9 +386,9 @@ func rollupAndDeleteTaskTx(ctx context.Context, tx *sql.Tx, taskID string) error
 	}
 	if err == nil && period != "" && (started > 0 || up > 0 || down > 0) {
 		if _, err = tx.ExecContext(ctx, `
-			INSERT INTO usage_archive(period, group_id, user_id, tasks, up, down)
-			VALUES(?, ?, ?, ?, ?, ?)
-			ON CONFLICT(period, group_id, user_id) DO UPDATE SET
+			INSERT INTO usage_archive(period, group_id, user_id, backend_id, tasks, up, down)
+			VALUES(?, ?, ?, '', ?, ?, ?)
+			ON CONFLICT(period, group_id, user_id, backend_id) DO UPDATE SET
 				tasks = tasks + excluded.tasks,
 				up = up + excluded.up,
 				down = down + excluded.down`,

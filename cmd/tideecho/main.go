@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tideecho/tideecho/internal/buildinfo"
 	"github.com/tideecho/tideecho/internal/compat"
 	"github.com/tideecho/tideecho/internal/control"
 	"github.com/tideecho/tideecho/internal/engine"
@@ -163,6 +164,7 @@ func createFirstAdmin(cfg integration.Config, username string) error {
 func printVersion() {
 	kernel := nodes.Version()
 	info := map[string]any{
+		"version":      buildinfo.Version,
 		"go":           runtime.Version(),
 		"platform":     runtime.GOOS + "/" + runtime.GOARCH,
 		"cgo_enabled":  cgoEnabled(),

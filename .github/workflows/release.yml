@@ -39,9 +39,10 @@ jobs:
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
         run: |
           binary="$RUNNER_TEMP/tideecho-$GOOS-$GOARCH"
-          go build -mod=readonly -trimpath -ldflags='-s -w' -o "$binary" ./cmd/tideecho
+          go build -mod=readonly -trimpath -ldflags="-s -w -X github.com/tideecho/tideecho/internal/buildinfo.Version=$VERSION" -o "$binary" ./cmd/tideecho
           python3 tools/package_release.py "$binary" "$GOOS" "$GOARCH"
       - uses: actions/upload-artifact@v4
         with:
@@ -77,9 +78,10 @@ jobs:
       - name: Build, test and push the native image
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_REF_NAME-$ARCH"
-          docker build --platform "linux/$ARCH" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+          docker build --platform "linux/$ARCH" --build-arg "VERSION=$GITHUB_REF_NAME" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.version=$GITHUB_REF_NAME" -t "$image" .
           docker run --rm "$image" -config /etc/shione/config.yaml -check-config
+          docker run --rm "$image" -version | grep -F "\"version\": \"$GITHUB_REF_NAME\""
           docker run --rm --entrypoint chromium "$image" --version
           docker push "$image"
 

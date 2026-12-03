@@ -10,6 +10,10 @@ const (
 	BackendLocal     BackendKind = "local"
 	BackendRemote    BackendKind = "remote"
 	BackendMiaoSpeed BackendKind = "miaospeed"
+	// BackendAgent is a backend that dials the control service itself over a
+	// reverse tunnel. It is only created by enrollment, never by manual
+	// registration or YAML configuration.
+	BackendAgent BackendKind = "agent"
 )
 
 // BackendState is the observed reachability of a registered backend.
