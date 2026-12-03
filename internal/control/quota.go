@@ -480,13 +480,18 @@ func (c *Controller) SetQuota(ctx context.Context, admin string, in QuotaInput) 
 }
 
 // followAllocation returns the group policy value after the allocation changes
-// from oldAllocation to newAllocation. An unnarrowed policy value follows the
-// allocation; a narrowed one is kept, capped by the new allocation.
+// from oldAllocation to newAllocation (-1 means unlimited). A value the group
+// admin narrowed (stricter than the old allocation) is kept, capped by the new
+// allocation; any other value follows the new allocation.
 func followAllocation(oldAllocation, policy, newAllocation int64) int64 {
-	if policy == oldAllocation {
+	narrowed := policy >= 0 && (oldAllocation < 0 || policy < oldAllocation)
+	if !narrowed {
 		return newAllocation
 	}
-	return limited(newAllocation, policy)
+	if newAllocation < 0 {
+		return policy
+	}
+	return min(policy, newAllocation)
 }
 
 // existingBackendIDs returns the ids that still name a stored backend, in
