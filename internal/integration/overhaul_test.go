@@ -16,6 +16,7 @@ import (
 	"github.com/tideecho/tideecho/internal/control"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/telegram"
 	"github.com/tideecho/tideecho/internal/worker"
 )
 
@@ -259,5 +260,88 @@ func TestAgentHotSyncReceivesTargetsAndCustomProbes(t *testing.T) {
 	raw, _ := json.Marshal(cat.BackendItems)
 	if !strings.Contains(string(raw), `"service.custom.agent_probe":"available"`) || !strings.Contains(string(raw), `"latency.tcp":"available"`) {
 		t.Fatalf("agent backend items not accurately reported: %s", string(raw))
+	}
+}
+
+func TestTelegramPrivateChatOneStepDirectLaunchToReport(t *testing.T) {
+	ctx := context.Background()
+	proxy := newTestSocks5(t)
+	target := newTestTarget(t)
+	fake := newFakeTelegram(t, "bot-token")
+
+	app, err := Start(ctx, Config{
+		Role:    RoleStandalone,
+		DataDir: t.TempDir(),
+		Control: Control{
+			Listen:       "127.0.0.1:0",
+			Admins:       []string{"3003"},
+			AutoDispatch: boolPtr(true),
+			APIAuth: APIAuth{
+				Mode:   "bearer",
+				Tokens: map[string]string{"bot-direct-token": "3003"},
+			},
+		},
+		Telegram: Telegram{
+			Token:              "bot-token",
+			BaseURL:            fake.server.URL,
+			FileBaseURL:        fake.server.URL + "/file",
+			PollTimeoutSeconds: 1,
+		},
+		Targets: []Target{{Purpose: "latency", URL: target.URL}},
+	})
+	if err != nil {
+		t.Fatalf("start telegram standalone: %v", err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+	bot := app.Bot()
+	if bot == nil {
+		t.Fatal("telegram bot was not started")
+	}
+
+	// Sending raw YAML in private chat performs 1-step direct launch (no /preview or /run needed).
+	if err := bot.HandleUpdate(ctx, telegram.Update{
+		UpdateID: 1,
+		Message: &telegram.Message{
+			From: &telegram.User{ID: 3003},
+			Chat: telegram.Chat{ID: 3003},
+			Text: workingOnlyYAML(proxy.Port()),
+		},
+	}); err != nil {
+		t.Fatalf("handle direct YAML update: %v", err)
+	}
+
+	var taskID string
+	waitFor(t, 10*time.Second, "direct launch creates task", func() bool {
+		jobs, err := app.Controller().Tasks(ctx, "3003")
+		if err != nil || len(jobs) != 1 {
+			return false
+		}
+		taskID = jobs[0].TaskID
+		return true
+	})
+
+	var final model.TaskStatus
+	waitFor(t, 30*time.Second, "direct telegram task completion", func() bool {
+		st, err := app.Controller().Status(ctx, "3003", taskID)
+		if err != nil {
+			return false
+		}
+		final = st
+		return st.State.Terminal()
+	})
+	if final.State != model.TaskCompleted {
+		t.Fatalf("direct telegram task state = %s failure=%+v", final.State, final.Failure)
+	}
+
+	waitFor(t, 10*time.Second, "auto-delivered 2x PNG report", func() bool {
+		return len(fake.photosSnapshot()) > 0
+	})
+	photo := fake.photosSnapshot()[0]
+	imgCfg, err := png.DecodeConfig(bytes.NewReader(photo.Data))
+	if err != nil {
+		t.Fatalf("delivered report is not a valid PNG: %v", err)
+	}
+	if imgCfg.Width < 1000 || imgCfg.Height <= 0 {
+		t.Fatalf("expected 2x HiDPI report dimensions, got %dx%d", imgCfg.Width, imgCfg.Height)
 	}
 }
