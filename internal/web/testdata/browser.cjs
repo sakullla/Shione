@@ -483,14 +483,55 @@ async function verifyUnsavedGuard(page) {
   // A hash route typed or pushed by code is rolled back the same way.
   await page.evaluate(() => (location.hash = "#usage"));
   await dialog.waitFor();
-  assert.equal(new URL(page.url()).hash, "#account");
+  await page.waitForFunction(() => location.hash === "#account");
   await dialog.getByRole("button", { name: "留在此页" }).click();
+  await dialog.waitFor({ state: "detached" });
   assert.equal(await current.inputValue(), "draft-value");
+  await verifyBackWithoutHash(page);
   await openNav(page, "管理");
   await dialog.waitFor();
   await dialog.getByRole("button", { name: "离开" }).click();
   await page.getByRole("tab", { name: /账号与群组/ }).waitFor();
   assert.equal(new URL(page.url()).hash, "#admin");
+}
+// Back to an entry without a hash fires popstate and then hashchange. Staying
+// must keep the typed value and the history entries (one prompt, no
+// re-render); leaving goes back to that entry.
+async function verifyBackWithoutHash(page) {
+  const dialog = page.getByRole("alertdialog").filter({ hasText: "有未保存的修改" });
+  const current = page.getByLabel("当前密码");
+  await page.goto(process.argv[2] + "/");
+  await page.getByRole("heading", { name: "检测工作台" }).waitFor();
+  await openNav(page, "账号设置");
+  await page.getByRole("heading", { name: "登录身份" }).waitFor();
+  await current.fill("probe-value");
+  const depth = await page.evaluate(() => history.length);
+  await page.evaluate(() => history.back());
+  await dialog.waitFor();
+  await page.waitForFunction(() => location.hash === "#account");
+  // Let the trailing hashchange and the rollback events settle.
+  await page.waitForTimeout(300);
+  assert.equal(await dialog.count(), 1);
+  await dialog.getByRole("button", { name: "留在此页" }).click();
+  await dialog.waitFor({ state: "detached" });
+  await page.waitForTimeout(300);
+  assert.equal(new URL(page.url()).hash, "#account");
+  assert.equal(await current.inputValue(), "probe-value");
+  assert.equal(await page.evaluate(() => history.length), depth);
+  // The page that was left is still one step back...
+  await page.evaluate(() => history.back());
+  await dialog.waitFor();
+  await dialog.getByRole("button", { name: "离开" }).click();
+  await page.getByRole("heading", { name: "检测工作台" }).waitFor();
+  const back = new URL(page.url());
+  assert.equal(back.hash, "");
+  assert.equal(back.pathname, "/");
+  // ...and the settings page is still one step forward.
+  await page.evaluate(() => history.forward());
+  await page.getByRole("heading", { name: "登录身份" }).waitFor();
+  assert.equal(new URL(page.url()).hash, "#account");
+  assert.equal(await current.inputValue(), "");
+  await current.fill("draft-value");
 }
 // An expired session shows the login page with a note and returns to the same
 // page after signing in again.

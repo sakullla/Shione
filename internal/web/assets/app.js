@@ -45,6 +45,9 @@ let renderController,
   // URL of the page currently on screen; a navigation the user declines in
   // the unsaved-changes prompt restores it.
   shownURL = location.href,
+  // Session-history position of that page (Navigation API, -1 when absent),
+  // used to undo a declined back/forward without rewriting history.
+  shownIndex = historyIndex(),
   renderFailed = false,
   canManageGroup = false;
 // Placeholder shape per destination while its data loads.
@@ -217,7 +220,7 @@ async function render() {
   let id = key;
   if (state.launch && path !== "new" && path !== "draft") state.launch = null;
   paintNav(path);
-  shownURL = location.href;
+  markShown();
   renderFailed = false;
   const target = $("#content");
   target.setAttribute("aria-busy", "true");
@@ -279,7 +282,7 @@ async function render() {
     }
     if (ac.signal.aborted) return;
     target.replaceChildren(...nodes.filter(Boolean));
-    shownURL = location.href;
+    markShown();
     syncMainButton();
   } catch (e) {
     if (!ac.signal.aborted) {
@@ -578,14 +581,49 @@ document.addEventListener(
 );
 // A navigation that already changed the URL (hash route, back button) is
 // rolled back while the prompt is open and resumed only if the user leaves.
-async function mayLeave() {
-  if (!unsavedForms().length || location.href === shownURL) return true;
-  const next = location.href,
-    nextState = window.history.state;
-  window.history.replaceState(window.history.state, "", shownURL);
-  if (!(await confirmLeave())) return false;
+// One traversal can fire both popstate and hashchange, and undoing it fires
+// them again, so every event goes through navigated(): an event for the page
+// already on screen is ignored, and events arriving while the prompt is open
+// neither render nor open another prompt.
+let leavePrompt = null; // pending unsaved-changes prompt
+function historyIndex() {
+  return window.navigation?.currentEntry?.index ?? -1;
+}
+function markShown() {
+  shownURL = location.href;
+  shownIndex = historyIndex();
+}
+async function navigated(scroll) {
+  const next = location.href;
+  if (next === shownURL || leavePrompt) return;
+  // Leaving clears the dirty marks, so a resumed traversal renders here.
+  if (!unsavedForms().length) {
+    if (scroll) window.scrollTo(0, 0);
+    render();
+    return;
+  }
+  const nextState = window.history.state,
+    index = historyIndex(),
+    // Back/forward with a known position is undone by traversing back, which
+    // keeps both entries; otherwise the new entry is rewritten in place.
+    delta = index >= 0 && shownIndex >= 0 ? index - shownIndex : 0;
+  if (delta) window.history.go(-delta);
+  else window.history.replaceState(window.history.state, "", shownURL);
+  leavePrompt = confirmLeave();
+  let leave;
+  try {
+    leave = await leavePrompt;
+  } finally {
+    leavePrompt = null;
+  }
+  if (!leave) return;
+  if (delta) {
+    window.history.go(delta);
+    return;
+  }
   window.history.replaceState(nextState, "", next);
-  return true;
+  if (scroll) window.scrollTo(0, 0);
+  render();
 }
 window.addEventListener("beforeunload", (event) => {
   if (!state.account || !unsavedForms().length) return;
@@ -602,15 +640,10 @@ $("#content").addEventListener("click", event => {
   window.scrollTo(0,0);
   render();
 });
-window.addEventListener("hashchange", async () => {
-  if (!(await mayLeave())) return;
-  window.scrollTo(0, 0);
-  render();
-});
-window.addEventListener("popstate", async () => {
-  if (location.hash) return;
-  if (!(await mayLeave())) return;
-  render();
+window.addEventListener("hashchange", () => navigated(true));
+window.addEventListener("popstate", () => {
+  // Hash entries are handled by the hashchange that follows.
+  if (!location.hash) navigated(false);
 });
 window.addEventListener("tide-refresh", render);
 window.addEventListener("tide-logout", logout);
