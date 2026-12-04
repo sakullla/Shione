@@ -514,12 +514,20 @@ function buildRetentionTab(settingsData) {
       el("small", {}, desc),
     ),
   );
+  // The policy is unsaved while the selection differs from the stored one, so
+  // leaving this section or page asks first. Tiles are buttons and the custom
+  // days field only counts once its value is valid, so the mark on the editor
+  // form is kept here; errors stay toasts from the save button.
+  let editor = null;
   function syncTiles() {
     for (const tile of tiles) {
       const active = Number(tile.dataset.val) === selectedDays;
       tile.classList.toggle("is-selected", active);
       tile.setAttribute("aria-pressed", String(active));
     }
+    if (!editor) return;
+    if (selectedDays !== ret.days) editor.dataset.dirty = "true";
+    else delete editor.dataset.dirty;
   }
   customInput.addEventListener("input", () => {
     const n = Number(customInput.value);
@@ -536,6 +544,7 @@ function buildRetentionTab(settingsData) {
       const res = await put("/v1/admin/settings/retention", {
         days: selectedDays,
       });
+      if (editor) delete editor.dataset.dirty;
       window.dispatchEvent(new Event("tide-system"));
       const msg =
         res.purged > 0
@@ -579,6 +588,32 @@ function buildRetentionTab(settingsData) {
     "trash",
   );
 
+  // Enter in the custom days field saves, like the button.
+  editor = el(
+    "form",
+    {
+      class: "flow",
+      novalidate: true,
+      onsubmit: (event) => {
+        event.preventDefault();
+        saveBtn.click();
+      },
+    },
+    el("div", { class: "retention-grid" }, tiles),
+    el(
+      "div",
+      { class: "custom-days-row" },
+      el("span", { class: "muted" }, t("或自定义保留天数（1–3650 天）：")),
+      customInput,
+    ),
+    el(
+      "div",
+      { class: "form-footer" },
+      el("div", { class: "actions" }, purgeExpiredBtn, purgeAllBtn),
+      el("div", { class: "actions" }, saveBtn),
+    ),
+  );
+
   return [
     panel(
       null,
@@ -613,19 +648,7 @@ function buildRetentionTab(settingsData) {
         [t("测试记录保留周期"), "sliders"],
         t("默认保留 7 天。调低天数或设为零存留时将自动清理超期的已完成记录。"),
       ),
-      el("div", { class: "retention-grid" }, tiles),
-      el(
-        "div",
-        { class: "custom-days-row" },
-        el("span", { class: "muted" }, t("或自定义保留天数（1–3650 天）：")),
-        customInput,
-      ),
-      el(
-        "div",
-        { class: "form-footer" },
-        el("div", { class: "actions" }, purgeExpiredBtn, purgeAllBtn),
-        el("div", { class: "actions" }, saveBtn),
-      ),
+      editor,
     ),
   ];
 }

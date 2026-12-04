@@ -849,6 +849,34 @@ async function verifyAdminTabs(page) {
   await selected(/测速参数/).waitFor();
   assert(await linked());
   assert.equal(hash(), "#admin/speed");
+  // Retention: a policy other than the stored one is unsaved, whether picked
+  // from a tile or typed as custom days; picking the stored one again is not.
+  const retentionTab = page.getByRole("tab", { name: /留存与隐私/ });
+  await retentionTab.click();
+  await selected(/留存与隐私/).waitFor();
+  const tile = (val) => tabpanel.locator(`.retention-tile[data-val="${val}"]`);
+  const stored = await tabpanel.locator('.retention-tile[aria-pressed="true"]').getAttribute("data-val");
+  const other = await tabpanel.locator('.retention-tile[aria-pressed="false"]').first().getAttribute("data-val");
+  await tile(other).click();
+  await page.getByRole("tab", { name: /测速参数/ }).click();
+  await dialog.waitFor();
+  await dialog.getByRole("button", { name: "留在此页" }).click();
+  await dialog.waitFor({ state: "detached" });
+  await selected(/留存与隐私/).waitFor();
+  assert.equal(await tile(other).getAttribute("aria-pressed"), "true");
+  assert.equal(hash(), "#admin/retention");
+  await tile(stored).click();
+  await page.getByRole("tab", { name: /测速参数/ }).click();
+  await selected(/测速参数/).waitFor();
+  assert.equal(await dialog.count(), 0);
+  await retentionTab.click();
+  await selected(/留存与隐私/).waitFor();
+  await tabpanel.locator('[name="custom_days"]').fill(stored === "45" ? "46" : "45");
+  await page.getByRole("tab", { name: /测速参数/ }).click();
+  await dialog.waitFor();
+  await dialog.getByRole("button", { name: "离开" }).click();
+  await selected(/测速参数/).waitFor();
+  assert.equal(hash(), "#admin/speed");
 }
 // Account settings: four blocks, each with a title, a description and its
 // actions last, aligned to the right edge.
