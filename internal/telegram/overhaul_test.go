@@ -1346,3 +1346,87 @@ func TestStandalonePresetAndParamsUsePreferredBackendAfterOneOffRule(t *testing.
 		t.Fatalf("/params after stale backend deletion failed cap check: %q", reply)
 	}
 }
+
+func TestStylePreservesHideColumnsNilVsEmptySlice(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+
+	// Instance default hides "protocol".
+	if _, err := e.ctrl.SaveReportDefaults(ctx, "100", model.ReportPreferences{
+		HideColumns: []string{"protocol"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. User HideColumns is nil (inherit): toggling /style must keep HideColumns == nil
+	//    so reportOptions still inherits instance default ["protocol"].
+	e.send(200, "/style dark")
+	prefs, err := e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prefs.ReportPrefs.HideColumns != nil {
+		t.Fatalf("HideColumns = %#v, want nil (inherit)", prefs.ReportPrefs.HideColumns)
+	}
+	opts, _, _, err := e.bot.reportOptions(ctx, "200", control.TaskResult{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(opts.HideColumns, ",") != "protocol" {
+		t.Fatalf("inherited HideColumns = %v, want [protocol]", opts.HideColumns)
+	}
+
+	// 2. Web sets explicit empty slice []string{} (show all columns, overriding instance default):
+	//    Telegram /style text command and inline callback must preserve non-nil []string{}.
+	prefs.ReportPrefs.HideColumns = []string{}
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", prefs); err != nil {
+		t.Fatal(err)
+	}
+	e.send(200, "/style 1x")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 浅色")
+	prefs, err = e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prefs.ReportPrefs.HideColumns == nil || len(prefs.ReportPrefs.HideColumns) != 0 {
+		t.Fatalf("HideColumns after /style edits = %#v, want non-nil []string{}", prefs.ReportPrefs.HideColumns)
+	}
+	opts, _, _, err = e.bot.reportOptions(ctx, "200", control.TaskResult{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(opts.HideColumns) != 0 {
+		t.Fatalf("explicit show-all HideColumns was clobbered: %v", opts.HideColumns)
+	}
+
+	// 3. Explicit non-empty HideColumns is also preserved across /style edits.
+	prefs.ReportPrefs.HideColumns = []string{"entry"}
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", prefs); err != nil {
+		t.Fatal(err)
+	}
+	e.send(200, "/style sort latency_asc")
+	prefs, err = e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(prefs.ReportPrefs.HideColumns, ",") != "entry" {
+		t.Fatalf("HideColumns after /style sort = %#v, want [entry]", prefs.ReportPrefs.HideColumns)
+	}
+
+	// 4. /style reset clears HideColumns back to nil so instance defaults apply again.
+	e.send(200, "/style reset")
+	prefs, err = e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prefs.ReportPrefs.HideColumns != nil {
+		t.Fatalf("HideColumns after /style reset = %#v, want nil", prefs.ReportPrefs.HideColumns)
+	}
+	opts, _, _, err = e.bot.reportOptions(ctx, "200", control.TaskResult{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(opts.HideColumns, ",") != "protocol" {
+		t.Fatalf("HideColumns after reset = %v, want [protocol]", opts.HideColumns)
+	}
+}
