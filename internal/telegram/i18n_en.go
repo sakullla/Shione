@@ -219,7 +219,8 @@ var enDict = map[string]string{
 	"文件过大：请上传 16 MiB 以内的文件": "File too large: upload 16 MiB or less",
 	"⌛ 入口已过期、已使用或不属于你，请回原话题重新发起":    "⌛ This entry expired, was used or isn't yours; start again in the topic",
 	"⌛ 入口已过期，请回原话题重新发起，或发送 /start":  "⌛ This entry expired; start again in the topic or send /start",
-	"用法：/test 订阅链接，或回复节点消息发送 /test": "Usage: /test <subscription link>, or reply /test to a node message",
+	"用法：/test 订阅链接，或回复节点消息发送 /test":                   "Usage: /test <subscription link>, or reply /test to a node message",
+	"用法：/test [#方案] 订阅链接，或回复节点消息发送 /test [#方案]": "Usage: /test [#preset] <subscription link>, or reply /test [#preset] to a node message",
 	"草稿已取消，请重新发起":                   "Draft canceled; start a new one",
 	"群入口已使用或过期，请在原话题重新发起":           "Group entry used or expired; start again in the topic",
 
@@ -309,13 +310,107 @@ var enDict = map[string]string{
 	"配置文件超过 16 MiB": "Config file exceeds 16 MiB",
 
 	// --- menu & help ---------------------------------------------------------------------
-	"导入节点测试": "Test nodes", "我的任务": "My tasks", "获取报告": "Get report", "常用规则": "Saved rules",
+	"导入节点测试": "Test nodes", "一键直测": "One-step test", "预览微调": "Preview & tune",
+	"快捷方案": "Quick presets", "报告样式": "Report style", "节点筛选": "Node filter", "执行参数": "Run params",
+	"我的任务": "My tasks", "获取报告": "Get report", "常用规则": "Saved rules",
 	"邀请他人提交": "Invite a submitter", "中止任务": "Stop task", "清除草稿": "Clear draft", "主页": "Home",
 	"命令列表": "Commands", "发起测试": "Start a test", "邀请成员提交": "Invite a member", "群组用法": "Group usage",
-	helpZH: `Shione · Commands
-Send a subscription, node links or a config file to start.
 
-/test  import nodes (or reply to a message)
+	// --- overhaul: direct launch, presets, style, grouped items, filters & params --------
+	"汐音\n发送订阅链接、节点链接或配置文件立即开始测试。":       "Shione\nSend a subscription link, node links or a config file to start testing right away.",
+	"新测试\n发送订阅链接、节点链接或配置文件立即开始测试。":      "New test\nSend a subscription link, node links or a config file to start testing right away.",
+	"方案":                                "Preset",
+	"样式":                                "Style",
+	"当前":                                "Current",
+	"主题":                                "Theme",
+	"清晰度":                               "Resolution",
+	"排序":                                "Sort",
+	"IP 脱敏":                             "IP masking",
+	"标题":                                "Title",
+	"页脚":                                "Footer",
+	"开启":                                "On",
+	"关闭":                                "Off",
+	"浅色":                                "Light",
+	"深色":                                "Dark",
+	"2x 高清":                             "2x HiDPI",
+	"1x 标准":                             "1x Standard",
+	"IP 脱敏：开":                           "IP mask: On",
+	"IP 脱敏：关":                           "IP mask: Off",
+	"恢复默认":                              "Reset defaults",
+	"报告样式 · 与网页端同步":                     "Report style · synced with Web",
+	"快捷方案 · 与网页端同步":                     "Quick presets · synced with Web",
+	"发送订阅时将按当前方案一键直测，也可用 /test #方案名 临时指定。": "Sending a subscription launches directly with this preset, or use /test #<preset>.",
+	"极速连通":                              "Fast Check",
+	"全量解锁":                              "Full Unlock",
+	"带宽测速":                              "Speed Test",
+	"全量综合":                              "All Tests",
+	"默认规则 · %s":                         "Default rule · %s",
+	"自定义（%d 项）":                         "Custom (%d tests)",
+	"按原顺序":                              "Original order",
+	"按名称":                               "Name",
+	"延迟升序":                              "Latency asc",
+	"下载降序":                              "Download desc",
+	"上传降序":                              "Upload desc",
+	"解锁数降序":                             "Unlocks desc",
+	"流媒体与 AI":                           "Streaming & AI",
+	"自定义服务":                             "Custom probes",
+	"整类开":                               "Enable all",
+	"整类关":                               "Disable all",
+	"整类全选":                              "Select category",
+	"整类清空":                              "Clear category",
+	"返回分类":                              "Back to categories",
+	"已选 %d/%d":                          "%d/%d selected",
+	"包含正则":                              "Include regex",
+	"排除正则":                              "Exclude regex",
+	"包含正则 /%s/":                         "include /%s/",
+	"排除正则 /%s/":                         "exclude /%s/",
+	"包含正则\n发送保留节点的正则表达式（发送 clear 清除）。":   "Include regex\nSend a regular expression for nodes to keep (send clear to remove).",
+	"排除正则\n发送排除节点的正则表达式（发送 clear 清除）。":   "Exclude regex\nSend a regular expression for nodes to drop (send clear to remove).",
+	"协议":                                "Protocols",
+	"协议 %s":                             "protocols %s",
+	"全部":                                "All",
+	"全部协议":                              "All protocols",
+	"按协议筛选":                             "Filter by protocol",
+	"并发":                                "Concurrency",
+	"默认":                                "default",
+	"（上限 %d）":                           " (max %d)",
+	"⚡ 并发数 %d 超过后端 %s 的上限 %d":           "⚡ Concurrency %d exceeds the %[3]d limit of backend %[2]s",
+	"⚡ 并发数 %d 超过当前策略上限 %d":              "⚡ Concurrency %d exceeds the current policy limit %d",
+	"❌ 不支持的排序方式：%s":                     "❌ Unsupported sort order: %s",
+	"❌ 总超时须为 5–300 秒（0 为默认）":            "❌ Total timeout must be 5–300s (0 for default)",
+	"❌ 单项超时须为 1–60 秒（0 为默认）":            "❌ Per-item timeout must be 1–60s (0 for default)",
+	"❌ 样式设置无效：%s":                       "❌ Invalid style setting: %s",
+	"❌ 筛选正则无效：%s":                       "❌ Invalid filter regex: %s",
+	"❓ 未找到方案：%s · 发送 /preset 查看可用方案":    "❓ Preset not found: %s · send /preset to list presets",
+	"🔴 当前没有可用的在线后端":                     "🔴 No online backend available",
+	"🔴 所选后端离线，请切换在线后端":                  "🔴 Selected backend is offline; switch to an online backend",
+	"🔴 所选后端离线：%s\n请切换在线后端后重试。":          "🔴 Selected backends offline: %s\nSwitch to an online backend and retry.",
+	"⚠️ 部分检测项在当前后端不可用":                  "⚠️ Some selected tests are unavailable on this backend",
+	"⚠️ 以下检测项在当前后端不可用：%s":               "⚠️ Unavailable on this backend: %s",
+	"剔除不可用项并开测":                         "Drop unavailable & start",
+	"轻量检查并开测":                           "Quick check & start",
+	"恢复默认参数并开测":                         "Reset params & start",
+	"切换后端":                              "Switch backend",
+	"已收到节点 · 选择额度\n选定后立即开测，源消息自动删除":     "Nodes received · choose quota\nStarts right away; source message will be deleted",
+	"汐音 · 群组\n/test@%s [#方案]\u3000发起测试\n回复成员 + /invite@%s\u3000邀请提交": "Shione · Groups\n/test@%s [#preset]  start a test\nReply to a member + /invite@%s  invite them to submit",
+	"✅ 已用个人额度开始测试\n进度与报告在私聊查看":          "✅ Started with personal quota\nProgress and report arrive in DM",
+	"前往私聊":                              "Open DM",
+	"🔄 已刷新":                             "🔄 Refreshed",
+	"❌ 暂时无法刷新":                          "❌ Couldn't refresh now",
+	"🔁 已在本话题发起复测":                       "🔁 Retest started in this topic",
+	"❌ 暂时无法发起复测":                        "❌ Couldn't start retest",
+	"❌ 无法复用原任务配置":                       "❌ Can't reuse the original task config",
+	"❌ 复测未启动，请私聊调整":                     "❌ Retest blocked; adjust in DM",
+
+	helpZH: `Shione · Commands
+Send a subscription, node links or a config file to start testing right away.
+
+/test [#preset]  one-step test (or reply to a message)
+/preview  preview and adjust before running
+/preset  switch or set default preset
+/style  report theme / 2x HiDPI / sort order
+/filter  node filter (keywords / regex / protocols)
+/params  run parameters (concurrency / speed / timeouts)
 /tasks  my tasks
 /report  get report
 /rules  saved rules
@@ -324,5 +419,5 @@ Send a subscription, node links or a config file to start.
 /cancel  clear draft
 /start  home
 
-Groups: /test@bot to start · reply to a member with /invite`,
+Groups: /test@bot [#preset] to start · reply to a member with /invite`,
 }

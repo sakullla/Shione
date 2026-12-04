@@ -1,0 +1,786 @@
+package telegram
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/tideecho/tideecho/internal/control"
+	"github.com/tideecho/tideecho/internal/model"
+)
+
+// parsePresetAndInput splits an optional leading "#<preset>" token from
+// command arguments. Input without a leading "#" is returned unchanged.
+func parsePresetAndInput(args string) (preset, rest string) {
+	trimmed := strings.TrimSpace(args)
+	if !strings.HasPrefix(trimmed, "#") {
+		return "", trimmed
+	}
+	idx := strings.IndexAny(trimmed, " \t\r\n")
+	if idx < 0 {
+		return strings.TrimPrefix(trimmed, "#"), ""
+	}
+	return strings.TrimPrefix(trimmed[:idx], "#"), strings.TrimSpace(trimmed[idx+1:])
+}
+
+// updateUserPrefs reads, mutates, and persists the canonical account's shared
+// preferences. If a stale DefaultRuleID was deleted, it clears it and retries.
+func (b *Bot) updateUserPrefs(ctx context.Context, actor string, mutate func(*control.UserPreferences)) error {
+	prefs, err := b.ctrl.GetUserPreferences(ctx, actor)
+	if err != nil {
+		return err
+	}
+	mutate(&prefs)
+	if _, err := b.ctrl.SaveUserPreferences(ctx, actor, prefs); err != nil {
+		if control.IsCode(err, control.CodeNotFound) && prefs.DefaultRuleID != "" {
+			prefs.DefaultRuleID = ""
+			_, err = b.ctrl.SaveUserPreferences(ctx, actor, prefs)
+		}
+		return err
+	}
+	return nil
+}
+
+func (b *Bot) maxConcurrencyFor(ctx context.Context, actor, groupID string, backends []string) (int, string) {
+	cat, err := b.ctrl.Catalog(ctx, actor, groupID, backends)
+	if err != nil {
+		return 0, ""
+	}
+	names := make(map[string]string, len(cat.Backends))
+	for _, view := range cat.Backends {
+		names[view.ID] = view.Name
+	}
+	target := backends
+	if len(target) == 0 {
+		target = cat.DefaultBackends
+	}
+	if len(target) == 0 {
+		for _, view := range cat.Backends {
+			target = append(target, view.ID)
+		}
+	}
+	limit := 0
+	owner := ""
+	for _, id := range target {
+		c := cat.MaxConcurrency[id]
+		if c <= 0 {
+			continue
+		}
+		if limit == 0 || c < limit {
+			limit = c
+			owner = names[id]
+			if owner == "" {
+				owner = id
+			}
+		}
+	}
+	return limit, owner
+}
+
+type resolvedPreset struct {
+	Kind  string // "quick" or "rule"
+	Quick control.QuickPreset
+	Rule  control.Rule
+	Found bool
+}
+
+func resolvePresetToken(cat control.CatalogView, token string) resolvedPreset {
+	t := strings.TrimSpace(token)
+	if t == "" {
+		return resolvedPreset{}
+	}
+	lower := strings.ToLower(t)
+	alias := lower
+	switch lower {
+	case "quick":
+		alias = "fast"
+	case "all":
+		alias = "full"
+	}
+	for _, qp := range cat.QuickPresets {
+		if strings.EqualFold(qp.ID, alias) || strings.EqualFold(qp.Name, t) {
+			return resolvedPreset{Kind: "quick", Quick: qp, Found: true}
+		}
+	}
+	for _, r := range cat.Rules {
+		if strings.EqualFold(r.ID, t) || strings.EqualFold(r.Name, t) || (r.Number > 0 && strconv.FormatInt(r.Number, 10) == t) {
+			return resolvedPreset{Kind: "rule", Rule: r, Found: true}
+		}
+	}
+	return resolvedPreset{}
+}
+
+func filterKnownBackends(ids []string, visible []control.BackendView) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	known := make(map[string]bool, len(visible))
+	for _, b := range visible {
+		known[b.ID] = true
+	}
+	var out []string
+	for _, id := range ids {
+		if known[id] && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func (b *Bot) buildDirectRequest(ctx context.Context, actor, groupID string, input control.InputRequest, presetToken string, l lang) (control.SubmitRequest, control.CatalogView, error) {
+	cat, err := b.ctrl.Catalog(ctx, actor, groupID, nil)
+	if err != nil {
+		return control.SubmitRequest{}, control.CatalogView{}, err
+	}
+	req := control.SubmitRequest{
+		Direct:  true,
+		GroupID: groupID,
+		Input:   input,
+	}
+	prefs := cat.Preferences
+	if presetToken != "" {
+		resolved := resolvePresetToken(cat, presetToken)
+		if !resolved.Found {
+			return control.SubmitRequest{}, cat, errors.New(trf(l, "❓ 未找到方案：%s · 发送 /preset 查看可用方案", presetToken))
+		}
+		if resolved.Kind == "quick" {
+			req.Items = append([]string(nil), resolved.Quick.Items...)
+			req.Filter = prefs.LastFilter
+			p := prefs.LastParams
+			if resolved.Quick.SortBy != "" {
+				p.SortBy = resolved.Quick.SortBy
+			}
+			req.Params = &p
+			if groupID == "" {
+				req.Backends = filterKnownBackends(prefs.LastBackends, cat.Backends)
+			}
+			return req, cat, nil
+		}
+		r := resolved.Rule
+		req.RuleID = r.ID
+		req.Filter = r.Filter
+		req.Items = append([]string(nil), r.Items...)
+		req.Backends = append([]string(nil), r.Backends...)
+		p := r.Params
+		if p.SortBy == "" {
+			p.SortBy = r.SortBy
+		}
+		req.Params = &p
+		req.PerNodeLimit = r.PerNodeLimit
+		return req, cat, nil
+	}
+
+	if groupID == "" && prefs.DefaultRuleID != "" {
+		for _, r := range cat.Rules {
+			if r.ID == prefs.DefaultRuleID {
+				req.RuleID = r.ID
+				req.Filter = r.Filter
+				req.Items = append([]string(nil), r.Items...)
+				req.Backends = append([]string(nil), r.Backends...)
+				p := r.Params
+				if p.SortBy == "" {
+					p.SortBy = r.SortBy
+				}
+				req.Params = &p
+				req.PerNodeLimit = r.PerNodeLimit
+				return req, cat, nil
+			}
+		}
+	}
+
+	req.Filter = prefs.LastFilter
+	p := prefs.LastParams
+	req.Params = &p
+	if groupID == "" {
+		req.Backends = filterKnownBackends(prefs.LastBackends, cat.Backends)
+		if len(prefs.LastItems) > 0 {
+			req.Items = append([]string(nil), prefs.LastItems...)
+		}
+	}
+	return req, cat, nil
+}
+
+func previewFromDiagnostics(diag control.DirectLaunchDiagnostics) control.Preview {
+	return control.Preview{
+		Recognized:   diag.Recognized,
+		Valid:        diag.Valid,
+		Filtered:     diag.Filtered,
+		Failures:     diag.Failures,
+		Invalid:      diag.Invalid,
+		Unavailable:  diag.Unavailable,
+		Restrictions: diag.Restrictions,
+		Warnings:     diag.Warnings,
+		Backends:     diag.Backends,
+	}
+}
+
+func (b *Bot) directBlockHint(l lang, err error) string {
+	var reqErr *control.RequestError
+	if !errors.As(err, &reqErr) {
+		return ""
+	}
+	switch {
+	case reqErr.Code == control.CodeQuotaExceeded:
+		if q, ok := reqErr.Details.(control.QuotaExceeded); ok {
+			return quotaExceededText(l, q)
+		}
+		return tr(l, "💳 额度不足，可减少节点或改做轻量检查")
+	case reqErr.Code == control.CodeBackendOffline:
+		return tr(l, "🔴 所选后端离线，请切换在线后端")
+	case reqErr.Code == control.CodeItemDisabled:
+		return tr(l, "⚠️ 部分检测项在当前后端不可用")
+	}
+	if speed, ok := reqErr.Details.(control.SpeedLimitExceeded); ok {
+		return speedExceededText(l, speed)
+	}
+	if conc, ok := reqErr.Details.(control.ConcurrencyLimitExceeded); ok {
+		return concurrencyExceededText(l, conc)
+	}
+	if diag, ok := reqErr.Details.(control.DirectLaunchDiagnostics); ok && len(diag.Restrictions) > 0 {
+		sep := "；"
+		if l == langEN {
+			sep = "; "
+		}
+		return "⛔ " + strings.Join(summarizeRestrictions(l, diag.Restrictions), sep)
+	}
+	return ""
+}
+
+func (b *Bot) handleDirectInput(ctx context.Context, sess *session, text, preset string) error {
+	if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
+		return err
+	}
+	req, ok := DetectInput(text)
+	if !ok {
+		return b.reply(ctx, sess.ChatID, "📭 输入为空")
+	}
+	return b.directLaunch(ctx, sess, req, preset)
+}
+
+func (b *Bot) handleDirectDocument(ctx context.Context, sess *session, doc *Document, preset string) error {
+	if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
+		return err
+	}
+	if doc.FileSize > 16<<20 {
+		return b.reply(ctx, sess.ChatID, "❌ 文件超过 16 MiB")
+	}
+	file, err := b.client.GetFile(ctx, doc.FileID)
+	if err != nil {
+		return b.replyControlError(ctx, sess.ChatID, err)
+	}
+	data, err := b.client.DownloadFile(ctx, file.FilePath)
+	if err != nil {
+		return b.replyControlError(ctx, sess.ChatID, err)
+	}
+	req := control.InputRequest{Kind: model.InputAuto, Value: string(data), FileName: doc.FileName}
+	return b.directLaunch(ctx, sess, req, preset)
+}
+
+func (b *Bot) directLaunch(ctx context.Context, sess *session, input control.InputRequest, presetToken string) error {
+	b.resetChoice(sess)
+	sess.Input = &input
+	sess.DraftID = ""
+	sess.Revision = 0
+	sess.TaskID = ""
+	req, cat, err := b.buildDirectRequest(ctx, sess.Actor, sess.GroupID, input, presetToken, sess.lang)
+	if err != nil {
+		var reqErr *control.RequestError
+		if errors.As(err, &reqErr) {
+			return b.replyControlError(ctx, sess.ChatID, err)
+		}
+		return b.reply(ctx, sess.ChatID, err.Error())
+	}
+	sess.Offered = append([]model.TestItem(nil), cat.Items...)
+	if len(req.Backends) > 0 {
+		sess.Backends = append([]string(nil), req.Backends...)
+	} else {
+		sess.Backends = append([]string(nil), cat.DefaultBackends...)
+	}
+	if req.Items != nil {
+		sess.Items = append([]string(nil), req.Items...)
+	} else {
+		sess.Items = nil
+	}
+	sess.ItemsKnown = true
+	sess.Filter = req.Filter
+	if req.Params != nil {
+		sess.Params = *req.Params
+	}
+	return b.submitDirectSession(ctx, sess, req)
+}
+
+func (b *Bot) directLaunchWithSession(ctx context.Context, sess *session) error {
+	if sess.Input == nil {
+		return b.reply(ctx, sess.ChatID, msgNoInput)
+	}
+	params := sess.Params
+	req := control.SubmitRequest{
+		Direct:   true,
+		GroupID:  sess.GroupID,
+		Input:    *sess.Input,
+		Filter:   sess.Filter,
+		Items:    effectiveItems(sess),
+		Backends: append([]string(nil), sess.Backends...),
+		Params:   &params,
+	}
+	if !sess.ItemsKnown && len(req.Items) == 0 {
+		req.Items = nil
+	}
+	return b.submitDirectSession(ctx, sess, req)
+}
+
+func (b *Bot) submitDirectSession(ctx context.Context, sess *session, req control.SubmitRequest) error {
+	if err := b.ensureLaunch(ctx, sess); err != nil {
+		return b.reply(ctx, sess.ChatID, err.Error())
+	}
+	req.ContinuationID = sess.Launch
+
+	b.deliveryMu.Lock()
+	if sess.Launch != "" {
+		if sess.editCard > 0 {
+			_, _ = b.db.ExecContext(ctx, `INSERT INTO tg_preview_cards(launch,chat,card) VALUES(?,?,?) ON CONFLICT(launch) DO UPDATE SET chat=excluded.chat,card=excluded.card`, sess.Launch, sess.ChatID, sess.editCard)
+		} else if sess.GroupID == "" {
+			_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_preview_cards WHERE launch=?", sess.Launch)
+		}
+	}
+	status, err := b.ctrl.Submit(ctx, sess.Actor, req)
+	if err != nil {
+		b.deliveryMu.Unlock()
+		return b.handleDirectLaunchFailure(ctx, sess, err)
+	}
+	sess.TaskID = status.TaskID
+	kind := "private"
+	if sess.GroupID != "" {
+		kind = "monitor"
+	}
+	d := delivery{Task: status.TaskID, Chat: sess.ChatID, Kind: kind}
+	var anchor int64
+	_ = b.db.QueryRowContext(ctx, "SELECT card FROM tg_delivery WHERE task=? AND chat=? AND kind=?", d.Task, d.Chat, kind).Scan(&anchor)
+	if anchor > 0 {
+		res, keyErr := b.keys(ctx, sess, b.taskChoices(ctx, status.TaskID, status.State.Terminal(), true))
+		if keyErr != nil {
+			b.deliveryMu.Unlock()
+			return keyErr
+		}
+		body := liveStatus(sess.lang, status, b.now())
+		editErr := b.edit(ctx, d.Chat, anchor, body, res)
+		if editErr == nil {
+			editErr = b.setCard(ctx, d, anchor, body)
+		}
+		b.deliveryMu.Unlock()
+		return editErr
+	}
+	if sess.GroupID == "" {
+		cardErr := b.bindPrivateProgressCard(ctx, sess, status)
+		b.deliveryMu.Unlock()
+		return cardErr
+	}
+	b.deliveryMu.Unlock()
+	res, keyErr := b.keys(ctx, sess, b.taskChoices(ctx, status.TaskID, status.State.Terminal(), true))
+	if keyErr != nil {
+		return keyErr
+	}
+	_, sendErr := b.show(ctx, sess, liveStatus(sess.lang, status, b.now()), res)
+	return sendErr
+}
+
+func (b *Bot) handleDirectLaunchFailure(ctx context.Context, sess *session, err error) error {
+	l := sess.lang
+	var reqErr *control.RequestError
+	if !errors.As(err, &reqErr) {
+		return b.replyControlError(ctx, sess.ChatID, err)
+	}
+	diag, hasDiag := reqErr.Details.(control.DirectLaunchDiagnostics)
+
+	// Zero valid nodes (invalid syntax, unsupported protocol, fetch error):
+	// return actionable guidance without config buttons.
+	if reqErr.Code == control.CodeInvalid && hasDiag && diag.Valid == 0 && diag.Filtered == 0 {
+		return b.reply(ctx, sess.ChatID, formatInputFailure(l, previewFromDiagnostics(diag), nil))
+	}
+
+	// All valid nodes were excluded by filter.
+	if reqErr.Code == control.CodeInvalid && hasDiag && diag.Valid > 0 && diag.Filtered == 0 {
+		text := formatInputFailure(l, previewFromDiagnostics(diag), nil)
+		if f := filterSummary(l, sess.Filter); f != "" {
+			text += "\n" + fact(l, "筛选", f)
+		}
+		return b.card(ctx, sess, text,
+			[]choice{{"清除筛选", "filter-clear", ""}},
+			[]choice{{"筛选节点", "draft-options", ""}, {"预览微调", "preview", ""}},
+		)
+	}
+
+	// All selected backends offline or no online backend in scope.
+	if reqErr.Code == control.CodeBackendOffline {
+		text := tr(l, "🔴 当前没有可用的在线后端")
+		if hasDiag && len(diag.Offline) > 0 {
+			var names []string
+			for _, view := range diag.Backends {
+				if slices.Contains(diag.Offline, view.ID) {
+					names = append(names, view.Name)
+				}
+			}
+			if len(names) > 0 {
+				text = trf(l, "🔴 所选后端离线：%s\n请切换在线后端后重试。", listJoin(l, names))
+			}
+		}
+		if hasDiag && len(diag.Backends) > 0 {
+			return b.card(ctx, sess, text,
+				[]choice{{"切换后端", "backends", ""}, {"预览微调", "preview", ""}},
+			)
+		}
+		return b.reply(ctx, sess.ChatID, text)
+	}
+
+	// Selected items unavailable on selected backend(s).
+	if reqErr.Code == control.CodeItemDisabled {
+		var labels []string
+		if hasDiag {
+			for _, id := range diag.Unavailable {
+				if item, ok := offeredItem(sess.Offered, id); ok {
+					labels = append(labels, itemLabel(l, item))
+				} else {
+					labels = append(labels, id)
+				}
+			}
+		}
+		text := tr(l, "⚠️ 部分检测项在当前后端不可用")
+		if len(labels) > 0 {
+			text = trf(l, "⚠️ 以下检测项在当前后端不可用：%s", listPreview(l, labels, 4))
+		}
+		return b.card(ctx, sess, text,
+			[]choice{{"剔除不可用项并开测", "fix-drop-unavailable", ""}},
+			[]choice{{"检测项", "items", ""}, {"切换后端", "backends", ""}, {"预览微调", "preview", ""}},
+		)
+	}
+
+	// Capability restrictions (e.g. metered speed on legacy backend).
+	if reqErr.Code == control.CodeInvalid && hasDiag && len(diag.Restrictions) > 0 {
+		sep := "；"
+		if l == langEN {
+			sep = "; "
+		}
+		text := "⛔ " + strings.Join(summarizeRestrictions(l, diag.Restrictions), sep)
+		return b.card(ctx, sess, text,
+			[]choice{{"轻量检查并开测", "light-run", ""}, {"切换后端", "backends", ""}},
+			[]choice{{"预览微调", "preview", ""}},
+		)
+	}
+
+	// Quota exceeded.
+	if reqErr.Code == control.CodeQuotaExceeded {
+		text := tr(l, "💳 额度不足，可减少节点或改做轻量检查")
+		if quota, ok := reqErr.Details.(control.QuotaExceeded); ok {
+			text = quotaExceededText(l, quota)
+		}
+		return b.card(ctx, sess, text,
+			[]choice{{"轻量检查并开测", "light-run", ""}, {"筛选节点", "draft-options", ""}},
+			[]choice{{"切换后端", "backends", ""}, {"预览微调", "preview", ""}},
+		)
+	}
+
+	// Speed duration or concurrency limit exceeded.
+	if reqErr.Code == control.CodeInvalid {
+		if speed, ok := reqErr.Details.(control.SpeedLimitExceeded); ok {
+			return b.card(ctx, sess, speedExceededText(l, speed),
+				[]choice{{"恢复默认参数并开测", "fix-reset-params", ""}},
+				[]choice{{"预览微调", "preview", ""}},
+			)
+		}
+		if conc, ok := reqErr.Details.(control.ConcurrencyLimitExceeded); ok {
+			return b.card(ctx, sess, concurrencyExceededText(l, conc),
+				[]choice{{"恢复默认参数并开测", "fix-reset-params", ""}},
+				[]choice{{"预览微调", "preview", ""}},
+			)
+		}
+	}
+
+	return b.replyControlError(ctx, sess.ChatID, err)
+}
+
+// ---------------------------------------------------------------------------
+// /preset and /style commands & interactive cards
+
+func (b *Bot) handlePreset(ctx context.Context, sess *session, args string) error {
+	if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
+		return err
+	}
+	trimmed := strings.TrimSpace(args)
+	if trimmed == "" {
+		return b.presetCard(ctx, sess)
+	}
+	if strings.EqualFold(trimmed, "clear") || strings.EqualFold(trimmed, "reset") {
+		if sess.GroupID == "" {
+			if err := b.updateUserPrefs(ctx, sess.Actor, func(p *control.UserPreferences) {
+				p.DefaultRuleID = ""
+				p.LastItems = nil
+			}); err != nil {
+				return b.replyControlError(ctx, sess.ChatID, err)
+			}
+		}
+		sess.Items, sess.ItemsKnown = nil, false
+		return b.presetCard(ctx, sess)
+	}
+	cat, err := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, sess.Backends)
+	if err != nil {
+		return b.replyControlError(ctx, sess.ChatID, err)
+	}
+	resolved := resolvePresetToken(cat, strings.TrimPrefix(trimmed, "#"))
+	if !resolved.Found {
+		return b.reply(ctx, sess.ChatID, trf(sess.lang, "❓ 未找到方案：%s · 发送 /preset 查看可用方案", trimmed))
+	}
+	if resolved.Kind == "quick" {
+		if err := b.applyQuickPreset(ctx, sess, resolved.Quick); err != nil {
+			return b.replyControlError(ctx, sess.ChatID, err)
+		}
+		return b.presetCard(ctx, sess)
+	}
+	if err := b.applyDefaultRule(ctx, sess, resolved.Rule); err != nil {
+		return b.replyControlError(ctx, sess.ChatID, err)
+	}
+	return b.presetCard(ctx, sess)
+}
+
+func (b *Bot) applyQuickPreset(ctx context.Context, sess *session, qp control.QuickPreset) error {
+	items := append([]string(nil), qp.Items...)
+	sess.Items = items
+	sess.ItemsKnown = true
+	if qp.SortBy != "" {
+		sess.Params.SortBy = qp.SortBy
+	}
+	if sess.GroupID != "" {
+		return nil
+	}
+	return b.updateUserPrefs(ctx, sess.Actor, func(p *control.UserPreferences) {
+		p.DefaultRuleID = ""
+		p.LastItems = items
+		if qp.SortBy != "" {
+			p.LastParams.SortBy = qp.SortBy
+		}
+	})
+}
+
+func (b *Bot) applyDefaultRule(ctx context.Context, sess *session, rule control.Rule) error {
+	sess.Filter = rule.Filter
+	sess.Items = append([]string(nil), rule.Items...)
+	sess.ItemsKnown = true
+	sess.Backends = append([]string(nil), rule.Backends...)
+	sess.Params = rule.Params
+	if sess.Params.SortBy == "" {
+		sess.Params.SortBy = rule.SortBy
+	}
+	if sess.GroupID != "" {
+		return nil
+	}
+	return b.updateUserPrefs(ctx, sess.Actor, func(p *control.UserPreferences) {
+		p.DefaultRuleID = rule.ID
+		p.LastBackends = append([]string(nil), rule.Backends...)
+		p.LastItems = append([]string(nil), rule.Items...)
+		p.LastFilter = rule.Filter
+		p.LastParams = sess.Params
+	})
+}
+
+func (b *Bot) presetCard(ctx context.Context, sess *session) error {
+	cat, err := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, sess.Backends)
+	if err != nil {
+		return b.replyControlError(ctx, sess.ChatID, err)
+	}
+	l := sess.lang
+	prefs := cat.Preferences
+	var rows [][]choice
+	var quickRow []choice
+	for _, qp := range cat.QuickPresets {
+		mark := "○ "
+		if prefs.DefaultRuleID == "" {
+			if (len(prefs.LastItems) == 0 && qp.ID == "full") || (len(prefs.LastItems) > 0 && equalStringSets(qp.Items, prefs.LastItems)) {
+				mark = "✓ "
+			}
+		}
+		quickRow = append(quickRow, choice{mark + tr(l, qp.Name), "preset-quick", qp.ID})
+		if len(quickRow) == 2 {
+			rows = append(rows, quickRow)
+			quickRow = nil
+		}
+	}
+	if len(quickRow) > 0 {
+		rows = append(rows, quickRow)
+	}
+	var ruleRow []choice
+	for i, r := range cat.Rules {
+		if i >= 6 {
+			break
+		}
+		mark := "☆ "
+		if prefs.DefaultRuleID == r.ID {
+			mark = "★ "
+		}
+		ruleRow = append(ruleRow, choice{mark + r.Name, "preset-rule", r.ID})
+		if len(ruleRow) == 2 {
+			rows = append(rows, ruleRow)
+			ruleRow = nil
+		}
+	}
+	if len(ruleRow) > 0 {
+		rows = append(rows, ruleRow)
+	}
+	nav := []choice{{"检测项", "items", ""}, {"节点筛选", "draft-options", ""}}
+	rows = append(rows, nav)
+	if sess.DraftID != "" && sess.LastPreview.DraftID != "" {
+		rows = append(rows, []choice{{"返回预览", "ready", ""}})
+	} else {
+		rows = append(rows, []choice{{"主页", "home", ""}})
+	}
+	return b.card(ctx, sess, formatPresetCard(l, cat), rows...)
+}
+
+func (b *Bot) handleStyle(ctx context.Context, sess *session, args string) error {
+	if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
+		return err
+	}
+	l := sess.lang
+	trimmed := strings.TrimSpace(args)
+	if trimmed == "" {
+		return b.styleCard(ctx, sess)
+	}
+	fields := strings.Fields(trimmed)
+	cmd := strings.ToLower(fields[0])
+	rest := strings.TrimSpace(strings.TrimPrefix(trimmed, fields[0]))
+
+	var mutate func(*model.ReportPreferences)
+	switch cmd {
+	case "light", "dark":
+		theme := cmd
+		mutate = func(rp *model.ReportPreferences) { rp.Theme = theme }
+	case "1x", "1":
+		mutate = func(rp *model.ReportPreferences) { rp.Scale = 1 }
+	case "2x", "2":
+		mutate = func(rp *model.ReportPreferences) { rp.Scale = 2 }
+	case "sort", "sort_by":
+		v := strings.ToLower(strings.TrimSpace(rest))
+		if v == "" || !model.ValidSortBy(v) {
+			return b.reply(ctx, sess.ChatID, "用法：/style sort original|name|latency_asc|download_desc|upload_desc|unlocks_desc")
+		}
+		mutate = func(rp *model.ReportPreferences) { rp.SortBy = v }
+	case "mask", "mask_ip":
+		switch strings.ToLower(strings.TrimSpace(rest)) {
+		case "on", "true", "1":
+			v := true
+			mutate = func(rp *model.ReportPreferences) { rp.MaskIP = &v }
+		case "off", "false", "0":
+			v := false
+			mutate = func(rp *model.ReportPreferences) { rp.MaskIP = &v }
+		default:
+			return b.reply(ctx, sess.ChatID, "用法：/style mask on|off")
+		}
+	case "title":
+		title := rest
+		if strings.EqualFold(title, "clear") || title == "-" {
+			title = ""
+		}
+		mutate = func(rp *model.ReportPreferences) { rp.Title = title }
+	case "footer":
+		footer := rest
+		if strings.EqualFold(footer, "clear") || footer == "-" {
+			footer = ""
+		}
+		mutate = func(rp *model.ReportPreferences) { rp.Footer = footer }
+	case "reset", "clear":
+		mutate = func(rp *model.ReportPreferences) { *rp = model.ReportPreferences{} }
+	default:
+		return b.reply(ctx, sess.ChatID, "用法：/style light|dark|2x|1x|sort <方式>|mask on|off|reset")
+	}
+
+	if err := b.updateUserPrefs(ctx, sess.Actor, func(p *control.UserPreferences) {
+		mutate(&p.ReportPrefs)
+	}); err != nil {
+		return b.reply(ctx, sess.ChatID, trf(l, "❌ 样式设置无效：%s", err.Error()))
+	}
+	return b.styleCard(ctx, sess)
+}
+
+func (b *Bot) styleCard(ctx context.Context, sess *session) error {
+	l := sess.lang
+	prefs, err := b.ctrl.GetUserPreferences(ctx, sess.Actor)
+	if err != nil {
+		return b.replyControlError(ctx, sess.ChatID, err)
+	}
+	defaults, err := b.ctrl.LoadStoredReportDefaults(ctx)
+	if err != nil {
+		return b.replyControlError(ctx, sess.ChatID, err)
+	}
+	eff := effectiveReportPrefs(prefs.ReportPrefs, defaults)
+	mark := func(active bool, label string) string {
+		if active {
+			return "✓ " + tr(l, label)
+		}
+		return "○ " + tr(l, label)
+	}
+	maskLabel := tr(l, "IP 脱敏：开")
+	if eff.MaskIP != nil && !*eff.MaskIP {
+		maskLabel = tr(l, "IP 脱敏：关")
+	}
+	rows := [][]choice{
+		{
+			{mark(eff.Theme != model.ReportThemeDark, "浅色"), "style-theme", model.ReportThemeLight},
+			{mark(eff.Theme == model.ReportThemeDark, "深色"), "style-theme", model.ReportThemeDark},
+		},
+		{
+			{mark(eff.Scale != 1, "2x 高清"), "style-scale", "2"},
+			{mark(eff.Scale == 1, "1x 标准"), "style-scale", "1"},
+		},
+		{
+			{mark(eff.SortBy == model.SortLatencyAsc, "延迟升序"), "style-sort", model.SortLatencyAsc},
+			{mark(eff.SortBy == model.SortDownloadDesc, "下载降序"), "style-sort", model.SortDownloadDesc},
+			{mark(eff.SortBy == model.SortUnlocksDesc, "解锁数降序"), "style-sort", model.SortUnlocksDesc},
+		},
+		{
+			{mark(eff.SortBy == "" || eff.SortBy == model.SortOriginal, "按原顺序"), "style-sort", model.SortOriginal},
+			{mark(eff.SortBy == model.SortName, "按名称"), "style-sort", model.SortName},
+			{maskLabel, "style-mask", "toggle"},
+		},
+	}
+	nav := []choice{{"恢复默认", "style-reset", ""}}
+	if sess.DraftID != "" && sess.LastPreview.DraftID != "" {
+		nav = append(nav, choice{"返回预览", "current-preview", ""})
+	} else {
+		nav = append(nav, choice{"主页", "home", ""})
+	}
+	rows = append(rows, nav)
+	return b.card(ctx, sess, formatStyleCard(l, eff), rows...)
+}
+
+func (b *Bot) ensureOffered(ctx context.Context, s *session) error {
+	if len(s.Offered) > 0 {
+		return nil
+	}
+	cat, err := b.ctrl.Catalog(ctx, s.Actor, s.GroupID, s.Backends)
+	if err != nil {
+		return err
+	}
+	s.Offered = append([]model.TestItem(nil), cat.Items...)
+	if !s.ItemsKnown && s.GroupID == "" && len(cat.Preferences.LastItems) > 0 {
+		s.Items = intersectAvailable(cat.Preferences.LastItems, s.Offered)
+		s.ItemsKnown = true
+	} else if !s.ItemsKnown && s.Items == nil {
+		var enabled []string
+		for _, it := range s.Offered {
+			if it.Enabled {
+				enabled = append(enabled, it.ID)
+			}
+		}
+		s.Items = enabled
+	}
+	return nil
+}
+
+// formatCardBackTarget returns the command to navigate back to from standalone
+// configuration cards.
+func backCommandFor(s *session) (label, cmd string) {
+	if s.DraftID != "" && s.LastPreview.DraftID != "" {
+		return "返回预览", "current-preview"
+	}
+	return "主页", "home"
+}

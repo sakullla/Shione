@@ -106,9 +106,12 @@ type session struct {
 // previewKey identifies the inputs of one preview. A change in any field
 // invalidates Offered.
 type previewKey struct {
-	Input   control.InputRequest
-	Include string
-	Exclude string
+	Input        control.InputRequest
+	Include      string
+	Exclude      string
+	IncludeRegex string
+	ExcludeRegex string
+	Protocols    string
 }
 
 var errNoInput = errors.New("尚未提交订阅、分享链接或节点配置")
@@ -336,8 +339,11 @@ func (b *Bot) handleDocument(ctx context.Context, sess *session, doc *Document) 
 // currentKey is the preview input signature of the session.
 func (sess *session) currentKey() previewKey {
 	key := previewKey{
-		Include: strings.Join(sess.Filter.Include, ","),
-		Exclude: strings.Join(sess.Filter.Exclude, ","),
+		Include:      strings.Join(sess.Filter.Include, ","),
+		Exclude:      strings.Join(sess.Filter.Exclude, ","),
+		IncludeRegex: strings.TrimSpace(sess.Filter.IncludeRegex),
+		ExcludeRegex: strings.TrimSpace(sess.Filter.ExcludeRegex),
+		Protocols:    strings.Join(sess.Filter.Protocols, ","),
 	}
 	if sess.Input != nil {
 		key.Input = *sess.Input
@@ -494,6 +500,10 @@ func (b *Bot) handleCommand(ctx context.Context, sess *session, text string) err
 		return b.handleItems(ctx, sess, args)
 	case "backends":
 		return b.handleBackends(ctx, sess, args)
+	case "preset", "presets":
+		return b.handlePreset(ctx, sess, args)
+	case "style":
+		return b.handleStyle(ctx, sess, args)
 	case "preview":
 		if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
 			return err
@@ -539,32 +549,76 @@ func (b *Bot) handleFilter(ctx context.Context, sess *session, args string) erro
 		return err
 	}
 	l := sess.lang
-	fields := strings.Fields(args)
+	trimmed := strings.TrimSpace(args)
+	fields := strings.Fields(trimmed)
 	if len(fields) == 0 {
-		return b.reply(ctx, sess.ChatID, formatFilter(l, sess.Filter))
+		return b.filterCard(ctx, sess)
 	}
 	action := strings.ToLower(fields[0])
+	rest := strings.TrimSpace(strings.TrimPrefix(trimmed, fields[0]))
 	values := parseList(fields[1:])
+	next := sess.Filter
 	switch action {
 	case "include", "exclude":
 		if len(values) == 0 {
 			return b.reply(ctx, sess.ChatID, "用法：/filter include|exclude 关键词1,关键词2")
 		}
 		if action == "include" {
-			sess.Filter.Include = values
+			next.Include = values
 		} else {
-			sess.Filter.Exclude = values
+			next.Exclude = values
+		}
+	case "regex", "include_regex", "inc_regex":
+		if rest == "" {
+			return b.reply(ctx, sess.ChatID, "用法：/filter regex 正则表达式（用 clear 清除）")
+		}
+		if strings.EqualFold(rest, "clear") || rest == "-" {
+			next.IncludeRegex = ""
+		} else {
+			next.IncludeRegex = rest
+		}
+	case "exclude_regex", "exc_regex":
+		if rest == "" {
+			return b.reply(ctx, sess.ChatID, "用法：/filter exclude_regex 正则表达式（用 clear 清除）")
+		}
+		if strings.EqualFold(rest, "clear") || rest == "-" {
+			next.ExcludeRegex = ""
+		} else {
+			next.ExcludeRegex = rest
+		}
+	case "proto", "protocol", "protocols":
+		if len(values) == 0 {
+			return b.reply(ctx, sess.ChatID, "用法：/filter proto vmess,vless,trojan（用 clear 清除）")
+		}
+		if len(values) == 1 && (strings.EqualFold(values[0], "clear") || strings.EqualFold(values[0], "all")) {
+			next.Protocols = nil
+		} else {
+			protos := make([]string, 0, len(values))
+			for _, v := range values {
+				protos = append(protos, strings.ToLower(strings.TrimSpace(v)))
+			}
+			next.Protocols = protos
 		}
 	case "clear", "reset":
-		sess.Filter = model.Filter{}
+		next = model.Filter{}
 	case "show":
+		return b.filterCard(ctx, sess)
 	default:
-		return b.reply(ctx, sess.ChatID, "用法：/filter include|exclude|clear 关键词")
+		return b.reply(ctx, sess.ChatID, "用法：/filter include|exclude|regex|exclude_regex|proto|clear 条件")
+	}
+	if err := next.Validate(); err != nil {
+		return b.reply(ctx, sess.ChatID, trf(l, "❌ 筛选正则无效：%s", err.Error()))
+	}
+	sess.Filter = next
+	if sess.GroupID == "" {
+		_ = b.updateUserPrefs(ctx, sess.Actor, func(p *control.UserPreferences) {
+			p.LastFilter = next
+		})
 	}
 	// Re-run the preview so the node set, counts and item availability the
 	// user sees and submits are computed from the new filter (R1).
 	if sess.Input == nil {
-		return b.reply(ctx, sess.ChatID, formatFilter(l, sess.Filter))
+		return b.filterCard(ctx, sess)
 	}
 	b.resetChoice(sess)
 	preview, err := b.refreshPreview(ctx, sess)
@@ -586,9 +640,6 @@ func (b *Bot) handleItems(ctx context.Context, sess *session, args string) error
 		return err
 	}
 	l := sess.lang
-	if sess.Input == nil {
-		return b.reply(ctx, sess.ChatID, msgNoInput)
-	}
 	fields := strings.Fields(args)
 	switch strings.ToLower(firstField(fields)) {
 	case "all":
@@ -596,13 +647,45 @@ func (b *Bot) handleItems(ctx context.Context, sess *session, args string) error
 	case "none":
 		sess.Items, sess.ItemsKnown = []string{}, true
 	}
-	if err := b.ensureFresh(ctx, sess); err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+	if sess.Input != nil {
+		if err := b.ensureFresh(ctx, sess); err != nil {
+			return b.replyControlError(ctx, sess.ChatID, err)
+		}
+	} else {
+		cat, err := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, sess.Backends)
+		if err != nil {
+			return b.replyControlError(ctx, sess.ChatID, err)
+		}
+		sess.Offered = append([]model.TestItem(nil), cat.Items...)
+		if !sess.ItemsKnown && len(cat.Preferences.LastItems) > 0 && sess.GroupID == "" {
+			sess.Items = intersectAvailable(cat.Preferences.LastItems, sess.Offered)
+			sess.ItemsKnown = true
+		} else if !sess.ItemsKnown {
+			var enabled []string
+			for _, it := range sess.Offered {
+				if it.Enabled {
+					enabled = append(enabled, it.ID)
+				}
+			}
+			sess.Items = enabled
+		}
+	}
+	syncItems := func() {
+		if sess.GroupID != "" {
+			return
+		}
+		chosen := slices.Clone(sess.Items)
+		_ = b.updateUserPrefs(ctx, sess.Actor, func(p *control.UserPreferences) {
+			p.DefaultRuleID = ""
+			p.LastItems = chosen
+		})
 	}
 	switch strings.ToLower(firstField(fields)) {
 	case "all":
+		syncItems()
 		return b.reply(ctx, sess.ChatID, trf(l, "☑️ 已全选 %d 项", len(effectiveItems(sess))))
 	case "none":
+		syncItems()
 		return b.reply(ctx, sess.ChatID, "☑️ 已清空检测项")
 	case "":
 		return b.reply(ctx, sess.ChatID, formatItems(l, sess))
@@ -625,6 +708,7 @@ func (b *Bot) handleItems(ctx context.Context, sess *session, args string) error
 		}
 	}
 	sess.Items, sess.ItemsKnown = selected, true
+	syncItems()
 	var names []string
 	for _, id := range selected {
 		item, _ := offeredItem(sess.Offered, id)
@@ -669,6 +753,12 @@ func (b *Bot) handleBackends(ctx context.Context, sess *session, args string) er
 		}
 	}
 	sess.Backends = selected
+	if sess.GroupID == "" {
+		chosen := slices.Clone(selected)
+		_ = b.updateUserPrefs(ctx, sess.Actor, func(p *control.UserPreferences) {
+			p.LastBackends = chosen
+		})
+	}
 	// Backend capability decides item availability; recompute the screen so
 	// the next /items or /run uses the new snapshot.
 	note := ""
@@ -809,20 +899,34 @@ func (b *Bot) handleParams(ctx context.Context, sess *session, args string) erro
 	if err != nil {
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
+	maxConc, concOwner := b.maxConcurrencyFor(ctx, sess.Actor, sess.GroupID, sess.Backends)
 	if len(fields) == 0 {
-		return b.reply(ctx, sess.ChatID, formatParams(sess.lang, sess.Params, speed.Combined))
+		return b.reply(ctx, sess.ChatID, formatParams(sess.lang, sess.Params, speed.Combined, maxConc))
 	}
 	next := sess.Params
 	for _, field := range fields {
+		if strings.EqualFold(field, "reset") {
+			next = control.Params{}
+			continue
+		}
 		key, value, ok := strings.Cut(field, "=")
 		if !ok {
-			return b.reply(ctx, sess.ChatID, "用法：/params latency=5 download=10 upload=5 timeout=15 single=5 script=10")
+			return b.reply(ctx, sess.ChatID, "用法：/params concurrency=8 latency=5 download=10 upload=5 timeout=15 single=5 sort=latency_asc")
+		}
+		k := strings.ToLower(key)
+		if k == "sort" || k == "sort_by" {
+			v := strings.ToLower(strings.TrimSpace(value))
+			if !model.ValidSortBy(v) {
+				return b.reply(ctx, sess.ChatID, trf(sess.lang, "❌ 不支持的排序方式：%s", value))
+			}
+			next.SortBy = v
+			continue
 		}
 		n, err := strconv.Atoi(value)
 		if err != nil || n < 0 {
 			return b.reply(ctx, sess.ChatID, trf(sess.lang, "❌ 参数须为非负整数：%s", field))
 		}
-		switch strings.ToLower(key) {
+		switch k {
 		case "latency", "samples":
 			next.LatencySamples = n
 		case "download":
@@ -835,9 +939,22 @@ func (b *Bot) handleParams(ctx context.Context, sess *session, args string) erro
 				return b.reply(ctx, sess.ChatID, speedLimitText(sess.lang, "upload", limit, speed, func(e control.SpeedEffective) int { return e.MaxUploadSeconds }))
 			}
 			next.UploadSeconds = n
+		case "concurrency", "conc":
+			if maxConc > 0 && n > maxConc {
+				return b.reply(ctx, sess.ChatID, concurrencyExceededText(sess.lang, control.ConcurrencyLimitExceeded{
+					BackendName: concOwner, Requested: n, MaxConcurrency: maxConc,
+				}))
+			}
+			next.Concurrency = n
 		case "timeout":
+			if n != 0 && (n < 5 || n > 300) {
+				return b.reply(ctx, sess.ChatID, "❌ 总超时须为 5–300 秒（0 为默认）")
+			}
 			next.TimeoutSeconds = n
 		case "single":
+			if n != 0 && (n < 1 || n > 60) {
+				return b.reply(ctx, sess.ChatID, "❌ 单项超时须为 1–60 秒（0 为默认）")
+			}
 			next.SingleTimeoutSeconds = n
 		case "script":
 			next.ScriptTimeoutSeconds = n
@@ -848,7 +965,13 @@ func (b *Bot) handleParams(ctx context.Context, sess *session, args string) erro
 		}
 	}
 	sess.Params = next
-	return b.reply(ctx, sess.ChatID, formatParams(sess.lang, sess.Params, speed.Combined))
+	if sess.GroupID == "" {
+		saved := next
+		_ = b.updateUserPrefs(ctx, sess.Actor, func(p *control.UserPreferences) {
+			p.LastParams = saved
+		})
+	}
+	return b.reply(ctx, sess.ChatID, formatParams(sess.lang, sess.Params, speed.Combined, maxConc))
 }
 
 func (b *Bot) handleRules(ctx context.Context, sess *session) error {
@@ -1257,9 +1380,10 @@ func (b *Bot) sendResultReport(ctx context.Context, actor string, chatID int64, 
 		return b.reply(ctx, chatID, "📭 任务没有可渲染的节点")
 	}
 	l := b.langOf(ctx, chatID)
-	size := report.EffectivePageSize(b.cfg.PageSize, len(result.NodeOrder))
-	total := model.NewPage(0, size, len(result.NodeOrder)).TotalPages
-	opts := report.Options{PageSize: b.cfg.PageSize}
+	opts, size, total, err := b.reportOptions(ctx, actor, result)
+	if err != nil {
+		return b.replyControlError(ctx, chatID, err)
+	}
 	for i := 0; i < total; i++ {
 		page, err := report.RenderPage(result.ResultSet, model.NewPage(i, size, len(result.NodeOrder)), opts)
 		if err != nil {
@@ -1301,11 +1425,14 @@ func (b *Bot) replyControlError(ctx context.Context, chatID int64, err error) er
 		text := reqErr.Message
 		quota, isQuota := reqErr.Details.(control.QuotaExceeded)
 		speed, isSpeed := reqErr.Details.(control.SpeedLimitExceeded)
+		conc, isConc := reqErr.Details.(control.ConcurrencyLimitExceeded)
 		switch {
 		case reqErr.Code == control.CodeQuotaExceeded && isQuota:
 			text = quotaExceededText(l, quota)
 		case reqErr.Code == control.CodeInvalid && isSpeed:
 			text = speedExceededText(l, speed)
+		case reqErr.Code == control.CodeInvalid && isConc:
+			text = concurrencyExceededText(l, conc)
 		case text == "insufficient remaining quota for this scope":
 			text = tr(l, "💳 额度不足，可减少节点或改做轻量检查")
 		case reqErr.Code == control.CodeNotFound:

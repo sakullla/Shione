@@ -18,13 +18,46 @@ type delivery struct {
 	TG, Chat, Thread, Card         int64
 }
 
-func (b *Bot) groupTaskKeys(ctx context.Context, d delivery, terminal bool) (keyboard, error) {
-	s := &session{Actor: d.Actor, TGID: d.TG, ChatID: d.Chat, ThreadID: d.Thread, lang: b.langOf(ctx, d.TG)}
-	row := []choice{{"私聊看进度", "group-report", d.Task}, {"中止", "group-stop", d.Task}}
-	if terminal {
-		row = []choice{{"私聊看原图", "group-report", d.Task}, {"新测试", "group-new", ""}}
+const defaultTelegramAutoPageSize = 25
+
+// reportOptions resolves effective HiDPI 2x, theme, sort order, branding,
+// IP masking and smart Telegram pagination for one task result.
+func (b *Bot) reportOptions(ctx context.Context, actor string, res control.TaskResult) (report.Options, int, int, error) {
+	var override model.ReportPreferences
+	if b.cfg.PageSize > 0 {
+		override.PageSize = b.cfg.PageSize
 	}
-	return b.keys(ctx, s, [][]choice{row})
+	opts, err := b.ctrl.ResolveTaskReportOptions(ctx, actor, res.SortBy, override)
+	if err != nil {
+		return report.Options{}, 0, 0, err
+	}
+	pageSize := opts.PageSize
+	if pageSize <= 0 && len(res.NodeOrder) > defaultTelegramAutoPageSize {
+		pageSize = defaultTelegramAutoPageSize
+	}
+	opts.PageSize = pageSize
+	size := report.EffectivePageSize(pageSize, len(res.NodeOrder))
+	total := model.NewPage(0, size, len(res.NodeOrder)).TotalPages
+	return opts, size, total, nil
+}
+
+func (b *Bot) groupTaskKeys(ctx context.Context, d delivery, terminal bool) (keyboard, error) {
+	l := b.langOf(ctx, d.TG)
+	s := &session{Actor: d.Actor, TGID: d.TG, ChatID: d.Chat, ThreadID: d.Thread, lang: l}
+	row := []choice{{"私聊看进度", "group-report", d.Task}, {"刷新", "group-refresh", d.Task}, {"中止", "group-stop", d.Task}}
+	if terminal {
+		row = []choice{{"私聊看原图", "group-report", d.Task}, {"复测", "group-retest", d.Task}, {"新测试", "group-new", ""}}
+	}
+	keys, err := b.keys(ctx, s, [][]choice{row})
+	if err != nil {
+		return nil, err
+	}
+	if b.cfg.MiniAppName != "" {
+		if name, e := b.botName(ctx); e == nil {
+			keys = append(keys, []button{{Text: tr(l, "打开工作台"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName}})
+		}
+	}
+	return keys, nil
 }
 func (b *Bot) deliveryLoop() {
 	defer b.wg.Done()
@@ -220,9 +253,10 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 		if err != nil {
 			return err
 		}
-		size := report.EffectivePageSize(b.cfg.PageSize, len(res.NodeOrder))
-		total := model.NewPage(0, size, len(res.NodeOrder)).TotalPages
-		opts := report.Options{PageSize: b.cfg.PageSize}
+		opts, size, total, err := b.reportOptions(ctx, d.Actor, res)
+		if err != nil {
+			return err
+		}
 		for i := 0; i < total; i++ {
 			page, err := report.RenderPage(res.ResultSet, model.NewPage(i, size, len(res.NodeOrder)), opts)
 			if err != nil {
@@ -377,12 +411,15 @@ func (b *Bot) sendSinglePage(ctx context.Context, s *session, task string, page 
 	if err != nil {
 		return b.replyControlError(ctx, s.ChatID, err)
 	}
-	size := report.EffectivePageSize(b.cfg.PageSize, len(res.NodeOrder))
+	opts, size, _, err := b.reportOptions(ctx, s.Actor, res)
+	if err != nil {
+		return b.replyControlError(ctx, s.ChatID, err)
+	}
 	selection := model.NewPage(page-1, size, len(res.NodeOrder))
 	if page < 1 || page > selection.TotalPages {
 		return b.reply(ctx, s.ChatID, trf(s.lang, "页码须在 1–%d 之间", selection.TotalPages))
 	}
-	p, err := report.RenderPage(res.ResultSet, selection, report.Options{PageSize: b.cfg.PageSize})
+	p, err := report.RenderPage(res.ResultSet, selection, opts)
 	if err != nil {
 		return err
 	}

@@ -1,0 +1,557 @@
+package telegram
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"image/png"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/control"
+	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/model"
+)
+
+func TestPrivateDirectLaunchAndTwoXHiDPIDelivery(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, true, func(c *Config) { c.PollInterval = time.Hour })
+
+	// Sending YAML directly launches in 1 step with a live progress card (no preview detour).
+	reply := e.send(200, nativeYAML)
+	if !strings.HasPrefix(reply, "⏳ 排队中 · 0%") {
+		t.Fatalf("direct launch reply = %q", reply)
+	}
+	jobs := e.tasks("200")
+	if len(jobs) != 1 {
+		t.Fatalf("tasks = %d, want 1", len(jobs))
+	}
+	e.dispatch(jobs[0].TaskID)
+	e.bot.drain(ctx)
+
+	if e.api.photoCount() != 1 {
+		t.Fatalf("photos = %d, want 1", e.api.photoCount())
+	}
+	photo := e.api.photo(0)
+	if photo.Method != "sendPhoto" {
+		t.Fatalf("2x compact report method = %q, want sendPhoto", photo.Method)
+	}
+	img2x, err := png.Decode(bytes.NewReader(photo.Data))
+	if err != nil {
+		t.Fatalf("decode 2x PNG: %v", err)
+	}
+	if img2x.Bounds().Dx() < 1200 {
+		t.Fatalf("expected 2x HiDPI PNG width >= 1200, got %d", img2x.Bounds().Dx())
+	}
+
+	// Switch to 1x via /style and verify 1x report is half the pixel width.
+	e.send(200, "/style 1x")
+	if err := e.bot.DeliverReport(ctx, "200", 200, jobs[0].TaskID); err != nil {
+		t.Fatalf("1x report delivery: %v", err)
+	}
+	img1x, err := png.Decode(bytes.NewReader(e.api.photo(1).Data))
+	if err != nil {
+		t.Fatalf("decode 1x PNG: %v", err)
+	}
+	if img2x.Bounds().Dx() < img1x.Bounds().Dx()*3/2 {
+		t.Fatalf("2x width %d is not scaled above 1x width %d", img2x.Bounds().Dx(), img1x.Bounds().Dx())
+	}
+
+	// /test #fast launches directly with the fast quick preset.
+	fastReply := e.send(200, "/test #fast "+nativeYAML)
+	if !strings.HasPrefix(fastReply, "⏳ 排队中") {
+		t.Fatalf("/test #fast reply = %q", fastReply)
+	}
+	jobs = e.tasks("200")
+	if len(jobs) != 2 {
+		t.Fatalf("tasks after /test #fast = %d, want 2", len(jobs))
+	}
+	fastRes := e.result(jobs[0].TaskID)
+	if strings.Contains(strings.Join(fastRes.SelectedItems, ","), engine.ItemDownload) {
+		t.Fatalf("/test #fast included download item: %v", fastRes.SelectedItems)
+	}
+	if fastRes.SortBy != model.SortLatencyAsc {
+		t.Fatalf("/test #fast sort_by = %q, want %q", fastRes.SortBy, model.SortLatencyAsc)
+	}
+
+	// /test #<saved_rule_name> launches directly with that saved rule.
+	rule, err := e.ctrl.SaveRule(ctx, "200", control.RuleInput{
+		Name:     "仅延迟",
+		Filter:   model.Filter{Exclude: []string{"Excluded"}},
+		Items:    []string{engine.ItemTCPPing},
+		Backends: []string{"b1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ruleReply := e.send(200, "/test #"+rule.Name+" "+nativeYAML)
+	if !strings.HasPrefix(ruleReply, "⏳ 排队中") {
+		t.Fatalf("/test #rule reply = %q", ruleReply)
+	}
+	jobs = e.tasks("200")
+	if len(jobs) != 3 {
+		t.Fatalf("tasks after /test #rule = %d, want 3", len(jobs))
+	}
+	ruleRes := e.result(jobs[0].TaskID)
+	if len(ruleRes.NodeOrder) != 3 || strings.Join(ruleRes.SelectedItems, ",") != engine.ItemTCPPing {
+		t.Fatalf("rule task nodes=%d items=%v", len(ruleRes.NodeOrder), ruleRes.SelectedItems)
+	}
+
+	// Unknown preset name is rejected cleanly without creating a task.
+	badPreset := e.send(200, "/test #no_such_preset "+nativeYAML)
+	if !strings.Contains(badPreset, "未找到方案") {
+		t.Fatalf("unknown preset reply = %q", badPreset)
+	}
+	if len(e.tasks("200")) != 3 {
+		t.Fatalf("unknown preset created a task")
+	}
+}
+
+func TestDirectLaunchRepairCardsAndOneTapFixes(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Unavailable items -> concise repair card + 1-tap "剔除不可用项并开测".
+	t.Run("unavailable-items", func(t *testing.T) {
+		e := newBotEnv(t, false)
+		if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+			LastItems: []string{engine.ItemTCPPing, engine.ServiceNetflix},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		reply := e.send(200, nativeYAML)
+		if !strings.Contains(reply, "不可用") || !strings.Contains(reply, "Netflix") {
+			t.Fatalf("unavailable repair card = %q", reply)
+		}
+		if len(e.tasks("200")) != 0 {
+			t.Fatal("blocked launch created a task")
+		}
+		card := e.api.cardAt(t, 200, 0)
+		if btn := findButton(t, card, "剔除不可用项并开测"); btn.Style != "success" {
+			t.Fatalf("fix button style = %q, want success", btn.Style)
+		}
+		e.click(t, 200, card, "剔除不可用项并开测")
+		if got := e.api.cardAt(t, 200, 0).Text; !strings.HasPrefix(got, "⏳ 排队中") {
+			t.Fatalf("after 1-tap fix = %q", got)
+		}
+		jobs := e.tasks("200")
+		if len(jobs) != 1 || strings.Join(e.result(jobs[0].TaskID).SelectedItems, ",") != engine.ItemTCPPing {
+			t.Fatalf("tasks after drop-unavailable = %+v", jobs)
+		}
+	})
+
+	// 2. All backends offline -> concise repair card naming offline backend.
+	t.Run("all-offline", func(t *testing.T) {
+		e := newBotEnv(t, false)
+		if _, err := e.ctrl.Heartbeat(ctx, "100", "b1", model.BackendOffline, nil); err != nil {
+			t.Fatal(err)
+		}
+		reply := e.send(200, nativeYAML)
+		if !strings.Contains(reply, "离线") && !strings.Contains(reply, "在线后端") {
+			t.Fatalf("offline repair card = %q", reply)
+		}
+		if len(e.tasks("200")) != 0 {
+			t.Fatal("offline launch created a task")
+		}
+		findButton(t, e.api.cardAt(t, 200, 0), "切换后端")
+	})
+
+	// 3. Quota exceeded -> concise repair card with recovery buttons, 0 tasks created.
+	t.Run("quota-exceeded", func(t *testing.T) {
+		e := newBotEnv(t, false)
+		if _, err := e.ctrl.SetQuota(ctx, "100", control.QuotaInput{
+			Scope: "u:200", BackendID: "b1",
+			Limits: control.GroupLimits{Tasks: 0, UploadBytes: -1, DownloadBytes: -1},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		reply := e.send(200, nativeYAML)
+		if !strings.Contains(reply, "额度不足") {
+			t.Fatalf("quota repair card = %q", reply)
+		}
+		if len(e.tasks("200")) != 0 {
+			t.Fatal("quota-blocked launch created a task")
+		}
+		findButton(t, e.api.cardAt(t, 200, 0), "预览微调")
+	})
+
+	// 4. Concurrency limit exceeded -> repair card + 1-tap "恢复默认参数并开测".
+	t.Run("concurrency-limit", func(t *testing.T) {
+		e := newBotEnv(t, false)
+		if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+			ID: "b1", Name: "本地", Kind: model.BackendLocal, State: model.BackendOnline,
+			MaxConcurrentNodes: 2,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+			LastParams: control.Params{Concurrency: 10},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		reply := e.send(200, nativeYAML)
+		if !strings.Contains(reply, "并发数 10") || !strings.Contains(reply, "上限 2") {
+			t.Fatalf("concurrency repair card = %q", reply)
+		}
+		if len(e.tasks("200")) != 0 {
+			t.Fatal("over-concurrency launch created a task")
+		}
+		e.click(t, 200, e.api.cardAt(t, 200, 0), "恢复默认参数并开测")
+		if got := e.api.cardAt(t, 200, 0).Text; !strings.HasPrefix(got, "⏳ 排队中") {
+			t.Fatalf("after param reset = %q", got)
+		}
+		if len(e.tasks("200")) != 1 {
+			t.Fatalf("tasks after param reset = %d, want 1", len(e.tasks("200")))
+		}
+	})
+}
+
+func TestPresetAndStyleCommandsSyncWithWebPreferences(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+
+	// /preset card toggles quick preset and persists to shared UserPreferences.
+	e.send(200, "/preset")
+	card := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(card.Text, "快捷方案") {
+		t.Fatalf("preset card = %q", card.Text)
+	}
+	e.click(t, 200, card, "○ 极速连通")
+	prefs, err := e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prefs.LastParams.SortBy != model.SortLatencyAsc || len(prefs.LastItems) == 0 {
+		t.Fatalf("prefs after quick preset = %+v", prefs)
+	}
+
+	// Save a rule and set it as default via /preset card.
+	rule, err := e.ctrl.SaveRule(ctx, "200", control.RuleInput{
+		Name:     "我的默认",
+		Filter:   model.Filter{Include: []string{"JP"}},
+		Items:    []string{engine.ItemTCPPing},
+		Backends: []string{"b1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.send(200, "/preset")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "☆ 我的默认")
+	prefs, err = e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil || prefs.DefaultRuleID != rule.ID {
+		t.Fatalf("default rule not saved in prefs: %+v err=%v", prefs, err)
+	}
+	// Next raw YAML automatically launches using the default rule (only JP Node).
+	e.send(200, nativeYAML)
+	jobs := e.tasks("200")
+	if len(jobs) != 1 {
+		t.Fatalf("tasks = %d, want 1", len(jobs))
+	}
+	res := e.result(jobs[0].TaskID)
+	if len(res.NodeOrder) != 1 || res.NodeNames[res.NodeOrder[0]] != "JP Node" {
+		t.Fatalf("default rule was not applied: nodes=%v", res.NodeNames)
+	}
+
+	// /style toggles theme (dark/light), scale (2x/1x), sort, and mask_ip and syncs with Web.
+	e.send(200, "/style")
+	styleCard := e.api.cardAt(t, 200, 0)
+	e.click(t, 200, styleCard, "○ 深色")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 解锁数降序")
+	prefs, err = e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prefs.ReportPrefs.Theme != model.ReportThemeDark || prefs.ReportPrefs.SortBy != model.SortUnlocksDesc {
+		t.Fatalf("style prefs = %+v", prefs.ReportPrefs)
+	}
+
+	// Render report in dark theme and verify top-left background pixel is dark.
+	e.dispatch(jobs[0].TaskID)
+	if err := e.bot.DeliverReport(ctx, "200", 200, jobs[0].TaskID); err != nil {
+		t.Fatal(err)
+	}
+	darkImg, err := png.Decode(bytes.NewReader(e.api.photo(0).Data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dr, dg, db, _ := darkImg.At(2, 2).RGBA()
+
+	// Web changes theme back to light -> Telegram picks it up immediately.
+	prefs.ReportPrefs.Theme = model.ReportThemeLight
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", prefs); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.bot.DeliverReport(ctx, "200", 200, jobs[0].TaskID); err != nil {
+		t.Fatal(err)
+	}
+	lightImg, err := png.Decode(bytes.NewReader(e.api.photo(1).Data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lr, lg, lb, _ := lightImg.At(2, 2).RGBA()
+	if (dr+dg+db) >= (lr+lg+lb) {
+		t.Fatalf("dark theme pixel (%d,%d,%d) was not darker than light theme (%d,%d,%d)", dr, dg, db, lr, lg, lb)
+	}
+}
+
+func TestUpgradedFilterAndParamsCommands(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+
+	// Invalid regex is rejected without corrupting saved filter.
+	badRe := e.send(200, "/filter regex [unclosed")
+	if !strings.Contains(badRe, "正则无效") {
+		t.Fatalf("invalid regex reply = %q", badRe)
+	}
+
+	// Regex + protocol filter persists to shared preferences and filters direct launch.
+	e.send(200, "/filter regex ^US")
+	e.send(200, "/filter proto socks5")
+	prefs, err := e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prefs.LastFilter.IncludeRegex != "^US" || strings.Join(prefs.LastFilter.Protocols, ",") != "socks5" {
+		t.Fatalf("filter prefs = %+v", prefs.LastFilter)
+	}
+
+	e.send(200, nativeYAML)
+	jobs := e.tasks("200")
+	if len(jobs) != 1 {
+		t.Fatalf("tasks = %d, want 1", len(jobs))
+	}
+	if n := len(e.result(jobs[0].TaskID).NodeOrder); n != 2 {
+		t.Fatalf("regex+proto filtered nodes = %d, want 2 US socks5 nodes", n)
+	}
+
+	// Protocol toggle card works in place.
+	e.send(200, "/filter")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "按协议筛选")
+	protoCard := e.api.cardAt(t, 200, 0)
+	findButton(t, protoCard, "✓ socks5")
+	e.click(t, 200, protoCard, "○ vmess")
+	findButton(t, e.api.cardAt(t, 200, 0), "✓ vmess")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "全部协议")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "完成")
+
+	// Upgraded /params supports concurrency & sort and enforces backend concurrency cap.
+	if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b1", Name: "本地", Kind: model.BackendLocal, State: model.BackendOnline,
+		MaxConcurrentNodes: 4,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if reply := e.send(200, "/params concurrency=10"); !strings.Contains(reply, "并发数 10") || !strings.Contains(reply, "上限 4") {
+		t.Fatalf("over-cap concurrency reply = %q", reply)
+	}
+	if reply := e.send(200, "/params concurrency=3 sort=download_desc timeout=30 single=8"); !strings.Contains(reply, "并发　3") || !strings.Contains(reply, "下载降序") {
+		t.Fatalf("valid /params reply = %q", reply)
+	}
+	prefs, err = e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prefs.LastParams.Concurrency != 3 || prefs.LastParams.SortBy != model.SortDownloadDesc {
+		t.Fatalf("params prefs = %+v", prefs.LastParams)
+	}
+}
+
+func TestCategoryGroupedItemPickerAndCustomProbes(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+
+	// Configure streaming targets and one custom HTTP probe.
+	if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b1", Name: "本地", Kind: model.BackendLocal, State: model.BackendOnline,
+		Targets: []engine.Target{
+			{Purpose: "latency", URL: "http://127.0.0.1:9"},
+			{Purpose: "download", URL: "http://127.0.0.1:9/file", SizeBytes: 1024},
+			{Purpose: "service", ItemID: engine.ServiceNetflix, URL: "https://www.netflix.com/title/81280792"},
+			{Purpose: "service", ItemID: engine.ServiceYouTube, URL: "https://www.youtube.com/premium"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ctrl.SaveCustomProbes(ctx, "100", []model.CustomProbe{
+		{
+			ID:      "my_stream",
+			Name:    "MyStream Custom",
+			Enabled: true,
+			URL:     "https://example.com/check",
+			Method:  "GET",
+			Full:    model.ProbeMatch{StatusCodes: []int{200}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	e.send(200, "/preview "+nativeYAML)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "检测项")
+	overview := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(overview.Text, "🟠 流媒体与 AI") || !strings.Contains(overview.Text, "🧩 自定义服务") {
+		t.Fatalf("category overview missing service/custom categories:\n%s", overview.Text)
+	}
+	findButton(t, overview, "🟠 流媒体与 AI 2/2")
+	findButton(t, overview, "🧩 自定义服务 1/1")
+
+	// Toggle entire "流媒体与 AI" category off in 1 click.
+	var streamToggleBtn button
+	for _, row := range overview.Markup.Rows {
+		if len(row) == 2 && strings.HasPrefix(row[0].Text, "🟠 流媒体与 AI") {
+			streamToggleBtn = row[1]
+		}
+	}
+	if streamToggleBtn.Text != "整类关" {
+		t.Fatalf("expected 整类关 for Streaming & AI, got %+v", streamToggleBtn)
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{CallbackQuery: &CallbackQuery{
+		ID: "cb", From: &User{ID: 200},
+		Message: &Message{MessageID: overview.ID, Chat: Chat{ID: 200}},
+		Data:    streamToggleBtn.Data,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	overview = e.api.cardAt(t, 200, 0)
+	findButton(t, overview, "🟠 流媒体与 AI 0/2")
+
+	// Open "🧩 自定义服务" category and verify custom probe is listed and selectable.
+	e.click(t, 200, overview, "🧩 自定义服务 1/1")
+	customCard := e.api.cardAt(t, 200, 0)
+	findButton(t, customCard, "✓ MyStream Custom")
+	e.click(t, 200, customCard, "完成")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "开始测试")
+
+	jobs := e.tasks("200")
+	if len(jobs) != 1 {
+		t.Fatalf("tasks = %d, want 1", len(jobs))
+	}
+	selected := strings.Join(e.result(jobs[0].TaskID).SelectedItems, ",")
+	if !strings.Contains(selected, "service.custom.my_stream") {
+		t.Fatalf("custom probe missing from submitted task: %s", selected)
+	}
+	if strings.Contains(selected, engine.ServiceNetflix) {
+		t.Fatalf("toggled-off streaming category still submitted: %s", selected)
+	}
+}
+
+func TestGroupTopicDirectLaunchRefreshRetestAndSmartPagination(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, true, func(c *Config) { c.PollInterval = time.Hour })
+	// Allocate a group with unlimited byte quota so direct launch runs in 1 step.
+	if _, err := e.ctrl.AllocateGroup(ctx, "100", control.GroupAllocation{
+		ID: "-10001", Name: "直测群", Enabled: true, Backends: []string{"b1"},
+		Limits: control.GroupLimits{Tasks: 20, UploadBytes: -1, DownloadBytes: -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	group := Chat{ID: -10001, Type: "supergroup"}
+	msg := &Message{
+		From: &User{ID: 200}, Chat: group, ThreadID: 91, MessageID: 501,
+		Text:    "/test@TestBot #fast",
+		ReplyTo: &Message{From: &User{ID: 200}, Chat: group, ThreadID: 91, MessageID: 500, Text: nativeYAML},
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
+		t.Fatal(err)
+	}
+	choiceCard := e.api.cardAt(t, -10001, 91)
+	e.click(t, 200, choiceCard, "本群额度")
+
+	// Launched directly in 1 step: topic card is already showing live progress (no DM confirmation link!).
+	topicCard := e.api.cardAt(t, -10001, 91)
+	if !strings.HasPrefix(topicCard.Text, "⏳ 排队中") {
+		t.Fatalf("expected immediate group progress card, got %q", topicCard.Text)
+	}
+	if strings.Contains(topicCard.Text, "US Node") {
+		t.Fatalf("topic card leaked node names: %q", topicCard.Text)
+	}
+	findButton(t, topicCard, "刷新")
+	findButton(t, topicCard, "中止")
+
+	// Source messages are queued and deleted asynchronously.
+	e.bot.cleanGroupSources(ctx)
+	e.api.mu.Lock()
+	deletedCount := len(e.api.deleted)
+	e.api.mu.Unlock()
+	if deletedCount != 2 {
+		t.Fatalf("deleted messages = %d, want 2 (command + source)", deletedCount)
+	}
+
+	// Refresh button works in place.
+	e.click(t, 200, topicCard, "刷新")
+
+	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("group tasks = %v err=%v", jobs, err)
+	}
+	e.dispatch(jobs[0].TaskID)
+	e.bot.drain(ctx)
+
+	doneCard := e.api.cardAt(t, -10001, 91)
+	if !strings.HasPrefix(doneCard.Text, "✅ 已完成") {
+		t.Fatalf("terminal topic card = %q", doneCard.Text)
+	}
+	findButton(t, doneCard, "私聊看原图")
+	findButton(t, doneCard, "复测")
+	if e.api.photoCount() != 1 || e.api.photo(0).ChatID != -10001 || e.api.photo(0).ThreadID != 91 {
+		t.Fatalf("group 2x report delivery mismatch: count=%d", e.api.photoCount())
+	}
+
+	// Group retest button starts a second task directly in the same topic.
+	e.click(t, 200, doneCard, "复测")
+	jobs, err = e.ctrl.ScopedTasks(ctx, "200", "-10001")
+	if err != nil || len(jobs) != 2 {
+		t.Fatalf("group tasks after retest = %d, want 2", len(jobs))
+	}
+
+	// Departed member is denied report retrieval on the old topic card.
+	e.api.mu.Lock()
+	e.api.nonMember = map[int64]bool{200: true}
+	e.api.mu.Unlock()
+	beforePhotos := e.api.photoCount()
+	e.click(t, 200, doneCard, "私聊看原图")
+	if e.api.photoCount() != beforePhotos {
+		t.Fatal("departed member received private report from group card")
+	}
+	e.api.mu.Lock()
+	e.api.nonMember = nil
+	e.api.mu.Unlock()
+
+	// Personal quota chosen in group launches directly without leaking to group.
+	msgPersonal := &Message{
+		From: &User{ID: 200}, Chat: group, ThreadID: 92, MessageID: 505,
+		Text:    "/test@TestBot #fast",
+		ReplyTo: &Message{From: &User{ID: 200}, Chat: group, ThreadID: 92, MessageID: 504, Text: nativeYAML},
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: msgPersonal}); err != nil {
+		t.Fatal(err)
+	}
+	e.click(t, 200, e.api.cardAt(t, -10001, 92), "我的额度")
+	pTopicCard := e.api.cardAt(t, -10001, 92)
+	if !strings.Contains(pTopicCard.Text, "已用个人额度开始测试") || strings.Contains(pTopicCard.Text, "US Node") {
+		t.Fatalf("personal-in-group topic card = %q", pTopicCard.Text)
+	}
+	if dmCard := e.api.cardAt(t, 200, 0); !strings.HasPrefix(dmCard.Text, "⏳ 排队中") {
+		t.Fatalf("DM progress card = %q", dmCard.Text)
+	}
+
+	// Smart pagination for large subscriptions (> 25 nodes) when PageSize is 0.
+	var largeYAML strings.Builder
+	largeYAML.WriteString("proxies:\n")
+	for i := 1; i <= 30; i++ {
+		fmt.Fprintf(&largeYAML, "  - {name: \"Node-%02d\", type: socks5, server: 127.0.0.1, port: %d}\n", i, 2000+i)
+	}
+	e.send(200, "/test #fast "+largeYAML.String())
+	personalJobs := e.tasks("200")
+	largeTask := personalJobs[0].TaskID
+	e.dispatch(largeTask)
+	beforeLarge := e.api.photoCount()
+	e.bot.drain(ctx)
+	sentPages := e.api.photoCount() - beforeLarge
+	if sentPages != 2 {
+		t.Fatalf("30-node subscription with default PageSize=0 sent %d pages, want 2 (25+5)", sentPages)
+	}
+	if !strings.Contains(e.api.photo(beforeLarge).Caption, "第 1/2 页") || !strings.Contains(e.api.photo(beforeLarge+1).Caption, "第 2/2 页") {
+		t.Fatalf("smart pagination captions = %q / %q", e.api.photo(beforeLarge).Caption, e.api.photo(beforeLarge+1).Caption)
+	}
+}

@@ -13,9 +13,14 @@ type menuCommand struct {
 
 // Menu descriptions stay within 8 Chinese characters.
 var privateMenu = []menuCommand{
-	{"test", "导入节点测试"},
+	{"test", "一键直测"},
+	{"preview", "预览微调"},
+	{"preset", "快捷方案"},
+	{"style", "报告样式"},
 	{"tasks", "我的任务"},
 	{"report", "获取报告"},
+	{"filter", "节点筛选"},
+	{"params", "执行参数"},
 	{"rules", "常用规则"},
 	{"invite", "邀请他人提交"},
 	{"stop", "中止任务"},

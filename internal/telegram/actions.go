@@ -13,11 +13,16 @@ import (
 	"github.com/tideecho/tideecho/internal/control"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
-	"github.com/tideecho/tideecho/internal/report"
 )
 
-// itemsPerPage is the number of item toggles on one page of the items card.
-const itemsPerPage = 8
+// itemsPerCategoryPage is the number of item toggles on one page of a category detail card (2 columns x 6 rows).
+const itemsPerCategoryPage = 12
+
+var commonFilterProtocols = []string{
+	"vmess", "vless", "trojan",
+	"ss", "hysteria2", "tuic",
+	"anytls", "socks5", "http",
+}
 
 func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	if q.From == nil || q.From.IsBot || q.Message == nil {
@@ -69,7 +74,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	}
 	s.Version++
 	switch a.Command {
-	case "include", "exclude", "save":
+	case "include", "exclude", "include-regex", "exclude-regex", "save":
 	default:
 		s.Pending = ""
 	}
@@ -78,13 +83,82 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	switch a.Command {
 	case "fresh":
 		s = &session{Key: "personal", TGID: a.TGID, Actor: actor, ChatID: a.Chat, Version: s.Version + 1, editCard: s.editCard, lang: l}
-		err = b.card(ctx, s, "新测试\n发送订阅链接、节点链接或配置文件。")
+		err = b.card(ctx, s, "新测试\n发送订阅链接、节点链接或配置文件立即开始测试。")
 	case "home":
 		err = b.home(ctx, s)
 	case "history":
 		err = b.tasksCard(ctx, s, atoi(a.Value))
 	case "rules":
 		err = b.rulesCard(ctx, s, atoi(a.Value))
+	case "presets":
+		err = b.presetCard(ctx, s)
+	case "preset-quick":
+		var cat control.CatalogView
+		cat, err = b.ctrl.Catalog(ctx, s.Actor, s.GroupID, s.Backends)
+		if err == nil {
+			for _, qp := range cat.QuickPresets {
+				if qp.ID == a.Value {
+					err = b.applyQuickPreset(ctx, s, qp)
+					break
+				}
+			}
+		}
+		if err == nil {
+			err = b.presetCard(ctx, s)
+		}
+	case "preset-rule":
+		var cat control.CatalogView
+		cat, err = b.ctrl.Catalog(ctx, s.Actor, s.GroupID, s.Backends)
+		if err == nil {
+			for _, r := range cat.Rules {
+				if r.ID == a.Value {
+					err = b.applyDefaultRule(ctx, s, r)
+					break
+				}
+			}
+		}
+		if err == nil {
+			err = b.presetCard(ctx, s)
+		}
+	case "style":
+		err = b.styleCard(ctx, s)
+	case "style-theme":
+		theme := a.Value
+		err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) { p.ReportPrefs.Theme = theme })
+		if err == nil {
+			err = b.styleCard(ctx, s)
+		}
+	case "style-scale":
+		scale := atoi(a.Value)
+		err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) { p.ReportPrefs.Scale = scale })
+		if err == nil {
+			err = b.styleCard(ctx, s)
+		}
+	case "style-sort":
+		sortBy := a.Value
+		err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) { p.ReportPrefs.SortBy = sortBy })
+		if err == nil {
+			err = b.styleCard(ctx, s)
+		}
+	case "style-mask":
+		defaults, dErr := b.ctrl.LoadStoredReportDefaults(ctx)
+		if dErr != nil {
+			err = dErr
+		} else {
+			err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) {
+				eff := effectiveReportPrefs(p.ReportPrefs, defaults)
+				next := !(eff.MaskIP == nil || *eff.MaskIP)
+				p.ReportPrefs.MaskIP = &next
+			})
+		}
+		if err == nil {
+			err = b.styleCard(ctx, s)
+		}
+	case "style-reset":
+		err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) { p.ReportPrefs = model.ReportPreferences{} })
+		if err == nil {
+			err = b.styleCard(ctx, s)
+		}
 	case "more":
 		err = b.moreCard(ctx, s)
 	case "current-preview":
@@ -96,42 +170,158 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 			err = b.previewAndReply(ctx, s)
 		}
 	case "items":
-		err = b.itemsCard(ctx, s, atoi(a.Value))
+		if err = b.ensureOffered(ctx, s); err == nil {
+			err = b.itemsCategoryOverviewCard(ctx, s)
+		}
+	case "items-cat":
+		if err = b.ensureOffered(ctx, s); err == nil {
+			catID, pageStr, _ := strings.Cut(a.Value, "|")
+			err = b.itemsCategoryDetailCard(ctx, s, catID, atoi(pageStr))
+		}
+	case "items-cat-toggle":
+		if err = b.ensureOffered(ctx, s); err == nil {
+			toggleCategoryItems(s, a.Value)
+			err = b.itemsCategoryOverviewCard(ctx, s)
+		}
+	case "items-cat-on":
+		if err = b.ensureOffered(ctx, s); err == nil {
+			setCategoryItems(s, a.Value, true)
+			err = b.itemsCategoryDetailCard(ctx, s, a.Value, 0)
+		}
+	case "items-cat-off":
+		if err = b.ensureOffered(ctx, s); err == nil {
+			setCategoryItems(s, a.Value, false)
+			err = b.itemsCategoryDetailCard(ctx, s, a.Value, 0)
+		}
 	case "items-all":
-		s.Items, s.ItemsKnown = nil, true
-		err = b.itemsCard(ctx, s, atoi(a.Value))
+		if err = b.ensureOffered(ctx, s); err == nil {
+			s.Items, s.ItemsKnown = nil, true
+			err = b.itemsCategoryOverviewCard(ctx, s)
+		}
 	case "items-none":
-		s.Items, s.ItemsKnown = []string{}, true
-		err = b.itemsCard(ctx, s, atoi(a.Value))
+		if err = b.ensureOffered(ctx, s); err == nil {
+			s.Items, s.ItemsKnown = []string{}, true
+			err = b.itemsCategoryOverviewCard(ctx, s)
+		}
 	case "draft-options":
 		err = b.filterCard(ctx, s)
+	case "filter-proto":
+		err = b.protocolFilterCard(ctx, s)
+	case "pick-proto":
+		s.Filter.Protocols = toggled(s.Filter.Protocols, a.Value)
+		if s.GroupID == "" {
+			f := s.Filter
+			_ = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) { p.LastFilter = f })
+		}
+		err = b.protocolFilterCard(ctx, s)
+	case "filter-proto-clear":
+		s.Filter.Protocols = nil
+		if s.GroupID == "" {
+			f := s.Filter
+			_ = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) { p.LastFilter = f })
+		}
+		err = b.protocolFilterCard(ctx, s)
 	case "backends":
 		err = b.backendsCard(ctx, s)
 	case "capabilities":
 		index, page, _ := strings.Cut(a.Value, "/")
 		err = b.capabilitiesCard(ctx, s, atoi(index), atoi(page))
 	case "pick-item":
-		index := atoi(a.Value)
+		idxStr, rest, hasCat := strings.Cut(a.Value, "|")
+		index := atoi(idxStr)
 		s.Items = toggled(effectiveItems(s), s.Offered[index].ID)
 		s.ItemsKnown = true
-		err = b.itemsCard(ctx, s, itemPage(s, index))
+		if hasCat {
+			catID, pageStr, _ := strings.Cut(rest, "|")
+			err = b.itemsCategoryDetailCard(ctx, s, catID, atoi(pageStr))
+		} else {
+			catID := categoryOf(s.Offered[index]).id
+			err = b.itemsCategoryDetailCard(ctx, s, catID, 0)
+		}
 	case "pick-backend":
 		s.Backends = toggled(s.Backends, a.Value)
 		err = b.backendsCard(ctx, s)
 	case "ready":
-		err = b.previewAndReply(ctx, s)
+		if s.GroupID == "" {
+			chosenItems := slices.Clone(s.Items)
+			itemsKnown := s.ItemsKnown
+			chosenBackends := slices.Clone(s.Backends)
+			_ = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) {
+				if itemsKnown {
+					p.DefaultRuleID = ""
+					p.LastItems = chosenItems
+				}
+				if len(chosenBackends) > 0 {
+					p.LastBackends = chosenBackends
+				}
+			})
+		}
+		if s.Input != nil {
+			err = b.previewAndReply(ctx, s)
+		} else {
+			err = b.presetCard(ctx, s)
+		}
 	case "light":
-		s.Items = lightItems(s)
-		s.ItemsKnown = true
-		err = b.previewAndReply(ctx, s)
-	case "include", "exclude", "save":
+		if err = b.ensureOffered(ctx, s); err == nil {
+			s.Items = lightItems(s)
+			s.ItemsKnown = true
+			err = b.previewAndReply(ctx, s)
+		}
+	case "light-run":
+		if err = b.ensureOffered(ctx, s); err == nil {
+			s.Items = lightItems(s)
+			s.ItemsKnown = true
+			err = b.directLaunchWithSession(ctx, s)
+		}
+	case "fix-drop-unavailable":
+		var cat control.CatalogView
+		cat, err = b.ctrl.Catalog(ctx, s.Actor, s.GroupID, s.Backends)
+		if err == nil {
+			s.Offered = append([]model.TestItem(nil), cat.Items...)
+			filtered := intersectAvailable(effectiveItems(s), s.Offered)
+			if len(filtered) == 0 {
+				for _, it := range s.Offered {
+					if it.Enabled {
+						filtered = append(filtered, it.ID)
+					}
+				}
+			}
+			s.Items = filtered
+			s.ItemsKnown = true
+			if s.GroupID == "" {
+				saved := slices.Clone(filtered)
+				_ = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) {
+					p.DefaultRuleID = ""
+					p.LastItems = saved
+				})
+			}
+			err = b.directLaunchWithSession(ctx, s)
+		}
+	case "fix-reset-params":
+		s.Params = control.Params{}
+		if s.GroupID == "" {
+			_ = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) {
+				p.LastParams = control.Params{}
+			})
+		}
+		err = b.directLaunchWithSession(ctx, s)
+	case "include", "exclude", "include-regex", "exclude-regex", "save":
 		s.Pending = a.Command
 		prompt := map[string]string{
-			"include": "包含关键词\n发送要保留的节点关键词，多个用逗号分隔。",
-			"exclude": "排除关键词\n发送要排除的节点关键词，多个用逗号分隔。",
-			"save":    "存为规则\n发送规则名称。",
+			"include":       "包含关键词\n发送要保留的节点关键词，多个用逗号分隔。",
+			"exclude":       "排除关键词\n发送要排除的节点关键词，多个用逗号分隔。",
+			"include-regex": "包含正则\n发送保留节点的正则表达式（发送 clear 清除）。",
+			"exclude-regex": "排除正则\n发送排除节点的正则表达式（发送 clear 清除）。",
+			"save":          "存为规则\n发送规则名称。",
 		}[a.Command]
-		err = b.card(ctx, s, prompt, []choice{{"返回", "current-preview", ""}})
+		backLabel, backCmd := backCommandFor(s)
+		if a.Command != "save" {
+			backLabel, backCmd = "返回", "draft-options"
+			if s.DraftID != "" && s.LastPreview.DraftID != "" && (a.Command == "include" || a.Command == "exclude") {
+				backLabel, backCmd = "返回", "current-preview"
+			}
+		}
+		err = b.card(ctx, s, prompt, []choice{{backLabel, backCmd, ""}})
 	case "filter-clear":
 		err = b.handleFilter(ctx, s, "clear")
 	case "confirm":
@@ -190,7 +380,7 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 		}
 		s := &session{Actor: actor, TGID: a.TGID, ChatID: a.Chat, ThreadID: a.Thread, lang: l}
 		return b.card(ctx, s, "新测试 · 选择额度", quotaChoices(""))
-	case "group-report", "group-stop":
+	case "group-report", "group-stop", "group-refresh", "group-retest":
 		status, e := b.ctrl.Status(ctx, actor, a.Value)
 		if e != nil || status.GroupID != strconv.FormatInt(a.Chat, 10) {
 			return toast("🚫 群权限已变更")
@@ -200,6 +390,49 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 				return toast("❌ 未能中止，请刷新查看")
 			}
 			return toast("⏹ 已请求中止")
+		}
+		if a.Command == "group-refresh" {
+			summary, sumErr := b.ctrl.Summary(ctx, actor, a.Value)
+			if sumErr != nil {
+				return toast("❌ 暂时无法刷新")
+			}
+			d := delivery{Task: a.Value, Actor: actor, TG: a.TGID, Chat: a.Chat, Thread: a.Thread, Card: q.Message.MessageID, Kind: "group"}
+			body := groupSummary(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now())
+			keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
+			if keyErr == nil {
+				_ = b.edit(ctx, a.Chat, q.Message.MessageID, body, keys)
+				_ = b.setCard(ctx, d, q.Message.MessageID, body)
+			}
+			return toast("🔄 已刷新")
+		}
+		if a.Command == "group-retest" {
+			groupID := strconv.FormatInt(a.Chat, 10)
+			newLaunch := launch{ID: nonce(), Actor: actor, TGID: a.TGID, Chat: a.Chat, Thread: a.Thread, GroupID: groupID}
+			if e = b.createLaunch(ctx, newLaunch); e != nil {
+				return toast("❌ 暂时无法发起复测")
+			}
+			p, pErr := b.ctrl.RetestPreview(ctx, actor, a.Value, newLaunch.ID)
+			if pErr != nil {
+				return toast("❌ 无法复用原任务配置")
+			}
+			b.deliveryMu.Lock()
+			st, subErr := b.ctrl.Submit(ctx, actor, control.SubmitRequest{DraftID: p.DraftID, Revision: p.Revision})
+			if subErr == nil {
+				d := delivery{Task: st.TaskID, Actor: actor, TG: a.TGID, Chat: a.Chat, Thread: a.Thread, Kind: "group"}
+				if summary, sumErr := b.ctrl.Summary(ctx, actor, st.TaskID); sumErr == nil {
+					body := groupSummary(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now())
+					keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
+					if keyErr == nil {
+						if msg, sendErr := b.client.sendCard(ctx, a.Chat, a.Thread, body, keys); sendErr == nil {
+							_ = b.setCard(ctx, d, msg.MessageID, body)
+						}
+					}
+				}
+				b.deliveryMu.Unlock()
+				return toast("🔁 已在本话题发起复测")
+			}
+			b.deliveryMu.Unlock()
+			return toast("❌ 复测未启动，请私聊调整")
 		}
 		if err := toast("📬 已发送到你的私聊"); err != nil {
 			return err
@@ -219,7 +452,8 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 func precheck(s *session, a actionRecord) string {
 	switch a.Command {
 	case "pick-item":
-		index := atoi(a.Value)
+		idxStr, _, _ := strings.Cut(a.Value, "|")
+		index := atoi(idxStr)
 		if index < 0 || index >= len(s.Offered) {
 			return "⌛ 选项已失效"
 		}
@@ -230,11 +464,11 @@ func precheck(s *session, a actionRecord) string {
 		if len(effectiveItems(s)) == 0 {
 			return "☑️ 请至少选择 1 个检测项"
 		}
-		if len(s.Backends) == 0 {
+		if s.Input != nil && len(s.Backends) == 0 {
 			return "🖥 请至少选择 1 个后端"
 		}
-	case "light":
-		if len(lightItems(s)) == 0 {
+	case "light", "light-run":
+		if len(s.Offered) > 0 && len(lightItems(s)) == 0 {
 			return "⚡ 当前后端没有轻量检测项"
 		}
 	case "confirm":
@@ -293,11 +527,11 @@ func (b *Bot) previewCard(ctx context.Context, s *session, p control.Preview, pr
 	if !zeroValid {
 		if p.Filtered > 0 && len(p.Selection.Selected) > 0 && len(p.Restrictions) == 0 {
 			rows = append(rows, []choice{{"开始测试", "confirm", draftVersion(p.DraftID, p.Revision)}})
-		} else if s.Input != nil && p.Valid > 0 && p.Filtered == 0 && (len(p.Filter.Include) > 0 || len(p.Filter.Exclude) > 0) {
+		} else if s.Input != nil && p.Valid > 0 && p.Filtered == 0 && !p.Filter.Empty() {
 			rows = append(rows, []choice{{"清除筛选", "filter-clear", ""}})
 		}
 		if s.Input != nil {
-			rows = append(rows, []choice{{"检测项", "items", "0"}, {"后端", "backends", ""}, {"更多", "more", ""}})
+			rows = append(rows, []choice{{"检测项", "items", ""}, {"后端", "backends", ""}, {"更多", "more", ""}})
 		} else if len(p.BackendItems) > 0 {
 			rows = append(rows, []choice{{"后端能力", "capabilities", "0/0"}})
 		}
@@ -342,6 +576,7 @@ func (b *Bot) moreCard(ctx context.Context, s *session) error {
 	rows := [][]choice{
 		{{"轻量检查", "light", ""}, {"筛选节点", "draft-options", ""}},
 		{{"套用规则", "rules", ""}, {"存为规则", "save", ""}},
+		{{"快捷方案", "presets", ""}, {"报告样式", "style", ""}},
 	}
 	var extra []choice
 	if len(p.BackendItems) > 0 {
@@ -371,55 +606,151 @@ func (b *Bot) moreCard(ctx context.Context, s *session) error {
 	return err
 }
 
-// enabledOffered lists the indexes of selectable items in Offered.
-func enabledOffered(s *session) []int {
+// categoryEnabledIndexes returns the indices in s.Offered of enabled items
+// belonging to category catID.
+func categoryEnabledIndexes(s *session, catID string) []int {
 	var out []int
 	for i, item := range s.Offered {
-		if item.Enabled {
+		if item.Enabled && categoryOf(item).id == catID {
 			out = append(out, i)
 		}
 	}
 	return out
 }
 
-// itemPage is the items-card page that shows Offered[index].
-func itemPage(s *session, index int) int {
-	return max(0, slices.Index(enabledOffered(s), index)) / itemsPerPage
-}
-
-func (b *Bot) itemsCard(ctx context.Context, s *session, page int) error {
-	l := s.lang
-	enabled := enabledOffered(s)
-	pages := max(1, (len(enabled)+itemsPerPage-1)/itemsPerPage)
-	if page < 0 || page >= pages {
-		page = 0
+func toggleCategoryItems(s *session, catID string) {
+	indexes := categoryEnabledIndexes(s, catID)
+	if len(indexes) == 0 {
+		return
 	}
 	chosen := effectiveItems(s)
-	var rows [][]choice
-	for _, i := range enabled[page*itemsPerPage : min(len(enabled), (page+1)*itemsPerPage)] {
-		mark := "○ "
-		if slices.Contains(chosen, s.Offered[i].ID) {
-			mark = "✓ "
+	allOn := true
+	for _, i := range indexes {
+		if !slices.Contains(chosen, s.Offered[i].ID) {
+			allOn = false
+			break
 		}
-		rows = append(rows, []choice{{mark + itemLabel(l, s.Offered[i]), "pick-item", strconv.Itoa(i)}})
 	}
-	var nav []choice
-	if page > 0 {
-		nav = append(nav, choice{"上一页", "items", strconv.Itoa(page - 1)})
+	setCategoryItems(s, catID, !allOn)
+}
+
+func setCategoryItems(s *session, catID string, enable bool) {
+	indexes := categoryEnabledIndexes(s, catID)
+	chosen := slices.Clone(effectiveItems(s))
+	if enable {
+		for _, i := range indexes {
+			id := s.Offered[i].ID
+			if !slices.Contains(chosen, id) {
+				chosen = append(chosen, id)
+			}
+		}
+	} else {
+		drop := make(map[string]bool, len(indexes))
+		for _, i := range indexes {
+			drop[s.Offered[i].ID] = true
+		}
+		var kept []string
+		for _, id := range chosen {
+			if !drop[id] {
+				kept = append(kept, id)
+			}
+		}
+		chosen = kept
 	}
-	if page+1 < pages {
-		nav = append(nav, choice{"下一页", "items", strconv.Itoa(page + 1)})
+	s.Items = chosen
+	s.ItemsKnown = true
+}
+
+// itemsCategoryOverviewCard shows categories with whole-category switches so
+// users can toggle entire categories or dive into one category without deep pagination.
+func (b *Bot) itemsCategoryOverviewCard(ctx context.Context, s *session) error {
+	l := s.lang
+	chosen := effectiveItems(s)
+	chosenSet := make(map[string]bool, len(chosen))
+	for _, id := range chosen {
+		chosenSet[id] = true
 	}
-	if len(nav) > 0 {
-		rows = append(rows, nav)
+	var rows [][]choice
+	for _, c := range categories {
+		indexes := categoryEnabledIndexes(s, c.id)
+		if len(indexes) == 0 {
+			continue
+		}
+		on := 0
+		for _, i := range indexes {
+			if chosenSet[s.Offered[i].ID] {
+				on++
+			}
+		}
+		toggleLabel := "整类开"
+		if on == len(indexes) {
+			toggleLabel = "整类关"
+		}
+		rows = append(rows, []choice{
+			{fmt.Sprintf("%s %s %d/%d", c.dot, tr(l, c.name), on, len(indexes)), "items-cat", c.id + "|0"},
+			{toggleLabel, "items-cat-toggle", c.id},
+		})
 	}
-	p := strconv.Itoa(page)
-	rows = append(rows, []choice{{"全选", "items-all", p}, {"清空", "items-none", p}, {"完成", "ready", ""}})
+	rows = append(rows, []choice{{"全选", "items-all", ""}, {"清空", "items-none", ""}, {"完成", "ready", ""}})
 	counts, selected, available, unavailable := itemCounts(l, s)
 	lines := append([]string{trf(l, "检测项 · 已选 %d/%d", selected, available)}, counts...)
 	if unavailable > 0 {
 		lines = append(lines, trf(l, "⚠️ 不可用 %d 项", unavailable))
 	}
+	return b.card(ctx, s, strings.Join(lines, "\n"), rows...)
+}
+
+// itemsCategoryDetailCard displays enabled items within one category in a
+// compact 2-column grid (up to 12 items per page) with whole-category switches.
+func (b *Bot) itemsCategoryDetailCard(ctx context.Context, s *session, catID string, page int) error {
+	l := s.lang
+	indexes := categoryEnabledIndexes(s, catID)
+	if len(indexes) == 0 {
+		return b.itemsCategoryOverviewCard(ctx, s)
+	}
+	pages := max(1, (len(indexes)+itemsPerCategoryPage-1)/itemsPerCategoryPage)
+	if page < 0 || page >= pages {
+		page = 0
+	}
+	chosen := effectiveItems(s)
+	on := 0
+	for _, i := range indexes {
+		if slices.Contains(chosen, s.Offered[i].ID) {
+			on++
+		}
+	}
+	var rows [][]choice
+	var row []choice
+	slice := indexes[page*itemsPerCategoryPage : min(len(indexes), (page+1)*itemsPerCategoryPage)]
+	for _, i := range slice {
+		mark := "○ "
+		if slices.Contains(chosen, s.Offered[i].ID) {
+			mark = "✓ "
+		}
+		row = append(row, choice{mark + itemLabel(l, s.Offered[i]), "pick-item", fmt.Sprintf("%d|%s|%d", i, catID, page)})
+		if len(row) == 2 {
+			rows, row = append(rows, row), nil
+		}
+	}
+	if len(row) > 0 {
+		rows = append(rows, row)
+	}
+	var nav []choice
+	if page > 0 {
+		nav = append(nav, choice{"上一页", "items-cat", fmt.Sprintf("%s|%d", catID, page-1)})
+	}
+	if page+1 < pages {
+		nav = append(nav, choice{"下一页", "items-cat", fmt.Sprintf("%s|%d", catID, page+1)})
+	}
+	if len(nav) > 0 {
+		rows = append(rows, nav)
+	}
+	rows = append(rows,
+		[]choice{{"整类全选", "items-cat-on", catID}, {"整类清空", "items-cat-off", catID}},
+		[]choice{{"返回分类", "items", ""}, {"完成", "ready", ""}},
+	)
+	cat, _ := categoryByID(catID)
+	lines := []string{fmt.Sprintf("%s %s · %s", cat.dot, tr(l, cat.name), trf(l, "已选 %d/%d", on, len(indexes)))}
 	if pages > 1 {
 		lines = append(lines, trf(l, "第 %d/%d 页", page+1, pages))
 	}
@@ -450,12 +781,46 @@ func (b *Bot) backendsCard(ctx context.Context, s *session) error {
 }
 
 func (b *Bot) filterCard(ctx context.Context, s *session) error {
-	rows := [][]choice{{{"包含", "include", ""}, {"排除", "exclude", ""}}}
-	last := []choice{{"返回", "current-preview", ""}}
-	if len(s.Filter.Include) > 0 || len(s.Filter.Exclude) > 0 {
+	rows := [][]choice{
+		{{"包含", "include", ""}, {"排除", "exclude", ""}},
+		{{"包含正则", "include-regex", ""}, {"排除正则", "exclude-regex", ""}},
+		{{"按协议筛选", "filter-proto", ""}},
+	}
+	backLabel, backCmd := backCommandFor(s)
+	if s.DraftID != "" && s.LastPreview.DraftID != "" {
+		backLabel = "返回"
+	}
+	last := []choice{{backLabel, backCmd, ""}}
+	if !s.Filter.Empty() {
 		last = append([]choice{{"清除筛选", "filter-clear", ""}}, last...)
 	}
 	return b.card(ctx, s, formatFilter(s.lang, s.Filter), append(rows, last)...)
+}
+
+func (b *Bot) protocolFilterCard(ctx context.Context, s *session) error {
+	l := s.lang
+	var rows [][]choice
+	var row []choice
+	for _, proto := range commonFilterProtocols {
+		mark := "○ "
+		if slices.Contains(s.Filter.Protocols, proto) {
+			mark = "✓ "
+		}
+		row = append(row, choice{mark + proto, "pick-proto", proto})
+		if len(row) == 3 {
+			rows, row = append(rows, row), nil
+		}
+	}
+	if len(row) > 0 {
+		rows = append(rows, row)
+	}
+	nav := []choice{{"全部协议", "filter-proto-clear", ""}, {"完成", "draft-options", ""}}
+	rows = append(rows, nav)
+	cur := tr(l, "全部")
+	if len(s.Filter.Protocols) > 0 {
+		cur = listJoin(l, s.Filter.Protocols)
+	}
+	return b.card(ctx, s, tr(l, "按协议筛选")+"\n"+fact(l, "协议", cur), rows...)
 }
 
 func (b *Bot) rulesCard(ctx context.Context, s *session, offset int) error {
@@ -626,8 +991,10 @@ func (b *Bot) pagesCard(ctx context.Context, s *session, id string, offset int) 
 	if err != nil {
 		return err
 	}
-	size := report.EffectivePageSize(b.cfg.PageSize, len(res.NodeOrder))
-	total := model.NewPage(0, size, len(res.NodeOrder)).TotalPages
+	_, _, total, err := b.reportOptions(ctx, s.Actor, res)
+	if err != nil {
+		return err
+	}
 	if total == 1 {
 		return b.sendSinglePage(ctx, s, id, 1)
 	}

@@ -92,15 +92,27 @@ func TestPrivateTestCommandAndExpiredSelfInvitation(t *testing.T) {
 	if got := e.send(200, "/test"); !strings.Contains(got, "回复") {
 		t.Fatal(got)
 	}
-	msg := &Message{From: &User{ID: 200}, Chat: Chat{ID: 200, Type: "private"}, Text: "/test", ReplyTo: &Message{Text: nativeYAML}}
-	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
+	// /preview replying to a node message opens preview without launching.
+	previewMsg := &Message{From: &User{ID: 200}, Chat: Chat{ID: 200, Type: "private"}, Text: "/preview", ReplyTo: &Message{Text: nativeYAML}}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: previewMsg}); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.api.cardAt(t, 200, 0).Text; !strings.Contains(got, "节点　4 个") {
 		t.Fatal(got)
 	}
 	if jobs := e.tasks("200"); len(jobs) != 0 {
-		t.Fatal("test ran before confirmation")
+		t.Fatal("preview ran before confirmation")
+	}
+	// /test replying to a node message launches directly in 1 step.
+	testMsg := &Message{From: &User{ID: 200}, Chat: Chat{ID: 200, Type: "private"}, Text: "/test", ReplyTo: &Message{Text: nativeYAML}}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: testMsg}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.api.cardAt(t, 200, 0).Text; !strings.HasPrefix(got, "⏳ 排队中") {
+		t.Fatalf("expected direct launch progress card, got %q", got)
+	}
+	if jobs := e.tasks("200"); len(jobs) != 1 {
+		t.Fatalf("expected 1 task from direct /test, got %d", len(jobs))
 	}
 	e.send(200, "/invite")
 	slot, err := e.bot.activeKey(ctx, 200)
@@ -200,10 +212,7 @@ func TestGroupReplySourceDeletedAfterDraftAndPrivateCardRestored(t *testing.T) {
 func TestReportStillArrivesWhenUserDeletesProgressCard(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, true, func(c *Config) { c.PollInterval = time.Hour })
-	e.send(200, nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "开始测试")
+	e.send(200, "/test #fast "+nativeYAML)
 	original := e.api.cardAt(t, 200, 0)
 	e.api.mu.Lock()
 	for i, m := range e.api.messages {

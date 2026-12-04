@@ -27,9 +27,9 @@ type button struct {
 // and explicit destructive/stop actions; all other controls stay neutral.
 func buttonStyle(c choice) string {
 	switch c.command {
-	case "confirm", "link":
+	case "confirm", "link", "light-run", "fix-drop-unavailable", "fix-reset-params":
 		return "success"
-	case "stop", "group-stop", "items-none", "filter-clear":
+	case "stop", "group-stop", "items-none", "items-cat-off", "filter-clear":
 		return "danger"
 	default:
 		return ""
@@ -205,7 +205,7 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	}
 	s := &session{Actor: actor, TGID: m.From.ID, ChatID: m.Chat.ID, ThreadID: m.ThreadID, lang: l}
 	if cmd == "/help" {
-		return say(trf(l, "汐音 · 群组\n/test@%s　发起测试\n回复成员 + /invite@%s　邀请提交", name, name))
+		return say(trf(l, "汐音 · 群组\n/test@%s [#方案]　发起测试\n回复成员 + /invite@%s　邀请提交", name, name))
 	}
 	if cmd == "/invite" {
 		if !inviteReply {
@@ -223,12 +223,12 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	value := ""
 	prompt := "新测试 · 选择额度"
 	if cmd == "/test" {
-		input, source, ok, e := b.groupTestInput(ctx, m, strings.TrimSpace(strings.TrimPrefix(text, command[0])))
+		staged, source, ok, e := b.groupTestInput(ctx, m, strings.TrimSpace(strings.TrimPrefix(text, command[0])))
 		if e != nil {
 			return say(tr(l, "❌ 无法读取配置文件，请重试或私聊发送"))
 		}
 		if ok {
-			raw, e := json.Marshal(input)
+			raw, e := json.Marshal(staged)
 			if e != nil {
 				return e
 			}
@@ -236,7 +236,7 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 			if _, e = b.db.ExecContext(ctx, "INSERT INTO tg_group_sources(id,chat,command,source,input,expires) VALUES(?,?,?,?,?,?)", value, m.Chat.ID, m.MessageID, source, string(raw), b.now().Add(15*time.Minute).Unix()); e != nil {
 				return e
 			}
-			prompt = "已收到节点 · 选择额度\n源消息识别后自动删除"
+			prompt = "已收到节点 · 选择额度\n选定后立即开测，源消息自动删除"
 		}
 	}
 	if err = b.card(ctx, s, prompt, quotaChoices(value)); err != nil {
@@ -257,17 +257,21 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 	if err != nil {
 		return err
 	}
-	cmd, args := splitCommand(strings.TrimSpace(m.Text))
-	if cmd == "start" && strings.HasPrefix(m.Text, "/") && strings.HasPrefix(args, "invite_") {
+	rawText := m.Text
+	if rawText == "" {
+		rawText = m.Caption
+	}
+	cmd, args := splitCommand(strings.TrimSpace(rawText))
+	if cmd == "start" && strings.HasPrefix(rawText, "/") && strings.HasPrefix(args, "invite_") {
 		return b.openInvite(ctx, actor, m.From.ID, strings.TrimPrefix(args, "invite_"))
 	}
 	if strings.HasPrefix(key, "invite_") {
-		if !strings.HasPrefix(m.Text, "/") {
+		if !strings.HasPrefix(rawText, "/") {
 			return b.receiveInvite(ctx, m, strings.TrimPrefix(key, "invite_"))
 		}
 		key = "personal"
 	}
-	if strings.HasPrefix(m.Text, "/") {
+	if strings.HasPrefix(rawText, "/") {
 		switch cmd {
 		case "start", "new":
 			if code, ok := strings.CutPrefix(args, "launch_"); ok {
@@ -317,11 +321,28 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 	s.Version++
 	var actionErr error
 	switch {
-	case strings.HasPrefix(m.Text, "/") && cmd == "invite":
+	case strings.HasPrefix(rawText, "/") && cmd == "invite":
 		return b.selfInvite(ctx, m, actor)
-	case strings.HasPrefix(m.Text, "/") && cmd == "test":
+	case strings.HasPrefix(rawText, "/") && cmd == "test":
+		s.Pending = ""
+		preset, rest := parsePresetAndInput(args)
+		switch {
+		case m.Document != nil:
+			actionErr = b.handleDirectDocument(ctx, s, m.Document, preset)
+		case rest != "":
+			actionErr = b.handleDirectInput(ctx, s, rest, preset)
+		case m.ReplyTo != nil && m.ReplyTo.Document != nil:
+			actionErr = b.handleDirectDocument(ctx, s, m.ReplyTo.Document, preset)
+		case m.ReplyTo != nil && strings.TrimSpace(m.ReplyTo.Text+m.ReplyTo.Caption) != "":
+			actionErr = b.handleDirectInput(ctx, s, strings.TrimSpace(m.ReplyTo.Text+" "+m.ReplyTo.Caption), preset)
+		default:
+			actionErr = b.reply(ctx, s.ChatID, "用法：/test [#方案] 订阅链接，或回复节点消息发送 /test [#方案]")
+		}
+	case strings.HasPrefix(rawText, "/") && cmd == "preview":
 		s.Pending = ""
 		switch {
+		case m.Document != nil:
+			actionErr = b.handleDocument(ctx, s, m.Document)
 		case args != "":
 			actionErr = b.handleInput(ctx, s, args)
 		case m.ReplyTo != nil && m.ReplyTo.Document != nil:
@@ -329,28 +350,36 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 		case m.ReplyTo != nil && strings.TrimSpace(m.ReplyTo.Text+m.ReplyTo.Caption) != "":
 			actionErr = b.handleInput(ctx, s, strings.TrimSpace(m.ReplyTo.Text+" "+m.ReplyTo.Caption))
 		default:
-			actionErr = b.reply(ctx, s.ChatID, "用法：/test 订阅链接，或回复节点消息发送 /test")
+			if ok, err := b.requireUser(ctx, s); !ok || err != nil {
+				actionErr = err
+			} else {
+				actionErr = b.previewAndReply(ctx, s)
+			}
 		}
 	case m.Document != nil:
-		actionErr = b.handleDocument(ctx, s, m.Document)
-	case strings.TrimSpace(m.Text) == "":
+		actionErr = b.handleDirectDocument(ctx, s, m.Document, "")
+	case strings.TrimSpace(rawText) == "":
 		return nil
-	case strings.HasPrefix(m.Text, "/"):
+	case strings.HasPrefix(rawText, "/"):
 		s.Pending = ""
-		actionErr = b.handleCommand(ctx, s, m.Text)
+		actionErr = b.handleCommand(ctx, s, rawText)
 	case s.Pending != "":
 		pending := s.Pending
 		s.Pending = ""
 		switch pending {
 		case "include", "exclude":
-			actionErr = b.handleFilter(ctx, s, pending+" "+m.Text)
+			actionErr = b.handleFilter(ctx, s, pending+" "+rawText)
+		case "include-regex":
+			actionErr = b.handleFilter(ctx, s, "include_regex "+rawText)
+		case "exclude-regex":
+			actionErr = b.handleFilter(ctx, s, "exclude_regex "+rawText)
 		case "save":
-			actionErr = b.handleRuleSave(ctx, s, m.Text)
+			actionErr = b.handleRuleSave(ctx, s, rawText)
 		default:
-			actionErr = b.handleInput(ctx, s, m.Text)
+			actionErr = b.handleDirectInput(ctx, s, rawText, "")
 		}
 	default:
-		actionErr = b.handleInput(ctx, s, m.Text)
+		actionErr = b.handleDirectInput(ctx, s, rawText, "")
 	}
 	return errors.Join(actionErr, b.saveSession(ctx, s, true))
 }
@@ -364,13 +393,25 @@ func scopeLabel(id string) string {
 }
 
 func (b *Bot) home(ctx context.Context, s *session) error {
-	rows := [][]choice{{{"新测试", "fresh", ""}, {"我的任务", "history", ""}}}
+	l := s.lang
+	rows := [][]choice{
+		{{"新测试", "fresh", ""}, {"我的任务", "history", ""}},
+		{{"快捷方案", "presets", ""}, {"报告样式", "style", ""}},
+	}
 	last := []choice{{"常用规则", "rules", ""}}
 	if s.Input != nil || s.DraftID != "" && s.TaskID == "" {
 		last = append(last, choice{"继续草稿", "preview", ""})
 	}
 	rows = append(rows, last)
-	return b.card(ctx, s, "汐音\n发送订阅链接、节点链接或配置文件开始测试。", rows...)
+	lines := []string{tr(l, "汐音\n发送订阅链接、节点链接或配置文件立即开始测试。")}
+	if cat, err := b.ctrl.Catalog(ctx, s.Actor, s.GroupID, nil); err == nil {
+		eff := effectiveReportPrefs(cat.Preferences.ReportPrefs, cat.ReportDefaults)
+		lines = append(lines,
+			fact(l, "方案", activePresetLabel(l, cat)),
+			fact(l, "样式", formatStyleSummary(l, eff)),
+		)
+	}
+	return b.card(ctx, s, strings.Join(lines, "\n"), rows...)
 }
 func (b *Bot) linkCard(ctx context.Context, s *session, code string) error {
 	target, err := b.ctrl.TelegramLinkTarget(ctx, strconv.FormatInt(s.TGID, 10), code)

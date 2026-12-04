@@ -33,7 +33,7 @@ func (e *botEnv) previewCardID(t *testing.T) int64 {
 // preview-card anchor follows the message that shows the draft.
 func TestCallbacksEditTheTappedCard(t *testing.T) {
 	e := newBotEnv(t, false)
-	e.send(200, nativeYAML)
+	e.send(200, "/preview "+nativeYAML)
 	preview := e.api.cardAt(t, 200, 0)
 	sent := e.api.count()
 	same := func(step string) sentMessage {
@@ -59,10 +59,13 @@ func TestCallbacksEditTheTappedCard(t *testing.T) {
 	if c := same("empty done"); c.Text != items.Text {
 		t.Fatalf("empty selection left the items card: %q", c.Text)
 	}
-	e.click(t, 200, items, "○ TCP 延迟")
-	items = same("toggle")
-	findButton(t, items, "✓ TCP 延迟")
-	e.click(t, 200, items, "完成")
+	// Dive into the Connectivity category and select TCP latency.
+	e.click(t, 200, items, "🔵 连通性 0/4")
+	catCard := same("category detail")
+	e.click(t, 200, catCard, "○ TCP 延迟")
+	catCard = same("toggle")
+	findButton(t, catCard, "✓ TCP 延迟")
+	e.click(t, 200, catCard, "完成")
 	back := same("done")
 	if !strings.Contains(back.Text, "测试预览") || !strings.Contains(back.Text, "检测　1 项：TCP 延迟") {
 		t.Fatalf("preview after items = %q", back.Text)
@@ -132,10 +135,7 @@ func TestCallbacksEditTheTappedCard(t *testing.T) {
 func TestProgressCardIsNotRepurposed(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
-	e.send(200, nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "开始测试")
+	e.send(200, "/test #fast "+nativeYAML)
 	progress := e.api.cardAt(t, 200, 0)
 	if !strings.HasPrefix(progress.Text, "⏳ 排队中 · 0%") {
 		t.Fatalf("progress card = %q", progress.Text)
@@ -174,11 +174,10 @@ func TestProgressCardIsNotRepurposed(t *testing.T) {
 // message.
 func TestHomeAndTaskListNavigateInPlace(t *testing.T) {
 	e := newBotEnv(t, false)
-	e.send(200, nativeYAML)
 	e.send(200, "/items latency.tcp")
-	e.send(200, "/run")
+	e.send(200, nativeYAML)
 	home := e.send(200, "/start")
-	if home != "汐音\n发送订阅链接、节点链接或配置文件开始测试。" {
+	if !strings.HasPrefix(home, "汐音\n发送订阅链接、节点链接或配置文件立即开始测试。") {
 		t.Fatalf("home = %q", home)
 	}
 	card := e.api.cardAt(t, 200, 0)
@@ -216,7 +215,7 @@ func TestHomeAndTaskListNavigateInPlace(t *testing.T) {
 
 func TestButtonStylesReflectActionSemantics(t *testing.T) {
 	e := newBotEnv(t, false)
-	e.send(200, nativeYAML)
+	e.send(200, "/preview "+nativeYAML)
 	preview := e.api.cardAt(t, 200, 0)
 	// Main preview card converges to 2 rows: confirm + Tests/Backend/More.
 	if len(preview.Markup.Rows) != 2 {
@@ -233,7 +232,7 @@ func TestButtonStylesReflectActionSemantics(t *testing.T) {
 	// Secondary panel keeps all controls neutral.
 	e.click(t, 200, preview, "更多")
 	more := e.api.cardAt(t, 200, 0)
-	for _, label := range []string{"轻量检查", "筛选节点", "套用规则", "存为规则", "后端能力", "返回预览"} {
+	for _, label := range []string{"轻量检查", "筛选节点", "套用规则", "存为规则", "快捷方案", "报告样式", "后端能力", "返回预览"} {
 		if got := findButton(t, more, label).Style; got != "" {
 			t.Fatalf("more button %q style = %q, want neutral empty", label, got)
 		}
@@ -247,8 +246,13 @@ func TestButtonStylesReflectActionSemantics(t *testing.T) {
 	if got := findButton(t, items, "完成").Style; got != "" {
 		t.Fatalf("done button style = %q, want neutral empty", got)
 	}
-	if got := findButton(t, items, "✓ TCP 延迟").Style; got != "" {
+	e.click(t, 200, items, "🔵 连通性 4/4")
+	catCard := e.api.cardAt(t, 200, 0)
+	if got := findButton(t, catCard, "✓ TCP 延迟").Style; got != "" {
 		t.Fatalf("selected item style = %q, want neutral empty", got)
+	}
+	if got := findButton(t, catCard, "整类清空").Style; got != "danger" {
+		t.Fatalf("category clear style = %q, want danger", got)
 	}
 }
 
@@ -273,7 +277,7 @@ func TestMultiBackendWarningsMergedAndStatesSimplified(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	e.send(200, nativeYAML)
+	e.send(200, "/preview "+nativeYAML)
 	preview := e.api.cardAt(t, 200, 0).Text
 	// Legacy executor warnings from multiple backends merge into one line.
 	if got := strings.Count(preview, "旧版执行器"); got != 1 {
@@ -288,7 +292,7 @@ func TestMultiBackendWarningsMergedAndStatesSimplified(t *testing.T) {
 	}
 
 	// English preview merges and localizes legacy warnings without Chinese leakage.
-	if err := e.bot.HandleUpdate(ctx, Update{Message: &Message{MessageID: 9, From: &User{ID: 200, LanguageCode: "en-US"}, Chat: Chat{ID: 200, Type: "private"}, Text: nativeYAML}}); err != nil {
+	if err := e.bot.HandleUpdate(ctx, Update{Message: &Message{MessageID: 9, From: &User{ID: 200, LanguageCode: "en-US"}, Chat: Chat{ID: 200, Type: "private"}, Text: "/preview " + nativeYAML}}); err != nil {
 		t.Fatal(err)
 	}
 	enPreview := e.api.cardAt(t, 200, 0).Text

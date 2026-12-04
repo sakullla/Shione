@@ -317,7 +317,7 @@ func (c *Client) SendPhoto(ctx context.Context, chatID int64, filename string, d
 // inline photo limits without aggressive downscaling or rejection. Taller or
 // larger reports (many nodes) are uploaded lossless via sendDocument.
 func shouldSendAsPhoto(data []byte, group bool) bool {
-	maxBytes, maxDimensions, maxRatio := 4<<20, 3200, 2
+	maxBytes, maxDimensions, maxRatio := 8<<20, 6400, 4
 	if group {
 		maxBytes, maxDimensions, maxRatio = 10_000_000, 10000, 20
 	}

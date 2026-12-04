@@ -38,7 +38,7 @@ func TestPageDeliveryReauthorizesAfterFirstPhoto(t *testing.T) {
 				setupGroup(t, e)
 				e.send(200, "/start launch_"+e.launchFor(t, 200, 31, "本群额度"))
 			}
-			e.send(200, nativeYAML)
+			e.send(200, "/preview "+nativeYAML)
 			e.send(200, "/items latency.tcp")
 			e.send(200, "/run")
 			jobs, err := e.ctrl.ScopedTasks(ctx, a.ID, group)
@@ -83,7 +83,7 @@ func TestDraftDiscardInvalidatesBothEntrypoints(t *testing.T) {
 			setupGroup(t, e)
 			entry := e.launchFor(t, 200, 7, "本群额度")
 			e.send(200, "/start launch_"+entry)
-			e.send(200, nativeYAML)
+			e.send(200, "/preview "+nativeYAML)
 			e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
 			e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
 			card := e.api.cardAt(t, 200, 0)
@@ -139,9 +139,7 @@ func TestDraftDiscardInvalidatesBothEntrypoints(t *testing.T) {
 			fresh := e.launchFor(t, 200, 7, "本群额度")
 			e.send(200, "/start launch_"+fresh)
 			e.send(200, nativeYAML)
-			e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
-			e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
-			e.click(t, 200, e.api.cardAt(t, 200, 0), "开始测试")
+			e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查并开测")
 			jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 			if err != nil || len(jobs) != 1 {
 				t.Fatalf("new tasks=%v err=%v", jobs, err)
@@ -157,15 +155,13 @@ func TestRetestUsesSourceTopicAndPreservesOtherDraft(t *testing.T) {
 	a := e.launchFor(t, 200, 11, "本群额度")
 	e.send(200, "/start launch_"+a)
 	e.send(200, nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "开始测试")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查并开测")
 	src, _ := e.bot.readLaunch(ctx, a)
 	e.dispatch(src.Task)
 	e.bot.drain(ctx)
 	b := e.launchFor(t, 200, 22, "本群额度")
 	e.send(200, "/start launch_"+b)
-	e.send(200, nativeYAML)
+	e.send(200, "/preview "+nativeYAML)
 	before, _ := e.ctrl.ContinuationDraft(ctx, "200", b)
 	e.send(200, "/retest "+src.Task)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "开始测试")
@@ -190,9 +186,8 @@ func TestDisableAutoReportKeepsLiveProgressAndGroupSummary(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, true, func(c *Config) { c.DisableAutoReport = true })
 	setupGroup(t, e)
-	e.send(200, nativeYAML)
 	e.send(200, "/items latency.tcp")
-	e.send(200, "/run")
+	e.send(200, nativeYAML)
 	private := e.tasks("200")[0].TaskID
 	e.dispatch(private)
 	// Let the background loop finish the private progress card first; card
@@ -207,18 +202,16 @@ func TestDisableAutoReportKeepsLiveProgressAndGroupSummary(t *testing.T) {
 	g := e.launchFor(t, 200, 52, "本群额度")
 	e.send(200, "/start launch_"+g)
 	e.send(200, nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "开始测试")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查并开测")
 	launch, _ := e.bot.readLaunch(ctx, g)
 	e.dispatch(launch.Task)
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		var sent int
-		if err := e.bot.db.QueryRow("SELECT count(*) FROM tg_delivery WHERE state='sent'").Scan(&sent); err != nil {
+		if err := e.bot.db.QueryRow("SELECT count(*) FROM tg_delivery WHERE task=? AND kind='group' AND state='sent'", launch.Task).Scan(&sent); err != nil {
 			t.Fatal(err)
 		}
-		if sent == 2 {
+		if sent == 1 {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)

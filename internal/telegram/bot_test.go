@@ -463,7 +463,7 @@ func (e *botEnv) send(userID int64, text string) string {
 	return e.api.lastMessage()
 }
 
-func (e *botEnv) sendDocument(userID int64, name string, data []byte) string {
+func (e *botEnv) sendDocumentWithCaption(userID int64, name string, data []byte, caption string) string {
 	e.t.Helper()
 	fileID := name + "-file"
 	e.api.addFile(fileID, data)
@@ -472,6 +472,7 @@ func (e *botEnv) sendDocument(userID int64, name string, data []byte) string {
 		Message: &Message{
 			MessageID: 1, From: &User{ID: userID, FirstName: "U"},
 			Chat:     Chat{ID: userID, Type: "private"},
+			Caption:  caption,
 			Document: &Document{FileID: fileID, FileName: name, FileSize: int64(len(data))},
 		},
 	})
@@ -479,6 +480,10 @@ func (e *botEnv) sendDocument(userID int64, name string, data []byte) string {
 		e.t.Fatalf("handle document %q: %v", name, err)
 	}
 	return e.api.lastMessage()
+}
+
+func (e *botEnv) sendDocument(userID int64, name string, data []byte) string {
+	return e.sendDocumentWithCaption(userID, name, data, "")
 }
 
 func (e *botEnv) tasks(userID string) []model.TaskStatus {
@@ -583,7 +588,7 @@ func TestUnknownAndUnauthorizedUsersAreRejected(t *testing.T) {
 func TestAuthorizedUserSubmitsSelectsRunsAndReceivesReport(t *testing.T) {
 	env := newBotEnv(t, false)
 
-	reply := env.send(200, nativeYAML)
+	reply := env.send(200, "/preview "+nativeYAML)
 	if !strings.Contains(reply, "节点　4 个") {
 		t.Fatalf("input preview = %q", reply)
 	}
@@ -681,7 +686,7 @@ func TestSubscriptionShareLinkAndBase64Inputs(t *testing.T) {
 	}))
 	t.Cleanup(subscription.Close)
 
-	reply := env.send(200, subscription.URL+"/sub?token=secret")
+	reply := env.send(200, "/preview "+subscription.URL+"/sub?token=secret")
 	if !strings.Contains(reply, "节点　4 个") || !strings.Contains(reply, "来源　订阅链接") {
 		t.Fatalf("subscription reply = %q", reply)
 	}
@@ -690,23 +695,23 @@ func TestSubscriptionShareLinkAndBase64Inputs(t *testing.T) {
 	}
 
 	ssUser := base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:secret"))
-	reply = env.send(200, "ss://"+ssUser+"@127.0.0.1:8388#SS-1")
+	reply = env.send(200, "/preview ss://"+ssUser+"@127.0.0.1:8388#SS-1")
 	if !strings.Contains(reply, "节点　1 个") || !strings.Contains(reply, "来源　分享链接") {
 		t.Fatalf("share link reply = %q", reply)
 	}
 
 	encoded := base64.StdEncoding.EncodeToString([]byte(nativeYAML))
-	reply = env.send(200, encoded)
+	reply = env.send(200, "/preview "+encoded)
 	if !strings.Contains(reply, "节点　4 个") || !strings.Contains(reply, "来源　Base64 配置") {
 		t.Fatalf("base64 text reply = %q", reply)
 	}
 
-	reply = env.sendDocument(200, "nodes.b64", []byte(encoded))
+	reply = env.sendDocumentWithCaption(200, "nodes.b64", []byte(encoded), "/preview")
 	if !strings.Contains(reply, "节点　4 个") || !strings.Contains(reply, "来源　Base64 配置") {
 		t.Fatalf("base64 document reply = %q", reply)
 	}
 
-	reply = env.sendDocument(200, "nodes.yaml", []byte(nativeYAML))
+	reply = env.sendDocumentWithCaption(200, "nodes.yaml", []byte(nativeYAML), "/preview")
 	if !strings.Contains(reply, "节点　4 个") || !strings.Contains(reply, "来源　节点配置") {
 		t.Fatalf("YAML document reply = %q", reply)
 	}
@@ -718,7 +723,7 @@ func TestAdminGrantRevokeBackendAndScripts(t *testing.T) {
 	if reply := env.send(100, "/grant 300"); !strings.Contains(reply, "已授权用户 300") {
 		t.Fatalf("grant reply = %q", reply)
 	}
-	if reply := env.send(300, nativeYAML); !strings.Contains(reply, "节点　4 个") {
+	if reply := env.send(300, nativeYAML); !strings.Contains(reply, "⏳ 排队中") {
 		t.Fatalf("granted user was rejected: %q", reply)
 	}
 	if reply := env.send(100, "/revoke 300"); !strings.Contains(reply, "已撤销用户 300") {
@@ -776,7 +781,7 @@ func TestAdminGrantRevokeBackendAndScripts(t *testing.T) {
 func TestRuleSaveSubmitAndRetestKeepConditions(t *testing.T) {
 	env := newBotEnv(t, false)
 
-	env.send(200, nativeYAML)
+	env.send(200, "/preview "+nativeYAML)
 	env.send(200, "/filter exclude Excluded")
 	env.send(200, "/items latency.tcp,bandwidth.download")
 	env.send(200, "/backends b1")
@@ -798,7 +803,7 @@ func TestRuleSaveSubmitAndRetestKeepConditions(t *testing.T) {
 		t.Fatalf("retest reply = %q", reply)
 	}
 	env.send(200, "/run")
-	env.send(200, nativeYAML)
+	env.send(200, "/preview "+nativeYAML)
 	if reply := env.send(200, "/rule_run "+ruleID); !strings.Contains(reply, "测试预览") {
 		t.Fatalf("rule run reply = %q", reply)
 	}

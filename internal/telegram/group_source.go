@@ -12,35 +12,57 @@ import (
 	"github.com/tideecho/tideecho/internal/control"
 )
 
+type stagedGroupInput struct {
+	Input  control.InputRequest `json:"input"`
+	Preset string               `json:"preset,omitempty"`
+}
+
+func decodeStagedGroupInput(raw string) (stagedGroupInput, error) {
+	var staged stagedGroupInput
+	if err := json.Unmarshal([]byte(raw), &staged); err == nil && (staged.Input.Value != "" || staged.Input.Kind != "" || staged.Preset != "") {
+		return staged, nil
+	}
+	var legacy control.InputRequest
+	if err := json.Unmarshal([]byte(raw), &legacy); err != nil {
+		return stagedGroupInput{}, err
+	}
+	return stagedGroupInput{Input: legacy}, nil
+}
+
 // Capture an explicitly submitted group input while the initiator chooses its scope.
-// The private payload expires and is removed once the controller owns the draft.
-func (b *Bot) groupTestInput(ctx context.Context, m *Message, args string) (control.InputRequest, int64, bool, error) {
+// The private payload expires and is removed once the controller owns the task or draft.
+func (b *Bot) groupTestInput(ctx context.Context, m *Message, args string) (stagedGroupInput, int64, bool, error) {
+	preset, rest := parsePresetAndInput(args)
 	source := m
-	if args == "" && m.Document == nil {
+	if rest == "" && m.Document == nil {
 		if m.ReplyTo == nil || m.ReplyTo.From != nil && m.ReplyTo.From.IsBot {
-			return control.InputRequest{}, 0, false, nil
+			return stagedGroupInput{}, 0, false, nil
 		}
 		source = m.ReplyTo
-		args = strings.TrimSpace(source.Text + " " + source.Caption)
+		rest = strings.TrimSpace(source.Text + " " + source.Caption)
 	}
 	if source.Document != nil {
 		doc := source.Document
 		if doc.FileSize > 16<<20 {
-			return control.InputRequest{}, 0, false, errors.New("配置文件超过 16 MiB")
+			return stagedGroupInput{}, 0, false, errors.New("配置文件超过 16 MiB")
 		}
 		file, err := b.client.GetFile(ctx, doc.FileID)
 		if err != nil {
-			return control.InputRequest{}, 0, false, err
+			return stagedGroupInput{}, 0, false, err
 		}
 		buf, err := b.client.DownloadFile(ctx, file.FilePath)
 		if err != nil {
-			return control.InputRequest{}, 0, false, err
+			return stagedGroupInput{}, 0, false, err
 		}
-		return control.InputRequest{Value: string(buf), FileName: doc.FileName}, source.MessageID, true, nil
+		return stagedGroupInput{
+			Input:  control.InputRequest{Value: string(buf), FileName: doc.FileName},
+			Preset: preset,
+		}, source.MessageID, true, nil
 	}
-	input, ok := DetectInput(args)
-	return input, source.MessageID, ok, nil
+	input, ok := DetectInput(rest)
+	return stagedGroupInput{Input: input, Preset: preset}, source.MessageID, ok, nil
 }
+
 func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lang) error {
 	var raw string
 	var command, source int64
@@ -48,54 +70,125 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	p, e := b.ctrl.ContinuationDraft(ctx, l.Actor, l.ID)
-	if e != nil {
-		if !control.IsCode(e, control.CodeNotFound) {
-			return e
-		}
-		if raw == "" {
-			return b.edit(ctx, l.Chat, l.Card, tr(lg, "⌛ 输入已过期，请重新发送 /test"), nil)
-		}
-		var input control.InputRequest
-		if err = json.Unmarshal([]byte(raw), &input); err != nil {
+	cleanupSource := func() error {
+		tx, err := b.db.BeginTx(ctx, nil)
+		if err != nil {
 			return err
 		}
-		p, err = b.ctrl.Preview(ctx, l.Actor, control.PreviewRequest{GroupID: l.GroupID, Input: input, ContinuationID: l.ID})
-		if err != nil || p.Filtered == 0 {
-			return b.edit(ctx, l.Chat, l.Card, formatInputFailure(lg, p, err), nil)
+		defer tx.Rollback()
+		for _, msg := range []int64{command, source} {
+			if msg > 0 {
+				if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO tg_source_deletes(chat,message,submitter) VALUES(?,?,?)", l.Chat, msg, l.TGID); err != nil {
+					return err
+				}
+			}
 		}
+		if _, err = tx.ExecContext(ctx, "DELETE FROM tg_group_sources WHERE id=?", id); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
-	if p.Filtered == 0 {
-		return b.edit(ctx, l.Chat, l.Card, formatInputFailure(lg, p, nil), nil)
+
+	p, e := b.ctrl.ContinuationDraft(ctx, l.Actor, l.ID)
+	if e != nil && !control.IsCode(e, control.CodeNotFound) {
+		return e
 	}
-	tx, err := b.db.BeginTx(ctx, nil)
+	if e == nil && p.Filtered > 0 {
+		if err = cleanupSource(); err != nil {
+			return err
+		}
+		return b.editGroupConfirmLink(ctx, l, lg, p.Filtered, "")
+	}
+	if raw == "" {
+		return b.edit(ctx, l.Chat, l.Card, tr(lg, "⌛ 输入已过期，请重新发送 /test"), nil)
+	}
+	staged, err := decodeStagedGroupInput(raw)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	for _, msg := range []int64{command, source} {
-		if msg > 0 {
-			if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO tg_source_deletes(chat,message,submitter) VALUES(?,?,?)", l.Chat, msg, l.TGID); err != nil {
-				return err
+	req, _, err := b.buildDirectRequest(ctx, l.Actor, l.GroupID, staged.Input, staged.Preset, lg)
+	if err != nil {
+		return b.edit(ctx, l.Chat, l.Card, err.Error(), nil)
+	}
+	req.ContinuationID = l.ID
+
+	b.deliveryMu.Lock()
+	status, submitErr := b.ctrl.Submit(ctx, l.Actor, req)
+	if submitErr == nil {
+		cleanErr := cleanupSource()
+		if l.GroupID != "" {
+			d := delivery{Task: status.TaskID, Actor: l.Actor, TG: l.TGID, Chat: l.Chat, Thread: l.Thread, Card: l.Card, Kind: "group"}
+			if summary, sumErr := b.ctrl.Summary(ctx, l.Actor, status.TaskID); sumErr == nil {
+				body := groupSummary(lg, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now())
+				keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
+				if keyErr == nil && b.edit(ctx, l.Chat, l.Card, body, keys) == nil {
+					_ = b.setCard(ctx, d, l.Card, body)
+				}
 			}
+			b.deliveryMu.Unlock()
+			return cleanErr
+		}
+		// Personal quota selected inside a group: bind private progress card and
+		// keep the group topic free of node details or personal results.
+		cardSess := &session{Actor: l.Actor, TGID: l.TGID, ChatID: l.TGID, Key: "personal", lang: b.langOf(ctx, l.TGID), TaskID: status.TaskID}
+		_ = b.bindPrivateProgressCard(ctx, cardSess, status)
+		b.deliveryMu.Unlock()
+		var keys keyboard
+		if name, nameErr := b.botName(ctx); nameErr == nil {
+			keys = keyboard{{{Text: tr(lg, "前往私聊"), URL: "https://t.me/" + name}}}
+		}
+		editErr := b.edit(ctx, l.Chat, l.Card, tr(lg, "✅ 已用个人额度开始测试\n进度与报告在私聊查看"), keys)
+		return errors.Join(cleanErr, editErr)
+	}
+	b.deliveryMu.Unlock()
+
+	var reqErr *control.RequestError
+	if errors.As(submitErr, &reqErr) {
+		if diag, ok := reqErr.Details.(control.DirectLaunchDiagnostics); ok && diag.Valid == 0 && diag.Filtered == 0 {
+			return b.edit(ctx, l.Chat, l.Card, formatInputFailure(lg, previewFromDiagnostics(diag), nil), nil)
 		}
 	}
-	if _, err = tx.ExecContext(ctx, "DELETE FROM tg_group_sources WHERE id=?", id); err != nil {
+
+	// Fixable blocking condition (quota, restriction, unavailable items, filter):
+	// fall back to a preview draft bound to this continuation so the initiator
+	// can adjust in DM without losing the submitted nodes.
+	p, err = b.ctrl.Preview(ctx, l.Actor, control.PreviewRequest{
+		GroupID:        l.GroupID,
+		Input:          staged.Input,
+		Filter:         req.Filter,
+		Items:          req.Items,
+		Backends:       req.Backends,
+		Params:         req.Params,
+		ContinuationID: l.ID,
+	})
+	if err != nil || p.Filtered == 0 {
+		return b.edit(ctx, l.Chat, l.Card, formatInputFailure(lg, p, err), nil)
+	}
+	if err = cleanupSource(); err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
+	return b.editGroupConfirmLink(ctx, l, lg, p.Filtered, b.directBlockHint(lg, submitErr))
+}
+
+func (b *Bot) editGroupConfirmLink(ctx context.Context, l launch, lg lang, nodes int, hint string) error {
 	name, err := b.botName(ctx)
 	if err != nil {
 		return err
 	}
 	key := keyboard{{{Text: tr(lg, "私聊确认"), URL: "https://t.me/" + name + "?start=launch_" + l.ID, Style: "primary"}}}
+	if b.cfg.MiniAppName != "" {
+		key = append(key, []button{{Text: tr(lg, "打开工作台"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=launch_" + l.ID}})
+	}
 	scope := tr(lg, "进度与报告在私聊查看")
 	if l.GroupID != "" {
 		scope = tr(lg, "进度与摘要显示在本话题")
 	}
-	return b.edit(ctx, l.Chat, l.Card, trf(lg, "✅ 已接收 %d 个节点，请在私聊确认", p.Filtered)+"\n"+scope, key)
+	lines := []string{trf(lg, "✅ 已接收 %d 个节点，请在私聊确认", nodes)}
+	if hint != "" {
+		lines = append(lines, hint)
+	}
+	lines = append(lines, scope)
+	return b.edit(ctx, l.Chat, l.Card, strings.Join(lines, "\n"), key)
 }
 
 func (b *Bot) queueGroupCommand(ctx context.Context, chat, msg, submitter int64) error {

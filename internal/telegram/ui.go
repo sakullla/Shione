@@ -92,24 +92,43 @@ func backendStateName(l lang, state model.BackendState) string {
 	return tr(l, name)
 }
 
+const categoryCustomService = "custom_service"
+
 type category struct{ id, dot, name string }
 
 var categories = []category{
 	{engine.CategoryConnectivity, "🔵", "连通性"},
 	{engine.CategoryBandwidth, "🩵", "带宽"},
 	{engine.CategoryTopology, "🟣", "拓扑"},
-	{engine.CategoryService, "🟠", "服务"},
+	{engine.CategoryService, "🟠", "流媒体与 AI"},
+	{categoryCustomService, "🧩", "自定义服务"},
 	{engine.CategoryScript, "🟤", "脚本"},
 	{"", "⚪", "其他"},
 }
 
 func categoryOf(item model.TestItem) category {
+	if strings.HasPrefix(item.ID, model.CustomProbeItemPrefix) {
+		for _, c := range categories {
+			if c.id == categoryCustomService {
+				return c
+			}
+		}
+	}
 	for _, c := range categories[:len(categories)-1] {
 		if c.id == item.Category {
 			return c
 		}
 	}
 	return categories[len(categories)-1]
+}
+
+func categoryByID(id string) (category, bool) {
+	for _, c := range categories {
+		if c.id == id {
+			return c, true
+		}
+	}
+	return category{}, false
 }
 
 func inputKindLabel(l lang, kind model.InputKind) string {
@@ -147,6 +166,15 @@ func filterSummary(l lang, filter model.Filter) string {
 	}
 	if len(filter.Exclude) > 0 {
 		parts = append(parts, trf(l, "排除 %s", listJoin(l, filter.Exclude)))
+	}
+	if s := strings.TrimSpace(filter.IncludeRegex); s != "" {
+		parts = append(parts, trf(l, "包含正则 /%s/", s))
+	}
+	if s := strings.TrimSpace(filter.ExcludeRegex); s != "" {
+		parts = append(parts, trf(l, "排除正则 /%s/", s))
+	}
+	if len(filter.Protocols) > 0 {
+		parts = append(parts, trf(l, "协议 %s", listJoin(l, filter.Protocols)))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -496,6 +524,18 @@ func speedExceededText(l lang, e control.SpeedLimitExceeded) string {
 	return trf(l, "⏱ 下载时长 %ds 超过后端 %s 的上限 %ds", e.Requested, name, e.MaxSeconds)
 }
 
+// concurrencyExceededText names the backend or group policy ceiling that refused a task.
+func concurrencyExceededText(l lang, e control.ConcurrencyLimitExceeded) string {
+	name := e.BackendName
+	if name == "" {
+		name = e.BackendID
+	}
+	if e.Source == "group" || name == "" {
+		return trf(l, "⚡ 并发数 %d 超过当前策略上限 %d", e.Requested, e.MaxConcurrency)
+	}
+	return trf(l, "⚡ 并发数 %d 超过后端 %s 的上限 %d", e.Requested, name, e.MaxConcurrency)
+}
+
 // speedLimitText refuses a /params duration above the smallest limit of the
 // selected backends and names the backends that impose it.
 func speedLimitText(l lang, direction string, limit int, speed control.SpeedSummary, max func(control.SpeedEffective) int) string {
@@ -556,7 +596,23 @@ func formatFilter(l lang, filter model.Filter) string {
 	if len(filter.Exclude) > 0 {
 		exclude = listJoin(l, filter.Exclude)
 	}
-	return tr(l, "筛选") + "\n" + fact(l, "包含", include) + "\n" + fact(l, "排除", exclude)
+	lines := []string{
+		tr(l, "筛选"),
+		fact(l, "包含", include),
+		fact(l, "排除", exclude),
+	}
+	if incRe := strings.TrimSpace(filter.IncludeRegex); incRe != "" {
+		lines = append(lines, fact(l, "包含正则", incRe))
+	}
+	if excRe := strings.TrimSpace(filter.ExcludeRegex); excRe != "" {
+		lines = append(lines, fact(l, "排除正则", excRe))
+	}
+	if len(filter.Protocols) > 0 {
+		lines = append(lines, fact(l, "协议", listJoin(l, filter.Protocols)))
+	} else {
+		lines = append(lines, fact(l, "协议", tr(l, "全部")))
+	}
+	return strings.Join(lines, "\n")
 }
 
 // itemCounts reports, per category in display order, how many available
@@ -767,10 +823,119 @@ func formatStatus(l lang, status model.TaskStatus) string {
 	return strings.Join(lines, "\n")
 }
 
+func sortByLabel(l lang, sortBy string) string {
+	switch strings.ToLower(strings.TrimSpace(sortBy)) {
+	case model.SortName:
+		return tr(l, "按名称")
+	case model.SortLatencyAsc:
+		return tr(l, "延迟升序")
+	case model.SortDownloadDesc:
+		return tr(l, "下载降序")
+	case model.SortUploadDesc:
+		return tr(l, "上传降序")
+	case model.SortUnlocksDesc:
+		return tr(l, "解锁数降序")
+	default:
+		return tr(l, "按原顺序")
+	}
+}
+
+func themeLabel(l lang, theme string) string {
+	if strings.EqualFold(strings.TrimSpace(theme), model.ReportThemeDark) {
+		return tr(l, "深色")
+	}
+	return tr(l, "浅色")
+}
+
+func scaleLabel(l lang, scale int) string {
+	if scale == 1 {
+		return tr(l, "1x 标准")
+	}
+	return tr(l, "2x 高清")
+}
+
+func effectiveReportPrefs(prefs model.ReportPreferences, defaults model.ReportPreferences) model.ReportPreferences {
+	return model.DefaultReportPreferences().Merge(defaults).Merge(prefs)
+}
+
+func formatStyleSummary(l lang, eff model.ReportPreferences) string {
+	return fmt.Sprintf("%s · %s · %s", scaleLabel(l, eff.Scale), themeLabel(l, eff.Theme), sortByLabel(l, eff.SortBy))
+}
+
+func formatStyleCard(l lang, eff model.ReportPreferences) string {
+	mask := tr(l, "开启")
+	if eff.MaskIP != nil && !*eff.MaskIP {
+		mask = tr(l, "关闭")
+	}
+	lines := []string{
+		tr(l, "报告样式 · 与网页端同步"),
+		fact(l, "主题", themeLabel(l, eff.Theme)),
+		fact(l, "清晰度", scaleLabel(l, eff.Scale)),
+		fact(l, "排序", sortByLabel(l, eff.SortBy)),
+		fact(l, "IP 脱敏", mask),
+	}
+	if eff.Title != "" {
+		lines = append(lines, fact(l, "标题", eff.Title))
+	}
+	if eff.Footer != "" {
+		lines = append(lines, fact(l, "页脚", eff.Footer))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func activePresetLabel(l lang, cat control.CatalogView) string {
+	prefs := cat.Preferences
+	if prefs.DefaultRuleID != "" {
+		for _, r := range cat.Rules {
+			if r.ID == prefs.DefaultRuleID {
+				return trf(l, "默认规则 · %s", r.Name)
+			}
+		}
+	}
+	if len(prefs.LastItems) == 0 {
+		return tr(l, "全量综合")
+	}
+	for _, qp := range cat.QuickPresets {
+		if len(qp.Items) == len(prefs.LastItems) && equalStringSets(qp.Items, prefs.LastItems) {
+			return tr(l, qp.Name)
+		}
+	}
+	return trf(l, "自定义（%d 项）", len(prefs.LastItems))
+}
+
+func equalStringSets(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := make(map[string]int, len(a))
+	for _, s := range a {
+		seen[s]++
+	}
+	for _, s := range b {
+		if seen[s] == 0 {
+			return false
+		}
+		seen[s]--
+	}
+	return true
+}
+
+func formatPresetCard(l lang, cat control.CatalogView) string {
+	lines := []string{
+		tr(l, "快捷方案 · 与网页端同步"),
+		fact(l, "当前", activePresetLabel(l, cat)),
+	}
+	if f := filterSummary(l, cat.Preferences.LastFilter); f != "" {
+		lines = append(lines, fact(l, "筛选", f))
+	}
+	lines = append(lines, tr(l, "发送订阅时将按当前方案一键直测，也可用 /test #方案名 临时指定。"))
+	return strings.Join(lines, "\n")
+}
+
 // formatParams shows the session parameters. An empty duration shows the
 // effective default of the selected backends; the limit line shows the
 // smallest limit among them.
-func formatParams(l lang, params control.Params, speed control.SpeedEffective) string {
+func formatParams(l lang, params control.Params, speed control.SpeedEffective, maxConc int) string {
 	n := params.Normalized()
 	duration := func(value, def int) string {
 		if value > 0 {
@@ -778,16 +943,29 @@ func formatParams(l lang, params control.Params, speed control.SpeedEffective) s
 		}
 		return trf(l, "默认 %ds", def)
 	}
+	conc := tr(l, "默认")
+	if params.Concurrency > 0 {
+		conc = strconv.Itoa(params.Concurrency)
+	}
+	if maxConc > 0 {
+		conc += trf(l, "（上限 %d）", maxConc)
+	}
 	return tr(l, "参数") + "\n" +
 		fact(l, "测速", trf(l, "延迟样本 %d · 下载 %s · 上传 %s", n.LatencySamples, duration(params.DownloadSeconds, speed.DefaultDownloadSeconds), duration(params.UploadSeconds, speed.DefaultUploadSeconds))) + "\n" +
 		fact(l, "上限", trf(l, "下载 %s · 上传 %s", secondsLimit(l, speed.MaxDownloadSeconds), secondsLimit(l, speed.MaxUploadSeconds))) + "\n" +
+		fact(l, "并发", conc+" · "+fact(l, "排序", sortByLabel(l, params.SortBy))) + "\n" +
 		fact(l, "超时", trf(l, "总 %ds · 单项 %ds · 脚本 %ds", n.TimeoutSeconds, n.SingleTimeoutSeconds, n.ScriptTimeoutSeconds))
 }
 
 const helpZH = `汐音 · 命令
-发送订阅、节点链接或配置文件即可开始。
+直接发送订阅、节点链接或配置文件即可一键开测。
 
-/test　导入节点（可回复消息）
+/test [#方案]　一键直测（可回复消息）
+/preview　预览并微调后再开测
+/preset　切换或设默认快捷方案
+/style　设置报告主题/高清倍率/排序
+/filter　节点筛选（关键词/正则/协议）
+/params　执行参数（并发/测速/超时）
 /tasks　我的任务
 /report　获取报告
 /rules　常用规则
@@ -796,7 +974,7 @@ const helpZH = `汐音 · 命令
 /cancel　清除草稿
 /start　主页
 
-群内：/test@机器人 发起 · 回复成员 /invite 邀请`
+群内：/test@机器人 [#方案] 发起 · 回复成员 /invite 邀请`
 
 func helpText(l lang) string { return tr(l, helpZH) }
 

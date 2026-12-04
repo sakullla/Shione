@@ -81,23 +81,19 @@ func TestTopicInputsAndPrivateDraftRemainIsolated(t *testing.T) {
 	if got := e.api.allMessages(); got != "" {
 		t.Fatalf("unaddressed group traffic: %s", got)
 	}
-	e.send(200, nativeYAML)
+	e.send(200, "/preview "+nativeYAML)
 	personal := e.api.cardAt(t, 200, 0)
 	c1 := e.launchFor(t, 200, 19, "本群额度")
 	c2 := e.launchFor(t, 301, 29, "本群额度") // No personal grant or existing account.
 	e.send(200, "/start launch_"+c1)
 	e.send(200, strings.ReplaceAll(nativeYAML, "US Node", "secret-a"))
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
 	confirm := e.api.cardAt(t, 200, 0)
-	e.click(t, 301, confirm, "开始测试")
-	e.click(t, 200, confirm, "开始测试")
-	e.click(t, 200, confirm, "开始测试")
+	e.click(t, 301, confirm, "轻量检查并开测")
+	e.click(t, 200, confirm, "轻量检查并开测")
+	e.click(t, 200, confirm, "轻量检查并开测")
 	e.send(301, "/start launch_"+c2)
 	e.send(301, strings.ReplaceAll(nativeYAML, "US Node", "secret-b"))
-	e.click(t, 301, e.api.cardAt(t, 301, 0), "更多")
-	e.click(t, 301, e.api.cardAt(t, 301, 0), "轻量检查")
-	e.click(t, 301, e.api.cardAt(t, 301, 0), "开始测试")
+	e.click(t, 301, e.api.cardAt(t, 301, 0), "轻量检查并开测")
 	e.click(t, 200, personal, "开始测试")
 	my, err := e.ctrl.ScopedTasks(ctx, "200", "")
 	if err != nil || len(my) != 1 {
@@ -217,7 +213,7 @@ func TestPersonalShareRequiresExplicitOwnerConsent(t *testing.T) {
 	setupGroup(t, e)
 	code := e.launchFor(t, 200, 71, "我的额度")
 	e.send(200, "/start launch_"+code)
-	e.send(200, nativeYAML)
+	e.send(200, "/preview "+nativeYAML)
 	e.send(200, "/items latency.tcp")
 	e.send(200, "/run")
 	task := e.tasks("200")[0].TaskID

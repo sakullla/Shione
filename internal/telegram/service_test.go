@@ -71,7 +71,7 @@ func netflixLine(reply string) (string, bool) {
 // /rule_save and /run submit the filtered node set.
 func TestFilterRefreshesSelectionBeforeRun(t *testing.T) {
 	env := newBotEnv(t, false)
-	env.send(200, nativeYAML)
+	env.send(200, "/preview "+nativeYAML)
 	env.send(200, "/backends b1")
 
 	reply := env.send(200, "/filter exclude Excluded")
@@ -406,7 +406,7 @@ func TestRunRepreviewsWhenDurationMeaningChanges(t *testing.T) {
 	}
 
 	// Previewed with the default (5), then an explicit 10 before /run.
-	if reply := env.send(200, nativeYAML); !strings.Contains(reply, "测试预览") {
+	if reply := env.send(200, "/preview "+nativeYAML); !strings.Contains(reply, "测试预览") {
 		t.Fatalf("preview reply = %q", reply)
 	}
 	env.send(200, "/params download=10")
@@ -414,7 +414,7 @@ func TestRunRepreviewsWhenDurationMeaningChanges(t *testing.T) {
 
 	// Previewed with an explicit 10, then back to the default before /run.
 	env.send(200, "/params download=10")
-	if reply := env.send(200, nativeYAML); !strings.Contains(reply, "测试预览") {
+	if reply := env.send(200, "/preview "+nativeYAML); !strings.Contains(reply, "测试预览") {
 		t.Fatalf("preview reply = %q", reply)
 	}
 	env.send(200, "/params download=0")
@@ -426,7 +426,7 @@ func TestRunRepreviewsWhenDurationMeaningChanges(t *testing.T) {
 // ignored by /run; restoring the previewed values lets it run.
 func TestRunRefusesParamsChangedAfterInputlessPreview(t *testing.T) {
 	env := newBotEnv(t, false)
-	env.send(200, nativeYAML)
+	env.send(200, "/preview "+nativeYAML)
 	env.send(200, "/params download=6")
 	if reply := env.send(200, "/run"); !strings.Contains(reply, "⏳ 排队中") {
 		t.Fatalf("run reply = %q", reply)

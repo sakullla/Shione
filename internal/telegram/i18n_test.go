@@ -153,9 +153,25 @@ func TestEnglishUserGetsEnglishCards(t *testing.T) {
 	}
 	findButton(t, home, "New test")
 	findButton(t, home, "My tasks")
+	findButton(t, home, "Quick presets")
+	findButton(t, home, "Report style")
 	noChinese("home", home)
 
-	send(nativeYAML)
+	send("/preset")
+	presetCard := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(presetCard.Text, "Quick presets") {
+		t.Fatalf("preset = %q", presetCard.Text)
+	}
+	noChinese("preset", presetCard)
+
+	send("/style")
+	styleCard := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(styleCard.Text, "Report style") {
+		t.Fatalf("style = %q", styleCard.Text)
+	}
+	noChinese("style", styleCard)
+
+	send("/preview " + nativeYAML)
 	preview := e.api.cardAt(t, 200, 0)
 	if !strings.Contains(preview.Text, "Test preview · Personal quota") || !strings.Contains(preview.Text, "Nodes: 4") || !strings.Contains(preview.Text, "Source: Node config") {
 		t.Fatalf("preview = %q", preview.Text)
@@ -188,8 +204,16 @@ func TestEnglishUserGetsEnglishCards(t *testing.T) {
 	}
 	noChinese("backends", backends)
 
+	// Direct launch in English also speaks pure English.
+	send(nativeYAML)
+	direct := e.api.cardAt(t, 200, 0)
+	if !strings.HasPrefix(direct.Text, "⏳ Queued") {
+		t.Fatalf("direct launch = %q", direct.Text)
+	}
+	noChinese("direct", direct)
+
 	send("/help")
-	if help := e.api.lastMessage(); !strings.Contains(help, "/tasks") || hasHan(help) {
+	if help := e.api.lastMessage(); !strings.Contains(help, "/tasks") || !strings.Contains(help, "/preset") || !strings.Contains(help, "/style") || hasHan(help) {
 		t.Fatalf("help = %q", help)
 	}
 
