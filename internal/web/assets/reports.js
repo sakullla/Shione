@@ -2291,9 +2291,11 @@ export async function detail(id, status, signal, number) {
         : instReport.page_size > 0
           ? instReport.page_size
           : 50,
-    hide_columns: savedReport.hide_columns?.length
+    hide_columns: Array.isArray(savedReport.hide_columns)
       ? savedReport.hide_columns
-      : instReport.hide_columns || [],
+      : Array.isArray(instReport.hide_columns)
+        ? instReport.hide_columns
+        : [],
   };
   const styleState = {
     theme: effectiveReport.theme,
@@ -2321,8 +2323,7 @@ export async function detail(id, status, signal, number) {
     if (styleState.brand.trim()) params.set("brand", styleState.brand.trim());
     if (styleState.footer.trim()) params.set("footer", styleState.footer.trim());
     params.set("sort_by", styleState.sort_by || "original");
-    if (styleState.hide_columns.size > 0)
-      params.set("hide_columns", [...styleState.hide_columns].join(","));
+    params.set("hide_columns", [...styleState.hide_columns].join(","));
     params.set("mask_ip", String(styleState.mask_ip));
     if (styleState.page_size > 0)
       params.set("page_size", String(styleState.page_size));

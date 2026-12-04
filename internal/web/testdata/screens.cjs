@@ -47,23 +47,22 @@ async function visit(page, hash, heading) {
   await page.getByRole("heading", { name: heading }).first().waitFor();
 }
 async function preview(page, url) {
-  await visit(page, "new", "导入测试节点");
+  await visit(page, "new", "单页直测工作台");
   await page.getByLabel("订阅或节点配置").fill(url);
   await page.getByLabel("HTTP(S) 地址用途").selectOption("subscription_url");
-  await page.getByRole("button", { name: "解析并预览" }).click();
-  await page.getByRole("heading", { name: "调整检测条件" }).waitFor();
+  await page.getByRole("button", { name: "自定义条件" }).click();
+  await page.getByRole("heading", { name: "执行参数与报告排序" }).waitFor();
 }
 async function runTask(page, speed) {
-  await page.getByRole("button", { name: "轻量连通性检查" }).click();
+  await page.getByRole("button", { name: /极速连通/ }).click();
   if (speed) {
     await page.getByLabel("下载速度").check();
     await page.getByLabel("上传速度").check();
-    await page.getByText("测速参数与单节点流量上限").click();
     await page.getByLabel("下载时长（秒）").fill("3");
     await page.getByLabel("上传时长（秒）").fill("3");
   }
-  await page.getByRole("button", { name: "检查额度与测试范围" }).click();
-  await page.getByRole("heading", { name: "提交前确认" }).waitFor();
+  await page.getByRole("button", { name: "预览节点与额度" }).click();
+  await page.locator(".preview-drawer").waitFor();
 }
 
 (async () => {
@@ -92,13 +91,13 @@ async function runTask(page, speed) {
     await shot(page, "01b-login-error", false);
     await login(page);
     await shot(page, "02-home-empty");
-    await visit(page, "new", "导入测试节点");
+    await visit(page, "new", "单页直测工作台");
     await shot(page, "03-new-import");
     await preview(page, sub + "?set=single");
     await shot(page, "04-new-options");
     await runTask(page, true);
     await shot(page, "05-new-confirm");
-    await page.getByRole("button", { name: "确认并开始测试" }).click();
+    await page.getByRole("button", { name: "开始测试" }).click();
     await page.getByRole("heading", { name: /任务进度|检测报告/ }).waitFor();
     await shot(page, "06-task-progress", false);
     await page.getByRole("heading", { name: "检测报告" }).waitFor({ timeout: 90000 });
@@ -108,7 +107,7 @@ async function runTask(page, speed) {
     const single = page.url();
     await preview(page, sub + "?set=multi");
     await runTask(page, false);
-    await page.getByRole("button", { name: "确认并开始测试" }).click();
+    await page.getByRole("button", { name: "开始测试" }).click();
     await page.getByRole("heading", { name: "检测报告" }).waitFor({ timeout: 90000 });
     await page.evaluate(() => document.querySelector(".result-image")?.decode().catch(() => {}));
     await shot(page, "08-report-multi");
@@ -192,7 +191,7 @@ async function runTask(page, speed) {
     await shot(m, "m01-login", false);
     await login(m);
     await shot(m, "m02-home");
-    await visit(m, "new", "导入测试节点");
+    await visit(m, "new", "单页直测工作台");
     await shot(m, "m03-new-import");
     await preview(m, sub + "?set=multi");
     await shot(m, "m04-new-options", false);

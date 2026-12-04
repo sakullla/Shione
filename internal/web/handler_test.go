@@ -207,13 +207,13 @@ func TestMinimalistVisualAssets(t *testing.T) {
 			name:      "assets/wizard.js",
 			content:   wizardJS,
 			forbidden: []string{"categoryColor", "window.confirm"},
-			required:  []string{"export function launchWorkbench(", "/v1/catalog", "direct: true", "/v1/preferences", "include_regex", "exclude_regex", "protocols", "concurrency", "sort_by", "preview-drawer", "diag-card", "isItemEnabledForBackends", "shouldAttachRuleID", "syncRuleMeta", "getEffectiveDefaultID", `"connectivity.http"`, "summarizeWarnings", "summarizeRestrictions", "addressKindManual", "confirm-alerts", "ephemeral", "format-hint"},
+			required:  []string{"export function launchWorkbench(", "/v1/catalog", "direct: true", "/v1/preferences", "include_regex", "exclude_regex", "protocols", "concurrency", "sort_by", "preview-drawer", "diag-card", "isItemEnabledForBackends", "shouldAttachRuleID", "syncRuleMeta", "getEffectiveDefaultID", `"connectivity.http"`, "ruleDefaultInput.checked = true;", "summarizeWarnings", "summarizeRestrictions", "addressKindManual", "confirm-alerts", "ephemeral", "format-hint"},
 		},
 		{
 			name:      "assets/reports.js",
 			content:   reportsJS,
-			forbidden: []string{`class: "hero"`, `class: "ocean"`, "linearGradient", "名称、项目、后端或日期", "window.confirm", "styleState.page_size !== 50"},
-			required:  []string{"launchWorkbench(", "scrollIntoView", "taskSearchText", "当前无法加载资源用量：", "名称、项目或日期", "ephemeral-banner", "quick-launch", "guide-card", "report-customizer", "hide_columns", "mask_ip", "sort_by", "/v1/preferences", "buildTextSummary", "/retest", "effectiveDefaultID"},
+			forbidden: []string{`class: "hero"`, `class: "ocean"`, "linearGradient", "名称、项目、后端或日期", "window.confirm", "styleState.page_size !== 50", "if (styleState.hide_columns.size > 0)", "savedReport.hide_columns?.length"},
+			required:  []string{"launchWorkbench(", "scrollIntoView", "taskSearchText", "当前无法加载资源用量：", "名称、项目或日期", "ephemeral-banner", "quick-launch", "guide-card", "report-customizer", "hide_columns", `Array.isArray(savedReport.hide_columns)`, `params.set("hide_columns", [...styleState.hide_columns].join(","))`, "mask_ip", "sort_by", "/v1/preferences", "buildTextSummary", "/retest", "effectiveDefaultID"},
 		},
 		{
 			name:      "assets/settings.js",
@@ -510,13 +510,35 @@ func TestWebHandlerDirectLaunchProbesAndReportCustomization(t *testing.T) {
 		t.Fatalf("create custom probe failed: %d %s", code, body)
 	}
 	code, _, body = do("PUT", "/v1/admin/settings/report", map[string]any{
-		"scale":   2,
-		"theme":   "dark",
-		"brand":   "ShioneQA",
-		"sort_by": "unlocks_desc",
-		"mask_ip": true,
+		"scale":        2,
+		"theme":        "dark",
+		"brand":        "ShioneQA",
+		"sort_by":      "unlocks_desc",
+		"hide_columns": []string{"protocol"},
+		"mask_ip":      true,
 	}, me.CSRF)
 	if code != http.StatusOK || !bytes.Contains(body, []byte(`"ShioneQA"`)) {
 		t.Fatalf("save report defaults failed: %d %s", code, body)
+	}
+
+	// 6. Explicit empty hide_columns in personal prefs and ?hide_columns= query override inherited hidden columns.
+	code, _, body = do("PUT", "/v1/preferences", map[string]any{
+		"last_items": []string{"latency.tcp"},
+		"report_prefs": map[string]any{
+			"scale":        2,
+			"theme":        "dark",
+			"brand":        "MyLab",
+			"sort_by":      "latency_asc",
+			"hide_columns": []string{},
+			"mask_ip":      true,
+		},
+	}, me.CSRF)
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"hide_columns":[]`)) {
+		t.Fatalf("expected explicit empty hide_columns in saved preferences: %d %s", code, body)
+	}
+	clearPNGPath := fmt.Sprintf("/v1/reports/%d/image.png?scale=2&theme=dark&sort_by=name&hide_columns=&mask_ip=true", created.ReportNumber)
+	code, hdr, pngBytes = do("GET", clearPNGPath, nil, "")
+	if code != http.StatusOK || hdr.Get("Content-Type") != "image/png" || !bytes.HasPrefix(pngBytes, []byte{0x89, 'P', 'N', 'G'}) {
+		t.Fatalf("report PNG with empty hide_columns= failed: code=%d type=%q len=%d", code, hdr.Get("Content-Type"), len(pngBytes))
 	}
 }

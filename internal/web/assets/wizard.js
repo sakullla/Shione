@@ -1110,6 +1110,7 @@ export function launchWorkbench({
               await put("/v1/preferences", nextPrefs);
               currentDefaultRuleID = target.id;
               prefs.default_rule_id = target.id;
+              ruleDefaultInput.checked = true;
               syncRuleMeta({ syncInputs: false });
               renderPresets();
               show(t("已将「{0}」设为默认方案。", target.name));

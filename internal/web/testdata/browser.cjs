@@ -533,6 +533,12 @@ async function verifyQuotaEditing(page) {
       .waitFor({ timeout: 40000 });
     await page.locator(".report-customizer").waitFor();
     await page.evaluate(() => document.querySelector(".result-image").decode());
+    assert(
+      new URL(
+        await page.locator(".result-image").getAttribute("src"),
+        process.argv[2],
+      ).searchParams.has("hide_columns"),
+    );
     await save("desktop-report");
     const taskURL = page.url();
     assert.match(taskURL, /[?&]report=\d+/);
