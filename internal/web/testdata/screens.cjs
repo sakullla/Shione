@@ -249,7 +249,10 @@ async function checkStickyNodeColumn(page) {
     await visit(page, "admin", "实例管理");
     await shot(page, "14-admin");
     await page.goto(base + "/?report=999999");
-    await page.getByRole("button", { name: "重试" }).waitFor();
+    // A missing report offers the way back to history instead of a retry.
+    await page.getByRole("link", { name: "返回历史" }).waitFor();
+    if (await page.getByRole("button", { name: "重试" }).count())
+      throw new Error("missing report still offers retry");
     await shot(page, "15-error");
     await page.goto(single);
     await page.getByRole("heading", { name: "检测报告" }).waitFor();

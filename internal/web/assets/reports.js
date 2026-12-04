@@ -846,7 +846,7 @@ export async function usagePage(signal) {
       ),
       el(
         "div",
-        { class: "stats" },
+        { class: "stats usage-stats" },
         keys.map((k, i) => {
           const caption = [
             !isUnlimited(u.remaining?.[k]) && t("可用") + " " + format(k)(u.remaining[k]),

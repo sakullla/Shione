@@ -4701,6 +4701,14 @@ body:has(.launch-action-bar) #notice {
 /* ---- Page: usage ---- */
 .meter-value {
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+@media (max-width: 720px) {
+  /* Three quota meters read better stacked than in a 2+1 grid, and the
+     "used · unlimited" value stays on one line. */
+  .stats.usage-stats {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .quota-backend-grid {
   display: grid;

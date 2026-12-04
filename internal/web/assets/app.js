@@ -308,14 +308,20 @@ async function render() {
     if (!ac.signal.aborted) {
       renderedPath = "";
       renderFailed = true;
+      // A missing or forbidden task will not come back on retry; send the
+      // user to history, where the task would be listed.
+      const gone = [403, 404].includes(e.status);
+      const taskGone = gone && path === "task";
       target.replaceChildren(
         head(names[path]),
-        note(e.message, [403, 404].includes(e.status) ? "warn" : "bad"),
+        note(e.message, gone ? "warn" : "bad"),
         el(
           "div",
           { class: "actions" },
-          btn(t("重试"), render, "secondary", "refresh"),
-          link(t("返回工作台"), "home", "ghost"),
+          !taskGone && btn(t("重试"), render, "secondary", "refresh"),
+          taskGone
+            ? link(t("返回历史"), "history", "secondary")
+            : link(t("返回工作台"), "home", "ghost"),
         ),
       );
     }
