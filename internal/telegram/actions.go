@@ -264,9 +264,9 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 			}
 		}
 		s.ItemsModified = false
-		if s.Input != nil {
+		if s.Input != nil && s.TaskID == "" {
 			err = b.previewAndReply(ctx, s)
-		} else if s.DraftID != "" && s.LastPreview.DraftID != "" {
+		} else if hasActiveDraft(s) {
 			err = b.previewCard(ctx, s, s.LastPreview, "")
 		} else {
 			err = b.presetCard(ctx, s)
@@ -327,7 +327,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		backLabel, backCmd := backCommandFor(s)
 		if a.Command != "save" {
 			backLabel, backCmd = "返回", "draft-options"
-			if s.DraftID != "" && s.LastPreview.DraftID != "" && (a.Command == "include" || a.Command == "exclude") {
+			if hasActiveDraft(s) && (a.Command == "include" || a.Command == "exclude") {
 				backLabel, backCmd = "返回", "current-preview"
 			}
 		}
@@ -802,7 +802,7 @@ func (b *Bot) filterCard(ctx context.Context, s *session) error {
 		{{"按协议筛选", "filter-proto", ""}},
 	}
 	backLabel, backCmd := backCommandFor(s)
-	if s.DraftID != "" && s.LastPreview.DraftID != "" {
+	if hasActiveDraft(s) {
 		backLabel = "返回"
 	}
 	last := []choice{{backLabel, backCmd, ""}}
@@ -859,7 +859,7 @@ func (b *Bot) rulesCard(ctx context.Context, s *session, offset int) error {
 	} else if s.Input == nil {
 		text += "\n" + tr(s.lang, "先发送订阅，再选择规则。")
 	}
-	if s.DraftID != "" && s.LastPreview.DraftID != "" {
+	if hasActiveDraft(s) {
 		rows = append(rows, []choice{{"返回预览", "current-preview", ""}})
 	} else {
 		rows = append(rows, []choice{{"主页", "home", ""}})

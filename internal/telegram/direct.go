@@ -43,12 +43,18 @@ func (b *Bot) updateUserPrefs(ctx context.Context, actor string, mutate func(*co
 	return nil
 }
 
+// hasActiveDraft reports whether s holds an unsubmitted preview draft.
+func hasActiveDraft(s *session) bool {
+	return s.TaskID == "" && s.DraftID != "" && s.LastPreview.DraftID != ""
+}
+
 // hydratePersonalPrefs loads shared UserPreferences into sess.Filter and
-// sess.Params when operating outside an active draft in private chat, so
-// Web-side edits and post-/fresh commands never see stale session state or
-// wipe unrelated fields during partial updates.
+// sess.Params when operating outside an active unsubmitted draft in private
+// chat (including after a direct launch or confirmed preview), so Web-side
+// edits and post-launch commands never see stale session state or wipe
+// unrelated fields during partial updates.
 func (b *Bot) hydratePersonalPrefs(ctx context.Context, sess *session) {
-	if sess.GroupID != "" || sess.DraftID != "" || sess.Input != nil {
+	if sess.GroupID != "" || (sess.TaskID == "" && (sess.DraftID != "" || sess.Input != nil)) {
 		return
 	}
 	prefs, err := b.ctrl.GetUserPreferences(ctx, sess.Actor)
@@ -651,7 +657,7 @@ func (b *Bot) presetCard(ctx context.Context, sess *session) error {
 	}
 	nav := []choice{{"检测项", "items", ""}, {"节点筛选", "draft-options", ""}}
 	rows = append(rows, nav)
-	if sess.DraftID != "" && sess.LastPreview.DraftID != "" {
+	if hasActiveDraft(sess) {
 		backCmd := "current-preview"
 		if sess.Input != nil {
 			backCmd = "preview"
@@ -770,7 +776,7 @@ func (b *Bot) styleCard(ctx context.Context, sess *session) error {
 		},
 	}
 	nav := []choice{{"恢复默认", "style-reset", ""}}
-	if sess.DraftID != "" && sess.LastPreview.DraftID != "" {
+	if hasActiveDraft(sess) {
 		nav = append(nav, choice{"返回预览", "current-preview", ""})
 	} else {
 		nav = append(nav, choice{"主页", "home", ""})
@@ -806,7 +812,7 @@ func (b *Bot) ensureOffered(ctx context.Context, s *session) error {
 // formatCardBackTarget returns the command to navigate back to from standalone
 // configuration cards.
 func backCommandFor(s *session) (label, cmd string) {
-	if s.DraftID != "" && s.LastPreview.DraftID != "" {
+	if hasActiveDraft(s) {
 		return "返回预览", "current-preview"
 	}
 	return "主页", "home"

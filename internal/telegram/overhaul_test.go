@@ -956,3 +956,144 @@ func TestEnglishUsageHintsContainNoChinese(t *testing.T) {
 		}
 	}
 }
+
+func TestPostDirectLaunchHydratesWebPreferencesWithoutFresh(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b1", Name: "本地", Kind: model.BackendLocal, State: model.BackendOnline,
+		MaxConcurrentNodes: 8,
+		Targets: []engine.Target{
+			{Purpose: "latency", URL: "http://127.0.0.1:9"},
+			{Purpose: "download", URL: "http://127.0.0.1:9/file", SizeBytes: 1024},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Complete a normal 1-step direct launch (leaves sess.Input != nil && sess.TaskID != "").
+	reply := e.send(200, nativeYAML)
+	if !strings.HasPrefix(reply, "⏳ 排队中") {
+		t.Fatalf("direct launch reply = %q", reply)
+	}
+	taskID := e.tasks("200")[0].TaskID
+
+	// Web updates LastFilter and LastParams while Telegram session stays in post-launch state.
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+		LastFilter: model.Filter{Include: []string{"VIP"}, IncludeRegex: "^JP"},
+		LastParams: control.Params{Concurrency: 4, TimeoutSeconds: 60},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without tapping "新测试", /filter must hydrate Web preferences.
+	e.send(200, "/filter")
+	filterCard := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(filterCard.Text, "VIP") || !strings.Contains(filterCard.Text, "^JP") {
+		t.Fatalf("post-launch /filter missed Web prefs: %q", filterCard.Text)
+	}
+
+	// Partial /filter update must NOT revive a draft from the submitted task and
+	// must preserve Web-configured Include & IncludeRegex.
+	e.send(200, "/filter proto vmess")
+	if card := e.api.cardAt(t, 200, 0); strings.Contains(card.Text, "测试预览") {
+		t.Fatalf("post-launch /filter unexpectedly revived a preview draft: %q", card.Text)
+	}
+	prefs, err := e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(prefs.LastFilter.Include, ",") != "VIP" || prefs.LastFilter.IncludeRegex != "^JP" || strings.Join(prefs.LastFilter.Protocols, ",") != "vmess" {
+		t.Fatalf("post-launch /filter wiped Web prefs: %+v", prefs.LastFilter)
+	}
+
+	// Protocol callback must also hydrate and preserve Web prefs.
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "按协议筛选")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ vless")
+	prefs, err = e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(prefs.LastFilter.Include, ",") != "VIP" || prefs.LastFilter.IncludeRegex != "^JP" || strings.Join(prefs.LastFilter.Protocols, ",") != "vmess,vless" {
+		t.Fatalf("post-launch protocol callback wiped Web prefs: %+v", prefs.LastFilter)
+	}
+
+	// Without tapping "新测试", /params must hydrate Web preferences and keep them on partial update.
+	paramsReply := e.send(200, "/params")
+	if !strings.Contains(paramsReply, "并发　4") || !strings.Contains(paramsReply, "总 60s") {
+		t.Fatalf("post-launch /params missed Web prefs: %q", paramsReply)
+	}
+	e.send(200, "/params sort=download_desc")
+	prefs, err = e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prefs.LastParams.Concurrency != 4 || prefs.LastParams.TimeoutSeconds != 60 || prefs.LastParams.SortBy != model.SortDownloadDesc {
+		t.Fatalf("post-launch /params wiped Web prefs: %+v", prefs.LastParams)
+	}
+
+	// The already-submitted task reference remains intact.
+	if statusReply := e.send(200, "/status"); !strings.Contains(statusReply, "排队中") || e.tasks("200")[0].TaskID != taskID {
+		t.Fatalf("submitted task session was corrupted: %q", statusReply)
+	}
+}
+
+func TestOneOffRuleDirectLaunchDoesNotPollutePersonalPrefsOnPartialUpdate(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b1", Name: "本地", Kind: model.BackendLocal, State: model.BackendOnline,
+		MaxConcurrentNodes: 8,
+		Targets: []engine.Target{
+			{Purpose: "latency", URL: "http://127.0.0.1:9"},
+			{Purpose: "download", URL: "http://127.0.0.1:9/file", SizeBytes: 1024},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Configure personal preferences.
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+		LastFilter: model.Filter{Include: []string{"US"}, IncludeRegex: "^US"},
+		LastParams: control.Params{Concurrency: 2, TimeoutSeconds: 40},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Save a distinct one-off rule (not set as default).
+	ruleParams := control.Params{Concurrency: 6, TimeoutSeconds: 90}
+	if _, err := e.ctrl.SaveRule(ctx, "200", control.RuleInput{
+		Name:     "临时规则",
+		Filter:   model.Filter{Exclude: []string{"Excluded"}},
+		Items:    []string{engine.ItemTCPPing},
+		Backends: []string{"b1"},
+		Params:   &ruleParams,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run one-off /test #临时规则 <YAML>.
+	reply := e.send(200, "/test #临时规则 "+nativeYAML)
+	if !strings.HasPrefix(reply, "⏳ 排队中") {
+		t.Fatalf("one-off rule launch reply = %q", reply)
+	}
+	if got := len(e.result(e.tasks("200")[0].TaskID).NodeOrder); got != 3 {
+		t.Fatalf("one-off rule nodes = %d, want 3", got)
+	}
+
+	// Subsequent partial /filter and /params updates must mutate personal
+	// preferences, NOT overwrite them with the one-off rule's filter/params.
+	e.send(200, "/filter proto socks5")
+	e.send(200, "/params sort=latency_asc")
+
+	prefs, err := e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(prefs.LastFilter.Include, ",") != "US" || prefs.LastFilter.IncludeRegex != "^US" || len(prefs.LastFilter.Exclude) != 0 || strings.Join(prefs.LastFilter.Protocols, ",") != "socks5" {
+		t.Fatalf("one-off rule polluted personal LastFilter: %+v", prefs.LastFilter)
+	}
+	if prefs.LastParams.Concurrency != 2 || prefs.LastParams.TimeoutSeconds != 40 || prefs.LastParams.SortBy != model.SortLatencyAsc {
+		t.Fatalf("one-off rule polluted personal LastParams: %+v", prefs.LastParams)
+	}
+}

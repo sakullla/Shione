@@ -620,9 +620,10 @@ func (b *Bot) handleFilter(ctx context.Context, sess *session, args string) erro
 			p.LastFilter = next
 		})
 	}
-	// Re-run the preview so the node set, counts and item availability the
-	// user sees and submits are computed from the new filter (R1).
-	if sess.Input == nil {
+	// Re-run the preview only when editing an active unsubmitted draft; after a
+	// task has already been submitted, keep the filter card standalone without
+	// reviving the old task's input as a new draft.
+	if sess.Input == nil || sess.TaskID != "" {
 		return b.filterCard(ctx, sess)
 	}
 	b.resetChoice(sess)

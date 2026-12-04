@@ -347,7 +347,7 @@ func TestUnsupportedProtocolShowsActionableGuidanceWithoutButtons(t *testing.T) 
 	}
 
 	// Valid nodes excluded by filter keep actionable filter-clear recovery.
-	e.send(200, nativeYAML)
+	e.send(200, "/preview "+nativeYAML)
 	filteredReply := e.send(200, "/filter include NoSuchNode")
 	if !strings.Contains(filteredReply, "筛选排除") {
 		t.Fatalf("filtered empty reply = %q", filteredReply)
@@ -411,7 +411,7 @@ func TestUnsupportedProtocolShowsActionableGuidanceWithoutButtons(t *testing.T) 
 	// must explain filter exclusion rather than reporting an unsupported-protocol failure.
 	ssUser := base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:secret"))
 	mixed := "ss://" + ssUser + "@127.0.0.1:8388#Valid-SS\nsocks5://127.0.0.1:1080#Bad-Socks"
-	e.send(200, mixed)
+	e.send(200, "/preview "+mixed)
 	mixedFiltered := e.send(200, "/filter include NoSuchNode")
 	if !strings.Contains(mixedFiltered, "筛选排除") {
 		t.Fatalf("mixed filtered preview did not explain filter exclusion: %q", mixedFiltered)
