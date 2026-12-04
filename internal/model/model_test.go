@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -306,5 +307,123 @@ func TestReportPreferencesValidationAndMerge(t *testing.T) {
 	if merged.Scale != 2 || merged.Theme != ReportThemeDark || merged.Title != "Custom Report" ||
 		len(merged.HideColumns) != 2 || merged.SortBy != SortLatencyAsc || *merged.MaskIP != false {
 		t.Fatalf("merged = %+v", merged)
+	}
+}
+
+func TestReportPreferencesHideColumnsNilVsEmptySemantics(t *testing.T) {
+	// 1. IsEmpty distinguishes nil vs non-nil empty HideColumns.
+	if !(ReportPreferences{}).IsEmpty() {
+		t.Fatal("zero ReportPreferences should be empty")
+	}
+	if (ReportPreferences{HideColumns: []string{}}).IsEmpty() {
+		t.Fatal("explicit empty HideColumns should not be considered empty")
+	}
+	if (ReportPreferences{Theme: ReportThemeDark}).IsEmpty() {
+		t.Fatal("ReportPreferences with Theme should not be empty")
+	}
+
+	// 2. Clone preserves nil vs non-nil empty HideColumns and deep copies elements.
+	nilClone := (ReportPreferences{}).Clone()
+	if nilClone.HideColumns != nil {
+		t.Fatalf("nil Clone().HideColumns = %#v, want nil", nilClone.HideColumns)
+	}
+	emptyClone := (ReportPreferences{HideColumns: []string{}}).Clone()
+	if emptyClone.HideColumns == nil || len(emptyClone.HideColumns) != 0 {
+		t.Fatalf("empty Clone().HideColumns = %#v, want non-nil empty slice", emptyClone.HideColumns)
+	}
+	orig := ReportPreferences{HideColumns: []string{"protocol"}}
+	copied := orig.Clone()
+	copied.HideColumns[0] = "mutated"
+	if orig.HideColumns[0] != "protocol" {
+		t.Fatalf("Clone() shared backing array: orig = %+v", orig.HideColumns)
+	}
+
+	// 3. Normalized preserves nil vs non-nil empty (including when all entries are whitespace).
+	if got := (ReportPreferences{}).Normalized(); got.HideColumns != nil {
+		t.Fatalf("nil Normalized().HideColumns = %#v, want nil", got.HideColumns)
+	}
+	if got := (ReportPreferences{HideColumns: []string{}}).Normalized(); got.HideColumns == nil || len(got.HideColumns) != 0 {
+		t.Fatalf("empty Normalized().HideColumns = %#v, want non-nil empty slice", got.HideColumns)
+	}
+	if got := (ReportPreferences{HideColumns: []string{" ", "\t"}}).Normalized(); got.HideColumns == nil || len(got.HideColumns) != 0 {
+		t.Fatalf("blank-entries Normalized().HideColumns = %#v, want non-nil empty slice", got.HideColumns)
+	}
+	if got := (ReportPreferences{HideColumns: []string{" protocol ", "protocol", "exit"}}).Normalized(); len(got.HideColumns) != 2 || got.HideColumns[0] != "protocol" || got.HideColumns[1] != "exit" {
+		t.Fatalf("dedup Normalized().HideColumns = %#v", got.HideColumns)
+	}
+
+	// 4. JSON Marshal/Unmarshal preserves nil (omitted) vs []string{} ("hide_columns":[]) vs populated.
+	rawNil, err := json.Marshal(ReportPreferences{Theme: ReportThemeDark})
+	if err != nil {
+		t.Fatalf("marshal nil: %v", err)
+	}
+	if strings.Contains(string(rawNil), "hide_columns") {
+		t.Fatalf("nil HideColumns should be omitted from JSON, got %s", rawNil)
+	}
+	var decodedNil ReportPreferences
+	if err := json.Unmarshal(rawNil, &decodedNil); err != nil {
+		t.Fatalf("unmarshal omitted: %v", err)
+	}
+	if decodedNil.HideColumns != nil {
+		t.Fatalf("unmarshal omitted HideColumns = %#v, want nil", decodedNil.HideColumns)
+	}
+
+	var decodedNull ReportPreferences
+	if err := json.Unmarshal([]byte(`{"theme":"dark","hide_columns":null}`), &decodedNull); err != nil {
+		t.Fatalf("unmarshal null field: %v", err)
+	}
+	if decodedNull.HideColumns != nil {
+		t.Fatalf("unmarshal null HideColumns = %#v, want nil", decodedNull.HideColumns)
+	}
+
+	rawEmpty, err := json.Marshal(ReportPreferences{HideColumns: []string{}})
+	if err != nil {
+		t.Fatalf("marshal empty: %v", err)
+	}
+	if !strings.Contains(string(rawEmpty), `"hide_columns":[]`) {
+		t.Fatalf("explicit empty HideColumns JSON = %s, want \"hide_columns\":[]", rawEmpty)
+	}
+	var decodedEmpty ReportPreferences
+	if err := json.Unmarshal(rawEmpty, &decodedEmpty); err != nil {
+		t.Fatalf("unmarshal empty: %v", err)
+	}
+	if decodedEmpty.HideColumns == nil || len(decodedEmpty.HideColumns) != 0 {
+		t.Fatalf("unmarshal [] HideColumns = %#v, want non-nil empty slice", decodedEmpty.HideColumns)
+	}
+
+	rawCols, err := json.Marshal(ReportPreferences{HideColumns: []string{"protocol", "exit"}})
+	if err != nil {
+		t.Fatalf("marshal populated: %v", err)
+	}
+	var decodedCols ReportPreferences
+	if err := json.Unmarshal(rawCols, &decodedCols); err != nil {
+		t.Fatalf("unmarshal populated: %v", err)
+	}
+	if len(decodedCols.HideColumns) != 2 || decodedCols.HideColumns[0] != "protocol" || decodedCols.HideColumns[1] != "exit" {
+		t.Fatalf("unmarshal populated HideColumns = %#v", decodedCols.HideColumns)
+	}
+
+	// Unmarshaling top-level null leaves existing struct intact.
+	existing := ReportPreferences{Theme: ReportThemeDark, HideColumns: []string{"protocol"}}
+	if err := json.Unmarshal([]byte("null"), &existing); err != nil {
+		t.Fatalf("unmarshal top-level null: %v", err)
+	}
+	if existing.Theme != ReportThemeDark || len(existing.HideColumns) != 1 {
+		t.Fatalf("top-level null altered existing prefs: %+v", existing)
+	}
+
+	// 5. Merge inherits base when nil and clears base when explicit []string{}.
+	base := DefaultReportPreferences().Merge(ReportPreferences{HideColumns: []string{"protocol", "exit"}})
+	inherited := base.Merge(ReportPreferences{Theme: ReportThemeDark})
+	if len(inherited.HideColumns) != 2 || inherited.HideColumns[0] != "protocol" {
+		t.Fatalf("nil override failed to inherit HideColumns: %#v", inherited.HideColumns)
+	}
+	cleared := base.Merge(decodedEmpty)
+	if cleared.HideColumns == nil || len(cleared.HideColumns) != 0 {
+		t.Fatalf("explicit []string{} override failed to clear HideColumns: %#v", cleared.HideColumns)
+	}
+	replaced := base.Merge(ReportPreferences{HideColumns: []string{"entry"}})
+	if len(replaced.HideColumns) != 1 || replaced.HideColumns[0] != "entry" {
+		t.Fatalf("populated override failed to replace HideColumns: %#v", replaced.HideColumns)
 	}
 }

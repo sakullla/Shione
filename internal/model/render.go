@@ -1,6 +1,8 @@
 package model
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -128,6 +130,8 @@ func ValidSortBy(sortBy string) bool {
 
 // ReportPreferences holds cross-client PNG/view report appearance preferences.
 // Zero/nil fields mean "inherit from lower-priority defaults".
+// For HideColumns, nil means unset/inherit whereas a non-nil empty slice
+// ([]string{}) explicitly overrides lower-priority defaults to show all columns.
 type ReportPreferences struct {
 	Scale       int      `json:"scale,omitempty"`
 	Theme       string   `json:"theme,omitempty"`
@@ -140,11 +144,84 @@ type ReportPreferences struct {
 	PageSize    int      `json:"page_size,omitempty"`
 }
 
-// Clone returns a deep copy of p.
+type reportPreferencesJSON struct {
+	Scale       int       `json:"scale,omitempty"`
+	Theme       string    `json:"theme,omitempty"`
+	Title       string    `json:"title,omitempty"`
+	Brand       string    `json:"brand,omitempty"`
+	Footer      string    `json:"footer,omitempty"`
+	HideColumns *[]string `json:"hide_columns,omitempty"`
+	SortBy      string    `json:"sort_by,omitempty"`
+	MaskIP      *bool     `json:"mask_ip,omitempty"`
+	PageSize    int       `json:"page_size,omitempty"`
+}
+
+// MarshalJSON preserves the distinction between HideColumns == nil (omitted)
+// and HideColumns == []string{} (emitted as "hide_columns":[]).
+func (p ReportPreferences) MarshalJSON() ([]byte, error) {
+	wire := reportPreferencesJSON{
+		Scale:    p.Scale,
+		Theme:    p.Theme,
+		Title:    p.Title,
+		Brand:    p.Brand,
+		Footer:   p.Footer,
+		SortBy:   p.SortBy,
+		MaskIP:   p.MaskIP,
+		PageSize: p.PageSize,
+	}
+	if p.HideColumns != nil {
+		cols := p.HideColumns
+		wire.HideColumns = &cols
+	}
+	return json.Marshal(wire)
+}
+
+// UnmarshalJSON maps omitted or null "hide_columns" to nil (unset/inherit)
+// and explicit "hide_columns":[] to a non-nil empty slice (show all columns).
+func (p *ReportPreferences) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+	var wire reportPreferencesJSON
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	p.Scale = wire.Scale
+	p.Theme = wire.Theme
+	p.Title = wire.Title
+	p.Brand = wire.Brand
+	p.Footer = wire.Footer
+	p.SortBy = wire.SortBy
+	p.MaskIP = wire.MaskIP
+	p.PageSize = wire.PageSize
+	if wire.HideColumns == nil || *wire.HideColumns == nil {
+		p.HideColumns = nil
+	} else {
+		p.HideColumns = *wire.HideColumns
+	}
+	return nil
+}
+
+// IsEmpty reports whether all preference fields are unset (inherit everything).
+// A non-nil empty HideColumns slice counts as explicitly set.
+func (p ReportPreferences) IsEmpty() bool {
+	return p.Scale == 0 &&
+		strings.TrimSpace(p.Theme) == "" &&
+		strings.TrimSpace(p.Title) == "" &&
+		strings.TrimSpace(p.Brand) == "" &&
+		strings.TrimSpace(p.Footer) == "" &&
+		p.HideColumns == nil &&
+		strings.TrimSpace(p.SortBy) == "" &&
+		p.MaskIP == nil &&
+		p.PageSize == 0
+}
+
+// Clone returns a deep copy of p, preserving nil vs non-nil empty HideColumns.
 func (p ReportPreferences) Clone() ReportPreferences {
 	out := p
-	if len(p.HideColumns) > 0 {
-		out.HideColumns = append([]string(nil), p.HideColumns...)
+	if p.HideColumns != nil {
+		out.HideColumns = make([]string, len(p.HideColumns))
+		copy(out.HideColumns, p.HideColumns)
 	}
 	if p.MaskIP != nil {
 		v := *p.MaskIP
@@ -180,6 +257,7 @@ func (p ReportPreferences) Validate() error {
 }
 
 // Normalized returns a trimmed/lowercased copy without filling unset fields.
+// Non-nil HideColumns (including []string{}) remains non-nil after normalization.
 func (p ReportPreferences) Normalized() ReportPreferences {
 	out := p.Clone()
 	out.Theme = strings.ToLower(strings.TrimSpace(out.Theme))
@@ -187,7 +265,7 @@ func (p ReportPreferences) Normalized() ReportPreferences {
 	out.Brand = strings.TrimSpace(out.Brand)
 	out.Footer = strings.TrimSpace(out.Footer)
 	out.SortBy = strings.ToLower(strings.TrimSpace(out.SortBy))
-	if len(out.HideColumns) > 0 {
+	if out.HideColumns != nil {
 		clean := make([]string, 0, len(out.HideColumns))
 		seen := make(map[string]struct{}, len(out.HideColumns))
 		for _, col := range out.HideColumns {
@@ -207,6 +285,8 @@ func (p ReportPreferences) Normalized() ReportPreferences {
 }
 
 // Merge overlays non-zero fields of override onto p and returns the result.
+// An explicit non-nil HideColumns (including []string{}) replaces p.HideColumns,
+// while a nil HideColumns inherits p.HideColumns.
 func (p ReportPreferences) Merge(override ReportPreferences) ReportPreferences {
 	out := p.Clone()
 	ov := override.Normalized()
@@ -225,8 +305,9 @@ func (p ReportPreferences) Merge(override ReportPreferences) ReportPreferences {
 	if ov.Footer != "" {
 		out.Footer = ov.Footer
 	}
-	if len(ov.HideColumns) > 0 {
-		out.HideColumns = append([]string(nil), ov.HideColumns...)
+	if ov.HideColumns != nil {
+		out.HideColumns = make([]string, len(ov.HideColumns))
+		copy(out.HideColumns, ov.HideColumns)
 	}
 	if ov.SortBy != "" {
 		out.SortBy = ov.SortBy
