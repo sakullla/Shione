@@ -10,7 +10,6 @@ import (
 	"sync"
 
 	"github.com/tideecho/tideecho/internal/model"
-	"github.com/tideecho/tideecho/internal/netinfo"
 	"github.com/tideecho/tideecho/internal/regionflags"
 )
 
@@ -526,7 +525,7 @@ func RenderViewWithOptions(view model.ReportView, opts Options) ([]byte, error) 
 				matrix.width = width
 			}
 		}
-		preparedMatrix := matrix.prepare(face, regular, hasService, opts)
+		preparedMatrix := matrix.prepare(face, regular, hasService, !topology, opts)
 		matrixH := preparedMatrix.draw(nil, face, regular, pal, 1, opts)
 		if !topology {
 			height = max(pageMinH, matrixH)
@@ -608,10 +607,23 @@ func applyViewOptions(view model.ReportView, opts Options) model.ReportView {
 			n.Entries = nil
 			n.Entrance = ""
 		} else if maskIP {
-			if len(n.Entries) > 0 {
-				n.Entries = cloneNetworks(n.Entries, true)
-			}
-			if n.Entrance != "" {
+			rawEntries := n.Entries
+			if len(rawEntries) > 0 {
+				if n.Entrance != "" {
+					unmaskedParts := make([]string, 0, len(rawEntries))
+					maskedParts := make([]string, 0, len(rawEntries))
+					for _, e := range rawEntries {
+						unmaskedParts = append(unmaskedParts, e.String())
+						maskedParts = append(maskedParts, formatNetwork(e, true))
+					}
+					if n.Entrance == strings.Join(unmaskedParts, " / ") {
+						n.Entrance = strings.Join(maskedParts, " / ")
+					} else {
+						n.Entrance = stripCIDRAndMaskIP(n.Entrance)
+					}
+				}
+				n.Entries = cloneNetworks(rawEntries, true)
+			} else if n.Entrance != "" {
 				n.Entrance = stripCIDRAndMaskIP(n.Entrance)
 			}
 		}
@@ -621,8 +633,12 @@ func applyViewOptions(view model.ReportView, opts Options) model.ReportView {
 				if isHiddenItem(m.ItemID, hidden) {
 					continue
 				}
+				rawMetricEntries := m.Entries
+				rawMetricNet := m.Network
+				rawText := m.Text
 				if hidden["entry"] {
 					m.Entries = nil
+					rawMetricEntries = nil
 				} else if maskIP && len(m.Entries) > 0 {
 					m.Entries = cloneNetworks(m.Entries, true)
 				}
@@ -631,17 +647,7 @@ func applyViewOptions(view model.ReportView, opts Options) model.ReportView {
 					m.Network = &cloned
 				}
 				if maskIP {
-					if m.ItemID == "topology.exit_ip" && m.HasText {
-						masked := maskExitIPDisplay(m.Text, m.Network, true)
-						m.Text = masked
-						m.DisplayValue = masked
-					} else if m.ItemID == "topology.node_entry" && m.HasText {
-						masked := stripCIDRAndMaskIP(m.Text)
-						m.Text = masked
-						m.DisplayValue = masked
-					} else if m.Reason != "" {
-						m.Reason = netinfo.Mask(m.Reason)
-					}
+					maskMetricView(&m, rawMetricEntries, rawMetricNet, rawText)
 				}
 				ms = append(ms, m)
 			}

@@ -107,6 +107,10 @@ func sizeMatrix(face *fontFace, v model.ReportView, opts Options) matrixLayout {
 			l.columns[i] = max(l.columns[i], min(250, valW))
 		}
 	}
+	if l.entry > 0 {
+		headerW := int(math.Ceil(face.measureW(entryColTitle(maskIP), 12, weightSemiBold))) + 24
+		l.entry = max(l.entry, headerW)
+	}
 	protoW := 82
 	if l.hideProto {
 		protoW = 0
@@ -150,10 +154,11 @@ type preparedMatrix struct {
 	bodyH      int
 	success    []int
 	isUnlock   bool
+	showFooter bool
 	stats      matrixSummaryStats
 }
 
-func (l matrixLayout) prepare(face *fontFace, v model.ReportView, isUnlock bool, opts Options) preparedMatrix {
+func (l matrixLayout) prepare(face *fontFace, v model.ReportView, isUnlock, showFooter bool, opts Options) preparedMatrix {
 	headerRowH := 36
 	if len(l.backends) > 1 {
 		headerRowH = 50
@@ -227,6 +232,7 @@ func (l matrixLayout) prepare(face *fontFace, v model.ReportView, isUnlock bool,
 		bodyH:      bodyH,
 		success:    success,
 		isUnlock:   isUnlock,
+		showFooter: showFooter,
 		stats:      stats,
 	}
 }
@@ -282,6 +288,9 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 			c.textMidW(margin+20, startY+i*22, 22, 14, weightSemiBold, line, col)
 		}
 		y += eh + 14
+		if !p.showFooter {
+			return y
+		}
 		drawReportFooter(c, margin, y, cardW, brand, customFooter, v.GeneratedAt.Format("2006-01-02 15:04 MST"))
 		return y + 30
 	}
@@ -323,7 +332,7 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 			c.textMidW(protoX+8, y, headerRowH, 12, weightSemiBold, "协议", pal.muted)
 		}
 		if l.entry > 0 {
-			c.textMidW(entryX+8, y, headerRowH, 12, weightSemiBold, entryColTitle(l.maskIP), pal.muted)
+			c.textMidW(entryX+8, y, headerRowH, 12, weightSemiBold, fitW(face, entryColTitle(l.maskIP), 12, weightSemiBold, l.entry-16), pal.muted)
 		}
 		x := entryX + l.entry
 		for i, m := range v.Nodes[0].Metrics {
@@ -490,7 +499,10 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 		y += fh + 10
 	}
 
-	// 5. Minimal Footer Bar (Brand + optional custom footer + timestamp)
+	// 5. Minimal Footer Bar (skipped when stacked above a topology section so only the final bottom footer renders)
+	if !p.showFooter {
+		return y
+	}
 	drawReportFooter(c, margin, y, cardW, brand, customFooter, v.GeneratedAt.Format("2006-01-02 15:04 MST"))
 	return y + 30
 }

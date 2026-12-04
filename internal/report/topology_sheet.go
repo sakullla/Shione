@@ -3,6 +3,7 @@ package report
 import (
 	"fmt"
 	"image"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -464,12 +465,7 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 				for k, cw := range pt.inWidths {
 					switch {
 					case k == 0:
-						bw := 36
-						bh := 22
-						bx := cx + (cw-bw)/2
-						by := ry + (er.h-bh)/2
-						c.roundRectBorder(bx, by, bw, bh, 6, pal.badgeEntry.bg, pal.badgeEntry.border)
-						c.textCenterMidW(bx, bw, by, bh, 11, weightBold, er.vals[k], pal.badgeEntry.fg)
+						drawEntryBadge(c, face, cx, cw, ry, er.h, er.vals[k])
 					case k == 2 && er.vals[k] != "—":
 						c.tag(cx+10, ry+(er.h-22)/2, 22, 11, er.vals[k], pal.surfaceSubtle, pal.border, pal.inkSecondary)
 					case k == 4 && er.vals[k] != "—":
@@ -630,12 +626,7 @@ func drawExitGroups(c sheetCanvas, face *fontFace, startX, baseY int, widths []i
 
 			switch {
 			case col == 0 && val != "—":
-				bw := min(cw-18, 42)
-				bh := 22
-				bx := x + (cw-bw)/2
-				by := top + (h-bh)/2
-				c.roundRectBorder(bx, by, bw, bh, 6, pal.badgeEntry.bg, pal.badgeEntry.border)
-				c.textCenterMidW(bx, bw, by, bh, 11, weightBold, val, pal.badgeEntry.fg)
+				drawEntryBadge(c, face, x, cw, top, h, val)
 			case col == 2 && val != "—":
 				c.tag(x+10, top+(h-22)/2, 22, 11, val, pal.surfaceSubtle, pal.border, pal.inkSecondary)
 			case col == 4 && val != "—" && !strings.Contains(val, "/"):
@@ -672,4 +663,22 @@ func drawExitGroups(c sheetCanvas, face *fontFace, startX, baseY int, widths []i
 		}
 		x += cw
 	}
+}
+
+func entryBadgeLayout(face *fontFace, cw int, val string) (text string, bw int) {
+	maxBW := max(12, cw-12)
+	maxTextW := max(8, maxBW-14)
+	text = fitW(face, val, 11, weightBold, maxTextW)
+	tw := int(math.Ceil(face.measureW(text, 11, weightBold)))
+	bw = max(min(36, maxBW), min(maxBW, tw+14))
+	return text, bw
+}
+
+func drawEntryBadge(c sheetCanvas, face *fontFace, x, cw, top, h int, val string) {
+	text, bw := entryBadgeLayout(face, cw, val)
+	bh := 22
+	bx := x + (cw-bw)/2
+	by := top + (h-bh)/2
+	c.roundRectBorder(bx, by, bw, bh, 6, c.pal.badgeEntry.bg, c.pal.badgeEntry.border)
+	c.textCenterMidW(bx, bw, by, bh, 11, weightBold, text, c.pal.badgeEntry.fg)
 }

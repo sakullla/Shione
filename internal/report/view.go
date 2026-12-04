@@ -641,33 +641,43 @@ func formatNetwork(n netinfo.Network, maskIP bool) string {
 	return strings.Join(parts, " · ")
 }
 
-var cidrTokenRe = regexp.MustCompile(`(?:(?:[0-9]{1,3}\.){3}[0-9]{1,3}|[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]+)/[0-9]{1,3}`)
+var (
+	cidrTokenRe      = regexp.MustCompile(`(?:(?:[0-9]{1,3}\.){3}[0-9]{1,3}|[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]+)/[0-9]{1,3}`)
+	entrySeparatorRe = regexp.MustCompile(`\s+/\s+`)
+)
 
-// stripCIDRAndMaskIP removes CIDR tokens (cleaning adjacent middot separators)
-// and masks any remaining IPv4/IPv6 literals.
+// stripCIDRAndMaskIP removes CIDR tokens (cleaning adjacent middot separators
+// per " / "-delimited entry segment) and masks any remaining IPv4/IPv6 literals.
 func stripCIDRAndMaskIP(s string) string {
 	if s == "" {
 		return ""
 	}
-	cleaned := cidrTokenRe.ReplaceAllStringFunc(s, func(tok string) string {
-		if _, err := netip.ParsePrefix(tok); err == nil {
-			return ""
+	segments := entrySeparatorRe.Split(s, -1)
+	cleanedSegs := make([]string, 0, len(segments))
+	for _, seg := range segments {
+		cleaned := cidrTokenRe.ReplaceAllStringFunc(seg, func(tok string) string {
+			if _, err := netip.ParsePrefix(tok); err == nil {
+				return ""
+			}
+			return tok
+		})
+		parts := strings.Split(cleaned, "·")
+		kept := make([]string, 0, len(parts))
+		for _, p := range parts {
+			p = strings.TrimSpace(p)
+			if p != "" {
+				kept = append(kept, p)
+			}
 		}
-		return tok
-	})
-	parts := strings.Split(cleaned, "·")
-	kept := make([]string, 0, len(parts))
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		if p != "" {
-			kept = append(kept, p)
+		joined := strings.TrimSpace(strings.Join(kept, " · "))
+		if joined != "" {
+			cleanedSegs = append(cleanedSegs, netinfo.Mask(joined))
 		}
 	}
-	out := strings.Join(kept, " · ")
-	if out == "" && strings.TrimSpace(s) != "" {
+	if len(cleanedSegs) == 0 && strings.TrimSpace(s) != "" {
 		return "已隐藏"
 	}
-	return netinfo.Mask(out)
+	return strings.Join(cleanedSegs, " / ")
 }
 
 func maskExitIPDisplay(text string, net *netinfo.Network, maskIP bool) string {
@@ -694,43 +704,79 @@ func maskExitIPDisplay(text string, net *netinfo.Network, maskIP bool) string {
 }
 
 func applyMetricIPMask(metric *model.MetricView, raw model.Measurement) {
+	maskMetricView(metric, raw.Entries, raw.Network, raw.Text)
+}
+
+// maskMetricView applies uniform IP and CIDR masking across both BuildView and
+// direct RenderView/RenderViewWithOptions paths.
+func maskMetricView(metric *model.MetricView, rawEntries []netinfo.Network, rawNetwork *netinfo.Network, rawText string) {
 	if metric.Reason != "" {
 		metric.Reason = netinfo.Mask(metric.Reason)
 	}
+	if metric.Summary != "" {
+		metric.Summary = netinfo.Mask(metric.Summary)
+	}
 	switch {
-	case metric.ItemID == "topology.exit_ip" && metric.HasText:
-		masked := maskExitIPDisplay(raw.Text, raw.Network, true)
-		metric.Text = masked
-		metric.DisplayValue = masked
+	case metric.ItemID == "topology.exit_ip":
+		src := rawText
+		if src == "" {
+			src = metric.Text
+		}
+		if src == "" {
+			src = metric.DisplayValue
+		}
+		if metric.HasText || src != "" {
+			masked := maskExitIPDisplay(src, rawNetwork, true)
+			if metric.HasText || metric.Text != "" {
+				metric.Text = masked
+			}
+			if metric.HasText || metric.DisplayValue != "" {
+				metric.DisplayValue = masked
+			}
+		}
 	case metric.ItemID == "topology.node_entry":
-		if len(raw.Entries) > 0 {
-			parts := make([]string, 0, len(raw.Entries))
-			for _, e := range raw.Entries {
+		if len(rawEntries) > 0 {
+			parts := make([]string, 0, len(rawEntries))
+			for _, e := range rawEntries {
 				parts = append(parts, formatNetwork(e, true))
 			}
 			joined := strings.Join(parts, " / ")
-			metric.Text = joined
-			metric.DisplayValue = joined
-		} else if metric.HasText {
-			masked := stripCIDRAndMaskIP(metric.Text)
-			metric.Text = masked
-			metric.DisplayValue = masked
+			if metric.HasText || metric.Text != "" {
+				metric.Text = joined
+			}
+			if metric.HasText || metric.DisplayValue != "" || len(rawEntries) > 0 {
+				metric.DisplayValue = joined
+			}
+		} else {
+			if metric.Text != "" {
+				metric.Text = stripCIDRAndMaskIP(metric.Text)
+			}
+			if metric.DisplayValue != "" {
+				metric.DisplayValue = stripCIDRAndMaskIP(metric.DisplayValue)
+			}
 		}
 	case metric.Unit == model.UnitIP || strings.HasPrefix(metric.ItemID, "topology."):
-		if raw.Network != nil && (raw.Network.Country != "" || raw.Network.ASN > 0) && metric.HasText {
-			masked := formatNetwork(*raw.Network, true)
-			metric.Text = masked
-			metric.DisplayValue = masked
-		} else if metric.HasText {
-			masked := stripCIDRAndMaskIP(metric.Text)
-			metric.Text = masked
-			metric.DisplayValue = masked
+		if rawNetwork != nil && (rawNetwork.Country != "" || rawNetwork.ASN > 0) && (metric.HasText || metric.Text != "" || metric.DisplayValue != "") {
+			masked := formatNetwork(*rawNetwork, true)
+			if metric.HasText || metric.Text != "" {
+				metric.Text = masked
+			}
+			if metric.HasText || metric.DisplayValue != "" {
+				metric.DisplayValue = masked
+			}
+		} else {
+			if metric.Text != "" {
+				metric.Text = stripCIDRAndMaskIP(metric.Text)
+			}
+			if metric.DisplayValue != "" {
+				metric.DisplayValue = stripCIDRAndMaskIP(metric.DisplayValue)
+			}
 		}
 	default:
 		if metric.Text != "" {
 			metric.Text = netinfo.Mask(metric.Text)
 		}
-		if metric.DisplayValue != "" && metric.HasText {
+		if metric.DisplayValue != "" {
 			metric.DisplayValue = netinfo.Mask(metric.DisplayValue)
 		}
 	}

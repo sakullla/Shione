@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -1155,5 +1156,206 @@ func TestLongNamesAndFlagsWrapWithoutError(t *testing.T) {
 	}
 	if _, err := png.Decode(bytes.NewReader(data)); err != nil {
 		t.Fatalf("decode PNG: %v", err)
+	}
+}
+
+func TestMatrixEntryHeaderFitsColumnWidth(t *testing.T) {
+	face, err := loadedFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := model.ReportView{
+		Title: "汐音测试报告", State: model.TaskCompleted,
+		BackendNames: map[string]string{"b1": "本机"},
+		Page:         model.NewPage(0, 10, 2),
+		GeneratedAt:  time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
+		Nodes: []model.NodeView{
+			{NodeID: "n1", Name: "香港 01", Protocol: "vless", Entrance: "地区未知", Metrics: []model.MetricView{
+				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 25, DisplayValue: "25.00 ms"},
+			}},
+			{NodeID: "n2", Name: "东京 01", Protocol: "trojan", Entrance: "地区未知", Metrics: []model.MetricView{
+				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 45, DisplayValue: "45.00 ms"},
+			}},
+		},
+	}
+	for _, mask := range []bool{true, false} {
+		opts := Options{MaskIP: boolPtr(mask)}
+		layout := sizeMatrix(face, view, opts)
+		wantMin := int(math.Ceil(face.measureW(entryColTitle(mask), 12, weightSemiBold))) + 24
+		if layout.entry < wantMin {
+			t.Fatalf("mask=%v: entry column width = %d, want >= %d for header %q", mask, layout.entry, wantMin, entryColTitle(mask))
+		}
+		pngBytes, err := RenderViewWithOptions(view, opts)
+		if err != nil {
+			t.Fatalf("RenderViewWithOptions(mask=%v): %v", mask, err)
+		}
+		if _, err := png.Decode(bytes.NewReader(pngBytes)); err != nil {
+			t.Fatalf("decode(mask=%v): %v", mask, err)
+		}
+	}
+}
+
+func TestApplyViewOptionsMasksAllMetricIPsAndMultiEntry(t *testing.T) {
+	multi := "🇭🇰 香港 · AS4515 · 203.0.113.0/24 / 🇯🇵 日本 · AS2914 · 198.51.100.0/24"
+	gotMulti := stripCIDRAndMaskIP(multi)
+	wantMulti := "🇭🇰 香港 · AS4515 / 🇯🇵 日本 · AS2914"
+	if gotMulti != wantMulti {
+		t.Fatalf("stripCIDRAndMaskIP(multi) = %q, want %q", gotMulti, wantMulti)
+	}
+	if strings.Contains(gotMulti, "· /") {
+		t.Fatalf("dangling separator remained: %q", gotMulti)
+	}
+
+	e1 := netinfo.Network{Family: "IPv4", CIDR: "203.0.113.0/24", Country: "HK", ASN: 4515, Organization: "HKT 203.0.113.1"}
+	e2 := netinfo.Network{Family: "IPv4", CIDR: "198.51.100.0/24", Country: "JP", ASN: 2914, Organization: "NTT"}
+	exit4 := netinfo.Network{Family: "IPv4", CIDR: "192.0.2.0/24", Country: "US", ASN: 13335}
+	exit6 := netinfo.Network{Family: "IPv6", CIDR: "2001:db8:abcd::/48", Country: "SG", ASN: 4657}
+
+	rawView := model.ReportView{
+		Title: "直接视图脱敏测试", State: model.TaskPartial,
+		BackendNames: map[string]string{"b1": "本机"},
+		Page:         model.NewPage(0, 10, 1),
+		GeneratedAt:  time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
+		Nodes: []model.NodeView{{
+			NodeID: "n1", Name: "🇭🇰 香港 01", Protocol: "vless",
+			Entries:  []netinfo.Network{e1, e2},
+			Entrance: e1.String() + " / " + e2.String(),
+			Metrics: []model.MetricView{
+				{ItemID: "topology.exit_ip", BackendID: "b1", Label: "出口 IP", Unit: model.UnitIP, Status: model.StatusSuccess, HasText: true, Text: "ExitIP: 192.0.2.88 Location: 🇺🇸 美国", DisplayValue: "ExitIP: 192.0.2.88 Location: 🇺🇸 美国", Reason: "probe 192.0.2.88 warn", Network: &exit4},
+				{ItemID: "topology.node_entry", BackendID: "b1", Label: "入口", Unit: model.UnitIP, Status: model.StatusSuccess, HasText: true, Text: e1.String() + " / " + e2.String(), DisplayValue: e1.String() + " / " + e2.String(), Reason: "entry 203.0.113.5", Entries: []netinfo.Network{e1, e2}},
+				{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Unit: model.UnitIP, Status: model.StatusSuccess, HasText: true, Text: "192.0.2.0/24", DisplayValue: "192.0.2.0/24", Network: &exit4},
+				{ItemID: "topology.exit_v6", BackendID: "b1", Label: "IPv6 出口", Unit: model.UnitIP, Status: model.StatusSuccess, HasText: true, Text: "2001:db8:abcd::/48", DisplayValue: "2001:db8:abcd::/48", Network: &exit6},
+				{ItemID: "connectivity.http", BackendID: "b1", Label: "HTTP", Unit: model.UnitText, Status: model.StatusSuccess, HasText: true, Text: "via 198.51.100.44", DisplayValue: "via 198.51.100.44", Reason: "from 2001:db8::9"},
+				{ItemID: "service.custom.probe1", BackendID: "b1", Label: "Custom", Unit: model.UnitText, Status: model.StatusSuccess, HasText: true, Text: "edge 203.0.113.77", DisplayValue: "edge 203.0.113.77", Summary: "OK 203.0.113.77"},
+			},
+		}},
+	}
+
+	masked := applyViewOptions(rawView, Options{})
+	n := masked.Nodes[0]
+	if strings.Contains(n.Entrance, "203.0.113") || strings.Contains(n.Entrance, "198.51.100") || strings.Contains(n.Entrance, "· /") {
+		t.Fatalf("masked Entrance = %q", n.Entrance)
+	}
+	if !strings.Contains(n.Entrance, "AS4515 / ") || !strings.Contains(n.Entrance, "AS2914") {
+		t.Fatalf("masked Entrance lost multi-entry structure: %q", n.Entrance)
+	}
+	leakedIPs := []string{"203.0.113", "198.51.100", "192.0.2", "2001:db8"}
+	for _, m := range n.Metrics {
+		blob := strings.Join([]string{m.Text, m.DisplayValue, m.Summary, m.Reason}, " | ")
+		for _, ip := range leakedIPs {
+			if strings.Contains(blob, ip) {
+				t.Fatalf("metric %s leaked IP %q in %q", m.ItemID, ip, blob)
+			}
+		}
+		if m.Network != nil && m.Network.CIDR != "" {
+			t.Fatalf("metric %s leaked network CIDR %q", m.ItemID, m.Network.CIDR)
+		}
+		for _, ent := range m.Entries {
+			if ent.CIDR != "" {
+				t.Fatalf("metric %s leaked entry CIDR %q", m.ItemID, ent.CIDR)
+			}
+		}
+	}
+	// Original caller view must not have been mutated.
+	if rawView.Nodes[0].Entries[0].CIDR != "203.0.113.0/24" || !strings.Contains(rawView.Nodes[0].Metrics[4].Text, "198.51.100.44") {
+		t.Fatalf("applyViewOptions mutated caller ReportView")
+	}
+	if _, err := RenderViewWithOptions(rawView, Options{}); err != nil {
+		t.Fatalf("RenderViewWithOptions(rawView): %v", err)
+	}
+}
+
+func TestCombinedMatrixTopologyOmitsDuplicateFooter(t *testing.T) {
+	face, err := loadedFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pal := lightPalette()
+	entry := netinfo.Network{Family: "IPv4", CIDR: "203.0.113.0/24", Country: "HK", ASN: 4515, Organization: "HKT"}
+	exit := netinfo.Network{Family: "IPv4", CIDR: "198.51.100.0/24", Country: "JP", ASN: 2914, Organization: "NTT"}
+	view := model.ReportView{
+		Title: "组合报告", State: model.TaskCompleted,
+		BackendNames: map[string]string{"b1": "本机"},
+		Page:         model.NewPage(0, 10, 2),
+		GeneratedAt:  time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
+		Nodes: []model.NodeView{
+			{NodeID: "n1", Name: "🇭🇰 香港 01", Protocol: "vless", Entries: []netinfo.Network{entry}, Metrics: []model.MetricView{
+				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 30, DisplayValue: "30.00 ms"},
+				{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &exit},
+			}},
+			{NodeID: "n2", Name: "🇯🇵 东京 01", Protocol: "trojan", Entries: []netinfo.Network{entry}, Metrics: []model.MetricView{
+				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 60, DisplayValue: "60.00 ms"},
+				{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &exit},
+			}},
+		},
+	}
+	regular, topo := reportSections(view)
+	if !topo {
+		t.Fatal("expected topology section")
+	}
+	opts := Options{Brand: "BrandX", Footer: "FootY"}
+	ml := sizeMatrix(face, regular, opts)
+	withFooter := ml.prepare(face, regular, false, true, opts).draw(nil, face, regular, pal, 1, opts)
+	withoutFooter := ml.prepare(face, regular, false, false, opts).draw(nil, face, regular, pal, 1, opts)
+	if withFooter-withoutFooter != 30 {
+		t.Fatalf("expected stacked matrix to omit 30pt footer, got with=%d without=%d", withFooter, withoutFooter)
+	}
+	// Also render combined image to ensure seam between matrix and topology is valid.
+	pngBytes, err := RenderViewWithOptions(view, opts)
+	if err != nil {
+		t.Fatalf("RenderViewWithOptions(combined): %v", err)
+	}
+	if _, err := png.Decode(bytes.NewReader(pngBytes)); err != nil {
+		t.Fatalf("decode combined PNG: %v", err)
+	}
+}
+
+func TestTopologyEntryBadgeDynamicWidthAndFit(t *testing.T) {
+	face, err := loadedFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const colW = 76
+	txt1, bw1 := entryBadgeLayout(face, colW, "#1")
+	if txt1 != "#1" || bw1 != 36 {
+		t.Fatalf("single entry badge = (%q, %d), want (#1, 36)", txt1, bw1)
+	}
+	txt4, bw4 := entryBadgeLayout(face, colW, "#1,2,3,4")
+	if txt4 != "#1,2,3,4" || bw4 <= 42 || bw4 > colW-12 {
+		t.Fatalf("4-entry badge = (%q, %d), expected expanded width in (42, %d]", txt4, bw4, colW-12)
+	}
+	txtLong, bwLong := entryBadgeLayout(face, colW, "#1,2,3,4,5,6,7,8,9")
+	if !strings.HasSuffix(txtLong, "…") || bwLong > colW-12 {
+		t.Fatalf("long entry badge = (%q, %d), expected ellipsized fit within %d", txtLong, bwLong, colW-12)
+	}
+	if measured := face.measureW(txtLong, 11, weightBold); measured > float64(bwLong-14)+1.0 {
+		t.Fatalf("badge text width %.1f exceeds inner width %d", measured, bwLong-14)
+	}
+
+	// Render a multi-entry topology sheet with 4 entries on one node.
+	entries := []netinfo.Network{
+		{Family: "IPv4", CIDR: "203.0.110.0/24", Country: "HK", ASN: 4515, Organization: "HKT"},
+		{Family: "IPv4", CIDR: "203.0.111.0/24", Country: "SG", ASN: 4657, Organization: "StarHub"},
+		{Family: "IPv4", CIDR: "203.0.112.0/24", Country: "JP", ASN: 2914, Organization: "NTT"},
+		{Family: "IPv4", CIDR: "203.0.113.0/24", Country: "US", ASN: 13335, Organization: "Cloudflare"},
+	}
+	exit := netinfo.Network{Family: "IPv4", CIDR: "198.51.100.0/24", Country: "JP", ASN: 2914, Organization: "NTT"}
+	view := model.ReportView{
+		Title: "多入口拓扑", State: model.TaskCompleted,
+		BackendNames: map[string]string{"b1": "本机"},
+		Page:         model.NewPage(0, 10, 1),
+		GeneratedAt:  time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
+		Nodes: []model.NodeView{
+			{NodeID: "n1", Name: "多入口节点", Entries: entries, Metrics: []model.MetricView{
+				{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &exit},
+			}},
+		},
+	}
+	pngBytes, err := RenderViewWithOptions(view, Options{MaskIP: boolPtr(false)})
+	if err != nil {
+		t.Fatalf("RenderViewWithOptions(multi-entry topology): %v", err)
+	}
+	if _, err := png.Decode(bytes.NewReader(pngBytes)); err != nil {
+		t.Fatalf("decode multi-entry topology PNG: %v", err)
 	}
 }
