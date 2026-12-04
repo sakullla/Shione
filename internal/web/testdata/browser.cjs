@@ -488,6 +488,7 @@ async function verifyUnsavedGuard(page) {
   await dialog.waitFor({ state: "detached" });
   assert.equal(await current.inputValue(), "draft-value");
   await verifyBackWithoutHash(page);
+  await verifyBackDuringPrompt(page);
   await openNav(page, "管理");
   await dialog.waitFor();
   await dialog.getByRole("button", { name: "离开" }).click();
@@ -508,13 +509,12 @@ async function verifyBackWithoutHash(page) {
   const depth = await page.evaluate(() => history.length);
   await page.evaluate(() => history.back());
   await dialog.waitFor();
-  await page.waitForFunction(() => location.hash === "#account");
-  // Let the trailing hashchange and the rollback events settle.
-  await page.waitForTimeout(300);
+  // The trailing hashchange has fired and the rollback has landed.
+  await page.waitForFunction(() => location.hash === "#account" && !navigation.transition);
   assert.equal(await dialog.count(), 1);
   await dialog.getByRole("button", { name: "留在此页" }).click();
   await dialog.waitFor({ state: "detached" });
-  await page.waitForTimeout(300);
+  await page.waitForFunction(() => !navigation.transition);
   assert.equal(new URL(page.url()).hash, "#account");
   assert.equal(await current.inputValue(), "probe-value");
   assert.equal(await page.evaluate(() => history.length), depth);
@@ -532,6 +532,75 @@ async function verifyBackWithoutHash(page) {
   assert.equal(new URL(page.url()).hash, "#account");
   assert.equal(await current.inputValue(), "");
   await current.fill("draft-value");
+}
+// Pressing Back again while the prompt is open is undone too, and leaving
+// then goes to the page the first Back asked for.
+async function verifyBackDuringPrompt(page) {
+  const dialog = page.getByRole("alertdialog").filter({ hasText: "有未保存的修改" });
+  const current = page.getByLabel("当前密码");
+  await page.goto(process.argv[2] + "/");
+  await page.getByRole("heading", { name: "检测工作台" }).waitFor();
+  await openNav(page, "资源用量");
+  await page.getByRole("heading", { name: "当期额度" }).waitFor();
+  await openNav(page, "工作台");
+  await page.getByRole("heading", { name: "检测工作台" }).waitFor();
+  const homeHash = new URL(page.url()).hash;
+  await openNav(page, "账号设置");
+  await page.getByRole("heading", { name: "登录身份" }).waitFor();
+  await current.fill("probe-value");
+  const settled = () =>
+    page.waitForFunction(() => location.hash === "#account" && !navigation.transition);
+  await page.evaluate(() => history.back());
+  await dialog.waitFor();
+  await settled();
+  // Count entry changes so the wait covers both the move and its rollback.
+  await page.evaluate(() => {
+    window.__moves = 0;
+    navigation.addEventListener("currententrychange", () => window.__moves++);
+    history.back();
+  });
+  await page.waitForFunction(() => window.__moves >= 2);
+  await settled();
+  assert.equal(await dialog.count(), 1);
+  assert.equal(await current.inputValue(), "probe-value");
+  await dialog.getByRole("button", { name: "离开" }).click();
+  await page.getByRole("heading", { name: "检测工作台" }).waitFor();
+  await page.waitForFunction(() => !navigation.transition);
+  assert.equal(new URL(page.url()).hash, homeHash);
+  await page.evaluate(() => history.back());
+  await page.getByRole("heading", { name: "当期额度" }).waitFor();
+  await openNav(page, "账号设置");
+  await page.getByRole("heading", { name: "登录身份" }).waitFor();
+  await current.fill("draft-value");
+}
+// Admin tabs rewrite the URL in place. Navigating to an admin URL that was
+// shown before (the nav link, the retention pill) still renders that tab.
+async function verifyAdminTabNavigation(page) {
+  const selected = (name) => page.getByRole("tab", { name, selected: true });
+  const hash = () => new URL(page.url()).hash;
+  await openNav(page, "管理");
+  await page.waitForFunction(() => location.hash === "#admin");
+  const first = (await page.getByRole("tab", { selected: true }).textContent()).trim();
+  await page.getByRole("tab", { name: /测速参数/ }).click();
+  await selected(/测速参数/).waitFor();
+  assert.equal(hash(), "#admin/speed");
+  await openNav(page, "管理");
+  await page.waitForFunction(() => location.hash === "#admin");
+  await page
+    .getByRole("tab", { selected: true })
+    .filter({ hasText: first })
+    .waitFor();
+  await page.evaluate(() => (location.hash = "#admin/retention"));
+  await selected(/留存与隐私/).waitFor();
+  await page.getByRole("tab", { name: /检测目标/ }).click();
+  await selected(/检测目标/).waitFor();
+  assert.equal(hash(), "#admin/targets");
+  await page.evaluate(() => (location.hash = "#admin/retention"));
+  await selected(/留存与隐私/).waitFor();
+  assert.equal(hash(), "#admin/retention");
+  await openNav(page, "管理");
+  await page.waitForFunction(() => location.hash === "#admin");
+  await page.getByRole("tab", { name: /账号与群组/ }).waitFor();
 }
 // An expired session shows the login page with a note and returns to the same
 // page after signing in again.
@@ -847,6 +916,7 @@ async function verifyQuotaEditing(page) {
     await openNav(page, "账号设置");
     await page.getByRole("heading", { name: "登录身份" }).waitFor();
     await verifyUnsavedGuard(page);
+    await verifyAdminTabNavigation(page);
     // Administration opens on its first tab; group allocation is under accounts.
     await page.getByRole("tab", { name: /账号与群组/ }).click();
     await page.getByRole("heading", { name: "群资源分配" }).waitFor();

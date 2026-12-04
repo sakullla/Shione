@@ -45,9 +45,9 @@ let renderController,
   // URL of the page currently on screen; a navigation the user declines in
   // the unsaved-changes prompt restores it.
   shownURL = location.href,
-  // Session-history position of that page (Navigation API, -1 when absent),
-  // used to undo a declined back/forward without rewriting history.
-  shownIndex = historyIndex(),
+  // Session-history entry key of that page (Navigation API, undefined when
+  // absent), used to undo a declined back/forward without rewriting history.
+  shownKey = entryKey(),
   renderFailed = false,
   canManageGroup = false;
 // Placeholder shape per destination while its data loads.
@@ -582,20 +582,58 @@ document.addEventListener(
 // A navigation that already changed the URL (hash route, back button) is
 // rolled back while the prompt is open and resumed only if the user leaves.
 // One traversal can fire both popstate and hashchange, and undoing it fires
-// them again, so every event goes through navigated(): an event for the page
-// already on screen is ignored, and events arriving while the prompt is open
-// neither render nor open another prompt.
-let leavePrompt = null; // pending unsaved-changes prompt
-function historyIndex() {
-  return window.navigation?.currentEntry?.index ?? -1;
+// them again, so every event goes through navigated(). Only events that land
+// on the very entry and URL already on screen (the second event of one
+// traversal, the echo of a rollback) are skipped; any other navigation
+// renders as usual, even to a URL that was shown before and then replaced in
+// place (admin tabs). While the prompt is open no event renders or opens
+// another prompt, and a further back/forward is undone again.
+let leavePrompt = null, // pending unsaved-changes prompt
+  rollback = null; // the guard's own traversal to the shown entry, until it commits
+function navigationAPI() {
+  const nav = window.navigation;
+  return typeof nav?.traverseTo === "function" && nav.currentEntry ? nav : null;
+}
+function entryKey() {
+  return navigationAPI()?.currentEntry.key;
 }
 function markShown() {
   shownURL = location.href;
-  shownIndex = historyIndex();
+  shownKey = entryKey();
 }
-async function navigated(scroll) {
+const onShownEntry = () => shownKey !== undefined && entryKey() === shownKey;
+// Returns to the page on screen. Traversing keeps both history entries; when
+// that is not possible the new entry is rewritten in place.
+function backToShown(oldURL) {
+  const nav = navigationAPI();
+  if (
+    nav &&
+    shownKey !== undefined &&
+    nav.currentEntry.key !== shownKey &&
+    nav.entries().some((entry) => entry.key === shownKey)
+  ) {
+    const pending = nav
+      .traverseTo(shownKey)
+      .committed.catch(() => {})
+      .finally(() => {
+        if (rollback === pending) rollback = null;
+      });
+    rollback = pending;
+    return true;
+  }
+  window.history.replaceState(window.history.state, "", oldURL || shownURL);
+  return false;
+}
+async function navigated(scroll, oldURL) {
   const next = location.href;
-  if (next === shownURL || leavePrompt) return;
+  if (onShownEntry() && next === shownURL) return;
+  if (leavePrompt) {
+    // Our own rollback still landing, or already back on the shown page.
+    if (rollback || onShownEntry() || next === shownURL) return;
+    // The user moved again while being asked.
+    backToShown();
+    return;
+  }
   // Leaving clears the dirty marks, so a resumed traversal renders here.
   if (!unsavedForms().length) {
     if (scroll) window.scrollTo(0, 0);
@@ -603,12 +641,8 @@ async function navigated(scroll) {
     return;
   }
   const nextState = window.history.state,
-    index = historyIndex(),
-    // Back/forward with a known position is undone by traversing back, which
-    // keeps both entries; otherwise the new entry is rewritten in place.
-    delta = index >= 0 && shownIndex >= 0 ? index - shownIndex : 0;
-  if (delta) window.history.go(-delta);
-  else window.history.replaceState(window.history.state, "", shownURL);
+    target = entryKey(),
+    traversed = backToShown(oldURL);
   leavePrompt = confirmLeave();
   let leave;
   try {
@@ -617,9 +651,13 @@ async function navigated(scroll) {
     leavePrompt = null;
   }
   if (!leave) return;
-  if (delta) {
-    window.history.go(delta);
-    return;
+  if (traversed) {
+    await rollback;
+    const nav = navigationAPI();
+    if (nav?.entries().some((entry) => entry.key === target)) {
+      nav.traverseTo(target).finished.catch(() => {});
+      return;
+    }
   }
   window.history.replaceState(nextState, "", next);
   if (scroll) window.scrollTo(0, 0);
@@ -640,7 +678,7 @@ $("#content").addEventListener("click", event => {
   window.scrollTo(0,0);
   render();
 });
-window.addEventListener("hashchange", () => navigated(true));
+window.addEventListener("hashchange", (event) => navigated(true, event.oldURL));
 window.addEventListener("popstate", () => {
   // Hash entries are handled by the hashchange that follows.
   if (!location.hash) navigated(false);
