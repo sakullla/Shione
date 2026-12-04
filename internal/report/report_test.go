@@ -1128,6 +1128,31 @@ func TestOptionsFromPreferences(t *testing.T) {
 	if opts.HideColumns[0] != "protocol" || opts.maskIPEnabled() {
 		t.Fatalf("OptionsFromPreferences did not deep copy slices/pointers")
 	}
+
+	// Nil HideColumns stays nil; non-nil empty []string{} (explicitly show all
+	// columns after Merge) stays non-nil empty and hides no columns in BuildView/PNG.
+	nilOpts := OptionsFromPreferences(model.ReportPreferences{})
+	if nilOpts.HideColumns != nil || nilOpts.hidesColumn("protocol") || nilOpts.hiddenSet() != nil {
+		t.Fatalf("nil HideColumns conversion unexpected: %#v", nilOpts.HideColumns)
+	}
+	mergedShowAll := model.ReportPreferences{HideColumns: []string{"protocol", "latency.tcp"}}.
+		Merge(model.ReportPreferences{HideColumns: []string{}})
+	showAllOpts := OptionsFromPreferences(mergedShowAll)
+	if showAllOpts.HideColumns == nil || len(showAllOpts.HideColumns) != 0 {
+		t.Fatalf("non-nil empty HideColumns not preserved: %#v", showAllOpts.HideColumns)
+	}
+	if showAllOpts.hidesColumn("protocol") || showAllOpts.hidesColumn("latency.tcp") || showAllOpts.hiddenSet() != nil {
+		t.Fatalf("non-nil empty HideColumns must not hide any column")
+	}
+	rs := sampleResult()
+	rs.NodeProtocols = map[string]string{"n1": "vless"}
+	view := BuildView(rs, model.NewPage(0, 10, 1), showAllOpts)
+	if view.Nodes[0].Protocol != "vless" || len(view.Nodes[0].Metrics) != 2 {
+		t.Fatalf("explicit empty HideColumns hid columns unexpectedly: proto=%q metrics=%d", view.Nodes[0].Protocol, len(view.Nodes[0].Metrics))
+	}
+	if _, err := RenderPages(rs, showAllOpts); err != nil {
+		t.Fatalf("RenderPages with non-nil empty HideColumns: %v", err)
+	}
 }
 
 func TestLongNamesAndFlagsWrapWithoutError(t *testing.T) {

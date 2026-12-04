@@ -71,8 +71,9 @@ func OptionsFromPreferences(prefs model.ReportPreferences) Options {
 		Footer:   p.Footer,
 		SortBy:   p.SortBy,
 	}
-	if len(p.HideColumns) > 0 {
-		opts.HideColumns = append([]string(nil), p.HideColumns...)
+	if p.HideColumns != nil {
+		opts.HideColumns = make([]string, len(p.HideColumns))
+		copy(opts.HideColumns, p.HideColumns)
 	}
 	if p.MaskIP != nil {
 		v := *p.MaskIP
