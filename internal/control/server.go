@@ -273,7 +273,7 @@ func (s *Server) taskStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
 		return
 	}
-	status, err := s.ctrl.Status(r.Context(), actor, r.PathValue("id"))
+	status, err := s.ctrl.StatusView(r.Context(), actor, r.PathValue("id"))
 	if err != nil {
 		writeError(w, err)
 		return

@@ -1094,15 +1094,51 @@ func statusOf(rec *taskRecord) model.TaskStatus {
 
 // Status returns task lifecycle state to its owner or an administrator.
 func (c *Controller) Status(ctx context.Context, actorID, taskID string) (model.TaskStatus, error) {
+	status, _, err := c.status(ctx, actorID, taskID)
+	return status, err
+}
+
+// TaskStatusView is the GET /v1/tasks/{id} response: the unchanged task
+// status plus the per-backend run states shared with /result. BackendRuns is
+// omitted for finalized zero-retention tasks, which keep no persisted runs.
+type TaskStatusView struct {
+	model.TaskStatus
+	BackendRuns []BackendRun `json:"backend_runs,omitempty"`
+}
+
+// StatusView returns Status together with each task backend's run state.
+func (c *Controller) StatusView(ctx context.Context, actorID, taskID string) (TaskStatusView, error) {
+	status, rec, err := c.status(ctx, actorID, taskID)
+	if err != nil {
+		return TaskStatusView{}, err
+	}
+	view := TaskStatusView{TaskStatus: status}
+	if rec == nil {
+		return view, nil
+	}
+	if view.BackendRuns, err = c.backendRuns(rec); err != nil {
+		return TaskStatusView{}, err
+	}
+	for i := range view.BackendRuns {
+		if f := view.BackendRuns[i].Failure; f != nil {
+			f.Message = netinfo.Mask(f.Message)
+		}
+	}
+	return view, nil
+}
+
+// status resolves a task's status; rec is nil for finalized zero-retention
+// tasks served from memory.
+func (c *Controller) status(ctx context.Context, actorID, taskID string) (model.TaskStatus, *taskRecord, error) {
 	if entry, ok := c.getEphemeral(taskID); ok {
 		if err := c.authorizeEphemeral(ctx, actorID, entry, false); err != nil {
-			return model.TaskStatus{}, err
+			return model.TaskStatus{}, nil, err
 		}
-		return entry.Status, nil
+		return entry.Status, nil, nil
 	}
 	rec, err := c.viewTask(ctx, actorID, taskID)
 	if err != nil {
-		return model.TaskStatus{}, err
+		return model.TaskStatus{}, nil, err
 	}
 	status := statusOf(rec)
 	if c.isEphemeralPending(taskID) {
@@ -1114,7 +1150,26 @@ func (c *Controller) Status(ctx context.Context, actorID, taskID string) (model.
 		expected := len(rec.Task.Selection.Selected) * len(rec.Task.Backends)
 		err = c.store.db.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT m.node_id FROM measurements m JOIN task_backends b ON m.task_id=b.task_id AND m.backend_id=b.backend_id WHERE m.task_id=? AND (m.attempt=b.attempt OR m.attempt=0) GROUP BY m.node_id HAVING count(*)=?)`, taskID, expected).Scan(&status.Progress.NodesDone)
 	}
-	return status, err
+	return status, rec, err
+}
+
+// backendRuns returns one run per task backend in task order; backends
+// without a persisted run are reported as pending. Failure messages are raw.
+func (c *Controller) backendRuns(rec *taskRecord) ([]BackendRun, error) {
+	runs, err := c.store.loadBackendRuns(rec.Task.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]BackendRun, 0, len(rec.Task.Backends))
+	for _, id := range rec.Task.Backends {
+		run := runs[id]
+		if run.BackendID == "" {
+			run.BackendID = id
+			run.State = RunPending
+		}
+		out = append(out, run)
+	}
+	return out, nil
 }
 
 // Tasks lists the caller's tasks (all tasks for administrators).
@@ -1142,7 +1197,7 @@ func (c *Controller) Result(ctx context.Context, actorID, taskID string) (TaskRe
 	if err != nil {
 		return TaskResult{}, err
 	}
-	runs, err := c.store.loadBackendRuns(taskID)
+	runs, err := c.backendRuns(rec)
 	if err != nil {
 		return TaskResult{}, err
 	}
@@ -1169,13 +1224,8 @@ func (c *Controller) Result(ctx context.Context, actorID, taskID string) (TaskRe
 		},
 		ScriptRuns: scriptRuns,
 	}
-	for _, id := range rec.Task.Backends {
-		run := runs[id]
-		if run.BackendID == "" {
-			run.BackendID = id
-			run.State = RunPending
-		}
-		result.BackendRuns = append(result.BackendRuns, run)
+	if len(runs) > 0 {
+		result.BackendRuns = runs
 	}
 	if result.BackendSpeed, err = c.frozenSpeeds(ctx, taskID); err != nil {
 		return TaskResult{}, err
