@@ -473,6 +473,7 @@ async function verifyWorkbench(page) {
     // only the sticky position keeps it on screen), then their end.
     for (const heading of ["检测项目", "保存为快捷方案"])
       await verifyStartReachable(page, heading, viewport);
+    await verifyInjectedToast(page, viewport);
   }
   await page.setViewportSize(size);
 }
@@ -502,6 +503,62 @@ async function verifyStartReachable(page, heading, viewport) {
     JSON.stringify([viewport, heading]),
   );
   await start.click({ trial: true });
+}
+// A visible toast must not cover the sticky action bar: their boxes do not
+// intersect and the centre of the start button still hits the button.
+async function verifyToastClearsActionBar(page, text) {
+  await page.locator("#notice").filter({ hasText: text }).waitFor();
+  const layout = await page.evaluate(() => {
+    const toast = document.querySelector("#notice").getBoundingClientRect();
+    const bar = document.querySelector(".launch-action-bar").getBoundingClientRect();
+    const start = [...document.querySelectorAll(".launch-action-bar button")].find(
+      (b) => b.textContent.includes("开始测试"),
+    );
+    const r = start.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    const overlap =
+      toast.left < bar.right && bar.left < toast.right && toast.top < bar.bottom && bar.top < toast.bottom;
+    return {
+      overlap,
+      startHit: start === hit || start.contains(hit),
+      toastInView: toast.top >= 0 && toast.bottom <= innerHeight,
+    };
+  });
+  assert.deepEqual(layout, { overlap: false, startHit: true, toastInView: true }, text);
+}
+// Shows a toast through the page's own ui.js and checks it against the bar.
+async function verifyInjectedToast(page, viewport) {
+  await page.evaluate(async () => (await import("/assets/ui.js")).show("toast-over-bar-check"));
+  // The lift is applied on the next frame after layout changes.
+  await page.waitForTimeout(100);
+  await verifyToastClearsActionBar(page, "toast-over-bar-check");
+  await page.locator("#notice .toast-close").click();
+  assert.equal(await page.locator("#notice").isVisible(), false, JSON.stringify(viewport));
+}
+// With every backend offline, the launch card (home and #new) explains why
+// start is disabled; only administrators get the backend management link.
+async function verifyAllBackendsOffline(page, admin, urls) {
+  const pattern = /\/v1\/catalog(\?|$)/;
+  await page.route(pattern, async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    const backends = (json.backends || []).map((b) => ({ ...b, state: "offline" }));
+    if (!backends.length)
+      backends.push({ id: "ghost-offline", name: "演示离线后端", kind: "remote", state: "offline" });
+    // A member without personal backends gets an error here; serve a list.
+    await route.fulfill({ response, status: 200, json: { ...json, backends } });
+  });
+  for (const url of urls) {
+    await page.goto(url);
+    const card = page.locator(".launch-card");
+    const hint = card.locator(".backend-offline-hint").filter({ hasText: "暂无在线的执行位置" });
+    await hint.waitFor();
+    assert.equal(await card.getByRole("button", { name: "开始测试" }).isDisabled(), true, url);
+    const links = hint.getByRole("link", { name: "管理后端" });
+    if (admin) assert.equal(await links.getAttribute("href"), "#admin/backends", url);
+    else assert.equal(await hint.getByRole("link").count(), 0);
+  }
+  await page.unroute(pattern);
 }
 // With some backends offline the home page says how many above the quick
 // launch; administrators get a link to manage them.
@@ -962,6 +1019,11 @@ async function verifyQuotaEditing(page) {
     assert.notEqual(await local.nth(2).innerText(), "—");
     assert.notEqual(await remote.nth(3).innerText(), "—");
     await page.getByLabel(/未公布目录的远端/).uncheck();
+    // The preview no longer matches the configuration: its count leaves the bar.
+    assert.equal(
+      await page.locator(".launch-action-bar").filter({ hasText: "个命中节点" }).count(),
+      0,
+    );
     await save("wizard-options");
     await page.getByLabel("规则名称").fill("浏览器首测");
     const saved = page.waitForResponse(
@@ -970,6 +1032,8 @@ async function verifyQuotaEditing(page) {
     await page.getByRole("button", { name: "保存规则", exact: true }).click();
     const savedResponse = await saved;
     assert(savedResponse.ok(), await savedResponse.text());
+    // The "saved" toast sits above the sticky action bar, not over start.
+    await verifyToastClearsActionBar(page, "规则已保存");
     await page.getByRole("button", { name: "开始测试" }).click();
     await page
       .getByRole("heading", { name: "检测报告" })
@@ -1059,6 +1123,10 @@ async function verifyQuotaEditing(page) {
     await page.setViewportSize({ width: 1360, height: 850 });
     await verifyAgentOnboarding(page);
     await verifyOfflineBackendHint(page);
+    await verifyAllBackendsOffline(page, true, [
+      process.argv[2] + "/#new",
+      process.argv[2] + "/#home",
+    ]);
     await verifyQuotaEditing(page);
     await page.setViewportSize({ width: 390, height: 844 });
     await verifySessionExpiry(page);
@@ -1100,6 +1168,7 @@ async function verifyQuotaEditing(page) {
     await memberHint.filter({ hasText: /\d+ 个执行后端离线/ }).waitFor();
     assert.equal(await memberHint.getByRole("link").count(), 0);
     await mini.unroute(/\/v1\/backends(\?|$)/);
+    await verifyAllBackendsOffline(mini, false, [process.argv[2] + "/mini-app"]);
     await mini.goto(process.argv[2] + "/mini-app" + new URL(taskURL).search);
     await mini.getByRole("heading", { name: "检测报告" }).waitFor();
     await mini

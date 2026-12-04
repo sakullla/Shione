@@ -317,6 +317,49 @@ function validateRegexClient(pattern, label) {
   if (message) throw Error(message);
 }
 
+// The sticky launch action bar shares the bottom of the viewport with the
+// toast (#notice). While the bar sits near the bottom, publish how far its top
+// is from the viewport bottom; workspace.css lifts the toast above it so a
+// notice never covers preview/start.
+let toastLiftBar = null;
+let toastLiftFrame = 0;
+let toastLiftObserver = null;
+let toastLiftBound = false;
+function updateToastLift() {
+  toastLiftFrame = 0;
+  const rootStyle = document.documentElement.style;
+  const bar = toastLiftBar;
+  if (!bar?.isConnected) {
+    rootStyle.removeProperty("--launch-bar-clear");
+    return;
+  }
+  const r = bar.getBoundingClientRect();
+  const vh = window.innerHeight;
+  // Only a bar in the lower band (where the toast lives) needs clearance.
+  const lift = r.height > 0 && r.top < vh && r.bottom > vh - 220 ? Math.ceil(vh - r.top) : 0;
+  rootStyle.setProperty("--launch-bar-clear", lift + "px");
+}
+function scheduleToastLift() {
+  if (!toastLiftFrame) toastLiftFrame = requestAnimationFrame(updateToastLift);
+}
+function watchActionBar(bar, card) {
+  toastLiftBar = bar;
+  if (!toastLiftBound) {
+    toastLiftBound = true;
+    // Capture catches scrolls of any container, not only the window.
+    window.addEventListener("scroll", scheduleToastLift, { passive: true, capture: true });
+    window.addEventListener("resize", scheduleToastLift);
+  }
+  toastLiftObserver?.disconnect();
+  if (typeof ResizeObserver === "function") {
+    // The card changes size when options open/close, which moves the bar.
+    toastLiftObserver = new ResizeObserver(scheduleToastLift);
+    toastLiftObserver.observe(bar);
+    toastLiftObserver.observe(card);
+  }
+  scheduleToastLift();
+}
+
 // launchWorkbench renders the unified single-page direct-launch test console.
 // Used on both #home (compact mode) and #new / #rule/{id} (full workbench).
 export function launchWorkbench({
@@ -469,6 +512,23 @@ export function launchWorkbench({
   // runs start collapsed.
   let advancedOpen = mode === "new";
   let previewData = null;
+  // previewKey records what the preview was computed for; the summary only
+  // shows its node count while source and configuration still match.
+  let previewKey = "";
+  let inputVersion = 0;
+  const configKey = () =>
+    [
+      inputVersion,
+      useFileMode ? "file" : "text",
+      addressKind.disabled ? "" : addressKind.value,
+      JSON.stringify([cfg.backends, cfg.items, cfg.filter, cfg.params, cfg.per_node_limit]),
+    ].join("|");
+  // Called when the source changes; refreshes the summary if a preview count
+  // is on show (the configuration paths re-render the summary themselves).
+  const sourceChanged = () => {
+    inputVersion++;
+    if (previewData) renderSummary();
+  };
 
   const root = el("section", { class: "launch-card" });
   const presetStrip = el("div", {
@@ -504,6 +564,7 @@ export function launchWorkbench({
   addressField.hidden = true;
   addressKind.addEventListener("change", () => {
     addressKindManual = true;
+    sourceChanged();
   });
 
   const syncSourceInput = () => {
@@ -528,6 +589,7 @@ export function launchWorkbench({
   source.addEventListener("input", () => {
     diagHost.replaceChildren();
     syncSourceInput();
+    sourceChanged();
   });
   if (state.quickInput) {
     source.value = state.quickInput;
@@ -549,6 +611,7 @@ export function launchWorkbench({
   file.addEventListener("change", () => {
     fileName.textContent = file.files?.[0]?.name || "";
     diagHost.replaceChildren();
+    sourceChanged();
   });
   const pasteBtn = el(
     "button",
@@ -568,6 +631,7 @@ export function launchWorkbench({
     pasteBtn.setAttribute("aria-pressed", String(!useFile));
     uploadBtn.setAttribute("aria-pressed", String(useFile));
     if (!useFile) syncSourceInput();
+    sourceChanged();
   }
   switchInput(false);
 
@@ -1047,6 +1111,7 @@ export function launchWorkbench({
           sortLabel(cfg.params.sort_by),
         ),
         previewData &&
+          previewKey === configKey() &&
           el(
             "span",
             { class: "chip " + (previewData.filtered ? "ok" : "bad") },
@@ -1619,8 +1684,9 @@ export function launchWorkbench({
     diagHost.scrollIntoView({ block: "nearest" });
   }
 
-  function renderPreviewDrawer(p) {
+  function renderPreviewDrawer(p, key = configKey()) {
     previewData = p;
+    previewKey = key;
     renderSummary();
     const est = p.estimate || {};
     const remain = p.usage?.remaining || {};
@@ -1823,9 +1889,10 @@ export function launchWorkbench({
         ? { continuation_id: state.launch.continuation_id }
         : {}),
     };
+    const key = configKey();
     const p = await post("/v1/preview", payload);
     if (!root.isConnected || signal?.aborted) return;
-    renderPreviewDrawer(p);
+    renderPreviewDrawer(p, key);
   }
 
   const startBtn = el(
@@ -1951,6 +2018,37 @@ export function launchWorkbench({
     "+",
     el("kbd", {}, "Enter"),
   );
+  // The action bar closes the card and sticks to the bottom of the viewport
+  // (above the mobile bottom navigation) while the card scrolls.
+  const actionBar = el(
+    "div",
+    { class: "launch-action-bar" },
+    el(
+      "div",
+      { class: "launch-action-left" },
+      summaryChips,
+      globalZeroRetention
+        ? el("span", { class: "chip warn" }, icon("shield"), t("全局零存留"))
+        : ephemeralBox,
+    ),
+    el(
+      "div",
+      { class: "launch-action-right" },
+      kbdHint,
+      previewBtn,
+      startBtn,
+    ),
+  );
+  // No backend online: start/preview are disabled; say why and, for
+  // administrators in their personal space, link to backend management.
+  const offlineNote = () => {
+    const n = note(t("暂无在线的执行位置，可切换资源空间或稍后再试。"), "warn");
+    n.classList.add("backend-offline-hint");
+    n.setAttribute("role", "status");
+    if (state.account?.role === "admin" && !state.group)
+      n.append(link(t("管理后端"), "admin/backends", "chip-link"));
+    return n;
+  };
 
   root.append(
     ...[
@@ -1980,8 +2078,7 @@ export function launchWorkbench({
         addressField,
         fileField,
       ),
-      !onlineBackends.length &&
-        note(t("暂无在线的执行位置，可切换资源空间或稍后再试。"), "warn"),
+      !onlineBackends.length && offlineNote(),
       el(
         "div",
         { class: "launch-summary-bar" },
@@ -1995,29 +2092,10 @@ export function launchWorkbench({
       diagHost,
       previewHost,
       advancedPanel,
-      // The action bar closes the card and sticks to the bottom of the
-      // viewport (above the mobile bottom navigation) while the card scrolls.
-      el(
-        "div",
-        { class: "launch-action-bar" },
-        el(
-          "div",
-          { class: "launch-action-left" },
-          summaryChips,
-          globalZeroRetention
-            ? el("span", { class: "chip warn" }, icon("shield"), t("全局零存留"))
-            : ephemeralBox,
-        ),
-        el(
-          "div",
-          { class: "launch-action-right" },
-          kbdHint,
-          previewBtn,
-          startBtn,
-        ),
-      ),
+      actionBar,
     ].filter(Boolean),
   );
+  watchActionBar(actionBar, root);
 
   return root;
 }
