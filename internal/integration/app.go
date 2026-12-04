@@ -390,10 +390,17 @@ func (a *App) executorFor(backend control.Backend) (worker.Executor, error) {
 		}
 		return client, nil
 	case model.BackendLocal:
+		var customProbes []model.CustomProbe
+		if a.ctrl != nil {
+			if stored, err := a.ctrl.LoadStoredCustomProbes(context.Background()); err == nil {
+				customProbes = stored
+			}
+		}
 		return worker.NewLocalExecutor(worker.LocalOptions{
 			StateDir:           filepath.Join(a.cfg.DataDir, "worker-state"),
 			BackendID:          backend.ID,
 			Targets:            backend.Targets,
+			CustomProbes:       customProbes,
 			BaseURL:            backend.BaseURL,
 			MaxConcurrentNodes: backend.MaxConcurrentNodes,
 		}), nil

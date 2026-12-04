@@ -12,22 +12,24 @@ import (
 
 // SetupStatus reports whether the instance needs initial administrator setup.
 type SetupStatus struct {
-	NeedsSetup    bool           `json:"needs_setup"`
-	RetentionDays int            `json:"retention_days,omitempty"`
-	HasTargets    bool           `json:"has_targets,omitempty"`
-	TargetPresets []TargetPreset `json:"target_presets,omitempty"`
+	NeedsSetup       bool                    `json:"needs_setup"`
+	RetentionDays    int                     `json:"retention_days,omitempty"`
+	HasTargets       bool                    `json:"has_targets,omitempty"`
+	TargetPresets    []TargetPreset          `json:"target_presets,omitempty"`
+	ProbePresetPacks []model.ProbePresetPack `json:"probe_preset_packs,omitempty"`
 }
 
 // SetupRequest completes first-run browser onboarding in one atomic step.
 type SetupRequest struct {
-	Username      string            `json:"username"`
-	Name          string            `json:"name,omitempty"`
-	Password      string            `json:"password"`
-	PresetIDs     []string          `json:"preset_ids,omitempty"`
-	Targets       []TargetSpec      `json:"targets,omitempty"`
-	RetentionDays *int              `json:"retention_days,omitempty"`
-	SubStore      *SubStoreSettings `json:"substore,omitempty"`
-	Telegram      *TelegramSettings `json:"telegram,omitempty"`
+	Username       string            `json:"username"`
+	Name           string            `json:"name,omitempty"`
+	Password       string            `json:"password"`
+	PresetIDs      []string          `json:"preset_ids,omitempty"`
+	ProbePresetIDs []string          `json:"probe_preset_ids,omitempty"`
+	Targets        []TargetSpec      `json:"targets,omitempty"`
+	RetentionDays  *int              `json:"retention_days,omitempty"`
+	SubStore       *SubStoreSettings `json:"substore,omitempty"`
+	Telegram       *TelegramSettings `json:"telegram,omitempty"`
 }
 
 // NeedsSetup reports true only when the control database has zero admin users.
@@ -48,10 +50,11 @@ func (c *Controller) SetupStatusInfo(ctx context.Context) (SetupStatus, error) {
 		return SetupStatus{NeedsSetup: false}, nil
 	}
 	return SetupStatus{
-		NeedsSetup:    true,
-		RetentionDays: c.RetentionDays(ctx),
-		HasTargets:    c.hasAnyTargets(),
-		TargetPresets: TargetPresets(),
+		NeedsSetup:       true,
+		RetentionDays:    c.RetentionDays(ctx),
+		HasTargets:       c.hasAnyTargets(),
+		TargetPresets:    TargetPresets(),
+		ProbePresetPacks: c.ProbePresetPacks(),
 	}, nil
 }
 
@@ -77,6 +80,11 @@ func (c *Controller) CompleteSetup(ctx context.Context, req SetupRequest) (Accou
 	}
 	if len(mergedTargets) > 0 {
 		if _, err := toEngineTargets(mergedTargets); err != nil {
+			return Account{}, Session{}, err
+		}
+	}
+	if len(req.ProbePresetIDs) > 0 {
+		if _, err := validateAndCollectProbePresets(req.ProbePresetIDs, false); err != nil {
 			return Account{}, Session{}, err
 		}
 	}
@@ -138,6 +146,9 @@ func (c *Controller) CompleteSetup(ctx context.Context, req SetupRequest) (Accou
 	}
 	if len(mergedTargets) > 0 {
 		_, _ = c.SaveTargets(ctx, id, mergedTargets)
+	}
+	if len(req.ProbePresetIDs) > 0 {
+		_, _, _ = c.ApplyProbePresetPacks(ctx, id, req.ProbePresetIDs, false)
 	}
 	if req.SubStore != nil && strings.TrimSpace(req.SubStore.BaseURL) != "" {
 		_, _ = c.SaveSubStore(ctx, id, *req.SubStore)

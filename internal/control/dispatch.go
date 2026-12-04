@@ -490,7 +490,16 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 	}
 	unmetered := !managed && limit != nil && (limit.UploadBytes > 0 || limit.DownloadBytes > 0)
 	attempt := run.Attempt + 1
-	req := worker.ExecRequest{TaskID: id, BackendID: bid, Attempt: attempt, Nodes: rec.Nodes, Selection: selection, Scripts: scripts, Params: withFrozenSpeed(rec.Params, speed), PerNodeLimit: limit, Deadline: time.Now().Add(c.cfg.TaskTimeout), MaxConcurrentNodes: b.MaxConcurrentNodes}
+	maxConcurrent := max(1, b.MaxConcurrentNodes)
+	if group.ID != "" && group.Policy.MaxConcurrency > 0 && group.Policy.MaxConcurrency < maxConcurrent {
+		maxConcurrent = group.Policy.MaxConcurrency
+	}
+	customProbes := frozenCustomProbes(c.loadedCustomProbesBestEffort(ctx), selection)
+	req := worker.ExecRequest{
+		TaskID: id, BackendID: bid, Attempt: attempt, Nodes: rec.Nodes, Selection: selection,
+		Scripts: scripts, CustomProbes: customProbes, Params: withFrozenSpeed(rec.Params, speed),
+		PerNodeLimit: limit, Deadline: time.Now().Add(c.cfg.TaskTimeout), MaxConcurrentNodes: maxConcurrent,
+	}
 	ok, err := c.claim(ctx, rec.Task.UserID, group, req, journal, run, unmetered)
 	if err != nil || !ok {
 		return err

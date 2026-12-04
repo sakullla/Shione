@@ -11,7 +11,7 @@ const identitySchemaVersion = 1
 
 // currentSchemaVersion is the newest layout this build writes. Older builds
 // refuse to open a newer file, so upgrades are one-way without a backup.
-const currentSchemaVersion = 6
+const currentSchemaVersion = 7
 
 // migrate keeps the original input, task and rule IDs in place. Before upgrading
 // an existing file SQLite itself takes a consistent snapshot including its WAL.
@@ -25,6 +25,9 @@ func (s *Store) migrate() error {
 	}
 	if version == currentSchemaVersion {
 		return nil
+	}
+	if version == 6 {
+		return s.upgradeTaskSchema(preferencesAndRulesV7Schema)
 	}
 	if version == 5 {
 		return s.upgradeTaskSchema(agentAndBackendQuotaSchema)
@@ -216,6 +219,46 @@ DROP TABLE usage_archive;
 ALTER TABLE usage_archive_v6 RENAME TO usage_archive;
 INSERT INTO migration_history VALUES(6,unixepoch(),0);
 PRAGMA user_version=6;
+`)
+	if err != nil {
+		return err
+	}
+	return preferencesAndRulesV7Schema(tx)
+}
+
+// preferencesAndRulesV7Schema (v7) adds cross-client user preferences and
+// incremental rule metadata (is_default, description, sort_by) while preserving
+// existing rules with safe defaults.
+func preferencesAndRulesV7Schema(tx *sql.Tx) error {
+	if _, err := tx.Exec(`
+CREATE TABLE IF NOT EXISTS user_preferences (
+	user_id TEXT PRIMARY KEY,
+	prefs_json TEXT NOT NULL,
+	updated_at INTEGER NOT NULL
+);`); err != nil {
+		return err
+	}
+	for _, col := range []struct {
+		name string
+		ddl  string
+	}{
+		{"is_default", "ALTER TABLE rules ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0"},
+		{"description", "ALTER TABLE rules ADD COLUMN description TEXT NOT NULL DEFAULT ''"},
+		{"sort_by", "ALTER TABLE rules ADD COLUMN sort_by TEXT NOT NULL DEFAULT ''"},
+	} {
+		var count int
+		if err := tx.QueryRow("SELECT count(*) FROM pragma_table_info('rules') WHERE name=?", col.name).Scan(&count); err != nil {
+			return err
+		}
+		if count == 0 {
+			if _, err := tx.Exec(col.ddl); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := tx.Exec(`
+INSERT OR REPLACE INTO migration_history VALUES(7,unixepoch(),0);
+PRAGMA user_version=7;
 `)
 	return err
 }

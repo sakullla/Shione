@@ -1,0 +1,430 @@
+package control
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/report"
+)
+
+// UserPreferences stores cross-client (Web, Mini App, Telegram Bot) testing
+// and report appearance preferences per canonical user account.
+type UserPreferences struct {
+	DefaultRuleID string                  `json:"default_rule_id,omitempty"`
+	LastBackends  []string                `json:"last_backends,omitempty"`
+	LastItems     []string                `json:"last_items,omitempty"`
+	LastFilter    model.Filter            `json:"last_filter,omitempty"`
+	LastParams    Params                  `json:"last_params,omitempty"`
+	ReportPrefs   model.ReportPreferences `json:"report_prefs,omitempty"`
+	UpdatedAt     time.Time               `json:"updated_at,omitempty"`
+}
+
+// QuickPreset describes a built-in one-click test combination exposed by
+// GET /v1/catalog alongside user/group saved rules.
+type QuickPreset struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Items       []string `json:"items"`
+	SortBy      string   `json:"sort_by,omitempty"`
+}
+
+// CatalogView is the side-effect-free initialization payload for the single-page
+// direct-launch workbench and Telegram menus (GET /v1/catalog).
+type CatalogView struct {
+	GroupID         string                       `json:"group_id,omitempty"`
+	Backends        []BackendView                `json:"backends"`
+	DefaultBackends []string                     `json:"default_backends"`
+	Items           []model.TestItem             `json:"items"`
+	BackendItems    map[string]map[string]string `json:"backend_items"`
+	BackendSpeed    map[string]SpeedEffective    `json:"backend_speed,omitempty"`
+	Speed           SpeedSummary                 `json:"speed"`
+	MaxConcurrency  map[string]int               `json:"max_concurrency"`
+	DefaultParams   Params                       `json:"default_params"`
+	QuickPresets    []QuickPreset                `json:"quick_presets"`
+	Rules           []Rule                       `json:"rules"`
+	Preferences     UserPreferences              `json:"preferences"`
+	ReportDefaults  model.ReportPreferences      `json:"report_defaults"`
+	Usage           UsageView                    `json:"usage"`
+	RetentionDays   int                          `json:"retention_days"`
+}
+
+func (c *Controller) resolvePreferenceActor(ctx context.Context, actor string) (string, bool, error) {
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		return "", false, &RequestError{Code: CodeUnauthorized, Message: "authentication required"}
+	}
+	if u, err := c.store.loadUser(actor); err == nil {
+		return u.ID, u.Role == RoleAdmin, nil
+	} else if !IsCode(err, CodeNotFound) {
+		return "", false, err
+	}
+	if validTelegramID(actor) {
+		resolved, err := c.ResolveTelegram(ctx, actor)
+		if err != nil {
+			return "", false, err
+		}
+		if u, err := c.store.loadUser(resolved); err == nil {
+			return u.ID, u.Role == RoleAdmin, nil
+		}
+		return resolved, false, nil
+	}
+	return "", false, &RequestError{Code: CodeUnauthorized, Message: "unknown user"}
+}
+
+func (c *Controller) loadUserPreferencesByID(ctx context.Context, userID string) (UserPreferences, error) {
+	var (
+		raw       string
+		updatedAt int64
+	)
+	err := c.store.db.QueryRowContext(ctx, "SELECT prefs_json, updated_at FROM user_preferences WHERE user_id = ?", userID).Scan(&raw, &updatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return UserPreferences{}, nil
+	}
+	if err != nil {
+		return UserPreferences{}, err
+	}
+	var prefs UserPreferences
+	if err := json.Unmarshal([]byte(raw), &prefs); err != nil {
+		return UserPreferences{}, err
+	}
+	if updatedAt > 0 {
+		prefs.UpdatedAt = time.Unix(0, updatedAt)
+	}
+	return prefs, nil
+}
+
+// GetUserPreferences returns the caller's saved cross-client preferences.
+func (c *Controller) GetUserPreferences(ctx context.Context, actor string) (UserPreferences, error) {
+	userID, _, err := c.resolvePreferenceActor(ctx, actor)
+	if err != nil {
+		return UserPreferences{}, err
+	}
+	return c.loadUserPreferencesByID(ctx, userID)
+}
+
+func cleanStringList(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// SaveUserPreferences validates and persists cross-client user preferences.
+func (c *Controller) SaveUserPreferences(ctx context.Context, actor string, in UserPreferences) (UserPreferences, error) {
+	userID, _, err := c.resolvePreferenceActor(ctx, actor)
+	if err != nil {
+		return UserPreferences{}, err
+	}
+	if err := in.LastFilter.Validate(); err != nil {
+		return UserPreferences{}, requestError(CodeInvalid, "invalid filter: %s", err.Error())
+	}
+	if err := validateParams(in.LastParams); err != nil {
+		return UserPreferences{}, err
+	}
+	if err := in.ReportPrefs.Validate(); err != nil {
+		return UserPreferences{}, requestError(CodeInvalid, "invalid report preferences: %s", err.Error())
+	}
+	in.DefaultRuleID = strings.TrimSpace(in.DefaultRuleID)
+	if in.DefaultRuleID != "" {
+		if _, err := c.visibleRule(ctx, actor, in.DefaultRuleID); err != nil {
+			return UserPreferences{}, err
+		}
+	}
+	in.LastBackends = cleanStringList(in.LastBackends)
+	in.LastItems = cleanStringList(in.LastItems)
+	in.ReportPrefs = in.ReportPrefs.Normalized()
+	in.LastParams.SortBy = strings.ToLower(strings.TrimSpace(in.LastParams.SortBy))
+	now := c.now()
+	in.UpdatedAt = now
+
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return UserPreferences{}, err
+	}
+	if _, err := c.store.db.ExecContext(ctx, `INSERT INTO user_preferences(user_id, prefs_json, updated_at) VALUES(?, ?, ?)
+		ON CONFLICT(user_id) DO UPDATE SET prefs_json = excluded.prefs_json, updated_at = excluded.updated_at`,
+		userID, string(raw), now.UnixNano()); err != nil {
+		return UserPreferences{}, err
+	}
+	return in, nil
+}
+
+// ResolveReportOptions merges report rendering options in strict precedence:
+// Query override > User report_prefs > Instance report_defaults > Built-in defaults (2x light).
+func (c *Controller) ResolveReportOptions(ctx context.Context, actor string, query model.ReportPreferences) (report.Options, error) {
+	if err := query.Validate(); err != nil {
+		return report.Options{}, requestError(CodeInvalid, "invalid report query: %s", err.Error())
+	}
+	merged := model.DefaultReportPreferences()
+	if inst, err := c.LoadStoredReportDefaults(ctx); err == nil {
+		merged = merged.Merge(inst)
+	} else {
+		return report.Options{}, err
+	}
+	if strings.TrimSpace(actor) != "" {
+		userID, _, err := c.resolvePreferenceActor(ctx, actor)
+		if err != nil {
+			return report.Options{}, err
+		}
+		userPrefs, err := c.loadUserPreferencesByID(ctx, userID)
+		if err != nil {
+			return report.Options{}, err
+		}
+		merged = merged.Merge(userPrefs.ReportPrefs)
+	}
+	merged = merged.Merge(query)
+	return report.OptionsFromPreferences(merged), nil
+}
+
+func (c *Controller) resolveDefaultBackends(ctx context.Context, actor, groupID string, g Group, prefs UserPreferences) ([]string, []BackendView, error) {
+	visible, err := c.ScopedBackends(ctx, actor, groupID)
+	if err != nil {
+		return nil, nil, err
+	}
+	onlineSet := make(map[string]bool, len(visible))
+	onlineOrdered := make([]string, 0, len(visible))
+	for _, b := range visible {
+		if b.State != model.BackendOffline {
+			onlineSet[b.ID] = true
+			onlineOrdered = append(onlineOrdered, b.ID)
+		}
+	}
+	// Prefer saved rule's backends if a personal default rule is configured,
+	// or user's LastBackends, filtered to currently non-offline visible backends.
+	var preferred []string
+	if groupID == "" && len(prefs.LastBackends) > 0 {
+		for _, id := range prefs.LastBackends {
+			if onlineSet[id] && !slices.Contains(preferred, id) {
+				preferred = append(preferred, id)
+			}
+		}
+	}
+	if len(preferred) == 0 {
+		preferred = onlineOrdered
+	}
+	return preferred, visible, nil
+}
+
+func (c *Controller) buildQuickPresets(items []model.TestItem) []QuickPreset {
+	enabled := make(map[string]bool, len(items))
+	var serviceIDs []string
+	var allEnabled []string
+	for _, it := range items {
+		if !it.Enabled {
+			continue
+		}
+		enabled[it.ID] = true
+		allEnabled = append(allEnabled, it.ID)
+		if it.Category == engine.CategoryService || it.Kind == model.MetricService {
+			serviceIDs = append(serviceIDs, it.ID)
+		}
+	}
+	filterEnabled := func(ids ...string) []string {
+		out := make([]string, 0, len(ids))
+		seen := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			if enabled[id] && !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
+		return out
+	}
+
+	fastItems := filterEnabled(engine.ItemTCPPing, engine.ItemHTTP, engine.ItemPacketLoss, engine.ItemExitIP)
+	unlockItems := filterEnabled(append([]string{engine.ItemTCPPing, engine.ItemExitIP}, serviceIDs...)...)
+	speedItems := filterEnabled(engine.ItemTCPPing, engine.ItemDownload, engine.ItemUpload, engine.ItemExitIP)
+
+	return []QuickPreset{
+		{
+			ID:          "fast",
+			Name:        "极速连通",
+			Description: "TCP/HTTP 延迟、丢包与出口地区，低流量秒出结果",
+			Items:       fastItems,
+			SortBy:      model.SortLatencyAsc,
+		},
+		{
+			ID:          "unlock",
+			Name:        "全量解锁",
+			Description: "延迟、出口地区与全部已启用流媒体/AI 及自定义服务解锁探测",
+			Items:       unlockItems,
+			SortBy:      model.SortUnlocksDesc,
+		},
+		{
+			ID:          "speed",
+			Name:        "带宽测速",
+			Description: "延迟、下载与上传吞吐测速及出口地区",
+			Items:       speedItems,
+			SortBy:      model.SortDownloadDesc,
+		},
+		{
+			ID:          "full",
+			Name:        "全量综合",
+			Description: "执行当前后端已启用的全部检测项",
+			Items:       allEnabled,
+			SortBy:      model.SortOriginal,
+		},
+	}
+}
+
+// Catalog returns the side-effect-free initialization state for one scope:
+// visible backends, default online backends, offered test items (including
+// enabled custom probes), per-backend availability, speed and concurrency
+// limits, quick presets, saved rules, user preferences, report defaults and
+// quota usage.
+func (c *Controller) Catalog(ctx context.Context, actor, groupID string, backendIDs []string) (CatalogView, error) {
+	canonicalActor, g, err := c.scopeActor(ctx, actor, groupID, false)
+	if err != nil {
+		return CatalogView{}, err
+	}
+	if len(backendIDs) > 0 {
+		if err := checkBackends(g, backendIDs); err != nil {
+			return CatalogView{}, err
+		}
+		backendIDs, err = c.validateBackends(backendIDs)
+		if err != nil {
+			return CatalogView{}, err
+		}
+	}
+
+	prefs, err := c.loadUserPreferencesByID(ctx, canonicalActor)
+	if err != nil {
+		return CatalogView{}, err
+	}
+	defaultBackends, visibleBackends, err := c.resolveDefaultBackends(ctx, actor, groupID, g, prefs)
+	if err != nil {
+		return CatalogView{}, err
+	}
+
+	effectiveIDs := backendIDs
+	if len(effectiveIDs) == 0 {
+		effectiveIDs = defaultBackends
+	}
+	if len(effectiveIDs) == 0 {
+		for _, b := range visibleBackends {
+			effectiveIDs = append(effectiveIDs, b.ID)
+		}
+	}
+
+	var selection model.ItemSelection
+	if groupID != "" && len(effectiveIDs) == 0 {
+		selection = model.ItemSelection{}
+	} else {
+		selection, _, err = c.buildSelection(ctx, nil, effectiveIDs)
+		if err != nil {
+			return CatalogView{}, err
+		}
+	}
+	selection = publicItems(selection)
+
+	backendItems := make(map[string]map[string]string, len(visibleBackends))
+	maxConcurrency := make(map[string]int, len(visibleBackends))
+	for _, b := range visibleBackends {
+		itemMap := make(map[string]string, len(selection.Offered))
+		decidesRemotely := b.Kind == model.BackendRemote
+		localSel := model.ItemSelection{}
+		if !decidesRemotely && b.State != model.BackendOffline {
+			localSel, _, err = c.buildSelection(ctx, nil, []string{b.ID})
+			if err != nil {
+				return CatalogView{}, err
+			}
+		}
+		for _, it := range selection.Offered {
+			status := "unavailable"
+			if it.Enabled && b.State != model.BackendOffline {
+				if decidesRemotely {
+					status = "unknown"
+				} else if offered, ok := localSel.Item(it.ID); ok && offered.Enabled {
+					status = "available"
+				}
+			}
+			itemMap[it.ID] = status
+		}
+		backendItems[b.ID] = itemMap
+
+		if stored, loadErr := c.store.loadBackend(b.ID); loadErr == nil {
+			capConc := max(1, stored.MaxConcurrentNodes)
+			if g.Policy.MaxConcurrency > 0 && g.Policy.MaxConcurrency < capConc {
+				capConc = g.Policy.MaxConcurrency
+			}
+			maxConcurrency[b.ID] = capConc
+		}
+	}
+
+	speedSummary, err := c.ScopedSpeed(ctx, actor, groupID, backendIDs)
+	if err != nil {
+		return CatalogView{}, err
+	}
+	rules, err := c.ScopedRules(ctx, actor, groupID)
+	if err != nil {
+		return CatalogView{}, err
+	}
+	usage, err := c.Usage(ctx, actor, groupID)
+	if err != nil {
+		return CatalogView{}, err
+	}
+	reportDefaults, err := c.LoadStoredReportDefaults(ctx)
+	if err != nil {
+		return CatalogView{}, err
+	}
+	effectiveReportDefaults := model.DefaultReportPreferences().Merge(reportDefaults)
+
+	defaultParams := Params{
+		DownloadSeconds: speedSummary.Combined.DefaultDownloadSeconds,
+		UploadSeconds:   speedSummary.Combined.DefaultUploadSeconds,
+		SortBy:          model.SortOriginal,
+	}.Normalized()
+
+	items := selection.Offered
+	if items == nil {
+		items = []model.TestItem{}
+	}
+	if visibleBackends == nil {
+		visibleBackends = []BackendView{}
+	}
+	if defaultBackends == nil {
+		defaultBackends = []string{}
+	}
+	if rules == nil {
+		rules = []Rule{}
+	}
+
+	return CatalogView{
+		GroupID:         groupID,
+		Backends:        visibleBackends,
+		DefaultBackends: defaultBackends,
+		Items:           items,
+		BackendItems:    backendItems,
+		BackendSpeed:    speedSummary.Backends,
+		Speed:           speedSummary,
+		MaxConcurrency:  maxConcurrency,
+		DefaultParams:   defaultParams,
+		QuickPresets:    c.buildQuickPresets(items),
+		Rules:           rules,
+		Preferences:     prefs,
+		ReportDefaults:  effectiveReportDefaults,
+		Usage:           usage,
+		RetentionDays:   c.RetentionDays(ctx),
+	}, nil
+}

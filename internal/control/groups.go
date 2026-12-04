@@ -19,17 +19,19 @@ type GroupLimits struct {
 }
 
 type GroupAllocation struct {
-	ID       string      `json:"id"`
-	Name     string      `json:"name"`
-	Enabled  bool        `json:"enabled"`
-	Backends []string    `json:"backends"`
-	Limits   GroupLimits `json:"limits"`
+	ID             string      `json:"id"`
+	Name           string      `json:"name"`
+	Enabled        bool        `json:"enabled"`
+	Backends       []string    `json:"backends"`
+	Limits         GroupLimits `json:"limits"`
+	MaxConcurrency int         `json:"max_concurrency,omitempty"`
 }
 
 type GroupPolicy struct {
-	Enabled  bool        `json:"enabled"`
-	Backends []string    `json:"backends"`
-	Limits   GroupLimits `json:"limits"`
+	Enabled        bool        `json:"enabled"`
+	Backends       []string    `json:"backends"`
+	Limits         GroupLimits `json:"limits"`
+	MaxConcurrency int         `json:"max_concurrency,omitempty"`
 	// ListedOnly distinguishes an empty allowlist from unrestricted membership.
 	ListedOnly    bool     `json:"listed_only"`
 	TelegramUsers []string `json:"telegram_users,omitempty"`
@@ -105,6 +107,9 @@ func limited(max, value int64) int64 {
 func constrained(p GroupPolicy, a GroupAllocation) GroupPolicy {
 	p.Backends = slices.DeleteFunc(slices.Clone(p.Backends), func(id string) bool { return !slices.Contains(a.Backends, id) })
 	p.Limits = GroupLimits{Tasks: limited(a.Limits.Tasks, p.Limits.Tasks), UploadBytes: limited(a.Limits.UploadBytes, p.Limits.UploadBytes), DownloadBytes: limited(a.Limits.DownloadBytes, p.Limits.DownloadBytes)}
+	if a.MaxConcurrency > 0 && (p.MaxConcurrency <= 0 || p.MaxConcurrency > a.MaxConcurrency) {
+		p.MaxConcurrency = a.MaxConcurrency
+	}
 	return p
 }
 
@@ -140,7 +145,7 @@ func (c *Controller) AllocateGroup(ctx context.Context, actor string, in GroupAl
 	if _, err := c.requireAdmin(actor); err != nil {
 		return Group{}, err
 	}
-	if !validGroupID(in.ID) || strings.TrimSpace(in.Name) == "" || !validLimits(in.Limits) {
+	if !validGroupID(in.ID) || strings.TrimSpace(in.Name) == "" || !validLimits(in.Limits) || in.MaxConcurrency < 0 {
 		return Group{}, requestError(CodeInvalid, "invalid group allocation")
 	}
 	in.Backends = canonicalIDs(in.Backends)
@@ -159,13 +164,16 @@ func (c *Controller) AllocateGroup(ctx context.Context, actor string, in GroupAl
 		}
 	}
 	old, err := readGroup(tx.QueryRow("SELECT allocation,policy FROM group_grants WHERE group_id=?", in.ID))
-	policy := GroupPolicy{Enabled: true, Backends: in.Backends, Limits: in.Limits}
+	policy := GroupPolicy{Enabled: true, Backends: in.Backends, Limits: in.Limits, MaxConcurrency: in.MaxConcurrency}
 	if err == nil {
 		policy = old.Policy
 		policy.Limits = GroupLimits{
 			Tasks:         followAllocation(old.Limits.Tasks, old.Policy.Limits.Tasks, in.Limits.Tasks),
 			UploadBytes:   followAllocation(old.Limits.UploadBytes, old.Policy.Limits.UploadBytes, in.Limits.UploadBytes),
 			DownloadBytes: followAllocation(old.Limits.DownloadBytes, old.Policy.Limits.DownloadBytes, in.Limits.DownloadBytes),
+		}
+		if old.Policy.MaxConcurrency == old.MaxConcurrency {
+			policy.MaxConcurrency = in.MaxConcurrency
 		}
 		policy = constrained(policy, in)
 	} else if !IsCode(err, CodeNotFound) {
@@ -246,7 +254,7 @@ func (c *Controller) ConfigureGroup(ctx context.Context, actor, id string, in Gr
 	if _, err := c.RequireGroup(ctx, actor, id, true); err != nil {
 		return Group{}, err
 	}
-	if !validLimits(in.Limits) {
+	if !validLimits(in.Limits) || in.MaxConcurrency < 0 {
 		return Group{}, requestError(CodeInvalid, "invalid group limits")
 	}
 	in.TelegramUsers = canonicalIDs(in.TelegramUsers)
@@ -269,7 +277,7 @@ func (c *Controller) ConfigureGroup(ctx context.Context, actor, id string, in Gr
 		return Group{}, requestError(CodeForbidden, "instance group grant is disabled")
 	}
 	allowed := constrained(in, g.GroupAllocation)
-	if in.Limits != allowed.Limits || !slices.Equal(allowed.Backends, in.Backends) {
+	if in.Limits != allowed.Limits || !slices.Equal(allowed.Backends, in.Backends) || in.MaxConcurrency != allowed.MaxConcurrency {
 		return Group{}, requestError(CodeForbidden, "group policy exceeds instance allocation")
 	}
 	p, err := json.Marshal(in)

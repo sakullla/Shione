@@ -153,6 +153,59 @@ func validateParamDurations(p Params) error {
 	return nil
 }
 
+// validateParams checks speed durations as well as timeout, concurrency and
+// sort_by parameter bounds.
+func validateParams(p Params) error {
+	if err := validateParamDurations(p); err != nil {
+		return err
+	}
+	if err := p.Validate(); err != nil {
+		return requestError(CodeInvalid, "%s", err.Error())
+	}
+	return nil
+}
+
+// checkConcurrency validates requested node concurrency against group policy
+// and every selected backend's configured maximum concurrency. Zero means "use
+// backend default" and is always allowed.
+func (c *Controller) checkConcurrency(ctx context.Context, g Group, params Params, backendIDs []string) error {
+	if params.Concurrency <= 0 {
+		return nil
+	}
+	if g.ID != "" && g.Policy.MaxConcurrency > 0 && params.Concurrency > g.Policy.MaxConcurrency {
+		return &RequestError{
+			Code:    CodeInvalid,
+			Message: fmt.Sprintf("concurrency %d exceeds group policy limit %d", params.Concurrency, g.Policy.MaxConcurrency),
+			Details: ConcurrencyLimitExceeded{
+				Requested:      params.Concurrency,
+				MaxConcurrency: g.Policy.MaxConcurrency,
+				Source:         "group",
+			},
+		}
+	}
+	for _, id := range backendIDs {
+		b, err := c.store.loadBackend(id)
+		if err != nil {
+			return err
+		}
+		limit := max(1, b.MaxConcurrentNodes)
+		if params.Concurrency > limit {
+			return &RequestError{
+				Code:    CodeInvalid,
+				Message: fmt.Sprintf("concurrency %d exceeds the %d limit of backend %s", params.Concurrency, limit, b.Name),
+				Details: ConcurrencyLimitExceeded{
+					BackendID:      b.ID,
+					BackendName:    b.Name,
+					Requested:      params.Concurrency,
+					MaxConcurrency: limit,
+					Source:         "backend",
+				},
+			}
+		}
+	}
+	return nil
+}
+
 // normalizedParams fills the documented defaults of every field except the
 // speed durations, which stay as requested so each backend applies its own
 // effective default when the task is confirmed.

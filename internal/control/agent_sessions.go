@@ -16,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 	"golang.org/x/net/http2"
 
+	"github.com/tideecho/tideecho/internal/model"
 	"github.com/tideecho/tideecho/internal/worker"
 )
 
@@ -230,7 +231,8 @@ func (c *Controller) pushLatestConfig(ctx context.Context, s *agentSession) erro
 		if err != nil {
 			return err
 		}
-		err = s.pushConfig(ctx, backend)
+		probes := c.loadedCustomProbesBestEffort(ctx)
+		err = s.pushConfig(ctx, backend, probes)
 		var rejected *agentConfigRejected
 		if err == nil || !errors.As(err, &rejected) || !rejected.temporary() || attempt >= len(agentPushRetryDelays) {
 			return err
@@ -245,11 +247,15 @@ func (c *Controller) pushLatestConfig(ctx context.Context, s *agentSession) erro
 	}
 }
 
-func (s *agentSession) pushConfig(ctx context.Context, backend Backend) error {
+func (s *agentSession) pushConfig(ctx context.Context, backend Backend, customProbes []model.CustomProbe) error {
 	if s.cc == nil {
 		return errAgentNotConnected
 	}
-	body, err := json.Marshal(worker.AgentConfig{Targets: backend.Targets, MaxConcurrentNodes: backend.MaxConcurrentNodes})
+	body, err := json.Marshal(worker.AgentConfig{
+		Targets:            backend.Targets,
+		CustomProbes:       model.CloneCustomProbes(customProbes),
+		MaxConcurrentNodes: backend.MaxConcurrentNodes,
+	})
 	if err != nil {
 		return err
 	}

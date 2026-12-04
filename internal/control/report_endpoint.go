@@ -24,6 +24,7 @@ func (s *Server) reportID(r *http.Request, number string) (string, error) {
 	}
 	return id, err
 }
+
 func (s *Server) reportPNG(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actorID(r)
 	actor = strings.TrimSpace(actor)
@@ -40,12 +41,21 @@ func (s *Server) reportPNG(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	queryPrefs, err := parseReportQueryPrefs(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	result, err := s.ctrl.Result(r.Context(), actor, id)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	opts := report.Options{PageSize: pageSizeParam(r)}
+	opts, err := s.ctrl.ResolveReportOptions(r.Context(), actor, queryPrefs)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	index := 1
 	if raw := strings.TrimSpace(r.URL.Query().Get("page")); raw != "" {
 		if parsed, parseErr := strconv.Atoi(raw); parseErr == nil && parsed > 0 {
@@ -69,14 +79,57 @@ func (s *Server) reportPNG(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(page.PNG)
 }
 
-func pageSizeParam(r *http.Request) int {
-	raw := strings.TrimSpace(r.URL.Query().Get("page_size"))
-	if raw == "" {
-		return 0
+func parseReportQueryPrefs(r *http.Request) (model.ReportPreferences, error) {
+	q := r.URL.Query()
+	var prefs model.ReportPreferences
+
+	if raw := strings.TrimSpace(q.Get("scale")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || (v != 1 && v != 2) {
+			return model.ReportPreferences{}, requestError(CodeInvalid, "scale must be 1 or 2")
+		}
+		prefs.Scale = v
 	}
-	value, err := strconv.Atoi(raw)
-	if err != nil || value <= 0 {
-		return 0
+	if raw := strings.TrimSpace(q.Get("theme")); raw != "" {
+		prefs.Theme = raw
 	}
-	return value
+	if raw := strings.TrimSpace(q.Get("title")); raw != "" {
+		prefs.Title = raw
+	}
+	if raw := strings.TrimSpace(q.Get("brand")); raw != "" {
+		prefs.Brand = raw
+	}
+	if raw := strings.TrimSpace(q.Get("footer")); raw != "" {
+		prefs.Footer = raw
+	}
+	if raw := strings.TrimSpace(q.Get("sort_by")); raw != "" {
+		prefs.SortBy = raw
+	}
+	if rawList := q["hide_columns"]; len(rawList) > 0 {
+		for _, entry := range rawList {
+			for _, part := range strings.Split(entry, ",") {
+				if col := strings.TrimSpace(part); col != "" {
+					prefs.HideColumns = append(prefs.HideColumns, col)
+				}
+			}
+		}
+	}
+	if raw := strings.TrimSpace(q.Get("mask_ip")); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			return model.ReportPreferences{}, requestError(CodeInvalid, "mask_ip must be a boolean")
+		}
+		prefs.MaskIP = &v
+	}
+	if raw := strings.TrimSpace(q.Get("page_size")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 || v > 500 {
+			return model.ReportPreferences{}, requestError(CodeInvalid, "page_size must be between 0 and 500")
+		}
+		prefs.PageSize = v
+	}
+	if err := prefs.Validate(); err != nil {
+		return model.ReportPreferences{}, requestError(CodeInvalid, "%s", err.Error())
+	}
+	return prefs.Normalized(), nil
 }

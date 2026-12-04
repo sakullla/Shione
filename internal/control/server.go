@@ -63,6 +63,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+	mux.HandleFunc("GET /v1/catalog", s.catalog)
+	mux.HandleFunc("GET /v1/preferences", s.getPreferences)
+	mux.HandleFunc("PUT /v1/preferences", s.savePreferences)
 	mux.HandleFunc("POST /v1/preview", s.preview)
 	mux.HandleFunc("POST /v1/tasks", s.createTask)
 	mux.HandleFunc("GET /v1/tasks", s.listTasks)
@@ -96,6 +99,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/admin/settings/telegram", s.adminSaveTelegram)
 	mux.HandleFunc("PUT /v1/admin/settings/compat", s.adminSaveCompat)
 	mux.HandleFunc("PUT /v1/admin/settings/speed", s.adminSaveSpeed)
+	mux.HandleFunc("PUT /v1/admin/settings/report", s.adminSaveReportDefaults)
+	mux.HandleFunc("GET /v1/admin/probes", s.adminListProbes)
+	mux.HandleFunc("PUT /v1/admin/probes", s.adminSaveProbes)
+	mux.HandleFunc("POST /v1/admin/probes", s.adminCreateProbe)
+	mux.HandleFunc("PUT /v1/admin/probes/{id}", s.adminUpdateProbe)
+	mux.HandleFunc("DELETE /v1/admin/probes/{id}", s.adminDeleteProbe)
+	mux.HandleFunc("POST /v1/admin/probes/presets", s.adminApplyProbePresets)
+	mux.HandleFunc("POST /v1/admin/probes/test", s.adminTestProbe)
 	mux.HandleFunc("GET /v1/admin/scripts", s.adminScripts)
 	mux.HandleFunc("POST /v1/admin/scripts", s.adminAddScript)
 	mux.HandleFunc("POST /v1/admin/scripts/{id}/enable", s.adminEnableScript)
@@ -111,6 +122,48 @@ func (s *Server) actorID(r *http.Request) (string, bool) {
 		return "", false
 	}
 	return id, true
+}
+
+func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var backendIDs []string
+	for _, entry := range r.URL.Query()["backends"] {
+		for _, part := range strings.Split(entry, ",") {
+			if id := strings.TrimSpace(part); id != "" {
+				backendIDs = append(backendIDs, id)
+			}
+		}
+	}
+	view, err := s.ctrl.Catalog(r.Context(), actor, r.URL.Query().Get("group_id"), backendIDs)
+	identityResponse(w, view, err)
+}
+
+func (s *Server) getPreferences(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	prefs, err := s.ctrl.GetUserPreferences(r.Context(), actor)
+	identityResponse(w, prefs, err)
+}
+
+func (s *Server) savePreferences(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req UserPreferences
+	if !decode(w, r, &req) {
+		return
+	}
+	saved, err := s.ctrl.SaveUserPreferences(r.Context(), actor, req)
+	identityResponse(w, saved, err)
 }
 
 func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
@@ -308,11 +361,11 @@ func (s *Server) submitRule(w http.ResponseWriter, r *http.Request) {
 		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
 		return
 	}
-	var req InputRequest
+	var req RuleSubmitRequest
 	if !decode(w, r, &req) {
 		return
 	}
-	status, err := s.ctrl.SubmitRule(r.Context(), actor, r.PathValue("id"), req)
+	status, err := s.ctrl.SubmitRuleWithOptions(r.Context(), actor, r.PathValue("id"), req)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -558,6 +611,120 @@ func (s *Server) adminSaveSpeed(w http.ResponseWriter, r *http.Request) {
 	identityResponse(w, saved, err)
 }
 
+func (s *Server) adminSaveReportDefaults(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req model.ReportPreferences
+	if !decode(w, r, &req) {
+		return
+	}
+	saved, err := s.ctrl.SaveReportDefaults(r.Context(), actor, req)
+	identityResponse(w, saved, err)
+}
+
+func (s *Server) adminListProbes(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	probes, err := s.ctrl.ListCustomProbes(r.Context(), actor)
+	identityResponse(w, map[string]any{
+		"probes":             probes,
+		"probe_preset_packs": s.ctrl.ProbePresetPacks(),
+	}, err)
+}
+
+func (s *Server) adminSaveProbes(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req struct {
+		Probes []model.CustomProbe `json:"probes"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	saved, err := s.ctrl.SaveCustomProbes(r.Context(), actor, req.Probes)
+	identityResponse(w, map[string]any{"probes": saved}, err)
+}
+
+func (s *Server) adminCreateProbe(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req model.CustomProbe
+	if !decode(w, r, &req) {
+		return
+	}
+	created, err := s.ctrl.CreateCustomProbe(r.Context(), actor, req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) adminUpdateProbe(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req model.CustomProbe
+	if !decode(w, r, &req) {
+		return
+	}
+	updated, err := s.ctrl.UpdateCustomProbe(r.Context(), actor, r.PathValue("id"), req)
+	identityResponse(w, updated, err)
+}
+
+func (s *Server) adminDeleteProbe(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	err := s.ctrl.DeleteCustomProbe(r.Context(), actor, r.PathValue("id"))
+	identityResponse(w, map[string]bool{"deleted": err == nil}, err)
+}
+
+func (s *Server) adminApplyProbePresets(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req ProbePresetApplyRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	saved, added, err := s.ctrl.ApplyProbePresetPacks(r.Context(), actor, req.PackIDs, req.All)
+	identityResponse(w, map[string]any{"probes": saved, "added": added}, err)
+}
+
+func (s *Server) adminTestProbe(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req CustomProbeTestRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	res, err := s.ctrl.TestCustomProbe(r.Context(), actor, req)
+	identityResponse(w, res, err)
+}
+
 func (s *Server) adminTestSubStore(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actorID(r)
 	if !ok {
@@ -713,7 +880,7 @@ func writeError(w http.ResponseWriter, err error) {
 			status = http.StatusNotFound
 		case CodeInvalid, CodeItemDisabled:
 			status = http.StatusBadRequest
-		case CodeConflict, CodeEnrollmentUsed, CodeQuotaExceeded:
+		case CodeConflict, CodeEnrollmentUsed, CodeQuotaExceeded, CodeBackendOffline:
 			status = http.StatusConflict
 		case CodeEnrollmentUnknown, CodeCredentialRevoked:
 			status = http.StatusUnauthorized

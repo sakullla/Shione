@@ -661,6 +661,10 @@ func (c *Controller) buildSelection(ctx context.Context, requested []string, bac
 	if err != nil {
 		return model.ItemSelection{}, nil, err
 	}
+	customProbes, err := c.LoadStoredCustomProbes(ctx)
+	if err != nil {
+		return model.ItemSelection{}, nil, err
+	}
 	modelScripts := make([]model.Script, 0, len(scripts))
 	for _, script := range scripts {
 		modelScripts = append(modelScripts, script.Script)
@@ -670,6 +674,22 @@ func (c *Controller) buildSelection(ctx context.Context, requested []string, bac
 	found := map[string]bool{}
 	for _, spec := range engine.StaticSpecs() {
 		item := spec.TestItem
+		if known {
+			if resolved, ok := availability[item.ID]; ok {
+				item = resolved
+			} else {
+				item.Enabled = false
+			}
+		}
+		selection.Offered = append(selection.Offered, item)
+		found[item.ID] = true
+	}
+	for _, probe := range customProbes {
+		itemID := probe.ItemID()
+		if !probe.Enabled || itemID == "" || found[itemID] {
+			continue
+		}
+		item := customProbeTestItem(probe)
 		if known {
 			if resolved, ok := availability[item.ID]; ok {
 				item = resolved
@@ -769,6 +789,13 @@ func (c *Controller) AvailableInviteItems(ctx context.Context, actor, group, mod
 				items = append(items, spec.TestItem.ID)
 			}
 		}
+		if probes, pErr := c.LoadStoredCustomProbes(ctx); pErr == nil {
+			for _, probe := range probes {
+				if probe.Enabled && probe.ItemID() != "" {
+					items = append(items, probe.ItemID())
+				}
+			}
+		}
 		items = append(items, engine.ItemDNSRegion, engine.ItemIPRisk)
 	}
 	s, _, err := c.buildSelection(ctx, items, ids)
@@ -810,22 +837,23 @@ func (c *Controller) backendItemAvailability(backendIDs []string) (map[string]mo
 	}
 	var targets []engine.Target
 	var slaves []string
-	hasLocal := false
+	hasControlled := false
 	for _, backend := range backends {
 		if backend.Kind == model.BackendMiaoSpeed {
 			slaves = append(slaves, backend.ID)
 			continue
 		}
-		if backend.Kind != model.BackendLocal {
+		if backend.Kind != model.BackendLocal && backend.Kind != model.BackendAgent {
 			return nil, false
 		}
-		hasLocal = true
+		hasControlled = true
 		targets = append(targets, backend.Targets...)
 	}
-	eng := engine.New(engine.Config{Targets: targets}, nil)
+	customProbes := c.loadedCustomProbesBestEffort(context.Background())
+	eng := engine.New(engine.Config{Targets: targets, CustomProbes: customProbes}, nil)
 	availability := map[string]model.TestItem{}
 	for _, item := range eng.BuildSelection(nil).Offered {
-		item.Enabled = hasLocal && item.Enabled
+		item.Enabled = hasControlled && item.Enabled
 		for _, id := range slaves {
 			if supports := c.cfg.SlaveSupports[id]; supports != nil && supports(item.ID) {
 				item.Enabled = true
@@ -835,6 +863,24 @@ func (c *Controller) backendItemAvailability(backendIDs []string) (map[string]mo
 		availability[item.ID] = item
 	}
 	return availability, true
+}
+
+func customProbeTestItem(probe model.CustomProbe) model.TestItem {
+	desc := strings.TrimSpace(probe.Description)
+	if desc == "" {
+		desc = fmt.Sprintf("经节点发起自定义 HTTP 探测（%s）", probe.EffectiveMethod())
+	}
+	return model.TestItem{
+		ID:          probe.ItemID(),
+		Label:       probe.Name,
+		Description: desc,
+		Kind:        model.MetricService,
+		Unit:        model.UnitText,
+		Direction:   model.DirectionNone,
+		Version:     engine.Version,
+		Category:    engine.CategoryService,
+		Enabled:     probe.Enabled,
+	}
 }
 
 func scriptTestItem(script model.Script) model.TestItem {
@@ -951,6 +997,12 @@ func (c *Controller) validateBackends(ids []string) ([]string, error) {
 // Submit creates a task. Authorization and the selected items are re-checked
 // immediately before the task is persisted and queued (R5).
 func (c *Controller) Submit(ctx context.Context, actorID string, req SubmitRequest) (model.TaskStatus, error) {
+	return c.submit(ctx, actorID, req, "")
+}
+
+// DirectSubmit runs atomic one-step direct task admission with Direct=true.
+func (c *Controller) DirectSubmit(ctx context.Context, actorID string, req SubmitRequest) (model.TaskStatus, error) {
+	req.Direct = true
 	return c.submit(ctx, actorID, req, "")
 }
 
@@ -1171,12 +1223,23 @@ func (c *Controller) SaveRule(ctx context.Context, actorID string, in RuleInput)
 	if err = checkBackends(g, in.Backends); err != nil {
 		return Rule{}, err
 	}
+	if err := in.Filter.Validate(); err != nil {
+		return Rule{}, requestError(CodeInvalid, "invalid filter: %s", err.Error())
+	}
 	if in.PerNodeLimit != nil && (in.PerNodeLimit.DownloadBytes < 0 || in.PerNodeLimit.UploadBytes < 0) {
 		return Rule{}, requestError(CodeInvalid, "payload limits must be non-negative")
 	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
 		return Rule{}, requestError(CodeInvalid, "rule name is required")
+	}
+	description := strings.TrimSpace(in.Description)
+	if len([]rune(description)) > 200 {
+		return Rule{}, requestError(CodeInvalid, "rule description must be at most 200 characters")
+	}
+	sortBy := strings.ToLower(strings.TrimSpace(in.SortBy))
+	if !model.ValidSortBy(sortBy) {
+		return Rule{}, requestError(CodeInvalid, "sort_by: unsupported sort order %q", in.SortBy)
 	}
 	backends, err := c.validateBackends(in.Backends)
 	if err != nil {
@@ -1193,15 +1256,27 @@ func (c *Controller) SaveRule(ctx context.Context, actorID string, in RuleInput)
 	if in.Params != nil {
 		params = *in.Params
 	}
+	if sortBy != "" && strings.TrimSpace(params.SortBy) == "" {
+		params.SortBy = sortBy
+	} else if sortBy == "" && strings.TrimSpace(params.SortBy) != "" {
+		sortBy = strings.ToLower(strings.TrimSpace(params.SortBy))
+	}
+	if err = validateParams(params); err != nil {
+		return Rule{}, err
+	}
 	// Durations stay as entered (zero: backend default) and use the same
 	// limit check as submission, retest and rule use.
 	if err = c.checkSpeed(ctx, params, backends); err != nil {
+		return Rule{}, err
+	}
+	if err = c.checkConcurrency(ctx, g, params, backends); err != nil {
 		return Rule{}, err
 	}
 	params = normalizedParams(params)
 	now := c.now()
 	rule := Rule{
 		ID: newID("rule"), GroupID: in.GroupID, PerNodeLimit: in.PerNodeLimit, OwnerID: actorID, Name: name,
+		Description: description, IsDefault: in.IsDefault, SortBy: sortBy,
 		Filter: in.Filter, Items: selection.Selected, Backends: backends,
 		Params: params, CreatedAt: now, UpdatedAt: now,
 	}
@@ -1230,14 +1305,50 @@ func (c *Controller) Rules(ctx context.Context, actorID string) ([]Rule, error) 
 
 // SubmitRule creates a task from a saved rule and a new input.
 func (c *Controller) SubmitRule(ctx context.Context, actorID, ruleID string, in InputRequest) (model.TaskStatus, error) {
+	return c.SubmitRuleWithOptions(ctx, actorID, ruleID, RuleSubmitRequest{Input: &in})
+}
+
+// SubmitRuleWithOptions creates a task from a saved rule with optional per-run
+// filter, params, ephemeral, continuation and direct-launch overrides.
+func (c *Controller) SubmitRuleWithOptions(ctx context.Context, actorID, ruleID string, req RuleSubmitRequest) (model.TaskStatus, error) {
 	rule, err := c.visibleRule(ctx, actorID, ruleID)
 	if err != nil {
 		return model.TaskStatus{}, err
 	}
+	in := InputRequest{Kind: req.Kind, Value: req.Value, FileName: req.FileName}
+	if req.Input != nil {
+		in = *req.Input
+	}
+	filter := rule.Filter
+	if req.Filter != nil {
+		filter = *req.Filter
+	}
 	params := rule.Params
+	if req.Params != nil {
+		params = *req.Params
+		if params.SortBy == "" {
+			params.SortBy = rule.Params.SortBy
+		}
+	}
+	if params.SortBy == "" && rule.SortBy != "" {
+		params.SortBy = rule.SortBy
+	}
+	perNodeLimit := rule.PerNodeLimit
+	if req.PerNodeLimit != nil {
+		perNodeLimit = req.PerNodeLimit
+	}
 	return c.Submit(ctx, actorID, SubmitRequest{
-		GroupID: rule.GroupID, PerNodeLimit: rule.PerNodeLimit, Input: in, Filter: rule.Filter, Items: rule.Items, Backends: rule.Backends,
-		Params: &params, RuleID: rule.ID,
+		GroupID:        rule.GroupID,
+		ContinuationID: req.ContinuationID,
+		PerNodeLimit:   perNodeLimit,
+		Input:          in,
+		Filter:         filter,
+		Items:          rule.Items,
+		Backends:       rule.Backends,
+		Params:         &params,
+		RuleID:         rule.ID,
+		Ephemeral:      req.Ephemeral,
+		Direct:         req.Direct,
 	})
 }
 
@@ -1334,7 +1445,8 @@ func (c *Controller) buildExecutor(backend Backend) (worker.Executor, error) {
 				stateDir = c.cfg.Path + ".workers"
 			}
 			executor = worker.NewLocalExecutor(worker.LocalOptions{
-				StateDir: stateDir, BackendID: backend.ID, Targets: backend.Targets, BaseURL: backend.BaseURL,
+				StateDir: stateDir, BackendID: backend.ID, Targets: backend.Targets,
+				CustomProbes: c.loadedCustomProbesBestEffort(context.Background()), BaseURL: backend.BaseURL,
 				MaxConcurrentNodes: backend.MaxConcurrentNodes,
 			})
 		case model.BackendRemote:
@@ -1482,7 +1594,7 @@ func classifyBackendState(measurements []model.Measurement, failure *model.Failu
 	}
 	observed, failed := 0, 0
 	for _, m := range measurements {
-		if observationCompleted(m.Status) {
+		if observationCompleted(m) {
 			observed++
 		} else {
 			failed++
@@ -1498,13 +1610,16 @@ func classifyBackendState(measurements []model.Measurement, failure *model.Failu
 	}
 }
 
-// observationCompleted reports whether the status is a completed detection
-// conclusion (including a restricted or unknown service region). Only an
-// unfinished or failed check counts against the task.
-func observationCompleted(status model.MeasurementStatus) bool {
-	switch status {
+// observationCompleted reports whether the measurement reached a completed
+// detection conclusion (including partial/originals-only service unlocks,
+// restricted or unknown service region). Only an unfinished or failed check
+// counts against the task.
+func observationCompleted(m model.Measurement) bool {
+	switch m.Status {
 	case model.StatusSuccess, model.StatusRestricted, model.StatusUnknown, model.StatusUnsupported:
 		return true
+	case model.StatusPartial:
+		return m.Kind == model.MetricService || strings.HasPrefix(m.ItemID, "service.")
 	}
 	return false
 }
@@ -1573,7 +1688,7 @@ func (c *Controller) aggregateTaskLocked(ctx context.Context, taskID string) err
 			count++
 			anyResults = true
 			switch {
-			case observationCompleted(m.Status):
+			case observationCompleted(m):
 				progress.Done++
 				anyObserved = true
 			case m.Status == model.StatusSkipped:

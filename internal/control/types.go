@@ -285,18 +285,66 @@ type Preview struct {
 
 // SubmitRequest creates a task. Items nil means "all currently enabled items".
 type SubmitRequest struct {
-	DraftID      string              `json:"draft_id,omitempty"`
-	Revision     int                 `json:"revision,omitempty"`
-	GroupID      string              `json:"group_id,omitempty"`
-	PerNodeLimit *model.PayloadBytes `json:"per_node_limit,omitempty"`
-	Input        InputRequest        `json:"input"`
-	Filter       model.Filter        `json:"filter"`
-	Items        []string            `json:"items,omitempty"`
-	Backends     []string            `json:"backends"`
-	Params       *Params             `json:"params,omitempty"`
+	DraftID        string              `json:"draft_id,omitempty"`
+	Revision       int                 `json:"revision,omitempty"`
+	GroupID        string              `json:"group_id,omitempty"`
+	ContinuationID string              `json:"continuation_id,omitempty"`
+	PerNodeLimit   *model.PayloadBytes `json:"per_node_limit,omitempty"`
+	Input          InputRequest        `json:"input"`
+	Filter         model.Filter        `json:"filter"`
+	Items          []string            `json:"items,omitempty"`
+	Backends       []string            `json:"backends"`
+	Params         *Params             `json:"params,omitempty"`
 	// RuleID is internal: rule submission records which rule produced the task.
 	RuleID    string `json:"rule_id,omitempty"`
 	Ephemeral bool   `json:"ephemeral,omitempty"`
+	// Direct enables atomic one-step launch without a throwaway draft:
+	// omitted backends auto-select default online backends, and empty nodes,
+	// all-offline backends, unavailable items, capability restrictions or
+	// invalid parameters fail in place with DirectLaunchDiagnostics.
+	Direct bool `json:"direct,omitempty"`
+}
+
+// DirectLaunchDiagnostics carries structured in-place diagnostics when atomic
+// one-step launch rejects a submission without creating a task or reserving
+// quota.
+type DirectLaunchDiagnostics struct {
+	Failures     []model.Failure         `json:"failures,omitempty"`
+	Invalid      []importer.InvalidEntry `json:"invalid,omitempty"`
+	Unavailable  []string                `json:"unavailable,omitempty"`
+	Restrictions []string                `json:"restrictions,omitempty"`
+	Warnings     []string                `json:"warnings,omitempty"`
+	Recognized   int                     `json:"recognized"`
+	Valid        int                     `json:"valid"`
+	Filtered     int                     `json:"filtered"`
+	Backends     []BackendView           `json:"backends,omitempty"`
+	Offline      []string                `json:"offline_backends,omitempty"`
+}
+
+// ConcurrencyLimitExceeded is the RequestError detail when requested node
+// concurrency exceeds the backend or group policy ceiling.
+type ConcurrencyLimitExceeded struct {
+	BackendID      string `json:"backend_id,omitempty"`
+	BackendName    string `json:"backend_name,omitempty"`
+	Requested      int    `json:"requested"`
+	MaxConcurrency int    `json:"max_concurrency"`
+	Source         string `json:"source"`
+}
+
+// RuleSubmitRequest executes a saved rule with an input and optional per-run
+// overrides. It accepts either nested "input" or legacy top-level kind/value
+// fields for backwards compatibility.
+type RuleSubmitRequest struct {
+	Input          *InputRequest       `json:"input,omitempty"`
+	Kind           model.InputKind     `json:"kind,omitempty"`
+	Value          string              `json:"value,omitempty"`
+	FileName       string              `json:"file_name,omitempty"`
+	Filter         *model.Filter       `json:"filter,omitempty"`
+	Params         *Params             `json:"params,omitempty"`
+	PerNodeLimit   *model.PayloadBytes `json:"per_node_limit,omitempty"`
+	ContinuationID string              `json:"continuation_id,omitempty"`
+	Ephemeral      bool                `json:"ephemeral,omitempty"`
+	Direct         bool                `json:"direct,omitempty"`
 }
 
 // Rule is a reusable parameter set: filter, items, speed parameters and
@@ -308,6 +356,9 @@ type Rule struct {
 	ID           string              `json:"id"`
 	OwnerID      string              `json:"owner_id"`
 	Name         string              `json:"name"`
+	Description  string              `json:"description,omitempty"`
+	IsDefault    bool                `json:"is_default,omitempty"`
+	SortBy       string              `json:"sort_by,omitempty"`
 	Filter       model.Filter        `json:"filter"`
 	Items        []string            `json:"items,omitempty"`
 	Backends     []string            `json:"backends"`
@@ -322,6 +373,9 @@ type RuleInput struct {
 	PerNodeLimit *model.PayloadBytes `json:"per_node_limit,omitempty"`
 	GroupID      string              `json:"group_id,omitempty"`
 	Name         string              `json:"name"`
+	Description  string              `json:"description,omitempty"`
+	IsDefault    bool                `json:"is_default,omitempty"`
+	SortBy       string              `json:"sort_by,omitempty"`
 	Filter       model.Filter        `json:"filter"`
 	Items        []string            `json:"items,omitempty"`
 	Backends     []string            `json:"backends"`

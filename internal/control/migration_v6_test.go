@@ -69,8 +69,8 @@ func primaryKey(t *testing.T, db *sql.DB, table string) []string {
 func TestFreshDatabaseIsSchemaV6(t *testing.T) {
 	env := newTestEnv(t, false)
 	db := env.ctrl.store.db
-	if v := schemaVersion(t, db); v != currentSchemaVersion || currentSchemaVersion != 6 {
-		t.Fatalf("fresh schema version %d (current %d), want 6", v, currentSchemaVersion)
+	if v := schemaVersion(t, db); v != currentSchemaVersion || currentSchemaVersion != 7 {
+		t.Fatalf("fresh schema version %d (current %d), want 7", v, currentSchemaVersion)
 	}
 	tableSQL(t, db)
 	if pk := strings.Join(primaryKey(t, db, "usage_archive"), ","); pk != "period,group_id,user_id,backend_id" {
@@ -81,7 +81,7 @@ func TestFreshDatabaseIsSchemaV6(t *testing.T) {
 	}
 	// Reopening a current database is a no-op.
 	env.reopen(false)
-	if v := schemaVersion(t, env.ctrl.store.db); v != 6 {
+	if v := schemaVersion(t, env.ctrl.store.db); v != 7 {
 		t.Fatalf("reopened schema version %d", v)
 	}
 }
@@ -114,7 +114,7 @@ DROP TABLE usage_archive;
 ` + v5UsageArchiveDDL + `;
 INSERT INTO usage_archive VALUES('2026-11','','alice',3,10,20),('2026-11','g1','alice',1,5,6);
 INSERT INTO group_grants VALUES('g1','{"tasks":9}','{"tasks":4}');
-DELETE FROM migration_history WHERE version=6;
+DELETE FROM migration_history WHERE version>=6;
 PRAGMA user_version=5;`); err != nil {
 		t.Fatal(err)
 	}
@@ -127,8 +127,8 @@ PRAGMA user_version=5;`); err != nil {
 
 	ctrl := env.reopen(false)
 	db := ctrl.store.db
-	if v := schemaVersion(t, db); v != 6 {
-		t.Fatalf("upgraded schema version %d, want 6", v)
+	if v := schemaVersion(t, db); v != 7 {
+		t.Fatalf("upgraded schema version %d, want 7", v)
 	}
 	if upgraded := tableSQL(t, db); !equalStringMaps(upgraded, fresh) {
 		t.Fatalf("upgraded tables differ from fresh layout:\nupgraded %v\nfresh %v", upgraded, fresh)
@@ -198,7 +198,7 @@ func TestNewerSchemaIsRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = raw.Exec("PRAGMA user_version=7"); err != nil {
+	if _, err = raw.Exec("PRAGMA user_version=8"); err != nil {
 		t.Fatal(err)
 	}
 	raw.Close()

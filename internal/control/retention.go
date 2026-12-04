@@ -351,7 +351,7 @@ func (c *Controller) buildTaskSnapshots(ctx context.Context, rec *taskRecord) (m
 	byNodeOK := make(map[string]bool, len(rec.Nodes))
 	byNodeFail := make(map[string]bool, len(rec.Nodes))
 	for _, m := range result.Measurements {
-		if observationCompleted(m.Status) {
+		if observationCompleted(m) {
 			byNodeOK[m.NodeID] = true
 		} else if m.Status != model.StatusSkipped {
 			byNodeFail[m.NodeID] = true

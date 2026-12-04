@@ -804,6 +804,11 @@ func TestFailedProbeKeepsConnectedAgentOnline(t *testing.T) {
 	c := env.ctrl
 	ctx := context.Background()
 	bid := enrollTestAgent(t, c)
+	if _, err := c.RegisterBackend(ctx, "root", BackendInput{
+		ID: bid, Name: "edge", Targets: []engine.Target{{Purpose: engine.PurposeLatency, URL: "http://127.0.0.1:9"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	env.executors[bid] = probeFailExecutor{&fakeExecutor{}}
 	s := &agentSession{backendID: bid}
 	attachTestSession(t, c, s)
@@ -827,8 +832,8 @@ func TestFailedProbeKeepsConnectedAgentOnline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := preview.BackendItems[bid][engine.ItemTCPPing]; got != "unknown" {
-		t.Fatalf("agent item status after failed probe = %q; backend not selectable", got)
+	if got := preview.BackendItems[bid][engine.ItemTCPPing]; got != "available" {
+		t.Fatalf("agent item status after failed probe = %q; want available", got)
 	}
 
 	// Without a session the agent is offline and a probe or heartbeat

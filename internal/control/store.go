@@ -1017,12 +1017,28 @@ func (s *Store) putRule(ctx context.Context, actor, action string, rule Rule, gr
 	if _, err = recheckScope(ctx, tx, actor, group); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO rules(id, group_id, per_node_limit, owner_id, name, filter_json, items_json, backends_json, params_json, created_at, updated_at)
-		VALUES(?, ?, ?, `+canonicalUserSQL+`, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET name = excluded.name, per_node_limit=excluded.per_node_limit, filter_json = excluded.filter_json,
+	if rule.IsDefault {
+		if rule.GroupID != "" {
+			if _, err = tx.ExecContext(ctx, `UPDATE rules SET is_default = 0 WHERE group_id = ? AND id != ?`, rule.GroupID, rule.ID); err != nil {
+				return err
+			}
+		} else {
+			if _, err = tx.ExecContext(ctx, `UPDATE rules SET is_default = 0 WHERE group_id = '' AND owner_id = `+canonicalUserSQL+` AND id != ?`, rule.OwnerID, rule.OwnerID, rule.ID); err != nil {
+				return err
+			}
+		}
+	}
+	isDefaultInt := 0
+	if rule.IsDefault {
+		isDefaultInt = 1
+	}
+	_, err = tx.Exec(`INSERT INTO rules(id, group_id, per_node_limit, owner_id, name, description, is_default, sort_by, filter_json, items_json, backends_json, params_json, created_at, updated_at)
+		VALUES(?, ?, ?, `+canonicalUserSQL+`, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description, is_default = excluded.is_default, sort_by = excluded.sort_by,
+		per_node_limit=excluded.per_node_limit, filter_json = excluded.filter_json,
 		items_json = excluded.items_json, backends_json = excluded.backends_json,
 		params_json = excluded.params_json, updated_at = excluded.updated_at`,
-		rule.ID, rule.GroupID, string(cap), rule.OwnerID, rule.OwnerID, rule.Name, string(filter), string(items), string(backends), string(params),
+		rule.ID, rule.GroupID, string(cap), rule.OwnerID, rule.OwnerID, rule.Name, rule.Description, isDefaultInt, rule.SortBy, string(filter), string(items), string(backends), string(params),
 		rule.CreatedAt.UnixNano(), at.UnixNano())
 	if err != nil {
 		return err
@@ -1040,17 +1056,19 @@ func (s *Store) loadRule(id string) (Rule, error) {
 		rule                            Rule
 		filter, items, backends, params string
 		createdAt, updatedAt            int64
+		isDefault                       int
 	)
 	var cap string
-	err := s.db.QueryRow(`SELECT id, group_id, per_node_limit, owner_id, name, filter_json, items_json, backends_json, params_json,
+	err := s.db.QueryRow(`SELECT id, group_id, per_node_limit, owner_id, name, description, is_default, sort_by, filter_json, items_json, backends_json, params_json,
 		created_at, updated_at,(SELECT number FROM rules_links WHERE resource=rules.id) FROM rules WHERE id = ?`, id).
-		Scan(&rule.ID, &rule.GroupID, &cap, &rule.OwnerID, &rule.Name, &filter, &items, &backends, &params, &createdAt, &updatedAt, &rule.Number)
+		Scan(&rule.ID, &rule.GroupID, &cap, &rule.OwnerID, &rule.Name, &rule.Description, &isDefault, &rule.SortBy, &filter, &items, &backends, &params, &createdAt, &updatedAt, &rule.Number)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Rule{}, notFound("rule " + id)
 	}
 	if err != nil {
 		return Rule{}, err
 	}
+	rule.IsDefault = isDefault != 0
 	if err = json.Unmarshal([]byte(cap), &rule.PerNodeLimit); err != nil {
 		return Rule{}, err
 	}
@@ -1078,7 +1096,7 @@ func (s *Store) listRules(ownerID string, admin bool, group string) ([]Rule, err
 		query += ` AND owner_id = ?`
 		args = append(args, ownerID)
 	}
-	query += ` ORDER BY created_at DESC`
+	query += ` ORDER BY is_default DESC, created_at DESC`
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err

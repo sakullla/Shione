@@ -63,14 +63,19 @@ func TargetPresets() []TargetPreset {
 		{
 			ID:          "streaming",
 			Name:        "常见流媒体与 AI 服务解锁",
-			Description: "Netflix、YouTube、Disney+、OpenAI、TikTok、Spotify 可用性探测",
+			Description: "Netflix、YouTube、Disney+、ChatGPT、OpenAI、Claude、Copilot、TikTok、Spotify、Bilibili、Viu 轻量 HTTP/API 解锁探测",
 			Targets: []TargetSpec{
-				{Purpose: "service", Service: "netflix", URL: "https://www.netflix.com/title/80018499"},
+				{Purpose: "service", Service: "netflix", URL: "https://www.netflix.com/title/81280792"},
 				{Purpose: "service", Service: "youtube", URL: "https://www.youtube.com/premium"},
 				{Purpose: "service", Service: "disney", URL: "https://www.disneyplus.com/"},
-				{Purpose: "service", Service: "openai", URL: "https://chatgpt.com/cdn-cgi/trace"},
+				{Purpose: "service", Service: "chatgpt", URL: "https://chatgpt.com/cdn-cgi/trace"},
+				{Purpose: "service", Service: "openai", URL: "https://api.openai.com/v1/models"},
+				{Purpose: "service", Service: "claude", URL: "https://claude.ai/login"},
+				{Purpose: "service", Service: "copilot", URL: "https://copilot.microsoft.com/"},
 				{Purpose: "service", Service: "tiktok", URL: "https://www.tiktok.com/"},
 				{Purpose: "service", Service: "spotify", URL: "https://open.spotify.com/"},
+				{Purpose: "service", Service: "bilibili", URL: "https://api.bilibili.com/x/web-interface/zone"},
+				{Purpose: "service", Service: "viu", URL: "https://www.viu.com/"},
 			},
 		},
 	}
@@ -350,15 +355,47 @@ func (c *Controller) LoadStoredTargets(ctx context.Context) ([]engine.Target, bo
 	return targets, true, err
 }
 
+const reportDefaultsSettingKey = "report_defaults"
+
+// LoadStoredReportDefaults returns persisted instance-level report appearance
+// defaults (unset fields remain empty so caller can merge onto built-in defaults).
+func (c *Controller) LoadStoredReportDefaults(ctx context.Context) (model.ReportPreferences, error) {
+	var prefs model.ReportPreferences
+	ok, err := c.loadSettingJSON(ctx, reportDefaultsSettingKey, &prefs)
+	if err != nil || !ok {
+		return model.ReportPreferences{}, err
+	}
+	return prefs.Normalized(), nil
+}
+
+// SaveReportDefaults validates and persists instance-level default PNG report
+// appearance settings (admin only), returning the effective merged defaults.
+func (c *Controller) SaveReportDefaults(ctx context.Context, actor string, in model.ReportPreferences) (model.ReportPreferences, error) {
+	if _, err := c.requireAdmin(actor); err != nil {
+		return model.ReportPreferences{}, err
+	}
+	if err := in.Validate(); err != nil {
+		return model.ReportPreferences{}, requestError(CodeInvalid, "invalid report defaults: %s", err.Error())
+	}
+	clean := in.Normalized()
+	if err := c.saveSettingJSON(ctx, actor, reportDefaultsSettingKey, "settings.report", clean); err != nil {
+		return model.ReportPreferences{}, err
+	}
+	return model.DefaultReportPreferences().Merge(clean), nil
+}
+
 // SystemSettingsView is the complete sanitized configuration payload for the admin Settings Center.
 type SystemSettingsView struct {
-	Retention     RetentionStatus  `json:"retention"`
-	Targets       []TargetSpec     `json:"targets"`
-	TargetPresets []TargetPreset   `json:"target_presets"`
-	SubStore      SubStoreSettings `json:"substore"`
-	Telegram      TelegramSettings `json:"telegram"`
-	Compat        CompatSettings   `json:"compat"`
-	Runtime       RuntimeStatus    `json:"runtime"`
+	Retention        RetentionStatus         `json:"retention"`
+	Targets          []TargetSpec            `json:"targets"`
+	TargetPresets    []TargetPreset          `json:"target_presets"`
+	CustomProbes     []model.CustomProbe     `json:"custom_probes"`
+	ProbePresetPacks []model.ProbePresetPack `json:"probe_preset_packs"`
+	ReportDefaults   model.ReportPreferences `json:"report_defaults"`
+	SubStore         SubStoreSettings        `json:"substore"`
+	Telegram         TelegramSettings        `json:"telegram"`
+	Compat           CompatSettings          `json:"compat"`
+	Runtime          RuntimeStatus           `json:"runtime"`
 	// Speed holds the instance-wide speed duration defaults and limits.
 	Speed SpeedLimits `json:"speed"`
 }
@@ -520,21 +557,45 @@ func (c *Controller) AdminSettings(ctx context.Context, actor string) (SystemSet
 	if err != nil {
 		return SystemSettingsView{}, err
 	}
+	customProbes, err := c.LoadStoredCustomProbes(ctx)
+	if err != nil {
+		return SystemSettingsView{}, err
+	}
+	reportDefaults, err := c.LoadStoredReportDefaults(ctx)
+	if err != nil {
+		return SystemSettingsView{}, err
+	}
 
 	return SystemSettingsView{
-		Retention:     ret,
-		Targets:       targets,
-		TargetPresets: TargetPresets(),
-		SubStore:      sub,
-		Telegram:      tgSanitized,
-		Compat:        compSanitized,
-		Runtime:       rt,
-		Speed:         speed,
+		Retention:        ret,
+		Targets:          targets,
+		TargetPresets:    TargetPresets(),
+		CustomProbes:     customProbes,
+		ProbePresetPacks: c.ProbePresetPacks(),
+		ReportDefaults:   model.DefaultReportPreferences().Merge(reportDefaults),
+		SubStore:         sub,
+		Telegram:         tgSanitized,
+		Compat:           compSanitized,
+		Runtime:          rt,
+		Speed:            speed,
 	}, nil
 }
 
+func targetsEqual(a, b []engine.Target) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // SaveTargets validates and persists shared detection targets, then immediately
-// updates all local backends so new capabilities take effect without restart.
+// updates all local backends and any agent backends using shared targets so new
+// capabilities take effect without restart.
 func (c *Controller) SaveTargets(ctx context.Context, actor string, specs []TargetSpec) ([]TargetSpec, error) {
 	if _, err := c.requireAdmin(actor); err != nil {
 		return nil, err
@@ -546,6 +607,7 @@ func (c *Controller) SaveTargets(ctx context.Context, actor string, specs []Targ
 	clean := fromEngineTargets(engineTargets)
 	c.configMu.Lock()
 	defer c.configMu.Unlock()
+	prevTargets, hadPrev, _ := c.LoadStoredTargets(ctx)
 	if err := c.saveSettingJSON(ctx, actor, "targets", "settings.targets", clean); err != nil {
 		return nil, err
 	}
@@ -555,15 +617,31 @@ func (c *Controller) SaveTargets(ctx context.Context, actor string, specs []Targ
 	}
 	now := c.now()
 	for _, b := range backends {
-		if b.Kind != model.BackendLocal {
-			continue
+		switch b.Kind {
+		case model.BackendLocal:
+			b.Targets = engineTargets
+			b.LastSeen = now
+			if err := c.store.putBackend(b, now, actor); err != nil {
+				return nil, err
+			}
+			c.retireExecutor(b.ID)
+		case model.BackendAgent:
+			// Update agent backends using shared targets (empty or matching the
+			// prior shared target set) while preserving per-agent custom overrides.
+			if len(b.Targets) == 0 || !hadPrev || targetsEqual(b.Targets, prevTargets) {
+				b.Targets = engineTargets
+				if err := c.store.putBackend(b, now, actor); err != nil {
+					return nil, err
+				}
+				if c.agents.get(b.ID) != nil {
+					go func(id string) {
+						pushCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+						defer cancel()
+						_ = c.pushAgentConfig(pushCtx, id)
+					}(b.ID)
+				}
+			}
 		}
-		b.Targets = engineTargets
-		b.LastSeen = now
-		if err := c.store.putBackend(b, now, actor); err != nil {
-			return nil, err
-		}
-		c.retireExecutor(b.ID)
 	}
 	return clean, nil
 }

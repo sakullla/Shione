@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/engine"
@@ -93,6 +94,9 @@ func (c *Controller) savePreview(ctx context.Context, actor string, r PreviewReq
 	if r.Input.Value == "" {
 		return Preview{}, requestError(CodeInvalid, "input required")
 	}
+	if err := r.Filter.Validate(); err != nil {
+		return Preview{}, requestError(CodeInvalid, "invalid filter: %s", err.Error())
+	}
 	report := c.runImport(ctx, r.Input, r.Filter)
 	d := draftSnapshot{Request: r, Nodes: report.Nodes, ImportWarnings: slices.Clone(report.Warnings), RuleID: rule, RetryOf: retry}
 	d.Preview = Preview{Input: redactedInput(r.Input, model.InputKind(report.Kind)), Recognized: report.Recognized, Valid: report.Valid, Filtered: report.Filtered,
@@ -144,8 +148,9 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 	for _, backend := range p.Backends {
 		items := make(map[string]string, len(p.Selection.Offered))
 		local := model.ItemSelection{}
-		// Remote and agent backends decide item support themselves.
-		decidesRemotely := backend.Kind == model.BackendRemote || backend.Kind == model.BackendAgent
+		// Remote backends decide item support themselves; local and agent
+		// backends use the targets and custom probes pushed by control.
+		decidesRemotely := backend.Kind == model.BackendRemote
 		if !decidesRemotely && backend.State != model.BackendOffline {
 			local, _, err = c.buildSelection(ctx, r.Items, []string{backend.ID})
 			if err != nil {
@@ -170,7 +175,10 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 		p.Params = *r.Params
 	}
 	// Durations stay as requested: zero means each backend's own default.
-	if err = validateParamDurations(p.Params); err != nil {
+	if err = validateParams(p.Params); err != nil {
+		return err
+	}
+	if err = c.checkConcurrency(ctx, g, p.Params, r.Backends); err != nil {
 		return err
 	}
 	p.Params = normalizedParams(p.Params)
@@ -336,6 +344,13 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 	for _, s := range frozenScripts(scripts, p.Selection) {
 		fmt.Fprintln(digest, s.Source)
 	}
+	if probes, pErr := c.LoadStoredCustomProbes(ctx); pErr == nil {
+		if frozen := frozenCustomProbes(probes, p.Selection); len(frozen) > 0 {
+			if err = json.NewEncoder(digest).Encode(frozen); err != nil {
+				return err
+			}
+		}
+	}
 	if err = json.NewEncoder(digest).Encode([]any{p.BackendItems, d.Caps, p.Restrictions, p.Warnings, d.Strict, limits, d.BackendLimits}); err != nil {
 		return err
 	}
@@ -440,18 +455,315 @@ func (c *Controller) submit(ctx context.Context, actor string, req SubmitRequest
 	if req.DraftID != "" {
 		return c.confirm(ctx, actor, req.DraftID, req.Revision, false, req.Ephemeral)
 	}
-	if _, _, err := c.scopeActor(ctx, actor, req.GroupID, false); err != nil {
-		return model.TaskStatus{}, err
+	return c.submitDirect(ctx, actor, req, retry)
+}
+
+func directDiagnosticsFromPreview(p Preview) DirectLaunchDiagnostics {
+	pub := publicPreview(p)
+	var offline []string
+	for _, b := range pub.Backends {
+		if b.State == model.BackendOffline && slices.Contains(pub.SelectedBackends, b.ID) {
+			offline = append(offline, b.ID)
+		}
 	}
-	if _, err := c.validateBackends(req.Backends); err != nil {
-		return model.TaskStatus{}, err
+	return DirectLaunchDiagnostics{
+		Failures:     pub.Failures,
+		Invalid:      pub.Invalid,
+		Unavailable:  pub.Unavailable,
+		Restrictions: pub.Restrictions,
+		Warnings:     pub.Warnings,
+		Recognized:   pub.Recognized,
+		Valid:        pub.Valid,
+		Filtered:     pub.Filtered,
+		Backends:     pub.Backends,
+		Offline:      offline,
 	}
-	r := PreviewRequest{GroupID: req.GroupID, Input: req.Input, Filter: req.Filter, Items: req.Items, Backends: req.Backends, Params: req.Params, PerNodeLimit: req.PerNodeLimit}
-	p, err := c.savePreview(ctx, actor, r, req.RuleID, retry)
+}
+
+// submitDirect performs single-pass atomic task admission without writing a
+// throwaway draft row. When req.Direct is true, omitted backends automatically
+// fall back to the user's preferred or scope-default online backends, and empty
+// nodes, all-offline backends, unavailable items, capability restrictions,
+// parameter errors or quota failures return structured diagnostics in place
+// without creating an empty task or reserving quota.
+func (c *Controller) submitDirect(ctx context.Context, actor string, req SubmitRequest, retry string) (model.TaskStatus, error) {
+	var none model.TaskStatus
+	if req.Direct && strings.TrimSpace(req.RuleID) != "" && retry == "" {
+		rule, err := c.visibleRule(ctx, actor, req.RuleID)
+		if err != nil {
+			return none, err
+		}
+		if req.GroupID == "" {
+			req.GroupID = rule.GroupID
+		}
+		if req.Filter.Empty() {
+			req.Filter = rule.Filter
+		}
+		if req.Items == nil {
+			req.Items = rule.Items
+		}
+		if len(req.Backends) == 0 {
+			req.Backends = rule.Backends
+		}
+		if req.Params == nil {
+			p := rule.Params
+			if p.SortBy == "" && rule.SortBy != "" {
+				p.SortBy = rule.SortBy
+			}
+			req.Params = &p
+		}
+		if req.PerNodeLimit == nil {
+			req.PerNodeLimit = rule.PerNodeLimit
+		}
+	}
+
+	canonicalActor, g, err := c.scopeActor(ctx, actor, req.GroupID, false)
 	if err != nil {
-		return model.TaskStatus{}, err
+		return none, err
 	}
-	return c.confirm(ctx, actor, p.DraftID, p.Revision, true, req.Ephemeral)
+	if err := req.Filter.Validate(); err != nil {
+		return none, requestError(CodeInvalid, "invalid filter: %s", err.Error())
+	}
+	if strings.TrimSpace(req.Input.Value) == "" {
+		return none, requestError(CodeInvalid, "input required")
+	}
+
+	if req.Direct && len(req.Backends) == 0 {
+		prefs, pErr := c.loadUserPreferencesByID(ctx, canonicalActor)
+		if pErr != nil {
+			return none, pErr
+		}
+		defaults, visible, dErr := c.resolveDefaultBackends(ctx, actor, req.GroupID, g, prefs)
+		if dErr != nil {
+			return none, dErr
+		}
+		if len(defaults) == 0 {
+			var offline []string
+			for _, b := range visible {
+				if b.State == model.BackendOffline {
+					offline = append(offline, b.ID)
+				}
+			}
+			return none, &RequestError{
+				Code:    CodeBackendOffline,
+				Message: "no online backend available in this scope",
+				Details: DirectLaunchDiagnostics{Backends: visible, Offline: offline},
+			}
+		}
+		req.Backends = defaults
+	}
+	if err := checkBackends(g, req.Backends); err != nil {
+		return none, err
+	}
+	req.Backends, err = c.validateBackends(req.Backends)
+	if err != nil {
+		return none, err
+	}
+
+	importReport := c.runImport(ctx, req.Input, req.Filter)
+	previewReq := PreviewRequest{
+		GroupID:        req.GroupID,
+		ContinuationID: req.ContinuationID,
+		PerNodeLimit:   req.PerNodeLimit,
+		Params:         req.Params,
+		Input:          req.Input,
+		Filter:         req.Filter,
+		Items:          req.Items,
+		Backends:       req.Backends,
+	}
+	d := draftSnapshot{
+		Request:        previewReq,
+		Nodes:          importReport.Nodes,
+		ImportWarnings: slices.Clone(importReport.Warnings),
+		RuleID:         req.RuleID,
+		RetryOf:        retry,
+	}
+	d.Preview = Preview{
+		Input:            redactedInput(req.Input, model.InputKind(importReport.Kind)),
+		Recognized:       importReport.Recognized,
+		Valid:            importReport.Valid,
+		Filtered:         importReport.Filtered,
+		Failures:         importReport.Failures,
+		Invalid:          importReport.Invalid,
+		Warnings:         importReport.Warnings,
+		Duplicates:       importReport.Duplicates,
+		GroupID:          req.GroupID,
+		Filter:           req.Filter,
+		SelectedBackends: req.Backends,
+		PerNodeLimit:     req.PerNodeLimit,
+	}
+	for _, node := range importReport.Nodes {
+		d.Preview.Nodes = append(d.Preview.Nodes, NodeInfo{
+			InstanceID: node.InstanceID, Name: node.Name, Protocol: node.Protocol, Source: node.Source,
+		})
+	}
+
+	// Configuration changes serialize with single-pass materialization and admission.
+	c.configMu.RLock()
+	defer c.configMu.RUnlock()
+	if err := c.materialize(ctx, canonicalActor, g, &d); err != nil {
+		return none, err
+	}
+	p := d.Preview
+	if req.Direct {
+		diag := directDiagnosticsFromPreview(p)
+		if len(p.Backends) == 0 || len(diag.Offline) == len(req.Backends) {
+			return none, &RequestError{
+				Code:    CodeBackendOffline,
+				Message: "all selected backends are offline",
+				Details: diag,
+			}
+		}
+		if len(d.Nodes) == 0 {
+			msg := "no usable nodes were imported"
+			if p.Valid > 0 && p.Filtered == 0 {
+				msg = "no nodes matched the configured filter"
+			} else if len(p.Failures) > 0 && p.Failures[0].Message != "" {
+				msg = importer.Redact(p.Failures[0].Message)
+			}
+			return none, &RequestError{Code: CodeInvalid, Message: msg, Details: diag}
+		}
+		if len(p.Unavailable) > 0 {
+			return none, &RequestError{Code: CodeItemDisabled, Message: "selected test item is not available", Details: diag}
+		}
+		if len(p.Selection.Selected) == 0 {
+			return none, &RequestError{Code: CodeInvalid, Message: "no test items selected", Details: diag}
+		}
+		if len(p.Restrictions) > 0 {
+			return none, &RequestError{Code: CodeInvalid, Message: "backend capabilities do not support this budget", Details: diag}
+		}
+	} else {
+		if len(p.Unavailable) > 0 {
+			return none, &RequestError{Code: CodeItemDisabled, Message: "selected test item is not available", Details: p.Unavailable}
+		}
+		if len(p.Selection.Selected) == 0 {
+			return none, requestError(CodeInvalid, "no test items selected")
+		}
+		if len(p.Restrictions) > 0 {
+			return none, &RequestError{Code: CodeInvalid, Message: "backend capabilities do not support this budget", Details: p.Restrictions}
+		}
+	}
+
+	scripts, err := c.store.listScripts()
+	if err != nil {
+		return none, err
+	}
+	now := c.now()
+	taskID := newID("task")
+	rec := &taskRecord{
+		GroupID:      p.GroupID,
+		RuleID:       d.RuleID,
+		RetryOf:      d.RetryOf,
+		Params:       p.Params,
+		Nodes:        d.Nodes,
+		Input:        d.Request.Input,
+		Scripts:      frozenScripts(scripts, p.Selection),
+		PerNodeLimit: d.Request.PerNodeLimit,
+		Task: model.Task{
+			ID: taskID, UserID: canonicalActor, Input: p.Input, Filter: p.Filter,
+			Items: p.Selection.Selected, Backends: p.SelectedBackends, Selection: p.Selection,
+			State: model.TaskPending, CreatedAt: now, UpdatedAt: now,
+			RecognizedNodes: p.Recognized, ValidNodes: p.Valid, FilteredNodes: p.Filtered,
+		},
+	}
+	if len(d.Nodes) == 0 {
+		rec.Task.State = model.TaskFailed
+		rec.Task.Failure = importTaskFailure(&importer.Report{Failures: p.Failures}, taskID)
+	}
+
+	tx, err := c.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return none, err
+	}
+	defer tx.Rollback()
+	limits, err := recheckScope(ctx, tx, canonicalActor, g)
+	if err != nil {
+		return none, err
+	}
+	u, err := readUsage(ctx, tx, now, canonicalActor, p.GroupID, limits, false)
+	if err != nil {
+		return none, err
+	}
+	if res, left, over := exceededResource(p.Estimate, u.Remaining); over {
+		return none, quotaExceeded("insufficient remaining quota for this scope", QuotaExceeded{LimitKind: QuotaLimitScope, Resource: res, Remaining: left})
+	}
+	names := make(map[string]string, len(p.Backends))
+	for _, b := range p.Backends {
+		names[b.ID] = b.Name
+	}
+	if err = admitBackendQuotas(ctx, tx, now, canonicalActor, p.GroupID, &d, names); err != nil {
+		return none, err
+	}
+	if err = c.store.insertTask(tx, rec, now); err != nil {
+		return none, err
+	}
+	for bid, cap := range d.Caps {
+		_, skipped := projectPayloadSelection(p.Selection, &cap.PayloadBytes)
+		if len(skipped) == 0 {
+			continue
+		}
+		receipt := Receipt{TaskID: taskID, BackendID: bid}
+		for _, id := range skipped {
+			item, _ := p.Selection.Item(id)
+			reason := "payload limit is zero"
+			if p.BackendItems[bid][id] == "unavailable" {
+				reason = "this backend does not offer the selected direction"
+			}
+			for _, node := range rec.Nodes {
+				receipt.Measurements = append(receipt.Measurements, model.Measurement{
+					NodeID: node.InstanceID, ItemID: id, Kind: item.Kind, Unit: item.Unit, Direction: item.Direction, Status: model.StatusSkipped, Message: reason,
+				})
+			}
+		}
+		if err = applyMeasurements(tx, receipt, now); err != nil {
+			return none, err
+		}
+	}
+	capJSON, err := json.Marshal(d.Caps)
+	if err != nil {
+		return none, err
+	}
+	requestLimit, err := json.Marshal(d.Request.PerNodeLimit)
+	if err != nil {
+		return none, err
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO task_budget(task_id,period,cap_tasks,cap_up,cap_down,closed,strict,caps,requested_limit) VALUES(?,?,?,?,?,?,?,?,?)",
+		taskID, u.Period, p.Estimate.Tasks, p.Estimate.UploadBytes, p.Estimate.DownloadBytes, rec.Task.State.Terminal(), d.Strict, string(capJSON), string(requestLimit)); err != nil {
+		return none, err
+	}
+	if continuation := d.Request.ContinuationID; continuation != "" {
+		c.store.policyMu.RLock()
+		bind := c.continuationBinder
+		c.store.policyMu.RUnlock()
+		if bind == nil {
+			return none, requestError(CodeForbidden, "Telegram continuation unavailable")
+		}
+		if err = bind(ctx, tx, canonicalActor, p.GroupID, continuation, taskID); err != nil {
+			return none, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return none, err
+	}
+	isEphemeral := req.Ephemeral || c.RetentionDays(ctx) == 0
+	if isEphemeral {
+		c.markEphemeralPending(taskID)
+		if rec.Task.State.Terminal() {
+			lock := c.taskLock(taskID)
+			lock.Lock()
+			_ = c.finalizeEphemeralLocked(ctx, taskID)
+			lock.Unlock()
+			if entry, ok := c.getEphemeral(taskID); ok {
+				return entry.Status, nil
+			}
+		}
+	}
+	if rec.Task.State == model.TaskPending && c.cfg.AutoDispatch {
+		c.enqueue(taskID)
+	}
+	st := statusOf(rec)
+	st.Ephemeral = isEphemeral
+	return st, nil
 }
 
 func (c *Controller) confirm(ctx context.Context, actor, id string, revision int, legacy bool, ephemeral bool) (model.TaskStatus, error) {

@@ -88,6 +88,20 @@ func transferTaskHistory(ctx context.Context, tx *sql.Tx, oldID, newID string) e
 	if err := moveBackendQuotas(ctx, tx, oldID, newID); err != nil {
 		return err
 	}
+	// Preserve user preferences when linking a Telegram identity to a Web
+	// account if the destination account does not yet have saved preferences.
+	var oldPrefs string
+	var oldPrefsAt int64
+	if err := tx.QueryRowContext(ctx, "SELECT prefs_json,updated_at FROM user_preferences WHERE user_id=?", oldID).Scan(&oldPrefs, &oldPrefsAt); err == nil {
+		if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO user_preferences(user_id,prefs_json,updated_at) VALUES(?,?,?)", newID, oldPrefs, oldPrefsAt); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "DELETE FROM user_preferences WHERE user_id=?", oldID); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	// Explicit per-person limits follow the identity; on overlap keep the stricter grant.
 	var old GroupLimits
 	err := tx.QueryRowContext(ctx, "SELECT tasks,up,down FROM personal_limits WHERE actor=?", oldID).Scan(&old.Tasks, &old.UploadBytes, &old.DownloadBytes)

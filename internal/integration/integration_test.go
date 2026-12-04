@@ -133,7 +133,7 @@ func TestStandaloneFromCleanStartToReportAndAPI(t *testing.T) {
 		t.Fatalf("download = %+v", download)
 	}
 	netflix := find(workingID, engine.ServiceNetflix)
-	if netflix.Status != model.StatusUnknown || !netflix.HasText || !strings.Contains(netflix.Text, "未验证播放") {
+	if netflix.Status != model.StatusUnknown || !netflix.HasText || !strings.Contains(netflix.Text, "未识别到 Netflix 响应特征") {
 		t.Fatalf("netflix = %+v", netflix)
 	}
 	deadLatency := find(deadID, engine.ItemTCPPing)
