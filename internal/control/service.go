@@ -1159,7 +1159,7 @@ func (c *Controller) Result(ctx context.Context, actorID, taskID string) (TaskRe
 	if err != nil {
 		return TaskResult{}, err
 	}
-	result := TaskResult{StartedAt: rec.Task.Progress.StartedAt, NodeKeys: keys, ActorID: rec.Task.UserID, GroupID: rec.GroupID, CreatedAt: rec.Task.CreatedAt,
+	result := TaskResult{StartedAt: rec.Task.Progress.StartedAt, NodeKeys: keys, ActorID: rec.Task.UserID, GroupID: rec.GroupID, CreatedAt: rec.Task.CreatedAt, SortBy: rec.Params.SortBy,
 		ResultSet: model.ResultSet{
 			BackendNames: c.backendNames(ctx, rec.Task.Backends), TaskID: taskID, State: rec.Task.State, NodeOrder: nodeOrder, NodeNames: nodeNames, NodeProtocols: nodeProtocols,
 			SelectedItems: append([]string(nil), rec.Task.Selection.Selected...),
@@ -1337,7 +1337,7 @@ func (c *Controller) SubmitRuleWithOptions(ctx context.Context, actorID, ruleID 
 	if req.PerNodeLimit != nil {
 		perNodeLimit = req.PerNodeLimit
 	}
-	return c.Submit(ctx, actorID, SubmitRequest{
+	return c.submitDirect(ctx, actorID, SubmitRequest{
 		GroupID:        rule.GroupID,
 		ContinuationID: req.ContinuationID,
 		PerNodeLimit:   perNodeLimit,
@@ -1349,7 +1349,7 @@ func (c *Controller) SubmitRuleWithOptions(ctx context.Context, actorID, ruleID 
 		RuleID:         rule.ID,
 		Ephemeral:      req.Ephemeral,
 		Direct:         req.Direct,
-	})
+	}, "", false)
 }
 
 // Retest re-reads the original input and creates a new task with the original

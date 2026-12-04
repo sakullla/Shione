@@ -173,6 +173,13 @@ func (c *Controller) SaveUserPreferences(ctx context.Context, actor string, in U
 // ResolveReportOptions merges report rendering options in strict precedence:
 // Query override > User report_prefs > Instance report_defaults > Built-in defaults (2x light).
 func (c *Controller) ResolveReportOptions(ctx context.Context, actor string, query model.ReportPreferences) (report.Options, error) {
+	return c.ResolveTaskReportOptions(ctx, actor, "", query)
+}
+
+// ResolveTaskReportOptions merges report rendering options for a specific task
+// in strict precedence:
+// Query override > Task explicit SortBy > User report_prefs > Instance report_defaults > Built-in defaults (2x light).
+func (c *Controller) ResolveTaskReportOptions(ctx context.Context, actor, taskSortBy string, query model.ReportPreferences) (report.Options, error) {
 	if err := query.Validate(); err != nil {
 		return report.Options{}, requestError(CodeInvalid, "invalid report query: %s", err.Error())
 	}
@@ -192,6 +199,9 @@ func (c *Controller) ResolveReportOptions(ctx context.Context, actor string, que
 			return report.Options{}, err
 		}
 		merged = merged.Merge(userPrefs.ReportPrefs)
+	}
+	if taskSort := strings.ToLower(strings.TrimSpace(taskSortBy)); taskSort != "" && model.ValidSortBy(taskSort) {
+		merged = merged.Merge(model.ReportPreferences{SortBy: taskSort})
 	}
 	merged = merged.Merge(query)
 	return report.OptionsFromPreferences(merged), nil
@@ -340,6 +350,7 @@ func (c *Controller) Catalog(ctx context.Context, actor, groupID string, backend
 
 	backendItems := make(map[string]map[string]string, len(visibleBackends))
 	maxConcurrency := make(map[string]int, len(visibleBackends))
+	groupConcCap := effectiveGroupMaxConcurrency(g)
 	for _, b := range visibleBackends {
 		itemMap := make(map[string]string, len(selection.Offered))
 		decidesRemotely := b.Kind == model.BackendRemote
@@ -350,9 +361,12 @@ func (c *Controller) Catalog(ctx context.Context, actor, groupID string, backend
 				return CatalogView{}, err
 			}
 		}
+		// Evaluate each visible backend's item capability independently of
+		// effectiveIDs so switching to another online backend shows its real
+		// support rather than inheriting another backend's disabled items.
 		for _, it := range selection.Offered {
 			status := "unavailable"
-			if it.Enabled && b.State != model.BackendOffline {
+			if b.State != model.BackendOffline {
 				if decidesRemotely {
 					status = "unknown"
 				} else if offered, ok := localSel.Item(it.ID); ok && offered.Enabled {
@@ -365,8 +379,8 @@ func (c *Controller) Catalog(ctx context.Context, actor, groupID string, backend
 
 		if stored, loadErr := c.store.loadBackend(b.ID); loadErr == nil {
 			capConc := max(1, stored.MaxConcurrentNodes)
-			if g.Policy.MaxConcurrency > 0 && g.Policy.MaxConcurrency < capConc {
-				capConc = g.Policy.MaxConcurrency
+			if groupConcCap > 0 && groupConcCap < capConc {
+				capConc = groupConcCap
 			}
 			maxConcurrency[b.ID] = capConc
 		}

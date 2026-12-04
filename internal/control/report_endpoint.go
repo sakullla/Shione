@@ -51,7 +51,7 @@ func (s *Server) reportPNG(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	opts, err := s.ctrl.ResolveReportOptions(r.Context(), actor, queryPrefs)
+	opts, err := s.ctrl.ResolveTaskReportOptions(r.Context(), actor, result.SortBy, queryPrefs)
 	if err != nil {
 		writeError(w, err)
 		return

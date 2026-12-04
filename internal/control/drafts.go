@@ -455,7 +455,7 @@ func (c *Controller) submit(ctx context.Context, actor string, req SubmitRequest
 	if req.DraftID != "" {
 		return c.confirm(ctx, actor, req.DraftID, req.Revision, false, req.Ephemeral)
 	}
-	return c.submitDirect(ctx, actor, req, retry)
+	return c.submitDirect(ctx, actor, req, retry, true)
 }
 
 func directDiagnosticsFromPreview(p Preview) DirectLaunchDiagnostics {
@@ -486,9 +486,9 @@ func directDiagnosticsFromPreview(p Preview) DirectLaunchDiagnostics {
 // nodes, all-offline backends, unavailable items, capability restrictions,
 // parameter errors or quota failures return structured diagnostics in place
 // without creating an empty task or reserving quota.
-func (c *Controller) submitDirect(ctx context.Context, actor string, req SubmitRequest, retry string) (model.TaskStatus, error) {
+func (c *Controller) submitDirect(ctx context.Context, actor string, req SubmitRequest, retry string, expandRule bool) (model.TaskStatus, error) {
 	var none model.TaskStatus
-	if req.Direct && strings.TrimSpace(req.RuleID) != "" && retry == "" {
+	if expandRule && req.Direct && strings.TrimSpace(req.RuleID) != "" && retry == "" {
 		rule, err := c.visibleRule(ctx, actor, req.RuleID)
 		if err != nil {
 			return none, err

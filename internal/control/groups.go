@@ -104,6 +104,14 @@ func limited(max, value int64) int64 {
 	return value
 }
 
+func effectiveGroupMaxConcurrency(g Group) int {
+	limit := g.MaxConcurrency
+	if g.Policy.MaxConcurrency > 0 && (limit <= 0 || g.Policy.MaxConcurrency < limit) {
+		limit = g.Policy.MaxConcurrency
+	}
+	return limit
+}
+
 func constrained(p GroupPolicy, a GroupAllocation) GroupPolicy {
 	p.Backends = slices.DeleteFunc(slices.Clone(p.Backends), func(id string) bool { return !slices.Contains(a.Backends, id) })
 	p.Limits = GroupLimits{Tasks: limited(a.Limits.Tasks, p.Limits.Tasks), UploadBytes: limited(a.Limits.UploadBytes, p.Limits.UploadBytes), DownloadBytes: limited(a.Limits.DownloadBytes, p.Limits.DownloadBytes)}
@@ -275,6 +283,11 @@ func (c *Controller) ConfigureGroup(ctx context.Context, actor, id string, in Gr
 	}
 	if !g.Enabled {
 		return Group{}, requestError(CodeForbidden, "instance group grant is disabled")
+	}
+	// An omitted or zero max_concurrency inherits the instance allocation ceiling
+	// so existing callers that omit the field stay backward-compatible.
+	if in.MaxConcurrency == 0 && g.MaxConcurrency > 0 {
+		in.MaxConcurrency = g.MaxConcurrency
 	}
 	allowed := constrained(in, g.GroupAllocation)
 	if in.Limits != allowed.Limits || !slices.Equal(allowed.Backends, in.Backends) || in.MaxConcurrency != allowed.MaxConcurrency {

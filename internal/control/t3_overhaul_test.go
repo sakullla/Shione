@@ -814,3 +814,390 @@ func TestSetupStatusAndCompleteSetupWithProbePresets(t *testing.T) {
 		t.Fatalf("AdminSettings = packs:%d probes:%d report:%+v", len(settings.ProbePresetPacks), len(settings.CustomProbes), settings.ReportDefaults)
 	}
 }
+
+func TestCustomProbeBackendAndNodeSelection(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+
+	// Track whether the control-host direct fetch ever hits the target.
+	directHits := 0
+	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directHits++
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer mockSite.Close()
+
+	probe := model.CustomProbe{
+		ID:      "sel_probe",
+		Name:    "Selection Probe",
+		Enabled: true,
+		URL:     mockSite.URL,
+		Full:    model.ProbeMatch{StatusCodes: []int{200}},
+	}
+
+	// Register a MiaoSpeed slave, an online Remote backend, and an online Agent backend.
+	env.ctrl.cfg.SlaveSupports = map[string]func(string) bool{"koipy-1": func(string) bool { return true }}
+	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{
+		ID: "koipy-1", Name: "Koipy", Kind: model.BackendMiaoSpeed, State: model.BackendOnline,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{
+		ID: "remote-1", Name: "Remote-1", Kind: model.BackendRemote, Address: "http://127.0.0.1:19999", State: model.BackendOnline,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	remoteCalled := false
+	env.executors["remote-1"] = &fakeExecutor{
+		runFn: func(req worker.ExecRequest) (worker.ExecResult, error) {
+			remoteCalled = true
+			return worker.ExecResult{
+				TaskID: req.TaskID, BackendID: req.BackendID, Attempt: req.Attempt,
+				Measurements: []model.Measurement{{
+					TaskID: req.TaskID, NodeID: req.Nodes[0].InstanceID, BackendID: req.BackendID,
+					ItemID: probe.ItemID(), Kind: model.MetricService, Unit: model.UnitText,
+					Status: model.StatusSuccess, HasText: true, Text: "完整解锁 · JP",
+					ServiceRegion: "JP", Evidence: "http_probe_custom",
+				}},
+			}, nil
+		},
+	}
+	agentID := enrollTestAgent(t, env.ctrl)
+	s := &agentSession{backendID: agentID}
+	attachTestSession(t, env.ctrl, s)
+	if !env.ctrl.setAgentConnected(agentID, s, true, "v1") {
+		t.Fatal("failed to mark agent online")
+	}
+
+	// 1. MiaoSpeed backend is rejected.
+	if _, err := env.ctrl.TestCustomProbe(ctx, "root", CustomProbeTestRequest{
+		Probe: probe, BackendID: "koipy-1",
+	}); !IsCode(err, CodeInvalid) {
+		t.Fatalf("MiaoSpeed probe test err = %v, want %s", err, CodeInvalid)
+	}
+
+	// 2. Non-local backend (agent or remote) without a sample node is rejected (no silent control-host fallback).
+	for _, bid := range []string{agentID, "remote-1"} {
+		if _, err := env.ctrl.TestCustomProbe(ctx, "root", CustomProbeTestRequest{
+			Probe: probe, BackendID: bid,
+		}); !IsCode(err, CodeInvalid) {
+			t.Fatalf("non-local %s without node err = %v, want %s", bid, err, CodeInvalid)
+		}
+	}
+	if directHits != 0 {
+		t.Fatalf("expected 0 direct control-host hits, got %d", directHits)
+	}
+
+	// 3. Sample node without BackendID auto-selects online BackendRemote when agent is offline.
+	s.close()
+	env.ctrl.agents.detach(s)
+	env.ctrl.setAgentConnected(agentID, s, false, "")
+	sampleNode := yamlInput()
+	res, err := env.ctrl.TestCustomProbe(ctx, "root", CustomProbeTestRequest{
+		Probe: probe, Node: &sampleNode,
+	})
+	if err != nil {
+		t.Fatalf("remote auto-selected probe test failed: %v", err)
+	}
+	if !remoteCalled || res.Status != model.StatusSuccess || res.Region != "JP" {
+		t.Fatalf("remote probe test = %+v remoteCalled=%v", res, remoteCalled)
+	}
+	if directHits != 0 {
+		t.Fatalf("expected 0 direct control-host hits when remote executed, got %d", directHits)
+	}
+
+	// 4. Sample node with ALL eligible backends offline returns CodeBackendOffline (no control-host fallback).
+	if _, err := env.ctrl.Heartbeat(ctx, "root", "remote-1", model.BackendOffline, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.TestCustomProbe(ctx, "root", CustomProbeTestRequest{
+		Probe: probe, Node: &sampleNode,
+	}); !IsCode(err, CodeBackendOffline) {
+		t.Fatalf("node with no online backend err = %v, want %s", err, CodeBackendOffline)
+	}
+	if directHits != 0 {
+		t.Fatalf("expected 0 direct control-host hits when all backends offline, got %d", directHits)
+	}
+}
+
+func TestCatalogPerBackendCapabilitiesIndependentOfEffectiveIDs(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+
+	// b_min only supports latency; b_full supports latency, download and netflix; b_rem is remote.
+	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{
+		ID: "b_min", Name: "Minimal", Kind: model.BackendLocal, State: model.BackendOnline,
+		Targets: []engine.Target{{Purpose: engine.PurposeLatency, URL: "http://127.0.0.1:1/lat"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{
+		ID: "b_full", Name: "Full", Kind: model.BackendLocal, State: model.BackendOnline,
+		Targets: []engine.Target{
+			{Purpose: engine.PurposeLatency, URL: "http://127.0.0.1:1/lat"},
+			{Purpose: engine.PurposeDownload, URL: "http://127.0.0.1:1/dl", SizeBytes: 1 << 20},
+			{Purpose: engine.PurposeService, Service: "netflix", URL: "https://www.netflix.com/title/81280792"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{
+		ID: "b_rem", Name: "Remote", Kind: model.BackendRemote, Address: "http://127.0.0.1:19998", State: model.BackendOnline,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Remember b_min in user preferences so effectiveIDs defaults to ["b_min"].
+	if _, err := env.ctrl.SaveUserPreferences(ctx, "alice", UserPreferences{
+		LastBackends: []string{"b_min"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cat, err := env.ctrl.Catalog(ctx, "alice", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cat.DefaultBackends, []string{"b_min"}) {
+		t.Fatalf("DefaultBackends = %v, want [b_min]", cat.DefaultBackends)
+	}
+	if got := cat.BackendItems["b_min"][engine.ItemDownload]; got != "unavailable" {
+		t.Fatalf("b_min download = %q, want unavailable", got)
+	}
+	if got := cat.BackendItems["b_full"][engine.ItemDownload]; got != "available" {
+		t.Fatalf("b_full download = %q, want available", got)
+	}
+	if got := cat.BackendItems["b_full"][engine.ServiceNetflix]; got != "available" {
+		t.Fatalf("b_full netflix = %q, want available", got)
+	}
+	if got := cat.BackendItems["b_rem"][engine.ItemDownload]; got != "unknown" {
+		t.Fatalf("b_rem download = %q, want unknown", got)
+	}
+	if got := cat.BackendItems["b_rem"][engine.ServiceNetflix]; got != "unknown" {
+		t.Fatalf("b_rem netflix = %q, want unknown", got)
+	}
+}
+
+func TestTaskSortByExposedAndAppliedInReportPNG(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b1", model.BackendOnline)
+
+	// Return distinct latencies so sort order visibly changes node order.
+	env.executor("b1").runFn = func(req worker.ExecRequest) (worker.ExecResult, error) {
+		var out []model.Measurement
+		for i, n := range req.Nodes {
+			val := float64(500 - i*100) // reverse latency order
+			out = append(out, model.Measurement{
+				TaskID: req.TaskID, NodeID: n.InstanceID, BackendID: req.BackendID,
+				ItemID: engine.ItemTCPPing, Kind: model.MetricLatency, Unit: model.UnitMillisecond,
+				Direction: model.DirectionRoundTrip, Status: model.StatusSuccess,
+				HasValue: true, Value: val, TestedAt: time.Now(), Attempt: req.Attempt,
+			})
+		}
+		return worker.ExecResult{TaskID: req.TaskID, BackendID: req.BackendID, Attempt: req.Attempt, Measurements: out}, nil
+	}
+
+	// Instance default = download_desc, user default = name, task explicit = latency_asc.
+	if _, err := env.ctrl.SaveReportDefaults(ctx, "root", model.ReportPreferences{SortBy: model.SortDownloadDesc}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.SaveUserPreferences(ctx, "alice", UserPreferences{
+		ReportPrefs: model.ReportPreferences{SortBy: model.SortName},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := env.ctrl.DirectSubmit(ctx, "alice", SubmitRequest{
+		Input:    yamlInput(),
+		Items:    []string{engine.ItemTCPPing},
+		Backends: []string{"b1"},
+		Params:   &Params{SortBy: model.SortLatencyAsc},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ctrl.DispatchTask(ctx, st.TaskID); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := env.ctrl.Result(ctx, "alice", st.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.SortBy != model.SortLatencyAsc {
+		t.Fatalf("TaskResult.SortBy = %q, want %q", res.SortBy, model.SortLatencyAsc)
+	}
+
+	// Precedence: Query > Task explicit SortBy > User ReportPrefs > Instance defaults > original.
+	optsTask, err := env.ctrl.ResolveTaskReportOptions(ctx, "alice", res.SortBy, model.ReportPreferences{})
+	if err != nil || optsTask.SortBy != model.SortLatencyAsc {
+		t.Fatalf("task-level resolved SortBy = %q err=%v, want %q", optsTask.SortBy, err, model.SortLatencyAsc)
+	}
+	optsQuery, err := env.ctrl.ResolveTaskReportOptions(ctx, "alice", res.SortBy, model.ReportPreferences{SortBy: model.SortUploadDesc})
+	if err != nil || optsQuery.SortBy != model.SortUploadDesc {
+		t.Fatalf("query-overridden SortBy = %q err=%v, want %q", optsQuery.SortBy, err, model.SortUploadDesc)
+	}
+	optsNoTaskSort, err := env.ctrl.ResolveTaskReportOptions(ctx, "alice", "", model.ReportPreferences{})
+	if err != nil || optsNoTaskSort.SortBy != model.SortName {
+		t.Fatalf("user-fallback SortBy = %q err=%v, want %q", optsNoTaskSort.SortBy, err, model.SortName)
+	}
+
+	// Also verify ephemeral task snapshot exposes SortBy.
+	ephSt, err := env.ctrl.DirectSubmit(ctx, "alice", SubmitRequest{
+		Input:     yamlInput(),
+		Items:     []string{engine.ItemTCPPing},
+		Backends:  []string{"b1"},
+		Params:    &Params{SortBy: model.SortUnlocksDesc},
+		Ephemeral: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ctrl.DispatchTask(ctx, ephSt.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	ephRes, err := env.ctrl.Result(ctx, "alice", ephSt.TaskID)
+	if err != nil || ephRes.SortBy != model.SortUnlocksDesc {
+		t.Fatalf("ephemeral TaskResult.SortBy = %q err=%v, want %q", ephRes.SortBy, err, model.SortUnlocksDesc)
+	}
+}
+
+func TestConfigureGroupZeroMaxConcurrencyInheritsAllocation(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{
+		ID: "b1", Name: "b1", Kind: model.BackendLocal, State: model.BackendOnline, MaxConcurrentNodes: 8,
+		Targets: []engine.Target{{Purpose: engine.PurposeLatency, URL: "http://127.0.0.1:1/lat"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	env.ctrl.SetGroupMemberVerifier(func(_ context.Context, groupID, telegramID string) (GroupMembership, error) {
+		return GroupMembership{Member: groupID == "-100999", Admin: telegramID == "5001"}, nil
+	})
+	if _, err := env.ctrl.CreateUser(ctx, "root", UserInput{ID: "5001", Name: "gadmin", Role: RoleUser}); err != nil {
+		t.Fatal(err)
+	}
+
+	alloc, err := env.ctrl.AllocateGroup(ctx, "root", GroupAllocation{
+		ID: "-100999", Name: "ConcGroup", Enabled: true, Backends: []string{"b1"},
+		Limits: GroupLimits{Tasks: 10, UploadBytes: -1, DownloadBytes: -1}, MaxConcurrency: 4,
+	})
+	if err != nil {
+		t.Fatalf("AllocateGroup: %v", err)
+	}
+	if alloc.Policy.MaxConcurrency != 4 {
+		t.Fatalf("initial policy max_concurrency = %d, want 4", alloc.Policy.MaxConcurrency)
+	}
+
+	// Omitting max_concurrency (0) inherits the instance allocation ceiling (4) without 403.
+	updated, err := env.ctrl.ConfigureGroup(ctx, "5001", "-100999", GroupPolicy{
+		Enabled: true, Backends: []string{"b1"},
+		Limits: GroupLimits{Tasks: 10, UploadBytes: -1, DownloadBytes: -1},
+		// MaxConcurrency intentionally 0
+	})
+	if err != nil {
+		t.Fatalf("ConfigureGroup with max_concurrency=0 failed: %v", err)
+	}
+	if updated.Policy.MaxConcurrency != 4 {
+		t.Fatalf("inherited max_concurrency = %d, want 4", updated.Policy.MaxConcurrency)
+	}
+
+	// Exceeding allocation ceiling still rejected with CodeForbidden.
+	if _, err := env.ctrl.ConfigureGroup(ctx, "5001", "-100999", GroupPolicy{
+		Enabled: true, Backends: []string{"b1"},
+		Limits: GroupLimits{Tasks: 10, UploadBytes: -1, DownloadBytes: -1}, MaxConcurrency: 5,
+	}); !IsCode(err, CodeForbidden) {
+		t.Fatalf("ConfigureGroup exceeding allocation err = %v, want %s", err, CodeForbidden)
+	}
+
+	// Narrowing to 2 succeeds and checkConcurrency rejects 3.
+	narrowed, err := env.ctrl.ConfigureGroup(ctx, "5001", "-100999", GroupPolicy{
+		Enabled: true, Backends: []string{"b1"},
+		Limits: GroupLimits{Tasks: 10, UploadBytes: -1, DownloadBytes: -1}, MaxConcurrency: 2,
+	})
+	if err != nil || narrowed.Policy.MaxConcurrency != 2 {
+		t.Fatalf("narrowed group = %+v err=%v", narrowed, err)
+	}
+	if _, err := env.ctrl.DirectSubmit(ctx, "5001", SubmitRequest{
+		GroupID: "-100999", Input: yamlInput(), Items: []string{engine.ItemTCPPing}, Backends: []string{"b1"},
+		Params: &Params{Concurrency: 3},
+	}); !IsCode(err, CodeInvalid) {
+		t.Fatalf("group concurrency 3 > 2 err = %v, want %s", err, CodeInvalid)
+	}
+}
+
+func TestStreamingPresetChatGPTURLAndSaveCustomProbesNegativeTimeout(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+
+	// 1. Streaming preset configures chatgpt with official root URL (not /cdn-cgi/trace).
+	foundChatGPT := false
+	for _, preset := range TargetPresets() {
+		if preset.ID != "streaming" {
+			continue
+		}
+		for _, target := range preset.Targets {
+			if target.Service == "chatgpt" {
+				foundChatGPT = true
+				if target.URL != "https://chatgpt.com/" {
+					t.Fatalf("streaming chatgpt preset URL = %q, want %q", target.URL, "https://chatgpt.com/")
+				}
+			}
+		}
+	}
+	if !foundChatGPT {
+		t.Fatal("streaming preset missing chatgpt target")
+	}
+
+	// 2. SaveCustomProbes validates BEFORE normalizing so negative TimeoutSeconds is rejected.
+	_, err := env.ctrl.SaveCustomProbes(ctx, "root", []model.CustomProbe{{
+		ID:             "neg_timeout",
+		Name:           "Negative Timeout",
+		Enabled:        true,
+		URL:            "https://example.com/",
+		TimeoutSeconds: -5,
+		Full:           model.ProbeMatch{StatusCodes: []int{200}},
+	}})
+	if !IsCode(err, CodeInvalid) {
+		t.Fatalf("SaveCustomProbes with TimeoutSeconds=-5 err = %v, want %s", err, CodeInvalid)
+	}
+}
+
+func TestSubmitRuleWithOptionsExplicitEmptyFilterOverridesRuleFilter(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b1", model.BackendOnline)
+
+	rule, err := env.ctrl.SaveRule(ctx, "alice", RuleInput{
+		Name:     "JP-Only",
+		Filter:   model.Filter{Include: []string{"JP"}},
+		Items:    []string{engine.ItemTCPPing},
+		Backends: []string{"b1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	in := yamlInput()
+	emptyFilter := model.Filter{}
+	st, err := env.ctrl.SubmitRuleWithOptions(ctx, "alice", rule.ID, RuleSubmitRequest{
+		Input:  &in,
+		Filter: &emptyFilter,
+		Direct: true,
+	})
+	if err != nil {
+		t.Fatalf("SubmitRuleWithOptions with explicit empty filter: %v", err)
+	}
+	rec, err := env.ctrl.store.loadTask(st.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Task.FilteredNodes != 4 || !rec.Task.Filter.Empty() {
+		t.Fatalf("explicit empty filter was overwritten: filtered=%d filter=%+v", rec.Task.FilteredNodes, rec.Task.Filter)
+	}
+}

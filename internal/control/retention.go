@@ -317,6 +317,7 @@ func (c *Controller) buildTaskSnapshots(ctx context.Context, rec *taskRecord) (m
 		ActorID:   rec.Task.UserID,
 		GroupID:   rec.GroupID,
 		CreatedAt: rec.Task.CreatedAt,
+		SortBy:    rec.Params.SortBy,
 		ResultSet: model.ResultSet{
 			BackendNames:  status.BackendNames,
 			TaskID:        rec.Task.ID,

@@ -416,6 +416,7 @@ type TaskResult struct {
 	GroupID   string            `json:"group_id,omitempty"`
 	Ephemeral bool              `json:"ephemeral,omitempty"`
 	ExpiresAt *time.Time        `json:"expires_at,omitempty"`
+	SortBy    string            `json:"sort_by,omitempty"`
 	model.ResultSet
 	BackendRuns []BackendRun      `json:"backend_runs,omitempty"`
 	ScriptRuns  []model.ScriptRun `json:"script_runs,omitempty"`

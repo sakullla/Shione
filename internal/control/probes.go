@@ -116,10 +116,10 @@ func (c *Controller) SaveCustomProbes(ctx context.Context, actor string, probes 
 	if _, err := c.requireAdmin(actor); err != nil {
 		return nil, err
 	}
-	clean := normalizeCustomProbeSlice(probes)
-	if err := model.ValidateCustomProbes(clean); err != nil {
+	if err := model.ValidateCustomProbes(probes); err != nil {
 		return nil, requestError(CodeInvalid, "%s", err.Error())
 	}
+	clean := normalizeCustomProbeSlice(probes)
 	c.configMu.Lock()
 	defer c.configMu.Unlock()
 	if err := c.saveCustomProbesLocked(ctx, actor, "settings.probes", clean); err != nil {
@@ -395,6 +395,9 @@ func (c *Controller) TestCustomProbe(ctx context.Context, actor string, req Cust
 		if err != nil {
 			return engine.CustomProbeTestResult{}, err
 		}
+		if b.Kind == model.BackendMiaoSpeed {
+			return engine.CustomProbeTestResult{}, requestError(CodeInvalid, "MiaoSpeed backend %q does not support custom HTTP probe testing", b.Name)
+		}
 		if b.State == model.BackendOffline {
 			return engine.CustomProbeTestResult{}, requestError(CodeBackendOffline, "backend %q is offline", b.Name)
 		}
@@ -409,8 +412,8 @@ func (c *Controller) TestCustomProbe(ctx context.Context, actor string, req Cust
 	testCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	// If the administrator supplied a sample node, execute through the backend
-	// executor so proxy path + remote/agent execution can be verified live.
+	// If the administrator supplied a sample node, always execute through an
+	// eligible online backend executor rather than falling back to control-host fetch.
 	if req.Node != nil && strings.TrimSpace(req.Node.Value) != "" {
 		rep := c.runImport(testCtx, *req.Node, model.Filter{})
 		if len(rep.Nodes) == 0 {
@@ -422,10 +425,10 @@ func (c *Controller) TestCustomProbe(ctx context.Context, actor string, req Cust
 		}
 		node := rep.Nodes[0]
 		if !hasBackend {
-			// Pick the first online local/agent backend if none was named.
+			// Auto-select the first online eligible backend (local, agent, or remote).
 			if list, err := c.store.listBackends(); err == nil {
 				for _, b := range list {
-					if b.State == model.BackendOnline && (b.Kind == model.BackendLocal || b.Kind == model.BackendAgent) {
+					if b.State == model.BackendOnline && (b.Kind == model.BackendLocal || b.Kind == model.BackendAgent || b.Kind == model.BackendRemote) {
 						backend = b
 						hasBackend = true
 						break
@@ -433,9 +436,16 @@ func (c *Controller) TestCustomProbe(ctx context.Context, actor string, req Cust
 				}
 			}
 		}
-		if hasBackend {
-			return c.testCustomProbeViaBackend(testCtx, backend, probe, node)
+		if !hasBackend {
+			return engine.CustomProbeTestResult{}, requestError(CodeBackendOffline, "no online backend available to test probe through sample node")
 		}
+		return c.testCustomProbeViaBackend(testCtx, backend, probe, node)
+	}
+
+	// Without a sample node, direct control-host testing is only valid when no
+	// backend was selected or a local backend was explicitly selected.
+	if hasBackend && backend.Kind != model.BackendLocal {
+		return engine.CustomProbeTestResult{}, requestError(CodeInvalid, "testing custom probe on non-local backend %q requires a sample node", backend.Name)
 	}
 
 	return engine.TestCustomProbe(testCtx, probe, nil, nil)

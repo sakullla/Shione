@@ -491,8 +491,10 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 	unmetered := !managed && limit != nil && (limit.UploadBytes > 0 || limit.DownloadBytes > 0)
 	attempt := run.Attempt + 1
 	maxConcurrent := max(1, b.MaxConcurrentNodes)
-	if group.ID != "" && group.Policy.MaxConcurrency > 0 && group.Policy.MaxConcurrency < maxConcurrent {
-		maxConcurrent = group.Policy.MaxConcurrency
+	if group.ID != "" {
+		if groupLimit := effectiveGroupMaxConcurrency(group); groupLimit > 0 && groupLimit < maxConcurrent {
+			maxConcurrent = groupLimit
+		}
 	}
 	customProbes := frozenCustomProbes(c.loadedCustomProbesBestEffort(ctx), selection)
 	req := worker.ExecRequest{

@@ -68,7 +68,7 @@ func TargetPresets() []TargetPreset {
 				{Purpose: "service", Service: "netflix", URL: "https://www.netflix.com/title/81280792"},
 				{Purpose: "service", Service: "youtube", URL: "https://www.youtube.com/premium"},
 				{Purpose: "service", Service: "disney", URL: "https://www.disneyplus.com/"},
-				{Purpose: "service", Service: "chatgpt", URL: "https://chatgpt.com/cdn-cgi/trace"},
+				{Purpose: "service", Service: "chatgpt", URL: "https://chatgpt.com/"},
 				{Purpose: "service", Service: "openai", URL: "https://api.openai.com/v1/models"},
 				{Purpose: "service", Service: "claude", URL: "https://claude.ai/login"},
 				{Purpose: "service", Service: "copilot", URL: "https://copilot.microsoft.com/"},

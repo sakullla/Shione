@@ -172,15 +172,17 @@ func (c *Controller) checkConcurrency(ctx context.Context, g Group, params Param
 	if params.Concurrency <= 0 {
 		return nil
 	}
-	if g.ID != "" && g.Policy.MaxConcurrency > 0 && params.Concurrency > g.Policy.MaxConcurrency {
-		return &RequestError{
-			Code:    CodeInvalid,
-			Message: fmt.Sprintf("concurrency %d exceeds group policy limit %d", params.Concurrency, g.Policy.MaxConcurrency),
-			Details: ConcurrencyLimitExceeded{
-				Requested:      params.Concurrency,
-				MaxConcurrency: g.Policy.MaxConcurrency,
-				Source:         "group",
-			},
+	if g.ID != "" {
+		if groupLimit := effectiveGroupMaxConcurrency(g); groupLimit > 0 && params.Concurrency > groupLimit {
+			return &RequestError{
+				Code:    CodeInvalid,
+				Message: fmt.Sprintf("concurrency %d exceeds group policy limit %d", params.Concurrency, groupLimit),
+				Details: ConcurrencyLimitExceeded{
+					Requested:      params.Concurrency,
+					MaxConcurrency: groupLimit,
+					Source:         "group",
+				},
+			}
 		}
 	}
 	for _, id := range backendIDs {
