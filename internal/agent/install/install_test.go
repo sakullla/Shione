@@ -342,6 +342,9 @@ func TestInstallerInstallUpdateUninstall(t *testing.T) {
 	if strings.Contains(out, "good-code") {
 		t.Fatalf("installer printed the enrollment code\n%s", out)
 	}
+	if strings.Contains(strings.ToLower(out), "chromium") {
+		t.Fatalf("installer printed obsolete chromium warning\n%s", out)
+	}
 	unit := e.read(e.path("etc/systemd/system/shione-agent.service"))
 	for _, line := range []string{
 		"Restart=always", "RestartSec=5", "RestartPreventExitStatus=78",

@@ -86,18 +86,34 @@ func extractNetflixRegion(res FetchResult) string {
 	)
 }
 
+func netflixIsUnavailableBody(body string) bool {
+	lower := strings.ToLower(body)
+	return strings.Contains(lower, "netflix is not available") ||
+		strings.Contains(lower, "not available in your country") ||
+		strings.Contains(lower, "not available in your region") ||
+		strings.Contains(lower, "lost your way") ||
+		strings.Contains(lower, "page not found") ||
+		strings.Contains(lower, "title currently isn't available") ||
+		strings.Contains(lower, "oh no! this service is not available")
+}
+
+func netflixIsExplicitCountryDenial(body string) bool {
+	lower := strings.ToLower(body)
+	return strings.Contains(lower, "netflix is not available") ||
+		strings.Contains(lower, "not available in your country") ||
+		strings.Contains(lower, "not available in your region") ||
+		strings.Contains(lower, "oh no! this service is not available") ||
+		strings.Contains(lower, `"promotion_enabled":false`)
+}
+
 func netflixHasFullSignal(res FetchResult) bool {
 	if res.StatusCode != 200 {
 		return false
 	}
-	lower := strings.ToLower(res.Body)
-	if strings.Contains(lower, "netflix is not available") ||
-		strings.Contains(lower, "not available in your country") ||
-		strings.Contains(lower, "not available in your region") ||
-		strings.Contains(lower, "lost your way") ||
-		strings.Contains(lower, "page not found") {
+	if netflixIsUnavailableBody(res.Body) {
 		return false
 	}
+	lower := strings.ToLower(res.Body)
 	if strings.Contains(lower, "og:video") ||
 		strings.Contains(lower, "requestcountry") ||
 		strings.Contains(lower, `"countrycode"`) ||
@@ -133,19 +149,14 @@ func probeNetflix(ctx context.Context, r *run, m model.Measurement, u *url.URL, 
 		return recordConclusion(m, c)
 	}
 
-	lower := strings.ToLower(res.Body)
-	if strings.Contains(lower, "netflix is not available") ||
-		strings.Contains(lower, "not available in your country") ||
-		strings.Contains(lower, "not available in your region") ||
-		strings.Contains(lower, `"promotion_enabled":false`) {
+	if netflixIsExplicitCountryDenial(res.Body) {
 		c := serviceRestricted("地区受限", "http_probe_restricted")
 		c.region = region
 		return recordConclusion(m, c)
 	}
 
 	if official {
-		// Align with RegionRestrictionCheck: check og:video on two non-originals (81280792 & 70143836).
-		if res.StatusCode == 200 && strings.Contains(lower, "og:video") {
+		if netflixHasFullSignal(res) {
 			c := verified("完整解锁", "http_probe_full")
 			c.region = region
 			return recordConclusion(m, c)
@@ -156,7 +167,17 @@ func probeNetflix(ctx context.Context, r *run, m model.Measurement, u *url.URL, 
 				if region == "" {
 					region = extractNetflixRegion(res2)
 				}
-				if res2.StatusCode == 200 && strings.Contains(strings.ToLower(res2.Body), "og:video") {
+				if res2.StatusCode == 429 {
+					c := inconclusive("服务限流")
+					c.region = region
+					return recordConclusion(m, c)
+				}
+				if isCloudflareChallenge(res2) {
+					c := inconclusive("触发风控验证")
+					c.region = region
+					return recordConclusion(m, c)
+				}
+				if netflixHasFullSignal(res2) {
 					c := verified("完整解锁", "http_probe_full")
 					c.region = region
 					return recordConclusion(m, c)
@@ -166,32 +187,39 @@ func probeNetflix(ctx context.Context, r *run, m model.Measurement, u *url.URL, 
 		// Fallback to Originals title 80018499 to distinguish Originals Only vs Restricted.
 		if ctx.Err() == nil {
 			orig := serviceFetch(ctx, r, FetchRequest{URL: withPath(endpoint, "/title/80018499"), Header: cloneHeaderMap(headers)})
-			if orig.Err == nil && orig.NodeErr == nil {
-				if region == "" {
-					region = extractNetflixRegion(orig)
-				}
-				if orig.StatusCode == 429 {
-					c := inconclusive("服务限流")
-					c.region = region
-					return recordConclusion(m, c)
-				}
-				if orig.StatusCode == 200 && !reGenericGeoDenial.MatchString(orig.Body) {
-					c := partialUnlock("仅自制剧", "http_probe_originals", "仅自制")
-					c.region = region
-					return recordConclusion(m, c)
-				}
-				if orig.StatusCode == 403 || orig.StatusCode == 404 || reGenericGeoDenial.MatchString(orig.Body) {
-					c := serviceRestricted("地区受限", "http_probe_restricted")
-					c.region = region
-					return recordConclusion(m, c)
-				}
+			if orig.Err != nil || orig.NodeErr != nil {
+				return classifyServiceFetchError(m, orig)
 			}
-		}
-		if res.StatusCode == 200 && region != "" {
-			c := partialUnlock("仅自制剧", "http_probe_originals", "仅自制")
+			if region == "" {
+				region = extractNetflixRegion(orig)
+			}
+			if orig.StatusCode == 429 {
+				c := inconclusive("服务限流")
+				c.region = region
+				return recordConclusion(m, c)
+			}
+			if isCloudflareChallenge(orig) {
+				c := inconclusive("触发风控验证")
+				c.region = region
+				return recordConclusion(m, c)
+			}
+			if netflixIsExplicitCountryDenial(orig.Body) || orig.StatusCode == 403 || orig.StatusCode == 404 || netflixIsUnavailableBody(orig.Body) {
+				c := serviceRestricted("地区受限", "http_probe_restricted")
+				c.region = region
+				return recordConclusion(m, c)
+			}
+			if netflixHasFullSignal(orig) {
+				c := partialUnlock("仅自制剧", "http_probe_originals", "仅自制")
+				c.region = region
+				return recordConclusion(m, c)
+			}
+			c := inconclusive(fmt.Sprintf("未识别到 Netflix 响应特征 · HTTP %d", orig.StatusCode))
 			c.region = region
 			return recordConclusion(m, c)
 		}
+		c := inconclusive("服务响应超时")
+		c.status = model.StatusTimeout
+		return recordConclusion(m, c)
 	}
 
 	if netflixHasFullSignal(res) {
@@ -429,7 +457,31 @@ func probeChatGPT(ctx context.Context, r *run, m model.Measurement, u *url.URL, 
 	return recordConclusion(m, c)
 }
 
+func webHasChatGPTSignal(res FetchResult) bool {
+	if res.StatusCode == 302 || res.StatusCode == 307 {
+		loc := strings.ToLower(res.HeaderValue("Location"))
+		if strings.Contains(loc, "unsupported") || strings.Contains(loc, "unavailable") || strings.Contains(loc, "blocked") {
+			return false
+		}
+		return strings.Contains(loc, "chatgpt.com") || strings.Contains(loc, "openai.com") ||
+			strings.Contains(loc, "auth0") || strings.Contains(loc, "/auth/") || strings.Contains(loc, "/login")
+	}
+	if res.StatusCode == 200 || res.StatusCode == 401 {
+		lower := strings.ToLower(res.Body)
+		return strings.Contains(lower, "chatgpt") || strings.Contains(lower, "openai") ||
+			strings.Contains(lower, "oai") || strings.Contains(lower, "__next") ||
+			strings.Contains(lower, "unauthorized") || strings.Contains(lower, "detail")
+	}
+	return false
+}
+
 func judgeChatGPTOfficial(webRes, iosRes FetchResult, siteLoc string) conclusion {
+	if siteLoc != "" && unsupportedOpenAIRegions[siteLoc] {
+		c := serviceRestricted("地区受限", "http_probe_restricted")
+		c.region = siteLoc
+		c.siteRegion = siteLoc
+		return c
+	}
 	iosBody := iosRes.Body
 	if reOpenAIUnsupported.MatchString(webRes.Body) ||
 		reOpenAIUnsupported.MatchString(iosBody) ||
@@ -439,27 +491,39 @@ func judgeChatGPTOfficial(webRes, iosRes FetchResult, siteLoc string) conclusion
 		c.siteRegion = siteLoc
 		return c
 	}
-	if webRes.StatusCode == 429 {
+	if webRes.StatusCode == 429 || iosRes.StatusCode == 429 {
 		c := inconclusive("服务限流")
 		c.siteRegion = siteLoc
 		return c
 	}
-	disallowedISP := strings.Contains(iosBody, "cf_details") && (strings.Contains(iosBody, "(1)") || strings.Contains(iosBody, "(2)"))
-	if isCloudflareChallenge(webRes) {
+	if isCloudflareChallenge(webRes) || isCloudflareChallenge(iosRes) {
 		c := inconclusive("需要人机验证")
 		c.siteRegion = siteLoc
 		return c
 	}
-	webOK := webRes.StatusCode == 200 || webRes.StatusCode == 302 || webRes.StatusCode == 307 || webRes.StatusCode == 401
-	if webOK && disallowedISP {
-		c := partialUnlock("仅网页可用", "http_probe_partial", "仅网页")
+	webOK := webHasChatGPTSignal(webRes)
+	disallowedISP := iosRes.Err == nil && iosRes.NodeErr == nil &&
+		strings.Contains(iosBody, "cf_details") &&
+		(strings.Contains(iosBody, "(1)") || strings.Contains(iosBody, "(2)"))
+	if disallowedISP {
+		if webOK {
+			c := partialUnlock("仅网页可用", "http_probe_partial", "仅网页")
+			c.region = siteLoc
+			c.siteRegion = siteLoc
+			return c
+		}
+		c := serviceRestricted("ISP 受限", "http_probe_restricted")
 		c.region = siteLoc
 		c.siteRegion = siteLoc
 		return c
 	}
-	if disallowedISP {
-		c := serviceRestricted("ISP 受限", "http_probe_restricted")
-		c.region = siteLoc
+	if iosRes.Err != nil || iosRes.NodeErr != nil {
+		c := inconclusive("客户端接口探测未完成")
+		c.siteRegion = siteLoc
+		return c
+	}
+	if iosRes.StatusCode >= 500 || iosRes.StatusCode == 0 {
+		c := inconclusive(fmt.Sprintf("客户端接口异常 · HTTP %d", iosRes.StatusCode))
 		c.siteRegion = siteLoc
 		return c
 	}
@@ -471,6 +535,11 @@ func judgeChatGPTOfficial(webRes, iosRes FetchResult, siteLoc string) conclusion
 	}
 	if webRes.StatusCode == 403 {
 		c := inconclusive("触发风控或拒绝访问")
+		c.siteRegion = siteLoc
+		return c
+	}
+	if webRes.StatusCode == 200 || webRes.StatusCode == 401 {
+		c := inconclusive("未识别到 ChatGPT 响应特征")
 		c.siteRegion = siteLoc
 		return c
 	}

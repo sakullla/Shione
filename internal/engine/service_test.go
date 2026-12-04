@@ -322,3 +322,218 @@ func TestServiceTargetsAreDistinct(t *testing.T) {
 		}
 	}
 }
+
+func TestProbeNetflixOfficialHostBranches(t *testing.T) {
+	cases := []struct {
+		name       string
+		handler    func(FetchRequest) (FetchResult, error)
+		wantStatus model.MeasurementStatus
+		wantRegion string
+		wantEv     string
+	}{
+		{
+			name: "full_unlock_with_og_video",
+			handler: func(req FetchRequest) (FetchResult, error) {
+				if strings.Contains(req.URL, "/title/81280792") {
+					return FetchResult{StatusCode: 200, Body: `<meta property="og:video">netflix.reactContext={"models":{"geo":{"data":{"requestCountry":{"id":"US"}}}}}`}, nil
+				}
+				return FetchResult{StatusCode: 404}, nil
+			},
+			wantStatus: model.StatusSuccess, wantRegion: "US", wantEv: "http_probe_full",
+		},
+		{
+			name: "full_unlock_without_literal_og_video",
+			handler: func(req FetchRequest) (FetchResult, error) {
+				if strings.Contains(req.URL, "/title/81280792") {
+					return FetchResult{StatusCode: 200, Body: `<html>netflix.reactContext={"models":{"geo":{"data":{"requestCountry":{"id":"JP"}}}}} "videoId":81280792</html>`}, nil
+				}
+				return FetchResult{StatusCode: 404}, nil
+			},
+			wantStatus: model.StatusSuccess, wantRegion: "JP", wantEv: "http_probe_full",
+		},
+		{
+			name: "full_unlock_via_second_non_original",
+			handler: func(req FetchRequest) (FetchResult, error) {
+				if strings.Contains(req.URL, "/title/81280792") {
+					return FetchResult{StatusCode: 404}, nil
+				}
+				if strings.Contains(req.URL, "/title/70143836") {
+					return FetchResult{StatusCode: 200, Body: `<html>"countryCode":"SG" "videoId":70143836</html>`}, nil
+				}
+				return FetchResult{StatusCode: 404}, nil
+			},
+			wantStatus: model.StatusSuccess, wantRegion: "SG", wantEv: "http_probe_full",
+		},
+		{
+			name: "originals_only_partial",
+			handler: func(req FetchRequest) (FetchResult, error) {
+				if strings.Contains(req.URL, "/title/80018499") {
+					return FetchResult{StatusCode: 200, Body: `<html>netflix.reactContext={"models":{"geo":{"data":{"requestCountry":{"id":"TW"}}}}}</html>`}, nil
+				}
+				return FetchResult{StatusCode: 404}, nil
+			},
+			wantStatus: model.StatusPartial, wantRegion: "TW", wantEv: "http_probe_originals",
+		},
+		{
+			name: "originals_lost_your_way_is_restricted",
+			handler: func(req FetchRequest) (FetchResult, error) {
+				if strings.Contains(req.URL, "/title/80018499") {
+					return FetchResult{StatusCode: 200, Body: `<html>Lost your way? Sorry, we can't find that page. "countryCode":"HK"</html>`}, nil
+				}
+				return FetchResult{StatusCode: 404}, nil
+			},
+			wantStatus: model.StatusRestricted, wantRegion: "HK", wantEv: "http_probe_restricted",
+		},
+		{
+			name: "originals_cloudflare_challenge_is_unknown",
+			handler: func(req FetchRequest) (FetchResult, error) {
+				if strings.Contains(req.URL, "/title/80018499") {
+					return FetchResult{StatusCode: 403, Header: map[string]string{"Cf-Mitigated": "challenge"}, Body: "Just a moment"}, nil
+				}
+				return FetchResult{StatusCode: 404}, nil
+			},
+			wantStatus: model.StatusUnknown,
+		},
+		{
+			name: "originals_timeout_never_fakes_partial",
+			handler: func(req FetchRequest) (FetchResult, error) {
+				if strings.Contains(req.URL, "/title/80018499") {
+					return FetchResult{}, timeoutErr{}
+				}
+				return FetchResult{StatusCode: 200, Body: `<html>Lost your way "countryCode":"US"</html>`}, nil
+			},
+			wantStatus: model.StatusTimeout,
+		},
+		{
+			name: "originals_unrelated_200_never_fakes_partial",
+			handler: func(req FetchRequest) (FetchResult, error) {
+				if strings.Contains(req.URL, "/title/80018499") {
+					return FetchResult{StatusCode: 200, Body: `<html>captive portal</html>`}, nil
+				}
+				return FetchResult{StatusCode: 200, Body: `<html>Lost your way "countryCode":"US"</html>`}, nil
+			},
+			wantStatus: model.StatusUnknown,
+		},
+	}
+
+	path := socksPath(t, newTestSocks5(t), false)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := New(Config{
+				Targets: []Target{{Purpose: PurposeService, ItemID: ServiceNetflix, URL: "https://www.netflix.com/title/81280792"}},
+				Prober:  &fakeProber{handler: tc.handler},
+			}, nil)
+			m := runOne(t, eng, path, ServiceNetflix)
+			if m.Status != tc.wantStatus {
+				t.Fatalf("status = %s, want %s (msg=%q)", m.Status, tc.wantStatus, m.Message)
+			}
+			if tc.wantRegion != "" && m.ServiceRegion != tc.wantRegion {
+				t.Fatalf("region = %q, want %q", m.ServiceRegion, tc.wantRegion)
+			}
+			if tc.wantEv != "" && m.Evidence != tc.wantEv {
+				t.Fatalf("evidence = %q, want %q", m.Evidence, tc.wantEv)
+			}
+		})
+	}
+}
+
+func TestProbeChatGPTOfficialHostBranches(t *testing.T) {
+	cases := []struct {
+		name       string
+		webRes     FetchResult
+		iosRes     FetchResult
+		iosErr     error
+		traceLoc   string
+		wantStatus model.MeasurementStatus
+		wantRegion string
+		wantLabel  string
+	}{
+		{
+			name:       "full_unlock_us",
+			webRes:     FetchResult{StatusCode: 200, Body: `<html><title>ChatGPT</title></html>`},
+			iosRes:     FetchResult{StatusCode: 403, Body: `{"detail":"Not authenticated"}`},
+			traceLoc:   "US",
+			wantStatus: model.StatusSuccess, wantRegion: "US",
+		},
+		{
+			name:       "blocked_region_hk_rejected_even_with_200",
+			webRes:     FetchResult{StatusCode: 200, Body: `<html><title>ChatGPT</title></html>`},
+			iosRes:     FetchResult{StatusCode: 200, Body: `{"ok":true}`},
+			traceLoc:   "HK",
+			wantStatus: model.StatusRestricted, wantRegion: "HK",
+		},
+		{
+			name:       "blocked_region_cn_rejected_even_with_200",
+			webRes:     FetchResult{StatusCode: 200, Body: `<html><title>ChatGPT</title></html>`},
+			iosRes:     FetchResult{StatusCode: 200, Body: `{"ok":true}`},
+			traceLoc:   "CN",
+			wantStatus: model.StatusRestricted, wantRegion: "CN",
+		},
+		{
+			name:       "arbitrary_200_captive_portal_is_unknown",
+			webRes:     FetchResult{StatusCode: 200, Body: `<html>Welcome to Airport WiFi</html>`},
+			iosRes:     FetchResult{StatusCode: 200, Body: `<html>Welcome to Airport WiFi</html>`},
+			traceLoc:   "US",
+			wantStatus: model.StatusUnknown,
+		},
+		{
+			name:       "ios_transport_error_does_not_assume_full",
+			webRes:     FetchResult{StatusCode: 200, Body: `<html><title>ChatGPT</title></html>`},
+			iosRes:     FetchResult{},
+			iosErr:     errors.New("reset by peer"),
+			traceLoc:   "JP",
+			wantStatus: model.StatusUnknown,
+		},
+		{
+			name:       "ios_502_does_not_assume_full",
+			webRes:     FetchResult{StatusCode: 200, Body: `<html><title>ChatGPT</title></html>`},
+			iosRes:     FetchResult{StatusCode: 502, Body: "bad gateway"},
+			traceLoc:   "JP",
+			wantStatus: model.StatusUnknown,
+		},
+		{
+			name:       "cf_details_web_only_partial",
+			webRes:     FetchResult{StatusCode: 200, Body: `<html><title>ChatGPT</title></html>`},
+			iosRes:     FetchResult{StatusCode: 403, Body: `{"cf_details":"(1)"}`},
+			traceLoc:   "US",
+			wantStatus: model.StatusPartial, wantRegion: "US", wantLabel: "仅网页",
+		},
+		{
+			name:       "cf_details_with_blocked_web_is_restricted",
+			webRes:     FetchResult{StatusCode: 403, Body: `<html>Access denied</html>`},
+			iosRes:     FetchResult{StatusCode: 403, Body: `{"cf_details":"(2)"}`},
+			traceLoc:   "US",
+			wantStatus: model.StatusRestricted, wantRegion: "US",
+		},
+	}
+
+	path := socksPath(t, newTestSocks5(t), false)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prober := &fakeProber{handler: func(req FetchRequest) (FetchResult, error) {
+				switch {
+				case strings.Contains(req.URL, "/cdn-cgi/trace"):
+					return FetchResult{StatusCode: 200, Body: "fl=1\nh=chatgpt.com\nloc=" + tc.traceLoc + "\n"}, nil
+				case strings.Contains(req.URL, "ios.chat.openai.com"):
+					return tc.iosRes, tc.iosErr
+				default:
+					return tc.webRes, nil
+				}
+			}}
+			eng := New(Config{
+				Targets: []Target{{Purpose: PurposeService, ItemID: ServiceChatGPT, URL: "https://chatgpt.com/"}},
+				Prober:  prober,
+			}, nil)
+			m := runOne(t, eng, path, ServiceChatGPT)
+			if m.Status != tc.wantStatus {
+				t.Fatalf("status = %s, want %s (msg=%q)", m.Status, tc.wantStatus, m.Message)
+			}
+			if tc.wantRegion != "" && m.ServiceRegion != tc.wantRegion {
+				t.Fatalf("region = %q, want %q", m.ServiceRegion, tc.wantRegion)
+			}
+			if tc.wantLabel != "" && m.PartialLabel != tc.wantLabel {
+				t.Fatalf("partialLabel = %q, want %q", m.PartialLabel, tc.wantLabel)
+			}
+		})
+	}
+}

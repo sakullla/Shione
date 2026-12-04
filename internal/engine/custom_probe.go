@@ -64,10 +64,15 @@ func customProbeRequest(probe model.CustomProbe, baseURL string) FetchRequest {
 
 func (r *run) runCustomProbe(ctx context.Context, item model.TestItem, probe model.CustomProbe) model.Measurement {
 	m := r.base(item)
+	explicitTimeout := probe.TimeoutSeconds
 	probe = probe.Normalized()
 	req := customProbeRequest(probe, r.engine.Config.BaseURL)
-	// Respect smaller explicit SingleTimeout when tests set short timeouts.
-	if st := r.engine.serviceTimeout(); st > 0 && st < req.Timeout {
+	if explicitTimeout > 0 {
+		req.Timeout = time.Duration(explicitTimeout) * time.Second
+		if r.engine.Config.Timeout > 0 && r.engine.Config.Timeout < req.Timeout {
+			req.Timeout = r.engine.Config.Timeout
+		}
+	} else if st := r.engine.serviceTimeout(); st > 0 {
 		req.Timeout = st
 	}
 	res := serviceFetch(ctx, r, req)
@@ -195,9 +200,24 @@ func evaluateCustomProbe(probe model.CustomProbe, res FetchResult) (conclusion, 
 	return c, "none"
 }
 
+// matchProbeTier evaluates one tier where topURLRegex (RestrictedURLRegex /
+// FullURLRegex / PartialURLRegex) acts as an OR alternative to ProbeMatch m,
+// while non-empty fields inside m (including m.URLRegex) are logically ANDed.
 func matchProbeTier(m model.ProbeMatch, topURLRegex string, res FetchResult, headerBlob string) bool {
-	topURLRegex = strings.TrimSpace(topURLRegex)
-	if m.Empty() && topURLRegex == "" {
+	if !m.Empty() && matchProbeCondition(m, res, headerBlob) {
+		return true
+	}
+	if pattern := strings.TrimSpace(topURLRegex); pattern != "" {
+		re, err := regexp.Compile(pattern)
+		if err == nil && re.MatchString(res.FinalURL) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchProbeCondition(m model.ProbeMatch, res FetchResult, headerBlob string) bool {
+	if m.Empty() {
 		return false
 	}
 	if len(m.StatusCodes) > 0 {
@@ -226,12 +246,6 @@ func matchProbeTier(m model.ProbeMatch, topURLRegex string, res FetchResult, hea
 	}
 	if pattern := strings.TrimSpace(m.URLRegex); pattern != "" {
 		re, err := regexp.Compile(pattern)
-		if err != nil || !re.MatchString(res.FinalURL) {
-			return false
-		}
-	}
-	if topURLRegex != "" {
-		re, err := regexp.Compile(topURLRegex)
 		if err != nil || !re.MatchString(res.FinalURL) {
 			return false
 		}

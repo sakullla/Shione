@@ -205,15 +205,6 @@ ensure_user() {
 	CREATED_USER=1
 }
 
-chromium_hint() {
-	for browser in chromium chromium-browser google-chrome google-chrome-stable; do
-		if have "$browser"; then
-			return 0
-		fi
-	done
-	warn "未检测到 chromium，浏览器类服务检测不可用（其他检测不受影响）。需要时安装 chromium（如 apt install chromium）后执行 systemctl restart $SERVICE。"
-}
-
 write_unit() {
 	mkdir -p "$(dirname "$UNIT")"
 	cat >"$UNIT.tmp" <<EOF
@@ -376,7 +367,6 @@ do_install() {
 		rm -f "$BACKUP"
 	fi
 
-	chromium_hint
 	if [ "$UPDATE" = 1 ]; then
 		log "已更新程序并重启 $SERVICE 服务。"
 	else

@@ -200,7 +200,12 @@ func normalizeCustomProbes(in []model.CustomProbe) []model.CustomProbe {
 	}
 	out := make([]model.CustomProbe, 0, len(in))
 	for _, p := range in {
-		out = append(out, p.Normalized())
+		rawTimeout := p.TimeoutSeconds
+		norm := p.Normalized()
+		if rawTimeout <= 0 {
+			norm.TimeoutSeconds = 0
+		}
+		out = append(out, norm)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Order != out[j].Order {
