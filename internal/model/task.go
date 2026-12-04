@@ -1,6 +1,8 @@
 package model
 
 import (
+	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -48,19 +50,75 @@ type InputSpec struct {
 	FileName string    `json:"file_name,omitempty"`
 }
 
-// Filter implements the R1 name include/exclude filter. Matching is a case
-// insensitive substring test. An empty include list keeps every node; any
-// exclude match always drops the node.
+// Filter implements node filtering by substring, regex and protocol.
+// Substring matching is case-insensitive; an empty include list keeps every
+// node, and any exclude match always drops the node. Protocols restricts the
+// node's proxy protocol when non-empty.
 type Filter struct {
-	Include []string `json:"include,omitempty"`
-	Exclude []string `json:"exclude,omitempty"`
+	Include      []string `json:"include,omitempty"`
+	Exclude      []string `json:"exclude,omitempty"`
+	IncludeRegex string   `json:"include_regex,omitempty"`
+	ExcludeRegex string   `json:"exclude_regex,omitempty"`
+	Protocols    []string `json:"protocols,omitempty"`
 }
 
-// Empty reports whether the filter would keep every name.
-func (f Filter) Empty() bool { return len(f.Include) == 0 && len(f.Exclude) == 0 }
+// Empty reports whether the filter would keep every node.
+func (f Filter) Empty() bool {
+	return len(f.Include) == 0 &&
+		len(f.Exclude) == 0 &&
+		strings.TrimSpace(f.IncludeRegex) == "" &&
+		strings.TrimSpace(f.ExcludeRegex) == "" &&
+		len(f.Protocols) == 0
+}
 
-// Match reports whether name passes the filter.
+// Validate verifies that any configured regular expressions compile cleanly.
+func (f Filter) Validate() error {
+	if inc := strings.TrimSpace(f.IncludeRegex); inc != "" {
+		if _, err := regexp.Compile(inc); err != nil {
+			return fmt.Errorf("include_regex: %w", err)
+		}
+	}
+	if exc := strings.TrimSpace(f.ExcludeRegex); exc != "" {
+		if _, err := regexp.Compile(exc); err != nil {
+			return fmt.Errorf("exclude_regex: %w", err)
+		}
+	}
+	return nil
+}
+
+// Match reports whether name passes the name portion of the filter.
 func (f Filter) Match(name string) bool {
+	return f.matchName(name)
+}
+
+// MatchNode reports whether a node with the given name and protocol passes the filter.
+func (f Filter) MatchNode(name, protocol string) bool {
+	if !f.matchProtocol(protocol) {
+		return false
+	}
+	return f.matchName(name)
+}
+
+func (f Filter) matchProtocol(protocol string) bool {
+	if len(f.Protocols) == 0 {
+		return true
+	}
+	wantAny := false
+	got := normalizeProtocolName(protocol)
+	for _, raw := range f.Protocols {
+		p := normalizeProtocolName(raw)
+		if p == "" {
+			continue
+		}
+		wantAny = true
+		if got != "" && got == p {
+			return true
+		}
+	}
+	return !wantAny
+}
+
+func (f Filter) matchName(name string) bool {
 	lower := strings.ToLower(name)
 	if len(f.Include) > 0 {
 		found := false
@@ -75,13 +133,41 @@ func (f Filter) Match(name string) bool {
 			return false
 		}
 	}
+	if inc := strings.TrimSpace(f.IncludeRegex); inc != "" {
+		re, err := regexp.Compile(inc)
+		if err != nil || !re.MatchString(name) {
+			return false
+		}
+	}
 	for _, deny := range f.Exclude {
 		deny = strings.ToLower(strings.TrimSpace(deny))
 		if deny != "" && strings.Contains(lower, deny) {
 			return false
 		}
 	}
+	if exc := strings.TrimSpace(f.ExcludeRegex); exc != "" {
+		re, err := regexp.Compile(exc)
+		if err != nil || re.MatchString(name) {
+			return false
+		}
+	}
 	return true
+}
+
+func normalizeProtocolName(raw string) string {
+	p := strings.ToLower(strings.TrimSpace(raw))
+	switch p {
+	case "shadowsocks":
+		return "ss"
+	case "hy2":
+		return "hysteria2"
+	case "hy":
+		return "hysteria"
+	case "wg":
+		return "wireguard"
+	default:
+		return p
+	}
 }
 
 // Task is the immutable submission snapshot plus mutable lifecycle fields.

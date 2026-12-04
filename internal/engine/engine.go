@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -59,6 +60,8 @@ type Config struct {
 	Node NodePath
 	// Targets are the administrator-configured detection targets.
 	Targets []Target
+	// CustomProbes are administrator-defined HTTP service unlock probes.
+	CustomProbes []model.CustomProbe
 	// Prober executes service and echo HTTP logic. Defaults to the native
 	// prober; tests inject a fake.
 	Prober Prober
@@ -71,6 +74,7 @@ type Config struct {
 
 	LatencySamples  int
 	SingleTimeout   time.Duration
+	ServiceTimeout  time.Duration
 	Timeout         time.Duration
 	DownloadSeconds int
 	UploadSeconds   int
@@ -123,18 +127,29 @@ type Engine struct {
 	Config  Config
 	Scripts []model.Script
 
-	registry map[string]scriptEntry
+	registry     map[string]scriptEntry
+	customProbes map[string]model.CustomProbe
 }
 
 // New creates an Engine. Scripts are offered only when Enabled is true;
 // disabled scripts are never executed. A script that fails to load is still
 // registered so a selection of it reports the load error against the script.
 func New(cfg Config, scripts []model.Script) *Engine {
+	rawSingleTimeout := cfg.SingleTimeout
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = DefaultTimeout
 	}
 	if cfg.SingleTimeout <= 0 {
 		cfg.SingleTimeout = DefaultSingleTimeout
+	}
+	if cfg.ServiceTimeout <= 0 {
+		if rawSingleTimeout > 0 && rawSingleTimeout < DefaultSingleTimeout {
+			cfg.ServiceTimeout = rawSingleTimeout
+		} else if cfg.SingleTimeout > DefaultServiceTimeout {
+			cfg.ServiceTimeout = cfg.SingleTimeout
+		} else {
+			cfg.ServiceTimeout = DefaultServiceTimeout
+		}
 	}
 	if cfg.LatencySamples <= 0 {
 		cfg.LatencySamples = DefaultLatencySamples
@@ -157,7 +172,18 @@ func New(cfg Config, scripts []model.Script) *Engine {
 	if cfg.Prober == nil {
 		cfg.Prober = &serviceProbe{}
 	}
-	e := &Engine{Config: cfg, Scripts: copyScripts(scripts), registry: map[string]scriptEntry{}}
+	cfg.CustomProbes = normalizeCustomProbes(cfg.CustomProbes)
+	e := &Engine{
+		Config:       cfg,
+		Scripts:      copyScripts(scripts),
+		registry:     map[string]scriptEntry{},
+		customProbes: map[string]model.CustomProbe{},
+	}
+	for _, probe := range cfg.CustomProbes {
+		if itemID := probe.ItemID(); itemID != "" {
+			e.customProbes[itemID] = probe
+		}
+	}
 	for _, script := range scripts {
 		entry, err := compileScript(script)
 		if err != nil {
@@ -166,6 +192,38 @@ func New(cfg Config, scripts []model.Script) *Engine {
 		e.registry[script.ID] = entry
 	}
 	return e
+}
+
+func normalizeCustomProbes(in []model.CustomProbe) []model.CustomProbe {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]model.CustomProbe, 0, len(in))
+	for _, p := range in {
+		out = append(out, p.Normalized())
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Order != out[j].Order {
+			return out[i].Order < out[j].Order
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+func (e *Engine) serviceTimeout() time.Duration {
+	if e.Config.ServiceTimeout > 0 {
+		return e.Config.ServiceTimeout
+	}
+	if e.Config.SingleTimeout > 0 {
+		return e.Config.SingleTimeout
+	}
+	return DefaultServiceTimeout
+}
+
+func (e *Engine) customProbeByItem(itemID string) (model.CustomProbe, bool) {
+	p, ok := e.customProbes[itemID]
+	return p, ok
 }
 
 func copyScripts(in []model.Script) []model.Script {
@@ -300,12 +358,24 @@ func (r *run) items() []model.TestItem {
 		}
 		if item.ScriptID == "" {
 			// Resolve a selection snapshot that only carries the item ID to
-			// the registered script implementing it.
+			// the registered script or custom probe implementing it.
 			if script, found := r.engine.scriptByItem(id); found {
 				item.ScriptID = script.ID
 				item.Kind = model.MetricScript
 				item.Unit = model.UnitText
 				item.Enabled = script.Enabled
+			} else if probe, found := r.engine.customProbeByItem(id); found {
+				if item.Label == "" {
+					item.Label = probe.Name
+				}
+				if item.Kind == "" {
+					item.Kind = model.MetricService
+				}
+				if item.Unit == "" {
+					item.Unit = model.UnitText
+				}
+				item.Category = CategoryService
+				item.Enabled = item.Enabled && probe.Enabled
 			}
 		}
 		items = append(items, item)
@@ -393,10 +463,16 @@ func (r *run) runItem(parent context.Context, item model.TestItem) (m model.Meas
 	return m
 }
 
-// dispatch routes an item to its detector or script.
+// dispatch routes an item to its detector, custom probe or script.
 func (r *run) dispatch(ctx context.Context, item model.TestItem) model.Measurement {
 	if item.ScriptID != "" {
 		return r.runScript(ctx, item)
+	}
+	if probe, ok := r.engine.customProbeByItem(item.ID); ok {
+		if !item.Enabled || !probe.Enabled {
+			return fail(r.base(item), model.OwnerInput, "item is disabled on this backend")
+		}
+		return r.runCustomProbe(ctx, item, probe)
 	}
 	handler := nativeHandlers[item.ID]
 	if handler == nil {

@@ -1,0 +1,1160 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/model"
+)
+
+var (
+	reNetflixURLRegion     = regexp.MustCompile(`(?i)/([a-z]{2})(?:-[a-z]{2})?/title/`)
+	reNetflixRequestCC     = regexp.MustCompile(`"requestCountry"\s*:\s*\{[^}]*"id"\s*:\s*"([A-Za-z]{2})"`)
+	reJSONCountryCode      = regexp.MustCompile(`(?i)"countryCode"\s*:\s*"([A-Za-z]{2})"`)
+	reJSONCountry          = regexp.MustCompile(`(?i)"country"\s*:\s*"([A-Za-z]{2})"`)
+	reJSONLocaleCountry    = regexp.MustCompile(`(?i)"locale"\s*:\s*"[a-z]{2}[-_]([A-Za-z]{2})"`)
+	reYouTubeGL            = regexp.MustCompile(`"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Za-z]{2})"`)
+	reYouTubeShortGL       = regexp.MustCompile(`"GL"\s*:\s*"([A-Za-z]{2})"`)
+	reDisneyURLRegion      = regexp.MustCompile(`(?i)/[a-z]{2}-([a-z]{2})(?:/|$|\?)`)
+	reHTMLAttrLangCountry  = regexp.MustCompile(`(?i)<html[^>]+lang="[a-z]{2}-([A-Za-z]{2})"`)
+	reSpotifyGeoCountry    = regexp.MustCompile(`"geoCountry"\s*:\s*"([A-Za-z]{2})"`)
+	reSpotifyMarket        = regexp.MustCompile(`(?i)"(?:market|geoCountryMarket)"\s*:\s*"([A-Za-z]{2})"`)
+	reSpotifyURLIntl       = regexp.MustCompile(`(?i)/intl-([a-z]{2})(?:/|$)`)
+	reTikTokCookie         = regexp.MustCompile(`(?mi)(?:^|;[ ]*)TTRegionCode=([A-Za-z]{2})(?:;|$)`)
+	reTikTokStoreRegion    = regexp.MustCompile(`(?i)"store_region"\s*:\s*"([A-Za-z]{2})"`)
+	reTikTokBodyRegion     = regexp.MustCompile(`(?i)"(?:region|ttRegionCode)"\s*:\s*"([A-Za-z]{2})"`)
+	reCopilotRevIpCC       = regexp.MustCompile(`(?i)RevIpCC\s*:\s*"([A-Za-z]{2})"`)
+	reCopilotMarket        = regexp.MustCompile(`(?i)(?:mkt=[a-z]{2}-|cc=|"market"\s*:\s*"[a-z]{2}-)([A-Za-z]{2})`)
+	reViuURLRegion         = regexp.MustCompile(`(?i)/ott/([a-z]{2})(?:/|$)`)
+	reViuAreaID            = regexp.MustCompile(`(?i)"area_id"\s*:\s*"?([A-Za-z]{2})"?`)
+	reOpenAIUnsupported    = regexp.MustCompile(`(?i)unsupported_country_region_territory|openai'?s services are not available in your country|country_not_supported`)
+	reGenericGeoDenial     = regexp.MustCompile(`(?i)not available in your (?:country|region|location)|unavailable in your (?:country|region|location)|geo[_-]?block`)
+)
+
+const youtubeConsentCookie = "YSC=BiCUU3-5Gdk; CONSENT=YES+cb.20220301-11-p0.en+FX+700; GPS=1; VISITOR_INFO1_LIVE=4VwPMkB7W5A; PREF=tz=Asia.Shanghai"
+
+// unsupportedOpenAIRegions lists regions where OpenAI/ChatGPT is policy-blocked
+// when only cdn-cgi/trace is available.
+var unsupportedOpenAIRegions = map[string]bool{
+	"AF": true, "BY": true, "CN": true, "CU": true, "HK": true,
+	"IR": true, "KP": true, "MO": true, "RU": true, "SY": true, "VE": true,
+}
+
+func isOfficialHost(host string, allowed ...string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	for _, a := range allowed {
+		if h == a || strings.HasSuffix(h, "."+a) {
+			return true
+		}
+	}
+	return false
+}
+
+func firstSubmatch(re *regexp.Regexp, s string) string {
+	if m := re.FindStringSubmatch(s); len(m) >= 2 {
+		return countryCode(m[1])
+	}
+	return ""
+}
+
+func firstNonEmptyCC(vals ...string) string {
+	for _, v := range vals {
+		if cc := countryCode(v); cc != "" {
+			return cc
+		}
+	}
+	return ""
+}
+
+// --- 1. Netflix ---
+
+func extractNetflixRegion(res FetchResult) string {
+	return firstNonEmptyCC(
+		firstSubmatch(reNetflixRequestCC, res.Body),
+		firstSubmatch(reJSONCountryCode, res.Body),
+		firstSubmatch(reJSONCountry, res.Body),
+		firstSubmatch(reNetflixURLRegion, res.FinalURL),
+		firstSubmatch(reNetflixURLRegion, res.HeaderValue("Location")),
+		firstSubmatch(reJSONLocaleCountry, res.Body),
+	)
+}
+
+func netflixHasFullSignal(res FetchResult) bool {
+	if res.StatusCode != 200 {
+		return false
+	}
+	lower := strings.ToLower(res.Body)
+	if strings.Contains(lower, "netflix is not available") ||
+		strings.Contains(lower, "not available in your country") ||
+		strings.Contains(lower, "not available in your region") ||
+		strings.Contains(lower, "lost your way") ||
+		strings.Contains(lower, "page not found") {
+		return false
+	}
+	if strings.Contains(lower, "og:video") ||
+		strings.Contains(lower, "requestcountry") ||
+		strings.Contains(lower, `"countrycode"`) ||
+		strings.Contains(lower, `"videoid"`) ||
+		strings.Contains(lower, "netflix.reactcontext") ||
+		strings.Contains(lower, `"promotion_enabled":true`) {
+		return true
+	}
+	return false
+}
+
+func probeNetflix(ctx context.Context, r *run, m model.Measurement, u *url.URL, endpoint string, headers map[string]string) model.Measurement {
+	official := isOfficialHost(u.Hostname(), "netflix.com")
+	primaryURL := endpoint
+	if official && (u.Path == "" || u.Path == "/" || strings.HasSuffix(u.Path, "/title/80018499")) {
+		primaryURL = withPath(endpoint, "/title/81280792")
+	}
+
+	res := serviceFetch(ctx, r, FetchRequest{URL: primaryURL, Header: cloneHeaderMap(headers)})
+	if res.Err != nil || res.NodeErr != nil {
+		return classifyServiceFetchError(m, res)
+	}
+	region := extractNetflixRegion(res)
+
+	if res.StatusCode == 429 {
+		c := inconclusive("服务限流")
+		c.region = region
+		return recordConclusion(m, c)
+	}
+	if isCloudflareChallenge(res) {
+		c := inconclusive("触发风控验证")
+		c.region = region
+		return recordConclusion(m, c)
+	}
+
+	lower := strings.ToLower(res.Body)
+	if strings.Contains(lower, "netflix is not available") ||
+		strings.Contains(lower, "not available in your country") ||
+		strings.Contains(lower, "not available in your region") ||
+		strings.Contains(lower, `"promotion_enabled":false`) {
+		c := serviceRestricted("地区受限", "http_probe_restricted")
+		c.region = region
+		return recordConclusion(m, c)
+	}
+
+	if official {
+		// Align with RegionRestrictionCheck: check og:video on two non-originals (81280792 & 70143836).
+		if res.StatusCode == 200 && strings.Contains(lower, "og:video") {
+			c := verified("完整解锁", "http_probe_full")
+			c.region = region
+			return recordConclusion(m, c)
+		}
+		if ctx.Err() == nil {
+			res2 := serviceFetch(ctx, r, FetchRequest{URL: withPath(endpoint, "/title/70143836"), Header: cloneHeaderMap(headers)})
+			if res2.Err == nil && res2.NodeErr == nil {
+				if region == "" {
+					region = extractNetflixRegion(res2)
+				}
+				if res2.StatusCode == 200 && strings.Contains(strings.ToLower(res2.Body), "og:video") {
+					c := verified("完整解锁", "http_probe_full")
+					c.region = region
+					return recordConclusion(m, c)
+				}
+			}
+		}
+		// Fallback to Originals title 80018499 to distinguish Originals Only vs Restricted.
+		if ctx.Err() == nil {
+			orig := serviceFetch(ctx, r, FetchRequest{URL: withPath(endpoint, "/title/80018499"), Header: cloneHeaderMap(headers)})
+			if orig.Err == nil && orig.NodeErr == nil {
+				if region == "" {
+					region = extractNetflixRegion(orig)
+				}
+				if orig.StatusCode == 429 {
+					c := inconclusive("服务限流")
+					c.region = region
+					return recordConclusion(m, c)
+				}
+				if orig.StatusCode == 200 && !reGenericGeoDenial.MatchString(orig.Body) {
+					c := partialUnlock("仅自制剧", "http_probe_originals", "仅自制")
+					c.region = region
+					return recordConclusion(m, c)
+				}
+				if orig.StatusCode == 403 || orig.StatusCode == 404 || reGenericGeoDenial.MatchString(orig.Body) {
+					c := serviceRestricted("地区受限", "http_probe_restricted")
+					c.region = region
+					return recordConclusion(m, c)
+				}
+			}
+		}
+		if res.StatusCode == 200 && region != "" {
+			c := partialUnlock("仅自制剧", "http_probe_originals", "仅自制")
+			c.region = region
+			return recordConclusion(m, c)
+		}
+	}
+
+	if netflixHasFullSignal(res) {
+		c := verified("完整解锁", "http_probe_full")
+		c.region = region
+		return recordConclusion(m, c)
+	}
+
+	if res.StatusCode == 404 || res.StatusCode == 403 {
+		origURL := withPath(endpoint, "/title/80018499")
+		if origURL != primaryURL && ctx.Err() == nil {
+			orig := serviceFetch(ctx, r, FetchRequest{URL: origURL, Header: cloneHeaderMap(headers)})
+			if orig.Err == nil && orig.NodeErr == nil {
+				if region == "" {
+					region = extractNetflixRegion(orig)
+				}
+				if orig.StatusCode == 429 {
+					c := inconclusive("服务限流")
+					c.region = region
+					return recordConclusion(m, c)
+				}
+				if orig.StatusCode == 200 && (netflixHasFullSignal(orig) || strings.Contains(strings.ToLower(orig.Body), "netflix") || region != "") {
+					c := partialUnlock("仅自制剧", "http_probe_originals", "仅自制")
+					c.region = region
+					return recordConclusion(m, c)
+				}
+				if orig.StatusCode == 403 || orig.StatusCode == 404 || reGenericGeoDenial.MatchString(orig.Body) {
+					c := serviceRestricted("地区受限", "http_probe_restricted")
+					c.region = region
+					return recordConclusion(m, c)
+				}
+			}
+		}
+		c := serviceRestricted("地区受限", "http_probe_restricted")
+		c.region = region
+		return recordConclusion(m, c)
+	}
+
+	if res.StatusCode >= 200 && res.StatusCode < 300 {
+		c := inconclusive("未识别到 Netflix 响应特征")
+		c.region = region
+		return recordConclusion(m, c)
+	}
+	c := inconclusive(fmt.Sprintf("未识别状态 · HTTP %d", res.StatusCode))
+	c.region = region
+	return recordConclusion(m, c)
+}
+
+// --- 2. YouTube ---
+
+func probeYouTube(ctx context.Context, r *run, m model.Measurement, u *url.URL, endpoint string, headers map[string]string) model.Measurement {
+	hdr := cloneHeaderMap(headers)
+	if !hasHeaderKey(hdr, "Accept-Language") {
+		hdr["Accept-Language"] = "en"
+	}
+	if isOfficialHost(u.Hostname(), "youtube.com") && !hasHeaderKey(hdr, "Cookie") {
+		hdr["Cookie"] = youtubeConsentCookie
+	}
+	res := serviceFetch(ctx, r, FetchRequest{URL: endpoint, Header: hdr})
+	if res.Err != nil || res.NodeErr != nil {
+		return classifyServiceFetchError(m, res)
+	}
+	return recordConclusion(m, judgeYouTube(res))
+}
+
+func judgeYouTube(res FetchResult) conclusion {
+	region := firstNonEmptyCC(
+		firstSubmatch(reYouTubeGL, res.Body),
+		firstSubmatch(reJSONCountryCode, res.Body),
+		firstSubmatch(reYouTubeShortGL, res.Body),
+	)
+	if res.StatusCode == 429 {
+		c := inconclusive("服务限流")
+		c.region = region
+		return c
+	}
+	if isCloudflareChallenge(res) || strings.Contains(strings.ToLower(res.FinalURL), "/sorry/index") {
+		c := inconclusive("需要人机验证")
+		c.region = region
+		return c
+	}
+	lower := strings.ToLower(res.Body)
+	if strings.Contains(lower, "www.google.cn") {
+		c := serviceRestricted("地区受限", "http_probe_restricted")
+		c.region = "CN"
+		return c
+	}
+	if strings.Contains(lower, "youtube premium is not available in your country") ||
+		strings.Contains(lower, "premium is not available in your country") ||
+		strings.Contains(lower, "this video is not available in your country") ||
+		reGenericGeoDenial.MatchString(res.Body) {
+		c := serviceRestricted("地区受限", "http_probe_restricted")
+		c.region = region
+		return c
+	}
+	if res.StatusCode >= 200 && res.StatusCode < 300 {
+		if strings.Contains(res.Body, "purchaseButtonOverride") ||
+			strings.Contains(lower, "start trial") ||
+			region != "" ||
+			strings.Contains(lower, "youtube premium") ||
+			strings.Contains(lower, "innertube_context_gl") {
+			c := verified("完整解锁", "http_probe_full")
+			c.region = region
+			return c
+		}
+		return inconclusive("未识别到 YouTube 页面特征")
+	}
+	if res.StatusCode == 403 || res.StatusCode == 451 {
+		return inconclusive("触发风控或拒绝访问")
+	}
+	return inconclusive(fmt.Sprintf("未识别状态 · HTTP %d", res.StatusCode))
+}
+
+// --- 3. Disney+ ---
+
+func probeDisney(ctx context.Context, r *run, m model.Measurement, u *url.URL, endpoint string, headers map[string]string) model.Measurement {
+	res := serviceFetch(ctx, r, FetchRequest{URL: endpoint, Header: cloneHeaderMap(headers)})
+	if res.Err != nil || res.NodeErr != nil {
+		return classifyServiceFetchError(m, res)
+	}
+	return recordConclusion(m, judgeDisney(res))
+}
+
+func judgeDisney(res FetchResult) conclusion {
+	var data struct {
+		Country             string `json:"country"`
+		CountryCode         string `json:"countryCode"`
+		InServiceArea       *bool  `json:"inServiceArea"`
+		InSupportedLocation *bool  `json:"inSupportedLocation"`
+	}
+	_ = json.Unmarshal([]byte(res.Body), &data)
+
+	region := firstNonEmptyCC(
+		data.CountryCode,
+		data.Country,
+		firstSubmatch(reJSONCountryCode, res.Body),
+		firstSubmatch(reJSONCountry, res.Body),
+		firstSubmatch(reJSONLocaleCountry, res.Body),
+		firstSubmatch(reHTMLAttrLangCountry, res.Body),
+		firstSubmatch(reDisneyURLRegion, res.FinalURL),
+		firstSubmatch(reDisneyURLRegion, res.HeaderValue("Location")),
+	)
+
+	if res.StatusCode == 429 {
+		c := inconclusive("服务限流")
+		c.region = region
+		return c
+	}
+	if isCloudflareChallenge(res) {
+		c := inconclusive("触发风控验证")
+		c.region = region
+		return c
+	}
+
+	lowerURL := strings.ToLower(res.FinalURL + " " + res.HeaderValue("Location"))
+	lowerBody := strings.ToLower(res.Body)
+	if strings.Contains(lowerURL, "/unavailable") ||
+		strings.Contains(lowerURL, "unavailable") ||
+		(data.InServiceArea != nil && !*data.InServiceArea) ||
+		(data.InSupportedLocation != nil && !*data.InSupportedLocation) ||
+		strings.Contains(lowerBody, "forbidden-location") ||
+		strings.Contains(lowerBody, "sorry, disney+ is not available") ||
+		strings.Contains(lowerBody, "disney+ is not available") ||
+		reGenericGeoDenial.MatchString(res.Body) {
+		c := serviceRestricted("地区受限", "http_probe_restricted")
+		c.region = region
+		return c
+	}
+
+	if res.StatusCode >= 200 && res.StatusCode < 300 {
+		if (data.InServiceArea != nil && *data.InServiceArea) ||
+			(data.InSupportedLocation != nil && *data.InSupportedLocation) ||
+			strings.Contains(lowerBody, "disneyplus") ||
+			strings.Contains(lowerBody, "disney+") ||
+			strings.Contains(lowerBody, "bamgrid") ||
+			(region != "" && strings.Contains(lowerBody, "disney")) {
+			c := verified("完整解锁", "http_probe_full")
+			c.region = region
+			return c
+		}
+		c := inconclusive("未识别到 Disney+ 状态特征")
+		c.region = region
+		return c
+	}
+	if res.StatusCode == 403 || res.StatusCode == 451 {
+		c := inconclusive("触发风控或拒绝访问")
+		c.region = region
+		return c
+	}
+	c := inconclusive(fmt.Sprintf("未识别状态 · HTTP %d", res.StatusCode))
+	c.region = region
+	return c
+}
+
+// --- 4. ChatGPT ---
+
+func fetchTraceSiteRegion(ctx context.Context, r *run, traceURL string) string {
+	timeout := 3 * time.Second
+	if st := r.engine.serviceTimeout(); st < timeout {
+		timeout = st
+	}
+	trace := serviceFetch(ctx, r, FetchRequest{URL: traceURL, Timeout: timeout, MaxBytes: 4096, NoRedirect: true})
+	if trace.Err == nil && trace.NodeErr == nil && trace.StatusCode == 200 {
+		loc, _ := parseTraceLoc(trace.Body)
+		return loc
+	}
+	return ""
+}
+
+func probeChatGPT(ctx context.Context, r *run, m model.Measurement, u *url.URL, endpoint string, headers map[string]string) model.Measurement {
+	official := isOfficialHost(u.Hostname(), "chatgpt.com", "chat.openai.com")
+	if official && !strings.HasSuffix(u.Path, "/cdn-cgi/trace") {
+		webRes := serviceFetch(ctx, r, FetchRequest{URL: endpoint, Header: cloneHeaderMap(headers)})
+		if webRes.Err != nil || webRes.NodeErr != nil {
+			return classifyServiceFetchError(m, webRes)
+		}
+		siteLoc := fetchTraceSiteRegion(ctx, r, withPath(endpoint, "/cdn-cgi/trace"))
+		iosRes := serviceFetch(ctx, r, FetchRequest{URL: "https://ios.chat.openai.com/", Header: cloneHeaderMap(headers)})
+
+		c := judgeChatGPTOfficial(webRes, iosRes, siteLoc)
+		return recordConclusion(m, c)
+	}
+
+	res := serviceFetch(ctx, r, FetchRequest{URL: endpoint, Header: cloneHeaderMap(headers)})
+	if res.Err != nil || res.NodeErr != nil {
+		return classifyServiceFetchError(m, res)
+	}
+	c := judgeChatGPT(res)
+	if official && c.siteRegion == "" && ctx.Err() == nil {
+		c.siteRegion = fetchTraceSiteRegion(ctx, r, withPath(endpoint, "/cdn-cgi/trace"))
+		if c.region == "" {
+			c.region = c.siteRegion
+		}
+	}
+	return recordConclusion(m, c)
+}
+
+func judgeChatGPTOfficial(webRes, iosRes FetchResult, siteLoc string) conclusion {
+	iosBody := iosRes.Body
+	if reOpenAIUnsupported.MatchString(webRes.Body) ||
+		reOpenAIUnsupported.MatchString(iosBody) ||
+		strings.Contains(strings.ToLower(iosBody), "blocked_why_headline") {
+		c := serviceRestricted("地区受限", "http_probe_restricted")
+		c.region = siteLoc
+		c.siteRegion = siteLoc
+		return c
+	}
+	if webRes.StatusCode == 429 {
+		c := inconclusive("服务限流")
+		c.siteRegion = siteLoc
+		return c
+	}
+	disallowedISP := strings.Contains(iosBody, "cf_details") && (strings.Contains(iosBody, "(1)") || strings.Contains(iosBody, "(2)"))
+	if isCloudflareChallenge(webRes) {
+		c := inconclusive("需要人机验证")
+		c.siteRegion = siteLoc
+		return c
+	}
+	webOK := webRes.StatusCode == 200 || webRes.StatusCode == 302 || webRes.StatusCode == 307 || webRes.StatusCode == 401
+	if webOK && disallowedISP {
+		c := partialUnlock("仅网页可用", "http_probe_partial", "仅网页")
+		c.region = siteLoc
+		c.siteRegion = siteLoc
+		return c
+	}
+	if disallowedISP {
+		c := serviceRestricted("ISP 受限", "http_probe_restricted")
+		c.region = siteLoc
+		c.siteRegion = siteLoc
+		return c
+	}
+	if webOK {
+		c := verified("完整解锁", "http_probe_full")
+		c.region = siteLoc
+		c.siteRegion = siteLoc
+		return c
+	}
+	if webRes.StatusCode == 403 {
+		c := inconclusive("触发风控或拒绝访问")
+		c.siteRegion = siteLoc
+		return c
+	}
+	c := inconclusive(fmt.Sprintf("未识别状态 · HTTP %d", webRes.StatusCode))
+	c.siteRegion = siteLoc
+	return c
+}
+
+func judgeChatGPT(res FetchResult) conclusion {
+	if loc, host := parseTraceLoc(res.Body); loc != "" && host != "" {
+		if unsupportedOpenAIRegions[loc] {
+			c := serviceRestricted("地区受限", "http_probe_restricted")
+			c.region = loc
+			c.siteRegion = loc
+			return c
+		}
+		c := verified("地区可用", "http_probe_full")
+		c.region = loc
+		c.siteRegion = loc
+		return c
+	}
+	if res.StatusCode == 429 {
+		return inconclusive("服务限流")
+	}
+	if reOpenAIUnsupported.MatchString(res.Body) || strings.Contains(strings.ToLower(res.Body), "blocked_why_headline") {
+		return serviceRestricted("地区受限", "http_probe_restricted")
+	}
+	if isCloudflareChallenge(res) {
+		return inconclusive("需要人机验证")
+	}
+	if strings.Contains(res.Body, "cf_details") && (strings.Contains(res.Body, "(1)") || strings.Contains(res.Body, "(2)")) {
+		return partialUnlock("仅网页可用", "http_probe_partial", "仅网页")
+	}
+	if res.StatusCode == 403 {
+		return inconclusive("触发风控或拒绝访问")
+	}
+	if res.StatusCode == 200 || res.StatusCode == 401 {
+		lower := strings.ToLower(res.Body)
+		if strings.Contains(lower, "chatgpt") || strings.Contains(lower, "openai") ||
+			strings.Contains(lower, "oai") || strings.Contains(lower, "__next") ||
+			strings.Contains(lower, "unauthorized") || strings.Contains(lower, "detail") {
+			return verified("完整解锁", "http_probe_full")
+		}
+		return inconclusive("未识别到 ChatGPT 响应特征")
+	}
+	return inconclusive(fmt.Sprintf("未识别状态 · HTTP %d", res.StatusCode))
+}
+
+// --- 5. OpenAI API ---
+
+func probeOpenAI(ctx context.Context, r *run, m model.Measurement, u *url.URL, endpoint string, headers map[string]string) model.Measurement {
+	if u.Scheme == "https" && u.Host == "api.openai.com" && u.User == nil {
+		key := strings.TrimSpace(os.Getenv("SHIONE_OPENAI_PROBE_KEY"))
+		modelName := strings.TrimSpace(os.Getenv("SHIONE_OPENAI_PROBE_MODEL"))
+		if key != "" && modelName != "" {
+			token := challenge()
+			payload, _ := json.Marshal(map[string]any{
+				"model":             modelName,
+				"input":             "Reply with exactly " + token,
+				"max_output_tokens": 64,
+				"store":             false,
+			})
+			req := FetchRequest{
+				URL:        "https://api.openai.com/v1/responses",
+				Method:     http.MethodPost,
+				Header:     map[string]string{"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+				Body:       string(payload),
+				NoRedirect: true,
+			}
+			res := serviceFetch(ctx, r, req)
+			if res.Err != nil || res.NodeErr != nil {
+				return classifyServiceFetchError(m, res)
+			}
+			return recordConclusion(m, judgeOpenAI(res, token))
+		}
+		if u.Path == "" || u.Path == "/" {
+			endpoint = withPath(endpoint, "/v1/models")
+		}
+	}
+	res := serviceFetch(ctx, r, FetchRequest{URL: endpoint, Header: cloneHeaderMap(headers)})
+	if res.Err != nil || res.NodeErr != nil {
+		return classifyServiceFetchError(m, res)
+	}
+	return recordConclusion(m, judgeOpenAI(res, ""))
+}
+
+func judgeOpenAI(res FetchResult, token string) conclusion {
+	if loc, host := parseTraceLoc(res.Body); loc != "" && host != "" {
+		if unsupportedOpenAIRegions[loc] {
+			c := serviceRestricted("地区受限", "http_probe_restricted")
+			c.region = loc
+			c.siteRegion = loc
+			return c
+		}
+		c := verified("地区可用", "http_probe_full")
+		c.region = loc
+		c.siteRegion = loc
+		return c
+	}
+
+	var data struct {
+		Error struct {
+			Code    string `json:"code"`
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+		Object string `json:"object"`
+		Status string `json:"status"`
+		Output []struct {
+			Type, Role, Status string
+			Content            []struct{ Type, Text string }
+		} `json:"output"`
+	}
+	_ = json.Unmarshal([]byte(res.Body), &data)
+
+	if data.Error.Code == "unsupported_country_region_territory" || reOpenAIUnsupported.MatchString(res.Body) {
+		return serviceRestricted("地区受限", "http_probe_restricted")
+	}
+	if res.StatusCode == 429 {
+		return inconclusive("服务限流")
+	}
+	if isCloudflareChallenge(res) {
+		return inconclusive("需要人机验证")
+	}
+	if token != "" {
+		if res.StatusCode == 200 && data.Status == "completed" {
+			for _, o := range data.Output {
+				if o.Role == "assistant" && o.Type == "message" && o.Status == "completed" {
+					for _, part := range o.Content {
+						if part.Type == "output_text" && strings.TrimSpace(part.Text) == token {
+							return verified("已生成回复", "responses_challenge")
+						}
+					}
+				}
+			}
+		}
+		return inconclusive("未验证生成")
+	}
+	if res.StatusCode == 401 {
+		lower := strings.ToLower(res.Body)
+		if data.Error.Code == "invalid_api_key" ||
+			data.Error.Type == "invalid_request_error" ||
+			strings.Contains(lower, "invalid_api_key") ||
+			strings.Contains(lower, "missing") ||
+			strings.Contains(lower, "bearer") ||
+			strings.Contains(lower, "api key") ||
+			strings.Contains(lower, "unauthorized") ||
+			strings.Contains(lower, `"error"`) {
+			return verified("地区可用", "http_probe_full")
+		}
+		return inconclusive("需要授权")
+	}
+	if res.StatusCode == 200 {
+		if data.Object == "list" || strings.Contains(strings.ToLower(res.Body), `"data"`) || strings.Contains(strings.ToLower(res.Body), "openai") {
+			return verified("地区可用", "http_probe_full")
+		}
+		return inconclusive("未识别到 OpenAI 响应特征")
+	}
+	if res.StatusCode == 403 {
+		return inconclusive("触发风控或拒绝访问")
+	}
+	return inconclusive(fmt.Sprintf("未识别状态 · HTTP %d", res.StatusCode))
+}
+
+// --- 6. Claude ---
+
+func probeClaude(ctx context.Context, r *run, m model.Measurement, u *url.URL, endpoint string, headers map[string]string) model.Measurement {
+	res := serviceFetch(ctx, r, FetchRequest{URL: endpoint, Header: cloneHeaderMap(headers)})
+	if res.Err != nil || res.NodeErr != nil {
+		return classifyServiceFetchError(m, res)
+	}
+	siteLoc := ""
+	if isOfficialHost(u.Hostname(), "claude.ai") && ctx.Err() == nil {
+		siteLoc = fetchTraceSiteRegion(ctx, r, withPath(endpoint, "/cdn-cgi/trace"))
+	}
+	return recordConclusion(m, judgeClaude(res, siteLoc))
+}
+
+func judgeClaude(res FetchResult, siteLoc string) conclusion {
+	lowerURL := strings.ToLower(res.FinalURL + " " + res.HeaderValue("Location"))
+	lowerBody := strings.ToLower(res.Body)
+
+	if strings.Contains(lowerURL, "app-unavailable-in-region") ||
+		strings.Contains(lowerURL, "/unavailable") ||
+		strings.Contains(lowerURL, "unavailable") ||
+		strings.Contains(lowerBody, "app-unavailable-in-region") ||
+		strings.Contains(lowerBody, "not available in your region") ||
+		strings.Contains(lowerBody, "claude is not available") ||
+		reGenericGeoDenial.MatchString(res.Body) {
+		c := serviceRestricted("地区受限", "http_probe_restricted")
+		c.region = siteLoc
+		c.siteRegion = siteLoc
+		return c
+	}
+	if res.StatusCode == 429 {
+		c := inconclusive("服务限流")
+		c.siteRegion = siteLoc
+		return c
+	}
+	if isCloudflareChallenge(res) {
+		c := inconclusive("需要人机验证")
+		c.siteRegion = siteLoc
+		return c
+	}
+	if res.StatusCode == 403 {
+		c := inconclusive("触发风控或拒绝访问")
+		c.siteRegion = siteLoc
+		return c
+	}
+	if res.StatusCode == 200 || res.StatusCode == 302 || res.StatusCode == 307 || res.StatusCode == 401 {
+		if strings.Contains(lowerBody, "claude") ||
+			strings.Contains(lowerBody, "anthropic") ||
+			strings.Contains(lowerURL, "/login") ||
+			siteLoc != "" {
+			c := verified("完整解锁", "http_probe_full")
+			c.region = siteLoc
+			c.siteRegion = siteLoc
+			return c
+		}
+		return inconclusive("未识别到 Claude 响应特征")
+	}
+	c := inconclusive(fmt.Sprintf("未识别状态 · HTTP %d", res.StatusCode))
+	c.siteRegion = siteLoc
+	return c
+}
+
+// --- 7. Microsoft Copilot ---
+
+func probeCopilot(ctx context.Context, r *run, m model.Measurement, u *url.URL, endpoint string, headers map[string]string) model.Measurement {
+	res := serviceFetch(ctx, r, FetchRequest{URL: endpoint, Header: cloneHeaderMap(headers)})
+	if res.Err != nil || res.NodeErr != nil {
+		return classifyServiceFetchError(m, res)
+	}
+	chatOK := false
+	chatChecked := false
+	if isOfficialHost(u.Hostname(), "copilot.microsoft.com") && ctx.Err() == nil {
+		chatRes := serviceFetch(ctx, r, FetchRequest{
+			URL:    withPath(endpoint, "/turing/conversation/chats") + "?bundleVersion=1.1342.3-cplt.12",
+			Header: cloneHeaderMap(headers),
+		})
+		if chatRes.Err == nil && chatRes.NodeErr == nil {
+			chatChecked = true
+			var payload struct {
+				Result struct {
+					Value string `json:"value"`
+				} `json:"result"`
+			}
+			_ = json.Unmarshal([]byte(chatRes.Body), &payload)
+			if strings.EqualFold(payload.Result.Value, "Success") {
+				chatOK = true
+			}
+		}
+	}
+	return recordConclusion(m, judgeCopilot(res, chatChecked, chatOK))
+}
+
+func judgeCopilot(res FetchResult, chatChecked, chatOK bool) conclusion {
+	region := firstNonEmptyCC(
+		firstSubmatch(reCopilotRevIpCC, res.Body),
+		firstSubmatch(reCopilotMarket, res.HeaderValue("Set-Cookie")),
+		firstSubmatch(reCopilotMarket, res.FinalURL),
+		firstSubmatch(reCopilotMarket, res.Body),
+		firstSubmatch(reJSONCountryCode, res.Body),
+	)
+	if res.StatusCode == 429 {
+		c := inconclusive("服务限流")
+		c.region = region
+		return c
+	}
+	if isCloudflareChallenge(res) {
+		c := inconclusive("需要人机验证")
+		c.region = region
+		return c
+	}
+	lowerURL := strings.ToLower(res.FinalURL + " " + res.HeaderValue("Location"))
+	lowerBody := strings.ToLower(res.Body)
+	if strings.Contains(lowerURL, "cn.bing.com") ||
+		strings.Contains(lowerURL, "unavailable") ||
+		strings.Contains(lowerBody, "copilot is not available") ||
+		strings.Contains(lowerBody, "copilot isn't available") ||
+		reGenericGeoDenial.MatchString(res.Body) {
+		c := serviceRestricted("地区受限", "http_probe_restricted")
+		c.region = region
+		return c
+	}
+	if chatChecked {
+		if chatOK {
+			c := verified("完整解锁", "http_probe_full")
+			c.region = region
+			return c
+		}
+		if region == "CN" || region == "HK" || region == "RU" {
+			c := serviceRestricted("地区受限", "http_probe_restricted")
+			c.region = region
+			return c
+		}
+	}
+	if res.StatusCode >= 200 && res.StatusCode < 300 {
+		if region == "CN" || region == "HK" {
+			c := serviceRestricted("地区受限", "http_probe_restricted")
+			c.region = region
+			return c
+		}
+		if strings.Contains(lowerBody, "copilot") ||
+			strings.Contains(lowerBody, "bing") ||
+			strings.Contains(lowerBody, "microsoft") ||
+			region != "" {
+			c := verified("完整解锁", "http_probe_full")
+			c.region = region
+			return c
+		}
+		return inconclusive("未识别到 Copilot 响应特征")
+	}
+	if res.StatusCode == 403 || res.StatusCode == 451 {
+		c := inconclusive("触发风控或拒绝访问")
+		c.region = region
+		return c
+	}
+	c := inconclusive(fmt.Sprintf("未识别状态 · HTTP %d", res.StatusCode))
+	c.region = region
+	return c
+}
+
+// --- 8. Spotify ---
+
+func probeSpotify(ctx context.Context, r *run, m model.Measurement, u *url.URL, endpoint string, headers map[string]string) model.Measurement {
+	res := serviceFetch(ctx, r, FetchRequest{URL: endpoint, Header: cloneHeaderMap(headers)})
+	if res.Err != nil || res.NodeErr != nil {
+		return classifyServiceFetchError(m, res)
+	}
+	c := judgeSpotify(res)
+	// Align with RegionRestrictionCheck: if open.spotify.com didn't expose geoCountry, probe signup page.
+	if c.region == "" && isOfficialHost(u.Hostname(), "spotify.com") && !strings.Contains(u.Path, "signup") && ctx.Err() == nil {
+		signup := serviceFetch(ctx, r, FetchRequest{URL: "https://www.spotify.com/tw/signup", Header: cloneHeaderMap(headers)})
+		if signup.Err == nil && signup.NodeErr == nil {
+			if sc := judgeSpotify(signup); sc.region != "" || sc.status == model.StatusRestricted {
+				c = sc
+			}
+		}
+	}
+	return recordConclusion(m, c)
+}
+
+func judgeSpotify(res FetchResult) conclusion {
+	region := firstNonEmptyCC(
+		firstSubmatch(reSpotifyGeoCountry, res.Body),
+		firstSubmatch(reJSONCountryCode, res.Body),
+		firstSubmatch(reJSONCountry, res.Body),
+		firstSubmatch(reSpotifyMarket, res.Body),
+		firstSubmatch(reSpotifyURLIntl, res.FinalURL),
+	)
+	if res.StatusCode == 429 {
+		c := inconclusive("服务限流")
+		c.region = region
+		return c
+	}
+	if isCloudflareChallenge(res) {
+		c := inconclusive("触发风控验证")
+		c.region = region
+		return c
+	}
+	lowerURL := strings.ToLower(res.FinalURL + " " + res.HeaderValue("Location"))
+	lowerBody := strings.ToLower(res.Body)
+	if strings.Contains(lowerURL, "/not-available") ||
+		strings.Contains(lowerURL, "/unavailable") ||
+		strings.Contains(lowerBody, `"is_country_launched":false`) ||
+		strings.Contains(lowerBody, "spotify is currently not available in your country") ||
+		reGenericGeoDenial.MatchString(res.Body) {
+		c := serviceRestricted("地区受限", "http_probe_restricted")
+		c.region = region
+		return c
+	}
+	if res.StatusCode >= 200 && res.StatusCode < 300 {
+		if region != "" || strings.Contains(lowerBody, "spotify") || strings.Contains(lowerBody, `"is_country_launched":true`) {
+			c := verified("完整解锁", "http_probe_full")
+			c.region = region
+			return c
+		}
+		return inconclusive("未识别到 Spotify 响应特征")
+	}
+	if res.StatusCode == 403 || res.StatusCode == 451 {
+		c := inconclusive("触发风控或拒绝访问")
+		c.region = region
+		return c
+	}
+	c := inconclusive(fmt.Sprintf("未识别状态 · HTTP %d", res.StatusCode))
+	c.region = region
+	return c
+}
+
+// --- 9. TikTok ---
+
+func probeTikTok(ctx context.Context, r *run, m model.Measurement, u *url.URL, endpoint string, headers map[string]string) model.Measurement {
+	res := serviceFetch(ctx, r, FetchRequest{URL: endpoint, Header: cloneHeaderMap(headers)})
+	if res.Err != nil || res.NodeErr != nil {
+		return classifyServiceFetchError(m, res)
+	}
+	storeRegion := ""
+	if isOfficialHost(u.Hostname(), "tiktok.com") && !strings.Contains(u.Path, "store_region") && ctx.Err() == nil {
+		postRes := serviceFetch(ctx, r, FetchRequest{
+			URL:    withPath(endpoint, "/passport/web/store_region/"),
+			Method: http.MethodPost,
+			Header: cloneHeaderMap(headers),
+		})
+		if postRes.Err == nil && postRes.NodeErr == nil {
+			storeRegion = firstSubmatch(reTikTokStoreRegion, postRes.Body)
+		}
+	}
+	return recordConclusion(m, judgeTikTok(res, storeRegion))
+}
+
+func judgeTikTok(res FetchResult, storeRegion string) conclusion {
+	cookieCC := firstSubmatch(reTikTokCookie, res.HeaderValue("Set-Cookie"))
+	bodyCC := firstNonEmptyCC(
+		storeRegion,
+		firstSubmatch(reTikTokStoreRegion, res.Body),
+		firstSubmatch(reTikTokBodyRegion, res.Body),
+		firstSubmatch(reJSONCountry, res.Body),
+	)
+	region := firstNonEmptyCC(cookieCC, bodyCC)
+	regionSource := ""
+	if cookieCC != "" {
+		regionSource = "站点 Cookie"
+	} else if bodyCC != "" {
+		regionSource = "区域接口"
+	}
+
+	if res.StatusCode == 429 {
+		c := inconclusive("服务限流")
+		c.region = region
+		c.regionSource = regionSource
+		return c
+	}
+	if isCloudflareChallenge(res) {
+		c := inconclusive("需要人机验证")
+		c.region = region
+		c.regionSource = regionSource
+		return c
+	}
+
+	finalLower := strings.TrimRight(strings.TrimSpace(strings.ToLower(res.FinalURL)), "/")
+	locLower := strings.TrimRight(strings.TrimSpace(strings.ToLower(res.HeaderValue("Location"))), "/")
+	lowerURL := finalLower + " " + locLower
+	lowerBody := strings.ToLower(res.Body)
+	if strings.HasSuffix(finalLower, "/about") ||
+		strings.HasSuffix(locLower, "/about") ||
+		strings.Contains(lowerURL, "/status") ||
+		strings.Contains(lowerURL, "landing") ||
+		strings.Contains(lowerBody, "tiktok is currently unavailable") ||
+		reGenericGeoDenial.MatchString(res.Body) ||
+		region == "CN" || region == "HK" {
+		c := serviceRestricted("地区受限", "http_probe_restricted")
+		c.region = region
+		c.regionSource = regionSource
+		return c
+	}
+
+	if res.StatusCode >= 200 && res.StatusCode < 300 {
+		if region != "" {
+			c := verified("完整解锁", "http_probe_full")
+			c.region = region
+			c.regionSource = regionSource
+			return c
+		}
+		return inconclusive("未识别到 TikTok 地区特征")
+	}
+	if res.StatusCode == 403 || res.StatusCode == 451 {
+		c := inconclusive("触发风控或拒绝访问")
+		c.region = region
+		c.regionSource = regionSource
+		return c
+	}
+	c := inconclusive(fmt.Sprintf("未识别状态 · HTTP %d", res.StatusCode))
+	c.region = region
+	c.regionSource = regionSource
+	return c
+}
+
+// --- 10. Viu ---
+
+func probeViu(ctx context.Context, r *run, m model.Measurement, u *url.URL, endpoint string, headers map[string]string) model.Measurement {
+	res := serviceFetch(ctx, r, FetchRequest{URL: endpoint, Header: cloneHeaderMap(headers)})
+	if res.Err != nil || res.NodeErr != nil {
+		return classifyServiceFetchError(m, res)
+	}
+	return recordConclusion(m, judgeViu(res))
+}
+
+func judgeViu(res FetchResult) conclusion {
+	region := firstNonEmptyCC(
+		firstSubmatch(reViuURLRegion, res.FinalURL),
+		firstSubmatch(reViuURLRegion, res.HeaderValue("Location")),
+		firstSubmatch(reJSONCountryCode, res.Body),
+		firstSubmatch(reJSONCountry, res.Body),
+		firstSubmatch(reViuAreaID, res.Body),
+	)
+	if res.StatusCode == 429 {
+		c := inconclusive("服务限流")
+		c.region = region
+		return c
+	}
+	if isCloudflareChallenge(res) {
+		c := inconclusive("触发风控验证")
+		c.region = region
+		return c
+	}
+	lowerURL := strings.ToLower(res.FinalURL + " " + res.HeaderValue("Location"))
+	lowerBody := strings.ToLower(res.Body)
+	if strings.Contains(lowerURL, "no-service") ||
+		strings.Contains(lowerURL, "/unavailable") ||
+		strings.Contains(lowerBody, "no-service") ||
+		strings.Contains(lowerBody, "block access") ||
+		strings.Contains(lowerBody, "viu is not available") ||
+		reGenericGeoDenial.MatchString(res.Body) {
+		c := serviceRestricted("地区受限", "http_probe_restricted")
+		c.region = region
+		return c
+	}
+	if res.StatusCode >= 200 && res.StatusCode < 300 {
+		if region != "" || strings.Contains(lowerBody, "viu.com") || strings.Contains(lowerBody, "/ott/") || strings.Contains(lowerBody, "viu") {
+			c := verified("完整解锁", "http_probe_full")
+			c.region = region
+			return c
+		}
+		return inconclusive("未识别到 Viu 响应特征")
+	}
+	if res.StatusCode == 403 || res.StatusCode == 451 {
+		c := inconclusive("触发风控或拒绝访问")
+		c.region = region
+		return c
+	}
+	c := inconclusive(fmt.Sprintf("未识别状态 · HTTP %d", res.StatusCode))
+	c.region = region
+	return c
+}
+
+// --- 11. Bilibili ---
+
+func probeBilibili(ctx context.Context, r *run, m model.Measurement, u *url.URL, endpoint string, headers map[string]string) model.Measurement {
+	res := serviceFetch(ctx, r, FetchRequest{URL: endpoint, Header: cloneHeaderMap(headers)})
+	if res.Err != nil || res.NodeErr != nil {
+		return classifyServiceFetchError(m, res)
+	}
+	return recordConclusion(m, judgeBilibili(res))
+}
+
+func judgeBilibili(res FetchResult) conclusion {
+	if res.StatusCode == 429 || res.StatusCode == 412 {
+		return inconclusive("服务限流风控")
+	}
+	var data struct {
+		Code    *int   `json:"code"`
+		Message string `json:"message"`
+		Data    struct {
+			CountryCode int    `json:"country_code"`
+			Country     string `json:"country"`
+		} `json:"data"`
+	}
+	if json.Unmarshal([]byte(res.Body), &data) == nil && data.Code != nil {
+		switch *data.Code {
+		case -10403:
+			return serviceRestricted("内容地区受限", "http_probe_restricted")
+		case -412:
+			return inconclusive("服务限流风控")
+		case 0:
+			// Support api.bilibili.com/x/web-interface/zone country_code mapping.
+			if data.Data.CountryCode != 0 {
+				switch data.Data.CountryCode {
+				case 86:
+					c := verified("完整解锁", "http_probe_full")
+					c.region = "CN"
+					return c
+				case 886:
+					c := verified("完整解锁", "http_probe_full")
+					c.region = "TW"
+					return c
+				case 852:
+					c := verified("完整解锁", "http_probe_full")
+					c.region = "HK"
+					return c
+				case 853:
+					c := verified("完整解锁", "http_probe_full")
+					c.region = "MO"
+					return c
+				default:
+					return serviceRestricted("内容地区受限", "http_probe_restricted")
+				}
+			}
+			return verified("完整解锁", "http_probe_full")
+		}
+	}
+	lower := strings.ToLower(res.Body)
+	if strings.Contains(res.Body, "抱歉，根据版权方要求") ||
+		strings.Contains(res.Body, "地区限制") ||
+		reGenericGeoDenial.MatchString(res.Body) {
+		return serviceRestricted("内容地区受限", "http_probe_restricted")
+	}
+	if res.StatusCode >= 200 && res.StatusCode < 300 {
+		if strings.Contains(res.Body, "__INITIAL_STATE__") ||
+			strings.Contains(res.Body, "__playinfo__") ||
+			strings.Contains(lower, "bilibili") {
+			return verified("完整解锁", "http_probe_full")
+		}
+		return inconclusive("未识别到哔哩哔哩响应特征")
+	}
+	if res.StatusCode == 403 {
+		return inconclusive("服务拒绝访问")
+	}
+	return inconclusive(fmt.Sprintf("未识别状态 · HTTP %d", res.StatusCode))
+}
+
+// --- 12. Wikipedia ---
+
+func probeWikipedia(ctx context.Context, r *run, m model.Measurement, u *url.URL, endpoint string, headers map[string]string) model.Measurement {
+	targetURL := endpoint
+	uCopy := *u
+	if uCopy.Hostname() == "www.wikipedia.org" {
+		uCopy.Host = "en.wikipedia.org"
+	}
+	uCopy.Path = "/w/api.php"
+	uCopy.RawQuery = "action=query&format=json&prop=extracts&exintro=1&explaintext=1&exsentences=2&titles=Earth"
+	targetURL = uCopy.String()
+
+	res := serviceFetch(ctx, r, FetchRequest{URL: targetURL, Header: cloneHeaderMap(headers)})
+	if res.Err != nil || res.NodeErr != nil {
+		return classifyServiceFetchError(m, res)
+	}
+	return recordConclusion(m, judgeWikipedia(res))
+}
+
+func judgeWikipedia(res FetchResult) conclusion {
+	if res.StatusCode == 429 {
+		return inconclusive("服务限流")
+	}
+	if res.StatusCode == 403 {
+		return inconclusive("服务拒绝访问")
+	}
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return inconclusive(fmt.Sprintf("未识别状态 · HTTP %d", res.StatusCode))
+	}
+	var data struct {
+		Query struct {
+			Pages map[string]struct {
+				PageID         int
+				Title, Extract string
+			}
+		}
+	}
+	_ = json.Unmarshal([]byte(res.Body), &data)
+	for _, p := range data.Query.Pages {
+		if p.PageID > 0 && p.Title == "Earth" && len([]rune(strings.TrimSpace(p.Extract))) >= 40 {
+			return verified("已读取文章", "article_extract")
+		}
+	}
+	return inconclusive("未取得文章正文")
+}
+
+// judgeService evaluates a single HTTP response for a built-in service ID.
+// Exposed inside the engine package for focused unit tests.
+func judgeService(id string, res FetchResult, token string) conclusion {
+	switch id {
+	case ServiceOpenAI:
+		return judgeOpenAI(res, token)
+	case ServiceYouTube:
+		return judgeYouTube(res)
+	case ServiceDisney:
+		return judgeDisney(res)
+	case ServiceChatGPT:
+		return judgeChatGPT(res)
+	case ServiceClaude:
+		return judgeClaude(res, "")
+	case ServiceCopilot:
+		return judgeCopilot(res, false, false)
+	case ServiceSpotify:
+		return judgeSpotify(res)
+	case ServiceTikTok:
+		return judgeTikTok(res, "")
+	case ServiceViu:
+		return judgeViu(res)
+	case ServiceBilibili:
+		return judgeBilibili(res)
+	case ServiceWiki:
+		return judgeWikipedia(res)
+	default:
+		return inconclusive("未识别服务")
+	}
+}

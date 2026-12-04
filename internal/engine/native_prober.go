@@ -18,13 +18,23 @@ func (p *serviceProbe) Fetch(ctx context.Context, path NodePath, req FetchReques
 	if path == nil {
 		return FetchResult{}, errors.New("no node path")
 	}
+	client := path.HTTPClient(req.Timeout)
+	defer client.CloseIdleConnections()
+	return doFetchWithClient(ctx, client, req)
+}
+
+func doFetchWithClient(ctx context.Context, client *http.Client, req FetchRequest) (FetchResult, error) {
+	method := req.Method
+	if method == "" {
+		method = http.MethodGet
+	}
 	var reader io.Reader
 	if req.Body != "" {
 		reader = strings.NewReader(req.Body)
-	} else if req.BodyBytes > 0 || req.Method == http.MethodPost || req.Method == http.MethodPut {
+	} else if req.BodyBytes > 0 {
 		reader = &bodyGenerator{remaining: req.BodyBytes, seed: uploadPattern}
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, req.Method, req.URL, reader)
+	httpReq, err := http.NewRequestWithContext(ctx, method, req.URL, reader)
 	if err != nil {
 		return FetchResult{}, err
 	}
@@ -34,15 +44,26 @@ func (p *serviceProbe) Fetch(ctx context.Context, path NodePath, req FetchReques
 	if httpReq.Header.Get("User-Agent") == "" {
 		httpReq.Header.Set("User-Agent", defaultUserAgent)
 	}
-	client := path.HTTPClient(req.Timeout)
-	if req.NoRedirect {
-		copyClient := *client
-		copyClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		client = &copyClient
+	if httpReq.Header.Get("Accept-Language") == "" {
+		httpReq.Header.Set("Accept-Language", defaultAcceptLanguage)
 	}
-	defer client.CloseIdleConnections()
-	result := FetchResult{Proto: "http/1.1"}
-	resp, err := client.Do(httpReq)
+	copyClient := *client
+	if !req.shouldFollowRedirects() {
+		copyClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	} else {
+		maxRedir := req.MaxRedirects
+		if maxRedir <= 0 {
+			maxRedir = DefaultMaxRedirects
+		}
+		copyClient.CheckRedirect = func(_ *http.Request, via []*http.Request) error {
+			if len(via) > maxRedir {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		}
+	}
+	result := FetchResult{Proto: "http/1.1", FinalURL: req.URL}
+	resp, err := copyClient.Do(httpReq)
 	if err != nil {
 		// The node path wraps every dial failure with ErrNodeUnavailable, and
 		// net/http wraps that in *url.Error. errors.Is traverses both, so the
@@ -61,14 +82,16 @@ func (p *serviceProbe) Fetch(ctx context.Context, path NodePath, req FetchReques
 	buf, readErr := io.ReadAll(io.LimitReader(resp.Body, limit))
 	result.StatusCode = resp.StatusCode
 	result.Proto = resp.Proto
+	if resp.Request != nil && resp.Request.URL != nil {
+		result.FinalURL = resp.Request.URL.String()
+		result.Host = resp.Request.URL.Hostname()
+	}
 	result.Length = len(buf)
 	result.Hash = hashBytes(buf)
 	result.Body = string(buf)
-	result.Header = map[string]string{}
-	for name := range resp.Header {
-		if name == "X-Cache" || name == "Set-Cookie" {
-			result.Header[name] = strings.Join(resp.Header.Values(name), "\n")
-		}
+	result.Header = make(map[string]string, len(resp.Header))
+	for name, values := range resp.Header {
+		result.Header[http.CanonicalHeaderKey(name)] = strings.Join(values, "\n")
 	}
 	if readErr != nil {
 		result.Err = readErr
@@ -113,3 +136,6 @@ const uploadPattern = 17
 
 // defaultUserAgent is sent when a service does not override it.
 const defaultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+// defaultAcceptLanguage is sent when a request does not specify Accept-Language.
+const defaultAcceptLanguage = "en-US,en;q=0.9"

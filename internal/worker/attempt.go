@@ -26,10 +26,11 @@ type localAttempt struct {
 	done   chan struct{}
 	// persistErr is the first failure to checkpoint a running attempt.
 	persistErr error
-	// targets and maxNodes are the executor settings snapshotted at
-	// admission, so a later SetTargets does not change a running attempt.
-	targets  []engine.Target
-	maxNodes int
+	// targets, customProbes and maxNodes are the executor settings snapshotted
+	// at admission, so a later SetTargets/SetConfig does not change a running attempt.
+	targets      []engine.Target
+	customProbes []model.CustomProbe
+	maxNodes     int
 }
 
 func (a *localAttempt) recordBytes(dir model.Direction, n int64) {
@@ -130,8 +131,14 @@ func (e *LocalExecutor) admit(ctx context.Context, req ExecRequest) (attemptID, 
 	} else {
 		runCtx, cancel = context.WithCancel(runCtx)
 	}
-	a := &localAttempt{status: status, cancel: cancel, done: make(chan struct{}),
-		targets: e.opts.Targets, maxNodes: e.opts.MaxConcurrentNodes}
+	a := &localAttempt{
+		status:       status,
+		cancel:       cancel,
+		done:         make(chan struct{}),
+		targets:      append([]engine.Target(nil), e.opts.Targets...),
+		customProbes: model.CloneCustomProbes(e.opts.CustomProbes),
+		maxNodes:     e.opts.MaxConcurrentNodes,
+	}
 	e.active[id] = a
 	req.BackendID = id.backend
 	go e.perform(runCtx, id, req, a)

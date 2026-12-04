@@ -39,8 +39,32 @@ func (p *serviceProbe) FetchDirect(ctx context.Context, url string, timeout time
 	if err != nil {
 		return FetchResult{}, err
 	}
-	return FetchResult{StatusCode: resp.StatusCode, Proto: resp.Proto, Length: len(buf), Hash: hashBytes(buf),
-		Body: string(buf), Host: hostOf(url)}, nil
+	finalURL := url
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL.String()
+	}
+	headers := make(map[string]string, len(resp.Header))
+	for name, values := range resp.Header {
+		headers[http.CanonicalHeaderKey(name)] = strings.Join(values, "\n")
+	}
+	return FetchResult{
+		StatusCode: resp.StatusCode, Proto: resp.Proto, FinalURL: finalURL,
+		Length: len(buf), Hash: hashBytes(buf), Body: string(buf),
+		Host: hostOf(finalURL), Header: headers,
+	}, nil
+}
+
+// fetchDirectRequest runs a full FetchRequest directly from the backend side
+// without a proxy node. It is used solely by TestCustomProbe when an
+// administrator explicitly tests a probe rule directly.
+func fetchDirectRequest(ctx context.Context, req FetchRequest) (FetchResult, error) {
+	if req.Timeout <= 0 {
+		req.Timeout = DefaultServiceTimeout
+	}
+	transport := directTransport()
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: req.Timeout}
+	return doFetchWithClient(ctx, client, req)
 }
 
 // directTransport returns the backend-side transport used by FetchDirect. It

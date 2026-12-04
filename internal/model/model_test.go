@@ -1,6 +1,9 @@
 package model
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestFilterMatch(t *testing.T) {
 	cases := []struct {
@@ -114,5 +117,194 @@ func TestMeasurementZeroValueDistinguishable(t *testing.T) {
 	emptyText := Measurement{Status: StatusSuccess, Unit: UnitText}
 	if emptyText.HasText || emptyText.Text != "" {
 		t.Fatalf("empty text should be distinguishable: %+v", emptyText)
+	}
+}
+
+func TestFilterValidateAndMatchNode(t *testing.T) {
+	if err := (Filter{IncludeRegex: "^JP-\\d+$", ExcludeRegex: "test"}).Validate(); err != nil {
+		t.Fatalf("valid regex rejected: %v", err)
+	}
+	if err := (Filter{IncludeRegex: "[invalid"}).Validate(); err == nil || !strings.Contains(err.Error(), "include_regex") {
+		t.Fatalf("invalid include_regex err = %v", err)
+	}
+	if err := (Filter{ExcludeRegex: "(unclosed"}).Validate(); err == nil || !strings.Contains(err.Error(), "exclude_regex") {
+		t.Fatalf("invalid exclude_regex err = %v", err)
+	}
+
+	f := Filter{
+		IncludeRegex: `^(JP|SG)-\d+$`,
+		ExcludeRegex: `03$`,
+		Protocols:    []string{"vless", "shadowsocks", "hy2"},
+	}
+	if f.Empty() {
+		t.Fatal("filter with regex/protocols reported empty")
+	}
+	cases := []struct {
+		name, proto string
+		want        bool
+	}{
+		{"JP-01", "vless", true},
+		{"SG-02", "ss", true},
+		{"JP-04", "hysteria2", true},
+		{"JP-03", "vless", false},  // excluded by regex
+		{"US-01", "vless", false},  // missed include_regex
+		{"JP-01", "trojan", false}, // missed protocol
+		{"JP-01", "", false},       // empty protocol rejected when protocols set
+	}
+	for _, tc := range cases {
+		if got := f.MatchNode(tc.name, tc.proto); got != tc.want {
+			t.Fatalf("MatchNode(%q, %q) = %v, want %v", tc.name, tc.proto, got, tc.want)
+		}
+	}
+}
+
+func TestCustomProbeValidation(t *testing.T) {
+	valid := CustomProbe{
+		ID:             "abema_jp",
+		Name:           "Abema TV",
+		Enabled:        true,
+		URL:            "https://api.abema.io/v1/ip/check",
+		Method:         "get",
+		Headers:        map[string]string{"Accept": "application/json"},
+		TimeoutSeconds: 10,
+		Full:           ProbeMatch{StatusCodes: []int{200}, BodyRegex: `"isoCountryCode":"JP"`},
+		Restricted:     ProbeMatch{StatusCodes: []int{403}},
+		RegionRegex:    `"isoCountryCode":"([A-Z]{2})"`,
+		RegionSource:   "body",
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid probe rejected: %v", err)
+	}
+	if got := valid.ItemID(); got != "service.custom.abema_jp" {
+		t.Fatalf("ItemID = %q", got)
+	}
+	if id, ok := CustomProbeID(valid.ItemID()); !ok || id != "abema_jp" {
+		t.Fatalf("CustomProbeID = %q %v", id, ok)
+	}
+	norm := valid.Normalized()
+	if norm.Method != "GET" || !norm.ShouldFollowRedirects() {
+		t.Fatalf("normalized = %+v", norm)
+	}
+
+	badCases := []struct {
+		name  string
+		mut   func(*CustomProbe)
+		field string
+	}{
+		{"bad id uppercase", func(p *CustomProbe) { p.ID = "Abema" }, "id"},
+		{"empty name", func(p *CustomProbe) { p.Name = "   " }, "name"},
+		{"bad url scheme", func(p *CustomProbe) { p.URL = "ftp://example.com" }, "url"},
+		{"bad method", func(p *CustomProbe) { p.Method = "DELETE" }, "method"},
+		{"header newline", func(p *CustomProbe) { p.Headers = map[string]string{"X-Test": "a\nb"} }, "headers"},
+		{"timeout too high", func(p *CustomProbe) { p.TimeoutSeconds = 31 }, "timeout_seconds"},
+		{"bad status code", func(p *CustomProbe) { p.Full.StatusCodes = []int{99} }, "status_codes"},
+		{"bad body regex", func(p *CustomProbe) { p.Full.BodyRegex = "[bad" }, "body_regex"},
+		{"no conditions", func(p *CustomProbe) { p.Full = ProbeMatch{}; p.Restricted = ProbeMatch{} }, "match"},
+		{"region regex no capture", func(p *CustomProbe) { p.RegionRegex = "[A-Z]{2}" }, "region_regex"},
+		{"bad region source", func(p *CustomProbe) { p.RegionSource = "cookie" }, "region_source"},
+		{"bad restricted url regex", func(p *CustomProbe) { p.RestrictedURLRegex = "[bad" }, "restricted_url_regex"},
+		{"bad full url regex", func(p *CustomProbe) { p.FullURLRegex = "(bad" }, "full_url_regex"},
+		{"bad partial url regex", func(p *CustomProbe) { p.PartialURLRegex = "*bad" }, "partial_url_regex"},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := valid.Clone()
+			tc.mut(&p)
+			err := p.Validate()
+			if err == nil || !strings.Contains(err.Error(), tc.field) {
+				t.Fatalf("Validate() = %v, want error containing %q", err, tc.field)
+			}
+		})
+	}
+	if err := ValidateCustomProbes([]CustomProbe{valid, valid}); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("duplicate IDs err = %v", err)
+	}
+}
+
+func TestReviewServiceEvidenceAndUnlockSummary(t *testing.T) {
+	// New HTTP probe full unlock passes review.
+	m := Measurement{
+		ItemID:        "service.netflix",
+		Status:        StatusSuccess,
+		Evidence:      "http_probe_full",
+		ServiceRegion: "US",
+	}
+	ReviewServiceEvidence(&m)
+	if m.Status != StatusSuccess || m.UnlockLevel() != UnlockFull || m.UnlockSummary() != "解锁 🇺🇸 US" {
+		t.Fatalf("netflix full = %+v summary=%q level=%q", m, m.UnlockSummary(), m.UnlockLevel())
+	}
+
+	// Originals-only partial unlock passes review.
+	partial := Measurement{
+		ItemID:        "service.netflix",
+		Status:        StatusPartial,
+		Evidence:      "http_probe_originals",
+		ServiceRegion: "JP",
+	}
+	ReviewServiceEvidence(&partial)
+	if partial.Status != StatusPartial || partial.UnlockLevel() != UnlockPartial || partial.UnlockSummary() != "仅自制 🇯🇵 JP" {
+		t.Fatalf("netflix partial = %+v summary=%q level=%q", partial, partial.UnlockSummary(), partial.UnlockLevel())
+	}
+
+	// Custom probe partial unlock preserves custom PartialLabel.
+	custom := Measurement{
+		ItemID:        "service.custom.abema",
+		Status:        StatusPartial,
+		Evidence:      "http_probe_custom",
+		PartialLabel:  "仅预告",
+		ServiceRegion: "JP",
+	}
+	ReviewServiceEvidence(&custom)
+	if custom.Status != StatusPartial || custom.UnlockSummary() != "仅预告 🇯🇵 JP" {
+		t.Fatalf("custom partial = %+v summary=%q", custom, custom.UnlockSummary())
+	}
+
+	// Missing evidence is still downgraded to StatusUnknown.
+	legacy := Measurement{
+		ItemID:        "service.netflix",
+		Status:        StatusSuccess,
+		ServiceRegion: "US",
+	}
+	ReviewServiceEvidence(&legacy)
+	if legacy.Status != StatusUnknown || legacy.ServiceRegion != "" {
+		t.Fatalf("legacy without evidence not downgraded: %+v", legacy)
+	}
+
+	// Rate limited summary and level.
+	limited := Measurement{
+		ItemID:  "service.youtube",
+		Status:  StatusUnknown,
+		Message: "服务限流",
+	}
+	if limited.UnlockLevel() != UnlockRateLimited || limited.UnlockSummary() != "限流" {
+		t.Fatalf("rate limited level=%q summary=%q", limited.UnlockLevel(), limited.UnlockSummary())
+	}
+}
+
+func TestReportPreferencesValidationAndMerge(t *testing.T) {
+	base := DefaultReportPreferences()
+	if base.Scale != 2 || base.Theme != ReportThemeLight || base.MaskIP == nil || !*base.MaskIP {
+		t.Fatalf("defaults = %+v", base)
+	}
+	if err := (ReportPreferences{Scale: 3}).Validate(); err == nil {
+		t.Fatal("scale 3 accepted")
+	}
+	if err := (ReportPreferences{Theme: "neon"}).Validate(); err == nil {
+		t.Fatal("invalid theme accepted")
+	}
+	if err := (ReportPreferences{SortBy: "random"}).Validate(); err == nil {
+		t.Fatal("invalid sort_by accepted")
+	}
+	maskFalse := false
+	merged := base.Merge(ReportPreferences{
+		Theme:       "DARK",
+		Title:       " Custom Report ",
+		HideColumns: []string{"protocol", "protocol", "exit"},
+		SortBy:      SortLatencyAsc,
+		MaskIP:      &maskFalse,
+	})
+	if merged.Scale != 2 || merged.Theme != ReportThemeDark || merged.Title != "Custom Report" ||
+		len(merged.HideColumns) != 2 || merged.SortBy != SortLatencyAsc || *merged.MaskIP != false {
+		t.Fatalf("merged = %+v", merged)
 	}
 }

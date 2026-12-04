@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/model"
 	"github.com/tideecho/tideecho/internal/worker"
 )
 
@@ -211,5 +212,51 @@ func TestConcurrentConfigPushesKeepExecutorAndStateInStep(t *testing.T) {
 		if len(got) != 1 || len(st.Targets) != 1 || got[0].URL != st.Targets[0].URL {
 			t.Fatalf("round %d: executor %+v, agent.json %+v", round, got, st.Targets)
 		}
+	}
+}
+
+func TestApplyConfigPersistsAndValidatesCustomProbes(t *testing.T) {
+	dir := t.TempDir()
+	exec := worker.NewLocalExecutor(worker.LocalOptions{BackendID: "agent-00000004"})
+	defer exec.Close()
+	opts := &Options{DataDir: dir, Log: &bytes.Buffer{}}
+	opts.defaults()
+	r := &runner{opts: opts, exec: exec, state: State{Server: "http://control", BackendID: "agent-00000004", Credential: "c"}}
+
+	// Invalid custom probe is rejected with 400.
+	badBody, _ := json.Marshal(worker.AgentConfig{
+		CustomProbes: []model.CustomProbe{{ID: "BAD_ID", Name: "Bad", URL: "https://example.com"}},
+	})
+	rec := httptest.NewRecorder()
+	r.applyConfig(rec, httptest.NewRequest(http.MethodPut, "/agent/config", bytes.NewReader(badBody)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid probe status = %d, want 400", rec.Code)
+	}
+
+	// Valid custom probes are persisted to agent.json and applied to executor.
+	goodProbe := model.CustomProbe{
+		ID:      "abema",
+		Name:    "AbemaTV",
+		Enabled: true,
+		URL:     "https://api.abema.io/v1/ip/check",
+		Full:    model.ProbeMatch{StatusCodes: []int{200}},
+	}
+	goodBody, _ := json.Marshal(worker.AgentConfig{
+		Targets:            []engine.Target{{Purpose: "latency", URL: "http://127.0.0.1:9/"}},
+		CustomProbes:       []model.CustomProbe{goodProbe},
+		MaxConcurrentNodes: 4,
+	})
+	rec = httptest.NewRecorder()
+	r.applyConfig(rec, httptest.NewRequest(http.MethodPut, "/agent/config", bytes.NewReader(goodBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid config status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	st, ok, err := LoadState(dir)
+	if err != nil || !ok || len(st.CustomProbes) != 1 || st.CustomProbes[0].ID != "abema" {
+		t.Fatalf("persisted state = %+v ok=%v err=%v", st, ok, err)
+	}
+	gotProbes := exec.CustomProbes()
+	if len(gotProbes) != 1 || gotProbes[0].ID != "abema" {
+		t.Fatalf("executor custom probes = %+v", gotProbes)
 	}
 }

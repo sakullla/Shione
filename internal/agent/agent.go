@@ -23,6 +23,7 @@ import (
 	"github.com/tideecho/tideecho/internal/buildinfo"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/importer"
+	"github.com/tideecho/tideecho/internal/model"
 	"github.com/tideecho/tideecho/internal/worker"
 )
 
@@ -194,7 +195,7 @@ func enroll(ctx context.Context, opts *Options, st State) (State, error) {
 		return State{}, errors.New("control service returned an invalid enrollment response")
 	}
 	st = State{Server: server, BackendID: result.BackendID, Credential: result.Credential,
-		Targets: st.Targets, MaxConcurrentNodes: st.MaxConcurrentNodes}
+		Targets: st.Targets, CustomProbes: st.CustomProbes, MaxConcurrentNodes: st.MaxConcurrentNodes}
 	if err := SaveState(opts.DataDir, st); err != nil {
 		return State{}, err
 	}
@@ -250,6 +251,7 @@ func Run(ctx context.Context, opts Options) error {
 		StateDir:           filepath.Join(opts.DataDir, "worker-state"),
 		BackendID:          st.BackendID,
 		Targets:            st.Targets,
+		CustomProbes:       st.CustomProbes,
 		MaxConcurrentNodes: st.MaxConcurrentNodes,
 		Paths:              opts.Paths,
 	})
@@ -281,11 +283,17 @@ func (r *runner) applyConfig(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, `{"error":"invalid targets"}`, http.StatusBadRequest)
 		return
 	}
+	if err := model.ValidateCustomProbes(cfg.CustomProbes); err != nil {
+		r.opts.logf("rejected pushed custom probes: %v", err)
+		http.Error(w, `{"error":"invalid custom probes"}`, http.StatusBadRequest)
+		return
+	}
 	// The executor and agent.json change together so concurrent pushes cannot
 	// leave them disagreeing.
 	r.mu.Lock()
-	r.exec.SetTargets(cfg.Targets, cfg.MaxConcurrentNodes)
+	r.exec.SetConfig(cfg.Targets, cfg.CustomProbes, cfg.MaxConcurrentNodes)
 	r.state.Targets = cfg.Targets
+	r.state.CustomProbes = model.CloneCustomProbes(cfg.CustomProbes)
 	if cfg.MaxConcurrentNodes > 0 {
 		r.state.MaxConcurrentNodes = cfg.MaxConcurrentNodes
 	}
@@ -299,10 +307,10 @@ func (r *runner) applyConfig(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, `{"error":"cannot persist configuration"}`, http.StatusInternalServerError)
 		return
 	}
-	if len(cfg.Targets) == 0 {
-		r.opts.logf("control service has no detection targets configured for this backend")
+	if len(cfg.Targets) == 0 && len(cfg.CustomProbes) == 0 {
+		r.opts.logf("control service has no detection targets or custom probes configured for this backend")
 	} else {
-		r.opts.logf("applied %d detection targets from the control service", len(cfg.Targets))
+		r.opts.logf("applied %d detection targets and %d custom probes from the control service", len(cfg.Targets), len(cfg.CustomProbes))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"applied":true}`))

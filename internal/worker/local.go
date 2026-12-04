@@ -52,6 +52,7 @@ type LocalOptions struct {
 	StateDir           string
 	BackendID          string
 	Targets            []engine.Target
+	CustomProbes       []model.CustomProbe
 	BaseURL            string
 	Prober             engine.Prober
 	Clock              engine.Clock
@@ -81,6 +82,8 @@ func NewLocalExecutor(opts LocalOptions) *LocalExecutor {
 	if opts.MaxConcurrentNodes <= 0 {
 		opts.MaxConcurrentNodes = 1
 	}
+	opts.Targets = append([]engine.Target(nil), opts.Targets...)
+	opts.CustomProbes = model.CloneCustomProbes(opts.CustomProbes)
 	journal, err := openJournal(opts.StateDir)
 	return &LocalExecutor{opts: opts, active: make(map[attemptID]*localAttempt), journal: journal, initErr: err}
 }
@@ -107,6 +110,33 @@ func (e *LocalExecutor) Targets() []engine.Target {
 	return append([]engine.Target(nil), e.opts.Targets...)
 }
 
+// SetCustomProbes replaces the custom HTTP probes used by attempts admitted
+// from now on without affecting already running attempts.
+func (e *LocalExecutor) SetCustomProbes(probes []model.CustomProbe) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.opts.CustomProbes = model.CloneCustomProbes(probes)
+}
+
+// CustomProbes returns the custom HTTP probes new attempts will use.
+func (e *LocalExecutor) CustomProbes() []model.CustomProbe {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return model.CloneCustomProbes(e.opts.CustomProbes)
+}
+
+// SetConfig atomically replaces detection targets, custom probes and (when
+// positive) the default node concurrency for newly admitted attempts.
+func (e *LocalExecutor) SetConfig(targets []engine.Target, probes []model.CustomProbe, maxConcurrentNodes int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.opts.Targets = append([]engine.Target(nil), targets...)
+	e.opts.CustomProbes = model.CloneCustomProbes(probes)
+	if maxConcurrentNodes > 0 {
+		e.opts.MaxConcurrentNodes = maxConcurrentNodes
+	}
+}
+
 // execute performs the admitted attempt through the engine.
 func (e *LocalExecutor) execute(ctx context.Context, req ExecRequest, progress *localAttempt) ExecResult {
 	result := ExecResult{TaskID: req.TaskID, BackendID: req.BackendID, Attempt: req.Attempt}
@@ -123,6 +153,11 @@ func (e *LocalExecutor) execute(ctx context.Context, req ExecRequest, progress *
 	concurrency := req.MaxConcurrentNodes
 	if concurrency <= 0 {
 		concurrency = progress.maxNodes
+	}
+	if req.Params.Concurrency > 0 {
+		if concurrency <= 0 || req.Params.Concurrency < concurrency {
+			concurrency = req.Params.Concurrency
+		}
 	}
 	if concurrency <= 0 {
 		concurrency = 1
@@ -191,6 +226,7 @@ func (e *LocalExecutor) runNode(ctx context.Context, req ExecRequest, node model
 		Measured:     progress.recordMeasurement,
 		BackendID:    req.BackendID,
 		Targets:      progress.targets,
+		CustomProbes: mergeCustomProbes(progress.customProbes, req.CustomProbes),
 		Prober:       e.opts.Prober,
 		BaseURL:      e.opts.BaseURL,
 		Clock:        e.opts.Clock,
@@ -205,6 +241,30 @@ func (e *LocalExecutor) runNode(ctx context.Context, req ExecRequest, node model
 		Attempt: req.Attempt, Selection: &req.Selection, Selected: req.Selection.Selected,
 	}
 	return eng.RunNodeWithScriptRuns(ctx, path, batch)
+}
+
+func mergeCustomProbes(base, override []model.CustomProbe) []model.CustomProbe {
+	if len(override) == 0 {
+		return model.CloneCustomProbes(base)
+	}
+	if len(base) == 0 {
+		return model.CloneCustomProbes(override)
+	}
+	out := model.CloneCustomProbes(base)
+	indexByID := make(map[string]int, len(out))
+	for i, p := range out {
+		indexByID[p.ID] = i
+	}
+	for _, p := range override {
+		cp := p.Clone()
+		if idx, ok := indexByID[cp.ID]; ok {
+			out[idx] = cp
+		} else {
+			indexByID[cp.ID] = len(out)
+			out = append(out, cp)
+		}
+	}
+	return out
 }
 
 func failedNodeMeasurements(req ExecRequest, node model.ProxyNode, cause error) []model.Measurement {

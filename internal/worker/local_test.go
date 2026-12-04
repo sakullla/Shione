@@ -361,3 +361,100 @@ func TestSetTargetsAppliesToLaterAttemptsOnly(t *testing.T) {
 		t.Fatalf("attempt after SetTargets = %+v", second.Measurements)
 	}
 }
+
+func TestLocalExecutorCustomProbesHotUpdateAndExecRequestPassthrough(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1":
+			_, _ = w.Write([]byte(`{"ok":"v1","cc":"JP"}`))
+		case "/v2":
+			_, _ = w.Write([]byte(`{"ok":"v2","cc":"US"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	probeV1 := model.CustomProbe{
+		ID:           "demo",
+		Name:         "Demo",
+		Enabled:      true,
+		URL:          srv.URL + "/v1",
+		Full:         model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `"ok":"v1"`},
+		RegionRegex:  `"cc":"([A-Z]{2})"`,
+		RegionSource: "body",
+	}
+	probeV2 := probeV1.Clone()
+	probeV2.URL = srv.URL + "/v2"
+	probeV2.Full = model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `"ok":"v2"`}
+
+	executor := NewLocalExecutor(LocalOptions{
+		BackendID:    "backend-1",
+		CustomProbes: []model.CustomProbe{probeV1},
+		Paths:        &testPathFactory{},
+	})
+	defer executor.Close()
+
+	sel := model.ItemSelection{
+		Offered: []model.TestItem{{
+			ID: "service.custom.demo", Label: "Demo", Kind: model.MetricService,
+			Unit: model.UnitText, Category: engine.CategoryService, Enabled: true,
+		}},
+		Selected: []string{"service.custom.demo"},
+	}
+
+	// Uses LocalOptions.CustomProbes (v1 -> JP).
+	res1, err := executor.Run(context.Background(), ExecRequest{
+		TaskID: "t1", BackendID: "backend-1", Attempt: 1,
+		Nodes:     []model.ProxyNode{{InstanceID: "n1", Name: "N1"}},
+		Selection: sel,
+		Params:    Params{SingleTimeoutSeconds: 2, TimeoutSeconds: 5, Concurrency: 2, SortBy: model.SortLatencyAsc},
+	})
+	if err != nil || len(res1.Measurements) != 1 || res1.Measurements[0].Status != model.StatusSuccess || res1.Measurements[0].ServiceRegion != "JP" {
+		t.Fatalf("v1 result = %+v err=%v", res1.Measurements, err)
+	}
+
+	// ExecRequest.CustomProbes overrides local probe definition (v2 -> US).
+	res2, err := executor.Run(context.Background(), ExecRequest{
+		TaskID: "t2", BackendID: "backend-1", Attempt: 1,
+		Nodes:        []model.ProxyNode{{InstanceID: "n1", Name: "N1"}},
+		Selection:    sel,
+		CustomProbes: []model.CustomProbe{probeV2},
+		Params:       Params{SingleTimeoutSeconds: 2, TimeoutSeconds: 5},
+	})
+	if err != nil || len(res2.Measurements) != 1 || res2.Measurements[0].Status != model.StatusSuccess || res2.Measurements[0].ServiceRegion != "US" {
+		t.Fatalf("req override result = %+v err=%v", res2.Measurements, err)
+	}
+
+	// Hot update via SetCustomProbes applies to subsequent attempts.
+	executor.SetCustomProbes([]model.CustomProbe{probeV2})
+	if got := executor.CustomProbes(); len(got) != 1 || got[0].URL != probeV2.URL {
+		t.Fatalf("CustomProbes() = %+v", got)
+	}
+	res3, err := executor.Run(context.Background(), ExecRequest{
+		TaskID: "t3", BackendID: "backend-1", Attempt: 1,
+		Nodes:     []model.ProxyNode{{InstanceID: "n1", Name: "N1"}},
+		Selection: sel,
+		Params:    Params{SingleTimeoutSeconds: 2, TimeoutSeconds: 5},
+	})
+	if err != nil || len(res3.Measurements) != 1 || res3.Measurements[0].Status != model.StatusSuccess || res3.Measurements[0].ServiceRegion != "US" {
+		t.Fatalf("hot-updated result = %+v err=%v", res3.Measurements, err)
+	}
+}
+
+func TestParamsValidateBounds(t *testing.T) {
+	if err := (Params{TimeoutSeconds: 30, SingleTimeoutSeconds: 8, Concurrency: 4, SortBy: model.SortDownloadDesc}).Validate(); err != nil {
+		t.Fatalf("valid params rejected: %v", err)
+	}
+	for _, bad := range []Params{
+		{TimeoutSeconds: 4},
+		{TimeoutSeconds: 301},
+		{SingleTimeoutSeconds: 61},
+		{Concurrency: -1},
+		{SortBy: "invalid_sort"},
+	} {
+		if err := bad.Validate(); err == nil {
+			t.Fatalf("invalid params accepted: %+v", bad)
+		}
+	}
+}

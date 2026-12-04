@@ -221,6 +221,15 @@ func (e *Engine) BuildSelection(requested []string) model.ItemSelection {
 		ok, reason := matchesSpec(e.Config, spec)
 		add(spec, ok, reason)
 	}
+	for _, probe := range e.Config.CustomProbes {
+		if !probe.Enabled || probe.ItemID() == "" {
+			continue
+		}
+		if found[probe.ItemID()] {
+			continue
+		}
+		add(customProbeSpec(probe), true, "")
+	}
 	for _, script := range e.Scripts {
 		if !script.Enabled || script.ItemID == "" {
 			continue
@@ -231,13 +240,17 @@ func (e *Engine) BuildSelection(requested []string) model.ItemSelection {
 		add(scriptSpec(script), true, "")
 	}
 	// Explicitly requested items that are not part of this backend catalog
-	// (e.g. a disabled script) are reported as unavailable, never silently
-	// dropped; control can then mark them disabled for this task.
+	// (e.g. a disabled script or custom probe) are reported as unavailable,
+	// never silently dropped; control can then mark them disabled for this task.
 	for _, id := range requested {
 		if id == "" || found[id] {
 			continue
 		}
-		item := model.TestItem{ID: id, Label: id, Enabled: false, Category: CategoryScript,
+		cat := CategoryScript
+		if strings.HasPrefix(id, model.CustomProbeItemPrefix) {
+			cat = CategoryService
+		}
+		item := model.TestItem{ID: id, Label: id, Enabled: false, Category: cat,
 			Description: "本后端未注册或未启用该项"}
 		selection.Offered = append(selection.Offered, item)
 		found[id] = true

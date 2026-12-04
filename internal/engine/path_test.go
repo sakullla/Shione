@@ -135,7 +135,7 @@ func TestServiceTrafficTraversesNode(t *testing.T) {
 		SingleTimeout: 2 * time.Second,
 	}, nil)
 	got := engine.RunNode(context.Background(), socksPath(t, socks, false), Batch{Selection: selectionOf(ServiceDisney)})
-	if len(got) != 1 || got[0].Status != model.StatusUnknown || got[0].ServiceRegion != "US" {
+	if len(got) != 1 || got[0].Status != model.StatusSuccess || got[0].ServiceRegion != "US" || got[0].Evidence != "http_probe_full" {
 		t.Fatalf("service measurement = %+v", got)
 	}
 	if socks.hits(strings.TrimPrefix(srv.URL, "http://")) != 1 {

@@ -37,6 +37,7 @@ const (
 	CodeSubStoreUnreachable = "substore_unreachable"
 	CodeSubStoreResponse    = "substore_bad_response"
 	CodeInputTooLarge       = "input_too_large"
+	CodeInvalidFilter       = "invalid_filter"
 )
 
 // Request is one import submission.

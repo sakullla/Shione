@@ -49,6 +49,11 @@ func (i *Importer) Import(ctx context.Context, req Request) *Report {
 		rep.Source = "inline"
 	}
 
+	if err := i.opts.Filter.Validate(); err != nil {
+		rep.AddFailure(CodeInvalidFilter, "invalid filter: "+err.Error(), model.OwnerInput)
+		return rep
+	}
+
 	kind := req.Kind
 	if kind == KindAuto {
 		if req.URL != "" {
@@ -316,7 +321,7 @@ func (i *Importer) finalize(rep *Report, raws []rawEntry, invalid []InvalidEntry
 	rep.Valid = len(validNodes)
 	kept := validNodes[:0]
 	for _, node := range validNodes {
-		if i.opts.Filter.Match(node.Name) {
+		if i.opts.Filter.MatchNode(node.Name, node.Protocol) {
 			kept = append(kept, node)
 		}
 	}

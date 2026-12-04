@@ -815,3 +815,30 @@ func TestImportUnsupportedOnlyReportsUserInput(t *testing.T) {
 		}
 	}
 }
+
+func TestImportExtendedFilterRegexAndProtocol(t *testing.T) {
+	yamlDoc := `proxies:
+  - {name: "JP-01", type: trojan, server: 127.0.0.1, port: 443, password: x}
+  - {name: "JP-02", type: ss, server: 127.0.0.1, port: 8388, cipher: aes-128-gcm, password: y}
+  - {name: "SG-01", type: trojan, server: 127.0.0.1, port: 443, password: z}
+  - {name: "US-01", type: trojan, server: 127.0.0.1, port: 443, password: w}
+`
+	rep := kernelImporter(Options{
+		Filter: model.Filter{
+			IncludeRegex: `^(JP|SG)-\d+$`,
+			ExcludeRegex: `^SG-`,
+			Protocols:    []string{"trojan"},
+		},
+	}).Import(context.Background(), Request{Kind: KindNativeYAML, Content: yamlDoc})
+	if rep.Failed() || rep.Valid != 4 || rep.Filtered != 1 || rep.Nodes[0].Name != "JP-01" {
+		t.Fatalf("extended filter rep = valid:%d filtered:%d nodes:%+v failures:%+v", rep.Valid, rep.Filtered, rep.Nodes, rep.Failures)
+	}
+
+	// Invalid regex is rejected immediately with CodeInvalidFilter.
+	bad := kernelImporter(Options{
+		Filter: model.Filter{IncludeRegex: "[unclosed"},
+	}).Import(context.Background(), Request{Kind: KindNativeYAML, Content: yamlDoc})
+	if !bad.Failed() || !bad.HasCode(CodeInvalidFilter) || bad.Recognized != 0 {
+		t.Fatalf("invalid regex rep = %+v", bad)
+	}
+}

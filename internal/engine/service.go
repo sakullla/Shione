@@ -4,31 +4,27 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
-	"fmt"
-	"github.com/tideecho/tideecho/internal/model"
 	"net/url"
-	"os"
-	"regexp"
 	"strings"
-	"time"
+
+	"github.com/tideecho/tideecho/internal/model"
 )
 
 type serviceRule struct{ ID, Label, Condition string }
 
 var serviceRules = map[string]serviceRule{
-	ServiceYouTube:  {ServiceYouTube, "YouTube", "经节点播放指定公开视频，确认正片播放时间推进"},
-	ServiceChatGPT:  {ServiceChatGPT, "ChatGPT 网页", "经节点新建匿名网页对话，核对本次随机口令"},
-	ServiceOpenAI:   {ServiceOpenAI, "OpenAI API", "经节点调用 Responses API 并核对本次随机口令，使用专用凭据"},
-	ServiceWiki:     {ServiceWiki, "Wikipedia", "经节点读取指定百科条目的正文摘要"},
-	ServiceDisney:   {ServiceDisney, "Disney+", "经节点读取服务区域资格，播放须有正片证据"},
-	ServiceNetflix:  {ServiceNetflix, "Netflix", "经节点读取 Netflix 标题信息，促销与目录地区仅作参考"},
-	ServiceTikTok:   {ServiceTikTok, "TikTok", "经节点播放指定 TikTok 视频，主页仅记录服务返回的地区 Cookie"},
-	ServiceClaude:   {ServiceClaude, "Claude", "经节点使用 Claude 官网对话，核对助手回复的本次口令"},
-	ServiceBilibili: {ServiceBilibili, "哔哩哔哩", "经节点播放指定哔哩哔哩视频，记录播放器推进或内容地区限制"},
-	ServiceCopilot:  {ServiceCopilot, "Copilot", "经节点在 Microsoft Copilot 官网验证实际对话及助手回复"},
-	ServiceSpotify:  {ServiceSpotify, "Spotify", "经节点检查 Spotify 目标，主页不能验证完整曲目播放"},
-	ServiceViu:      {ServiceViu, "Viu", "经节点检查 Viu 目标，页面不能验证正片播放"},
+	ServiceYouTube:  {ServiceYouTube, "YouTube", "经节点请求 YouTube Premium 页面，解析国家代码、试听按钮与地区限制提示"},
+	ServiceChatGPT:  {ServiceChatGPT, "ChatGPT", "经节点探测 ChatGPT 站点与客户端接口并读取 cdn-cgi/trace 站点地区"},
+	ServiceOpenAI:   {ServiceOpenAI, "OpenAI API", "经节点探测 OpenAI API 地区可用性；配置专用密钥时额外验证 Responses API 生成"},
+	ServiceWiki:     {ServiceWiki, "Wikipedia", "经节点调用 Wikipedia API 读取指定百科条目的正文摘要"},
+	ServiceDisney:   {ServiceDisney, "Disney+", "经节点请求 Disney+ 页面或区域接口，识别可用地区与 /unavailable 限制"},
+	ServiceNetflix:  {ServiceNetflix, "Netflix", "经节点探测 Netflix 非自制剧与自制剧页面，区分完整解锁、仅自制剧与地区受限"},
+	ServiceTikTok:   {ServiceTikTok, "TikTok", "经节点探测 TikTok 页面与地区接口，解析 store_region / TTRegionCode 与重定向限制"},
+	ServiceClaude:   {ServiceClaude, "Claude", "经节点访问 Claude 官网并追踪重定向与 cdn-cgi/trace，识别地区可用与风控状态"},
+	ServiceBilibili: {ServiceBilibili, "哔哩哔哩", "经节点请求哔哩哔哩区域或番剧接口，解析地区码与 -10403 版权地区限制"},
+	ServiceCopilot:  {ServiceCopilot, "Copilot", "经节点探测 Microsoft Copilot 站点与会话接口，解析 RevIpCC 市场地区与限制状态"},
+	ServiceSpotify:  {ServiceSpotify, "Spotify", "经节点请求 Spotify 页面或注册接口，解析 geoCountry / 市场地区与不可用提示"},
+	ServiceViu:      {ServiceViu, "Viu", "经节点访问 Viu 并追踪重定向路径，识别服务区域与 /no-service 限制"},
 }
 
 func serviceSpecs() []ItemSpec {
@@ -41,41 +37,153 @@ func serviceSpecs() []ItemSpec {
 }
 
 type conclusion struct {
-	status                    model.MeasurementStatus
-	summary, evidence, region string
+	status       model.MeasurementStatus
+	summary      string
+	evidence     string
+	region       string
+	regionSource string
+	siteRegion   string
+	partialLabel string
 }
 
 func inconclusive(summary string) conclusion {
 	return conclusion{status: model.StatusUnknown, summary: summary}
 }
+
 func verified(summary, evidence string) conclusion {
 	return conclusion{status: model.StatusSuccess, summary: summary, evidence: evidence}
 }
+
+func partialUnlock(summary, evidence, label string) conclusion {
+	return conclusion{status: model.StatusPartial, summary: summary, evidence: evidence, partialLabel: label}
+}
+
+func serviceRestricted(summary, evidence string) conclusion {
+	return conclusion{status: model.StatusRestricted, summary: summary, evidence: evidence}
+}
+
 func countryCode(s string) string {
-	if len(s) == 2 && s[0] >= 'A' && s[0] <= 'Z' && s[1] >= 'A' && s[1] <= 'Z' && s != "XX" && s != "ZZ" {
+	s = strings.ToUpper(strings.TrimSpace(s))
+	if len(s) == 2 && s[0] >= 'A' && s[0] <= 'Z' && s[1] >= 'A' && s[1] <= 'Z' && s != "XX" && s != "ZZ" && s != "T1" {
 		return s
 	}
 	return ""
 }
+
 func recordConclusion(m model.Measurement, c conclusion) model.Measurement {
 	m.Status = c.status
 	m.HasText = true
 	m.Evidence = c.evidence
-	m.ServiceRegion = c.region
+	if cc := countryCode(c.region); cc != "" {
+		m.ServiceRegion = cc
+	} else {
+		m.ServiceRegion = strings.TrimSpace(c.region)
+	}
+	if c.regionSource != "" {
+		m.RegionSource = c.regionSource
+	}
+	m.SiteRegion = countryCode(c.siteRegion)
+	m.PartialLabel = strings.TrimSpace(c.partialLabel)
 	m.Text = c.summary
-	if c.region != "" {
-		m.Text += " · " + c.region
+	if m.ServiceRegion != "" {
+		m.Text += " · " + m.ServiceRegion
 	} else {
 		m.Text += " · 地区未披露"
 	}
+	if m.SiteRegion != "" && m.SiteRegion != m.ServiceRegion {
+		m.Text += " · 站点入口 " + m.SiteRegion
+	}
 	m.DescribeServiceRegion()
 	m.Message = c.summary
-	if c.status != model.StatusSuccess {
+	if c.status != model.StatusSuccess && c.status != model.StatusPartial {
 		m.FailureOwner = model.OwnerService
 	}
 	return m
 }
-func challenge() string { var b [8]byte; _, _ = rand.Read(b[:]); return hex.EncodeToString(b[:]) }
+
+func challenge() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func serviceFetch(ctx context.Context, r *run, req FetchRequest) FetchResult {
+	if req.Timeout <= 0 {
+		req.Timeout = r.engine.serviceTimeout()
+	}
+	if req.MaxBytes <= 0 {
+		req.MaxBytes = DefaultServiceMaxBytes
+	}
+	return r.fetch(ctx, req)
+}
+
+func classifyServiceFetchError(m model.Measurement, res FetchResult) model.Measurement {
+	if res.NodeErr != nil || isNodeError(res.Err) {
+		return fail(m, model.OwnerNode, "经节点连接服务失败")
+	}
+	if isDeadline(res.Err) {
+		c := inconclusive("服务响应超时")
+		c.status = model.StatusTimeout
+		return recordConclusion(m, c)
+	}
+	return recordConclusion(m, inconclusive("服务请求未完成"))
+}
+
+func isCloudflareChallenge(res FetchResult) bool {
+	if strings.EqualFold(strings.TrimSpace(res.HeaderValue("Cf-Mitigated")), "challenge") {
+		return true
+	}
+	if res.StatusCode != 403 && res.StatusCode != 503 && res.StatusCode != 429 {
+		return false
+	}
+	lower := strings.ToLower(res.Body)
+	for _, marker := range []string{
+		"just a moment",
+		"attention required",
+		"cf-browser-verification",
+		"checking your browser",
+		"verify you are human",
+		"verifying you are human",
+		"challenge-platform",
+		"turnstile",
+		"unusual traffic",
+		"cdn-cgi/challenge-platform",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseTraceLoc(body string) (loc, host string) {
+	fields := map[string]string{}
+	for _, line := range strings.Split(body, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if ok {
+			fields[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+	}
+	return countryCode(fields["loc"]), fields["h"]
+}
+
+func cloneHeaderMap(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func hasHeaderKey(h map[string]string, name string) bool {
+	for k := range h {
+		if strings.EqualFold(k, name) {
+			return true
+		}
+	}
+	return false
+}
+
 func serviceItem(ctx context.Context, r *run, item model.TestItem) model.Measurement {
 	m := r.base(item)
 	target := findServiceTarget(r.engine.Config.Targets, item.ID)
@@ -87,149 +195,39 @@ func serviceItem(ctx context.Context, r *run, item model.TestItem) model.Measure
 		endpoint = r.engine.Config.BaseURL
 	}
 	u, err := url.Parse(endpoint)
-	if err != nil {
+	if err != nil || u.Host == "" {
 		return recordConclusion(m, inconclusive("服务地址无效"))
 	}
-	_, isChat := configuredChatSite(item.ID, u)
-	if isChat || item.ID == ServiceChatGPT || mediaPage(item.ID, u) != "" {
-		c := browserFeature(ctx, r, item.ID, u)
-		if item.ID == ServiceChatGPT && u.Scheme == "https" && u.Host == "chatgpt.com" && u.User == nil && ctx.Err() == nil {
-			trace := r.fetch(ctx, FetchRequest{URL: "https://chatgpt.com/cdn-cgi/trace", Timeout: 3 * time.Second, MaxBytes: 4096, NoRedirect: true})
-			if trace.Err == nil && trace.StatusCode == 200 {
-				fields := map[string]string{}
-				for _, line := range strings.Split(trace.Body, "\n") {
-					k, v, _ := strings.Cut(strings.TrimSpace(line), "=")
-					fields[k] = v
-				}
-				if fields["h"] == "chatgpt.com" {
-					m.SiteRegion = countryCode(fields["loc"])
-				}
-			}
-		}
-		m = recordConclusion(m, c)
-		if m.SiteRegion != "" {
-			m.Text += " · 站点入口 " + m.SiteRegion
-		}
-		return m
-	}
-	req := FetchRequest{URL: endpoint, Header: parseHeaderMap(target.HTTPHeader), NoRedirect: true}
-	token := ""
+	baseHeaders := parseHeaderMap(target.HTTPHeader)
+
 	switch item.ID {
-	case ServiceWiki:
-		if u.Hostname() == "www.wikipedia.org" {
-			u.Host = "en.wikipedia.org"
-		}
-		u.Path = "/w/api.php"
-		u.RawQuery = "action=query&format=json&prop=extracts&exintro=1&explaintext=1&exsentences=2&titles=Earth"
-		req.URL = u.String()
-	case ServiceOpenAI:
-		if u.Scheme == "https" && u.Host == "api.openai.com" && u.User == nil {
-			key := os.Getenv("SHIONE_OPENAI_PROBE_KEY")
-			if key == "" {
-				return recordConclusion(m, inconclusive("未验证生成 · 需专用密钥"))
-			}
-			modelName := os.Getenv("SHIONE_OPENAI_PROBE_MODEL")
-			if modelName == "" {
-				return recordConclusion(m, inconclusive("未配置探测模型"))
-			}
-			token = challenge()
-			data, _ := json.Marshal(map[string]any{"model": modelName, "input": "Reply with exactly " + token, "max_output_tokens": 64, "store": false})
-			req = FetchRequest{URL: "https://api.openai.com/v1/responses", Method: "POST", Header: map[string]string{"Authorization": "Bearer " + key, "Content-Type": "application/json"}, Body: string(data), NoRedirect: true}
-		}
-	}
-	res := r.fetch(ctx, req)
-	if res.Err != nil || res.NodeErr != nil {
-		if res.NodeErr != nil || isNodeError(res.Err) {
-			return fail(m, model.OwnerNode, "经节点连接服务失败")
-		}
-		if isDeadline(res.Err) {
-			c := inconclusive("服务响应超时")
-			c.status = model.StatusTimeout
-			return recordConclusion(m, c)
-		}
-		return recordConclusion(m, inconclusive("服务请求未完成"))
-	}
-	return recordConclusion(m, judgeService(item.ID, res, token))
-}
-
-var regionCookie = regexp.MustCompile("(?mi)(?:^|;[ ]*)TTRegionCode=([A-Z]{2})(?:;|$)")
-
-func judgeService(id string, res FetchResult, token string) conclusion {
-	c := inconclusive("未验证播放")
-	var data struct {
-		Country       string
-		InServiceArea *bool
-		Code          int
-		Error         struct{ Code string }
-		Query         struct {
-			Pages map[string]struct {
-				PageID         int
-				Title, Extract string
-			}
-		}
-		Status string
-		Output []struct {
-			Type, Role, Status string
-			Content            []struct{ Type, Text string }
-		}
-	}
-	_ = json.Unmarshal([]byte(res.Body), &data)
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		if (id == ServiceOpenAI && data.Error.Code == "unsupported_country_region_territory") || (id == ServiceClaude && strings.Contains(strings.ToLower(res.Body), "not available in your region")) {
-			return conclusion{status: model.StatusRestricted, summary: "服务明确限制地区", evidence: "explicit_region_denial"}
-		}
-		switch res.StatusCode {
-		case 401:
-			return inconclusive("需要登录或授权")
-		case 403, 412:
-			return inconclusive("服务拒绝访问")
-		case 429:
-			return inconclusive("服务限流")
-		}
-		return inconclusive(fmt.Sprintf("未验证 · HTTP %d", res.StatusCode))
-	}
-	switch id {
-	case ServiceOpenAI:
-		if token != "" && data.Status == "completed" {
-			for _, o := range data.Output {
-				if o.Role == "assistant" && o.Type == "message" && o.Status == "completed" {
-					for _, part := range o.Content {
-						if part.Type == "output_text" && strings.TrimSpace(part.Text) == token {
-							return verified("已生成回复", "responses_challenge")
-						}
-					}
-				}
-			}
-		}
-		return inconclusive("未验证生成")
-	case ServiceWiki:
-		for _, p := range data.Query.Pages {
-			if p.PageID > 0 && p.Title == "Earth" && len([]rune(strings.TrimSpace(p.Extract))) >= 40 {
-				return verified("已读取文章", "article_extract")
-			}
-		}
-		return inconclusive("未取得文章正文")
-	case ServiceDisney:
-		c.region = countryCode(data.Country)
-		if data.InServiceArea != nil && !*data.InServiceArea {
-			c.status = model.StatusRestricted
-			c.summary = "服务区域受限"
-			c.evidence = "explicit_region_denial"
-		}
 	case ServiceNetflix:
-		c.region = countryCode(data.Country)
+		return probeNetflix(ctx, r, m, u, endpoint, baseHeaders)
+	case ServiceYouTube:
+		return probeYouTube(ctx, r, m, u, endpoint, baseHeaders)
+	case ServiceDisney:
+		return probeDisney(ctx, r, m, u, endpoint, baseHeaders)
+	case ServiceChatGPT:
+		return probeChatGPT(ctx, r, m, u, endpoint, baseHeaders)
+	case ServiceOpenAI:
+		return probeOpenAI(ctx, r, m, u, endpoint, baseHeaders)
+	case ServiceClaude:
+		return probeClaude(ctx, r, m, u, endpoint, baseHeaders)
+	case ServiceCopilot:
+		return probeCopilot(ctx, r, m, u, endpoint, baseHeaders)
+	case ServiceSpotify:
+		return probeSpotify(ctx, r, m, u, endpoint, baseHeaders)
 	case ServiceTikTok:
-		if v := regionCookie.FindStringSubmatch(res.Header["Set-Cookie"]); len(v) == 2 {
-			c.region = countryCode(v[1])
-		}
+		return probeTikTok(ctx, r, m, u, endpoint, baseHeaders)
+	case ServiceViu:
+		return probeViu(ctx, r, m, u, endpoint, baseHeaders)
 	case ServiceBilibili:
-		if data.Code == -10403 {
-			return conclusion{status: model.StatusRestricted, summary: "内容地区受限", evidence: "explicit_region_denial"}
-		}
-	case ServiceCopilot, ServiceClaude:
-		c.summary = "未验证对话"
+		return probeBilibili(ctx, r, m, u, endpoint, baseHeaders)
+	case ServiceWiki:
+		return probeWikipedia(ctx, r, m, u, endpoint, baseHeaders)
+	default:
+		return okStatus(m, model.StatusUnsupported, "未知服务项")
 	}
-	return c
 }
 
 // okStatus stamps a measurement with a status and a message without a value.

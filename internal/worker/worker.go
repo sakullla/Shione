@@ -12,21 +12,25 @@ package worker
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
 )
 
-// Params are the per-task speed and timeout parameters stored in the task
-// snapshot. Zero fields fall back to the engine defaults.
+// Params are the per-task speed, timeout, concurrency and sort parameters
+// stored in the task snapshot. Zero fields fall back to defaults.
 type Params struct {
-	LatencySamples       int `json:"latency_samples,omitempty"`
-	DownloadSeconds      int `json:"download_seconds,omitempty"`
-	UploadSeconds        int `json:"upload_seconds,omitempty"`
-	TimeoutSeconds       int `json:"timeout_seconds,omitempty"`
-	SingleTimeoutSeconds int `json:"single_timeout_seconds,omitempty"`
-	ScriptTimeoutSeconds int `json:"script_timeout_seconds,omitempty"`
+	LatencySamples       int    `json:"latency_samples,omitempty"`
+	DownloadSeconds      int    `json:"download_seconds,omitempty"`
+	UploadSeconds        int    `json:"upload_seconds,omitempty"`
+	TimeoutSeconds       int    `json:"timeout_seconds,omitempty"`
+	SingleTimeoutSeconds int    `json:"single_timeout_seconds,omitempty"`
+	ScriptTimeoutSeconds int    `json:"script_timeout_seconds,omitempty"`
+	Concurrency          int    `json:"concurrency,omitempty"`
+	SortBy               string `json:"sort_by,omitempty"`
 }
 
 // Normalized applies the documented defaults without mutating p.
@@ -49,7 +53,31 @@ func (p Params) Normalized() Params {
 	if p.ScriptTimeoutSeconds <= 0 {
 		p.ScriptTimeoutSeconds = int(engine.DefaultScriptTimeout / time.Second)
 	}
+	if p.Concurrency < 0 {
+		p.Concurrency = 0
+	}
+	p.SortBy = strings.ToLower(strings.TrimSpace(p.SortBy))
 	return p
+}
+
+// Validate checks explicit parameter bounds (zero values mean "use default").
+func (p Params) Validate() error {
+	if p.TimeoutSeconds != 0 && (p.TimeoutSeconds < 5 || p.TimeoutSeconds > 300) {
+		return fmt.Errorf("timeout_seconds: must be between 5 and 300")
+	}
+	if p.SingleTimeoutSeconds != 0 && (p.SingleTimeoutSeconds < 1 || p.SingleTimeoutSeconds > 60) {
+		return fmt.Errorf("single_timeout_seconds: must be between 1 and 60")
+	}
+	if p.ScriptTimeoutSeconds != 0 && (p.ScriptTimeoutSeconds < 1 || p.ScriptTimeoutSeconds > 60) {
+		return fmt.Errorf("script_timeout_seconds: must be between 1 and 60")
+	}
+	if p.Concurrency < 0 {
+		return fmt.Errorf("concurrency: must be non-negative")
+	}
+	if !model.ValidSortBy(p.SortBy) {
+		return fmt.Errorf("sort_by: unsupported sort order %q", p.SortBy)
+	}
+	return nil
 }
 
 // EngineConfig converts the snapshot into engine configuration. Targets and
@@ -78,6 +106,7 @@ type ExecRequest struct {
 	Nodes              []model.ProxyNode     `json:"nodes"`
 	Selection          model.ItemSelection   `json:"selection"`
 	Scripts            []engine.ScriptSource `json:"scripts,omitempty"`
+	CustomProbes       []model.CustomProbe   `json:"custom_probes,omitempty"`
 	Params             Params                `json:"params"`
 	MaxConcurrentNodes int                   `json:"max_concurrent_nodes,omitempty"`
 }
@@ -136,8 +165,9 @@ type ExecStatus struct {
 // reverse-connected agent with PUT /agent/config. Targets belong to the
 // backend, not to a task, so they travel separately from ExecRequest.
 type AgentConfig struct {
-	Targets            []engine.Target `json:"targets"`
-	MaxConcurrentNodes int             `json:"max_concurrent_nodes,omitempty"`
+	Targets            []engine.Target     `json:"targets"`
+	CustomProbes       []model.CustomProbe `json:"custom_probes,omitempty"`
+	MaxConcurrentNodes int                 `json:"max_concurrent_nodes,omitempty"`
 }
 
 // Capabilities reports the execution guarantees available on a backend.

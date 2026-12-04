@@ -53,8 +53,22 @@ const (
 	StatusRestricted  MeasurementStatus = "restricted"
 	StatusUnknown     MeasurementStatus = "unknown"
 	// StatusPartial marks a node-level summary where some selected items
-	// succeeded and others failed; per-item measurements keep their own state.
+	// succeeded and others failed, or a service probe that achieved partial
+	// unlock (for example Netflix Originals only).
 	StatusPartial MeasurementStatus = "partial"
+)
+
+// Unlock level identifiers shared across API, Web and PNG report renderers.
+const (
+	UnlockFull        = "full"
+	UnlockPartial     = "partial"
+	UnlockRestricted  = "restricted"
+	UnlockRateLimited = "rate_limited"
+	UnlockChallenge   = "challenge"
+	UnlockTimeout     = "timeout"
+	UnlockFailed      = "failed"
+	UnlockUnsupported = "unsupported"
+	UnlockUnknown     = "unknown"
 )
 
 // MetricKind groups metrics by their test category.
@@ -100,6 +114,7 @@ type Measurement struct {
 	RegionSource  string            `json:"service_region_source,omitempty"`
 	ServiceRegion string            `json:"service_region,omitempty"`
 	Evidence      string            `json:"evidence,omitempty"`
+	PartialLabel  string            `json:"partial_label,omitempty"`
 	// PayloadBytes counts only the upload request or download response body.
 	// It remains available when a partially transferred measurement fails.
 	PayloadBytes int64  `json:"payload_bytes,omitempty"`
@@ -178,8 +193,25 @@ func (m *Measurement) DescribeServiceRegion() {
 	if m.ServiceRegion == "" {
 		return
 	}
-	sources := map[string]string{"service.youtube": "网页市场", "service.disney": "服务区域", "service.netflix": "目录地区", "service.tiktok": "站点 Cookie"}
-	m.RegionSource = sources[m.ItemID]
+	if m.RegionSource == "" {
+		sources := map[string]string{
+			"service.youtube":  "网页市场",
+			"service.disney":   "服务区域",
+			"service.netflix":  "目录地区",
+			"service.tiktok":   "站点 Cookie",
+			"service.spotify":  "注册市场",
+			"service.chatgpt":  "站点入口",
+			"service.openai":   "站点入口",
+			"service.claude":   "站点入口",
+			"service.copilot":  "站点市场",
+			"service.viu":      "服务区域",
+			"service.bilibili": "服务区域",
+		}
+		m.RegionSource = sources[m.ItemID]
+		if m.RegionSource == "" && strings.HasPrefix(m.ItemID, CustomProbeItemPrefix) {
+			m.RegionSource = "自定义探测"
+		}
+	}
 	if strings.HasSuffix(m.Text, " "+m.ServiceRegion) {
 		head := strings.TrimSuffix(m.Text, " "+m.ServiceRegion)
 		if strings.HasSuffix(head, "·") && m.RegionSource != "" {
@@ -189,16 +221,27 @@ func (m *Measurement) DescribeServiceRegion() {
 	}
 }
 
-// Old network-access observations do not prove a service feature worked.
+// ReviewServiceEvidence ensures legacy unverified network observations are not
+// presented as verified service unlocks while accepting lightweight HTTP/API,
+// custom probe and historical verified evidence.
 func ReviewServiceEvidence(m *Measurement) {
 	if !strings.HasPrefix(m.ItemID, "service.") {
 		return
 	}
-	if m.Status != StatusSuccess && m.Status != StatusRestricted {
+	if m.Status != StatusSuccess && m.Status != StatusPartial && m.Status != StatusRestricted {
 		return
 	}
 	valid := false
 	switch m.Evidence {
+	case "http_probe_full":
+		valid = m.Status == StatusSuccess
+	case "http_probe_originals", "http_probe_partial":
+		valid = m.Status == StatusPartial
+	case "http_probe_custom":
+		valid = strings.HasPrefix(m.ItemID, CustomProbeItemPrefix) &&
+			(m.Status == StatusSuccess || m.Status == StatusPartial || m.Status == StatusRestricted)
+	case "http_probe_restricted":
+		valid = m.Status == StatusRestricted
 	case "responses_challenge":
 		valid = m.ItemID == "service.openai" && m.Status == StatusSuccess
 	case "web_chat_challenge":
@@ -217,8 +260,47 @@ func ReviewServiceEvidence(m *Measurement) {
 		m.HasValue = false
 		m.Evidence = ""
 		m.ServiceRegion = ""
+		m.PartialLabel = ""
 		m.Message = "历史记录缺少服务功能或地区限制证据"
 		m.FailureOwner = OwnerService
+	}
+}
+
+// UnlockLevel classifies a service measurement into a stable semantic level
+// shared across API, Web UI and PNG report renderers.
+func (m Measurement) UnlockLevel() string {
+	if !strings.HasPrefix(m.ItemID, "service.") {
+		return ""
+	}
+	switch m.Status {
+	case StatusSuccess:
+		if m.Evidence != "" {
+			return UnlockFull
+		}
+		return UnlockUnknown
+	case StatusPartial:
+		return UnlockPartial
+	case StatusRestricted:
+		return UnlockRestricted
+	case StatusTimeout:
+		return UnlockTimeout
+	case StatusFailed:
+		return UnlockFailed
+	case StatusUnsupported, StatusSkipped:
+		return UnlockUnsupported
+	default:
+		switch {
+		case strings.Contains(m.Message, "限流"):
+			return UnlockRateLimited
+		case strings.Contains(m.Message, "人机") ||
+			strings.Contains(m.Message, "风控") ||
+			strings.Contains(m.Message, "验证") ||
+			strings.Contains(m.Message, "登录") ||
+			strings.Contains(m.Message, "密钥"):
+			return UnlockChallenge
+		default:
+			return UnlockUnknown
+		}
 	}
 }
 
@@ -235,6 +317,12 @@ func (m Measurement) UnlockSummary() string {
 		} else if m.Evidence != "" {
 			status = "解锁"
 		}
+	case StatusPartial:
+		if label := strings.TrimSpace(m.PartialLabel); label != "" {
+			status = label
+		} else {
+			status = "仅自制"
+		}
 	case StatusRestricted:
 		status = "地区受限"
 	case StatusTimeout:
@@ -245,18 +333,22 @@ func (m Measurement) UnlockSummary() string {
 		status = "N/A"
 	default:
 		switch {
-		case strings.Contains(m.Message, "人机"):
+		case strings.Contains(m.Message, "限流"):
+			status = "限流"
+		case strings.Contains(m.Message, "人机") || strings.Contains(m.Message, "风控") || strings.Contains(m.Message, "验证"):
 			status = "需验证"
 		case strings.Contains(m.Message, "登录"):
 			status = "需登录"
-		case strings.Contains(m.Message, "限流"):
-			status = "限流"
 		case strings.Contains(m.Message, "密钥"):
 			status = "需密钥"
 		}
 	}
 	if m.ServiceRegion != "" {
-		status += " " + netinfo.Flag(m.ServiceRegion) + " " + m.ServiceRegion
+		if flag := netinfo.Flag(m.ServiceRegion); flag != "" {
+			status += " " + flag + " " + m.ServiceRegion
+		} else {
+			status += " " + m.ServiceRegion
+		}
 	}
 	return strings.TrimSpace(status)
 }

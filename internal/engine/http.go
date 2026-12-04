@@ -19,6 +19,13 @@ import (
 	"github.com/tideecho/tideecho/internal/model"
 )
 
+// Default HTTP probe limits for service/custom probes.
+const (
+	DefaultServiceTimeout  = 8 * time.Second
+	DefaultServiceMaxBytes = 256 << 10
+	DefaultMaxRedirects    = 5
+)
+
 // FetchRequest is one HTTP probe handed to a Prober. Every connection the
 // Prober opens must go through path; a Prober must never use the default
 // transport.
@@ -31,10 +38,22 @@ type FetchRequest struct {
 	BodyBytes  int64
 	Body       string
 	NoRedirect bool
+	// FollowRedirects overrides redirect following when non-nil. When nil,
+	// redirects are followed up to MaxRedirects (default 5) unless NoRedirect is true.
+	FollowRedirects *bool
+	MaxRedirects    int
 	// MaxBytes limits how much of the response body is read. Zero means the
-	// Prober default (1 MiB).
+	// Prober default (256 KiB for service probes, 1 MiB for general fetches).
 	MaxBytes int64
 	Timeout  time.Duration
+}
+
+// shouldFollowRedirects resolves FollowRedirects and NoRedirect into one flag.
+func (r FetchRequest) shouldFollowRedirects() bool {
+	if r.FollowRedirects != nil {
+		return *r.FollowRedirects
+	}
+	return !r.NoRedirect
 }
 
 // FetchResult is the raw observation. NodeErr is set when the connection to
@@ -44,14 +63,16 @@ type FetchResult struct {
 	StatusCode int
 	Proto      string
 	Host       string
+	// FinalURL is the effective URL after following any HTTP redirects.
+	FinalURL string
 	// Length and Hash describe the (limited) response body.
 	Length int
 	Hash   string
 	// Duration spans request start to headers received.
 	Duration time.Duration
 	Body     string
-	// Header carries the response headers of interest (e.g. x-cache,
-	// Set-Cookie) for service decisions.
+	// Header carries all normalized response headers (canonical names,
+	// multi-value headers joined with "\n") for service and custom probe rules.
 	Header map[string]string
 	// Invalid marks a request the engine could not even construct.
 	Invalid bool
@@ -59,6 +80,23 @@ type FetchResult struct {
 	// NodeErr marks a failure establishing the connection through the node.
 	// It is the only error class attributed to the node.
 	NodeErr error
+}
+
+// HeaderValue looks up a response header using canonical/case-insensitive matching.
+func (r FetchResult) HeaderValue(name string) string {
+	if len(r.Header) == 0 {
+		return ""
+	}
+	canonical := http.CanonicalHeaderKey(name)
+	if v, ok := r.Header[canonical]; ok {
+		return v
+	}
+	for k, v := range r.Header {
+		if strings.EqualFold(k, name) {
+			return v
+		}
+	}
+	return ""
 }
 
 // DirectProber is implemented by probers that can also query the backend's
@@ -182,6 +220,9 @@ func (r *run) fetch(ctx context.Context, req FetchRequest) FetchResult {
 	result.Duration = r.engine.Config.Clock.Now().Sub(start)
 	if result.Host == "" {
 		result.Host = hostOf(req.URL)
+	}
+	if result.FinalURL == "" {
+		result.FinalURL = req.URL
 	}
 	if err != nil && result.Err == nil {
 		result.Err = err

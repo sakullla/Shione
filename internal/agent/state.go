@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/model"
 )
 
 // StateFile is the agent's persistent identity inside the data directory.
@@ -22,11 +23,12 @@ const StateFile = "agent.json"
 // State is the content of agent.json. Credential is a secret; the file is
 // written with mode 0600.
 type State struct {
-	Server             string          `json:"server,omitempty"`
-	BackendID          string          `json:"backend_id,omitempty"`
-	Credential         string          `json:"credential,omitempty"`
-	Targets            []engine.Target `json:"targets,omitempty"`
-	MaxConcurrentNodes int             `json:"max_concurrent_nodes,omitempty"`
+	Server             string              `json:"server,omitempty"`
+	BackendID          string              `json:"backend_id,omitempty"`
+	Credential         string              `json:"credential,omitempty"`
+	Targets            []engine.Target     `json:"targets,omitempty"`
+	CustomProbes       []model.CustomProbe `json:"custom_probes,omitempty"`
+	MaxConcurrentNodes int                 `json:"max_concurrent_nodes,omitempty"`
 	// Revoked records why the credential was cleared, so a later start can
 	// explain why it stays idle.
 	Revoked string `json:"revoked,omitempty"`
