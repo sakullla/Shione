@@ -800,7 +800,10 @@ export async function rules(signal) {
     api("/v1/rules" + groupQuery(), { signal }),
     api("/v1/preferences", { signal }).catch(() => ({})),
   ]);
-  const defaultID = prefsRes?.default_rule_id || "";
+  const effectiveDefaultID =
+    prefsRes?.default_rule_id ||
+    (rules || []).find((r) => r.is_default)?.id ||
+    "";
   return [
     head(
       t("常用规则"),
@@ -814,7 +817,7 @@ export async function rules(signal) {
             "div",
             { class: "list" },
             rules.map((r) => {
-              const isDef = r.id === defaultID || r.is_default;
+              const isDef = Boolean(effectiveDefaultID && r.id === effectiveDefaultID);
               const filterCount =
                 (r.filter?.include?.length || 0) +
                 (r.filter?.exclude?.length || 0) +
@@ -2091,6 +2094,7 @@ function buildTextSummary(result, status) {
   );
   const selected = result.selected_items || [];
   const backends = result.backends || [];
+  const multi = backends.length > 1;
   const lines = [
     `${t("汐音")} · ${taskName(status)} (${shortDate(result.created_at || status.created_at)})`,
     "",
@@ -2101,14 +2105,17 @@ function buildTextSummary(result, status) {
       ? ` [${String(result.node_protocols[nodeID]).toUpperCase()}]`
       : "";
     const parts = [];
-    for (const itemID of selected) {
-      const m = byKey.get(JSON.stringify([nodeID, backends[0], itemID]));
-      if (!m) continue;
-      const val =
-        m.status === "success" || m.status === "partial"
-          ? formatValue(m)
-          : statusName(m.status);
-      parts.push(`${namesMap.get(itemID) || itemID}: ${val}`);
+    for (const backendID of backends) {
+      const bPrefix = multi ? `[${backendLabel(result, backendID)}] ` : "";
+      for (const itemID of selected) {
+        const m = byKey.get(JSON.stringify([nodeID, backendID, itemID]));
+        if (!m) continue;
+        const val =
+          m.status === "success" || m.status === "partial"
+            ? formatValue(m)
+            : statusName(m.status);
+        parts.push(`${bPrefix}${namesMap.get(itemID) || itemID}: ${val}`);
+      }
     }
     lines.push(`${idx + 1}. ${name}${proto} — ${parts.join(" | ")}`);
   }
@@ -2315,7 +2322,7 @@ export async function detail(id, status, signal, number) {
     if (styleState.hide_columns.size > 0)
       params.set("hide_columns", [...styleState.hide_columns].join(","));
     params.set("mask_ip", String(styleState.mask_ip));
-    if (styleState.page_size > 0 && styleState.page_size !== 50)
+    if (styleState.page_size > 0)
       params.set("page_size", String(styleState.page_size));
     if (pageNum > 1) params.set("page", String(pageNum));
     return downloadPath + "/image.png?" + params.toString();
@@ -2641,10 +2648,14 @@ export async function detail(id, status, signal, number) {
         mask_ip: styleState.mask_ip,
         page_size: styleState.page_size,
       };
-      await put("/v1/preferences", {
+      const saved = await put("/v1/preferences", {
         ...(userPrefs || {}),
         report_prefs,
       });
+      if (userPrefs && typeof userPrefs === "object") {
+        userPrefs.report_prefs = saved?.report_prefs || report_prefs;
+      }
+      syncReportImage();
       show(t("个人报告样式已保存，Web 与 Telegram 共享生效。"));
     },
     "secondary btn-sm",

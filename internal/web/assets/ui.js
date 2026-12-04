@@ -608,6 +608,18 @@ export function friendlyMessage(raw, data) {
       d.max_concurrency,
     );
   }
+  if (data?.details && typeof data.details === "object" && data.details.max_seconds > 0) {
+    const d = data.details;
+    const dirLabel = d.direction === "upload" ? t("上传") : t("下载");
+    const where = d.backend_name || d.backend_id || t("当前策略");
+    return t(
+      "{0}时长 {1} 秒超过后端「{2}」的上限（最大 {3} 秒）。",
+      dirLabel,
+      d.requested,
+      where,
+      d.max_seconds,
+    );
+  }
   const message = String(raw || "").trim();
   if (!message) return "";
   let m;
@@ -639,7 +651,7 @@ export function friendlyMessage(raw, data) {
   if (message === "backend capabilities do not support this budget")
     return t("所选后端暂不支持当前限额测速，请改选其他后端或切换为轻量检查。");
   if (/^invalid filter:/i.test(message))
-    return t("节点筛选正则语法有误，请检查包含或排除正则。");
+    return t("节点筛选正则语法有误：{0}", message.replace(/^invalid filter:\s*/i, ""));
   if (/^no (?:valid|usable) nodes\b/i.test(message) || message === "empty_node_set")
     return t("未解析到有效节点，请检查链接格式或改发订阅链接 / YAML 配置。");
   if (
@@ -676,7 +688,7 @@ export function friendlyMessage(raw, data) {
   if (/compat token is required/i.test(message))
     return t("启用兼容入口时请设置共享 Token。");
   if (
-    /^(?:id|name|url|method|headers|timeout_seconds|restricted|full|partial|partial_label|region_regex|region_source|match|scale|theme|sort_by|page_size|title|brand|footer):/i.test(
+    /^(?:probe\[\d+\][^:]*:|id:|name:|url:|method:|headers:|timeout_seconds:|single_timeout_seconds:|script_timeout_seconds:|concurrency:|(?:restricted|full|partial)(?:\.[a-z_]+|_url_regex)?:|partial_label:|region_regex:|region_source:|match:|scale:|theme:|sort_by:|page_size:|title:|brand:|footer:|invalid (?:report defaults|report preferences|report query):)/i.test(
       message,
     )
   )

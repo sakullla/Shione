@@ -10,6 +10,7 @@ import {
   select,
   check,
   btn,
+  act,
   submit,
   head,
   panel,
@@ -2203,6 +2204,7 @@ function buildAccountsTab(users, bs) {
           enabled: d.has("enabled"),
           backends: d.getAll("backends"),
           limits: limitsFromForm(d),
+          max_concurrency: Math.max(0, Number(d.get("max_concurrency") || 0)),
         });
         show(t("群资源分配已保存。"));
         window.dispatchEvent(new Event("tide-groups"));
@@ -2216,6 +2218,14 @@ function buildAccountsTab(users, bs) {
         field(
           t("群名称"),
           input("name", "text", g?.name || "", { required: true }),
+        ),
+        field(
+          t("最大并发节点数（0 跟随后端上限）"),
+          input("max_concurrency", "number", g?.max_concurrency || 0, {
+            min: 0,
+            max: 64,
+            step: 1,
+          }),
         ),
       ),
       check("enabled", t("启用群入口"), g ? g.enabled : true),
@@ -2404,6 +2414,32 @@ function formatHeadersText(headers) {
     .join("\n");
 }
 
+function validateProbeRegex(pattern, fieldName, { requireCapture = false } = {}) {
+  const s = String(pattern || "").trim();
+  if (!s) return;
+  // Normalize Go RE2 inline flags like (?i) or (?s:...) before JS syntax precheck.
+  const jsSafe = s
+    .replace(/\(\?[imsU-]+\)/g, "")
+    .replace(/\(\?[imsU-]+:/g, "(?:");
+  let re;
+  try {
+    re = new RegExp(jsSafe);
+  } catch (err) {
+    throw Error(t("{0} 正则语法无效：{1}", fieldName, err.message));
+  }
+  if (requireCapture) {
+    try {
+      const probe = new RegExp(jsSafe + "|");
+      if ((probe.exec("")?.length || 1) <= 1) {
+        throw Error(t("{0} 须至少包含一个正则捕获组，例如 \"country\":\"([A-Z]{2})\"。", fieldName));
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes(fieldName)) throw err;
+    }
+  }
+  return re;
+}
+
 function buildProbesTab(settingsData, bs, opts = {}) {
   let probes = (settingsData.custom_probes || []).map((p) => ({ ...p }));
   const packs = settingsData.probe_preset_packs || [];
@@ -2414,6 +2450,21 @@ function buildProbesTab(settingsData, bs, opts = {}) {
   const listHost = el("div", { class: "flow" });
   const editorHost = el("div", { class: "flow" });
   const testResultHost = el("div", { class: "flow" });
+  const probeSearch = input("probe-search", "search", "", {
+    placeholder: t("按名称、ID 或 URL 筛选已配置规则…"),
+  });
+  probeSearch.addEventListener("input", () => {
+    searchTerm = probeSearch.value;
+    renderList();
+  });
+
+  function syncProbes(nextList, { rerenderPacks = true } = {}) {
+    probes = (nextList || []).map((x) => ({ ...x }));
+    settingsData.custom_probes = probes;
+    opts.onCount?.(probes.length);
+    if (rerenderPacks) renderPacks();
+    renderList();
+  }
 
   const eligibleBackends = (bs || []).filter(
     (b) => b.state !== "offline" && b.kind !== "miaospeed",
@@ -2453,11 +2504,20 @@ function buildProbesTab(settingsData, bs, opts = {}) {
       const codes = parseStatusCodes(d.get(prefix + "_codes"));
       if (codes.length) tier.status_codes = codes;
       const bodyRegex = val(d, prefix + "_body_regex");
-      if (bodyRegex) tier.body_regex = bodyRegex;
+      if (bodyRegex) {
+        validateProbeRegex(bodyRegex, `${prefix}.body_regex`);
+        tier.body_regex = bodyRegex;
+      }
       const headerRegex = val(d, prefix + "_header_regex");
-      if (headerRegex) tier.header_regex = headerRegex;
+      if (headerRegex) {
+        validateProbeRegex(headerRegex, `${prefix}.header_regex`);
+        tier.header_regex = headerRegex;
+      }
       const urlRegex = val(d, prefix + "_url_regex");
-      if (urlRegex) tier.url_regex = urlRegex;
+      if (urlRegex) {
+        validateProbeRegex(urlRegex, `${prefix}.url_regex`);
+        tier.url_regex = urlRegex;
+      }
       return tier;
     };
     const restricted = buildTier("restricted");
@@ -2497,6 +2557,7 @@ function buildProbesTab(settingsData, bs, opts = {}) {
     if (headers) payload.headers = headers;
     if (body) payload.body = body;
     if (regionRegex) {
+      validateProbeRegex(regionRegex, "region_regex", { requireCapture: true });
       payload.region_regex = regionRegex;
       payload.region_source = regionSource;
     }
@@ -2604,10 +2665,7 @@ function buildProbesTab(settingsData, bs, opts = {}) {
                   const res = await post("/v1/admin/probes/presets", {
                     pack_ids: [pack.id],
                   });
-                  probes = (res.probes || []).map((x) => ({ ...x }));
-                  opts.onCount?.(probes.length);
-                  renderPacks();
-                  renderList();
+                  syncProbes(res.probes || []);
                   show(
                     res.added > 0
                       ? t("已启用「{0}」分区，新增 {1} 条探测规则并热同步。", pack.name, res.added)
@@ -2634,12 +2692,12 @@ function buildProbesTab(settingsData, bs, opts = {}) {
       p.order = (i + 1) * 10;
     });
     const res = await put("/v1/admin/probes", { probes: copy });
-    probes = (res.probes || copy).map((x) => ({ ...x }));
-    renderList();
+    syncProbes(res.probes || copy, { rerenderPacks: false });
     show(t("探测规则排序已更新。"));
   }
 
   function renderList() {
+    probeSearch.hidden = probes.length <= 5;
     const q = searchTerm.trim().toLowerCase();
     const filtered = probes
       .map((p, idx) => ({ p, idx }))
@@ -2696,7 +2754,7 @@ function buildProbesTab(settingsData, bs, opts = {}) {
                     disabled: idx === 0,
                     "aria-label": t("上移"),
                     title: t("上移"),
-                    onclick: () => moveProbe(idx, -1),
+                    onclick: (e) => act(e.currentTarget, () => moveProbe(idx, -1)),
                   },
                   icon("arrowUp"),
                 ),
@@ -2708,7 +2766,7 @@ function buildProbesTab(settingsData, bs, opts = {}) {
                     disabled: idx === probes.length - 1,
                     "aria-label": t("下移"),
                     title: t("下移"),
-                    onclick: () => moveProbe(idx, 1),
+                    onclick: (e) => act(e.currentTarget, () => moveProbe(idx, 1)),
                   },
                   icon("arrowDown"),
                 ),
@@ -2720,8 +2778,8 @@ function buildProbesTab(settingsData, bs, opts = {}) {
                   ...p,
                   enabled: !p.enabled,
                 });
-                probes[idx] = updated;
-                renderList();
+                const next = probes.map((x, i) => (i === idx ? updated : x));
+                syncProbes(next, { rerenderPacks: false });
                 show(updated.enabled ? t("已启用规则「{0}」。", updated.name) : t("已停用规则「{0}」。", updated.name));
               },
               "ghost btn-sm",
@@ -2757,14 +2815,12 @@ function buildProbesTab(settingsData, bs, opts = {}) {
                 )
                   return;
                 await del("/v1/admin/probes/" + enc(p.id));
-                probes = probes.filter((x) => x.id !== p.id);
+                const next = probes.filter((x) => x.id !== p.id);
                 if (editing?.id === p.id) {
                   editing = null;
                   renderEditor();
                 }
-                opts.onCount?.(probes.length);
-                renderPacks();
-                renderList();
+                syncProbes(next);
                 show(t("自定义探测规则已删除。"));
               },
               "ghost btn-sm",
@@ -2838,18 +2894,17 @@ function buildProbesTab(settingsData, bs, opts = {}) {
             "/v1/admin/probes/" + enc(editing.id),
             payload,
           );
-          const idx = probes.findIndex((x) => x.id === updated.id);
-          if (idx >= 0) probes[idx] = updated;
+          const next = probes.map((x) => (x.id === updated.id ? updated : x));
+          editing = null;
+          syncProbes(next);
           show(t("自定义探测规则已更新并热同步。"));
         } else {
           const created = await post("/v1/admin/probes", payload);
-          probes.push(created);
+          const next = [...probes, created];
+          editing = null;
+          syncProbes(next);
           show(t("自定义探测规则已创建并热同步。"));
         }
-        editing = null;
-        opts.onCount?.(probes.length);
-        renderPacks();
-        renderList();
         renderEditor();
       },
       el(
@@ -3046,14 +3101,6 @@ function buildProbesTab(settingsData, bs, opts = {}) {
     editorHost.replaceChildren(f);
   }
 
-  const probeSearch = input("probe-search", "search", "", {
-    placeholder: t("按名称、ID 或 URL 筛选已配置规则…"),
-  });
-  probeSearch.addEventListener("input", () => {
-    searchTerm = probeSearch.value;
-    renderList();
-  });
-
   renderPacks();
   renderList();
   renderEditor();
@@ -3069,10 +3116,7 @@ function buildProbesTab(settingsData, bs, opts = {}) {
             t("一键启用全部分区"),
             async () => {
               const res = await post("/v1/admin/probes/presets", { all: true });
-              probes = (res.probes || []).map((x) => ({ ...x }));
-              opts.onCount?.(probes.length);
-              renderPacks();
-              renderList();
+              syncProbes(res.probes || []);
               show(
                 res.added > 0
                   ? t("已启用全部分区预设，共新增 {0} 条探测规则并热同步。", res.added)
@@ -3101,7 +3145,7 @@ function buildProbesTab(settingsData, bs, opts = {}) {
           "plus",
         ),
       ),
-      probes.length > 5 && probeSearch,
+      probeSearch,
       listHost,
     ),
     panel(
@@ -3464,6 +3508,7 @@ async function groupAdmin(id, signal) {
         enabled: d.has("enabled"),
         backends: d.getAll("backends"),
         limits: limitsFromForm(d),
+        max_concurrency: Math.max(0, Number(d.get("max_concurrency") || 0)),
         listed_only: d.has("listed_only"),
         telegram_users: split(d.get("members")),
         private_details: d.has("private_details"),
@@ -3483,6 +3528,17 @@ async function groupAdmin(id, signal) {
       ),
     ),
     limitsFields(p.limits),
+    field(
+      t("群最大并发节点数（0 跟随分配上限）"),
+      input("max_concurrency", "number", p.max_concurrency || 0, {
+        min: 0,
+        max: g.max_concurrency > 0 ? g.max_concurrency : 64,
+        step: 1,
+      }),
+      g.max_concurrency > 0
+        ? t("实例分配上限：{0}", g.max_concurrency)
+        : t("0 表示跟随后端上限"),
+    ),
     check("listed_only", t("仅允许指定成员"), p.listed_only),
     field(
       t("成员 Telegram ID"),

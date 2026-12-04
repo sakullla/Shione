@@ -321,17 +321,62 @@ export function launchWorkbench({
   const allBackends = catalog.backends || [];
   const onlineBackends = allBackends.filter((b) => b.state !== "offline");
   const offered = catalog.items || [];
-  const enabledItems = offered.filter((i) => i.enabled);
-  const enabledIDs = new Set(enabledItems.map((i) => i.id));
-  const quickPresets = catalog.quick_presets || [];
+  const baseQuickPresets = catalog.quick_presets || [];
   let savedRules = [...(catalog.rules || [])];
   const prefs = catalog.preferences || {};
   const labelMap = new Map(
     offered.map((i) => [i.id, itemLabel(i.label || i.id)]),
   );
 
+  function isItemEnabledForBackends(item, backendIDs) {
+    const ids = (backendIDs || []).filter(Boolean);
+    if (!ids.length) return Boolean(item.enabled);
+    const matrix = catalog.backend_items || {};
+    let sawAny = false;
+    for (const bid of ids) {
+      const m = matrix[bid];
+      if (m && Object.hasOwn(m, item.id)) {
+        sawAny = true;
+        if (m[item.id] === "unavailable") return false;
+      }
+    }
+    return sawAny ? true : Boolean(item.enabled);
+  }
+
+  function enabledItemsFor(backendIDs) {
+    return offered.filter((i) => isItemEnabledForBackends(i, backendIDs));
+  }
+
+  function effectiveQuickPresets(backendIDs) {
+    const enabled = enabledItemsFor(backendIDs);
+    const enabledSet = new Set(enabled.map((i) => i.id));
+    const serviceIDs = enabled
+      .filter((i) => i.category === "service" || i.kind === "service")
+      .map((i) => i.id);
+    const keep = (ids) => [...new Set((ids || []).filter((id) => enabledSet.has(id)))];
+    return baseQuickPresets.map((p) => {
+      let items;
+      if (p.id === "fast") {
+        items = keep(["latency.tcp", "latency.http", "latency.loss", "topology.exit_ip"]);
+      } else if (p.id === "unlock") {
+        items = keep(["latency.tcp", "topology.exit_ip", ...serviceIDs]);
+      } else if (p.id === "speed") {
+        items = keep(["latency.tcp", "bandwidth.download", "bandwidth.upload", "topology.exit_ip"]);
+      } else if (p.id === "full") {
+        items = enabled.map((i) => i.id);
+      } else {
+        items = keep(p.items);
+      }
+      return { ...p, items };
+    });
+  }
+
+  let currentDefaultRuleID = prefs.default_rule_id || "";
+  const getEffectiveDefaultID = () =>
+    currentDefaultRuleID || savedRules.find((r) => r.is_default)?.id || "";
+
   // Determine initial configuration: explicit rule > user default rule > user last prefs > defaults
-  const defaultRuleID = prefs.default_rule_id || savedRules.find((r) => r.is_default)?.id || "";
+  const defaultRuleID = getEffectiveDefaultID();
   const initialRule =
     rule ||
     (defaultRuleID ? savedRules.find((r) => r.id === defaultRuleID) : null);
@@ -344,19 +389,24 @@ export function launchWorkbench({
     const valid = (ids || []).filter((id) => onlineIDs.has(id));
     return valid.length ? valid : catalog.default_backends?.length ? [...catalog.default_backends] : onlineBackends.slice(0, 1).map((b) => b.id);
   };
-  const pickEnabledItems = (ids) => {
+  const pickEnabledItems = (ids, backendIDs) => {
+    const enabled = enabledItemsFor(backendIDs);
+    const enabledIDs = new Set(enabled.map((i) => i.id));
     const valid = (ids || []).filter((id) => enabledIDs.has(id));
     if (valid.length) return valid;
-    const firstPreset = quickPresets.find((p) => (p.items || []).length > 0);
-    return firstPreset ? [...firstPreset.items] : enabledItems.map((i) => i.id);
+    const firstPreset = effectiveQuickPresets(backendIDs).find((p) => (p.items || []).length > 0);
+    return firstPreset ? [...firstPreset.items] : enabled.map((i) => i.id);
   };
 
+  const initialBackends = pickOnline(
+    initialRule?.backends?.length ? initialRule.backends : prefs.last_backends,
+  );
+
   let cfg = {
-    backends: pickOnline(
-      initialRule?.backends?.length ? initialRule.backends : prefs.last_backends,
-    ),
+    backends: initialBackends,
     items: pickEnabledItems(
       initialRule?.items?.length ? initialRule.items : prefs.last_items,
+      initialBackends,
     ),
     filter: {
       include: [...(initialRule?.filter?.include || prefs.last_filter?.include || [])],
@@ -396,7 +446,7 @@ export function launchWorkbench({
     activePresetKey = "rule:" + initialRule.id;
   } else {
     const curSet = new Set(cfg.items);
-    const matchedPreset = quickPresets.find(
+    const matchedPreset = effectiveQuickPresets(cfg.backends).find(
       (p) =>
         p.items?.length === curSet.size &&
         p.items.every((id) => curSet.has(id)),
@@ -404,7 +454,6 @@ export function launchWorkbench({
     activePresetKey = matchedPreset ? "preset:" + matchedPreset.id : "custom";
   }
 
-  let currentDefaultRuleID = defaultRuleID;
   let useFileMode = false;
   let addressKindManual = false;
   let advancedOpen = mode === "new" && !onlineBackends.length;
@@ -616,9 +665,8 @@ export function launchWorkbench({
     cfg.params.sort_by || "original",
   );
 
-  // Build item checkboxes grouped by category
+  // Build item checkboxes grouped by category (dynamically recomputed for selected backends)
   const itemCheckboxes = new Map();
-  const groupItems = new Map();
   const categoryOrder = [
     "connectivity",
     "bandwidth",
@@ -628,70 +676,80 @@ export function launchWorkbench({
     "script",
     "other",
   ];
-  for (const item of enabledItems) {
-    const key = itemCategoryKey(item);
-    if (!groupItems.has(key)) groupItems.set(key, []);
-    const row = check(
-      "items",
-      itemLabel(item.label) || item.id,
-      cfg.items.includes(item.id),
-      item.id,
-    );
-    itemCheckboxes.set(item.id, row.querySelector("input"));
-    groupItems.get(key).push(row);
-  }
-  for (const key of categoryOrder) {
-    const controls = groupItems.get(key);
-    if (!controls?.length) continue;
-    const list = el("div", { class: "check-list" }, controls);
-    const toggle = btn(
-      t("全选"),
-      () => {
-        const boxes = [...list.querySelectorAll("input")];
-        const on = !boxes.every((b) => b.checked);
-        for (const b of boxes) b.checked = on;
-        activePresetKey = "custom";
-        syncConfigFromControls();
-      },
-      "link-button btn-sm",
-    );
-    itemsWrap.append(
-      el(
-        "fieldset",
-        {},
+  function renderItemsSection() {
+    itemCheckboxes.clear();
+    const enabled = enabledItemsFor(cfg.backends);
+    const enabledSet = new Set(enabled.map((i) => i.id));
+    cfg.items = cfg.items.filter((id) => enabledSet.has(id));
+    const groupItems = new Map();
+    for (const item of enabled) {
+      const key = itemCategoryKey(item);
+      if (!groupItems.has(key)) groupItems.set(key, []);
+      const row = check(
+        "items",
+        itemLabel(item.label) || item.id,
+        cfg.items.includes(item.id),
+        item.id,
+      );
+      itemCheckboxes.set(item.id, row.querySelector("input"));
+      groupItems.get(key).push(row);
+    }
+    const nodes = [];
+    for (const key of categoryOrder) {
+      const controls = groupItems.get(key);
+      if (!controls?.length) continue;
+      const list = el("div", { class: "check-list" }, controls);
+      const toggle = btn(
+        t("全选"),
+        () => {
+          const boxes = [...list.querySelectorAll("input")];
+          const on = !boxes.every((b) => b.checked);
+          for (const b of boxes) b.checked = on;
+          activePresetKey = "custom";
+          syncConfigFromControls();
+        },
+        "link-button btn-sm",
+      );
+      nodes.push(
         el(
-          "legend",
+          "fieldset",
           {},
-          t(categoryName[key] || "其他检测"),
-          el("small", {}, controls.length),
-          toggle,
-        ),
-        list,
-      ),
-    );
-  }
-  const unavailableItems = offered.filter((i) => !i.enabled);
-  if (unavailableItems.length) {
-    itemsWrap.append(
-      el(
-        "details",
-        {},
-        el("summary", {}, t("当前后端不支持") + " · " + unavailableItems.length),
-        el(
-          "p",
-          { class: "muted" },
-          unavailableItems.map((item) => itemLabel(item.label) || item.id).join("、"),
-        ),
-        state.account?.role === "admin" &&
-          !state.group &&
           el(
-            "div",
-            { class: "actions" },
-            link(t("前往配置检测目标"), "admin/targets", "secondary btn-sm", "target"),
+            "legend",
+            {},
+            t(categoryName[key] || "其他检测"),
+            el("small", {}, controls.length),
+            toggle,
           ),
-      ),
-    );
+          list,
+        ),
+      );
+    }
+    const unavailableItems = offered.filter((i) => !enabledSet.has(i.id));
+    if (unavailableItems.length) {
+      nodes.push(
+        el(
+          "details",
+          {},
+          el("summary", {}, t("当前后端不支持") + " · " + unavailableItems.length),
+          el(
+            "p",
+            { class: "muted" },
+            unavailableItems.map((item) => itemLabel(item.label) || item.id).join("、"),
+          ),
+          state.account?.role === "admin" &&
+            !state.group &&
+            el(
+              "div",
+              { class: "actions" },
+              link(t("前往配置检测目标"), "admin/targets", "secondary btn-sm", "target"),
+            ),
+        ),
+      );
+    }
+    itemsWrap.replaceChildren(...nodes);
   }
+  renderItemsSection();
 
   // Build backend checkboxes
   const backendCheckboxes = new Map();
@@ -743,6 +801,7 @@ export function launchWorkbench({
   }
 
   function pushConfigToControls() {
+    renderItemsSection();
     for (const [id, cb] of itemCheckboxes) cb.checked = cfg.items.includes(id);
     for (const [id, cb] of backendCheckboxes) {
       if (!cb.disabled) cb.checked = cfg.backends.includes(id);
@@ -837,14 +896,24 @@ export function launchWorkbench({
     syncConfigFromControls();
   });
   backendsWrap.addEventListener("change", () => {
+    const nextBackends = [...backendCheckboxes.entries()]
+      .filter(([, cb]) => cb.checked && !cb.disabled)
+      .map(([id]) => id);
+    cfg.backends = nextBackends;
+    renderItemsSection();
+    if (!cfg.items.length) {
+      cfg.items = pickEnabledItems([], nextBackends);
+      for (const [id, cb] of itemCheckboxes) cb.checked = cfg.items.includes(id);
+    }
     syncConfigFromControls();
   });
 
   function applyQuickPreset(preset) {
     activePresetKey = "preset:" + preset.id;
     activeRule = null;
-    cfg.items = pickEnabledItems(preset.items || []);
+    cfg.items = pickEnabledItems(preset.items || [], cfg.backends);
     if (preset.sort_by) cfg.params.sort_by = preset.sort_by;
+    syncRuleMeta();
     pushConfigToControls();
   }
 
@@ -852,7 +921,8 @@ export function launchWorkbench({
     activePresetKey = "rule:" + r.id;
     activeRule = r;
     if (r.backends?.length) cfg.backends = pickOnline(r.backends);
-    if (r.items?.length) cfg.items = pickEnabledItems(r.items);
+    renderItemsSection();
+    if (r.items?.length) cfg.items = pickEnabledItems(r.items, cfg.backends);
     cfg.filter = {
       include: [...(r.filter?.include || [])],
       exclude: [...(r.filter?.exclude || [])],
@@ -870,12 +940,14 @@ export function launchWorkbench({
       sort_by: r.sort_by || r.params?.sort_by || "original",
     };
     cfg.per_node_limit = r.per_node_limit || null;
+    syncRuleMeta();
     pushConfigToControls();
   }
 
   function renderPresets() {
     const buttons = [];
-    for (const p of quickPresets) {
+    const effDefaultID = getEffectiveDefaultID();
+    for (const p of effectiveQuickPresets(cfg.backends)) {
       if (!(p.items || []).length) continue;
       const selected = activePresetKey === "preset:" + p.id;
       buttons.push(
@@ -896,7 +968,7 @@ export function launchWorkbench({
     }
     for (const r of savedRules) {
       const selected = activePresetKey === "rule:" + r.id;
-      const isDef = r.id === currentDefaultRuleID || r.is_default;
+      const isDef = Boolean(effDefaultID && r.id === effDefaultID);
       buttons.push(
         el(
           "button",
@@ -963,14 +1035,21 @@ export function launchWorkbench({
   }
 
   // Save current config as a reusable rule / preset
+  const headerRuleChip = el("span", { class: "chip info", hidden: true });
   const ruleNameInput = input("rule_name", "text", activeRule?.name || "", {
     placeholder: t("例如：晚高峰解锁检测"),
   });
   const ruleDescInput = input("rule_desc", "text", activeRule?.description || "", {
     placeholder: t("可选：方案用途说明"),
   });
-  const ruleDefaultBox = check("is_default", t("设为默认测试方案"), Boolean(activeRule?.is_default));
+  const ruleDefaultBox = check(
+    "is_default",
+    t("设为默认测试方案"),
+    Boolean(activeRule && activeRule.id === getEffectiveDefaultID()),
+  );
   const ruleDefaultInput = ruleDefaultBox.querySelector("input");
+  const saveRuleHeadActionHost = el("div", { class: "actions" });
+  const saveRuleFooterActions = el("div", { class: "actions" });
 
   function buildRulePayload() {
     syncConfigFromControls();
@@ -997,6 +1076,96 @@ export function launchWorkbench({
     };
   }
 
+  function syncRuleMeta({ syncInputs = true } = {}) {
+    const cur = activeRule;
+    const effDefaultID = getEffectiveDefaultID();
+    headerRuleChip.hidden = !cur;
+    headerRuleChip.textContent = cur ? cur.name : "";
+    if (syncInputs) {
+      ruleNameInput.value = cur?.name || "";
+      ruleDescInput.value = cur?.description || "";
+      ruleDefaultInput.checked = Boolean(cur && cur.id === effDefaultID);
+    }
+    if (!canSave) return;
+    const isAlreadyDef = Boolean(cur && cur.id === effDefaultID);
+    saveRuleHeadActionHost.replaceChildren(
+      cur &&
+        !isAlreadyDef &&
+        btn(
+          t("设当前方案为默认"),
+          async () => {
+            if (!activeRule) return;
+            const target = activeRule;
+            const nextPrefs = {
+              ...prefs,
+              default_rule_id: target.id,
+              last_backends: cfg.backends,
+              last_items: cfg.items,
+              last_filter: cfg.filter,
+              last_params: cfg.params,
+            };
+            await put("/v1/preferences", nextPrefs);
+            currentDefaultRuleID = target.id;
+            prefs.default_rule_id = target.id;
+            syncRuleMeta({ syncInputs: false });
+            renderPresets();
+            show(t("已将「{0}」设为默认方案。", target.name));
+          },
+          "ghost btn-sm",
+          "star",
+        ),
+    );
+    const canUpdate = Boolean(
+      cur && (cur.group_id || cur.owner_id === state.account?.id),
+    );
+    saveRuleFooterActions.replaceChildren(
+      canUpdate &&
+        btn(
+          t("更新此规则"),
+          async () => {
+            if (!activeRule) return;
+            const updated = await put(
+              "/v1/rules/" + enc(activeRule.id),
+              buildRulePayload(),
+            );
+            const idx = savedRules.findIndex((x) => x.id === updated.id);
+            if (idx >= 0) savedRules[idx] = updated;
+            if (updated.is_default) {
+              savedRules = savedRules.map((x) => ({
+                ...x,
+                is_default: x.id === updated.id,
+              }));
+              currentDefaultRuleID = updated.id;
+            }
+            activeRule = updated;
+            syncRuleMeta();
+            renderPresets();
+            show(t("规则已更新。"));
+          },
+          "secondary btn-sm",
+          "save",
+        ),
+      btn(
+        cur ? t("另存为新规则") : t("保存规则"),
+        async () => {
+          const created = await post("/v1/rules", buildRulePayload());
+          if (created.is_default) {
+            savedRules = savedRules.map((x) => ({ ...x, is_default: false }));
+            currentDefaultRuleID = created.id;
+          }
+          savedRules.push(created);
+          activeRule = created;
+          activePresetKey = "rule:" + created.id;
+          syncRuleMeta();
+          renderPresets();
+          show(t("规则已保存。"));
+        },
+        "secondary btn-sm",
+        "plus",
+      ),
+    );
+  }
+
   const saveRuleBox =
     canSave &&
     el(
@@ -1006,34 +1175,7 @@ export function launchWorkbench({
         "div",
         { class: "launch-section-head" },
         el("h3", {}, icon("save"), t("保存为快捷方案")),
-        activeRule &&
-          el(
-            "button",
-            {
-              type: "button",
-              class: "ghost btn-sm",
-              onclick: async () => {
-                try {
-                  const nextPrefs = {
-                    ...prefs,
-                    default_rule_id: activeRule.id,
-                    last_backends: cfg.backends,
-                    last_items: cfg.items,
-                    last_filter: cfg.filter,
-                    last_params: cfg.params,
-                  };
-                  await put("/v1/preferences", nextPrefs);
-                  currentDefaultRuleID = activeRule.id;
-                  renderPresets();
-                  show(t("已将「{0}」设为默认方案。", activeRule.name));
-                } catch (e) {
-                  show(e.message || t("操作失败，请稍后重试。"), true);
-                }
-              },
-            },
-            icon("star"),
-            t("设当前方案为默认"),
-          ),
+        saveRuleHeadActionHost,
       ),
       el(
         "div",
@@ -1042,44 +1184,9 @@ export function launchWorkbench({
         field(t("方案说明（可选）"), ruleDescInput),
       ),
       ruleDefaultBox,
-      el(
-        "div",
-        { class: "actions" },
-        activeRule &&
-          (activeRule.group_id || activeRule.owner_id === state.account?.id) &&
-          btn(
-            t("更新此规则"),
-            async () => {
-              const updated = await put(
-                "/v1/rules/" + enc(activeRule.id),
-                buildRulePayload(),
-              );
-              const idx = savedRules.findIndex((x) => x.id === updated.id);
-              if (idx >= 0) savedRules[idx] = updated;
-              activeRule = updated;
-              if (updated.is_default) currentDefaultRuleID = updated.id;
-              renderPresets();
-              show(t("规则已更新。"));
-            },
-            "secondary btn-sm",
-            "save",
-          ),
-        btn(
-          activeRule ? t("另存为新规则") : t("保存规则"),
-          async () => {
-            const created = await post("/v1/rules", buildRulePayload());
-            savedRules.push(created);
-            activeRule = created;
-            activePresetKey = "rule:" + created.id;
-            if (created.is_default) currentDefaultRuleID = created.id;
-            renderPresets();
-            show(t("规则已保存。"));
-          },
-          "secondary btn-sm",
-          "plus",
-        ),
-      ),
+      saveRuleFooterActions,
     );
+  syncRuleMeta();
 
   // Build collapsible advanced panel
   const advancedPanel = el(
@@ -1099,7 +1206,7 @@ export function launchWorkbench({
           btn(
             t("全选可用项"),
             () => {
-              cfg.items = enabledItems.map((i) => i.id);
+              cfg.items = enabledItemsFor(cfg.backends).map((i) => i.id);
               activePresetKey = "custom";
               pushConfigToControls();
             },
@@ -1243,7 +1350,7 @@ export function launchWorkbench({
 
   function rememberPreferencesAsync() {
     const payload = {
-      default_rule_id: currentDefaultRuleID || prefs.default_rule_id || "",
+      default_rule_id: getEffectiveDefaultID(),
       last_backends: cfg.backends,
       last_items: cfg.items,
       last_filter: cfg.filter,
@@ -1326,7 +1433,7 @@ export function launchWorkbench({
         );
       }
       if ((details.restrictions || []).length > 0) {
-        const fast = quickPresets.find((p) => p.id === "fast");
+        const fast = effectiveQuickPresets(cfg.backends).find((p) => p.id === "fast");
         if (fast?.items?.length) {
           fixes.push(
             btn(
@@ -1347,6 +1454,25 @@ export function launchWorkbench({
             t("调整并发至上限 ({0})", details.max_concurrency),
             async () => {
               cfg.params.concurrency = details.max_concurrency;
+              pushConfigToControls();
+              await runDirectLaunch();
+            },
+            "secondary btn-sm",
+            "sliders",
+          ),
+        );
+      }
+      if (
+        details.max_seconds > 0 &&
+        (details.direction === "download" || details.direction === "upload")
+      ) {
+        const dir = details.direction;
+        const dirLabel = dir === "upload" ? t("上传") : t("下载");
+        fixes.push(
+          btn(
+            t("调整{0}时长至上限 ({1} 秒)", dirLabel, details.max_seconds),
+            async () => {
+              cfg.params[dir + "_seconds"] = details.max_seconds;
               pushConfigToControls();
               await runDirectLaunch();
             },
@@ -1621,6 +1747,26 @@ export function launchWorkbench({
     t("开始测试"),
   );
 
+  function isFilterEmpty(f) {
+    if (!f) return true;
+    return (
+      !(f.include || []).length &&
+      !(f.exclude || []).length &&
+      !String(f.include_regex || "").trim() &&
+      !String(f.exclude_regex || "").trim() &&
+      !(f.protocols || []).length
+    );
+  }
+
+  function shouldAttachRuleID() {
+    if (!activeRule) return false;
+    // Omit rule_id if the user cleared the rule's filter or per-node limit so
+    // the server does not silently reapply rule.Filter / rule.PerNodeLimit.
+    if (!isFilterEmpty(activeRule.filter) && isFilterEmpty(cfg.filter)) return false;
+    if (activeRule.per_node_limit && !cfg.per_node_limit) return false;
+    return true;
+  }
+
   async function runDirectLaunch() {
     if (startBtn.disabled) return;
     diagHost.replaceChildren();
@@ -1638,7 +1784,7 @@ export function launchWorkbench({
         filter: cfg.filter,
         params: cfg.params,
         ...(cfg.per_node_limit ? { per_node_limit: cfg.per_node_limit } : {}),
-        ...(activeRule ? { rule_id: activeRule.id } : {}),
+        ...(shouldAttachRuleID() ? { rule_id: activeRule.id } : {}),
         ...(ephemeralInput?.checked && !globalZeroRetention ? { ephemeral: true } : {}),
         ...(state.launch?.continuation_id
           ? { continuation_id: state.launch.continuation_id }
@@ -1708,7 +1854,7 @@ export function launchWorkbench({
               ? t("极速直测")
               : t("单页直测工作台"),
         ),
-        activeRule && el("span", { class: "chip info" }, activeRule.name),
+        headerRuleChip,
       ),
       el(
         "div",
@@ -1717,7 +1863,7 @@ export function launchWorkbench({
         uploadBtn,
       ),
     ),
-    quickPresets.length + savedRules.length > 0 && presetStrip,
+    baseQuickPresets.length + savedRules.length > 0 && presetStrip,
     el(
       "div",
       { class: "launch-input-row" },
