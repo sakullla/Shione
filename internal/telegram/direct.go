@@ -43,6 +43,22 @@ func (b *Bot) updateUserPrefs(ctx context.Context, actor string, mutate func(*co
 	return nil
 }
 
+// hydratePersonalPrefs loads shared UserPreferences into sess.Filter and
+// sess.Params when operating outside an active draft in private chat, so
+// Web-side edits and post-/fresh commands never see stale session state or
+// wipe unrelated fields during partial updates.
+func (b *Bot) hydratePersonalPrefs(ctx context.Context, sess *session) {
+	if sess.GroupID != "" || sess.DraftID != "" || sess.Input != nil {
+		return
+	}
+	prefs, err := b.ctrl.GetUserPreferences(ctx, sess.Actor)
+	if err != nil {
+		return
+	}
+	sess.Filter = prefs.LastFilter
+	sess.Params = prefs.LastParams
+}
+
 func (b *Bot) maxConcurrencyFor(ctx context.Context, actor, groupID string, backends []string) (int, string) {
 	cat, err := b.ctrl.Catalog(ctx, actor, groupID, backends)
 	if err != nil {
@@ -238,12 +254,17 @@ func (b *Bot) directBlockHint(l lang, err error) string {
 	if conc, ok := reqErr.Details.(control.ConcurrencyLimitExceeded); ok {
 		return concurrencyExceededText(l, conc)
 	}
-	if diag, ok := reqErr.Details.(control.DirectLaunchDiagnostics); ok && len(diag.Restrictions) > 0 {
-		sep := "；"
-		if l == langEN {
-			sep = "; "
+	if diag, ok := reqErr.Details.(control.DirectLaunchDiagnostics); ok {
+		if diag.Valid > 0 && diag.Filtered == 0 {
+			return trf(l, "⚠️ 识别到 %d 个有效节点，但均被当前筛选排除\n请调整或清除筛选条件。", diag.Valid)
 		}
-		return "⛔ " + strings.Join(summarizeRestrictions(l, diag.Restrictions), sep)
+		if len(diag.Restrictions) > 0 {
+			sep := "；"
+			if l == langEN {
+				sep = "; "
+			}
+			return "⛔ " + strings.Join(summarizeRestrictions(l, diag.Restrictions), sep)
+		}
 	}
 	return ""
 }
@@ -547,6 +568,7 @@ func (b *Bot) applyQuickPreset(ctx context.Context, sess *session, qp control.Qu
 	items := append([]string(nil), qp.Items...)
 	sess.Items = items
 	sess.ItemsKnown = true
+	sess.ItemsModified = false
 	if qp.SortBy != "" {
 		sess.Params.SortBy = qp.SortBy
 	}
@@ -566,6 +588,7 @@ func (b *Bot) applyDefaultRule(ctx context.Context, sess *session, rule control.
 	sess.Filter = rule.Filter
 	sess.Items = append([]string(nil), rule.Items...)
 	sess.ItemsKnown = true
+	sess.ItemsModified = false
 	sess.Backends = append([]string(nil), rule.Backends...)
 	sess.Params = rule.Params
 	if sess.Params.SortBy == "" {
@@ -629,7 +652,11 @@ func (b *Bot) presetCard(ctx context.Context, sess *session) error {
 	nav := []choice{{"检测项", "items", ""}, {"节点筛选", "draft-options", ""}}
 	rows = append(rows, nav)
 	if sess.DraftID != "" && sess.LastPreview.DraftID != "" {
-		rows = append(rows, []choice{{"返回预览", "ready", ""}})
+		backCmd := "current-preview"
+		if sess.Input != nil {
+			backCmd = "preview"
+		}
+		rows = append(rows, []choice{{"返回预览", backCmd, ""}})
 	} else {
 		rows = append(rows, []choice{{"主页", "home", ""}})
 	}

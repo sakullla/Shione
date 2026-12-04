@@ -97,6 +97,10 @@ type session struct {
 	// false, Items nil means "all available items" and the effective item set
 	// is resolved from Offered.
 	ItemsKnown bool
+	// ItemsModified tracks whether the user explicitly altered item toggles in
+	// the current item picker flow so "完成" only overrides DefaultRuleID when
+	// items were actually changed.
+	ItemsModified bool
 	// previewed tracks the input and filter the current Offered snapshot was
 	// computed for, so a stale selection is refreshed before it is shown or
 	// submitted.
@@ -309,7 +313,7 @@ func (b *Bot) handleInput(ctx context.Context, sess *session, text string) error
 // control defaults.
 
 func (b *Bot) resetChoice(sess *session) {
-	sess.Offered, sess.Items, sess.ItemsKnown, sess.previewed = nil, nil, false, previewKey{}
+	sess.Offered, sess.Items, sess.ItemsKnown, sess.ItemsModified, sess.previewed = nil, nil, false, false, previewKey{}
 }
 
 func (b *Bot) handleDocument(ctx context.Context, sess *session, doc *Document) error {
@@ -548,6 +552,7 @@ func (b *Bot) handleFilter(ctx context.Context, sess *session, args string) erro
 	if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
 		return err
 	}
+	b.hydratePersonalPrefs(ctx, sess)
 	l := sess.lang
 	trimmed := strings.TrimSpace(args)
 	fields := strings.Fields(trimmed)
@@ -892,6 +897,7 @@ func (b *Bot) handleParams(ctx context.Context, sess *session, args string) erro
 	if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
 		return err
 	}
+	b.hydratePersonalPrefs(ctx, sess)
 	fields := strings.Fields(args)
 	// The selected backends (or every backend in scope) decide the effective
 	// duration default and limit; the session's selection is left untouched.

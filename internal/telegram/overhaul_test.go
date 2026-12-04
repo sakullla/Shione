@@ -555,3 +555,404 @@ func TestGroupTopicDirectLaunchRefreshRetestAndSmartPagination(t *testing.T) {
 		t.Fatalf("smart pagination captions = %q / %q", e.api.photo(beforeLarge).Caption, e.api.photo(beforeLarge+1).Caption)
 	}
 }
+
+func TestCategoryOffOnLastSelectedCategoryStaysZero(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	e.send(200, "/preview "+nativeYAML)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "检测项")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "清空")
+
+	// Enable only Connectivity via whole-category toggle.
+	overview := e.api.cardAt(t, 200, 0)
+	var connToggle button
+	for _, row := range overview.Markup.Rows {
+		if len(row) == 2 && strings.HasPrefix(row[0].Text, "🔵 连通性") {
+			connToggle = row[1]
+		}
+	}
+	if connToggle.Text != "整类开" {
+		t.Fatalf("expected 整类开, got %+v", connToggle)
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{CallbackQuery: &CallbackQuery{
+		ID: "cb1", From: &User{ID: 200},
+		Message: &Message{MessageID: overview.ID, Chat: Chat{ID: 200}},
+		Data:    connToggle.Data,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	overview = e.api.cardAt(t, 200, 0)
+	if !strings.Contains(overview.Text, "已选 4/5") {
+		t.Fatalf("after enabling connectivity = %q", overview.Text)
+	}
+
+	// Disable the ONLY remaining enabled category -> must go to 0/5, NOT all 5/5.
+	for _, row := range overview.Markup.Rows {
+		if len(row) == 2 && strings.HasPrefix(row[0].Text, "🔵 连通性") {
+			connToggle = row[1]
+		}
+	}
+	if connToggle.Text != "整类关" {
+		t.Fatalf("expected 整类关, got %+v", connToggle)
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{CallbackQuery: &CallbackQuery{
+		ID: "cb2", From: &User{ID: 200},
+		Message: &Message{MessageID: overview.ID, Chat: Chat{ID: 200}},
+		Data:    connToggle.Data,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	overview = e.api.cardAt(t, 200, 0)
+	if !strings.Contains(overview.Text, "已选 0/5") {
+		t.Fatalf("disabling last category inverted selection: %q", overview.Text)
+	}
+
+	// Also verify "整类清空" inside category detail view stays at 0.
+	e.click(t, 200, overview, "🔵 连通性 0/4")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "整类全选")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "整类清空")
+	if detail := e.api.cardAt(t, 200, 0); !strings.Contains(detail.Text, "已选 0/4") {
+		t.Fatalf("detail after 整类清空 = %q", detail.Text)
+	}
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "返回分类")
+	if back := e.api.cardAt(t, 200, 0); !strings.Contains(back.Text, "已选 0/5") {
+		t.Fatalf("overview after 整类清空 = %q", back.Text)
+	}
+}
+
+func TestPresetReturnPreservesDefaultRuleAndWorksOnInputlessDraft(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	rule, err := e.ctrl.SaveRule(ctx, "200", control.RuleInput{
+		Name:     "默认方案A",
+		Items:    []string{engine.ItemTCPPing},
+		Backends: []string{"b1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// From an active preview draft: open 更多 -> 快捷方案 -> select default rule -> 返回预览.
+	e.send(200, "/preview "+nativeYAML)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "快捷方案")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "☆ 默认方案A")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "返回预览")
+
+	preview := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(preview.Text, "测试预览") {
+		t.Fatalf("返回预览 did not return to preview: %q", preview.Text)
+	}
+	prefs, err := e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil || prefs.DefaultRuleID != rule.ID {
+		t.Fatalf("DefaultRuleID wiped after 返回预览: %+v err=%v", prefs, err)
+	}
+
+	// Opening and closing 后端 -> 完成 must NOT wipe DefaultRuleID.
+	e.click(t, 200, preview, "后端")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "完成")
+	prefs, err = e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil || prefs.DefaultRuleID != rule.ID {
+		t.Fatalf("DefaultRuleID wiped after 后端 -> 完成: %+v err=%v", prefs, err)
+	}
+
+	// On an inputless draft (/retest), opening /preset and tapping 返回预览 must
+	// return to the preview card instead of looping on presetCard.
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "开始测试")
+	taskID := e.tasks("200")[0].TaskID
+	e.send(200, "/retest "+taskID)
+	e.send(200, "/preset")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "返回预览")
+	if back := e.api.cardAt(t, 200, 0); !strings.Contains(back.Text, "测试预览") {
+		t.Fatalf("inputless draft 返回预览 looped: %q", back.Text)
+	}
+}
+
+func TestGroupRefreshNeverResurrectsTerminalOrUncertainDelivery(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, true, func(c *Config) { c.PollInterval = time.Hour })
+	if _, err := e.ctrl.AllocateGroup(ctx, "100", control.GroupAllocation{
+		ID: "-10001", Name: "私密群", Enabled: true, Backends: []string{"b1"},
+		Limits: control.GroupLimits{Tasks: 20, UploadBytes: -1, DownloadBytes: -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	g, err := e.ctrl.Group(ctx, "-10001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Policy.PrivateDetails = true
+	if _, err := e.ctrl.ConfigureGroup(ctx, "100", g.ID, g.Policy); err != nil {
+		t.Fatal(err)
+	}
+
+	group := Chat{ID: -10001, Type: "supergroup"}
+	msg := &Message{
+		From: &User{ID: 200}, Chat: group, ThreadID: 95, MessageID: 601,
+		Text:    "/test@TestBot #fast",
+		ReplyTo: &Message{From: &User{ID: 200}, Chat: group, ThreadID: 95, MessageID: 600, Text: nativeYAML},
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
+		t.Fatal(err)
+	}
+	e.click(t, 200, e.api.cardAt(t, -10001, 95), "本群额度")
+	staleCard := e.api.cardAt(t, -10001, 95)
+	findButton(t, staleCard, "刷新")
+
+	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("group tasks = %v err=%v", jobs, err)
+	}
+	e.dispatch(jobs[0].TaskID)
+	e.bot.drain(ctx)
+
+	countFinishedNotices := func() int {
+		e.api.mu.Lock()
+		defer e.api.mu.Unlock()
+		n := 0
+		for _, m := range e.api.messages {
+			if m.ChatID == -10001 && strings.Contains(m.Text, "🏁 测试已结束") {
+				n++
+			}
+		}
+		return n
+	}
+	if got := countFinishedNotices(); got != 1 {
+		t.Fatalf("finished notices = %d, want 1", got)
+	}
+
+	// Tap the stale "刷新" button after delivery reached 'sent'.
+	e.click(t, 200, staleCard, "刷新")
+	var state string
+	if err := e.bot.db.QueryRow("SELECT state FROM tg_delivery WHERE task=? AND kind='group'", jobs[0].TaskID).Scan(&state); err != nil || state != "sent" {
+		t.Fatalf("group-refresh mutated sent delivery state to %q (err=%v)", state, err)
+	}
+	e.bot.drain(ctx)
+	if got := countFinishedNotices(); got != 1 {
+		t.Fatalf("stale refresh caused duplicate completion notice: count=%d", got)
+	}
+
+	// Also verify 'uncertain' state is never reverted to 'pending'.
+	if _, err := e.bot.db.Exec("UPDATE tg_delivery SET state='uncertain' WHERE task=? AND kind='group'", jobs[0].TaskID); err != nil {
+		t.Fatal(err)
+	}
+	e.click(t, 200, staleCard, "刷新")
+	if err := e.bot.db.QueryRow("SELECT state FROM tg_delivery WHERE task=? AND kind='group'", jobs[0].TaskID).Scan(&state); err != nil || state != "uncertain" {
+		t.Fatalf("group-refresh mutated uncertain delivery state to %q (err=%v)", state, err)
+	}
+}
+
+func TestGroupSourceFallbackDeletesSourceOnParamLimitOrFilterEmpty(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("over-concurrency-param", func(t *testing.T) {
+		e := newBotEnv(t, false)
+		if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+			ID: "b1", Name: "本地", Kind: model.BackendLocal, State: model.BackendOnline,
+			MaxConcurrentNodes: 2,
+			Targets: []engine.Target{
+				{Purpose: "latency", URL: "http://127.0.0.1:9"},
+				{Purpose: "download", URL: "http://127.0.0.1:9/file", SizeBytes: 1024},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.ctrl.AllocateGroup(ctx, "100", control.GroupAllocation{
+			ID: "-10001", Name: "限并发群", Enabled: true, Backends: []string{"b1"},
+			Limits: control.GroupLimits{Tasks: 20, UploadBytes: -1, DownloadBytes: -1},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+			LastParams: control.Params{Concurrency: 10},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		group := Chat{ID: -10001, Type: "supergroup"}
+		msg := &Message{
+			From: &User{ID: 200}, Chat: group, ThreadID: 96, MessageID: 701,
+			Text:    "/test@TestBot",
+			ReplyTo: &Message{From: &User{ID: 200}, Chat: group, ThreadID: 96, MessageID: 700, Text: nativeYAML},
+		}
+		if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
+			t.Fatal(err)
+		}
+		e.click(t, 200, e.api.cardAt(t, -10001, 96), "本群额度")
+
+		card := e.api.cardAt(t, -10001, 96)
+		if strings.Contains(card.Text, "未识别到可用节点") {
+			t.Fatalf("misleading no-nodes error on param ceiling: %q", card.Text)
+		}
+		if !strings.Contains(card.Text, "并发数 10") {
+			t.Fatalf("expected concurrency hint on fallback card: %q", card.Text)
+		}
+		findButton(t, card, "私聊确认")
+
+		e.bot.cleanGroupSources(ctx)
+		e.api.mu.Lock()
+		deleted := len(e.api.deleted)
+		e.api.mu.Unlock()
+		if deleted != 2 {
+			t.Fatalf("source messages not deleted on param fallback: deleted=%d", deleted)
+		}
+		var left int
+		if err := e.bot.db.QueryRow("SELECT count(*) FROM tg_group_sources").Scan(&left); err != nil || left != 0 {
+			t.Fatalf("raw group source retained: %d %v", left, err)
+		}
+	})
+
+	t.Run("filter-excludes-all", func(t *testing.T) {
+		e := newBotEnv(t, false)
+		if _, err := e.ctrl.AllocateGroup(ctx, "100", control.GroupAllocation{
+			ID: "-10001", Name: "筛选群", Enabled: true, Backends: []string{"b1"},
+			Limits: control.GroupLimits{Tasks: 20, UploadBytes: -1, DownloadBytes: -1},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+			LastFilter: model.Filter{IncludeRegex: "^NoSuchNode$"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		group := Chat{ID: -10001, Type: "supergroup"}
+		msg := &Message{
+			From: &User{ID: 200}, Chat: group, ThreadID: 97, MessageID: 711,
+			Text:    "/test@TestBot",
+			ReplyTo: &Message{From: &User{ID: 200}, Chat: group, ThreadID: 97, MessageID: 710, Text: nativeYAML},
+		}
+		if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
+			t.Fatal(err)
+		}
+		e.click(t, 200, e.api.cardAt(t, -10001, 97), "本群额度")
+
+		card := e.api.cardAt(t, -10001, 97)
+		if !strings.Contains(card.Text, "筛选排除") {
+			t.Fatalf("expected filter exclusion hint: %q", card.Text)
+		}
+		_, launchID, ok := strings.Cut(findButton(t, card, "私聊确认").URL, "?start=launch_")
+		if !ok {
+			t.Fatal("missing DM confirm link")
+		}
+
+		e.bot.cleanGroupSources(ctx)
+		e.api.mu.Lock()
+		deleted := len(e.api.deleted)
+		e.api.mu.Unlock()
+		if deleted != 2 {
+			t.Fatalf("source messages not deleted on filter-empty fallback: deleted=%d", deleted)
+		}
+		var left int
+		if err := e.bot.db.QueryRow("SELECT count(*) FROM tg_group_sources").Scan(&left); err != nil || left != 0 {
+			t.Fatalf("raw group source retained: %d %v", left, err)
+		}
+
+		// Opening the DM continuation restores the draft so user can clear the filter.
+		e.send(200, "/start launch_"+launchID)
+		findButton(t, e.api.cardAt(t, 200, 0), "清除筛选")
+	})
+}
+
+func TestFilterAndParamsHydrateWebPreferencesAfterFreshSession(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b1", Name: "本地", Kind: model.BackendLocal, State: model.BackendOnline,
+		MaxConcurrentNodes: 8,
+		Targets: []engine.Target{
+			{Purpose: "latency", URL: "http://127.0.0.1:9"},
+			{Purpose: "download", URL: "http://127.0.0.1:9/file", SizeBytes: 1024},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate preferences edited on Web.
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+		LastFilter: model.Filter{Include: []string{"VIP"}, IncludeRegex: "^HK"},
+		LastParams: control.Params{Concurrency: 3, TimeoutSeconds: 45},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reset Telegram session via "新测试" (fresh).
+	e.send(200, "/start")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "新测试")
+
+	// /filter must hydrate from Web UserPreferences instead of showing empty defaults.
+	e.send(200, "/filter")
+	filterText := e.api.cardAt(t, 200, 0).Text
+	if !strings.Contains(filterText, "VIP") || !strings.Contains(filterText, "^HK") {
+		t.Fatalf("/filter did not hydrate Web preferences: %q", filterText)
+	}
+
+	// Partial /filter update must NOT wipe Include / IncludeRegex.
+	e.send(200, "/filter proto vmess")
+	prefs, err := e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(prefs.LastFilter.Include, ",") != "VIP" || prefs.LastFilter.IncludeRegex != "^HK" || strings.Join(prefs.LastFilter.Protocols, ",") != "vmess" {
+		t.Fatalf("partial /filter wiped Web preferences: %+v", prefs.LastFilter)
+	}
+
+	// After another "新测试", tapping protocol callback must ALSO hydrate and preserve existing fields.
+	e.send(200, "/start")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "新测试")
+	e.send(200, "/preset")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "节点筛选")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "按协议筛选")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ vless")
+	prefs, err = e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(prefs.LastFilter.Include, ",") != "VIP" || prefs.LastFilter.IncludeRegex != "^HK" || strings.Join(prefs.LastFilter.Protocols, ",") != "vmess,vless" {
+		t.Fatalf("protocol callback wiped Web preferences: %+v", prefs.LastFilter)
+	}
+
+	// /params must hydrate Web preferences and preserve Concurrency/Timeout on partial update.
+	e.send(200, "/start")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "新测试")
+	paramsReply := e.send(200, "/params")
+	if !strings.Contains(paramsReply, "并发　3") || !strings.Contains(paramsReply, "总 45s") {
+		t.Fatalf("/params did not hydrate Web preferences: %q", paramsReply)
+	}
+	e.send(200, "/params sort=download_desc")
+	prefs, err = e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prefs.LastParams.Concurrency != 3 || prefs.LastParams.TimeoutSeconds != 45 || prefs.LastParams.SortBy != model.SortDownloadDesc {
+		t.Fatalf("partial /params wiped Web preferences: %+v", prefs.LastParams)
+	}
+}
+
+func TestEnglishUsageHintsContainNoChinese(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	cases := []string{
+		"/style bogus",
+		"/style sort bogus",
+		"/style mask bogus",
+		"/filter bogus",
+		"/filter include",
+		"/filter regex",
+		"/filter exclude_regex",
+		"/filter proto",
+		"/params bogus",
+	}
+	for _, cmd := range cases {
+		if err := e.bot.HandleUpdate(ctx, Update{Message: &Message{
+			MessageID: 1, From: &User{ID: 200, LanguageCode: "en-US"},
+			Chat: Chat{ID: 200, Type: "private"}, Text: cmd,
+		}}); err != nil {
+			t.Fatalf("%s: %v", cmd, err)
+		}
+		got := e.api.lastMessage()
+		if !strings.HasPrefix(got, "Usage:") || hasHan(got) {
+			t.Fatalf("%s in EN = %q, want English Usage: with no Chinese", cmd, got)
+		}
+	}
+}

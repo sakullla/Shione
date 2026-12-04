@@ -93,11 +93,17 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 	if e != nil && !control.IsCode(e, control.CodeNotFound) {
 		return e
 	}
-	if e == nil && p.Filtered > 0 {
+	if e == nil && (p.Filtered > 0 || p.Valid > 0) {
 		if err = cleanupSource(); err != nil {
 			return err
 		}
-		return b.editGroupConfirmLink(ctx, l, lg, p.Filtered, "")
+		nodes := p.Filtered
+		hint := ""
+		if nodes == 0 {
+			nodes = p.Valid
+			hint = trf(lg, "⚠️ 识别到 %d 个有效节点，但均被当前筛选排除\n请调整或清除筛选条件。", p.Valid)
+		}
+		return b.editGroupConfirmLink(ctx, l, lg, nodes, hint)
 	}
 	if raw == "" {
 		return b.edit(ctx, l.Chat, l.Card, tr(lg, "⌛ 输入已过期，请重新发送 /test"), nil)
@@ -149,25 +155,61 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 		}
 	}
 
-	// Fixable blocking condition (quota, restriction, unavailable items, filter):
-	// fall back to a preview draft bound to this continuation so the initiator
-	// can adjust in DM without losing the submitted nodes.
+	// Fixable blocking condition (quota, restriction, unavailable items, filter,
+	// or parameter ceiling): fall back to a preview draft bound to this
+	// continuation so the initiator can adjust in DM and raw source messages are
+	// still removed from the group chat.
+	previewParams := req.Params
+	if isParamLimitError(submitErr) {
+		previewParams = nil
+	}
 	p, err = b.ctrl.Preview(ctx, l.Actor, control.PreviewRequest{
 		GroupID:        l.GroupID,
 		Input:          staged.Input,
 		Filter:         req.Filter,
 		Items:          req.Items,
 		Backends:       req.Backends,
-		Params:         req.Params,
+		Params:         previewParams,
 		ContinuationID: l.ID,
 	})
-	if err != nil || p.Filtered == 0 {
+	if err != nil && previewParams != nil && isParamLimitError(err) {
+		p, err = b.ctrl.Preview(ctx, l.Actor, control.PreviewRequest{
+			GroupID:        l.GroupID,
+			Input:          staged.Input,
+			Filter:         req.Filter,
+			Items:          req.Items,
+			Backends:       req.Backends,
+			Params:         nil,
+			ContinuationID: l.ID,
+		})
+	}
+	if err != nil || p.Valid == 0 {
 		return b.edit(ctx, l.Chat, l.Card, formatInputFailure(lg, p, err), nil)
 	}
 	if err = cleanupSource(); err != nil {
 		return err
 	}
-	return b.editGroupConfirmLink(ctx, l, lg, p.Filtered, b.directBlockHint(lg, submitErr))
+	nodes := p.Filtered
+	hint := b.directBlockHint(lg, submitErr)
+	if nodes == 0 {
+		nodes = p.Valid
+		if hint == "" {
+			hint = trf(lg, "⚠️ 识别到 %d 个有效节点，但均被当前筛选排除\n请调整或清除筛选条件。", p.Valid)
+		}
+	}
+	return b.editGroupConfirmLink(ctx, l, lg, nodes, hint)
+}
+
+func isParamLimitError(err error) bool {
+	var re *control.RequestError
+	if !errors.As(err, &re) {
+		return false
+	}
+	switch re.Details.(type) {
+	case control.ConcurrencyLimitExceeded, control.SpeedLimitExceeded:
+		return true
+	}
+	return false
 }
 
 func (b *Bot) editGroupConfirmLink(ctx context.Context, l launch, lg lang, nodes int, hint string) error {

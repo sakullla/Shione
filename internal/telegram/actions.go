@@ -195,19 +195,22 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		}
 	case "items-all":
 		if err = b.ensureOffered(ctx, s); err == nil {
-			s.Items, s.ItemsKnown = nil, true
+			s.Items, s.ItemsKnown, s.ItemsModified = nil, true, true
 			err = b.itemsCategoryOverviewCard(ctx, s)
 		}
 	case "items-none":
 		if err = b.ensureOffered(ctx, s); err == nil {
-			s.Items, s.ItemsKnown = []string{}, true
+			s.Items, s.ItemsKnown, s.ItemsModified = []string{}, true, true
 			err = b.itemsCategoryOverviewCard(ctx, s)
 		}
 	case "draft-options":
+		b.hydratePersonalPrefs(ctx, s)
 		err = b.filterCard(ctx, s)
 	case "filter-proto":
+		b.hydratePersonalPrefs(ctx, s)
 		err = b.protocolFilterCard(ctx, s)
 	case "pick-proto":
+		b.hydratePersonalPrefs(ctx, s)
 		s.Filter.Protocols = toggled(s.Filter.Protocols, a.Value)
 		if s.GroupID == "" {
 			f := s.Filter
@@ -215,6 +218,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		}
 		err = b.protocolFilterCard(ctx, s)
 	case "filter-proto-clear":
+		b.hydratePersonalPrefs(ctx, s)
 		s.Filter.Protocols = nil
 		if s.GroupID == "" {
 			f := s.Filter
@@ -231,6 +235,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		index := atoi(idxStr)
 		s.Items = toggled(effectiveItems(s), s.Offered[index].ID)
 		s.ItemsKnown = true
+		s.ItemsModified = true
 		if hasCat {
 			catID, pageStr, _ := strings.Cut(rest, "|")
 			err = b.itemsCategoryDetailCard(ctx, s, catID, atoi(pageStr))
@@ -244,20 +249,25 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	case "ready":
 		if s.GroupID == "" {
 			chosenItems := slices.Clone(s.Items)
-			itemsKnown := s.ItemsKnown
+			itemsModified := s.ItemsModified
 			chosenBackends := slices.Clone(s.Backends)
-			_ = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) {
-				if itemsKnown {
-					p.DefaultRuleID = ""
-					p.LastItems = chosenItems
-				}
-				if len(chosenBackends) > 0 {
-					p.LastBackends = chosenBackends
-				}
-			})
+			if itemsModified || len(chosenBackends) > 0 {
+				_ = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) {
+					if itemsModified {
+						p.DefaultRuleID = ""
+						p.LastItems = chosenItems
+					}
+					if len(chosenBackends) > 0 {
+						p.LastBackends = chosenBackends
+					}
+				})
+			}
 		}
+		s.ItemsModified = false
 		if s.Input != nil {
 			err = b.previewAndReply(ctx, s)
+		} else if s.DraftID != "" && s.LastPreview.DraftID != "" {
+			err = b.previewCard(ctx, s, s.LastPreview, "")
 		} else {
 			err = b.presetCard(ctx, s)
 		}
@@ -400,8 +410,12 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 			body := groupSummary(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now())
 			keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
 			if keyErr == nil {
-				_ = b.edit(ctx, a.Chat, q.Message.MessageID, body, keys)
-				_ = b.setCard(ctx, d, q.Message.MessageID, body)
+				b.deliveryMu.Lock()
+				if b.edit(ctx, a.Chat, q.Message.MessageID, body, keys) == nil {
+					_, _ = b.db.ExecContext(ctx, `UPDATE tg_delivery SET card=?,last_text=? WHERE task=? AND chat=? AND thread=? AND kind=? AND state='pending'`,
+						q.Message.MessageID, body, d.Task, d.Chat, d.Thread, d.Kind)
+				}
+				b.deliveryMu.Unlock()
 			}
 			return toast("🔄 已刷新")
 		}
@@ -649,7 +663,7 @@ func setCategoryItems(s *session, catID string, enable bool) {
 		for _, i := range indexes {
 			drop[s.Offered[i].ID] = true
 		}
-		var kept []string
+		kept := make([]string, 0, len(chosen))
 		for _, id := range chosen {
 			if !drop[id] {
 				kept = append(kept, id)
@@ -659,6 +673,7 @@ func setCategoryItems(s *session, catID string, enable bool) {
 	}
 	s.Items = chosen
 	s.ItemsKnown = true
+	s.ItemsModified = true
 }
 
 // itemsCategoryOverviewCard shows categories with whole-category switches so
