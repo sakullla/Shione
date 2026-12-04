@@ -101,6 +101,10 @@ type session struct {
 	// the current item picker flow so "完成" only overrides DefaultRuleID when
 	// items were actually changed.
 	ItemsModified bool
+	// BackendsModified tracks whether the user explicitly toggled backends in
+	// the current backend picker flow so "完成" only updates LastBackends when
+	// backends were actually changed.
+	BackendsModified bool
 	// previewed tracks the input and filter the current Offered snapshot was
 	// computed for, so a stale selection is refreshed before it is shown or
 	// submitted.
@@ -313,7 +317,7 @@ func (b *Bot) handleInput(ctx context.Context, sess *session, text string) error
 // control defaults.
 
 func (b *Bot) resetChoice(sess *session) {
-	sess.Offered, sess.Items, sess.ItemsKnown, sess.ItemsModified, sess.previewed = nil, nil, false, false, previewKey{}
+	sess.Offered, sess.Items, sess.ItemsKnown, sess.ItemsModified, sess.BackendsModified, sess.previewed = nil, nil, false, false, false, previewKey{}
 }
 
 func (b *Bot) handleDocument(ctx context.Context, sess *session, doc *Document) error {
@@ -365,8 +369,15 @@ func (b *Bot) runPreview(ctx context.Context, sess *session) (control.Preview, e
 	if _, err := b.ensureBackends(ctx, sess); err != nil {
 		return control.Preview{}, err
 	}
+	draftID, revision := sess.DraftID, sess.Revision
+	if sess.TaskID != "" {
+		// Never reuse an already-submitted draft; keep sess.DraftID/Revision
+		// untouched until refreshPreview succeeds so duplicate confirm taps
+		// still recognize the submitted task.
+		draftID, revision = "", 0
+	}
 	pv, perr := b.ctrl.Preview(ctx, sess.Actor, control.PreviewRequest{
-		Input: *sess.Input, Filter: sess.Filter, Items: sess.Items, Backends: sess.Backends, GroupID: sess.GroupID, Params: &sess.Params, DraftID: sess.DraftID, Revision: sess.Revision, ContinuationID: sess.Launch,
+		Input: *sess.Input, Filter: sess.Filter, Items: sess.Items, Backends: sess.Backends, GroupID: sess.GroupID, Params: &sess.Params, DraftID: draftID, Revision: revision, ContinuationID: sess.Launch,
 	})
 	return pv, perr
 }
@@ -379,6 +390,7 @@ func (b *Bot) refreshPreview(ctx context.Context, sess *session) (control.Previe
 	if err != nil {
 		return control.Preview{}, err
 	}
+	sess.TaskID = ""
 	sess.LastPreview = preview
 	sess.DraftID = preview.DraftID
 	sess.Revision = preview.Revision
@@ -653,27 +665,28 @@ func (b *Bot) handleItems(ctx context.Context, sess *session, args string) error
 	case "none":
 		sess.Items, sess.ItemsKnown = []string{}, true
 	}
-	if sess.Input != nil {
+	if sess.Input != nil && sess.TaskID == "" {
 		if err := b.ensureFresh(ctx, sess); err != nil {
 			return b.replyControlError(ctx, sess.ChatID, err)
 		}
 	} else {
-		cat, err := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, sess.Backends)
+		var reqBackends []string
+		if sess.GroupID != "" {
+			reqBackends = sess.Backends
+		}
+		cat, err := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, reqBackends)
 		if err != nil {
 			return b.replyControlError(ctx, sess.ChatID, err)
 		}
 		sess.Offered = append([]model.TestItem(nil), cat.Items...)
-		if !sess.ItemsKnown && len(cat.Preferences.LastItems) > 0 && sess.GroupID == "" {
-			sess.Items = intersectAvailable(cat.Preferences.LastItems, sess.Offered)
-			sess.ItemsKnown = true
-		} else if !sess.ItemsKnown {
-			var enabled []string
-			for _, it := range sess.Offered {
-				if it.Enabled {
-					enabled = append(enabled, it.ID)
-				}
+		first := strings.ToLower(firstField(fields))
+		if first != "all" && first != "none" {
+			if sess.GroupID == "" {
+				hydrateItemsFromCatalog(sess, cat)
+				sess.Backends = filterKnownBackends(cat.Preferences.LastBackends, cat.Backends)
+			} else if !sess.ItemsKnown {
+				sess.Items, sess.ItemsKnown = nil, true
 			}
-			sess.Items = enabled
 		}
 	}
 	syncItems := func() {
@@ -765,10 +778,10 @@ func (b *Bot) handleBackends(ctx context.Context, sess *session, args string) er
 			p.LastBackends = chosen
 		})
 	}
-	// Backend capability decides item availability; recompute the screen so
-	// the next /items or /run uses the new snapshot.
+	// Backend capability decides item availability; recompute the screen only
+	// when editing an active unsubmitted draft.
 	note := ""
-	if sess.Input != nil {
+	if sess.Input != nil && sess.TaskID == "" {
 		if _, err := b.refreshPreview(ctx, sess); err != nil {
 			b.replyControlError(ctx, sess.ChatID, err)
 			b.resetChoice(sess)
@@ -825,7 +838,7 @@ func (b *Bot) handleRun(ctx context.Context, sess *session) error {
 	if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
 		return err
 	}
-	if sess.Input == nil && sess.DraftID != "" {
+	if sess.Input == nil && sess.DraftID != "" && sess.TaskID == "" {
 		// A retest, rule or continuation draft has no input to preview
 		// again, so /params changed after it cannot be applied; refuse
 		// instead of silently running the previewed parameters.
@@ -1139,7 +1152,7 @@ func (b *Bot) handleBackendAdd(ctx context.Context, sess *session, args string) 
 	}
 	msg := trf(sess.lang, "✅ 后端 %s 已注册：%s · %s · %s · 目标 %d",
 		backend.ID, backend.Name, backend.Kind, backend.State, len(backend.Targets))
-	if sess.Input != nil {
+	if sess.Input != nil && sess.TaskID == "" {
 		// Target availability decides which items are offered; refresh the
 		// selection screen so /items and /run use the new capability.
 		b.resetChoice(sess)

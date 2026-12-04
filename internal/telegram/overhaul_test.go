@@ -1097,3 +1097,167 @@ func TestOneOffRuleDirectLaunchDoesNotPollutePersonalPrefsOnPartialUpdate(t *tes
 		t.Fatalf("one-off rule polluted personal LastParams: %+v", prefs.LastParams)
 	}
 }
+
+func TestPostSubmitPreviewLifecycleAndNoCodeConflict(t *testing.T) {
+	e := newBotEnv(t, false)
+
+	// Part A: Direct launch -> /start has no "继续草稿" -> /preview (no args)
+	// creates a live editable draft whose 检测项/后端/更多/筛选节点 all stay in preview.
+	if reply := e.send(200, nativeYAML); !strings.HasPrefix(reply, "⏳ 排队中") {
+		t.Fatalf("direct launch reply = %q", reply)
+	}
+	e.send(200, "/start")
+	home := e.api.cardAt(t, 200, 0)
+	for _, row := range home.Markup.Rows {
+		for _, btn := range row {
+			if btn.Text == "继续草稿" {
+				t.Fatalf("home showed 继续草稿 after submitted task: %+v", home.Markup.Rows)
+			}
+		}
+	}
+
+	// Open /preview without args to tune the last submitted input as a new draft.
+	if reply := e.send(200, "/preview"); !strings.Contains(reply, "测试预览") {
+		t.Fatalf("post-launch /preview = %q", reply)
+	}
+	preview := e.api.cardAt(t, 200, 0)
+	e.click(t, 200, preview, "检测项")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "完成")
+	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "测试预览") {
+		t.Fatalf("检测项 -> 完成 after post-launch /preview ejected from preview: %q", c.Text)
+	}
+
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "后端")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "完成")
+	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "测试预览") {
+		t.Fatalf("后端 -> 完成 after post-launch /preview ejected from preview: %q", c.Text)
+	}
+
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "快捷方案")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "返回预览")
+	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "测试预览") {
+		t.Fatalf("快捷方案 -> 返回预览 did not return to preview: %q", c.Text)
+	}
+
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "筛选节点")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "排除")
+	if filtered := e.send(200, "Excluded"); !strings.Contains(filtered, "测试预览") || !strings.Contains(filtered, "节点　3 个") {
+		t.Fatalf("draft filter after post-launch /preview = %q", filtered)
+	}
+
+	// Confirm the draft -> Part B: post-confirm commands must never hit CodeConflict.
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "开始测试")
+	if c := e.api.cardAt(t, 200, 0); !strings.HasPrefix(c.Text, "⏳ 排队中") {
+		t.Fatalf("confirm reply = %q", c.Text)
+	}
+
+	e.send(200, "/start")
+	home = e.api.cardAt(t, 200, 0)
+	for _, row := range home.Markup.Rows {
+		for _, btn := range row {
+			if btn.Text == "继续草稿" {
+				t.Fatalf("home showed 继续草稿 after confirmed preview: %+v", home.Markup.Rows)
+			}
+		}
+	}
+
+	for _, cmd := range []string{"/filter include US", "/items", "/backends b1", "/preview"} {
+		out := e.send(200, cmd)
+		if strings.Contains(out, "条件已变更") {
+			t.Fatalf("post-confirm %s hit CodeConflict: %q", cmd, out)
+		}
+	}
+	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "测试预览") {
+		t.Fatalf("post-confirm /preview did not open fresh preview: %q", c.Text)
+	}
+}
+
+func TestStandaloneItemsRefreshesCustomProbesAndProtectsLastBackends(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b2", Name: "备用", Kind: model.BackendLocal, State: model.BackendOnline,
+		Targets: []engine.Target{
+			{Purpose: "latency", URL: "http://127.0.0.1:9"},
+			{Purpose: "download", URL: "http://127.0.0.1:9/file", SizeBytes: 1024},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Personal preferences use b1 + tcp latency.
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+		LastBackends: []string{"b1"},
+		LastItems:    []string{engine.ItemTCPPing},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Save a one-off rule targeting b2 with download speed.
+	if _, err := e.ctrl.SaveRule(ctx, "200", control.RuleInput{
+		Name:     "备用测速",
+		Items:    []string{engine.ItemTCPPing, engine.ItemDownload},
+		Backends: []string{"b2"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run one-off rule (leaves sess.Backends=["b2"], sess.Offered without custom probes).
+	if reply := e.send(200, "/test #备用测速 "+nativeYAML); !strings.HasPrefix(reply, "⏳ 排队中") {
+		t.Fatalf("one-off rule launch = %q", reply)
+	}
+
+	// Admin saves a new custom HTTP probe, and Web edits user's LastItems.
+	if _, err := e.ctrl.SaveCustomProbes(ctx, "100", []model.CustomProbe{
+		{
+			ID:      "fresh_probe",
+			Name:    "FreshProbe",
+			Enabled: true,
+			URL:     "https://example.com/check",
+			Method:  "GET",
+			Full:    model.ProbeMatch{StatusCodes: []int{200}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+		LastBackends: []string{"b1"},
+		LastItems:    []string{engine.ItemTCPPing, engine.ItemHTTP},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without tapping "新测试", /items must show FreshProbe and hydrate Web's LastItems.
+	itemsText := e.send(200, "/items")
+	if !strings.Contains(itemsText, "FreshProbe") {
+		t.Fatalf("/items did not reload newly added custom probe:\n%s", itemsText)
+	}
+	if !strings.Contains(itemsText, "✅ TCP 延迟") || !strings.Contains(itemsText, "✅ HTTP 时延") || strings.Contains(itemsText, "✅ 下载速度") {
+		t.Fatalf("/items did not hydrate Web LastItems:\n%s", itemsText)
+	}
+
+	// Without tapping "新测试", /preset -> 检测项 must show FreshProbe, allow
+	// toggling it, and preserve LastBackends=["b1"] on 完成.
+	e.send(200, "/preset")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "检测项")
+	overview := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(overview.Text, "已选 2/6") {
+		t.Fatalf("standalone items overview did not hydrate Web LastItems + new custom probe: %q", overview.Text)
+	}
+	e.click(t, 200, overview, "🧩 自定义服务 0/1")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ FreshProbe")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "完成")
+
+	prefs, err := e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(prefs.LastItems, ","), "service.custom.fresh_probe") {
+		t.Fatalf("custom probe was not saved into LastItems: %v", prefs.LastItems)
+	}
+	if strings.Join(prefs.LastBackends, ",") != "b1" {
+		t.Fatalf("LastBackends overwritten by stale one-off rule backend: got %v, want [b1]", prefs.LastBackends)
+	}
+}

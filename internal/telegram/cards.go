@@ -399,7 +399,7 @@ func (b *Bot) home(ctx context.Context, s *session) error {
 		{{"快捷方案", "presets", ""}, {"报告样式", "style", ""}},
 	}
 	last := []choice{{"常用规则", "rules", ""}}
-	if s.Input != nil || s.DraftID != "" && s.TaskID == "" {
+	if (s.Input != nil || s.DraftID != "") && s.TaskID == "" {
 		last = append(last, choice{"继续草稿", "preview", ""})
 	}
 	rows = append(rows, last)

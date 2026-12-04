@@ -48,6 +48,31 @@ func hasActiveDraft(s *session) bool {
 	return s.TaskID == "" && s.DraftID != "" && s.LastPreview.DraftID != ""
 }
 
+// isStandaloneSession reports whether s is editing personal account preferences
+// outside an active unsubmitted draft or direct-launch repair flow.
+func isStandaloneSession(s *session) bool {
+	return s.GroupID == "" && (s.TaskID != "" || (!hasActiveDraft(s) && s.Input == nil))
+}
+
+func hydrateItemsFromCatalog(s *session, cat control.CatalogView) {
+	if cat.Preferences.DefaultRuleID != "" {
+		for _, r := range cat.Rules {
+			if r.ID == cat.Preferences.DefaultRuleID {
+				s.Items = intersectAvailable(r.Items, s.Offered)
+				s.ItemsKnown = true
+				return
+			}
+		}
+	}
+	if len(cat.Preferences.LastItems) > 0 {
+		s.Items = intersectAvailable(cat.Preferences.LastItems, s.Offered)
+		s.ItemsKnown = true
+		return
+	}
+	s.Items = nil
+	s.ItemsKnown = true
+}
+
 // hydratePersonalPrefs loads shared UserPreferences into sess.Filter and
 // sess.Params when operating outside an active unsubmitted draft in private
 // chat (including after a direct launch or confirmed preview), so Web-side
@@ -613,7 +638,13 @@ func (b *Bot) applyDefaultRule(ctx context.Context, sess *session, rule control.
 }
 
 func (b *Bot) presetCard(ctx context.Context, sess *session) error {
-	cat, err := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, sess.Backends)
+	sess.ItemsModified = false
+	sess.BackendsModified = false
+	var reqBackends []string
+	if sess.GroupID != "" || (sess.TaskID == "" && (hasActiveDraft(sess) || sess.Input != nil)) {
+		reqBackends = sess.Backends
+	}
+	cat, err := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, reqBackends)
 	if err != nil {
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
@@ -786,6 +817,24 @@ func (b *Bot) styleCard(ctx context.Context, sess *session) error {
 }
 
 func (b *Bot) ensureOffered(ctx context.Context, s *session) error {
+	if isStandaloneSession(s) {
+		var reqBackends []string
+		if s.BackendsModified {
+			reqBackends = s.Backends
+		}
+		cat, err := b.ctrl.Catalog(ctx, s.Actor, s.GroupID, reqBackends)
+		if err != nil {
+			return err
+		}
+		s.Offered = append([]model.TestItem(nil), cat.Items...)
+		if !s.BackendsModified {
+			s.Backends = filterKnownBackends(cat.Preferences.LastBackends, cat.Backends)
+		}
+		if !s.ItemsModified {
+			hydrateItemsFromCatalog(s, cat)
+		}
+		return nil
+	}
 	if len(s.Offered) > 0 {
 		return nil
 	}

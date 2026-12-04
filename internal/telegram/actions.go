@@ -164,7 +164,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	case "current-preview":
 		err = b.previewCard(ctx, s, s.LastPreview, "")
 	case "preview":
-		if s.Input == nil && s.DraftID != "" {
+		if s.Input == nil && hasActiveDraft(s) {
 			err = b.previewCard(ctx, s, s.LastPreview, "")
 		} else {
 			err = b.previewAndReply(ctx, s)
@@ -245,25 +245,28 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		}
 	case "pick-backend":
 		s.Backends = toggled(s.Backends, a.Value)
+		s.BackendsModified = true
 		err = b.backendsCard(ctx, s)
 	case "ready":
 		if s.GroupID == "" {
 			chosenItems := slices.Clone(s.Items)
 			itemsModified := s.ItemsModified
 			chosenBackends := slices.Clone(s.Backends)
-			if itemsModified || len(chosenBackends) > 0 {
+			backendsModified := s.BackendsModified
+			if itemsModified || backendsModified {
 				_ = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) {
 					if itemsModified {
 						p.DefaultRuleID = ""
 						p.LastItems = chosenItems
 					}
-					if len(chosenBackends) > 0 {
+					if backendsModified {
 						p.LastBackends = chosenBackends
 					}
 				})
 			}
 		}
 		s.ItemsModified = false
+		s.BackendsModified = false
 		if s.Input != nil && s.TaskID == "" {
 			err = b.previewAndReply(ctx, s)
 		} else if hasActiveDraft(s) {
@@ -478,7 +481,7 @@ func precheck(s *session, a actionRecord) string {
 		if len(effectiveItems(s)) == 0 {
 			return "☑️ 请至少选择 1 个检测项"
 		}
-		if s.Input != nil && len(s.Backends) == 0 {
+		if s.Input != nil && s.TaskID == "" && len(s.Backends) == 0 {
 			return "🖥 请至少选择 1 个后端"
 		}
 	case "light", "light-run":
@@ -520,7 +523,7 @@ func toggled(ids []string, id string) []string {
 }
 func draftVersion(id string, rev int) string { return fmt.Sprintf("%s/%d", id, rev) }
 func (s *session) matchesPreview() bool {
-	return s.DraftID != "" && slices.Equal(s.LastPreview.SelectedBackends, s.Backends) && slices.Equal(s.LastPreview.Selection.Selected, effectiveItems(s)) && sameParams(s.Params, s.LastPreview.Params) && s.previewed == s.currentKey()
+	return s.TaskID == "" && s.DraftID != "" && slices.Equal(s.LastPreview.SelectedBackends, s.Backends) && slices.Equal(s.LastPreview.Selection.Selected, effectiveItems(s)) && sameParams(s.Params, s.LastPreview.Params) && s.previewed == s.currentKey()
 }
 
 // sameParams compares the parameters the way control stores them. The speed
@@ -777,6 +780,11 @@ func (b *Bot) backendsCard(ctx context.Context, s *session) error {
 	backends, err := b.ctrl.ScopedBackends(ctx, s.Actor, s.GroupID)
 	if err != nil {
 		return err
+	}
+	if isStandaloneSession(s) && !s.BackendsModified {
+		if prefs, pErr := b.ctrl.GetUserPreferences(ctx, s.Actor); pErr == nil {
+			s.Backends = filterKnownBackends(prefs.LastBackends, backends)
+		}
 	}
 	var rows [][]choice
 	var lines []string
