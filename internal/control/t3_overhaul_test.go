@@ -1201,3 +1201,194 @@ func TestSubmitRuleWithOptionsExplicitEmptyFilterOverridesRuleFilter(t *testing.
 		t.Fatalf("explicit empty filter was overwritten: filtered=%d filter=%+v", rec.Task.FilteredNodes, rec.Task.Filter)
 	}
 }
+
+func TestReportHideColumnsClearingAndInheritance(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b1", model.BackendOnline)
+
+	// Submit & complete one task so we can render real PNGs over HTTP.
+	st, err := env.ctrl.DirectSubmit(ctx, "alice", SubmitRequest{
+		Input:    yamlInput(),
+		Items:    []string{engine.ItemTCPPing},
+		Backends: []string{"b1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ctrl.DispatchTask(ctx, st.TaskID); err != nil {
+		t.Fatal(err)
+	}
+
+	api := httptest.NewServer(NewServer(env.ctrl, HeaderAuthenticator()).Handler())
+	defer api.Close()
+
+	// Helper to send raw JSON so we test exact wire semantics for omitted, null, and [] hide_columns.
+	putRawJSON := func(path, user, rawJSON string) (int, []byte) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPut, api.URL+path, strings.NewReader(rawJSON))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(UserHeader, user)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, data
+	}
+
+	fetchPNG := func(path string) []byte {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, api.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set(UserHeader, "alice")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status=%d body=%s", path, resp.StatusCode, string(data))
+		}
+		if _, err := png.DecodeConfig(bytes.NewReader(data)); err != nil {
+			t.Fatalf("GET %s invalid PNG: %v", path, err)
+		}
+		return data
+	}
+
+	// 1. Unit check parseReportQueryPrefs for absent vs empty vs none vs values.
+	for _, tc := range []struct {
+		query   string
+		wantNil bool
+		want    []string
+	}{
+		{"", true, nil},
+		{"?theme=dark", true, nil},
+		{"?hide_columns=", false, []string{}},
+		{"?hide_columns=none", false, []string{}},
+		{"?hide_columns=NONE", false, []string{}},
+		{"?hide_columns=%20,%20none%20", false, []string{}},
+		{"?hide_columns=protocol,entry", false, []string{"protocol", "entry"}},
+		{"?hide_columns=protocol&hide_columns=none", false, []string{"protocol"}},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/tasks/t1/report.png"+tc.query, nil)
+		parsed, err := parseReportQueryPrefs(req)
+		if err != nil {
+			t.Fatalf("parseReportQueryPrefs(%q) err=%v", tc.query, err)
+		}
+		if tc.wantNil {
+			if parsed.HideColumns != nil {
+				t.Fatalf("parseReportQueryPrefs(%q) HideColumns=%#v, want nil", tc.query, parsed.HideColumns)
+			}
+		} else {
+			if parsed.HideColumns == nil || !slices.Equal(parsed.HideColumns, tc.want) {
+				t.Fatalf("parseReportQueryPrefs(%q) HideColumns=%#v, want non-nil %#v", tc.query, parsed.HideColumns, tc.want)
+			}
+		}
+	}
+
+	// 2. Set instance default hide_columns = ["protocol"].
+	if code, body := putRawJSON("/v1/admin/settings/report", "root", `{"hide_columns":["protocol"]}`); code != http.StatusOK {
+		t.Fatalf("PUT instance report defaults status=%d body=%s", code, body)
+	}
+
+	// 2a. User saves preferences omitting hide_columns -> inherits ["protocol"].
+	if code, body := putRawJSON("/v1/preferences", "alice", `{"report_prefs":{"theme":"light"}}`); code != http.StatusOK {
+		t.Fatalf("PUT prefs (omit hide_columns) status=%d body=%s", code, body)
+	}
+	prefs, err := env.ctrl.GetUserPreferences(ctx, "alice")
+	if err != nil || prefs.ReportPrefs.HideColumns != nil {
+		t.Fatalf("omitted hide_columns got %#v err=%v, want nil", prefs.ReportPrefs.HideColumns, err)
+	}
+	opts, err := env.ctrl.ResolveTaskReportOptions(ctx, "alice", "", model.ReportPreferences{})
+	if err != nil || !slices.Equal(opts.HideColumns, []string{"protocol"}) {
+		t.Fatalf("omitted hide_columns resolved = %#v err=%v, want [protocol]", opts.HideColumns, err)
+	}
+
+	// 2b. User saves preferences with "hide_columns": null -> still inherits ["protocol"].
+	if code, body := putRawJSON("/v1/preferences", "alice", `{"report_prefs":{"hide_columns":null}}`); code != http.StatusOK {
+		t.Fatalf("PUT prefs (null hide_columns) status=%d body=%s", code, body)
+	}
+	prefs, err = env.ctrl.GetUserPreferences(ctx, "alice")
+	if err != nil || prefs.ReportPrefs.HideColumns != nil {
+		t.Fatalf("null hide_columns got %#v err=%v, want nil", prefs.ReportPrefs.HideColumns, err)
+	}
+	opts, err = env.ctrl.ResolveTaskReportOptions(ctx, "alice", "", model.ReportPreferences{})
+	if err != nil || !slices.Equal(opts.HideColumns, []string{"protocol"}) {
+		t.Fatalf("null hide_columns resolved = %#v err=%v, want [protocol]", opts.HideColumns, err)
+	}
+
+	// 2c. Query ?hide_columns= and ?hide_columns=none clear inherited instance default ["protocol"].
+	res, err := env.ctrl.Result(ctx, "alice", st.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pageSpec := model.NewPage(0, len(res.NodeOrder), len(res.NodeOrder))
+	expectedHidden, err := report.RenderPage(res.ResultSet, pageSpec, report.Options{Scale: 2, Theme: model.ReportThemeLight, Brand: "Shione", HideColumns: []string{"protocol"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedAll, err := report.RenderPage(res.ResultSet, pageSpec, report.Options{Scale: 2, Theme: model.ReportThemeLight, Brand: "Shione", HideColumns: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(expectedHidden.PNG, expectedAll.PNG) {
+		t.Fatal("test fixture sanity: expected hide_columns=[protocol] PNG to differ from show-all PNG")
+	}
+
+	// Without hide_columns query param -> inherits instance ["protocol"].
+	pngInherited := fetchPNG("/v1/tasks/" + st.TaskID + "/report.png")
+	if !bytes.Equal(pngInherited, expectedHidden.PNG) {
+		t.Fatal("GET report.png without hide_columns did not inherit instance hide_columns=[protocol]")
+	}
+	// With ?hide_columns= -> clears inherited hide_columns and shows all columns.
+	pngClearedEmpty := fetchPNG("/v1/tasks/" + st.TaskID + "/report.png?hide_columns=")
+	if !bytes.Equal(pngClearedEmpty, expectedAll.PNG) {
+		t.Fatal("GET report.png?hide_columns= did not clear inherited instance hide_columns")
+	}
+	// With ?hide_columns=none -> clears inherited hide_columns and shows all columns.
+	pngClearedNone := fetchPNG("/v1/tasks/" + st.TaskID + "/report.png?hide_columns=none")
+	if !bytes.Equal(pngClearedNone, expectedAll.PNG) {
+		t.Fatal("GET report.png?hide_columns=none did not clear inherited instance hide_columns")
+	}
+
+	// 3. User explicitly saves "hide_columns": [] via PUT /v1/preferences -> persists [] and overrides instance default.
+	if code, body := putRawJSON("/v1/preferences", "alice", `{"report_prefs":{"hide_columns":[]}}`); code != http.StatusOK {
+		t.Fatalf("PUT prefs (empty hide_columns) status=%d body=%s", code, body)
+	} else if !strings.Contains(string(body), `"hide_columns":[]`) {
+		t.Fatalf("PUT prefs response did not preserve empty hide_columns: %s", body)
+	}
+	if code, body := apiDo(t, api.URL, http.MethodGet, "/v1/preferences", "alice", nil); code != http.StatusOK || !strings.Contains(string(body), `"hide_columns":[]`) {
+		t.Fatalf("GET /v1/preferences did not return empty hide_columns: status=%d body=%s", code, body)
+	}
+	opts, err = env.ctrl.ResolveTaskReportOptions(ctx, "alice", "", model.ReportPreferences{})
+	if err != nil || opts.HideColumns == nil || len(opts.HideColumns) != 0 {
+		t.Fatalf("explicit empty user hide_columns resolved = %#v err=%v, want non-nil empty []string{}", opts.HideColumns, err)
+	}
+	pngUserCleared := fetchPNG("/v1/tasks/" + st.TaskID + "/report.png")
+	if !bytes.Equal(pngUserCleared, expectedAll.PNG) {
+		t.Fatal("GET report.png with user hide_columns=[] did not override instance hide_columns=[protocol]")
+	}
+
+	// 4. User sets personal hide_columns = ["protocol"], and ?hide_columns= overrides it on both /report.png and /reports/{number}/image.png.
+	if code, body := putRawJSON("/v1/preferences", "alice", `{"report_prefs":{"hide_columns":["protocol"]}}`); code != http.StatusOK {
+		t.Fatalf("PUT prefs ([protocol]) status=%d body=%s", code, body)
+	}
+	if pngPersonal := fetchPNG("/v1/tasks/" + st.TaskID + "/report.png"); !bytes.Equal(pngPersonal, expectedHidden.PNG) {
+		t.Fatal("GET report.png did not apply personal hide_columns=[protocol]")
+	}
+	if pngOverridden := fetchPNG("/v1/tasks/" + st.TaskID + "/report.png?hide_columns="); !bytes.Equal(pngOverridden, expectedAll.PNG) {
+		t.Fatal("GET report.png?hide_columns= did not override personal hide_columns=[protocol]")
+	}
+	if pngOverriddenNone := fetchPNG("/v1/tasks/" + st.TaskID + "/report.png?hide_columns=none"); !bytes.Equal(pngOverriddenNone, expectedAll.PNG) {
+		t.Fatal("GET report.png?hide_columns=none did not override personal hide_columns=[protocol]")
+	}
+}

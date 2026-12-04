@@ -105,14 +105,18 @@ func parseReportQueryPrefs(r *http.Request) (model.ReportPreferences, error) {
 	if raw := strings.TrimSpace(q.Get("sort_by")); raw != "" {
 		prefs.SortBy = raw
 	}
-	if rawList := q["hide_columns"]; len(rawList) > 0 {
-		for _, entry := range rawList {
+	if q.Has("hide_columns") {
+		cols := []string{}
+		for _, entry := range q["hide_columns"] {
 			for _, part := range strings.Split(entry, ",") {
-				if col := strings.TrimSpace(part); col != "" {
-					prefs.HideColumns = append(prefs.HideColumns, col)
+				col := strings.TrimSpace(part)
+				if col == "" || strings.EqualFold(col, "none") {
+					continue
 				}
+				cols = append(cols, col)
 			}
 		}
+		prefs.HideColumns = cols
 	}
 	if raw := strings.TrimSpace(q.Get("mask_ip")); raw != "" {
 		v, err := strconv.ParseBool(raw)
