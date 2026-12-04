@@ -70,6 +70,10 @@
   --toast-ok: #34d399;
   --toast-bad: #f87171;
   --toast-hover: rgb(255 255 255 / 0.1);
+  /* Sticky action bars (new test) are the one raised surface in a card. */
+  --bar-bg: var(--surface);
+  --bar-line: var(--line-strong);
+  --bar-shadow: 0 8px 24px rgb(15 23 42 / 0.1), 0 1px 3px rgb(15 23 42 / 0.06);
   font-family: var(--font);
   font-variant-numeric: tabular-nums;
   color: var(--ink);
@@ -119,6 +123,9 @@
   --shadow-lg: 0 16px 36px rgb(0 0 0 / 0.56);
   --toast-bg: #1e293b;
   --toast-line: #334155;
+  --bar-bg: #1c2536;
+  --bar-line: #3a4a63;
+  --bar-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 10px 28px rgb(0 0 0 / 0.6);
 }
 
 * {
@@ -1728,6 +1735,10 @@ details > * + * {
   color: var(--ink);
   font-weight: 520;
   overflow-wrap: anywhere;
+}
+/* .kv resets its margin; keep the panel's heading-to-content gap above it. */
+.panel > * + .kv {
+  margin-top: var(--panel-gap);
 }
 .toolbar,
 .filters {
@@ -4324,6 +4335,12 @@ form.quick-launch input[type="text"],
 .backend-offline-hint > .chip-link {
   margin-left: auto;
 }
+/* First use: the recent list is one quiet line; the guide below the quick
+   launch is the only call to action. */
+.recent-empty {
+  margin: 0;
+  font-size: 0.875rem;
+}
 /* First use: three steps take the place of the (all-zero) counters. */
 .getting-started {
   display: grid;
@@ -4409,6 +4426,15 @@ form.quick-launch input[type="text"],
   flex-direction: row-reverse;
   justify-content: flex-end;
 }
+/* The options toggle is a quiet disclosure row under a hairline, so it does
+   not read as a second box next to the raised action bar below. */
+.launch-summary-bar {
+  padding: var(--space-2) 0 0;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
 .launch-summary-bar > .muted {
   font-size: 0.84rem;
 }
@@ -4424,10 +4450,10 @@ form.quick-launch input[type="text"],
   z-index: 6;
   margin-top: var(--space-1);
   padding: var(--space-3) var(--space-4);
-  background: var(--surface);
-  border: 1px solid var(--line);
+  background: var(--bar-bg);
+  border: 1px solid var(--bar-line);
   border-radius: var(--radius);
-  box-shadow: var(--shadow);
+  box-shadow: var(--bar-shadow);
 }
 .launch-action-left {
   flex: 1 1 320px;

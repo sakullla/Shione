@@ -6,11 +6,70 @@ const base = process.argv[2],
   out = process.argv[4],
   sub = process.env.TIDEECHO_FIXTURE_SUB;
 
+// Layout problems found on any captured page; reported together at the end.
+const layoutIssues = [];
+// checkText flags buttons, badges, chips and tabs whose text overflows the
+// control or wraps onto a second line (R1/R12: nothing clipped, also in
+// English).
+async function checkText(page, name) {
+  const found = await page.evaluate(() => {
+    const out = [];
+    const sel =
+      "button, a.primary, a.secondary, a.ghost, a.chip-link, .badge, .chip, .filter-pill, [role=tab], .page-back, .retention-pill";
+    for (const n of document.querySelectorAll(sel)) {
+      if (!n.getClientRects().length || n.closest("[hidden], .sk-card, .modal-backdrop")) continue;
+      const box = n.getBoundingClientRect();
+      if (box.width < 2 || box.height < 2) continue;
+      const label = (n.innerText || n.getAttribute("aria-label") || "").trim().replace(/\s+/g, " ");
+      if (!label) continue;
+      // Text boxes of the control's own text: overflow is text reaching past
+      // the control (touch hit-area pseudo elements do not count), wrapping
+      // is text boxes on different lines.
+      const tops = [];
+      let spill = false;
+      const walk = document.createTreeWalker(n, NodeFilter.SHOW_TEXT);
+      while (walk.nextNode()) {
+        const text = walk.currentNode;
+        if (!text.textContent.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        for (const r of range.getClientRects()) {
+          if (!(r.width > 0)) continue;
+          tops.push(r.top + r.height / 2);
+          if (r.right > box.right + 1 || r.left < box.left - 1) spill = true;
+        }
+      }
+      if (spill) out.push("overflow: " + label);
+      const lineH = parseFloat(getComputedStyle(n).fontSize) * 0.9;
+      if (tops.length && Math.max(...tops) - Math.min(...tops) > lineH) out.push("wrapped: " + label);
+    }
+    return out;
+  });
+  for (const issue of found) layoutIssues.push(name + " · " + issue);
+}
+// checkEndClear (mobile): scrolled to the bottom, the page's last block ends
+// above the bottom navigation (R10).
+async function checkEndClear(page, name) {
+  const gap = await page.evaluate(async () => {
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const nav = document.querySelector(".sidebar");
+    const last = [...document.querySelectorAll("#content > *")]
+      .filter((n) => n.getClientRects().length)
+      .pop();
+    if (!nav || !last || getComputedStyle(nav).position !== "fixed") return null;
+    return nav.getBoundingClientRect().top - last.getBoundingClientRect().bottom;
+  });
+  if (gap !== null && gap < 0) layoutIssues.push(name + " · last block hidden behind the bottom navigation by " + -gap + "px");
+}
+
 // Full-page shots grow the viewport to the document height so fixed chrome
 // (sidebar, bottom navigation) renders where a user would see it.
 async function shot(page, name, full = true) {
   await page.waitForTimeout(350);
   const size = page.viewportSize();
+  await checkText(page, name);
+  if (full && size.width <= 720) await checkEndClear(page, name);
   if (full) {
     await page.evaluate(() => window.scrollTo(0, 0));
     const height = await page.evaluate(() => document.documentElement.scrollHeight);
@@ -130,9 +189,12 @@ async function checkStickyNodeColumn(page) {
     await page.getByText("账号或密码不正确").waitFor();
     await shot(page, "01b-login-error", false);
     await login(page);
-    // First use: the three-step guide replaces the counters.
+    // First use: the three-step guide replaces the counters and is the only
+    // guide; the empty recent list is one line without a second button.
     await page.locator(".getting-started").getByRole("heading", { name: "开始使用" }).waitFor();
     assert.equal(await page.locator("#content .stats").count(), 0);
+    await page.locator(".recent-empty").waitFor();
+    assert.equal(await page.getByRole("link", { name: "开始首次检测" }).count(), 0);
     await shot(page, "02-home-empty");
     await visit(page, "new", "新建测试");
     await shot(page, "03-new-import");
@@ -266,17 +328,31 @@ async function checkStickyNodeColumn(page) {
     await shot(m, "m06-report-single");
     await visit(m, "history", "任务历史");
     await shot(m, "m07-history");
+    for (const [hash, heading, name] of [
+      ["usage", "资源用量", "m11-usage"],
+      ["account", "账号设置", "m12-account"],
+      ["admin", "实例管理", "m13-admin"],
+    ]) {
+      await visit(m, hash, heading);
+      await settled(m);
+      await shot(m, name);
+    }
     await visit(m, "usage", "资源用量");
     await m.getByRole("button", { name: "更多" }).click();
     await shot(m, "m08-more-menu", false);
     await m.evaluate(() => localStorage.setItem("tide-theme", "dark"));
+    // A hash-only goto stays in the same document; reload to apply the theme.
     await m.goto(base + "/#home");
+    await m.reload();
+    await m.getByRole("heading", { name: "检测工作台" }).waitFor();
     await settled(m);
+    assert.equal(await m.evaluate(() => document.documentElement.dataset.theme), "dark");
     await shot(m, "m09-home-dark");
     await m.goto(multi);
     await settled(m);
     await shot(m, "m10-report-dark");
     if (errors.length) throw Error("page errors: " + errors.join("; "));
+    if (layoutIssues.length) throw Error("layout issues:\n" + layoutIssues.join("\n"));
   } finally {
     await browser.close();
   }

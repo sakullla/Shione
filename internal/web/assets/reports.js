@@ -373,6 +373,9 @@ export async function home(signal, { canSave = true } = {}) {
   );
   const online = bs.filter((b) => b.state === "online").length;
   const taskLimit = data?.limits?.tasks;
+  // Without any task the "getting started" card above is the only guide, so
+  // the recent list just says where tasks will appear (no second call to
+  // action).
   const recent = el(
     "div",
     {},
@@ -380,7 +383,11 @@ export async function home(signal, { canSave = true } = {}) {
       ? note(tasks.reason.message, "bad")
       : rows.length
         ? historyRows(rows.slice(0, 6))
-        : empty(t("还没有测试。"), link(t("开始首次检测"), "new", "primary")),
+        : el(
+            "p",
+            { class: "muted recent-empty" },
+            t("完成第一次检测后，任务会显示在这里。"),
+          ),
   );
   // Keep the recent list current while tasks run, without re-rendering the page.
   if (rows.some((x) => !terminal(x.state))) {

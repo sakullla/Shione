@@ -638,6 +638,140 @@ async function verifyDialogFocus(page) {
   // Canceled: the record is still there.
   await page.getByRole("heading", { name: "节点观测" }).waitFor();
 }
+// tabTo presses Tab (or Shift+Tab) until the target has keyboard focus and
+// checks that focus is shown.
+async function tabTo(page, target, { back = false, max = 160 } = {}) {
+  await target.waitFor();
+  for (let i = 0; i <= max; i++) {
+    if (await target.evaluate((n) => n === document.activeElement)) {
+      assert(
+        await target.evaluate((n) => n.matches(":focus-visible")),
+        "keyboard focus is not visible",
+      );
+      return;
+    }
+    await page.keyboard.press(back ? "Shift+Tab" : "Tab");
+  }
+  throw new Error("keyboard focus never reached the target");
+}
+// Keyboard only (R11): sign in, start a new test, open its report from the
+// history and delete it through the confirmation dialog.
+async function verifyKeyboardPath(browser) {
+  const base = process.argv[2];
+  const ctx = await browser.newContext({
+    viewport: { width: 1360, height: 850 },
+    locale: "zh-CN",
+  });
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(12000);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(base);
+  await page.getByRole("heading", { name: "登录汐音" }).waitFor();
+  await tabTo(page, page.getByLabel("账号", { exact: true }));
+  await page.keyboard.type("test-admin");
+  await tabTo(page, page.getByLabel("密码", { exact: true }));
+  await page.keyboard.type("workspace-fixture");
+  await page.keyboard.press("Enter");
+  await page.getByRole("heading", { name: "检测工作台" }).waitFor();
+  await page.locator("#content[aria-busy=false]").waitFor();
+
+  await tabTo(page, page.getByRole("link", { name: "新建测试", exact: true }));
+  await page.keyboard.press("Enter");
+  await page.getByRole("heading", { name: "新建测试" }).waitFor();
+  await page.locator("#content[aria-busy=false]").waitFor();
+  await tabTo(page, page.getByLabel("订阅或节点配置"));
+  await page.keyboard.type(process.env.TIDEECHO_FIXTURE_SUB + "?flow=ordinary");
+  await page.getByLabel("HTTP(S) 地址用途").waitFor();
+  await tabTo(page, page.getByRole("button", { name: "开始测试" }));
+  await page.keyboard.press("Enter");
+  await page.getByRole("heading", { name: "检测报告" }).waitFor({ timeout: 40000 });
+  const report = new URL(page.url()).searchParams.get("report");
+  assert(report, "the started test opened its report");
+
+  // The navigation precedes the page content: go back to it.
+  await tabTo(page, page.getByRole("link", { name: "任务历史", exact: true }), { back: true });
+  await page.keyboard.press("Enter");
+  await page.getByRole("heading", { name: "任务历史" }).waitFor();
+  const row = page.locator(`#content .task-row[href$="report=${report}"]`);
+  await tabTo(page, row);
+  await page.keyboard.press("Enter");
+  await page.getByRole("heading", { name: "节点观测" }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("report"), report);
+
+  await tabTo(page, page.getByRole("button", { name: "删除记录" }));
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("alertdialog");
+  await dialog.waitFor();
+  assert(await page.evaluate(() => Boolean(document.activeElement?.closest(".modal-dialog"))));
+  await tabTo(page, dialog.getByRole("button", { name: "确认删除" }), { max: 4 });
+  await page.keyboard.press("Enter");
+  await page.locator("#notice").filter({ hasText: "测试记录已删除。" }).waitFor();
+  await page.getByRole("heading", { name: "任务历史" }).waitFor();
+  await page.locator("#content[aria-busy=false]").waitFor();
+  assert.equal(await row.count(), 0);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+}
+// Dark theme status badges (ok/warn/bad and neutral) keep text contrast at
+// WCAG AA (4.5:1) against the badge background composited on its card.
+async function verifyDarkBadgeContrast(page) {
+  const ratios = await page.evaluate(async () => {
+    const { badge } = await import("/assets/ui.js");
+    const prev = document.documentElement.dataset.theme;
+    document.documentElement.dataset.theme = "dark";
+    const host = document.createElement("section");
+    host.className = "panel";
+    host.append(
+      ...["completed", "partial", "failed", "canceled"].map((s) => badge(s)),
+    );
+    document.querySelector("#content").append(host);
+    const parse = (c) => {
+      const m = c.match(/rgba?\(([^)]+)\)/);
+      if (!m) throw new Error("unparsed color " + c);
+      const [r, g, b, a = 1] = m[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+      return [r, g, b, a];
+    };
+    // Background as seen: alpha-composite this element over its ancestors.
+    const backdrop = (n) => {
+      const layers = [];
+      for (let x = n; x; x = x.parentElement) {
+        const c = parse(getComputedStyle(x).backgroundColor);
+        if (c[3] > 0) layers.push(c);
+        if (c[3] >= 1) break;
+      }
+      let out = [0, 0, 0];
+      for (const [r, g, b, a] of layers.reverse())
+        out = [r * a + out[0] * (1 - a), g * a + out[1] * (1 - a), b * a + out[2] * (1 - a)];
+      return out;
+    };
+    const lum = ([r, g, b]) => {
+      const f = (v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+    };
+    const out = {};
+    for (const n of host.querySelectorAll(".badge")) {
+      const fg = lum(parse(getComputedStyle(n).color));
+      const bg = lum(backdrop(n));
+      out[n.className.replace("badge", "").trim() || "neutral"] =
+        (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+    }
+    host.remove();
+    if (prev) document.documentElement.dataset.theme = prev;
+    else delete document.documentElement.dataset.theme;
+    return out;
+  });
+  for (const tone of ["ok", "warn", "bad", "neutral"]) {
+    assert(ratios[tone], "missing " + tone + " badge: " + JSON.stringify(ratios));
+    assert(ratios[tone] >= 4.5, tone + " badge contrast " + ratios[tone].toFixed(2) + " < 4.5");
+  }
+  console.log(
+    "dark badge contrast " +
+      Object.entries(ratios)
+        .map(([k, v]) => k + "=" + v.toFixed(2))
+        .join(" "),
+  );
+}
 // A browser offline event shows a status banner that clears once back online.
 async function verifyOfflineBanner(page) {
   const banner = page.getByRole("status").filter({ hasText: "网络已断开" });
@@ -1324,6 +1458,9 @@ async function verifyQuotaEditing(page) {
     await guide.getByRole("heading", { name: "开始使用" }).waitFor();
     assert.equal(await guide.locator("li").count(), 3);
     assert.equal(await page.locator("#content .stats").count(), 0);
+    // The guide is the only call to action: the empty recent list is one line.
+    await page.locator(".recent-empty").waitFor();
+    assert.equal(await page.getByRole("link", { name: "开始首次检测" }).count(), 0);
     await verifyBaselineHelpers(page);
     await page.getByRole("link", { name: "＋ 新建测试" }).click();
     await page.getByRole("heading", { name: "新建测试" }).waitFor();
@@ -1479,6 +1616,7 @@ async function verifyQuotaEditing(page) {
     await page.getByRole("heading", { name: "节点观测" }).waitFor();
     await page.setViewportSize({ width: 1360, height: 850 });
     await verifyHistoryPage(page);
+    await verifyDarkBadgeContrast(page);
     await verifyReportHeadAndProgress(page, taskURL);
     await verifyAgentOnboarding(page);
     await verifyOfflineBackendHint(page);
@@ -1493,6 +1631,7 @@ async function verifyQuotaEditing(page) {
     await page.getByRole("button", { name: "退出当前会话" }).click();
     await page.getByRole("heading", { name: "登录汐音" }).waitFor();
     assert.deepEqual(errors, []);
+    await verifyKeyboardPath(browser);
     // A native-like Telegram bridge supplies a server-signed fixture. All
     // account and task calls continue to hit the real Go controller.
     const second = await browser.newContext({
@@ -1640,7 +1779,7 @@ async function verifyQuotaEditing(page) {
     assert.deepEqual(comparison, ["2 ms", "节点无法唯一匹配"]);
     await second.close();
     console.log(
-      "PASS independent Chrome desktop/mobile: login, first-use guide, ui baseline helpers, new-test workbench (sticky action bar, live summary, field-level checks, default-open options), offline backend hint, control heights, report actions and progress page (counts, elapsed, backend runs, auto report), history delete names and keyboard rows, usage meters (no stacked unlimited, 80% warning, backend cards), dialog focus trap, offline banner, unsaved-change guard, session expiry return, mobile touch sizes and More-panel preferences, task preview and confirm, rule, completed report, usage, account (block layout, live password check), management (tab keys, tabpanel, guarded switch), task page breadcrumb, history, reverse backend onboarding, quota editing and backend quota refusal, logout; signed Mini App fixture, cross-account denial, group billing, zero-value and ambiguous-node report comparisons",
+      "PASS independent Chrome desktop/mobile: login, first-use guide (single call to action), ui baseline helpers, new-test workbench (sticky action bar, live summary, field-level checks, default-open options), offline backend hint, control heights, report actions and progress page (counts, elapsed, backend runs, auto report), history delete names and keyboard rows, usage meters (no stacked unlimited, 80% warning, backend cards), dialog focus trap, offline banner, unsaved-change guard, session expiry return, mobile touch sizes and More-panel preferences, task preview and confirm, rule, completed report, usage, account (block layout, live password check), management (tab keys, tabpanel, guarded switch), task page breadcrumb, history, reverse backend onboarding, quota editing and backend quota refusal, dark badge contrast (AA), logout, keyboard-only login/start/open report/delete; signed Mini App fixture, cross-account denial, group billing, zero-value and ambiguous-node report comparisons",
     );
   } finally {
     await browser.close();

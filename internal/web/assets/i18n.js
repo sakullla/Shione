@@ -1015,6 +1015,7 @@ const en = {
   "将永久删除「{0}」中全部已完成的测试记录（月度用量统计会保留），确认继续？": "Permanently delete all completed test records in “{0}”? Monthly usage totals are kept.",
   "开始使用": "Get started",
   "三步完成第一次节点检测。": "Run your first node test in three steps.",
+  "完成第一次检测后，任务会显示在这里。": "Your tests will show up here after the first run.",
   "粘贴订阅或节点": "Paste a subscription or nodes",
   "支持订阅链接、分享链接或 Clash / sing-box 配置。": "Subscription URLs, share links or Clash / sing-box configs.",
   "选择检测方案": "Choose what to check",
