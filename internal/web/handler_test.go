@@ -183,7 +183,7 @@ func TestMinimalistVisualAssets(t *testing.T) {
 			name:      "assets/workspace.css",
 			content:   css,
 			forbidden: []string{"--grad", "--grad-soft", "--bg-tint", "shione.png", ".login-cover", ".hero", "--c-violet", "--c-pink"},
-			required:  []string{`:root[data-theme="dark"]`, ".confirm-alerts", ".note > span", "#nav-more.current", "background-color: var(--surface);", ".inline-copy", ".is-selected", ".setup-card", ".admin-tabs", ".retention-tile", ".ephemeral-banner", ".modal-dialog"},
+			required:  []string{`:root[data-theme="dark"]`, "tabular-nums", ".confirm-alerts", ".note > span", "#nav-more.current", "background-color: var(--surface);", ".inline-copy", ".is-selected", ".setup-card", ".admin-tabs", ".admin-groups", ".retention-tile", ".ephemeral-banner", ".modal-dialog", ".launch-card", ".preset-strip", ".report-customizer", ".probe-pack-grid", ".probe-test-result"},
 		},
 		{
 			name:      "assets/theme.js",
@@ -201,31 +201,31 @@ func TestMinimalistVisualAssets(t *testing.T) {
 			name:      "assets/ui.js",
 			content:   uiJS,
 			forbidden: []string{"function waves(", "window.confirm"},
-			required:  []string{"export function friendlyMessage(", "export async function copyText(", "export function confirmDialog(", "export function retentionLabel(", "content_unparsable", "no (?:valid|usable) nodes"},
+			required:  []string{"export function friendlyMessage(", "export async function copyText(", "export function confirmDialog(", "export function retentionLabel(", "content_unparsable", "no (?:valid|usable) nodes", "max_concurrency"},
 		},
 		{
 			name:      "assets/wizard.js",
 			content:   wizardJS,
 			forbidden: []string{"categoryColor", "window.confirm"},
-			required:  []string{"summarizeWarnings", "summarizeRestrictions", "addressKindManual", "confirm-alerts", "ephemeral", "format-hint"},
+			required:  []string{"export function launchWorkbench(", "/v1/catalog", "direct: true", "/v1/preferences", "include_regex", "exclude_regex", "protocols", "concurrency", "sort_by", "preview-drawer", "diag-card", "summarizeWarnings", "summarizeRestrictions", "addressKindManual", "confirm-alerts", "ephemeral", "format-hint"},
 		},
 		{
 			name:      "assets/reports.js",
 			content:   reportsJS,
 			forbidden: []string{`class: "hero"`, `class: "ocean"`, "linearGradient", "名称、项目、后端或日期", "window.confirm"},
-			required:  []string{"scrollIntoView", "taskSearchText", "当前无法加载资源用量：", "名称、项目或日期", "ephemeral-banner", "quick-launch", "guide-card"},
+			required:  []string{"launchWorkbench(", "scrollIntoView", "taskSearchText", "当前无法加载资源用量：", "名称、项目或日期", "ephemeral-banner", "quick-launch", "guide-card", "report-customizer", "hide_columns", "mask_ip", "sort_by", "/v1/preferences", "buildTextSummary", "/retest"},
 		},
 		{
 			name:      "assets/settings.js",
 			content:   settingsJS,
 			forbidden: []string{`"data-color": "violet"`, `"data-color": "cyan"`, "window.confirm"},
-			required:  []string{"copyText(", `"/link " + code`, "完成绑定后当前会话将失效，需重新登录。", "/v1/admin/settings", "/v1/auth/password", "admin-tabs"},
+			required:  []string{"copyText(", `"/link " + code`, "完成绑定后当前会话将失效，需重新登录。", "/v1/admin/settings", "/v1/auth/password", "admin-tabs", "admin-groups", "buildProbesTab", "/v1/admin/probes", "/v1/admin/probes/presets", "/v1/admin/probes/test", "/v1/admin/settings/report"},
 		},
 		{
 			name:      "assets/setup.js",
 			content:   setupJS,
 			forbidden: []string{"window.confirm"},
-			required:  []string{"/v1/setup/complete", "preset-card", "retention-tile"},
+			required:  []string{"/v1/setup/complete", "preset-card", "retention-tile", "probe_preset_packs", "probe_preset_ids"},
 		},
 	} {
 		for _, bad := range tc.forbidden {
@@ -326,5 +326,197 @@ func TestInstallScriptIsPublic(t *testing.T) {
 		t.Fatalf("POST accepted: %v", err)
 	} else {
 		res.Body.Close()
+	}
+}
+
+func TestWebHandlerDirectLaunchProbesAndReportCustomization(t *testing.T) {
+	ctrl, _ := newTestControl(t)
+	h := NewHandler(ctrl, "", control.NewServer(ctrl, nil).Handler())
+	s := httptest.NewServer(h)
+	defer s.Close()
+
+	// Local mock endpoint for custom probe live testing.
+	probeTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Test-Header") != "shione" {
+			http.Error(w, "missing header", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"available":true,"country":"JP"}`))
+	}))
+	defer probeTarget.Close()
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+	do := func(method, path string, data any, csrf string) (int, http.Header, []byte) {
+		t.Helper()
+		var body io.Reader
+		if data != nil {
+			encoded, _ := json.Marshal(data)
+			body = bytes.NewReader(encoded)
+		}
+		req, err := http.NewRequest(method, s.URL+path, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if csrf != "" {
+			req.Header.Set(control.CSRFHeader, csrf)
+		}
+		r, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.StatusCode, r.Header, b
+	}
+
+	// Verify all embedded assets are served cleanly with CSP on root.
+	for _, asset := range []string{
+		"/",
+		"/assets/workspace.css",
+		"/assets/theme.js",
+		"/assets/i18n.js",
+		"/assets/ui.js",
+		"/assets/wizard.js",
+		"/assets/reports.js",
+		"/assets/settings.js",
+		"/assets/setup.js",
+		"/assets/app.js",
+	} {
+		code, hdr, b := do("GET", asset, nil, "")
+		if code != http.StatusOK || len(b) == 0 {
+			t.Fatalf("GET %s: status=%d len=%d", asset, code, len(b))
+		}
+		if asset == "/" && !strings.Contains(hdr.Get("Content-Security-Policy"), "script-src 'self'") {
+			t.Fatalf("unexpected CSP on /: %q", hdr.Get("Content-Security-Policy"))
+		}
+	}
+
+	// Log in as bootstrapped admin to obtain session cookie + CSRF token.
+	code, _, body := do("POST", "/v1/auth/login", map[string]string{
+		"username": "test-admin",
+		"password": "workspace-fixture",
+	}, "")
+	if code != http.StatusOK {
+		t.Fatalf("login failed: %d %s", code, body)
+	}
+	code, _, body = do("GET", "/v1/auth/me", nil, "")
+	var me struct {
+		CSRF string `json:"csrf_token"`
+	}
+	if code != http.StatusOK || json.Unmarshal(body, &me) != nil || me.CSRF == "" {
+		t.Fatalf("auth/me failed: %d %s", code, body)
+	}
+
+	// 1. GET /v1/catalog initializes the single-page workbench.
+	code, _, body = do("GET", "/v1/catalog", nil, "")
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"quick_presets"`)) || !bytes.Contains(body, []byte(`"backends"`)) {
+		t.Fatalf("catalog failed: %d %s", code, body)
+	}
+
+	// 2. Direct launch with invalid input returns structured diagnostics without creating a task.
+	code, _, body = do("POST", "/v1/tasks", map[string]any{
+		"direct": true,
+		"input":  map[string]any{"kind": "auto", "value": "not-a-valid-proxy-config"},
+	}, me.CSRF)
+	if code != http.StatusBadRequest || !bytes.Contains(body, []byte(`"details"`)) {
+		t.Fatalf("expected structured 400 diagnostics on bad direct input: %d %s", code, body)
+	}
+
+	// 3. Direct launch with valid node creates task in one step and renders customized 2x dark PNG.
+	code, _, body = do("POST", "/v1/tasks", map[string]any{
+		"direct": true,
+		"input": map[string]any{
+			"kind":  "auto",
+			"value": "proxies:\n  - {name: direct-node, type: socks5, server: 127.0.0.1, port: 1}",
+		},
+		"items": []string{"latency.tcp"},
+	}, me.CSRF)
+	if code != http.StatusCreated {
+		t.Fatalf("direct launch failed: %d %s", code, body)
+	}
+	var created struct {
+		TaskID       string `json:"task_id"`
+		ReportNumber int64  `json:"report_number"`
+	}
+	if err := json.Unmarshal(body, &created); err != nil || created.ReportNumber <= 0 {
+		t.Fatalf("unexpected task response: %s", body)
+	}
+
+	// Wait briefly for local task completion, then request customized 2x dark PNG report.
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		code, _, body = do("GET", "/v1/tasks/"+created.TaskID, nil, "")
+		if code == http.StatusOK && (bytes.Contains(body, []byte(`"completed"`)) || bytes.Contains(body, []byte(`"partial"`)) || bytes.Contains(body, []byte(`"failed"`))) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	pngPath := fmt.Sprintf("/v1/reports/%d/image.png?scale=2&theme=dark&title=CustomTitle&brand=ShioneLab&footer=QA&sort_by=name&mask_ip=true&hide_columns=protocol", created.ReportNumber)
+	code, hdr, pngBytes := do("GET", pngPath, nil, "")
+	if code != http.StatusOK || hdr.Get("Content-Type") != "image/png" || !bytes.HasPrefix(pngBytes, []byte{0x89, 'P', 'N', 'G'}) {
+		t.Fatalf("customized report PNG failed: code=%d type=%q len=%d", code, hdr.Get("Content-Type"), len(pngBytes))
+	}
+
+	// 4. Save and retrieve cross-device preferences including report_prefs.
+	code, _, body = do("PUT", "/v1/preferences", map[string]any{
+		"last_items": []string{"latency.tcp"},
+		"report_prefs": map[string]any{
+			"scale":   2,
+			"theme":   "dark",
+			"brand":   "MyLab",
+			"sort_by": "latency_asc",
+			"mask_ip": true,
+		},
+	}, me.CSRF)
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"MyLab"`)) {
+		t.Fatalf("save preferences failed: %d %s", code, body)
+	}
+
+	// 5. Admin custom probe studio: apply preset pack, create custom probe, live test, and save report defaults.
+	code, _, body = do("POST", "/v1/admin/probes/presets", map[string]any{"pack_ids": []string{"ai"}}, me.CSRF)
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"added"`)) {
+		t.Fatalf("apply probe preset failed: %d %s", code, body)
+	}
+
+	customProbe := map[string]any{
+		"id":              "web_qa_probe",
+		"name":            "Web QA Service",
+		"enabled":         true,
+		"url":             probeTarget.URL,
+		"method":          "GET",
+		"headers":         map[string]string{"X-Test-Header": "shione"},
+		"timeout_seconds": 5,
+		"full": map[string]any{
+			"status_codes": []int{200},
+			"body_regex":   `"available":true`,
+		},
+		"region_regex":  `"country":"([A-Z]{2})"`,
+		"region_source": "body",
+	}
+	code, _, body = do("POST", "/v1/admin/probes/test", map[string]any{"probe": customProbe}, me.CSRF)
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"region":"JP"`)) || !bytes.Contains(body, []byte(`"matched_rule":"full"`)) {
+		t.Fatalf("live probe test failed: %d %s", code, body)
+	}
+	code, _, body = do("POST", "/v1/admin/probes", customProbe, me.CSRF)
+	if code != http.StatusCreated {
+		t.Fatalf("create custom probe failed: %d %s", code, body)
+	}
+	code, _, body = do("PUT", "/v1/admin/settings/report", map[string]any{
+		"scale":   2,
+		"theme":   "dark",
+		"brand":   "ShioneQA",
+		"sort_by": "unlocks_desc",
+		"mask_ip": true,
+	}, me.CSRF)
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"ShioneQA"`)) {
+		t.Fatalf("save report defaults failed: %d %s", code, body)
 	}
 }

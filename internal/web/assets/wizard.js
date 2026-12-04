@@ -36,11 +36,13 @@ import {
 } from "./ui.js";
 import { itemLabel } from "./i18n.js";
 
-const picked = (form, key) => form.getAll(key).map(String);
-function limitValue(form, key) {
-  const value = String(form.get(key) || "").trim();
+const picked = (fd, key) => fd.getAll(key).map(String);
+
+function limitValueFromString(raw) {
+  const value = String(raw ?? "").trim();
   return value === "" ? undefined : Math.round(Number(value) * 1048576);
 }
+
 // speedFor combines the effective durations of the chosen backends: the
 // smallest default and the smallest limit (0 = unlimited) so one value is
 // accepted by all of them. Backends whose durations come from koipy have no
@@ -63,16 +65,47 @@ export function speedFor(backendSpeed, ids) {
     },
   };
 }
+
+function maxConcurrencyFor(maxMap, ids) {
+  const list = (ids || []).map((id) => Number(maxMap?.[id] || 0)).filter((n) => n > 0);
+  return list.length ? Math.min(...list) : 0;
+}
+
 function numberField(label, key, value, extra = {}) {
   return field(label, input(key, "number", value ?? "", { min: 0, ...extra }));
 }
+
 const categoryName = {
   connectivity: "连通性",
   bandwidth: "带宽测速",
   topology: "网络拓扑",
-  service: "服务可用性",
+  service: "流媒体与 AI 解锁",
+  custom_service: "自定义服务探测",
   script: "扩展脚本",
 };
+
+const PROTOCOL_CHOICES = [
+  "vmess",
+  "vless",
+  "trojan",
+  "ss",
+  "ssr",
+  "hy2",
+  "tuic",
+  "anytls",
+  "socks5",
+  "http",
+  "wireguard",
+];
+
+const SORT_OPTIONS = [
+  ["original", "原提交顺序"],
+  ["name", "节点名称"],
+  ["latency_asc", "延迟升序"],
+  ["download_desc", "下载降序"],
+  ["upload_desc", "上传降序"],
+  ["unlocks_desc", "解锁数降序"],
+];
 
 const legacyWarningSuffix =
   " 使用旧版执行器，测速流量可能无法统计，开始后也可能无法中止。";
@@ -174,7 +207,7 @@ function uniqueFailureMessages(p) {
   };
   const unsupportedProtocols = [
     ...new Set(
-      (p.invalid || [])
+      (p?.invalid || [])
         .filter((x) => x.code === "protocol_unsupported" && x.protocol)
         .map((x) => String(x.protocol).toLowerCase()),
     ),
@@ -187,7 +220,7 @@ function uniqueFailureMessages(p) {
       ),
     );
   }
-  for (const x of p.failures || []) {
+  for (const x of p?.failures || []) {
     if (
       unsupportedProtocols.length &&
       (x.code === "protocol_unsupported" || x.code === "empty_node_set")
@@ -199,47 +232,26 @@ function uniqueFailureMessages(p) {
   return msgs;
 }
 
-function steps(current) {
-  return el(
-    "ol",
-    { class: "wizard-steps", "aria-label": t("新建测试步骤") },
-    [t("导入节点"), t("选择检测"), t("确认测试")].map((label, index) =>
-      el(
-        "li",
-        {
-          "aria-current": index === current ? "step" : null,
-          class: index < current ? "done" : "",
-        },
-        el(
-          "span",
-          { "aria-hidden": "true" },
-          index < current ? "✓" : index + 1,
-        ),
-        el("em", { class: "step-label", style: "font-style:normal" }, label),
-      ),
-    ),
+function detectInputKind(raw) {
+  const v = raw.trim();
+  if (!v) return "";
+  if (/^https?:\/\/\S+$/i.test(v)) return t("已识别：单条 HTTP(S) 链接");
+  if (/^\s*proxies\s*:/m.test(v)) return t("已识别：Clash / Mihomo YAML 配置");
+  const lines = v.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  const links = lines.filter((l) =>
+    /^(vmess|vless|trojan|ss|ssr|hy2|hysteria2|tuic|anytls|socks5?|https?):\/\//i.test(l),
   );
+  if (links.length > 0) return t("已识别：{0} 条分享链接", links.length);
+  if (/^[A-Za-z0-9+/=_-]{32,}$/.test(v.replace(/\s+/g, "")))
+    return t("已识别：Base64 编码订阅");
+  return t("已输入 {0} 行文本", lines.length);
 }
-function rememberDraft(p, step, rule) {
-  const url = new URL(location.href);
-  const number = p.draft_number || url.searchParams.get("draft");
-  if (!number) return;
-  url.hash = "";
-  url.searchParams.delete("rule");
-  url.searchParams.delete("report");
-  url.searchParams.set("draft", number);
-  history.replaceState({ step, rule: rule?.id, draft: p.draft_id }, "", url);
-}
-function focusStep(root) {
-  const heading = root.querySelector("h2");
-  if (root.isConnected && heading) {
-    heading.tabIndex = -1;
-    heading.focus({ preventScroll: true });
-    root.scrollIntoView({ block: "start" });
-  }
-}
-function backendOption(b, checked, name = "backends") {
-  const kind = b.kind === "local" ? t("本机") : t("远端");
+
+const singleHTTP = (value) => /^https?:\/\/\S+$/i.test(String(value || "").trim());
+
+function backendOption(b, checked, maxConc, name = "backends") {
+  const kind =
+    b.kind === "local" ? t("本机") : b.kind === "agent" ? t("反向") : t("远端");
   const status =
     b.state === "offline"
       ? t("离线")
@@ -262,7 +274,11 @@ function backendOption(b, checked, name = "backends") {
       "span",
       { class: "option-main" },
       el("strong", {}, b.name || b.id),
-      el("small", {}, kind),
+      el(
+        "small",
+        {},
+        [kind, maxConc > 0 && t("并发上限 {0}", maxConc)].filter(Boolean).join(" · "),
+      ),
     ),
     el(
       "span",
@@ -272,6 +288,1478 @@ function backendOption(b, checked, name = "backends") {
   );
 }
 
+function itemCategoryKey(item) {
+  if (String(item.id || "").startsWith("service.custom.")) return "custom_service";
+  return categoryName[item.category] ? item.category : "other";
+}
+
+function sortLabel(sortBy) {
+  const found = SORT_OPTIONS.find(([v]) => v === (sortBy || "original"));
+  return found ? t(found[1]) : t("原提交顺序");
+}
+
+function validateRegexClient(pattern, label) {
+  const s = String(pattern || "").trim();
+  if (!s) return;
+  try {
+    new RegExp(s);
+  } catch {
+    throw Error(t("{0}正则表达式语法无效，请检查后重试。", label));
+  }
+}
+
+// launchWorkbench renders the unified single-page direct-launch test console.
+// Used on both #home (compact mode) and #new / #rule/{id} (full workbench).
+export function launchWorkbench({
+  mode = "new",
+  catalog,
+  rule = null,
+  canSave = true,
+  signal,
+} = {}) {
+  const groupID = catalog.group_id || state.launch?.group_id || state.group || "";
+  const allBackends = catalog.backends || [];
+  const onlineBackends = allBackends.filter((b) => b.state !== "offline");
+  const offered = catalog.items || [];
+  const enabledItems = offered.filter((i) => i.enabled);
+  const enabledIDs = new Set(enabledItems.map((i) => i.id));
+  const quickPresets = catalog.quick_presets || [];
+  let savedRules = [...(catalog.rules || [])];
+  const prefs = catalog.preferences || {};
+  const labelMap = new Map(
+    offered.map((i) => [i.id, itemLabel(i.label || i.id)]),
+  );
+
+  // Determine initial configuration: explicit rule > user default rule > user last prefs > defaults
+  const defaultRuleID = prefs.default_rule_id || savedRules.find((r) => r.is_default)?.id || "";
+  const initialRule =
+    rule ||
+    (defaultRuleID ? savedRules.find((r) => r.id === defaultRuleID) : null);
+
+  let activePresetKey = ""; // "preset:<id>" or "rule:<id>" or "custom"
+  let activeRule = initialRule || null;
+
+  const onlineIDs = new Set(onlineBackends.map((b) => b.id));
+  const pickOnline = (ids) => {
+    const valid = (ids || []).filter((id) => onlineIDs.has(id));
+    return valid.length ? valid : catalog.default_backends?.length ? [...catalog.default_backends] : onlineBackends.slice(0, 1).map((b) => b.id);
+  };
+  const pickEnabledItems = (ids) => {
+    const valid = (ids || []).filter((id) => enabledIDs.has(id));
+    if (valid.length) return valid;
+    const firstPreset = quickPresets.find((p) => (p.items || []).length > 0);
+    return firstPreset ? [...firstPreset.items] : enabledItems.map((i) => i.id);
+  };
+
+  let cfg = {
+    backends: pickOnline(
+      initialRule?.backends?.length ? initialRule.backends : prefs.last_backends,
+    ),
+    items: pickEnabledItems(
+      initialRule?.items?.length ? initialRule.items : prefs.last_items,
+    ),
+    filter: {
+      include: [...(initialRule?.filter?.include || prefs.last_filter?.include || [])],
+      exclude: [...(initialRule?.filter?.exclude || prefs.last_filter?.exclude || [])],
+      include_regex: initialRule?.filter?.include_regex || prefs.last_filter?.include_regex || "",
+      exclude_regex: initialRule?.filter?.exclude_regex || prefs.last_filter?.exclude_regex || "",
+      protocols: [...(initialRule?.filter?.protocols || prefs.last_filter?.protocols || [])],
+    },
+    params: {
+      concurrency: initialRule?.params?.concurrency || prefs.last_params?.concurrency || 0,
+      latency_samples:
+        initialRule?.params?.latency_samples ||
+        prefs.last_params?.latency_samples ||
+        catalog.default_params?.latency_samples ||
+        3,
+      timeout_seconds:
+        initialRule?.params?.timeout_seconds || prefs.last_params?.timeout_seconds || 0,
+      single_timeout_seconds:
+        initialRule?.params?.single_timeout_seconds ||
+        prefs.last_params?.single_timeout_seconds ||
+        0,
+      download_seconds:
+        initialRule?.params?.download_seconds || prefs.last_params?.download_seconds || 0,
+      upload_seconds:
+        initialRule?.params?.upload_seconds || prefs.last_params?.upload_seconds || 0,
+      sort_by:
+        initialRule?.sort_by ||
+        initialRule?.params?.sort_by ||
+        prefs.last_params?.sort_by ||
+        catalog.default_params?.sort_by ||
+        "original",
+    },
+    per_node_limit: initialRule?.per_node_limit || null,
+  };
+
+  if (initialRule) {
+    activePresetKey = "rule:" + initialRule.id;
+  } else {
+    const curSet = new Set(cfg.items);
+    const matchedPreset = quickPresets.find(
+      (p) =>
+        p.items?.length === curSet.size &&
+        p.items.every((id) => curSet.has(id)),
+    );
+    activePresetKey = matchedPreset ? "preset:" + matchedPreset.id : "custom";
+  }
+
+  let currentDefaultRuleID = defaultRuleID;
+  let useFileMode = false;
+  let addressKindManual = false;
+  let advancedOpen = mode === "new" && !onlineBackends.length;
+  let previewData = null;
+
+  const root = el("section", { class: "launch-card" });
+  const presetStrip = el("div", {
+    class: "preset-strip",
+    role: "group",
+    "aria-label": t("快捷测试方案"),
+  });
+  const diagHost = el("div", { class: "flow" });
+  const previewHost = el("div", { class: "flow" });
+  const summaryChips = el("div", { class: "launch-summary-chips" });
+
+  // Input controls
+  const source = el("textarea", {
+    name: "source",
+    rows: mode === "home" ? 3 : 5,
+    class: "code",
+    placeholder: t("粘贴订阅地址、分享链接、Base64 或 Clash/Mihomo YAML，也可直接拖入文件…"),
+    spellcheck: "false",
+    autocomplete: "off",
+  });
+  const file = el("input", {
+    type: "file",
+    name: "file",
+    "aria-label": t("节点配置文件"),
+  });
+  const fileName = el("span", { class: "file-name" });
+  const formatHint = el("div", { class: "format-hint", hidden: true });
+  const addressKind = select("address_kind", [
+    ["subscription_url", t("订阅地址（下载节点列表）")],
+    ["share_links", t("HTTP(S) 代理节点（直接解析）")],
+  ]);
+  const addressField = field(t("HTTP(S) 地址用途"), addressKind);
+  addressField.hidden = true;
+  addressKind.addEventListener("change", () => {
+    addressKindManual = true;
+  });
+
+  const syncSourceInput = () => {
+    const detected = detectInputKind(source.value);
+    formatHint.hidden = !detected;
+    if (detected) formatHint.replaceChildren(icon("spark"), el("span", {}, detected));
+    const isHTTP = !useFileMode && singleHTTP(source.value);
+    addressField.hidden = !isHTTP;
+    addressKind.disabled = !isHTTP;
+    if (!isHTTP) {
+      addressKindManual = false;
+      return;
+    }
+    if (!addressKindManual) {
+      try {
+        const u = new URL(source.value.trim());
+        addressKind.value =
+          u.username || u.password ? "share_links" : "subscription_url";
+      } catch {}
+    }
+  };
+  source.addEventListener("input", () => {
+    diagHost.replaceChildren();
+    syncSourceInput();
+  });
+  if (state.quickInput) {
+    source.value = state.quickInput;
+    state.quickInput = "";
+    syncSourceInput();
+  }
+
+  const textField = field(t("订阅或节点配置"), source);
+  textField.classList.add("drop-target");
+  const fileField = el(
+    "label",
+    { class: "dropzone" },
+    icon("upload", "icon dropzone-icon"),
+    el("strong", {}, t("拖入或点击选择文件")),
+    el("small", {}, "YAML · " + t("分享链接") + " · Base64 · ≤ 16 MiB"),
+    fileName,
+    file,
+  );
+  file.addEventListener("change", () => {
+    fileName.textContent = file.files?.[0]?.name || "";
+    diagHost.replaceChildren();
+  });
+  const pasteBtn = el(
+    "button",
+    { type: "button", class: "btn-sm", onclick: () => switchInput(false) },
+    t("粘贴内容"),
+  );
+  const uploadBtn = el(
+    "button",
+    { type: "button", class: "btn-sm", onclick: () => switchInput(true) },
+    t("选择文件"),
+  );
+  function switchInput(useFile) {
+    useFileMode = useFile;
+    textField.hidden = source.disabled = useFile;
+    fileField.hidden = file.disabled = !useFile;
+    addressField.hidden = addressKind.disabled = useFile || !singleHTTP(source.value);
+    pasteBtn.setAttribute("aria-pressed", String(!useFile));
+    uploadBtn.setAttribute("aria-pressed", String(useFile));
+    if (!useFile) syncSourceInput();
+  }
+  switchInput(false);
+
+  for (const zone of [textField, fileField]) {
+    zone.addEventListener("dragover", (e) => {
+      if (![...(e.dataTransfer?.types || [])].includes("Files")) return;
+      e.preventDefault();
+      zone.classList.add("over");
+    });
+    zone.addEventListener("dragleave", () => zone.classList.remove("over"));
+    zone.addEventListener("drop", (e) => {
+      zone.classList.remove("over");
+      if (!e.dataTransfer?.files?.length) return;
+      e.preventDefault();
+      file.files = e.dataTransfer.files;
+      fileName.textContent = file.files[0]?.name || "";
+      switchInput(true);
+    });
+  }
+
+  // Zero-retention inline switch
+  const globalZeroRetention =
+    catalog.retention_days === 0 || state.system?.retention_days === 0;
+  const ephemeralBox = check(
+    "ephemeral",
+    t("本次零存留（不写入历史）"),
+    globalZeroRetention,
+    "1",
+    globalZeroRetention,
+  );
+  const ephemeralInput = ephemeralBox.querySelector("input");
+
+  // Advanced customization controls (held in DOM so user edits stay live)
+  const itemsWrap = el("div", { class: "item-groups" });
+  const itemCountOut = el("output", { class: "selection-total", "aria-live": "polite" });
+  const backendsWrap = el("div", { class: "option-list" });
+  const includeInput = input("include", "text", "", {
+    placeholder: t("关键词，逗号分隔"),
+  });
+  const excludeInput = input("exclude", "text", "", {
+    placeholder: t("关键词，逗号分隔"),
+  });
+  const includeRegexInput = input("include_regex", "text", "", {
+    class: "code",
+    placeholder: t("例如：^(香港|日本).*IPLC"),
+    spellcheck: "false",
+  });
+  const excludeRegexInput = input("exclude_regex", "text", "", {
+    class: "code",
+    placeholder: t("例如：过期|剩余流量|官网"),
+    spellcheck: "false",
+  });
+  const protoWrap = el("div", { class: "proto-chips" });
+  const protoInputs = new Map();
+  for (const proto of PROTOCOL_CHOICES) {
+    const cb = el("input", {
+      type: "checkbox",
+      name: "protocols",
+      value: proto,
+      onchange: () => {
+        syncConfigFromControls();
+      },
+    });
+    protoInputs.set(proto, cb);
+    protoWrap.append(
+      el("label", { class: "proto-chip" }, cb, proto.toUpperCase()),
+    );
+  }
+
+  const concurrencyInput = input("concurrency", "number", "", { min: 1, step: 1 });
+  const concurrencyHint = el("span");
+  const latencySamplesInput = input("latency_samples", "number", "3", {
+    min: 1,
+    max: 20,
+    step: 1,
+  });
+  const timeoutInput = input("timeout_seconds", "number", "", {
+    min: 5,
+    max: 300,
+    step: 1,
+    placeholder: "60",
+  });
+  const singleTimeoutInput = input("single_timeout_seconds", "number", "", {
+    min: 1,
+    max: 60,
+    step: 1,
+    placeholder: "10",
+  });
+  const downloadInput = input("download_seconds", "number", "", { min: 1, step: 1 });
+  const uploadInput = input("upload_seconds", "number", "", { min: 1, step: 1 });
+  const downloadHint = el("span");
+  const uploadHint = el("span");
+  const limitDownInput = input("limit_down", "number", "", {
+    min: 0,
+    step: "any",
+    placeholder: t("后端默认"),
+  });
+  const limitUpInput = input("limit_up", "number", "", {
+    min: 0,
+    step: "any",
+    placeholder: t("后端默认"),
+  });
+  const sortSelect = select(
+    "sort_by",
+    SORT_OPTIONS.map(([v, l]) => [v, t(l)]),
+    cfg.params.sort_by || "original",
+  );
+
+  // Build item checkboxes grouped by category
+  const itemCheckboxes = new Map();
+  const groupItems = new Map();
+  const categoryOrder = [
+    "connectivity",
+    "bandwidth",
+    "topology",
+    "service",
+    "custom_service",
+    "script",
+    "other",
+  ];
+  for (const item of enabledItems) {
+    const key = itemCategoryKey(item);
+    if (!groupItems.has(key)) groupItems.set(key, []);
+    const row = check(
+      "items",
+      itemLabel(item.label) || item.id,
+      cfg.items.includes(item.id),
+      item.id,
+    );
+    itemCheckboxes.set(item.id, row.querySelector("input"));
+    groupItems.get(key).push(row);
+  }
+  for (const key of categoryOrder) {
+    const controls = groupItems.get(key);
+    if (!controls?.length) continue;
+    const list = el("div", { class: "check-list" }, controls);
+    const toggle = btn(
+      t("全选"),
+      () => {
+        const boxes = [...list.querySelectorAll("input")];
+        const on = !boxes.every((b) => b.checked);
+        for (const b of boxes) b.checked = on;
+        activePresetKey = "custom";
+        syncConfigFromControls();
+      },
+      "link-button btn-sm",
+    );
+    itemsWrap.append(
+      el(
+        "fieldset",
+        {},
+        el(
+          "legend",
+          {},
+          t(categoryName[key] || "其他检测"),
+          el("small", {}, controls.length),
+          toggle,
+        ),
+        list,
+      ),
+    );
+  }
+  const unavailableItems = offered.filter((i) => !i.enabled);
+  if (unavailableItems.length) {
+    itemsWrap.append(
+      el(
+        "details",
+        {},
+        el("summary", {}, t("当前后端不支持") + " · " + unavailableItems.length),
+        el(
+          "p",
+          { class: "muted" },
+          unavailableItems.map((item) => itemLabel(item.label) || item.id).join("、"),
+        ),
+        state.account?.role === "admin" &&
+          !state.group &&
+          el(
+            "div",
+            { class: "actions" },
+            link(t("前往配置检测目标"), "admin/targets", "secondary btn-sm", "target"),
+          ),
+      ),
+    );
+  }
+
+  // Build backend checkboxes
+  const backendCheckboxes = new Map();
+  if (allBackends.length) {
+    for (const b of allBackends) {
+      const opt = backendOption(
+        b,
+        cfg.backends.includes(b.id),
+        catalog.max_concurrency?.[b.id] || 0,
+      );
+      backendCheckboxes.set(b.id, opt.querySelector("input"));
+      backendsWrap.append(opt);
+    }
+  } else {
+    backendsWrap.append(empty(t("这个空间还没有可用的测试后端。")));
+  }
+
+  function syncSpeedAndConcurrencyHints() {
+    const ids = cfg.backends;
+    const s = speedFor(catalog.backend_speed, ids);
+    for (const [dir, box, hint] of [
+      ["download", downloadInput, downloadHint],
+      ["upload", uploadInput, uploadHint],
+    ]) {
+      if (!s) {
+        box.placeholder = "";
+        box.removeAttribute("max");
+        hint.textContent = "";
+      } else {
+        box.placeholder = String(s[dir].default || 10);
+        if (s[dir].max > 0) box.max = String(s[dir].max);
+        else box.removeAttribute("max");
+        hint.textContent =
+          s[dir].max > 0
+            ? t("默认 {0} 秒，最大 {1} 秒", s[dir].default || 10, s[dir].max)
+            : t("默认 {0} 秒，不限最大值", s[dir].default || 10);
+      }
+    }
+    const maxC = maxConcurrencyFor(catalog.max_concurrency, ids);
+    if (maxC > 0) {
+      concurrencyInput.max = String(maxC);
+      concurrencyInput.placeholder = String(maxC);
+      concurrencyHint.textContent = t("策略上限：{0} 并发", maxC);
+    } else {
+      concurrencyInput.removeAttribute("max");
+      concurrencyInput.placeholder = t("自动");
+      concurrencyHint.textContent = t("留空按后端默认并发执行");
+    }
+  }
+
+  function pushConfigToControls() {
+    for (const [id, cb] of itemCheckboxes) cb.checked = cfg.items.includes(id);
+    for (const [id, cb] of backendCheckboxes) {
+      if (!cb.disabled) cb.checked = cfg.backends.includes(id);
+    }
+    includeInput.value = (cfg.filter.include || []).join(", ");
+    excludeInput.value = (cfg.filter.exclude || []).join(", ");
+    includeRegexInput.value = cfg.filter.include_regex || "";
+    excludeRegexInput.value = cfg.filter.exclude_regex || "";
+    const protoSet = new Set((cfg.filter.protocols || []).map((p) => p.toLowerCase()));
+    for (const [p, cb] of protoInputs) cb.checked = protoSet.has(p);
+    concurrencyInput.value = cfg.params.concurrency > 0 ? String(cfg.params.concurrency) : "";
+    latencySamplesInput.value = String(cfg.params.latency_samples || 3);
+    timeoutInput.value = cfg.params.timeout_seconds > 0 ? String(cfg.params.timeout_seconds) : "";
+    singleTimeoutInput.value =
+      cfg.params.single_timeout_seconds > 0 ? String(cfg.params.single_timeout_seconds) : "";
+    downloadInput.value = cfg.params.download_seconds > 0 ? String(cfg.params.download_seconds) : "";
+    uploadInput.value = cfg.params.upload_seconds > 0 ? String(cfg.params.upload_seconds) : "";
+    limitDownInput.value =
+      cfg.per_node_limit?.download_bytes != null
+        ? String(Number((cfg.per_node_limit.download_bytes / 1048576).toFixed(2)))
+        : "";
+    limitUpInput.value =
+      cfg.per_node_limit?.upload_bytes != null
+        ? String(Number((cfg.per_node_limit.upload_bytes / 1048576).toFixed(2)))
+        : "";
+    sortSelect.value = cfg.params.sort_by || "original";
+    renderSummary();
+    renderPresets();
+    syncSpeedAndConcurrencyHints();
+  }
+
+  function syncConfigFromControls() {
+    cfg.items = [...itemCheckboxes.entries()]
+      .filter(([, cb]) => cb.checked)
+      .map(([id]) => id);
+    cfg.backends = [...backendCheckboxes.entries()]
+      .filter(([, cb]) => cb.checked && !cb.disabled)
+      .map(([id]) => id);
+    cfg.filter = {
+      include: split(includeInput.value),
+      exclude: split(excludeInput.value),
+      include_regex: includeRegexInput.value.trim(),
+      exclude_regex: excludeRegexInput.value.trim(),
+      protocols: [...protoInputs.entries()]
+        .filter(([, cb]) => cb.checked)
+        .map(([p]) => p),
+    };
+    cfg.params = {
+      concurrency: Math.max(0, Number(concurrencyInput.value || 0)),
+      latency_samples: Math.max(1, Number(latencySamplesInput.value || 3)),
+      timeout_seconds: Math.max(0, Number(timeoutInput.value || 0)),
+      single_timeout_seconds: Math.max(0, Number(singleTimeoutInput.value || 0)),
+      download_seconds: Math.max(0, Number(downloadInput.value || 0)),
+      upload_seconds: Math.max(0, Number(uploadInput.value || 0)),
+      sort_by: sortSelect.value || "original",
+    };
+    const dl = limitValueFromString(limitDownInput.value);
+    const ul = limitValueFromString(limitUpInput.value);
+    cfg.per_node_limit =
+      dl !== undefined && ul !== undefined
+        ? { download_bytes: dl, upload_bytes: ul }
+        : null;
+    renderSummary();
+    renderPresets();
+    syncSpeedAndConcurrencyHints();
+  }
+
+  for (const elNode of [
+    includeInput,
+    excludeInput,
+    includeRegexInput,
+    excludeRegexInput,
+    concurrencyInput,
+    latencySamplesInput,
+    timeoutInput,
+    singleTimeoutInput,
+    downloadInput,
+    uploadInput,
+    limitDownInput,
+    limitUpInput,
+    sortSelect,
+  ]) {
+    elNode.addEventListener("input", () => {
+      syncConfigFromControls();
+    });
+    elNode.addEventListener("change", () => {
+      syncConfigFromControls();
+    });
+  }
+  itemsWrap.addEventListener("change", () => {
+    activePresetKey = "custom";
+    syncConfigFromControls();
+  });
+  backendsWrap.addEventListener("change", () => {
+    syncConfigFromControls();
+  });
+
+  function applyQuickPreset(preset) {
+    activePresetKey = "preset:" + preset.id;
+    activeRule = null;
+    cfg.items = pickEnabledItems(preset.items || []);
+    if (preset.sort_by) cfg.params.sort_by = preset.sort_by;
+    pushConfigToControls();
+  }
+
+  function applySavedRule(r) {
+    activePresetKey = "rule:" + r.id;
+    activeRule = r;
+    if (r.backends?.length) cfg.backends = pickOnline(r.backends);
+    if (r.items?.length) cfg.items = pickEnabledItems(r.items);
+    cfg.filter = {
+      include: [...(r.filter?.include || [])],
+      exclude: [...(r.filter?.exclude || [])],
+      include_regex: r.filter?.include_regex || "",
+      exclude_regex: r.filter?.exclude_regex || "",
+      protocols: [...(r.filter?.protocols || [])],
+    };
+    cfg.params = {
+      concurrency: r.params?.concurrency || 0,
+      latency_samples: r.params?.latency_samples || 3,
+      timeout_seconds: r.params?.timeout_seconds || 0,
+      single_timeout_seconds: r.params?.single_timeout_seconds || 0,
+      download_seconds: r.params?.download_seconds || 0,
+      upload_seconds: r.params?.upload_seconds || 0,
+      sort_by: r.sort_by || r.params?.sort_by || "original",
+    };
+    cfg.per_node_limit = r.per_node_limit || null;
+    pushConfigToControls();
+  }
+
+  function renderPresets() {
+    const buttons = [];
+    for (const p of quickPresets) {
+      if (!(p.items || []).length) continue;
+      const selected = activePresetKey === "preset:" + p.id;
+      buttons.push(
+        el(
+          "button",
+          {
+            type: "button",
+            class: "preset-pill" + (selected ? " is-selected" : ""),
+            "aria-pressed": String(selected),
+            title: t(p.description || ""),
+            onclick: () => applyQuickPreset(p),
+          },
+          icon(p.id === "fast" ? "zap" : p.id === "unlock" ? "spark" : p.id === "speed" ? "activity" : "layers"),
+          t(p.name),
+          el("small", {}, p.items.length),
+        ),
+      );
+    }
+    for (const r of savedRules) {
+      const selected = activePresetKey === "rule:" + r.id;
+      const isDef = r.id === currentDefaultRuleID || r.is_default;
+      buttons.push(
+        el(
+          "button",
+          {
+            type: "button",
+            class: "preset-pill" + (selected ? " is-selected" : ""),
+            "aria-pressed": String(selected),
+            title: r.description || t("已保存方案"),
+            onclick: () => applySavedRule(r),
+          },
+          icon(isDef ? "star" : "rules"),
+          r.name,
+          isDef && el("small", {}, t("默认")),
+        ),
+      );
+    }
+    presetStrip.replaceChildren(...buttons);
+  }
+
+  function renderSummary() {
+    itemCountOut.textContent = t("已选 {0} 项", cfg.items.length);
+    const filterCount =
+      (cfg.filter.include?.length || 0) +
+      (cfg.filter.exclude?.length || 0) +
+      (cfg.filter.include_regex ? 1 : 0) +
+      (cfg.filter.exclude_regex ? 1 : 0) +
+      (cfg.filter.protocols?.length || 0);
+    const backendNames = cfg.backends
+      .map((id) => allBackends.find((b) => b.id === id)?.name || id)
+      .slice(0, 2)
+      .join("、");
+    const backendChipText =
+      cfg.backends.length === 0
+        ? t("未选后端")
+        : cfg.backends.length <= 2
+          ? backendNames
+          : t("{0} 等 {1} 个后端", backendNames, cfg.backends.length);
+    summaryChips.replaceChildren(
+      el(
+        "span",
+        { class: "chip" + (cfg.backends.length ? "" : " bad") },
+        icon("server"),
+        backendChipText,
+      ),
+      el(
+        "span",
+        { class: "chip" + (cfg.items.length ? "" : " warn") },
+        icon("check"),
+        t("{0} 项检测", cfg.items.length),
+      ),
+      filterCount > 0 &&
+        el(
+          "span",
+          { class: "chip info" },
+          icon("filter"),
+          t("已设 {0} 项筛选", filterCount),
+        ),
+      cfg.params.concurrency > 0 &&
+        el("span", { class: "chip" }, t("并发 {0}", cfg.params.concurrency)),
+      cfg.params.sort_by &&
+        cfg.params.sort_by !== "original" &&
+        el("span", { class: "chip" }, sortLabel(cfg.params.sort_by)),
+    );
+  }
+
+  // Save current config as a reusable rule / preset
+  const ruleNameInput = input("rule_name", "text", activeRule?.name || "", {
+    placeholder: t("例如：晚高峰解锁检测"),
+  });
+  const ruleDescInput = input("rule_desc", "text", activeRule?.description || "", {
+    placeholder: t("可选：方案用途说明"),
+  });
+  const ruleDefaultBox = check("is_default", t("设为默认测试方案"), Boolean(activeRule?.is_default));
+  const ruleDefaultInput = ruleDefaultBox.querySelector("input");
+
+  function buildRulePayload() {
+    syncConfigFromControls();
+    const title = ruleNameInput.value.trim();
+    if (!title) throw Error(t("请填写规则名称。"));
+    validateRegexClient(cfg.filter.include_regex, t("包含"));
+    validateRegexClient(cfg.filter.exclude_regex, t("排除"));
+    const dl = limitValueFromString(limitDownInput.value);
+    const ul = limitValueFromString(limitUpInput.value);
+    if ((dl !== undefined) !== (ul !== undefined)) {
+      throw Error(t("请同时填写两个方向的上限，禁用的方向填 0。"));
+    }
+    return {
+      name: title,
+      description: ruleDescInput.value.trim(),
+      is_default: Boolean(ruleDefaultInput.checked),
+      sort_by: cfg.params.sort_by || "original",
+      group_id: groupID,
+      items: cfg.items,
+      filter: cfg.filter,
+      backends: cfg.backends,
+      params: cfg.params,
+      ...(cfg.per_node_limit ? { per_node_limit: cfg.per_node_limit } : {}),
+    };
+  }
+
+  const saveRuleBox =
+    canSave &&
+    el(
+      "div",
+      { class: "launch-section-card" },
+      el(
+        "div",
+        { class: "launch-section-head" },
+        el("h3", {}, icon("save"), t("保存为快捷方案")),
+        activeRule &&
+          el(
+            "button",
+            {
+              type: "button",
+              class: "ghost btn-sm",
+              onclick: async () => {
+                try {
+                  const nextPrefs = {
+                    ...prefs,
+                    default_rule_id: activeRule.id,
+                    last_backends: cfg.backends,
+                    last_items: cfg.items,
+                    last_filter: cfg.filter,
+                    last_params: cfg.params,
+                  };
+                  await put("/v1/preferences", nextPrefs);
+                  currentDefaultRuleID = activeRule.id;
+                  renderPresets();
+                  show(t("已将「{0}」设为默认方案。", activeRule.name));
+                } catch (e) {
+                  show(e.message || t("操作失败，请稍后重试。"), true);
+                }
+              },
+            },
+            icon("star"),
+            t("设当前方案为默认"),
+          ),
+      ),
+      el(
+        "div",
+        { class: "field-grid" },
+        field(t("规则名称"), ruleNameInput),
+        field(t("方案说明（可选）"), ruleDescInput),
+      ),
+      ruleDefaultBox,
+      el(
+        "div",
+        { class: "actions" },
+        activeRule &&
+          (activeRule.group_id || activeRule.owner_id === state.account?.id) &&
+          btn(
+            t("更新此规则"),
+            async () => {
+              const updated = await put(
+                "/v1/rules/" + enc(activeRule.id),
+                buildRulePayload(),
+              );
+              const idx = savedRules.findIndex((x) => x.id === updated.id);
+              if (idx >= 0) savedRules[idx] = updated;
+              activeRule = updated;
+              if (updated.is_default) currentDefaultRuleID = updated.id;
+              renderPresets();
+              show(t("规则已更新。"));
+            },
+            "secondary btn-sm",
+            "save",
+          ),
+        btn(
+          activeRule ? t("另存为新规则") : t("保存规则"),
+          async () => {
+            const created = await post("/v1/rules", buildRulePayload());
+            savedRules.push(created);
+            activeRule = created;
+            activePresetKey = "rule:" + created.id;
+            if (created.is_default) currentDefaultRuleID = created.id;
+            renderPresets();
+            show(t("规则已保存。"));
+          },
+          "secondary btn-sm",
+          "plus",
+        ),
+      ),
+    );
+
+  // Build collapsible advanced panel
+  const advancedPanel = el(
+    "div",
+    { class: "launch-advanced", hidden: !advancedOpen },
+    el(
+      "div",
+      { class: "launch-section-card" },
+      el(
+        "div",
+        { class: "launch-section-head" },
+        el("h3", {}, icon("check"), t("检测项目")),
+        el(
+          "div",
+          { class: "actions" },
+          itemCountOut,
+          btn(
+            t("全选可用项"),
+            () => {
+              cfg.items = enabledItems.map((i) => i.id);
+              activePresetKey = "custom";
+              pushConfigToControls();
+            },
+            "ghost btn-sm",
+          ),
+          btn(
+            t("清空"),
+            () => {
+              cfg.items = [];
+              activePresetKey = "custom";
+              pushConfigToControls();
+            },
+            "ghost btn-sm",
+          ),
+        ),
+      ),
+      itemsWrap,
+    ),
+    el(
+      "div",
+      { class: "launch-section-card" },
+      el(
+        "div",
+        { class: "launch-section-head" },
+        el("h3", {}, icon("server"), t("执行后端")),
+        el(
+          "span",
+          { class: "muted" },
+          t("在线 {0} / 共 {1}", onlineBackends.length, allBackends.length),
+        ),
+      ),
+      backendsWrap,
+    ),
+    el(
+      "div",
+      { class: "launch-section-card" },
+      el(
+        "div",
+        { class: "launch-section-head" },
+        el("h3", {}, icon("filter"), t("节点筛选（关键词 / 正则 / 协议）")),
+        btn(
+          t("重置筛选"),
+          () => {
+            cfg.filter = {
+              include: [],
+              exclude: [],
+              include_regex: "",
+              exclude_regex: "",
+              protocols: [],
+            };
+            pushConfigToControls();
+          },
+          "ghost btn-sm",
+        ),
+      ),
+      el(
+        "div",
+        { class: "field-grid" },
+        field(t("名称包含"), includeInput),
+        field(t("名称排除"), excludeInput),
+        field(t("包含正则（可选）"), includeRegexInput),
+        field(t("排除正则（可选）"), excludeRegexInput),
+      ),
+      el("div", { class: "flow" }, el("small", { class: "muted" }, t("按协议筛选（不选则全部参与）")), protoWrap),
+    ),
+    el(
+      "div",
+      { class: "launch-section-card" },
+      el(
+        "div",
+        { class: "launch-section-head" },
+        el("h3", {}, icon("sliders"), t("执行参数与报告排序")),
+      ),
+      el(
+        "div",
+        { class: "field-grid" },
+        field(t("并发节点数"), concurrencyInput, concurrencyHint),
+        field(t("报告默认排序"), sortSelect),
+        field(t("延迟采样次数"), latencySamplesInput),
+        field(t("总超时（秒）"), timeoutInput, t("5–300 秒，留空默认")),
+        field(t("单项超时（秒）"), singleTimeoutInput, t("1–60 秒，留空默认")),
+        field(t("下载时长（秒）"), downloadInput, downloadHint),
+        field(t("上传时长（秒）"), uploadInput, uploadHint),
+        field(t("单节点下载（MiB）"), limitDownInput),
+        field(t("单节点上传（MiB）"), limitUpInput),
+      ),
+    ),
+    saveRuleBox,
+  );
+
+  const toggleAdvancedBtn = el(
+    "button",
+    {
+      type: "button",
+      class: "ghost btn-sm",
+      "aria-expanded": String(advancedOpen),
+      onclick: () => {
+        advancedOpen = !advancedOpen;
+        advancedPanel.hidden = !advancedOpen;
+        toggleAdvancedBtn.setAttribute("aria-expanded", String(advancedOpen));
+        toggleAdvancedBtn.replaceChildren(
+          icon("sliders"),
+          advancedOpen ? t("收起自定义条件") : t("自定义条件"),
+        );
+      },
+    },
+    icon("sliders"),
+    advancedOpen ? t("收起自定义条件") : t("自定义条件"),
+  );
+
+  async function readInputPayload() {
+    const upload = useFileMode ? file.files?.[0] : null;
+    const text = useFileMode ? "" : source.value.trim();
+    if (upload && upload.size > 16 * 1024 * 1024)
+      throw Error(t("文件过大，请使用 16 MiB 以内的文件。"));
+    if (!upload && !text) throw Error(t("请添加订阅、分享链接或节点配置。"));
+    const content = upload ? await upload.text() : text;
+    const kind =
+      !upload && singleHTTP(text) ? addressKind.value || "subscription_url" : "auto";
+    return {
+      kind,
+      value: content,
+      file_name: upload ? upload.name : "",
+    };
+  }
+
+  function validateLaunchConfig() {
+    syncConfigFromControls();
+    validateRegexClient(cfg.filter.include_regex, t("包含"));
+    validateRegexClient(cfg.filter.exclude_regex, t("排除"));
+    const dl = limitValueFromString(limitDownInput.value);
+    const ul = limitValueFromString(limitUpInput.value);
+    if ((dl !== undefined) !== (ul !== undefined)) {
+      throw Error(t("请同时填写两个方向的上限，禁用的方向填 0。"));
+    }
+    if (!cfg.items.length) throw Error(t("请至少选择一个检测项目。"));
+    if (!cfg.backends.length && !onlineBackends.length) {
+      throw Error(t("暂无在线的执行位置，可切换资源空间或稍后再试。"));
+    }
+  }
+
+  function rememberPreferencesAsync() {
+    const payload = {
+      default_rule_id: currentDefaultRuleID || prefs.default_rule_id || "",
+      last_backends: cfg.backends,
+      last_items: cfg.items,
+      last_filter: cfg.filter,
+      last_params: cfg.params,
+      report_prefs: prefs.report_prefs || {},
+    };
+    put("/v1/preferences", payload).catch(() => {});
+  }
+
+  function renderDiagnostics(err) {
+    const data = err?.data || {};
+    const details = data.details && typeof data.details === "object" ? data.details : null;
+    const alerts = [];
+    const fixes = [];
+
+    const mainMsg = err?.message || t("无法开始测试，请检查配置。");
+    alerts.push(note(mainMsg, "bad"));
+
+    if (details) {
+      for (const msg of uniqueFailureMessages(details)) {
+        if (msg !== mainMsg) alerts.push(note(msg, "bad"));
+      }
+      for (const w of summarizeWarnings(details.warnings)) {
+        alerts.push(note(w, "warn"));
+      }
+      for (const r of summarizeRestrictions(details.restrictions)) {
+        alerts.push(note(t("执行能力限制") + " · " + r, "warn"));
+      }
+      if ((details.unavailable || []).length > 0) {
+        const names = details.unavailable.map((id) => labelMap.get(id) || id).join("、");
+        alerts.push(note(t("当前后端无法执行：") + names, "warn"));
+        const dropSet = new Set(details.unavailable);
+        fixes.push(
+          btn(
+            t("剔除不支持项并重试"),
+            async () => {
+              cfg.items = cfg.items.filter((id) => !dropSet.has(id));
+              activePresetKey = "custom";
+              pushConfigToControls();
+              await runDirectLaunch();
+            },
+            "secondary btn-sm",
+            "zap",
+          ),
+        );
+      }
+      if ((details.offline_backends || []).length > 0 && onlineBackends.length > 0) {
+        fixes.push(
+          btn(
+            t("切换至在线后端"),
+            async () => {
+              cfg.backends = onlineBackends.map((b) => b.id);
+              pushConfigToControls();
+              await runDirectLaunch();
+            },
+            "secondary btn-sm",
+            "server",
+          ),
+        );
+      }
+      if (details.valid > 0 && details.filtered === 0) {
+        fixes.push(
+          btn(
+            t("清空筛选条件"),
+            () => {
+              cfg.filter = {
+                include: [],
+                exclude: [],
+                include_regex: "",
+                exclude_regex: "",
+                protocols: [],
+              };
+              pushConfigToControls();
+              diagHost.replaceChildren();
+              show(t("已清空节点筛选条件，可重新开始测试。"));
+            },
+            "secondary btn-sm",
+            "filter",
+          ),
+        );
+      }
+      if ((details.restrictions || []).length > 0) {
+        const fast = quickPresets.find((p) => p.id === "fast");
+        if (fast?.items?.length) {
+          fixes.push(
+            btn(
+              t("改用极速连通检测"),
+              async () => {
+                applyQuickPreset(fast);
+                await runDirectLaunch();
+              },
+              "secondary btn-sm",
+              "zap",
+            ),
+          );
+        }
+      }
+      if (details.max_concurrency > 0) {
+        fixes.push(
+          btn(
+            t("调整并发至上限 ({0})", details.max_concurrency),
+            async () => {
+              cfg.params.concurrency = details.max_concurrency;
+              pushConfigToControls();
+              await runDirectLaunch();
+            },
+            "secondary btn-sm",
+            "sliders",
+          ),
+        );
+      }
+      if (data.code === "quota_exceeded") {
+        fixes.push(link(t("查看资源用量"), "usage", "secondary btn-sm", "usage"));
+      }
+    }
+
+    if (!advancedOpen) {
+      fixes.push(
+        btn(
+          t("展开调整条件"),
+          () => {
+            advancedOpen = true;
+            advancedPanel.hidden = false;
+            toggleAdvancedBtn.setAttribute("aria-expanded", "true");
+            toggleAdvancedBtn.replaceChildren(icon("sliders"), t("收起自定义条件"));
+          },
+          "ghost btn-sm",
+          "sliders",
+        ),
+      );
+    }
+
+    diagHost.replaceChildren(
+      el(
+        "div",
+        { class: "diag-card", role: "alert" },
+        el(
+          "div",
+          { class: "diag-head" },
+          el("strong", {}, icon("alert"), t("启动已拦截（未创建空任务，未扣减额度）")),
+          el(
+            "button",
+            {
+              type: "button",
+              class: "icon-button",
+              "aria-label": t("关闭提示"),
+              onclick: () => diagHost.replaceChildren(),
+            },
+            icon("close"),
+          ),
+        ),
+        el("div", { class: "confirm-alerts" }, ...alerts),
+        fixes.length > 0 && el("div", { class: "diag-actions" }, ...fixes),
+      ),
+    );
+    diagHost.scrollIntoView({ block: "nearest" });
+  }
+
+  function renderPreviewDrawer(p) {
+    previewData = p;
+    const est = p.estimate || {};
+    const remain = p.usage?.remaining || {};
+    const quotaFmt = (v) => (v === -1 ? t("不限") : (v ?? t("未知")));
+    const capabilities = Object.entries(p.backend_items || {}).map(([id, items]) => [
+      allBackends.find((b) => b.id === id)?.name || id,
+      ...["available", "unavailable", "unknown"].map(
+        (st) =>
+          Object.entries(items || {})
+            .filter(([, value]) => value === st)
+            .map(([item]) => labelMap.get(item) || item)
+            .join("、") || "—",
+      ),
+    ]);
+    const failureMsgs = uniqueFailureMessages(p);
+    const mergedWarnings = summarizeWarnings(p.warnings);
+    const mergedRestrictions = summarizeRestrictions(p.restrictions);
+    const blocked =
+      !(p.filtered > 0 && (p.selection?.selected?.length || 0) > 0 && (p.selected_backends?.length || 0) > 0) ||
+      !!p.restrictions?.length ||
+      !!p.unavailable?.length;
+
+    const confirmDraftBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "primary btn-sm",
+        disabled: blocked,
+        onclick: async () => {
+          confirmDraftBtn.disabled = true;
+          confirmDraftBtn.setAttribute("aria-busy", "true");
+          try {
+            const body = { draft_id: p.draft_id, revision: p.revision };
+            if (ephemeralInput?.checked && !globalZeroRetention) body.ephemeral = true;
+            const res = await post("/v1/tasks", body);
+            rememberPreferencesAsync();
+            state.launch = null;
+            openBookmark("report", res.report_number);
+          } catch (e) {
+            renderDiagnostics(e);
+            show(e.message || t("操作失败，请稍后重试。"), true);
+          } finally {
+            if (confirmDraftBtn.isConnected) {
+              confirmDraftBtn.removeAttribute("aria-busy");
+              confirmDraftBtn.disabled = blocked;
+            }
+          }
+        },
+      },
+      icon("play"),
+      t("按预览确认开测"),
+    );
+
+    const backendQuota = p.usage?.backends || [];
+    previewHost.replaceChildren(
+      el(
+        "div",
+        { class: "preview-drawer" },
+        el(
+          "div",
+          { class: "preview-drawer-head" },
+          el(
+            "strong",
+            {},
+            icon("eye", "icon section-icon"),
+            " ",
+            t("节点与额度预览"),
+            " · ",
+            t("{0} 个命中节点", p.filtered || 0),
+          ),
+          el(
+            "div",
+            { class: "actions" },
+            confirmDraftBtn,
+            btn(
+              t("关闭预览"),
+              () => {
+                previewData = null;
+                previewHost.replaceChildren();
+              },
+              "ghost btn-sm",
+              "close",
+            ),
+          ),
+        ),
+        el(
+          "div",
+          { class: "stats inset-stats" },
+          stat(t("已识别"), p.recognized ?? "—", null),
+          stat(t("有效"), p.valid ?? "—", null),
+          stat(t("筛选后"), p.filtered ?? "—", null, { tone: p.filtered ? "ok" : "bad" }),
+          stat(
+            t("预估下载上限"),
+            bytes(est.download_bytes),
+            t("剩余") + " " + bytes(remain.download_bytes),
+          ),
+          stat(
+            t("预估上传上限"),
+            bytes(est.upload_bytes),
+            t("剩余") + " " + bytes(remain.upload_bytes),
+          ),
+          stat(
+            t("任务数"),
+            est.tasks ?? "—",
+            t("剩余") + " " + quotaFmt(remain.tasks),
+          ),
+        ),
+        (failureMsgs.length > 0 ||
+          mergedWarnings.length > 0 ||
+          mergedRestrictions.length > 0 ||
+          (p.unavailable || []).length > 0) &&
+          el(
+            "div",
+            { class: "confirm-alerts" },
+            ...failureMsgs.map((x) => note(x, "bad")),
+            ...mergedWarnings.map((x) => note(x, "warn")),
+            ...mergedRestrictions.map((x) => note(t("执行能力限制") + " · " + x, "warn")),
+            (p.unavailable || []).length > 0 &&
+              note(
+                t("当前后端无法执行：") +
+                  p.unavailable.map((id) => labelMap.get(id) || id).join("、"),
+                "warn",
+              ),
+          ),
+        p.nodes?.length > 0 &&
+          el(
+            "details",
+            { open: p.nodes.length <= 15 ? "open" : null },
+            el("summary", {}, t("节点清单") + " · " + p.nodes.length),
+            el(
+              "ul",
+              { class: "node-list" },
+              p.nodes.map((n) =>
+                el(
+                  "li",
+                  {},
+                  el("span", {}, n.name),
+                  el("span", { class: "chip" }, n.protocol),
+                ),
+              ),
+            ),
+          ),
+        capabilities.length > 0 &&
+          el(
+            "details",
+            {},
+            el("summary", {}, t("各后端检测能力")),
+            table([t("后端"), t("可执行"), t("不可执行"), t("能力未知")], capabilities),
+          ),
+        backendQuota.length > 0 &&
+          el(
+            "details",
+            {},
+            el("summary", {}, t("各后端剩余额度")),
+            el(
+              "div",
+              { class: "backend-remaining" },
+              table(
+                [t("执行后端"), t("任务数"), t("下载流量"), t("上传流量")],
+                backendQuota.map((b) => [
+                  b.name || b.id,
+                  quotaFmt(b.remaining?.tasks),
+                  bytes(b.remaining?.download_bytes),
+                  bytes(b.remaining?.upload_bytes),
+                ]),
+                { nowrap: [0] },
+              ),
+            ),
+          ),
+        (p.invalid?.length || 0) > 0 &&
+          el(
+            "details",
+            {},
+            el("summary", {}, t("无效条目") + " · " + p.invalid.length),
+            el(
+              "ul",
+              { class: "node-list" },
+              p.invalid.map((x) => el("li", {}, formatImportFailure(x))),
+            ),
+          ),
+      ),
+    );
+    previewHost.scrollIntoView({ block: "nearest" });
+  }
+
+  async function runPreview() {
+    diagHost.replaceChildren();
+    const inputObj = await readInputPayload();
+    validateLaunchConfig();
+    const payload = {
+      input: inputObj,
+      group_id: groupID,
+      backends: cfg.backends,
+      items: cfg.items,
+      filter: cfg.filter,
+      params: cfg.params,
+      ...(cfg.per_node_limit ? { per_node_limit: cfg.per_node_limit } : {}),
+      ...(state.launch?.continuation_id
+        ? { continuation_id: state.launch.continuation_id }
+        : {}),
+    };
+    const p = await post("/v1/preview", payload);
+    if (!root.isConnected || signal?.aborted) return;
+    renderPreviewDrawer(p);
+  }
+
+  const startBtn = el(
+    "button",
+    {
+      type: "button",
+      class: "primary",
+      "data-main": "",
+      disabled: !onlineBackends.length,
+    },
+    icon("play"),
+    t("开始测试"),
+  );
+
+  async function runDirectLaunch() {
+    if (startBtn.disabled) return;
+    diagHost.replaceChildren();
+    startBtn.disabled = true;
+    startBtn.setAttribute("aria-busy", "true");
+    try {
+      const inputObj = await readInputPayload();
+      validateLaunchConfig();
+      const payload = {
+        direct: true,
+        input: inputObj,
+        group_id: groupID,
+        backends: cfg.backends,
+        items: cfg.items,
+        filter: cfg.filter,
+        params: cfg.params,
+        ...(cfg.per_node_limit ? { per_node_limit: cfg.per_node_limit } : {}),
+        ...(activeRule ? { rule_id: activeRule.id } : {}),
+        ...(ephemeralInput?.checked && !globalZeroRetention ? { ephemeral: true } : {}),
+        ...(state.launch?.continuation_id
+          ? { continuation_id: state.launch.continuation_id }
+          : {}),
+      };
+      const result = await post("/v1/tasks", payload);
+      if (!root.isConnected || signal?.aborted) return;
+      rememberPreferencesAsync();
+      state.launch = null;
+      openBookmark("report", result.report_number);
+    } catch (e) {
+      if (e.name !== "AbortError") {
+        renderDiagnostics(e);
+        show(e.message || t("无法开始测试，请检查配置。"), true);
+      }
+    } finally {
+      if (startBtn.isConnected) {
+        startBtn.removeAttribute("aria-busy");
+        startBtn.disabled = !onlineBackends.length;
+      }
+    }
+  }
+  startBtn.addEventListener("click", runDirectLaunch);
+
+  const previewBtn = btn(
+    t("预览节点与额度"),
+    async () => {
+      try {
+        await runPreview();
+      } catch (e) {
+        if (e.name !== "AbortError") {
+          renderDiagnostics(e);
+          show(e.message || t("预览失败，请检查输入。"), true);
+        }
+      }
+    },
+    "secondary",
+    "eye",
+  );
+  if (!onlineBackends.length) previewBtn.disabled = true;
+
+  // Support Ctrl/Cmd+Enter inside textarea to trigger 1-click direct launch
+  source.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      runDirectLaunch();
+    }
+  });
+
+  // Sync initial controls & summary
+  pushConfigToControls();
+
+  root.append(
+    el(
+      "div",
+      { class: "launch-head" },
+      el(
+        "div",
+        { class: "launch-head-title" },
+        icon("zap", "icon section-icon"),
+        el(
+          "h2",
+          {},
+          rule
+            ? t("按方案测试 · {0}", rule.name)
+            : mode === "home"
+              ? t("极速直测")
+              : t("单页直测工作台"),
+        ),
+        activeRule && el("span", { class: "chip info" }, activeRule.name),
+      ),
+      el(
+        "div",
+        { class: "segmented", role: "group", "aria-label": t("输入方式") },
+        pasteBtn,
+        uploadBtn,
+      ),
+    ),
+    quickPresets.length + savedRules.length > 0 && presetStrip,
+    el(
+      "div",
+      { class: "launch-input-row" },
+      textField,
+      formatHint,
+      addressField,
+      fileField,
+    ),
+    !onlineBackends.length &&
+      note(t("暂无在线的执行位置，可切换资源空间或稍后再试。"), "warn"),
+    el(
+      "div",
+      { class: "launch-summary-bar" },
+      summaryChips,
+      toggleAdvancedBtn,
+    ),
+    el(
+      "div",
+      { class: "launch-action-bar" },
+      el(
+        "div",
+        { class: "launch-action-left" },
+        globalZeroRetention
+          ? el("span", { class: "chip warn" }, icon("shield"), t("全局零存留"))
+          : ephemeralBox,
+      ),
+      el(
+        "div",
+        { class: "launch-action-right" },
+        previewBtn,
+        startBtn,
+      ),
+    ),
+    diagHost,
+    previewHost,
+    advancedPanel,
+  );
+
+  return root;
+}
+
+// wizard serves #new, #rule/{id} and legacy #draft/{id} routes.
 export async function wizard({ draft, rule = "", canSave, signal } = {}) {
   if (draft) {
     const saved = history.state?.draft === draft.draft_id ? history.state : {};
@@ -294,238 +1782,52 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
   }
   const groupID = state.launch?.group_id ?? state.group;
   const query = groupID ? "?group_id=" + enc(groupID) : "";
-  const [all, catalog] = await Promise.all([
-    api("/v1/backends" + query, { signal }),
-    rule ? api("/v1/rules" + query, { signal }) : null,
-  ]);
-  const original = catalog?.rules?.find((r) => r.id === rule);
+  const catalog = await api("/v1/catalog" + query, { signal });
+  const original = rule
+    ? (catalog.rules || []).find((r) => r.id === rule)
+    : null;
   if (rule && !original) throw Error(t("当前空间没有这条规则。"));
-  const backends = all.backends || [];
-  const available = backends.filter((b) => b.state !== "offline");
-  const file = el("input", {
-    type: "file",
-    name: "file",
-    "aria-label": t("节点配置文件"),
-  });
-  const fileName = el("span", { class: "file-name" });
-  const source = el("textarea", {
-    name: "source",
-    rows: 6,
-    class: "code",
-    placeholder: t("订阅地址、分享链接或配置内容"),
-    spellcheck: "false",
-    autocomplete: "off",
-  });
-  const formatHint = el("div", { class: "format-hint", hidden: true });
-  function detectInputKind(raw) {
-    const v = raw.trim();
-    if (!v) return "";
-    if (/^https?:\/\/\S+$/i.test(v)) return t("已识别：单条 HTTP(S) 链接");
-    if (/^\s*proxies\s*:/m.test(v)) return t("已识别：Clash / Mihomo YAML 配置");
-    const lines = v.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
-    const links = lines.filter((l) => /^(vmess|vless|trojan|ss|ssr|hy2|hysteria2|tuic|anytls|https?):\/\//i.test(l));
-    if (links.length > 0) return t("已识别：{0} 条分享链接", links.length);
-    if (/^[A-Za-z0-9+/=_-]{32,}$/.test(v.replace(/\s+/g, ""))) return t("已识别：Base64 编码订阅");
-    return t("已输入 {0} 行文本", lines.length);
-  }
-  const singleHTTP = (value) => /^https?:\/\/\S+$/i.test(value.trim());
-  const addressKind = select("address_kind", [
-    ["subscription_url", t("订阅地址（下载节点列表）")],
-    ["share_links", t("HTTP(S) 代理节点（直接解析）")],
-  ]);
-  const addressField = field(t("HTTP(S) 地址用途"), addressKind);
-  addressField.hidden = true;
-  let addressKindManual = false;
-  addressKind.addEventListener("change", () => {
-    addressKindManual = true;
-  });
-  const syncSourceInput = () => {
-    const detected = detectInputKind(source.value);
-    formatHint.hidden = !detected;
-    if (detected) formatHint.replaceChildren(icon("spark"), el("span", {}, detected));
-    const isHTTP = singleHTTP(source.value);
-    addressField.hidden = !isHTTP;
-    addressKind.required = isHTTP;
-    addressKind.disabled = !isHTTP;
-    if (!isHTTP) {
-      addressKindManual = false;
-      return;
-    }
-    if (!addressKindManual) {
-      try {
-        const url = new URL(source.value.trim());
-        addressKind.value =
-          url.username || url.password ? "share_links" : "subscription_url";
-      } catch {
-        /* Leave the current choice for an incomplete address. */
-      }
-    }
-  };
-  source.addEventListener("input", syncSourceInput);
-  if (state.quickInput) {
-    source.value = state.quickInput;
-    state.quickInput = "";
-    syncSourceInput();
-  }
-  const root = el("div", { class: "flow" });
-  const textField = field(t("订阅或节点配置"), source);
-  textField.classList.add("drop-target");
-  const fileField = el(
-    "label",
-    { class: "dropzone" },
-    icon("upload", "icon dropzone-icon"),
-    el("strong", {}, t("拖入或点击选择文件")),
-    el("small", {}, "YAML · " + t("分享链接") + " · Base64 · ≤ 16 MiB"),
-    fileName,
-    file,
-  );
-  file.addEventListener("change", () => {
-    fileName.textContent = file.files?.[0]?.name || "";
-  });
-  const paste = btn(t("粘贴内容"), () => switchInput(false));
-  const upload = btn(t("选择文件"), () => switchInput(true));
-  function switchInput(useFile) {
-    textField.hidden = source.disabled = useFile;
-    fileField.hidden = file.disabled = !useFile;
-    addressField.hidden = addressKind.disabled =
-      useFile || !singleHTTP(source.value);
-    paste.setAttribute("aria-pressed", String(!useFile));
-    upload.setAttribute("aria-pressed", String(useFile));
-  }
-  switchInput(false);
-  // Dropping a file anywhere on the text area switches to file mode.
-  for (const zone of [textField, fileField]) {
-    zone.addEventListener("dragover", (e) => {
-      if (![...(e.dataTransfer?.types || [])].includes("Files")) return;
-      e.preventDefault();
-      zone.classList.add("over");
-    });
-    zone.addEventListener("dragleave", () => zone.classList.remove("over"));
-    zone.addEventListener("drop", (e) => {
-      zone.classList.remove("over");
-      if (!e.dataTransfer?.files?.length) return;
-      e.preventDefault();
-      file.files = e.dataTransfer.files;
-      fileName.textContent = file.files[0]?.name || "";
-      switchInput(true);
-    });
-  }
-  const sourceColumn = el(
-    "div",
-    { class: "flow" },
-    el(
-      "div",
-      { class: "segmented", role: "group", "aria-label": t("输入方式") },
-      paste,
-      upload,
-    ),
-    textField,
-    formatHint,
-    addressField,
-    fileField,
-  );
-  const backendColumn =
-    !rule &&
-    el(
-      "fieldset",
-      { class: "flow", style: "gap:8px" },
-      el("legend", {}, t("测试后端")),
-      backends.length
-        ? el(
-            "div",
-            { class: "option-list" },
-            backends.map((b) => backendOption(b, b.id === available[0]?.id)),
-          )
-        : empty(t("这个空间还没有可用的测试后端。")),
-    );
-  const setup = form(
-    async (data) => {
-      const upload = data.get("file"),
-        text = String(data.get("source") || "").trim();
-      if (upload?.size > 16 * 1024 * 1024)
-        throw Error(t("文件过大，请使用 16 MiB 以内的文件。"));
-      if (upload?.size && text)
-        throw Error(t("请选择上传文件或粘贴内容其中一种。"));
-      if (!upload?.size && !text)
-        throw Error(t("请添加订阅、分享链接或节点配置。"));
-      const content = upload?.size ? await upload.text() : text;
-      const kind =
-        !upload?.size && singleHTTP(text) ? data.get("address_kind") : "auto";
-      if (!kind) throw Error(t("请选择 HTTP(S) 地址用途。"));
-      const payload = {
-        input: {
-          kind,
-          value: content,
-          file_name: upload?.size ? upload.name : "",
-        },
-        group_id: groupID,
-      };
-      if (state.launch?.continuation_id)
-        payload.continuation_id = state.launch.continuation_id;
-      let preview;
-      if (rule)
-        preview = await post("/v1/rules/" + enc(rule) + "/preview", {
-          input: payload.input,
-          ...(payload.continuation_id
-            ? { continuation_id: payload.continuation_id }
-            : {}),
-        });
-      else {
-        const ids = picked(data, "backends");
-        if (!ids.length) throw Error(t("请选择至少一个测试后端。"));
-        preview = await post("/v1/preview", {
-          ...payload,
-          backends: ids,
-        });
-      }
-      if (!root.isConnected || signal?.aborted) return;
-      rememberDraft(preview, "options", original);
-      root.replaceChildren(editor(preview, false, backends, canSave, original));
-      focusStep(root);
-    },
-    backendColumn
-      ? el("div", { class: "import-grid" }, sourceColumn, backendColumn)
-      : sourceColumn,
-    !rule &&
-      !available.length &&
-      note(t("暂无在线的执行位置，可切换资源空间或稍后再试。"), "warn"),
-    el(
-      "div",
-      { class: "form-footer" },
-      original
-        ? el("span", { class: "chip" }, icon("rules"), original.name)
-        : el("span"),
-      el(
-        "div",
-        { class: "actions" },
-        link(t("返回"), "home", "ghost"),
-        el(
-          "button",
-          { type: "submit", class: "primary", "data-main": "" },
-          t("解析并预览"),
-          icon("chevron"),
-        ),
-      ),
-    ),
-  );
-  if (!rule && !available.length)
-    setup.querySelector('button[type="submit"]').disabled = true;
-  root.append(
-    steps(0),
-    panel(
-      null,
-      sectionHead([rule ? t("按规则导入") : t("导入测试节点"), "inbox"]),
-      setup,
-    ),
-  );
+
   return [
-    head(t("新建测试"), [
-      icon("layers"),
-      groupLabel(groupID),
-      state.launch && el("span", { class: "chip" }, icon("telegram"), "Telegram"),
-    ]),
-    root,
+    head(
+      rule ? t("使用方案测试") : t("新建测试"),
+      [
+        icon("layers"),
+        groupLabel(groupID),
+        state.launch && el("span", { class: "chip" }, icon("telegram"), "Telegram"),
+      ],
+      link(t("返回工作台"), "home", "ghost", "back"),
+    ),
+    launchWorkbench({
+      mode: rule ? "rule" : "new",
+      catalog,
+      rule: original,
+      canSave,
+      signal,
+    }),
   ];
+}
+
+// Legacy draft editor/confirmation kept for ?draft=N bookmarks and Telegram
+// deep-links carrying a draft_id.
+function rememberDraft(p, step, rule) {
+  const url = new URL(location.href);
+  const number = p.draft_number || url.searchParams.get("draft");
+  if (!number) return;
+  url.hash = "";
+  url.searchParams.delete("rule");
+  url.searchParams.delete("report");
+  url.searchParams.set("draft", number);
+  history.replaceState({ step, rule: rule?.id, draft: p.draft_id }, "", url);
+}
+
+function focusStep(root) {
+  const heading = root.querySelector("h2");
+  if (root.isConnected && heading) {
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+    root.scrollIntoView({ block: "start" });
+  }
 }
 
 function editor(preview, restored, allBackends, canSave, original) {
@@ -565,7 +1867,11 @@ function editor(preview, restored, allBackends, canSave, original) {
     if (!result) return;
     if (!root.isConnected) return;
     state.launch = null;
-    show(telegramEntry ? t("草稿已取消，请回到 Telegram 重新发起。") : t("草稿已取消。"));
+    show(
+      telegramEntry
+        ? t("草稿已取消，请回到 Telegram 重新发起。")
+        : t("草稿已取消。"),
+    );
     const path = reimport
       ? original
         ? "rule/" + enc(original.id)
@@ -594,7 +1900,7 @@ function editor(preview, restored, allBackends, canSave, original) {
     const checkboxes = el("div", { class: "item-groups" });
     const groupItems = new Map();
     for (const item of opts) {
-      const key = categoryName[item.category] ? item.category : "other";
+      const key = itemCategoryKey(item);
       if (!groupItems.has(key)) groupItems.set(key, []);
       groupItems
         .get(key)
@@ -634,27 +1940,6 @@ function editor(preview, restored, allBackends, canSave, original) {
         ),
       );
     }
-    const unavailable = offered.filter((item) => !item.enabled);
-    if (unavailable.length)
-      checkboxes.append(
-        el(
-          "details",
-          {},
-          el("summary", {}, t("当前后端不支持") + " · " + unavailable.length),
-          el(
-            "p",
-            { class: "muted" },
-            unavailable.map((item) => itemLabel(item.label) || t("扩展检测")).join("、"),
-          ),
-          state.account?.role === "admin" &&
-            !state.group &&
-            el(
-              "div",
-              { class: "actions" },
-              link(t("前往配置检测目标"), "admin/targets", "secondary btn-sm", "target"),
-            ),
-        ),
-      );
     const count = el("output", {
       class: "selection-total",
       "aria-live": "polite",
@@ -672,8 +1957,6 @@ function editor(preview, restored, allBackends, canSave, original) {
         n.checked = ids.has(n.value);
       updateCount();
     };
-    // Durations stay empty to use each backend's effective default. The
-    // placeholder and max follow the backends currently ticked.
     const speedInputs = {
       download: input("download_seconds", "number", p.params?.download_seconds || "", { min: 1 }),
       upload: input("upload_seconds", "number", p.params?.upload_seconds || "", { min: 1 }),
@@ -693,18 +1976,23 @@ function editor(preview, restored, allBackends, canSave, original) {
           filter: {
             include: split(data.get("include")),
             exclude: split(data.get("exclude")),
+            include_regex: String(data.get("include_regex") || "").trim(),
+            exclude_regex: String(data.get("exclude_regex") || "").trim(),
+            protocols: picked(data, "protocols"),
           },
           backends,
           items,
           params: {
             ...(p.params || {}),
-            latency_samples: Number(data.get("latency_samples")),
+            concurrency: Number(data.get("concurrency") || 0),
+            latency_samples: Number(data.get("latency_samples") || 3),
             download_seconds: Number(data.get("download_seconds") || 0),
             upload_seconds: Number(data.get("upload_seconds") || 0),
+            sort_by: String(data.get("sort_by") || "original"),
           },
         };
-        const dl = limitValue(data, "limit_down"),
-          ul = limitValue(data, "limit_up");
+        const dl = limitValueFromString(data.get("limit_down")),
+          ul = limitValueFromString(data.get("limit_up"));
         if (dl !== undefined || ul !== undefined) {
           if (dl === undefined || ul === undefined)
             throw Error(t("请同时填写两个方向的上限，禁用的方向填 0。"));
@@ -727,20 +2015,6 @@ function editor(preview, restored, allBackends, canSave, original) {
               "secondary btn-sm",
               "zap",
             ),
-          ...["topology", "service"]
-            .filter((category) => opts.some((i) => i.category === category))
-            .map((category) =>
-              btn(
-                t(categoryName[category]),
-                () =>
-                  choose(
-                    new Set(
-                      opts.filter((i) => i.category === category).map((i) => i.id),
-                    ),
-                  ),
-                "secondary btn-sm",
-              ),
-            ),
           btn(
             t("选择全部可用项"),
             () => choose(new Set(opts.map((i) => i.id))),
@@ -755,15 +2029,10 @@ function editor(preview, restored, allBackends, canSave, original) {
         { class: "form-section" },
         el("h3", {}, t("执行后端")),
         el(
-          "fieldset",
-          {},
-          el("legend", { class: "visually-hidden", style: "position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)" }, t("执行后端")),
-          el(
-            "div",
-            { class: "option-list" },
-            allBackends.map((b) =>
-              backendOption(b, selectedBackends.includes(b.id)),
-            ),
+          "div",
+          { class: "option-list" },
+          allBackends.map((b) =>
+            backendOption(b, selectedBackends.includes(b.id), 0),
           ),
         ),
       ),
@@ -786,6 +2055,18 @@ function editor(preview, restored, allBackends, canSave, original) {
               placeholder: t("关键词，逗号分隔"),
             }),
           ),
+          field(
+            t("包含正则（可选）"),
+            input("include_regex", "text", p.filter?.include_regex || "", {
+              class: "code",
+            }),
+          ),
+          field(
+            t("排除正则（可选）"),
+            input("exclude_regex", "text", p.filter?.exclude_regex || "", {
+              class: "code",
+            }),
+          ),
         ),
       ),
       el(
@@ -795,12 +2076,16 @@ function editor(preview, restored, allBackends, canSave, original) {
         el(
           "div",
           { class: "field-grid" },
-          numberField(
-            t("延迟采样次数"),
-            "latency_samples",
-            p.params?.latency_samples,
-            { min: 1 },
+          numberField(t("并发节点数"), "concurrency", p.params?.concurrency || "", { min: 1 }),
+          field(
+            t("报告默认排序"),
+            select(
+              "sort_by",
+              SORT_OPTIONS.map(([v, l]) => [v, t(l)]),
+              p.params?.sort_by || "original",
+            ),
           ),
+          numberField(t("延迟采样次数"), "latency_samples", p.params?.latency_samples || 3, { min: 1 }),
           field(t("下载时长（秒）"), speedInputs.download, speedHints.download),
           field(t("上传时长（秒）"), speedInputs.upload, speedHints.upload),
           numberField(
@@ -847,9 +2132,10 @@ function editor(preview, restored, allBackends, canSave, original) {
         box.placeholder = String(s[dir].default);
         if (s[dir].max > 0) box.max = String(s[dir].max);
         else box.removeAttribute("max");
-        speedHints[dir].textContent = s[dir].max > 0
-          ? t("默认 {0} 秒，最大 {1} 秒", s[dir].default, s[dir].max)
-          : t("默认 {0} 秒，不限最大值", s[dir].default);
+        speedHints[dir].textContent =
+          s[dir].max > 0
+            ? t("默认 {0} 秒，最大 {1} 秒", s[dir].default, s[dir].max)
+            : t("默认 {0} 秒，不限最大值", s[dir].default);
       }
     };
     edit.addEventListener("change", (e) => {
@@ -857,7 +2143,6 @@ function editor(preview, restored, allBackends, canSave, original) {
     });
     syncSpeed();
     root.replaceChildren(
-      steps(1),
       el(
         "div",
         { class: "split" },
@@ -1029,6 +2314,11 @@ function editor(preview, restored, allBackends, canSave, original) {
       icon("play"),
       t("确认并开始测试"),
     );
+    const blocked =
+      !(p.filtered > 0 && chosen.size > 0 && backends.length > 0) ||
+      !!p.restrictions?.length ||
+      !!p.unavailable?.length;
+    start.disabled = blocked;
     start.addEventListener("click", async () => {
       if (start.disabled) return;
       start.disabled = true;
@@ -1057,11 +2347,6 @@ function editor(preview, restored, allBackends, canSave, original) {
         }
       }
     });
-    const blocked =
-      !(p.filtered > 0 && chosen.size > 0 && backends.length > 0) ||
-      !!p.restrictions?.length ||
-      !!p.unavailable?.length;
-    start.disabled = blocked;
     const labelMap = new Map(
       (p.selection?.offered || []).map((item) => [
         item.id,
@@ -1096,9 +2381,7 @@ function editor(preview, restored, allBackends, canSave, original) {
         : []),
       ...mergedWarnings.map((x) => note(x, "warn")),
     ];
-    const quota = (v) => (v === -1 ? t("不限") : v ?? t("未知"));
-    // Remaining capacity of each selected backend after both the space's share
-    // of it and the backend's total apply.
+    const quota = (v) => (v === -1 ? t("不限") : (v ?? t("未知")));
     const backendQuota = p.usage?.backends || [];
     const backendRemaining =
       backendQuota.length > 0 &&
@@ -1118,7 +2401,6 @@ function editor(preview, restored, allBackends, canSave, original) {
         ),
       );
     root.replaceChildren(
-      steps(2),
       el(
         "div",
         { class: "split" },

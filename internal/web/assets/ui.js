@@ -92,6 +92,13 @@ const paths = {
   edit: "M4 20h4l10.5-10.5a2 2 0 0 0-2.8-2.8L5.2 17.2 4 20z M13.5 6.5l4 4",
   plus: "M12 5v14 M5 12h14",
   terminal: "M4 5h16v14H4z M8 9l3 3-3 3 M13 15h4",
+  star: "M12 3l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 20.9l1.1-6.5L2.6 9.8l6.5-.9z",
+  flask: "M9 3h6 M10 3v5.5L5.2 17.8A2 2 0 0 0 7 20.5h10a2 2 0 0 0 1.8-2.7L14 8.5V3 M8 14h8",
+  palette: "M12 3a9 9 0 1 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h4a5 5 0 0 0 5-5 4 4 0 0 0-9-4z",
+  eye: "M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+  arrowUp: "M12 19V5 M6 11l6-6 6 6",
+  arrowDown: "M12 5v14 M6 13l6 6 6-6",
+  chevronDown: "M6 9l6 6 6-6",
   settings: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z",
 };
 export function icon(name, cls = "icon") {
@@ -591,6 +598,16 @@ export function friendlyMessage(raw, data) {
     const q = quotaMessage(data.details);
     if (q) return q;
   }
+  if (data?.details && typeof data.details === "object" && data.details.max_concurrency > 0) {
+    const d = data.details;
+    const where = d.backend_name || d.backend_id || t("当前策略");
+    return t(
+      "并发数 {0} 超过「{1}」允许上限（最大 {2}）。",
+      d.requested,
+      where,
+      d.max_concurrency,
+    );
+  }
   const message = String(raw || "").trim();
   if (!message) return "";
   let m;
@@ -608,6 +625,21 @@ export function friendlyMessage(raw, data) {
     return t("请添加订阅、分享链接或节点配置。");
   if (message === "draft has changed; open the current preview")
     return t("内容已变更，请重新预览并确认。");
+  if (message === "no nodes matched the configured filter")
+    return t("当前筛选条件未命中任何节点，请放宽关键词、正则或协议筛选。");
+  if (
+    message === "no online backend available in this scope" ||
+    message === "all selected backends are offline"
+  )
+    return t("所选执行后端当前全部离线，请切换在线后端或稍后重试。");
+  if (message === "selected test item is not available")
+    return t("所选检测项中有当前后端不支持的项目，请剔除不支持项或切换后端。");
+  if (message === "no test items selected")
+    return t("请至少选择一个检测项目。");
+  if (message === "backend capabilities do not support this budget")
+    return t("所选后端暂不支持当前限额测速，请改选其他后端或切换为轻量检查。");
+  if (/^invalid filter:/i.test(message))
+    return t("节点筛选正则语法有误，请检查包含或排除正则。");
   if (/^no (?:valid|usable) nodes\b/i.test(message) || message === "empty_node_set")
     return t("未解析到有效节点，请检查链接格式或改发订阅链接 / YAML 配置。");
   if (
@@ -619,6 +651,12 @@ export function friendlyMessage(raw, data) {
     return t(
       "包含暂不支持的分享链接协议。请改用订阅链接、支持的分享链接（vmess/vless/trojan/ss/hy2/tuic/anytls/http）或 Clash/Mihomo YAML 配置。",
     );
+  if (/custom probe .* already exists/i.test(message))
+    return t("该自定义探测规则 ID 已存在，请更换唯一标识。");
+  if (/requires a sample node/i.test(message))
+    return t("通过远端或反向后端试测时，请提供一个示例节点链接或 YAML。");
+  if (/does not support custom HTTP probe testing/i.test(message))
+    return t("MiaoSpeed 兼容后端不支持自定义 HTTP 探测试测，请改选本机、反向或远端后端。");
   if (message === "current password is incorrect")
     return t("当前密码不正确，请核对后重试。");
   if (message === "cannot demote the last instance administrator")
@@ -637,6 +675,12 @@ export function friendlyMessage(raw, data) {
     return t("启用兼容入口时请填写监听地址（如 0.0.0.0:9443）。");
   if (/compat token is required/i.test(message))
     return t("启用兼容入口时请设置共享 Token。");
+  if (
+    /^(?:id|name|url|method|headers|timeout_seconds|restricted|full|partial|partial_label|region_regex|region_source|match|scale|theme|sort_by|page_size|title|brand|footer):/i.test(
+      message,
+    )
+  )
+    return message;
   return "";
 }
 const GiB = 1073741824,

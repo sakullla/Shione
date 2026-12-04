@@ -244,7 +244,7 @@ async function render() {
         nodes = await administration(ac.signal, key);
         break;
       default:
-        nodes = await home(ac.signal);
+        nodes = await home(ac.signal, { canSave });
     }
     if (ac.signal.aborted) return;
     target.replaceChildren(...nodes.filter(Boolean));
@@ -567,8 +567,8 @@ function paintTheme() {
       : (typeof window.__applyTelegramTheme === "function" &&
           window.__applyTelegramTheme(false),
         null);
-  const bg = native?.bg || (dark ? "#0b0f17" : "#f8fafc");
-  const header = native?.header || (dark ? "#111827" : "#ffffff");
+  const bg = native?.bg || (dark ? "#090c12" : "#f7f8fa");
+  const header = native?.header || (dark ? "#101520" : "#ffffff");
   const bottom = native?.bottom || header;
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.content = bg;

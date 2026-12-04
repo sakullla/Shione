@@ -16,13 +16,15 @@ function passwordScore(pw) {
 
 export function renderSetupWizard(container, setupInfo, onComplete) {
   const presets = setupInfo.target_presets || [];
+  const probePacks = setupInfo.probe_preset_packs || [];
   let step = 0;
   const draft = {
     username: "admin",
     name: t("管理员"),
     password: "",
     confirm: "",
-    presetIds: new Set(presets.length ? [presets[0].id] : []),
+    presetIds: new Set(presets.length ? presets.map((p) => p.id) : []),
+    probePresetIds: new Set(),
     retentionDays: setupInfo.retention_days ?? 7,
     customDays: 7,
     useCustomDays: false,
@@ -344,6 +346,9 @@ export function renderSetupWizard(container, setupInfo, onComplete) {
                 name: draft.name,
                 password: draft.password,
                 preset_ids: [...draft.presetIds],
+                ...(draft.probePresetIds.size
+                  ? { probe_preset_ids: [...draft.probePresetIds] }
+                  : {}),
                 retention_days: draft.retentionDays,
               };
               if (draft.tgToken) {
@@ -388,10 +393,48 @@ export function renderSetupWizard(container, setupInfo, onComplete) {
           el(
             "p",
             { class: "muted" },
-            t("勾选后将自动配置对应公共探测地址，立即可开始节点测试；也可全部取消稍后手动填写。"),
+            t("勾选后将自动配置对应公共探测地址（含轻量 HTTP/API 流媒体与 AI 解锁），立即可开始节点测试；也可全部取消稍后手动填写。"),
           ),
           el("div", { class: "preset-list" }, presetCards),
         ),
+        probePacks.length > 0 &&
+          el(
+            "details",
+            { class: "fold-card" },
+            el(
+              "summary",
+              {},
+              t("可选：分区域流媒体与 AI 解锁预设包（共 {0} 个分区，可稍后启用）", probePacks.length),
+            ),
+            el(
+              "div",
+              { class: "setup-probe-grid" },
+              probePacks.map((pack) => {
+                const checked = draft.probePresetIds.has(pack.id);
+                const cb = el("input", {
+                  type: "checkbox",
+                  checked,
+                  onchange: () => {
+                    if (cb.checked) draft.probePresetIds.add(pack.id);
+                    else draft.probePresetIds.delete(pack.id);
+                    tile.classList.toggle("is-selected", cb.checked);
+                  },
+                });
+                const tile = el(
+                  "label",
+                  { class: "setup-probe-tile" + (checked ? " is-selected" : "") },
+                  cb,
+                  el(
+                    "div",
+                    { class: "flow", style: "gap:2px" },
+                    el("strong", {}, pack.name),
+                    el("small", { class: "muted" }, t("{0} 项服务", (pack.probes || []).length)),
+                  ),
+                );
+                return tile;
+              }),
+            ),
+          ),
         el(
           "section",
           { class: "setup-section" },

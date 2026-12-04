@@ -403,6 +403,12 @@ function auditTable(entries, records = []) {
     "settings.telegram": "更新 Telegram 配置",
     "settings.compat": "更新兼容入口配置",
     "settings.speed": "更新测速参数",
+    "settings.probes": "更新自定义探测规则",
+    "settings.probes.create": "新增自定义探测规则",
+    "settings.probes.update": "修改自定义探测规则",
+    "settings.probes.delete": "删除自定义探测规则",
+    "settings.probes.presets": "启用区域探测预设包",
+    "settings.report": "更新报告默认外观",
     "tasks.purge_all": "清空全部测试记录",
   };
   return entries?.length
@@ -961,7 +967,7 @@ export function toBackendTarget(item, strict = false) {
 // Shared targets only seed a reverse backend once, at enrollment; later
 // changes are never pushed to already enrolled reverse backends.
 const AGENT_TARGETS_NOTE = () =>
-  t("全局检测目标只在反向后端注册时复制一次作为其初始目标；之后修改全局检测目标不会同步到已注册的反向后端，需在「执行后端」中逐个编辑。");
+  t("全局检测目标保存后会立即同步至本机执行器与沿用全局目标的在线反向后端；若某反向后端单独配置了专属目标，则保留其自定义配置。");
 
 const backendTargetKey = (x) => {
   const g = toBackendTarget(x) || {};
@@ -2362,6 +2368,913 @@ function buildScriptsTab(scriptList) {
   ];
 }
 
+function parseStatusCodes(raw) {
+  return String(raw || "")
+    .split(/[,，\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => {
+      const n = Number(s);
+      if (!Number.isInteger(n) || n < 100 || n > 599)
+        throw Error(t("状态码须为 100–599 之间的整数（无效值：{0}）。", s));
+      return n;
+    });
+}
+
+function parseHeadersText(raw) {
+  const out = {};
+  for (const line of String(raw || "").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const idx = trimmed.indexOf(":");
+    if (idx <= 0)
+      throw Error(t("请求头格式须为 Name: Value（问题行：{0}）。", trimmed));
+    const k = trimmed.slice(0, idx).trim();
+    const v = trimmed.slice(idx + 1).trim();
+    if (!k) throw Error(t("请求头名称不能为空。"));
+    out[k] = v;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function formatHeadersText(headers) {
+  if (!headers || typeof headers !== "object") return "";
+  return Object.entries(headers)
+    .map(([k, v]) => `${k}: ${v}`)
+    .join("\n");
+}
+
+function buildProbesTab(settingsData, bs, opts = {}) {
+  let probes = (settingsData.custom_probes || []).map((p) => ({ ...p }));
+  const packs = settingsData.probe_preset_packs || [];
+  let editing = null; // null = create new, object = edit existing
+  let searchTerm = "";
+
+  const packsHost = el("div", { class: "flow" });
+  const listHost = el("div", { class: "flow" });
+  const editorHost = el("div", { class: "flow" });
+  const testResultHost = el("div", { class: "flow" });
+
+  const eligibleBackends = (bs || []).filter(
+    (b) => b.state !== "offline" && b.kind !== "miaospeed",
+  );
+  const testBackendSel = select("test_backend", [
+    ["", t("控制端直连试测（不经代理节点）")],
+    ...eligibleBackends.map((b) => [
+      b.id,
+      (b.name || b.id) +
+        " (" +
+        (b.kind === "local" ? t("本机") : b.kind === "agent" ? t("反向") : t("远端")) +
+        ")",
+    ]),
+  ]);
+  const testNodeArea = el("textarea", {
+    name: "test_node",
+    rows: 2,
+    class: "code",
+    spellcheck: "false",
+    placeholder: t("可选：粘贴一条代理分享链接或单节点 YAML（选非本机后端时必填）"),
+  });
+
+  function readProbeFromForm(formEl) {
+    const d = new FormData(formEl);
+    const id = val(d, "id").toLowerCase();
+    const name = val(d, "name");
+    const url = val(d, "url");
+    if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(id)) {
+      throw Error(t("规则 ID 须以小写字母或数字开头，仅含小写字母、数字、_ 或 -（最长 32 位）。"));
+    }
+    if (!name) throw Error(t("请填写规则显示名称。"));
+    if (!/^https?:\/\/\S+$/i.test(url)) {
+      throw Error(t("探测 URL 须以 http:// 或 https:// 开头。"));
+    }
+    const buildTier = (prefix) => {
+      const tier = {};
+      const codes = parseStatusCodes(d.get(prefix + "_codes"));
+      if (codes.length) tier.status_codes = codes;
+      const bodyRegex = val(d, prefix + "_body_regex");
+      if (bodyRegex) tier.body_regex = bodyRegex;
+      const headerRegex = val(d, prefix + "_header_regex");
+      if (headerRegex) tier.header_regex = headerRegex;
+      const urlRegex = val(d, prefix + "_url_regex");
+      if (urlRegex) tier.url_regex = urlRegex;
+      return tier;
+    };
+    const restricted = buildTier("restricted");
+    const full = buildTier("full");
+    const partial = buildTier("partial");
+    const hasAny =
+      Object.keys(restricted).length > 0 ||
+      Object.keys(full).length > 0 ||
+      Object.keys(partial).length > 0;
+    if (!hasAny) {
+      throw Error(t("请至少在「地区受限」「完整解锁」或「部分解锁」中配置一项判定条件。"));
+    }
+    const timeout = Number(d.get("timeout_seconds") || 8);
+    if (!Number.isInteger(timeout) || timeout < 1 || timeout > 30) {
+      throw Error(t("超时时间须为 1–30 秒之间的整数。"));
+    }
+    const headers = parseHeadersText(d.get("headers"));
+    const body = String(d.get("body") || "");
+    const followRedirects = d.has("follow_redirects");
+    const regionRegex = val(d, "region_regex");
+    const regionSource = val(d, "region_source") || "body";
+    const payload = {
+      id,
+      name,
+      description: val(d, "description"),
+      enabled: d.has("enabled"),
+      order: Number(d.get("order") || 0),
+      url,
+      method: val(d, "method") || "GET",
+      follow_redirects: followRedirects,
+      timeout_seconds: timeout,
+      restricted,
+      full,
+      partial,
+      partial_label: val(d, "partial_label"),
+    };
+    if (headers) payload.headers = headers;
+    if (body) payload.body = body;
+    if (regionRegex) {
+      payload.region_regex = regionRegex;
+      payload.region_source = regionSource;
+    }
+    return payload;
+  }
+
+  async function runLiveTest(probeObj) {
+    testResultHost.replaceChildren(note(t("正在执行在线试测…"), "plain"));
+    const backendID = testBackendSel.value;
+    const nodeText = testNodeArea.value.trim();
+    const req = { probe: probeObj };
+    if (backendID) req.backend_id = backendID;
+    if (nodeText) req.node = { kind: "auto", value: nodeText };
+    const res = await post("/v1/admin/probes/test", req);
+    const toneCls =
+      res.status === "success"
+        ? "ok"
+        : res.status === "partial" || res.status === "restricted"
+          ? "warn"
+          : res.status === "failed" || res.status === "timeout"
+            ? "bad"
+            : "info";
+    testResultHost.replaceChildren(
+      el(
+        "div",
+        { class: "probe-test-result" },
+        el(
+          "div",
+          { class: "probe-test-meta" },
+          el("span", { class: "badge " + toneCls }, res.summary || res.status),
+          res.region && el("span", { class: "chip ok" }, t("识别地区：") + res.region),
+          res.http_status > 0 && el("span", { class: "chip" }, "HTTP " + res.http_status),
+          res.matched_rule && el("span", { class: "chip info" }, t("命中规则：") + res.matched_rule),
+          el("span", { class: "chip" }, (res.duration_ms ?? 0) + " ms"),
+        ),
+        res.final_url &&
+          el("small", { class: "mono muted" }, t("最终 URL：") + res.final_url),
+        res.message && note(res.message, toneCls === "ok" ? "plain" : "warn"),
+        res.body_snippet && el("pre", { class: "probe-snippet" }, res.body_snippet),
+      ),
+    );
+    testResultHost.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  function renderPacks() {
+    if (!packs.length) {
+      packsHost.replaceChildren();
+      return;
+    }
+    const existingIDs = new Set(probes.map((p) => p.id));
+    packsHost.replaceChildren(
+      el(
+        "div",
+        { class: "probe-pack-grid" },
+        packs.map((pack) => {
+          const total = (pack.probes || []).length;
+          const installed = (pack.probes || []).filter((p) =>
+            existingIDs.has(p.id),
+          ).length;
+          const allAdded = total > 0 && installed === total;
+          return el(
+            "div",
+            { class: "probe-pack-card" },
+            el(
+              "div",
+              { class: "flow", style: "gap:6px" },
+              el(
+                "div",
+                { class: "probe-pack-head" },
+                el("strong", {}, pack.name),
+                pack.region && el("span", { class: "chip" }, pack.region),
+              ),
+              pack.description &&
+                el("small", { class: "muted" }, pack.description),
+              el(
+                "details",
+                { class: "preset-urls" },
+                el("summary", {}, t("包含 {0} 项服务", total)),
+                el(
+                  "div",
+                  { class: "chips", style: "margin-top:6px" },
+                  (pack.probes || []).map((p) =>
+                    el(
+                      "span",
+                      { class: "chip" + (existingIDs.has(p.id) ? " ok" : "") },
+                      p.name,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            el(
+              "div",
+              { class: "probe-pack-foot" },
+              el(
+                "small",
+                { class: "muted" },
+                installed > 0
+                  ? t("已启用 {0} / {1}", installed, total)
+                  : t("共 {0} 项", total),
+              ),
+              btn(
+                allAdded ? t("已全部启用") : t("启用此分区"),
+                async () => {
+                  const res = await post("/v1/admin/probes/presets", {
+                    pack_ids: [pack.id],
+                  });
+                  probes = (res.probes || []).map((x) => ({ ...x }));
+                  opts.onCount?.(probes.length);
+                  renderPacks();
+                  renderList();
+                  show(
+                    res.added > 0
+                      ? t("已启用「{0}」分区，新增 {1} 条探测规则并热同步。", pack.name, res.added)
+                      : t("该分区规则均已存在。"),
+                  );
+                },
+                allAdded ? "ghost btn-sm" : "secondary btn-sm",
+                allAdded ? "check" : "plus",
+              ),
+            ),
+          );
+        }),
+      ),
+    );
+  }
+
+  async function moveProbe(idx, delta) {
+    const target = idx + delta;
+    if (target < 0 || target >= probes.length) return;
+    const copy = probes.map((p) => ({ ...p }));
+    const [item] = copy.splice(idx, 1);
+    copy.splice(target, 0, item);
+    copy.forEach((p, i) => {
+      p.order = (i + 1) * 10;
+    });
+    const res = await put("/v1/admin/probes", { probes: copy });
+    probes = (res.probes || copy).map((x) => ({ ...x }));
+    renderList();
+    show(t("探测规则排序已更新。"));
+  }
+
+  function renderList() {
+    const q = searchTerm.trim().toLowerCase();
+    const filtered = probes
+      .map((p, idx) => ({ p, idx }))
+      .filter(
+        ({ p }) =>
+          !q ||
+          [p.id, p.name, p.description, p.url]
+            .filter(Boolean)
+            .join(" ")
+            .toLowerCase()
+            .includes(q),
+      );
+    if (!probes.length) {
+      listHost.replaceChildren(
+        empty(t("尚未配置自定义探测规则，可在上方一键启用区域预设包或在下方可视化新建。")),
+      );
+      return;
+    }
+    if (!filtered.length) {
+      listHost.replaceChildren(empty(t("没有匹配的自定义探测规则。")));
+      return;
+    }
+    listHost.replaceChildren(
+      el(
+        "div",
+        { class: "list" },
+        filtered.map(({ p, idx }) =>
+          listRow(
+            {
+              icon: "flask",
+              tone: p.enabled ? "ok" : "",
+              text: [
+                p.name,
+                " ",
+                el("span", { class: "chip" }, p.method || "GET"),
+                " ",
+                el("span", { class: "chip" + (p.enabled ? " ok" : "") }, p.enabled ? t("已启用") : t("已停用")),
+              ],
+            },
+            el(
+              "span",
+              { class: "mono" },
+              `service.custom.${p.id} · ${p.url}`,
+            ),
+            !q &&
+              el(
+                "span",
+                { class: "probe-order-btns" },
+                el(
+                  "button",
+                  {
+                    type: "button",
+                    class: "icon-button",
+                    disabled: idx === 0,
+                    "aria-label": t("上移"),
+                    title: t("上移"),
+                    onclick: () => moveProbe(idx, -1),
+                  },
+                  icon("arrowUp"),
+                ),
+                el(
+                  "button",
+                  {
+                    type: "button",
+                    class: "icon-button",
+                    disabled: idx === probes.length - 1,
+                    "aria-label": t("下移"),
+                    title: t("下移"),
+                    onclick: () => moveProbe(idx, 1),
+                  },
+                  icon("arrowDown"),
+                ),
+              ),
+            btn(
+              p.enabled ? t("停用") : t("启用"),
+              async () => {
+                const updated = await put("/v1/admin/probes/" + enc(p.id), {
+                  ...p,
+                  enabled: !p.enabled,
+                });
+                probes[idx] = updated;
+                renderList();
+                show(updated.enabled ? t("已启用规则「{0}」。", updated.name) : t("已停用规则「{0}」。", updated.name));
+              },
+              "ghost btn-sm",
+            ),
+            btn(
+              t("试测"),
+              async () => {
+                await runLiveTest(p);
+              },
+              "secondary btn-sm",
+              "play",
+            ),
+            btn(
+              t("编辑"),
+              () => {
+                editing = p;
+                renderEditor();
+                editorHost.scrollIntoView({ behavior: "smooth", block: "nearest" });
+              },
+              "ghost btn-sm",
+              "edit",
+            ),
+            btn(
+              t("删除"),
+              async () => {
+                if (
+                  !(await confirmDialog({
+                    title: t("删除自定义探测规则"),
+                    message: t("确定删除规则「{0}」？历史报告记录将保留不受影响。", p.name),
+                    confirmText: t("确认删除"),
+                    danger: true,
+                  }))
+                )
+                  return;
+                await del("/v1/admin/probes/" + enc(p.id));
+                probes = probes.filter((x) => x.id !== p.id);
+                if (editing?.id === p.id) {
+                  editing = null;
+                  renderEditor();
+                }
+                opts.onCount?.(probes.length);
+                renderPacks();
+                renderList();
+                show(t("自定义探测规则已删除。"));
+              },
+              "ghost btn-sm",
+              "trash",
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  function tierCard(prefix, title, cls, tier, extraURLRegex, extraNode = null) {
+    const tObj = tier || {};
+    const urlReg = tObj.url_regex || extraURLRegex || "";
+    return el(
+      "div",
+      { class: "probe-tier-card " + cls },
+      el("div", { class: "probe-tier-title" }, title),
+      field(
+        t("HTTP 状态码"),
+        input(
+          prefix + "_codes",
+          "text",
+          (tObj.status_codes || []).join(", "),
+          { placeholder: t("例如：200, 204") },
+        ),
+      ),
+      field(
+        t("响应体正则 (Body Regex)"),
+        input(prefix + "_body_regex", "text", tObj.body_regex || "", {
+          class: "code",
+          spellcheck: "false",
+          placeholder: t("可选：正则匹配响应正文"),
+        }),
+      ),
+      field(
+        t("响应头正则 (Header Regex)"),
+        input(prefix + "_header_regex", "text", tObj.header_regex || "", {
+          class: "code",
+          spellcheck: "false",
+          placeholder: t("可选：正则匹配响应头"),
+        }),
+      ),
+      field(
+        t("最终 URL 正则 (URL Regex)"),
+        input(prefix + "_url_regex", "text", urlReg, {
+          class: "code",
+          spellcheck: "false",
+          placeholder: t("可选：正则匹配跳转后地址"),
+        }),
+      ),
+      extraNode,
+    );
+  }
+
+  function renderEditor() {
+    const p = editing || {
+      enabled: true,
+      method: "GET",
+      timeout_seconds: 8,
+      follow_redirects: true,
+      region_source: "body",
+      order: (probes.length + 1) * 10,
+    };
+    const isEdit = Boolean(editing);
+    const f = form(
+      async (_d, formEl) => {
+        const payload = readProbeFromForm(formEl);
+        if (isEdit) {
+          const updated = await put(
+            "/v1/admin/probes/" + enc(editing.id),
+            payload,
+          );
+          const idx = probes.findIndex((x) => x.id === updated.id);
+          if (idx >= 0) probes[idx] = updated;
+          show(t("自定义探测规则已更新并热同步。"));
+        } else {
+          const created = await post("/v1/admin/probes", payload);
+          probes.push(created);
+          show(t("自定义探测规则已创建并热同步。"));
+        }
+        editing = null;
+        opts.onCount?.(probes.length);
+        renderPacks();
+        renderList();
+        renderEditor();
+      },
+      el(
+        "div",
+        { class: "field-grid" },
+        field(
+          t("规则唯一 ID"),
+          input("id", "text", p.id || "", {
+            required: true,
+            readonly: isEdit ? "readonly" : null,
+            pattern: "[a-z0-9][a-z0-9_-]{0,31}",
+            placeholder: "my_stream",
+            spellcheck: "false",
+          }),
+          t("将注册为 service.custom.<id>"),
+        ),
+        field(
+          t("显示名称"),
+          input("name", "text", p.name || "", {
+            required: true,
+            maxlength: 64,
+            placeholder: t("例如：Prime Video"),
+          }),
+        ),
+        field(
+          t("HTTP 方法"),
+          select(
+            "method",
+            [
+              ["GET", "GET"],
+              ["HEAD", "HEAD"],
+              ["POST", "POST"],
+            ],
+            p.method || "GET",
+          ),
+        ),
+        field(
+          t("超时（秒）"),
+          input("timeout_seconds", "number", p.timeout_seconds || 8, {
+            min: 1,
+            max: 30,
+            step: 1,
+          }),
+        ),
+      ),
+      el(
+        "div",
+        { class: "field-grid" },
+        field(
+          t("探测目标 URL"),
+          input("url", "url", p.url || "", {
+            required: true,
+            placeholder: "https://example.com/api/region",
+          }),
+        ),
+        field(
+          t("说明（可选）"),
+          input("description", "text", p.description || "", {
+            placeholder: t("简述该规则的探测原理"),
+          }),
+        ),
+        field(
+          t("排序权重"),
+          input("order", "number", p.order || 0, { step: 1 }),
+        ),
+      ),
+      el(
+        "div",
+        { class: "actions" },
+        check("enabled", t("启用此规则"), p.enabled !== false),
+        check("follow_redirects", t("跟随 HTTP 重定向"), p.follow_redirects !== false),
+      ),
+      el(
+        "div",
+        { class: "field-grid" },
+        field(
+          t("自定义请求头（可选，每行一条 Name: Value）"),
+          el(
+            "textarea",
+            {
+              name: "headers",
+              rows: 3,
+              class: "code",
+              spellcheck: "false",
+              placeholder: "Accept: application/json\nOrigin: https://example.com",
+            },
+            formatHeadersText(p.headers),
+          ),
+        ),
+        field(
+          t("请求体 Body（可选，POST 时常用）"),
+          el(
+            "textarea",
+            {
+              name: "body",
+              rows: 3,
+              class: "code",
+              spellcheck: "false",
+              placeholder: '{"region":"check"}',
+            },
+            p.body || "",
+          ),
+        ),
+      ),
+      el(
+        "div",
+        { class: "flow" },
+        el(
+          "small",
+          { class: "muted" },
+          t("判定优先级：节点错误/超时 → 1. 地区受限 → 2. 完整解锁 → 3. 部分解锁 → 429/风控 → 未知。同一档位内所有非空条件须同时命中。"),
+        ),
+        el(
+          "div",
+          { class: "probe-tiers" },
+          tierCard(
+            "restricted",
+            t("1. 地区受限 (Restricted)"),
+            "tier-restricted",
+            p.restricted,
+            p.restricted_url_regex,
+          ),
+          tierCard(
+            "full",
+            t("2. 完整解锁 (Full)"),
+            "tier-full",
+            p.full,
+            p.full_url_regex,
+          ),
+          tierCard(
+            "partial",
+            t("3. 部分解锁 (Partial)"),
+            "tier-partial",
+            p.partial,
+            p.partial_url_regex,
+            field(
+              t("部分解锁标签（可选）"),
+              input("partial_label", "text", p.partial_label || "", {
+                maxlength: 24,
+                placeholder: t("例如：仅自制 / 仅大陆"),
+              }),
+            ),
+          ),
+        ),
+      ),
+      el(
+        "div",
+        { class: "field-grid" },
+        field(
+          t("地区代码提取正则（可选，须含捕获组）"),
+          input("region_regex", "text", p.region_regex || "", {
+            class: "code",
+            spellcheck: "false",
+            placeholder: '"countryCode"\\s*:\\s*"([A-Z]{2})"',
+          }),
+        ),
+        field(
+          t("地区提取来源"),
+          select(
+            "region_source",
+            [
+              ["body", t("响应正文 (body)")],
+              ["header", t("响应头 (header)")],
+              ["url", t("最终跳转 URL (url)")],
+            ],
+            p.region_source || "body",
+          ),
+        ),
+      ),
+      el(
+        "div",
+        { class: "actions" },
+        submit(isEdit ? t("保存规则修改") : t("创建自定义规则"), "primary", "save"),
+        btn(
+          t("用当前表单试测"),
+          async () => {
+            const probeObj = readProbeFromForm(f);
+            await runLiveTest(probeObj);
+          },
+          "secondary",
+          "play",
+        ),
+        isEdit &&
+          btn(
+            t("取消编辑"),
+            () => {
+              editing = null;
+              renderEditor();
+            },
+            "ghost",
+          ),
+      ),
+    );
+    editorHost.replaceChildren(f);
+  }
+
+  const probeSearch = input("probe-search", "search", "", {
+    placeholder: t("按名称、ID 或 URL 筛选已配置规则…"),
+  });
+  probeSearch.addEventListener("input", () => {
+    searchTerm = probeSearch.value;
+    renderList();
+  });
+
+  renderPacks();
+  renderList();
+  renderEditor();
+
+  return [
+    packs.length > 0 &&
+      panel(
+        null,
+        sectionHead(
+          [t("分区域流媒体与 AI 解锁预设包"), "spark"],
+          t("参考 RegionRestrictionCheck 覆盖全球 13 个分区，可一键启用单个分区或全量预设，启用后支持自由二次编辑。"),
+          btn(
+            t("一键启用全部分区"),
+            async () => {
+              const res = await post("/v1/admin/probes/presets", { all: true });
+              probes = (res.probes || []).map((x) => ({ ...x }));
+              opts.onCount?.(probes.length);
+              renderPacks();
+              renderList();
+              show(
+                res.added > 0
+                  ? t("已启用全部分区预设，共新增 {0} 条探测规则并热同步。", res.added)
+                  : t("全部预设规则均已启用。"),
+              );
+            },
+            "secondary btn-sm",
+            "zap",
+          ),
+        ),
+        packsHost,
+      ),
+    panel(
+      null,
+      sectionHead(
+        [t("已配置的自定义探测规则"), "flask"],
+        t("保存或启停后自动进入统一检测目录，Web 工作台、Telegram Bot 与全部在线后端即时生效。"),
+        btn(
+          t("新建规则"),
+          () => {
+            editing = null;
+            renderEditor();
+            editorHost.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          },
+          "secondary btn-sm",
+          "plus",
+        ),
+      ),
+      probes.length > 5 && probeSearch,
+      listHost,
+    ),
+    panel(
+      null,
+      sectionHead(
+        [t("在线规则试测器"), "play"],
+        t("支持控制端直连或经在线后端与示例节点实时验证单条规则的匹配效果与地区提取。"),
+      ),
+      el(
+        "div",
+        { class: "field-grid" },
+        field(t("试测执行位置"), testBackendSel),
+        field(t("示例节点（可选）"), testNodeArea),
+      ),
+      testResultHost,
+    ),
+    panel(
+      null,
+      sectionHead(
+        [t("可视化规则编辑器"), "edit"],
+        t("自由配置目标 URL、请求头、三级正则判定与地区提取规则，保存前自动校验合法性。"),
+      ),
+      editorHost,
+    ),
+  ];
+}
+
+function buildReportDefaultsTab(settingsData) {
+  const rd = settingsData.report_defaults || {
+    scale: 2,
+    theme: "light",
+    brand: "Shione",
+    sort_by: "original",
+    mask_ip: true,
+  };
+  const hiddenSet = new Set(rd.hide_columns || []);
+  const f = form(
+    async (d) => {
+      const hideCols = [
+        ...d.getAll("hide_col"),
+        ...split(d.get("hide_extra")),
+      ];
+      const pageSize = Number(d.get("page_size") || 0);
+      await put("/v1/admin/settings/report", {
+        theme: val(d, "theme") || "light",
+        scale: Number(d.get("scale") || 2),
+        title: val(d, "title"),
+        brand: val(d, "brand"),
+        footer: val(d, "footer"),
+        sort_by: val(d, "sort_by") || "original",
+        page_size: pageSize > 0 ? pageSize : 0,
+        hide_columns: [...new Set(hideCols)],
+        mask_ip: d.has("mask_ip"),
+      });
+      show(t("实例默认报告外观已保存，所有未自定义偏好的导出将立即生效。"));
+      reload();
+    },
+    el(
+      "div",
+      { class: "field-grid" },
+      field(
+        t("默认主题风格"),
+        select(
+          "theme",
+          [
+            ["light", t("浅色主题 (Light)")],
+            ["dark", t("深色主题 (Dark)")],
+          ],
+          rd.theme || "light",
+        ),
+      ),
+      field(
+        t("默认清晰度倍率"),
+        select(
+          "scale",
+          [
+            ["2", t("2x 高清 HiDPI（默认）")],
+            ["1", t("1x 标准清晰度")],
+          ],
+          String(rd.scale === 1 ? 1 : 2),
+        ),
+      ),
+      field(
+        t("默认节点排序"),
+        select(
+          "sort_by",
+          [
+            ["original", t("原提交顺序")],
+            ["name", t("节点名称")],
+            ["latency_asc", t("延迟升序")],
+            ["download_desc", t("下载降序")],
+            ["upload_desc", t("上传降序")],
+            ["unlocks_desc", t("解锁数降序")],
+          ],
+          rd.sort_by || "original",
+        ),
+      ),
+      field(
+        t("默认每页节点数（0 为自动）"),
+        input("page_size", "number", rd.page_size || 0, { min: 0, max: 500, step: 1 }),
+      ),
+    ),
+    el(
+      "div",
+      { class: "field-grid" },
+      field(
+        t("默认报告标题（可选）"),
+        input("title", "text", rd.title || "", {
+          maxlength: 120,
+          placeholder: t("留空则按任务自动生成标题"),
+        }),
+      ),
+      field(
+        t("品牌名 / 水印"),
+        input("brand", "text", rd.brand || "Shione", {
+          maxlength: 64,
+          placeholder: "Shione",
+        }),
+      ),
+      field(
+        t("默认页脚说明（可选）"),
+        input("footer", "text", rd.footer || "", {
+          maxlength: 160,
+          placeholder: t("例如：内部节点巡检报告"),
+        }),
+      ),
+    ),
+    el(
+      "fieldset",
+      {},
+      el("legend", {}, t("默认隐藏列（可选）")),
+      el(
+        "div",
+        { class: "check-list" },
+        check("hide_col", t("隐藏协议列 (protocol)"), hiddenSet.has("protocol"), "protocol"),
+        check("hide_col", t("隐藏入口列 (entry)"), hiddenSet.has("entry"), "entry"),
+        check("hide_col", t("隐藏出口列 (exit)"), hiddenSet.has("exit"), "exit"),
+      ),
+    ),
+    field(
+      t("其他默认隐藏项 ID（可选，逗号分隔）"),
+      input(
+        "hide_extra",
+        "text",
+        (rd.hide_columns || [])
+          .filter((c) => !["protocol", "entry", "exit"].includes(c))
+          .join(", "),
+        { placeholder: "latency.loss, service.wikipedia" },
+      ),
+    ),
+    check(
+      "mask_ip",
+      t("默认启用 IP 脱敏 / 隐藏（普通用户底层始终强制脱敏）"),
+      rd.mask_ip !== false,
+    ),
+    note(
+      t("优先级：单次导出参数 > 个人报告偏好 > 实例默认外观 > 内置默认（2x 浅色）。"),
+      "plain",
+    ),
+    el("div", { class: "actions" }, submit(t("保存默认外观"), "primary", "save")),
+  );
+  return [
+    panel(
+      null,
+      sectionHead(
+        [t("PNG 报告默认外观"), "palette"],
+        t("统一配置 2x 高清渲染、主题风格、品牌水印、默认排序与列显隐，Web 与 Telegram 报告导出共用。"),
+      ),
+      f,
+    ),
+  ];
+}
+
 export async function administration(signal, initialTab = "") {
   if (state.group) return groupAdmin(state.group, signal);
   if (state.account.role !== "admin") throw Error(t("需要实例管理员权限。"));
@@ -2378,25 +3291,43 @@ export async function administration(signal, initialTab = "") {
   const bs = adminBackends?.backends || [];
   const scriptList = scripts?.scripts || [];
 
-  const tabs = [
-    { id: "targets", label: t("检测目标"), icon: "target", badge: settingsData.targets?.length || 0 },
-    { id: "retention", label: t("留存与隐私"), icon: "shield" },
-    { id: "speed", label: t("测速参数"), icon: "activity" },
-    { id: "backends", label: t("执行后端"), icon: "server", badge: bs.length },
-    { id: "telegram", label: t("Telegram"), icon: "telegram" },
-    { id: "substore", label: "Sub-Store", icon: "globe" },
-    { id: "compat", label: t("兼容入口"), icon: "terminal" },
-    { id: "accounts", label: t("账号与群组"), icon: "users", badge: users.length },
-    { id: "scripts", label: t("扩展脚本"), icon: "code" },
-    { id: "audit", label: t("操作记录"), icon: "history" },
+  const tabGroups = [
+    {
+      label: t("检测能力"),
+      tabs: [
+        { id: "targets", label: t("检测目标"), icon: "target", badge: settingsData.targets?.length || 0 },
+        { id: "probes", label: t("自定义探测"), icon: "flask", badge: settingsData.custom_probes?.length || 0 },
+        { id: "speed", label: t("测速参数"), icon: "activity" },
+        { id: "scripts", label: t("扩展脚本"), icon: "code" },
+      ],
+    },
+    {
+      label: t("报告与数据"),
+      tabs: [
+        { id: "report", label: t("报告外观"), icon: "palette" },
+        { id: "retention", label: t("留存与隐私"), icon: "shield" },
+      ],
+    },
+    {
+      label: t("节点与集成"),
+      tabs: [
+        { id: "backends", label: t("执行后端"), icon: "server", badge: bs.length },
+        { id: "telegram", label: t("Telegram"), icon: "telegram" },
+        { id: "substore", label: "Sub-Store", icon: "globe" },
+        { id: "compat", label: t("兼容入口"), icon: "terminal" },
+      ],
+    },
+    {
+      label: t("权限与审计"),
+      tabs: [
+        { id: "accounts", label: t("账号与群组"), icon: "users", badge: users.length },
+        { id: "audit", label: t("操作记录"), icon: "history" },
+      ],
+    },
   ];
+  const allTabs = tabGroups.flatMap((g) => g.tabs);
 
-  const validTab = tabs.some((x) => x.id === initialTab)
-    ? initialTab
-    : !settingsData.targets?.length
-      ? "targets"
-      : "targets";
-  let activeTab = tabs.some((x) => x.id === initialTab) ? initialTab : validTab;
+  let activeTab = allTabs.some((x) => x.id === initialTab) ? initialTab : "targets";
 
   const contentHost = el("div", { class: "flow" });
   const tabButtons = new Map();
@@ -2409,6 +3340,17 @@ export async function administration(signal, initialTab = "") {
     }
     let nodes;
     switch (id) {
+      case "probes":
+        nodes = buildProbesTab(settingsData, bs, {
+          onCount: (n) => {
+            const count = tabButtons.get("probes")?.querySelector(".tab-count");
+            if (count) count.textContent = String(n);
+          },
+        });
+        break;
+      case "report":
+        nodes = buildReportDefaultsTab(settingsData);
+        break;
       case "retention":
         nodes = buildRetentionTab(settingsData);
         break;
@@ -2459,31 +3401,42 @@ export async function administration(signal, initialTab = "") {
     contentHost.replaceChildren(...nodes.filter(Boolean));
   }
 
-  const tabBar = el(
+  const groupNav = el(
     "div",
-    { class: "admin-tabs", role: "tablist", "aria-label": t("系统管理分类") },
-    tabs.map((tab) => {
-      const b = el(
-        "button",
-        {
-          type: "button",
-          role: "tab",
-          class: "admin-tab",
-          "aria-selected": String(tab.id === activeTab),
-          onclick: () => {
-            if (location.hash !== "#admin/" + tab.id) {
-              window.history.replaceState(null, "", "#admin/" + tab.id);
-            }
-            renderTab(tab.id);
-          },
-        },
-        icon(tab.icon),
-        el("span", {}, tab.label),
-        tab.badge !== undefined && el("small", { class: "tab-count" }, tab.badge),
-      );
-      tabButtons.set(tab.id, b);
-      return b;
-    }),
+    { class: "admin-groups", "aria-label": t("系统管理分类") },
+    tabGroups.map((group) =>
+      el(
+        "div",
+        { class: "admin-group" },
+        el("span", { class: "admin-group-label" }, group.label),
+        el(
+          "div",
+          { class: "admin-tabs", role: "tablist", "aria-label": group.label },
+          group.tabs.map((tab) => {
+            const b = el(
+              "button",
+              {
+                type: "button",
+                role: "tab",
+                class: "admin-tab",
+                "aria-selected": String(tab.id === activeTab),
+                onclick: () => {
+                  if (location.hash !== "#admin/" + tab.id) {
+                    window.history.replaceState(null, "", "#admin/" + tab.id);
+                  }
+                  renderTab(tab.id);
+                },
+              },
+              icon(tab.icon),
+              el("span", {}, tab.label),
+              tab.badge !== undefined && el("small", { class: "tab-count" }, tab.badge),
+            );
+            tabButtons.set(tab.id, b);
+            return b;
+          }),
+        ),
+      ),
+    ),
   );
 
   renderTab(activeTab);
@@ -2491,9 +3444,9 @@ export async function administration(signal, initialTab = "") {
   return [
     head(
       t("实例管理"),
-      t("在 Web 中一站式完成检测目标、留存策略、后端与集成配置，保存即热生效。"),
+      t("在 Web 中一站式完成检测能力、自定义探测、报告外观、后端与权限配置，保存即热生效。"),
     ),
-    tabBar,
+    groupNav,
     contentHost,
   ];
 }

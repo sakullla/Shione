@@ -33,53 +33,34 @@ async function verifyProxyAndDiscard(page, rule) {
   await page.getByLabel("订阅或节点配置").fill(proxy.href);
   await page.getByLabel("HTTP(S) 地址用途").selectOption("share_links");
   const response = page.waitForResponse(
-    (r) => r.request().method() === "POST" && r.url().endsWith("/preview"),
+    (r) => r.request().method() === "POST" && r.url().endsWith("/v1/preview"),
   );
-  await page.getByRole("button", { name: "解析并预览" }).click();
+  await page.getByRole("button", { name: "预览节点与额度" }).click();
   const preview = await (await response).json();
   assert.equal(preview.valid, 1);
   assert.equal(preview.nodes[0].name, "office-node");
-  await page.getByRole("heading", { name: "调整检测条件" }).waitFor();
-  assert.match(page.url(), /[?&]draft=\d+/);
-  await page.reload();
-  await page.getByRole("heading", { name: "调整检测条件" }).waitFor();
+  await page.locator(".preview-drawer").waitFor();
+  // Legacy draft bookmark still restores the confirmation view cleanly.
   const other = await page.context().newPage();
   const draftURL = process.argv[2] + "/#draft/" + preview.draft_id;
   await other.goto(draftURL);
   await other.getByRole("heading", { name: "提交前确认" }).waitFor();
-  if (rule) {
-    await page.getByRole("button", { name: "检查额度与测试范围" }).click();
-    await page.getByRole("heading", { name: "提交前确认" }).waitFor();
-  }
-  const canceled = page.waitForResponse(
+  const canceled = other.waitForResponse(
     (r) =>
       r.request().method() === "DELETE" &&
       r.url().endsWith("/v1/drafts/" + preview.draft_id),
   );
-  await page
-    .getByRole("button", { name: rule ? "取消草稿" : "重新导入" })
-    .click();
+  await other.getByRole("button", { name: "取消草稿" }).click();
   assert.equal((await canceled).status(), 200);
-  if (rule) {
-    await page.getByRole("heading", { name: "检测工作台" }).waitFor();
-  } else {
-    await page.getByLabel("订阅或节点配置").waitFor();
-    assert.equal(new URL(page.url()).hash, "#new");
-    assert.equal(await page.getByLabel("订阅或节点配置").inputValue(), "");
-  }
-  const replay = other.waitForResponse(
-    (r) => r.url().endsWith("/v1/tasks") && r.request().method() === "POST",
-  );
-  await other.getByRole("button", { name: "确认并开始测试" }).click();
-  assert.equal((await replay).status(), 404);
-  await other.getByRole("heading", { name: "草稿已失效" }).waitFor();
-  await other.reload();
+  await other.getByRole("heading", { name: "检测工作台" }).waitFor();
+  await other.goto(draftURL);
   await other.getByText(/此记录不存在或已不可访问/).waitFor();
   assert.equal(
     await other.getByRole("button", { name: "确认并开始测试" }).count(),
     0,
   );
   await other.close();
+  await page.getByRole("button", { name: "关闭预览" }).click();
 }
 // Reverse backend onboarding: address validation, one-time commands, enrollment
 // picked up by the 10 s refresh, agent row labels, and code revocation.
@@ -243,12 +224,12 @@ async function verifyAgentOnboarding(page) {
   await page.getByRole("button", { name: "基础连通性与出口归属" }).click();
   await page.getByRole("button", { name: "一键填入全部推荐" }).click();
   const filled = JSON.parse(await targetsArea.inputValue());
-  assert.equal(filled.length, 11);
-  assert.equal(new Set(filled.map((x) => x.purpose + x.service + x.url)).size, 11);
+  assert.equal(filled.length, 16);
+  assert.equal(new Set(filled.map((x) => x.purpose + x.service + x.url)).size, 16);
   // Applying the same preset twice adds nothing.
   await page.getByRole("button", { name: "带宽测速（下载与上传）" }).click();
   await page.locator("#notice").filter({ hasText: "已全部在列表中" }).waitFor();
-  assert.equal(JSON.parse(await targetsArea.inputValue()).length, 11);
+  assert.equal(JSON.parse(await targetsArea.inputValue()).length, 16);
   const saved = page.waitForResponse(
     (r) => r.url().endsWith("/v1/admin/backends") && r.request().method() === "POST",
   );
@@ -257,7 +238,7 @@ async function verifyAgentOnboarding(page) {
   await page
     .locator(".list-row")
     .filter({ hasText: "家里的执行机" })
-    .getByText("11 个目标")
+    .getByText("16 个目标")
     .waitFor();
   assert.equal(await row.getByText("未配置检测目标").count(), 0);
   const withTargets = (await (await page.request.get(base + "/v1/admin/backends")).json()).backends.find(
@@ -265,7 +246,7 @@ async function verifyAgentOnboarding(page) {
   );
   assert(!withTargets.targets_missing);
   const stored = withTargets.targets || [];
-  assert.equal(stored.length, 11);
+  assert.equal(stored.length, 16);
   assert(stored.some((x) => x.purpose === "download" && x.size_bytes === 26214400));
   assert(stored.some((x) => x.purpose === "service" && x.service === "netflix"));
   // Editing again round-trips the listed form without losing sizes.
@@ -279,12 +260,12 @@ async function verifyAgentOnboarding(page) {
     (b) => b.id === backendID,
   );
   assert.deepEqual(again.targets, stored);
-  // The edit form says shared targets only seed a reverse backend once, and
+  // The edit form explains shared target hot-sync vs per-agent overrides, and
   // an unknown target key is rejected with its name instead of being dropped.
   await row.getByRole("button", { name: "编辑" }).click();
   await page
     .locator("#content form .note")
-    .filter({ hasText: "之后修改全局检测目标不会同步到已注册的反向后端" })
+    .filter({ hasText: "沿用全局目标的在线反向后端" })
     .waitFor();
   const keptTargets = await targetsArea.inputValue();
   let posted = 0;
@@ -314,12 +295,18 @@ async function verifyAgentOnboarding(page) {
   await revocable.waitFor({ state: "detached" });
   await page.getByText("暂无未使用的注册码。").waitFor();
   assert.equal(await page.locator(".agent-result pre").count(), 0);
-  // The shared targets tab warns that changes do not reach enrolled agents.
+  // The shared targets tab explains hot-sync to local & online agents.
   await page.getByRole("tab", { name: /检测目标/ }).click();
   await page
     .locator("#content .note")
-    .filter({ hasText: "只在反向后端注册时复制一次" })
+    .filter({ hasText: "沿用全局目标的在线反向后端" })
     .waitFor();
+  // Verify Custom Probe Studio & Report Defaults tabs in 4-section admin nav.
+  await page.getByRole("tab", { name: /自定义探测/ }).click();
+  await page.getByRole("heading", { name: "分区域流媒体与 AI 解锁预设包" }).waitFor();
+  await page.getByRole("heading", { name: "在线规则试测器" }).waitFor();
+  await page.getByRole("tab", { name: /报告外观/ }).click();
+  await page.getByRole("heading", { name: "PNG 报告默认外观" }).waitFor();
 }
 // Administrators edit quotas in place; forms open with the current values and
 // a backend quota refusal names the backend and the resource.
@@ -414,31 +401,28 @@ async function verifyQuotaEditing(page) {
   await grant.getByText("正在修改「受控测试群」的现有分配。").waitFor();
   assert.equal(await grant.getByLabel("月任务数").inputValue(), "2");
 
-  // The confirm step lists each selected backend's remaining quota, and the
-  // refusal names the backend and the resource.
+  // Direct launch refusal names the exhausted backend and resource in place.
   await page.goto(base + "/#new");
-  await page.getByRole("heading", { name: "导入测试节点" }).waitFor();
+  await page.getByRole("heading", { name: "单页直测工作台" }).waitFor();
   await page
     .getByLabel("订阅或节点配置")
     .fill("proxies:\n  - {name: quota-node, type: socks5, server: 127.0.0.1, port: 1}");
-  await page.getByRole("button", { name: "解析并预览" }).click();
-  await page.getByRole("heading", { name: "调整检测条件" }).waitFor();
+  await page.getByRole("button", { name: "自定义条件" }).click();
   for (const box of await page.locator('input[name="backends"]').all())
     if (await box.isEnabled()) await box.uncheck();
   await page.getByLabel(/受控执行点/).check();
-  await page.getByRole("button", { name: "轻量连通性检查" }).click();
-  await page.getByRole("button", { name: "检查额度与测试范围" }).click();
-  await page.getByRole("heading", { name: "提交前确认" }).waitFor();
-  await page.getByRole("heading", { name: "各后端剩余额度" }).waitFor();
+  await page.getByRole("button", { name: "预览节点与额度" }).click();
+  await page.locator(".preview-drawer").waitFor();
+  await page.getByText("各后端剩余额度", { exact: true }).click();
   const remaining = page
     .locator(".backend-remaining tr")
     .filter({ hasText: "受控执行点" })
     .locator("td");
   assert.equal(await remaining.nth(1).innerText(), "0");
   assert.equal(await remaining.nth(2).innerText(), "不限");
-  await page.getByRole("button", { name: "确认并开始测试" }).click();
+  await page.getByRole("button", { name: "开始测试" }).click();
   await page
-    .locator("#notice")
+    .locator(".diag-card")
     .filter({ hasText: "后端「受控执行点」的任务数总额度不足（剩余 0）" })
     .waitFor();
   // Restore the backend so later steps can submit to it.
@@ -507,20 +491,21 @@ async function verifyQuotaEditing(page) {
       "https://example.test/sub",
     );
     await page.getByLabel("订阅或节点配置").fill("");
-    await page.getByRole("button", { name: "解析并预览" }).click();
-    await page.getByRole("alert").filter({ hasText: "请添加订阅" }).waitFor();
+    await page.getByRole("button", { name: "开始测试" }).click();
+    await page.locator(".diag-card").filter({ hasText: "请添加订阅" }).waitFor();
     await verifyProxyAndDiscard(page, false);
+    await page.getByRole("button", { name: "自定义条件" }).click();
     await page.getByLabel(/未公布目录的远端/).check();
     await page.getByLabel(/受控执行点/).check();
     await page
       .getByLabel("订阅或节点配置")
       .fill(process.env.TIDEECHO_FIXTURE_SUB + "?flow=ordinary");
     await page.getByLabel("HTTP(S) 地址用途").selectOption("subscription_url");
-    await page.getByRole("button", { name: "解析并预览" }).click();
-    await page.getByRole("heading", { name: "调整检测条件" }).waitFor();
+    await page.getByRole("button", { name: "预览节点与额度" }).click();
+    await page.locator(".preview-drawer").waitFor();
     await page.getByText("各后端检测能力", { exact: true }).click();
     const matrix = page
-      .locator("details")
+      .locator(".preview-drawer details")
       .filter({ has: page.getByText("各后端检测能力", { exact: true }) });
     const local = matrix
       .getByRole("row")
@@ -535,10 +520,6 @@ async function verifyQuotaEditing(page) {
     assert.notEqual(await remote.nth(3).innerText(), "—");
     await page.getByLabel(/未公布目录的远端/).uncheck();
     await save("wizard-options");
-    await page.getByRole("button", { name: "轻量连通性检查" }).click();
-    await page.getByRole("button", { name: "检查额度与测试范围" }).click();
-    await page.getByRole("heading", { name: "提交前确认" }).waitFor();
-    await page.getByText("将检测条件保存为规则").click();
     await page.getByLabel("规则名称").fill("浏览器首测");
     const saved = page.waitForResponse(
       (r) => r.url().endsWith("/v1/rules") && r.request().method() === "POST",
@@ -546,10 +527,11 @@ async function verifyQuotaEditing(page) {
     await page.getByRole("button", { name: "保存规则", exact: true }).click();
     const savedResponse = await saved;
     assert(savedResponse.ok(), await savedResponse.text());
-    await page.getByRole("button", { name: "确认并开始测试" }).click();
+    await page.getByRole("button", { name: "开始测试" }).click();
     await page
       .getByRole("heading", { name: "检测报告" })
       .waitFor({ timeout: 40000 });
+    await page.locator(".report-customizer").waitFor();
     await page.evaluate(() => document.querySelector(".result-image").decode());
     await save("desktop-report");
     const taskURL = page.url();
@@ -594,9 +576,7 @@ async function verifyQuotaEditing(page) {
       .getByLabel("订阅或节点配置")
       .fill(process.env.TIDEECHO_FIXTURE_SUB + "?flow=rule");
     await page.getByLabel("HTTP(S) 地址用途").selectOption("subscription_url");
-    await page.getByRole("button", { name: "解析并预览" }).click();
-    await page.getByRole("button", { name: "检查额度与测试范围" }).click();
-    await page.getByText("将检测条件保存为规则").click();
+    await page.getByRole("button", { name: "自定义条件" }).click();
     await page.getByLabel("规则名称").fill("更新后的连通性规则");
     const updated = page.waitForResponse(
       (r) => r.url().includes("/v1/rules/") && r.request().method() === "PUT",
@@ -604,6 +584,8 @@ async function verifyQuotaEditing(page) {
     await page.getByRole("button", { name: "更新此规则" }).click();
     const updatedResponse = await updated;
     assert(updatedResponse.ok(), await updatedResponse.text());
+    await page.getByRole("button", { name: "开始测试" }).click();
+    await page.getByRole("heading", { name: "检测报告" }).waitFor({ timeout: 40000 });
     await openNav(page, "常用规则");
     await page.getByText("更新后的连通性规则", { exact: true }).waitFor();
     assert.equal(await page.getByRole("link", { name: "使用规则" }).count(), 1);
@@ -659,19 +641,16 @@ async function verifyQuotaEditing(page) {
     );
     await mini.getByLabel("资源空间").selectOption("-100321");
     await mini.getByRole("heading", { name: "检测工作台" }).waitFor();
-    await mini.getByRole("link", { name: "＋ 新建测试" }).click();
     await mini
       .getByLabel("订阅或节点配置")
       .fill(
         "proxies:\n  - {name: group-node, type: socks5, server: 127.0.0.1, port: 1}",
       );
-    await mini.getByRole("button", { name: "解析并预览" }).click();
-    await mini.getByRole("button", { name: "轻量连通性检查" }).click();
     const draftResponse = mini.waitForResponse((r) =>
       r.url().endsWith("/v1/preview"),
     );
-    await mini.getByRole("button", { name: "检查额度与测试范围" }).click();
-    await mini.getByText("使用群「受控测试群」额度").waitFor();
+    await mini.getByRole("button", { name: "预览节点与额度" }).click();
+    await mini.locator(".preview-drawer").waitFor();
     const preview = await (await draftResponse).json();
     const groupID = "-100321";
     start = "launch_cross_device";
@@ -680,6 +659,7 @@ async function verifyQuotaEditing(page) {
     );
     await mini.goto(process.argv[2] + "/mini-app");
     await mini.getByRole("heading", { name: "提交前确认" }).waitFor();
+    await mini.getByText("使用群「受控测试群」额度").waitFor();
     assert.equal(await mini.getByLabel("资源空间").inputValue(), groupID);
     await mini.getByRole("button", { name: "确认并开始测试" }).click();
     await mini.getByRole("heading", { name: "检测报告" }).waitFor();
