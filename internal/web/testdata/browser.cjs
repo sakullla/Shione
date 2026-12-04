@@ -397,6 +397,129 @@ async function verifyControlHeights(page, expected) {
   assert(Math.max(...values) - Math.min(...values) <= 1, JSON.stringify(heights));
   if (expected) assert(Math.abs(values[0] - expected) <= 1, JSON.stringify(heights));
 }
+// New-test workbench (#new): no duplicate card title, options open by default,
+// a summary in the sticky action bar that follows the configuration, and
+// field-level checks before anything is sent.
+async function verifyWorkbench(page) {
+  const card = page.locator(".launch-card");
+  const bar = card.locator(".launch-action-bar");
+  assert.equal(await card.locator("h2").filter({ hasText: "单页直测工作台" }).count(), 0);
+  assert.equal(await card.locator(".launch-head h2").count(), 0);
+  assert.equal(
+    await card.getByRole("button", { name: "收起自定义条件" }).getAttribute("aria-expanded"),
+    "true",
+  );
+  assert(await page.getByRole("heading", { name: "执行参数与报告排序" }).isVisible());
+  // The back link sits above the page title, not among the actions.
+  const back = page.locator(".page-head .page-back");
+  assert.equal(await back.textContent(), "返回工作台");
+  assert.equal(await back.getAttribute("href"), "#home");
+  assert.equal(await page.locator(".page-head .actions a").count(), 0);
+  // The action bar summary follows item and backend changes immediately.
+  const itemCount = async () => Number((/(\d+) 项检测/.exec(await bar.innerText()) || [])[1]);
+  const before = await itemCount();
+  const itemID = await card.locator('input[name="items"]:checked').first().getAttribute("value");
+  const firstItem = card.locator(`input[name="items"][value="${itemID}"]`);
+  await firstItem.uncheck();
+  assert.equal(await itemCount(), before - 1);
+  await firstItem.check();
+  assert.equal(await itemCount(), before);
+  const remote = page.getByLabel(/未公布目录的远端/);
+  const remoteWas = await remote.isChecked();
+  await remote.setChecked(!remoteWas);
+  assert.equal((await bar.innerText()).includes("未公布目录的远端"), !remoteWas);
+  await remote.setChecked(remoteWas);
+  assert.equal((await bar.innerText()).includes("未公布目录的远端"), remoteWas);
+  assert.match(await bar.innerText(), /原提交顺序|节点名称|延迟升序|下载降序|上传降序|解锁数降序/);
+  // Out-of-range numbers and an empty source stay on the page as field errors:
+  // focused, explained under the field, no task, no toast.
+  let created = 0;
+  const countTasks = (r) => {
+    if (r.method() === "POST" && /\/v1\/(tasks|preview)$/.test(r.url())) created++;
+  };
+  page.on("request", countTasks);
+  const source = page.getByLabel("订阅或节点配置");
+  await source.fill("proxies:\n  - {name: check-node, type: socks5, server: 127.0.0.1, port: 1}");
+  const timeout = page.getByLabel("总超时（秒）");
+  await timeout.fill("999");
+  await page.getByRole("button", { name: "开始测试" }).click();
+  assert.equal(await timeout.getAttribute("aria-invalid"), "true");
+  const describedBy = await timeout.getAttribute("aria-describedby");
+  assert.match(await page.locator("#" + describedBy).innerText(), /5–300/);
+  assert(await timeout.evaluate((n) => n === document.activeElement));
+  await page.getByRole("button", { name: "预览节点与额度" }).click();
+  assert(await timeout.evaluate((n) => n === document.activeElement));
+  await timeout.fill("");
+  assert.equal(await timeout.getAttribute("aria-invalid"), null);
+  await source.fill("");
+  await page.getByRole("button", { name: "开始测试" }).click();
+  assert.equal(await source.getAttribute("aria-invalid"), "true");
+  await card.locator(".field-error").filter({ hasText: "请添加订阅" }).waitFor();
+  assert(await source.evaluate((n) => n === document.activeElement));
+  await page.waitForTimeout(200);
+  page.off("request", countTasks);
+  assert.equal(created, 0);
+  assert.equal(await page.locator("#notice").isVisible(), false);
+  assert.equal(await card.locator(".diag-card").count(), 0);
+  // With the options open and scrolled to their end, start stays fully in
+  // the viewport, clear of the bottom navigation, and clickable.
+  const size = page.viewportSize();
+  for (const viewport of [
+    { width: 1440, height: 900 },
+    { width: 390, height: 844 },
+  ]) {
+    await page.setViewportSize(viewport);
+    // First the top of the options (the bar's natural place is far below, so
+    // only the sticky position keeps it on screen), then their end.
+    for (const heading of ["检测项目", "保存为快捷方案"])
+      await verifyStartReachable(page, heading, viewport);
+  }
+  await page.setViewportSize(size);
+}
+// Scrolls the heading to the top and checks that the start button is fully
+// visible, above the mobile bottom navigation and the topmost element there.
+async function verifyStartReachable(page, heading, viewport) {
+  await page
+    .getByRole("heading", { name: heading, exact: true })
+    .evaluate((n) => n.scrollIntoView({ block: "start" }));
+  await page.waitForTimeout(100);
+  const start = page.getByRole("button", { name: "开始测试" });
+  const placement = await start.evaluate((b) => {
+    const r = b.getBoundingClientRect();
+    const nav = [...document.querySelectorAll(".sidebar nav")].find((n) => n.getClientRects().length);
+    const navRect = nav?.getBoundingClientRect();
+    const navTop = navRect && navRect.top > innerHeight / 2 ? navRect.top : innerHeight;
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return {
+      inside: r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth,
+      clearOfNav: r.bottom <= navTop,
+      hit: b === hit || b.contains(hit),
+    };
+  });
+  assert.deepEqual(
+    placement,
+    { inside: true, clearOfNav: true, hit: true },
+    JSON.stringify([viewport, heading]),
+  );
+  await start.click({ trial: true });
+}
+// With some backends offline the home page says how many above the quick
+// launch; administrators get a link to manage them.
+async function verifyOfflineBackendHint(page) {
+  const backends = (await (await page.request.get(process.argv[2] + "/v1/backends")).json()).backends;
+  const offline = backends.filter((b) => b.state === "offline").length;
+  assert(offline > 0 && offline < backends.length, JSON.stringify(backends));
+  await page.goto(process.argv[2] + "/#home");
+  const hint = page.locator(".backend-offline-hint");
+  await hint.filter({ hasText: offline + " 个执行后端离线" }).waitFor();
+  assert.equal(await hint.getByRole("link", { name: "管理后端" }).getAttribute("href"), "#admin/backends");
+  // The hint comes before the quick launch card.
+  assert(
+    await hint.evaluate(
+      (n) => !!(n.compareDocumentPosition(document.querySelector(".launch-card")) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ),
+  );
+}
 // Phone layout: touch-size controls with 16px text, and language/theme moved
 // from the top bar into the "More" panel.
 async function verifyMobileBaseline(page) {
@@ -712,11 +835,10 @@ async function verifyQuotaEditing(page) {
 
   // Direct launch refusal names the exhausted backend and resource in place.
   await page.goto(base + "/#new");
-  await page.getByRole("heading", { name: "单页直测工作台" }).waitFor();
+  await page.getByRole("heading", { name: "新建测试" }).waitFor();
   await page
     .getByLabel("订阅或节点配置")
     .fill("proxies:\n  - {name: quota-node, type: socks5, server: 127.0.0.1, port: 1}");
-  await page.getByRole("button", { name: "自定义条件" }).click();
   for (const box of await page.locator('input[name="backends"]').all())
     if (await box.isEnabled()) await box.uncheck();
   await page.getByLabel(/受控执行点/).check();
@@ -786,9 +908,19 @@ async function verifyQuotaEditing(page) {
         });
     };
     await save("desktop");
+    // The home quick launch stays compact: options start collapsed.
+    assert.equal(
+      await page
+        .locator(".launch-card")
+        .getByRole("button", { name: "自定义条件", exact: true })
+        .getAttribute("aria-expanded"),
+      "false",
+    );
+    await page.locator(".launch-card h2").filter({ hasText: "极速直测" }).waitFor();
     await verifyBaselineHelpers(page);
     await page.getByRole("link", { name: "＋ 新建测试" }).click();
-    await page.getByRole("heading", { name: "单页直测工作台" }).waitFor();
+    await page.getByRole("heading", { name: "新建测试" }).waitFor();
+    await verifyWorkbench(page);
     await page.getByLabel("订阅或节点配置").fill("https://example.test/sub");
     assert.equal(
       await page.getByLabel("HTTP(S) 地址用途").inputValue(),
@@ -801,11 +933,8 @@ async function verifyQuotaEditing(page) {
       await page.getByLabel("订阅或节点配置").inputValue(),
       "https://example.test/sub",
     );
-    await page.getByLabel("订阅或节点配置").fill("");
-    await page.getByRole("button", { name: "开始测试" }).click();
-    await page.locator(".diag-card").filter({ hasText: "请添加订阅" }).waitFor();
     await verifyProxyAndDiscard(page, false);
-    await page.getByRole("button", { name: "自定义条件" }).click();
+    // #new keeps its options open, so no toggle click is needed here.
     await verifyControlHeights(page, 38);
     await page.getByLabel(/未公布目录的远端/).check();
     await page.getByLabel(/受控执行点/).check();
@@ -815,6 +944,8 @@ async function verifyQuotaEditing(page) {
     await page.getByLabel("HTTP(S) 地址用途").selectOption("subscription_url");
     await page.getByRole("button", { name: "预览节点与额度" }).click();
     await page.locator(".preview-drawer").waitFor();
+    // The sticky action bar summary picks up the preview's node count.
+    await page.locator(".launch-action-bar").filter({ hasText: "1 个命中节点" }).waitFor();
     await page.getByText("各后端检测能力", { exact: true }).click();
     const matrix = page
       .locator(".preview-drawer details")
@@ -927,6 +1058,7 @@ async function verifyQuotaEditing(page) {
     await page.getByRole("heading", { name: "节点观测" }).waitFor();
     await page.setViewportSize({ width: 1360, height: 850 });
     await verifyAgentOnboarding(page);
+    await verifyOfflineBackendHint(page);
     await verifyQuotaEditing(page);
     await page.setViewportSize({ width: 390, height: 844 });
     await verifySessionExpiry(page);
@@ -951,8 +1083,23 @@ async function verifyQuotaEditing(page) {
           ",ready(){},expand(){},isVersionAtLeast(){return false;}}};",
       }),
     );
+    // Members see the offline-backend count too, but without the admin link.
+    await mini.route(/\/v1\/backends(\?|$)/, async (route) => {
+      const response = await route.fetch();
+      const json = await response.json().catch(() => ({}));
+      const list = json.backends || [];
+      if (!list.some((b) => b.state === "online"))
+        list.push({ id: "ghost-online", name: "演示在线后端", kind: "remote", state: "online" });
+      list.push({ id: "ghost-offline", name: "演示离线后端", kind: "remote", state: "offline" });
+      // Members may have no personal backends (an error); serve a list anyway.
+      await route.fulfill({ status: 200, json: { ...json, backends: list } });
+    });
     await mini.goto(process.argv[2] + "/mini-app");
     await mini.getByRole("heading", { name: "检测工作台" }).waitFor();
+    const memberHint = mini.locator(".backend-offline-hint");
+    await memberHint.filter({ hasText: /\d+ 个执行后端离线/ }).waitFor();
+    assert.equal(await memberHint.getByRole("link").count(), 0);
+    await mini.unroute(/\/v1\/backends(\?|$)/);
     await mini.goto(process.argv[2] + "/mini-app" + new URL(taskURL).search);
     await mini.getByRole("heading", { name: "检测报告" }).waitFor();
     await mini
@@ -965,6 +1112,13 @@ async function verifyQuotaEditing(page) {
     );
     await mini.getByLabel("资源空间").selectOption("-100321");
     await mini.getByRole("heading", { name: "检测工作台" }).waitFor();
+    // The start button is still the page's only Mini App main action.
+    await mini.locator(".launch-card").waitFor();
+    assert.equal(await mini.locator("#content [data-main]").count(), 1);
+    assert.equal(
+      await mini.locator("#content [data-main]").innerText(),
+      "开始测试",
+    );
     await mini
       .getByLabel("订阅或节点配置")
       .fill(
@@ -1058,7 +1212,7 @@ async function verifyQuotaEditing(page) {
     assert.deepEqual(comparison, ["2 ms", "节点无法唯一匹配"]);
     await second.close();
     console.log(
-      "PASS independent Chrome desktop/mobile: login, ui baseline helpers, control heights, dialog focus trap, offline banner, unsaved-change guard, session expiry return, mobile touch sizes and More-panel preferences, task preview and confirm, rule, completed report, usage, account, management, history, reverse backend onboarding, quota editing and backend quota refusal, logout; signed Mini App fixture, cross-account denial, group billing, zero-value and ambiguous-node report comparisons",
+      "PASS independent Chrome desktop/mobile: login, ui baseline helpers, new-test workbench (sticky action bar, live summary, field-level checks, default-open options), offline backend hint, control heights, dialog focus trap, offline banner, unsaved-change guard, session expiry return, mobile touch sizes and More-panel preferences, task preview and confirm, rule, completed report, usage, account, management, history, reverse backend onboarding, quota editing and backend quota refusal, logout; signed Mini App fixture, cross-account denial, group billing, zero-value and ambiguous-node report comparisons",
     );
   } finally {
     await browser.close();

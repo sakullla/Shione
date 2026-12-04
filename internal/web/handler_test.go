@@ -183,7 +183,7 @@ func TestMinimalistVisualAssets(t *testing.T) {
 			name:      "assets/workspace.css",
 			content:   css,
 			forbidden: []string{"--grad", "--grad-soft", "--bg-tint", "shione.png", ".login-cover", ".hero", "--c-violet", "--c-pink", "max-width: 680px", "background: #0f172a"},
-			required:  []string{`:root[data-theme="dark"]`, "tabular-nums", ".confirm-alerts", ".note > span", "#nav-more.current", "background-color: var(--surface);", ".inline-copy", ".is-selected", ".setup-card", ".admin-tabs", ".admin-groups", ".retention-tile", ".ephemeral-banner", ".modal-dialog", ".launch-card", ".preset-strip", ".report-customizer", ".probe-pack-grid", ".probe-test-result", "--control-h:", "--control-h-sm:", "--space-1:", "--space-6:", "--toast-bg", ".field-error", ".net-status", ".page-back", ".nav-prefs", "/* ---- Page: report ---- */"},
+			required:  []string{`:root[data-theme="dark"]`, "tabular-nums", ".confirm-alerts", ".note > span", "#nav-more.current", "background-color: var(--surface);", ".inline-copy", ".is-selected", ".setup-card", ".admin-tabs", ".admin-groups", ".retention-tile", ".ephemeral-banner", ".modal-dialog", ".launch-card", ".preset-strip", ".report-customizer", ".probe-pack-grid", ".probe-test-result", "--control-h:", "--control-h-sm:", "--space-1:", "--space-6:", "--toast-bg", ".field-error", ".net-status", ".page-back", ".nav-prefs", "/* ---- Page: report ---- */", ".launch-kbd", ".backend-offline-hint", ".launch-head.untitled"},
 		},
 		{
 			name:      "assets/theme.js",
@@ -206,14 +206,14 @@ func TestMinimalistVisualAssets(t *testing.T) {
 		{
 			name:      "assets/wizard.js",
 			content:   wizardJS,
-			forbidden: []string{"categoryColor", "window.confirm"},
-			required:  []string{"export function launchWorkbench(", "/v1/catalog", "direct: true", "/v1/preferences", "include_regex", "exclude_regex", "protocols", "concurrency", "sort_by", "preview-drawer", "diag-card", "isItemEnabledForBackends", "shouldAttachRuleID", "syncRuleMeta", "getEffectiveDefaultID", `"connectivity.http"`, "ruleDefaultInput.checked = true;", "summarizeWarnings", "summarizeRestrictions", "addressKindManual", "confirm-alerts", "ephemeral", "format-hint"},
+			forbidden: []string{"categoryColor", "window.confirm", `t("单页直测工作台")`, `show(e.message || t("无法开始测试，请检查配置。"), true)`, `show(e.message || t("预览失败，请检查输入。"), true)`},
+			required:  []string{"export function launchWorkbench(", "/v1/catalog", "direct: true", "/v1/preferences", "include_regex", "exclude_regex", "protocols", "concurrency", "sort_by", "preview-drawer", "diag-card", "isItemEnabledForBackends", "shouldAttachRuleID", "syncRuleMeta", "getEffectiveDefaultID", `"connectivity.http"`, "ruleDefaultInput.checked = true;", "summarizeWarnings", "summarizeRestrictions", "addressKindManual", "confirm-alerts", "ephemeral", "format-hint", "validateNumbers(root", "checkFields()", "launch-kbd", `let advancedOpen = mode === "new";`, "{ back: [t(\"返回工作台\"), \"home\"] }"},
 		},
 		{
 			name:      "assets/reports.js",
 			content:   reportsJS,
 			forbidden: []string{`class: "hero"`, `class: "ocean"`, "linearGradient", "名称、项目、后端或日期", "window.confirm", "styleState.page_size !== 50", "if (styleState.hide_columns.size > 0)", "savedReport.hide_columns?.length"},
-			required:  []string{"launchWorkbench(", "scrollIntoView", "taskSearchText", "当前无法加载资源用量：", "名称、项目或日期", "ephemeral-banner", "quick-launch", "guide-card", "report-customizer", "hide_columns", `Array.isArray(savedReport.hide_columns)`, `params.set("hide_columns", [...styleState.hide_columns].join(","))`, "mask_ip", "sort_by", "/v1/preferences", "buildTextSummary", "/retest", "effectiveDefaultID"},
+			required:  []string{"launchWorkbench(", "scrollIntoView", "taskSearchText", "当前无法加载资源用量：", "名称、项目或日期", "ephemeral-banner", "quick-launch", "guide-card", "report-customizer", "hide_columns", `Array.isArray(savedReport.hide_columns)`, `params.set("hide_columns", [...styleState.hide_columns].join(","))`, "mask_ip", "sort_by", "/v1/preferences", "buildTextSummary", "/retest", "effectiveDefaultID", "backend-offline-hint", "个执行后端离线"},
 		},
 		{
 			name:      "assets/settings.js",

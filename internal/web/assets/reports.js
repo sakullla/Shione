@@ -438,6 +438,22 @@ export async function home(signal, { canSave = true } = {}) {
             icon("chevron"),
           ),
         );
+  // Some (not all) backends offline: say how many above the quick launch so a
+  // run is not silently limited; administrators get a shortcut to fix it. With
+  // every backend offline the launch card itself explains and disables start.
+  const offlineCount = bs.filter((b) => b.state === "offline").length;
+  const offlineHint =
+    offlineCount > 0 &&
+    offlineCount < bs.length &&
+    el(
+      "p",
+      { class: "note warn backend-offline-hint", role: "status" },
+      icon("alert"),
+      el("span", {}, t("{0} 个执行后端离线，测试仅使用在线后端。", offlineCount)),
+      state.account?.role === "admin" &&
+        !state.group &&
+        link(t("管理后端"), "admin/backends", "chip-link"),
+    );
   const setupGuide =
     state.account?.role === "admin" &&
     !state.group &&
@@ -470,6 +486,7 @@ export async function home(signal, { canSave = true } = {}) {
   return [
     header,
     setupGuide,
+    offlineHint,
     quickLaunch,
     usage.status === "rejected" &&
       note(t("当前无法加载资源用量：") + usage.reason.message, "warn"),

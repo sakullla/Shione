@@ -47,10 +47,10 @@ async function visit(page, hash, heading) {
   await page.getByRole("heading", { name: heading }).first().waitFor();
 }
 async function preview(page, url) {
-  await visit(page, "new", "单页直测工作台");
+  await visit(page, "new", "新建测试");
   await page.getByLabel("订阅或节点配置").fill(url);
   await page.getByLabel("HTTP(S) 地址用途").selectOption("subscription_url");
-  await page.getByRole("button", { name: "自定义条件" }).click();
+  // #new opens its options by default.
   await page.getByRole("heading", { name: "执行参数与报告排序" }).waitFor();
 }
 async function runTask(page, speed) {
@@ -91,7 +91,7 @@ async function runTask(page, speed) {
     await shot(page, "01b-login-error", false);
     await login(page);
     await shot(page, "02-home-empty");
-    await visit(page, "new", "单页直测工作台");
+    await visit(page, "new", "新建测试");
     await shot(page, "03-new-import");
     await preview(page, sub + "?set=single");
     await shot(page, "04-new-options");
@@ -191,7 +191,7 @@ async function runTask(page, speed) {
     await shot(m, "m01-login", false);
     await login(m);
     await shot(m, "m02-home");
-    await visit(m, "new", "单页直测工作台");
+    await visit(m, "new", "新建测试");
     await shot(m, "m03-new-import");
     await preview(m, sub + "?set=multi");
     await shot(m, "m04-new-options", false);

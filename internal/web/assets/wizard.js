@@ -31,6 +31,9 @@ import {
   tone,
   friendlyMessage,
   retentionLabel,
+  fieldError,
+  clearFieldErrors,
+  validateNumbers,
   t,
   lang,
 } from "./ui.js";
@@ -298,14 +301,20 @@ function sortLabel(sortBy) {
   return found ? t(found[1]) : t("原提交顺序");
 }
 
-function validateRegexClient(pattern, label) {
+function regexError(pattern, label) {
   const s = String(pattern || "").trim();
-  if (!s) return;
+  if (!s) return "";
   try {
     new RegExp(s);
+    return "";
   } catch {
-    throw Error(t("{0}正则表达式语法无效，请检查后重试。", label));
+    return t("{0}正则表达式语法无效，请检查后重试。", label);
   }
+}
+
+function validateRegexClient(pattern, label) {
+  const message = regexError(pattern, label);
+  if (message) throw Error(message);
 }
 
 // launchWorkbench renders the unified single-page direct-launch test console.
@@ -456,7 +465,9 @@ export function launchWorkbench({
 
   let useFileMode = false;
   let addressKindManual = false;
-  let advancedOpen = mode === "new" && !onlineBackends.length;
+  // #new opens the full set of options; the compact home card and saved-rule
+  // runs start collapsed.
+  let advancedOpen = mode === "new";
   let previewData = null;
 
   const root = el("section", { class: "launch-card" });
@@ -1029,9 +1040,19 @@ export function launchWorkbench({
           ),
         cfg.params.concurrency > 0 &&
           el("span", { class: "chip" }, t("并发 {0}", cfg.params.concurrency)),
-        cfg.params.sort_by &&
-          cfg.params.sort_by !== "original" &&
-          el("span", { class: "chip" }, sortLabel(cfg.params.sort_by)),
+        el(
+          "span",
+          { class: "chip", title: t("报告默认排序") },
+          icon("list"),
+          sortLabel(cfg.params.sort_by),
+        ),
+        previewData &&
+          el(
+            "span",
+            { class: "chip " + (previewData.filtered ? "ok" : "bad") },
+            icon("eye"),
+            t("{0} 个命中节点", previewData.filtered || 0),
+          ),
       ].filter(Boolean),
     );
   }
@@ -1340,19 +1361,62 @@ export function launchWorkbench({
       type: "button",
       class: "ghost btn-sm",
       "aria-expanded": String(advancedOpen),
-      onclick: () => {
-        advancedOpen = !advancedOpen;
-        advancedPanel.hidden = !advancedOpen;
-        toggleAdvancedBtn.setAttribute("aria-expanded", String(advancedOpen));
-        toggleAdvancedBtn.replaceChildren(
-          icon("sliders"),
-          advancedOpen ? t("收起自定义条件") : t("自定义条件"),
-        );
-      },
+      onclick: () => setAdvanced(!advancedOpen),
     },
     icon("sliders"),
     advancedOpen ? t("收起自定义条件") : t("自定义条件"),
   );
+  function setAdvanced(open) {
+    advancedOpen = open;
+    advancedPanel.hidden = !open;
+    toggleAdvancedBtn.setAttribute("aria-expanded", String(open));
+    toggleAdvancedBtn.replaceChildren(
+      icon("sliders"),
+      open ? t("收起自定义条件") : t("自定义条件"),
+    );
+  }
+
+  // checkFields runs the client-side checks before preview/start: number
+  // ranges, an empty source, regex syntax and the per-node limit pair. Errors
+  // are shown next to their fields (no toast) and the first one is focused,
+  // opening the advanced options if it lives there. Returns true when valid.
+  function checkFields() {
+    clearFieldErrors(root);
+    const bad = [];
+    const firstNumber = validateNumbers(root, { focus: false });
+    if (firstNumber) bad.push(firstNumber);
+    if (useFileMode) {
+      const upload = file.files?.[0];
+      if (!upload)
+        bad.push(fieldError(file, t("请添加订阅、分享链接或节点配置。")));
+      else if (upload.size > 16 * 1024 * 1024)
+        bad.push(fieldError(file, t("文件过大，请使用 16 MiB 以内的文件。")));
+    } else if (!source.value.trim()) {
+      bad.push(fieldError(source, t("请添加订阅、分享链接或节点配置。")));
+    }
+    for (const [box, label] of [
+      [includeRegexInput, t("包含")],
+      [excludeRegexInput, t("排除")],
+    ]) {
+      const message = regexError(box.value, label);
+      if (message) bad.push(fieldError(box, message));
+    }
+    const dl = limitValueFromString(limitDownInput.value);
+    const ul = limitValueFromString(limitUpInput.value);
+    if ((dl !== undefined) !== (ul !== undefined)) {
+      const missing = dl === undefined ? limitDownInput : limitUpInput;
+      if (!missing.hasAttribute("aria-invalid"))
+        bad.push(fieldError(missing, t("请同时填写两个方向的上限，禁用的方向填 0。")));
+    }
+    if (!bad.length) return true;
+    const first = bad.reduce((a, b) =>
+      a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_PRECEDING ? b : a,
+    );
+    if (!advancedOpen && advancedPanel.contains(first)) setAdvanced(true);
+    first.focus({ preventScroll: true });
+    first.scrollIntoView({ block: "center" });
+    return false;
+  }
 
   async function readInputPayload() {
     const upload = useFileMode ? file.files?.[0] : null;
@@ -1525,17 +1589,7 @@ export function launchWorkbench({
 
     if (!advancedOpen) {
       fixes.push(
-        btn(
-          t("展开调整条件"),
-          () => {
-            advancedOpen = true;
-            advancedPanel.hidden = false;
-            toggleAdvancedBtn.setAttribute("aria-expanded", "true");
-            toggleAdvancedBtn.replaceChildren(icon("sliders"), t("收起自定义条件"));
-          },
-          "ghost btn-sm",
-          "sliders",
-        ),
+        btn(t("展开调整条件"), () => setAdvanced(true), "ghost btn-sm", "sliders"),
       );
     }
 
@@ -1567,6 +1621,7 @@ export function launchWorkbench({
 
   function renderPreviewDrawer(p) {
     previewData = p;
+    renderSummary();
     const est = p.estimate || {};
     const remain = p.usage?.remaining || {};
     const quotaFmt = (v) => (v === -1 ? t("不限") : (v ?? t("未知")));
@@ -1605,8 +1660,8 @@ export function launchWorkbench({
             state.launch = null;
             openBookmark("report", res.report_number);
           } catch (e) {
-            renderDiagnostics(e);
-            show(e.message || t("操作失败，请稍后重试。"), true);
+            // The diagnostics card (role=alert) explains the refusal; no toast.
+            if (e.name !== "AbortError") renderDiagnostics(e);
           } finally {
             if (confirmDraftBtn.isConnected) {
               confirmDraftBtn.removeAttribute("aria-busy");
@@ -1645,6 +1700,7 @@ export function launchWorkbench({
               () => {
                 previewData = null;
                 previewHost.replaceChildren();
+                renderSummary();
               },
               "ghost btn-sm",
               "close",
@@ -1807,6 +1863,7 @@ export function launchWorkbench({
   async function runDirectLaunch() {
     if (startBtn.disabled) return;
     diagHost.replaceChildren();
+    if (!checkFields()) return;
     startBtn.disabled = true;
     startBtn.setAttribute("aria-busy", "true");
     try {
@@ -1833,10 +1890,8 @@ export function launchWorkbench({
       state.launch = null;
       openBookmark("report", result.report_number);
     } catch (e) {
-      if (e.name !== "AbortError") {
-        renderDiagnostics(e);
-        show(e.message || t("无法开始测试，请检查配置。"), true);
-      }
+      // Server refusals land in the diagnostics card (role=alert); no toast.
+      if (e.name !== "AbortError") renderDiagnostics(e);
     } finally {
       if (startBtn.isConnected) {
         startBtn.removeAttribute("aria-busy");
@@ -1846,22 +1901,29 @@ export function launchWorkbench({
   }
   startBtn.addEventListener("click", runDirectLaunch);
 
-  const previewBtn = btn(
+  const previewBtn = el(
+    "button",
+    { type: "button", class: "secondary", disabled: !onlineBackends.length },
+    icon("eye"),
     t("预览节点与额度"),
-    async () => {
-      try {
-        await runPreview();
-      } catch (e) {
-        if (e.name !== "AbortError") {
-          renderDiagnostics(e);
-          show(e.message || t("预览失败，请检查输入。"), true);
-        }
-      }
-    },
-    "secondary",
-    "eye",
   );
-  if (!onlineBackends.length) previewBtn.disabled = true;
+  previewBtn.addEventListener("click", async () => {
+    if (previewBtn.disabled) return;
+    diagHost.replaceChildren();
+    if (!checkFields()) return;
+    previewBtn.disabled = true;
+    previewBtn.setAttribute("aria-busy", "true");
+    try {
+      await runPreview();
+    } catch (e) {
+      if (e.name !== "AbortError") renderDiagnostics(e);
+    } finally {
+      if (previewBtn.isConnected) {
+        previewBtn.removeAttribute("aria-busy");
+        previewBtn.disabled = !onlineBackends.length;
+      }
+    }
+  });
 
   // Support Ctrl/Cmd+Enter inside textarea to trigger 1-click direct launch
   source.addEventListener("keydown", (e) => {
@@ -1874,24 +1936,32 @@ export function launchWorkbench({
   // Sync initial controls & summary
   pushConfigToControls();
 
+  // #new already says "新建测试" in the page heading, so its card has no
+  // title of its own.
+  const cardTitle = rule
+    ? t("按方案测试 · {0}", rule.name)
+    : mode === "home"
+      ? t("极速直测")
+      : "";
+  // Keyboard shortcut hint; hidden on touch screens and in the Mini App.
+  const kbdHint = el(
+    "span",
+    { class: "launch-kbd", title: t("在输入框中按 Ctrl/⌘ + Enter 直接开始测试") },
+    el("kbd", {}, "Ctrl/⌘"),
+    "+",
+    el("kbd", {}, "Enter"),
+  );
+
   root.append(
     ...[
       el(
         "div",
-        { class: "launch-head" },
+        { class: "launch-head" + (cardTitle ? "" : " untitled") },
         el(
           "div",
           { class: "launch-head-title" },
-          icon("zap", "icon section-icon"),
-          el(
-            "h2",
-            {},
-            rule
-              ? t("按方案测试 · {0}", rule.name)
-              : mode === "home"
-                ? t("极速直测")
-                : t("单页直测工作台"),
-          ),
+          cardTitle && icon("zap", "icon section-icon"),
+          cardTitle && el("h2", {}, cardTitle),
           headerRuleChip,
         ),
         el(
@@ -1915,15 +1985,25 @@ export function launchWorkbench({
       el(
         "div",
         { class: "launch-summary-bar" },
-        summaryChips,
+        el(
+          "span",
+          { class: "muted" },
+          t("检测项目、执行后端、节点筛选与执行参数"),
+        ),
         toggleAdvancedBtn,
       ),
+      diagHost,
+      previewHost,
+      advancedPanel,
+      // The action bar closes the card and sticks to the bottom of the
+      // viewport (above the mobile bottom navigation) while the card scrolls.
       el(
         "div",
         { class: "launch-action-bar" },
         el(
           "div",
           { class: "launch-action-left" },
+          summaryChips,
           globalZeroRetention
             ? el("span", { class: "chip warn" }, icon("shield"), t("全局零存留"))
             : ephemeralBox,
@@ -1931,13 +2011,11 @@ export function launchWorkbench({
         el(
           "div",
           { class: "launch-action-right" },
+          kbdHint,
           previewBtn,
           startBtn,
         ),
       ),
-      diagHost,
-      previewHost,
-      advancedPanel,
     ].filter(Boolean),
   );
 
@@ -1981,7 +2059,7 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
         groupLabel(groupID),
         state.launch && el("span", { class: "chip" }, icon("telegram"), "Telegram"),
       ],
-      link(t("返回工作台"), "home", "ghost", "back"),
+      { back: [t("返回工作台"), "home"] },
     ),
     launchWorkbench({
       mode: rule ? "rule" : "new",
