@@ -26,9 +26,10 @@
     <h2 data-i18n="登录汐音">登录汐音</h2>
     <p class="muted" data-i18n="输入管理员或成员账号，进入节点测试工作台。">输入管理员或成员账号，进入节点测试工作台。</p>
    </div>
-   <form id="login-form">
-    <label><span data-i18n="账号">账号</span><input name="username" autocomplete="username" autocapitalize="off" spellcheck="false" required></label>
-    <div class="password-field"><label><span data-i18n="密码">密码</span><input type="password" name="password" autocomplete="current-password" required></label><button type="button" class="password-toggle" id="password-toggle" aria-pressed="false" data-i18n="显示">显示</button></div>
+   <p id="login-hint" class="login-hint" role="status"></p>
+   <form id="login-form" aria-describedby="login-error">
+    <label><span data-i18n="账号">账号</span><input name="username" autocomplete="username" autocapitalize="off" spellcheck="false" required aria-describedby="login-error"></label>
+    <div class="password-field"><label><span data-i18n="密码">密码</span><input type="password" name="password" autocomplete="current-password" required aria-describedby="login-error"></label><button type="button" class="password-toggle" id="password-toggle" aria-pressed="false" data-i18n="显示">显示</button></div>
     <button type="submit" class="primary" data-i18n="登录">登录</button>
    </form>
    <p id="login-error" role="alert"></p>
@@ -45,6 +46,7 @@
  <div class="right">
   <header class="topbar"><div><span class="mobile-brand"><img class="brand-mark" src="/assets/mark.svg" alt="" width="22" height="22"><span>Shione</span></span><nav class="crumbs" aria-label="当前位置" data-i18n-label="当前位置"><span data-i18n="汐音">汐音</span><span class="sep" aria-hidden="true">/</span><span id="crumb" aria-current="page"></span></nav></div>
    <div class="topbar-actions"><a id="retention-pill" class="retention-pill" href="#admin/retention" hidden></a><button type="button" class="ghost btn-sm lang-toggle">EN</button><button type="button" class="icon-button theme-toggle"></button><label class="scope"><span data-i18n="资源空间">资源空间</span><select id="scope" aria-label="资源空间" data-i18n-label="资源空间"></select></label></div></header>
+  <div id="net-status" class="net-status" role="status"></div>
   <main id="content" tabindex="-1"></main>
  </div>
 </div>

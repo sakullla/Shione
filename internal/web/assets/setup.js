@@ -76,14 +76,19 @@ export function renderSetupWizard(container, setupInfo, onComplete) {
             "aria-current": idx === step ? "step" : null,
           },
           el("span", { "aria-hidden": "true" }, idx < step ? "✓" : idx + 1),
-          el("em", { class: "step-label", style: "font-style:normal" }, label),
+          el("em", { class: "step-label" }, label),
         ),
       ),
     );
   }
 
   function paint() {
-    const errBox = el("p", { class: "error-text", role: "alert", hidden: true });
+    const errBox = el("p", {
+      id: "setup-error",
+      class: "error-text",
+      role: "alert",
+      hidden: true,
+    });
     const showErr = (msg) => {
       errBox.textContent = msg;
       errBox.hidden = !msg;
@@ -141,11 +146,13 @@ export function renderSetupWizard(container, setupInfo, onComplete) {
         {
           type: "button",
           class: "password-toggle",
+          "aria-pressed": "false",
           onclick: () => {
             const visible = pwInput.type === "password";
             pwInput.type = visible ? "text" : "password";
             pwConfirm.type = visible ? "text" : "password";
             toggleBtn.textContent = visible ? t("隐藏") : t("显示");
+            toggleBtn.setAttribute("aria-pressed", String(visible));
           },
         },
         t("显示"),
@@ -155,6 +162,7 @@ export function renderSetupWizard(container, setupInfo, onComplete) {
         "form",
         {
           class: "flow",
+          "aria-describedby": "setup-error",
           onsubmit: (e) => {
             e.preventDefault();
             showErr("");
@@ -335,6 +343,7 @@ export function renderSetupWizard(container, setupInfo, onComplete) {
         "form",
         {
           class: "flow",
+          "aria-describedby": "setup-error",
           onsubmit: async (e) => {
             e.preventDefault();
             showErr("");
@@ -426,7 +435,7 @@ export function renderSetupWizard(container, setupInfo, onComplete) {
                   cb,
                   el(
                     "div",
-                    { class: "flow", style: "gap:2px" },
+                    { class: "setup-probe-copy" },
                     el("strong", {}, pack.name),
                     el("small", { class: "muted" }, t("{0} 项服务", (pack.probes || []).length)),
                   ),

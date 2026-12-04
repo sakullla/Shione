@@ -177,13 +177,13 @@ func TestMinimalistVisualAssets(t *testing.T) {
 			name:      "index.html",
 			content:   html,
 			forbidden: []string{"login-cover", "cover-tags", `class="ocean"`, "shione.png"},
-			required:  []string{`id="login-form"`, `id="setup"`, `id="retention-pill"`, `id="content"`, "lang-toggle", "theme-toggle"},
+			required:  []string{`id="login-form"`, `id="setup"`, `id="retention-pill"`, `id="content"`, "lang-toggle", "theme-toggle", `id="net-status"`, `id="login-hint"`, `aria-describedby="login-error"`},
 		},
 		{
 			name:      "assets/workspace.css",
 			content:   css,
-			forbidden: []string{"--grad", "--grad-soft", "--bg-tint", "shione.png", ".login-cover", ".hero", "--c-violet", "--c-pink"},
-			required:  []string{`:root[data-theme="dark"]`, "tabular-nums", ".confirm-alerts", ".note > span", "#nav-more.current", "background-color: var(--surface);", ".inline-copy", ".is-selected", ".setup-card", ".admin-tabs", ".admin-groups", ".retention-tile", ".ephemeral-banner", ".modal-dialog", ".launch-card", ".preset-strip", ".report-customizer", ".probe-pack-grid", ".probe-test-result"},
+			forbidden: []string{"--grad", "--grad-soft", "--bg-tint", "shione.png", ".login-cover", ".hero", "--c-violet", "--c-pink", "max-width: 680px", "background: #0f172a"},
+			required:  []string{`:root[data-theme="dark"]`, "tabular-nums", ".confirm-alerts", ".note > span", "#nav-more.current", "background-color: var(--surface);", ".inline-copy", ".is-selected", ".setup-card", ".admin-tabs", ".admin-groups", ".retention-tile", ".ephemeral-banner", ".modal-dialog", ".launch-card", ".preset-strip", ".report-customizer", ".probe-pack-grid", ".probe-test-result", "--control-h:", "--control-h-sm:", "--space-1:", "--space-6:", "--toast-bg", ".field-error", ".net-status", ".page-back", ".nav-prefs", "/* ---- Page: report ---- */"},
 		},
 		{
 			name:      "assets/theme.js",
@@ -195,13 +195,13 @@ func TestMinimalistVisualAssets(t *testing.T) {
 			name:      "assets/app.js",
 			content:   appJS,
 			forbidden: []string{"navColors", "waves(", ".ocean", "window.confirm"},
-			required:  []string{`id: "nav-more"`, "MainButton", "BackButton", "/v1/setup/status", "/v1/system/info"},
+			required:  []string{`id: "nav-more"`, "MainButton", "BackButton", "/v1/setup/status", "/v1/system/info", "beforeunload", `"offline"`, "confirmLeave(", "nav-prefs", "skeleton(skeletonKind[path])"},
 		},
 		{
 			name:      "assets/ui.js",
 			content:   uiJS,
 			forbidden: []string{"function waves(", "window.confirm"},
-			required:  []string{"export function friendlyMessage(", "export async function copyText(", "export function confirmDialog(", "export function retentionLabel(", "content_unparsable", "no (?:valid|usable) nodes", "max_concurrency", "max_seconds", "d.requested_seconds ?? d.requested", "single_timeout_seconds:"},
+			required:  []string{"export function friendlyMessage(", "export async function copyText(", "export function confirmDialog(", "export function retentionLabel(", "content_unparsable", "no (?:valid|usable) nodes", "max_concurrency", "max_seconds", "d.requested_seconds ?? d.requested", "single_timeout_seconds:", "export function fieldError(", "export function clearFieldErrors(", "export function validateNumbers(", "export async function confirmLeave(", "dirtyGuard", `reconciling: "核对中"`, ".inert = true"},
 		},
 		{
 			name:      "assets/wizard.js",
@@ -224,8 +224,8 @@ func TestMinimalistVisualAssets(t *testing.T) {
 		{
 			name:      "assets/setup.js",
 			content:   setupJS,
-			forbidden: []string{"window.confirm"},
-			required:  []string{"/v1/setup/complete", "preset-card", "retention-tile", "probe_preset_packs", "probe_preset_ids"},
+			forbidden: []string{"window.confirm", "style:"},
+			required:  []string{"/v1/setup/complete", "preset-card", "retention-tile", "probe_preset_packs", "probe_preset_ids", `"aria-pressed"`, `"aria-describedby": "setup-error"`},
 		},
 	} {
 		for _, bad := range tc.forbidden {
@@ -287,7 +287,7 @@ func TestWorkspaceInBrowser(t *testing.T) {
 	defer subscription.Close()
 	s := httptest.NewServer(NewHandler(ctrl, botToken, control.NewServer(ctrl, nil).Handler()))
 	defer s.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", "testdata/browser.cjs", s.URL, core)
 	cmd.Env = append(os.Environ(), "TIDEECHO_FIXTURE_TOKEN="+botToken, "TIDEECHO_FIXTURE_SUB="+subscription.URL)

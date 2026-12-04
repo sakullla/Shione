@@ -217,13 +217,35 @@ export const btn = (text, fn, kind = "secondary", iconName) =>
   );
 export const link = (label, hash, kind = "secondary", iconName) =>
   el("a", { href: "#" + hash, class: kind }, iconName && icon(iconName), label);
-export const head = (title, sub, ...actions) =>
-  el(
+const plainObject = (v) =>
+  v !== null &&
+  typeof v === "object" &&
+  !(v instanceof Node) &&
+  !Array.isArray(v);
+// head(title, sub, [options], ...actions). options.back = [label, target]
+// renders a small back link above the title; target is a route ("history")
+// or a ready-made href starting with "#" or "?". Actions stay business-only.
+export const head = (title, sub, ...actions) => {
+  const opts = plainObject(actions[0]) ? actions.shift() : {};
+  let back = null;
+  if (Array.isArray(opts.back) && opts.back[0]) {
+    const [label, target = "home"] = opts.back;
+    const href = /^[#?]/.test(target) ? target : "#" + target;
+    back = el("a", { class: "page-back", href }, icon("back"), label);
+  }
+  return el(
     "div",
     { class: "page-head" },
-    el("div", {}, el("h1", {}, title), sub && el("p", { class: "muted" }, sub)),
+    el(
+      "div",
+      {},
+      back,
+      el("h1", {}, title),
+      sub && el("p", { class: "muted" }, sub),
+    ),
     el("div", { class: "actions" }, actions),
   );
+};
 export const panel = (title, ...nodes) =>
   el("section", { class: "panel" }, title && el("h2", {}, title), nodes);
 // sectionHead renders a clean panel heading with optional monochrome icon, description and actions.
@@ -239,14 +261,126 @@ export const sectionHead = (title, desc, ...actions) => {
 };
 export const fold = (label, ...nodes) =>
   el("details", { class: "fold-card" }, el("summary", {}, label), nodes);
-export function skeleton() {
+// skeleton(kind) is the placeholder shown while a page loads: "list"
+// (history, rules), "report" (stats + large card), "form" (settings) or the
+// default dashboard shape.
+export function skeleton(kind = "") {
+  const repeat = (n, make) => Array.from({ length: n }, make);
+  const title = el("i", { class: "sk-title" });
+  const stats = el("div", { class: "sk-row" }, repeat(4, () => el("i")));
+  let body;
+  if (kind === "list")
+    body = [
+      el("i", { class: "sk-bar" }),
+      el("div", { class: "sk-list" }, repeat(6, () => el("i"))),
+    ];
+  else if (kind === "report")
+    body = [stats, el("i", { class: "sk-card tall" }), el("i", { class: "sk-card" })];
+  else if (kind === "form")
+    body = [
+      el("div", { class: "sk-form" }, repeat(6, () => el("i"))),
+      el("i", { class: "sk-card" }),
+    ];
+  else body = [stats, el("i", { class: "sk-card" })];
   return el(
     "div",
-    { class: "skeleton", "aria-hidden": "true" },
-    el("i", { class: "sk-title" }),
-    el("div", { class: "sk-row" }, el("i"), el("i"), el("i"), el("i")),
-    el("i", { class: "sk-card" }),
+    {
+      class: "skeleton" + (kind ? " sk-" + kind + "-page" : ""),
+      "aria-hidden": "true",
+    },
+    title,
+    body,
   );
+}
+// ---- field-level validation ------------------------------------------------
+let fieldErrorSeq = 0;
+const describedBy = (control) =>
+  (control.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean);
+// fieldError(control, message) marks control invalid and shows message right
+// under it (linked through aria-describedby). An empty message clears it. The
+// error clears itself once the user edits the field. Returns the control.
+export function fieldError(control, message) {
+  if (!control) return control;
+  const old = control.fieldErrorNode;
+  if (old) {
+    old.remove();
+    const ids = describedBy(control).filter((id) => id !== old.id);
+    if (ids.length) control.setAttribute("aria-describedby", ids.join(" "));
+    else control.removeAttribute("aria-describedby");
+    control.fieldErrorNode = null;
+  }
+  if (!message) {
+    control.removeAttribute("aria-invalid");
+    return control;
+  }
+  const note = el(
+    "small",
+    { class: "field-error", id: "field-error-" + ++fieldErrorSeq },
+    icon("alert"),
+    el("span", {}, message),
+  );
+  control.fieldErrorNode = note;
+  control.setAttribute("aria-invalid", "true");
+  control.setAttribute("aria-describedby", [...describedBy(control), note.id].join(" "));
+  control.after(note);
+  if (!control.fieldErrorListener) {
+    control.fieldErrorListener = () => fieldError(control, "");
+    control.addEventListener("input", control.fieldErrorListener);
+    control.addEventListener("change", control.fieldErrorListener);
+  }
+  return control;
+}
+// clearFieldErrors(root) removes every field-level error inside root.
+export function clearFieldErrors(root = document) {
+  for (const c of root.querySelectorAll('[aria-invalid="true"]')) fieldError(c, "");
+  for (const n of root.querySelectorAll(".field-error")) n.remove();
+}
+const numberText = (n) => String(Number(n));
+// validateNumbers(root) checks the enabled inputs in root against their
+// required/min/max/step attributes, shows a field-level error on each invalid
+// one and returns the first (focused and scrolled into view unless
+// {focus:false}), or null when everything is valid.
+export function validateNumbers(root, { focus = true } = {}) {
+  let first = null;
+  const controls = root.querySelectorAll(
+    'input[type="number"], input[required], textarea[required], select[required]',
+  );
+  for (const c of controls) {
+    if (c.disabled || c.type === "checkbox" || c.type === "radio" || c.type === "file")
+      continue;
+    const raw = String(c.value ?? "").trim();
+    let message = "";
+    if (!raw) {
+      if (c.required) message = t("请填写此项。");
+      else if (c.type === "number" && c.validity?.badInput) message = t("请输入数字。");
+    } else if (c.type === "number") {
+      const n = Number(raw);
+      const min = c.min === "" ? NaN : Number(c.min);
+      const max = c.max === "" ? NaN : Number(c.max);
+      const step = c.step === "" || c.step === "any" ? NaN : Number(c.step);
+      const range = Number.isFinite(min) && Number.isFinite(max);
+      if (!Number.isFinite(n)) message = t("请输入数字。");
+      else if (
+        (Number.isFinite(min) && n < min) ||
+        (Number.isFinite(max) && n > max)
+      )
+        message = range
+          ? t("请输入 {0}–{1} 之间的数值。", numberText(min), numberText(max))
+          : Number.isFinite(min)
+            ? t("不能小于 {0}。", numberText(min))
+            : t("不能大于 {0}。", numberText(max));
+      else if (Number.isInteger(step) && step > 0 && !Number.isInteger(n))
+        message = t("请输入整数。");
+    }
+    fieldError(c, message);
+    if (message && !first) first = c;
+  }
+  if (first && focus) {
+    first.closest("details:not([open])")?.setAttribute("open", "");
+    first.focus({ preventScroll: true });
+    first.scrollIntoView({ block: "center" });
+  }
+  return first;
 }
 export const field = (title, node, hint) =>
   el("label", {}, title, node, hint && el("small", { class: "hint" }, hint));
@@ -279,12 +413,47 @@ export const split = (v) =>
     .split(/[,，\n]/)
     .map((x) => x.trim())
     .filter(Boolean);
+// ---- unsaved changes ---------------------------------------------------------
+// Forms built by form() carry data-dirty once the user edits them and lose it
+// after a successful submit. The shell asks before navigating away from a page
+// holding such a form. form(handler, { dirtyGuard: false }, ...nodes) opts out
+// (search and filter forms).
+export const unsavedForms = (root = document.getElementById("content")) =>
+  root ? [...root.querySelectorAll("form[data-dirty]")] : [];
+export function clearUnsaved(root) {
+  for (const f of unsavedForms(root)) delete f.dataset.dirty;
+}
+// confirmLeave resolves true when there is nothing unsaved in root or the user
+// chooses to discard it (the forms are then marked clean).
+export async function confirmLeave(root) {
+  if (!unsavedForms(root).length) return true;
+  const ok = await confirmDialog({
+    title: t("有未保存的修改"),
+    message: t("离开后，本页已填写但尚未保存的内容将会丢失。"),
+    confirmText: t("离开"),
+    cancelText: t("留在此页"),
+    danger: true,
+  });
+  if (ok) clearUnsaved(root);
+  return ok;
+}
 export function form(handler, ...nodes) {
+  const opts = plainObject(nodes[0]) ? nodes.shift() : {};
+  const guard = opts.dirtyGuard !== false;
   const issue = el("p", { class: "error-text", role: "alert", hidden: true });
+  const markDirty = (event) => {
+    if (!guard || !event.isTrusted) return;
+    if (event.target?.closest?.("[data-dirty-ignore]")) return;
+    event.currentTarget.dataset.dirty = "true";
+  };
   return el(
     "form",
     {
       class: "flow",
+      "data-guard": guard ? null : "off",
+      oninput: markDirty,
+      onchange: markDirty,
+      onreset: (event) => delete event.currentTarget.dataset.dirty,
       onsubmit: (event) => {
         event.preventDefault();
         const f = event.currentTarget;
@@ -292,6 +461,7 @@ export function form(handler, ...nodes) {
         act(event.submitter, async () => {
           try {
             await handler(new FormData(f), f);
+            delete f.dataset.dirty;
           } catch (error) {
             if (error.name === "AbortError" || !f.isConnected) return;
             issue.textContent = errorText(error);
@@ -371,6 +541,7 @@ const states = {
   canceling: "正在取消",
   cancelling: "正在取消",
   canceled: "已取消",
+  reconciling: "核对中",
   partial: "部分完成",
   completed: "已完成",
   failed: "失败",
@@ -399,6 +570,7 @@ export const tone = (s) =>
             "restricted",
             "canceling",
             "cancelling",
+            "reconciling",
             "degraded",
           ].includes(s)
         ? "warn"
@@ -411,7 +583,7 @@ export const badge = (s) =>
       class:
         "badge " +
         tone(s) +
-        (["pending", "running", "canceling", "cancelling"].includes(s)
+        (["pending", "running", "canceling", "cancelling", "reconciling"].includes(s)
           ? " live"
           : ""),
     },
@@ -783,6 +955,25 @@ export function retentionLabel(days) {
   if (Number.isFinite(days) && days > 0) return t("保留 {0} 天", days);
   return t("保留 {0} 天", 7);
 }
+// The element that last received focus or a click: a button that act() has
+// already disabled no longer reports as document.activeElement, yet focus
+// should still return to it when a dialog it opened closes.
+let lastTrigger = null;
+for (const type of ["focusin", "pointerdown"])
+  document.addEventListener(
+    type,
+    (e) => {
+      const n = e.target?.closest?.("button, a[href], input, select, textarea, summary, [tabindex]");
+      if (n && !n.closest(".modal-backdrop")) lastTrigger = n;
+    },
+    true,
+  );
+const focusables = (root) =>
+  [
+    ...root.querySelectorAll(
+      'button, a[href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])',
+    ),
+  ].filter((n) => !n.disabled && n.getClientRects().length);
 export function confirmDialog({
   title,
   message,
@@ -791,22 +982,57 @@ export function confirmDialog({
   danger = false,
 } = {}) {
   return new Promise((resolve) => {
-    const prevFocus = document.activeElement;
+    const active = document.activeElement;
+    const prevFocus =
+      active && active !== document.body && active !== document.documentElement
+        ? active
+        : lastTrigger;
+    // Everything behind the dialog becomes inert: no focus, clicks or reading.
+    const inerted = [];
     let settled = false;
+    const restoreFocus = () => {
+      if (!prevFocus?.isConnected || typeof prevFocus.focus !== "function") return;
+      prevFocus.focus();
+      // act() re-enables the triggering button right after the dialog
+      // resolves; retry once it can take focus again.
+      if (document.activeElement !== prevFocus)
+        setTimeout(() => {
+          if (
+            prevFocus.isConnected &&
+            !document.querySelector(".modal-backdrop") &&
+            [document.body, document.documentElement, null].includes(document.activeElement)
+          )
+            prevFocus.focus();
+        }, 0);
+    };
     const finish = (ok) => {
       if (settled) return;
       settled = true;
-      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, true);
+      for (const n of inerted) n.inert = false;
       backdrop.remove();
-      if (prevFocus && typeof prevFocus.focus === "function" && prevFocus.isConnected) {
-        prevFocus.focus();
-      }
+      restoreFocus();
       resolve(ok);
     };
     const onKey = (e) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         finish(false);
+      } else if (e.key === "Tab") {
+        // Keep Tab and Shift+Tab cycling inside the dialog.
+        const items = focusables(dialog);
+        if (!items.length) return;
+        const first = items[0],
+          last = items[items.length - 1];
+        const inside = dialog.contains(document.activeElement);
+        if (e.shiftKey && (!inside || document.activeElement === first)) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && (!inside || document.activeElement === last)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     const cancelBtn = el(
@@ -846,8 +1072,13 @@ export function confirmDialog({
       { class: "modal-backdrop", onclick: () => finish(false) },
       dialog,
     );
+    for (const n of document.body.children) {
+      if (n.inert || n.tagName === "SCRIPT" || n.id === "notice") continue;
+      n.inert = true;
+      inerted.push(n);
+    }
     document.body.append(backdrop);
-    document.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, true);
     (danger ? cancelBtn : okBtn).focus();
   });
 }

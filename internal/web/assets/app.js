@@ -17,6 +17,8 @@ import {
   lang,
   haptic,
   confirmDialog,
+  confirmLeave,
+  unsavedForms,
   retentionLabel,
 } from "./ui.js";
 import { home, history, usagePage, rules, detail } from "./reports.js";
@@ -40,7 +42,20 @@ const names = Object.fromEntries(
 );
 let renderController,
   renderedPath = "",
+  // URL of the page currently on screen; a navigation the user declines in
+  // the unsaved-changes prompt restores it.
+  shownURL = location.href,
+  renderFailed = false,
   canManageGroup = false;
+// Placeholder shape per destination while its data loads.
+const skeletonKind = {
+  history: "list",
+  rules: "list",
+  task: "report",
+  usage: "report",
+  account: "form",
+  admin: "form",
+};
 const mini = document.documentElement.dataset.mini === "true";
 const bridge = mini ? window.Telegram?.WebApp : null;
 const bookmarkKeys = { task: "report", draft: "draft", rule: "rule" };
@@ -78,11 +93,24 @@ function paintNav(page) {
       icon(k),
       names[k],
     );
+  // On phones the language and theme switches live at the bottom of "More".
+  const prefs = el(
+    "div",
+    { class: "nav-prefs" },
+    el(
+      "button",
+      { type: "button", class: "lang-toggle", lang: lang === "en" ? "zh-CN" : "en" },
+      icon("globe"),
+      lang === "en" ? "中文" : "English",
+    ),
+    el("button", { type: "button", class: "theme-toggle with-label" }),
+  );
   const extra = el(
     "div",
     { id: "nav-extra" },
     el("p", { class: "nav-label", "aria-hidden": "true" }, t("管理与设置")),
     options.slice(3).map(makeLink),
+    prefs,
   );
   const more = el(
     "button",
@@ -104,6 +132,7 @@ function paintNav(page) {
   if (extra.querySelector('[aria-current="page"]'))
     more.classList.add("current");
   nav.replaceChildren(...options.slice(0, 3).map(makeLink), more, extra);
+  paintThemeButtons();
   $("#crumb").textContent = names[page] || names.home;
   document.title = (names[page] || names.home) + " · " + t("汐音");
   if (bridge?.isVersionAtLeast?.("6.1")) {
@@ -188,12 +217,14 @@ async function render() {
   let id = key;
   if (state.launch && path !== "new" && path !== "draft") state.launch = null;
   paintNav(path);
+  shownURL = location.href;
+  renderFailed = false;
   const target = $("#content");
   target.setAttribute("aria-busy", "true");
   // A new destination shows a placeholder at once; refreshing the same page
   // keeps the current content (and its inputs) until fresh data arrives.
   const where = path + "/" + key + location.search;
-  if (where !== renderedPath) target.replaceChildren(skeleton());
+  if (where !== renderedPath) target.replaceChildren(skeleton(skeletonKind[path]));
   renderedPath = where;
   try {
     let resource, bookmark;
@@ -248,10 +279,12 @@ async function render() {
     }
     if (ac.signal.aborted) return;
     target.replaceChildren(...nodes.filter(Boolean));
+    shownURL = location.href;
     syncMainButton();
   } catch (e) {
     if (!ac.signal.aborted) {
       renderedPath = "";
+      renderFailed = true;
       target.replaceChildren(
         head(names[path]),
         note(e.message, [403, 404].includes(e.status) ? "warn" : "bad"),
@@ -310,7 +343,9 @@ function showSetup(info) {
     await enter();
   });
 }
-function login(reason = "") {
+// login(reason, hint): reason is an error shown under the form; hint is a
+// neutral note above it (e.g. after the session expired).
+function login(reason = "", hint = "") {
   renderController?.abort();
   renderedPath = "";
   state.account = null;
@@ -324,11 +359,18 @@ function login(reason = "") {
   $("#login").hidden = false;
   $("#initial").hidden = true;
   $("#content").replaceChildren();
-  $("#login-error").textContent = reason;
+  setLoginError(reason);
+  $("#login-hint").textContent = hint;
   $("#login-form").reset();
   $('#login-form [name="password"]').type = "password";
   $("#password-toggle").textContent = t("显示");
   $("#password-toggle").setAttribute("aria-pressed", "false");
+}
+function setLoginError(message) {
+  $("#login-error").textContent = message;
+  for (const n of $("#login-form").querySelectorAll("input"))
+    if (message) n.setAttribute("aria-invalid", "true");
+    else n.removeAttribute("aria-invalid");
 }
 async function enter(start = "", miniCSRF = "") {
   const me = await api("/v1/auth/me");
@@ -352,8 +394,10 @@ async function enter(start = "", miniCSRF = "") {
   }
   $("#setup").hidden = true;
   $("#login").hidden = true;
+  $("#login-hint").textContent = "";
   $("#initial").hidden = true;
   $("#workspace").hidden = false;
+  paintNetwork();
   $("#user-name").textContent =
     state.account.name || state.account.username || t("Telegram 用户");
   $("#role-label").textContent =
@@ -365,6 +409,7 @@ async function enter(start = "", miniCSRF = "") {
   await render();
 }
 async function logout() {
+  if (!(await confirmLeave())) return;
   try {
     await post("/v1/auth/logout");
   } catch (e) {
@@ -444,7 +489,7 @@ $("#login-form").addEventListener("submit", async (e) => {
   if (b.disabled) return;
   b.disabled = true;
   b.setAttribute("aria-busy", "true");
-  $("#login-error").textContent = "";
+  setLoginError("");
   try {
     const d = new FormData(f);
     await post("/v1/auth/login", {
@@ -454,8 +499,7 @@ $("#login-form").addEventListener("submit", async (e) => {
     f.reset();
     await enter();
   } catch (err) {
-    $("#login-error").textContent =
-      err.status === 401 ? t("账号或密码不正确。") : err.message;
+    setLoginError(err.status === 401 ? t("账号或密码不正确。") : err.message);
     haptic("error");
     f.querySelector('[name="password"]').select();
   } finally {
@@ -473,6 +517,10 @@ $("#password-toggle").addEventListener("click", (e) => {
 });
 $("#scope").addEventListener("change", async (e) => {
   const id = e.target.value;
+  if (!(await confirmLeave())) {
+    selectGroup();
+    return;
+  }
   if (
     state.launch &&
     id !== (state.launch.group_id || "") &&
@@ -503,6 +551,47 @@ $(".skip").addEventListener("click", (e) => {
   $("#content").focus();
 });
 $("#logout").addEventListener("click", logout);
+// ---- unsaved changes guard ---------------------------------------------------
+// In-app links, hash routes, the browser back button, the space switcher and
+// reloads all ask before discarding edits in a form() marked data-dirty.
+const plainClick = (event) =>
+  !event.defaultPrevented &&
+  !event.button &&
+  !event.metaKey &&
+  !event.ctrlKey &&
+  !event.shiftKey &&
+  !event.altKey;
+document.addEventListener(
+  "click",
+  async (event) => {
+    const a = event.target.closest?.("a[href]");
+    if (!a || !plainClick(event) || a.target === "_blank" || a.hasAttribute("download"))
+      return;
+    if (!state.account || !unsavedForms().length) return;
+    const url = new URL(a.href, location.href);
+    if (url.origin !== location.origin || url.href === location.href) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (await confirmLeave()) a.click();
+  },
+  true,
+);
+// A navigation that already changed the URL (hash route, back button) is
+// rolled back while the prompt is open and resumed only if the user leaves.
+async function mayLeave() {
+  if (!unsavedForms().length || location.href === shownURL) return true;
+  const next = location.href,
+    nextState = window.history.state;
+  window.history.replaceState(window.history.state, "", shownURL);
+  if (!(await confirmLeave())) return false;
+  window.history.replaceState(nextState, "", next);
+  return true;
+}
+window.addEventListener("beforeunload", (event) => {
+  if (!state.account || !unsavedForms().length) return;
+  event.preventDefault();
+  event.returnValue = "";
+});
 $("#content").addEventListener("click", event => {
   const link = event.target.closest("a");
   if (!link || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -513,12 +602,15 @@ $("#content").addEventListener("click", event => {
   window.scrollTo(0,0);
   render();
 });
-window.addEventListener("hashchange", () => {
+window.addEventListener("hashchange", async () => {
+  if (!(await mayLeave())) return;
   window.scrollTo(0, 0);
   render();
 });
-window.addEventListener("popstate", () => {
-  if (!location.hash) render();
+window.addEventListener("popstate", async () => {
+  if (location.hash) return;
+  if (!(await mayLeave())) return;
+  render();
 });
 window.addEventListener("tide-refresh", render);
 window.addEventListener("tide-logout", logout);
@@ -530,7 +622,27 @@ window.addEventListener("tide-expired", () => {
     $("#content").replaceChildren();
     $("#initial").hidden = false;
     $("#initial").textContent = t("会话已失效，请从机器人重新进入。");
-  } else login(t("请重新登录。"));
+  } else
+    // The URL (hash or report bookmark) is kept, so signing in again reopens
+    // the same page.
+    login("", t("会话已失效，请重新登录。登录后将回到刚才的页面。"));
+});
+// ---- connectivity ------------------------------------------------------------
+function paintNetwork() {
+  const banner = $("#net-status");
+  if (!banner) return;
+  if (navigator.onLine === false)
+    banner.replaceChildren(
+      icon("alert"),
+      el("span", {}, t("网络已断开，恢复后将自动重试。")),
+    );
+  else banner.replaceChildren();
+}
+window.addEventListener("offline", paintNetwork);
+window.addEventListener("online", () => {
+  paintNetwork();
+  // Reload a page that failed while offline; working pages keep their state.
+  if (state.account && renderFailed) render();
 });
 window.addEventListener("tide-groups", async () => {
   try {
@@ -572,11 +684,7 @@ function paintTheme() {
   const bottom = native?.bottom || header;
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.content = bg;
-  for (const b of document.querySelectorAll(".theme-toggle")) {
-    b.replaceChildren(icon(dark ? "sun" : "moon"));
-    b.setAttribute("aria-label", dark ? t("切换到浅色") : t("切换到深色"));
-    b.title = b.getAttribute("aria-label");
-  }
+  paintThemeButtons();
   try {
     if (bridge?.isVersionAtLeast?.("6.1")) {
       bridge.setHeaderColor(header);
@@ -590,6 +698,21 @@ function paintTheme() {
     }
     if (bridge?.isVersionAtLeast?.("7.10")) bridge.setBottomBarColor(bottom);
   } catch {}
+}
+function paintThemeButtons() {
+  const dark = root.dataset.theme === "dark";
+  const label = dark ? t("切换到浅色") : t("切换到深色");
+  for (const b of document.querySelectorAll(".theme-toggle")) {
+    if (b.classList.contains("with-label")) {
+      // Text buttons are named by their visible label.
+      b.replaceChildren(icon(dark ? "sun" : "moon"), el("span", {}, label));
+      b.removeAttribute("aria-label");
+      continue;
+    }
+    b.replaceChildren(icon(dark ? "sun" : "moon"));
+    b.setAttribute("aria-label", label);
+    b.title = label;
+  }
 }
 function setTheme(theme, remember = true) {
   root.dataset.theme = theme;
@@ -606,13 +729,15 @@ document.addEventListener("click", (e) => {
     setTheme(root.dataset.theme === "dark" ? "light" : "dark");
   }
   const langBtn = e.target.closest(".lang-toggle");
-  if (langBtn) {
-    try {
-      localStorage.setItem("tide-lang", lang === "en" ? "zh-CN" : "en");
-    } catch {}
-    location.reload();
-  }
+  if (langBtn) switchLanguage();
 });
+async function switchLanguage() {
+  if (!(await confirmLeave())) return;
+  try {
+    localStorage.setItem("tide-lang", lang === "en" ? "zh-CN" : "en");
+  } catch {}
+  location.reload();
+}
 matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", (e) => {
   let saved = null;
   try {

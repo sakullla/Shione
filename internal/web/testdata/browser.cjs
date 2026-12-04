@@ -308,6 +308,205 @@ async function verifyAgentOnboarding(page) {
   await page.getByRole("tab", { name: /报告外观/ }).click();
   await page.getByRole("heading", { name: "PNG 报告默认外观" }).waitFor();
 }
+// Shared building blocks in ui.js: field-level errors, number validation,
+// unsaved-change marking, back link and status names.
+async function verifyBaselineHelpers(page) {
+  const checks = await page.evaluate(async () => {
+    const ui = await import("/assets/ui.js");
+    const box = document.createElement("div");
+    const n = ui.input("timeout", "number", "999", { min: 5, max: 300, step: 1 });
+    const req = ui.input("name", "text", "", { required: true });
+    const free = ui.input("free", "number", "", {});
+    box.append(ui.field("超时", n), ui.field("名称", req), ui.field("自由", free));
+    document.body.append(box);
+    const first = ui.validateNumbers(box, { focus: false });
+    const out = {
+      first: first === n,
+      invalid: [n.getAttribute("aria-invalid"), req.getAttribute("aria-invalid"), free.getAttribute("aria-invalid")],
+      message: box.querySelector(".field-error")?.textContent,
+      described: document.getElementById(n.getAttribute("aria-describedby"))?.textContent,
+    };
+    n.value = "30";
+    req.value = "ok";
+    out.after = ui.validateNumbers(box, { focus: false });
+    out.cleared = box.querySelectorAll(".field-error").length;
+    ui.fieldError(req, "自定义错误");
+    ui.clearFieldErrors(box);
+    out.clearedAll = box.querySelectorAll(".field-error, [aria-invalid]").length;
+    box.remove();
+    const h = ui.head("标题", "", { back: ["返回历史", "history"] }, ui.btn("操作", () => {}));
+    out.back = [h.querySelector(".page-back")?.getAttribute("href"), h.querySelector(".page-back")?.textContent];
+    out.backBeforeTitle = h.firstChild.firstChild.classList.contains("page-back");
+    out.actions = h.querySelector(".actions").textContent;
+    out.state = [ui.statusName("reconciling"), ui.tone("reconciling")];
+    out.skeletons = ["list", "report", "form", ""].map((k) => ui.skeleton(k).className);
+    return out;
+  });
+  assert.equal(checks.first, true);
+  assert.deepEqual(checks.invalid, ["true", "true", null]);
+  assert.match(checks.message, /5–300/);
+  assert.match(checks.described, /5–300/);
+  assert.equal(checks.after, null);
+  assert.equal(checks.cleared, 0);
+  assert.equal(checks.clearedAll, 0);
+  assert.deepEqual(checks.back, ["#history", "返回历史"]);
+  assert.equal(checks.backBeforeTitle, true);
+  assert.equal(checks.actions, "操作");
+  assert.deepEqual(checks.state, ["核对中", "warn"]);
+  assert.deepEqual(checks.skeletons, ["skeleton sk-list-page", "skeleton sk-report-page", "skeleton sk-form-page", "skeleton"]);
+  // form() marks itself dirty on user input and clean after a successful
+  // submit; search-style forms opt out.
+  await page.evaluate(async () => {
+    const ui = await import("/assets/ui.js");
+    const guarded = ui.form(
+      async () => new Promise((r) => setTimeout(r, 50)),
+      ui.field("守卫输入", ui.input("guarded")),
+      ui.submit("保存守卫表单"),
+    );
+    guarded.id = "guard-probe";
+    const open = ui.form(async () => {}, { dirtyGuard: false }, ui.field("筛选输入", ui.input("open")));
+    open.id = "open-probe";
+    document.querySelector("#content").append(guarded, open);
+  });
+  await page.getByLabel("筛选输入").fill("x");
+  assert.equal(await page.locator("#open-probe").getAttribute("data-dirty"), null);
+  await page.getByLabel("守卫输入").fill("x");
+  assert.equal(await page.locator("#guard-probe").getAttribute("data-dirty"), "true");
+  await page.getByRole("button", { name: "保存守卫表单" }).click();
+  await page.locator("#guard-probe:not([data-dirty])").waitFor();
+  await page.evaluate(() => {
+    document.querySelector("#guard-probe").remove();
+    document.querySelector("#open-probe").remove();
+  });
+}
+// Same-row controls share one height (R1); measured in the workbench's
+// execution parameters where a select sits next to number inputs.
+async function verifyControlHeights(page, expected) {
+  const card = page
+    .locator(".launch-section-card")
+    .filter({ has: page.getByRole("heading", { name: "执行参数与报告排序" }) });
+  await card.waitFor();
+  const heights = await card.evaluate((n) =>
+    [...n.querySelectorAll("select, input:not([type=checkbox]):not([type=radio])")]
+      .filter((c) => c.getClientRects().length)
+      .map((c) => [c.tagName, c.getBoundingClientRect().height]),
+  );
+  assert(heights.some(([tag]) => tag === "SELECT"), JSON.stringify(heights));
+  assert(heights.some(([tag]) => tag === "INPUT"), JSON.stringify(heights));
+  const values = heights.map(([, h]) => h);
+  assert(Math.max(...values) - Math.min(...values) <= 1, JSON.stringify(heights));
+  if (expected) assert(Math.abs(values[0] - expected) <= 1, JSON.stringify(heights));
+}
+// Phone layout: touch-size controls with 16px text, and language/theme moved
+// from the top bar into the "More" panel.
+async function verifyMobileBaseline(page) {
+  const metrics = await page.evaluate(() => {
+    const box = (sel) => {
+      const n = [...document.querySelectorAll(sel)].find((x) => x.getClientRects().length);
+      if (!n) return null;
+      return [n.getBoundingClientRect().height, getComputedStyle(n).fontSize];
+    };
+    return {
+      textarea: box('#content textarea[name="source"]'),
+      select: box('#content select[name="address_kind"]'),
+      input: box('#content input[name="concurrency"], #content input[type="text"], #content input[type="number"]'),
+      primary: box("#content button.primary"),
+      scope: box("#scope"),
+    };
+  });
+  assert.equal(metrics.textarea[1], "16px");
+  assert.deepEqual(metrics.select, [44, "16px"]);
+  assert.equal(metrics.primary[0], 44);
+  assert.equal(metrics.scope[1], "16px");
+  if (metrics.input) assert.deepEqual(metrics.input, [44, "16px"]);
+  // The top bar keeps brand, retention icon and space selector only.
+  const topbar = page.locator(".topbar");
+  assert.equal(await topbar.locator(".lang-toggle").isVisible(), false);
+  assert.equal(await topbar.locator(".theme-toggle").isVisible(), false);
+  assert(await topbar.locator(".mobile-brand").isVisible());
+  assert(await page.getByLabel("资源空间").isVisible());
+  await page.getByRole("button", { name: "更多" }).click();
+  const prefs = page.locator("#nav-extra .nav-prefs");
+  await prefs.getByRole("button", { name: "English" }).waitFor();
+  const before = await page.evaluate(() => document.documentElement.dataset.theme);
+  const toggle = prefs.getByRole("button", { name: before === "dark" ? "切换到浅色" : "切换到深色" });
+  await toggle.click();
+  assert.notEqual(await page.evaluate(() => document.documentElement.dataset.theme), before);
+  await prefs.locator(".theme-toggle").click();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), before);
+  await page.keyboard.press("Escape");
+  await prefs.waitFor({ state: "hidden" });
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+}
+// The confirmation dialog traps Tab/Shift+Tab, makes the page behind it
+// inert and returns focus to the button that opened it.
+async function verifyDialogFocus(page) {
+  const trigger = page.getByRole("button", { name: "删除记录" });
+  await trigger.click();
+  const dialog = page.getByRole("alertdialog");
+  await dialog.waitFor();
+  assert.equal(await page.evaluate(() => document.querySelector("#workspace").inert), true);
+  const inside = () => page.evaluate(() => Boolean(document.activeElement?.closest(".modal-dialog")));
+  for (const key of ["Tab", "Tab", "Tab", "Shift+Tab", "Shift+Tab", "Shift+Tab"]) {
+    await page.keyboard.press(key);
+    assert(await inside(), "focus left the dialog after " + key);
+  }
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => document.querySelector("#workspace").inert), false);
+  await page.waitForFunction(() => document.activeElement?.textContent?.trim() === "删除记录");
+  // Canceled: the record is still there.
+  await page.getByRole("heading", { name: "节点观测" }).waitFor();
+}
+// A browser offline event shows a status banner that clears once back online.
+async function verifyOfflineBanner(page) {
+  const banner = page.getByRole("status").filter({ hasText: "网络已断开" });
+  await page.context().setOffline(true);
+  await banner.waitFor();
+  await page.context().setOffline(false);
+  await banner.waitFor({ state: "detached" });
+}
+// Editing a form() and then navigating asks first; staying keeps the URL and
+// the typed value, leaving continues to the destination.
+async function verifyUnsavedGuard(page) {
+  const current = page.getByLabel("当前密码");
+  await current.fill("draft-value");
+  const url = page.url();
+  await openNav(page, "工作台");
+  const dialog = page.getByRole("alertdialog").filter({ hasText: "有未保存的修改" });
+  await dialog.waitFor();
+  await dialog.getByRole("button", { name: "留在此页" }).click();
+  await dialog.waitFor({ state: "detached" });
+  assert.equal(page.url(), url);
+  assert.equal(await current.inputValue(), "draft-value");
+  await page.getByRole("heading", { name: "登录身份" }).waitFor();
+  // A hash route typed or pushed by code is rolled back the same way.
+  await page.evaluate(() => (location.hash = "#usage"));
+  await dialog.waitFor();
+  assert.equal(new URL(page.url()).hash, "#account");
+  await dialog.getByRole("button", { name: "留在此页" }).click();
+  assert.equal(await current.inputValue(), "draft-value");
+  await openNav(page, "管理");
+  await dialog.waitFor();
+  await dialog.getByRole("button", { name: "离开" }).click();
+  await page.getByRole("tab", { name: /账号与群组/ }).waitFor();
+  assert.equal(new URL(page.url()).hash, "#admin");
+}
+// An expired session shows the login page with a note and returns to the same
+// page after signing in again.
+async function verifySessionExpiry(page) {
+  await page.context().clearCookies();
+  await openNav(page, "常用规则");
+  await page.getByRole("heading", { name: "登录汐音" }).waitFor();
+  await page.locator("#login-hint").filter({ hasText: "登录后将回到刚才的页面" }).waitFor();
+  assert.equal(new URL(page.url()).hash, "#rules");
+  await page.getByLabel("账号", { exact: true }).fill("test-admin");
+  await page.getByLabel("密码", { exact: true }).fill("workspace-fixture");
+  await page.locator("#login-form").evaluate((form) => form.requestSubmit());
+  await page.getByRole("heading", { name: "常用规则" }).first().waitFor();
+  assert.equal(new URL(page.url()).hash, "#rules");
+  assert.equal(await page.locator("#login-hint").textContent(), "");
+}
 // Administrators edit quotas in place; forms open with the current values and
 // a backend quota refusal names the backend and the resource.
 async function verifyQuotaEditing(page) {
@@ -477,7 +676,9 @@ async function verifyQuotaEditing(page) {
         });
     };
     await save("desktop");
+    await verifyBaselineHelpers(page);
     await page.getByRole("link", { name: "＋ 新建测试" }).click();
+    await page.getByRole("heading", { name: "单页直测工作台" }).waitFor();
     await page.getByLabel("订阅或节点配置").fill("https://example.test/sub");
     assert.equal(
       await page.getByLabel("HTTP(S) 地址用途").inputValue(),
@@ -495,6 +696,7 @@ async function verifyQuotaEditing(page) {
     await page.locator(".diag-card").filter({ hasText: "请添加订阅" }).waitFor();
     await verifyProxyAndDiscard(page, false);
     await page.getByRole("button", { name: "自定义条件" }).click();
+    await verifyControlHeights(page, 38);
     await page.getByLabel(/未公布目录的远端/).check();
     await page.getByLabel(/受控执行点/).check();
     await page
@@ -544,6 +746,8 @@ async function verifyQuotaEditing(page) {
     assert.match(taskURL, /[?&]report=\d+/);
     assert.equal(new URL(taskURL).hash, "");
     await page.getByRole("link", { name: "下载 JSON" }).waitFor();
+    await verifyDialogFocus(page);
+    await verifyOfflineBanner(page);
     assert(!/task_[0-9a-f]+/.test(await page.locator("#content").innerText()));
     assert(
       !/task_/.test(
@@ -583,6 +787,8 @@ async function verifyQuotaEditing(page) {
       .fill(process.env.TIDEECHO_FIXTURE_SUB + "?flow=rule");
     await page.getByLabel("HTTP(S) 地址用途").selectOption("subscription_url");
     await page.getByRole("button", { name: "自定义条件" }).click();
+    await verifyControlHeights(page, 44);
+    await verifyMobileBaseline(page);
     await page.getByLabel("规则名称").fill("更新后的连通性规则");
     const updated = page.waitForResponse(
       (r) => r.url().includes("/v1/rules/") && r.request().method() === "PUT",
@@ -599,7 +805,7 @@ async function verifyQuotaEditing(page) {
     await page.getByRole("heading", { name: "当期额度" }).waitFor();
     await openNav(page, "账号设置");
     await page.getByRole("heading", { name: "登录身份" }).waitFor();
-    await openNav(page, "管理");
+    await verifyUnsavedGuard(page);
     // Administration opens on its first tab; group allocation is under accounts.
     await page.getByRole("tab", { name: /账号与群组/ }).click();
     await page.getByRole("heading", { name: "群资源分配" }).waitFor();
@@ -612,6 +818,7 @@ async function verifyQuotaEditing(page) {
     await verifyAgentOnboarding(page);
     await verifyQuotaEditing(page);
     await page.setViewportSize({ width: 390, height: 844 });
+    await verifySessionExpiry(page);
     await openNav(page, "账号设置");
     await page.getByRole("button", { name: "退出当前会话" }).click();
     await page.getByRole("heading", { name: "登录汐音" }).waitFor();
@@ -740,7 +947,7 @@ async function verifyQuotaEditing(page) {
     assert.deepEqual(comparison, ["2 ms", "节点无法唯一匹配"]);
     await second.close();
     console.log(
-      "PASS independent Chrome desktop/mobile: login, task preview and confirm, rule, completed report, usage, account, management, history, reverse backend onboarding, quota editing and backend quota refusal, logout; signed Mini App fixture, cross-account denial, group billing, zero-value and ambiguous-node report comparisons",
+      "PASS independent Chrome desktop/mobile: login, ui baseline helpers, control heights, dialog focus trap, offline banner, unsaved-change guard, session expiry return, mobile touch sizes and More-panel preferences, task preview and confirm, rule, completed report, usage, account, management, history, reverse backend onboarding, quota editing and backend quota refusal, logout; signed Mini App fixture, cross-account denial, group billing, zero-value and ambiguous-node report comparisons",
     );
   } finally {
     await browser.close();
