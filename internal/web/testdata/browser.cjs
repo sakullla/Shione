@@ -782,6 +782,145 @@ async function verifyAdminTabNavigation(page) {
   await page.waitForFunction(() => location.hash === "#admin");
   await page.getByRole("tab", { name: /账号与群组/ }).waitFor();
 }
+// Section tabs: the arrow keys move across every section and the tabpanel is
+// labelled by the selected tab; unsaved edits ask before switching; after a
+// switch the panel starts below the top bar and a reload keeps the content.
+async function verifyAdminTabs(page) {
+  const dialog = page.getByRole("alertdialog").filter({ hasText: "有未保存的修改" });
+  const selected = (name) => page.getByRole("tab", { name, selected: true });
+  const hash = () => new URL(page.url()).hash;
+  const tabpanel = page.locator("#content [role=tabpanel]");
+  await page.getByRole("tab", { name: /检测目标/ }).click();
+  await selected(/检测目标/).waitFor();
+  const url = tabpanel.getByLabel("探测 URL");
+  await url.fill("https://example.com/unsaved-target");
+  await page.getByRole("tab", { name: /测速参数/ }).click();
+  await dialog.waitFor();
+  await dialog.getByRole("button", { name: "留在此页" }).click();
+  await dialog.waitFor({ state: "detached" });
+  await selected(/检测目标/).waitFor();
+  assert.equal(await url.inputValue(), "https://example.com/unsaved-target");
+  assert.equal(hash(), "#admin/targets");
+  await page.getByRole("tab", { name: /测速参数/ }).click();
+  await dialog.waitFor();
+  await dialog.getByRole("button", { name: "离开" }).click();
+  await selected(/测速参数/).waitFor();
+  assert.equal(hash(), "#admin/speed");
+  assert(
+    await tabpanel.evaluate((n) => {
+      const top = n.getBoundingClientRect().top;
+      const bar = document.querySelector(".topbar").getBoundingClientRect().bottom;
+      return top >= bar - 1 && top < window.innerHeight;
+    }),
+    "the new section should start below the top bar",
+  );
+  // The rewritten URL is the page on screen: reloading shows no placeholder.
+  const flashed = await page.evaluate(() => {
+    window.dispatchEvent(new Event("tide-refresh"));
+    return !!document.querySelector("#content .skeleton");
+  });
+  assert.equal(flashed, false);
+  await page.waitForFunction(() => document.querySelector("#content").getAttribute("aria-busy") === "false");
+  await selected(/测速参数/).waitFor();
+  // Keyboard: one tab stop, arrows move and select across the groups.
+  assert.equal(await page.locator('#content [role=tab][tabindex="0"]').count(), 1);
+  const linked = () =>
+    page.evaluate(() => {
+      const tab = document.activeElement;
+      const panel = document.getElementById(tab.getAttribute("aria-controls"));
+      return (
+        tab.getAttribute("role") === "tab" &&
+        tab.getAttribute("aria-selected") === "true" &&
+        panel?.getAttribute("role") === "tabpanel" &&
+        panel.getAttribute("aria-labelledby") === tab.id &&
+        tab.tabIndex === 0
+      );
+    });
+  await selected(/测速参数/).focus();
+  await page.keyboard.press("ArrowRight");
+  await selected(/扩展脚本/).waitFor();
+  assert(await linked(), "focused tab should be selected and label the tabpanel");
+  assert.equal(hash(), "#admin/scripts");
+  await page.keyboard.press("ArrowRight");
+  await selected(/报告外观/).waitFor();
+  assert(await linked());
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await selected(/测速参数/).waitFor();
+  assert(await linked());
+  assert.equal(hash(), "#admin/speed");
+}
+// Account settings: four blocks, each with a title, a description and its
+// actions last, aligned to the right edge.
+async function verifyAccountLayout(page) {
+  const blocks = await page.locator("#content .account-section").evaluateAll((nodes) =>
+    nodes.map((n) => {
+      const style = getComputedStyle(n);
+      const box = n.getBoundingClientRect();
+      const right = box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
+      const bottom = box.bottom - parseFloat(style.borderBottomWidth) - parseFloat(style.paddingBottom);
+      const head = n.querySelector(":scope > .section-head");
+      const rows = [...n.querySelectorAll(".panel-actions")].filter((a) => a.getClientRects().length);
+      const row = rows.at(-1)?.getBoundingClientRect();
+      const last = rows.at(-1)?.lastElementChild?.getBoundingClientRect();
+      return {
+        title: head?.querySelector("h2")?.textContent.trim(),
+        desc: Boolean(head?.querySelector("h2 + p")?.textContent.trim()),
+        right: last ? Math.abs(last.right - right) <= 1 : null,
+        bottom: row ? Math.abs(row.bottom - bottom) <= 2 : null,
+      };
+    }),
+  );
+  assert.deepEqual(
+    blocks.map((b) => b.title),
+    ["个人资料", "登录身份", "修改登录密码", "Telegram 绑定"],
+  );
+  for (const b of blocks) {
+    assert(b.desc, b.title + " should have a description");
+    assert.equal(b.right, true, b.title + " actions should end at the right edge");
+    assert.equal(b.bottom, true, b.title + " actions should be the last row");
+  }
+}
+// The confirmation flags a mismatch while typing; a form with field errors
+// sends no request.
+async function verifyPasswordCheck(page) {
+  let posted = 0;
+  const count = (r) => {
+    if (r.method() === "POST" && r.url().endsWith("/v1/auth/password")) posted++;
+  };
+  page.on("request", count);
+  const form = page.locator("#content form").filter({ has: page.locator('[name="confirm_password"]') });
+  const next = form.locator('[name="new_password"]');
+  const confirm = form.locator('[name="confirm_password"]');
+  const mismatch = form.locator(".field-error").filter({ hasText: "两次输入的密码不一致" });
+  await form.locator('[name="current_password"]').fill("workspace-fixture");
+  await next.fill("new-secret-1");
+  await confirm.pressSequentially("new-sec");
+  assert.equal(await confirm.getAttribute("aria-invalid"), null);
+  await confirm.fill("new-secret-2");
+  await mismatch.waitFor();
+  assert.equal(await confirm.getAttribute("aria-invalid"), "true");
+  const describedBy = await confirm.getAttribute("aria-describedby");
+  assert.equal(await mismatch.getAttribute("id"), describedBy);
+  await form.getByRole("button", { name: "更新密码" }).click();
+  await page.waitForFunction(() => document.activeElement?.name === "confirm_password");
+  // Matching again clears the note at once.
+  await confirm.fill("new-secret-1");
+  await mismatch.waitFor({ state: "detached" });
+  assert.equal(await confirm.getAttribute("aria-invalid"), null);
+  // Too short: the new password field carries the error.
+  await next.fill("short");
+  await confirm.fill("short");
+  await form.getByRole("button", { name: "更新密码" }).click();
+  await form.locator(".field-error").filter({ hasText: "密码长度需至少 8 位" }).waitFor();
+  await page.waitForFunction(() => document.activeElement?.name === "new_password");
+  await page.waitForTimeout(300);
+  assert.equal(posted, 0);
+  assert(await form.locator(".error-text").isHidden());
+  page.off("request", count);
+  await next.fill("");
+  await form.evaluate((f) => f.reset());
+}
 // An expired session shows the login page with a note and returns to the same
 // page after signing in again.
 async function verifySessionExpiry(page) {
@@ -893,6 +1032,9 @@ async function verifyReportHeadAndProgress(page, taskURL) {
   await page.goto(taskURL);
   await page.getByRole("heading", { name: "任务进度" }).waitFor();
   assert.equal(await page.locator(".page-head .page-back").getAttribute("href"), "#history");
+  // The breadcrumb and window title name the progress page, then the report.
+  assert.equal(await page.locator("#crumb").textContent(), "任务进度");
+  assert.match(await page.title(), /^任务进度 · /);
   // Not started yet: the waiting explanation and a queued badge.
   await page.getByText("任务已提交，等待执行后端领取…").waitFor();
   await page.locator(".progress-state .badge").filter({ hasText: "排队中" }).waitFor();
@@ -929,6 +1071,8 @@ async function verifyReportHeadAndProgress(page, taskURL) {
   // The real task is finished: the next poll shows the report by itself.
   phase = "done";
   await page.getByRole("heading", { name: "检测报告" }).waitFor();
+  await page.locator("#crumb").filter({ hasText: /^检测报告$/ }).waitFor();
+  assert.match(await page.title(), /^检测报告 · /);
   await page.unroute(linkPattern);
   await page.unroute(statusPattern);
 }
@@ -1288,8 +1432,11 @@ async function verifyQuotaEditing(page) {
     await page.getByRole("heading", { name: "当期额度" }).waitFor();
     await openNav(page, "账号设置");
     await page.getByRole("heading", { name: "登录身份" }).waitFor();
+    await verifyAccountLayout(page);
+    await verifyPasswordCheck(page);
     await verifyUnsavedGuard(page);
     await verifyAdminTabNavigation(page);
+    await verifyAdminTabs(page);
     // Administration opens on its first tab; group allocation is under accounts.
     await page.getByRole("tab", { name: /账号与群组/ }).click();
     await page.getByRole("heading", { name: "群资源分配" }).waitFor();
@@ -1465,7 +1612,7 @@ async function verifyQuotaEditing(page) {
     assert.deepEqual(comparison, ["2 ms", "节点无法唯一匹配"]);
     await second.close();
     console.log(
-      "PASS independent Chrome desktop/mobile: login, first-use guide, ui baseline helpers, new-test workbench (sticky action bar, live summary, field-level checks, default-open options), offline backend hint, control heights, report actions and progress page (counts, elapsed, backend runs, auto report), history delete names and keyboard rows, usage meters (no stacked unlimited, 80% warning, backend cards), dialog focus trap, offline banner, unsaved-change guard, session expiry return, mobile touch sizes and More-panel preferences, task preview and confirm, rule, completed report, usage, account, management, history, reverse backend onboarding, quota editing and backend quota refusal, logout; signed Mini App fixture, cross-account denial, group billing, zero-value and ambiguous-node report comparisons",
+      "PASS independent Chrome desktop/mobile: login, first-use guide, ui baseline helpers, new-test workbench (sticky action bar, live summary, field-level checks, default-open options), offline backend hint, control heights, report actions and progress page (counts, elapsed, backend runs, auto report), history delete names and keyboard rows, usage meters (no stacked unlimited, 80% warning, backend cards), dialog focus trap, offline banner, unsaved-change guard, session expiry return, mobile touch sizes and More-panel preferences, task preview and confirm, rule, completed report, usage, account (block layout, live password check), management (tab keys, tabpanel, guarded switch), task page breadcrumb, history, reverse backend onboarding, quota editing and backend quota refusal, logout; signed Mini App fixture, cross-account denial, group billing, zero-value and ambiguous-node report comparisons",
     );
   } finally {
     await browser.close();

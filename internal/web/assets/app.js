@@ -20,6 +20,7 @@ import {
   confirmLeave,
   unsavedForms,
   retentionLabel,
+  terminal,
 } from "./ui.js";
 import { home, history, usagePage, rules, detail } from "./reports.js";
 import { wizard } from "./wizard.js";
@@ -75,7 +76,19 @@ function parseRoute() {
   } catch {}
   return [Object.hasOwn(names, match[0]) ? match[0] : "home", id];
 }
-function paintNav(page) {
+// The breadcrumb and document title name the page on screen: a task that is
+// still running shows its progress page, a finished one its report.
+const progressName = t("任务进度");
+function pageName(page, resource) {
+  if (page === "task" && resource?.state && !terminal(resource.state))
+    return progressName;
+  return names[page] || names.home;
+}
+function paintTitle(label) {
+  $("#crumb").textContent = label;
+  document.title = label + " · " + t("汐音");
+}
+function paintNav(page, label = pageName(page)) {
   const options = ["home", "new", "history", "rules", "usage", "account"];
   if (state.group ? canManageGroup : state.account.role === "admin")
     options.push("admin");
@@ -136,8 +149,7 @@ function paintNav(page) {
     more.classList.add("current");
   nav.replaceChildren(...options.slice(0, 3).map(makeLink), more, extra);
   paintThemeButtons();
-  $("#crumb").textContent = names[page] || names.home;
-  document.title = (names[page] || names.home) + " · " + t("汐音");
+  paintTitle(label);
   if (bridge?.isVersionAtLeast?.("6.1")) {
     if (page === "home") bridge.BackButton?.hide();
     else bridge.BackButton?.show();
@@ -198,7 +210,7 @@ function writeScope(group, path, bookmark) {
   }
   window.history.replaceState(bookmark ? window.history.state : null, "", url);
 }
-async function restoreScope(group, page, signal, bookmark) {
+async function restoreScope(group, page, signal, bookmark, label) {
   if (group && !state.groups.some((g) => g.id === group))
     throw Error(t("此账号没有对应群空间的访问权限。"));
   if (state.group !== group) {
@@ -209,7 +221,7 @@ async function restoreScope(group, page, signal, bookmark) {
     if (signal.aborted) return;
   }
   writeScope(group, null, bookmark);
-  paintNav(page);
+  paintNav(page, label);
 }
 async function render() {
   if (!state.account) return;
@@ -219,15 +231,17 @@ async function render() {
   const [path, key] = parseRoute();
   let id = key;
   if (state.launch && path !== "new" && path !== "draft") state.launch = null;
-  paintNav(path);
+  // A new destination shows a placeholder at once; refreshing the same page
+  // keeps the current content (and its inputs and title) until fresh data
+  // arrives.
+  const where = path + "/" + key + location.search;
+  const same = where === renderedPath;
+  paintNav(path, same ? $("#crumb").textContent : undefined);
   markShown();
   renderFailed = false;
   const target = $("#content");
   target.setAttribute("aria-busy", "true");
-  // A new destination shows a placeholder at once; refreshing the same page
-  // keeps the current content (and its inputs) until fresh data arrives.
-  const where = path + "/" + key + location.search;
-  if (where !== renderedPath) target.replaceChildren(skeleton(skeletonKind[path]));
+  if (!same) target.replaceChildren(skeleton(skeletonKind[path]));
   renderedPath = where;
   try {
     let resource, bookmark;
@@ -245,7 +259,7 @@ async function render() {
       ? resource.group_id || ""
       : new URL(location.href).searchParams.get("group_id") || "";
     if (ac.signal.aborted) return;
-    await restoreScope(group, path, ac.signal, bookmark);
+    await restoreScope(group, path, ac.signal, bookmark, pageName(path, resource));
     if (ac.signal.aborted) return;
     const canSave = !group || canManageGroup;
     let nodes;
@@ -282,6 +296,12 @@ async function render() {
     }
     if (ac.signal.aborted) return;
     target.replaceChildren(...nodes.filter(Boolean));
+    // The task page decides on fresh status whether it shows progress or
+    // the report; the breadcrumb follows its heading.
+    if (path === "task") {
+      const title = target.querySelector(".page-head h1")?.textContent.trim();
+      if (title) paintTitle(title);
+    }
     markShown();
     syncMainButton();
   } catch (e) {
@@ -684,6 +704,15 @@ window.addEventListener("popstate", () => {
   if (!location.hash) navigated(false);
 });
 window.addEventListener("tide-refresh", render);
+// A page that rewrote its own URL in place (admin sections) is still the page
+// on screen: later reloads keep its content and the guard treats the new URL
+// as the one shown.
+window.addEventListener("tide-route-replaced", () => {
+  if (!state.account) return;
+  const [path, key] = parseRoute();
+  renderedPath = path + "/" + key + location.search;
+  markShown();
+});
 window.addEventListener("tide-logout", logout);
 window.addEventListener("tide-expired", () => {
   if (mini) {

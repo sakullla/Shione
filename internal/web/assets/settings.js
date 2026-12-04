@@ -36,6 +36,10 @@ import {
   copyText,
   errorText,
   confirmDialog,
+  confirmLeave,
+  fieldError,
+  clearFieldErrors,
+  validateNumbers,
   retentionLabel,
   limitsFields,
   limitsFromForm,
@@ -80,6 +84,99 @@ function purposeLabel(p) {
   return hit ? t(hit[1]) : p;
 }
 
+// Account settings: every block is a panel with a sectionHead (title and
+// description) and keeps its actions in one row at its bottom right.
+const accountSection = (title, desc, ...nodes) =>
+  el("section", { class: "panel account-section" }, sectionHead(title, desc), nodes);
+const accountActions = (...nodes) =>
+  el("div", { class: "actions panel-actions" }, nodes);
+
+// Live check of the confirmation field: it is flagged as soon as it can no
+// longer match (not a prefix of the new password, or complete but different).
+function confirmMismatch(next, confirm, settled = false) {
+  if (!confirm) return false;
+  if (settled || confirm.length >= next.length) return confirm !== next;
+  return !next.startsWith(confirm);
+}
+
+function passwordForm() {
+  const current = input("current_password", "password", "", {
+    required: true,
+    autocomplete: "current-password",
+  });
+  const next = input("new_password", "password", "", {
+    required: true,
+    minlength: 8,
+    autocomplete: "new-password",
+    placeholder: t("至少 8 位字符"),
+  });
+  const confirm = input("confirm_password", "password", "", {
+    required: true,
+    minlength: 8,
+    autocomplete: "new-password",
+    placeholder: t("再次输入新密码"),
+  });
+  const mismatch = t("两次输入的密码不一致。");
+  // Field-level checks run before the request; a failing form never posts.
+  const invalid = (f) => {
+    clearFieldErrors(f);
+    let first = validateNumbers(f, { focus: false });
+    const flag = (control, message) => {
+      fieldError(control, message);
+      first ||= control;
+    };
+    if (next.value && next.value.length < 8) flag(next, t("密码长度需至少 8 位。"));
+    if (confirm.value && confirm.value !== next.value) flag(confirm, mismatch);
+    if (first) first.focus();
+    return first;
+  };
+  const f = form(
+    async (d, f) => {
+      const sess = await post("/v1/auth/password", {
+        current_password: String(d.get("current_password") || ""),
+        new_password: String(d.get("new_password") || ""),
+      });
+      if (sess?.csrf_token) state.csrf = sess.csrf_token;
+      f.reset();
+      clearFieldErrors(f);
+      show(t("密码已更新，其他设备会话已自动失效。"));
+    },
+    el(
+      "div",
+      { class: "field-grid" },
+      field(t("当前密码"), current),
+      field(t("新密码"), next),
+      field(t("确认新密码"), confirm),
+    ),
+    accountActions(submit(t("更新密码"), "primary", "key")),
+  );
+  f.noValidate = true;
+  // fieldError clears a field from a listener on the field itself; the live
+  // check listens on the form, so it runs after that within the same event.
+  const liveCheck = (event) => {
+    if (event.target !== confirm && event.target !== next) return;
+    if (event.target === next && !confirm.value) return;
+    const settled = event.type === "change" && event.target === confirm;
+    fieldError(
+      confirm,
+      confirmMismatch(next.value, confirm.value, settled) ? mismatch : "",
+    );
+  };
+  f.addEventListener("input", liveCheck);
+  f.addEventListener("change", liveCheck);
+  // Capturing listeners on the form run before form()'s own submit handler.
+  f.addEventListener(
+    "submit",
+    (event) => {
+      if (!invalid(f)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    },
+    true,
+  );
+  return f;
+}
+
 export async function account() {
   const a = state.account;
   const display = a.name || a.username || t("Telegram 用户");
@@ -95,21 +192,18 @@ export async function account() {
       show(t("显示名称已更新。"));
       reload();
     },
-    el(
-      "div",
-      { class: "inline-form-row" },
-      field(
-        t("显示名称"),
-        input("name", "text", a.name || "", { required: true, maxlength: 128 }),
-      ),
-      submit(t("保存资料"), "secondary", "save"),
+    field(
+      t("显示名称"),
+      input("name", "text", a.name || "", { required: true, maxlength: 128 }),
     ),
+    accountActions(submit(t("保存资料"), "secondary", "save")),
   );
 
   const sections = [
     head(t("账号设置")),
-    panel(
-      null,
+    accountSection(
+      [t("个人资料"), "account"],
+      t("显示名称会出现在顶栏、群任务与操作记录中。"),
       el(
         "div",
         { class: "user-card" },
@@ -121,7 +215,7 @@ export async function account() {
         el(
           "div",
           { class: "stack" },
-          el("h2", {}, display),
+          el("h3", {}, display),
           el(
             "div",
             { class: "chips" },
@@ -140,9 +234,9 @@ export async function account() {
       ),
       profileForm,
     ),
-    panel(
-      null,
-      sectionHead([t("登录身份"), "key"]),
+    accountSection(
+      [t("登录身份"), "key"],
+      t("当前会话使用的账号与登录方式。"),
       el(
         "dl",
         { class: "kv" },
@@ -151,9 +245,7 @@ export async function account() {
         el("dt", {}, t("登录方式")),
         el("dd", {}, state.source === "telegram" ? "Telegram" : t("账号密码")),
       ),
-      el(
-        "div",
-        { class: "actions" },
+      accountActions(
         btn(
           t("退出当前会话"),
           () => window.dispatchEvent(new Event("tide-logout")),
@@ -164,84 +256,37 @@ export async function account() {
     ),
   ];
 
-  if (state.source === "password") {
-    const changePw = form(
-      async (d, f) => {
-        const cur = String(d.get("current_password") || "");
-        const next = String(d.get("new_password") || "");
-        const confirm = String(d.get("confirm_password") || "");
-        if (next.length < 8) throw Error(t("密码长度需至少 8 位。"));
-        if (next !== confirm) throw Error(t("两次输入的密码不一致。"));
-        const sess = await post("/v1/auth/password", {
-          current_password: cur,
-          new_password: next,
-        });
-        if (sess?.csrf_token) state.csrf = sess.csrf_token;
-        f.reset();
-        show(t("密码已更新，其他设备会话已自动失效。"));
-      },
-      el(
-        "div",
-        { class: "field-grid" },
-        field(
-          t("当前密码"),
-          input("current_password", "password", "", {
-            required: true,
-            autocomplete: "current-password",
-          }),
-        ),
-        field(
-          t("新密码"),
-          input("new_password", "password", "", {
-            required: true,
-            minlength: 8,
-            autocomplete: "new-password",
-            placeholder: t("至少 8 位字符"),
-          }),
-        ),
-        field(
-          t("确认新密码"),
-          input("confirm_password", "password", "", {
-            required: true,
-            minlength: 8,
-            autocomplete: "new-password",
-            placeholder: t("再次输入新密码"),
-          }),
-        ),
-      ),
-      el("div", { class: "actions" }, submit(t("更新密码"), "primary", "key")),
-    );
+  if (state.source === "password")
     sections.push(
-      panel(
-        null,
-        sectionHead(
-          [t("修改登录密码"), "shield"],
-          t("修改后当前浏览器保持登录，其余旧会话将立即失效。"),
-        ),
-        changePw,
+      accountSection(
+        [t("修改登录密码"), "shield"],
+        t("修改后当前浏览器保持登录，其余旧会话将立即失效。"),
+        passwordForm(),
       ),
     );
-  }
 
-  const tgHead = sectionHead([t("Telegram 绑定"), "telegram"]);
+  const tgSection = (...nodes) =>
+    accountSection(
+      [t("Telegram 绑定"), "telegram"],
+      t("绑定后可在 Telegram 机器人中使用本账号的额度、历史与规则。"),
+      nodes,
+    );
   if (state.source !== "password") {
     sections.push(
-      panel(null, tgHead, note(t("请在浏览器中用账号密码登录后管理绑定。"), "plain")),
+      tgSection(note(t("请在浏览器中用账号密码登录后管理绑定。"), "plain")),
     );
     return sections;
   }
   if (a.telegram_id) {
     sections.push(
-      panel(
-        null,
-        tgHead,
+      tgSection(
         el(
           "dl",
           { class: "kv" },
           el("dt", {}, "Telegram ID"),
           el("dd", {}, a.telegram_id),
         ),
-        btn(
+        accountActions(btn(
           t("解除绑定"),
           async () => {
             if (
@@ -257,7 +302,7 @@ export async function account() {
             window.dispatchEvent(new Event("tide-expired"));
           },
           "danger",
-        ),
+        )),
       ),
     );
     return sections;
@@ -279,7 +324,7 @@ export async function account() {
         placeholder: t("在机器人私聊中发送 /whoami 查看"),
       }),
     ),
-    el("div", { class: "actions" }, submit(t("开始绑定"), "primary", "link")),
+    accountActions(submit(t("开始绑定"), "primary", "link")),
   );
   function display2(c, code) {
     const secret = input("code", "text", code || "", {
@@ -350,13 +395,11 @@ export async function account() {
               ),
               note(t("完成绑定后当前会话将失效，需重新登录。"), "plain"),
               field(t("绑定码"), secret),
-              el("div", { class: "actions" }, submit(t("完成绑定"))),
+              accountActions(submit(t("完成绑定"))),
             )
-          : el(
-              "div",
-              { class: "actions" },
-              btn(t("检查状态"), verify, "primary", "refresh"),
+          : accountActions(
               btn(t("重新生成绑定码"), () => box.replaceChildren(start), "ghost"),
+              btn(t("检查状态"), verify, "primary", "refresh"),
             ),
       ].filter(Boolean),
     );
@@ -368,7 +411,7 @@ export async function account() {
   } catch (e) {
     if (![400, 404, 409].includes(e.status)) show(e.message, true);
   }
-  sections.push(panel(null, tgHead, box));
+  sections.push(tgSection(box));
   return sections;
 }
 
@@ -591,9 +634,17 @@ function buildTargetsTab(settingsData) {
   let targets = (settingsData.targets || []).map((x) => ({ ...x }));
   const presets = settingsData.target_presets || [];
   let editIndex = -1;
+  // The list is saved as a whole; until then the editor form stays marked as
+  // unsaved so leaving this section or page asks first.
+  let pending = false;
 
   const listBox = el("div", { class: "flow" });
   const formHost = el("div", { class: "flow" });
+  const markPending = () => {
+    pending = true;
+    const f = formHost.querySelector("form");
+    if (f) f.dataset.dirty = "true";
+  };
 
   function renderList() {
     if (!targets.length) {
@@ -649,6 +700,7 @@ function buildTargetsTab(settingsData) {
                 () => {
                   targets.splice(idx, 1);
                   if (editIndex === idx) editIndex = -1;
+                  pending = true;
                   renderList();
                   renderEditor();
                 },
@@ -721,6 +773,7 @@ function buildTargetsTab(settingsData) {
         } else {
           targets.push(entry);
         }
+        pending = true;
         renderList();
         renderEditor();
         show(t("已加入待保存列表，请点击「保存并即时生效」。"));
@@ -754,6 +807,7 @@ function buildTargetsTab(settingsData) {
           ),
       ),
     );
+    if (pending) editorForm.dataset.dirty = "true";
     formHost.replaceChildren(editorForm);
   }
 
@@ -769,6 +823,7 @@ function buildTargetsTab(settingsData) {
         added++;
       }
     }
+    if (added) markPending();
     renderList();
     show(
       added > 0
@@ -835,6 +890,7 @@ function buildTargetsTab(settingsData) {
       if (!Array.isArray(parsed)) throw Error(t("检测目标需为 JSON 数组。"));
       targets = parsed;
       editIndex = -1;
+      pending = true;
       renderList();
       renderEditor();
       show(t("已从 JSON 加载 {0} 个目标，请点击「保存并即时生效」。", targets.length));
@@ -846,6 +902,8 @@ function buildTargetsTab(settingsData) {
     t("保存并即时生效"),
     async () => {
       await put("/v1/admin/settings/targets", { targets });
+      pending = false;
+      delete formHost.querySelector("form")?.dataset.dirty;
       window.dispatchEvent(new Event("tide-system"));
       show(t("检测目标已保存并即时同步至本机执行器！"));
       reload();
@@ -3381,15 +3439,23 @@ export async function administration(signal, initialTab = "") {
 
   let activeTab = allTabs.some((x) => x.id === initialTab) ? initialTab : "targets";
 
-  const contentHost = el("div", { class: "flow" });
+  // One tabpanel serves every section button; each group is its own tablist
+  // and the arrow keys move across all of them in order.
+  const contentHost = el("div", {
+    class: "flow admin-panel",
+    id: "admin-tabpanel",
+    role: "tabpanel",
+  });
   const tabButtons = new Map();
 
   function renderTab(id) {
     activeTab = id;
     for (const [k, b] of tabButtons) {
       b.setAttribute("aria-selected", String(k === id));
+      b.tabIndex = k === id ? 0 : -1;
       b.classList.toggle("is-selected", k === id);
     }
+    contentHost.setAttribute("aria-labelledby", "admin-tab-" + id);
     let nodes;
     switch (id) {
       case "probes":
@@ -3453,9 +3519,71 @@ export async function administration(signal, initialTab = "") {
     contentHost.replaceChildren(...nodes.filter(Boolean));
   }
 
+  // Switching asks first when the current section holds unsaved edits. The
+  // URL is rewritten in place and the shell told, so a later reload of this
+  // page keeps its content instead of flashing a placeholder.
+  let switching = false;
+  function showInURL(id) {
+    if (location.hash === "#admin/" + id) return;
+    window.history.replaceState(null, "", "#admin/" + id);
+    window.dispatchEvent(new Event("tide-route-replaced"));
+  }
+  async function selectTab(id, { focus = false } = {}) {
+    if (switching) return;
+    const button = tabButtons.get(id);
+    if (!button) return;
+    if (id === activeTab) {
+      showInURL(id);
+      if (focus) button.focus();
+      return;
+    }
+    switching = true;
+    let leave;
+    try {
+      leave = await confirmLeave(contentHost);
+    } finally {
+      switching = false;
+    }
+    if (signal?.aborted || !contentHost.isConnected) return;
+    if (!leave) {
+      if (focus) tabButtons.get(activeTab)?.focus();
+      return;
+    }
+    showInURL(id);
+    renderTab(id);
+    if (focus) button.focus({ preventScroll: true });
+    revealPanel();
+  }
+  // Brings the new section to just below the top bar when its start is
+  // scrolled away or sits low on the screen; otherwise nothing moves.
+  function revealPanel() {
+    const bar = document.querySelector(".topbar")?.getBoundingClientRect().bottom || 0;
+    const top = contentHost.getBoundingClientRect().top;
+    if (top < bar || top > window.innerHeight * 0.6)
+      contentHost.scrollIntoView({ block: "start" });
+  }
+  const order = allTabs.map((x) => x.id);
+  function onTabKey(event) {
+    const at = order.indexOf(event.target.closest?.('[role="tab"]')?.dataset.tab);
+    if (at < 0) return;
+    let next;
+    if (event.key === "ArrowRight") next = (at + 1) % order.length;
+    else if (event.key === "ArrowLeft") next = (at - 1 + order.length) % order.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = order.length - 1;
+    else return;
+    event.preventDefault();
+    selectTab(order[next], { focus: true });
+  }
+
   const groupNav = el(
     "div",
-    { class: "admin-groups", "aria-label": t("系统管理分类") },
+    {
+      class: "admin-groups",
+      role: "group",
+      "aria-label": t("系统管理分类"),
+      onkeydown: onTabKey,
+    },
     tabGroups.map((group) =>
       el(
         "div",
@@ -3470,14 +3598,12 @@ export async function administration(signal, initialTab = "") {
               {
                 type: "button",
                 role: "tab",
+                id: "admin-tab-" + tab.id,
                 class: "admin-tab",
+                "data-tab": tab.id,
+                "aria-controls": contentHost.id,
                 "aria-selected": String(tab.id === activeTab),
-                onclick: () => {
-                  if (location.hash !== "#admin/" + tab.id) {
-                    window.history.replaceState(null, "", "#admin/" + tab.id);
-                  }
-                  renderTab(tab.id);
-                },
+                onclick: () => selectTab(tab.id),
               },
               icon(tab.icon),
               el("span", {}, tab.label),

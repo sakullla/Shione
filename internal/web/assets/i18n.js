@@ -374,6 +374,10 @@ const en = {
   "扩展脚本": "Scripts",
   "其他检测": "Other",
   // account
+  "个人资料": "Profile",
+  "显示名称会出现在顶栏、群任务与操作记录中。": "Your display name appears in the top bar, group tasks and activity logs.",
+  "当前会话使用的账号与登录方式。": "The account and sign-in method of this session.",
+  "绑定后可在 Telegram 机器人中使用本账号的额度、历史与规则。": "Once linked, the Telegram bot uses this account's quota, history and rules.",
   "个人测试已开通": "Personal testing on",
   "个人测试未开通": "Personal testing off",
   "登录身份": "Sign-in",

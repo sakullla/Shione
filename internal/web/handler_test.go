@@ -183,7 +183,7 @@ func TestMinimalistVisualAssets(t *testing.T) {
 			name:      "assets/workspace.css",
 			content:   css,
 			forbidden: []string{"--grad", "--grad-soft", "--bg-tint", "shione.png", ".login-cover", ".hero", "--c-violet", "--c-pink", "max-width: 680px", "background: #0f172a"},
-			required:  []string{`:root[data-theme="dark"]`, "tabular-nums", ".confirm-alerts", ".note > span", "#nav-more.current", "background-color: var(--surface);", ".inline-copy", ".is-selected", ".setup-card", ".admin-tabs", ".admin-groups", ".retention-tile", ".ephemeral-banner", ".modal-dialog", ".launch-card", ".preset-strip", ".report-customizer", ".probe-pack-grid", ".probe-test-result", "--control-h:", "--control-h-sm:", "--space-1:", "--space-6:", "--toast-bg", ".field-error", ".net-status", ".page-back", ".nav-prefs", "/* ---- Page: report ---- */", ".launch-kbd", ".backend-offline-hint", ".launch-head.untitled", "body:has(.launch-action-bar) #notice", "--launch-bar-clear", ".getting-started", ".progress-stats", ".ghost.ghost-danger", ".scroll-hints.more-right::after", ".quota-backend-grid", ".meter-mini"},
+			required:  []string{`:root[data-theme="dark"]`, "tabular-nums", ".confirm-alerts", ".note > span", "#nav-more.current", "background-color: var(--surface);", ".inline-copy", ".is-selected", ".setup-card", ".admin-tabs", ".admin-groups", ".retention-tile", ".ephemeral-banner", ".modal-dialog", ".launch-card", ".preset-strip", ".report-customizer", ".probe-pack-grid", ".probe-test-result", "--control-h:", "--control-h-sm:", "--space-1:", "--space-6:", "--toast-bg", ".field-error", ".net-status", ".page-back", ".nav-prefs", "/* ---- Page: report ---- */", ".launch-kbd", ".backend-offline-hint", ".launch-head.untitled", "body:has(.launch-action-bar) #notice", "--launch-bar-clear", ".getting-started", ".progress-stats", ".ghost.ghost-danger", ".scroll-hints.more-right::after", ".quota-backend-grid", ".meter-mini", ".panel-actions", ".account-section .panel-actions", ".admin-panel"},
 		},
 		{
 			name:      "assets/theme.js",
@@ -195,7 +195,7 @@ func TestMinimalistVisualAssets(t *testing.T) {
 			name:      "assets/app.js",
 			content:   appJS,
 			forbidden: []string{"navColors", "waves(", ".ocean", "window.confirm"},
-			required:  []string{`id: "nav-more"`, "MainButton", "BackButton", "/v1/setup/status", "/v1/system/info", "beforeunload", `"offline"`, "confirmLeave(", "nav-prefs", "skeleton(skeletonKind[path])"},
+			required:  []string{`id: "nav-more"`, "MainButton", "BackButton", "/v1/setup/status", "/v1/system/info", "beforeunload", `"offline"`, "confirmLeave(", "nav-prefs", "skeleton(skeletonKind[path])", "tide-route-replaced", "pageName(path, resource)", "paintTitle(title)"},
 		},
 		{
 			name:      "assets/ui.js",
@@ -219,7 +219,7 @@ func TestMinimalistVisualAssets(t *testing.T) {
 			name:      "assets/settings.js",
 			content:   settingsJS,
 			forbidden: []string{`"data-color": "violet"`, `"data-color": "cyan"`, "window.confirm"},
-			required:  []string{"copyText(", `"/link " + code`, "完成绑定后当前会话将失效，需重新登录。", "/v1/admin/settings", "/v1/auth/password", "admin-tabs", "admin-groups", "buildProbesTab", "/v1/admin/probes", "/v1/admin/probes/presets", "/v1/admin/probes/test", "/v1/admin/settings/report", "settingsData.custom_probes = probes", "validateProbeRegex", "max_concurrency:"},
+			required:  []string{"copyText(", `"/link " + code`, "完成绑定后当前会话将失效，需重新登录。", "/v1/admin/settings", "/v1/auth/password", "admin-tabs", "admin-groups", "buildProbesTab", "/v1/admin/probes", "/v1/admin/probes/presets", "/v1/admin/probes/test", "/v1/admin/settings/report", "settingsData.custom_probes = probes", "validateProbeRegex", "max_concurrency:", "account-section", "confirmMismatch(", "stopImmediatePropagation()", `role: "tabpanel"`, `"aria-controls": contentHost.id`, `"aria-labelledby"`, "ArrowRight", "confirmLeave(contentHost)", `new Event("tide-route-replaced")`},
 		},
 		{
 			name:      "assets/setup.js",

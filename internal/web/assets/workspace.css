@@ -2674,7 +2674,7 @@ details > * + * {
   height: 48px;
   font-size: 1.15rem;
 }
-.user-card h2 {
+.user-card h3 {
   font-size: 1.0625rem;
 }
 .user-card .stack {
@@ -4744,7 +4744,24 @@ body:has(.launch-action-bar) #notice {
 }
 
 /* ---- Page: account settings ---- */
+/* Every account block ends with one action row aligned to the bottom right. */
+.panel-actions {
+  justify-content: flex-end;
+}
+/* Same spacing under every heading, also above key-value lists (.kv resets
+   its margin). */
+.account-section > * + * {
+  margin-top: var(--panel-gap);
+}
+.account-section .panel-actions {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
 
 /* ---- Page: administration ---- */
+/* Switching a section brings the panel to just below the sticky top bar. */
+.admin-panel {
+  scroll-margin-top: calc(var(--topbar) + var(--space-3));
+}
 
 /* ---- Page: setup & login ---- */
