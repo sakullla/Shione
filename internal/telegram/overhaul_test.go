@@ -1261,3 +1261,88 @@ func TestStandaloneItemsRefreshesCustomProbesAndProtectsLastBackends(t *testing.
 		t.Fatalf("LastBackends overwritten by stale one-off rule backend: got %v, want [b1]", prefs.LastBackends)
 	}
 }
+
+func TestStandalonePresetAndParamsUsePreferredBackendAfterOneOffRule(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b1", Name: "全能主节点", Kind: model.BackendLocal, State: model.BackendOnline,
+		MaxConcurrentNodes: 6,
+		SpeedLimits:        &control.SpeedLimits{MaxDownloadSeconds: 15},
+		Targets: []engine.Target{
+			{Purpose: "latency", URL: "http://127.0.0.1:9"},
+			{Purpose: "download", URL: "http://127.0.0.1:9/file", SizeBytes: 1024},
+			{Purpose: "service", ItemID: engine.ServiceNetflix, URL: "https://www.netflix.com/title/81280792"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b2", Name: "精简备用", Kind: model.BackendLocal, State: model.BackendOnline,
+		MaxConcurrentNodes: 2,
+		SpeedLimits:        &control.SpeedLimits{MaxDownloadSeconds: 5},
+		Targets: []engine.Target{
+			{Purpose: "latency", URL: "http://127.0.0.1:9"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+		LastBackends: []string{"b1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ctrl.SaveRule(ctx, "200", control.RuleInput{
+		Name:     "精简规则",
+		Items:    []string{engine.ItemTCPPing},
+		Backends: []string{"b2"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run a one-off rule on reduced-target backend b2.
+	if reply := e.send(200, "/test #精简规则 "+nativeYAML); !strings.HasPrefix(reply, "⏳ 排队中") {
+		t.Fatalf("one-off rule launch = %q", reply)
+	}
+
+	// Clicking "带宽测速" on /preset must resolve items against personal b1
+	// (including bandwidth.download), not stale b2, and mark itself active.
+	e.send(200, "/preset")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 带宽测速")
+	findButton(t, e.api.cardAt(t, 200, 0), "✓ 带宽测速")
+	prefs, err := e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(prefs.LastItems, ","), engine.ItemDownload) {
+		t.Fatalf("preset-quick used stale b2 items instead of b1: %v", prefs.LastItems)
+	}
+
+	// Text /preset unlock must also resolve b1's streaming items.
+	e.send(200, "/preset unlock")
+	prefs, err = e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(prefs.LastItems, ","), engine.ServiceNetflix) {
+		t.Fatalf("/preset unlock used stale b2 items instead of b1: %v", prefs.LastItems)
+	}
+
+	// /params must evaluate speed and concurrency limits against b1 (15s / 6), not stale b2 (5s / 2).
+	if reply := e.send(200, "/params download=12 concurrency=4"); !strings.Contains(reply, "下载 12s") || !strings.Contains(reply, "并发　4（上限 6）") {
+		t.Fatalf("/params used stale b2 limits: %q", reply)
+	}
+
+	// Even if stale backend b2 is deleted, /preset buttons and /params concurrency
+	// validation continue working seamlessly against b1.
+	if err := e.ctrl.DeleteBackend(ctx, "100", "b2"); err != nil {
+		t.Fatal(err)
+	}
+	e.send(200, "/preset")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 极速连通")
+	findButton(t, e.api.cardAt(t, 200, 0), "✓ 极速连通")
+	if reply := e.send(200, "/params concurrency=9"); !strings.Contains(reply, "并发数 9") || !strings.Contains(reply, "上限 6") {
+		t.Fatalf("/params after stale backend deletion failed cap check: %q", reply)
+	}
+}

@@ -670,11 +670,7 @@ func (b *Bot) handleItems(ctx context.Context, sess *session, args string) error
 			return b.replyControlError(ctx, sess.ChatID, err)
 		}
 	} else {
-		var reqBackends []string
-		if sess.GroupID != "" {
-			reqBackends = sess.Backends
-		}
-		cat, err := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, reqBackends)
+		cat, err := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, catalogBackends(sess))
 		if err != nil {
 			return b.replyControlError(ctx, sess.ChatID, err)
 		}
@@ -913,13 +909,20 @@ func (b *Bot) handleParams(ctx context.Context, sess *session, args string) erro
 	}
 	b.hydratePersonalPrefs(ctx, sess)
 	fields := strings.Fields(args)
-	// The selected backends (or every backend in scope) decide the effective
-	// duration default and limit; the session's selection is left untouched.
-	speed, err := b.ctrl.ScopedSpeed(ctx, sess.Actor, sess.GroupID, sess.Backends)
+	// The selected backends (or current preferred online backends in standalone
+	// sessions) decide the effective duration default and limit; the session's
+	// selection is left untouched.
+	targetBackends := catalogBackends(sess)
+	if isStandaloneSession(sess) {
+		if cat, catErr := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, nil); catErr == nil && len(cat.DefaultBackends) > 0 {
+			targetBackends = cat.DefaultBackends
+		}
+	}
+	speed, err := b.ctrl.ScopedSpeed(ctx, sess.Actor, sess.GroupID, targetBackends)
 	if err != nil {
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
-	maxConc, concOwner := b.maxConcurrencyFor(ctx, sess.Actor, sess.GroupID, sess.Backends)
+	maxConc, concOwner := b.maxConcurrencyFor(ctx, sess.Actor, sess.GroupID, targetBackends)
 	if len(fields) == 0 {
 		return b.reply(ctx, sess.ChatID, formatParams(sess.lang, sess.Params, speed.Combined, maxConc))
 	}

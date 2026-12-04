@@ -94,7 +94,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		err = b.presetCard(ctx, s)
 	case "preset-quick":
 		var cat control.CatalogView
-		cat, err = b.ctrl.Catalog(ctx, s.Actor, s.GroupID, s.Backends)
+		cat, err = b.ctrl.Catalog(ctx, s.Actor, s.GroupID, catalogBackends(s))
 		if err == nil {
 			for _, qp := range cat.QuickPresets {
 				if qp.ID == a.Value {
@@ -108,7 +108,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		}
 	case "preset-rule":
 		var cat control.CatalogView
-		cat, err = b.ctrl.Catalog(ctx, s.Actor, s.GroupID, s.Backends)
+		cat, err = b.ctrl.Catalog(ctx, s.Actor, s.GroupID, catalogBackends(s))
 		if err == nil {
 			for _, r := range cat.Rules {
 				if r.ID == a.Value {

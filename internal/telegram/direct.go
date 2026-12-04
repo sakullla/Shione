@@ -54,6 +54,17 @@ func isStandaloneSession(s *session) bool {
 	return s.GroupID == "" && (s.TaskID != "" || (!hasActiveDraft(s) && s.Input == nil))
 }
 
+// catalogBackends returns the backend slice to pass to Controller.Catalog:
+// nil in standalone private sessions (so Catalog resolves DefaultBackends
+// from current UserPreferences.LastBackends), or s.Backends inside an active
+// draft, repair flow, or group scope.
+func catalogBackends(s *session) []string {
+	if isStandaloneSession(s) {
+		return nil
+	}
+	return s.Backends
+}
+
 func hydrateItemsFromCatalog(s *session, cat control.CatalogView) {
 	if cat.Preferences.DefaultRuleID != "" {
 		for _, r := range cat.Rules {
@@ -575,7 +586,7 @@ func (b *Bot) handlePreset(ctx context.Context, sess *session, args string) erro
 		sess.Items, sess.ItemsKnown = nil, false
 		return b.presetCard(ctx, sess)
 	}
-	cat, err := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, sess.Backends)
+	cat, err := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, catalogBackends(sess))
 	if err != nil {
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
@@ -640,11 +651,7 @@ func (b *Bot) applyDefaultRule(ctx context.Context, sess *session, rule control.
 func (b *Bot) presetCard(ctx context.Context, sess *session) error {
 	sess.ItemsModified = false
 	sess.BackendsModified = false
-	var reqBackends []string
-	if sess.GroupID != "" || (sess.TaskID == "" && (hasActiveDraft(sess) || sess.Input != nil)) {
-		reqBackends = sess.Backends
-	}
-	cat, err := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, reqBackends)
+	cat, err := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, catalogBackends(sess))
 	if err != nil {
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
@@ -818,7 +825,7 @@ func (b *Bot) styleCard(ctx context.Context, sess *session) error {
 
 func (b *Bot) ensureOffered(ctx context.Context, s *session) error {
 	if isStandaloneSession(s) {
-		var reqBackends []string
+		reqBackends := catalogBackends(s)
 		if s.BackendsModified {
 			reqBackends = s.Backends
 		}
