@@ -33,7 +33,6 @@ import {
   tone,
   stateIcon,
   sectionHead,
-  meter,
   friendlyMessage,
   confirmDialog,
   retentionLabel,
@@ -63,6 +62,7 @@ function historyRows(data, { onDelete } = {}) {
     data.map((task) => {
       const nodes = task.progress?.nodes_total;
       const canDel = onDelete && terminal(task.state);
+      const delLabel = t("删除「{0}」", taskName(task));
       const delBtn =
         canDel &&
         el(
@@ -70,8 +70,8 @@ function historyRows(data, { onDelete } = {}) {
           {
             type: "button",
             class: "icon-button row-delete",
-            "aria-label": t("删除记录"),
-            title: t("删除记录"),
+            "aria-label": delLabel,
+            title: delLabel,
             onclick: async (e) => {
               e.preventDefault();
               e.stopPropagation();
@@ -142,7 +142,10 @@ export async function history(signal) {
         if (
           !(await confirmDialog({
             title: t("清空已完成的历史记录"),
-            message: t("将永久删除当前空间全部已完成的测试记录（月度用量统计会保留），确认继续？"),
+            message: t(
+              "将永久删除「{0}」中全部已完成的测试记录（月度用量统计会保留），确认继续？",
+              groupLabel(state.group),
+            ),
             confirmText: t("确认清空"),
             danger: true,
           }))
@@ -483,6 +486,55 @@ export async function home(signal, { canSave = true } = {}) {
         link(t("前往配置检测目标"), "admin/targets", "primary", "target"),
       ),
     );
+  // A space without any task yet gets a short three-step guide instead of a
+  // row of zero counters; the counters appear with the first task.
+  const firstUse = tasks.status === "fulfilled" && rows.length === 0;
+  const gettingStarted =
+    firstUse &&
+    el(
+      "section",
+      { class: "getting-started", "aria-labelledby": "getting-started-title" },
+      el(
+        "div",
+        { class: "getting-started-head" },
+        el("h2", { id: "getting-started-title" }, icon("zap", "icon section-icon"), t("开始使用")),
+        el("p", { class: "muted" }, t("三步完成第一次节点检测。")),
+      ),
+      el(
+        "ol",
+        { class: "getting-started-steps" },
+        [
+          ["link", t("粘贴订阅或节点"), t("支持订阅链接、分享链接或 Clash / sing-box 配置。")],
+          ["rules", t("选择检测方案"), t("使用预设方案，或在「自定义条件」中挑选检测项与后端。")],
+          ["image", t("查看报告"), t("任务完成后自动打开报告，可下载 PNG 与 JSON。")],
+        ].map(([iconName, title, desc], i) =>
+          el(
+            "li",
+            {},
+            el("span", { class: "step-index", "aria-hidden": "true" }, String(i + 1)),
+            el(
+              "div",
+              {},
+              el("strong", {}, icon(iconName), title),
+              el("small", { class: "muted" }, desc),
+            ),
+          ),
+        ),
+      ),
+    );
+  // With tasks, zero counters are de-emphasised so the non-zero ones stand out.
+  const dimZero = (node, zero) => {
+    node.classList.toggle("is-zero", zero);
+    return node;
+  };
+  const activeStat = dimZero(
+    stat(t("执行中"), activeValue, null, { icon: "activity" }),
+    activeValue.textContent === "0",
+  );
+  new MutationObserver(() =>
+    dimZero(activeStat, activeValue.textContent === "0"),
+  ).observe(activeValue, { childList: true, characterData: true, subtree: true });
+  const spent = (data?.used?.download_bytes || 0) + (data?.used?.upload_bytes || 0);
   return [
     header,
     setupGuide,
@@ -490,50 +542,48 @@ export async function home(signal, { canSave = true } = {}) {
     quickLaunch,
     usage.status === "rejected" &&
       note(t("当前无法加载资源用量：") + usage.reason.message, "warn"),
-    el(
-      "div",
-      { class: "stats" },
-      stat(t("执行中"), activeValue, null, { icon: "activity" }),
-      stat(
-        t("本期任务"),
-        data
-          ? el(
-              "span",
-              {},
-              data.used?.tasks ?? 0,
-              el(
-                "small",
-                {},
-                " / " +
-                  (taskLimit === -1 || taskLimit == null ? t("不限") : taskLimit),
-              ),
-            )
-          : "—",
-        data?.period ? data.period + " · UTC" : null,
-        { icon: "rules" },
+    gettingStarted ||
+      el(
+        "div",
+        { class: "stats" },
+        activeStat,
+        dimZero(
+          stat(
+            t("本期任务"),
+            data
+              ? el(
+                  "span",
+                  {},
+                  data.used?.tasks ?? 0,
+                  el(
+                    "small",
+                    {},
+                    " / " +
+                      (taskLimit === -1 || taskLimit == null ? t("不限") : taskLimit),
+                  ),
+                )
+              : "—",
+            data?.period ? data.period + " · UTC" : null,
+            { icon: "rules" },
+          ),
+          !!data && !data.used?.tasks,
+        ),
+        dimZero(
+          stat(t("测速流量"), data ? bytes(spent) : "—", null, { icon: "download" }),
+          !!data && !spent,
+        ),
+        stat(
+          t("在线后端"),
+          backends.status === "fulfilled" || catalogRes.status === "fulfilled"
+            ? el("span", {}, online, el("small", {}, " / " + bs.length))
+            : "—",
+          null,
+          {
+            icon: "server",
+            tone: bs.length && !online ? "bad" : "",
+          },
+        ),
       ),
-      stat(
-        t("测速流量"),
-        data
-          ? bytes(
-              (data.used?.download_bytes || 0) + (data.used?.upload_bytes || 0),
-            )
-          : "—",
-        null,
-        { icon: "download" },
-      ),
-      stat(
-        t("在线后端"),
-        backends.status === "fulfilled" || catalogRes.status === "fulfilled"
-          ? el("span", {}, online, el("small", {}, " / " + bs.length))
-          : "—",
-        null,
-        {
-          icon: "server",
-          tone: bs.length && !online ? "bad" : "",
-        },
-      ),
-    ),
     el(
       "div",
       { class: "columns" },
@@ -603,7 +653,6 @@ export async function usagePage(signal) {
   const spaceName = groupLabel(group);
   const editable = !!u.editable;
   const quotaBackends = u.backends || [];
-  const showTotals = editable && quotaBackends.some((b) => b.total_limits);
   const saved = (groupAllocation) => {
     show(t("额度已保存。"));
     // A group's overall quota is its allocation, cached in state.groups.
@@ -682,56 +731,102 @@ export async function usagePage(signal) {
     );
   };
   const short = [t("任务数"), t("下载"), t("上传")];
-  // lines lists used / limit (and the reservation) of each resource.
-  const lines = (used, reserved, limit) =>
-    el(
-      "span",
-      { class: "quota-lines" },
-      keys.map((k, i) =>
-        el(
+  const isUnlimited = (v) => v == null || v < 0 || !Number.isFinite(v);
+  // usageMeter shows used against limit: "X / Y" with a warn (80%) / bad
+  // (95%) bar, or one line "已用 X · 不限" with a neutral bar when unlimited.
+  // Reservations count towards the level.
+  const usageMeter = (label, used, reserved, limit, fmt, mini = false) => {
+    const unlimited = isUnlimited(limit);
+    const pct = (v) => (limit > 0 ? Math.min(100, Math.max(0, (100 * v) / limit)) : 100);
+    const u = unlimited ? 0 : pct(used || 0),
+      r = unlimited || limit <= 0 ? 0 : Math.min(100 - u, pct(reserved || 0));
+    const level = unlimited
+      ? " unlimited"
+      : u + r >= 95
+        ? " bad"
+        : u + r >= 80
+          ? " warn"
+          : "";
+    const usedBar = el("i");
+    usedBar.style.width = u + "%";
+    const reservedBar = el("i", { class: "reserved" });
+    reservedBar.style.left = u + "%";
+    reservedBar.style.width = r + "%";
+    const value = unlimited
+      ? el(
           "span",
-          {},
-          short[i] +
-            " " +
-            format(k)(used?.[k] ?? 0) +
-            " / " +
-            format(k)(limit?.[k] ?? -1) +
-            (reserved?.[k] > 0
-              ? " · " + t("预留") + " " + format(k)(reserved[k])
-              : ""),
-        ),
+          { class: "meter-value" },
+          t("已用") + " ",
+          el("strong", {}, fmt(used || 0)),
+          el("small", {}, " · " + t("不限")),
+        )
+      : el(
+          "span",
+          { class: "meter-value" },
+          el("strong", {}, fmt(used || 0)),
+          el("small", {}, " / " + fmt(limit)),
+        );
+    return el(
+      "div",
+      { class: "meter" + (mini ? " meter-mini" : "") + level },
+      el("div", { class: "meter-head" }, el("span", {}, label), value),
+      el(
+        "div",
+        {
+          class: "meter-track",
+          role: "img",
+          "aria-label": unlimited
+            ? label + " · " + t("已用") + " " + fmt(used || 0) + " · " + t("不限")
+            : label + " · " + Math.round(u + r) + "%",
+        },
+        usedBar,
+        r > 0 && reservedBar,
       ),
     );
-  const remainingLines = (r) =>
-    el(
-      "span",
-      { class: "quota-lines" },
-      keys.map((k, i) =>
-        el("span", {}, short[i] + " " + format(k)(r?.[k] ?? -1)),
-      ),
-    );
-  const backendCols = [
-    t("执行后端"),
-    t("本空间已用 / 上限"),
-    showTotals && t("后端总量已用 / 上限"),
-    t("可用"),
-    editable && t("操作"),
-  ].filter(Boolean);
-  const backendRows = quotaBackends.map((b) =>
-    [
-      b.name || b.id,
-      lines(b.scope_used, b.scope_reserved, b.scope_limits),
-      showTotals && lines(b.total_used, b.total_reserved, b.total_limits),
-      remainingLines(b.remaining),
-      editable &&
-        btn(
-          t("编辑"),
-          () => editBackend(b),
-          "secondary btn-sm",
-          "edit",
+  };
+  // Each backend gets a card with three mini meters. Their limit is what this
+  // space can still use there (its own quota and the backend total, whichever
+  // is tighter), so "remaining" never needs a separate column.
+  const backendCard = (b) => {
+    const name = b.name || b.id;
+    const cap = (k) =>
+      isUnlimited(b.remaining?.[k])
+        ? -1
+        : (b.scope_used?.[k] || 0) + (b.scope_reserved?.[k] || 0) + b.remaining[k];
+    const finiteTotals = keys.filter((k) => b.total_limits && !isUnlimited(b.total_limits[k]));
+    const edit =
+      editable && btn(t("编辑"), () => editBackend(b), "ghost btn-sm", "edit");
+    if (edit) edit.setAttribute("aria-label", t("编辑「{0}」的额度", name));
+    return el(
+      "article",
+      { class: "quota-backend-card" },
+      el("div", { class: "quota-backend-head" }, el("h3", {}, icon("server"), name), edit),
+      el(
+        "div",
+        { class: "quota-backend-meters" },
+        keys.map((k, i) =>
+          usageMeter(short[i], b.scope_used?.[k], b.scope_reserved?.[k], cap(k), format(k), true),
         ),
-    ].filter((v) => v !== false),
-  );
+      ),
+      finiteTotals.length > 0 &&
+        el(
+          "small",
+          { class: "quota-total-note" },
+          t("后端总量") +
+            "：" +
+            finiteTotals
+              .map(
+                (k) =>
+                  short[keys.indexOf(k)] +
+                  " " +
+                  format(k)(b.total_used?.[k] ?? 0) +
+                  " / " +
+                  format(k)(b.total_limits[k]),
+              )
+              .join(" · "),
+        ),
+    );
+  };
   return [
     head(t("资源用量"), [icon("layers"), groupLabel(state.group)]),
     panel(
@@ -745,29 +840,20 @@ export async function usagePage(signal) {
       el(
         "div",
         { class: "stats" },
-        keys.map((k, i) =>
-          el(
+        keys.map((k, i) => {
+          const caption = [
+            !isUnlimited(u.remaining?.[k]) && t("可用") + " " + format(k)(u.remaining[k]),
+            u.reserved?.[k] > 0 && t("预留") + " " + format(k)(u.reserved[k]),
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          return el(
             "div",
             { class: "stat" },
-            meter(
-              titles[i],
-              u.used?.[k],
-              u.reserved?.[k],
-              u.limits?.[k],
-              format(k),
-            ),
-            el(
-              "small",
-              {},
-              t("可用") +
-                " " +
-                format(k)(u.remaining?.[k]) +
-                (u.reserved?.[k]
-                  ? " · " + t("预留") + " " + format(k)(u.reserved[k])
-                  : ""),
-            ),
-          ),
-        ),
+            usageMeter(titles[i], u.used?.[k], u.reserved?.[k], u.limits?.[k], format(k)),
+            caption && el("small", {}, caption),
+          );
+        }),
       ),
       u.legacy_unknown ? note(t("升级前的历史用量未知。"), "plain") : null,
       u.pending_reconciliation
@@ -792,7 +878,7 @@ export async function usagePage(signal) {
           [t("按后端"), "server"],
           t("本空间在各执行后端上的当月用量。可用为本空间额度与后端总量共同限制后的剩余。"),
         ),
-        table(backendCols, backendRows, { nowrap: [0] }),
+        el("div", { class: "quota-backend-grid" }, quotaBackends.map(backendCard)),
         backendEditor,
       ),
     members.length > 0 &&
@@ -1115,7 +1201,24 @@ function metricPill(m, { compact = false } = {}) {
     ...withFlags(text),
   );
 }
-function measurements(r) {
+// scrollHints wraps a horizontally scrolling table: edge fades show that
+// more columns sit left or right (the left fade starts after the sticky
+// node column, which stays in view).
+function scrollHints(wrap) {
+  const box = el("div", { class: "scroll-hints" }, wrap);
+  const sync = () => {
+    const sticky = wrap.querySelector("thead .sticky-col");
+    box.style.setProperty("--sticky-w", (sticky ? sticky.offsetWidth : 0) + "px");
+    const max = wrap.scrollWidth - wrap.clientWidth;
+    box.classList.toggle("more-left", wrap.scrollLeft > 1);
+    box.classList.toggle("more-right", wrap.scrollLeft < max - 1);
+  };
+  wrap.addEventListener("scroll", sync, { passive: true });
+  if (typeof ResizeObserver === "function") new ResizeObserver(sync).observe(wrap);
+  requestAnimationFrame(sync);
+  return box;
+}
+function measurements(r, { retest } = {}) {
   const all = observations(r),
     nodesOrder = r.node_order || [],
     selectedItems = r.selected_items || [],
@@ -1211,10 +1314,19 @@ function measurements(r) {
     ...(hasServiceCols ? [["unlocked", t("含解锁项")]] : []),
     ["fail", t("含失败项")],
   ];
+  // One predicate per quick filter: the chip counts and the filtered table
+  // rows come from the same function, so the numbers always agree.
+  const quickMatch = {
+    all: () => true,
+    ok: (n) => n.allOk,
+    unlocked: (n) => n.hasUnlock,
+    fail: (n) => n.hasFail,
+  };
   const matrixQuickBar = el(
     "div",
     { class: "filter-pills", role: "group", "aria-label": t("快速筛选") },
     quickChoices.map(([val, label]) => {
+      const count = el("span", { class: "pill-count" });
       const b = el(
         "button",
         {
@@ -1230,8 +1342,9 @@ function measurements(r) {
           },
         },
         label,
+        count,
       );
-      matrixFilterButtons.push({ val, btn: b });
+      matrixFilterButtons.push({ val, btn: b, count });
       return b;
     }),
   );
@@ -1407,12 +1520,15 @@ function measurements(r) {
         (!term ||
           n.name.toLocaleLowerCase().includes(term) ||
           n.proto.includes(term)) &&
-        (!wantedProto || n.proto === wantedProto) &&
-        (matrixFilter === "all" ||
-          (matrixFilter === "ok" && n.allOk) ||
-          (matrixFilter === "unlocked" && n.hasUnlock) ||
-          (matrixFilter === "fail" && n.hasFail)),
+        (!wantedProto || n.proto === wantedProto),
     );
+    for (const x of matrixFilterButtons) {
+      const n = nodeRows.filter(quickMatch[x.val]).length;
+      x.count.textContent = n;
+      // An empty choice cannot be picked (the active one stays usable).
+      x.btn.disabled = n === 0 && x.val !== matrixFilter;
+    }
+    nodeRows = nodeRows.filter(quickMatch[matrixFilter]);
 
     if (matrixSortCol === -2) {
       nodeRows.sort((a, b) => a.name.localeCompare(b.name, "zh-CN") * matrixSortDir);
@@ -1567,15 +1683,17 @@ function measurements(r) {
     );
 
     holder.replaceChildren(
-      el(
-        "div",
-        { class: "table-wrap matrix-wrap" },
+      scrollHints(
         el(
-          "table",
-          { class: "matrix-table" },
-          el("thead", {}, headRow),
-          el("tbody", {}, ...bodyRows),
-          el("tfoot", {}, summaryRow),
+          "div",
+          { class: "table-wrap matrix-wrap" },
+          el(
+            "table",
+            { class: "matrix-table" },
+            el("thead", {}, headRow),
+            el("tbody", {}, ...bodyRows),
+            el("tfoot", {}, summaryRow),
+          ),
         ),
       ),
     );
@@ -1693,11 +1811,76 @@ function measurements(r) {
     });
   for (const c of listOnlyControls) c.hidden = viewMode === "matrix";
   matrixQuickBar.hidden = viewMode !== "matrix";
+
+  // Nothing measured, or nothing succeeded: explain instead of leaving the
+  // reader with an empty or all-red table.
+  const tried = all.filter((m) => m.status !== "unselected");
+  const anyOk = tried.some((m) => m.status === "success" || m.status === "partial");
+  const nothing = !(r.measurements || []).length;
+  const reasons = [
+    ...tried
+      .filter(
+        (m) =>
+          !["success", "partial"].includes(m.status) &&
+          !(nothing && m.status === "missing"),
+      )
+      .reduce((acc, m) => {
+        const text = readableReason(m.message).text || statusName(m.status);
+        return acc.set(text, (acc.get(text) || 0) + 1);
+      }, new Map()),
+    ...(r.backend_runs || [])
+      .filter((run) => run.failure)
+      .map((run) => [
+        backendLabel(r, run.backend_id) +
+          " · " +
+          (readableReason(run.failure.message || run.failure.code).text ||
+            statusName(run.state)),
+        0,
+      ]),
+  ]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4);
+  const explanation =
+    (nothing || !anyOk) &&
+    el(
+      "div",
+      { class: "empty report-empty", role: "status" },
+      icon("alert", "icon empty-icon"),
+      el(
+        "p",
+        {},
+        el(
+          "strong",
+          {},
+          nothing ? t("本次任务没有测量结果") : t("全部检测项均未成功"),
+        ),
+      ),
+      el(
+        "p",
+        { class: "muted" },
+        nothing
+          ? t("执行后端没有回报任何测量，常见原因是任务被取消、后端离线或节点无法连接。")
+          : t("所有节点的检测项都失败或无结果，主要原因如下；可检查节点或稍后复测。"),
+      ),
+      reasons.length > 0 &&
+        el(
+          "ul",
+          { class: "reason-summary" },
+          reasons.map(([text, n]) =>
+            el("li", {}, el("span", {}, text), n > 0 && el("span", { class: "pill-count" }, "× " + n)),
+          ),
+        ),
+      retest &&
+        el("div", { class: "actions" }, btn(t("一键复测"), retest, "primary", "refresh")),
+    );
+  if (nothing)
+    return panel(null, sectionHead([t("节点观测"), "activity"]), explanation);
   redraw();
 
   return panel(
     null,
     sectionHead([t("节点观测"), "activity"], null, modeSwitch),
+    explanation,
     el(
       "div",
       { class: "filters" },
@@ -2144,9 +2327,20 @@ function buildTextSummary(result, status) {
 export async function detail(id, status, signal, number) {
   const path = "/v1/tasks/" + enc(id);
   const live = !terminal(status.state);
-  const actions = [link(t("返回历史"), "history", "ghost", "back")];
-  if (live && !["canceling", "cancelling"].includes(status.state))
-    actions.push(
+  const back = { back: [t("返回历史"), "history"] };
+  if (live) {
+    // The status endpoint adds per-backend runs (the bookmark lookup does not).
+    try {
+      const fresh = await api(path, { signal });
+      if (terminal(fresh.state)) return detail(id, fresh, signal, number);
+      status = fresh;
+    } catch (error) {
+      if (signal.aborted) throw error;
+    }
+  }
+  if (live) {
+    const cancelBtn =
+      !["canceling", "cancelling"].includes(status.state) &&
       btn(
         t("取消任务"),
         async () => {
@@ -2164,54 +2358,98 @@ export async function detail(id, status, signal, number) {
         },
         "danger",
         "stop",
-      ),
-    );
-  if (live) {
-    const label = el("div", { class: "row", role: "status" });
-    const big = el("strong", {}, "—");
+      );
+    const stateBadge = el("span", { class: "progress-state" });
+    const big = el("strong", { class: "progress-percent" }, "—");
     const bar = el("progress", { class: "bar", "aria-label": t("检测进度") });
     const connection = el("p", { class: "hint", role: "status" });
+    const waiting = el(
+      "p",
+      { class: "note plain progress-waiting", hidden: true },
+      icon("clock"),
+      el("span", {}, t("任务已提交，等待执行后端领取…")),
+    );
+    const cell = (label, tone) => {
+      const value = el("strong", {}, "—");
+      return {
+        value,
+        node: el(
+          "div",
+          { class: "progress-stat" + (tone ? " " + tone : "") },
+          el("span", {}, label),
+          value,
+        ),
+      };
+    };
+    const nodesCell = cell(t("节点")),
+      okCell = cell(t("成功"), "ok"),
+      failCell = cell(t("失败"), "bad"),
+      skipCell = cell(t("跳过")),
+      timeCell = cell(t("已用时"));
     const backendProgress = el("div", { class: "backend-progress-grid" });
+    const runsPanel = panel(
+      null,
+      sectionHead([t("各后端执行情况"), "server"]),
+      backendProgress,
+    );
+    let startedAt = null;
+    const paintElapsed = () => {
+      if (!startedAt) {
+        timeCell.value.textContent = "—";
+        return;
+      }
+      const s = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+      const hh = Math.floor(s / 3600),
+        mm = Math.floor((s % 3600) / 60),
+        ss = String(s % 60).padStart(2, "0");
+      timeCell.value.textContent = hh
+        ? hh + ":" + String(mm).padStart(2, "0") + ":" + ss
+        : mm + ":" + ss;
+    };
     const paint = (current) => {
       const p = current.progress || {};
       const finished = (p.done || 0) + (p.failed || 0) + (p.skipped || 0);
-      const text = [
-        progress(current),
-        p.nodes_total &&
-          t("节点 {0} / {1}", p.nodes_done || 0, p.nodes_total),
-      ]
-        .filter(Boolean)
-        .join(" · ");
-      if (label.textContent !== statusName(current.state) + text)
-        label.replaceChildren(badge(current.state), el("span", {}, text));
+      if (stateBadge.dataset.state !== current.state) {
+        stateBadge.dataset.state = current.state;
+        stateBadge.replaceChildren(badge(current.state));
+      }
       big.textContent = p.total
         ? Math.floor((100 * finished) / p.total) + "%"
         : t("准备中");
       bar.max = Math.max(1, p.total || 0);
       if (p.total) bar.value = finished;
       else bar.removeAttribute("value");
+      nodesCell.value.textContent = p.nodes_total
+        ? (p.nodes_done || 0) + " / " + p.nodes_total
+        : "—";
+      okCell.value.textContent = p.done || 0;
+      failCell.value.textContent = p.failed || 0;
+      skipCell.value.textContent = p.skipped || 0;
+      failCell.node.classList.toggle("is-zero", !p.failed);
+      const started = p.started_at ? Date.parse(p.started_at) : NaN;
+      startedAt = Number.isFinite(started) ? started : null;
+      paintElapsed();
+      waiting.hidden = !(current.state === "pending" || !startedAt);
       const runs = current.backend_runs || [];
-      if (runs.length) {
-        backendProgress.replaceChildren(
-          ...runs.map((run) =>
+      runsPanel.hidden = !runs.length;
+      backendProgress.replaceChildren(
+        ...runs.map((run) =>
+          el(
+            "div",
+            { class: "backend-progress-card" },
             el(
               "div",
-              { class: "backend-progress-card" },
-              el(
-                "div",
-                {},
-                el("strong", {}, current.backend_names?.[run.backend_id] || run.backend_id),
-                el("small", { class: "muted" }, t("第 {0} 次执行", run.attempt || 1)),
-              ),
-              badge(run.state),
+              {},
+              el("strong", {}, backendLabel(current, run.backend_id)),
+              el("small", { class: "muted" }, t("第 {0} 次执行", run.attempt || 1)),
             ),
+            badge(run.state),
           ),
-        );
-      } else {
-        backendProgress.replaceChildren();
-      }
+        ),
+      );
     };
     paint(status);
+    const clock = setInterval(paintElapsed, 1000);
     let timer;
     async function refresh() {
       try {
@@ -2234,25 +2472,39 @@ export async function detail(id, status, signal, number) {
       timer = setTimeout(refresh, 2000);
     }
     timer = setTimeout(refresh, 1500);
-    signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+    signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        clearInterval(clock);
+      },
+      { once: true },
+    );
     return [
       head(
         t("任务进度"),
         taskName(status) + " · " + shortDate(status.created_at),
-        ...actions,
+        back,
+        cancelBtn,
       ),
       panel(
         null,
-        sectionHead([t("执行进度"), "activity"]),
+        sectionHead([t("执行进度"), "activity"], null, stateBadge),
         el(
           "div",
           { class: "progress-box" },
-          el("div", { class: "progress-numbers" }, big, label),
+          el("div", { class: "progress-numbers" }, big),
           bar,
+          el(
+            "div",
+            { class: "progress-stats" },
+            [nodesCell, okCell, failCell, skipCell, timeCell].map((c) => c.node),
+          ),
+          waiting,
           connection,
-          backendProgress,
         ),
       ),
+      runsPanel,
     ];
   }
   const [result, userPrefs, catalogDefaults] = await Promise.all([
@@ -2717,9 +2969,9 @@ export async function detail(id, status, signal, number) {
         syncReportImage();
       },
     });
-  const viewImgBtn =
-    speeds.length > 0 &&
-    btn(t("查看报告原图"), openOriginal, "secondary btn-sm", "zoom");
+  // Every report image opens the zoomable viewer (the image itself is a link
+  // to it as well; this button is the explicit, touch-friendly entry).
+  const viewImgBtn = btn(t("查看报告原图"), openOriginal, "secondary btn-sm", "zoom");
   const fullSize = el(
     "a",
     {
@@ -2774,28 +3026,25 @@ export async function detail(id, status, signal, number) {
     show(isEphemeral ? t("临时报告已彻底销毁。") : t("测试记录已删除。"));
     route("history");
   };
-  actions.push(
+  const retest = async () => {
+    const next = await post(path + "/retest");
+    openBookmark("report", next.report_number);
+  };
+  // Actions by weight: copy (secondary), delete (quiet danger), retest
+  // (primary, last).
+  const actions = [
     btn(
       t("复制摘要"),
       () => copyText(buildTextSummary(result, status), t("已复制测试结果摘要。")),
       "secondary",
       "copy",
     ),
-  );
-  if (!isEphemeral) {
+  ];
+  if (!isEphemeral)
     actions.push(
-      btn(t("删除记录"), destroyRecord, "ghost", "trash"),
-      btn(
-        t("一键复测"),
-        async () => {
-          const next = await post(path + "/retest");
-          openBookmark("report", next.report_number);
-        },
-        "primary",
-        "refresh",
-      ),
+      btn(t("删除记录"), destroyRecord, "ghost ghost-danger", "trash"),
+      btn(t("一键复测"), retest, "primary", "refresh"),
     );
-  }
   let ephemeralBanner = null;
   if (isEphemeral) {
     const minsLeft = expiresAt
@@ -2837,15 +3086,24 @@ export async function detail(id, status, signal, number) {
     panel(
       null,
       sectionHead([t("各后端执行情况"), "server"]),
-      table(
-        [t("后端"), t("状态"), t("执行次数"), t("失败原因")],
-        result.backend_runs.map((run) => [
-          backendLabel(result, run.backend_id),
-          badge(run.state),
-          run.attempt,
-          run.failure?.message || run.failure?.code || "—",
-        ]),
-        { nowrap: [0, 1, 2] },
+      el(
+        "dl",
+        { class: "kv backend-runs" },
+        result.backend_runs.map((run) => {
+          const reason = run.failure
+            ? readableReason(run.failure.message || run.failure.code).text
+            : "";
+          return [
+            el("dt", {}, backendLabel(result, run.backend_id)),
+            el(
+              "dd",
+              {},
+              badge(run.state),
+              el("small", { class: "muted" }, t("第 {0} 次执行", run.attempt || 1)),
+              reason && el("small", { class: "run-reason" }, reason),
+            ),
+          ];
+        }),
       ),
     );
 
@@ -2875,6 +3133,7 @@ export async function detail(id, status, signal, number) {
     ),
     disclosure,
   );
+  infoPanel.classList.add("report-info");
 
   return [
     head(
@@ -2890,6 +3149,7 @@ export async function detail(id, status, signal, number) {
             shortDate(result.created_at || status.created_at),
         ),
       ],
+      { back: [t("返回历史"), "history"] },
       ...actions,
     ),
     ephemeralBanner,
@@ -2952,7 +3212,7 @@ export async function detail(id, status, signal, number) {
         : null,
       reportPager,
     ),
-    measurements(result),
+    measurements(result, { retest: !isEphemeral && retest }),
     backendPanel
       ? el("div", { class: "report-meta-grid" }, backendPanel, infoPanel)
       : infoPanel,

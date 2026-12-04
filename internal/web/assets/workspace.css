@@ -4324,6 +4324,84 @@ form.quick-launch input[type="text"],
 .backend-offline-hint > .chip-link {
   margin-left: auto;
 }
+/* First use: three steps take the place of the (all-zero) counters. */
+.getting-started {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--panel-pad);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+.getting-started-head h2 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.getting-started-head p {
+  margin-top: var(--space-1);
+  font-size: 0.8125rem;
+}
+.getting-started-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+.getting-started-steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-3);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.step-index {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid var(--brand-line);
+  background: var(--brand-soft);
+  color: var(--brand-ink);
+  font-size: 0.8125rem;
+  font-weight: 700;
+}
+.getting-started-steps strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.9rem;
+}
+.getting-started-steps strong .icon {
+  width: 15px;
+  height: 15px;
+  color: var(--muted);
+}
+.getting-started-steps small {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+/* Zero counters recede once there are tasks. */
+.stat.is-zero strong {
+  color: var(--muted);
+  font-weight: 600;
+}
+.stat.is-zero .stat-icon {
+  opacity: 0.6;
+}
+@media (max-width: 720px) {
+  .getting-started-steps {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 
 /* ---- Page: new test workbench (launchWorkbench) ---- */
 /* #new has no card title: the input switch leads, a rule chip follows. */
@@ -4439,12 +4517,231 @@ body:has(.launch-action-bar) #notice {
 }
 
 /* ---- Page: task progress ---- */
+.progress-percent {
+  font-size: 2.25rem !important;
+}
+.progress-stats {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.progress-stat {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.progress-stat > span {
+  font-size: 0.75rem;
+  font-weight: 550;
+  color: var(--muted);
+}
+.progress-stat > strong {
+  font-size: 1.125rem;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.progress-stat.ok > strong {
+  color: var(--ok-ink);
+}
+.progress-stat.bad:not(.is-zero) > strong {
+  color: var(--bad-ink);
+}
+.progress-waiting {
+  margin: 0;
+}
+@media (max-width: 720px) {
+  .progress-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .progress-percent {
+    font-size: 1.75rem !important;
+  }
+}
 
 /* ---- Page: report ---- */
+/* Delete is a quiet danger action: ghost weight, danger colour. */
+.ghost.ghost-danger {
+  color: var(--bad-ink);
+}
+.ghost.ghost-danger:hover {
+  background: var(--bad-soft);
+  color: var(--bad-ink);
+}
+/* Quick filter chips with nothing to show cannot be picked. */
+.filter-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.filter-pill:disabled:hover {
+  border-color: var(--line);
+  color: var(--ink-2);
+}
+/* Edge fades on the scrolling observation matrix; the left one starts after
+   the sticky node column. */
+.scroll-hints {
+  position: relative;
+  min-width: 0;
+}
+.scroll-hints::before,
+.scroll-hints::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 32px;
+  z-index: 4;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s var(--ease);
+}
+.scroll-hints::before {
+  left: var(--sticky-w, 0px);
+  background: linear-gradient(to right, var(--surface), transparent);
+}
+.scroll-hints::after {
+  right: 0;
+  background: linear-gradient(to left, var(--surface), transparent);
+}
+.scroll-hints.more-left::before,
+.scroll-hints.more-right::after {
+  opacity: 1;
+}
+/* No measurements / nothing succeeded. */
+.report-empty .reason-summary {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+.reason-summary li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 0.8125rem;
+}
+.report-empty > p > strong {
+  color: var(--ink);
+}
+.kv.backend-runs dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.kv.backend-runs .run-reason {
+  flex-basis: 100%;
+  color: var(--bad-ink);
+  font-weight: 500;
+}
+@media (max-width: 720px) {
+  /* Report info and backend runs stay as compact two-column lists. */
+  .report-info .kv,
+  .kv.backend-runs {
+    grid-template-columns: minmax(5.5em, 38%) minmax(0, 1fr);
+    gap: var(--space-2) var(--space-3);
+  }
+  .report-info .kv dd,
+  .kv.backend-runs dd {
+    margin-bottom: 0;
+  }
+  .report-info .kv dt,
+  .kv.backend-runs dt {
+    overflow-wrap: anywhere;
+  }
+}
 
 /* ---- Page: history ---- */
+/* Touch screens have no hover: the delete button is always shown. */
+@media (hover: none), (pointer: coarse) {
+  .row-delete {
+    opacity: 1;
+  }
+}
 
 /* ---- Page: usage ---- */
+.meter-value {
+  font-variant-numeric: tabular-nums;
+}
+.quota-backend-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+.quota-backend-card {
+  display: grid;
+  align-content: start;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.quota-backend-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.quota-backend-head h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.quota-backend-head h3 .icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--muted);
+}
+.quota-backend-meters {
+  display: grid;
+  gap: var(--space-2);
+}
+.meter-mini {
+  gap: 4px;
+}
+.meter-mini .meter-head {
+  font-size: 0.75rem;
+}
+.meter-mini .meter-head strong {
+  font-size: 0.875rem;
+}
+.meter-mini .meter-track {
+  height: 4px;
+  background: var(--surface-3);
+}
+.quota-total-note {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+@media (max-width: 1100px) {
+  .quota-backend-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 720px) {
+  .quota-backend-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 
 /* ---- Page: account settings ---- */
 

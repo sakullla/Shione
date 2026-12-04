@@ -65,6 +65,46 @@ async function runTask(page, speed) {
   await page.locator(".preview-drawer").waitFor();
 }
 
+const assert = require("node:assert/strict");
+// Quick filter chips on the multi-node report: counts match the rows shown.
+async function checkQuickFilters(page, expected) {
+  const pill = (name) => page.locator(".filter-pill").filter({ hasText: name });
+  for (const [name, n] of Object.entries(expected)) {
+    assert.equal(await pill(name).locator(".pill-count").innerText(), String(n), name);
+    if (!n) {
+      assert(await pill(name).isDisabled(), name + " should be disabled");
+      continue;
+    }
+    await pill(name).click();
+    await page.waitForFunction(
+      (want) => document.querySelectorAll(".matrix-table tbody tr").length === want,
+      n,
+    );
+  }
+  await pill("全部节点").click();
+}
+// Mobile: scrolled to the far right, the node name column is still in view.
+async function checkStickyNodeColumn(page) {
+  const wrap = page.locator(".matrix-wrap");
+  await wrap.waitFor();
+  const placement = await wrap.evaluate(async (w) => {
+    w.scrollLeft = w.scrollWidth;
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const box = w.getBoundingClientRect();
+    const cell = w.querySelector("tbody .sticky-col").getBoundingClientRect();
+    return {
+      scrolls: w.scrollWidth > w.clientWidth,
+      atEnd: Math.abs(w.scrollLeft + w.clientWidth - w.scrollWidth) <= 1,
+      visible: cell.left >= box.left - 1 && cell.right <= box.right + 1 && cell.width > 40,
+      fade: w.parentElement.classList.contains("more-left"),
+    };
+  });
+  assert.equal(placement.atEnd, true);
+  assert.equal(placement.visible, true, JSON.stringify(placement));
+  if (placement.scrolls) assert.equal(placement.fade, true);
+  await wrap.evaluate((w) => (w.scrollLeft = 0));
+}
+
 (async () => {
   const browser = await chromium.launch({
     headless: true,
@@ -90,6 +130,9 @@ async function runTask(page, speed) {
     await page.getByText("账号或密码不正确").waitFor();
     await shot(page, "01b-login-error", false);
     await login(page);
+    // First use: the three-step guide replaces the counters.
+    await page.locator(".getting-started").getByRole("heading", { name: "开始使用" }).waitFor();
+    assert.equal(await page.locator("#content .stats").count(), 0);
     await shot(page, "02-home-empty");
     await visit(page, "new", "新建测试");
     await shot(page, "03-new-import");
@@ -98,7 +141,20 @@ async function runTask(page, speed) {
     await runTask(page, true);
     await shot(page, "05-new-confirm");
     await page.getByRole("button", { name: "开始测试" }).click();
-    await page.getByRole("heading", { name: /任务进度|检测报告/ }).waitFor();
+    // The speed test runs for several seconds: the progress page shows counts,
+    // a ticking elapsed time and the backend runs, then the report by itself.
+    await page.getByRole("heading", { name: "任务进度" }).waitFor();
+    const progressStats = page.locator(".progress-stats");
+    for (const label of ["节点", "成功", "失败", "跳过", "已用时"])
+      await progressStats.getByText(label, { exact: true }).waitFor();
+    await page.locator(".backend-progress-card").filter({ hasText: "上海 · 本机执行点" }).waitFor();
+    await page.waitForFunction(() =>
+      /^\d+:\d\d$/.test(
+        [...document.querySelectorAll(".progress-stat")]
+          .find((n) => n.textContent.includes("已用时"))
+          ?.querySelector("strong").textContent || "",
+      ),
+    );
     await shot(page, "06-task-progress", false);
     await page.getByRole("heading", { name: "检测报告" }).waitFor({ timeout: 90000 });
     await page.evaluate(() => document.querySelector(".result-image")?.decode().catch(() => {}));
@@ -112,8 +168,13 @@ async function runTask(page, speed) {
     await page.evaluate(() => document.querySelector(".result-image")?.decode().catch(() => {}));
     await shot(page, "08-report-multi");
     await savePNG(page, "png-multi-node");
+    // 4 nodes, one dead: 3 all-OK, 1 with failures.
+    await checkQuickFilters(page, { 全部节点: 4, 全部成功: 3, 含失败项: 1 });
     const multi = page.url();
     await visit(page, "home", "检测工作台");
+    await page.locator("#content .stats .stat").first().waitFor();
+    assert.equal(await page.locator(".getting-started").count(), 0);
+    assert((await page.locator("#content .task-row").count()) >= 2);
     await shot(page, "09-home");
     await visit(page, "history", "任务历史");
     await shot(page, "10-history");
@@ -198,6 +259,7 @@ async function runTask(page, speed) {
     await m.goto(multi);
     await m.getByRole("heading", { name: "检测报告" }).waitFor();
     await m.evaluate(() => document.querySelector(".result-image")?.decode().catch(() => {}));
+    await checkStickyNodeColumn(m);
     await shot(m, "m05-report");
     await m.goto(single);
     await m.getByRole("heading", { name: "检测报告" }).waitFor();

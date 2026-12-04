@@ -797,6 +797,172 @@ async function verifySessionExpiry(page) {
   assert.equal(new URL(page.url()).hash, "#rules");
   assert.equal(await page.locator("#login-hint").textContent(), "");
 }
+// A task limit used to 80% or more turns its meter (and a backend card's
+// meter) to the warning colour. Served from a stubbed /v1/usage.
+async function verifyUsageWarning(page) {
+  const pattern = /\/v1\/usage(\?|$)/;
+  await page.route(pattern, async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.limits = { ...json.limits, tasks: 20 };
+    json.used = { ...json.used, tasks: 17 };
+    json.reserved = { ...json.reserved, tasks: 0 };
+    json.remaining = { ...json.remaining, tasks: 3 };
+    json.backends = (json.backends || []).map((b) => ({
+      ...b,
+      scope_limits: { ...b.scope_limits, tasks: 10 },
+      scope_used: { ...b.scope_used, tasks: 9 },
+      scope_reserved: { ...b.scope_reserved, tasks: 0 },
+      remaining: { ...b.remaining, tasks: 1 },
+    }));
+    await route.fulfill({ response, json });
+  });
+  await page.reload();
+  const tasks = page.locator(".stats .meter").filter({ hasText: "任务数" });
+  await tasks.filter({ hasText: "17 / 20" }).waitFor();
+  assert.match(await tasks.getAttribute("class"), /\bwarn\b/);
+  assert.match(await page.locator(".stats .stat").filter({ hasText: "任务数" }).innerText(), /可用 3/);
+  const card = page.locator(".quota-backend-card").first();
+  assert.match(await card.locator(".meter").filter({ hasText: "任务数" }).getAttribute("class"), /\bwarn\b/);
+  await page.unroute(pattern);
+  await page.reload();
+  await page.locator(".stats .meter").filter({ hasText: "下载流量" }).waitFor();
+}
+// Report page: back link above the title, actions ordered by weight, and the
+// running-task progress view with per-backend runs (served from stubs until
+// the real, finished task takes over and the report appears by itself).
+async function verifyReportHeadAndProgress(page, taskURL) {
+  await page.goto(taskURL);
+  await page.getByRole("heading", { name: "检测报告" }).waitFor();
+  const head = page.locator(".page-head");
+  assert.equal(await head.locator(".page-back").getAttribute("href"), "#history");
+  const actions = await head
+    .locator(".actions > *")
+    .evaluateAll((nodes) => nodes.map((n) => [n.textContent.trim(), n.className]));
+  assert.deepEqual(
+    actions.map(([text]) => text),
+    ["复制摘要", "删除记录", "一键复测"],
+  );
+  assert.match(actions[0][1], /\bsecondary\b/);
+  assert.match(actions[1][1], /\bghost-danger\b/);
+  assert.match(actions[2][1], /\bprimary\b/);
+  // Every report image opens the zoomable viewer.
+  await page.getByRole("button", { name: "查看报告原图" }).click();
+  await page.getByRole("dialog", { name: "查看报告原图" }).waitFor();
+  await page.getByRole("button", { name: "关闭预览" }).click();
+
+  const base = process.argv[2];
+  const number = new URL(taskURL).searchParams.get("report");
+  const link = await (await page.request.get(base + "/v1/workspace/task/" + number)).json();
+  const real = link.resource;
+  let phase = "pending";
+  const fake = () => {
+    const runs = [
+      { backend_id: real.backends?.[0] || "local-fixture", state: phase === "pending" ? "pending" : "running", attempt: 1 },
+      { backend_id: "z-remote-fixture", state: "pending", attempt: 2 },
+    ];
+    const progress =
+      phase === "pending"
+        ? { total: 0, done: 0, failed: 0, skipped: 0 }
+        : {
+            started_at: new Date(Date.now() - 65000).toISOString(),
+            nodes_total: 4,
+            nodes_done: 1,
+            total: 8,
+            done: 3,
+            failed: 1,
+            skipped: 1,
+          };
+    return {
+      ...real,
+      state: phase,
+      failure: undefined,
+      progress,
+      backend_names: { ...(real.backend_names || {}), "z-remote-fixture": "未公布目录的远端" },
+      backend_runs: runs,
+    };
+  };
+  const linkPattern = new RegExp("/v1/workspace/task/" + number + "$");
+  const statusPattern = new RegExp("/v1/tasks/" + real.task_id + "$");
+  await page.route(linkPattern, (route) =>
+    phase === "done" ? route.continue() : route.fulfill({ json: { ...link, resource: fake() } }),
+  );
+  await page.route(statusPattern, (route) =>
+    phase === "done" ? route.continue() : route.fulfill({ json: fake() }),
+  );
+  await page.goto(taskURL);
+  await page.getByRole("heading", { name: "任务进度" }).waitFor();
+  assert.equal(await page.locator(".page-head .page-back").getAttribute("href"), "#history");
+  // Not started yet: the waiting explanation and a queued badge.
+  await page.getByText("任务已提交，等待执行后端领取…").waitFor();
+  await page.locator(".progress-state .badge").filter({ hasText: "排队中" }).waitFor();
+  const stats = page.locator(".progress-stats");
+  for (const label of ["节点", "成功", "失败", "跳过", "已用时"])
+    await stats.getByText(label, { exact: true }).waitFor();
+  const cards = page.locator(".backend-progress-card");
+  assert.equal(await cards.count(), 2);
+  await cards.filter({ hasText: "未公布目录的远端" }).filter({ hasText: "第 2 次执行" }).waitFor();
+  // Running: counts, percentage and a ticking elapsed time.
+  phase = "running";
+  const cell = (label) =>
+    stats.locator(".progress-stat").filter({ has: page.getByText(label, { exact: true }) }).locator("strong");
+  await page.locator(".progress-percent").filter({ hasText: "62%" }).waitFor();
+  assert.equal(await cell("节点").innerText(), "1 / 4");
+  assert.equal(await cell("成功").innerText(), "3");
+  assert.equal(await cell("失败").innerText(), "1");
+  assert.equal(await cell("跳过").innerText(), "1");
+  assert(await page.getByText("任务已提交，等待执行后端领取…").isHidden());
+  const first = await cell("已用时").innerText();
+  assert.match(first, /^1:0\d$/);
+  await page.waitForFunction(
+    (before) =>
+      [...document.querySelectorAll(".progress-stat")]
+        .find((n) => n.textContent.includes("已用时"))
+        ?.querySelector("strong").textContent !== before,
+    first,
+  );
+  await cards.filter({ hasText: "执行中" }).waitFor();
+  if (process.env.TIDEECHO_SCREENSHOT_DIR)
+    await page.screenshot({
+      path: path.join(process.env.TIDEECHO_SCREENSHOT_DIR, "task-progress-running.png"),
+    });
+  // The real task is finished: the next poll shows the report by itself.
+  phase = "done";
+  await page.getByRole("heading", { name: "检测报告" }).waitFor();
+  await page.unroute(linkPattern);
+  await page.unroute(statusPattern);
+}
+// History: named delete buttons, a clear confirmation naming the space, the
+// no-match state with its reset, and keyboard access to a row.
+async function verifyHistoryPage(page) {
+  await page.goto(process.argv[2] + "/#history");
+  await page.getByRole("heading", { name: "任务历史" }).waitFor();
+  const del = page.locator(".row-delete").first();
+  assert.match(await del.getAttribute("aria-label"), /^删除「.+」$/);
+  await page.getByRole("button", { name: "清空历史" }).click();
+  const dialog = page.getByRole("alertdialog");
+  await dialog.filter({ hasText: "「个人空间」" }).waitFor();
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await dialog.waitFor({ state: "detached" });
+  const rows = await page.locator(".task-row").count();
+  assert(rows > 0);
+  const search = page.getByLabel("搜索任务");
+  await search.fill("不存在的检测名称-xyz");
+  await page.getByText("没有符合条件的测试。").waitFor();
+  assert.equal(await page.locator(".task-row").count(), 0);
+  await page.getByRole("button", { name: "清除筛选" }).click();
+  await page.locator(".task-row").first().waitFor();
+  assert.equal(await page.locator(".task-row").count(), rows);
+  // Tab from the search field reaches the first row; Enter opens it.
+  await search.focus();
+  for (let i = 0; i < 12; i++) {
+    await page.keyboard.press("Tab");
+    if (await page.evaluate(() => document.activeElement?.classList.contains("task-row"))) break;
+  }
+  assert(await page.evaluate(() => document.activeElement?.classList.contains("task-row")));
+  await page.keyboard.press("Enter");
+  await page.getByRole("heading", { name: /检测报告|任务进度/ }).waitFor();
+}
 // Administrators edit quotas in place; forms open with the current values and
 // a backend quota refusal names the backend and the resource.
 async function verifyQuotaEditing(page) {
@@ -805,7 +971,11 @@ async function verifyQuotaEditing(page) {
   await page.goto(base + "/#usage");
   await page.getByRole("heading", { name: "当期额度" }).waitFor();
   const download = page.locator(".stats .meter").filter({ hasText: "下载流量" });
-  assert.match(await download.innerText(), /不限/);
+  // Unlimited reads "已用 X · 不限" once; "/ 不限" is never stacked.
+  assert.match(await download.innerText(), /已用\s*\S+.*·\s*不限/s);
+  await page.locator(".quota-backend-card").first().waitFor();
+  assert(!(await page.locator("#content").innerText()).includes("/ 不限"));
+  await verifyUsageWarning(page);
   await page.getByRole("button", { name: "编辑额度" }).click();
   const space = page.locator(".quota-editor").first();
   assert.equal(await space.getByLabel("月任务数").inputValue(), "-1");
@@ -828,29 +998,32 @@ async function verifyQuotaEditing(page) {
   assert.equal(usage.limits.download_bytes, 5 * GiB);
   assert.equal(usage.editable, true);
 
-  // The per-backend table shows the space's share and, to administrators, the
-  // backend total; both are editable with prefilled forms.
+  // Each backend is a card with three mini meters for the space's share;
+  // administrators also see a finite backend total. Both are editable with
+  // prefilled forms.
   await page.getByRole("heading", { name: "按后端" }).waitFor();
-  assert.equal(
-    await page.getByRole("columnheader", { name: "后端总量已用 / 上限" }).count(),
-    1,
-  );
   const row = () =>
-    page.locator("tr").filter({ has: page.getByRole("cell", { name: "受控执行点", exact: true }) });
-  await row().getByRole("button", { name: "编辑" }).click();
+    page
+      .locator(".quota-backend-card")
+      .filter({ has: page.getByRole("heading", { name: "受控执行点", exact: true }) });
+  assert.equal(await row().locator(".meter").count(), 3);
+  assert.equal(await row().locator(".quota-total-note").count(), 0);
+  await row().getByRole("button", { name: "编辑「受控执行点」的额度" }).click();
   const editor = page.locator(".quota-editor").last();
   const forms = editor.locator("form");
   assert.equal(await forms.nth(0).getByLabel("月任务数").inputValue(), "-1");
   await forms.nth(0).getByLabel("月任务数").fill("7");
   await forms.nth(0).getByRole("button", { name: "保存本空间额度" }).click();
-  await row().getByRole("cell").nth(1).filter({ hasText: /任务数 \d+ \/ 7/ }).waitFor();
+  await row().locator(".meter").filter({ hasText: /任务数\s*\d+ \/ 7/ }).waitFor();
   // Exhaust the backend total so the next submission is refused.
   await row().getByRole("button", { name: "编辑" }).click();
   assert.equal(await forms.nth(0).getByLabel("月任务数").inputValue(), "7");
   assert.equal(await forms.nth(1).getByLabel("月任务数").inputValue(), "-1");
   await forms.nth(1).getByLabel("月任务数").fill("0");
   await forms.nth(1).getByRole("button", { name: "保存后端总量" }).click();
-  await row().getByRole("cell").nth(2).filter({ hasText: /任务数 \d+ \/ 0/ }).waitFor();
+  await row().locator(".quota-total-note").filter({ hasText: /后端总量：任务数 \d+ \/ 0/ }).waitFor();
+  // The exhausted total caps what the space can still use there.
+  await row().locator(".meter.bad").filter({ hasText: "任务数" }).waitFor();
 
   // The account quota form opens with the saved personal quota.
   await page.goto(base + "/#admin");
@@ -974,6 +1147,11 @@ async function verifyQuotaEditing(page) {
       "false",
     );
     await page.locator(".launch-card h2").filter({ hasText: "极速直测" }).waitFor();
+    // A new instance shows the three-step guide instead of zero counters.
+    const guide = page.locator(".getting-started");
+    await guide.getByRole("heading", { name: "开始使用" }).waitFor();
+    assert.equal(await guide.locator("li").count(), 3);
+    assert.equal(await page.locator("#content .stats").count(), 0);
     await verifyBaselineHelpers(page);
     await page.getByRole("link", { name: "＋ 新建测试" }).click();
     await page.getByRole("heading", { name: "新建测试" }).waitFor();
@@ -1117,10 +1295,16 @@ async function verifyQuotaEditing(page) {
     await page.getByRole("heading", { name: "群资源分配" }).waitFor();
     await page.getByRole("link", { name: "工作台", exact: true }).click();
     await page.getByRole("heading", { name: "检测工作台" }).waitFor();
+    // After the first tests: counters and recent tasks replace the guide.
+    await page.locator("#content .stats .stat").first().waitFor();
+    assert.equal(await page.locator(".getting-started").count(), 0);
+    assert((await page.locator("#content .task-row").count()) > 0);
     await save("mobile-home");
     await page.goto(taskURL);
     await page.getByRole("heading", { name: "节点观测" }).waitFor();
     await page.setViewportSize({ width: 1360, height: 850 });
+    await verifyHistoryPage(page);
+    await verifyReportHeadAndProgress(page, taskURL);
     await verifyAgentOnboarding(page);
     await verifyOfflineBackendHint(page);
     await verifyAllBackendsOffline(page, true, [
@@ -1248,7 +1432,7 @@ async function verifyQuotaEditing(page) {
     await mini.getByText("受控执行点", { exact: true }).first().waitFor();
     assert.equal(await mini.getByRole("button", { name: "编辑额度" }).count(), 0);
     assert.equal(await mini.getByRole("button", { name: "编辑" }).count(), 0);
-    assert.equal(await mini.getByText("后端总量已用 / 上限").count(), 0);
+    assert.equal(await mini.locator(".quota-total-note").count(), 0);
     const comparison = await mini.evaluate(async () => {
       const { compareReports } = await import("/assets/reports.js");
       const result = (id, keys) => ({
@@ -1281,7 +1465,7 @@ async function verifyQuotaEditing(page) {
     assert.deepEqual(comparison, ["2 ms", "节点无法唯一匹配"]);
     await second.close();
     console.log(
-      "PASS independent Chrome desktop/mobile: login, ui baseline helpers, new-test workbench (sticky action bar, live summary, field-level checks, default-open options), offline backend hint, control heights, dialog focus trap, offline banner, unsaved-change guard, session expiry return, mobile touch sizes and More-panel preferences, task preview and confirm, rule, completed report, usage, account, management, history, reverse backend onboarding, quota editing and backend quota refusal, logout; signed Mini App fixture, cross-account denial, group billing, zero-value and ambiguous-node report comparisons",
+      "PASS independent Chrome desktop/mobile: login, first-use guide, ui baseline helpers, new-test workbench (sticky action bar, live summary, field-level checks, default-open options), offline backend hint, control heights, report actions and progress page (counts, elapsed, backend runs, auto report), history delete names and keyboard rows, usage meters (no stacked unlimited, 80% warning, backend cards), dialog focus trap, offline banner, unsaved-change guard, session expiry return, mobile touch sizes and More-panel preferences, task preview and confirm, rule, completed report, usage, account, management, history, reverse backend onboarding, quota editing and backend quota refusal, logout; signed Mini App fixture, cross-account denial, group billing, zero-value and ambiguous-node report comparisons",
     );
   } finally {
     await browser.close();
