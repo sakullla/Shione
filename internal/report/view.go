@@ -3,16 +3,20 @@
 // Every view and every line is derived from the same model.ResultSet the HTTP
 // API returns, so values, units, status and failure reasons cannot drift
 // between the JSON response and the image. The renderer only performs unit
-// formatting, display rounding and pagination (technical solution step 4).
+// formatting, display rounding, sorting, filtering and pagination.
 package report
 
 import (
 	"fmt"
+	"net/netip"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/netinfo"
 )
 
 // Report-local measurement states. They extend model.MeasurementStatus without
@@ -21,17 +25,60 @@ import (
 const (
 	StatusUnselected model.MeasurementStatus = "unselected"
 	StatusMissing    model.MeasurementStatus = "missing"
+
+	defaultReportTitle = "汐音测试报告"
+	defaultReportBrand = "Shione"
 )
 
-// Options controls pagination and the report header.
+// Options controls pagination, HiDPI scaling, theme, header/footer text,
+// column visibility, node sorting, and IP masking.
 type Options struct {
 	// PageSize is the maximum number of nodes on one image. Zero or negative
 	// renders all nodes onto a single unpaginated image.
 	PageSize int
+	// Scale controls HiDPI rasterization density (1 or 2). Zero defaults to 2.
+	Scale int
+	// Theme selects the visual color palette ("light" or "dark"). Empty defaults to "light".
+	Theme string
 	// Title overrides the default report title.
 	Title string
+	// Brand overrides the brand/watermark label. Empty defaults to "Shione".
+	Brand string
+	// Footer sets an optional custom footer note on the bottom bar.
+	Footer string
+	// HideColumns hides built-in columns ("protocol", "entry", "exit") or
+	// specific metric item IDs from the rendered report view and PNG.
+	HideColumns []string
+	// SortBy orders nodes before pagination ("original", "name", "latency_asc",
+	// "download_desc", "upload_desc", "unlocks_desc").
+	SortBy string
+	// MaskIP controls whether IP addresses and CIDR prefixes are masked/hidden.
+	// Nil defaults to true.
+	MaskIP *bool
 	// Now overrides the generated timestamp. Zero uses time.Now.
 	Now time.Time
+}
+
+// OptionsFromPreferences converts shared model.ReportPreferences into renderer Options.
+func OptionsFromPreferences(prefs model.ReportPreferences) Options {
+	p := prefs.Normalized()
+	opts := Options{
+		PageSize: p.PageSize,
+		Scale:    p.Scale,
+		Theme:    p.Theme,
+		Title:    p.Title,
+		Brand:    p.Brand,
+		Footer:   p.Footer,
+		SortBy:   p.SortBy,
+	}
+	if len(p.HideColumns) > 0 {
+		opts.HideColumns = append([]string(nil), p.HideColumns...)
+	}
+	if p.MaskIP != nil {
+		v := *p.MaskIP
+		opts.MaskIP = &v
+	}
+	return opts
 }
 
 // EffectivePageSize returns the node count per page. Zero or negative disables
@@ -43,11 +90,103 @@ func EffectivePageSize(pageSize, total int) int {
 	return max(1, total)
 }
 
+func (o Options) effectiveScale() int {
+	if o.Scale == 1 {
+		return 1
+	}
+	return 2
+}
+
+func (o Options) effectiveTheme() string {
+	if strings.EqualFold(strings.TrimSpace(o.Theme), model.ReportThemeDark) {
+		return model.ReportThemeDark
+	}
+	return model.ReportThemeLight
+}
+
+func (o Options) effectiveBrand() string {
+	if b := strings.TrimSpace(o.Brand); b != "" {
+		return b
+	}
+	return defaultReportBrand
+}
+
+func (o Options) effectiveFooter() string {
+	return strings.TrimSpace(o.Footer)
+}
+
+func (o Options) effectiveSortBy() string {
+	s := strings.ToLower(strings.TrimSpace(o.SortBy))
+	if !model.ValidSortBy(s) || s == "" {
+		return model.SortOriginal
+	}
+	return s
+}
+
+func (o Options) maskIPEnabled() bool {
+	return o.MaskIP == nil || *o.MaskIP
+}
+
+func (o Options) hasCustomTitle() bool {
+	return strings.TrimSpace(o.Title) != ""
+}
+
+func (o Options) hiddenSet() map[string]bool {
+	if len(o.HideColumns) == 0 {
+		return nil
+	}
+	set := make(map[string]bool, len(o.HideColumns))
+	for _, col := range o.HideColumns {
+		col = strings.ToLower(strings.TrimSpace(col))
+		if col != "" {
+			set[col] = true
+		}
+	}
+	return set
+}
+
+func (o Options) hidesColumn(name string) bool {
+	if len(o.HideColumns) == 0 {
+		return false
+	}
+	needle := strings.ToLower(strings.TrimSpace(name))
+	for _, col := range o.HideColumns {
+		if strings.ToLower(strings.TrimSpace(col)) == needle {
+			return true
+		}
+	}
+	return false
+}
+
 func normalized(opts Options) Options {
+	opts.Scale = opts.effectiveScale()
+	opts.Theme = opts.effectiveTheme()
+	opts.Brand = opts.effectiveBrand()
+	opts.Footer = opts.effectiveFooter()
+	opts.SortBy = opts.effectiveSortBy()
 	if strings.TrimSpace(opts.Title) == "" {
-		opts.Title = "汐音测试报告"
+		opts.Title = defaultReportTitle
+	} else {
+		opts.Title = strings.TrimSpace(opts.Title)
 	}
 	return opts
+}
+
+func sortByLabel(sortBy string) string {
+	switch strings.ToLower(strings.TrimSpace(sortBy)) {
+	case model.SortName:
+		return "按名称排序"
+	case model.SortLatencyAsc:
+		return "按延迟升序"
+	case model.SortDownloadDesc:
+		return "按下载降序"
+	case model.SortUploadDesc:
+		return "按上传降序"
+	case model.SortUnlocksDesc:
+		return "按解锁数降序"
+	default:
+		return ""
+	}
 }
 
 // PNGPage is one rendered report image.
@@ -67,7 +206,6 @@ type Line struct {
 
 // BuildViews splits a result into report pages and builds one view per page.
 func BuildViews(result model.ResultSet, opts Options) []model.ReportView {
-	opts = normalized(opts)
 	total := len(result.NodeOrder)
 	size := EffectivePageSize(opts.PageSize, total)
 	views := make([]model.ReportView, 0, 1)
@@ -81,10 +219,15 @@ func BuildViews(result model.ResultSet, opts Options) []model.ReportView {
 	return views
 }
 
-// BuildView derives one page view from the shared result record.
+// BuildView derives one page view from the shared result record, applying node
+// sorting (before pagination), hidden-column filtering, IP masking, and service
+// unlock metadata enrichment so JSON/Web and PNG share one source of truth.
 func BuildView(result model.ResultSet, page model.Page, opts Options) model.ReportView {
-	opts = normalized(opts)
-	now := opts.Now
+	norm := normalized(opts)
+	hidden := opts.hiddenSet()
+	maskIP := opts.maskIPEnabled()
+
+	now := norm.Now
 	if now.IsZero() {
 		now = result.GeneratedAt
 	}
@@ -93,7 +236,7 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 	}
 	view := model.ReportView{
 		TaskID:      result.TaskID,
-		Title:       opts.Title,
+		Title:       norm.Title,
 		State:       result.State,
 		Page:        page,
 		GeneratedAt: now,
@@ -110,22 +253,25 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 		}
 		view.BackendNames[id] = name
 	}
-	view.Items = itemViews(result)
+	view.Items = filterItemViews(itemViews(result), hidden)
+
+	order := sortedNodeOrder(result, norm.SortBy)
 	start := page.Index * page.Size
 	end := start + page.Size
-	if start > len(result.NodeOrder) {
-		start = len(result.NodeOrder)
+	if start > len(order) {
+		start = len(order)
 	}
-	if end > len(result.NodeOrder) {
-		end = len(result.NodeOrder)
+	if end > len(order) {
+		end = len(order)
 	}
-	selected := selectedItems(result)
+
+	selected := filterSelectedItems(selectedItems(result), hidden)
 	backends := result.Backends
 	if len(backends) == 0 {
 		backends = []string{""}
 	}
 	pageNodes := make(map[string]bool, end-start)
-	for _, id := range result.NodeOrder[start:end] {
+	for _, id := range order[start:end] {
 		pageNodes[id] = true
 	}
 	type reading struct{ node, item, backend string }
@@ -143,18 +289,27 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 			observedItems[key] = m
 		}
 	}
-	for index, nodeID := range result.NodeOrder[start:end] {
+	for index, nodeID := range order[start:end] {
 		name := result.NodeNames[nodeID]
 		if name == "" {
 			name = fmt.Sprintf("节点 %d", start+index+1)
 		}
-		node := model.NodeView{NodeID: nodeID, Name: name, Protocol: result.NodeProtocols[nodeID]}
-		node.Entries = result.NodeEntrances[nodeID]
-		var entries []string
-		for _, entry := range result.NodeEntrances[nodeID] {
-			entries = append(entries, entry.String())
+		proto := result.NodeProtocols[nodeID]
+		if hidden["protocol"] {
+			proto = ""
 		}
-		node.Entrance = strings.Join(entries, " / ")
+		node := model.NodeView{NodeID: nodeID, Name: name, Protocol: proto}
+		if !hidden["entry"] {
+			rawEntries := result.NodeEntrances[nodeID]
+			if len(rawEntries) > 0 {
+				node.Entries = cloneNetworks(rawEntries, maskIP)
+				entries := make([]string, 0, len(rawEntries))
+				for _, entry := range rawEntries {
+					entries = append(entries, formatNetwork(entry, maskIP))
+				}
+				node.Entrance = strings.Join(entries, " / ")
+			}
+		}
 		observed, failed, missing := false, false, false
 		for _, itemID := range selected {
 			label, unit, direction, kind := itemMeta(result.Selection, itemID)
@@ -165,8 +320,13 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 				}
 				if found := observedItems[reading{nodeID, itemID, backendID}]; found != nil {
 					m := *found
-					metric.Entries = m.Entries
-					metric.Network = m.Network
+					if !hidden["entry"] && len(m.Entries) > 0 {
+						metric.Entries = cloneNetworks(m.Entries, maskIP)
+					}
+					if m.Network != nil {
+						cloned := cloneNetwork(*m.Network, maskIP)
+						metric.Network = &cloned
+					}
 					metric.Summary = m.UnlockSummary()
 					metric.Kind = m.Kind
 					metric.Unit = m.Unit
@@ -177,13 +337,29 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 					metric.DisplayValue = DisplayValue(m)
 					metric.HasText = m.HasText
 					metric.Text = m.Text
+					metric.ServiceRegion = m.ServiceRegion
+					metric.RegionSource = m.RegionSource
+					metric.SiteRegion = m.SiteRegion
+					metric.Evidence = m.Evidence
+					metric.UnlockLevel = m.UnlockLevel()
 					metric.Reason = Reason(m)
 					metric.FailureOwner = m.FailureOwner
 					metric.Stats = m.Stats
 					metric.Samples = m.Samples
+
+					if maskIP {
+						applyMetricIPMask(&metric, m)
+					}
+
 					switch m.Status {
 					case model.StatusSuccess:
 						observed = true
+					case model.StatusPartial:
+						if strings.HasPrefix(m.ItemID, "service.") {
+							observed = true
+						} else {
+							failed = true
+						}
 					case model.StatusFailed, model.StatusTimeout, model.StatusRestricted:
 						failed = true
 					default:
@@ -214,6 +390,350 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 		view.Nodes = append(view.Nodes, node)
 	}
 	return view
+}
+
+func isExitMetric(itemID string) bool {
+	switch itemID {
+	case "topology.exit_ip", "topology.exit_v4", "topology.exit_v6":
+		return true
+	}
+	return false
+}
+
+func isHiddenItem(itemID string, hidden map[string]bool) bool {
+	if len(hidden) == 0 {
+		return false
+	}
+	if hidden[strings.ToLower(itemID)] {
+		return true
+	}
+	if hidden["entry"] && itemID == "topology.node_entry" {
+		return true
+	}
+	if hidden["exit"] && isExitMetric(itemID) {
+		return true
+	}
+	return false
+}
+
+func filterSelectedItems(selected []string, hidden map[string]bool) []string {
+	if len(hidden) == 0 {
+		return selected
+	}
+	out := make([]string, 0, len(selected))
+	for _, id := range selected {
+		if !isHiddenItem(id, hidden) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func filterItemViews(items []model.ItemView, hidden map[string]bool) []model.ItemView {
+	if len(hidden) == 0 {
+		return items
+	}
+	out := make([]model.ItemView, 0, len(items))
+	for _, item := range items {
+		if !isHiddenItem(item.ItemID, hidden) {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+// sortedNodeOrder returns a copy of result.NodeOrder ordered according to sortBy.
+// Ties always preserve original submission order.
+func sortedNodeOrder(result model.ResultSet, sortBy string) []string {
+	if len(result.NodeOrder) <= 1 || sortBy == "" || sortBy == model.SortOriginal {
+		return result.NodeOrder
+	}
+	order := append([]string(nil), result.NodeOrder...)
+	switch sortBy {
+	case model.SortName:
+		sort.SliceStable(order, func(i, j int) bool {
+			na := strings.ToLower(strings.TrimSpace(result.NodeNames[order[i]]))
+			nb := strings.ToLower(strings.TrimSpace(result.NodeNames[order[j]]))
+			if na == "" {
+				na = order[i]
+			}
+			if nb == "" {
+				nb = order[j]
+			}
+			return na < nb
+		})
+	case model.SortLatencyAsc:
+		type latStat struct {
+			tcpSum, tcpCnt float64
+			anySum, anyCnt float64
+		}
+		stats := make(map[string]*latStat, len(order))
+		for i := range result.Measurements {
+			m := &result.Measurements[i]
+			if m.Status != model.StatusSuccess || !m.HasValue {
+				continue
+			}
+			if m.ItemID != "latency.tcp" && m.ItemID != "latency.http" && m.Kind != model.MetricLatency && m.Unit != model.UnitMillisecond {
+				continue
+			}
+			st := stats[m.NodeID]
+			if st == nil {
+				st = &latStat{}
+				stats[m.NodeID] = st
+			}
+			if m.ItemID == "latency.tcp" {
+				st.tcpSum += m.Value
+				st.tcpCnt++
+			}
+			st.anySum += m.Value
+			st.anyCnt++
+		}
+		metricVal := func(id string) (float64, bool) {
+			st := stats[id]
+			if st == nil {
+				return 0, false
+			}
+			if st.tcpCnt > 0 {
+				return st.tcpSum / st.tcpCnt, true
+			}
+			if st.anyCnt > 0 {
+				return st.anySum / st.anyCnt, true
+			}
+			return 0, false
+		}
+		sort.SliceStable(order, func(i, j int) bool {
+			va, oka := metricVal(order[i])
+			vb, okb := metricVal(order[j])
+			if oka != okb {
+				return oka
+			}
+			if !oka {
+				return false
+			}
+			return va < vb
+		})
+	case model.SortDownloadDesc, model.SortUploadDesc:
+		wantItem := "bandwidth.download"
+		wantKind := model.MetricDownload
+		if sortBy == model.SortUploadDesc {
+			wantItem = "bandwidth.upload"
+			wantKind = model.MetricUpload
+		}
+		type bwStat struct {
+			sum float64
+			cnt int
+		}
+		stats := make(map[string]*bwStat, len(order))
+		for i := range result.Measurements {
+			m := &result.Measurements[i]
+			if m.Status != model.StatusSuccess || !m.HasValue {
+				continue
+			}
+			if m.ItemID != wantItem && m.Kind != wantKind {
+				continue
+			}
+			st := stats[m.NodeID]
+			if st == nil {
+				st = &bwStat{}
+				stats[m.NodeID] = st
+			}
+			st.sum += m.Value
+			st.cnt++
+		}
+		metricVal := func(id string) (float64, bool) {
+			st := stats[id]
+			if st == nil || st.cnt == 0 {
+				return 0, false
+			}
+			return st.sum / float64(st.cnt), true
+		}
+		sort.SliceStable(order, func(i, j int) bool {
+			va, oka := metricVal(order[i])
+			vb, okb := metricVal(order[j])
+			if oka != okb {
+				return oka
+			}
+			if !oka {
+				return false
+			}
+			return va > vb
+		})
+	case model.SortUnlocksDesc:
+		type unlockStat struct {
+			full    int
+			partial int
+		}
+		stats := make(map[string]*unlockStat, len(order))
+		for i := range result.Measurements {
+			m := &result.Measurements[i]
+			if !strings.HasPrefix(m.ItemID, "service.") {
+				continue
+			}
+			st := stats[m.NodeID]
+			if st == nil {
+				st = &unlockStat{}
+				stats[m.NodeID] = st
+			}
+			switch m.Status {
+			case model.StatusSuccess:
+				st.full++
+			case model.StatusPartial:
+				st.partial++
+			}
+		}
+		get := func(id string) unlockStat {
+			if st := stats[id]; st != nil {
+				return *st
+			}
+			return unlockStat{}
+		}
+		sort.SliceStable(order, func(i, j int) bool {
+			a, b := get(order[i]), get(order[j])
+			if a.full != b.full {
+				return a.full > b.full
+			}
+			return a.partial > b.partial
+		})
+	}
+	return order
+}
+
+func cloneNetwork(n netinfo.Network, maskIP bool) netinfo.Network {
+	if !maskIP {
+		return n
+	}
+	n.CIDR = ""
+	if n.Organization != "" {
+		n.Organization = netinfo.Mask(n.Organization)
+	}
+	if n.Detail != "" {
+		n.Detail = netinfo.Mask(n.Detail)
+	}
+	return n
+}
+
+func cloneNetworks(src []netinfo.Network, maskIP bool) []netinfo.Network {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]netinfo.Network, len(src))
+	for i, n := range src {
+		out[i] = cloneNetwork(n, maskIP)
+	}
+	return out
+}
+
+// formatNetwork formats a network entry/exit, omitting CIDR when maskIP is true
+// so only flag, region and ASN remain visible.
+func formatNetwork(n netinfo.Network, maskIP bool) string {
+	if !maskIP {
+		return n.String()
+	}
+	var parts []string
+	if n.Country != "" {
+		parts = append(parts, netinfo.Region(n.Country))
+	} else {
+		parts = append(parts, "地区未知")
+	}
+	if n.ASN > 0 {
+		parts = append(parts, fmt.Sprintf("AS%d", n.ASN))
+	}
+	return strings.Join(parts, " · ")
+}
+
+var cidrTokenRe = regexp.MustCompile(`(?:(?:[0-9]{1,3}\.){3}[0-9]{1,3}|[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]+)/[0-9]{1,3}`)
+
+// stripCIDRAndMaskIP removes CIDR tokens (cleaning adjacent middot separators)
+// and masks any remaining IPv4/IPv6 literals.
+func stripCIDRAndMaskIP(s string) string {
+	if s == "" {
+		return ""
+	}
+	cleaned := cidrTokenRe.ReplaceAllStringFunc(s, func(tok string) string {
+		if _, err := netip.ParsePrefix(tok); err == nil {
+			return ""
+		}
+		return tok
+	})
+	parts := strings.Split(cleaned, "·")
+	kept := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			kept = append(kept, p)
+		}
+	}
+	out := strings.Join(kept, " · ")
+	if out == "" && strings.TrimSpace(s) != "" {
+		return "已隐藏"
+	}
+	return netinfo.Mask(out)
+}
+
+func maskExitIPDisplay(text string, net *netinfo.Network, maskIP bool) string {
+	if !maskIP {
+		if ip, loc, ok := strings.Cut(strings.TrimPrefix(text, "ExitIP: "), " Location: "); ok {
+			if loc == "未知" {
+				return ip + " · 地区未知"
+			}
+			return ip + " · " + loc
+		}
+		return strings.Replace(strings.Replace(strings.TrimPrefix(text, "ExitIP: "), " Location: 未知", " · 地区未知", 1), " Location: ", " · ", 1)
+	}
+	if net != nil && (net.Country != "" || net.ASN > 0) {
+		return formatNetwork(*net, true)
+	}
+	if _, loc, ok := strings.Cut(strings.TrimPrefix(text, "ExitIP: "), " Location: "); ok {
+		loc = strings.TrimSpace(loc)
+		if loc == "" || loc == "未知" {
+			return "地区未知"
+		}
+		return netinfo.Mask(loc)
+	}
+	return stripCIDRAndMaskIP(strings.TrimPrefix(text, "ExitIP: "))
+}
+
+func applyMetricIPMask(metric *model.MetricView, raw model.Measurement) {
+	if metric.Reason != "" {
+		metric.Reason = netinfo.Mask(metric.Reason)
+	}
+	switch {
+	case metric.ItemID == "topology.exit_ip" && metric.HasText:
+		masked := maskExitIPDisplay(raw.Text, raw.Network, true)
+		metric.Text = masked
+		metric.DisplayValue = masked
+	case metric.ItemID == "topology.node_entry":
+		if len(raw.Entries) > 0 {
+			parts := make([]string, 0, len(raw.Entries))
+			for _, e := range raw.Entries {
+				parts = append(parts, formatNetwork(e, true))
+			}
+			joined := strings.Join(parts, " / ")
+			metric.Text = joined
+			metric.DisplayValue = joined
+		} else if metric.HasText {
+			masked := stripCIDRAndMaskIP(metric.Text)
+			metric.Text = masked
+			metric.DisplayValue = masked
+		}
+	case metric.Unit == model.UnitIP || strings.HasPrefix(metric.ItemID, "topology."):
+		if raw.Network != nil && (raw.Network.Country != "" || raw.Network.ASN > 0) && metric.HasText {
+			masked := formatNetwork(*raw.Network, true)
+			metric.Text = masked
+			metric.DisplayValue = masked
+		} else if metric.HasText {
+			masked := stripCIDRAndMaskIP(metric.Text)
+			metric.Text = masked
+			metric.DisplayValue = masked
+		}
+	default:
+		if metric.Text != "" {
+			metric.Text = netinfo.Mask(metric.Text)
+		}
+		if metric.DisplayValue != "" && metric.HasText {
+			metric.DisplayValue = netinfo.Mask(metric.DisplayValue)
+		}
+	}
 }
 
 // selectedItems returns the submitted selection in its stored order.
@@ -325,6 +845,8 @@ func Reason(m model.Measurement) string {
 		if !m.HasValue && !m.HasText {
 			return "成功但缺少结果值"
 		}
+		return m.Message
+	case model.StatusPartial:
 		return m.Message
 	case model.StatusFailed:
 		if m.Message != "" {
@@ -492,6 +1014,26 @@ func metricLine(metric model.MetricView, multiBackend bool, backendName string) 
 			text += "（" + metric.Reason + "）"
 		}
 		return Line{Text: text, Kind: "success", Status: metric.Status}
+	case model.StatusPartial:
+		if strings.HasPrefix(metric.ItemID, "service.") {
+			val := metric.Summary
+			if val == "" {
+				val = metric.Text
+			}
+			if val == "" {
+				val = "仅自制"
+			}
+			text := label + "：部分解锁 " + val
+			if metric.HasText && metric.Text != "" && metric.Text != val {
+				text += "（" + metric.Text + "）"
+			}
+			return Line{Text: text, Kind: "warning", Status: metric.Status}
+		}
+		text := label + "：" + status
+		if metric.Reason != "" {
+			text += "（" + metric.Reason + "）"
+		}
+		return Line{Text: text, Kind: "warning", Status: metric.Status}
 	case model.StatusRestricted, model.StatusUnknown, model.StatusUnsupported:
 		text := label + "：" + status
 		if strings.HasPrefix(metric.ItemID, "service.") && metric.HasText {

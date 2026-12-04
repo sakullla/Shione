@@ -44,6 +44,10 @@ const (
 	weightMedium   = 500
 	weightSemiBold = 600
 	weightBold     = 700
+
+	// maxGlyphCacheEntries bounds long-running memory growth across mixed font
+	// sizes, weights and CJK glyph sets.
+	maxGlyphCacheEntries = 4096
 )
 
 type avarPair struct {
@@ -91,7 +95,9 @@ type fontFace struct {
 	hvarDeltas  []int16
 	hvarRegPeak float64
 
-	cache sync.Map // map[glyphKey]*glyphMask
+	cacheMu    sync.RWMutex
+	cache      map[glyphKey]*glyphMask
+	cacheLimit int
 }
 
 type glyphKey struct {
@@ -114,7 +120,12 @@ func parseFont(data []byte) (*fontFace, error) {
 	if len(data) < 12+numTables*16 {
 		return nil, fmt.Errorf("report: font table directory is truncated")
 	}
-	f := &fontFace{data: data, tables: make(map[string]fontTable, numTables)}
+	f := &fontFace{
+		data:       data,
+		tables:     make(map[string]fontTable, numTables),
+		cache:      make(map[glyphKey]*glyphMask, 256),
+		cacheLimit: maxGlyphCacheEntries,
+	}
 	for i := 0; i < numTables; i++ {
 		base := 12 + i*16
 		tag := string(data[base : base+4])
@@ -1000,12 +1011,35 @@ func (f *fontFace) maskW(gid uint16, size, weight int) *glyphMask {
 		weight = weightRegular
 	}
 	key := glyphKey{gid: gid, size: size, weight: weight}
-	if cached, ok := f.cache.Load(key); ok {
-		return cached.(*glyphMask)
+	f.cacheMu.RLock()
+	cached, ok := f.cache[key]
+	f.cacheMu.RUnlock()
+	if ok {
+		return cached
 	}
 	mask := f.rasterizeW(gid, size, weight)
-	f.cache.Store(key, mask)
+	f.cacheMu.Lock()
+	if existing, ok := f.cache[key]; ok {
+		f.cacheMu.Unlock()
+		return existing
+	}
+	limit := f.cacheLimit
+	if limit <= 0 {
+		limit = maxGlyphCacheEntries
+	}
+	if len(f.cache) >= limit {
+		clear(f.cache)
+	}
+	f.cache[key] = mask
+	f.cacheMu.Unlock()
 	return mask
+}
+
+func (f *fontFace) cacheLen() int {
+	f.cacheMu.RLock()
+	n := len(f.cache)
+	f.cacheMu.RUnlock()
+	return n
 }
 
 func (f *fontFace) rasterizeW(gid uint16, size, weight int) *glyphMask {
@@ -1044,11 +1078,12 @@ func (f *fontFace) rasterizeW(gid uint16, size, weight int) *glyphMask {
 		return mask
 	}
 	coverage := make([]float64, w*h)
-	const subRows = 4
+	const subRows = 8
+	crossings := make([]crossing, 0, max(8, len(polys)*2))
 	for row := 0; row < h; row++ {
 		for sub := 0; sub < subRows; sub++ {
 			y := float64(yoff+row) + (float64(sub)+0.5)/float64(subRows)
-			crossings := make([]crossing, 0, len(polys))
+			crossings = crossings[:0]
 			for _, poly := range polys {
 				last := poly[len(poly)-1]
 				for i := 0; i < len(poly); i++ {
@@ -1214,12 +1249,30 @@ func (f *fontFace) measure(text string, size int) float64 {
 }
 
 func (f *fontFace) measureW(text string, size, weight int) float64 {
+	return f.measureWScaled(text, size, weight, 1)
+}
+
+func flagWidthFor(size, scale int) int {
+	if scale <= 0 {
+		scale = 1
+	}
+	return size + 2*scale
+}
+
+func flagAdvanceFor(size, scale int) float64 {
+	if scale <= 0 {
+		scale = 1
+	}
+	return float64(size + 5*scale)
+}
+
+func (f *fontFace) measureWScaled(text string, size, weight, scale int) float64 {
 	total := 0.0
 	for text != "" {
 		_, rest, r, flag := regionflags.Next(text)
 		text = rest
 		if flag {
-			total += float64(size + 5)
+			total += flagAdvanceFor(size, scale)
 			continue
 		}
 		if r == '\n' {
@@ -1256,12 +1309,23 @@ func (f *fontFace) drawText(dst *image.RGBA, x, top float64, text string, size i
 // drawTextW draws one line at a top-left position with the requested font weight
 // and returns the pen x after the last glyph.
 func (f *fontFace) drawTextW(dst *image.RGBA, x, top float64, text string, size, weight int, col color.RGBA) float64 {
+	return f.drawTextWScaled(dst, x, top, text, size, weight, 1, col, color.RGBA{})
+}
+
+// drawTextWScaled draws one line at physical pixel size and HiDPI scale factor,
+// rasterizing TrueType outlines natively at physical resolution and rendering
+// regional indicator flags with proportional HiDPI dimensions and border styling.
+func (f *fontFace) drawTextWScaled(dst *image.RGBA, x, top float64, text string, size, weight, scale int, col, flagBorder color.RGBA) float64 {
 	if dst == nil || text == "" {
 		return x
 	}
+	if scale <= 0 {
+		scale = 1
+	}
 	baseline := top + f.ascentPixels(size)
 	b := dst.Bounds()
-	if top > float64(b.Max.Y)+2 || baseline+f.descentPixels(size) < float64(b.Min.Y)-2 {
+	pad := float64(2 * scale)
+	if top > float64(b.Max.Y)+pad || baseline+f.descentPixels(size) < float64(b.Min.Y)-pad {
 		return x
 	}
 	pen := x
@@ -1269,11 +1333,14 @@ func (f *fontFace) drawTextW(dst *image.RGBA, x, top float64, text string, size,
 		token, rest, r, flag := regionflags.Next(text)
 		text = rest
 		if flag {
-			fw := size + 2
-			fh := max(1, fw*3/4)
+			fw := flagWidthFor(size, scale)
+			fh := max(1, (fw*3+2)/4)
 			fy := int(math.Round(baseline - 0.36*float64(size) - float64(fh)/2.0))
-			regionflags.Draw(dst, int(math.Round(pen)), fy, fw, token)
-			pen += float64(size + 5)
+			regionflags.DrawWithOptions(dst, int(math.Round(pen)), fy, fw, token, regionflags.DrawOptions{
+				Scale:       scale,
+				BorderColor: flagBorder,
+			})
+			pen += flagAdvanceFor(size, scale)
 			continue
 		}
 		if r == '\n' {
@@ -1296,7 +1363,11 @@ func (f *fontFace) drawTextW(dst *image.RGBA, x, top float64, text string, size,
 }
 
 func blendMask(dst *image.RGBA, x, y int, mask *glyphMask, col color.RGBA) {
+	if dst == nil || mask == nil || col.A == 0 {
+		return
+	}
 	bounds := dst.Bounds()
+	colA := uint32(col.A)
 	for row := 0; row < mask.h; row++ {
 		dy := y + row
 		if dy < bounds.Min.Y || dy >= bounds.Max.Y {
@@ -1311,11 +1382,18 @@ func blendMask(dst *image.RGBA, x, y int, mask *glyphMask, col color.RGBA) {
 			if dx < bounds.Min.X || dx >= bounds.Max.X {
 				continue
 			}
-			offset := dst.PixOffset(dx, dy)
 			a := uint32(alpha)
-			dst.Pix[offset] = uint8((uint32(col.R)*a + uint32(dst.Pix[offset])*(255-a)) / 255)
-			dst.Pix[offset+1] = uint8((uint32(col.G)*a + uint32(dst.Pix[offset+1])*(255-a)) / 255)
-			dst.Pix[offset+2] = uint8((uint32(col.B)*a + uint32(dst.Pix[offset+2])*(255-a)) / 255)
+			if colA < 255 {
+				a = (a*colA + 127) / 255
+				if a == 0 {
+					continue
+				}
+			}
+			inv := 255 - a
+			offset := dst.PixOffset(dx, dy)
+			dst.Pix[offset] = uint8((uint32(col.R)*a + uint32(dst.Pix[offset])*inv + 127) / 255)
+			dst.Pix[offset+1] = uint8((uint32(col.G)*a + uint32(dst.Pix[offset+1])*inv + 127) / 255)
+			dst.Pix[offset+2] = uint8((uint32(col.B)*a + uint32(dst.Pix[offset+2])*inv + 127) / 255)
 			dst.Pix[offset+3] = 255
 		}
 	}

@@ -6,17 +6,21 @@ import (
 	"encoding/binary"
 	"hash/crc32"
 	"image"
+	"image/color"
 	"image/draw"
 )
 
 const (
 	// renderBandHeight bounds peak pixel buffer memory during PNG rendering.
-	// A 1360x256 RGBA scratch band uses ~1.3 MiB regardless of total height.
+	// Even a 2720x256 (2x HiDPI) RGBA scratch band uses ~2.7 MiB regardless of height.
 	renderBandHeight = 256
-	// maxRenderHeight allows ~4,000+ nodes in a single image while guarding against
-	// pathological inputs.
+	// maxRenderHeight allows thousands of nodes in a single image while guarding
+	// against pathological inputs. When 2x HiDPI exceeds this bound, the renderer
+	// gracefully falls back to 1x before failing.
 	maxRenderHeight = 200000
-	idatChunkSize   = 32 << 10
+	// maxRenderWidth bounds horizontal band allocation at 2x HiDPI.
+	maxRenderWidth = 8192
+	idatChunkSize  = 32 << 10
 )
 
 var pngSignature = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
@@ -64,9 +68,9 @@ func writePNGChunk(dst *bytes.Buffer, kind string, payload []byte) {
 }
 
 // encodeBandedPNG renders an opaque width x height image in horizontal strips
-// and streams 24-bit RGB PNG scanlines directly into zlib, keeping pixel RAM
-// independent of height even for very tall reports with thousands of nodes.
-func encodeBandedPNG(width, height int, drawBand func(band *image.RGBA)) ([]byte, error) {
+// cleared to bg and streams 24-bit RGB PNG scanlines directly into zlib, keeping
+// pixel RAM independent of height even for very tall reports with thousands of nodes.
+func encodeBandedPNG(width, height int, bg color.RGBA, drawBand func(band *image.RGBA)) ([]byte, error) {
 	var out bytes.Buffer
 	out.Grow(64 << 10)
 	out.Write(pngSignature)
@@ -102,7 +106,7 @@ func encodeBandedPNG(width, height int, drawBand func(band *image.RGBA)) ([]byte
 			Stride: scratch.Stride,
 			Rect:   image.Rect(0, y0, width, y1),
 		}
-		draw.Draw(band, band.Bounds(), &image.Uniform{C: sheetPaper}, image.Point{}, draw.Src)
+		draw.Draw(band, band.Bounds(), &image.Uniform{C: bg}, image.Point{}, draw.Src)
 		drawBand(band)
 
 		for row := 0; row < h; row++ {

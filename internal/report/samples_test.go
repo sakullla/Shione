@@ -72,14 +72,19 @@ func TestRenderSamples(t *testing.T) {
 	for i, name := range names[:6] {
 		st := model.StatusSuccess
 		nf := "解锁 🇭🇰 HK"
-		if i%3 == 2 {
+		switch i % 4 {
+		case 1:
+			st, nf = model.StatusPartial, "仅自制 🇭🇰 HK"
+		case 2:
+			st, nf = model.StatusRestricted, "地区受限"
+		case 3:
 			st, nf = model.StatusFailed, "失败"
 		}
 		unlock.Nodes = append(unlock.Nodes, model.NodeView{NodeID: fmt.Sprint(i), Name: name, Protocol: "vless", Metrics: []model.MetricView{
 			ms("latency.tcp", "TCP 延迟", float64(40+i*30)),
 			text("service.netflix", "Netflix", nf, st),
 			text("service.youtube", "YouTube", "解锁 🇯🇵 JP", model.StatusSuccess),
-			text("service.chatgpt", "ChatGPT", map[bool]string{true: "需验证", false: "解锁 🇺🇸 US"}[i == 1], map[bool]model.MeasurementStatus{true: model.StatusUnknown, false: model.StatusSuccess}[i == 1]),
+			text("service.chatgpt", "ChatGPT", map[bool]string{true: "限流", false: "解锁 🇺🇸 US"}[i == 1], map[bool]model.MeasurementStatus{true: model.StatusUnknown, false: model.StatusSuccess}[i == 1]),
 		}})
 	}
 	unlock.Page = model.NewPage(0, 50, len(unlock.Nodes))
@@ -94,13 +99,16 @@ func TestRenderSamples(t *testing.T) {
 	}
 	topo.Page = model.NewPage(0, 50, len(topo.Nodes))
 	views["topology"] = topo
-	for name, v := range views {
-		data, err := RenderView(v)
-		if err != nil {
-			t.Fatal(name, err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "png-"+name+".png"), data, 0o644); err != nil {
-			t.Fatal(err)
+	for _, theme := range []string{model.ReportThemeLight, model.ReportThemeDark} {
+		for name, v := range views {
+			data, err := RenderViewWithOptions(v, Options{Theme: theme, Footer: "2x HiDPI 预览样例"})
+			if err != nil {
+				t.Fatal(theme, name, err)
+			}
+			filename := fmt.Sprintf("png-%s-%s.png", theme, name)
+			if err := os.WriteFile(filepath.Join(dir, filename), data, 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }

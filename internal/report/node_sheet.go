@@ -4,82 +4,11 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"image/draw"
 	"math"
 	"strings"
 
 	"github.com/tideecho/tideecho/internal/model"
 )
-
-type sheetCanvas struct {
-	img  *image.RGBA
-	face *fontFace
-}
-
-func (c sheetCanvas) rect(x, y, w, h int, col color.RGBA) {
-	if c.img == nil || w <= 0 || h <= 0 {
-		return
-	}
-	b := c.img.Bounds()
-	if y+h <= b.Min.Y || y >= b.Max.Y {
-		return
-	}
-	draw.Draw(c.img, image.Rect(x, y, x+w, y+h), image.NewUniform(col), image.Point{}, draw.Src)
-}
-
-func (c sheetCanvas) text(x, y, size int, s string, col color.RGBA) {
-	c.textW(x, y, size, weightRegular, s, col)
-}
-
-func (c sheetCanvas) textW(x, y, size, weight int, s string, col color.RGBA) {
-	if c.img == nil || s == "" {
-		return
-	}
-	c.face.drawTextW(c.img, float64(x), float64(y), s, size, weight, col)
-}
-
-func (c sheetCanvas) textBaselineW(x, baseline float64, size, weight int, s string, col color.RGBA) {
-	if c.img == nil || s == "" {
-		return
-	}
-	top := baseline - c.face.ascentPixels(size)
-	c.face.drawTextW(c.img, x, top, s, size, weight, col)
-}
-
-func (c sheetCanvas) textRightBaselineW(rightX, baseline float64, size, weight int, s string, col color.RGBA) {
-	if c.img == nil || s == "" {
-		return
-	}
-	tw := c.face.measureW(s, size, weight)
-	top := baseline - c.face.ascentPixels(size)
-	c.face.drawTextW(c.img, rightX-tw, top, s, size, weight, col)
-}
-
-func (c sheetCanvas) textMidW(x, boxY, boxH, size, weight int, s string, col color.RGBA) {
-	if c.img == nil || s == "" {
-		return
-	}
-	top := c.face.centerTop(boxY, boxH, size)
-	c.face.drawTextW(c.img, float64(x), top, s, size, weight, col)
-}
-
-func (c sheetCanvas) textRightMidW(rightX, boxY, boxH, size, weight int, s string, col color.RGBA) {
-	if c.img == nil || s == "" {
-		return
-	}
-	tw := c.face.measureW(s, size, weight)
-	top := c.face.centerTop(boxY, boxH, size)
-	c.face.drawTextW(c.img, float64(rightX)-tw, top, s, size, weight, col)
-}
-
-func (c sheetCanvas) textCenterMidW(x, w, boxY, boxH, size, weight int, s string, col color.RGBA) {
-	if c.img == nil || s == "" {
-		return
-	}
-	tw := c.face.measureW(s, size, weight)
-	top := c.face.centerTop(boxY, boxH, size)
-	c.face.drawTextW(c.img, float64(x)+(float64(w)-tw)/2.0, top, s, size, weight, col)
-}
 
 // Use a detail sheet when a report describes a single node and execution site.
 // Pages from larger jobs retain the comparison layout, even on the final page.
@@ -114,33 +43,36 @@ func nodeSheetWidth(v model.ReportView) int {
 	return singleNarrowWidth
 }
 
-func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width int) int {
-	c := sheetCanvas{img, face}
+func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width int, pal reportPalette, scale int, opts Options) int {
+	c := sheetCanvas{img: img, face: face, pal: pal, scale: scale}
 	const margin = 24
 	w := width - 2*margin
 	n := v.Nodes[0]
+	brand := opts.effectiveBrand()
+	customFooter := opts.effectiveFooter()
+	maskIP := opts.maskIPEnabled()
 
-	// 1. Crisp Light Document Header
+	// 1. Crisp Themed Document Header
 	const headerH = 104
 	c.sheetHeader(width, headerH)
-	c.textMidW(margin, 12, 18, 12, weightMedium, fitW(face, v.Title, 12, weightMedium, w-72), mutedColor)
-	c.brandWordmark(width-margin, 12, 18)
-	c.textW(margin, 33, 24, weightBold, fitW(face, printableName(n.Name), 24, weightBold, w), sheetInk)
+	c.textMidW(margin, 12, 18, 12, weightMedium, fitW(face, v.Title, 12, weightMedium, w-140), pal.muted)
+	c.brandWordmark(width-margin, 12, 18, brand)
+	c.textW(margin, 33, 24, weightBold, fitW(face, printableName(n.Name), 24, weightBold, w), pal.ink)
 
 	site := ""
 	if len(n.Metrics) > 0 {
 		site = v.BackendNames[n.Metrics[0].BackendID]
 	}
-	pc := lightStatePillColors(v.State)
+	pc := pal.statePill(v.State)
 	metaY := 68
 	pw := c.pill(margin, metaY, 24, 12, TaskStateLabel(v.State), pc.bg, pc.border, pc.fg, pc.dot)
 	curX := margin + pw + 8
 	if n.Protocol != "" {
-		protoW := c.tag(curX, metaY+1, 22, 11, strings.ToUpper(n.Protocol), tableHeadBg, cardBorder, inkSecondary)
+		protoW := c.tag(curX, metaY+1, 22, 11, strings.ToUpper(n.Protocol), pal.surfaceSubtle, pal.border, pal.inkSecondary)
 		curX += protoW + 10
 	}
 	if site != "" {
-		c.textMidW(curX, metaY, 24, 13, weightMedium, fitW(face, site, 13, weightMedium, width-margin-curX), inkSecondary)
+		c.textMidW(curX, metaY, 24, 13, weightMedium, fitW(face, site, 13, weightMedium, width-margin-curX), pal.inkSecondary)
 	}
 
 	y := headerH + 16
@@ -152,13 +84,13 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 		entryLines := wrapTextW(face, n.Entrance, 13, weightMedium, margin+w-14-entryX)
 		stripH := max(38, len(entryLines)*20+16)
 		c.card(margin, y, w, stripH, 10)
-		c.tag(margin+12, y+(stripH-22)/2, 22, 11, "入口候选", tableHeadBg, cardBorder, inkSecondary)
+		c.tag(margin+12, y+(stripH-22)/2, 22, 11, "入口候选", pal.surfaceSubtle, pal.border, pal.inkSecondary)
 		if len(entryLines) == 1 {
-			c.textMidW(entryX, y, stripH, 13, weightMedium, entryLines[0], inkSecondary)
+			c.textMidW(entryX, y, stripH, 13, weightMedium, entryLines[0], pal.inkSecondary)
 		} else {
 			startY := y + (stripH-len(entryLines)*20)/2
 			for i, line := range entryLines {
-				c.textMidW(entryX, startY+i*20, 20, 13, weightMedium, line, inkSecondary)
+				c.textMidW(entryX, startY+i*20, 20, 13, weightMedium, line, pal.inkSecondary)
 			}
 		}
 		y += stripH + 14
@@ -181,14 +113,14 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 			reason := reportReason(m)
 			lines := wrapTextW(face, reason, 14, weightSemiBold, w-44)
 			bh := max(44, len(lines)*22+18)
-			c.roundRectBorder(margin, y, w, bh, 10, color.RGBA{0xfe, 0xf2, 0xf2, 0xff}, color.RGBA{0xfe, 0xca, 0xca, 0xff})
-			c.roundRect(margin+10, y+10, 3, bh-20, 2, failureColor)
+			c.roundRectBorder(margin, y, w, bh, 10, pal.calloutErrorBg, pal.calloutErrorBorder)
+			c.roundRect(margin+10, y+10, 3, bh-20, 2, pal.failure)
 			if len(lines) == 1 {
-				c.textMidW(margin+24, y, bh, 14, weightSemiBold, lines[0], color.RGBA{0xb9, 0x1c, 0x1c, 0xff})
+				c.textMidW(margin+24, y, bh, 14, weightSemiBold, lines[0], pal.calloutErrorTitle)
 			} else {
 				startY := y + (bh-len(lines)*22)/2
 				for i, line := range lines {
-					c.textMidW(margin+24, startY+i*22, 22, 14, weightSemiBold, line, color.RGBA{0xb9, 0x1c, 0x1c, 0xff})
+					c.textMidW(margin+24, startY+i*22, 22, 14, weightSemiBold, line, pal.calloutErrorTitle)
 				}
 			}
 			y += bh + 14
@@ -239,27 +171,28 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 		if m.Status != model.StatusSuccess || val == "" {
 			val = StatusLabel(m.Status)
 		}
-		if strings.HasPrefix(m.ItemID, "service.") && m.HasText {
-			val = m.Text
+		if strings.HasPrefix(m.ItemID, "service.") {
+			if m.Summary != "" {
+				val = m.Summary
+			} else if m.HasText && m.Text != "" {
+				val = m.Text
+			} else if m.Status == model.StatusPartial {
+				val = "仅自制"
+			}
 		}
 		if m.ItemID == "topology.exit_ip" && m.HasText {
-			if ip, loc, ok := strings.Cut(strings.TrimPrefix(m.Text, "ExitIP: "), " Location: "); ok {
-				val = ip + " · " + loc
-				if loc == "未知" {
-					val = ip + " · 地区未知"
-				}
-			}
+			val = maskExitIPDisplay(m.Text, m.Network, maskIP)
 		}
 		if m.ItemID == "connectivity.http" && m.HasValue && m.Text != "" {
 			val += " · " + m.Text
 		}
-		tone := sheetInk
+		tone := pal.ink
 		if m.Status != model.StatusSuccess {
-			tone = metricColor(m.Status)
+			tone = pal.metricTone(m.Status)
 		} else if m.Unit == model.UnitMillisecond && m.HasValue {
-			tone = latencyColor(m.Value)
+			tone = pal.latencyTone(m.Value)
 		} else if m.ItemID == "latency.loss" && m.HasValue {
-			tone = lossColor(m.Value)
+			tone = pal.lossTone(m.Value)
 		}
 		lines := wrapTextW(face, val, 14, weightSemiBold, valMaxW)
 		rh := max(40, len(lines)*20+18)
@@ -270,31 +203,31 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 		const headH = 34
 		cardH := headH + bodyH
 		c.card(margin, y, w, cardH, 10)
-		c.roundRect(margin+1, y+1, w-2, headH, 9, tableHeadBg)
-		c.rect(margin+1, y+headH-8, w-2, 8, tableHeadBg)
-		c.rect(margin+1, y+headH, w-2, 1, cardBorder)
-		c.textMidW(margin+16, y, headH, 12, weightSemiBold, "检测项目", mutedColor)
-		c.textRightMidW(margin+w-16, y, headH, 12, weightSemiBold, "观测结果", mutedColor)
+		c.roundRect(margin+1, y+1, w-2, headH, 9, pal.surfaceSubtle)
+		c.rect(margin+1, y+headH-8, w-2, 8, pal.surfaceSubtle)
+		c.rect(margin+1, y+headH, w-2, 1, pal.border)
+		c.textMidW(margin+16, y, headH, 12, weightSemiBold, "检测项目", pal.muted)
+		c.textRightMidW(margin+w-16, y, headH, 12, weightSemiBold, "观测结果", pal.muted)
 
 		ry := y + headH
 		for i, r := range rows {
 			if i%2 == 1 {
 				if i == len(rows)-1 {
-					c.roundRect(margin+1, ry, w-2, r.h-1, 9, rowStripeBg)
-					c.rect(margin+1, ry, w-2, min(9, r.h-1), rowStripeBg)
+					c.roundRect(margin+1, ry, w-2, r.h-1, 9, pal.rowStripe)
+					c.rect(margin+1, ry, w-2, min(9, r.h-1), pal.rowStripe)
 				} else {
-					c.rect(margin+1, ry, w-2, r.h-1, rowStripeBg)
+					c.rect(margin+1, ry, w-2, r.h-1, pal.rowStripe)
 				}
 			}
 			dot := r.tone
-			if dot == sheetInk {
-				dot = successColor
+			if dot == pal.ink {
+				dot = pal.success
 			}
 			c.circle(float64(margin+20), float64(ry)+float64(r.h)/2.0, 3.2, dot)
-			c.textMidW(margin+32, ry, r.h, 14, weightMedium, fitW(face, r.label, 14, weightMedium, labelColW), inkSecondary)
+			c.textMidW(margin+32, ry, r.h, 14, weightMedium, fitW(face, r.label, 14, weightMedium, labelColW), pal.inkSecondary)
 
 			if len(r.lines) == 1 && (r.status != model.StatusSuccess || r.metric.Unit == model.UnitMillisecond || r.metric.ItemID == "latency.loss" || strings.HasPrefix(r.metric.ItemID, "service.")) {
-				bg, brd, fg := metricBadgeColors(r.metric)
+				bg, brd, fg := pal.metricBadge(r.metric)
 				tw := int(math.Ceil(face.measureW(r.lines[0], 13, weightSemiBold)))
 				bw := tw + 18
 				bh := 24
@@ -311,7 +244,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 				}
 			}
 			if i < len(rows)-1 {
-				c.rect(margin+16, ry+r.h-1, w-32, 1, ruleColor)
+				c.rect(margin+16, ry+r.h-1, w-32, 1, pal.rule)
 			}
 			ry += r.h
 		}
@@ -322,6 +255,9 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 	var diagLines [][]string
 	for _, m := range n.Metrics {
 		if m.Status == model.StatusSuccess || m.Reason == "" {
+			continue
+		}
+		if strings.HasPrefix(m.ItemID, "service.") && m.Status == model.StatusPartial {
 			continue
 		}
 		if banneredTCP && m.ItemID == "latency.tcp" && m.FailureOwner == model.OwnerNode && m.Status == model.StatusFailed {
@@ -338,17 +274,17 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 			dh += len(lines)*20 + 4
 		}
 		dh += 8
-		c.roundRectBorder(margin, y, w, dh, 10, color.RGBA{0xfe, 0xf2, 0xf2, 0xff}, color.RGBA{0xfe, 0xca, 0xca, 0xff})
+		c.roundRectBorder(margin, y, w, dh, 10, pal.calloutErrorBg, pal.calloutErrorBorder)
 		dy := y + 10
 		for idx, lines := range diagLines {
 			isTaskFail := v.Failure != nil && idx == len(diagLines)-1
-			col := color.RGBA{0x99, 0x1b, 0x1b, 0xff}
+			col := pal.calloutErrorInk
 			wt := weightMedium
 			if isTaskFail {
-				col = failureColor
+				col = pal.calloutErrorTitle
 				wt = weightSemiBold
 			}
-			c.circle(float64(margin+16), float64(dy)+10.0, 2.6, failureColor)
+			c.circle(float64(margin+16), float64(dy)+10.0, 2.6, pal.failure)
 			for j, line := range lines {
 				c.textMidW(margin+26, dy+j*20, 20, 13, wt, line, col)
 			}
@@ -358,26 +294,14 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 	}
 
 	// 7. Minimal Text-Only Footer
-	c.rect(margin, y, w, 1, cardBorder)
+	c.rect(margin, y, w, 1, pal.border)
 	footerY := y + 8
-	leftFoot := "Shione"
+	leftFoot := brand
 	if kernelText != "" {
-		leftFoot = kernelText + " · Shione"
+		leftFoot = kernelText + " · " + brand
 	}
-	c.textMidW(margin, footerY, 22, 12, weightMedium, fitW(face, leftFoot, 12, weightMedium, w-200), subtleMuted)
-	c.textRightMidW(margin+w, footerY, 22, 12, weightRegular, v.GeneratedAt.Format("2006-01-02 15:04:05 MST"), subtleMuted)
+	drawReportFooter(c, margin, footerY, w, leftFoot, customFooter, v.GeneratedAt.Format("2006-01-02 15:04:05 MST"))
 	return footerY + 30
-}
-
-func latencyColor(ms float64) color.RGBA {
-	switch {
-	case ms < 200:
-		return successColor
-	case ms < 500:
-		return warningColor
-	default:
-		return orangeColor
-	}
 }
 
 func speedPanelHeight(m model.MetricView) int {
@@ -391,31 +315,32 @@ func speedPanelHeight(m model.MetricView) int {
 }
 
 func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView) {
+	pal := c.pal
 	isUpload := m.ItemID == "bandwidth.upload"
-	barCol := speedDownColor
+	barCol := pal.speedDown
 	if isUpload {
-		barCol = speedUpColor
+		barCol = pal.speedUp
 	}
 
 	c.card(x, y, w, h, 10)
 
 	// Header row: indicator dot + direction label on left, duration/samples on right
 	c.circle(float64(x+20), float64(y+23), 3.5, barCol)
-	c.textMidW(x+30, y+13, 20, 13, weightSemiBold, m.Label, inkSecondary)
+	c.textMidW(x+30, y+13, 20, 13, weightSemiBold, m.Label, pal.inkSecondary)
 
 	if m.Status != model.StatusSuccess || !m.HasValue {
-		c.textW(x+16, y+44, 24, weightBold, StatusLabel(m.Status), metricColor(m.Status))
+		c.textW(x+16, y+44, 24, weightBold, StatusLabel(m.Status), pal.metricTone(m.Status))
 		return
 	}
 
 	if len(m.Samples) == 0 {
-		c.textRightMidW(x+w-16, y+13, 20, 11, weightMedium, "未记录分段采样", subtleMuted)
+		c.textRightMidW(x+w-16, y+13, 20, 11, weightMedium, "未记录分段采样", pal.subtle)
 		number := fmt.Sprintf("%.2f", m.Value)
 		numY := y + 42
-		c.textW(x+16, numY, 32, weightBold, number, sheetInk)
+		c.textW(x+16, numY, 32, weightBold, number, pal.ink)
 		baseline := float64(numY) + c.face.ascentPixels(32)
 		numW := c.face.measureW(number, 32, weightBold)
-		c.textBaselineW(float64(x+16)+numW+6, baseline, 13, weightSemiBold, string(m.Unit), mutedColor)
+		c.textBaselineW(float64(x+16)+numW+6, baseline, 13, weightSemiBold, string(m.Unit), pal.muted)
 		return
 	}
 
@@ -428,33 +353,36 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView) {
 	if end > 0 {
 		metaRight = fmt.Sprintf("%.2f s · %d 段采样", end.Seconds(), len(m.Samples))
 	}
-	c.textRightMidW(x+w-16, y+13, 20, 12, weightMedium, metaRight, mutedColor)
+	c.textRightMidW(x+w-16, y+13, 20, 12, weightMedium, metaRight, pal.muted)
 
 	// Core readout row: big average speed + unit on left, peak value on right
 	number := fmt.Sprintf("%.2f", m.Value)
 	numY := y + 40
-	c.textW(x+16, numY, 32, weightBold, number, sheetInk)
+	c.textW(x+16, numY, 32, weightBold, number, pal.ink)
 	baseline := float64(numY) + c.face.ascentPixels(32)
 	numW := c.face.measureW(number, 32, weightBold)
-	c.textBaselineW(float64(x+16)+numW+6, baseline, 13, weightSemiBold, string(m.Unit), mutedColor)
+	c.textBaselineW(float64(x+16)+numW+6, baseline, 13, weightSemiBold, string(m.Unit), pal.muted)
 
 	peakVal := fmt.Sprintf("%.2f %s", peak, string(m.Unit))
 	peakValW := c.face.measureW(peakVal, 14, weightSemiBold)
 	c.textRightBaselineW(float64(x+w-16), baseline, 14, weightSemiBold, peakVal, barCol)
-	c.textRightBaselineW(float64(x+w-16)-peakValW-5, baseline, 12, weightMedium, "峰值", mutedColor)
+	c.textRightBaselineW(float64(x+w-16)-peakValW-5, baseline, 12, weightMedium, "峰值", pal.muted)
 
 	// Sample plot container
 	plotX, plotY, plotW, plotH := x+16, y+90, w-32, 76
-	c.roundRectBorder(plotX, plotY, plotW, plotH, 8, sheetPaper, cardBorder)
+	c.roundRectBorder(plotX, plotY, plotW, plotH, 8, pal.plotBg, pal.border)
 
 	innerX, innerY, innerW, innerH := plotX+12, plotY+10, plotW-24, plotH-20
-	// Subtle dashed reference mid-line and solid baseline
-	for dx := 0; dx < innerW; dx += 8 {
-		c.rect(innerX+dx, innerY+innerH/2, min(4, innerW-dx), 1, cardBorder)
+	// Subtle dashed horizontal gridlines at 25%, 50%, 75% and solid baseline
+	for _, frac := range []float64{0.25, 0.50, 0.75} {
+		gy := innerY + int(math.Round(float64(innerH)*frac))
+		for dx := 0; dx < innerW; dx += 8 {
+			c.rect(innerX+dx, gy, min(4, innerW-dx), 1, pal.rule)
+		}
 	}
-	c.rect(innerX, innerY+innerH, innerW, 1, borderStrong)
+	c.rect(innerX, innerY+innerH, innerW, 1, pal.borderStrong)
 
-	// Bounded-width solid bars evenly distributed across the plot
+	// Compute sample positions first so area fill renders cleanly behind bars and trend line
 	nSamples := len(m.Samples)
 	slotW := float64(innerW) / float64(nSamples)
 	gap := 6
@@ -469,8 +397,11 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView) {
 		barW = max(1, int(math.Floor(slotW)))
 	}
 
-	type point struct{ x, y float64 }
-	pts := make([]point, 0, nSamples)
+	type barSpec struct {
+		bx, by, bw, bh int
+		px, py         float64
+	}
+	bars := make([]barSpec, 0, nSamples)
 	for i, s := range m.Samples {
 		if s.Value <= 0 || peak <= 0 {
 			continue
@@ -480,17 +411,36 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView) {
 		bx = max(innerX, min(innerX+innerW-barW, bx))
 		bh := max(4, int(math.Round(float64(innerH-4)*s.Value/peak)))
 		by := innerY + innerH - bh
-		c.roundRect(bx, by, barW, bh, min(3, barW/2), barCol)
-		pts = append(pts, point{float64(bx) + float64(barW)/2.0, float64(by)})
+		bars = append(bars, barSpec{
+			bx: bx, by: by, bw: barW, bh: bh,
+			px: float64(bx) + float64(barW)/2.0,
+			py: float64(by),
+		})
 	}
 
-	// Subtle connecting trend line across sample tops
-	for i := 1; i < len(pts); i++ {
-		c.lineSegment(pts[i-1].x, pts[i-1].y, pts[i].x, pts[i].y, 1.5, barCol, 0.35)
+	// Translucent vertical-gradient area fill under the sample curve
+	baseLineY := float64(innerY + innerH)
+	topAlpha, botAlpha := 0.16, 0.02
+	if pal.dark {
+		topAlpha, botAlpha = 0.24, 0.03
 	}
-	if len(pts) >= 2 && slotW > 48 {
-		for _, pt := range pts {
-			c.circle(pt.x, pt.y, 2.5, barCol)
+	for i := 1; i < len(bars); i++ {
+		c.fillAreaSegment(bars[i-1].px, bars[i-1].py, bars[i].px, bars[i].py, baseLineY, barCol, topAlpha, botAlpha)
+	}
+
+	// Bounded-width solid bars evenly distributed across the plot
+	for _, b := range bars {
+		c.roundRect(b.bx, b.by, b.bw, b.bh, min(3, b.bw/2), barCol)
+	}
+
+	// Crisp connecting trend line across sample tops
+	for i := 1; i < len(bars); i++ {
+		c.lineSegment(bars[i-1].px, bars[i-1].py, bars[i].px, bars[i].py, 1.6, barCol, 0.55)
+	}
+	if len(bars) >= 2 && slotW > 36 {
+		for _, b := range bars {
+			c.circle(b.px, b.py, 3.2, pal.surface)
+			c.circle(b.px, b.py, 2.2, barCol)
 		}
 	}
 }
