@@ -201,13 +201,13 @@ func TestMinimalistVisualAssets(t *testing.T) {
 			name:      "assets/ui.js",
 			content:   uiJS,
 			forbidden: []string{"function waves(", "window.confirm"},
-			required:  []string{"export function friendlyMessage(", "export async function copyText(", "export function confirmDialog(", "export function retentionLabel(", "content_unparsable", "no (?:valid|usable) nodes", "max_concurrency", "max_seconds", "single_timeout_seconds:"},
+			required:  []string{"export function friendlyMessage(", "export async function copyText(", "export function confirmDialog(", "export function retentionLabel(", "content_unparsable", "no (?:valid|usable) nodes", "max_concurrency", "max_seconds", "d.requested_seconds ?? d.requested", "single_timeout_seconds:"},
 		},
 		{
 			name:      "assets/wizard.js",
 			content:   wizardJS,
 			forbidden: []string{"categoryColor", "window.confirm"},
-			required:  []string{"export function launchWorkbench(", "/v1/catalog", "direct: true", "/v1/preferences", "include_regex", "exclude_regex", "protocols", "concurrency", "sort_by", "preview-drawer", "diag-card", "isItemEnabledForBackends", "shouldAttachRuleID", "syncRuleMeta", "getEffectiveDefaultID", "summarizeWarnings", "summarizeRestrictions", "addressKindManual", "confirm-alerts", "ephemeral", "format-hint"},
+			required:  []string{"export function launchWorkbench(", "/v1/catalog", "direct: true", "/v1/preferences", "include_regex", "exclude_regex", "protocols", "concurrency", "sort_by", "preview-drawer", "diag-card", "isItemEnabledForBackends", "shouldAttachRuleID", "syncRuleMeta", "getEffectiveDefaultID", `"connectivity.http"`, "summarizeWarnings", "summarizeRestrictions", "addressKindManual", "confirm-alerts", "ephemeral", "format-hint"},
 		},
 		{
 			name:      "assets/reports.js",

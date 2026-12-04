@@ -615,7 +615,7 @@ export function friendlyMessage(raw, data) {
     return t(
       "{0}时长 {1} 秒超过后端「{2}」的上限（最大 {3} 秒）。",
       dirLabel,
-      d.requested,
+      d.requested_seconds ?? d.requested,
       where,
       d.max_seconds,
     );

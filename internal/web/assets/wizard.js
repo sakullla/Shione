@@ -357,7 +357,7 @@ export function launchWorkbench({
     return baseQuickPresets.map((p) => {
       let items;
       if (p.id === "fast") {
-        items = keep(["latency.tcp", "latency.http", "latency.loss", "topology.exit_ip"]);
+        items = keep(["latency.tcp", "connectivity.http", "latency.loss", "topology.exit_ip"]);
       } else if (p.id === "unlock") {
         items = keep(["latency.tcp", "topology.exit_ip", ...serviceIDs]);
       } else if (p.id === "speed") {
@@ -1007,30 +1007,32 @@ export function launchWorkbench({
           ? backendNames
           : t("{0} 等 {1} 个后端", backendNames, cfg.backends.length);
     summaryChips.replaceChildren(
-      el(
-        "span",
-        { class: "chip" + (cfg.backends.length ? "" : " bad") },
-        icon("server"),
-        backendChipText,
-      ),
-      el(
-        "span",
-        { class: "chip" + (cfg.items.length ? "" : " warn") },
-        icon("check"),
-        t("{0} 项检测", cfg.items.length),
-      ),
-      filterCount > 0 &&
+      ...[
         el(
           "span",
-          { class: "chip info" },
-          icon("filter"),
-          t("已设 {0} 项筛选", filterCount),
+          { class: "chip" + (cfg.backends.length ? "" : " bad") },
+          icon("server"),
+          backendChipText,
         ),
-      cfg.params.concurrency > 0 &&
-        el("span", { class: "chip" }, t("并发 {0}", cfg.params.concurrency)),
-      cfg.params.sort_by &&
-        cfg.params.sort_by !== "original" &&
-        el("span", { class: "chip" }, sortLabel(cfg.params.sort_by)),
+        el(
+          "span",
+          { class: "chip" + (cfg.items.length ? "" : " warn") },
+          icon("check"),
+          t("{0} 项检测", cfg.items.length),
+        ),
+        filterCount > 0 &&
+          el(
+            "span",
+            { class: "chip info" },
+            icon("filter"),
+            t("已设 {0} 项筛选", filterCount),
+          ),
+        cfg.params.concurrency > 0 &&
+          el("span", { class: "chip" }, t("并发 {0}", cfg.params.concurrency)),
+        cfg.params.sort_by &&
+          cfg.params.sort_by !== "original" &&
+          el("span", { class: "chip" }, sortLabel(cfg.params.sort_by)),
+      ].filter(Boolean),
     );
   }
 
@@ -1089,80 +1091,114 @@ export function launchWorkbench({
     if (!canSave) return;
     const isAlreadyDef = Boolean(cur && cur.id === effDefaultID);
     saveRuleHeadActionHost.replaceChildren(
-      cur &&
-        !isAlreadyDef &&
-        btn(
-          t("设当前方案为默认"),
-          async () => {
-            if (!activeRule) return;
-            const target = activeRule;
-            const nextPrefs = {
-              ...prefs,
-              default_rule_id: target.id,
-              last_backends: cfg.backends,
-              last_items: cfg.items,
-              last_filter: cfg.filter,
-              last_params: cfg.params,
-            };
-            await put("/v1/preferences", nextPrefs);
-            currentDefaultRuleID = target.id;
-            prefs.default_rule_id = target.id;
-            syncRuleMeta({ syncInputs: false });
-            renderPresets();
-            show(t("已将「{0}」设为默认方案。", target.name));
-          },
-          "ghost btn-sm",
-          "star",
-        ),
+      ...[
+        cur &&
+          !isAlreadyDef &&
+          btn(
+            t("设当前方案为默认"),
+            async () => {
+              if (!activeRule) return;
+              const target = activeRule;
+              const nextPrefs = {
+                ...prefs,
+                default_rule_id: target.id,
+                last_backends: cfg.backends,
+                last_items: cfg.items,
+                last_filter: cfg.filter,
+                last_params: cfg.params,
+              };
+              await put("/v1/preferences", nextPrefs);
+              currentDefaultRuleID = target.id;
+              prefs.default_rule_id = target.id;
+              syncRuleMeta({ syncInputs: false });
+              renderPresets();
+              show(t("已将「{0}」设为默认方案。", target.name));
+            },
+            "ghost btn-sm",
+            "star",
+          ),
+      ].filter(Boolean),
     );
     const canUpdate = Boolean(
       cur && (cur.group_id || cur.owner_id === state.account?.id),
     );
     saveRuleFooterActions.replaceChildren(
-      canUpdate &&
+      ...[
+        canUpdate &&
+          btn(
+            t("更新此规则"),
+            async () => {
+              if (!activeRule) return;
+              const wasEffectiveDefault = activeRule.id === getEffectiveDefaultID();
+              const updated = await put(
+                "/v1/rules/" + enc(activeRule.id),
+                buildRulePayload(),
+              );
+              const idx = savedRules.findIndex((x) => x.id === updated.id);
+              if (idx >= 0) savedRules[idx] = updated;
+              if (updated.is_default) {
+                savedRules = savedRules.map((x) => ({
+                  ...x,
+                  is_default: x.id === updated.id,
+                }));
+                await put("/v1/preferences", {
+                  ...prefs,
+                  default_rule_id: updated.id,
+                  last_backends: cfg.backends,
+                  last_items: cfg.items,
+                  last_filter: cfg.filter,
+                  last_params: cfg.params,
+                });
+                currentDefaultRuleID = updated.id;
+                prefs.default_rule_id = updated.id;
+              } else if (wasEffectiveDefault) {
+                await put("/v1/preferences", {
+                  ...prefs,
+                  default_rule_id: "",
+                  last_backends: cfg.backends,
+                  last_items: cfg.items,
+                  last_filter: cfg.filter,
+                  last_params: cfg.params,
+                });
+                currentDefaultRuleID = "";
+                prefs.default_rule_id = "";
+              }
+              activeRule = updated;
+              syncRuleMeta();
+              renderPresets();
+              show(t("规则已更新。"));
+            },
+            "secondary btn-sm",
+            "save",
+          ),
         btn(
-          t("更新此规则"),
+          cur ? t("另存为新规则") : t("保存规则"),
           async () => {
-            if (!activeRule) return;
-            const updated = await put(
-              "/v1/rules/" + enc(activeRule.id),
-              buildRulePayload(),
-            );
-            const idx = savedRules.findIndex((x) => x.id === updated.id);
-            if (idx >= 0) savedRules[idx] = updated;
-            if (updated.is_default) {
-              savedRules = savedRules.map((x) => ({
-                ...x,
-                is_default: x.id === updated.id,
-              }));
-              currentDefaultRuleID = updated.id;
+            const created = await post("/v1/rules", buildRulePayload());
+            if (created.is_default) {
+              savedRules = savedRules.map((x) => ({ ...x, is_default: false }));
+              await put("/v1/preferences", {
+                ...prefs,
+                default_rule_id: created.id,
+                last_backends: cfg.backends,
+                last_items: cfg.items,
+                last_filter: cfg.filter,
+                last_params: cfg.params,
+              });
+              currentDefaultRuleID = created.id;
+              prefs.default_rule_id = created.id;
             }
-            activeRule = updated;
+            savedRules.push(created);
+            activeRule = created;
+            activePresetKey = "rule:" + created.id;
             syncRuleMeta();
             renderPresets();
-            show(t("规则已更新。"));
+            show(t("规则已保存。"));
           },
           "secondary btn-sm",
-          "save",
+          "plus",
         ),
-      btn(
-        cur ? t("另存为新规则") : t("保存规则"),
-        async () => {
-          const created = await post("/v1/rules", buildRulePayload());
-          if (created.is_default) {
-            savedRules = savedRules.map((x) => ({ ...x, is_default: false }));
-            currentDefaultRuleID = created.id;
-          }
-          savedRules.push(created);
-          activeRule = created;
-          activePresetKey = "rule:" + created.id;
-          syncRuleMeta();
-          renderPresets();
-          show(t("规则已保存。"));
-        },
-        "secondary btn-sm",
-        "plus",
-      ),
+      ].filter(Boolean),
     );
   }
 
@@ -1838,68 +1874,70 @@ export function launchWorkbench({
   pushConfigToControls();
 
   root.append(
-    el(
-      "div",
-      { class: "launch-head" },
+    ...[
       el(
         "div",
-        { class: "launch-head-title" },
-        icon("zap", "icon section-icon"),
+        { class: "launch-head" },
         el(
-          "h2",
-          {},
-          rule
-            ? t("按方案测试 · {0}", rule.name)
-            : mode === "home"
-              ? t("极速直测")
-              : t("单页直测工作台"),
+          "div",
+          { class: "launch-head-title" },
+          icon("zap", "icon section-icon"),
+          el(
+            "h2",
+            {},
+            rule
+              ? t("按方案测试 · {0}", rule.name)
+              : mode === "home"
+                ? t("极速直测")
+                : t("单页直测工作台"),
+          ),
+          headerRuleChip,
         ),
-        headerRuleChip,
+        el(
+          "div",
+          { class: "segmented", role: "group", "aria-label": t("输入方式") },
+          pasteBtn,
+          uploadBtn,
+        ),
+      ),
+      baseQuickPresets.length + savedRules.length > 0 && presetStrip,
+      el(
+        "div",
+        { class: "launch-input-row" },
+        textField,
+        formatHint,
+        addressField,
+        fileField,
+      ),
+      !onlineBackends.length &&
+        note(t("暂无在线的执行位置，可切换资源空间或稍后再试。"), "warn"),
+      el(
+        "div",
+        { class: "launch-summary-bar" },
+        summaryChips,
+        toggleAdvancedBtn,
       ),
       el(
         "div",
-        { class: "segmented", role: "group", "aria-label": t("输入方式") },
-        pasteBtn,
-        uploadBtn,
+        { class: "launch-action-bar" },
+        el(
+          "div",
+          { class: "launch-action-left" },
+          globalZeroRetention
+            ? el("span", { class: "chip warn" }, icon("shield"), t("全局零存留"))
+            : ephemeralBox,
+        ),
+        el(
+          "div",
+          { class: "launch-action-right" },
+          previewBtn,
+          startBtn,
+        ),
       ),
-    ),
-    baseQuickPresets.length + savedRules.length > 0 && presetStrip,
-    el(
-      "div",
-      { class: "launch-input-row" },
-      textField,
-      formatHint,
-      addressField,
-      fileField,
-    ),
-    !onlineBackends.length &&
-      note(t("暂无在线的执行位置，可切换资源空间或稍后再试。"), "warn"),
-    el(
-      "div",
-      { class: "launch-summary-bar" },
-      summaryChips,
-      toggleAdvancedBtn,
-    ),
-    el(
-      "div",
-      { class: "launch-action-bar" },
-      el(
-        "div",
-        { class: "launch-action-left" },
-        globalZeroRetention
-          ? el("span", { class: "chip warn" }, icon("shield"), t("全局零存留"))
-          : ephemeralBox,
-      ),
-      el(
-        "div",
-        { class: "launch-action-right" },
-        previewBtn,
-        startBtn,
-      ),
-    ),
-    diagHost,
-    previewHost,
-    advancedPanel,
+      diagHost,
+      previewHost,
+      advancedPanel,
+    ].filter(Boolean),
   );
 
   return root;

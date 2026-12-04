@@ -1304,46 +1304,48 @@ function measurements(r) {
       .filter(Boolean)
       .join(" | ");
     inspector.replaceChildren(
-      el(
-        "div",
-        { class: "inspector-head" },
-        el(
-          "span",
-          { class: "node-name" },
-          ...withFlags(nr.name),
-          nr.proto && el("span", { class: "proto-tag" }, nr.proto.toUpperCase()),
-          el("small", {}, " · " + colLabel),
-        ),
+      ...[
         el(
           "div",
-          { class: "actions" },
-          btn(
-            t("复制详情"),
-            () => copyText(copyDetailText, t("已复制节点观测详情。")),
-            "ghost btn-sm",
-            "copy",
+          { class: "inspector-head" },
+          el(
+            "span",
+            { class: "node-name" },
+            ...withFlags(nr.name),
+            nr.proto && el("span", { class: "proto-tag" }, nr.proto.toUpperCase()),
+            el("small", {}, " · " + colLabel),
           ),
           el(
-            "button",
-            {
-              type: "button",
-              class: "icon-button",
-              "aria-label": t("关闭提示"),
-              onclick: () => {
-                inspector.hidden = true;
-                if (selectedPill) {
-                  selectedPill.classList.remove("is-selected");
-                  selectedPill = null;
-                }
+            "div",
+            { class: "actions" },
+            btn(
+              t("复制详情"),
+              () => copyText(copyDetailText, t("已复制节点观测详情。")),
+              "ghost btn-sm",
+              "copy",
+            ),
+            el(
+              "button",
+              {
+                type: "button",
+                class: "icon-button",
+                "aria-label": t("关闭提示"),
+                onclick: () => {
+                  inspector.hidden = true;
+                  if (selectedPill) {
+                    selectedPill.classList.remove("is-selected");
+                    selectedPill = null;
+                  }
+                },
               },
-            },
-            icon("close"),
+              icon("close"),
+            ),
           ),
         ),
-      ),
-      el("div", { class: "inspector-kv" }, ...metaChips),
-      reason && el("p", { class: "inspector-text" }, reason),
-      raw && el("code", {}, raw),
+        el("div", { class: "inspector-kv" }, ...metaChips),
+        reason && el("p", { class: "inspector-text" }, reason),
+        raw && el("code", {}, raw),
+      ].filter(Boolean),
     );
     inspector.hidden = false;
     inspector.scrollIntoView({ behavior: "smooth", block: "nearest" });

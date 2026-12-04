@@ -291,72 +291,74 @@ export async function account() {
       display2(current, code);
     };
     box.replaceChildren(
-      note(
-        "Telegram ID " +
-          c.telegram_id +
-          " · " +
-          t("有效期至") +
-          " " +
-          shortDate(c.expires_at),
-        "plain",
-      ),
-      code &&
-        !c.proved &&
-        el(
-          "ol",
-          { class: "steps-list" },
-          el(
-            "li",
-            {},
-            t("在汐音机器人私聊发送："),
-            " ",
-            el(
-              "span",
-              { class: "inline-copy" },
-              el("code", {}, "/link " + code),
-              btn(
-                t("复制命令"),
-                () => copyText("/link " + code, t("已复制绑定命令。")),
-                "secondary btn-sm",
-                "copy",
-              ),
-            ),
-          ),
-          el("li", {}, t("在私聊中确认目标账号。")),
-          el("li", {}, t("回到这里检查状态。")),
+      ...[
+        note(
+          "Telegram ID " +
+            c.telegram_id +
+            " · " +
+            t("有效期至") +
+            " " +
+            shortDate(c.expires_at),
+          "plain",
         ),
-      c.proved
-        ? form(
-            async (d) => {
-              if (
-                !(await confirmDialog({
-                  title: t("确认完成绑定"),
-                  message: t("将该 Telegram 身份的历史和规则归入当前账号？"),
-                  confirmText: t("完成绑定"),
-                }))
-              )
-                return;
-              await post("/v1/auth/telegram/confirm", { code: val(d, "code") });
-              window.dispatchEvent(new Event("tide-expired"));
-            },
-            note(
-              t(
-                "Telegram 已确认，将归入 {0} 项任务、{1} 条规则。",
-                c.personal_tasks || 0,
-                c.personal_rules || 0,
+        code &&
+          !c.proved &&
+          el(
+            "ol",
+            { class: "steps-list" },
+            el(
+              "li",
+              {},
+              t("在汐音机器人私聊发送："),
+              " ",
+              el(
+                "span",
+                { class: "inline-copy" },
+                el("code", {}, "/link " + code),
+                btn(
+                  t("复制命令"),
+                  () => copyText("/link " + code, t("已复制绑定命令。")),
+                  "secondary btn-sm",
+                  "copy",
+                ),
               ),
-              "ok",
             ),
-            note(t("完成绑定后当前会话将失效，需重新登录。"), "plain"),
-            field(t("绑定码"), secret),
-            el("div", { class: "actions" }, submit(t("完成绑定"))),
-          )
-        : el(
-            "div",
-            { class: "actions" },
-            btn(t("检查状态"), verify, "primary", "refresh"),
-            btn(t("重新生成绑定码"), () => box.replaceChildren(start), "ghost"),
+            el("li", {}, t("在私聊中确认目标账号。")),
+            el("li", {}, t("回到这里检查状态。")),
           ),
+        c.proved
+          ? form(
+              async (d) => {
+                if (
+                  !(await confirmDialog({
+                    title: t("确认完成绑定"),
+                    message: t("将该 Telegram 身份的历史和规则归入当前账号？"),
+                    confirmText: t("完成绑定"),
+                  }))
+                )
+                  return;
+                await post("/v1/auth/telegram/confirm", { code: val(d, "code") });
+                window.dispatchEvent(new Event("tide-expired"));
+              },
+              note(
+                t(
+                  "Telegram 已确认，将归入 {0} 项任务、{1} 条规则。",
+                  c.personal_tasks || 0,
+                  c.personal_rules || 0,
+                ),
+                "ok",
+              ),
+              note(t("完成绑定后当前会话将失效，需重新登录。"), "plain"),
+              field(t("绑定码"), secret),
+              el("div", { class: "actions" }, submit(t("完成绑定"))),
+            )
+          : el(
+              "div",
+              { class: "actions" },
+              btn(t("检查状态"), verify, "primary", "refresh"),
+              btn(t("重新生成绑定码"), () => box.replaceChildren(start), "ghost"),
+            ),
+      ].filter(Boolean),
     );
   }
   box.append(start);
@@ -2697,7 +2699,13 @@ function buildProbesTab(settingsData, bs, opts = {}) {
   }
 
   function renderList() {
-    probeSearch.hidden = probes.length <= 5;
+    if (probes.length <= 5) {
+      probeSearch.hidden = true;
+      searchTerm = "";
+      probeSearch.value = "";
+    } else {
+      probeSearch.hidden = false;
+    }
     const q = searchTerm.trim().toLowerCase();
     const filtered = probes
       .map((p, idx) => ({ p, idx }))
