@@ -97,12 +97,16 @@ func (c *Controller) savePreview(ctx context.Context, actor string, r PreviewReq
 	if err := r.Filter.Validate(); err != nil {
 		return Preview{}, requestError(CodeInvalid, "invalid filter: %s", err.Error())
 	}
-	report := c.runImport(ctx, r.Input, r.Filter)
+	report, candidates := c.runImportWithCandidates(ctx, r.Input, r.Filter)
 	d := draftSnapshot{Request: r, Nodes: report.Nodes, ImportWarnings: slices.Clone(report.Warnings), RuleID: rule, RetryOf: retry}
 	d.Preview = Preview{Input: redactedInput(r.Input, model.InputKind(report.Kind)), Recognized: report.Recognized, Valid: report.Valid, Filtered: report.Filtered,
 		Failures: report.Failures, Invalid: report.Invalid, Warnings: report.Warnings, Duplicates: report.Duplicates, GroupID: r.GroupID, Filter: r.Filter, SelectedBackends: r.Backends, PerNodeLimit: r.PerNodeLimit}
 	for _, node := range report.Nodes {
 		d.Preview.Nodes = append(d.Preview.Nodes, NodeInfo{InstanceID: node.InstanceID, Name: node.Name, Protocol: node.Protocol, Source: node.Source})
+	}
+	d.Preview.Candidates = make([]NodeInfo, 0, len(candidates))
+	for _, node := range candidates {
+		d.Preview.Candidates = append(d.Preview.Candidates, NodeInfo{InstanceID: node.InstanceID, Name: node.Name, Protocol: node.Protocol, Source: node.Source})
 	}
 	if err := c.materialize(ctx, actor, g, &d); err != nil {
 		return Preview{}, err
@@ -148,7 +152,7 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 	if g.ID != "" && len(ids) == 0 {
 		p.Selection, p.Unavailable = model.ItemSelection{}, slices.Clone(r.Items)
 	} else {
-		p.Selection, p.Unavailable, err = c.buildSelection(ctx, r.Items, ids)
+		p.Selection, p.Unavailable, err = c.buildVisibleSelection(ctx, r.Items, ids, admin)
 	}
 	if err != nil {
 		return err
@@ -427,8 +431,22 @@ func (c *Controller) Draft(ctx context.Context, actor, id string) (Preview, erro
 	if err != nil {
 		return Preview{}, err
 	}
-	_, _, err = c.scopeActor(ctx, actor, d.Request.GroupID, false)
-	return publicPreview(d.Preview), err
+	if _, _, err = c.scopeActor(ctx, actor, d.Request.GroupID, false); err != nil {
+		return Preview{}, err
+	}
+	return c.viewerPreview(ctx, actor, d.Preview)
+}
+
+// viewerPreview prepares a stored preview for its viewer: hidden backends are
+// removed for non-administrators, then names and addresses are masked.
+func (c *Controller) viewerPreview(ctx context.Context, actor string, p Preview) (Preview, error) {
+	if !c.actorIsAdmin(ctx, actor) {
+		var err error
+		if p, err = c.hideFromPreview(p); err != nil {
+			return Preview{}, err
+		}
+	}
+	return publicPreview(p), nil
 }
 
 // ContinuationDraft resumes the newest unconfirmed draft for this actor and launch.
@@ -460,7 +478,7 @@ func (c *Controller) ContinuationDraft(ctx context.Context, actor, continuationI
 	if _, _, err = c.scopeActor(ctx, actor, d.Request.GroupID, false); err != nil {
 		return Preview{}, err
 	}
-	return publicPreview(d.Preview), nil
+	return c.viewerPreview(ctx, actor, d.Preview)
 }
 
 func (c *Controller) submit(ctx context.Context, actor string, req SubmitRequest, retry string) (model.TaskStatus, error) {

@@ -749,6 +749,7 @@ func (s *Store) listTaskStatuses(userID string, admin bool, group string) ([]mod
 		if err := json.Unmarshal([]byte(progress), &status.Progress); err != nil {
 			return nil, err
 		}
+		status.SplitBackendProgress()
 		var items model.ItemSelection
 		if err := json.Unmarshal([]byte(selection), &items); err != nil {
 			return nil, err

@@ -63,26 +63,32 @@ type reportLocale struct {
 	kpiEntries     string
 	kpiExits       string
 
-	rateAvail         string
-	rateAvailPage     string
-	rateUnlock        string
-	rateUnlockPage    string
-	noSamples         string
-	peakLabel         string
-	entrySummaryTitle string
-	exitSummaryTitle  string
-	noEntryData       string
-	noExitData        string
-	topoDiagTitle     string
-	topoFooterCIDR    string
-	topoFooterMasked  string
-	unknownRegion     string
-	unknownShort      string
-	hiddenPlaceholder string
-	missingReason     string
-	reportTooLarge    string
-	boolTrue          string
-	boolFalse         string
+	rateAvail          string
+	rateAvailPage      string
+	rateUnlock         string
+	rateUnlockPage     string
+	noSamples          string
+	peakLabel          string
+	entrySummaryTitle  string
+	exitSummaryTitle   string
+	noEntryData        string
+	noExitData         string
+	topoDiagTitle      string
+	topoFooterCIDR     string
+	topoFooterMasked   string
+	unknownRegion      string
+	unknownShort       string
+	hiddenPlaceholder  string
+	missingReason      string
+	pendingReason      string
+	canceledReason     string
+	backendEndedReason string
+	kpiPending         string
+	kpiCanceled        string
+	noRate             string
+	reportTooLarge     string
+	boolTrue           string
+	boolFalse          string
 }
 
 func localeFor(lang string) reportLocale {
@@ -121,26 +127,32 @@ func localeFor(lang string) reportLocale {
 			kpiEntries:     "Entries",
 			kpiExits:       "Exits",
 
-			rateAvail:         "Availability",
-			rateAvailPage:     "Page Avail.",
-			rateUnlock:        "Unlock Rate",
-			rateUnlockPage:    "Page Unlock",
-			noSamples:         "No samples",
-			peakLabel:         "Peak",
-			entrySummaryTitle: "Entry Summary",
-			exitSummaryTitle:  "Exit Analysis",
-			noEntryData:       "No entry data available",
-			noExitData:        "No exit data available",
-			topoDiagTitle:     "Probe Diagnostics",
-			topoFooterCIDR:    "Grouped by entry prefix · deduplicated by exit CIDR",
-			topoFooterMasked:  "Grouped by region & ASN · IPs and prefixes masked",
-			unknownRegion:     "Unknown Region",
-			unknownShort:      "Unknown",
-			hiddenPlaceholder: "Hidden",
-			missingReason:     "Missing: backend returned no measurement",
-			reportTooLarge:    "report too large; reduce node count or set page_size",
-			boolTrue:          "Yes",
-			boolFalse:         "No",
+			rateAvail:          "Availability",
+			rateAvailPage:      "Page Avail.",
+			rateUnlock:         "Unlock Rate",
+			rateUnlockPage:     "Page Unlock",
+			noSamples:          "No samples",
+			peakLabel:          "Peak",
+			entrySummaryTitle:  "Entry Summary",
+			exitSummaryTitle:   "Exit Analysis",
+			noEntryData:        "No entry data available",
+			noExitData:         "No exit data available",
+			topoDiagTitle:      "Probe Diagnostics",
+			topoFooterCIDR:     "Grouped by entry prefix · deduplicated by exit CIDR",
+			topoFooterMasked:   "Grouped by region & ASN · IPs and prefixes masked",
+			unknownRegion:      "Unknown Region",
+			unknownShort:       "Unknown",
+			hiddenPlaceholder:  "Hidden",
+			missingReason:      "Missing: backend returned no measurement",
+			pendingReason:      "Pending: the backend is still running",
+			canceledReason:     "Canceled: the task was canceled before this check ran",
+			backendEndedReason: "Missing: the backend ended without this result",
+			kpiPending:         "Pending",
+			kpiCanceled:        "Canceled",
+			noRate:             "—",
+			reportTooLarge:     "report too large; reduce node count or set page_size",
+			boolTrue:           "Yes",
+			boolFalse:          "No",
 		}
 	}
 	return reportLocale{
@@ -177,26 +189,32 @@ func localeFor(lang string) reportLocale {
 		kpiEntries:     "入口",
 		kpiExits:       "出口",
 
-		rateAvail:         "可用率",
-		rateAvailPage:     "本页可用率",
-		rateUnlock:        "解锁率",
-		rateUnlockPage:    "本页解锁率",
-		noSamples:         "未记录分段采样",
-		peakLabel:         "峰值",
-		entrySummaryTitle: "入口汇总",
-		exitSummaryTitle:  "出口分析",
-		noEntryData:       "未取得入口数据",
-		noExitData:        "未取得出口分析数据",
-		topoDiagTitle:     "探测异常",
-		topoFooterCIDR:    "入口按候选网段归组 · 出口网段按 CIDR 去重",
-		topoFooterMasked:  "入口按地区与 ASN 归组 · 已隐藏 IP 与网段",
-		unknownRegion:     "地区未知",
-		unknownShort:      "未知",
-		hiddenPlaceholder: "已隐藏",
-		missingReason:     "无结果：后端未返回该项",
-		reportTooLarge:    "报告过大，请减少节点数或指定分页大小",
-		boolTrue:          "是",
-		boolFalse:         "否",
+		rateAvail:          "可用率",
+		rateAvailPage:      "本页可用率",
+		rateUnlock:         "解锁率",
+		rateUnlockPage:     "本页解锁率",
+		noSamples:          "未记录分段采样",
+		peakLabel:          "峰值",
+		entrySummaryTitle:  "入口汇总",
+		exitSummaryTitle:   "出口分析",
+		noEntryData:        "未取得入口数据",
+		noExitData:         "未取得出口分析数据",
+		topoDiagTitle:      "探测异常",
+		topoFooterCIDR:     "入口按候选网段归组 · 出口网段按 CIDR 去重",
+		topoFooterMasked:   "入口按地区与 ASN 归组 · 已隐藏 IP 与网段",
+		unknownRegion:      "地区未知",
+		unknownShort:       "未知",
+		hiddenPlaceholder:  "已隐藏",
+		missingReason:      "无结果：后端未返回该项",
+		pendingReason:      "等待中：后端仍在执行",
+		canceledReason:     "已取消：任务在此项执行前被取消",
+		backendEndedReason: "无结果：后端已结束但未返回该项",
+		kpiPending:         "等待",
+		kpiCanceled:        "已取消",
+		noRate:             "—",
+		reportTooLarge:     "报告过大，请减少节点数或指定分页大小",
+		boolTrue:           "是",
+		boolFalse:          "否",
 	}
 }
 
@@ -558,6 +576,10 @@ func StatusLabelLang(status model.MeasurementStatus, lang string) string {
 		return "Unselected"
 	case StatusMissing:
 		return "Missing"
+	case StatusPending:
+		return "Pending"
+	case StatusCanceled:
+		return "Canceled"
 	}
 	return string(status)
 }
@@ -624,6 +646,9 @@ func localizeServiceSummary(m model.MetricView, lang string) string {
 			return "仅自制"
 		}
 		return StatusLabel(m.Status)
+	}
+	if m.Status == StatusPending || m.Status == StatusCanceled || m.Status == StatusMissing {
+		return StatusLabelLang(m.Status, lang)
 	}
 	// English translation: derive from structured UnlockLevel/Status/ServiceRegion
 	// or translate known Chinese prefixes when a ReportView was built directly.
@@ -759,6 +784,10 @@ func containsCJK(s string) bool {
 
 func reportReasonLang(m model.MetricView, lang string) string {
 	s := m.Reason
+	if m.Detail != "" {
+		// Already mapped by model.FriendlyReason; the raw text is Detail.
+		return localeFor(lang).maskBrackets(s)
+	}
 	if !isEnglish(lang) {
 		switch {
 		case strings.Contains(s, "TCP dials through the node failed"):
@@ -809,54 +838,61 @@ func translateReasonEN(s string) string {
 	}
 	exact := map[string]string{
 		"本次检测没有成功项，可在节点观测中查看原因。": "No test items succeeded; check node diagnostics for details.",
-		"本次检测没有成功项":             "No test items succeeded",
-		"没有可用的节点":               "No available nodes",
-		"无结果：后端未返回该项":           "Missing: backend returned no measurement",
-		"成功但缺少结果值":              "Succeeded without a measurement value",
-		"检测失败":                  "Probe failed",
-		"检测超时":                  "Probe timed out",
-		"目标明确限制访问":              "Access restricted by target",
-		"该节点或检测项不受支持":           "Unsupported node or item",
-		"无法判定":                  "Inconclusive",
-		"已跳过":                   "Skipped",
-		"请求超时":                  "Request timed out",
-		"服务响应超时":                "Service response timed out",
-		"连接被重置":                 "Connection reset",
-		"经节点连接服务失败":             "Failed to connect to service via node",
-		"服务请求未完成":               "Service request did not complete",
-		"后端未配置此服务":              "Service not configured on backend",
-		"服务地址无效":                "Invalid service endpoint URL",
-		"未知服务项":                 "Unknown service item",
-		"未识别服务":                 "Unrecognized service",
-		"回显地址族与检测目标不符":          "Echo IP family mismatched target",
-		"未记录入口主机":               "Entry host not recorded",
-		"入口主机解析无结果":             "Entry host DNS lookup returned no records",
-		"服务限流":                  "Rate limited",
-		"服务限流风控":                "Rate limited / risk control",
-		"触发风控验证":                "Risk control challenge",
-		"触发风控或拒绝访问":             "Blocked by risk control or access denied",
-		"需要人机验证":                "CAPTCHA required",
-		"需要授权":                  "Authorization required",
-		"服务拒绝访问":                "Service denied access",
-		"地区受限":                  "Region restricted",
-		"内容地区受限":                "Content region restricted",
-		"ISP 受限":                "ISP restricted",
-		"客户端接口探测未完成":            "Client API probe did not complete",
-		"未验证生成":                 "Generation not verified",
-		"未取得文章正文":               "Article content unavailable",
-		"未识别到 Netflix 响应特征":     "Unrecognized Netflix response",
-		"未识别到 YouTube 页面特征":     "Unrecognized YouTube page",
-		"未识别到 Disney+ 状态特征":     "Unrecognized Disney+ response",
-		"未识别到 ChatGPT 响应特征":     "Unrecognized ChatGPT response",
-		"未识别到 OpenAI 响应特征":      "Unrecognized OpenAI response",
-		"未识别到 Claude 响应特征":      "Unrecognized Claude response",
-		"未识别到 Copilot 响应特征":     "Unrecognized Copilot response",
-		"未识别到 Spotify 响应特征":     "Unrecognized Spotify response",
-		"未识别到 TikTok 地区特征":      "Unrecognized TikTok region",
-		"未识别到 Viu 响应特征":         "Unrecognized Viu response",
-		"未识别到哔哩哔哩响应特征":          "Unrecognized Bilibili response",
-		"历史记录缺少服务功能或地区限制证据":     "Missing service verification evidence",
-		"功能未验证 · 地区未披露":         "Unverified · Region undisclosed",
+		"本次检测没有成功项":              "No test items succeeded",
+		"没有可用的节点":                "No available nodes",
+		"无结果：后端未返回该项":            "Missing: backend returned no measurement",
+		"等待中：后端仍在执行":             "Pending: the backend is still running",
+		"已取消：任务在此项执行前被取消":        "Canceled: the task was canceled before this check ran",
+		"无结果：后端已结束但未返回该项":        "Missing: the backend ended without this result",
+		"未配置地区库":                 "No geo database configured",
+		"地区库未收录该地址":              "Address not found in the geo database",
+		"入口为域名，未选择入口解析":          "Entry is a domain name; entry resolution was not selected",
+		"入口解析无结果":                "Entry resolution returned no address",
+		"成功但缺少结果值":               "Succeeded without a measurement value",
+		"检测失败":                   "Probe failed",
+		"检测超时":                   "Probe timed out",
+		"目标明确限制访问":               "Access restricted by target",
+		"该节点或检测项不受支持":            "Unsupported node or item",
+		"无法判定":                   "Inconclusive",
+		"已跳过":                    "Skipped",
+		"请求超时":                   "Request timed out",
+		"服务响应超时":                 "Service response timed out",
+		"连接被重置":                  "Connection reset",
+		"经节点连接服务失败":              "Failed to connect to service via node",
+		"服务请求未完成":                "Service request did not complete",
+		"后端未配置此服务":               "Service not configured on backend",
+		"服务地址无效":                 "Invalid service endpoint URL",
+		"未知服务项":                  "Unknown service item",
+		"未识别服务":                  "Unrecognized service",
+		"回显地址族与检测目标不符":           "Echo IP family mismatched target",
+		"未记录入口主机":                "Entry host not recorded",
+		"入口主机解析无结果":              "Entry host DNS lookup returned no records",
+		"服务限流":                   "Rate limited",
+		"服务限流风控":                 "Rate limited / risk control",
+		"触发风控验证":                 "Risk control challenge",
+		"触发风控或拒绝访问":              "Blocked by risk control or access denied",
+		"需要人机验证":                 "CAPTCHA required",
+		"需要授权":                   "Authorization required",
+		"服务拒绝访问":                 "Service denied access",
+		"地区受限":                   "Region restricted",
+		"内容地区受限":                 "Content region restricted",
+		"ISP 受限":                 "ISP restricted",
+		"客户端接口探测未完成":             "Client API probe did not complete",
+		"未验证生成":                  "Generation not verified",
+		"未取得文章正文":                "Article content unavailable",
+		"未识别到 Netflix 响应特征":      "Unrecognized Netflix response",
+		"未识别到 YouTube 页面特征":      "Unrecognized YouTube page",
+		"未识别到 Disney+ 状态特征":      "Unrecognized Disney+ response",
+		"未识别到 ChatGPT 响应特征":      "Unrecognized ChatGPT response",
+		"未识别到 OpenAI 响应特征":       "Unrecognized OpenAI response",
+		"未识别到 Claude 响应特征":       "Unrecognized Claude response",
+		"未识别到 Copilot 响应特征":      "Unrecognized Copilot response",
+		"未识别到 Spotify 响应特征":      "Unrecognized Spotify response",
+		"未识别到 TikTok 地区特征":       "Unrecognized TikTok region",
+		"未识别到 Viu 响应特征":          "Unrecognized Viu response",
+		"未识别到哔哩哔哩响应特征":           "Unrecognized Bilibili response",
+		"历史记录缺少服务功能或地区限制证据":      "Missing service verification evidence",
+		"功能未验证 · 地区未披露":          "Unverified · Region undisclosed",
 	}
 	if en, ok := exact[t]; ok {
 		return en
@@ -871,6 +907,9 @@ func translateReasonEN(s string) string {
 		if strings.HasPrefix(t, p.zh) {
 			return p.en + strings.TrimPrefix(t, p.zh)
 		}
+	}
+	if strings.HasPrefix(t, "入口解析失败：") {
+		return "Entry resolution failed: " + translateReasonEN(strings.TrimPrefix(t, "入口解析失败："))
 	}
 	switch {
 	case strings.Contains(t, "超时"):

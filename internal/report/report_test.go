@@ -22,8 +22,8 @@ func TestCardClippingMatchesCompositedLayers(t *testing.T) {
 		pal := paletteFor(theme)
 		for _, scale := range []int{1, 2} {
 			for _, bounds := range []image.Rectangle{
-				image.Rect(0, 0, 100*scale, 130*scale),   // whole card
-				image.Rect(0, 42*scale, 100*scale, 65*scale),   // band through the opaque interior
+				image.Rect(0, 0, 100*scale, 130*scale),               // whole card
+				image.Rect(0, 42*scale, 100*scale, 65*scale),         // band through the opaque interior
 				image.Rect(25*scale, 105*scale, 98*scale, 117*scale), // clipped lower corners and border
 			} {
 				got, want := image.NewRGBA(bounds), image.NewRGBA(bounds)
@@ -148,7 +148,7 @@ func TestLinesDistinguishZeroUnselectedAndFailed(t *testing.T) {
 	all := lineText(lines)
 	for _, want := range []string{
 		"TCP 延迟：成功 0.00 ms",
-		"下载速度：失败（dial tcp 〔IPv4〕:9: connection refused）",
+		"下载速度：失败（连接被拒绝）",
 		"未选择：Netflix 可用性",
 	} {
 		if !strings.Contains(all, want) {
@@ -158,10 +158,25 @@ func TestLinesDistinguishZeroUnselectedAndFailed(t *testing.T) {
 	if strings.Contains(all, "127.0.0.1") {
 		t.Fatalf("default masked report leaked raw IP:\n%s", all)
 	}
-	// Explicit MaskIP=false preserves raw IP literals.
-	unmasked := lineText(AllLines(result, Options{PageSize: 10, MaskIP: boolPtr(false)}))
-	if !strings.Contains(unmasked, "下载速度：失败（dial tcp 127.0.0.1:9: connection refused）") {
-		t.Fatalf("unmasked report lines missing raw IP:\n%s", unmasked)
+	// The raw message stays available as the technical detail, masked by
+	// default and preserved with MaskIP=false.
+	detailOf := func(opts Options) string {
+		for _, v := range BuildViews(result, opts) {
+			for _, n := range v.Nodes {
+				for _, m := range n.Metrics {
+					if m.ItemID == "bandwidth.download" {
+						return m.Detail
+					}
+				}
+			}
+		}
+		return ""
+	}
+	if got := detailOf(Options{PageSize: 10}); got != "dial tcp 〔IPv4〕:9: connection refused" {
+		t.Fatalf("masked technical detail = %q", got)
+	}
+	if got := detailOf(Options{PageSize: 10, MaskIP: boolPtr(false)}); got != "dial tcp 127.0.0.1:9: connection refused" {
+		t.Fatalf("unmasked technical detail = %q", got)
 	}
 	if !hasLine(lines, "TCP 延迟：成功 0.00 ms", "success", model.StatusSuccess) {
 		t.Fatal("valid zero was not rendered as a successful value")

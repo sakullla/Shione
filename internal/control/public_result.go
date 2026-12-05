@@ -1,10 +1,24 @@
 package control
 
 import (
+	"net/netip"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
 	"github.com/tideecho/tideecho/internal/netinfo"
-	"net/netip"
-	"strings"
+)
+
+// Attribution notes shown when an entry or exit has no region.
+const (
+	noteNoGeoDB        = "未配置地区库"
+	noteGeoNoHit       = "地区库未收录该地址"
+	noteEntryDomain    = "入口为域名，未选择入口解析"
+	noteEntryNoAddress = "入口解析无结果"
+	noteEntryFailed    = "入口解析失败："
 )
 
 func publicItems(s model.ItemSelection) model.ItemSelection {
@@ -24,6 +38,10 @@ func publicPreview(p Preview) Preview {
 		p.Nodes[i].Name = netinfo.Mask(p.Nodes[i].Name)
 		p.Nodes[i].Source.Reference = netinfo.Mask(p.Nodes[i].Source.Reference)
 	}
+	for i := range p.Candidates {
+		p.Candidates[i].Name = netinfo.Mask(p.Candidates[i].Name)
+		p.Candidates[i].Source.Reference = netinfo.Mask(p.Candidates[i].Source.Reference)
+	}
 	for i := range p.Invalid {
 		p.Invalid[i].Name = netinfo.Mask(p.Invalid[i].Name)
 		p.Invalid[i].Message = netinfo.Mask(p.Invalid[i].Message)
@@ -42,22 +60,129 @@ func publicPreview(p Preview) Preview {
 	return p
 }
 
+// geoNote explains why a described network has no region.
+func (c *Controller) geoNote(n netinfo.Network) string {
+	if n.Country != "" {
+		return ""
+	}
+	if !c.geo.Databases().HasCountry() {
+		return noteNoGeoDB
+	}
+	return noteGeoNoHit
+}
+
+// echoAttribution parses the "asn=AS1; org=Name; isp=Name" attribution the
+// engine writes into an echo measurement's Message (engine.EchoNetwork). The
+// fields are located by their keys in the fixed write order, so an
+// organization name containing "; " is kept whole.
+func echoAttribution(msg string) engine.EchoNetwork {
+	var n engine.EchoNetwork
+	msg = strings.TrimSpace(msg)
+	if !strings.HasPrefix(msg, "asn=") && !strings.HasPrefix(msg, "org=") && !strings.HasPrefix(msg, "isp=") {
+		return n
+	}
+	keys := []string{"asn=", "org=", "isp="}
+	for i, key := range keys {
+		start := -1
+		if strings.HasPrefix(msg, key) {
+			start = 0
+		} else if idx := strings.Index(msg, "; "+key); idx >= 0 {
+			start = idx + 2
+		}
+		if start < 0 {
+			continue
+		}
+		value := msg[start+len(key):]
+		for _, next := range keys[i+1:] {
+			if idx := strings.Index(value, "; "+next); idx >= 0 {
+				value = value[:idx]
+				break
+			}
+		}
+		value = strings.TrimSpace(value)
+		switch key {
+		case "asn=":
+			n.ASN = value
+		case "org=":
+			n.Organization = value
+		case "isp=":
+			n.ISP = value
+		}
+	}
+	return n
+}
+
+// applyEchoAttribution fills ASN and organization reported by the echo
+// service where the geo database has none.
+func applyEchoAttribution(n *netinfo.Network, echo engine.EchoNetwork) {
+	if n.ASN == 0 && echo.ASN != "" {
+		if v, err := strconv.ParseUint(strings.TrimPrefix(strings.ToUpper(echo.ASN), "AS"), 10, 32); err == nil {
+			n.ASN = uint32(v)
+		}
+	}
+	if n.Organization == "" {
+		n.Organization = firstNonEmpty(echo.Organization, echo.ISP)
+	}
+	n.Organization = netinfo.Mask(n.Organization)
+}
+
 func (c *Controller) publicResult(r *TaskResult, nodes []model.ProxyNode) {
 	r.Selection = publicItems(r.Selection)
 
 	r.NodeEntrances = make(map[string][]netinfo.Network)
+	r.NodeEntranceNotes = nil
+	entryNotes := map[string]string{}
+	entrySelected := slices.Contains(r.SelectedItems, engine.ItemNodeEntry)
+	entryResults := map[string]model.Measurement{}
+	for _, m := range r.Measurements {
+		if m.ItemID == engine.ItemNodeEntry {
+			if prev, ok := entryResults[m.NodeID]; !ok || prev.Status != model.StatusSuccess {
+				entryResults[m.NodeID] = m
+			}
+		}
+	}
 	for _, n := range nodes {
 		r.NodeNames[n.InstanceID] = netinfo.Mask(n.Name)
-		if ip, err := netip.ParseAddr(strings.Trim(n.Server, "[]")); err == nil {
-			r.NodeEntrances[n.InstanceID] = []netinfo.Network{c.geo.Describe(ip, "")}
+		server := strings.Trim(strings.TrimSpace(n.Server), "[]")
+		if ip, err := netip.ParseAddr(server); err == nil {
+			info := c.geo.Describe(ip, "")
+			r.NodeEntrances[n.InstanceID] = []netinfo.Network{info}
+			if note := c.geoNote(info); note != "" {
+				entryNotes[n.InstanceID] = note
+			}
+			continue
+		}
+		if server == "" {
+			continue
+		}
+		// The entry is a domain name: only entry resolution can attribute it.
+		if !entrySelected {
+			entryNotes[n.InstanceID] = noteEntryDomain
+			continue
+		}
+		m, ok := entryResults[n.InstanceID]
+		switch {
+		case !ok:
+			// Still pending, or the backend ended without it; the cell says so.
+		case m.Status == model.StatusSuccess:
+			if !m.HasText || strings.TrimSpace(m.Text) == "" {
+				entryNotes[n.InstanceID] = noteEntryNoAddress
+			}
+		default:
+			reason, _, known := model.FriendlyReason(m.Message)
+			if !known {
+				reason = netinfo.Mask(firstNonEmpty(m.Message, string(m.Status)))
+			}
+			entryNotes[n.InstanceID] = noteEntryFailed + reason
 		}
 	}
 	for i := range r.Measurements {
 		m := &r.Measurements[i]
 		m.Network = nil
 		m.Entries = nil
+		m.NetworkNote = ""
 		safeNetworkText := ""
-		if m.ItemID == "topology.node_entry" && m.HasText {
+		if m.ItemID == engine.ItemNodeEntry && m.HasText {
 			var display []string
 			var found []netinfo.Network
 			for _, s := range strings.Fields(m.Text) {
@@ -73,6 +198,14 @@ func (c *Controller) publicResult(r *TaskResult, nodes []model.ProxyNode) {
 					r.NodeEntrances[m.NodeID] = found
 				}
 				safeNetworkText = strings.Join(display, " / ")
+				if note := c.geoNote(found[0]); note != "" {
+					m.NetworkNote = note
+					entryNotes[m.NodeID] = note
+				} else if entryNotes[m.NodeID] == noteNoGeoDB || entryNotes[m.NodeID] == noteGeoNoHit {
+					delete(entryNotes, m.NodeID)
+				}
+			} else if m.Status == model.StatusSuccess {
+				m.NetworkNote = noteEntryNoAddress
 			}
 		}
 		for _, prefix := range []string{"ExitIP: ", "EntryIP: "} {
@@ -80,10 +213,20 @@ func (c *Controller) publicResult(r *TaskResult, nodes []model.ProxyNode) {
 				raw, loc, _ := strings.Cut(strings.TrimPrefix(m.Text, prefix), " Location: ")
 				if addr, err := netip.ParseAddr(raw); err == nil {
 					info := c.geo.Describe(addr, netinfo.Mask(loc))
+					if echo := echoAttribution(m.Message); !echo.Empty() {
+						applyEchoAttribution(&info, echo)
+						// The attribution is structured now; the message
+						// carried nothing else.
+						m.Message = ""
+					}
 					m.Network = &info
+					m.NetworkNote = c.geoNote(info)
 					safeNetworkText = info.String()
 				}
 			}
+		}
+		if m.ItemID == engine.ItemDNSRegion && m.Status == model.StatusUnknown {
+			c.attributeDNSResolver(m)
 		}
 		if safeNetworkText != "" {
 			m.Text = safeNetworkText
@@ -96,6 +239,15 @@ func (c *Controller) publicResult(r *TaskResult, nodes []model.ProxyNode) {
 		if m.ItemID == "network.dns" && m.HasText && netinfo.Flag(m.Text) != "" {
 			m.Text = netinfo.Region(m.Text)
 		}
+		m.Reason, m.ReasonEN = "", ""
+		if m.Status != model.StatusSuccess || m.Message != "" {
+			if zh, en, ok := model.FriendlyReason(m.Message); ok {
+				m.Reason, m.ReasonEN = zh, en
+			}
+		}
+	}
+	if len(entryNotes) > 0 {
+		r.NodeEntranceNotes = entryNotes
 	}
 	for i := range r.ScriptRuns {
 		r.ScriptRuns[i].Message = netinfo.Mask(r.ScriptRuns[i].Message)
@@ -108,6 +260,82 @@ func (c *Controller) publicResult(r *TaskResult, nodes []model.ProxyNode) {
 			f.Message = netinfo.Mask(f.Message)
 		}
 	}
+	r.BackendStates = backendOutcomes(r.BackendRuns, r.State)
+	// Reports show times in the instance time zone (TZ), whatever offset the
+	// stored timestamp was written with.
+	if !r.GeneratedAt.IsZero() {
+		r.GeneratedAt = r.GeneratedAt.Local()
+	}
+}
+
+// dnsResolverRe finds the resolver address the DNS echo reported.
+var dnsResolverRe = regexp.MustCompile(`(?:^|; )resolver=([0-9A-Fa-f:.]+)`)
+
+// attributeDNSResolver completes a DNS region observation whose echo named
+// the resolver but not its region: the geo database decides the region of
+// the resolver address. Without a database, or without a hit, the cell stays
+// unknown and says why.
+func (c *Controller) attributeDNSResolver(m *model.Measurement) {
+	match := dnsResolverRe.FindStringSubmatch(m.Message)
+	if match == nil {
+		return
+	}
+	ip, err := netip.ParseAddr(match[1])
+	if err != nil {
+		return
+	}
+	info := c.geo.Describe(ip, "")
+	if info.Country == "" {
+		m.NetworkNote = c.geoNote(info)
+		return
+	}
+	m.Status = model.StatusSuccess
+	m.HasText, m.Text = true, info.Country
+	if i := strings.Index(m.Message, "DNSRegion"); i >= 0 {
+		m.Message = m.Message[i:]
+	}
+	m.Message += "; region=geo database"
+}
+
+// backendOutcomes summarizes the backend runs of a task for report views:
+// whether a backend may still deliver results, ended normally, was canceled
+// with the task, or ended without results and why.
+func backendOutcomes(runs []BackendRun, task model.TaskState) map[string]model.BackendOutcome {
+	if len(runs) == 0 {
+		return nil
+	}
+	canceled := task == model.TaskCanceled || task == model.TaskCanceling
+	out := make(map[string]model.BackendOutcome, len(runs))
+	for _, run := range runs {
+		o := model.BackendOutcome{}
+		switch run.State {
+		case RunPending:
+			o.State = model.BackendRunPending
+		case RunRunning, RunReconciling:
+			o.State = model.BackendRunRunning
+		case RunCompleted:
+			o.State = model.BackendRunCompleted
+		default:
+			o.State = model.BackendRunFailed
+		}
+		if f := run.Failure; f != nil {
+			o.Code = f.Code
+			o.Detail = netinfo.Mask(f.Message)
+			if zh, en, ok := model.FriendlyReason(f.Message); ok {
+				o.Reason, o.ReasonEN = zh, en
+			} else {
+				o.Reason, o.ReasonEN = "后端未完成："+o.Detail, "Backend did not finish: "+o.Detail
+			}
+			if strings.Contains(f.Code, "canceled") {
+				o.State = model.BackendRunCanceled
+			}
+		}
+		if canceled && o.State != model.BackendRunCompleted {
+			o.State = model.BackendRunCanceled
+		}
+		out[run.BackendID] = o
+	}
+	return out
 }
 
 func publicFailure(f *model.Failure) *model.Failure {

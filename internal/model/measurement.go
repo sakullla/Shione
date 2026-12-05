@@ -140,8 +140,16 @@ type Measurement struct {
 	HasText bool   `json:"has_text,omitempty"`
 	Text    string `json:"text,omitempty"`
 
-	Message  string    `json:"message,omitempty"`
-	TestedAt time.Time `json:"tested_at"`
+	Message string `json:"message,omitempty"`
+	// Reason and ReasonEN are the user-facing explanation of a failed or
+	// inconclusive observation, mapped from Message (which stays the raw
+	// technical detail). They are filled by the public result view only.
+	Reason   string `json:"reason,omitempty"`
+	ReasonEN string `json:"reason_en,omitempty"`
+	// NetworkNote explains why an entry/exit observation has no region or
+	// network attribution (for example "未配置地区库"). Public view only.
+	NetworkNote string    `json:"network_note,omitempty"`
+	TestedAt    time.Time `json:"tested_at"`
 	// Attempt is the monotonically increasing execution attempt. A stale
 	// attempt must never overwrite a newer result.
 	Attempt int `json:"attempt"`
@@ -166,6 +174,41 @@ type ResultSet struct {
 	Measurements []Measurement `json:"measurements"`
 	Failure      *Failure      `json:"failure,omitempty"`
 	GeneratedAt  time.Time     `json:"generated_at"`
+	// BackendStates is the run state of each task backend. Report views use
+	// it to tell a cell that is still pending, canceled or skipped from one
+	// the backend did not return. Results without it render missing cells
+	// as before.
+	BackendStates map[string]BackendOutcome `json:"backend_states,omitempty"`
+	// NodeEntranceNotes explains, per node, why no entry attribution is shown
+	// (domain entry without entry resolution, failed resolution, no geo
+	// database).
+	NodeEntranceNotes map[string]string `json:"node_entrance_notes,omitempty"`
+}
+
+// Backend run states as seen by report views.
+const (
+	BackendRunPending   = "pending"
+	BackendRunRunning   = "running"
+	BackendRunCompleted = "completed"
+	BackendRunFailed    = "failed"
+	BackendRunCanceled  = "canceled"
+)
+
+// BackendOutcome summarizes one backend run for report rendering. State is
+// one of the BackendRun* values; Reason is the localized explanation when the
+// run ended without results (skipped, offline, failed) and Detail its raw
+// technical message.
+type BackendOutcome struct {
+	State    string `json:"state"`
+	Code     string `json:"code,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+	ReasonEN string `json:"reason_en,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+// Active reports whether the backend may still deliver results.
+func (o BackendOutcome) Active() bool {
+	return o.State == BackendRunPending || o.State == BackendRunRunning
 }
 
 // Find returns the first measurement matching node/item/backend.

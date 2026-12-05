@@ -25,6 +25,12 @@ import (
 const (
 	StatusUnselected model.MeasurementStatus = "unselected"
 	StatusMissing    model.MeasurementStatus = "missing"
+	// StatusPending marks a cell whose backend is still running: it is not a
+	// failure, is left out of availability denominators and issue counts.
+	StatusPending model.MeasurementStatus = "pending"
+	// StatusCanceled marks a cell that will never run because the task was
+	// canceled.
+	StatusCanceled model.MeasurementStatus = "canceled"
 
 	defaultReportTitle = "汐音测试报告"
 	defaultReportBrand = "Shione"
@@ -263,6 +269,31 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 		view.BackendNames[id] = name
 	}
 	view.Items = filterItemViews(itemViewsLang(result, lang, maskIP), hidden)
+	taskCanceled := result.State == model.TaskCanceled || result.State == model.TaskCanceling
+	taskActive := result.State == model.TaskPending || result.State == model.TaskRunning
+	// missingCell classifies a selected cell without a measurement by the run
+	// state of its backend.
+	missingCell := func(backendID string) (model.MeasurementStatus, string, string) {
+		outcome, known := result.BackendStates[backendID]
+		switch {
+		case outcome.State == model.BackendRunCompleted:
+			return StatusMissing, loc.missingReason, ""
+		case taskCanceled || outcome.State == model.BackendRunCanceled:
+			return StatusCanceled, loc.canceledReason, ""
+		case known && outcome.Active(), !known && taskActive:
+			return StatusPending, loc.pendingReason, ""
+		case known && (outcome.Reason != "" || outcome.Detail != ""):
+			reason := outcome.Reason
+			if loc.en {
+				reason = outcome.ReasonEN
+			}
+			if reason == "" {
+				reason = loc.backendEndedReason
+			}
+			return StatusMissing, reason, outcome.Detail
+		}
+		return StatusMissing, loc.missingReason, ""
+	}
 
 	order := sortedNodeOrder(result, norm.SortBy)
 	start := page.Index * page.Size
@@ -310,16 +341,27 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 		node := model.NodeView{NodeID: nodeID, Name: name, Protocol: proto}
 		if !hidden["entry"] {
 			rawEntries := result.NodeEntrances[nodeID]
+			note := result.NodeEntranceNotes[nodeID]
+			if isEnglish(lang) {
+				note = translateReasonEN(note)
+			}
 			if len(rawEntries) > 0 {
 				node.Entries = cloneNetworks(rawEntries, maskIP)
 				entries := make([]string, 0, len(rawEntries))
 				for _, entry := range rawEntries {
-					entries = append(entries, formatNetworkLang(entry, maskIP, lang))
+					text := formatNetworkLang(entry, maskIP, lang)
+					if entry.Country == "" && note != "" {
+						text += " · " + note
+					}
+					entries = append(entries, text)
 				}
 				node.Entrance = strings.Join(entries, " / ")
+			} else if note != "" {
+				node.Entrance = note
 			}
+			node.EntranceNote = note
 		}
-		observed, failed, missing := false, false, false
+		observed, failed, missing, pending, canceled := false, false, false, false, false
 		for _, itemID := range selected {
 			label, unit, direction, kind := itemMeta(result.Selection, itemID)
 			label = localizeItemLabel(itemID, label, lang, maskIP)
@@ -352,7 +394,14 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 					metric.SiteRegion = m.SiteRegion
 					metric.Evidence = m.Evidence
 					metric.UnlockLevel = m.UnlockLevel()
-					metric.Reason = ReasonLang(m, lang)
+					metric.Reason, metric.Detail = friendlyReasonLang(m, lang)
+					if note := networkNoteLang(m, lang); note != "" {
+						if metric.Reason == "" {
+							metric.Reason = note
+						} else if !strings.Contains(metric.Reason, note) {
+							metric.Reason += "；" + note
+						}
+					}
 					metric.FailureOwner = m.FailureOwner
 					metric.Stats = m.Stats
 					metric.Samples = m.Samples
@@ -379,9 +428,18 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 						missing = true
 					}
 				} else {
-					metric.Status = StatusMissing
-					metric.Reason = loc.missingReason
-					missing = true
+					metric.Status, metric.Reason, metric.Detail = missingCell(backendID)
+					if maskIP && metric.Detail != "" {
+						metric.Detail = loc.maskBrackets(netinfo.Mask(metric.Detail))
+					}
+					switch metric.Status {
+					case StatusPending:
+						pending = true
+					case StatusCanceled:
+						canceled = true
+					default:
+						missing = true
+					}
 				}
 				node.Metrics = append(node.Metrics, metric)
 			}
@@ -390,19 +448,105 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 		// observed; any failed item makes it partial (mixed) or failed, so a
 		// dead node with only the kernel probe succeeding is not reported as a
 		// healthy node (R2 failure attribution readability).
+		// Cells still waiting for a running backend (or canceled with the
+		// task) are not failures: a node with only successes and pending
+		// cells reads as pending, not as an issue.
 		switch {
-		case observed && !failed && !missing:
+		case observed && !failed && !missing && !pending && !canceled:
 			node.State = model.StatusSuccess
 		case failed && !observed:
 			node.State = model.StatusFailed
 		case (failed || missing) && observed:
 			node.State = model.StatusPartial
+		case pending:
+			node.State = StatusPending
+		case canceled:
+			node.State = StatusCanceled
 		default:
 			node.State = model.StatusUnknown
 		}
 		view.Nodes = append(view.Nodes, node)
 	}
+	view.Stats = nodeStats(view.Nodes)
 	return view
+}
+
+// nodeStats counts report nodes in the shared statistics semantics used by
+// the PNG summary strip and the JSON view: pending/canceled nodes are neither
+// healthy nor issues.
+func nodeStats(nodes []model.NodeView) model.ReportStats {
+	var s model.ReportStats
+	for _, n := range nodes {
+		switch n.State {
+		case model.StatusSuccess:
+			s.Healthy++
+		case model.StatusFailed, model.StatusPartial:
+			s.Issues++
+		case StatusPending:
+			s.Pending++
+		case StatusCanceled:
+			s.Canceled++
+		default:
+			// Mixed unknown nodes: classify by their metrics.
+			hasSuccess, hasFail := false, false
+			for _, m := range n.Metrics {
+				if m.Status == model.StatusSuccess || (strings.HasPrefix(m.ItemID, "service.") && m.Status == model.StatusPartial) {
+					hasSuccess = true
+				} else if m.Status == model.StatusFailed || m.Status == model.StatusTimeout || m.Status == model.StatusRestricted {
+					hasFail = true
+				}
+			}
+			if hasSuccess && !hasFail {
+				s.Healthy++
+			} else if hasFail {
+				s.Issues++
+			}
+		}
+	}
+	s.Completed = len(nodes) - s.Pending - s.Canceled
+	return s
+}
+
+// awaiting reports whether a cell has no result yet because its backend is
+// still running or the task was canceled; such cells stay out of
+// availability denominators and issue lists.
+func awaiting(status model.MeasurementStatus) bool {
+	return status == StatusPending || status == StatusCanceled
+}
+
+// friendlyReasonLang returns the localized reason of a measurement and the
+// raw technical message behind it (empty when the reason is the raw text).
+func friendlyReasonLang(m model.Measurement, lang string) (string, string) {
+	raw := ReasonLang(m, lang)
+	if m.Message == "" {
+		return raw, ""
+	}
+	zh, en := m.Reason, m.ReasonEN
+	if zh == "" {
+		var ok bool
+		if zh, en, ok = model.FriendlyReason(m.Message); !ok {
+			return raw, ""
+		}
+	}
+	reason := zh
+	if isEnglish(lang) && en != "" {
+		reason = en
+	}
+	if reason == m.Message {
+		return reason, ""
+	}
+	return reason, m.Message
+}
+
+// networkNoteLang returns the attribution note of an entry/exit observation.
+func networkNoteLang(m model.Measurement, lang string) string {
+	if m.NetworkNote == "" {
+		return ""
+	}
+	if isEnglish(lang) {
+		return translateReasonEN(m.NetworkNote)
+	}
+	return m.NetworkNote
 }
 
 func isExitMetric(itemID string) bool {
@@ -859,6 +1003,9 @@ func maskMetricViewLang(metric *model.MetricView, rawEntries []netinfo.Network, 
 	if metric.Reason != "" {
 		metric.Reason = loc.maskBrackets(netinfo.Mask(metric.Reason))
 	}
+	if metric.Detail != "" {
+		metric.Detail = loc.maskBrackets(netinfo.Mask(metric.Detail))
+	}
 	if metric.Summary != "" {
 		metric.Summary = loc.maskBrackets(netinfo.Mask(metric.Summary))
 	}
@@ -1101,6 +1248,10 @@ func StatusLabel(status model.MeasurementStatus) string {
 		return "未选择"
 	case StatusMissing:
 		return "无结果"
+	case StatusPending:
+		return "等待中"
+	case StatusCanceled:
+		return "已取消"
 	}
 	return string(status)
 }
@@ -1147,7 +1298,7 @@ func LinesWithLang(view model.ReportView, lang string) []Line {
 		if en {
 			out = append(out, Line{Text: "Generated: " + view.GeneratedAt.Format(reportTimestampFormat), Kind: "meta"})
 		} else {
-			out = append(out, Line{Text: "生成时间：" + view.GeneratedAt.Format("2006-01-02 15:04:05"), Kind: "meta"})
+			out = append(out, Line{Text: "生成时间：" + view.GeneratedAt.Format(reportTimestampFormat), Kind: "meta"})
 		}
 	}
 	totalPages := view.Page.TotalPages
@@ -1219,9 +1370,9 @@ func LinesWithLang(view model.ReportView, lang string) []Line {
 		}
 	}
 	if en {
-		out = append(out, Line{Text: "Legend: OK=passed; Failed/Timeout=incomplete; Missing=no reading; Unselected=not requested", Kind: "legend"})
+		out = append(out, Line{Text: "Legend: OK=passed; Failed/Timeout=incomplete; Missing=no reading; Pending=backend still running; Unselected=not requested", Kind: "legend"})
 	} else {
-		out = append(out, Line{Text: "图例：成功=已完成；失败/超时=未完成；无结果=缺少测量；未选择=本次未勾选", Kind: "legend"})
+		out = append(out, Line{Text: "图例：成功=已完成；失败/超时=未完成；无结果=缺少测量；等待中=后端仍在运行；未选择=本次未勾选", Kind: "legend"})
 	}
 	return out
 }
@@ -1287,10 +1438,13 @@ func metricLineLang(metric model.MetricView, multiBackend bool, backendName, lan
 			text += openP + reportReasonLang(metric, lang) + closeP
 		}
 		return Line{Text: text, Kind: "warning", Status: metric.Status}
-	case StatusMissing:
+	case StatusMissing, StatusPending, StatusCanceled:
 		reason := metric.Reason
 		if en {
 			reason = translateReasonEN(reason)
+		}
+		if reason == "" || reason == status {
+			return Line{Text: label + sep + status, Kind: "muted", Status: metric.Status}
 		}
 		return Line{Text: label + sep + status + openP + reason + closeP, Kind: "muted", Status: metric.Status}
 	default:

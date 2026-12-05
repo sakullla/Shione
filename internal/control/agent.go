@@ -45,6 +45,9 @@ type AgentEnrollmentIssued struct {
 	Code string `json:"code"`
 	// Version is the control build, used to pin the agent image or release.
 	Version string `json:"version"`
+	// Commands are the join commands for the lightweight agent (image and
+	// installer). The control address is taken from the request when known.
+	Commands AgentCommands `json:"commands"`
 }
 
 // AgentEnrollRequest is what an agent reports when it redeems a code.
@@ -52,6 +55,9 @@ type AgentEnrollRequest struct {
 	Hostname string `json:"hostname"`
 	Version  string `json:"version"`
 	Platform string `json:"platform"`
+	// Build is the agent build variant (workerhttp.AgentBuildHeader); the
+	// HTTP handler takes it from the request header.
+	Build string `json:"build,omitempty"`
 }
 
 // AgentEnrollResult carries the long-lived credential. It is returned once and
@@ -264,6 +270,7 @@ func (c *Controller) EnrollAgent(ctx context.Context, code string, in AgentEnrol
 		Version:            clipText(in.Version, 64),
 		Platform:           clipText(in.Platform, 64),
 		Hostname:           hostname,
+		AgentBuild:         clipText(in.Build, 16),
 	}
 	data, err := json.Marshal(backend)
 	if err != nil {
@@ -429,6 +436,9 @@ func (c *Controller) setAgentConnected(id string, s *agentSession, connected boo
 			b.State = model.BackendOnline
 			if version != "" {
 				b.Version = version
+			}
+			if s != nil {
+				b.AgentBuild = s.build
 			}
 			return
 		}

@@ -260,6 +260,9 @@ type matrixSummaryStats struct {
 	peakDownload    float64
 	hasPeakUpload   bool
 	peakUpload      float64
+	completedNodes  int
+	pendingNodes    int
+	canceledNodes   int
 	serviceCells    int
 	fullUnlocks     int
 	partialUnlocks  int
@@ -284,6 +287,7 @@ type preparedMatrix struct {
 	rows         []measuredMatrixRow
 	bodyH        int
 	success      []int
+	rated        []int
 	colMaxBW     []float64
 	pureUnlock   bool
 	showFooter   bool
@@ -361,26 +365,11 @@ func (l matrixLayout) prepare(face *fontFace, v model.ReportView, pureUnlock, sh
 	colMaxBW := make([]float64, len(l.columns))
 	bodyH := 0
 	var stats matrixSummaryStats
+	ns := nodeStats(v.Nodes)
+	stats.okNodes, stats.issueNodes = ns.Healthy, ns.Issues
+	stats.completedNodes, stats.pendingNodes, stats.canceledNodes = ns.Completed, ns.Pending, ns.Canceled
+	rated := make([]int, len(l.columns))
 	for r, n := range v.Nodes {
-		if n.State == model.StatusSuccess {
-			stats.okNodes++
-		} else if n.State == model.StatusFailed || n.State == model.StatusPartial {
-			stats.issueNodes++
-		} else {
-			hasSuccess, hasFail := false, false
-			for _, m := range n.Metrics {
-				if m.Status == model.StatusSuccess || (strings.HasPrefix(m.ItemID, "service.") && m.Status == model.StatusPartial) {
-					hasSuccess = true
-				} else if m.Status == model.StatusFailed || m.Status == model.StatusTimeout || m.Status == model.StatusRestricted {
-					hasFail = true
-				}
-			}
-			if hasSuccess && !hasFail {
-				stats.okNodes++
-			} else if hasFail {
-				stats.issueNodes++
-			}
-		}
 
 		names := wrapTextW(face, printableName(n.Name), 14, weightSemiBold, l.name-18)
 		var entries []string
@@ -394,6 +383,10 @@ func (l matrixLayout) prepare(face *fontFace, v model.ReportView, pureUnlock, sh
 			rh = max(rh, len(cells[i])*18+18)
 			if i < len(success) && m.Status == model.StatusSuccess {
 				success[i]++
+			}
+			// Availability counts only cells that already have a result.
+			if i < len(rated) && !awaiting(m.Status) {
+				rated[i]++
 			}
 			if m.Status == model.StatusSuccess && m.HasValue {
 				if m.Unit == model.UnitMillisecond && (!stats.hasBestLatency || m.Value < stats.bestLatency) {
@@ -435,6 +428,7 @@ func (l matrixLayout) prepare(face *fontFace, v model.ReportView, pureUnlock, sh
 		rows:         mRows,
 		bodyH:        bodyH,
 		success:      success,
+		rated:        rated,
 		colMaxBW:     colMaxBW,
 		pureUnlock:   pureUnlock,
 		showFooter:   showFooter,
@@ -458,11 +452,19 @@ func (p *preparedMatrix) layoutSummary(face *fontFace, v model.ReportView, opts 
 		p.sortTagW = int(math.Ceil(face.measureW(p.sortTag, 11, weightMedium))) + 14
 	}
 
+	// "Healthy x/y": y counts nodes that already have every result, so a
+	// running task does not read as a list of failures.
 	items := []summaryKPI{
-		{dot: pal.success, label: loc.kpiHealthy, val: fmt.Sprintf("%d/%d", p.stats.okNodes, len(v.Nodes)), col: pal.ink},
+		{dot: pal.success, label: loc.kpiHealthy, val: fmt.Sprintf("%d/%d", p.stats.okNodes, p.stats.completedNodes), col: pal.ink},
 	}
 	if p.stats.issueNodes > 0 {
 		items = append(items, summaryKPI{dot: pal.failure, label: loc.kpiIssues, val: fmt.Sprintf("%d", p.stats.issueNodes), col: pal.failure})
+	}
+	if p.stats.pendingNodes > 0 {
+		items = append(items, summaryKPI{dot: pal.muted, label: loc.kpiPending, val: fmt.Sprintf("%d", p.stats.pendingNodes), col: pal.inkSecondary})
+	}
+	if p.stats.canceledNodes > 0 {
+		items = append(items, summaryKPI{dot: pal.muted, label: loc.kpiCanceled, val: fmt.Sprintf("%d", p.stats.canceledNodes), col: pal.inkSecondary})
 	}
 	if p.stats.hasBestLatency {
 		items = append(items, summaryKPI{dot: pal.latencyTone(p.stats.bestLatency), label: loc.kpiBestLatency, val: fmt.Sprintf("%.1f ms", p.stats.bestLatency), col: pal.ink})
@@ -807,8 +809,10 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 			if p.groupBounds[i] {
 				c.rect(x, ry+4, 1, footerRowH-8, pal.border)
 			}
-			if len(v.Nodes) > 0 && i < len(v.Nodes[0].Metrics) {
-				pct := 100 * float64(p.success[i]) / float64(len(v.Nodes))
+			if i < len(p.rated) && p.rated[i] == 0 && len(v.Nodes) > 0 {
+				c.textCenterMidW(x, cw, ry+5, 22, 13, weightBold, loc.noRate, pal.subtle)
+			} else if len(v.Nodes) > 0 && i < len(v.Nodes[0].Metrics) {
+				pct := 100 * float64(p.success[i]) / float64(p.rated[i])
 				rc := pal.rateTone(pct)
 				c.textCenterMidW(x, cw, ry+5, 22, 13, weightBold, fmt.Sprintf("%.1f%%", pct), rc)
 				barW := min(cw-24, 72)

@@ -349,6 +349,7 @@ func (c *Controller) buildTaskSnapshots(ctx context.Context, rec *taskRecord) (m
 		State:    rec.Task.State,
 		Nodes:    len(rec.Nodes),
 	}
+	summary.Progress.Backends = nil
 	byNodeOK := make(map[string]bool, len(rec.Nodes))
 	byNodeFail := make(map[string]bool, len(rec.Nodes))
 	for _, m := range result.Measurements {

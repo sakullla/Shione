@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/tideecho/tideecho/internal/model"
 	"slices"
 	"strings"
 )
@@ -104,6 +105,122 @@ func (c *Controller) actorIsAdmin(ctx context.Context, actor string) bool {
 		}
 	}
 	return false
+}
+
+// hiddenBackends returns the IDs of hidden backends.
+func (c *Controller) hiddenBackends() (map[string]bool, error) {
+	list, err := c.store.listBackends()
+	if err != nil {
+		return nil, err
+	}
+	hidden := map[string]bool{}
+	for _, b := range list {
+		if b.Hidden {
+			hidden[b.ID] = true
+		}
+	}
+	return hidden, nil
+}
+
+// withoutHidden returns ids without hidden backends. It returns ids itself
+// when nothing is removed.
+func withoutHidden(ids []string, hidden map[string]bool) []string {
+	if len(hidden) == 0 {
+		return ids
+	}
+	keep := true
+	for _, id := range ids {
+		if hidden[id] {
+			keep = false
+			break
+		}
+	}
+	if keep {
+		return ids
+	}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if !hidden[id] {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// hideFromRules removes hidden backends from rules shown to a
+// non-administrator; submitting such a rule still fails in authorizeBackends.
+func (c *Controller) hideFromRules(rules []Rule) ([]Rule, error) {
+	hidden, err := c.hiddenBackends()
+	if err != nil || len(hidden) == 0 {
+		return rules, err
+	}
+	for i := range rules {
+		rules[i].Backends = nonNilStrings(withoutHidden(rules[i].Backends, hidden))
+	}
+	return rules, nil
+}
+
+// hideFromPreferences removes hidden backends from remembered selections
+// shown to a non-administrator.
+func (c *Controller) hideFromPreferences(p UserPreferences) (UserPreferences, error) {
+	hidden, err := c.hiddenBackends()
+	if err != nil {
+		return p, err
+	}
+	p.LastBackends = withoutHidden(p.LastBackends, hidden)
+	return p, nil
+}
+
+// hideFromPreview removes hidden backends from a stored preview shown to a
+// non-administrator (a backend may have been hidden after the draft was
+// saved). Confirming the draft re-checks the selection.
+func (c *Controller) hideFromPreview(p Preview) (Preview, error) {
+	hidden, err := c.hiddenBackends()
+	if err != nil || len(hidden) == 0 {
+		return p, err
+	}
+	p.SelectedBackends = withoutHidden(p.SelectedBackends, hidden)
+	views := make([]BackendView, 0, len(p.Backends))
+	for _, v := range p.Backends {
+		if !hidden[v.ID] {
+			views = append(views, v)
+		}
+	}
+	p.Backends = views
+	if len(p.Usage.Backends) > 0 {
+		usage := make([]BackendQuotaView, 0, len(p.Usage.Backends))
+		for _, u := range p.Usage.Backends {
+			if !hidden[u.ID] {
+				usage = append(usage, u)
+			}
+		}
+		p.Usage.Backends = usage
+	}
+	for id := range hidden {
+		delete(p.BackendItems, id)
+		delete(p.BackendSpeed, id)
+	}
+	return p, nil
+}
+
+// visibleBackendIDs lists the backends a viewer may see in the personal
+// scope. ok is false for administrators, who see every backend.
+func (c *Controller) visibleBackendIDs(admin bool) ([]string, bool, error) {
+	if admin {
+		return nil, false, nil
+	}
+	list, err := c.store.listBackends()
+	if err != nil {
+		return nil, true, err
+	}
+	var ids []string
+	for _, b := range list {
+		if b.Hidden || (b.Kind == model.BackendMiaoSpeed && c.cfg.SlaveSupports[b.ID] == nil) {
+			continue
+		}
+		ids = append(ids, b.ID)
+	}
+	return ids, true, nil
 }
 
 // visibleViews drops hidden backends unless the viewer is an administrator.

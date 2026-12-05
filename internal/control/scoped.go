@@ -28,17 +28,35 @@ func (c *Controller) ScopedTasks(ctx context.Context, actor, group string) ([]mo
 	return c.store.listTaskStatuses(actor, all, group)
 }
 func (c *Controller) ScopedRules(ctx context.Context, actor, group string) ([]Rule, error) {
+	var (
+		rules []Rule
+		admin bool
+		err   error
+	)
 	if group == "" {
 		u, err := c.requireAuthorized(actor)
 		if err != nil {
 			return nil, err
 		}
-		return c.store.listRules(u.ID, u.Role == RoleAdmin, "")
+		admin = u.Role == RoleAdmin
+		rules, err = c.store.listRules(u.ID, admin, "")
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		canonical, _, err := c.scopeActor(ctx, actor, group, false)
+		if err != nil {
+			return nil, err
+		}
+		admin = c.actorIsAdmin(ctx, canonical)
+		if rules, err = c.store.listRules("", true, group); err != nil {
+			return nil, err
+		}
 	}
-	if _, _, err := c.scopeActor(ctx, actor, group, false); err != nil {
-		return nil, err
+	if !admin {
+		rules, err = c.hideFromRules(rules)
 	}
-	return c.store.listRules("", true, group)
+	return rules, err
 }
 func (c *Controller) visibleRule(ctx context.Context, actor, ruleID string) (Rule, error) {
 	rule, err := c.store.loadRule(ruleID)
@@ -58,6 +76,21 @@ func (c *Controller) visibleRule(ctx context.Context, actor, ruleID string) (Rul
 	}
 	return rule, nil
 }
+
+// viewerRule is visibleRule for display: hidden backends are removed for a
+// non-administrator. Submitting the rule still checks its stored backends.
+func (c *Controller) viewerRule(ctx context.Context, actor, ruleID string) (Rule, error) {
+	rule, err := c.visibleRule(ctx, actor, ruleID)
+	if err != nil || c.actorIsAdmin(ctx, actor) {
+		return rule, err
+	}
+	rules, err := c.hideFromRules([]Rule{rule})
+	if err != nil {
+		return Rule{}, err
+	}
+	return rules[0], nil
+}
+
 func (c *Controller) RulePreview(ctx context.Context, actor, ruleID string, in InputRequest, continuation ...string) (Preview, error) {
 	r, err := c.visibleRule(ctx, actor, ruleID)
 	if err != nil {
@@ -151,6 +184,7 @@ func (c *Controller) Summary(ctx context.Context, actor, id string) (TaskSummary
 		return TaskSummary{}, err
 	}
 	summary := TaskSummary{Progress: rec.Task.Progress, State: rec.Task.State, Nodes: len(rec.Nodes)}
+	summary.Progress.Backends = nil
 	measurements, err := c.store.loadMeasurements(id)
 	if err != nil {
 		return TaskSummary{}, err
@@ -158,7 +192,14 @@ func (c *Controller) Summary(ctx context.Context, actor, id string) (TaskSummary
 	for i := range measurements {
 		model.ReviewServiceEvidence(&measurements[i])
 	}
-	result := model.ResultSet{SelectedItems: rec.Task.Selection.Selected, Selection: rec.Task.Selection, Backends: rec.Task.Backends, Measurements: measurements}
+	runs, err := c.backendRuns(rec)
+	if err != nil {
+		return TaskSummary{}, err
+	}
+	// The task and backend states let the view tell pending cells from
+	// failures, so a running task is not summarized as failing.
+	result := model.ResultSet{SelectedItems: rec.Task.Selection.Selected, Selection: rec.Task.Selection, Backends: rec.Task.Backends, Measurements: measurements,
+		State: rec.Task.State, BackendStates: backendOutcomes(runs, rec.Task.State)}
 	for _, n := range rec.Nodes {
 		result.NodeOrder = append(result.NodeOrder, n.InstanceID)
 	}

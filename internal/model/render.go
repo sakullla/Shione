@@ -41,30 +41,33 @@ func NewPage(index, size, total int) Page {
 // MetricView is one renderable metric. DisplayValue is preformatted from the
 // stored value and unit; the renderer must not recompute statistics.
 type MetricView struct {
-	Entries      []netinfo.Network `json:"entrances,omitempty"`
-	Network      *netinfo.Network  `json:"network,omitempty"`
-	Summary      string            `json:"summary,omitempty"`
-	ItemID       string            `json:"item_id"`
-	BackendID    string            `json:"backend_id,omitempty"`
-	Label        string            `json:"label"`
-	Kind         MetricKind        `json:"kind"`
-	Unit         Unit              `json:"unit"`
-	Direction    Direction         `json:"direction"`
-	Status       MeasurementStatus `json:"status"`
-	HasValue     bool              `json:"has_value"`
-	Value        float64           `json:"value"`
-	DisplayValue string            `json:"display_value"`
-	HasText       bool         `json:"has_text,omitempty"`
-	Text          string       `json:"text,omitempty"`
-	ServiceRegion string       `json:"service_region,omitempty"`
-	RegionSource  string       `json:"service_region_source,omitempty"`
-	SiteRegion    string       `json:"site_region,omitempty"`
-	Evidence      string       `json:"evidence,omitempty"`
-	UnlockLevel   string       `json:"unlock_level,omitempty"`
-	Reason        string       `json:"reason,omitempty"`
-	FailureOwner  FailureOwner `json:"failure_owner,omitempty"`
-	Stats         *Stats       `json:"stats,omitempty"`
-	Samples       []Sample     `json:"samples,omitempty"`
+	Entries       []netinfo.Network `json:"entrances,omitempty"`
+	Network       *netinfo.Network  `json:"network,omitempty"`
+	Summary       string            `json:"summary,omitempty"`
+	ItemID        string            `json:"item_id"`
+	BackendID     string            `json:"backend_id,omitempty"`
+	Label         string            `json:"label"`
+	Kind          MetricKind        `json:"kind"`
+	Unit          Unit              `json:"unit"`
+	Direction     Direction         `json:"direction"`
+	Status        MeasurementStatus `json:"status"`
+	HasValue      bool              `json:"has_value"`
+	Value         float64           `json:"value"`
+	DisplayValue  string            `json:"display_value"`
+	HasText       bool              `json:"has_text,omitempty"`
+	Text          string            `json:"text,omitempty"`
+	ServiceRegion string            `json:"service_region,omitempty"`
+	RegionSource  string            `json:"service_region_source,omitempty"`
+	SiteRegion    string            `json:"site_region,omitempty"`
+	Evidence      string            `json:"evidence,omitempty"`
+	UnlockLevel   string            `json:"unlock_level,omitempty"`
+	Reason        string            `json:"reason,omitempty"`
+	// Detail is the raw technical message behind Reason, kept for a
+	// collapsible "technical details" view. Empty when it equals Reason.
+	Detail       string       `json:"detail,omitempty"`
+	FailureOwner FailureOwner `json:"failure_owner,omitempty"`
+	Stats        *Stats       `json:"stats,omitempty"`
+	Samples      []Sample     `json:"samples,omitempty"`
 }
 
 // NodeView is one node block in a report page.
@@ -77,6 +80,8 @@ type NodeView struct {
 	Address  string            `json:"address,omitempty"`
 	State    MeasurementStatus `json:"state"`
 	Metrics  []MetricView      `json:"metrics"`
+	// EntranceNote explains a missing entry attribution.
+	EntranceNote string `json:"entrance_note,omitempty"`
 }
 
 // ItemView describes a selected test item and its display metadata. It lets the
@@ -101,6 +106,25 @@ type ReportView struct {
 	Page         Page              `json:"page"`
 	GeneratedAt  time.Time         `json:"generated_at"`
 	Failure      *Failure          `json:"failure,omitempty"`
+	// Stats counts nodes in the report's statistics semantics: pending and
+	// canceled nodes are neither healthy nor issues.
+	Stats ReportStats `json:"stats"`
+}
+
+// ReportStats are the node counts of a report view (one page).
+type ReportStats struct {
+	// Healthy nodes observed every selected item successfully.
+	Healthy int `json:"healthy"`
+	// Issues are nodes with at least one real failure (or a missing result
+	// on a finished backend).
+	Issues int `json:"issues"`
+	// Completed nodes have a result for every cell.
+	Completed int `json:"completed"`
+	// Pending nodes still wait for a running backend.
+	Pending int `json:"pending"`
+	// Canceled nodes have cells that will never run because the task was
+	// canceled.
+	Canceled int `json:"canceled"`
 }
 
 // Report theme, language and node sort identifiers shared across report renderer,

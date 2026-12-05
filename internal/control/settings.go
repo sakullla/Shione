@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/tideecho/tideecho/internal/buildinfo"
+	"github.com/tideecho/tideecho/internal/netinfo"
 	"io"
 	"net"
 	"net/http"
@@ -46,11 +48,11 @@ func TargetPresets() []TargetPreset {
 		{
 			ID:          "basic",
 			Name:        "基础连通性与出口归属",
-			Description: "包含延迟探测、出口 IP/地区归属与 DNS 地区检测，轻量低流量",
+			Description: "包含延迟探测、出口 IP/地区归属与 DNS 地区检测（经节点解析随机子域名，由 EDNS 回显服务给出节点实际使用的解析器），轻量低流量",
 			Targets: []TargetSpec{
 				{Purpose: "latency", URL: "https://www.gstatic.com/generate_204"},
 				{Purpose: "exit_echo", URL: "https://www.cloudflare.com/cdn-cgi/trace"},
-				{Purpose: "dns", URL: "https://1.1.1.1/cdn-cgi/trace"},
+				{Purpose: "dns", URL: engine.DefaultDNSEchoURL},
 			},
 		},
 		{
@@ -346,6 +348,68 @@ func (c *Controller) LoadStoredRemoteTokens(ctx context.Context) (map[string]str
 	return out, err
 }
 
+// legacyDNSTargets are DNS targets of earlier built-in presets. They name an
+// HTTPS trace page, not a DNS server, so DNS region checks always failed
+// ("invalid dns tcp packet size"); they are migrated to the EDNS echo.
+var legacyDNSTargets = map[string]bool{
+	"https://1.1.1.1/cdn-cgi/trace":            true,
+	"https://www.cloudflare.com/cdn-cgi/trace": true,
+}
+
+func isLegacyDNSTarget(purpose, url string) bool {
+	return strings.EqualFold(strings.TrimSpace(purpose), "dns") && legacyDNSTargets[strings.TrimRight(strings.TrimSpace(url), "/")]
+}
+
+// migrateLegacyDNSTargets rewrites the legacy default DNS target in the
+// stored shared targets and in every backend's targets to the EDNS echo
+// default. Other targets and custom DNS targets are untouched. It is
+// idempotent and runs at startup.
+func (c *Controller) migrateLegacyDNSTargets(ctx context.Context) error {
+	var specs []TargetSpec
+	ok, err := c.loadSettingJSON(ctx, "targets", &specs)
+	if err != nil {
+		return err
+	}
+	changed := false
+	for i := range specs {
+		if isLegacyDNSTarget(specs[i].Purpose, specs[i].URL) {
+			specs[i].URL = engine.DefaultDNSEchoURL
+			changed = true
+		}
+	}
+	if ok && changed {
+		if err := c.saveSettingJSON(ctx, "", "targets", "", specs); err != nil {
+			return err
+		}
+	}
+	backends, err := c.store.listBackends()
+	if err != nil {
+		return err
+	}
+	for _, b := range backends {
+		legacy := false
+		for _, t := range b.Targets {
+			if isLegacyDNSTarget(string(t.Purpose), t.URL) {
+				legacy = true
+			}
+		}
+		if !legacy {
+			continue
+		}
+		err := c.updateBackend(ctx, b.ID, func(b *Backend) {
+			for i := range b.Targets {
+				if isLegacyDNSTarget(string(b.Targets[i].Purpose), b.Targets[i].URL) {
+					b.Targets[i].URL = engine.DefaultDNSEchoURL
+				}
+			}
+		})
+		if err != nil && !IsCode(err, CodeNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
 // LoadStoredTargets returns persisted shared detection targets if present.
 func (c *Controller) LoadStoredTargets(ctx context.Context) ([]engine.Target, bool, error) {
 	var specs []TargetSpec
@@ -402,6 +466,10 @@ type SystemSettingsView struct {
 	Speed SpeedLimits `json:"speed"`
 	// Task holds the instance-wide task admission settings.
 	Task TaskSettings `json:"task"`
+	// Geo reports where the country and ASN databases were loaded from and
+	// the latest automatic update; an entry without source means the reports
+	// show "未配置地区库".
+	Geo []netinfo.SourceStatus `json:"geo"`
 }
 
 // SystemInfoView is lightweight non-secret metadata accessible to any signed-in user.
@@ -587,6 +655,7 @@ func (c *Controller) AdminSettings(ctx context.Context, actor string) (SystemSet
 		Runtime:          rt,
 		Speed:            speed,
 		Task:             taskSettings,
+		Geo:              c.GeoStatus(),
 	}, nil
 }
 
@@ -994,10 +1063,19 @@ type AdminBackendDetail struct {
 	// come from its koipy configuration.
 	SpeedLimits
 	SpeedConfigurable bool `json:"speed_configurable"`
+	// Migration is set for an agent run by the main program: the commands
+	// that move it to the lightweight agent without a new enrollment code.
+	Migration *AgentCommands `json:"migration,omitempty"`
 }
 
 // AdminBackends returns full backend definitions for the admin UI.
 func (c *Controller) AdminBackends(ctx context.Context, actor string) ([]AdminBackendDetail, error) {
+	return c.adminBackends(ctx, actor, "")
+}
+
+// adminBackends lists backends; server is the control address used in
+// migration commands (a placeholder when empty).
+func (c *Controller) adminBackends(ctx context.Context, actor, server string) ([]AdminBackendDetail, error) {
 	if _, err := c.requireAdmin(actor); err != nil {
 		return nil, err
 	}
@@ -1012,7 +1090,13 @@ func (c *Controller) AdminBackends(ctx context.Context, actor string) ([]AdminBa
 			continue
 		}
 		tok := tokens[b.ID]
+		var migration *AgentCommands
+		if legacyAgent(b) {
+			cmds := AgentMigrationCommands(server, buildinfo.Version)
+			migration = &cmds
+		}
 		out = append(out, AdminBackendDetail{
+			Migration:          migration,
 			BackendView:        backendView(b),
 			Address:            b.Address,
 			BaseURL:            b.BaseURL,

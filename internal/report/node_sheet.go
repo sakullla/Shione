@@ -354,7 +354,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 
 		// Collect diagnostics for this backend group
 		for _, m := range grp.metrics {
-			if m.Status == model.StatusSuccess || m.Reason == "" {
+			if m.Status == model.StatusSuccess || m.Reason == "" || awaiting(m.Status) {
 				continue
 			}
 			if strings.HasPrefix(m.ItemID, "service.") && m.Status == model.StatusPartial {

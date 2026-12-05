@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1053,7 +1054,7 @@ func TestResultDoesNotMixAttemptsAcrossBackends(t *testing.T) {
 	// b1's partially reported attempt 2 counts as done for the current rows
 	// with the unreported slots failed; a mixed view would inflate the count.
 	want := model.Progress{NodesDone: 1, NodesTotal: len(rec.Nodes), Total: 2 * planned, Done: 2, Failed: planned - 1}
-	if got, err := env.ctrl.Status(ctx, "alice", status.TaskID); err != nil || got.Progress != want {
+	if got, err := env.ctrl.Status(ctx, "alice", status.TaskID); err != nil || !reflect.DeepEqual(got.Progress, want) {
 		t.Fatalf("progress = %+v (err %v), want %+v", got.Progress, err, want)
 	}
 }

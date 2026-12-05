@@ -2,6 +2,7 @@ package control
 
 import (
 	"encoding/json"
+	"github.com/tideecho/tideecho/internal/workerhttp"
 	"io"
 	"net"
 	"net/http"
@@ -42,6 +43,7 @@ func (s *Server) agentEnrollmentCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	issued.Commands = AgentJoinCommands(requestOrigin(r), issued.Code, issued.Version)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, issued)
 }
@@ -83,6 +85,9 @@ func (s *Server) agentEnroll(w http.ResponseWriter, r *http.Request) {
 	if err := decoder.Decode(&req); err != nil && err != io.EOF {
 		writeError(w, requestError(CodeInvalid, "invalid enrollment request body"))
 		return
+	}
+	if build := strings.TrimSpace(r.Header.Get(workerhttp.AgentBuildHeader)); build != "" {
+		req.Build = build
 	}
 	result, err := s.ctrl.EnrollAgent(r.Context(), code, req)
 	if err != nil {

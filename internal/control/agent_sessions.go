@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/tideecho/tideecho/internal/workerhttp"
 	"io"
 	"net"
 	"net/http"
@@ -47,12 +48,15 @@ var (
 // WebSocket; control is the HTTP/2 client and reuses the worker protocol.
 type agentSession struct {
 	backendID string
-	cc        *http2.ClientConn
-	conn      net.Conn
-	ws        *websocket.Conn
-	cancel    context.CancelFunc
-	done      chan struct{}
-	once      sync.Once
+	// build is the agent build variant reported on connect
+	// (workerhttp.AgentBuildHeader); empty for agents run by the main program.
+	build  string
+	cc     *http2.ClientConn
+	conn   net.Conn
+	ws     *websocket.Conn
+	cancel context.CancelFunc
+	done   chan struct{}
+	once   sync.Once
 	// pushMu serializes configuration pushes. Each push reads the stored
 	// backend while holding it, so the last push to arrive carries the
 	// latest saved targets.
@@ -314,7 +318,7 @@ func (c *Controller) serveAgentConnect(w http.ResponseWriter, r *http.Request) {
 		cancel()
 		return
 	}
-	s := &agentSession{backendID: backend.ID, cc: cc, conn: conn, ws: ws, cancel: cancel, done: make(chan struct{})}
+	s := &agentSession{backendID: backend.ID, build: clipText(r.Header.Get(workerhttp.AgentBuildHeader), 16), cc: cc, conn: conn, ws: ws, cancel: cancel, done: make(chan struct{})}
 	old, ok := c.agents.attach(s)
 	if !ok {
 		s.close()

@@ -181,7 +181,8 @@ func topologyRowsLang(v model.ReportView, lang string, maskIP bool) ([]entryGrou
 			var results []netinfo.Network
 			var missing []string
 			for _, m := range ms {
-				if m.Status != model.StatusSuccess {
+				// Cells still waiting for their backend are not probe issues.
+				if m.Status != model.StatusSuccess && !awaiting(m.Status) {
 					reason := reportReasonLang(m, lang)
 					if reason == "" {
 						reason = StatusLabelLang(m.Status, lang)
@@ -295,6 +296,7 @@ type preparedTopology struct {
 	summaryRows [][]summaryKPI
 	summaryH    int
 	diagnostics []topoDiagnostic
+	entryNote   string
 	diagLines   [][]string
 }
 
@@ -557,7 +559,28 @@ func prepareTopology(face *fontFace, v model.ReportView, minWidth int, standalon
 		diagLines = append(diagLines, wrapTextW(face, failureTextLang(v.Failure, lang), 13, weightSemiBold, cardW-40))
 	}
 
+	// Explain why no entry could be grouped (domain entries without entry
+	// resolution, failed resolution or no geo database).
+	entryNote := loc.noEntryData
+	var notes []string
+	for _, n := range v.Nodes {
+		if n.EntranceNote != "" && !slices.Contains(notes, n.EntranceNote) {
+			notes = append(notes, n.EntranceNote)
+		}
+	}
+	if len(notes) > 0 {
+		if len(notes) > 2 {
+			notes = notes[:2]
+		}
+		sep := "："
+		if loc.en {
+			sep = ": "
+		}
+		entryNote += sep + strings.Join(notes, loc.listSep)
+	}
+
 	pt := preparedTopology{
+		entryNote:   entryNote,
 		width:       width,
 		standalone:  standalone,
 		showCIDR:    showCIDR,
@@ -733,7 +756,7 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 
 		ry := y + secHeadH + colHeadH
 		if len(pt.groups) == 0 {
-			c.textMidW(margin+16, ry, 48, 13, weightMedium, loc.noEntryData, pal.muted)
+			c.textMidW(margin+16, ry, 48, 13, weightMedium, fitW(face, pt.entryNote, 13, weightMedium, cardW-32), pal.muted)
 		} else {
 			for idx, er := range pt.inRows {
 				if img == nil || (ry+er.h)*s <= bandMinY || ry*s >= bandMaxY {

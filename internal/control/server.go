@@ -263,7 +263,7 @@ func (s *Server) workspaceLink(w http.ResponseWriter, r *http.Request) {
 		case "draft":
 			resource, err = s.ctrl.Draft(ctx, actor, id)
 		case "rule":
-			resource, err = s.ctrl.visibleRule(ctx, actor, id)
+			resource, err = s.ctrl.viewerRule(ctx, actor, id)
 		}
 	}
 	if err != nil {
@@ -511,7 +511,7 @@ func (s *Server) adminBackends(w http.ResponseWriter, r *http.Request) {
 		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
 		return
 	}
-	list, err := s.ctrl.AdminBackends(r.Context(), actor)
+	list, err := s.ctrl.adminBackends(r.Context(), actor, requestOrigin(r))
 	identityResponse(w, map[string]any{"backends": list}, err)
 }
 

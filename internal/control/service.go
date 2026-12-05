@@ -7,10 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"github.com/tideecho/tideecho/internal/netinfo"
-	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/engine"
@@ -54,11 +55,18 @@ type Config struct {
 	DefaultRetentionDays *int
 	// Now is injectable for deterministic timestamps.
 	Now func() time.Time
+	// Geo serves the country and ASN databases used to attribute entry and
+	// exit addresses. When nil, New loads them in priority order (operator
+	// databases from SHIONE_COUNTRY_MMDB/SHIONE_ASN_MMDB, updated copies in
+	// <data dir>/geo, image databases in SHIONE_GEO_DIR) and Start keeps
+	// them refreshed unless SHIONE_GEO_AUTO_UPDATE=false.
+	Geo *netinfo.Manager
 }
 
 // Controller is the control service. It is safe for concurrent use.
 type Controller struct {
-	geo                   netinfo.Databases
+	geo                   *netinfo.Manager
+	geoOwned              bool
 	continuationBinder    ContinuationBinder
 	continuationDiscarder ContinuationDiscarder
 	activeDispatch        sync.Map
@@ -115,12 +123,11 @@ func New(cfg Config) (*Controller, error) {
 	if now == nil {
 		now = time.Now
 	}
-	geo, e := netinfo.Open(os.Getenv("SHIONE_COUNTRY_MMDB"), os.Getenv("SHIONE_ASN_MMDB"))
-	if e != nil {
-		_ = store.Close()
-		return nil, e
+	geo, geoOwned := cfg.Geo, false
+	if geo == nil {
+		geo, geoOwned = netinfo.NewManager(geoConfig(cfg.Path)), true
 	}
-	c := &Controller{geo: geo,
+	c := &Controller{geo: geo, geoOwned: geoOwned,
 		store: store, cfg: cfg, now: now,
 		executors:        map[string]*executorLease{},
 		taskLocks:        map[string]*sync.Mutex{},
@@ -152,6 +159,10 @@ func New(cfg Config) (*Controller, error) {
 		_ = store.Close()
 		return nil, err
 	}
+	if err := c.migrateLegacyDNSTargets(context.Background()); err != nil {
+		_ = store.Close()
+		return nil, err
+	}
 	if cfg.AutoDispatch && !cfg.DeferStart {
 		c.Start()
 	}
@@ -179,6 +190,25 @@ func (c *Controller) seedBuiltinScripts() error {
 	return nil
 }
 
+// geoConfig is the default geo database configuration of a control service
+// whose database file is dbPath: updated databases live in <data dir>/geo.
+func geoConfig(dbPath string) netinfo.GeoConfig {
+	dir := ""
+	if p := strings.TrimSpace(dbPath); p != "" && p != ":memory:" && !strings.HasPrefix(p, "file:") {
+		dir = filepath.Dir(p)
+	}
+	cfg := netinfo.ConfigFromEnv(dir)
+	if testing.Testing() {
+		// Test binaries never download databases in the background.
+		cfg.AutoUpdate = false
+	}
+	return cfg
+}
+
+// GeoStatus reports where each geo database was loaded from and the latest
+// update attempt.
+func (c *Controller) GeoStatus() []netinfo.SourceStatus { return c.geo.Status() }
+
 // Start launches the background dispatch loop. It is idempotent.
 func (c *Controller) Start() {
 	c.startOnce.Do(func() {
@@ -193,6 +223,15 @@ func (c *Controller) Start() {
 			defer ephemeralTicker.Stop()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
+			if c.geoOwned {
+				// Refresh the geo databases every 30 days (no-op when
+				// disabled or when the operator pins both databases).
+				c.wg.Add(1)
+				go func() {
+					defer c.wg.Done()
+					c.geo.Run(ctx)
+				}()
+			}
 			_, _ = c.PurgeExpiredTasks(ctx)
 			go func() {
 				select {
@@ -560,6 +599,8 @@ func backendView(b Backend) BackendView {
 		Version: b.Version, Platform: b.Platform,
 		TargetsMissing: b.Kind == model.BackendAgent && len(b.Targets) == 0,
 		Hidden:         b.Hidden,
+		AgentBuild:     b.AgentBuild,
+		LegacyAgent:    legacyAgent(b),
 	}
 }
 
@@ -776,6 +817,30 @@ func (c *Controller) runImport(ctx context.Context, in InputRequest, filter mode
 	return importer.New(opts).Import(ctx, in.importerRequest())
 }
 
+// runImportWithCandidates imports without the filter, then applies it here so
+// the valid nodes before filtering are known (Preview.Candidates). The report
+// matches runImport: Nodes/Filtered are the filtered set and an empty result
+// carries the same filtered_empty failure.
+func (c *Controller) runImportWithCandidates(ctx context.Context, in InputRequest, filter model.Filter) (*importer.Report, []model.ProxyNode) {
+	if err := filter.Validate(); err != nil {
+		return c.runImport(ctx, in, filter), nil
+	}
+	rep := c.runImport(ctx, in, model.Filter{})
+	candidates := rep.Nodes
+	kept := make([]model.ProxyNode, 0, len(candidates))
+	for _, node := range candidates {
+		if filter.MatchNode(node.Name, node.Protocol) {
+			kept = append(kept, node)
+		}
+	}
+	rep.Nodes = kept
+	rep.Filtered = len(kept)
+	if rep.Valid > 0 && rep.Filtered == 0 {
+		rep.AddFailure(importer.CodeFilteredEmpty, fmt.Sprintf("filter removed all %d valid node(s)", rep.Valid), model.OwnerInput)
+	}
+	return rep, candidates
+}
+
 func redactedInput(in InputRequest, actual model.InputKind) model.InputSpec {
 	kind := actual
 	if kind == "" {
@@ -795,6 +860,30 @@ func redactedInput(in InputRequest, actual model.InputKind) model.InputSpec {
 // Remote backends carry their own target configuration, so item availability
 // cannot be decided here and the static catalog is used.
 func (c *Controller) buildSelection(ctx context.Context, requested []string, backendIDs []string) (model.ItemSelection, []string, error) {
+	availability, known := c.backendItemAvailability(backendIDs)
+	return c.buildSelectionFrom(ctx, requested, availability, known)
+}
+
+// buildVisibleSelection is buildSelection for a viewer: without an explicit
+// backend list a non-administrator's availability is computed from the
+// backends they can see, never from hidden ones.
+func (c *Controller) buildVisibleSelection(ctx context.Context, requested []string, backendIDs []string, admin bool) (model.ItemSelection, []string, error) {
+	if len(backendIDs) == 0 {
+		visible, scoped, err := c.visibleBackendIDs(admin)
+		if err != nil {
+			return model.ItemSelection{}, nil, err
+		}
+		if scoped {
+			if len(visible) == 0 {
+				return c.buildSelectionFrom(ctx, requested, nil, false)
+			}
+			backendIDs = visible
+		}
+	}
+	return c.buildSelection(ctx, requested, backendIDs)
+}
+
+func (c *Controller) buildSelectionFrom(ctx context.Context, requested []string, availability map[string]model.TestItem, known bool) (model.ItemSelection, []string, error) {
 	scripts, err := c.store.listScripts()
 	if err != nil {
 		return model.ItemSelection{}, nil, err
@@ -807,7 +896,6 @@ func (c *Controller) buildSelection(ctx context.Context, requested []string, bac
 	for _, script := range scripts {
 		modelScripts = append(modelScripts, script.Script)
 	}
-	availability, known := c.backendItemAvailability(backendIDs)
 	selection := model.ItemSelection{}
 	found := map[string]bool{}
 	for _, spec := range engine.StaticSpecs() {
@@ -1221,10 +1309,12 @@ func selectedLabels(selection model.ItemSelection) []string {
 	return labels
 }
 func statusOf(rec *taskRecord) model.TaskStatus {
-	return model.TaskStatus{
+	st := model.TaskStatus{
 		ReportNumber: rec.ReportNumber, Title: testTitle(rec.Task.Selection), Backends: rec.Task.Backends, ItemLabels: selectedLabels(rec.Task.Selection), TaskID: rec.Task.ID, GroupID: rec.GroupID, ActorID: rec.Task.UserID, CreatedAt: rec.Task.CreatedAt, State: rec.Task.State, Progress: rec.Task.Progress,
 		Failure: publicFailure(rec.Task.Failure), UpdatedAt: rec.Task.UpdatedAt,
 	}
+	st.SplitBackendProgress()
+	return st
 }
 
 // ---------------------------------------------------------------------------
@@ -1930,6 +2020,7 @@ func (c *Controller) aggregateTaskLocked(ctx context.Context, taskID string) err
 	anyObserved := false
 	anyPartial := false
 	var failures []*model.Failure
+	perBackend := make(map[string]model.BackendProgress, len(rec.Task.Backends))
 	for _, backendID := range rec.Task.Backends {
 		run := runs[backendID]
 		anyStarted = anyStarted || run.Attempt > 0
@@ -1942,39 +2033,48 @@ func (c *Controller) aggregateTaskLocked(ctx context.Context, taskID string) err
 		if run.Failure != nil {
 			failures = append(failures, run.Failure)
 		}
+		bp := model.BackendProgress{NodesTotal: len(rec.Nodes)}
 		if plannedPerBackend == 0 {
+			perBackend[backendID] = bp
 			continue
 		}
-		progress.Total += plannedPerBackend
+		bp.Total = plannedPerBackend
 		count := 0
+		nodeItems := make(map[string]int, len(rec.Nodes))
 		for _, m := range measurements {
 			if m.BackendID != backendID {
 				continue
 			}
 			count++
+			nodeItems[m.NodeID]++
 			anyResults = true
 			switch {
 			case observationCompleted(m):
-				progress.Done++
+				bp.Done++
 				anyObserved = true
 			case m.Status == model.StatusSkipped:
-				progress.Skipped++
+				bp.Skipped++
 			default:
-				progress.Failed++
+				bp.Failed++
 			}
 		}
 		if missing := plannedPerBackend - count; missing > 0 && backendTerminal(run.State) {
-			progress.Failed += missing
+			bp.Failed += missing
 		}
+		clampBackendProgress(&bp)
+		for _, node := range rec.Nodes {
+			if nodeItems[node.InstanceID] >= len(selected) {
+				bp.NodesDone++
+			}
+		}
+		perBackend[backendID] = bp
+		progress.Total += bp.Total
+		progress.Done += bp.Done
+		progress.Failed += bp.Failed
+		progress.Skipped += bp.Skipped
 	}
-	if limit := progress.Total; progress.Done+progress.Failed+progress.Skipped > limit {
-		over := progress.Done + progress.Failed + progress.Skipped - limit
-		if progress.Failed >= over {
-			progress.Failed -= over
-		} else {
-			progress.Skipped = 0
-			progress.Done = 0
-		}
+	if len(perBackend) > 0 {
+		progress.Backends = perBackend
 	}
 	rec.Task.Progress = progress
 	rec.Task.UpdatedAt = c.now()
@@ -2015,6 +2115,28 @@ func (c *Controller) aggregateTaskLocked(ctx context.Context, taskID string) err
 		return c.finalizeEphemeralLocked(ctx, taskID)
 	}
 	return nil
+}
+
+// clampBackendProgress keeps Done+Failed+Skipped within Total (a duplicate or
+// unexpected measurement must not report more than 100%).
+func clampBackendProgress(p *model.BackendProgress) {
+	over := p.Done + p.Failed + p.Skipped - p.Total
+	if over <= 0 {
+		return
+	}
+	if p.Failed >= over {
+		p.Failed -= over
+		return
+	}
+	over -= p.Failed
+	p.Failed = 0
+	if p.Skipped >= over {
+		p.Skipped -= over
+		return
+	}
+	over -= p.Skipped
+	p.Skipped = 0
+	p.Done = max(0, p.Done-over)
 }
 
 func backendTerminal(state BackendRunState) bool {

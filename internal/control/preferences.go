@@ -104,11 +104,15 @@ func (c *Controller) loadUserPreferencesByID(ctx context.Context, userID string)
 
 // GetUserPreferences returns the caller's saved cross-client preferences.
 func (c *Controller) GetUserPreferences(ctx context.Context, actor string) (UserPreferences, error) {
-	userID, _, err := c.resolvePreferenceActor(ctx, actor)
+	userID, admin, err := c.resolvePreferenceActor(ctx, actor)
 	if err != nil {
 		return UserPreferences{}, err
 	}
-	return c.loadUserPreferencesByID(ctx, userID)
+	prefs, err := c.loadUserPreferencesByID(ctx, userID)
+	if err != nil || admin {
+		return prefs, err
+	}
+	return c.hideFromPreferences(prefs)
 }
 
 func cleanStringList(in []string) []string {
@@ -303,6 +307,9 @@ func (c *Controller) buildQuickPresets(items []model.TestItem) []QuickPreset {
 	fastItems := filterEnabled(engine.ItemTCPPing, engine.ItemHTTP, engine.ItemPacketLoss, engine.ItemExitIP)
 	unlockItems := filterEnabled(append([]string{engine.ItemTCPPing, engine.ItemExitIP}, serviceIDs...)...)
 	speedItems := filterEnabled(engine.ItemTCPPing, engine.ItemDownload, engine.ItemUpload, engine.ItemExitIP)
+	// Entry resolution is part of the topology preset whenever it is
+	// available: without it a domain entry has no region or ASN.
+	topologyItems := filterEnabled(engine.ItemNodeEntry, engine.ItemExitIP, engine.ItemExitV4, engine.ItemExitV6, engine.ItemDNSRegion)
 
 	return []QuickPreset{
 		{
@@ -325,6 +332,13 @@ func (c *Controller) buildQuickPresets(items []model.TestItem) []QuickPreset {
 			Description: "延迟、下载与上传吞吐测速及出口地区",
 			Items:       speedItems,
 			SortBy:      model.SortDownloadDesc,
+		},
+		{
+			ID:          "topology",
+			Name:        "拓扑分析",
+			Description: "入口解析、出口 IPv4/IPv6 与 DNS 地区，生成入口与出口的地区、ASN 与组织归属",
+			Items:       topologyItems,
+			SortBy:      model.SortOriginal,
 		},
 		{
 			ID:          "full",
@@ -361,6 +375,12 @@ func (c *Controller) Catalog(ctx context.Context, actor, groupID string, backend
 	if err != nil {
 		return CatalogView{}, err
 	}
+	admin := c.actorIsAdmin(ctx, canonicalActor)
+	if !admin {
+		if prefs, err = c.hideFromPreferences(prefs); err != nil {
+			return CatalogView{}, err
+		}
+	}
 	defaultBackends, visibleBackends, err := c.resolveDefaultBackends(ctx, actor, groupID, g, prefs)
 	if err != nil {
 		return CatalogView{}, err
@@ -380,7 +400,7 @@ func (c *Controller) Catalog(ctx context.Context, actor, groupID string, backend
 	if groupID != "" && len(effectiveIDs) == 0 {
 		selection = model.ItemSelection{}
 	} else {
-		selection, _, err = c.buildSelection(ctx, nil, effectiveIDs)
+		selection, _, err = c.buildVisibleSelection(ctx, nil, effectiveIDs, admin)
 		if err != nil {
 			return CatalogView{}, err
 		}

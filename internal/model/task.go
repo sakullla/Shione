@@ -196,6 +196,10 @@ type Task struct {
 }
 
 // Progress is the aggregate node/item execution progress of one task.
+//
+// Units: Total/Done/Failed/Skipped count check items (one selected item on
+// one node on one backend); NodesDone/NodesTotal count nodes, and a node is
+// done once every selected item has a result on every backend.
 type Progress struct {
 	StartedAt  *time.Time `json:"started_at,omitempty"`
 	NodesDone  int        `json:"nodes_done,omitempty"`
@@ -204,6 +208,22 @@ type Progress struct {
 	Done       int        `json:"done"`
 	Failed     int        `json:"failed"`
 	Skipped    int        `json:"skipped"`
+	// Backends is the per-backend split persisted with the task. API
+	// responses move it to TaskStatus.BackendProgress.
+	Backends map[string]BackendProgress `json:"backends,omitempty"`
+}
+
+// BackendProgress is the progress of one backend of a task, in the same units
+// as Progress: Total/Done/Failed/Skipped count check items of this backend
+// (nodes × selected items) and NodesDone counts nodes for which this backend
+// has reported every selected item.
+type BackendProgress struct {
+	Total      int `json:"total"`
+	Done       int `json:"done"`
+	Failed     int `json:"failed"`
+	Skipped    int `json:"skipped"`
+	NodesDone  int `json:"nodes_done"`
+	NodesTotal int `json:"nodes_total"`
 }
 
 // Percent returns completion in the range [0,100]. A task with no work is
@@ -232,8 +252,20 @@ type TaskStatus struct {
 	TaskID       string            `json:"task_id"`
 	State        TaskState         `json:"state"`
 	Progress     Progress          `json:"progress"`
-	Failure      *Failure          `json:"failure,omitempty"`
-	UpdatedAt    time.Time         `json:"updated_at"`
-	Ephemeral    bool              `json:"ephemeral,omitempty"`
-	ExpiresAt    *time.Time        `json:"expires_at,omitempty"`
+	// BackendProgress splits Progress by backend ID, in the same units.
+	// Tasks aggregated before it existed have none.
+	BackendProgress map[string]BackendProgress `json:"backend_progress,omitempty"`
+	Failure         *Failure                   `json:"failure,omitempty"`
+	UpdatedAt       time.Time                  `json:"updated_at"`
+	Ephemeral       bool                       `json:"ephemeral,omitempty"`
+	ExpiresAt       *time.Time                 `json:"expires_at,omitempty"`
+}
+
+// SplitBackendProgress moves the persisted per-backend split out of Progress
+// into BackendProgress so the API shows it once, at the top level.
+func (s *TaskStatus) SplitBackendProgress() {
+	if len(s.Progress.Backends) > 0 {
+		s.BackendProgress = s.Progress.Backends
+	}
+	s.Progress.Backends = nil
 }

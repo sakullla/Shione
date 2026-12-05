@@ -65,6 +65,9 @@ type Backend struct {
 	// explicit selection by a non-administrator fail. Administrators still see
 	// and use it. Every path that rewrites the record keeps this value.
 	Hidden bool `json:"hidden,omitempty"`
+	// AgentBuild is the build variant an agent reported ("lite" for the
+	// standalone shione-agent; empty for an agent run by the main program).
+	AgentBuild string `json:"agent_build,omitempty"`
 	// SpeedLimits override the instance duration defaults and limits; zero
 	// fields use the instance value. A koipy slave ignores them.
 	SpeedLimits
@@ -180,6 +183,11 @@ type BackendView struct {
 	// Hidden is only ever true in an administrator's view: other users never
 	// receive hidden backends.
 	Hidden bool `json:"hidden,omitempty"`
+	// AgentBuild is the agent build variant ("lite" for shione-agent).
+	AgentBuild string `json:"agent_build,omitempty"`
+	// LegacyAgent marks an agent backend run by the main program ("shione
+	// agent run"); it should migrate to the lightweight agent.
+	LegacyAgent bool `json:"legacy_agent,omitempty"`
 }
 
 // Script is a versioned detection script plus its restricted source. Source is
@@ -303,13 +311,17 @@ type Preview struct {
 	Valid            int                          `json:"valid"`
 	Filtered         int                          `json:"filtered"`
 	Nodes            []NodeInfo                   `json:"nodes"`
-	Selection        model.ItemSelection          `json:"selection"`
-	Unavailable      []string                     `json:"unavailable,omitempty"`
-	Backends         []BackendView                `json:"backends,omitempty"`
-	Failures         []model.Failure              `json:"failures,omitempty"`
-	Invalid          []importer.InvalidEntry      `json:"invalid,omitempty"`
-	Warnings         []string                     `json:"warnings,omitempty"`
-	Duplicates       []string                     `json:"duplicate_names,omitempty"`
+	// Candidates are every valid node before the filter, so a client can
+	// show how many nodes a filter keeps without importing again. Names are
+	// masked like Nodes. The server still applies the filter at launch.
+	Candidates  []NodeInfo              `json:"candidates"`
+	Selection   model.ItemSelection     `json:"selection"`
+	Unavailable []string                `json:"unavailable,omitempty"`
+	Backends    []BackendView           `json:"backends,omitempty"`
+	Failures    []model.Failure         `json:"failures,omitempty"`
+	Invalid     []importer.InvalidEntry `json:"invalid,omitempty"`
+	Warnings    []string                `json:"warnings,omitempty"`
+	Duplicates  []string                `json:"duplicate_names,omitempty"`
 	// BackendSpeed is the effective duration default and limit of each
 	// backend in scope whose durations follow task parameters.
 	BackendSpeed map[string]SpeedEffective `json:"backend_speed,omitempty"`
