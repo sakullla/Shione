@@ -733,15 +733,187 @@ func TestFirstSeenTelegramHasOrdinaryRoleBeforeBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = linkIdentitiesForTest(t, c, web.ID, "777"); !IsCode(err, CodeConflict) {
-		t.Fatalf("unregistered Telegram inherited admin: %v", err)
-	}
-	s, err := c.TelegramSession(ctx, "777")
+	// A first-seen Telegram user must only receive ordinary user role before binding.
+	s, err := c.TelegramSession(ctx, "776")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err = c.requireAdmin(s.ActorID); !IsCode(err, CodeForbidden) {
-		t.Fatalf("received admin session: %v", err)
+		t.Fatalf("received admin session before binding: %v", err)
+	}
+
+	// An unregistered Telegram ID has no admin privilege before binding, can be
+	// bound by a Web administrator across all 4 link stages, and immediately
+	// loses admin privilege upon unlink.
+	if _, err = c.requireAdmin("777"); !IsCode(err, CodeUnauthorized) {
+		t.Fatalf("unregistered Telegram had admin access before binding: %v", err)
+	}
+	ch, err := c.BeginTelegramLink(ctx, web.ID, "777")
+	if err != nil {
+		t.Fatalf("admin BeginTelegramLink unregistered TG: %v", err)
+	}
+	target, err := c.TelegramLinkTarget(ctx, "777", ch.Code)
+	if err != nil || target != "owner" {
+		t.Fatalf("admin TelegramLinkTarget unregistered TG: target=%q err=%v", target, err)
+	}
+	if err = c.ConfirmTelegramLink(ctx, "777", ch.Code); err != nil {
+		t.Fatalf("admin ConfirmTelegramLink unregistered TG: %v", err)
+	}
+	if err = c.FinishTelegramLink(ctx, web.ID, ch.Code); err != nil {
+		t.Fatalf("admin FinishTelegramLink unregistered TG: %v", err)
+	}
+	if id, err := c.ResolveTelegram(ctx, "777"); err != nil || id != web.ID {
+		t.Fatalf("bound unregistered TG resolved to %q err=%v", id, err)
+	}
+	if u, err := c.requireAdmin("777"); err != nil || u.ID != web.ID || u.Role != RoleAdmin {
+		t.Fatalf("bound admin TG requireAdmin: %+v %v", u, err)
+	}
+	tgSess, err := c.TelegramSession(ctx, "777")
+	if err != nil || tgSess.ActorID != web.ID {
+		t.Fatalf("bound admin TG session: %+v %v", tgSess, err)
+	}
+	if _, err = c.requireAdmin(tgSess.ActorID); err != nil {
+		t.Fatalf("bound admin TG session lacked admin: %v", err)
+	}
+	if err = c.UnlinkTelegram(ctx, web.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Session(ctx, tgSess.Token); !IsCode(err, CodeUnauthorized) {
+		t.Fatalf("derived admin TG session survived unlink: %v", err)
+	}
+	if id, err := c.ResolveTelegram(ctx, "777"); err != nil || id != "777" {
+		t.Fatalf("unlinked TG resolved to %q err=%v", id, err)
+	}
+	if _, err = c.requireAdmin("777"); !IsCode(err, CodeUnauthorized) {
+		t.Fatalf("unlinked unregistered TG retained admin: %v", err)
+	}
+	afterSess, err := c.TelegramSession(ctx, "777")
+	if err != nil || afterSess.ActorID != "777" {
+		t.Fatalf("post-unlink TG session: %+v %v", afterSess, err)
+	}
+	if _, err = c.requireAdmin(afterSess.ActorID); !IsCode(err, CodeForbidden) {
+		t.Fatalf("post-unlink TG session retained admin: %v", err)
+	}
+}
+
+func TestAdminCanBindRegularUserTelegramAndUnlinkDropsAdmin(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	c := env.ctrl
+	env.setupUsers("888")
+	env.registerBackend("b1", model.BackendOnline)
+
+	web, err := c.BootstrapAccount(ctx, "owner", "admin-passphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := c.CreateAccount(ctx, web.ID, AccountInput{Username: "member", Password: "member-passphrase", Grant: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldTask := mustSubmit(t, env, "888", []string{"b1"})
+	oldRule, err := c.SaveRule(ctx, "888", RuleInput{Name: "member-rule", Items: []string{engine.ItemTCPPing}, Backends: []string{"b1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.requireAdmin("888"); !IsCode(err, CodeForbidden) {
+		t.Fatalf("regular TG user had admin before binding: %v", err)
+	}
+	preSess, err := c.TelegramSession(ctx, "888")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Admin binds existing regular-member Telegram ID across all 4 stages.
+	ch, err := c.BeginTelegramLink(ctx, web.ID, "888")
+	if err != nil {
+		t.Fatalf("admin BeginTelegramLink regular TG: %v", err)
+	}
+	target, err := c.TelegramLinkTarget(ctx, "888", ch.Code)
+	if err != nil || target != "owner" {
+		t.Fatalf("admin TelegramLinkTarget regular TG: target=%q err=%v", target, err)
+	}
+	if err = c.ConfirmTelegramLink(ctx, "888", ch.Code); err != nil {
+		t.Fatalf("admin ConfirmTelegramLink regular TG: %v", err)
+	}
+	if err = c.FinishTelegramLink(ctx, web.ID, ch.Code); err != nil {
+		t.Fatalf("admin FinishTelegramLink regular TG: %v", err)
+	}
+
+	if _, err = c.Session(ctx, preSess.Token); !IsCode(err, CodeUnauthorized) {
+		t.Fatalf("pre-binding TG session survived link: %v", err)
+	}
+	if id, err := c.ResolveTelegram(ctx, "888"); err != nil || id != web.ID {
+		t.Fatalf("bound regular TG resolved to %q err=%v", id, err)
+	}
+	if u, err := c.requireAdmin("888"); err != nil || u.ID != web.ID || u.Role != RoleAdmin {
+		t.Fatalf("bound admin via regular TG requireAdmin: %+v %v", u, err)
+	}
+	if _, err = c.Status(ctx, web.ID, oldTask.TaskID); err != nil {
+		t.Fatalf("transferred task unreadable by admin: %v", err)
+	}
+	rules, err := c.Rules(ctx, web.ID)
+	if err != nil || len(rules) != 1 || rules[0].ID != oldRule.ID {
+		t.Fatalf("transferred rules: %+v %v", rules, err)
+	}
+
+	// Duplicate-binding guards still hold for admin and bound TG ID.
+	if _, err = c.BeginTelegramLink(ctx, web.ID, "889"); !IsCode(err, CodeConflict) || !strings.Contains(err.Error(), "account already bound to Telegram") {
+		t.Fatalf("already-bound admin allowed second link: %v", err)
+	}
+	if _, err = c.BeginTelegramLink(ctx, other.ID, "888"); !IsCode(err, CodeConflict) || !strings.Contains(err.Error(), "telegram identity already bound to another account") {
+		t.Fatalf("occupied TG allowed second link: %v", err)
+	}
+
+	boundSess, err := c.TelegramSession(ctx, "888")
+	if err != nil || boundSess.ActorID != web.ID {
+		t.Fatalf("bound TG session: %+v %v", boundSess, err)
+	}
+
+	// Unlinking immediately strips admin privilege and invalidates derived session.
+	if err = c.UnlinkTelegram(ctx, web.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Session(ctx, boundSess.Token); !IsCode(err, CodeUnauthorized) {
+		t.Fatalf("derived TG session survived unlink: %v", err)
+	}
+	if id, err := c.ResolveTelegram(ctx, "888"); err != nil || id != "888" {
+		t.Fatalf("unlinked regular TG resolved to %q err=%v", id, err)
+	}
+	if _, err = c.requireAdmin("888"); !IsCode(err, CodeForbidden) {
+		t.Fatalf("unlinked regular TG retained admin privilege: %v", err)
+	}
+	acc, err := c.Account(ctx, "888")
+	if err != nil || acc.Role != RoleUser || acc.Authorized {
+		t.Fatalf("unlinked regular TG account state unexpected: %+v %v", acc, err)
+	}
+	afterSess, err := c.TelegramSession(ctx, "888")
+	if err != nil || afterSess.ActorID != "888" {
+		t.Fatalf("post-unlink TG session: %+v %v", afterSess, err)
+	}
+	if _, err = c.requireAdmin(afterSess.ActorID); !IsCode(err, CodeForbidden) {
+		t.Fatalf("post-unlink TG session retained admin: %v", err)
+	}
+
+	// Admin can also bind an unbound admin Telegram ID across all 4 stages.
+	if _, err = c.CreateUser(ctx, "root", UserInput{ID: "999", Role: RoleAdmin}); err != nil {
+		t.Fatal(err)
+	}
+	chAdmin, err := c.BeginTelegramLink(ctx, web.ID, "999")
+	if err != nil {
+		t.Fatalf("admin BeginTelegramLink admin TG: %v", err)
+	}
+	if target, err := c.TelegramLinkTarget(ctx, "999", chAdmin.Code); err != nil || target != "owner" {
+		t.Fatalf("admin TelegramLinkTarget admin TG: target=%q err=%v", target, err)
+	}
+	if err = c.ConfirmTelegramLink(ctx, "999", chAdmin.Code); err != nil {
+		t.Fatalf("admin ConfirmTelegramLink admin TG: %v", err)
+	}
+	if err = c.FinishTelegramLink(ctx, web.ID, chAdmin.Code); err != nil {
+		t.Fatalf("admin FinishTelegramLink admin TG: %v", err)
+	}
+	if id, err := c.ResolveTelegram(ctx, "999"); err != nil || id != web.ID {
+		t.Fatalf("bound admin TG resolved to %q err=%v", id, err)
 	}
 }
 

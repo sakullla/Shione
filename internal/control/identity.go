@@ -353,10 +353,10 @@ func validateTelegramLinkAllowed(ctx context.Context, q queryRower, actor, tgID 
 		return err
 	}
 	var oldRole string
-	if err := q.QueryRowContext(ctx, "SELECT COALESCE((SELECT role FROM users WHERE id=?), ?)", tgID, RoleUser).Scan(&oldRole); err != nil {
+	if err := q.QueryRowContext(ctx, "SELECT COALESCE((SELECT role FROM users WHERE id=?), '')", tgID).Scan(&oldRole); err != nil {
 		return err
 	}
-	if oldRole != actorRole {
+	if actorRole != RoleAdmin && oldRole == RoleAdmin {
 		return requestError(CodeConflict, "account roles conflict")
 	}
 	return nil
