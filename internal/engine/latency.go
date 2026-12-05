@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/model"
@@ -16,7 +17,10 @@ const rttTimeoutMs = -1
 
 // tcpPingItem performs fresh TCP handshakes through the node path. Each
 // attempt is one model.Sample; statistics are computed by the engine from
-// the item's latency record.
+// the item's latency record. Every dial is bounded by the single timeout so a
+// handshake that hangs (e.g. a stalled AnyTLS session) costs one attempt, not
+// the whole item budget; such an attempt counts as a timeout, not a node
+// failure.
 func tcpPingItem(ctx context.Context, r *run, item model.TestItem) model.Measurement {
 	target := r.engine.target(PurposeLatency)
 	if target == nil {
@@ -27,20 +31,38 @@ func tcpPingItem(ctx context.Context, r *run, item model.TestItem) model.Measure
 		return fail(r.base(item), model.OwnerInput, err.Error())
 	}
 	samples := r.engine.Config.LatencySamples
+	single := r.engine.Config.SingleTimeout
+	if single <= 0 {
+		single = DefaultSingleTimeout
+	}
 	rec := r.record(item.ID)
-	success, nodeFails := 0, 0
+	success, nodeFails, timeouts := 0, 0, 0
 	var firstErr error
 	for i := 0; i < samples; i++ {
+		if ctx.Err() != nil {
+			break
+		}
 		begin := r.engine.Config.Clock.Now()
-		conn, err := r.path.DialContext(ctx, "tcp", addr)
+		conn, err, timedOut := dialOnce(ctx, r.path, addr, single)
 		elapsed := r.engine.Config.Clock.Now().Sub(begin)
 		ms := float64(elapsed) / float64(time.Millisecond)
 		offset := begin.Sub(r.start)
+		if err != nil && !timedOut && ctx.Err() != nil {
+			// The item budget ended mid-dial: not a node verdict.
+			break
+		}
 		switch {
 		case err == nil:
 			_ = conn.Close()
 			rec.add(attempt{offset: offset, ms: ms, ok: true})
 			success++
+		case timedOut:
+			// The handshake did not finish within the single timeout.
+			timeouts++
+			if firstErr == nil {
+				firstErr = err
+			}
+			rec.add(attempt{offset: offset, ms: rttTimeoutMs})
 		default:
 			// Any failure to establish the TCP connection through the node
 			// is a node failure (R2: 节点连接失败), never a direct retry and
@@ -56,16 +78,65 @@ func tcpPingItem(ctx context.Context, r *run, item model.TestItem) model.Measure
 	case success > 0:
 		_, totals := rec.snapshot()
 		m := okValue(r.base(item), totals/float64(success))
-		if nodeFails > 0 {
+		switch {
+		case nodeFails > 0 && timeouts > 0:
+			m.Message = fmt.Sprintf("%d/%d TCP dials through the node failed and %d/%d timed out after %s; both count as RTT loss", nodeFails, samples, timeouts, samples, single)
+		case nodeFails > 0:
 			m.Message = fmt.Sprintf("%d/%d TCP dials through the node failed and count as RTT loss", nodeFails, samples)
+		case timeouts > 0:
+			m.Message = fmt.Sprintf("%d/%d TCP dials timed out after %s and count as RTT loss", timeouts, samples, single)
 		}
 		return m
 	case nodeFails > 0:
-		return fail(r.base(item), model.OwnerNode, fmt.Sprintf("%d/%d TCP dials through the node failed: %s", nodeFails, samples, errText(firstErr)))
+		msg := fmt.Sprintf("%d/%d TCP dials through the node failed: %s", nodeFails, samples, errText(firstErr))
+		if timeouts > 0 {
+			msg += fmt.Sprintf(" (%d timed out after %s)", timeouts, single)
+		}
+		return fail(r.base(item), model.OwnerNode, msg)
+	case timeouts > 0:
+		m := fail(r.base(item), model.OwnerNode, fmt.Sprintf("%d/%d TCP dials through the node timed out after %s (handshake did not complete)", timeouts, samples, single))
+		m.Status = model.StatusTimeout
+		return m
 	default:
 		m := fail(r.base(item), model.OwnerBackend, fmt.Sprintf("all %d TCP dials timed out", samples))
 		m.Status = model.StatusTimeout
 		return m
+	}
+}
+
+// dialOnce performs one TCP dial through the node bounded by timeout. The
+// dial runs in its own goroutine so a path that ignores its context still
+// cannot hold the item past the single timeout; a late connection is closed.
+// timedOut reports that the single-attempt deadline (not the caller's
+// context) ended the attempt.
+func dialOnce(parent context.Context, path NodePath, addr string, timeout time.Duration) (net.Conn, error, bool) {
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	type dialed struct {
+		conn net.Conn
+		err  error
+	}
+	done := make(chan dialed, 1)
+	go func() {
+		conn, err := path.DialContext(ctx, "tcp", addr)
+		done <- dialed{conn, err}
+	}()
+	select {
+	case d := <-done:
+		if d.err != nil && parent.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("tcp dial %s timed out after %s: %w", addr, timeout, d.err), true
+		}
+		return d.conn, d.err, false
+	case <-ctx.Done():
+		go func() {
+			if d := <-done; d.conn != nil {
+				_ = d.conn.Close()
+			}
+		}()
+		if parent.Err() != nil {
+			return nil, parent.Err(), false
+		}
+		return nil, fmt.Errorf("tcp dial %s timed out after %s: %w", addr, timeout, context.DeadlineExceeded), true
 	}
 }
 

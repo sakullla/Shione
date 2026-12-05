@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/netip"
 	"strings"
 	"time"
+
+	"github.com/tideecho/tideecho/internal/nodes"
 )
 
 // hijackPrefixBytes is the body prefix both sides of the hijack comparison
@@ -97,9 +100,9 @@ func (p *serviceProbe) UDPReply(ctx context.Context, path NodePath, target *Targ
 	return string(buf), nil
 }
 
-// DNSServerRegion queries an echo DNS server through the node. Each target's
-// URL path names the region and Match carries the IP used to query; the
-// answer encodes the server region in the same way as a real resolver.
+// DNSServerRegion queries a region-table DNS echo server through the node.
+// The URL host (and explicit port, default 53) names the DNS server; Match
+// carries the answer-address table and optionally the query name (name=...).
 func (p *serviceProbe) DNSServerRegion(ctx context.Context, path NodePath, targets []*Target) (string, bool, error) {
 	var firstErr error
 	for _, target := range targets {
@@ -109,22 +112,20 @@ func (p *serviceProbe) DNSServerRegion(ctx context.Context, path NodePath, targe
 		// Match carries the server's region->address table
 		// ("region=US:1.1.1.1,region=JP:2.2.2.2").
 		table := addressRegions(target.Match)
-		addr, err := site(target.URL)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
+		addr, err := dnsServerAddr(target.URL)
+		if err == nil {
+			var name string
+			name, err = dnsTableQueryName(target)
+			if err == nil {
+				var region string
+				region, err = dnsQueryRegion(ctx, path, addr, name, 2*time.Second, table)
+				if err == nil && region != "" {
+					return region, true, nil
+				}
 			}
-			continue
 		}
-		region, err := dnsQueryRegion(path, addr, waterHost(target), 2*time.Second, table)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		if region != "" {
-			return region, true, nil
+		if err != nil && firstErr == nil {
+			firstErr = err
 		}
 	}
 	return "", false, firstErr
@@ -149,19 +150,27 @@ func addressRegions(match string) map[string]string {
 	return m
 }
 
-func waterHost(t *Target) string {
-	return "us1.dns.example"
-}
-
-// dnsQueryRegion sends one A query over TCP and returns the region of the
+// dnsQueryRegion sends one A query (UDP, then TCP) and returns the region of the
 // first answer address (encoded on the resolver server side), if any.
-func dnsQueryRegion(path NodePath, addr, name string, timeout time.Duration, table map[string]string) (string, error) {
-	region, err := dnsQueryUDP(path, addr, name, timeout, table)
+func dnsQueryRegion(parent context.Context, path NodePath, addr, name string, timeout time.Duration, table map[string]string) (string, error) {
+	region, err := dnsQueryUDP(parent, path, addr, name, timeout, table)
 	if err == nil {
 		return region, nil
 	}
-	// Fall back to TCP for replies the UDP path could not read.
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	region, tcpErr := dnsQueryTCP(parent, path, addr, name, timeout, table, err)
+	if tcpErr != nil && errors.Is(err, nodes.ErrUDPUnsupported) && !isNodeError(tcpErr) && !errors.Is(tcpErr, nodes.ErrUDPUnsupported) {
+		// The node cannot carry UDP and the TCP fallback did not answer
+		// either: the capability limit is the primary cause.
+		return "", fmt.Errorf("%w; tcp fallback: %v", err, tcpErr)
+	}
+	return region, tcpErr
+}
+
+// dnsQueryTCP is the TCP fallback of dnsQueryRegion; udpErr is returned when
+// the fallback dial fails for a reason other than the node.
+func dnsQueryTCP(parent context.Context, path NodePath, addr, name string, timeout time.Duration, table map[string]string, udpErr error) (string, error) {
+	err := udpErr
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	conn, dialErr := path.DialContext(ctx, "tcp", addr)
 	if dialErr != nil {
@@ -204,8 +213,8 @@ func dnsQueryRegion(path NodePath, addr, name string, timeout time.Duration, tab
 
 // dnsQueryUDP sends one DNS A query over UDP through the node and maps the
 // first answer address to a region using the target's table.
-func dnsQueryUDP(path NodePath, addr, name string, timeout time.Duration, table map[string]string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+func dnsQueryUDP(parent context.Context, path NodePath, addr, name string, timeout time.Duration, table map[string]string) (string, error) {
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	conn, err := path.DialPacket(ctx, "udp", addr)
 	if err != nil {

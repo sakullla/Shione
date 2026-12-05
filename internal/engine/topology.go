@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,12 +19,6 @@ import (
 
 // ipv4Re extracts IPv4 addresses.
 var ipv4Re = regexp.MustCompile(`(?:[0-9]{1,3}\.){3}[0-9]{1,3}`)
-
-// kernelItem reports the compiled-in kernel identity (a backend fact).
-func kernelItem(ctx context.Context, r *run, item model.TestItem) model.Measurement {
-	_ = ctx
-	return okText(r.base(item), KernelVersion().String())
-}
 
 // entryIPItem queries the entry (backend-side) echo target WITHOUT the node,
 // giving the backend's own network IP so operators can verify which location
@@ -43,14 +38,17 @@ func entryIPItem(ctx context.Context, r *run, item model.TestItem) model.Measure
 	if err != nil {
 		return fail(base, model.OwnerBackend, "entry echo query failed: "+err.Error())
 	}
-	ip, location := extractIPAndLocation(res.Body, res.StatusCode)
-	if ip == "" {
+	echo := parseEchoReply(res.Body)
+	if echo.IP == "" {
 		return fail(base, model.OwnerBackend, fmt.Sprintf("entry echo reply %d has no IP", res.StatusCode))
 	}
-	text := fmt.Sprintf("EntryIP: %s Location: %s", ip, orUnknown(location))
+	text := fmt.Sprintf("EntryIP: %s Location: %s", echo.IP, orUnknown(echo.Location))
 	// The IP is a textual observation; reporting HasValue=true with Value=0
-	// would claim a numeric zero measurement.
-	return okText(base, text)
+	// would claim a numeric zero measurement. ASN/organization reported by the
+	// echo ride in Message (ParseEchoNetwork).
+	m := okText(base, text)
+	m.Message = echo.Network.String()
+	return m
 }
 
 // exitIPItem queries the exit echo through the node and reports the exit IP
@@ -70,8 +68,16 @@ func exitIPItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 	}
 	res := r.fetch(ctx, FetchRequest{URL: target.URL, MaxBytes: 8 << 10})
 	switch {
+	case res.NodeErr != nil && isDeadline(res.NodeErr):
+		m := fail(base, model.OwnerNode, "exit echo through node timed out: "+res.NodeErr.Error())
+		m.Status = model.StatusTimeout
+		return m
 	case res.NodeErr != nil:
 		return fail(base, model.OwnerNode, "exit echo unreachable through node: "+res.NodeErr.Error())
+	case res.Err != nil && isDeadline(res.Err):
+		m := fail(base, model.OwnerTarget, "exit echo request timed out: "+res.Err.Error())
+		m.Status = model.StatusTimeout
+		return m
 	case res.Err != nil:
 		return fail(base, model.OwnerTarget, "exit echo request failed: "+res.Err.Error())
 	case res.StatusCode == 204:
@@ -81,7 +87,8 @@ func exitIPItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 	case res.StatusCode >= 400:
 		return unknownMeasurement(base, fmt.Sprintf("exit echo replied %d; IP not returned", res.StatusCode), "")
 	}
-	ip, location := extractIPAndLocation(res.Body, res.StatusCode)
+	echo := parseEchoReply(res.Body)
+	ip, location := echo.IP, echo.Location
 	if ip == "" {
 		return fail(base, model.OwnerTarget, "exit echo response has no IP")
 	}
@@ -94,6 +101,7 @@ func exitIPItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 	// The IP is textual; HasValue stays false so a textual result is not
 	// mistaken for a numeric zero.
 	m := okText(base, text)
+	m.Message = echo.Network.String()
 	if r.engine.Config.ExposeIPMapped && ipInList(ip, target.Match) {
 		m.Status = model.StatusRestricted
 		m.FailureOwner = model.OwnerTarget
@@ -164,29 +172,164 @@ func ipInList(ip, match string) bool {
 	return false
 }
 
+// EchoNetwork is the network attribution an IP echo reply carries besides the
+// address and location (ASN, organization and ISP).
+type EchoNetwork struct {
+	ASN          string
+	Organization string
+	ISP          string
+}
+
+// Empty reports whether no attribution field was found.
+func (n EchoNetwork) Empty() bool { return n.ASN == "" && n.Organization == "" && n.ISP == "" }
+
+// String renders the attribution as "asn=AS13335; org=Cloudflare, Inc.;
+// isp=Cloudflare" (empty fields omitted). ParseEchoNetwork reverses it.
+func (n EchoNetwork) String() string {
+	var parts []string
+	if n.ASN != "" {
+		parts = append(parts, "asn="+n.ASN)
+	}
+	if n.Organization != "" {
+		parts = append(parts, "org="+n.Organization)
+	}
+	if n.ISP != "" {
+		parts = append(parts, "isp="+n.ISP)
+	}
+	return strings.Join(parts, "; ")
+}
+
+// ParseEchoNetwork extracts the attribution written by EchoNetwork.String
+// from a measurement message (other "; " separated parts are ignored).
+func ParseEchoNetwork(msg string) EchoNetwork {
+	var n EchoNetwork
+	for _, part := range strings.Split(msg, "; ") {
+		key, value, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "asn":
+			n.ASN = value
+		case "org":
+			n.Organization = value
+		case "isp":
+			n.ISP = value
+		}
+	}
+	return n
+}
+
+// echoReply is one decoded IP echo reply.
+type echoReply struct {
+	IP       string
+	Location string
+	Network  EchoNetwork
+}
+
+// asnRe matches an "AS13335" prefix (ipinfo/ip-api "as"/"org" fields).
+var asnRe = regexp.MustCompile(`^(?i)AS(\d+)\b\s*(.*)$`)
+
+// normalizeASN returns "AS<n>" and any organization text following it.
+func normalizeASN(raw string) (string, string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", ""
+	}
+	if m := asnRe.FindStringSubmatch(raw); m != nil {
+		return "AS" + m[1], strings.TrimSpace(m[2])
+	}
+	if _, err := strconv.ParseUint(raw, 10, 32); err == nil && raw != "0" {
+		return "AS" + raw, ""
+	}
+	return "", ""
+}
+
+// echoNetworkFromJSON collects ASN/organization/ISP from the common echo
+// layouts: flat (ip.sb: asn, asn_organization, organization, isp), ip-api
+// (as, org, isp), ipinfo (org "AS13335 Name") and nested connection/asn
+// objects (ipwho.is, ipapi.is).
+func echoNetworkFromJSON(obj map[string]any) EchoNetwork {
+	var n EchoNetwork
+	setASN := func(raw string) {
+		if n.ASN != "" {
+			return
+		}
+		asn, org := normalizeASN(raw)
+		n.ASN = asn
+		if org != "" && n.Organization == "" {
+			n.Organization = org
+		}
+	}
+	setASN(jsonString(obj, "asn", "as", "as_number"))
+	if n.Organization == "" {
+		n.Organization = jsonString(obj, "asn_organization", "as_org", "asn_org", "organization", "as_name", "asname")
+	}
+	if org := jsonString(obj, "org"); org != "" {
+		asn, rest := normalizeASN(org)
+		if asn != "" {
+			setASN(org)
+			org = rest
+		}
+		if org != "" && n.Organization == "" {
+			n.Organization = org
+		}
+	}
+	n.ISP = jsonString(obj, "isp")
+	for _, key := range []string{"connection", "asn"} {
+		nested, ok := obj[key].(map[string]any)
+		if !ok {
+			continue
+		}
+		setASN(jsonString(nested, "asn", "number"))
+		if n.Organization == "" {
+			n.Organization = jsonString(nested, "org", "organization", "name")
+		}
+		if n.ISP == "" {
+			n.ISP = jsonString(nested, "isp")
+		}
+	}
+	return n
+}
+
 // Echo providers return plain IPs, labeled text or a JSON ip/location pair.
 func extractIPAndLocation(body string, status int) (string, string) {
 	_ = status
+	e := parseEchoReply(body)
+	return e.IP, e.Location
+}
+
+// parseEchoReply decodes plain-IP, JSON, Cloudflare trace and "IP: x
+// Location: y" echo replies, including JSON ASN/organization/ISP fields.
+func parseEchoReply(body string) echoReply {
 	text := strings.TrimSpace(body)
 	if ip, err := netip.ParseAddr(text); err == nil {
-		return ip.String(), ""
+		return echoReply{IP: ip.String()}
 	}
 	if strings.HasPrefix(text, "{") {
-		var obj map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(text), &obj); err != nil {
-			return "", ""
+		var obj map[string]any
+		dec := json.NewDecoder(strings.NewReader(text))
+		dec.UseNumber()
+		if err := dec.Decode(&obj); err != nil {
+			return echoReply{}
 		}
-		field := func(k string) string { var v string; _ = json.Unmarshal(obj[k], &v); return strings.TrimSpace(v) }
-		ip, err := netip.ParseAddr(field("ip"))
+		field := func(k string) string { v, _ := obj[k].(string); return strings.TrimSpace(v) }
+		raw := field("ip")
+		if raw == "" {
+			raw = field("query")
+		}
+		ip, err := netip.ParseAddr(raw)
 		if err != nil {
-			return "", ""
+			return echoReply{}
 		}
+		out := echoReply{IP: ip.String(), Network: echoNetworkFromJSON(obj)}
 		for _, key := range []string{"location", "country_name", "country", "country_code", "region"} {
 			if loc := field(key); loc != "" {
-				return ip.String(), loc
+				out.Location = loc
+				break
 			}
 		}
-		return ip.String(), ""
+		return out
 	}
 	// Cloudflare trace uses loc for the visitor's country. colo is the edge PoP.
 	var traceIP, loc string
@@ -206,7 +349,7 @@ func extractIPAndLocation(body string, status int) (string, string) {
 		if len(loc) != 2 || loc[0] < 'A' || loc[0] > 'Z' || loc[1] < 'A' || loc[1] > 'Z' || loc == "XX" {
 			loc = ""
 		}
-		return ip.String(), loc
+		return echoReply{IP: ip.String(), Location: loc}
 	}
 	if i := strings.Index(text, "IP:"); i >= 0 {
 		rest := text[i+len("IP:"):]
@@ -216,10 +359,10 @@ func extractIPAndLocation(body string, status int) (string, string) {
 			if j := strings.Index(rest, "Location:"); j >= 0 {
 				loc = strings.Trim(firstToken(rest[j+len("Location:"):]), `"',`)
 			}
-			return ip, loc
+			return echoReply{IP: ip, Location: loc}
 		}
 	}
-	return "", ""
+	return echoReply{}
 }
 
 func firstToken(s string) string {
@@ -308,37 +451,6 @@ func evaluateUDPReply(base model.Measurement, payload string, target *Target) mo
 		return m
 	}
 	return unknownMeasurement(base, "udp reply does not name a configured signer: "+line, "")
-}
-
-// dnsItem decides the node's DNS region from the configured DNS echo server:
-// a DNS A query is sent over UDP through the node and the answer address is
-// mapped to a region by the target's "region=XX:address" table. A missing
-// target/table or an unmapped answer is unknown; a failed query keeps its
-// owner.
-func dnsItem(ctx context.Context, r *run, item model.TestItem) model.Measurement {
-	base := r.base(item)
-	resolver, ok := r.engine.Config.Prober.(DNSProber)
-	if !ok {
-		return unknownMeasurement(base, "prober cannot query DNS through the node", "")
-	}
-	region, found, err := resolver.DNSServerRegion(ctx, r.path, r.engine.targets(PurposeDNS))
-	switch {
-	case err != nil && isNodeError(err):
-		return fail(base, model.OwnerNode, "dns query through the node failed: "+err.Error())
-	case err != nil:
-		m := fail(base, model.OwnerTarget, "dns query failed: "+err.Error())
-		if isDeadline(err) {
-			m.Status = model.StatusTimeout
-		}
-		return m
-	case !found || region == "":
-		return unknownMeasurement(base, "dns region undecidable: no configured DNS echo table for the returned address", "")
-	}
-	// The region is a textual observation; no fabricated numeric encoding is
-	// emitted for a two-letter region code.
-	m := okText(base, region)
-	m.Message = "DNSRegion"
-	return m
 }
 
 // ipRiskItem queries the IP risk endpoint through the node for a 0-100 score.

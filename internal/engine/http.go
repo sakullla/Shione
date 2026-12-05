@@ -215,6 +215,11 @@ func (r *run) fetch(ctx context.Context, req FetchRequest) FetchResult {
 	if _, err := parseHTTPURL(req.URL); err != nil {
 		return FetchResult{Err: err, Invalid: true}
 	}
+	// The request context carries the same deadline as the client timeout so
+	// a dial or handshake that ignores the client timeout (adapter-level
+	// session setup) still ends within the single request budget.
+	ctx, cancel := context.WithTimeout(ctx, req.Timeout)
+	defer cancel()
 	start := r.engine.Config.Clock.Now()
 	result, err := prober.Fetch(ctx, r.path, req)
 	result.Duration = r.engine.Config.Clock.Now().Sub(start)

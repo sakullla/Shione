@@ -674,7 +674,7 @@ func TestTunnelProtocolsAccepted(t *testing.T) {
 		{"name": "vm", "type": "vmess", "server": "127.0.0.1", "port": 443, "uuid": "11111111-1111-1111-1111-111111111111", "alterId": 0, "cipher": "auto"},
 		{"name": "ss", "type": "ss", "server": "127.0.0.1", "port": 8388, "cipher": "aes-128-gcm", "password": "pass"},
 	}
-	for _, raw := range valid {
+	for _, raw := range append(valid, modernProtocolConfigs()...) {
 		node, err := NewKernel().Build(raw)
 		if err != nil {
 			t.Fatalf("%s rejected: %v", raw["type"], err)
@@ -682,6 +682,55 @@ func TestTunnelProtocolsAccepted(t *testing.T) {
 		_ = node.Close()
 		if err := NewKernel().Validate(raw); err != nil {
 			t.Fatalf("%s Validate rejected: %v", raw["type"], err)
+		}
+	}
+}
+
+// modernProtocolConfigs are representative subscription entries for the
+// protocols imported by the kernel that ship in current airport
+// subscriptions. Construction must not dial the server.
+func modernProtocolConfigs() []map[string]any {
+	return []map[string]any{
+		{"name": "at", "type": "anytls", "server": "127.0.0.1", "port": 8443, "password": "pass",
+			"sni": "example.com", "skip-cert-verify": true, "udp": true},
+		{"name": "vl", "type": "vless", "server": "127.0.0.1", "port": 443, "uuid": "11111111-1111-1111-1111-111111111111",
+			"tls": true, "servername": "example.com", "network": "ws",
+			"ws-opts": map[string]any{"path": "/ws", "headers": map[string]any{"Host": "example.com"}}},
+		{"name": "vl-reality", "type": "vless", "server": "127.0.0.1", "port": 443, "uuid": "11111111-1111-1111-1111-111111111111",
+			"tls": true, "flow": "xtls-rprx-vision", "servername": "www.example.com", "client-fingerprint": "chrome",
+			"reality-opts": map[string]any{"public-key": "_gu8wmXwqq0cOs3hCK9zyWr44S1lfXnrp7Qw2Xh8uSY", "short-id": "01ab"}},
+		{"name": "tj", "type": "trojan", "server": "127.0.0.1", "port": 443, "password": "pass", "sni": "example.com", "udp": true},
+		{"name": "hy2", "type": "hysteria2", "server": "127.0.0.1", "port": 8443, "password": "pass", "sni": "example.com"},
+		{"name": "tuic", "type": "tuic", "server": "127.0.0.1", "port": 8443, "uuid": "11111111-1111-1111-1111-111111111111",
+			"password": "pass", "alpn": []any{"h3"}, "sni": "example.com"},
+	}
+}
+
+// TestModernProtocolsBuildOutbounds covers AnyTLS, VLESS (ws and reality),
+// Trojan, Hysteria2 and TUIC: the kernel builds an outbound, reports the
+// protocol and closes without dialing.
+func TestModernProtocolsBuildOutbounds(t *testing.T) {
+	seen := map[string]bool{}
+	for _, raw := range modernProtocolConfigs() {
+		name := raw["name"].(string)
+		t.Run(name, func(t *testing.T) {
+			node, err := NewKernel().Build(raw)
+			if err != nil {
+				t.Fatalf("%s (%s) rejected: %v", name, raw["type"], err)
+			}
+			defer node.Close()
+			if node.Protocol() != raw["type"] || node.Name() != name {
+				t.Fatalf("built node = %s/%s, want %s/%s", node.Protocol(), node.Name(), raw["type"], name)
+			}
+			if node.proxy == nil {
+				t.Fatalf("%s built without an outbound adapter", name)
+			}
+			seen[node.Protocol()] = true
+		})
+	}
+	for _, proto := range []string{"anytls", "vless", "trojan", "hysteria2", "tuic"} {
+		if !seen[proto] {
+			t.Errorf("protocol %s not covered by a built outbound", proto)
 		}
 	}
 }

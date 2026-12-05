@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -202,8 +203,8 @@ func TestUDPTypes(t *testing.T) {
 	}
 }
 
-// TestDNSRegion checks the DNS region decision: a mapped answer yields the
-// region; an unmapped one stays unknown; a node failure is attributed.
+// TestDNSRegion checks the region-table DNS decision: a mapped answer yields
+// the region; an unmapped one stays unknown; a node failure is attributed.
 func TestDNSRegion(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer srv.Close()
@@ -220,7 +221,13 @@ func TestDNSRegion(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prober := &dnsFake{region: tc.region, found: tc.found, err: tc.err}
-			engine := New(Config{Targets: testTargets(srv), Prober: prober}, nil)
+			targets := testTargets(srv)
+			for i := range targets {
+				if targets[i].Purpose == PurposeDNS {
+					targets[i].Match = "region=JP:203.0.113.1"
+				}
+			}
+			engine := New(Config{Targets: targets, Prober: prober}, nil)
 			m := runOne(t, engine, socksPath(t, newTestSocks5(t), false), ItemDNSRegion)
 			if m.Status != tc.want {
 				t.Fatalf("status = %s, want %s (%s)", m.Status, tc.want, m.Message)
@@ -355,6 +362,30 @@ func TestKernelItem(t *testing.T) {
 	m := runOne(t, engine, socksPath(t, newTestSocks5(t), false), ItemKernel)
 	if m.Status != model.StatusSuccess || !strings.Contains(m.Text, "mihomo") {
 		t.Fatalf("kernel item = %+v", m)
+	}
+	// Compact text "mihomo v1.19.34"; the full identity stays in Message.
+	if !regexp.MustCompile(`^mihomo v\d+\.\d+\.\d+\S*$`).MatchString(m.Text) {
+		t.Fatalf("kernel text = %q, want compact \"mihomo v1.19.34\" form", m.Text)
+	}
+	if m.Text != CompactKernelVersion(KernelVersion()) || m.Message != KernelVersion().String() {
+		t.Fatalf("kernel text/message = %q / %q", m.Text, m.Message)
+	}
+}
+
+// TestCompactKernelVersion covers the compact formatting rules.
+func TestCompactKernelVersion(t *testing.T) {
+	for _, tc := range []struct {
+		in   model.KernelVersion
+		want string
+	}{
+		{model.KernelVersion{Name: "mihomo", CoreVersion: "1.10.0", ModuleVersion: "v1.19.34"}, "mihomo v1.19.34"},
+		{model.KernelVersion{Name: "mihomo", CoreVersion: "1.19.34", ModuleVersion: "(devel)"}, "mihomo v1.19.34"},
+		{model.KernelVersion{CoreVersion: "v1.19.34"}, "mihomo v1.19.34"},
+		{model.KernelVersion{Name: "mihomo"}, "mihomo"},
+	} {
+		if got := CompactKernelVersion(tc.in); got != tc.want {
+			t.Errorf("CompactKernelVersion(%+v) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
 
