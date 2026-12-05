@@ -56,6 +56,15 @@ func (c *Controller) Cancel(ctx context.Context, actor, id string) (model.TaskSt
 		}
 		b, e := c.store.loadBackend(run.BackendID)
 		if e != nil {
+			if IsCode(e, CodeNotFound) {
+				_, agent, aerr := c.isAgentBackend(ctx, run.BackendID)
+				if aerr != nil {
+					return model.TaskStatus{}, aerr
+				}
+				if serr := c.settleDeletedBackendAttempt(ctx, id, run.BackendID, run.Attempt, agent); serr != nil {
+					return model.TaskStatus{}, serr
+				}
+			}
 			continue
 		}
 		executor, release, e := c.acquire(b)
@@ -335,15 +344,125 @@ func (c *Controller) isAgentBackend(ctx context.Context, bid string) (exists, ag
 	return false, agent, err
 }
 
-// settleLostAgentAttempt ends an agent attempt that is still reconciling once
-// its deadline plus AgentAttemptGrace has passed. By then the agent has
-// stopped the attempt itself (it enforces the same deadline), so waiting
-// longer can only leave the task running and its budget reserved forever:
-// the agent stays offline, its backend was deleted, or it came back after a
-// crash and reports the attempt interrupted. The attempt ends with an
-// explicit failure; the last accepted usage receipt stays as recorded and
-// the attempt is never rerun. Remote and local backends keep the existing
-// reconcile-until-reported behaviour.
+// deletedBackendFailure returns the explicit failure recorded when a backend
+// is deleted before its active task run finishes.
+func deletedBackendFailure(taskID, bid string, agent, started bool) *model.Failure {
+	msg := "the backend was deleted before it reported this attempt's result"
+	if agent {
+		msg = "the agent backend was deleted before it reported this attempt's result"
+	}
+	if !started {
+		msg = "the backend was deleted before execution started"
+		if agent {
+			msg = "the agent backend was deleted before execution started"
+		}
+	}
+	return &model.Failure{
+		Code:      "backend_deleted",
+		Owner:     model.OwnerBackend,
+		TaskID:    taskID,
+		BackendID: bid,
+		Message:   msg,
+	}
+}
+
+// settleDeletedBackendAttempt closes an already-started attempt whose backend
+// no longer exists. Once deleted (along with any agent credential), the
+// backend can never reconnect or report a final receipt, so settling
+// immediately avoids leaving tasks stuck in reconciling or canceling.
+func (c *Controller) settleDeletedBackendAttempt(ctx context.Context, id, bid string, attempt int, agent bool) error {
+	if attempt <= 0 {
+		return nil
+	}
+	_, err := c.ApplyReceipt(ctx, Receipt{
+		TaskID:    id,
+		BackendID: bid,
+		Attempt:   attempt,
+		Final:     true,
+		Failure:   deletedBackendFailure(id, bid, agent, true),
+	})
+	return err
+}
+
+// settleDeletedBackendRun settles one non-terminal backend run after its
+// backend record has been deleted.
+func (c *Controller) settleDeletedBackendRun(ctx context.Context, id, bid string, agent bool) error {
+	lock := c.taskLock(id)
+	lock.Lock()
+	runs, err := c.store.loadBackendRuns(id)
+	if err != nil {
+		lock.Unlock()
+		return err
+	}
+	run, ok := runs[bid]
+	if !ok || backendTerminal(run.State) {
+		lock.Unlock()
+		return nil
+	}
+	if run.Attempt <= 0 || run.State == RunPending {
+		failure := deletedBackendFailure(id, bid, agent, false)
+		err = c.skip(ctx, id, bid, failure.Code, failure.Message, failure.Owner, RunFailed)
+		if err == nil {
+			err = c.aggregateTaskLocked(ctx, id)
+		}
+		lock.Unlock()
+		return err
+	}
+	attempt := run.Attempt
+	lock.Unlock()
+	return c.settleDeletedBackendAttempt(ctx, id, bid, attempt, agent)
+}
+
+// settleDeletedBackendTasks settles every active task run targeting a backend
+// that has just been deleted so tasks do not remain stuck in running,
+// reconciling or canceling.
+func (c *Controller) settleDeletedBackendTasks(ctx context.Context, bid string) error {
+	_, agent, err := c.isAgentBackend(ctx, bid)
+	if err != nil {
+		return err
+	}
+	rows, err := c.store.db.QueryContext(ctx, `SELECT tb.task_id
+		FROM task_backends tb
+		JOIN tasks t ON t.id = tb.task_id
+		WHERE tb.backend_id = ?
+		  AND tb.state IN (?, ?, ?)
+		  AND t.state IN (?, ?, ?)`,
+		bid,
+		string(RunPending), string(RunRunning), string(RunReconciling),
+		string(model.TaskPending), string(model.TaskRunning), string(model.TaskCanceling))
+	if err != nil {
+		return err
+	}
+	var taskIDs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		taskIDs = append(taskIDs, id)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var errs []error
+	for _, id := range taskIDs {
+		if err := c.settleDeletedBackendRun(ctx, id, bid, agent); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// settleLostAgentAttempt ends a reconciling attempt that can no longer report.
+// If the backend has been deleted (agent or otherwise), it settles immediately
+// because no final receipt can ever arrive. Existing agent backends that are
+// disconnected or crashed wait until their deadline plus AgentAttemptGrace so
+// a reconnecting agent can still report its final usage; existing remote and
+// local backends keep reconciling until reported.
 func (c *Controller) settleLostAgentAttempt(ctx context.Context, id, bid string) error {
 	runs, err := c.store.loadBackendRuns(id)
 	if err != nil {
@@ -354,8 +473,14 @@ func (c *Controller) settleLostAgentAttempt(ctx context.Context, id, bid string)
 		return nil
 	}
 	exists, agent, err := c.isAgentBackend(ctx, bid)
-	if err != nil || !agent {
+	if err != nil {
 		return err
+	}
+	if !exists {
+		return c.settleDeletedBackendAttempt(ctx, id, bid, run.Attempt, agent)
+	}
+	if !agent {
+		return nil
 	}
 	prior, err := c.loadDispatch(ctx, id, bid, run.Attempt)
 	if err != nil {
@@ -372,9 +497,7 @@ func (c *Controller) settleLostAgentAttempt(ctx context.Context, id, bid string)
 	}
 	failure := &model.Failure{Code: "execution_interrupted", Owner: model.OwnerBackend, TaskID: id, BackendID: bid,
 		Message: "the agent did not report this attempt's result before its deadline; it was interrupted and is not rerun"}
-	if !exists {
-		failure.Code, failure.Message = "backend_deleted", "the agent backend was deleted before it reported this attempt's result"
-	} else if b, e := c.store.loadBackend(bid); e == nil && b.State == model.BackendOffline {
+	if b, e := c.store.loadBackend(bid); e == nil && b.State == model.BackendOffline {
 		failure.Code, failure.Message = "backend_disconnected", "the agent stayed disconnected past this attempt's deadline"
 	}
 	_, err = c.ApplyReceipt(ctx, Receipt{TaskID: id, BackendID: bid, Attempt: run.Attempt, Final: true, Failure: failure})

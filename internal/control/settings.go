@@ -1124,10 +1124,10 @@ func (c *Controller) DeleteBackend(ctx context.Context, actor, id string) error 
 		return err
 	}
 	c.configMu.Lock()
-	defer c.configMu.Unlock()
 	// An agent's credential goes with its backend in the same transaction, so a
 	// reconnect after deletion is refused with credential_revoked.
 	if err := c.deleteBackendRecord(ctx, actor, id); err != nil {
+		c.configMu.Unlock()
 		return err
 	}
 	c.agents.disconnect(id)
@@ -1145,6 +1145,9 @@ func (c *Controller) DeleteBackend(ctx context.Context, actor, id string) error 
 			}
 		}
 	}
+	c.configMu.Unlock()
+	// Settle active runs outside configMu so task locks never nest inside it.
+	_ = c.settleDeletedBackendTasks(context.WithoutCancel(ctx), id)
 	return nil
 }
 

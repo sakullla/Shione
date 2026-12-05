@@ -482,18 +482,20 @@ func expireStoredDeadline(t *testing.T, c *Controller, id, bid string, at time.T
 
 // TestLostAgentAttemptEndsWithExplicitFailure covers attempts whose agent
 // can no longer report: the tunnel never returns, the agent crashed and
-// reports the attempt interrupted, or the backend was deleted. Each one stays
-// reconciling until its deadline plus grace, then ends with an explicit
-// failure; the budget is closed, usage is counted once and nothing reruns. A
-// remote backend in the same situation keeps reconciling as before.
+// reports the attempt interrupted, or the backend was deleted. Existing
+// backends stay reconciling until their deadline plus grace, then end with an
+// explicit failure; a deleted backend can never report again and settles
+// immediately. In every case the budget is closed, usage is counted once and
+// nothing reruns. An existing offline remote backend keeps reconciling.
 func TestLostAgentAttemptEndsWithExplicitFailure(t *testing.T) {
 	cases := []struct {
-		name   string
-		remote bool
-		cancel bool
-		lose   func(t *testing.T, c *Controller, stub *lostAgentStub, s *agentSession, bid string)
-		code   string
-		final  model.TaskState
+		name      string
+		remote    bool
+		cancel    bool
+		immediate bool
+		lose      func(t *testing.T, c *Controller, stub *lostAgentStub, s *agentSession, bid string)
+		code      string
+		final     model.TaskState
 	}{
 		{
 			name: "tunnel never returns",
@@ -513,7 +515,8 @@ func TestLostAgentAttemptEndsWithExplicitFailure(t *testing.T) {
 			code:   "execution_interrupted", final: model.TaskCanceled,
 		},
 		{
-			name: "backend deleted mid task",
+			name:      "backend deleted mid task",
+			immediate: true,
 			lose: func(t *testing.T, c *Controller, _ *lostAgentStub, s *agentSession, bid string) {
 				if err := c.DeleteBackend(context.Background(), "root", bid); err != nil {
 					t.Fatal(err)
@@ -574,6 +577,32 @@ func TestLostAgentAttemptEndsWithExplicitFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			tc.lose(t, c, stub, session, bid)
+			if tc.immediate {
+				// Deleting the backend settles the task right away without waiting
+				// for the attempt deadline or a later Recover tick.
+				f := loadLostAttemptFacts(t, c, st.TaskID, bid)
+				if f.task != tc.final || f.run.State != RunFailed || f.run.Failure == nil || f.run.Failure.Code != tc.code {
+					t.Fatalf("immediately after delete: task=%s run=%+v failure=%+v", f.task, f.run, f.run.Failure)
+				}
+				if !f.closed || f.uncertain {
+					t.Fatalf("budget not closed after delete: %+v", f)
+				}
+				// Recover remains idempotent and the settled task can be deleted.
+				if err = c.Recover(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err = c.DeleteTask(ctx, "alice", st.TaskID); err != nil {
+					t.Fatalf("DeleteTask after deleted backend: %v", err)
+				}
+				usage, err := c.Usage(ctx, "alice", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if usage.PendingReconciliation != 0 || usage.Reserved.DownloadBytes != 0 || usage.Used.DownloadBytes != 5 {
+					t.Fatalf("usage after delete+cleanup: %+v", usage)
+				}
+				return
+			}
 			if err = c.Recover(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -618,6 +647,149 @@ func TestLostAgentAttemptEndsWithExplicitFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDeletedBackendStuckCancelingSettlesAndDeletes covers three regression
+// paths for tasks whose backend was deleted:
+//  1. A task already stuck in TaskCanceling + RunReconciling (e.g. from an
+//     earlier version or race) settles immediately on Recover before deadline.
+//  2. Calling Cancel on a task whose reconciling backend was already removed
+//     transitions straight to TaskCanceled instead of sticking in TaskCanceling.
+//  3. Deleting a remote backend mid-task (not in agent_enrollments) or a
+//     pending task's backend also settles immediately and allows DeleteTask.
+func TestDeletedBackendStuckCancelingSettlesAndDeletes(t *testing.T) {
+	t.Run("recover settles stuck canceling task immediately", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.setupUsers("alice")
+		c := env.ctrl
+		ctx := context.Background()
+		c.cfg.TaskTimeout = 30 * time.Minute
+		c.cfg.AgentAttemptGrace = 2 * time.Minute
+		targets := []engine.Target{{Purpose: "latency", URL: "http://127.0.0.1:9"}, {Purpose: "download", URL: "http://127.0.0.1:9/f", SizeBytes: 1024}}
+
+		bid := enrollTestAgent(t, c)
+		if _, err := c.RegisterBackend(ctx, "root", BackendInput{ID: bid, Name: "edge", Targets: targets}); err != nil {
+			t.Fatal(err)
+		}
+		session := &agentSession{backendID: bid}
+		attachTestSession(t, c, session)
+		if !c.setAgentConnected(bid, session, true, "v1") {
+			t.Fatal("agent not marked online")
+		}
+		env.executors[bid] = &lostAgentStub{}
+		limit := model.PayloadBytes{DownloadBytes: 64}
+		st, err := c.Submit(ctx, "alice", SubmitRequest{Input: yamlInput(), Items: []string{engine.ItemDownload}, Backends: []string{bid}, PerNodeLimit: &limit})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = c.DispatchTask(ctx, st.TaskID); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate the pre-fix stuck DB state: backend deleted while the task
+		// was already left in TaskCanceling + RunReconciling well before deadline.
+		if err = c.deleteBackendRecord(ctx, "root", bid); err != nil {
+			t.Fatal(err)
+		}
+		c.agents.detach(session)
+		if _, err = c.store.db.ExecContext(ctx, "UPDATE tasks SET state=? WHERE id=?", model.TaskCanceling, st.TaskID); err != nil {
+			t.Fatal(err)
+		}
+
+		if err = c.Recover(ctx); err != nil {
+			t.Fatal(err)
+		}
+		f := loadLostAttemptFacts(t, c, st.TaskID, bid)
+		if f.task != model.TaskCanceled || f.run.State != RunFailed || f.run.Failure == nil || f.run.Failure.Code != "backend_deleted" || !f.closed || f.uncertain {
+			t.Fatalf("after Recover: %+v failure=%+v", f, f.run.Failure)
+		}
+		if err = c.DeleteTask(ctx, "alice", st.TaskID); err != nil {
+			t.Fatalf("DeleteTask after Recover: %v", err)
+		}
+	})
+
+	t.Run("cancel settles already-deleted backend immediately", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.setupUsers("alice")
+		c := env.ctrl
+		ctx := context.Background()
+		c.cfg.TaskTimeout = 30 * time.Minute
+		targets := []engine.Target{{Purpose: "latency", URL: "http://127.0.0.1:9"}, {Purpose: "download", URL: "http://127.0.0.1:9/f", SizeBytes: 1024}}
+
+		bid := enrollTestAgent(t, c)
+		if _, err := c.RegisterBackend(ctx, "root", BackendInput{ID: bid, Name: "edge", Targets: targets}); err != nil {
+			t.Fatal(err)
+		}
+		session := &agentSession{backendID: bid}
+		attachTestSession(t, c, session)
+		if !c.setAgentConnected(bid, session, true, "v1") {
+			t.Fatal("agent not marked online")
+		}
+		env.executors[bid] = &lostAgentStub{}
+		limit := model.PayloadBytes{DownloadBytes: 64}
+		st, err := c.Submit(ctx, "alice", SubmitRequest{Input: yamlInput(), Items: []string{engine.ItemDownload}, Backends: []string{bid}, PerNodeLimit: &limit})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = c.DispatchTask(ctx, st.TaskID); err != nil {
+			t.Fatal(err)
+		}
+		// Remove backend row without running settleDeletedBackendTasks to test Cancel directly.
+		if err = c.deleteBackendRecord(ctx, "root", bid); err != nil {
+			t.Fatal(err)
+		}
+		c.agents.detach(session)
+
+		canceled, err := c.Cancel(ctx, "alice", st.TaskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if canceled.State != model.TaskCanceled {
+			t.Fatalf("Cancel state = %s, want canceled", canceled.State)
+		}
+		if err = c.DeleteTask(ctx, "alice", st.TaskID); err != nil {
+			t.Fatalf("DeleteTask after Cancel: %v", err)
+		}
+	})
+
+	t.Run("deleted remote backend and pending task settle immediately", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.setupUsers("alice")
+		c := env.ctrl
+		ctx := context.Background()
+		c.cfg.TaskTimeout = 30 * time.Minute
+		targets := []engine.Target{{Purpose: "latency", URL: "http://127.0.0.1:9"}, {Purpose: "download", URL: "http://127.0.0.1:9/f", SizeBytes: 1024}}
+
+		bid := "remote-del"
+		if _, err := c.RegisterBackend(ctx, "root", BackendInput{ID: bid, Kind: model.BackendRemote, Address: "http://127.0.0.1:19", State: model.BackendOnline, Targets: targets}); err != nil {
+			t.Fatal(err)
+		}
+		env.executors[bid] = &lostAgentStub{}
+		limit := model.PayloadBytes{DownloadBytes: 64}
+		running, err := c.Submit(ctx, "alice", SubmitRequest{Input: yamlInput(), Items: []string{engine.ItemDownload}, Backends: []string{bid}, PerNodeLimit: &limit})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = c.DispatchTask(ctx, running.TaskID); err != nil {
+			t.Fatal(err)
+		}
+		pending, err := c.Submit(ctx, "alice", SubmitRequest{Input: yamlInput(), Items: []string{engine.ItemTCPPing}, Backends: []string{bid}})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err = c.DeleteBackend(ctx, "root", bid); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{running.TaskID, pending.TaskID} {
+			f := loadLostAttemptFacts(t, c, id, bid)
+			if f.task != model.TaskFailed || f.run.State != RunFailed || f.run.Failure == nil || f.run.Failure.Code != "backend_deleted" || !f.closed || f.uncertain {
+				t.Fatalf("task %s after remote DeleteBackend: %+v failure=%+v", id, f, f.run.Failure)
+			}
+			if err = c.DeleteTask(ctx, "alice", id); err != nil {
+				t.Fatalf("DeleteTask(%s) after remote DeleteBackend: %v", id, err)
+			}
+		}
+	})
 }
 
 // TestAgentConfigPushesFollowLatestSave proves that activation delivers the
