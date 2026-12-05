@@ -1575,9 +1575,10 @@ func (b *Bot) ensureBackends(ctx context.Context, sess *session) ([]string, erro
 	if len(list) == 0 {
 		return nil, errors.New(tr(sess.lang, "🖥 尚未注册测试后端"))
 	}
-	if kept := filterKnownBackends(sess.Backends, list); len(kept) > 0 {
-		if limit := b.maxBackends(ctx); len(kept) > limit {
-			kept = kept[:limit]
+	if kept, note := clampBackends(sess.lang, sess.Backends, list, b.maxBackends(ctx)); len(kept) > 0 {
+		if note != "" {
+			// Shown once: the session keeps the cut selection.
+			_, _ = b.client.SendMessage(ctx, sess.ChatID, note)
 		}
 		sess.Backends = kept
 		return append([]string(nil), kept...), nil

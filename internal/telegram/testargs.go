@@ -88,7 +88,12 @@ func parseTestArgs(l lang, query, args string, source testSource, isPreset func(
 	case source != sourceNone:
 		tokens := splitArgs(rest)
 		if len(tokens) > 0 {
-			positional = tokens[1:] // tokens[0] is the koipy placeholder
+			// tokens[0] is the koipy placeholder, unless it names a rule or
+			// preset (and none was given with #): then it is used as one.
+			if preset == "" && isPreset != nil && !emptyFilterToken(tokens[0]) && isPreset(tokens[0]) {
+				preset = tokens[0]
+			}
+			positional = tokens[1:]
 		}
 	default:
 		fields := strings.Fields(rest)
@@ -332,6 +337,50 @@ func resolveBackendTokens(visible []control.BackendView, tokens []string) ([]str
 	return out, ""
 }
 
+// clampBackends keeps a remembered or session selection within the visible
+// backends and the limit. note is non-empty (and localized) when the limit
+// cut the selection.
+func clampBackends(l lang, ids []string, visible []control.BackendView, limit int) (kept []string, note string) {
+	kept = filterKnownBackends(ids, visible)
+	if limit < 1 || len(kept) <= limit {
+		return kept, ""
+	}
+	kept = kept[:limit]
+	names := make(map[string]string, len(visible))
+	for _, v := range visible {
+		names[v.ID] = v.Name
+	}
+	var labels []string
+	for _, id := range kept {
+		labels = append(labels, esc(names[id]))
+	}
+	return kept, trf(l, "ℹ️ 单次测试最多 %d 个后端，本次只使用：%s", limit, listJoin(l, labels))
+}
+
+func ruleTooManyBackendsText(l lang, limit int) string {
+	return trf(l, "❌ 单次测试最多 %d 个后端，请编辑规则", limit)
+}
+
+// ruleBackendErrorText words a server refusal of a saved rule's backends:
+// above the limit, or holding a backend the user may not use (hidden,
+// removed or outside the group allocation). ok is false for other errors.
+func ruleBackendErrorText(l lang, err error) (string, bool) {
+	var reqErr *control.RequestError
+	if !errors.As(err, &reqErr) {
+		return "", false
+	}
+	if tooMany, ok := reqErr.Details.(control.TooManyBackends); ok {
+		return ruleTooManyBackendsText(l, tooMany.MaxBackends), true
+	}
+	msg := strings.ToLower(strings.TrimSpace(reqErr.Message))
+	switch {
+	case reqErr.Code == control.CodeForbidden && (msg == "backend is not available" || msg == "backend is outside group allocation"),
+		reqErr.Code == control.CodeInvalid && (strings.HasPrefix(msg, "unknown backend") || strings.HasPrefix(msg, "slave ")):
+		return tr(l, "🚫 规则包含当前不可用的后端，请编辑规则"), true
+	}
+	return "", false
+}
+
 // maxBackendsOf returns the instance limit of backends per test.
 func maxBackendsOf(cat control.CatalogView) int {
 	if cat.MaxBackends < 1 {
@@ -344,13 +393,15 @@ func maxBackendsOf(cat control.CatalogView) int {
 // its backend selection within what the user may use: visible backends and
 // at most the instance limit. It returns notes about adjustments. Errors are
 // plain, unescaped text.
+//
+// A saved rule is never trimmed: a rule with more visible backends than the
+// limit is refused, and its backends are left to the server (req.Backends is
+// cleared so the rule is expanded there), which refuses hidden or otherwise
+// unavailable ones. Only a remembered selection is cut to the limit, with a
+// note.
 func applyTestOverrides(l lang, cat control.CatalogView, req *control.SubmitRequest, ov testOverrides) ([]string, error) {
 	var notes []string
 	limit := maxBackendsOf(cat)
-	names := make(map[string]string, len(cat.Backends))
-	for _, v := range cat.Backends {
-		names[v.ID] = v.Name
-	}
 	switch {
 	case len(ov.Backends) > 0:
 		ids, unknown := resolveBackendTokens(cat.Backends, ov.Backends)
@@ -361,19 +412,23 @@ func applyTestOverrides(l lang, cat control.CatalogView, req *control.SubmitRequ
 			return nil, errors.New(trf(l, "❌ 单次测试最多 %d 个后端，已指定 %d 个", limit, len(ids)))
 		}
 		req.Backends = ids
-	case len(req.Backends) > 0:
-		kept := filterKnownBackends(req.Backends, cat.Backends)
-		if len(kept) > limit {
-			kept = kept[:limit]
-			if req.RuleID != "" {
-				var labels []string
-				for _, id := range kept {
-					labels = append(labels, esc(names[id]))
-				}
-				notes = append(notes, trf(l, "ℹ️ 单次测试最多 %d 个后端，本次只使用：%s", limit, listJoin(l, labels)))
+	case req.RuleID != "":
+		var unique []string
+		for _, id := range req.Backends {
+			if id = strings.TrimSpace(id); id != "" && !slices.Contains(unique, id) {
+				unique = append(unique, id)
 			}
 		}
-		req.Backends = kept
+		if len(unique) > limit {
+			return nil, errors.New(ruleTooManyBackendsText(l, limit))
+		}
+		req.Backends = nil
+	case len(req.Backends) > 0:
+		var note string
+		req.Backends, note = clampBackends(l, req.Backends, cat.Backends, limit)
+		if note != "" {
+			notes = append(notes, note)
+		}
 	}
 	if ov.Include != "" {
 		req.Filter.Include = nil

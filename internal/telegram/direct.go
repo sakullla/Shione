@@ -171,6 +171,19 @@ func resolvePresetToken(cat control.CatalogView, token string) resolvedPreset {
 	return resolvedPreset{}
 }
 
+// ruleBackends returns the visible backends of the catalog rule ruleID.
+func ruleBackends(cat control.CatalogView, ruleID string) []string {
+	if ruleID == "" {
+		return nil
+	}
+	for _, r := range cat.Rules {
+		if r.ID == ruleID {
+			return filterKnownBackends(r.Backends, cat.Backends)
+		}
+	}
+	return nil
+}
+
 func filterKnownBackends(ids []string, visible []control.BackendView) []string {
 	if len(ids) == 0 {
 		return nil
@@ -381,6 +394,9 @@ func (b *Bot) directLaunch(ctx context.Context, sess *session, input control.Inp
 	sess.Offered = append([]model.TestItem(nil), cat.Items...)
 	if len(req.Backends) > 0 {
 		sess.Backends = append([]string(nil), req.Backends...)
+	} else if rb := ruleBackends(cat, req.RuleID); len(rb) > 0 {
+		// The server expands the rule; mirror its visible backends.
+		sess.Backends = rb
 	} else {
 		sess.Backends = append([]string(nil), cat.DefaultBackends...)
 	}
@@ -439,6 +455,11 @@ func (b *Bot) submitDirectSession(ctx context.Context, sess *session, req contro
 	status, err := b.ctrl.Submit(ctx, sess.Actor, req)
 	if err != nil {
 		b.deliveryMu.Unlock()
+		if req.RuleID != "" && len(req.Backends) == 0 {
+			if text, ok := ruleBackendErrorText(sess.lang, err); ok {
+				return b.reply(ctx, sess.ChatID, text)
+			}
+		}
 		return b.handleDirectLaunchFailure(ctx, sess, err)
 	}
 	sess.TaskID = status.TaskID

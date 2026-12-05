@@ -624,6 +624,9 @@ var enDict = map[string]string{
 	"⚠️ 单次测试最多 %d 个后端，请先取消一个":   "⚠️ At most %d backends per test; deselect one first",
 	"检测项 %d/%d":                  "Tests %d/%d",
 	"🙈 已隐藏": "🙈 Hidden",
+	"❌ 单次测试最多 %d 个后端，请编辑规则":      "❌ A test may use at most %d backend(s); please edit the rule",
+	"🚫 规则包含当前不可用的后端，请编辑规则":     "🚫 The rule includes a backend that is not available to you; please edit the rule",
+	"ℹ️ 未附带节点，此流程中方案、筛选与 ? 参数不生效": "ℹ️ No nodes attached; the preset, filters and ? parameters do not apply in this flow",
 	"用法：/test [#方案] 订阅链接 [包含] [排除]，或回复节点消息发送 /test [#方案] x [包含] [排除]": "Usage: /test [#preset] [subscription link] [include] [exclude], or reply /test [#preset] x [include] [exclude] to a node message",
 
 	helpZH: `<b>❓ Shione · Help</b>

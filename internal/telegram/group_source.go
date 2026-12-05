@@ -65,7 +65,9 @@ func (b *Bot) groupTestInput(ctx context.Context, m *Message, actor, query, args
 	source := m
 	if rest == "" && m.Document == nil {
 		if m.ReplyTo == nil || m.ReplyTo.From != nil && m.ReplyTo.From.IsBot {
-			return stagedGroupInput{}, 0, false, nil
+			// No input: the caller falls back to the choose-quota flow, where
+			// these choices do not apply; it tells the user so.
+			return stagedGroupInput{Preset: preset, Overrides: parsed.Launch.Overrides}, 0, false, nil
 		}
 		source = m.ReplyTo
 		rest = replyText
@@ -141,7 +143,7 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 	if err != nil {
 		return errors.Join(cleanupSource(), err)
 	}
-	req, _, _, err := b.buildDirectRequest(ctx, l.Actor, l.GroupID, staged.Input, staged.launch(), lg)
+	req, _, notes, err := b.buildDirectRequest(ctx, l.Actor, l.GroupID, staged.Input, staged.launch(), lg)
 	if err != nil {
 		cleanErr := cleanupSource()
 		var reqErr *control.RequestError
@@ -162,7 +164,7 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 			if summary, sumErr := b.ctrl.Summary(ctx, l.Actor, status.TaskID); sumErr == nil {
 				body := groupSummary(lg, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now())
 				keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
-				if keyErr == nil && b.edit(ctx, l.Chat, l.Card, body, keys) == nil {
+				if keyErr == nil && b.edit(ctx, l.Chat, l.Card, withNotes(body, notes), keys) == nil {
 					_ = b.setCard(ctx, d, l.Card, body)
 				}
 			}
@@ -178,10 +180,19 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 		if name, nameErr := b.botName(ctx); nameErr == nil {
 			keys = keyboard{{{Text: tr(lg, "前往私聊"), URL: "https://t.me/" + name}}}
 		}
-		editErr := b.edit(ctx, l.Chat, l.Card, hb(tr(lg, "✅ 已用个人额度开始测试"))+"\n"+tr(lg, "进度与报告在私聊查看"), keys)
+		editErr := b.edit(ctx, l.Chat, l.Card, withNotes(hb(tr(lg, "✅ 已用个人额度开始测试"))+"\n"+tr(lg, "进度与报告在私聊查看"), notes), keys)
 		return errors.Join(cleanErr, editErr)
 	}
 	b.deliveryMu.Unlock()
+
+	// A saved rule whose backends exceed the limit or include one the user
+	// may not use is refused, never trimmed or swapped for defaults.
+	if req.RuleID != "" && len(req.Backends) == 0 {
+		if text, ok := ruleBackendErrorText(lg, submitErr); ok {
+			cleanErr := cleanupSource()
+			return errors.Join(cleanErr, b.edit(ctx, l.Chat, l.Card, text, nil))
+		}
+	}
 
 	var reqErr *control.RequestError
 	if errors.As(submitErr, &reqErr) {
@@ -229,7 +240,7 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 		return err
 	}
 	nodes := p.Filtered
-	hint := b.directBlockHint(lg, submitErr)
+	hint := withNotes(b.directBlockHint(lg, submitErr), notes)
 	if nodes == 0 {
 		nodes = p.Valid
 		if hint == "" {
@@ -237,6 +248,17 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 		}
 	}
 	return b.editGroupConfirmLink(ctx, l, lg, nodes, hint)
+}
+
+// withNotes appends adjustment notes (already localized) to a card text.
+func withNotes(text string, notes []string) string {
+	if len(notes) == 0 {
+		return text
+	}
+	if text == "" {
+		return strings.Join(notes, "\n")
+	}
+	return text + "\n" + strings.Join(notes, "\n")
 }
 
 func (b *Bot) discardGroupSource(ctx context.Context, chat int64, id string, submitter int64) error {

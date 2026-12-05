@@ -250,6 +250,8 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 			if len(staged.Notes) > 0 {
 				prompt += "\n" + strings.Join(staged.Notes, "\n")
 			}
+		} else if strings.TrimSpace(query) != "" || staged.Preset != "" || !staged.Overrides.empty() {
+			prompt += "\n" + tr(l, "ℹ️ 未附带节点，此流程中方案、筛选与 ? 参数不生效")
 		}
 	}
 	if err = b.card(ctx, s, prompt, quotaChoices(value)); err != nil {

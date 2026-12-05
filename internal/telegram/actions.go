@@ -1106,8 +1106,11 @@ func (b *Bot) backendsCard(ctx context.Context, s *session) error {
 		}
 	}
 	limit := b.maxBackends(ctx)
-	if len(s.Backends) > limit {
-		s.Backends = s.Backends[:limit]
+	// Drop backends the user can no longer see before applying the limit, so
+	// the kept ones are visible (never "0 selected" after a cut).
+	var clampNote string
+	if len(s.Backends) > 0 {
+		s.Backends, clampNote = clampBackends(l, s.Backends, backends, limit)
 	}
 	var rows [][]choice
 	var lines []string
@@ -1136,6 +1139,9 @@ func (b *Bot) backendsCard(ctx context.Context, s *session) error {
 		hint += tr(l, "，点选即切换")
 	}
 	lines = append([]string{head, hint}, lines...)
+	if clampNote != "" {
+		lines = append(lines, clampNote)
+	}
 	return b.card(ctx, s, strings.Join(lines, "\n"), rows...)
 }
 
