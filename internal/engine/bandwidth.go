@@ -223,6 +223,12 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) (measurement
 				return transferError(r.base(item), ctx.Err(), model.DirectionDownload)
 			}
 			if errors.Is(err, errRedirectLimitReached) {
+				if before > 0 {
+					if meter.total < maxBytes {
+						durationCapped = true
+					}
+					break
+				}
 				return transferError(r.base(item), err, model.DirectionDownload)
 			}
 			if meter.total > 0 && errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
@@ -392,6 +398,7 @@ func uploadItem(ctx context.Context, r *run, item model.TestItem) (measurement m
 			req.Header.Set(name, value)
 		}
 
+		before := meter.total
 		resp, err := client.Do(req)
 		if err == nil {
 			lastStatus = resp.StatusCode
@@ -421,6 +428,14 @@ func uploadItem(ctx context.Context, r *run, item model.TestItem) (measurement m
 				break
 			}
 			lastErr = err
+			break
+		}
+		if meter.total == before {
+			// Guard against tight infinite loops when a target answers 2xx
+			// without consuming any request body bytes.
+			if meter.total == 0 {
+				return fail(r.base(item), model.OwnerTarget, "upload transferred no bytes")
+			}
 			break
 		}
 		if meter.total >= maxBytes {

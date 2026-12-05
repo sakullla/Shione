@@ -384,3 +384,156 @@ func TestUploadSustainedDurationLoop(t *testing.T) {
 		t.Fatalf("cancelled upload should not succeed: %+v", got)
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+type customHTTPPath struct {
+	fakePath
+	rt http.RoundTripper
+}
+
+func (p *customHTTPPath) HTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{Transport: p.rt, Timeout: timeout}
+}
+
+// TestUploadZeroProgressGuard verifies uploadItem aborts immediately when a
+// target returns 2xx without reading request body bytes instead of spinning for
+// the full UploadSeconds duration.
+func TestUploadZeroProgressGuard(t *testing.T) {
+	oldChunk := uploadChunkBytes
+	uploadChunkBytes = 64 << 10
+	t.Cleanup(func() { uploadChunkBytes = oldChunk })
+
+	// Round 1 returns 200 without reading req.Body -> immediate failure, 1 POST.
+	var posts atomic.Int32
+	zeroPath := &customHTTPPath{
+		rt: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			posts.Add(1)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader("ok")),
+				Header:     make(http.Header),
+				Request:    req,
+			}, nil
+		}),
+	}
+	eng := New(Config{
+		Targets:       []Target{{Purpose: PurposeUpload, URL: "http://upload.example.test/up"}},
+		UploadSeconds: 10,
+	}, nil)
+	start := time.Now()
+	m := runOne(t, eng, zeroPath, ItemUpload)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("zero-progress upload spun for %s", elapsed)
+	}
+	if posts.Load() != 1 {
+		t.Fatalf("zero-progress upload sent %d POSTs, want 1", posts.Load())
+	}
+	if m.Status != model.StatusFailed || m.FailureOwner != model.OwnerTarget || m.HasValue || !strings.Contains(m.Message, "upload transferred no bytes") {
+		t.Fatalf("zero-progress upload = %+v", m)
+	}
+
+	// Round 1 consumes body (64 KiB), round 2 returns 200 without reading -> stops
+	// after 2 POSTs with collected bytes intact.
+	var posts2 atomic.Int32
+	partialPath := &customHTTPPath{
+		rt: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if posts2.Add(1) == 1 {
+				_, _ = io.Copy(io.Discard, req.Body)
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader("ok")),
+				Header:     make(http.Header),
+				Request:    req,
+			}, nil
+		}),
+	}
+	start = time.Now()
+	m2 := runOne(t, eng, partialPath, ItemUpload)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("second-round zero-progress upload spun for %s", elapsed)
+	}
+	if posts2.Load() != 2 {
+		t.Fatalf("second-round zero-progress upload sent %d POSTs, want 2", posts2.Load())
+	}
+	if m2.Status != model.StatusSuccess || !m2.HasValue || m2.PayloadBytes != 64<<10 {
+		t.Fatalf("second-round zero-progress upload = %+v", m2)
+	}
+}
+
+// TestDownloadRedirectCapPreservesPriorRounds verifies that hitting a byte or
+// duration cap during a 3xx redirect body on round 2+ preserves previously
+// transferred bytes/samples as StatusSuccess, while round-1 redirect exhaustion
+// still fails.
+func TestDownloadRedirectCapPreservesPriorRounds(t *testing.T) {
+	// Case 1: byte cap triggered inside round 2's redirect body.
+	var fileHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			w.Header().Set("Location", "/file")
+			w.WriteHeader(http.StatusFound)
+			_, _ = w.Write(make([]byte, 1<<10))
+			return
+		}
+		fileHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(make([]byte, 64<<10))
+	}))
+	defer srv.Close()
+
+	// Round 1 transfers 1 KiB (redirect) + 64 KiB (file) = 65 KiB.
+	// Round 2 hits the remaining 512 bytes inside /redirect's 1 KiB body -> errRedirectLimitReached with before > 0.
+	wantBytes := int64((65 << 10) + 512)
+	eng := New(Config{
+		Targets:         []Target{{Purpose: PurposeDownload, URL: srv.URL + "/redirect", SizeBytes: wantBytes}},
+		DownloadSeconds: 5,
+		Clock:           newFakeClock(),
+	}, nil)
+	m := runOne(t, eng, &fakePath{}, ItemDownload)
+	if m.Status != model.StatusSuccess || !m.HasValue || m.PayloadBytes != wantBytes {
+		t.Fatalf("round-2 redirect byte-cap download = %+v", m)
+	}
+	if fileHits.Load() != 1 {
+		t.Fatalf("expected /file to be hit once (not after round-2 redirect cap), got %d", fileHits.Load())
+	}
+
+	// Case 2: duration cap triggered inside round 2's redirect body.
+	clock := newFakeClock()
+	var redirHits atomic.Int32
+	var durFileHits atomic.Int32
+	durSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			if redirHits.Add(1) == 2 {
+				clock.advance(2500 * time.Millisecond)
+			}
+			w.Header().Set("Location", "/file")
+			w.WriteHeader(http.StatusFound)
+			_, _ = w.Write(make([]byte, 1<<10))
+			return
+		}
+		durFileHits.Add(1)
+		clock.advance(500 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(make([]byte, 64<<10))
+	}))
+	defer durSrv.Close()
+
+	durEng := New(Config{
+		Targets:         []Target{{Purpose: PurposeDownload, URL: durSrv.URL + "/redirect"}},
+		DownloadSeconds: 2,
+		Clock:           clock,
+	}, nil)
+	mDur := runOne(t, durEng, &fakePath{}, ItemDownload)
+	if mDur.Status != model.StatusSuccess || !mDur.HasValue || mDur.PayloadBytes < 65<<10 || len(mDur.Samples) < 2 {
+		t.Fatalf("round-2 redirect duration-cap download = %+v", mDur)
+	}
+	if !strings.Contains(mDur.Message, "duration cap") {
+		t.Fatalf("expected duration cap note in message: %q", mDur.Message)
+	}
+	if durFileHits.Load() != 1 {
+		t.Fatalf("expected /file hit once before round-2 redirect duration cap, got %d", durFileHits.Load())
+	}
+}
