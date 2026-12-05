@@ -69,7 +69,7 @@ func (c *Controller) savePreview(ctx context.Context, actor string, r PreviewReq
 		return Preview{}, err
 	}
 	if len(r.Backends) > 0 {
-		r.Backends, err = c.validateBackends(r.Backends)
+		r.Backends, err = c.authorizeBackends(ctx, actor, g, r.Backends)
 		if err != nil {
 			return Preview{}, err
 		}
@@ -123,9 +123,17 @@ func (c *Controller) savePreview(ctx context.Context, actor string, r PreviewReq
 func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *draftSnapshot) error {
 	r := d.Request
 	p := &d.Preview
+	admin := c.actorIsAdmin(ctx, actor)
 	ids := r.Backends
 	if len(ids) == 0 && r.GroupID != "" {
-		ids = g.Policy.Backends
+		// A hidden backend in the allocation is not part of a non-administrator's scope.
+		ids = nil
+		for _, id := range g.Policy.Backends {
+			// A load error keeps the ID so backendViewsFor reports it as before.
+			if b, lErr := c.store.loadBackend(id); lErr != nil || admin || !b.Hidden {
+				ids = append(ids, id)
+			}
+		}
 	}
 	var err error
 	if r.GroupID != "" && len(ids) == 0 {
@@ -135,6 +143,7 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 		if err != nil {
 			return err
 		}
+		p.Backends = visibleViews(p.Backends, admin)
 	}
 	if g.ID != "" && len(ids) == 0 {
 		p.Selection, p.Unavailable = model.ItemSelection{}, slices.Clone(r.Items)
@@ -195,6 +204,9 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 	}
 	for _, b := range scope {
 		if r.GroupID != "" && !slices.Contains(g.Policy.Backends, b.ID) {
+			continue
+		}
+		if b.Hidden && !admin {
 			continue
 		}
 		if speedConfigurable(b.Kind) {
@@ -556,10 +568,7 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 		}
 		req.Backends = defaults
 	}
-	if err := checkBackends(g, req.Backends); err != nil {
-		return none, err
-	}
-	req.Backends, err = c.validateBackends(req.Backends)
+	req.Backends, err = c.authorizeBackends(ctx, canonicalActor, g, req.Backends)
 	if err != nil {
 		return none, err
 	}
@@ -823,10 +832,7 @@ func (c *Controller) confirm(ctx context.Context, actor, id string, revision int
 	if task != "" {
 		return c.Status(ctx, actor, task)
 	}
-	if _, err = c.validateBackends(d.Request.Backends); err != nil {
-		return none, err
-	}
-	if err = checkBackends(g, d.Request.Backends); err != nil {
+	if _, err = c.authorizeBackends(ctx, actor, g, d.Request.Backends); err != nil {
 		return none, err
 	}
 	// Configuration changes serialize with the last capability check and admission.

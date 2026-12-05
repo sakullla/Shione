@@ -400,6 +400,8 @@ type SystemSettingsView struct {
 	Runtime          RuntimeStatus           `json:"runtime"`
 	// Speed holds the instance-wide speed duration defaults and limits.
 	Speed SpeedLimits `json:"speed"`
+	// Task holds the instance-wide task admission settings.
+	Task TaskSettings `json:"task"`
 }
 
 // SystemInfoView is lightweight non-secret metadata accessible to any signed-in user.
@@ -559,6 +561,10 @@ func (c *Controller) AdminSettings(ctx context.Context, actor string) (SystemSet
 	if err != nil {
 		return SystemSettingsView{}, err
 	}
+	taskSettings, err := loadTaskSettings(ctx, c.store.db)
+	if err != nil {
+		return SystemSettingsView{}, err
+	}
 	customProbes, err := c.LoadStoredCustomProbes(ctx)
 	if err != nil {
 		return SystemSettingsView{}, err
@@ -580,6 +586,7 @@ func (c *Controller) AdminSettings(ctx context.Context, actor string) (SystemSet
 		Compat:           compSanitized,
 		Runtime:          rt,
 		Speed:            speed,
+		Task:             taskSettings,
 	}, nil
 }
 

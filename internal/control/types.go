@@ -61,6 +61,10 @@ type Backend struct {
 	Version  string `json:"version,omitempty"`
 	Platform string `json:"platform,omitempty"`
 	Hostname string `json:"hostname,omitempty"`
+	// Hidden removes the backend from every non-administrator list and makes
+	// explicit selection by a non-administrator fail. Administrators still see
+	// and use it. Every path that rewrites the record keeps this value.
+	Hidden bool `json:"hidden,omitempty"`
 	// SpeedLimits override the instance duration defaults and limits; zero
 	// fields use the instance value. A koipy slave ignores them.
 	SpeedLimits
@@ -82,6 +86,9 @@ type BackendInput struct {
 	Token              string              `json:"token,omitempty"`
 	ClearToken         bool                `json:"clear_token,omitempty"`
 	MaxConcurrentNodes int                 `json:"max_concurrent_nodes,omitempty"`
+	// Hidden is nil when the request does not carry the field; the stored
+	// value is then kept.
+	Hidden *bool `json:"hidden,omitempty"`
 	// SpeedLimits is nil when the request carries none of the four duration
 	// fields; the stored values are then kept.
 	*SpeedLimits
@@ -170,6 +177,9 @@ type BackendView struct {
 	// TargetsMissing marks an agent backend that has no detection targets
 	// configured yet; it can only run items that need no target.
 	TargetsMissing bool `json:"targets_missing,omitempty"`
+	// Hidden is only ever true in an administrator's view: other users never
+	// receive hidden backends.
+	Hidden bool `json:"hidden,omitempty"`
 }
 
 // Script is a versioned detection script plus its restricted source. Source is

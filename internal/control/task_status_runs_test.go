@@ -52,6 +52,7 @@ func TestTaskStatusEndpointIncludesBackendRuns(t *testing.T) {
 	env.setupUsers("alice")
 	env.registerBackend("b1", model.BackendOnline)
 	env.registerBackend("b2", model.BackendOnline)
+	setMaxBackends(t, env.ctrl, 2)
 	api := httptest.NewServer(NewServer(env.ctrl, HeaderAuthenticator()).Handler())
 	defer api.Close()
 

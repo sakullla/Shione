@@ -283,7 +283,10 @@ func (c *Controller) SeedConfiguredBackend(ctx context.Context, in BackendInput)
 		state = model.BackendOnline
 	}
 	var speed SpeedLimits
+	hidden := false
 	if existing, err := c.store.loadBackend(id); err == nil {
+		// Visibility is managed via Web; startup config never resets it.
+		hidden = existing.Hidden
 		// Preserve Web-managed targets if startup config has none.
 		if len(in.Targets) == 0 && len(existing.Targets) > 0 {
 			in.Targets = existing.Targets
@@ -307,6 +310,10 @@ func (c *Controller) SeedConfiguredBackend(ctx context.Context, in BackendInput)
 		BaseURL:            strings.TrimSpace(in.BaseURL),
 		MaxConcurrentNodes: in.MaxConcurrentNodes,
 		SpeedLimits:        speed,
+		Hidden:             hidden,
+	}
+	if in.Hidden != nil {
+		backend.Hidden = *in.Hidden
 	}
 	if backend.MaxConcurrentNodes <= 0 {
 		backend.MaxConcurrentNodes = 1

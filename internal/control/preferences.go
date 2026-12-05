@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
@@ -54,6 +53,8 @@ type CatalogView struct {
 	ReportDefaults  model.ReportPreferences      `json:"report_defaults"`
 	Usage           UsageView                    `json:"usage"`
 	RetentionDays   int                          `json:"retention_days"`
+	// MaxBackends is the instance limit of backends one test may select.
+	MaxBackends int `json:"max_backends"`
 }
 
 func (c *Controller) resolvePreferenceActor(ctx context.Context, actor string) (string, bool, error) {
@@ -132,7 +133,7 @@ func cleanStringList(in []string) []string {
 
 // SaveUserPreferences validates and persists cross-client user preferences.
 func (c *Controller) SaveUserPreferences(ctx context.Context, actor string, in UserPreferences) (UserPreferences, error) {
-	userID, _, err := c.resolvePreferenceActor(ctx, actor)
+	userID, admin, err := c.resolvePreferenceActor(ctx, actor)
 	if err != nil {
 		return UserPreferences{}, err
 	}
@@ -151,7 +152,10 @@ func (c *Controller) SaveUserPreferences(ctx context.Context, actor string, in U
 			return UserPreferences{}, err
 		}
 	}
-	in.LastBackends = cleanStringList(in.LastBackends)
+	in.LastBackends, err = c.usableLastBackends(ctx, cleanStringList(in.LastBackends), admin)
+	if err != nil {
+		return UserPreferences{}, err
+	}
 	in.LastItems = cleanStringList(in.LastItems)
 	in.ReportPrefs = in.ReportPrefs.Normalized()
 	in.LastParams.SortBy = strings.ToLower(strings.TrimSpace(in.LastParams.SortBy))
@@ -207,33 +211,67 @@ func (c *Controller) ResolveTaskReportOptions(ctx context.Context, actor, taskSo
 	return report.OptionsFromPreferences(merged), nil
 }
 
+// usableLastBackends keeps the remembered backends the user may still select:
+// existing, visible to them and at most the instance limit. Others are
+// dropped silently so a stale or hidden choice never resurfaces.
+func (c *Controller) usableLastBackends(ctx context.Context, ids []string, admin bool) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	settings, err := loadTaskSettings(ctx, c.store.db)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, id := range ids {
+		if len(out) >= settings.MaxBackends {
+			break
+		}
+		b, err := c.store.loadBackend(id)
+		if err != nil {
+			if IsCode(err, CodeNotFound) {
+				continue
+			}
+			return nil, err
+		}
+		if b.Hidden && !admin {
+			continue
+		}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+// resolveDefaultBackends returns the single default backend of a scope and the
+// backends visible there. The default is the first remembered backend that is
+// still visible and online, otherwise the first visible online backend. A test
+// selects one backend unless the user chooses more.
 func (c *Controller) resolveDefaultBackends(ctx context.Context, actor, groupID string, g Group, prefs UserPreferences) ([]string, []BackendView, error) {
 	visible, err := c.ScopedBackends(ctx, actor, groupID)
 	if err != nil {
 		return nil, nil, err
 	}
 	onlineSet := make(map[string]bool, len(visible))
-	onlineOrdered := make([]string, 0, len(visible))
+	var firstOnline string
 	for _, b := range visible {
 		if b.State != model.BackendOffline {
 			onlineSet[b.ID] = true
-			onlineOrdered = append(onlineOrdered, b.ID)
-		}
-	}
-	// Prefer saved rule's backends if a personal default rule is configured,
-	// or user's LastBackends, filtered to currently non-offline visible backends.
-	var preferred []string
-	if groupID == "" && len(prefs.LastBackends) > 0 {
-		for _, id := range prefs.LastBackends {
-			if onlineSet[id] && !slices.Contains(preferred, id) {
-				preferred = append(preferred, id)
+			if firstOnline == "" {
+				firstOnline = b.ID
 			}
 		}
 	}
-	if len(preferred) == 0 {
-		preferred = onlineOrdered
+	if groupID == "" {
+		for _, id := range prefs.LastBackends {
+			if onlineSet[id] {
+				return []string{id}, visible, nil
+			}
+		}
 	}
-	return preferred, visible, nil
+	if firstOnline == "" {
+		return nil, visible, nil
+	}
+	return []string{firstOnline}, visible, nil
 }
 
 func (c *Controller) buildQuickPresets(items []model.TestItem) []QuickPreset {
@@ -309,13 +347,14 @@ func (c *Controller) Catalog(ctx context.Context, actor, groupID string, backend
 		return CatalogView{}, err
 	}
 	if len(backendIDs) > 0 {
-		if err := checkBackends(g, backendIDs); err != nil {
-			return CatalogView{}, err
-		}
-		backendIDs, err = c.validateBackends(backendIDs)
+		backendIDs, err = c.authorizeBackends(ctx, canonicalActor, g, backendIDs)
 		if err != nil {
 			return CatalogView{}, err
 		}
+	}
+	taskSettings, err := loadTaskSettings(ctx, c.store.db)
+	if err != nil {
+		return CatalogView{}, err
 	}
 
 	prefs, err := c.loadUserPreferencesByID(ctx, canonicalActor)
@@ -440,5 +479,6 @@ func (c *Controller) Catalog(ctx context.Context, actor, groupID string, backend
 		ReportDefaults:  effectiveReportDefaults,
 		Usage:           usage,
 		RetentionDays:   c.RetentionDays(ctx),
+		MaxBackends:     taskSettings.MaxBackends,
 	}, nil
 }

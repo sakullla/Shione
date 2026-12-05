@@ -371,8 +371,13 @@ func (c *Controller) RegisterBackend(ctx context.Context, actorID string, in Bac
 		return Backend{}, loadErr
 	}
 	speed := SpeedLimits{}
+	hidden := false
 	if loadErr == nil {
 		speed = existing.SpeedLimits
+		hidden = existing.Hidden
+	}
+	if in.Hidden != nil {
+		hidden = *in.Hidden
 	}
 	if in.SpeedLimits != nil {
 		if err := in.SpeedLimits.validate(); err != nil {
@@ -385,6 +390,7 @@ func (c *Controller) RegisterBackend(ctx context.Context, actorID string, in Bac
 			return Backend{}, requestError(CodeInvalid, "the kind of an agent backend cannot be changed")
 		}
 		existing.SpeedLimits = speed
+		existing.Hidden = hidden
 		return c.updateAgentBackendLocked(ctx, actorID, existing, name, in)
 	}
 	kind := in.Kind
@@ -427,6 +433,7 @@ func (c *Controller) RegisterBackend(ctx context.Context, actorID string, in Bac
 		BaseURL:            in.BaseURL,
 		MaxConcurrentNodes: in.MaxConcurrentNodes,
 		SpeedLimits:        speed,
+		Hidden:             hidden,
 	}
 	if backend.MaxConcurrentNodes <= 0 {
 		backend.MaxConcurrentNodes = 1
@@ -533,11 +540,17 @@ func (c *Controller) Heartbeat(ctx context.Context, actorID, backendID string, s
 }
 
 // Backends returns the registered backends visible to an authorized user.
+// Hidden backends are left out unless the user is an administrator.
 func (c *Controller) Backends(ctx context.Context, actorID string) ([]BackendView, error) {
-	if _, err := c.requireAuthorized(actorID); err != nil {
+	user, err := c.requireAuthorized(actorID)
+	if err != nil {
 		return nil, err
 	}
-	return c.backendViewsFor(ctx, nil)
+	views, err := c.backendViewsFor(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	return visibleViews(views, user.Role == RoleAdmin), nil
 }
 
 func backendView(b Backend) BackendView {
@@ -546,6 +559,7 @@ func backendView(b Backend) BackendView {
 		Kernel: b.Kernel, LastSeen: b.LastSeen, Failure: redactFailure(b.Failure),
 		Version: b.Version, Platform: b.Platform,
 		TargetsMissing: b.Kind == model.BackendAgent && len(b.Targets) == 0,
+		Hidden:         b.Hidden,
 	}
 }
 
@@ -1394,7 +1408,8 @@ func (c *Controller) SaveRule(ctx context.Context, actorID string, in RuleInput)
 	if err != nil {
 		return Rule{}, err
 	}
-	if err = checkBackends(g, in.Backends); err != nil {
+	backends, err := c.authorizeBackends(ctx, actorID, g, in.Backends)
+	if err != nil {
 		return Rule{}, err
 	}
 	if err := in.Filter.Validate(); err != nil {
@@ -1414,10 +1429,6 @@ func (c *Controller) SaveRule(ctx context.Context, actorID string, in RuleInput)
 	sortBy := strings.ToLower(strings.TrimSpace(in.SortBy))
 	if !model.ValidSortBy(sortBy) {
 		return Rule{}, requestError(CodeInvalid, "sort_by: unsupported sort order %q", in.SortBy)
-	}
-	backends, err := c.validateBackends(in.Backends)
-	if err != nil {
-		return Rule{}, err
 	}
 	selection, unavailable, err := c.buildSelection(ctx, in.Items, in.Backends)
 	if err != nil {

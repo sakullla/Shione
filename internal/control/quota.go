@@ -348,6 +348,7 @@ func (c *Controller) usageBackends(ctx context.Context, actor, group string, g G
 	if err != nil {
 		return nil, admin, err
 	}
+	backends = visibleViews(backends, admin)
 	ids := make([]string, 0, len(backends))
 	for _, b := range backends {
 		ids = append(ids, b.ID)

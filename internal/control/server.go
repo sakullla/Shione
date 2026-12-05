@@ -101,6 +101,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/admin/settings/telegram", s.adminSaveTelegram)
 	mux.HandleFunc("PUT /v1/admin/settings/compat", s.adminSaveCompat)
 	mux.HandleFunc("PUT /v1/admin/settings/speed", s.adminSaveSpeed)
+	mux.HandleFunc("PUT /v1/admin/settings/task", s.adminSaveTask)
 	mux.HandleFunc("PUT /v1/admin/settings/report", s.adminSaveReportDefaults)
 	mux.HandleFunc("GET /v1/admin/probes", s.adminListProbes)
 	mux.HandleFunc("PUT /v1/admin/probes", s.adminSaveProbes)
@@ -648,6 +649,20 @@ func (s *Server) adminSaveSpeed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	saved, err := s.ctrl.SaveSpeed(r.Context(), actor, req)
+	identityResponse(w, saved, err)
+}
+
+func (s *Server) adminSaveTask(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req TaskSettings
+	if !decode(w, r, &req) {
+		return
+	}
+	saved, err := s.ctrl.SaveTaskSettings(r.Context(), actor, req)
 	identityResponse(w, saved, err)
 }
 

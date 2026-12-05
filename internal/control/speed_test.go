@@ -68,6 +68,7 @@ func TestSpeedDefaultsFrozenPerBackend(t *testing.T) {
 	env.setupUsers("alice")
 	env.registerBackend("a", model.BackendOnline)
 	env.registerBackend("b", model.BackendOnline)
+	setMaxBackends(t, env.ctrl, 2)
 	ctx := context.Background()
 
 	// Nothing configured: default 15 s and no limit.

@@ -478,6 +478,7 @@ func TestBackendCapabilityMatrixAndContinuation(t *testing.T) {
 	if _, err := c.RegisterBackend(ctx, "root", BackendInput{ID: "remote", Kind: model.BackendRemote, State: model.BackendOnline, Address: "http://127.0.0.1:19"}); err != nil {
 		t.Fatal(err)
 	}
+	setMaxBackends(t, c, 3)
 	p, err := c.Preview(ctx, "alice", PreviewRequest{ContinuationID: "launch", Input: yamlInput(), Backends: []string{"yes", "no", "remote"}, Items: []string{engine.ItemTCPPing}})
 	if err != nil {
 		t.Fatal(err)
@@ -510,6 +511,7 @@ func TestMixedBackendMeasurementFailuresArePartial(t *testing.T) {
 	env.setupUsers("alice")
 	env.registerBackend("ok", model.BackendOnline)
 	env.registerBackend("bad", model.BackendOnline)
+	setMaxBackends(t, env.ctrl, 2)
 	env.executor("bad").runFn = func(r worker.ExecRequest) (worker.ExecResult, error) {
 		v := defaultSuccessResult(r)
 		for i := range v.Measurements {
@@ -595,6 +597,7 @@ func TestDirectionalBackendReservations(t *testing.T) {
 			}
 			limited := &fakeExecutor{}
 			env.executors["latency"] = limited
+			setMaxBackends(t, c, 3)
 			if err := c.SetPersonalLimits(ctx, "root", "alice", tc.quota); err != nil {
 				t.Fatal(err)
 			}
@@ -684,6 +687,7 @@ func TestFiniteUploadQuotaDoesNotRequireMeteringOnDownloadOnlyLegacy(t *testing.
 	if _, err := c.RegisterBackend(ctx, "root", BackendInput{ID: "upload", Kind: model.BackendLocal, State: model.BackendOnline, Targets: []engine.Target{{Purpose: engine.PurposeUpload, URL: "http://127.0.0.1:9/upload", SizeBytes: 2}}}); err != nil {
 		t.Fatal(err)
 	}
+	setMaxBackends(t, c, 2)
 	env.executors["upload"] = &meteredStub{}
 	if err := c.SetPersonalLimits(ctx, "root", "alice", GroupLimits{Tasks: 1, UploadBytes: 8, DownloadBytes: -1}); err != nil {
 		t.Fatal(err)

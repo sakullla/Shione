@@ -30,6 +30,7 @@ func newQuotaFixture(t *testing.T) *quotaFixture {
 		env.registerBackend(id, model.BackendOnline)
 		env.executors[id] = &meteredStub{}
 	}
+	setMaxBackends(t, env.ctrl, 2)
 	return &quotaFixture{env: env, c: env.ctrl, ctx: context.Background(), cap: model.PayloadBytes{DownloadBytes: 2}}
 }
 

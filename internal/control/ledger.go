@@ -315,8 +315,10 @@ func (c *Controller) Usage(ctx context.Context, actor, group string) (UsageView,
 	v.Backends, v.Editable, err = c.usageBackends(ctx, actor, group, g)
 	return v, err
 }
+// ScopedBackends lists the backends the actor may see in one space. Hidden
+// backends are only listed for administrators, also inside a group.
 func (c *Controller) ScopedBackends(ctx context.Context, actor, group string) ([]BackendView, error) {
-	_, g, err := c.scopeActor(ctx, actor, group, false)
+	canonical, g, err := c.scopeActor(ctx, actor, group, false)
 	if err != nil {
 		return nil, err
 	}
@@ -326,7 +328,11 @@ func (c *Controller) ScopedBackends(ctx context.Context, actor, group string) ([
 	if len(g.Policy.Backends) == 0 {
 		return []BackendView{}, nil
 	}
-	return c.backendViewsFor(ctx, g.Policy.Backends)
+	views, err := c.backendViewsFor(ctx, g.Policy.Backends)
+	if err != nil {
+		return nil, err
+	}
+	return visibleViews(views, c.actorIsAdmin(ctx, canonical)), nil
 }
 func checkBackends(g Group, ids []string) error {
 	if g.ID != "" {

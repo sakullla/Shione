@@ -268,6 +268,7 @@ func TestMultiBackendPartialFailureKeepsOtherResults(t *testing.T) {
 	env.setupUsers("alice")
 	env.registerBackend("online", model.BackendOnline)
 	env.registerBackend("offline", model.BackendOffline)
+	setMaxBackends(t, env.ctrl, 2)
 	ctx := context.Background()
 
 	status, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
@@ -337,6 +338,7 @@ func TestExecutorErrorLeavesOtherBackendResults(t *testing.T) {
 	env.setupUsers("alice")
 	env.registerBackend("broken", model.BackendOnline)
 	env.registerBackend("working", model.BackendOnline)
+	setMaxBackends(t, env.ctrl, 2)
 	broken := env.executor("broken")
 	broken.runFn = func(req worker.ExecRequest) (worker.ExecResult, error) {
 		return worker.ExecResult{}, errors.New("dial password=secret failed")
@@ -411,6 +413,7 @@ func TestReceiptDeduplicationAndStaleAttempt(t *testing.T) {
 	// Stale attempt: a second backend keeps the task non-terminal so attempt 2
 	// is recorded as current before attempt 1 arrives.
 	env.registerBackend("b2", model.BackendOnline)
+	setMaxBackends(t, env.ctrl, 2)
 	stale, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
 		Input: yamlInput(), Filter: model.Filter{Exclude: []string{"Excluded"}},
 		Items: []string{engine.ItemTCPPing}, Backends: []string{"b1", "b2"},
@@ -858,6 +861,7 @@ func TestProbeStaleAttemptAfterNewerProgress(t *testing.T) {
 	env.setupUsers("alice")
 	env.registerBackend("b1", model.BackendOnline)
 	env.registerBackend("b2", model.BackendOnline)
+	setMaxBackends(t, env.ctrl, 2)
 	ctx := context.Background()
 	status, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
 		Input: yamlInput(), Filter: model.Filter{Exclude: []string{"Excluded"}},
@@ -917,6 +921,7 @@ func TestResultFiltersByCurrentAttempt(t *testing.T) {
 	env.setupUsers("alice")
 	env.registerBackend("b1", model.BackendOnline)
 	env.registerBackend("b2", model.BackendOnline)
+	setMaxBackends(t, env.ctrl, 2)
 	ctx := context.Background()
 	// b2 stays pending (no dispatch) so the task remains non-terminal across
 	// the retests of b1.
@@ -1001,6 +1006,7 @@ func TestResultDoesNotMixAttemptsAcrossBackends(t *testing.T) {
 	env.setupUsers("alice")
 	env.registerBackend("b1", model.BackendOnline)
 	env.registerBackend("b2", model.BackendOnline)
+	setMaxBackends(t, env.ctrl, 2)
 	ctx := context.Background()
 	status := mustSubmit(t, env, "alice", []string{"b1", "b2"})
 	rec, err := env.ctrl.store.loadTask(status.TaskID)
@@ -1183,6 +1189,7 @@ func TestMultiBackendSameNodeResultsStayDistinct(t *testing.T) {
 	env.setupUsers("alice")
 	env.registerBackend("b1", model.BackendOnline)
 	env.registerBackend("b2", model.BackendOnline)
+	setMaxBackends(t, env.ctrl, 2)
 	for id, offset := range map[string]float64{"b1": 1, "b2": 2} {
 		offset := offset
 		env.executor(id).runFn = func(req worker.ExecRequest) (worker.ExecResult, error) {
