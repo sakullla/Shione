@@ -5,9 +5,13 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -57,7 +61,9 @@ func TestMiniAppProof(t *testing.T) {
 func newTestControl(t *testing.T) (*control.Controller, control.Account) {
 	t.Helper()
 	dir := t.TempDir()
-	ctrl, err := control.New(control.Config{Path: filepath.Join(dir, "control.db"), AutoDispatch: true, ExecutorFor: func(b control.Backend) (worker.Executor, error) {
+	// DisableGeoAutoUpdate: a long browser run must never start a real
+	// geo database download.
+	ctrl, err := control.New(control.Config{Path: filepath.Join(dir, "control.db"), AutoDispatch: true, DisableGeoAutoUpdate: true, ExecutorFor: func(b control.Backend) (worker.Executor, error) {
 		return worker.NewLocalExecutor(worker.LocalOptions{BackendID: b.ID, Targets: b.Targets, StateDir: filepath.Join(dir, "worker")}), nil
 	}})
 	if err != nil {
@@ -259,6 +265,58 @@ func TestMinimalistVisualAssets(t *testing.T) {
 	}
 }
 
+// TestBrandIconsUseIndigo keeps the bitmap icons (favicon, touch icon, mark)
+// on the 深海靛蓝 palette of mark.svg: indigo/violet, not the old teal.
+func TestBrandIconsUseIndigo(t *testing.T) {
+	indigo := func(name string, c color.Color) {
+		t.Helper()
+		r, g, b, a := c.RGBA()
+		r, g, b = r>>8, g>>8, b>>8
+		if a>>8 < 200 || b < g+60 || r < g {
+			t.Errorf("%s: pixel rgb(%d,%d,%d) alpha %d is not the indigo brand colour", name, r, g, b, a>>8)
+		}
+	}
+	decode := func(name string, raw []byte) image.Image {
+		t.Helper()
+		img, err := png.Decode(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("decode %s: %v", name, err)
+		}
+		return img
+	}
+	read := func(name string) []byte {
+		t.Helper()
+		raw, err := files.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	touch := decode("touch-icon.png", read("assets/touch-icon.png"))
+	if touch.Bounds().Dx() != 180 {
+		t.Errorf("touch icon is %v, want 180x180", touch.Bounds())
+	}
+	indigo("touch-icon.png", touch.At(12, 12))
+	mark := decode("mark.png", read("assets/mark.png"))
+	indigo("mark.png", mark.At(32, 4))
+	// favicon.ico: every entry is a PNG of the same mark.
+	ico := read("assets/favicon.ico")
+	if len(ico) < 6 || binary.LittleEndian.Uint16(ico[2:]) != 1 {
+		t.Fatal("favicon.ico is not an icon file")
+	}
+	n := int(binary.LittleEndian.Uint16(ico[4:]))
+	if n < 2 {
+		t.Fatalf("favicon.ico has %d sizes", n)
+	}
+	for i := 0; i < n; i++ {
+		e := ico[6+16*i:]
+		size, off := binary.LittleEndian.Uint32(e[8:]), binary.LittleEndian.Uint32(e[12:])
+		img := decode(fmt.Sprintf("favicon.ico#%d", i), ico[off:off+size])
+		w := img.Bounds().Dx()
+		indigo(fmt.Sprintf("favicon.ico %dpx", w), img.At(w/2, w/10))
+	}
+}
+
 func TestWorkspaceInBrowser(t *testing.T) {
 	// Optional browser run with the host's installed Playwright and Chromium.
 	core := os.Getenv("TIDEECHO_PLAYWRIGHT_CORE")
@@ -272,10 +330,11 @@ func TestWorkspaceInBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The browser flows select several backends in one test; raise the
-	// instance limit (default 1) so they stay admissible.
-	if _, err = ctrl.SaveTaskSettings(context.Background(), admin.ID, control.TaskSettings{MaxBackends: 4}); err != nil {
-		t.Fatal(err)
+	// The instance keeps the default limit (N = 1): browser.cjs checks the
+	// single-choice workbench first, then raises N to 2 through the admin
+	// page for the multi-backend flows.
+	if got, err := ctrl.LoadTaskSettings(context.Background()); err != nil || got.MaxBackends != 1 {
+		t.Fatalf("default max backends: %+v %v", got, err)
 	}
 	const groupID = "-100321"
 	ctrl.SetGroupMemberVerifier(func(_ context.Context, group, telegramID string) (control.GroupMembership, error) {

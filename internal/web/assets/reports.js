@@ -1173,8 +1173,14 @@ export async function rules(signal) {
           : t("项目：{0}", preview),
       );
     }
-    const bNames = (r.backends || []).map((id) => backendNameMap.get(id) || id);
-    if (bNames.length) parts.push(t("后端：{0}", bNames.join("、")));
+    // Backends this account cannot see (hidden or removed) are not named.
+    const bNames = (r.backends || []).map((id) => backendNameMap.get(id)).filter(Boolean);
+    const unavailable = (r.backends || []).length - bNames.length;
+    if (bNames.length || unavailable)
+      parts.push(
+        t("后端：{0}", bNames.join("、") || "—") +
+          (unavailable ? " " + t("（{0} 个不可用）", unavailable) : ""),
+      );
     const f = r.filter || {};
     const fBits = [];
     if (f.include?.length) fBits.push(t("含「{0}」", f.include.join("/")));
@@ -1615,6 +1621,38 @@ const backendLabel = (r, id) =>
   (id === "local"
     ? t("本机")
     : t("执行位置 {0}", Math.max(1, (r.backends || []).indexOf(id) + 1)));
+// missingCell describes a selected cell the backend has not reported. While
+// its backend still runs the cell is waiting (not a failure); after the task
+// was canceled it is canceled; a backend that ended without results gives
+// its reason. Only a finished backend's gap is "no result".
+export function missingCell(r, nodeID, backendID, itemID) {
+  const cell = { node_id: nodeID, backend_id: backendID, item_id: itemID, status: "missing" };
+  const o = r?.backend_states?.[backendID];
+  if (o) {
+    if (o.state === "pending" || o.state === "running") cell.status = "waiting";
+    else if (o.state === "canceled") cell.status = "canceled";
+    else if (o.state === "failed" && (o.reason || o.reason_en)) {
+      cell.reason = o.reason;
+      cell.reason_en = o.reason_en;
+      cell.message = o.detail || "";
+    }
+  } else if (r?.state && !terminal(r.state)) {
+    cell.status = "waiting";
+  }
+  return cell;
+}
+// measurementReason is the reader-facing explanation of a measurement: the
+// server's localized reason when it has one, otherwise the local reading of
+// the raw message. raw is the technical detail kept behind it.
+export function measurementReason(m) {
+  const localized = lang === "en" ? m?.reason_en || "" : m?.reason || "";
+  if (localized) {
+    const raw = String(m.message || "").trim();
+    return { text: localized, raw: raw && raw !== localized ? raw : "" };
+  }
+  return readableReason(m?.message);
+}
+const unfinished = (m) => m.status === "waiting" || m.status === "canceled";
 function observations(r) {
   const found = new Map(
     (r.measurements || []).map((m) => [
@@ -1629,12 +1667,11 @@ function observations(r) {
   for (const [index, id] of (r.node_order || []).entries()) {
     for (const b of r.backends || [])
       for (const item of items) {
-        const m = found.get(JSON.stringify([id, b, item])) || {
-          node_id: id,
-          backend_id: b,
-          item_id: item,
-          status: selected.has(item) ? "missing" : "unselected",
-        };
+        const m =
+          found.get(JSON.stringify([id, b, item])) ||
+          (selected.has(item)
+            ? missingCell(r, id, b, item)
+            : { node_id: id, backend_id: b, item_id: item, status: "unselected" });
         out.push({
           ...m,
           name: r.node_names?.[id] || t("节点 {0}", index + 1),
@@ -1775,7 +1812,7 @@ export function readableReason(raw) {
   return { text, raw };
 }
 function reasonCell(m, extraRaw = []) {
-  const { text, raw } = readableReason(m.message);
+  const { text, raw } = measurementReason(m);
   const rawLines = [raw, ...extraRaw].filter(Boolean);
   const combinedRaw = rawLines.join("\n");
   if (!text) {
@@ -1783,7 +1820,7 @@ function reasonCell(m, extraRaw = []) {
     return el(
       "details",
       { class: "reason" },
-      el("summary", { "data-more": t("展开"), "data-less": t("收起") }, t("探测详情")),
+      el("summary", { "data-more": t("技术详情"), "data-less": t("收起") }, t("探测详情")),
       el("code", {}, combinedRaw),
     );
   }
@@ -1791,7 +1828,7 @@ function reasonCell(m, extraRaw = []) {
   return el(
     "details",
     { class: "reason" },
-    el("summary", { "data-more": t("原文"), "data-less": t("收起") }, text),
+    el("summary", { "data-more": t("技术详情"), "data-less": t("收起") }, text),
     el("code", {}, combinedRaw),
   );
 }
@@ -1840,7 +1877,8 @@ function metricToneClass(m) {
   if (m.status === "partial") return "partial";
   if (m.status === "restricted") return "restricted";
   if (m.status === "unknown") return "info";
-  if (["unselected", "missing", "skipped", "unsupported"].includes(m.status))
+  if (m.status === "waiting") return "waiting";
+  if (["unselected", "missing", "skipped", "unsupported", "canceled"].includes(m.status))
     return "muted";
   if (m.status === "success") {
     if (m.unit === "ms" && m.has_value) {
@@ -1869,7 +1907,7 @@ function metricPill(m, { compact = false } = {}) {
     const decimals = m.unit === "%" ? (m.value % 1 === 0 ? 0 : 1) : 2;
     text = Number(m.value.toFixed(decimals)).toString() + (m.unit ? " " + m.unit : "");
   }
-  const { text: reason } = readableReason(m.message);
+  const { text: reason } = measurementReason(m);
   return el(
     "span",
     {
@@ -1968,7 +2006,10 @@ function listDetailCell(m) {
   if (m.evidence) extraRaw.push("evidence=" + m.evidence);
   if (m.service_region_source) extraRaw.push("region_source=" + m.service_region_source);
 
-  const parsed = readableReason(m.message);
+  const networkNote = lang === "en" ? m.network_note_en || m.network_note : m.network_note;
+  if (networkNote) chips.push(el("span", { class: "chip warn" }, networkNote));
+
+  const parsed = measurementReason(m);
   const textNorm = norm(parsed.text);
   const redundantText =
     !parsed.text ||
@@ -1982,7 +2023,9 @@ function listDetailCell(m) {
   }
   const effectiveMsg = redundantText ? "" : m.message;
   const reasonNode = reasonCell(
-    { ...m, message: effectiveMsg },
+    redundantText
+      ? { ...m, message: effectiveMsg, reason: "", reason_en: "" }
+      : { ...m, message: effectiveMsg },
     redundantText && parsed.raw ? [parsed.raw, ...extraRaw] : extraRaw,
   );
   const hasReason = !reasonNode.classList.contains("none");
@@ -2248,7 +2291,7 @@ function measurements(
     if (selectedPill) selectedPill.classList.remove("is-selected");
     selectedPill = pill;
     pill.classList.add("is-selected");
-    const { text: reason, raw } = readableReason(m.message);
+    const { text: reason, raw } = measurementReason(m);
     const metaChips = [metricPill(m), badge(m.status)];
     if (isServiceMetric(m)) {
       metaChips.push(el("span", { class: "chip info" }, unlockLevelLabel(m)));
@@ -2367,13 +2410,10 @@ function measurements(
       const proto = String(r.node_protocols?.[id] || "").trim().toLowerCase();
       const cells = matrixCols.map(
         (col) =>
-          byKey.get(JSON.stringify([id, col.backendID, col.itemID])) || {
-            node_id: id,
-            backend_id: col.backendID,
-            item_id: col.itemID,
-            status: "missing",
-          },
+          byKey.get(JSON.stringify([id, col.backendID, col.itemID])) ||
+          missingCell(r, id, col.backendID, col.itemID),
       );
+      // Waiting and canceled cells are neither failures nor successes.
       const hasFail = cells.some((m) =>
         ["failed", "timeout", "restricted", "missing"].includes(m.status),
       );
@@ -2515,7 +2555,7 @@ function measurements(
 
     const bodyRows = slice.map((nr) => {
       const tds = nr.cells.map((m, ci) => {
-        const { text: reason } = readableReason(m.message);
+        const { text: reason } = measurementReason(m);
         const pill = metricPill(m, { compact: true });
         const clickable = Boolean(
           reason ||
@@ -2785,7 +2825,7 @@ function measurements(
       snap.nodes.forEach((nr, i) => {
         const vals = cols.map((col) => {
           const m = byKey.get(JSON.stringify([nr.id, col.backendID, col.itemID]));
-          if (!m) return statusName("missing");
+          if (!m) return statusName(missingCell(r, nr.id, col.backendID, col.itemID).status);
           return m.status === "success" || m.status === "partial"
             ? formatValue(m)
             : statusName(m.status);
@@ -2818,18 +2858,26 @@ function measurements(
 
   // Nothing measured, or nothing succeeded: explain instead of leaving the
   // reader with an empty or all-red table.
-  const tried = all.filter((m) => m.status !== "unselected");
+  const tried = all.filter((m) => m.status !== "unselected" && !unfinished(m));
   const anyOk = tried.some((m) => m.status === "success" || m.status === "partial");
   const nothing = !(r.measurements || []).length;
+  const stillRunning = Boolean(r.state) && !terminal(r.state);
+  if (nothing && stillRunning)
+    return panel(
+      null,
+      sectionHead([t("节点观测"), "activity"]),
+      empty(t("暂无已出结果，后端回报后会显示在这里。")),
+    );
   const reasons = [
     ...tried
       .filter(
         (m) =>
           !["success", "partial"].includes(m.status) &&
+          !unfinished(m) &&
           !(nothing && m.status === "missing"),
       )
       .reduce((acc, m) => {
-        const text = readableReason(m.message).text || statusName(m.status);
+        const text = measurementReason(m).text || statusName(m.status);
         return acc.set(text, (acc.get(text) || 0) + 1);
       }, new Map()),
     ...(r.backend_runs || [])
@@ -2845,7 +2893,7 @@ function measurements(
     .sort((a, b) => b[1] - a[1])
     .slice(0, 4);
   const explanation =
-    (nothing || !anyOk) &&
+    (nothing || (!anyOk && !stillRunning)) &&
     el(
       "div",
       { class: "empty report-empty", role: "status" },
@@ -3651,6 +3699,7 @@ export async function detail(id, status, signal, number) {
     });
     const stateBadge = el("span", { class: "progress-state" });
     const big = el("strong", { class: "progress-percent" }, "—");
+    const bigCaption = el("span", { class: "progress-caption muted" });
     const bar = el("progress", { class: "bar", "aria-label": t("检测进度") });
     const connection = el("p", { class: "hint", role: "status" });
     const waiting = el(
@@ -3659,7 +3708,7 @@ export async function detail(id, status, signal, number) {
       icon("clock"),
       el("span", {}, t("任务已提交，等待执行后端领取…")),
     );
-    const cell = (label, tone) => {
+    const cell = (label, tone, unit = "") => {
       const value = el("strong", {}, "—");
       return {
         value,
@@ -3668,13 +3717,17 @@ export async function detail(id, status, signal, number) {
           { class: "progress-stat" + (tone ? " " + tone : "") },
           el("span", {}, label),
           value,
+          unit && el("small", { class: "progress-unit" }, unit),
         ),
       };
     };
-    const nodesCell = cell(t("节点")),
-      okCell = cell(t("成功"), "ok"),
-      failCell = cell(t("失败"), "bad"),
-      skipCell = cell(t("跳过")),
+    // Every count names its unit: check items (node × item × backend) or
+    // nodes. Success + failure + skipped never exceed the item total.
+    const itemsCell = cell(t("检测项"), "", t("已完成 / 总数")),
+      nodesCell = cell(t("节点"), "", t("全部后端完成 / 总数")),
+      okCell = cell(t("成功"), "ok", t("检测项")),
+      failCell = cell(t("失败"), "bad", t("检测项")),
+      skipCell = cell(t("跳过"), "", t("检测项")),
       timeCell = cell(t("已用时"));
     const backendProgress = el("div", { class: "backend-progress-grid" });
     const runsPanel = panel(
@@ -3682,6 +3735,34 @@ export async function detail(id, status, signal, number) {
       sectionHead([t("各后端执行情况"), "server"]),
       backendProgress,
     );
+    const doneHost = el("div", { class: "progress-done", hidden: true, role: "status" });
+    // Results so far: missing cells of running backends show as waiting.
+    const liveResults = el("div", { class: "flow" });
+    let liveLoaded = false;
+    const loadLiveResults = async () => {
+      liveResults.replaceChildren(note(t("正在加载已出结果…"), "plain"));
+      try {
+        const partial = await api(path + "/result", { signal });
+        if (signal.aborted) return;
+        liveResults.replaceChildren(
+          btn(t("刷新结果"), loadLiveResults, "ghost btn-sm", "refresh"),
+          measurements(partial, { signal }),
+        );
+        liveLoaded = true;
+      } catch (error) {
+        if (!signal.aborted)
+          liveResults.replaceChildren(note(error.message || t("操作失败，请稍后重试。"), "bad"));
+      }
+    };
+    const liveFold = el(
+      "details",
+      { class: "fold-card live-results" },
+      el("summary", {}, t("查看已出结果")),
+      liveResults,
+    );
+    liveFold.addEventListener("toggle", () => {
+      if (liveFold.open && !liveLoaded) loadLiveResults();
+    });
     let startedAt = null;
     const paintElapsed = () => {
       if (!startedAt) {
@@ -3696,9 +3777,12 @@ export async function detail(id, status, signal, number) {
         ? hh + ":" + String(mm).padStart(2, "0") + ":" + ss
         : mm + ":" + ss;
     };
+    const finishedOf = (p) => (p.done || 0) + (p.failed || 0) + (p.skipped || 0);
+    const runReason = (run) =>
+      run?.failure ? readableReason(run.failure.message || run.failure.code).text : "";
     const paint = (current) => {
       const p = current.progress || {};
-      const finished = (p.done || 0) + (p.failed || 0) + (p.skipped || 0);
+      const finished = Math.min(finishedOf(p), p.total || 0);
       const overallPct = p.total ? Math.floor((100 * finished) / p.total) : 0;
       syncCancelBtn(current.state);
       if (stateBadge.dataset.state !== current.state) {
@@ -3706,9 +3790,13 @@ export async function detail(id, status, signal, number) {
         stateBadge.replaceChildren(badge(current.state));
       }
       big.textContent = p.total ? overallPct + "%" : t("准备中");
+      bigCaption.textContent = p.total
+        ? t("检测项 {0} / {1} 已完成", finished, p.total)
+        : "";
       bar.max = Math.max(1, p.total || 0);
       if (p.total) bar.value = finished;
       else bar.removeAttribute("value");
+      itemsCell.value.textContent = p.total ? finished + " / " + p.total : "—";
       nodesCell.value.textContent = p.nodes_total
         ? (p.nodes_done || 0) + " / " + p.nodes_total
         : "—";
@@ -3719,56 +3807,131 @@ export async function detail(id, status, signal, number) {
       const started = p.started_at ? Date.parse(p.started_at) : NaN;
       startedAt = Number.isFinite(started) ? started : null;
       paintElapsed();
-      waiting.hidden = !(current.state === "pending" || !startedAt);
+      waiting.hidden = terminal(current.state) || !(current.state === "pending" || !startedAt);
       const runs = current.backend_runs || [];
+      const split = current.backend_progress || {};
       runsPanel.hidden = !runs.length;
       backendProgress.replaceChildren(
         ...runs.map((run) => {
+          const bp = split[run.backend_id];
           const runDone = ["completed", "partial", "failed", "offline"].includes(run.state);
           const runActive = run.state === "running" || run.state === "reconciling";
-          const pct = runDone ? 100 : runActive ? Math.max(8, overallPct) : 0;
+          let pct;
+          if (bp && bp.total > 0) pct = Math.floor((100 * Math.min(finishedOf(bp), bp.total)) / bp.total);
+          else pct = runDone ? 100 : runActive ? Math.max(8, overallPct) : 0;
           const fill = el("i");
           fill.style.width = pct + "%";
-          const subText = [
-            t("第 {0} 次执行", run.attempt || 1),
-            runDone || (runActive && p.total > 0) ? pct + "%" : "",
-          ]
-            .filter(Boolean)
-            .join(" · ");
+          const counts = bp
+            ? el(
+                "div",
+                { class: "backend-progress-counts" },
+                el(
+                  "span",
+                  {},
+                  t("检测项 {0} / {1}", Math.min(finishedOf(bp), bp.total || 0), bp.total || 0),
+                ),
+                el("span", {}, t("节点 {0} / {1}", bp.nodes_done || 0, bp.nodes_total || 0)),
+                el("span", { class: "ok" }, t("成功 {0}", bp.done || 0)),
+                el("span", { class: bp.failed ? "bad" : "" }, t("失败 {0}", bp.failed || 0)),
+                bp.skipped > 0 && el("span", {}, t("跳过 {0}", bp.skipped)),
+              )
+            : null;
+          const reason = runReason(run);
           return el(
             "div",
-            { class: "backend-progress-card" },
+            { class: "backend-progress-card", "data-backend": run.backend_id },
             el(
               "div",
-              { style: "flex:1;min-width:0" },
+              { class: "backend-progress-main" },
               el("strong", {}, backendLabel(current, run.backend_id)),
-              el("small", { class: "muted" }, subText),
+              el(
+                "small",
+                { class: "muted" },
+                [t("第 {0} 次执行", run.attempt || 1), (bp || runDone || runActive) && pct + "%"]
+                  .filter(Boolean)
+                  .join(" · "),
+              ),
               el(
                 "div",
                 { class: "backend-progress-bar", "aria-hidden": "true" },
                 fill,
               ),
+              counts,
+              reason && el("small", { class: "run-reason" }, reason),
             ),
             badge(run.state),
           );
         }),
       );
     };
+    // finish replaces the live controls once the task has ended: the report
+    // is one click away, and a failed or canceled task says why and offers a
+    // new run.
+    const finish = (current) => {
+      paint(current);
+      clearInterval(clock);
+      cancelBtn.hidden = true;
+      waiting.hidden = true;
+      const ok = current.state === "completed" || current.state === "partial";
+      const reason = current.failure
+        ? readableReason(current.failure.message || current.failure.code).text
+        : "";
+      const viewBtn = btn(t("查看报告"), () => reload(), ok ? "primary" : "secondary", "eye");
+      doneHost.hidden = false;
+      doneHost.replaceChildren(
+        el(
+          "div",
+          { class: "progress-done-head" },
+          icon(ok ? "ok" : "alert", "icon section-icon"),
+          el(
+            "strong",
+            {},
+            current.state === "canceled"
+              ? t("任务已取消")
+              : current.state === "failed"
+                ? t("任务未完成")
+                : current.state === "partial"
+                  ? t("检测已结束，部分项目未成功")
+                  : t("检测已完成"),
+          ),
+        ),
+        reason && note(reason, current.state === "canceled" ? "warn" : "bad"),
+        el(
+          "div",
+          { class: "actions" },
+          !ok &&
+            btn(
+              t("重新测试"),
+              async () => {
+                const next = await post(path + "/retest");
+                openBookmark("report", next.report_number);
+              },
+              "primary",
+              "refresh",
+            ),
+          viewBtn,
+        ),
+      );
+      if (document.activeElement === document.body || !document.activeElement || cancelBtn.contains(document.activeElement))
+        viewBtn.focus({ preventScroll: true });
+    };
     paint(status);
     const clock = setInterval(paintElapsed, 1000);
     let timer = 0;
+    let ended = false;
     const scheduleRefresh = (ms) => {
       clearTimeout(timer);
-      if (signal.aborted || document.hidden) return;
+      if (signal.aborted || document.hidden || ended) return;
       timer = setTimeout(refresh, ms);
     };
     async function refresh() {
-      if (signal.aborted || document.hidden) return;
+      if (signal.aborted || document.hidden || ended) return;
       try {
         const current = await api(path, { signal });
         if (signal.aborted) return;
         if (terminal(current.state)) {
-          reload();
+          ended = true;
+          finish(current);
           return;
         }
         paint(current);
@@ -3811,18 +3974,20 @@ export async function detail(id, status, signal, number) {
         el(
           "div",
           { class: "progress-box" },
-          el("div", { class: "progress-numbers" }, big),
+          el("div", { class: "progress-numbers" }, big, bigCaption),
           bar,
           el(
             "div",
             { class: "progress-stats" },
-            [nodesCell, okCell, failCell, skipCell, timeCell].map((c) => c.node),
+            [itemsCell, nodesCell, okCell, failCell, skipCell, timeCell].map((c) => c.node),
           ),
           waiting,
           connection,
+          doneHost,
         ),
       ),
       runsPanel,
+      panel(null, liveFold),
     ];
   }
   const [result, userPrefs, catalogDefaults] = await Promise.all([

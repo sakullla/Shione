@@ -890,7 +890,9 @@ function buildAuditSection(endpoint, { records = [], signal, initialEntries = nu
 
 // Reverse (agent) backends dial the control service themselves. The helpers
 // below build the one-time install commands shown after a code is issued.
-const AGENT_IMAGE = "ghcr.io/sakullla/shione";
+// The lightweight agent image (Dockerfile.agent): only the agent, no control
+// service, Web, report renderer, Chromium or geo databases.
+const AGENT_IMAGE = "ghcr.io/sakullla/shione-agent";
 const AGENT_REFRESH_MS = 10000;
 const shellQuote = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
 
@@ -994,21 +996,23 @@ export function mergeBackendTargets(text, specs) {
   return { text: list.length ? JSON.stringify(list, null, 2) : "", added };
 }
 
-export function agentCommands(server, code, version) {
-  const image = AGENT_IMAGE + ":" + agentImageTag(version);
+// agentCommands mirrors control.AgentJoinCommands for the address typed on
+// the page. image is the reference the server issued with the code (it pins
+// the release); without it the image follows agentImageTag(version).
+export function agentCommands(server, code, version, image = "") {
+  const ref = image || AGENT_IMAGE + ":" + agentImageTag(version);
   const s = shellQuote(server),
     c = shellQuote(code);
   return {
     docker:
       "docker run --rm -v shione-agent:/var/lib/shione " +
-      image +
-      " agent enroll --server " +
+      ref +
+      " enroll --server " +
       s +
       " --code " +
       c +
-      " && docker run -d --name shione-agent --init --restart unless-stopped -v shione-agent:/var/lib/shione " +
-      image +
-      " agent run",
+      " && " +
+      agentRunCommand(ref),
     shell:
       "curl -fsSL " +
       shellQuote(server + "/install/agent.sh") +
@@ -1016,6 +1020,20 @@ export function agentCommands(server, code, version) {
       s +
       " --code " +
       c,
+  };
+}
+
+const agentRunCommand = (image) =>
+  "docker run -d --name shione-agent --init --restart unless-stopped -v shione-agent:/var/lib/shione " +
+  image;
+
+// agentMigrationCommands moves an agent run by the main program to the
+// lightweight agent, keeping its data directory and credential (no code).
+export function agentMigrationCommands(server, version, image = "") {
+  const ref = image || AGENT_IMAGE + ":" + agentImageTag(version);
+  return {
+    docker: "docker pull " + ref + " && docker rm -f shione-agent && " + agentRunCommand(ref),
+    shell: "curl -fsSL " + shellQuote(server + "/install/agent.sh") + " | sudo sh -s --",
   };
 }
 
@@ -1529,7 +1547,7 @@ function buildAgentEnrollment(signal) {
   function showIssued(issued, server) {
     issuedID = issued.id;
     resultHost.dataset.dirty = "true";
-    const cmd = agentCommands(server, issued.code, issued.version);
+    const cmd = agentCommands(server, issued.code, issued.version, issued.commands?.image);
     resultHost.replaceChildren(
       note(
         t(
@@ -1663,6 +1681,24 @@ function buildAgentEnrollment(signal) {
     listHost,
   );
   return { node, open, refresh };
+}
+
+// backendPayload rebuilds the POST /v1/admin/backends body of a listed
+// backend so a single field (hidden) can change without touching the rest.
+// The token is omitted (kept) and speed limits are left as stored.
+function backendPayload(b, extra = {}) {
+  return {
+    id: b.id,
+    name: b.name || b.id,
+    kind: b.kind,
+    state: b.state,
+    address: b.address || "",
+    base_url: b.base_url || "",
+    max_concurrent_nodes: Math.max(1, Number(b.max_concurrent_nodes || 1)),
+    targets: (b.targets || []).map((x) => toBackendTarget(x)),
+    hidden: Boolean(b.hidden),
+    ...extra,
+  };
 }
 
 function buildBackendsTab(backendsList, signal, opts = {}) {
@@ -1809,6 +1845,9 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
             b.state || "online",
           ),
         );
+        const hiddenSwitch = toggleSwitch("hidden", t("对普通用户隐藏"), Boolean(b.hidden), {
+          description: t("隐藏后普通用户在 Web、Bot、Mini App 与 API 中都看不到这个节点，也无法选用；管理员仍可见可用。"),
+        });
         const baseInput = input("base_url", "url", b.base_url || "");
         const baseField = field(t("基础 URL（可选）"), baseInput);
         statusField.hidden = agent;
@@ -2306,6 +2345,7 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
               base_url: val(d, "base_url"),
               max_concurrent_nodes: Math.max(1, Number(d.get("max_concurrent_nodes") || 1)),
               targets,
+              hidden: d.has("hidden"),
               ...(speedEditable ? speedPayload(d) : {}),
             };
             const tok = val(d, "token");
@@ -2337,6 +2377,7 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
             field(t("节点类型"), kindSel),
             statusField,
           ),
+          hiddenSwitch,
           agent &&
             note(
               t("反向节点的在线状态由连接自动维护；保存后名称、并发与检测目标会经隧道下发到执行机器。"),
@@ -2422,13 +2463,34 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
           b.max_concurrent_nodes ? t("并发 {0}", b.max_concurrent_nodes) : null,
           b.targets?.length ? t("{0} 个专属目标", b.targets.length) : null,
         ];
-    return listRow(
+    const row = listRow(
       {
         icon: "server",
         tone: tone(b.state),
         text: [
           b.name || b.id,
           agent && [" ", el("span", { class: "chip info" }, t("反向"))],
+          b.hidden && [
+            " ",
+            el(
+              "span",
+              { class: "chip warn backend-hidden-badge", title: t("已隐藏：仅管理员可见") },
+              icon("eyeOff"),
+              t("已隐藏"),
+            ),
+          ],
+          b.legacy_agent && [
+            " ",
+            el(
+              "span",
+              {
+                class: "chip warn",
+                title: t("该节点由主程序运行（shione agent），建议迁移到轻量 agent。"),
+              },
+              icon("alert"),
+              t("建议迁移"),
+            ),
+          ],
           agent &&
             b.targets_missing && [
               " ",
@@ -2457,6 +2519,20 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
         "secondary btn-sm",
         "activity",
       ),
+      btn(
+        b.hidden ? t("取消隐藏") : t("隐藏"),
+        async () => {
+          await post("/v1/admin/backends", backendPayload(b, { hidden: !b.hidden }));
+          show(
+            b.hidden
+              ? t("「{0}」已对所有用户可见。", b.name || b.id)
+              : t("「{0}」已隐藏，普通用户不可见。", b.name || b.id),
+          );
+          await refreshBackends();
+        },
+        "ghost btn-sm",
+        b.hidden ? "eye" : "eyeOff",
+      ),
       btn(t("编辑"), () => openBackendModal(b), "ghost btn-sm", "edit"),
       btn(
         t("删除"),
@@ -2483,6 +2559,42 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
         "trash",
       ),
     );
+    if (b.legacy_agent) {
+      const cmds = b.migration?.docker
+        ? b.migration
+        : agentMigrationCommands(location.origin, state.system?.version || "");
+      row.classList.add("has-migration");
+      row.append(
+        el(
+          "details",
+          { class: "fold-card agent-migration" },
+          el("summary", {}, t("迁移到轻量 agent")),
+          note(
+            t("该节点由主程序运行（shione agent）。在执行机器上运行以下任一命令即可换成轻量 agent，沿用原数据目录与凭据，无需新的注册码。"),
+            "plain",
+          ),
+          el(
+            "div",
+            { class: "flow" },
+            el(
+              "div",
+              { class: "section-head" },
+              el("h3", {}, t("Docker 部署")),
+              btn(t("复制命令"), () => copyText(cmds.docker, t("已复制 Docker 命令。")), "secondary btn-sm", "copy"),
+            ),
+            el("pre", { class: "code-block wrap" }, cmds.docker),
+            el(
+              "div",
+              { class: "section-head" },
+              el("h3", {}, t("Shell 安装（systemd）")),
+              btn(t("复制命令"), () => copyText(cmds.shell, t("已复制 Shell 命令。")), "secondary btn-sm", "copy"),
+            ),
+            el("pre", { class: "code-block wrap" }, cmds.shell),
+          ),
+        ),
+      );
+    }
+    return row;
   }
 
   function renderList() {
@@ -2534,6 +2646,106 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
     ),
     agentPanel.node,
   ];
+}
+
+// ---- Module 3A: Testing -> task admission and geo databases ----------------
+
+// buildTaskLimitPanel edits the instance-wide "backends per test" limit N.
+// It applies to every user, administrators included, from the next test on.
+function buildTaskLimitPanel(settingsData) {
+  const current = Math.max(1, Number(settingsData.task?.max_backends) || 1);
+  const box = input("max_backends", "number", current, { min: 1, step: 1, required: true });
+  const status = el("span", { class: "chip info" }, t("当前上限 {0}", current));
+  const f = form(
+    async (d, node) => {
+      clearFieldErrors(node);
+      const raw = String(d.get("max_backends") ?? "").trim();
+      const n = Number(raw);
+      if (!raw || !Number.isInteger(n) || n < 1) {
+        fieldError(box, t("请输入不小于 1 的整数。"));
+        box.focus();
+        throw Error(t("单次测试最多后端数需为不小于 1 的整数。"));
+      }
+      const saved = await put("/v1/admin/settings/task", { max_backends: n });
+      const value = Math.max(1, Number(saved?.max_backends) || n);
+      settingsData.task = { ...(settingsData.task || {}), max_backends: value };
+      status.textContent = t("当前上限 {0}", value);
+      box.value = String(value);
+      show(t("单次测试最多后端数已设为 {0}，新建测试立即生效。", value));
+    },
+    field(
+      t("单次测试最多后端数"),
+      box,
+      t("正整数，默认 1。对所有用户（含管理员）生效；为 1 时新建测试按单选处理。"),
+    ),
+    el("div", { class: "actions" }, submit(t("保存上限"), "primary btn-sm", "save")),
+  );
+  f.noValidate = true;
+  return panel(
+    null,
+    sectionHead(
+      [t("单次测试后端上限"), "server"],
+      t("限制一次测试可同时选用的执行后端数量，Web、Telegram Bot、Mini App 与 API 共同遵守。"),
+      status,
+    ),
+    f,
+  );
+}
+
+const GEO_KIND = { country: "国家 / 地区库", asn: "ASN 与组织库" };
+const GEO_SOURCE = {
+  env: "环境变量指定的自备库",
+  data: "数据目录（自动更新）",
+  builtin: "镜像内置库",
+};
+
+// buildGeoStatusPanel shows where the country and ASN databases come from
+// and the latest automatic update. Without a database, reports say
+// "未配置地区库" instead of a region.
+function buildGeoStatusPanel(settingsData) {
+  const list = Array.isArray(settingsData.geo) ? settingsData.geo : [];
+  if (!list.length) return null;
+  const when = (v) => (v && new Date(v).getFullYear() > 2000 ? shortDate(v) : "");
+  return panel(
+    null,
+    sectionHead(
+      [t("地区与 ASN 数据库"), "globe"],
+      t("用于补全入口与出口的地区、ASN 与组织。镜像内置库每 30 天自动更新，下载失败时继续使用已有库。"),
+    ),
+    el(
+      "div",
+      { class: "list geo-status" },
+      list.map((g) =>
+        listRow(
+          {
+            icon: "globe",
+            tone: g.source ? (g.load_error || g.update_error ? "warn" : "ok") : "bad",
+            text: t(GEO_KIND[g.kind] || g.kind || "数据库"),
+          },
+          [
+            g.source ? t(GEO_SOURCE[g.source] || g.source) : t("未配置地区库"),
+            g.database_type,
+            when(g.built_at) && t("构建于 {0}", when(g.built_at)),
+            when(g.last_update) && t("最近更新 {0}", when(g.last_update)),
+            g.load_error && t("载入失败：{0}", g.load_error),
+            g.update_error && t("更新失败：{0}", g.update_error),
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          el(
+            "span",
+            { class: "badge " + (g.source ? "ok" : "bad") },
+            g.source ? t("已启用") : t("未配置"),
+          ),
+        ),
+      ),
+    ),
+    el(
+      "small",
+      { class: "muted" },
+      t("数据来源：MetaCubeX/meta-rules-dat 国家库与 MaxMind GeoLite2 ASN 库。"),
+    ),
+  );
 }
 
 // ---- Module 3A: Testing -> Speed Defaults + Instant-Save Grouped Targets ---
@@ -3023,6 +3235,7 @@ function buildTestingTargetsSubtab(settingsData, opts = {}) {
   renderList();
 
   return [
+    buildTaskLimitPanel(settingsData),
     panel(
       null,
       sectionHead(
@@ -3031,6 +3244,7 @@ function buildTestingTargetsSubtab(settingsData, opts = {}) {
       ),
       speedForm,
     ),
+    buildGeoStatusPanel(settingsData),
     panel(
       null,
       sectionHead(
@@ -5139,7 +5353,7 @@ function buildIntegrationsModule(settingsData, activeSub, onSelectSub) {
           el("span", { class: "integration-card-title" }, icon(card.icon), card.title),
           card.status,
         ),
-        el("small", { class: "muted" }, card.desc),
+        el("small", { class: "muted integration-card-desc", title: card.desc }, card.desc),
       ),
     ),
   );
@@ -6005,13 +6219,15 @@ function buildMembersGroupsSubtab(bs) {
                     bs.map((b) =>
                       check(
                         "backends",
-                        b.name || b.id,
+                        b.hidden ? (b.name || b.id) + " · " + t("已隐藏") : b.name || b.id,
                         !!g?.backends?.includes(b.id),
                         b.id,
                       ),
                     ),
                   )
                 : note(t("当前暂无可分配的执行节点，请先在「执行节点」中配置。"), "warn"),
+              bs.some((b) => b.hidden) &&
+                note(t("已隐藏的节点即使分配给群，群内非管理员也无法看到或使用。"), "plain"),
             ),
             limitsFields(g?.limits),
           );

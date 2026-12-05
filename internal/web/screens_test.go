@@ -121,7 +121,7 @@ func TestWorkspaceScreens(t *testing.T) {
 	}))
 	defer target.Close()
 	dirState := t.TempDir()
-	ctrl, err := control.New(control.Config{Path: filepath.Join(dirState, "control.db"), AutoDispatch: true, ExecutorFor: func(b control.Backend) (worker.Executor, error) {
+	ctrl, err := control.New(control.Config{Path: filepath.Join(dirState, "control.db"), AutoDispatch: true, DisableGeoAutoUpdate: true, ExecutorFor: func(b control.Backend) (worker.Executor, error) {
 		return worker.NewLocalExecutor(worker.LocalOptions{BackendID: b.ID, Targets: b.Targets, StateDir: filepath.Join(dirState, "worker")}), nil
 	}})
 	if err != nil {
@@ -140,7 +140,9 @@ func TestWorkspaceScreens(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = ctrl.RegisterBackend(ctx, admin.ID, control.BackendInput{ID: "z-remote-fixture", Name: "东京 · 远端执行点", Kind: model.BackendRemote, State: model.BackendOffline, Address: "http://127.0.0.1:1"}); err != nil {
+	// The offline remote is hidden so the executor list shows the badge.
+	hidden := true
+	if _, err = ctrl.RegisterBackend(ctx, admin.ID, control.BackendInput{ID: "z-remote-fixture", Name: "东京 · 远端执行点", Kind: model.BackendRemote, State: model.BackendOffline, Address: "http://127.0.0.1:1", Hidden: &hidden}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = ctrl.AllocateGroup(ctx, admin.ID, control.GroupAllocation{ID: "-100321", Name: "受控测试群", Enabled: true, Backends: []string{"local-fixture"}, Limits: control.GroupLimits{Tasks: 20, DownloadBytes: 8 << 30, UploadBytes: 4 << 30}}); err != nil {

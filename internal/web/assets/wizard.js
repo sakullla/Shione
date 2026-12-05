@@ -266,43 +266,132 @@ function detectInputKind(raw) {
 
 const singleHTTP = (value) => /^https?:\/\/\S+$/i.test(String(value || "").trim());
 
-function backendOption(b, checked, maxConc, name = "backends") {
+// backendOption renders one selectable execution backend: name, kind,
+// version/platform, how many items it can run, and its state. Offline
+// backends cannot be picked and say why; hidden backends (administrators
+// only) carry a badge.
+function backendOption(b, checked, maxConc, name = "backends", { itemsAvailable = -1 } = {}) {
   const kind =
     b.kind === "local" ? t("本机") : b.kind === "agent" ? t("反向") : t("远端");
-  const status =
-    b.state === "offline"
-      ? t("离线")
-      : b.state === "online"
-        ? t("在线")
-        : t("服务受限");
+  const offline = b.state === "offline";
+  const status = offline
+    ? t("离线")
+    : b.state === "online"
+      ? t("在线")
+      : t("服务受限");
   const statusTone = tone(b.state);
+  const meta = [
+    kind,
+    b.version && t("版本 {0}", b.version),
+    b.platform,
+    maxConc > 0 && t("并发上限 {0}", maxConc),
+    itemsAvailable >= 0 && t("可执行 {0} 项", itemsAvailable),
+  ].filter(Boolean);
   return el(
     "label",
-    { class: "option-card" },
+    {
+      class: "option-card backend-card" + (offline ? " is-offline" : ""),
+      "data-backend": b.id,
+    },
     el("input", {
       type: "checkbox",
       name,
       value: b.id,
       checked,
-      disabled: b.state === "offline",
+      disabled: offline,
     }),
     icon("server", "icon option-icon"),
     el(
       "span",
       { class: "option-main" },
-      el("strong", {}, b.name || b.id),
-      el(
-        "small",
-        {},
-        [kind, maxConc > 0 && t("并发上限 {0}", maxConc)].filter(Boolean).join(" · "),
-      ),
+      el("strong", { title: b.name || b.id }, b.name || b.id),
+      el("small", { title: meta.join(" · ") }, meta.join(" · ")),
+      offline && el("small", { class: "option-reason" }, t("离线，暂不可选")),
+      !offline &&
+        b.targets_missing &&
+        el("small", { class: "option-reason" }, t("未配置检测目标，仅可执行不依赖目标的检测项")),
     ),
     el(
       "span",
-      { class: "badge" + (statusTone ? " " + statusTone : "") },
-      status,
+      { class: "option-badges" },
+      b.hidden &&
+        el(
+          "span",
+          { class: "badge info shrink backend-hidden-badge", title: t("已隐藏：仅管理员可见") },
+          el("span", { class: "badge-text" }, t("隐藏")),
+        ),
+      el(
+        "span",
+        { class: "badge" + (statusTone ? " " + statusTone : "") },
+        status,
+      ),
     ),
   );
+}
+
+// Region shortcuts for the quick filter. Each region is a set of name
+// keywords; a tag adds them to the case-insensitive "include" keywords
+// (any of them matches), exactly like the server filter.
+const REGION_TAGS = [
+  ["HK", "香港", ["香港", "HK", "Hong Kong", "HongKong", "🇭🇰"]],
+  ["JP", "日本", ["日本", "JP", "Japan", "东京", "大阪", "Tokyo", "Osaka", "🇯🇵"]],
+  ["SG", "新加坡", ["新加坡", "SG", "Singapore", "狮城", "🇸🇬"]],
+  ["TW", "台湾", ["台湾", "TW", "Taiwan", "台北", "🇹🇼"]],
+  ["US", "美国", ["美国", "USA", "United States", "America", "洛杉矶", "Los Angeles", "🇺🇸"]],
+  ["KR", "韩国", ["韩国", "KR", "Korea", "首尔", "Seoul", "🇰🇷"]],
+  ["GB", "英国", ["英国", "United Kingdom", "London", "伦敦", "🇬🇧"]],
+  ["DE", "德国", ["德国", "Germany", "Frankfurt", "法兰克福", "🇩🇪"]],
+];
+
+const normalizeProtocol = (raw) => {
+  const p = String(raw || "").trim().toLowerCase();
+  return (
+    { shadowsocks: "ss", hy2: "hysteria2", hy: "hysteria", wg: "wireguard" }[p] || p
+  );
+};
+
+// filterRegex compiles a filter regular expression the way the server reads
+// it: a leading (?i) makes it case-insensitive. It returns null when empty
+// and throws on invalid syntax.
+export function filterRegex(pattern) {
+  let s = String(pattern || "").trim();
+  if (!s) return null;
+  let flags = "u";
+  if (s.startsWith("(?i)")) {
+    s = s.slice(4);
+    flags += "i";
+  }
+  try {
+    return new RegExp(s, flags);
+  } catch {
+    return new RegExp(s, flags.replace("u", ""));
+  }
+}
+
+// filterMatches mirrors model.Filter.MatchNode so the workbench can count
+// the nodes a filter keeps without asking the server again.
+export function filterMatches(filter, name, protocol) {
+  const f = filter || {};
+  const wanted = (f.protocols || []).map(normalizeProtocol).filter(Boolean);
+  if (wanted.length && !wanted.includes(normalizeProtocol(protocol))) return false;
+  const lower = String(name || "").toLowerCase();
+  const inc = (f.include || []).map((x) => String(x).trim().toLowerCase()).filter(Boolean);
+  if (inc.length && !inc.some((x) => lower.includes(x))) return false;
+  const incRe = filterRegex(f.include_regex);
+  if (incRe && !incRe.test(String(name || ""))) return false;
+  const exc = (f.exclude || []).map((x) => String(x).trim().toLowerCase()).filter(Boolean);
+  if (exc.some((x) => lower.includes(x))) return false;
+  const excRe = filterRegex(f.exclude_regex);
+  if (excRe && excRe.test(String(name || ""))) return false;
+  return true;
+}
+
+// regionOf names the region shortcuts a node name matches.
+function regionsOf(name) {
+  const lower = String(name || "").toLowerCase();
+  return REGION_TAGS.filter(([, , words]) =>
+    words.some((w) => lower.includes(w.toLowerCase())),
+  ).map(([code]) => code);
 }
 
 function itemCategoryKey(item) {
@@ -319,7 +408,7 @@ function regexError(pattern, label) {
   const s = String(pattern || "").trim();
   if (!s) return "";
   try {
-    new RegExp(s);
+    filterRegex(s);
     return "";
   } catch {
     return t("{0}正则表达式语法无效，请检查后重试。", label);
@@ -382,6 +471,7 @@ function sceneIconFor(id) {
   if (id === "unlock") return "spark";
   if (id === "speed") return "activity";
   if (id === "full") return "layers";
+  if (id === "topology") return "globe";
   return "sliders";
 }
 
@@ -498,13 +588,35 @@ export function launchWorkbench({
   let activeRule = initialRule || null;
 
   const onlineIDs = new Set(onlineBackends.map((b) => b.id));
-  const pickOnline = (ids) => {
-    const valid = (ids || []).filter((id) => onlineIDs.has(id));
-    return valid.length
-      ? valid
-      : catalog.default_backends?.length
-        ? [...catalog.default_backends]
-        : onlineBackends.slice(0, 1).map((b) => b.id);
+  // The administrator caps how many backends one test may use (default 1).
+  const maxBackends = Math.max(1, Math.floor(Number(catalog.max_backends) || 1));
+  // backendAdjustText explains, once, why a rule or the last selection lost
+  // backends (offline, hidden/unknown, or above the cap).
+  let backendAdjustText = "";
+  const fitBackends = (ids) => {
+    const unique = [...new Set((ids || []).filter(Boolean))];
+    const usable = unique.filter((id) => onlineIDs.has(id));
+    const kept = usable.slice(0, maxBackends);
+    return {
+      ids: kept,
+      dropped: unique.length - usable.length,
+      truncated: usable.length - kept.length,
+    };
+  };
+  const pickOnline = (ids, origin = "") => {
+    const fit = fitBackends(ids);
+    const parts = [];
+    if (fit.dropped > 0)
+      parts.push(t("已剔除 {0} 个离线或不可用的后端", fit.dropped));
+    if (fit.truncated > 0)
+      parts.push(
+        t("单次测试最多 {0} 个后端，已截断为 {1} 个", maxBackends, fit.ids.length),
+      );
+    if (parts.length)
+      backendAdjustText = (origin ? origin + t("：") : "") + parts.join(t("；"));
+    if (fit.ids.length) return fit.ids;
+    const fallback = fitBackends(catalog.default_backends).ids;
+    return fallback.length ? fallback : onlineBackends.slice(0, 1).map((b) => b.id);
   };
   const pickEnabledItems = (ids, backendIDs) => {
     const enabled = enabledItemsFor(backendIDs);
@@ -517,6 +629,9 @@ export function launchWorkbench({
 
   const initialBackends = pickOnline(
     initialRule?.backends?.length ? initialRule.backends : prefs.last_backends,
+    initialRule?.backends?.length
+      ? t("方案「{0}」", initialRule.name)
+      : t("上次选择"),
   );
 
   let cfg = {
@@ -647,6 +762,9 @@ export function launchWorkbench({
     if (previewData) {
       renderSummary();
       syncPreviewStale();
+    } else if (initialConfigSnapshot) {
+      // Loaded nodes belong to the previous source: drop the live count.
+      renderSummary();
     }
   };
 
@@ -866,16 +984,29 @@ export function launchWorkbench({
   const excludeInput = input("exclude", "text", "", {
     placeholder: t("关键词，逗号分隔"),
   });
+  // Quick filter: keyword or regular expression, case-insensitive like the
+  // Telegram /test filters. A loaded rule whose regex has no (?i) keeps its
+  // case sensitivity until the field is edited.
   const includeRegexInput = input("include_regex", "text", "", {
     class: "code",
-    placeholder: t("例如：^(香港|日本).*IPLC"),
+    placeholder: t("例如：香港|日本 或 IPLC"),
     spellcheck: "false",
+    autocomplete: "off",
   });
   const excludeRegexInput = input("exclude_regex", "text", "", {
     class: "code",
-    placeholder: t("例如：过期|剩余流量|官网"),
+    placeholder: t("例如：过期|剩余|官网"),
     spellcheck: "false",
+    autocomplete: "off",
   });
+  const regexInsensitive = { include: true, exclude: true };
+  const displayRegex = (v) => String(v || "").replace(/^\(\?i\)/, "");
+  const storedRegex = (box, key) => {
+    const v = box.value.trim();
+    return v ? (regexInsensitive[key] && !v.startsWith("(?i)") ? "(?i)" + v : v) : "";
+  };
+  includeRegexInput.addEventListener("input", () => (regexInsensitive.include = true));
+  excludeRegexInput.addEventListener("input", () => (regexInsensitive.exclude = true));
   const protoWrap = el("div", { class: "proto-chips" });
   const protoInputs = new Map();
   for (const proto of PROTOCOL_CHOICES) {
@@ -1163,12 +1294,19 @@ export function launchWorkbench({
 
   // Build backend checkboxes
   const backendCheckboxes = new Map();
+  const offlineIDs = new Set(allBackends.filter((b) => b.state === "offline").map((b) => b.id));
+  const availableCount = (id) => {
+    const m = catalog.backend_items?.[id];
+    return m ? Object.values(m).filter((v) => v === "available").length : -1;
+  };
   if (allBackends.length) {
     for (const b of allBackends) {
       const opt = backendOption(
         b,
         cfg.backends.includes(b.id),
         catalog.max_concurrency?.[b.id] || 0,
+        "backends",
+        { itemsAvailable: availableCount(b.id) },
       );
       backendCheckboxes.set(b.id, opt.querySelector("input"));
       backendsWrap.append(opt);
@@ -1222,21 +1360,250 @@ export function launchWorkbench({
     }
   }
 
-  // Collapsible sub-folds in customization panes
-  const regexFoldBadge = el("span", { class: "custom-count", hidden: true });
-  const regexFold = el(
+  // Backend selection state: "已选 x / 最多 N", the cap (N > 1 disables the
+  // rest once full; N = 1 replaces the choice) and the one-time adjustment
+  // notice of a rule or the last selection.
+  const backendCountChip = el("span", { class: "chip backend-count", "aria-live": "polite" });
+  const backendLimitNote = el(
+    "small",
+    { class: "muted backend-limit-note" },
+    maxBackends === 1
+      ? t("单次测试使用 1 个后端，点选其他后端即替换当前选择（上限由管理员设置）。")
+      : t("单次测试最多可选 {0} 个后端（上限由管理员设置），选满后其余后端暂不可选。", maxBackends),
+  );
+  const backendNotice = el("div", { class: "backend-adjust", role: "status" });
+  function syncBackendSelectionUI() {
+    const count = cfg.backends.length;
+    backendCountChip.textContent = t("已选 {0} / 最多 {1}", count, maxBackends);
+    backendCountChip.className = "chip backend-count" + (count ? " ok" : " warn");
+    const capped = maxBackends > 1 && count >= maxBackends;
+    for (const [id, cb] of backendCheckboxes) {
+      if (offlineIDs.has(id)) continue;
+      const blocked = capped && !cb.checked;
+      cb.disabled = blocked;
+      const card = cb.closest(".backend-card");
+      if (card) {
+        card.classList.toggle("is-capped", blocked);
+        card.title = blocked ? t("已达单次上限 {0} 个后端", maxBackends) : "";
+      }
+    }
+    if (backendAdjustText) {
+      if (backendNotice.dataset.text !== backendAdjustText) {
+        backendNotice.dataset.text = backendAdjustText;
+        backendNotice.replaceChildren(note(backendAdjustText, "warn"));
+      }
+    } else if (backendNotice.dataset.text) {
+      delete backendNotice.dataset.text;
+      backendNotice.replaceChildren();
+    }
+  }
+
+  // Quick filter (step 1): the nodes of the last preview (before filtering)
+  // let the hit count follow every keystroke and tag click locally. The
+  // server still applies the filter when the test starts.
+  let candidates = null;
+  let candidatesVersion = -1;
+  const currentCandidates = () =>
+    candidates && candidatesVersion === inputVersion ? candidates : null;
+  const quickHitText = el("span", { class: "quick-hit-text" });
+  const quickLoadBtn = btn(
+    t("载入节点"),
+    () => handlePreviewClick(),
+    "secondary btn-sm",
+    "eye",
+  );
+  const quickHitList = el("div", { class: "quick-hit-list" });
+  const quickHit = el(
+    "div",
+    { class: "quick-hit", role: "status", "aria-live": "polite" },
+    icon("filter"),
+    quickHitText,
+    quickLoadBtn,
+  );
+  const regionButtons = new Map();
+  const regionTagsWrap = el("div", {
+    class: "quick-tags",
+    role: "group",
+    "aria-label": t("地区快捷筛选"),
+  });
+  for (const [code, label, words] of REGION_TAGS) {
+    const count = el("small", { class: "quick-tag-count" });
+    const b = el(
+      "button",
+      {
+        type: "button",
+        class: "quick-tag",
+        "aria-pressed": "false",
+        "data-region": code,
+        onclick: () => toggleRegion(words),
+      },
+      el("span", {}, t(label)),
+      count,
+    );
+    regionButtons.set(code, { b, count, words });
+    regionTagsWrap.append(b);
+  }
+  const protoTagsWrap = el("div", {
+    class: "quick-tags",
+    role: "group",
+    "aria-label": t("协议快捷筛选"),
+    hidden: true,
+  });
+  let protoTagsKey = "";
+  const hasWord = (list, w) =>
+    (list || []).some((x) => String(x).trim().toLowerCase() === w.toLowerCase());
+  function toggleRegion(words) {
+    const on = words.every((w) => hasWord(cfg.filter.include, w));
+    const include = (cfg.filter.include || []).filter(
+      (x) => !(on && words.some((w) => w.toLowerCase() === String(x).trim().toLowerCase())),
+    );
+    if (!on) for (const w of words) if (!hasWord(include, w)) include.push(w);
+    cfg.filter = { ...cfg.filter, include };
+    pushConfigToControls();
+  }
+  function toggleQuickProtocol(p) {
+    const list = (cfg.filter.protocols || []).map((x) => String(x).toLowerCase());
+    const protocols = list.includes(p) ? list.filter((x) => x !== p) : [...list, p];
+    cfg.filter = { ...cfg.filter, protocols };
+    pushConfigToControls();
+  }
+  // quickState is the live outcome of the filter on the loaded nodes.
+  function quickState() {
+    for (const [val, label] of [
+      [cfg.filter.include_regex, t("包含")],
+      [cfg.filter.exclude_regex, t("排除")],
+    ]) {
+      const message = regexError(val, label);
+      if (message) return { error: message, cands: currentCandidates(), hits: [] };
+    }
+    const cands = currentCandidates();
+    if (!cands) return { cands: null, hits: [] };
+    return {
+      cands,
+      hits: cands.filter((n) => filterMatches(cfg.filter, n.name, n.protocol)),
+    };
+  }
+  function renderQuickFilter() {
+    const q = quickState();
+    const cands = q.cands;
+    for (const [code, ref] of regionButtons) {
+      const on = ref.words.every((w) => hasWord(cfg.filter.include, w));
+      const n = cands ? cands.filter((c) => regionsOf(c.name).includes(code)).length : null;
+      ref.b.hidden = Boolean(cands) && !n && !on;
+      ref.b.classList.toggle("is-selected", on);
+      ref.b.setAttribute("aria-pressed", String(on));
+      ref.count.textContent = n === null ? "" : String(n);
+    }
+    const protos = cands
+      ? [...new Set(cands.map((c) => normalizeProtocol(c.protocol)).filter(Boolean))].sort()
+      : [];
+    const chosen = (cfg.filter.protocols || []).map(normalizeProtocol);
+    const key = protos.join(",") + "|" + chosen.join(",");
+    if (key !== protoTagsKey) {
+      protoTagsKey = key;
+      protoTagsWrap.hidden = protos.length < 2 && !chosen.length;
+      protoTagsWrap.replaceChildren(
+        ...protos.map((p) => {
+          const on = chosen.includes(p);
+          return el(
+            "button",
+            {
+              type: "button",
+              class: "quick-tag" + (on ? " is-selected" : ""),
+              "aria-pressed": String(on),
+              onclick: () => toggleQuickProtocol(p),
+            },
+            p.toUpperCase(),
+          );
+        }),
+      );
+    }
+    quickLoadBtn.hidden = Boolean(cands);
+    quickHit.classList.toggle("bad", Boolean(q.error) || (cands && !q.hits.length));
+    if (q.error) {
+      quickHitText.textContent = q.error;
+    } else if (cands) {
+      quickHitText.textContent = t("命中 {0} / 共 {1} 个节点", q.hits.length, cands.length);
+    } else {
+      quickHitText.textContent = t("载入节点后可实时查看命中数");
+    }
+    const listKey = cands ? q.hits.map((n) => n.instance_id || n.name).join("\n") : "";
+    if (quickHitList.dataset.key !== listKey) {
+      quickHitList.dataset.key = listKey;
+      quickHitList.replaceChildren(
+        cands && q.hits.length > 0
+          ? el(
+              "details",
+              { class: "fold-card" },
+              el("summary", {}, t("命中节点") + " · " + q.hits.length),
+              el(
+                "ul",
+                { class: "node-list" },
+                q.hits.slice(0, 300).map((n) =>
+                  el(
+                    "li",
+                    {},
+                    el("span", { title: n.name }, n.name),
+                    n.protocol && el("span", { class: "chip" }, n.protocol),
+                  ),
+                ),
+              ),
+            )
+          : "",
+      );
+    }
+  }
+
+  const advancedFilterFold = el(
     "details",
-    {
-      class: "fold-card",
-      open: Boolean(cfg.filter.include_regex || cfg.filter.exclude_regex) ? "open" : null,
-    },
-    el("summary", {}, t("高级正则筛选"), regexFoldBadge),
+    { class: "fold-card" },
+    el("summary", {}, t("更多筛选条件")),
     el(
       "div",
       { class: "field-grid" },
-      field(t("包含正则（可选）"), includeRegexInput),
-      field(t("排除正则（可选）"), excludeRegexInput),
+      field(t("名称包含"), includeInput, t("关键词，逗号分隔，命中任一即保留")),
+      field(t("名称排除"), excludeInput),
     ),
+    el(
+      "div",
+      { class: "flow" },
+      el("small", { class: "muted" }, t("按协议筛选（不选则全部参与）")),
+      protoWrap,
+    ),
+  );
+  const quickFilterBox = el(
+    "div",
+    { class: "quick-filter" },
+    el(
+      "div",
+      { class: "launch-section-head" },
+      el("h3", {}, icon("filter"), t("快速筛选")),
+      btn(
+        t("重置筛选"),
+        () => {
+          cfg.filter = {
+            include: [],
+            exclude: [],
+            include_regex: "",
+            exclude_regex: "",
+            protocols: [],
+          };
+          pushConfigToControls();
+        },
+        "ghost btn-sm",
+      ),
+    ),
+    el(
+      "div",
+      { class: "field-grid" },
+      field(t("包含（关键字或正则）"), includeRegexInput),
+      field(t("排除（关键字或正则）"), excludeRegexInput),
+    ),
+    regionTagsWrap,
+    protoTagsWrap,
+    quickHit,
+    quickHitList,
+    advancedFilterFold,
   );
 
   const advParamsBadge = el("span", { class: "custom-count", hidden: true });
@@ -1267,8 +1634,6 @@ export function launchWorkbench({
   // Customization tab count badges (populated in renderSummary)
   const tabCounts = {
     items: el("span", { class: "custom-count" }),
-    backends: el("span", { class: "custom-count" }),
-    filter: el("span", { class: "custom-count" }),
     params: el("span", { class: "custom-count" }),
   };
 
@@ -1304,15 +1669,20 @@ export function launchWorkbench({
     renderItemsSection();
     for (const [id, cb] of itemCheckboxes) cb.checked = cfg.items.includes(id);
     for (const [id, cb] of backendCheckboxes) {
-      if (!cb.disabled) cb.checked = cfg.backends.includes(id);
+      if (!offlineIDs.has(id)) cb.checked = cfg.backends.includes(id);
     }
     if (cfg.items.length) fieldError(itemsWrap, "");
     if (cfg.backends.length) fieldError(backendsWrap, "");
     includeInput.value = (cfg.filter.include || []).join(", ");
     excludeInput.value = (cfg.filter.exclude || []).join(", ");
-    includeRegexInput.value = cfg.filter.include_regex || "";
-    excludeRegexInput.value = cfg.filter.exclude_regex || "";
-    if (cfg.filter.include_regex || cfg.filter.exclude_regex) regexFold.open = true;
+    regexInsensitive.include =
+      !cfg.filter.include_regex || cfg.filter.include_regex.startsWith("(?i)");
+    regexInsensitive.exclude =
+      !cfg.filter.exclude_regex || cfg.filter.exclude_regex.startsWith("(?i)");
+    includeRegexInput.value = displayRegex(cfg.filter.include_regex);
+    excludeRegexInput.value = displayRegex(cfg.filter.exclude_regex);
+    if ((cfg.filter.include || []).length || (cfg.filter.exclude || []).length)
+      advancedFilterFold.open = true;
     const protoSet = new Set((cfg.filter.protocols || []).map((p) => p.toLowerCase()));
     for (const [p, cb] of protoInputs) cb.checked = protoSet.has(p);
     concurrencyInput.value = cfg.params.concurrency > 0 ? String(cfg.params.concurrency) : "";
@@ -1349,15 +1719,15 @@ export function launchWorkbench({
       .filter(([, cb]) => cb.checked)
       .map(([id]) => id);
     cfg.backends = [...backendCheckboxes.entries()]
-      .filter(([, cb]) => cb.checked && !cb.disabled)
+      .filter(([id, cb]) => cb.checked && !offlineIDs.has(id))
       .map(([id]) => id);
     if (cfg.items.length) fieldError(itemsWrap, "");
     if (cfg.backends.length) fieldError(backendsWrap, "");
     cfg.filter = {
       include: split(includeInput.value),
       exclude: split(excludeInput.value),
-      include_regex: includeRegexInput.value.trim(),
-      exclude_regex: excludeRegexInput.value.trim(),
+      include_regex: storedRegex(includeRegexInput, "include"),
+      exclude_regex: storedRegex(excludeRegexInput, "exclude"),
       protocols: [...protoInputs.entries()]
         .filter(([, cb]) => cb.checked)
         .map(([p]) => p),
@@ -1415,9 +1785,25 @@ export function launchWorkbench({
     syncRuleMeta();
     syncConfigFromControls({ refreshPresets: true });
   });
-  backendsWrap.addEventListener("change", () => {
+  backendsWrap.addEventListener("change", (e) => {
+    const picked = e.target;
+    if (picked?.name === "backends" && picked.checked) {
+      const chosen = [...backendCheckboxes.entries()].filter(
+        ([id, cb]) => cb.checked && !offlineIDs.has(id),
+      );
+      if (chosen.length > maxBackends) {
+        if (maxBackends === 1) {
+          // Single choice: the new backend replaces the previous one.
+          for (const [, cb] of chosen) if (cb !== picked) cb.checked = false;
+        } else {
+          picked.checked = false;
+          show(t("单次测试最多可选 {0} 个后端（上限由管理员设置）。", maxBackends), "warn");
+        }
+      }
+    }
+    backendAdjustText = "";
     const nextBackends = [...backendCheckboxes.entries()]
-      .filter(([, cb]) => cb.checked && !cb.disabled)
+      .filter(([id, cb]) => cb.checked && !offlineIDs.has(id))
       .map(([id]) => id);
     cfg.backends = nextBackends;
     renderItemsSection();
@@ -1439,7 +1825,10 @@ export function launchWorkbench({
   function applySavedRule(r) {
     activePresetKey = "rule:" + r.id;
     activeRule = r;
-    if (r.backends?.length) cfg.backends = pickOnline(r.backends);
+    backendAdjustText = "";
+    if (r.backends?.length) cfg.backends = pickOnline(r.backends, t("方案「{0}」", r.name));
+    const adjusted = backendAdjustText;
+    if (adjusted) queueMicrotask(() => show(adjusted, "warn"));
     renderItemsSection();
     if (r.items?.length) cfg.items = pickEnabledItems(r.items, cfg.backends);
     cfg.filter = {
@@ -1619,6 +2008,51 @@ export function launchWorkbench({
     presetStrip.replaceChildren(...sections);
   }
 
+  // launchBlockers lists what keeps the test from starting; Start stays
+  // disabled and the summary says why until each is fixed. A missing source
+  // is reported on the field when Start is pressed.
+  let launchButtons = [];
+  let launchBusy = false;
+  const blockersHost = el("div", {
+    class: "launch-blockers",
+    id: "launch-blockers-" + Math.random().toString(36).slice(2, 8),
+    role: "status",
+    "aria-live": "polite",
+    hidden: true,
+  });
+  function launchBlockers() {
+    const out = [];
+    if (!onlineBackends.length) out.push(t("暂无在线的执行后端"));
+    else if (!cfg.backends.length) out.push(t("未选择执行后端：请在「执行后端」中选择后端"));
+    if (!cfg.items.length) out.push(t("未选择检测项目：请选择场景或勾选检测项目"));
+    const quick = quickState();
+    if (quick.error) out.push(quick.error);
+    else if (quick.cands && !quick.hits.length)
+      out.push(t("筛选后没有命中节点：请调整包含或排除条件"));
+    return out;
+  }
+  function renderBlockers(blockers) {
+    const key = blockers.join("\n");
+    if (blockersHost.dataset.key !== key) {
+      blockersHost.dataset.key = key;
+      blockersHost.hidden = !blockers.length;
+      blockersHost.replaceChildren(
+        ...(blockers.length
+          ? [
+              el("strong", {}, icon("alert"), t("暂不能开始测试")),
+              el("ul", {}, blockers.map((b) => el("li", {}, b))),
+            ]
+          : []),
+      );
+    }
+    for (const b of launchButtons) {
+      if (launchBusy) continue;
+      b.disabled = blockers.length > 0;
+      if (blockers.length) b.setAttribute("aria-describedby", blockersHost.id);
+      else b.removeAttribute("aria-describedby");
+    }
+  }
+
   function renderSummary() {
     itemCountOut.textContent = t("已选 {0} 项", cfg.items.length);
     const regexCount =
@@ -1643,14 +2077,11 @@ export function launchWorkbench({
       (hasUpload && cfg.params.upload_seconds > 0 ? 1 : 0);
 
     tabCounts.items.textContent = String(cfg.items.length);
-    tabCounts.backends.textContent = `${cfg.backends.length}/${onlineBackends.length}`;
-    tabCounts.filter.textContent = String(filterCount);
-    tabCounts.filter.hidden = filterCount === 0;
     tabCounts.params.textContent = String(paramModCount);
     tabCounts.params.hidden = paramModCount === 0;
+    syncBackendSelectionUI();
+    renderQuickFilter();
 
-    regexFoldBadge.textContent = String(regexCount);
-    regexFoldBadge.hidden = regexCount === 0;
     advParamsBadge.textContent = String(advParamCount);
     advParamsBadge.hidden = advParamCount === 0;
 
@@ -1669,7 +2100,9 @@ export function launchWorkbench({
     sceneStatusChip.textContent = activeSceneName;
     sceneStatusChip.className = "chip" + (activeRule ? " info" : "");
 
-    const ready = cfg.backends.length > 0 && cfg.items.length > 0;
+    const blockers = launchBlockers();
+    renderBlockers(blockers);
+    const ready = blockers.length === 0;
     const freshPreview = previewData && previewKey === configKey();
     summaryStatusChip.textContent = !onlineBackends.length
       ? t("无在线后端")
@@ -1689,7 +2122,8 @@ export function launchWorkbench({
           : "ok");
 
     summarySceneVal.textContent = activeSceneName;
-    summaryBackendsVal.textContent = backendText;
+    summaryBackendsVal.textContent =
+      backendText + " · " + t("已选 {0} / 最多 {1}", cfg.backends.length, maxBackends);
     summaryItemsVal.textContent = t("{0} 项检测", cfg.items.length);
 
     if (filterCount === 0) {
@@ -1703,6 +2137,10 @@ export function launchWorkbench({
         fParts.push(cfg.filter.protocols.map((p) => p.toUpperCase()).join("/"));
       summaryFilterVal.textContent = fParts.join(" · ");
     }
+    const quick = quickState();
+    if (quick.cands && !quick.error)
+      summaryFilterVal.textContent +=
+        " · " + t("命中 {0} / 共 {1}", quick.hits.length, quick.cands.length);
 
     const pParts = [sortLabel(cfg.params.sort_by)];
     if (cfg.params.concurrency > 0) pParts.push(t("并发 {0}", cfg.params.concurrency));
@@ -1730,9 +2168,12 @@ export function launchWorkbench({
       ? t("{0} 个命中节点", previewData.filtered || 0)
       : "";
 
-    mobileBarSummary.textContent = freshPreview
-      ? t("{0} 个命中节点 · {1} 项检测", previewData.filtered || 0, cfg.items.length)
-      : t("{0} 项检测 · {1}", cfg.items.length, backendText);
+    mobileBarSummary.textContent = blockers.length
+      ? blockers[0]
+      : freshPreview
+        ? t("{0} 个命中节点 · {1} 项检测", previewData.filtered || 0, cfg.items.length)
+        : t("{0} 项检测 · {1}", cfg.items.length, backendText);
+    mobileBarSummary.classList.toggle("is-blocked", blockers.length > 0);
 
     if (isHome) {
       homeSummaryChips.replaceChildren(
@@ -2078,9 +2519,10 @@ export function launchWorkbench({
   );
 
   const offlineCount = allBackends.filter((b) => b.state === "offline").length;
-  const paneBackends = el(
+  // Step 3: execution backends are always on screen.
+  const backendsBody = el(
     "div",
-    { class: "custom-pane", role: "tabpanel", id: "wb-pane-backends", hidden: true },
+    { class: "flow" },
     el(
       "div",
       { class: "launch-section-head" },
@@ -2094,44 +2536,9 @@ export function launchWorkbench({
         !state.group &&
         link(t("管理后端"), "admin/backends", "chip-link"),
     ),
+    backendLimitNote,
+    backendNotice,
     backendsWrap,
-  );
-
-  const paneFilter = el(
-    "div",
-    { class: "custom-pane", role: "tabpanel", id: "wb-pane-filter", hidden: true },
-    el(
-      "div",
-      { class: "launch-section-head" },
-      el("span", { class: "muted" }, t("按名称关键词、协议或正则缩小测试范围")),
-      btn(
-        t("重置筛选"),
-        () => {
-          cfg.filter = {
-            include: [],
-            exclude: [],
-            include_regex: "",
-            exclude_regex: "",
-            protocols: [],
-          };
-          pushConfigToControls();
-        },
-        "ghost btn-sm",
-      ),
-    ),
-    el(
-      "div",
-      { class: "field-grid" },
-      field(t("名称包含"), includeInput),
-      field(t("名称排除"), excludeInput),
-    ),
-    el(
-      "div",
-      { class: "flow" },
-      el("small", { class: "muted" }, t("按协议筛选（不选则全部参与）")),
-      protoWrap,
-    ),
-    regexFold,
   );
 
   const paneParams = el(
@@ -2149,14 +2556,10 @@ export function launchWorkbench({
 
   const customPanes = {
     items: paneItems,
-    backends: paneBackends,
-    filter: paneFilter,
     params: paneParams,
   };
   const customTabDefs = [
     ["items", "check", t("检测项目")],
-    ["backends", "server", t("执行后端")],
-    ["filter", "filter", t("节点筛选")],
     ["params", "sliders", t("参数与排序")],
   ];
   const customTabButtons = new Map();
@@ -2196,8 +2599,6 @@ export function launchWorkbench({
     "div",
     { class: "flow", hidden: true },
     paneItems,
-    paneBackends,
-    paneFilter,
     paneParams,
   );
   const toggleCustomBtn = el(
@@ -2413,7 +2814,7 @@ export function launchWorkbench({
           btn(
             t("切换至在线后端"),
             async () => {
-              cfg.backends = onlineBackends.map((b) => b.id);
+              cfg.backends = fitBackends(onlineBackends.map((b) => b.id)).ids;
               pushConfigToControls();
               await runDirectLaunch();
             },
@@ -2778,8 +3179,13 @@ export function launchWorkbench({
         : {}),
     };
     const key = configKey();
+    const version = inputVersion;
     const p = await post("/v1/preview", payload);
     if (!root.isConnected || signal?.aborted) return;
+    // Nodes before filtering drive the live quick-filter count until the
+    // source changes.
+    candidates = Array.isArray(p.candidates) ? p.candidates : p.nodes || [];
+    candidatesVersion = version;
     renderPreviewDrawer(p, key);
   }
 
@@ -2806,7 +3212,10 @@ export function launchWorkbench({
     t("开始测试"),
   );
 
+  launchButtons = [startBtn, mobileStartBtn];
+
   function setLaunchBusy(busy) {
+    launchBusy = busy;
     for (const b of [startBtn, mobileStartBtn]) {
       if (!b.isConnected) continue;
       if (busy) {
@@ -2814,9 +3223,9 @@ export function launchWorkbench({
         b.setAttribute("aria-busy", "true");
       } else {
         b.removeAttribute("aria-busy");
-        b.disabled = !onlineBackends.length;
       }
     }
+    if (!busy) renderBlockers(launchBlockers());
   }
 
   function isFilterEmpty(f) {
@@ -2986,6 +3395,7 @@ export function launchWorkbench({
         ),
         !onlineBackends.length && offlineNote(),
         diagHost,
+        onlineBackends.length > 0 && blockersHost,
         el(
           "div",
           { class: "home-quick-actions" },
@@ -3005,20 +3415,27 @@ export function launchWorkbench({
     return root;
   }
 
-  // Full #new and #rule/{id} dual-column workbench
-  const stepSourceCard = el(
-    "section",
-    { class: "workbench-card" },
+  // Full #new and #rule/{id} workbench: 1 source & quick filter, 2 what to
+  // test, 3 where to run it, then the always-visible confirmation summary.
+  const stepHead = (num, title, ...end) =>
     el(
       "div",
       { class: "workbench-step-head" },
       el(
         "div",
         { class: "workbench-step-title" },
-        el("span", { class: "workbench-step-num", "aria-hidden": "true" }, "1"),
-        el("h2", {}, t("节点来源")),
-        headerRuleChip,
+        el("span", { class: "workbench-step-num", "aria-hidden": "true" }, num),
+        el("h2", {}, title),
+        num === "1" && headerRuleChip,
       ),
+      ...end,
+    );
+  const stepSourceCard = el(
+    "section",
+    { class: "workbench-card workbench-step-source" },
+    stepHead(
+      "1",
+      t("来源与快速筛选"),
       el(
         "div",
         { class: "segmented", role: "group", "aria-label": t("输入方式") },
@@ -3034,48 +3451,31 @@ export function launchWorkbench({
       addressField,
       fileArea,
     ),
-    !onlineBackends.length && offlineNote(),
+    quickFilterBox,
   );
 
-  const stepSceneCard =
-    baseQuickPresets.length + savedRules.length > 0 &&
-    el(
-      "section",
-      { class: "workbench-card" },
-      el(
-        "div",
-        { class: "workbench-step-head" },
-        el(
-          "div",
-          { class: "workbench-step-title" },
-          el("span", { class: "workbench-step-num", "aria-hidden": "true" }, "2"),
-          el("h2", {}, t("测试场景")),
-        ),
-        sceneStatusChip,
-      ),
-      presetStrip,
-    );
-
-  const stepCustomCard = el(
+  const hasScenes = baseQuickPresets.length + savedRules.length > 0;
+  const stepItemsCard = el(
     "section",
-    { class: "workbench-card" },
+    { class: "workbench-card workbench-step-items" },
+    stepHead("2", t("检测内容"), sceneStatusChip),
+    hasScenes && presetStrip,
     el(
       "div",
-      { class: "workbench-step-head" },
-      el(
-        "div",
-        { class: "workbench-step-title" },
-        el(
-          "span",
-          { class: "workbench-step-num", "aria-hidden": "true" },
-          stepSceneCard ? "3" : "2",
-        ),
-        el("h2", {}, t("自定义微调")),
-      ),
+      { class: "workbench-custom-head" },
+      el("span", { class: "muted" }, t("按需微调检测项目、参数与报告排序")),
       toggleCustomBtn,
     ),
     customTabsBar,
     customBodyHost,
+  );
+
+  const stepBackendsCard = el(
+    "section",
+    { class: "workbench-card workbench-step-backends" },
+    stepHead("3", t("执行后端"), backendCountChip),
+    !onlineBackends.length && offlineNote(),
+    backendsBody,
   );
 
   const summaryCard = el(
@@ -3084,7 +3484,7 @@ export function launchWorkbench({
     el(
       "div",
       { class: "workbench-summary-head" },
-      el("h2", {}, icon("zap", "icon section-icon"), t("配置摘要")),
+      el("h2", {}, icon("zap", "icon section-icon"), t("确认并开始")),
       summaryStatusChip,
     ),
     el(
@@ -3112,6 +3512,7 @@ export function launchWorkbench({
     el(
       "div",
       { class: "summary-actions" },
+      blockersHost,
       startBtn,
       el("div", { class: "summary-secondary-row" }, previewBtn),
       saveRuleTriggerBtn,
@@ -3134,7 +3535,11 @@ export function launchWorkbench({
       el(
         "div",
         { class: "workbench-main" },
-        ...[stepSourceCard, stepSceneCard, diagHost, previewHost, stepCustomCard].filter(Boolean),
+        stepSourceCard,
+        diagHost,
+        previewHost,
+        stepItemsCard,
+        stepBackendsCard,
       ),
       el("aside", { class: "workbench-aside" }, summaryCard),
     ),

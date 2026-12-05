@@ -151,10 +151,12 @@ async function verifyAgentOnboarding(page) {
   const blocks = page.locator(".agent-result pre");
   const docker = await blocks.nth(0).innerText();
   const shell = await blocks.nth(1).innerText();
-  const image = "ghcr.io/sakullla/shione:latest";
+  // The commands use the lightweight agent image the server issued.
+  const image = "ghcr.io/sakullla/shione-agent:latest";
+  assert.equal(issued.commands.image, image);
   assert.equal(
     docker,
-    `docker run --rm -v shione-agent:/var/lib/shione ${image} agent enroll --server 'https://shione.example/base' --code '${issued.code}' && docker run -d --name shione-agent --init --restart unless-stopped -v shione-agent:/var/lib/shione ${image} agent run`,
+    `docker run --rm -v shione-agent:/var/lib/shione ${image} enroll --server 'https://shione.example/base' --code '${issued.code}' && docker run -d --name shione-agent --init --restart unless-stopped -v shione-agent:/var/lib/shione ${image}`,
   );
   assert.equal(
     shell,
@@ -187,6 +189,40 @@ async function verifyAgentOnboarding(page) {
   await row.getByText("反向", { exact: true }).waitFor();
   await row.getByText(/尚未连接 · 版本 v9\.9\.9 · linux\/arm64/).waitFor();
   await row.getByText("离线", { exact: true }).waitFor();
+  // Enrolled without the lightweight build header: a main-program agent,
+  // flagged with its migration commands (no new code needed).
+  await row.getByText("建议迁移").waitFor();
+  await row.locator(".agent-migration summary").click();
+  const migration = await row.locator(".agent-migration pre").allInnerTexts();
+  assert.equal(migration.length, 2);
+  assert.match(migration[0], /^docker pull ghcr\.io\/sakullla\/shione-agent:\S+ && docker rm -f shione-agent && docker run -d /);
+  assert.doesNotMatch(migration[0], /--code/);
+  assert.match(migration[1], /install\/agent\.sh' \| sudo sh -s --$/);
+  await row.locator(".agent-migration summary").click();
+  // Hiding a backend marks the row and reaches the API; unhiding clears it.
+  const hideSaved = page.waitForResponse(
+    (r) => r.url().endsWith("/v1/admin/backends") && r.request().method() === "POST",
+  );
+  await row.getByRole("button", { name: "隐藏", exact: true }).click();
+  assert.equal((await hideSaved).status(), 200);
+  await row.locator(".backend-hidden-badge").filter({ hasText: "已隐藏" }).waitFor();
+  const hiddenView = (await (await page.request.get(base + "/v1/admin/backends")).json()).backends.find(
+    (b) => b.id === backendID,
+  );
+  assert.equal(hiddenView.hidden, true);
+  assert.equal(hiddenView.name, "家里的执行机");
+  if (process.env.TIDEECHO_SCREENSHOT_DIR)
+    await page.screenshot({
+      path: path.join(process.env.TIDEECHO_SCREENSHOT_DIR, "admin-agent-hidden.png"),
+      fullPage: true,
+    });
+  await row.getByRole("button", { name: "取消隐藏" }).click();
+  await row.locator(".backend-hidden-badge").waitFor({ state: "detached" });
+  assert.equal(
+    (await (await page.request.get(base + "/v1/admin/backends")).json()).backends.find((b) => b.id === backendID)
+      .hidden || false,
+    false,
+  );
   if (process.env.TIDEECHO_SCREENSHOT_DIR)
     await page.screenshot({
       path: path.join(process.env.TIDEECHO_SCREENSHOT_DIR, "admin-agent-row.png"),
@@ -517,7 +553,8 @@ async function verifyWorkbench(page) {
   assert.equal(await itemCount(), before - 1);
   await firstItem.check();
   assert.equal(await itemCount(), before);
-  await root.getByRole("tab", { name: /执行后端/ }).click();
+  // Backends are step 3, always on screen (N = 2 here).
+  await root.locator(".backend-count").filter({ hasText: /最多 2/ }).waitFor();
   const remote = page.getByLabel(/未公布目录的远端/);
   const remoteWas = await remote.isChecked();
   await remote.setChecked(!remoteWas);
@@ -560,6 +597,7 @@ async function verifyWorkbench(page) {
   assert.equal(created, 0);
   assert.equal(await page.locator("#notice").isVisible(), false);
   assert.equal(await root.locator(".diag-card").count(), 0);
+  await verifyQuickFilter(page);
   // On desktop the sticky aside keeps Start reachable while scrolled; on mobile
   // the sticky bottom bar keeps Start visible above the bottom nav.
   const size = page.viewportSize();
@@ -568,11 +606,265 @@ async function verifyWorkbench(page) {
     { width: 390, height: 844 },
   ]) {
     await page.setViewportSize(viewport);
-    for (const heading of ["测试场景", "自定义微调"])
+    for (const heading of ["检测内容", "执行后端"])
       await verifyStartReachable(page, heading, viewport);
     await verifyInjectedToast(page, viewport);
   }
   await page.setViewportSize(size);
+}
+// Quick filter (step 1): after the nodes are loaded once, the include field
+// and the region tags change the hit count at once; a filter that keeps no
+// node blocks Start with a reason.
+async function verifyQuickFilter(page) {
+  const root = page.locator(".workbench-root");
+  const start = root.locator(".workbench-summary-card button[data-main]");
+  const hit = root.locator(".quick-hit");
+  await page
+    .getByLabel("订阅或节点配置")
+    .fill(
+      [
+        "proxies:",
+        "  - {name: \"Hong Kong 01\", type: socks5, server: 127.0.0.1, port: 1}",
+        "  - {name: \"日本 东京 02\", type: socks5, server: 127.0.0.1, port: 1}",
+        "  - {name: \"JP Osaka 03\", type: socks5, server: 127.0.0.1, port: 1}",
+        "  - {name: \"US 洛杉矶 04 过期\", type: socks5, server: 127.0.0.1, port: 1}",
+      ].join("\n"),
+    );
+  await hit.filter({ hasText: "载入节点后可实时查看命中数" }).waitFor();
+  const loaded = page.waitForResponse(
+    (r) => r.request().method() === "POST" && r.url().endsWith("/v1/preview"),
+  );
+  await hit.getByRole("button", { name: "载入节点" }).click();
+  const preview = await (await loaded).json();
+  assert.equal(preview.candidates.length, 4);
+  await hit.filter({ hasText: "命中 4 / 共 4 个节点" }).waitFor();
+  // Typing narrows the count without another request.
+  let requests = 0;
+  const count = (r) => {
+    if (r.url().includes("/v1/preview")) requests++;
+  };
+  page.on("request", count);
+  const include = page.getByLabel("包含（关键字或正则）");
+  await include.fill("Hong Kong");
+  await hit.filter({ hasText: "命中 1 / 共 4 个节点" }).waitFor();
+  await include.fill("");
+  await hit.filter({ hasText: "命中 4 / 共 4 个节点" }).waitFor();
+  // Region tags come from the node names and combine with the keywords.
+  const japan = root.locator(".quick-tag[data-region=JP]");
+  assert.equal((await japan.innerText()).replace(/\s+/g, " ").trim(), "日本 2");
+  assert.equal(await root.locator(".quick-tag[data-region=KR]").isVisible(), false);
+  await japan.click();
+  assert.equal(await japan.getAttribute("aria-pressed"), "true");
+  await hit.filter({ hasText: "命中 2 / 共 4 个节点" }).waitFor();
+  await page.getByLabel("排除（关键字或正则）").fill("osaka");
+  await hit.filter({ hasText: "命中 1 / 共 4 个节点" }).waitFor();
+  await hit.getByText("命中 1 / 共 4 个节点").waitFor();
+  await root.locator(".quick-hit-list summary").click();
+  assert.deepEqual(
+    (await root.locator(".quick-hit-list li > span:first-child").allInnerTexts()).map((x) => x.trim()),
+    ["日本 东京 02"],
+  );
+  // Nothing left: Start is disabled and says why.
+  await include.fill("no-such-node");
+  await hit.filter({ hasText: "命中 0 / 共 4 个节点" }).waitFor();
+  assert(await start.isDisabled());
+  await root.locator(".launch-blockers").filter({ hasText: "筛选后没有命中节点" }).waitFor();
+  // An invalid expression is reported in place.
+  await include.fill("(");
+  await root.locator(".launch-blockers").filter({ hasText: "正则表达式语法无效" }).waitFor();
+  assert(await start.isDisabled());
+  await root.getByRole("button", { name: "重置筛选" }).click();
+  await hit.filter({ hasText: "命中 4 / 共 4 个节点" }).waitFor();
+  assert.equal(await japan.getAttribute("aria-pressed"), "false");
+  assert(await start.isEnabled());
+  page.off("request", count);
+  assert.equal(requests, 0);
+  // A new source drops the loaded nodes.
+  await page.getByRole("button", { name: "关闭预览" }).click();
+  await page.getByLabel("订阅或节点配置").fill("");
+  await hit.filter({ hasText: "载入节点后可实时查看命中数" }).waitFor();
+}
+// Backend selection with the default limit N = 1: picking a backend replaces
+// the previous one, an empty selection or no checks disable Start with the
+// reason, and a rule with more backends than allowed is cut down with a note.
+async function verifyBackendLimitSingle(page) {
+  const base = process.argv[2];
+  await page.goto(base + "/#new");
+  await page.getByRole("heading", { name: "新建测试" }).waitFor();
+  const root = page.locator(".workbench-root");
+  const start = root.locator(".workbench-summary-card button[data-main]");
+  const blockers = root.locator(".workbench-summary-card .launch-blockers");
+  await root.getByRole("heading", { name: "来源与快速筛选" }).waitFor();
+  await root.getByRole("heading", { name: "检测内容" }).waitFor();
+  await root.getByRole("heading", { name: "执行后端" }).waitFor();
+  await root.locator(".backend-count").filter({ hasText: "已选 1 / 最多 1" }).waitFor();
+  await root.locator(".backend-limit-note").filter({ hasText: "点选其他后端即替换" }).waitFor();
+  const local = root.locator('input[name="backends"][value="local-fixture"]');
+  const remote = root.locator('input[name="backends"][value="z-remote-fixture"]');
+  const checked = () => root.locator('input[name="backends"]:checked').count();
+  assert.equal(await checked(), 1);
+  // Each backend card names its type, state and what it can run.
+  const card = root.locator(".backend-card").filter({ hasText: "受控执行点" });
+  assert.match(await card.innerText(), /本机/);
+  assert.match(await card.innerText(), /在线/);
+  await remote.check();
+  assert.equal(await local.isChecked(), false);
+  assert.equal(await checked(), 1);
+  await local.check();
+  assert.equal(await remote.isChecked(), false);
+  assert.equal(await checked(), 1);
+  assert.equal(await remote.isDisabled(), false);
+  // No backend: Start is disabled and says why; picking one restores it.
+  await local.uncheck();
+  assert(await start.isDisabled());
+  await blockers.filter({ hasText: "未选择执行后端" }).waitFor();
+  await root.locator(".backend-count").filter({ hasText: "已选 0 / 最多 1" }).waitFor();
+  await local.check();
+  assert(await start.isEnabled());
+  assert.equal(await blockers.isVisible(), false);
+  // No check items: the same.
+  await root.getByRole("tab", { name: /检测项目/ }).click();
+  const items = await root.locator('input[name="items"]:checked').evaluateAll((n) => n.map((x) => x.value));
+  assert(items.length > 0);
+  await root.locator("#wb-pane-items").getByRole("button", { name: "清空", exact: true }).first().click();
+  assert(await start.isDisabled());
+  await blockers.filter({ hasText: "未选择检测项目" }).waitFor();
+  for (const id of items) await root.locator(`input[name="items"][value="${id}"]`).check();
+  assert(await start.isEnabled());
+  if (process.env.TIDEECHO_SCREENSHOT_DIR)
+    await page.screenshot({
+      path: path.join(process.env.TIDEECHO_SCREENSHOT_DIR, "new-backends-n1.png"),
+      fullPage: true,
+    });
+  // A saved rule with three backends is cut to the limit with a note.
+  await page.evaluate(async () => (await import("/assets/ui.js")).clearUnsaved(document.body));
+  const pattern = /\/v1\/catalog(\?|$)/;
+  await page.route(pattern, async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.rules = [
+      ...(json.rules || []),
+      {
+        id: "rule-three-backends",
+        name: "三后端旧规则",
+        owner_id: "someone-else",
+        items: ["latency.tcp"],
+        backends: ["local-fixture", "z-remote-fixture", "gone-backend"],
+        filter: {},
+        params: {},
+      },
+    ];
+    await route.fulfill({ response, json });
+  });
+  await page.reload();
+  await page.getByRole("heading", { name: "新建测试" }).waitFor();
+  await root.locator(".scene-card").filter({ hasText: "三后端旧规则" }).click();
+  await root
+    .locator(".backend-adjust")
+    .filter({ hasText: "已剔除 1 个离线或不可用的后端" })
+    .filter({ hasText: "单次测试最多 1 个后端，已截断为 1 个" })
+    .waitFor();
+  await page.locator("#notice").filter({ hasText: "三后端旧规则" }).waitFor();
+  assert.equal(await checked(), 1);
+  assert(await local.isChecked());
+  await page.unroute(pattern);
+  while (await page.locator("#notice .toast-close").count())
+    await page.locator("#notice .toast-close").first().click();
+  await page.evaluate(async () => (await import("/assets/ui.js")).clearUnsaved(document.body));
+}
+// The administrator raises N on the Testing page: invalid values stay on the
+// page with a field error, a valid one is saved and the workbench follows.
+async function verifyMaxBackendsSetting(page, n) {
+  const base = process.argv[2];
+  await page.goto(base + "/#admin/testing/targets");
+  const field = page.getByLabel("单次测试最多后端数");
+  await field.waitFor();
+  assert.equal(await field.inputValue(), "1");
+  let puts = 0;
+  const count = (r) => {
+    if (r.method() === "PUT" && r.url().endsWith("/v1/admin/settings/task")) puts++;
+  };
+  page.on("request", count);
+  await field.fill("0");
+  await page.getByRole("button", { name: "保存上限" }).click();
+  await page.locator(".field-error").filter({ hasText: "请输入不小于 1 的整数" }).waitFor();
+  assert.equal(await field.getAttribute("aria-invalid"), "true");
+  page.off("request", count);
+  assert.equal(puts, 0);
+  // The server refuses 0 as well.
+  const refused = await page.evaluate(async () => {
+    const { put } = await import("/assets/ui.js");
+    try {
+      await put("/v1/admin/settings/task", { max_backends: 0 });
+      return "";
+    } catch (e) {
+      return e.message;
+    }
+  });
+  assert(refused, "max_backends 0 must be refused");
+  const saved = page.waitForResponse(
+    (r) => r.url().endsWith("/v1/admin/settings/task") && r.request().method() === "PUT",
+  );
+  await field.fill(String(n));
+  await page.getByRole("button", { name: "保存上限" }).click();
+  assert.equal((await saved).status(), 200);
+  await page.locator("#notice").filter({ hasText: "单次测试最多后端数已设为 " + n }).waitFor();
+  const catalog = await (await page.request.get(base + "/v1/catalog")).json();
+  assert.equal(catalog.max_backends, n);
+  await page.goto(base + "/#new");
+  await page.getByRole("heading", { name: "新建测试" }).waitFor();
+  await page.locator(".backend-count").filter({ hasText: "最多 " + n }).waitFor();
+}
+// With N = 2 and three online backends, the third cannot be picked once two
+// are selected; freeing one makes it selectable again.
+async function verifyBackendCap(page) {
+  const base = process.argv[2];
+  await page.evaluate(async () => {
+    const { post } = await import("/assets/ui.js");
+    await post("/v1/admin/backends", {
+      id: "y-remote-fixture",
+      name: "第三远端",
+      kind: "remote",
+      state: "online",
+      address: "http://127.0.0.1:1",
+      max_concurrent_nodes: 1,
+      targets: [],
+    });
+  });
+  await page.reload();
+  await page.getByRole("heading", { name: "新建测试" }).waitFor();
+  const root = page.locator(".workbench-root");
+  const box = (id) => root.locator(`input[name="backends"][value="${id}"]`);
+  for (const id of ["local-fixture", "z-remote-fixture", "y-remote-fixture"]) await box(id).uncheck();
+  await box("local-fixture").check();
+  await box("z-remote-fixture").check();
+  await root.locator(".backend-count").filter({ hasText: "已选 2 / 最多 2" }).waitFor();
+  assert(await box("y-remote-fixture").isDisabled());
+  assert.match(await root.locator(".backend-card.is-capped").innerText(), /第三远端/);
+  await box("z-remote-fixture").uncheck();
+  assert.equal(await box("y-remote-fixture").isDisabled(), false);
+  await box("y-remote-fixture").check();
+  assert.equal(await box("z-remote-fixture").isDisabled(), true);
+  await page.evaluate(async () => {
+    const ui = await import("/assets/ui.js");
+    await ui.del("/v1/admin/backends/y-remote-fixture");
+    ui.clearUnsaved(document.body);
+  });
+  await page.goto(base + "/#home");
+  await page.getByRole("heading", { name: "检测工作台" }).waitFor();
+}
+// openReportWhenDone follows a started test to its report: the progress page
+// offers "查看报告" once the task has ended.
+async function openReportWhenDone(page, { keyboard = false, timeout = 40000 } = {}) {
+  const report = page.getByRole("heading", { name: "检测报告" });
+  const view = page.locator(".progress-done").getByRole("button", { name: "查看报告" });
+  await report.or(view).first().waitFor({ timeout });
+  if (await report.isVisible()) return;
+  if (keyboard) {
+    await tabTo(page, view);
+    await page.keyboard.press("Enter");
+  } else await view.click();
+  await report.waitFor({ timeout });
 }
 // Scrolls the heading to the top and checks that the active start button is
 // fully visible, clear of the mobile bottom navigation and clickable.
@@ -688,6 +980,8 @@ async function verifyHiddenScope(page) {
   await page.unroute(pattern);
   await page.evaluate(() => window.dispatchEvent(new Event("tide-groups")));
   await page.waitForFunction(() => document.querySelector(".topbar .scope")?.hidden === false);
+  // The groups event re-renders the page; let it land before using it.
+  await page.locator("#content[aria-busy=false]").waitFor();
 }
 // With some backends offline the home page says how many above the quick
 // launch; administrators get a link to manage them.
@@ -814,7 +1108,7 @@ async function verifyKeyboardPath(browser) {
   await page.getByLabel("HTTP(S) 地址用途").waitFor();
   await tabTo(page, page.locator(".workbench-summary-card button[data-main]"));
   await page.keyboard.press("Enter");
-  await page.getByRole("heading", { name: "检测报告" }).waitFor({ timeout: 40000 });
+  await openReportWhenDone(page, { keyboard: true });
   const report = new URL(page.url()).searchParams.get("report");
   assert(report, "the started test opened its report");
 
@@ -1333,9 +1627,10 @@ async function verifyReportHeadAndProgress(page, taskURL) {
   const link = await (await page.request.get(base + "/v1/workspace/task/" + number)).json();
   const real = link.resource;
   let phase = "pending";
+  const localID = real.backends?.[0] || "local-fixture";
   const fake = () => {
     const runs = [
-      { backend_id: real.backends?.[0] || "local-fixture", state: phase === "pending" ? "pending" : "running", attempt: 1 },
+      { backend_id: localID, state: phase === "pending" ? "pending" : "running", attempt: 1 },
       { backend_id: "z-remote-fixture", state: "pending", attempt: 2 },
     ];
     const progress =
@@ -1357,8 +1652,32 @@ async function verifyReportHeadAndProgress(page, taskURL) {
       progress,
       backend_names: { ...(real.backend_names || {}), "z-remote-fixture": "未公布目录的远端" },
       backend_runs: runs,
+      // Per-backend split in the same units (2 backends × 4 nodes × 1 item).
+      backend_progress:
+        phase === "pending"
+          ? undefined
+          : {
+              [localID]: { total: 4, done: 2, failed: 1, skipped: 0, nodes_done: 3, nodes_total: 4 },
+              "z-remote-fixture": { total: 4, done: 1, failed: 0, skipped: 1, nodes_done: 2, nodes_total: 4 },
+            },
     };
   };
+  // Results so far: the second backend still runs, so its cells wait.
+  const realResult = await (await page.request.get(base + "/v1/tasks/" + real.task_id + "/result")).json();
+  const resultPattern = new RegExp("/v1/tasks/" + real.task_id + "/result$");
+  await page.route(resultPattern, (route) =>
+    phase === "done"
+      ? route.continue()
+      : route.fulfill({
+          json: {
+            ...realResult,
+            state: "running",
+            backends: [localID, "z-remote-fixture"],
+            backend_names: { ...(realResult.backend_names || {}), "z-remote-fixture": "未公布目录的远端" },
+            backend_states: { [localID]: { state: "completed" }, "z-remote-fixture": { state: "running" } },
+          },
+        }),
+  );
   const linkPattern = new RegExp("/v1/workspace/task/" + number + "$");
   const statusPattern = new RegExp("/v1/tasks/" + real.task_id + "$");
   await page.route(linkPattern, (route) =>
@@ -1377,20 +1696,40 @@ async function verifyReportHeadAndProgress(page, taskURL) {
   await page.getByText("任务已提交，等待执行后端领取…").waitFor();
   await page.locator(".progress-state .badge").filter({ hasText: "排队中" }).waitFor();
   const stats = page.locator(".progress-stats");
-  for (const label of ["节点", "成功", "失败", "跳过", "已用时"])
-    await stats.getByText(label, { exact: true }).waitFor();
+  for (const label of ["检测项", "节点", "成功", "失败", "跳过", "已用时"])
+    await stats.locator(".progress-stat > span", { hasText: new RegExp("^" + label + "$") }).waitFor();
   const cards = page.locator(".backend-progress-card");
   assert.equal(await cards.count(), 2);
   await cards.filter({ hasText: "未公布目录的远端" }).filter({ hasText: "第 2 次执行" }).waitFor();
   // Running: counts, percentage and a ticking elapsed time.
   phase = "running";
   const cell = (label) =>
-    stats.locator(".progress-stat").filter({ has: page.getByText(label, { exact: true }) }).locator("strong");
+    stats
+      .locator(".progress-stat")
+      .filter({ has: page.locator("span", { hasText: new RegExp("^" + label + "$") }) })
+      .locator("strong");
   await page.locator(".progress-percent").filter({ hasText: "62%" }).waitFor();
+  // Items and nodes are labelled apart; the outcome counts are check items
+  // and never exceed the item total.
+  assert.equal(await cell("检测项").innerText(), "5 / 8");
   assert.equal(await cell("节点").innerText(), "1 / 4");
   assert.equal(await cell("成功").innerText(), "3");
   assert.equal(await cell("失败").innerText(), "1");
   assert.equal(await cell("跳过").innerText(), "1");
+  const units = await stats.locator(".progress-unit").allInnerTexts();
+  assert.deepEqual(units.slice(0, 5), ["已完成 / 总数", "全部后端完成 / 总数", "检测项", "检测项", "检测项"]);
+  const sum = ["成功", "失败", "跳过"].map(async (l) => Number(await cell(l).innerText()));
+  assert((await Promise.all(sum)).reduce((a, b) => a + b, 0) <= 8);
+  await page.locator(".progress-caption").filter({ hasText: "检测项 5 / 8 已完成" }).waitFor();
+  // Every backend card counts its own work.
+  const remoteCard = cards.filter({ hasText: "未公布目录的远端" });
+  await remoteCard.filter({ hasText: "检测项 2 / 4" }).filter({ hasText: "节点 2 / 4" }).waitFor();
+  await remoteCard.filter({ hasText: "跳过 1" }).waitFor();
+  await cards.filter({ hasText: "检测项 3 / 4" }).filter({ hasText: "节点 3 / 4" }).filter({ hasText: "失败 1" }).waitFor();
+  // Results so far: cells of the running backend are waiting, not failures.
+  await page.getByText("查看已出结果").click();
+  const live = page.locator(".live-results");
+  await live.locator(".val-pill.waiting").filter({ hasText: "等待中" }).first().waitFor();
   assert(await page.getByText("任务已提交，等待执行后端领取…").isHidden());
   const first = await cell("已用时").innerText();
   assert.match(first, /^1:0\d$/);
@@ -1406,13 +1745,18 @@ async function verifyReportHeadAndProgress(page, taskURL) {
     await page.screenshot({
       path: path.join(process.env.TIDEECHO_SCREENSHOT_DIR, "task-progress-running.png"),
     });
-  // The real task is finished: the next poll shows the report by itself.
+  // The real task is finished: the next poll offers the report.
   phase = "done";
+  const viewReport = page.locator(".progress-done").getByRole("button", { name: "查看报告" });
+  await viewReport.waitFor();
+  assert.equal(await page.getByRole("button", { name: "取消任务" }).isVisible(), false);
+  await viewReport.click();
   await page.getByRole("heading", { name: "检测报告" }).waitFor();
   await page.locator("#crumb").filter({ hasText: new RegExp("^检测报告 #" + number + "$") }).waitFor();
   assert.match(await page.title(), /^检测报告 #/);
   await page.unroute(linkPattern);
   await page.unroute(statusPattern);
+  await page.unroute(resultPattern);
 }
 // History: named delete buttons, a clear confirmation naming the space, the
 // no-match state with its reset, and keyboard access to a row.
@@ -1569,7 +1913,6 @@ async function verifyQuotaEditing(page) {
   await page
     .getByLabel("订阅或节点配置")
     .fill("proxies:\n  - {name: quota-node, type: socks5, server: 127.0.0.1, port: 1}");
-  await page.getByRole("tab", { name: /执行后端/ }).click();
   for (const box of await page.locator('input[name="backends"]').all())
     if (await box.isEnabled()) await box.uncheck();
   await page.getByLabel(/受控执行点/).check();
@@ -1629,7 +1972,10 @@ async function verifyQuotaEditing(page) {
     const page = await ctx.newPage();
     page.setDefaultTimeout(12000);
     const errors = [];
-    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("pageerror", (e) => {
+      errors.push(e.message);
+      console.error("pageerror:", e.message);
+    });
     await page.goto(process.argv[2]);
     await page.getByRole("heading", { name: "登录汐音" }).waitFor();
     await page.getByLabel("账号", { exact: true }).fill("test-admin");
@@ -1657,6 +2003,10 @@ async function verifyQuotaEditing(page) {
     await page.locator(".recent-empty").waitFor();
     assert.equal(await page.getByRole("link", { name: "开始首次检测" }).count(), 0);
     await verifyBaselineHelpers(page);
+    // Backend limit: N = 1 by default, then 2 for the multi-backend flows.
+    await verifyBackendLimitSingle(page);
+    await verifyMaxBackendsSetting(page, 2);
+    await verifyBackendCap(page);
     // "高级自定义" on #home carries current input directly into #new.
     await page.getByLabel("订阅或节点配置").fill("https://example.test/from-home");
     await page.locator(".home-quick-card").getByRole("button", { name: "高级自定义" }).click();
@@ -1681,7 +2031,6 @@ async function verifyQuotaEditing(page) {
     );
     await verifyProxyAndDiscard(page, false);
     await verifyControlHeights(page, 38);
-    await page.getByRole("tab", { name: /执行后端/ }).click();
     await page.getByLabel(/未公布目录的远端/).check();
     await page.getByLabel(/受控执行点/).check();
     await page
@@ -1730,9 +2079,7 @@ async function verifyQuotaEditing(page) {
     // The "saved" toast sits clear of the desktop summary Start button.
     await verifyToastClearsActionBar(page, "规则已保存");
     await page.locator(".workbench-summary-card button[data-main]").click();
-    await page
-      .getByRole("heading", { name: "检测报告" })
-      .waitFor({ timeout: 40000 });
+    await openReportWhenDone(page);
     await page.locator(".report-customizer").waitFor();
     await page.evaluate(() => document.querySelector(".result-image").decode());
     assert(
@@ -1825,7 +2172,7 @@ async function verifyQuotaEditing(page) {
     assert(updatedResponse.ok(), await updatedResponse.text());
     await updateRuleDialog.waitFor({ state: "detached" });
     await page.locator(".workbench-summary-card button[data-main]").click();
-    await page.getByRole("heading", { name: "检测报告" }).waitFor({ timeout: 40000 });
+    await openReportWhenDone(page);
     await openNav(page, "常用规则");
     await page.getByText("更新后的连通性规则", { exact: true }).waitFor();
     assert.equal(await page.getByRole("link", { name: "使用规则" }).count(), 1);
@@ -1953,7 +2300,7 @@ async function verifyQuotaEditing(page) {
     await mini.getByText("使用群「受控测试群」额度").waitFor();
     assert.equal(await mini.getByLabel("资源空间").inputValue(), groupID);
     await mini.getByRole("button", { name: "确认并开始测试" }).click();
-    await mini.getByRole("heading", { name: "检测报告" }).waitFor();
+    await openReportWhenDone(mini);
     const groupSearch = new URL(mini.url()).search;
     start = "";
     await mini.getByRole("link", { name: "返回历史" }).click();

@@ -136,6 +136,39 @@ async function savePNG(page, name) {
   fs.writeFileSync(path.join(out, name + ".png"), await res.body());
   console.log("png", name);
 }
+// openReportWhenDone follows a started test from its progress page to the
+// report ("查看报告" appears when the task has ended).
+async function openReportWhenDone(page, timeout = 90000) {
+  const report = page.getByRole("heading", { name: "检测报告" });
+  const view = page.locator(".progress-done").getByRole("button", { name: "查看报告" });
+  await report.or(view).first().waitFor({ timeout });
+  if (!(await report.isVisible())) {
+    await view.click();
+    await report.waitFor({ timeout });
+  }
+}
+// checkRowsFit flags list rows, integration cards and backend cards whose
+// content reaches past their own box (long names, URLs, badges).
+async function checkRowsFit(page, name) {
+  const found = await page.evaluate(() => {
+    const out = [];
+    for (const n of document.querySelectorAll(".integration-card, .list-row, .backend-card, .quick-filter")) {
+      if (!n.getClientRects().length || n.closest("[hidden], .modal-backdrop")) continue;
+      const box = n.getBoundingClientRect();
+      if (n.scrollWidth > n.clientWidth + 1) out.push("scrolls: " + n.className + " " + n.innerText.slice(0, 40));
+      for (const c of n.querySelectorAll("*")) {
+        if (!c.getClientRects().length || c.closest("pre, details:not([open]) > :not(summary)")) continue;
+        const r = c.getBoundingClientRect();
+        if (r.width > 0 && (r.right > box.right + 1 || r.left < box.left - 1)) {
+          out.push("spills: " + n.className + " > " + (c.className || c.tagName) + " " + (c.innerText || "").slice(0, 40));
+          break;
+        }
+      }
+    }
+    return out;
+  });
+  for (const issue of found) layoutIssues.push(name + " · " + issue);
+}
 async function visit(page, hash, heading) {
   await page.goto(base + "/#" + hash);
   await page.getByRole("heading", { name: heading }).first().waitFor();
@@ -248,8 +281,8 @@ async function checkStickyNodeColumn(page) {
     // a ticking elapsed time and the backend runs, then the report by itself.
     await page.getByRole("heading", { name: "任务进度" }).waitFor();
     const progressStats = page.locator(".progress-stats");
-    for (const label of ["节点", "成功", "失败", "跳过", "已用时"])
-      await progressStats.getByText(label, { exact: true }).waitFor();
+    for (const label of ["检测项", "节点", "成功", "失败", "跳过", "已用时"])
+      await progressStats.locator(".progress-stat > span", { hasText: new RegExp("^" + label + "$") }).waitFor();
     await page.locator(".backend-progress-card").filter({ hasText: "上海 · 本机执行点" }).waitFor();
     await page.waitForFunction(() =>
       /^\d+:\d\d$/.test(
@@ -259,7 +292,7 @@ async function checkStickyNodeColumn(page) {
       ),
     );
     await shot(page, "06-task-progress", false);
-    await page.getByRole("heading", { name: "检测报告" }).waitFor({ timeout: 90000 });
+    await openReportWhenDone(page);
     await page.evaluate(() => document.querySelector(".result-image")?.decode().catch(() => {}));
     await page.locator(".obs-single-header .proto-tag").waitFor();
     assert.equal(await page.getByLabel("节点", { exact: true }).count(), 0);
@@ -269,7 +302,7 @@ async function checkStickyNodeColumn(page) {
     await preview(page, sub + "?set=multi");
     await runTask(page, false);
     await page.locator(".workbench-summary-card button[data-main]").click();
-    await page.getByRole("heading", { name: "检测报告" }).waitFor({ timeout: 90000 });
+    await openReportWhenDone(page);
     await page.evaluate(() => document.querySelector(".result-image")?.decode().catch(() => {}));
     await shot(page, "08-report-multi");
     await savePNG(page, "png-multi-node");
@@ -309,6 +342,28 @@ async function checkStickyNodeColumn(page) {
     await probeModal.waitFor({ state: "detached" });
     await page.locator(".admin-nav").getByRole("tab", { name: /成员与审计/ }).click();
     await page.locator(".entity-row").first().waitFor();
+    // A reverse agent run by the main program, with a long name: its row
+    // shows the migration hint; the hidden remote shows its badge.
+    await page.evaluate(async () => {
+      const { post } = await import("/assets/ui.js");
+      const issued = await post("/v1/admin/agent-enrollments", {
+        name: "法兰克福 · 家庭宽带反向执行节点（长名称用于检查换行与溢出）",
+        ttl_hours: 1,
+      });
+      await fetch("/v1/agent/enroll", {
+        method: "POST",
+        headers: { Authorization: "Enrollment " + issued.code, "Content-Type": "application/json" },
+        body: JSON.stringify({ hostname: "nas", version: "v1.2.3", platform: "linux/arm64" }),
+      });
+    });
+    await visit(page, "admin/backends", "实例管理");
+    await page.locator(".list-row").filter({ hasText: "建议迁移" }).waitFor();
+    await page.locator(".list-row .backend-hidden-badge").waitFor();
+    await checkRowsFit(page, "16-admin-backends");
+    await shot(page, "16-admin-backends");
+    await visit(page, "admin/testing/targets", "实例管理");
+    await page.getByLabel("单次测试最多后端数").waitFor();
+    await shot(page, "17-admin-testing");
     await page.goto(base + "/?report=999999");
     // A missing report offers the way back to history instead of a retry.
     await page.getByRole("link", { name: "返回历史" }).waitFor();
@@ -345,6 +400,7 @@ async function checkStickyNodeColumn(page) {
         ["history", "10-history"],
         ["usage", "12-usage"],
         ["admin", "14-admin"],
+        ["admin/backends", "16-admin-backends"],
       ]) {
         await p.goto(base + "/#" + hash);
         await settled(p);
@@ -401,10 +457,12 @@ async function checkStickyNodeColumn(page) {
       ["usage", "资源用量", "m11-usage"],
       ["account", "账号设置", "m12-account"],
       ["admin", "实例管理", "m13-admin"],
+      ["admin/backends", "实例管理", "m14-admin-backends"],
     ]) {
       await visit(m, hash, heading);
       await settled(m);
       if (hash === "admin") await m.locator(".admin-mobile-switcher").waitFor();
+      if (hash === "admin/backends") await checkRowsFit(m, name);
       await shot(m, name);
     }
     // Verify mobile (390px) Studio probe modal tabs are all visible without clipping or overflow.
@@ -445,6 +503,56 @@ async function checkStickyNodeColumn(page) {
     await m.goto(multi);
     await settled(m);
     await shot(m, "m10-report-dark");
+
+    // 360 px: the narrowest supported width, light theme.
+    const narrow = await browser.newContext({
+      viewport: { width: 360, height: 780 },
+      locale: "zh-CN",
+      deviceScaleFactor: 2,
+      isMobile: true,
+      hasTouch: true,
+    });
+    const n = await narrow.newPage();
+    n.setDefaultTimeout(20000);
+    n.on("pageerror", (e) => errors.push(e.message));
+    await login(n);
+    await shot(n, "n01-home");
+    await preview(n, sub + "?set=multi");
+    await n.locator(".quick-hit").getByRole("button", { name: "载入节点" }).click();
+    await n.locator(".preview-drawer").waitFor();
+    await n.locator(".quick-hit").filter({ hasText: "命中 4 / 共 4 个节点" }).waitFor();
+    await checkRowsFit(n, "n02-new");
+    await shot(n, "n02-new");
+    await n.evaluate(async () => (await import("/assets/ui.js")).clearUnsaved(document.body));
+    await n.goto(multi);
+    await n.getByRole("heading", { name: "检测报告" }).waitFor();
+    await shot(n, "n03-report");
+    await visit(n, "admin/backends", "实例管理");
+    await checkRowsFit(n, "n04-admin-backends");
+    await shot(n, "n04-admin-backends");
+
+    // Integrations: a long Sub-Store address and its badge stay inside their
+    // card at every width. Set last, since Sub-Store then handles imports.
+    await page.evaluate(async () => {
+      const { put } = await import("/assets/ui.js");
+      await put("/v1/admin/settings/substore", {
+        base_url:
+          "https://sub-store.example-very-long-domain-name-for-overflow-checks.example.org/a-really-long-backend-path-segment/" +
+          "x".repeat(48),
+        target: "ClashMeta",
+      });
+    });
+    for (const [p, name] of [
+      [page, "18-admin-integrations"],
+      [m, "m15-admin-integrations"],
+      [n, "n05-admin-integrations"],
+    ]) {
+      await visit(p, "admin/integrations", "实例管理");
+      await p.locator(".integration-card").first().waitFor();
+      await checkRowsFit(p, name);
+      await shot(p, name);
+    }
+    await narrow.close();
     if (errors.length) throw Error("page errors: " + errors.join("; "));
     if (layoutIssues.length) throw Error("layout issues:\n" + layoutIssues.join("\n"));
   } finally {

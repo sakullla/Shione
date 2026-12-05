@@ -1670,6 +1670,17 @@ button[aria-busy="true"]::after {
 .list-row > .actions {
   flex: none;
 }
+/* A legacy agent row carries its migration commands on a full-width line. */
+.list-row.has-migration {
+  flex-wrap: wrap;
+}
+.list-row > .agent-migration {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+.agent-migration pre {
+  max-width: 100%;
+}
 
 /* ---- Badges & chips ---- */
 /* Badges and chips never grow past their container: the label (a span from
@@ -4312,8 +4323,61 @@ body:has(.workbench-mobile-bar) #notice {
 }
 .progress-stats {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: var(--space-2);
+}
+.progress-unit {
+  font-size: 0.7rem;
+  color: var(--muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.progress-caption {
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+.backend-progress-main {
+  flex: 1;
+  min-width: 0;
+}
+.backend-progress-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 6px;
+  font-size: 0.75rem;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.backend-progress-counts .ok {
+  color: var(--ok-ink);
+}
+.backend-progress-counts .bad {
+  color: var(--bad-ink);
+}
+.backend-progress-card .run-reason {
+  display: block;
+  margin-top: 4px;
+  color: var(--warn-ink);
+  overflow-wrap: anywhere;
+}
+.progress-done {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--brand-line);
+  background: var(--brand-soft);
+}
+.progress-done[hidden] {
+  display: none;
+}
+.progress-done-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .progress-stat {
   display: grid;
@@ -4360,6 +4424,158 @@ body:has(.workbench-mobile-bar) #notice {
   border-radius: 99px;
   background: var(--grad-btn);
   transition: width 0.3s var(--ease);
+}
+
+/* ---- Page: new test workbench — quick filter, backend step, blockers ---- */
+.quick-filter {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  min-width: 0;
+}
+.quick-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.quick-tags[hidden] {
+  display: none;
+}
+.quick-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--control-h-sm);
+  max-width: 100%;
+  padding: 3px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 0.78rem;
+  font-weight: 560;
+  cursor: pointer;
+  transition: border-color 0.14s var(--ease), background-color 0.14s var(--ease);
+}
+.quick-tag:hover {
+  border-color: var(--brand-line);
+}
+.quick-tag.is-selected {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  color: var(--brand-ink);
+}
+.quick-tag[hidden] {
+  display: none;
+}
+.quick-tag-count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.quick-tag-count:empty {
+  display: none;
+}
+.quick-hit {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  font-size: 0.85rem;
+  font-weight: 580;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.quick-hit > .icon {
+  color: var(--brand);
+}
+.quick-hit.bad,
+.quick-hit.bad > .icon {
+  color: var(--bad-ink);
+}
+.quick-hit-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.quick-hit-list:empty {
+  display: none;
+}
+.quick-hit-list .node-list {
+  max-height: 260px;
+  overflow: auto;
+}
+.workbench-custom-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.backend-card {
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+}
+.backend-card .option-main small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.backend-card .option-reason {
+  color: var(--warn-ink);
+  white-space: normal;
+}
+.backend-card.is-capped {
+  opacity: 0.6;
+}
+.option-badges {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.backend-limit-note {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.backend-adjust:empty {
+  display: none;
+}
+.chip.backend-count {
+  font-variant-numeric: tabular-nums;
+}
+.launch-blockers {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--warn-line);
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+  font-size: 0.82rem;
+  min-width: 0;
+}
+.launch-blockers[hidden] {
+  display: none;
+}
+.launch-blockers strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.launch-blockers ul {
+  margin: 0;
+  padding-left: 1.2em;
+  overflow-wrap: anywhere;
+}
+.workbench-mobile-bar .is-blocked {
+  color: var(--warn-ink);
 }
 
 /* ---- Page: report ---- */
@@ -4701,6 +4917,13 @@ body:has(.workbench-mobile-bar) #notice {
 .val-pill.muted {
   background: var(--surface-2);
   color: var(--muted);
+  font-weight: 500;
+}
+.val-pill.waiting {
+  background: var(--pending-soft);
+  border-color: var(--pending-line);
+  border-style: dashed;
+  color: var(--pending-ink);
   font-weight: 500;
 }
 .val-pill.neutral {
@@ -5802,6 +6025,12 @@ button.overview-kpi:hover {
 .integration-card {
   text-align: left;
   display: grid;
+  /* One shrinkable column: a long URL or error wraps inside the card
+     instead of widening it over its neighbours. */
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   gap: 8px;
   align-content: start;
   padding: 14px 16px;
@@ -5824,7 +6053,22 @@ button.overview-kpi:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
+}
+.integration-card-head > .badge,
+.integration-card-head > .chip {
+  max-width: 100%;
+}
+.integration-card > .integration-card-desc {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
 }
 .integration-card-title {
   display: inline-flex;
@@ -6650,6 +6894,12 @@ button.overview-kpi:hover {
   }
   .list-row > .actions:empty {
     display: none;
+  }
+  .list-row.has-migration {
+    flex-wrap: nowrap;
+  }
+  .list-row > .agent-migration {
+    flex: none;
   }
   .table-wrap.cards {
     border: 0;

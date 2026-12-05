@@ -775,13 +775,37 @@ export function card(opts = {}) {
     );
   const bodyNodes = [body].flat().filter(Boolean);
   const footNodes = [foot].flat().filter(Boolean);
-  return el(
+  // An interactive card is operable by keyboard alone: it is a focusable
+  // button (Enter/Space activate it) that reports its selection state.
+  const interactiveAttrs = interactive
+    ? {
+        role: attrs.role || "button",
+        tabindex: disabled ? "-1" : "0",
+        "aria-pressed": String(Boolean(selected)),
+        "aria-disabled": disabled ? "true" : null,
+      }
+    : {};
+  const node = el(
     "section",
-    { ...attrs, class: cls },
+    { ...attrs, ...interactiveAttrs, class: cls },
     head,
     bodyNodes.length ? el("div", { class: "card-body" }, bodyNodes) : null,
     footNodes.length ? el("div", { class: "card-foot" }, footNodes) : null,
   );
+  if (interactive) {
+    const activate = (e) => {
+      if (disabled) return;
+      if (e.target !== node && e.target.closest("button, a, input, select, textarea, label")) return;
+      opts.onActivate?.(e);
+    };
+    node.addEventListener("click", activate);
+    node.addEventListener("keydown", (e) => {
+      if (e.target !== node || (e.key !== "Enter" && e.key !== " ")) return;
+      e.preventDefault();
+      activate(e);
+    });
+  }
+  return node;
 }
 const noteIcons = { ok: "ok", warn: "alert", bad: "alert", plain: "info" };
 export const note = (text, tone = "") =>
@@ -853,6 +877,7 @@ const states = {
   restricted: "受限",
   unselected: "未选",
   missing: "无结果",
+  waiting: "等待中",
 };
 export const statusName = (s) => t(states[s] || s || "未知");
 export const tone = (s) =>
@@ -871,7 +896,9 @@ export const tone = (s) =>
             "degraded",
           ].includes(s)
         ? "warn"
-        : "";
+        : s === "waiting"
+          ? "pending"
+          : "";
 export const toneColor = (s) => tone(s);
 // tag(text, tone, opts) is a labelled badge for non-status facts (hidden,
 // version, "selected 1 / 3"). tone: ok | warn | bad | info | pending | "".
