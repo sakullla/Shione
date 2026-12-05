@@ -142,24 +142,31 @@ function passwordForm() {
   next.addEventListener("input", updateStrength);
   updateStrength();
 
+  let showPasswords = false;
   const toggleBtn = el(
     "button",
     {
       type: "button",
-      class: "password-toggle",
+      class: "ghost btn-sm",
       "aria-pressed": "false",
       onclick: () => {
-        const visible = next.type === "password";
-        const type = visible ? "text" : "password";
+        showPasswords = !showPasswords;
+        const type = showPasswords ? "text" : "password";
         current.type = type;
         next.type = type;
         confirm.type = type;
-        toggleBtn.textContent = visible ? t("隐藏") : t("显示");
-        toggleBtn.setAttribute("aria-pressed", String(visible));
+        syncToggle();
       },
     },
-    t("显示"),
   );
+  function syncToggle() {
+    toggleBtn.replaceChildren(
+      icon(showPasswords ? "eyeOff" : "eye"),
+      showPasswords ? t("隐藏密码") : t("显示密码"),
+    );
+    toggleBtn.setAttribute("aria-pressed", String(showPasswords));
+  }
+  syncToggle();
 
   const mismatch = t("两次输入的密码不一致。");
   // Field-level checks run before the request; a failing form never posts.
@@ -183,11 +190,11 @@ function passwordForm() {
       });
       if (sess?.csrf_token) state.csrf = sess.csrf_token;
       f.reset();
+      showPasswords = false;
       current.type = "password";
       next.type = "password";
       confirm.type = "password";
-      toggleBtn.textContent = t("显示");
-      toggleBtn.setAttribute("aria-pressed", "false");
+      syncToggle();
       updateStrength();
       clearFieldErrors(f);
       show(t("密码已更新，其他设备会话已自动失效。"));
@@ -196,11 +203,11 @@ function passwordForm() {
       "div",
       { class: "field-grid" },
       field(t("当前密码"), current),
-      el("div", { class: "password-field" }, field(t("新密码"), next), toggleBtn),
+      field(t("新密码"), next),
       field(t("确认新密码"), confirm),
     ),
     el("div", { class: "strength-row" }, strengthBars, strengthText),
-    accountActions(submit(t("更新密码"), "primary", "key")),
+    accountActions(toggleBtn, submit(t("更新密码"), "primary", "key")),
   );
   f.noValidate = true;
   // fieldError clears a field from a listener on the field itself; the live
@@ -693,8 +700,10 @@ function buildAuditSection(endpoint, { records = [], signal, initialEntries = nu
     syncFilterUI();
   }
 
+  let everConnected = false;
   async function loadPage() {
     const seq = ++reqSeq;
+    if (listHost.isConnected) everConnected = true;
     const params = new URLSearchParams();
     params.set("limit", String(AUDIT_PAGE_SIZE + 1));
     params.set("offset", String(page * AUDIT_PAGE_SIZE));
@@ -704,10 +713,18 @@ function buildAuditSection(endpoint, { records = [], signal, initialEntries = nu
     listHost.setAttribute("aria-busy", "true");
     try {
       const res = await api(`${endpoint}?${params.toString()}`, { signal });
-      if (seq !== reqSeq || !listHost.isConnected) return;
+      if (listHost.isConnected) everConnected = true;
+      if (seq !== reqSeq || signal?.aborted || (everConnected && !listHost.isConnected))
+        return;
       paintEntries(res);
     } catch (err) {
-      if (err.name !== "AbortError" && seq === reqSeq && listHost.isConnected) {
+      if (listHost.isConnected) everConnected = true;
+      if (
+        err.name !== "AbortError" &&
+        seq === reqSeq &&
+        !signal?.aborted &&
+        (!everConnected || listHost.isConnected)
+      ) {
         listHost.replaceChildren(note(errorText(err), "bad"));
       }
     } finally {
@@ -737,6 +754,7 @@ function buildAuditSection(endpoint, { records = [], signal, initialEntries = nu
       "div",
       { class: "actions" },
       submit(t("筛选"), "secondary btn-sm", "filter"),
+      btn(t("刷新"), () => loadPage(), "ghost btn-sm", "refresh"),
       resetBtn,
     ),
   );
@@ -750,8 +768,13 @@ function buildAuditSection(endpoint, { records = [], signal, initialEntries = nu
     loadPage();
   });
 
-  if (Array.isArray(initialEntries)) paintEntries(initialEntries);
-  else loadPage();
+  if (Array.isArray(initialEntries)) {
+    paintEntries(initialEntries);
+  } else {
+    pager.hidden = true;
+    listHost.replaceChildren(note(t("正在加载操作记录…"), "plain"));
+    loadPage();
+  }
 
   return el("div", { class: "flow" }, filterForm, listHost, pager);
 }
@@ -893,16 +916,18 @@ function buildRetentionTab(settingsData) {
     "trash",
   );
 
+  const onCustomDaysEdit = (e) => {
+    if (e.target !== customInput) return;
+    customEdited = true;
+    validateCustomDays();
+    syncTiles();
+  };
   const customDaysRow = el(
     "div",
     {
       class: "custom-days-row",
-      oninput: (e) => {
-        if (e.target !== customInput) return;
-        customEdited = true;
-        validateCustomDays();
-        syncTiles();
-      },
+      oninput: onCustomDaysEdit,
+      onchange: onCustomDaysEdit,
     },
     el("span", { class: "muted" }, t("或自定义保留天数（1–3650 天）：")),
     customInput,
@@ -1824,6 +1849,8 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
     // A koipy slave runs the durations of its own koipy configuration.
     const speedEditable = b.speed_configurable !== false;
 
+    let itemEditorDirty = false;
+
     openModal({
       title: editing ? t("编辑执行后端") : t("注册执行后端"),
       subtitle: editing
@@ -1832,6 +1859,7 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
       icon: "server",
       size: "xl",
       guardDirty: true,
+      isDirty: () => itemEditorDirty,
       body: (modal) => {
         const kindSel = select(
           "kind",
@@ -1907,7 +1935,15 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
         const targetErrHost = el("div", { class: "flow" });
         const visualHost = el("div", { class: "flow" });
         const visualListHost = el("div", { class: "flow" });
-        const visualEditorHost = el("div", { class: "flow", "data-dirty-ignore": "true" });
+        const markItemDraftDirty = (e) => {
+          if (e.isTrusted) itemEditorDirty = true;
+        };
+        const visualEditorHost = el("div", {
+          class: "flow",
+          "data-dirty-ignore": "true",
+          oninput: markItemDraftDirty,
+          onchange: markItemDraftDirty,
+        });
 
         let parentForm = null;
         const markBackendDirty = () => {
@@ -1917,8 +1953,22 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
           area.value = targetItems.length ? JSON.stringify(targetItems, null, 2) : "";
         };
 
+        async function confirmDiscardItemDraft() {
+          if (!showItemEditor || !itemEditorDirty) return true;
+          const ok = await confirmDialog({
+            title: t("放弃未应用的目标编辑"),
+            message: t("当前目标条目有尚未应用的更改，继续将丢失这些更改。"),
+            confirmText: t("放弃更改"),
+            cancelText: t("继续编辑"),
+            danger: true,
+          });
+          if (ok) itemEditorDirty = false;
+          return ok;
+        }
+
         function renderVisualItemEditor() {
           if (!showItemEditor) {
+            itemEditorDirty = false;
             visualEditorHost.replaceChildren();
             return;
           }
@@ -2002,11 +2052,12 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
                       } else {
                         targetItems.push(entry);
                       }
+                      itemEditorDirty = false;
                       showItemEditor = false;
                       targetEditIdx = -1;
                       syncAreaFromVisual();
                       markBackendDirty();
-                      renderVisualTargets();
+                      renderVisualTargets({ rerenderEditor: true });
                     } catch (err) {
                       itemErr.replaceChildren(note(errorText(err), "bad"));
                     }
@@ -2016,7 +2067,8 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
                 ),
                 btn(
                   t("取消"),
-                  () => {
+                  async () => {
+                    if (!(await confirmDiscardItemDraft())) return;
                     showItemEditor = false;
                     targetEditIdx = -1;
                     renderVisualItemEditor();
@@ -2028,7 +2080,7 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
           );
         }
 
-        function renderVisualTargets() {
+        function renderVisualTargets({ rerenderEditor = false } = {}) {
           if (!targetItems.length) {
             visualListHost.replaceChildren(
               note(
@@ -2076,9 +2128,11 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
                       { class: "actions" },
                       btn(
                         t("编辑"),
-                        () => {
+                        async () => {
+                          if (!(await confirmDiscardItemDraft())) return;
                           targetEditIdx = idx;
                           showItemEditor = true;
+                          itemEditorDirty = false;
                           renderVisualItemEditor();
                         },
                         "ghost btn-sm",
@@ -2086,17 +2140,22 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
                       ),
                       btn(
                         t("移除"),
-                        () => {
+                        async () => {
+                          if (targetEditIdx === idx && !(await confirmDiscardItemDraft()))
+                            return;
                           targetItems.splice(idx, 1);
+                          let shouldRerenderEditor = false;
                           if (targetEditIdx === idx) {
                             targetEditIdx = -1;
                             showItemEditor = false;
+                            itemEditorDirty = false;
+                            shouldRerenderEditor = true;
                           } else if (targetEditIdx > idx) {
                             targetEditIdx--;
                           }
                           syncAreaFromVisual();
                           markBackendDirty();
-                          renderVisualTargets();
+                          renderVisualTargets({ rerenderEditor: shouldRerenderEditor });
                         },
                         "ghost btn-sm",
                         "trash",
@@ -2107,7 +2166,7 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
               ),
             );
           }
-          renderVisualItemEditor();
+          if (rerenderEditor) renderVisualItemEditor();
         }
 
         const visualModeBtn = el(
@@ -2130,7 +2189,7 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
           t("JSON 模式"),
         );
 
-        function switchTargetMode(nextMode) {
+        async function switchTargetMode(nextMode) {
           if (nextMode === targetMode) return;
           targetErrHost.replaceChildren();
           if (nextMode === "visual") {
@@ -2158,8 +2217,14 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
             }
             targetEditIdx = -1;
             showItemEditor = false;
-            renderVisualTargets();
+            itemEditorDirty = false;
+            renderVisualTargets({ rerenderEditor: true });
           } else {
+            if (!(await confirmDiscardItemDraft())) return;
+            targetEditIdx = -1;
+            showItemEditor = false;
+            itemEditorDirty = false;
+            renderVisualItemEditor();
             syncAreaFromVisual();
           }
           targetMode = nextMode;
@@ -2230,9 +2295,11 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
             { class: "actions" },
             btn(
               t("添加目标"),
-              () => {
+              async () => {
+                if (!(await confirmDiscardItemDraft())) return;
                 targetEditIdx = -1;
                 showItemEditor = true;
+                itemEditorDirty = false;
                 renderVisualItemEditor();
               },
               "secondary btn-sm",
@@ -2240,14 +2307,16 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
             ),
             btn(
               t("清空目标"),
-              () => {
-                if (!targetItems.length) return;
+              async () => {
+                if (!targetItems.length && !showItemEditor) return;
+                if (!(await confirmDiscardItemDraft())) return;
                 targetItems = [];
                 targetEditIdx = -1;
                 showItemEditor = false;
+                itemEditorDirty = false;
                 syncAreaFromVisual();
                 markBackendDirty();
-                renderVisualTargets();
+                renderVisualTargets({ rerenderEditor: true });
               },
               "ghost btn-sm",
               "trash",
@@ -2256,7 +2325,7 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
           visualEditorHost,
           visualListHost,
         );
-        renderVisualTargets();
+        renderVisualTargets({ rerenderEditor: true });
 
         const targetsSection = fold(
           agent
@@ -2267,7 +2336,7 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
             { class: "flow" },
             el(
               "div",
-              { class: "form-footer" },
+              { class: "section-head" },
               el("span", { class: "muted" }, t("编辑模式")),
               el("div", { class: "segmented" }, visualModeBtn, jsonModeBtn),
             ),
@@ -2281,6 +2350,12 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
 
         parentForm = form(
           async (d) => {
+            if (targetMode === "visual" && showItemEditor && itemEditorDirty) {
+              visualEditorHost.scrollIntoView({ behavior: "smooth", block: "nearest" });
+              throw Error(
+                t("当前目标条目有尚未应用的更改，请先点击「应用修改」或「加入目标列表」，或取消该条目编辑后再保存后端。"),
+              );
+            }
             if (targetMode === "visual") syncAreaFromVisual();
             let targets = [];
             const rawT = String(area.value || "").trim();
@@ -3305,11 +3380,11 @@ function buildScriptsTab(scriptList) {
           "number",
           detail?.timeout_seconds > 0 ? detail.timeout_seconds : "",
           {
-            min: 1,
+            min: 0,
             max: 120,
             step: 1,
             readonly: isBuiltin ? "readonly" : null,
-            placeholder: t("留空默认"),
+            placeholder: t("留空或 0 使用默认"),
           },
         );
         const descInput = input("description", "text", detail?.description || "", {
@@ -3391,12 +3466,12 @@ function buildScriptsTab(scriptList) {
         return form(
           async (d) => {
             const timeoutRaw = val(d, "timeout_seconds");
-            const timeoutSeconds = timeoutRaw ? Number(timeoutRaw) : 0;
+            const timeoutSeconds = timeoutRaw === "" ? 0 : Number(timeoutRaw);
             if (
-              timeoutRaw &&
-              (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 120)
+              timeoutRaw !== "" &&
+              (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 0 || timeoutSeconds > 120)
             ) {
-              throw Error(t("超时时间须为 1–120 秒之间的整数。"));
+              throw Error(t("超时时间须为 0–120 秒之间的整数（0 或留空表示默认）。"));
             }
             const source = String(d.get("source") || "");
             if (!source.trim()) throw Error(t("请填写脚本源码。"));
@@ -3406,10 +3481,10 @@ function buildScriptsTab(scriptList) {
                 item_id: val(d, "item_id"),
                 version: val(d, "version"),
                 description: val(d, "description"),
+                timeout_seconds: timeoutSeconds,
                 code: source,
                 enabled: d.has("enabled"),
               };
-              if (timeoutSeconds > 0) payload.timeout_seconds = timeoutSeconds;
               await put("/v1/admin/scripts/" + enc(detail.id), payload);
               show(t("脚本已更新。"));
             } else {
@@ -4697,13 +4772,12 @@ function buildReportDefaultsTab(settingsData) {
 export async function administration(signal, initialTab = "") {
   if (state.group) return groupAdmin(state.group, signal);
   if (state.account.role !== "admin") throw Error(t("需要实例管理员权限。"));
-  const [settingsData, adminBackends, accounts, scripts, audit] =
+  const [settingsData, adminBackends, accounts, scripts] =
     await Promise.all([
       api("/v1/admin/settings", { signal }),
       api("/v1/admin/backends", { signal }),
       api("/v1/admin/accounts", { signal }),
       api("/v1/admin/scripts", { signal }),
-      api(`/v1/admin/audit?limit=${AUDIT_PAGE_SIZE + 1}&offset=0`, { signal }),
     ]);
 
   const users = accounts || [];
@@ -4862,7 +4936,6 @@ export async function administration(signal, initialTab = "") {
             buildAuditSection("/v1/admin/audit", {
               records: [...users, ...bs, ...scriptList],
               signal,
-              initialEntries: audit,
             }),
           ),
         ];

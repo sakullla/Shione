@@ -330,17 +330,19 @@ export function renderSetupWizard(container, setupInfo, onComplete) {
           tile.setAttribute("aria-pressed", String(active));
         }
       }
+      const onCustomDaysEdit = (e) => {
+        if (e.target !== customInput) return;
+        draft.useCustomDays = true;
+        draft.customDaysRaw = customInput.value;
+        validateCustomDays();
+        syncRetentionUI();
+      };
       const customDaysRow = el(
         "div",
         {
           class: "custom-days-row",
-          oninput: (e) => {
-            if (e.target !== customInput) return;
-            draft.useCustomDays = true;
-            draft.customDaysRaw = customInput.value;
-            validateCustomDays();
-            syncRetentionUI();
-          },
+          oninput: onCustomDaysEdit,
+          onchange: onCustomDaysEdit,
         },
         el("span", { class: "muted" }, t("或自定义保留天数（1–3650 天）：")),
         customInput,
