@@ -12,14 +12,55 @@ import (
 	"github.com/tideecho/tideecho/internal/netinfo"
 )
 
-// Attribution notes shown when an entry or exit has no region.
-const (
-	noteNoGeoDB        = "未配置地区库"
-	noteGeoNoHit       = "地区库未收录该地址"
-	noteEntryDomain    = "入口为域名，未选择入口解析"
-	noteEntryNoAddress = "入口解析无结果"
-	noteEntryFailed    = "入口解析失败："
+// Attribution notes shown when an entry or exit has no region or ASN. Each
+// note is stored as a zh/en pair, like Measurement.Reason/ReasonEN, so that
+// English reports never fall back to the Chinese text.
+var (
+	noteNoGeoDB        = attrNote{"未配置地区库", "No geo database configured", true}
+	noteGeoNoHit       = attrNote{"地区库未收录该地址", "Address not found in the geo database", true}
+	noteNoASNDB        = attrNote{"未配置 ASN 库", "No ASN database configured", true}
+	noteASNNoHit       = attrNote{"ASN 库未收录该地址", "Address not found in the ASN database", true}
+	noteEntryDomain    = attrNote{"入口为域名，未选择入口解析", "Entry is a domain name; entry resolution was not selected", false}
+	noteEntryNoAddress = attrNote{"入口解析无结果", "Entry resolution returned no address", false}
 )
+
+// noteEntryFailed prefixes the reason of a failed entry resolution.
+const (
+	noteEntryFailedZH = "入口解析失败："
+	noteEntryFailedEN = "Entry resolution failed: "
+)
+
+// attrNote is a localized attribution note. geo marks notes that only say
+// the geo databases could not attribute an address, so a later attributed
+// observation may clear them.
+type attrNote struct {
+	zh, en string
+	geo    bool
+}
+
+func (n attrNote) empty() bool { return n.zh == "" }
+
+// joinNotes joins the non-empty notes into one pair.
+func joinNotes(notes ...attrNote) attrNote {
+	var out attrNote
+	out.geo = true
+	for _, n := range notes {
+		if n.empty() {
+			continue
+		}
+		if out.zh != "" {
+			out.zh += "；"
+			out.en += "; "
+		}
+		out.zh += n.zh
+		out.en += n.en
+		out.geo = out.geo && n.geo
+	}
+	if out.zh == "" {
+		return attrNote{}
+	}
+	return out
+}
 
 func publicItems(s model.ItemSelection) model.ItemSelection {
 	for i := range s.Offered {
@@ -60,15 +101,33 @@ func publicPreview(p Preview) Preview {
 	return p
 }
 
-// geoNote explains why a described network has no region.
-func (c *Controller) geoNote(n netinfo.Network) string {
+// regionNote explains why a described network has no region.
+func (c *Controller) regionNote(n netinfo.Network) attrNote {
 	if n.Country != "" {
-		return ""
+		return attrNote{}
 	}
 	if !c.geo.Databases().HasCountry() {
 		return noteNoGeoDB
 	}
 	return noteGeoNoHit
+}
+
+// asnNote explains why a described network has no ASN (and therefore no
+// organization): the ASN database is missing, or it has no entry for the
+// address.
+func (c *Controller) asnNote(n netinfo.Network) attrNote {
+	if n.ASN != 0 {
+		return attrNote{}
+	}
+	if !c.geo.Databases().HasASN() {
+		return noteNoASNDB
+	}
+	return noteASNNoHit
+}
+
+// geoNote explains why a described network lacks its region or ASN.
+func (c *Controller) geoNote(n netinfo.Network) attrNote {
+	return joinNotes(c.regionNote(n), c.asnNote(n))
 }
 
 // echoAttribution parses the "asn=AS1; org=Name; isp=Name" attribution the
@@ -130,8 +189,8 @@ func (c *Controller) publicResult(r *TaskResult, nodes []model.ProxyNode) {
 	r.Selection = publicItems(r.Selection)
 
 	r.NodeEntrances = make(map[string][]netinfo.Network)
-	r.NodeEntranceNotes = nil
-	entryNotes := map[string]string{}
+	r.NodeEntranceNotes, r.NodeEntranceNotesEN = nil, nil
+	entryNotes := map[string]attrNote{}
 	entrySelected := slices.Contains(r.SelectedItems, engine.ItemNodeEntry)
 	entryResults := map[string]model.Measurement{}
 	for _, m := range r.Measurements {
@@ -147,7 +206,7 @@ func (c *Controller) publicResult(r *TaskResult, nodes []model.ProxyNode) {
 		if ip, err := netip.ParseAddr(server); err == nil {
 			info := c.geo.Describe(ip, "")
 			r.NodeEntrances[n.InstanceID] = []netinfo.Network{info}
-			if note := c.geoNote(info); note != "" {
+			if note := c.geoNote(info); !note.empty() {
 				entryNotes[n.InstanceID] = note
 			}
 			continue
@@ -169,18 +228,19 @@ func (c *Controller) publicResult(r *TaskResult, nodes []model.ProxyNode) {
 				entryNotes[n.InstanceID] = noteEntryNoAddress
 			}
 		default:
-			reason, _, known := model.FriendlyReason(m.Message)
+			reason, reasonEN, known := model.FriendlyReason(m.Message)
 			if !known {
 				reason = netinfo.Mask(firstNonEmpty(m.Message, string(m.Status)))
+				reasonEN = reason
 			}
-			entryNotes[n.InstanceID] = noteEntryFailed + reason
+			entryNotes[n.InstanceID] = attrNote{zh: noteEntryFailedZH + reason, en: noteEntryFailedEN + reasonEN}
 		}
 	}
 	for i := range r.Measurements {
 		m := &r.Measurements[i]
 		m.Network = nil
 		m.Entries = nil
-		m.NetworkNote = ""
+		m.NetworkNote, m.NetworkNoteEN = "", ""
 		safeNetworkText := ""
 		if m.ItemID == engine.ItemNodeEntry && m.HasText {
 			var display []string
@@ -198,14 +258,14 @@ func (c *Controller) publicResult(r *TaskResult, nodes []model.ProxyNode) {
 					r.NodeEntrances[m.NodeID] = found
 				}
 				safeNetworkText = strings.Join(display, " / ")
-				if note := c.geoNote(found[0]); note != "" {
-					m.NetworkNote = note
+				if note := c.geoNote(found[0]); !note.empty() {
+					m.NetworkNote, m.NetworkNoteEN = note.zh, note.en
 					entryNotes[m.NodeID] = note
-				} else if entryNotes[m.NodeID] == noteNoGeoDB || entryNotes[m.NodeID] == noteGeoNoHit {
+				} else if entryNotes[m.NodeID].geo {
 					delete(entryNotes, m.NodeID)
 				}
 			} else if m.Status == model.StatusSuccess {
-				m.NetworkNote = noteEntryNoAddress
+				m.NetworkNote, m.NetworkNoteEN = noteEntryNoAddress.zh, noteEntryNoAddress.en
 			}
 		}
 		for _, prefix := range []string{"ExitIP: ", "EntryIP: "} {
@@ -220,7 +280,8 @@ func (c *Controller) publicResult(r *TaskResult, nodes []model.ProxyNode) {
 						m.Message = ""
 					}
 					m.Network = &info
-					m.NetworkNote = c.geoNote(info)
+					note := c.geoNote(info)
+					m.NetworkNote, m.NetworkNoteEN = note.zh, note.en
 					safeNetworkText = info.String()
 				}
 			}
@@ -247,7 +308,11 @@ func (c *Controller) publicResult(r *TaskResult, nodes []model.ProxyNode) {
 		}
 	}
 	if len(entryNotes) > 0 {
-		r.NodeEntranceNotes = entryNotes
+		r.NodeEntranceNotes = make(map[string]string, len(entryNotes))
+		r.NodeEntranceNotesEN = make(map[string]string, len(entryNotes))
+		for id, note := range entryNotes {
+			r.NodeEntranceNotes[id], r.NodeEntranceNotesEN[id] = note.zh, note.en
+		}
 	}
 	for i := range r.ScriptRuns {
 		r.ScriptRuns[i].Message = netinfo.Mask(r.ScriptRuns[i].Message)
@@ -286,7 +351,9 @@ func (c *Controller) attributeDNSResolver(m *model.Measurement) {
 	}
 	info := c.geo.Describe(ip, "")
 	if info.Country == "" {
-		m.NetworkNote = c.geoNote(info)
+		// Only the region matters for the DNS resolver.
+		note := c.regionNote(info)
+		m.NetworkNote, m.NetworkNoteEN = note.zh, note.en
 		return
 	}
 	m.Status = model.StatusSuccess

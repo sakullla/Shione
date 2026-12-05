@@ -85,6 +85,7 @@ type reportLocale struct {
 	backendEndedReason string
 	kpiPending         string
 	kpiCanceled        string
+	kpiCompleted       string
 	noRate             string
 	reportTooLarge     string
 	boolTrue           string
@@ -149,6 +150,7 @@ func localeFor(lang string) reportLocale {
 			backendEndedReason: "Missing: the backend ended without this result",
 			kpiPending:         "Pending",
 			kpiCanceled:        "Canceled",
+			kpiCompleted:       "Completed",
 			noRate:             "—",
 			reportTooLarge:     "report too large; reduce node count or set page_size",
 			boolTrue:           "Yes",
@@ -211,6 +213,7 @@ func localeFor(lang string) reportLocale {
 		backendEndedReason: "无结果：后端已结束但未返回该项",
 		kpiPending:         "等待",
 		kpiCanceled:        "已取消",
+		kpiCompleted:       "已完成",
 		noRate:             "—",
 		reportTooLarge:     "报告过大，请减少节点数或指定分页大小",
 		boolTrue:           "是",
@@ -846,6 +849,8 @@ func translateReasonEN(s string) string {
 		"无结果：后端已结束但未返回该项":        "Missing: the backend ended without this result",
 		"未配置地区库":                 "No geo database configured",
 		"地区库未收录该地址":              "Address not found in the geo database",
+		"未配置 ASN 库":              "No ASN database configured",
+		"ASN 库未收录该地址":            "Address not found in the ASN database",
 		"入口为域名，未选择入口解析":          "Entry is a domain name; entry resolution was not selected",
 		"入口解析无结果":                "Entry resolution returned no address",
 		"成功但缺少结果值":               "Succeeded without a measurement value",

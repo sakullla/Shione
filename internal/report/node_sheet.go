@@ -133,9 +133,19 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 		if multiBackend {
 			// Backend section bar for single-node multi-backend runs
 			const barH = 30
-			okCnt, totalCnt := 0, 0
+			okCnt, totalCnt, pendCnt, cancCnt := 0, 0, 0, 0
 			for _, m := range grp.metrics {
 				if m.ItemID == "node.kernel" {
+					continue
+				}
+				// Pending and canceled cells have no result yet: they are
+				// not failures and stay out of the denominator.
+				if m.Status == StatusPending {
+					pendCnt++
+					continue
+				}
+				if m.Status == StatusCanceled {
+					cancCnt++
 					continue
 				}
 				totalCnt++
@@ -150,14 +160,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 				bLabel = grp.id
 			}
 			c.textMidW(margin+24, y, barH, 13, weightSemiBold, fitW(face, bLabel, 13, weightSemiBold, w-120), pal.ink)
-			if totalCnt > 0 {
-				statText := fmt.Sprintf("%d/%d", okCnt, totalCnt)
-				bc := pal.badgeSuccess
-				if okCnt == 0 {
-					bc = pal.badgeFailure
-				} else if okCnt < totalCnt {
-					bc = pal.badgePartial
-				}
+			if statText, bc, ok := backendBarBadge(pal, loc, okCnt, totalCnt, pendCnt, cancCnt); ok {
 				tw := int(math.Ceil(face.measureW(statText, 11, weightMedium))) + 14
 				c.tag(margin+w-10-tw, y+(barH-20)/2, 20, 11, statText, bc.bg, bc.border, bc.fg)
 			}
@@ -618,4 +621,35 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, lang string)
 
 func reportReason(m model.MetricView) string {
 	return reportReasonLang(m, model.ReportLangZH)
+}
+
+// backendBarBadge returns the text and colors of a backend section badge in
+// the single-node multi-backend sheet. ok and total count only cells with a
+// result; pending and canceled cells are never shown as failures and stay
+// out of the denominator. A backend without any result gets a neutral badge.
+func backendBarBadge(pal reportPalette, loc reportLocale, ok, total, pending, canceled int) (string, badgeColors, bool) {
+	var waits []string
+	if pending > 0 {
+		waits = append(waits, fmt.Sprintf("%s %d", loc.kpiPending, pending))
+	}
+	if canceled > 0 {
+		waits = append(waits, fmt.Sprintf("%s %d", loc.kpiCanceled, canceled))
+	}
+	if total == 0 {
+		if len(waits) == 0 {
+			return "", badgeColors{}, false
+		}
+		return strings.Join(waits, " · "), pal.badgeNeutral, true
+	}
+	text := fmt.Sprintf("%d/%d", ok, total)
+	bc := pal.badgeSuccess
+	if ok == 0 {
+		bc = pal.badgeFailure
+	} else if ok < total {
+		bc = pal.badgePartial
+	}
+	for _, w := range waits {
+		text += " · " + w
+	}
+	return text, bc, true
 }

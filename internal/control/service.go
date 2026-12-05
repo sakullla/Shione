@@ -11,7 +11,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/engine"
@@ -61,6 +60,10 @@ type Config struct {
 	// <data dir>/geo, image databases in SHIONE_GEO_DIR) and Start keeps
 	// them refreshed unless SHIONE_GEO_AUTO_UPDATE=false.
 	Geo *netinfo.Manager
+	// DisableGeoAutoUpdate turns off the background refresh of the geo
+	// databases New loads when Geo is nil (they are still loaded once).
+	// Tests set it so they never download databases.
+	DisableGeoAutoUpdate bool
 }
 
 // Controller is the control service. It is safe for concurrent use.
@@ -125,7 +128,7 @@ func New(cfg Config) (*Controller, error) {
 	}
 	geo, geoOwned := cfg.Geo, false
 	if geo == nil {
-		geo, geoOwned = netinfo.NewManager(geoConfig(cfg.Path)), true
+		geo, geoOwned = netinfo.NewManager(geoConfig(cfg.Path, !cfg.DisableGeoAutoUpdate)), true
 	}
 	c := &Controller{geo: geo, geoOwned: geoOwned,
 		store: store, cfg: cfg, now: now,
@@ -192,14 +195,15 @@ func (c *Controller) seedBuiltinScripts() error {
 
 // geoConfig is the default geo database configuration of a control service
 // whose database file is dbPath: updated databases live in <data dir>/geo.
-func geoConfig(dbPath string) netinfo.GeoConfig {
+// autoUpdate false disables the background refresh whatever the
+// environment says.
+func geoConfig(dbPath string, autoUpdate bool) netinfo.GeoConfig {
 	dir := ""
 	if p := strings.TrimSpace(dbPath); p != "" && p != ":memory:" && !strings.HasPrefix(p, "file:") {
 		dir = filepath.Dir(p)
 	}
 	cfg := netinfo.ConfigFromEnv(dir)
-	if testing.Testing() {
-		// Test binaries never download databases in the background.
+	if !autoUpdate {
 		cfg.AutoUpdate = false
 	}
 	return cfg

@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -15,6 +17,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
@@ -441,15 +444,20 @@ func itemOf(t *testing.T, r TaskResult, item string) model.Measurement {
 func TestGeoAttributionWithoutDatabases(t *testing.T) {
 	r := geoTask(t, netinfo.NewManager(netinfo.GeoConfig{Logf: t.Logf}), []string{engine.ItemTCPPing, engine.ItemExitIP, engine.ItemDNSRegion})
 	ipNode, domainNode := nodeByName(t, r, "IP Node"), nodeByName(t, r, "Domain Node")
-	if got := r.NodeEntranceNotes[ipNode]; got != "未配置地区库" {
+	// Neither database is configured: the entry says both, in zh and en.
+	if got := r.NodeEntranceNotes[ipNode]; got != "未配置地区库；未配置 ASN 库" {
 		t.Fatalf("ip entry note = %q", got)
+	}
+	if got := r.NodeEntranceNotesEN[ipNode]; got != "No geo database configured; No ASN database configured" {
+		t.Fatalf("ip entry note (en) = %q", got)
 	}
 	if got := r.NodeEntranceNotes[domainNode]; got != "入口为域名，未选择入口解析" {
 		t.Fatalf("domain entry note = %q", got)
 	}
 	exit := exitOf(t, r)
-	if exit.NetworkNote != "未配置地区库" || exit.Network == nil {
-		t.Fatalf("exit note = %q network = %+v", exit.NetworkNote, exit.Network)
+	// The echo supplied the ASN, so only the region is explained.
+	if exit.NetworkNote != "未配置地区库" || exit.NetworkNoteEN != "No geo database configured" || exit.Network == nil {
+		t.Fatalf("exit note = %q / %q network = %+v", exit.NetworkNote, exit.NetworkNoteEN, exit.Network)
 	}
 	// ASN and organization reported by the echo fill the attribution; the
 	// organization keeps its "; " and the message no longer carries them.
@@ -491,6 +499,17 @@ func TestGeoAttributionWithDatabases(t *testing.T) {
 	// Entry resolution was selected but failed for the domain entry.
 	if got := r.NodeEntranceNotes[domainNode]; !strings.HasPrefix(got, "入口解析失败：") || !strings.Contains(got, "域名解析失败") {
 		t.Fatalf("domain entry note = %q", got)
+	}
+	// The English text is stored with it, so English reports carry no
+	// Chinese.
+	if got := r.NodeEntranceNotesEN[domainNode]; !strings.HasPrefix(got, "Entry resolution failed: ") || hasHan(got) {
+		t.Fatalf("domain entry note (en) = %q", got)
+	}
+	en := report.BuildView(r.ResultSet, model.NewPage(0, 10, 2), report.Options{Lang: "en"})
+	for _, n := range en.Nodes {
+		if hasHan(n.Entrance) || hasHan(n.EntranceNote) {
+			t.Fatalf("english entrance keeps chinese: %q / %q", n.Entrance, n.EntranceNote)
+		}
 	}
 	exit := exitOf(t, r)
 	// The resolver address named by the DNS echo is attributed by the
@@ -778,5 +797,102 @@ func TestItemAvailabilityIgnoresHiddenBackends(t *testing.T) {
 	}
 	if item, ok := admin.Selection.Item(engine.ItemExitIP); !ok || !item.Enabled {
 		t.Fatalf("admin preview lost the exit item: %+v", item)
+	}
+}
+
+func hasHan(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestGeoAttributionExplainsMissingASN covers a loaded country database with
+// the ASN database missing, and an ASN database without an entry for the
+// address: the region is shown and the ASN/organization gap has a reason
+// instead of a bare dash.
+func TestGeoAttributionExplainsMissingASN(t *testing.T) {
+	dir := t.TempDir()
+	country := writeTestMMDB(t, filepath.Join(dir, "country.mmdb"), "GeoLite2-Country", []geoRange{
+		{"1.1.1.0/24", map[string]any{"country": map[string]any{"iso_code": "JP"}}},
+	})
+	t.Setenv("SHIONE_ASN_MMDB", "")
+	onlyCountry := netinfo.NewManager(netinfo.GeoConfig{CountryPath: country, Logf: t.Logf})
+	if !onlyCountry.Databases().HasCountry() || onlyCountry.Databases().HasASN() {
+		t.Fatalf("unexpected databases: %+v", onlyCountry.Status())
+	}
+	r := geoTask(t, onlyCountry, []string{engine.ItemTCPPing, engine.ItemExitIP})
+	ipNode := nodeByName(t, r, "IP Node")
+	if e := r.NodeEntrances[ipNode]; len(e) != 1 || e[0].Country != "JP" || e[0].ASN != 0 {
+		t.Fatalf("ip entry = %+v", e)
+	}
+	if got, en := r.NodeEntranceNotes[ipNode], r.NodeEntranceNotesEN[ipNode]; got != "未配置 ASN 库" || en != "No ASN database configured" {
+		t.Fatalf("entry note without ASN database = %q / %q", got, en)
+	}
+	view := report.BuildView(r.ResultSet, model.NewPage(0, 10, 2), report.Options{})
+	if got := view.Nodes[0].Entrance + view.Nodes[1].Entrance; !strings.Contains(got, "未配置 ASN 库") {
+		t.Fatalf("report entrance = %q", got)
+	}
+	enView := report.BuildView(r.ResultSet, model.NewPage(0, 10, 2), report.Options{Lang: "en"})
+	if got := enView.Nodes[0].Entrance + enView.Nodes[1].Entrance; !strings.Contains(got, "No ASN database configured") || hasHan(got) {
+		t.Fatalf("english report entrance = %q", got)
+	}
+	// The exit got its ASN from the echo: nothing is missing.
+	if exit := exitOf(t, r); exit.NetworkNote != "" || exit.Network == nil || exit.Network.ASN != 13335 {
+		t.Fatalf("exit with echo ASN = %+v note %q", exit.Network, exit.NetworkNote)
+	}
+
+	// An ASN database that does not cover the address.
+	asn := writeTestMMDB(t, filepath.Join(dir, "asn.mmdb"), "GeoLite2-ASN", []geoRange{
+		{"8.8.8.0/24", map[string]any{"autonomous_system_number": uint32(15169), "autonomous_system_organization": "Google"}},
+	})
+	noHit := netinfo.NewManager(netinfo.GeoConfig{CountryPath: country, ASNPath: asn, Logf: t.Logf})
+	if !noHit.Databases().HasASN() {
+		t.Fatalf("asn database not loaded: %+v", noHit.Status())
+	}
+	r = geoTask(t, noHit, []string{engine.ItemTCPPing, engine.ItemExitIP})
+	ipNode = nodeByName(t, r, "IP Node")
+	if got, en := r.NodeEntranceNotes[ipNode], r.NodeEntranceNotesEN[ipNode]; got != "ASN 库未收录该地址" || en != "Address not found in the ASN database" {
+		t.Fatalf("entry note without ASN hit = %q / %q", got, en)
+	}
+}
+
+// TestGeoAutoUpdateIsAConfigSwitch: the background refresh follows the
+// environment by default and Config can turn it off; production code does
+// not depend on the testing package to do so.
+func TestGeoAutoUpdateIsAConfigSwitch(t *testing.T) {
+	t.Setenv("SHIONE_GEO_AUTO_UPDATE", "")
+	path := filepath.Join(t.TempDir(), "control.db")
+	if cfg := geoConfig(path, true); !cfg.AutoUpdate || cfg.DataDir == "" {
+		t.Fatalf("default geo config = %+v, want auto update into the data dir", cfg)
+	}
+	if cfg := geoConfig(path, false); cfg.AutoUpdate {
+		t.Fatalf("disabled geo config still updates: %+v", cfg)
+	}
+	t.Setenv("SHIONE_GEO_AUTO_UPDATE", "false")
+	if cfg := geoConfig(path, true); cfg.AutoUpdate {
+		t.Fatalf("SHIONE_GEO_AUTO_UPDATE=false ignored: %+v", cfg)
+	}
+
+	fset := token.NewFileSet()
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, imp := range f.Imports {
+			if imp.Path.Value == `"testing"` {
+				t.Fatalf("%s imports the testing package", name)
+			}
+		}
 	}
 }

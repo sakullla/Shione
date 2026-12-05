@@ -18,7 +18,8 @@ func newClockController(t *testing.T, clock *time.Time, mu *sync.Mutex) *Control
 	t.Helper()
 	dir := t.TempDir()
 	ctrl, err := New(Config{
-		Path: filepath.Join(dir, "control.db"),
+		Path:                 filepath.Join(dir, "control.db"),
+		DisableGeoAutoUpdate: true,
 		Now: func() time.Time {
 			mu.Lock()
 			defer mu.Unlock()

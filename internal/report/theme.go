@@ -394,6 +394,11 @@ func (p reportPalette) metricBadge(m model.MetricView) (bg, border, fg color.RGB
 }
 
 func (p reportPalette) serviceBadge(m model.MetricView) badgeColors {
+	// Cells without a result yet (still running or canceled) are neither
+	// restricted nor rate limited; keep them neutral.
+	if awaiting(m.Status) {
+		return p.badgeNeutral
+	}
 	level := strings.ToLower(strings.TrimSpace(m.UnlockLevel))
 	if level == "" {
 		switch m.Status {

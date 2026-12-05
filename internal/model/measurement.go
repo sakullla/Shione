@@ -148,8 +148,10 @@ type Measurement struct {
 	ReasonEN string `json:"reason_en,omitempty"`
 	// NetworkNote explains why an entry/exit observation has no region or
 	// network attribution (for example "未配置地区库"). Public view only.
-	NetworkNote string    `json:"network_note,omitempty"`
-	TestedAt    time.Time `json:"tested_at"`
+	NetworkNote string `json:"network_note,omitempty"`
+	// NetworkNoteEN is the English text of NetworkNote.
+	NetworkNoteEN string    `json:"network_note_en,omitempty"`
+	TestedAt      time.Time `json:"tested_at"`
 	// Attempt is the monotonically increasing execution attempt. A stale
 	// attempt must never overwrite a newer result.
 	Attempt int `json:"attempt"`
@@ -183,6 +185,8 @@ type ResultSet struct {
 	// (domain entry without entry resolution, failed resolution, no geo
 	// database).
 	NodeEntranceNotes map[string]string `json:"node_entrance_notes,omitempty"`
+	// NodeEntranceNotesEN holds the English text of NodeEntranceNotes.
+	NodeEntranceNotesEN map[string]string `json:"node_entrance_notes_en,omitempty"`
 }
 
 // Backend run states as seen by report views.

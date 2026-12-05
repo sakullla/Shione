@@ -261,6 +261,7 @@ type matrixSummaryStats struct {
 	hasPeakUpload   bool
 	peakUpload      float64
 	completedNodes  int
+	totalNodes      int
 	pendingNodes    int
 	canceledNodes   int
 	serviceCells    int
@@ -368,6 +369,7 @@ func (l matrixLayout) prepare(face *fontFace, v model.ReportView, pureUnlock, sh
 	ns := nodeStats(v.Nodes)
 	stats.okNodes, stats.issueNodes = ns.Healthy, ns.Issues
 	stats.completedNodes, stats.pendingNodes, stats.canceledNodes = ns.Completed, ns.Pending, ns.Canceled
+	stats.totalNodes = len(v.Nodes)
 	rated := make([]int, len(l.columns))
 	for r, n := range v.Nodes {
 
@@ -454,9 +456,14 @@ func (p *preparedMatrix) layoutSummary(face *fontFace, v model.ReportView, opts 
 
 	// "Healthy x/y": y counts nodes that already have every result, so a
 	// running task does not read as a list of failures.
-	items := []summaryKPI{
-		{dot: pal.success, label: loc.kpiHealthy, val: fmt.Sprintf("%d/%d", p.stats.okNodes, p.stats.completedNodes), col: pal.ink},
+	var items []summaryKPI
+	// While nodes are still pending (or were canceled), lead with
+	// "Completed x/total" so the healthy denominator is not read as the
+	// page's node count.
+	if p.stats.pendingNodes > 0 || p.stats.canceledNodes > 0 {
+		items = append(items, summaryKPI{dot: pal.accent, label: loc.kpiCompleted, val: fmt.Sprintf("%d/%d", p.stats.completedNodes, p.stats.totalNodes), col: pal.ink})
 	}
+	items = append(items, summaryKPI{dot: pal.success, label: loc.kpiHealthy, val: fmt.Sprintf("%d/%d", p.stats.okNodes, p.stats.completedNodes), col: pal.ink})
 	if p.stats.issueNodes > 0 {
 		items = append(items, summaryKPI{dot: pal.failure, label: loc.kpiIssues, val: fmt.Sprintf("%d", p.stats.issueNodes), col: pal.failure})
 	}

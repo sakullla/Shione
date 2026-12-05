@@ -307,7 +307,7 @@ func TestVersionedUpgradeRestorableSnapshotAndSeed(t *testing.T) {
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	c, err := New(Config{Path: path})
+	c, err := New(Config{Path: path, DisableGeoAutoUpdate: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -919,7 +919,7 @@ func TestAdminCanBindRegularUserTelegramAndUnlinkDropsAdmin(t *testing.T) {
 
 func TestPreviouslyAuthorizedAdminSurvivesUnlinkAndConfiguredRestart(t *testing.T) {
 	ctx := context.Background()
-	cfg := Config{Path: filepath.Join(t.TempDir(), "legacy.db"), Admins: []string{"123"}}
+	cfg := Config{Path: filepath.Join(t.TempDir(), "legacy.db"), Admins: []string{"123"}, DisableGeoAutoUpdate: true}
 	c, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)

@@ -272,7 +272,10 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 	taskCanceled := result.State == model.TaskCanceled || result.State == model.TaskCanceling
 	taskActive := result.State == model.TaskPending || result.State == model.TaskRunning
 	// missingCell classifies a selected cell without a measurement by the run
-	// state of its backend.
+	// state of its backend. Only an active task (pending or running) can
+	// have waiting cells: once the task is in any other state, a backend
+	// that still reads as active (for example a synthesized run without a
+	// persisted row) ended without this result.
 	missingCell := func(backendID string) (model.MeasurementStatus, string, string) {
 		outcome, known := result.BackendStates[backendID]
 		switch {
@@ -280,8 +283,10 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 			return StatusMissing, loc.missingReason, ""
 		case taskCanceled || outcome.State == model.BackendRunCanceled:
 			return StatusCanceled, loc.canceledReason, ""
-		case known && outcome.Active(), !known && taskActive:
+		case taskActive && (!known || outcome.Active()):
 			return StatusPending, loc.pendingReason, ""
+		case known && outcome.Active():
+			return StatusMissing, loc.backendEndedReason, ""
 		case known && (outcome.Reason != "" || outcome.Detail != ""):
 			reason := outcome.Reason
 			if loc.en {
@@ -343,14 +348,18 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 			rawEntries := result.NodeEntrances[nodeID]
 			note := result.NodeEntranceNotes[nodeID]
 			if isEnglish(lang) {
-				note = translateReasonEN(note)
+				if en := result.NodeEntranceNotesEN[nodeID]; en != "" {
+					note = en
+				} else {
+					note = translateReasonEN(note)
+				}
 			}
 			if len(rawEntries) > 0 {
 				node.Entries = cloneNetworks(rawEntries, maskIP)
 				entries := make([]string, 0, len(rawEntries))
 				for _, entry := range rawEntries {
 					text := formatNetworkLang(entry, maskIP, lang)
-					if entry.Country == "" && note != "" {
+					if (entry.Country == "" || entry.ASN == 0) && note != "" {
 						text += " · " + note
 					}
 					entries = append(entries, text)
@@ -544,6 +553,9 @@ func networkNoteLang(m model.Measurement, lang string) string {
 		return ""
 	}
 	if isEnglish(lang) {
+		if m.NetworkNoteEN != "" {
+			return m.NetworkNoteEN
+		}
 		return translateReasonEN(m.NetworkNote)
 	}
 	return m.NetworkNote

@@ -122,6 +122,15 @@ func TestRunningReportMarksPendingCells(t *testing.T) {
 	if !strings.Contains(joined, "正常=0/1") || !strings.Contains(joined, "异常=1") || !strings.Contains(joined, "等待=2") {
 		t.Fatalf("summary KPIs = %s", joined)
 	}
+	// The summary leads with "completed x / total" so "正常 0/1" is not
+	// read as a one-node page.
+	if !strings.HasPrefix(joined, "已完成=1/3,") {
+		t.Fatalf("summary KPIs lack completed/total first: %s", joined)
+	}
+	enPM := sizeMatrix(face, en, Options{Lang: "en"}).prepare(face, en, false, true, Options{Lang: "en"})
+	if k := enPM.summaryRows[0][0]; k.label+"="+k.val != "Completed=1/3" {
+		t.Fatalf("english completed KPI = %s=%s", k.label, k.val)
+	}
 	// Topology diagnostics list only the real failure, never pending cells.
 	_, _, diags := topologyRowsLang(view, "zh", true)
 	for _, d := range diags {
@@ -200,5 +209,103 @@ func TestEntranceNoteExplainsMissingRegion(t *testing.T) {
 	en := BuildView(result, model.NewPage(0, 10, 3), Options{Lang: "en"})
 	if got := en.Nodes[0].Entrance; !strings.Contains(got, "No geo database configured") {
 		t.Fatalf("english entrance note = %q", got)
+	}
+}
+
+func TestFinishedReportSummaryHasNoCompletedKPI(t *testing.T) {
+	result := runningResult(model.TaskCompleted, map[string]model.BackendOutcome{
+		"b1": {State: model.BackendRunCompleted},
+		"b2": {State: model.BackendRunCompleted},
+	})
+	view := BuildView(result, model.NewPage(0, 10, 3), Options{})
+	face, err := loadedFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm := sizeMatrix(face, view, Options{}).prepare(face, view, false, true, Options{})
+	for _, row := range pm.summaryRows {
+		for _, k := range row {
+			if k.label == localeFor("zh").kpiCompleted {
+				t.Fatalf("finished report shows %s=%s", k.label, k.val)
+			}
+		}
+	}
+}
+
+// TestMissingCellOfFinishedTaskIsNeverPending: once the task is no longer
+// pending or running, a backend that still reads as active (a synthesized
+// run without a persisted row) ended without the result.
+func TestMissingCellOfFinishedTaskIsNeverPending(t *testing.T) {
+	for _, state := range []model.TaskState{model.TaskCompleted, model.TaskPartial, model.TaskFailed, ""} {
+		result := runningResult(state, map[string]model.BackendOutcome{
+			"b1": {State: model.BackendRunCompleted},
+			"b2": {State: model.BackendRunPending},
+		})
+		view := BuildView(result, model.NewPage(0, 10, 3), Options{})
+		m := cellStatus(t, view, "n1", "b2", "latency.tcp")
+		if m.Status != StatusMissing || m.Reason != localeFor("zh").backendEndedReason {
+			t.Fatalf("task %q: cell of a still-active backend = %s %q, want missing", state, m.Status, m.Reason)
+		}
+		if view.Stats.Pending != 0 {
+			t.Fatalf("task %q: pending nodes = %d", state, view.Stats.Pending)
+		}
+	}
+	// A running task keeps waiting cells.
+	running := runningResult(model.TaskRunning, map[string]model.BackendOutcome{
+		"b1": {State: model.BackendRunCompleted},
+		"b2": {State: model.BackendRunPending},
+	})
+	if m := cellStatus(t, BuildView(running, model.NewPage(0, 10, 3), Options{}), "n1", "b2", "latency.tcp"); m.Status != StatusPending {
+		t.Fatalf("running task cell = %s, want pending", m.Status)
+	}
+}
+
+func TestPendingServiceCellsUseNeutralBadge(t *testing.T) {
+	for _, theme := range []string{"light", "dark"} {
+		pal := paletteFor(theme)
+		for _, status := range []model.MeasurementStatus{StatusPending, StatusCanceled} {
+			m := model.MetricView{ItemID: "service.netflix", Status: status, Reason: "等待中：后端仍在执行"}
+			if got := pal.serviceBadge(m); got != pal.badgeNeutral {
+				t.Fatalf("%s %s service badge = %+v, want neutral %+v", theme, status, got, pal.badgeNeutral)
+			}
+			// A rate-limit-looking hint must not win over the waiting state.
+			m.Reason = "rate limited"
+			if bg, _, _ := pal.metricBadge(m); bg != pal.badgeNeutral.bg {
+				t.Fatalf("%s %s metric badge is not neutral", theme, status)
+			}
+		}
+	}
+}
+
+// TestNodeSheetBackendBadgeIgnoresWaitingCells covers the single-node,
+// multi-backend sheet: pending and canceled cells stay out of the backend
+// badge's denominator and never make it red.
+func TestNodeSheetBackendBadgeIgnoresWaitingCells(t *testing.T) {
+	pal := paletteFor("light")
+	zh, en := localeFor("zh"), localeFor("en")
+	if text, bc, ok := backendBarBadge(pal, zh, 0, 0, 2, 0); !ok || bc != pal.badgeNeutral || text != "等待 2" {
+		t.Fatalf("pending-only backend badge = %q %+v", text, bc)
+	}
+	if text, bc, ok := backendBarBadge(pal, en, 0, 0, 0, 2); !ok || bc != pal.badgeNeutral || text != "Canceled 2" {
+		t.Fatalf("canceled-only backend badge = %q %+v", text, bc)
+	}
+	if text, bc, _ := backendBarBadge(pal, zh, 1, 1, 1, 0); bc != pal.badgeSuccess || text != "1/1 · 等待 1" {
+		t.Fatalf("partly reported backend badge = %q %+v", text, bc)
+	}
+	if text, bc, _ := backendBarBadge(pal, zh, 0, 1, 1, 0); bc != pal.badgeFailure || text != "0/1 · 等待 1" {
+		t.Fatalf("real failure badge = %q %+v", text, bc)
+	}
+	if _, _, ok := backendBarBadge(pal, zh, 0, 0, 0, 0); ok {
+		t.Fatal("empty backend got a badge")
+	}
+
+	// The single-node, two-backend sheet renders while b2 is pending.
+	result := runningResult(model.TaskRunning, map[string]model.BackendOutcome{
+		"b1": {State: model.BackendRunRunning},
+		"b2": {State: model.BackendRunPending},
+	})
+	result.NodeOrder = []string{"n1"}
+	if _, err := RenderPage(result, model.NewPage(0, 10, 1), Options{}); err != nil {
+		t.Fatalf("render single-node running sheet: %v", err)
 	}
 }

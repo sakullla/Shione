@@ -122,7 +122,7 @@ func newTestEnv(t *testing.T, autoDispatch bool) *testEnv {
 func (e *testEnv) open(autoDispatch bool, cleanup bool) *Controller {
 	e.t.Helper()
 	ctrl, err := New(Config{
-		Path: e.path, Admins: []string{"root"}, AutoDispatch: autoDispatch,
+		Path: e.path, Admins: []string{"root"}, AutoDispatch: autoDispatch, DisableGeoAutoUpdate: true,
 		ExecutorFor: func(backend Backend) (worker.Executor, error) {
 			if executor, ok := e.executors[backend.ID]; ok {
 				return executor, nil

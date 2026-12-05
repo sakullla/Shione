@@ -779,7 +779,7 @@ func TestPartialServiceUnlockCountsAsCompleted(t *testing.T) {
 func TestSetupStatusAndCompleteSetupWithProbePresets(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	ctrl, err := New(Config{Path: dir + "/setup.db"})
+	ctrl, err := New(Config{Path: dir + "/setup.db", DisableGeoAutoUpdate: true})
 	if err != nil {
 		t.Fatal(err)
 	}
