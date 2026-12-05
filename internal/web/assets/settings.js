@@ -37,6 +37,7 @@ import {
   errorText,
   confirmDialog,
   confirmLeave,
+  openModal,
   fieldError,
   clearFieldErrors,
   validateNumbers,
@@ -99,6 +100,20 @@ function confirmMismatch(next, confirm, settled = false) {
   return !next.startsWith(confirm);
 }
 
+function passwordScore(pw) {
+  if (!pw) return { level: 0, label: "", tone: "" };
+  let score = 0;
+  if (pw.length >= 8) score++;
+  if (pw.length >= 12) score++;
+  if (/[A-Z]/.test(pw) && /[a-z]/.test(pw)) score++;
+  if (/[0-9]/.test(pw)) score++;
+  if (/[^A-Za-z0-9]/.test(pw)) score++;
+  if (pw.length < 8) return { level: 1, label: t("至少需要 8 位字符"), tone: "bad" };
+  if (score <= 2) return { level: 1, label: t("密码强度：较弱"), tone: "warn" };
+  if (score <= 3) return { level: 2, label: t("密码强度：良好"), tone: "info" };
+  return { level: 3, label: t("密码强度：强"), tone: "ok" };
+}
+
 function passwordForm() {
   const current = input("current_password", "password", "", {
     required: true,
@@ -116,6 +131,36 @@ function passwordForm() {
     autocomplete: "new-password",
     placeholder: t("再次输入新密码"),
   });
+  const strengthText = el("small", { class: "hint" });
+  const strengthBars = el("div", { class: "strength-bars" }, el("i"), el("i"), el("i"));
+  const updateStrength = () => {
+    const s = passwordScore(next.value);
+    strengthText.textContent = s.label;
+    strengthBars.dataset.level = String(s.level || 0);
+    strengthBars.dataset.tone = s.tone || "";
+  };
+  next.addEventListener("input", updateStrength);
+  updateStrength();
+
+  const toggleBtn = el(
+    "button",
+    {
+      type: "button",
+      class: "password-toggle",
+      "aria-pressed": "false",
+      onclick: () => {
+        const visible = next.type === "password";
+        const type = visible ? "text" : "password";
+        current.type = type;
+        next.type = type;
+        confirm.type = type;
+        toggleBtn.textContent = visible ? t("隐藏") : t("显示");
+        toggleBtn.setAttribute("aria-pressed", String(visible));
+      },
+    },
+    t("显示"),
+  );
+
   const mismatch = t("两次输入的密码不一致。");
   // Field-level checks run before the request; a failing form never posts.
   const invalid = (f) => {
@@ -138,6 +183,12 @@ function passwordForm() {
       });
       if (sess?.csrf_token) state.csrf = sess.csrf_token;
       f.reset();
+      current.type = "password";
+      next.type = "password";
+      confirm.type = "password";
+      toggleBtn.textContent = t("显示");
+      toggleBtn.setAttribute("aria-pressed", "false");
+      updateStrength();
       clearFieldErrors(f);
       show(t("密码已更新，其他设备会话已自动失效。"));
     },
@@ -145,9 +196,10 @@ function passwordForm() {
       "div",
       { class: "field-grid" },
       field(t("当前密码"), current),
-      field(t("新密码"), next),
+      el("div", { class: "password-field" }, field(t("新密码"), next), toggleBtn),
       field(t("确认新密码"), confirm),
     ),
+    el("div", { class: "strength-row" }, strengthBars, strengthText),
     accountActions(submit(t("更新密码"), "primary", "key")),
   );
   f.noValidate = true;
@@ -177,7 +229,16 @@ function passwordForm() {
   return f;
 }
 
-export async function account() {
+export async function account(signal) {
+  try {
+    const me = await api("/v1/auth/me", { signal });
+    if (me?.account) state.account = me.account;
+    if (me?.csrf_token) state.csrf = me.csrf_token;
+    if (me?.source) state.source = me.source;
+  } catch (e) {
+    if (e.name === "AbortError") throw e;
+    if (!state.account) throw e;
+  }
   const a = state.account;
   const display = a.name || a.username || t("Telegram 用户");
   const profileForm = form(
@@ -271,21 +332,47 @@ export async function account() {
       t("绑定后可在 Telegram 机器人中使用本账号的额度、历史与规则。"),
       nodes,
     );
+  const boundCard = () =>
+    el(
+      "div",
+      { class: "tg-bound-card" },
+      el(
+        "div",
+        { class: "tg-bound-head" },
+        el(
+          "div",
+          { class: "tg-bound-id" },
+          el("span", { class: "badge ok" }, t("已绑定")),
+          el("span", {}, "Telegram ID"),
+          el("code", {}, String(a.telegram_id)),
+        ),
+        btn(
+          t("复制 ID"),
+          () => copyText(String(a.telegram_id), t("已复制 Telegram ID。")),
+          "secondary btn-sm",
+          "copy",
+        ),
+      ),
+      el(
+        "p",
+        { class: "tg-bound-note" },
+        t("当前账号已绑定该 Telegram 身份，不支持重复绑定；如需更换绑定的 Telegram 账号，请先解除当前绑定。"),
+      ),
+    );
+
   if (state.source !== "password") {
     sections.push(
-      tgSection(note(t("请在浏览器中用账号密码登录后管理绑定。"), "plain")),
+      tgSection(
+        a.telegram_id ? boundCard() : null,
+        note(t("请在浏览器中用账号密码登录后管理绑定。"), "plain"),
+      ),
     );
     return sections;
   }
   if (a.telegram_id) {
     sections.push(
       tgSection(
-        el(
-          "dl",
-          { class: "kv" },
-          el("dt", {}, "Telegram ID"),
-          el("dd", {}, a.telegram_id),
-        ),
+        boundCard(),
         accountActions(btn(
           t("解除绑定"),
           async () => {
@@ -332,8 +419,22 @@ export async function account() {
       autocomplete: "off",
     });
     const verify = async () => {
-      const current = await api("/v1/auth/telegram/link");
-      display2(current, code);
+      try {
+        const current = await api("/v1/auth/telegram/link");
+        if (current?.telegram_id) {
+          display2(current, code);
+        } else {
+          show(t("当前没有进行中的绑定请求，请重新发起绑定。"), true);
+          box.replaceChildren(start);
+        }
+      } catch (err) {
+        if (err.status === 404) {
+          show(t("绑定请求已过期或已完成，正在刷新状态。"));
+          reload();
+          return;
+        }
+        throw err;
+      }
     };
     box.replaceChildren(
       ...[
@@ -346,6 +447,12 @@ export async function account() {
             shortDate(c.expires_at),
           "plain",
         ),
+        !code &&
+          !c.proved &&
+          note(
+            t("存在进行中的绑定请求（出于安全原因，刷新页面后不再回显原绑定码）。若尚未向机器人发送绑定命令，请点击「重新生成绑定码」；若已在私聊中确认，请点击「检查状态」。"),
+            "warn",
+          ),
         code &&
           !c.proved &&
           el(
@@ -394,26 +501,53 @@ export async function account() {
                 "ok",
               ),
               note(t("完成绑定后当前会话将失效，需重新登录。"), "plain"),
-              field(t("绑定码"), secret),
-              accountActions(submit(t("完成绑定"))),
+              field(
+                t("绑定码"),
+                secret,
+                !code
+                  ? t("刷新页面后未回显绑定码，请输入之前生成的绑定码或重新生成。")
+                  : null,
+              ),
+              accountActions(
+                !code && btn(t("重新生成绑定码"), () => box.replaceChildren(start), "ghost"),
+                submit(t("完成绑定")),
+              ),
             )
           : accountActions(
-              btn(t("重新生成绑定码"), () => box.replaceChildren(start), "ghost"),
-              btn(t("检查状态"), verify, "primary", "refresh"),
+              btn(t("重新生成绑定码"), () => box.replaceChildren(start), "secondary", "refresh"),
+              btn(t("检查状态"), verify, "primary", "check"),
             ),
       ].filter(Boolean),
     );
   }
   box.append(start);
   try {
-    const c = await api("/v1/auth/telegram/link");
+    const c = await api("/v1/auth/telegram/link", { signal });
     if (c.telegram_id) display2(c, "");
   } catch (e) {
+    if (e.name === "AbortError") throw e;
     if (![400, 404, 409].includes(e.status)) show(e.message, true);
   }
   sections.push(tgSection(box));
   return sections;
 }
+
+const AUDIT_PAGE_SIZE = 25;
+
+const AUDIT_ACTION_FILTERS = [
+  ["", "全部动作"],
+  ["settings", "系统设置"],
+  ["backend", "执行后端"],
+  ["account", "账号管理"],
+  ["user", "权限与角色"],
+  ["group", "群组配置"],
+  ["rule", "常用规则"],
+  ["script", "扩展脚本"],
+  ["telegram", "Telegram 绑定"],
+  ["limits", "额度调整"],
+  ["password", "密码变更"],
+  ["tasks", "任务清理"],
+];
 
 function auditTable(entries, records = []) {
   const names = new Map(
@@ -443,6 +577,8 @@ function auditTable(entries, records = []) {
     "script.disable": "停用脚本",
     "script.add": "登记脚本",
     "script.configure": "登记脚本",
+    "script.update": "更新脚本",
+    "script.delete": "删除脚本",
     "settings.retention": "更新记录留存策略",
     "settings.targets": "更新检测目标",
     "settings.substore": "更新 Sub-Store 配置",
@@ -456,13 +592,14 @@ function auditTable(entries, records = []) {
     "settings.probes.presets": "启用区域探测预设包",
     "settings.report": "更新报告默认外观",
     "tasks.purge_all": "清空全部测试记录",
+    "tasks.batch_delete": "批量删除任务",
   };
   return entries?.length
     ? table(
         [t("时间"), t("操作者"), t("动作"), t("对象")],
         entries.map((e) => [
           shortDate(e.at),
-          names.get(e.actor) || t("成员"),
+          e.actor_name || names.get(e.actor) || t("成员"),
           t(actions[e.action] || "更新设置"),
           names.get(e.subject) ||
             (e.action === "telegram.bind"
@@ -474,6 +611,149 @@ function auditTable(entries, records = []) {
         { nowrap: [0, 2] },
       )
     : empty(t("暂无管理记录。"));
+}
+
+function buildAuditSection(endpoint, { records = [], signal, initialEntries = null } = {}) {
+  let page = 0;
+  let hasMore = false;
+  let query = { q: "", action: "", actor: "" };
+  let reqSeq = 0;
+
+  const qInput = input("q", "search", "", {
+    placeholder: t("搜索操作者、动作或对象…"),
+  });
+  const actionSel = select(
+    "action",
+    AUDIT_ACTION_FILTERS.map(([k, l]) => [k, t(l)]),
+    "",
+  );
+  const actorInput = input("actor", "search", "", {
+    placeholder: t("按操作者筛选…"),
+  });
+  const resetBtn = btn(
+    t("重置"),
+    async () => {
+      qInput.value = "";
+      actionSel.value = "";
+      actorInput.value = "";
+      query = { q: "", action: "", actor: "" };
+      page = 0;
+      await loadPage();
+    },
+    "ghost btn-sm",
+  );
+  resetBtn.hidden = true;
+
+  const listHost = el("div", { class: "flow" });
+  const pageInfo = el("span", { class: "muted" });
+  const prevBtn = btn(
+    t("上一页"),
+    async () => {
+      if (page <= 0) return;
+      page--;
+      await loadPage();
+    },
+    "secondary btn-sm",
+    "back",
+  );
+  const nextBtn = btn(
+    t("下一页"),
+    async () => {
+      if (!hasMore) return;
+      page++;
+      await loadPage();
+    },
+    "secondary btn-sm",
+    "chevron",
+  );
+  const pager = el(
+    "div",
+    { class: "form-footer" },
+    pageInfo,
+    el("div", { class: "actions" }, prevBtn, nextBtn),
+  );
+
+  function syncFilterUI() {
+    resetBtn.hidden = !(query.q || query.action || query.actor);
+  }
+
+  function paintEntries(raw) {
+    const arr = Array.isArray(raw) ? raw : [];
+    hasMore = arr.length > AUDIT_PAGE_SIZE;
+    const shown = hasMore ? arr.slice(0, AUDIT_PAGE_SIZE) : arr;
+    listHost.replaceChildren(auditTable(shown, records));
+    prevBtn.disabled = page <= 0;
+    nextBtn.disabled = !hasMore;
+    pageInfo.textContent = shown.length
+      ? t("第 {0} 页 · 本页 {1} 条", page + 1, shown.length)
+      : page > 0
+        ? t("第 {0} 页 · 无更多记录", page + 1)
+        : "";
+    pager.hidden = page === 0 && !hasMore && shown.length === 0;
+    syncFilterUI();
+  }
+
+  async function loadPage() {
+    const seq = ++reqSeq;
+    const params = new URLSearchParams();
+    params.set("limit", String(AUDIT_PAGE_SIZE + 1));
+    params.set("offset", String(page * AUDIT_PAGE_SIZE));
+    if (query.q) params.set("q", query.q);
+    if (query.action) params.set("action", query.action);
+    if (query.actor) params.set("actor", query.actor);
+    listHost.setAttribute("aria-busy", "true");
+    try {
+      const res = await api(`${endpoint}?${params.toString()}`, { signal });
+      if (seq !== reqSeq || !listHost.isConnected) return;
+      paintEntries(res);
+    } catch (err) {
+      if (err.name !== "AbortError" && seq === reqSeq && listHost.isConnected) {
+        listHost.replaceChildren(note(errorText(err), "bad"));
+      }
+    } finally {
+      if (seq === reqSeq) listHost.setAttribute("aria-busy", "false");
+    }
+  }
+
+  const filterForm = form(
+    async (d) => {
+      query = {
+        q: val(d, "q"),
+        action: val(d, "action"),
+        actor: val(d, "actor"),
+      };
+      page = 0;
+      await loadPage();
+    },
+    { dirtyGuard: false },
+    el(
+      "div",
+      { class: "field-grid" },
+      field(t("关键词搜索"), qInput),
+      field(t("动作分类"), actionSel),
+      field(t("操作者"), actorInput),
+    ),
+    el(
+      "div",
+      { class: "actions" },
+      submit(t("筛选"), "secondary btn-sm", "filter"),
+      resetBtn,
+    ),
+  );
+  actionSel.addEventListener("change", () => {
+    query = {
+      q: qInput.value.trim(),
+      action: actionSel.value,
+      actor: actorInput.value.trim(),
+    };
+    page = 0;
+    loadPage();
+  });
+
+  if (Array.isArray(initialEntries)) paintEntries(initialEntries);
+  else loadPage();
+
+  return el("div", { class: "flow" }, filterForm, listHost, pager);
 }
 
 // ---- Tab builders ----------------------------------------------------------
@@ -491,12 +771,37 @@ function buildRetentionTab(settingsData) {
     [-1, t("永久保留"), t("不自动清理，仅手动删除")],
   ];
 
+  const customDaysError = t("请输入 1–3650 之间的整数天数。");
+  let customEdited = !presets.some(([v]) => v === selectedDays);
+  let customInvalid = false;
+
   const customInput = input(
     "custom_days",
     "number",
     selectedDays > 0 ? selectedDays : 7,
     { min: 1, max: 3650, step: 1 },
   );
+
+  function validateCustomDays() {
+    const raw = String(customInput.value || "").trim();
+    const n = Number(raw);
+    const ok =
+      raw !== "" &&
+      !customInput.validity?.badInput &&
+      Number.isInteger(n) &&
+      n >= 1 &&
+      n <= 3650;
+    if (ok) {
+      customInvalid = false;
+      selectedDays = n;
+      fieldError(customInput, "");
+      return true;
+    }
+    customInvalid = true;
+    fieldError(customInput, customDaysError);
+    return false;
+  }
+
   const tiles = presets.map(([val, label, desc]) =>
     el(
       "button",
@@ -506,6 +811,9 @@ function buildRetentionTab(settingsData) {
         "data-val": String(val),
         onclick: () => {
           selectedDays = val;
+          customEdited = false;
+          customInvalid = false;
+          fieldError(customInput, "");
           if (val > 0) customInput.value = String(val);
           syncTiles();
         },
@@ -515,32 +823,29 @@ function buildRetentionTab(settingsData) {
     ),
   );
   // The policy is unsaved while the selection differs from the stored one, so
-  // leaving this section or page asks first. Tiles are buttons and the custom
-  // days field only counts once its value is valid, so the mark on the editor
-  // form is kept here; errors stay toasts from the save button.
+  // leaving this section or page asks first. Invalid custom days also mark the
+  // form dirty and block saving with an inline error.
   let editor = null;
   function syncTiles() {
     for (const tile of tiles) {
-      const active = Number(tile.dataset.val) === selectedDays;
+      const active = !customInvalid && Number(tile.dataset.val) === selectedDays;
       tile.classList.toggle("is-selected", active);
       tile.setAttribute("aria-pressed", String(active));
     }
     if (!editor) return;
-    if (selectedDays !== ret.days) editor.dataset.dirty = "true";
+    if (customInvalid || selectedDays !== ret.days) editor.dataset.dirty = "true";
     else delete editor.dataset.dirty;
   }
-  customInput.addEventListener("input", () => {
-    const n = Number(customInput.value);
-    if (n >= 1 && n <= 3650) {
-      selectedDays = n;
-      syncTiles();
-    }
-  });
   syncTiles();
 
   const saveBtn = btn(
     t("保存留存策略"),
     async () => {
+      if (customEdited && !validateCustomDays()) {
+        syncTiles();
+        customInput.focus();
+        return;
+      }
       const res = await put("/v1/admin/settings/retention", {
         days: selectedDays,
       });
@@ -588,6 +893,21 @@ function buildRetentionTab(settingsData) {
     "trash",
   );
 
+  const customDaysRow = el(
+    "div",
+    {
+      class: "custom-days-row",
+      oninput: (e) => {
+        if (e.target !== customInput) return;
+        customEdited = true;
+        validateCustomDays();
+        syncTiles();
+      },
+    },
+    el("span", { class: "muted" }, t("或自定义保留天数（1–3650 天）：")),
+    customInput,
+  );
+
   // Enter in the custom days field saves, like the button.
   editor = el(
     "form",
@@ -600,12 +920,7 @@ function buildRetentionTab(settingsData) {
       },
     },
     el("div", { class: "retention-grid" }, tiles),
-    el(
-      "div",
-      { class: "custom-days-row" },
-      el("span", { class: "muted" }, t("或自定义保留天数（1–3650 天）：")),
-      customInput,
-    ),
+    customDaysRow,
     el(
       "div",
       { class: "form-footer" },
@@ -613,6 +928,7 @@ function buildRetentionTab(settingsData) {
       el("div", { class: "actions" }, saveBtn),
     ),
   );
+  syncTiles();
 
   return [
     panel(
@@ -653,26 +969,292 @@ function buildRetentionTab(settingsData) {
   ];
 }
 
+function normalizeTargetHeaders(raw) {
+  const text = String(raw || "").replace(/\r\n/g, "\n");
+  if (text.includes("\r")) {
+    throw Error(t("附加请求头不能包含回车符 (\\r)。"));
+  }
+  const lines = [];
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const idx = trimmed.indexOf(":");
+    if (idx <= 0 || !trimmed.slice(0, idx).trim()) {
+      throw Error(t("附加请求头格式须为 Name: Value（问题行：{0}）。", trimmed));
+    }
+    lines.push(trimmed);
+  }
+  return lines.join("\n");
+}
+
+function buildTargetSpecFromForm(d, existingItemID = "") {
+  const p = val(d, "purpose");
+  const u = val(d, "url");
+  if (!/^https?:\/\/\S+$/i.test(u) && !["ssh", "udp_echo"].includes(p)) {
+    throw Error(t("请填写以 http:// 或 https:// 开头的有效地址。"));
+  }
+  if (!u) throw Error(t("请填写探测地址。"));
+  const entry = { purpose: p, url: u };
+  if (existingItemID) entry.item_id = existingItemID;
+  if (p === "service") entry.service = val(d, "service");
+  if (["download", "upload"].includes(p)) {
+    const rawSize = String(d.get("size_mib") ?? "").trim();
+    if (rawSize !== "") {
+      const mib = Number(rawSize);
+      if (!Number.isFinite(mib) || mib < 0) {
+        throw Error(t("测速字节上限须为不小于 0 的数字（留空或 0 表示按时长持续测速）。"));
+      }
+      if (mib > 0) entry.size_bytes = Math.round(mib * 1048576);
+    }
+  }
+  const m = val(d, "match");
+  if (m) entry.match = m;
+  const h = normalizeTargetHeaders(d.get("http_header"));
+  if (h) entry.http_header = h;
+  return entry;
+}
+
+function headerLineCount(raw) {
+  return String(raw || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean).length;
+}
+
 function buildTargetsTab(settingsData) {
   let targets = (settingsData.targets || []).map((x) => ({ ...x }));
   const presets = settingsData.target_presets || [];
   let editIndex = -1;
-  // The list is saved as a whole; until then the editor form stays marked as
-  // unsaved so leaving this section or page asks first.
-  let pending = false;
+  // The list is saved as a whole; until then the sticky save bar form stays
+  // marked data-dirty so leaving this section or page asks first.
+  let pendingCount = 0;
 
   const listBox = el("div", { class: "flow" });
-  const formHost = el("div", { class: "flow" });
-  const markPending = () => {
-    pending = true;
-    const f = formHost.querySelector("form");
-    if (f) f.dataset.dirty = "true";
+  const stickyText = el("span", {});
+
+  async function saveAllTargets() {
+    await put("/v1/admin/settings/targets", { targets });
+    pendingCount = 0;
+    syncPendingUI();
+    window.dispatchEvent(new Event("tide-system"));
+    show(t("检测目标已保存并即时同步至本机执行器！"));
+    reload();
+  }
+
+  const saveAllBtn = btn(t("保存并即时生效"), saveAllTargets, "primary", "save");
+  const stickySaveBtn = btn(t("保存并即时生效"), saveAllTargets, "primary btn-sm", "save");
+  const discardBtn = btn(
+    t("撤销变更"),
+    async () => {
+      if (
+        !(await confirmDialog({
+          title: t("撤销未保存的目标变更"),
+          message: t("将放弃当前 {0} 项未保存的目标修改并恢复已保存列表？", pendingCount),
+          confirmText: t("确认撤销"),
+          danger: true,
+        }))
+      )
+        return;
+      targets = (settingsData.targets || []).map((x) => ({ ...x }));
+      editIndex = -1;
+      pendingCount = 0;
+      renderList();
+      syncPendingUI();
+      show(t("已恢复为上次保存的目标列表。"));
+    },
+    "ghost btn-sm",
+  );
+
+  const stickySaveBar = el(
+    "form",
+    {
+      class: "sticky-save-bar",
+      "data-guard": "off",
+      novalidate: true,
+      hidden: true,
+      onsubmit: (e) => e.preventDefault(),
+    },
+    el("div", { class: "actions" }, icon("alert"), stickyText),
+    el("div", { class: "actions" }, discardBtn, stickySaveBtn),
+  );
+
+  function syncPendingUI() {
+    stickySaveBar.hidden = pendingCount <= 0;
+    if (pendingCount > 0) {
+      stickySaveBar.dataset.dirty = "true";
+      stickyText.textContent = t(
+        "有 {0} 项未保存的目标变更，保存后立即同步生效。",
+        pendingCount,
+      );
+    } else {
+      delete stickySaveBar.dataset.dirty;
+      stickyText.textContent = "";
+    }
+  }
+
+  const markPending = (delta = 1) => {
+    pendingCount += Math.max(1, delta);
+    syncPendingUI();
   };
+
+  function openTargetModal(idx = -1) {
+    editIndex = idx;
+    const editing = idx >= 0 ? targets[idx] : null;
+    openModal({
+      title: editing ? t("编辑检测目标") : t("新增检测目标"),
+      subtitle: editing
+        ? purposeLabel(editing.purpose)
+        : t("配置探测地址、多行请求头或单条连通测试，确认后加入待保存列表。"),
+      icon: "target",
+      size: "lg",
+      guardDirty: true,
+      onClose: () => {
+        editIndex = -1;
+      },
+      body: (modal) => {
+        const purposeSel = select(
+          "purpose",
+          PURPOSE_OPTIONS.map(([k, l]) => [k, t(l)]),
+          editing?.purpose || "latency",
+        );
+        const serviceSel = select("service", SERVICE_OPTIONS, editing?.service || "netflix");
+        const serviceField = field(t("目标服务"), serviceSel);
+        const urlInput = input("url", "text", editing?.url || "", {
+          required: true,
+          placeholder: "https://www.gstatic.com/generate_204",
+          spellcheck: "false",
+        });
+        const sizeMiBInput = input(
+          "size_mib",
+          "number",
+          editing?.size_bytes ? Number((editing.size_bytes / 1048576).toFixed(2)) : "",
+          {
+            min: 0,
+            step: "any",
+            placeholder: t("留空或 0 表示按指定时长持续测速"),
+          },
+        );
+        const sizeField = field(
+          t("测速字节上限（MiB，可选）"),
+          sizeMiBInput,
+          t("留空或填 0 将按指定测速时长持续循环传输，避免高速节点提前结束；仅在需要限制单次最大传输量时填写。"),
+        );
+        const matchInput = input("match", "text", editing?.match || "", {
+          placeholder: t("可选：回显匹配规则"),
+        });
+        const headerArea = el(
+          "textarea",
+          {
+            name: "http_header",
+            rows: 3,
+            class: "code",
+            spellcheck: "false",
+            placeholder: "Accept: application/json\nUser-Agent: Mozilla/5.0",
+          },
+          editing?.http_header || "",
+        );
+        const testResultHost = el("div", { class: "flow" });
+
+        const syncVisibility = () => {
+          const p = purposeSel.value;
+          serviceField.hidden = p !== "service";
+          sizeField.hidden = !["download", "upload"].includes(p);
+        };
+        purposeSel.addEventListener("change", syncVisibility);
+        syncVisibility();
+
+        const editorForm = form(
+          async (d) => {
+            const entry = buildTargetSpecFromForm(d, editing?.item_id || "");
+            if (idx >= 0 && idx < targets.length) {
+              targets[idx] = entry;
+            } else {
+              targets.push(entry);
+            }
+            markPending(1);
+            renderList();
+            show(t("已加入待保存列表，请点击「保存并即时生效」。"));
+            modal.close(true);
+          },
+          el(
+            "div",
+            { class: "field-grid" },
+            field(t("检测用途"), purposeSel),
+            serviceField,
+          ),
+          field(t("探测 URL"), urlInput),
+          sizeField,
+          field(t("匹配规则（可选）"), matchInput),
+          field(
+            t("附加请求头（可选，支持多行 Name: Value）"),
+            headerArea,
+            t("每行一条 Name: Value，支持多行附加请求头。"),
+          ),
+          testResultHost,
+          el(
+            "div",
+            { class: "form-footer" },
+            btn(
+              t("测试连通性"),
+              async () => {
+                let spec;
+                try {
+                  spec = buildTargetSpecFromForm(new FormData(editorForm), editing?.item_id || "");
+                } catch (err) {
+                  testResultHost.replaceChildren(note(errorText(err), "bad"));
+                  return;
+                }
+                testResultHost.replaceChildren(note(t("正在测试目标连通性…"), "plain"));
+                try {
+                  const res = await post("/v1/admin/settings/targets/test", spec);
+                  if (res.ok) {
+                    const statusPart = res.status_code ? `HTTP ${res.status_code} · ` : "";
+                    testResultHost.replaceChildren(
+                      note(
+                        t("连通正常 · {0}耗时 {1} ms", statusPart, res.latency_ms ?? 0),
+                        "ok",
+                      ),
+                    );
+                  } else {
+                    const detail =
+                      res.error ||
+                      (res.status_code ? "HTTP " + res.status_code : t("请求失败"));
+                    testResultHost.replaceChildren(
+                      note(
+                        t("连通失败：{0}（耗时 {1} ms）", detail, res.latency_ms ?? 0),
+                        "bad",
+                      ),
+                    );
+                  }
+                } catch (err) {
+                  testResultHost.replaceChildren(
+                    note(t("连通测试失败：{0}", errorText(err)), "bad"),
+                  );
+                }
+              },
+              "secondary",
+              "activity",
+            ),
+            el(
+              "div",
+              { class: "actions" },
+              btn(t("取消"), () => modal.requestClose("cancel"), "ghost"),
+              submit(editing ? t("更新条目") : t("添加目标"), "primary", "check"),
+            ),
+          ),
+        );
+        return editorForm;
+      },
+    });
+  }
 
   function renderList() {
     if (!targets.length) {
       listBox.replaceChildren(
-        empty(t("尚未配置检测目标，可点击上方推荐模板一键填入，或在下方手动添加。")),
+        empty(
+          t("尚未配置检测目标，可点击上方推荐模板一键填入，或点击「新增目标」手动添加。"),
+          btn(t("新增目标"), () => openTargetModal(-1), "secondary btn-sm", "plus"),
+        ),
       );
       return;
     }
@@ -680,8 +1262,10 @@ function buildTargetsTab(settingsData) {
       el(
         "div",
         { class: "list" },
-        targets.map((item, idx) =>
-          el(
+        targets.map((item, idx) => {
+          const hdrCount = headerLineCount(item.http_header);
+          const isBandwidth = ["download", "upload"].includes(item.purpose);
+          return el(
             "div",
             { class: "list-row target-row" },
             el(
@@ -696,12 +1280,15 @@ function buildTargetsTab(settingsData) {
                   { class: "target-title-line" },
                   el("strong", {}, purposeLabel(item.purpose)),
                   item.service && el("span", { class: "chip" }, item.service),
-                  item.size_bytes > 0 &&
-                    el(
-                      "span",
-                      { class: "chip" },
-                      Math.round((item.size_bytes / 1048576) * 10) / 10 + " MiB",
-                    ),
+                  item.size_bytes > 0
+                    ? el(
+                        "span",
+                        { class: "chip" },
+                        Math.round((item.size_bytes / 1048576) * 10) / 10 + " MiB",
+                      )
+                    : isBandwidth && el("span", { class: "chip info" }, t("按时长持续")),
+                  hdrCount > 0 &&
+                    el("span", { class: "chip" }, t("{0} 条请求头", hdrCount)),
                 ),
                 el("small", { class: "mono" }, item.url),
               ),
@@ -711,10 +1298,7 @@ function buildTargetsTab(settingsData) {
               { class: "actions" },
               btn(
                 t("编辑"),
-                () => {
-                  editIndex = idx;
-                  renderEditor();
-                },
+                () => openTargetModal(idx),
                 "ghost btn-sm",
                 "edit",
               ),
@@ -723,115 +1307,18 @@ function buildTargetsTab(settingsData) {
                 () => {
                   targets.splice(idx, 1);
                   if (editIndex === idx) editIndex = -1;
-                  pending = true;
+                  else if (editIndex > idx) editIndex--;
+                  markPending(1);
                   renderList();
-                  renderEditor();
                 },
                 "ghost btn-sm",
                 "trash",
               ),
             ),
-          ),
-        ),
+          );
+        }),
       ),
     );
-  }
-
-  function renderEditor() {
-    const editing = editIndex >= 0 ? targets[editIndex] : null;
-    const purposeSel = select(
-      "purpose",
-      PURPOSE_OPTIONS.map(([k, l]) => [k, t(l)]),
-      editing?.purpose || "latency",
-    );
-    const serviceSel = select("service", SERVICE_OPTIONS, editing?.service || "netflix");
-    const serviceField = field(t("目标服务"), serviceSel);
-    const urlInput = input("url", "url", editing?.url || "", {
-      required: true,
-      placeholder: "https://www.gstatic.com/generate_204",
-    });
-    const sizeMiBInput = input(
-      "size_mib",
-      "number",
-      editing?.size_bytes ? Number((editing.size_bytes / 1048576).toFixed(2)) : "",
-      { min: 0, step: "any", placeholder: t("例如：25") },
-    );
-    const sizeField = field(t("测速体大小（MiB，可选）"), sizeMiBInput);
-    const matchInput = input("match", "text", editing?.match || "", {
-      placeholder: t("可选：回显匹配规则"),
-    });
-    const headerInput = input("http_header", "text", editing?.http_header || "", {
-      placeholder: t("可选：Name: Value"),
-    });
-
-    const syncVisibility = () => {
-      const p = purposeSel.value;
-      serviceField.hidden = p !== "service";
-      sizeField.hidden = !["download", "upload"].includes(p);
-    };
-    purposeSel.addEventListener("change", syncVisibility);
-    syncVisibility();
-
-    const editorForm = form(
-      async (d) => {
-        const p = val(d, "purpose");
-        const u = val(d, "url");
-        if (!/^https?:\/\/\S+$/i.test(u))
-          throw Error(t("请填写以 http:// 或 https:// 开头的有效地址。"));
-        const entry = { purpose: p, url: u };
-        if (p === "service") entry.service = val(d, "service");
-        if (["download", "upload"].includes(p)) {
-          const mib = Number(d.get("size_mib"));
-          if (Number.isFinite(mib) && mib > 0)
-            entry.size_bytes = Math.round(mib * 1048576);
-        }
-        const m = val(d, "match");
-        if (m) entry.match = m;
-        const h = val(d, "http_header");
-        if (h) entry.http_header = h;
-
-        if (editIndex >= 0) {
-          targets[editIndex] = entry;
-          editIndex = -1;
-        } else {
-          targets.push(entry);
-        }
-        pending = true;
-        renderList();
-        renderEditor();
-        show(t("已加入待保存列表，请点击「保存并即时生效」。"));
-      },
-      el(
-        "div",
-        { class: "field-grid" },
-        field(t("检测用途"), purposeSel),
-        serviceField,
-        sizeField,
-      ),
-      field(t("探测 URL"), urlInput),
-      el(
-        "div",
-        { class: "field-grid" },
-        field(t("匹配规则（可选）"), matchInput),
-        field(t("附加请求头（可选）"), headerInput),
-      ),
-      el(
-        "div",
-        { class: "actions" },
-        submit(editing ? t("更新条目") : t("添加目标"), "secondary", "plus"),
-        editing &&
-          btn(
-            t("取消编辑"),
-            () => {
-              editIndex = -1;
-              renderEditor();
-            },
-            "ghost",
-          ),
-      ),
-    );
-    if (pending) editorForm.dataset.dirty = "true";
-    formHost.replaceChildren(editorForm);
   }
 
   function applyPresetTargets(presetTargets) {
@@ -846,7 +1333,7 @@ function buildTargetsTab(settingsData) {
         added++;
       }
     }
-    if (added) markPending();
+    if (added) markPending(added);
     renderList();
     show(
       added > 0
@@ -913,30 +1400,15 @@ function buildTargetsTab(settingsData) {
       if (!Array.isArray(parsed)) throw Error(t("检测目标需为 JSON 数组。"));
       targets = parsed;
       editIndex = -1;
-      pending = true;
+      markPending(1);
       renderList();
-      renderEditor();
       show(t("已从 JSON 加载 {0} 个目标，请点击「保存并即时生效」。", targets.length));
     },
     "secondary btn-sm",
   );
 
-  const saveAllBtn = btn(
-    t("保存并即时生效"),
-    async () => {
-      await put("/v1/admin/settings/targets", { targets });
-      pending = false;
-      delete formHost.querySelector("form")?.dataset.dirty;
-      window.dispatchEvent(new Event("tide-system"));
-      show(t("检测目标已保存并即时同步至本机执行器！"));
-      reload();
-    },
-    "primary",
-    "save",
-  );
-
   renderList();
-  renderEditor();
+  syncPendingUI();
 
   return [
     panel(
@@ -956,12 +1428,15 @@ function buildTargetsTab(settingsData) {
     ),
     panel(
       null,
-      sectionHead([t("已配置的检测目标"), "target"], null, saveAllBtn),
+      sectionHead(
+        [t("已配置的检测目标"), "target"],
+        null,
+        btn(t("新增目标"), () => openTargetModal(-1), "secondary btn-sm", "plus"),
+        saveAllBtn,
+      ),
+      stickySaveBar,
       note(AGENT_TARGETS_NOTE(), "plain"),
       listBox,
-      el("hr", { class: "divider" }),
-      el("h3", { class: "sub-heading" }, t("新增或修改目标")),
-      formHost,
       fold(
         t("高级：JSON 批量查看与导入"),
         el(
@@ -1115,11 +1590,39 @@ const TTL_OPTIONS = [
   ["168", "7 天"],
 ];
 
+function fromBackendTarget(item, strict = false) {
+  const g = toBackendTarget(item, strict);
+  if (!g || typeof g !== "object") return {};
+  const out = {};
+  if (g.Purpose !== undefined) out.purpose = g.Purpose;
+  if (g.URL !== undefined) out.url = g.URL;
+  if (g.SizeBytes !== undefined && Number(g.SizeBytes) > 0)
+    out.size_bytes = Number(g.SizeBytes);
+  if (g.Match !== undefined) out.match = g.Match;
+  if (g.Service !== undefined) out.service = g.Service;
+  if (g.ItemID !== undefined) out.item_id = g.ItemID;
+  if (g.HTTPHeader !== undefined) out.http_header = g.HTTPHeader;
+  return out;
+}
+
 function buildAgentEnrollment(signal) {
   const listHost = el("div", { class: "flow" });
-  const resultHost = el("div", { class: "flow agent-result" });
+  // Wrap the one-time command output in a form so setting data-dirty protects
+  // it via confirmLeave() and beforeunload until redeemed, revoked, or dismissed.
+  const resultHost = el("form", {
+    class: "flow agent-result",
+    "data-guard": "off",
+    novalidate: true,
+    onsubmit: (e) => e.preventDefault(),
+  });
   const formHost = el("div", { class: "flow", hidden: true });
   let issuedID = "";
+
+  function clearIssued() {
+    issuedID = "";
+    delete resultHost.dataset.dirty;
+    resultHost.replaceChildren();
+  }
 
   async function refresh() {
     let list;
@@ -1132,8 +1635,7 @@ function buildAgentEnrollment(signal) {
     }
     if (issuedID && !list.some((x) => x.id === issuedID)) {
       // The shown code was used, revoked or expired: its commands are void.
-      issuedID = "";
-      resultHost.replaceChildren();
+      clearIssued();
     }
     listHost.replaceChildren(
       list.length
@@ -1186,6 +1688,7 @@ function buildAgentEnrollment(signal) {
 
   function showIssued(issued, server) {
     issuedID = issued.id;
+    resultHost.dataset.dirty = "true";
     const cmd = agentCommands(server, issued.code, issued.version);
     resultHost.replaceChildren(
       note(
@@ -1194,6 +1697,16 @@ function buildAgentEnrollment(signal) {
       ),
       commandBlock(t("Docker 命令"), cmd.docker, t("已复制 Docker 命令。")),
       commandBlock(t("Shell 命令（systemd）"), cmd.shell, t("已复制 Shell 命令。")),
+      el(
+        "div",
+        { class: "actions" },
+        btn(
+          t("我已复制命令，隐藏此提示"),
+          () => clearIssued(),
+          "ghost btn-sm",
+          "check",
+        ),
+      ),
     );
   }
 
@@ -1304,188 +1817,384 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
   const presets = opts.presets || [];
   const globalTargets = opts.globalTargets || [];
   const globalSpeed = opts.speed || {};
-  let editing = null;
-  const formHost = el("div", { class: "flow" });
 
-  function renderForm() {
+  function openBackendModal(editing = null) {
     const b = editing || {};
     const agent = b.kind === "agent";
     // A koipy slave runs the durations of its own koipy configuration.
     const speedEditable = b.speed_configurable !== false;
-    const kindSel = select(
-      "kind",
-      agent
-        ? [["agent", t("反向")]]
-        : [
-            ["local", t("本机")],
-            ["remote", t("远端")],
-          ],
-      b.kind || "remote",
-    );
-    if (agent) kindSel.disabled = true;
-    const addrInput = input("address", "url", b.address || "", {
-      placeholder: "https://worker.example.org",
-    });
-    const tokenInput = input("token", "password", "", {
-      placeholder: b.has_token
-        ? t("已保存 ({0})，留空保持不变", b.token_hint)
-        : t("可选：远端 Worker Bearer Token"),
-      autocomplete: "new-password",
-    });
-    const addrField = field(t("远端 Worker 地址"), addrInput);
-    const tokenField = field(t("远端认证 Token"), tokenInput);
-    const clearToken =
-      b.has_token && check("clear_token", t("清除已保存的 Token"), false);
 
-    const statusField = field(
-      t("状态"),
-      select(
-        "status",
-        [
-          ["online", t("在线")],
-          ["offline", t("离线")],
-          ["degraded", t("服务受限")],
-        ],
-        b.state || "online",
-      ),
-    );
-    const baseField = field(
-      t("基础 URL（可选）"),
-      input("base_url", "url", b.base_url || ""),
-    );
-    statusField.hidden = agent;
-    baseField.hidden = agent;
-    const syncKind = () => {
-      const remote = kindSel.value === "remote";
-      addrField.hidden = !remote;
-      tokenField.hidden = !remote;
-      if (clearToken) clearToken.hidden = !remote;
-    };
-    kindSel.addEventListener("change", syncKind);
-    syncKind();
+    openModal({
+      title: editing ? t("编辑执行后端") : t("注册执行后端"),
+      subtitle: editing
+        ? `${b.name || b.id} (${b.id})`
+        : t("配置本机或远端 Worker 执行器参数、测速时长与专属检测目标。"),
+      icon: "server",
+      size: "xl",
+      guardDirty: true,
+      body: (modal) => {
+        const kindSel = select(
+          "kind",
+          agent
+            ? [["agent", t("反向")]]
+            : [
+                ["local", t("本机")],
+                ["remote", t("远端")],
+              ],
+          b.kind || "remote",
+        );
+        if (agent) kindSel.disabled = true;
+        const addrInput = input("address", "url", b.address || "", {
+          placeholder: "https://worker.example.org",
+        });
+        const tokenInput = input("token", "password", "", {
+          placeholder: b.has_token
+            ? t("已保存 ({0})，留空保持不变", b.token_hint)
+            : t("可选：远端 Worker Bearer Token"),
+          autocomplete: "new-password",
+        });
+        const addrField = field(t("远端 Worker 地址"), addrInput);
+        const tokenField = field(t("远端认证 Token"), tokenInput);
+        const clearToken =
+          b.has_token && check("clear_token", t("清除已保存的 Token"), false);
 
-    const f = form(
-      async (d) => {
-        let targets = [];
-        const rawT = val(d, "targets");
-        if (rawT) {
-          try {
-            targets = JSON.parse(rawT);
-          } catch {
-            throw Error(t("检测目标需为 JSON 数组。"));
-          }
-          if (!Array.isArray(targets))
-            throw Error(t("检测目标需为 JSON 数组。"));
-          targets = targets.map((x) => toBackendTarget(x, true));
-        }
-        const id = val(d, "id");
-        if (
-          !editing &&
-          backendsList.some((x) => x.id === id) &&
-          !(await confirmDialog({
-            title: t("覆盖同名后端"),
-            message: t("同名后端已存在，确认替换？"),
-            confirmText: t("确认替换"),
-          }))
-        )
-          return;
-        const payload = {
-          id,
-          name: val(d, "name"),
-          kind: agent ? "agent" : val(d, "kind"),
-          state: val(d, "status"),
-          address: val(d, "address"),
-          base_url: val(d, "base_url"),
-          max_concurrent_nodes: Math.max(1, Number(d.get("max_concurrent_nodes") || 1)),
-          targets,
-          ...(speedEditable ? speedPayload(d) : {}),
+        const statusField = field(
+          t("状态"),
+          select(
+            "status",
+            [
+              ["online", t("在线")],
+              ["offline", t("离线")],
+              ["degraded", t("服务受限")],
+            ],
+            b.state || "online",
+          ),
+        );
+        const baseField = field(
+          t("基础 URL（可选）"),
+          input("base_url", "url", b.base_url || ""),
+        );
+        statusField.hidden = agent;
+        baseField.hidden = agent;
+        const syncKind = () => {
+          const remote = kindSel.value === "remote";
+          addrField.hidden = !remote;
+          tokenField.hidden = !remote;
+          if (clearToken) clearToken.hidden = !remote;
         };
-        const tok = val(d, "token");
-        if (tok) payload.token = tok;
-        if (d.has("clear_token")) payload.clear_token = true;
-        await post("/v1/admin/backends", payload);
-        show(t("后端已保存并生效。"));
-        editing = null;
-        renderForm();
-        await refreshBackends();
-      },
-      el(
-        "div",
-        { class: "field-grid" },
-        field(
-          t("后端 ID"),
-          input("id", "text", b.id || "", {
-            required: true,
-            readonly: editing ? "readonly" : null,
-            placeholder: "hk-worker-1",
-          }),
-        ),
-        field(
-          t("显示名称"),
-          input("name", "text", b.name || "", {
-            required: true,
-            placeholder: t("例如：香港测速节点"),
-          }),
-        ),
-        field(t("后端类型"), kindSel),
-        statusField,
-      ),
-      agent &&
-        note(
-          t("反向后端的在线状态由连接自动维护；保存后名称、并发与检测目标会经隧道下发到执行机器。"),
-          "plain",
-        ),
-      el("div", { class: "field-grid" }, addrField, tokenField),
-      clearToken,
-      el(
-        "div",
-        { class: "field-grid" },
-        field(
-          t("并发节点数"),
-          input("max_concurrent_nodes", "number", b.max_concurrent_nodes || 1, {
-            min: 1,
-            max: 32,
-          }),
-        ),
-        baseField,
-      ),
-      speedEditable
-        ? fold(
-            t("测速时长（留空沿用全局设置）"),
-            el(
-              "div",
-              { class: "flow" },
-              speedFields(b, {
-                default: (k) =>
-                  t("沿用全局：{0}", globalSpeed[k] ? globalSpeed[k] + "s" : k.startsWith("max") ? t("不限") : "10s"),
-              }),
-            ),
-          )
-        : note(t("该后端的测速时长由 koipy 配置决定，不受此处设置影响。"), "plain"),
-      (() => {
+        kindSel.addEventListener("change", syncKind);
+        syncKind();
+
+        // Integrated visual target editor + JSON toggle
+        let targetMode = "visual";
+        let targetItems = (b.targets || []).map((x) => fromBackendTarget(x, false));
+        let targetEditIdx = -1;
+        let showItemEditor = false;
+
         const area = el(
           "textarea",
           {
             name: "targets",
             class: "code",
-            rows: 5,
+            rows: 7,
             spellcheck: false,
+            hidden: true,
             placeholder:
               '[{"purpose":"latency","url":"https://your-target.example/ping"}]',
           },
-          b.targets?.length ? JSON.stringify(b.targets, null, 2) : "",
+          targetItems.length ? JSON.stringify(targetItems, null, 2) : "",
         );
-        // Recommended presets (and the global list) can be merged into the
-        // JSON so a reverse backend needs no hand-written targets.
+        const targetErrHost = el("div", { class: "flow" });
+        const visualHost = el("div", { class: "flow" });
+        const visualListHost = el("div", { class: "flow" });
+        const visualEditorHost = el("div", { class: "flow", "data-dirty-ignore": "true" });
+
+        let parentForm = null;
+        const markBackendDirty = () => {
+          if (parentForm) parentForm.dataset.dirty = "true";
+        };
+        const syncAreaFromVisual = () => {
+          area.value = targetItems.length ? JSON.stringify(targetItems, null, 2) : "";
+        };
+
+        function renderVisualItemEditor() {
+          if (!showItemEditor) {
+            visualEditorHost.replaceChildren();
+            return;
+          }
+          const cur = targetEditIdx >= 0 ? targetItems[targetEditIdx] : null;
+          const pSel = select(
+            "bt_purpose",
+            PURPOSE_OPTIONS.map(([k, l]) => [k, t(l)]),
+            cur?.purpose || "latency",
+          );
+          const sSel = select("bt_service", SERVICE_OPTIONS, cur?.service || "netflix");
+          const sField = field(t("目标服务"), sSel);
+          const uInput = input("bt_url", "text", cur?.url || "", {
+            placeholder: "https://www.gstatic.com/generate_204",
+            spellcheck: "false",
+          });
+          const szInput = input(
+            "bt_size_mib",
+            "number",
+            cur?.size_bytes ? Number((cur.size_bytes / 1048576).toFixed(2)) : "",
+            {
+              min: 0,
+              step: "any",
+              placeholder: t("留空或 0 表示按指定时长持续测速"),
+            },
+          );
+          const szField = field(
+            t("测速字节上限（MiB，可选）"),
+            szInput,
+            t("留空或填 0 将按指定测速时长持续循环传输。"),
+          );
+          const mInput = input("bt_match", "text", cur?.match || "", {
+            placeholder: t("可选：回显匹配规则"),
+          });
+          const hArea = el(
+            "textarea",
+            {
+              name: "bt_http_header",
+              rows: 2,
+              class: "code",
+              spellcheck: "false",
+              placeholder: "Name: Value",
+            },
+            cur?.http_header || "",
+          );
+          const itemErr = el("div", { class: "flow" });
+          const syncVis = () => {
+            sField.hidden = pSel.value !== "service";
+            szField.hidden = !["download", "upload"].includes(pSel.value);
+          };
+          pSel.addEventListener("change", syncVis);
+          syncVis();
+
+          visualEditorHost.replaceChildren(
+            el(
+              "div",
+              { class: "panel" },
+              el("h3", { class: "sub-heading" }, cur ? t("编辑目标条目") : t("新增目标条目")),
+              el("div", { class: "field-grid" }, field(t("检测用途"), pSel), sField),
+              field(t("探测 URL"), uInput),
+              szField,
+              field(t("匹配规则（可选）"), mInput),
+              field(t("附加请求头（可选，支持多行 Name: Value）"), hArea),
+              itemErr,
+              el(
+                "div",
+                { class: "actions" },
+                btn(
+                  cur ? t("应用修改") : t("加入目标列表"),
+                  () => {
+                    try {
+                      const fd = new FormData();
+                      fd.set("purpose", pSel.value);
+                      fd.set("service", sSel.value);
+                      fd.set("url", uInput.value);
+                      fd.set("size_mib", szInput.value);
+                      fd.set("match", mInput.value);
+                      fd.set("http_header", hArea.value);
+                      const entry = buildTargetSpecFromForm(fd, cur?.item_id || "");
+                      if (targetEditIdx >= 0 && targetEditIdx < targetItems.length) {
+                        targetItems[targetEditIdx] = entry;
+                      } else {
+                        targetItems.push(entry);
+                      }
+                      showItemEditor = false;
+                      targetEditIdx = -1;
+                      syncAreaFromVisual();
+                      markBackendDirty();
+                      renderVisualTargets();
+                    } catch (err) {
+                      itemErr.replaceChildren(note(errorText(err), "bad"));
+                    }
+                  },
+                  "secondary btn-sm",
+                  "check",
+                ),
+                btn(
+                  t("取消"),
+                  () => {
+                    showItemEditor = false;
+                    targetEditIdx = -1;
+                    renderVisualItemEditor();
+                  },
+                  "ghost btn-sm",
+                ),
+              ),
+            ),
+          );
+        }
+
+        function renderVisualTargets() {
+          if (!targetItems.length) {
+            visualListHost.replaceChildren(
+              note(
+                agent
+                  ? t("当前未配置检测目标，请套用推荐目标或手动添加。")
+                  : t("当前未配置专属目标，将自动沿用全局检测目标。"),
+                "plain",
+              ),
+            );
+          } else {
+            visualListHost.replaceChildren(
+              el(
+                "div",
+                { class: "list" },
+                targetItems.map((item, idx) => {
+                  const isBw = ["download", "upload"].includes(item.purpose);
+                  return el(
+                    "div",
+                    { class: "list-row target-row" },
+                    el(
+                      "div",
+                      {},
+                      chipIcon("target", "info"),
+                      el(
+                        "div",
+                        { class: "row-text" },
+                        el(
+                          "span",
+                          { class: "target-title-line" },
+                          el("strong", {}, purposeLabel(item.purpose)),
+                          item.service && el("span", { class: "chip" }, item.service),
+                          item.size_bytes > 0
+                            ? el(
+                                "span",
+                                { class: "chip" },
+                                Math.round((item.size_bytes / 1048576) * 10) / 10 + " MiB",
+                              )
+                            : isBw && el("span", { class: "chip info" }, t("按时长持续")),
+                        ),
+                        el("small", { class: "mono" }, item.url),
+                      ),
+                    ),
+                    el(
+                      "div",
+                      { class: "actions" },
+                      btn(
+                        t("编辑"),
+                        () => {
+                          targetEditIdx = idx;
+                          showItemEditor = true;
+                          renderVisualItemEditor();
+                        },
+                        "ghost btn-sm",
+                        "edit",
+                      ),
+                      btn(
+                        t("移除"),
+                        () => {
+                          targetItems.splice(idx, 1);
+                          if (targetEditIdx === idx) {
+                            targetEditIdx = -1;
+                            showItemEditor = false;
+                          } else if (targetEditIdx > idx) {
+                            targetEditIdx--;
+                          }
+                          syncAreaFromVisual();
+                          markBackendDirty();
+                          renderVisualTargets();
+                        },
+                        "ghost btn-sm",
+                        "trash",
+                      ),
+                    ),
+                  );
+                }),
+              ),
+            );
+          }
+          renderVisualItemEditor();
+        }
+
+        const visualModeBtn = el(
+          "button",
+          {
+            type: "button",
+            class: "is-selected",
+            "aria-pressed": "true",
+            onclick: () => switchTargetMode("visual"),
+          },
+          t("可视化编辑"),
+        );
+        const jsonModeBtn = el(
+          "button",
+          {
+            type: "button",
+            "aria-pressed": "false",
+            onclick: () => switchTargetMode("json"),
+          },
+          t("JSON 模式"),
+        );
+
+        function switchTargetMode(nextMode) {
+          if (nextMode === targetMode) return;
+          targetErrHost.replaceChildren();
+          if (nextMode === "visual") {
+            const raw = area.value.trim();
+            if (!raw) {
+              targetItems = [];
+            } else {
+              let parsed;
+              try {
+                parsed = JSON.parse(raw);
+              } catch {
+                targetErrHost.replaceChildren(note(t("检测目标需为 JSON 数组。"), "bad"));
+                return;
+              }
+              if (!Array.isArray(parsed)) {
+                targetErrHost.replaceChildren(note(t("检测目标需为 JSON 数组。"), "bad"));
+                return;
+              }
+              try {
+                targetItems = parsed.map((x) => fromBackendTarget(x, true));
+              } catch (err) {
+                targetErrHost.replaceChildren(note(errorText(err), "bad"));
+                return;
+              }
+            }
+            targetEditIdx = -1;
+            showItemEditor = false;
+            renderVisualTargets();
+          } else {
+            syncAreaFromVisual();
+          }
+          targetMode = nextMode;
+          visualHost.hidden = targetMode !== "visual";
+          area.hidden = targetMode !== "json";
+          visualModeBtn.classList.toggle("is-selected", targetMode === "visual");
+          visualModeBtn.setAttribute("aria-pressed", String(targetMode === "visual"));
+          jsonModeBtn.classList.toggle("is-selected", targetMode === "json");
+          jsonModeBtn.setAttribute("aria-pressed", String(targetMode === "json"));
+        }
+
         const fill = (specs) => {
-          const res = mergeBackendTargets(area.value, specs);
+          targetErrHost.replaceChildren();
+          const baseText =
+            targetMode === "visual"
+              ? targetItems.length
+                ? JSON.stringify(targetItems, null, 2)
+                : ""
+              : area.value;
+          const res = mergeBackendTargets(baseText, specs);
           area.value = res.text;
+          if (res.text) {
+            try {
+              targetItems = JSON.parse(res.text).map((x) => fromBackendTarget(x, false));
+            } catch {}
+          }
+          if (res.added > 0) markBackendDirty();
+          if (targetMode === "visual") renderVisualTargets();
           show(
             res.added > 0
               ? t("已填入 {0} 个目标，请保存后端使其生效。", res.added)
               : t("该模板中的目标已全部在列表中。"),
           );
         };
+
         const presetBar =
           (presets.length > 0 || globalTargets.length > 0) &&
           el(
@@ -1514,34 +2223,185 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
                 ),
             ),
           );
-        const targetsFold = fold(
-          agent
-            ? t("检测目标 JSON（反向后端需配置后才能执行依赖目标的检测）")
-            : t("专属检测目标 JSON（留空则沿用全局检测目标）"),
-          el("div", { class: "flow" }, presetBar, area),
-        );
-        if (agent && !b.targets?.length) targetsFold.open = true;
-        // Kept outside the fold so it is seen even when the targets are folded.
-        return [agent && note(AGENT_TARGETS_NOTE(), "plain"), targetsFold];
-      })(),
-      el(
-        "div",
-        { class: "actions" },
-        submit(editing ? t("保存修改") : t("保存后端"), "primary", "save"),
-        editing &&
-          btn(
-            t("取消编辑"),
-            () => {
-              editing = null;
-              renderForm();
-            },
-            "ghost",
+
+        visualHost.append(
+          el(
+            "div",
+            { class: "actions" },
+            btn(
+              t("添加目标"),
+              () => {
+                targetEditIdx = -1;
+                showItemEditor = true;
+                renderVisualItemEditor();
+              },
+              "secondary btn-sm",
+              "plus",
+            ),
+            btn(
+              t("清空目标"),
+              () => {
+                if (!targetItems.length) return;
+                targetItems = [];
+                targetEditIdx = -1;
+                showItemEditor = false;
+                syncAreaFromVisual();
+                markBackendDirty();
+                renderVisualTargets();
+              },
+              "ghost btn-sm",
+              "trash",
+            ),
           ),
-      ),
-    );
-    formHost.replaceChildren(f);
+          visualEditorHost,
+          visualListHost,
+        );
+        renderVisualTargets();
+
+        const targetsSection = fold(
+          agent
+            ? t("检测目标（反向后端需配置后才能执行依赖目标的检测）")
+            : t("专属检测目标（留空则沿用全局检测目标）"),
+          el(
+            "div",
+            { class: "flow" },
+            el(
+              "div",
+              { class: "form-footer" },
+              el("span", { class: "muted" }, t("编辑模式")),
+              el("div", { class: "segmented" }, visualModeBtn, jsonModeBtn),
+            ),
+            presetBar,
+            targetErrHost,
+            visualHost,
+            area,
+          ),
+        );
+        if (agent || targetItems.length > 0) targetsSection.open = true;
+
+        parentForm = form(
+          async (d) => {
+            if (targetMode === "visual") syncAreaFromVisual();
+            let targets = [];
+            const rawT = String(area.value || "").trim();
+            if (rawT) {
+              try {
+                targets = JSON.parse(rawT);
+              } catch {
+                throw Error(t("检测目标需为 JSON 数组。"));
+              }
+              if (!Array.isArray(targets))
+                throw Error(t("检测目标需为 JSON 数组。"));
+              targets = targets.map((x) => toBackendTarget(x, true));
+            }
+            const id = val(d, "id");
+            if (
+              !editing &&
+              backendsList.some((x) => x.id === id) &&
+              !(await confirmDialog({
+                title: t("覆盖同名后端"),
+                message: t("同名后端已存在，确认替换？"),
+                confirmText: t("确认替换"),
+              }))
+            )
+              return;
+            const payload = {
+              id,
+              name: val(d, "name"),
+              kind: agent ? "agent" : val(d, "kind"),
+              state: val(d, "status"),
+              address: val(d, "address"),
+              base_url: val(d, "base_url"),
+              max_concurrent_nodes: Math.max(1, Number(d.get("max_concurrent_nodes") || 1)),
+              targets,
+              ...(speedEditable ? speedPayload(d) : {}),
+            };
+            const tok = val(d, "token");
+            if (tok) payload.token = tok;
+            if (d.has("clear_token")) payload.clear_token = true;
+            await post("/v1/admin/backends", payload);
+            show(t("后端已保存并生效。"));
+            modal.close(true);
+            await refreshBackends();
+          },
+          el(
+            "div",
+            { class: "field-grid" },
+            field(
+              t("后端 ID"),
+              input("id", "text", b.id || "", {
+                required: true,
+                readonly: editing ? "readonly" : null,
+                placeholder: "hk-worker-1",
+              }),
+            ),
+            field(
+              t("显示名称"),
+              input("name", "text", b.name || "", {
+                required: true,
+                placeholder: t("例如：香港测速节点"),
+              }),
+            ),
+            field(t("后端类型"), kindSel),
+            statusField,
+          ),
+          agent &&
+            note(
+              t("反向后端的在线状态由连接自动维护；保存后名称、并发与检测目标会经隧道下发到执行机器。"),
+              "plain",
+            ),
+          el("div", { class: "field-grid" }, addrField, tokenField),
+          clearToken,
+          el(
+            "div",
+            { class: "field-grid" },
+            field(
+              t("并发节点数"),
+              input("max_concurrent_nodes", "number", b.max_concurrent_nodes || 1, {
+                min: 1,
+                max: 32,
+              }),
+            ),
+            baseField,
+          ),
+          speedEditable
+            ? fold(
+                t("测速时长（留空沿用全局设置）"),
+                el(
+                  "div",
+                  { class: "flow" },
+                  speedFields(b, {
+                    default: (k) =>
+                      t(
+                        "沿用全局：{0}",
+                        globalSpeed[k]
+                          ? globalSpeed[k] + "s"
+                          : k.startsWith("max")
+                            ? t("不限")
+                            : "15s",
+                      ),
+                  }),
+                ),
+              )
+            : note(t("该后端的测速时长由 koipy 配置决定，不受此处设置影响。"), "plain"),
+          agent && note(AGENT_TARGETS_NOTE(), "plain"),
+          targetsSection,
+          el(
+            "div",
+            { class: "form-footer" },
+            el("span"),
+            el(
+              "div",
+              { class: "actions" },
+              btn(t("取消"), () => modal.requestClose("cancel"), "ghost"),
+              submit(editing ? t("保存修改") : t("保存后端"), "primary", "save"),
+            ),
+          ),
+        );
+        return parentForm;
+      },
+    });
   }
-  renderForm();
 
   const listHost = el("div", { class: "flow" });
   const agentPanel = buildAgentEnrollment(signal);
@@ -1607,11 +2467,7 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
       ),
       btn(
         t("编辑"),
-        () => {
-          editing = b;
-          renderForm();
-          formHost.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        },
+        () => openBackendModal(b),
         "ghost btn-sm",
         "edit",
       ),
@@ -1634,10 +2490,6 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
             return;
           await del("/v1/admin/backends/" + enc(b.id));
           show(t("后端已删除。"));
-          if (editing?.id === b.id) {
-            editing = null;
-            renderForm();
-          }
           await refreshBackends();
         },
         "ghost btn-sm",
@@ -1650,7 +2502,10 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
     listHost.replaceChildren(
       backendsList.length
         ? el("div", { class: "list" }, backendsList.map(backendRow))
-        : empty(t("暂无后端。")),
+        : empty(
+            t("暂无后端。"),
+            btn(t("注册后端"), () => openBackendModal(null), "secondary btn-sm", "plus"),
+          ),
     );
   }
   renderList();
@@ -1684,13 +2539,11 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
       null,
       sectionHead(
         [t("执行后端"), "server"],
-        t("支持本机同进程执行器、多地远端 Worker 与主动连接的反向后端，可随时一键探活或在线编辑。"),
-        btn(t("添加反向后端"), agentPanel.open, "secondary btn-sm", "plus"),
+        t("支持本机同进程执行器、多地远端 Worker 与主动连接的反向后端，可随时一键探活或弹窗编辑。"),
+        btn(t("注册后端"), () => openBackendModal(null), "secondary btn-sm", "plus"),
+        btn(t("添加反向后端"), agentPanel.open, "secondary btn-sm", "link"),
       ),
       listHost,
-      el("hr", { class: "divider" }),
-      el("h3", { class: "sub-heading" }, t("注册或更新后端")),
-      formHost,
     ),
     agentPanel.node,
   ];
@@ -1748,10 +2601,10 @@ function buildSpeedTab(settingsData) {
       reload();
     },
     speedFields(speed, {
-      default: (k) => (k.startsWith("max") ? t("不限") : "10"),
+      default: (k) => (k.startsWith("max") ? t("不限") : "15"),
     }),
     note(
-      t("留空表示未设置：默认时长为 10 秒，最大时长不限。每个执行后端可在后端表单中单独覆盖；新建测试未填写时长时使用所选后端的生效默认值，填写值超过任一所选后端的上限时拒绝提交。已创建的任务沿用创建时的时长。"),
+      t("留空表示未设置：默认时长为 15 秒，最大时长不限。每个执行后端可在后端表单中单独覆盖；新建测试未填写时长时使用所选后端的生效默认值，填写值超过任一所选后端的上限时拒绝提交。已创建的任务沿用创建时的时长。"),
       "plain",
     ),
     note(
@@ -2392,54 +3245,271 @@ function buildAccountsTab(users, bs) {
 }
 
 function buildScriptsTab(scriptList) {
-  const addScript = form(
-    async (d) => {
-      await post("/v1/admin/scripts", {
-        id: val(d, "id"),
-        name: val(d, "name"),
-        item_id: val(d, "item_id"),
-        version: val(d, "version"),
-        source: String(d.get("source")),
-        enabled: d.has("enabled"),
-      });
-      show(t("脚本已登记。"));
-      reload();
-    },
-    el(
-      "div",
-      { class: "field-grid" },
-      ...["id", "name", "item_id", "version"].map((k, i) =>
-        field(
-          t(["脚本 ID", "名称", "项目 ID", "版本"][i]),
-          input(k, "text", "", { required: true }),
-        ),
-      ),
-    ),
-    field(
-      t("脚本源码"),
-      el("textarea", {
-        name: "source",
-        class: "code",
-        required: true,
-        spellcheck: false,
-      }),
-    ),
-    check("enabled", t("保存后启用")),
-    el("div", { class: "actions" }, submit(t("保存脚本"), "primary", "save")),
-  );
+  async function deleteScript(s, onDeleted) {
+    if (
+      !(await confirmDialog({
+        title: t("删除检测脚本"),
+        message: t("确定删除自定义脚本「{0}」？此操作不可撤销。", s.name || s.id),
+        confirmText: t("确认删除"),
+        danger: true,
+      }))
+    )
+      return;
+    await del("/v1/admin/scripts/" + enc(s.id));
+    show(t("脚本已删除。"));
+    onDeleted?.();
+    reload();
+  }
+
+  function openScriptModal(detail = null) {
+    const isEdit = Boolean(detail);
+    const isBuiltin = Boolean(detail?.builtin);
+    openModal({
+      title: isEdit
+        ? isBuiltin
+          ? t("查看内置脚本")
+          : t("编辑检测脚本")
+        : t("登记检测脚本"),
+      subtitle: isEdit
+        ? `${detail.id} · ${detail.item_id || ""}`
+        : t("填写脚本元信息与源码，保存后可按需启用。"),
+      icon: "code",
+      size: "xl",
+      guardDirty: !isBuiltin,
+      body: (modal) => {
+        const sourceText = detail?.code ?? detail?.source ?? "";
+        const idInput = input("id", "text", detail?.id || "", {
+          required: true,
+          readonly: isEdit ? "readonly" : null,
+          placeholder: "my_script",
+          spellcheck: "false",
+        });
+        const nameInput = input("name", "text", detail?.name || "", {
+          required: true,
+          readonly: isBuiltin ? "readonly" : null,
+          placeholder: t("例如：自定义出口检查"),
+        });
+        const itemInput = input("item_id", "text", detail?.item_id || "", {
+          required: true,
+          readonly: isBuiltin ? "readonly" : null,
+          placeholder: "script.my_check",
+          spellcheck: "false",
+        });
+        const versionInput = input("version", "text", detail?.version || "1.0.0", {
+          required: true,
+          readonly: isBuiltin ? "readonly" : null,
+          placeholder: "1.0.0",
+        });
+        const timeoutInput = input(
+          "timeout_seconds",
+          "number",
+          detail?.timeout_seconds > 0 ? detail.timeout_seconds : "",
+          {
+            min: 1,
+            max: 120,
+            step: 1,
+            readonly: isBuiltin ? "readonly" : null,
+            placeholder: t("留空默认"),
+          },
+        );
+        const descInput = input("description", "text", detail?.description || "", {
+          readonly: isBuiltin ? "readonly" : null,
+          placeholder: t("可选：简述脚本用途"),
+        });
+        const sourceArea = el(
+          "textarea",
+          {
+            name: "source",
+            class: "code",
+            rows: 12,
+            required: true,
+            readonly: isBuiltin ? "readonly" : null,
+            spellcheck: false,
+          },
+          sourceText,
+        );
+        const enabledCheck = check(
+          "enabled",
+          isEdit ? t("启用此脚本") : t("保存后启用"),
+          isEdit ? Boolean(detail.enabled) : false,
+          "1",
+          isBuiltin,
+        );
+
+        if (isBuiltin) {
+          return el(
+            "div",
+            { class: "flow" },
+            note(t("此为内置示例脚本，支持查看与复制源码以及启停控制，不支持编辑源码或删除。"), "plain"),
+            el(
+              "div",
+              { class: "field-grid" },
+              field(t("脚本 ID"), idInput),
+              field(t("名称"), nameInput),
+              field(t("项目 ID"), itemInput),
+              field(t("版本"), versionInput),
+            ),
+            el(
+              "div",
+              { class: "field-grid" },
+              field(t("说明（可选）"), descInput),
+              field(t("超时（秒）"), timeoutInput),
+            ),
+            field(t("脚本源码"), sourceArea),
+            el(
+              "div",
+              { class: "form-footer" },
+              btn(
+                t("复制源码"),
+                () => copyText(sourceText, t("已复制脚本源码。")),
+                "secondary",
+                "copy",
+              ),
+              el(
+                "div",
+                { class: "actions" },
+                btn(
+                  detail.enabled ? t("停用") : t("启用"),
+                  async () => {
+                    await post(
+                      "/v1/admin/scripts/" +
+                        enc(detail.id) +
+                        (detail.enabled ? "/disable" : "/enable"),
+                    );
+                    show(detail.enabled ? t("脚本已停用。") : t("脚本已启用。"));
+                    modal.close(true);
+                    reload();
+                  },
+                  detail.enabled ? "secondary" : "primary",
+                ),
+                btn(t("关闭"), () => modal.close(true), "ghost"),
+              ),
+            ),
+          );
+        }
+
+        return form(
+          async (d) => {
+            const timeoutRaw = val(d, "timeout_seconds");
+            const timeoutSeconds = timeoutRaw ? Number(timeoutRaw) : 0;
+            if (
+              timeoutRaw &&
+              (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 120)
+            ) {
+              throw Error(t("超时时间须为 1–120 秒之间的整数。"));
+            }
+            const source = String(d.get("source") || "");
+            if (!source.trim()) throw Error(t("请填写脚本源码。"));
+            if (isEdit) {
+              const payload = {
+                name: val(d, "name"),
+                item_id: val(d, "item_id"),
+                version: val(d, "version"),
+                description: val(d, "description"),
+                code: source,
+                enabled: d.has("enabled"),
+              };
+              if (timeoutSeconds > 0) payload.timeout_seconds = timeoutSeconds;
+              await put("/v1/admin/scripts/" + enc(detail.id), payload);
+              show(t("脚本已更新。"));
+            } else {
+              const payload = {
+                id: val(d, "id"),
+                name: val(d, "name"),
+                item_id: val(d, "item_id"),
+                version: val(d, "version"),
+                description: val(d, "description"),
+                source,
+                enabled: d.has("enabled"),
+              };
+              if (timeoutSeconds > 0) payload.timeout_seconds = timeoutSeconds;
+              await post("/v1/admin/scripts", payload);
+              show(t("脚本已登记。"));
+            }
+            modal.close(true);
+            reload();
+          },
+          el(
+            "div",
+            { class: "field-grid" },
+            field(t("脚本 ID"), idInput),
+            field(t("名称"), nameInput),
+            field(t("项目 ID"), itemInput),
+            field(t("版本"), versionInput),
+          ),
+          el(
+            "div",
+            { class: "field-grid" },
+            field(t("说明（可选）"), descInput),
+            field(t("超时（秒）"), timeoutInput),
+          ),
+          field(t("脚本源码"), sourceArea),
+          enabledCheck,
+          el(
+            "div",
+            { class: "form-footer" },
+            isEdit
+              ? btn(
+                  t("删除脚本"),
+                  () => deleteScript(detail, () => modal.close(true)),
+                  "danger",
+                  "trash",
+                )
+              : el("span"),
+            el(
+              "div",
+              { class: "actions" },
+              btn(t("取消"), () => modal.requestClose("cancel"), "ghost"),
+              submit(isEdit ? t("保存修改") : t("保存脚本"), "primary", "save"),
+            ),
+          ),
+        );
+      },
+    });
+  }
+
+  async function openScriptDetail(s) {
+    const detail = await api("/v1/admin/scripts/" + enc(s.id));
+    openScriptModal(detail);
+  }
 
   return [
     panel(
       null,
-      sectionHead([t("检测脚本"), "code"]),
+      sectionHead(
+        [t("检测脚本"), "code"],
+        t("支持查看源码、在线编辑、启停与删除自定义脚本；内置脚本仅支持查看与启停。"),
+        btn(t("登记检测脚本"), () => openScriptModal(null), "secondary btn-sm", "plus"),
+      ),
       scriptList.length
         ? el(
             "div",
             { class: "list" },
             scriptList.map((s) =>
               listRow(
-                { icon: "code", tone: s.enabled ? "ok" : "", text: s.name },
-                el("code", {}, s.item_id),
+                {
+                  icon: "code",
+                  tone: s.enabled ? "ok" : "",
+                  text: [
+                    s.name,
+                    s.version && [" ", el("span", { class: "chip" }, s.version)],
+                    " ",
+                    el(
+                      "span",
+                      { class: "chip" + (s.enabled ? " ok" : "") },
+                      s.enabled ? t("已启用") : t("已停用"),
+                    ),
+                  ],
+                },
+                [el("code", {}, s.item_id), s.description && (" · " + s.description)].filter(
+                  Boolean,
+                ),
+                btn(
+                  t("查看 / 编辑"),
+                  () => openScriptDetail(s),
+                  "ghost btn-sm",
+                  "edit",
+                ),
                 btn(
                   s.enabled ? t("停用") : t("启用"),
                   async () => {
@@ -2452,11 +3522,19 @@ function buildScriptsTab(scriptList) {
                   },
                   s.enabled ? "secondary btn-sm" : "primary btn-sm",
                 ),
+                btn(
+                  t("删除"),
+                  () => deleteScript(s),
+                  "ghost btn-sm",
+                  "trash",
+                ),
               ),
             ),
           )
-        : empty(t("暂无脚本。")),
-      fold(t("登记检测脚本"), addScript),
+        : empty(
+            t("暂无脚本。"),
+            btn(t("登记检测脚本"), () => openScriptModal(null), "secondary btn-sm", "plus"),
+          ),
     ),
   ];
 }
@@ -2526,13 +3604,12 @@ function validateProbeRegex(pattern, fieldName, { requireCapture = false } = {})
 function buildProbesTab(settingsData, bs, opts = {}) {
   let probes = (settingsData.custom_probes || []).map((p) => ({ ...p }));
   const packs = settingsData.probe_preset_packs || [];
-  let editing = null; // null = create new, object = edit existing
   let searchTerm = "";
+  let lastTestBackend = "";
+  let lastTestNode = "";
 
   const packsHost = el("div", { class: "flow" });
   const listHost = el("div", { class: "flow" });
-  const editorHost = el("div", { class: "flow" });
-  const testResultHost = el("div", { class: "flow" });
   const probeSearch = input("probe-search", "search", "", {
     placeholder: t("按名称、ID 或 URL 筛选已配置规则…"),
   });
@@ -2552,23 +3629,41 @@ function buildProbesTab(settingsData, bs, opts = {}) {
   const eligibleBackends = (bs || []).filter(
     (b) => b.state !== "offline" && b.kind !== "miaospeed",
   );
-  const testBackendSel = select("test_backend", [
-    ["", t("控制端直连试测（不经代理节点）")],
-    ...eligibleBackends.map((b) => [
-      b.id,
-      (b.name || b.id) +
-        " (" +
-        (b.kind === "local" ? t("本机") : b.kind === "agent" ? t("反向") : t("远端")) +
-        ")",
-    ]),
-  ]);
-  const testNodeArea = el("textarea", {
-    name: "test_node",
-    rows: 2,
-    class: "code",
-    spellcheck: "false",
-    placeholder: t("可选：粘贴一条代理分享链接或单节点 YAML（选非本机后端时必填）"),
-  });
+
+  function buildTestControls() {
+    const backendSel = select(
+      "test_backend",
+      [
+        ["", t("控制端直连试测（不经代理节点）")],
+        ...eligibleBackends.map((b) => [
+          b.id,
+          (b.name || b.id) +
+            " (" +
+            (b.kind === "local" ? t("本机") : b.kind === "agent" ? t("反向") : t("远端")) +
+            ")",
+        ]),
+      ],
+      lastTestBackend,
+    );
+    const nodeArea = el(
+      "textarea",
+      {
+        name: "test_node",
+        rows: 2,
+        class: "code",
+        spellcheck: "false",
+        placeholder: t("可选：粘贴一条代理分享链接或单节点 YAML（选非本机后端时必填）"),
+      },
+      lastTestNode,
+    );
+    backendSel.addEventListener("change", () => {
+      lastTestBackend = backendSel.value;
+    });
+    nodeArea.addEventListener("input", () => {
+      lastTestNode = nodeArea.value;
+    });
+    return { backendSel, nodeArea };
+  }
 
   function readProbeFromForm(formEl) {
     const d = new FormData(formEl);
@@ -2647,42 +3742,425 @@ function buildProbesTab(settingsData, bs, opts = {}) {
     return payload;
   }
 
-  async function runLiveTest(probeObj) {
-    testResultHost.replaceChildren(note(t("正在执行在线试测…"), "plain"));
-    const backendID = testBackendSel.value;
-    const nodeText = testNodeArea.value.trim();
-    const req = { probe: probeObj };
-    if (backendID) req.backend_id = backendID;
-    if (nodeText) req.node = { kind: "auto", value: nodeText };
-    const res = await post("/v1/admin/probes/test", req);
-    const toneCls =
-      res.status === "success"
-        ? "ok"
-        : res.status === "partial" || res.status === "restricted"
-          ? "warn"
-          : res.status === "failed" || res.status === "timeout"
-            ? "bad"
-            : "info";
-    testResultHost.replaceChildren(
-      el(
-        "div",
-        { class: "probe-test-result" },
+  async function runLiveTest(probeObj, resultHost, backendID, nodeText) {
+    resultHost.replaceChildren(note(t("正在执行在线试测…"), "plain"));
+    try {
+      const req = { probe: probeObj };
+      if (backendID) req.backend_id = backendID;
+      if (nodeText) req.node = { kind: "auto", value: nodeText };
+      const res = await post("/v1/admin/probes/test", req);
+      if (!resultHost.isConnected) return;
+      const toneCls =
+        res.status === "success"
+          ? "ok"
+          : res.status === "partial" || res.status === "restricted"
+            ? "warn"
+            : res.status === "failed" || res.status === "timeout"
+              ? "bad"
+              : "info";
+      resultHost.replaceChildren(
         el(
           "div",
-          { class: "probe-test-meta" },
-          el("span", { class: "badge " + toneCls }, res.summary || res.status),
-          res.region && el("span", { class: "chip ok" }, t("识别地区：") + res.region),
-          res.http_status > 0 && el("span", { class: "chip" }, "HTTP " + res.http_status),
-          res.matched_rule && el("span", { class: "chip info" }, t("命中规则：") + res.matched_rule),
-          el("span", { class: "chip" }, (res.duration_ms ?? 0) + " ms"),
+          { class: "probe-test-result" },
+          el(
+            "div",
+            { class: "probe-test-meta" },
+            el("span", { class: "badge " + toneCls }, res.summary || res.status),
+            res.region && el("span", { class: "chip ok" }, t("识别地区：") + res.region),
+            res.http_status > 0 && el("span", { class: "chip" }, "HTTP " + res.http_status),
+            res.matched_rule && el("span", { class: "chip info" }, t("命中规则：") + res.matched_rule),
+            el("span", { class: "chip" }, (res.duration_ms ?? 0) + " ms"),
+          ),
+          res.final_url &&
+            el("small", { class: "mono muted" }, t("最终 URL：") + res.final_url),
+          res.message && note(res.message, toneCls === "ok" ? "plain" : "warn"),
+          res.body_snippet && el("pre", { class: "probe-snippet" }, res.body_snippet),
         ),
-        res.final_url &&
-          el("small", { class: "mono muted" }, t("最终 URL：") + res.final_url),
-        res.message && note(res.message, toneCls === "ok" ? "plain" : "warn"),
-        res.body_snippet && el("pre", { class: "probe-snippet" }, res.body_snippet),
-      ),
+      );
+      resultHost.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } catch (err) {
+      if (err.name === "AbortError") {
+        if (resultHost.isConnected) resultHost.replaceChildren();
+        return;
+      }
+      if (resultHost.isConnected) {
+        resultHost.replaceChildren(note(t("试测失败：{0}", errorText(err)), "bad"));
+      }
+      show(errorText(err), true);
+    }
+  }
+
+  function cloneProbe(src) {
+    const existing = new Set(probes.map((x) => x.id));
+    const rawBase = String(src.id || "probe")
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, "")
+      .replace(/^[^a-z0-9]+/, "");
+    const base = (rawBase || "probe").slice(0, 24);
+    let nextID = `${base}_copy`.slice(0, 32);
+    let n = 2;
+    while (existing.has(nextID)) {
+      const suffix = `_copy${n++}`;
+      nextID = base.slice(0, Math.max(1, 32 - suffix.length)) + suffix;
+    }
+    const copy = JSON.parse(JSON.stringify(src));
+    copy.id = nextID;
+    const suffixLabel = ` (${t("副本")})`;
+    const baseName = String(src.name || src.id || "").slice(
+      0,
+      Math.max(1, 64 - suffixLabel.length),
     );
-    testResultHost.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    copy.name = baseName + suffixLabel;
+    copy.order = (probes.length + 1) * 10;
+    return copy;
+  }
+
+  function openProbeTestModal(probeObj) {
+    openModal({
+      title: t("在线试测：{0}", probeObj.name || probeObj.id),
+      subtitle: `service.custom.${probeObj.id} · ${probeObj.url}`,
+      icon: "play",
+      size: "lg",
+      guardDirty: false,
+      body: (modal) => {
+        const { backendSel, nodeArea } = buildTestControls();
+        const resultHost = el("div", { class: "flow" });
+        const trigger = () =>
+          runLiveTest(probeObj, resultHost, backendSel.value, nodeArea.value.trim());
+        trigger();
+        return el(
+          "div",
+          { class: "flow" },
+          el(
+            "div",
+            { class: "field-grid" },
+            field(t("试测执行位置"), backendSel),
+            field(t("示例节点（可选）"), nodeArea),
+          ),
+          resultHost,
+          el(
+            "div",
+            { class: "form-footer" },
+            el("span"),
+            el(
+              "div",
+              { class: "actions" },
+              btn(t("关闭"), () => modal.close(true), "ghost"),
+              btn(t("重新试测"), trigger, "primary", "play"),
+            ),
+          ),
+        );
+      },
+    });
+  }
+
+  function tierCard(prefix, title, cls, tier, extraURLRegex, extraNode = null) {
+    const tObj = tier || {};
+    const urlReg = tObj.url_regex || extraURLRegex || "";
+    return el(
+      "div",
+      { class: "probe-tier-card " + cls },
+      el("div", { class: "probe-tier-title" }, title),
+      field(
+        t("HTTP 状态码"),
+        input(
+          prefix + "_codes",
+          "text",
+          (tObj.status_codes || []).join(", "),
+          { placeholder: t("例如：200, 204") },
+        ),
+      ),
+      field(
+        t("响应体正则 (Body Regex)"),
+        input(prefix + "_body_regex", "text", tObj.body_regex || "", {
+          class: "code",
+          spellcheck: "false",
+          placeholder: t("可选：正则匹配响应正文"),
+        }),
+      ),
+      field(
+        t("响应头正则 (Header Regex)"),
+        input(prefix + "_header_regex", "text", tObj.header_regex || "", {
+          class: "code",
+          spellcheck: "false",
+          placeholder: t("可选：正则匹配响应头"),
+        }),
+      ),
+      field(
+        t("最终 URL 正则 (URL Regex)"),
+        input(prefix + "_url_regex", "text", urlReg, {
+          class: "code",
+          spellcheck: "false",
+          placeholder: t("可选：正则匹配跳转后地址"),
+        }),
+      ),
+      extraNode,
+    );
+  }
+
+  function openProbeModal(editing = null, { isNew = false } = {}) {
+    const isEdit = Boolean(editing) && !isNew;
+    const p = editing || {
+      enabled: true,
+      method: "GET",
+      timeout_seconds: 8,
+      follow_redirects: true,
+      region_source: "body",
+      order: (probes.length + 1) * 10,
+    };
+
+    openModal({
+      title: isEdit
+        ? t("编辑自定义探测规则")
+        : isNew
+          ? t("克隆并新建探测规则")
+          : t("新建自定义探测规则"),
+      subtitle: isEdit
+        ? `service.custom.${p.id}`
+        : t("配置目标 URL、请求头、三级正则判定与地区提取，并可就地在线试测。"),
+      icon: "flask",
+      size: "xl",
+      guardDirty: true,
+      body: (modal) => {
+        const { backendSel, nodeArea } = buildTestControls();
+        const modalTestResultHost = el("div", { class: "flow" });
+
+        const f = form(
+          async (_d, formEl) => {
+            const payload = readProbeFromForm(formEl);
+            if (isEdit) {
+              const updated = await put(
+                "/v1/admin/probes/" + enc(editing.id),
+                payload,
+              );
+              const next = probes.map((x) => (x.id === updated.id ? updated : x));
+              syncProbes(next);
+              show(t("自定义探测规则已更新并热同步。"));
+            } else {
+              const created = await post("/v1/admin/probes", payload);
+              const next = [...probes, created];
+              syncProbes(next);
+              show(t("自定义探测规则已创建并热同步。"));
+            }
+            modal.close(true);
+          },
+          el(
+            "div",
+            { class: "field-grid" },
+            field(
+              t("规则唯一 ID"),
+              input("id", "text", p.id || "", {
+                required: true,
+                readonly: isEdit ? "readonly" : null,
+                pattern: "[a-z0-9][a-z0-9_-]{0,31}",
+                placeholder: "my_stream",
+                spellcheck: "false",
+              }),
+              t("将注册为 service.custom.<id>"),
+            ),
+            field(
+              t("显示名称"),
+              input("name", "text", p.name || "", {
+                required: true,
+                maxlength: 64,
+                placeholder: t("例如：Prime Video"),
+              }),
+            ),
+            field(
+              t("HTTP 方法"),
+              select(
+                "method",
+                [
+                  ["GET", "GET"],
+                  ["HEAD", "HEAD"],
+                  ["POST", "POST"],
+                ],
+                p.method || "GET",
+              ),
+            ),
+            field(
+              t("超时（秒）"),
+              input("timeout_seconds", "number", p.timeout_seconds || 8, {
+                min: 1,
+                max: 30,
+                step: 1,
+              }),
+            ),
+          ),
+          el(
+            "div",
+            { class: "field-grid" },
+            field(
+              t("探测目标 URL"),
+              input("url", "url", p.url || "", {
+                required: true,
+                placeholder: "https://example.com/api/region",
+              }),
+            ),
+            field(
+              t("说明（可选）"),
+              input("description", "text", p.description || "", {
+                placeholder: t("简述该规则的探测原理"),
+              }),
+            ),
+            field(
+              t("排序权重"),
+              input("order", "number", p.order || 0, { step: 1 }),
+            ),
+          ),
+          el(
+            "div",
+            { class: "actions" },
+            check("enabled", t("启用此规则"), p.enabled !== false),
+            check("follow_redirects", t("跟随 HTTP 重定向"), p.follow_redirects !== false),
+          ),
+          el(
+            "div",
+            { class: "field-grid" },
+            field(
+              t("自定义请求头（可选，每行一条 Name: Value）"),
+              el(
+                "textarea",
+                {
+                  name: "headers",
+                  rows: 3,
+                  class: "code",
+                  spellcheck: "false",
+                  placeholder: "Accept: application/json\nOrigin: https://example.com",
+                },
+                formatHeadersText(p.headers),
+              ),
+            ),
+            field(
+              t("请求体 Body（可选，POST 时常用）"),
+              el(
+                "textarea",
+                {
+                  name: "body",
+                  rows: 3,
+                  class: "code",
+                  spellcheck: "false",
+                  placeholder: '{"region":"check"}',
+                },
+                p.body || "",
+              ),
+            ),
+          ),
+          el(
+            "div",
+            { class: "flow" },
+            el(
+              "small",
+              { class: "muted" },
+              t("判定优先级：节点错误/超时 → 1. 地区受限 → 2. 完整解锁 → 3. 部分解锁 → 429/风控 → 未知。同一档位内所有非空条件须同时命中。"),
+            ),
+            el(
+              "div",
+              { class: "probe-tiers" },
+              tierCard(
+                "restricted",
+                t("1. 地区受限 (Restricted)"),
+                "tier-restricted",
+                p.restricted,
+                p.restricted_url_regex,
+              ),
+              tierCard(
+                "full",
+                t("2. 完整解锁 (Full)"),
+                "tier-full",
+                p.full,
+                p.full_url_regex,
+              ),
+              tierCard(
+                "partial",
+                t("3. 部分解锁 (Partial)"),
+                "tier-partial",
+                p.partial,
+                p.partial_url_regex,
+                field(
+                  t("部分解锁标签（可选）"),
+                  input("partial_label", "text", p.partial_label || "", {
+                    maxlength: 24,
+                    placeholder: t("例如：仅自制 / 仅大陆"),
+                  }),
+                ),
+              ),
+            ),
+          ),
+          el(
+            "div",
+            { class: "field-grid" },
+            field(
+              t("地区代码提取正则（可选，须含捕获组）"),
+              input("region_regex", "text", p.region_regex || "", {
+                class: "code",
+                spellcheck: "false",
+                placeholder: '"countryCode"\\s*:\\s*"([A-Z]{2})"',
+              }),
+            ),
+            field(
+              t("地区提取来源"),
+              select(
+                "region_source",
+                [
+                  ["body", t("响应正文 (body)")],
+                  ["header", t("响应头 (header)")],
+                  ["url", t("最终跳转 URL (url)")],
+                ],
+                p.region_source || "body",
+              ),
+            ),
+          ),
+          el(
+            "div",
+            { class: "panel", "data-dirty-ignore": "true" },
+            sectionHead(
+              [t("在线规则试测器"), "play"],
+              t("支持控制端直连或经在线后端与示例节点实时验证当前表单的匹配效果与地区提取。"),
+              btn(
+                t("用当前表单试测"),
+                async () => {
+                  let probeObj;
+                  try {
+                    probeObj = readProbeFromForm(f);
+                  } catch (err) {
+                    modalTestResultHost.replaceChildren(note(errorText(err), "bad"));
+                    return;
+                  }
+                  await runLiveTest(
+                    probeObj,
+                    modalTestResultHost,
+                    backendSel.value,
+                    nodeArea.value.trim(),
+                  );
+                },
+                "secondary btn-sm",
+                "play",
+              ),
+            ),
+            el(
+              "div",
+              { class: "field-grid" },
+              field(t("试测执行位置"), backendSel),
+              field(t("示例节点（可选）"), nodeArea),
+            ),
+            modalTestResultHost,
+          ),
+          el(
+            "div",
+            { class: "form-footer" },
+            el("span"),
+            el(
+              "div",
+              { class: "actions" },
+              btn(t("取消"), () => modal.requestClose("cancel"), "ghost"),
+              submit(isEdit ? t("保存规则修改") : t("创建自定义规则"), "primary", "save"),
+            ),
+          ),
+        );
+        return f;
+      },
+    });
   }
 
   function renderPacks() {
@@ -2710,11 +4188,11 @@ function buildProbesTab(settingsData, bs, opts = {}) {
               el(
                 "div",
                 { class: "probe-pack-head" },
-                el("strong", {}, pack.name),
-                pack.region && el("span", { class: "chip" }, pack.region),
+                el("strong", {}, t(pack.name)),
+                pack.region && el("span", { class: "chip" }, t(pack.region)),
               ),
               pack.description &&
-                el("small", { class: "muted" }, pack.description),
+                el("small", { class: "muted" }, t(pack.description)),
               el(
                 "details",
                 { class: "preset-urls" },
@@ -2751,7 +4229,7 @@ function buildProbesTab(settingsData, bs, opts = {}) {
                   syncProbes(res.probes || []);
                   show(
                     res.added > 0
-                      ? t("已启用「{0}」分区，新增 {1} 条探测规则并热同步。", pack.name, res.added)
+                      ? t("已启用「{0}」分区，新增 {1} 条探测规则并热同步。", t(pack.name), res.added)
                       : t("该分区规则均已存在。"),
                   );
                 },
@@ -2801,7 +4279,10 @@ function buildProbesTab(settingsData, bs, opts = {}) {
       );
     if (!probes.length) {
       listHost.replaceChildren(
-        empty(t("尚未配置自定义探测规则，可在上方一键启用区域预设包或在下方可视化新建。")),
+        empty(
+          t("尚未配置自定义探测规则，可在上方一键启用区域预设包，或点击「新建规则」可视化创建。"),
+          btn(t("新建规则"), () => openProbeModal(null), "secondary btn-sm", "plus"),
+        ),
       );
       return;
     }
@@ -2875,19 +4356,19 @@ function buildProbesTab(settingsData, bs, opts = {}) {
             ),
             btn(
               t("试测"),
-              async () => {
-                await runLiveTest(p);
-              },
+              () => openProbeTestModal(p),
               "secondary btn-sm",
               "play",
             ),
             btn(
+              t("克隆"),
+              () => openProbeModal(cloneProbe(p), { isNew: true }),
+              "ghost btn-sm",
+              "copy",
+            ),
+            btn(
               t("编辑"),
-              () => {
-                editing = p;
-                renderEditor();
-                editorHost.scrollIntoView({ behavior: "smooth", block: "nearest" });
-              },
+              () => openProbeModal(p),
               "ghost btn-sm",
               "edit",
             ),
@@ -2905,10 +4386,6 @@ function buildProbesTab(settingsData, bs, opts = {}) {
                   return;
                 await del("/v1/admin/probes/" + enc(p.id));
                 const next = probes.filter((x) => x.id !== p.id);
-                if (editing?.id === p.id) {
-                  editing = null;
-                  renderEditor();
-                }
                 syncProbes(next);
                 show(t("自定义探测规则已删除。"));
               },
@@ -2921,278 +4398,112 @@ function buildProbesTab(settingsData, bs, opts = {}) {
     );
   }
 
-  function tierCard(prefix, title, cls, tier, extraURLRegex, extraNode = null) {
-    const tObj = tier || {};
-    const urlReg = tObj.url_regex || extraURLRegex || "";
-    return el(
-      "div",
-      { class: "probe-tier-card " + cls },
-      el("div", { class: "probe-tier-title" }, title),
-      field(
-        t("HTTP 状态码"),
-        input(
-          prefix + "_codes",
-          "text",
-          (tObj.status_codes || []).join(", "),
-          { placeholder: t("例如：200, 204") },
-        ),
-      ),
-      field(
-        t("响应体正则 (Body Regex)"),
-        input(prefix + "_body_regex", "text", tObj.body_regex || "", {
-          class: "code",
-          spellcheck: "false",
-          placeholder: t("可选：正则匹配响应正文"),
-        }),
-      ),
-      field(
-        t("响应头正则 (Header Regex)"),
-        input(prefix + "_header_regex", "text", tObj.header_regex || "", {
-          class: "code",
-          spellcheck: "false",
-          placeholder: t("可选：正则匹配响应头"),
-        }),
-      ),
-      field(
-        t("最终 URL 正则 (URL Regex)"),
-        input(prefix + "_url_regex", "text", urlReg, {
-          class: "code",
-          spellcheck: "false",
-          placeholder: t("可选：正则匹配跳转后地址"),
-        }),
-      ),
-      extraNode,
-    );
+  const probeJsonArea = el("textarea", {
+    class: "code",
+    rows: 6,
+    spellcheck: false,
+    placeholder:
+      '[{"id":"my_probe","name":"My Service","url":"https://example.com","full":{"status_codes":[200]}}]',
+  });
+
+  function parseProbesJSON(raw) {
+    let parsed;
+    try {
+      parsed = JSON.parse(String(raw || "").trim() || "[]");
+    } catch {
+      throw Error(t("自定义探测规则 JSON 格式无效。"));
+    }
+    const list = Array.isArray(parsed) ? parsed : [parsed];
+    if (!list.every((item) => item && typeof item === "object" && !Array.isArray(item))) {
+      throw Error(t("自定义探测规则需为 JSON 对象数组。"));
+    }
+    return list;
   }
 
-  function renderEditor() {
-    const p = editing || {
-      enabled: true,
-      method: "GET",
-      timeout_seconds: 8,
-      follow_redirects: true,
-      region_source: "body",
-      order: (probes.length + 1) * 10,
-    };
-    const isEdit = Boolean(editing);
-    const f = form(
-      async (_d, formEl) => {
-        const payload = readProbeFromForm(formEl);
-        if (isEdit) {
-          const updated = await put(
-            "/v1/admin/probes/" + enc(editing.id),
-            payload,
-          );
-          const next = probes.map((x) => (x.id === updated.id ? updated : x));
-          editing = null;
-          syncProbes(next);
-          show(t("自定义探测规则已更新并热同步。"));
-        } else {
-          const created = await post("/v1/admin/probes", payload);
-          const next = [...probes, created];
-          editing = null;
-          syncProbes(next);
-          show(t("自定义探测规则已创建并热同步。"));
-        }
-        renderEditor();
-      },
-      el(
-        "div",
-        { class: "field-grid" },
-        field(
-          t("规则唯一 ID"),
-          input("id", "text", p.id || "", {
-            required: true,
-            readonly: isEdit ? "readonly" : null,
-            pattern: "[a-z0-9][a-z0-9_-]{0,31}",
-            placeholder: "my_stream",
-            spellcheck: "false",
-          }),
-          t("将注册为 service.custom.<id>"),
-        ),
-        field(
-          t("显示名称"),
-          input("name", "text", p.name || "", {
-            required: true,
-            maxlength: 64,
-            placeholder: t("例如：Prime Video"),
-          }),
-        ),
-        field(
-          t("HTTP 方法"),
-          select(
-            "method",
-            [
-              ["GET", "GET"],
-              ["HEAD", "HEAD"],
-              ["POST", "POST"],
-            ],
-            p.method || "GET",
-          ),
-        ),
-        field(
-          t("超时（秒）"),
-          input("timeout_seconds", "number", p.timeout_seconds || 8, {
-            min: 1,
-            max: 30,
-            step: 1,
-          }),
-        ),
-      ),
-      el(
-        "div",
-        { class: "field-grid" },
-        field(
-          t("探测目标 URL"),
-          input("url", "url", p.url || "", {
-            required: true,
-            placeholder: "https://example.com/api/region",
-          }),
-        ),
-        field(
-          t("说明（可选）"),
-          input("description", "text", p.description || "", {
-            placeholder: t("简述该规则的探测原理"),
-          }),
-        ),
-        field(
-          t("排序权重"),
-          input("order", "number", p.order || 0, { step: 1 }),
-        ),
-      ),
+  const probeJsonFold = fold(
+    t("高级：JSON 批量导出与导入"),
+    el(
+      "div",
+      { class: "flow" },
       el(
         "div",
         { class: "actions" },
-        check("enabled", t("启用此规则"), p.enabled !== false),
-        check("follow_redirects", t("跟随 HTTP 重定向"), p.follow_redirects !== false),
-      ),
-      el(
-        "div",
-        { class: "field-grid" },
-        field(
-          t("自定义请求头（可选，每行一条 Name: Value）"),
-          el(
-            "textarea",
-            {
-              name: "headers",
-              rows: 3,
-              class: "code",
-              spellcheck: "false",
-              placeholder: "Accept: application/json\nOrigin: https://example.com",
-            },
-            formatHeadersText(p.headers),
-          ),
-        ),
-        field(
-          t("请求体 Body（可选，POST 时常用）"),
-          el(
-            "textarea",
-            {
-              name: "body",
-              rows: 3,
-              class: "code",
-              spellcheck: "false",
-              placeholder: '{"region":"check"}',
-            },
-            p.body || "",
-          ),
-        ),
-      ),
-      el(
-        "div",
-        { class: "flow" },
-        el(
-          "small",
-          { class: "muted" },
-          t("判定优先级：节点错误/超时 → 1. 地区受限 → 2. 完整解锁 → 3. 部分解锁 → 429/风控 → 未知。同一档位内所有非空条件须同时命中。"),
-        ),
-        el(
-          "div",
-          { class: "probe-tiers" },
-          tierCard(
-            "restricted",
-            t("1. 地区受限 (Restricted)"),
-            "tier-restricted",
-            p.restricted,
-            p.restricted_url_regex,
-          ),
-          tierCard(
-            "full",
-            t("2. 完整解锁 (Full)"),
-            "tier-full",
-            p.full,
-            p.full_url_regex,
-          ),
-          tierCard(
-            "partial",
-            t("3. 部分解锁 (Partial)"),
-            "tier-partial",
-            p.partial,
-            p.partial_url_regex,
-            field(
-              t("部分解锁标签（可选）"),
-              input("partial_label", "text", p.partial_label || "", {
-                maxlength: 24,
-                placeholder: t("例如：仅自制 / 仅大陆"),
-              }),
-            ),
-          ),
-        ),
-      ),
-      el(
-        "div",
-        { class: "field-grid" },
-        field(
-          t("地区代码提取正则（可选，须含捕获组）"),
-          input("region_regex", "text", p.region_regex || "", {
-            class: "code",
-            spellcheck: "false",
-            placeholder: '"countryCode"\\s*:\\s*"([A-Z]{2})"',
-          }),
-        ),
-        field(
-          t("地区提取来源"),
-          select(
-            "region_source",
-            [
-              ["body", t("响应正文 (body)")],
-              ["header", t("响应头 (header)")],
-              ["url", t("最终跳转 URL (url)")],
-            ],
-            p.region_source || "body",
-          ),
-        ),
-      ),
-      el(
-        "div",
-        { class: "actions" },
-        submit(isEdit ? t("保存规则修改") : t("创建自定义规则"), "primary", "save"),
         btn(
-          t("用当前表单试测"),
-          async () => {
-            const probeObj = readProbeFromForm(f);
-            await runLiveTest(probeObj);
+          t("导出当前规则到文本框"),
+          () => {
+            probeJsonArea.value = JSON.stringify(probes, null, 2);
           },
-          "secondary",
-          "play",
+          "ghost btn-sm",
         ),
-        isEdit &&
-          btn(
-            t("取消编辑"),
-            () => {
-              editing = null;
-              renderEditor();
-            },
-            "ghost",
-          ),
+        btn(
+          t("复制 JSON"),
+          () => copyText(JSON.stringify(probes, null, 2), t("已复制自定义探测规则 JSON。")),
+          "secondary btn-sm",
+          "copy",
+        ),
+        btn(
+          t("下载 JSON"),
+          () => {
+            const blob = new Blob([JSON.stringify(probes, null, 2)], {
+              type: "application/json;charset=utf-8",
+            });
+            const url = URL.createObjectURL(blob);
+            const a = el("a", { href: url, download: "shione-custom-probes.json" });
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          },
+          "secondary btn-sm",
+          "download",
+        ),
       ),
-    );
-    editorHost.replaceChildren(f);
-  }
+      probeJsonArea,
+      el(
+        "div",
+        { class: "actions" },
+        btn(
+          t("合并导入"),
+          async () => {
+            const incoming = parseProbesJSON(probeJsonArea.value);
+            if (!incoming.length) throw Error(t("请先粘贴要导入的规则 JSON。"));
+            const byId = new Map(probes.map((x) => [x.id, x]));
+            for (const item of incoming) {
+              if (!item.id) throw Error(t("导入的每条规则均须包含 id 字段。"));
+              byId.set(String(item.id).toLowerCase(), item);
+            }
+            const merged = [...byId.values()];
+            const res = await put("/v1/admin/probes", { probes: merged });
+            syncProbes(res.probes || merged);
+            show(t("已合并导入 {0} 条自定义探测规则并热同步。", incoming.length));
+          },
+          "secondary btn-sm",
+          "plus",
+        ),
+        btn(
+          t("替换全部规则"),
+          async () => {
+            const incoming = parseProbesJSON(probeJsonArea.value);
+            if (
+              !(await confirmDialog({
+                title: t("替换全部自定义探测规则"),
+                message: t("将使用 JSON 中的 {0} 条规则覆盖当前全部自定义探测规则，确认继续？", incoming.length),
+                confirmText: t("确认替换"),
+                danger: true,
+              }))
+            )
+              return;
+            const res = await put("/v1/admin/probes", { probes: incoming });
+            syncProbes(res.probes || incoming);
+            show(t("已替换并热同步 {0} 条自定义探测规则。", (res.probes || incoming).length));
+          },
+          "danger btn-sm",
+          "upload",
+        ),
+      ),
+    ),
+  );
 
   renderPacks();
   renderList();
-  renderEditor();
 
   return [
     packs.length > 0 &&
@@ -3222,42 +4533,17 @@ function buildProbesTab(settingsData, bs, opts = {}) {
       null,
       sectionHead(
         [t("已配置的自定义探测规则"), "flask"],
-        t("保存或启停后自动进入统一检测目录，Web 工作台、Telegram Bot 与全部在线后端即时生效。"),
+        t("保存或启停后自动进入统一检测目录，点击编辑、克隆或试测即可在弹窗中就地完成调试。"),
         btn(
           t("新建规则"),
-          () => {
-            editing = null;
-            renderEditor();
-            editorHost.scrollIntoView({ behavior: "smooth", block: "nearest" });
-          },
+          () => openProbeModal(null),
           "secondary btn-sm",
           "plus",
         ),
       ),
       probeSearch,
       listHost,
-    ),
-    panel(
-      null,
-      sectionHead(
-        [t("在线规则试测器"), "play"],
-        t("支持控制端直连或经在线后端与示例节点实时验证单条规则的匹配效果与地区提取。"),
-      ),
-      el(
-        "div",
-        { class: "field-grid" },
-        field(t("试测执行位置"), testBackendSel),
-        field(t("示例节点（可选）"), testNodeArea),
-      ),
-      testResultHost,
-    ),
-    panel(
-      null,
-      sectionHead(
-        [t("可视化规则编辑器"), "edit"],
-        t("自由配置目标 URL、请求头、三级正则判定与地区提取规则，保存前自动校验合法性。"),
-      ),
-      editorHost,
+      probeJsonFold,
     ),
   ];
 }
@@ -3417,7 +4703,7 @@ export async function administration(signal, initialTab = "") {
       api("/v1/admin/backends", { signal }),
       api("/v1/admin/accounts", { signal }),
       api("/v1/admin/scripts", { signal }),
-      api("/v1/admin/audit", { signal }),
+      api(`/v1/admin/audit?limit=${AUDIT_PAGE_SIZE + 1}&offset=0`, { signal }),
     ]);
 
   const users = accounts || [];
@@ -3470,6 +4756,49 @@ export async function administration(signal, initialTab = "") {
     role: "tabpanel",
   });
   const tabButtons = new Map();
+  const mobileGroupButtons = new Map();
+  const mobileTabsRow = el("div", {
+    class: "admin-tabs admin-mobile-tabs",
+    "aria-label": t("当前分类子标签"),
+  });
+
+  function updateTabBadge(tabId, n) {
+    const desc = allTabs.find((x) => x.id === tabId);
+    if (desc) desc.badge = n;
+    const count = tabButtons.get(tabId)?.querySelector(".tab-count");
+    if (count) count.textContent = String(n);
+    const mobileCount = mobileTabsRow
+      .querySelector(`[data-mobile-tab="${tabId}"] .tab-count`);
+    if (mobileCount) mobileCount.textContent = String(n);
+  }
+
+  function syncMobileNav(id) {
+    const activeGroup =
+      tabGroups.find((g) => g.tabs.some((tab) => tab.id === id)) || tabGroups[0];
+    for (const [g, pill] of mobileGroupButtons) {
+      const selected = g === activeGroup;
+      pill.classList.toggle("is-selected", selected);
+      pill.setAttribute("aria-pressed", String(selected));
+    }
+    mobileTabsRow.replaceChildren(
+      ...activeGroup.tabs.map((tab) => {
+        const selected = tab.id === id;
+        return el(
+          "button",
+          {
+            type: "button",
+            class: "admin-tab" + (selected ? " is-selected" : ""),
+            "data-mobile-tab": tab.id,
+            "aria-pressed": String(selected),
+            onclick: () => selectTab(tab.id),
+          },
+          icon(tab.icon),
+          el("span", {}, tab.label),
+          tab.badge !== undefined && el("small", { class: "tab-count" }, tab.badge),
+        );
+      }),
+    );
+  }
 
   function renderTab(id) {
     activeTab = id;
@@ -3478,15 +4807,13 @@ export async function administration(signal, initialTab = "") {
       b.tabIndex = k === id ? 0 : -1;
       b.classList.toggle("is-selected", k === id);
     }
+    syncMobileNav(id);
     contentHost.setAttribute("aria-labelledby", "admin-tab-" + id);
     let nodes;
     switch (id) {
       case "probes":
         nodes = buildProbesTab(settingsData, bs, {
-          onCount: (n) => {
-            const count = tabButtons.get("probes")?.querySelector(".tab-count");
-            if (count) count.textContent = String(n);
-          },
+          onCount: (n) => updateTabBadge("probes", n),
         });
         break;
       case "report":
@@ -3506,10 +4833,7 @@ export async function administration(signal, initialTab = "") {
           presets: settingsData.target_presets || [],
           globalTargets: settingsData.targets || [],
           speed: settingsData.speed || {},
-          onCount: (n) => {
-            const count = tabButtons.get("backends")?.querySelector(".tab-count");
-            if (count) count.textContent = String(n);
-          },
+          onCount: (n) => updateTabBadge("backends", n),
         });
         break;
       case "telegram":
@@ -3531,8 +4855,15 @@ export async function administration(signal, initialTab = "") {
         nodes = [
           panel(
             null,
-            sectionHead([t("操作记录"), "history"]),
-            auditTable(audit, [...users, ...bs, ...scriptList]),
+            sectionHead(
+              [t("操作记录"), "history"],
+              t("支持按关键词、动作分类与操作者筛选实例管理审计记录。"),
+            ),
+            buildAuditSection("/v1/admin/audit", {
+              records: [...users, ...bs, ...scriptList],
+              signal,
+              initialEntries: audit,
+            }),
           ),
         ];
         break;
@@ -3599,6 +4930,34 @@ export async function administration(signal, initialTab = "") {
     selectTab(order[next], { focus: true });
   }
 
+  const mobileNav = el(
+    "nav",
+    { class: "admin-mobile-nav", "aria-label": t("系统管理分类") },
+    el(
+      "div",
+      { class: "admin-group-pills" },
+      tabGroups.map((group) => {
+        const pill = el(
+          "button",
+          {
+            type: "button",
+            class: "admin-group-pill",
+            "aria-pressed": "false",
+            onclick: () => {
+              if (!group.tabs.some((tab) => tab.id === activeTab)) {
+                selectTab(group.tabs[0].id);
+              }
+            },
+          },
+          group.label,
+        );
+        mobileGroupButtons.set(group, pill);
+        return pill;
+      }),
+    ),
+    mobileTabsRow,
+  );
+
   const groupNav = el(
     "div",
     {
@@ -3647,6 +5006,7 @@ export async function administration(signal, initialTab = "") {
       t("实例管理"),
       t("在 Web 中一站式完成检测能力、自定义探测、报告外观、后端与权限配置，保存即热生效。"),
     ),
+    mobileNav,
     groupNav,
     contentHost,
   ];
@@ -3654,10 +5014,31 @@ export async function administration(signal, initialTab = "") {
 
 async function groupAdmin(id, signal) {
   const path = "/v1/groups/" + enc(id);
-  const [g, audit] = await Promise.all([
+  const fetchBackends = async () => {
+    try {
+      const endpoint =
+        state.account?.role === "admin" ? "/v1/admin/backends" : "/v1/backends";
+      const res = await api(endpoint, { signal });
+      return res?.backends || [];
+    } catch (e) {
+      if (e.name === "AbortError") throw e;
+      try {
+        const res = await api("/v1/backends?group_id=" + enc(id), { signal });
+        return res?.backends || [];
+      } catch (e2) {
+        if (e2.name === "AbortError") throw e2;
+        return [];
+      }
+    }
+  };
+  const [g, audit, backendList] = await Promise.all([
     api(path + "/policy", { signal }),
-    api(path + "/audit", { signal }),
+    api(`${path}/audit?limit=${AUDIT_PAGE_SIZE + 1}&offset=0`, { signal }),
+    fetchBackends(),
   ]);
+  const backendNames = new Map(
+    backendList.map((b) => [b.id, b.name || b.id]),
+  );
   const p = g.policy;
   const f = form(
     async (d) => {
@@ -3681,7 +5062,9 @@ async function groupAdmin(id, signal) {
       el(
         "div",
         { class: "check-list" },
-        g.backends.map((b) => check("backends", b, p.backends.includes(b), b)),
+        g.backends.map((b) =>
+          check("backends", backendNames.get(b) || b, p.backends.includes(b), b),
+        ),
       ),
     ),
     limitsFields(p.limits),
@@ -3715,6 +5098,14 @@ async function groupAdmin(id, signal) {
   return [
     head(t("群管理"), [icon("users"), groupLabel(id)]),
     panel(null, sectionHead([t("成员与资源策略"), "admin"]), f),
-    panel(null, sectionHead([t("群操作记录"), "history"]), auditTable(audit)),
+    panel(
+      null,
+      sectionHead([t("群操作记录"), "history"]),
+      buildAuditSection(path + "/audit", {
+        records: backendList,
+        signal,
+        initialEntries: audit,
+      }),
+    ),
   ];
 }

@@ -1,4 +1,4 @@
-import { el, post, icon, note, t, lang, show } from "./ui.js";
+import { el, post, icon, note, t, lang, show, fieldError } from "./ui.js";
 
 function passwordScore(pw) {
   if (!pw) return { level: 0, label: "" };
@@ -26,8 +26,9 @@ export function renderSetupWizard(container, setupInfo, onComplete) {
     presetIds: new Set(presets.length ? presets.map((p) => p.id) : []),
     probePresetIds: new Set(),
     retentionDays: setupInfo.retention_days ?? 7,
-    customDays: 7,
-    useCustomDays: false,
+    customDays: setupInfo.retention_days > 0 ? setupInfo.retention_days : 7,
+    customDaysRaw: String(setupInfo.retention_days > 0 ? setupInfo.retention_days : 7),
+    useCustomDays: ![0, 7, 30, -1].includes(setupInfo.retention_days ?? 7),
     tgToken: "",
     tgUsername: "",
     substoreUrl: "",
@@ -271,21 +272,32 @@ export function renderSetupWizard(container, setupInfo, onComplete) {
         [30, t("30 天"), t("适合高频对比历史报告")],
         [-1, t("永久保留"), t("仅手动清理时删除")],
       ];
+      const customDaysError = t("请输入 1–3650 之间的整数天数。");
       const customInput = el("input", {
         type: "number",
         min: 1,
         max: 3650,
-        value: draft.customDays,
-        oninput: () => {
-          const n = Number(customInput.value);
-          if (n >= 1 && n <= 3650) {
-            draft.customDays = n;
-            draft.retentionDays = n;
-            draft.useCustomDays = true;
-            syncRetentionUI();
-          }
-        },
+        step: 1,
+        value: draft.customDaysRaw,
       });
+      function validateCustomDays() {
+        const raw = String(customInput.value || "").trim();
+        const n = Number(raw);
+        const ok =
+          raw !== "" &&
+          !customInput.validity?.badInput &&
+          Number.isInteger(n) &&
+          n >= 1 &&
+          n <= 3650;
+        if (ok) {
+          draft.customDays = n;
+          draft.retentionDays = n;
+          fieldError(customInput, "");
+          return true;
+        }
+        fieldError(customInput, customDaysError);
+        return false;
+      }
       const retTiles = retentionOptions.map(([val, label, desc]) =>
         el(
           "button",
@@ -296,6 +308,13 @@ export function renderSetupWizard(container, setupInfo, onComplete) {
             onclick: () => {
               draft.retentionDays = val;
               draft.useCustomDays = false;
+              if (val > 0) {
+                draft.customDays = val;
+                draft.customDaysRaw = String(val);
+                customInput.value = String(val);
+              }
+              fieldError(customInput, "");
+              showErr("");
               syncRetentionUI();
             },
           },
@@ -311,6 +330,22 @@ export function renderSetupWizard(container, setupInfo, onComplete) {
           tile.setAttribute("aria-pressed", String(active));
         }
       }
+      const customDaysRow = el(
+        "div",
+        {
+          class: "custom-days-row",
+          oninput: (e) => {
+            if (e.target !== customInput) return;
+            draft.useCustomDays = true;
+            draft.customDaysRaw = customInput.value;
+            validateCustomDays();
+            syncRetentionUI();
+          },
+        },
+        el("span", { class: "muted" }, t("或自定义保留天数（1–3650 天）：")),
+        customInput,
+      );
+      if (draft.useCustomDays) validateCustomDays();
       syncRetentionUI();
 
       const tgTokenInput = el("input", {
@@ -343,10 +378,16 @@ export function renderSetupWizard(container, setupInfo, onComplete) {
         "form",
         {
           class: "flow",
+          novalidate: true,
           "aria-describedby": "setup-error",
           onsubmit: async (e) => {
             e.preventDefault();
             showErr("");
+            if (draft.useCustomDays && !validateCustomDays()) {
+              showErr(customDaysError);
+              customInput.focus();
+              return;
+            }
             finishBtn.disabled = true;
             finishBtn.setAttribute("aria-busy", "true");
             try {
@@ -436,7 +477,7 @@ export function renderSetupWizard(container, setupInfo, onComplete) {
                   el(
                     "div",
                     { class: "setup-probe-copy" },
-                    el("strong", {}, pack.name),
+                    el("strong", {}, t(pack.name)),
                     el("small", { class: "muted" }, t("{0} 项服务", (pack.probes || []).length)),
                   ),
                 );
@@ -449,12 +490,7 @@ export function renderSetupWizard(container, setupInfo, onComplete) {
           { class: "setup-section" },
           el("h2", {}, icon("shield", "icon section-icon"), t("测试记录留存策略")),
           el("div", { class: "retention-grid" }, retTiles),
-          el(
-            "div",
-            { class: "custom-days-row" },
-            el("span", { class: "muted" }, t("或自定义保留天数（1–3650 天）：")),
-            customInput,
-          ),
+          customDaysRow,
         ),
         el(
           "details",
