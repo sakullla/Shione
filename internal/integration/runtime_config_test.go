@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -536,5 +537,308 @@ option:
 	code, body = doAdmin(app2.ControlURL(), http.MethodGet, "/v1/admin/backends", nil)
 	if code != 200 || strings.Contains(string(body), fwdToken) || strings.Contains(string(body), fwdBuildToken) || strings.Contains(string(body), revToken) {
 		t.Fatalf("post-restart admin backends failed or leaked secrets: %d %s", code, body)
+	}
+}
+
+func TestKoipyReverseHotReplaceNoStaleClobberAndDynamicInvoker(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+
+	// Capture Basics.Invoker from forward MiaoSpeed requests.
+	const fwdToken = "invoker-test-token"
+	invokerCh := make(chan string, 4)
+	fwdSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		var req compat.Request
+		if err := wsjson.Read(r.Context(), conn, &req); err != nil {
+			return
+		}
+		invokerCh <- req.Basics.Invoker
+		slots := make([]compat.EntrySlot, 0, len(req.Nodes))
+		for _, n := range req.Nodes {
+			slots = append(slots, compat.EntrySlot{ProxyInfo: compat.ProxyInfo{Name: n.Name, Type: "socks5"}})
+		}
+		_ = wsjson.Write(r.Context(), conn, compat.Response{
+			ID:               req.Basics.ID,
+			MiaoSpeedVersion: "test-invoker",
+			Result:           &compat.TaskResult{Request: req, Results: slots},
+		})
+	}))
+	defer fwdSrv.Close()
+
+	// Mock Telegram API so ApplyTelegram succeeds when updating token dynamically.
+	tgMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/getMe") {
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"id":777888,"is_bot":true,"first_name":"Shione","username":"shione_test_bot"}}`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/getUpdates") {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(100 * time.Millisecond):
+				_, _ = w.Write([]byte(`{"ok":true,"result":[]}`))
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+	}))
+	defer tgMock.Close()
+
+	cfg := DefaultConfig()
+	cfg.Role = RoleControl
+	cfg.DataDir = dataDir
+	cfg.Control.Listen = "127.0.0.1:0"
+	cfg.Control.Admins = []string{"root"}
+	cfg.Control.APIAuth = APIAuth{Mode: "header"}
+
+	app, err := Start(ctx, cfg)
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer app.Close()
+
+	// 1. Add a forward Koipy slave before Telegram is configured -> Invoker is "".
+	if _, err := app.Controller().SaveKoipySlave(ctx, "root", control.KoipySlaveSpec{
+		ID:         "inv-fwd",
+		Name:       "Invoker Forward",
+		Mode:       control.KoipyModeForward,
+		Address:    strings.TrimPrefix(fwdSrv.URL, "http://"),
+		Path:       "/ws",
+		Token:      fwdToken,
+		APIVersion: 1,
+		Option:     compat.Configs{PingAddress: "https://www.gstatic.com/generate_204"},
+	}); err != nil {
+		t.Fatalf("SaveKoipySlave inv-fwd failed: %v", err)
+	}
+	if res, err := app.Controller().ProbeBackend(ctx, "root", "inv-fwd"); err != nil || res.Error != "" {
+		t.Fatalf("initial probe failed: %+v err=%v", res, err)
+	}
+	if got := <-invokerCh; got != "" {
+		t.Fatalf("initial invoker = %q, want empty", got)
+	}
+
+	// 2. Dynamically save Telegram token -> existing Koipy slave immediately uses new bot ID invoker!
+	if _, err := app.Controller().SaveTelegram(ctx, "root", control.TelegramSettings{
+		Token:   "777888:ABC-test-secret",
+		BaseURL: tgMock.URL,
+	}); err != nil {
+		t.Fatalf("SaveTelegram failed: %v", err)
+	}
+	if res, err := app.Controller().ProbeBackend(ctx, "root", "inv-fwd"); err != nil || res.Error != "" {
+		t.Fatalf("probe after SaveTelegram failed: %+v err=%v", res, err)
+	}
+	if got := <-invokerCh; got != "777888" {
+		t.Fatalf("invoker after SaveTelegram = %q, want 777888", got)
+	}
+
+	// 3. Hot-replacing a connected reverse Koipy slave must NOT let old client's
+	// disconnect callback clobber the new client's online state.
+	if _, err := app.Controller().SaveKoipySlave(ctx, "root", control.KoipySlaveSpec{
+		ID:         "rev-swap",
+		Name:       "Rev Swap",
+		Mode:       control.KoipyModeReverse,
+		Path:       "/ws",
+		Token:      "rev-token-v1",
+		APIVersion: 2,
+		Option:     compat.Configs{PingAddress: "https://www.gstatic.com/generate_204"},
+	}); err != nil {
+		t.Fatalf("SaveKoipySlave rev-swap v1 failed: %v", err)
+	}
+
+	dialReverse := func(token, nonce string) *websocket.Conn {
+		t.Helper()
+		wsURL := strings.Replace(app.ControlURL(), "http://", "ws://", 1) + "/v1/compat/reverse/rev-swap/ws"
+		dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		conn, _, err := websocket.Dial(dctx, wsURL, nil)
+		if err != nil {
+			t.Fatalf("dial %s failed: %v", wsURL, err)
+		}
+		now := time.Now().Unix()
+		sig := signCompat(token, "", fmt.Sprintf("reverse-hello|%s|%d", nonce, now))
+		if err := wsjson.Write(dctx, conn, map[string]any{
+			"Type": "hello", "Protocol": "msr-v1", "Nonce": nonce, "Timestamp": now, "Sign": sig,
+		}); err != nil {
+			t.Fatalf("hello write failed: %v", err)
+		}
+		var ack struct{ Type string }
+		if err := wsjson.Read(dctx, conn, &ack); err != nil || ack.Type != "ack" {
+			t.Fatalf("ack failed: %+v err=%v", ack, err)
+		}
+		return conn
+	}
+
+	oldConn := dialReverse("rev-token-v1", "n-old")
+	defer oldConn.CloseNow()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && !app.KoipyReverseConnected("rev-swap") {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !app.KoipyReverseConnected("rev-swap") {
+		t.Fatal("expected rev-swap v1 connected")
+	}
+
+	// Capture old client pointer before hot-replace so we can also directly simulate
+	// a delayed stale callback from oldClient after newClient is connected!
+	app.rtMu.Lock()
+	oldClient := app.slaves["rev-swap"]
+	app.rtMu.Unlock()
+
+	// Hot-replace rev-swap with a new token (rebuilds SlaveClient and closes oldClient).
+	if _, err := app.Controller().SaveKoipySlave(ctx, "root", control.KoipySlaveSpec{
+		ID:         "rev-swap",
+		Name:       "Rev Swap",
+		Mode:       control.KoipyModeReverse,
+		Path:       "/ws",
+		Token:      "rev-token-v2",
+		APIVersion: 2,
+		Option:     compat.Configs{PingAddress: "https://www.gstatic.com/generate_204"},
+	}); err != nil {
+		t.Fatalf("SaveKoipySlave rev-swap v2 failed: %v", err)
+	}
+
+	// Connect new reverse client with v2 token and wait until state transitions to online.
+	newConn := dialReverse("rev-token-v2", "n-new")
+	defer newConn.CloseNow()
+	isRevOnline := func() bool {
+		backends, err := app.Controller().AdminBackends(ctx, "root")
+		if err != nil {
+			return false
+		}
+		for _, b := range backends {
+			if b.ID == "rev-swap" {
+				return b.State == model.BackendOnline
+			}
+		}
+		return false
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && (!app.KoipyReverseConnected("rev-swap") || !isRevOnline()) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !app.KoipyReverseConnected("rev-swap") || !isRevOnline() {
+		t.Fatal("expected rev-swap v2 connected and online")
+	}
+
+	// Simulate a delayed stale disconnect notification from oldClient: must be ignored!
+	app.onKoipyReverseState("rev-swap", oldClient, false)
+	if !isRevOnline() {
+		t.Fatal("stale disconnect clobbered rev-swap online state")
+	}
+
+	// 4. Restart App on same DataDir: stored Telegram token is loaded BEFORE ApplyKoipySlaves,
+	// so persisted Koipy slave immediately uses invoker "777888" on restart!
+	if err := app.Close(); err != nil {
+		t.Fatalf("app close failed: %v", err)
+	}
+	app2, err := Start(ctx, cfg)
+	if err != nil {
+		t.Fatalf("app2 restart failed: %v", err)
+	}
+	defer app2.Close()
+
+	if res, err := app2.Controller().ProbeBackend(ctx, "root", "inv-fwd"); err != nil || res.Error != "" {
+		t.Fatalf("post-restart probe failed: %+v err=%v", res, err)
+	}
+	if got := <-invokerCh; got != "777888" {
+		t.Fatalf("post-restart invoker = %q, want 777888", got)
+	}
+}
+
+func TestStaticReverseKoipyStartsAfterControlBootstrap(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	revListen := ln.Addr().String()
+	_ = ln.Close()
+
+	const staticRevToken = "static-rev-secret-1234"
+	koipyPath := filepath.Join(tmpDir, "koipy.yaml")
+	if err := os.WriteFile(koipyPath, []byte(fmt.Sprintf(`slaveConfig:
+  slaves:
+    - id: staticrev
+      comment: Static Reverse
+      type: miaospeed
+      reverse: true
+      reverseListen: %q
+      path: /srev
+      token: %q
+      option:
+        apiVersion: 2
+        pingAddress: https://www.gstatic.com/generate_204
+`, revListen, staticRevToken)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(tmpDir, "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte(fmt.Sprintf(`role: control
+data_dir: %q
+koipy_config: %q
+control:
+  listen: 127.0.0.1:0
+  admins: ["root"]
+  api_auth:
+    mode: header
+`, filepath.Join(tmpDir, "data"), koipyPath)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	app, err := Start(ctx, cfg)
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer app.Close()
+
+	dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(dctx, "ws://"+revListen+"/srev", nil)
+	if err != nil {
+		t.Fatalf("dial static reverse listener failed: %v", err)
+	}
+	defer conn.CloseNow()
+
+	now := time.Now().Unix()
+	sig := signCompat(staticRevToken, "", fmt.Sprintf("reverse-hello|sr1|%d", now))
+	if err := wsjson.Write(dctx, conn, map[string]any{
+		"Type": "hello", "Protocol": "msr-v1", "Nonce": "sr1", "Timestamp": now, "Sign": sig,
+	}); err != nil {
+		t.Fatalf("hello write failed: %v", err)
+	}
+	var ack struct{ Type string }
+	if err := wsjson.Read(dctx, conn, &ack); err != nil || ack.Type != "ack" {
+		t.Fatalf("ack failed: %+v err=%v", ack, err)
+	}
+
+	isOnline := func() bool {
+		backends, err := app.Controller().AdminBackends(ctx, "root")
+		if err != nil {
+			return false
+		}
+		for _, b := range backends {
+			if b.ID == "koipy-staticrev" {
+				return b.State == model.BackendOnline && b.Koipy != nil && b.Koipy.Connected && b.Koipy.Source == control.KoipySourceConfig
+			}
+		}
+		return false
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && !isOnline() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !isOnline() {
+		t.Fatal("static reverse koipy slave did not transition to online after control bootstrap")
 	}
 }

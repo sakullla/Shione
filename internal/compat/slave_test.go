@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
@@ -196,6 +198,33 @@ option:
 		}
 	})
 
+	t.Run("file mode skips untyped entries while paste mode skips untyped placeholders", func(t *testing.T) {
+		raw := []byte(`
+slaveConfig:
+  slaves:
+    - {id: untyped-placeholder}
+    - {id: untyped-with-conn, address: "10.0.0.9:8765", token: tok-conn}
+    - {id: real-ms, type: miaospeed, address: "10.0.0.10:8765", token: tok-real}
+`)
+		// File mode (baseDir != "") skips untyped entries and keeps only explicit miaospeed.
+		fileSlaves, err := ParseSlavesYAML(raw, "/etc/koipy")
+		if err != nil {
+			t.Fatalf("file mode ParseSlavesYAML failed: %v", err)
+		}
+		if len(fileSlaves) != 1 || fileSlaves[0].ID != "real-ms" {
+			t.Fatalf("file mode slaves = %+v, want only real-ms", fileSlaves)
+		}
+
+		// Paste mode (baseDir == "") skips untyped placeholder, keeps untyped entry with connection fields + explicit miaospeed.
+		pasteSlaves, err := ParseSlavesYAML(raw, "")
+		if err != nil {
+			t.Fatalf("paste mode ParseSlavesYAML failed: %v", err)
+		}
+		if len(pasteSlaves) != 2 || pasteSlaves[0].ID != "untyped-with-conn" || pasteSlaves[1].ID != "real-ms" {
+			t.Fatalf("paste mode slaves = %+v, want untyped-with-conn and real-ms", pasteSlaves)
+		}
+	})
+
 	t.Run("validation errors", func(t *testing.T) {
 		cases := []struct {
 			name    string
@@ -298,5 +327,76 @@ func TestReverseConnectedProbeAndClose(t *testing.T) {
 	}
 	if err := c.Probe(ctx); !errors.As(err, new(rejected)) {
 		t.Fatalf("expected probe rejection after Close, got %v", err)
+	}
+}
+
+func TestForwardCloseCancelsInFlightAndSetInvoker(t *testing.T) {
+	// 1. In-flight forward exchange aborts immediately on Close().
+	gotReq := make(chan Request, 2)
+	blockCh := make(chan struct{})
+	defer close(blockCh)
+
+	stallSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		var req Request
+		if err := wsjson.Read(r.Context(), conn, &req); err != nil {
+			return
+		}
+		gotReq <- req
+		// Stall until client closes or test finishes.
+		select {
+		case <-r.Context().Done():
+		case <-blockCh:
+		}
+	}))
+	defer stallSrv.Close()
+
+	client, err := NewSlaveClient(Slave{
+		ID:      "fwd-stall",
+		Address: strings.TrimPrefix(stallSrv.URL, "http://"),
+		Path:    "/ws",
+		Token:   fixtureToken,
+		Option:  Configs{ApiVersion: 1, PingAddress: "https://example.org"},
+	}, "111")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify SetInvoker updates Basics.Invoker dynamically on next request.
+	client.SetInvoker("999")
+	probeErrCh := make(chan error, 1)
+	go func() {
+		probeErrCh <- client.Probe(context.Background())
+	}()
+
+	select {
+	case req := <-gotReq:
+		if req.Basics.Invoker != "999" {
+			t.Fatalf("Basics.Invoker = %q, want 999", req.Basics.Invoker)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for forward probe request")
+	}
+
+	// Close client while wsjson.Read is blocked; exchange must abort immediately.
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-probeErrCh:
+		if !errors.As(err, new(rejected)) || !strings.Contains(err.Error(), "closed") {
+			t.Fatalf("expected rejected closed error, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight forward exchange did not abort on Close()")
+	}
+
+	// Subsequent forward Probe on a closed client fails immediately without dialing.
+	if err := client.Probe(context.Background()); !errors.As(err, new(rejected)) || !strings.Contains(err.Error(), "closed") {
+		t.Fatalf("expected immediate closed error, got %v", err)
 	}
 }

@@ -99,18 +99,22 @@ func ParseSlavesYAML(data []byte, baseDir string) ([]Slave, error) {
 		s.Listen = strings.TrimSpace(s.Listen)
 		s.Type = strings.TrimSpace(s.Type)
 
-		if s.Type != "" && !strings.EqualFold(s.Type, "miaospeed") {
-			continue
-		}
-		if s.Type == "" {
-			s.Type = "miaospeed"
-		}
-		if s.Hidden {
-			// File-based koipy_config skips hidden slaves. In-memory multi-slave
-			// lists also skip placeholder disabled entries lacking connection fields.
-			if baseDir != "" || (!isSingle && s.Token == "" && s.Address == "" && !s.Reverse) {
+		if baseDir != "" {
+			if s.Hidden || !strings.EqualFold(s.Type, "miaospeed") {
 				continue
 			}
+			s.Type = "miaospeed"
+		} else {
+			if s.Type != "" && !strings.EqualFold(s.Type, "miaospeed") {
+				continue
+			}
+			if !isSingle && s.Type == "" && s.Token == "" && s.Address == "" && !s.Reverse {
+				continue
+			}
+			if s.Hidden && !isSingle && s.Token == "" && s.Address == "" && !s.Reverse {
+				continue
+			}
+			s.Type = "miaospeed"
 		}
 		if s.ID == "" || seen[s.ID] || s.Token == "" || s.Option.ApiVersion < 0 || s.Option.ApiVersion > 3 {
 			return nil, fmt.Errorf("invalid id, token or API version in koipy slave %d", i+1)
@@ -205,6 +209,7 @@ func yamlMappingField(mapping *yaml.Node, key string) *yaml.Node {
 
 type SlaveClient struct {
 	config        Slave
+	invokerMu     sync.RWMutex
 	invoker       string
 	http          *http.Client
 	reverseJobs   chan reverseJob
@@ -262,6 +267,24 @@ func (c *SlaveClient) Config() Slave {
 	return c.config
 }
 
+// SetInvoker dynamically updates the bot invoker ID included in signed
+// MiaoSpeed requests without recreating the client or dropping reverse sessions.
+func (c *SlaveClient) SetInvoker(invoker string) {
+	if c == nil {
+		return
+	}
+	c.invokerMu.Lock()
+	c.invoker = invoker
+	c.invokerMu.Unlock()
+}
+
+func (c *SlaveClient) currentInvoker() string {
+	c.invokerMu.RLock()
+	invoker := c.invoker
+	c.invokerMu.RUnlock()
+	return invoker
+}
+
 // ReverseConnected reports whether at least one authenticated msr-v1 reverse
 // session is currently connected.
 func (c *SlaveClient) ReverseConnected() bool {
@@ -314,7 +337,7 @@ func (c *SlaveClient) request(task string, nodes []Node, matrices []MatrixEntry)
 	if cfg.DNSServers == nil {
 		cfg.DNSServers = []string{}
 	}
-	r := Request{Basics: Basics{ID: task, Slave: c.config.ID, SlaveName: c.config.Comment, Invoker: c.invoker, Version: "Shione"}, Options: Options{Matrices: matrices}, Vendor: "Clash", Configs: cfg, Nodes: nodes, RandomSequence: newTaskID()}
+	r := Request{Basics: Basics{ID: task, Slave: c.config.ID, SlaveName: c.config.Comment, Invoker: c.currentInvoker(), Version: "Shione"}, Options: Options{Matrices: matrices}, Vendor: "Clash", Configs: cfg, Nodes: nodes, RandomSequence: newTaskID()}
 	var body any
 	switch cfg.ApiVersion {
 	case 0, 1:
@@ -333,25 +356,42 @@ func (c *SlaveClient) exchange(ctx context.Context, r Request) (*TaskResult, err
 	if c.config.Reverse {
 		return c.reverseExchange(ctx, r)
 	}
+	if c.clientCtx.Err() != nil {
+		return nil, rejected("slave client closed")
+	}
+	reqCtx, cancelReq := context.WithCancel(ctx)
+	defer cancelReq()
+	stopOnClose := context.AfterFunc(c.clientCtx, cancelReq)
+	defer stopOnClose()
+
 	scheme := "ws"
 	if c.config.TLS {
 		scheme = "wss"
 	}
 	u := url.URL{Scheme: scheme, Host: c.config.Address, Path: c.config.Path}
-	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	dialCtx, cancelDial := context.WithTimeout(reqCtx, 10*time.Second)
 	conn, _, err := websocket.Dial(dialCtx, u.String(), &websocket.DialOptions{HTTPClient: c.http})
-	cancel()
+	cancelDial()
 	if err != nil {
+		if c.clientCtx.Err() != nil {
+			return nil, rejected("slave client closed")
+		}
 		return nil, rejected("slave WebSocket connection failed")
 	}
 	defer conn.CloseNow()
 	conn.SetReadLimit(maxMessageBytes)
-	if err = wsjson.Write(ctx, conn, r); err != nil {
+	if err = wsjson.Write(reqCtx, conn, r); err != nil {
+		if c.clientCtx.Err() != nil {
+			return nil, rejected("slave client closed")
+		}
 		return nil, errors.New("could not send slave request")
 	}
 	for {
 		var frame Response
-		if err = wsjson.Read(ctx, conn, &frame); err != nil {
+		if err = wsjson.Read(reqCtx, conn, &frame); err != nil {
+			if c.clientCtx.Err() != nil {
+				return nil, rejected("slave client closed")
+			}
 			return nil, errors.New("slave disconnected before final result")
 		}
 		if frame.Error != "" {

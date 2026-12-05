@@ -36,17 +36,13 @@ func (a *App) applyStoredSettings(ctx context.Context) error {
 	if tokens, err := a.ctrl.LoadStoredRemoteTokens(ctx); err == nil && len(tokens) > 0 {
 		a.ApplyRemoteTokens(tokens)
 	}
-	// 2b. Web-managed Koipy (MiaoSpeed) slaves
-	if slaves, err := a.ctrl.LoadStoredKoipySlaves(ctx); err == nil && len(slaves) > 0 {
-		if err := a.ApplyKoipySlaves(slaves); err != nil {
-			return err
-		}
-	}
-	// 3. Telegram override (or YAML baseline)
+	// 3. Telegram override (or YAML baseline) — applied before Koipy slaves so
+	// activeTelegramToken and MiaoSpeed invoker IDs reflect stored Telegram settings.
 	tgCfg := a.DefaultTelegram()
 	if stored, ok, err := a.ctrl.LoadStoredTelegram(ctx); err == nil && ok {
 		tgCfg = stored
 	}
+	a.setTelegramTokenAndRefreshSlaves(tgCfg.Token)
 	if strings.TrimSpace(tgCfg.Token) != "" {
 		if err := a.ApplyTelegram(ctx, tgCfg); err != nil {
 			// Don't fail startup if a Web-saved token became invalid; record the error for Web Settings.
@@ -55,7 +51,13 @@ func (a *App) applyStoredSettings(ctx context.Context) error {
 			}
 		}
 	}
-	// 4. Compat override (or YAML baseline)
+	// 4. Web-managed Koipy (MiaoSpeed) slaves
+	if slaves, err := a.ctrl.LoadStoredKoipySlaves(ctx); err == nil && len(slaves) > 0 {
+		if err := a.ApplyKoipySlaves(slaves); err != nil {
+			return err
+		}
+	}
+	// 5. Compat override (or YAML baseline)
 	compCfg := a.DefaultCompat()
 	if stored, ok, err := a.ctrl.LoadStoredCompat(ctx); err == nil && ok {
 		compCfg = stored
@@ -202,8 +204,9 @@ func (a *App) ApplyKoipySlaves(slaves map[string]control.KoipySlaveRecord) error
 		}
 		if rec.Mode == control.KoipyModeReverse {
 			slaveID := id
+			slaveClient := client
 			client.SetReverseStateHook(func(connected bool) {
-				a.onKoipyReverseState(slaveID, connected)
+				a.onKoipyReverseState(slaveID, slaveClient, connected)
 			})
 		}
 		newWeb[id] = client
@@ -231,6 +234,7 @@ func (a *App) ApplyKoipySlaves(slaves map[string]control.KoipySlaveRecord) error
 	a.rtMu.Unlock()
 
 	for _, oldClient := range toClose {
+		oldClient.SetReverseStateHook(nil)
 		_ = oldClient.Close()
 	}
 
@@ -281,19 +285,42 @@ func (a *App) StaticKoipySlaves() map[string]control.KoipySlaveRecord {
 	return out
 }
 
-func (a *App) onKoipyReverseState(id string, connected bool) {
-	if a.ctrl == nil {
+func (a *App) onKoipyReverseState(id string, client *compat.SlaveClient, connected bool) {
+	a.rtMu.Lock()
+	active := a.slaves[id] == client
+	ctrl := a.ctrl
+	a.rtMu.Unlock()
+	if !active || ctrl == nil {
 		return
 	}
 	state := model.BackendOffline
 	if connected {
 		state = model.BackendOnline
 	}
-	a.ctrl.SetKoipyReverseState(context.Background(), id, state)
+	ctrl.SetKoipyReverseState(context.Background(), id, state)
+}
+
+func (a *App) setTelegramTokenAndRefreshSlaves(rawToken string) {
+	token := strings.TrimSpace(rawToken)
+	invoker, _, _ := strings.Cut(token, ":")
+	a.rtMu.Lock()
+	a.telegramToken = token
+	slaves := make([]*compat.SlaveClient, 0, len(a.slaves))
+	for _, sc := range a.slaves {
+		if sc != nil {
+			slaves = append(slaves, sc)
+		}
+	}
+	a.rtMu.Unlock()
+	for _, sc := range slaves {
+		sc.SetInvoker(invoker)
+	}
 }
 
 // ApplyTelegram hot-starts, reloads, or stops the Telegram bot without process restart.
 func (a *App) ApplyTelegram(_ context.Context, cfg control.TelegramSettings) error {
+	token := strings.TrimSpace(cfg.Token)
+	invoker, _, _ := strings.Cut(token, ":")
 	a.rtMu.Lock()
 	oldBot := a.bot
 	oldCancel := a.botCancel
@@ -301,9 +328,18 @@ func (a *App) ApplyTelegram(_ context.Context, cfg control.TelegramSettings) err
 	a.bot = nil
 	a.botCancel = nil
 	a.botDone = nil
-	a.telegramToken = strings.TrimSpace(cfg.Token)
+	a.telegramToken = token
 	a.telegramErr = ""
+	slaves := make([]*compat.SlaveClient, 0, len(a.slaves))
+	for _, sc := range a.slaves {
+		if sc != nil {
+			slaves = append(slaves, sc)
+		}
+	}
 	a.rtMu.Unlock()
+	for _, sc := range slaves {
+		sc.SetInvoker(invoker)
+	}
 
 	if oldCancel != nil {
 		oldCancel()
@@ -318,7 +354,6 @@ func (a *App) ApplyTelegram(_ context.Context, cfg control.TelegramSettings) err
 		}
 	}
 
-	token := strings.TrimSpace(cfg.Token)
 	if token == "" {
 		return nil
 	}

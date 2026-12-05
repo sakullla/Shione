@@ -1126,7 +1126,7 @@ func (c *Controller) adminBackends(ctx context.Context, actor, server string) ([
 		buildTokenHint := ""
 		var koipyView *KoipySlaveView
 		if b.Kind == model.BackendMiaoSpeed {
-			if rec, ok := webKoipy[b.ID]; ok {
+			if rec, ok := staticKoipy[b.ID]; ok {
 				connected := false
 				if applier != nil && rec.Mode == KoipyModeReverse {
 					connected = applier.KoipyReverseConnected(b.ID)
@@ -1137,7 +1137,7 @@ func (c *Controller) adminBackends(ctx context.Context, actor, server string) ([
 				tokenHint = v.TokenHint
 				hasBuildToken = v.HasBuildToken
 				buildTokenHint = v.BuildTokenHint
-			} else if rec, ok := staticKoipy[b.ID]; ok {
+			} else if rec, ok := webKoipy[b.ID]; ok {
 				connected := false
 				if applier != nil && rec.Mode == KoipyModeReverse {
 					connected = applier.KoipyReverseConnected(b.ID)

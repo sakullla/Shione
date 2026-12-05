@@ -441,6 +441,22 @@ func (c *Controller) RegisterBackend(ctx context.Context, actorID string, in Bac
 		existing.Hidden = hidden
 		return c.updateAgentBackendLocked(ctx, actorID, existing, name, in)
 	}
+	if loadErr == nil && existing.Kind == model.BackendMiaoSpeed {
+		if in.Kind != "" && in.Kind != model.BackendMiaoSpeed {
+			return Backend{}, requestError(CodeInvalid, "the kind of a koipy backend cannot be changed")
+		}
+		if in.Kind == "" {
+			in.Kind = model.BackendMiaoSpeed
+		}
+		if c.isStaticKoipySlave(id) {
+			inAddr := strings.TrimSpace(in.Address)
+			existingAddr := strings.TrimSpace(existing.Address)
+			if inAddr != "" && inAddr != existingAddr {
+				return Backend{}, requestError(CodeConflict, "address of static koipy_config backend %q cannot be changed", id)
+			}
+			in.Address = existing.Address
+		}
+	}
 	kind := in.Kind
 	if kind == "" {
 		kind = model.BackendLocal

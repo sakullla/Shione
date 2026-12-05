@@ -111,6 +111,12 @@ func (a *App) startControl(ctx context.Context, registerLocal bool) error {
 	a.slaves = make(map[string]*compat.SlaveClient)
 	slaveItems := make(map[string]func(string) bool)
 	invoker, _, _ := strings.Cut(a.cfg.Telegram.Token, ":")
+	type pendingReverse struct {
+		id     string
+		slave  compat.Slave
+		client *compat.SlaveClient
+	}
+	var staticReverse []pendingReverse
 	for _, s := range a.cfg.slaves {
 		id := "koipy-" + s.ID
 		client, err := compat.NewSlaveClient(s, invoker)
@@ -122,17 +128,7 @@ func (a *App) startControl(ctx context.Context, registerLocal bool) error {
 		a.slaves[id] = client
 		slaveItems[id] = client.Supports
 		if s.Reverse {
-			slaveID := id
-			client.SetReverseStateHook(func(connected bool) {
-				a.onKoipyReverseState(slaveID, connected)
-			})
-			var tlsSettings TLS
-			if s.ReverseTLS {
-				tlsSettings = TLS{CertFile: s.ReverseCert, KeyFile: s.ReverseKey}
-			}
-			if _, err = a.serve("reverse "+id, s.Listen, tlsSettings, client.ReverseHandler(ctx)); err != nil {
-				return err
-			}
+			staticReverse = append(staticReverse, pendingReverse{id: id, slave: s, client: client})
 		}
 	}
 	if dir := filepath.Dir(a.cfg.Control.DBPath); dir != "" && dir != "." {
@@ -156,13 +152,29 @@ func (a *App) startControl(ctx context.Context, registerLocal bool) error {
 	if err != nil {
 		return fmt.Errorf("open control service: %w", err)
 	}
+	a.rtMu.Lock()
 	a.ctrl = ctrl
+	a.rtMu.Unlock()
 	a.ctrl.SetSettingsApplier(a)
 	if err := a.bootstrap(ctx, registerLocal); err != nil {
 		return err
 	}
 	if err := a.applyStoredSettings(ctx); err != nil {
 		return err
+	}
+	for _, r := range staticReverse {
+		slaveID := r.id
+		slaveClient := r.client
+		slaveClient.SetReverseStateHook(func(connected bool) {
+			a.onKoipyReverseState(slaveID, slaveClient, connected)
+		})
+		var tlsSettings TLS
+		if r.slave.ReverseTLS {
+			tlsSettings = TLS{CertFile: r.slave.ReverseCert, KeyFile: r.slave.ReverseKey}
+		}
+		if _, err = a.serve("reverse "+r.id, r.slave.Listen, tlsSettings, slaveClient.ReverseHandler(ctx)); err != nil {
+			return err
+		}
 	}
 	api := http.NewServeMux()
 	api.Handle("/v1/telegram/launch/", a.launchHandler(ctrl.HTTPAuthenticator(a.authenticate)))
@@ -544,6 +556,7 @@ func (a *App) Close() error {
 		}
 		a.rtMu.Unlock()
 		for _, sc := range slaves {
+			sc.SetReverseStateHook(nil)
 			_ = sc.Close()
 		}
 		if botCancel != nil {

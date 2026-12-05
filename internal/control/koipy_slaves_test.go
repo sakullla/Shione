@@ -256,6 +256,58 @@ option:
 		t.Fatalf("delete static koipy_config status = %d, want 409", code)
 	}
 
+	// RegisterBackend rejects changing kind on a Koipy backend and changing address on static koipy_config,
+	// while allowing hidden/name updates on a static koipy_config slave.
+	if _, err := env.ctrl.RegisterBackend(context.Background(), "root", BackendInput{
+		ID: "hk-edge", Name: "Hijack", Kind: model.BackendLocal,
+	}); !IsCode(err, CodeInvalid) {
+		t.Fatalf("RegisterBackend kind change on web koipy err = %v, want %s", err, CodeInvalid)
+	}
+	if _, err := env.ctrl.RegisterBackend(context.Background(), "root", BackendInput{
+		ID: "koipy-static", Name: "Hijack", Kind: model.BackendRemote, Address: "http://127.0.0.1:19",
+	}); !IsCode(err, CodeInvalid) {
+		t.Fatalf("RegisterBackend kind change on static koipy err = %v, want %s", err, CodeInvalid)
+	}
+	if _, err := env.ctrl.RegisterBackend(context.Background(), "root", BackendInput{
+		ID: "koipy-static", Name: "Static Config Slave", Kind: model.BackendMiaoSpeed, Address: "10.9.9.9:8765",
+	}); !IsCode(err, CodeConflict) {
+		t.Fatalf("RegisterBackend address change on static koipy err = %v, want %s", err, CodeConflict)
+	}
+	hideStatic := true
+	updatedStatic, err := env.ctrl.RegisterBackend(context.Background(), "root", BackendInput{
+		ID: "koipy-static", Name: "Static Renamed", Kind: model.BackendMiaoSpeed, Hidden: &hideStatic,
+	})
+	if err != nil || !updatedStatic.Hidden || updatedStatic.Name != "Static Renamed" {
+		t.Fatalf("RegisterBackend hidden/name update on static koipy failed: %+v err=%v", updatedStatic, err)
+	}
+
+	// AdminBackends prioritizes staticKoipy metadata over any colliding webKoipy record.
+	if err := env.ctrl.saveKoipySlavesSetting(context.Background(), "", "", map[string]KoipySlaveRecord{
+		"hk-edge": {
+			ID: "hk-edge", Name: "HK Edge", Mode: KoipyModeForward, Address: "10.1.2.3:8765",
+			Path: "/miaospeed", Token: secretTok, BuildToken: secretBuild, TLS: true, APIVersion: 3,
+			Option: compat.Configs{DownloadURL: "https://example.org/10mb", UploadURL: "https://example.org/up", PingAddress: "https://www.gstatic.com/generate_204"},
+			Source: KoipySourceWeb,
+		},
+		"koipy-static": {
+			ID: "koipy-static", Name: "Stale Web Override", Mode: KoipyModeForward, Address: "1.1.1.1:80",
+			Token: "stale-web-token", Source: KoipySourceWeb,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	adminList, err := env.ctrl.AdminBackends(context.Background(), "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range adminList {
+		if item.ID == "koipy-static" {
+			if item.Koipy == nil || item.Koipy.Source != KoipySourceConfig {
+				t.Fatalf("expected staticKoipy precedence for koipy-static, got %+v", item.Koipy)
+			}
+		}
+	}
+
 	// 5. Update omitting token and build_token preserves both stored secrets.
 	code, _, body = doReq("root", http.MethodPost, "/v1/admin/backends/koipy", KoipySlaveSpec{
 		ID:         "hk-edge",
