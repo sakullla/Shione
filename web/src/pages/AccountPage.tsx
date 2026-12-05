@@ -61,6 +61,7 @@ export function AccountPage({
   // Telegram Link
   const [tgIdInput, setTgIdInput] = useState("");
   const [challenge, setChallenge] = useState<LinkChallenge | null>(null);
+  const [manualCode, setManualCode] = useState("");
   const [tgBusy, setTgBusy] = useState(false);
 
   // Usage
@@ -122,7 +123,12 @@ export function AccountPage({
       return;
     api<LinkChallenge>("/v1/auth/telegram/link")
       .then((c) => {
-        if (c?.telegram_id) setChallenge(c);
+        if (c?.telegram_id) {
+          setChallenge((prev) => ({
+            ...c,
+            code: c.code || prev?.code,
+          }));
+        }
       })
       .catch(() => {});
   }, [tab, authSource, account?.telegram_id]);
@@ -189,7 +195,10 @@ export function AccountPage({
     setTgBusy(true);
     try {
       const c = await api<LinkChallenge>("/v1/auth/telegram/link");
-      setChallenge(c);
+      setChallenge((prev) => ({
+        ...c,
+        code: c.code || prev?.code,
+      }));
       if (c.proved) toast(t("机器人已确认，请点击「完成绑定」。"), "ok");
       else toast(t("尚未收到机器人确认，请先发送绑定码。"), "info");
     } catch (err) {
@@ -200,10 +209,14 @@ export function AccountPage({
   }
 
   async function finishLink() {
-    if (!challenge?.code) return;
+    const codeToUse = (challenge?.code || manualCode).trim();
+    if (!codeToUse) {
+      toast(t("请输入绑定码，或重新生成绑定码。"), "warn");
+      return;
+    }
     setTgBusy(true);
     try {
-      await apiPost("/v1/auth/telegram/confirm", { code: challenge.code });
+      await apiPost("/v1/auth/telegram/confirm", { code: codeToUse });
       toast(t("Telegram 绑定完成，请重新登录。"), "ok");
       await logout();
     } catch (err) {
@@ -390,9 +403,9 @@ export function AccountPage({
                   <div className="font-semibold text-[var(--ink)]">
                     1. {t("在 Telegram 机器人私聊中发送以下指令")}：
                   </div>
-                  <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-2 font-mono text-xs">
-                    <code>/link {challenge.code || "••••"}</code>
-                    {challenge.code && (
+                  {challenge.code ? (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-2 font-mono text-xs">
+                      <code>/link {challenge.code}</code>
                       <button
                         type="button"
                         onClick={async () => {
@@ -403,8 +416,21 @@ export function AccountPage({
                       >
                         <Copy className="h-3.5 w-3.5" />
                       </button>
-                    )}
-                  </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      <p className="text-[var(--muted)]">
+                        {t("页面刷新后不再回显绑定码。若已在机器人确认，请在下方输入之前获取的绑定码，或点击「重新生成」。")}
+                      </p>
+                      <input
+                        type="text"
+                        value={manualCode}
+                        onChange={(e) => setManualCode(e.target.value)}
+                        placeholder={t("输入之前获取的绑定码")}
+                        className="field-input font-mono text-xs"
+                      />
+                    </div>
+                  )}
                   <div className="text-[var(--muted)]">
                     {t("完成绑定后当前会话将失效，需重新登录。")}
                   </div>
@@ -420,11 +446,27 @@ export function AccountPage({
                   </button>
                   <button
                     type="button"
-                    disabled={tgBusy || !challenge.proved}
+                    disabled={
+                      tgBusy ||
+                      !challenge.proved ||
+                      !(challenge.code || manualCode.trim())
+                    }
                     onClick={finishLink}
                     className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
                   >
                     {t("完成绑定")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={tgBusy}
+                    onClick={() => {
+                      setTgIdInput(challenge.telegram_id || "");
+                      setChallenge(null);
+                      setManualCode("");
+                    }}
+                    className="btn-ghost rounded-xl px-3 py-2 text-xs font-medium text-[var(--muted)]"
+                  >
+                    {t("重新生成")}
                   </button>
                 </div>
               </div>

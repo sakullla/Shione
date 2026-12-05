@@ -32,12 +32,14 @@ interface AppContextValue {
   authSource: string;
   groups: Group[];
   activeGroup: string;
+  continuationId: string;
   canManageGroup: boolean;
   systemInfo: SystemInfo | null;
   theme: "light" | "dark";
   lang: Lang;
   online: boolean;
   setActiveGroup: (groupId: string) => Promise<void>;
+  clearContinuation: () => void;
   toggleTheme: () => void;
   toggleLang: () => void;
   enterWorkspace: (startParam?: string, miniCsrf?: string) => Promise<void>;
@@ -67,6 +69,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const p = new URL(window.location.href).searchParams.get("group_id");
     return p || "";
   });
+  const [continuationId, setContinuationId] = useState<string>("");
   const [canManageGroup, setCanManageGroup] = useState(false);
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
   const [online, setOnline] = useState(() => navigator.onLine !== false);
@@ -134,30 +137,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await Promise.all([refreshGroups(), refreshSystem()]);
 
       if (startParam) {
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.delete("report");
+        nextUrl.searchParams.delete("draft");
+        nextUrl.searchParams.delete("rule");
         if (startParam.startsWith("launch_")) {
-          const launch = await api<{ group_id?: string; draft_id?: string }>(
-            `/v1/telegram/launch/${encodeURIComponent(startParam.slice(7))}`
-          );
+          const launch = await api<{
+            group_id?: string;
+            continuation_id?: string;
+            draft_id?: string;
+          }>(`/v1/telegram/launch/${encodeURIComponent(startParam.slice(7))}`);
           if (launch.group_id) {
+            nextUrl.searchParams.set("group_id", launch.group_id);
             setActiveGroupState(launch.group_id);
             await checkGroupPermission(launch.group_id);
+          } else {
+            nextUrl.searchParams.delete("group_id");
+            setActiveGroupState("");
+            setCanManageGroup(false);
           }
-          const target = launch.draft_id
+          setContinuationId(launch.continuation_id || "");
+          nextUrl.hash = launch.draft_id
             ? `#draft/${encodeURIComponent(launch.draft_id)}`
             : "#home";
-          window.history.replaceState(null, "", target);
+          window.history.replaceState(null, "", nextUrl);
+          window.dispatchEvent(new HashChangeEvent("hashchange"));
         } else if (startParam.startsWith("draft_")) {
-          window.history.replaceState(
-            null,
-            "",
-            `#draft/${encodeURIComponent(startParam)}`
-          );
+          nextUrl.hash = `#draft/${encodeURIComponent(startParam)}`;
+          window.history.replaceState(null, "", nextUrl);
+          window.dispatchEvent(new HashChangeEvent("hashchange"));
         } else if (startParam.startsWith("task_")) {
-          window.history.replaceState(
-            null,
-            "",
-            `#task/${encodeURIComponent(startParam)}`
-          );
+          nextUrl.hash = `#task/${encodeURIComponent(startParam)}`;
+          window.history.replaceState(null, "", nextUrl);
+          window.dispatchEvent(new HashChangeEvent("hashchange"));
         }
       }
       setLoginHint("");
@@ -177,11 +189,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       url.hash = "#home";
       window.history.replaceState(null, "", url);
       setActiveGroupState(groupId);
+      setContinuationId("");
       await checkGroupPermission(groupId);
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     },
     [checkGroupPermission]
   );
+
+  const clearContinuation = useCallback(() => {
+    setContinuationId("");
+  }, []);
 
   const logout = useCallback(async () => {
     try {
@@ -193,6 +210,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setAccount(null);
     setGroups([]);
     setActiveGroupState("");
+    setContinuationId("");
     setCanManageGroup(false);
     setSystemInfo(null);
     window.history.replaceState(null, "", window.location.pathname);
@@ -356,12 +374,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         authSource,
         groups,
         activeGroup,
+        continuationId,
         canManageGroup,
         systemInfo,
         theme,
         lang,
         online,
         setActiveGroup,
+        clearContinuation,
         toggleTheme,
         toggleLang,
         enterWorkspace,

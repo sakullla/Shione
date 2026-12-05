@@ -62,7 +62,7 @@ const HIDEABLE_COLUMNS = [
 ];
 
 export function TaskDetailPage({ taskKey }: { taskKey: string }) {
-  const { theme } = useApp();
+  const { theme, lang } = useApp();
   const { toast, confirm } = useToast();
 
   const [loading, setLoading] = useState(true);
@@ -92,6 +92,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   const [pngFooter, setPngFooter] = useState<string>("");
   const [pngHideCols, setPngHideCols] = useState<string[]>([]);
   const [pngLoading, setPngLoading] = useState(false);
+  const [copyingPng, setCopyingPng] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [userPrefs, setUserPrefs] = useState<UserPreferences | null>(null);
@@ -337,13 +338,13 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       if (!entry && !exitMeas?.network) continue;
       const entryText = entry
         ? `${entry.flag || ""} ${
-            getLang() === "en" ? entry.region_en || entry.region || entry.country || "" : entry.region || entry.country || ""
+            lang === "en" ? entry.region_en || entry.region || entry.country || "" : entry.region || entry.country || ""
           } ${entry.asn ? `AS${entry.asn}` : ""} ${entry.organization || ""}`.trim()
         : t("直连 / 未解析入口");
       const ex: NetworkInfo | null | undefined = exitMeas?.network;
       const exitText = ex
         ? `${ex.flag || ""} ${
-            getLang() === "en" ? ex.region_en || ex.region || ex.country || "" : ex.region || ex.country || ""
+            lang === "en" ? ex.region_en || ex.region || ex.country || "" : ex.region || ex.country || ""
           } ${ex.asn ? `AS${ex.asn}` : ""} ${ex.organization || ""}`.trim()
         : "—";
       if (!groups.has(entryText)) {
@@ -352,7 +353,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       groups.get(entryText)!.nodes.push({ name: r.name, exitLabel: exitText });
     }
     return Array.from(groups.values());
-  }, [result, rows]);
+  }, [result, rows, lang]);
 
   const displayedRows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -385,7 +386,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     const params = new URLSearchParams();
     params.set("theme", pngTheme);
     params.set("scale", String(pngScale));
-    params.set("lang", getLang());
+    params.set("lang", lang);
     params.set("mask_ip", String(pngMaskIP));
     params.set("hide_columns", pngHideCols.join(","));
     if (pngSortBy) params.set("sort_by", pngSortBy);
@@ -398,6 +399,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     reportNumber,
     pngTheme,
     pngScale,
+    lang,
     pngMaskIP,
     pngHideCols,
     pngSortBy,
@@ -405,6 +407,34 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     pngBrand,
     pngFooter,
   ]);
+
+  async function copyPngImage() {
+    if (!pngUrl || copyingPng) return;
+    if (
+      !navigator.clipboard?.write ||
+      typeof ClipboardItem === "undefined"
+    ) {
+      toast(t("当前浏览器不支持直接复制图片，请点击「下载 PNG」。"), "warn");
+      return;
+    }
+    setCopyingPng(true);
+    try {
+      const resp = await fetch(pngUrl, {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      if (!resp.ok) throw new Error(t("获取报告图片失败。"));
+      const blob = await resp.blob();
+      await navigator.clipboard.write([
+        new ClipboardItem({ "image/png": blob }),
+      ]);
+      toast(t("已复制 PNG 报告图到剪贴板。"), "ok");
+    } catch {
+      toast(t("当前浏览器不支持直接复制图片，请点击「下载 PNG」。"), "warn");
+    } finally {
+      setCopyingPng(false);
+    }
+  }
 
   async function saveReportPrefs() {
     setSavingPrefs(true);
@@ -642,6 +672,19 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
                 </button>
               </>
             )}
+            <button
+              type="button"
+              disabled={copyingPng}
+              onClick={copyPngImage}
+              className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
+            >
+              {copyingPng ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+              {t("复制 PNG")}
+            </button>
             <a
               href={pngUrl}
               download={`shione-report-${reportNumber || taskId}.png`}
@@ -1075,14 +1118,29 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           <Card
             title={t("PNG 报告预览")}
             actions={
-              <button
-                type="button"
-                onClick={() => setLightboxOpen(true)}
-                className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
-              >
-                <Maximize2 className="h-3.5 w-3.5" />
-                {t("全屏查看")}
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={copyingPng}
+                  onClick={copyPngImage}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                >
+                  {copyingPng ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  {t("复制 PNG")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLightboxOpen(true)}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                  {t("全屏查看")}
+                </button>
+              </>
             }
           >
             <div className="relative flex min-h-[260px] items-center justify-center overflow-auto rounded-xl bg-[var(--surface-2)] p-3">
@@ -1213,14 +1271,28 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           className="fixed inset-0 z-[85] flex items-center justify-center bg-black/85 p-4"
           onClick={() => setLightboxOpen(false)}
         >
-          <button
-            type="button"
-            aria-label={t("关闭窗口")}
-            onClick={() => setLightboxOpen(false)}
-            className="fixed right-4 top-4 rounded-full bg-white/15 p-2 text-white hover:bg-white/25"
+          <div
+            className="fixed right-4 top-4 flex items-center gap-2"
+            onClick={(e) => e.stopPropagation()}
           >
-            <X className="h-5 w-5" />
-          </button>
+            <button
+              type="button"
+              disabled={copyingPng}
+              onClick={copyPngImage}
+              className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/25"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              {t("复制 PNG")}
+            </button>
+            <button
+              type="button"
+              aria-label={t("关闭窗口")}
+              onClick={() => setLightboxOpen(false)}
+              className="rounded-full bg-white/15 p-2 text-white hover:bg-white/25"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
           <img
             src={pngUrl}
             alt={titleText}

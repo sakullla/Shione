@@ -12,9 +12,11 @@
 !internal/*/*/
 !internal/*/*/*.go
 !internal/agent/install/agent.sh
-!internal/web/index.html
-!internal/web/assets/
-!internal/web/assets/*
+!web/
+!web/**
+web/node_modules/
+web/node_modules/**
+web/.vite/
 !internal/report/assets/
 !internal/report/assets/*
 !internal/regionflags/flags.png

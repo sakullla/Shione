@@ -21,7 +21,10 @@ function signedLaunch(start) {
   const subURL = process.env.TIDEECHO_FIXTURE_SUB;
   const browser = await chromium.launch();
   try {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 840 } });
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 840 },
+      locale: "zh-CN",
+    });
     const page = await context.newPage();
 
     // 1. Login flow
@@ -97,7 +100,15 @@ function signedLaunch(start) {
     assert.ok(issued.commands.compose.includes("SHIONE_AGENT_CODE"));
 
     // 7. Mini App HMAC auth boot check
-    const miniPage = await browser.newPage();
+    const miniContext = await browser.newContext({ locale: "zh-CN" });
+    await miniContext.route("https://telegram.org/**", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/javascript",
+        body: "",
+      }),
+    );
+    const miniPage = await miniContext.newPage();
     await miniPage.addInitScript((initData) => {
       window.Telegram = {
         WebApp: {
@@ -116,9 +127,9 @@ function signedLaunch(start) {
         },
       };
     }, signedLaunch(""));
-    await miniPage.goto(base + "/mini-app");
+    await miniPage.goto(base + "/mini-app?group_id=-100321");
     await miniPage.getByRole("heading", { name: "节点来源" }).waitFor();
-    await miniPage.close();
+    await miniContext.close();
 
     console.log("browser.cjs checks passed");
   } finally {

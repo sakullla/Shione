@@ -6,7 +6,10 @@ const path = require("node:path");
   const outDir = process.argv[4];
   const browser = await chromium.launch();
   try {
-    const context = await browser.newContext({ viewport: { width: 1366, height: 900 } });
+    const context = await browser.newContext({
+      viewport: { width: 1366, height: 900 },
+      locale: "zh-CN",
+    });
     const page = await context.newPage();
     await page.goto(base);
     await page.screenshot({ path: path.join(outDir, "login.png"), fullPage: true });
@@ -18,7 +21,7 @@ const path = require("node:path");
     await page.screenshot({ path: path.join(outDir, "workbench.png"), fullPage: true });
 
     await page.goto(base + "/#history");
-    await page.getByRole("heading", { name: "记录" }).waitFor();
+    await page.getByRole("heading", { name: "记录", exact: true }).waitFor();
     await page.screenshot({ path: path.join(outDir, "history.png"), fullPage: true });
 
     await page.goto(base + "/#admin/overview");

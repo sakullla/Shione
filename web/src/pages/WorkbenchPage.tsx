@@ -99,8 +99,12 @@ function parseCommaList(raw: string): string[] {
 function validateRegex(pattern: string): string {
   const clean = pattern.trim();
   if (!clean) return "";
+  // Normalize Go RE2 inline flags (e.g. (?i), (?-i), (?imsU-imsU:...)) before JS RegExp check.
+  const normalized = clean
+    .replace(/\(\?(?:[imsU]+(?:-[imsU]+)?|-[imsU]+)\)/g, "")
+    .replace(/\(\?(?:[imsU]*(?:-[imsU]+)?):/g, "(?:");
   try {
-    new RegExp(clean);
+    new RegExp(normalized);
     return "";
   } catch (e) {
     return e instanceof Error ? e.message : t("正则表达式语法无效");
@@ -114,7 +118,7 @@ export function WorkbenchPage({
   draftKey?: string;
   ruleKey?: string;
 }) {
-  const { account, activeGroup, canManageGroup } = useApp();
+  const { account, activeGroup, canManageGroup, continuationId, clearContinuation } = useApp();
   const { toast, confirm } = useToast();
 
   const [loading, setLoading] = useState(true);
@@ -415,6 +419,15 @@ export function WorkbenchPage({
   // Count non-default advanced adjustments for badge
   const advancedOverrideCount = useMemo(() => {
     let count = 0;
+    const activePreset = catalog?.quick_presets?.find(
+      (p) => p.id === activePresetId
+    );
+    const activeRule = catalog?.rules?.find((r) => r.id === activeRuleId);
+    const baselineSort = activePreset
+      ? activePreset.sort_by || ""
+      : activeRule
+        ? activeRule.sort_by || activeRule.params?.sort_by || ""
+        : "";
     if (
       includeText.trim() ||
       excludeText.trim() ||
@@ -431,7 +444,7 @@ export function WorkbenchPage({
       concurrency ||
       singleTimeout ||
       scriptTimeout ||
-      sortBy
+      sortBy !== baselineSort
     ) {
       count++;
     }
@@ -439,6 +452,7 @@ export function WorkbenchPage({
     if (!activePresetId && !activeRuleId) count++;
     return count;
   }, [
+    catalog,
     includeText,
     excludeText,
     includeRegex,
@@ -553,10 +567,11 @@ export function WorkbenchPage({
   }
 
   function buildInputPayload() {
-    const kind =
-      inputSummary.isHTTPURL && httpKind === "share_links"
+    const kind = inputSummary.isHTTPURL
+      ? httpKind === "share_links"
         ? "share_links"
-        : "auto";
+        : "subscription_url"
+      : "auto";
     return {
       kind,
       value: inputText.trim(),
@@ -576,6 +591,7 @@ export function WorkbenchPage({
     try {
       const res = await apiPost<PreviewResponse>("/v1/preview", {
         group_id: activeGroup || undefined,
+        continuation_id: continuationId || undefined,
         input: buildInputPayload(),
         filter: currentFilter,
         items: selectedItems,
@@ -609,6 +625,7 @@ export function WorkbenchPage({
     try {
       const payload: Record<string, unknown> = {
         group_id: activeGroup || undefined,
+        continuation_id: continuationId || undefined,
         input: buildInputPayload(),
         filter: currentFilter,
         items: selectedItems,
@@ -629,6 +646,7 @@ export function WorkbenchPage({
         "/v1/tasks",
         payload
       );
+      clearContinuation();
       toast(t("测试任务已启动。"), "ok");
       navigateTo(`task/${encodeURIComponent(created.task_id)}`);
     } catch (e) {
@@ -655,7 +673,9 @@ export function WorkbenchPage({
         draft_id: loadedDraft.draft_id,
         revision: loadedDraft.revision,
         group_id: loadedDraft.group_id || undefined,
+        continuation_id: continuationId || undefined,
       });
+      clearContinuation();
       toast(t("测试任务已启动。"), "ok");
       navigateTo(`task/${encodeURIComponent(created.task_id)}`);
     } catch (e) {
@@ -676,6 +696,7 @@ export function WorkbenchPage({
     if (!ok) return;
     try {
       await apiDel(`/v1/drafts/${encodeURIComponent(loadedDraft.draft_id)}`);
+      clearContinuation();
       toast(t("草稿已取消。"), "ok");
       navigateTo("home");
     } catch (e) {
@@ -691,6 +712,19 @@ export function WorkbenchPage({
     }
     setSavingRule(true);
     try {
+      const ruleParams: TaskParams = { ...currentParams };
+      if (Number(downloadSec) > 0) {
+        ruleParams.download_seconds = Math.floor(Number(downloadSec));
+      }
+      if (Number(uploadSec) > 0) {
+        ruleParams.upload_seconds = Math.floor(Number(uploadSec));
+      }
+      const dlCap = Number(perNodeDlMiB) > 0 ? Math.round(Number(perNodeDlMiB) * MiB) : 0;
+      const ulCap = Number(perNodeUlMiB) > 0 ? Math.round(Number(perNodeUlMiB) * MiB) : 0;
+      const rulePerNodeLimit =
+        dlCap > 0 || ulCap > 0
+          ? { download_bytes: dlCap, upload_bytes: ulCap }
+          : undefined;
       const body = {
         group_id: activeGroup || undefined,
         name: ruleName.trim(),
@@ -700,8 +734,8 @@ export function WorkbenchPage({
         filter: currentFilter,
         items: selectedItems,
         backends: selectedBackends,
-        params: currentParams,
-        per_node_limit: currentPerNodeLimit,
+        params: ruleParams,
+        per_node_limit: rulePerNodeLimit,
       };
       const saved = activeRuleId
         ? await apiPut<Rule>(`/v1/rules/${encodeURIComponent(activeRuleId)}`, body)

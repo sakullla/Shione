@@ -894,12 +894,19 @@ export function AdminTesting({
                       <Toggle
                         checked={s.enabled}
                         onChange={async () => {
-                          await apiPost(
-                            `/v1/admin/scripts/${encodeURIComponent(s.id)}/${
-                              s.enabled ? "disable" : "enable"
-                            }`
-                          );
-                          await loadScripts();
+                          try {
+                            await apiPost(
+                              `/v1/admin/scripts/${encodeURIComponent(s.id)}/${
+                                s.enabled ? "disable" : "enable"
+                              }`
+                            );
+                            await loadScripts();
+                          } catch (e) {
+                            toast(
+                              e instanceof Error ? e.message : t("切换状态失败"),
+                              "error"
+                            );
+                          }
                         }}
                       />
                       <button
@@ -919,10 +926,18 @@ export function AdminTesting({
                               danger: true,
                             });
                             if (!ok) return;
-                            await apiDel(
-                              `/v1/admin/scripts/${encodeURIComponent(s.id)}`
-                            );
-                            await loadScripts();
+                            try {
+                              await apiDel(
+                                `/v1/admin/scripts/${encodeURIComponent(s.id)}`
+                              );
+                              toast(t("已删除扩展脚本。"), "ok");
+                              await loadScripts();
+                            } catch (e) {
+                              toast(
+                                e instanceof Error ? e.message : t("删除失败"),
+                                "error"
+                              );
+                            }
                           }}
                           className="btn-ghost rounded-lg p-1.5 text-[var(--muted)] hover:text-[var(--bad)]"
                         >

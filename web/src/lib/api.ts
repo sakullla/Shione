@@ -179,6 +179,12 @@ export function friendlyMessage(
   if (/reverse path .* conflicts/i.test(message)) {
     return t("反向回连路径与其他节点冲突，请更换路径或节点 ID。");
   }
+  if (/backend id .* already exists/i.test(message)) {
+    return t("该执行节点 ID 已存在，请更换其他 ID。");
+  }
+  if (/already belongs to a .* backend/i.test(message)) {
+    return t("该 ID 已被其他类型的执行节点占用，请更换其他 ID。");
+  }
   if (
     /^(?:probe\[\d+\][^:]*:|id:|name:|url:|method:|headers:|timeout_seconds:|single_timeout_seconds:|script_timeout_seconds:|concurrency:|(?:restricted|full|partial)(?:\.[a-z_]+|_url_regex)?:|partial_label:|region_regex:|region_source:|match:|scale:|theme:|sort_by:|page_size:|title:|brand:|footer:|invalid (?:report defaults|report preferences|report query):)/i.test(
       message

@@ -266,6 +266,17 @@ export function AdminBackends({
     return () => window.clearInterval(timer);
   }, [issued, onReload, loadEnrollments]);
 
+  // Warn before browser refresh/close while an uncopied one-time code is shown
+  useEffect(() => {
+    if (!issued || issuedSaved) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [issued, issuedSaved]);
+
   async function probeBackend(b: AdminBackendDetail) {
     setProbingId(b.id);
     try {
@@ -311,6 +322,7 @@ export function AdminBackends({
           id: b.id,
           name: b.name,
           kind: b.kind,
+          state: b.state,
           address: b.address || "",
           base_url: b.base_url || "",
           max_concurrent_nodes: b.max_concurrent_nodes || 1,
@@ -453,6 +465,7 @@ export function AdminBackends({
         path: (koipyForm.path || "/").trim() || "/",
         token: (koipyForm.token || "").trim(),
         build_token: (koipyForm.build_token || "").trim(),
+        create_only: !koipyEditId,
       };
       const saved = koipyEditId
         ? await apiPut<AdminBackendDetail>(
@@ -574,7 +587,13 @@ export function AdminBackends({
         id: stdId.trim(),
         name: stdName.trim() || stdId.trim(),
         kind: stdKind,
+        state: stdEditing
+          ? stdEditing.state
+          : stdKind === "local"
+            ? "online"
+            : "unknown",
         address: stdKind === "remote" ? stdAddress.trim() : "",
+        base_url: stdEditing?.base_url || "",
         token: stdToken.trim() || undefined,
         max_concurrent_nodes: Math.max(1, Number(stdConcurrency) || 1),
         hidden: stdHidden,
@@ -627,6 +646,15 @@ export function AdminBackends({
                 setAddMode("agent");
                 setIssued(null);
                 setAgentName("");
+                setStdEditing(null);
+                setStdId("");
+                setStdName("");
+                setStdKind("remote");
+                setStdAddress("");
+                setStdToken("");
+                setStdConcurrency(4);
+                setStdHidden(false);
+                setStdTargetsJson("");
                 setKoipyEditId(null);
                 setKoipyViewHint(null);
                 setKoipyForm(DEFAULT_KOIPY_SPEC);
@@ -1225,9 +1253,24 @@ export function AdminBackends({
                         </label>
                       ) : (
                         <div className="rounded-xl bg-[var(--surface-2)]/70 p-3 text-xs text-[var(--muted)]">
-                          {t("反向路径 preview:")}{" "}
-                          <code className="font-mono text-[var(--ink)]">
-                            /v1/compat/reverse/{koipyForm.id || "<id>"}
+                          <div>{t("反向挂载路径预览")}：</div>
+                          <code className="mt-1 block break-all font-mono text-[var(--ink)]">
+                            {(() => {
+                              const idPart = koipyForm.id.trim() || "<id>";
+                              const sub = (koipyForm.path || "")
+                                .trim()
+                                .replace(/^\/+|\/+$/g, "");
+                              const prefix = `v1/compat/reverse/${idPart}`;
+                              const cleanSub =
+                                sub === prefix
+                                  ? ""
+                                  : sub.startsWith(prefix + "/")
+                                    ? sub.slice(prefix.length + 1)
+                                    : sub;
+                              return cleanSub
+                                ? `/v1/compat/reverse/${idPart}/${cleanSub}`
+                                : `/v1/compat/reverse/${idPart}`;
+                            })()}
                           </code>
                         </div>
                       )}
