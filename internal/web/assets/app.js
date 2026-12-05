@@ -268,7 +268,14 @@ function paintNav(page, label = pageName(page), meta) {
   });
   if (extra.querySelector('[aria-current="page"]'))
     more.classList.add("current");
-  nav.replaceChildren(...options.slice(0, 3).map(makeLink), more, extra);
+  // Desktop groups the navigation: everyday testing first, then management
+  // (inside #nav-extra, which is the "More" panel on phones).
+  nav.replaceChildren(
+    el("p", { class: "nav-label", "aria-hidden": "true" }, t("测试与报告")),
+    ...options.slice(0, 3).map(makeLink),
+    more,
+    extra,
+  );
   paintThemeButtons();
   paintTitle(label, { page, ...meta });
   syncBackButton();
@@ -979,8 +986,9 @@ function paintTheme() {
       : (typeof window.__applyTelegramTheme === "function" &&
           window.__applyTelegramTheme(false),
         null);
-  const bg = native?.bg || (dark ? "#0a1017" : "#f6f9fb");
-  const header = native?.header || (dark ? "#101923" : "#ffffff");
+  // Mirrors the --bg / --surface / --brand tokens in workspace.css.
+  const bg = native?.bg || (dark ? "#0b0d1c" : "#f5f6fb");
+  const header = native?.header || (dark ? "#13162b" : "#ffffff");
   const bottom = native?.bottom || header;
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.content = bg;
@@ -991,8 +999,8 @@ function paintTheme() {
       bridge.setBackgroundColor(bg);
       if (bridge.MainButton?.setParams) {
         bridge.MainButton.setParams({
-          color: native?.button || (dark ? "#22b8cf" : "#0e7490"),
-          text_color: native?.buttonText || (dark ? "#06151c" : "#ffffff"),
+          color: native?.button || (dark ? "#818cf8" : "#4f46e5"),
+          text_color: native?.buttonText || (dark ? "#0b0d1c" : "#ffffff"),
         });
       }
     }

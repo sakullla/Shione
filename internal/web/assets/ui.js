@@ -166,7 +166,18 @@ export function haptic(kind) {
   } catch {}
 }
 const MAX_TOASTS = 3;
+// Toast tones: true or "error" is an error (alert role, 10 s); "warn" and
+// "info" are polite notices; false/"ok" is a success confirmation.
+const toastTones = {
+  ok: { cls: "", icon: "ok", role: "status", ms: 4500, haptic: "success" },
+  info: { cls: " info", icon: "info", role: "status", ms: 6000, haptic: "light" },
+  warn: { cls: " warn", icon: "alert", role: "status", ms: 8000, haptic: "warning" },
+  error: { cls: " error", icon: "alert", role: "alert", ms: 10000, haptic: "error" },
+};
 export function show(message, bad = false) {
+  const tone =
+    toastTones[bad === true ? "error" : typeof bad === "string" ? bad : "ok"] ||
+    toastTones.ok;
   const stack = $("#notice");
   if (!stack) return;
   while (stack.children.length >= MAX_TOASTS) {
@@ -196,15 +207,15 @@ export function show(message, bad = false) {
   const item = el(
     "div",
     {
-      class: "toast" + (bad ? " error" : ""),
-      role: bad ? "alert" : "status",
+      class: "toast" + tone.cls,
+      role: tone.role,
     },
-    icon(bad ? "alert" : "ok"),
+    icon(tone.icon),
     el("span", { class: "toast-text" }, message),
     close,
   );
   item.__dismiss = dismiss;
-  const duration = bad ? 10000 : 4500;
+  const duration = tone.ms;
   const schedule = () => {
     clearTimeout(timer);
     if (!closed) timer = setTimeout(dismiss, duration);
@@ -216,7 +227,7 @@ export function show(message, bad = false) {
   item.addEventListener("focusout", schedule);
   stack.append(item);
   stack.hidden = false;
-  haptic(bad ? "error" : "success");
+  haptic(tone.haptic);
   schedule();
   return dismiss;
 }
@@ -251,6 +262,20 @@ export const btn = (text, fn, kind = "secondary", iconName) =>
   );
 export const link = (label, hash, kind = "secondary", iconName) =>
   el("a", { href: "#" + hash, class: kind }, iconName && icon(iconName), label);
+// iconButton(label, iconName, fn) is a square icon-only button; label is its
+// accessible name and tooltip. Pass already-translated text.
+export const iconButton = (label, iconName, fn, extraClass = "") =>
+  el(
+    "button",
+    {
+      type: "button",
+      class: "icon-button" + (extraClass ? " " + extraClass : ""),
+      "aria-label": label,
+      title: label,
+      onclick: (e) => act(e.currentTarget, fn),
+    },
+    icon(iconName),
+  );
 const plainObject = (v) =>
   v !== null &&
   typeof v === "object" &&
@@ -679,14 +704,85 @@ export function form(handler, ...nodes) {
 }
 export const submit = (label, kind = "primary", iconName) =>
   el("button", { class: kind, type: "submit" }, iconName && icon(iconName), label);
-export const empty = (text, ...actions) =>
-  el(
+// empty(text, ...actions) or empty({ title, text, icon }, ...actions): the
+// empty state with a tinted icon disc, optional title, text and actions.
+export const empty = (text, ...actions) => {
+  const o = plainObject(text) ? text : { text };
+  return el(
     "div",
     { class: "empty" },
-    icon("inbox", "icon empty-icon"),
-    el("p", {}, text),
+    icon(o.icon || "inbox", "icon empty-icon"),
+    o.title && el("strong", { class: "empty-title" }, o.title),
+    o.text && el("p", {}, o.text),
     actions.length ? el("div", { class: "actions" }, actions) : null,
   );
+};
+// card({ title, sub, icon, tone, badge, actions, body, foot, selected,
+// interactive, compact, disabled, attrs }) builds the shared glass card.
+// title/sub may be strings or nodes; body and foot take a node or an array.
+// Long titles end with an ellipsis (full text in the title attribute).
+export function card(opts = {}) {
+  const {
+    title,
+    sub,
+    icon: iconName,
+    tone = "",
+    badge: badgeNode,
+    actions = [],
+    body,
+    foot,
+    selected = false,
+    interactive = false,
+    compact = false,
+    disabled = false,
+    attrs = {},
+  } = opts;
+  const cls = [
+    "card",
+    compact && "compact",
+    interactive && "is-interactive",
+    selected && "is-selected",
+    disabled && "is-disabled",
+    attrs.class,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const acts = [actions].flat().filter(Boolean);
+  const hasHead = title || sub || iconName || badgeNode || acts.length;
+  const head =
+    hasHead &&
+    el(
+      "div",
+      { class: "card-head" },
+      el(
+        "div",
+        { class: "card-heading" },
+        iconName && chipIcon(iconName, tone),
+        el(
+          "div",
+          {},
+          title &&
+            el(
+              "strong",
+              { class: "card-title", title: typeof title === "string" ? title : null },
+              title,
+            ),
+          sub && el("span", { class: "card-sub" }, sub),
+        ),
+      ),
+      badgeNode || null,
+      acts.length ? el("div", { class: "actions" }, acts) : null,
+    );
+  const bodyNodes = [body].flat().filter(Boolean);
+  const footNodes = [foot].flat().filter(Boolean);
+  return el(
+    "section",
+    { ...attrs, class: cls },
+    head,
+    bodyNodes.length ? el("div", { class: "card-body" }, bodyNodes) : null,
+    footNodes.length ? el("div", { class: "card-foot" }, footNodes) : null,
+  );
+}
 const noteIcons = { ok: "ok", warn: "alert", bad: "alert", plain: "info" };
 export const note = (text, tone = "") =>
   el(
@@ -777,6 +873,27 @@ export const tone = (s) =>
         ? "warn"
         : "";
 export const toneColor = (s) => tone(s);
+// tag(text, tone, opts) is a labelled badge for non-status facts (hidden,
+// version, "selected 1 / 3"). tone: ok | warn | bad | info | pending | "".
+// opts.dot = false drops the leading dot; opts.shrink lets it give way in a
+// crowded row; opts.title sets the tooltip (defaults to the text).
+export const tag = (text, toneName = "", opts = {}) =>
+  el(
+    "span",
+    {
+      class: [
+        "badge",
+        toneName,
+        opts.dot === false && "plain",
+        opts.shrink && "shrink",
+        opts.class,
+      ]
+        .filter(Boolean)
+        .join(" "),
+      title: opts.title ?? (typeof text === "string" ? text : null),
+    },
+    el("span", { class: "badge-text" }, text),
+  );
 export const badge = (s) =>
   el(
     "span",
@@ -788,7 +905,7 @@ export const badge = (s) =>
           ? " live"
           : ""),
     },
-    statusName(s),
+    el("span", { class: "badge-text" }, statusName(s)),
   );
 export const stateIcon = (s) =>
   ({
@@ -799,12 +916,20 @@ export const stateIcon = (s) =>
   })[s] || "clock";
 export const terminal = (s) =>
   ["completed", "failed", "partial", "canceled"].includes(s);
-// table(cols, rows, {nowrap}) — nowrap lists column indexes that hold short
-// values (names, states) so long free-text columns take the remaining width.
-export function table(cols, rows, { nowrap = [] } = {}) {
+// table(cols, rows, {nowrap, truncate, empty, cls}) — nowrap lists column
+// indexes that hold short values (names, states) so long free-text columns
+// take the remaining width; truncate lists columns cut to one line with an
+// ellipsis (full text in the tooltip). With no rows and an empty text the
+// shared empty state is shown instead. Phones render rows as cards.
+export function table(cols, rows, { nowrap = [], truncate = [], empty: emptyText, cls = "" } = {}) {
+  if (!rows.length && emptyText) return empty(emptyText);
+  const cellClass = (i) =>
+    [nowrap.includes(i) && "nowrap", truncate.includes(i) && "cell-truncate"]
+      .filter(Boolean)
+      .join(" ") || null;
   return el(
     "div",
-    { class: "table-wrap cards" },
+    { class: "table-wrap cards" + (cls ? " " + cls : "") },
     el(
       "table",
       {},
@@ -814,9 +939,7 @@ export function table(cols, rows, { nowrap = [] } = {}) {
         el(
           "tr",
           {},
-          cols.map((c, i) =>
-            el("th", { scope: "col", class: nowrap.includes(i) ? "nowrap" : null }, c),
-          ),
+          cols.map((c, i) => el("th", { scope: "col", class: cellClass(i) }, c)),
         ),
       ),
       el(
@@ -831,7 +954,8 @@ export function table(cols, rows, { nowrap = [] } = {}) {
                 "td",
                 {
                   "data-label": cols[i],
-                  class: nowrap.includes(i) ? "nowrap" : null,
+                  class: cellClass(i),
+                  title: truncate.includes(i) && typeof v === "string" ? v : null,
                 },
                 v,
               ),

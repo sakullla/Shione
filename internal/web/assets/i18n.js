@@ -13,6 +13,7 @@ const en = {
   "退出登录": "Sign out",
   "正在打开汐音工作台…": "Opening Shione…",
   "管理与设置": "MANAGE",
+  "测试与报告": "TESTING",
   "会话已失效，请重新登录。登录后将回到刚才的页面。": "Your session expired. Sign in again to return to the page you were on.",
   "网络已断开，恢复后将自动重试。": "You are offline. We will retry once the connection is back.",
   "有未保存的修改": "You have unsaved changes",

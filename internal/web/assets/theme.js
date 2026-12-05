@@ -22,6 +22,8 @@
   var tgKeys = [
     "--bg",
     "--surface",
+    "--glass",
+    "--glass-strong",
     "--surface-2",
     "--surface-3",
     "--line",
@@ -30,6 +32,7 @@
     "--ink-2",
     "--muted",
     "--brand",
+    "--brand-2",
     "--brand-hover",
     "--brand-soft",
     "--brand-line",
@@ -65,6 +68,8 @@
     if (bg) root.style.setProperty("--bg", bg);
     if (surface) {
       root.style.setProperty("--surface", surface);
+      root.style.setProperty("--glass", "color-mix(in srgb, " + surface + " 88%, transparent)");
+      root.style.setProperty("--glass-strong", "color-mix(in srgb, " + surface + " 94%, transparent)");
       root.style.setProperty("--surface-2", "color-mix(in srgb, " + surface + " 93%, var(--ink))");
       root.style.setProperty("--surface-3", "color-mix(in srgb, " + surface + " 86%, var(--ink))");
     }
@@ -82,6 +87,9 @@
     }
     if (brand) {
       root.style.setProperty("--brand", brand);
+      // The primary button gradient runs brand -> brand-2; under the
+      // Telegram theme it collapses to the native button colour.
+      root.style.setProperty("--brand-2", "color-mix(in srgb, " + brand + " 86%, var(--ink))");
       root.style.setProperty("--brand-hover", "color-mix(in srgb, " + brand + " 88%, var(--ink))");
       root.style.setProperty("--brand-soft", "color-mix(in srgb, " + brand + " 12%, transparent)");
       root.style.setProperty("--brand-line", "color-mix(in srgb, " + brand + " 36%, transparent)");
@@ -102,7 +110,7 @@
   var meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
     meta.content =
-      (applied && applied.bg) || (dark ? "#0a1017" : "#f6f9fb");
+      (applied && applied.bg) || (dark ? "#0b0d1c" : "#f5f6fb");
   }
 
   var user = tg && tg.initDataUnsafe && tg.initDataUnsafe.user,

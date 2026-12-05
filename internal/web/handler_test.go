@@ -162,6 +162,7 @@ func TestMinimalistVisualAssets(t *testing.T) {
 	html := read("index.html")
 	css := read("assets/workspace.css")
 	themeJS := read("assets/theme.js")
+	markSVG := read("assets/mark.svg")
 	appJS := read("assets/app.js")
 	uiJS := read("assets/ui.js")
 	wizardJS := read("assets/wizard.js")
@@ -179,32 +180,38 @@ func TestMinimalistVisualAssets(t *testing.T) {
 		{
 			name:      "index.html",
 			content:   html,
-			forbidden: []string{"login-cover", "cover-tags", `class="ocean"`, "shione.png"},
-			required:  []string{`id="login-form"`, `id="setup"`, `id="retention-pill"`, `id="content"`, "lang-toggle", "theme-toggle", `id="net-status"`, `id="login-hint"`, `aria-describedby="login-error"`, `<h1 data-i18n="登录汐音">`, `content="#f6f9fb"`, `class="toast-stack"`, `id="route-announcer"`},
+			forbidden: []string{"login-cover", "cover-tags", `class="ocean"`, "shione.png", "#f6f9fb"},
+			required:  []string{`id="login-form"`, `id="setup"`, `id="retention-pill"`, `id="content"`, "lang-toggle", "theme-toggle", `id="net-status"`, `id="login-hint"`, `aria-describedby="login-error"`, `<h1 data-i18n="登录汐音">`, `content="#f5f6fb"`, `class="toast-stack"`, `id="route-announcer"`},
 		},
 		{
 			name:      "assets/workspace.css",
 			content:   css,
-			forbidden: []string{"--grad", "--grad-soft", "--bg-tint", "shione.png", ".login-cover", ".hero", "--c-violet", "--c-pink", "max-width: 680px", "background: #0f172a"},
-			required:  []string{`:root[data-theme="dark"]`, "--bg: #f6f9fb;", "--brand: #0e7490;", "--bg: #0a1017;", "--brand: #22b8cf;", "tabular-nums", ".confirm-alerts", ".note > span", "#nav-more.current", "background-color: var(--surface);", ".inline-copy", ".is-selected", ".setup-card", ".scope[hidden]", ".retention-tile", ".ephemeral-banner", ".modal-dialog", ".modal-dialog.modal-edit", ".modal-edit-head", ".modal-edit-body", ".modal-edit-footer", ".toggle-switch", ".launch-card", ".preset-strip", ".workbench-grid", ".workbench-aside", ".workbench-mobile-bar", ".scene-card", ".custom-tabs", ".param-context-box", ".preview-drawer.is-stale", ".report-customizer", ".probe-pack-grid", ".probe-test-result", "--control-h:", "--control-h-sm:", "--space-1:", "--space-6:", "--toast-bg", ".field-error", ".net-status", ".page-back", ".nav-prefs", "/* ---- Page: report ---- */", ".launch-kbd", ".backend-offline-hint", ".launch-head.untitled", "body:has(.launch-action-bar) #notice", "body:has(.workbench-mobile-bar) #notice", "--launch-bar-clear", ".getting-started", ".progress-stats", ".ghost.ghost-danger", ".scroll-hints.more-right::after", ".quota-backend-grid", ".meter-mini", ".panel-actions", ".account-section .panel-actions", ".admin-shell", ".admin-nav", ".admin-mobile-switcher", ".admin-subtabs", ".admin-panel", ".overview-kpi-grid", ".overview-alert", ".studio-tabs", ".studio-url-row", ".studio-tier-switcher", ".obs-single-header", ".obs-owner-badge", ".proto-tag", ".bind-steps", ".entity-row", ".danger-zone", ".cell-drawer", ".png-loading", ".dark-canvas", ".batch-bar", ".diff-summary", ".tg-bound-card", ".duration-pill", ".limit-unlimited"},
+			forbidden: []string{"--grad-soft", "--bg-tint", "shione.png", ".login-cover", ".hero", "--c-violet", "--c-pink", "max-width: 680px", "background: #0f172a", "#0e7490", "#22b8cf", "#66d9e8", "#f6f9fb", "#101923", "#a3ecd6"},
+			required:  []string{`:root[data-theme="dark"]`, "--bg: #f5f6fb;", "--brand: #4f46e5;", "--brand-2: #7c3aed;", "--accent: #0891b2;", "--bg: #0b0d1c;", "--brand: #818cf8;", "--accent: #22d3ee;", "--grad: linear-gradient(135deg, #4f46e5, #7c3aed 55%, #0891b2);", "--grad-btn:", "--glass:", "--shadow-card:", "background-image: var(--grad-btn);", "1. TOKENS", "2. BASE", "3. SHELL", "4. COMPONENTS", "5. PAGES", "6. RESPONSIVE", ".badge > .badge-text", ".badge.shrink", ".card-head", ".card-title", "td.cell-truncate", ".truncate", "sk-shimmer", "#notice .toast.warn", "#notice .toast.info", "flex-direction: column;\n    align-items: stretch;\n    gap: var(--space-2);", "tabular-nums", ".confirm-alerts", ".note > span", "#nav-more.current", "background-color: var(--surface);", ".inline-copy", ".is-selected", ".setup-card", ".scope[hidden]", ".retention-tile", ".ephemeral-banner", ".modal-dialog", ".modal-dialog.modal-edit", ".modal-edit-head", ".modal-edit-body", ".modal-edit-footer", ".toggle-switch", ".launch-card", ".preset-strip", ".workbench-grid", ".workbench-aside", ".workbench-mobile-bar", ".scene-card", ".custom-tabs", ".param-context-box", ".preview-drawer.is-stale", ".report-customizer", ".probe-pack-grid", ".probe-test-result", "--control-h:", "--control-h-sm:", "--space-1:", "--space-6:", "--toast-bg", ".field-error", ".net-status", ".page-back", ".nav-prefs", "/* ---- Page: report ---- */", ".launch-kbd", ".backend-offline-hint", ".launch-head.untitled", "body:has(.launch-action-bar) #notice", "body:has(.workbench-mobile-bar) #notice", "--launch-bar-clear", ".getting-started", ".progress-stats", ".ghost.ghost-danger", ".scroll-hints.more-right::after", ".quota-backend-grid", ".meter-mini", ".panel-actions", ".account-section .panel-actions", ".admin-shell", ".admin-nav", ".admin-mobile-switcher", ".admin-subtabs", ".admin-panel", ".overview-kpi-grid", ".overview-alert", ".studio-tabs", ".studio-url-row", ".studio-tier-switcher", ".obs-single-header", ".obs-owner-badge", ".proto-tag", ".bind-steps", ".entity-row", ".danger-zone", ".cell-drawer", ".png-loading", ".dark-canvas", ".batch-bar", ".diff-summary", ".tg-bound-card", ".duration-pill", ".limit-unlimited"},
+		},
+		{
+			name:      "assets/mark.svg",
+			content:   markSVG,
+			forbidden: []string{"#a3ecd6", "#103d40"},
+			required:  []string{"linearGradient", "#4f46e5", "#7c3aed", "#0891b2"},
 		},
 		{
 			name:      "assets/theme.js",
 			content:   themeJS,
-			forbidden: []string{"--grad", "--bg-tint"},
-			required:  []string{"tide-theme", "tide-lang", "__applyTelegramTheme", "#f6f9fb", "#0a1017"},
+			forbidden: []string{"--grad", "--bg-tint", "#f6f9fb", "#0a1017"},
+			required:  []string{"tide-theme", "tide-lang", "__applyTelegramTheme", "#f5f6fb", "#0b0d1c", `"--brand-2"`},
 		},
 		{
 			name:      "assets/app.js",
 			content:   appJS,
-			forbidden: []string{"navColors", "waves(", ".ocean", "window.confirm"},
-			required:  []string{`id: "nav-more"`, "MainButton", "BackButton", "/v1/setup/status", "/v1/system/info", "beforeunload", `"offline"`, "confirmLeave(", "nav-prefs", "skeleton(skeletonKind[path])", "tide-route-replaced", "pageName(path, resource)", "paintTitle(title)", "crumb-link", "announceRoute(", "handleMiniBack", "closeOverlaysForNavigation", `overview: "实例总览"`, `backends: "执行节点"`, `testing: "检测与测速"`, `integrations: "接入与集成"`, `report: "报告与隐私"`, `members: "成员与审计"`, "resolveAdminRoute(", "legacyAdminRoutes"},
+			forbidden: []string{"navColors", "waves(", ".ocean", "window.confirm", "#0e7490", "#22b8cf", "#0a1017", "#f6f9fb", "#101923"},
+			required:  []string{`id: "nav-more"`, "MainButton", "BackButton", "/v1/setup/status", "/v1/system/info", "beforeunload", `"offline"`, "confirmLeave(", "nav-prefs", "skeleton(skeletonKind[path])", "tide-route-replaced", "pageName(path, resource)", "paintTitle(title)", "crumb-link", "announceRoute(", "handleMiniBack", "closeOverlaysForNavigation", `overview: "实例总览"`, `backends: "执行节点"`, `testing: "检测与测速"`, `integrations: "接入与集成"`, `report: "报告与隐私"`, `members: "成员与审计"`, "resolveAdminRoute(", "legacyAdminRoutes", `t("测试与报告")`, `"#4f46e5"`, `"#818cf8"`},
 		},
 		{
 			name:      "assets/ui.js",
 			content:   uiJS,
 			forbidden: []string{"function waves(", "window.confirm"},
-			required:  []string{"export function friendlyMessage(", "export async function copyText(", "export function confirmDialog(", "export function openModal(", "export function toggleSwitch(", "export function actionMenu(", "modal-edit-head", "modal-edit-body", "modal-edit-footer", "headerExtra", "export function retentionLabel(", "content_unparsable", "no (?:valid|usable) nodes", "max_concurrency", "max_seconds", "d.requested_seconds ?? d.requested", "single_timeout_seconds:", "export function fieldError(", "export function clearFieldErrors(", "export function validateNumbers(", "export async function confirmLeave(", "dirtyGuard", `reconciling: "核对中"`, ".inert = true", "MAX_TOASTS", "tasks_unlimited", "account already bound to Telegram", "telegram identity already bound to another account", "no failed nodes to retest"},
+			required:  []string{"export function card(", "export const tag = ", "export const iconButton = ", "badge-text", "toastTones", "cell-truncate", "empty-title", "export function friendlyMessage(", "export async function copyText(", "export function confirmDialog(", "export function openModal(", "export function toggleSwitch(", "export function actionMenu(", "modal-edit-head", "modal-edit-body", "modal-edit-footer", "headerExtra", "export function retentionLabel(", "content_unparsable", "no (?:valid|usable) nodes", "max_concurrency", "max_seconds", "d.requested_seconds ?? d.requested", "single_timeout_seconds:", "export function fieldError(", "export function clearFieldErrors(", "export function validateNumbers(", "export async function confirmLeave(", "dirtyGuard", `reconciling: "核对中"`, ".inert = true", "MAX_TOASTS", "tasks_unlimited", "account already bound to Telegram", "telegram identity already bound to another account", "no failed nodes to retest"},
 		},
 		{
 			name:      "assets/wizard.js",
@@ -233,7 +240,7 @@ func TestMinimalistVisualAssets(t *testing.T) {
 		{
 			name:     "assets/i18n.js",
 			content:  i18nJS,
-			required: []string{`"仅复测失败节点"`, `"批量删除"`, `"按时长持续"`, `"编辑检测目标"`, `"已切换至：{0}"`, `"跨国流媒体"`, `"实例总览"`, `"执行节点"`, `"检测与测速"`, `"接入与集成"`, `"报告与隐私"`, `"成员与审计"`, `"保存为常用方案"`, `"带宽测速时长"`},
+			required: []string{`"仅复测失败节点"`, `"批量删除"`, `"按时长持续"`, `"编辑检测目标"`, `"已切换至：{0}"`, `"跨国流媒体"`, `"实例总览"`, `"执行节点"`, `"检测与测速"`, `"接入与集成"`, `"报告与隐私"`, `"成员与审计"`, `"保存为常用方案"`, `"带宽测速时长"`, `"测试与报告"`},
 		},
 	} {
 		for _, bad := range tc.forbidden {
@@ -263,6 +270,11 @@ func TestWorkspaceInBrowser(t *testing.T) {
 		ID: "z-remote-fixture", Name: "未公布目录的远端", Kind: model.BackendRemote, State: model.BackendOnline, Address: "http://127.0.0.1:1",
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	// The browser flows select several backends in one test; raise the
+	// instance limit (default 1) so they stay admissible.
+	if _, err = ctrl.SaveTaskSettings(context.Background(), admin.ID, control.TaskSettings{MaxBackends: 4}); err != nil {
 		t.Fatal(err)
 	}
 	const groupID = "-100321"
