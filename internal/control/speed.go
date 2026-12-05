@@ -19,7 +19,7 @@ const speedSettingKey = "speed"
 // SpeedLimits are the speed test duration defaults and limits, in seconds.
 // The same shape is stored instance-wide (system_settings key "speed") and on
 // each backend. Zero means "not set": a backend falls back to the instance
-// value and the instance falls back to the engine default (10 s) and no limit.
+// value and the instance falls back to the engine default (15 s) and no limit.
 type SpeedLimits struct {
 	DefaultDownloadSeconds int `json:"default_download_seconds"`
 	DefaultUploadSeconds   int `json:"default_upload_seconds"`

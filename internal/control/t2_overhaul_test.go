@@ -3,6 +3,7 @@ package control
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"image/png"
@@ -872,5 +873,232 @@ func TestReportPNGEndpointLangParameter(t *testing.T) {
 	}
 	if !bytes.Equal(pngEN, directPage.PNG) {
 		t.Fatal("HTTP ?lang=en PNG did not match direct report.RenderPage with Options{Lang: 'en'}")
+	}
+}
+
+func TestMultilineTargetHTTPHeadersAcrossSaveRegisterAndTest(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	api := NewServer(env.ctrl, HeaderAuthenticator()).Handler()
+
+	var gotA, gotB string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotA = r.Header.Get("X-Probe-A")
+		gotB = r.Header.Get("X-Probe-B")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	validHeader := "X-Probe-A: alpha\nX-Probe-B: beta\n"
+
+	// 1. SaveTargets accepts valid multiline '\n' headers.
+	savePayload, _ := json.Marshal(map[string]any{
+		"targets": []TargetSpec{{Purpose: "latency", URL: srv.URL, HTTPHeader: validHeader}},
+	})
+	w := doAuthedJSON(t, api, "root", http.MethodPut, "/v1/admin/settings/targets", string(savePayload))
+	if w.Code != http.StatusOK {
+		t.Fatalf("SaveTargets valid multiline header: got %d %s", w.Code, w.Body)
+	}
+	stored, ok, err := env.ctrl.LoadStoredTargets(ctx)
+	if err != nil || !ok || len(stored) != 1 || stored[0].HTTPHeader != validHeader {
+		t.Fatalf("stored targets = %+v ok=%v err=%v", stored, ok, err)
+	}
+
+	// 2. RegisterBackend accepts valid multiline '\n' headers.
+	regPayload, _ := json.Marshal(map[string]any{
+		"id": "b-hdr", "name": "Header Backend", "kind": "local", "state": "online",
+		"targets": []TargetSpec{{Purpose: "latency", URL: srv.URL, HTTPHeader: validHeader}},
+	})
+	w = doAuthedJSON(t, api, "root", http.MethodPost, "/v1/admin/backends", string(regPayload))
+	if w.Code != http.StatusOK {
+		t.Fatalf("RegisterBackend valid multiline header: got %d %s", w.Code, w.Body)
+	}
+	backend, err := env.ctrl.store.loadBackend("b-hdr")
+	if err != nil || len(backend.Targets) != 1 || backend.Targets[0].HTTPHeader != validHeader {
+		t.Fatalf("registered backend targets = %+v err=%v", backend.Targets, err)
+	}
+
+	// 3. TestTarget accepts valid multiline '\n' headers (with and without purpose)
+	//    and sends all header lines to the probed server.
+	for _, purpose := range []string{"latency", ""} {
+		gotA, gotB = "", ""
+		testPayload, _ := json.Marshal(TargetSpec{Purpose: purpose, URL: srv.URL, HTTPHeader: validHeader})
+		w = doAuthedJSON(t, api, "root", http.MethodPost, "/v1/admin/settings/targets/test", string(testPayload))
+		if w.Code != http.StatusOK {
+			t.Fatalf("TestTarget(purpose=%q) valid multiline header: got %d %s", purpose, w.Code, w.Body)
+		}
+		var res TargetTestResult
+		if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+			t.Fatal(err)
+		}
+		if !res.OK || res.StatusCode != http.StatusNoContent || gotA != "alpha" || gotB != "beta" {
+			t.Fatalf("TestTarget(purpose=%q) res=%+v headers=(%q,%q)", purpose, res, gotA, gotB)
+		}
+	}
+
+	// 4. CRLF and malformed header lines are rejected with 400 across all 3 paths.
+	badHeaders := []string{
+		"X-Probe-A: 1\r\nInjected: 2",
+		"MalformedWithoutColon",
+		"Bad Name: value",
+		"X-Ctrl: bad\x00value",
+	}
+	for _, bad := range badHeaders {
+		pSave, _ := json.Marshal(map[string]any{
+			"targets": []TargetSpec{{Purpose: "latency", URL: srv.URL, HTTPHeader: bad}},
+		})
+		if w := doAuthedJSON(t, api, "root", http.MethodPut, "/v1/admin/settings/targets", string(pSave)); w.Code != http.StatusBadRequest {
+			t.Fatalf("SaveTargets bad header %q: got %d %s", bad, w.Code, w.Body)
+		}
+		pReg, _ := json.Marshal(map[string]any{
+			"id": "b-hdr", "name": "Header Backend", "kind": "local", "state": "online",
+			"targets": []TargetSpec{{Purpose: "latency", URL: srv.URL, HTTPHeader: bad}},
+		})
+		if w := doAuthedJSON(t, api, "root", http.MethodPost, "/v1/admin/backends", string(pReg)); w.Code != http.StatusBadRequest {
+			t.Fatalf("RegisterBackend bad header %q: got %d %s", bad, w.Code, w.Body)
+		}
+		for _, purpose := range []string{"latency", ""} {
+			pTest, _ := json.Marshal(TargetSpec{Purpose: purpose, URL: srv.URL, HTTPHeader: bad})
+			if w := doAuthedJSON(t, api, "root", http.MethodPost, "/v1/admin/settings/targets/test", string(pTest)); w.Code != http.StatusBadRequest {
+				t.Fatalf("TestTarget(purpose=%q) bad header %q: got %d %s", purpose, bad, w.Code, w.Body)
+			}
+		}
+	}
+}
+
+func TestCloudflareBandwidthPresetAndV8Migration(t *testing.T) {
+	ctx := context.Background()
+
+	// Verify built-in bandwidth preset uses duration-driven Cloudflare config.
+	var bwPreset *TargetPreset
+	for _, p := range TargetPresets() {
+		if p.ID == "bandwidth" {
+			cp := p
+			bwPreset = &cp
+			break
+		}
+	}
+	if bwPreset == nil || len(bwPreset.Targets) != 2 {
+		t.Fatalf("bandwidth preset = %+v", bwPreset)
+	}
+	if bwPreset.Targets[0].Purpose != "download" || bwPreset.Targets[0].URL != "https://speed.cloudflare.com/__down?bytes=104857600" || bwPreset.Targets[0].SizeBytes != 0 {
+		t.Fatalf("bandwidth download preset = %+v", bwPreset.Targets[0])
+	}
+	if bwPreset.Targets[1].Purpose != "upload" || bwPreset.Targets[1].URL != "https://speed.cloudflare.com/__up" || bwPreset.Targets[1].SizeBytes != 0 {
+		t.Fatalf("bandwidth upload preset = %+v", bwPreset.Targets[1])
+	}
+
+	// Build a v7 database containing both untouched legacy Cloudflare presets and
+	// custom targets in system_settings and backends, then reopen to run v8 migration.
+	env := newTestEnv(t, false)
+	env.registerBackend("b-legacy", model.BackendOnline)
+	env.registerBackend("b-custom", model.BackendOnline)
+
+	legacyShared := []TargetSpec{
+		{Purpose: "latency", URL: "https://www.gstatic.com/generate_204"},
+		{Purpose: "download", URL: legacyCloudflareDownloadURL, SizeBytes: legacyCloudflareDownloadBytes},
+		{Purpose: "upload", URL: legacyCloudflareUploadURL, SizeBytes: legacyCloudflareUploadBytes},
+		{Purpose: "download", URL: "https://custom.example/dl", SizeBytes: legacyCloudflareDownloadBytes},
+		{Purpose: "upload", URL: legacyCloudflareUploadURL, SizeBytes: 5 << 20},
+		{Purpose: "download", URL: legacyCloudflareDownloadURL, SizeBytes: legacyCloudflareDownloadBytes, HTTPHeader: "X-Keep: 1"},
+	}
+	if _, err := env.ctrl.SaveTargets(ctx, "root", legacyShared); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{
+		ID: "b-legacy", Name: "Legacy", Kind: model.BackendLocal, State: model.BackendOnline,
+		Targets: []engine.Target{
+			{Purpose: engine.PurposeLatency, URL: "https://www.gstatic.com/generate_204"},
+			{Purpose: engine.PurposeDownload, URL: legacyCloudflareDownloadURL, SizeBytes: legacyCloudflareDownloadBytes},
+			{Purpose: engine.PurposeUpload, URL: legacyCloudflareUploadURL, SizeBytes: legacyCloudflareUploadBytes},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{
+		ID: "b-custom", Name: "Custom", Kind: model.BackendLocal, State: model.BackendOnline,
+		Targets: []engine.Target{
+			{Purpose: engine.PurposeDownload, URL: legacyCloudflareDownloadURL, SizeBytes: 50 << 20},
+			{Purpose: engine.PurposeUpload, URL: "https://custom.example/up", SizeBytes: legacyCloudflareUploadBytes},
+			{Purpose: engine.PurposeUpload, URL: legacyCloudflareUploadURL, SizeBytes: legacyCloudflareUploadBytes, HTTPHeader: "X-Custom: yes"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ctrl.Close(); err != nil {
+		t.Fatal(err)
+	}
+	env.ctrl = nil
+
+	// Roll back PRAGMA user_version to 7 so reopening triggers v7 -> v8 migration.
+	raw, err := sql.Open("sqlite", env.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec("DELETE FROM migration_history WHERE version >= 8; PRAGMA user_version = 7;"); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ctrl := env.reopen(false)
+	if v := schemaVersion(t, ctrl.store.db); v != 8 {
+		t.Fatalf("schema version after v8 migration = %d, want 8", v)
+	}
+	var v8History int
+	if err := ctrl.store.db.QueryRow("SELECT count(*) FROM migration_history WHERE version=8").Scan(&v8History); err != nil || v8History != 1 {
+		t.Fatalf("migration_history v8 count=%d err=%v", v8History, err)
+	}
+
+	// Verify system_settings targets: exact-match legacy upgraded, custom entries untouched.
+	sharedAfter, ok, err := ctrl.LoadStoredTargets(ctx)
+	if err != nil || !ok || len(sharedAfter) != len(legacyShared) {
+		t.Fatalf("shared targets after v8 = %+v ok=%v err=%v", sharedAfter, ok, err)
+	}
+	if sharedAfter[0].URL != "https://www.gstatic.com/generate_204" {
+		t.Fatalf("latency target altered: %+v", sharedAfter[0])
+	}
+	if sharedAfter[1].URL != cloudflareDownloadURL || sharedAfter[1].SizeBytes != 0 {
+		t.Fatalf("legacy cloudflare download not upgraded: %+v", sharedAfter[1])
+	}
+	if sharedAfter[2].URL != cloudflareUploadURL || sharedAfter[2].SizeBytes != 0 {
+		t.Fatalf("legacy cloudflare upload not upgraded: %+v", sharedAfter[2])
+	}
+	if sharedAfter[3].URL != "https://custom.example/dl" || sharedAfter[3].SizeBytes != legacyCloudflareDownloadBytes {
+		t.Fatalf("custom download URL unexpectedly modified: %+v", sharedAfter[3])
+	}
+	if sharedAfter[4].URL != legacyCloudflareUploadURL || sharedAfter[4].SizeBytes != 5<<20 {
+		t.Fatalf("custom cloudflare upload SizeBytes unexpectedly modified: %+v", sharedAfter[4])
+	}
+	if sharedAfter[5].URL != legacyCloudflareDownloadURL || sharedAfter[5].SizeBytes != legacyCloudflareDownloadBytes || sharedAfter[5].HTTPHeader != "X-Keep: 1" {
+		t.Fatalf("custom cloudflare download with header unexpectedly modified: %+v", sharedAfter[5])
+	}
+
+	// Verify b-legacy targets upgraded cleanly.
+	bLegacy, err := ctrl.store.loadBackend("b-legacy")
+	if err != nil || len(bLegacy.Targets) != 3 {
+		t.Fatalf("b-legacy after v8 = %+v err=%v", bLegacy, err)
+	}
+	if bLegacy.Targets[1].URL != cloudflareDownloadURL || bLegacy.Targets[1].SizeBytes != 0 {
+		t.Fatalf("b-legacy download not upgraded: %+v", bLegacy.Targets[1])
+	}
+	if bLegacy.Targets[2].URL != cloudflareUploadURL || bLegacy.Targets[2].SizeBytes != 0 {
+		t.Fatalf("b-legacy upload not upgraded: %+v", bLegacy.Targets[2])
+	}
+
+	// Verify b-custom targets untouched.
+	bCustom, err := ctrl.store.loadBackend("b-custom")
+	if err != nil || len(bCustom.Targets) != 3 {
+		t.Fatalf("b-custom after v8 = %+v err=%v", bCustom, err)
+	}
+	if bCustom.Targets[0].URL != legacyCloudflareDownloadURL || bCustom.Targets[0].SizeBytes != 50<<20 {
+		t.Fatalf("b-custom download altered: %+v", bCustom.Targets[0])
+	}
+	if bCustom.Targets[1].URL != "https://custom.example/up" || bCustom.Targets[1].SizeBytes != legacyCloudflareUploadBytes {
+		t.Fatalf("b-custom upload URL altered: %+v", bCustom.Targets[1])
+	}
+	if bCustom.Targets[2].URL != legacyCloudflareUploadURL || bCustom.Targets[2].SizeBytes != legacyCloudflareUploadBytes || bCustom.Targets[2].HTTPHeader != "X-Custom: yes" {
+		t.Fatalf("b-custom upload with header altered: %+v", bCustom.Targets[2])
 	}
 }

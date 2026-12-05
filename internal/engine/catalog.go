@@ -316,8 +316,8 @@ func ValidateTargets(targets []Target) []error {
 		if _, err := url.Parse(target.URL); err != nil {
 			problems = append(problems, fmt.Errorf("target %q: %w", target.Purpose, err))
 		}
-		if target.HTTPHeader != "" && strings.ContainsAny(target.HTTPHeader, "\r\n") {
-			problems = append(problems, fmt.Errorf("target %q: header contains newline", target.Purpose))
+		if err := ValidateTargetHTTPHeader(target.HTTPHeader); err != nil {
+			problems = append(problems, fmt.Errorf("target %q: %w", target.Purpose, err))
 		}
 		if target.Purpose == PurposeDownload || target.Purpose == PurposeUpload {
 			if target.SizeBytes < 0 {
@@ -326,6 +326,65 @@ func ValidateTargets(targets []Target) []error {
 		}
 	}
 	return problems
+}
+
+// ValidateTargetHTTPHeader validates '\n'-delimited "Name: Value" request header
+// lines. Carriage returns ('\r') are always rejected to prevent CRLF injection;
+// empty/whitespace-only lines are ignored; each non-empty line must use a valid
+// HTTP header token name followed by ':' and a control-character-free value.
+func ValidateTargetHTTPHeader(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if strings.ContainsRune(raw, '\r') {
+		return fmt.Errorf("header contains carriage return")
+	}
+	for i, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		name, value, ok := strings.Cut(trimmed, ":")
+		if !ok {
+			return fmt.Errorf("header line %d must be in 'Name: Value' format", i+1)
+		}
+		if !isValidHeaderName(name) {
+			return fmt.Errorf("header line %d has invalid name %q", i+1, name)
+		}
+		if !isValidHeaderValue(strings.TrimSpace(value)) {
+			return fmt.Errorf("header line %d has invalid value", i+1)
+		}
+	}
+	return nil
+}
+
+func isValidHeaderName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			continue
+		}
+		switch c {
+		case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func isValidHeaderValue(val string) bool {
+	for i := 0; i < len(val); i++ {
+		c := val[i]
+		if (c < 0x20 && c != '\t') || c == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // KernelVersion returns the compiled-in kernel identity for status

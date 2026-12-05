@@ -91,8 +91,8 @@ const (
 	DefaultLatencySamples  = 10
 	DefaultSingleTimeout   = 5 * time.Second
 	DefaultTimeout         = 90 * time.Second
-	DefaultDownloadSeconds = 10
-	DefaultUploadSeconds   = 10
+	DefaultDownloadSeconds = 15
+	DefaultUploadSeconds   = 15
 	DefaultScriptTimeout   = 5 * time.Second
 	DefaultScriptMaxOutput = 2000
 )

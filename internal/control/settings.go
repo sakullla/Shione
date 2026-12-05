@@ -56,10 +56,10 @@ func TargetPresets() []TargetPreset {
 		{
 			ID:          "bandwidth",
 			Name:        "带宽测速（下载与上传）",
-			Description: "使用 Cloudflare 公共测速端点进行下载/上传吞吐采样",
+			Description: "使用 Cloudflare 公共测速端点按指定时长持续采样下载与上传吞吐",
 			Targets: []TargetSpec{
-				{Purpose: "download", URL: "https://speed.cloudflare.com/__down?bytes=26214400", SizeBytes: 26214400},
-				{Purpose: "upload", URL: "https://speed.cloudflare.com/__up", SizeBytes: 10485760},
+				{Purpose: "download", URL: cloudflareDownloadURL},
+				{Purpose: "upload", URL: cloudflareUploadURL},
 			},
 		},
 		{
@@ -671,8 +671,8 @@ func (c *Controller) TestTarget(ctx context.Context, actor string, spec TargetSp
 		if _, err := toEngineTargets([]TargetSpec{spec}); err != nil {
 			return TargetTestResult{}, err
 		}
-	} else if strings.ContainsAny(spec.HTTPHeader, "\r\n") {
-		return TargetTestResult{}, requestError(CodeInvalid, "target header contains newline")
+	} else if err := engine.ValidateTargetHTTPHeader(spec.HTTPHeader); err != nil {
+		return TargetTestResult{}, requestError(CodeInvalid, "target: %s", err.Error())
 	}
 
 	purpose := strings.ToLower(spec.Purpose)

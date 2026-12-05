@@ -2,16 +2,32 @@ package control
 
 import (
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"github.com/tideecho/tideecho/internal/engine"
 )
 
 const identitySchemaVersion = 1
 
 // currentSchemaVersion is the newest layout this build writes. Older builds
 // refuse to open a newer file, so upgrades are one-way without a backup.
-const currentSchemaVersion = 7
+const currentSchemaVersion = 8
+
+// Built-in Cloudflare bandwidth preset endpoints (legacy fixed-size vs. v8
+// duration-driven sustained testing).
+const (
+	legacyCloudflareDownloadURL   = "https://speed.cloudflare.com/__down?bytes=26214400"
+	legacyCloudflareDownloadBytes = int64(26214400)
+	legacyCloudflareUploadURL     = "https://speed.cloudflare.com/__up"
+	legacyCloudflareUploadBytes   = int64(10485760)
+	cloudflareDownloadURL         = "https://speed.cloudflare.com/__down?bytes=104857600"
+	cloudflareUploadURL           = "https://speed.cloudflare.com/__up"
+)
 
 // migrate keeps the original input, task and rule IDs in place. Before upgrading
 // an existing file SQLite itself takes a consistent snapshot including its WAL.
@@ -25,6 +41,9 @@ func (s *Store) migrate() error {
 	}
 	if version == currentSchemaVersion {
 		return nil
+	}
+	if version == 7 {
+		return s.upgradeTaskSchema(bandwidthPresetV8Schema)
 	}
 	if version == 6 {
 		return s.upgradeTaskSchema(preferencesAndRulesV7Schema)
@@ -256,9 +275,138 @@ CREATE TABLE IF NOT EXISTS user_preferences (
 			}
 		}
 	}
-	_, err := tx.Exec(`
+	if _, err := tx.Exec(`
 INSERT OR REPLACE INTO migration_history VALUES(7,unixepoch(),0);
 PRAGMA user_version=7;
+`); err != nil {
+		return err
+	}
+	return bandwidthPresetV8Schema(tx)
+}
+
+func upgradeLegacyCloudflareTargetSpec(t *TargetSpec) bool {
+	if strings.TrimSpace(t.Match) != "" || strings.TrimSpace(t.Service) != "" || strings.TrimSpace(t.ItemID) != "" || t.HTTPHeader != "" {
+		return false
+	}
+	purpose := strings.ToLower(strings.TrimSpace(t.Purpose))
+	rawURL := strings.TrimSpace(t.URL)
+	switch {
+	case purpose == "download" && rawURL == legacyCloudflareDownloadURL && t.SizeBytes == legacyCloudflareDownloadBytes:
+		t.URL = cloudflareDownloadURL
+		t.SizeBytes = 0
+		return true
+	case purpose == "upload" && rawURL == legacyCloudflareUploadURL && t.SizeBytes == legacyCloudflareUploadBytes:
+		t.URL = cloudflareUploadURL
+		t.SizeBytes = 0
+		return true
+	default:
+		return false
+	}
+}
+
+func upgradeLegacyCloudflareEngineTarget(t *engine.Target) bool {
+	if strings.TrimSpace(t.Match) != "" || strings.TrimSpace(t.Service) != "" || strings.TrimSpace(t.ItemID) != "" || t.HTTPHeader != "" {
+		return false
+	}
+	rawURL := strings.TrimSpace(t.URL)
+	switch {
+	case t.Purpose == engine.PurposeDownload && rawURL == legacyCloudflareDownloadURL && t.SizeBytes == legacyCloudflareDownloadBytes:
+		t.URL = cloudflareDownloadURL
+		t.SizeBytes = 0
+		return true
+	case t.Purpose == engine.PurposeUpload && rawURL == legacyCloudflareUploadURL && t.SizeBytes == legacyCloudflareUploadBytes:
+		t.URL = cloudflareUploadURL
+		t.SizeBytes = 0
+		return true
+	default:
+		return false
+	}
+}
+
+// bandwidthPresetV8Schema (v8) upgrades untouched legacy built-in Cloudflare
+// bandwidth targets (25 MiB download / 10 MiB upload) in system_settings and
+// backends to the duration-driven configuration (100 MiB download chunk /
+// SizeBytes: 0) without altering custom user targets or explicit byte caps.
+func bandwidthPresetV8Schema(tx *sql.Tx) error {
+	var rawTargets string
+	err := tx.QueryRow("SELECT value FROM system_settings WHERE key='targets'").Scan(&rawTargets)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil && strings.TrimSpace(rawTargets) != "" {
+		var specs []TargetSpec
+		if err := json.Unmarshal([]byte(rawTargets), &specs); err != nil {
+			return fmt.Errorf("control: migrate v8 system_settings targets: %w", err)
+		}
+		changed := false
+		for i := range specs {
+			if upgradeLegacyCloudflareTargetSpec(&specs[i]) {
+				changed = true
+			}
+		}
+		if changed {
+			updated, err := json.Marshal(specs)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec("UPDATE system_settings SET value=? WHERE key='targets'", string(updated)); err != nil {
+				return err
+			}
+		}
+	}
+
+	type backendRow struct {
+		id   string
+		data string
+	}
+	rows, err := tx.Query("SELECT id, data FROM backends ORDER BY id")
+	if err != nil {
+		return err
+	}
+	var backendRows []backendRow
+	for rows.Next() {
+		var row backendRow
+		if err := rows.Scan(&row.id, &row.data); err != nil {
+			rows.Close()
+			return err
+		}
+		backendRows = append(backendRows, row)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for _, row := range backendRows {
+		if strings.TrimSpace(row.data) == "" {
+			continue
+		}
+		var b Backend
+		if err := json.Unmarshal([]byte(row.data), &b); err != nil {
+			return fmt.Errorf("control: migrate v8 backend %s: %w", row.id, err)
+		}
+		changed := false
+		for i := range b.Targets {
+			if upgradeLegacyCloudflareEngineTarget(&b.Targets[i]) {
+				changed = true
+			}
+		}
+		if changed {
+			updated, err := json.Marshal(b)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec("UPDATE backends SET data=? WHERE id=?", string(updated), row.id); err != nil {
+				return err
+			}
+		}
+	}
+
+	_, err = tx.Exec(`
+INSERT OR REPLACE INTO migration_history VALUES(8,unixepoch(),0);
+PRAGMA user_version=8;
 `)
 	return err
 }
