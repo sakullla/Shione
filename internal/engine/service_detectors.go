@@ -22,7 +22,9 @@ var (
 	reJSONLocaleCountry    = regexp.MustCompile(`(?i)"locale"\s*:\s*"[a-z]{2}[-_]([A-Za-z]{2})"`)
 	reYouTubeGL            = regexp.MustCompile(`"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Za-z]{2})"`)
 	reYouTubeShortGL       = regexp.MustCompile(`"GL"\s*:\s*"([A-Za-z]{2})"`)
-	reDisneyURLRegion      = regexp.MustCompile(`(?i)/[a-z]{2}-([a-z]{2})(?:/|$|\?)`)
+	reDisneyURLRegion       = regexp.MustCompile(`(?i)/[a-z]{2}-([a-z]{2})(?:/|$|\?)`)
+	reDisneyLocation        = regexp.MustCompile(`"location"\s*:\s*"([A-Za-z]{2})"`)
+	reDisneyAvailableLocale = regexp.MustCompile(`(?i)"availableLocales"\s*:\s*\[\s*"[a-z]{2}-([a-z]{2})"`)
 	reHTMLAttrLangCountry  = regexp.MustCompile(`(?i)<html[^>]+lang="[a-z]{2}-([A-Za-z]{2})"`)
 	reSpotifyGeoCountry    = regexp.MustCompile(`"geoCountry"\s*:\s*"([A-Za-z]{2})"`)
 	reSpotifyMarket        = regexp.MustCompile(`(?i)"(?:market|geoCountryMarket)"\s*:\s*"([A-Za-z]{2})"`)
@@ -366,6 +368,8 @@ func judgeDisney(res FetchResult) conclusion {
 	region := firstNonEmptyCC(
 		data.CountryCode,
 		data.Country,
+		firstSubmatch(reDisneyLocation, res.Body),
+		firstSubmatch(reDisneyAvailableLocale, res.Body),
 		firstSubmatch(reJSONCountryCode, res.Body),
 		firstSubmatch(reJSONCountry, res.Body),
 		firstSubmatch(reJSONLocaleCountry, res.Body),
@@ -391,6 +395,7 @@ func judgeDisney(res FetchResult) conclusion {
 		strings.Contains(lowerURL, "unavailable") ||
 		(data.InServiceArea != nil && !*data.InServiceArea) ||
 		(data.InSupportedLocation != nil && !*data.InSupportedLocation) ||
+		strings.Contains(res.Body, `"hasContent":false`) ||
 		strings.Contains(lowerBody, "forbidden-location") ||
 		strings.Contains(lowerBody, "sorry, disney+ is not available") ||
 		strings.Contains(lowerBody, "disney+ is not available") ||

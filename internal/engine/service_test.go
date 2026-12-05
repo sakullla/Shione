@@ -658,4 +658,23 @@ func TestProbeFixesNetflixTikTokClaudeCopilotAndGoogle(t *testing.T) {
 			t.Fatalf("copilot_chat = %+v matched=%q", cpc, matched)
 		}
 	})
+
+	t.Run("disney_lang_region_redirect_props", func(t *testing.T) {
+		unlocked := judgeDisney(FetchResult{
+			StatusCode: 200,
+			FinalURL:   "https://www.disneyplus.com/",
+			Body:       `<html lang="en"><script>window.langRegionRedirectProps={"availableLocales":["de-de","en-de"],"urlRegion":"us","location":"DE","hasContent":true};</script>Disney+</html>`,
+		})
+		if unlocked.status != model.StatusSuccess || unlocked.region != "DE" {
+			t.Fatalf("disney unlocked = %+v, want success DE", unlocked)
+		}
+		restricted := judgeDisney(FetchResult{
+			StatusCode: 200,
+			FinalURL:   "https://www.disneyplus.com/",
+			Body:       `<html lang="en"><script>window.langRegionRedirectProps={"availableLocales":[],"urlRegion":"us","location":"CN","hasContent":false};</script>Disney+</html>`,
+		})
+		if restricted.status != model.StatusRestricted || restricted.region != "CN" {
+			t.Fatalf("disney restricted = %+v, want restricted CN", restricted)
+		}
+	})
 }
