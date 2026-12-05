@@ -6,11 +6,14 @@ package telegram
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"image/png"
 	"io"
@@ -205,7 +208,7 @@ func (c *Client) do(ctx context.Context, method, contentType string, body []byte
 	}
 	req.Header.Set("Content-Type", contentType)
 	client := c.httpClient()
-	if (method == "sendDocument" || method == "sendPhoto") && c.UploadKiBPerSecond > 0 {
+	if (method == "sendDocument" || method == "sendPhoto" || method == "sendMediaGroup") && c.UploadKiBPerSecond > 0 {
 		rate := int64(min(c.UploadKiBPerSecond, 1<<20)) * 1024
 		req.Body = io.NopCloser(&pacedBody{ctx: ctx, data: bytes.NewReader(body), bytesPerSecond: rate})
 		req.GetBody = nil
@@ -275,7 +278,7 @@ func (c *Client) GetUpdates(ctx context.Context, offset int64, timeout time.Dura
 	return updates, nil
 }
 
-// SendMessage sends plain text and returns the sent message.
+// SendMessage sends HTML-formatted text and returns the sent message.
 func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) (*Message, error) {
 	return c.sendCard(ctx, chatID, 0, text, nil)
 }
@@ -285,7 +288,8 @@ func (c *Client) sendCard(ctx context.Context, chatID, thread int64, text string
 }
 func (c *Client) replyCard(ctx context.Context, chatID, thread int64, text string, keys keyboard, origin ...int64) (*Message, error) {
 	payload := map[string]any{
-		"chat_id": chatID, "text": truncateRunes(text, 4000),
+		"chat_id": chatID, "text": truncateHTML(text, 4000),
+		"parse_mode":               "HTML",
 		"disable_web_page_preview": true,
 	}
 	if len(keys) > 0 {
@@ -365,7 +369,10 @@ func (c *Client) upload(ctx context.Context, chatID int64, filename string, data
 		}
 	}
 	if caption != "" {
-		if err := writer.WriteField("caption", truncateRunes(caption, 1000)); err != nil {
+		if err := writer.WriteField("caption", truncateHTML(caption, 1000)); err != nil {
+			return 0, err
+		}
+		if err := writer.WriteField("parse_mode", "HTML"); err != nil {
 			return 0, err
 		}
 	}
@@ -410,28 +417,115 @@ func (c *Client) upload(ctx context.Context, chatID int64, filename string, data
 	return msg.MessageID, nil
 }
 
-// Telegram document thumbnails must be JPEG and at most 320 pixels on either side.
-// Large/tall PNGs skip full-frame decode to avoid unnecessary memory spikes.
-func reportThumbnail(w *multipart.Writer, data []byte) error {
-	cfg, err := png.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-		return nil
+type mediaItem struct {
+	Filename string
+	Data     []byte
+	Caption  string
+	AsPhoto  bool
+}
+
+// sendMediaGroup uploads 2..10 images (all photos or all documents) in a single
+// Telegram media group request. Callers should fall back to single-page uploads
+// on API errors (e.g. size limits or rate limiting).
+func (c *Client) sendMediaGroup(ctx context.Context, chatID int64, items []mediaItem, thread, reply int64) ([]int64, error) {
+	if len(items) < 2 || len(items) > 10 {
+		return nil, errors.New("telegram: media group requires 2..10 items")
 	}
-	if int64(cfg.Width)*int64(cfg.Height) > 6<<20 {
-		return nil
+	var buf bytes.Buffer
+	writer := multipart.NewWriter(&buf)
+	if err := writer.WriteField("chat_id", strconv.FormatInt(chatID, 10)); err != nil {
+		return nil, err
 	}
-	src, err := png.Decode(bytes.NewReader(data))
-	if err != nil {
-		return err
-	}
-	bounds := src.Bounds()
-	width, height := bounds.Dx(), bounds.Dy()
-	edge := max(width, height, 320)
-	thumb := image.NewRGBA(image.Rect(0, 0, max(1, width*320/edge), max(1, height*320/edge)))
-	for y := 0; y < thumb.Bounds().Dy(); y++ {
-		for x := 0; x < thumb.Bounds().Dx(); x++ {
-			thumb.Set(x, y, src.At(x*width/thumb.Bounds().Dx(), y*height/thumb.Bounds().Dy()))
+	if thread > 0 {
+		if err := writer.WriteField("message_thread_id", strconv.FormatInt(thread, 10)); err != nil {
+			return nil, err
 		}
+	}
+	if reply > 0 {
+		if err := writer.WriteField("reply_parameters", fmt.Sprintf(`{"message_id":%d,"allow_sending_without_reply":true}`, reply)); err != nil {
+			return nil, err
+		}
+	}
+	media := make([]map[string]any, 0, len(items))
+	for i, item := range items {
+		attachName := fmt.Sprintf("file%d", i)
+		kind := "document"
+		if item.AsPhoto {
+			kind = "photo"
+		}
+		entry := map[string]any{
+			"type":  kind,
+			"media": "attach://" + attachName,
+		}
+		if item.Caption != "" {
+			entry["caption"] = truncateHTML(item.Caption, 1000)
+			entry["parse_mode"] = "HTML"
+		}
+		header := textproto.MIMEHeader{}
+		header.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": attachName, "filename": item.Filename}))
+		header.Set("Content-Type", "image/png")
+		part, err := writer.CreatePart(header)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := part.Write(item.Data); err != nil {
+			return nil, err
+		}
+		if kind == "document" {
+			if thumb, err := buildReportThumbnail(item.Data); err == nil && len(thumb) > 0 {
+				thumbName := fmt.Sprintf("thumb%d", i)
+				th := textproto.MIMEHeader{}
+				th.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="preview.jpg"`, thumbName))
+				th.Set("Content-Type", "image/jpeg")
+				tp, err := writer.CreatePart(th)
+				if err != nil {
+					return nil, err
+				}
+				if _, err := tp.Write(thumb); err != nil {
+					return nil, err
+				}
+				entry["thumbnail"] = "attach://" + thumbName
+			}
+		}
+		media = append(media, entry)
+	}
+	mediaJSON, err := json.Marshal(media)
+	if err != nil {
+		return nil, err
+	}
+	if err := writer.WriteField("media", string(mediaJSON)); err != nil {
+		return nil, err
+	}
+	if err := writer.Close(); err != nil {
+		return nil, err
+	}
+	env, err := c.do(ctx, "sendMediaGroup", writer.FormDataContentType(), buf.Bytes())
+	if err != nil {
+		return nil, err
+	}
+	var msgs []Message
+	if err := json.Unmarshal(env.Result, &msgs); err != nil {
+		return nil, err
+	}
+	ids := make([]int64, 0, len(msgs))
+	for _, m := range msgs {
+		if m.MessageID > 0 {
+			ids = append(ids, m.MessageID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("telegram: missing media group receipts")
+	}
+	return ids, nil
+}
+
+// Telegram document thumbnails must be JPEG, at most 320 pixels on either side,
+// and under 200 KiB (we target <=150 KiB). Large 2x PNGs (>6MP) use a streaming
+// scanline sampler so thumbnails stay crisp without allocating the full bitmap.
+func reportThumbnail(w *multipart.Writer, data []byte) error {
+	thumb, err := buildReportThumbnail(data)
+	if err != nil || len(thumb) == 0 {
+		return nil
 	}
 	h := textproto.MIMEHeader{}
 	h.Set("Content-Disposition", `form-data; name="thumbnail"; filename="preview.jpg"`)
@@ -440,7 +534,249 @@ func reportThumbnail(w *multipart.Writer, data []byte) error {
 	if err != nil {
 		return err
 	}
-	return jpeg.Encode(part, thumb, &jpeg.Options{Quality: 83})
+	_, err = part.Write(thumb)
+	return err
+}
+
+const (
+	maxThumbnailEdge  = 320
+	maxThumbnailBytes = 150 * 1024
+	maxStreamPixels   = 64 << 20
+	maxDecodePixels   = 32 << 20
+)
+
+func buildReportThumbnail(data []byte) ([]byte, error) {
+	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, nil
+	}
+	pixels := int64(cfg.Width) * int64(cfg.Height)
+	if pixels > maxStreamPixels {
+		return nil, nil
+	}
+	edge := max(cfg.Width, cfg.Height, maxThumbnailEdge)
+	tw := max(1, cfg.Width*maxThumbnailEdge/edge)
+	th := max(1, cfg.Height*maxThumbnailEdge/edge)
+
+	var thumb *image.RGBA
+	if streamed, ok := decodePNGSampled(data, tw, th); ok {
+		thumb = streamed
+	} else if pixels <= maxDecodePixels {
+		src, err := png.Decode(bytes.NewReader(data))
+		if err != nil {
+			return nil, nil
+		}
+		bounds := src.Bounds()
+		width, height := bounds.Dx(), bounds.Dy()
+		thumb = image.NewRGBA(image.Rect(0, 0, tw, th))
+		for y := 0; y < th; y++ {
+			sy := bounds.Min.Y + y*height/th
+			for x := 0; x < tw; x++ {
+				sx := bounds.Min.X + x*width/tw
+				thumb.Set(x, y, src.At(sx, sy))
+			}
+		}
+	}
+	if thumb == nil {
+		return nil, nil
+	}
+	var out bytes.Buffer
+	for _, q := range []int{82, 68, 54, 40, 28} {
+		out.Reset()
+		if err := jpeg.Encode(&out, thumb, &jpeg.Options{Quality: q}); err != nil {
+			return nil, err
+		}
+		if out.Len() <= maxThumbnailBytes {
+			return append([]byte(nil), out.Bytes()...), nil
+		}
+	}
+	return append([]byte(nil), out.Bytes()...), nil
+}
+
+// decodePNGSampled decodes a non-interlaced 8-bit PNG one scanline at a time
+// directly into a tw x th thumbnail, keeping memory usage O(width) even for
+// large 2x multi-node PNG reports (>6MP).
+func decodePNGSampled(data []byte, tw, th int) (*image.RGBA, bool) {
+	const pngSig = "\x89PNG\r\n\x1a\n"
+	if len(data) < len(pngSig) || string(data[:len(pngSig)]) != pngSig {
+		return nil, false
+	}
+	pos := len(pngSig)
+	var (
+		width, height int
+		colorType     byte
+		hasIHDR       bool
+		idat          [][]byte
+	)
+	for pos+12 <= len(data) {
+		length := int(binary.BigEndian.Uint32(data[pos : pos+4]))
+		if length < 0 || pos+12+length > len(data) {
+			return nil, false
+		}
+		chunkType := string(data[pos+4 : pos+8])
+		chunkData := data[pos+8 : pos+8+length]
+		pos += 12 + length
+		switch chunkType {
+		case "IHDR":
+			if length < 13 {
+				return nil, false
+			}
+			width = int(binary.BigEndian.Uint32(chunkData[0:4]))
+			height = int(binary.BigEndian.Uint32(chunkData[4:8]))
+			bitDepth := chunkData[8]
+			colorType = chunkData[9]
+			compression := chunkData[10]
+			filterMethod := chunkData[11]
+			interlace := chunkData[12]
+			if width <= 0 || height <= 0 || bitDepth != 8 || compression != 0 || filterMethod != 0 || interlace != 0 {
+				return nil, false
+			}
+			hasIHDR = true
+		case "IDAT":
+			idat = append(idat, chunkData)
+		case "IEND":
+			pos = len(data)
+		}
+	}
+	if !hasIHDR || len(idat) == 0 {
+		return nil, false
+	}
+	var bpp int
+	switch colorType {
+	case 0:
+		bpp = 1
+	case 2:
+		bpp = 3
+	case 4:
+		bpp = 2
+	case 6:
+		bpp = 4
+	default:
+		return nil, false
+	}
+	readers := make([]io.Reader, len(idat))
+	for i, b := range idat {
+		readers[i] = bytes.NewReader(b)
+	}
+	zr, err := zlib.NewReader(io.MultiReader(readers...))
+	if err != nil {
+		return nil, false
+	}
+	defer zr.Close()
+
+	stride := width * bpp
+	raw := make([]byte, 1+stride)
+	prev := make([]byte, stride)
+	curr := make([]byte, stride)
+	thumb := image.NewRGBA(image.Rect(0, 0, tw, th))
+	nextTY := 0
+	for y := 0; y < height && nextTY < th; y++ {
+		if _, err := io.ReadFull(zr, raw); err != nil {
+			return nil, false
+		}
+		filter := raw[0]
+		copy(curr, raw[1:])
+		if !unfilterPNGScanline(filter, curr, prev, bpp) {
+			return nil, false
+		}
+		for nextTY < th && nextTY*height/th == y {
+			for tx := 0; tx < tw; tx++ {
+				sx := tx * width / tw
+				off := sx * bpp
+				var c color.RGBA
+				switch colorType {
+				case 0:
+					v := curr[off]
+					c = color.RGBA{R: v, G: v, B: v, A: 255}
+				case 2:
+					c = color.RGBA{R: curr[off], G: curr[off+1], B: curr[off+2], A: 255}
+				case 4:
+					v, a := curr[off], curr[off+1]
+					r := byte((uint16(v)*uint16(a) + 255*(255-uint16(a))) / 255)
+					c = color.RGBA{R: r, G: r, B: r, A: 255}
+				case 6:
+					a := uint16(curr[off+3])
+					if a == 255 {
+						c = color.RGBA{R: curr[off], G: curr[off+1], B: curr[off+2], A: 255}
+					} else {
+						// Composite onto white for clean JPEG encoding.
+						inv := 255 - a
+						c = color.RGBA{
+							R: byte((uint16(curr[off])*a + 255*inv) / 255),
+							G: byte((uint16(curr[off+1])*a + 255*inv) / 255),
+							B: byte((uint16(curr[off+2])*a + 255*inv) / 255),
+							A: 255,
+						}
+					}
+				}
+				thumb.SetRGBA(tx, nextTY, c)
+			}
+			nextTY++
+		}
+		prev, curr = curr, prev
+	}
+	return thumb, true
+}
+
+func unfilterPNGScanline(filter byte, curr, prev []byte, bpp int) bool {
+	switch filter {
+	case 0:
+		return true
+	case 1:
+		for i := bpp; i < len(curr); i++ {
+			curr[i] += curr[i-bpp]
+		}
+		return true
+	case 2:
+		for i := range curr {
+			curr[i] += prev[i]
+		}
+		return true
+	case 3:
+		for i := range curr {
+			var left int
+			if i >= bpp {
+				left = int(curr[i-bpp])
+			}
+			curr[i] += byte((left + int(prev[i])) / 2)
+		}
+		return true
+	case 4:
+		for i := range curr {
+			var left, upLeft int
+			if i >= bpp {
+				left = int(curr[i-bpp])
+				upLeft = int(prev[i-bpp])
+			}
+			curr[i] += paethPredictor(left, int(prev[i]), upLeft)
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func paethPredictor(a, b, c int) byte {
+	p := a + b - c
+	pa := p - a
+	if pa < 0 {
+		pa = -pa
+	}
+	pb := p - b
+	if pb < 0 {
+		pb = -pb
+	}
+	pc := p - c
+	if pc < 0 {
+		pc = -pc
+	}
+	if pa <= pb && pa <= pc {
+		return byte(a)
+	}
+	if pb <= pc {
+		return byte(b)
+	}
+	return byte(c)
 }
 
 // GetFile resolves a file id to a download path.
@@ -488,4 +824,74 @@ func truncateRunes(text string, limit int) string {
 		return string(runes[:limit])
 	}
 	return string(runes[:limit-1]) + "…"
+}
+
+// truncateHTML truncates an HTML-formatted Telegram message to at most limit
+// runes without slicing inside tags or character entities, and closes any
+// tags left open so Telegram's HTML parser never rejects the message.
+func truncateHTML(text string, limit int) string {
+	runes := []rune(text)
+	if len(runes) <= limit {
+		return text
+	}
+	if limit <= 1 {
+		return "…"
+	}
+	// Reserve room for ellipsis and closing tags.
+	budget := max(1, limit-32)
+	var out strings.Builder
+	var stack []string
+	written := 0
+	for i := 0; i < len(runes) && written < budget; {
+		r := runes[i]
+		if r == '<' {
+			end := i + 1
+			for end < len(runes) && runes[end] != '>' {
+				end++
+			}
+			if end < len(runes) {
+				tag := string(runes[i : end+1])
+				if written+len(runes[i:end+1]) > budget {
+					break
+				}
+				inner := strings.TrimSpace(string(runes[i+1 : end]))
+				if strings.HasPrefix(inner, "/") {
+					name := strings.ToLower(strings.TrimSpace(inner[1:]))
+					if len(stack) > 0 && stack[len(stack)-1] == name {
+						stack = stack[:len(stack)-1]
+					}
+				} else if inner != "" && !strings.HasSuffix(inner, "/") {
+					name := strings.ToLower(strings.Fields(inner)[0])
+					stack = append(stack, name)
+				}
+				out.WriteString(tag)
+				written += end + 1 - i
+				i = end + 1
+				continue
+			}
+		}
+		if r == '&' {
+			end := i + 1
+			for end < len(runes) && end-i < 10 && runes[end] != ';' && runes[end] != ' ' && runes[end] != '<' {
+				end++
+			}
+			if end < len(runes) && runes[end] == ';' {
+				if written+end+1-i > budget {
+					break
+				}
+				out.WriteString(string(runes[i : end+1]))
+				written += end + 1 - i
+				i = end + 1
+				continue
+			}
+		}
+		out.WriteRune(r)
+		written++
+		i++
+	}
+	out.WriteRune('…')
+	for i := len(stack) - 1; i >= 0; i-- {
+		out.WriteString("</" + stack[i] + ">")
+	}
+	return out.String()
 }

@@ -22,7 +22,7 @@ var privateMenu = []menuCommand{
 	{"filter", "节点筛选"},
 	{"params", "执行参数"},
 	{"rules", "常用规则"},
-	{"invite", "邀请他人提交"},
+	{"invite", "快捷提交"},
 	{"stop", "中止任务"},
 	{"cancel", "清除草稿"},
 	{"start", "主页"},

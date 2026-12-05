@@ -110,11 +110,17 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 	}
 	staged, err := decodeStagedGroupInput(raw)
 	if err != nil {
-		return err
+		return errors.Join(cleanupSource(), err)
 	}
 	req, _, err := b.buildDirectRequest(ctx, l.Actor, l.GroupID, staged.Input, staged.Preset, lg)
 	if err != nil {
-		return b.edit(ctx, l.Chat, l.Card, err.Error(), nil)
+		cleanErr := cleanupSource()
+		var reqErr *control.RequestError
+		msgText := esc(err.Error())
+		if errors.As(err, &reqErr) {
+			msgText = localizeControlError(lg, reqErr)
+		}
+		return errors.Join(cleanErr, b.edit(ctx, l.Chat, l.Card, msgText, nil))
 	}
 	req.ContinuationID = l.ID
 
@@ -143,7 +149,7 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 		if name, nameErr := b.botName(ctx); nameErr == nil {
 			keys = keyboard{{{Text: tr(lg, "前往私聊"), URL: "https://t.me/" + name}}}
 		}
-		editErr := b.edit(ctx, l.Chat, l.Card, tr(lg, "✅ 已用个人额度开始测试\n进度与报告在私聊查看"), keys)
+		editErr := b.edit(ctx, l.Chat, l.Card, hb(tr(lg, "✅ 已用个人额度开始测试"))+"\n"+tr(lg, "进度与报告在私聊查看"), keys)
 		return errors.Join(cleanErr, editErr)
 	}
 	b.deliveryMu.Unlock()
@@ -151,7 +157,9 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 	var reqErr *control.RequestError
 	if errors.As(submitErr, &reqErr) {
 		if diag, ok := reqErr.Details.(control.DirectLaunchDiagnostics); ok && diag.Valid == 0 && diag.Filtered == 0 {
-			return b.edit(ctx, l.Chat, l.Card, formatInputFailure(lg, previewFromDiagnostics(diag), nil), nil)
+			cleanErr := cleanupSource()
+			editErr := b.edit(ctx, l.Chat, l.Card, formatInputFailure(lg, previewFromDiagnostics(diag), nil), nil)
+			return errors.Join(cleanErr, editErr)
 		}
 	}
 
@@ -184,7 +192,9 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 		})
 	}
 	if err != nil || p.Valid == 0 {
-		return b.edit(ctx, l.Chat, l.Card, formatInputFailure(lg, p, err), nil)
+		cleanErr := cleanupSource()
+		editErr := b.edit(ctx, l.Chat, l.Card, formatInputFailure(lg, p, err), nil)
+		return errors.Join(cleanErr, editErr)
 	}
 	if err = cleanupSource(); err != nil {
 		return err
@@ -198,6 +208,36 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 		}
 	}
 	return b.editGroupConfirmLink(ctx, l, lg, nodes, hint)
+}
+
+func (b *Bot) discardGroupSource(ctx context.Context, chat int64, id string, submitter int64) error {
+	if !strings.HasPrefix(id, "source_") {
+		return nil
+	}
+	var command, source int64
+	err := b.db.QueryRowContext(ctx, "SELECT command,source FROM tg_group_sources WHERE id=? AND chat=?", id, chat).Scan(&command, &source)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, msg := range []int64{command, source} {
+		if msg > 0 {
+			if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO tg_source_deletes(chat,message,submitter) VALUES(?,?,?)", chat, msg, submitter); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM tg_group_sources WHERE id=?", id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func isParamLimitError(err error) bool {
@@ -225,7 +265,7 @@ func (b *Bot) editGroupConfirmLink(ctx context.Context, l launch, lg lang, nodes
 	if l.GroupID != "" {
 		scope = tr(lg, "进度与摘要显示在本话题")
 	}
-	lines := []string{trf(lg, "✅ 已接收 %d 个节点，请在私聊确认", nodes)}
+	lines := []string{hb(trf(lg, "✅ 已接收 %d 个节点，请在私聊确认", nodes))}
 	if hint != "" {
 		lines = append(lines, hint)
 	}

@@ -29,7 +29,7 @@ func buttonStyle(c choice) string {
 	switch c.command {
 	case "confirm", "link", "light-run", "fix-drop-unavailable", "fix-reset-params":
 		return "success"
-	case "stop", "group-stop", "items-none", "items-cat-off", "filter-clear":
+	case "stop", "group-stop", "items-none", "items-cat-off", "filter-clear", "rule-delete":
 		return "danger"
 	default:
 		return ""
@@ -67,7 +67,7 @@ func (b *Bot) keys(ctx context.Context, s *session, rows [][]choice) (keyboard, 
 			key := nonce()
 			version := s.Version
 			switch item.command {
-			case "status", "pages", "page", "morepages", "retest", "stop", "share":
+			case "status", "pages", "page", "morepages", "pages-all", "live-report", "retest", "stop", "share":
 				version = 0 // These actions recheck access to a specific submitted task.
 			}
 			_, err = tx.ExecContext(ctx, `INSERT INTO tg_actions(id,actor,tgid,chat,thread,slot,version,command,value,expires) VALUES(?,?,?,?,?,?,?,?,?,?)`, key, s.Actor, s.TGID, s.ChatID, s.ThreadID, s.Key, version, item.command, item.value, b.now().Add(24*time.Hour).Unix())
@@ -113,7 +113,12 @@ func (b *Bot) edit(ctx context.Context, chat, msg int64, text string, keys keybo
 	if keys == nil {
 		keys = keyboard{}
 	}
-	payload := map[string]any{"chat_id": chat, "message_id": msg, "text": truncateRunes(text, 4000), "reply_markup": map[string]any{"inline_keyboard": keys}}
+	payload := map[string]any{
+		"chat_id": chat, "message_id": msg, "text": truncateHTML(text, 4000),
+		"parse_mode":               "HTML",
+		"disable_web_page_preview": true,
+		"reply_markup":             map[string]any{"inline_keyboard": keys},
+	}
 	err := b.client.call(ctx, "editMessageText", payload, nil)
 	var api *APIError
 	if errors.As(err, &api) && api.Code == 400 && strings.Contains(strings.ToLower(api.Description), "message is not modified") {
@@ -205,11 +210,11 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	}
 	s := &session{Actor: actor, TGID: m.From.ID, ChatID: m.Chat.ID, ThreadID: m.ThreadID, lang: l}
 	if cmd == "/help" {
-		return say(trf(l, "汐音 · 群组\n/test@%s [#方案]　发起测试\n回复成员 + /invite@%s　邀请提交", name, name))
+		return say(hb(tr(l, "汐音 · 群组")) + "\n" + trf(l, "%s [#方案]　发起测试", hcode("/test@"+name)) + "\n" + trf(l, "回复成员 + %s　邀请提交", hcode("/invite@"+name)))
 	}
 	if cmd == "/invite" {
 		if !inviteReply {
-			return say(trf(l, "请回复成员消息后发送 /invite@%s", name))
+			return say(trf(l, "请回复成员消息后发送 %s", hcode("/invite@"+name)))
 		}
 		launch := launch{ID: nonce(), Actor: actor, TGID: m.From.ID, Chat: m.Chat.ID, Thread: m.ThreadID, GroupID: strconv.FormatInt(m.Chat.ID, 10)}
 		if err = b.createLaunch(ctx, launch); err != nil {
@@ -221,7 +226,7 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 		return b.queueGroupCommand(ctx, m.Chat.ID, m.MessageID, m.From.ID)
 	}
 	value := ""
-	prompt := "新测试 · 选择额度"
+	prompt := hb(tr(l, "新测试 · 选择额度"))
 	if cmd == "/test" {
 		staged, source, ok, e := b.groupTestInput(ctx, m, strings.TrimSpace(strings.TrimPrefix(text, command[0])))
 		if e != nil {
@@ -236,7 +241,7 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 			if _, e = b.db.ExecContext(ctx, "INSERT INTO tg_group_sources(id,chat,command,source,input,expires) VALUES(?,?,?,?,?,?)", value, m.Chat.ID, m.MessageID, source, string(raw), b.now().Add(15*time.Minute).Unix()); e != nil {
 				return e
 			}
-			prompt = "已收到节点 · 选择额度\n选定后立即开测，源消息自动删除"
+			prompt = hb(tr(l, "已收到节点 · 选择额度")) + "\n" + tr(l, "选定后立即开测，源消息自动删除")
 		}
 	}
 	if err = b.card(ctx, s, prompt, quotaChoices(value)); err != nil {
@@ -305,7 +310,7 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 				if err = b.saveSession(ctx, s, true); err != nil {
 					return err
 				}
-				return b.reply(ctx, s.ChatID, trf(s.lang, "%s草稿\n发送订阅链接、节点链接或配置文件。", quotaLabel(s.lang, s.GroupID)))
+				return b.reply(ctx, s.ChatID, hb(trf(s.lang, "%s草稿", quotaLabel(s.lang, s.GroupID)))+"\n"+tr(s.lang, "发送订阅链接、节点链接或配置文件。"))
 			}
 			key = "personal"
 		}
@@ -318,11 +323,19 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 	if key != "personal" && s.Launch == "" {
 		return b.reply(ctx, m.Chat.ID, "⌛ 入口已过期，请回原话题重新发起，或发送 /start")
 	}
+	// Friendly guidance for stray conversational DM text without resetting the
+	// session or bumping s.Version (so any open draft/config cards stay usable).
+	if m.Document == nil && s.Pending == "" && !strings.HasPrefix(rawText, "/") && looksLikeChitchat(rawText) {
+		return b.chitchatCard(ctx, s)
+	}
 	s.Version++
 	var actionErr error
 	switch {
 	case strings.HasPrefix(rawText, "/") && cmd == "invite":
-		return b.selfInvite(ctx, m, actor)
+		actionErr = b.selfInvite(ctx, s, args)
+		if args != "" {
+			return actionErr
+		}
 	case strings.HasPrefix(rawText, "/") && cmd == "test":
 		s.Pending = ""
 		preset, rest := parsePresetAndInput(args)
@@ -375,6 +388,12 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 			actionErr = b.handleFilter(ctx, s, "exclude_regex "+rawText)
 		case "save":
 			actionErr = b.handleRuleSave(ctx, s, rawText)
+		case "style-title":
+			actionErr = b.handleStyle(ctx, s, "title "+rawText)
+		case "style-brand":
+			actionErr = b.handleStyle(ctx, s, "brand "+rawText)
+		case "style-footer":
+			actionErr = b.handleStyle(ctx, s, "footer "+rawText)
 		default:
 			actionErr = b.handleDirectInput(ctx, s, rawText, "")
 		}
@@ -382,6 +401,20 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 		actionErr = b.handleDirectInput(ctx, s, rawText, "")
 	}
 	return errors.Join(actionErr, b.saveSession(ctx, s, true))
+}
+
+func (b *Bot) chitchatCard(ctx context.Context, s *session) error {
+	l := s.lang
+	rows := [][]choice{
+		{{"主页", "home", ""}, {"快捷方案", "presets", ""}},
+	}
+	if (s.Input != nil || s.DraftID != "") && s.TaskID == "" {
+		rows[0] = append(rows[0], choice{"继续草稿", "preview", ""})
+	}
+	text := hb(tr(l, "汐音")) + "\n" +
+		tr(l, "请直接发送订阅链接、分享链接或 Clash/Mihomo YAML 配置文件开始测试。") + "\n" +
+		trf(l, "也可以点击下方快捷入口，或发送 %s 查看全部命令。", hcode("/help"))
+	return b.card(ctx, s, text, rows...)
 }
 
 // scopeLabel is the resource name exposed to the Mini App launch API.
@@ -397,13 +430,14 @@ func (b *Bot) home(ctx context.Context, s *session) error {
 	rows := [][]choice{
 		{{"新测试", "fresh", ""}, {"我的任务", "history", ""}},
 		{{"快捷方案", "presets", ""}, {"报告样式", "style", ""}},
+		{{"后端", "backends", ""}, {"筛选节点", "draft-options", ""}, {"执行参数", "params", ""}},
 	}
-	last := []choice{{"常用规则", "rules", ""}}
+	last := []choice{{"常用规则", "rules", ""}, {"资源用量", "usage", ""}}
 	if (s.Input != nil || s.DraftID != "") && s.TaskID == "" {
 		last = append(last, choice{"继续草稿", "preview", ""})
 	}
 	rows = append(rows, last)
-	lines := []string{tr(l, "汐音\n发送订阅链接、节点链接或配置文件立即开始测试。")}
+	lines := []string{hb(tr(l, "汐音")) + "\n" + tr(l, "发送订阅链接、节点链接或配置文件立即开始测试。")}
 	if cat, err := b.ctrl.Catalog(ctx, s.Actor, s.GroupID, nil); err == nil {
 		eff := effectiveReportPrefs(cat.Preferences.ReportPrefs, cat.ReportDefaults)
 		lines = append(lines,
@@ -411,14 +445,28 @@ func (b *Bot) home(ctx context.Context, s *session) error {
 			fact(l, "样式", formatStyleSummary(l, eff)),
 		)
 	}
-	return b.card(ctx, s, strings.Join(lines, "\n"), rows...)
+	keys, err := b.keys(ctx, s, rows)
+	if err != nil {
+		return err
+	}
+	if b.cfg.MiniAppName != "" {
+		if name, err := b.botName(ctx); err == nil {
+			keys = append(keys, []button{{Text: tr(l, "打开工作台"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName}})
+		}
+	}
+	_, err = b.show(ctx, s, strings.Join(lines, "\n"), keys)
+	return err
 }
 func (b *Bot) linkCard(ctx context.Context, s *session, code string) error {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return b.reply(ctx, s.ChatID, trf(s.lang, "请在网页端账号设置生成绑定码后发送 %s", hcode(tr(s.lang, "/link 绑定码"))))
+	}
 	target, err := b.ctrl.TelegramLinkTarget(ctx, strconv.FormatInt(s.TGID, 10), code)
 	if err != nil {
-		return b.reply(ctx, s.ChatID, "❌ 绑定码无效，请在网页重新发起")
+		return b.replyControlError(ctx, s.ChatID, err)
 	}
-	return b.card(ctx, s, trf(s.lang, "关联账号\n将当前 Telegram 身份关联到 %s？", target), []choice{{"确认关联", "link", code}})
+	return b.card(ctx, s, hb(tr(s.lang, "关联账号"))+"\n"+trf(s.lang, "将当前 Telegram 身份关联到 %s？", hcode(target)), []choice{{"确认关联", "link", code}})
 }
 func (b *Bot) tasksCard(ctx context.Context, s *session, offset int) error {
 	tasks, err := b.ctrl.ScopedTasks(ctx, s.Actor, s.GroupID)
@@ -439,14 +487,15 @@ func (b *Bot) tasksCard(ctx context.Context, s *session, offset int) error {
 	if nav := listNavigation("history", offset, len(tasks)); len(nav) != 0 {
 		rows = append(rows, nav)
 	}
-	text := tr(s.lang, "我的任务")
+	head := tr(s.lang, "我的任务")
 	if s.GroupID != "" {
-		text = tr(s.lang, "群任务")
+		head = tr(s.lang, "群任务")
 	}
+	var text string
 	if len(tasks) == 0 {
-		text += "\n" + tr(s.lang, "暂无任务，发送订阅即可开始。")
+		text = hb(head) + "\n" + tr(s.lang, "暂无任务，发送订阅即可开始。")
 	} else {
-		text += " · " + trf(s.lang, "共 %d 个", len(tasks))
+		text = hb(head + " · " + trf(s.lang, "共 %d 个", len(tasks)))
 	}
 	rows = append(rows, []choice{{"主页", "home", ""}})
 	return b.card(ctx, s, text, rows...)

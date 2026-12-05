@@ -44,28 +44,6 @@ func waitForTerminal(t *testing.T, env *botEnv, taskID string) {
 	t.Fatalf("task %s did not reach a terminal state", taskID)
 }
 
-func countItemLines(reply string) (enabled, disabled int) {
-	for _, line := range strings.Split(reply, "\n") {
-		if strings.Contains(line, "✅ ") {
-			enabled++
-		}
-		if strings.Contains(line, "不可用") {
-			disabled++
-		}
-	}
-	return enabled, disabled
-}
-
-// netflixLine finds the Netflix row of an /items listing.
-func netflixLine(reply string) (string, bool) {
-	for _, line := range strings.Split(reply, "\n") {
-		if strings.Contains(line, "Netflix") {
-			return line, true
-		}
-	}
-	return "", false
-}
-
 // TestFilterRefreshesSelectionBeforeRun covers R1 on the Telegram path:
 // /filter re-runs the preview, /items shows the filtered selection, and
 // /rule_save and /run submit the filtered node set.
@@ -82,9 +60,11 @@ func TestFilterRefreshesSelectionBeforeRun(t *testing.T) {
 		t.Fatalf("filter reply carries no refreshed selection counts: %q", reply)
 	}
 	reply = env.send(200, "/items")
-	if !strings.Contains(reply, "✅ TCP 延迟") || !strings.Contains(reply, "已选 5/") {
+	if !strings.Contains(reply, "已选 5/") || !strings.Contains(reply, "🔵 连通性") {
 		t.Fatalf("items screen after filter = %q", reply)
 	}
+	env.click(t, 200, env.api.cardAt(t, 200, 0), "🔵 连通性 4/4")
+	findButton(t, env.api.cardAt(t, 200, 0), "✓ TCP 延迟")
 
 	if reply := env.send(200, "/rule_save 过滤规则"); !strings.Contains(reply, "已保存规则") {
 		t.Fatalf("rule save reply = %q", reply)
@@ -180,16 +160,14 @@ func TestItemsPreselectMatchesSubmissionOnLimitedBackend(t *testing.T) {
 	}
 
 	reply := env.send(200, "/items")
-	enabled, disabled := countItemLines(reply)
-	if enabled == 0 || disabled == 0 {
-		t.Fatalf("enabled=%d disabled=%d\n%s", enabled, disabled, reply)
+	if !strings.Contains(reply, "已选 4/4") || !strings.Contains(reply, "⚠️ 不可用") {
+		t.Fatalf("limited backend items card = %q", reply)
 	}
-	if !strings.Contains(reply, "✅ TCP 延迟") || strings.Contains(reply, "✅ 下载速度") {
-		t.Fatalf("items screen preselects items outside the backend capability:\n%s", reply)
+	if strings.Contains(reply, "🩵 带宽") || strings.Contains(reply, "🟠 流媒体与 AI") {
+		t.Fatalf("items screen preselects categories outside backend capability:\n%s", reply)
 	}
-	if line, ok := netflixLine(reply); !ok || !strings.Contains(line, "不可用") || strings.Contains(line, "✅") {
-		t.Fatalf("Netflix row without a target = %q", line)
-	}
+	env.click(t, 200, env.api.cardAt(t, 200, 0), "🔵 连通性 4/4")
+	findButton(t, env.api.cardAt(t, 200, 0), "✓ TCP 延迟")
 	if reply := env.send(200, "/items bandwidth.download"); !strings.Contains(reply, "不可用") {
 		t.Fatalf("unavailable item was selectable: %q", reply)
 	}
@@ -215,22 +193,24 @@ func TestBackendAddServiceEnablesServiceItems(t *testing.T) {
 	}))
 	t.Cleanup(target.Close)
 
-	if reply := env.send(100, "/backend_add svc 服务 local latency=http://127.0.0.1:9 service="+target.URL); !strings.Contains(reply, "svc 已注册") {
+	if reply := env.send(100, "/backend_add svc 服务 local latency=http://127.0.0.1:9 service="+target.URL); !strings.Contains(reply, "<code>svc</code> 已注册") {
 		t.Fatalf("service backend add reply = %q", reply)
 	}
 	env.send(100, "/backends")
-	if reply := env.send(100, "/backends"); !strings.Contains(reply, "服务 · ") {
+	if reply := env.send(100, "/backends"); !strings.Contains(reply, "服务\u3000") {
 		t.Fatalf("service backend not registered: %q", reply)
 	}
+	findButton(t, env.api.cardAt(t, 100, 0), "○ 服务")
 	env.send(200, nativeYAML)
 	if reply := env.send(200, "/backends svc"); !strings.Contains(reply, "已选后端：服务") {
 		t.Fatalf("backends reply = %q", reply)
 	}
 	reply := env.send(200, "/items")
-	line, ok := netflixLine(reply)
-	if !ok || !strings.Contains(line, "✅ Netflix") || strings.Contains(line, "不可用") {
-		t.Fatalf("Netflix not preselected after a service target was added: %q", line)
+	if !strings.Contains(reply, "🟠 流媒体与 AI") {
+		t.Fatalf("service category not offered after service target was added: %q", reply)
 	}
+	env.click(t, 200, env.api.cardAt(t, 200, 0), "🟠 流媒体与 AI 12/12")
+	findButton(t, env.api.cardAt(t, 200, 0), "✓ Netflix")
 
 	if reply := env.send(200, "/items latency.tcp,service.netflix"); !strings.Contains(reply, "已选 2 项") {
 		t.Fatalf("explicit service selection = %q", reply)
@@ -338,7 +318,7 @@ func TestAutoReportIsSentOncePerTask(t *testing.T) {
 func TestParamsShowsEffectiveSpeedAndLimit(t *testing.T) {
 	env := newBotEnv(t, false)
 	ctx := context.Background()
-	if reply := env.send(200, "/params"); !strings.Contains(reply, "下载 默认 10s") || !strings.Contains(reply, "上限\u3000下载 不限 · 上传 不限") {
+	if reply := env.send(200, "/params"); !strings.Contains(reply, "下载 默认 15s") || !strings.Contains(reply, "上限\u3000下载 不限 · 上传 不限") {
 		t.Fatalf("unconfigured /params = %q", reply)
 	}
 	if _, err := env.ctrl.SaveSpeed(ctx, "100", control.SpeedLimits{DefaultDownloadSeconds: 5}); err != nil {

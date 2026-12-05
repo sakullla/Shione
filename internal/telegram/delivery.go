@@ -20,9 +20,9 @@ type delivery struct {
 
 const defaultTelegramAutoPageSize = 25
 
-// reportOptions resolves effective HiDPI 2x, theme, sort order, branding,
-// IP masking and smart Telegram pagination for one task result.
-func (b *Bot) reportOptions(ctx context.Context, actor string, res control.TaskResult) (report.Options, int, int, error) {
+// reportOptions resolves effective HiDPI 2x, theme, language, sort order,
+// branding, IP masking and smart Telegram pagination for one task result.
+func (b *Bot) reportOptions(ctx context.Context, actor string, res control.TaskResult, l lang) (report.Options, int, int, error) {
 	var override model.ReportPreferences
 	if b.cfg.PageSize > 0 {
 		override.PageSize = b.cfg.PageSize
@@ -31,6 +31,7 @@ func (b *Bot) reportOptions(ctx context.Context, actor string, res control.TaskR
 	if err != nil {
 		return report.Options{}, 0, 0, err
 	}
+	opts.Lang = model.NormalizeReportLang(string(l))
 	pageSize := opts.PageSize
 	if pageSize <= 0 && len(res.NodeOrder) > defaultTelegramAutoPageSize {
 		pageSize = defaultTelegramAutoPageSize
@@ -183,9 +184,11 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 			status.State = summary.State
 		}
 	} else {
-		status, err = b.ctrl.Status(ctx, d.Actor, d.Task)
+		var sv control.TaskStatusView
+		sv, err = b.ctrl.StatusView(ctx, d.Actor, d.Task)
 		if err == nil {
-			body = liveStatus(l, status, b.now())
+			status = sv.TaskStatus
+			body = liveStatusView(l, sv, b.now())
 		}
 	}
 	if err != nil {
@@ -253,7 +256,7 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 		if err != nil {
 			return err
 		}
-		opts, size, total, err := b.reportOptions(ctx, d.Actor, res)
+		opts, size, total, err := b.reportOptions(ctx, d.Actor, res, l)
 		if err != nil {
 			return err
 		}
@@ -284,7 +287,7 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 		if n, _ := claim.RowsAffected(); n != 1 {
 			return nil
 		}
-		_, err = b.client.replyCard(ctx, d.Chat, d.Thread, tr(l, "🏁 测试已结束")+"\n"+body, keys, d.Card)
+		_, err = b.client.replyCard(ctx, d.Chat, d.Thread, hb(tr(l, "🏁 测试已结束"))+"\n"+body, keys, d.Card)
 		if err != nil {
 			state, wait := deliveryFault(err)
 			return errors.Join(err, b.recordDelivery(ctx, d, state, "群完成通知未确认", b.now().Add(wait)))
@@ -358,9 +361,9 @@ func (b *Bot) deliveryResult(ctx context.Context, d delivery) (control.TaskResul
 func groupSummary(l lang, state model.TaskState, nodes, ok, failed int, p model.Progress, now time.Time) string {
 	terminal := state.Terminal()
 	head := stateBadge(l, state)
-	lines := []string{head}
+	lines := []string{hb(head)}
 	if !terminal && p.Total > 0 {
-		lines[0] = fmt.Sprintf("%s · %.0f%%", head, p.Percent())
+		lines[0] = hb(fmt.Sprintf("%s · %.0f%%", head, p.Percent()))
 		lines = append(lines, progressBar(p.Percent()))
 	}
 	lines = append(lines, trf(l, "节点 %d · 成功 %d · 失败 %d", nodes, ok, failed))
@@ -411,7 +414,8 @@ func (b *Bot) sendSinglePage(ctx context.Context, s *session, task string, page 
 	if err != nil {
 		return b.replyControlError(ctx, s.ChatID, err)
 	}
-	opts, size, _, err := b.reportOptions(ctx, s.Actor, res)
+	l := b.langOf(ctx, s.ChatID)
+	opts, size, _, err := b.reportOptions(ctx, s.Actor, res, l)
 	if err != nil {
 		return b.replyControlError(ctx, s.ChatID, err)
 	}
@@ -426,9 +430,90 @@ func (b *Bot) sendSinglePage(ctx context.Context, s *session, task string, page 
 	if _, err := b.privateResult(ctx, s.Actor, s.ChatID, task); err != nil {
 		return b.replyControlError(ctx, s.ChatID, err)
 	}
-	_, err = b.client.sendPage(ctx, s.ChatID, reportFilename(res, page, p.Total), p.PNG, reportCaption(b.langOf(ctx, s.ChatID), res, p), s.replyTo)
+	_, err = b.client.sendPage(ctx, s.ChatID, reportFilename(res, page, p.Total), p.PNG, reportCaption(l, res, p), s.replyTo)
 	if err != nil {
 		return b.reply(ctx, s.ChatID, "❌ 报告未送达，可再点「获取报告」")
+	}
+	return nil
+}
+
+// sendAllPages renders and sends every page of a task report to a private chat,
+// batching compatible pages with sendMediaGroup and gracefully falling back to
+// per-page uploads if Telegram rejects the media group.
+func (b *Bot) sendAllPages(ctx context.Context, s *session, task string) error {
+	res, err := b.privateResult(ctx, s.Actor, s.ChatID, task)
+	if err != nil {
+		return b.replyControlError(ctx, s.ChatID, err)
+	}
+	if err := b.deliverReportPages(ctx, s.Actor, s.ChatID, s.replyTo, res); err != nil {
+		var reqErr *control.RequestError
+		if errors.As(err, &reqErr) {
+			return b.replyControlError(ctx, s.ChatID, err)
+		}
+		return b.reply(ctx, s.ChatID, "❌ 报告未完全送达，可点选单页重新获取")
+	}
+	return nil
+}
+
+func (b *Bot) deliverReportPages(ctx context.Context, actor string, chatID, replyTo int64, result control.TaskResult) error {
+	if len(result.NodeOrder) == 0 && result.Failure == nil {
+		return b.reply(ctx, chatID, "📭 任务没有可渲染的节点")
+	}
+	l := b.langOf(ctx, chatID)
+	opts, size, total, err := b.reportOptions(ctx, actor, result, l)
+	if err != nil {
+		return err
+	}
+	pages := make([]mediaItem, 0, total)
+	for i := 0; i < total; i++ {
+		page, err := report.RenderPage(result.ResultSet, model.NewPage(i, size, len(result.NodeOrder)), opts)
+		if err != nil {
+			return err
+		}
+		pages = append(pages, mediaItem{
+			Filename: reportFilename(result, page.Index+1, page.Total),
+			Data:     page.PNG,
+			Caption:  reportCaption(l, result, page),
+			AsPhoto:  shouldSendAsPhoto(page.PNG, chatID < 0),
+		})
+	}
+	if len(pages) == 1 {
+		if _, err := b.privateResult(ctx, actor, chatID, result.TaskID); err != nil {
+			return err
+		}
+		_, err := b.client.sendPage(ctx, chatID, pages[0].Filename, pages[0].Data, pages[0].Caption, replyTo)
+		return err
+	}
+	const maxMediaGroup = 10
+	for start := 0; start < len(pages); {
+		end := start + 1
+		// Telegram requires every item in one media group to share the same media type
+		// (photos with photos, documents with documents) and at most 10 items per batch.
+		for end < len(pages) && end-start < maxMediaGroup && pages[end].AsPhoto == pages[start].AsPhoto {
+			end++
+		}
+		batch := pages[start:end]
+		if _, err := b.privateResult(ctx, actor, chatID, result.TaskID); err != nil {
+			return err
+		}
+		if len(batch) >= 2 {
+			if _, err := b.client.sendMediaGroup(ctx, chatID, batch, 0, replyTo); err == nil {
+				start = end
+				replyTo = 0
+				continue
+			}
+			// Graceful fallback to individual uploads on size/rate-limit/format rejection.
+		}
+		for _, item := range batch {
+			if _, err := b.privateResult(ctx, actor, chatID, result.TaskID); err != nil {
+				return err
+			}
+			if _, err := b.client.sendPage(ctx, chatID, item.Filename, item.Data, item.Caption, replyTo); err != nil {
+				return err
+			}
+			replyTo = 0
+		}
+		start = end
 	}
 	return nil
 }
@@ -460,7 +545,7 @@ func reportCaption(l lang, r control.TaskResult, p report.PNGPage) string {
 	if p.Total > 1 {
 		summary = trf(l, "%d 个节点 · 第 %d/%d 页", len(r.NodeOrder), p.Index+1, p.Total)
 	}
-	text := stateBadge(l, r.State) + " · " + summary
+	text := hb(stateBadge(l, r.State)) + " · " + summary
 	if r.State.Terminal() {
 		var facts []string
 		if r.StartedAt != nil && !r.GeneratedAt.Before(*r.StartedAt) {

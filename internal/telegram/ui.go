@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"fmt"
+	"html"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,14 +15,18 @@ import (
 )
 
 // Presentation rules for every Telegram card:
-//   - plain text, no parse mode;
-//   - one header line carrying a single emoji marker;
+//   - Telegram HTML parse mode with strict html.EscapeString on all dynamic text;
+//   - one bold header line carrying a single emoji marker where appropriate;
 //   - "key　value" fact lines (full-width space keeps Chinese values aligned);
-//   - at most one emoji per line and per button;
+//   - copyable <code> spans for commands, IDs and regex patterns;
 //   - only warnings that change what the user can do.
 //
 // Colour semantics are shared by all cards: 🟢/🟡/🔴 backend health,
 // ✅/⚠️/❌/⏹ task outcome, and one colour dot per item category.
+
+func esc(s string) string   { return html.EscapeString(s) }
+func hb(s string) string    { return "<b>" + s + "</b>" }
+func hcode(s string) string { return "<code>" + html.EscapeString(s) + "</code>" }
 
 func fact(l lang, key, value string) string {
 	if l == langEN {
@@ -162,19 +167,19 @@ func itemLabel(l lang, item model.TestItem) string { return tr(l, item.Label) }
 func filterSummary(l lang, filter model.Filter) string {
 	var parts []string
 	if len(filter.Include) > 0 {
-		parts = append(parts, trf(l, "包含 %s", listJoin(l, filter.Include)))
+		parts = append(parts, trf(l, "包含 %s", esc(listJoin(l, filter.Include))))
 	}
 	if len(filter.Exclude) > 0 {
-		parts = append(parts, trf(l, "排除 %s", listJoin(l, filter.Exclude)))
+		parts = append(parts, trf(l, "排除 %s", esc(listJoin(l, filter.Exclude))))
 	}
 	if s := strings.TrimSpace(filter.IncludeRegex); s != "" {
-		parts = append(parts, trf(l, "包含正则 /%s/", s))
+		parts = append(parts, trf(l, "包含正则 /%s/", esc(s)))
 	}
 	if s := strings.TrimSpace(filter.ExcludeRegex); s != "" {
-		parts = append(parts, trf(l, "排除正则 /%s/", s))
+		parts = append(parts, trf(l, "排除正则 /%s/", esc(s)))
 	}
 	if len(filter.Protocols) > 0 {
-		parts = append(parts, trf(l, "协议 %s", listJoin(l, filter.Protocols)))
+		parts = append(parts, trf(l, "协议 %s", esc(listJoin(l, filter.Protocols))))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -216,16 +221,16 @@ func summarizeWarnings(l lang, warnings []string) []string {
 	var out []string
 	if len(legacy) > 0 {
 		if len(legacy) <= 3 {
-			out = append(out, trf(l, "%s 使用旧版执行器，流量统计与中止可能受限", listJoin(l, legacy)))
+			out = append(out, trf(l, "%s 使用旧版执行器，流量统计与中止可能受限", esc(listJoin(l, legacy))))
 		} else {
-			out = append(out, trf(l, "%s 等 %d 个后端使用旧版执行器，流量统计与中止可能受限", listJoin(l, legacy[:3]), len(legacy)))
+			out = append(out, trf(l, "%s 等 %d 个后端使用旧版执行器，流量统计与中止可能受限", esc(listJoin(l, legacy[:3])), len(legacy)))
 		}
 	}
 	for _, w := range others {
 		if len(out) >= 3 {
 			break
 		}
-		out = append(out, truncateRunes(w, 80))
+		out = append(out, esc(truncateRunes(w, 80)))
 	}
 	return out
 }
@@ -258,12 +263,14 @@ func summarizeRestrictions(l lang, restrictions []string) []string {
 	var out []string
 	if len(metered) > 0 {
 		if len(metered) <= 3 {
-			out = append(out, trf(l, "%s 暂不支持限额测速，请切换后端或改做轻量检查", listJoin(l, metered)))
+			out = append(out, trf(l, "%s 暂不支持限额测速，请切换后端或改做轻量检查", esc(listJoin(l, metered))))
 		} else {
-			out = append(out, trf(l, "%s 等 %d 个后端暂不支持限额测速，请切换后端或改做轻量检查", listJoin(l, metered[:3]), len(metered)))
+			out = append(out, trf(l, "%s 等 %d 个后端暂不支持限额测速，请切换后端或改做轻量检查", esc(listJoin(l, metered[:3])), len(metered)))
 		}
 	}
-	out = append(out, others...)
+	for _, o := range others {
+		out = append(out, esc(o))
+	}
 	return out
 }
 
@@ -386,7 +393,7 @@ func formatPreview(l lang, p control.Preview) string {
 	if p.Filtered == 0 && p.Valid == 0 && (len(p.Failures) > 0 || len(p.Invalid) > 0) {
 		return formatInputFailure(l, p, nil)
 	}
-	lines := []string{trf(l, "测试预览 · %s", quotaLabel(l, p.GroupID))}
+	lines := []string{hb(trf(l, "测试预览 · %s", quotaLabel(l, p.GroupID)))}
 	nodes := trf(l, "%d 个", p.Filtered)
 	if p.Recognized != p.Filtered || p.Valid != p.Filtered {
 		nodes += trf(l, "（识别 %d · 有效 %d）", p.Recognized, p.Valid)
@@ -398,7 +405,7 @@ func formatPreview(l lang, p control.Preview) string {
 	var labels []string
 	for _, id := range p.Selection.Selected {
 		if item, ok := p.Selection.Item(id); ok {
-			labels = append(labels, itemLabel(l, item))
+			labels = append(labels, esc(itemLabel(l, item)))
 		}
 	}
 	if len(labels) == 0 {
@@ -409,7 +416,7 @@ func formatPreview(l lang, p control.Preview) string {
 	if len(p.Backends) > 0 {
 		names := make([]string, 0, len(p.Backends))
 		for _, backend := range p.Backends {
-			name := backend.Name
+			name := esc(backend.Name)
 			if backend.State == model.BackendOffline || backend.State == model.BackendDegraded {
 				name += trf(l, "（%s）", backendStateName(l, backend.State))
 			}
@@ -438,7 +445,7 @@ func formatPreview(l lang, p control.Preview) string {
 		if name == "" {
 			name = bq.ID
 		}
-		lines = append(lines, fact(l, "后端额度", name+" · "+trf(l, "剩余 %s · ↓ %s ↑ %s", quotaText(l, r.Tasks), formatBudgetBytes(l, r.DownloadBytes), formatBudgetBytes(l, r.UploadBytes))))
+		lines = append(lines, fact(l, "后端额度", esc(name)+" · "+trf(l, "剩余 %s · ↓ %s ↑ %s", quotaText(l, r.Tasks), formatBudgetBytes(l, r.DownloadBytes), formatBudgetBytes(l, r.UploadBytes))))
 	}
 	if p.Valid > 0 && p.Filtered == 0 {
 		lines = append(lines, formatInputFailure(l, p, nil))
@@ -447,7 +454,7 @@ func formatPreview(l lang, p control.Preview) string {
 			if i == 3 {
 				break
 			}
-			lines = append(lines, "❌ "+truncateRunes(failure.Message, 80))
+			lines = append(lines, "❌ "+esc(truncateRunes(failure.Message, 80)))
 		}
 	}
 	if n := len(p.Invalid); n > 0 {
@@ -456,7 +463,7 @@ func formatPreview(l lang, p control.Preview) string {
 		if first.Line > 0 {
 			where = trf(l, "第 %d 行", first.Line)
 		}
-		lines = append(lines, truncateRunes(trf(l, "⚠️ 无效 %d 条：%s %s", n, where, friendlyInvalidReason(l, first)), 80))
+		lines = append(lines, esc(truncateRunes(trf(l, "⚠️ 无效 %d 条：%s %s", n, where, friendlyInvalidReason(l, first)), 80)))
 	}
 	for _, warning := range summarizeWarnings(l, p.Warnings) {
 		lines = append(lines, "⚠️ "+warning)
@@ -464,7 +471,7 @@ func formatPreview(l lang, p control.Preview) string {
 	var unavailable []string
 	for _, id := range p.Unavailable {
 		if item, ok := p.Selection.Item(id); ok {
-			unavailable = append(unavailable, itemLabel(l, item))
+			unavailable = append(unavailable, esc(itemLabel(l, item)))
 		}
 	}
 	switch n := len(unavailable); {
@@ -504,9 +511,9 @@ func quotaExceededText(l lang, q control.QuotaExceeded) string {
 	}
 	switch q.LimitKind {
 	case control.QuotaLimitBackend:
-		return trf(l, "💳 后端 %s 的%s总额度不足，请换用其他后端", name, resource)
+		return trf(l, "💳 后端 %s 的%s总额度不足，请换用其他后端", esc(name), resource)
 	case control.QuotaLimitScopeBackend:
-		return trf(l, "💳 当前空间在后端 %s 的%s额度不足，可减少节点或换用其他后端", name, resource)
+		return trf(l, "💳 当前空间在后端 %s 的%s额度不足，可减少节点或换用其他后端", esc(name), resource)
 	default:
 		return trf(l, "💳 当前空间%s额度不足，可减少节点或改做轻量检查", resource)
 	}
@@ -519,9 +526,9 @@ func speedExceededText(l lang, e control.SpeedLimitExceeded) string {
 		name = e.BackendID
 	}
 	if e.Direction == "upload" {
-		return trf(l, "⏱ 上传时长 %ds 超过后端 %s 的上限 %ds", e.Requested, name, e.MaxSeconds)
+		return trf(l, "⏱ 上传时长 %ds 超过后端 %s 的上限 %ds", e.Requested, esc(name), e.MaxSeconds)
 	}
-	return trf(l, "⏱ 下载时长 %ds 超过后端 %s 的上限 %ds", e.Requested, name, e.MaxSeconds)
+	return trf(l, "⏱ 下载时长 %ds 超过后端 %s 的上限 %ds", e.Requested, esc(name), e.MaxSeconds)
 }
 
 // concurrencyExceededText names the backend or group policy ceiling that refused a task.
@@ -533,7 +540,7 @@ func concurrencyExceededText(l lang, e control.ConcurrencyLimitExceeded) string 
 	if e.Source == "group" || name == "" {
 		return trf(l, "⚡ 并发数 %d 超过当前策略上限 %d", e.Requested, e.MaxConcurrency)
 	}
-	return trf(l, "⚡ 并发数 %d 超过后端 %s 的上限 %d", e.Requested, name, e.MaxConcurrency)
+	return trf(l, "⚡ 并发数 %d 超过后端 %s 的上限 %d", e.Requested, esc(name), e.MaxConcurrency)
 }
 
 // speedLimitText refuses a /params duration above the smallest limit of the
@@ -550,7 +557,7 @@ func speedLimitText(l lang, direction string, limit int, speed control.SpeedSumm
 		}
 	}
 	sort.Strings(names)
-	who := strings.Join(names, ", ")
+	who := esc(strings.Join(names, ", "))
 	if direction == "upload" {
 		return trf(l, "⏱ 上传时长不能超过 %ds（后端 %s 的上限）", limit, who)
 	}
@@ -591,24 +598,24 @@ func quotaText(l lang, n int64) string {
 func formatFilter(l lang, filter model.Filter) string {
 	include, exclude := tr(l, "无"), tr(l, "无")
 	if len(filter.Include) > 0 {
-		include = listJoin(l, filter.Include)
+		include = esc(listJoin(l, filter.Include))
 	}
 	if len(filter.Exclude) > 0 {
-		exclude = listJoin(l, filter.Exclude)
+		exclude = esc(listJoin(l, filter.Exclude))
 	}
 	lines := []string{
-		tr(l, "筛选"),
+		hb(tr(l, "筛选")),
 		fact(l, "包含", include),
 		fact(l, "排除", exclude),
 	}
 	if incRe := strings.TrimSpace(filter.IncludeRegex); incRe != "" {
-		lines = append(lines, fact(l, "包含正则", incRe))
+		lines = append(lines, fact(l, "包含正则", hcode(incRe)))
 	}
 	if excRe := strings.TrimSpace(filter.ExcludeRegex); excRe != "" {
-		lines = append(lines, fact(l, "排除正则", excRe))
+		lines = append(lines, fact(l, "排除正则", hcode(excRe)))
 	}
 	if len(filter.Protocols) > 0 {
-		lines = append(lines, fact(l, "协议", listJoin(l, filter.Protocols)))
+		lines = append(lines, fact(l, "协议", esc(listJoin(l, filter.Protocols))))
 	} else {
 		lines = append(lines, fact(l, "协议", tr(l, "全部")))
 	}
@@ -646,38 +653,6 @@ func itemCounts(l lang, sess *session) (lines []string, selected, available, una
 	return lines, selected, available, unavailable
 }
 
-// formatItems is the typed /items listing; numbers address Offered.
-func formatItems(l lang, sess *session) string {
-	_, selected, available, _ := itemCounts(l, sess)
-	lines := []string{trf(l, "检测项 · 已选 %d/%d", selected, available)}
-	for _, c := range categories {
-		header := false
-		for i, item := range sess.Offered {
-			if categoryOf(item).id != c.id {
-				continue
-			}
-			if !header {
-				lines = append(lines, c.dot+" "+tr(l, c.name))
-				header = true
-			}
-			mark := "⬜"
-			switch {
-			case !item.Enabled:
-				mark = "⛔"
-			case itemSelected(sess, item):
-				mark = "✅"
-			}
-			line := fmt.Sprintf("%d. %s %s", i+1, mark, itemLabel(l, item))
-			if !item.Enabled {
-				line += tr(l, " · 不可用")
-			}
-			lines = append(lines, line)
-		}
-	}
-	lines = append(lines, tr(l, "用 /items 1,3 选择 · /items all 全选"))
-	return strings.Join(lines, "\n")
-}
-
 // itemSelected reports whether the item is part of the effective selection.
 // The effective set is refreshPreview's Items (explicit choice or the items
 // control preselects), so the screen never preselects what /run would reject.
@@ -693,16 +668,56 @@ func itemSelected(sess *session, item model.TestItem) bool {
 	return false
 }
 
-func formatBackends(l lang, list []control.BackendView) string {
-	if len(list) == 0 {
-		return tr(l, "尚未注册后端")
+func backendRunBadge(l lang, state control.BackendRunState) string {
+	switch state {
+	case control.RunRunning:
+		return tr(l, "🔄 执行中")
+	case control.RunCompleted:
+		return tr(l, "🟢 已完成")
+	case control.RunPartial:
+		return tr(l, "🟡 部分完成")
+	case control.RunFailed:
+		return tr(l, "🔴 失败")
+	case control.RunOffline:
+		return tr(l, "🔴 离线")
+	case control.RunReconciling:
+		return tr(l, "🟡 核对中")
+	default:
+		return tr(l, "⏳ 排队中")
 	}
-	lines := []string{tr(l, "后端")}
-	for i, backend := range list {
-		lines = append(lines, fmt.Sprintf("%d. %s %s · %s", i+1, backendDot(backend.State), backend.Name, backendStateName(l, backend.State)))
+}
+
+func formatBackendRunLines(l lang, status model.TaskStatus, runs []control.BackendRun) []string {
+	if len(runs) == 0 {
+		if name := statusLocations(l, status); name != "" {
+			return []string{fact(l, "后端", esc(name))}
+		}
+		return nil
 	}
-	lines = append(lines, tr(l, "用 /backends 1,2 选择"))
-	return strings.Join(lines, "\n")
+	formatOne := func(run control.BackendRun) string {
+		name := status.BackendNames[run.BackendID]
+		if name == "" {
+			name = run.BackendID
+		}
+		line := esc(name) + " · " + backendRunBadge(l, run.State)
+		if run.Failure != nil && strings.TrimSpace(run.Failure.Message) != "" {
+			line += "（" + esc(truncateRunes(strings.TrimSpace(run.Failure.Message), 48)) + "）"
+		}
+		return line
+	}
+	if len(runs) == 1 {
+		return []string{fact(l, "后端", formatOne(runs[0]))}
+	}
+	out := make([]string, 0, min(len(runs), 6)+1)
+	out = append(out, fact(l, "后端", trf(l, "%d 个", len(runs))))
+	for i, run := range runs {
+		if i == 6 {
+			out = append(out, "…")
+			break
+		}
+		out = append(out, "  "+formatOne(run))
+	}
+	return out
 }
 
 func progressBar(percent float64) string {
@@ -737,6 +752,12 @@ func elapsed(status model.TaskStatus, now time.Time) string {
 
 // liveStatus is the progress card that delivery keeps editing in place.
 func liveStatus(l lang, status model.TaskStatus, now time.Time) string {
+	return liveStatusView(l, control.TaskStatusView{TaskStatus: status}, now)
+}
+
+// liveStatusView renders the progress card including per-backend run states.
+func liveStatusView(l lang, view control.TaskStatusView, now time.Time) string {
+	status := view.TaskStatus
 	p := status.Progress
 	terminal := status.State.Terminal()
 	pct := p.Percent()
@@ -744,9 +765,9 @@ func liveStatus(l lang, status model.TaskStatus, now time.Time) string {
 		pct = 0
 	}
 	head := stateBadge(l, status.State)
-	lines := []string{head}
+	lines := []string{hb(head)}
 	if !terminal {
-		lines[0] = fmt.Sprintf("%s · %.0f%%", head, pct)
+		lines[0] = hb(fmt.Sprintf("%s · %.0f%%", head, pct))
 		lines = append(lines, progressBar(pct))
 	}
 	var facts []string
@@ -765,26 +786,29 @@ func liveStatus(l lang, status model.TaskStatus, now time.Time) string {
 	case !terminal:
 		lines = append(lines, tr(l, "等待后端开始"))
 	}
-	if name := statusLocations(l, status); name != "" {
-		lines = append(lines, fact(l, "后端", name))
-	}
+	lines = append(lines, formatBackendRunLines(l, status, view.BackendRuns)...)
 	if p.Failed > 0 || p.Skipped > 0 {
 		lines = append(lines, fact(l, "异常", trf(l, "失败 %d · 跳过 %d", p.Failed, p.Skipped)))
 	}
 	if status.Failure != nil && status.Failure.Message != "" {
-		lines = append(lines, fact(l, "原因", truncateRunes(status.Failure.Message, 120)))
+		lines = append(lines, fact(l, "原因", esc(truncateRunes(status.Failure.Message, 120))))
 	}
 	return strings.Join(lines, "\n")
 }
 
 // formatStatus is the task detail card opened from the task list or /status.
 func formatStatus(l lang, status model.TaskStatus) string {
+	return formatStatusView(l, control.TaskStatusView{TaskStatus: status})
+}
+
+func formatStatusView(l lang, view control.TaskStatusView) string {
+	status := view.TaskStatus
 	p := status.Progress
 	title := status.Title
 	if title == "" {
 		title = tr(l, "节点测试")
 	}
-	lines := []string{stateBadge(l, status.State) + " · " + title}
+	lines := []string{hb(stateBadge(l, status.State) + " · " + esc(title))}
 	when := status.CreatedAt.Local().Format("01/02 15:04")
 	if d := elapsed(status, time.Now()); d != "" && status.State.Terminal() {
 		when += " · " + trf(l, "用时 %s", d)
@@ -800,13 +824,11 @@ func formatStatus(l lang, status model.TaskStatus) string {
 		}
 		lines = append(lines, fact(l, "项目", counts))
 	}
-	if name := statusLocations(l, status); name != "" {
-		lines = append(lines, fact(l, "后端", name))
-	}
+	lines = append(lines, formatBackendRunLines(l, status, view.BackendRuns)...)
 	if len(status.ItemLabels) > 0 {
 		labels := make([]string, len(status.ItemLabels))
 		for i, label := range status.ItemLabels {
-			labels[i] = tr(l, label)
+			labels[i] = esc(tr(l, label))
 		}
 		lines = append(lines, fact(l, "检测", listPreview(l, labels, 4)))
 	}
@@ -818,7 +840,7 @@ func formatStatus(l lang, status model.TaskStatus) string {
 		if reason == "" {
 			reason = status.Failure.Code
 		}
-		lines = append(lines, fact(l, "原因", truncateRunes(reason, 120)))
+		lines = append(lines, fact(l, "原因", esc(truncateRunes(reason, 120))))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -862,23 +884,63 @@ func formatStyleSummary(l lang, eff model.ReportPreferences) string {
 	return fmt.Sprintf("%s · %s · %s", scaleLabel(l, eff.Scale), themeLabel(l, eff.Theme), sortByLabel(l, eff.SortBy))
 }
 
+func hideColumnLabel(l lang, col string) string {
+	switch strings.ToLower(strings.TrimSpace(col)) {
+	case "protocol":
+		return tr(l, "协议")
+	case "entry":
+		return tr(l, "入口")
+	case "exit":
+		return tr(l, "出口")
+	case engine.ItemTCPPing:
+		return tr(l, "TCP 延迟")
+	case engine.ItemHTTP:
+		return tr(l, "HTTP 时延")
+	case engine.ItemPacketLoss:
+		return tr(l, "丢包率")
+	case engine.ItemDownload:
+		return tr(l, "下载速度")
+	case engine.ItemUpload:
+		return tr(l, "上传速度")
+	default:
+		return col
+	}
+}
+
 func formatStyleCard(l lang, eff model.ReportPreferences) string {
 	mask := tr(l, "开启")
 	if eff.MaskIP != nil && !*eff.MaskIP {
 		mask = tr(l, "关闭")
 	}
+	pageSize := tr(l, "自动")
+	if eff.PageSize > 0 {
+		pageSize = trf(l, "%d 个/页", eff.PageSize)
+	}
+	hidden := tr(l, "无")
+	if len(eff.HideColumns) > 0 {
+		labels := make([]string, len(eff.HideColumns))
+		for i, col := range eff.HideColumns {
+			labels[i] = esc(hideColumnLabel(l, col))
+		}
+		hidden = listJoin(l, labels)
+	}
 	lines := []string{
-		tr(l, "报告样式 · 与网页端同步"),
+		hb(tr(l, "报告样式 · 与网页端同步")),
 		fact(l, "主题", themeLabel(l, eff.Theme)),
 		fact(l, "清晰度", scaleLabel(l, eff.Scale)),
 		fact(l, "排序", sortByLabel(l, eff.SortBy)),
 		fact(l, "IP 脱敏", mask),
+		fact(l, "每页节点", pageSize),
+		fact(l, "隐藏列", hidden),
+	}
+	if eff.Brand != "" {
+		lines = append(lines, fact(l, "品牌", esc(eff.Brand)))
 	}
 	if eff.Title != "" {
-		lines = append(lines, fact(l, "标题", eff.Title))
+		lines = append(lines, fact(l, "标题", esc(eff.Title)))
 	}
 	if eff.Footer != "" {
-		lines = append(lines, fact(l, "页脚", eff.Footer))
+		lines = append(lines, fact(l, "页脚", esc(eff.Footer)))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -888,7 +950,7 @@ func activePresetLabel(l lang, cat control.CatalogView) string {
 	if prefs.DefaultRuleID != "" {
 		for _, r := range cat.Rules {
 			if r.ID == prefs.DefaultRuleID {
-				return trf(l, "默认规则 · %s", r.Name)
+				return trf(l, "默认规则 · %s", esc(r.Name))
 			}
 		}
 	}
@@ -922,20 +984,35 @@ func equalStringSets(a, b []string) bool {
 
 func formatPresetCard(l lang, cat control.CatalogView) string {
 	lines := []string{
-		tr(l, "快捷方案 · 与网页端同步"),
+		hb(tr(l, "快捷方案 · 与网页端同步")),
 		fact(l, "当前", activePresetLabel(l, cat)),
 	}
 	if f := filterSummary(l, cat.Preferences.LastFilter); f != "" {
 		lines = append(lines, fact(l, "筛选", f))
 	}
-	lines = append(lines, tr(l, "发送订阅时将按当前方案一键直测，也可用 /test #方案名 临时指定。"))
+	lines = append(lines, trf(l, "发送订阅时将按当前方案一键直测，也可用 %s 临时指定。", hcode(tr(l, "/test #方案名"))))
 	return strings.Join(lines, "\n")
+}
+
+func formatPerNodeLimit(l lang, limit *model.PayloadBytes) string {
+	if limit == nil || (limit.DownloadBytes <= 0 && limit.UploadBytes <= 0) {
+		return tr(l, "不限")
+	}
+	dl := tr(l, "不限")
+	if limit.DownloadBytes > 0 {
+		dl = formatBudgetBytes(l, limit.DownloadBytes)
+	}
+	ul := tr(l, "不限")
+	if limit.UploadBytes > 0 {
+		ul = formatBudgetBytes(l, limit.UploadBytes)
+	}
+	return "↓ " + dl + " ↑ " + ul
 }
 
 // formatParams shows the session parameters. An empty duration shows the
 // effective default of the selected backends; the limit line shows the
 // smallest limit among them.
-func formatParams(l lang, params control.Params, speed control.SpeedEffective, maxConc int) string {
+func formatParams(l lang, params control.Params, limit *model.PayloadBytes, speed control.SpeedEffective, maxConc int) string {
 	n := params.Normalized()
 	duration := func(value, def int) string {
 		if value > 0 {
@@ -950,31 +1027,132 @@ func formatParams(l lang, params control.Params, speed control.SpeedEffective, m
 	if maxConc > 0 {
 		conc += trf(l, "（上限 %d）", maxConc)
 	}
-	return tr(l, "参数") + "\n" +
-		fact(l, "测速", trf(l, "延迟样本 %d · 下载 %s · 上传 %s", n.LatencySamples, duration(params.DownloadSeconds, speed.DefaultDownloadSeconds), duration(params.UploadSeconds, speed.DefaultUploadSeconds))) + "\n" +
-		fact(l, "上限", trf(l, "下载 %s · 上传 %s", secondsLimit(l, speed.MaxDownloadSeconds), secondsLimit(l, speed.MaxUploadSeconds))) + "\n" +
-		fact(l, "并发", conc+" · "+fact(l, "排序", sortByLabel(l, params.SortBy))) + "\n" +
-		fact(l, "超时", trf(l, "总 %ds · 单项 %ds · 脚本 %ds", n.TimeoutSeconds, n.SingleTimeoutSeconds, n.ScriptTimeoutSeconds))
+	lines := []string{
+		hb(tr(l, "参数")),
+		fact(l, "测速", trf(l, "延迟样本 %d · 下载 %s · 上传 %s", n.LatencySamples, duration(params.DownloadSeconds, speed.DefaultDownloadSeconds), duration(params.UploadSeconds, speed.DefaultUploadSeconds))),
+		fact(l, "上限", trf(l, "下载 %s · 上传 %s", secondsLimit(l, speed.MaxDownloadSeconds), secondsLimit(l, speed.MaxUploadSeconds))),
+		fact(l, "并发", conc+" · "+fact(l, "排序", sortByLabel(l, params.SortBy))),
+		fact(l, "超时", trf(l, "总 %ds · 单项 %ds · 脚本 %ds", n.TimeoutSeconds, n.SingleTimeoutSeconds, n.ScriptTimeoutSeconds)),
+		fact(l, "单节点流量", formatPerNodeLimit(l, limit)),
+		trf(l, "命令示例：%s", hcode("/params download=15 upload=15 concurrency=8")),
+	}
+	return strings.Join(lines, "\n")
 }
 
-const helpZH = `汐音 · 命令
+func formatUsageCard(l lang, groupID string, u control.UsageView) string {
+	lines := []string{
+		hb(trf(l, "资源用量 · %s", quotaLabel(l, groupID))),
+	}
+	if u.Period != "" {
+		lines = append(lines, fact(l, "周期", esc(u.Period)))
+	}
+	quotaPair := func(used, limit, rem int64, isBytes bool) string {
+		if isBytes {
+			if limit < 0 {
+				return trf(l, "已用 %s · 剩余不限", formatBudgetBytes(l, used))
+			}
+			return trf(l, "已用 %s / %s · 剩余 %s", formatBudgetBytes(l, used), formatBudgetBytes(l, limit), formatBudgetBytes(l, rem))
+		}
+		if limit < 0 {
+			return trf(l, "已用 %d 次 · 剩余不限", used)
+		}
+		return trf(l, "已用 %d / %d 次 · 剩余 %s", used, limit, quotaText(l, rem))
+	}
+	lines = append(lines,
+		fact(l, "任务", quotaPair(u.Used.Tasks, u.Limits.Tasks, u.Remaining.Tasks, false)),
+		fact(l, "下载", quotaPair(u.Used.DownloadBytes, u.Limits.DownloadBytes, u.Remaining.DownloadBytes, true)),
+		fact(l, "上传", quotaPair(u.Used.UploadBytes, u.Limits.UploadBytes, u.Remaining.UploadBytes, true)),
+	)
+	for _, bq := range u.Backends {
+		r := bq.Remaining
+		if r.Tasks < 0 && r.DownloadBytes < 0 && r.UploadBytes < 0 {
+			continue
+		}
+		name := bq.Name
+		if name == "" {
+			name = bq.ID
+		}
+		lines = append(lines, fact(l, "后端额度", esc(name)+" · "+trf(l, "剩余 %s · ↓ %s ↑ %s", quotaText(l, r.Tasks), formatBudgetBytes(l, r.DownloadBytes), formatBudgetBytes(l, r.UploadBytes))))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func formatRuleDetail(l lang, rule control.Rule, isDefault bool, backendNames, itemNames []string) string {
+	title := trf(l, "规则详情 · %s", esc(rule.Name))
+	if isDefault {
+		title = "★ " + title
+	}
+	lines := []string{hb(title)}
+	if isDefault {
+		lines = append(lines, fact(l, "状态", tr(l, "当前默认规则")))
+	}
+	if len(itemNames) == 0 {
+		lines = append(lines, fact(l, "检测", tr(l, "默认全部可用项")))
+	} else {
+		escaped := make([]string, len(itemNames))
+		for i, n := range itemNames {
+			escaped[i] = esc(n)
+		}
+		lines = append(lines, fact(l, "检测", trf(l, "%d 项：%s", len(escaped), listPreview(l, escaped, 4))))
+	}
+	if len(backendNames) > 0 {
+		escaped := make([]string, len(backendNames))
+		for i, n := range backendNames {
+			escaped[i] = esc(n)
+		}
+		lines = append(lines, fact(l, "后端", listJoin(l, escaped)))
+	}
+	if f := filterSummary(l, rule.Filter); f != "" {
+		lines = append(lines, fact(l, "筛选", f))
+	}
+	var pParts []string
+	if rule.Params.Concurrency > 0 {
+		pParts = append(pParts, trf(l, "并发 %d", rule.Params.Concurrency))
+	}
+	if rule.Params.DownloadSeconds > 0 {
+		pParts = append(pParts, trf(l, "下载 %ds", rule.Params.DownloadSeconds))
+	}
+	if rule.Params.UploadSeconds > 0 {
+		pParts = append(pParts, trf(l, "上传 %ds", rule.Params.UploadSeconds))
+	}
+	sortBy := rule.Params.SortBy
+	if sortBy == "" {
+		sortBy = rule.SortBy
+	}
+	if sortBy != "" && sortBy != model.SortOriginal {
+		pParts = append(pParts, sortByLabel(l, sortBy))
+	}
+	if len(pParts) > 0 {
+		lines = append(lines, fact(l, "参数", strings.Join(pParts, " · ")))
+	}
+	if rule.PerNodeLimit != nil && (rule.PerNodeLimit.DownloadBytes > 0 || rule.PerNodeLimit.UploadBytes > 0) {
+		lines = append(lines, fact(l, "单节点流量", formatPerNodeLimit(l, rule.PerNodeLimit)))
+	}
+	lines = append(lines, trf(l, "快捷直测：%s", hcode("/test #"+rule.Name)))
+	return strings.Join(lines, "\n")
+}
+
+const helpZH = `<b>汐音 · 命令</b>
 直接发送订阅、节点链接或配置文件即可一键开测。
 
-/test [#方案]　一键直测（可回复消息）
-/preview　预览并微调后再开测
-/preset　切换或设默认快捷方案
-/style　设置报告主题/高清倍率/排序
-/filter　节点筛选（关键词/正则/协议）
-/params　执行参数（并发/测速/超时）
-/tasks　我的任务
-/report　获取报告
-/rules　常用规则
-/invite　邀请他人提交
-/stop　中止任务
-/cancel　清除草稿
-/start　主页
+<code>/test</code> [#方案]　一键直测（可回复消息）
+<code>/preview</code>　预览并微调后再开测
+<code>/preset</code>　切换或设默认快捷方案
+<code>/items</code>　选择检测项
+<code>/backends</code>　选择执行后端
+<code>/style</code>　设置报告主题/清晰度/排序/外观
+<code>/filter</code>　节点筛选（关键词/正则/协议）
+<code>/params</code>　执行参数（并发/测速时长/超时/单节点流量）
+<code>/tasks</code>　我的任务
+<code>/report</code>　获取报告
+<code>/rules</code>　常用规则
+<code>/usage</code>　资源用量
+<code>/invite</code>　快捷单次提交
+<code>/stop</code>　中止任务
+<code>/cancel</code>　清除草稿
+<code>/start</code>　主页
 
-群内：/test@机器人 [#方案] 发起 · 回复成员 /invite 邀请`
+群内：<code>/test@机器人</code> [#方案] 发起 · 回复成员 <code>/invite</code> 邀请`
 
 func helpText(l lang) string { return tr(l, helpZH) }
 

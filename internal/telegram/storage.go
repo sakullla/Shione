@@ -243,7 +243,14 @@ func (b *Bot) chooseGroup(ctx context.Context, l launch, kind, recipient string,
 		l.GroupID = ""
 		label = tr(lg, "个人额度")
 		if _, err := b.ctrl.Backends(ctx, l.Actor); err != nil {
-			return b.edit(ctx, l.Chat, l.Card, tr(lg, "🚫 你还没有个人测试权限，请选择本群额度"), nil)
+			s := &session{Actor: l.Actor, TGID: l.TGID, ChatID: l.Chat, ThreadID: l.Thread, lang: lg}
+			keys, kErr := b.keys(ctx, s, [][]choice{
+				{{"改用本群额度", "group", recipient}, {"取消", "group-cancel", recipient}},
+			})
+			if kErr != nil {
+				return kErr
+			}
+			return b.edit(ctx, l.Chat, l.Card, tr(lg, "🚫 你还没有个人测试权限，可改用本群额度"), keys)
 		}
 	}
 	if err := b.createLaunch(ctx, l); err != nil {
@@ -274,5 +281,5 @@ func (b *Bot) chooseGroup(ctx context.Context, l launch, kind, recipient string,
 	if b.cfg.MiniAppName != "" {
 		key = append(key, []button{{Text: tr(lg, "打开工作台"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=launch_" + l.ID}})
 	}
-	return b.edit(ctx, l.Chat, l.Card, label+"\n"+tr(lg, "请发起人在私聊发送订阅。"), key)
+	return b.edit(ctx, l.Chat, l.Card, hb(label)+"\n"+tr(lg, "请发起人在私聊发送订阅。"), key)
 }

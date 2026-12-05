@@ -1,0 +1,564 @@
+package telegram
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
+	"strings"
+	"testing"
+
+	"github.com/tideecho/tideecho/internal/control"
+	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/model"
+)
+
+func TestHTMLParseModeAndStrictEscaping(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b-html", Name: `Edge <A>&"B"`, Kind: model.BackendLocal, State: model.BackendOnline,
+		Targets: []engine.Target{{Purpose: "latency", URL: "http://127.0.0.1:9"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	e.send(200, "/start")
+	home := e.api.cardAt(t, 200, 0)
+	if home.ParseMode != "HTML" {
+		t.Fatalf("home parse_mode = %q, want HTML", home.ParseMode)
+	}
+	if !strings.Contains(home.Text, "<b>汐音</b>") {
+		t.Fatalf("home missing HTML header: %q", home.Text)
+	}
+
+	// Edit preserves parse_mode=HTML.
+	e.click(t, 200, home, "后端")
+	backends := e.api.cardAt(t, 200, 0)
+	if backends.ParseMode != "HTML" {
+		t.Fatalf("edited backends parse_mode = %q, want HTML", backends.ParseMode)
+	}
+	if strings.Contains(backends.Text, "<A>") || !strings.Contains(backends.Text, "Edge &lt;A&gt;&amp;&#34;B&#34;") {
+		t.Fatalf("backend name not strictly escaped: %q", backends.Text)
+	}
+
+	// Rule name & custom style title/footer/brand with HTML characters are escaped.
+	e.send(200, "/preview "+nativeYAML)
+	ruleReply := e.send(200, "/rule_save <script>&test")
+	if strings.Contains(ruleReply, "<script>") || !strings.Contains(ruleReply, "&lt;script&gt;&amp;test") {
+		t.Fatalf("rule save reply not escaped: %q", ruleReply)
+	}
+
+	styleReply := e.send(200, "/style title <Title>&1")
+	if strings.Contains(styleReply, "<Title>") || !strings.Contains(styleReply, "&lt;Title&gt;&amp;1") {
+		t.Fatalf("style title not escaped: %q", styleReply)
+	}
+
+	// Report captions also carry parse_mode=HTML.
+	e.send(200, "/items latency.tcp")
+	e.send(200, "/backends b1")
+	e.send(200, "/run")
+	taskID := e.tasks("200")[0].TaskID
+	e.dispatch(taskID)
+	e.send(200, "/report "+taskID)
+	if e.api.photoCount() == 0 {
+		t.Fatal("expected report photo")
+	}
+	if p := e.api.photo(0); p.ParseMode != "HTML" || !strings.Contains(p.Caption, "<b>") {
+		t.Fatalf("report photo parse_mode=%q caption=%q", p.ParseMode, p.Caption)
+	}
+
+	// truncateHTML closes open tags safely.
+	longHTML := "<b>" + strings.Repeat("a", 80) + "<code>" + strings.Repeat("b", 80) + "</code></b>"
+	cut := truncateHTML(longHTML, 60)
+	if !strings.HasSuffix(cut, "…</b>") {
+		t.Fatalf("truncateHTML did not close tags cleanly: %q", cut)
+	}
+}
+
+func TestInteractiveParamsCardAndDurationPresets(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b1", Name: "本地", Kind: model.BackendLocal, State: model.BackendOnline,
+		SpeedLimits: &control.SpeedLimits{MaxDownloadSeconds: 20},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Bare /params opens an interactive card reflecting 15s default and 5s/10s/15s/30s buttons.
+	e.send(200, "/params")
+	card := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(card.Text, "下载 默认 15s") || !strings.Contains(card.Text, "上传 默认 15s") {
+		t.Fatalf("params card = %q", card.Text)
+	}
+	for _, label := range []string{"↓ 5s", "↓ 10s", "↓ 15s", "↓ 30s", "↑ 5s", "↑ 10s", "↑ 15s", "↑ 30s", "并发", "超时", "单节点流量", "重置默认"} {
+		findButton(t, card, label)
+	}
+
+	// Clicking over-limit ↓ 30s is rejected by backend cap (20s) without mutating value.
+	e.click(t, 200, card, "↓ 30s")
+	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "下载 默认 15s") {
+		t.Fatalf("over-limit preset mutated duration: %q", c.Text)
+	}
+
+	// Clicking ↓ 15s sets explicit 15s; clicking ↑ 10s sets explicit 10s; persisted to UserPreferences.
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "↓ 15s")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "↑ 10s")
+	card = e.api.cardAt(t, 200, 0)
+	findButton(t, card, "✓ ↓ 15s")
+	findButton(t, card, "✓ ↑ 10s")
+	prefs, err := e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil || prefs.LastParams.DownloadSeconds != 15 || prefs.LastParams.UploadSeconds != 10 {
+		t.Fatalf("persisted params = %+v err=%v", prefs.LastParams, err)
+	}
+
+	// Sub-cards: timeout and per-node traffic limit.
+	e.click(t, 200, card, "超时")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 总 60s")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "返回参数")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "单节点流量")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "↓ 100 MiB")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "返回参数")
+	card = e.api.cardAt(t, 200, 0)
+	if !strings.Contains(card.Text, "总 60s") || !strings.Contains(card.Text, "100 MiB") {
+		t.Fatalf("updated params card = %q", card.Text)
+	}
+
+	// Reset clears params and per-node limit.
+	e.click(t, 200, card, "重置默认")
+	card = e.api.cardAt(t, 200, 0)
+	if !strings.Contains(card.Text, "下载 默认 15s") || !strings.Contains(card.Text, "单节点流量\u3000不限") {
+		t.Fatalf("reset params card = %q", card.Text)
+	}
+
+	// Linked from Home, Preview, and More.
+	e.send(200, "/start")
+	findButton(t, e.api.cardAt(t, 200, 0), "执行参数")
+	e.send(200, "/preview "+nativeYAML)
+	preview := e.api.cardAt(t, 200, 0)
+	findButton(t, preview, "参数")
+	e.click(t, 200, preview, "更多")
+	findButton(t, e.api.cardAt(t, 200, 0), "执行参数")
+}
+
+func TestBareItemsBackendsAndFullStyleCoverage(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+
+	// Bare /items and /backends open interactive cards.
+	e.send(200, "/items")
+	itemsCard := e.api.cardAt(t, 200, 0)
+	if len(itemsCard.Markup.Rows) == 0 {
+		t.Fatalf("bare /items did not open interactive card: %+v", itemsCard)
+	}
+	findButton(t, itemsCard, "全选")
+	e.send(200, "/backends")
+	backendsCard := e.api.cardAt(t, 200, 0)
+	if len(backendsCard.Markup.Rows) == 0 {
+		t.Fatalf("bare /backends did not open interactive card: %+v", backendsCard)
+	}
+	findButton(t, backendsCard, "完成")
+
+	// /style covers all 9 model.ReportPreferences fields.
+	e.send(200, "/style")
+	sc := e.api.cardAt(t, 200, 0)
+	e.click(t, 200, sc, "○ 深色")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 1x 标准")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 上传降序")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "IP 脱敏：开")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "隐藏列")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 协议")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "返回样式")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "每页节点")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 50")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "品牌")
+	e.send(200, "TideLab")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "标题")
+	e.send(200, "Weekly Check")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "页脚")
+	e.send(200, "Internal Use")
+
+	prefs, err := e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rp := prefs.ReportPrefs
+	if rp.Theme != model.ReportThemeDark || rp.Scale != 1 || rp.SortBy != model.SortUploadDesc ||
+		rp.MaskIP == nil || *rp.MaskIP || len(rp.HideColumns) != 1 || rp.HideColumns[0] != "protocol" ||
+		rp.PageSize != 50 || rp.Brand != "TideLab" || rp.Title != "Weekly Check" || rp.Footer != "Internal Use" {
+		t.Fatalf("unexpected ReportPrefs = %+v", rp)
+	}
+	finalStyle := e.api.cardAt(t, 200, 0).Text
+	for _, want := range []string{"深色", "1x 标准", "上传降序", "关闭", "50 个/页", "协议", "TideLab", "Weekly Check", "Internal Use"} {
+		if !strings.Contains(finalStyle, want) {
+			t.Fatalf("style summary missing %q:\n%s", want, finalStyle)
+		}
+	}
+}
+
+func TestHomeShortcutsUsageFreshRulesAndPresetPagination(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false, func(c *Config) { c.MiniAppName = "workbench" })
+
+	// Home has backends/filter/params/usage/Mini App shortcuts.
+	e.send(200, "/start")
+	home := e.api.cardAt(t, 200, 0)
+	for _, label := range []string{"后端", "筛选节点", "执行参数", "资源用量", "打开工作台"} {
+		findButton(t, home, label)
+	}
+	if appBtn := findButton(t, home, "打开工作台"); !strings.Contains(appBtn.URL, "/workbench") {
+		t.Fatalf("mini app button url = %q", appBtn.URL)
+	}
+
+	// Usage card works from Home.
+	e.click(t, 200, home, "资源用量")
+	usage := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(usage.Text, "资源用量") {
+		t.Fatalf("usage card = %q", usage.Text)
+	}
+	e.click(t, 200, usage, "主页")
+
+	// Fresh has navigation buttons (no dead end).
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "新测试")
+	fresh := e.api.cardAt(t, 200, 0)
+	findButton(t, fresh, "快捷方案")
+	findButton(t, fresh, "执行参数")
+	findButton(t, fresh, "主页")
+
+	// Create 8 rules to test both /preset pagination (no 6-rule truncation) and /rules inspect/default/unset/delete.
+	var ruleIDs []string
+	for i := 1; i <= 8; i++ {
+		r, err := e.ctrl.SaveRule(ctx, "200", control.RuleInput{
+			Name:     fmt.Sprintf("规则-%02d", i),
+			Items:    []string{engine.ItemTCPPing},
+			Backends: []string{"b1"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ruleIDs = append(ruleIDs, r.ID)
+	}
+
+	// /preset paginates beyond 6 rules (newest first: 08..03 on page 1, 02..01 on page 2).
+	e.send(200, "/preset")
+	p1 := e.api.cardAt(t, 200, 0)
+	findButton(t, p1, "☆ 规则-08")
+	findButton(t, p1, "下一页")
+	e.click(t, 200, p1, "下一页")
+	p2 := e.api.cardAt(t, 200, 0)
+	findButton(t, p2, "☆ 规则-01")
+	findButton(t, p2, "上一页")
+
+	// Standalone /rules supports inspect -> set default -> unset default -> delete.
+	e.send(200, "/rules")
+	rulesCard := e.api.cardAt(t, 200, 0)
+	e.click(t, 200, rulesCard, "规则-01")
+	detail := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(detail.Text, "规则详情 · 规则-01") {
+		t.Fatalf("rule detail = %q", detail.Text)
+	}
+	e.click(t, 200, detail, "设为默认")
+	detail = e.api.cardAt(t, 200, 0)
+	findButton(t, detail, "取消默认")
+	if prefs, _ := e.ctrl.GetUserPreferences(ctx, "200"); prefs.DefaultRuleID != ruleIDs[0] {
+		t.Fatalf("default rule not set: %+v", prefs)
+	}
+	e.click(t, 200, detail, "取消默认")
+	detail = e.api.cardAt(t, 200, 0)
+	findButton(t, detail, "设为默认")
+	if prefs, _ := e.ctrl.GetUserPreferences(ctx, "200"); prefs.DefaultRuleID != "" {
+		t.Fatalf("default rule not unset: %+v", prefs)
+	}
+	e.click(t, 200, detail, "删除规则")
+	rulesAfter, _ := e.ctrl.Rules(ctx, "200")
+	if len(rulesAfter) != 7 {
+		t.Fatalf("rules after delete = %d, want 7", len(rulesAfter))
+	}
+}
+
+func TestPerBackendProgressLiveActivePageMediaGroupAnd2xThumbnails(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false, func(c *Config) { c.PageSize = 2 })
+	if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b2", Name: "香港节点", Kind: model.BackendLocal, State: model.BackendOffline,
+		Targets: []engine.Target{{Purpose: "latency", URL: "http://127.0.0.1:9"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	e.send(200, "/preview "+nativeYAML)
+	e.send(200, "/items latency.tcp")
+	e.send(200, "/backends b1,b2")
+	e.send(200, "/run")
+	taskID := e.tasks("200")[0].TaskID
+
+	// Initial progress card shows per-backend runs via StatusView.
+	prog := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(prog.Text, "本地") || !strings.Contains(prog.Text, "香港节点") {
+		t.Fatalf("progress card missing per-backend runs: %q", prog.Text)
+	}
+
+	// While running: select page 2 via 选页, then tapping 实时报告 respects active page 2.
+	e.click(t, 200, prog, "选页")
+	pagesCard := e.api.cardAt(t, 200, 0)
+	findButton(t, pagesCard, "第 1 页 (1–2)")
+	findButton(t, pagesCard, "第 2 页 (3–4)")
+	findButton(t, pagesCard, "发送全部页")
+	e.click(t, 200, pagesCard, "第 2 页 (3–4)")
+	if e.api.photoCount() != 1 || !strings.Contains(e.api.photo(0).Filename, "-2.png") {
+		t.Fatalf("expected page 2, got %+v", e.api.photos)
+	}
+	e.click(t, 200, prog, "实时报告")
+	if e.api.photoCount() != 2 || !strings.Contains(e.api.photo(1).Filename, "-2.png") {
+		t.Fatalf("live report did not respect active page 2: count=%d last=%s", e.api.photoCount(), e.api.photo(e.api.photoCount()-1).Filename)
+	}
+
+	// Complete task and verify per-backend states update on drain (b1 completed, b2 offline).
+	e.dispatch(taskID)
+	e.bot.drain(ctx)
+	done := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(done.Text, "本地 · 🟢 已完成") || !strings.Contains(done.Text, "香港节点 · 🔴 离线") {
+		t.Fatalf("terminal progress card missing per-backend states: %q", done.Text)
+	}
+
+	// "发送全部页" uses sendMediaGroup, and falls back to single-page sends when sendMediaGroup fails.
+	beforePhotos := e.api.photoCount()
+	e.click(t, 200, done, "获取报告")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "发送全部页")
+	e.api.mu.Lock()
+	mgCount := e.api.mediaGroups
+	e.api.mediaGroupFault = true
+	e.api.mediaGroupCode = 429
+	e.api.mu.Unlock()
+	if mgCount != 1 || e.api.photoCount() != beforePhotos+2 {
+		t.Fatalf("sendMediaGroup count=%d photos=%d (before=%d)", mgCount, e.api.photoCount(), beforePhotos)
+	}
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "发送全部页")
+	if e.api.photoCount() != beforePhotos+4 {
+		t.Fatalf("media group fallback did not deliver both pages: count=%d", e.api.photoCount())
+	}
+
+	// Report options pass user language (EN vs ZH).
+	optsEN, _, _, err := e.bot.reportOptions(ctx, "200", control.TaskResult{}, langEN)
+	if err != nil || optsEN.Lang != model.ReportLangEN {
+		t.Fatalf("EN reportOptions lang=%q err=%v", optsEN.Lang, err)
+	}
+
+	// 2x PNG > 6MP (2600x2600 = 6.76MP) still produces a crisp <=320px <=150KB JPEG thumbnail.
+	bigImg := image.NewRGBA(image.Rect(0, 0, 2600, 2600))
+	for y := 0; y < 2600; y += 50 {
+		for x := 0; x < 2600; x += 50 {
+			bigImg.SetRGBA(x, y, color.RGBA{R: 14, G: 116, B: 144, A: 255})
+		}
+	}
+	var pngBuf bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := enc.Encode(&pngBuf, bigImg); err != nil {
+		t.Fatal(err)
+	}
+	thumbBytes, err := buildReportThumbnail(pngBuf.Bytes())
+	if err != nil || len(thumbBytes) == 0 {
+		t.Fatalf("expected thumbnail for >6MP PNG: len=%d err=%v", len(thumbBytes), err)
+	}
+	if len(thumbBytes) > maxThumbnailBytes {
+		t.Fatalf("thumbnail size %d exceeds %d", len(thumbBytes), maxThumbnailBytes)
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(thumbBytes))
+	if err != nil || cfg.Width > 320 || cfg.Height > 320 || cfg.Width <= 0 || cfg.Height <= 0 {
+		t.Fatalf("invalid thumbnail dimensions %dx%d err=%v", cfg.Width, cfg.Height, err)
+	}
+}
+
+func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false, func(c *Config) { c.PageSize = 2; c.MiniAppName = "workbench" })
+	setupGroup(t, e)
+
+	// 1. Group personal quota denial keeps "改用本群额度" + "取消" fallback buttons.
+	// User 301 has no personal grant, only group access.
+	e.groupSend(t, 301, 61, "/test@TestBot")
+	scopeCard := e.api.cardAt(t, -10001, 61)
+	e.click(t, 301, scopeCard, "我的额度")
+	denied := e.api.cardAt(t, -10001, 61)
+	findButton(t, denied, "改用本群额度")
+	findButton(t, denied, "取消")
+	e.click(t, 301, denied, "改用本群额度")
+	fallback := e.api.cardAt(t, -10001, 61)
+	findButton(t, fallback, "私聊填写")
+
+	// 2. acceptGroupSource cleans up sensitive source messages even on 0-valid / parse failure.
+	badMsg := &Message{
+		From: &User{ID: 200}, Chat: Chat{ID: -10001, Type: "supergroup"}, ThreadID: 62, MessageID: 901,
+		Text:    "/test@TestBot",
+		ReplyTo: &Message{From: &User{ID: 200}, Chat: Chat{ID: -10001, Type: "supergroup"}, ThreadID: 62, MessageID: 900, Text: "socks5://127.0.0.1:1080#secret"},
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: badMsg}); err != nil {
+		t.Fatal(err)
+	}
+	e.click(t, 200, e.api.cardAt(t, -10001, 62), "本群额度")
+	e.bot.cleanGroupSources(ctx)
+	e.api.mu.Lock()
+	delCount := len(e.api.deleted)
+	e.api.mu.Unlock()
+	if delCount < 2 {
+		t.Fatalf("sensitive source messages not deleted on 0-valid failure: deleted=%d", delCount)
+	}
+
+	// 3. group-report on multi-page task sends page 1 AND pagination card to DM;
+	//    group-retest failure provides clickable DM & Mini App adjustment links.
+	group := Chat{ID: -10001, Type: "supergroup"}
+	if _, err := e.ctrl.AllocateGroup(ctx, "100", control.GroupAllocation{
+		ID: "-10001", Name: "测试群", Enabled: true, Backends: []string{"b1"},
+		Limits: control.GroupLimits{Tasks: 1, UploadBytes: -1, DownloadBytes: -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	okMsg := &Message{
+		From: &User{ID: 200}, Chat: group, ThreadID: 63, MessageID: 911,
+		Text:    "/test@TestBot #fast",
+		ReplyTo: &Message{From: &User{ID: 200}, Chat: group, ThreadID: 63, MessageID: 910, Text: nativeYAML},
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: okMsg}); err != nil {
+		t.Fatal(err)
+	}
+	e.click(t, 200, e.api.cardAt(t, -10001, 63), "本群额度")
+	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("group tasks = %+v err=%v", jobs, err)
+	}
+	e.dispatch(jobs[0].TaskID)
+	e.bot.drain(ctx)
+	topicDone := e.api.cardAt(t, -10001, 63)
+
+	// group-report sends page 1 + pagesCard to DM.
+	e.click(t, 200, topicDone, "私聊看原图")
+	dmCard := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(dmCard.Text, "报告 · 共 2 页") {
+		t.Fatalf("group-report multi-page DM missing pagination card: %q", dmCard.Text)
+	}
+	findButton(t, dmCard, "发送全部页")
+
+	// group-retest fails (Tasks limit = 1 already exhausted) -> posts clickable DM & Mini App buttons in topic.
+	e.click(t, 200, topicDone, "复测")
+	retestFallback := e.api.cardAt(t, -10001, 63)
+	dmBtn := findButton(t, retestFallback, "私聊调整")
+	if !strings.Contains(dmBtn.URL, "?start=launch_") {
+		t.Fatalf("group-retest DM link = %q", dmBtn.URL)
+	}
+	appBtn := findButton(t, retestFallback, "打开工作台")
+	if !strings.Contains(appBtn.URL, "?startapp=launch_") {
+		t.Fatalf("group-retest Mini App link = %q", appBtn.URL)
+	}
+
+	// 4. Private menu /invite description fixed, and /invite offers mode selection.
+	foundInviteMenu := false
+	for _, c := range privateMenu {
+		if c.Command == "invite" {
+			foundInviteMenu = true
+			if c.Description != "快捷提交" {
+				t.Fatalf("privateMenu /invite description = %q, want 快捷提交", c.Description)
+			}
+		}
+	}
+	if !foundInviteMenu {
+		t.Fatal("invite missing from privateMenu")
+	}
+	e.send(200, "/invite")
+	inviteModesCard := e.api.cardAt(t, 200, 0)
+	findButton(t, inviteModesCard, "🔵 连通性")
+	findButton(t, inviteModesCard, "🌈 全量")
+	e.click(t, 200, inviteModesCard, "🔵 连通性")
+	slot, _ := e.bot.activeKey(ctx, 200)
+	if !strings.HasPrefix(slot, "invite_check_") {
+		t.Fatalf("invite mode slot = %q, want invite_check_*", slot)
+	}
+	e.send(200, "/start")
+
+	// 5. Stray DM chitchat gives friendly guidance without resetting active draft or bumping version.
+	e.send(200, "/preview "+nativeYAML)
+	previewCard := e.api.cardAt(t, 200, 0)
+	chatReply := e.send(200, "你好")
+	if strings.Contains(chatReply, "未识别到可用节点") || !strings.Contains(chatReply, "订阅链接") {
+		t.Fatalf("chitchat reply = %q", chatReply)
+	}
+	// Original preview card buttons still work because session & version were NOT reset!
+	e.click(t, 200, previewCard, "检测项")
+	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "检测项 · 已选") {
+		t.Fatalf("chitchat broke active preview card: %q", c.Text)
+	}
+
+	// 6. R5 binding conflict errors show distinct localized messages.
+	acc1, err := e.ctrl.CreateAccount(ctx, "100", control.AccountInput{Username: "web1", Password: "password-1234", Grant: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch1, err := e.ctrl.BeginTelegramLink(ctx, acc1.ID, "500")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ctrl.ConfirmTelegramLink(ctx, "500", ch1.Code); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ctrl.FinishTelegramLink(ctx, acc1.ID, ch1.Code); err != nil {
+		t.Fatal(err)
+	}
+	// Verify localizeControlError produces distinct localized ZH and EN messages for all 3 R5 conflicts.
+	for _, tc := range []struct {
+		raw, zhSub, enSub string
+	}{
+		{"account already bound to Telegram", "目标网页账号已绑定", "target web account is already bound"},
+		{"telegram identity already bound to another account", "当前 Telegram 账号已绑定", "already bound to another web account"},
+		{"account roles conflict", "账号角色冲突", "roles conflict"},
+	} {
+		reqErr := &control.RequestError{Code: control.CodeConflict, Message: tc.raw}
+		if got := localizeControlError(langZH, reqErr); !strings.Contains(got, tc.zhSub) {
+			t.Fatalf("ZH %q => %q", tc.raw, got)
+		}
+		if got := localizeControlError(langEN, reqErr); !strings.Contains(got, tc.enSub) {
+			t.Fatalf("EN %q => %q", tc.raw, got)
+		}
+	}
+	// End-to-end /link with conflict returns localized reason (not generic invalid code).
+	acc2, err := e.ctrl.CreateAccount(ctx, "100", control.AccountInput{Username: "web2", Password: "password-5678", Grant: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch2, err := e.ctrl.BeginTelegramLink(ctx, acc2.ID, "501")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Bind acc2 to 502 behind the scenes before 501 confirms ch2, or insert a competing binding.
+	ch2b, err := e.ctrl.BeginTelegramLink(ctx, acc2.ID, "502")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ctrl.ConfirmTelegramLink(ctx, "502", ch2b.Code); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ctrl.FinishTelegramLink(ctx, acc2.ID, ch2b.Code); err != nil {
+		t.Fatal(err)
+	}
+	// Now 501 trying old ch2 gets expired/invalid localized message (not swallowed).
+	if reply := e.send(501, "/link "+ch2.Code); !strings.Contains(reply, "绑定码无效或已过期") {
+		t.Fatalf("/link expired reply = %q", reply)
+	}
+	// Simulate an active challenge whose target account was subsequently bound to verify /link shows R5 conflict.
+	acc3, err := e.ctrl.CreateAccount(ctx, "100", control.AccountInput{Username: "web3", Password: "password-9012", Grant: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch3, err := e.ctrl.BeginTelegramLink(ctx, acc3.ID, "503")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ctrl.TelegramDB().ExecContext(ctx, "INSERT INTO telegram_bindings VALUES(?,?)", "509", acc3.ID); err != nil {
+		t.Fatal(err)
+	}
+	if reply := e.send(503, "/link "+ch3.Code); !strings.Contains(reply, "目标网页账号已绑定") {
+		t.Fatalf("/link R5 conflict reply = %q", reply)
+	}
+}

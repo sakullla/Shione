@@ -36,3 +36,43 @@ func isSubscriptionURL(text string) bool {
 	}
 	return u.Host != ""
 }
+
+// looksLikeChitchat returns true for short conversational DM text that does not
+// resemble a subscription URL, share link, YAML/JSON config, or base64 payload,
+// so stray greetings can return friendly guidance without resetting session state.
+func looksLikeChitchat(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || strings.HasPrefix(trimmed, "/") {
+		return false
+	}
+	if len([]rune(trimmed)) > 80 {
+		return false
+	}
+	if strings.Count(trimmed, "\n") > 1 {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(lower, "://") {
+		return false
+	}
+	for _, marker := range []string{"proxies:", "outbounds", "server:", "port:", "cipher:", "uuid:", "password:", "{", "}"} {
+		if strings.Contains(lower, marker) {
+			return false
+		}
+	}
+	if !strings.ContainsAny(trimmed, " \t\r\n") && len(trimmed) >= 24 && isLikelyBase64(trimmed) {
+		return false
+	}
+	return true
+}
+
+func isLikelyBase64(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '-' || c == '_' || c == '=' {
+			continue
+		}
+		return false
+	}
+	return true
+}

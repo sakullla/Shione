@@ -201,7 +201,7 @@ func (b *Bot) buildDirectRequest(ctx context.Context, actor, groupID string, inp
 	if presetToken != "" {
 		resolved := resolvePresetToken(cat, presetToken)
 		if !resolved.Found {
-			return control.SubmitRequest{}, cat, errors.New(trf(l, "❓ 未找到方案：%s · 发送 /preset 查看可用方案", presetToken))
+			return control.SubmitRequest{}, cat, errors.New(trf(l, "❓ 未找到方案：%s · 发送 /preset 查看可用方案", esc(presetToken)))
 		}
 		if resolved.Kind == "quick" {
 			req.Items = append([]string(nil), resolved.Quick.Items...)
@@ -380,13 +380,14 @@ func (b *Bot) directLaunchWithSession(ctx context.Context, sess *session) error 
 	}
 	params := sess.Params
 	req := control.SubmitRequest{
-		Direct:   true,
-		GroupID:  sess.GroupID,
-		Input:    *sess.Input,
-		Filter:   sess.Filter,
-		Items:    effectiveItems(sess),
-		Backends: append([]string(nil), sess.Backends...),
-		Params:   &params,
+		Direct:       true,
+		GroupID:      sess.GroupID,
+		Input:        *sess.Input,
+		Filter:       sess.Filter,
+		Items:        effectiveItems(sess),
+		Backends:     append([]string(nil), sess.Backends...),
+		Params:       &params,
+		PerNodeLimit: sess.PerNodeLimit,
 	}
 	if !sess.ItemsKnown && len(req.Items) == 0 {
 		req.Items = nil
@@ -396,7 +397,7 @@ func (b *Bot) directLaunchWithSession(ctx context.Context, sess *session) error 
 
 func (b *Bot) submitDirectSession(ctx context.Context, sess *session, req control.SubmitRequest) error {
 	if err := b.ensureLaunch(ctx, sess); err != nil {
-		return b.reply(ctx, sess.ChatID, err.Error())
+		return b.reply(ctx, sess.ChatID, esc(err.Error()))
 	}
 	req.ContinuationID = sess.Launch
 
@@ -421,13 +422,17 @@ func (b *Bot) submitDirectSession(ctx context.Context, sess *session, req contro
 	d := delivery{Task: status.TaskID, Chat: sess.ChatID, Kind: kind}
 	var anchor int64
 	_ = b.db.QueryRowContext(ctx, "SELECT card FROM tg_delivery WHERE task=? AND chat=? AND kind=?", d.Task, d.Chat, kind).Scan(&anchor)
+	sv := control.TaskStatusView{TaskStatus: status}
+	if full, svErr := b.ctrl.StatusView(ctx, sess.Actor, status.TaskID); svErr == nil {
+		sv = full
+	}
 	if anchor > 0 {
 		res, keyErr := b.keys(ctx, sess, b.taskChoices(ctx, status.TaskID, status.State.Terminal(), true))
 		if keyErr != nil {
 			b.deliveryMu.Unlock()
 			return keyErr
 		}
-		body := liveStatus(sess.lang, status, b.now())
+		body := liveStatusView(sess.lang, sv, b.now())
 		editErr := b.edit(ctx, d.Chat, anchor, body, res)
 		if editErr == nil {
 			editErr = b.setCard(ctx, d, anchor, body)
@@ -445,7 +450,7 @@ func (b *Bot) submitDirectSession(ctx context.Context, sess *session, req contro
 	if keyErr != nil {
 		return keyErr
 	}
-	_, sendErr := b.show(ctx, sess, liveStatus(sess.lang, status, b.now()), res)
+	_, sendErr := b.show(ctx, sess, liveStatusView(sess.lang, sv, b.now()), res)
 	return sendErr
 }
 
@@ -486,7 +491,7 @@ func (b *Bot) handleDirectLaunchFailure(ctx context.Context, sess *session, err 
 				}
 			}
 			if len(names) > 0 {
-				text = trf(l, "🔴 所选后端离线：%s\n请切换在线后端后重试。", listJoin(l, names))
+				text = trf(l, "🔴 所选后端离线：%s\n请切换在线后端后重试。", esc(listJoin(l, names)))
 			}
 		}
 		if hasDiag && len(diag.Backends) > 0 {
@@ -511,7 +516,7 @@ func (b *Bot) handleDirectLaunchFailure(ctx context.Context, sess *session, err 
 		}
 		text := tr(l, "⚠️ 部分检测项在当前后端不可用")
 		if len(labels) > 0 {
-			text = trf(l, "⚠️ 以下检测项在当前后端不可用：%s", listPreview(l, labels, 4))
+			text = trf(l, "⚠️ 以下检测项在当前后端不可用：%s", esc(listPreview(l, labels, 4)))
 		}
 		return b.card(ctx, sess, text,
 			[]choice{{"剔除不可用项并开测", "fix-drop-unavailable", ""}},
@@ -572,7 +577,7 @@ func (b *Bot) handlePreset(ctx context.Context, sess *session, args string) erro
 	}
 	trimmed := strings.TrimSpace(args)
 	if trimmed == "" {
-		return b.presetCard(ctx, sess)
+		return b.presetCard(ctx, sess, 0)
 	}
 	if strings.EqualFold(trimmed, "clear") || strings.EqualFold(trimmed, "reset") {
 		if sess.GroupID == "" {
@@ -584,7 +589,7 @@ func (b *Bot) handlePreset(ctx context.Context, sess *session, args string) erro
 			}
 		}
 		sess.Items, sess.ItemsKnown = nil, false
-		return b.presetCard(ctx, sess)
+		return b.presetCard(ctx, sess, 0)
 	}
 	cat, err := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, catalogBackends(sess))
 	if err != nil {
@@ -592,18 +597,18 @@ func (b *Bot) handlePreset(ctx context.Context, sess *session, args string) erro
 	}
 	resolved := resolvePresetToken(cat, strings.TrimPrefix(trimmed, "#"))
 	if !resolved.Found {
-		return b.reply(ctx, sess.ChatID, trf(sess.lang, "❓ 未找到方案：%s · 发送 /preset 查看可用方案", trimmed))
+		return b.reply(ctx, sess.ChatID, trf(sess.lang, "❓ 未找到方案：%s · 发送 /preset 查看可用方案", esc(trimmed)))
 	}
 	if resolved.Kind == "quick" {
 		if err := b.applyQuickPreset(ctx, sess, resolved.Quick); err != nil {
 			return b.replyControlError(ctx, sess.ChatID, err)
 		}
-		return b.presetCard(ctx, sess)
+		return b.presetCard(ctx, sess, 0)
 	}
 	if err := b.applyDefaultRule(ctx, sess, resolved.Rule); err != nil {
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
-	return b.presetCard(ctx, sess)
+	return b.presetCard(ctx, sess, 0)
 }
 
 func (b *Bot) applyQuickPreset(ctx context.Context, sess *session, qp control.QuickPreset) error {
@@ -648,7 +653,9 @@ func (b *Bot) applyDefaultRule(ctx context.Context, sess *session, rule control.
 	})
 }
 
-func (b *Bot) presetCard(ctx context.Context, sess *session) error {
+const presetRulesPerPage = 6
+
+func (b *Bot) presetCard(ctx context.Context, sess *session, offset int) error {
 	sess.ItemsModified = false
 	sess.BackendsModified = false
 	cat, err := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, catalogBackends(sess))
@@ -675,11 +682,11 @@ func (b *Bot) presetCard(ctx context.Context, sess *session) error {
 	if len(quickRow) > 0 {
 		rows = append(rows, quickRow)
 	}
+	if offset < 0 || offset >= len(cat.Rules) {
+		offset = 0
+	}
 	var ruleRow []choice
-	for i, r := range cat.Rules {
-		if i >= 6 {
-			break
-		}
+	for _, r := range cat.Rules[offset:min(len(cat.Rules), offset+presetRulesPerPage)] {
 		mark := "☆ "
 		if prefs.DefaultRuleID == r.ID {
 			mark = "★ "
@@ -693,7 +700,17 @@ func (b *Bot) presetCard(ctx context.Context, sess *session) error {
 	if len(ruleRow) > 0 {
 		rows = append(rows, ruleRow)
 	}
-	nav := []choice{{"检测项", "items", ""}, {"节点筛选", "draft-options", ""}}
+	var ruleNav []choice
+	if offset > 0 {
+		ruleNav = append(ruleNav, choice{"上一页", "presets", strconv.Itoa(max(0, offset-presetRulesPerPage))})
+	}
+	if offset+presetRulesPerPage < len(cat.Rules) {
+		ruleNav = append(ruleNav, choice{"下一页", "presets", strconv.Itoa(offset + presetRulesPerPage)})
+	}
+	if len(ruleNav) > 0 {
+		rows = append(rows, ruleNav)
+	}
+	nav := []choice{{"检测项", "items", ""}, {"节点筛选", "draft-options", ""}, {"执行参数", "params", ""}}
 	rows = append(rows, nav)
 	if hasActiveDraft(sess) {
 		backCmd := "current-preview"
@@ -705,6 +722,12 @@ func (b *Bot) presetCard(ctx context.Context, sess *session) error {
 		rows = append(rows, []choice{{"主页", "home", ""}})
 	}
 	return b.card(ctx, sess, formatPresetCard(l, cat), rows...)
+}
+
+var commonHideColumns = []string{
+	"protocol", "entry", "exit",
+	"latency.tcp", "latency.http", "latency.loss",
+	"bandwidth.download", "bandwidth.upload",
 }
 
 func (b *Bot) handleStyle(ctx context.Context, sess *session, args string) error {
@@ -752,22 +775,54 @@ func (b *Bot) handleStyle(ctx context.Context, sess *session, args string) error
 			title = ""
 		}
 		mutate = func(rp *model.ReportPreferences) { rp.Title = title }
+	case "brand":
+		brand := rest
+		if strings.EqualFold(brand, "clear") || brand == "-" {
+			brand = ""
+		}
+		mutate = func(rp *model.ReportPreferences) { rp.Brand = brand }
 	case "footer":
 		footer := rest
 		if strings.EqualFold(footer, "clear") || footer == "-" {
 			footer = ""
 		}
 		mutate = func(rp *model.ReportPreferences) { rp.Footer = footer }
+	case "hide", "hide_columns":
+		if rest == "" {
+			return b.styleHideCard(ctx, sess)
+		}
+		switch strings.ToLower(rest) {
+		case "none", "all", "show":
+			mutate = func(rp *model.ReportPreferences) { rp.HideColumns = []string{} }
+		case "clear", "reset", "-":
+			mutate = func(rp *model.ReportPreferences) { rp.HideColumns = nil }
+		default:
+			cols := parseList(strings.Fields(rest))
+			mutate = func(rp *model.ReportPreferences) { rp.HideColumns = cols }
+		}
+	case "page", "page_size":
+		if rest == "" {
+			return b.stylePageCard(ctx, sess)
+		}
+		if strings.EqualFold(rest, "auto") || strings.EqualFold(rest, "clear") || rest == "0" {
+			mutate = func(rp *model.ReportPreferences) { rp.PageSize = 0 }
+		} else {
+			n, err := strconv.Atoi(rest)
+			if err != nil || n < 0 || n > 500 {
+				return b.reply(ctx, sess.ChatID, "❌ 每页节点数须为 0–500（0 为自动）")
+			}
+			mutate = func(rp *model.ReportPreferences) { rp.PageSize = n }
+		}
 	case "reset", "clear":
 		mutate = func(rp *model.ReportPreferences) { *rp = model.ReportPreferences{} }
 	default:
-		return b.reply(ctx, sess.ChatID, "用法：/style light|dark|2x|1x|sort <方式>|mask on|off|reset")
+		return b.reply(ctx, sess.ChatID, "用法：/style light|dark|2x|1x|sort [方式]|mask on|off|page [数]|hide [列]|brand [名]|title [文本]|footer [文本]|reset")
 	}
 
 	if err := b.updateUserPrefs(ctx, sess.Actor, func(p *control.UserPreferences) {
 		mutate(&p.ReportPrefs)
 	}); err != nil {
-		return b.reply(ctx, sess.ChatID, trf(l, "❌ 样式设置无效：%s", err.Error()))
+		return b.reply(ctx, sess.ChatID, trf(l, "❌ 样式设置无效：%s", esc(err.Error())))
 	}
 	return b.styleCard(ctx, sess)
 }
@@ -803,14 +858,24 @@ func (b *Bot) styleCard(ctx context.Context, sess *session) error {
 			{mark(eff.Scale == 1, "1x 标准"), "style-scale", "1"},
 		},
 		{
+			{mark(eff.SortBy == "" || eff.SortBy == model.SortOriginal, "按原顺序"), "style-sort", model.SortOriginal},
+			{mark(eff.SortBy == model.SortName, "按名称"), "style-sort", model.SortName},
 			{mark(eff.SortBy == model.SortLatencyAsc, "延迟升序"), "style-sort", model.SortLatencyAsc},
+		},
+		{
 			{mark(eff.SortBy == model.SortDownloadDesc, "下载降序"), "style-sort", model.SortDownloadDesc},
+			{mark(eff.SortBy == model.SortUploadDesc, "上传降序"), "style-sort", model.SortUploadDesc},
 			{mark(eff.SortBy == model.SortUnlocksDesc, "解锁数降序"), "style-sort", model.SortUnlocksDesc},
 		},
 		{
-			{mark(eff.SortBy == "" || eff.SortBy == model.SortOriginal, "按原顺序"), "style-sort", model.SortOriginal},
-			{mark(eff.SortBy == model.SortName, "按名称"), "style-sort", model.SortName},
 			{maskLabel, "style-mask", "toggle"},
+			{"隐藏列", "style-hide", ""},
+			{"每页节点", "style-page", ""},
+		},
+		{
+			{"标题", "style-title", ""},
+			{"品牌", "style-brand", ""},
+			{"页脚", "style-footer", ""},
 		},
 	}
 	nav := []choice{{"恢复默认", "style-reset", ""}}
@@ -821,6 +886,82 @@ func (b *Bot) styleCard(ctx context.Context, sess *session) error {
 	}
 	rows = append(rows, nav)
 	return b.card(ctx, sess, formatStyleCard(l, eff), rows...)
+}
+
+func (b *Bot) styleHideCard(ctx context.Context, sess *session) error {
+	l := sess.lang
+	prefs, err := b.ctrl.GetUserPreferences(ctx, sess.Actor)
+	if err != nil {
+		return b.replyControlError(ctx, sess.ChatID, err)
+	}
+	defaults, err := b.ctrl.LoadStoredReportDefaults(ctx)
+	if err != nil {
+		return b.replyControlError(ctx, sess.ChatID, err)
+	}
+	eff := effectiveReportPrefs(prefs.ReportPrefs, defaults)
+	var rows [][]choice
+	var row []choice
+	for _, col := range commonHideColumns {
+		mark := "○ "
+		if slices.Contains(eff.HideColumns, col) {
+			mark = "✓ "
+		}
+		row = append(row, choice{mark + hideColumnLabel(l, col), "style-hide-toggle", col})
+		if len(row) == 2 {
+			rows, row = append(rows, row), nil
+		}
+	}
+	if len(row) > 0 {
+		rows = append(rows, row)
+	}
+	rows = append(rows, []choice{{"全部显示", "style-hide-clear", ""}, {"返回样式", "style", ""}})
+	cur := tr(l, "无")
+	if len(eff.HideColumns) > 0 {
+		labels := make([]string, len(eff.HideColumns))
+		for i, col := range eff.HideColumns {
+			labels[i] = esc(hideColumnLabel(l, col))
+		}
+		cur = listJoin(l, labels)
+	}
+	text := hb(tr(l, "隐藏列")) + "\n" + fact(l, "已隐藏", cur) + "\n" + tr(l, "勾选的列不会出现在 PNG 报告中。")
+	return b.card(ctx, sess, text, rows...)
+}
+
+func (b *Bot) stylePageCard(ctx context.Context, sess *session) error {
+	l := sess.lang
+	prefs, err := b.ctrl.GetUserPreferences(ctx, sess.Actor)
+	if err != nil {
+		return b.replyControlError(ctx, sess.ChatID, err)
+	}
+	defaults, err := b.ctrl.LoadStoredReportDefaults(ctx)
+	if err != nil {
+		return b.replyControlError(ctx, sess.ChatID, err)
+	}
+	eff := effectiveReportPrefs(prefs.ReportPrefs, defaults)
+	mark := func(active bool, label string) string {
+		if active {
+			return "✓ " + label
+		}
+		return "○ " + label
+	}
+	rows := [][]choice{
+		{
+			{mark(eff.PageSize == 0, tr(l, "自动")), "style-set-page", "0"},
+			{mark(eff.PageSize == 15, "15"), "style-set-page", "15"},
+			{mark(eff.PageSize == 25, "25"), "style-set-page", "25"},
+		},
+		{
+			{mark(eff.PageSize == 50, "50"), "style-set-page", "50"},
+			{mark(eff.PageSize == 100, "100"), "style-set-page", "100"},
+			{"返回样式", "style", ""},
+		},
+	}
+	cur := tr(l, "自动")
+	if eff.PageSize > 0 {
+		cur = trf(l, "%d 个/页", eff.PageSize)
+	}
+	text := hb(tr(l, "每页节点")) + "\n" + fact(l, "当前", cur) + "\n" + trf(l, "也可发送 %s 自定义（0–500）。", hcode("/style page 30"))
+	return b.card(ctx, sess, text, rows...)
 }
 
 func (b *Bot) ensureOffered(ctx context.Context, s *session) error {

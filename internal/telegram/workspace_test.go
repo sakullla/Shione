@@ -256,7 +256,7 @@ func TestUncertainPageRemainsManualAfterRestart(t *testing.T) {
 		t.Fatalf("automatic replay or missing status: %v", e.api.photoCount())
 	}
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "获取报告")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "第 2 页")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "第 2 页 (2–2)")
 	if e.api.photoCount() != 2 || !strings.Contains(e.api.photo(1).Filename, "-2.png") {
 		t.Fatal("manual page selection did not deliver the requested page")
 	}
@@ -290,7 +290,7 @@ func TestPollingRecoversAfterTransientFailure(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	cancel()
-	if err := <-done; err != nil || e.bot.Offset() != 13 || !strings.Contains(e.api.allMessages(), "用户 ID：200") {
+	if err := <-done; err != nil || e.bot.Offset() != 13 || !strings.Contains(e.api.allMessages(), "用户 ID：<code>200</code>") {
 		t.Fatalf("restart-free recovery offset=%d error=%v", e.bot.Offset(), err)
 	}
 }

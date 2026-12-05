@@ -20,7 +20,7 @@ func TestPrivateDirectLaunchAndTwoXHiDPIDelivery(t *testing.T) {
 
 	// Sending YAML directly launches in 1 step with a live progress card (no preview detour).
 	reply := e.send(200, nativeYAML)
-	if !strings.HasPrefix(reply, "⏳ 排队中 · 0%") {
+	if !strings.HasPrefix(reply, "<b>⏳ 排队中 · 0%</b>") {
 		t.Fatalf("direct launch reply = %q", reply)
 	}
 	jobs := e.tasks("200")
@@ -60,7 +60,7 @@ func TestPrivateDirectLaunchAndTwoXHiDPIDelivery(t *testing.T) {
 
 	// /test #fast launches directly with the fast quick preset.
 	fastReply := e.send(200, "/test #fast "+nativeYAML)
-	if !strings.HasPrefix(fastReply, "⏳ 排队中") {
+	if !strings.HasPrefix(fastReply, "<b>⏳ 排队中") {
 		t.Fatalf("/test #fast reply = %q", fastReply)
 	}
 	jobs = e.tasks("200")
@@ -86,7 +86,7 @@ func TestPrivateDirectLaunchAndTwoXHiDPIDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	ruleReply := e.send(200, "/test #"+rule.Name+" "+nativeYAML)
-	if !strings.HasPrefix(ruleReply, "⏳ 排队中") {
+	if !strings.HasPrefix(ruleReply, "<b>⏳ 排队中") {
 		t.Fatalf("/test #rule reply = %q", ruleReply)
 	}
 	jobs = e.tasks("200")
@@ -131,7 +131,7 @@ func TestDirectLaunchRepairCardsAndOneTapFixes(t *testing.T) {
 			t.Fatalf("fix button style = %q, want success", btn.Style)
 		}
 		e.click(t, 200, card, "剔除不可用项并开测")
-		if got := e.api.cardAt(t, 200, 0).Text; !strings.HasPrefix(got, "⏳ 排队中") {
+		if got := e.api.cardAt(t, 200, 0).Text; !strings.HasPrefix(got, "<b>⏳ 排队中") {
 			t.Fatalf("after 1-tap fix = %q", got)
 		}
 		jobs := e.tasks("200")
@@ -197,7 +197,7 @@ func TestDirectLaunchRepairCardsAndOneTapFixes(t *testing.T) {
 			t.Fatal("over-concurrency launch created a task")
 		}
 		e.click(t, 200, e.api.cardAt(t, 200, 0), "恢复默认参数并开测")
-		if got := e.api.cardAt(t, 200, 0).Text; !strings.HasPrefix(got, "⏳ 排队中") {
+		if got := e.api.cardAt(t, 200, 0).Text; !strings.HasPrefix(got, "<b>⏳ 排队中") {
 			t.Fatalf("after param reset = %q", got)
 		}
 		if len(e.tasks("200")) != 1 {
@@ -459,7 +459,7 @@ func TestGroupTopicDirectLaunchRefreshRetestAndSmartPagination(t *testing.T) {
 
 	// Launched directly in 1 step: topic card is already showing live progress (no DM confirmation link!).
 	topicCard := e.api.cardAt(t, -10001, 91)
-	if !strings.HasPrefix(topicCard.Text, "⏳ 排队中") {
+	if !strings.HasPrefix(topicCard.Text, "<b>⏳ 排队中") {
 		t.Fatalf("expected immediate group progress card, got %q", topicCard.Text)
 	}
 	if strings.Contains(topicCard.Text, "US Node") {
@@ -488,7 +488,7 @@ func TestGroupTopicDirectLaunchRefreshRetestAndSmartPagination(t *testing.T) {
 	e.bot.drain(ctx)
 
 	doneCard := e.api.cardAt(t, -10001, 91)
-	if !strings.HasPrefix(doneCard.Text, "✅ 已完成") {
+	if !strings.HasPrefix(doneCard.Text, "<b>✅ 已完成") {
 		t.Fatalf("terminal topic card = %q", doneCard.Text)
 	}
 	findButton(t, doneCard, "私聊看原图")
@@ -531,7 +531,7 @@ func TestGroupTopicDirectLaunchRefreshRetestAndSmartPagination(t *testing.T) {
 	if !strings.Contains(pTopicCard.Text, "已用个人额度开始测试") || strings.Contains(pTopicCard.Text, "US Node") {
 		t.Fatalf("personal-in-group topic card = %q", pTopicCard.Text)
 	}
-	if dmCard := e.api.cardAt(t, 200, 0); !strings.HasPrefix(dmCard.Text, "⏳ 排队中") {
+	if dmCard := e.api.cardAt(t, 200, 0); !strings.HasPrefix(dmCard.Text, "<b>⏳ 排队中") {
 		t.Fatalf("DM progress card = %q", dmCard.Text)
 	}
 
@@ -973,7 +973,7 @@ func TestPostDirectLaunchHydratesWebPreferencesWithoutFresh(t *testing.T) {
 
 	// Complete a normal 1-step direct launch (leaves sess.Input != nil && sess.TaskID != "").
 	reply := e.send(200, nativeYAML)
-	if !strings.HasPrefix(reply, "⏳ 排队中") {
+	if !strings.HasPrefix(reply, "<b>⏳ 排队中") {
 		t.Fatalf("direct launch reply = %q", reply)
 	}
 	taskID := e.tasks("200")[0].TaskID
@@ -1074,7 +1074,7 @@ func TestOneOffRuleDirectLaunchDoesNotPollutePersonalPrefsOnPartialUpdate(t *tes
 
 	// Run one-off /test #临时规则 <YAML>.
 	reply := e.send(200, "/test #临时规则 "+nativeYAML)
-	if !strings.HasPrefix(reply, "⏳ 排队中") {
+	if !strings.HasPrefix(reply, "<b>⏳ 排队中") {
 		t.Fatalf("one-off rule launch reply = %q", reply)
 	}
 	if got := len(e.result(e.tasks("200")[0].TaskID).NodeOrder); got != 3 {
@@ -1103,7 +1103,7 @@ func TestPostSubmitPreviewLifecycleAndNoCodeConflict(t *testing.T) {
 
 	// Part A: Direct launch -> /start has no "继续草稿" -> /preview (no args)
 	// creates a live editable draft whose 检测项/后端/更多/筛选节点 all stay in preview.
-	if reply := e.send(200, nativeYAML); !strings.HasPrefix(reply, "⏳ 排队中") {
+	if reply := e.send(200, nativeYAML); !strings.HasPrefix(reply, "<b>⏳ 排队中") {
 		t.Fatalf("direct launch reply = %q", reply)
 	}
 	e.send(200, "/start")
@@ -1149,7 +1149,7 @@ func TestPostSubmitPreviewLifecycleAndNoCodeConflict(t *testing.T) {
 
 	// Confirm the draft -> Part B: post-confirm commands must never hit CodeConflict.
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "开始测试")
-	if c := e.api.cardAt(t, 200, 0); !strings.HasPrefix(c.Text, "⏳ 排队中") {
+	if c := e.api.cardAt(t, 200, 0); !strings.HasPrefix(c.Text, "<b>⏳ 排队中") {
 		t.Fatalf("confirm reply = %q", c.Text)
 	}
 
@@ -1205,7 +1205,7 @@ func TestStandaloneItemsRefreshesCustomProbesAndProtectsLastBackends(t *testing.
 	}
 
 	// Run one-off rule (leaves sess.Backends=["b2"], sess.Offered without custom probes).
-	if reply := e.send(200, "/test #备用测速 "+nativeYAML); !strings.HasPrefix(reply, "⏳ 排队中") {
+	if reply := e.send(200, "/test #备用测速 "+nativeYAML); !strings.HasPrefix(reply, "<b>⏳ 排队中") {
 		t.Fatalf("one-off rule launch = %q", reply)
 	}
 
@@ -1229,14 +1229,13 @@ func TestStandaloneItemsRefreshesCustomProbesAndProtectsLastBackends(t *testing.
 		t.Fatal(err)
 	}
 
-	// Without tapping "新测试", /items must show FreshProbe and hydrate Web's LastItems.
+	// Without tapping "新测试", bare /items opens interactive card showing FreshProbe and hydrating Web's LastItems.
 	itemsText := e.send(200, "/items")
-	if !strings.Contains(itemsText, "FreshProbe") {
-		t.Fatalf("/items did not reload newly added custom probe:\n%s", itemsText)
+	if !strings.Contains(itemsText, "已选 2/6") || !strings.Contains(itemsText, "🧩 自定义服务") {
+		t.Fatalf("/items did not reload newly added custom probe and hydrate Web LastItems:\n%s", itemsText)
 	}
-	if !strings.Contains(itemsText, "✅ TCP 延迟") || !strings.Contains(itemsText, "✅ HTTP 时延") || strings.Contains(itemsText, "✅ 下载速度") {
-		t.Fatalf("/items did not hydrate Web LastItems:\n%s", itemsText)
-	}
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🧩 自定义服务 0/1")
+	findButton(t, e.api.cardAt(t, 200, 0), "○ FreshProbe")
 
 	// Without tapping "新测试", /preset -> 检测项 must show FreshProbe, allow
 	// toggling it, and preserve LastBackends=["b1"] on 完成.
@@ -1302,7 +1301,7 @@ func TestStandalonePresetAndParamsUsePreferredBackendAfterOneOffRule(t *testing.
 	}
 
 	// Run a one-off rule on reduced-target backend b2.
-	if reply := e.send(200, "/test #精简规则 "+nativeYAML); !strings.HasPrefix(reply, "⏳ 排队中") {
+	if reply := e.send(200, "/test #精简规则 "+nativeYAML); !strings.HasPrefix(reply, "<b>⏳ 排队中") {
 		t.Fatalf("one-off rule launch = %q", reply)
 	}
 
@@ -1368,7 +1367,7 @@ func TestStylePreservesHideColumnsNilVsEmptySlice(t *testing.T) {
 	if prefs.ReportPrefs.HideColumns != nil {
 		t.Fatalf("HideColumns = %#v, want nil (inherit)", prefs.ReportPrefs.HideColumns)
 	}
-	opts, _, _, err := e.bot.reportOptions(ctx, "200", control.TaskResult{})
+	opts, _, _, err := e.bot.reportOptions(ctx, "200", control.TaskResult{}, langZH)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1391,7 +1390,7 @@ func TestStylePreservesHideColumnsNilVsEmptySlice(t *testing.T) {
 	if prefs.ReportPrefs.HideColumns == nil || len(prefs.ReportPrefs.HideColumns) != 0 {
 		t.Fatalf("HideColumns after /style edits = %#v, want non-nil []string{}", prefs.ReportPrefs.HideColumns)
 	}
-	opts, _, _, err = e.bot.reportOptions(ctx, "200", control.TaskResult{})
+	opts, _, _, err = e.bot.reportOptions(ctx, "200", control.TaskResult{}, langZH)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1422,7 +1421,7 @@ func TestStylePreservesHideColumnsNilVsEmptySlice(t *testing.T) {
 	if prefs.ReportPrefs.HideColumns != nil {
 		t.Fatalf("HideColumns after /style reset = %#v, want nil", prefs.ReportPrefs.HideColumns)
 	}
-	opts, _, _, err = e.bot.reportOptions(ctx, "200", control.TaskResult{})
+	opts, _, _, err = e.bot.reportOptions(ctx, "200", control.TaskResult{}, langZH)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -88,11 +88,14 @@ type session struct {
 	Role        string
 	Input       *control.InputRequest
 	Filter      model.Filter
-	Items       []string
-	Backends    []string
-	Params      control.Params
-	TaskID      string
-	Offered     []model.TestItem
+	Items          []string
+	Backends       []string
+	Params         control.Params
+	PerNodeLimit   *model.PayloadBytes
+	TaskID         string
+	ActivePageTask string
+	ActivePage     int
+	Offered        []model.TestItem
 	// ItemsKnown reports that Items holds the user's explicit choice. When
 	// false, Items nil means "all available items" and the effective item set
 	// is resolved from Offered.
@@ -269,7 +272,7 @@ func (b *Bot) requireUser(ctx context.Context, sess *session) (bool, error) {
 	role, err := b.ctrl.Role(ctx, sess.Actor)
 	if err != nil {
 		if control.IsCode(err, control.CodeUnauthorized) {
-			return false, b.reply(ctx, sess.ChatID, trf(sess.lang, "🔒 未授权 · 账号未注册\nTelegram ID：%s · 管理员可执行 /grant %s", sess.Actor, sess.Actor))
+			return false, b.reply(ctx, sess.ChatID, trf(sess.lang, "🔒 未授权 · 账号未注册\nTelegram ID：%s · 管理员可执行 %s", hcode(sess.Actor), hcode("/grant "+sess.Actor)))
 		}
 		return false, err
 	}
@@ -279,7 +282,7 @@ func (b *Bot) requireUser(ctx context.Context, sess *session) (bool, error) {
 	}
 	if _, err := b.ctrl.ScopedBackends(ctx, sess.Actor, sess.GroupID); err != nil {
 		if control.IsCode(err, control.CodeForbidden) {
-			return false, b.reply(ctx, sess.ChatID, trf(sess.lang, "🔒 未授权 · 没有测试权限\nTelegram ID：%s", sess.Actor))
+			return false, b.reply(ctx, sess.ChatID, trf(sess.lang, "🔒 未授权 · 没有测试权限\nTelegram ID：%s", hcode(sess.Actor)))
 		}
 		return false, err
 	}
@@ -377,7 +380,7 @@ func (b *Bot) runPreview(ctx context.Context, sess *session) (control.Preview, e
 		draftID, revision = "", 0
 	}
 	pv, perr := b.ctrl.Preview(ctx, sess.Actor, control.PreviewRequest{
-		Input: *sess.Input, Filter: sess.Filter, Items: sess.Items, Backends: sess.Backends, GroupID: sess.GroupID, Params: &sess.Params, DraftID: draftID, Revision: revision, ContinuationID: sess.Launch,
+		Input: *sess.Input, Filter: sess.Filter, Items: sess.Items, Backends: sess.Backends, GroupID: sess.GroupID, Params: &sess.Params, PerNodeLimit: sess.PerNodeLimit, DraftID: draftID, Revision: revision, ContinuationID: sess.Launch,
 	})
 	return pv, perr
 }
@@ -507,9 +510,14 @@ func (b *Bot) handleCommand(ctx context.Context, sess *session, text string) err
 		sess.DraftID = ""
 		sess.Revision = 0
 		sess.LastPreview = control.Preview{}
-		sess.Filter, sess.Backends, sess.Params = model.Filter{}, nil, control.Params{}
+		sess.Filter, sess.Backends, sess.Params, sess.PerNodeLimit = model.Filter{}, nil, control.Params{}, nil
 		b.resetChoice(sess)
 		return b.reply(ctx, sess.ChatID, "🗑 已清除草稿")
+	case "usage":
+		if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
+			return err
+		}
+		return b.usageCard(ctx, sess)
 	case "filter":
 		return b.handleFilter(ctx, sess, args)
 	case "items":
@@ -556,7 +564,7 @@ func (b *Bot) handleCommand(ctx context.Context, sess *session, text string) err
 	case "script_disable":
 		return b.handleScriptToggle(ctx, sess, args, false)
 	default:
-		return b.reply(ctx, sess.ChatID, trf(sess.lang, "❓ 未知命令 /%s · /help 查看", cmd))
+		return b.reply(ctx, sess.ChatID, trf(sess.lang, "❓ 未知命令 %s · %s 查看", hcode("/"+cmd), hcode("/help")))
 	}
 }
 
@@ -624,7 +632,7 @@ func (b *Bot) handleFilter(ctx context.Context, sess *session, args string) erro
 		return b.reply(ctx, sess.ChatID, "用法：/filter include|exclude|regex|exclude_regex|proto|clear 条件")
 	}
 	if err := next.Validate(); err != nil {
-		return b.reply(ctx, sess.ChatID, trf(l, "❌ 筛选正则无效：%s", err.Error()))
+		return b.reply(ctx, sess.ChatID, trf(l, "❌ 筛选正则无效：%s", esc(err.Error())))
 	}
 	sess.Filter = next
 	if sess.GroupID == "" {
@@ -703,7 +711,7 @@ func (b *Bot) handleItems(ctx context.Context, sess *session, args string) error
 		syncItems()
 		return b.reply(ctx, sess.ChatID, "☑️ 已清空检测项")
 	case "":
-		return b.reply(ctx, sess.ChatID, formatItems(l, sess))
+		return b.itemsCategoryOverviewCard(ctx, sess)
 	}
 	tokens := parseList(fields)
 	var selected []string
@@ -711,11 +719,11 @@ func (b *Bot) handleItems(ctx context.Context, sess *session, args string) error
 	for _, token := range tokens {
 		id, err := resolveItem(sess.Offered, token)
 		if err != nil {
-			return b.reply(ctx, sess.ChatID, trf(l, "❓ 未知检测项：%s", token))
+			return b.reply(ctx, sess.ChatID, trf(l, "❓ 未知检测项：%s", esc(token)))
 		}
 		item, _ := offeredItem(sess.Offered, id)
 		if !item.Enabled {
-			return b.reply(ctx, sess.ChatID, trf(l, "⛔ %s 当前不可用", itemLabel(l, item)))
+			return b.reply(ctx, sess.ChatID, trf(l, "⛔ %s 当前不可用", esc(itemLabel(l, item))))
 		}
 		if !seen[id] {
 			seen[id] = true
@@ -727,7 +735,7 @@ func (b *Bot) handleItems(ctx context.Context, sess *session, args string) error
 	var names []string
 	for _, id := range selected {
 		item, _ := offeredItem(sess.Offered, id)
-		names = append(names, itemLabel(l, item))
+		names = append(names, esc(itemLabel(l, item)))
 	}
 	return b.reply(ctx, sess.ChatID, trf(l, "☑️ 已选 %d 项：%s", len(selected), listJoin(l, names)))
 }
@@ -743,7 +751,7 @@ func (b *Bot) handleBackends(ctx context.Context, sess *session, args string) er
 	}
 	fields := strings.Fields(args)
 	if len(fields) == 0 {
-		return b.reply(ctx, sess.ChatID, formatBackends(l, list))
+		return b.backendsCard(ctx, sess)
 	}
 	var selected []string
 	seen := map[string]bool{}
@@ -760,7 +768,7 @@ func (b *Bot) handleBackends(ctx context.Context, sess *session, args string) er
 			}
 		}
 		if id == "" {
-			return b.reply(ctx, sess.ChatID, trf(l, "❓ 未知后端：%s", token))
+			return b.reply(ctx, sess.ChatID, trf(l, "❓ 未知后端：%s", esc(token)))
 		}
 		if !seen[id] {
 			seen[id] = true
@@ -788,7 +796,7 @@ func (b *Bot) handleBackends(ctx context.Context, sess *session, args string) er
 	var labels []string
 	for _, b := range list {
 		if slices.Contains(selected, b.ID) {
-			labels = append(labels, b.Name)
+			labels = append(labels, esc(b.Name))
 		}
 	}
 	return b.reply(ctx, sess.ChatID, trf(l, "🖥 已选后端：%s", listJoin(l, labels))+note)
@@ -818,7 +826,7 @@ func (b *Bot) availabilityNote(ctx context.Context, sess *session) string {
 	var unavailable []string
 	for _, item := range sess.Offered {
 		if !item.Enabled {
-			unavailable = append(unavailable, itemLabel(sess.lang, item))
+			unavailable = append(unavailable, esc(itemLabel(sess.lang, item)))
 		}
 	}
 	if len(unavailable) == 0 {
@@ -865,11 +873,11 @@ func (b *Bot) handleStatus(ctx context.Context, sess *session, args string) erro
 	if taskID == "" {
 		return b.reply(ctx, sess.ChatID, errText)
 	}
-	status, err := b.ctrl.Status(ctx, sess.Actor, taskID)
+	view, err := b.ctrl.StatusView(ctx, sess.Actor, taskID)
 	if err != nil {
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
-	return b.taskView(ctx, sess, status)
+	return b.taskView(ctx, sess, view)
 }
 
 func (b *Bot) handleReport(ctx context.Context, sess *session, args string) error {
@@ -881,7 +889,10 @@ func (b *Bot) handleReport(ctx context.Context, sess *session, args string) erro
 		return b.reply(ctx, sess.ChatID, errText)
 	}
 	if parts := strings.Fields(args); len(parts) == 2 {
-		if err := b.sendSinglePage(ctx, sess, taskID, atoi(parts[1])); err != nil {
+		page := atoi(parts[1])
+		sess.ActivePageTask = taskID
+		sess.ActivePage = page
+		if err := b.sendSinglePage(ctx, sess, taskID, page); err != nil {
 			return b.replyControlError(ctx, sess.ChatID, err)
 		}
 		return nil
@@ -909,6 +920,9 @@ func (b *Bot) handleParams(ctx context.Context, sess *session, args string) erro
 	}
 	b.hydratePersonalPrefs(ctx, sess)
 	fields := strings.Fields(args)
+	if len(fields) == 0 {
+		return b.paramsCard(ctx, sess)
+	}
 	// The selected backends (or current preferred online backends in standalone
 	// sessions) decide the effective duration default and limit; the session's
 	// selection is left untouched.
@@ -923,31 +937,34 @@ func (b *Bot) handleParams(ctx context.Context, sess *session, args string) erro
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
 	maxConc, concOwner := b.maxConcurrencyFor(ctx, sess.Actor, sess.GroupID, targetBackends)
-	if len(fields) == 0 {
-		return b.reply(ctx, sess.ChatID, formatParams(sess.lang, sess.Params, speed.Combined, maxConc))
-	}
 	next := sess.Params
+	var nextLimit *model.PayloadBytes
+	if sess.PerNodeLimit != nil {
+		cp := *sess.PerNodeLimit
+		nextLimit = &cp
+	}
 	for _, field := range fields {
 		if strings.EqualFold(field, "reset") {
 			next = control.Params{}
+			nextLimit = nil
 			continue
 		}
 		key, value, ok := strings.Cut(field, "=")
 		if !ok {
-			return b.reply(ctx, sess.ChatID, "用法：/params concurrency=8 latency=5 download=10 upload=5 timeout=15 single=5 sort=latency_asc")
+			return b.reply(ctx, sess.ChatID, "用法：/params concurrency=8 latency=5 download=15 upload=15 timeout=90 single=5 limit_down=100 sort=latency_asc")
 		}
 		k := strings.ToLower(key)
 		if k == "sort" || k == "sort_by" {
 			v := strings.ToLower(strings.TrimSpace(value))
 			if !model.ValidSortBy(v) {
-				return b.reply(ctx, sess.ChatID, trf(sess.lang, "❌ 不支持的排序方式：%s", value))
+				return b.reply(ctx, sess.ChatID, trf(sess.lang, "❌ 不支持的排序方式：%s", esc(value)))
 			}
 			next.SortBy = v
 			continue
 		}
 		n, err := strconv.Atoi(value)
 		if err != nil || n < 0 {
-			return b.reply(ctx, sess.ChatID, trf(sess.lang, "❌ 参数须为非负整数：%s", field))
+			return b.reply(ctx, sess.ChatID, trf(sess.lang, "❌ 参数须为非负整数：%s", esc(field)))
 		}
 		switch k {
 		case "latency", "samples":
@@ -981,20 +998,30 @@ func (b *Bot) handleParams(ctx context.Context, sess *session, args string) erro
 			next.SingleTimeoutSeconds = n
 		case "script":
 			next.ScriptTimeoutSeconds = n
+		case "limit_down", "node_down":
+			if nextLimit == nil {
+				nextLimit = &model.PayloadBytes{}
+			}
+			nextLimit.DownloadBytes = int64(n) << 20
+		case "limit_up", "node_up":
+			if nextLimit == nil {
+				nextLimit = &model.PayloadBytes{}
+			}
+			nextLimit.UploadBytes = int64(n) << 20
 		case "reset":
 			next = control.Params{}
+			nextLimit = nil
 		default:
-			return b.reply(ctx, sess.ChatID, trf(sess.lang, "❓ 未知参数：%s", key))
+			return b.reply(ctx, sess.ChatID, trf(sess.lang, "❓ 未知参数：%s", esc(key)))
 		}
 	}
-	sess.Params = next
-	if sess.GroupID == "" {
-		saved := next
-		_ = b.updateUserPrefs(ctx, sess.Actor, func(p *control.UserPreferences) {
-			p.LastParams = saved
-		})
+	if nextLimit != nil && nextLimit.DownloadBytes == 0 && nextLimit.UploadBytes == 0 {
+		nextLimit = nil
 	}
-	return b.reply(ctx, sess.ChatID, formatParams(sess.lang, sess.Params, speed.Combined, maxConc))
+	sess.Params = next
+	sess.PerNodeLimit = nextLimit
+	b.persistSessionParams(ctx, sess)
+	return b.paramsCard(ctx, sess)
 }
 
 func (b *Bot) handleRules(ctx context.Context, sess *session) error {
@@ -1014,7 +1041,7 @@ func (b *Bot) handleRuleSave(ctx context.Context, sess *session, args string) er
 	}
 	backends, err := b.ensureBackends(ctx, sess)
 	if err != nil {
-		return b.reply(ctx, sess.ChatID, err.Error())
+		return b.reply(ctx, sess.ChatID, esc(err.Error()))
 	}
 	if err := b.ensureFresh(ctx, sess); err != nil {
 		return b.replyControlError(ctx, sess.ChatID, err)
@@ -1026,12 +1053,12 @@ func (b *Bot) handleRuleSave(ctx context.Context, sess *session, args string) er
 	params := sess.Params
 	rule, err := b.ctrl.SaveRule(ctx, sess.Actor, control.RuleInput{
 		GroupID: sess.GroupID, Name: name, Filter: sess.Filter, Items: items,
-		Backends: backends, Params: &params,
+		Backends: backends, Params: &params, PerNodeLimit: sess.PerNodeLimit,
 	})
 	if err != nil {
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
-	return b.reply(ctx, sess.ChatID, trf(sess.lang, "💾 已保存规则：%s", rule.Name))
+	return b.reply(ctx, sess.ChatID, trf(sess.lang, "💾 已保存规则：%s", esc(rule.Name)))
 }
 
 func (b *Bot) handleRuleRun(ctx context.Context, sess *session, args string) error {
@@ -1072,22 +1099,22 @@ func (b *Bot) handleGrant(ctx context.Context, sess *session, args string, grant
 		if err != nil {
 			return b.replyControlError(ctx, sess.ChatID, err)
 		}
-		return b.reply(ctx, sess.ChatID, trf(sess.lang, "✅ 已授权用户 %s · %s", user.ID, user.Role))
+		return b.reply(ctx, sess.ChatID, trf(sess.lang, "✅ 已授权用户 %s · %s", esc(user.ID), esc(user.Role)))
 	}
 	user, err := b.ctrl.Revoke(ctx, sess.Actor, userID)
 	if err != nil {
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
-	return b.reply(ctx, sess.ChatID, trf(sess.lang, "⏹ 已撤销用户 %s 的测试权限", user.ID))
+	return b.reply(ctx, sess.ChatID, trf(sess.lang, "⏹ 已撤销用户 %s 的测试权限", esc(user.ID)))
 }
 
 func (b *Bot) handleBackendAdd(ctx context.Context, sess *session, args string) error {
 	if ok, err := b.requireAdmin(ctx, sess); !ok || err != nil {
 		return err
 	}
-	fields := strings.Fields(args)
+	fields := splitArgs(args)
 	if len(fields) == 0 {
-		return b.reply(ctx, sess.ChatID, backendAddUsage)
+		return b.reply(ctx, sess.ChatID, esc(backendAddUsage))
 	}
 	input := control.BackendInput{ID: fields[0], Name: fields[0], Kind: model.BackendLocal}
 	var (
@@ -1112,16 +1139,16 @@ func (b *Bot) handleBackendAdd(ctx context.Context, sess *session, args string) 
 		}
 		target, ok, targetErr := parseTarget(key, value)
 		if !ok {
-			return b.reply(ctx, sess.ChatID, trf(sess.lang, "❓ 未知目标类型：%s", key))
+			return b.reply(ctx, sess.ChatID, trf(sess.lang, "❓ 未知目标类型：%s", esc(key)))
 		}
 		if targetErr != nil {
-			return b.reply(ctx, sess.ChatID, targetErr.Error())
+			return b.reply(ctx, sess.ChatID, esc(targetErr.Error()))
 		}
 		raw = append(raw, target)
 	}
 	input.Targets, err = buildTargets(raw)
 	if err != nil {
-		return b.reply(ctx, sess.ChatID, err.Error())
+		return b.reply(ctx, sess.ChatID, esc(err.Error()))
 	}
 	if len(positional) >= 1 {
 		input.Name = positional[0]
@@ -1145,7 +1172,7 @@ func (b *Bot) handleBackendAdd(ctx context.Context, sess *session, args string) 
 	if problems := engine.ValidateTargets(input.Targets); len(problems) > 0 {
 		details := make([]string, 0, len(problems))
 		for _, problem := range problems {
-			details = append(details, importer.Redact(problem.Error()))
+			details = append(details, esc(importer.Redact(problem.Error())))
 		}
 		return b.reply(ctx, sess.ChatID, trf(sess.lang, "❌ 目标配置无效：%s", strings.Join(details, "；")))
 	}
@@ -1154,7 +1181,7 @@ func (b *Bot) handleBackendAdd(ctx context.Context, sess *session, args string) 
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
 	msg := trf(sess.lang, "✅ 后端 %s 已注册：%s · %s · %s · 目标 %d",
-		backend.ID, backend.Name, backend.Kind, backend.State, len(backend.Targets))
+		hcode(backend.ID), esc(backend.Name), backend.Kind, backend.State, len(backend.Targets))
 	if sess.Input != nil && sess.TaskID == "" {
 		// Target availability decides which items are offered; refresh the
 		// selection screen so /items and /run use the new capability.
@@ -1336,13 +1363,13 @@ func (b *Bot) handleBackendState(ctx context.Context, sess *session, args string
 	switch state {
 	case model.BackendOnline, model.BackendOffline, model.BackendDegraded, model.BackendUnknown:
 	default:
-		return b.reply(ctx, sess.ChatID, trf(sess.lang, "❓ 未知后端状态：%s", fields[1]))
+		return b.reply(ctx, sess.ChatID, trf(sess.lang, "❓ 未知后端状态：%s", esc(fields[1])))
 	}
 	view, err := b.ctrl.Heartbeat(ctx, sess.Actor, fields[0], state, nil)
 	if err != nil {
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
-	return b.reply(ctx, sess.ChatID, trf(sess.lang, "%s 后端 %s 状态：%s", backendDot(view.State), view.ID, view.State))
+	return b.reply(ctx, sess.ChatID, trf(sess.lang, "%s 后端 %s 状态：%s", backendDot(view.State), esc(view.ID), view.State))
 }
 
 func (b *Bot) handleScripts(ctx context.Context, sess *session) error {
@@ -1356,13 +1383,13 @@ func (b *Bot) handleScripts(ctx context.Context, sess *session) error {
 	if len(scripts) == 0 {
 		return b.reply(ctx, sess.ChatID, "🧩 尚无检测脚本")
 	}
-	lines := []string{tr(sess.lang, "🧩 检测脚本")}
+	lines := []string{hb(tr(sess.lang, "🧩 检测脚本"))}
 	for _, script := range scripts {
 		dot := "⚪"
 		if script.Enabled {
 			dot = "🟢"
 		}
-		lines = append(lines, fmt.Sprintf("%s %s %s · v%s · %s", dot, script.ID, script.Name, script.Version, script.ItemID))
+		lines = append(lines, fmt.Sprintf("%s %s %s · v%s · %s", dot, hcode(script.ID), esc(script.Name), esc(script.Version), hcode(script.ItemID)))
 	}
 	return b.reply(ctx, sess.ChatID, strings.Join(lines, "\n"))
 }
@@ -1380,9 +1407,9 @@ func (b *Bot) handleScriptToggle(ctx context.Context, sess *session, args string
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
 	if script.Enabled {
-		return b.reply(ctx, sess.ChatID, trf(sess.lang, "🟢 脚本 %s 已启用", script.ID))
+		return b.reply(ctx, sess.ChatID, trf(sess.lang, "🟢 脚本 %s 已启用", esc(script.ID)))
 	}
-	return b.reply(ctx, sess.ChatID, trf(sess.lang, "⚪ 脚本 %s 已停用", script.ID))
+	return b.reply(ctx, sess.ChatID, trf(sess.lang, "⚪ 脚本 %s 已停用", esc(script.ID)))
 }
 
 // ---------------------------------------------------------------------------
@@ -1403,7 +1430,7 @@ func (b *Bot) sendResultReport(ctx context.Context, actor string, chatID int64, 
 		return b.reply(ctx, chatID, "📭 任务没有可渲染的节点")
 	}
 	l := b.langOf(ctx, chatID)
-	opts, size, total, err := b.reportOptions(ctx, actor, result)
+	opts, size, total, err := b.reportOptions(ctx, actor, result, l)
 	if err != nil {
 		return b.replyControlError(ctx, chatID, err)
 	}
@@ -1441,38 +1468,66 @@ func (b *Bot) reply(ctx context.Context, chatID int64, text string) error {
 	return err
 }
 
+func localizeControlError(l lang, reqErr *control.RequestError) string {
+	text := strings.TrimSpace(reqErr.Message)
+	lower := strings.ToLower(text)
+	quota, isQuota := reqErr.Details.(control.QuotaExceeded)
+	speed, isSpeed := reqErr.Details.(control.SpeedLimitExceeded)
+	conc, isConc := reqErr.Details.(control.ConcurrencyLimitExceeded)
+	var out string
+	switch {
+	case reqErr.Code == control.CodeQuotaExceeded && isQuota:
+		out = quotaExceededText(l, quota)
+	case reqErr.Code == control.CodeInvalid && isSpeed:
+		out = speedExceededText(l, speed)
+	case reqErr.Code == control.CodeInvalid && isConc:
+		out = concurrencyExceededText(l, conc)
+	case lower == "account already bound to telegram":
+		out = tr(l, "🔗 目标网页账号已绑定 Telegram，请先在网页端解绑后再试")
+	case lower == "telegram identity already bound to another account":
+		out = tr(l, "🔗 当前 Telegram 账号已绑定其他网页账号，请先解绑后再试")
+	case lower == "account roles conflict":
+		out = tr(l, "🚫 账号角色冲突，无法合并不同权限的账号")
+	case lower == "binding challenge expired or belongs to another user":
+		out = tr(l, "❌ 绑定码无效或已过期，请在网页重新发起")
+	case lower == "binding requires both confirmations":
+		out = tr(l, "❌ 绑定尚未完成双方确认，请在网页重新发起")
+	case lower == "independent account required":
+		out = tr(l, "🚫 仅独立网页账号支持发起绑定")
+	case lower == "insufficient remaining quota for this scope":
+		out = tr(l, "💳 额度不足，可减少节点或改做轻量检查")
+	case lower == "backend is outside group allocation":
+		out = tr(l, "🚫 所选后端不在本群可用范围内")
+	case lower == "no failed nodes to retest":
+		out = tr(l, "ℹ️ 原任务没有需要复测的失败节点")
+	case lower == "group report details are restricted":
+		out = tr(l, "🚫 本群策略限制查看详细报告")
+	case reqErr.Code == control.CodeBackendOffline:
+		out = tr(l, "🔴 当前没有可用的在线后端")
+	case reqErr.Code == control.CodeUnauthorized:
+		out = tr(l, "🔒 账号未授权或登录状态已失效")
+	case reqErr.Code == control.CodeNotFound:
+		out = tr(l, "🔍 记录已不可用 · /tasks 查看其他任务")
+	case reqErr.Code == control.CodeForbidden:
+		out = tr(l, "🚫 当前账号无权执行此操作")
+	case reqErr.Code == control.CodeConflict:
+		out = tr(l, "🔄 条件已变更，请打开最新预览")
+	case !strings.ContainsFunc(text, func(r rune) bool { return r >= '一' && r <= '鿿' }):
+		out = tr(l, "❌ 操作未完成，请重试")
+	default:
+		out = "❌ " + esc(tr(l, text))
+	}
+	if details, ok := reqErr.Details.([]string); ok && len(details) > 0 {
+		out += "\n" + listJoin(l, summarizeRestrictions(l, details))
+	}
+	return out
+}
+
 func (b *Bot) replyControlError(ctx context.Context, chatID int64, err error) error {
 	l := b.langOf(ctx, chatID)
 	var reqErr *control.RequestError
 	if errors.As(err, &reqErr) {
-		text := reqErr.Message
-		quota, isQuota := reqErr.Details.(control.QuotaExceeded)
-		speed, isSpeed := reqErr.Details.(control.SpeedLimitExceeded)
-		conc, isConc := reqErr.Details.(control.ConcurrencyLimitExceeded)
-		switch {
-		case reqErr.Code == control.CodeQuotaExceeded && isQuota:
-			text = quotaExceededText(l, quota)
-		case reqErr.Code == control.CodeInvalid && isSpeed:
-			text = speedExceededText(l, speed)
-		case reqErr.Code == control.CodeInvalid && isConc:
-			text = concurrencyExceededText(l, conc)
-		case text == "insufficient remaining quota for this scope":
-			text = tr(l, "💳 额度不足，可减少节点或改做轻量检查")
-		case reqErr.Code == control.CodeNotFound:
-			text = tr(l, "🔍 记录已不可用 · /tasks 查看其他任务")
-		case reqErr.Code == control.CodeForbidden:
-			text = tr(l, "🚫 当前账号无权执行此操作")
-		case reqErr.Code == control.CodeConflict:
-			text = tr(l, "🔄 条件已变更，请打开最新预览")
-		case !strings.ContainsFunc(text, func(r rune) bool { return r >= '一' && r <= '鿿' }):
-			text = tr(l, "❌ 操作未完成，请重试")
-		default:
-			text = "❌ " + tr(l, text)
-		}
-		if details, ok := reqErr.Details.([]string); ok && len(details) > 0 {
-			text += "\n" + listJoin(l, summarizeRestrictions(l, details))
-		}
-		_, err := b.client.SendMessage(ctx, chatID, text)
+		_, err := b.client.SendMessage(ctx, chatID, localizeControlError(l, reqErr))
 		return err
 	}
 	return b.reply(ctx, chatID, "❌ 暂时无法完成，请稍后重试")
@@ -1480,9 +1535,10 @@ func (b *Bot) replyControlError(ctx context.Context, chatID int64, err error) er
 
 func (b *Bot) statusLine(ctx context.Context, sess *session) string {
 	l := sess.lang
+	idCode := hcode(strconv.FormatInt(sess.TGID, 10))
 	role, err := b.ctrl.Role(ctx, sess.Actor)
 	if err != nil {
-		return trf(l, "🔒 尚未开通个人测试\n用户 ID：%d", sess.TGID)
+		return tr(l, "🔒 尚未开通个人测试") + "\n" + trf(l, "用户 ID：%s", idCode)
 	}
 	authorized := role == control.RoleAdmin
 	if !authorized {
@@ -1498,7 +1554,7 @@ func (b *Bot) statusLine(ctx context.Context, sess *session) string {
 	if authorized {
 		access = tr(l, "已开通测试")
 	}
-	return trf(l, "👤 用户 ID：%d", sess.TGID) + "\n" + fact(l, "身份", label+" · "+access)
+	return trf(l, "👤 用户 ID：%s", idCode) + "\n" + fact(l, "身份", label+" · "+access)
 }
 
 func (b *Bot) ensureBackends(ctx context.Context, sess *session) ([]string, error) {
@@ -1542,6 +1598,41 @@ func splitCommand(text string) (string, string) {
 	}
 	args := strings.TrimSpace(strings.TrimPrefix(raw, fields[0]))
 	return cmd, args
+}
+
+// splitArgs splits whitespace-separated CLI tokens while keeping quoted segments
+// (such as header="X-A: b") together and stripping outer quotes.
+func splitArgs(s string) []string {
+	var out []string
+	var cur strings.Builder
+	var quote rune
+	inToken := false
+	for _, r := range s {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+		case r == '"' || r == '\'':
+			quote = r
+			inToken = true
+		case r == ' ' || r == '\t' || r == '\n' || r == '\r':
+			if inToken {
+				out = append(out, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+		default:
+			cur.WriteRune(r)
+			inToken = true
+		}
+	}
+	if inToken {
+		out = append(out, cur.String())
+	}
+	return out
 }
 
 func parseList(fields []string) []string {

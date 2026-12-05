@@ -37,21 +37,59 @@ func inviteSelection(payload string) (string, inviteMode) {
 	return payload, inviteModes[4] // Existing invitation links used the default selection.
 }
 
+func findInviteMode(key string) (inviteMode, bool) {
+	key = strings.ToLower(strings.TrimSpace(key))
+	for _, mode := range inviteModes {
+		if mode.key == key {
+			return mode, true
+		}
+	}
+	return inviteMode{}, false
+}
+
 // Self-invites use the same one-time private input as group invitations.
-func (b *Bot) selfInvite(ctx context.Context, m *Message, actor string) error {
-	s := &session{Actor: actor, TGID: m.From.ID, ChatID: m.Chat.ID, lang: b.langOf(ctx, m.From.ID)}
+// Without a mode argument, present an interactive mode selector card.
+func (b *Bot) selfInvite(ctx context.Context, s *session, args string) error {
 	if ok, err := b.requireUser(ctx, s); !ok || err != nil {
 		return err
 	}
-	l := launch{ID: nonce(), Actor: actor, TGID: m.From.ID, Chat: m.Chat.ID}
+	if modeKey := strings.TrimSpace(args); modeKey != "" {
+		if mode, ok := findInviteMode(modeKey); ok {
+			return b.startSelfInviteMode(ctx, s, mode.key)
+		}
+		return b.reply(ctx, s.ChatID, trf(s.lang, "❓ 未知邀请模式：%s · 发送 %s 选择模式", esc(modeKey), hcode("/invite")))
+	}
+	return b.inviteModeCard(ctx, s)
+}
+
+func (b *Bot) inviteModeCard(ctx context.Context, s *session) error {
+	l := s.lang
+	rows := [][]choice{
+		{{"🚀 测速", "invite-mode", "speed"}, {"🌈 全量", "invite-mode", "all"}},
+		{{"🔵 连通性", "invite-mode", "check"}, {"🔵 延迟", "invite-mode", "ping"}},
+		{{"🩵 下行", "invite-mode", "down"}, {"🩵 上行", "invite-mode", "up"}},
+		{{"🟣 拓扑", "invite-mode", "topo"}, {"🟣 UDP 类型", "invite-mode", "udp"}},
+		{{"主页", "home", ""}},
+	}
+	text := hb(tr(l, "快捷单次提交")) + "\n" + tr(l, "选择本次检测模式，随后发送订阅、节点链接或配置文件。")
+	return b.card(ctx, s, text, rows...)
+}
+
+func (b *Bot) startSelfInviteMode(ctx context.Context, s *session, modeKey string) error {
+	mode, ok := findInviteMode(modeKey)
+	if !ok {
+		mode = inviteModes[len(inviteModes)-1] // speed
+	}
+	l := launch{ID: nonce(), Actor: s.Actor, TGID: s.TGID, Chat: s.ChatID}
 	if err := b.createLaunch(ctx, l); err != nil {
 		return err
 	}
-	if err := b.registerInvite(ctx, l.ID, m.From.ID); err != nil {
+	if err := b.registerInvite(ctx, l.ID, s.TGID); err != nil {
 		return err
 	}
-	return b.openInvite(ctx, actor, m.From.ID, "speed_"+l.ID)
+	return b.openInvite(ctx, s.Actor, s.TGID, mode.key+"_"+l.ID)
 }
+
 func (b *Bot) registerInvite(ctx context.Context, id string, recipient int64) error {
 	_, err := b.db.ExecContext(ctx, "INSERT INTO tg_invites(id,recipient,expires) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING", id, recipient, b.now().Add(15*time.Minute).Unix())
 	return err
@@ -64,8 +102,23 @@ func (b *Bot) inviteCard(ctx context.Context, l launch, lg lang, recipient int64
 	if err = b.registerInvite(ctx, l.ID, recipient); err != nil {
 		return err
 	}
-	keys := keyboard{{{Text: tr(lg, "私聊测速"), URL: "https://t.me/" + name + "?start=invite_speed_" + l.ID, Style: "primary"}}}
-	text := tr(lg, "受邀成员请在 15 分钟内私聊提交节点，结果回到本话题。")
+	link := func(modeKey string) string {
+		return "https://t.me/" + name + "?start=invite_" + modeKey + "_" + l.ID
+	}
+	keys := keyboard{
+		{{Text: tr(lg, "私聊测速"), URL: link("speed"), Style: "primary"}},
+		{
+			{Text: "🔵 " + tr(lg, "连通性"), URL: link("check")},
+			{Text: "🔵 " + tr(lg, "延迟"), URL: link("ping")},
+			{Text: "🟣 " + tr(lg, "拓扑"), URL: link("topo")},
+		},
+		{
+			{Text: "🩵 " + tr(lg, "上行"), URL: link("up")},
+			{Text: "🟣 " + tr(lg, "UDP 类型"), URL: link("udp")},
+			{Text: "🌈 " + tr(lg, "全量"), URL: link("all")},
+		},
+	}
+	text := hb(tr(lg, "📨 群组邀请")) + "\n" + tr(lg, "受邀成员请在 15 分钟内选择模式并私聊提交节点，结果回到本话题。")
 	if l.Card > 0 {
 		return b.edit(ctx, l.Chat, l.Card, text, keys)
 	}
@@ -108,13 +161,13 @@ func (b *Bot) openInvite(ctx context.Context, actor string, tg int64, payload st
 	}
 	lg := b.langOf(ctx, tg)
 	if mode.key == "speed" {
-		prompt := tr(lg, "请在私聊发送订阅、节点链接或配置文件，收到后立即测下载速度。")
+		prompt := hb(tr(lg, "📨 邀请 · 测速")) + "\n" + tr(lg, "请在私聊发送订阅、节点链接或配置文件，收到后立即测下载速度。")
 		if l.GroupID != "" {
 			prompt += "\n" + tr(lg, "结果将回到发起邀请的群话题。")
 		}
 		return b.reply(ctx, tg, prompt)
 	}
-	return b.reply(ctx, tg, trf(lg, "📨 邀请 · %s\n请发送订阅链接、节点链接或配置文件。\n发起人可见节点名称和报告，使用%s确认 · /start 退出", tr(lg, mode.label), quotaLabel(lg, l.GroupID)))
+	return b.reply(ctx, tg, hb(trf(lg, "📨 邀请 · %s", tr(lg, mode.label)))+"\n"+tr(lg, "请发送订阅链接、节点链接或配置文件。")+"\n"+trf(lg, "发起人可见节点名称和报告，使用%s确认 · %s 退出", quotaLabel(lg, l.GroupID), hcode("/start")))
 }
 func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) error {
 	id, mode := inviteSelection(payload)

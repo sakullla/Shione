@@ -108,13 +108,14 @@ func TestPrivateTestCommandAndExpiredSelfInvitation(t *testing.T) {
 	if err := e.bot.HandleUpdate(ctx, Update{Message: testMsg}); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.api.cardAt(t, 200, 0).Text; !strings.HasPrefix(got, "⏳ 排队中") {
+	if got := e.api.cardAt(t, 200, 0).Text; !strings.HasPrefix(got, "<b>⏳ 排队中") {
 		t.Fatalf("expected direct launch progress card, got %q", got)
 	}
 	if jobs := e.tasks("200"); len(jobs) != 1 {
 		t.Fatalf("expected 1 task from direct /test, got %d", len(jobs))
 	}
 	e.send(200, "/invite")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 测速")
 	slot, err := e.bot.activeKey(ctx, 200)
 	if err != nil || !strings.HasPrefix(slot, "invite_speed_") {
 		t.Fatalf("expected a private speed invitation: %s %v", slot, err)
@@ -237,7 +238,7 @@ func TestPrivateSelfInviteUsesSingleLiveProgressCardAndActionableErrors(t *testi
 	ctx := context.Background()
 	e := newBotEnv(t, true, func(c *Config) { c.PollInterval = time.Hour })
 
-	e.send(200, "/invite")
+	e.send(200, "/invite speed")
 	afterPrompt := e.api.count()
 
 	// Unsupported protocol returns clear reason + format guidance without consuming the invite.
@@ -253,7 +254,7 @@ func TestPrivateSelfInviteUsesSingleLiveProgressCardAndActionableErrors(t *testi
 		t.Fatalf("messages after submit = %d (was %d, prompt %d); history:\n%s", got, beforeValid, afterPrompt, e.api.allMessages())
 	}
 	progress := e.api.cardAt(t, 200, 0)
-	if !strings.HasPrefix(progress.Text, "⏳ 排队中 · 0%") {
+	if !strings.HasPrefix(progress.Text, "<b>⏳ 排队中 · 0%</b>") {
 		t.Fatalf("expected live progress card immediately, got: %q", progress.Text)
 	}
 	if strings.Contains(e.api.allMessages(), "报告将发送到本对话") {

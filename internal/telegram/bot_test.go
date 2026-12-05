@@ -50,11 +50,12 @@ const nativeYAML = `proxies:
 // fake Bot API
 
 type sentMessage struct {
-	ChatID   int64  `json:"chat_id"`
-	ThreadID int64  `json:"message_thread_id"`
-	ID       int64  `json:"message_id"`
-	Text     string `json:"text"`
-	Reply    struct {
+	ChatID    int64  `json:"chat_id"`
+	ThreadID  int64  `json:"message_thread_id"`
+	ID        int64  `json:"message_id"`
+	Text      string `json:"text"`
+	ParseMode string `json:"parse_mode"`
+	Reply     struct {
 		MessageID int64 `json:"message_id"`
 	} `json:"reply_parameters"`
 	Markup struct {
@@ -63,34 +64,39 @@ type sentMessage struct {
 }
 
 type sentPhoto struct {
-	ThreadID int64
-	Method   string
-	ChatID   int64
-	Filename string
-	Caption  string
-	Data     []byte
+	ThreadID  int64
+	Method    string
+	ChatID    int64
+	Filename  string
+	Caption   string
+	ParseMode string
+	Data      []byte
+	Thumbnail []byte
 }
 
 type fakeTelegram struct {
-	deleted    [][2]int64
-	edits      int
-	t          *testing.T
-	server     *httptest.Server
-	token      string
-	mu         sync.Mutex
-	messages   []sentMessage
-	photos     []sentPhoto
-	files      map[string][]byte
-	updates    []Update
-	authFail   bool
-	nextID     int64
-	nonMember  map[int64]bool
-	failEdit   bool
-	pollFault  bool
-	photoFault int
-	photoTries int
-	photoCode  int
-	afterPhoto func(int)
+	deleted         [][2]int64
+	edits           int
+	t               *testing.T
+	server          *httptest.Server
+	token           string
+	mu              sync.Mutex
+	messages        []sentMessage
+	photos          []sentPhoto
+	mediaGroups     int
+	mediaGroupFault bool
+	mediaGroupCode  int
+	files           map[string][]byte
+	updates         []Update
+	authFail        bool
+	nextID          int64
+	nonMember       map[int64]bool
+	failEdit        bool
+	pollFault       bool
+	photoFault      int
+	photoTries      int
+	photoCode       int
+	afterPhoto      func(int)
 }
 
 func newFakeTelegram(t *testing.T) *fakeTelegram {
@@ -242,9 +248,23 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		data, _ := io.ReadAll(file)
 		_ = file.Close()
+		var thumb []byte
+		if tf, _, tErr := r.FormFile("thumbnail"); tErr == nil {
+			thumb, _ = io.ReadAll(tf)
+			_ = tf.Close()
+		}
 		f.mu.Lock()
 		thread, _ := strconv.ParseInt(r.FormValue("message_thread_id"), 10, 64)
-		f.photos = append(f.photos, sentPhoto{ChatID: chatID, ThreadID: thread, Method: parts[1], Filename: header.Filename, Caption: r.FormValue("caption"), Data: data})
+		f.photos = append(f.photos, sentPhoto{
+			ChatID:    chatID,
+			ThreadID:  thread,
+			Method:    parts[1],
+			Filename:  header.Filename,
+			Caption:   r.FormValue("caption"),
+			ParseMode: r.FormValue("parse_mode"),
+			Data:      data,
+			Thumbnail: thumb,
+		})
 		hook, count := f.afterPhoto, len(f.photos)
 		f.nextID++
 		id := f.nextID
@@ -256,6 +276,71 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 			"message_id": id, "chat": map[string]any{"id": chatID},
 			"caption": r.FormValue("caption"), "photo": []map[string]any{{"file_id": "p"}},
 		})
+	case "sendMediaGroup":
+		f.mu.Lock()
+		mgFault := f.mediaGroupFault
+		mgCode := f.mediaGroupCode
+		f.mu.Unlock()
+		if mgFault {
+			if mgCode == 0 {
+				mgCode = 400
+			}
+			writeAPIError(w, mgCode, "media group rejected")
+			return
+		}
+		if err := r.ParseMultipartForm(64 << 20); err != nil {
+			writeAPIError(w, 400, "bad multipart")
+			return
+		}
+		chatID, _ := strconv.ParseInt(r.FormValue("chat_id"), 10, 64)
+		thread, _ := strconv.ParseInt(r.FormValue("message_thread_id"), 10, 64)
+		var items []struct {
+			Type      string `json:"type"`
+			Media     string `json:"media"`
+			Caption   string `json:"caption"`
+			ParseMode string `json:"parse_mode"`
+			Thumbnail string `json:"thumbnail"`
+		}
+		if err := json.Unmarshal([]byte(r.FormValue("media")), &items); err != nil || len(items) < 2 {
+			writeAPIError(w, 400, "bad media")
+			return
+		}
+		var receipts []map[string]any
+		f.mu.Lock()
+		f.mediaGroups++
+		for _, item := range items {
+			field := strings.TrimPrefix(item.Media, "attach://")
+			file, header, err := r.FormFile(field)
+			if err != nil {
+				f.mu.Unlock()
+				writeAPIError(w, 400, "missing attachment "+field)
+				return
+			}
+			data, _ := io.ReadAll(file)
+			_ = file.Close()
+			var thumb []byte
+			if item.Thumbnail != "" {
+				tField := strings.TrimPrefix(item.Thumbnail, "attach://")
+				if tf, _, tErr := r.FormFile(tField); tErr == nil {
+					thumb, _ = io.ReadAll(tf)
+					_ = tf.Close()
+				}
+			}
+			f.photos = append(f.photos, sentPhoto{
+				ChatID:    chatID,
+				ThreadID:  thread,
+				Method:    "sendMediaGroup:" + item.Type,
+				Filename:  header.Filename,
+				Caption:   item.Caption,
+				ParseMode: item.ParseMode,
+				Data:      data,
+				Thumbnail: thumb,
+			})
+			f.nextID++
+			receipts = append(receipts, map[string]any{"message_id": f.nextID, "chat": map[string]any{"id": chatID}})
+		}
+		f.mu.Unlock()
+		writeAPI(w, http.StatusOK, receipts)
 	case "getFile":
 		var payload struct {
 			FileID string `json:"file_id"`
@@ -733,7 +818,7 @@ func TestAdminGrantRevokeBackendAndScripts(t *testing.T) {
 		t.Fatalf("revoked user was not rejected: %q", reply)
 	}
 
-	if reply := env.send(100, "/backend_add b2 备用 local latency=http://127.0.0.1:9"); !strings.Contains(reply, "后端 b2 已注册") || !strings.Contains(reply, "目标 1") {
+	if reply := env.send(100, "/backend_add b2 备用 local latency=http://127.0.0.1:9"); !strings.Contains(reply, "后端 <code>b2</code> 已注册") || !strings.Contains(reply, "目标 1") {
 		t.Fatalf("backend add reply = %q", reply)
 	}
 	if reply := env.send(100, "/backend_add b5 错误 local bogus=http://x"); !strings.Contains(reply, "未知目标类型") {
@@ -763,14 +848,14 @@ func TestAdminGrantRevokeBackendAndScripts(t *testing.T) {
 		t.Fatalf("script enable reply = %q", reply)
 	}
 	env.send(200, nativeYAML)
-	if reply := env.send(200, "/items"); !strings.Contains(reply, "示例检测脚本") {
+	if reply := env.send(200, "/items"); !strings.Contains(reply, "🟤 脚本") {
 		t.Fatalf("enabled script was not offered to users: %q", reply)
 	}
 	if reply := env.send(100, "/script_disable "+engine.ExampleExportScriptID); !strings.Contains(reply, "已停用") {
 		t.Fatalf("script disable reply = %q", reply)
 	}
 	env.send(200, nativeYAML)
-	if reply := env.send(200, "/items"); strings.Contains(reply, "示例检测脚本") {
+	if reply := env.send(200, "/items"); strings.Contains(reply, "🟤 脚本") {
 		t.Fatalf("disabled script was still offered to users: %q", reply)
 	}
 	if reply := env.send(200, "/backend_add b3 越权 local"); !strings.Contains(reply, "需要管理员权限") {
@@ -861,7 +946,7 @@ func TestRunLongPollsAndAdvancesOffset(t *testing.T) {
 	if env.bot.Offset() != 43 {
 		t.Fatalf("offset = %d, want 43", env.bot.Offset())
 	}
-	if !strings.Contains(env.api.allMessages(), "用户 ID：200") {
+	if !strings.Contains(env.api.allMessages(), "用户 ID：<code>200</code>") {
 		t.Fatalf("queued update was not processed: %q", env.api.allMessages())
 	}
 }

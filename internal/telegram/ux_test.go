@@ -88,7 +88,7 @@ func TestCallbacksEditTheTappedCard(t *testing.T) {
 	e.click(t, 200, more, "筛选节点")
 	e.click(t, 200, same("filter"), "排除")
 	prompt := same("exclude prompt")
-	if !strings.HasPrefix(prompt.Text, "排除关键词") {
+	if !strings.HasPrefix(prompt.Text, "<b>排除关键词</b>") {
 		t.Fatalf("prompt = %q", prompt.Text)
 	}
 	e.click(t, 200, prompt, "返回")
@@ -137,13 +137,13 @@ func TestProgressCardIsNotRepurposed(t *testing.T) {
 	e := newBotEnv(t, false)
 	e.send(200, "/test #fast "+nativeYAML)
 	progress := e.api.cardAt(t, 200, 0)
-	if !strings.HasPrefix(progress.Text, "⏳ 排队中 · 0%") {
+	if !strings.HasPrefix(progress.Text, "<b>⏳ 排队中 · 0%</b>") {
 		t.Fatalf("progress card = %q", progress.Text)
 	}
 	e.dispatch(e.tasks("200")[0].TaskID)
 	e.bot.drain(ctx)
 	terminal := e.api.cardAt(t, 200, 0)
-	if terminal.ID != progress.ID || !strings.HasPrefix(terminal.Text, "✅ 已完成") {
+	if terminal.ID != progress.ID || !strings.HasPrefix(terminal.Text, "<b>✅ 已完成</b>") {
 		t.Fatalf("terminal card = %+v", terminal)
 	}
 	// Terminal task buttons are converged into a single compact neutral row.
@@ -164,7 +164,7 @@ func TestProgressCardIsNotRepurposed(t *testing.T) {
 	e.api.mu.Lock()
 	defer e.api.mu.Unlock()
 	for _, m := range e.api.messages {
-		if m.ID == terminal.ID && !strings.HasPrefix(m.Text, "✅ 已完成") {
+		if m.ID == terminal.ID && !strings.HasPrefix(m.Text, "<b>✅ 已完成</b>") {
 			t.Fatalf("progress card was overwritten: %q", m.Text)
 		}
 	}
@@ -177,14 +177,14 @@ func TestHomeAndTaskListNavigateInPlace(t *testing.T) {
 	e.send(200, "/items latency.tcp")
 	e.send(200, nativeYAML)
 	home := e.send(200, "/start")
-	if !strings.HasPrefix(home, "汐音\n发送订阅链接、节点链接或配置文件立即开始测试。") {
+	if !strings.HasPrefix(home, "<b>汐音</b>\n发送订阅链接、节点链接或配置文件立即开始测试。") {
 		t.Fatalf("home = %q", home)
 	}
 	card := e.api.cardAt(t, 200, 0)
 	sent := e.api.count()
 	e.click(t, 200, card, "我的任务")
 	list := e.api.cardAt(t, 200, 0)
-	if list.ID != card.ID || !strings.HasPrefix(list.Text, "我的任务 · 共 1 个") {
+	if list.ID != card.ID || !strings.HasPrefix(list.Text, "<b>我的任务 · 共 1 个</b>") {
 		t.Fatalf("task list = %+v", list)
 	}
 	task := e.tasks("200")[0]
@@ -194,7 +194,7 @@ func TestHomeAndTaskListNavigateInPlace(t *testing.T) {
 	}
 	e.click(t, 200, list, row.Text)
 	detail := e.api.cardAt(t, 200, 0)
-	if detail.ID != card.ID || !strings.HasPrefix(detail.Text, "⏳ 排队中") || strings.Contains(detail.Text, task.TaskID) {
+	if detail.ID != card.ID || !strings.HasPrefix(detail.Text, "<b>⏳ 排队中") || strings.Contains(detail.Text, task.TaskID) {
 		t.Fatalf("task detail = %+v", detail)
 	}
 	findButton(t, detail, "刷新")
@@ -203,7 +203,7 @@ func TestHomeAndTaskListNavigateInPlace(t *testing.T) {
 	}
 	e.click(t, 200, detail, "中止")
 	stopped := e.api.cardAt(t, 200, 0)
-	if stopped.ID != card.ID || !strings.HasPrefix(stopped.Text, "⏹") {
+	if stopped.ID != card.ID || !strings.HasPrefix(stopped.Text, "<b>⏹") {
 		t.Fatalf("stopped detail = %+v", stopped)
 	}
 	e.click(t, 200, stopped, "我的任务")

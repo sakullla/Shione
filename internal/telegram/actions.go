@@ -61,7 +61,9 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 			return toast("🚫 群权限不可用")
 		}
 	}
-	if a.Command != "stop" {
+	switch a.Command {
+	case "stop", "params-dl", "params-ul", "params-set-conc":
+	default:
 		if err = b.answer(ctx, q.ID, ""); err != nil {
 			return err
 		}
@@ -74,7 +76,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	}
 	s.Version++
 	switch a.Command {
-	case "include", "exclude", "include-regex", "exclude-regex", "save":
+	case "include", "exclude", "include-regex", "exclude-regex", "save", "style-title", "style-brand", "style-footer":
 	default:
 		s.Pending = ""
 	}
@@ -83,15 +85,48 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	switch a.Command {
 	case "fresh":
 		s = &session{Key: "personal", TGID: a.TGID, Actor: actor, ChatID: a.Chat, Version: s.Version + 1, editCard: s.editCard, lang: l}
-		err = b.card(ctx, s, "新测试\n发送订阅链接、节点链接或配置文件立即开始测试。")
+		err = b.card(ctx, s, hb(tr(l, "新测试"))+"\n"+tr(l, "发送订阅链接、节点链接或配置文件立即开始测试。"),
+			[]choice{{"快捷方案", "presets", ""}, {"执行参数", "params", ""}},
+			[]choice{{"主页", "home", ""}},
+		)
 	case "home":
 		err = b.home(ctx, s)
 	case "history":
 		err = b.tasksCard(ctx, s, atoi(a.Value))
 	case "rules":
 		err = b.rulesCard(ctx, s, atoi(a.Value))
+	case "rule-detail":
+		err = b.ruleDetailCard(ctx, s, a.Value)
+	case "rule-set-default":
+		var rules []control.Rule
+		rules, err = b.ctrl.ScopedRules(ctx, s.Actor, s.GroupID)
+		if err == nil {
+			for _, r := range rules {
+				if r.ID == a.Value {
+					err = b.applyDefaultRule(ctx, s, r)
+					break
+				}
+			}
+		}
+		if err == nil {
+			err = b.ruleDetailCard(ctx, s, a.Value)
+		}
+	case "rule-unset-default":
+		if s.GroupID == "" {
+			err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) { p.DefaultRuleID = "" })
+		}
+		if err == nil {
+			err = b.ruleDetailCard(ctx, s, a.Value)
+		}
+	case "rule-delete":
+		err = b.ctrl.DeleteRule(ctx, s.Actor, a.Value)
+		if err == nil {
+			err = b.rulesCard(ctx, s, 0)
+		}
+	case "usage":
+		err = b.usageCard(ctx, s)
 	case "presets":
-		err = b.presetCard(ctx, s)
+		err = b.presetCard(ctx, s, atoi(a.Value))
 	case "preset-quick":
 		var cat control.CatalogView
 		cat, err = b.ctrl.Catalog(ctx, s.Actor, s.GroupID, catalogBackends(s))
@@ -104,7 +139,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 			}
 		}
 		if err == nil {
-			err = b.presetCard(ctx, s)
+			err = b.presetCard(ctx, s, 0)
 		}
 	case "preset-rule":
 		var cat control.CatalogView
@@ -118,8 +153,113 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 			}
 		}
 		if err == nil {
-			err = b.presetCard(ctx, s)
+			err = b.presetCard(ctx, s, 0)
 		}
+	case "params":
+		b.hydratePersonalPrefs(ctx, s)
+		err = b.paramsCard(ctx, s)
+	case "params-dl", "params-ul":
+		b.hydratePersonalPrefs(ctx, s)
+		sec := atoi(a.Value)
+		speed, _, sErr := b.paramsPolicy(ctx, s)
+		if sErr != nil {
+			_ = b.answer(ctx, q.ID, "")
+			err = sErr
+		} else if a.Command == "params-dl" {
+			if sec > 0 && speed.Combined.MaxDownloadSeconds > 0 && sec > speed.Combined.MaxDownloadSeconds {
+				return toast(speedLimitText(l, "download", speed.Combined.MaxDownloadSeconds, speed, func(e control.SpeedEffective) int { return e.MaxDownloadSeconds }))
+			}
+			_ = b.answer(ctx, q.ID, "")
+			if s.Params.DownloadSeconds == sec {
+				s.Params.DownloadSeconds = 0
+			} else {
+				s.Params.DownloadSeconds = sec
+			}
+			b.persistSessionParams(ctx, s)
+			err = b.paramsCard(ctx, s)
+		} else {
+			if sec > 0 && speed.Combined.MaxUploadSeconds > 0 && sec > speed.Combined.MaxUploadSeconds {
+				return toast(speedLimitText(l, "upload", speed.Combined.MaxUploadSeconds, speed, func(e control.SpeedEffective) int { return e.MaxUploadSeconds }))
+			}
+			_ = b.answer(ctx, q.ID, "")
+			if s.Params.UploadSeconds == sec {
+				s.Params.UploadSeconds = 0
+			} else {
+				s.Params.UploadSeconds = sec
+			}
+			b.persistSessionParams(ctx, s)
+			err = b.paramsCard(ctx, s)
+		}
+	case "params-conc":
+		b.hydratePersonalPrefs(ctx, s)
+		err = b.paramsConcurrencyCard(ctx, s)
+	case "params-set-conc":
+		b.hydratePersonalPrefs(ctx, s)
+		n := atoi(a.Value)
+		_, maxConc, sErr := b.paramsPolicy(ctx, s)
+		if sErr != nil {
+			_ = b.answer(ctx, q.ID, "")
+			err = sErr
+		} else if n > 0 && maxConc > 0 && n > maxConc {
+			return toast(trf(l, "⚡ 并发数 %d 超过当前策略上限 %d", n, maxConc))
+		} else {
+			_ = b.answer(ctx, q.ID, "")
+			s.Params.Concurrency = n
+			b.persistSessionParams(ctx, s)
+			err = b.paramsCard(ctx, s)
+		}
+	case "params-timeout":
+		b.hydratePersonalPrefs(ctx, s)
+		err = b.paramsTimeoutCard(ctx, s)
+	case "params-set-timeout":
+		b.hydratePersonalPrefs(ctx, s)
+		s.Params.TimeoutSeconds = atoi(a.Value)
+		b.persistSessionParams(ctx, s)
+		err = b.paramsTimeoutCard(ctx, s)
+	case "params-set-single":
+		b.hydratePersonalPrefs(ctx, s)
+		s.Params.SingleTimeoutSeconds = atoi(a.Value)
+		b.persistSessionParams(ctx, s)
+		err = b.paramsTimeoutCard(ctx, s)
+	case "params-limit":
+		b.hydratePersonalPrefs(ctx, s)
+		err = b.paramsLimitCard(ctx, s)
+	case "params-set-limit":
+		b.hydratePersonalPrefs(ctx, s)
+		if a.Value == "clear" {
+			s.PerNodeLimit = nil
+		} else if dir, mbStr, ok := strings.Cut(a.Value, ":"); ok {
+			mb := int64(atoi(mbStr))
+			bytesVal := mb << 20
+			cur := model.PayloadBytes{}
+			if s.PerNodeLimit != nil {
+				cur = *s.PerNodeLimit
+			}
+			if dir == "dl" {
+				if cur.DownloadBytes == bytesVal {
+					cur.DownloadBytes = 0
+				} else {
+					cur.DownloadBytes = bytesVal
+				}
+			} else if dir == "ul" {
+				if cur.UploadBytes == bytesVal {
+					cur.UploadBytes = 0
+				} else {
+					cur.UploadBytes = bytesVal
+				}
+			}
+			if cur.DownloadBytes == 0 && cur.UploadBytes == 0 {
+				s.PerNodeLimit = nil
+			} else {
+				s.PerNodeLimit = &cur
+			}
+		}
+		err = b.paramsLimitCard(ctx, s)
+	case "params-reset":
+		s.Params = control.Params{}
+		s.PerNodeLimit = nil
+		b.persistSessionParams(ctx, s)
+		err = b.paramsCard(ctx, s)
 	case "style":
 		err = b.styleCard(ctx, s)
 	case "style-theme":
@@ -154,11 +294,76 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		if err == nil {
 			err = b.styleCard(ctx, s)
 		}
+	case "style-hide":
+		err = b.styleHideCard(ctx, s)
+	case "style-hide-toggle":
+		defaults, dErr := b.ctrl.LoadStoredReportDefaults(ctx)
+		if dErr != nil {
+			err = dErr
+		} else {
+			col := a.Value
+			err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) {
+				eff := effectiveReportPrefs(p.ReportPrefs, defaults)
+				next := toggled(eff.HideColumns, col)
+				if next == nil {
+					next = []string{}
+				}
+				p.ReportPrefs.HideColumns = next
+			})
+		}
+		if err == nil {
+			err = b.styleHideCard(ctx, s)
+		}
+	case "style-hide-clear":
+		err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) { p.ReportPrefs.HideColumns = []string{} })
+		if err == nil {
+			err = b.styleHideCard(ctx, s)
+		}
+	case "style-page":
+		err = b.stylePageCard(ctx, s)
+	case "style-set-page":
+		pageSize := atoi(a.Value)
+		err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) { p.ReportPrefs.PageSize = pageSize })
+		if err == nil {
+			err = b.styleCard(ctx, s)
+		}
+	case "style-title", "style-brand", "style-footer":
+		s.Pending = a.Command
+		prompt := map[string]string{
+			"style-title":  hb(tr(l, "自定义标题")) + "\n" + tr(l, "发送报告标题文本（发送 clear 恢复默认）。"),
+			"style-brand":  hb(tr(l, "自定义品牌")) + "\n" + tr(l, "发送品牌名称（发送 clear 恢复默认）。"),
+			"style-footer": hb(tr(l, "自定义页脚")) + "\n" + tr(l, "发送页脚说明文本（发送 clear 恢复默认）。"),
+		}[a.Command]
+		err = b.card(ctx, s, prompt, []choice{{"清除当前值", "style-clear-text", a.Command}, {"返回样式", "style", ""}})
+	case "style-clear-text":
+		which := a.Value
+		err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) {
+			switch which {
+			case "style-title":
+				p.ReportPrefs.Title = ""
+			case "style-brand":
+				p.ReportPrefs.Brand = ""
+			case "style-footer":
+				p.ReportPrefs.Footer = ""
+			}
+		})
+		if err == nil {
+			err = b.styleCard(ctx, s)
+		}
 	case "style-reset":
 		err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) { p.ReportPrefs = model.ReportPreferences{} })
 		if err == nil {
 			err = b.styleCard(ctx, s)
 		}
+	case "invite-mode":
+		if err = b.startSelfInviteMode(ctx, s, a.Value); err != nil {
+			var re *control.RequestError
+			if errors.As(err, &re) {
+				return b.replyControlError(ctx, a.Chat, err)
+			}
+			return err
+		}
+		return nil
 	case "more":
 		err = b.moreCard(ctx, s)
 	case "current-preview":
@@ -272,7 +477,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		} else if hasActiveDraft(s) {
 			err = b.previewCard(ctx, s, s.LastPreview, "")
 		} else {
-			err = b.presetCard(ctx, s)
+			err = b.presetCard(ctx, s, 0)
 		}
 	case "light":
 		if err = b.ensureOffered(ctx, s); err == nil {
@@ -321,11 +526,11 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	case "include", "exclude", "include-regex", "exclude-regex", "save":
 		s.Pending = a.Command
 		prompt := map[string]string{
-			"include":       "包含关键词\n发送要保留的节点关键词，多个用逗号分隔。",
-			"exclude":       "排除关键词\n发送要排除的节点关键词，多个用逗号分隔。",
-			"include-regex": "包含正则\n发送保留节点的正则表达式（发送 clear 清除）。",
-			"exclude-regex": "排除正则\n发送排除节点的正则表达式（发送 clear 清除）。",
-			"save":          "存为规则\n发送规则名称。",
+			"include":       hb(tr(l, "包含关键词")) + "\n" + tr(l, "发送要保留的节点关键词，多个用逗号分隔。"),
+			"exclude":       hb(tr(l, "排除关键词")) + "\n" + tr(l, "发送要排除的节点关键词，多个用逗号分隔。"),
+			"include-regex": hb(tr(l, "包含正则")) + "\n" + tr(l, "发送保留节点的正则表达式（发送 clear 清除）。"),
+			"exclude-regex": hb(tr(l, "排除正则")) + "\n" + tr(l, "发送排除节点的正则表达式（发送 clear 清除）。"),
+			"save":          hb(tr(l, "存为规则")) + "\n" + tr(l, "发送规则名称。"),
 		}[a.Command]
 		backLabel, backCmd := backCommandFor(s)
 		if a.Command != "save" {
@@ -347,9 +552,26 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	case "morepages":
 		id, p, _ := strings.Cut(a.Value, "|")
 		err = b.pagesCard(ctx, s, id, atoi(p))
+	case "pages-all":
+		err = b.sendAllPages(ctx, s, a.Value)
+	case "live-report":
+		id := a.Value
+		page := 1
+		if s.ActivePageTask == id && s.ActivePage > 1 {
+			page = s.ActivePage
+		}
+		if res, rErr := b.privateResult(ctx, s.Actor, s.ChatID, id); rErr == nil {
+			if _, _, total, oErr := b.reportOptions(ctx, s.Actor, res, b.langOf(ctx, s.ChatID)); oErr == nil && page > total {
+				page = total
+			}
+		}
+		err = b.sendSinglePage(ctx, s, id, page)
 	case "page":
 		id, p, _ := strings.Cut(a.Value, "|")
-		err = b.sendSinglePage(ctx, s, id, atoi(p))
+		page := atoi(p)
+		s.ActivePageTask = id
+		s.ActivePage = page
+		err = b.sendSinglePage(ctx, s, id, page)
 	case "stop":
 		if _, e := b.ctrl.Cancel(ctx, s.Actor, a.Value); e != nil {
 			err = toast("❌ 未能中止，请刷新查看")
@@ -363,7 +585,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	case "link":
 		err = b.ctrl.ConfirmTelegramLink(ctx, strconv.FormatInt(a.TGID, 10), a.Value)
 		if err == nil {
-			err = b.card(ctx, s, "✅ 身份已确认\n请回到网页完成绑定。")
+			err = b.card(ctx, s, hb(tr(l, "✅ 身份已确认"))+"\n"+tr(l, "请回到网页完成绑定。"))
 		}
 	case "share":
 		err = b.share(ctx, s, a.Value)
@@ -392,7 +614,13 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 			return e
 		}
 		s := &session{Actor: actor, TGID: a.TGID, ChatID: a.Chat, ThreadID: a.Thread, lang: l}
-		return b.card(ctx, s, "新测试 · 选择额度", quotaChoices(""))
+		return b.card(ctx, s, hb(tr(l, "新测试 · 选择额度")), quotaChoices(""))
+	case "group-cancel":
+		if e := b.answer(ctx, q.ID, ""); e != nil {
+			return e
+		}
+		_ = b.discardGroupSource(ctx, a.Chat, a.Value, a.TGID)
+		return b.edit(ctx, a.Chat, q.Message.MessageID, tr(l, "⏹ 已取消测试"), nil)
 	case "group-report", "group-stop", "group-refresh", "group-retest":
 		status, e := b.ctrl.Status(ctx, actor, a.Value)
 		if e != nil || status.GroupID != strconv.FormatInt(a.Chat, 10) {
@@ -449,12 +677,45 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 				return toast("🔁 已在本话题发起复测")
 			}
 			b.deliveryMu.Unlock()
-			return toast("❌ 复测未启动，请私聊调整")
-		}
-		if err := toast("📬 已发送到你的私聊"); err != nil {
+			_ = b.answer(ctx, q.ID, "")
+			name, nameErr := b.botName(ctx)
+			var keys keyboard
+			if nameErr == nil {
+				keys = keyboard{{{Text: tr(l, "私聊调整"), URL: "https://t.me/" + name + "?start=launch_" + newLaunch.ID, Style: "primary"}}}
+				if b.cfg.MiniAppName != "" {
+					keys = append(keys, []button{{Text: tr(l, "打开工作台"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=launch_" + newLaunch.ID}})
+				}
+			}
+			lines := []string{hb(tr(l, "⚠️ 复测未能直接启动，请在私聊调整"))}
+			if hint := b.directBlockHint(l, subErr); hint != "" {
+				lines = append(lines, hint)
+			}
+			_, err := b.client.replyCard(ctx, a.Chat, a.Thread, strings.Join(lines, "\n"), keys, q.Message.MessageID)
 			return err
 		}
-		return b.sendSinglePage(ctx, &session{TGID: a.TGID, ChatID: a.TGID, Actor: actor, lang: l}, a.Value, 1)
+		dmSess := &session{TGID: a.TGID, ChatID: a.TGID, Actor: actor, Key: "personal", lang: l}
+		res, resErr := b.privateResult(ctx, actor, a.TGID, a.Value)
+		if resErr != nil {
+			return toast("❌ 暂时无法获取报告")
+		}
+		_, _, total, optErr := b.reportOptions(ctx, actor, res, b.langOf(ctx, a.TGID))
+		if optErr != nil {
+			total = 1
+		}
+		toastText := tr(l, "📬 已发送到你的私聊")
+		if total > 1 {
+			toastText = trf(l, "📬 已发送第 1/%d 页到私聊，可在私聊获取其余页", total)
+		}
+		if err := b.answer(ctx, q.ID, toastText); err != nil {
+			return err
+		}
+		if err := b.sendSinglePage(ctx, dmSess, a.Value, 1); err != nil {
+			return err
+		}
+		if total > 1 {
+			return b.pagesCard(ctx, dmSess, a.Value, 0)
+		}
+		return nil
 	case "personal", "group":
 		if err := b.answer(ctx, q.ID, ""); err != nil {
 			return err
@@ -522,8 +783,19 @@ func toggled(ids []string, id string) []string {
 	return append(out, id)
 }
 func draftVersion(id string, rev int) string { return fmt.Sprintf("%s/%d", id, rev) }
+func samePerNodeLimit(a, b *model.PayloadBytes) bool {
+	var av, bv model.PayloadBytes
+	if a != nil {
+		av = *a
+	}
+	if b != nil {
+		bv = *b
+	}
+	return av == bv
+}
+
 func (s *session) matchesPreview() bool {
-	return s.TaskID == "" && s.DraftID != "" && slices.Equal(s.LastPreview.SelectedBackends, s.Backends) && slices.Equal(s.LastPreview.Selection.Selected, effectiveItems(s)) && sameParams(s.Params, s.LastPreview.Params) && s.previewed == s.currentKey()
+	return s.TaskID == "" && s.DraftID != "" && slices.Equal(s.LastPreview.SelectedBackends, s.Backends) && slices.Equal(s.LastPreview.Selection.Selected, effectiveItems(s)) && sameParams(s.Params, s.LastPreview.Params) && samePerNodeLimit(s.PerNodeLimit, s.LastPreview.PerNodeLimit) && s.previewed == s.currentKey()
 }
 
 // sameParams compares the parameters the way control stores them. The speed
@@ -548,7 +820,7 @@ func (b *Bot) previewCard(ctx context.Context, s *session, p control.Preview, pr
 			rows = append(rows, []choice{{"清除筛选", "filter-clear", ""}})
 		}
 		if s.Input != nil {
-			rows = append(rows, []choice{{"检测项", "items", ""}, {"后端", "backends", ""}, {"更多", "more", ""}})
+			rows = append(rows, []choice{{"检测项", "items", ""}, {"后端", "backends", ""}, {"参数", "params", ""}, {"更多", "more", ""}})
 		} else if len(p.BackendItems) > 0 {
 			rows = append(rows, []choice{{"后端能力", "capabilities", "0/0"}})
 		}
@@ -583,24 +855,25 @@ func (b *Bot) previewCard(ctx context.Context, s *session, p control.Preview, pr
 func (b *Bot) moreCard(ctx context.Context, s *session) error {
 	l := s.lang
 	p := s.LastPreview
-	lines := []string{tr(l, "更多设置")}
+	lines := []string{hb(tr(l, "更多设置"))}
 	if f := filterSummary(l, s.Filter); f != "" {
 		lines = append(lines, fact(l, "筛选", f))
 	} else {
 		lines = append(lines, fact(l, "筛选", tr(l, "无")))
 	}
-	lines = append(lines, tr(l, "选择轻量检查、筛选节点、规则或后端能力。"))
+	lines = append(lines, tr(l, "选择轻量检查、筛选节点、参数、规则或后端能力。"))
 	rows := [][]choice{
 		{{"轻量检查", "light", ""}, {"筛选节点", "draft-options", ""}},
+		{{"执行参数", "params", ""}, {"报告样式", "style", ""}},
 		{{"套用规则", "rules", ""}, {"存为规则", "save", ""}},
-		{{"快捷方案", "presets", ""}, {"报告样式", "style", ""}},
+		{{"快捷方案", "presets", ""}},
 	}
 	var extra []choice
 	if len(p.BackendItems) > 0 {
 		extra = append(extra, choice{"后端能力", "capabilities", "0/0"})
 	}
 	if len(extra) > 0 {
-		rows = append(rows, extra)
+		rows[len(rows)-1] = append(rows[len(rows)-1], extra...)
 	}
 	rows = append(rows, []choice{{"返回预览", "current-preview", ""}})
 	keys, err := b.keys(ctx, s, rows)
@@ -610,13 +883,8 @@ func (b *Bot) moreCard(ctx context.Context, s *session) error {
 	if b.cfg.MiniAppName != "" && s.Launch != "" {
 		if name, err := b.botName(ctx); err == nil {
 			appBtn := button{Text: tr(l, "在工作台继续"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=launch_" + s.Launch}
-			if len(extra) > 0 {
-				idx := len(keys) - 2
-				keys[idx] = append(keys[idx], appBtn)
-			} else {
-				last := keys[len(keys)-1]
-				keys = append(keys[:len(keys)-1], []button{appBtn}, last)
-			}
+			last := keys[len(keys)-1]
+			keys = append(keys[:len(keys)-1], []button{appBtn}, last)
 		}
 	}
 	_, err = b.show(ctx, s, strings.Join(lines, "\n"), keys)
@@ -711,7 +979,7 @@ func (b *Bot) itemsCategoryOverviewCard(ctx context.Context, s *session) error {
 	}
 	rows = append(rows, []choice{{"全选", "items-all", ""}, {"清空", "items-none", ""}, {"完成", "ready", ""}})
 	counts, selected, available, unavailable := itemCounts(l, s)
-	lines := append([]string{trf(l, "检测项 · 已选 %d/%d", selected, available)}, counts...)
+	lines := append([]string{hb(trf(l, "检测项 · 已选 %d/%d", selected, available))}, counts...)
 	if unavailable > 0 {
 		lines = append(lines, trf(l, "⚠️ 不可用 %d 项", unavailable))
 	}
@@ -768,7 +1036,7 @@ func (b *Bot) itemsCategoryDetailCard(ctx context.Context, s *session, catID str
 		[]choice{{"返回分类", "items", ""}, {"完成", "ready", ""}},
 	)
 	cat, _ := categoryByID(catID)
-	lines := []string{fmt.Sprintf("%s %s · %s", cat.dot, tr(l, cat.name), trf(l, "已选 %d/%d", on, len(indexes)))}
+	lines := []string{hb(fmt.Sprintf("%s %s · %s", cat.dot, tr(l, cat.name), trf(l, "已选 %d/%d", on, len(indexes))))}
 	if pages > 1 {
 		lines = append(lines, trf(l, "第 %d/%d 页", page+1, pages))
 	}
@@ -780,6 +1048,9 @@ func (b *Bot) backendsCard(ctx context.Context, s *session) error {
 	backends, err := b.ctrl.ScopedBackends(ctx, s.Actor, s.GroupID)
 	if err != nil {
 		return err
+	}
+	if len(backends) == 0 {
+		return b.card(ctx, s, hb(tr(l, "后端"))+"\n"+tr(l, "尚未注册后端"), []choice{{"主页", "home", ""}})
 	}
 	if isStandaloneSession(s) && !s.BackendsModified {
 		if prefs, pErr := b.ctrl.GetUserPreferences(ctx, s.Actor); pErr == nil {
@@ -795,11 +1066,11 @@ func (b *Bot) backendsCard(ctx context.Context, s *session) error {
 			mark = "✓ "
 			selected++
 		}
-		lines = append(lines, backendDot(backend.State)+" "+fact(l, backend.Name, backendStateName(l, backend.State)))
+		lines = append(lines, backendDot(backend.State)+" "+fact(l, esc(backend.Name), backendStateName(l, backend.State)))
 		rows = append(rows, []choice{{mark + backend.Name, "pick-backend", backend.ID}})
 	}
 	rows = append(rows, []choice{{"完成", "ready", ""}})
-	head := trf(l, "后端 · 已选 %d/%d", selected, len(backends))
+	head := hb(trf(l, "后端 · 已选 %d/%d", selected, len(backends)))
 	return b.card(ctx, s, strings.Join(append([]string{head}, lines...), "\n"), rows...)
 }
 
@@ -843,7 +1114,172 @@ func (b *Bot) protocolFilterCard(ctx context.Context, s *session) error {
 	if len(s.Filter.Protocols) > 0 {
 		cur = listJoin(l, s.Filter.Protocols)
 	}
-	return b.card(ctx, s, tr(l, "按协议筛选")+"\n"+fact(l, "协议", cur), rows...)
+	return b.card(ctx, s, hb(tr(l, "按协议筛选"))+"\n"+fact(l, "协议", esc(cur)), rows...)
+}
+
+func (b *Bot) paramsPolicy(ctx context.Context, s *session) (control.SpeedSummary, int, error) {
+	targetBackends := catalogBackends(s)
+	if isStandaloneSession(s) {
+		if cat, catErr := b.ctrl.Catalog(ctx, s.Actor, s.GroupID, nil); catErr == nil && len(cat.DefaultBackends) > 0 {
+			targetBackends = cat.DefaultBackends
+		}
+	}
+	speed, err := b.ctrl.ScopedSpeed(ctx, s.Actor, s.GroupID, targetBackends)
+	if err != nil {
+		return control.SpeedSummary{}, 0, err
+	}
+	maxConc, _ := b.maxConcurrencyFor(ctx, s.Actor, s.GroupID, targetBackends)
+	return speed, maxConc, nil
+}
+
+func (b *Bot) persistSessionParams(ctx context.Context, s *session) {
+	if s.GroupID != "" {
+		return
+	}
+	saved := s.Params
+	_ = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) {
+		p.LastParams = saved
+	})
+}
+
+var quickDurationPresets = []int{5, 10, 15, 30}
+
+func (b *Bot) paramsCard(ctx context.Context, s *session) error {
+	l := s.lang
+	speed, maxConc, err := b.paramsPolicy(ctx, s)
+	if err != nil {
+		return b.replyControlError(ctx, s.ChatID, err)
+	}
+	durRow := func(prefix, cmd string, current int) []choice {
+		row := make([]choice, 0, len(quickDurationPresets))
+		for _, sec := range quickDurationPresets {
+			label := fmt.Sprintf("%s %ds", prefix, sec)
+			if current == sec {
+				label = "✓ " + label
+			}
+			row = append(row, choice{label, cmd, strconv.Itoa(sec)})
+		}
+		return row
+	}
+	rows := [][]choice{
+		durRow("↓", "params-dl", s.Params.DownloadSeconds),
+		durRow("↑", "params-ul", s.Params.UploadSeconds),
+		{{"并发", "params-conc", ""}, {"超时", "params-timeout", ""}, {"单节点流量", "params-limit", ""}},
+	}
+	backLabel, backCmd := backCommandFor(s)
+	rows = append(rows, []choice{{"重置默认", "params-reset", ""}, {backLabel, backCmd, ""}})
+	return b.card(ctx, s, formatParams(l, s.Params, s.PerNodeLimit, speed.Combined, maxConc), rows...)
+}
+
+func (b *Bot) paramsConcurrencyCard(ctx context.Context, s *session) error {
+	l := s.lang
+	_, maxConc, err := b.paramsPolicy(ctx, s)
+	if err != nil {
+		return b.replyControlError(ctx, s.ChatID, err)
+	}
+	mark := func(n int, label string) string {
+		if s.Params.Concurrency == n {
+			return "✓ " + label
+		}
+		return "○ " + label
+	}
+	rows := [][]choice{
+		{
+			{mark(0, tr(l, "默认")), "params-set-conc", "0"},
+			{mark(2, "2"), "params-set-conc", "2"},
+			{mark(4, "4"), "params-set-conc", "4"},
+		},
+		{
+			{mark(8, "8"), "params-set-conc", "8"},
+			{mark(16, "16"), "params-set-conc", "16"},
+			{mark(32, "32"), "params-set-conc", "32"},
+		},
+		{{"返回参数", "params", ""}},
+	}
+	cur := tr(l, "默认")
+	if s.Params.Concurrency > 0 {
+		cur = strconv.Itoa(s.Params.Concurrency)
+	}
+	if maxConc > 0 {
+		cur += trf(l, "（上限 %d）", maxConc)
+	}
+	return b.card(ctx, s, hb(tr(l, "并发数"))+"\n"+fact(l, "当前", cur), rows...)
+}
+
+func (b *Bot) paramsTimeoutCard(ctx context.Context, s *session) error {
+	l := s.lang
+	n := s.Params.Normalized()
+	tMark := func(val, cur int, label string) string {
+		if cur == val {
+			return "✓ " + label
+		}
+		return "○ " + label
+	}
+	rows := [][]choice{
+		{
+			{tMark(0, s.Params.TimeoutSeconds, tr(l, "总默认")), "params-set-timeout", "0"},
+			{tMark(30, s.Params.TimeoutSeconds, tr(l, "总 30s")), "params-set-timeout", "30"},
+			{tMark(60, s.Params.TimeoutSeconds, tr(l, "总 60s")), "params-set-timeout", "60"},
+			{tMark(180, s.Params.TimeoutSeconds, tr(l, "总 180s")), "params-set-timeout", "180"},
+		},
+		{
+			{tMark(0, s.Params.SingleTimeoutSeconds, tr(l, "单项默认")), "params-set-single", "0"},
+			{tMark(3, s.Params.SingleTimeoutSeconds, tr(l, "单项 3s")), "params-set-single", "3"},
+			{tMark(5, s.Params.SingleTimeoutSeconds, tr(l, "单项 5s")), "params-set-single", "5"},
+			{tMark(15, s.Params.SingleTimeoutSeconds, tr(l, "单项 15s")), "params-set-single", "15"},
+		},
+		{{"返回参数", "params", ""}},
+	}
+	text := hb(tr(l, "超时设置")) + "\n" + fact(l, "当前", trf(l, "总 %ds · 单项 %ds · 脚本 %ds", n.TimeoutSeconds, n.SingleTimeoutSeconds, n.ScriptTimeoutSeconds))
+	return b.card(ctx, s, text, rows...)
+}
+
+func (b *Bot) paramsLimitCard(ctx context.Context, s *session) error {
+	l := s.lang
+	var dlMB, ulMB int64
+	if s.PerNodeLimit != nil {
+		dlMB = s.PerNodeLimit.DownloadBytes >> 20
+		ulMB = s.PerNodeLimit.UploadBytes >> 20
+	}
+	dlMark := func(mb int64) string {
+		lbl := fmt.Sprintf("↓ %d MiB", mb)
+		if dlMB == mb {
+			return "✓ " + lbl
+		}
+		return lbl
+	}
+	ulMark := func(mb int64) string {
+		lbl := fmt.Sprintf("↑ %d MiB", mb)
+		if ulMB == mb {
+			return "✓ " + lbl
+		}
+		return lbl
+	}
+	rows := [][]choice{
+		{
+			{dlMark(10), "params-set-limit", "dl:10"},
+			{dlMark(50), "params-set-limit", "dl:50"},
+			{dlMark(100), "params-set-limit", "dl:100"},
+			{dlMark(256), "params-set-limit", "dl:256"},
+		},
+		{
+			{ulMark(10), "params-set-limit", "ul:10"},
+			{ulMark(50), "params-set-limit", "ul:50"},
+			{ulMark(100), "params-set-limit", "ul:100"},
+		},
+		{{"不限", "params-set-limit", "clear"}, {"返回参数", "params", ""}},
+	}
+	text := hb(tr(l, "单节点流量上限")) + "\n" + fact(l, "当前", formatPerNodeLimit(l, s.PerNodeLimit))
+	return b.card(ctx, s, text, rows...)
+}
+
+func (b *Bot) usageCard(ctx context.Context, s *session) error {
+	u, err := b.ctrl.Usage(ctx, s.Actor, s.GroupID)
+	if err != nil {
+		return b.replyControlError(ctx, s.ChatID, err)
+	}
+	backLabel, backCmd := backCommandFor(s)
+	return b.card(ctx, s, formatUsageCard(s.lang, s.GroupID, u), []choice{{backLabel, backCmd, ""}})
 }
 
 func (b *Bot) rulesCard(ctx context.Context, s *session, offset int) error {
@@ -851,21 +1287,36 @@ func (b *Bot) rulesCard(ctx context.Context, s *session, offset int) error {
 	if err != nil {
 		return err
 	}
+	defaultID := ""
+	if s.GroupID == "" {
+		if prefs, pErr := b.ctrl.GetUserPreferences(ctx, s.Actor); pErr == nil {
+			defaultID = prefs.DefaultRuleID
+		}
+	}
 	var rows [][]choice
 	if offset < 0 || offset >= len(rules) {
 		offset = 0
 	}
+	applyMode := s.Input != nil && s.TaskID == ""
 	for _, r := range rules[offset:min(len(rules), offset+12)] {
-		rows = append(rows, []choice{{r.Name, "rule", r.ID}})
+		label := r.Name
+		if r.ID == defaultID {
+			label = "★ " + label
+		}
+		cmd := "rule-detail"
+		if applyMode {
+			cmd = "rule"
+		}
+		rows = append(rows, []choice{{label, cmd, r.ID}})
 	}
 	if nav := listNavigation("rules", offset, len(rules)); len(nav) != 0 {
 		rows = append(rows, nav)
 	}
-	text := tr(s.lang, "常用规则")
+	text := hb(tr(s.lang, "常用规则"))
 	if len(rules) == 0 {
 		text += "\n" + tr(s.lang, "暂无规则，可在预览的「更多」中存为规则。")
-	} else if s.Input == nil {
-		text += "\n" + tr(s.lang, "先发送订阅，再选择规则。")
+	} else if !applyMode {
+		text += "\n" + tr(s.lang, "点击规则可查看详情、设为默认或删除。")
 	}
 	if hasActiveDraft(s) {
 		rows = append(rows, []choice{{"返回预览", "current-preview", ""}})
@@ -873,6 +1324,71 @@ func (b *Bot) rulesCard(ctx context.Context, s *session, offset int) error {
 		rows = append(rows, []choice{{"主页", "home", ""}})
 	}
 	return b.card(ctx, s, text, rows...)
+}
+
+func (b *Bot) ruleDetailCard(ctx context.Context, s *session, id string) error {
+	l := s.lang
+	rules, err := b.ctrl.ScopedRules(ctx, s.Actor, s.GroupID)
+	if err != nil {
+		return b.replyControlError(ctx, s.ChatID, err)
+	}
+	var target *control.Rule
+	for i := range rules {
+		if rules[i].ID == id {
+			target = &rules[i]
+			break
+		}
+	}
+	if target == nil {
+		return b.rulesCard(ctx, s, 0)
+	}
+	isDefault := false
+	if s.GroupID == "" {
+		if prefs, pErr := b.ctrl.GetUserPreferences(ctx, s.Actor); pErr == nil && prefs.DefaultRuleID == target.ID {
+			isDefault = true
+		}
+	}
+	var backendNames, itemNames []string
+	if cat, cErr := b.ctrl.Catalog(ctx, s.Actor, s.GroupID, nil); cErr == nil {
+		bMap := make(map[string]string, len(cat.Backends))
+		for _, bv := range cat.Backends {
+			bMap[bv.ID] = bv.Name
+		}
+		for _, bid := range target.Backends {
+			if name := bMap[bid]; name != "" {
+				backendNames = append(backendNames, name)
+			} else {
+				backendNames = append(backendNames, bid)
+			}
+		}
+		iMap := make(map[string]model.TestItem, len(cat.Items))
+		for _, it := range cat.Items {
+			iMap[it.ID] = it
+		}
+		for _, iid := range target.Items {
+			if it, ok := iMap[iid]; ok {
+				itemNames = append(itemNames, itemLabel(l, it))
+			} else {
+				itemNames = append(itemNames, iid)
+			}
+		}
+	} else {
+		backendNames = target.Backends
+		itemNames = target.Items
+	}
+	var rows [][]choice
+	var actionsRow []choice
+	if s.GroupID == "" {
+		if isDefault {
+			actionsRow = append(actionsRow, choice{"取消默认", "rule-unset-default", target.ID})
+		} else {
+			actionsRow = append(actionsRow, choice{"设为默认", "rule-set-default", target.ID})
+		}
+	}
+	actionsRow = append(actionsRow, choice{"删除规则", "rule-delete", target.ID})
+	rows = append(rows, actionsRow)
+	rows = append(rows, []choice{{"返回列表", "rules", "0"}, {"主页", "home", ""}})
+	return b.card(ctx, s, formatRuleDetail(l, *target, isDefault, backendNames, itemNames), rows...)
 }
 func (b *Bot) confirm(ctx context.Context, s *session, id string, rev int) error {
 	if id == "" {
@@ -901,7 +1417,11 @@ func (b *Bot) confirm(ctx context.Context, s *session, id string, rev int) error
 	if err != nil {
 		return err
 	}
-	body := liveStatus(s.lang, status, b.now())
+	sv := control.TaskStatusView{TaskStatus: status}
+	if full, svErr := b.ctrl.StatusView(ctx, s.Actor, status.TaskID); svErr == nil {
+		sv = full
+	}
+	body := liveStatusView(s.lang, sv, b.now())
 	kind := "private"
 	if s.GroupID != "" {
 		kind = "monitor"
@@ -933,7 +1453,11 @@ func (b *Bot) bindPrivateProgressCard(ctx context.Context, s *session, status mo
 	if err != nil {
 		return err
 	}
-	body := liveStatus(s.lang, status, b.now())
+	sv := control.TaskStatusView{TaskStatus: status}
+	if full, svErr := b.ctrl.StatusView(ctx, s.Actor, status.TaskID); svErr == nil {
+		sv = full
+	}
+	body := liveStatusView(s.lang, sv, b.now())
 	d := delivery{Task: status.TaskID, Chat: s.ChatID, Kind: "private"}
 	result, err := b.db.ExecContext(ctx, "UPDATE tg_delivery SET state='uncertain',reason='尚未确认卡片送达' WHERE task=? AND chat=? AND kind='private' AND card=0 AND state='pending' AND next<=?", d.Task, d.Chat, b.now().UnixMilli())
 	if err != nil {
@@ -963,6 +1487,7 @@ func (s *session) restorePreview(p control.Preview) {
 	s.GroupID = p.GroupID
 	s.Backends = p.SelectedBackends
 	s.Params = p.Params
+	s.PerNodeLimit = p.PerNodeLimit
 	s.ItemsKnown = true
 	s.Items = slices.Clone(p.Selection.Selected)
 	s.Offered = p.Selection.Offered
@@ -978,7 +1503,7 @@ func (b *Bot) taskChoices(ctx context.Context, id string, terminal, share bool) 
 	if terminal {
 		rows = append(rows, []choice{{"获取报告", "pages", id}, {"复测", "retest", id}, {"新测试", "fresh", ""}})
 	} else {
-		rows = append(rows, []choice{{"实时报告", "page", id + "|1"}, {"中止", "stop", id}})
+		rows = append(rows, []choice{{"实时报告", "live-report", id}, {"选页", "pages", id}, {"中止", "stop", id}})
 	}
 	if share {
 		var count int
@@ -991,30 +1516,31 @@ func (b *Bot) taskChoices(ctx context.Context, id string, terminal, share bool) 
 
 // taskView renders the task detail card: status, delivery problems, task
 // buttons and navigation back to the list.
-func (b *Bot) taskView(ctx context.Context, s *session, status model.TaskStatus) error {
+func (b *Bot) taskView(ctx context.Context, s *session, view control.TaskStatusView) error {
+	status := view.TaskStatus
 	rows := b.taskChoices(ctx, status.TaskID, status.State.Terminal(), true)
 	nav := []choice{{"我的任务", "history", ""}}
 	if !status.State.Terminal() {
 		nav = append([]choice{{"刷新", "status", status.TaskID}}, nav...)
 	}
 	rows = append(rows, nav)
-	return b.card(ctx, s, formatStatus(s.lang, status)+b.deliveryNote(ctx, s.lang, s.Actor, status.TaskID), rows...)
+	return b.card(ctx, s, formatStatusView(s.lang, view)+b.deliveryNote(ctx, s.lang, s.Actor, status.TaskID), rows...)
 }
 
 func (b *Bot) taskCard(ctx context.Context, s *session, id string) error {
-	status, err := b.ctrl.Status(ctx, s.Actor, id)
+	view, err := b.ctrl.StatusView(ctx, s.Actor, id)
 	if err != nil {
 		return err
 	}
 	s.TaskID = id
-	return b.taskView(ctx, s, status)
+	return b.taskView(ctx, s, view)
 }
 func (b *Bot) pagesCard(ctx context.Context, s *session, id string, offset int) error {
 	res, err := b.ctrl.Result(ctx, s.Actor, id)
 	if err != nil {
 		return err
 	}
-	_, _, total, err := b.reportOptions(ctx, s.Actor, res)
+	_, size, total, err := b.reportOptions(ctx, s.Actor, res, s.lang)
 	if err != nil {
 		return err
 	}
@@ -1024,11 +1550,15 @@ func (b *Bot) pagesCard(ctx context.Context, s *session, id string, offset int) 
 	if offset < 0 || offset >= total {
 		offset = 0
 	}
+	nodeCount := len(res.NodeOrder)
 	var rows [][]choice
 	var row []choice
 	for i := offset + 1; i <= min(total, offset+8); i++ {
-		row = append(row, choice{trf(s.lang, "第 %d 页", i), "page", id + "|" + strconv.Itoa(i)})
-		if len(row) == 4 {
+		start := (i-1)*size + 1
+		end := min(nodeCount, i*size)
+		label := trf(s.lang, "第 %d 页 (%d–%d)", i, start, end)
+		row = append(row, choice{label, "page", id + "|" + strconv.Itoa(i)})
+		if len(row) == 2 {
 			rows, row = append(rows, row), nil
 		}
 	}
@@ -1045,8 +1575,8 @@ func (b *Bot) pagesCard(ctx context.Context, s *session, id string, offset int) 
 	if len(nav) > 0 {
 		rows = append(rows, nav)
 	}
-	rows = append(rows, []choice{{"返回", "status", id}})
-	return b.card(ctx, s, trf(s.lang, "报告 · 共 %d 页", total), rows...)
+	rows = append(rows, []choice{{"发送全部页", "pages-all", id}, {"返回", "status", id}})
+	return b.card(ctx, s, hb(trf(s.lang, "报告 · 共 %d 页", total))+"\n"+trf(s.lang, "共 %d 个节点，点选单页或一次发送全部页。", nodeCount), rows...)
 }
 func (b *Bot) share(ctx context.Context, s *session, id string) error {
 	var d delivery
@@ -1164,7 +1694,7 @@ func (b *Bot) capabilitiesCard(ctx context.Context, s *session, index, page int)
 	if page < 0 || page*10 >= len(items) {
 		page = 0
 	}
-	lines := []string{trf(l, "后端能力 · %s %d/%d", name, index+1, len(backends))}
+	lines := []string{hb(trf(l, "后端能力 · %s %d/%d", esc(name), index+1, len(backends)))}
 	for _, item := range items[page*10 : min(len(items), page*10+10)] {
 		label := item
 		if offered, ok := offeredItem(s.Offered, item); ok && offered.Label != "" {
@@ -1177,7 +1707,7 @@ func (b *Bot) capabilitiesCard(ctx context.Context, s *session, index, page int)
 		case "unavailable":
 			dot, state = "🔴", "不可用"
 		}
-		lines = append(lines, dot+" "+label+" · "+tr(l, state))
+		lines = append(lines, dot+" "+esc(label)+" · "+tr(l, state))
 	}
 	var nav, pages []choice
 	choiceFor := func(label string, backend, offset int) choice {

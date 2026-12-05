@@ -219,17 +219,18 @@ var enDict = map[string]string{
 	"文件过大：请上传 16 MiB 以内的文件": "File too large: upload 16 MiB or less",
 	"⌛ 入口已过期、已使用或不属于你，请回原话题重新发起":    "⌛ This entry expired, was used or isn't yours; start again in the topic",
 	"⌛ 入口已过期，请回原话题重新发起，或发送 /start":  "⌛ This entry expired; start again in the topic or send /start",
-	"用法：/test 订阅链接，或回复节点消息发送 /test":                   "Usage: /test <subscription link>, or reply /test to a node message",
-	"用法：/test [#方案] 订阅链接，或回复节点消息发送 /test [#方案]": "Usage: /test [#preset] <subscription link>, or reply /test [#preset] to a node message",
+	"用法：/test 订阅链接，或回复节点消息发送 /test":                   "Usage: /test [subscription link], or reply /test to a node message",
+	"用法：/test [#方案] 订阅链接，或回复节点消息发送 /test [#方案]": "Usage: /test [#preset] [subscription link], or reply /test [#preset] to a node message",
 	"用法：/filter include|exclude 关键词1,关键词2": "Usage: /filter include|exclude keyword1,keyword2",
-	"用法：/filter regex 正则表达式（用 clear 清除）": "Usage: /filter regex <pattern> (use clear to remove)",
-	"用法：/filter exclude_regex 正则表达式（用 clear 清除）": "Usage: /filter exclude_regex <pattern> (use clear to remove)",
+	"用法：/filter regex 正则表达式（用 clear 清除）": "Usage: /filter regex [pattern] (use clear to remove)",
+	"用法：/filter exclude_regex 正则表达式（用 clear 清除）": "Usage: /filter exclude_regex [pattern] (use clear to remove)",
 	"用法：/filter proto vmess,vless,trojan（用 clear 清除）": "Usage: /filter proto vmess,vless,trojan (use clear to remove)",
-	"用法：/filter include|exclude|regex|exclude_regex|proto|clear 条件": "Usage: /filter include|exclude|regex|exclude_regex|proto|clear <value>",
+	"用法：/filter include|exclude|regex|exclude_regex|proto|clear 条件": "Usage: /filter include|exclude|regex|exclude_regex|proto|clear [value]",
 	"用法：/params concurrency=8 latency=5 download=10 upload=5 timeout=15 single=5 sort=latency_asc": "Usage: /params concurrency=8 latency=5 download=10 upload=5 timeout=15 single=5 sort=latency_asc",
+	"用法：/params concurrency=8 latency=5 download=15 upload=15 timeout=90 single=5 limit_down=100 sort=latency_asc": "Usage: /params concurrency=8 latency=5 download=15 upload=15 timeout=90 single=5 limit_down=100 sort=latency_asc",
 	"用法：/style sort original|name|latency_asc|download_desc|upload_desc|unlocks_desc": "Usage: /style sort original|name|latency_asc|download_desc|upload_desc|unlocks_desc",
 	"用法：/style mask on|off": "Usage: /style mask on|off",
-	"用法：/style light|dark|2x|1x|sort <方式>|mask on|off|reset": "Usage: /style light|dark|2x|1x|sort <order>|mask on|off|reset",
+	"用法：/style light|dark|2x|1x|sort [方式]|mask on|off|page [数]|hide [列]|brand [名]|title [文本]|footer [文本]|reset": "Usage: /style light|dark|2x|1x|sort [order]|mask on|off|page [n]|hide [cols]|brand [name]|title [text]|footer [text]|reset",
 	"草稿已取消，请重新发起":                   "Draft canceled; start a new one",
 	"群入口已使用或过期，请在原话题重新发起":           "Group entry used or expired; start again in the topic",
 
@@ -411,22 +412,167 @@ var enDict = map[string]string{
 	"❌ 无法复用原任务配置":                       "❌ Can't reuse the original task config",
 	"❌ 复测未启动，请私聊调整":                     "❌ Retest blocked; adjust in DM",
 
-	helpZH: `Shione · Commands
+	// --- HTML overhaul, /params, /style, /rules, usage, invite, group & R5 errors ---
+	"%d 个/页":                                  "%d/page",
+	"%s [#方案]\u3000发起测试":                      "%s [#preset]  start a test",
+	"%s草稿":                                    "%s draft",
+	"/link 绑定码":                               "/link CODE",
+	"/test #方案名":                              "/test #preset",
+	"ℹ️ 原任务没有需要复测的失败节点":                       "ℹ️ No failed nodes to retest",
+	"⏹ 已取消测试":                                 "⏹ Test canceled",
+	"⚠️ 复测未能直接启动，请在私聊调整":                      "⚠️ Retest could not start directly; adjust in DM",
+	"✅ 已用个人额度开始测试":                            "✅ Started with personal quota",
+	"✅ 身份已确认":                                 "✅ Identity confirmed",
+	"❌ 报告未完全送达，可点选单页重新获取":                     "❌ Some pages could not be delivered; pick individual pages to retry",
+	"❌ 暂时无法获取报告":                              "❌ Report temporarily unavailable",
+	"❌ 每页节点数须为 0–500（0 为自动）":                  "❌ Nodes per page must be 0–500 (0 for auto)",
+	"❌ 绑定尚未完成双方确认，请在网页重新发起":                   "❌ Binding requires confirmation on both sides; restart in the web UI",
+	"❌ 绑定码无效或已过期，请在网页重新发起":                    "❌ Binding code invalid or expired; restart in the web UI",
+	"❓ 未知命令 %s · %s 查看":                       "❓ Unknown command %s · see %s",
+	"❓ 未知邀请模式：%s · 发送 %s 选择模式":                "❓ Unknown invite mode: %s · send %s to pick a mode",
+	"上传":                                      "Upload",
+	"上传 %ds":                                  "Upload %ds",
+	"下载":                                      "Download",
+	"下载 %ds":                                  "Download %ds",
+	"丢包率":                                     "Packet loss",
+	"也可以点击下方快捷入口，或发送 %s 查看全部命令。":              "Use the shortcuts below, or send %s to see all commands.",
+	"也可发送 %s 自定义（0–500）。":                     "Or send %s for a custom value (0–500).",
+	"任务":                                      "Tasks",
+	"入口":                                      "Entrance",
+	"全部显示":                                    "Show all",
+	"共 %d 个节点，点选单页或一次发送全部页。":                  "%d nodes total. Pick a page or send all pages at once.",
+	"关联账号":                                    "Link account",
+	"出口":                                      "Exit",
+	"删除规则":                                    "Delete rule",
+	"勾选的列不会出现在 PNG 报告中。":                      "Checked columns will be hidden in PNG reports.",
+	"包含关键词":                                   "Include keywords",
+	"单节点流量":                                   "Per-node limit",
+	"单节点流量上限":                                 "Per-node traffic limit",
+	"单项 15s":                                  "Item 15s",
+	"单项 3s":                                   "Item 3s",
+	"单项 5s":                                   "Item 5s",
+	"单项默认":                                    "Item auto",
+	"发起人可见节点名称和报告，使用%s确认 · %s 退出":             "The sponsor sees node names and reports, confirming with %s · %s to exit",
+	"发送保留节点的正则表达式（发送 clear 清除）。":              "Send a regex for nodes to keep (send clear to reset).",
+	"发送全部页":                                   "Send all pages",
+	"发送品牌名称（发送 clear 恢复默认）。":                  "Send a brand label (send clear to reset).",
+	"发送报告标题文本（发送 clear 恢复默认）。":                "Send a report title (send clear to reset).",
+	"发送排除节点的正则表达式（发送 clear 清除）。":              "Send a regex for nodes to exclude (send clear to reset).",
+	"发送要保留的节点关键词，多个用逗号分隔。":                    "Send node name keywords to keep, separated by commas.",
+	"发送要排除的节点关键词，多个用逗号分隔。":                    "Send node name keywords to drop, separated by commas.",
+	"发送规则名称。":                                 "Send a rule name.",
+	"发送订阅时将按当前方案一键直测，也可用 %s 临时指定。":            "Sending a subscription launches with the active preset; use %s to override once.",
+	"发送订阅链接、节点链接或配置文件。":                       "Send a subscription link, node links or a config file.",
+	"发送订阅链接、节点链接或配置文件立即开始测试。":                 "Send a subscription link, node links or a config file to start testing right away.",
+	"发送页脚说明文本（发送 clear 恢复默认）。":                "Send a footer note (send clear to reset).",
+	"取消":                                      "Cancel",
+	"取消默认":                                    "Unset default",
+	"受邀成员请在 15 分钟内选择模式并私聊提交节点，结果回到本话题。":        "Choose a mode and send your nodes privately within 15 minutes. Results return to this topic.",
+	"周期":                                      "Period",
+	"命令示例：%s":                                 "CLI example: %s",
+	"品牌":                                      "Brand",
+	"回复成员 + %s\u3000邀请提交":                     "Reply to a member + %s  invite them to submit",
+	"将当前 Telegram 身份关联到 %s？":                  "Link this Telegram account to %s?",
+	"已收到节点 · 选择额度":                            "Nodes received · choose quota",
+	"已用 %d / %d 次 · 剩余 %s":                   "used %d / %d · %s left",
+	"已用 %d 次 · 剩余不限":                          "used %d · unlimited left",
+	"已用 %s / %s · 剩余 %s":                      "used %s / %s · %s left",
+	"已用 %s · 剩余不限":                            "used %s · unlimited left",
+	"已隐藏":                                     "Hidden",
+	"并发 %d":                                   "Concurrency %d",
+	"并发数":                                     "Concurrency",
+	"当前默认规则":                                  "Active default rule",
+	"快捷单次提交":                                  "Quick one-time submit",
+	"快捷提交":                                    "Quick submit",
+	"快捷直测：%s":                                 "Quick run: %s",
+	"总 180s":                                  "Total 180s",
+	"总 30s":                                   "Total 30s",
+	"总 60s":                                   "Total 60s",
+	"总默认":                                     "Total auto",
+	"排除关键词":                                   "Exclude keywords",
+	"改用本群额度":                                  "Use group quota",
+	"每页节点":                                    "Nodes/page",
+	"汐音":                                      "Shione",
+	"汐音 · 群组":                                 "Shione · Groups",
+	"清除当前值":                                   "Clear value",
+	"点击规则可查看详情、设为默认或删除。":                      "Tap a rule to inspect details, set/unset default, or delete.",
+	"状态":                                      "Status",
+	"用户 ID：%s":                                "User ID: %s",
+	"私聊调整":                                    "Adjust in DM",
+	"第 %d 页 (%d–%d)":                          "Page %d (%d–%d)",
+	"自动":                                      "Auto",
+	"自定义品牌":                                   "Custom brand",
+	"自定义标题":                                   "Custom title",
+	"自定义页脚":                                   "Custom footer",
+	"规则详情 · %s":                               "Rule details · %s",
+	"设为默认":                                    "Set default",
+	"请发送订阅链接、节点链接或配置文件。":                      "Send a subscription link, node links or a config file.",
+	"请回到网页完成绑定。":                              "Return to the web UI to finish linking.",
+	"请回复成员消息后发送 %s":                           "Reply to a member's message with %s",
+	"请在网页端账号设置生成绑定码后发送 %s":                    "Generate a binding code in web Account Settings, then send %s",
+	"请直接发送订阅链接、分享链接或 Clash/Mihomo YAML 配置文件开始测试。": "Send a subscription URL, share links, or a Clash/Mihomo YAML config file to start testing.",
+	"资源用量":                                    "Usage",
+	"资源用量 · %s":                               "Usage · %s",
+	"超时设置":                                    "Timeouts",
+	"返回列表":                                    "Back to list",
+	"返回参数":                                    "Back to params",
+	"返回样式":                                    "Back to style",
+	"选定后立即开测，源消息自动删除":                         "Starts right away; source message will be deleted",
+	"选择本次检测模式，随后发送订阅、节点链接或配置文件。":              "Choose a test mode, then send a subscription, node links, or a config file.",
+	"选择轻量检查、筛选节点、参数、规则或后端能力。":                 "Choose quick check, node filter, parameters, rules or backend capabilities.",
+	"选页":                                      "Pages",
+	"重置默认":                                    "Reset",
+	"隐藏列":                                     "Hide cols",
+	"默认全部可用项":                                 "All available items",
+	"🌈 全量":                                    "🌈 Full",
+	"👤 用户 ID：%s":                              "👤 User ID: %s",
+	"📨 群组邀请":                                  "📨 Group invite",
+	"📨 邀请 · %s":                               "📨 Invite · %s",
+	"📨 邀请 · 测速":                               "📨 Invite · Speed",
+	"📬 已发送第 1/%d 页到私聊，可在私聊获取其余页":              "📬 Sent page 1/%d to DM; open DM for more pages",
+	"🔄 执行中":                                   "🔄 Running",
+	"🔒 尚未开通个人测试":                              "🔒 Personal testing not enabled",
+	"🔒 未授权 · 账号未注册\nTelegram ID：%s · 管理员可执行 %s": "🔒 Not authorized · account not registered\nTelegram ID: %s · admin can run %s",
+	"🔒 账号未授权或登录状态已失效":                         "🔒 Not authorized or session expired",
+	"🔗 当前 Telegram 账号已绑定其他网页账号，请先解绑后再试":        "🔗 This Telegram account is already bound to another web account; unlink it first",
+	"🔗 目标网页账号已绑定 Telegram，请先在网页端解绑后再试":         "🔗 The target web account is already bound to Telegram; unlink it in web settings first",
+	"🔴 失败":                                    "🔴 Failed",
+	"🔴 离线":                                    "🔴 Offline",
+	"🔵 延迟":                                    "🔵 Latency",
+	"🔵 连通性":                                   "🔵 Connectivity",
+	"🚀 测速":                                    "🚀 Speed",
+	"🚫 仅独立网页账号支持发起绑定":                         "🚫 Only standalone web accounts can start Telegram linking",
+	"🚫 你还没有个人测试权限，可改用本群额度":                    "🚫 Personal testing is not enabled; switch to group quota below",
+	"🚫 所选后端不在本群可用范围内":                         "🚫 Selected backend is not available for this group",
+	"🚫 本群策略限制查看详细报告":                          "🚫 Group policy restricts detailed reports",
+	"🚫 账号角色冲突，无法合并不同权限的账号":                    "🚫 Account roles conflict; cannot link accounts with different roles",
+	"🟡 核对中":                                   "🟡 Reconciling",
+	"🟡 部分完成":                                  "🟡 Partial",
+	"🟢 已完成":                                   "🟢 Completed",
+	"🟣 UDP 类型":                                "🟣 UDP type",
+	"🟣 拓扑":                                    "🟣 Topology",
+	"🩵 上行":                                    "🩵 Upload",
+	"🩵 下行":                                    "🩵 Download",
+
+	helpZH: `<b>Shione · Commands</b>
 Send a subscription, node links or a config file to start testing right away.
 
-/test [#preset]  one-step test (or reply to a message)
-/preview  preview and adjust before running
-/preset  switch or set default preset
-/style  report theme / 2x HiDPI / sort order
-/filter  node filter (keywords / regex / protocols)
-/params  run parameters (concurrency / speed / timeouts)
-/tasks  my tasks
-/report  get report
-/rules  saved rules
-/invite  invite someone to submit
-/stop  stop a task
-/cancel  clear draft
-/start  home
+<code>/test</code> [#preset]  one-step test (or reply to a message)
+<code>/preview</code>  preview and adjust before running
+<code>/preset</code>  switch or set default preset
+<code>/items</code>  pick test items
+<code>/backends</code>  pick backends
+<code>/style</code>  report theme / HiDPI / sort / appearance
+<code>/filter</code>  node filter (keywords / regex / protocols)
+<code>/params</code>  run parameters (concurrency / duration / timeouts / per-node limit)
+<code>/tasks</code>  my tasks
+<code>/report</code>  get report
+<code>/rules</code>  saved rules
+<code>/usage</code>  resource usage
+<code>/invite</code>  quick one-time submit
+<code>/stop</code>  stop a task
+<code>/cancel</code>  clear draft
+<code>/start</code>  home
 
-Groups: /test@bot [#preset] to start · reply to a member with /invite`,
+Groups: <code>/test@bot</code> [#preset] to start · reply to a member with <code>/invite</code>`,
 }

@@ -207,8 +207,11 @@ func TestEnglishUserGetsEnglishCards(t *testing.T) {
 	// Direct launch in English also speaks pure English.
 	send(nativeYAML)
 	direct := e.api.cardAt(t, 200, 0)
-	if !strings.HasPrefix(direct.Text, "⏳ Queued") {
+	if !strings.HasPrefix(direct.Text, "<b>⏳ Queued") {
 		t.Fatalf("direct launch = %q", direct.Text)
+	}
+	if direct.ParseMode != "HTML" {
+		t.Fatalf("direct parse_mode = %q, want HTML", direct.ParseMode)
 	}
 	noChinese("direct", direct)
 
