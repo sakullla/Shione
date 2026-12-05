@@ -1120,12 +1120,35 @@ export async function usagePage(signal) {
   ];
 }
 export async function rules(signal) {
-  const [{ rules }, prefsRes, catalogRes] = await Promise.all([
+  const [{ rules }, prefsRes, catalogRes, groupPolicyRes] = await Promise.all([
     api("/v1/rules" + groupQuery(), { signal }),
     api("/v1/preferences", { signal }).catch(() => ({})),
     api("/v1/catalog" + groupQuery(), { signal }).catch(() => ({})),
+    state.group
+      ? api("/v1/groups/" + enc(state.group) + "/policy", { signal }).catch(() => null)
+      : Promise.resolve(null),
   ]);
   const listData = rules || [];
+  const canManageGroup = Boolean(state.group && groupPolicyRes);
+  const canEditRule = (rule) =>
+    rule.group_id
+      ? canManageGroup
+      : Boolean(state.account?.id && rule.owner_id === state.account.id);
+  const canDeleteRule = (rule) =>
+    rule.group_id
+      ? canManageGroup
+      : Boolean(
+          state.account?.role === "admin" ||
+            (state.account?.id && rule.owner_id === state.account.id),
+        );
+  const isFallbackDefaultCandidate = (rule) =>
+    rule.group_id
+      ? Boolean(rule.is_default)
+      : Boolean(
+          rule.is_default &&
+            state.account?.id &&
+            rule.owner_id === state.account.id,
+        );
   const offeredItems = catalogRes?.items || [];
   const allBackends = catalogRes?.backends || [];
   const itemNameMap = new Map(
@@ -1136,7 +1159,7 @@ export async function rules(signal) {
   );
   const effectiveDefaultID =
     prefsRes?.default_rule_id ||
-    listData.find((r) => r.is_default)?.id ||
+    listData.find((r) => isFallbackDefaultCandidate(r))?.id ||
     "";
 
   function ruleSummaryParts(r) {
@@ -1194,9 +1217,9 @@ export async function rules(signal) {
       ...(rule.per_node_limit ? { per_node_limit: rule.per_node_limit } : {}),
     };
   }
-  async function clearAllDefaultFlags(excludeID = "") {
+  async function clearEditableDefaultFlags(excludeID = "") {
     for (const defRule of listData) {
-      if (defRule.is_default && defRule.id !== excludeID) {
+      if (defRule.is_default && defRule.id !== excludeID && canEditRule(defRule)) {
         await put(
           "/v1/rules/" + enc(defRule.id),
           ruleUpdatePayload(defRule, false),
@@ -1330,7 +1353,7 @@ export async function rules(signal) {
             default_rule_id: updated.id || r.id,
           });
         } else if (isDef) {
-          await clearAllDefaultFlags(r.id);
+          await clearEditableDefaultFlags(r.id);
           await put("/v1/preferences", {
             ...(prefsRes || {}),
             default_rule_id: "",
@@ -1475,10 +1498,10 @@ export async function rules(signal) {
         hits.map((r) => {
           const isDef = Boolean(effectiveDefaultID && r.id === effectiveDefaultID);
           const summaryParts = ruleSummaryParts(r);
-          const canManage =
-            state.account?.role === "admin" ||
-            r.owner_id === state.account?.id ||
-            Boolean(r.group_id);
+          const canEdit = canEditRule(r);
+          const canUnsetDefault = Boolean(
+            isDef && (prefsRes?.default_rule_id === r.id || canEdit),
+          );
           return listRow(
             {
               icon: isDef ? "star" : "rules",
@@ -1499,25 +1522,28 @@ export async function rules(signal) {
               ),
             ),
             isDef
-              ? btn(
-                  t("取消默认"),
-                  async () => {
-                    await clearAllDefaultFlags();
-                    await put("/v1/preferences", {
-                      ...(prefsRes || {}),
-                      default_rule_id: "",
-                    });
-                    show(t("已取消默认测试方案。"));
-                    reload();
-                  },
-                  "ghost btn-sm",
-                  "close",
-                )
+              ? canUnsetDefault &&
+                  btn(
+                    t("取消默认"),
+                    async () => {
+                      await clearEditableDefaultFlags();
+                      await put("/v1/preferences", {
+                        ...(prefsRes || {}),
+                        default_rule_id: "",
+                      });
+                      show(t("已取消默认测试方案。"));
+                      reload();
+                    },
+                    "ghost btn-sm",
+                    "close",
+                  )
               : btn(
                   t("设为默认"),
                   async () => {
-                    if (!r.group_id && (state.account?.role === "admin" || r.owner_id === state.account?.id)) {
+                    if (canEdit) {
                       await put("/v1/rules/" + enc(r.id), ruleUpdatePayload(r, true));
+                    } else {
+                      await clearEditableDefaultFlags();
                     }
                     await put("/v1/preferences", {
                       ...(prefsRes || {}),
@@ -1529,7 +1555,7 @@ export async function rules(signal) {
                   "ghost btn-sm",
                   "star",
                 ),
-            canManage &&
+            canEdit &&
               btn(
                 t("编辑"),
                 () => openRuleEditModal(r),
@@ -1542,8 +1568,7 @@ export async function rules(signal) {
               icon("play"),
               t("使用规则"),
             ),
-            (state.account?.role === "admin" ||
-              r.owner_id === state.account?.id) &&
+            canDeleteRule(r) &&
               btn(
                 t("删除"),
                 async () => {

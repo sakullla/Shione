@@ -435,9 +435,24 @@ export function launchWorkbench({
     });
   }
 
+  const canEditRule = (r) =>
+    Boolean(
+      r &&
+        (r.group_id
+          ? canSave
+          : state.account?.id && r.owner_id === state.account.id),
+    );
+  const isFallbackDefaultCandidate = (r) =>
+    Boolean(
+      r?.is_default &&
+        (r.group_id ||
+          (state.account?.id && r.owner_id === state.account.id)),
+    );
   let currentDefaultRuleID = prefs.default_rule_id || "";
   const getEffectiveDefaultID = () =>
-    currentDefaultRuleID || savedRules.find((r) => r.is_default)?.id || "";
+    currentDefaultRuleID ||
+    savedRules.find((r) => isFallbackDefaultCandidate(r))?.id ||
+    "";
 
   // Determine initial configuration: explicit rule > user default rule > user last prefs > defaults
   const defaultRuleID = getEffectiveDefaultID();
@@ -1373,7 +1388,9 @@ export function launchWorkbench({
     if (!payload) return;
     const created = await post("/v1/rules", payload);
     if (created.is_default) {
-      savedRules = savedRules.map((x) => ({ ...x, is_default: false }));
+      savedRules = savedRules.map((x) =>
+        canEditRule(x) ? { ...x, is_default: false } : x,
+      );
       await put("/v1/preferences", {
         ...prefs,
         default_rule_id: created.id,
@@ -1394,6 +1411,29 @@ export function launchWorkbench({
     show(t("规则已保存。"));
   }
 
+  function ruleFlagPayload(ruleObj, isDefault) {
+    return {
+      name: ruleObj.name,
+      description: ruleObj.description || "",
+      is_default: Boolean(isDefault),
+      sort_by: ruleObj.sort_by || ruleObj.params?.sort_by || "original",
+      group_id: ruleObj.group_id || "",
+      items: ruleObj.items || [],
+      filter: ruleObj.filter || {},
+      backends: ruleObj.backends || [],
+      params: ruleObj.params || {},
+      ...(ruleObj.per_node_limit ? { per_node_limit: ruleObj.per_node_limit } : {}),
+    };
+  }
+  async function clearEditableDefaultFlags(excludeID = "") {
+    for (const other of savedRules) {
+      if (other.id !== excludeID && other.is_default && canEditRule(other)) {
+        await put("/v1/rules/" + enc(other.id), ruleFlagPayload(other, false));
+        other.is_default = false;
+      }
+    }
+  }
+
   async function updateCurrentRule() {
     if (!activeRule) return;
     const payload = validateRuleForm();
@@ -1403,10 +1443,9 @@ export function launchWorkbench({
     const idx = savedRules.findIndex((x) => x.id === updated.id);
     if (idx >= 0) savedRules[idx] = updated;
     if (updated.is_default) {
-      savedRules = savedRules.map((x) => ({
-        ...x,
-        is_default: x.id === updated.id,
-      }));
+      savedRules = savedRules.map((x) =>
+        canEditRule(x) ? { ...x, is_default: x.id === updated.id } : x,
+      );
       await put("/v1/preferences", {
         ...prefs,
         default_rule_id: updated.id,
@@ -1418,23 +1457,7 @@ export function launchWorkbench({
       currentDefaultRuleID = updated.id;
       prefs.default_rule_id = updated.id;
     } else if (wasEffectiveDefault) {
-      for (const other of savedRules) {
-        if (other.id !== updated.id && other.is_default) {
-          await put("/v1/rules/" + enc(other.id), {
-            name: other.name,
-            description: other.description || "",
-            is_default: false,
-            sort_by: other.sort_by || other.params?.sort_by || "original",
-            group_id: other.group_id || "",
-            items: other.items || [],
-            filter: other.filter || {},
-            backends: other.backends || [],
-            params: other.params || {},
-            ...(other.per_node_limit ? { per_node_limit: other.per_node_limit } : {}),
-          });
-          other.is_default = false;
-        }
-      }
+      await clearEditableDefaultFlags(updated.id);
       await put("/v1/preferences", {
         ...prefs,
         default_rule_id: "",
@@ -1475,25 +1498,21 @@ export function launchWorkbench({
             async () => {
               if (!activeRule) return;
               const target = activeRule;
-              if (target.group_id || target.owner_id === state.account?.id) {
-                const updated = await put("/v1/rules/" + enc(target.id), {
-                  name: target.name,
-                  description: target.description || "",
-                  is_default: true,
-                  sort_by: target.sort_by || target.params?.sort_by || "original",
-                  group_id: target.group_id || "",
-                  items: target.items || [],
-                  filter: target.filter || {},
-                  backends: target.backends || [],
-                  params: target.params || {},
-                  ...(target.per_node_limit ? { per_node_limit: target.per_node_limit } : {}),
-                });
+              if (canEditRule(target)) {
+                const updated = await put(
+                  "/v1/rules/" + enc(target.id),
+                  ruleFlagPayload(target, true),
+                );
                 savedRules = savedRules.map((x) =>
                   x.id === updated.id
                     ? { ...updated, is_default: true }
-                    : { ...x, is_default: false },
+                    : canEditRule(x)
+                      ? { ...x, is_default: false }
+                      : x,
                 );
                 activeRule = { ...updated, is_default: true };
+              } else {
+                await clearEditableDefaultFlags(target.id);
               }
               const nextPrefs = {
                 ...prefs,
@@ -1516,9 +1535,7 @@ export function launchWorkbench({
           ),
       ].filter(Boolean),
     );
-    const canUpdate = Boolean(
-      cur && (cur.group_id || cur.owner_id === state.account?.id),
-    );
+    const canUpdate = canEditRule(cur);
     saveRuleFooterActions.replaceChildren(
       ...[
         canUpdate &&
