@@ -62,18 +62,32 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 			return toast("🚫 群权限不可用")
 		}
 	}
+	answered := false
 	switch a.Command {
 	case "stop", "params-dl", "params-ul", "params-set-conc":
 	default:
 		if err = b.answer(ctx, q.ID, ""); err != nil {
 			return err
 		}
+		answered = true
 	}
 	s.replyTo = q.Message.MessageID
 	// Navigation replaces the tapped card. Progress cards belong to delivery
 	// and are kept; navigation from them opens a new card.
 	if !b.isDeliveryCard(ctx, a.Chat, q.Message.MessageID) {
 		s.editCard = q.Message.MessageID
+	}
+	if s.GroupID == "" {
+		switch a.Command {
+		case "home", "help", "link":
+		default:
+			if ok, rErr := b.requireUser(ctx, s); !ok || rErr != nil {
+				if !answered {
+					_ = b.answer(ctx, q.ID, "")
+				}
+				return rErr
+			}
+		}
 	}
 	s.Version++
 	switch a.Command {
@@ -425,12 +439,8 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 			err = b.itemsCategoryOverviewCard(ctx, s)
 		}
 	case "draft-options":
-		if ok, rErr := b.requireUser(ctx, s); !ok || rErr != nil {
-			err = rErr
-		} else {
-			b.hydratePersonalPrefs(ctx, s)
-			err = b.filterCard(ctx, s)
-		}
+		b.hydratePersonalPrefs(ctx, s)
+		err = b.filterCard(ctx, s)
 	case "filter-proto":
 		b.hydratePersonalPrefs(ctx, s)
 		err = b.protocolFilterCard(ctx, s)
@@ -759,7 +769,7 @@ func precheck(s *session, a actionRecord) string {
 			return "⛔ 该项当前不可用"
 		}
 	case "ready":
-		if len(effectiveItems(s)) == 0 {
+		if len(effectiveItems(s)) == 0 && (s.ItemsKnown || !isStandaloneSession(s)) {
 			return "☑️ 请至少选择 1 个检测项"
 		}
 		if s.Input != nil && s.TaskID == "" && len(s.Backends) == 0 {
@@ -1122,21 +1132,27 @@ func (b *Bot) configCard(ctx context.Context, s *session) error {
 	var selectedItems []string
 	var effBackends []string
 	filter := s.Filter
+	params := s.Params
 	if isStandaloneSession(s) {
 		filter = cat.Preferences.LastFilter
+		params = cat.Preferences.LastParams
 		effBackends = filterKnownBackends(cat.Preferences.LastBackends, cat.Backends)
 		if len(effBackends) == 0 {
 			effBackends = cat.DefaultBackends
 		}
+		defaultRuleFound := false
 		if cat.Preferences.DefaultRuleID != "" {
 			for _, r := range cat.Rules {
 				if r.ID == cat.Preferences.DefaultRuleID {
-					selectedItems = intersectAvailable(r.Items, offered)
+					defaultRuleFound = true
+					if len(r.Items) > 0 {
+						selectedItems = intersectAvailable(r.Items, offered)
+					}
 					break
 				}
 			}
 		}
-		if selectedItems == nil && len(cat.Preferences.LastItems) > 0 {
+		if !defaultRuleFound && len(cat.Preferences.LastItems) > 0 {
 			selectedItems = intersectAvailable(cat.Preferences.LastItems, offered)
 		}
 	} else {
@@ -1164,7 +1180,7 @@ func (b *Bot) configCard(ctx context.Context, s *session) error {
 	} else {
 		rows = append(rows, []choice{{"⚡ 快捷方案", "presets", ""}, {"🏠 主页", "home", ""}})
 	}
-	text := formatConfigHub(l, itemsSummary, backendsSummary, filter, s.Params, s.PerNodeLimit, speed.Combined)
+	text := formatConfigHub(l, itemsSummary, backendsSummary, filter, params, s.PerNodeLimit, speed.Combined)
 	return b.card(ctx, s, text, rows...)
 }
 

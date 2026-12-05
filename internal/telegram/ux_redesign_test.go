@@ -105,23 +105,80 @@ func TestUnauthorizedOnboardingRefreshAndBindingLifecycle(t *testing.T) {
 }
 
 func TestRevokedUserCallbackShowsOnboardingInsteadOfIsolatedError(t *testing.T) {
+	ctx := context.Background()
 	e := newBotEnv(t, false)
-	e.send(200, "/start")
-	oldHome := e.api.cardAt(t, 200, 0)
 
-	// Revoke user 200 while they still hold the old authorized home card.
-	e.send(100, "/revoke 200")
-
+	// 1. Each Home button gets its own fresh authorized /start card before revocation,
+	//    verifying it transitions in-place from authorized -> onboarding (not a stale-version toast).
 	for _, btn := range []string{"📋 我的任务", "⚙️ 测试配置", "📊 账号与用量", "⚡ 快捷方案", "🎨 报告样式", "📚 常用规则"} {
+		e.send(100, "/grant 200")
+		e.send(200, "/start")
+		oldHome := e.api.cardAt(t, 200, 0)
+		if !strings.Contains(oldHome.Text, "🌊 汐音工作台") {
+			t.Fatalf("pre-revoke /start for %q = %q", btn, oldHome.Text)
+		}
+		e.send(100, "/revoke 200")
+
 		e.click(t, 200, oldHome, btn)
 		card := e.api.cardAt(t, 200, 0)
-		if !strings.Contains(card.Text, "尚未开通个人测试") || !strings.Contains(card.Text, "<code>200</code>") {
-			t.Fatalf("revoked user tapping %q got %q, want onboarding card", btn, card.Text)
+		if card.ID != oldHome.ID || !strings.Contains(card.Text, "尚未开通个人测试") || !strings.Contains(card.Text, "<code>200</code>") {
+			t.Fatalf("revoked user tapping %q got card %+v (old id=%d), want in-place onboarding card", btn, card, oldHome.ID)
 		}
 		if strings.Contains(card.Text, "登录状态已失效") {
 			t.Fatalf("revoked user tapping %q got isolated expired error: %q", btn, card.Text)
 		}
 		findButton(t, card, "🔄 刷新状态")
+	}
+
+	// 2. Sub-editor callback style-theme must show onboarding and NOT mutate UserPreferences.
+	e.send(100, "/grant 200")
+	e.send(200, "/style")
+	styleCard := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(styleCard.Text, "报告样式") {
+		t.Fatalf("pre-revoke /style = %q", styleCard.Text)
+	}
+	e.send(100, "/revoke 200")
+	e.click(t, 200, styleCard, "○ 深色")
+	afterStyle := e.api.cardAt(t, 200, 0)
+	if afterStyle.ID != styleCard.ID || !strings.Contains(afterStyle.Text, "尚未开通个人测试") {
+		t.Fatalf("revoked style-theme got %+v, want onboarding card", afterStyle)
+	}
+	if prefs, err := e.ctrl.GetUserPreferences(ctx, "200"); err != nil || prefs.ReportPrefs.Theme == model.ReportThemeDark {
+		t.Fatalf("revoked style-theme mutated preferences: %+v err=%v", prefs, err)
+	}
+
+	// 3. Deferred-answer callback params-dl must show onboarding and NOT mutate LastParams.
+	e.send(100, "/grant 200")
+	e.send(200, "/params")
+	paramsCard := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(paramsCard.Text, "执行参数") {
+		t.Fatalf("pre-revoke /params = %q", paramsCard.Text)
+	}
+	e.send(100, "/revoke 200")
+	e.click(t, 200, paramsCard, "↓ 10s")
+	afterParams := e.api.cardAt(t, 200, 0)
+	if afterParams.ID != paramsCard.ID || !strings.Contains(afterParams.Text, "尚未开通个人测试") {
+		t.Fatalf("revoked params-dl got %+v, want onboarding card", afterParams)
+	}
+	if prefs, err := e.ctrl.GetUserPreferences(ctx, "200"); err != nil || prefs.LastParams.DownloadSeconds != 0 {
+		t.Fatalf("revoked params-dl mutated LastParams: %+v err=%v", prefs.LastParams, err)
+	}
+
+	// 4. Sub-editor callback invite-mode must show onboarding and NOT create an invite slot.
+	e.send(100, "/grant 200")
+	e.send(200, "/invite")
+	inviteCard := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(inviteCard.Text, "快捷单次提交") {
+		t.Fatalf("pre-revoke /invite = %q", inviteCard.Text)
+	}
+	e.send(100, "/revoke 200")
+	e.click(t, 200, inviteCard, "🔵 连通性")
+	afterInvite := e.api.cardAt(t, 200, 0)
+	if afterInvite.ID != inviteCard.ID || !strings.Contains(afterInvite.Text, "尚未开通个人测试") {
+		t.Fatalf("revoked invite-mode got %+v, want onboarding card", afterInvite)
+	}
+	if slot, err := e.bot.activeKey(ctx, 200); err != nil || strings.HasPrefix(slot, "invite_") {
+		t.Fatalf("revoked invite-mode created invite slot %q err=%v", slot, err)
 	}
 }
 
@@ -218,6 +275,54 @@ func TestAuthorizedDashboardAndUnifiedConfigHub(t *testing.T) {
 	cut := truncateHTML(longBlock, 60)
 	if !strings.HasSuffix(cut, "…</blockquote>") {
 		t.Fatalf("truncateHTML did not close blockquote: %q", cut)
+	}
+}
+
+func TestConfigHubStandaloneParamsAndEmptyItemsDefaultRule(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+
+	// Create a rule with empty Items (meaning all available items) and set it as DefaultRuleID
+	// while LastItems holds a single-item selection.
+	allRule, err := e.ctrl.SaveRule(ctx, "200", control.RuleInput{
+		Name:     "全量默认",
+		Items:    nil,
+		Backends: []string{"b1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+		DefaultRuleID: allRule.ID,
+		LastItems:     []string{engine.ItemTCPPing},
+		LastParams:    control.Params{Concurrency: 2, DownloadSeconds: 5},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Open standalone backends picker (without modifying params in session),
+	// then update LastParams on Web and click "完成" which returns to configCard directly.
+	e.send(200, "/backends")
+	backendsCard := e.api.cardAt(t, 200, 0)
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+		DefaultRuleID: allRule.ID,
+		LastItems:     []string{engine.ItemTCPPing},
+		LastParams:    control.Params{Concurrency: 6, DownloadSeconds: 10, UploadSeconds: 5},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.click(t, 200, backendsCard, "完成")
+	cfg := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(cfg.Text, "<b>⚙️ 测试配置</b>") {
+		t.Fatalf("expected config hub after standalone backends 完成, got %q", cfg.Text)
+	}
+	// Must display fresh LastParams from Web (not stale session Params).
+	if !strings.Contains(cfg.Text, "并发 6") || !strings.Contains(cfg.Text, "↓ 10s") || !strings.Contains(cfg.Text, "↑ 5s") {
+		t.Fatalf("config hub showed stale params:\n%s", cfg.Text)
+	}
+	// Default rule with empty Items must display all-available (neither "未选择" nor LastItems "TCP 延迟").
+	if !strings.Contains(cfg.Text, "全部可用（") || strings.Contains(cfg.Text, "未选择") || strings.Contains(cfg.Text, "TCP 延迟") {
+		t.Fatalf("config hub misrendered empty-items default rule:\n%s", cfg.Text)
 	}
 }
 
