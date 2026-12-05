@@ -7,6 +7,7 @@ import {
   form,
   input,
   check,
+  toggleSwitch,
   btn,
   submit,
   head,
@@ -35,6 +36,7 @@ import {
   clearFieldErrors,
   clearUnsaved,
   validateNumbers,
+  openModal,
   t,
   lang,
 } from "./ui.js";
@@ -372,8 +374,31 @@ function watchActionBar(bar, card) {
   scheduleToastLift();
 }
 
-// launchWorkbench renders the unified single-page direct-launch test console.
-// Used on both #home (compact mode) and #new / #rule/{id} (full workbench).
+// Transient state carried from #home "高级自定义" into #new.
+let pendingHomeTransfer = null;
+
+function sceneIconFor(id) {
+  if (id === "fast") return "zap";
+  if (id === "unlock") return "spark";
+  if (id === "speed") return "activity";
+  if (id === "full") return "layers";
+  return "sliders";
+}
+
+const SCENE_FALLBACK_DESC = {
+  fast: "快速验证节点可用性、TCP 延迟、丢包与出口 IP",
+  unlock: "检测主流流媒体与 AI 服务解锁状态及落地地区",
+  speed: "测试节点下载与上传带宽速率及出口信息",
+  full: "运行当前后端支持的全部可用检测项目",
+  default: "按推荐组合快速开展节点检测",
+};
+
+function sceneFallbackDesc(id) {
+  return SCENE_FALLBACK_DESC[id] || SCENE_FALLBACK_DESC.default;
+}
+
+// launchWorkbench renders the streamlined #home quick-launch card or the
+// dual-column #new / #rule/{id} focused test workbench.
 export function launchWorkbench({
   mode = "new",
   catalog,
@@ -381,6 +406,7 @@ export function launchWorkbench({
   canSave = true,
   signal,
 } = {}) {
+  const isHome = mode === "home";
   const groupID = catalog.group_id || state.launch?.group_id || state.group || "";
   const allBackends = catalog.backends || [];
   const onlineBackends = allBackends.filter((b) => b.state !== "offline");
@@ -454,10 +480,18 @@ export function launchWorkbench({
     savedRules.find((r) => isFallbackDefaultCandidate(r))?.id ||
     "";
 
-  // Determine initial configuration: explicit rule > user default rule > user last prefs > defaults
+  const transfer = mode === "new" ? pendingHomeTransfer : null;
+  if (mode === "new") pendingHomeTransfer = null;
+
+  // Determine initial configuration: explicit rule > home transfer > user default rule > user last prefs > defaults
   const defaultRuleID = getEffectiveDefaultID();
+  const transferredRule =
+    !rule && transfer?.ruleId
+      ? savedRules.find((r) => r.id === transfer.ruleId) || null
+      : null;
   const initialRule =
     rule ||
+    transferredRule ||
     (defaultRuleID ? savedRules.find((r) => r.id === defaultRuleID) : null);
 
   let activePresetKey = ""; // "preset:<id>" or "rule:<id>" or "custom"
@@ -466,7 +500,11 @@ export function launchWorkbench({
   const onlineIDs = new Set(onlineBackends.map((b) => b.id));
   const pickOnline = (ids) => {
     const valid = (ids || []).filter((id) => onlineIDs.has(id));
-    return valid.length ? valid : catalog.default_backends?.length ? [...catalog.default_backends] : onlineBackends.slice(0, 1).map((b) => b.id);
+    return valid.length
+      ? valid
+      : catalog.default_backends?.length
+        ? [...catalog.default_backends]
+        : onlineBackends.slice(0, 1).map((b) => b.id);
   };
   const pickEnabledItems = (ids, backendIDs) => {
     const enabled = enabledItemsFor(backendIDs);
@@ -521,23 +559,37 @@ export function launchWorkbench({
     per_node_limit: initialRule?.per_node_limit || null,
   };
 
-  if (initialRule) {
-    activePresetKey = "rule:" + initialRule.id;
-  } else {
-    const curSet = new Set(cfg.items);
-    const matchedPreset = effectiveQuickPresets(cfg.backends).find(
-      (p) =>
-        p.items?.length === curSet.size &&
-        p.items.every((id) => curSet.has(id)),
+  if (transfer?.presetKey?.startsWith("preset:")) {
+    const pid = transfer.presetKey.slice("preset:".length);
+    const matched = effectiveQuickPresets(cfg.backends).find(
+      (p) => p.id === pid && (p.items || []).length > 0,
     );
-    activePresetKey = matchedPreset ? "preset:" + matchedPreset.id : "custom";
+    if (matched) {
+      activeRule = null;
+      activePresetKey = "preset:" + matched.id;
+      cfg.items = pickEnabledItems(matched.items, cfg.backends);
+      if (matched.sort_by) cfg.params.sort_by = matched.sort_by;
+    }
+  }
+  if (!activePresetKey) {
+    if (activeRule) {
+      activePresetKey = "rule:" + activeRule.id;
+    } else {
+      const curSet = new Set(cfg.items);
+      const matchedPreset = effectiveQuickPresets(cfg.backends).find(
+        (p) =>
+          p.items?.length === curSet.size &&
+          p.items.every((id) => curSet.has(id)),
+      );
+      activePresetKey = matchedPreset ? "preset:" + matchedPreset.id : "custom";
+    }
   }
 
   let useFileMode = false;
   let addressKindManual = false;
-  // #new opens the full set of options; the compact home card and saved-rule
-  // runs start collapsed.
-  let advancedOpen = mode === "new";
+  let customOpen = false;
+  let activeCustomTab = "items";
+  let itemSearchTerm = "";
   let previewData = null;
   let activePreviewDrawer = null;
   // previewKey records what the preview was computed for; the summary only
@@ -578,7 +630,7 @@ export function launchWorkbench({
     const hasSource = useFileMode
       ? Boolean(file.files?.length)
       : Boolean(source.value.trim());
-    const configDirty = configSnapshot() !== initialConfigSnapshot;
+    const configDirty = !isHome && configSnapshot() !== initialConfigSnapshot;
     if (hasSource || configDirty) dirtyForm.dataset.dirty = "true";
     else delete dirtyForm.dataset.dirty;
   };
@@ -589,8 +641,6 @@ export function launchWorkbench({
     activePreviewDrawer.staleBar.hidden = !stale;
     activePreviewDrawer.confirmDraftBtn.disabled = activePreviewDrawer.blocked || stale;
   };
-  // Called when the source changes; refreshes the summary and stale state if a
-  // preview drawer is open (the configuration paths refresh themselves).
   const sourceChanged = () => {
     inputVersion++;
     syncDirtyState();
@@ -600,22 +650,24 @@ export function launchWorkbench({
     }
   };
 
-  const root = el("section", { class: "launch-card" });
+  const root = el("section", {
+    class: isHome ? "home-quick-card launch-card" : "workbench-root",
+  });
   const presetStrip = el("div", {
-    class: "preset-strip",
-    role: "group",
-    "aria-label": t("快捷测试方案"),
+    class: isHome ? "home-quick-presets preset-strip" : "scene-host flow",
+    role: isHome ? "group" : undefined,
+    "aria-label": isHome ? t("快捷测试方案") : undefined,
   });
   const diagHost = el("div", { class: "flow" });
   const previewHost = el("div", { class: "flow" });
-  const summaryChips = el("div", { class: "launch-summary-chips" });
+  const homeSummaryChips = el("div", { class: "launch-summary-chips" });
 
   // Input controls
   const sourceId = "launch-source-" + Math.random().toString(36).slice(2, 8);
   const source = el("textarea", {
     id: sourceId,
     name: "source",
-    rows: mode === "home" ? 3 : 5,
+    rows: isHome ? 3 : 5,
     class: "code",
     placeholder: t("粘贴订阅地址、分享链接、Base64 或 Clash/Mihomo YAML，也可直接拖入文件…"),
     spellcheck: "false",
@@ -755,6 +807,15 @@ export function launchWorkbench({
     sourceChanged();
   }
   switchInput(false);
+  if (transfer?.useFile && transfer.files?.length) {
+    try {
+      file.files = transfer.files;
+      const pickedFile = file.files[0];
+      fileName.textContent = pickedFile?.name || "";
+      clearFileBtn.hidden = !pickedFile;
+      switchInput(true);
+    } catch {}
+  }
 
   for (const zone of [textField, fileField]) {
     zone.addEventListener("dragover", (e) => {
@@ -775,21 +836,29 @@ export function launchWorkbench({
     });
   }
 
-  // Zero-retention inline switch
+  // Zero-retention switch (modern toggleSwitch)
   const globalZeroRetention =
     catalog.retention_days === 0 || state.system?.retention_days === 0;
-  const ephemeralBox = check(
+  const ephemeralBox = toggleSwitch(
     "ephemeral",
-    t("本次零存留（不写入历史）"),
-    globalZeroRetention,
-    "1",
-    globalZeroRetention,
+    isHome ? t("本次零存留") : t("本次零存留（不写入历史）"),
+    globalZeroRetention || Boolean(transfer?.ephemeral),
+    {
+      value: "1",
+      disabled: globalZeroRetention,
+      compact: true,
+      description: isHome ? "" : t("仅在内存中保留 15 分钟供查看导出"),
+    },
   );
-  const ephemeralInput = ephemeralBox.querySelector("input");
+  const ephemeralInput = ephemeralBox.input;
 
-  // Advanced customization controls (held in DOM so user edits stay live)
+  // Customization controls (mounted in full workbench, kept in memory for home mode)
   const itemsWrap = el("div", { class: "item-groups", tabindex: "-1" });
   const itemCountOut = el("output", { class: "selection-total", "aria-live": "polite" });
+  const itemSearchInput = input("item_search", "search", "", {
+    placeholder: t("搜索检测项目名称…"),
+    "aria-label": t("搜索检测项目"),
+  });
   const backendsWrap = el("div", { class: "option-list", tabindex: "-1" });
   const includeInput = input("include", "text", "", {
     placeholder: t("关键词，逗号分隔"),
@@ -892,8 +961,65 @@ export function launchWorkbench({
     cfg.params.sort_by || "original",
   );
 
-  // Build item checkboxes grouped by category (dynamically recomputed for selected backends)
+  // Contextual bandwidth fields (shown only when bandwidth.download / bandwidth.upload selected,
+  // or when per-node limits already have values from a saved rule).
+  const dlSecId = "launch-dl-sec-" + Math.random().toString(36).slice(2, 8);
+  downloadInput.id = dlSecId;
+  const downloadSecWrap = el(
+    "div",
+    { class: "limit-field" },
+    el("div", { class: "limit-field-head" }, el("label", { for: dlSecId }, t("下载时长（秒）"))),
+    downloadInput,
+    downloadPresets.node,
+    el("small", { class: "hint" }, downloadHint),
+  );
+  const ulSecId = "launch-ul-sec-" + Math.random().toString(36).slice(2, 8);
+  uploadInput.id = ulSecId;
+  const uploadSecWrap = el(
+    "div",
+    { class: "limit-field" },
+    el("div", { class: "limit-field-head" }, el("label", { for: ulSecId }, t("上传时长（秒）"))),
+    uploadInput,
+    uploadPresets.node,
+    el("small", { class: "hint" }, uploadHint),
+  );
+  const bandwidthBox = el(
+    "div",
+    { class: "param-context-box", hidden: true },
+    el(
+      "div",
+      { class: "launch-section-head" },
+      el("h3", {}, icon("activity"), t("带宽测速时长")),
+      el("small", { class: "muted" }, t("仅在勾选下载或上传测速时生效")),
+    ),
+    el("div", { class: "field-grid" }, downloadSecWrap, uploadSecWrap),
+  );
+  const limitDownWrap = field(t("单节点下载（MiB）"), limitDownInput);
+  const limitUpWrap = field(t("单节点上传（MiB）"), limitUpInput);
+
+  function syncBandwidthVisibility() {
+    const hasDownload = cfg.items.includes("bandwidth.download");
+    const hasUpload = cfg.items.includes("bandwidth.upload");
+    const hasBandwidth = hasDownload || hasUpload;
+    const hasSavedLimit = Boolean(
+      cfg.per_node_limit || limitDownInput.value.trim() || limitUpInput.value.trim(),
+    );
+    bandwidthBox.hidden = !hasBandwidth;
+    downloadSecWrap.hidden = !hasDownload;
+    downloadInput.disabled = !hasDownload;
+    uploadSecWrap.hidden = !hasUpload;
+    uploadInput.disabled = !hasUpload;
+    const showLimits = hasBandwidth || hasSavedLimit;
+    limitDownWrap.hidden = !showLimits;
+    limitDownInput.disabled = !showLimits;
+    limitUpWrap.hidden = !showLimits;
+    limitUpInput.disabled = !showLimits;
+  }
+
+  // Build item checkboxes grouped by category with live search filtering
   const itemCheckboxes = new Map();
+  let itemGroupRefs = [];
+  let itemSearchEmpty = null;
   const categoryOrder = [
     "connectivity",
     "bandwidth",
@@ -903,8 +1029,32 @@ export function launchWorkbench({
     "script",
     "other",
   ];
+  function applyItemSearchFilter() {
+    const term = itemSearchTerm.trim().toLocaleLowerCase();
+    let totalVisible = 0;
+    for (const grp of itemGroupRefs) {
+      let groupVisible = 0;
+      let groupSelected = 0;
+      for (const entry of grp.entries) {
+        const hit = !term || entry.hay.includes(term);
+        entry.row.hidden = !hit;
+        if (hit) groupVisible++;
+        if (entry.cb.checked) groupSelected++;
+      }
+      grp.card.hidden = groupVisible === 0;
+      grp.countEl.textContent = `${groupSelected} / ${grp.entries.length}`;
+      const visibleEntries = grp.entries.filter((e) => !e.row.hidden);
+      const allVisibleOn =
+        visibleEntries.length > 0 && visibleEntries.every((e) => e.cb.checked);
+      grp.toggleBtn.textContent = allVisibleOn ? t("清空") : t("全选");
+      totalVisible += groupVisible;
+    }
+    if (itemSearchEmpty) itemSearchEmpty.hidden = !term || totalVisible > 0;
+  }
+
   function renderItemsSection() {
     itemCheckboxes.clear();
+    itemGroupRefs = [];
     const enabled = enabledItemsFor(cfg.backends);
     const enabledSet = new Set(enabled.map((i) => i.id));
     cfg.items = cfg.items.filter((id) => enabledSet.has(id));
@@ -912,52 +1062,80 @@ export function launchWorkbench({
     for (const item of enabled) {
       const key = itemCategoryKey(item);
       if (!groupItems.has(key)) groupItems.set(key, []);
-      const row = check(
-        "items",
-        itemLabel(item.label) || item.id,
-        cfg.items.includes(item.id),
-        item.id,
-      );
-      itemCheckboxes.set(item.id, row.querySelector("input"));
-      groupItems.get(key).push(row);
+      const displayLabel = itemLabel(item.label) || item.id;
+      const row = check("items", displayLabel, cfg.items.includes(item.id), item.id);
+      const cb = row.querySelector("input");
+      itemCheckboxes.set(item.id, cb);
+      const hay = [
+        displayLabel,
+        item.label || "",
+        item.id || "",
+        t(categoryName[key] || "其他检测"),
+      ]
+        .join(" ")
+        .toLocaleLowerCase();
+      groupItems.get(key).push({ item, row, cb, hay });
     }
     const nodes = [];
     for (const key of categoryOrder) {
-      const controls = groupItems.get(key);
-      if (!controls?.length) continue;
-      const list = el("div", { class: "check-list" }, controls);
-      const toggle = btn(
+      const entries = groupItems.get(key);
+      if (!entries?.length) continue;
+      const list = el("div", { class: "check-list" }, entries.map((e) => e.row));
+      const countEl = el("small", { class: "muted" });
+      const toggleBtn = btn(
         t("全选"),
         () => {
-          const boxes = [...list.querySelectorAll("input")];
-          const on = !boxes.every((b) => b.checked);
-          for (const b of boxes) b.checked = on;
+          const targetBoxes = entries.filter((e) => !e.row.hidden).map((e) => e.cb);
+          if (!targetBoxes.length) return;
+          const on = !targetBoxes.every((b) => b.checked);
+          for (const b of targetBoxes) b.checked = on;
           activePresetKey = "custom";
-          syncConfigFromControls();
+          syncConfigFromControls({ refreshPresets: true });
         },
         "link-button btn-sm",
       );
-      nodes.push(
+      const card = el(
+        "div",
+        { class: "item-group-card" },
         el(
-          "fieldset",
-          {},
+          "div",
+          { class: "item-group-head" },
           el(
-            "legend",
-            {},
-            t(categoryName[key] || "其他检测"),
-            el("small", {}, controls.length),
-            toggle,
+            "span",
+            { class: "actions", style: "gap:6px" },
+            el("strong", {}, t(categoryName[key] || "其他检测")),
+            countEl,
           ),
-          list,
+          toggleBtn,
         ),
+        list,
       );
+      itemGroupRefs.push({ card, entries, countEl, toggleBtn });
+      nodes.push(card);
     }
+    itemSearchEmpty = el(
+      "div",
+      { class: "empty", hidden: true },
+      el("p", {}, t("没有匹配的检测项目。")),
+      btn(
+        t("清除搜索"),
+        () => {
+          itemSearchTerm = "";
+          itemSearchInput.value = "";
+          applyItemSearchFilter();
+          itemSearchInput.focus();
+        },
+        "secondary btn-sm",
+      ),
+    );
+    nodes.push(itemSearchEmpty);
+
     const unavailableItems = offered.filter((i) => !enabledSet.has(i.id));
     if (unavailableItems.length) {
       nodes.push(
         el(
           "details",
-          {},
+          { class: "fold-card" },
           el("summary", {}, t("当前后端不支持") + " · " + unavailableItems.length),
           el(
             "p",
@@ -975,7 +1153,12 @@ export function launchWorkbench({
       );
     }
     itemsWrap.replaceChildren(...nodes);
+    applyItemSearchFilter();
   }
+  itemSearchInput.addEventListener("input", () => {
+    itemSearchTerm = itemSearchInput.value;
+    applyItemSearchFilter();
+  });
   renderItemsSection();
 
   // Build backend checkboxes
@@ -1039,6 +1222,84 @@ export function launchWorkbench({
     }
   }
 
+  // Collapsible sub-folds in customization panes
+  const regexFoldBadge = el("span", { class: "custom-count", hidden: true });
+  const regexFold = el(
+    "details",
+    {
+      class: "fold-card",
+      open: Boolean(cfg.filter.include_regex || cfg.filter.exclude_regex) ? "open" : null,
+    },
+    el("summary", {}, t("高级正则筛选"), regexFoldBadge),
+    el(
+      "div",
+      { class: "field-grid" },
+      field(t("包含正则（可选）"), includeRegexInput),
+      field(t("排除正则（可选）"), excludeRegexInput),
+    ),
+  );
+
+  const advParamsBadge = el("span", { class: "custom-count", hidden: true });
+  const advancedParamsFold = el(
+    "details",
+    {
+      class: "fold-card",
+      open:
+        cfg.params.timeout_seconds > 0 ||
+        cfg.params.single_timeout_seconds > 0 ||
+        (cfg.params.latency_samples && cfg.params.latency_samples !== 3) ||
+        Boolean(cfg.per_node_limit)
+          ? "open"
+          : null,
+    },
+    el("summary", {}, t("高级执行参数"), advParamsBadge),
+    el(
+      "div",
+      { class: "field-grid" },
+      field(t("延迟采样次数"), latencySamplesInput),
+      field(t("总超时（秒）"), timeoutInput, t("5–300 秒，留空默认")),
+      field(t("单项超时（秒）"), singleTimeoutInput, t("1–60 秒，留空默认")),
+      limitDownWrap,
+      limitUpWrap,
+    ),
+  );
+
+  // Customization tab count badges (populated in renderSummary)
+  const tabCounts = {
+    items: el("span", { class: "custom-count" }),
+    backends: el("span", { class: "custom-count" }),
+    filter: el("span", { class: "custom-count" }),
+    params: el("span", { class: "custom-count" }),
+  };
+
+  // Summary elements (right sticky aside + mobile bar)
+  const headerRuleChip = el("span", { class: "chip info", hidden: true });
+  const sceneStatusChip = el("span", { class: "chip" });
+  const summaryStatusChip = el("span", { class: "chip" });
+  const summarySceneVal = el("dd", {});
+  const summaryBackendsVal = el("dd", {});
+  const summaryItemsVal = el("dd", {});
+  const summaryFilterVal = el("dd", {});
+  const summaryParamsVal = el("dd", {});
+  const summaryPreviewRow = el("div", { class: "summary-item", hidden: true });
+  const summaryPreviewVal = el("dd", {});
+  summaryPreviewRow.append(el("dt", {}, t("节点预览")), summaryPreviewVal);
+  const mobileBarSummary = el("span", { class: "muted", style: "font-size:0.82rem" });
+
+  function getActiveSceneName() {
+    if (activeRule) {
+      return activePresetKey === "custom"
+        ? t("{0}（已微调）", activeRule.name)
+        : activeRule.name;
+    }
+    if (activePresetKey.startsWith("preset:")) {
+      const pid = activePresetKey.slice("preset:".length);
+      const found = effectiveQuickPresets(cfg.backends).find((p) => p.id === pid);
+      if (found) return t(found.name);
+    }
+    return t("自定义配置");
+  }
+
   function pushConfigToControls() {
     renderItemsSection();
     for (const [id, cb] of itemCheckboxes) cb.checked = cfg.items.includes(id);
@@ -1051,6 +1312,7 @@ export function launchWorkbench({
     excludeInput.value = (cfg.filter.exclude || []).join(", ");
     includeRegexInput.value = cfg.filter.include_regex || "";
     excludeRegexInput.value = cfg.filter.exclude_regex || "";
+    if (cfg.filter.include_regex || cfg.filter.exclude_regex) regexFold.open = true;
     const protoSet = new Set((cfg.filter.protocols || []).map((p) => p.toLowerCase()));
     for (const [p, cb] of protoInputs) cb.checked = protoSet.has(p);
     concurrencyInput.value = cfg.params.concurrency > 0 ? String(cfg.params.concurrency) : "";
@@ -1068,12 +1330,16 @@ export function launchWorkbench({
       cfg.per_node_limit?.upload_bytes != null
         ? String(Number((cfg.per_node_limit.upload_bytes / 1048576).toFixed(2)))
         : "";
+    if (cfg.per_node_limit) advancedParamsFold.open = true;
     rawLimitDown = limitDownInput.value.trim();
     rawLimitUp = limitUpInput.value.trim();
     sortSelect.value = cfg.params.sort_by || "original";
+    applyItemSearchFilter();
+    syncBandwidthVisibility();
     renderSummary();
     renderPresets();
     syncSpeedAndConcurrencyHints();
+    syncRuleMeta();
     syncDirtyState();
     syncPreviewStale();
   }
@@ -1113,6 +1379,8 @@ export function launchWorkbench({
       dl !== undefined && ul !== undefined
         ? { download_bytes: dl, upload_bytes: ul }
         : null;
+    applyItemSearchFilter();
+    syncBandwidthVisibility();
     renderSummary();
     if (refreshPresets) renderPresets();
     syncSpeedAndConcurrencyHints();
@@ -1144,6 +1412,7 @@ export function launchWorkbench({
   }
   itemsWrap.addEventListener("change", () => {
     activePresetKey = "custom";
+    syncRuleMeta();
     syncConfigFromControls({ refreshPresets: true });
   });
   backendsWrap.addEventListener("change", () => {
@@ -1164,7 +1433,6 @@ export function launchWorkbench({
     activeRule = null;
     cfg.items = pickEnabledItems(preset.items || [], cfg.backends);
     if (preset.sort_by) cfg.params.sort_by = preset.sort_by;
-    syncRuleMeta();
     pushConfigToControls();
   }
 
@@ -1191,7 +1459,6 @@ export function launchWorkbench({
       sort_by: r.sort_by || r.params?.sort_by || "original",
     };
     cfg.per_node_limit = r.per_node_limit || null;
-    syncRuleMeta();
     pushConfigToControls();
   }
 
@@ -1200,217 +1467,297 @@ export function launchWorkbench({
     const effDefaultID = getEffectiveDefaultID();
     const quick = effectiveQuickPresets(cfg.backends);
     const renderKey = JSON.stringify([
+      isHome,
       activePresetKey,
       effDefaultID,
       quick.map((p) => [p.id, (p.items || []).length]),
-      savedRules.map((r) => [r.id, r.name, r.description || "", Boolean(r.is_default)]),
+      savedRules.map((r) => [
+        r.id,
+        r.name,
+        r.description || "",
+        Boolean(r.is_default),
+        (r.items || []).length,
+        (r.backends || []).length,
+      ]),
     ]);
     if (renderKey === lastPresetRenderKey) return;
     lastPresetRenderKey = renderKey;
-    const buttons = [];
-    for (const p of quick) {
-      if (!(p.items || []).length) continue;
-      const selected = activePresetKey === "preset:" + p.id;
-      buttons.push(
-        el(
+
+    if (isHome) {
+      const buttons = [];
+      for (const p of quick) {
+        if (!(p.items || []).length) continue;
+        const selected = activePresetKey === "preset:" + p.id;
+        buttons.push(
+          el(
+            "button",
+            {
+              type: "button",
+              class: "preset-pill" + (selected ? " is-selected" : ""),
+              "aria-pressed": String(selected),
+              title: t(p.description || sceneFallbackDesc(p.id)),
+              onclick: () => applyQuickPreset(p),
+            },
+            icon(sceneIconFor(p.id)),
+            t(p.name),
+            el("small", {}, p.items.length),
+          ),
+        );
+      }
+      for (const r of savedRules) {
+        const selected = activePresetKey === "rule:" + r.id;
+        const isDef = Boolean(effDefaultID && r.id === effDefaultID);
+        buttons.push(
+          el(
+            "button",
+            {
+              type: "button",
+              class: "preset-pill" + (selected ? " is-selected" : ""),
+              "aria-pressed": String(selected),
+              title: r.description || t("已保存方案"),
+              onclick: () => applySavedRule(r),
+            },
+            icon(isDef ? "star" : "rules"),
+            r.name,
+            isDef && el("small", {}, t("默认")),
+          ),
+        );
+      }
+      presetStrip.replaceChildren(...buttons);
+      return;
+    }
+
+    // Full workbench: visual scene cards separating built-in scenes & saved rules
+    const sections = [];
+    const builtInCards = quick
+      .filter((p) => (p.items || []).length > 0)
+      .map((p) => {
+        const selected = activePresetKey === "preset:" + p.id;
+        const previewLabels = (p.items || [])
+          .slice(0, 3)
+          .map((id) => labelMap.get(id) || id)
+          .join(" · ");
+        return el(
           "button",
           {
             type: "button",
-            class: "preset-pill" + (selected ? " is-selected" : ""),
+            class: "scene-card" + (selected ? " is-selected" : ""),
             "aria-pressed": String(selected),
-            title: t(p.description || ""),
             onclick: () => applyQuickPreset(p),
           },
-          icon(p.id === "fast" ? "zap" : p.id === "unlock" ? "spark" : p.id === "speed" ? "activity" : "layers"),
-          t(p.name),
-          el("small", {}, p.items.length),
-        ),
+          el(
+            "div",
+            { class: "scene-card-head" },
+            el("span", { class: "scene-card-icon", "aria-hidden": "true" }, icon(sceneIconFor(p.id))),
+            selected && el("span", { class: "chip ok" }, t("当前")),
+          ),
+          el("span", { class: "scene-card-title" }, t(p.name)),
+          el(
+            "span",
+            { class: "scene-card-desc" },
+            t(p.description || sceneFallbackDesc(p.id)),
+          ),
+          el(
+            "span",
+            { class: "scene-card-meta" },
+            el("span", {}, t("{0} 项检测", p.items.length)),
+            previewLabels && el("span", { class: "muted", style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap" }, previewLabels),
+          ),
+        );
+      });
+    if (builtInCards.length) {
+      sections.push(
+        el("div", { class: "scene-section-label" }, el("span", {}, t("内置推荐场景"))),
+        el("div", { class: "scene-grid", role: "group", "aria-label": t("内置推荐场景") }, ...builtInCards),
       );
     }
-    for (const r of savedRules) {
-      const selected = activePresetKey === "rule:" + r.id;
-      const isDef = Boolean(effDefaultID && r.id === effDefaultID);
-      buttons.push(
-        el(
+    if (savedRules.length) {
+      const ruleCards = savedRules.map((r) => {
+        const selected = activePresetKey === "rule:" + r.id;
+        const isDef = Boolean(effDefaultID && r.id === effDefaultID);
+        return el(
           "button",
           {
             type: "button",
-            class: "preset-pill" + (selected ? " is-selected" : ""),
+            class: "scene-card" + (selected ? " is-selected" : ""),
             "aria-pressed": String(selected),
-            title: r.description || t("已保存方案"),
             onclick: () => applySavedRule(r),
           },
-          icon(isDef ? "star" : "rules"),
-          r.name,
-          isDef && el("small", {}, t("默认")),
+          el(
+            "div",
+            { class: "scene-card-head" },
+            el("span", { class: "scene-card-icon", "aria-hidden": "true" }, icon(isDef ? "star" : "rules")),
+            isDef
+              ? el("span", { class: "chip info" }, t("默认"))
+              : selected && el("span", { class: "chip ok" }, t("当前")),
+          ),
+          el("span", { class: "scene-card-title" }, r.name),
+          el(
+            "span",
+            { class: "scene-card-desc" },
+            r.description ||
+              t("{0} 项检测 · {1} 个后端", (r.items || []).length, (r.backends || []).length),
+          ),
+          el(
+            "span",
+            { class: "scene-card-meta" },
+            el("span", {}, t("{0} 项检测", (r.items || []).length)),
+            el("span", {}, sortLabel(r.sort_by || r.params?.sort_by)),
+          ),
+        );
+      });
+      sections.push(
+        el(
+          "div",
+          { class: "scene-section-label" },
+          el("span", {}, t("我的常用方案")),
+          link(t("管理规则"), "rules", "chip-link"),
         ),
+        el("div", { class: "scene-grid", role: "group", "aria-label": t("我的常用方案") }, ...ruleCards),
       );
     }
-    presetStrip.replaceChildren(...buttons);
+    presetStrip.replaceChildren(...sections);
   }
 
   function renderSummary() {
     itemCountOut.textContent = t("已选 {0} 项", cfg.items.length);
+    const regexCount =
+      (cfg.filter.include_regex ? 1 : 0) + (cfg.filter.exclude_regex ? 1 : 0);
     const filterCount =
       (cfg.filter.include?.length || 0) +
       (cfg.filter.exclude?.length || 0) +
-      (cfg.filter.include_regex ? 1 : 0) +
-      (cfg.filter.exclude_regex ? 1 : 0) +
+      regexCount +
       (cfg.filter.protocols?.length || 0);
+    const hasDownload = cfg.items.includes("bandwidth.download");
+    const hasUpload = cfg.items.includes("bandwidth.upload");
+    const advParamCount =
+      (cfg.params.latency_samples && cfg.params.latency_samples !== 3 ? 1 : 0) +
+      (cfg.params.timeout_seconds > 0 ? 1 : 0) +
+      (cfg.params.single_timeout_seconds > 0 ? 1 : 0) +
+      (cfg.per_node_limit ? 1 : 0);
+    const paramModCount =
+      advParamCount +
+      (cfg.params.concurrency > 0 ? 1 : 0) +
+      (cfg.params.sort_by && cfg.params.sort_by !== "original" ? 1 : 0) +
+      (hasDownload && cfg.params.download_seconds > 0 ? 1 : 0) +
+      (hasUpload && cfg.params.upload_seconds > 0 ? 1 : 0);
+
+    tabCounts.items.textContent = String(cfg.items.length);
+    tabCounts.backends.textContent = `${cfg.backends.length}/${onlineBackends.length}`;
+    tabCounts.filter.textContent = String(filterCount);
+    tabCounts.filter.hidden = filterCount === 0;
+    tabCounts.params.textContent = String(paramModCount);
+    tabCounts.params.hidden = paramModCount === 0;
+
+    regexFoldBadge.textContent = String(regexCount);
+    regexFoldBadge.hidden = regexCount === 0;
+    advParamsBadge.textContent = String(advParamCount);
+    advParamsBadge.hidden = advParamCount === 0;
+
     const backendNames = cfg.backends
       .map((id) => allBackends.find((b) => b.id === id)?.name || id)
       .slice(0, 2)
       .join("、");
-    const backendChipText =
+    const backendText =
       cfg.backends.length === 0
         ? t("未选后端")
         : cfg.backends.length <= 2
           ? backendNames
           : t("{0} 等 {1} 个后端", backendNames, cfg.backends.length);
-    summaryChips.replaceChildren(
-      ...[
-        el(
-          "span",
-          { class: "chip" + (cfg.backends.length ? "" : " bad") },
-          icon("server"),
-          backendChipText,
-        ),
-        el(
-          "span",
-          { class: "chip" + (cfg.items.length ? "" : " warn") },
-          icon("check"),
-          t("{0} 项检测", cfg.items.length),
-        ),
-        filterCount > 0 &&
-          el(
-            "span",
-            { class: "chip info" },
-            icon("filter"),
-            t("已设 {0} 项筛选", filterCount),
-          ),
-        cfg.params.concurrency > 0 &&
-          el("span", { class: "chip" }, t("并发 {0}", cfg.params.concurrency)),
-        cfg.params.timeout_seconds > 0 &&
-          el("span", { class: "chip" }, t("总超时 {0}s", cfg.params.timeout_seconds)),
-        cfg.params.single_timeout_seconds > 0 &&
-          el("span", { class: "chip" }, t("单项 {0}s", cfg.params.single_timeout_seconds)),
-        cfg.params.download_seconds > 0 &&
-          el("span", { class: "chip" }, icon("download"), t("下载 {0}s", cfg.params.download_seconds)),
-        cfg.params.upload_seconds > 0 &&
-          el("span", { class: "chip" }, icon("upload"), t("上传 {0}s", cfg.params.upload_seconds)),
-        cfg.per_node_limit &&
-          el(
-            "span",
-            { class: "chip" },
-            t(
-              "限额 {0}/{1}",
-              bytes(cfg.per_node_limit.download_bytes),
-              bytes(cfg.per_node_limit.upload_bytes),
-            ),
-          ),
-        el(
-          "span",
-          { class: "chip", title: t("报告默认排序") },
-          icon("list"),
-          sortLabel(cfg.params.sort_by),
-        ),
-        previewData &&
-          previewKey === configKey() &&
-          el(
-            "span",
-            { class: "chip " + (previewData.filtered ? "ok" : "bad") },
-            icon("eye"),
-            t("{0} 个命中节点", previewData.filtered || 0),
-          ),
-      ].filter(Boolean),
-    );
-  }
 
-  // Save current config as a reusable rule / preset
-  const headerRuleChip = el("span", { class: "chip info", hidden: true });
-  const ruleNameInput = input("rule_name", "text", activeRule?.name || "", {
-    placeholder: t("例如：晚高峰解锁检测"),
-  });
-  const ruleDescInput = input("rule_desc", "text", activeRule?.description || "", {
-    placeholder: t("可选：方案用途说明"),
-  });
-  const ruleDefaultBox = check(
-    "is_default",
-    t("设为默认测试方案"),
-    Boolean(activeRule && activeRule.id === getEffectiveDefaultID()),
-  );
-  const ruleDefaultInput = ruleDefaultBox.querySelector("input");
-  const saveRuleHeadActionHost = el("div", { class: "actions" });
-  const saveRuleFooterActions = el("div", { class: "actions" });
+    const activeSceneName = getActiveSceneName();
+    sceneStatusChip.textContent = activeSceneName;
+    sceneStatusChip.className = "chip" + (activeRule ? " info" : "");
 
-  function validateRuleForm() {
-    syncConfigFromControls();
-    clearFieldErrors(saveRuleBox || root);
-    const bad = [];
-    const title = ruleNameInput.value.trim();
-    if (!title) bad.push(fieldError(ruleNameInput, t("请填写规则名称。")));
-    for (const [box, label] of [
-      [includeRegexInput, t("包含")],
-      [excludeRegexInput, t("排除")],
-    ]) {
-      const msg = regexError(box.value, label);
-      if (msg) bad.push(fieldError(box, msg));
-    }
-    rawLimitDown = limitDownInput.value.trim();
-    rawLimitUp = limitUpInput.value.trim();
-    const dl = limitValueFromString(rawLimitDown);
-    const ul = limitValueFromString(rawLimitUp);
-    if ((dl !== undefined) !== (ul !== undefined)) {
-      const missing = dl === undefined ? limitDownInput : limitUpInput;
-      bad.push(fieldError(missing, t("请同时填写两个方向的上限，禁用的方向填 0。")));
-    }
-    if (bad.length) {
-      bad[0].focus({ preventScroll: true });
-      bad[0].scrollIntoView({ block: "center" });
-      return null;
-    }
-    return {
-      name: title,
-      description: ruleDescInput.value.trim(),
-      is_default: Boolean(ruleDefaultInput.checked),
-      sort_by: cfg.params.sort_by || "original",
-      group_id: groupID,
-      items: cfg.items,
-      filter: cfg.filter,
-      backends: cfg.backends,
-      params: cfg.params,
-      ...(cfg.per_node_limit ? { per_node_limit: cfg.per_node_limit } : {}),
-    };
-  }
+    const ready = cfg.backends.length > 0 && cfg.items.length > 0;
+    const freshPreview = previewData && previewKey === configKey();
+    summaryStatusChip.textContent = !onlineBackends.length
+      ? t("无在线后端")
+      : !ready
+        ? t("待完善")
+        : freshPreview
+          ? t("{0} 个命中节点", previewData.filtered || 0)
+          : t("可开测");
+    summaryStatusChip.className =
+      "chip " +
+      (!onlineBackends.length || !ready
+        ? "warn"
+        : freshPreview
+          ? previewData.filtered
+            ? "ok"
+            : "bad"
+          : "ok");
 
-  async function saveNewRule() {
-    const payload = validateRuleForm();
-    if (!payload) return;
-    const created = await post("/v1/rules", payload);
-    if (created.is_default) {
-      savedRules = savedRules.map((x) =>
-        canEditRule(x) ? { ...x, is_default: false } : x,
+    summarySceneVal.textContent = activeSceneName;
+    summaryBackendsVal.textContent = backendText;
+    summaryItemsVal.textContent = t("{0} 项检测", cfg.items.length);
+
+    if (filterCount === 0) {
+      summaryFilterVal.textContent = t("全部节点");
+    } else {
+      const fParts = [];
+      if (cfg.filter.include?.length) fParts.push(t("含 {0}", cfg.filter.include.length));
+      if (cfg.filter.exclude?.length) fParts.push(t("排 {0}", cfg.filter.exclude.length));
+      if (regexCount > 0) fParts.push(t("正则 {0}", regexCount));
+      if (cfg.filter.protocols?.length)
+        fParts.push(cfg.filter.protocols.map((p) => p.toUpperCase()).join("/"));
+      summaryFilterVal.textContent = fParts.join(" · ");
+    }
+
+    const pParts = [sortLabel(cfg.params.sort_by)];
+    if (cfg.params.concurrency > 0) pParts.push(t("并发 {0}", cfg.params.concurrency));
+    if (hasDownload && cfg.params.download_seconds > 0)
+      pParts.push(t("下载 {0}s", cfg.params.download_seconds));
+    if (hasUpload && cfg.params.upload_seconds > 0)
+      pParts.push(t("上传 {0}s", cfg.params.upload_seconds));
+    if (cfg.params.timeout_seconds > 0)
+      pParts.push(t("总超时 {0}s", cfg.params.timeout_seconds));
+    if (cfg.params.single_timeout_seconds > 0)
+      pParts.push(t("单项 {0}s", cfg.params.single_timeout_seconds));
+    if (cfg.per_node_limit) {
+      pParts.push(
+        t(
+          "限额 {0}/{1}",
+          bytes(cfg.per_node_limit.download_bytes),
+          bytes(cfg.per_node_limit.upload_bytes),
+        ),
       );
-      await put("/v1/preferences", {
-        ...prefs,
-        default_rule_id: created.id,
-        last_backends: cfg.backends,
-        last_items: cfg.items,
-        last_filter: cfg.filter,
-        last_params: cfg.params,
-      });
-      currentDefaultRuleID = created.id;
-      prefs.default_rule_id = created.id;
     }
-    savedRules.push(created);
-    activeRule = created;
-    activePresetKey = "rule:" + created.id;
-    if (saveRuleBox) delete saveRuleBox.dataset.dirty;
-    syncRuleMeta();
-    renderPresets();
-    show(t("规则已保存。"));
+    summaryParamsVal.textContent = pParts.join(" · ");
+
+    summaryPreviewRow.hidden = !freshPreview;
+    if (freshPreview) {
+      summaryPreviewVal.textContent = t("{0} 个命中节点", previewData.filtered || 0);
+    }
+
+    mobileBarSummary.textContent = freshPreview
+      ? t("{0} 个命中节点 · {1} 项检测", previewData.filtered || 0, cfg.items.length)
+      : t("{0} 项检测 · {1}", cfg.items.length, backendText);
+
+    if (isHome) {
+      homeSummaryChips.replaceChildren(
+        ...[
+          el(
+            "span",
+            { class: "chip" + (cfg.backends.length ? "" : " bad") },
+            icon("server"),
+            backendText,
+          ),
+          el(
+            "span",
+            { class: "chip" + (cfg.items.length ? "" : " warn") },
+            icon("check"),
+            t("{0} 项检测", cfg.items.length),
+          ),
+          globalZeroRetention
+            ? el("span", { class: "chip warn" }, icon("shield"), t("全局零存留"))
+            : ephemeralBox,
+        ].filter(Boolean),
+      );
+    }
   }
 
+  // Rule saving helpers & modal ("保存为常用方案")
   function ruleFlagPayload(ruleObj, isDefault) {
     return {
       name: ruleObj.name,
@@ -1434,306 +1781,470 @@ export function launchWorkbench({
     }
   }
 
-  async function updateCurrentRule() {
-    if (!activeRule) return;
-    const payload = validateRuleForm();
-    if (!payload) return;
-    const wasEffectiveDefault = activeRule.id === getEffectiveDefaultID();
-    const updated = await put("/v1/rules/" + enc(activeRule.id), payload);
-    const idx = savedRules.findIndex((x) => x.id === updated.id);
-    if (idx >= 0) savedRules[idx] = updated;
-    if (updated.is_default) {
-      savedRules = savedRules.map((x) =>
-        canEditRule(x) ? { ...x, is_default: x.id === updated.id } : x,
-      );
-      await put("/v1/preferences", {
-        ...prefs,
-        default_rule_id: updated.id,
-        last_backends: cfg.backends,
-        last_items: cfg.items,
-        last_filter: cfg.filter,
-        last_params: cfg.params,
-      });
-      currentDefaultRuleID = updated.id;
-      prefs.default_rule_id = updated.id;
-    } else if (wasEffectiveDefault) {
-      await clearEditableDefaultFlags(updated.id);
-      await put("/v1/preferences", {
-        ...prefs,
-        default_rule_id: "",
-        last_backends: cfg.backends,
-        last_items: cfg.items,
-        last_filter: cfg.filter,
-        last_params: cfg.params,
-      });
-      currentDefaultRuleID = "";
-      prefs.default_rule_id = "";
-    }
-    activeRule = updated;
-    if (saveRuleBox) delete saveRuleBox.dataset.dirty;
-    syncRuleMeta();
-    renderPresets();
-    show(t("规则已更新。"));
-  }
+  const saveRuleTriggerBtn =
+    canSave &&
+    btn(
+      t("保存为常用方案"),
+      () => openSaveRuleModal(),
+      "ghost btn-sm",
+      "save",
+    );
 
-  function syncRuleMeta({ syncInputs = true } = {}) {
+  function syncRuleMeta() {
     const cur = activeRule;
-    const effDefaultID = getEffectiveDefaultID();
     headerRuleChip.hidden = !cur;
     headerRuleChip.textContent = cur ? cur.name : "";
-    if (syncInputs) {
-      ruleNameInput.value = cur?.name || "";
-      ruleDescInput.value = cur?.description || "";
-      ruleDefaultInput.checked = Boolean(cur && cur.id === effDefaultID);
-      fieldError(ruleNameInput, "");
+    if (saveRuleTriggerBtn) {
+      const canUpdate = canEditRule(cur);
+      saveRuleTriggerBtn.replaceChildren(
+        icon("save"),
+        canUpdate ? t("更新或另存方案") : t("保存为常用方案"),
+      );
     }
-    if (!canSave) return;
-    const isAlreadyDef = Boolean(cur && cur.id === effDefaultID);
-    saveRuleHeadActionHost.replaceChildren(
-      ...[
-        cur &&
-          !isAlreadyDef &&
-          btn(
-            t("设当前方案为默认"),
-            async () => {
-              if (!activeRule) return;
-              const target = activeRule;
-              if (canEditRule(target)) {
-                const updated = await put(
-                  "/v1/rules/" + enc(target.id),
-                  ruleFlagPayload(target, true),
-                );
-                savedRules = savedRules.map((x) =>
-                  x.id === updated.id
-                    ? { ...updated, is_default: true }
-                    : canEditRule(x)
-                      ? { ...x, is_default: false }
-                      : x,
-                );
-                activeRule = { ...updated, is_default: true };
-              } else {
-                await clearEditableDefaultFlags(target.id);
-              }
-              const nextPrefs = {
-                ...prefs,
-                default_rule_id: target.id,
-                last_backends: cfg.backends,
-                last_items: cfg.items,
-                last_filter: cfg.filter,
-                last_params: cfg.params,
-              };
-              await put("/v1/preferences", nextPrefs);
-              currentDefaultRuleID = target.id;
-              prefs.default_rule_id = target.id;
-              ruleDefaultInput.checked = true;
-              syncRuleMeta({ syncInputs: false });
-              renderPresets();
-              show(t("已将「{0}」设为默认方案。", target.name));
-            },
-            "ghost btn-sm",
-            "star",
-          ),
-      ].filter(Boolean),
-    );
+  }
+
+  function openSaveRuleModal() {
+    syncConfigFromControls();
+    const cur = activeRule;
+    const effDefaultID = getEffectiveDefaultID();
     const canUpdate = canEditRule(cur);
-    saveRuleFooterActions.replaceChildren(
-      ...[
-        canUpdate &&
-          btn(t("更新此规则"), updateCurrentRule, "secondary btn-sm", "save"),
-        submit(cur ? t("另存为新规则") : t("保存规则"), "secondary btn-sm", "plus"),
-      ].filter(Boolean),
-    );
-  }
+    const isCurDef = Boolean(cur && cur.id === effDefaultID);
 
-  const saveRuleBox =
-    canSave &&
-    form(
-      async () => {
-        await saveNewRule();
-      },
-      el(
-        "div",
-        { class: "launch-section-head" },
-        el("h3", {}, icon("save"), t("保存为快捷方案")),
-        saveRuleHeadActionHost,
-      ),
-      el(
-        "div",
-        { class: "field-grid" },
-        field(t("规则名称"), ruleNameInput),
-        field(t("方案说明（可选）"), ruleDescInput),
-      ),
-      ruleDefaultBox,
-      saveRuleFooterActions,
-    );
-  if (saveRuleBox) {
-    saveRuleBox.classList.add("launch-section-card");
-    saveRuleBox.noValidate = true;
-  }
-  syncRuleMeta();
+    const nameEl = input("rule_name", "text", cur?.name || "", {
+      required: true,
+      placeholder: t("例如：晚高峰解锁检测"),
+    });
+    const descEl = input("rule_desc", "text", cur?.description || "", {
+      placeholder: t("可选：方案用途说明"),
+    });
+    const defSwitch = toggleSwitch("is_default", t("设为默认测试方案"), isCurDef, {
+      description: t("下次进入新建测试与快捷启动时自动选中此方案"),
+    });
+    const modalErr = el("p", { class: "error-text", role: "alert", hidden: true });
 
-  // Build collapsible advanced panel
-  const advancedPanel = el(
-    "div",
-    { class: "launch-advanced", hidden: !advancedOpen },
-    el(
+    let modal;
+    function buildRulePayload() {
+      clearFieldErrors(ruleForm);
+      modalErr.hidden = true;
+      const title = nameEl.value.trim();
+      if (!title) {
+        fieldError(nameEl, t("请填写规则名称。"));
+        nameEl.focus();
+        return null;
+      }
+      if (!cfg.items.length) {
+        modalErr.textContent = t("请至少选择一个检测项目。");
+        modalErr.hidden = false;
+        return null;
+      }
+      if (!cfg.backends.length) {
+        modalErr.textContent = t("请至少选择一个在线执行后端。");
+        modalErr.hidden = false;
+        return null;
+      }
+      for (const [val, label] of [
+        [cfg.filter.include_regex, t("包含")],
+        [cfg.filter.exclude_regex, t("排除")],
+      ]) {
+        const msg = regexError(val, label);
+        if (msg) {
+          modalErr.textContent = msg;
+          modalErr.hidden = false;
+          return null;
+        }
+      }
+      const dl = limitValueFromString(limitDownInput.value.trim());
+      const ul = limitValueFromString(limitUpInput.value.trim());
+      if ((dl !== undefined) !== (ul !== undefined)) {
+        modalErr.textContent = t("请同时填写两个方向的上限，禁用的方向填 0。");
+        modalErr.hidden = false;
+        return null;
+      }
+      return {
+        name: title,
+        description: descEl.value.trim(),
+        is_default: Boolean(defSwitch.input.checked),
+        sort_by: cfg.params.sort_by || "original",
+        group_id: groupID,
+        items: cfg.items,
+        filter: cfg.filter,
+        backends: cfg.backends,
+        params: cfg.params,
+        ...(cfg.per_node_limit ? { per_node_limit: cfg.per_node_limit } : {}),
+      };
+    }
+
+    async function persistNewRule() {
+      const payload = buildRulePayload();
+      if (!payload) return;
+      const created = await post("/v1/rules", payload);
+      if (created.is_default) {
+        savedRules = savedRules.map((x) =>
+          canEditRule(x) ? { ...x, is_default: false } : x,
+        );
+        await put("/v1/preferences", {
+          ...prefs,
+          default_rule_id: created.id,
+          last_backends: cfg.backends,
+          last_items: cfg.items,
+          last_filter: cfg.filter,
+          last_params: cfg.params,
+        });
+        currentDefaultRuleID = created.id;
+        prefs.default_rule_id = created.id;
+      }
+      savedRules.push(created);
+      activeRule = created;
+      activePresetKey = "rule:" + created.id;
+      delete ruleForm.dataset.dirty;
+      await modal.close(true);
+      syncRuleMeta();
+      renderPresets();
+      renderSummary();
+      show(t("规则已保存。"));
+    }
+
+    async function persistUpdateRule() {
+      if (!cur) return;
+      const payload = buildRulePayload();
+      if (!payload) return;
+      const wasEffectiveDefault = cur.id === getEffectiveDefaultID();
+      const updated = await put("/v1/rules/" + enc(cur.id), payload);
+      const idx = savedRules.findIndex((x) => x.id === updated.id);
+      if (idx >= 0) savedRules[idx] = updated;
+      if (updated.is_default) {
+        savedRules = savedRules.map((x) =>
+          canEditRule(x) ? { ...x, is_default: x.id === updated.id } : x,
+        );
+        await put("/v1/preferences", {
+          ...prefs,
+          default_rule_id: updated.id,
+          last_backends: cfg.backends,
+          last_items: cfg.items,
+          last_filter: cfg.filter,
+          last_params: cfg.params,
+        });
+        currentDefaultRuleID = updated.id;
+        prefs.default_rule_id = updated.id;
+      } else if (wasEffectiveDefault) {
+        await clearEditableDefaultFlags(updated.id);
+        await put("/v1/preferences", {
+          ...prefs,
+          default_rule_id: "",
+          last_backends: cfg.backends,
+          last_items: cfg.items,
+          last_filter: cfg.filter,
+          last_params: cfg.params,
+        });
+        currentDefaultRuleID = "";
+        prefs.default_rule_id = "";
+      }
+      activeRule = updated;
+      activePresetKey = "rule:" + updated.id;
+      delete ruleForm.dataset.dirty;
+      await modal.close(true);
+      syncRuleMeta();
+      renderPresets();
+      renderSummary();
+      show(t("规则已更新。"));
+    }
+
+    const snapshotChips = el(
       "div",
-      { class: "launch-section-card" },
+      { class: "chips" },
+      el("span", { class: "chip" }, icon("check"), t("{0} 项检测", cfg.items.length)),
+      el("span", { class: "chip" }, icon("server"), t("{0} 个后端", cfg.backends.length)),
+      el("span", { class: "chip" }, icon("list"), sortLabel(cfg.params.sort_by)),
+    );
+
+    const ruleForm = form(
+      async () => {
+        await persistNewRule();
+      },
+      el("div", { class: "flow" }, field(t("规则名称"), nameEl), field(t("方案说明（可选）"), descEl)),
+      defSwitch,
       el(
         "div",
-        { class: "launch-section-head" },
-        el("h3", {}, icon("check"), t("检测项目")),
+        { class: "summary-ephemeral" },
+        el("small", { class: "muted", style: "display:block;margin-bottom:6px" }, t("将保存当前配置：")),
+        snapshotChips,
+      ),
+      modalErr,
+    );
+    ruleForm.noValidate = true;
+
+    modal = openModal({
+      title: canUpdate ? t("保存或更新常用方案") : t("保存为常用方案"),
+      subtitle: t("保存当前检测项目、执行后端、筛选条件与参数，方便一键复用。"),
+      icon: "save",
+      size: "md",
+      body: (h) => {
+        ruleForm.id = h.formId;
+        return ruleForm;
+      },
+      footer: (h) => [
         el(
           "div",
           { class: "actions" },
-          itemCountOut,
-          btn(
-            t("全选可用项"),
-            () => {
-              cfg.items = enabledItemsFor(cfg.backends).map((i) => i.id);
-              activePresetKey = "custom";
-              pushConfigToControls();
-            },
-            "ghost btn-sm",
-          ),
-          btn(
-            t("清空"),
-            () => {
-              cfg.items = [];
-              activePresetKey = "custom";
-              pushConfigToControls();
-            },
-            "ghost btn-sm",
-          ),
+          cur &&
+            !isCurDef &&
+            btn(
+              t("设当前方案为默认"),
+              async () => {
+                if (canEditRule(cur)) {
+                  const updated = await put(
+                    "/v1/rules/" + enc(cur.id),
+                    ruleFlagPayload(cur, true),
+                  );
+                  savedRules = savedRules.map((x) =>
+                    x.id === updated.id
+                      ? { ...updated, is_default: true }
+                      : canEditRule(x)
+                        ? { ...x, is_default: false }
+                        : x,
+                  );
+                  activeRule = { ...updated, is_default: true };
+                } else {
+                  await clearEditableDefaultFlags(cur.id);
+                }
+                await put("/v1/preferences", {
+                  ...prefs,
+                  default_rule_id: cur.id,
+                  last_backends: cfg.backends,
+                  last_items: cfg.items,
+                  last_filter: cfg.filter,
+                  last_params: cfg.params,
+                });
+                currentDefaultRuleID = cur.id;
+                prefs.default_rule_id = cur.id;
+                delete ruleForm.dataset.dirty;
+                await h.close(true);
+                syncRuleMeta();
+                renderPresets();
+                renderSummary();
+                show(t("已将「{0}」设为默认方案。", cur.name));
+              },
+              "ghost btn-sm",
+              "star",
+            ),
         ),
-      ),
-      itemsWrap,
-    ),
-    el(
-      "div",
-      { class: "launch-section-card" },
-      el(
-        "div",
-        { class: "launch-section-head" },
-        el("h3", {}, icon("server"), t("执行后端")),
         el(
-          "span",
-          { class: "muted" },
-          t("在线 {0} / 共 {1}", onlineBackends.length, allBackends.length),
+          "div",
+          { class: "actions" },
+          btn(t("取消"), () => h.requestClose("cancel"), "ghost"),
+          canUpdate &&
+            btn(t("更新此规则"), persistUpdateRule, "secondary", "save"),
+          el(
+            "button",
+            { type: "submit", form: h.formId, class: "primary" },
+            icon(canUpdate ? "plus" : "save"),
+            canUpdate ? t("另存为新规则") : t("保存规则"),
+          ),
         ),
-      ),
-      backendsWrap,
-    ),
+      ],
+      initialFocus: nameEl,
+    });
+  }
+
+  // Progressive-disclosure customization panes (used in #new and #rule/{id})
+  const paneItems = el(
+    "div",
+    { class: "custom-pane", role: "tabpanel", id: "wb-pane-items" },
     el(
       "div",
-      { class: "launch-section-card" },
-      el(
-        "div",
-        { class: "launch-section-head" },
-        el("h3", {}, icon("filter"), t("节点筛选（关键词 / 正则 / 协议）")),
-        btn(
-          t("重置筛选"),
-          () => {
-            cfg.filter = {
-              include: [],
-              exclude: [],
-              include_regex: "",
-              exclude_regex: "",
-              protocols: [],
-            };
-            pushConfigToControls();
-          },
-          "ghost btn-sm",
-        ),
+      { class: "item-search-bar" },
+      itemSearchInput,
+      itemCountOut,
+      btn(
+        t("全选可用项"),
+        () => {
+          cfg.items = enabledItemsFor(cfg.backends).map((i) => i.id);
+          activePresetKey = "custom";
+          pushConfigToControls();
+        },
+        "ghost btn-sm",
       ),
-      el(
-        "div",
-        { class: "field-grid" },
-        field(t("名称包含"), includeInput),
-        field(t("名称排除"), excludeInput),
-        field(t("包含正则（可选）"), includeRegexInput),
-        field(t("排除正则（可选）"), excludeRegexInput),
-      ),
-      el("div", { class: "flow" }, el("small", { class: "muted" }, t("按协议筛选（不选则全部参与）")), protoWrap),
-    ),
-    el(
-      "div",
-      { class: "launch-section-card" },
-      el(
-        "div",
-        { class: "launch-section-head" },
-        el("h3", {}, icon("sliders"), t("执行参数与报告排序")),
-      ),
-      el(
-        "div",
-        { class: "field-grid" },
-        field(t("并发节点数"), concurrencyInput, concurrencyHint),
-        field(t("报告默认排序"), sortSelect),
-        field(t("延迟采样次数"), latencySamplesInput),
-        field(t("总超时（秒）"), timeoutInput, t("5–300 秒，留空默认")),
-        field(t("单项超时（秒）"), singleTimeoutInput, t("1–60 秒，留空默认")),
-        (() => {
-          const dlId = "launch-dl-sec-" + Math.random().toString(36).slice(2, 8);
-          downloadInput.id = dlId;
-          return el(
-            "div",
-            { class: "limit-field" },
-            el("div", { class: "limit-field-head" }, el("label", { for: dlId }, t("下载时长（秒）"))),
-            downloadInput,
-            downloadPresets.node,
-            el("small", { class: "hint" }, downloadHint),
-          );
-        })(),
-        (() => {
-          const ulId = "launch-ul-sec-" + Math.random().toString(36).slice(2, 8);
-          uploadInput.id = ulId;
-          return el(
-            "div",
-            { class: "limit-field" },
-            el("div", { class: "limit-field-head" }, el("label", { for: ulId }, t("上传时长（秒）"))),
-            uploadInput,
-            uploadPresets.node,
-            el("small", { class: "hint" }, uploadHint),
-          );
-        })(),
-        field(t("单节点下载（MiB）"), limitDownInput),
-        field(t("单节点上传（MiB）"), limitUpInput),
+      btn(
+        t("清空"),
+        () => {
+          cfg.items = [];
+          activePresetKey = "custom";
+          pushConfigToControls();
+        },
+        "ghost btn-sm",
       ),
     ),
-    saveRuleBox,
+    itemsWrap,
   );
 
-  const toggleAdvancedBtn = el(
+  const offlineCount = allBackends.filter((b) => b.state === "offline").length;
+  const paneBackends = el(
+    "div",
+    { class: "custom-pane", role: "tabpanel", id: "wb-pane-backends", hidden: true },
+    el(
+      "div",
+      { class: "launch-section-head" },
+      el(
+        "span",
+        { class: "muted" },
+        t("在线 {0} / 共 {1}", onlineBackends.length, allBackends.length),
+      ),
+      offlineCount > 0 &&
+        state.account?.role === "admin" &&
+        !state.group &&
+        link(t("管理后端"), "admin/backends", "chip-link"),
+    ),
+    backendsWrap,
+  );
+
+  const paneFilter = el(
+    "div",
+    { class: "custom-pane", role: "tabpanel", id: "wb-pane-filter", hidden: true },
+    el(
+      "div",
+      { class: "launch-section-head" },
+      el("span", { class: "muted" }, t("按名称关键词、协议或正则缩小测试范围")),
+      btn(
+        t("重置筛选"),
+        () => {
+          cfg.filter = {
+            include: [],
+            exclude: [],
+            include_regex: "",
+            exclude_regex: "",
+            protocols: [],
+          };
+          pushConfigToControls();
+        },
+        "ghost btn-sm",
+      ),
+    ),
+    el(
+      "div",
+      { class: "field-grid" },
+      field(t("名称包含"), includeInput),
+      field(t("名称排除"), excludeInput),
+    ),
+    el(
+      "div",
+      { class: "flow" },
+      el("small", { class: "muted" }, t("按协议筛选（不选则全部参与）")),
+      protoWrap,
+    ),
+    regexFold,
+  );
+
+  const paneParams = el(
+    "div",
+    { class: "custom-pane", role: "tabpanel", id: "wb-pane-params", hidden: true },
+    bandwidthBox,
+    el(
+      "div",
+      { class: "field-grid" },
+      field(t("并发节点数"), concurrencyInput, concurrencyHint),
+      field(t("报告默认排序"), sortSelect),
+    ),
+    advancedParamsFold,
+  );
+
+  const customPanes = {
+    items: paneItems,
+    backends: paneBackends,
+    filter: paneFilter,
+    params: paneParams,
+  };
+  const customTabDefs = [
+    ["items", "check", t("检测项目")],
+    ["backends", "server", t("执行后端")],
+    ["filter", "filter", t("节点筛选")],
+    ["params", "sliders", t("参数与排序")],
+  ];
+  const customTabButtons = new Map();
+  const customTabsBar = el(
+    "div",
+    { class: "custom-tabs", role: "tablist", "aria-label": t("自定义微调分组") },
+    customTabDefs.map(([key, iconName, label]) => {
+      const b = el(
+        "button",
+        {
+          type: "button",
+          role: "tab",
+          class: "custom-tab",
+          "aria-selected": "false",
+          "aria-controls": customPanes[key].id,
+          onclick: () => openCustomTab(key),
+          onkeydown: (e) => {
+            if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+            e.preventDefault();
+            const keys = customTabDefs.map((d) => d[0]);
+            const idx = keys.indexOf(key);
+            const nextKey =
+              keys[(idx + (e.key === "ArrowRight" ? 1 : -1) + keys.length) % keys.length];
+            openCustomTab(nextKey);
+            customTabButtons.get(nextKey)?.focus();
+          },
+        },
+        icon(iconName),
+        el("span", {}, label),
+        tabCounts[key],
+      );
+      customTabButtons.set(key, b);
+      return b;
+    }),
+  );
+  const customBodyHost = el(
+    "div",
+    { class: "flow", hidden: true },
+    paneItems,
+    paneBackends,
+    paneFilter,
+    paneParams,
+  );
+  const toggleCustomBtn = el(
     "button",
     {
       type: "button",
       class: "ghost btn-sm",
-      "aria-expanded": String(advancedOpen),
-      onclick: () => setAdvanced(!advancedOpen),
+      "aria-expanded": "false",
+      onclick: () => setCustomOpen(!customOpen),
     },
     icon("sliders"),
-    advancedOpen ? t("收起自定义条件") : t("自定义条件"),
+    t("展开微调"),
   );
-  function setAdvanced(open) {
-    advancedOpen = open;
-    advancedPanel.hidden = !open;
-    toggleAdvancedBtn.setAttribute("aria-expanded", String(open));
-    toggleAdvancedBtn.replaceChildren(
+  function syncCustomTabsUI() {
+    customBodyHost.hidden = !customOpen;
+    toggleCustomBtn.setAttribute("aria-expanded", String(customOpen));
+    toggleCustomBtn.replaceChildren(
       icon("sliders"),
-      open ? t("收起自定义条件") : t("自定义条件"),
+      customOpen ? t("收起微调") : t("展开微调"),
     );
+    for (const [key, b] of customTabButtons) {
+      const selected = customOpen && activeCustomTab === key;
+      b.classList.toggle("is-selected", selected);
+      b.setAttribute("aria-selected", String(selected));
+      customPanes[key].hidden = !selected;
+    }
   }
+  function setCustomOpen(open) {
+    customOpen = Boolean(open);
+    syncCustomTabsUI();
+  }
+  function openCustomTab(key) {
+    if (customPanes[key]) activeCustomTab = key;
+    customOpen = true;
+    syncCustomTabsUI();
+  }
+  syncCustomTabsUI();
 
-  // checkFields runs the client-side checks before preview/start: number
-  // ranges, an empty source, regex syntax and the per-node limit pair. Errors
-  // are shown next to their fields (no toast) and the first one is focused,
-  // opening the advanced options if it lives there. Returns true when valid.
+  // Client-side checks before preview / start; reveals the exact tab & fold if needed.
   function checkFields() {
     syncConfigFromControls();
     clearFieldErrors(root);
     const bad = [];
-    const firstNumber = validateNumbers(root, { focus: false });
-    if (firstNumber) bad.push(firstNumber);
+    if (!isHome) {
+      const firstNumber = validateNumbers(root, { focus: false });
+      if (firstNumber) bad.push(firstNumber);
+    }
     if (useFileMode) {
       const upload = file.files?.[0];
       if (!upload)
@@ -1744,39 +2255,53 @@ export function launchWorkbench({
       bad.push(fieldError(source, t("请添加订阅、分享链接或节点配置。")));
     }
     if (!cfg.items.length) {
-      bad.push(fieldError(itemsWrap, t("请至少选择一个检测项目。")));
+      bad.push(fieldError(isHome ? source : itemsWrap, t("请至少选择一个检测项目。")));
     }
     if (!cfg.backends.length) {
       bad.push(
         fieldError(
-          backendsWrap,
+          isHome ? source : backendsWrap,
           onlineBackends.length
             ? t("请至少选择一个在线执行后端。")
             : t("暂无在线的执行位置，可切换资源空间或稍后再试。"),
         ),
       );
     }
-    for (const [box, label] of [
-      [includeRegexInput, t("包含")],
-      [excludeRegexInput, t("排除")],
-    ]) {
-      const message = regexError(box.value, label);
-      if (message) bad.push(fieldError(box, message));
-    }
-    rawLimitDown = limitDownInput.value.trim();
-    rawLimitUp = limitUpInput.value.trim();
-    const dl = limitValueFromString(rawLimitDown);
-    const ul = limitValueFromString(rawLimitUp);
-    if ((dl !== undefined) !== (ul !== undefined)) {
-      const missing = dl === undefined ? limitDownInput : limitUpInput;
-      if (!missing.hasAttribute("aria-invalid"))
-        bad.push(fieldError(missing, t("请同时填写两个方向的上限，禁用的方向填 0。")));
+    if (!isHome) {
+      for (const [box, label] of [
+        [includeRegexInput, t("包含")],
+        [excludeRegexInput, t("排除")],
+      ]) {
+        const message = regexError(box.value, label);
+        if (message) bad.push(fieldError(box, message));
+      }
+      rawLimitDown = limitDownInput.value.trim();
+      rawLimitUp = limitUpInput.value.trim();
+      const dl = limitValueFromString(rawLimitDown);
+      const ul = limitValueFromString(rawLimitUp);
+      if ((dl !== undefined) !== (ul !== undefined)) {
+        const missing = dl === undefined ? limitDownInput : limitUpInput;
+        if (!missing.hasAttribute("aria-invalid"))
+          bad.push(fieldError(missing, t("请同时填写两个方向的上限，禁用的方向填 0。")));
+      }
     }
     if (!bad.length) return true;
     const first = bad.reduce((a, b) =>
       a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_PRECEDING ? b : a,
     );
-    if (!advancedOpen && advancedPanel.contains(first)) setAdvanced(true);
+    if (!isHome) {
+      for (const [key, pane] of Object.entries(customPanes)) {
+        if (pane.contains(first)) {
+          openCustomTab(key);
+          break;
+        }
+      }
+      let foldEl = first.closest("details");
+      while (foldEl) {
+        foldEl.open = true;
+        foldEl = foldEl.parentElement?.closest("details");
+      }
+    }
     first.focus({ preventScroll: true });
     first.scrollIntoView({ block: "center" });
     return false;
@@ -1829,6 +2354,21 @@ export function launchWorkbench({
       report_prefs: prefs.report_prefs || {},
     };
     put("/v1/preferences", payload).catch(() => {});
+  }
+
+  function goToAdvancedCustomize() {
+    if (!useFileMode && source.value.trim()) {
+      state.quickInput = source.value;
+    }
+    pendingHomeTransfer = {
+      presetKey: activePresetKey,
+      ruleId: activeRule?.id || "",
+      ephemeral: Boolean(ephemeralInput?.checked && !globalZeroRetention),
+      useFile: useFileMode,
+      files: useFileMode && file.files?.length ? file.files : null,
+    };
+    delete dirtyForm.dataset.dirty;
+    route("new");
   }
 
   function renderDiagnostics(err) {
@@ -1957,9 +2497,13 @@ export function launchWorkbench({
       }
     }
 
-    if (!advancedOpen) {
+    if (isHome) {
       fixes.push(
-        btn(t("展开调整条件"), () => setAdvanced(true), "ghost btn-sm", "sliders"),
+        btn(t("高级自定义"), goToAdvancedCustomize, "ghost btn-sm", "sliders"),
+      );
+    } else if (!customOpen) {
+      fixes.push(
+        btn(t("展开微调"), () => setCustomOpen(true), "ghost btn-sm", "sliders"),
       );
     }
 
@@ -2037,7 +2581,6 @@ export function launchWorkbench({
             state.launch = null;
             openBookmark("report", res.report_number);
           } catch (e) {
-            // The diagnostics card (role=alert) explains the refusal; no toast.
             if (e.name !== "AbortError") renderDiagnostics(e);
           } finally {
             if (confirmDraftBtn.isConnected) {
@@ -2251,6 +2794,29 @@ export function launchWorkbench({
     icon("play"),
     t("开始测试"),
   );
+  const mobileStartBtn = el(
+    "button",
+    {
+      type: "button",
+      class: "primary btn-sm",
+      disabled: !onlineBackends.length,
+    },
+    icon("play"),
+    t("开始测试"),
+  );
+
+  function setLaunchBusy(busy) {
+    for (const b of [startBtn, mobileStartBtn]) {
+      if (!b.isConnected) continue;
+      if (busy) {
+        b.disabled = true;
+        b.setAttribute("aria-busy", "true");
+      } else {
+        b.removeAttribute("aria-busy");
+        b.disabled = !onlineBackends.length;
+      }
+    }
+  }
 
   function isFilterEmpty(f) {
     if (!f) return true;
@@ -2265,8 +2831,6 @@ export function launchWorkbench({
 
   function shouldAttachRuleID() {
     if (!activeRule) return false;
-    // Omit rule_id if the user cleared the rule's filter or per-node limit so
-    // the server does not silently reapply rule.Filter / rule.PerNodeLimit.
     if (!isFilterEmpty(activeRule.filter) && isFilterEmpty(cfg.filter)) return false;
     if (activeRule.per_node_limit && !cfg.per_node_limit) return false;
     return true;
@@ -2276,8 +2840,7 @@ export function launchWorkbench({
     if (startBtn.disabled) return;
     diagHost.replaceChildren();
     if (!checkFields()) return;
-    startBtn.disabled = true;
-    startBtn.setAttribute("aria-busy", "true");
+    setLaunchBusy(true);
     try {
       const inputObj = await readInputPayload();
       validateLaunchConfig();
@@ -2304,16 +2867,13 @@ export function launchWorkbench({
       state.launch = null;
       openBookmark("report", result.report_number);
     } catch (e) {
-      // Server refusals land in the diagnostics card (role=alert); no toast.
       if (e.name !== "AbortError") renderDiagnostics(e);
     } finally {
-      if (startBtn.isConnected) {
-        startBtn.removeAttribute("aria-busy");
-        startBtn.disabled = !onlineBackends.length;
-      }
+      setLaunchBusy(false);
     }
   }
   startBtn.addEventListener("click", runDirectLaunch);
+  mobileStartBtn.addEventListener("click", runDirectLaunch);
 
   const previewBtn = el(
     "button",
@@ -2321,23 +2881,34 @@ export function launchWorkbench({
     icon("eye"),
     t("预览节点与额度"),
   );
-  previewBtn.addEventListener("click", async () => {
+  const mobilePreviewBtn = el(
+    "button",
+    { type: "button", class: "secondary btn-sm", disabled: !onlineBackends.length },
+    icon("eye"),
+    t("预览"),
+  );
+  async function handlePreviewClick() {
     if (previewBtn.disabled) return;
     diagHost.replaceChildren();
     if (!checkFields()) return;
-    previewBtn.disabled = true;
-    previewBtn.setAttribute("aria-busy", "true");
+    for (const b of [previewBtn, mobilePreviewBtn]) {
+      b.disabled = true;
+      b.setAttribute("aria-busy", "true");
+    }
     try {
       await runPreview();
     } catch (e) {
       if (e.name !== "AbortError") renderDiagnostics(e);
     } finally {
-      if (previewBtn.isConnected) {
-        previewBtn.removeAttribute("aria-busy");
-        previewBtn.disabled = !onlineBackends.length;
+      for (const b of [previewBtn, mobilePreviewBtn]) {
+        if (!b.isConnected) continue;
+        b.removeAttribute("aria-busy");
+        b.disabled = !onlineBackends.length;
       }
     }
-  });
+  }
+  previewBtn.addEventListener("click", handlePreviewClick);
+  mobilePreviewBtn.addEventListener("click", handlePreviewClick);
 
   // Support Ctrl/Cmd+Enter inside textarea to trigger 1-click direct launch
   source.addEventListener("keydown", (e) => {
@@ -2352,13 +2923,6 @@ export function launchWorkbench({
   initialConfigSnapshot = configSnapshot();
   syncDirtyState();
 
-  // #new already says "新建测试" in the page heading, so its card has no
-  // title of its own.
-  const cardTitle = rule
-    ? t("按方案测试 · {0}", rule.name)
-    : mode === "home"
-      ? t("极速直测")
-      : "";
   // Keyboard shortcut hint; hidden on touch screens and in the Mini App.
   const kbdHint = el(
     "span",
@@ -2367,29 +2931,8 @@ export function launchWorkbench({
     "+",
     el("kbd", {}, "Enter"),
   );
-  // The action bar closes the card and sticks to the bottom of the viewport
-  // (above the mobile bottom navigation) while the card scrolls.
-  const actionBar = el(
-    "div",
-    { class: "launch-action-bar" },
-    el(
-      "div",
-      { class: "launch-action-left" },
-      summaryChips,
-      globalZeroRetention
-        ? el("span", { class: "chip warn" }, icon("shield"), t("全局零存留"))
-        : ephemeralBox,
-    ),
-    el(
-      "div",
-      { class: "launch-action-right" },
-      kbdHint,
-      previewBtn,
-      startBtn,
-    ),
-  );
-  // No backend online: start/preview are disabled; say why and, for
-  // administrators in their personal space, link to backend management.
+
+  // No backend online notice
   const offlineNote = () => {
     const n = note(t("暂无在线的执行位置，可切换资源空间或稍后再试。"), "warn");
     n.classList.add("backend-offline-hint");
@@ -2399,53 +2942,204 @@ export function launchWorkbench({
     return n;
   };
 
-  root.append(
-    ...[
-      dirtyForm,
-      el(
-        "div",
-        { class: "launch-head" + (cardTitle ? "" : " untitled") },
+  if (isHome) {
+    const advancedBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "ghost",
+        onclick: goToAdvancedCustomize,
+      },
+      icon("sliders"),
+      t("高级自定义"),
+      icon("arrowRight"),
+    );
+    root.append(
+      ...[
+        dirtyForm,
         el(
           "div",
-          { class: "launch-head-title" },
-          cardTitle && icon("zap", "icon section-icon"),
-          cardTitle && el("h2", {}, cardTitle),
-          headerRuleChip,
+          { class: "home-quick-head" },
+          el(
+            "div",
+            { class: "launch-head-title" },
+            icon("zap", "icon section-icon"),
+            el("h2", {}, t("极速直测")),
+            headerRuleChip,
+          ),
+          el(
+            "div",
+            { class: "segmented", role: "group", "aria-label": t("输入方式") },
+            pasteBtn,
+            uploadBtn,
+          ),
         ),
+        baseQuickPresets.length + savedRules.length > 0 && presetStrip,
         el(
           "div",
-          { class: "segmented", role: "group", "aria-label": t("输入方式") },
-          pasteBtn,
-          uploadBtn,
+          { class: "launch-input-row" },
+          textField,
+          formatHint,
+          addressField,
+          fileArea,
         ),
-      ),
-      baseQuickPresets.length + savedRules.length > 0 && presetStrip,
+        !onlineBackends.length && offlineNote(),
+        diagHost,
+        el(
+          "div",
+          { class: "home-quick-actions" },
+          el("div", { class: "launch-action-left" }, homeSummaryChips),
+          el(
+            "div",
+            { class: "launch-action-right" },
+            advancedBtn,
+            kbdHint,
+            startBtn,
+          ),
+        ),
+      ].filter(Boolean),
+    );
+    toastLiftBar = null;
+    scheduleToastLift();
+    return root;
+  }
+
+  // Full #new and #rule/{id} dual-column workbench
+  const stepSourceCard = el(
+    "section",
+    { class: "workbench-card" },
+    el(
+      "div",
+      { class: "workbench-step-head" },
       el(
         "div",
-        { class: "launch-input-row" },
-        textField,
-        formatHint,
-        addressField,
-        fileArea,
+        { class: "workbench-step-title" },
+        el("span", { class: "workbench-step-num", "aria-hidden": "true" }, "1"),
+        el("h2", {}, t("节点来源")),
+        headerRuleChip,
       ),
-      !onlineBackends.length && offlineNote(),
       el(
         "div",
-        { class: "launch-summary-bar" },
+        { class: "segmented", role: "group", "aria-label": t("输入方式") },
+        pasteBtn,
+        uploadBtn,
+      ),
+    ),
+    el(
+      "div",
+      { class: "launch-input-row" },
+      textField,
+      formatHint,
+      addressField,
+      fileArea,
+    ),
+    !onlineBackends.length && offlineNote(),
+  );
+
+  const stepSceneCard =
+    baseQuickPresets.length + savedRules.length > 0 &&
+    el(
+      "section",
+      { class: "workbench-card" },
+      el(
+        "div",
+        { class: "workbench-step-head" },
+        el(
+          "div",
+          { class: "workbench-step-title" },
+          el("span", { class: "workbench-step-num", "aria-hidden": "true" }, "2"),
+          el("h2", {}, t("测试场景")),
+        ),
+        sceneStatusChip,
+      ),
+      presetStrip,
+    );
+
+  const stepCustomCard = el(
+    "section",
+    { class: "workbench-card" },
+    el(
+      "div",
+      { class: "workbench-step-head" },
+      el(
+        "div",
+        { class: "workbench-step-title" },
         el(
           "span",
-          { class: "muted" },
-          t("检测项目、执行后端、节点筛选与执行参数"),
+          { class: "workbench-step-num", "aria-hidden": "true" },
+          stepSceneCard ? "3" : "2",
         ),
-        toggleAdvancedBtn,
+        el("h2", {}, t("自定义微调")),
       ),
-      diagHost,
-      previewHost,
-      advancedPanel,
-      actionBar,
-    ].filter(Boolean),
+      toggleCustomBtn,
+    ),
+    customTabsBar,
+    customBodyHost,
   );
-  watchActionBar(actionBar, root);
+
+  const summaryCard = el(
+    "section",
+    { class: "workbench-summary-card", "aria-label": t("配置摘要") },
+    el(
+      "div",
+      { class: "workbench-summary-head" },
+      el("h2", {}, icon("zap", "icon section-icon"), t("配置摘要")),
+      summaryStatusChip,
+    ),
+    el(
+      "dl",
+      { class: "summary-list" },
+      el("div", { class: "summary-item" }, el("dt", {}, t("当前方案")), summarySceneVal),
+      el("div", { class: "summary-item" }, el("dt", {}, t("执行后端")), summaryBackendsVal),
+      el("div", { class: "summary-item" }, el("dt", {}, t("检测项目")), summaryItemsVal),
+      el("div", { class: "summary-item" }, el("dt", {}, t("节点筛选")), summaryFilterVal),
+      el("div", { class: "summary-item" }, el("dt", {}, t("运行参数")), summaryParamsVal),
+      summaryPreviewRow,
+    ),
+    el(
+      "div",
+      { class: "summary-ephemeral" },
+      globalZeroRetention
+        ? el(
+            "div",
+            { class: "flow", style: "gap:4px" },
+            el("span", { class: "chip warn" }, icon("shield"), t("全局零存留")),
+            el("small", { class: "muted" }, t("当前实例已启用全局零存留，结果不写入历史。")),
+          )
+        : ephemeralBox,
+    ),
+    el(
+      "div",
+      { class: "summary-actions" },
+      startBtn,
+      el("div", { class: "summary-secondary-row" }, previewBtn),
+      saveRuleTriggerBtn,
+      el("div", { style: "display:flex;justify-content:center" }, kbdHint),
+    ),
+  );
+
+  const mobileBar = el(
+    "div",
+    { class: "workbench-mobile-bar" },
+    mobileBarSummary,
+    el("div", { class: "actions" }, mobilePreviewBtn, mobileStartBtn),
+  );
+
+  root.append(
+    dirtyForm,
+    el(
+      "div",
+      { class: "workbench-grid" },
+      el(
+        "div",
+        { class: "workbench-main" },
+        ...[stepSourceCard, stepSceneCard, diagHost, previewHost, stepCustomCard].filter(Boolean),
+      ),
+      el("aside", { class: "workbench-aside" }, summaryCard),
+    ),
+    mobileBar,
+  );
+  watchActionBar(mobileBar, root);
 
   return root;
 }

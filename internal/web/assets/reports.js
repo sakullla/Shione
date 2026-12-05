@@ -724,7 +724,7 @@ export async function home(signal, { canSave = true } = {}) {
         { class: "getting-started-steps" },
         [
           ["link", t("粘贴订阅或节点"), t("支持订阅链接、分享链接或 Clash / sing-box 配置。")],
-          ["rules", t("选择检测方案"), t("使用预设方案，或在「自定义条件」中挑选检测项与后端。")],
+          ["rules", t("选择检测方案"), t("选择快捷场景，或进入「高级自定义」挑选检测项与后端。")],
           ["image", t("查看报告"), t("任务完成后自动打开报告，可下载 PNG 与 JSON。")],
         ].map(([iconName, title, desc], i) =>
           el(
@@ -1447,7 +1447,7 @@ export async function rules(signal) {
       panel(
         null,
         empty(
-          t("在测试页的「自定义条件」中可把常用配置存为快捷方案。"),
+          t("在新建测试页点击「保存为常用方案」，即可将常用配置存为快捷方案。"),
           link(t("去新建测试"), "new", "primary"),
         ),
       ),
@@ -1667,6 +1667,54 @@ function formatValue(m) {
   if (m.has_text) return m.text;
   return "—";
 }
+const FAILURE_OWNER_LABELS = {
+  input: "输入配置问题",
+  node: "节点连接问题",
+  kernel: "代理内核异常",
+  backend: "执行后端异常",
+  service: "目标服务受限",
+  target: "目标站点受限",
+  script: "扩展脚本异常",
+  task: "任务执行异常",
+  network: "网络传输异常",
+  policy: "策略限制",
+  canceled: "已取消",
+};
+
+export function failureOwnerLabel(owner) {
+  const key = String(owner || "").trim().toLowerCase();
+  if (!key) return "";
+  return FAILURE_OWNER_LABELS[key] ? t(FAILURE_OWNER_LABELS[key]) : t(key);
+}
+
+function failureOwnerTone(owner) {
+  const key = String(owner || "").trim().toLowerCase();
+  if (["node", "kernel", "backend", "script", "task"].includes(key)) return "bad";
+  if (["target", "service", "network", "policy", "input"].includes(key)) return "warn";
+  return "";
+}
+
+function renderNodeName(name, proto) {
+  const p = String(proto || "").trim().toLowerCase();
+  return el(
+    "span",
+    { class: "node-name" },
+    el("span", { class: "node-name-text" }, ...withFlags(name)),
+    p && el("span", { class: "proto-tag" }, p.toUpperCase()),
+  );
+}
+
+function observationCategoryRank(itemID) {
+  const id = String(itemID || "");
+  if (id.startsWith("latency.") || id.startsWith("connectivity.")) return 0;
+  if (id.startsWith("bandwidth.")) return 1;
+  if (id.startsWith("topology.")) return 2;
+  if (id.startsWith("service.custom.")) return 4;
+  if (id.startsWith("service.")) return 3;
+  if (id.startsWith("script.")) return 5;
+  return 6;
+}
+
 // Worker messages are kept verbatim in JSON. The table shows a short reading
 // first and keeps the original text one click away.
 export function readableReason(raw) {
@@ -1675,20 +1723,40 @@ export function readableReason(raw) {
   const friendly = friendlyMessage(raw);
   if (friendly) return { text: friendly, raw };
   const kv = Object.fromEntries(
-    [...raw.matchAll(/(\w+)=(\S+)/g)].map((x) => [x[1], x[2]]),
+    [...raw.matchAll(/(\w+)=([^\s;,]+)/g)].map((x) => [x[1], x[2]]),
   );
-  if (kv.total_bytes && kv.elapsed)
+  if (kv.total_bytes && kv.elapsed) {
+    const dur = kv.elapsed
+      .replace(/[;,]+$/, "")
+      .replace(/ms$/, " ms")
+      .replace(/(\d)s$/, "$1 s");
     return {
-      text: t(
-        "传输 {0} · 用时 {1}",
-        bytes(Number(kv.total_bytes)),
-        kv.elapsed.replace(/ms$/, " ms").replace(/(\d)s$/, "$1 s"),
-      ),
+      text: t("传输 {0} · 用时 {1}", bytes(Number(kv.total_bytes)), dur),
       raw,
     };
+  }
   let m,
     text = "";
-  if ((m = raw.match(/(\d+)\/(\d+) TCP dials through the node failed/)))
+  if ((m = raw.match(/^source=([^\s;,]+)/))) {
+    const srcMap = {
+      "latency.tcp": t("TCP 延迟"),
+      "connectivity.http": t("HTTP 连通"),
+      "latency.http": t("HTTP 延迟"),
+    };
+    const srcNames = m[1]
+      .split("+")
+      .filter(Boolean)
+      .map((id) => srcMap[id] || itemLabel(id))
+      .join(" / ");
+    return { text: t("基于 {0} 采样计算", srcNames), raw };
+  }
+  if (/no latency samples; select TCP latency or HTTP latency/i.test(raw))
+    text = t("未勾选延迟测速项，无法计算丢包率");
+  else if (/every latency attempt failed to connect through the node/i.test(raw))
+    text = t("所有延迟探测均未能经节点连通");
+  else if ((m = raw.match(/all (\d+) HTTP requests timed out/i)))
+    text = t("全部 {0} 次 HTTP 请求超时", m[1]);
+  else if ((m = raw.match(/(\d+)\/(\d+) TCP dials through the node failed/)))
     text = t("{0}/{1} 次经节点 TCP 连接失败", m[1], m[2]);
   else if (/all HTTP requests through the node failed/.test(raw))
     text = t("经节点的 HTTP 请求全部失败");
@@ -1706,15 +1774,25 @@ export function readableReason(raw) {
     text += t("（目标拒绝连接）");
   return { text, raw };
 }
-function reasonCell(m) {
+function reasonCell(m, extraRaw = []) {
   const { text, raw } = readableReason(m.message);
-  if (!text) return el("span", { class: "reason none" }, "—");
-  if (!raw) return el("span", { class: "reason" }, text);
+  const rawLines = [raw, ...extraRaw].filter(Boolean);
+  const combinedRaw = rawLines.join("\n");
+  if (!text) {
+    if (!combinedRaw) return el("span", { class: "reason none" }, "—");
+    return el(
+      "details",
+      { class: "reason" },
+      el("summary", { "data-more": t("展开"), "data-less": t("收起") }, t("探测详情")),
+      el("code", {}, combinedRaw),
+    );
+  }
+  if (!combinedRaw) return el("span", { class: "reason" }, text);
   return el(
     "details",
     { class: "reason" },
     el("summary", { "data-more": t("原文"), "data-less": t("收起") }, text),
-    el("code", {}, raw),
+    el("code", {}, combinedRaw),
   );
 }
 function isServiceMetric(m) {
@@ -1832,11 +1910,38 @@ function triggerCSVDownload(csvText, name) {
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 function listDetailCell(m) {
+  const norm = (s) => String(s || "").trim().toLowerCase();
+  const resultNorm = norm(formatValue(m));
+  const statusNorm = norm(statusName(m.status));
   const chips = [];
-  if (isServiceMetric(m)) {
-    chips.push(el("span", { class: "chip info" }, unlockLevelLabel(m)));
+  const extraRaw = [];
+
+  if (m.failure_owner) {
+    const ownerTone = failureOwnerTone(m.failure_owner);
+    chips.push(
+      el(
+        "span",
+        { class: "obs-owner-badge" + (ownerTone ? " " + ownerTone : "") },
+        failureOwnerLabel(m.failure_owner),
+      ),
+    );
+    extraRaw.push("failure_owner=" + m.failure_owner);
   }
-  if (m.service_region) {
+
+  const levelText = isServiceMetric(m) ? unlockLevelLabel(m) : "";
+  const levelNorm = norm(levelText);
+  if (
+    levelText &&
+    (!resultNorm || !resultNorm.includes(levelNorm)) &&
+    levelNorm !== statusNorm
+  ) {
+    chips.push(el("span", { class: "chip info" }, levelText));
+  }
+
+  if (
+    m.service_region &&
+    (!resultNorm || !resultNorm.includes(norm(m.service_region)))
+  ) {
     chips.push(
       el(
         "span",
@@ -1845,7 +1950,11 @@ function listDetailCell(m) {
       ),
     );
   }
-  if (m.site_region) {
+
+  if (
+    m.site_region &&
+    norm(m.site_region) !== norm(m.service_region)
+  ) {
     chips.push(
       el(
         "span",
@@ -1855,20 +1964,35 @@ function listDetailCell(m) {
       ),
     );
   }
-  if (m.evidence) {
-    chips.push(el("span", { class: "chip" }, m.evidence));
+
+  if (m.evidence) extraRaw.push("evidence=" + m.evidence);
+  if (m.service_region_source) extraRaw.push("region_source=" + m.service_region_source);
+
+  const parsed = readableReason(m.message);
+  const textNorm = norm(parsed.text);
+  const redundantText =
+    !parsed.text ||
+    (isServiceMetric(m) &&
+      (textNorm === levelNorm ||
+        textNorm === statusNorm ||
+        (resultNorm && resultNorm.includes(textNorm))));
+
+  if (redundantText && m.message && !parsed.raw) {
+    extraRaw.unshift(String(m.message).trim());
   }
-  if (m.failure_owner) {
-    chips.push(el("span", { class: "chip warn" }, m.failure_owner));
-  }
-  const reason = reasonCell(m);
-  if (!chips.length) return reason;
-  const hasReason = !reason.classList.contains("none");
+  const effectiveMsg = redundantText ? "" : m.message;
+  const reasonNode = reasonCell(
+    { ...m, message: effectiveMsg },
+    redundantText && parsed.raw ? [parsed.raw, ...extraRaw] : extraRaw,
+  );
+  const hasReason = !reasonNode.classList.contains("none");
+
+  if (!chips.length) return reasonNode;
   return el(
     "div",
-    { class: "flow" },
-    el("div", { class: "inspector-kv" }, ...chips),
-    hasReason && reason,
+    { class: "obs-reason-wrap" },
+    ...chips,
+    hasReason && reasonNode,
   );
 }
 function measurements(
@@ -1901,6 +2025,7 @@ function measurements(
     drawerBody,
   );
 
+  const isSingleNode = nodesOrder.length <= 1;
   const canMatrix = nodesOrder.length > 1 && selectedItems.length > 0;
   let viewMode = canMatrix ? "matrix" : "list";
   let matrixFilter = "all"; // all | ok | unlocked | fail
@@ -1918,7 +2043,7 @@ function measurements(
     ["", t("全部协议")],
     ...protocols.map((p) => [p, p.toUpperCase()]),
   ]);
-  const protoField = protocols.length > 1 ? field(t("协议"), protoSelect) : null;
+  const protoField = !isSingleNode && protocols.length > 1 ? field(t("协议"), protoSelect) : null;
 
   const where = select("where", [
     ["", t("所有后端")],
@@ -1930,7 +2055,7 @@ function measurements(
     ["unselected", t("未选")],
     ...Array.from(
       new Set(all.flatMap((m) => (m.failure_owner ? [m.failure_owner] : []))),
-    ).map((o) => [o, t("失败归属") + " · " + o]),
+    ).map((o) => [o, t("失败归属") + " · " + failureOwnerLabel(o)]),
     ["partial", t("部分解锁")],
     ["restricted", t("受限")],
     ["failed", t("执行失败")],
@@ -1938,12 +2063,15 @@ function measurements(
     ["missing", t("无结果")],
   ]);
   const metric = select("metric", [["", t("全部指标")], ...namesMap.entries()]);
-  const order = select("order", [
-    ["original", t("提交顺序")],
-    ["name", t("节点名称")],
-    ["asc", t("数值升序")],
-    ["desc", t("数值降序")],
-  ]);
+  const order = select(
+    "order",
+    [
+      ["original", isSingleNode ? t("按分类顺序") : t("提交顺序")],
+      ...(!isSingleNode ? [["name", t("节点名称")]] : []),
+      ["asc", t("数值升序")],
+      ["desc", t("数值降序")],
+    ],
+  );
 
   const modeMatrixBtn = el(
     "button",
@@ -2073,7 +2201,7 @@ function measurements(
     order.value = "original";
     page = 0;
     redraw();
-    search.focus({ preventScroll: true });
+    if (!isSingleNode && search.isConnected) search.focus({ preventScroll: true });
   }
 
   function setViewMode(mode) {
@@ -2154,7 +2282,14 @@ function measurements(
       metaChips.push(el("span", { class: "chip" }, t("命中证据：") + m.evidence));
     }
     if (m.failure_owner) {
-      metaChips.push(el("span", { class: "chip warn" }, t("归属：") + m.failure_owner));
+      const ownerTone = failureOwnerTone(m.failure_owner);
+      metaChips.push(
+        el(
+          "span",
+          { class: "obs-owner-badge" + (ownerTone ? " " + ownerTone : "") },
+          t("归属：") + failureOwnerLabel(m.failure_owner),
+        ),
+      );
     }
     const copyDetailText = [
       `${nr.name} · ${colLabel}: ${formatValue(m)} (${statusName(m.status)})`,
@@ -2175,8 +2310,7 @@ function measurements(
       icon("close"),
     );
     drawerTitle.replaceChildren(
-      ...withFlags(nr.name),
-      nr.proto ? [" ", el("span", { class: "proto-tag" }, nr.proto.toUpperCase())] : null,
+      renderNodeName(nr.name, nr.proto),
       el("small", { class: "muted", style: "display:block;font-weight:500" }, colLabel),
     );
     drawerActions.replaceChildren(
@@ -2416,12 +2550,7 @@ function measurements(
         el(
           "td",
           { class: "col-node sticky-col" },
-          el(
-            "span",
-            { class: "node-name" },
-            ...withFlags(nr.name),
-            nr.proto && el("span", { class: "proto-tag" }, nr.proto.toUpperCase()),
-          ),
+          renderNodeName(nr.name, nr.proto),
         ),
         ...tds,
       );
@@ -2511,7 +2640,16 @@ function measurements(
             failure.value === m.failure_owner)
       );
     });
-    if (order.value === "name")
+    if (order.value === "original" && isSingleNode) {
+      rows = rows
+        .map((m, idx) => ({ m, idx }))
+        .sort(
+          (a, b) =>
+            observationCategoryRank(a.m.item_id) - observationCategoryRank(b.m.item_id) ||
+            a.idx - b.idx,
+        )
+        .map((x) => x.m);
+    } else if (order.value === "name")
       rows.sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
     if (["asc", "desc"].includes(order.value))
       rows.sort(
@@ -2554,9 +2692,20 @@ function measurements(
     page = Math.min(page, last);
     const slice = rows.slice(page * size, (page + 1) * size);
     total.textContent = t("共 {0} 条", rows.length);
-    const cols = multi
-      ? [t("节点"), t("后端"), t("指标"), t("结果"), t("状态"), t("说明")]
-      : [t("节点"), t("指标"), t("结果"), t("状态"), t("说明")];
+    const cols = isSingleNode
+      ? multi
+        ? [t("后端"), t("指标"), t("结果"), t("状态"), t("说明")]
+        : [t("指标"), t("结果"), t("状态"), t("说明")]
+      : multi
+        ? [t("节点"), t("后端"), t("指标"), t("结果"), t("状态"), t("说明")]
+        : [t("节点"), t("指标"), t("结果"), t("状态"), t("说明")];
+    const nowrapCols = isSingleNode
+      ? multi
+        ? [0, 1, 2, 3]
+        : [0, 1, 2]
+      : multi
+        ? [1, 2, 3, 4]
+        : [1, 2, 3];
     holder.replaceChildren(
       slice.length
         ? table(
@@ -2566,12 +2715,7 @@ function measurements(
                 .trim()
                 .toLowerCase();
               return [
-                el(
-                  "span",
-                  { class: "node-name" },
-                  ...withFlags(m.name),
-                  proto && el("span", { class: "proto-tag" }, proto.toUpperCase()),
-                ),
+                !isSingleNode && renderNodeName(m.name, proto),
                 multi && backendLabel(r, m.backend_id),
                 m.label,
                 metricPill(m),
@@ -2579,7 +2723,7 @@ function measurements(
                 listDetailCell(m),
               ].filter((c) => c !== false);
             }),
-            { nowrap: multi ? [1, 2, 3, 4] : [1, 2, 3] },
+            { nowrap: nowrapCols },
           )
         : empty(
             t("没有符合条件的观测。"),
@@ -2743,6 +2887,41 @@ function measurements(
     return panel(null, sectionHead([t("节点观测"), "activity"]), explanation);
   redraw();
 
+  let singleNodeHeader = null;
+  if (isSingleNode && nodesOrder.length === 1) {
+    const sid = nodesOrder[0];
+    const sName = r.node_names?.[sid] || t("节点 {0}", 1);
+    const sProto = String(r.node_protocols?.[sid] || "").trim().toLowerCase();
+    const sTried = tried.filter((m) => m.node_id === sid);
+    const sOk = sTried.filter((m) => m.status === "success" || m.status === "partial").length;
+    const sFail = sTried.filter((m) => ["failed", "timeout"].includes(m.status)).length;
+    const sRestricted = sTried.filter((m) => m.status === "restricted").length;
+    singleNodeHeader = el(
+      "div",
+      { class: "obs-single-header" },
+      el(
+        "div",
+        { class: "obs-single-identity" },
+        el("span", { class: "obs-single-name" }, ...withFlags(sName)),
+        sProto && el("span", { class: "proto-tag" }, sProto.toUpperCase()),
+      ),
+      el(
+        "div",
+        { class: "obs-single-stats" },
+        el(
+          "span",
+          { class: "chip" + (sOk === sTried.length && sTried.length ? " ok" : "") },
+          icon("check"),
+          t("通过 {0} / {1}", sOk, sTried.length),
+        ),
+        sRestricted > 0 &&
+          el("span", { class: "chip warn" }, icon("alert"), t("受限 {0}", sRestricted)),
+        sFail > 0 &&
+          el("span", { class: "chip bad" }, icon("x"), t("失败 {0}", sFail)),
+      ),
+    );
+  }
+
   return panel(
     null,
     sectionHead(
@@ -2753,10 +2932,11 @@ function measurements(
       modeSwitch,
     ),
     explanation,
+    singleNodeHeader,
     el(
       "div",
       { class: "filters" },
-      field(t("节点"), search),
+      !isSingleNode && field(t("节点"), search),
       protoField,
       whereField,
       matrixQuickBar,
