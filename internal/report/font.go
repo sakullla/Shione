@@ -1256,14 +1256,14 @@ func flagWidthFor(size, scale int) int {
 	if scale <= 0 {
 		scale = 1
 	}
-	return size + 2*scale
+	return size + 4*scale
 }
 
 func flagAdvanceFor(size, scale int) float64 {
 	if scale <= 0 {
 		scale = 1
 	}
-	return float64(size + 5*scale)
+	return float64(size + 7*scale)
 }
 
 func (f *fontFace) measureWScaled(text string, size, weight, scale int) float64 {

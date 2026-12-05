@@ -454,10 +454,14 @@ func (m Measurement) UnlockSummaryLang(lang string) string {
 		}
 	}
 	if m.ServiceRegion != "" {
-		if flag := netinfo.Flag(m.ServiceRegion); flag != "" {
-			status += " " + flag + " " + m.ServiceRegion
+		code := netinfo.CanonicalCountry(m.ServiceRegion)
+		if code == "" {
+			code = m.ServiceRegion
+		}
+		if flag := netinfo.Flag(code); flag != "" {
+			status += " " + flag + " " + code
 		} else {
-			status += " " + m.ServiceRegion
+			status += " " + code
 		}
 	}
 	return strings.TrimSpace(status)

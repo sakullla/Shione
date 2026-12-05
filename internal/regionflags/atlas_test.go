@@ -88,3 +88,48 @@ func TestDrawWithDarkBorderAndInvalidInputs(t *testing.T) {
 	Draw(img, -100, -100, 16, "🇺🇸")
 	Draw(img, 100, 100, 16, "🇺🇸")
 }
+
+func TestUKCanonicalizesToGBAndWhiteFieldBorderContrast(t *testing.T) {
+	bg := color.RGBA{255, 255, 255, 255}
+	render := func(pair string) *image.RGBA {
+		img := image.NewRGBA(image.Rect(0, 0, 48, 40))
+		draw.Draw(img, img.Bounds(), image.NewUniform(bg), image.Point{}, draw.Src)
+		DrawWithOptions(img, 8, 8, 32, pair, DrawOptions{Scale: 2})
+		return img
+	}
+
+	ukImg := render("🇺🇰")
+	gbImg := render("🇬🇧")
+	for i := range ukImg.Pix {
+		if ukImg.Pix[i] != gbImg.Pix[i] {
+			t.Fatalf("🇺🇰 rendered differently from 🇬🇧 at byte %d: got %d want %d", i, ukImg.Pix[i], gbImg.Pix[i])
+		}
+	}
+	// Verify GB/UK actually drew colored pixels (not an empty tile).
+	nonBg := 0
+	for y := 8; y < 32; y++ {
+		for x := 8; x < 40; x++ {
+			if ukImg.RGBAAt(x, y) != bg {
+				nonBg++
+			}
+		}
+	}
+	if nonBg < 400 {
+		t.Fatalf("🇺🇰 -> 🇬🇧 drew too few pixels (%d)", nonBg)
+	}
+
+	// Stray variation selector between indicators renders identically to KR.
+	krImg := render("🇰🇷")
+	krVSImg := render("🇰\uFE0F🇷")
+	for i := range krImg.Pix {
+		if krImg.Pix[i] != krVSImg.Pix[i] {
+			t.Fatalf("🇰\\uFE0F🇷 rendered differently from 🇰🇷 at byte %d", i)
+		}
+	}
+
+	// Higher-contrast default border visibly frames white-field flags (KR, JP) on light background.
+	topMid := krImg.RGBAAt(8+16, 8)
+	if topMid.R > 215 || topMid.G > 215 || topMid.B > 215 {
+		t.Fatalf("expected crisp high-contrast inset border on KR top edge, got %v", topMid)
+	}
+}

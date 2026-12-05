@@ -334,8 +334,11 @@ func TestRenderPagesProducesPNGWithExpectedSizeAndColors(t *testing.T) {
 			if img.Bounds().Dy() < pageMinH*tc.wantScale {
 				t.Fatalf("height = %d, want >= %d", img.Bounds().Dy(), pageMinH*tc.wantScale)
 			}
-			if topLeft := color.RGBAModel.Convert(img.At(2, 2)); topLeft != pal.surface {
-				t.Fatalf("header top-left = %v, want pure white %v", topLeft, pal.surface)
+			if topAccent := color.RGBAModel.Convert(img.At(2, 1)); topAccent != pal.accent {
+				t.Fatalf("header top accent bar = %v, want %v", topAccent, pal.accent)
+			}
+			if topSurface := color.RGBAModel.Convert(img.At(2, 8*tc.wantScale)); topSurface != pal.surface {
+				t.Fatalf("header surface = %v, want %v", topSurface, pal.surface)
 			}
 			green, red, inked := 0, 0, 0
 			for y := 0; y < img.Bounds().Dy(); y++ {
@@ -752,8 +755,14 @@ func TestLightAndDarkThemesAcrossAllReportLayouts(t *testing.T) {
 				if err != nil {
 					t.Fatalf("decode(%s, %s): %v", theme, name, err)
 				}
-				// Header corners must match the theme surface.
-				for _, pt := range []image.Point{{2, 2}, {img.Bounds().Dx() - 3, 2}} {
+				// Top accent bar must match theme accent, and header body corners must match theme surface.
+				for _, pt := range []image.Point{{2, 1}, {img.Bounds().Dx() - 3, 1}} {
+					got := color.RGBAModel.Convert(img.At(pt.X, pt.Y))
+					if got != pal.accent {
+						t.Errorf("%s/%s accent bar pixel at %v = %v, want %v", theme, name, pt, got, pal.accent)
+					}
+				}
+				for _, pt := range []image.Point{{2, 16}, {img.Bounds().Dx() - 3, 16}} {
 					got := color.RGBAModel.Convert(img.At(pt.X, pt.Y))
 					if got != pal.surface {
 						t.Errorf("%s/%s header pixel at %v = %v, want %v", theme, name, pt, got, pal.surface)
@@ -1402,25 +1411,31 @@ func TestTopologyEntryBadgeDynamicWidthAndFit(t *testing.T) {
 
 func TestTidePaletteTokensAndTimestampFormat(t *testing.T) {
 	light := lightPalette()
-	if light.paper != (color.RGBA{0xf6, 0xf9, 0xfb, 0xff}) {
-		t.Fatalf("light paper = %#v, want #f6f9fb", light.paper)
+	if light.paper != (color.RGBA{0xf4, 0xf7, 0xfb, 0xff}) {
+		t.Fatalf("light paper = %#v, want #f4f7fb", light.paper)
 	}
 	if light.surface != (color.RGBA{0xff, 0xff, 0xff, 0xff}) {
 		t.Fatalf("light surface = %#v, want #ffffff", light.surface)
 	}
-	if light.accent != (color.RGBA{0x0e, 0x74, 0x90, 0xff}) {
-		t.Fatalf("light accent = %#v, want #0e7490", light.accent)
+	if light.accent != (color.RGBA{0x4f, 0x46, 0xe5, 0xff}) {
+		t.Fatalf("light accent = %#v, want #4f46e5", light.accent)
+	}
+	if light.flagBorder.A < 55 {
+		t.Fatalf("light flagBorder alpha = %d, want >= 55 for crisp white-field flags", light.flagBorder.A)
 	}
 
 	dark := darkPalette()
-	if dark.paper != (color.RGBA{0x0a, 0x10, 0x17, 0xff}) {
-		t.Fatalf("dark paper = %#v, want #0a1017", dark.paper)
+	if dark.paper != (color.RGBA{0x0b, 0x11, 0x20, 0xff}) {
+		t.Fatalf("dark paper = %#v, want #0b1120", dark.paper)
 	}
-	if dark.surface != (color.RGBA{0x10, 0x19, 0x23, 0xff}) {
-		t.Fatalf("dark surface = %#v, want #101923", dark.surface)
+	if dark.surface != (color.RGBA{0x11, 0x18, 0x27, 0xff}) {
+		t.Fatalf("dark surface = %#v, want #111827", dark.surface)
 	}
-	if dark.accent != (color.RGBA{0x22, 0xb8, 0xcf, 0xff}) {
-		t.Fatalf("dark accent = %#v, want #22b8cf", dark.accent)
+	if dark.accent != (color.RGBA{0x81, 0x8c, 0xf8, 0xff}) {
+		t.Fatalf("dark accent = %#v, want #818cf8", dark.accent)
+	}
+	if dark.flagBorder.A < 50 {
+		t.Fatalf("dark flagBorder alpha = %d, want >= 50 for crisp dark-cell flags", dark.flagBorder.A)
 	}
 
 	if reportTimestampFormat != "2006-01-02 15:04 MST" {
@@ -1619,8 +1634,8 @@ func TestMixedUnlockMatrixPreservesEntranceAndAllFooterBars(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Footer progress bar sits near the bottom of the matrix card (y = headerH(78)+14 + summaryH + 12 + totalHeaderH + bodyH + 31).
-	footerBarY := 78 + 14 + pm.summaryH + 12 + pm.groupHeaderH + pm.headerRowH + pm.bodyH + 31
+	// Footer progress bar sits near the bottom of the matrix card (y = matrixHeaderH+14 + summaryH + 14 + totalHeaderH + bodyH + 32).
+	footerBarY := matrixHeaderH + 14 + pm.summaryH + 14 + pm.groupHeaderH + pm.headerRowH + pm.bodyH + 32
 	colStartX := 24 + 48 + ml.name + 82 + ml.entry
 	for i, cw := range ml.columns {
 		colored := 0
@@ -1881,9 +1896,15 @@ func TestTopologyNumericSortingAdaptiveWidthBadgesAndDiagnostics(t *testing.T) {
 	}
 
 	pt := prepareTopology(face, view, 0, true, Options{MaskIP: boolPtr(false), Lang: "en"})
-	badgeText, _ := entryBadgeLayout(face, pt.outWidths[0], "#1,2,3,4")
+	if len(pt.exitSections) != 14 {
+		t.Fatalf("expected 14 grouped exit sections, got %d", len(pt.exitSections))
+	}
+	if pt.exitSections[1].entryTag != "#1,2,3,4" {
+		t.Fatalf("section[1].entryTag = %q, want #1,2,3,4", pt.exitSections[1].entryTag)
+	}
+	badgeText, _ := entryBadgeLayout(face, min(180, (pt.width-48)/3), pt.exitSections[1].entryTag)
 	if badgeText != "#1,2,3,4" {
-		t.Fatalf("multi-entry badge clipped to %q in column width %d", badgeText, pt.outWidths[0])
+		t.Fatalf("multi-entry section header badge clipped to %q", badgeText)
 	}
 	if len(pt.summaryRows) == 0 || len(pt.diagLines) == 0 {
 		t.Fatalf("expected topology summary and diagnostics, got summary=%d diags=%d", len(pt.summaryRows), len(pt.diagLines))
@@ -2179,16 +2200,57 @@ func TestTopologyExitRowHeightMatchesDrawWeight(t *testing.T) {
 		}},
 	}
 	pt := prepareTopology(face, view, 0, true, Options{MaskIP: boolPtr(false), Lang: "en"})
-	if len(pt.rows) != 1 || len(pt.offsets) != 2 {
-		t.Fatalf("unexpected topology rows=%d offsets=%d", len(pt.rows), len(pt.offsets))
+	if len(pt.exitSections) != 1 || len(pt.exitSections[0].rows) != 1 {
+		t.Fatalf("unexpected topology exit sections=%d", len(pt.exitSections))
 	}
-	measuredH := pt.offsets[1] - pt.offsets[0]
-	for col, val := range pt.rows[0] {
+	row := pt.exitSections[0].rows[0]
+	for col := 0; col < pt.outColNode; col++ {
 		wt := exitColWeight(col, pt.outColCIDR, pt.outColNode)
-		lines := wrapTextW(face, val, 13, wt, pt.outWidths[col]-20)
-		needH := max(38, 19*len(lines)+18)
-		if measuredH < needH {
-			t.Fatalf("col %d (wt=%d) drawn lines=%d need height %d > prepared height %d", col, wt, len(lines), needH, measuredH)
+		lines := wrapTextW(face, row.vals[col], 13, wt, pt.outWidths[col]-20)
+		needH := max(40, 19*len(lines)+18)
+		if row.h < needH {
+			t.Fatalf("col %d (wt=%d) drawn lines=%d need height %d > prepared height %d", col, wt, len(lines), needH, row.h)
 		}
+	}
+	nodeLines := 0
+	for _, nl := range row.nodeLines {
+		nodeLines += len(nl)
+	}
+	if needH := max(40, 19*nodeLines+18); row.h < needH {
+		t.Fatalf("node col drawn lines=%d need height %d > prepared height %d", nodeLines, needH, row.h)
+	}
+}
+
+func TestEmojiTagCharactersAndStrayModifiersAndDeclutteredCells(t *testing.T) {
+	face, err := loadedFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1. Unicode tag characters (subdivision flag sequences) add zero advance.
+	englandTag := "🏴\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F"
+	if w1, w2 := face.measureW(englandTag, 14, weightRegular), face.measureW("🏴", 14, weightRegular); math.Abs(w1-w2) > 0.01 {
+		t.Fatalf("Unicode tag chars changed advance: with=%.2f without=%.2f", w1, w2)
+	}
+	tok, rest, _, flag := nextTextToken("🇰\uFE0F🇷 韩国")
+	if !flag || tok != "🇰\uFE0F🇷" || rest != " 韩国" {
+		t.Fatalf("stray variation selector broke flag pairing: (%q, %q, %v)", tok, rest, flag)
+	}
+	tok2, rest2, _, flag2 := nextTextToken("🇭🇰\uFE0F 香港")
+	if !flag2 || tok2 != "🇭🇰\uFE0F" || rest2 != " 香港" {
+		t.Fatalf("trailing variation selector split flag cluster: (%q, %q, %v)", tok2, rest2, flag2)
+	}
+
+	// 2. De-cluttered matrix cells: normal successful latency/loss skip bordered pills; failures & unlocks keep pills.
+	if useMatrixBadge(model.MetricView{ItemID: "latency.tcp", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 42}) {
+		t.Fatal("successful latency cell should not render a heavy bordered badge")
+	}
+	if useMatrixBadge(model.MetricView{ItemID: "latency.loss", Unit: model.UnitPercent, Status: model.StatusSuccess, HasValue: true, Value: 0}) {
+		t.Fatal("successful packet loss cell should not render a heavy bordered badge")
+	}
+	if !useMatrixBadge(model.MetricView{ItemID: "latency.tcp", Unit: model.UnitMillisecond, Status: model.StatusTimeout}) {
+		t.Fatal("timeout latency cell must keep semantic badge")
+	}
+	if !useMatrixBadge(model.MetricView{ItemID: "service.netflix", Status: model.StatusSuccess}) {
+		t.Fatal("service unlock cell must keep semantic badge")
 	}
 }

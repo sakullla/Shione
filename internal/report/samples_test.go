@@ -99,6 +99,67 @@ func TestRenderSamples(t *testing.T) {
 	}
 	topo.Page = model.NewPage(0, 50, len(topo.Nodes))
 	views["topology"] = topo
+
+	// 45-node realistic full report with GB/UK, KR, HK, JP, US, SG, TW + timeouts/failures + grouped topology
+	full45 := model.ReportView{Title: "汐音测试报告", State: model.TaskPartial, BackendNames: backends, GeneratedAt: at}
+	entryPools := []netinfo.Network{
+		{Family: "IPv4", CIDR: "113.108.10.0/24", Country: "CN", ASN: 4134, Organization: "Chinanet"},
+		{Family: "IPv4", CIDR: "203.0.113.0/24", Country: "HK", ASN: 4515, Organization: "HKT Limited"},
+		{Family: "IPv4", CIDR: "198.51.100.0/24", Country: "SG", ASN: 4657, Organization: "StarHub"},
+	}
+	exitPools := []struct {
+		code, label, org string
+		asn              uint32
+	}{
+		{"HK", "香港", "PCCW Global", 3491},
+		{"JP", "日本", "NTT Communications", 2914},
+		{"KR", "韩国", "Korea Telecom", 4766},
+		{"SG", "新加坡", "Singtel", 7473},
+		{"US", "美国", "Cloudflare Inc.", 13335},
+		{"UK", "英国", "BT Group", 2856},
+		{"TW", "台湾", "Chunghwa Telecom", 3462},
+	}
+	for i := 0; i < 45; i++ {
+		ep := exitPools[i%len(exitPools)]
+		entry := entryPools[0]
+		if i >= 30 && i < 40 {
+			entry = entryPools[1]
+		} else if i >= 40 {
+			entry = entryPools[2]
+		}
+		exit := netinfo.Network{Family: "IPv4", CIDR: fmt.Sprintf("198.51.%d.0/24", 10+i%10), Country: netinfo.CanonicalCountry(ep.code), ASN: ep.asn, Organization: ep.org}
+		nodeName := fmt.Sprintf("%s %s %02d · IEPL", netinfo.Flag(ep.code), ep.label, i+1)
+		tcp := ms("latency.tcp", "TCP 延迟", float64(28+(i*23)%480))
+		http := ms("latency.http", "HTTP 时延", float64(85+(i*41)%620))
+		loss := model.MetricView{ItemID: "latency.loss", BackendID: "sh", Label: "丢包率", Unit: model.UnitPercent, Status: model.StatusSuccess, HasValue: true, Value: 0, DisplayValue: "0%"}
+		dns := text("network.dns", "DNS 地区", netinfo.Region(ep.code), model.StatusSuccess)
+		nf := text("service.netflix", "Netflix", "解锁 "+netinfo.Flag(ep.code)+" "+netinfo.CanonicalCountry(ep.code), model.StatusSuccess)
+		gpt := text("service.chatgpt", "ChatGPT", "解锁 "+netinfo.Flag(ep.code)+" "+netinfo.CanonicalCountry(ep.code), model.StatusSuccess)
+		exitM := model.MetricView{ItemID: "topology.exit_v4", BackendID: "sh", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &exit}
+		if i == 11 || i == 27 {
+			tcp = model.MetricView{ItemID: "latency.tcp", BackendID: "sh", Label: "TCP 延迟", Status: model.StatusTimeout, Reason: "请求超时"}
+			http = model.MetricView{ItemID: "latency.http", BackendID: "sh", Label: "HTTP 时延", Status: model.StatusTimeout, Reason: "请求超时"}
+			loss = model.MetricView{ItemID: "latency.loss", BackendID: "sh", Label: "丢包率", Unit: model.UnitPercent, Status: model.StatusSuccess, HasValue: true, Value: 100, DisplayValue: "100%"}
+			nf = text("service.netflix", "Netflix", "超时", model.StatusTimeout)
+			gpt = text("service.chatgpt", "ChatGPT", "超时", model.StatusTimeout)
+			exitM = model.MetricView{ItemID: "topology.exit_v4", BackendID: "sh", Label: "IPv4 出口", Status: model.StatusTimeout, Reason: "请求超时"}
+		} else if i%7 == 2 {
+			nf = text("service.netflix", "Netflix", "仅自制 "+netinfo.Flag(ep.code)+" "+netinfo.CanonicalCountry(ep.code), model.StatusPartial)
+		} else if i%9 == 4 {
+			gpt = text("service.chatgpt", "ChatGPT", "地区受限", model.StatusRestricted)
+		}
+		full45.Nodes = append(full45.Nodes, model.NodeView{
+			NodeID:   fmt.Sprintf("n%02d", i+1),
+			Name:     nodeName,
+			Protocol: []string{"vless", "trojan", "ss", "hysteria2"}[i%4],
+			Entrance: netinfo.Region(entry.Country) + fmt.Sprintf(" · AS%d", entry.ASN),
+			Entries:  []netinfo.Network{entry},
+			Metrics:  []model.MetricView{tcp, http, loss, dns, nf, gpt, exitM},
+		})
+	}
+	full45.Page = model.NewPage(0, 50, len(full45.Nodes))
+	views["matrix-45-topo"] = full45
+
 	for _, theme := range []string{model.ReportThemeLight, model.ReportThemeDark} {
 		for name, v := range views {
 			data, err := RenderViewWithOptions(v, Options{Theme: theme, Footer: "2x HiDPI 预览样例"})

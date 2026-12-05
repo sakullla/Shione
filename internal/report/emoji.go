@@ -10,28 +10,53 @@ import (
 	"github.com/tideecho/tideecho/internal/regionflags"
 )
 
-// isZeroWidthEmojiModifier reports whether r is a non-printing emoji modifier
-// or variation selector that must never render as a .notdef tofu box.
+// isZeroWidthEmojiModifier reports whether r is a non-printing emoji modifier,
+// variation selector, or Unicode tag character that must never render as a
+// .notdef tofu box or corrupt adjacent glyphs.
 func isZeroWidthEmojiModifier(r rune) bool {
 	switch {
-	case r == 0xFE0F, r == 0xFE0E, r == 0x200D, r == 0x200B, r == 0x200C, r == 0x20E3:
+	case r == 0xFE0F, r == 0xFE0E, r == 0x200D, r == 0x200B, r == 0x200C, r == 0x20E3, r == 0xFEFF:
 		return true
 	case r >= 0x1F3FB && r <= 0x1F3FF: // Fitzpatrick skin tone modifiers
+		return true
+	case r >= 0xE0020 && r <= 0xE007F: // Unicode tag characters (subdivision flags)
 		return true
 	default:
 		return false
 	}
 }
 
+func isRegionalIndicator(r rune) bool {
+	return r >= 0x1F1E6 && r <= 0x1F1FF
+}
+
 // nextTextToken advances by one atomic visual cluster: either a 2-rune ISO
-// regional indicator flag or a base rune together with any trailing variation
-// selectors / skin-tone modifiers so wrapping and truncation never split emoji.
+// regional indicator flag (even if separated by or followed by stray variation
+// selectors) or a base rune together with any trailing variation selectors /
+// skin-tone modifiers / Unicode tag characters so wrapping and truncation never
+// split emoji.
 func nextTextToken(s string) (token, rest string, r rune, flag bool) {
 	token, rest, r, flag = regionflags.Next(s)
-	if flag || rest == "" {
-		return token, rest, r, flag
-	}
 	consumed := len(token)
+	if !flag && isRegionalIndicator(r) && rest != "" {
+		// Guard regional indicator pairing against stray variation selectors / zero-width chars.
+		peekRest := rest
+		peekConsumed := consumed
+		for peekRest != "" {
+			nr, sz := utf8.DecodeRuneInString(peekRest)
+			if isZeroWidthEmojiModifier(nr) {
+				peekConsumed += sz
+				peekRest = peekRest[sz:]
+				continue
+			}
+			if isRegionalIndicator(nr) {
+				consumed = peekConsumed + sz
+				rest = peekRest[sz:]
+				flag = true
+			}
+			break
+		}
+	}
 	for rest != "" {
 		nr, sz := utf8.DecodeRuneInString(rest)
 		if !isZeroWidthEmojiModifier(nr) {
@@ -40,7 +65,7 @@ func nextTextToken(s string) (token, rest string, r rune, flag bool) {
 		consumed += sz
 		rest = rest[sz:]
 	}
-	return s[:consumed], rest, r, false
+	return s[:consumed], rest, r, flag
 }
 
 func emojiAdvanceFor(size, scale int) float64 {

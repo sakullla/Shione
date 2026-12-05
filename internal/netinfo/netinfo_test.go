@@ -26,6 +26,55 @@ func TestNetworkPrefixAndFlag(t *testing.T) {
 	}
 }
 
+func TestUKCanonicalizationAndConciseRegionNames(t *testing.T) {
+	for _, code := range []string{"UK", "uk", "GB", "gb"} {
+		if got := CanonicalCountry(code); got != "GB" {
+			t.Fatalf("CanonicalCountry(%q) = %q, want GB", code, got)
+		}
+		if got := Flag(code); got != "🇬🇧" {
+			t.Fatalf("Flag(%q) = %q, want 🇬🇧", code, got)
+		}
+		if got := Region(code); got != "🇬🇧 英国" {
+			t.Fatalf("Region(%q) = %q, want 🇬🇧 英国", code, got)
+		}
+		if got := RegionEN(code); got != "🇬🇧 United Kingdom" {
+			t.Fatalf("RegionEN(%q) = %q, want 🇬🇧 United Kingdom", code, got)
+		}
+	}
+	if n := (Databases{}).Describe(netip.MustParseAddr("198.51.100.1"), "uk"); n.Country != "GB" || !strings.Contains(n.String(), "🇬🇧 英国") {
+		t.Fatalf("Describe(uk) = %+v (%s)", n, n.String())
+	}
+
+	zhCases := map[string]string{
+		"HK": "🇭🇰 香港",
+		"MO": "🇲🇴 澳门",
+		"TW": "🇹🇼 台湾",
+		"KR": "🇰🇷 韩国",
+		"GB": "🇬🇧 英国",
+		"AE": "🇦🇪 阿联酋",
+		"ID": "🇮🇩 印尼",
+		"DE": "🇩🇪 德国",
+	}
+	for code, want := range zhCases {
+		if got := Region(code); got != want {
+			t.Fatalf("Region(%q) = %q, want %q", code, got, want)
+		}
+	}
+	enCases := map[string]string{
+		"HK": "🇭🇰 Hong Kong",
+		"MO": "🇲🇴 Macau",
+		"TW": "🇹🇼 Taiwan",
+		"KR": "🇰🇷 South Korea",
+		"AE": "🇦🇪 UAE",
+		"DE": "🇩🇪 Germany",
+	}
+	for code, want := range enCases {
+		if got := RegionEN(code); got != want {
+			t.Fatalf("RegionEN(%q) = %q, want %q", code, got, want)
+		}
+	}
+}
+
 // meta-rules-dat ships country.mmdb in the MaxMind layout (sometimes with
 // lower-case codes) and geoip.metadb in the meta-geoip0 layout, whose values
 // are a code string or an array of list tags.

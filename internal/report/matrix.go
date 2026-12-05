@@ -101,16 +101,11 @@ func matrixValueLang(m model.MetricView, maskIP bool, lang string) string {
 	return StatusLabelLang(m.Status, lang)
 }
 
-// useMatrixBadge limits cell badges to high-signal semantic metrics so large
-// comparison tables stay airy and fast to scan.
+// useMatrixBadge limits cell badges to high-signal semantic states (failures,
+// timeouts, warnings, service unlocks, and IP risk) so normal latency/loss
+// numbers stay airy, clean, and fast to scan without box clutter.
 func useMatrixBadge(m model.MetricView) bool {
 	if m.Status != model.StatusSuccess {
-		return true
-	}
-	if m.Unit == model.UnitMillisecond && m.HasValue {
-		return true
-	}
-	if m.ItemID == "latency.loss" && m.HasValue {
 		return true
 	}
 	if strings.HasPrefix(m.ItemID, "service.") || m.ItemID == "network.ip_risk" {
@@ -269,14 +264,23 @@ type matrixSummaryStats struct {
 	partialUnlocks  int
 }
 
+const (
+	matrixHeaderH    = 82
+	kpiCardH         = 56
+	kpiCardGap       = 10
+	matrixFooterRowH = 48
+)
+
 type summaryKPI struct {
-	dot   color.RGBA
-	label string
-	val   string
-	col   color.RGBA
-	lw    int
-	vw    int
-	need  int
+	dot    color.RGBA
+	label  string
+	val    string
+	sub    string
+	subCol color.RGBA
+	col    color.RGBA
+	lw     int
+	vw     int
+	need   int
 }
 
 type preparedMatrix struct {
@@ -378,11 +382,11 @@ func (l matrixLayout) prepare(face *fontFace, v model.ReportView, pureUnlock, sh
 		if l.entry > 0 {
 			entries = wrapTextW(face, n.Entrance, 12, weightRegular, l.entry-18)
 		}
-		rh := max(38, max(len(names)*20+16, len(entries)*18+16))
+		rh := max(40, max(len(names)*20+16, len(entries)*18+16))
 		cells := make([][]string, len(n.Metrics))
 		for i, m := range n.Metrics {
 			cells[i] = wrapTextW(face, matrixValueLang(m, l.maskIP, lang), 13, weightSemiBold, l.columns[i]-20)
-			rh = max(rh, len(cells[i])*18+18)
+			rh = max(rh, len(cells[i])*18+20)
 			if i < len(success) && m.Status == model.StatusSuccess {
 				success[i]++
 			}
@@ -463,7 +467,13 @@ func (p *preparedMatrix) layoutSummary(face *fontFace, v model.ReportView, opts 
 	if p.stats.pendingNodes > 0 || p.stats.canceledNodes > 0 {
 		items = append(items, summaryKPI{dot: pal.accent, label: loc.kpiCompleted, val: fmt.Sprintf("%d/%d", p.stats.completedNodes, p.stats.totalNodes), col: pal.ink})
 	}
-	items = append(items, summaryKPI{dot: pal.success, label: loc.kpiHealthy, val: fmt.Sprintf("%d/%d", p.stats.okNodes, p.stats.completedNodes), col: pal.ink})
+	healthyKPI := summaryKPI{dot: pal.success, label: loc.kpiHealthy, val: fmt.Sprintf("%d/%d", p.stats.okNodes, p.stats.completedNodes), col: pal.ink}
+	if p.stats.completedNodes > 0 {
+		pct := 100 * float64(p.stats.okNodes) / float64(p.stats.completedNodes)
+		healthyKPI.sub = fmt.Sprintf("%.0f%%", pct)
+		healthyKPI.subCol = pal.rateTone(pct)
+	}
+	items = append(items, healthyKPI)
 	if p.stats.issueNodes > 0 {
 		items = append(items, summaryKPI{dot: pal.failure, label: loc.kpiIssues, val: fmt.Sprintf("%d", p.stats.issueNodes), col: pal.failure})
 	}
@@ -474,7 +484,7 @@ func (p *preparedMatrix) layoutSummary(face *fontFace, v model.ReportView, opts 
 		items = append(items, summaryKPI{dot: pal.muted, label: loc.kpiCanceled, val: fmt.Sprintf("%d", p.stats.canceledNodes), col: pal.inkSecondary})
 	}
 	if p.stats.hasBestLatency {
-		items = append(items, summaryKPI{dot: pal.latencyTone(p.stats.bestLatency), label: loc.kpiBestLatency, val: fmt.Sprintf("%.1f ms", p.stats.bestLatency), col: pal.ink})
+		items = append(items, summaryKPI{dot: pal.latencyTone(p.stats.bestLatency), label: loc.kpiBestLatency, val: fmt.Sprintf("%.1f ms", p.stats.bestLatency), col: pal.latencyTone(p.stats.bestLatency)})
 	}
 	if p.stats.hasPeakDownload {
 		items = append(items, summaryKPI{dot: pal.speedDown, label: loc.kpiPeakDown, val: fmt.Sprintf("%.1f Mbps", p.stats.peakDownload), col: pal.speedDown})
@@ -488,53 +498,45 @@ func (p *preparedMatrix) layoutSummary(face *fontFace, v model.ReportView, opts 
 		}
 	}
 
+	p.summaryRows, p.summaryH = layoutKPICardRows(face, items, cardW)
+	p.sortOnRow0 = true
+}
+
+func layoutKPICardRows(face *fontFace, items []summaryKPI, totalW int) ([][]summaryKPI, int) {
+	if len(items) == 0 {
+		return nil, 0
+	}
+	maxNeed := 124
 	for i := range items {
-		items[i].lw = int(math.Ceil(face.measureW(items[i].label, 12, weightMedium)))
-		items[i].vw = int(math.Ceil(face.measureW(items[i].val, 12, weightBold)))
-		items[i].need = 12 + items[i].lw + 6 + items[i].vw
-	}
-
-	const padL, padR = 16, 14
-	const sepW = 28 // 14 before rule + 1 rule + 13 after rule
-	fullAvail := cardW - padL - padR
-	row0Avail := fullAvail
-	if p.sortTagW > 0 && fullAvail-(p.sortTagW+12) >= items[0].need {
-		p.sortOnRow0 = true
-		row0Avail = fullAvail - p.sortTagW - 12
-	}
-
-	var rows [][]summaryKPI
-	var cur []summaryKPI
-	curW := 0
-	rowAvail := row0Avail
-	for _, it := range items {
-		add := it.need
-		if len(cur) > 0 {
-			add += sepW
+		items[i].lw = int(math.Ceil(face.measureW(items[i].label, 11, weightMedium)))
+		items[i].vw = int(math.Ceil(face.measureW(items[i].val, 17, weightBold)))
+		subW := 0
+		if items[i].sub != "" {
+			subW = int(math.Ceil(face.measureW(items[i].sub, 11, weightSemiBold))) + 10
 		}
-		if len(cur) > 0 && curW+add > rowAvail {
-			rows = append(rows, cur)
-			cur = []summaryKPI{it}
-			curW = it.need
-			rowAvail = fullAvail
-		} else {
-			cur = append(cur, it)
-			curW += add
+		need := max(124, max(items[i].lw+34+subW, items[i].vw+28))
+		items[i].need = need
+		if need > maxNeed {
+			maxNeed = need
 		}
 	}
-	if len(cur) > 0 {
-		rows = append(rows, cur)
+	perRow := max(1, (totalW+kpiCardGap)/(maxNeed+kpiCardGap))
+	if perRow > len(items) {
+		perRow = len(items)
 	}
-	p.summaryRows = rows
-	rowCount := len(rows)
-	if p.sortTagW > 0 && !p.sortOnRow0 {
-		rowCount++
+	// Balance items across rows evenly (e.g. 6 items -> 3+3 instead of 5+1).
+	rowCount := (len(items) + perRow - 1) / perRow
+	rows := make([][]summaryKPI, 0, rowCount)
+	start := 0
+	for r := 0; r < rowCount; r++ {
+		remItems := len(items) - start
+		remRows := rowCount - r
+		take := (remItems + remRows - 1) / remRows
+		rows = append(rows, items[start:start+take])
+		start += take
 	}
-	if rowCount <= 1 {
-		p.summaryH = 40
-	} else {
-		p.summaryH = 12 + rowCount*30
-	}
+	h := len(rows)*kpiCardH + max(0, len(rows)-1)*kpiCardGap
+	return rows, h
 }
 
 func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView, pal reportPalette, scale int, opts Options) int {
@@ -548,14 +550,13 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 	brand := opts.effectiveBrand()
 	customFooter := opts.effectiveFooter()
 
-	// 1. Crisp Themed Header
-	const headerH = 78
-	c.sheetHeader(l.width, headerH)
-	c.textW(margin, 13, 22, weightBold, fitW(face, v.Title, 22, weightBold, l.width-margin*2-140), pal.ink)
-	c.brandWordmark(l.width-margin, 14, 24, brand)
+	// 1. Modern Hero Header with Top Brand Accent Bar
+	c.sheetHeader(l.width, matrixHeaderH)
+	c.textW(margin, 15, 22, weightBold, fitW(face, v.Title, 22, weightBold, l.width-margin*2-170), pal.ink)
+	c.brandWordmark(l.width-margin, 15, 26, brand)
 
 	pc := pal.statePill(v.State)
-	metaY := 44
+	metaY := 48
 	pw := c.pill(margin, metaY, 22, 11, TaskStateLabelLang(v.State, lang), pc.bg, pc.border, pc.fg, pc.dot)
 	meta := loc.nodeCount(v.Page.Total)
 	if v.Page.TotalPages > 1 {
@@ -568,9 +569,21 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 		}
 		meta += " · " + strings.Join(names, loc.listSep)
 	}
-	c.textMidW(margin+pw+10, metaY, 22, 12, weightMedium, fitW(face, meta, 12, weightMedium, l.width-margin*2-pw-12), pal.muted)
+	rightEdge := l.width - margin
+	tsText := v.GeneratedAt.Format(reportTimestampFormat)
+	tsW := int(math.Ceil(face.measureW(tsText, 11, weightRegular)))
+	rightUsed := tsW + 8
+	c.textRightMidW(rightEdge, metaY, 22, 11, weightRegular, tsText, pal.subtle)
+	if p.sortTag != "" {
+		tagX := rightEdge - tsW - 12 - p.sortTagW
+		if tagX > margin+pw+140 {
+			c.tag(tagX, metaY, 22, 11, p.sortTag, pal.surfaceSubtle, pal.border, pal.inkSecondary)
+			rightUsed += p.sortTagW + 16
+		}
+	}
+	c.textMidW(margin+pw+10, metaY, 22, 12, weightMedium, fitW(face, meta, 12, weightMedium, max(80, l.width-margin*2-pw-12-rightUsed)), pal.muted)
 
-	y := headerH + 14
+	y := matrixHeaderH + 14
 
 	// Empty node set fallback card (e.g., task failed before producing nodes)
 	if len(v.Nodes) == 0 {
@@ -597,30 +610,29 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 		return y + 30
 	}
 
-	// 1.5 Adaptive Wrapping Top Summary Strip (zero silent truncation)
+	// 1.5 Distinct Hero KPI Stat Cards (adaptive grid, zero silent truncation)
 	summaryH := p.summaryH
 	if summaryH <= 0 {
-		summaryH = 40
+		summaryH = kpiCardH
 	}
 	var bandMinY, bandMaxY int
 	if img != nil {
 		bandMinY, bandMaxY = img.Bounds().Min.Y, img.Bounds().Max.Y
 	}
-	c.card(margin, y, cardW, summaryH, 10)
 	if img != nil && (y+summaryH)*s > bandMinY && y*s < bandMaxY {
-		p.drawSummaryStrip(c, margin, y, cardW, summaryH)
+		drawKPICardGrid(c, margin, y, cardW, p.summaryRows)
 	}
-	y += summaryH + 12
+	y += summaryH + 14
 
 	const colIdxW = 48
 	colProtoW := 82
 	if l.hideProto {
 		colProtoW = 0
 	}
-	const footerRowH = 46
+	footerRowH := matrixFooterRowH
 	totalHeaderH := p.groupHeaderH + p.headerRowH
 	totalCardH := totalHeaderH + p.bodyH + footerRowH
-	c.card(margin, y, cardW, totalCardH, 10)
+	c.card(margin, y, cardW, totalCardH, 12)
 
 	// 2. Table Header inside Card (optional group band + column labels)
 	colX := margin
@@ -628,8 +640,8 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 	protoX := nameX + l.name
 	entryX := protoX + colProtoW
 	if img == nil || ((y+totalHeaderH)*s > bandMinY && y*s < bandMaxY) {
-		c.roundRect(margin+1, y+1, cardW-2, totalHeaderH, 9, pal.surfaceSubtle)
-		c.rect(margin+1, y+totalHeaderH-8, cardW-2, 8, pal.surfaceSubtle)
+		c.roundRect(margin+1, y+1, cardW-2, totalHeaderH, 11, pal.surfaceSubtle)
+		c.rect(margin+1, y+totalHeaderH-10, cardW-2, 10, pal.surfaceSubtle)
 		c.rect(margin+1, y+totalHeaderH, cardW-2, 1, pal.border)
 
 		if p.groupHeaderH > 0 {
@@ -702,7 +714,7 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 				c.textMidW(protoX+8, ry, mr.h, 12, weightRegular, "—", pal.subtle)
 			} else {
 				pText := fitW(face, proto, 11, weightMedium, colProtoW-22)
-				c.tag(protoX+8, ry+(mr.h-20)/2, 20, 11, pText, pal.surfaceSubtle, pal.border, pal.inkSecondary)
+				c.tag(protoX+8, ry+(mr.h-20)/2, 20, 11, pText, pal.surfaceSubtle, pal.rule, pal.muted)
 			}
 		}
 
@@ -775,6 +787,32 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 						c.textW(x+int((float64(cw)-tw)/2.0), startY+j*18, 13, weightSemiBold, line, fg)
 					}
 				}
+			} else if m.Status == model.StatusSuccess && m.HasValue && (m.Unit == model.UnitMillisecond || m.ItemID == "latency.loss") {
+				// Clean de-cluttered semantic typography + subtle micro-accent bar
+				fg := pal.ink
+				barAlpha := 0.35
+				if m.Unit == model.UnitMillisecond {
+					fg = pal.latencyTone(m.Value)
+					if m.Value >= 200 {
+						barAlpha = 0.65
+					}
+				} else if m.ItemID == "latency.loss" {
+					fg = pal.lossTone(m.Value)
+					if m.Value > 0 {
+						barAlpha = 0.70
+					}
+				}
+				if len(mr.cells[i]) == 1 {
+					c.textCenterMidW(x, cw, ry+2, mr.h-8, 13, weightSemiBold, mr.cells[i][0], fg)
+					barW := min(24, max(12, cw-32))
+					c.roundRectAlpha(x+(cw-barW)/2, ry+mr.h-9, barW, 2, 1, fg, barAlpha)
+				} else {
+					startY := ry + (mr.h-len(mr.cells[i])*18)/2
+					for j, line := range mr.cells[i] {
+						tw := face.measureW(line, 13, weightSemiBold)
+						c.textW(x+int((float64(cw)-tw)/2.0), startY+j*18, 13, weightSemiBold, line, fg)
+					}
+				}
 			} else {
 				fg := pal.ink
 				if len(mr.cells[i]) == 1 {
@@ -793,11 +831,11 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 		c.rect(margin+1, ry+mr.h-1, cardW-2, 1, pal.rule)
 	}
 
-	// 4. Summary Footer Row inside Card (clean availability rate + 4pt progress bar for ALL columns)
+	// 4. Summary Footer Row inside Card (clean availability rate + 5pt progress bar for ALL columns)
 	ry := bodyY + p.bodyH
 	if img != nil && (ry+footerRowH)*s > bandMinY && ry*s < bandMaxY {
-		c.roundRect(margin+1, ry, cardW-2, footerRowH-1, 9, pal.surfaceSubtle)
-		c.rect(margin+1, ry, cardW-2, 10, pal.surfaceSubtle)
+		c.roundRect(margin+1, ry, cardW-2, footerRowH-1, 11, pal.surfaceSubtle)
+		c.rect(margin+1, ry, cardW-2, 12, pal.surfaceSubtle)
 		c.rect(margin+1, ry, cardW-2, 1, pal.border)
 		footerLabel := loc.rateAvail
 		if v.Page.TotalPages > 1 {
@@ -817,18 +855,18 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 				c.rect(x, ry+4, 1, footerRowH-8, pal.border)
 			}
 			if i < len(p.rated) && p.rated[i] == 0 && len(v.Nodes) > 0 {
-				c.textCenterMidW(x, cw, ry+5, 22, 13, weightBold, loc.noRate, pal.subtle)
+				c.textCenterMidW(x, cw, ry+6, 22, 13, weightBold, loc.noRate, pal.subtle)
 			} else if len(v.Nodes) > 0 && i < len(v.Nodes[0].Metrics) {
 				pct := 100 * float64(p.success[i]) / float64(p.rated[i])
 				rc := pal.rateTone(pct)
-				c.textCenterMidW(x, cw, ry+5, 22, 13, weightBold, fmt.Sprintf("%.1f%%", pct), rc)
+				c.textCenterMidW(x, cw, ry+6, 22, 13, weightBold, fmt.Sprintf("%.1f%%", pct), rc)
 				barW := min(cw-24, 72)
 				barX := x + (cw-barW)/2
-				barY := ry + 31
-				c.roundRect(barX, barY, barW, 4, 2, pal.border)
+				barY := ry + 32
+				c.roundRect(barX, barY, barW, 5, 2, pal.border)
 				fillW := int(math.Round(float64(barW) * pct / 100.0))
 				if fillW > 0 {
-					c.roundRect(barX, barY, max(4, fillW), 4, 2, rc)
+					c.roundRect(barX, barY, max(5, fillW), 5, 2, rc)
 				}
 			}
 			x += cw
@@ -856,47 +894,35 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 	return y + 30
 }
 
-func (p preparedMatrix) drawSummaryStrip(c sheetCanvas, x, y, w, h int) {
+func drawKPICardGrid(c sheetCanvas, x, y, totalW int, rows [][]summaryKPI) {
 	pal := c.pal
-	if len(p.summaryRows) == 0 {
-		return
-	}
-	if len(p.summaryRows) == 1 && (p.sortTag == "" || p.sortOnRow0) {
-		if p.sortTag != "" {
-			c.tag(x+w-14-p.sortTagW, y+(h-22)/2, 22, 11, p.sortTag, pal.surfaceSubtle, pal.border, pal.inkSecondary)
+	cy := y
+	for _, row := range rows {
+		n := len(row)
+		if n == 0 {
+			continue
 		}
-		drawKPIRow(c, x+16, y, h, p.summaryRows[0])
-		return
-	}
-
-	rowY := y + 6
-	const rowH = 30
-	for rIdx, row := range p.summaryRows {
-		if rIdx == 0 && p.sortTag != "" && p.sortOnRow0 {
-			c.tag(x+w-14-p.sortTagW, rowY+(rowH-22)/2, 22, 11, p.sortTag, pal.surfaceSubtle, pal.border, pal.inkSecondary)
+		avail := totalW - (n-1)*kpiCardGap
+		cx := x
+		for i, it := range row {
+			cw := avail / n
+			if i == n-1 {
+				cw = x + totalW - cx
+			}
+			c.card(cx, cy, cw, kpiCardH, 10)
+			// Subtle left accent bar inside card
+			c.roundRect(cx+1, cy+10, 3, kpiCardH-20, 2, it.dot)
+			// Top label row
+			c.circle(float64(cx+16), float64(cy+16), 2.8, it.dot)
+			c.textMidW(cx+24, cy+8, 16, 11, weightMedium, fitW(c.face, it.label, 11, weightMedium, max(36, cw-36)), pal.muted)
+			if it.sub != "" {
+				c.textRightMidW(cx+cw-12, cy+8, 16, 11, weightSemiBold, it.sub, it.subCol)
+			}
+			// Prominent value row
+			c.textMidW(cx+14, cy+26, 22, 17, weightBold, fitW(c.face, it.val, 17, weightBold, max(40, cw-26)), it.col)
+			cx += cw + kpiCardGap
 		}
-		drawKPIRow(c, x+16, rowY, rowH, row)
-		rowY += rowH
-	}
-	if p.sortTag != "" && !p.sortOnRow0 {
-		c.tag(x+16, rowY+(rowH-22)/2, 22, 11, p.sortTag, pal.surfaceSubtle, pal.border, pal.inkSecondary)
-	}
-}
-
-func drawKPIRow(c sheetCanvas, startX, rowY, rowH int, items []summaryKPI) {
-	pal := c.pal
-	cx := startX
-	for idx, it := range items {
-		if idx > 0 {
-			c.rect(cx, rowY+8, 1, max(10, rowH-16), pal.rule)
-			cx += 14
-		}
-		c.circle(float64(cx+4), float64(rowY)+float64(rowH)/2.0, 3.0, it.dot)
-		cx += 12
-		c.textMidW(cx, rowY, rowH, 12, weightMedium, it.label, pal.muted)
-		cx += it.lw + 6
-		c.textMidW(cx, rowY, rowH, 12, weightBold, it.val, it.col)
-		cx += it.vw + 14
+		cy += kpiCardH + kpiCardGap
 	}
 }
 

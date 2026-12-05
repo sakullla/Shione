@@ -47,7 +47,7 @@ type DrawOptions struct {
 	// use a proportional 1.0 * scale stroke.
 	BorderWidth float64
 	// BorderColor overrides the subtle inset border tint. Zero alpha uses the
-	// default light-surface slate rim (rgba(15, 23, 42, 36)).
+	// default light-surface slate rim (rgba(15, 23, 42, 62)).
 	BorderColor color.RGBA
 }
 
@@ -86,9 +86,30 @@ func DrawWithOptions(dst *image.RGBA, x, y, width int, pair string, opts DrawOpt
 		return
 	}
 	a, n := utf8.DecodeRuneInString(pair)
-	b, _ := utf8.DecodeRuneInString(pair[n:])
-	if !indicator(a) || !indicator(b) {
+	if !indicator(a) {
 		return
+	}
+	var b rune
+	for rest := pair[n:]; rest != ""; {
+		r, m := utf8.DecodeRuneInString(rest)
+		rest = rest[m:]
+		if indicator(r) {
+			b = r
+			break
+		}
+		// Skip stray variation selectors or zero-width modifiers between indicators.
+		if r == 0xFE0F || r == 0xFE0E || r == 0x200D || r == 0x200B || r == 0x200C || r == 0xFEFF {
+			continue
+		}
+		return
+	}
+	if !indicator(b) {
+		return
+	}
+	// Canonicalize UK (🇺🇰) -> GB (🇬🇧): the flag-icons atlas stores United Kingdom under GB.
+	if a == 0x1f1e6+rune('U'-'A') && b == 0x1f1e6+rune('K'-'A') {
+		a = 0x1f1e6 + rune('G'-'A')
+		b = 0x1f1e6 + rune('B'-'A')
 	}
 	sx, sy := int(b-0x1f1e6)*atlasTileW, int(a-0x1f1e6)*atlasTileH
 	h := max(1, (width*3+2)/4)
@@ -112,7 +133,7 @@ func DrawWithOptions(dst *image.RGBA, x, y, width int, pair string, opts DrawOpt
 	}
 	cornerR := opts.CornerR
 	if cornerR <= 0 {
-		cornerR = 2.0 * float64(scale)
+		cornerR = 2.2 * float64(scale)
 	}
 	maxR := math.Min(float64(width), float64(h)) * 0.45
 	if cornerR > maxR {
@@ -121,11 +142,11 @@ func DrawWithOptions(dst *image.RGBA, x, y, width int, pair string, opts DrawOpt
 
 	borderW := opts.BorderWidth
 	if borderW <= 0 {
-		borderW = math.Max(1.0, 0.85*float64(scale))
+		borderW = math.Max(1.0, 0.95*float64(scale))
 	}
 	borderCol := opts.BorderColor
 	if borderCol.A == 0 {
-		borderCol = color.RGBA{R: 15, G: 23, B: 42, A: 36}
+		borderCol = color.RGBA{R: 15, G: 23, B: 42, A: 62}
 	}
 	borderAlpha := float64(borderCol.A) / 255.0
 

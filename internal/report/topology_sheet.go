@@ -273,31 +273,49 @@ type entryRowData struct {
 	h     int
 }
 
+type topoExitRow struct {
+	vals      []string
+	lines     [][]string // wrapped lines for columns 0..outColNode-1
+	nodeLines [][]string // per-node wrapped lines for the Nodes column
+	h         int
+	offset    int
+}
+
+type topoExitSection struct {
+	entryTag  string
+	summary   string
+	countTag  string
+	headerH   int
+	offset    int
+	rows      []topoExitRow
+	totalH    int
+}
+
 type preparedTopology struct {
-	width       int
-	standalone  bool
-	showCIDR    bool
-	hideEntry   bool
-	hideExit    bool
-	groups      []entryGroup
-	uniqueExits int
-	inHeaders   []string
-	inWidths    []int
-	inColCIDR   int
-	inRows      []entryRowData
-	inBodyH     int
-	outHeaders  []string
-	outWidths   []int
-	outColCIDR  int
-	outColNode  int
-	rows        [][]string
-	offsets     []int
-	outBodyH    int
-	summaryRows [][]summaryKPI
-	summaryH    int
-	diagnostics []topoDiagnostic
-	entryNote   string
-	diagLines   [][]string
+	width        int
+	standalone   bool
+	showCIDR     bool
+	hideEntry    bool
+	hideExit     bool
+	groups       []entryGroup
+	uniqueExits  int
+	inHeaders    []string
+	inWidths     []int
+	inColCIDR    int
+	inRows       []entryRowData
+	inBodyH      int
+	outHeaders   []string
+	outWidths    []int
+	outColCIDR   int
+	outColNode   int
+	exitSections []topoExitSection
+	totalOutRows int
+	outBodyH     int
+	summaryRows  [][]summaryKPI
+	summaryH     int
+	diagnostics  []topoDiagnostic
+	entryNote    string
+	diagLines    [][]string
 }
 
 func inColWeight(col, colCIDR int) int {
@@ -311,7 +329,7 @@ func exitColWeight(col, colCIDR, colNode int) int {
 	switch col {
 	case colNode:
 		return weightSemiBold
-	case 1, colCIDR:
+	case 0, colCIDR:
 		return weightMedium
 	default:
 		return weightRegular
@@ -406,18 +424,81 @@ func prepareTopology(face *fontFace, v model.ReportView, minWidth int, standalon
 
 	outHeaders := loc.exitHeaders(showCIDR)
 	outColCIDR := -1
-	outColNode := 5
+	outColNode := 4
 	if showCIDR {
-		outColCIDR = 5
-		outColNode = 6
+		outColCIDR = 4
+		outColNode = 5
 	}
 
 	backends := map[string]bool{}
 	for _, r := range out {
 		backends[r.backend] = true
 	}
-	rows := make([][]string, 0, len(out))
-	maxEntryBadgeW := 0
+
+	type rawExitGroup struct {
+		vals  []string
+		nodes []string
+	}
+	type rawSection struct {
+		entryKey  string
+		entryTag  string
+		summary   string
+		countTag  string
+		rows      []rawExitGroup
+		nodeSet   map[string]bool
+		exitSet   map[string]bool
+	}
+
+	formatEntrySectionSummary := func(entryKey string) string {
+		if entryKey == "" || entryKey == "—" {
+			return loc.unassignedEntry
+		}
+		parts := strings.Split(entryKey, ",")
+		if len(parts) == 1 {
+			if idx, err := strconv.Atoi(strings.TrimSpace(parts[0])); err == nil && idx >= 1 && idx <= len(groups) {
+				n := groups[idx-1].network
+				var segs []string
+				segs = append(segs, locationLang(n, loc))
+				if n.ASN > 0 {
+					asnSeg := fmt.Sprintf("AS%d", n.ASN)
+					if n.Organization != "" {
+						asnSeg += " " + n.Organization
+					}
+					segs = append(segs, asnSeg)
+				} else if n.Organization != "" {
+					segs = append(segs, n.Organization)
+				}
+				if n.Family != "" {
+					segs = append(segs, n.Family)
+				}
+				if showCIDR && n.CIDR != "" {
+					segs = append(segs, n.CIDR)
+				}
+				return strings.Join(segs, " · ")
+			}
+		}
+		var regions []string
+		for _, p := range parts {
+			if idx, err := strconv.Atoi(strings.TrimSpace(p)); err == nil && idx >= 1 && idx <= len(groups) {
+				reg := locationLang(groups[idx-1].network, loc)
+				if !slices.Contains(regions, reg) {
+					regions = append(regions, reg)
+				}
+			}
+		}
+		if len(regions) > 3 {
+			regions = append(regions[:3], "…")
+		}
+		if len(regions) > 0 {
+			return loc.multiEntryLabel + " · " + strings.Join(regions, " / ")
+		}
+		return loc.multiEntryLabel
+	}
+
+	var rawSections []rawSection
+	secIndex := map[string]int{}
+	var flatMeasureRows [][]string
+
 	for _, r := range out {
 		n := r.network
 		name := r.name
@@ -427,53 +508,91 @@ func prepareTopology(face *fontFace, v model.ReportView, minWidth int, standalon
 		entryTag := r.entry
 		if entryTag != "—" {
 			entryTag = "#" + entryTag
-			tw := int(math.Ceil(face.measureW(entryTag, 11, weightBold)))
-			if tw > maxEntryBadgeW {
-				maxEntryBadgeW = tw
+		}
+		si, ok := secIndex[r.entry]
+		if !ok {
+			si = len(rawSections)
+			secIndex[r.entry] = si
+			rawSections = append(rawSections, rawSection{
+				entryKey: r.entry,
+				entryTag: entryTag,
+				summary:  formatEntrySectionSummary(r.entry),
+				nodeSet:  map[string]bool{},
+				exitSet:  map[string]bool{},
+			})
+		}
+		sec := &rawSections[si]
+		sec.nodeSet[r.node] = true
+		if rk := networkGroupKey(r.network); rk != "" {
+			sec.exitSet[rk] = true
+		}
+
+		var vals []string
+		if showCIDR {
+			vals = []string{locationLang(n, loc), asLabel(n), valueOrDash(n.Organization), valueOrDash(r.stack), valueOrDash(n.CIDR), name}
+		} else {
+			vals = []string{locationLang(n, loc), asLabel(n), valueOrDash(n.Organization), valueOrDash(r.stack), name}
+		}
+		flatMeasureRows = append(flatMeasureRows, vals)
+
+		// Merge consecutive/matching identical exit rows within the same entry section.
+		exitMeta := vals[:outColNode]
+		merged := false
+		for j := range sec.rows {
+			if slices.Equal(sec.rows[j].vals[:outColNode], exitMeta) {
+				sec.rows[j].nodes = append(sec.rows[j].nodes, name)
+				merged = true
+				break
 			}
 		}
-		if showCIDR {
-			rows = append(rows, []string{entryTag, locationLang(n, loc), asLabel(n), valueOrDash(n.Organization), valueOrDash(r.stack), valueOrDash(n.CIDR), name})
-		} else {
-			rows = append(rows, []string{entryTag, locationLang(n, loc), asLabel(n), valueOrDash(n.Organization), valueOrDash(r.stack), name})
+		if !merged {
+			sec.rows = append(sec.rows, rawExitGroup{
+				vals:  vals,
+				nodes: []string{name},
+			})
 		}
 	}
+	for i := range rawSections {
+		sec := &rawSections[i]
+		sec.countTag = loc.sectionSummaryCount(len(sec.nodeSet), len(sec.exitSet))
+	}
+
+	maxEntryBadgeW := 0
 	for i := range groups {
 		tw := int(math.Ceil(face.measureW("#"+strconv.Itoa(i+1), 11, weightBold)))
 		if tw > maxEntryBadgeW {
 			maxEntryBadgeW = tw
 		}
 	}
-	// Ensure multi-entry badges like #1,2,3 or #1,2,3,4 fit cleanly without clipping.
-	entryColMinW := max(76, min(168, maxEntryBadgeW+28))
+	entryColMinW := max(72, min(140, maxEntryBadgeW+28))
 
 	var inMins, inMaxs []int
 	switch {
 	case showCIDR && hasDetail:
 		inMins = []int{entryColMinW, 120, 82, 140, 74, 150, 110, 68, 68}
-		inMaxs = []int{168, 210, 118, 250, 100, 220, 180, 96, 96}
+		inMaxs = []int{140, 210, 118, 250, 100, 220, 180, 96, 96}
 	case showCIDR:
 		inMins = []int{entryColMinW, 124, 84, 150, 76, 156, 72, 76}
-		inMaxs = []int{168, 220, 120, 280, 104, 240, 108, 108}
+		inMaxs = []int{140, 220, 120, 280, 104, 240, 108, 108}
 	case hasDetail:
 		inMins = []int{entryColMinW, 124, 84, 150, 76, 120, 72, 72}
-		inMaxs = []int{168, 220, 120, 280, 104, 220, 108, 108}
+		inMaxs = []int{140, 220, 120, 280, 104, 220, 108, 108}
 	default:
 		inMins = []int{entryColMinW, 128, 86, 160, 78, 76, 76}
-		inMaxs = []int{168, 240, 124, 320, 110, 120, 120}
+		inMaxs = []int{140, 240, 124, 320, 110, 120, 120}
 	}
 
 	var outMins, outMaxs []int
 	if showCIDR {
-		outMins = []int{entryColMinW, 124, 84, 140, 82, 150, 160}
-		outMaxs = []int{168, 210, 118, 250, 156, 230, 320}
+		outMins = []int{124, 84, 140, 82, 150, 180}
+		outMaxs = []int{210, 118, 260, 156, 230, 380}
 	} else {
-		outMins = []int{entryColMinW, 128, 86, 150, 86, 170}
-		outMaxs = []int{168, 220, 124, 290, 166, 360}
+		outMins = []int{128, 86, 150, 86, 200}
+		outMaxs = []int{220, 124, 290, 166, 420}
 	}
 
 	inNat := measureAdaptiveCols(face, inHeaders, inRawRows, inMins, inMaxs, entryColMinW)
-	outNat := measureAdaptiveCols(face, outHeaders, rows, outMins, outMaxs, entryColMinW)
+	outNat := measureAdaptiveCols(face, outHeaders, flatMeasureRows, outMins, outMaxs, 0)
 
 	sumSlice := func(xs []int) int {
 		t := 0
@@ -507,7 +626,7 @@ func prepareTopology(face *fontFace, v model.ReportView, minWidth int, standalon
 	cardW := width - 2*margin
 
 	inWidths := scaleColsProtected(inNat, cardW, entryColMinW)
-	outWidths := scaleColsProtected(outNat, cardW, entryColMinW)
+	outWidths := scaleCols(outNat, cardW)
 
 	inRows := make([]entryRowData, len(groups))
 	inBodyH := 0
@@ -525,18 +644,54 @@ func prepareTopology(face *fontFace, v model.ReportView, minWidth int, standalon
 		inBodyH = 48
 	}
 
-	offsets := make([]int, 0, len(rows)+1)
-	offsets = append(offsets, 0)
-	for _, row := range rows {
-		rh := 38
-		for k, val := range row {
-			wt := exitColWeight(k, outColCIDR, outColNode)
-			rh = max(rh, 19*len(wrapTextW(face, val, 13, wt, outWidths[k]-20))+18)
+	const exitSectionHeaderH = 38
+	exitSections := make([]topoExitSection, 0, len(rawSections))
+	curOff := 0
+	for _, rs := range rawSections {
+		sec := topoExitSection{
+			entryTag: rs.entryTag,
+			summary:  rs.summary,
+			countTag: rs.countTag,
+			headerH:  exitSectionHeaderH,
+			offset:   curOff,
+			rows:     make([]topoExitRow, 0, len(rs.rows)),
 		}
-		offsets = append(offsets, offsets[len(offsets)-1]+rh)
+		curOff += exitSectionHeaderH
+		for _, rg := range rs.rows {
+			lines := make([][]string, outColNode)
+			rh := 40
+			for k := 0; k < outColNode; k++ {
+				wt := exitColWeight(k, outColCIDR, outColNode)
+				lines[k] = wrapTextW(face, rg.vals[k], 13, wt, outWidths[k]-20)
+				rh = max(rh, len(lines[k])*19+18)
+			}
+			nodeWrapW := outWidths[outColNode] - 20
+			if len(rg.nodes) > 1 {
+				nodeWrapW = max(60, outWidths[outColNode]-32)
+			}
+			nodeLines := make([][]string, len(rg.nodes))
+			totalNodeLines := 0
+			for j, nd := range rg.nodes {
+				wl := wrapTextW(face, nd, 13, weightSemiBold, nodeWrapW)
+				nodeLines[j] = wl
+				totalNodeLines += len(wl)
+			}
+			nodeGap := max(0, len(rg.nodes)-1) * 4
+			rh = max(rh, totalNodeLines*19+nodeGap+18)
+			sec.rows = append(sec.rows, topoExitRow{
+				vals:      rg.vals,
+				lines:     lines,
+				nodeLines: nodeLines,
+				h:         rh,
+				offset:    curOff,
+			})
+			curOff += rh
+		}
+		sec.totalH = curOff - sec.offset
+		exitSections = append(exitSections, sec)
 	}
-	outBodyH := offsets[len(offsets)-1]
-	if len(rows) == 0 {
+	outBodyH := curOff
+	if len(exitSections) == 0 {
 		outBodyH = 48
 	}
 
@@ -580,28 +735,28 @@ func prepareTopology(face *fontFace, v model.ReportView, minWidth int, standalon
 	}
 
 	pt := preparedTopology{
-		entryNote:   entryNote,
-		width:       width,
-		standalone:  standalone,
-		showCIDR:    showCIDR,
-		hideEntry:   hideEntry,
-		hideExit:    hideExit,
-		groups:      groups,
-		uniqueExits: len(uniqueExits),
-		inHeaders:   inHeaders,
-		inWidths:    inWidths,
-		inColCIDR:   inColCIDR,
-		inRows:      inRows,
-		inBodyH:     inBodyH,
-		outHeaders:  outHeaders,
-		outWidths:   outWidths,
-		outColCIDR:  outColCIDR,
-		outColNode:  outColNode,
-		rows:        rows,
-		offsets:     offsets,
-		outBodyH:    outBodyH,
-		diagnostics: diags,
-		diagLines:   diagLines,
+		entryNote:    entryNote,
+		width:        width,
+		standalone:   standalone,
+		showCIDR:     showCIDR,
+		hideEntry:    hideEntry,
+		hideExit:     hideExit,
+		groups:       groups,
+		uniqueExits:  len(uniqueExits),
+		inHeaders:    inHeaders,
+		inWidths:     inWidths,
+		inColCIDR:    inColCIDR,
+		inRows:       inRows,
+		inBodyH:      inBodyH,
+		outHeaders:   outHeaders,
+		outWidths:    outWidths,
+		outColCIDR:   outColCIDR,
+		outColNode:   outColNode,
+		exitSections: exitSections,
+		totalOutRows: len(out),
+		outBodyH:     outBodyH,
+		diagnostics:  diags,
+		diagLines:    diagLines,
 	}
 	if standalone {
 		pt.layoutTopoSummary(face, v, opts)
@@ -623,41 +778,7 @@ func (pt *preparedTopology) layoutTopoSummary(face *fontFace, v model.ReportView
 	if len(pt.diagnostics) > 0 {
 		items = append(items, summaryKPI{dot: pal.failure, label: loc.kpiIssues, val: strconv.Itoa(len(pt.diagnostics)), col: pal.failure})
 	}
-	for i := range items {
-		items[i].lw = int(math.Ceil(face.measureW(items[i].label, 12, weightMedium)))
-		items[i].vw = int(math.Ceil(face.measureW(items[i].val, 12, weightBold)))
-		items[i].need = 12 + items[i].lw + 6 + items[i].vw
-	}
-
-	const padL, padR = 16, 14
-	const sepW = 28
-	avail := cardW - padL - padR
-	var rows [][]summaryKPI
-	var cur []summaryKPI
-	curW := 0
-	for _, it := range items {
-		add := it.need
-		if len(cur) > 0 {
-			add += sepW
-		}
-		if len(cur) > 0 && curW+add > avail {
-			rows = append(rows, cur)
-			cur = []summaryKPI{it}
-			curW = it.need
-		} else {
-			cur = append(cur, it)
-			curW += add
-		}
-	}
-	if len(cur) > 0 {
-		rows = append(rows, cur)
-	}
-	pt.summaryRows = rows
-	if len(rows) <= 1 {
-		pt.summaryH = 40
-	} else {
-		pt.summaryH = 12 + len(rows)*30
-	}
+	pt.summaryRows, pt.summaryH = layoutKPICardRows(face, items, cardW)
 }
 
 func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportView, pal reportPalette, scale int, opts Options) int {
@@ -677,64 +798,58 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 
 	y := 0
 	if pt.standalone {
-		const headerH = 78
-		c.sheetHeader(width, headerH)
+		c.sheetHeader(width, matrixHeaderH)
 		title := loc.topologyTitle
 		if opts.hasCustomTitle() {
 			title = strings.TrimSpace(opts.Title)
 		} else if !loc.isDefaultTitle(v.Title) {
 			title = strings.TrimSpace(v.Title)
 		}
-		c.textW(margin, 13, 22, weightBold, fitW(face, title, 22, weightBold, width-margin*2-140), pal.ink)
-		c.brandWordmark(width-margin, 14, 24, brand)
+		c.textW(margin, 15, 22, weightBold, fitW(face, title, 22, weightBold, width-margin*2-170), pal.ink)
+		c.brandWordmark(width-margin, 15, 26, brand)
 		pc := pal.statePill(v.State)
-		metaY := 44
+		metaY := 48
 		pw := c.pill(margin, metaY, 22, 11, TaskStateLabelLang(v.State, lang), pc.bg, pc.border, pc.fg, pc.dot)
 		meta := loc.topoMeta(len(v.Nodes), len(pt.groups), pt.uniqueExits, pt.showCIDR)
 		if v.Page.TotalPages > 1 {
 			meta += " · " + loc.pageOf(v.Page.Index+1, v.Page.TotalPages)
 		}
-		c.textMidW(margin+pw+10, metaY, 22, 12, weightMedium, fitW(face, meta, 12, weightMedium, width-margin*2-pw-12), pal.muted)
-		y = headerH + 14
+		tsText := v.GeneratedAt.Format(reportTimestampFormat)
+		tsW := int(math.Ceil(face.measureW(tsText, 11, weightRegular)))
+		c.textRightMidW(width-margin, metaY, 22, 11, weightRegular, tsText, pal.subtle)
+		c.textMidW(margin+pw+10, metaY, 22, 12, weightMedium, fitW(face, meta, 12, weightMedium, max(80, width-margin*2-pw-tsW-24)), pal.muted)
+		y = matrixHeaderH + 14
 
-		// Standalone Topology Summary Strip
+		// Standalone Topology Hero KPI Stat Cards
 		if len(pt.summaryRows) > 0 {
-			summaryH := max(40, pt.summaryH)
-			c.card(margin, y, cardW, summaryH, 10)
+			summaryH := max(kpiCardH, pt.summaryH)
 			if img != nil && (y+summaryH)*s > bandMinY && y*s < bandMaxY {
-				if len(pt.summaryRows) == 1 {
-					drawKPIRow(c, margin+16, y, summaryH, pt.summaryRows[0])
-				} else {
-					rowY := y + 6
-					for _, row := range pt.summaryRows {
-						drawKPIRow(c, margin+16, rowY, 30, row)
-						rowY += 30
-					}
-				}
+				drawKPICardGrid(c, margin, y, cardW, pt.summaryRows)
 			}
-			y += summaryH + 12
+			y += summaryH + 14
 		}
 	} else {
 		y = 4
 		c.rect(margin, y, cardW, 1, pal.border)
 		y += 14
-		c.textMidW(margin, y, 26, 17, weightBold, loc.topologySubTitle, pal.ink)
+		c.circle(float64(margin+5), float64(y+13), 4.0, pal.accent)
+		c.textMidW(margin+16, y, 26, 17, weightBold, loc.topologySubTitle, pal.ink)
 		sub := loc.topoSubMeta(len(pt.groups), pt.uniqueExits, pt.showCIDR)
 		c.textRightMidW(width-margin, y, 26, 12, weightMedium, sub, pal.muted)
 		y += 34
 	}
 
-	const secHeadH = 38
+	const secHeadH = 40
 	const colHeadH = 32
 
 	// --- Section 1: Entry Summary Card ---
 	if !pt.hideEntry {
 		inCardH := secHeadH + colHeadH + pt.inBodyH
-		c.card(margin, y, cardW, inCardH, 10)
+		c.card(margin, y, cardW, inCardH, 12)
 
 		if img != nil && (y+secHeadH+colHeadH)*s > bandMinY && y*s < bandMaxY {
-			c.roundRect(margin+1, y+1, cardW-2, secHeadH, 9, pal.surface)
-			c.rect(margin+1, y+secHeadH-8, cardW-2, 8, pal.surface)
+			c.roundRect(margin+1, y+1, cardW-2, secHeadH, 11, pal.surface)
+			c.rect(margin+1, y+secHeadH-10, cardW-2, 10, pal.surface)
 			c.rect(margin+1, y+secHeadH, cardW-2, 1, pal.border)
 			titleW := int(math.Ceil(face.measureW(loc.entrySummaryTitle, 15, weightBold)))
 			c.textMidW(margin+16, y, secHeadH, 15, weightBold, loc.entrySummaryTitle, pal.ink)
@@ -765,8 +880,8 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 				}
 				if idx%2 == 1 {
 					if idx == len(pt.inRows)-1 {
-						c.roundRect(margin+1, ry, cardW-2, er.h-1, 9, pal.rowStripe)
-						c.rect(margin+1, ry, cardW-2, min(9, er.h-1), pal.rowStripe)
+						c.roundRect(margin+1, ry, cardW-2, er.h-1, 11, pal.rowStripe)
+						c.rect(margin+1, ry, cardW-2, min(11, er.h-1), pal.rowStripe)
 					} else {
 						c.rect(margin+1, ry, cardW-2, er.h-1, pal.rowStripe)
 					}
@@ -777,7 +892,7 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 					case k == 0:
 						drawEntryBadge(c, face, cx, cw, ry, er.h, er.vals[k])
 					case k == 2 && er.vals[k] != "—":
-						c.tag(cx+10, ry+(er.h-22)/2, 22, 11, er.vals[k], pal.surfaceSubtle, pal.border, pal.inkSecondary)
+						c.tag(cx+10, ry+(er.h-22)/2, 22, 11, er.vals[k], pal.surfaceSubtle, pal.rule, pal.inkSecondary)
 					case k == 4 && er.vals[k] != "—":
 						c.tag(cx+10, ry+(er.h-22)/2, 22, 11, er.vals[k], pal.badgeInfo.bg, pal.badgeInfo.border, pal.badgeInfo.fg)
 					case k >= len(pt.inWidths)-2:
@@ -808,38 +923,34 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 		y += inCardH + 16
 	}
 
-	// --- Section 2: Exit Analysis Card ---
+	// --- Section 2: Per-Entry Grouped Exit Analysis Card ---
 	if !pt.hideExit {
 		outCardH := secHeadH + colHeadH + pt.outBodyH
-		c.card(margin, y, cardW, outCardH, 10)
+		c.card(margin, y, cardW, outCardH, 12)
 
 		if img != nil && (y+secHeadH+colHeadH)*s > bandMinY && y*s < bandMaxY {
-			c.roundRect(margin+1, y+1, cardW-2, secHeadH, 9, pal.surface)
-			c.rect(margin+1, y+secHeadH-8, cardW-2, 8, pal.surface)
+			c.roundRect(margin+1, y+1, cardW-2, secHeadH, 11, pal.surface)
+			c.rect(margin+1, y+secHeadH-10, cardW-2, 10, pal.surface)
 			c.rect(margin+1, y+secHeadH, cardW-2, 1, pal.border)
 			titleW := int(math.Ceil(face.measureW(loc.exitSummaryTitle, 15, weightBold)))
 			c.textMidW(margin+16, y, secHeadH, 15, weightBold, loc.exitSummaryTitle, pal.ink)
-			c.tag(margin+16+titleW+10, y+(secHeadH-22)/2, 22, 11, loc.rowCountTag(len(pt.rows)), pal.surfaceSubtle, pal.border, pal.inkSecondary)
+			c.tag(margin+16+titleW+10, y+(secHeadH-22)/2, 22, 11, loc.rowCountTag(pt.totalOutRows), pal.surfaceSubtle, pal.border, pal.inkSecondary)
 
 			ry := y + secHeadH
 			c.rect(margin+1, ry, cardW-2, colHeadH, pal.surfaceSubtle)
 			c.rect(margin+1, ry+colHeadH-1, cardW-2, 1, pal.border)
 			cx := margin
 			for i, title := range pt.outHeaders {
-				if i == 0 {
-					c.textCenterMidW(cx, pt.outWidths[i], ry, colHeadH, 12, weightSemiBold, fitW(face, title, 12, weightSemiBold, pt.outWidths[i]-8), pal.muted)
-				} else {
-					c.textMidW(cx+10, ry, colHeadH, 12, weightSemiBold, fitW(face, title, 12, weightSemiBold, pt.outWidths[i]-16), pal.muted)
-				}
+				c.textMidW(cx+10, ry, colHeadH, 12, weightSemiBold, fitW(face, title, 12, weightSemiBold, pt.outWidths[i]-16), pal.muted)
 				cx += pt.outWidths[i]
 			}
 		}
 
 		ry := y + secHeadH + colHeadH
-		if len(pt.rows) == 0 {
+		if len(pt.exitSections) == 0 {
 			c.textMidW(margin+16, ry, 48, 13, weightMedium, loc.noExitData, pal.muted)
 		} else if img != nil && (ry+pt.outBodyH)*s > bandMinY && ry*s < bandMaxY {
-			drawExitGroups(c, face, margin, ry, pt.outWidths, pt.rows, pt.offsets, pt.outColCIDR, pt.outColNode)
+			drawGroupedExitSections(c, face, margin, ry, cardW, pt.outWidths, pt.exitSections, pt.outColCIDR, pt.outColNode)
 		}
 
 		y += outCardH + 12
@@ -924,99 +1035,138 @@ func scaleColsProtected(base []int, total, minCol0 int) []int {
 	return out
 }
 
-func drawExitGroups(c sheetCanvas, face *fontFace, startX, baseY int, widths []int, rows [][]string, offsets []int, colCIDR, colNode int) {
+func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW int, widths []int, sections []topoExitSection, colCIDR, colNode int) {
 	if c.img == nil {
 		return
 	}
 	pal := c.pal
 	s := c.s()
 	b := c.img.Bounds()
-	x := startX
-	for col, cw := range widths {
-		groupIdx := 0
-		for start := 0; start < len(rows); {
-			end := start + 1
-			if col < len(widths)-1 {
-				for end < len(rows) && slices.Equal(rows[start][:col+1], rows[end][:col+1]) {
-					end++
-				}
+
+	for sIdx, sec := range sections {
+		secTop := baseY + sec.offset
+		if (secTop+sec.totalH)*s <= b.Min.Y || secTop*s >= b.Max.Y {
+			continue
+		}
+
+		// 1. Per-Entry Tinted Section Header Bar
+		if (secTop+sec.headerH)*s > b.Min.Y && secTop*s < b.Max.Y {
+			hdrBg := pal.entryAlt0
+			if sec.entryTag == "—" {
+				hdrBg = pal.entryAlt1
 			}
-			top := baseY + offsets[start]
-			h := offsets[end] - offsets[start]
+			c.rect(startX+1, secTop, cardW-2, sec.headerH, hdrBg)
+			// Accent stripe along the left inner edge of the section header
+			stripeCol := pal.accent
+			if sec.entryTag == "—" {
+				stripeCol = pal.subtle
+			}
+			c.rect(startX+1, secTop, 3, sec.headerH, stripeCol)
+			if sIdx > 0 {
+				c.rect(startX+1, secTop, cardW-2, 1, pal.border)
+			}
+			c.rect(startX+1, secTop+sec.headerH-1, cardW-2, 1, pal.border)
+
+			// Entry badge pill on left of header bar (generous width so multi-entry badges like #1,2,3,4 never clip)
+			badgeMaxW := min(180, cardW/3)
+			badgeText, bw := entryBadgeLayout(face, badgeMaxW, sec.entryTag)
+			bh := 22
+			bx := startX + 12
+			by := secTop + (sec.headerH-bh)/2
+			if sec.entryTag == "—" {
+				c.roundRectBorder(bx, by, bw, bh, 6, pal.badgeNeutral.bg, pal.badgeNeutral.border)
+				c.textCenterMidW(bx, bw, by, bh, 11, weightBold, badgeText, pal.badgeNeutral.fg)
+			} else {
+				c.roundRectBorder(bx, by, bw, bh, 6, pal.badgeEntry.bg, pal.badgeEntry.border)
+				c.textCenterMidW(bx, bw, by, bh, 11, weightBold, badgeText, pal.badgeEntry.fg)
+			}
+
+			// Right-aligned node/exit count pill
+			countW := int(math.Ceil(face.measureW(sec.countTag, 11, weightMedium))) + 14
+			countX := startX + cardW - 12 - countW
+			c.tag(countX, secTop+(sec.headerH-22)/2, 22, 11, sec.countTag, pal.surface, pal.border, pal.muted)
+
+			// Entry summary text between badge and count pill
+			sumX := bx + bw + 10
+			sumMaxW := max(40, countX-sumX-12)
+			c.textMidW(sumX, secTop, sec.headerH, 12, weightSemiBold, fitW(face, sec.summary, 12, weightSemiBold, sumMaxW), pal.ink)
+		}
+
+		// 2. Per-Exit Rows belonging to this Entry
+		isLastSection := sIdx == len(sections)-1
+		for rIdx, row := range sec.rows {
+			top := baseY + row.offset
+			h := row.h
 			if (top+h)*s <= b.Min.Y || top*s >= b.Max.Y {
-				start = end
-				groupIdx++
 				continue
 			}
-			val := rows[start][col]
-
-			bg := pal.surface
-			if col == 0 {
-				if groupIdx%2 == 0 {
-					bg = pal.entryAlt0
+			isLastRowOverall := isLastSection && rIdx == len(sec.rows)-1
+			if rIdx%2 == 1 {
+				if isLastRowOverall {
+					c.roundRect(startX+1, top, cardW-2, h-1, 11, pal.rowStripe)
+					c.rect(startX+1, top, cardW-2, min(11, h-1), pal.rowStripe)
 				} else {
-					bg = pal.entryAlt1
-				}
-			} else if col == len(widths)-1 && start%2 == 1 {
-				bg = pal.rowStripe
-			}
-			rx, rw := x, cw
-			if col == 0 {
-				rx += 1
-				rw -= 1
-			}
-			if col == len(widths)-1 {
-				rw -= 1
-			}
-			if bg != pal.surface {
-				if end == len(rows) && (col == 0 || col == len(widths)-1) {
-					c.roundRect(rx, top, rw, h-1, 9, bg)
-					c.rect(rx, top, rw, min(9, h-1), bg)
-					if col == 0 && rw > 9 {
-						c.rect(rx+rw-9, top+h-1-min(9, h-1), 9, min(9, h-1), bg)
-					}
-					if col == len(widths)-1 && rw > 9 {
-						c.rect(rx, top+h-1-min(9, h-1), 9, min(9, h-1), bg)
-					}
-				} else {
-					c.rect(rx, top, rw, h-1, bg)
+					c.rect(startX+1, top, cardW-2, h-1, pal.rowStripe)
 				}
 			}
 
-			switch {
-			case col == 0 && val != "—":
-				drawEntryBadge(c, face, x, cw, top, h, val)
-			case col == 2 && val != "—":
-				c.tag(x+10, top+(h-22)/2, 22, 11, val, pal.surfaceSubtle, pal.border, pal.inkSecondary)
-			case col == 4 && val != "—" && !strings.Contains(val, "/"):
-				c.tag(x+10, top+(h-22)/2, 22, 11, val, pal.badgeInfo.bg, pal.badgeInfo.border, pal.badgeInfo.fg)
-			default:
-				wt := exitColWeight(col, colCIDR, colNode)
-				colInk := pal.inkSecondary
-				if col == 1 || col == colCIDR || col == colNode {
-					colInk = pal.ink
+			cx := startX
+			for col := 0; col < colNode; col++ {
+				cw := widths[col]
+				val := row.vals[col]
+				switch {
+				case col == 1 && val != "—":
+					c.tag(cx+10, top+(h-22)/2, 22, 11, val, pal.surfaceSubtle, pal.rule, pal.inkSecondary)
+				case col == 3 && val != "—" && !strings.Contains(val, "/"):
+					c.tag(cx+10, top+(h-22)/2, 22, 11, val, pal.badgeInfo.bg, pal.badgeInfo.border, pal.badgeInfo.fg)
+				default:
+					wt := exitColWeight(col, colCIDR, colNode)
+					colInk := pal.inkSecondary
+					if col == 0 || col == colCIDR {
+						colInk = pal.ink
+					}
+					lines := row.lines[col]
+					if len(lines) == 1 {
+						c.textMidW(cx+10, top, h, 13, wt, lines[0], colInk)
+					} else {
+						startY := top + (h-len(lines)*19)/2
+						for j, line := range lines {
+							c.textW(cx+10, startY+j*19, 13, wt, line, colInk)
+						}
+					}
 				}
-				lines := wrapTextW(face, val, 13, wt, cw-20)
-				if len(lines) == 1 {
-					c.textMidW(x+10, top, h, 13, wt, lines[0], colInk)
+				cx += cw
+			}
+
+			// Nodes column: crisp stacked list of nodes routed through this entry -> exit pair
+			totalLines := 0
+			for _, nl := range row.nodeLines {
+				totalLines += len(nl)
+			}
+			multiNode := len(row.nodeLines) > 1
+			nodeGap := max(0, len(row.nodeLines)-1) * 4
+			blockH := totalLines*19 + nodeGap
+			ny := top + (h-blockH)/2
+			for _, nl := range row.nodeLines {
+				if multiNode {
+					c.circle(float64(cx+14), float64(ny)+9.5, 2.2, pal.accent)
+					for _, line := range nl {
+						c.textMidW(cx+22, ny, 19, 13, weightSemiBold, line, pal.ink)
+						ny += 19
+					}
+					ny += 4
 				} else {
-					startY := top + (h-len(lines)*19)/2
-					for j, line := range lines {
-						c.textW(x+10, startY+j*19, 13, wt, line, colInk)
+					for _, line := range nl {
+						c.textMidW(cx+10, ny, 19, 13, weightSemiBold, line, pal.ink)
+						ny += 19
 					}
 				}
 			}
 
-			if end < len(rows) {
-				c.rect(rx, top+h-1, rw, 1, pal.rule)
+			if !isLastRowOverall && rIdx < len(sec.rows)-1 {
+				c.rect(startX+1, top+h-1, cardW-2, 1, pal.rule)
 			}
-			if col < len(widths)-1 {
-				c.rect(x+cw-1, top, 1, h, pal.rule)
-			}
-			start = end
-			groupIdx++
 		}
-		x += cw
 	}
 }
 

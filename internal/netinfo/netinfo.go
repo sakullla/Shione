@@ -83,6 +83,10 @@ func (d Databases) Describe(ip netip.Addr, country string) Network {
 	addr := net.IP(ip.AsSlice())
 	if n.Country == "未知" || n.Country == "XX" {
 		n.Country = ""
+	} else if len(strings.TrimSpace(n.Country)) == 2 {
+		if canon := CanonicalCountry(n.Country); canon != "" {
+			n.Country = canon
+		}
 	}
 	if d.country != nil && n.Country == "" {
 		var row struct {
@@ -159,8 +163,11 @@ func placeName(names map[string]string) string {
 	return names["en"]
 }
 func tagCountry(tag string) string {
-	tag = strings.ToUpper(tag)
+	tag = strings.ToUpper(strings.TrimSpace(tag))
 	if len(tag) == 2 && tag[0] >= 'A' && tag[0] <= 'Z' && tag[1] >= 'A' && tag[1] <= 'Z' && tag != "XX" {
+		if tag == "UK" {
+			return "GB"
+		}
 		return tag
 	}
 	return ""
@@ -198,7 +205,51 @@ func Mask(s string) string {
 	})
 }
 
-func Flag(code string) string {
+// shortRegionZH overrides verbose CLDR formal names (such as
+// "中国香港特别行政区" or "阿拉伯联合酋长国") with concise display names.
+var shortRegionZH = map[string]string{
+	"HK": "香港",
+	"MO": "澳门",
+	"TW": "台湾",
+	"CN": "中国",
+	"GB": "英国",
+	"KR": "韩国",
+	"KP": "朝鲜",
+	"US": "美国",
+	"JP": "日本",
+	"SG": "新加坡",
+	"RU": "俄罗斯",
+	"VN": "越南",
+	"AE": "阿联酋",
+	"SA": "沙特",
+	"ID": "印尼",
+	"PS": "巴勒斯坦",
+	"BA": "波黑",
+	"CF": "中非",
+	"DO": "多米尼加",
+	"CD": "刚果(金)",
+	"CG": "刚果(布)",
+	"VG": "英属维尔京",
+	"VI": "美属维尔京",
+}
+
+// shortRegionEN overrides verbose CLDR English formal names (such as
+// "Hong Kong SAR China" or "United Arab Emirates") with concise display names.
+var shortRegionEN = map[string]string{
+	"HK": "Hong Kong",
+	"MO": "Macau",
+	"TW": "Taiwan",
+	"GB": "United Kingdom",
+	"US": "United States",
+	"KR": "South Korea",
+	"AE": "UAE",
+	"MM": "Myanmar",
+	"PS": "Palestine",
+}
+
+// CanonicalCountry returns the canonical ISO 3166-1 alpha-2 country code for
+// code (mapping aliases such as "UK"/"uk" to "GB"), or "" if unrecognized.
+func CanonicalCountry(code string) string {
 	code = tagCountry(code)
 	if code == "" {
 		return ""
@@ -207,13 +258,74 @@ func Flag(code string) string {
 	if err != nil || !r.IsCountry() {
 		return ""
 	}
+	canonical := r.Canonicalize().String()
+	if canonical == "UK" {
+		canonical = "GB"
+	}
+	if len(canonical) != 2 || canonical == "XX" {
+		return ""
+	}
+	return canonical
+}
+
+func Flag(code string) string {
+	code = CanonicalCountry(code)
+	if code == "" {
+		return ""
+	}
 	return string([]rune{0x1f1e6 + rune(code[0]-'A'), 0x1f1e6 + rune(code[1]-'A')})
 }
+
+// RegionName returns a concise Chinese region name for an ISO country code.
+func RegionName(code string) string {
+	canon := CanonicalCountry(code)
+	if canon == "" {
+		return code
+	}
+	if short, ok := shortRegionZH[canon]; ok {
+		return short
+	}
+	r, err := language.ParseRegion(canon)
+	if err != nil {
+		return canon
+	}
+	if name := display.Chinese.Regions().Name(r); name != "" {
+		return name
+	}
+	return canon
+}
+
+// RegionNameEN returns a concise English region name for an ISO country code.
+func RegionNameEN(code string) string {
+	canon := CanonicalCountry(code)
+	if canon == "" {
+		return code
+	}
+	if short, ok := shortRegionEN[canon]; ok {
+		return short
+	}
+	r, err := language.ParseRegion(canon)
+	if err != nil {
+		return canon
+	}
+	if name := display.English.Regions().Name(r); name != "" {
+		return name
+	}
+	return canon
+}
+
 func Region(code string) string {
 	flag := Flag(code)
 	if flag == "" {
 		return code
 	}
-	r, _ := language.ParseRegion(code)
-	return flag + " " + display.Chinese.Regions().Name(r)
+	return flag + " " + RegionName(code)
+}
+
+func RegionEN(code string) string {
+	flag := Flag(code)
+	if flag == "" {
+		return code
+	}
+	return flag + " " + RegionNameEN(code)
 }

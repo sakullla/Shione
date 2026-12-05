@@ -6,8 +6,6 @@ import (
 
 	"github.com/tideecho/tideecho/internal/model"
 	"github.com/tideecho/tideecho/internal/netinfo"
-	"golang.org/x/text/language"
-	"golang.org/x/text/language/display"
 )
 
 const (
@@ -71,6 +69,8 @@ type reportLocale struct {
 	peakLabel          string
 	entrySummaryTitle  string
 	exitSummaryTitle   string
+	multiEntryLabel    string
+	unassignedEntry    string
 	noEntryData        string
 	noExitData         string
 	topoDiagTitle      string
@@ -136,6 +136,8 @@ func localeFor(lang string) reportLocale {
 			peakLabel:          "Peak",
 			entrySummaryTitle:  "Entry Summary",
 			exitSummaryTitle:   "Exit Analysis",
+			multiEntryLabel:    "Multi-entry",
+			unassignedEntry:    "Unassigned Entry",
 			noEntryData:        "No entry data available",
 			noExitData:         "No exit data available",
 			topoDiagTitle:      "Probe Diagnostics",
@@ -199,6 +201,8 @@ func localeFor(lang string) reportLocale {
 		peakLabel:          "峰值",
 		entrySummaryTitle:  "入口汇总",
 		exitSummaryTitle:   "出口分析",
+		multiEntryLabel:    "多入口",
+		unassignedEntry:    "未归组入口",
 		noEntryData:        "未取得入口数据",
 		noExitData:         "未取得出口分析数据",
 		topoDiagTitle:      "探测异常",
@@ -273,6 +277,21 @@ func (loc reportLocale) rowCountTag(n int) string {
 		return fmt.Sprintf("%d rows", n)
 	}
 	return fmt.Sprintf("%d 条记录", n)
+}
+
+func (loc reportLocale) sectionSummaryCount(nodes, exits int) string {
+	if loc.en {
+		nLbl := fmt.Sprintf("%d nodes", nodes)
+		if nodes == 1 {
+			nLbl = "1 node"
+		}
+		eLbl := fmt.Sprintf("%d exits", exits)
+		if exits == 1 {
+			eLbl = "1 exit"
+		}
+		return nLbl + " · " + eLbl
+	}
+	return fmt.Sprintf("%d 节点 · %d 出口", nodes, exits)
 }
 
 func (loc reportLocale) topoMeta(nodes, entries, exits int, showCIDR bool) string {
@@ -378,11 +397,16 @@ func (loc reportLocale) localizeFlagRegionEN(s string) string {
 	if !isFlag || !containsCJK(rest) {
 		return s
 	}
-	runes := []rune(token)
-	if len(runes) != 2 {
+	var indicators []rune
+	for _, r := range token {
+		if isRegionalIndicator(r) {
+			indicators = append(indicators, r)
+		}
+	}
+	if len(indicators) != 2 {
 		return s
 	}
-	code := string([]byte{byte('A' + (runes[0] - 0x1f1e6)), byte('A' + (runes[1] - 0x1f1e6))})
+	code := string([]byte{byte('A' + (indicators[0] - 0x1f1e6)), byte('A' + (indicators[1] - 0x1f1e6))})
 	return loc.region(code)
 }
 
@@ -423,19 +447,7 @@ func (loc reportLocale) region(code string) string {
 	if !loc.en {
 		return netinfo.Region(code)
 	}
-	flag := netinfo.Flag(code)
-	if flag == "" {
-		return code
-	}
-	r, err := language.ParseRegion(strings.ToUpper(code))
-	if err != nil {
-		return flag + " " + strings.ToUpper(code)
-	}
-	name := display.English.Regions().Name(r)
-	if name == "" {
-		name = strings.ToUpper(code)
-	}
-	return flag + " " + name
+	return netinfo.RegionEN(code)
 }
 
 func (loc reportLocale) formatNetwork(n netinfo.Network, maskIP bool) string {
@@ -491,14 +503,14 @@ func (loc reportLocale) entryHeaders(showCIDR, hasDetail bool) []string {
 func (loc reportLocale) exitHeaders(showCIDR bool) []string {
 	if loc.en {
 		if showCIDR {
-			return []string{"Entry", "Exit Region", "ASN", "Organization", "Family", "Exit CIDR", "Node"}
+			return []string{"Exit Region", "ASN", "Organization", "Family", "Exit CIDR", "Nodes"}
 		}
-		return []string{"Entry", "Exit Region", "ASN", "Organization", "Family", "Node"}
+		return []string{"Exit Region", "ASN", "Organization", "Family", "Nodes"}
 	}
 	if showCIDR {
-		return []string{"入口", "出口地区", "ASN", "组织", "地址族", "出口网段 CIDR", "节点名称"}
+		return []string{"出口地区", "ASN", "组织", "地址族", "出口网段 CIDR", "节点名称"}
 	}
-	return []string{"入口", "出口地区", "ASN", "组织", "地址族", "节点名称"}
+	return []string{"出口地区", "ASN", "组织", "地址族", "节点名称"}
 }
 
 var itemLabelsEN = map[string]string{
@@ -657,10 +669,14 @@ func localizeServiceSummary(m model.MetricView, lang string) string {
 	// or translate known Chinese prefixes when a ReportView was built directly.
 	regionSuffix := ""
 	if m.ServiceRegion != "" {
-		if flag := netinfo.Flag(m.ServiceRegion); flag != "" {
-			regionSuffix = " " + flag + " " + m.ServiceRegion
+		code := netinfo.CanonicalCountry(m.ServiceRegion)
+		if code == "" {
+			code = m.ServiceRegion
+		}
+		if flag := netinfo.Flag(code); flag != "" {
+			regionSuffix = " " + flag + " " + code
 		} else {
-			regionSuffix = " " + m.ServiceRegion
+			regionSuffix = " " + code
 		}
 	}
 	// If Summary already looks English (no Chinese prefix), keep it.

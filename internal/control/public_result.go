@@ -297,8 +297,12 @@ func (c *Controller) publicResult(r *TaskResult, nodes []model.ProxyNode) {
 		m.Message = netinfo.Mask(m.Message)
 		model.ReviewServiceEvidence(m)
 		m.DescribeServiceRegion()
-		if m.ItemID == "network.dns" && m.HasText && netinfo.Flag(m.Text) != "" {
-			m.Text = netinfo.Region(m.Text)
+		if m.ItemID == "network.dns" && m.HasText {
+			if netinfo.Flag(m.Text) != "" {
+				m.Text = netinfo.Region(m.Text)
+			} else if strings.HasPrefix(m.Text, "🇺🇰") {
+				m.Text = "🇬🇧" + strings.TrimPrefix(m.Text, "🇺🇰")
+			}
 		}
 		m.Reason, m.ReasonEN = "", ""
 		if m.Status != model.StatusSuccess || m.Message != "" {

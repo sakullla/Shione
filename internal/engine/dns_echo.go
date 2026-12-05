@@ -133,7 +133,7 @@ var countryAliases = map[string]string{
 	"hong kong": "HK", "macao": "MO", "macau": "MO", "taiwan": "TW",
 	"republic of korea": "KR", "korea": "KR", "korea, republic of": "KR",
 	"russian federation": "RU", "viet nam": "VN", "usa": "US",
-	"united states of america": "US", "uk": "GB", "great britain": "GB",
+	"united states of america": "US", "uk": "GB", "united kingdom": "GB", "great britain": "GB",
 	"czech republic": "CZ", "the netherlands": "NL", "turkey": "TR",
 	"iran, islamic republic of": "IR", "ivory coast": "CI",
 }
@@ -143,23 +143,29 @@ var (
 	countryNames     map[string]string
 )
 
-// countryCode maps an ISO code or English country name to the ISO alpha-2
-// code; unknown names return "".
+// echoCountryCode maps an ISO code or English country name to the canonical
+// ISO alpha-2 code (e.g. "UK"/"uk" -> "GB"); unknown names return "".
 func echoCountryCode(name string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return ""
 	}
-	if len(name) == 2 {
-		code := strings.ToUpper(name)
-		if r, err := language.ParseRegion(code); err == nil && r.IsCountry() && code != "XX" {
-			return code
-		}
-		return ""
-	}
 	key := strings.ToLower(name)
 	if code, ok := countryAliases[key]; ok {
 		return code
+	}
+	if len(name) == 2 {
+		code := strings.ToUpper(name)
+		if r, err := language.ParseRegion(code); err == nil && r.IsCountry() {
+			canonical := r.Canonicalize().String()
+			if canonical == "UK" {
+				canonical = "GB"
+			}
+			if len(canonical) == 2 && canonical != "XX" {
+				return canonical
+			}
+		}
+		return ""
 	}
 	countryNamesOnce.Do(func() {
 		countryNames = map[string]string{}
@@ -167,8 +173,11 @@ func echoCountryCode(name string) string {
 		for a := 'A'; a <= 'Z'; a++ {
 			for b := 'A'; b <= 'Z'; b++ {
 				code := string([]rune{a, b})
+				if code == "UK" {
+					continue
+				}
 				r, err := language.ParseRegion(code)
-				if err != nil || !r.IsCountry() || r.String() != code {
+				if err != nil || !r.IsCountry() || r.String() != code || r.Canonicalize().String() != code {
 					continue
 				}
 				if n := namer.Name(r); n != "" {

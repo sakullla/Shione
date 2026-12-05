@@ -78,12 +78,12 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 	groups := groupNodeMetricsByBackend(v, n, loc)
 	multiBackend := len(groups) > 1
 
-	// 1. Crisp Themed Document Header
+	// 1. Modern Hero Header with Top Brand Accent Bar
 	const headerH = 104
 	c.sheetHeader(width, headerH)
-	c.textMidW(margin, 12, 18, 12, weightMedium, fitW(face, v.Title, 12, weightMedium, w-140), pal.muted)
-	c.brandWordmark(width-margin, 12, 18, brand)
-	c.textW(margin, 33, 24, weightBold, fitW(face, printableName(n.Name), 24, weightBold, w), pal.ink)
+	c.textMidW(margin, 14, 18, 12, weightMedium, fitW(face, v.Title, 12, weightMedium, w-170), pal.muted)
+	c.brandWordmark(width-margin, 12, 22, brand)
+	c.textW(margin, 35, 23, weightBold, fitW(face, printableName(n.Name), 23, weightBold, w), pal.ink)
 
 	var siteNames []string
 	for _, g := range groups {
@@ -94,11 +94,11 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 	site := strings.Join(siteNames, loc.listSep)
 
 	pc := pal.statePill(v.State)
-	metaY := 68
+	metaY := 69
 	pw := c.pill(margin, metaY, 24, 12, TaskStateLabelLang(v.State, lang), pc.bg, pc.border, pc.fg, pc.dot)
 	curX := margin + pw + 8
 	if n.Protocol != "" {
-		protoW := c.tag(curX, metaY+1, 22, 11, strings.ToUpper(n.Protocol), pal.surfaceSubtle, pal.border, pal.inkSecondary)
+		protoW := c.tag(curX, metaY+1, 22, 11, strings.ToUpper(n.Protocol), pal.surfaceSubtle, pal.rule, pal.inkSecondary)
 		curX += protoW + 10
 	}
 	if site != "" {
@@ -269,8 +269,6 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 				tone = pal.lossTone(m.Value)
 			}
 			isBadge := m.Status != model.StatusSuccess ||
-				m.Unit == model.UnitMillisecond ||
-				m.ItemID == "latency.loss" ||
 				m.ItemID == "network.ip_risk" ||
 				strings.HasPrefix(m.ItemID, "service.")
 			wrapW := valMaxW

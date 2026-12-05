@@ -280,6 +280,32 @@ func TestReviewServiceEvidenceAndUnlockSummary(t *testing.T) {
 	if limited.UnlockLevel() != UnlockRateLimited || limited.UnlockSummary() != "限流" {
 		t.Fatalf("rate limited level=%q summary=%q", limited.UnlockLevel(), limited.UnlockSummary())
 	}
+
+	// UK ServiceRegion canonicalizes to GB flag + code, and DescribeServiceRegion uses concise names.
+	uk := Measurement{
+		ItemID:        "service.netflix",
+		Status:        StatusSuccess,
+		Evidence:      "http_probe_full",
+		ServiceRegion: "UK",
+		HasText:       true,
+		Text:          "完整解锁 · UK",
+	}
+	uk.DescribeServiceRegion()
+	if uk.UnlockSummary() != "解锁 🇬🇧 GB" || !strings.Contains(uk.Text, "🇬🇧 英国") {
+		t.Fatalf("uk service = summary:%q text:%q", uk.UnlockSummary(), uk.Text)
+	}
+	hk := Measurement{
+		ItemID:        "service.netflix",
+		Status:        StatusSuccess,
+		Evidence:      "http_probe_full",
+		ServiceRegion: "HK",
+		HasText:       true,
+		Text:          "完整解锁 · HK",
+	}
+	hk.DescribeServiceRegion()
+	if !strings.Contains(hk.Text, "🇭🇰 香港") || strings.Contains(hk.Text, "特别行政区") {
+		t.Fatalf("hk service text = %q, want concise 香港", hk.Text)
+	}
 }
 
 func TestReportPreferencesValidationAndMerge(t *testing.T) {

@@ -395,21 +395,31 @@ func (c sheetCanvas) fillAreaSegment(x0, y0, x1, y1, baseY float64, col color.RG
 	}
 }
 
-// sheetHeader draws a clean themed top header bar with a crisp 1pt bottom rule.
+// sheetHeader draws a modern themed hero header with a subtle top brand accent
+// bar and a crisp 1pt bottom divider.
 func (c sheetCanvas) sheetHeader(w, h int) {
 	if c.img == nil || w <= 0 || h <= 0 {
 		return
 	}
-	c.rect(0, 0, w, h-1, c.pal.surface)
+	c.rect(0, 0, w, 3, c.pal.accent)
+	c.rect(0, 3, w, max(0, h-4), c.pal.surface)
 	c.rect(0, h-1, w, 1, c.pal.border)
 }
 
-// brandWordmark renders the understated brand watermark on the right side of a header.
+// brandWordmark renders a crisp brand pill with accent dot on the right side of a header.
 func (c sheetCanvas) brandWordmark(rightX, boxY, boxH int, brand string) {
 	if strings.TrimSpace(brand) == "" {
 		brand = defaultReportBrand
 	}
-	c.textRightMidW(rightX, boxY, boxH, 13, weightSemiBold, fitW(c.face, brand, 13, weightSemiBold, 220), c.pal.subtle)
+	text := fitW(c.face, brand, 12, weightSemiBold, 200)
+	tw := int(math.Ceil(c.face.measureW(text, 12, weightSemiBold)))
+	pillH := min(24, boxH)
+	pillW := tw + 26
+	px := rightX - pillW
+	py := boxY + (boxH-pillH)/2
+	c.roundRectBorder(px, py, pillW, pillH, pillH/2, c.pal.surfaceSubtle, c.pal.border)
+	c.circle(float64(px+10), float64(py)+float64(pillH)/2.0, 3.0, c.pal.accent)
+	c.textMidW(px+18, py, pillH, 12, weightSemiBold, text, c.pal.inkSecondary)
 }
 
 // pill draws a rounded status badge with a leading indicator dot and centered text.
