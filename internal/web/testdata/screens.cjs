@@ -140,7 +140,7 @@ async function savePNG(page, name) {
 // report ("查看报告" appears when the task has ended).
 async function openReportWhenDone(page, timeout = 90000) {
   const report = page.getByRole("heading", { name: "检测报告" });
-  const view = page.locator(".progress-done").getByRole("button", { name: "查看报告" });
+  const view = page.locator(".page-head .progress-head-actions").getByRole("button", { name: "查看报告" });
   await report.or(view).first().waitFor({ timeout });
   if (!(await report.isVisible())) {
     await view.click();

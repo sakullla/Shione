@@ -4374,6 +4374,42 @@ body:has(.workbench-mobile-bar) #notice {
 .progress-done[hidden] {
   display: none;
 }
+/* Progress title area: task name, source, start time and state. */
+.progress-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px 14px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.progress-meta-name {
+  color: var(--ink);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.progress-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.progress-meta-label {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.progress-meta-source {
+  color: var(--ink-2);
+  min-width: 0;
+}
+.progress-head-actions {
+  display: inline-flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.progress-head-actions[hidden] {
+  display: none;
+}
 .progress-done-head {
   display: flex;
   align-items: center;
@@ -5075,6 +5111,12 @@ body:has(.workbench-mobile-bar) #notice {
 .rate-cell.bad .rate-bar i {
   background: var(--bad);
 }
+.matrix-summary .rate-done {
+  display: block;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
 .matrix-inspector {
   background: var(--surface-2);
   border: 1px solid var(--line-strong);
@@ -5309,6 +5351,46 @@ body:has(.workbench-mobile-bar) #notice {
   flex-basis: 100%;
   color: var(--bad-ink);
   font-weight: 500;
+}
+.kv.backend-runs .run-notice {
+  flex-basis: 100%;
+  color: var(--warn-ink);
+  overflow-wrap: anywhere;
+}
+/* Report caveats: backend notices and unattributed entries. */
+.report-notes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.report-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm, 8px);
+  background: var(--warn-soft, var(--surface-2));
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.report-note > strong {
+  color: var(--warn-ink);
+  font-weight: 600;
+}
+.report-note > span {
+  min-width: 0;
+  flex: 1 1 16rem;
+}
+.report-note > small {
+  flex-basis: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .diff-summary {
   display: flex;

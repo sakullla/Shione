@@ -462,15 +462,43 @@ func (c *Controller) RegisterBackend(ctx context.Context, actorID string, in Bac
 		}
 	}
 	kernel := in.Kernel
+	capacity := in.Capacity
+	address := strings.TrimSpace(in.Address)
+	now := c.now()
+	registered, lastSeen := now, now
+	var failure *model.Failure
+	if loadErr == nil {
+		// Updating a registered backend (for example toggling hidden) keeps
+		// what the backend itself reported: an omitted kernel or capacity is
+		// not cleared while the backend is the same kind at the same address,
+		// and the registration time never resets.
+		if !existing.Registered.IsZero() {
+			registered = existing.Registered
+		}
+		if existing.Kind == kind && strings.TrimSpace(existing.Address) == address {
+			// The local kernel is always this build's, filled in below.
+			if kernel == (model.KernelVersion{}) && kind != model.BackendLocal {
+				kernel = existing.Kernel
+			}
+			if capacity == (model.Capacity{}) {
+				capacity = existing.Capacity
+			}
+			if existing.State == state {
+				if !existing.LastSeen.IsZero() {
+					lastSeen = existing.LastSeen
+				}
+				failure = existing.Failure
+			}
+		}
+	}
 	if kernel.Name == "" && kind == model.BackendLocal {
 		kernel = engine.KernelVersion()
 	}
-	now := c.now()
 	backend := Backend{
 		Backend: model.Backend{
-			ID: id, Name: name, Kind: kind, Address: strings.TrimSpace(in.Address),
-			State: state, Kernel: kernel, Capacity: in.Capacity,
-			Registered: now, LastSeen: now,
+			ID: id, Name: name, Kind: kind, Address: address,
+			State: state, Kernel: kernel, Capacity: capacity,
+			Registered: registered, LastSeen: lastSeen, Failure: failure,
 		},
 		Targets:            in.Targets,
 		BaseURL:            in.BaseURL,
@@ -1317,8 +1345,46 @@ func statusOf(rec *taskRecord) model.TaskStatus {
 		ReportNumber: rec.ReportNumber, Title: testTitle(rec.Task.Selection), Backends: rec.Task.Backends, ItemLabels: selectedLabels(rec.Task.Selection), TaskID: rec.Task.ID, GroupID: rec.GroupID, ActorID: rec.Task.UserID, CreatedAt: rec.Task.CreatedAt, State: rec.Task.State, Progress: rec.Task.Progress,
 		Failure: publicFailure(rec.Task.Failure), UpdatedAt: rec.Task.UpdatedAt,
 	}
+	st.SourceKind, st.SourceLabel = taskSource(rec)
 	st.SplitBackendProgress()
 	return st
+}
+
+// SourceKindRule marks a task submitted from a saved rule.
+const SourceKindRule = "rule"
+
+// taskSource names a task's node source without revealing the input: the
+// rule marker or the input kind, and the uploaded file's base name for
+// file inputs. Subscription URLs, hosts and inline text are never returned;
+// the rule name is added by the caller once the reader may see the rule.
+func taskSource(rec *taskRecord) (kind, label string) {
+	if rec.RuleID != "" {
+		return SourceKindRule, ""
+	}
+	kind = string(rec.Task.Input.Kind)
+	if kind == string(model.InputSubscriptionURL) {
+		return kind, ""
+	}
+	name := strings.TrimSpace(rec.Task.Input.FileName)
+	if name == "" {
+		name = strings.TrimSpace(rec.Input.FileName)
+	}
+	if name == "" {
+		return kind, ""
+	}
+	if strings.Contains(name, "://") || strings.ContainsAny(name, "?&=@") {
+		return kind, ""
+	}
+	name = filepath.Base(strings.ReplaceAll(name, "\\", "/"))
+	return kind, truncateRunes(netinfo.Mask(name), 64)
+}
+
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
 }
 
 // ---------------------------------------------------------------------------
@@ -1373,6 +1439,12 @@ func (c *Controller) status(ctx context.Context, actorID, taskID string) (model.
 		return model.TaskStatus{}, nil, err
 	}
 	status := statusOf(rec)
+	if rec.RuleID != "" {
+		// The rule name is shown only to readers who may see the rule.
+		if rule, err := c.visibleRule(ctx, actorID, rec.RuleID); err == nil {
+			status.SourceLabel = truncateRunes(strings.TrimSpace(rule.Name), 64)
+		}
+	}
 	if c.isEphemeralPending(taskID) {
 		status.Ephemeral = true
 	}

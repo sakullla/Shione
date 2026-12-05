@@ -60,6 +60,25 @@ function taskName(t0) {
     ? itemLabel(items[0])
     : t("{0}等 {1} 项检测", itemLabel(items[0]), items.length);
 }
+// taskSource names where a task's nodes came from (saved rule, subscription,
+// pasted links or an uploaded file). The server never sends the
+// subscription address itself, only its kind and a safe label.
+const sourceKinds = {
+  subscription_url: "订阅链接",
+  share_links: "节点分享链接",
+  native_yaml: "YAML 配置",
+  clash_meta: "Clash 配置",
+  base64_file: "Base64 节点列表",
+  auto: "粘贴或上传的内容",
+};
+function taskSource(t0) {
+  const kind = t0?.source_kind || "";
+  const label = String(t0?.source_label || "").trim();
+  if (!kind) return "";
+  if (kind === "rule") return label ? t("规则「{0}」", label) : t("已保存的规则");
+  const name = sourceKinds[kind] ? t(sourceKinds[kind]) : kind;
+  return label ? name + " · " + label : name;
+}
 function historyRows(
   data,
   { onDelete, selectable = false, selectedIds = null, onToggleSelect = null } = {},
@@ -1652,7 +1671,69 @@ export function measurementReason(m) {
   }
   return readableReason(m?.message);
 }
+// backendNotice is a caveat of one backend run in the reader's language.
+export function backendNotice(r, backendID) {
+  const o = r?.backend_states?.[backendID];
+  if (!o) return "";
+  return String((lang === "en" ? o.notice_en || o.notice : o.notice) || "").trim();
+}
+// entranceNote explains why a node has no entry attribution, in the
+// reader's language.
+export function entranceNote(r, nodeID) {
+  const zh = r?.node_entrance_notes?.[nodeID] || "";
+  const en = r?.node_entrance_notes_en?.[nodeID] || "";
+  return String((lang === "en" ? en || zh : zh) || "").trim();
+}
+// reportNotes lists the caveats of a report: backend notices and, grouped by
+// text, the nodes whose entry could not be attributed.
+function reportNotes(r) {
+  const rows = [];
+  for (const id of r?.backends || []) {
+    const text = backendNotice(r, id);
+    if (text)
+      rows.push(
+        el(
+          "li",
+          { class: "report-note backend-notice" },
+          el("strong", {}, backendLabel(r, id)),
+          el("span", {}, text),
+        ),
+      );
+  }
+  const byText = new Map();
+  for (const [idx, id] of (r?.node_order || []).entries()) {
+    const text = entranceNote(r, id);
+    if (!text) continue;
+    if (!byText.has(text)) byText.set(text, []);
+    byText.get(text).push(r.node_names?.[id] || t("节点 {0}", idx + 1));
+  }
+  for (const [text, names] of byText) {
+    const shown = names.slice(0, 5).join("、");
+    rows.push(
+      el(
+        "li",
+        { class: "report-note entrance-note" },
+        el("strong", {}, t("入口信息")),
+        el("span", {}, text),
+        el(
+          "small",
+          { class: "muted", title: names.join("、") },
+          names.length > 5 ? t("{0} 等 {1} 个节点", shown, names.length) : shown,
+        ),
+      ),
+    );
+  }
+  if (!rows.length) return null;
+  return panel(
+    null,
+    sectionHead([t("检测说明"), "info"]),
+    el("ul", { class: "report-notes" }, rows),
+  );
+}
 const unfinished = (m) => m.status === "waiting" || m.status === "canceled";
+// countsForRate tells whether a cell enters an availability denominator:
+// only finished, selected cells do.
+const countsForRate = (m) => m.status !== "unselected" && !unfinished(m);
 function observations(r) {
   const found = new Map(
     (r.measurements || []).map((m) => [
@@ -2293,6 +2374,11 @@ function measurements(
     pill.classList.add("is-selected");
     const { text: reason, raw } = measurementReason(m);
     const metaChips = [metricPill(m), badge(m.status)];
+    const entryNote = entranceNote(r, nr.id);
+    if (entryNote)
+      metaChips.push(el("span", { class: "chip warn entrance-note" }, t("入口：") + entryNote));
+    const runNotice = backendNotice(r, m.backend_id);
+    if (runNotice) metaChips.push(el("span", { class: "chip warn backend-notice" }, runNotice));
     if (isServiceMetric(m)) {
       metaChips.push(el("span", { class: "chip info" }, unlockLevelLabel(m)));
     }
@@ -2546,9 +2632,14 @@ function measurements(
     );
 
     // Compute availability across ALL filtered nodes (not just current page).
+    // Only finished cells count: waiting, canceled and unselected cells are
+    // neither available nor unavailable (R11).
     const okTotals = matrixCols.map(() => 0);
+    const doneTotals = matrixCols.map(() => 0);
     for (const nr of nodeRows) {
       nr.cells.forEach((m, ci) => {
+        if (!countsForRate(m)) return;
+        doneTotals[ci]++;
         if (m.status === "success" || m.status === "partial") okTotals[ci]++;
       });
     }
@@ -2604,20 +2695,32 @@ function measurements(
         "td",
         { class: "col-node sticky-col" },
         nodeRows.length < nodesOrder.length ? t("筛选可用率") : t("整体可用率"),
+        doneTotals.some((d) => d < nodeRows.length) &&
+          el("small", { class: "rate-done muted" }, t("按已完成计")),
       ),
-      okTotals.map((ok) => {
-        const pct = nodeRows.length ? (100 * ok) / nodeRows.length : 0;
-        const toneCls = pct >= 80 ? "ok" : pct >= 50 ? "warn" : "bad";
+      okTotals.map((ok, ci) => {
+        const done = doneTotals[ci],
+          totalCells = nodeRows.length;
+        const pct = done ? (100 * ok) / done : 0;
+        const toneCls = !done ? "" : pct >= 80 ? "ok" : pct >= 50 ? "warn" : "bad";
         const bar = el("i");
         bar.style.width = pct.toFixed(1) + "%";
+        const doneLabel = t("已完成 {0} / {1}", done, totalCells);
         return el(
           "td",
-          { class: "col-metric nowrap", title: `${ok} / ${nodeRows.length}` },
+          {
+            class: "col-metric nowrap",
+            title: t("可用 {0} / 已完成 {1}", ok, done) + " · " + doneLabel,
+            "data-ok": ok,
+            "data-done": done,
+            "data-total": totalCells,
+          },
           el(
             "div",
             { class: "rate-cell " + toneCls },
-            el("strong", {}, pct.toFixed(1) + "%"),
+            el("strong", {}, done ? pct.toFixed(1) + "%" : "—"),
             el("span", { class: "rate-bar", "aria-hidden": "true" }, bar),
+            done < totalCells && el("small", { class: "rate-done muted" }, doneLabel),
           ),
         );
       }),
@@ -3698,6 +3801,42 @@ export async function detail(id, status, signal, number) {
       }
     });
     const stateBadge = el("span", { class: "progress-state" });
+    // Title area: what is tested, where the nodes came from, when it started
+    // and its state; the actions (cancel, later report/retest) sit beside it.
+    const headState = el("span", { class: "progress-meta-state" });
+    const headStart = el("span", { class: "progress-meta-start" });
+    const metaItem = (label, value) =>
+      el(
+        "span",
+        { class: "progress-meta-item" },
+        el("span", { class: "progress-meta-label" }, label + t("：")),
+        value,
+      );
+    const headActions = el("span", { class: "progress-head-actions", hidden: true });
+    const sourceText = taskSource(status);
+    const headMeta = el(
+      "span",
+      { class: "progress-meta" },
+      el("strong", { class: "progress-meta-name" }, taskName(status)),
+      sourceText && metaItem(t("来源"), el("span", { class: "progress-meta-source" }, sourceText)),
+      headStart,
+      metaItem(t("状态"), headState),
+    );
+    const paintHead = (current) => {
+      const started = current.progress?.started_at;
+      headStart.replaceChildren(
+        started
+          ? metaItem(t("开始时间"), shortDate(started))
+          : metaItem(
+              t("提交时间"),
+              shortDate(current.created_at || status.created_at) + " " + t("（尚未开始）"),
+            ),
+      );
+      if (headState.dataset.state !== current.state) {
+        headState.dataset.state = current.state;
+        headState.replaceChildren(badge(current.state));
+      }
+    };
     const big = el("strong", { class: "progress-percent" }, "—");
     const bigCaption = el("span", { class: "progress-caption muted" });
     const bar = el("progress", { class: "bar", "aria-label": t("检测进度") });
@@ -3785,6 +3924,7 @@ export async function detail(id, status, signal, number) {
       const finished = Math.min(finishedOf(p), p.total || 0);
       const overallPct = p.total ? Math.floor((100 * finished) / p.total) : 0;
       syncCancelBtn(current.state);
+      paintHead(current);
       if (stateBadge.dataset.state !== current.state) {
         stateBadge.dataset.state = current.state;
         stateBadge.replaceChildren(badge(current.state));
@@ -3896,21 +4036,21 @@ export async function detail(id, status, signal, number) {
           ),
         ),
         reason && note(reason, current.state === "canceled" ? "warn" : "bad"),
-        el(
-          "div",
-          { class: "actions" },
-          !ok &&
-            btn(
-              t("重新测试"),
-              async () => {
-                const next = await post(path + "/retest");
-                openBookmark("report", next.report_number);
-              },
-              "primary",
-              "refresh",
-            ),
-          viewBtn,
-        ),
+      );
+      // The finished task's actions replace the cancel button in the title.
+      headActions.hidden = false;
+      headActions.replaceChildren(
+        !ok &&
+          btn(
+            t("重新测试"),
+            async () => {
+              const next = await post(path + "/retest");
+              openBookmark("report", next.report_number);
+            },
+            "primary",
+            "refresh",
+          ),
+        viewBtn,
       );
       if (document.activeElement === document.body || !document.activeElement || cancelBtn.contains(document.activeElement))
         viewBtn.focus({ preventScroll: true });
@@ -3962,12 +4102,7 @@ export async function detail(id, status, signal, number) {
       { once: true },
     );
     return [
-      head(
-        t("任务进度"),
-        taskName(status) + " · " + shortDate(status.created_at),
-        back,
-        cancelBtn,
-      ),
+      head(t("任务进度"), headMeta, back, cancelBtn, headActions),
       panel(
         null,
         sectionHead([t("执行进度"), "activity"], null, stateBadge),
@@ -4015,7 +4150,11 @@ export async function detail(id, status, signal, number) {
       retestableFailed.add(nid);
     }
   }
-  const okCount = all.filter(
+  // The availability rate only counts finished cells: waiting (backend still
+  // running) and canceled cells are not in the denominator (R11).
+  const cellsAll = observations(result).filter((m) => m.status !== "unselected");
+  const cellsDone = cellsAll.filter((m) => !unfinished(m));
+  const okCount = cellsDone.filter(
     (m) => m.status === "success" || m.status === "partial",
   ).length;
   const single = keys.length === 1 && result.backends?.length === 1;
@@ -4706,8 +4845,8 @@ export async function detail(id, status, signal, number) {
       btn(t("立即销毁记录"), destroyRecord, "danger btn-sm", "trash"),
     );
   }
-  const rate = all.length ? Math.round((100 * okCount) / all.length) : 0;
-  const rateTone = !all.length
+  const rate = cellsDone.length ? Math.round((100 * okCount) / cellsDone.length) : 0;
+  const rateTone = !cellsDone.length
     ? ""
     : rate >= 80
       ? "ok"
@@ -4727,6 +4866,7 @@ export async function detail(id, status, signal, number) {
           const reason = run.failure
             ? readableReason(run.failure.message || run.failure.code).text
             : "";
+          const runNotice = backendNotice(result, run.backend_id);
           return [
             el("dt", {}, backendLabel(result, run.backend_id)),
             el(
@@ -4735,6 +4875,7 @@ export async function detail(id, status, signal, number) {
               badge(run.state),
               el("small", { class: "muted" }, t("第 {0} 次执行", run.attempt || 1)),
               reason && el("small", { class: "run-reason" }, reason),
+              runNotice && el("small", { class: "run-notice" }, runNotice),
             ),
           ];
         }),
@@ -4747,6 +4888,7 @@ export async function detail(id, status, signal, number) {
     el(
       "dl",
       { class: "kv" },
+      taskSource(status) && [el("dt", {}, t("来源")), el("dd", {}, taskSource(status))],
       el("dt", {}, t("提交时间")),
       el("dd", {}, shortDate(result.created_at || status.created_at)),
       el("dt", {}, t("最近更新")),
@@ -4793,12 +4935,19 @@ export async function detail(id, status, signal, number) {
       stat(t("测试节点"), keys.length, null, { icon: "layers" }),
       stat(
         t("可用率"),
-        el("span", {}, rate, el("small", {}, "%")),
-        okCount + " / " + all.length,
+        cellsDone.length
+          ? el("span", {}, rate, el("small", {}, "%"))
+          : el("span", {}, "—"),
+        okCount +
+          " / " +
+          cellsDone.length +
+          (cellsDone.length < cellsAll.length
+            ? " · " + t("已完成 {0} / {1}", cellsDone.length, cellsAll.length)
+            : ""),
         {
           icon: "ok",
           tone: rateTone,
-          progress: all.length ? rate : undefined,
+          progress: cellsDone.length ? rate : undefined,
         },
       ),
       stat(t("含失败项的节点"), failed.size, null, {
@@ -4811,6 +4960,7 @@ export async function detail(id, status, signal, number) {
     ),
     status.failure &&
       note(t(status.failure.message || status.failure.code), "bad"),
+    reportNotes(result),
     el(
       "section",
       { class: "result-sheet", "aria-label": t("报告图") },

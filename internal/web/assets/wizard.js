@@ -329,19 +329,119 @@ function backendOption(b, checked, maxConc, name = "backends", { itemsAvailable 
   );
 }
 
-// Region shortcuts for the quick filter. Each region is a set of name
-// keywords; a tag adds them to the case-insensitive "include" keywords
-// (any of them matches), exactly like the server filter.
+// Region shortcuts for the quick filter. Each region is a set of name words
+// (matched anywhere, case-insensitive) and short codes matched only when no
+// Latin letter touches them, so "TW" does not hit "Network" nor "UK"
+// "Ukraine". A tag adds the region's expression as one alternative of the
+// include regular expression; the syntax is valid for both the browser and
+// the server (RE2), so the count here is what the server keeps.
 const REGION_TAGS = [
-  ["HK", "香港", ["香港", "HK", "Hong Kong", "HongKong", "🇭🇰"]],
-  ["JP", "日本", ["日本", "JP", "Japan", "东京", "大阪", "Tokyo", "Osaka", "🇯🇵"]],
-  ["SG", "新加坡", ["新加坡", "SG", "Singapore", "狮城", "🇸🇬"]],
-  ["TW", "台湾", ["台湾", "TW", "Taiwan", "台北", "🇹🇼"]],
-  ["US", "美国", ["美国", "USA", "United States", "America", "洛杉矶", "Los Angeles", "🇺🇸"]],
-  ["KR", "韩国", ["韩国", "KR", "Korea", "首尔", "Seoul", "🇰🇷"]],
-  ["GB", "英国", ["英国", "United Kingdom", "London", "伦敦", "🇬🇧"]],
-  ["DE", "德国", ["德国", "Germany", "Frankfurt", "法兰克福", "🇩🇪"]],
-];
+  ["HK", "香港", ["香港", "hong ?kong", "🇭🇰"], ["hk", "hkg"]],
+  ["JP", "日本", ["日本", "japan", "东京", "大阪", "tokyo", "osaka", "🇯🇵"], ["jp", "jpn"]],
+  ["SG", "新加坡", ["新加坡", "singapore", "狮城", "🇸🇬"], ["sg", "sgp"]],
+  ["TW", "台湾", ["台湾", "taiwan", "台北", "🇹🇼"], ["tw", "twn"]],
+  ["US", "美国", ["美国", "united ?states", "洛杉矶", "los ?angeles", "🇺🇸"], ["us", "usa"]],
+  ["KR", "韩国", ["韩国", "korea", "首尔", "seoul", "🇰🇷"], ["kr", "kor"]],
+  ["GB", "英国", ["英国", "united ?kingdom", "london", "伦敦", "🇬🇧"], ["uk", "gb"]],
+  ["DE", "德国", ["德国", "germany", "frankfurt", "法兰克福", "🇩🇪"], ["de"]],
+].map(([code, label, words, codes]) => {
+  const pattern =
+    "(?:" +
+    [...words, "(?:^|[^a-z])(?:" + codes.join("|") + ")(?:[^a-z]|$)"].join("|") +
+    ")";
+  return { code, label, pattern, re: new RegExp(pattern, "iu") };
+});
+
+// splitAlternatives splits a regular expression at its top-level "|".
+function splitAlternatives(body) {
+  const parts = [];
+  let depth = 0,
+    inClass = false,
+    from = 0;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c === "\\") {
+      i++;
+      continue;
+    }
+    if (inClass) {
+      if (c === "]") inClass = false;
+      continue;
+    }
+    if (c === "[") {
+      inClass = true;
+      if (body[i + 1] === "^") i++;
+      if (body[i + 1] === "]") i++;
+    } else if (c === "(") depth++;
+    else if (c === ")") depth = Math.max(0, depth - 1);
+    else if (c === "|" && depth === 0) {
+      parts.push(body.slice(from, i));
+      from = i + 1;
+    }
+  }
+  parts.push(body.slice(from));
+  return parts.filter((p) => p !== "");
+}
+
+// regionParts reads an include expression as its alternatives; region
+// shortcuts are recognized by their exact expression.
+export function regionParts(includeRegex) {
+  let s = String(includeRegex || "").trim();
+  const insensitive = s.startsWith("(?i)");
+  if (insensitive) s = s.slice(4);
+  return { insensitive, parts: s ? splitAlternatives(s) : [] };
+}
+
+// regionSelected tells whether the region's shortcut is in the expression.
+export function regionSelected(includeRegex, code) {
+  const region = REGION_TAGS.find((r) => r.code === code);
+  const { insensitive, parts } = regionParts(includeRegex);
+  return Boolean(region && insensitive && parts.includes(region.pattern));
+}
+
+// toggleRegionRegex adds or removes a region alternative. Other alternatives
+// typed by the user are kept (any alternative matches, like the include
+// keywords); the result is case-insensitive.
+export function toggleRegionRegex(includeRegex, code) {
+  const region = REGION_TAGS.find((r) => r.code === code);
+  if (!region) return includeRegex || "";
+  const on = regionSelected(includeRegex, code);
+  let { parts } = regionParts(includeRegex);
+  parts = on ? parts.filter((p) => p !== region.pattern) : [...parts, region.pattern];
+  return parts.length ? "(?i)" + parts.join("|") : "";
+}
+
+// re2Unsupported names a construct JavaScript accepts but the server's RE2
+// engine rejects: look-around, back-references and \u escapes.
+export function re2Unsupported(pattern) {
+  const s = String(pattern || "");
+  let inClass = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "\\") {
+      const n = s[i + 1] || "";
+      if (n === "u") return "escape";
+      if (!inClass && (/[1-9]/.test(n) || (n === "k" && s[i + 2] === "<"))) return "backref";
+      i++;
+      continue;
+    }
+    if (inClass) {
+      if (c === "]") inClass = false;
+      continue;
+    }
+    if (c === "[") {
+      inClass = true;
+      if (s[i + 1] === "^") i++;
+      if (s[i + 1] === "]") i++;
+      continue;
+    }
+    if (c === "(" && s[i + 1] === "?") {
+      const rest = s.slice(i + 2, i + 4);
+      if (rest[0] === "=" || rest[0] === "!" || rest === "<=" || rest === "<!") return "lookaround";
+    }
+  }
+  return "";
+}
 
 const normalizeProtocol = (raw) => {
   const p = String(raw || "").trim().toLowerCase();
@@ -386,12 +486,10 @@ export function filterMatches(filter, name, protocol) {
   return true;
 }
 
-// regionOf names the region shortcuts a node name matches.
+// regionsOf names the region shortcuts a node name matches.
 function regionsOf(name) {
-  const lower = String(name || "").toLowerCase();
-  return REGION_TAGS.filter(([, , words]) =>
-    words.some((w) => lower.includes(w.toLowerCase())),
-  ).map(([code]) => code);
+  const s = String(name || "");
+  return REGION_TAGS.filter((r) => r.re.test(s)).map((r) => r.code);
 }
 
 function itemCategoryKey(item) {
@@ -407,6 +505,13 @@ function sortLabel(sortBy) {
 function regexError(pattern, label) {
   const s = String(pattern || "").trim();
   if (!s) return "";
+  const unsupported = re2Unsupported(s);
+  if (unsupported === "lookaround")
+    return t("{0}正则表达式使用了服务端不支持的前瞻/后顾写法（如 (?=…)、(?!…)），请改写后重试。", label);
+  if (unsupported === "backref")
+    return t("{0}正则表达式使用了服务端不支持的反向引用（如 \\1），请改写后重试。", label);
+  if (unsupported === "escape")
+    return t("{0}正则表达式使用了服务端不支持的 \\u 转义，请直接输入对应字符。", label);
   try {
     filterRegex(s);
     return "";
@@ -1426,7 +1531,7 @@ export function launchWorkbench({
     role: "group",
     "aria-label": t("地区快捷筛选"),
   });
-  for (const [code, label, words] of REGION_TAGS) {
+  for (const { code, label } of REGION_TAGS) {
     const count = el("small", { class: "quick-tag-count" });
     const b = el(
       "button",
@@ -1435,12 +1540,12 @@ export function launchWorkbench({
         class: "quick-tag",
         "aria-pressed": "false",
         "data-region": code,
-        onclick: () => toggleRegion(words),
+        onclick: () => toggleRegion(code),
       },
       el("span", {}, t(label)),
       count,
     );
-    regionButtons.set(code, { b, count, words });
+    regionButtons.set(code, { b, count });
     regionTagsWrap.append(b);
   }
   const protoTagsWrap = el("div", {
@@ -1450,15 +1555,10 @@ export function launchWorkbench({
     hidden: true,
   });
   let protoTagsKey = "";
-  const hasWord = (list, w) =>
-    (list || []).some((x) => String(x).trim().toLowerCase() === w.toLowerCase());
-  function toggleRegion(words) {
-    const on = words.every((w) => hasWord(cfg.filter.include, w));
-    const include = (cfg.filter.include || []).filter(
-      (x) => !(on && words.some((w) => w.toLowerCase() === String(x).trim().toLowerCase())),
-    );
-    if (!on) for (const w of words) if (!hasWord(include, w)) include.push(w);
-    cfg.filter = { ...cfg.filter, include };
+  function toggleRegion(code) {
+    // The field is the source of truth (it may hold typed alternatives).
+    const current = storedRegex(includeRegexInput, "include");
+    cfg.filter = { ...cfg.filter, include_regex: toggleRegionRegex(current, code) };
     pushConfigToControls();
   }
   function toggleQuickProtocol(p) {
@@ -1487,7 +1587,7 @@ export function launchWorkbench({
     const q = quickState();
     const cands = q.cands;
     for (const [code, ref] of regionButtons) {
-      const on = ref.words.every((w) => hasWord(cfg.filter.include, w));
+      const on = regionSelected(cfg.filter.include_regex, code);
       const n = cands ? cands.filter((c) => regionsOf(c.name).includes(code)).length : null;
       ref.b.hidden = Boolean(cands) && !n && !on;
       ref.b.classList.toggle("is-selected", on);

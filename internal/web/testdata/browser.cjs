@@ -628,6 +628,8 @@ async function verifyQuickFilter(page) {
         "  - {name: \"日本 东京 02\", type: socks5, server: 127.0.0.1, port: 1}",
         "  - {name: \"JP Osaka 03\", type: socks5, server: 127.0.0.1, port: 1}",
         "  - {name: \"US 洛杉矶 04 过期\", type: socks5, server: 127.0.0.1, port: 1}",
+        "  - {name: \"HK05-IPLC\", type: socks5, server: 127.0.0.1, port: 1}",
+        "  - {name: \"Network Ukraine 06\", type: socks5, server: 127.0.0.1, port: 1}",
       ].join("\n"),
     );
   await hit.filter({ hasText: "载入节点后可实时查看命中数" }).waitFor();
@@ -636,8 +638,8 @@ async function verifyQuickFilter(page) {
   );
   await hit.getByRole("button", { name: "载入节点" }).click();
   const preview = await (await loaded).json();
-  assert.equal(preview.candidates.length, 4);
-  await hit.filter({ hasText: "命中 4 / 共 4 个节点" }).waitFor();
+  assert.equal(preview.candidates.length, 6);
+  await hit.filter({ hasText: "命中 6 / 共 6 个节点" }).waitFor();
   // Typing narrows the count without another request.
   let requests = 0;
   const count = (r) => {
@@ -646,19 +648,34 @@ async function verifyQuickFilter(page) {
   page.on("request", count);
   const include = page.getByLabel("包含（关键字或正则）");
   await include.fill("Hong Kong");
-  await hit.filter({ hasText: "命中 1 / 共 4 个节点" }).waitFor();
+  await hit.filter({ hasText: "命中 1 / 共 6 个节点" }).waitFor();
   await include.fill("");
-  await hit.filter({ hasText: "命中 4 / 共 4 个节点" }).waitFor();
-  // Region tags come from the node names and combine with the keywords.
+  await hit.filter({ hasText: "命中 6 / 共 6 个节点" }).waitFor();
+  // Region tags come from the node names. Short codes only match as a whole
+  // code: "HK05-IPLC" is Hong Kong, while "Network Ukraine" is neither
+  // Taiwan (TW), Korea (KR) nor the UK.
   const japan = root.locator(".quick-tag[data-region=JP]");
-  assert.equal((await japan.innerText()).replace(/\s+/g, " ").trim(), "日本 2");
-  assert.equal(await root.locator(".quick-tag[data-region=KR]").isVisible(), false);
+  const hongKong = root.locator(".quick-tag[data-region=HK]");
+  const tagText = async (tag) => (await tag.innerText()).replace(/\s+/g, " ").trim();
+  assert.equal(await tagText(japan), "日本 2");
+  assert.equal(await tagText(hongKong), "香港 2");
+  assert.equal(await tagText(root.locator(".quick-tag[data-region=US]")), "美国 1");
+  for (const code of ["KR", "TW", "GB", "SG", "DE"])
+    assert.equal(await root.locator(".quick-tag[data-region=" + code + "]").isVisible(), false, code);
   await japan.click();
   assert.equal(await japan.getAttribute("aria-pressed"), "true");
-  await hit.filter({ hasText: "命中 2 / 共 4 个节点" }).waitFor();
+  await hit.filter({ hasText: "命中 2 / 共 6 个节点" }).waitFor();
+  // The tag is written into the include expression; tags add up (any
+  // region matches) and click again to remove.
+  assert.match(await include.inputValue(), /日本/);
+  await hongKong.click();
+  await hit.filter({ hasText: "命中 4 / 共 6 个节点" }).waitFor();
+  await hongKong.click();
+  assert.equal(await hongKong.getAttribute("aria-pressed"), "false");
+  await hit.filter({ hasText: "命中 2 / 共 6 个节点" }).waitFor();
+  assert.doesNotMatch(await include.inputValue(), /香港/);
   await page.getByLabel("排除（关键字或正则）").fill("osaka");
-  await hit.filter({ hasText: "命中 1 / 共 4 个节点" }).waitFor();
-  await hit.getByText("命中 1 / 共 4 个节点").waitFor();
+  await hit.filter({ hasText: "命中 1 / 共 6 个节点" }).waitFor();
   await root.locator(".quick-hit-list summary").click();
   assert.deepEqual(
     (await root.locator(".quick-hit-list li > span:first-child").allInnerTexts()).map((x) => x.trim()),
@@ -666,15 +683,28 @@ async function verifyQuickFilter(page) {
   );
   // Nothing left: Start is disabled and says why.
   await include.fill("no-such-node");
-  await hit.filter({ hasText: "命中 0 / 共 4 个节点" }).waitFor();
+  await hit.filter({ hasText: "命中 0 / 共 6 个节点" }).waitFor();
+  assert.equal(await japan.getAttribute("aria-pressed"), "false");
   assert(await start.isDisabled());
   await root.locator(".launch-blockers").filter({ hasText: "筛选后没有命中节点" }).waitFor();
   // An invalid expression is reported in place.
   await include.fill("(");
   await root.locator(".launch-blockers").filter({ hasText: "正则表达式语法无效" }).waitFor();
   assert(await start.isDisabled());
+  // Expressions the browser accepts but the server's RE2 rejects are
+  // reported too, before anything is sent.
+  for (const [pattern, reason] of [
+    ["HK(?=0)", "前瞻/后顾"],
+    ["(?<!Net)work", "前瞻/后顾"],
+    ["(H)\\1", "反向引用"],
+  ]) {
+    await include.fill(pattern);
+    await root.locator(".launch-blockers").filter({ hasText: reason }).waitFor();
+    await hit.filter({ hasText: reason }).waitFor();
+    assert(await start.isDisabled());
+  }
   await root.getByRole("button", { name: "重置筛选" }).click();
-  await hit.filter({ hasText: "命中 4 / 共 4 个节点" }).waitFor();
+  await hit.filter({ hasText: "命中 6 / 共 6 个节点" }).waitFor();
   assert.equal(await japan.getAttribute("aria-pressed"), "false");
   assert(await start.isEnabled());
   page.off("request", count);
@@ -857,7 +887,7 @@ async function verifyBackendCap(page) {
 // offers "查看报告" once the task has ended.
 async function openReportWhenDone(page, { keyboard = false, timeout = 40000 } = {}) {
   const report = page.getByRole("heading", { name: "检测报告" });
-  const view = page.locator(".progress-done").getByRole("button", { name: "查看报告" });
+  const view = page.locator(".page-head .progress-head-actions").getByRole("button", { name: "查看报告" });
   await report.or(view).first().waitFor({ timeout });
   if (await report.isVisible()) return;
   if (keyboard) {
@@ -1649,6 +1679,8 @@ async function verifyReportHeadAndProgress(page, taskURL) {
       ...real,
       state: phase,
       failure: undefined,
+      source_kind: "rule",
+      source_label: "每日巡检",
       progress,
       backend_names: { ...(real.backend_names || {}), "z-remote-fixture": "未公布目录的远端" },
       backend_runs: runs,
@@ -1668,9 +1700,26 @@ async function verifyReportHeadAndProgress(page, taskURL) {
   await page.route(resultPattern, (route) =>
     phase === "done"
       ? route.continue()
-      : route.fulfill({
+      : phase === "notes"
+        ? route.fulfill({
+            json: {
+              ...realResult,
+              backends: [localID, "z-remote-fixture"],
+              backend_names: { ...(realResult.backend_names || {}), "z-remote-fixture": "未公布目录的远端" },
+              backend_states: {
+                [localID]: { state: "completed", notice: "该后端按自身 DNS 解析节点服务器", notice_en: "This backend resolved node servers with its own DNS" },
+                "z-remote-fixture": { state: "canceled" },
+              },
+              node_entrance_notes: { [realResult.node_order[0]]: "入口为域名且未选择入口解析" },
+              node_entrance_notes_en: { [realResult.node_order[0]]: "Domain entry without entry resolution" },
+            },
+          })
+        : route.fulfill({
           json: {
             ...realResult,
+            // A second node (no result yet from anyone) makes it a matrix.
+            node_order: [...realResult.node_order, "z-extra-node"],
+            node_names: { ...realResult.node_names, "z-extra-node": "补充节点 02" },
             state: "running",
             backends: [localID, "z-remote-fixture"],
             backend_names: { ...(realResult.backend_names || {}), "z-remote-fixture": "未公布目录的远端" },
@@ -1681,10 +1730,10 @@ async function verifyReportHeadAndProgress(page, taskURL) {
   const linkPattern = new RegExp("/v1/workspace/task/" + number + "$");
   const statusPattern = new RegExp("/v1/tasks/" + real.task_id + "$");
   await page.route(linkPattern, (route) =>
-    phase === "done" ? route.continue() : route.fulfill({ json: { ...link, resource: fake() } }),
+    phase === "done" || phase === "notes" ? route.continue() : route.fulfill({ json: { ...link, resource: fake() } }),
   );
   await page.route(statusPattern, (route) =>
-    phase === "done" ? route.continue() : route.fulfill({ json: fake() }),
+    phase === "done" || phase === "notes" ? route.continue() : route.fulfill({ json: fake() }),
   );
   await page.goto(taskURL);
   await page.getByRole("heading", { name: "任务进度" }).waitFor();
@@ -1695,6 +1744,14 @@ async function verifyReportHeadAndProgress(page, taskURL) {
   // Not started yet: the waiting explanation and a queued badge.
   await page.getByText("任务已提交，等待执行后端领取…").waitFor();
   await page.locator(".progress-state .badge").filter({ hasText: "排队中" }).waitFor();
+  // The title area names the task, its source, when it was submitted (not
+  // yet started) and its state, beside the cancel action.
+  const meta = page.locator(".page-head .progress-meta");
+  await meta.locator(".progress-meta-name").filter({ hasText: /\S/ }).waitFor();
+  assert.equal(await meta.locator(".progress-meta-source").innerText(), "规则「每日巡检」");
+  await meta.locator(".progress-meta-start").filter({ hasText: /^提交时间：.+（尚未开始）$/ }).waitFor();
+  await meta.locator(".progress-meta-state .badge").filter({ hasText: "排队中" }).waitFor();
+  await page.locator(".page-head .actions").getByRole("button", { name: "取消任务" }).waitFor();
   const stats = page.locator(".progress-stats");
   for (const label of ["检测项", "节点", "成功", "失败", "跳过", "已用时"])
     await stats.locator(".progress-stat > span", { hasText: new RegExp("^" + label + "$") }).waitFor();
@@ -1709,6 +1766,9 @@ async function verifyReportHeadAndProgress(page, taskURL) {
       .filter({ has: page.locator("span", { hasText: new RegExp("^" + label + "$") }) })
       .locator("strong");
   await page.locator(".progress-percent").filter({ hasText: "62%" }).waitFor();
+  // Once started the title shows the start time instead.
+  await meta.locator(".progress-meta-start").filter({ hasText: /^开始时间：/ }).waitFor();
+  assert.doesNotMatch(await meta.innerText(), /尚未开始/);
   // Items and nodes are labelled apart; the outcome counts are check items
   // and never exceed the item total.
   assert.equal(await cell("检测项").innerText(), "5 / 8");
@@ -1730,6 +1790,32 @@ async function verifyReportHeadAndProgress(page, taskURL) {
   await page.getByText("查看已出结果").click();
   const live = page.locator(".live-results");
   await live.locator(".val-pill.waiting").filter({ hasText: "等待中" }).first().waitFor();
+  // Availability counts finished cells only: the running backend's columns
+  // have no finished cell (no rate, labelled 0 / total) and every rate is
+  // ok / finished, never ok / all nodes.
+  const rates = await live.locator(".matrix-summary td.col-metric").evaluateAll((tds) =>
+    tds.map((td) => ({
+      ok: Number(td.dataset.ok),
+      done: Number(td.dataset.done),
+      total: Number(td.dataset.total),
+      value: td.querySelector("strong").textContent,
+      label: td.querySelector(".rate-done")?.textContent || "",
+      title: td.title,
+    })),
+  );
+  assert(rates.length >= 2, "matrix summary row present");
+  const waitingCols = rates.filter((r) => r.done === 0);
+  assert(waitingCols.length >= 1, "the running backend's columns have no finished cell");
+  for (const r of waitingCols) {
+    assert.equal(r.value, "—");
+    assert.equal(r.label, "已完成 0 / " + r.total);
+  }
+  for (const r of rates.filter((r) => r.done > 0)) {
+    assert(r.done <= r.total);
+    assert.equal(r.value, ((100 * r.ok) / r.done).toFixed(1) + "%");
+    assert.match(r.title, new RegExp("可用 " + r.ok + " / 已完成 " + r.done));
+  }
+  await live.locator(".matrix-summary .col-node .rate-done").filter({ hasText: "按已完成计" }).waitFor();
   assert(await page.getByText("任务已提交，等待执行后端领取…").isHidden());
   const first = await cell("已用时").innerText();
   assert.match(first, /^1:0\d$/);
@@ -1747,13 +1833,26 @@ async function verifyReportHeadAndProgress(page, taskURL) {
     });
   // The real task is finished: the next poll offers the report.
   phase = "done";
-  const viewReport = page.locator(".progress-done").getByRole("button", { name: "查看报告" });
+  const viewReport = page.locator(".page-head .progress-head-actions").getByRole("button", { name: "查看报告" });
   await viewReport.waitFor();
+  await page.locator(".progress-done:not([hidden])").waitFor();
   assert.equal(await page.getByRole("button", { name: "取消任务" }).isVisible(), false);
   await viewReport.click();
   await page.getByRole("heading", { name: "检测报告" }).waitFor();
   await page.locator("#crumb").filter({ hasText: new RegExp("^检测报告 #" + number + "$") }).waitFor();
   assert.match(await page.title(), /^检测报告 #/);
+  // The report shows backend notices and unattributed entries; canceled
+  // cells stay out of the availability rate, which says so.
+  phase = "notes";
+  await page.reload();
+  await page.getByRole("heading", { name: "检测报告" }).waitFor();
+  const notes = page.locator(".report-notes");
+  await notes.locator(".backend-notice").filter({ hasText: "该后端按自身 DNS 解析节点服务器" }).waitFor();
+  await notes.locator(".entrance-note").filter({ hasText: "入口为域名且未选择入口解析" }).waitFor();
+  assert.equal(await notes.locator(".entrance-note small").innerText(), realResult.node_names[realResult.node_order[0]]);
+  const rateStat = page.locator(".stats .stat").filter({ hasText: "可用率" });
+  const doneCells = realResult.node_order.length * (realResult.selected_items || []).length;
+  await rateStat.filter({ hasText: "已完成 " + doneCells + " / " + doneCells * 2 }).waitFor();
   await page.unroute(linkPattern);
   await page.unroute(statusPattern);
   await page.unroute(resultPattern);

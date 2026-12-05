@@ -246,12 +246,19 @@ type TaskStatus struct {
 	ReportNumber int64             `json:"report_number,omitempty"`
 	Backends     []string          `json:"backends,omitempty"`
 	ItemLabels   []string          `json:"item_labels,omitempty"`
-	GroupID      string            `json:"group_id,omitempty"`
-	ActorID      string            `json:"actor_id"`
-	CreatedAt    time.Time         `json:"created_at"`
-	TaskID       string            `json:"task_id"`
-	State        TaskState         `json:"state"`
-	Progress     Progress          `json:"progress"`
+	// SourceKind and SourceLabel say where the task's nodes came from
+	// without revealing the input itself: SourceKind is "rule" for a task
+	// submitted from a saved rule, otherwise the InputKind; SourceLabel is
+	// the rule name or the uploaded file name, when known and visible to the
+	// reader. Neither ever holds a subscription URL, host or token.
+	SourceKind  string    `json:"source_kind,omitempty"`
+	SourceLabel string    `json:"source_label,omitempty"`
+	GroupID     string    `json:"group_id,omitempty"`
+	ActorID     string    `json:"actor_id"`
+	CreatedAt   time.Time `json:"created_at"`
+	TaskID      string    `json:"task_id"`
+	State       TaskState `json:"state"`
+	Progress    Progress  `json:"progress"`
 	// BackendProgress splits Progress by backend ID, in the same units.
 	// Tasks aggregated before it existed have none.
 	BackendProgress map[string]BackendProgress `json:"backend_progress,omitempty"`
