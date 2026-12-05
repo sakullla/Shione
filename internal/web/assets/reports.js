@@ -43,7 +43,12 @@ import {
   limitsFromForm,
   copyText,
   check,
+  fieldError,
+  clearFieldErrors,
+  openModal,
+  split,
   t,
+  lang,
 } from "./ui.js";
 import { itemLabel } from "./i18n.js";
 import { launchWorkbench } from "./wizard.js";
@@ -55,13 +60,18 @@ function taskName(t0) {
     ? itemLabel(items[0])
     : t("{0}等 {1} 项检测", itemLabel(items[0]), items.length);
 }
-function historyRows(data, { onDelete } = {}) {
+function historyRows(
+  data,
+  { onDelete, selectable = false, selectedIds = null, onToggleSelect = null } = {},
+) {
   return el(
     "div",
     { class: "task-list" },
     data.map((task) => {
-      const nodes = task.progress?.nodes_total;
-      const canDel = onDelete && terminal(task.state);
+      const p = task.progress || {};
+      const nodes = p.nodes_total;
+      const isDone = terminal(task.state);
+      const canDel = onDelete && isDone;
       const delLabel = t("删除「{0}」", taskName(task));
       const delBtn =
         canDel &&
@@ -80,9 +90,39 @@ function historyRows(data, { onDelete } = {}) {
           },
           icon("trash"),
         );
+      const checkBox =
+        selectable &&
+        el(
+          "label",
+          {
+            class: "batch-check",
+            onclick: (e) => e.stopPropagation(),
+          },
+          el("input", {
+            type: "checkbox",
+            checked: Boolean(isDone && selectedIds?.has(task.task_id)),
+            disabled: !isDone,
+            "aria-label": t("选择「{0}」", taskName(task)),
+            onchange: (e) => {
+              e.stopPropagation();
+              onToggleSelect?.(task.task_id, e.currentTarget.checked);
+            },
+          }),
+        );
+      const breakdown =
+        p.total > 0 && (p.done > 0 || p.failed > 0 || p.skipped > 0)
+          ? el(
+              "span",
+              { class: "task-breakdown" },
+              p.done > 0 && el("span", { class: "ok" }, t("通过 {0}", p.done)),
+              p.failed > 0 && el("span", { class: "bad" }, t("失败 {0}", p.failed)),
+              p.skipped > 0 && el("span", { class: "muted" }, t("跳过 {0}", p.skipped)),
+            )
+          : null;
       return el(
         "div",
         { class: "task-row-wrap" },
+        checkBox,
         el(
           "a",
           { class: "task-row", href: "?report=" + task.report_number },
@@ -101,6 +141,7 @@ function historyRows(data, { onDelete } = {}) {
                 .filter(Boolean)
                 .join(" · "),
             ),
+            breakdown,
           ),
           badge(task.state),
           el("span", { class: "task-count" }, progress(task)),
@@ -124,7 +165,7 @@ function progress(task) {
 export async function history(signal) {
   const { tasks } = await api("/v1/tasks" + groupQuery(), { signal });
   let rows = tasks || [];
-  const hasFinished = rows.some((x) => terminal(x.state));
+  const selectedIds = new Set();
   const retentionNote =
     state.system && !state.group
       ? el(
@@ -134,30 +175,32 @@ export async function history(signal) {
           retentionLabel(state.system.retention_days),
         )
       : null;
-  const clearBtn =
-    hasFinished &&
-    btn(
-      t("清空历史"),
-      async () => {
-        if (
-          !(await confirmDialog({
-            title: t("清空已完成的历史记录"),
-            message: t(
-              "将永久删除「{0}」中全部已完成的测试记录（月度用量统计会保留），确认继续？",
-              groupLabel(state.group),
-            ),
-            confirmText: t("确认清空"),
-            danger: true,
-          }))
-        )
-          return;
-        const res = await post("/v1/tasks/clear" + groupQuery());
-        show(t("已清理 {0} 条历史记录。", res.deleted || 0));
-        reload();
-      },
-      "ghost",
-      "trash",
-    );
+  const clearBtn = btn(
+    t("清空历史"),
+    async () => {
+      if (
+        !(await confirmDialog({
+          title: t("清空已完成的历史记录"),
+          message: t(
+            "将永久删除「{0}」中全部已完成的测试记录（月度用量统计会保留），确认继续？",
+            groupLabel(state.group),
+          ),
+          confirmText: t("确认清空"),
+          danger: true,
+        }))
+      )
+        return;
+      const res = await post("/v1/tasks/clear" + groupQuery());
+      show(t("已清理 {0} 条历史记录。", res.deleted || 0));
+      reload();
+    },
+    "ghost",
+    "trash",
+  );
+  const syncClearBtn = () => {
+    clearBtn.hidden = !rows.some((x) => terminal(x.state));
+  };
+  syncClearBtn();
   const heading = head(
     t("任务历史"),
     [icon("layers"), groupLabel(state.group), retentionNote].filter(Boolean),
@@ -179,6 +222,7 @@ export async function history(signal) {
     placeholder: t("名称、项目或日期"),
   });
   let activeState = "";
+  let visibleSlice = [];
   const pillBar = el("div", {
     class: "filter-pills",
     role: "group",
@@ -222,6 +266,91 @@ export async function history(signal) {
         ),
     );
   }
+  const batchCount = el("span", { class: "batch-bar-count" });
+  const batchBar = el(
+    "div",
+    { class: "batch-bar", hidden: true },
+    batchCount,
+    el(
+      "div",
+      { class: "actions" },
+      btn(
+        t("全选当前页"),
+        () => {
+          for (const task of visibleSlice) {
+            if (terminal(task.state)) selectedIds.add(task.task_id);
+          }
+          syncBatchBar();
+          draw();
+        },
+        "ghost btn-sm",
+      ),
+      btn(
+        t("取消选择"),
+        () => {
+          selectedIds.clear();
+          syncBatchBar();
+          draw();
+        },
+        "ghost btn-sm",
+      ),
+      btn(
+        t("批量删除"),
+        async () => {
+          const ids = [...selectedIds];
+          if (!ids.length) return;
+          if (
+            !(await confirmDialog({
+              title: t("批量删除测试记录"),
+              message: t(
+                "确定永久删除已选的 {0} 条已完成记录？月度用量统计会保留。",
+                ids.length,
+              ),
+              confirmText: t("确认删除"),
+              danger: true,
+            }))
+          )
+            return;
+          const res = await post("/v1/tasks/batch-delete", { task_ids: ids });
+          const skippedSet = new Set(res.skipped || []);
+          const deletedSet = new Set(ids.filter((id) => !skippedSet.has(id)));
+          rows = rows.filter((x) => !deletedSet.has(x.task_id));
+          selectedIds.clear();
+          const deletedCount = res.deleted ?? deletedSet.size;
+          if (skippedSet.size > 0) {
+            show(
+              t("已删除 {0} 条记录，跳过 {1} 条不可删除项。", deletedCount, skippedSet.size),
+            );
+          } else {
+            show(t("已删除 {0} 条历史记录。", deletedCount));
+          }
+          if (!rows.length) {
+            reload();
+            return;
+          }
+          syncClearBtn();
+          syncBatchBar();
+          renderPills();
+          draw();
+        },
+        "danger btn-sm",
+        "trash",
+      ),
+    ),
+  );
+  function pruneSelection() {
+    const valid = new Set(
+      rows.filter((x) => terminal(x.state)).map((x) => x.task_id),
+    );
+    for (const id of [...selectedIds]) {
+      if (!valid.has(id)) selectedIds.delete(id);
+    }
+  }
+  function syncBatchBar() {
+    pruneSelection();
+    batchBar.hidden = selectedIds.size === 0;
+    batchCount.textContent = t("已选 {0} 条记录", selectedIds.size);
+  }
   const list = el("div", {});
   const total = el("span", { class: "result-count", "aria-live": "polite" });
   let limit = 20;
@@ -257,10 +386,13 @@ export async function history(signal) {
     await del("/v1/tasks/" + enc(task.task_id));
     show(t("测试记录已删除。"));
     rows = rows.filter((x) => x.task_id !== task.task_id);
+    selectedIds.delete(task.task_id);
     if (!rows.length) {
       reload();
       return;
     }
+    syncClearBtn();
+    syncBatchBar();
     renderPills();
     draw();
   }
@@ -274,13 +406,23 @@ export async function history(signal) {
             : x.state === activeState)) &&
         (!term || taskSearchText(x).includes(term)),
     );
+    visibleSlice = hits.slice(0, limit);
     total.textContent =
       hits.length === rows.length
         ? t("共 {0} 项", rows.length)
         : t("{0} / {1} 项", hits.length, rows.length);
     list.replaceChildren(
       hits.length
-        ? historyRows(hits.slice(0, limit), { onDelete: handleDelete })
+        ? historyRows(visibleSlice, {
+            onDelete: handleDelete,
+            selectable: rows.some((x) => terminal(x.state)),
+            selectedIds,
+            onToggleSelect: (taskId, checked) => {
+              if (checked) selectedIds.add(taskId);
+              else selectedIds.delete(taskId);
+              syncBatchBar();
+            },
+          })
         : empty(
             t("没有符合条件的测试。"),
             btn(t("清除筛选"), () => {
@@ -309,12 +451,38 @@ export async function history(signal) {
     draw();
   }
   query.addEventListener("input", reset);
+  const onSlash = (e) => {
+    if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (document.querySelector(".modal-backdrop, .lightbox-backdrop")) return;
+    const activeEl = document.activeElement;
+    if (
+      activeEl &&
+      (["INPUT", "TEXTAREA", "SELECT"].includes(activeEl.tagName) ||
+        activeEl.isContentEditable)
+    )
+      return;
+    if (!query.isConnected) return;
+    e.preventDefault();
+    query.focus();
+    query.select();
+  };
+  document.addEventListener("keydown", onSlash);
+  signal.addEventListener("abort", () => document.removeEventListener("keydown", onSlash), {
+    once: true,
+  });
   renderPills();
+  syncBatchBar();
   draw();
   if (rows.some((x) => !terminal(x.state))) {
-    let timer,
+    let timer = 0,
       last = rows.map((x) => x.task_id + x.state + progress(x)).join();
+    const schedule = (ms) => {
+      clearTimeout(timer);
+      if (signal.aborted || document.hidden) return;
+      timer = setTimeout(tick, ms);
+    };
     const tick = async () => {
+      if (signal.aborted || document.hidden) return;
       try {
         const fresh =
           (await api("/v1/tasks" + groupQuery(), { signal })).tasks || [];
@@ -323,17 +491,30 @@ export async function history(signal) {
         if (key !== last) {
           last = key;
           rows = fresh;
+          syncClearBtn();
+          syncBatchBar();
           renderPills();
           draw();
         }
-        if (fresh.some((x) => !terminal(x.state)))
-          timer = setTimeout(tick, 4000);
+        if (fresh.some((x) => !terminal(x.state))) schedule(4000);
       } catch {
-        if (!signal.aborted) timer = setTimeout(tick, 8000);
+        if (!signal.aborted) schedule(8000);
       }
     };
-    timer = setTimeout(tick, 4000);
-    signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+    const onVis = () => {
+      if (document.hidden) clearTimeout(timer);
+      else if (rows.some((x) => !terminal(x.state))) tick();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    schedule(4000);
+    signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        document.removeEventListener("visibilitychange", onVis);
+      },
+      { once: true },
+    );
   }
   return [
     heading,
@@ -345,6 +526,7 @@ export async function history(signal) {
         field(t("搜索任务"), query),
         pillBar,
       ),
+      batchBar,
       total,
       list,
     ),
@@ -391,9 +573,19 @@ export async function home(signal, { canSave = true } = {}) {
   );
   // Keep the recent list current while tasks run, without re-rendering the page.
   if (rows.some((x) => !terminal(x.state))) {
-    let timer,
-      last = "";
+    let timer = 0,
+      hasActive = true,
+      last = rows
+        .slice(0, 6)
+        .map((x) => x.task_id + x.state + progress(x))
+        .join();
+    const schedule = (ms) => {
+      clearTimeout(timer);
+      if (signal.aborted || document.hidden) return;
+      timer = setTimeout(tick, ms);
+    };
     const tick = async () => {
+      if (signal.aborted || document.hidden) return;
       try {
         const fresh =
           (await api("/v1/tasks" + groupQuery(), { signal })).tasks || [];
@@ -402,17 +594,37 @@ export async function home(signal, { canSave = true } = {}) {
         const key = top.map((x) => x.task_id + x.state + progress(x)).join();
         if (key !== last) {
           last = key;
-          recent.replaceChildren(historyRows(top));
+          recent.replaceChildren(
+            top.length
+              ? historyRows(top)
+              : el(
+                  "p",
+                  { class: "muted recent-empty" },
+                  t("完成第一次检测后，任务会显示在这里。"),
+                ),
+          );
           activeValue.textContent = active(fresh);
         }
-        if (fresh.some((x) => !terminal(x.state)))
-          timer = setTimeout(tick, 4000);
+        hasActive = fresh.some((x) => !terminal(x.state));
+        if (hasActive) schedule(4000);
       } catch {
-        if (!signal.aborted) timer = setTimeout(tick, 8000);
+        if (!signal.aborted) schedule(8000);
       }
     };
-    timer = setTimeout(tick, 4000);
-    signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+    const onVis = () => {
+      if (document.hidden) clearTimeout(timer);
+      else if (hasActive) tick();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    schedule(4000);
+    signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        document.removeEventListener("visibilitychange", onVis);
+      },
+      { once: true },
+    );
   }
   const quickInput = input("quick-source", "text", "", {
     placeholder: t("粘贴订阅链接或分享链接，一键开始检测…"),
@@ -708,32 +920,34 @@ export async function usagePage(signal) {
   const backendEditor = el("div", { class: "quota-editor flow", hidden: true });
   const editBackend = (b) => {
     const name = b.name || b.id;
-    const write = (key) => async (d) => {
-      await put("/v1/admin/quota", {
-        scope: key,
-        backend_id: b.id,
-        limits: limitsFromForm(d),
-      });
-      saved(false);
-    };
     openEditor(
       backendEditor,
-      el(
-        "h3",
-        { class: "sub-heading" },
-        t("「{0}」在后端「{1}」上的额度", spaceName, name),
-      ),
       form(
-        write(scope),
-        limitsFields(b.scope_limits),
-        editorActions(t("保存本空间额度"), backendEditor),
-      ),
-      el("h3", { class: "sub-heading" }, t("后端「{0}」的总量额度", name)),
-      note(t("后端总量限制所有空间在该后端上的当月合计用量。"), "plain"),
-      form(
-        write("*"),
-        limitsFields(b.total_limits),
-        editorActions(t("保存后端总量"), backendEditor),
+        async (d) => {
+          const scopeLimits = limitsFromForm(d, "scope_");
+          const totalLimits = limitsFromForm(d, "total_");
+          await put("/v1/admin/quota", {
+            scope,
+            backend_id: b.id,
+            limits: scopeLimits,
+          });
+          await put("/v1/admin/quota", {
+            scope: "*",
+            backend_id: b.id,
+            limits: totalLimits,
+          });
+          saved(false);
+        },
+        el(
+          "h3",
+          { class: "sub-heading" },
+          t("「{0}」在后端「{1}」上的额度", spaceName, name),
+        ),
+        limitsFields(b.scope_limits, { prefix: "scope_" }),
+        el("h3", { class: "sub-heading" }, t("后端「{0}」的总量额度", name)),
+        note(t("后端总量限制所有空间在该后端上的当月合计用量。"), "plain"),
+        limitsFields(b.total_limits, { prefix: "total_" }),
+        editorActions(t("保存后端额度"), backendEditor),
       ),
     );
   };
@@ -906,110 +1120,440 @@ export async function usagePage(signal) {
   ];
 }
 export async function rules(signal) {
-  const [{ rules }, prefsRes] = await Promise.all([
+  const [{ rules }, prefsRes, catalogRes] = await Promise.all([
     api("/v1/rules" + groupQuery(), { signal }),
     api("/v1/preferences", { signal }).catch(() => ({})),
+    api("/v1/catalog" + groupQuery(), { signal }).catch(() => ({})),
   ]);
+  const listData = rules || [];
+  const offeredItems = catalogRes?.items || [];
+  const allBackends = catalogRes?.backends || [];
+  const itemNameMap = new Map(
+    offeredItems.map((i) => [i.id, itemLabel(i.label || i.id)]),
+  );
+  const backendNameMap = new Map(
+    allBackends.map((b) => [b.id, b.name || b.id]),
+  );
   const effectiveDefaultID =
     prefsRes?.default_rule_id ||
-    (rules || []).find((r) => r.is_default)?.id ||
+    listData.find((r) => r.is_default)?.id ||
     "";
+
+  function ruleSummaryParts(r) {
+    const parts = [];
+    const itemNames = (r.items || []).map((id) => itemNameMap.get(id) || id);
+    if (itemNames.length) {
+      const preview = itemNames.slice(0, 4).join("、");
+      parts.push(
+        itemNames.length > 4
+          ? t("项目：{0} 等 {1} 项", preview, itemNames.length)
+          : t("项目：{0}", preview),
+      );
+    }
+    const bNames = (r.backends || []).map((id) => backendNameMap.get(id) || id);
+    if (bNames.length) parts.push(t("后端：{0}", bNames.join("、")));
+    const f = r.filter || {};
+    const fBits = [];
+    if (f.include?.length) fBits.push(t("含「{0}」", f.include.join("/")));
+    if (f.exclude?.length) fBits.push(t("排「{0}」", f.exclude.join("/")));
+    if (f.include_regex) fBits.push(t("含正则 {0}", f.include_regex));
+    if (f.exclude_regex) fBits.push(t("排正则 {0}", f.exclude_regex));
+    if (f.protocols?.length)
+      fBits.push(f.protocols.map((p) => String(p).toUpperCase()).join("/"));
+    if (fBits.length) parts.push(t("筛选：{0}", fBits.join(" · ")));
+    const p = r.params || {};
+    const pBits = [];
+    if (p.concurrency > 0) pBits.push(t("并发 {0}", p.concurrency));
+    if (p.download_seconds > 0) pBits.push(t("下载 {0}s", p.download_seconds));
+    if (p.upload_seconds > 0) pBits.push(t("上传 {0}s", p.upload_seconds));
+    if (p.timeout_seconds > 0) pBits.push(t("超时 {0}s", p.timeout_seconds));
+    if (r.per_node_limit) {
+      pBits.push(
+        t(
+          "单节点 {0}/{1}",
+          bytes(r.per_node_limit.download_bytes),
+          bytes(r.per_node_limit.upload_bytes),
+        ),
+      );
+    }
+    if (pBits.length) parts.push(pBits.join(" · "));
+    return parts;
+  }
+
+  function openRuleEditModal(r) {
+    const isDef = Boolean(effectiveDefaultID && r.id === effectiveDefaultID);
+    const nameEl = input("name", "text", r.name || "", { required: true });
+    const descEl = input("description", "text", r.description || "", {
+      placeholder: t("可选：方案用途说明"),
+    });
+    const defBox = check("is_default", t("设为默认测试方案"), isDef);
+    const includeEl = input("include", "text", (r.filter?.include || []).join(", "), {
+      placeholder: t("关键词，逗号分隔"),
+    });
+    const excludeEl = input("exclude", "text", (r.filter?.exclude || []).join(", "), {
+      placeholder: t("关键词，逗号分隔"),
+    });
+    const incRegexEl = input("include_regex", "text", r.filter?.include_regex || "", {
+      class: "code",
+    });
+    const excRegexEl = input("exclude_regex", "text", r.filter?.exclude_regex || "", {
+      class: "code",
+    });
+    const protosEl = input("protocols", "text", (r.filter?.protocols || []).join(", "), {
+      placeholder: "vmess, vless, trojan, hy2",
+    });
+    const concEl = input("concurrency", "number", r.params?.concurrency || "", {
+      min: 1,
+      step: 1,
+    });
+    const dlSecEl = input("download_seconds", "number", r.params?.download_seconds || "", {
+      min: 1,
+      step: 1,
+      placeholder: "15",
+    });
+    const ulSecEl = input("upload_seconds", "number", r.params?.upload_seconds || "", {
+      min: 1,
+      step: 1,
+      placeholder: "15",
+    });
+    const timeoutEl = input("timeout_seconds", "number", r.params?.timeout_seconds || "", {
+      min: 5,
+      max: 300,
+      step: 1,
+      placeholder: "60",
+    });
+    const sortEl = select(
+      "sort_by",
+      [
+        ["original", t("原提交顺序")],
+        ["name", t("节点名称")],
+        ["latency_asc", t("延迟升序")],
+        ["download_desc", t("下载降序")],
+        ["upload_desc", t("上传降序")],
+        ["unlocks_desc", t("解锁数降序")],
+      ],
+      r.sort_by || r.params?.sort_by || "original",
+    );
+    const selectedItems = new Set(r.items || []);
+    const itemPool = offeredItems.length
+      ? offeredItems.filter((i) => i.enabled || selectedItems.has(i.id))
+      : [...selectedItems].map((id) => ({ id, label: id }));
+    const selectedBackends = new Set(r.backends || []);
+    const backendPool = allBackends.length
+      ? allBackends
+      : [...selectedBackends].map((id) => ({ id, name: id }));
+
+    let modalHandle;
+    const editForm = form(
+      async (d) => {
+        clearFieldErrors(editForm);
+        const title = nameEl.value.trim();
+        if (!title) {
+          fieldError(nameEl, t("请填写规则名称。"));
+          nameEl.focus();
+          return;
+        }
+        for (const [box, label] of [
+          [incRegexEl, t("包含")],
+          [excRegexEl, t("排除")],
+        ]) {
+          const pat = box.value.trim();
+          if (pat) {
+            try {
+              new RegExp(pat);
+            } catch {
+              fieldError(box, t("{0}正则表达式语法无效，请检查后重试。", label));
+              box.focus();
+              return;
+            }
+          }
+        }
+        const items = d.getAll("items").map(String);
+        const backends = d.getAll("backends").map(String);
+        if (!items.length) throw Error(t("请至少选择一个检测项目。"));
+        if (!backends.length) throw Error(t("请至少选择一个执行后端。"));
+        const wantDefault = d.get("is_default") === "1";
+        const payload = {
+          name: title,
+          description: descEl.value.trim(),
+          is_default: wantDefault,
+          sort_by: sortEl.value || "original",
+          group_id: r.group_id || "",
+          items,
+          backends,
+          filter: {
+            include: split(includeEl.value),
+            exclude: split(excludeEl.value),
+            include_regex: incRegexEl.value.trim(),
+            exclude_regex: excRegexEl.value.trim(),
+            protocols: split(protosEl.value).map((p) => p.toLowerCase()),
+          },
+          params: {
+            ...(r.params || {}),
+            concurrency: Math.max(0, Number(concEl.value || 0)),
+            download_seconds: Math.max(0, Number(dlSecEl.value || 0)),
+            upload_seconds: Math.max(0, Number(ulSecEl.value || 0)),
+            timeout_seconds: Math.max(0, Number(timeoutEl.value || 0)),
+            sort_by: sortEl.value || "original",
+          },
+          ...(r.per_node_limit ? { per_node_limit: r.per_node_limit } : {}),
+        };
+        const updated = await put("/v1/rules/" + enc(r.id), payload);
+        if (wantDefault) {
+          await put("/v1/preferences", {
+            ...(prefsRes || {}),
+            default_rule_id: updated.id || r.id,
+          });
+        } else if (isDef) {
+          await put("/v1/preferences", {
+            ...(prefsRes || {}),
+            default_rule_id: "",
+          });
+        }
+        delete editForm.dataset.dirty;
+        await modalHandle.close(true);
+        show(t("规则已更新。"));
+        reload();
+      },
+      el(
+        "div",
+        { class: "field-grid" },
+        field(t("规则名称"), nameEl),
+        field(t("方案说明（可选）"), descEl),
+      ),
+      defBox,
+      el(
+        "div",
+        { class: "flow" },
+        el("strong", {}, t("检测项目")),
+        el(
+          "div",
+          { class: "check-list" },
+          itemPool.map((item) =>
+            check(
+              "items",
+              itemLabel(item.label) || item.id,
+              selectedItems.has(item.id),
+              item.id,
+            ),
+          ),
+        ),
+      ),
+      el(
+        "div",
+        { class: "flow" },
+        el("strong", {}, t("执行后端")),
+        el(
+          "div",
+          { class: "check-list" },
+          backendPool.map((b) =>
+            check(
+              "backends",
+              b.name || b.id,
+              selectedBackends.has(b.id),
+              b.id,
+            ),
+          ),
+        ),
+      ),
+      el(
+        "div",
+        { class: "field-grid" },
+        field(t("名称包含"), includeEl),
+        field(t("名称排除"), excludeEl),
+        field(t("包含正则（可选）"), incRegexEl),
+        field(t("排除正则（可选）"), excRegexEl),
+        field(t("协议筛选"), protosEl),
+        field(t("报告默认排序"), sortEl),
+        field(t("并发节点数"), concEl),
+        field(t("总超时（秒）"), timeoutEl),
+        field(t("下载时长（秒）"), dlSecEl),
+        field(t("上传时长（秒）"), ulSecEl),
+      ),
+      el(
+        "div",
+        { class: "actions" },
+        submit(t("保存规则"), "primary", "save"),
+        btn(t("取消"), () => modalHandle.requestClose("cancel"), "ghost"),
+      ),
+    );
+    editForm.noValidate = true;
+    modalHandle = openModal({
+      title: t("编辑规则 · {0}", r.name),
+      icon: "rules",
+      size: "lg",
+      body: editForm,
+      initialFocus: nameEl,
+    });
+  }
+
+  const heading = head(
+    t("常用规则"),
+    [icon("layers"), groupLabel(state.group)],
+    link(t("新建方案"), "new", "primary", "plus"),
+  );
+  if (!listData.length) {
+    return [
+      heading,
+      panel(
+        null,
+        empty(
+          t("在测试页的「自定义条件」中可把常用配置存为快捷方案。"),
+          link(t("去新建测试"), "new", "primary"),
+        ),
+      ),
+    ];
+  }
+
+  const searchInput = input("rules-search", "search", "", {
+    placeholder: t("搜索规则名称、说明、项目或筛选条件"),
+  });
+  const countEl = el("span", { class: "result-count", "aria-live": "polite" });
+  const listHost = el("div", {});
+
+  function drawRules() {
+    const term = searchInput.value.trim().toLocaleLowerCase();
+    const hits = listData.filter((r) => {
+      if (!term) return true;
+      const hay = [
+        r.name || "",
+        r.description || "",
+        ...ruleSummaryParts(r),
+        ...(r.items || []),
+      ]
+        .join(" ")
+        .toLocaleLowerCase();
+      return hay.includes(term);
+    });
+    countEl.textContent =
+      hits.length === listData.length
+        ? t("共 {0} 条规则", listData.length)
+        : t("{0} / {1} 条规则", hits.length, listData.length);
+    if (!hits.length) {
+      listHost.replaceChildren(
+        empty(
+          t("没有符合条件的规则。"),
+          btn(t("清除筛选"), () => {
+            searchInput.value = "";
+            drawRules();
+            searchInput.focus();
+          }),
+        ),
+      );
+      return;
+    }
+    listHost.replaceChildren(
+      el(
+        "div",
+        { class: "list" },
+        hits.map((r) => {
+          const isDef = Boolean(effectiveDefaultID && r.id === effectiveDefaultID);
+          const summaryParts = ruleSummaryParts(r);
+          const canManage =
+            state.account?.role === "admin" ||
+            r.owner_id === state.account?.id ||
+            Boolean(r.group_id);
+          return listRow(
+            {
+              icon: isDef ? "star" : "rules",
+              tone: isDef ? "info" : "",
+              text: [
+                r.name,
+                isDef && [" ", el("span", { class: "chip ok" }, t("默认方案"))],
+              ],
+            },
+            el(
+              "div",
+              { class: "flow" },
+              r.description && el("span", { class: "muted" }, r.description),
+              el(
+                "span",
+                { class: "chips" },
+                ...summaryParts.map((part) => el("span", { class: "chip" }, part)),
+              ),
+            ),
+            isDef
+              ? btn(
+                  t("取消默认"),
+                  async () => {
+                    if (r.is_default && canManage) {
+                      await put("/v1/rules/" + enc(r.id), {
+                        ...r,
+                        is_default: false,
+                      }).catch(() => {});
+                    }
+                    await put("/v1/preferences", {
+                      ...(prefsRes || {}),
+                      default_rule_id: "",
+                    });
+                    show(t("已取消默认测试方案。"));
+                    reload();
+                  },
+                  "ghost btn-sm",
+                  "close",
+                )
+              : btn(
+                  t("设为默认"),
+                  async () => {
+                    await put("/v1/preferences", {
+                      ...(prefsRes || {}),
+                      default_rule_id: r.id,
+                    });
+                    show(t("已将「{0}」设为默认方案。", r.name));
+                    reload();
+                  },
+                  "ghost btn-sm",
+                  "star",
+                ),
+            canManage &&
+              btn(
+                t("编辑"),
+                () => openRuleEditModal(r),
+                "ghost btn-sm",
+                "edit",
+              ),
+            el(
+              "a",
+              { class: "secondary btn-sm", href: "?rule=" + r.number },
+              icon("play"),
+              t("使用规则"),
+            ),
+            (state.account?.role === "admin" ||
+              r.owner_id === state.account?.id) &&
+              btn(
+                t("删除"),
+                async () => {
+                  if (
+                    !(await confirmDialog({
+                      title: t("删除常用规则"),
+                      message: t("确定删除规则「{0}」？此操作不可撤销。", r.name),
+                      confirmText: t("确认删除"),
+                      danger: true,
+                    }))
+                  )
+                    return;
+                  await del("/v1/rules/" + enc(r.id));
+                  show(t("规则已删除。"));
+                  reload();
+                },
+                "ghost btn-sm",
+                "trash",
+              ),
+          );
+        }),
+      ),
+    );
+  }
+  searchInput.addEventListener("input", drawRules);
+  drawRules();
+
   return [
-    head(
-      t("常用规则"),
-      [icon("layers"), groupLabel(state.group)],
-      link(t("新建方案"), "new", "primary", "plus"),
-    ),
+    heading,
     panel(
       null,
-      rules?.length
-        ? el(
-            "div",
-            { class: "list" },
-            rules.map((r) => {
-              const isDef = Boolean(effectiveDefaultID && r.id === effectiveDefaultID);
-              const filterCount =
-                (r.filter?.include?.length || 0) +
-                (r.filter?.exclude?.length || 0) +
-                (r.filter?.include_regex ? 1 : 0) +
-                (r.filter?.exclude_regex ? 1 : 0) +
-                (r.filter?.protocols?.length || 0);
-              return listRow(
-                {
-                  icon: isDef ? "star" : "rules",
-                  tone: isDef ? "info" : "",
-                  text: [
-                    r.name,
-                    isDef && [" ", el("span", { class: "chip ok" }, t("默认方案"))],
-                  ],
-                },
-                el(
-                  "span",
-                  { class: "chips" },
-                  r.description && el("span", { class: "muted" }, r.description),
-                  el(
-                    "span",
-                    { class: "chip" },
-                    t("{0} 项检测", r.items?.length || 0),
-                  ),
-                  el(
-                    "span",
-                    { class: "chip" },
-                    t("{0} 个后端", (r.backends || []).length),
-                  ),
-                  filterCount > 0 &&
-                    el("span", { class: "chip info" }, t("筛选 ×{0}", filterCount)),
-                  r.params?.concurrency > 0 &&
-                    el("span", { class: "chip" }, t("并发 {0}", r.params.concurrency)),
-                ),
-                !isDef &&
-                  btn(
-                    t("设为默认"),
-                    async () => {
-                      await put("/v1/preferences", {
-                        ...(prefsRes || {}),
-                        default_rule_id: r.id,
-                      });
-                      show(t("已将「{0}」设为默认方案。", r.name));
-                      reload();
-                    },
-                    "ghost btn-sm",
-                    "star",
-                  ),
-                el(
-                  "a",
-                  { class: "secondary btn-sm", href: "?rule=" + r.number },
-                  icon("play"),
-                  t("使用规则"),
-                ),
-                (state.account?.role === "admin" ||
-                  r.owner_id === state.account?.id) &&
-                  btn(
-                    t("删除"),
-                    async () => {
-                      if (
-                        !(await confirmDialog({
-                          title: t("删除常用规则"),
-                          message: t("确定删除规则「{0}」？此操作不可撤销。", r.name),
-                          confirmText: t("确认删除"),
-                          danger: true,
-                        }))
-                      )
-                        return;
-                      await del("/v1/rules/" + enc(r.id));
-                      show(t("规则已删除。"));
-                      reload();
-                    },
-                    "ghost btn-sm",
-                    "trash",
-                  ),
-              );
-            }),
-          )
-        : empty(
-            t("在测试页的「自定义条件」中可把常用配置存为快捷方案。"),
-            link(t("去新建测试"), "new", "primary"),
-          ),
+      el("div", { class: "history-bar" }, field(t("搜索规则"), searchInput)),
+      countEl,
+      listHost,
     ),
   ];
 }
@@ -1225,7 +1769,63 @@ function scrollHints(wrap) {
   requestAnimationFrame(sync);
   return box;
 }
-function measurements(r, { retest } = {}) {
+function csvCell(v) {
+  const s = String(v ?? "");
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+function triggerCSVDownload(csvText, name) {
+  const blob = new Blob(["\uFEFF" + csvText], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = el("a", { href: url, download: name, style: "display:none" });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+function listDetailCell(m) {
+  const chips = [];
+  if (isServiceMetric(m)) {
+    chips.push(el("span", { class: "chip info" }, unlockLevelLabel(m)));
+  }
+  if (m.service_region) {
+    chips.push(
+      el(
+        "span",
+        { class: "chip ok" },
+        ...withFlags(regionCodeToFlag(m.service_region)),
+      ),
+    );
+  }
+  if (m.site_region) {
+    chips.push(
+      el(
+        "span",
+        { class: "chip" },
+        t("站点："),
+        ...withFlags(regionCodeToFlag(m.site_region)),
+      ),
+    );
+  }
+  if (m.evidence) {
+    chips.push(el("span", { class: "chip" }, m.evidence));
+  }
+  if (m.failure_owner) {
+    chips.push(el("span", { class: "chip warn" }, m.failure_owner));
+  }
+  const reason = reasonCell(m);
+  if (!chips.length) return reason;
+  const hasReason = !reason.classList.contains("none");
+  return el(
+    "div",
+    { class: "flow" },
+    el("div", { class: "inspector-kv" }, ...chips),
+    hasReason && reason,
+  );
+}
+function measurements(
+  r,
+  { retest, retestFailed, exportRef = null, filename = "report", signal } = {},
+) {
   const all = observations(r),
     nodesOrder = r.node_order || [],
     selectedItems = r.selected_items || [],
@@ -1233,15 +1833,30 @@ function measurements(r, { retest } = {}) {
     multi = backends.length > 1,
     namesMap = labels(r),
     holder = el("div", {}),
-    inspector = el("div", { class: "matrix-inspector", hidden: true }),
     total = el("span", { class: "result-count", "aria-live": "polite" }),
     search = input("search", "search", "", { placeholder: t("按名称或协议搜索") });
+
+  const drawerTitle = el("strong", {});
+  const drawerActions = el("div", { class: "actions" });
+  const drawerBody = el("div", { class: "cell-drawer-body" });
+  const drawer = el(
+    "aside",
+    {
+      class: "cell-drawer",
+      role: "dialog",
+      "aria-modal": "false",
+      "aria-label": t("观测详情"),
+      hidden: true,
+    },
+    el("div", { class: "cell-drawer-head" }, drawerTitle, drawerActions),
+    drawerBody,
+  );
 
   const canMatrix = nodesOrder.length > 1 && selectedItems.length > 0;
   let viewMode = canMatrix ? "matrix" : "list";
   let matrixFilter = "all"; // all | ok | unlocked | fail
   let matrixSortCol = -1; // -1: original, -2: name, >=0: metric col index
-  let matrixSortDir = 1;
+  let matrixSortDir = 1; // 1: ascending (↑), -1: descending (↓)
 
   const protocols = Array.from(
     new Set(
@@ -1363,13 +1978,62 @@ function measurements(r, { retest } = {}) {
     field(t("排序"), order),
   ];
 
+  let selectedPill = null;
+  function closeInspector({ restoreFocus = true } = {}) {
+    const wasOpen = drawer.classList.contains("is-open") || !drawer.hidden;
+    drawer.classList.remove("is-open");
+    drawer.hidden = true;
+    const prev = selectedPill;
+    if (selectedPill) {
+      selectedPill.classList.remove("is-selected");
+      selectedPill = null;
+    }
+    if (wasOpen) window.dispatchEvent(new Event("tide-overlay-change"));
+    if (restoreFocus && prev?.isConnected) prev.focus({ preventScroll: true });
+  }
+  const onDrawerKey = (e) => {
+    if (
+      e.key === "Escape" &&
+      drawer.classList.contains("is-open") &&
+      !document.querySelector(".modal-backdrop, .lightbox-backdrop")
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeInspector({ restoreFocus: true });
+    }
+  };
+  document.addEventListener("keydown", onDrawerKey);
+  signal?.addEventListener(
+    "abort",
+    () => {
+      document.removeEventListener("keydown", onDrawerKey);
+      closeInspector({ restoreFocus: false });
+    },
+    { once: true },
+  );
+
+  function resetAllFilters() {
+    search.value = "";
+    protoSelect.value = "";
+    where.value = "";
+    matrixFilter = "all";
+    for (const x of matrixFilterButtons)
+      x.btn.setAttribute("aria-pressed", String(x.val === "all"));
+    metric.value = "";
+    failure.value = "";
+    order.value = "original";
+    page = 0;
+    redraw();
+    search.focus({ preventScroll: true });
+  }
+
   function setViewMode(mode) {
     viewMode = mode;
     modeMatrixBtn.setAttribute("aria-pressed", String(mode === "matrix"));
     modeListBtn.setAttribute("aria-pressed", String(mode === "list"));
     for (const c of listOnlyControls) c.hidden = mode === "matrix";
     matrixQuickBar.hidden = mode !== "matrix";
-    inspector.hidden = true;
+    closeInspector({ restoreFocus: false });
     page = 0;
     redraw();
   }
@@ -1391,13 +2055,24 @@ function measurements(r, { retest } = {}) {
   }
 
   let page = 0;
-  let selectedPill = null;
+  let currentExportSnapshot = {
+    nodes: nodesOrder.map((id, idx) => ({
+      id,
+      idx,
+      name: r.node_names?.[id] || t("节点 {0}", idx + 1),
+      proto: String(r.node_protocols?.[id] || "").trim().toLowerCase(),
+    })),
+    cols: allMatrixCols,
+    listRows: null,
+  };
+  if (exportRef) exportRef.getSnapshot = () => currentExportSnapshot;
+
   function openInspector(nr, colLabel, m, pill) {
     if (selectedPill) selectedPill.classList.remove("is-selected");
     selectedPill = pill;
     pill.classList.add("is-selected");
     const { text: reason, raw } = readableReason(m.message);
-    const metaChips = [badge(m.status)];
+    const metaChips = [metricPill(m), badge(m.status)];
     if (isServiceMetric(m)) {
       metaChips.push(el("span", { class: "chip info" }, unlockLevelLabel(m)));
     }
@@ -1440,57 +2115,61 @@ function measurements(r, { retest } = {}) {
     ]
       .filter(Boolean)
       .join(" | ");
-    inspector.replaceChildren(
+    const closeBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "icon-button cell-drawer-close",
+        "aria-label": t("关闭详情"),
+        onclick: () => closeInspector({ restoreFocus: true }),
+      },
+      icon("close"),
+    );
+    drawerTitle.replaceChildren(
+      ...withFlags(nr.name),
+      nr.proto ? [" ", el("span", { class: "proto-tag" }, nr.proto.toUpperCase())] : null,
+      el("small", { class: "muted", style: "display:block;font-weight:500" }, colLabel),
+    );
+    drawerActions.replaceChildren(
+      btn(
+        t("复制详情"),
+        () => copyText(copyDetailText, t("已复制节点观测详情。")),
+        "ghost btn-sm",
+        "copy",
+      ),
+      closeBtn,
+    );
+    drawerBody.replaceChildren(
       ...[
-        el(
-          "div",
-          { class: "inspector-head" },
-          el(
-            "span",
-            { class: "node-name" },
-            ...withFlags(nr.name),
-            nr.proto && el("span", { class: "proto-tag" }, nr.proto.toUpperCase()),
-            el("small", {}, " · " + colLabel),
-          ),
-          el(
-            "div",
-            { class: "actions" },
-            btn(
-              t("复制详情"),
-              () => copyText(copyDetailText, t("已复制节点观测详情。")),
-              "ghost btn-sm",
-              "copy",
-            ),
-            el(
-              "button",
-              {
-                type: "button",
-                class: "icon-button",
-                "aria-label": t("关闭提示"),
-                onclick: () => {
-                  inspector.hidden = true;
-                  if (selectedPill) {
-                    selectedPill.classList.remove("is-selected");
-                    selectedPill = null;
-                  }
-                },
-              },
-              icon("close"),
-            ),
-          ),
-        ),
         el("div", { class: "inspector-kv" }, ...metaChips),
         reason && el("p", { class: "inspector-text" }, reason),
         raw && el("code", {}, raw),
       ].filter(Boolean),
     );
-    inspector.hidden = false;
-    inspector.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    drawer.hidden = false;
+    drawer.classList.add("is-open");
+    window.dispatchEvent(new Event("tide-overlay-change"));
+    closeBtn.focus({ preventScroll: true });
+  }
+
+  function isDescFirstCol(col, nodeRows) {
+    if (!col) return false;
+    if (
+      String(col.itemID || "").startsWith("service.") ||
+      col.itemID === "bandwidth.download" ||
+      col.itemID === "bandwidth.upload"
+    )
+      return true;
+    const colIdx = allMatrixCols.indexOf(col);
+    if (colIdx < 0) return false;
+    return nodeRows.some((nr) => {
+      const m = byKey.get(JSON.stringify([nr.id, col.backendID, col.itemID]));
+      return m && (isServiceMetric(m) || m.unit === "Mbps");
+    });
   }
 
   function redrawMatrix() {
-    inspector.hidden = true;
-    selectedPill = null;
+    closeInspector({ restoreFocus: false });
     const matrixCols = where.value
       ? allMatrixCols.filter((col) => col.backendID === where.value)
       : allMatrixCols;
@@ -1544,16 +2223,27 @@ function measurements(r, { retest } = {}) {
         const ma = a.cells[matrixSortCol],
           mb = b.cells[matrixSortCol];
         if (isServiceMetric(ma) || isServiceMetric(mb)) {
-          return (unlockRank(mb) - unlockRank(ma)) * matrixSortDir;
+          const diff = (unlockRank(ma) - unlockRank(mb)) * matrixSortDir;
+          if (diff !== 0) return diff;
+          return a.idx - b.idx;
         }
         const va = ma?.status === "success" && ma?.has_value ? ma.value : null;
         const vb = mb?.status === "success" && mb?.has_value ? mb.value : null;
-        if (va === null && vb === null) return 0;
+        if (va === null && vb === null) {
+          const ta = ma?.status === "success" && ma?.has_text ? ma.text : "";
+          const tb = mb?.status === "success" && mb?.has_text ? mb.text : "";
+          if (!ta && !tb) return a.idx - b.idx;
+          if (!ta) return 1;
+          if (!tb) return -1;
+          return ta.localeCompare(tb, "zh-CN") * matrixSortDir;
+        }
         if (va === null) return 1;
         if (vb === null) return -1;
         return (va - vb) * matrixSortDir;
       });
     }
+
+    currentExportSnapshot = { nodes: nodeRows, cols: matrixCols, listRows: null };
 
     const size = 50,
       last = Math.max(0, Math.ceil(nodeRows.length / size) - 1);
@@ -1562,19 +2252,25 @@ function measurements(r, { retest } = {}) {
     total.textContent = t("共 {0} 个节点", nodeRows.length);
 
     if (!slice.length) {
-      holder.replaceChildren(empty(t("没有符合条件的观测。")));
+      holder.replaceChildren(
+        empty(
+          t("没有符合条件的观测。"),
+          btn(t("清除筛选"), resetAllFilters, "secondary btn-sm"),
+        ),
+      );
       return;
     }
 
     const toggleSort = (colIdx) => {
-      if (matrixSortCol === colIdx) {
-        if (matrixSortDir === 1) matrixSortDir = -1;
-        else {
-          matrixSortCol = -1;
-          matrixSortDir = 1;
-        }
-      } else {
+      const firstDir =
+        colIdx >= 0 && isDescFirstCol(matrixCols[colIdx], nodeRows) ? -1 : 1;
+      if (matrixSortCol !== colIdx) {
         matrixSortCol = colIdx;
+        matrixSortDir = firstDir;
+      } else if (matrixSortDir === firstDir) {
+        matrixSortDir = -firstDir;
+      } else {
+        matrixSortCol = -1;
         matrixSortDir = 1;
       }
       redraw();
@@ -1582,6 +2278,12 @@ function measurements(r, { retest } = {}) {
 
     const sortArrow = (colIdx) =>
       matrixSortCol === colIdx ? (matrixSortDir === 1 ? " ↑" : " ↓") : "";
+    const ariaSort = (colIdx) =>
+      matrixSortCol === colIdx
+        ? matrixSortDir === 1
+          ? "ascending"
+          : "descending"
+        : "none";
 
     const headRow = el(
       "tr",
@@ -1589,7 +2291,7 @@ function measurements(r, { retest } = {}) {
       el("th", { scope: "col", class: "col-idx nowrap" }, "#"),
       el(
         "th",
-        { scope: "col", class: "col-node sticky-col" },
+        { scope: "col", class: "col-node sticky-col", "aria-sort": ariaSort(-2) },
         el(
           "button",
           {
@@ -1604,7 +2306,7 @@ function measurements(r, { retest } = {}) {
       matrixCols.map((col, ci) =>
         el(
           "th",
-          { scope: "col", class: "col-metric nowrap" },
+          { scope: "col", class: "col-metric nowrap", "aria-sort": ariaSort(ci) },
           el(
             "button",
             {
@@ -1620,10 +2322,16 @@ function measurements(r, { retest } = {}) {
       ),
     );
 
+    // Compute availability across ALL filtered nodes (not just current page).
     const okTotals = matrixCols.map(() => 0);
+    for (const nr of nodeRows) {
+      nr.cells.forEach((m, ci) => {
+        if (m.status === "success" || m.status === "partial") okTotals[ci]++;
+      });
+    }
+
     const bodyRows = slice.map((nr) => {
       const tds = nr.cells.map((m, ci) => {
-        if (m.status === "success" || m.status === "partial") okTotals[ci]++;
         const { text: reason } = readableReason(m.message);
         const pill = metricPill(m, { compact: true });
         const clickable = Boolean(
@@ -1631,7 +2339,8 @@ function measurements(r, { retest } = {}) {
             isServiceMetric(m) ||
             m.service_region ||
             m.evidence ||
-            m.site_region,
+            m.site_region ||
+            m.failure_owner,
         );
         if (clickable) {
           pill.classList.add("has-detail");
@@ -1670,15 +2379,19 @@ function measurements(r, { retest } = {}) {
       "tr",
       { class: "matrix-summary" },
       el("td", { class: "col-idx" }),
-      el("td", { class: "col-node sticky-col" }, t("本页可用率")),
+      el(
+        "td",
+        { class: "col-node sticky-col" },
+        nodeRows.length < nodesOrder.length ? t("筛选可用率") : t("整体可用率"),
+      ),
       okTotals.map((ok) => {
-        const pct = slice.length ? (100 * ok) / slice.length : 0;
+        const pct = nodeRows.length ? (100 * ok) / nodeRows.length : 0;
         const toneCls = pct >= 80 ? "ok" : pct >= 50 ? "warn" : "bad";
         const bar = el("i");
         bar.style.width = pct.toFixed(1) + "%";
         return el(
           "td",
-          { class: "col-metric nowrap" },
+          { class: "col-metric nowrap", title: `${ok} / ${nodeRows.length}` },
           el(
             "div",
             { class: "rate-cell " + toneCls },
@@ -1729,6 +2442,7 @@ function measurements(r, { retest } = {}) {
   }
 
   function redrawList() {
+    closeInspector({ restoreFocus: false });
     const term = search.value.trim().toLowerCase();
     const wantedProto = protoSelect.value;
     let rows = all.filter((m) => {
@@ -1757,6 +2471,32 @@ function measurements(r, { retest } = {}) {
             ? (a.value - b.value) * (order.value === "asc" ? 1 : -1)
             : 0),
       );
+
+    // Build filter/sort-aware snapshot for summary/CSV/node-names export in list mode.
+    const seenNodeIds = [];
+    const seenSet = new Set();
+    for (const m of rows) {
+      if (!seenSet.has(m.node_id)) {
+        seenSet.add(m.node_id);
+        seenNodeIds.push(m.node_id);
+      }
+    }
+    const filteredCols = allMatrixCols.filter(
+      (col) =>
+        (!where.value || col.backendID === where.value) &&
+        (!metric.value || col.itemID === metric.value),
+    );
+    currentExportSnapshot = {
+      nodes: seenNodeIds.map((id, i) => ({
+        id,
+        idx: i,
+        name: r.node_names?.[id] || t("节点 {0}", i + 1),
+        proto: String(r.node_protocols?.[id] || "").trim().toLowerCase(),
+      })),
+      cols: filteredCols.length ? filteredCols : allMatrixCols,
+      listRows: rows,
+    };
+
     const size = 50,
       last = Math.max(0, Math.ceil(rows.length / size) - 1);
     page = Math.min(page, last);
@@ -1769,19 +2509,30 @@ function measurements(r, { retest } = {}) {
       slice.length
         ? table(
             cols,
-            slice.map((m) =>
-              [
-                el("span", { class: "node-name" }, ...withFlags(m.name)),
+            slice.map((m) => {
+              const proto = String(r.node_protocols?.[m.node_id] || "")
+                .trim()
+                .toLowerCase();
+              return [
+                el(
+                  "span",
+                  { class: "node-name" },
+                  ...withFlags(m.name),
+                  proto && el("span", { class: "proto-tag" }, proto.toUpperCase()),
+                ),
                 multi && backendLabel(r, m.backend_id),
                 m.label,
                 metricPill(m),
                 badge(m.status),
-                reasonCell(m),
-              ].filter((c) => c !== false),
-            ),
+                listDetailCell(m),
+              ].filter((c) => c !== false);
+            }),
             { nowrap: multi ? [1, 2, 3, 4] : [1, 2, 3] },
           )
-        : empty(t("没有符合条件的观测。")),
+        : empty(
+            t("没有符合条件的观测。"),
+            btn(t("清除筛选"), resetAllFilters, "secondary btn-sm"),
+          ),
     );
     if (last) {
       const prev = btn(t("上一页"), () => {
@@ -1818,6 +2569,56 @@ function measurements(r, { retest } = {}) {
     });
   for (const c of listOnlyControls) c.hidden = viewMode === "matrix";
   matrixQuickBar.hidden = viewMode !== "matrix";
+
+  const exportCsvBtn = btn(
+    t("导出 CSV"),
+    () => {
+      const snap = currentExportSnapshot;
+      if (!snap.nodes.length) {
+        show(t("当前筛选没有可导出的节点。"), true);
+        return;
+      }
+      const cols = snap.cols;
+      const header = [
+        "#",
+        t("节点"),
+        t("协议"),
+        ...cols.map((c) => (c.backend ? `${c.label} (${c.backend})` : c.label)),
+      ];
+      const csvRows = [header.map(csvCell).join(",")];
+      snap.nodes.forEach((nr, i) => {
+        const vals = cols.map((col) => {
+          const m = byKey.get(JSON.stringify([nr.id, col.backendID, col.itemID]));
+          if (!m) return statusName("missing");
+          return m.status === "success" || m.status === "partial"
+            ? formatValue(m)
+            : statusName(m.status);
+        });
+        csvRows.push(
+          [i + 1, nr.name, nr.proto ? nr.proto.toUpperCase() : "", ...vals]
+            .map(csvCell)
+            .join(","),
+        );
+      });
+      triggerCSVDownload(csvRows.join("\r\n"), filename + ".csv");
+      show(t("已导出 {0} 个节点到 CSV。", snap.nodes.length));
+    },
+    "secondary btn-sm",
+    "download",
+  );
+  const copyNamesBtn = btn(
+    t("复制节点名"),
+    () => {
+      const names = currentExportSnapshot.nodes.map((nr) => nr.name).filter(Boolean);
+      if (!names.length) {
+        show(t("当前筛选没有命中节点。"), true);
+        return;
+      }
+      copyText(names.join("\n"), t("已复制 {0} 个命中节点名。", names.length));
+    },
+    "secondary btn-sm",
+    "copy",
+  );
 
   // Nothing measured, or nothing succeeded: explain instead of leaving the
   // reader with an empty or all-red table.
@@ -1877,8 +2678,14 @@ function measurements(r, { retest } = {}) {
             el("li", {}, el("span", {}, text), n > 0 && el("span", { class: "pill-count" }, "× " + n)),
           ),
         ),
-      retest &&
-        el("div", { class: "actions" }, btn(t("一键复测"), retest, "primary", "refresh")),
+      (retest || retestFailed) &&
+        el(
+          "div",
+          { class: "actions" },
+          retestFailed &&
+            btn(t("仅复测失败节点"), retestFailed, "secondary", "refresh"),
+          retest && btn(t("一键复测"), retest, "primary", "refresh"),
+        ),
     );
   if (nothing)
     return panel(null, sectionHead([t("节点观测"), "activity"]), explanation);
@@ -1886,7 +2693,13 @@ function measurements(r, { retest } = {}) {
 
   return panel(
     null,
-    sectionHead([t("节点观测"), "activity"], null, modeSwitch),
+    sectionHead(
+      [t("节点观测"), "activity"],
+      null,
+      exportCsvBtn,
+      copyNamesBtn,
+      modeSwitch,
+    ),
     explanation,
     el(
       "div",
@@ -1898,11 +2711,38 @@ function measurements(r, { retest } = {}) {
       ...listOnlyControls,
     ),
     total,
-    inspector,
     holder,
+    drawer,
   );
 }
-export function compareReports(a, b) {
+function classifyComparison(m, n) {
+  if (!m || !n) return "other";
+  if (isServiceMetric(m) || isServiceMetric(n)) {
+    const ra = unlockRank(m),
+      rb = unlockRank(n);
+    if (ra > rb) return "up";
+    if (ra < rb) return "down";
+    if (m.status === n.status && (m.service_region || "") === (n.service_region || ""))
+      return "same";
+    return "other";
+  }
+  if (m.unit === n.unit && m.has_value && n.has_value) {
+    const diff = m.value - n.value;
+    if (Math.abs(diff) < 1e-9 && m.status === n.status) return "same";
+    if (m.unit === "ms" || m.item_id === "latency.loss" || m.unit === "%") {
+      return diff < 0 ? "up" : "down";
+    }
+    if (m.unit === "Mbps") {
+      return diff > 0 ? "up" : "down";
+    }
+    return diff === 0 ? "same" : "other";
+  }
+  if (m.status === n.status && formatValue(m) === formatValue(n)) return "same";
+  if (m.status === "success" && n.status !== "success") return "up";
+  if (m.status !== "success" && n.status === "success") return "down";
+  return "other";
+}
+function compareReportsDetailed(a, b) {
   const group = (r) => {
     const keys = r.node_keys || {},
       ids = new Map(),
@@ -1923,16 +2763,26 @@ export function compareReports(a, b) {
     (b.measurements || []).map((m) => [mk(y.ids.get(m.node_id), m), m]),
   );
   const matched = new Set(),
-    rows = [];
-  const append = (r, m, valueA, valueB, verdict) =>
-    rows.push([
-      r.node_names?.[m.node_id] || t("未命名节点"),
-      backendLabel(r, m.backend_id),
-      labels(r).get(m.item_id) || m.item_id,
-      valueA,
-      valueB,
-      verdict,
-    ]);
+    entries = [];
+  let up = 0,
+    down = 0,
+    same = 0;
+  const append = (r, m, valueA, valueB, verdict, kind) => {
+    if (kind === "up") up++;
+    else if (kind === "down") down++;
+    else if (kind === "same") same++;
+    entries.push({
+      kind,
+      row: [
+        r.node_names?.[m.node_id] || t("未命名节点"),
+        backendLabel(r, m.backend_id),
+        labels(r).get(m.item_id) || m.item_id,
+        valueA,
+        valueB,
+        verdict,
+      ],
+    });
+  };
   for (const m of a.measurements || []) {
     const key = x.ids.get(m.node_id),
       unique = key && x.counts.get(key) === 1 && y.counts.get(key) === 1;
@@ -1943,18 +2793,21 @@ export function compareReports(a, b) {
       compatible && m.has_value && n.has_value
         ? numeric(n.value - m.value) + (m.unit ? " " + m.unit : "")
         : "—";
+    const verdict = !unique
+      ? t("节点无法唯一匹配")
+      : !n
+        ? t("对照任务无此后端或项目")
+        : !compatible
+          ? t("单位不同")
+          : delta;
+    const kind = unique && n && compatible ? classifyComparison(m, n) : "other";
     append(
       a,
       m,
       formatValue(m) + " · " + statusName(m.status),
       n ? formatValue(n) + " · " + statusName(n.status) : "—",
-      !unique
-        ? t("节点无法唯一匹配")
-        : !n
-          ? t("对照任务无此后端或项目")
-          : !compatible
-            ? t("单位不同")
-            : delta,
+      verdict,
+      kind,
     );
   }
   for (const n of b.measurements || [])
@@ -1965,8 +2818,12 @@ export function compareReports(a, b) {
         "—",
         formatValue(n) + " · " + statusName(n.status),
         t("对照任务独有或无法匹配"),
+        "other",
       );
-  return rows;
+  return { entries, up, down, same };
+}
+export function compareReports(a, b) {
+  return compareReportsDetailed(a, b).entries.map((e) => e.row);
 }
 async function comparison(result, signal) {
   const query = result.group_id ? "?group_id=" + enc(result.group_id) : "";
@@ -1977,10 +2834,19 @@ async function comparison(result, signal) {
   if (!options.length) return note(t("暂无可比较的已结束任务。"), "plain");
   const selectTask = select(
     "task",
-    options.map((x) => [
-      x.task_id,
-      shortDate(x.created_at || x.updated_at) + " · " + taskName(x),
-    ]),
+    options.map((x) => {
+      const nodeCnt = x.progress?.nodes_total;
+      return [
+        x.task_id,
+        [
+          shortDate(x.created_at || x.updated_at),
+          taskName(x),
+          nodeCnt ? t("{0} 个节点", nodeCnt) : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      ];
+    }),
   );
   const view = el("div", { class: "flow" });
   const names = (r, ids) =>
@@ -2003,7 +2869,58 @@ async function comparison(result, signal) {
             "/v1/tasks/" + enc(selectTask.value) + "/result",
             { signal },
           );
-          const rows = compareReports(result, other);
+          const detailed = compareReportsDetailed(result, other);
+          let onlyChanges = false;
+          const onlyChangesBox = check("only_changes", t("仅看变化"), false);
+          const tableHost = el("div", {});
+          const renderDiffTable = () => {
+            const visible = onlyChanges
+              ? detailed.entries.filter((e) => e.kind !== "same")
+              : detailed.entries;
+            if (!visible.length) {
+              tableHost.replaceChildren(
+                empty(
+                  onlyChanges
+                    ? t("两次测量结果完全一致，没有指标变化。")
+                    : t("这两项任务均无测量。"),
+                ),
+              );
+              return;
+            }
+            const formatted = visible.map((e) => {
+              const cls =
+                e.kind === "up"
+                  ? "diff-up"
+                  : e.kind === "down"
+                    ? "diff-down"
+                    : e.kind === "same"
+                      ? "diff-same"
+                      : "";
+              const verdictNode = cls
+                ? el("span", { class: cls }, e.row[5])
+                : e.row[5];
+              return [...e.row.slice(0, 5), verdictNode];
+            });
+            tableHost.replaceChildren(
+              table(
+                [
+                  t("节点"),
+                  t("后端"),
+                  t("项目"),
+                  t("当前任务"),
+                  t("对照任务"),
+                  t("差值（对照−当前）"),
+                ],
+                formatted,
+                { nowrap: [2] },
+              ),
+            );
+          };
+          onlyChangesBox.querySelector("input").addEventListener("change", (e) => {
+            onlyChanges = e.target.checked;
+            renderDiffTable();
+          });
+          renderDiffTable();
           view.replaceChildren(
             el(
               "dl",
@@ -2017,20 +2934,19 @@ async function comparison(result, signal) {
               el("dt", {}, t("对照选项")),
               el("dd", {}, items(other)),
             ),
-            rows.length
-              ? table(
-                  [
-                    t("节点"),
-                    t("后端"),
-                    t("项目"),
-                    t("当前任务"),
-                    t("对照任务"),
-                    t("差值（对照−当前）"),
-                  ],
-                  rows,
-                  { nowrap: [2] },
-                )
-              : empty(t("这两项任务均无测量。")),
+            el(
+              "div",
+              { class: "diff-summary" },
+              el(
+                "div",
+                { class: "chips" },
+                el("span", { class: "chip ok diff-up" }, t("提升 {0}", detailed.up)),
+                el("span", { class: "chip bad diff-down" }, t("退步 {0}", detailed.down)),
+                el("span", { class: "chip diff-same" }, t("不变 {0}", detailed.same)),
+              ),
+              onlyChangesBox,
+            ),
+            tableHost,
           );
         },
         "secondary",
@@ -2066,6 +2982,12 @@ function speedReadout(m) {
   const hoverLabel = el("span", { class: "speed-hover-readout" }, "");
 
   let chart = null;
+  let pinnedSlot = null;
+  let pinnedTip = "";
+  const showSample = (tip) => {
+    hoverLabel.textContent = tip;
+    hoverLabel.classList.toggle("active", Boolean(tip));
+  };
   if (samples.length === 1) {
     const gauge = el("i");
     gauge.style.width = "100%";
@@ -2077,7 +2999,7 @@ function speedReadout(m) {
   } else if (samples.length > 1) {
     const plot = el("div", {
       class: "speed-bars",
-      role: "img",
+      role: "group",
       "aria-label": t("分段速率"),
     });
     if (peak > 0 && valid && m.value > 0) {
@@ -2098,16 +3020,45 @@ function speedReadout(m) {
       fill.style.height = pct.toFixed(1) + "%";
       const slot = el(
         "div",
-        { class: "speed-bar-slot", title: tip },
+        {
+          class: "speed-bar-slot",
+          title: tip,
+          tabindex: "0",
+          role: "button",
+          "aria-label": tip,
+          "aria-pressed": "false",
+        },
         fill,
       );
-      slot.addEventListener("mouseenter", () => {
-        hoverLabel.textContent = tip;
-        hoverLabel.classList.add("active");
-      });
-      slot.addEventListener("mouseleave", () => {
-        hoverLabel.textContent = "";
-        hoverLabel.classList.remove("active");
+      const togglePin = () => {
+        if (pinnedSlot === slot) {
+          pinnedSlot.classList.remove("is-selected");
+          pinnedSlot.setAttribute("aria-pressed", "false");
+          pinnedSlot = null;
+          pinnedTip = "";
+          showSample("");
+          return;
+        }
+        if (pinnedSlot) {
+          pinnedSlot.classList.remove("is-selected");
+          pinnedSlot.setAttribute("aria-pressed", "false");
+        }
+        pinnedSlot = slot;
+        pinnedTip = tip;
+        slot.classList.add("is-selected");
+        slot.setAttribute("aria-pressed", "true");
+        showSample(tip);
+      };
+      slot.addEventListener("mouseenter", () => showSample(tip));
+      slot.addEventListener("mouseleave", () => showSample(pinnedTip));
+      slot.addEventListener("focus", () => showSample(tip));
+      slot.addEventListener("blur", () => showSample(pinnedTip));
+      slot.addEventListener("click", togglePin);
+      slot.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          togglePin();
+        }
       });
       plot.append(slot);
     });
@@ -2155,8 +3106,16 @@ async function copyPNG(href) {
   await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
   show(t("已复制报告图到剪贴板。"));
 }
-function openLightbox({ getSrc, getDownload, count, getPage, setPage }) {
+function openLightbox({ getSrc, getDownload, count, getPage, setPage, isDark = () => false }) {
+  const prevFocus =
+    document.activeElement &&
+    document.activeElement !== document.body &&
+    document.activeElement !== document.documentElement
+      ? document.activeElement
+      : null;
   let zoomed = false;
+  let closed = false;
+  const inerted = [];
   const img = el("img", {
     src: getSrc(),
     alt: t("节点检测报告图"),
@@ -2222,7 +3181,7 @@ function openLightbox({ getSrc, getDownload, count, getPage, setPage }) {
       type: "button",
       class: "icon-button lightbox-close",
       "aria-label": t("关闭预览"),
-      onclick: close,
+      onclick: () => close(true),
     },
     icon("close"),
   );
@@ -2231,7 +3190,7 @@ function openLightbox({ getSrc, getDownload, count, getPage, setPage }) {
     {
       class: "lightbox-stage",
       onclick: (e) => {
-        if (e.target === stage) close();
+        if (e.target === stage) close(true);
       },
     },
     img,
@@ -2240,15 +3199,6 @@ function openLightbox({ getSrc, getDownload, count, getPage, setPage }) {
     zoomed = !zoomed;
     img.classList.toggle("zoomed", zoomed);
   });
-  function sync() {
-    img.src = getSrc();
-    dlLink.href = getSrc();
-    dlLink.download = getDownload();
-    rawLink.href = getSrc();
-    pageText.textContent = getPage() + " / " + count;
-    prevBtn.disabled = getPage() <= 1;
-    nextBtn.disabled = getPage() >= count;
-  }
   const dialog = el(
     "div",
     {
@@ -2257,7 +3207,7 @@ function openLightbox({ getSrc, getDownload, count, getPage, setPage }) {
       "aria-modal": "true",
       "aria-label": t("查看报告原图"),
       onclick: (e) => {
-        if (e.target === dialog) close();
+        if (e.target === dialog) close(true);
       },
     },
     el(
@@ -2274,9 +3224,45 @@ function openLightbox({ getSrc, getDownload, count, getPage, setPage }) {
     ),
     stage,
   );
+  function sync() {
+    zoomed = false;
+    img.classList.remove("zoomed");
+    const dark = Boolean(isDark());
+    dialog.classList.toggle("dark-canvas", dark);
+    img.classList.toggle("dark-canvas", dark);
+    img.src = getSrc();
+    dlLink.href = getSrc();
+    dlLink.download = getDownload();
+    rawLink.href = getSrc();
+    pageText.textContent = getPage() + " / " + count;
+    prevBtn.disabled = getPage() <= 1;
+    nextBtn.disabled = getPage() >= count;
+  }
+  const focusables = () =>
+    [
+      ...dialog.querySelectorAll(
+        'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+      ),
+    ].filter((n) => !n.disabled && n.getClientRects().length);
   function onKey(e) {
-    if (e.key === "Escape") close();
-    else if (e.key === "ArrowLeft" && count > 1 && getPage() > 1) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close(true);
+    } else if (e.key === "Tab") {
+      const items = focusables();
+      if (!items.length) return;
+      const first = items[0],
+        last = items[items.length - 1];
+      const inside = dialog.contains(document.activeElement);
+      if (e.shiftKey && (!inside || document.activeElement === first)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (!inside || document.activeElement === last)) {
+        e.preventDefault();
+        first.focus();
+      }
+    } else if (e.key === "ArrowLeft" && count > 1 && getPage() > 1) {
       setPage(getPage() - 1);
       sync();
     } else if (e.key === "ArrowRight" && count > 1 && getPage() < count) {
@@ -2284,16 +3270,35 @@ function openLightbox({ getSrc, getDownload, count, getPage, setPage }) {
       sync();
     }
   }
-  function close() {
-    document.removeEventListener("keydown", onKey);
+  function close(restoreFocus = true) {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener("keydown", onKey, true);
+    for (const n of inerted) n.inert = false;
     dialog.remove();
+    if (!document.querySelector(".modal-backdrop, .lightbox-backdrop")) {
+      document.documentElement.classList.remove("modal-open");
+    }
+    window.dispatchEvent(new Event("tide-overlay-change"));
+    if (restoreFocus && prevFocus?.isConnected && typeof prevFocus.focus === "function") {
+      prevFocus.focus({ preventScroll: true });
+    }
   }
-  document.addEventListener("keydown", onKey);
+  dialog.__closeModal = () => close(true);
+  dialog.__forceClose = () => close(false);
+  for (const n of document.body.children) {
+    if (n.inert || n.tagName === "SCRIPT" || n.id === "notice") continue;
+    n.inert = true;
+    inerted.push(n);
+  }
+  document.documentElement.classList.add("modal-open");
   sync();
   document.body.append(dialog);
+  window.dispatchEvent(new Event("tide-overlay-change"));
+  document.addEventListener("keydown", onKey, true);
   closeBtn.focus();
 }
-function buildTextSummary(result, status) {
+function buildTextSummary(result, status, snapshot = null) {
   const namesMap = labels(result);
   const byKey = new Map(
     (result.measurements || []).map((m) => [
@@ -2308,26 +3313,39 @@ function buildTextSummary(result, status) {
     `${t("汐音")} · ${taskName(status)} (${shortDate(result.created_at || status.created_at)})`,
     "",
   ];
-  for (const [idx, nodeID] of (result.node_order || []).entries()) {
-    const name = result.node_names?.[nodeID] || t("节点 {0}", idx + 1);
-    const proto = result.node_protocols?.[nodeID]
-      ? ` [${String(result.node_protocols[nodeID]).toUpperCase()}]`
-      : "";
+  const nodeList = snapshot?.nodes
+    ? snapshot.nodes
+    : (result.node_order || []).map((id, idx) => ({
+        id,
+        idx,
+        name: result.node_names?.[id] || t("节点 {0}", idx + 1),
+        proto: String(result.node_protocols?.[id] || "").trim().toLowerCase(),
+      }));
+  const cols = snapshot?.cols
+    ? snapshot.cols
+    : selected.flatMap((itemID) =>
+        backends.map((backendID) => ({
+          itemID,
+          backendID,
+          label: namesMap.get(itemID) || itemID,
+          backend: multi ? backendLabel(result, backendID) : "",
+        })),
+      );
+  nodeList.forEach((nr, i) => {
+    const proto = nr.proto ? ` [${nr.proto.toUpperCase()}]` : "";
     const parts = [];
-    for (const backendID of backends) {
-      const bPrefix = multi ? `[${backendLabel(result, backendID)}] ` : "";
-      for (const itemID of selected) {
-        const m = byKey.get(JSON.stringify([nodeID, backendID, itemID]));
-        if (!m) continue;
-        const val =
-          m.status === "success" || m.status === "partial"
-            ? formatValue(m)
-            : statusName(m.status);
-        parts.push(`${bPrefix}${namesMap.get(itemID) || itemID}: ${val}`);
-      }
+    for (const col of cols) {
+      const m = byKey.get(JSON.stringify([nr.id, col.backendID, col.itemID]));
+      if (!m) continue;
+      const bPrefix = col.backend ? `[${col.backend}] ` : "";
+      const val =
+        m.status === "success" || m.status === "partial"
+          ? formatValue(m)
+          : statusName(m.status);
+      parts.push(`${bPrefix}${col.label}: ${val}`);
     }
-    lines.push(`${idx + 1}. ${name}${proto} — ${parts.join(" | ")}`);
-  }
+    lines.push(`${i + 1}. ${nr.name}${proto} — ${parts.join(" | ")}`);
+  });
   return lines.join("\n");
 }
 
@@ -2346,26 +3364,33 @@ export async function detail(id, status, signal, number) {
     }
   }
   if (live) {
-    const cancelBtn =
-      !["canceling", "cancelling"].includes(status.state) &&
-      btn(
-        t("取消任务"),
-        async () => {
-          if (
-            await confirmDialog({
-              title: t("取消测试任务"),
-              message: t("停止这项任务？已完成的测量会保留。"),
-              confirmText: t("确认停止"),
-              danger: true,
-            })
-          ) {
-            await post(path + "/cancel");
-            reload();
-          }
-        },
-        "danger",
-        "stop",
+    const cancelBtn = btn(
+      t("取消任务"),
+      async () => {
+        if (
+          await confirmDialog({
+            title: t("取消测试任务"),
+            message: t("停止这项任务？已完成的测量会保留。"),
+            confirmText: t("确认停止"),
+            danger: true,
+          })
+        ) {
+          syncCancelBtn("canceling");
+          await post(path + "/cancel");
+          reload();
+        }
+      },
+      "danger",
+      "stop",
+    );
+    const syncCancelBtn = (st) => {
+      const canceling = ["canceling", "cancelling"].includes(st);
+      cancelBtn.disabled = canceling;
+      cancelBtn.replaceChildren(
+        icon(canceling ? "clock" : "stop"),
+        canceling ? t("正在取消…") : t("取消任务"),
       );
+    };
     const stateBadge = el("span", { class: "progress-state" });
     const big = el("strong", { class: "progress-percent" }, "—");
     const bar = el("progress", { class: "bar", "aria-label": t("检测进度") });
@@ -2416,13 +3441,13 @@ export async function detail(id, status, signal, number) {
     const paint = (current) => {
       const p = current.progress || {};
       const finished = (p.done || 0) + (p.failed || 0) + (p.skipped || 0);
+      const overallPct = p.total ? Math.floor((100 * finished) / p.total) : 0;
+      syncCancelBtn(current.state);
       if (stateBadge.dataset.state !== current.state) {
         stateBadge.dataset.state = current.state;
         stateBadge.replaceChildren(badge(current.state));
       }
-      big.textContent = p.total
-        ? Math.floor((100 * finished) / p.total) + "%"
-        : t("准备中");
+      big.textContent = p.total ? overallPct + "%" : t("准备中");
       bar.max = Math.max(1, p.total || 0);
       if (p.total) bar.value = finished;
       else bar.removeAttribute("value");
@@ -2440,25 +3465,47 @@ export async function detail(id, status, signal, number) {
       const runs = current.backend_runs || [];
       runsPanel.hidden = !runs.length;
       backendProgress.replaceChildren(
-        ...runs.map((run) =>
-          el(
+        ...runs.map((run) => {
+          const runDone = ["completed", "partial", "failed", "offline"].includes(run.state);
+          const runActive = run.state === "running" || run.state === "reconciling";
+          const pct = runDone ? 100 : runActive ? Math.max(8, overallPct) : 0;
+          const fill = el("i");
+          fill.style.width = pct + "%";
+          const subText = [
+            t("第 {0} 次执行", run.attempt || 1),
+            runDone || (runActive && p.total > 0) ? pct + "%" : "",
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          return el(
             "div",
             { class: "backend-progress-card" },
             el(
               "div",
-              {},
+              { style: "flex:1;min-width:0" },
               el("strong", {}, backendLabel(current, run.backend_id)),
-              el("small", { class: "muted" }, t("第 {0} 次执行", run.attempt || 1)),
+              el("small", { class: "muted" }, subText),
+              el(
+                "div",
+                { class: "backend-progress-bar", "aria-hidden": "true" },
+                fill,
+              ),
             ),
             badge(run.state),
-          ),
-        ),
+          );
+        }),
       );
     };
     paint(status);
     const clock = setInterval(paintElapsed, 1000);
-    let timer;
+    let timer = 0;
+    const scheduleRefresh = (ms) => {
+      clearTimeout(timer);
+      if (signal.aborted || document.hidden) return;
+      timer = setTimeout(refresh, ms);
+    };
     async function refresh() {
+      if (signal.aborted || document.hidden) return;
       try {
         const current = await api(path, { signal });
         if (signal.aborted) return;
@@ -2476,14 +3523,20 @@ export async function detail(id, status, signal, number) {
         }
         connection.textContent = t("连接中断，正在重试…");
       }
-      timer = setTimeout(refresh, 2000);
+      scheduleRefresh(2000);
     }
-    timer = setTimeout(refresh, 1500);
+    const onVisibility = () => {
+      if (document.hidden) clearTimeout(timer);
+      else refresh();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    scheduleRefresh(1500);
     signal.addEventListener(
       "abort",
       () => {
         clearTimeout(timer);
         clearInterval(clock);
+        document.removeEventListener("visibilitychange", onVisibility);
       },
       { once: true },
     );
@@ -2526,6 +3579,19 @@ export async function detail(id, status, signal, number) {
         .filter((m) => ["failed", "timeout"].includes(m.status))
         .map((m) => m.node_id),
     );
+  const expectedPerNode =
+    (result.selected_items || []).length * (result.backends || []).length;
+  const nodeMeasCounts = new Map();
+  for (const m of all) {
+    nodeMeasCounts.set(m.node_id, (nodeMeasCounts.get(m.node_id) || 0) + 1);
+  }
+  const retestableFailed = new Set(failed);
+  for (const nid of keys) {
+    const count = nodeMeasCounts.get(nid) || 0;
+    if (count === 0 || (expectedPerNode > 0 && count < expectedPerNode)) {
+      retestableFailed.add(nid);
+    }
+  }
   const okCount = all.filter(
     (m) => m.status === "success" || m.status === "partial",
   ).length;
@@ -2545,6 +3611,19 @@ export async function detail(id, status, signal, number) {
   // PNG Report Appearance Customizer state (user report_prefs > instance report_defaults > built-in 2x light)
   const instReport = catalogDefaults?.report_defaults || {};
   const savedReport = userPrefs?.report_prefs || {};
+  const defaultReportStyle = {
+    theme: instReport.theme || "light",
+    scale: instReport.scale === 1 ? 1 : 2,
+    sort_by: instReport.sort_by || "original",
+    title: instReport.title || "",
+    brand: instReport.brand || "",
+    footer: instReport.footer || "",
+    mask_ip: instReport.mask_ip !== false,
+    page_size: instReport.page_size > 0 ? instReport.page_size : 50,
+    hide_columns: Array.isArray(instReport.hide_columns)
+      ? instReport.hide_columns
+      : [],
+  };
   const effectiveReport = {
     theme: savedReport.theme || instReport.theme || "light",
     scale:
@@ -2595,6 +3674,7 @@ export async function detail(id, status, signal, number) {
     const params = new URLSearchParams();
     params.set("scale", String(styleState.scale));
     params.set("theme", styleState.theme);
+    params.set("lang", lang);
     if (styleState.title.trim()) params.set("title", styleState.title.trim());
     if (styleState.brand.trim()) params.set("brand", styleState.brand.trim());
     if (styleState.footer.trim()) params.set("footer", styleState.footer.trim());
@@ -2644,6 +3724,39 @@ export async function detail(id, status, signal, number) {
     class: "result-image",
     decoding: "async",
   });
+  const pngLoading = el(
+    "div",
+    { class: "png-loading", hidden: true, role: "status" },
+    el("span", { class: "png-loading-pill" }, t("正在生成报告图…")),
+  );
+  let imgReqSeq = 0;
+  let lastLoadedHref = "";
+  function loadReportImage(href, { force = false } = {}) {
+    const seq = ++imgReqSeq;
+    if (!force && href === lastLoadedHref && !image.hidden) {
+      pngLoading.hidden = true;
+      return;
+    }
+    pngLoading.hidden = false;
+    imageIssue.hidden = true;
+    const probe = new Image();
+    probe.decoding = "async";
+    probe.onload = () => {
+      if (seq !== imgReqSeq || signal.aborted) return;
+      lastLoadedHref = href;
+      image.src = href;
+      image.hidden = false;
+      imageIssue.hidden = true;
+      pngLoading.hidden = true;
+    };
+    probe.onerror = () => {
+      if (seq !== imgReqSeq || signal.aborted) return;
+      image.hidden = true;
+      imageIssue.hidden = false;
+      pngLoading.hidden = true;
+    };
+    probe.src = href;
+  }
   const imageIssue = el(
     "div",
     { class: "image-issue", hidden: true },
@@ -2651,20 +3764,14 @@ export async function detail(id, status, signal, number) {
     btn(
       t("重新载入"),
       () => {
-        image.src = buildReportImageURL(styleState.page) + "&_r=" + Date.now();
+        loadReportImage(buildReportImageURL(styleState.page) + "&_r=" + Date.now(), {
+          force: true,
+        });
       },
       "secondary",
       "refresh",
     ),
   );
-  image.addEventListener("error", () => {
-    image.hidden = true;
-    imageIssue.hidden = false;
-  });
-  image.addEventListener("load", () => {
-    image.hidden = false;
-    imageIssue.hidden = true;
-  });
 
   // Multi-page PNG pager
   const pageStatus = el("span", { class: "muted" });
@@ -2698,27 +3805,31 @@ export async function detail(id, status, signal, number) {
     nextPageBtn,
   );
 
-  function syncReportImage() {
+  function syncReportImage({ force = false } = {}) {
     const pages = totalReportPages();
     if (styleState.page > pages) styleState.page = pages;
     if (styleState.page < 1) styleState.page = 1;
     const href = buildReportImageURL(styleState.page);
     const dlName = currentDownloadName(styleState.page);
+    const dark = styleState.theme === "dark";
     png.href = href;
     png.download = dlName;
     fullSize.href = href;
-    image.src = href;
+    canvas.classList.toggle("dark-canvas", dark);
+    fullSize.classList.toggle("dark-canvas", dark);
     reportPager.hidden = pages <= 1;
     pageStatus.textContent = t("第 {0} / {1} 页", styleState.page, pages);
     prevPageBtn.disabled = styleState.page <= 1;
     nextPageBtn.disabled = styleState.page >= pages;
+    loadReportImage(href, { force });
   }
 
   let debounceTimer;
   function scheduleRefresh() {
     clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(syncReportImage, 220);
+    debounceTimer = setTimeout(() => syncReportImage(), 220);
   }
+  signal.addEventListener("abort", () => clearTimeout(debounceTimer), { once: true });
 
   // Inline PNG Report Appearance Customizer UI
   const themeLightBtn = el(
@@ -2801,7 +3912,8 @@ export async function detail(id, status, signal, number) {
     syncReportImage();
   });
   const maskCheck = check("mask_ip", t("IP 脱敏"), styleState.mask_ip);
-  maskCheck.querySelector("input").addEventListener("change", (e) => {
+  const maskInput = maskCheck.querySelector("input");
+  maskInput.addEventListener("change", (e) => {
     styleState.mask_ip = e.target.checked;
     syncReportImage();
   });
@@ -2823,6 +3935,16 @@ export async function detail(id, status, signal, number) {
     max: 500,
     step: 1,
   });
+  function validatePageSize() {
+    const raw = String(pageSizeInput.value ?? "").trim();
+    const n = Number(raw);
+    if (!raw || !Number.isInteger(n) || n < 5 || n > 500) {
+      fieldError(pageSizeInput, t("请输入 5–500 之间的整数。"));
+      return null;
+    }
+    fieldError(pageSizeInput, "");
+    return n;
+  }
   titleInput.addEventListener("input", () => {
     styleState.title = titleInput.value;
     scheduleRefresh();
@@ -2836,8 +3958,8 @@ export async function detail(id, status, signal, number) {
     scheduleRefresh();
   });
   pageSizeInput.addEventListener("input", () => {
-    const n = Number(pageSizeInput.value);
-    if (Number.isInteger(n) && n >= 5 && n <= 500) {
+    const n = validatePageSize();
+    if (n !== null) {
       styleState.page_size = n;
       styleState.page = 1;
       scheduleRefresh();
@@ -2854,6 +3976,7 @@ export async function detail(id, status, signal, number) {
       namesMap.get(itemID) || itemID,
     ]),
   ];
+  const colToggleRefs = [];
   const colToggles = el(
     "div",
     { class: "column-toggles" },
@@ -2875,8 +3998,46 @@ export async function detail(id, status, signal, number) {
         cb,
         colLabel,
       );
+      colToggleRefs.push({ colID, cb, pill });
       return pill;
     }),
+  );
+
+  const resetStyleBtn = btn(
+    t("恢复默认样式"),
+    () => {
+      styleState.theme = defaultReportStyle.theme;
+      styleState.scale = defaultReportStyle.scale;
+      styleState.sort_by = defaultReportStyle.sort_by;
+      styleState.title = defaultReportStyle.title;
+      styleState.brand = defaultReportStyle.brand;
+      styleState.footer = defaultReportStyle.footer;
+      styleState.mask_ip = defaultReportStyle.mask_ip;
+      styleState.page_size = defaultReportStyle.page_size;
+      styleState.hide_columns = new Set(defaultReportStyle.hide_columns);
+      styleState.page = 1;
+
+      themeLightBtn.setAttribute("aria-pressed", String(styleState.theme === "light"));
+      themeDarkBtn.setAttribute("aria-pressed", String(styleState.theme === "dark"));
+      scale2Btn.setAttribute("aria-pressed", String(styleState.scale === 2));
+      scale1Btn.setAttribute("aria-pressed", String(styleState.scale === 1));
+      sortSel.value = styleState.sort_by;
+      maskInput.checked = styleState.mask_ip;
+      titleInput.value = styleState.title;
+      brandInput.value = styleState.brand;
+      footerInput.value = styleState.footer;
+      pageSizeInput.value = String(styleState.page_size);
+      fieldError(pageSizeInput, "");
+      for (const { colID, cb, pill } of colToggleRefs) {
+        const vis = !styleState.hide_columns.has(colID);
+        cb.checked = vis;
+        pill.classList.toggle("is-hidden-col", !vis);
+      }
+      syncReportImage();
+      show(t("已恢复默认报告样式。"));
+    },
+    "ghost btn-sm",
+    "refresh",
   );
 
   let moreStyleOpen = false;
@@ -2897,6 +4058,7 @@ export async function detail(id, status, signal, number) {
       el("small", { class: "muted" }, t("勾选要在 PNG 报告中显示的列：")),
       colToggles,
     ),
+    el("div", { class: "actions" }, resetStyleBtn),
   );
   const moreStyleBtn = el(
     "button",
@@ -2916,6 +4078,17 @@ export async function detail(id, status, signal, number) {
   const saveStyleBtn = btn(
     t("保存为默认样式"),
     async () => {
+      const validPageSize = validatePageSize();
+      if (validPageSize === null) {
+        if (!moreStyleOpen) {
+          moreStyleOpen = true;
+          moreStyleBox.hidden = false;
+          moreStyleBtn.setAttribute("aria-expanded", "true");
+        }
+        pageSizeInput.focus({ preventScroll: true });
+        return;
+      }
+      styleState.page_size = validPageSize;
       const report_prefs = {
         scale: styleState.scale,
         theme: styleState.theme,
@@ -2975,6 +4148,7 @@ export async function detail(id, status, signal, number) {
         styleState.page = p;
         syncReportImage();
       },
+      isDark: () => styleState.theme === "dark",
     });
   // Every report image opens the zoomable viewer (the image itself is a link
   // to it as well; this button is the explicit, touch-friendly entry).
@@ -2996,8 +4170,10 @@ export async function detail(id, status, signal, number) {
       },
     },
     image,
+    pngLoading,
     el("span", { class: "zoom-hint", "aria-hidden": "true" }, icon("zoom"), t("点击放大")),
   );
+  const canvas = el("div", { class: "sheet-canvas" }, fullSize, imageIssue);
   syncReportImage();
 
   const compareBox = el("div", {});
@@ -3037,16 +4213,30 @@ export async function detail(id, status, signal, number) {
     const next = await post(path + "/retest");
     openBookmark("report", next.report_number);
   };
-  // Actions by weight: copy (secondary), delete (quiet danger), retest
-  // (primary, last).
+  const retestFailed = async () => {
+    const next = await post(path + "/retest", { failed_only: true });
+    openBookmark("report", next.report_number);
+  };
+  const exportRef = { getSnapshot: null };
+  // Actions by weight: copy (secondary), optional failed-only retest, delete
+  // (quiet danger), retest (primary, last).
   const actions = [
     btn(
       t("复制摘要"),
-      () => copyText(buildTextSummary(result, status), t("已复制测试结果摘要。")),
+      () =>
+        copyText(
+          buildTextSummary(result, status, exportRef.getSnapshot?.()),
+          t("已复制测试结果摘要。"),
+        ),
       "secondary",
       "copy",
     ),
   ];
+  if (!isEphemeral && retestableFailed.size > 0) {
+    actions.push(
+      btn(t("仅复测失败节点"), retestFailed, "secondary", "refresh"),
+    );
+  }
   if (!isEphemeral)
     actions.push(
       btn(t("删除记录"), destroyRecord, "ghost ghost-danger", "trash"),
@@ -3078,7 +4268,6 @@ export async function detail(id, status, signal, number) {
       btn(t("立即销毁记录"), destroyRecord, "danger btn-sm", "trash"),
     );
   }
-  const canvas = el("div", { class: "sheet-canvas" }, fullSize, imageIssue);
   const rate = all.length ? Math.round((100 * okCount) / all.length) : 0;
   const rateTone = !all.length
     ? ""
@@ -3205,21 +4394,28 @@ export async function detail(id, status, signal, number) {
           json,
         ),
       ),
-      reportCustomizer,
       speeds.length
         ? el("div", { class: "speed-readouts" }, speeds.map(speedReadout))
-        : canvas,
+        : reportCustomizer,
       speeds.length
         ? el(
             "details",
             { class: "sheet-expand", open: "open" },
-            el("summary", {}, icon("image"), t("查看完整报告图")),
+            el("summary", {}, icon("image"), t("查看完整报告图与外观定制")),
+            reportCustomizer,
             canvas,
+            reportPager,
           )
-        : null,
-      reportPager,
+        : canvas,
+      !speeds.length && reportPager,
     ),
-    measurements(result, { retest: !isEphemeral && retest }),
+    measurements(result, {
+      retest: !isEphemeral && retest,
+      retestFailed: !isEphemeral && retestableFailed.size > 0 && retestFailed,
+      exportRef,
+      filename,
+      signal,
+    }),
     backendPanel
       ? el("div", { class: "report-meta-grid" }, backendPanel, infoPanel)
       : infoPanel,

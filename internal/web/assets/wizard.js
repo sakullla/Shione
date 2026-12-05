@@ -33,6 +33,7 @@ import {
   retentionLabel,
   fieldError,
   clearFieldErrors,
+  clearUnsaved,
   validateNumbers,
   t,
   lang,
@@ -93,6 +94,7 @@ const PROTOCOL_CHOICES = [
   "trojan",
   "ss",
   "ssr",
+  "hysteria",
   "hy2",
   "tuic",
   "anytls",
@@ -100,6 +102,8 @@ const PROTOCOL_CHOICES = [
   "http",
   "wireguard",
 ];
+
+const QUICK_DURATION_SECONDS = [5, 10, 15, 30];
 
 const SORT_OPTIONS = [
   ["original", "原提交顺序"],
@@ -242,9 +246,17 @@ function detectInputKind(raw) {
   if (/^\s*proxies\s*:/m.test(v)) return t("已识别：Clash / Mihomo YAML 配置");
   const lines = v.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
   const links = lines.filter((l) =>
-    /^(vmess|vless|trojan|ss|ssr|hy2|hysteria2|tuic|anytls|socks5?|https?):\/\//i.test(l),
+    /^(vmess|vless|trojan|ss|hysteria|hysteria2|hy2|tuic|anytls|https?):\/\//i.test(l),
   );
   if (links.length > 0) return t("已识别：{0} 条分享链接", links.length);
+  const unsupportedLinks = lines.filter((l) => /^(ssr|socks5?):\/\//i.test(l));
+  if (unsupportedLinks.length > 0) {
+    const scheme = unsupportedLinks[0].split("://")[0].toLowerCase();
+    return t(
+      "暂不支持 {0}:// 分享链接。请改用订阅链接、支持的分享链接（vmess/vless/trojan/ss/hy2/tuic/anytls/http）或 Clash/Mihomo YAML 配置。",
+      scheme,
+    );
+  }
   if (/^[A-Za-z0-9+/=_-]{32,}$/.test(v.replace(/\s+/g, "")))
     return t("已识别：Base64 编码订阅");
   return t("已输入 {0} 行文本", lines.length);
@@ -512,22 +524,55 @@ export function launchWorkbench({
   // runs start collapsed.
   let advancedOpen = mode === "new";
   let previewData = null;
+  let activePreviewDrawer = null;
   // previewKey records what the preview was computed for; the summary only
   // shows its node count while source and configuration still match.
   let previewKey = "";
   let inputVersion = 0;
+  let launchSubmitted = false;
+  let initialConfigSnapshot = "";
+  const configSnapshot = () =>
+    JSON.stringify([cfg.backends, cfg.items, cfg.filter, cfg.params, cfg.per_node_limit]);
   const configKey = () =>
     [
       inputVersion,
       useFileMode ? "file" : "text",
       addressKind.disabled ? "" : addressKind.value,
-      JSON.stringify([cfg.backends, cfg.items, cfg.filter, cfg.params, cfg.per_node_limit]),
+      configSnapshot(),
     ].join("|");
-  // Called when the source changes; refreshes the summary if a preview count
-  // is on show (the configuration paths re-render the summary themselves).
+  const dirtyForm = el("form", {
+    class: "launch-dirty-guard",
+    "aria-hidden": "true",
+    hidden: true,
+  });
+  const syncDirtyState = () => {
+    if (launchSubmitted || !initialConfigSnapshot) {
+      delete dirtyForm.dataset.dirty;
+      return;
+    }
+    const hasSource = useFileMode
+      ? Boolean(file.files?.length)
+      : Boolean(source.value.trim());
+    const configDirty = configSnapshot() !== initialConfigSnapshot;
+    if (hasSource || configDirty) dirtyForm.dataset.dirty = "true";
+    else delete dirtyForm.dataset.dirty;
+  };
+  const syncPreviewStale = () => {
+    if (!previewData || !activePreviewDrawer) return;
+    const stale = previewKey !== configKey();
+    activePreviewDrawer.drawer.classList.toggle("is-stale", stale);
+    activePreviewDrawer.staleBar.hidden = !stale;
+    activePreviewDrawer.confirmDraftBtn.disabled = activePreviewDrawer.blocked || stale;
+  };
+  // Called when the source changes; refreshes the summary and stale state if a
+  // preview drawer is open (the configuration paths refresh themselves).
   const sourceChanged = () => {
     inputVersion++;
-    if (previewData) renderSummary();
+    syncDirtyState();
+    if (previewData) {
+      renderSummary();
+      syncPreviewStale();
+    }
   };
 
   const root = el("section", { class: "launch-card" });
@@ -541,7 +586,9 @@ export function launchWorkbench({
   const summaryChips = el("div", { class: "launch-summary-chips" });
 
   // Input controls
+  const sourceId = "launch-source-" + Math.random().toString(36).slice(2, 8);
   const source = el("textarea", {
+    id: sourceId,
     name: "source",
     rows: mode === "home" ? 3 : 5,
     class: "code",
@@ -555,6 +602,42 @@ export function launchWorkbench({
     "aria-label": t("节点配置文件"),
   });
   const fileName = el("span", { class: "file-name" });
+  const clearSourceBtn = el(
+    "button",
+    {
+      type: "button",
+      class: "ghost btn-sm input-clear-btn",
+      hidden: true,
+      onclick: () => {
+        source.value = "";
+        fieldError(source, "");
+        diagHost.replaceChildren();
+        syncSourceInput();
+        sourceChanged();
+        source.focus();
+      },
+    },
+    icon("close"),
+    t("清空输入"),
+  );
+  const clearFileBtn = el(
+    "button",
+    {
+      type: "button",
+      class: "ghost btn-sm input-clear-btn",
+      hidden: true,
+      onclick: () => {
+        file.value = "";
+        fileName.textContent = "";
+        clearFileBtn.hidden = true;
+        fieldError(file, "");
+        diagHost.replaceChildren();
+        sourceChanged();
+      },
+    },
+    icon("close"),
+    t("清除文件"),
+  );
   const formatHint = el("div", { class: "format-hint", hidden: true });
   const addressKind = select("address_kind", [
     ["subscription_url", t("订阅地址（下载节点列表）")],
@@ -568,6 +651,7 @@ export function launchWorkbench({
   });
 
   const syncSourceInput = () => {
+    clearSourceBtn.hidden = !source.value;
     const detected = detectInputKind(source.value);
     formatHint.hidden = !detected;
     if (detected) formatHint.replaceChildren(icon("spark"), el("span", {}, detected));
@@ -597,8 +681,17 @@ export function launchWorkbench({
     syncSourceInput();
   }
 
-  const textField = field(t("订阅或节点配置"), source);
-  textField.classList.add("drop-target");
+  const textField = el(
+    "div",
+    { class: "flow drop-target" },
+    el(
+      "div",
+      { class: "limit-field-head" },
+      el("label", { for: sourceId }, t("订阅或节点配置")),
+      clearSourceBtn,
+    ),
+    el("div", { class: "textarea-wrap" }, source),
+  );
   const fileField = el(
     "label",
     { class: "dropzone" },
@@ -608,8 +701,11 @@ export function launchWorkbench({
     fileName,
     file,
   );
+  const fileArea = el("div", { class: "flow" }, fileField, clearFileBtn);
   file.addEventListener("change", () => {
-    fileName.textContent = file.files?.[0]?.name || "";
+    const pickedFile = file.files?.[0];
+    fileName.textContent = pickedFile?.name || "";
+    clearFileBtn.hidden = !pickedFile;
     diagHost.replaceChildren();
     sourceChanged();
   });
@@ -626,7 +722,7 @@ export function launchWorkbench({
   function switchInput(useFile) {
     useFileMode = useFile;
     textField.hidden = source.disabled = useFile;
-    fileField.hidden = file.disabled = !useFile;
+    fileArea.hidden = file.disabled = !useFile;
     addressField.hidden = addressKind.disabled = useFile || !singleHTTP(source.value);
     pasteBtn.setAttribute("aria-pressed", String(!useFile));
     uploadBtn.setAttribute("aria-pressed", String(useFile));
@@ -647,7 +743,9 @@ export function launchWorkbench({
       if (!e.dataTransfer?.files?.length) return;
       e.preventDefault();
       file.files = e.dataTransfer.files;
-      fileName.textContent = file.files[0]?.name || "";
+      const pickedFile = file.files[0];
+      fileName.textContent = pickedFile?.name || "";
+      clearFileBtn.hidden = !pickedFile;
       switchInput(true);
     });
   }
@@ -665,9 +763,9 @@ export function launchWorkbench({
   const ephemeralInput = ephemeralBox.querySelector("input");
 
   // Advanced customization controls (held in DOM so user edits stay live)
-  const itemsWrap = el("div", { class: "item-groups" });
+  const itemsWrap = el("div", { class: "item-groups", tabindex: "-1" });
   const itemCountOut = el("output", { class: "selection-total", "aria-live": "polite" });
-  const backendsWrap = el("div", { class: "option-list" });
+  const backendsWrap = el("div", { class: "option-list", tabindex: "-1" });
   const includeInput = input("include", "text", "", {
     placeholder: t("关键词，逗号分隔"),
   });
@@ -724,6 +822,35 @@ export function launchWorkbench({
   const uploadInput = input("upload_seconds", "number", "", { min: 1, step: 1 });
   const downloadHint = el("span");
   const uploadHint = el("span");
+  function buildDurationPresets(targetInput, label) {
+    const pills = QUICK_DURATION_SECONDS.map((sec) =>
+      el(
+        "button",
+        {
+          type: "button",
+          class: "duration-pill",
+          "data-sec": String(sec),
+          "aria-pressed": "false",
+          onclick: () => {
+            targetInput.value = String(sec);
+            fieldError(targetInput, "");
+            syncConfigFromControls();
+          },
+        },
+        sec + "s",
+      ),
+    );
+    return {
+      pills,
+      node: el(
+        "div",
+        { class: "duration-presets", role: "group", "aria-label": label },
+        ...pills,
+      ),
+    };
+  }
+  const downloadPresets = buildDurationPresets(downloadInput, t("下载时长快捷档位"));
+  const uploadPresets = buildDurationPresets(uploadInput, t("上传时长快捷档位"));
   const limitDownInput = input("limit_down", "number", "", {
     min: 0,
     step: "any",
@@ -845,22 +972,34 @@ export function launchWorkbench({
   function syncSpeedAndConcurrencyHints() {
     const ids = cfg.backends;
     const s = speedFor(catalog.backend_speed, ids);
-    for (const [dir, box, hint] of [
-      ["download", downloadInput, downloadHint],
-      ["upload", uploadInput, uploadHint],
+    for (const [dir, box, hint, presetGroup] of [
+      ["download", downloadInput, downloadHint, downloadPresets],
+      ["upload", uploadInput, uploadHint, uploadPresets],
     ]) {
+      const defSec = s ? s[dir].default || 15 : 15;
+      const maxSec = s ? s[dir].max || 0 : 0;
       if (!s) {
-        box.placeholder = "";
+        box.placeholder = String(defSec);
         box.removeAttribute("max");
-        hint.textContent = "";
+        hint.textContent = t("默认 {0} 秒", defSec);
       } else {
-        box.placeholder = String(s[dir].default || 10);
-        if (s[dir].max > 0) box.max = String(s[dir].max);
+        box.placeholder = String(defSec);
+        if (maxSec > 0) box.max = String(maxSec);
         else box.removeAttribute("max");
         hint.textContent =
-          s[dir].max > 0
-            ? t("默认 {0} 秒，最大 {1} 秒", s[dir].default || 10, s[dir].max)
-            : t("默认 {0} 秒，不限最大值", s[dir].default || 10);
+          maxSec > 0
+            ? t("默认 {0} 秒，最大 {1} 秒", defSec, maxSec)
+            : t("默认 {0} 秒，不限最大值", defSec);
+      }
+      const typed = Number(box.value || 0);
+      const activeSec = typed > 0 ? typed : defSec;
+      for (const pill of presetGroup.pills) {
+        const sec = Number(pill.dataset.sec || 0);
+        const overMax = maxSec > 0 && sec > maxSec;
+        pill.disabled = overMax;
+        const selected = !overMax && activeSec === sec;
+        pill.classList.toggle("is-selected", selected);
+        pill.setAttribute("aria-pressed", String(selected));
       }
     }
     const maxC = maxConcurrencyFor(catalog.max_concurrency, ids);
@@ -881,6 +1020,8 @@ export function launchWorkbench({
     for (const [id, cb] of backendCheckboxes) {
       if (!cb.disabled) cb.checked = cfg.backends.includes(id);
     }
+    if (cfg.items.length) fieldError(itemsWrap, "");
+    if (cfg.backends.length) fieldError(backendsWrap, "");
     includeInput.value = (cfg.filter.include || []).join(", ");
     excludeInput.value = (cfg.filter.exclude || []).join(", ");
     includeRegexInput.value = cfg.filter.include_regex || "";
@@ -906,15 +1047,19 @@ export function launchWorkbench({
     renderSummary();
     renderPresets();
     syncSpeedAndConcurrencyHints();
+    syncDirtyState();
+    syncPreviewStale();
   }
 
-  function syncConfigFromControls() {
+  function syncConfigFromControls({ refreshPresets = false } = {}) {
     cfg.items = [...itemCheckboxes.entries()]
       .filter(([, cb]) => cb.checked)
       .map(([id]) => id);
     cfg.backends = [...backendCheckboxes.entries()]
       .filter(([, cb]) => cb.checked && !cb.disabled)
       .map(([id]) => id);
+    if (cfg.items.length) fieldError(itemsWrap, "");
+    if (cfg.backends.length) fieldError(backendsWrap, "");
     cfg.filter = {
       include: split(includeInput.value),
       exclude: split(excludeInput.value),
@@ -940,8 +1085,10 @@ export function launchWorkbench({
         ? { download_bytes: dl, upload_bytes: ul }
         : null;
     renderSummary();
-    renderPresets();
+    if (refreshPresets) renderPresets();
     syncSpeedAndConcurrencyHints();
+    syncDirtyState();
+    syncPreviewStale();
   }
 
   for (const elNode of [
@@ -968,7 +1115,7 @@ export function launchWorkbench({
   }
   itemsWrap.addEventListener("change", () => {
     activePresetKey = "custom";
-    syncConfigFromControls();
+    syncConfigFromControls({ refreshPresets: true });
   });
   backendsWrap.addEventListener("change", () => {
     const nextBackends = [...backendCheckboxes.entries()]
@@ -976,11 +1123,11 @@ export function launchWorkbench({
       .map(([id]) => id);
     cfg.backends = nextBackends;
     renderItemsSection();
-    if (!cfg.items.length) {
+    if (!cfg.items.length && nextBackends.length) {
       cfg.items = pickEnabledItems([], nextBackends);
       for (const [id, cb] of itemCheckboxes) cb.checked = cfg.items.includes(id);
     }
-    syncConfigFromControls();
+    syncConfigFromControls({ refreshPresets: true });
   });
 
   function applyQuickPreset(preset) {
@@ -1019,10 +1166,20 @@ export function launchWorkbench({
     pushConfigToControls();
   }
 
+  let lastPresetRenderKey = "";
   function renderPresets() {
-    const buttons = [];
     const effDefaultID = getEffectiveDefaultID();
-    for (const p of effectiveQuickPresets(cfg.backends)) {
+    const quick = effectiveQuickPresets(cfg.backends);
+    const renderKey = JSON.stringify([
+      activePresetKey,
+      effDefaultID,
+      quick.map((p) => [p.id, (p.items || []).length]),
+      savedRules.map((r) => [r.id, r.name, r.description || "", Boolean(r.is_default)]),
+    ]);
+    if (renderKey === lastPresetRenderKey) return;
+    lastPresetRenderKey = renderKey;
+    const buttons = [];
+    for (const p of quick) {
       if (!(p.items || []).length) continue;
       const selected = activePresetKey === "preset:" + p.id;
       buttons.push(
@@ -1104,6 +1261,24 @@ export function launchWorkbench({
           ),
         cfg.params.concurrency > 0 &&
           el("span", { class: "chip" }, t("并发 {0}", cfg.params.concurrency)),
+        cfg.params.timeout_seconds > 0 &&
+          el("span", { class: "chip" }, t("总超时 {0}s", cfg.params.timeout_seconds)),
+        cfg.params.single_timeout_seconds > 0 &&
+          el("span", { class: "chip" }, t("单项 {0}s", cfg.params.single_timeout_seconds)),
+        cfg.params.download_seconds > 0 &&
+          el("span", { class: "chip" }, icon("download"), t("下载 {0}s", cfg.params.download_seconds)),
+        cfg.params.upload_seconds > 0 &&
+          el("span", { class: "chip" }, icon("upload"), t("上传 {0}s", cfg.params.upload_seconds)),
+        cfg.per_node_limit &&
+          el(
+            "span",
+            { class: "chip" },
+            t(
+              "限额 {0}/{1}",
+              bytes(cfg.per_node_limit.download_bytes),
+              bytes(cfg.per_node_limit.upload_bytes),
+            ),
+          ),
         el(
           "span",
           { class: "chip", title: t("报告默认排序") },
@@ -1139,16 +1314,29 @@ export function launchWorkbench({
   const saveRuleHeadActionHost = el("div", { class: "actions" });
   const saveRuleFooterActions = el("div", { class: "actions" });
 
-  function buildRulePayload() {
+  function validateRuleForm() {
     syncConfigFromControls();
+    clearFieldErrors(saveRuleBox || root);
+    const bad = [];
     const title = ruleNameInput.value.trim();
-    if (!title) throw Error(t("请填写规则名称。"));
-    validateRegexClient(cfg.filter.include_regex, t("包含"));
-    validateRegexClient(cfg.filter.exclude_regex, t("排除"));
+    if (!title) bad.push(fieldError(ruleNameInput, t("请填写规则名称。")));
+    for (const [box, label] of [
+      [includeRegexInput, t("包含")],
+      [excludeRegexInput, t("排除")],
+    ]) {
+      const msg = regexError(box.value, label);
+      if (msg) bad.push(fieldError(box, msg));
+    }
     const dl = limitValueFromString(limitDownInput.value);
     const ul = limitValueFromString(limitUpInput.value);
     if ((dl !== undefined) !== (ul !== undefined)) {
-      throw Error(t("请同时填写两个方向的上限，禁用的方向填 0。"));
+      const missing = dl === undefined ? limitDownInput : limitUpInput;
+      bad.push(fieldError(missing, t("请同时填写两个方向的上限，禁用的方向填 0。")));
+    }
+    if (bad.length) {
+      bad[0].focus({ preventScroll: true });
+      bad[0].scrollIntoView({ block: "center" });
+      return null;
     }
     return {
       name: title,
@@ -1164,6 +1352,74 @@ export function launchWorkbench({
     };
   }
 
+  async function saveNewRule() {
+    const payload = validateRuleForm();
+    if (!payload) return;
+    const created = await post("/v1/rules", payload);
+    if (created.is_default) {
+      savedRules = savedRules.map((x) => ({ ...x, is_default: false }));
+      await put("/v1/preferences", {
+        ...prefs,
+        default_rule_id: created.id,
+        last_backends: cfg.backends,
+        last_items: cfg.items,
+        last_filter: cfg.filter,
+        last_params: cfg.params,
+      });
+      currentDefaultRuleID = created.id;
+      prefs.default_rule_id = created.id;
+    }
+    savedRules.push(created);
+    activeRule = created;
+    activePresetKey = "rule:" + created.id;
+    if (saveRuleBox) delete saveRuleBox.dataset.dirty;
+    syncRuleMeta();
+    renderPresets();
+    show(t("规则已保存。"));
+  }
+
+  async function updateCurrentRule() {
+    if (!activeRule) return;
+    const payload = validateRuleForm();
+    if (!payload) return;
+    const wasEffectiveDefault = activeRule.id === getEffectiveDefaultID();
+    const updated = await put("/v1/rules/" + enc(activeRule.id), payload);
+    const idx = savedRules.findIndex((x) => x.id === updated.id);
+    if (idx >= 0) savedRules[idx] = updated;
+    if (updated.is_default) {
+      savedRules = savedRules.map((x) => ({
+        ...x,
+        is_default: x.id === updated.id,
+      }));
+      await put("/v1/preferences", {
+        ...prefs,
+        default_rule_id: updated.id,
+        last_backends: cfg.backends,
+        last_items: cfg.items,
+        last_filter: cfg.filter,
+        last_params: cfg.params,
+      });
+      currentDefaultRuleID = updated.id;
+      prefs.default_rule_id = updated.id;
+    } else if (wasEffectiveDefault) {
+      await put("/v1/preferences", {
+        ...prefs,
+        default_rule_id: "",
+        last_backends: cfg.backends,
+        last_items: cfg.items,
+        last_filter: cfg.filter,
+        last_params: cfg.params,
+      });
+      currentDefaultRuleID = "";
+      prefs.default_rule_id = "";
+    }
+    activeRule = updated;
+    if (saveRuleBox) delete saveRuleBox.dataset.dirty;
+    syncRuleMeta();
+    renderPresets();
+    show(t("规则已更新。"));
+  }
+
   function syncRuleMeta({ syncInputs = true } = {}) {
     const cur = activeRule;
     const effDefaultID = getEffectiveDefaultID();
@@ -1173,6 +1429,7 @@ export function launchWorkbench({
       ruleNameInput.value = cur?.name || "";
       ruleDescInput.value = cur?.description || "";
       ruleDefaultInput.checked = Boolean(cur && cur.id === effDefaultID);
+      fieldError(ruleNameInput, "");
     }
     if (!canSave) return;
     const isAlreadyDef = Boolean(cur && cur.id === effDefaultID);
@@ -1212,88 +1469,18 @@ export function launchWorkbench({
     saveRuleFooterActions.replaceChildren(
       ...[
         canUpdate &&
-          btn(
-            t("更新此规则"),
-            async () => {
-              if (!activeRule) return;
-              const wasEffectiveDefault = activeRule.id === getEffectiveDefaultID();
-              const updated = await put(
-                "/v1/rules/" + enc(activeRule.id),
-                buildRulePayload(),
-              );
-              const idx = savedRules.findIndex((x) => x.id === updated.id);
-              if (idx >= 0) savedRules[idx] = updated;
-              if (updated.is_default) {
-                savedRules = savedRules.map((x) => ({
-                  ...x,
-                  is_default: x.id === updated.id,
-                }));
-                await put("/v1/preferences", {
-                  ...prefs,
-                  default_rule_id: updated.id,
-                  last_backends: cfg.backends,
-                  last_items: cfg.items,
-                  last_filter: cfg.filter,
-                  last_params: cfg.params,
-                });
-                currentDefaultRuleID = updated.id;
-                prefs.default_rule_id = updated.id;
-              } else if (wasEffectiveDefault) {
-                await put("/v1/preferences", {
-                  ...prefs,
-                  default_rule_id: "",
-                  last_backends: cfg.backends,
-                  last_items: cfg.items,
-                  last_filter: cfg.filter,
-                  last_params: cfg.params,
-                });
-                currentDefaultRuleID = "";
-                prefs.default_rule_id = "";
-              }
-              activeRule = updated;
-              syncRuleMeta();
-              renderPresets();
-              show(t("规则已更新。"));
-            },
-            "secondary btn-sm",
-            "save",
-          ),
-        btn(
-          cur ? t("另存为新规则") : t("保存规则"),
-          async () => {
-            const created = await post("/v1/rules", buildRulePayload());
-            if (created.is_default) {
-              savedRules = savedRules.map((x) => ({ ...x, is_default: false }));
-              await put("/v1/preferences", {
-                ...prefs,
-                default_rule_id: created.id,
-                last_backends: cfg.backends,
-                last_items: cfg.items,
-                last_filter: cfg.filter,
-                last_params: cfg.params,
-              });
-              currentDefaultRuleID = created.id;
-              prefs.default_rule_id = created.id;
-            }
-            savedRules.push(created);
-            activeRule = created;
-            activePresetKey = "rule:" + created.id;
-            syncRuleMeta();
-            renderPresets();
-            show(t("规则已保存。"));
-          },
-          "secondary btn-sm",
-          "plus",
-        ),
+          btn(t("更新此规则"), updateCurrentRule, "secondary btn-sm", "save"),
+        submit(cur ? t("另存为新规则") : t("保存规则"), "secondary btn-sm", "plus"),
       ].filter(Boolean),
     );
   }
 
   const saveRuleBox =
     canSave &&
-    el(
-      "div",
-      { class: "launch-section-card" },
+    form(
+      async () => {
+        await saveNewRule();
+      },
       el(
         "div",
         { class: "launch-section-head" },
@@ -1309,6 +1496,10 @@ export function launchWorkbench({
       ruleDefaultBox,
       saveRuleFooterActions,
     );
+  if (saveRuleBox) {
+    saveRuleBox.classList.add("launch-section-card");
+    saveRuleBox.noValidate = true;
+  }
   syncRuleMeta();
 
   // Build collapsible advanced panel
@@ -1411,8 +1602,8 @@ export function launchWorkbench({
         field(t("延迟采样次数"), latencySamplesInput),
         field(t("总超时（秒）"), timeoutInput, t("5–300 秒，留空默认")),
         field(t("单项超时（秒）"), singleTimeoutInput, t("1–60 秒，留空默认")),
-        field(t("下载时长（秒）"), downloadInput, downloadHint),
-        field(t("上传时长（秒）"), uploadInput, uploadHint),
+        field(t("下载时长（秒）"), el("div", { class: "flow" }, downloadInput, downloadPresets.node), downloadHint),
+        field(t("上传时长（秒）"), el("div", { class: "flow" }, uploadInput, uploadPresets.node), uploadHint),
         field(t("单节点下载（MiB）"), limitDownInput),
         field(t("单节点上传（MiB）"), limitUpInput),
       ),
@@ -1446,6 +1637,7 @@ export function launchWorkbench({
   // are shown next to their fields (no toast) and the first one is focused,
   // opening the advanced options if it lives there. Returns true when valid.
   function checkFields() {
+    syncConfigFromControls();
     clearFieldErrors(root);
     const bad = [];
     const firstNumber = validateNumbers(root, { focus: false });
@@ -1458,6 +1650,19 @@ export function launchWorkbench({
         bad.push(fieldError(file, t("文件过大，请使用 16 MiB 以内的文件。")));
     } else if (!source.value.trim()) {
       bad.push(fieldError(source, t("请添加订阅、分享链接或节点配置。")));
+    }
+    if (!cfg.items.length) {
+      bad.push(fieldError(itemsWrap, t("请至少选择一个检测项目。")));
+    }
+    if (!cfg.backends.length) {
+      bad.push(
+        fieldError(
+          backendsWrap,
+          onlineBackends.length
+            ? t("请至少选择一个在线执行后端。")
+            : t("暂无在线的执行位置，可切换资源空间或稍后再试。"),
+        ),
+      );
     }
     for (const [box, label] of [
       [includeRegexInput, t("包含")],
@@ -1509,8 +1714,12 @@ export function launchWorkbench({
       throw Error(t("请同时填写两个方向的上限，禁用的方向填 0。"));
     }
     if (!cfg.items.length) throw Error(t("请至少选择一个检测项目。"));
-    if (!cfg.backends.length && !onlineBackends.length) {
-      throw Error(t("暂无在线的执行位置，可切换资源空间或稍后再试。"));
+    if (!cfg.backends.length) {
+      throw Error(
+        onlineBackends.length
+          ? t("请至少选择一个在线执行后端。")
+          : t("暂无在线的执行位置，可切换资源空间或稍后再试。"),
+      );
     }
   }
 
@@ -1716,12 +1925,18 @@ export function launchWorkbench({
         class: "primary btn-sm",
         disabled: blocked,
         onclick: async () => {
+          if (previewKey !== configKey()) {
+            syncPreviewStale();
+            return;
+          }
           confirmDraftBtn.disabled = true;
           confirmDraftBtn.setAttribute("aria-busy", "true");
           try {
             const body = { draft_id: p.draft_id, revision: p.revision };
             if (ephemeralInput?.checked && !globalZeroRetention) body.ephemeral = true;
             const res = await post("/v1/tasks", body);
+            launchSubmitted = true;
+            clearUnsaved(root);
             rememberPreferencesAsync();
             state.launch = null;
             openBookmark("report", res.report_number);
@@ -1731,7 +1946,7 @@ export function launchWorkbench({
           } finally {
             if (confirmDraftBtn.isConnected) {
               confirmDraftBtn.removeAttribute("aria-busy");
-              confirmDraftBtn.disabled = blocked;
+              confirmDraftBtn.disabled = blocked || previewKey !== configKey();
             }
           }
         },
@@ -1740,136 +1955,170 @@ export function launchWorkbench({
       t("按预览确认开测"),
     );
 
+    const repreviewBtn = btn(
+      t("重新预览"),
+      async () => {
+        diagHost.replaceChildren();
+        if (!checkFields()) return;
+        try {
+          await runPreview();
+        } catch (e) {
+          if (e.name !== "AbortError") renderDiagnostics(e);
+        }
+      },
+      "secondary btn-sm",
+      "refresh",
+    );
+    const staleBar = el(
+      "div",
+      { class: "preview-stale-bar", role: "status", hidden: true },
+      el(
+        "span",
+        {},
+        icon("alert"),
+        t("配置或节点源已变更，当前预览已过期，需重新预览后再确认开测。"),
+      ),
+      repreviewBtn,
+    );
+
     const backendQuota = p.usage?.backends || [];
-    previewHost.replaceChildren(
+    const previewContent = el(
+      "div",
+      { class: "preview-content flow" },
       el(
         "div",
-        { class: "preview-drawer" },
-        el(
-          "div",
-          { class: "preview-drawer-head" },
-          el(
-            "strong",
-            {},
-            icon("eye", "icon section-icon"),
-            " ",
-            t("节点与额度预览"),
-            " · ",
-            t("{0} 个命中节点", p.filtered || 0),
-          ),
-          el(
-            "div",
-            { class: "actions" },
-            confirmDraftBtn,
-            btn(
-              t("关闭预览"),
-              () => {
-                previewData = null;
-                previewHost.replaceChildren();
-                renderSummary();
-              },
-              "ghost btn-sm",
-              "close",
-            ),
-          ),
+        { class: "stats inset-stats" },
+        stat(t("已识别"), p.recognized ?? "—", null),
+        stat(t("有效"), p.valid ?? "—", null),
+        stat(t("筛选后"), p.filtered ?? "—", null, { tone: p.filtered ? "ok" : "bad" }),
+        stat(
+          t("预估下载上限"),
+          bytes(est.download_bytes),
+          t("剩余") + " " + bytes(remain.download_bytes),
         ),
-        el(
-          "div",
-          { class: "stats inset-stats" },
-          stat(t("已识别"), p.recognized ?? "—", null),
-          stat(t("有效"), p.valid ?? "—", null),
-          stat(t("筛选后"), p.filtered ?? "—", null, { tone: p.filtered ? "ok" : "bad" }),
-          stat(
-            t("预估下载上限"),
-            bytes(est.download_bytes),
-            t("剩余") + " " + bytes(remain.download_bytes),
-          ),
-          stat(
-            t("预估上传上限"),
-            bytes(est.upload_bytes),
-            t("剩余") + " " + bytes(remain.upload_bytes),
-          ),
-          stat(
-            t("任务数"),
-            est.tasks ?? "—",
-            t("剩余") + " " + quotaFmt(remain.tasks),
-          ),
+        stat(
+          t("预估上传上限"),
+          bytes(est.upload_bytes),
+          t("剩余") + " " + bytes(remain.upload_bytes),
         ),
-        (failureMsgs.length > 0 ||
-          mergedWarnings.length > 0 ||
-          mergedRestrictions.length > 0 ||
-          (p.unavailable || []).length > 0) &&
-          el(
-            "div",
-            { class: "confirm-alerts" },
-            ...failureMsgs.map((x) => note(x, "bad")),
-            ...mergedWarnings.map((x) => note(x, "warn")),
-            ...mergedRestrictions.map((x) => note(t("执行能力限制") + " · " + x, "warn")),
-            (p.unavailable || []).length > 0 &&
-              note(
-                t("当前后端无法执行：") +
-                  p.unavailable.map((id) => labelMap.get(id) || id).join("、"),
-                "warn",
-              ),
-          ),
-        p.nodes?.length > 0 &&
-          el(
-            "details",
-            { open: p.nodes.length <= 15 ? "open" : null },
-            el("summary", {}, t("节点清单") + " · " + p.nodes.length),
-            el(
-              "ul",
-              { class: "node-list" },
-              p.nodes.map((n) =>
-                el(
-                  "li",
-                  {},
-                  el("span", {}, n.name),
-                  el("span", { class: "chip" }, n.protocol),
-                ),
-              ),
-            ),
-          ),
-        capabilities.length > 0 &&
-          el(
-            "details",
-            {},
-            el("summary", {}, t("各后端检测能力")),
-            table([t("后端"), t("可执行"), t("不可执行"), t("能力未知")], capabilities),
-          ),
-        backendQuota.length > 0 &&
-          el(
-            "details",
-            {},
-            el("summary", {}, t("各后端剩余额度")),
-            el(
-              "div",
-              { class: "backend-remaining" },
-              table(
-                [t("执行后端"), t("任务数"), t("下载流量"), t("上传流量")],
-                backendQuota.map((b) => [
-                  b.name || b.id,
-                  quotaFmt(b.remaining?.tasks),
-                  bytes(b.remaining?.download_bytes),
-                  bytes(b.remaining?.upload_bytes),
-                ]),
-                { nowrap: [0] },
-              ),
-            ),
-          ),
-        (p.invalid?.length || 0) > 0 &&
-          el(
-            "details",
-            {},
-            el("summary", {}, t("无效条目") + " · " + p.invalid.length),
-            el(
-              "ul",
-              { class: "node-list" },
-              p.invalid.map((x) => el("li", {}, formatImportFailure(x))),
-            ),
-          ),
+        stat(
+          t("任务数"),
+          est.tasks ?? "—",
+          t("剩余") + " " + quotaFmt(remain.tasks),
+        ),
       ),
+      (failureMsgs.length > 0 ||
+        mergedWarnings.length > 0 ||
+        mergedRestrictions.length > 0 ||
+        (p.unavailable || []).length > 0) &&
+        el(
+          "div",
+          { class: "confirm-alerts" },
+          ...failureMsgs.map((x) => note(x, "bad")),
+          ...mergedWarnings.map((x) => note(x, "warn")),
+          ...mergedRestrictions.map((x) => note(t("执行能力限制") + " · " + x, "warn")),
+          (p.unavailable || []).length > 0 &&
+            note(
+              t("当前后端无法执行：") +
+                p.unavailable.map((id) => labelMap.get(id) || id).join("、"),
+              "warn",
+            ),
+        ),
+      p.nodes?.length > 0 &&
+        el(
+          "details",
+          { open: p.nodes.length <= 15 ? "open" : null },
+          el("summary", {}, t("节点清单") + " · " + p.nodes.length),
+          el(
+            "ul",
+            { class: "node-list" },
+            p.nodes.map((n) =>
+              el(
+                "li",
+                {},
+                el("span", {}, n.name),
+                el("span", { class: "chip" }, n.protocol),
+              ),
+            ),
+          ),
+        ),
+      capabilities.length > 0 &&
+        el(
+          "details",
+          {},
+          el("summary", {}, t("各后端检测能力")),
+          table([t("后端"), t("可执行"), t("不可执行"), t("能力未知")], capabilities),
+        ),
+      backendQuota.length > 0 &&
+        el(
+          "details",
+          {},
+          el("summary", {}, t("各后端剩余额度")),
+          el(
+            "div",
+            { class: "backend-remaining" },
+            table(
+              [t("执行后端"), t("任务数"), t("下载流量"), t("上传流量")],
+              backendQuota.map((b) => [
+                b.name || b.id,
+                quotaFmt(b.remaining?.tasks),
+                bytes(b.remaining?.download_bytes),
+                bytes(b.remaining?.upload_bytes),
+              ]),
+              { nowrap: [0] },
+            ),
+          ),
+        ),
+      (p.invalid?.length || 0) > 0 &&
+        el(
+          "details",
+          {},
+          el("summary", {}, t("无效条目") + " · " + p.invalid.length),
+          el(
+            "ul",
+            { class: "node-list" },
+            p.invalid.map((x) => el("li", {}, formatImportFailure(x))),
+          ),
+        ),
     );
+    const drawer = el(
+      "div",
+      { class: "preview-drawer" },
+      el(
+        "div",
+        { class: "preview-drawer-head" },
+        el(
+          "strong",
+          {},
+          icon("eye", "icon section-icon"),
+          " ",
+          t("节点与额度预览"),
+          " · ",
+          t("{0} 个命中节点", p.filtered || 0),
+        ),
+        el(
+          "div",
+          { class: "actions" },
+          confirmDraftBtn,
+          btn(
+            t("关闭预览"),
+            () => {
+              previewData = null;
+              activePreviewDrawer = null;
+              previewHost.replaceChildren();
+              renderSummary();
+            },
+            "ghost btn-sm",
+            "close",
+          ),
+        ),
+      ),
+      staleBar,
+      previewContent,
+    );
+    activePreviewDrawer = { drawer, staleBar, confirmDraftBtn, blocked };
+    previewHost.replaceChildren(drawer);
+    syncPreviewStale();
     previewHost.scrollIntoView({ block: "nearest" });
   }
 
@@ -1953,6 +2202,8 @@ export function launchWorkbench({
       };
       const result = await post("/v1/tasks", payload);
       if (!root.isConnected || signal?.aborted) return;
+      launchSubmitted = true;
+      clearUnsaved(root);
       rememberPreferencesAsync();
       state.launch = null;
       openBookmark("report", result.report_number);
@@ -2000,8 +2251,10 @@ export function launchWorkbench({
     }
   });
 
-  // Sync initial controls & summary
+  // Sync initial controls & summary, then snapshot baseline for dirtyGuard
   pushConfigToControls();
+  initialConfigSnapshot = configSnapshot();
+  syncDirtyState();
 
   // #new already says "新建测试" in the page heading, so its card has no
   // title of its own.
@@ -2052,6 +2305,7 @@ export function launchWorkbench({
 
   root.append(
     ...[
+      dirtyForm,
       el(
         "div",
         { class: "launch-head" + (cardTitle ? "" : " untitled") },
@@ -2076,7 +2330,7 @@ export function launchWorkbench({
         textField,
         formatHint,
         addressField,
-        fileField,
+        fileArea,
       ),
       !onlineBackends.length && offlineNote(),
       el(
@@ -2129,6 +2383,21 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
     : null;
   if (rule && !original) throw Error(t("当前空间没有这条规则。"));
 
+  const allBackends = catalog.backends || [];
+  const offlineCount = allBackends.filter((b) => b.state === "offline").length;
+  const offlineHint =
+    offlineCount > 0 &&
+    offlineCount < allBackends.length &&
+    el(
+      "p",
+      { class: "note warn backend-offline-hint", role: "status" },
+      icon("alert"),
+      el("span", {}, t("{0} 个执行后端离线，测试仅使用在线后端。", offlineCount)),
+      state.account?.role === "admin" &&
+        !state.group &&
+        link(t("管理后端"), "admin/backends", "chip-link"),
+    );
+
   return [
     head(
       rule ? t("使用方案测试") : t("新建测试"),
@@ -2139,6 +2408,7 @@ export async function wizard({ draft, rule = "", canSave, signal } = {}) {
       ],
       { back: [t("返回工作台"), "home"] },
     ),
+    offlineHint,
     launchWorkbench({
       mode: rule ? "rule" : "new",
       catalog,
@@ -2470,13 +2740,14 @@ function editor(preview, restored, allBackends, canSave, original) {
           speedHints[dir].textContent = "";
           continue;
         }
-        box.placeholder = String(s[dir].default);
+        const defSec = s[dir].default || 15;
+        box.placeholder = String(defSec);
         if (s[dir].max > 0) box.max = String(s[dir].max);
         else box.removeAttribute("max");
         speedHints[dir].textContent =
           s[dir].max > 0
-            ? t("默认 {0} 秒，最大 {1} 秒", s[dir].default, s[dir].max)
-            : t("默认 {0} 秒，不限最大值", s[dir].default);
+            ? t("默认 {0} 秒，最大 {1} 秒", defSec, s[dir].max)
+            : t("默认 {0} 秒，不限最大值", defSec);
       }
     };
     edit.addEventListener("change", (e) => {
