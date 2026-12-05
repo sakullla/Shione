@@ -177,7 +177,8 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	if len(command) == 0 || !strings.HasPrefix(command[0], "/") {
 		return nil
 	}
-	cmd, target, at := strings.Cut(strings.ToLower(command[0]), "@")
+	bare, query, target, _ := splitCommandQuery(command[0])
+	cmd, at := "/"+bare, target != ""
 	switch cmd {
 	case "/start", "/new", "/test", "/help", "/invite":
 	default:
@@ -228,7 +229,11 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	value := ""
 	prompt := hb(tr(l, "新测试 · 选择额度"))
 	if cmd == "/test" {
-		staged, source, ok, e := b.groupTestInput(ctx, m, strings.TrimSpace(strings.TrimPrefix(text, command[0])))
+		staged, source, ok, e := b.groupTestInput(ctx, m, actor, query, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), command[0])), l)
+		var argErr *testArgsError
+		if errors.As(e, &argErr) {
+			return say(esc(argErr.Error()))
+		}
 		if e != nil {
 			return say(tr(l, "❌ 无法读取配置文件，请重试或私聊发送"))
 		}
@@ -242,6 +247,9 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 				return e
 			}
 			prompt = hb(tr(l, "已收到节点 · 选择额度")) + "\n" + tr(l, "选定后立即开测，源消息自动删除")
+			if len(staged.Notes) > 0 {
+				prompt += "\n" + strings.Join(staged.Notes, "\n")
+			}
 		}
 	}
 	if err = b.card(ctx, s, prompt, quotaChoices(value)); err != nil {
@@ -252,6 +260,52 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	}
 	return nil
 }
+
+// replySource returns the replied message when it can carry nodes: a user
+// message with a file or text. Replies to bot messages are not node sources.
+func replySource(m *Message) (*Document, string) {
+	r := m.ReplyTo
+	if r == nil || r.From != nil && r.From.IsBot {
+		return nil, ""
+	}
+	if r.Document != nil {
+		return r.Document, ""
+	}
+	return nil, strings.TrimSpace(strings.TrimSpace(r.Text) + " " + strings.TrimSpace(r.Caption))
+}
+
+// handleTestCommand runs a private /test: koipy style positional and query
+// arguments (parseTestArgs) choose the input, filters, backends and
+// parameters, then the test starts directly.
+func (b *Bot) handleTestCommand(ctx context.Context, s *session, m *Message, query, args string) error {
+	if ok, err := b.requireUser(ctx, s); !ok || err != nil {
+		return err
+	}
+	replyDoc, replyText := replySource(m)
+	source := sourceNone
+	switch {
+	case m.Document != nil:
+		source = sourceFile
+	case replyDoc != nil || replyText != "":
+		source = sourceReply
+	}
+	parsed, err := parseTestArgs(s.lang, query, args, source, b.presetMatcher(ctx, s.Actor, s.GroupID))
+	if err != nil {
+		return b.reply(ctx, s.ChatID, esc(err.Error()))
+	}
+	switch {
+	case m.Document != nil:
+		return b.handleDirectDocument(ctx, s, m.Document, parsed.Launch)
+	case parsed.Input != "":
+		return b.handleDirectInput(ctx, s, parsed.Input, parsed.Launch)
+	case replyDoc != nil:
+		return b.handleDirectDocument(ctx, s, replyDoc, parsed.Launch)
+	case replyText != "":
+		return b.handleDirectInput(ctx, s, replyText, parsed.Launch)
+	}
+	return b.reply(ctx, s.ChatID, "用法：/test [#方案] 订阅链接 [包含] [排除]，或回复节点消息发送 /test [#方案] x [包含] [排除]")
+}
+
 func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 	tg := strconv.FormatInt(m.From.ID, 10)
 	actor, err := b.ctrl.ResolveTelegram(ctx, tg)
@@ -338,19 +392,8 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 		}
 	case strings.HasPrefix(rawText, "/") && cmd == "test":
 		s.Pending = ""
-		preset, rest := parsePresetAndInput(args)
-		switch {
-		case m.Document != nil:
-			actionErr = b.handleDirectDocument(ctx, s, m.Document, preset)
-		case rest != "":
-			actionErr = b.handleDirectInput(ctx, s, rest, preset)
-		case m.ReplyTo != nil && m.ReplyTo.Document != nil:
-			actionErr = b.handleDirectDocument(ctx, s, m.ReplyTo.Document, preset)
-		case m.ReplyTo != nil && strings.TrimSpace(m.ReplyTo.Text+m.ReplyTo.Caption) != "":
-			actionErr = b.handleDirectInput(ctx, s, strings.TrimSpace(m.ReplyTo.Text+" "+m.ReplyTo.Caption), preset)
-		default:
-			actionErr = b.reply(ctx, s.ChatID, "用法：/test [#方案] 订阅链接，或回复节点消息发送 /test [#方案]")
-		}
+		_, query, _, _ := splitCommandQuery(rawText)
+		actionErr = b.handleTestCommand(ctx, s, m, query, args)
 	case strings.HasPrefix(rawText, "/") && cmd == "preview":
 		s.Pending = ""
 		switch {
@@ -370,7 +413,7 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 			}
 		}
 	case m.Document != nil:
-		actionErr = b.handleDirectDocument(ctx, s, m.Document, "")
+		actionErr = b.handleDirectDocument(ctx, s, m.Document, testLaunch{})
 	case strings.TrimSpace(rawText) == "":
 		return nil
 	case strings.HasPrefix(rawText, "/"):
@@ -395,10 +438,10 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 		case "style-footer":
 			actionErr = b.handleStyle(ctx, s, "footer "+rawText)
 		default:
-			actionErr = b.handleDirectInput(ctx, s, rawText, "")
+			actionErr = b.handleDirectInput(ctx, s, rawText, testLaunch{})
 		}
 	default:
-		actionErr = b.handleDirectInput(ctx, s, rawText, "")
+		actionErr = b.handleDirectInput(ctx, s, rawText, testLaunch{})
 	}
 	return errors.Join(actionErr, b.saveSession(ctx, s, true))
 }

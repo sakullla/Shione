@@ -778,6 +778,9 @@ func (b *Bot) handleBackends(ctx context.Context, sess *session, args string) er
 			selected = append(selected, id)
 		}
 	}
+	if limit := b.maxBackends(ctx); len(selected) > limit {
+		return b.reply(ctx, sess.ChatID, trf(l, "❌ 单次测试最多 %d 个后端，已指定 %d 个", limit, len(selected)))
+	}
 	sess.Backends = selected
 	if sess.GroupID == "" {
 		chosen := slices.Clone(selected)
@@ -1477,6 +1480,7 @@ func localizeControlError(l lang, reqErr *control.RequestError) string {
 	quota, isQuota := reqErr.Details.(control.QuotaExceeded)
 	speed, isSpeed := reqErr.Details.(control.SpeedLimitExceeded)
 	conc, isConc := reqErr.Details.(control.ConcurrencyLimitExceeded)
+	tooMany, isTooMany := reqErr.Details.(control.TooManyBackends)
 	var out string
 	switch {
 	case reqErr.Code == control.CodeQuotaExceeded && isQuota:
@@ -1485,6 +1489,10 @@ func localizeControlError(l lang, reqErr *control.RequestError) string {
 		out = speedExceededText(l, speed)
 	case reqErr.Code == control.CodeInvalid && isConc:
 		out = concurrencyExceededText(l, conc)
+	case reqErr.Code == control.CodeInvalid && isTooMany:
+		out = trf(l, "❌ 单次测试最多 %d 个后端，已指定 %d 个", tooMany.MaxBackends, tooMany.Requested)
+	case lower == "backend is not available":
+		out = tr(l, "🚫 所选后端不可用")
 	case lower == "account already bound to telegram":
 		out = tr(l, "🔗 目标网页账号已绑定 Telegram，请先在网页端解绑后再试")
 	case lower == "telegram identity already bound to another account":
@@ -1555,23 +1563,59 @@ func (b *Bot) statusLine(ctx context.Context, sess *session) string {
 	return formatWhoami(sess.lang, info)
 }
 
+// ensureBackends returns the session's backend selection, limited to the
+// backends the user may see and to the instance limit per test. Without a
+// selection it picks one backend: the first remembered one that is online,
+// otherwise the first online one, otherwise the first visible one.
 func (b *Bot) ensureBackends(ctx context.Context, sess *session) ([]string, error) {
-	if len(sess.Backends) > 0 {
-		return append([]string(nil), sess.Backends...), nil
-	}
 	list, err := b.ctrl.ScopedBackends(ctx, sess.Actor, sess.GroupID)
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
-	for _, backend := range list {
-		ids = append(ids, backend.ID)
-	}
-	if len(ids) == 0 {
+	if len(list) == 0 {
 		return nil, errors.New(tr(sess.lang, "🖥 尚未注册测试后端"))
 	}
-	sess.Backends = ids
-	return ids, nil
+	if kept := filterKnownBackends(sess.Backends, list); len(kept) > 0 {
+		if limit := b.maxBackends(ctx); len(kept) > limit {
+			kept = kept[:limit]
+		}
+		sess.Backends = kept
+		return append([]string(nil), kept...), nil
+	}
+	online := map[string]bool{}
+	first := ""
+	for _, backend := range list {
+		if backend.State != model.BackendOffline {
+			online[backend.ID] = true
+			if first == "" {
+				first = backend.ID
+			}
+		}
+	}
+	if sess.GroupID == "" {
+		if prefs, pErr := b.ctrl.GetUserPreferences(ctx, sess.Actor); pErr == nil {
+			for _, id := range prefs.LastBackends {
+				if online[id] {
+					first = id
+					break
+				}
+			}
+		}
+	}
+	if first == "" {
+		first = list[0].ID
+	}
+	sess.Backends = []string{first}
+	return []string{first}, nil
+}
+
+// maxBackends is the instance limit of backends one test may select.
+func (b *Bot) maxBackends(ctx context.Context) int {
+	settings, err := b.ctrl.LoadTaskSettings(ctx)
+	if err != nil || settings.MaxBackends < 1 {
+		return control.DefaultMaxBackends
+	}
+	return settings.MaxBackends
 }
 
 func (b *Bot) taskArg(sess *session, args string) (string, string) {
@@ -1584,17 +1628,10 @@ func (b *Bot) taskArg(sess *session, args string) (string, string) {
 	return "", "📋 发送 /tasks 选择任务"
 }
 
+// splitCommand returns the lower-case command and its arguments. A bot
+// mention and a koipy style "?query" are removed from the command.
 func splitCommand(text string) (string, string) {
-	raw := strings.TrimPrefix(strings.TrimSpace(text), "/")
-	fields := strings.Fields(raw)
-	if len(fields) == 0 {
-		return "", ""
-	}
-	cmd := strings.ToLower(fields[0])
-	if i := strings.IndexByte(cmd, '@'); i >= 0 {
-		cmd = cmd[:i]
-	}
-	args := strings.TrimSpace(strings.TrimPrefix(raw, fields[0]))
+	cmd, _, _, args := splitCommandQuery(text)
 	return cmd, args
 }
 

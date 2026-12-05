@@ -13,9 +13,22 @@ import (
 )
 
 type stagedGroupInput struct {
-	Input  control.InputRequest `json:"input"`
-	Preset string               `json:"preset,omitempty"`
+	Input     control.InputRequest `json:"input"`
+	Preset    string               `json:"preset,omitempty"`
+	Overrides testOverrides        `json:"overrides,omitempty"`
+	// Notes are shown on the scope card only; they are not stored.
+	Notes []string `json:"-"`
 }
+
+func (s stagedGroupInput) launch() testLaunch {
+	return testLaunch{Preset: s.Preset, Overrides: s.Overrides}
+}
+
+// testArgsError is an invalid /test argument (bad regular expression, sort
+// or number). Its text is user-facing and unescaped.
+type testArgsError struct{ msg string }
+
+func (e *testArgsError) Error() string { return e.msg }
 
 func decodeStagedGroupInput(raw string) (stagedGroupInput, error) {
 	var staged stagedGroupInput
@@ -31,16 +44,33 @@ func decodeStagedGroupInput(raw string) (stagedGroupInput, error) {
 
 // Capture an explicitly submitted group input while the initiator chooses its scope.
 // The private payload expires and is removed once the controller owns the task or draft.
-func (b *Bot) groupTestInput(ctx context.Context, m *Message, args string) (stagedGroupInput, int64, bool, error) {
-	preset, rest := parsePresetAndInput(args)
+func (b *Bot) groupTestInput(ctx context.Context, m *Message, actor, query, args string, l lang) (stagedGroupInput, int64, bool, error) {
+	replyDoc, replyText := replySource(m)
+	kind := sourceNone
+	switch {
+	case m.Document != nil:
+		kind = sourceFile
+	case replyDoc != nil || replyText != "":
+		kind = sourceReply
+	}
+	// Rules of either quota scope may be named; the chosen scope resolves
+	// the name again when the test starts.
+	personal := b.presetMatcher(ctx, actor, "")
+	group := b.presetMatcher(ctx, actor, strconv.FormatInt(m.Chat.ID, 10))
+	parsed, err := parseTestArgs(l, query, args, kind, func(token string) bool { return personal(token) || group(token) })
+	if err != nil {
+		return stagedGroupInput{}, 0, false, &testArgsError{msg: err.Error()}
+	}
+	preset, rest := parsed.Launch.Preset, parsed.Input
 	source := m
 	if rest == "" && m.Document == nil {
 		if m.ReplyTo == nil || m.ReplyTo.From != nil && m.ReplyTo.From.IsBot {
 			return stagedGroupInput{}, 0, false, nil
 		}
 		source = m.ReplyTo
-		rest = strings.TrimSpace(source.Text + " " + source.Caption)
+		rest = replyText
 	}
+	staged := stagedGroupInput{Preset: preset, Overrides: parsed.Launch.Overrides, Notes: parsed.Launch.Notes}
 	if source.Document != nil {
 		doc := source.Document
 		if doc.FileSize > 16<<20 {
@@ -54,13 +84,12 @@ func (b *Bot) groupTestInput(ctx context.Context, m *Message, args string) (stag
 		if err != nil {
 			return stagedGroupInput{}, 0, false, err
 		}
-		return stagedGroupInput{
-			Input:  control.InputRequest{Value: string(buf), FileName: doc.FileName},
-			Preset: preset,
-		}, source.MessageID, true, nil
+		staged.Input = control.InputRequest{Value: string(buf), FileName: doc.FileName}
+		return staged, source.MessageID, true, nil
 	}
 	input, ok := DetectInput(rest)
-	return stagedGroupInput{Input: input, Preset: preset}, source.MessageID, ok, nil
+	staged.Input = input
+	return staged, source.MessageID, ok, nil
 }
 
 func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lang) error {
@@ -112,7 +141,7 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 	if err != nil {
 		return errors.Join(cleanupSource(), err)
 	}
-	req, _, err := b.buildDirectRequest(ctx, l.Actor, l.GroupID, staged.Input, staged.Preset, lg)
+	req, _, _, err := b.buildDirectRequest(ctx, l.Actor, l.GroupID, staged.Input, staged.launch(), lg)
 	if err != nil {
 		cleanErr := cleanupSource()
 		var reqErr *control.RequestError

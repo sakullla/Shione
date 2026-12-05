@@ -368,7 +368,7 @@ func groupSummary(l lang, state model.TaskState, nodes, ok, failed int, p model.
 	}
 	lines = append(lines, trf(l, "节点 %d · 成功 %d · 失败 %d", nodes, ok, failed))
 	if !terminal && p.Total > 0 {
-		facts := []string{trf(l, "项目 %d/%d", p.Done+p.Failed+p.Skipped, p.Total)}
+		facts := []string{trf(l, "检测项 %d/%d", min(p.Total, p.Done+p.Failed+p.Skipped), p.Total)}
 		if p.NodesTotal > 0 {
 			facts = append([]string{trf(l, "节点 %d/%d", p.NodesDone, p.NodesTotal)}, facts...)
 		}

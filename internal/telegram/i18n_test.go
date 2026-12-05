@@ -66,6 +66,8 @@ func TestEnglishCatalogCoversSources(t *testing.T) {
 				switch fn.Name.Name {
 				case "parseTarget", "buildTargets", "handleBackendAdd", "LaunchHandler":
 					return false
+				case "koipySort": // koipy sort names are input keywords, not UI text
+					return false
 				}
 			}
 			lit, ok := n.(*ast.BasicLit)

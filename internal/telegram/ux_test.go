@@ -277,6 +277,12 @@ func TestMultiBackendWarningsMergedAndStatesSimplified(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The preview runs on all four backends: raise the per-test limit and
+	// select them explicitly (the default is a single backend).
+	if _, err := e.ctrl.SaveTaskSettings(ctx, "100", control.TaskSettings{MaxBackends: 4}); err != nil {
+		t.Fatal(err)
+	}
+	e.send(200, "/backends b1,b2,b3,b4")
 	e.send(200, "/preview "+nativeYAML)
 	preview := e.api.cardAt(t, 200, 0).Text
 	// Legacy executor warnings from multiple backends merge into one line.

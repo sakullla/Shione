@@ -64,7 +64,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	}
 	answered := false
 	switch a.Command {
-	case "stop", "params-dl", "params-ul", "params-set-conc":
+	case "stop", "params-dl", "params-ul", "params-set-conc", "pick-backend":
 	default:
 		if err = b.answer(ctx, q.ID, ""); err != nil {
 			return err
@@ -479,9 +479,16 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 			err = b.itemsCategoryDetailCard(ctx, s, catID, 0)
 		}
 	case "pick-backend":
-		s.Backends = toggled(s.Backends, a.Value)
-		s.BackendsModified = true
-		err = b.backendsCard(ctx, s)
+		next, reject, pErr := b.pickBackend(ctx, s, a.Value)
+		if pErr == nil && reject != "" {
+			return toast(reject)
+		}
+		_ = b.answer(ctx, q.ID, "")
+		if err = pErr; err == nil {
+			s.Backends = next
+			s.BackendsModified = true
+			err = b.backendsCard(ctx, s)
+		}
 	case "ready":
 		if s.GroupID == "" {
 			chosenItems := slices.Clone(s.Items)
@@ -1098,6 +1105,10 @@ func (b *Bot) backendsCard(ctx context.Context, s *session) error {
 			s.Backends = filterKnownBackends(prefs.LastBackends, backends)
 		}
 	}
+	limit := b.maxBackends(ctx)
+	if len(s.Backends) > limit {
+		s.Backends = s.Backends[:limit]
+	}
 	var rows [][]choice
 	var lines []string
 	selected := 0
@@ -1107,7 +1118,12 @@ func (b *Bot) backendsCard(ctx context.Context, s *session) error {
 			mark = "✓ "
 			selected++
 		}
-		lines = append(lines, backendDot(backend.State)+" "+fact(l, backend.Name, backendStateName(l, backend.State)))
+		state := backendStateName(l, backend.State)
+		if backend.Hidden {
+			// Only administrators see hidden backends.
+			state += " · " + tr(l, "🙈 已隐藏")
+		}
+		lines = append(lines, backendDot(backend.State)+" "+fact(l, backend.Name, state))
 		rows = append(rows, []choice{{mark + backend.Name, "pick-backend", backend.ID}})
 	}
 	rows = append(rows, []choice{{"完成", "ready", ""}})
@@ -1115,7 +1131,38 @@ func (b *Bot) backendsCard(ctx context.Context, s *session) error {
 		rows = append(rows, []choice{{"← 测试配置", "config", ""}, {"🏠 主页", "home", ""}})
 	}
 	head := hb(trf(l, "🖥 后端 · 已选 %d/%d", selected, len(backends)))
-	return b.card(ctx, s, strings.Join(append([]string{head}, lines...), "\n"), rows...)
+	hint := trf(l, "单次测试最多 %d 个后端", limit)
+	if limit == 1 {
+		hint += tr(l, "，点选即切换")
+	}
+	lines = append([]string{head, hint}, lines...)
+	return b.card(ctx, s, strings.Join(lines, "\n"), rows...)
+}
+
+// pickBackend toggles one backend of the selection. Only backends the user
+// may see are accepted (a stale or forged button for a hidden or removed
+// backend is refused). At the instance limit a limit of one replaces the
+// selection, a larger limit refuses the addition. reject is a toast text.
+func (b *Bot) pickBackend(ctx context.Context, s *session, id string) (next []string, reject string, err error) {
+	list, err := b.ctrl.ScopedBackends(ctx, s.Actor, s.GroupID)
+	if err != nil {
+		return nil, "", err
+	}
+	if !slices.ContainsFunc(list, func(v control.BackendView) bool { return v.ID == id }) {
+		return nil, tr(s.lang, "🚫 所选后端不可用"), nil
+	}
+	current := filterKnownBackends(s.Backends, list)
+	if slices.Contains(current, id) {
+		return slices.DeleteFunc(current, func(v string) bool { return v == id }), "", nil
+	}
+	limit := b.maxBackends(ctx)
+	if len(current) >= limit {
+		if limit == 1 {
+			return []string{id}, "", nil
+		}
+		return nil, trf(s.lang, "⚠️ 单次测试最多 %d 个后端，请先取消一个", limit), nil
+	}
+	return append(current, id), "", nil
 }
 
 func (b *Bot) configCard(ctx context.Context, s *session) error {
@@ -1168,6 +1215,9 @@ func (b *Bot) configCard(ctx context.Context, s *session) error {
 		if len(effBackends) == 0 {
 			effBackends = cat.DefaultBackends
 		}
+	}
+	if limit := maxBackendsOf(cat); len(effBackends) > limit {
+		effBackends = effBackends[:limit]
 	}
 	itemsSummary := formatItemsCompact(l, offered, selectedItems)
 	backendsSummary := formatBackendsSummary(l, cat.Backends, effBackends)

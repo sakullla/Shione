@@ -354,6 +354,7 @@ var enDict = map[string]string{
 	"全量解锁":                              "Full Unlock",
 	"带宽测速":                              "Speed Test",
 	"全量综合":                              "All Tests",
+	"拓扑分析":                              "Topology",
 	"默认规则 · %s":                         "Default rule · %s",
 	"自定义（%d 项）":                         "Custom (%d tests)",
 	"按原顺序":                              "Original order",
@@ -609,11 +610,28 @@ var enDict = map[string]string{
 	"并发默认":               "Default concurrency",
 	"选择下方配置项进行调整，修改后自动与网页端同步。": "Pick a section below to customize; changes sync with the web app.",
 
+	// /test arguments, backend limit and progress units.
+	"ℹ️ 已忽略多余参数：%s": "ℹ️ Ignored extra arguments: %s",
+	"❌ 无效的筛选正则：%s":  "❌ Invalid filter regex: %s",
+	"ℹ️ 排序「%s」暂无对应项，已改用%s": "ℹ️ Sort \"%s\" has no exact match; using %s instead",
+	"❌ 参数须为正整数：%s": "❌ Parameter must be a positive integer: %s",
+	"ℹ️ 已忽略未知参数：%s（支持 s、include、exclude、sort、d、t）": "ℹ️ Ignored unknown parameters: %s (supported: s, include, exclude, sort, d, t)",
+	"❌ 单次测试最多 %d 个后端，已指定 %d 个":   "❌ A test may use at most %d backend(s); %d were given",
+	"ℹ️ 单次测试最多 %d 个后端，本次只使用：%s": "ℹ️ A test may use at most %d backend(s); using only: %s",
+	"🚫 所选后端不可用":                  "🚫 The selected backend is not available",
+	"单次测试最多 %d 个后端":              "At most %d backend(s) per test",
+	"，点选即切换":                     "; tap to switch",
+	"⚠️ 单次测试最多 %d 个后端，请先取消一个":   "⚠️ At most %d backends per test; deselect one first",
+	"检测项 %d/%d":                  "Tests %d/%d",
+	"🙈 已隐藏": "🙈 Hidden",
+	"用法：/test [#方案] 订阅链接 [包含] [排除]，或回复节点消息发送 /test [#方案] x [包含] [排除]": "Usage: /test [#preset] [subscription link] [include] [exclude], or reply /test [#preset] x [include] [exclude] to a node message",
+
 	helpZH: `<b>❓ Shione · Help</b>
 Send a subscription, node links or a config file to start testing right away.
 
 <b>⚡ Quick testing</b>
-<code>/test</code> [#preset]  one-step test (or reply to a message)
+<code>/test</code> [#preset] subscription [include] [exclude]  one-step test (or reply to a message)
+<code>/test?s=backend&amp;include=HK</code>  pick backend, filter, sort, duration (d), threads (t)
 <code>/preview</code>  preview and adjust before running
 <code>/invite</code>  quick one-time submit
 

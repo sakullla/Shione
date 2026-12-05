@@ -700,8 +700,11 @@ func formatBackendRunLines(l lang, status model.TaskStatus, runs []control.Backe
 			name = run.BackendID
 		}
 		line := esc(name) + " · " + backendRunBadge(l, run.State)
+		if counts := backendProgressText(l, status.BackendProgress[run.BackendID]); counts != "" {
+			line += " · " + counts
+		}
 		if run.Failure != nil && strings.TrimSpace(run.Failure.Message) != "" {
-			line += "（" + esc(truncateRunes(strings.TrimSpace(run.Failure.Message), 48)) + "）"
+			line += "（" + esc(truncateRunes(friendlyFailure(l, run.Failure.Message), 48)) + "）"
 		}
 		return line
 	}
@@ -718,6 +721,33 @@ func formatBackendRunLines(l lang, status model.TaskStatus, runs []control.Backe
 		out = append(out, "  "+formatOne(run))
 	}
 	return out
+}
+
+// backendProgressText is one backend's progress in explicit units: check
+// items done (success, failure or skip) of its total, and nodes for which it
+// reported every selected item.
+func backendProgressText(l lang, p model.BackendProgress) string {
+	if p.Total <= 0 {
+		return ""
+	}
+	text := trf(l, "检测项 %d/%d", min(p.Total, p.Done+p.Failed+p.Skipped), p.Total)
+	if p.NodesTotal > 0 {
+		text += " · " + trf(l, "节点 %d/%d", p.NodesDone, p.NodesTotal)
+	}
+	return text
+}
+
+// friendlyFailure is the user-facing explanation of a raw failure message in
+// the user's language; unrecognized messages are shown as they are.
+func friendlyFailure(l lang, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if zh, en, ok := model.FriendlyReason(raw); ok {
+		if l == langEN {
+			return en
+		}
+		return zh
+	}
+	return raw
 }
 
 func progressBar(percent float64) string {
@@ -775,7 +805,7 @@ func liveStatusView(l lang, view control.TaskStatusView, now time.Time) string {
 		facts = append(facts, trf(l, "节点 %d/%d", p.NodesDone, p.NodesTotal))
 	}
 	if p.Total > 0 {
-		facts = append(facts, trf(l, "项目 %d/%d", p.Done+p.Failed+p.Skipped, p.Total))
+		facts = append(facts, trf(l, "检测项 %d/%d", min(p.Total, p.Done+p.Failed+p.Skipped), p.Total))
 	}
 	if d := elapsed(status, now); d != "" {
 		facts = append(facts, trf(l, "用时 %s", d))
@@ -791,7 +821,7 @@ func liveStatusView(l lang, view control.TaskStatusView, now time.Time) string {
 		lines = append(lines, fact(l, "异常", trf(l, "失败 %d · 跳过 %d", p.Failed, p.Skipped)))
 	}
 	if status.Failure != nil && status.Failure.Message != "" {
-		lines = append(lines, fact(l, "原因", esc(truncateRunes(status.Failure.Message, 120))))
+		lines = append(lines, fact(l, "原因", esc(truncateRunes(friendlyFailure(l, status.Failure.Message), 120))))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -818,11 +848,11 @@ func formatStatusView(l lang, view control.TaskStatusView) string {
 		lines = append(lines, fact(l, "进度", tr(l, "等待执行")))
 	} else {
 		lines = append(lines, fact(l, "进度", fmt.Sprintf("%s %.0f%%", progressBar(p.Percent()), p.Percent())))
-		counts := fmt.Sprintf("%d/%d", p.Done+p.Failed+p.Skipped, p.Total)
+		counts := fmt.Sprintf("%d/%d", min(p.Total, p.Done+p.Failed+p.Skipped), p.Total)
 		if p.NodesTotal > 0 {
 			counts += " · " + trf(l, "节点 %d/%d", p.NodesDone, p.NodesTotal)
 		}
-		lines = append(lines, fact(l, "项目", counts))
+		lines = append(lines, fact(l, "检测项", counts))
 	}
 	lines = append(lines, formatBackendRunLines(l, status, view.BackendRuns)...)
 	if len(status.ItemLabels) > 0 {
@@ -836,7 +866,7 @@ func formatStatusView(l lang, view control.TaskStatusView) string {
 		lines = append(lines, fact(l, "异常", trf(l, "失败 %d · 跳过 %d", p.Failed, p.Skipped)))
 	}
 	if status.Failure != nil {
-		reason := status.Failure.Message
+		reason := friendlyFailure(l, status.Failure.Message)
 		if reason == "" {
 			reason = status.Failure.Code
 		}
@@ -1361,7 +1391,8 @@ const helpZH = `<b>❓ 汐音 · 使用帮助</b>
 直接发送订阅、节点链接或配置文件即可一键开测。
 
 <b>⚡ 快速测试</b>
-<code>/test</code> [#方案]　一键直测（可回复消息）
+<code>/test</code> [#方案] 订阅 [包含] [排除]　一键直测（可回复消息）
+<code>/test?s=后端&amp;include=HK</code>　指定后端、筛选、排序（sort）、时长（d）、并发（t）
 <code>/preview</code>　预览并微调后再开测
 <code>/invite</code>　快捷单次提交
 

@@ -290,6 +290,10 @@ func TestHomeShortcutsUsageFreshRulesAndPresetPagination(t *testing.T) {
 func TestPerBackendProgressLiveActivePageMediaGroupAnd2xThumbnails(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false, func(c *Config) { c.PageSize = 2 })
+	// Two backends per test need a limit above the default of one.
+	if _, err := e.ctrl.SaveTaskSettings(ctx, "100", control.TaskSettings{MaxBackends: 2}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
 		ID: "b2", Name: "香港节点", Kind: model.BackendLocal, State: model.BackendOffline,
 		Targets: []engine.Target{{Purpose: "latency", URL: "http://127.0.0.1:9"}},

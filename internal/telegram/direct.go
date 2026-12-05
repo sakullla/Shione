@@ -188,7 +188,20 @@ func filterKnownBackends(ids []string, visible []control.BackendView) []string {
 	return out
 }
 
-func (b *Bot) buildDirectRequest(ctx context.Context, actor, groupID string, input control.InputRequest, presetToken string, l lang) (control.SubmitRequest, control.CatalogView, error) {
+// buildDirectRequest builds a direct launch from the preset or rule named by
+// launch.Preset (else the default rule or remembered preferences), then
+// applies the /test overrides and keeps the backends within the visible ones
+// and the per-test limit. notes are user-facing adjustments.
+func (b *Bot) buildDirectRequest(ctx context.Context, actor, groupID string, input control.InputRequest, launch testLaunch, l lang) (control.SubmitRequest, control.CatalogView, []string, error) {
+	req, cat, err := b.baseDirectRequest(ctx, actor, groupID, input, launch.Preset, l)
+	if err != nil {
+		return req, cat, nil, err
+	}
+	notes, err := applyTestOverrides(l, cat, &req, launch.Overrides)
+	return req, cat, notes, err
+}
+
+func (b *Bot) baseDirectRequest(ctx context.Context, actor, groupID string, input control.InputRequest, presetToken string, l lang) (control.SubmitRequest, control.CatalogView, error) {
 	cat, err := b.ctrl.Catalog(ctx, actor, groupID, nil)
 	if err != nil {
 		return control.SubmitRequest{}, control.CatalogView{}, err
@@ -312,7 +325,7 @@ func (b *Bot) directBlockHint(l lang, err error) string {
 	return ""
 }
 
-func (b *Bot) handleDirectInput(ctx context.Context, sess *session, text, preset string) error {
+func (b *Bot) handleDirectInput(ctx context.Context, sess *session, text string, launch testLaunch) error {
 	if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
 		return err
 	}
@@ -320,10 +333,10 @@ func (b *Bot) handleDirectInput(ctx context.Context, sess *session, text, preset
 	if !ok {
 		return b.reply(ctx, sess.ChatID, "📭 输入为空")
 	}
-	return b.directLaunch(ctx, sess, req, preset)
+	return b.directLaunch(ctx, sess, req, launch)
 }
 
-func (b *Bot) handleDirectDocument(ctx context.Context, sess *session, doc *Document, preset string) error {
+func (b *Bot) handleDirectDocument(ctx context.Context, sess *session, doc *Document, launch testLaunch) error {
 	if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
 		return err
 	}
@@ -339,22 +352,27 @@ func (b *Bot) handleDirectDocument(ctx context.Context, sess *session, doc *Docu
 		return b.replyControlError(ctx, sess.ChatID, err)
 	}
 	req := control.InputRequest{Kind: model.InputAuto, Value: string(data), FileName: doc.FileName}
-	return b.directLaunch(ctx, sess, req, preset)
+	return b.directLaunch(ctx, sess, req, launch)
 }
 
-func (b *Bot) directLaunch(ctx context.Context, sess *session, input control.InputRequest, presetToken string) error {
+func (b *Bot) directLaunch(ctx context.Context, sess *session, input control.InputRequest, launch testLaunch) error {
 	b.resetChoice(sess)
 	sess.Input = &input
 	sess.DraftID = ""
 	sess.Revision = 0
 	sess.TaskID = ""
-	req, cat, err := b.buildDirectRequest(ctx, sess.Actor, sess.GroupID, input, presetToken, sess.lang)
+	req, cat, notes, err := b.buildDirectRequest(ctx, sess.Actor, sess.GroupID, input, launch, sess.lang)
 	if err != nil {
 		var reqErr *control.RequestError
 		if errors.As(err, &reqErr) {
 			return b.replyControlError(ctx, sess.ChatID, err)
 		}
 		return b.reply(ctx, sess.ChatID, esc(err.Error()))
+	}
+	if notes = append(append([]string(nil), launch.Notes...), notes...); len(notes) > 0 {
+		if err := b.reply(ctx, sess.ChatID, strings.Join(notes, "\n")); err != nil {
+			return err
+		}
 	}
 	if req.RuleID == "" && req.PerNodeLimit == nil && sess.PerNodeLimit != nil {
 		cp := *sess.PerNodeLimit
@@ -382,6 +400,10 @@ func (b *Bot) directLaunch(ctx context.Context, sess *session, input control.Inp
 func (b *Bot) directLaunchWithSession(ctx context.Context, sess *session) error {
 	if sess.Input == nil {
 		return b.reply(ctx, sess.ChatID, msgNoInput)
+	}
+	if len(sess.Backends) > 0 {
+		// Keep a stale selection within the visible backends and the limit.
+		_, _ = b.ensureBackends(ctx, sess)
 	}
 	params := sess.Params
 	req := control.SubmitRequest{

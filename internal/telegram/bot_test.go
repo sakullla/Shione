@@ -493,6 +493,8 @@ func newBotEnvWithExecutor(t *testing.T, autoReport bool, backendExecutor worker
 		Path:         filepath.Join(t.TempDir(), "telegram.db"),
 		Admins:       []string{"100"},
 		AutoDispatch: false,
+		// Never download real geo databases from a test.
+		DisableGeoAutoUpdate: true,
 		ExecutorFor: func(backend control.Backend) (worker.Executor, error) {
 			if backendExecutor != nil {
 				return backendExecutor, nil
@@ -720,7 +722,7 @@ func TestAuthorizedUserSubmitsSelectsRunsAndReceivesReport(t *testing.T) {
 	env.dispatch(taskID)
 
 	reply = env.send(200, "/status")
-	if !strings.Contains(reply, "部分完成") || !strings.Contains(reply, "项目　6/6") {
+	if !strings.Contains(reply, "部分完成") || !strings.Contains(reply, "检测项　6/6") {
 		t.Fatalf("status reply = %q", reply)
 	}
 
@@ -761,7 +763,9 @@ func TestAuthorizedUserSubmitsSelectsRunsAndReceivesReport(t *testing.T) {
 	text := joinLines(lines)
 	for _, want := range []string{
 		"TCP 延迟：成功 0.00 ms",
-		"下载速度：失败（dial tcp 〔IPv4〕:9: connection refused）",
+		// The report shows the localized reason; the raw message stays in
+		// the record (checked above) as the technical detail.
+		"下载速度：失败（连接被拒绝）",
 		"未选择：内核版本",
 		"不可用：",
 		"Netflix",
