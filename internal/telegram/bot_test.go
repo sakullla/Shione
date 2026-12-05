@@ -83,6 +83,7 @@ type fakeTelegram struct {
 	mu              sync.Mutex
 	messages        []sentMessage
 	photos          []sentPhoto
+	toasts          []string
 	mediaGroups     int
 	mediaGroupFault bool
 	mediaGroupCode  int
@@ -348,6 +349,15 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&payload)
 		writeAPI(w, http.StatusOK, map[string]any{"file_id": payload.FileID, "file_path": "files/" + payload.FileID})
 	case "answerCallbackQuery":
+		var payload struct {
+			Text string `json:"text"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		if payload.Text != "" {
+			f.mu.Lock()
+			f.toasts = append(f.toasts, payload.Text)
+			f.mu.Unlock()
+		}
 		writeAPI(w, http.StatusOK, true)
 	default:
 		writeAPIError(w, 404, "unknown method "+parts[1])

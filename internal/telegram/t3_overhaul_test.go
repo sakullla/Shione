@@ -14,6 +14,7 @@ import (
 	"github.com/tideecho/tideecho/internal/control"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/worker"
 )
 
 func TestHTMLParseModeAndStrictEscaping(t *testing.T) {
@@ -560,5 +561,155 @@ func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
 	}
 	if reply := e.send(503, "/link "+ch3.Code); !strings.Contains(reply, "目标网页账号已绑定") {
 		t.Fatalf("/link R5 conflict reply = %q", reply)
+	}
+
+	// Already-bound Telegram user 500 is pre-intercepted at /link entry for both empty and arbitrary codes.
+	if reply := e.send(500, "/link"); !strings.Contains(reply, "已绑定网页账号 <code>web1</code>") {
+		t.Fatalf("bare /link on already-bound account = %q", reply)
+	}
+	if reply := e.send(500, "/link bogus-code"); !strings.Contains(reply, "已绑定网页账号 <code>web1</code>") {
+		t.Fatalf("/link bogus on already-bound account = %q", reply)
+	}
+}
+
+func TestPreviewParamsAndProtocolFilterRefreshBeforeConfirmAndDirectLaunchPerNodeLimit(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnvWithExecutor(t, false, worker.NewLocalExecutor(worker.LocalOptions{StateDir: t.TempDir(), BackendID: "b1"}))
+	// Configure download target so PerNodeLimit visibly changes the preview traffic estimate.
+	if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b1", Name: "本地", Kind: model.BackendLocal, State: model.BackendOnline,
+		Targets: []engine.Target{
+			{Purpose: "latency", URL: "http://127.0.0.1:9"},
+			{Purpose: "download", URL: "http://127.0.0.1:9/dl", SizeBytes: 100 << 20},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. From active preview, modify /params (duration + per-node limit) -> 返回预览 -> 开始测试.
+	e.send(200, "/preview "+nativeYAML)
+	preview1 := e.api.cardAt(t, 200, 0)
+	e.click(t, 200, preview1, "参数")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "↓ 5s")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "单节点流量")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "↓ 10 MiB")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "返回参数")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "返回预览")
+	preview2 := e.api.cardAt(t, 200, 0)
+	// Preview must have been refreshed with the 10 MiB per-node limit (4 nodes * 10 MiB = 40 MiB, not 400 MiB).
+	if !strings.Contains(preview2.Text, "↓ 40 MiB") {
+		t.Fatalf("preview did not refresh PerNodeLimit on 返回预览:\n%s", preview2.Text)
+	}
+	sess, err := e.bot.loadSession(ctx, "200", 200, "personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.LastPreview.Params.DownloadSeconds != 5 || sess.LastPreview.PerNodeLimit == nil || sess.LastPreview.PerNodeLimit.DownloadBytes != 10<<20 {
+		t.Fatalf("refreshed preview did not persist new params/limit: params=%+v limit=%+v", sess.LastPreview.Params, sess.LastPreview.PerNodeLimit)
+	}
+	e.click(t, 200, preview2, "开始测试")
+	if len(e.tasks("200")) != 1 {
+		t.Fatalf("expected 1 submitted task, got %d", len(e.tasks("200")))
+	}
+
+	// 2. From active preview, change protocol filter -> 完成 -> 返回 -> preview must re-run and reflect 0 matching nodes.
+	e.send(200, "/preview "+nativeYAML)
+	pProto := e.api.cardAt(t, 200, 0)
+	e.click(t, 200, pProto, "更多")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "筛选节点")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "按协议筛选")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ vmess")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "完成")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "返回")
+	refreshedProto := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(refreshedProto.Text, "均被当前筛选排除") {
+		t.Fatalf("protocol filter change was ignored on 返回预览:\n%s", refreshedProto.Text)
+	}
+	findButton(t, refreshedProto, "清除筛选")
+	e.click(t, 200, refreshedProto, "清除筛选")
+
+	// 3. Standalone PerNodeLimit set in /params is honored on one-step directLaunch (strict quota proof:
+	//    task #1 reserved 40 MiB, monthly limit = 100 MiB => 60 MiB remaining; target = 100 MiB/node =>
+	//    4 nodes need 400 MiB without PerNodeLimit, but only 40 MiB <= 60 MiB when PerNodeLimit = 10 MiB!).
+	if err := e.ctrl.SetPersonalLimits(ctx, "100", "200", control.GroupLimits{
+		Tasks: 10, DownloadBytes: 100 << 20, UploadBytes: -1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.send(200, "/cancel")
+	e.send(200, "/params limit_down=10")
+	directReply := e.send(200, nativeYAML)
+	if !strings.HasPrefix(directReply, "<b>⏳ 排队中") {
+		t.Fatalf("one-step directLaunch ignored PerNodeLimit from /params: %q", directReply)
+	}
+}
+
+func TestStyleHideColumnsAndHTMLEscapingConsistency(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b1", Name: `Edge <A>&"B"`, Kind: model.BackendLocal, State: model.BackendOnline,
+		SpeedLimits: &control.SpeedLimits{MaxDownloadSeconds: 10},
+		Targets: []engine.Target{
+			{Purpose: "latency", URL: "http://127.0.0.1:9"},
+			{Purpose: "service", ItemID: engine.ServiceNetflix, URL: "http://127.0.0.1:9"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. /style 隐藏列 uses engine.ItemHTTP ("connectivity.http"), localized properly in ZH and EN.
+	e.send(200, "/style")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "隐藏列")
+	hideCard := e.api.cardAt(t, 200, 0)
+	findButton(t, hideCard, "○ HTTP 时延")
+	e.click(t, 200, hideCard, "○ HTTP 时延")
+	prefs, err := e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil || len(prefs.ReportPrefs.HideColumns) != 1 || prefs.ReportPrefs.HideColumns[0] != engine.ItemHTTP {
+		t.Fatalf("HideColumns = %#v (err=%v), want [%s]", prefs.ReportPrefs.HideColumns, err, engine.ItemHTTP)
+	}
+
+	// 2. EN "Streaming & AI" is escaped as "Streaming &amp; AI" in HTML cards (overview and detail).
+	enUser := &User{ID: 200, LanguageCode: "en-US"}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: &Message{MessageID: 1, From: enUser, Chat: Chat{ID: 200, Type: "private"}, Text: "/items"}}); err != nil {
+		t.Fatal(err)
+	}
+	enOverview := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(enOverview.Text, "Streaming &amp; AI") || strings.Contains(enOverview.Text, "Streaming & AI") {
+		t.Fatalf("EN items overview has unescaped '&': %q", enOverview.Text)
+	}
+	e.clickAs(t, enUser, enOverview, "🟠 Streaming & AI 1/1")
+	enDetail := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(enDetail.Text, "Streaming &amp; AI") || strings.Contains(enDetail.Text, "Streaming & AI") {
+		t.Fatalf("EN category detail has unescaped '&': %q", enDetail.Text)
+	}
+
+	// 3. Group /test with unknown preset containing HTML chars escapes once (no double escaping).
+	setupGroup(t, e)
+	badPresetMsg := &Message{
+		From: &User{ID: 200}, Chat: Chat{ID: -10001, Type: "supergroup"}, ThreadID: 88, MessageID: 951,
+		Text:    "/test@TestBot #bad<tag>",
+		ReplyTo: &Message{From: &User{ID: 200}, Chat: Chat{ID: -10001, Type: "supergroup"}, ThreadID: 88, MessageID: 950, Text: nativeYAML},
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: badPresetMsg}); err != nil {
+		t.Fatal(err)
+	}
+	e.click(t, 200, e.api.cardAt(t, -10001, 88), "本群额度")
+	groupErr := e.api.cardAt(t, -10001, 88).Text
+	if !strings.Contains(groupErr, "&lt;tag&gt;") || strings.Contains(groupErr, "&amp;lt;") {
+		t.Fatalf("group unknown preset error double-escaped or unescaped: %q", groupErr)
+	}
+
+	// 4. Plain-text callback toast does NOT HTML-escape backend names.
+	e.send(200, "/params")
+	e.api.mu.Lock()
+	e.api.toasts = nil
+	e.api.mu.Unlock()
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "↓ 30s")
+	e.api.mu.Lock()
+	toasts := append([]string(nil), e.api.toasts...)
+	e.api.mu.Unlock()
+	if len(toasts) == 0 || !strings.Contains(toasts[len(toasts)-1], `Edge <A>&"B"`) || strings.Contains(toasts[len(toasts)-1], "&lt;") {
+		t.Fatalf("callback toast should be plain text without HTML entities: %+v", toasts)
 	}
 }

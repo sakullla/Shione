@@ -458,11 +458,20 @@ func (b *Bot) home(ctx context.Context, s *session) error {
 	return err
 }
 func (b *Bot) linkCard(ctx context.Context, s *session, code string) error {
+	tgID := strconv.FormatInt(s.TGID, 10)
+	if actor, err := b.ctrl.ResolveTelegram(ctx, tgID); err == nil {
+		if acc, err := b.ctrl.Account(ctx, actor); err == nil && acc.TelegramID == tgID {
+			if acc.Username != "" {
+				return b.reply(ctx, s.ChatID, trf(s.lang, "🔗 当前 Telegram 账号已绑定网页账号 %s，请先在网页端解绑后再试", hcode(acc.Username)))
+			}
+			return b.reply(ctx, s.ChatID, tr(s.lang, "🔗 当前 Telegram 账号已绑定其他网页账号，请先解绑后再试"))
+		}
+	}
 	code = strings.TrimSpace(code)
 	if code == "" {
 		return b.reply(ctx, s.ChatID, trf(s.lang, "请在网页端账号设置生成绑定码后发送 %s", hcode(tr(s.lang, "/link 绑定码"))))
 	}
-	target, err := b.ctrl.TelegramLinkTarget(ctx, strconv.FormatInt(s.TGID, 10), code)
+	target, err := b.ctrl.TelegramLinkTarget(ctx, tgID, code)
 	if err != nil {
 		return b.replyControlError(ctx, s.ChatID, err)
 	}

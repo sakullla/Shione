@@ -30,9 +30,9 @@ func hcode(s string) string { return "<code>" + html.EscapeString(s) + "</code>"
 
 func fact(l lang, key, value string) string {
 	if l == langEN {
-		return tr(l, key) + ": " + value
+		return esc(tr(l, key)) + ": " + value
 	}
-	return key + "　" + value
+	return esc(key) + "　" + value
 }
 
 // quotaLabel names the resource a draft is charged to.
@@ -557,7 +557,7 @@ func speedLimitText(l lang, direction string, limit int, speed control.SpeedSumm
 		}
 	}
 	sort.Strings(names)
-	who := esc(strings.Join(names, ", "))
+	who := strings.Join(names, ", ")
 	if direction == "upload" {
 		return trf(l, "⏱ 上传时长不能超过 %ds（后端 %s 的上限）", limit, who)
 	}

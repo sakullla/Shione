@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/tideecho/tideecho/internal/control"
+	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
 )
 
@@ -201,7 +202,7 @@ func (b *Bot) buildDirectRequest(ctx context.Context, actor, groupID string, inp
 	if presetToken != "" {
 		resolved := resolvePresetToken(cat, presetToken)
 		if !resolved.Found {
-			return control.SubmitRequest{}, cat, errors.New(trf(l, "❓ 未找到方案：%s · 发送 /preset 查看可用方案", esc(presetToken)))
+			return control.SubmitRequest{}, cat, errors.New(trf(l, "❓ 未找到方案：%s · 发送 /preset 查看可用方案", presetToken))
 		}
 		if resolved.Kind == "quick" {
 			req.Items = append([]string(nil), resolved.Quick.Items...)
@@ -353,7 +354,11 @@ func (b *Bot) directLaunch(ctx context.Context, sess *session, input control.Inp
 		if errors.As(err, &reqErr) {
 			return b.replyControlError(ctx, sess.ChatID, err)
 		}
-		return b.reply(ctx, sess.ChatID, err.Error())
+		return b.reply(ctx, sess.ChatID, esc(err.Error()))
+	}
+	if req.RuleID == "" && req.PerNodeLimit == nil && sess.PerNodeLimit != nil {
+		cp := *sess.PerNodeLimit
+		req.PerNodeLimit = &cp
 	}
 	sess.Offered = append([]model.TestItem(nil), cat.Items...)
 	if len(req.Backends) > 0 {
@@ -726,8 +731,8 @@ func (b *Bot) presetCard(ctx context.Context, sess *session, offset int) error {
 
 var commonHideColumns = []string{
 	"protocol", "entry", "exit",
-	"latency.tcp", "latency.http", "latency.loss",
-	"bandwidth.download", "bandwidth.upload",
+	engine.ItemTCPPing, engine.ItemHTTP, engine.ItemPacketLoss,
+	engine.ItemDownload, engine.ItemUpload,
 }
 
 func (b *Bot) handleStyle(ctx context.Context, sess *session, args string) error {

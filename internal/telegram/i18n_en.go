@@ -534,6 +534,7 @@ var enDict = map[string]string{
 	"🔒 尚未开通个人测试":                              "🔒 Personal testing not enabled",
 	"🔒 未授权 · 账号未注册\nTelegram ID：%s · 管理员可执行 %s": "🔒 Not authorized · account not registered\nTelegram ID: %s · admin can run %s",
 	"🔒 账号未授权或登录状态已失效":                         "🔒 Not authorized or session expired",
+	"🔗 当前 Telegram 账号已绑定网页账号 %s，请先在网页端解绑后再试": "🔗 This Telegram account is already bound to web account %s; unlink it in web settings first",
 	"🔗 当前 Telegram 账号已绑定其他网页账号，请先解绑后再试":        "🔗 This Telegram account is already bound to another web account; unlink it first",
 	"🔗 目标网页账号已绑定 Telegram，请先在网页端解绑后再试":         "🔗 The target web account is already bound to Telegram; unlink it in web settings first",
 	"🔴 失败":                                    "🔴 Failed",

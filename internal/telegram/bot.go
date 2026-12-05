@@ -846,7 +846,7 @@ func (b *Bot) handleRun(ctx context.Context, sess *session) error {
 		// A retest, rule or continuation draft has no input to preview
 		// again, so /params changed after it cannot be applied; refuse
 		// instead of silently running the previewed parameters.
-		if !sameParams(sess.Params, sess.LastPreview.Params) {
+		if !sameParams(sess.Params, sess.LastPreview.Params) || !samePerNodeLimit(sess.PerNodeLimit, sess.LastPreview.PerNodeLimit) {
 			return b.reply(ctx, sess.ChatID, msgParamsAfterPreview)
 		}
 		return b.confirm(ctx, sess, sess.DraftID, sess.Revision)
@@ -971,12 +971,12 @@ func (b *Bot) handleParams(ctx context.Context, sess *session, args string) erro
 			next.LatencySamples = n
 		case "download":
 			if limit := speed.Combined.MaxDownloadSeconds; limit > 0 && n > limit {
-				return b.reply(ctx, sess.ChatID, speedLimitText(sess.lang, "download", limit, speed, func(e control.SpeedEffective) int { return e.MaxDownloadSeconds }))
+				return b.reply(ctx, sess.ChatID, esc(speedLimitText(sess.lang, "download", limit, speed, func(e control.SpeedEffective) int { return e.MaxDownloadSeconds })))
 			}
 			next.DownloadSeconds = n
 		case "upload":
 			if limit := speed.Combined.MaxUploadSeconds; limit > 0 && n > limit {
-				return b.reply(ctx, sess.ChatID, speedLimitText(sess.lang, "upload", limit, speed, func(e control.SpeedEffective) int { return e.MaxUploadSeconds }))
+				return b.reply(ctx, sess.ChatID, esc(speedLimitText(sess.lang, "upload", limit, speed, func(e control.SpeedEffective) int { return e.MaxUploadSeconds })))
 			}
 			next.UploadSeconds = n
 		case "concurrency", "conc":

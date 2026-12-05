@@ -367,7 +367,11 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	case "more":
 		err = b.moreCard(ctx, s)
 	case "current-preview":
-		err = b.previewCard(ctx, s, s.LastPreview, "")
+		if s.Input != nil && !s.matchesPreview() {
+			err = b.previewAndReply(ctx, s)
+		} else {
+			err = b.previewCard(ctx, s, s.LastPreview, "")
+		}
 	case "preview":
 		if s.Input == nil && hasActiveDraft(s) {
 			err = b.previewCard(ctx, s, s.LastPreview, "")
@@ -783,6 +787,14 @@ func toggled(ids []string, id string) []string {
 	return append(out, id)
 }
 func draftVersion(id string, rev int) string { return fmt.Sprintf("%s/%d", id, rev) }
+func sameFilter(a, b model.Filter) bool {
+	return slices.Equal(a.Include, b.Include) &&
+		slices.Equal(a.Exclude, b.Exclude) &&
+		strings.TrimSpace(a.IncludeRegex) == strings.TrimSpace(b.IncludeRegex) &&
+		strings.TrimSpace(a.ExcludeRegex) == strings.TrimSpace(b.ExcludeRegex) &&
+		slices.Equal(a.Protocols, b.Protocols)
+}
+
 func samePerNodeLimit(a, b *model.PayloadBytes) bool {
 	var av, bv model.PayloadBytes
 	if a != nil {
@@ -795,7 +807,7 @@ func samePerNodeLimit(a, b *model.PayloadBytes) bool {
 }
 
 func (s *session) matchesPreview() bool {
-	return s.TaskID == "" && s.DraftID != "" && slices.Equal(s.LastPreview.SelectedBackends, s.Backends) && slices.Equal(s.LastPreview.Selection.Selected, effectiveItems(s)) && sameParams(s.Params, s.LastPreview.Params) && samePerNodeLimit(s.PerNodeLimit, s.LastPreview.PerNodeLimit) && s.previewed == s.currentKey()
+	return s.TaskID == "" && s.DraftID != "" && slices.Equal(s.LastPreview.SelectedBackends, s.Backends) && slices.Equal(s.LastPreview.Selection.Selected, effectiveItems(s)) && sameFilter(s.Filter, s.LastPreview.Filter) && sameParams(s.Params, s.LastPreview.Params) && samePerNodeLimit(s.PerNodeLimit, s.LastPreview.PerNodeLimit) && s.previewed == s.currentKey()
 }
 
 // sameParams compares the parameters the way control stores them. The speed
@@ -1036,7 +1048,7 @@ func (b *Bot) itemsCategoryDetailCard(ctx context.Context, s *session, catID str
 		[]choice{{"返回分类", "items", ""}, {"完成", "ready", ""}},
 	)
 	cat, _ := categoryByID(catID)
-	lines := []string{hb(fmt.Sprintf("%s %s · %s", cat.dot, tr(l, cat.name), trf(l, "已选 %d/%d", on, len(indexes))))}
+	lines := []string{hb(fmt.Sprintf("%s %s · %s", cat.dot, esc(tr(l, cat.name)), trf(l, "已选 %d/%d", on, len(indexes))))}
 	if pages > 1 {
 		lines = append(lines, trf(l, "第 %d/%d 页", page+1, pages))
 	}
@@ -1066,7 +1078,7 @@ func (b *Bot) backendsCard(ctx context.Context, s *session) error {
 			mark = "✓ "
 			selected++
 		}
-		lines = append(lines, backendDot(backend.State)+" "+fact(l, esc(backend.Name), backendStateName(l, backend.State)))
+		lines = append(lines, backendDot(backend.State)+" "+fact(l, backend.Name, backendStateName(l, backend.State)))
 		rows = append(rows, []choice{{mark + backend.Name, "pick-backend", backend.ID}})
 	}
 	rows = append(rows, []choice{{"完成", "ready", ""}})
