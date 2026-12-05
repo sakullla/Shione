@@ -27,6 +27,11 @@ func TestFriendlyReason(t *testing.T) {
 		{"DNS 回显无结果：回显服务返回 HTTP 502", "未知：DNS 回显服务返回 HTTP 502", "HTTP 502"},
 		{"DNS 回显未给出解析器地区; DNSRegion; resolver=8.8.8.8", "未知", "Unknown"},
 		{"节点不支持 UDP，无法经节点发送 DNS 查询（TCP 回退未得到应答）: x", "不支持", "Unsupported"},
+		{SubscriptionDNSFailure(ResolveCauseTimeout), "按订阅 DNS 配置解析失败：解析超时", "subscription DNS config failed: timed out"},
+		{SubscriptionDNSFailure(ResolveCauseUnreachable), "按订阅 DNS 配置解析失败：DNS 服务器不可达", "DNS server unreachable"},
+		{SubscriptionDNSFailure(ResolveCauseNoAddress), "没有可用的解析结果", "no usable address"},
+		{SubscriptionDNSFailure(ResolveCauseHostsLoop), "hosts 映射存在循环", "hosts mapping loop"},
+		{"按订阅 DNS 配置解析失败：something", "按订阅 DNS 配置解析失败：something", "unknown cause"},
 	}
 	for _, tc := range cases {
 		zh, en, ok := FriendlyReason(tc.raw)

@@ -166,6 +166,10 @@ func (e *LocalExecutor) execute(ctx context.Context, req ExecRequest, progress *
 		concurrency = len(req.Nodes)
 	}
 
+	// One resolver per attempt: nodes of the same subscription share its
+	// cache, and other tasks never see this subscription's DNS settings.
+	servers, serversErr := engine.NewServerResolver(req.Resolver)
+
 	nodeResults := make([][]model.Measurement, len(req.Nodes))
 	nodeRuns := make([][]model.ScriptRun, len(req.Nodes))
 	sem := make(chan struct{}, concurrency)
@@ -183,7 +187,7 @@ func (e *LocalExecutor) execute(ctx context.Context, req ExecRequest, progress *
 				return
 			}
 			defer func() { <-sem }()
-			measurements, runs := e.runNode(ctx, req, node, progress)
+			measurements, runs := e.runNode(ctx, req, node, progress, servers, serversErr)
 			nodeResults[i] = measurements
 			nodeRuns[i] = runs
 		}()
@@ -209,7 +213,18 @@ func (e *LocalExecutor) execute(ctx context.Context, req ExecRequest, progress *
 	return result
 }
 
-func (e *LocalExecutor) runNode(ctx context.Context, req ExecRequest, node model.ProxyNode, progress *localAttempt) ([]model.Measurement, []model.ScriptRun) {
+func (e *LocalExecutor) runNode(ctx context.Context, req ExecRequest, node model.ProxyNode, progress *localAttempt, servers *engine.ServerResolver, serversErr error) ([]model.Measurement, []model.ScriptRun) {
+	if serversErr != nil {
+		return resolveFailedMeasurements(req, node, serversErr), nil
+	}
+	var serverIPs []string
+	if servers != nil {
+		pinned, ips, err := pinNodeServer(ctx, servers, node, resolveTimeout(req.Params))
+		if err != nil {
+			return resolveFailedMeasurements(req, node, err), nil
+		}
+		node, serverIPs = pinned, ips
+	}
 	path, release, err := e.opts.Paths.Build(node)
 	if err != nil {
 		return failedNodeMeasurements(req, node, err), nil
@@ -236,7 +251,7 @@ func (e *LocalExecutor) runNode(ctx context.Context, req ExecRequest, node model
 	// snapshot instead of the engine defaults (R2/R4).
 	cfg = req.Params.EngineConfig(cfg)
 	eng := engine.NewWithScripts(cfg, req.Scripts)
-	batch := engine.Batch{Server: node.Server,
+	batch := engine.Batch{Server: node.Server, ServerIPs: serverIPs,
 		TaskID: req.TaskID, NodeID: node.InstanceID, BackendID: req.BackendID,
 		Attempt: req.Attempt, Selection: &req.Selection, Selected: req.Selection.Selected,
 	}

@@ -106,7 +106,7 @@ func (i *Importer) importURL(ctx context.Context, req Request, rep *Report) ([]r
 			rep.AddFailure(code, "Sub-Store conversion failed: "+err.Error(), model.OwnerInput)
 			return nil, nil
 		}
-		raws, invalid, err := i.parseConverted(converted)
+		raws, invalid, err := i.parseConverted(converted, rep)
 		if err != nil {
 			rep.AddFailure(CodeOutputFormat, "Sub-Store output is not a proxy document: "+err.Error(), model.OwnerInput)
 			return nil, nil
@@ -128,6 +128,7 @@ func (i *Importer) importYAML(content string, rep *Report) ([]rawEntry, []Invali
 		rep.AddFailure(CodeContentUnparsable, "content is not a Mihomo YAML document: "+err.Error(), model.OwnerInput)
 		return nil, nil
 	}
+	rep.Resolver = extractResolverProfile([]byte(content))
 	return i.toEntries(entries)
 }
 
@@ -144,7 +145,7 @@ func (i *Importer) importInline(ctx context.Context, kind Kind, content string, 
 			rep.AddFailure(code, "Sub-Store conversion failed: "+err.Error(), model.OwnerInput)
 			return nil, nil
 		}
-		raws, invalid, err := i.parseConverted(converted)
+		raws, invalid, err := i.parseConverted(converted, rep)
 		if err != nil {
 			rep.AddFailure(CodeOutputFormat, "Sub-Store output is not a proxy document: "+err.Error(), model.OwnerInput)
 			return nil, nil
@@ -165,11 +166,12 @@ func (i *Importer) importInline(ctx context.Context, kind Kind, content string, 
 }
 
 // parseConverted reads the YAML or JSON proxy document returned by Sub-Store.
-func (i *Importer) parseConverted(data []byte) ([]rawEntry, []InvalidEntry, error) {
+func (i *Importer) parseConverted(data []byte, rep *Report) ([]rawEntry, []InvalidEntry, error) {
 	entries, err := parseYAMLEntries(data)
 	if err != nil {
 		return nil, nil, err
 	}
+	rep.Resolver = extractResolverProfile(data)
 	raws, invalid := i.toEntries(entries)
 	return raws, invalid, nil
 }
@@ -182,10 +184,12 @@ func (i *Importer) parseAny(text string, rep *Report) ([]rawEntry, []InvalidEntr
 		return nil, nil
 	}
 	if entries, err := parseYAMLEntries([]byte(trimmed)); err == nil {
+		rep.Resolver = extractResolverProfile([]byte(trimmed))
 		return i.toEntries(entries)
 	}
 	if decoded, err := decodeBase64Text(trimmed); err == nil {
 		if entries, err := parseYAMLEntries([]byte(decoded)); err == nil {
+			rep.Resolver = extractResolverProfile([]byte(decoded))
 			return i.toEntries(entries)
 		}
 		if looksLikeProxyText(decoded) {

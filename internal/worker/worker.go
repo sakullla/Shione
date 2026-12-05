@@ -109,6 +109,11 @@ type ExecRequest struct {
 	CustomProbes       []model.CustomProbe   `json:"custom_probes,omitempty"`
 	Params             Params                `json:"params"`
 	MaxConcurrentNodes int                   `json:"max_concurrent_nodes,omitempty"`
+	// Resolver is the subscription's hosts/dns settings frozen with the node
+	// snapshot. When present, node servers are resolved with it instead of
+	// the backend's system resolver. Older backends ignore the field. It can
+	// name private DNS servers and, like Nodes, only travels to the backend.
+	Resolver *model.ResolverProfile `json:"resolver,omitempty"`
 }
 
 // A synchronous caller's deadline bounds the attempt even if the HTTP

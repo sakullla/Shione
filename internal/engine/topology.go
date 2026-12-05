@@ -601,6 +601,11 @@ func nodeEntryItem(ctx context.Context, r *run, item model.TestItem) model.Measu
 	if host == "" {
 		return unknownMeasurement(base, "未记录入口主机", "")
 	}
+	if len(r.batch.ServerIPs) > 0 {
+		out := slices.Clone(r.batch.ServerIPs)
+		slices.Sort(out)
+		return okText(base, strings.Join(slices.Compact(out), " "))
+	}
 	ctx, cancel := context.WithTimeout(ctx, r.engine.Config.SingleTimeout)
 	defer cancel()
 	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)

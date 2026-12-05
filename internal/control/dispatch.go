@@ -501,6 +501,7 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 		TaskID: id, BackendID: bid, Attempt: attempt, Nodes: rec.Nodes, Selection: selection,
 		Scripts: scripts, CustomProbes: customProbes, Params: withFrozenSpeed(rec.Params, speed),
 		PerNodeLimit: limit, Deadline: time.Now().Add(c.cfg.TaskTimeout), MaxConcurrentNodes: maxConcurrent,
+		Resolver: rec.Resolver,
 	}
 	ok, err := c.claim(ctx, rec.Task.UserID, group, req, journal, run, unmetered)
 	if err != nil || !ok {

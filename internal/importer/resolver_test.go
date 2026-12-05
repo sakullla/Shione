@@ -1,0 +1,143 @@
+package importer
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// sssShapedConfig mirrors the shape of a real full client configuration
+// (redacted): node servers depend on hosts and a private DoH nameserver, and
+// proxy-server-nameserver points back at the client's own dns.listen.
+const sssShapedConfig = `
+mixed-port: 7890
+mode: rule
+hosts:
+  node-a.fixture.test: edge-a.fixture.test
+  node-b.fixture.test: [192.0.2.10, 192.0.2.11]
+  "+.lan.fixture.test": lan
+dns:
+  enable: true
+  listen: 0.0.0.0:1053
+  ipv6: false
+  use-hosts: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  default-nameserver:
+    - 223.5.5.5
+  nameserver:
+    - https://doh.private.fixture.test/dns-query/secret-path
+    - udp://127.0.0.1:1053
+  proxy-server-nameserver:
+    - udp://127.0.0.1:1053
+  nameserver-policy:
+    "geosite:cn": 223.5.5.5
+proxies:
+  - name: A
+    type: trojan
+    server: node-a.fixture.test
+    port: 443
+    password: secret
+  - name: B
+    type: ss
+    server: node-b.fixture.test
+    port: 8388
+    cipher: aes-128-gcm
+    password: secret
+rules:
+  - MATCH,DIRECT
+`
+
+func TestImportExtractsResolverProfile(t *testing.T) {
+	rep := New(Options{}).Import(context.Background(), Request{Kind: KindNativeYAML, Content: sssShapedConfig})
+	if rep.Failed() || len(rep.Nodes) != 2 {
+		t.Fatalf("import failed: %+v", rep.Failures)
+	}
+	p := rep.Resolver
+	if p == nil || !p.Active() {
+		t.Fatalf("resolver profile missing: %+v", p)
+	}
+	wantHosts := map[string][]string{
+		"node-a.fixture.test": {"edge-a.fixture.test"},
+		"node-b.fixture.test": {"192.0.2.10", "192.0.2.11"},
+	}
+	if !reflect.DeepEqual(p.Hosts, wantHosts) {
+		t.Fatalf("hosts = %v, want %v (\"lan\" entries are dropped)", p.Hosts, wantHosts)
+	}
+	if !reflect.DeepEqual(p.Nameserver, []string{"https://doh.private.fixture.test/dns-query/secret-path"}) {
+		t.Fatalf("nameserver = %v; the self dns.listen entry must be removed", p.Nameserver)
+	}
+	if len(p.ProxyServerNameserver) != 0 {
+		t.Fatalf("proxy-server-nameserver = %v; pointing at dns.listen means use nameserver", p.ProxyServerNameserver)
+	}
+	if got := p.ServerNameservers(); !reflect.DeepEqual(got, p.Nameserver) {
+		t.Fatalf("server nameservers = %v", got)
+	}
+	if !reflect.DeepEqual(p.DefaultNameserver, []string{"223.5.5.5"}) || p.Listen != "0.0.0.0:1053" || p.IPv6 {
+		t.Fatalf("profile = %+v", p)
+	}
+	if p.UseHosts == nil || !*p.UseHosts {
+		t.Fatalf("use-hosts = %v", p.UseHosts)
+	}
+
+	// The report is serialized to clients; the profile must never be part of it.
+	raw, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"doh.private.fixture.test", "secret-path", "edge-a.fixture.test", "nameserver", "resolver"} {
+		if strings.Contains(string(raw), secret) {
+			t.Fatalf("report JSON leaks %q: %s", secret, raw)
+		}
+	}
+}
+
+func TestImportResolverProfileVariants(t *testing.T) {
+	// A plain proxy list has no profile.
+	rep := New(Options{}).Import(context.Background(), Request{Kind: KindAuto, Content: "proxies:\n  - {name: a, type: ss, server: 1.2.3.4, port: 1, cipher: aes-128-gcm, password: x}\n"})
+	if len(rep.Nodes) != 1 || rep.Resolver != nil {
+		t.Fatalf("plain list nodes=%d profile = %+v", len(rep.Nodes), rep.Resolver)
+	}
+
+	// dns.enable false: Mihomo resolves with the system resolver, only hosts apply.
+	disabled := strings.Replace(sssShapedConfig, "enable: true", "enable: false", 1)
+	rep = New(Options{}).Import(context.Background(), Request{Kind: KindAuto, Content: disabled})
+	if p := rep.Resolver; p == nil || len(p.Nameserver)+len(p.ProxyServerNameserver)+len(p.DefaultNameserver) != 0 || len(p.Hosts) != 2 {
+		t.Fatalf("disabled dns profile = %+v", rep.Resolver)
+	}
+
+	// A real proxy-server-nameserver and a LAN nameserver are kept.
+	custom := strings.Replace(sssShapedConfig, "  proxy-server-nameserver:\n    - udp://127.0.0.1:1053\n",
+		"  proxy-server-nameserver:\n    - tls://1.1.1.1\n    - 192.168.1.1:1053\n", 1)
+	rep = New(Options{}).Import(context.Background(), Request{Kind: KindAuto, Content: custom})
+	if p := rep.Resolver; p == nil || !reflect.DeepEqual(p.ProxyServerNameserver, []string{"tls://1.1.1.1", "192.168.1.1:1053"}) {
+		t.Fatalf("custom proxy-server-nameserver = %+v", rep.Resolver)
+	}
+
+	// The same document delivered as a base64 subscription body.
+	rep = New(Options{}).Import(context.Background(), Request{Kind: KindAuto, Content: base64.StdEncoding.EncodeToString([]byte(sssShapedConfig))})
+	if rep.Resolver == nil || len(rep.Resolver.Hosts) != 2 {
+		t.Fatalf("base64 profile = %+v (failures %+v)", rep.Resolver, rep.Failures)
+	}
+}
+
+func TestDropSelfListen(t *testing.T) {
+	cases := []struct {
+		listen string
+		in     []string
+		want   []string
+	}{
+		{"0.0.0.0:53", []string{"127.0.0.1", "udp://0.0.0.0:53", "tcp://localhost:53", "192.168.1.1", "8.8.8.8"}, []string{"192.168.1.1", "8.8.8.8"}},
+		{":1053", []string{"127.0.0.1:1053", "[::1]:1053", "127.0.0.1:53", "tls://127.0.0.1:1053"}, []string{"127.0.0.1:53", "tls://127.0.0.1:1053"}},
+		{"", []string{"127.0.0.1"}, []string{"127.0.0.1"}},
+	}
+	for _, tc := range cases {
+		got := dropSelfListen(tc.in, tc.listen)
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("dropSelfListen(%v, %q) = %v, want %v", tc.in, tc.listen, got, tc.want)
+		}
+	}
+}

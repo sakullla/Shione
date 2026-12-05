@@ -36,9 +36,12 @@ type backendBudget struct {
 }
 
 type draftSnapshot struct {
-	Request        PreviewRequest
-	Preview        Preview
-	Nodes          []model.ProxyNode
+	Request PreviewRequest
+	Preview Preview
+	Nodes   []model.ProxyNode
+	// Resolver is the subscription's hosts/dns settings frozen with Nodes.
+	// It never reaches Preview or any other public view.
+	Resolver       *model.ResolverProfile
 	Stamp          string
 	Caps           map[string]backendBudget
 	BackendLimits  map[string]backendLimitPair
@@ -98,7 +101,7 @@ func (c *Controller) savePreview(ctx context.Context, actor string, r PreviewReq
 		return Preview{}, requestError(CodeInvalid, "invalid filter: %s", err.Error())
 	}
 	report, candidates := c.runImportWithCandidates(ctx, r.Input, r.Filter)
-	d := draftSnapshot{Request: r, Nodes: report.Nodes, ImportWarnings: slices.Clone(report.Warnings), RuleID: rule, RetryOf: retry}
+	d := draftSnapshot{Request: r, Nodes: report.Nodes, Resolver: report.Resolver, ImportWarnings: slices.Clone(report.Warnings), RuleID: rule, RetryOf: retry}
 	d.Preview = Preview{Input: redactedInput(r.Input, model.InputKind(report.Kind)), Recognized: report.Recognized, Valid: report.Valid, Filtered: report.Filtered,
 		Failures: report.Failures, Invalid: report.Invalid, Warnings: report.Warnings, Duplicates: report.Duplicates, GroupID: r.GroupID, Filter: r.Filter, SelectedBackends: r.Backends, PerNodeLimit: r.PerNodeLimit}
 	for _, node := range report.Nodes {
@@ -517,10 +520,10 @@ func directDiagnosticsFromPreview(p Preview) DirectLaunchDiagnostics {
 // parameter errors or quota failures return structured diagnostics in place
 // without creating an empty task or reserving quota.
 func (c *Controller) submitDirect(ctx context.Context, actor string, req SubmitRequest, retry string, expandRule bool) (model.TaskStatus, error) {
-	return c.submitDirectWithNodes(ctx, actor, req, retry, expandRule, nil, nil)
+	return c.submitDirectWithNodes(ctx, actor, req, retry, expandRule, nil, nil, nil)
 }
 
-func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, req SubmitRequest, retry string, expandRule bool, snapshotNodes []model.ProxyNode, snapshotInput *model.InputSpec) (model.TaskStatus, error) {
+func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, req SubmitRequest, retry string, expandRule bool, snapshotNodes []model.ProxyNode, snapshotInput *model.InputSpec, snapshotResolver *model.ResolverProfile) (model.TaskStatus, error) {
 	var none model.TaskStatus
 	if expandRule && req.Direct && strings.TrimSpace(req.RuleID) != "" && retry == "" {
 		rule, err := c.visibleRule(ctx, actor, req.RuleID)
@@ -609,10 +612,11 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 			inRef = *snapshotInput
 		}
 		d = draftSnapshot{
-			Request: previewReq,
-			Nodes:   nodes,
-			RuleID:  req.RuleID,
-			RetryOf: retry,
+			Request:  previewReq,
+			Nodes:    nodes,
+			Resolver: snapshotResolver.Clone(),
+			RuleID:   req.RuleID,
+			RetryOf:  retry,
 		}
 		d.Preview = Preview{
 			Input:            inRef,
@@ -634,6 +638,7 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 		d = draftSnapshot{
 			Request:        previewReq,
 			Nodes:          importReport.Nodes,
+			Resolver:       importReport.Resolver,
 			ImportWarnings: slices.Clone(importReport.Warnings),
 			RuleID:         req.RuleID,
 			RetryOf:        retry,
@@ -717,6 +722,7 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 		RetryOf:      d.RetryOf,
 		Params:       p.Params,
 		Nodes:        d.Nodes,
+		Resolver:     d.Resolver,
 		Input:        d.Request.Input,
 		Scripts:      frozenScripts(scripts, p.Selection),
 		PerNodeLimit: d.Request.PerNodeLimit,
@@ -886,7 +892,7 @@ func (c *Controller) confirm(ctx context.Context, actor, id string, revision int
 	}
 	now := c.now()
 	taskID := newID("task")
-	rec := &taskRecord{GroupID: p.GroupID, RuleID: d.RuleID, RetryOf: d.RetryOf, Params: p.Params, Nodes: d.Nodes, Input: d.Request.Input, Scripts: frozenScripts(scripts, p.Selection), Task: model.Task{
+	rec := &taskRecord{GroupID: p.GroupID, RuleID: d.RuleID, RetryOf: d.RetryOf, Params: p.Params, Nodes: d.Nodes, Resolver: d.Resolver, Input: d.Request.Input, Scripts: frozenScripts(scripts, p.Selection), Task: model.Task{
 		ID: taskID, UserID: actor, Input: p.Input, Filter: p.Filter, Items: p.Selection.Selected, Backends: p.SelectedBackends, Selection: p.Selection, State: model.TaskPending,
 		CreatedAt: now, UpdatedAt: now, RecognizedNodes: p.Recognized, ValidNodes: p.Valid, FilteredNodes: p.Filtered}}
 	if len(d.Nodes) == 0 {

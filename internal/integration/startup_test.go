@@ -33,7 +33,7 @@ func TestBrowserOnlyStartupAndRevokeSurvivesRestart(t *testing.T) {
 	if err = app0.Close(); err != nil {
 		t.Fatal(err)
 	}
-	ctrl, err := control.New(control.Config{Path: cfg.Control.DBPath})
+	ctrl, err := control.New(control.Config{Path: cfg.Control.DBPath, DisableGeoAutoUpdate: true})
 	if err != nil {
 		t.Fatal(err)
 	}

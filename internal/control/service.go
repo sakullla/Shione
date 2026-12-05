@@ -1694,7 +1694,7 @@ func (c *Controller) RetestWithOptions(ctx context.Context, actorID, taskID stri
 		return model.TaskStatus{}, requestError(CodeInvalid, "no failed nodes to retest")
 	}
 	inRef := rec.Task.Input
-	return c.submitDirectWithNodes(ctx, actorID, submitReq, rec.Task.ID, false, failedNodes, &inRef)
+	return c.submitDirectWithNodes(ctx, actorID, submitReq, rec.Task.ID, false, failedNodes, &inRef, rec.Resolver)
 }
 
 func selectFailedNodes(nodes []model.ProxyNode, measurements []model.Measurement, expectedPerNode int) []model.ProxyNode {

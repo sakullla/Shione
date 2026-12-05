@@ -111,7 +111,11 @@ func (wallClock) Now() time.Time { return time.Now() }
 // offered/selected snapshot; nil means "all enabled items". NodeID and
 // BackendID are recorded on every measurement.
 type Batch struct {
-	Server    string
+	Server string
+	// ServerIPs, when set, are the node server addresses already resolved
+	// with the subscription's hosts/dns settings. The entry item reports them
+	// instead of resolving Server again with the system resolver.
+	ServerIPs []string
 	TaskID    string
 	NodeID    string
 	BackendID string

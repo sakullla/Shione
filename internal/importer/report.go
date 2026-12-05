@@ -90,6 +90,10 @@ type Report struct {
 	Failures   []model.Failure   `json:"failures,omitempty"`
 	Warnings   []string          `json:"warnings,omitempty"`
 	Duplicates []string          `json:"duplicate_names,omitempty"`
+	// Resolver holds the hosts/dns settings of a full Mihomo configuration.
+	// It can name private DoH servers, so it is never serialized with the
+	// report; callers store it with the node snapshot only.
+	Resolver *model.ResolverProfile `json:"-"`
 }
 
 // Failed reports whether no usable node reached the filter output.

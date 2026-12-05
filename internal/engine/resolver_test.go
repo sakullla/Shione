@@ -1,0 +1,291 @@
+package engine
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	D "github.com/miekg/dns"
+
+	mresolver "github.com/metacubex/mihomo/component/resolver"
+
+	"github.com/tideecho/tideecho/internal/model"
+)
+
+// fakeDNS answers A queries from a fixed table over UDP and records names.
+type fakeDNS struct {
+	addr    string
+	answers map[string]string
+	mu      sync.Mutex
+	asked   []string
+}
+
+func (f *fakeDNS) reply(req *D.Msg) *D.Msg {
+	resp := new(D.Msg)
+	resp.SetReply(req)
+	for _, q := range req.Question {
+		name := strings.TrimSuffix(strings.ToLower(q.Name), ".")
+		f.mu.Lock()
+		f.asked = append(f.asked, name)
+		f.mu.Unlock()
+		ip, ok := f.answers[name]
+		if !ok {
+			resp.Rcode = D.RcodeNameError
+			continue
+		}
+		if q.Qtype == D.TypeA {
+			resp.Answer = append(resp.Answer, &D.A{
+				Hdr: D.RR_Header{Name: q.Name, Rrtype: D.TypeA, Class: D.ClassINET, Ttl: 60},
+				A:   net.ParseIP(ip).To4(),
+			})
+		}
+	}
+	return resp
+}
+
+func (f *fakeDNS) names() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.asked...)
+}
+
+func startFakeUDPDNS(t *testing.T, answers map[string]string) *fakeDNS {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeDNS{addr: pc.LocalAddr().String(), answers: answers}
+	srv := &D.Server{PacketConn: pc, Handler: D.HandlerFunc(func(w D.ResponseWriter, req *D.Msg) {
+		_ = w.WriteMsg(f.reply(req))
+	})}
+	go func() { _ = srv.ActivateAndServe() }()
+	t.Cleanup(func() { _ = srv.Shutdown() })
+	return f
+}
+
+// startFakeDoH serves RFC 8484 GET/POST queries over plain HTTP.
+func startFakeDoH(t *testing.T, answers map[string]string) (*fakeDNS, *httptest.Server) {
+	t.Helper()
+	f := &fakeDNS{answers: answers}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var wire []byte
+		if r.Method == http.MethodPost {
+			wire, _ = io.ReadAll(r.Body)
+		} else {
+			wire, _ = base64.RawURLEncoding.DecodeString(r.URL.Query().Get("dns"))
+		}
+		req := new(D.Msg)
+		if err := req.Unpack(wire); err != nil {
+			http.Error(w, "bad query", http.StatusBadRequest)
+			return
+		}
+		out, _ := f.reply(req).Pack()
+		w.Header().Set("Content-Type", "application/dns-message")
+		_, _ = w.Write(out)
+	}))
+	t.Cleanup(srv.Close)
+	f.addr = srv.Listener.Addr().String()
+	return f, srv
+}
+
+// recordingSystem replaces both the Go and the Mihomo system resolvers and
+// counts every use, proving that resolution never falls back to them.
+type recordingSystem struct{ calls atomic.Int32 }
+
+func (s *recordingSystem) LookupIP(context.Context, string) ([]netip.Addr, error) {
+	s.calls.Add(1)
+	return nil, errors.New("system resolver must not be used")
+}
+func (s *recordingSystem) LookupIPv4(ctx context.Context, h string) ([]netip.Addr, error) {
+	return s.LookupIP(ctx, h)
+}
+func (s *recordingSystem) LookupIPv6(ctx context.Context, h string) ([]netip.Addr, error) {
+	return s.LookupIP(ctx, h)
+}
+func (s *recordingSystem) ResolveECH(context.Context, string) ([]byte, error) {
+	s.calls.Add(1)
+	return nil, errors.New("system resolver must not be used")
+}
+func (s *recordingSystem) ExchangeContext(context.Context, *D.Msg) (*D.Msg, error) {
+	s.calls.Add(1)
+	return nil, errors.New("system resolver must not be used")
+}
+func (s *recordingSystem) Invalid() bool    { return true }
+func (s *recordingSystem) ClearCache()      {}
+func (s *recordingSystem) ResetConnection() {}
+
+func trapSystemResolvers(t *testing.T) *recordingSystem {
+	t.Helper()
+	rec := &recordingSystem{}
+	oldMihomo, oldGo := mresolver.SystemResolver, net.DefaultResolver
+	mresolver.SystemResolver = rec
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+		rec.calls.Add(1)
+		return nil, errors.New("system resolver must not be used")
+	}}
+	t.Cleanup(func() { mresolver.SystemResolver, net.DefaultResolver = oldMihomo, oldGo })
+	return rec
+}
+
+func TestServerResolverHostsChainThenConfiguredDoH(t *testing.T) {
+	sys := trapSystemResolvers(t)
+	// default-nameserver (UDP) bootstraps the DoH host name; the DoH server
+	// answers the hosts-mapped target domain.
+	doh, dohSrv := startFakeDoH(t, map[string]string{"edge.fixture.test": "198.51.100.77"})
+	_, dohPort, _ := net.SplitHostPort(dohSrv.Listener.Addr().String())
+	boot := startFakeUDPDNS(t, map[string]string{"doh.fixture.test": "127.0.0.1"})
+
+	p := &model.ResolverProfile{
+		Hosts:                 map[string][]string{"node-a.fixture.test": {"edge.fixture.test"}, "pinned.fixture.test": {"203.0.113.5"}},
+		Nameserver:            []string{"http://doh.fixture.test:" + dohPort + "/dns-query"},
+		DefaultNameserver:     []string{boot.addr},
+		ProxyServerNameserver: nil, // the self-listen entry was normalized away
+	}
+	r, err := NewServerResolver(p)
+	if err != nil || r == nil {
+		t.Fatalf("NewServerResolver = %v, %v", r, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	res, err := r.Resolve(ctx, "Node-A.fixture.test")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if res.Host != "edge.fixture.test" || len(res.IPs) != 1 || res.IPs[0].String() != "198.51.100.77" {
+		t.Fatalf("resolution = %+v, want edge.fixture.test -> 198.51.100.77", res)
+	}
+	if got := doh.names(); len(got) == 0 || got[0] != "edge.fixture.test" {
+		t.Fatalf("DoH asked %v, want the hosts target", got)
+	}
+	if got := boot.names(); len(got) == 0 || got[0] != "doh.fixture.test" {
+		t.Fatalf("bootstrap asked %v, want only the DoH host", got)
+	}
+
+	res, err = r.Resolve(ctx, "pinned.fixture.test")
+	if err != nil || len(res.IPs) != 1 || res.IPs[0].String() != "203.0.113.5" {
+		t.Fatalf("hosts IP entry = %+v, %v", res, err)
+	}
+	if n := sys.calls.Load(); n != 0 {
+		t.Fatalf("system resolver used %d times", n)
+	}
+}
+
+func TestServerResolverProxyServerNameserverWins(t *testing.T) {
+	sys := trapSystemResolvers(t)
+	main := startFakeUDPDNS(t, map[string]string{"node.fixture.test": "192.0.2.1"})
+	proxy := startFakeUDPDNS(t, map[string]string{"node.fixture.test": "192.0.2.2"})
+	r, err := NewServerResolver(&model.ResolverProfile{
+		Nameserver:            []string{"udp://" + main.addr},
+		ProxyServerNameserver: []string{proxy.addr + "#DIRECT"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.Resolve(context.Background(), "node.fixture.test")
+	if err != nil || len(res.IPs) != 1 || res.IPs[0].String() != "192.0.2.2" {
+		t.Fatalf("Resolve = %+v, %v; want the proxy-server-nameserver answer", res, err)
+	}
+	if len(main.names()) != 0 {
+		t.Fatalf("nameserver was asked %v although proxy-server-nameserver is set", main.names())
+	}
+	if sys.calls.Load() != 0 {
+		t.Fatal("system resolver used")
+	}
+}
+
+func TestServerResolverFailuresDoNotFallBack(t *testing.T) {
+	sys := trapSystemResolvers(t)
+	// A UDP port with no listener: the configured nameserver is unreachable.
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := pc.LocalAddr().String()
+	_ = pc.Close()
+	r, err := NewServerResolver(&model.ResolverProfile{Nameserver: []string{dead}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err = r.Resolve(ctx, "node.fixture.test")
+	var re *ResolveError
+	if !errors.As(err, &re) {
+		t.Fatalf("Resolve error = %v, want ResolveError", err)
+	}
+	if re.Cause != model.ResolveCauseTimeout && re.Cause != model.ResolveCauseUnreachable {
+		t.Fatalf("cause = %q", re.Cause)
+	}
+	if !strings.HasPrefix(err.Error(), model.SubscriptionDNSFailurePrefix) || strings.Contains(err.Error(), dead) {
+		t.Fatalf("message %q must be the address-free subscription DNS failure", err.Error())
+	}
+
+	// A name the configured server does not know.
+	empty := startFakeUDPDNS(t, map[string]string{})
+	r, _ = NewServerResolver(&model.ResolverProfile{Nameserver: []string{empty.addr}})
+	_, err = r.Resolve(context.Background(), "missing.fixture.test")
+	if !errors.As(err, &re) || re.Cause != model.ResolveCauseNoAddress {
+		t.Fatalf("unknown name error = %v", err)
+	}
+
+	// A hosts loop is reported instead of spinning.
+	r, _ = NewServerResolver(&model.ResolverProfile{Hosts: map[string][]string{"a.fixture.test": {"b.fixture.test"}, "b.fixture.test": {"a.fixture.test"}}})
+	_, err = r.Resolve(context.Background(), "a.fixture.test")
+	if !errors.As(err, &re) || re.Cause != model.ResolveCauseHostsLoop {
+		t.Fatalf("loop error = %v", err)
+	}
+	if sys.calls.Load() != 0 {
+		t.Fatal("system resolver used after a configured failure")
+	}
+}
+
+func TestServerResolverProfileEdges(t *testing.T) {
+	if r, err := NewServerResolver(nil); r != nil || err != nil {
+		t.Fatalf("nil profile = %v, %v", r, err)
+	}
+	off := false
+	if r, err := NewServerResolver(&model.ResolverProfile{Hosts: map[string][]string{"a.test": {"1.1.1.1"}}, UseHosts: &off}); r != nil || err != nil {
+		t.Fatalf("use-hosts:false without nameservers must be inactive: %v, %v", r, err)
+	}
+	// Only system/dhcp nameservers cannot be honored without the system resolver.
+	if _, err := NewServerResolver(&model.ResolverProfile{Nameserver: []string{"system", "dhcp://en0"}}); err == nil {
+		t.Fatal("system-only nameservers must be rejected")
+	}
+	// Hosts only: an unmapped name is left to the kernel unchanged.
+	r, err := NewServerResolver(&model.ResolverProfile{Hosts: map[string][]string{"+.cdn.test": {"192.0.2.9"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := r.Resolve(context.Background(), "x.cdn.test"); err != nil || len(res.IPs) != 1 || res.IPs[0].String() != "192.0.2.9" {
+		t.Fatalf("wildcard hosts = %+v, %v", res, err)
+	}
+	if res, err := r.Resolve(context.Background(), "other.test"); err != nil || len(res.IPs) != 0 || res.Host != "other.test" {
+		t.Fatalf("unmapped = %+v, %v", res, err)
+	}
+	if res, _ := r.Resolve(context.Background(), "[2001:db8::1]"); len(res.IPs) != 1 || !res.IPs[0].Is6() {
+		t.Fatalf("IP literal = %+v", res)
+	}
+}
+
+func TestNodeEntryReusesResolvedServer(t *testing.T) {
+	trapSystemResolvers(t)
+	e := New(Config{}, nil)
+	item := model.TestItem{ID: ItemNodeEntry, Kind: model.MetricTopology, Unit: model.UnitText, Enabled: true}
+	r := newRun(e, nil, Batch{Server: "node.fixture.test", ServerIPs: []string{"198.51.100.8", "198.51.100.7"}})
+	m := nodeEntryItem(context.Background(), r, item)
+	if m.Status != model.StatusSuccess || m.Text != "198.51.100.7 198.51.100.8" {
+		t.Fatalf("entry = %+v", m)
+	}
+}

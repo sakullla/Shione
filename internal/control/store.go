@@ -142,6 +142,12 @@ func legacySchema(tx *sql.Tx) error {
 			PRIMARY KEY (task_id, instance_id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS task_nodes_order_idx ON task_nodes(task_id, seq)`,
+		// The subscription's hosts/dns settings saved with the node snapshot.
+		// Execution input only: never part of a report or public view.
+		`CREATE TABLE IF NOT EXISTS task_resolvers (
+			task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+			profile_json TEXT NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS task_scripts (
 			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
 			script_id TEXT NOT NULL,
@@ -424,6 +430,8 @@ type taskRecord struct {
 	RetryOf      string
 	Input        InputRequest
 	Nodes        []model.ProxyNode
+	// Resolver is the subscription's hosts/dns settings frozen with Nodes.
+	Resolver     *model.ResolverProfile
 	Scripts      []Script
 	Params       Params
 	GroupID      string
@@ -477,6 +485,16 @@ func (s *Store) insertTask(tx *sql.Tx, rec *taskRecord, at time.Time) error {
 		if _, err := tx.Exec(`INSERT INTO task_nodes(task_id, seq, instance_id, name, protocol, server, port, source_json, config_json)
 			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			task.ID, i, node.InstanceID, node.Name, node.Protocol, node.Server, node.Port, string(source), string(config)); err != nil {
+			return err
+		}
+	}
+	if rec.Resolver.Active() {
+		profile, err := json.Marshal(rec.Resolver)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO task_resolvers(task_id, profile_json) VALUES(?, ?)
+			ON CONFLICT(task_id) DO UPDATE SET profile_json = excluded.profile_json`, task.ID, string(profile)); err != nil {
 			return err
 		}
 	}
@@ -615,6 +633,9 @@ func (s *Store) loadTask(id string) (*taskRecord, error) {
 	if err := s.loadTaskNodes(rec); err != nil {
 		return nil, err
 	}
+	if err := s.loadTaskResolver(rec); err != nil {
+		return nil, err
+	}
 	if err := s.loadTaskScripts(rec); err != nil {
 		return nil, err
 	}
@@ -662,6 +683,23 @@ func (s *Store) loadTaskNodes(rec *taskRecord) error {
 		rec.Nodes = append(rec.Nodes, node)
 	}
 	return rows.Err()
+}
+
+func (s *Store) loadTaskResolver(rec *taskRecord) error {
+	var profile string
+	err := s.db.QueryRow(`SELECT profile_json FROM task_resolvers WHERE task_id = ?`, rec.Task.ID).Scan(&profile)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var p model.ResolverProfile
+	if err := json.Unmarshal([]byte(profile), &p); err != nil {
+		return err
+	}
+	rec.Resolver = &p
+	return nil
 }
 
 func (s *Store) loadTaskScripts(rec *taskRecord) error {

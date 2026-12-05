@@ -439,7 +439,7 @@ func (c *Controller) TestCustomProbe(ctx context.Context, actor string, req Cust
 		if !hasBackend {
 			return engine.CustomProbeTestResult{}, requestError(CodeBackendOffline, "no online backend available to test probe through sample node")
 		}
-		return c.testCustomProbeViaBackend(testCtx, backend, probe, node)
+		return c.testCustomProbeViaBackend(testCtx, backend, probe, node, rep.Resolver)
 	}
 
 	// Without a sample node, direct control-host testing is only valid when no
@@ -451,7 +451,7 @@ func (c *Controller) TestCustomProbe(ctx context.Context, actor string, req Cust
 	return engine.TestCustomProbe(testCtx, probe, nil, nil)
 }
 
-func (c *Controller) testCustomProbeViaBackend(ctx context.Context, backend Backend, probe model.CustomProbe, node model.ProxyNode) (engine.CustomProbeTestResult, error) {
+func (c *Controller) testCustomProbeViaBackend(ctx context.Context, backend Backend, probe model.CustomProbe, node model.ProxyNode, resolver *model.ResolverProfile) (engine.CustomProbeTestResult, error) {
 	exec, release, err := c.acquire(backend)
 	if err != nil {
 		return engine.CustomProbeTestResult{}, requestError(CodeBackendOffline, "backend executor unavailable: %s", importer.Redact(err.Error()))
@@ -475,6 +475,7 @@ func (c *Controller) testCustomProbeViaBackend(ctx context.Context, backend Back
 		CustomProbes:       []model.CustomProbe{probe},
 		Params:             Params{SingleTimeoutSeconds: probe.EffectiveTimeoutSeconds(), TimeoutSeconds: max(10, probe.EffectiveTimeoutSeconds()+5)}.Normalized(),
 		MaxConcurrentNodes: 1,
+		Resolver:           resolver,
 	})
 	durMS := time.Since(start).Milliseconds()
 	if err != nil {

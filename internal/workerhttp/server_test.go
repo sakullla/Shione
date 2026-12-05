@@ -110,3 +110,27 @@ func TestDependenciesStayLight(t *testing.T) {
 		}
 	}
 }
+
+// A remote worker receives the subscription resolver profile with the run
+// request, and a request from an older control service (no field) still runs.
+func TestRunCarriesResolverProfile(t *testing.T) {
+	exec := &fakeExecutor{}
+	h := New(exec, "")
+	body := `{"task_id":"t1","backend_id":"b1","attempt":1,"resolver":{"hosts":{"node.example":["edge.example"]},"nameserver":["https://doh.example/dns-query"]}}`
+	if rec := do(t, h, http.MethodPost, "/run", body, ""); rec.Code != http.StatusOK {
+		t.Fatalf("run: %d %s", rec.Code, rec.Body)
+	}
+	if rec := do(t, h, http.MethodPost, "/run", `{"task_id":"t2","backend_id":"b1","attempt":1}`, ""); rec.Code != http.StatusOK {
+		t.Fatalf("legacy run: %d %s", rec.Code, rec.Body)
+	}
+	if len(exec.runs) != 2 {
+		t.Fatalf("runs: %d", len(exec.runs))
+	}
+	p := exec.runs[0].Resolver
+	if p == nil || p.Hosts["node.example"][0] != "edge.example" || p.Nameserver[0] != "https://doh.example/dns-query" {
+		t.Fatalf("resolver = %+v", p)
+	}
+	if exec.runs[1].Resolver != nil {
+		t.Fatalf("legacy request resolver = %+v", exec.runs[1].Resolver)
+	}
+}

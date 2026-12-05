@@ -1,0 +1,268 @@
+package worker
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/netip"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	D "github.com/miekg/dns"
+	mresolver "github.com/metacubex/mihomo/component/resolver"
+
+	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/importer"
+	"github.com/tideecho/tideecho/internal/model"
+)
+
+// recordingPathFactory records the configuration each node is built with.
+type recordingPathFactory struct {
+	mu    sync.Mutex
+	built map[string]model.ProxyNode
+}
+
+func (f *recordingPathFactory) Build(node model.ProxyNode) (engine.NodePath, func() error, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.built == nil {
+		f.built = map[string]model.ProxyNode{}
+	}
+	f.built[node.Name] = node
+	return directPath{}, func() error { return nil }, nil
+}
+
+func (f *recordingPathFactory) node(name string) (model.ProxyNode, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n, ok := f.built[name]
+	return n, ok
+}
+
+// startUDPDNS answers A queries from answers and counts queries per name.
+func startUDPDNS(t *testing.T, answers map[string]string) (string, func(string) int) {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	asked := map[string]int{}
+	srv := &D.Server{PacketConn: pc, Handler: D.HandlerFunc(func(w D.ResponseWriter, req *D.Msg) {
+		resp := new(D.Msg)
+		resp.SetReply(req)
+		for _, q := range req.Question {
+			name := strings.TrimSuffix(strings.ToLower(q.Name), ".")
+			mu.Lock()
+			asked[name]++
+			mu.Unlock()
+			if ip, ok := answers[name]; ok && q.Qtype == D.TypeA {
+				resp.Answer = append(resp.Answer, &D.A{Hdr: D.RR_Header{Name: q.Name, Rrtype: D.TypeA, Class: D.ClassINET, Ttl: 60}, A: net.ParseIP(ip).To4()})
+			}
+		}
+		_ = w.WriteMsg(resp)
+	})}
+	go func() { _ = srv.ActivateAndServe() }()
+	t.Cleanup(func() { _ = srv.Shutdown() })
+	return pc.LocalAddr().String(), func(name string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return asked[name]
+	}
+}
+
+type trappedSystem struct{ calls atomic.Int32 }
+
+func (s *trappedSystem) fail() error { s.calls.Add(1); return errors.New("system resolver used") }
+func (s *trappedSystem) LookupIP(context.Context, string) ([]netip.Addr, error) {
+	return nil, s.fail()
+}
+func (s *trappedSystem) LookupIPv4(context.Context, string) ([]netip.Addr, error) {
+	return nil, s.fail()
+}
+func (s *trappedSystem) LookupIPv6(context.Context, string) ([]netip.Addr, error) {
+	return nil, s.fail()
+}
+func (s *trappedSystem) ResolveECH(context.Context, string) ([]byte, error) { return nil, s.fail() }
+func (s *trappedSystem) ExchangeContext(context.Context, *D.Msg) (*D.Msg, error) {
+	return nil, s.fail()
+}
+func (s *trappedSystem) Invalid() bool    { return true }
+func (s *trappedSystem) ClearCache()      {}
+func (s *trappedSystem) ResetConnection() {}
+
+func trapSystem(t *testing.T) *trappedSystem {
+	t.Helper()
+	s := &trappedSystem{}
+	oldMihomo, oldGo := mresolver.SystemResolver, net.DefaultResolver
+	mresolver.SystemResolver = s
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+		return nil, s.fail()
+	}}
+	t.Cleanup(func() { mresolver.SystemResolver, net.DefaultResolver = oldMihomo, oldGo })
+	return s
+}
+
+func entrySelection() model.ItemSelection {
+	return model.ItemSelection{
+		Offered:  []model.TestItem{{ID: engine.ItemNodeEntry, Label: "节点入口", Kind: model.MetricTopology, Unit: model.UnitText, Enabled: true}},
+		Selected: []string{engine.ItemNodeEntry},
+	}
+}
+
+// sssFixture is a redacted full client configuration of the shape that
+// motivated R16: hosts maps the node domain to another domain, nameserver is
+// a private resolver, proxy-server-nameserver points at the client's own
+// dns.listen.
+const sssFixture = `
+hosts:
+  node-a.fixture.test: edge-a.fixture.test
+dns:
+  enable: true
+  listen: 0.0.0.0:1053
+  ipv6: false
+  nameserver:
+    - udp://NAMESERVER
+  proxy-server-nameserver:
+    - udp://127.0.0.1:1053
+proxies:
+  - {name: A, type: trojan, server: node-a.fixture.test, port: 443, password: secret}
+  - {name: B, type: ss, server: 192.0.2.44, port: 8388, cipher: aes-128-gcm, password: secret}
+`
+
+func importFixture(t *testing.T, nameserver string) *importer.Report {
+	t.Helper()
+	rep := importer.New(importer.Options{}).Import(context.Background(), importer.Request{
+		Kind: importer.KindAuto, Content: strings.Replace(sssFixture, "NAMESERVER", nameserver, 1),
+	})
+	if rep.Failed() || len(rep.Nodes) != 2 || rep.Resolver == nil {
+		t.Fatalf("fixture import: failures=%+v nodes=%d resolver=%v", rep.Failures, len(rep.Nodes), rep.Resolver)
+	}
+	return rep
+}
+
+func measurementFor(t *testing.T, res ExecResult, node string) model.Measurement {
+	t.Helper()
+	for _, m := range res.Measurements {
+		if m.NodeID == node {
+			return m
+		}
+	}
+	t.Fatalf("no measurement for %s in %+v", node, res.Measurements)
+	return model.Measurement{}
+}
+
+func TestLocalExecutorResolvesWithSubscriptionDNS(t *testing.T) {
+	sys := trapSystem(t)
+	ns, asked := startUDPDNS(t, map[string]string{"edge-a.fixture.test": "198.51.100.21"})
+	rep := importFixture(t, ns)
+	paths := &recordingPathFactory{}
+	exec := NewLocalExecutor(LocalOptions{BackendID: "local", Paths: paths})
+	res, err := exec.Run(context.Background(), ExecRequest{
+		TaskID: "task-dns", BackendID: "local", Attempt: 1, Nodes: rep.Nodes,
+		Selection: entrySelection(), Resolver: rep.Resolver,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, ok := paths.node("A")
+	if !ok {
+		t.Fatalf("node A was not built: %+v", res.Measurements)
+	}
+	if a.Config["server"] != "198.51.100.21" || a.Config["sni"] != "node-a.fixture.test" {
+		t.Fatalf("node A config server=%v sni=%v; want the configured-DNS address and the original domain as SNI", a.Config["server"], a.Config["sni"])
+	}
+	if a.Server != "node-a.fixture.test" {
+		t.Fatalf("node identity server = %q, must stay the subscription domain", a.Server)
+	}
+	if asked("edge-a.fixture.test") == 0 || asked("node-a.fixture.test") != 0 {
+		t.Fatal("the nameserver must be asked for the hosts target, not the original name")
+	}
+	if b, _ := paths.node("B"); b.Config["server"] != "192.0.2.44" || b.Config["sni"] != nil {
+		t.Fatalf("IP node B changed: %v", b.Config)
+	}
+	entry := measurementFor(t, res, rep.Nodes[0].InstanceID)
+	if entry.Status != model.StatusSuccess || entry.Text != "198.51.100.21" {
+		t.Fatalf("entry item must reuse the configured resolution: %+v", entry)
+	}
+	if n := sys.calls.Load(); n != 0 {
+		t.Fatalf("system resolver used %d times", n)
+	}
+	// The imported snapshot itself is never rewritten.
+	if rep.Nodes[0].Config["server"] != "node-a.fixture.test" {
+		t.Fatal("ExecRequest nodes were mutated")
+	}
+}
+
+func TestLocalExecutorWithoutResolverIsUnchanged(t *testing.T) {
+	ns, _ := startUDPDNS(t, map[string]string{"edge-a.fixture.test": "198.51.100.21"})
+	rep := importFixture(t, ns)
+	paths := &recordingPathFactory{}
+	exec := NewLocalExecutor(LocalOptions{BackendID: "local", Paths: paths})
+	// An old control service sends no resolver field.
+	if _, err := exec.Run(context.Background(), ExecRequest{
+		TaskID: "task-old", BackendID: "local", Attempt: 1, Nodes: rep.Nodes, Selection: entrySelection(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := paths.node("A")
+	if a.Config["server"] != "node-a.fixture.test" || a.Config["sni"] != nil {
+		t.Fatalf("without a resolver the config must stay as imported: %v", a.Config)
+	}
+}
+
+func TestLocalExecutorConfiguredDNSFailureDoesNotFallBack(t *testing.T) {
+	sys := trapSystem(t)
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := pc.LocalAddr().String()
+	_ = pc.Close()
+	rep := importFixture(t, dead)
+	paths := &recordingPathFactory{}
+	exec := NewLocalExecutor(LocalOptions{BackendID: "local", Paths: paths})
+	res, err := exec.Run(context.Background(), ExecRequest{
+		TaskID: "task-dead", BackendID: "local", Attempt: 1, Nodes: rep.Nodes,
+		Selection: entrySelection(), Resolver: rep.Resolver, Params: Params{SingleTimeoutSeconds: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, built := paths.node("A"); built {
+		t.Fatal("node A must not be built with an unresolved server")
+	}
+	m := measurementFor(t, res, rep.Nodes[0].InstanceID)
+	if m.Status != model.StatusFailed || !strings.HasPrefix(m.Message, model.SubscriptionDNSFailurePrefix) {
+		t.Fatalf("measurement = %+v, want the subscription DNS failure", m)
+	}
+	if strings.Contains(m.Message, dead) || strings.Contains(m.Message, "127.0.0.1") {
+		t.Fatalf("failure message leaks the nameserver: %q", m.Message)
+	}
+	if zh, en, ok := model.FriendlyReason(m.Message); !ok || !strings.HasPrefix(zh, model.SubscriptionDNSFailurePrefix) || !strings.Contains(en, "subscription DNS") {
+		t.Fatalf("friendly reason = %q / %q / %v", zh, en, ok)
+	}
+	// The IP node is unaffected.
+	if _, built := paths.node("B"); !built {
+		t.Fatal("IP node B must still run")
+	}
+	if sys.calls.Load() != 0 {
+		t.Fatal("system resolver used as a fallback")
+	}
+}
+
+func TestResolveTimeoutHasFloor(t *testing.T) {
+	if got := resolveTimeout(Params{SingleTimeoutSeconds: 1}); got != minResolveTimeout {
+		t.Fatalf("floor = %v", got)
+	}
+	if got := resolveTimeout(Params{SingleTimeoutSeconds: 20}); got != 20*time.Second {
+		t.Fatalf("timeout = %v", got)
+	}
+	ips := []netip.Addr{netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("192.0.2.1")}
+	if chooseServerIP(ips, "").String() != "192.0.2.1" || chooseServerIP(ips, "ipv6-prefer").String() != "2001:db8::1" {
+		t.Fatal("ip-version preference not applied")
+	}
+}

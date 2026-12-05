@@ -1,0 +1,175 @@
+package importer
+
+import (
+	"fmt"
+	"net"
+	"net/netip"
+	"net/url"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/tideecho/tideecho/internal/model"
+)
+
+// rawResolverDoc is the subset of a full Mihomo configuration that controls
+// how proxy server names resolve. fake-ip, tun, rules and policies are ignored.
+type rawResolverDoc struct {
+	Hosts map[string]any `yaml:"hosts"`
+	DNS   *struct {
+		Enable                *bool `yaml:"enable"`
+		Listen                any   `yaml:"listen"`
+		IPv6                  any   `yaml:"ipv6"`
+		UseHosts              any   `yaml:"use-hosts"`
+		Nameserver            any   `yaml:"nameserver"`
+		ProxyServerNameserver any   `yaml:"proxy-server-nameserver"`
+		DefaultNameserver     any   `yaml:"default-nameserver"`
+	} `yaml:"dns"`
+}
+
+// extractResolverProfile reads hosts and dns from a full Mihomo document. It
+// returns nil when the document has neither (a plain proxy list) or cannot be
+// read as a mapping; a broken dns section never fails the node import.
+func extractResolverProfile(data []byte) *model.ResolverProfile {
+	var doc rawResolverDoc
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil
+	}
+	p := &model.ResolverProfile{}
+	for domain, value := range doc.Hosts {
+		domain = strings.ToLower(strings.TrimSpace(domain))
+		values := toStrings(value)
+		if domain == "" || len(values) == 0 || len(values) == 1 && values[0] == "lan" {
+			continue
+		}
+		if p.Hosts == nil {
+			p.Hosts = map[string][]string{}
+		}
+		p.Hosts[domain] = values
+	}
+	if d := doc.DNS; d != nil {
+		if b, ok := toBool(d.UseHosts); ok {
+			p.UseHosts = &b
+		}
+		p.Listen = strings.TrimSpace(fmt.Sprint(nonNil(d.Listen)))
+		p.IPv6, _ = toBool(d.IPv6)
+		// Mihomo ignores the whole dns section unless enable is true and then
+		// resolves proxy servers with the system resolver; only hosts apply.
+		if d.Enable != nil && *d.Enable {
+			p.Nameserver = dropSelfListen(toStrings(d.Nameserver), p.Listen)
+			p.ProxyServerNameserver = dropSelfListen(toStrings(d.ProxyServerNameserver), p.Listen)
+			p.DefaultNameserver = dropSelfListen(toStrings(d.DefaultNameserver), p.Listen)
+		}
+	}
+	if len(p.Hosts) == 0 && len(p.Nameserver) == 0 && len(p.ProxyServerNameserver) == 0 && len(p.DefaultNameserver) == 0 {
+		return nil
+	}
+	return p
+}
+
+// dropSelfListen removes nameservers that point back at the configuration's
+// own dns.listen (for example proxy-server-nameserver: udp://127.0.0.1:1053
+// with listen: 0.0.0.0:1053). In the client that address is Mihomo itself,
+// which answers with this configuration's nameserver; a test backend has no
+// such listener, so the entry means "use this configuration's nameserver".
+func dropSelfListen(servers []string, listen string) []string {
+	lHost, lPort, err := net.SplitHostPort(strings.TrimSpace(listen))
+	if err != nil || lPort == "" {
+		return servers
+	}
+	out := servers[:0:0]
+	for _, s := range servers {
+		if pointsAt(s, lHost, lPort) {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func pointsAt(server, lHost, lPort string) bool {
+	raw := strings.TrimSpace(server)
+	if i := strings.IndexByte(raw, '#'); i >= 0 {
+		raw = raw[:i]
+	}
+	scheme := ""
+	hostport := raw
+	if strings.Contains(raw, "://") {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return false
+		}
+		scheme, hostport = strings.ToLower(u.Scheme), u.Host
+	}
+	if scheme != "" && scheme != "udp" && scheme != "tcp" {
+		return false
+	}
+	host, port, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host, port = strings.Trim(hostport, "[]"), "53"
+	}
+	if port != lPort {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") || strings.EqualFold(host, lHost) {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	// A LAN address (for example a router on port 53) is a real upstream even
+	// when the listener binds all interfaces, so only loopback/unspecified
+	// addresses are treated as the configuration itself.
+	return addr.IsLoopback() || addr.IsUnspecified()
+}
+
+func toStrings(v any) []string {
+	switch value := v.(type) {
+	case nil:
+		return nil
+	case string:
+		if s := strings.TrimSpace(value); s != "" {
+			return []string{s}
+		}
+		return nil
+	case []any:
+		out := make([]string, 0, len(value))
+		for _, item := range value {
+			if item == nil {
+				continue
+			}
+			if s := strings.TrimSpace(fmt.Sprint(item)); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		if s := strings.TrimSpace(fmt.Sprint(value)); s != "" {
+			return []string{s}
+		}
+		return nil
+	}
+}
+
+func toBool(v any) (bool, bool) {
+	switch value := v.(type) {
+	case bool:
+		return value, true
+	case string:
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "true", "yes", "on":
+			return true, true
+		case "false", "no", "off":
+			return false, true
+		}
+	}
+	return false, false
+}
+
+func nonNil(v any) any {
+	if v == nil {
+		return ""
+	}
+	return v
+}
