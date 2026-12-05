@@ -531,8 +531,18 @@ export function launchWorkbench({
   let inputVersion = 0;
   let launchSubmitted = false;
   let initialConfigSnapshot = "";
+  let rawLimitDown = "";
+  let rawLimitUp = "";
   const configSnapshot = () =>
-    JSON.stringify([cfg.backends, cfg.items, cfg.filter, cfg.params, cfg.per_node_limit]);
+    JSON.stringify([
+      cfg.backends,
+      cfg.items,
+      cfg.filter,
+      cfg.params,
+      cfg.per_node_limit,
+      rawLimitDown,
+      rawLimitUp,
+    ]);
   const configKey = () =>
     [
       inputVersion,
@@ -1043,6 +1053,8 @@ export function launchWorkbench({
       cfg.per_node_limit?.upload_bytes != null
         ? String(Number((cfg.per_node_limit.upload_bytes / 1048576).toFixed(2)))
         : "";
+    rawLimitDown = limitDownInput.value.trim();
+    rawLimitUp = limitUpInput.value.trim();
     sortSelect.value = cfg.params.sort_by || "original";
     renderSummary();
     renderPresets();
@@ -1078,8 +1090,10 @@ export function launchWorkbench({
       upload_seconds: Math.max(0, Number(uploadInput.value || 0)),
       sort_by: sortSelect.value || "original",
     };
-    const dl = limitValueFromString(limitDownInput.value);
-    const ul = limitValueFromString(limitUpInput.value);
+    rawLimitDown = limitDownInput.value.trim();
+    rawLimitUp = limitUpInput.value.trim();
+    const dl = limitValueFromString(rawLimitDown);
+    const ul = limitValueFromString(rawLimitUp);
     cfg.per_node_limit =
       dl !== undefined && ul !== undefined
         ? { download_bytes: dl, upload_bytes: ul }
@@ -1327,8 +1341,10 @@ export function launchWorkbench({
       const msg = regexError(box.value, label);
       if (msg) bad.push(fieldError(box, msg));
     }
-    const dl = limitValueFromString(limitDownInput.value);
-    const ul = limitValueFromString(limitUpInput.value);
+    rawLimitDown = limitDownInput.value.trim();
+    rawLimitUp = limitUpInput.value.trim();
+    const dl = limitValueFromString(rawLimitDown);
+    const ul = limitValueFromString(rawLimitUp);
     if ((dl !== undefined) !== (ul !== undefined)) {
       const missing = dl === undefined ? limitDownInput : limitUpInput;
       bad.push(fieldError(missing, t("请同时填写两个方向的上限，禁用的方向填 0。")));
@@ -1402,6 +1418,23 @@ export function launchWorkbench({
       currentDefaultRuleID = updated.id;
       prefs.default_rule_id = updated.id;
     } else if (wasEffectiveDefault) {
+      for (const other of savedRules) {
+        if (other.id !== updated.id && other.is_default) {
+          await put("/v1/rules/" + enc(other.id), {
+            name: other.name,
+            description: other.description || "",
+            is_default: false,
+            sort_by: other.sort_by || other.params?.sort_by || "original",
+            group_id: other.group_id || "",
+            items: other.items || [],
+            filter: other.filter || {},
+            backends: other.backends || [],
+            params: other.params || {},
+            ...(other.per_node_limit ? { per_node_limit: other.per_node_limit } : {}),
+          });
+          other.is_default = false;
+        }
+      }
       await put("/v1/preferences", {
         ...prefs,
         default_rule_id: "",
@@ -1442,6 +1475,26 @@ export function launchWorkbench({
             async () => {
               if (!activeRule) return;
               const target = activeRule;
+              if (target.group_id || target.owner_id === state.account?.id) {
+                const updated = await put("/v1/rules/" + enc(target.id), {
+                  name: target.name,
+                  description: target.description || "",
+                  is_default: true,
+                  sort_by: target.sort_by || target.params?.sort_by || "original",
+                  group_id: target.group_id || "",
+                  items: target.items || [],
+                  filter: target.filter || {},
+                  backends: target.backends || [],
+                  params: target.params || {},
+                  ...(target.per_node_limit ? { per_node_limit: target.per_node_limit } : {}),
+                });
+                savedRules = savedRules.map((x) =>
+                  x.id === updated.id
+                    ? { ...updated, is_default: true }
+                    : { ...x, is_default: false },
+                );
+                activeRule = { ...updated, is_default: true };
+              }
               const nextPrefs = {
                 ...prefs,
                 default_rule_id: target.id,
@@ -1602,8 +1655,30 @@ export function launchWorkbench({
         field(t("延迟采样次数"), latencySamplesInput),
         field(t("总超时（秒）"), timeoutInput, t("5–300 秒，留空默认")),
         field(t("单项超时（秒）"), singleTimeoutInput, t("1–60 秒，留空默认")),
-        field(t("下载时长（秒）"), el("div", { class: "flow" }, downloadInput, downloadPresets.node), downloadHint),
-        field(t("上传时长（秒）"), el("div", { class: "flow" }, uploadInput, uploadPresets.node), uploadHint),
+        (() => {
+          const dlId = "launch-dl-sec-" + Math.random().toString(36).slice(2, 8);
+          downloadInput.id = dlId;
+          return el(
+            "div",
+            { class: "limit-field" },
+            el("div", { class: "limit-field-head" }, el("label", { for: dlId }, t("下载时长（秒）"))),
+            downloadInput,
+            downloadPresets.node,
+            el("small", { class: "hint" }, downloadHint),
+          );
+        })(),
+        (() => {
+          const ulId = "launch-ul-sec-" + Math.random().toString(36).slice(2, 8);
+          uploadInput.id = ulId;
+          return el(
+            "div",
+            { class: "limit-field" },
+            el("div", { class: "limit-field-head" }, el("label", { for: ulId }, t("上传时长（秒）"))),
+            uploadInput,
+            uploadPresets.node,
+            el("small", { class: "hint" }, uploadHint),
+          );
+        })(),
         field(t("单节点下载（MiB）"), limitDownInput),
         field(t("单节点上传（MiB）"), limitUpInput),
       ),
@@ -1671,8 +1746,10 @@ export function launchWorkbench({
       const message = regexError(box.value, label);
       if (message) bad.push(fieldError(box, message));
     }
-    const dl = limitValueFromString(limitDownInput.value);
-    const ul = limitValueFromString(limitUpInput.value);
+    rawLimitDown = limitDownInput.value.trim();
+    rawLimitUp = limitUpInput.value.trim();
+    const dl = limitValueFromString(rawLimitDown);
+    const ul = limitValueFromString(rawLimitUp);
     if ((dl !== undefined) !== (ul !== undefined)) {
       const missing = dl === undefined ? limitDownInput : limitUpInput;
       if (!missing.hasAttribute("aria-invalid"))
@@ -1708,8 +1785,10 @@ export function launchWorkbench({
     syncConfigFromControls();
     validateRegexClient(cfg.filter.include_regex, t("包含"));
     validateRegexClient(cfg.filter.exclude_regex, t("排除"));
-    const dl = limitValueFromString(limitDownInput.value);
-    const ul = limitValueFromString(limitUpInput.value);
+    rawLimitDown = limitDownInput.value.trim();
+    rawLimitUp = limitUpInput.value.trim();
+    const dl = limitValueFromString(rawLimitDown);
+    const ul = limitValueFromString(rawLimitUp);
     if ((dl !== undefined) !== (ul !== undefined)) {
       throw Error(t("请同时填写两个方向的上限，禁用的方向填 0。"));
     }

@@ -1180,6 +1180,31 @@ export async function rules(signal) {
     return parts;
   }
 
+  function ruleUpdatePayload(rule, isDefault) {
+    return {
+      name: rule.name,
+      description: rule.description || "",
+      is_default: Boolean(isDefault),
+      sort_by: rule.sort_by || rule.params?.sort_by || "original",
+      group_id: rule.group_id || "",
+      items: rule.items || [],
+      backends: rule.backends || [],
+      filter: rule.filter || {},
+      params: rule.params || {},
+      ...(rule.per_node_limit ? { per_node_limit: rule.per_node_limit } : {}),
+    };
+  }
+  async function clearAllDefaultFlags(excludeID = "") {
+    for (const defRule of listData) {
+      if (defRule.is_default && defRule.id !== excludeID) {
+        await put(
+          "/v1/rules/" + enc(defRule.id),
+          ruleUpdatePayload(defRule, false),
+        );
+      }
+    }
+  }
+
   function openRuleEditModal(r) {
     const isDef = Boolean(effectiveDefaultID && r.id === effectiveDefaultID);
     const nameEl = input("name", "text", r.name || "", { required: true });
@@ -1305,6 +1330,7 @@ export async function rules(signal) {
             default_rule_id: updated.id || r.id,
           });
         } else if (isDef) {
+          await clearAllDefaultFlags(r.id);
           await put("/v1/preferences", {
             ...(prefsRes || {}),
             default_rule_id: "",
@@ -1476,12 +1502,7 @@ export async function rules(signal) {
               ? btn(
                   t("取消默认"),
                   async () => {
-                    if (r.is_default && canManage) {
-                      await put("/v1/rules/" + enc(r.id), {
-                        ...r,
-                        is_default: false,
-                      }).catch(() => {});
-                    }
+                    await clearAllDefaultFlags();
                     await put("/v1/preferences", {
                       ...(prefsRes || {}),
                       default_rule_id: "",
@@ -1495,6 +1516,9 @@ export async function rules(signal) {
               : btn(
                   t("设为默认"),
                   async () => {
+                    if (!r.group_id && (state.account?.role === "admin" || r.owner_id === state.account?.id)) {
+                      await put("/v1/rules/" + enc(r.id), ruleUpdatePayload(r, true));
+                    }
                     await put("/v1/preferences", {
                       ...(prefsRes || {}),
                       default_rule_id: r.id,
@@ -2346,7 +2370,10 @@ function measurements(
           pill.classList.add("has-detail");
           pill.setAttribute("tabindex", "0");
           pill.setAttribute("role", "button");
-          const showDetail = () => openInspector(nr, matrixCols[ci].label, m, pill);
+          const colTitle = matrixCols[ci].backend
+            ? `${matrixCols[ci].label} · ${matrixCols[ci].backend}`
+            : matrixCols[ci].label;
+          const showDetail = () => openInspector(nr, colTitle, m, pill);
           pill.addEventListener("click", showDetail);
           pill.addEventListener("keydown", (e) => {
             if (e.key === "Enter" || e.key === " ") {
@@ -3106,13 +3133,22 @@ async function copyPNG(href) {
   await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
   show(t("已复制报告图到剪贴板。"));
 }
-function openLightbox({ getSrc, getDownload, count, getPage, setPage, isDark = () => false }) {
+function openLightbox({
+  getSrc,
+  getDownload,
+  count,
+  getPage,
+  setPage,
+  isDark = () => false,
+  returnFocus = null,
+}) {
   const prevFocus =
-    document.activeElement &&
+    returnFocus ||
+    (document.activeElement &&
     document.activeElement !== document.body &&
     document.activeElement !== document.documentElement
       ? document.activeElement
-      : null;
+      : null);
   let zoomed = false;
   let closed = false;
   const inerted = [];
@@ -3364,33 +3400,50 @@ export async function detail(id, status, signal, number) {
     }
   }
   if (live) {
-    const cancelBtn = btn(
+    let latestState = status.state;
+    let cancelPending = false;
+    const cancelBtn = el(
+      "button",
+      { type: "button", class: "danger" },
+      icon("stop"),
       t("取消任务"),
-      async () => {
-        if (
-          await confirmDialog({
-            title: t("取消测试任务"),
-            message: t("停止这项任务？已完成的测量会保留。"),
-            confirmText: t("确认停止"),
-            danger: true,
-          })
-        ) {
-          syncCancelBtn("canceling");
-          await post(path + "/cancel");
-          reload();
-        }
-      },
-      "danger",
-      "stop",
     );
-    const syncCancelBtn = (st) => {
-      const canceling = ["canceling", "cancelling"].includes(st);
+    const syncCancelBtn = (st = latestState) => {
+      latestState = st;
+      const canceling = cancelPending || ["canceling", "cancelling"].includes(st);
       cancelBtn.disabled = canceling;
       cancelBtn.replaceChildren(
         icon(canceling ? "clock" : "stop"),
         canceling ? t("正在取消…") : t("取消任务"),
       );
     };
+    cancelBtn.addEventListener("click", async () => {
+      if (cancelBtn.disabled) return;
+      const confirmed = await confirmDialog({
+        title: t("取消测试任务"),
+        message: t("停止这项任务？已完成的测量会保留。"),
+        confirmText: t("确认停止"),
+        danger: true,
+      });
+      if (!confirmed || !cancelBtn.isConnected) return;
+      cancelPending = true;
+      cancelBtn.setAttribute("aria-busy", "true");
+      syncCancelBtn(latestState);
+      try {
+        await post(path + "/cancel");
+        latestState = "canceling";
+        cancelBtn.removeAttribute("aria-busy");
+        syncCancelBtn("canceling");
+        reload();
+      } catch (error) {
+        cancelPending = false;
+        cancelBtn.removeAttribute("aria-busy");
+        syncCancelBtn(latestState);
+        if (error.name !== "AbortError") {
+          show(error.message || t("操作失败，请稍后重试。"), true);
+        }
+      }
+    });
     const stateBadge = el("span", { class: "progress-state" });
     const big = el("strong", { class: "progress-percent" }, "—");
     const bar = el("progress", { class: "bar", "aria-label": t("检测进度") });
@@ -3945,6 +3998,17 @@ export async function detail(id, status, signal, number) {
     fieldError(pageSizeInput, "");
     return n;
   }
+  const onPageSizeChange = () => {
+    const n = validatePageSize();
+    if (n !== null) {
+      styleState.page_size = n;
+      styleState.page = 1;
+      scheduleRefresh();
+    }
+  };
+  // Prevent ui.js fieldError() from attaching a second clearing listener after
+  // onPageSizeChange, which would wipe invalid errors on subsequent edits/blur.
+  pageSizeInput.fieldErrorListener = onPageSizeChange;
   titleInput.addEventListener("input", () => {
     styleState.title = titleInput.value;
     scheduleRefresh();
@@ -3957,14 +4021,8 @@ export async function detail(id, status, signal, number) {
     styleState.footer = footerInput.value;
     scheduleRefresh();
   });
-  pageSizeInput.addEventListener("input", () => {
-    const n = validatePageSize();
-    if (n !== null) {
-      styleState.page_size = n;
-      styleState.page = 1;
-      scheduleRefresh();
-    }
-  });
+  pageSizeInput.addEventListener("input", onPageSizeChange);
+  pageSizeInput.addEventListener("change", onPageSizeChange);
 
   const namesMap = labels(result);
   const columnChoices = [
@@ -4138,7 +4196,7 @@ export async function detail(id, status, signal, number) {
     moreStyleBox,
   );
 
-  const openOriginal = () =>
+  const openOriginal = (trigger = null) =>
     openLightbox({
       getSrc: () => buildReportImageURL(styleState.page),
       getDownload: () => currentDownloadName(styleState.page),
@@ -4149,10 +4207,20 @@ export async function detail(id, status, signal, number) {
         syncReportImage();
       },
       isDark: () => styleState.theme === "dark",
+      returnFocus: trigger,
     });
   // Every report image opens the zoomable viewer (the image itself is a link
   // to it as well; this button is the explicit, touch-friendly entry).
-  const viewImgBtn = btn(t("查看报告原图"), openOriginal, "secondary btn-sm", "zoom");
+  const viewImgBtn = el(
+    "button",
+    {
+      type: "button",
+      class: "secondary btn-sm",
+      onclick: () => openOriginal(viewImgBtn),
+    },
+    icon("zoom"),
+    t("查看报告原图"),
+  );
   const fullSize = el(
     "a",
     {
@@ -4166,7 +4234,7 @@ export async function detail(id, status, signal, number) {
         if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0)
           return;
         e.preventDefault();
-        openOriginal();
+        openOriginal(fullSize);
       },
     },
     image,
