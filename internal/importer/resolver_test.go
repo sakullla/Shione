@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // sssShapedConfig mirrors the shape of a real full client configuration
@@ -162,8 +163,8 @@ func TestSubStoreURLKeepsOriginalResolverProfile(t *testing.T) {
 	if rep.Failed() || len(rep.Nodes) != 1 {
 		t.Fatalf("import: %+v", rep.Failures)
 	}
-	if originUA == "" {
-		t.Fatal("the original subscription was not read")
+	if originUA != "clash.meta" {
+		t.Fatalf("original subscription read with User-Agent %q, want a Mihomo-style agent", originUA)
 	}
 	if rep.Resolver == nil || len(rep.Resolver.Hosts) == 0 || len(rep.Resolver.Nameserver) == 0 {
 		t.Fatalf("resolver = %+v, want the original document's hosts/dns", rep.Resolver)
@@ -215,6 +216,41 @@ func TestSubStoreURLWarnsWhenOriginalUnreadable(t *testing.T) {
 	rep = New(Options{SubStore: NewSubStoreConfig(subStore.URL)}).Import(context.Background(), Request{Kind: KindSubscriptionURL, URL: links.URL})
 	if rep.Resolver != nil || len(rep.Warnings) != 0 {
 		t.Fatalf("share-link original: resolver=%+v warnings=%v", rep.Resolver, rep.Warnings)
+	}
+}
+
+// A slow original subscription does not hold the import for the full fetch
+// timeout: the extra read is bounded and only costs the warning.
+func TestSubStoreURLOriginalReadIsBounded(t *testing.T) {
+	saved := resolverOriginTimeout
+	resolverOriginTimeout = 200 * time.Millisecond
+	defer func() { resolverOriginTimeout = saved }()
+
+	release := make(chan struct{})
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer origin.Close()
+	defer close(release)
+	subStore := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("proxies:\n  - {name: A, type: trojan, server: node-a.fixture.test, port: 443, password: secret}\n"))
+	}))
+	defer subStore.Close()
+
+	start := time.Now()
+	// The configured download timeout is longer than the bound.
+	rep := New(Options{SubStore: NewSubStoreConfig(subStore.URL), Fetch: FetchConfig{Timeout: time.Minute}}).Import(context.Background(), Request{Kind: KindSubscriptionURL, URL: origin.URL + "/sub"})
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("import waited %v for the original subscription", elapsed)
+	}
+	if rep.Failed() || len(rep.Nodes) != 1 {
+		t.Fatalf("import: %+v", rep.Failures)
+	}
+	if rep.Resolver != nil || len(rep.Warnings) != 1 || rep.Warnings[0] != SubStoreResolverUnknownWarning {
+		t.Fatalf("resolver=%+v warnings=%v", rep.Resolver, rep.Warnings)
 	}
 }
 

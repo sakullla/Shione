@@ -142,20 +142,6 @@ func legacySchema(tx *sql.Tx) error {
 			PRIMARY KEY (task_id, instance_id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS task_nodes_order_idx ON task_nodes(task_id, seq)`,
-		// The subscription's hosts/dns settings saved with the node snapshot.
-		// Execution input only: never part of a report or public view.
-		`CREATE TABLE IF NOT EXISTS task_resolvers (
-			task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
-			profile_json TEXT NOT NULL
-		)`,
-		// Per-backend execution notices (stable codes, no addresses), for
-		// example a backend that ignored the subscription DNS settings.
-		`CREATE TABLE IF NOT EXISTS task_backend_notices (
-			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-			backend_id TEXT NOT NULL,
-			code TEXT NOT NULL,
-			PRIMARY KEY (task_id, backend_id, code)
-		)`,
 		`CREATE TABLE IF NOT EXISTS task_scripts (
 			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
 			script_id TEXT NOT NULL,

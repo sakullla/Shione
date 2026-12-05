@@ -16,7 +16,7 @@ const identitySchemaVersion = 1
 
 // currentSchemaVersion is the newest layout this build writes. Older builds
 // refuse to open a newer file, so upgrades are one-way without a backup.
-const currentSchemaVersion = 8
+const currentSchemaVersion = 9
 
 // Built-in Cloudflare bandwidth preset endpoints (legacy fixed-size vs. v8
 // duration-driven sustained testing).
@@ -41,6 +41,9 @@ func (s *Store) migrate() error {
 	}
 	if version == currentSchemaVersion {
 		return nil
+	}
+	if version == 8 {
+		return s.upgradeTaskSchema(subscriptionResolverV9Schema)
 	}
 	if version == 7 {
 		return s.upgradeTaskSchema(bandwidthPresetV8Schema)
@@ -407,6 +410,32 @@ func bandwidthPresetV8Schema(tx *sql.Tx) error {
 	_, err = tx.Exec(`
 INSERT OR REPLACE INTO migration_history VALUES(8,unixepoch(),0);
 PRAGMA user_version=8;
+`)
+	if err != nil {
+		return err
+	}
+	return subscriptionResolverV9Schema(tx)
+}
+
+// subscriptionResolverV9Schema (v9) adds the per-task subscription hosts/dns
+// profile saved with the node snapshot (execution input only: never part of a
+// report or public view) and per-backend execution notices (stable codes, no
+// addresses), for example a backend that ignored the subscription DNS
+// settings. Tasks created before v9 have no profile and resolve as before.
+func subscriptionResolverV9Schema(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+CREATE TABLE IF NOT EXISTS task_resolvers (
+	task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+	profile_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS task_backend_notices (
+	task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+	backend_id TEXT NOT NULL,
+	code TEXT NOT NULL,
+	PRIMARY KEY (task_id, backend_id, code)
+);
+INSERT OR REPLACE INTO migration_history VALUES(9,unixepoch(),0);
+PRAGMA user_version=9;
 `)
 	return err
 }

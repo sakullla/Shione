@@ -114,7 +114,7 @@ func (i *Importer) importURL(ctx context.Context, req Request, rep *Report) ([]r
 		if rep.Resolver == nil && len(raws) > 0 {
 			// Sub-Store usually returns only proxies; the hosts/dns settings
 			// live in the original document, so read them from there.
-			res := fetchSubscription(ctx, req.URL, i.opts.Fetch)
+			res := fetchResolverOrigin(ctx, req.URL, i.opts.Fetch)
 			if res.err != nil {
 				rep.Warnings = append(rep.Warnings, SubStoreResolverUnknownWarning)
 			} else {

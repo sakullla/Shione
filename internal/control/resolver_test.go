@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -232,5 +233,105 @@ func TestOutdatedBackendIgnoringResolverIsReported(t *testing.T) {
 	}
 	if o := result.BackendStates["old"]; o.Notice != "" {
 		t.Fatalf("plain task outcome = %+v", o)
+	}
+}
+
+// A database already at schema v8 (v0.7.0/v0.8.0) has neither the resolver
+// profile table nor the backend notice table. Reopening it with this build
+// must add them, so older tasks still load and new tasks with a subscription
+// resolver are scheduled, reported and annotated normally.
+func TestSchemaV8DatabaseGainsResolverTablesOnUpgrade(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("old", model.BackendOnline)
+	before, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{Input: yamlInput(), Items: []string{engine.ItemTCPPing}, Backends: []string{"old"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ctrl.DispatchTask(ctx, before.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ctrl.Close(); err != nil {
+		t.Fatal(err)
+	}
+	env.ctrl = nil
+
+	// Recreate the v8 layout: no v9 tables, no v9 history row.
+	raw, err := sql.Open("sqlite", env.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`DROP TABLE task_resolvers; DROP TABLE task_backend_notices;
+DELETE FROM migration_history WHERE version >= 9; PRAGMA user_version = 8;`); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"task_resolvers", "task_backend_notices"} {
+		var n int
+		if err := raw.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?", name).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("fixture still has %s: n=%d err=%v", name, n, err)
+		}
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ctrl := env.reopen(false)
+	db := ctrl.store.db
+	if v := schemaVersion(t, db); v != 9 || currentSchemaVersion != 9 {
+		t.Fatalf("schema version after upgrade = %d, want 9", v)
+	}
+	var history int
+	if err := db.QueryRow("SELECT count(*) FROM migration_history WHERE version=9").Scan(&history); err != nil || history != 1 {
+		t.Fatalf("migration_history v9 count=%d err=%v", history, err)
+	}
+	if pk := strings.Join(primaryKey(t, db, "task_resolvers"), ","); pk != "task_id" {
+		t.Fatalf("task_resolvers primary key %q", pk)
+	}
+	if pk := strings.Join(primaryKey(t, db, "task_backend_notices"), ","); pk != "task_id,backend_id,code" {
+		t.Fatalf("task_backend_notices primary key %q", pk)
+	}
+
+	// The task created before the upgrade loads without a profile.
+	rec, err := ctrl.store.loadTask(before.TaskID)
+	if err != nil || rec.Resolver != nil {
+		t.Fatalf("pre-upgrade task resolver = %+v err=%v", rec.Resolver, err)
+	}
+	if _, err := ctrl.store.loadBackendRuns(before.TaskID); err != nil {
+		t.Fatalf("loadBackendRuns on pre-upgrade task: %v", err)
+	}
+	if _, err := ctrl.Result(ctx, "alice", before.TaskID); err != nil {
+		t.Fatalf("result of pre-upgrade task: %v", err)
+	}
+
+	// A new task with a subscription resolver is stored, dispatched and
+	// annotated for a backend that ignores the profile.
+	status, err := ctrl.Submit(ctx, "alice", SubmitRequest{Input: InputRequest{Kind: model.InputNativeYAML, Value: subscriptionWithPrivateDNS}, Items: []string{engine.ItemTCPPing}, Backends: []string{"old"}})
+	if err != nil {
+		t.Fatalf("submit with resolver after upgrade: %v", err)
+	}
+	rec, err = ctrl.store.loadTask(status.TaskID)
+	if err != nil || rec.Resolver == nil || len(rec.Resolver.Nameserver) != 1 {
+		t.Fatalf("stored resolver after upgrade = %+v err=%v", rec.Resolver, err)
+	}
+	if err := ctrl.DispatchTask(ctx, status.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if req, ok := env.executor("old").lastRequest(); !ok || req.TaskID != status.TaskID || req.Resolver == nil {
+		t.Fatalf("dispatch after upgrade carried no resolver")
+	}
+	runs, err := ctrl.store.loadBackendRuns(status.TaskID)
+	if err != nil {
+		t.Fatalf("loadBackendRuns after upgrade: %v", err)
+	}
+	if !slices.Contains(runs["old"].Notices, NoticeSubscriptionDNSUnsupported) {
+		t.Fatalf("backend run notices after upgrade = %+v", runs["old"])
+	}
+	result, err := ctrl.Result(ctx, "alice", status.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := result.BackendStates["old"]; o.Notice == "" {
+		t.Fatalf("outcome after upgrade = %+v, want the notice", o)
 	}
 }

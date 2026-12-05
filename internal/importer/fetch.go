@@ -39,6 +39,28 @@ func (c FetchConfig) normalized() FetchConfig {
 	return c
 }
 
+// resolverOriginUserAgent is sent when the original subscription is read
+// only for its hosts/dns settings after Sub-Store converted it. Providers
+// return the full Mihomo YAML document (with hosts and dns) to Clash/Mihomo
+// clients, and often a bare share-link list to unknown agents.
+const resolverOriginUserAgent = "clash.meta"
+
+// resolverOriginTimeout bounds that extra read: the nodes are already
+// imported, so a slow provider only costs the warning, not the import.
+var resolverOriginTimeout = 8 * time.Second
+
+// fetchResolverOrigin reads the original subscription document for its
+// hosts/dns settings, with a Mihomo-style User-Agent and a short timeout.
+func fetchResolverOrigin(ctx context.Context, rawURL string, cfg FetchConfig) fetchResult {
+	cfg.UserAgent = resolverOriginUserAgent
+	if cfg.Timeout <= 0 || cfg.Timeout > resolverOriginTimeout {
+		cfg.Timeout = resolverOriginTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
+	return fetchSubscription(ctx, rawURL, cfg)
+}
+
 type fetchResult struct {
 	body []byte
 	code string
