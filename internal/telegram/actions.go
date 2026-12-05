@@ -923,22 +923,31 @@ func allBackendsOffline(backends []control.BackendView) bool {
 }
 
 func previewQuotaStatus(p control.Preview) (blocked, tasksExhausted bool) {
-	check := func(rem, est control.GroupLimits) {
+	check := func(rem, est control.GroupLimits, checkBytes bool) {
 		if rem.Tasks >= 0 && est.Tasks > rem.Tasks {
 			blocked = true
 			tasksExhausted = true
 		}
-		if (rem.DownloadBytes >= 0 && est.DownloadBytes > rem.DownloadBytes) ||
-			(rem.UploadBytes >= 0 && est.UploadBytes > rem.UploadBytes) {
+		if checkBytes && ((rem.DownloadBytes >= 0 && est.DownloadBytes > rem.DownloadBytes) ||
+			(rem.UploadBytes >= 0 && est.UploadBytes > rem.UploadBytes)) {
 			blocked = true
 		}
 	}
-	check(p.Usage.Remaining, p.Estimate)
+	check(p.Usage.Remaining, p.Estimate, true)
+	selectedCount := len(p.SelectedBackends)
+	if selectedCount == 0 {
+		selectedCount = len(p.Backends)
+	}
+	singleBackend := selectedCount <= 1
 	for _, bq := range p.Usage.Backends {
 		if len(p.SelectedBackends) > 0 && !slices.Contains(p.SelectedBackends, bq.ID) {
 			continue
 		}
-		check(bq.Remaining, p.Estimate)
+		// p.Estimate sums transfer bytes across all selected backends, whereas
+		// admitBackendQuotas checks each backend against its own share. Only
+		// compare per-backend byte limits against p.Estimate for single-backend
+		// previews; always check per-backend task count.
+		check(bq.Remaining, p.Estimate, singleBackend)
 	}
 	return blocked, tasksExhausted
 }

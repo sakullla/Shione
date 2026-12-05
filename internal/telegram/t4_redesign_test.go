@@ -16,7 +16,9 @@ import (
 	"time"
 
 	"github.com/tideecho/tideecho/internal/control"
+	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/worker"
 )
 
 func TestPrivateMenuFiveCommandsAndLegacyCompatibility(t *testing.T) {
@@ -371,5 +373,131 @@ func TestSingleImageDefaultDelivery45NodesAndExplicitPagination(t *testing.T) {
 	}
 	if hugeSize != maxTelegramAutoPageSize || hugeTotal != 2 {
 		t.Fatalf("huge auto pagination = size:%d total:%d, want %d/2", hugeSize, hugeTotal, maxTelegramAutoPageSize)
+	}
+}
+
+func TestMultiBackendPerBackendByteQuotaNotFalselyBlocked(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnvWithExecutor(t, false, worker.NewLocalExecutor(worker.LocalOptions{StateDir: t.TempDir(), BackendID: "b1"}))
+	if _, err := e.ctrl.SaveTaskSettings(ctx, "100", control.TaskSettings{MaxBackends: 2}); err != nil {
+		t.Fatal(err)
+	}
+	targets := []engine.Target{
+		{Purpose: "latency", URL: "http://127.0.0.1:9"},
+		{Purpose: "download", URL: "http://127.0.0.1:9/dl", SizeBytes: 20 << 20},
+	}
+	for _, b := range []struct{ id, name string }{{"b1", "本地一"}, {"b2", "本地二"}} {
+		if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+			ID: b.id, Name: b.name, Kind: model.BackendLocal, State: model.BackendOnline, Targets: targets,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Each backend has 100 MiB remaining, which covers its own 80 MiB share (4 nodes * 20 MiB),
+		// even though the combined estimate across both backends is 160 MiB (> 100 MiB).
+		if _, err := e.ctrl.SetQuota(ctx, "100", control.QuotaInput{
+			Scope: "u:200", BackendID: b.id,
+			Limits: control.GroupLimits{Tasks: 5, DownloadBytes: 100 << 20, UploadBytes: -1},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+		LastBackends: []string{"b1", "b2"},
+		LastItems:    []string{engine.ItemDownload},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reply := e.send(200, nativeYAML)
+	if strings.Contains(reply, "额度不足") {
+		t.Fatalf("multi-backend preview falsely reported quota exceeded: %q", reply)
+	}
+	card := e.api.cardAt(t, 200, 0)
+	startBtn := findButton(t, card, "🚀 立即开测")
+	if startBtn.Style != "success" {
+		t.Fatalf("start button style = %q, want success", startBtn.Style)
+	}
+	e.click(t, 200, card, "🚀 立即开测")
+	if got := e.api.cardAt(t, 200, 0).Text; !strings.HasPrefix(got, "<b>⏳ 排队中") {
+		t.Fatalf("confirmed multi-backend task failed: %q", got)
+	}
+	if jobs := e.tasks("200"); len(jobs) != 1 {
+		t.Fatalf("submitted tasks = %d, want 1", len(jobs))
+	}
+
+	// Single-backend byte quota exhaustion (50 MiB < 80 MiB) still blocks on confirmation card.
+	if _, err := e.ctrl.SetQuota(ctx, "100", control.QuotaInput{
+		Scope: "u:200", BackendID: "b1",
+		Limits: control.GroupLimits{Tasks: 5, DownloadBytes: 50 << 20, UploadBytes: -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+		LastBackends: []string{"b1"},
+		LastItems:    []string{engine.ItemDownload},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	singleReply := e.send(200, nativeYAML)
+	if !strings.Contains(singleReply, "额度不足") {
+		t.Fatalf("single-backend byte quota exhaustion was not flagged: %q", singleReply)
+	}
+
+	// Multi-backend per-backend task count exhaustion (Tasks: 0 on b2) still blocks.
+	if _, err := e.ctrl.SetQuota(ctx, "100", control.QuotaInput{
+		Scope: "u:200", BackendID: "b1",
+		Limits: control.GroupLimits{Tasks: 5, DownloadBytes: 200 << 20, UploadBytes: -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ctrl.SetQuota(ctx, "100", control.QuotaInput{
+		Scope: "u:200", BackendID: "b2",
+		Limits: control.GroupLimits{Tasks: 0, DownloadBytes: 200 << 20, UploadBytes: -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+		LastBackends: []string{"b1", "b2"},
+		LastItems:    []string{engine.ItemDownload},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	taskExhaustedReply := e.send(200, nativeYAML)
+	if !strings.Contains(taskExhaustedReply, "额度不足") {
+		t.Fatalf("multi-backend task exhaustion was not flagged: %q", taskExhaustedReply)
+	}
+	for _, row := range e.api.cardAt(t, 200, 0).Markup.Rows {
+		for _, btn := range row {
+			if btn.Text == "🚀 立即开测" {
+				t.Fatalf("task-exhausted confirmation card exposed start button")
+			}
+		}
+	}
+}
+
+func TestDirectLaunchClearsConfirmModeForRepairPreview(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+
+	// Enter ConfirmMode via raw DM input first.
+	e.send(200, nativeYAML)
+	if !strings.Contains(e.api.cardAt(t, 200, 0).Text, "准备就绪") {
+		t.Fatalf("expected confirm card first, got %q", e.api.cardAt(t, 200, 0).Text)
+	}
+
+	// Trigger a /test repair card (filter excludes all nodes) and tap "预览微调".
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+		LastFilter: model.Filter{Include: []string{"NO_MATCH_KEYWORD"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	repairReply := e.send(200, "/test "+nativeYAML)
+	if !strings.Contains(repairReply, "均被当前筛选排除") {
+		t.Fatalf("/test filter repair reply = %q", repairReply)
+	}
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "预览微调")
+	preview := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(preview.Text, "测试预览") || strings.Contains(preview.Text, "准备就绪") {
+		t.Fatalf("预览微调 from /test repair card rendered stale confirm card: %q", preview.Text)
 	}
 }

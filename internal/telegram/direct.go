@@ -467,6 +467,7 @@ func (b *Bot) handleDirectDocument(ctx context.Context, sess *session, doc *Docu
 
 func (b *Bot) directLaunch(ctx context.Context, sess *session, input control.InputRequest, launch testLaunch) error {
 	b.resetChoice(sess)
+	sess.ConfirmMode = false
 	sess.Input = &input
 	sess.DraftID = ""
 	sess.Revision = 0
