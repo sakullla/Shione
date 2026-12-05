@@ -18,7 +18,7 @@ import {
   haptic,
   confirmDialog,
   confirmLeave,
-  unsavedForms,
+  hasUnsaved,
   retentionLabel,
   terminal,
 } from "./ui.js";
@@ -447,7 +447,36 @@ async function loadSystemInfo() {
   }
   paintRetentionPill();
 }
+function closeOverlaysForNavigation() {
+  for (const lb of [...document.querySelectorAll(".lightbox-backdrop")].reverse()) {
+    if (typeof lb.__forceClose === "function") lb.__forceClose();
+    else if (typeof lb.__closeModal === "function") lb.__closeModal();
+    else {
+      const closeBtn = lb.querySelector(".lightbox-close");
+      if (closeBtn) closeBtn.click();
+      else lb.remove();
+    }
+  }
+  for (const mb of [...document.querySelectorAll(".modal-backdrop")].reverse()) {
+    if (typeof mb.__forceClose === "function") mb.__forceClose();
+    else mb.remove();
+  }
+  for (const drawer of document.querySelectorAll(".cell-drawer.is-open")) {
+    const closeBtn = drawer.querySelector(".cell-drawer-close, .drawer-close");
+    if (closeBtn) closeBtn.click();
+    else drawer.classList.remove("is-open");
+  }
+  if (!document.querySelector(".modal-backdrop, .lightbox-backdrop")) {
+    document.documentElement.classList.remove("modal-open");
+    for (const child of document.body.children) {
+      if (child.inert) child.inert = false;
+    }
+  }
+  syncBackButton();
+  syncMainButton();
+}
 function showSetup(info) {
+  closeOverlaysForNavigation();
   renderController?.abort();
   renderedPath = "";
   state.account = null;
@@ -466,6 +495,7 @@ function showSetup(info) {
 // login(reason, hint): reason is an error shown under the form; hint is a
 // neutral note above it (e.g. after the session expired).
 function login(reason = "", hint = "") {
+  closeOverlaysForNavigation();
   renderController?.abort();
   renderedPath = "";
   state.account = null;
@@ -530,6 +560,7 @@ async function enter(start = "", miniCSRF = "") {
 }
 async function logout() {
   if (!(await confirmLeave())) return;
+  closeOverlaysForNavigation();
   try {
     await post("/v1/auth/logout");
   } catch (e) {
@@ -650,6 +681,7 @@ $("#scope").addEventListener("change", async (e) => {
     selectGroup();
     return;
   }
+  closeOverlaysForNavigation();
   state.group = id;
   state.launch = null;
   renderController?.abort();
@@ -684,12 +716,15 @@ document.addEventListener(
     const a = event.target.closest?.("a[href]");
     if (!a || !plainClick(event) || a.target === "_blank" || a.hasAttribute("download"))
       return;
-    if (!state.account || !unsavedForms().length) return;
+    if (!state.account || !hasUnsaved(document.body)) return;
     const url = new URL(a.href, location.href);
     if (url.origin !== location.origin || url.href === location.href) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (await confirmLeave()) a.click();
+    if (await confirmLeave(document.body)) {
+      closeOverlaysForNavigation();
+      a.click();
+    }
   },
   true,
 );
@@ -748,8 +783,10 @@ async function navigated(scroll, oldURL) {
     backToShown();
     return;
   }
-  // Leaving clears the dirty marks, so a resumed traversal renders here.
-  if (!unsavedForms().length) {
+  // Leaving clears the dirty marks and tears down any open modal/lightbox
+  // overlays so a resumed traversal renders cleanly on an active workspace.
+  if (!hasUnsaved(document.body)) {
+    closeOverlaysForNavigation();
     if (scroll) window.scrollTo(0, 0);
     render();
     return;
@@ -757,7 +794,7 @@ async function navigated(scroll, oldURL) {
   const nextState = window.history.state,
     target = entryKey(),
     traversed = backToShown(oldURL);
-  leavePrompt = confirmLeave();
+  leavePrompt = confirmLeave(document.body);
   let leave;
   try {
     leave = await leavePrompt;
@@ -765,6 +802,7 @@ async function navigated(scroll, oldURL) {
     leavePrompt = null;
   }
   if (!leave) return;
+  closeOverlaysForNavigation();
   if (traversed) {
     await rollback;
     const nav = navigationAPI();
@@ -778,7 +816,7 @@ async function navigated(scroll, oldURL) {
   render();
 }
 window.addEventListener("beforeunload", (event) => {
-  if (!state.account || !unsavedForms(document.body).length) return;
+  if (!state.account || !hasUnsaved(document.body)) return;
   event.preventDefault();
   event.returnValue = "";
 });
@@ -812,6 +850,7 @@ window.addEventListener("tide-route-replaced", () => {
 });
 window.addEventListener("tide-logout", logout);
 window.addEventListener("tide-expired", () => {
+  closeOverlaysForNavigation();
   if (mini) {
     renderController?.abort();
     state.account = null;

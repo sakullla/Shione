@@ -451,10 +451,21 @@ export const unsavedForms = (root = document.getElementById("content")) =>
 export function clearUnsaved(root) {
   for (const f of unsavedForms(root)) delete f.dataset.dirty;
 }
+// hasUnsaved reports whether root contains dirty forms (or open modals with
+// unsaved edits when root covers document.body).
+export function hasUnsaved(root = document.body) {
+  if (unsavedForms(root).length) return true;
+  if (root === document.body || root === document) {
+    for (const b of document.querySelectorAll(".modal-backdrop")) {
+      if (typeof b.__hasUnsaved === "function" && b.__hasUnsaved()) return true;
+    }
+  }
+  return false;
+}
 // confirmLeave resolves true when there is nothing unsaved in root or the user
 // chooses to discard it (the forms are then marked clean).
-export async function confirmLeave(root) {
-  if (!unsavedForms(root).length) return true;
+export async function confirmLeave(root = document.body) {
+  if (!hasUnsaved(root)) return true;
   const ok = await confirmDialog({
     title: t("有未保存的修改"),
     message: t("离开后，本页已填写但尚未保存的内容将会丢失。"),
@@ -887,6 +898,10 @@ export function friendlyMessage(raw, data) {
     return t("本次任务没有可复测的失败节点。");
   if (message === "task snapshot is not retained and cannot be retested")
     return t("该任务节点快照未留存（零存留或已清理），无法复测。");
+  if (message === "task node snapshots are not available for retest")
+    return t("该任务缺少可复测的节点快照，请发起新测试。");
+  if (message === "only the initiator can reuse this private input")
+    return t("只有原任务发起人才能复测此任务。");
   if (message === "built-in scripts cannot be deleted; disable it instead")
     return t("内置脚本无法删除，如需停用请关闭启用开关。");
   if (/retention days must be/i.test(message))
@@ -1180,14 +1195,14 @@ export function confirmDialog({
     // Everything behind the dialog becomes inert: no focus, clicks or reading.
     const inerted = [];
     let settled = false;
-    const finish = (ok) => {
+    const finish = (ok, restore = true) => {
       if (settled) return;
       settled = true;
       document.removeEventListener("keydown", onKey, true);
       for (const n of inerted) n.inert = false;
       backdrop.remove();
       syncModalOverlayState();
-      restoreModalFocus(prevFocus);
+      if (restore) restoreModalFocus(prevFocus);
       resolve(ok);
     };
     const onKey = (e) => {
@@ -1238,6 +1253,7 @@ export function confirmDialog({
       dialog,
     );
     backdrop.__closeModal = () => finish(false);
+    backdrop.__forceClose = () => finish(false, false);
     for (const n of document.body.children) {
       if (n.inert || n.tagName === "SCRIPT" || n.id === "notice") continue;
       n.inert = true;
@@ -1332,7 +1348,7 @@ export function openModal({
     dialog,
   );
 
-  const finishClose = (reason = "close") => {
+  const finishClose = (reason = "close", restore = true) => {
     if (closed) return;
     closed = true;
     document.removeEventListener("keydown", onKey, true);
@@ -1340,7 +1356,7 @@ export function openModal({
     for (const n of inerted) n.inert = false;
     backdrop.remove();
     syncModalOverlayState();
-    restoreModalFocus(prevFocus);
+    if (restore) restoreModalFocus(prevFocus);
     onClose?.(reason);
   };
 
@@ -1417,6 +1433,8 @@ export function openModal({
   }
 
   backdrop.__closeModal = () => requestClose("back");
+  backdrop.__forceClose = () => finishClose("navigate", false);
+  backdrop.__hasUnsaved = hasUnsaved;
   for (const n of document.body.children) {
     if (n.inert || n.tagName === "SCRIPT" || n.id === "notice") continue;
     n.inert = true;
@@ -1426,15 +1444,25 @@ export function openModal({
   syncModalOverlayState();
   document.addEventListener("keydown", onKey, true);
 
+  const visibleFocusables = focusables(bodyEl);
   let focusTarget = null;
-  if (typeof initialFocus === "string") focusTarget = dialog.querySelector(initialFocus);
-  else if (initialFocus instanceof Element) focusTarget = initialFocus;
+  if (typeof initialFocus === "string") {
+    const cand = dialog.querySelector(initialFocus);
+    if (cand && focusables(dialog).includes(cand)) focusTarget = cand;
+  } else if (
+    initialFocus instanceof Element &&
+    !initialFocus.disabled &&
+    initialFocus.getClientRects().length
+  ) {
+    focusTarget = initialFocus;
+  }
   if (!focusTarget) {
     focusTarget =
-      bodyEl.querySelector(
-        'input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled])',
+      visibleFocusables.find(
+        (n) =>
+          ["INPUT", "SELECT", "TEXTAREA"].includes(n.tagName) && n.type !== "hidden",
       ) ||
-      focusables(bodyEl)[0] ||
+      visibleFocusables[0] ||
       dialog;
   }
   focusTarget.focus({ preventScroll: true });

@@ -2923,37 +2923,6 @@ details > * + * {
     height: max(100%, var(--hit));
     transform: translate(-50%, -50%);
   }
-  .segmented {
-    gap: 4px;
-  }
-  .segmented button {
-    min-height: 38px;
-    padding: 6px 12px;
-  }
-  .probe-order-btns {
-    gap: 6px;
-  }
-  .probe-order-btns > button {
-    min-width: 36px;
-    min-height: 36px;
-  }
-  .probe-order-btns > button::after {
-    content: none !important;
-  }
-  .filter-pills {
-    gap: 8px;
-  }
-  .filter-pill {
-    min-height: 38px;
-    padding: 6px 12px;
-  }
-  .duration-presets {
-    gap: 8px;
-  }
-  .duration-pill {
-    min-height: 36px;
-    padding: 5px 12px;
-  }
   .topbar-actions {
     --control-h-sm: 40px;
   }
@@ -5349,6 +5318,39 @@ body:has(.launch-action-bar) #notice {
   display: none;
 }
 @media (max-width: 720px) {
+  /* Placed after all base rules so tight control group spacing and hit
+     targets win cleanly over desktop defaults without overlapping ::after. */
+  .segmented {
+    gap: 4px;
+  }
+  .segmented button {
+    min-height: 38px;
+    padding: 6px 12px;
+  }
+  .probe-order-btns {
+    gap: 6px;
+  }
+  .probe-order-btns > button {
+    min-width: 36px;
+    min-height: 36px;
+  }
+  .probe-order-btns > button::after {
+    content: none !important;
+  }
+  .filter-pills {
+    gap: 8px;
+  }
+  .filter-pill {
+    min-height: 38px;
+    padding: 6px 12px;
+  }
+  .duration-presets {
+    gap: 8px;
+  }
+  .duration-pill {
+    min-height: 36px;
+    padding: 5px 12px;
+  }
   .cell-drawer {
     top: auto;
     left: 0;
