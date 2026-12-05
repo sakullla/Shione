@@ -1148,3 +1148,51 @@ func TestMigrateLegacyCloudflare100MiBDownloadTargets(t *testing.T) {
 		t.Fatalf("backend download URL = %q, want %q", b.Targets[0].URL, cloudflareDownloadURL)
 	}
 }
+
+func TestMigrateLegacyCustomProbes(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	legacy := []model.CustomProbe{
+		{
+			ID: "google_location", Name: "Google 地区归属", Enabled: true, Order: 30,
+			URL: "https://bard.google.com/_/BardChatUi/data/batchexecute", Method: "POST",
+			Full: model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `K4WWud`}, RegionRegex: `\[\[\\"([A-Z]{2,3})\\",\\"`,
+		},
+		{
+			ID: "claude_web", Name: "Claude Web (直测)", Enabled: false, Order: 40,
+			URL: "https://claude.ai/", Method: "GET",
+			Full: model.ProbeMatch{StatusCodes: []int{200, 302, 401}, BodyRegex: `(?i)claude|anthropic`},
+		},
+		{
+			ID: "copilot_chat", Name: "Copilot 会话接口", Enabled: true, Order: 50,
+			URL: "https://copilot.microsoft.com/turing/conversation/chats?bundleVersion=1.1342.3-cplt.12", Method: "GET",
+			Full: model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `"value"\s*:\s*"Success"`},
+		},
+	}
+	if _, err := env.ctrl.SaveCustomProbes(ctx, "root", legacy); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ctrl.Close(); err != nil {
+		t.Fatal(err)
+	}
+	env.ctrl = nil
+
+	reopened := env.reopen(false)
+	got, err := reopened.LoadStoredCustomProbes(ctx)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("probes = %+v err=%v", got, err)
+	}
+	byID := map[string]model.CustomProbe{}
+	for _, p := range got {
+		byID[p.ID] = p
+	}
+	if !strings.Contains(byID["google_location"].URL, "gemini.google.com") {
+		t.Fatalf("google_location URL not migrated: %q", byID["google_location"].URL)
+	}
+	if !strings.Contains(byID["claude_web"].URL, "/cdn-cgi/trace") || byID["claude_web"].Enabled {
+		t.Fatalf("claude_web not migrated or Enabled altered: %+v", byID["claude_web"])
+	}
+	if !strings.Contains(byID["copilot_chat"].Full.BodyRegex, `"chats"`) {
+		t.Fatalf("copilot_chat Full.BodyRegex not migrated: %q", byID["copilot_chat"].Full.BodyRegex)
+	}
+}

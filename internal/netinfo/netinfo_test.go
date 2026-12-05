@@ -120,3 +120,27 @@ func TestMetaRulesCountryFormats(t *testing.T) {
 		}
 	}
 }
+
+func TestCountryCodeFromName(t *testing.T) {
+	cases := map[string]string{
+		"DE":                                   "DE",
+		"uk":                                   "GB",
+		"Germany":                              "DE",
+		"United States":                        "US",
+		"San Jose, California, United States":  "US",
+		"Frankfurt, Germany":                   "DE",
+		"Hong Kong":                            "HK",
+		"United Kingdom":                       "GB",
+		"Japan":                                "JP",
+		"Singapore":                            "SG",
+		"Taiwan":                               "TW",
+		"South Korea":                          "KR",
+		"日本":                                   "JP",
+		"NotARealPlace":                        "",
+	}
+	for in, want := range cases {
+		if got := CountryCodeFromName(in); got != want {
+			t.Fatalf("CountryCodeFromName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -47,6 +47,17 @@ var unsupportedOpenAIRegions = map[string]bool{
 	"IR": true, "KP": true, "MO": true, "RU": true, "SY": true, "VE": true,
 }
 
+// unsupportedClaudeRegions lists regions where Anthropic/Claude is policy-blocked
+// when claude.ai web triggers a Cloudflare challenge and fallback signals are used.
+var unsupportedClaudeRegions = map[string]bool{
+	"BY": true, "CN": true, "CU": true, "HK": true,
+	"IR": true, "KP": true, "MO": true, "RU": true, "SY": true,
+}
+
+// netflixMaxBytes is large enough to read full Netflix title HTML pages (~900 KiB–1.2 MiB)
+// where netflix.reactContext, requestCountry, and videoId appear past 650 KiB.
+const netflixMaxBytes = 2 << 20
+
 func isOfficialHost(host string, allowed ...string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))
 	for _, a := range allowed {
@@ -132,7 +143,7 @@ func probeNetflix(ctx context.Context, r *run, m model.Measurement, u *url.URL, 
 		primaryURL = withPath(endpoint, "/title/81280792")
 	}
 
-	res := serviceFetch(ctx, r, FetchRequest{URL: primaryURL, Header: cloneHeaderMap(headers)})
+	res := serviceFetch(ctx, r, FetchRequest{URL: primaryURL, MaxBytes: netflixMaxBytes, Header: cloneHeaderMap(headers)})
 	if res.Err != nil || res.NodeErr != nil {
 		return classifyServiceFetchError(m, res)
 	}
@@ -162,7 +173,7 @@ func probeNetflix(ctx context.Context, r *run, m model.Measurement, u *url.URL, 
 			return recordConclusion(m, c)
 		}
 		if ctx.Err() == nil {
-			res2 := serviceFetch(ctx, r, FetchRequest{URL: withPath(endpoint, "/title/70143836"), Header: cloneHeaderMap(headers)})
+			res2 := serviceFetch(ctx, r, FetchRequest{URL: withPath(endpoint, "/title/70143836"), MaxBytes: netflixMaxBytes, Header: cloneHeaderMap(headers)})
 			if res2.Err == nil && res2.NodeErr == nil {
 				if region == "" {
 					region = extractNetflixRegion(res2)
@@ -186,7 +197,7 @@ func probeNetflix(ctx context.Context, r *run, m model.Measurement, u *url.URL, 
 		}
 		// Fallback to Originals title 80018499 to distinguish Originals Only vs Restricted.
 		if ctx.Err() == nil {
-			orig := serviceFetch(ctx, r, FetchRequest{URL: withPath(endpoint, "/title/80018499"), Header: cloneHeaderMap(headers)})
+			orig := serviceFetch(ctx, r, FetchRequest{URL: withPath(endpoint, "/title/80018499"), MaxBytes: netflixMaxBytes, Header: cloneHeaderMap(headers)})
 			if orig.Err != nil || orig.NodeErr != nil {
 				return classifyServiceFetchError(m, orig)
 			}
@@ -231,7 +242,7 @@ func probeNetflix(ctx context.Context, r *run, m model.Measurement, u *url.URL, 
 	if res.StatusCode == 404 || res.StatusCode == 403 {
 		origURL := withPath(endpoint, "/title/80018499")
 		if origURL != primaryURL && ctx.Err() == nil {
-			orig := serviceFetch(ctx, r, FetchRequest{URL: origURL, Header: cloneHeaderMap(headers)})
+			orig := serviceFetch(ctx, r, FetchRequest{URL: origURL, MaxBytes: netflixMaxBytes, Header: cloneHeaderMap(headers)})
 			if orig.Err == nil && orig.NodeErr == nil {
 				if region == "" {
 					region = extractNetflixRegion(orig)
@@ -712,10 +723,52 @@ func probeClaude(ctx context.Context, r *run, m model.Measurement, u *url.URL, e
 		return classifyServiceFetchError(m, res)
 	}
 	siteLoc := ""
-	if isOfficialHost(u.Hostname(), "claude.ai") && ctx.Err() == nil {
+	official := isOfficialHost(u.Hostname(), "claude.ai")
+	if official && ctx.Err() == nil {
 		siteLoc = fetchTraceSiteRegion(ctx, r, withPath(endpoint, "/cdn-cgi/trace"))
 	}
-	return recordConclusion(m, judgeClaude(res, siteLoc))
+	c := judgeClaude(res, siteLoc)
+	// Official claude.ai now routinely answers non-browser HTTP clients with a
+	// Cloudflare Turnstile challenge (HTTP 403 cf-mitigated: challenge). Fall
+	// back to Anthropic's unchallenged API endpoint + cdn-cgi/trace region,
+	// matching probeChatGPT's official fallback strategy.
+	if official && c.status == model.StatusUnknown && isCloudflareChallenge(res) && ctx.Err() == nil {
+		if siteLoc != "" && unsupportedClaudeRegions[siteLoc] {
+			rc := serviceRestricted("地区受限", "http_probe_restricted")
+			rc.region = siteLoc
+			rc.siteRegion = siteLoc
+			return recordConclusion(m, rc)
+		}
+		apiHdr := cloneHeaderMap(headers)
+		apiHdr["Content-Type"] = "application/json"
+		apiHdr["anthropic-version"] = "2023-06-01"
+		apiRes := serviceFetch(ctx, r, FetchRequest{
+			URL:    "https://api.anthropic.com/v1/messages",
+			Method: http.MethodPost,
+			Header: apiHdr,
+			Body:   "{}",
+		})
+		if apiRes.Err == nil && apiRes.NodeErr == nil {
+			apiLower := strings.ToLower(apiRes.Body)
+			if apiRes.StatusCode == 403 && (strings.Contains(apiLower, "request_not_allowed") ||
+				strings.Contains(apiLower, "not available") ||
+				strings.Contains(apiLower, "country") ||
+				strings.Contains(apiLower, "region") ||
+				strings.Contains(apiLower, "unsupported")) {
+				rc := serviceRestricted("地区受限", "http_probe_restricted")
+				rc.region = siteLoc
+				rc.siteRegion = siteLoc
+				return recordConclusion(m, rc)
+			}
+			if apiRes.StatusCode == 401 && (strings.Contains(apiLower, "authentication_error") || strings.Contains(apiLower, "x-api-key")) {
+				vc := verified("完整解锁", "http_probe_full")
+				vc.region = siteLoc
+				vc.siteRegion = siteLoc
+				return recordConclusion(m, vc)
+			}
+		}
+	}
+	return recordConclusion(m, c)
 }
 
 func judgeClaude(res FetchResult, siteLoc string) conclusion {
@@ -783,13 +836,16 @@ func probeCopilot(ctx context.Context, r *run, m model.Measurement, u *url.URL, 
 		if chatRes.Err == nil && chatRes.NodeErr == nil {
 			chatChecked = true
 			var payload struct {
+				Chats  []json.RawMessage `json:"chats"`
 				Result struct {
 					Value string `json:"value"`
 				} `json:"result"`
 			}
-			_ = json.Unmarshal([]byte(chatRes.Body), &payload)
-			if strings.EqualFold(payload.Result.Value, "Success") {
-				chatOK = true
+			if err := json.Unmarshal([]byte(chatRes.Body), &payload); err == nil {
+				if strings.EqualFold(payload.Result.Value, "Success") ||
+					(chatRes.StatusCode == 200 && payload.Chats != nil && payload.Result.Value == "") {
+					chatOK = true
+				}
 			}
 		}
 	}
@@ -984,12 +1040,19 @@ func judgeTikTok(res FetchResult, storeRegion string) conclusion {
 	locLower := strings.TrimRight(strings.TrimSpace(strings.ToLower(res.HeaderValue("Location"))), "/")
 	lowerURL := finalLower + " " + locLower
 	lowerBody := strings.ToLower(res.Body)
+	// Normal unlocked TikTok SPA HTML embeds client-side i18n error strings
+	// such as "acct_geo_block_restriction_error_desc":"...not available in your country or region.",
+	// so only apply the generic body denial regex when the response is not the
+	// normal TikTok web application shell.
+	isTikTokAppShell := strings.Contains(res.Body, "acct_geo_block_restriction") ||
+		strings.Contains(res.Body, "__UNIVERSAL_DATA_FOR_REHYDRATION__") ||
+		strings.Contains(res.Body, "SIGI_STATE")
 	if strings.HasSuffix(finalLower, "/about") ||
 		strings.HasSuffix(locLower, "/about") ||
 		strings.Contains(lowerURL, "/status") ||
 		strings.Contains(lowerURL, "landing") ||
 		strings.Contains(lowerBody, "tiktok is currently unavailable") ||
-		reGenericGeoDenial.MatchString(res.Body) ||
+		(!isTikTokAppShell && reGenericGeoDenial.MatchString(res.Body)) ||
 		region == "CN" || region == "HK" {
 		c := serviceRestricted("地区受限", "http_probe_restricted")
 		c.region = region

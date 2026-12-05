@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 // Databases is one immutable pair of geo databases. The zero value has no
@@ -266,6 +267,107 @@ func CanonicalCountry(code string) string {
 		return ""
 	}
 	return canonical
+}
+
+var (
+	countryNameIndexOnce sync.Once
+	countryNameIndex     map[string]string
+)
+
+func initCountryNameIndex() {
+	m := map[string]string{
+		"us":                       "US",
+		"usa":                      "US",
+		"united states":            "US",
+		"united states of america": "US",
+		"uk":                       "GB",
+		"united kingdom":           "GB",
+		"great britain":            "GB",
+		"hong kong":                "HK",
+		"hong kong sar":            "HK",
+		"hong kong sar china":      "HK",
+		"macau":                    "MO",
+		"macao":                    "MO",
+		"macao sar china":          "MO",
+		"taiwan":                   "TW",
+		"korea":                    "KR",
+		"south korea":              "KR",
+		"republic of korea":        "KR",
+		"russia":                   "RU",
+		"russian federation":       "RU",
+		"turkey":                   "TR",
+		"türkiye":                  "TR",
+		"turkiye":                  "TR",
+		"czech republic":           "CZ",
+		"czechia":                  "CZ",
+		"vietnam":                  "VN",
+		"viet nam":                 "VN",
+		"uae":                      "AE",
+		"united arab emirates":     "AE",
+	}
+	enNamer := display.English.Regions()
+	zhNamer := display.Chinese.Regions()
+	for a := 'A'; a <= 'Z'; a++ {
+		for b := 'A'; b <= 'Z'; b++ {
+			code := string([]byte{byte(a), byte(b)})
+			canon := CanonicalCountry(code)
+			if canon == "" {
+				continue
+			}
+			r, err := language.ParseRegion(canon)
+			if err != nil {
+				continue
+			}
+			for _, name := range []string{
+				enNamer.Name(r),
+				zhNamer.Name(r),
+				shortRegionEN[canon],
+				shortRegionZH[canon],
+			} {
+				key := strings.ToLower(strings.TrimSpace(name))
+				if key != "" && key != strings.ToLower(canon) {
+					if _, exists := m[key]; !exists {
+						m[key] = canon
+					}
+				}
+			}
+		}
+	}
+	countryNameIndex = m
+}
+
+// CountryCodeFromName resolves an ISO alpha-2 code OR a human-readable country
+// / region name (e.g. "Germany", "United States", "Hong Kong", or "Frankfurt, Germany")
+// into its canonical ISO 3166-1 alpha-2 country code.
+func CountryCodeFromName(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return ""
+	}
+	if canon := CanonicalCountry(trimmed); canon != "" {
+		return canon
+	}
+	countryNameIndexOnce.Do(initCountryNameIndex)
+	if cc, ok := countryNameIndex[strings.ToLower(trimmed)]; ok {
+		return cc
+	}
+	// Handle Google SWML strings like "San Jose, California, United States".
+	if strings.Contains(trimmed, ",") {
+		parts := strings.Split(trimmed, ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			seg := strings.TrimSpace(parts[i])
+			if seg == "" {
+				continue
+			}
+			if canon := CanonicalCountry(seg); canon != "" {
+				return canon
+			}
+			if cc, ok := countryNameIndex[strings.ToLower(seg)]; ok {
+				return cc
+			}
+		}
+	}
+	return ""
 }
 
 func Flag(code string) string {

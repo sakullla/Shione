@@ -86,6 +86,70 @@ func (c *Controller) loadedCustomProbesBestEffort(ctx context.Context) []model.C
 	return probes
 }
 
+// migrateLegacyCustomProbes upgrades untouched built-in preset rules stored in
+// system_settings whose upstream endpoints or response formats changed
+// (retired bard.google.com 404, Cloudflare-challenged claude.ai/, Copilot
+// {"chats":[],"result":{}}, and Google full-name RegionRegex). It preserves
+// each probe's Enabled/Order/Name/TimeoutSeconds and is idempotent at startup.
+func (c *Controller) migrateLegacyCustomProbes(ctx context.Context) error {
+	var stored []model.CustomProbe
+	ok, err := c.loadSettingJSON(ctx, customProbesSettingKey, &stored)
+	if err != nil || !ok || len(stored) == 0 {
+		return err
+	}
+	presetByID := map[string]model.CustomProbe{}
+	for _, pack := range engine.ProbePresetPacks() {
+		for _, p := range pack.Probes {
+			presetByID[p.ID] = p.Normalized()
+		}
+	}
+	changed := false
+	for i := range stored {
+		p := &stored[i]
+		preset, exists := presetByID[p.ID]
+		if !exists {
+			continue
+		}
+		switch p.ID {
+		case "google_location":
+			if strings.Contains(strings.ToLower(p.URL), "bard.google.com") ||
+				p.RegionRegex == `\[\[\\"([A-Z]{2,3})\\",\\"` {
+				p.URL = preset.URL
+				p.RegionRegex = preset.RegionRegex
+				p.Description = preset.Description
+				changed = true
+			}
+		case "google_gemini":
+			if p.RegionRegex == `\[\[\\"([A-Z]{2,3})\\",\\"` {
+				p.RegionRegex = preset.RegionRegex
+				changed = true
+			}
+		case "claude_web":
+			if strings.TrimRight(strings.TrimSpace(strings.ToLower(p.URL)), "/") == "https://claude.ai" {
+				p.URL = preset.URL
+				p.Description = preset.Description
+				p.Restricted = preset.Restricted
+				p.RestrictedURLRegex = preset.RestrictedURLRegex
+				p.Full = preset.Full
+				p.FullURLRegex = preset.FullURLRegex
+				p.RegionRegex = preset.RegionRegex
+				p.RegionSource = preset.RegionSource
+				changed = true
+			}
+		case "copilot_chat":
+			if p.Full.BodyRegex == `"value"\s*:\s*"Success"` {
+				p.Full.BodyRegex = preset.Full.BodyRegex
+				p.Description = preset.Description
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return c.saveSettingJSON(ctx, "", customProbesSettingKey, "", normalizeCustomProbeSlice(stored))
+}
+
 func normalizeCustomProbeSlice(in []model.CustomProbe) []model.CustomProbe {
 	if len(in) == 0 {
 		return []model.CustomProbe{}

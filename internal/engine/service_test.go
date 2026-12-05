@@ -537,3 +537,125 @@ func TestProbeChatGPTOfficialHostBranches(t *testing.T) {
 		})
 	}
 }
+
+func TestProbeFixesNetflixTikTokClaudeCopilotAndGoogle(t *testing.T) {
+	path := socksPath(t, newTestSocks5(t), false)
+
+	t.Run("netflix_uses_2mb_limit", func(t *testing.T) {
+		var seenMax int64
+		prober := &fakeProber{handler: func(req FetchRequest) (FetchResult, error) {
+			seenMax = req.MaxBytes
+			if strings.Contains(req.URL, "/title/80018499") {
+				return FetchResult{StatusCode: 200, Body: `<html>netflix.reactContext={"models":{"geo":{"data":{"requestCountry":{"id":"US"}}}}}</html>`}, nil
+			}
+			return FetchResult{StatusCode: 404}, nil
+		}}
+		eng := New(Config{
+			Targets: []Target{{Purpose: PurposeService, ItemID: ServiceNetflix, URL: "https://www.netflix.com/title/81280792"}},
+			Prober:  prober,
+		}, nil)
+		m := runOne(t, eng, path, ServiceNetflix)
+		if m.Status != model.StatusPartial || m.ServiceRegion != "US" {
+			t.Fatalf("netflix = %+v", m)
+		}
+		if seenMax < 2<<20 {
+			t.Fatalf("netflix MaxBytes = %d, want >= 2 MiB", seenMax)
+		}
+	})
+
+	t.Run("tiktok_unlocked_spa_with_i18n_geo_string", func(t *testing.T) {
+		prober := &fakeProber{handler: func(req FetchRequest) (FetchResult, error) {
+			if strings.Contains(req.URL, "store_region") {
+				return FetchResult{StatusCode: 200, Body: `{"data":{"store_region":"us"},"message":"success"}`}, nil
+			}
+			return FetchResult{
+				StatusCode: 200,
+				FinalURL:   "https://www.tiktok.com/",
+				Body:       `<html><title>TikTok - Make Your Day</title><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">{"acct_geo_block_restriction_error_desc":"This account is not available in your country or region."}</script></html>`,
+			}, nil
+		}}
+		eng := New(Config{
+			Targets: []Target{{Purpose: PurposeService, ItemID: ServiceTikTok, URL: "https://www.tiktok.com/"}},
+			Prober:  prober,
+		}, nil)
+		m := runOne(t, eng, path, ServiceTikTok)
+		if m.Status != model.StatusSuccess || m.ServiceRegion != "US" {
+			t.Fatalf("tiktok = %+v, want unlocked US", m)
+		}
+	})
+
+	t.Run("claude_challenge_falls_back_to_api_and_trace", func(t *testing.T) {
+		prober := &fakeProber{handler: func(req FetchRequest) (FetchResult, error) {
+			switch {
+			case strings.Contains(req.URL, "/cdn-cgi/trace"):
+				return FetchResult{StatusCode: 200, Body: "fl=1\nh=claude.ai\nloc=DE\n"}, nil
+			case strings.Contains(req.URL, "api.anthropic.com"):
+				return FetchResult{StatusCode: 401, Body: `{"type":"error","error":{"type":"authentication_error","message":"x-api-key header is required"}}`}, nil
+			default:
+				return FetchResult{StatusCode: 403, Header: map[string]string{"Cf-Mitigated": "challenge"}, Body: "Just a moment"}, nil
+			}
+		}}
+		eng := New(Config{
+			Targets: []Target{{Purpose: PurposeService, ItemID: ServiceClaude, URL: "https://claude.ai/"}},
+			Prober:  prober,
+		}, nil)
+		m := runOne(t, eng, path, ServiceClaude)
+		if m.Status != model.StatusSuccess || m.ServiceRegion != "DE" {
+			t.Fatalf("claude = %+v, want unlocked DE", m)
+		}
+	})
+
+	t.Run("copilot_empty_chats_json_is_unlocked", func(t *testing.T) {
+		prober := &fakeProber{handler: func(req FetchRequest) (FetchResult, error) {
+			if strings.Contains(req.URL, "/turing/conversation/chats") {
+				return FetchResult{StatusCode: 200, Body: `{"chats":[],"result":{}}`}, nil
+			}
+			return FetchResult{StatusCode: 200, FinalURL: "https://copilot.com/", Body: `<html>Copilot "market":"en-US"</html>`}, nil
+		}}
+		eng := New(Config{
+			Targets: []Target{{Purpose: PurposeService, ItemID: ServiceCopilot, URL: "https://copilot.microsoft.com/"}},
+			Prober:  prober,
+		}, nil)
+		m := runOne(t, eng, path, ServiceCopilot)
+		if m.Status != model.StatusSuccess || m.ServiceRegion != "US" {
+			t.Fatalf("copilot = %+v, want unlocked US", m)
+		}
+	})
+
+	t.Run("custom_presets_google_claude_copilot", func(t *testing.T) {
+		byID := map[string]model.CustomProbe{}
+		for _, pack := range ProbePresetPacks() {
+			for _, p := range pack.Probes {
+				byID[p.ID] = p.Normalized()
+			}
+		}
+		gc, matched := evaluateCustomProbe(byID["google_location"], FetchResult{
+			StatusCode: 200,
+			Body:       `[["wrb.fr","K4WWud","[[\"Germany\",\"SWML_DESCRIPTION_FROM_YOUR_INTERNET_ADDRESS\"]]"]]`,
+		})
+		if matched != "full" || gc.status != model.StatusSuccess || gc.region != "DE" {
+			t.Fatalf("google_location = %+v matched=%q", gc, matched)
+		}
+		cc, matched := evaluateCustomProbe(byID["claude_web"], FetchResult{
+			StatusCode: 200,
+			Body:       "fl=1\nh=claude.ai\nloc=US\n",
+		})
+		if matched != "full" || cc.status != model.StatusSuccess || cc.region != "US" {
+			t.Fatalf("claude_web unlocked = %+v matched=%q", cc, matched)
+		}
+		cr, matched := evaluateCustomProbe(byID["claude_web"], FetchResult{
+			StatusCode: 200,
+			Body:       "fl=1\nh=claude.ai\nloc=HK\n",
+		})
+		if matched != "restricted" || cr.status != model.StatusRestricted || cr.region != "HK" {
+			t.Fatalf("claude_web restricted = %+v matched=%q", cr, matched)
+		}
+		cpc, matched := evaluateCustomProbe(byID["copilot_chat"], FetchResult{
+			StatusCode: 200,
+			Body:       `{"chats":[],"result":{}}`,
+		})
+		if matched != "full" || cpc.status != model.StatusSuccess {
+			t.Fatalf("copilot_chat = %+v matched=%q", cpc, matched)
+		}
+	})
+}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/netinfo"
 )
 
 // CustomProbeTestResult is the structured diagnostic returned by TestCustomProbe
@@ -300,6 +301,9 @@ func extractCustomProbeRegion(probe model.CustomProbe, res FetchResult, headerBl
 	}
 	val := strings.TrimSpace(sub[1])
 	if cc := countryCode(val); cc != "" {
+		return cc
+	}
+	if cc := netinfo.CountryCodeFromName(val); cc != "" {
 		return cc
 	}
 	val = strings.ToUpper(val)
