@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -269,6 +270,67 @@ func TestTelegramPrivateChatOneStepDirectLaunchToReport(t *testing.T) {
 	target := newTestTarget(t)
 	fake := newFakeTelegram(t, "bot-token")
 
+	var (
+		confirmMu    sync.Mutex
+		confirmMsgID int64
+		confirmData  string
+		confirmText  string
+	)
+	tgProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, fake.server.URL+r.URL.RequestURI(), bytes.NewReader(body))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		req.Header = r.Header.Clone()
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		respBody, _ := io.ReadAll(resp.Body)
+		if strings.HasSuffix(r.URL.Path, "/sendMessage") {
+			var sent struct {
+				Text        string `json:"text"`
+				ReplyMarkup struct {
+					InlineKeyboard [][]struct {
+						Text         string `json:"text"`
+						CallbackData string `json:"callback_data"`
+					} `json:"inline_keyboard"`
+				} `json:"reply_markup"`
+			}
+			var res struct {
+				Result struct {
+					MessageID int64 `json:"message_id"`
+				} `json:"result"`
+			}
+			if json.Unmarshal(body, &sent) == nil && json.Unmarshal(respBody, &res) == nil {
+				for _, row := range sent.ReplyMarkup.InlineKeyboard {
+					for _, btn := range row {
+						if btn.Text == "🚀 立即开测" {
+							confirmMu.Lock()
+							confirmMsgID = res.Result.MessageID
+							confirmData = btn.CallbackData
+							confirmText = sent.Text
+							confirmMu.Unlock()
+						}
+					}
+				}
+			}
+		}
+		for k, vv := range resp.Header {
+			for _, v := range vv {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(respBody)
+	}))
+	t.Cleanup(tgProxy.Close)
+
 	app, err := Start(ctx, Config{
 		Role:    RoleStandalone,
 		DataDir: t.TempDir(),
@@ -283,8 +345,8 @@ func TestTelegramPrivateChatOneStepDirectLaunchToReport(t *testing.T) {
 		},
 		Telegram: Telegram{
 			Token:              "bot-token",
-			BaseURL:            fake.server.URL,
-			FileBaseURL:        fake.server.URL + "/file",
+			BaseURL:            tgProxy.URL,
+			FileBaseURL:        tgProxy.URL + "/file",
 			PollTimeoutSeconds: 1,
 		},
 		Targets: []Target{{Purpose: "latency", URL: target.URL}},
@@ -298,7 +360,7 @@ func TestTelegramPrivateChatOneStepDirectLaunchToReport(t *testing.T) {
 		t.Fatal("telegram bot was not started")
 	}
 
-	// Sending raw YAML in private chat performs 1-step direct launch (no /preview or /run needed).
+	// Sending raw YAML in private chat returns 1 concise confirmation card (no auto-submit).
 	if err := bot.HandleUpdate(ctx, telegram.Update{
 		UpdateID: 1,
 		Message: &telegram.Message{
@@ -307,11 +369,37 @@ func TestTelegramPrivateChatOneStepDirectLaunchToReport(t *testing.T) {
 			Text: workingOnlyYAML(proxy.Port()),
 		},
 	}); err != nil {
-		t.Fatalf("handle direct YAML update: %v", err)
+		t.Fatalf("handle raw YAML update: %v", err)
+	}
+
+	if jobs, err := app.Controller().Tasks(ctx, "3003"); err != nil || len(jobs) != 0 {
+		t.Fatalf("raw DM YAML unexpectedly created tasks before confirmation: jobs=%d err=%v", len(jobs), err)
+	}
+	confirmMu.Lock()
+	msgID, cbData, cardText := confirmMsgID, confirmData, confirmText
+	confirmMu.Unlock()
+	if msgID == 0 || cbData == "" || !strings.Contains(cardText, "准备就绪") {
+		t.Fatalf("missing confirmation card/button: msgID=%d cbData=%q text=%q", msgID, cbData, cardText)
+	}
+
+	// Tapping "🚀 立即开测" launches the task and delivers the 2x PNG report.
+	if err := bot.HandleUpdate(ctx, telegram.Update{
+		UpdateID: 2,
+		CallbackQuery: &telegram.CallbackQuery{
+			ID:   "cb-confirm-start",
+			From: &telegram.User{ID: 3003},
+			Message: &telegram.Message{
+				MessageID: msgID,
+				Chat:      telegram.Chat{ID: 3003},
+			},
+			Data: cbData,
+		},
+	}); err != nil {
+		t.Fatalf("handle confirm callback: %v", err)
 	}
 
 	var taskID string
-	waitFor(t, 10*time.Second, "direct launch creates task", func() bool {
+	waitFor(t, 10*time.Second, "confirm callback creates task", func() bool {
 		jobs, err := app.Controller().Tasks(ctx, "3003")
 		if err != nil || len(jobs) != 1 {
 			return false
