@@ -96,6 +96,7 @@ const paths = {
   flask: "M9 3h6 M10 3v5.5L5.2 17.8A2 2 0 0 0 7 20.5h10a2 2 0 0 0 1.8-2.7L14 8.5V3 M8 14h8",
   palette: "M12 3a9 9 0 1 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h4a5 5 0 0 0 5-5 4 4 0 0 0-9-4z",
   eye: "M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+  eyeOff: "M3 3l18 18 M10.6 10.6a2 2 0 0 0 2.8 2.8 M9.9 5.1A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.7 17.7 0 0 1-4.1 5.1 M6.6 6.6A17.7 17.7 0 0 0 2 12s3.5 7 10 7c1.6 0 3.1-.4 4.4-1",
   arrowUp: "M12 19V5 M6 11l6-6 6 6",
   arrowDown: "M12 5v14 M6 13l6 6 6-6",
   chevronDown: "M6 9l6 6 6-6",
@@ -158,33 +159,60 @@ export function haptic(kind) {
     else tg.HapticFeedback.notificationOccurred(kind);
   } catch {}
 }
+const MAX_TOASTS = 3;
 export function show(message, bad = false) {
-  const n = $("#notice");
+  const stack = $("#notice");
+  if (!stack) return;
+  while (stack.children.length >= MAX_TOASTS) {
+    const oldest = stack.firstElementChild;
+    if (typeof oldest?.__dismiss === "function") oldest.__dismiss();
+    else oldest?.remove();
+  }
+  let timer = 0;
+  let closed = false;
+  const dismiss = () => {
+    if (closed) return;
+    closed = true;
+    clearTimeout(timer);
+    item.remove();
+    if (!stack.children.length) stack.hidden = true;
+  };
   const close = el(
     "button",
-    { type: "button", class: "toast-close", "aria-label": t("关闭提示") },
+    {
+      type: "button",
+      class: "toast-close",
+      "aria-label": t("关闭提示"),
+      onclick: dismiss,
+    },
     icon("close"),
   );
-  close.addEventListener("click", () => (n.hidden = true));
-  n.replaceChildren(
+  const item = el(
+    "div",
+    {
+      class: "toast" + (bad ? " error" : ""),
+      role: bad ? "alert" : "status",
+    },
     icon(bad ? "alert" : "ok"),
     el("span", { class: "toast-text" }, message),
     close,
   );
-  n.setAttribute("role", bad ? "alert" : "status");
-  n.className = bad ? "error" : "";
-  n.hidden = false;
-  n.style.animation = "none";
-  void n.offsetWidth;
-  n.style.animation = "";
-  haptic(bad ? "error" : "success");
-  clearTimeout(n.hideTimer);
-  const hide = () => {
-    n.hideTimer = setTimeout(() => (n.hidden = true), bad ? 10000 : 4500);
+  item.__dismiss = dismiss;
+  const duration = bad ? 10000 : 4500;
+  const schedule = () => {
+    clearTimeout(timer);
+    if (!closed) timer = setTimeout(dismiss, duration);
   };
-  n.onmouseenter = () => clearTimeout(n.hideTimer);
-  n.onmouseleave = hide;
-  hide();
+  const pause = () => clearTimeout(timer);
+  item.addEventListener("mouseenter", pause);
+  item.addEventListener("mouseleave", schedule);
+  item.addEventListener("focusin", pause);
+  item.addEventListener("focusout", schedule);
+  stack.append(item);
+  stack.hidden = false;
+  haptic(bad ? "error" : "success");
+  schedule();
+  return dismiss;
 }
 export function errorText(e) {
   return e.message || t("操作失败，请稍后重试。");
@@ -841,6 +869,28 @@ export function friendlyMessage(raw, data) {
     return t("通过远端或反向后端试测时，请提供一个示例节点链接或 YAML。");
   if (/does not support custom HTTP probe testing/i.test(message))
     return t("MiaoSpeed 兼容后端不支持自定义 HTTP 探测试测，请改选本机、反向或远端后端。");
+  if (message === "account already bound to Telegram")
+    return t("当前账号已绑定 Telegram，请先解绑后再更换。");
+  if (message === "telegram identity already bound to another account")
+    return t("该 Telegram ID 已被其他账号绑定，无法重复绑定。");
+  if (message === "account roles conflict")
+    return t("账号角色与该 Telegram 身份冲突，无法绑定。");
+  if (message === "binding challenge expired or belongs to another user")
+    return t("绑定码已过期或不属于当前账号，请重新生成绑定码。");
+  if (message === "binding requires both confirmations")
+    return t("请先在 Telegram 机器人中发送绑定码完成确认。");
+  if (message === "invalid Telegram user")
+    return t("请输入有效的数字 Telegram ID。");
+  if (message === "no removable binding")
+    return t("当前没有可解绑的 Telegram 绑定。");
+  if (message === "no failed nodes to retest")
+    return t("本次任务没有可复测的失败节点。");
+  if (message === "task snapshot is not retained and cannot be retested")
+    return t("该任务节点快照未留存（零存留或已清理），无法复测。");
+  if (message === "built-in scripts cannot be deleted; disable it instead")
+    return t("内置脚本无法删除，如需停用请关闭启用开关。");
+  if (/retention days must be/i.test(message))
+    return t("留存天数需为 -1（永久）、0（零存留）或 1–3650 之间的整数。");
   if (message === "current password is incorrect")
     return t("当前密码不正确，请核对后重试。");
   if (message === "cannot demote the last instance administrator")
@@ -869,6 +919,7 @@ export function friendlyMessage(raw, data) {
 }
 const GiB = 1073741824,
   MiB = 1048576;
+let limitFieldSeq = 0;
 // quotaUnit picks the largest unit that shows every given byte limit exactly,
 // so a prefilled form saves back the same values.
 function quotaUnit(...values) {
@@ -876,38 +927,146 @@ function quotaUnit(...values) {
   for (const u of [GiB, MiB]) if (set.every((b) => b % u === 0)) return u;
   return 1;
 }
-// limitsFromForm reads the fields rendered by limitsFields. Only exactly -1
-// means unlimited; any other negative traffic value is rejected instead of
-// being silently saved as unlimited.
-export const limitsFromForm = (d) => {
-  const unit = Number(d.get("quota_unit") || 1);
-  const scale = (raw) => {
+function formatConvertedQuota(value, targetUnit) {
+  if (!Number.isFinite(value) || value < 0) return "";
+  if (value === 0) return "0";
+  if (targetUnit === 1) return String(Math.round(value));
+  return String(Number(value.toPrecision(10)));
+}
+// limitsFromForm reads the fields rendered by limitsFields. Unlimited toggles
+// (and legacy -1 values) map to -1; any other negative value is rejected.
+export const limitsFromForm = (d, prefix = "") => {
+  const unit = Number(d.get(prefix + "quota_unit") || 1);
+  const parseTasks = () => {
+    if (d.get(prefix + "tasks_unlimited") === "1") return -1;
+    const raw = String(d.get(prefix + "tasks") ?? "").trim();
+    if (!raw) throw new Error(t("请填写月任务数或勾选「不限」。"));
+    const n = Number(raw);
+    if (n === -1) return -1;
+    if (!Number.isFinite(n) || !Number.isInteger(n) || n < 0)
+      throw new Error(t("月任务数需为不小于 0 的整数，或勾选「不限」。"));
+    return n;
+  };
+  const scale = (fieldName, unlimitedName) => {
+    if (d.get(prefix + unlimitedName) === "1") return -1;
+    const raw = String(d.get(prefix + fieldName) ?? "").trim();
+    if (!raw) throw new Error(t("请填写流量额度或勾选「不限」。"));
     const n = Number(raw);
     if (n === -1) return -1;
     if (!Number.isFinite(n) || n < 0)
-      throw new Error(t("流量额度只能填 -1（不限）或不小于 0 的数值。"));
+      throw new Error(t("流量额度不能小于 0，如需不限请勾选「不限」。"));
     if (n === 0) return 0;
     return Math.round(n * unit);
   };
   return {
-    tasks: Number(d.get("tasks")),
-    download_bytes: scale(d.get("download_val")),
-    upload_bytes: scale(d.get("upload_val")),
+    tasks: parseTasks(),
+    download_bytes: scale("download_val", "download_unlimited"),
+    upload_bytes: scale("upload_val", "upload_unlimited"),
   };
 };
-// limitsFields renders monthly quota inputs prefilled with v (GroupLimits).
+// limitsFields renders monthly quota inputs prefilled with v (GroupLimits) with
+// explicit "Unlimited" toggles and automatic unit conversion on unit change.
 export const limitsFields = (
   v = { tasks: -1, download_bytes: -1, upload_bytes: -1 },
+  { prefix = "" } = {},
 ) => {
   v = v || {};
   const unitVal = quotaUnit(v.download_bytes, v.upload_bytes);
+  let prevUnit = unitVal;
   const toUnit = (b) => {
-    if (b === undefined || b === null || b < 0) return -1;
-    if (b === 0) return 0;
-    return b / unitVal;
+    if (b === undefined || b === null || b < 0) return "";
+    if (b === 0) return "0";
+    return formatConvertedQuota(b / unitVal, unitVal);
   };
+  const buildLimitField = ({
+    label,
+    name,
+    unlimitedName,
+    initialValue,
+    isUnlimited,
+    step,
+    hint,
+  }) => {
+    const id = "limit-input-" + ++limitFieldSeq;
+    const ctrl = input(prefix + name, "number", isUnlimited ? "" : initialValue, {
+      id,
+      min: 0,
+      max: step === 1 ? Number.MAX_SAFE_INTEGER : undefined,
+      step,
+      required: !isUnlimited,
+      disabled: isUnlimited,
+      placeholder: isUnlimited ? t("不限") : "0",
+    });
+    const toggle = el("input", {
+      type: "checkbox",
+      name: prefix + unlimitedName,
+      value: "1",
+      checked: isUnlimited,
+    });
+    toggle.addEventListener("change", () => {
+      if (toggle.checked) {
+        if (ctrl.value !== "") ctrl.dataset.prevValue = ctrl.value;
+        ctrl.value = "";
+        ctrl.disabled = true;
+        ctrl.required = false;
+        ctrl.placeholder = t("不限");
+        fieldError(ctrl, "");
+      } else {
+        ctrl.disabled = false;
+        ctrl.required = true;
+        ctrl.placeholder = "0";
+        if (ctrl.dataset.prevValue !== undefined) ctrl.value = ctrl.dataset.prevValue;
+        ctrl.focus();
+      }
+    });
+    return {
+      ctrl,
+      node: el(
+        "div",
+        { class: "limit-field" },
+        el(
+          "div",
+          { class: "limit-field-head" },
+          el("label", { for: id }, label),
+          el("label", { class: "check limit-unlimited" }, toggle, el("span", {}, t("不限"))),
+        ),
+        ctrl,
+        hint && el("small", { class: "hint" }, hint),
+      ),
+    };
+  };
+  const tasksUnlimited = v.tasks === undefined || v.tasks === null || v.tasks < 0;
+  const dlUnlimited =
+    v.download_bytes === undefined || v.download_bytes === null || v.download_bytes < 0;
+  const ulUnlimited =
+    v.upload_bytes === undefined || v.upload_bytes === null || v.upload_bytes < 0;
+  const tasksField = buildLimitField({
+    label: t("月任务数"),
+    name: "tasks",
+    unlimitedName: "tasks_unlimited",
+    initialValue: tasksUnlimited ? "" : String(v.tasks),
+    isUnlimited: tasksUnlimited,
+    step: 1,
+    hint: t("0 表示无额度"),
+  });
+  const dlField = buildLimitField({
+    label: t("月下载额度"),
+    name: "download_val",
+    unlimitedName: "download_unlimited",
+    initialValue: toUnit(v.download_bytes),
+    isUnlimited: dlUnlimited,
+    step: "any",
+  });
+  const ulField = buildLimitField({
+    label: t("月上传额度"),
+    name: "upload_val",
+    unlimitedName: "upload_unlimited",
+    initialValue: toUnit(v.upload_bytes),
+    isUnlimited: ulUnlimited,
+    step: "any",
+  });
   const unitSelect = select(
-    "quota_unit",
+    prefix + "quota_unit",
     [
       [String(GiB), "GiB"],
       [String(MiB), "MiB"],
@@ -915,37 +1074,30 @@ export const limitsFields = (
     ],
     String(unitVal),
   );
+  unitSelect.addEventListener("change", () => {
+    const nextUnit = Number(unitSelect.value || 1);
+    if (!Number.isFinite(nextUnit) || nextUnit <= 0 || nextUnit === prevUnit) return;
+    const convertStr = (raw) => {
+      const s = String(raw ?? "").trim();
+      if (!s) return s;
+      const n = Number(s);
+      if (!Number.isFinite(n) || n < 0) return s;
+      return formatConvertedQuota((n * prevUnit) / nextUnit, nextUnit);
+    };
+    for (const ctrl of [dlField.ctrl, ulField.ctrl]) {
+      if (!ctrl.disabled && ctrl.value !== "") ctrl.value = convertStr(ctrl.value);
+      if (ctrl.dataset.prevValue !== undefined && ctrl.dataset.prevValue !== "") {
+        ctrl.dataset.prevValue = convertStr(ctrl.dataset.prevValue);
+      }
+    }
+    prevUnit = nextUnit;
+  });
   return el(
     "div",
     { class: "field-grid" },
-    field(
-      t("月任务数"),
-      input("tasks", "number", v.tasks ?? -1, {
-        min: -1,
-        max: Number.MAX_SAFE_INTEGER,
-        step: 1,
-        required: true,
-      }),
-      t("-1 不限，0 无额度"),
-    ),
-    field(
-      t("月下载额度"),
-      input("download_val", "number", toUnit(v.download_bytes), {
-        min: -1,
-        step: "any",
-        required: true,
-      }),
-      t("-1 不限"),
-    ),
-    field(
-      t("月上传额度"),
-      input("upload_val", "number", toUnit(v.upload_bytes), {
-        min: -1,
-        step: "any",
-        required: true,
-      }),
-      t("-1 不限"),
-    ),
+    tasksField.node,
+    dlField.node,
+    ulField.node,
     field(t("流量单位"), unitSelect),
   );
 };
@@ -974,6 +1126,43 @@ const focusables = (root) =>
       'button, a[href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])',
     ),
   ].filter((n) => !n.disabled && n.getClientRects().length);
+let modalSeq = 0;
+function syncModalOverlayState() {
+  const open = Boolean(document.querySelector(".modal-backdrop"));
+  document.documentElement.classList.toggle("modal-open", open);
+  window.dispatchEvent(new Event("tide-overlay-change"));
+}
+function isTopModal(backdrop) {
+  const all = document.querySelectorAll(".modal-backdrop");
+  return all.length > 0 && all[all.length - 1] === backdrop;
+}
+function trapTab(e, dialog) {
+  const items = focusables(dialog);
+  if (!items.length) return;
+  const first = items[0],
+    last = items[items.length - 1];
+  const inside = dialog.contains(document.activeElement);
+  if (e.shiftKey && (!inside || document.activeElement === first)) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && (!inside || document.activeElement === last)) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+function restoreModalFocus(prevFocus) {
+  if (!prevFocus?.isConnected || typeof prevFocus.focus !== "function") return;
+  prevFocus.focus();
+  if (document.activeElement !== prevFocus)
+    setTimeout(() => {
+      if (
+        prevFocus.isConnected &&
+        !document.querySelector(".modal-backdrop") &&
+        [document.body, document.documentElement, null].includes(document.activeElement)
+      )
+        prevFocus.focus();
+    }, 0);
+}
 export function confirmDialog({
   title,
   message,
@@ -987,52 +1176,28 @@ export function confirmDialog({
       active && active !== document.body && active !== document.documentElement
         ? active
         : lastTrigger;
+    const titleId = "modal-title-" + ++modalSeq;
     // Everything behind the dialog becomes inert: no focus, clicks or reading.
     const inerted = [];
     let settled = false;
-    const restoreFocus = () => {
-      if (!prevFocus?.isConnected || typeof prevFocus.focus !== "function") return;
-      prevFocus.focus();
-      // act() re-enables the triggering button right after the dialog
-      // resolves; retry once it can take focus again.
-      if (document.activeElement !== prevFocus)
-        setTimeout(() => {
-          if (
-            prevFocus.isConnected &&
-            !document.querySelector(".modal-backdrop") &&
-            [document.body, document.documentElement, null].includes(document.activeElement)
-          )
-            prevFocus.focus();
-        }, 0);
-    };
     const finish = (ok) => {
       if (settled) return;
       settled = true;
       document.removeEventListener("keydown", onKey, true);
       for (const n of inerted) n.inert = false;
       backdrop.remove();
-      restoreFocus();
+      syncModalOverlayState();
+      restoreModalFocus(prevFocus);
       resolve(ok);
     };
     const onKey = (e) => {
+      if (!isTopModal(backdrop)) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
         finish(false);
       } else if (e.key === "Tab") {
-        // Keep Tab and Shift+Tab cycling inside the dialog.
-        const items = focusables(dialog);
-        if (!items.length) return;
-        const first = items[0],
-          last = items[items.length - 1];
-        const inside = dialog.contains(document.activeElement);
-        if (e.shiftKey && (!inside || document.activeElement === first)) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && (!inside || document.activeElement === last)) {
-          e.preventDefault();
-          first.focus();
-        }
+        trapTab(e, dialog);
       }
     };
     const cancelBtn = el(
@@ -1055,14 +1220,14 @@ export function confirmDialog({
         class: "modal-dialog",
         role: "alertdialog",
         "aria-modal": "true",
-        "aria-labelledby": "modal-title",
+        "aria-labelledby": titleId,
         onclick: (e) => e.stopPropagation(),
       },
       el(
         "div",
         { class: "modal-head" },
         chipIcon(danger ? "alert" : "info", danger ? "bad" : "info"),
-        el("h2", { id: "modal-title" }, title || t("确认操作")),
+        el("h2", { id: titleId }, title || t("确认操作")),
       ),
       message && el("p", { class: "modal-body" }, message),
       el("div", { class: "modal-actions" }, cancelBtn, okBtn),
@@ -1072,15 +1237,208 @@ export function confirmDialog({
       { class: "modal-backdrop", onclick: () => finish(false) },
       dialog,
     );
+    backdrop.__closeModal = () => finish(false);
     for (const n of document.body.children) {
       if (n.inert || n.tagName === "SCRIPT" || n.id === "notice") continue;
       n.inert = true;
       inerted.push(n);
     }
     document.body.append(backdrop);
+    syncModalOverlayState();
     document.addEventListener("keydown", onKey, true);
     (danger ? cancelBtn : okBtn).focus();
   });
+}
+// openModal renders an accessible modal dialog (role="dialog", inert
+// background, focus trap, Esc close, unsaved-change confirmation) for in-place
+// create/edit flows without scrolling away from long lists.
+export function openModal({
+  title = "",
+  subtitle = "",
+  icon: iconName = "",
+  size = "lg",
+  body = null,
+  footer = null,
+  guardDirty = true,
+  isDirty = null,
+  onClose = null,
+  closeOnBackdrop = true,
+  initialFocus = null,
+} = {}) {
+  const active = document.activeElement;
+  const prevFocus =
+    active && active !== document.body && active !== document.documentElement
+      ? active
+      : lastTrigger;
+  const seq = ++modalSeq;
+  const titleId = "modal-title-" + seq;
+  const descId = subtitle ? "modal-desc-" + seq : null;
+  const inerted = [];
+  let closed = false;
+  let closing = false;
+
+  const titleEl = el("h2", { id: titleId }, title);
+  const closeBtn = el(
+    "button",
+    {
+      type: "button",
+      class: "icon-button modal-close",
+      "aria-label": t("关闭窗口"),
+      onclick: () => requestClose("close"),
+    },
+    icon("close"),
+  );
+  const bodyEl = el("div", { class: "modal-edit-body" });
+  const footerEl = el("div", { class: "modal-edit-footer", hidden: true });
+  const sizeClass = ["sm", "md", "lg", "xl"].includes(size) ? " modal-size-" + size : " modal-size-lg";
+  const dialog = el(
+    "div",
+    {
+      class: "modal-dialog modal-edit" + sizeClass,
+      role: "dialog",
+      "aria-modal": "true",
+      "aria-labelledby": titleId,
+      "aria-describedby": descId,
+      tabindex: "-1",
+      onclick: (e) => e.stopPropagation(),
+    },
+    el(
+      "div",
+      { class: "modal-edit-head" },
+      el(
+        "div",
+        { class: "modal-edit-title" },
+        iconName && chipIcon(iconName),
+        el(
+          "div",
+          {},
+          titleEl,
+          subtitle && el("p", { id: descId, class: "muted" }, subtitle),
+        ),
+      ),
+      closeBtn,
+    ),
+    bodyEl,
+    footerEl,
+  );
+  const backdrop = el(
+    "div",
+    {
+      class: "modal-backdrop",
+      onclick: () => {
+        if (closeOnBackdrop) requestClose("backdrop");
+      },
+    },
+    dialog,
+  );
+
+  const finishClose = (reason = "close") => {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener("keydown", onKey, true);
+    clearUnsaved(dialog);
+    for (const n of inerted) n.inert = false;
+    backdrop.remove();
+    syncModalOverlayState();
+    restoreModalFocus(prevFocus);
+    onClose?.(reason);
+  };
+
+  const hasUnsaved = () =>
+    guardDirty !== false &&
+    (unsavedForms(dialog).length > 0 || Boolean(typeof isDirty === "function" && isDirty()));
+
+  async function requestClose(reason = "close") {
+    if (closed || closing) return false;
+    if (hasUnsaved()) {
+      closing = true;
+      let discard = false;
+      try {
+        discard = await confirmDialog({
+          title: t("有未保存的修改"),
+          message: t("关闭后，当前弹窗内尚未保存的内容将会丢失。"),
+          confirmText: t("放弃修改"),
+          cancelText: t("继续编辑"),
+          danger: true,
+        });
+      } finally {
+        closing = false;
+      }
+      if (!discard || closed) return false;
+    }
+    finishClose(reason);
+    return true;
+  }
+
+  function close(force = false) {
+    if (force) {
+      finishClose("programmatic");
+      return Promise.resolve(true);
+    }
+    return requestClose("programmatic");
+  }
+
+  const onKey = (e) => {
+    if (!isTopModal(backdrop)) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      requestClose("escape");
+    } else if (e.key === "Tab") {
+      trapTab(e, dialog);
+    }
+  };
+
+  const handle = {
+    backdrop,
+    dialog,
+    bodyEl,
+    footerEl,
+    close,
+    requestClose,
+    setTitle(nextTitle) {
+      titleEl.textContent = String(nextTitle || "");
+    },
+    isClosed: () => closed,
+  };
+
+  const renderSlot = (slot) => (typeof slot === "function" ? slot(handle) : slot);
+  const bodyNodes = renderSlot(body);
+  if (Array.isArray(bodyNodes)) bodyEl.append(...bodyNodes.filter(Boolean));
+  else if (bodyNodes) bodyEl.append(bodyNodes);
+
+  const footerNodes = renderSlot(footer);
+  if (Array.isArray(footerNodes) && footerNodes.filter(Boolean).length) {
+    footerEl.append(...footerNodes.filter(Boolean));
+    footerEl.hidden = false;
+  } else if (footerNodes && !Array.isArray(footerNodes)) {
+    footerEl.append(footerNodes);
+    footerEl.hidden = false;
+  }
+
+  backdrop.__closeModal = () => requestClose("back");
+  for (const n of document.body.children) {
+    if (n.inert || n.tagName === "SCRIPT" || n.id === "notice") continue;
+    n.inert = true;
+    inerted.push(n);
+  }
+  document.body.append(backdrop);
+  syncModalOverlayState();
+  document.addEventListener("keydown", onKey, true);
+
+  let focusTarget = null;
+  if (typeof initialFocus === "string") focusTarget = dialog.querySelector(initialFocus);
+  else if (initialFocus instanceof Element) focusTarget = initialFocus;
+  if (!focusTarget) {
+    focusTarget =
+      bodyEl.querySelector(
+        'input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled])',
+      ) ||
+      focusables(bodyEl)[0] ||
+      dialog;
+  }
+  focusTarget.focus({ preventScroll: true });
+  return handle;
 }
 export async function api(path, { method = "GET", body, signal } = {}) {
   const headers = { Accept: "application/json", "Accept-Language": locale };

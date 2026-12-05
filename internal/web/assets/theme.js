@@ -34,6 +34,7 @@
     "--brand-soft",
     "--brand-line",
     "--brand-ink",
+    "--brand-on",
     "--ring",
   ];
   window.__applyTelegramTheme = function (useNative) {
@@ -85,6 +86,7 @@
       root.style.setProperty("--brand-soft", "color-mix(in srgb, " + brand + " 12%, transparent)");
       root.style.setProperty("--brand-line", "color-mix(in srgb, " + brand + " 36%, transparent)");
       root.style.setProperty("--brand-ink", accentText || brand);
+      root.style.setProperty("--brand-on", btnText);
       root.style.setProperty("--ring", "color-mix(in srgb, " + brand + " 26%, transparent)");
     }
     return {
@@ -96,7 +98,12 @@
     };
   };
 
-  if (tg && !store.theme) window.__applyTelegramTheme(true);
+  var applied = tg && !store.theme ? window.__applyTelegramTheme(true) : null;
+  var meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) {
+    meta.content =
+      (applied && applied.bg) || (dark ? "#0a1017" : "#f6f9fb");
+  }
 
   var user = tg && tg.initDataUnsafe && tg.initDataUnsafe.user,
     wanted =

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#f6f8fb">
+<meta name="theme-color" content="#f6f9fb">
 <meta name="color-scheme" content="light dark">
 <title>汐音 · Shione</title>
 <link rel="icon" href="/assets/favicon.ico"><link rel="apple-touch-icon" href="/assets/touch-icon.png">
@@ -23,7 +23,7 @@
     <div class="actions"><button type="button" class="ghost btn-sm lang-toggle">EN</button><button type="button" class="icon-button theme-toggle"></button></div>
    </div>
    <div class="login-intro">
-    <h2 data-i18n="登录汐音">登录汐音</h2>
+    <h1 data-i18n="登录汐音">登录汐音</h1>
     <p class="muted" data-i18n="输入管理员或成员账号，进入节点测试工作台。">输入管理员或成员账号，进入节点测试工作台。</p>
    </div>
    <p id="login-hint" class="login-hint" role="status"></p>
@@ -51,6 +51,7 @@
  </div>
 </div>
 <p id="initial" role="status" data-i18n="正在打开汐音工作台…">正在打开汐音工作台…</p>
-<div id="notice" role="alert" hidden></div>
+<div id="notice" class="toast-stack" aria-live="polite" aria-relevant="additions" hidden></div>
+<div id="route-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 <noscript>请启用 JavaScript 以使用工作台。Please enable JavaScript.</noscript>
 </body></html>
