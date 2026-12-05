@@ -176,13 +176,14 @@ func TestHomeAndTaskListNavigateInPlace(t *testing.T) {
 	e := newBotEnv(t, false)
 	e.send(200, "/items latency.tcp")
 	e.send(200, nativeYAML)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 立即开测")
 	home := e.send(200, "/start")
-	if !strings.HasPrefix(home, "<b>🌊 汐音工作台</b>") || !strings.Contains(home, "发送订阅链接、节点链接或配置文件立即开始测试。") {
+	if !strings.HasPrefix(home, "<b>🌊 汐音工作台</b>") || !strings.Contains(home, "直接发送订阅链接、节点或配置文件即可开测。") {
 		t.Fatalf("home = %q", home)
 	}
 	card := e.api.cardAt(t, 200, 0)
 	sent := e.api.count()
-	e.click(t, 200, card, "📋 我的任务")
+	e.click(t, 200, card, "📋 任务与报告")
 	list := e.api.cardAt(t, 200, 0)
 	if list.ID != card.ID || !strings.HasPrefix(list.Text, "<b>📋 我的任务 · 共 1 个</b>") {
 		t.Fatalf("task list = %+v", list)

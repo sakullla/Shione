@@ -53,6 +53,7 @@ type Bot struct {
 	updates          sync.Mutex
 	activeDeliveries sync.Map
 	langs            sync.Map // Telegram user ID -> lang
+	langPrefs        sync.Map // Telegram user ID -> explicit pref ("", "zh", "en")
 	deliverySlots    chan struct{}
 	deliveryMu       sync.Mutex
 	db               *sql.DB
@@ -108,6 +109,10 @@ type session struct {
 	// the current backend picker flow so "完成" only updates LastBackends when
 	// backends were actually changed.
 	BackendsModified bool
+	// ConfirmMode is true when the current draft originated from raw private DM
+	// input (subscription/share links/YAML/file) and should render the streamlined
+	// 1-card confirmation rather than the legacy /preview card.
+	ConfirmMode bool
 	// previewed tracks the input and filter the current Offered snapshot was
 	// computed for, so a stale selection is refreshed before it is shown or
 	// submitted.
@@ -239,7 +244,7 @@ func (b *Bot) HandleUpdate(ctx context.Context, update Update) error {
 	}
 	if q := update.CallbackQuery; q != nil {
 		if q.From != nil && !q.From.IsBot {
-			b.rememberLang(ctx, q.From.ID, langFor(q.From.LanguageCode))
+			b.resolveUserLang(ctx, q.From.ID, q.From.LanguageCode)
 		}
 		return b.action(ctx, q)
 	}
@@ -247,7 +252,7 @@ func (b *Bot) HandleUpdate(ctx context.Context, update Update) error {
 	if msg == nil || msg.From == nil || msg.From.IsBot || msg.Chat.ID == 0 {
 		return nil
 	}
-	b.rememberLang(ctx, msg.From.ID, langFor(msg.From.LanguageCode))
+	b.resolveUserLang(ctx, msg.From.ID, msg.From.LanguageCode)
 	if msg.Chat.Type == "group" || msg.Chat.Type == "supergroup" || msg.Chat.ID < 0 {
 		return b.groupMessage(ctx, msg)
 	}
@@ -300,6 +305,7 @@ func (b *Bot) handleInput(ctx context.Context, sess *session, text string) error
 		return b.reply(ctx, sess.ChatID, "📭 输入为空")
 	}
 	b.resetChoice(sess)
+	sess.ConfirmMode = false
 	sess.Input = &req
 	sess.DraftID = ""
 	sess.Revision = 0
@@ -331,6 +337,7 @@ func (b *Bot) handleDocument(ctx context.Context, sess *session, doc *Document) 
 	}
 	req := control.InputRequest{Kind: model.InputAuto, Value: string(data), FileName: doc.FileName}
 	b.resetChoice(sess)
+	sess.ConfirmMode = false
 	sess.Input = &req
 	sess.DraftID = ""
 	sess.Revision = 0
@@ -482,6 +489,12 @@ func (b *Bot) handleCommand(ctx context.Context, sess *session, text string) err
 	switch cmd {
 	case "start", "new":
 		return b.home(ctx, sess)
+	case "settings":
+		if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
+			return err
+		}
+		b.hydratePersonalPrefs(ctx, sess)
+		return b.settingsCard(ctx, sess)
 	case "config":
 		if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
 			return err
@@ -512,6 +525,7 @@ func (b *Bot) handleCommand(ctx context.Context, sess *session, text string) err
 		sess.Input, sess.TaskID = nil, ""
 		sess.DraftID = ""
 		sess.Revision = 0
+		sess.ConfirmMode = false
 		sess.LastPreview = control.Preview{}
 		sess.Filter, sess.Backends, sess.Params, sess.PerNodeLimit = model.Filter{}, nil, control.Params{}, nil
 		b.resetChoice(sess)

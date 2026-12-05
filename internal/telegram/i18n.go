@@ -47,10 +47,80 @@ func listJoin(l lang, names []string) string {
 	return strings.Join(names, "、")
 }
 
+// userLangPref returns the user's explicit language override ("zh", "en") or
+// "" when following the Telegram client language_code automatically.
+func (b *Bot) userLangPref(ctx context.Context, tg int64) string {
+	if tg <= 0 {
+		return ""
+	}
+	if v, ok := b.langPrefs.Load(tg); ok {
+		return v.(string)
+	}
+	var raw string
+	err := b.db.QueryRowContext(ctx, "SELECT lang FROM tg_lang_pref WHERE tgid=?", tg).Scan(&raw)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			b.langPrefs.Store(tg, "")
+		}
+		return ""
+	}
+	if raw != string(langZH) && raw != string(langEN) {
+		raw = ""
+	}
+	b.langPrefs.Store(tg, raw)
+	return raw
+}
+
+// setUserLangPref saves an explicit language override ("zh", "en") or clears
+// it ("" / "auto") so the bot follows Telegram's language_code again.
+func (b *Bot) setUserLangPref(ctx context.Context, tg int64, pref string) error {
+	if tg <= 0 {
+		return nil
+	}
+	switch strings.ToLower(strings.TrimSpace(pref)) {
+	case string(langZH):
+		pref = string(langZH)
+	case string(langEN):
+		pref = string(langEN)
+	default:
+		pref = ""
+	}
+	if pref == "" {
+		if _, err := b.db.ExecContext(ctx, `DELETE FROM tg_lang_pref WHERE tgid=?`, tg); err != nil {
+			return err
+		}
+		b.langPrefs.Store(tg, "")
+		b.langs.Delete(tg)
+		return nil
+	}
+	if _, err := b.db.ExecContext(ctx, `INSERT INTO tg_lang_pref(tgid,lang) VALUES(?,?) ON CONFLICT(tgid) DO UPDATE SET lang=excluded.lang`, tg, pref); err != nil {
+		return err
+	}
+	b.langPrefs.Store(tg, pref)
+	b.langs.Store(tg, lang(pref))
+	return nil
+}
+
+// resolveUserLang remembers the Telegram client's language_code and returns
+// the effective interface language (honoring any explicit /settings override).
+func (b *Bot) resolveUserLang(ctx context.Context, tg int64, code string) lang {
+	detected := langFor(code)
+	b.rememberLang(ctx, tg, detected)
+	if pref := b.userLangPref(ctx, tg); pref != "" {
+		return lang(pref)
+	}
+	return detected
+}
+
 // rememberLang records the language of the latest update from a user, so
 // background deliveries (progress cards, report captions) speak it too.
 func (b *Bot) rememberLang(ctx context.Context, tg int64, l lang) {
 	if tg <= 0 {
+		return
+	}
+	if pref := b.userLangPref(ctx, tg); pref != "" {
+		_, _ = b.db.ExecContext(ctx, `INSERT INTO tg_lang(tgid,lang) VALUES(?,?) ON CONFLICT(tgid) DO UPDATE SET lang=excluded.lang`, tg, string(l))
+		b.langs.Store(tg, lang(pref))
 		return
 	}
 	if old, ok := b.langs.Load(tg); ok && old.(lang) == l {
@@ -65,6 +135,9 @@ func (b *Bot) rememberLang(ctx context.Context, tg int64, l lang) {
 func (b *Bot) langOf(ctx context.Context, tg int64) lang {
 	if tg <= 0 {
 		return langZH
+	}
+	if pref := b.userLangPref(ctx, tg); pref != "" {
+		return lang(pref)
 	}
 	if l, ok := b.langs.Load(tg); ok {
 		return l.(lang)

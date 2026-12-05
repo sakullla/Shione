@@ -18,10 +18,15 @@ type delivery struct {
 	TG, Chat, Thread, Card         int64
 }
 
-const defaultTelegramAutoPageSize = 25
+// maxTelegramAutoPageSize is the safe upper bound on nodes per auto-merged PNG
+// report so single-image delivery stays well within the renderer's max height
+// budget even when topology sections and failure summaries are present.
+const maxTelegramAutoPageSize = 1000
 
 // reportOptions resolves effective HiDPI 2x, theme, language, sort order,
-// branding, IP masking and smart Telegram pagination for one task result.
+// branding, IP masking and pagination for one task result. When PageSize <= 0
+// (auto mode), all nodes merge into a single PNG by default unless the node
+// count exceeds maxTelegramAutoPageSize.
 func (b *Bot) reportOptions(ctx context.Context, actor string, res control.TaskResult, l lang) (report.Options, int, int, error) {
 	var override model.ReportPreferences
 	if b.cfg.PageSize > 0 {
@@ -33,8 +38,8 @@ func (b *Bot) reportOptions(ctx context.Context, actor string, res control.TaskR
 	}
 	opts.Lang = model.NormalizeReportLang(string(l))
 	pageSize := opts.PageSize
-	if pageSize <= 0 && len(res.NodeOrder) > defaultTelegramAutoPageSize {
-		pageSize = defaultTelegramAutoPageSize
+	if pageSize <= 0 && len(res.NodeOrder) > maxTelegramAutoPageSize {
+		pageSize = maxTelegramAutoPageSize
 	}
 	opts.PageSize = pageSize
 	size := report.EffectivePageSize(pageSize, len(res.NodeOrder))

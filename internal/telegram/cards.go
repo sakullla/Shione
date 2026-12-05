@@ -67,7 +67,7 @@ func (b *Bot) keys(ctx context.Context, s *session, rows [][]choice) (keyboard, 
 			key := nonce()
 			version := s.Version
 			switch item.command {
-			case "status", "pages", "page", "morepages", "pages-all", "live-report", "retest", "stop", "share", "home", "help":
+			case "status", "pages", "page", "morepages", "pages-all", "live-report", "retest", "stop", "share", "home", "help", "settings":
 				version = 0 // Task and top-level navigation actions recheck access cleanly across refreshes/binding.
 			}
 			_, err = tx.ExecContext(ctx, `INSERT INTO tg_actions(id,actor,tgid,chat,thread,slot,version,command,value,expires) VALUES(?,?,?,?,?,?,?,?,?,?)`, key, s.Actor, s.TGID, s.ChatID, s.ThreadID, s.Key, version, item.command, item.value, b.now().Add(24*time.Hour).Unix())
@@ -196,7 +196,7 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	if at && !strings.EqualFold(target, name) || !at && !inviteReply && !testReply && !strings.EqualFold(m.ReplyTo.From.Username, name) {
 		return nil
 	}
-	l := langFor(m.From.LanguageCode)
+	l := b.resolveUserLang(ctx, m.From.ID, m.From.LanguageCode)
 	say := func(text string) error {
 		_, err := b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, text, nil)
 		return err
@@ -398,6 +398,7 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 		actionErr = b.handleTestCommand(ctx, s, m, query, args)
 	case strings.HasPrefix(rawText, "/") && cmd == "preview":
 		s.Pending = ""
+		s.ConfirmMode = false
 		switch {
 		case m.Document != nil:
 			actionErr = b.handleDocument(ctx, s, m.Document)
@@ -415,7 +416,7 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 			}
 		}
 	case m.Document != nil:
-		actionErr = b.handleDirectDocument(ctx, s, m.Document, testLaunch{})
+		actionErr = b.handleConfirmDocument(ctx, s, m.Document)
 	case strings.TrimSpace(rawText) == "":
 		return nil
 	case strings.HasPrefix(rawText, "/"):
@@ -440,10 +441,10 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 		case "style-footer":
 			actionErr = b.handleStyle(ctx, s, "footer "+rawText)
 		default:
-			actionErr = b.handleDirectInput(ctx, s, rawText, testLaunch{})
+			actionErr = b.handleConfirmInput(ctx, s, rawText)
 		}
 	default:
-		actionErr = b.handleDirectInput(ctx, s, rawText, testLaunch{})
+		actionErr = b.handleConfirmInput(ctx, s, rawText)
 	}
 	return errors.Join(actionErr, b.saveSession(ctx, s, true))
 }
@@ -543,7 +544,7 @@ func (b *Bot) chitchatCard(ctx context.Context, s *session) error {
 	}
 	l := s.lang
 	rows := [][]choice{
-		{{"🏠 主页", "home", ""}, {"⚡ 快捷方案", "presets", ""}},
+		{{"🏠 主页", "home", ""}, {"⚙️ 设置与方案", "settings", ""}},
 	}
 	if (s.Input != nil || s.DraftID != "") && s.TaskID == "" {
 		rows[0] = append(rows[0], choice{"📝 继续草稿", "preview", ""})
@@ -576,9 +577,8 @@ func (b *Bot) home(ctx context.Context, s *session) error {
 		}
 	}
 	rows := [][]choice{
-		{{"⚡ 快捷方案", "presets", ""}, {"📋 我的任务", "history", ""}},
-		{{"⚙️ 测试配置", "config", ""}, {"🎨 报告样式", "style", ""}},
-		{{"📚 常用规则", "rules", ""}, {"📊 账号与用量", "usage", ""}},
+		{{"📋 任务与报告", "history", ""}, {"⚙️ 设置与方案", "settings", ""}},
+		{{"📊 用量与账号", "usage", ""}, {"❓ 使用说明", "help", ""}},
 	}
 	if (s.Input != nil || s.DraftID != "") && s.TaskID == "" {
 		rows = append(rows, []choice{{"📝 继续草稿", "preview", ""}})

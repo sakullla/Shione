@@ -630,31 +630,61 @@ var enDict = map[string]string{
 	"用法：/test [#方案] 订阅链接 [包含] [排除]，或回复节点消息发送 /test [#方案] x [包含] [排除]": "Usage: /test [#preset] [subscription link] [include] [exclude], or reply /test [#preset] x [include] [exclude] to a node message",
 
 	helpZH: `<b>❓ Shione · Help</b>
-Send a subscription, node links or a config file to start testing right away.
+Send a subscription link, node links, or config file and tap once to start testing.
 
-<b>⚡ Quick testing</b>
-<code>/test</code> [#preset] subscription [include] [exclude]  one-step test (or reply to a message)
-<code>/test?s=backend&amp;include=HK</code>  pick backend, filter, sort, duration (d), threads (t)
-<code>/preview</code>  preview and adjust before running
-<code>/invite</code>  quick one-time submit
+<b>🧭 Core commands</b>
+<code>/start</code>  Workbench home & quick guide
+<code>/test</code> [#preset] subscription [include] [exclude]  Direct test (supports <code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=</code>)
+<code>/tasks</code>  Recent tasks & reports
+<code>/settings</code>  Presets, report style, params, rules, language & account
+<code>/help</code>  Show this help
 
-<b>⚙️ Config & appearance</b>
-<code>/config</code>  test config hub
-<code>/preset</code>  switch or set default preset
-<code>/items</code> · <code>/backends</code>  test items & backends
-<code>/filter</code> · <code>/params</code>  node filter & run parameters
-<code>/style</code>  report theme, HiDPI & sort
-
-<b>📋 Tasks & account</b>
-<code>/tasks</code> · <code>/report</code>  my tasks & fetch report
-<code>/rules</code> · <code>/usage</code>  saved rules & account usage
-<code>/whoami</code> · <code>/link</code>  view ID & bind web account
-<code>/stop</code> · <code>/cancel</code>  stop task & clear draft
-<code>/start</code>  workbench home
+<b>🔧 Compatible shortcuts</b>
+<code>/preview</code> · <code>/preset</code> · <code>/config</code> · <code>/style</code>  Preview, presets, config & style
+<code>/filter</code> · <code>/params</code> · <code>/rules</code> · <code>/report</code>  Filter, params, rules & report
+<code>/stop</code> · <code>/cancel</code> · <code>/whoami</code> · <code>/link</code> · <code>/invite</code>  Stop, draft, account binding & quick submit
 
 <b>👥 Group usage</b>
 In groups: <code>/test@bot</code> [#preset] to start · reply to a member with <code>/invite</code>`,
 
 	// --- backend execution notices ---
 	"⚠️ 该执行节点版本过旧或不支持订阅 DNS 配置，节点服务器按其自身 DNS 解析。": "⚠️ This backend is outdated or does not support the subscription DNS config; node servers were resolved with its own DNS.",
+
+	// --- streamlined 5-command menu, /settings hub, 1-card confirmation & single-image default ---
+	"主页与指引":  "Home & guide",
+	"任务与报告":  "Tasks & reports",
+	"偏好与设置":  "Preferences",
+	"使用帮助":   "Help",
+	"📋 任务与报告": "📋 Tasks & reports",
+	"⚙️ 设置与方案": "⚙️ Settings & presets",
+	"📊 用量与账号": "📊 Account & usage",
+	"❓ 使用说明":  "❓ Help",
+	"直接发送订阅链接、节点或配置文件即可开测。": "Send a subscription link, node links, or config file to start testing.",
+	"⚙️ 偏好与设置": "⚙️ Settings",
+	"← 偏好与设置": "← Settings",
+	"统一管理默认方案、报告样式、筛选参数、常用规则、语言与账号，修改与网页端实时同步。": "Manage presets, report style, filters, rules, language, and account in one place; changes sync with the web app.",
+	"🌐 界面语言": "🌐 Language",
+	"语言":     "Language",
+	"自动跟随":   "Auto (Telegram)",
+	"简体中文":   "Chinese (Simplified)",
+	"选择 Bot 卡片与生成报告的默认语言。": "Choose the default language for Bot cards and generated reports.",
+	"自动单图":   "Auto single image",
+	"自动（单图）": "Auto (single)",
+	"自动（单图合并）": "Auto (single image)",
+	"默认合并为单张长图直出；也可发送 %s 设定分页（0–500）。": "Merges into a single image by default; or send %s to paginate (0–500).",
+	"发送订阅时默认采用当前方案，也可用 %s 直接开测。": "Raw inputs use the active preset by default; use %s to launch immediately.",
+	"🚀 准备就绪 · %s": "🚀 Ready to test · %s",
+	"🚀 立即开测":      "🚀 Start test",
+	"⚙️ 切换场景 / 筛选": "⚙️ Scenario / Filter",
+	"← 返回确认":       "← Back to confirm",
+	"%s · %d 个节点":  "%s · %d nodes",
+	"%s（%d 项）":     "%s (%d items)",
+	"默认规则 · %s（%d 项）": "Default rule · %s (%d items)",
+	"全量综合（%d 项）":   "Full check (%d items)",
+	"🔴 当前所选后端离线，请切换在线后端": "🔴 Selected backend(s) are offline; please switch to an online backend",
+	"🖥 切换后端":      "🖥 Switch backend",
+	"🔍 筛选节点":      "🔍 Filter nodes",
+	"📚 套用规则":      "📚 Apply rule",
+	"💾 存为规则":      "💾 Save as rule",
+	"调整本次测试的场景方案、执行后端、筛选或参数，完成后返回确认开测。": "Adjust scenario, backends, filters, or parameters for this test, then return to confirm.",
 }

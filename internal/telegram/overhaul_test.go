@@ -18,10 +18,17 @@ func TestPrivateDirectLaunchAndTwoXHiDPIDelivery(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, true, func(c *Config) { c.PollInterval = time.Hour })
 
-	// Sending YAML directly launches in 1 step with a live progress card (no preview detour).
+	// Sending YAML directly returns 1 concise confirmation card; 1 tap starts the test.
 	reply := e.send(200, nativeYAML)
-	if !strings.HasPrefix(reply, "<b>⏳ 排队中 · 0%</b>") {
-		t.Fatalf("direct launch reply = %q", reply)
+	if !strings.Contains(reply, "准备就绪") || !strings.Contains(reply, "4 个节点") {
+		t.Fatalf("confirm card reply = %q", reply)
+	}
+	if len(e.tasks("200")) != 0 {
+		t.Fatal("confirmation card unexpectedly created task before tap")
+	}
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 立即开测")
+	if started := e.api.cardAt(t, 200, 0).Text; !strings.HasPrefix(started, "<b>⏳ 排队中 · 0%</b>") {
+		t.Fatalf("confirmed launch card = %q", started)
 	}
 	jobs := e.tasks("200")
 	if len(jobs) != 1 {
@@ -153,7 +160,7 @@ func TestDirectLaunchRepairCardsAndOneTapFixes(t *testing.T) {
 		if len(e.tasks("200")) != 0 {
 			t.Fatal("offline launch created a task")
 		}
-		findButton(t, e.api.cardAt(t, 200, 0), "切换后端")
+		findButton(t, e.api.cardAt(t, 200, 0), "🖥 切换后端")
 	})
 
 	// 3. Quota exceeded -> concise repair card with recovery buttons, 0 tasks created.
@@ -172,7 +179,7 @@ func TestDirectLaunchRepairCardsAndOneTapFixes(t *testing.T) {
 		if len(e.tasks("200")) != 0 {
 			t.Fatal("quota-blocked launch created a task")
 		}
-		findButton(t, e.api.cardAt(t, 200, 0), "预览微调")
+		findButton(t, e.api.cardAt(t, 200, 0), "⚙️ 切换场景 / 筛选")
 	})
 
 	// 4. Concurrency limit exceeded -> repair card + 1-tap "恢复默认参数并开测".
@@ -241,8 +248,9 @@ func TestPresetAndStyleCommandsSyncWithWebPreferences(t *testing.T) {
 	if err != nil || prefs.DefaultRuleID != rule.ID {
 		t.Fatalf("default rule not saved in prefs: %+v err=%v", prefs, err)
 	}
-	// Next raw YAML automatically launches using the default rule (only JP Node).
+	// Next raw YAML prepares confirmation card using the default rule (only JP Node) and launches on 1 tap.
 	e.send(200, nativeYAML)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 立即开测")
 	jobs := e.tasks("200")
 	if len(jobs) != 1 {
 		t.Fatalf("tasks = %d, want 1", len(jobs))
@@ -274,7 +282,8 @@ func TestPresetAndStyleCommandsSyncWithWebPreferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dr, dg, db, _ := darkImg.At(2, 2).RGBA()
+	// Sample paper background outside the top accent bar.
+	dr, dg, db, _ := darkImg.At(2, 20).RGBA()
 
 	// Web changes theme back to light -> Telegram picks it up immediately.
 	prefs.ReportPrefs.Theme = model.ReportThemeLight
@@ -288,7 +297,7 @@ func TestPresetAndStyleCommandsSyncWithWebPreferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lr, lg, lb, _ := lightImg.At(2, 2).RGBA()
+	lr, lg, lb, _ := lightImg.At(2, 20).RGBA()
 	if (dr+dg+db) >= (lr+lg+lb) {
 		t.Fatalf("dark theme pixel (%d,%d,%d) was not darker than light theme (%d,%d,%d)", dr, dg, db, lr, lg, lb)
 	}
@@ -316,6 +325,7 @@ func TestUpgradedFilterAndParamsCommands(t *testing.T) {
 	}
 
 	e.send(200, nativeYAML)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 立即开测")
 	jobs := e.tasks("200")
 	if len(jobs) != 1 {
 		t.Fatalf("tasks = %d, want 1", len(jobs))
@@ -535,7 +545,7 @@ func TestGroupTopicDirectLaunchRefreshRetestAndSmartPagination(t *testing.T) {
 		t.Fatalf("DM progress card = %q", dmCard.Text)
 	}
 
-	// Smart pagination for large subscriptions (> 25 nodes) when PageSize is 0.
+	// Default PageSize=0 merges 30-node subscription into 1 single PNG report.
 	var largeYAML strings.Builder
 	largeYAML.WriteString("proxies:\n")
 	for i := 1; i <= 30; i++ {
@@ -548,11 +558,11 @@ func TestGroupTopicDirectLaunchRefreshRetestAndSmartPagination(t *testing.T) {
 	beforeLarge := e.api.photoCount()
 	e.bot.drain(ctx)
 	sentPages := e.api.photoCount() - beforeLarge
-	if sentPages != 2 {
-		t.Fatalf("30-node subscription with default PageSize=0 sent %d pages, want 2 (25+5)", sentPages)
+	if sentPages != 1 {
+		t.Fatalf("30-node subscription with default PageSize=0 sent %d pages, want 1 merged report", sentPages)
 	}
-	if !strings.Contains(e.api.photo(beforeLarge).Caption, "第 1/2 页") || !strings.Contains(e.api.photo(beforeLarge+1).Caption, "第 2/2 页") {
-		t.Fatalf("smart pagination captions = %q / %q", e.api.photo(beforeLarge).Caption, e.api.photo(beforeLarge+1).Caption)
+	if strings.Contains(e.api.photo(beforeLarge).Caption, "第 1/") || !strings.Contains(e.api.photo(beforeLarge).Caption, "30 个节点") {
+		t.Fatalf("single-image caption = %q", e.api.photo(beforeLarge).Caption)
 	}
 }
 
@@ -968,8 +978,8 @@ func TestPostDirectLaunchHydratesWebPreferencesWithoutFresh(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Complete a normal 1-step direct launch (leaves sess.Input != nil && sess.TaskID != "").
-	reply := e.send(200, nativeYAML)
+	// Complete a normal /test direct launch (leaves sess.Input != nil && sess.TaskID != "").
+	reply := e.send(200, "/test "+nativeYAML)
 	if !strings.HasPrefix(reply, "<b>⏳ 排队中") {
 		t.Fatalf("direct launch reply = %q", reply)
 	}
@@ -1098,9 +1108,9 @@ func TestOneOffRuleDirectLaunchDoesNotPollutePersonalPrefsOnPartialUpdate(t *tes
 func TestPostSubmitPreviewLifecycleAndNoCodeConflict(t *testing.T) {
 	e := newBotEnv(t, false)
 
-	// Part A: Direct launch -> /start has no "继续草稿" -> /preview (no args)
+	// Part A: Direct /test launch -> /start has no "继续草稿" -> /preview (no args)
 	// creates a live editable draft whose 检测项/后端/更多/筛选节点 all stay in preview.
-	if reply := e.send(200, nativeYAML); !strings.HasPrefix(reply, "<b>⏳ 排队中") {
+	if reply := e.send(200, "/test "+nativeYAML); !strings.HasPrefix(reply, "<b>⏳ 排队中") {
 		t.Fatalf("direct launch reply = %q", reply)
 	}
 	e.send(200, "/start")

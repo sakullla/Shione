@@ -28,7 +28,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	if q.From == nil || q.From.IsBot || q.Message == nil {
 		return nil
 	}
-	l := langFor(q.From.LanguageCode)
+	l := b.resolveUserLang(ctx, q.From.ID, q.From.LanguageCode)
 	toast := func(text string) error { return b.answer(ctx, q.ID, tr(l, text)) }
 	var a actionRecord
 	err := b.db.QueryRowContext(ctx, `SELECT actor,tgid,chat,thread,slot,version,command,value FROM tg_actions WHERE id=? AND expires>?`, q.Data, b.now().Unix()).Scan(&a.Actor, &a.TGID, &a.Chat, &a.Thread, &a.Key, &a.Version, &a.Command, &a.Value)
@@ -103,15 +103,26 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		if ok, rErr := b.requireUser(ctx, s); !ok || rErr != nil {
 			err = rErr
 		} else {
-			err = b.card(ctx, s, hb(tr(l, "🚀 新测试"))+"\n"+tr(l, "发送订阅链接、节点链接或配置文件立即开始测试。"),
-				[]choice{{"⚡ 快捷方案", "presets", ""}, {"⚙️ 测试配置", "config", ""}},
-				[]choice{{"🏠 主页", "home", ""}},
+			err = b.card(ctx, s, hb(tr(l, "🚀 新测试"))+"\n"+tr(l, "直接发送订阅链接、节点或配置文件即可开测。"),
+				[]choice{{"⚙️ 设置与方案", "settings", ""}, {"🏠 主页", "home", ""}},
 			)
 		}
 	case "home":
 		err = b.home(ctx, s)
 	case "help":
 		err = b.helpCard(ctx, s)
+	case "settings":
+		s.ItemsModified = false
+		s.BackendsModified = false
+		b.hydratePersonalPrefs(ctx, s)
+		err = b.settingsCard(ctx, s)
+	case "settings-lang":
+		err = b.settingsLangCard(ctx, s)
+	case "settings-set-lang":
+		if err = b.setUserLangPref(ctx, s.TGID, a.Value); err == nil {
+			s.lang = b.resolveUserLang(ctx, q.From.ID, q.From.LanguageCode)
+			err = b.settingsLangCard(ctx, s)
+		}
 	case "config":
 		s.ItemsModified = false
 		s.BackendsModified = false
@@ -855,6 +866,9 @@ func sameParams(a, b control.Params) bool {
 // the message carrying the preview is recorded for the launch so a later
 // confirmation turns that same message into the progress card.
 func (b *Bot) previewCard(ctx context.Context, s *session, p control.Preview, prefix string) error {
+	if s.ConfirmMode {
+		return b.confirmReadyCard(ctx, s, p, prefix)
+	}
 	text := prefix + formatPreview(s.lang, p)
 	zeroValid := p.Filtered == 0 && p.Valid == 0 && (s.Input != nil || len(p.BackendItems) == 0)
 	var rows [][]choice
@@ -896,31 +910,141 @@ func (b *Bot) previewCard(ctx context.Context, s *session, p control.Preview, pr
 	return err
 }
 
+func allBackendsOffline(backends []control.BackendView) bool {
+	if len(backends) == 0 {
+		return false
+	}
+	for _, bv := range backends {
+		if bv.State != model.BackendOffline {
+			return false
+		}
+	}
+	return true
+}
+
+func previewQuotaStatus(p control.Preview) (blocked, tasksExhausted bool) {
+	check := func(rem, est control.GroupLimits) {
+		if rem.Tasks >= 0 && est.Tasks > rem.Tasks {
+			blocked = true
+			tasksExhausted = true
+		}
+		if (rem.DownloadBytes >= 0 && est.DownloadBytes > rem.DownloadBytes) ||
+			(rem.UploadBytes >= 0 && est.UploadBytes > rem.UploadBytes) {
+			blocked = true
+		}
+	}
+	check(p.Usage.Remaining, p.Estimate)
+	for _, bq := range p.Usage.Backends {
+		if len(p.SelectedBackends) > 0 && !slices.Contains(p.SelectedBackends, bq.ID) {
+			continue
+		}
+		check(bq.Remaining, p.Estimate)
+	}
+	return blocked, tasksExhausted
+}
+
+func hasEnabledOffered(offered []model.TestItem) bool {
+	for _, it := range offered {
+		if it.Enabled {
+			return true
+		}
+	}
+	return false
+}
+
+// confirmReadyCard renders 1 concise confirmation card for raw private DM input,
+// surfacing 2 primary actions ("🚀 立即开测" and "⚙️ 切换场景 / 筛选") or 1-tap repair
+// controls when a fixable blocker prevents launch.
+func (b *Bot) confirmReadyCard(ctx context.Context, s *session, p control.Preview, prefix string) error {
+	cat, catErr := b.ctrl.Catalog(ctx, s.Actor, s.GroupID, s.Backends)
+	allOffline := allBackendsOffline(p.Backends)
+	quotaBlocked, tasksExhausted := previewQuotaStatus(p)
+	text := prefix + formatConfirmCard(s.lang, p, cat, catErr == nil, allOffline, quotaBlocked)
+	zeroValid := p.Filtered == 0 && p.Valid == 0 && (s.Input != nil || len(p.BackendItems) == 0)
+	var rows [][]choice
+	if !zeroValid {
+		switch {
+		case p.Filtered > 0 && len(p.Selection.Selected) > 0 && len(p.Unavailable) == 0 && len(p.Restrictions) == 0 && !allOffline && !quotaBlocked:
+			rows = append(rows, []choice{{"🚀 立即开测", "confirm", draftVersion(p.DraftID, p.Revision)}})
+		case s.Input != nil && p.Valid > 0 && p.Filtered == 0 && !p.Filter.Empty():
+			rows = append(rows, []choice{{"清除筛选", "filter-clear", ""}})
+		case allOffline:
+			rows = append(rows, []choice{{"🖥 切换后端", "backends", ""}})
+		case len(p.Unavailable) > 0:
+			if len(p.Selection.Selected) > 0 || hasEnabledOffered(s.Offered) {
+				rows = append(rows, []choice{{"剔除不可用项并开测", "fix-drop-unavailable", ""}})
+			} else {
+				rows = append(rows, []choice{{"🖥 切换后端", "backends", ""}})
+			}
+		case len(p.Restrictions) > 0 || quotaBlocked:
+			if !tasksExhausted && len(lightItems(s)) > 0 && (len(p.Restrictions) > 0 || p.Estimate.DownloadBytes > 0 || p.Estimate.UploadBytes > 0) {
+				rows = append(rows, []choice{{"轻量检查并开测", "light-run", ""}})
+			}
+		case len(p.Selection.Selected) == 0:
+			rows = append(rows, []choice{{"🧪 检测项目", "items", ""}})
+		}
+		if s.Input != nil {
+			rows = append(rows, []choice{{"⚙️ 切换场景 / 筛选", "more", ""}})
+		}
+	}
+	keys, err := b.keys(ctx, s, rows)
+	if err != nil {
+		return err
+	}
+	msg, err := b.show(ctx, s, text, keys)
+	if err == nil && s.Launch != "" && !zeroValid {
+		_, err = b.db.ExecContext(ctx, `INSERT INTO tg_preview_cards(launch,chat,card) VALUES(?,?,?) ON CONFLICT(launch) DO UPDATE SET chat=excluded.chat,card=excluded.card`, s.Launch, s.ChatID, msg)
+		if err == nil {
+			_, err = b.db.ExecContext(ctx, `DELETE FROM tg_preview_cards WHERE chat=? AND card=? AND launch<>?`, s.ChatID, msg, s.Launch)
+		}
+	}
+	return err
+}
+
 // moreCard replaces the preview card in place with secondary draft actions.
 func (b *Bot) moreCard(ctx context.Context, s *session) error {
 	l := s.lang
 	p := s.LastPreview
-	lines := []string{hb(tr(l, "更多设置"))}
+	title := tr(l, "更多设置")
+	if s.ConfirmMode {
+		title = tr(l, "⚙️ 切换场景 / 筛选")
+	}
+	lines := []string{hb(title)}
 	if f := filterSummary(l, s.Filter); f != "" {
 		lines = append(lines, fact(l, "筛选", f))
 	} else {
 		lines = append(lines, fact(l, "筛选", tr(l, "无")))
 	}
-	lines = append(lines, tr(l, "选择轻量检查、筛选节点、参数、规则或后端能力。"))
-	rows := [][]choice{
-		{{"轻量检查", "light", ""}, {"筛选节点", "draft-options", ""}},
-		{{"执行参数", "params", ""}, {"报告样式", "style", ""}},
-		{{"套用规则", "rules", ""}, {"存为规则", "save", ""}},
-		{{"快捷方案", "presets", ""}},
+	var rows [][]choice
+	if s.ConfirmMode {
+		lines = append(lines, tr(l, "调整本次测试的场景方案、执行后端、筛选或参数，完成后返回确认开测。"))
+		rows = [][]choice{
+			{{"⚡ 快捷方案", "presets", ""}, {"🔍 筛选节点", "draft-options", ""}},
+			{{"🧪 检测项目", "items", ""}, {"🖥 执行后端", "backends", ""}},
+			{{"⏱ 执行参数", "params", ""}, {"🎨 报告样式", "style", ""}},
+			{{"📚 套用规则", "rules", ""}, {"💾 存为规则", "save", ""}},
+		}
+		if len(p.BackendItems) > 0 {
+			rows = append(rows, []choice{{"轻量检查", "light", ""}, {"后端能力", "capabilities", "0/0"}})
+		}
+		rows = append(rows, []choice{{"← 返回确认", "current-preview", ""}})
+	} else {
+		lines = append(lines, tr(l, "选择轻量检查、筛选节点、参数、规则或后端能力。"))
+		rows = [][]choice{
+			{{"轻量检查", "light", ""}, {"筛选节点", "draft-options", ""}},
+			{{"执行参数", "params", ""}, {"报告样式", "style", ""}},
+			{{"套用规则", "rules", ""}, {"存为规则", "save", ""}},
+			{{"快捷方案", "presets", ""}},
+		}
+		var extra []choice
+		if len(p.BackendItems) > 0 {
+			extra = append(extra, choice{"后端能力", "capabilities", "0/0"})
+		}
+		if len(extra) > 0 {
+			rows[len(rows)-1] = append(rows[len(rows)-1], extra...)
+		}
+		rows = append(rows, []choice{{"返回预览", "current-preview", ""}})
 	}
-	var extra []choice
-	if len(p.BackendItems) > 0 {
-		extra = append(extra, choice{"后端能力", "capabilities", "0/0"})
-	}
-	if len(extra) > 0 {
-		rows[len(rows)-1] = append(rows[len(rows)-1], extra...)
-	}
-	rows = append(rows, []choice{{"返回预览", "current-preview", ""}})
 	keys, err := b.keys(ctx, s, rows)
 	if err != nil {
 		return err
@@ -1232,11 +1356,63 @@ func (b *Bot) configCard(ctx context.Context, s *session) error {
 		{{"🔍 节点筛选", "draft-options", ""}, {"⏱ 执行参数", "params", ""}},
 	}
 	if hasActiveDraft(s) {
-		rows = append(rows, []choice{{"返回预览", "current-preview", ""}, {"🏠 主页", "home", ""}})
+		backLabel := "返回预览"
+		if s.ConfirmMode {
+			backLabel = "← 返回确认"
+		}
+		rows = append(rows, []choice{{backLabel, "current-preview", ""}, {"🏠 主页", "home", ""}})
 	} else {
-		rows = append(rows, []choice{{"⚡ 快捷方案", "presets", ""}, {"🏠 主页", "home", ""}})
+		rows = append(rows, []choice{{"⚡ 快捷方案", "presets", ""}, {"⚙️ 偏好与设置", "settings", ""}})
+		rows = append(rows, []choice{{"🏠 主页", "home", ""}})
 	}
 	text := formatConfigHub(l, itemsSummary, backendsSummary, filter, params, s.PerNodeLimit, speed.Combined)
+	return b.card(ctx, s, text, rows...)
+}
+
+func (b *Bot) settingsCard(ctx context.Context, s *session) error {
+	l := s.lang
+	cat, err := b.ctrl.Catalog(ctx, s.Actor, s.GroupID, catalogBackends(s))
+	if err != nil {
+		return b.replySessionControlError(ctx, s, err)
+	}
+	eff := effectiveReportPrefs(cat.Preferences.ReportPrefs, cat.ReportDefaults)
+	effBackends := filterKnownBackends(cat.Preferences.LastBackends, cat.Backends)
+	if len(effBackends) == 0 {
+		effBackends = cat.DefaultBackends
+	}
+	langPref := b.userLangPref(ctx, s.TGID)
+	text := formatSettingsHub(l, cat, eff, effBackends, langPref)
+	rows := [][]choice{
+		{{"⚡ 快捷方案", "presets", ""}, {"🎨 报告样式", "style", ""}},
+		{{"⚙️ 测试配置", "config", ""}, {"⏱ 执行参数", "params", ""}},
+		{{"📚 常用规则", "rules", ""}, {"🌐 界面语言", "settings-lang", ""}},
+		{{"📊 账号与用量", "usage", ""}, {"🏠 主页", "home", ""}},
+	}
+	return b.card(ctx, s, text, rows...)
+}
+
+func (b *Bot) settingsLangCard(ctx context.Context, s *session) error {
+	l := s.lang
+	pref := b.userLangPref(ctx, s.TGID)
+	mark := func(active bool, label string) string {
+		if active {
+			return "✓ " + label
+		}
+		return "○ " + label
+	}
+	rows := [][]choice{
+		{
+			{mark(pref == "", tr(l, "自动跟随")), "settings-set-lang", "auto"},
+		},
+		{
+			{mark(pref == string(langZH), tr(l, "简体中文")), "settings-set-lang", string(langZH)},
+			{mark(pref == string(langEN), "English"), "settings-set-lang", string(langEN)},
+		},
+		{{"← 偏好与设置", "settings", ""}, {"🏠 主页", "home", ""}},
+	}
+	text := hb(tr(l, "🌐 界面语言")) + "\n" +
+		fact(l, "当前", langPrefLabel(l, pref)) + "\n" +
+		tr(l, "选择 Bot 卡片与生成报告的默认语言。")
 	return b.card(ctx, s, text, rows...)
 }
 
@@ -1337,7 +1513,11 @@ func (b *Bot) paramsCard(ctx context.Context, s *session) error {
 		{{"并发", "params-conc", ""}, {"超时", "params-timeout", ""}, {"单节点流量", "params-limit", ""}},
 	}
 	if hasActiveDraft(s) {
-		rows = append(rows, []choice{{"重置默认", "params-reset", ""}, {"返回预览", "current-preview", ""}})
+		backLabel := "返回预览"
+		if s.ConfirmMode {
+			backLabel = "← 返回确认"
+		}
+		rows = append(rows, []choice{{"重置默认", "params-reset", ""}, {backLabel, "current-preview", ""}})
 	} else {
 		rows = append(rows,
 			[]choice{{"重置默认", "params-reset", ""}},
@@ -1501,9 +1681,13 @@ func (b *Bot) rulesCard(ctx context.Context, s *session, offset int) error {
 		text += "\n" + tr(s.lang, "点击规则可查看详情、设为默认或删除。")
 	}
 	if hasActiveDraft(s) {
-		rows = append(rows, []choice{{"返回预览", "current-preview", ""}})
+		backLabel := "返回预览"
+		if s.ConfirmMode {
+			backLabel = "← 返回确认"
+		}
+		rows = append(rows, []choice{{backLabel, "current-preview", ""}})
 	} else {
-		rows = append(rows, []choice{{"🏠 主页", "home", ""}})
+		rows = append(rows, []choice{{"⚙️ 偏好与设置", "settings", ""}, {"🏠 主页", "home", ""}})
 	}
 	return b.card(ctx, s, text, rows...)
 }
@@ -1658,6 +1842,7 @@ func (b *Bot) bindPrivateProgressCard(ctx context.Context, s *session, status mo
 	return err
 }
 func (b *Bot) acceptPreview(ctx context.Context, s *session, p control.Preview) error {
+	s.ConfirmMode = false
 	s.restorePreview(p)
 	return b.previewCard(ctx, s, p, "")
 }
@@ -1914,6 +2099,10 @@ func (b *Bot) capabilitiesCard(ctx context.Context, s *session, index, page int)
 	if len(pages) != 0 {
 		rows = append(rows, pages)
 	}
-	rows = append(rows, []choice{{"返回预览", "current-preview", ""}})
+	backLabel := "返回预览"
+	if s.ConfirmMode {
+		backLabel = "← 返回确认"
+	}
+	rows = append(rows, []choice{{backLabel, "current-preview", ""}})
 	return b.card(ctx, s, strings.Join(lines, "\n"), rows...)
 }

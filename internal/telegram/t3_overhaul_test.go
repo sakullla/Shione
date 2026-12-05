@@ -40,7 +40,8 @@ func TestHTMLParseModeAndStrictEscaping(t *testing.T) {
 	}
 
 	// Edit preserves parse_mode=HTML.
-	e.click(t, 200, home, "⚙️ 测试配置")
+	e.click(t, 200, home, "⚙️ 设置与方案")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚙️ 测试配置")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "🖥 执行后端")
 	backends := e.api.cardAt(t, 200, 0)
 	if backends.ParseMode != "HTML" {
@@ -140,8 +141,9 @@ func TestInteractiveParamsCardAndDurationPresets(t *testing.T) {
 		t.Fatalf("reset params card = %q", card.Text)
 	}
 
-	// Linked from Home (via 测试配置 hub), Preview, and More.
+	// Linked from Home (via 设置与方案 -> 测试配置 hub), Preview, and More.
 	e.send(200, "/start")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚙️ 设置与方案")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚙️ 测试配置")
 	findButton(t, e.api.cardAt(t, 200, 0), "⏱ 执行参数")
 	e.send(200, "/preview "+nativeYAML)
@@ -210,10 +212,10 @@ func TestHomeShortcutsUsageFreshRulesAndPresetPagination(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false, func(c *Config) { c.MiniAppName = "workbench" })
 
-	// Home has structured 3-row hierarchy + Mini App shortcut.
+	// Home has streamlined 2-row 4-button grid + Mini App shortcut.
 	e.send(200, "/start")
 	home := e.api.cardAt(t, 200, 0)
-	for _, label := range []string{"⚡ 快捷方案", "📋 我的任务", "⚙️ 测试配置", "🎨 报告样式", "📚 常用规则", "📊 账号与用量", "🌐 打开 Web 工作台"} {
+	for _, label := range []string{"📋 任务与报告", "⚙️ 设置与方案", "📊 用量与账号", "❓ 使用说明", "🌐 打开 Web 工作台"} {
 		findButton(t, home, label)
 	}
 	if appBtn := findButton(t, home, "🌐 打开 Web 工作台"); !strings.Contains(appBtn.URL, "/workbench") {
@@ -221,17 +223,18 @@ func TestHomeShortcutsUsageFreshRulesAndPresetPagination(t *testing.T) {
 	}
 
 	// Account & Usage card works from Home.
-	e.click(t, 200, home, "📊 账号与用量")
+	e.click(t, 200, home, "📊 用量与账号")
 	usage := e.api.cardAt(t, 200, 0)
 	if !strings.Contains(usage.Text, "账号与用量") {
 		t.Fatalf("usage card = %q", usage.Text)
 	}
 	e.click(t, 200, usage, "🏠 主页")
 
-	// Test config hub summarizes and links to all 4 editors without dead ends.
+	// Settings -> Test config hub summarizes and links to all 4 editors without dead ends.
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚙️ 设置与方案")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚙️ 测试配置")
 	cfg := e.api.cardAt(t, 200, 0)
-	for _, label := range []string{"🧪 检测项目", "🖥 执行后端", "🔍 节点筛选", "⏱ 执行参数", "⚡ 快捷方案", "🏠 主页"} {
+	for _, label := range []string{"🧪 检测项目", "🖥 执行后端", "🔍 节点筛选", "⏱ 执行参数", "⚡ 快捷方案", "⚙️ 偏好与设置", "🏠 主页"} {
 		findButton(t, cfg, label)
 	}
 	e.click(t, 200, cfg, "🏠 主页")
@@ -465,18 +468,9 @@ func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
 		t.Fatalf("group-retest Mini App link = %q", appBtn.URL)
 	}
 
-	// 4. Private menu /invite description fixed, and /invite offers mode selection.
-	foundInviteMenu := false
-	for _, c := range privateMenu {
-		if c.Command == "invite" {
-			foundInviteMenu = true
-			if c.Description != "快捷提交" {
-				t.Fatalf("privateMenu /invite description = %q, want 快捷提交", c.Description)
-			}
-		}
-	}
-	if !foundInviteMenu {
-		t.Fatal("invite missing from privateMenu")
+	// 4. Private menu has exactly 5 core commands, and legacy /invite still offers mode selection.
+	if len(privateMenu) != 5 {
+		t.Fatalf("len(privateMenu) = %d, want 5: %+v", len(privateMenu), privateMenu)
 	}
 	e.send(200, "/invite")
 	inviteModesCard := e.api.cardAt(t, 200, 0)
@@ -648,9 +642,13 @@ func TestPreviewParamsAndProtocolFilterRefreshBeforeConfirmAndDirectLaunchPerNod
 	}
 	e.send(200, "/cancel")
 	e.send(200, "/params limit_down=10")
-	directReply := e.send(200, nativeYAML)
-	if !strings.HasPrefix(directReply, "<b>⏳ 排队中") {
-		t.Fatalf("one-step directLaunch ignored PerNodeLimit from /params: %q", directReply)
+	confirmReply := e.send(200, nativeYAML)
+	if !strings.Contains(confirmReply, "准备就绪") {
+		t.Fatalf("raw YAML confirmation ignored PerNodeLimit from /params: %q", confirmReply)
+	}
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 立即开测")
+	if directReply := e.api.cardAt(t, 200, 0).Text; !strings.HasPrefix(directReply, "<b>⏳ 排队中") {
+		t.Fatalf("confirm launch ignored PerNodeLimit from /params: %q", directReply)
 	}
 }
 

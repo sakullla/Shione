@@ -822,7 +822,7 @@ func TestAdminGrantRevokeBackendAndScripts(t *testing.T) {
 	if reply := env.send(100, "/grant 300"); !strings.Contains(reply, "已授权用户 300") {
 		t.Fatalf("grant reply = %q", reply)
 	}
-	if reply := env.send(300, nativeYAML); !strings.Contains(reply, "⏳ 排队中") {
+	if reply := env.send(300, nativeYAML); !strings.Contains(reply, "准备就绪") {
 		t.Fatalf("granted user was rejected: %q", reply)
 	}
 	if reply := env.send(100, "/revoke 300"); !strings.Contains(reply, "已撤销用户 300") {

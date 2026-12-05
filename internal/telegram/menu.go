@@ -13,22 +13,11 @@ type menuCommand struct {
 
 // Menu descriptions stay within 8 Chinese characters.
 var privateMenu = []menuCommand{
-	{"test", "一键直测"},
-	{"preview", "预览微调"},
-	{"preset", "快捷方案"},
-	{"config", "测试配置"},
-	{"style", "报告样式"},
-	{"tasks", "我的任务"},
-	{"report", "获取报告"},
-	{"filter", "节点筛选"},
-	{"params", "执行参数"},
-	{"rules", "常用规则"},
-	{"invite", "快捷提交"},
-	{"whoami", "账号身份"},
-	{"stop", "中止任务"},
-	{"cancel", "清除草稿"},
-	{"start", "主页"},
-	{"help", "命令列表"},
+	{"start", "主页与指引"},
+	{"test", "发起测试"},
+	{"tasks", "任务与报告"},
+	{"settings", "偏好与设置"},
+	{"help", "使用帮助"},
 }
 var groupMenu = []menuCommand{
 	{"test", "发起测试"},

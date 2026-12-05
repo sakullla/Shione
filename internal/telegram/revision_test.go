@@ -188,6 +188,7 @@ func TestDisableAutoReportKeepsLiveProgressAndGroupSummary(t *testing.T) {
 	setupGroup(t, e)
 	e.send(200, "/items latency.tcp")
 	e.send(200, nativeYAML)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 立即开测")
 	private := e.tasks("200")[0].TaskID
 	e.dispatch(private)
 	// Let the background loop finish the private progress card first; card

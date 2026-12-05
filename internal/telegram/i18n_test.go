@@ -153,15 +153,24 @@ func TestEnglishUserGetsEnglishCards(t *testing.T) {
 	if !strings.Contains(home.Text, "Shione Workbench") || !strings.Contains(home.Text, "Send a subscription link") {
 		t.Fatalf("home = %q", home.Text)
 	}
-	findButton(t, home, "⚡ Quick presets")
-	findButton(t, home, "📋 My tasks")
-	findButton(t, home, "⚙️ Test config")
-	findButton(t, home, "🎨 Report style")
-	findButton(t, home, "📚 Saved rules")
+	findButton(t, home, "📋 Tasks & reports")
+	findButton(t, home, "⚙️ Settings & presets")
 	findButton(t, home, "📊 Account & usage")
+	findButton(t, home, "❓ Help")
 	noChinese("home", home)
 
-	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, home, "⚙️ Test config")
+	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, home, "⚙️ Settings & presets")
+	settingsCard := e.api.cardAt(t, 200, 0)
+	if settingsCard.ID != home.ID || !strings.Contains(settingsCard.Text, "Settings") {
+		t.Fatalf("settings hub = %+v", settingsCard)
+	}
+	findButton(t, settingsCard, "⚡ Quick presets")
+	findButton(t, settingsCard, "🎨 Report style")
+	findButton(t, settingsCard, "⚙️ Test config")
+	findButton(t, settingsCard, "🌐 Language")
+	noChinese("settings hub", settingsCard)
+
+	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, settingsCard, "⚙️ Test config")
 	cfgCard := e.api.cardAt(t, 200, 0)
 	if cfgCard.ID != home.ID || !strings.Contains(cfgCard.Text, "Test config") {
 		t.Fatalf("config hub = %+v", cfgCard)
@@ -219,8 +228,20 @@ func TestEnglishUserGetsEnglishCards(t *testing.T) {
 	}
 	noChinese("backends", backends)
 
-	// Direct launch in English also speaks pure English.
+	// Raw DM input in English renders the concise EN confirmation card and launches on 1 tap.
 	send(nativeYAML)
+	confirmCard := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(confirmCard.Text, "Ready to test") || !strings.Contains(confirmCard.Text, "4 nodes") {
+		t.Fatalf("confirm card = %q", confirmCard.Text)
+	}
+	if confirmCard.ParseMode != "HTML" {
+		t.Fatalf("confirm parse_mode = %q, want HTML", confirmCard.ParseMode)
+	}
+	findButton(t, confirmCard, "🚀 Start test")
+	findButton(t, confirmCard, "⚙️ Scenario / Filter")
+	noChinese("confirm", confirmCard)
+
+	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, confirmCard, "🚀 Start test")
 	direct := e.api.cardAt(t, 200, 0)
 	if !strings.HasPrefix(direct.Text, "<b>⏳ Queued") {
 		t.Fatalf("direct launch = %q", direct.Text)

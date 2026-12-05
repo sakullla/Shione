@@ -490,6 +490,146 @@ func formatPreview(l lang, p control.Preview) string {
 	return strings.Join(lines, "\n")
 }
 
+func scenarioLabel(l lang, p control.Preview, cat control.CatalogView, hasCat bool) string {
+	selected := p.Selection.Selected
+	if len(selected) == 0 {
+		return tr(l, "未选择")
+	}
+	if hasCat {
+		if cat.Preferences.DefaultRuleID != "" {
+			for _, r := range cat.Rules {
+				if r.ID == cat.Preferences.DefaultRuleID {
+					ruleItems := intersectAvailable(r.Items, p.Selection.Offered)
+					if (len(r.Items) == 0 && len(selected) > 0) || equalStringSets(ruleItems, selected) {
+						return trf(l, "默认规则 · %s（%d 项）", esc(r.Name), len(selected))
+					}
+					break
+				}
+			}
+		}
+		for _, qp := range cat.QuickPresets {
+			qpAvail := intersectAvailable(qp.Items, p.Selection.Offered)
+			if len(qpAvail) > 0 && equalStringSets(qpAvail, selected) {
+				return trf(l, "%s（%d 项）", tr(l, qp.Name), len(selected))
+			}
+		}
+	}
+	enabled := 0
+	for _, it := range p.Selection.Offered {
+		if it.Enabled {
+			enabled++
+		}
+	}
+	if enabled > 0 && len(selected) == enabled {
+		return trf(l, "全量综合（%d 项）", len(selected))
+	}
+	var labels []string
+	for _, id := range selected {
+		if item, ok := p.Selection.Item(id); ok {
+			labels = append(labels, esc(itemLabel(l, item)))
+		}
+	}
+	return trf(l, "%d 项：%s", len(labels), listPreview(l, labels, 3))
+}
+
+// formatConfirmCard renders the concise 1-card confirmation for raw private DM
+// input, highlighting source/node count, scenario, active backends, and any
+// actionable blockers.
+func formatConfirmCard(l lang, p control.Preview, cat control.CatalogView, hasCat, allOffline, quotaBlocked bool) string {
+	if p.Filtered == 0 && p.Valid == 0 && (len(p.Failures) > 0 || len(p.Invalid) > 0) {
+		return formatInputFailure(l, p, nil)
+	}
+	sourceNodes := trf(l, "%s · %d 个节点", inputKindLabel(l, p.Input.Kind), p.Filtered)
+	if p.Recognized != p.Filtered || p.Valid != p.Filtered {
+		sourceNodes += trf(l, "（识别 %d · 有效 %d）", p.Recognized, p.Valid)
+	}
+	summary := []string{
+		fact(l, "来源", sourceNodes),
+		fact(l, "方案", scenarioLabel(l, p, cat, hasCat)),
+	}
+	if len(p.Backends) > 0 {
+		names := make([]string, 0, len(p.Backends))
+		for _, backend := range p.Backends {
+			name := esc(backend.Name)
+			if backend.State == model.BackendOffline || backend.State == model.BackendDegraded {
+				name += trf(l, "（%s）", backendStateName(l, backend.State))
+			}
+			names = append(names, name)
+		}
+		summary = append(summary, fact(l, "后端", listJoin(l, names)))
+	}
+	if f := filterSummary(l, p.Filter); f != "" {
+		summary = append(summary, fact(l, "筛选", f))
+	}
+	left := p.Usage.Remaining
+	limited := left.Tasks >= 0 || left.DownloadBytes >= 0 || left.UploadBytes >= 0
+	if limited {
+		summary = append(summary, fact(l, "额度", trf(l, "剩余 %s · ↓ %s ↑ %s", quotaText(l, left.Tasks), formatBudgetBytes(l, left.DownloadBytes), formatBudgetBytes(l, left.UploadBytes))))
+	}
+	for _, bq := range p.Usage.Backends {
+		r := bq.Remaining
+		if r.Tasks < 0 && r.DownloadBytes < 0 && r.UploadBytes < 0 {
+			continue
+		}
+		name := bq.Name
+		if name == "" {
+			name = bq.ID
+		}
+		summary = append(summary, fact(l, "后端额度", esc(name)+" · "+trf(l, "剩余 %s · ↓ %s ↑ %s", quotaText(l, r.Tasks), formatBudgetBytes(l, r.DownloadBytes), formatBudgetBytes(l, r.UploadBytes))))
+	}
+	lines := []string{
+		hb(trf(l, "🚀 准备就绪 · %s", quotaLabel(l, p.GroupID))),
+		"<blockquote>" + strings.Join(summary, "\n") + "</blockquote>",
+	}
+	if p.Valid > 0 && p.Filtered == 0 {
+		lines = append(lines, formatInputFailure(l, p, nil))
+	} else {
+		for i, failure := range p.Failures {
+			if i == 2 {
+				break
+			}
+			lines = append(lines, "❌ "+esc(truncateRunes(failure.Message, 80)))
+		}
+	}
+	if allOffline {
+		lines = append(lines, tr(l, "🔴 当前所选后端离线，请切换在线后端"))
+	}
+	if quotaBlocked {
+		lines = append(lines, tr(l, "💳 额度不足，可减少节点或改做轻量检查"))
+	}
+	if n := len(p.Invalid); n > 0 {
+		first := p.Invalid[0]
+		where := fmt.Sprintf("#%d", first.Index+1)
+		if first.Line > 0 {
+			where = trf(l, "第 %d 行", first.Line)
+		}
+		lines = append(lines, esc(truncateRunes(trf(l, "⚠️ 无效 %d 条：%s %s", n, where, friendlyInvalidReason(l, first)), 80)))
+	}
+	for _, warning := range summarizeWarnings(l, p.Warnings) {
+		lines = append(lines, "⚠️ "+warning)
+	}
+	var unavailable []string
+	for _, id := range p.Unavailable {
+		if item, ok := p.Selection.Item(id); ok {
+			unavailable = append(unavailable, esc(itemLabel(l, item)))
+		}
+	}
+	switch n := len(unavailable); {
+	case n > 4:
+		lines = append(lines, trf(l, "⚠️ 不可用 %d 项：%s", n, listPreview(l, unavailable, 3)))
+	case n > 0:
+		lines = append(lines, trf(l, "⚠️ 不可用：%s", listJoin(l, unavailable)))
+	}
+	if restrictions := summarizeRestrictions(l, p.Restrictions); len(restrictions) > 0 {
+		sep := "；"
+		if l == langEN {
+			sep = "; "
+		}
+		lines = append(lines, "⛔ "+strings.Join(restrictions, sep))
+	}
+	return strings.Join(lines, "\n")
+}
+
 func quotaResourceName(l lang, resource string) string {
 	switch resource {
 	case control.QuotaResourceTasks:
@@ -962,7 +1102,7 @@ func formatStyleCard(l lang, eff model.ReportPreferences) string {
 	if eff.MaskIP != nil && !*eff.MaskIP {
 		mask = tr(l, "关闭")
 	}
-	pageSize := tr(l, "自动")
+	pageSize := tr(l, "自动（单图合并）")
 	if eff.PageSize > 0 {
 		pageSize = trf(l, "%d 个/页", eff.PageSize)
 	}
@@ -1045,7 +1185,7 @@ func formatPresetCard(l lang, cat control.CatalogView) string {
 	lines := []string{
 		hb(tr(l, "⚡ 快捷方案 · 与网页端同步")),
 		"<blockquote>" + strings.Join(summary, "\n") + "</blockquote>",
-		trf(l, "发送订阅时将按当前方案一键直测，也可用 %s 临时指定。", hcode(tr(l, "/test #方案名"))),
+		trf(l, "发送订阅时默认采用当前方案，也可用 %s 直接开测。", hcode(tr(l, "/test #方案名"))),
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1279,7 +1419,40 @@ func formatHomeDashboard(l lang, info accessInfo, cat control.CatalogView, hasCa
 		}
 		lines = append(lines, "<blockquote>"+strings.Join(summary, "\n")+"</blockquote>")
 	}
-	lines = append(lines, tr(l, "发送订阅链接、节点链接或配置文件立即开始测试。"))
+	lines = append(lines, tr(l, "直接发送订阅链接、节点或配置文件即可开测。"))
+	return strings.Join(lines, "\n")
+}
+
+func langPrefLabel(l lang, pref string) string {
+	switch pref {
+	case string(langZH):
+		return tr(l, "简体中文")
+	case string(langEN):
+		return "English"
+	default:
+		if l == langEN {
+			return tr(l, "自动跟随") + " (English)"
+		}
+		return tr(l, "自动跟随") + "（" + tr(l, "简体中文") + "）"
+	}
+}
+
+func formatSettingsHub(l lang, cat control.CatalogView, eff model.ReportPreferences, effBackends []string, langPref string) string {
+	pageLabel := tr(l, "自动单图")
+	if eff.PageSize > 0 {
+		pageLabel = trf(l, "%d 个/页", eff.PageSize)
+	}
+	summary := []string{
+		"🎯 " + fact(l, "方案", activePresetLabel(l, cat)),
+		"🖥 " + fact(l, "后端", formatBackendsSummary(l, cat.Backends, effBackends)),
+		"🎨 " + fact(l, "样式", formatStyleSummary(l, eff)+" · "+pageLabel),
+		"🌐 " + fact(l, "语言", langPrefLabel(l, langPref)),
+	}
+	lines := []string{
+		hb(tr(l, "⚙️ 偏好与设置")),
+		"<blockquote>" + strings.Join(summary, "\n") + "</blockquote>",
+		tr(l, "统一管理默认方案、报告样式、筛选参数、常用规则、语言与账号，修改与网页端实时同步。"),
+	}
 	return strings.Join(lines, "\n")
 }
 
@@ -1408,27 +1581,19 @@ func formatRuleDetail(l lang, rule control.Rule, isDefault bool, backendNames, i
 }
 
 const helpZH = `<b>❓ 汐音 · 使用帮助</b>
-直接发送订阅、节点链接或配置文件即可一键开测。
+直接发送订阅链接、节点或配置文件，确认后 1 次点击即可开测。
 
-<b>⚡ 快速测试</b>
-<code>/test</code> [#方案] 订阅 [包含] [排除]　一键直测（可回复消息）
-<code>/test?s=后端&amp;include=HK</code>　指定后端、筛选、排序（sort）、时长（d）、并发（t）
-<code>/preview</code>　预览并微调后再开测
-<code>/invite</code>　快捷单次提交
+<b>🧭 核心命令</b>
+<code>/start</code>　工作台主页与快速指引
+<code>/test</code> [#方案] 订阅 [包含] [排除]　一键直测（支持 <code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=</code>）
+<code>/tasks</code>　最近任务与报告
+<code>/settings</code>　默认方案、报告样式、参数、规则、语言与账号
+<code>/help</code>　查看本使用说明
 
-<b>⚙️ 配置与外观</b>
-<code>/config</code>　测试配置中心
-<code>/preset</code>　切换或设默认快捷方案
-<code>/items</code> · <code>/backends</code>　检测项与执行后端
-<code>/filter</code> · <code>/params</code>　节点筛选与执行参数
-<code>/style</code>　报告主题、清晰度与排序
-
-<b>📋 任务与账号</b>
-<code>/tasks</code> · <code>/report</code>　我的任务与获取报告
-<code>/rules</code> · <code>/usage</code>　常用规则与账号用量
-<code>/whoami</code> · <code>/link</code>　查看 ID 与绑定网页账号
-<code>/stop</code> · <code>/cancel</code>　中止任务与清除草稿
-<code>/start</code>　工作台主页
+<b>🔧 兼容快捷命令</b>
+<code>/preview</code> · <code>/preset</code> · <code>/config</code> · <code>/style</code>　预览、方案、配置与样式
+<code>/filter</code> · <code>/params</code> · <code>/rules</code> · <code>/report</code>　筛选、参数、规则与报告
+<code>/stop</code> · <code>/cancel</code> · <code>/whoami</code> · <code>/link</code> · <code>/invite</code>　中止、草稿、身份绑定与快捷提交
 
 <b>👥 群组用法</b>
 群内 <code>/test@机器人</code> [#方案] 发起 · 回复成员 <code>/invite</code> 邀请`

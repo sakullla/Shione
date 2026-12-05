@@ -70,7 +70,7 @@ func TestUnauthorizedOnboardingRefreshAndBindingLifecycle(t *testing.T) {
 	if u301After.ID != u301.ID || !strings.Contains(u301After.Text, "🌊 汐音工作台") {
 		t.Fatalf("refresh after grant did not switch in-place: %+v", u301After)
 	}
-	findButton(t, u301After, "⚙️ 测试配置")
+	findButton(t, u301After, "⚙️ 设置与方案")
 
 	// 5. Web Admin binds unregistered TG ID 302 (R1 + R4 end-to-end):
 	//    onboard -> /link -> confirm -> Web finish -> tap Refresh on onboarding card -> Admin dashboard!
@@ -108,9 +108,9 @@ func TestRevokedUserCallbackShowsOnboardingInsteadOfIsolatedError(t *testing.T) 
 	ctx := context.Background()
 	e := newBotEnv(t, false)
 
-	// 1. Each Home button gets its own fresh authorized /start card before revocation,
+	// 1. Each authorized Home button gets its own fresh authorized /start card before revocation,
 	//    verifying it transitions in-place from authorized -> onboarding (not a stale-version toast).
-	for _, btn := range []string{"📋 我的任务", "⚙️ 测试配置", "📊 账号与用量", "⚡ 快捷方案", "🎨 报告样式", "📚 常用规则"} {
+	for _, btn := range []string{"📋 任务与报告", "⚙️ 设置与方案", "📊 用量与账号"} {
 		e.send(100, "/grant 200")
 		e.send(200, "/start")
 		oldHome := e.api.cardAt(t, 200, 0)
@@ -192,16 +192,15 @@ func TestAuthorizedDashboardAndUnifiedConfigHub(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Authorized /start renders exact 3-row 6-button layout and structured summary.
+	// Authorized /start renders exact 2-row 4-button streamlined layout and structured summary.
 	e.send(200, "/start")
 	home := e.api.cardAt(t, 200, 0)
-	if len(home.Markup.Rows) != 3 {
-		t.Fatalf("authorized home rows = %d, want 3: %+v", len(home.Markup.Rows), home.Markup.Rows)
+	if len(home.Markup.Rows) != 2 {
+		t.Fatalf("authorized home rows = %d, want 2: %+v", len(home.Markup.Rows), home.Markup.Rows)
 	}
 	wantRows := [][]string{
-		{"⚡ 快捷方案", "📋 我的任务"},
-		{"⚙️ 测试配置", "🎨 报告样式"},
-		{"📚 常用规则", "📊 账号与用量"},
+		{"📋 任务与报告", "⚙️ 设置与方案"},
+		{"📊 用量与账号", "❓ 使用说明"},
 	}
 	for r, want := range wantRows {
 		if len(home.Markup.Rows[r]) != len(want) {
@@ -217,8 +216,13 @@ func TestAuthorizedDashboardAndUnifiedConfigHub(t *testing.T) {
 		t.Fatalf("home summary missing fields: %q", home.Text)
 	}
 
-	// Open unified ⚙️ 测试配置 hub and verify 4 summaries + 2x2 navigation + back navigation.
-	e.click(t, 200, home, "⚙️ 测试配置")
+	// Open unified ⚙️ 偏好与设置 -> ⚙️ 测试配置 hub and verify 4 summaries + 2x2 navigation + back navigation.
+	e.click(t, 200, home, "⚙️ 设置与方案")
+	settingsHub := e.api.cardAt(t, 200, 0)
+	if settingsHub.ID != home.ID || !strings.Contains(settingsHub.Text, "<b>⚙️ 偏好与设置</b>") {
+		t.Fatalf("settings hub = %+v", settingsHub)
+	}
+	e.click(t, 200, settingsHub, "⚙️ 测试配置")
 	cfg := e.api.cardAt(t, 200, 0)
 	if cfg.ID != home.ID {
 		t.Fatalf("config hub sent a new card instead of editing home")

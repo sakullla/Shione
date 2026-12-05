@@ -338,6 +338,103 @@ func (b *Bot) directBlockHint(l lang, err error) string {
 	return ""
 }
 
+func (b *Bot) handleConfirmInput(ctx context.Context, sess *session, text string) error {
+	if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
+		return err
+	}
+	req, ok := DetectInput(text)
+	if !ok {
+		return b.reply(ctx, sess.ChatID, "📭 输入为空")
+	}
+	return b.confirmInput(ctx, sess, req)
+}
+
+func (b *Bot) handleConfirmDocument(ctx context.Context, sess *session, doc *Document) error {
+	if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
+		return err
+	}
+	if doc.FileSize > 16<<20 {
+		return b.reply(ctx, sess.ChatID, "❌ 文件超过 16 MiB")
+	}
+	file, err := b.client.GetFile(ctx, doc.FileID)
+	if err != nil {
+		return b.replyControlError(ctx, sess.ChatID, err)
+	}
+	data, err := b.client.DownloadFile(ctx, file.FilePath)
+	if err != nil {
+		return b.replyControlError(ctx, sess.ChatID, err)
+	}
+	req := control.InputRequest{Kind: model.InputAuto, Value: string(data), FileName: doc.FileName}
+	return b.confirmInput(ctx, sess, req)
+}
+
+// confirmInput prepares a preview draft hydrated from the user's current
+// scenario/preferences and presents 1 concise confirmation card.
+func (b *Bot) confirmInput(ctx context.Context, sess *session, input control.InputRequest) error {
+	b.resetChoice(sess)
+	sess.ConfirmMode = true
+	sess.Input = &input
+	sess.DraftID = ""
+	sess.Revision = 0
+	sess.TaskID = ""
+	req, cat, err := b.baseDirectRequest(ctx, sess.Actor, sess.GroupID, input, "", sess.lang)
+	if err != nil {
+		var reqErr *control.RequestError
+		if errors.As(err, &reqErr) {
+			return b.replySessionControlError(ctx, sess, err)
+		}
+		return b.reply(ctx, sess.ChatID, esc(err.Error()))
+	}
+	if len(cat.Backends) == 0 {
+		return b.reply(ctx, sess.ChatID, "🔴 当前没有可用的在线后端")
+	}
+	if req.RuleID == "" && req.PerNodeLimit == nil && sess.PerNodeLimit != nil {
+		cp := *sess.PerNodeLimit
+		req.PerNodeLimit = &cp
+	}
+	sess.Offered = append([]model.TestItem(nil), cat.Items...)
+	if len(req.Backends) > 0 {
+		sess.Backends = append([]string(nil), req.Backends...)
+	} else if rb := ruleBackends(cat, req.RuleID); len(rb) > 0 {
+		sess.Backends = rb
+	} else {
+		sess.Backends = append([]string(nil), cat.DefaultBackends...)
+	}
+	if req.Items != nil {
+		sess.Items = append([]string(nil), req.Items...)
+	} else {
+		sess.Items = nil
+	}
+	sess.ItemsKnown = true
+	sess.Filter = req.Filter
+	if req.Params != nil {
+		sess.Params = *req.Params
+	} else {
+		sess.Params = control.Params{}
+	}
+	sess.PerNodeLimit = req.PerNodeLimit
+	preview, err := b.refreshPreview(ctx, sess)
+	if err != nil {
+		var reqErr *control.RequestError
+		if errors.As(err, &reqErr) && reqErr.Code == control.CodeInvalid {
+			if speed, ok := reqErr.Details.(control.SpeedLimitExceeded); ok {
+				return b.card(ctx, sess, speedExceededText(sess.lang, speed),
+					[]choice{{"恢复默认参数并开测", "fix-reset-params", ""}},
+					[]choice{{"⏱ 执行参数", "params", ""}},
+				)
+			}
+			if conc, ok := reqErr.Details.(control.ConcurrencyLimitExceeded); ok {
+				return b.card(ctx, sess, concurrencyExceededText(sess.lang, conc),
+					[]choice{{"恢复默认参数并开测", "fix-reset-params", ""}},
+					[]choice{{"⏱ 执行参数", "params", ""}},
+				)
+			}
+		}
+		return b.replySessionControlError(ctx, sess, err)
+	}
+	return b.confirmReadyCard(ctx, sess, preview, "")
+}
+
 func (b *Bot) handleDirectInput(ctx context.Context, sess *session, text string, launch testLaunch) error {
 	if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
 		return err
@@ -761,13 +858,17 @@ func (b *Bot) presetCard(ctx context.Context, sess *session, offset int) error {
 	nav := []choice{{"检测项", "items", ""}, {"节点筛选", "draft-options", ""}, {"执行参数", "params", ""}}
 	rows = append(rows, nav)
 	if hasActiveDraft(sess) {
+		backLabel := "返回预览"
+		if sess.ConfirmMode {
+			backLabel = "← 返回确认"
+		}
 		backCmd := "current-preview"
 		if sess.Input != nil {
 			backCmd = "preview"
 		}
-		rows = append(rows, []choice{{"返回预览", backCmd, ""}})
+		rows = append(rows, []choice{{backLabel, backCmd, ""}})
 	} else {
-		rows = append(rows, []choice{{"⚙️ 测试配置", "config", ""}, {"🏠 主页", "home", ""}})
+		rows = append(rows, []choice{{"⚙️ 偏好与设置", "settings", ""}, {"🏠 主页", "home", ""}})
 	}
 	return b.card(ctx, sess, formatPresetCard(l, cat), rows...)
 }
@@ -928,9 +1029,13 @@ func (b *Bot) styleCard(ctx context.Context, sess *session) error {
 	}
 	nav := []choice{{"恢复默认", "style-reset", ""}}
 	if hasActiveDraft(sess) {
-		nav = append(nav, choice{"返回预览", "current-preview", ""})
+		backLabel := "返回预览"
+		if sess.ConfirmMode {
+			backLabel = "← 返回确认"
+		}
+		nav = append(nav, choice{backLabel, "current-preview", ""})
 	} else {
-		nav = append(nav, choice{"🏠 主页", "home", ""})
+		nav = append(nav, choice{"⚙️ 偏好与设置", "settings", ""}, choice{"🏠 主页", "home", ""})
 	}
 	rows = append(rows, nav)
 	return b.card(ctx, sess, formatStyleCard(l, eff), rows...)
@@ -994,7 +1099,7 @@ func (b *Bot) stylePageCard(ctx context.Context, sess *session) error {
 	}
 	rows := [][]choice{
 		{
-			{mark(eff.PageSize == 0, tr(l, "自动")), "style-set-page", "0"},
+			{mark(eff.PageSize == 0, tr(l, "自动（单图）")), "style-set-page", "0"},
 			{mark(eff.PageSize == 15, "15"), "style-set-page", "15"},
 			{mark(eff.PageSize == 25, "25"), "style-set-page", "25"},
 		},
@@ -1004,11 +1109,11 @@ func (b *Bot) stylePageCard(ctx context.Context, sess *session) error {
 			{"返回样式", "style", ""},
 		},
 	}
-	cur := tr(l, "自动")
+	cur := tr(l, "自动（单图合并）")
 	if eff.PageSize > 0 {
 		cur = trf(l, "%d 个/页", eff.PageSize)
 	}
-	text := hb(tr(l, "每页节点")) + "\n" + fact(l, "当前", cur) + "\n" + trf(l, "也可发送 %s 自定义（0–500）。", hcode("/style page 30"))
+	text := hb(tr(l, "每页节点")) + "\n" + fact(l, "当前", cur) + "\n" + trf(l, "默认合并为单张长图直出；也可发送 %s 设定分页（0–500）。", hcode("/style page 30"))
 	return b.card(ctx, sess, text, rows...)
 }
 
@@ -1058,6 +1163,9 @@ func (b *Bot) ensureOffered(ctx context.Context, s *session) error {
 // configuration cards.
 func backCommandFor(s *session) (label, cmd string) {
 	if hasActiveDraft(s) {
+		if s.ConfirmMode {
+			return "← 返回确认", "current-preview"
+		}
 		return "返回预览", "current-preview"
 	}
 	return "🏠 主页", "home"
