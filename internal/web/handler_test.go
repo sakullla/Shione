@@ -16,6 +16,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -166,6 +168,7 @@ func TestMinimalistVisualAssets(t *testing.T) {
 	reportsJS := read("assets/reports.js")
 	settingsJS := read("assets/settings.js")
 	setupJS := read("assets/setup.js")
+	i18nJS := read("assets/i18n.js")
 
 	for _, tc := range []struct {
 		name      string
@@ -177,55 +180,60 @@ func TestMinimalistVisualAssets(t *testing.T) {
 			name:      "index.html",
 			content:   html,
 			forbidden: []string{"login-cover", "cover-tags", `class="ocean"`, "shione.png"},
-			required:  []string{`id="login-form"`, `id="setup"`, `id="retention-pill"`, `id="content"`, "lang-toggle", "theme-toggle", `id="net-status"`, `id="login-hint"`, `aria-describedby="login-error"`},
+			required:  []string{`id="login-form"`, `id="setup"`, `id="retention-pill"`, `id="content"`, "lang-toggle", "theme-toggle", `id="net-status"`, `id="login-hint"`, `aria-describedby="login-error"`, `<h1 data-i18n="登录汐音">`, `content="#f6f9fb"`, `class="toast-stack"`, `id="route-announcer"`},
 		},
 		{
 			name:      "assets/workspace.css",
 			content:   css,
 			forbidden: []string{"--grad", "--grad-soft", "--bg-tint", "shione.png", ".login-cover", ".hero", "--c-violet", "--c-pink", "max-width: 680px", "background: #0f172a"},
-			required:  []string{`:root[data-theme="dark"]`, "tabular-nums", ".confirm-alerts", ".note > span", "#nav-more.current", "background-color: var(--surface);", ".inline-copy", ".is-selected", ".setup-card", ".admin-tabs", ".admin-groups", ".retention-tile", ".ephemeral-banner", ".modal-dialog", ".launch-card", ".preset-strip", ".report-customizer", ".probe-pack-grid", ".probe-test-result", "--control-h:", "--control-h-sm:", "--space-1:", "--space-6:", "--toast-bg", ".field-error", ".net-status", ".page-back", ".nav-prefs", "/* ---- Page: report ---- */", ".launch-kbd", ".backend-offline-hint", ".launch-head.untitled", "body:has(.launch-action-bar) #notice", "--launch-bar-clear", ".getting-started", ".progress-stats", ".ghost.ghost-danger", ".scroll-hints.more-right::after", ".quota-backend-grid", ".meter-mini", ".panel-actions", ".account-section .panel-actions", ".admin-panel"},
+			required:  []string{`:root[data-theme="dark"]`, "--bg: #f6f9fb;", "--brand: #0e7490;", "--bg: #0a1017;", "--brand: #22b8cf;", "tabular-nums", ".confirm-alerts", ".note > span", "#nav-more.current", "background-color: var(--surface);", ".inline-copy", ".is-selected", ".setup-card", ".admin-tabs", ".admin-groups", ".retention-tile", ".ephemeral-banner", ".modal-dialog", ".modal-dialog.modal-edit", ".launch-card", ".preset-strip", ".preview-drawer.is-stale", ".report-customizer", ".probe-pack-grid", ".probe-test-result", "--control-h:", "--control-h-sm:", "--space-1:", "--space-6:", "--toast-bg", ".field-error", ".net-status", ".page-back", ".nav-prefs", "/* ---- Page: report ---- */", ".launch-kbd", ".backend-offline-hint", ".launch-head.untitled", "body:has(.launch-action-bar) #notice", "--launch-bar-clear", ".getting-started", ".progress-stats", ".ghost.ghost-danger", ".scroll-hints.more-right::after", ".quota-backend-grid", ".meter-mini", ".panel-actions", ".account-section .panel-actions", ".admin-panel", ".cell-drawer", ".png-loading", ".dark-canvas", ".batch-bar", ".diff-summary", ".tg-bound-card", ".admin-mobile-nav", ".duration-pill", ".sticky-save-bar", ".limit-unlimited"},
 		},
 		{
 			name:      "assets/theme.js",
 			content:   themeJS,
 			forbidden: []string{"--grad", "--bg-tint"},
-			required:  []string{"tide-theme", "tide-lang", "__applyTelegramTheme"},
+			required:  []string{"tide-theme", "tide-lang", "__applyTelegramTheme", "#f6f9fb", "#0a1017"},
 		},
 		{
 			name:      "assets/app.js",
 			content:   appJS,
 			forbidden: []string{"navColors", "waves(", ".ocean", "window.confirm"},
-			required:  []string{`id: "nav-more"`, "MainButton", "BackButton", "/v1/setup/status", "/v1/system/info", "beforeunload", `"offline"`, "confirmLeave(", "nav-prefs", "skeleton(skeletonKind[path])", "tide-route-replaced", "pageName(path, resource)", "paintTitle(title)"},
+			required:  []string{`id: "nav-more"`, "MainButton", "BackButton", "/v1/setup/status", "/v1/system/info", "beforeunload", `"offline"`, "confirmLeave(", "nav-prefs", "skeleton(skeletonKind[path])", "tide-route-replaced", "pageName(path, resource)", "paintTitle(title)", "crumb-link", "announceRoute(", "handleMiniBack", "closeOverlaysForNavigation"},
 		},
 		{
 			name:      "assets/ui.js",
 			content:   uiJS,
 			forbidden: []string{"function waves(", "window.confirm"},
-			required:  []string{"export function friendlyMessage(", "export async function copyText(", "export function confirmDialog(", "export function retentionLabel(", "content_unparsable", "no (?:valid|usable) nodes", "max_concurrency", "max_seconds", "d.requested_seconds ?? d.requested", "single_timeout_seconds:", "export function fieldError(", "export function clearFieldErrors(", "export function validateNumbers(", "export async function confirmLeave(", "dirtyGuard", `reconciling: "核对中"`, ".inert = true"},
+			required:  []string{"export function friendlyMessage(", "export async function copyText(", "export function confirmDialog(", "export function openModal(", "export function retentionLabel(", "content_unparsable", "no (?:valid|usable) nodes", "max_concurrency", "max_seconds", "d.requested_seconds ?? d.requested", "single_timeout_seconds:", "export function fieldError(", "export function clearFieldErrors(", "export function validateNumbers(", "export async function confirmLeave(", "dirtyGuard", `reconciling: "核对中"`, ".inert = true", "MAX_TOASTS", "tasks_unlimited", "account already bound to Telegram", "telegram identity already bound to another account", "no failed nodes to retest"},
 		},
 		{
 			name:      "assets/wizard.js",
 			content:   wizardJS,
 			forbidden: []string{"categoryColor", "window.confirm", `t("单页直测工作台")`, `show(e.message || t("无法开始测试，请检查配置。"), true)`, `show(e.message || t("预览失败，请检查输入。"), true)`},
-			required:  []string{"export function launchWorkbench(", "/v1/catalog", "direct: true", "/v1/preferences", "include_regex", "exclude_regex", "protocols", "concurrency", "sort_by", "preview-drawer", "diag-card", "isItemEnabledForBackends", "shouldAttachRuleID", "syncRuleMeta", "getEffectiveDefaultID", `"connectivity.http"`, "ruleDefaultInput.checked = true;", "summarizeWarnings", "summarizeRestrictions", "addressKindManual", "confirm-alerts", "ephemeral", "format-hint", "validateNumbers(root", "checkFields()", "launch-kbd", "watchActionBar(actionBar, root)", "previewKey === configKey()", `link(t("管理后端"), "admin/backends", "chip-link")`, `let advancedOpen = mode === "new";`, "{ back: [t(\"返回工作台\"), \"home\"] }"},
+			required:  []string{"export function launchWorkbench(", "/v1/catalog", "direct: true", "/v1/preferences", "include_regex", "exclude_regex", "protocols", "concurrency", "sort_by", "preview-drawer", "diag-card", "isItemEnabledForBackends", "shouldAttachRuleID", "syncRuleMeta", "getEffectiveDefaultID", `"connectivity.http"`, "ruleDefaultInput.checked = true;", "summarizeWarnings", "summarizeRestrictions", "addressKindManual", "confirm-alerts", "ephemeral", "format-hint", "validateNumbers(root", "checkFields()", "launch-kbd", "watchActionBar(actionBar, root)", "previewKey === configKey()", `link(t("管理后端"), "admin/backends", "chip-link")`, `let advancedOpen = mode === "new";`, "{ back: [t(\"返回工作台\"), \"home\"] }", "launch-dirty-guard", "syncPreviewStale", "duration-pill", `t("清空输入")`, `t("清除文件")`},
 		},
 		{
 			name:      "assets/reports.js",
 			content:   reportsJS,
 			forbidden: []string{`class: "hero"`, `class: "ocean"`, "linearGradient", "名称、项目、后端或日期", "window.confirm", "styleState.page_size !== 50", "if (styleState.hide_columns.size > 0)", "savedReport.hide_columns?.length", `t("后端总量已用 / 上限")`, `"aria-label": t("删除记录")`},
-			required:  []string{"launchWorkbench(", "scrollIntoView", "taskSearchText", "当前无法加载资源用量：", "名称、项目或日期", "ephemeral-banner", "quick-launch", "guide-card", "report-customizer", "hide_columns", `Array.isArray(savedReport.hide_columns)`, `params.set("hide_columns", [...styleState.hide_columns].join(","))`, "mask_ip", "sort_by", "/v1/preferences", "buildTextSummary", "/retest", "effectiveDefaultID", "backend-offline-hint", "个执行后端离线", "getting-started", "Date.parse(p.started_at)", "progress-stats", "backend_runs", "quickMatch[matrixFilter]", "ghost ghost-danger", "scrollHints(", "quota-backend-card", `t("删除「{0}」", taskName(task))`, `{ back: [t("返回历史"), "history"] }`},
+			required:  []string{"launchWorkbench(", "scrollIntoView", "taskSearchText", "当前无法加载资源用量：", "名称、项目或日期", "ephemeral-banner", "quick-launch", "guide-card", "report-customizer", "hide_columns", `Array.isArray(savedReport.hide_columns)`, `params.set("hide_columns", [...styleState.hide_columns].join(","))`, `params.set("lang", lang)`, "mask_ip", "sort_by", "/v1/preferences", "buildTextSummary", "/retest", "failed_only", "/v1/tasks/batch-delete", "effectiveDefaultID", "backend-offline-hint", "个执行后端离线", "getting-started", "Date.parse(p.started_at)", "progress-stats", "backend_runs", "quickMatch[matrixFilter]", "ghost ghost-danger", "scrollHints(", "quota-backend-card", `t("删除「{0}」", taskName(task))`, `{ back: [t("返回历史"), "history"] }`, "cell-drawer", "png-loading", "dark-canvas", "diff-summary", "visibilitychange", `t("导出 CSV")`, `t("保存后端额度")`},
 		},
 		{
 			name:      "assets/settings.js",
 			content:   settingsJS,
 			forbidden: []string{`"data-color": "violet"`, `"data-color": "cyan"`, "window.confirm"},
-			required:  []string{"copyText(", `"/link " + code`, "完成绑定后当前会话将失效，需重新登录。", "/v1/admin/settings", "/v1/auth/password", "admin-tabs", "admin-groups", "buildProbesTab", "/v1/admin/probes", "/v1/admin/probes/presets", "/v1/admin/probes/test", "/v1/admin/settings/report", "settingsData.custom_probes = probes", "validateProbeRegex", "max_concurrency:", "account-section", "confirmMismatch(", "stopImmediatePropagation()", `role: "tabpanel"`, `"aria-controls": contentHost.id`, `"aria-labelledby"`, "ArrowRight", "confirmLeave(contentHost)", `new Event("tide-route-replaced")`},
+			required:  []string{"copyText(", `"/link " + code`, "完成绑定后当前会话将失效，需重新登录。", "/v1/admin/settings", "/v1/auth/password", "admin-tabs", "admin-groups", "admin-mobile-nav", "buildProbesTab", "/v1/admin/probes", "/v1/admin/probes/presets", "/v1/admin/probes/test", "/v1/admin/settings/report", "/v1/admin/settings/targets/test", "/v1/admin/scripts/", "settingsData.custom_probes = probes", "validateProbeRegex", "max_concurrency:", "account-section", "confirmMismatch(", "stopImmediatePropagation()", `role: "tabpanel"`, `"aria-controls": contentHost.id`, `"aria-labelledby"`, "ArrowRight", "confirmLeave(contentHost)", `new Event("tide-route-replaced")`, "openModal(", "tg-bound-card", "sticky-save-bar", "strength-bars", "默认时长为 15 秒"},
 		},
 		{
 			name:      "assets/setup.js",
 			content:   setupJS,
 			forbidden: []string{"window.confirm", "style:"},
-			required:  []string{"/v1/setup/complete", "preset-card", "retention-tile", "probe_preset_packs", "probe_preset_ids", `"aria-pressed"`, `"aria-describedby": "setup-error"`},
+			required:  []string{"/v1/setup/complete", "preset-card", "retention-tile", "probe_preset_packs", "probe_preset_ids", `"aria-pressed"`, `"aria-describedby": "setup-error"`, "请输入 1–3650 之间的整数天数。"},
+		},
+		{
+			name:     "assets/i18n.js",
+			content:  i18nJS,
+			required: []string{`"仅复测失败节点"`, `"批量删除"`, `"按时长持续"`, `"编辑检测目标"`, `"已切换至：{0}"`, `"跨国流媒体"`},
 		},
 	} {
 		for _, bad := range tc.forbidden {
@@ -451,14 +459,24 @@ func TestWebHandlerDirectLaunchProbesAndReportCustomization(t *testing.T) {
 	}
 
 	// Wait briefly for local task completion, then request customized 2x dark PNG report.
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		code, _, body = do("GET", "/v1/tasks/"+created.TaskID, nil, "")
-		if code == http.StatusOK && (bytes.Contains(body, []byte(`"completed"`)) || bytes.Contains(body, []byte(`"partial"`)) || bytes.Contains(body, []byte(`"failed"`))) {
-			break
+	waitTerminal := func(taskID string) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			code, _, body = do("GET", "/v1/tasks/"+taskID, nil, "")
+			if code == http.StatusOK {
+				var st struct {
+					State model.TaskState `json:"state"`
+				}
+				if json.Unmarshal(body, &st) == nil && st.State.Terminal() {
+					return
+				}
+			}
+			time.Sleep(50 * time.Millisecond)
 		}
-		time.Sleep(50 * time.Millisecond)
+		t.Fatalf("task %s did not reach terminal state in time: %s", taskID, body)
 	}
+	waitTerminal(created.TaskID)
 	pngPath := fmt.Sprintf("/v1/reports/%d/image.png?scale=2&theme=dark&title=CustomTitle&brand=ShioneLab&footer=QA&sort_by=name&mask_ip=true&hide_columns=protocol", created.ReportNumber)
 	code, hdr, pngBytes := do("GET", pngPath, nil, "")
 	if code != http.StatusOK || hdr.Get("Content-Type") != "image/png" || !bytes.HasPrefix(pngBytes, []byte{0x89, 'P', 'N', 'G'}) {
@@ -536,9 +554,144 @@ func TestWebHandlerDirectLaunchProbesAndReportCustomization(t *testing.T) {
 	if code != http.StatusOK || !bytes.Contains(body, []byte(`"hide_columns":[]`)) {
 		t.Fatalf("expected explicit empty hide_columns in saved preferences: %d %s", code, body)
 	}
-	clearPNGPath := fmt.Sprintf("/v1/reports/%d/image.png?scale=2&theme=dark&sort_by=name&hide_columns=&mask_ip=true", created.ReportNumber)
+	clearPNGPath := fmt.Sprintf("/v1/reports/%d/image.png?scale=2&theme=dark&sort_by=name&hide_columns=&mask_ip=true&lang=en", created.ReportNumber)
 	code, hdr, pngBytes = do("GET", clearPNGPath, nil, "")
 	if code != http.StatusOK || hdr.Get("Content-Type") != "image/png" || !bytes.HasPrefix(pngBytes, []byte{0x89, 'P', 'N', 'G'}) {
-		t.Fatalf("report PNG with empty hide_columns= failed: code=%d type=%q len=%d", code, hdr.Get("Content-Type"), len(pngBytes))
+		t.Fatalf("report PNG with empty hide_columns= and lang=en failed: code=%d type=%q len=%d", code, hdr.Get("Content-Type"), len(pngBytes))
+	}
+
+	// 7. Failed-only retest, single-target connectivity test (multiline headers), script CRUD, audit filters & batch delete.
+	code, _, body = do("POST", "/v1/tasks/"+created.TaskID+"/retest", map[string]any{"failed_only": true}, me.CSRF)
+	if code != http.StatusCreated {
+		t.Fatalf("failed-only retest failed: %d %s", code, body)
+	}
+	var retested struct {
+		TaskID string `json:"task_id"`
+	}
+	if err := json.Unmarshal(body, &retested); err != nil || retested.TaskID == "" {
+		t.Fatalf("unexpected failed-only retest response: %s", body)
+	}
+	waitTerminal(retested.TaskID)
+
+	code, _, body = do("POST", "/v1/admin/settings/targets/test", map[string]any{
+		"purpose":     "latency",
+		"url":         probeTarget.URL,
+		"http_header": "X-Test-Header: shione\nAccept: application/json",
+	}, me.CSRF)
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"ok":true`)) || !bytes.Contains(body, []byte(`"status_code":200`)) {
+		t.Fatalf("single-target test with multiline headers failed: %d %s", code, body)
+	}
+
+	code, _, body = do("POST", "/v1/admin/scripts", map[string]any{
+		"id":      "web_qa_script",
+		"name":    "Web QA Script",
+		"item_id": "script.web_qa",
+		"version": "1",
+		"source":  "echo ok",
+		"enabled": true,
+	}, me.CSRF)
+	if code != http.StatusCreated && code != http.StatusOK {
+		t.Fatalf("create script failed: %d %s", code, body)
+	}
+	code, _, body = do("GET", "/v1/admin/scripts/web_qa_script", nil, "")
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"echo ok"`)) {
+		t.Fatalf("get script failed: %d %s", code, body)
+	}
+	code, _, body = do("PUT", "/v1/admin/scripts/web_qa_script", map[string]any{
+		"name":    "Web QA Script v2",
+		"item_id": "script.web_qa",
+		"version": "2",
+		"code":    "echo v2",
+		"enabled": false,
+	}, me.CSRF)
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"Web QA Script v2"`)) || !bytes.Contains(body, []byte(`"echo v2"`)) {
+		t.Fatalf("update script failed: %d %s", code, body)
+	}
+	code, _, body = do("DELETE", "/v1/admin/scripts/web_qa_script", nil, me.CSRF)
+	if code != http.StatusOK {
+		t.Fatalf("delete script failed: %d %s", code, body)
+	}
+
+	code, _, body = do("GET", "/v1/admin/audit?q=script&limit=10&offset=0", nil, "")
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"actor_name"`)) {
+		t.Fatalf("filtered audit query failed: %d %s", code, body)
+	}
+
+	code, _, body = do("POST", "/v1/tasks/batch-delete", map[string]any{
+		"task_ids": []string{created.TaskID, retested.TaskID},
+	}, me.CSRF)
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"deleted":2`)) {
+		t.Fatalf("batch delete failed: %d %s", code, body)
+	}
+}
+
+func TestWebI18nDictionaryCompleteness(t *testing.T) {
+	i18nRaw, err := files.ReadFile("assets/i18n.js")
+	if err != nil {
+		t.Fatalf("read assets/i18n.js: %v", err)
+	}
+	entryRe := regexp.MustCompile(`(?m)^\s*"((?:\\.|[^"\\])*)"\s*:\s*\n?\s*"((?:\\.|[^"\\])*)"\s*,`)
+	placeholderRe := regexp.MustCompile(`\{\d+\}`)
+	hanRe := regexp.MustCompile(`[\p{Han}]`)
+
+	enMap := make(map[string]string)
+	for _, m := range entryRe.FindAllStringSubmatch(string(i18nRaw), -1) {
+		key, err := strconv.Unquote(`"` + m[1] + `"`)
+		if err != nil {
+			t.Fatalf("unquote i18n key %q: %v", m[1], err)
+		}
+		val, err := strconv.Unquote(`"` + m[2] + `"`)
+		if err != nil {
+			t.Fatalf("unquote i18n value for %q: %v", key, err)
+		}
+		if _, dup := enMap[key]; dup {
+			t.Errorf("duplicate i18n key %q", key)
+		}
+		enMap[key] = val
+		kp := placeholderRe.FindAllString(key, -1)
+		vp := placeholderRe.FindAllString(val, -1)
+		sort.Strings(kp)
+		sort.Strings(vp)
+		if strings.Join(kp, ",") != strings.Join(vp, ",") {
+			t.Errorf("i18n placeholder mismatch for %q => %q", key, val)
+		}
+	}
+	if len(enMap) < 500 {
+		t.Fatalf("parsed unexpectedly few i18n entries: %d", len(enMap))
+	}
+
+	tCallRe := regexp.MustCompile(`\b(?:t|has)\(\s*"((?:\\.|[^"\\])*)"`)
+	for _, asset := range []string{
+		"assets/app.js",
+		"assets/ui.js",
+		"assets/wizard.js",
+		"assets/reports.js",
+		"assets/settings.js",
+		"assets/setup.js",
+	} {
+		raw, err := files.ReadFile(asset)
+		if err != nil {
+			t.Fatalf("read %s: %v", asset, err)
+		}
+		for _, m := range tCallRe.FindAllStringSubmatch(string(raw), -1) {
+			key, err := strconv.Unquote(`"` + m[1] + `"`)
+			if err != nil {
+				continue
+			}
+			if hanRe.MatchString(key) && enMap[key] == "" {
+				t.Errorf("%s uses untranslated key %q", asset, key)
+			}
+		}
+	}
+
+	htmlRaw, err := files.ReadFile("index.html")
+	if err != nil {
+		t.Fatalf("read index.html: %v", err)
+	}
+	htmlAttrRe := regexp.MustCompile(`data-i18n(?:-label)?="([^"]+)"`)
+	for _, m := range htmlAttrRe.FindAllStringSubmatch(string(htmlRaw), -1) {
+		if hanRe.MatchString(m[1]) && enMap[m[1]] == "" {
+			t.Errorf("index.html uses untranslated key %q", m[1])
+		}
 	}
 }

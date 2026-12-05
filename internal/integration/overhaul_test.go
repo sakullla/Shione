@@ -345,3 +345,198 @@ func TestTelegramPrivateChatOneStepDirectLaunchToReport(t *testing.T) {
 		t.Fatalf("expected 2x HiDPI report dimensions, got %dx%d", imgCfg.Width, imgCfg.Height)
 	}
 }
+
+func TestOverhaulEndToEndContracts(t *testing.T) {
+	ctx := context.Background()
+	proxy := newTestSocks5(t)
+	target := newTestTarget(t)
+
+	headerProbe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-First") != "one" || r.Header.Get("X-Second") != "two" {
+			http.Error(w, "missing multiline headers", http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer headerProbe.Close()
+
+	app, err := Start(ctx, Config{
+		Role:    RoleStandalone,
+		DataDir: t.TempDir(),
+		Control: Control{
+			Listen:       "127.0.0.1:0",
+			Admins:       []string{"root"},
+			AutoDispatch: boolPtr(true),
+			APIAuth: APIAuth{
+				Mode: "bearer",
+				Tokens: map[string]string{
+					"root-token":  "root",
+					"alice-token": "alice",
+				},
+			},
+		},
+		Users:   []User{{ID: "alice", Grant: true}},
+		Targets: latencyTargets(target),
+	})
+	if err != nil {
+		t.Fatalf("start standalone: %v", err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	base := app.ControlURL()
+	client := &http.Client{Timeout: 30 * time.Second}
+
+	// 1. Submit direct task with 1 working node + 1 dead node -> partial completion.
+	mixedYAML := workingOnlyYAML(proxy.Port()) + "\n  - {name: DeadNode, type: socks5, server: 127.0.0.1, port: 1}\n"
+	var first model.TaskStatus
+	if code := postJSON(t, client, base+"/v1/tasks", "alice-token", control.SubmitRequest{
+		Direct: true,
+		Input:  control.InputRequest{Kind: model.InputNativeYAML, Value: mixedYAML},
+		Items:  []string{engine.ItemTCPPing},
+	}, &first); code != http.StatusCreated {
+		t.Fatalf("mixed direct submit status = %d", code)
+	}
+	var firstFinal model.TaskStatus
+	waitFor(t, 30*time.Second, "mixed task terminal", func() bool {
+		return getJSON(t, client, base+"/v1/tasks/"+first.TaskID, "alice-token", &firstFinal) == http.StatusOK && firstFinal.State.Terminal()
+	})
+	if firstFinal.State != model.TaskPartial {
+		t.Fatalf("mixed task state = %s, want partial", firstFinal.State)
+	}
+
+	// 2. Fetch report PNG in both zh and en languages -> valid distinct PNGs.
+	fetchPNG := func(lang string) []byte {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, base+"/v1/tasks/"+first.TaskID+"/report.png?lang="+lang, nil)
+		req.Header.Set("Authorization", "Bearer alice-token")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("fetch report.png lang=%s: %v", lang, err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("report.png lang=%s status=%d body=%s", lang, resp.StatusCode, b)
+		}
+		if _, err := png.DecodeConfig(bytes.NewReader(b)); err != nil {
+			t.Fatalf("report.png lang=%s invalid PNG: %v", lang, err)
+		}
+		return b
+	}
+	zhPNG := fetchPNG("zh")
+	enPNG := fetchPNG("en")
+	if bytes.Equal(zhPNG, enPNG) {
+		t.Fatalf("expected lang=en and lang=zh PNG reports to differ")
+	}
+
+	// 3. Failed-only retest runs ONLY DeadNode (1 node instead of 2).
+	var retested model.TaskStatus
+	if code := postJSON(t, client, base+"/v1/tasks/"+first.TaskID+"/retest", "alice-token", map[string]any{"failed_only": true}, &retested); code != http.StatusCreated {
+		t.Fatalf("failed-only retest status = %d", code)
+	}
+	var retestFinal model.TaskStatus
+	waitFor(t, 30*time.Second, "failed-only retest terminal", func() bool {
+		return getJSON(t, client, base+"/v1/tasks/"+retested.TaskID, "alice-token", &retestFinal) == http.StatusOK && retestFinal.State.Terminal()
+	})
+	var retestRes control.TaskResult
+	if code := getJSON(t, client, base+"/v1/tasks/"+retested.TaskID+"/result", "alice-token", &retestRes); code != http.StatusOK {
+		t.Fatalf("retest result status = %d", code)
+	}
+	if len(retestRes.NodeOrder) != 1 || retestRes.NodeNames[retestRes.NodeOrder[0]] != "DeadNode" {
+		t.Fatalf("failed-only retest nodes = %v (%v), want [DeadNode]", retestRes.NodeOrder, retestRes.NodeNames)
+	}
+
+	// 4. Batch delete removes both tasks while conserving monthly usage (tasks == 2).
+	var batchOut struct {
+		Deleted int      `json:"deleted"`
+		Skipped []string `json:"skipped"`
+	}
+	if code := postJSON(t, client, base+"/v1/tasks/batch-delete", "alice-token", map[string]any{
+		"task_ids": []string{first.TaskID, retested.TaskID},
+	}, &batchOut); code != http.StatusOK || batchOut.Deleted != 2 {
+		t.Fatalf("batch-delete code=%d out=%+v", code, batchOut)
+	}
+	var usage struct {
+		Used struct {
+			Tasks int `json:"tasks"`
+		} `json:"used"`
+	}
+	if code := getJSON(t, client, base+"/v1/usage", "alice-token", &usage); code != http.StatusOK || usage.Used.Tasks != 2 {
+		t.Fatalf("usage after batch-delete code=%d used.tasks=%d, want 2", code, usage.Used.Tasks)
+	}
+
+	// 5. Admin single-target connectivity test with multiline HTTPHeader.
+	var testOut struct {
+		OK         bool   `json:"ok"`
+		StatusCode int    `json:"status_code"`
+		Error      string `json:"error"`
+	}
+	if code := postJSON(t, client, base+"/v1/admin/settings/targets/test", "root-token", map[string]any{
+		"purpose":     "latency",
+		"url":         headerProbe.URL,
+		"http_header": "X-First: one\nX-Second: two",
+	}, &testOut); code != http.StatusOK || !testOut.OK || testOut.StatusCode != http.StatusNoContent {
+		t.Fatalf("targets/test code=%d out=%+v", code, testOut)
+	}
+
+	// 6. Admin scripts CRUD + built-in deletion guard (409).
+	var scriptOut map[string]any
+	if code := postJSON(t, client, base+"/v1/admin/scripts", "root-token", map[string]any{
+		"id":      "e2e_script",
+		"name":    "E2E Script",
+		"item_id": "script.e2e",
+		"version": "1",
+		"source":  "echo hello",
+		"enabled": true,
+	}, &scriptOut); code != http.StatusCreated && code != http.StatusOK {
+		t.Fatalf("create script code=%d", code)
+	}
+	var gotScript map[string]any
+	if code := getJSON(t, client, base+"/v1/admin/scripts/e2e_script", "root-token", &gotScript); code != http.StatusOK || gotScript["code"] != "echo hello" {
+		t.Fatalf("get script code=%d out=%+v", code, gotScript)
+	}
+	putBody, _ := json.Marshal(map[string]any{
+		"name":    "E2E Script Updated",
+		"item_id": "script.e2e",
+		"version": "2",
+		"code":    "echo updated",
+		"enabled": false,
+	})
+	putReq, _ := http.NewRequest(http.MethodPut, base+"/v1/admin/scripts/e2e_script", bytes.NewReader(putBody))
+	putReq.Header.Set("Authorization", "Bearer root-token")
+	putReq.Header.Set("Content-Type", "application/json")
+	putResp, err := client.Do(putReq)
+	if err != nil || putResp.StatusCode != http.StatusOK {
+		t.Fatalf("update script err=%v resp=%v", err, putResp)
+	}
+	putResp.Body.Close()
+
+	delReq, _ := http.NewRequest(http.MethodDelete, base+"/v1/admin/scripts/e2e_script", nil)
+	delReq.Header.Set("Authorization", "Bearer root-token")
+	delResp, err := client.Do(delReq)
+	if err != nil || delResp.StatusCode != http.StatusOK {
+		t.Fatalf("delete script err=%v resp=%v", err, delResp)
+	}
+	delResp.Body.Close()
+
+	// Built-in script cannot be deleted -> 409 Conflict.
+	delBuiltinReq, _ := http.NewRequest(http.MethodDelete, base+"/v1/admin/scripts/"+engine.ExampleExportScriptID, nil)
+	delBuiltinReq.Header.Set("Authorization", "Bearer root-token")
+	delBuiltinResp, err := client.Do(delBuiltinReq)
+	if err != nil {
+		t.Fatalf("delete built-in script err=%v", err)
+	}
+	delBuiltinResp.Body.Close()
+	if delBuiltinResp.StatusCode != http.StatusConflict {
+		t.Fatalf("delete built-in script status = %d, want 409", delBuiltinResp.StatusCode)
+	}
+
+	// 7. Admin audit query with filters populates actor_name.
+	var auditRows []map[string]any
+	if code := getJSON(t, client, base+"/v1/admin/audit?action=script.delete&limit=10&offset=0", "root-token", &auditRows); code != http.StatusOK || len(auditRows) == 0 {
+		t.Fatalf("audit filter code=%d rows=%+v", code, auditRows)
+	}
+	if _, ok := auditRows[0]["actor_name"]; !ok {
+		t.Fatalf("audit row missing actor_name: %+v", auditRows[0])
+	}
+}

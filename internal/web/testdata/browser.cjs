@@ -61,6 +61,9 @@ async function verifyProxyAndDiscard(page, rule) {
   );
   await other.close();
   await page.getByRole("button", { name: "关闭预览" }).click();
+  // Clear input so the workbench dirty-guard returns to clean before navigation.
+  const clearBtn = page.getByRole("button", { name: "清空输入" });
+  if (await clearBtn.isVisible()) await clearBtn.click();
 }
 // Reverse backend onboarding: address validation, one-time commands, enrollment
 // picked up by the 10 s refresh, agent row labels, and code revocation.
@@ -199,18 +202,19 @@ async function verifyAgentOnboarding(page) {
   assert.equal(await page.locator(".agent-result pre").count(), 0);
   assert.equal(await page.locator(".list-row").filter({ hasText: "有效期至" }).count(), 0);
 
-  // An agent without targets is flagged.
+  // An agent without targets is flagged (modal backend editor).
+  const backendDialog = page.getByRole("dialog", { name: "编辑执行后端" });
   await row.getByRole("button", { name: "编辑" }).click();
-  assert(await page.locator("select[name=kind]").isDisabled());
-  await page.locator("textarea[name=targets]").fill("");
-  // Wait for the save to finish: it resets the form, which would otherwise
-  // detach the next edit form opened below.
+  await backendDialog.waitFor();
+  assert(await backendDialog.locator("select[name=kind]").isDisabled());
+  await backendDialog.getByRole("button", { name: "JSON 模式" }).click();
+  await backendDialog.locator("textarea[name=targets]").fill("");
   const cleared = page.waitForResponse(
     (r) => r.url().endsWith("/v1/admin/backends") && r.request().method() === "POST",
   );
-  await page.getByRole("button", { name: "保存修改" }).click();
+  await backendDialog.getByRole("button", { name: "保存修改" }).click();
   assert.equal((await cleared).status(), 200);
-  await page.getByRole("button", { name: "保存后端" }).waitFor();
+  await backendDialog.waitFor({ state: "detached" });
   await page
     .locator(".list-row")
     .filter({ hasText: "家里的执行机" })
@@ -219,22 +223,24 @@ async function verifyAgentOnboarding(page) {
 
   // Recommended presets fill the agent's targets without hand-written JSON.
   await row.getByRole("button", { name: "编辑" }).click();
-  const targetsArea = page.locator("textarea[name=targets]");
+  await backendDialog.waitFor();
+  const targetsArea = backendDialog.locator("textarea[name=targets]");
   assert.equal(await targetsArea.inputValue(), "");
-  await page.getByRole("button", { name: "基础连通性与出口归属" }).click();
-  await page.getByRole("button", { name: "一键填入全部推荐" }).click();
+  await backendDialog.getByRole("button", { name: "基础连通性与出口归属" }).click();
+  await backendDialog.getByRole("button", { name: "一键填入全部推荐" }).click();
   const filled = JSON.parse(await targetsArea.inputValue());
   assert.equal(filled.length, 16);
   assert.equal(new Set(filled.map((x) => x.purpose + x.service + x.url)).size, 16);
   // Applying the same preset twice adds nothing.
-  await page.getByRole("button", { name: "带宽测速（下载与上传）" }).click();
+  await backendDialog.getByRole("button", { name: "带宽测速（下载与上传）" }).click();
   await page.locator("#notice").filter({ hasText: "已全部在列表中" }).waitFor();
   assert.equal(JSON.parse(await targetsArea.inputValue()).length, 16);
   const saved = page.waitForResponse(
     (r) => r.url().endsWith("/v1/admin/backends") && r.request().method() === "POST",
   );
-  await page.getByRole("button", { name: "保存修改" }).click();
+  await backendDialog.getByRole("button", { name: "保存修改" }).click();
   assert.equal((await saved).status(), 200);
+  await backendDialog.waitFor({ state: "detached" });
   await page
     .locator(".list-row")
     .filter({ hasText: "家里的执行机" })
@@ -247,40 +253,58 @@ async function verifyAgentOnboarding(page) {
   assert(!withTargets.targets_missing);
   const stored = withTargets.targets || [];
   assert.equal(stored.length, 16);
-  assert(stored.some((x) => x.purpose === "download" && x.size_bytes === 26214400));
+  assert(
+    stored.some(
+      (x) =>
+        x.purpose === "download" &&
+        x.url === "https://speed.cloudflare.com/__down?bytes=104857600" &&
+        !x.size_bytes,
+    ),
+  );
+  assert(
+    stored.some(
+      (x) =>
+        x.purpose === "upload" &&
+        x.url === "https://speed.cloudflare.com/__up" &&
+        !x.size_bytes,
+    ),
+  );
   assert(stored.some((x) => x.purpose === "service" && x.service === "netflix"));
-  // Editing again round-trips the listed form without losing sizes.
+  // Editing again round-trips the listed form without losing targets.
   await row.getByRole("button", { name: "编辑" }).click();
+  await backendDialog.waitFor();
   const resaved = page.waitForResponse(
     (r) => r.url().endsWith("/v1/admin/backends") && r.request().method() === "POST",
   );
-  await page.getByRole("button", { name: "保存修改" }).click();
+  await backendDialog.getByRole("button", { name: "保存修改" }).click();
   assert.equal((await resaved).status(), 200);
+  await backendDialog.waitFor({ state: "detached" });
   const again = (await (await page.request.get(base + "/v1/admin/backends")).json()).backends.find(
     (b) => b.id === backendID,
   );
   assert.deepEqual(again.targets, stored);
-  // The edit form explains shared target hot-sync vs per-agent overrides, and
+  // The edit modal explains shared target hot-sync vs per-agent overrides, and
   // an unknown target key is rejected with its name instead of being dropped.
   await row.getByRole("button", { name: "编辑" }).click();
-  await page
-    .locator("#content form .note")
+  await backendDialog.waitFor();
+  await backendDialog
+    .locator(".note")
     .filter({ hasText: "沿用全局目标的在线反向后端" })
     .waitFor();
-  const keptTargets = await targetsArea.inputValue();
   let posted = 0;
   const countPost = (r) => {
     if (r.method() === "POST" && r.url().endsWith("/v1/admin/backends")) posted++;
   };
   page.on("request", countPost);
-  await page.locator("#content form summary").filter({ hasText: "检测目标 JSON" }).click();
+  await backendDialog.getByRole("button", { name: "JSON 模式" }).click();
   await targetsArea.fill('[{"purpose":"latency","url":"https://d.example/","bogus":1}]');
-  await page.getByRole("button", { name: "保存修改" }).click();
-  await page.getByRole("alert").filter({ hasText: "未知字段「bogus」" }).waitFor();
+  await backendDialog.getByRole("button", { name: "保存修改" }).click();
+  await backendDialog.getByRole("alert").filter({ hasText: "未知字段「bogus」" }).waitFor();
   page.off("request", countPost);
   assert.equal(posted, 0);
-  await targetsArea.fill(keptTargets);
-  await page.getByRole("button", { name: "取消编辑" }).click();
+  await backendDialog.getByRole("button", { name: "取消" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "放弃修改" }).click();
+  await backendDialog.waitFor({ state: "detached" });
 
   await page.getByRole("button", { name: "添加反向后端" }).click();
   await page.getByLabel("控制端地址").fill("https://shione.example");
@@ -301,10 +325,15 @@ async function verifyAgentOnboarding(page) {
     .locator("#content .note")
     .filter({ hasText: "沿用全局目标的在线反向后端" })
     .waitFor();
-  // Verify Custom Probe Studio & Report Defaults tabs in 4-section admin nav.
+  // Verify Custom Probe Studio (with modal live tester) & Report Defaults tabs.
   await page.getByRole("tab", { name: /自定义探测/ }).click();
   await page.getByRole("heading", { name: "分区域流媒体与 AI 解锁预设包" }).waitFor();
-  await page.getByRole("heading", { name: "在线规则试测器" }).waitFor();
+  await page.getByRole("button", { name: "新建规则" }).first().click();
+  const probeDialog = page.getByRole("dialog", { name: "新建自定义探测规则" });
+  await probeDialog.waitFor();
+  await probeDialog.getByRole("heading", { name: "在线规则试测器" }).waitFor();
+  await probeDialog.getByRole("button", { name: "取消" }).click();
+  await probeDialog.waitFor({ state: "detached" });
   await page.getByRole("tab", { name: /报告外观/ }).click();
   await page.getByRole("heading", { name: "PNG 报告默认外观" }).waitFor();
 }
@@ -532,7 +561,9 @@ async function verifyInjectedToast(page, viewport) {
   // The lift is applied on the next frame after layout changes.
   await page.waitForTimeout(100);
   await verifyToastClearsActionBar(page, "toast-over-bar-check");
-  await page.locator("#notice .toast-close").click();
+  while (await page.locator("#notice .toast-close").count()) {
+    await page.locator("#notice .toast-close").first().click();
+  }
   assert.equal(await page.locator("#notice").isVisible(), false, JSON.stringify(viewport));
 }
 // With every backend offline, the launch card (home and #new) explains why
@@ -806,7 +837,7 @@ async function verifyUnsavedGuard(page) {
   await openNav(page, "管理");
   await dialog.waitFor();
   await dialog.getByRole("button", { name: "离开" }).click();
-  await page.getByRole("tab", { name: /账号与群组/ }).waitFor();
+  await page.getByRole("heading", { name: "实例管理" }).waitFor();
   assert.equal(new URL(page.url()).hash, "#admin");
 }
 // Back to an entry without a hash fires popstate and then hashchange. Staying
@@ -926,14 +957,21 @@ async function verifyAdminTabs(page) {
   const tabpanel = page.locator("#content [role=tabpanel]");
   await page.getByRole("tab", { name: /检测目标/ }).click();
   await selected(/检测目标/).waitFor();
-  const url = tabpanel.getByLabel("探测 URL");
-  await url.fill("https://example.com/unsaved-target");
+  // Add target via modal dialog -> marks sticky save bar dirty.
+  await tabpanel.getByRole("button", { name: "新增目标" }).first().click();
+  const targetDialog = page.getByRole("dialog", { name: "新增检测目标" });
+  await targetDialog.waitFor();
+  await targetDialog.getByLabel("探测 URL").fill("https://example.com/unsaved-target");
+  await targetDialog.getByRole("button", { name: "添加目标" }).click();
+  await targetDialog.waitFor({ state: "detached" });
+  await tabpanel.locator(".sticky-save-bar").waitFor();
+  await tabpanel.getByText("https://example.com/unsaved-target").waitFor();
   await page.getByRole("tab", { name: /测速参数/ }).click();
   await dialog.waitFor();
   await dialog.getByRole("button", { name: "留在此页" }).click();
   await dialog.waitFor({ state: "detached" });
   await selected(/检测目标/).waitFor();
-  assert.equal(await url.inputValue(), "https://example.com/unsaved-target");
+  await tabpanel.getByText("https://example.com/unsaved-target").waitFor();
   assert.equal(hash(), "#admin/targets");
   await page.getByRole("tab", { name: /测速参数/ }).click();
   await dialog.waitFor();
@@ -1142,11 +1180,12 @@ async function verifyReportHeadAndProgress(page, taskURL) {
     .evaluateAll((nodes) => nodes.map((n) => [n.textContent.trim(), n.className]));
   assert.deepEqual(
     actions.map(([text]) => text),
-    ["复制摘要", "删除记录", "一键复测"],
+    ["复制摘要", "仅复测失败节点", "删除记录", "一键复测"],
   );
   assert.match(actions[0][1], /\bsecondary\b/);
-  assert.match(actions[1][1], /\bghost-danger\b/);
-  assert.match(actions[2][1], /\bprimary\b/);
+  assert.match(actions[1][1], /\bsecondary\b/);
+  assert.match(actions[2][1], /\bghost-danger\b/);
+  assert.match(actions[3][1], /\bprimary\b/);
   // Every report image opens the zoomable viewer.
   await page.getByRole("button", { name: "查看报告原图" }).click();
   await page.getByRole("dialog", { name: "查看报告原图" }).waitFor();
@@ -1195,8 +1234,8 @@ async function verifyReportHeadAndProgress(page, taskURL) {
   await page.getByRole("heading", { name: "任务进度" }).waitFor();
   assert.equal(await page.locator(".page-head .page-back").getAttribute("href"), "#history");
   // The breadcrumb and window title name the progress page, then the report.
-  assert.equal(await page.locator("#crumb").textContent(), "任务进度");
-  assert.match(await page.title(), /^任务进度 · /);
+  assert.equal(await page.locator("#crumb").textContent(), "任务进度 #" + number);
+  assert.match(await page.title(), /^任务进度 #/);
   // Not started yet: the waiting explanation and a queued badge.
   await page.getByText("任务已提交，等待执行后端领取…").waitFor();
   await page.locator(".progress-state .badge").filter({ hasText: "排队中" }).waitFor();
@@ -1233,8 +1272,8 @@ async function verifyReportHeadAndProgress(page, taskURL) {
   // The real task is finished: the next poll shows the report by itself.
   phase = "done";
   await page.getByRole("heading", { name: "检测报告" }).waitFor();
-  await page.locator("#crumb").filter({ hasText: /^检测报告$/ }).waitFor();
-  assert.match(await page.title(), /^检测报告 · /);
+  await page.locator("#crumb").filter({ hasText: new RegExp("^检测报告 #" + number + "$") }).waitFor();
+  assert.match(await page.title(), /^检测报告 #/);
   await page.unroute(linkPattern);
   await page.unroute(statusPattern);
 }
@@ -1284,8 +1323,11 @@ async function verifyQuotaEditing(page) {
   await verifyUsageWarning(page);
   await page.getByRole("button", { name: "编辑额度" }).click();
   const space = page.locator(".quota-editor").first();
-  assert.equal(await space.getByLabel("月任务数").inputValue(), "-1");
-  assert.equal(await space.getByLabel("月下载额度").inputValue(), "-1");
+  assert(await space.locator('input[name="tasks_unlimited"]').isChecked());
+  assert(await space.getByLabel("月任务数").isDisabled());
+  assert(await space.locator('input[name="download_unlimited"]').isChecked());
+  assert(await space.getByLabel("月下载额度").isDisabled());
+  await space.locator('input[name="download_unlimited"]').uncheck();
   await space.getByLabel("月下载额度").fill("5");
   await space.getByRole("button", { name: "保存额度" }).click();
   await page.locator("#notice").filter({ hasText: "额度已保存。" }).waitFor();
@@ -1305,8 +1347,8 @@ async function verifyQuotaEditing(page) {
   assert.equal(usage.editable, true);
 
   // Each backend is a card with three mini meters for the space's share;
-  // administrators also see a finite backend total. Both are editable with
-  // prefilled forms.
+  // administrators also see a finite backend total. Both are editable in one
+  // unified prefilled form.
   await page.getByRole("heading", { name: "按后端" }).waitFor();
   const row = () =>
     page
@@ -1316,17 +1358,19 @@ async function verifyQuotaEditing(page) {
   assert.equal(await row().locator(".quota-total-note").count(), 0);
   await row().getByRole("button", { name: "编辑「受控执行点」的额度" }).click();
   const editor = page.locator(".quota-editor").last();
-  const forms = editor.locator("form");
-  assert.equal(await forms.nth(0).getByLabel("月任务数").inputValue(), "-1");
-  await forms.nth(0).getByLabel("月任务数").fill("7");
-  await forms.nth(0).getByRole("button", { name: "保存本空间额度" }).click();
+  const backendForm = editor.locator("form").first();
+  assert(await backendForm.locator('input[name="scope_tasks_unlimited"]').isChecked());
+  await backendForm.locator('input[name="scope_tasks_unlimited"]').uncheck();
+  await backendForm.locator('input[name="scope_tasks"]').fill("7");
+  await backendForm.getByRole("button", { name: "保存后端额度" }).click();
   await row().locator(".meter").filter({ hasText: /任务数\s*\d+ \/ 7/ }).waitFor();
   // Exhaust the backend total so the next submission is refused.
-  await row().getByRole("button", { name: "编辑" }).click();
-  assert.equal(await forms.nth(0).getByLabel("月任务数").inputValue(), "7");
-  assert.equal(await forms.nth(1).getByLabel("月任务数").inputValue(), "-1");
-  await forms.nth(1).getByLabel("月任务数").fill("0");
-  await forms.nth(1).getByRole("button", { name: "保存后端总量" }).click();
+  await row().getByRole("button", { name: "编辑「受控执行点」的额度" }).click();
+  assert.equal(await backendForm.locator('input[name="scope_tasks"]').inputValue(), "7");
+  assert(await backendForm.locator('input[name="total_tasks_unlimited"]').isChecked());
+  await backendForm.locator('input[name="total_tasks_unlimited"]').uncheck();
+  await backendForm.locator('input[name="total_tasks"]').fill("0");
+  await backendForm.getByRole("button", { name: "保存后端额度" }).click();
   await row().locator(".quota-total-note").filter({ hasText: /后端总量：任务数 \d+ \/ 0/ }).waitFor();
   // The exhausted total caps what the space can still use there.
   await row().locator(".meter.bad").filter({ hasText: "任务数" }).waitFor();
@@ -1341,8 +1385,8 @@ async function verifyQuotaEditing(page) {
   await limitForm.waitFor();
   assert.equal(await limitForm.getByLabel("月下载额度").inputValue(), "5");
   assert.equal(await limitForm.getByLabel("流量单位").inputValue(), String(GiB));
-  assert.equal(await limitForm.getByLabel("月任务数").inputValue(), "-1");
-  await limitForm.getByLabel("月下载额度").fill("-1");
+  assert(await limitForm.locator('input[name="tasks_unlimited"]').isChecked());
+  await limitForm.locator('input[name="download_unlimited"]').check();
   await limitForm.getByRole("button", { name: "设置个人额度" }).click();
   await page.locator("#notice").filter({ hasText: "个人额度已保存。" }).waitFor();
   // The group allocation form opens with the group's current allocation.
@@ -1363,7 +1407,7 @@ async function verifyQuotaEditing(page) {
   assert(await grant.getByLabel("启用群入口").isChecked());
   // Typing the ID of an existing group in a blank form fills it too.
   await grant.getByRole("button", { name: "新建其他群分配" }).click();
-  assert.equal(await grant.getByLabel("月任务数").inputValue(), "-1");
+  assert(await grant.locator('input[name="tasks_unlimited"]').isChecked());
   await grant.getByLabel("群 ID").fill("-100321");
   await grant.getByLabel("群 ID").blur();
   await grant.getByText("正在修改「受控测试群」的现有分配。").waitFor();
@@ -1415,6 +1459,10 @@ async function verifyQuotaEditing(page) {
   });
   assert.equal(texts[0], "当前空间在后端「东京」上的下载流量额度不足（剩余 1 MiB）。可减少节点、改选其他后端或切换资源空间。");
   assert.match(texts[1], /^当前空间的上传流量额度不足（剩余 0 B）/);
+  // Clear dirty launch workbench state before subsequent navigation checks.
+  await page.evaluate(async () => (await import("/assets/ui.js")).clearUnsaved(document.body));
+  await page.goto(base + "/#home");
+  await page.getByRole("heading", { name: "检测工作台" }).waitFor();
 }
 
 (async () => {
@@ -1600,11 +1648,18 @@ async function verifyQuotaEditing(page) {
     await verifyAccountLayout(page);
     await verifyPasswordCheck(page);
     await verifyUnsavedGuard(page);
+    // On mobile, administration renders compact group/tab navigation.
+    await page.locator(".admin-mobile-nav").waitFor();
+    await page.locator(".admin-mobile-nav .admin-group-pill").filter({ hasText: "权限与审计" }).click();
+    await page.getByRole("heading", { name: "群资源分配" }).waitFor();
+    // Desktop viewport: verify full tablist keyboard navigation & modal target editing.
+    await page.setViewportSize({ width: 1360, height: 850 });
     await verifyAdminTabNavigation(page);
     await verifyAdminTabs(page);
     // Administration opens on its first tab; group allocation is under accounts.
     await page.getByRole("tab", { name: /账号与群组/ }).click();
     await page.getByRole("heading", { name: "群资源分配" }).waitFor();
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole("link", { name: "工作台", exact: true }).click();
     await page.getByRole("heading", { name: "检测工作台" }).waitFor();
     // After the first tests: counters and recent tasks replace the guide.

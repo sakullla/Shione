@@ -2066,8 +2066,19 @@ details > * + * {
   opacity: 0.85;
   transition: opacity 0.12s;
 }
-.speed-bar-slot:hover .speed-bar-fill {
+.speed-bar-slot:hover .speed-bar-fill,
+.speed-bar-slot:focus-visible .speed-bar-fill,
+.speed-bar-slot.is-selected .speed-bar-fill {
   opacity: 1;
+}
+.speed-bar-slot.is-selected .speed-bar-fill {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+.speed-bar-slot:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+  border-radius: 3px;
 }
 .speed-single-gauge {
   padding: 6px 0;
@@ -5108,6 +5119,7 @@ body:has(.launch-action-bar) #notice {
   font-size: 0.75rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   transition: border-color 0.12s, background-color 0.12s, color 0.12s;
 }
 .duration-pill:hover:not(:disabled) {
@@ -5165,6 +5177,10 @@ body:has(.launch-action-bar) #notice {
   font-size: 0.9375rem;
   color: var(--ink);
   overflow-wrap: anywhere;
+  min-width: 0;
+}
+.cell-drawer-head .actions {
+  flex: none;
 }
 .cell-drawer-body {
   padding: 16px;
@@ -5205,6 +5221,17 @@ body:has(.launch-action-bar) #notice {
   display: inline-flex;
   align-items: center;
   padding: 4px;
+  cursor: pointer;
+}
+.batch-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--brand);
+  cursor: pointer;
+}
+.batch-check input[type="checkbox"]:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
 }
 .task-breakdown {
   display: inline-flex;

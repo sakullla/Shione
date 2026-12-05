@@ -248,6 +248,13 @@ async function checkStickyNodeColumn(page) {
     await shot(page, "13-account");
     await visit(page, "admin", "实例管理");
     await shot(page, "14-admin");
+    // Verify modal admin target editor opens and closes cleanly via Escape.
+    await page.getByRole("button", { name: "新增目标" }).first().click();
+    const targetModal = page.getByRole("dialog", { name: "新增检测目标" });
+    await targetModal.waitFor();
+    await targetModal.getByLabel("探测 URL").waitFor();
+    await page.keyboard.press("Escape");
+    await targetModal.waitFor({ state: "detached" });
     await page.goto(base + "/?report=999999");
     // A missing report offers the way back to history instead of a retry.
     await page.getByRole("link", { name: "返回历史" }).waitFor();
@@ -295,6 +302,10 @@ async function checkStickyNodeColumn(page) {
       ]) {
         await p.goto(url);
         await settled(p);
+        if (prefix === "en-") {
+          const imgSrc = await p.locator(".result-image").first().getAttribute("src");
+          assert.equal(new URL(imgSrc, base).searchParams.get("lang"), "en");
+        }
         await p.evaluate(() => document.querySelector(".result-image")?.decode().catch(() => {}));
         await shot(p, prefix + name);
       }
@@ -338,6 +349,7 @@ async function checkStickyNodeColumn(page) {
     ]) {
       await visit(m, hash, heading);
       await settled(m);
+      if (hash === "admin") await m.locator(".admin-mobile-nav").waitFor();
       await shot(m, name);
     }
     await visit(m, "usage", "资源用量");
