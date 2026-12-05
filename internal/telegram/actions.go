@@ -675,7 +675,7 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 				return toast("❌ 暂时无法刷新")
 			}
 			d := delivery{Task: a.Value, Actor: actor, TG: a.TGID, Chat: a.Chat, Thread: a.Thread, Card: q.Message.MessageID, Kind: "group"}
-			body := groupSummary(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now())
+			body := b.withCardNotes(ctx, d, groupSummary(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now()))
 			keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
 			if keyErr == nil {
 				b.deliveryMu.Lock()

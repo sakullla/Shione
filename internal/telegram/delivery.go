@@ -126,6 +126,25 @@ func (b *Bot) setCard(ctx context.Context, d delivery, msg int64, body string) e
 	_, err := b.db.ExecContext(ctx, `UPDATE tg_delivery SET card=?,last_text=?,state='pending',reason='' WHERE task=? AND chat=? AND thread=? AND kind=?`, msg, body, d.Task, d.Chat, d.Thread, d.Kind)
 	return err
 }
+
+// setCardNotes stores the launch adjustment notes (already localized) shown
+// on a group task card, so progress edits keep them.
+func (b *Bot) setCardNotes(ctx context.Context, d delivery, notes []string) error {
+	if len(notes) == 0 {
+		return nil
+	}
+	_, err := b.db.ExecContext(ctx, `INSERT OR REPLACE INTO tg_card_notes(task,chat,thread,kind,notes) VALUES(?,?,?,?,?)`, d.Task, d.Chat, d.Thread, d.Kind, strings.Join(notes, "\n"))
+	return err
+}
+
+// withCardNotes appends the stored adjustment notes of d to a card body.
+func (b *Bot) withCardNotes(ctx context.Context, d delivery, body string) string {
+	var notes string
+	if b.db.QueryRowContext(ctx, `SELECT notes FROM tg_card_notes WHERE task=? AND chat=? AND thread=? AND kind=?`, d.Task, d.Chat, d.Thread, d.Kind).Scan(&notes) != nil || notes == "" {
+		return body
+	}
+	return withNotes(body, []string{notes})
+}
 func deliveryFault(err error) (state string, wait time.Duration) {
 	var api *APIError
 	if errors.As(err, &api) {
@@ -200,7 +219,13 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 		}
 		return err
 	}
-	if body != d.Last {
+	// The group card keeps the launch adjustment notes on every edit; the
+	// completion notice below repeats only the summary.
+	card := body
+	if d.Kind == "group" {
+		card = b.withCardNotes(ctx, d, body)
+	}
+	if card != d.Last {
 		var keys keyboard
 		if d.Chat > 0 {
 			sess := &session{Actor: d.Actor, TGID: d.TG, ChatID: d.Chat, Key: "personal", lang: l}
@@ -222,12 +247,12 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 				return err
 			}
 			var msg *Message
-			msg, err = b.client.sendCard(ctx, d.Chat, d.Thread, body, keys)
+			msg, err = b.client.sendCard(ctx, d.Chat, d.Thread, card, keys)
 			if err == nil {
 				d.Card = msg.MessageID
 			}
 		} else {
-			err = b.edit(ctx, d.Chat, d.Card, body, keys)
+			err = b.edit(ctx, d.Chat, d.Card, card, keys)
 		}
 		if err != nil {
 			var api *APIError
@@ -242,7 +267,7 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 			_ = b.recordDelivery(ctx, d, st, "卡片投递失败", b.now().Add(delay))
 			return err
 		}
-		if err = b.setCard(ctx, d, d.Card, body); err != nil {
+		if err = b.setCard(ctx, d, d.Card, card); err != nil {
 			return err
 		}
 	}

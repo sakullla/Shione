@@ -709,7 +709,11 @@ func formatBackendRunLines(l lang, status model.TaskStatus, runs []control.Backe
 		return line
 	}
 	if len(runs) == 1 {
-		return []string{fact(l, "后端", formatOne(runs[0]))}
+		out := []string{fact(l, "后端", formatOne(runs[0]))}
+		for _, n := range backendNoticeLines(l, runs[0].Notices) {
+			out = append(out, "  "+n)
+		}
+		return out
 	}
 	out := make([]string, 0, min(len(runs), 6)+1)
 	out = append(out, fact(l, "后端", trf(l, "%d 个", len(runs))))
@@ -719,6 +723,22 @@ func formatBackendRunLines(l lang, status model.TaskStatus, runs []control.Backe
 			break
 		}
 		out = append(out, "  "+formatOne(run))
+		for _, n := range backendNoticeLines(l, run.Notices) {
+			out = append(out, "    "+n)
+		}
+	}
+	return out
+}
+
+// backendNoticeLines renders a backend run's execution notice codes, such as
+// an outdated backend that ignored the subscription DNS settings.
+func backendNoticeLines(l lang, codes []string) []string {
+	var out []string
+	for _, code := range codes {
+		switch code {
+		case control.NoticeSubscriptionDNSUnsupported:
+			out = append(out, tr(l, "⚠️ 该执行节点版本过旧或不支持订阅 DNS 配置，节点服务器按其自身 DNS 解析。"))
+		}
 	}
 	return out
 }

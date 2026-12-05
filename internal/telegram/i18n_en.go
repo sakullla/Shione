@@ -654,4 +654,7 @@ Send a subscription, node links or a config file to start testing right away.
 
 <b>👥 Group usage</b>
 In groups: <code>/test@bot</code> [#preset] to start · reply to a member with <code>/invite</code>`,
+
+	// --- backend execution notices ---
+	"⚠️ 该执行节点版本过旧或不支持订阅 DNS 配置，节点服务器按其自身 DNS 解析。": "⚠️ This backend is outdated or does not support the subscription DNS config; node servers were resolved with its own DNS.",
 }

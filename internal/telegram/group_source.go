@@ -143,7 +143,7 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 	if err != nil {
 		return errors.Join(cleanupSource(), err)
 	}
-	req, _, notes, err := b.buildDirectRequest(ctx, l.Actor, l.GroupID, staged.Input, staged.launch(), lg)
+	req, cat, notes, err := b.buildDirectRequest(ctx, l.Actor, l.GroupID, staged.Input, staged.launch(), lg)
 	if err != nil {
 		cleanErr := cleanupSource()
 		var reqErr *control.RequestError
@@ -161,10 +161,11 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 		cleanErr := cleanupSource()
 		if l.GroupID != "" {
 			d := delivery{Task: status.TaskID, Actor: l.Actor, TG: l.TGID, Chat: l.Chat, Thread: l.Thread, Card: l.Card, Kind: "group"}
+			_ = b.setCardNotes(ctx, d, notes)
 			if summary, sumErr := b.ctrl.Summary(ctx, l.Actor, status.TaskID); sumErr == nil {
-				body := groupSummary(lg, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now())
+				body := withNotes(groupSummary(lg, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now()), notes)
 				keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
-				if keyErr == nil && b.edit(ctx, l.Chat, l.Card, withNotes(body, notes), keys) == nil {
+				if keyErr == nil && b.edit(ctx, l.Chat, l.Card, body, keys) == nil {
 					_ = b.setCard(ctx, d, l.Card, body)
 				}
 			}
@@ -211,12 +212,19 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 	if isParamLimitError(submitErr) {
 		previewParams = nil
 	}
+	// A rule launch leaves req.Backends empty so the server expands the rule;
+	// the preview has no rule binding, so pass the rule's own backends or it
+	// would fall back to the default backends.
+	previewBackends := req.Backends
+	if req.RuleID != "" && len(previewBackends) == 0 {
+		previewBackends = ruleBackends(cat, req.RuleID)
+	}
 	p, err = b.ctrl.Preview(ctx, l.Actor, control.PreviewRequest{
 		GroupID:        l.GroupID,
 		Input:          staged.Input,
 		Filter:         req.Filter,
 		Items:          req.Items,
-		Backends:       req.Backends,
+		Backends:       previewBackends,
 		Params:         previewParams,
 		ContinuationID: l.ID,
 	})
@@ -226,7 +234,7 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 			Input:          staged.Input,
 			Filter:         req.Filter,
 			Items:          req.Items,
-			Backends:       req.Backends,
+			Backends:       previewBackends,
 			Params:         nil,
 			ContinuationID: l.ID,
 		})
