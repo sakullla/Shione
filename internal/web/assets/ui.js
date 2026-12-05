@@ -99,7 +99,13 @@ const paths = {
   eyeOff: "M3 3l18 18 M10.6 10.6a2 2 0 0 0 2.8 2.8 M9.9 5.1A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.7 17.7 0 0 1-4.1 5.1 M6.6 6.6A17.7 17.7 0 0 0 2 12s3.5 7 10 7c1.6 0 3.1-.4 4.4-1",
   arrowUp: "M12 19V5 M6 11l6-6 6 6",
   arrowDown: "M12 5v14 M6 13l6 6 6-6",
+  arrowRight: "M5 12h14 M13 6l6 6-6 6",
   chevronDown: "M6 9l6 6 6-6",
+  more: "M12 6.5a1 1 0 1 0 0-.01z M12 12a1 1 0 1 0 0-.01z M12 17.5a1 1 0 1 0 0-.01z",
+  search: "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z M21 21l-4.35-4.35",
+  plug: "M12 22v-5 M9 8V2 M15 8V2 M18 8v5a6 6 0 0 1-12 0V8z",
+  dashboard: "M3 3h8v9H3z M13 3h8v5h-8z M13 10h8v11h-8z M3 14h8v7H3z",
+  lock: "M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4",
   settings: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z",
 };
 export function icon(name, cls = "icon") {
@@ -427,6 +433,154 @@ export const check = (
     el("input", { name, type: "checkbox", value, checked, disabled }),
     label,
   );
+// toggleSwitch renders a modern accessible switch control wrapping a native
+// checkbox so it works seamlessly with FormData, keyboard Space, and dirty-guard.
+export function toggleSwitch(
+  name,
+  label = "",
+  checked = false,
+  {
+    value = "1",
+    disabled = false,
+    description = "",
+    compact = false,
+    onChange = null,
+    ariaLabel = "",
+    dirtyIgnore = false,
+  } = {},
+) {
+  const box = el("input", {
+    type: "checkbox",
+    role: "switch",
+    name: name || undefined,
+    value,
+    checked: Boolean(checked),
+    disabled: Boolean(disabled),
+    "aria-label": !label && ariaLabel ? ariaLabel : undefined,
+    "data-dirty-ignore": dirtyIgnore ? "1" : undefined,
+    onchange:
+      typeof onChange === "function"
+        ? (e) => onChange(e.currentTarget.checked, e)
+        : undefined,
+  });
+  const track = el(
+    "span",
+    { class: "switch-track", "aria-hidden": "true" },
+    el("span", { class: "switch-thumb" }),
+  );
+  const copy =
+    label || description
+      ? el(
+          "span",
+          { class: "switch-copy" },
+          label && el("span", { class: "switch-label" }, label),
+          description && el("small", { class: "switch-desc" }, description),
+        )
+      : null;
+  const wrap = el(
+    "label",
+    {
+      class:
+        "toggle-switch" +
+        (compact ? " is-compact" : "") +
+        (disabled ? " is-disabled" : ""),
+    },
+    box,
+    track,
+    copy,
+  );
+  wrap.input = box;
+  return wrap;
+}
+// actionMenu renders a compact dropdown menu for secondary row actions with
+// click-outside and Escape dismissal.
+export function actionMenu(
+  items = [],
+  { label = t("更多"), icon: iconName = "more", align = "end" } = {},
+) {
+  const validItems = items.filter(Boolean);
+  const trigger = el(
+    "button",
+    {
+      type: "button",
+      class: "icon-button action-menu-trigger",
+      "aria-haspopup": "menu",
+      "aria-expanded": "false",
+      "aria-label": label,
+      title: label,
+    },
+    icon(iconName),
+  );
+  const menu = el("div", {
+    class: "action-menu-pop" + (align === "start" ? " align-start" : ""),
+    role: "menu",
+    hidden: true,
+  });
+  const wrap = el("div", { class: "action-menu" }, trigger, menu);
+  let open = false;
+  const close = (restoreFocus = false) => {
+    if (!open) return;
+    open = false;
+    menu.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+    document.removeEventListener("pointerdown", onOutside, true);
+    document.removeEventListener("keydown", onKey, true);
+    if (restoreFocus && trigger.isConnected) trigger.focus();
+  };
+  const onOutside = (e) => {
+    if (!wrap.contains(e.target)) close(false);
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close(true);
+    }
+  };
+  for (const item of validItems) {
+    if (item === "---" || item.divider) {
+      menu.append(el("div", { class: "action-menu-sep", role: "separator" }));
+      continue;
+    }
+    const row = el(
+      "button",
+      {
+        type: "button",
+        role: "menuitem",
+        class: "action-menu-item" + (item.danger ? " is-danger" : ""),
+        disabled: Boolean(item.disabled),
+        onclick: (e) => {
+          close(false);
+          if (typeof item.onClick === "function")
+            act(e.currentTarget, () => item.onClick(e));
+        },
+      },
+      item.icon && icon(item.icon),
+      el("span", {}, item.label),
+    );
+    menu.append(row);
+  }
+  trigger.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (open) {
+      close(false);
+      return;
+    }
+    for (const other of document.querySelectorAll(
+      '.action-menu-trigger[aria-expanded="true"]',
+    )) {
+      if (other !== trigger) other.click();
+    }
+    open = true;
+    menu.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    document.addEventListener("pointerdown", onOutside, true);
+    document.addEventListener("keydown", onKey, true);
+    menu.querySelector("button:not(:disabled)")?.focus();
+  });
+  wrap.close = close;
+  return wrap;
+}
 export function select(name, choices, current) {
   const s = el(
     "select",
@@ -1266,15 +1420,19 @@ export function confirmDialog({
   });
 }
 // openModal renders an accessible modal dialog (role="dialog", inert
-// background, focus trap, Esc close, unsaved-change confirmation) for in-place
-// create/edit flows without scrolling away from long lists.
+// background, focus trap, Esc close, unsaved-change confirmation) with a fixed
+// header (optional headerExtra), independent vertical-scroll body, and
+// independent fixed footer outside the scroll container.
 export function openModal({
   title = "",
   subtitle = "",
   icon: iconName = "",
   size = "lg",
+  headerExtra = null,
   body = null,
   footer = null,
+  bodyClass = "",
+  dialogClass = "",
   guardDirty = true,
   isDirty = null,
   onClose = null,
@@ -1288,12 +1446,22 @@ export function openModal({
       : lastTrigger;
   const seq = ++modalSeq;
   const titleId = "modal-title-" + seq;
-  const descId = subtitle ? "modal-desc-" + seq : null;
+  const descId = "modal-desc-" + seq;
+  const formId = "modal-form-" + seq;
   const inerted = [];
   let closed = false;
   let closing = false;
 
   const titleEl = el("h2", { id: titleId }, title);
+  const subtitleEl = el(
+    "p",
+    { id: descId, class: "muted", hidden: !subtitle },
+    subtitle,
+  );
+  const headerExtraEl = el("div", {
+    class: "modal-edit-head-extra",
+    hidden: true,
+  });
   const closeBtn = el(
     "button",
     {
@@ -1304,36 +1472,39 @@ export function openModal({
     },
     icon("close"),
   );
-  const bodyEl = el("div", { class: "modal-edit-body" });
+  const headEl = el(
+    "div",
+    { class: "modal-edit-head" },
+    el(
+      "div",
+      { class: "modal-edit-title" },
+      iconName && chipIcon(iconName),
+      el("div", {}, titleEl, subtitleEl),
+    ),
+    el("div", { class: "modal-edit-head-right" }, headerExtraEl, closeBtn),
+  );
+  const bodyEl = el("div", {
+    class: "modal-edit-body" + (bodyClass ? " " + bodyClass : ""),
+  });
   const footerEl = el("div", { class: "modal-edit-footer", hidden: true });
-  const sizeClass = ["sm", "md", "lg", "xl"].includes(size) ? " modal-size-" + size : " modal-size-lg";
+  const sizeClass = ["sm", "md", "lg", "xl"].includes(size)
+    ? " modal-size-" + size
+    : " modal-size-lg";
   const dialog = el(
     "div",
     {
-      class: "modal-dialog modal-edit" + sizeClass,
+      class:
+        "modal-dialog modal-edit" +
+        sizeClass +
+        (dialogClass ? " " + dialogClass : ""),
       role: "dialog",
       "aria-modal": "true",
       "aria-labelledby": titleId,
-      "aria-describedby": descId,
+      "aria-describedby": subtitle ? descId : null,
       tabindex: "-1",
       onclick: (e) => e.stopPropagation(),
     },
-    el(
-      "div",
-      { class: "modal-edit-head" },
-      el(
-        "div",
-        { class: "modal-edit-title" },
-        iconName && chipIcon(iconName),
-        el(
-          "div",
-          {},
-          titleEl,
-          subtitle && el("p", { id: descId, class: "muted" }, subtitle),
-        ),
-      ),
-      closeBtn,
-    ),
+    headEl,
     bodyEl,
     footerEl,
   );
@@ -1405,32 +1576,53 @@ export function openModal({
     }
   };
 
+  const renderSlot = (slot) => (typeof slot === "function" ? slot(handle) : slot);
+  const mountSlot = (container, slot, hideWhenEmpty = false) => {
+    const rendered = renderSlot(slot);
+    const list = Array.isArray(rendered)
+      ? rendered.filter(Boolean)
+      : rendered
+        ? [rendered]
+        : [];
+    container.replaceChildren(...list);
+    if (hideWhenEmpty) container.hidden = list.length === 0;
+  };
+
   const handle = {
     backdrop,
     dialog,
+    headEl,
+    headerExtraEl,
     bodyEl,
     footerEl,
+    formId,
     close,
     requestClose,
     setTitle(nextTitle) {
       titleEl.textContent = String(nextTitle || "");
     },
+    setSubtitle(nextSubtitle) {
+      const text = String(nextSubtitle || "");
+      subtitleEl.textContent = text;
+      subtitleEl.hidden = !text;
+      if (text) dialog.setAttribute("aria-describedby", descId);
+      else dialog.removeAttribute("aria-describedby");
+    },
+    setHeaderExtra(slot) {
+      mountSlot(headerExtraEl, slot, true);
+    },
+    setBody(slot) {
+      mountSlot(bodyEl, slot, false);
+    },
+    setFooter(slot) {
+      mountSlot(footerEl, slot, true);
+    },
     isClosed: () => closed,
   };
 
-  const renderSlot = (slot) => (typeof slot === "function" ? slot(handle) : slot);
-  const bodyNodes = renderSlot(body);
-  if (Array.isArray(bodyNodes)) bodyEl.append(...bodyNodes.filter(Boolean));
-  else if (bodyNodes) bodyEl.append(bodyNodes);
-
-  const footerNodes = renderSlot(footer);
-  if (Array.isArray(footerNodes) && footerNodes.filter(Boolean).length) {
-    footerEl.append(...footerNodes.filter(Boolean));
-    footerEl.hidden = false;
-  } else if (footerNodes && !Array.isArray(footerNodes)) {
-    footerEl.append(footerNodes);
-    footerEl.hidden = false;
-  }
+  mountSlot(headerExtraEl, headerExtra, true);
+  mountSlot(bodyEl, body, false);
+  mountSlot(footerEl, footer, true);
 
   backdrop.__closeModal = () => requestClose("back");
   backdrop.__forceClose = () => finishClose("navigate", false);
@@ -1463,6 +1655,7 @@ export function openModal({
           ["INPUT", "SELECT", "TEXTAREA"].includes(n.tagName) && n.type !== "hidden",
       ) ||
       visibleFocusables[0] ||
+      focusables(footerEl)[0] ||
       dialog;
   }
   focusTarget.focus({ preventScroll: true });

@@ -42,19 +42,54 @@ const names = Object.fromEntries(
   }).map(([k, v]) => [k, t(v)]),
 );
 const adminTabNames = {
+  overview: "实例总览",
+  backends: "执行节点",
+  testing: "检测与测速",
+  integrations: "接入与集成",
+  report: "报告与隐私",
+  members: "成员与审计",
+};
+const adminSubNames = {
   targets: "检测目标",
   probes: "自定义探测",
   speed: "测速参数",
   scripts: "扩展脚本",
   report: "报告外观",
   retention: "留存与隐私",
-  backends: "执行后端",
   telegram: "Telegram",
   substore: "Sub-Store",
   compat: "兼容入口",
   accounts: "账号与群组",
+  groups: "群资源分配",
   audit: "操作记录",
 };
+const legacyAdminRoutes = {
+  targets: ["testing", "targets"],
+  speed: ["testing", "targets"],
+  probes: ["testing", "probes"],
+  scripts: ["testing", "scripts"],
+  backends: ["backends", ""],
+  telegram: ["integrations", "telegram"],
+  substore: ["integrations", "substore"],
+  compat: ["integrations", "compat"],
+  report: ["report", ""],
+  retention: ["report", "retention"],
+  accounts: ["members", "accounts"],
+  audit: ["members", "audit"],
+};
+function resolveAdminRoute(rawKey) {
+  const clean = String(rawKey || "").replace(/^\/+|\/+$/g, "");
+  if (!clean) return { module: "overview", sub: "" };
+  const [first, second = ""] = clean.split("/");
+  if (Object.hasOwn(adminTabNames, first)) {
+    return { module: first, sub: second };
+  }
+  if (Object.hasOwn(legacyAdminRoutes, first)) {
+    const [module, defaultSub] = legacyAdminRoutes[first];
+    return { module, sub: second || defaultSub };
+  }
+  return { module: "overview", sub: "" };
+}
 let renderController,
   renderedPath = "",
   currentRouteMeta = { page: "home", key: "", number: "" },
@@ -85,11 +120,19 @@ function parseRoute() {
       if (params.has(key)) return [kind, params.get(key)];
   }
   const match = location.hash.slice(1).split("/");
+  const page = Object.hasOwn(names, match[0]) ? match[0] : "home";
   let id = "";
   try {
-    id = decodeURIComponent(match[1] || "");
+    id =
+      page === "admin" && match.length > 2
+        ? match
+            .slice(1)
+            .map((part) => decodeURIComponent(part || ""))
+            .filter(Boolean)
+            .join("/")
+        : decodeURIComponent(match[1] || "");
   } catch {}
-  return [Object.hasOwn(names, match[0]) ? match[0] : "home", id];
+  return [page, id];
 }
 // The breadcrumb and document title name the page on screen: a task that is
 // still running shows its progress page, a finished one its report.
@@ -125,9 +168,24 @@ function paintTitle(label, meta) {
   } else if (page === "draft") {
     parts.push(el("a", { class: "crumb-link", href: "#new" }, names.new));
   } else if (page === "admin" && !state.group) {
-    const tabKey = Object.hasOwn(adminTabNames, key) ? key : "targets";
+    const resolved = resolveAdminRoute(key);
     parts.push(el("a", { class: "crumb-link", href: "#admin" }, names.admin));
-    currentLabel = t(adminTabNames[tabKey]);
+    if (
+      resolved.sub &&
+      Object.hasOwn(adminSubNames, resolved.sub) &&
+      resolved.sub !== resolved.module
+    ) {
+      parts.push(
+        el(
+          "a",
+          { class: "crumb-link", href: "#admin/" + resolved.module },
+          t(adminTabNames[resolved.module]),
+        ),
+      );
+      currentLabel = t(adminSubNames[resolved.sub]);
+    } else {
+      currentLabel = t(adminTabNames[resolved.module]);
+    }
   }
   parts.push(el("span", { id: "crumb", "aria-current": "page" }, currentLabel));
   const crumbs = $(".crumbs");
@@ -465,6 +523,11 @@ function closeOverlaysForNavigation() {
     const closeBtn = drawer.querySelector(".cell-drawer-close, .drawer-close");
     if (closeBtn) closeBtn.click();
     else drawer.classList.remove("is-open");
+  }
+  for (const trigger of document.querySelectorAll(
+    '.action-menu-trigger[aria-expanded="true"]',
+  )) {
+    trigger.click();
   }
   if (!document.querySelector(".modal-backdrop, .lightbox-backdrop")) {
     document.documentElement.classList.remove("modal-open");
@@ -846,6 +909,7 @@ window.addEventListener("tide-route-replaced", () => {
   const announced = paintTitle(pageName(path), { page: path, key, number: "" });
   announceRoute(announced);
   syncBackButton();
+  syncMainButton();
   markShown();
 });
 window.addEventListener("tide-logout", logout);
@@ -1013,11 +1077,20 @@ async function handleMiniBack() {
     syncBackButton();
     return;
   }
+  const openMenu = document.querySelector(
+    '.action-menu-trigger[aria-expanded="true"]',
+  );
+  if (openMenu) {
+    openMenu.click();
+    return;
+  }
   if (!(await confirmLeave())) return;
-  const [p] = parseRoute();
+  const [p, key] = parseRoute();
   if (p === "task") route("history");
   else if (p === "rule") route("rules");
   else if (p === "draft") route("new");
+  else if (p === "admin" && !state.group && resolveAdminRoute(key).module !== "overview")
+    route("admin");
   else if (p !== "home") route("home");
 }
 // ---- Telegram Mini App ----------------------------------------------------
@@ -1034,7 +1107,7 @@ function syncMainButton() {
     return;
   }
   const next = [...document.querySelectorAll("#content [data-main]")].find(
-    (b) => b.isConnected && !b.closest("[hidden]"),
+    (b) => b.isConnected && !b.closest('[hidden], [aria-hidden="true"]'),
   );
   mainTarget = next || null;
   root.classList.toggle("tg-main", Boolean(next));
@@ -1081,8 +1154,9 @@ function setupTelegram() {
   new MutationObserver(() => queueMicrotask(syncMainButton)).observe($("#content"), {
     subtree: true,
     childList: true,
+    characterData: true,
     attributes: true,
-    attributeFilter: ["disabled", "hidden", "aria-busy"],
+    attributeFilter: ["disabled", "hidden", "aria-busy", "aria-hidden"],
   });
   bridge.disableVerticalSwipes?.();
 }
