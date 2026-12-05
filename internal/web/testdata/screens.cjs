@@ -407,6 +407,30 @@ async function checkStickyNodeColumn(page) {
       if (hash === "admin") await m.locator(".admin-mobile-switcher").waitFor();
       await shot(m, name);
     }
+    // Verify mobile (390px) Studio probe modal tabs are all visible without clipping or overflow.
+    await m.locator(".admin-mobile-switcher .admin-nav-item").filter({ hasText: "检测与测速" }).click();
+    await m.locator(".admin-subtabs").getByRole("tab", { name: /流媒体与自定义解锁/ }).click();
+    await m.getByRole("button", { name: "新建规则" }).first().click();
+    const mobileProbeModal = m.getByRole("dialog", { name: "新建自定义探测规则" });
+    await mobileProbeModal.waitFor();
+    const mobileTabsCheck = await mobileProbeModal.locator(".studio-tabs").evaluate((bar) => {
+      const vw = document.documentElement.clientWidth;
+      const barBox = bar.getBoundingClientRect();
+      const tabs = [...bar.querySelectorAll(".studio-tab")];
+      return {
+        count: tabs.length,
+        barOverflows: bar.scrollWidth > bar.clientWidth + 1 || barBox.right > vw + 1,
+        allVisible: tabs.every((t) => {
+          const r = t.getBoundingClientRect();
+          return r.width > 0 && r.left >= barBox.left - 1 && r.right <= barBox.right + 1 && r.right <= vw + 1 && t.scrollWidth <= t.clientWidth + 1;
+        }),
+      };
+    });
+    assert.equal(mobileTabsCheck.count, 3);
+    assert.equal(mobileTabsCheck.barOverflows, false, JSON.stringify(mobileTabsCheck));
+    assert.equal(mobileTabsCheck.allVisible, true, JSON.stringify(mobileTabsCheck));
+    await m.keyboard.press("Escape");
+    await mobileProbeModal.waitFor({ state: "detached" });
     await visit(m, "usage", "资源用量");
     await m.getByRole("button", { name: "更多" }).click();
     await shot(m, "m08-more-menu", false);

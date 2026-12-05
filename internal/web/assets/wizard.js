@@ -1560,8 +1560,8 @@ export function launchWorkbench({
           el(
             "span",
             { class: "scene-card-meta" },
-            el("span", {}, t("{0} 项检测", p.items.length)),
-            previewLabels && el("span", { class: "muted", style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap" }, previewLabels),
+            el("span", { class: "scene-card-meta-count" }, t("{0} 项检测", p.items.length)),
+            previewLabels && el("span", { class: "scene-card-meta-preview muted" }, previewLabels),
           ),
         );
       });
@@ -1601,8 +1601,8 @@ export function launchWorkbench({
           el(
             "span",
             { class: "scene-card-meta" },
-            el("span", {}, t("{0} 项检测", (r.items || []).length)),
-            el("span", {}, sortLabel(r.sort_by || r.params?.sort_by)),
+            el("span", { class: "scene-card-meta-count" }, t("{0} 项检测", (r.items || []).length)),
+            el("span", { class: "scene-card-meta-preview muted" }, sortLabel(r.sort_by || r.params?.sort_by)),
           ),
         );
       });
@@ -1726,9 +1726,9 @@ export function launchWorkbench({
     summaryParamsVal.textContent = pParts.join(" · ");
 
     summaryPreviewRow.hidden = !freshPreview;
-    if (freshPreview) {
-      summaryPreviewVal.textContent = t("{0} 个命中节点", previewData.filtered || 0);
-    }
+    summaryPreviewVal.textContent = freshPreview
+      ? t("{0} 个命中节点", previewData.filtered || 0)
+      : "";
 
     mobileBarSummary.textContent = freshPreview
       ? t("{0} 个命中节点 · {1} 项检测", previewData.filtered || 0, cfg.items.length)
