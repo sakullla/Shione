@@ -2799,6 +2799,7 @@ export function launchWorkbench({
     {
       type: "button",
       class: "primary btn-sm",
+      "data-main": "",
       disabled: !onlineBackends.length,
     },
     icon("play"),

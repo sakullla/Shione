@@ -4813,7 +4813,8 @@ form.quick-launch input[type="text"],
 /* Toasts rise above the sticky action bar (wizard.js publishes
    --launch-bar-clear while the bar sits near the viewport bottom), so a
    notice never covers preview/start. */
-body:has(.launch-action-bar) #notice {
+body:has(.launch-action-bar) #notice,
+body:has(.workbench-mobile-bar) #notice {
   bottom: max(20px, calc(var(--launch-bar-clear, 0px) + var(--space-2)));
 }
 :root[data-mini="true"] .launch-kbd {
@@ -4872,7 +4873,8 @@ body:has(.launch-action-bar) #notice {
   .launch-kbd {
     display: none;
   }
-  body:has(.launch-action-bar) #notice {
+  body:has(.launch-action-bar) #notice,
+  body:has(.workbench-mobile-bar) #notice {
     bottom: max(
       calc(70px + env(safe-area-inset-bottom)),
       calc(var(--launch-bar-clear, 0px) + var(--space-2))

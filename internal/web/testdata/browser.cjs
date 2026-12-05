@@ -328,7 +328,7 @@ async function verifyAgentOnboarding(page) {
   await backendDialog.getByRole("alert").filter({ hasText: "未知字段「bogus」" }).waitFor();
   page.off("request", countPost);
   assert.equal(posted, 0);
-  await backendDialog.getByRole("button", { name: "取消" }).click();
+  await backendDialog.getByRole("button", { name: "取消", exact: true }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "放弃修改" }).click();
   await backendDialog.waitFor({ state: "detached" });
 
@@ -353,11 +353,11 @@ async function verifyAgentOnboarding(page) {
     .filter({ hasText: "沿用全局目标的在线反向节点" })
     .waitFor();
   await page.locator(".admin-subtabs").getByRole("tab", { name: /流媒体与自定义解锁/ }).click();
-  await page.getByRole("button", { name: /区域预设库/ }).click();
+  await page.getByRole("button", { name: "区域预设库（13 分区）" }).click();
   const packsDialog = page.getByRole("dialog", { name: "分区域流媒体与 AI 解锁预设库" });
   await packsDialog.waitFor();
   await packsDialog.locator(".probe-pack-grid").waitFor();
-  await packsDialog.getByRole("button", { name: "关闭" }).click();
+  await packsDialog.getByRole("button", { name: "关闭", exact: true }).click();
   await packsDialog.waitFor({ state: "detached" });
 
   await page.getByRole("button", { name: "新建规则" }).first().click();
@@ -371,7 +371,7 @@ async function verifyAgentOnboarding(page) {
   await probeDialog.getByRole("tab", { name: /部分解锁/ }).waitFor();
   await probeDialog.getByRole("tab", { name: /3\. 在线试测/ }).click();
   await probeDialog.getByRole("heading", { name: "在线规则试测器" }).waitFor();
-  await probeDialog.getByRole("button", { name: "取消" }).click();
+  await probeDialog.getByRole("button", { name: "取消", exact: true }).click();
   await probeDialog.waitFor({ state: "detached" });
 
   await page.locator(".admin-nav").getByRole("tab", { name: /报告与隐私/ }).click();
@@ -570,7 +570,7 @@ async function verifyWorkbench(page) {
     await page.setViewportSize(viewport);
     for (const heading of ["测试场景", "自定义微调"])
       await verifyStartReachable(page, heading, viewport);
-    if (viewport.width > 960) await verifyInjectedToast(page, viewport);
+    await verifyInjectedToast(page, viewport);
   }
   await page.setViewportSize(size);
 }
@@ -583,7 +583,7 @@ async function verifyStartReachable(page, heading, viewport) {
   await page.waitForTimeout(100);
   const start =
     viewport.width <= 960
-      ? page.locator(".workbench-mobile-bar button.primary")
+      ? page.locator(".workbench-mobile-bar button[data-main]")
       : page.locator(".workbench-summary-card button[data-main]");
   const placement = await start.evaluate((b) => {
     const r = b.getBoundingClientRect();
@@ -604,29 +604,37 @@ async function verifyStartReachable(page, heading, viewport) {
   );
   await start.click({ trial: true });
 }
-// A visible toast must not cover the desktop summary Start button.
-async function verifyToastClearsActionBar(page, text) {
+// A visible toast must not cover the active Start action (desktop summary Start
+// button or mobile sticky .workbench-mobile-bar).
+async function verifyToastClearsActionBar(page, text, viewport) {
   await page.locator("#notice").filter({ hasText: text }).waitFor();
-  const layout = await page.evaluate(() => {
+  const mobile = viewport ? viewport.width <= 960 : (page.viewportSize()?.width ?? 1440) <= 960;
+  const layout = await page.evaluate((isMobile) => {
     const toast = document.querySelector("#notice").getBoundingClientRect();
-    const start = document.querySelector(".workbench-summary-card button[data-main]");
+    const target = isMobile
+      ? document.querySelector(".workbench-mobile-bar")
+      : document.querySelector(".workbench-summary-card button[data-main]");
+    const start = isMobile
+      ? document.querySelector(".workbench-mobile-bar button[data-main]")
+      : target;
+    const box = target.getBoundingClientRect();
     const r = start.getBoundingClientRect();
     const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
     const overlap =
-      toast.left < r.right && r.left < toast.right && toast.top < r.bottom && r.top < toast.bottom;
+      toast.left < box.right && box.left < toast.right && toast.top < box.bottom && box.top < toast.bottom;
     return {
       overlap,
       startHit: start === hit || start.contains(hit),
       toastInView: toast.top >= 0 && toast.bottom <= innerHeight,
     };
-  });
+  }, mobile);
   assert.deepEqual(layout, { overlap: false, startHit: true, toastInView: true }, text);
 }
 // Shows a toast through the page's own ui.js and checks it against Start.
 async function verifyInjectedToast(page, viewport) {
   await page.evaluate(async () => (await import("/assets/ui.js")).show("toast-over-bar-check"));
   await page.waitForTimeout(100);
-  await verifyToastClearsActionBar(page, "toast-over-bar-check");
+  await verifyToastClearsActionBar(page, "toast-over-bar-check", viewport);
   while (await page.locator("#notice .toast-close").count()) {
     await page.locator("#notice .toast-close").first().click();
   }
@@ -650,7 +658,12 @@ async function verifyAllBackendsOffline(page, admin, urls) {
     const card = page.locator(".launch-card, .workbench-root");
     const hint = card.locator(".backend-offline-hint").filter({ hasText: "暂无在线的执行位置" });
     await hint.waitFor();
-    assert.equal(await card.locator("button[data-main]").isDisabled(), true, url);
+    const mainButtons = card.locator("button[data-main]");
+    const mainCount = await mainButtons.count();
+    assert(mainCount >= 1, url);
+    for (let i = 0; i < mainCount; i++) {
+      assert.equal(await mainButtons.nth(i).isDisabled(), true, url);
+    }
     const links = hint.getByRole("link", { name: "管理后端" });
     if (admin) assert.equal(await links.getAttribute("href"), "#admin/backends", url);
     else assert.equal(await hint.getByRole("link").count(), 0);
@@ -1532,19 +1545,23 @@ async function verifyQuotaEditing(page) {
   assert.equal(await grantDialog.getByLabel("流量单位").inputValue(), "1");
   assert(await grantDialog.getByLabel("受控执行点").isChecked());
   assert(await grantDialog.getByLabel("启用群入口").isChecked());
-  await grantDialog.getByRole("button", { name: "取消" }).click();
+  await grantDialog.getByRole("button", { name: "取消", exact: true }).click();
   await grantDialog.waitFor({ state: "detached" });
-  // Typing the ID of an existing group in a new allocation modal auto-loads it.
+  // Typing the ID of an existing group in a new allocation modal auto-loads it
+  // and switches the modal title to "编辑群资源分配".
   await tabpanel.getByRole("button", { name: "新增群分配" }).click();
   const newGrantDialog = page.getByRole("dialog", { name: "新增群资源分配" });
   await newGrantDialog.waitFor();
   assert(await newGrantDialog.locator('input[name="tasks_unlimited"]').isChecked());
-  await newGrantDialog.getByLabel("群 ID").fill("-100321");
-  await newGrantDialog.getByLabel("群 ID").blur();
-  await newGrantDialog.getByText("已自动载入「受控测试群」的现有分配配置。").waitFor();
-  assert.equal(await newGrantDialog.getByLabel("月任务数").inputValue(), "2");
-  await newGrantDialog.getByRole("button", { name: "取消" }).click();
-  await newGrantDialog.waitFor({ state: "detached" });
+  const activeModal = page.locator(".modal-dialog");
+  await activeModal.getByLabel("群 ID").fill("-100321");
+  await activeModal.getByLabel("群 ID").blur();
+  const loadedGrantDialog = page.getByRole("dialog", { name: "编辑群资源分配" });
+  await loadedGrantDialog.waitFor();
+  await loadedGrantDialog.getByText("已自动载入「受控测试群」的现有分配配置。").waitFor();
+  assert.equal(await loadedGrantDialog.getByLabel("月任务数").inputValue(), "2");
+  await loadedGrantDialog.getByRole("button", { name: "取消", exact: true }).click();
+  await loadedGrantDialog.waitFor({ state: "detached" });
 
   // Direct launch refusal names the exhausted backend and resource in place.
   await page.goto(base + "/#new");
