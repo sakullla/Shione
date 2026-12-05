@@ -8,14 +8,16 @@ const base = process.argv[2],
 
 // Layout problems found on any captured page; reported together at the end.
 const layoutIssues = [];
-// checkText flags buttons, badges, chips and tabs whose text overflows the
-// control or wraps onto a second line (R1/R12: nothing clipped, also in
-// English).
+// checkText flags buttons, badges, chips, proto-tags and tabs whose text
+// overflows the control or wraps onto a second line (R1/R12: nothing clipped,
+// also in English). Multi-line card buttons still check horizontal overflow.
 async function checkText(page, name) {
   const found = await page.evaluate(() => {
     const out = [];
     const sel =
-      "button, a.primary, a.secondary, a.ghost, a.chip-link, .badge, .chip, .filter-pill, [role=tab], .page-back, .retention-pill";
+      "button, a.primary, a.secondary, a.ghost, a.chip-link, .badge, .chip, .proto-tag, .filter-pill, [role=tab], .page-back, .retention-pill";
+    const cardBtnSel =
+      ".scene-card, .overview-kpi, .overview-quick-card, .integration-card, .retention-tile";
     for (const n of document.querySelectorAll(sel)) {
       if (!n.getClientRects().length || n.closest("[hidden], .sk-card, .modal-backdrop")) continue;
       const box = n.getBoundingClientRect();
@@ -40,6 +42,7 @@ async function checkText(page, name) {
         }
       }
       if (spill) out.push("overflow: " + label);
+      if (n.matches(cardBtnSel)) continue;
       const lineH = parseFloat(getComputedStyle(n).fontSize) * 0.9;
       if (tops.length && Math.max(...tops) - Math.min(...tops) > lineH) out.push("wrapped: " + label);
     }
@@ -72,17 +75,17 @@ async function checkHorizontalOverflow(page, name) {
     if (doc.scrollWidth > vw + 1) {
       out.push(`horizontal overflow: scrollWidth=${doc.scrollWidth} > clientWidth=${vw}`);
     }
-    for (const bar of document.querySelectorAll(".launch-action-bar")) {
+    for (const bar of document.querySelectorAll(".launch-action-bar, .workbench-mobile-bar, .home-quick-actions")) {
       if (!bar.getClientRects().length || bar.closest("[hidden], .sk-card, .modal-backdrop")) continue;
       const barBox = bar.getBoundingClientRect();
       if (barBox.right > vw + 1) {
-        out.push(`launch-action-bar overflows viewport by ${Math.round(barBox.right - vw)}px`);
+        out.push(`${bar.className} overflows viewport by ${Math.round(barBox.right - vw)}px`);
       }
       const chips = bar.querySelector(".launch-summary-chips");
       if (chips && chips.getClientRects().length) {
         const chipsBox = chips.getBoundingClientRect();
         if (chipsBox.right > barBox.right + 1) {
-          out.push(`launch-summary-chips overflows launch-action-bar by ${Math.round(chipsBox.right - barBox.right)}px`);
+          out.push(`launch-summary-chips overflows action bar by ${Math.round(chipsBox.right - barBox.right)}px`);
         }
         if (chipsBox.right > vw + 1) {
           out.push(`launch-summary-chips overflows viewport by ${Math.round(chipsBox.right - vw)}px`);
@@ -141,14 +144,19 @@ async function preview(page, url) {
   await visit(page, "new", "新建测试");
   await page.getByLabel("订阅或节点配置").fill(url);
   await page.getByLabel("HTTP(S) 地址用途").selectOption("subscription_url");
-  // #new opens its options by default.
-  await page.getByRole("heading", { name: "执行参数与报告排序" }).waitFor();
+  await page.locator(".workbench-summary-card").waitFor();
 }
 async function runTask(page, speed) {
-  await page.getByRole("button", { name: /极速连通/ }).click();
+  await page.locator(".scene-card").filter({ hasText: "极速连通" }).click();
   if (speed) {
+    // Conditional bandwidth controls stay hidden until download/upload speed items are checked.
+    await page.getByRole("tab", { name: /参数与排序/ }).click();
+    assert.equal(await page.locator(".param-context-box").isVisible(), false);
+    await page.getByRole("tab", { name: /检测项目/ }).click();
     await page.getByLabel("下载速度").check();
     await page.getByLabel("上传速度").check();
+    await page.getByRole("tab", { name: /参数与排序/ }).click();
+    await page.locator(".param-context-box").waitFor();
     await page.getByLabel("下载时长（秒）").fill("3");
     await page.getByLabel("上传时长（秒）").fill("3");
   }
@@ -231,10 +239,11 @@ async function checkStickyNodeColumn(page) {
     await visit(page, "new", "新建测试");
     await shot(page, "03-new-import");
     await preview(page, sub + "?set=single");
+    await page.getByRole("tab", { name: /检测项目/ }).click();
     await shot(page, "04-new-options");
     await runTask(page, true);
     await shot(page, "05-new-confirm");
-    await page.getByRole("button", { name: "开始测试" }).click();
+    await page.locator(".workbench-summary-card button[data-main]").click();
     // The speed test runs for several seconds: the progress page shows counts,
     // a ticking elapsed time and the backend runs, then the report by itself.
     await page.getByRole("heading", { name: "任务进度" }).waitFor();
@@ -252,12 +261,14 @@ async function checkStickyNodeColumn(page) {
     await shot(page, "06-task-progress", false);
     await page.getByRole("heading", { name: "检测报告" }).waitFor({ timeout: 90000 });
     await page.evaluate(() => document.querySelector(".result-image")?.decode().catch(() => {}));
+    await page.locator(".obs-single-header .proto-tag").waitFor();
+    assert.equal(await page.getByLabel("节点", { exact: true }).count(), 0);
     await shot(page, "07-report-single");
     await savePNG(page, "png-single-node");
     const single = page.url();
     await preview(page, sub + "?set=multi");
     await runTask(page, false);
-    await page.getByRole("button", { name: "开始测试" }).click();
+    await page.locator(".workbench-summary-card button[data-main]").click();
     await page.getByRole("heading", { name: "检测报告" }).waitFor({ timeout: 90000 });
     await page.evaluate(() => document.querySelector(".result-image")?.decode().catch(() => {}));
     await shot(page, "08-report-multi");
@@ -279,14 +290,25 @@ async function checkStickyNodeColumn(page) {
     await visit(page, "account", "账号设置");
     await shot(page, "13-account");
     await visit(page, "admin", "实例管理");
+    await page.locator(".overview-kpi-grid").waitFor();
     await shot(page, "14-admin");
-    // Verify modal admin target editor opens and closes cleanly via Escape.
+    // Verify 6-module Testing subtabs, modal target editor, and 3-tab Studio probe modal.
+    await page.locator(".admin-nav").getByRole("tab", { name: /检测与测速/ }).click();
     await page.getByRole("button", { name: "新增目标" }).first().click();
     const targetModal = page.getByRole("dialog", { name: "新增检测目标" });
     await targetModal.waitFor();
     await targetModal.getByLabel("探测 URL").waitFor();
     await page.keyboard.press("Escape");
     await targetModal.waitFor({ state: "detached" });
+    await page.locator(".admin-subtabs").getByRole("tab", { name: /流媒体与自定义解锁/ }).click();
+    await page.getByRole("button", { name: "新建规则" }).first().click();
+    const probeModal = page.getByRole("dialog", { name: "新建自定义探测规则" });
+    await probeModal.waitFor();
+    await probeModal.locator(".studio-tabs").waitFor();
+    await page.keyboard.press("Escape");
+    await probeModal.waitFor({ state: "detached" });
+    await page.locator(".admin-nav").getByRole("tab", { name: /成员与审计/ }).click();
+    await page.locator(".entity-row").first().waitFor();
     await page.goto(base + "/?report=999999");
     // A missing report offers the way back to history instead of a retry.
     await page.getByRole("link", { name: "返回历史" }).waitFor();
@@ -363,6 +385,7 @@ async function checkStickyNodeColumn(page) {
     await visit(m, "new", "新建测试");
     await shot(m, "m03-new-import");
     await preview(m, sub + "?set=multi");
+    await m.getByRole("tab", { name: /检测项目/ }).click();
     await shot(m, "m04-new-options", false);
     await m.goto(multi);
     await m.getByRole("heading", { name: "检测报告" }).waitFor();
@@ -381,7 +404,7 @@ async function checkStickyNodeColumn(page) {
     ]) {
       await visit(m, hash, heading);
       await settled(m);
-      if (hash === "admin") await m.locator(".admin-mobile-nav").waitFor();
+      if (hash === "admin") await m.locator(".admin-mobile-switcher").waitFor();
       await shot(m, name);
     }
     await visit(m, "usage", "资源用量");

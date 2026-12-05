@@ -71,7 +71,7 @@ async function verifyProxyAndDiscard(page, rule) {
 async function verifyAgentOnboarding(page) {
   const base = process.argv[2];
   await page.goto(base + "/#admin/backends");
-  await page.getByRole("heading", { name: "反向后端接入" }).waitFor();
+  await page.getByRole("heading", { name: "反向节点接入" }).waitFor();
   // Only published release tags pin the image; other builds use latest.
   const tags = await page.evaluate(async () => {
     const { agentImageTag } = await import("/assets/settings.js");
@@ -103,7 +103,12 @@ async function verifyAgentOnboarding(page) {
   assert.match(mapped.unknown, /未知字段「size」/);
   assert.match(mapped.scalar, /JSON 对象/);
   assert.deepEqual(mapped.lenient, { Purpose: "latency" });
-  await page.getByRole("button", { name: "添加反向后端" }).click();
+  // Guided onboarding modal offers reverse, remote, and local executor choices.
+  await page.getByRole("button", { name: "添加执行节点" }).click();
+  const onboardDialog = page.getByRole("dialog", { name: "添加执行节点" });
+  await onboardDialog.waitFor();
+  await onboardDialog.getByRole("button", { name: /反向回连节点/ }).click();
+  await onboardDialog.waitFor({ state: "detached" });
   const server = page.getByLabel("控制端地址");
   assert.equal(await server.inputValue(), new URL(base).origin);
   // The fixture is served over http, so the plaintext warning is shown.
@@ -124,7 +129,7 @@ async function verifyAgentOnboarding(page) {
   await server.fill("https://shione.example/base/");
   assert.equal(await page.getByText(/明文传输/).count(), 0);
   const generate = async (name, ttl) => {
-    await page.getByLabel(/^名称/).fill(name);
+    await page.getByLabel("节点名称").fill(name);
     await page.getByLabel("注册码有效期").selectOption(ttl);
     const response = page.waitForResponse(
       (r) => r.url().endsWith("/v1/admin/agent-enrollments") && r.request().method() === "POST",
@@ -192,21 +197,41 @@ async function verifyAgentOnboarding(page) {
   );
   assert.equal(view.kind, "agent");
   assert.equal(await row.getByText("未配置检测目标").count(), view.targets_missing ? 1 : 0);
-  // The tab badge follows the polled backend count.
+  // The sidebar badge follows the polled backend count.
   const backendCount = (await (await page.request.get(base + "/v1/admin/backends")).json()).backends.length;
   await page
-    .getByRole("tab", { name: /执行后端/ })
-    .locator(".tab-count")
+    .locator(".admin-nav")
+    .getByRole("tab", { name: /执行节点/ })
+    .locator(".admin-nav-badge")
     .filter({ hasText: new RegExp("^" + backendCount + "$") })
     .waitFor();
   // The used code leaves the unused list and its commands are withdrawn.
   assert.equal(await page.locator(".agent-result pre").count(), 0);
   assert.equal(await page.locator(".list-row").filter({ hasText: "有效期至" }).count(), 0);
 
-  // An agent without targets is flagged (modal backend editor).
-  const backendDialog = page.getByRole("dialog", { name: "编辑执行后端" });
+  // An agent without targets is flagged (3-part fixed-footer modal editor).
+  const backendDialog = page.getByRole("dialog", { name: "编辑执行节点" });
   await row.getByRole("button", { name: "编辑" }).click();
   await backendDialog.waitFor();
+  // Fixed footer sits outside the scroll container and body has no horizontal overflow.
+  const modalLayout = await backendDialog.evaluate((d) => {
+    const body = d.querySelector(".modal-edit-body");
+    const footer = d.querySelector(".modal-edit-footer");
+    return {
+      hasHead: Boolean(d.querySelector(".modal-edit-head")),
+      hasBody: Boolean(body),
+      hasFooter: Boolean(footer && !footer.hidden),
+      footerOutsideBody: Boolean(body && footer && !body.contains(footer)),
+      noHorizontalOverflow: Boolean(body && body.scrollWidth <= body.clientWidth + 1),
+    };
+  });
+  assert.deepEqual(modalLayout, {
+    hasHead: true,
+    hasBody: true,
+    hasFooter: true,
+    footerOutsideBody: true,
+    noHorizontalOverflow: true,
+  });
   assert(await backendDialog.locator("select[name=kind]").isDisabled());
   await backendDialog.getByRole("button", { name: "JSON 模式" }).click();
   await backendDialog.locator("textarea[name=targets]").fill("");
@@ -290,7 +315,7 @@ async function verifyAgentOnboarding(page) {
   await backendDialog.waitFor();
   await backendDialog
     .locator(".note")
-    .filter({ hasText: "沿用全局目标的在线反向后端" })
+    .filter({ hasText: "沿用全局目标的在线反向节点" })
     .waitFor();
   let posted = 0;
   const countPost = (r) => {
@@ -307,12 +332,12 @@ async function verifyAgentOnboarding(page) {
   await page.getByRole("alertdialog").getByRole("button", { name: "放弃修改" }).click();
   await backendDialog.waitFor({ state: "detached" });
 
-  await page.getByRole("button", { name: "添加反向后端" }).click();
+  await page.getByRole("button", { name: "生成注册码" }).click();
   await page.getByLabel("控制端地址").fill("https://shione.example");
   await generate("待撤销的码", "1");
   // In-page backend actions keep the one-time command on screen.
   await row.getByRole("button", { name: "探活" }).click();
-  await page.locator("#notice").filter({ hasText: /探活失败|后端在线/ }).waitFor();
+  await page.locator("#notice").filter({ hasText: /探活失败|节点在线/ }).waitFor();
   assert.equal(await page.locator(".agent-result pre").count(), 2);
   const revocable = page.locator(".list-row").filter({ hasText: "待撤销的码" });
   await revocable.getByRole("button", { name: "撤销" }).click();
@@ -320,22 +345,36 @@ async function verifyAgentOnboarding(page) {
   await revocable.waitFor({ state: "detached" });
   await page.getByText("暂无未使用的注册码。").waitFor();
   assert.equal(await page.locator(".agent-result pre").count(), 0);
-  // The shared targets tab explains hot-sync to local & online agents.
-  await page.getByRole("tab", { name: /检测目标/ }).click();
+  // Testing module: shared targets hot-sync note, on-demand 13-region preset
+  // library modal, and 3-tab Studio Custom Probe modal.
+  await page.locator(".admin-nav").getByRole("tab", { name: /检测与测速/ }).click();
   await page
     .locator("#content .note")
-    .filter({ hasText: "沿用全局目标的在线反向后端" })
+    .filter({ hasText: "沿用全局目标的在线反向节点" })
     .waitFor();
-  // Verify Custom Probe Studio (with modal live tester) & Report Defaults tabs.
-  await page.getByRole("tab", { name: /自定义探测/ }).click();
-  await page.getByRole("heading", { name: "分区域流媒体与 AI 解锁预设包" }).waitFor();
+  await page.locator(".admin-subtabs").getByRole("tab", { name: /流媒体与自定义解锁/ }).click();
+  await page.getByRole("button", { name: /区域预设库/ }).click();
+  const packsDialog = page.getByRole("dialog", { name: "分区域流媒体与 AI 解锁预设库" });
+  await packsDialog.waitFor();
+  await packsDialog.locator(".probe-pack-grid").waitFor();
+  await packsDialog.getByRole("button", { name: "关闭" }).click();
+  await packsDialog.waitFor({ state: "detached" });
+
   await page.getByRole("button", { name: "新建规则" }).first().click();
   const probeDialog = page.getByRole("dialog", { name: "新建自定义探测规则" });
   await probeDialog.waitFor();
+  await probeDialog.locator(".studio-url-row").waitFor();
+  await probeDialog.getByRole("tab", { name: /2\. 判定规则与地区/ }).click();
+  await probeDialog.locator(".studio-tier-switcher").waitFor();
+  await probeDialog.getByRole("tab", { name: /完整解锁/ }).waitFor();
+  await probeDialog.getByRole("tab", { name: /地区受限/ }).waitFor();
+  await probeDialog.getByRole("tab", { name: /部分解锁/ }).waitFor();
+  await probeDialog.getByRole("tab", { name: /3\. 在线试测/ }).click();
   await probeDialog.getByRole("heading", { name: "在线规则试测器" }).waitFor();
   await probeDialog.getByRole("button", { name: "取消" }).click();
   await probeDialog.waitFor({ state: "detached" });
-  await page.getByRole("tab", { name: /报告外观/ }).click();
+
+  await page.locator(".admin-nav").getByRole("tab", { name: /报告与隐私/ }).click();
   await page.getByRole("heading", { name: "PNG 报告默认外观" }).waitFor();
 }
 // Shared building blocks in ui.js: field-level errors, number validation,
@@ -410,14 +449,13 @@ async function verifyBaselineHelpers(page) {
   });
 }
 // Same-row controls share one height (R1); measured in the workbench's
-// execution parameters where a select sits next to number inputs.
+// parameters pane where a select sits next to a number input.
 async function verifyControlHeights(page, expected) {
-  const card = page
-    .locator(".launch-section-card")
-    .filter({ has: page.getByRole("heading", { name: "执行参数与报告排序" }) });
-  await card.waitFor();
-  const heights = await card.evaluate((n) =>
-    [...n.querySelectorAll("select, input:not([type=checkbox]):not([type=radio])")]
+  await page.getByRole("tab", { name: /参数与排序/ }).click();
+  const pane = page.locator("#wb-pane-params");
+  await pane.waitFor();
+  const heights = await pane.evaluate((n) =>
+    [...n.querySelectorAll(".field-grid > label > select, .field-grid > label > input:not([type=checkbox]):not([type=radio])")]
       .filter((c) => c.getClientRects().length)
       .map((c) => [c.tagName, c.getBoundingClientRect().height]),
   );
@@ -427,42 +465,68 @@ async function verifyControlHeights(page, expected) {
   assert(Math.max(...values) - Math.min(...values) <= 1, JSON.stringify(heights));
   if (expected) assert(Math.abs(values[0] - expected) <= 1, JSON.stringify(heights));
 }
-// New-test workbench (#new): no duplicate card title, options open by default,
-// a summary in the sticky action bar that follows the configuration, and
-// field-level checks before anything is sent.
+// New-test dual-column workbench (#new): visual scene cards, progressive-
+// disclosure customization tabs, conditional bandwidth controls, sticky live
+// summary aside, and field-level checks before anything is sent.
 async function verifyWorkbench(page) {
-  const card = page.locator(".launch-card");
-  const bar = card.locator(".launch-action-bar");
-  assert.equal(await card.locator("h2").filter({ hasText: "单页直测工作台" }).count(), 0);
-  assert.equal(await card.locator(".launch-head h2").count(), 0);
+  const root = page.locator(".workbench-root");
+  const summary = root.locator(".workbench-summary-card");
+  const desktopStart = summary.locator("button[data-main]");
+  await root.locator(".workbench-grid").waitFor();
+  assert.equal(await root.locator("h2").filter({ hasText: "单页直测工作台" }).count(), 0);
+  // Visual scene cards render and customization starts collapsed for focus.
+  assert((await root.locator(".scene-card").count()) >= 1);
   assert.equal(
-    await card.getByRole("button", { name: "收起自定义条件" }).getAttribute("aria-expanded"),
-    "true",
+    await root.getByRole("button", { name: "展开微调" }).getAttribute("aria-expanded"),
+    "false",
   );
-  assert(await page.getByRole("heading", { name: "执行参数与报告排序" }).isVisible());
   // The back link sits above the page title, not among the actions.
   const back = page.locator(".page-head .page-back");
   assert.equal(await back.textContent(), "返回工作台");
   assert.equal(await back.getAttribute("href"), "#home");
   assert.equal(await page.locator(".page-head .actions a").count(), 0);
-  // The action bar summary follows item and backend changes immediately.
-  const itemCount = async () => Number((/(\d+) 项检测/.exec(await bar.innerText()) || [])[1]);
+  // Conditional bandwidth parameters stay hidden when download/upload speed items are not selected.
+  await root.getByRole("tab", { name: /参数与排序/ }).click();
+  assert.equal(
+    await root.getByRole("button", { name: "收起微调" }).getAttribute("aria-expanded"),
+    "true",
+  );
+  assert.equal(await root.locator(".param-context-box").isVisible(), false);
+  // If bandwidth.download is available on the selected backend, checking it reveals bandwidth duration controls.
+  await root.getByRole("tab", { name: /检测项目/ }).click();
+  const dlItem = root.locator('input[name="items"][value="bandwidth.download"]');
+  if (await dlItem.count()) {
+    const dlWas = await dlItem.isChecked();
+    await dlItem.check();
+    await root.getByRole("tab", { name: /参数与排序/ }).click();
+    assert.equal(await root.locator(".param-context-box").isVisible(), true);
+    await root.getByRole("tab", { name: /检测项目/ }).click();
+    await dlItem.setChecked(dlWas);
+  }
+  // Live item search filters the checks list and can be cleared.
+  const itemSearch = root.getByLabel("搜索检测项目");
+  await itemSearch.fill("___no_such_item___");
+  await root.getByText("没有匹配的检测项目。").waitFor();
+  await root.getByRole("button", { name: "清除搜索" }).click();
+  // The sticky summary follows item and backend changes immediately.
+  const itemCount = async () => Number((/(\d+) 项检测/.exec(await summary.innerText()) || [])[1]);
   const before = await itemCount();
-  const itemID = await card.locator('input[name="items"]:checked').first().getAttribute("value");
-  const firstItem = card.locator(`input[name="items"][value="${itemID}"]`);
+  const itemID = await root.locator('input[name="items"]:checked').first().getAttribute("value");
+  const firstItem = root.locator(`input[name="items"][value="${itemID}"]`);
   await firstItem.uncheck();
   assert.equal(await itemCount(), before - 1);
   await firstItem.check();
   assert.equal(await itemCount(), before);
+  await root.getByRole("tab", { name: /执行后端/ }).click();
   const remote = page.getByLabel(/未公布目录的远端/);
   const remoteWas = await remote.isChecked();
   await remote.setChecked(!remoteWas);
-  assert.equal((await bar.innerText()).includes("未公布目录的远端"), !remoteWas);
+  assert.equal((await summary.innerText()).includes("未公布目录的远端"), !remoteWas);
   await remote.setChecked(remoteWas);
-  assert.equal((await bar.innerText()).includes("未公布目录的远端"), remoteWas);
-  assert.match(await bar.innerText(), /原提交顺序|节点名称|延迟升序|下载降序|上传降序|解锁数降序/);
+  assert.equal((await summary.innerText()).includes("未公布目录的远端"), remoteWas);
+  assert.match(await summary.innerText(), /原提交顺序|节点名称|延迟升序|下载降序|上传降序|解锁数降序/);
   // Out-of-range numbers and an empty source stay on the page as field errors:
-  // focused, explained under the field, no task, no toast.
+  // checkFields() opens the exact tab/fold, focuses the field, no task, no toast.
   let created = 0;
   const countTasks = (r) => {
     if (r.method() === "POST" && /\/v1\/(tasks|preview)$/.test(r.url())) created++;
@@ -470,9 +534,14 @@ async function verifyWorkbench(page) {
   page.on("request", countTasks);
   const source = page.getByLabel("订阅或节点配置");
   await source.fill("proxies:\n  - {name: check-node, type: socks5, server: 127.0.0.1, port: 1}");
+  await root.getByRole("tab", { name: /参数与排序/ }).click();
+  const advFold = root.locator("#wb-pane-params details.fold-card");
+  if (!(await advFold.evaluate((d) => d.open))) {
+    await advFold.locator("summary").click();
+  }
   const timeout = page.getByLabel("总超时（秒）");
   await timeout.fill("999");
-  await page.getByRole("button", { name: "开始测试" }).click();
+  await desktopStart.click();
   assert.equal(await timeout.getAttribute("aria-invalid"), "true");
   const describedBy = await timeout.getAttribute("aria-describedby");
   assert.match(await page.locator("#" + describedBy).innerText(), /5–300/);
@@ -482,39 +551,40 @@ async function verifyWorkbench(page) {
   await timeout.fill("");
   assert.equal(await timeout.getAttribute("aria-invalid"), null);
   await source.fill("");
-  await page.getByRole("button", { name: "开始测试" }).click();
+  await desktopStart.click();
   assert.equal(await source.getAttribute("aria-invalid"), "true");
-  await card.locator(".field-error").filter({ hasText: "请添加订阅" }).waitFor();
+  await root.locator(".field-error").filter({ hasText: "请添加订阅" }).waitFor();
   assert(await source.evaluate((n) => n === document.activeElement));
   await page.waitForTimeout(200);
   page.off("request", countTasks);
   assert.equal(created, 0);
   assert.equal(await page.locator("#notice").isVisible(), false);
-  assert.equal(await card.locator(".diag-card").count(), 0);
-  // With the options open and scrolled to their end, start stays fully in
-  // the viewport, clear of the bottom navigation, and clickable.
+  assert.equal(await root.locator(".diag-card").count(), 0);
+  // On desktop the sticky aside keeps Start reachable while scrolled; on mobile
+  // the sticky bottom bar keeps Start visible above the bottom nav.
   const size = page.viewportSize();
   for (const viewport of [
     { width: 1440, height: 900 },
     { width: 390, height: 844 },
   ]) {
     await page.setViewportSize(viewport);
-    // First the top of the options (the bar's natural place is far below, so
-    // only the sticky position keeps it on screen), then their end.
-    for (const heading of ["检测项目", "保存为快捷方案"])
+    for (const heading of ["测试场景", "自定义微调"])
       await verifyStartReachable(page, heading, viewport);
-    await verifyInjectedToast(page, viewport);
+    if (viewport.width > 960) await verifyInjectedToast(page, viewport);
   }
   await page.setViewportSize(size);
 }
-// Scrolls the heading to the top and checks that the start button is fully
-// visible, above the mobile bottom navigation and the topmost element there.
+// Scrolls the heading to the top and checks that the active start button is
+// fully visible, clear of the mobile bottom navigation and clickable.
 async function verifyStartReachable(page, heading, viewport) {
   await page
     .getByRole("heading", { name: heading, exact: true })
     .evaluate((n) => n.scrollIntoView({ block: "start" }));
   await page.waitForTimeout(100);
-  const start = page.getByRole("button", { name: "开始测试" });
+  const start =
+    viewport.width <= 960
+      ? page.locator(".workbench-mobile-bar button.primary")
+      : page.locator(".workbench-summary-card button[data-main]");
   const placement = await start.evaluate((b) => {
     const r = b.getBoundingClientRect();
     const nav = [...document.querySelectorAll(".sidebar nav")].find((n) => n.getClientRects().length);
@@ -534,20 +604,16 @@ async function verifyStartReachable(page, heading, viewport) {
   );
   await start.click({ trial: true });
 }
-// A visible toast must not cover the sticky action bar: their boxes do not
-// intersect and the centre of the start button still hits the button.
+// A visible toast must not cover the desktop summary Start button.
 async function verifyToastClearsActionBar(page, text) {
   await page.locator("#notice").filter({ hasText: text }).waitFor();
   const layout = await page.evaluate(() => {
     const toast = document.querySelector("#notice").getBoundingClientRect();
-    const bar = document.querySelector(".launch-action-bar").getBoundingClientRect();
-    const start = [...document.querySelectorAll(".launch-action-bar button")].find(
-      (b) => b.textContent.includes("开始测试"),
-    );
+    const start = document.querySelector(".workbench-summary-card button[data-main]");
     const r = start.getBoundingClientRect();
     const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
     const overlap =
-      toast.left < bar.right && bar.left < toast.right && toast.top < bar.bottom && bar.top < toast.bottom;
+      toast.left < r.right && r.left < toast.right && toast.top < r.bottom && r.top < toast.bottom;
     return {
       overlap,
       startHit: start === hit || start.contains(hit),
@@ -556,10 +622,9 @@ async function verifyToastClearsActionBar(page, text) {
   });
   assert.deepEqual(layout, { overlap: false, startHit: true, toastInView: true }, text);
 }
-// Shows a toast through the page's own ui.js and checks it against the bar.
+// Shows a toast through the page's own ui.js and checks it against Start.
 async function verifyInjectedToast(page, viewport) {
   await page.evaluate(async () => (await import("/assets/ui.js")).show("toast-over-bar-check"));
-  // The lift is applied on the next frame after layout changes.
   await page.waitForTimeout(100);
   await verifyToastClearsActionBar(page, "toast-over-bar-check");
   while (await page.locator("#notice .toast-close").count()) {
@@ -582,15 +647,34 @@ async function verifyAllBackendsOffline(page, admin, urls) {
   });
   for (const url of urls) {
     await page.goto(url);
-    const card = page.locator(".launch-card");
+    const card = page.locator(".launch-card, .workbench-root");
     const hint = card.locator(".backend-offline-hint").filter({ hasText: "暂无在线的执行位置" });
     await hint.waitFor();
-    assert.equal(await card.getByRole("button", { name: "开始测试" }).isDisabled(), true, url);
+    assert.equal(await card.locator("button[data-main]").isDisabled(), true, url);
     const links = hint.getByRole("link", { name: "管理后端" });
     if (admin) assert.equal(await links.getAttribute("href"), "#admin/backends", url);
     else assert.equal(await hint.getByRole("link").count(), 0);
   }
   await page.unroute(pattern);
+}
+// Personal-space users without groups must not see an orphaned "资源空间" label.
+async function verifyHiddenScope(page) {
+  const pattern = /\/v1\/groups(\?|$)/;
+  await page.route(pattern, (route) => route.fulfill({ status: 200, json: [] }));
+  await page.evaluate(() => window.dispatchEvent(new Event("tide-groups")));
+  await page.waitForFunction(() => document.querySelector(".topbar .scope")?.hidden === true);
+  const scopeState = await page.evaluate(() => {
+    const wrap = document.querySelector(".topbar .scope");
+    return {
+      hidden: wrap?.hidden,
+      display: wrap ? getComputedStyle(wrap).display : "",
+    };
+  });
+  assert.deepEqual(scopeState, { hidden: true, display: "none" });
+  assert.equal(await page.locator(".topbar .scope").isVisible(), false);
+  await page.unroute(pattern);
+  await page.evaluate(() => window.dispatchEvent(new Event("tide-groups")));
+  await page.waitForFunction(() => document.querySelector(".topbar .scope")?.hidden === false);
 }
 // With some backends offline the home page says how many above the quick
 // launch; administrators get a link to manage them.
@@ -715,7 +799,7 @@ async function verifyKeyboardPath(browser) {
   await tabTo(page, page.getByLabel("订阅或节点配置"));
   await page.keyboard.type(process.env.TIDEECHO_FIXTURE_SUB + "?flow=ordinary");
   await page.getByLabel("HTTP(S) 地址用途").waitFor();
-  await tabTo(page, page.getByRole("button", { name: "开始测试" }));
+  await tabTo(page, page.locator(".workbench-summary-card button[data-main]"));
   await page.keyboard.press("Enter");
   await page.getByRole("heading", { name: "检测报告" }).waitFor({ timeout: 40000 });
   const report = new URL(page.url()).searchParams.get("report");
@@ -919,67 +1003,96 @@ async function verifyBackDuringPrompt(page) {
   await page.getByRole("heading", { name: "登录身份" }).waitFor();
   await current.fill("draft-value");
 }
-// Admin tabs rewrite the URL in place. Navigating to an admin URL that was
-// shown before (the nav link, the retention pill) still renders that tab.
+// Admin 6-module navigation: defaults to Overview dashboard, maps all legacy
+// 12-tab anchors cleanly, and clicking the nav link returns to Overview.
 async function verifyAdminTabNavigation(page) {
-  const selected = (name) => page.getByRole("tab", { name, selected: true });
+  const nav = page.locator(".admin-nav");
+  const selected = (name) => nav.getByRole("tab", { name, selected: true });
+  const subSelected = (name) => page.locator(".admin-subtabs").getByRole("tab", { name, selected: true });
   const hash = () => new URL(page.url()).hash;
   await openNav(page, "管理");
   await page.waitForFunction(() => location.hash === "#admin");
-  await selected(/检测目标/).waitFor();
-  const first = (await page.getByRole("tab", { selected: true }).textContent()).trim();
-  await page.getByRole("tab", { name: /测速参数/ }).click();
-  await selected(/测速参数/).waitFor();
-  assert.equal(hash(), "#admin/speed");
+  await selected(/实例总览/).waitFor();
+  assert.equal(await page.locator(".overview-kpi-grid .overview-kpi").count(), 4);
+  await page.locator(".overview-alerts").waitFor();
+  assert.equal(await page.locator(".overview-quick-grid .overview-quick-card").count(), 6);
+  // Switch to Testing module -> defaults to Targets & Speed subtab.
+  await nav.getByRole("tab", { name: /检测与测速/ }).click();
+  await selected(/检测与测速/).waitFor();
+  await subSelected(/基础检测与测速/).waitFor();
+  assert.equal(hash(), "#admin/testing/targets");
+  // Returning to #admin via main nav restores Overview.
   await openNav(page, "管理");
   await page.waitForFunction(() => location.hash === "#admin");
-  await page
-    .getByRole("tab", { selected: true })
-    .filter({ hasText: first })
-    .waitFor();
-  await page.evaluate(() => (location.hash = "#admin/retention"));
-  await selected(/留存与隐私/).waitFor();
-  await page.getByRole("tab", { name: /检测目标/ }).click();
-  await selected(/检测目标/).waitFor();
-  assert.equal(hash(), "#admin/targets");
-  await page.evaluate(() => (location.hash = "#admin/retention"));
-  await selected(/留存与隐私/).waitFor();
-  assert.equal(hash(), "#admin/retention");
+  await selected(/实例总览/).waitFor();
+  // Legacy 12-tab anchors redirect to the matching 6-module route & subtab.
+  for (const [legacy, modRe, subRe] of [
+    ["#admin/speed", /检测与测速/, /基础检测与测速/],
+    ["#admin/probes", /检测与测速/, /流媒体与自定义解锁/],
+    ["#admin/scripts", /检测与测速/, /扩展脚本/],
+    ["#admin/retention", /报告与隐私/, /数据留存与隐私/],
+    ["#admin/accounts", /成员与审计/, /账号与授权/],
+    ["#admin/audit", /成员与审计/, /操作记录/],
+  ]) {
+    await page.evaluate((h) => (location.hash = h), legacy);
+    await selected(modRe).waitFor();
+    await subSelected(subRe).waitFor();
+  }
+  await page.evaluate(() => (location.hash = "#admin/telegram"));
+  await selected(/接入与集成/).waitFor();
+  await page.locator(".integration-grid .integration-card.is-selected").filter({ hasText: "Telegram" }).waitFor();
   await openNav(page, "管理");
   await page.waitForFunction(() => location.hash === "#admin");
-  await page.getByRole("tab", { name: /账号与群组/ }).waitFor();
+  await selected(/实例总览/).waitFor();
 }
-// Section tabs: the arrow keys move across every section and the tabpanel is
-// labelled by the selected tab; unsaved edits ask before switching; after a
-// switch the panel starts below the top bar and a reload keeps the content.
+// Admin modules: instant-save Detection Targets (no sticky save bar), dirty-
+// guarded module switching, vertical tablist arrow-key navigation, and
+// retention policy dirty tracking.
 async function verifyAdminTabs(page) {
+  const nav = page.locator(".admin-nav");
   const dialog = page.getByRole("alertdialog").filter({ hasText: "有未保存的修改" });
-  const selected = (name) => page.getByRole("tab", { name, selected: true });
+  const selected = (name) => nav.getByRole("tab", { name, selected: true });
   const hash = () => new URL(page.url()).hash;
   const tabpanel = page.locator("#content [role=tabpanel]");
-  await page.getByRole("tab", { name: /检测目标/ }).click();
-  await selected(/检测目标/).waitFor();
-  // Add target via modal dialog -> marks sticky save bar dirty.
+  await nav.getByRole("tab", { name: /检测与测速/ }).click();
+  await selected(/检测与测速/).waitFor();
+  // Instant-save Detection Targets: submitting the modal saves immediately via PUT.
   await tabpanel.getByRole("button", { name: "新增目标" }).first().click();
   const targetDialog = page.getByRole("dialog", { name: "新增检测目标" });
   await targetDialog.waitFor();
-  await targetDialog.getByLabel("探测 URL").fill("https://example.com/unsaved-target");
-  await targetDialog.getByRole("button", { name: "添加目标" }).click();
+  await targetDialog.getByLabel("探测 URL").fill("https://example.com/instant-target");
+  const targetSaved = page.waitForResponse(
+    (r) => r.url().endsWith("/v1/admin/settings/targets") && r.request().method() === "PUT",
+  );
+  await targetDialog.getByRole("button", { name: "添加并生效" }).click();
+  assert.equal((await targetSaved).status(), 200);
   await targetDialog.waitFor({ state: "detached" });
-  await tabpanel.locator(".sticky-save-bar").waitFor();
-  await tabpanel.getByText("https://example.com/unsaved-target").waitFor();
-  await page.getByRole("tab", { name: /测速参数/ }).click();
+  await page.locator("#notice").filter({ hasText: "检测目标已添加并即时生效。" }).waitFor();
+  assert.equal(await tabpanel.locator(".sticky-save-bar").count(), 0);
+  const addedRow = tabpanel.locator(".target-row").filter({ hasText: "https://example.com/instant-target" });
+  await addedRow.waitFor();
+  // Removing the target also instant-saves cleanly.
+  const targetRemoved = page.waitForResponse(
+    (r) => r.url().endsWith("/v1/admin/settings/targets") && r.request().method() === "PUT",
+  );
+  await addedRow.getByRole("button", { name: "移除" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "确认移除" }).click();
+  assert.equal((await targetRemoved).status(), 200);
+  await addedRow.waitFor({ state: "detached" });
+  // Unsaved edits in Global Speed Durations guard module switches cleanly.
+  await tabpanel.getByLabel("默认下载时长（秒）").fill("20");
+  await nav.getByRole("tab", { name: /报告与隐私/ }).click();
   await dialog.waitFor();
   await dialog.getByRole("button", { name: "留在此页" }).click();
   await dialog.waitFor({ state: "detached" });
-  await selected(/检测目标/).waitFor();
-  await tabpanel.getByText("https://example.com/unsaved-target").waitFor();
-  assert.equal(hash(), "#admin/targets");
-  await page.getByRole("tab", { name: /测速参数/ }).click();
+  await selected(/检测与测速/).waitFor();
+  assert.equal(await tabpanel.getByLabel("默认下载时长（秒）").inputValue(), "20");
+  assert.equal(hash(), "#admin/testing/targets");
+  await nav.getByRole("tab", { name: /报告与隐私/ }).click();
   await dialog.waitFor();
   await dialog.getByRole("button", { name: "离开" }).click();
-  await selected(/测速参数/).waitFor();
-  assert.equal(hash(), "#admin/speed");
+  await selected(/报告与隐私/).waitFor();
+  assert.equal(hash(), "#admin/report");
   assert(
     await tabpanel.evaluate((n) => {
       const top = n.getBoundingClientRect().top;
@@ -995,9 +1108,9 @@ async function verifyAdminTabs(page) {
   });
   assert.equal(flashed, false);
   await page.waitForFunction(() => document.querySelector("#content").getAttribute("aria-busy") === "false");
-  await selected(/测速参数/).waitFor();
-  // Keyboard: one tab stop, arrows move and select across the groups.
-  assert.equal(await page.locator('#content [role=tab][tabindex="0"]').count(), 1);
+  await selected(/报告与隐私/).waitFor();
+  // Keyboard: one tab stop in sidebar, arrows move and select across all 6 modules.
+  assert.equal(await nav.locator('[role=tab][tabindex="0"]').count(), 1);
   const linked = () =>
     page.evaluate(() => {
       const tab = document.activeElement;
@@ -1010,47 +1123,49 @@ async function verifyAdminTabs(page) {
         tab.tabIndex === 0
       );
     });
-  await selected(/测速参数/).focus();
-  await page.keyboard.press("ArrowRight");
-  await selected(/扩展脚本/).waitFor();
+  await selected(/报告与隐私/).focus();
+  await page.keyboard.press("ArrowDown");
+  await selected(/成员与审计/).waitFor();
   assert(await linked(), "focused tab should be selected and label the tabpanel");
-  assert.equal(hash(), "#admin/scripts");
+  assert.equal(hash(), "#admin/members/accounts");
   await page.keyboard.press("ArrowRight");
-  await selected(/报告外观/).waitFor();
+  await selected(/实例总览/).waitFor();
   assert(await linked());
+  assert.equal(hash(), "#admin/overview");
+  await page.keyboard.press("ArrowUp");
   await page.keyboard.press("ArrowLeft");
-  await page.keyboard.press("ArrowLeft");
-  await selected(/测速参数/).waitFor();
+  await selected(/报告与隐私/).waitFor();
   assert(await linked());
-  assert.equal(hash(), "#admin/speed");
+  assert.equal(hash(), "#admin/report");
   // Retention: a policy other than the stored one is unsaved, whether picked
   // from a tile or typed as custom days; picking the stored one again is not.
-  const retentionTab = page.getByRole("tab", { name: /留存与隐私/ });
-  await retentionTab.click();
-  await selected(/留存与隐私/).waitFor();
+  const retentionSub = page.locator(".admin-subtabs").getByRole("tab", { name: /数据留存与隐私/ });
+  await retentionSub.click();
+  await page.waitForFunction(() => location.hash === "#admin/report/retention");
+  await tabpanel.locator(".danger-zone").waitFor();
   const tile = (val) => tabpanel.locator(`.retention-tile[data-val="${val}"]`);
   const stored = await tabpanel.locator('.retention-tile[aria-pressed="true"]').getAttribute("data-val");
   const other = await tabpanel.locator('.retention-tile[aria-pressed="false"]').first().getAttribute("data-val");
   await tile(other).click();
-  await page.getByRole("tab", { name: /测速参数/ }).click();
+  await nav.getByRole("tab", { name: /检测与测速/ }).click();
   await dialog.waitFor();
   await dialog.getByRole("button", { name: "留在此页" }).click();
   await dialog.waitFor({ state: "detached" });
-  await selected(/留存与隐私/).waitFor();
+  await selected(/报告与隐私/).waitFor();
   assert.equal(await tile(other).getAttribute("aria-pressed"), "true");
-  assert.equal(hash(), "#admin/retention");
+  assert.equal(hash(), "#admin/report/retention");
   await tile(stored).click();
-  await page.getByRole("tab", { name: /测速参数/ }).click();
-  await selected(/测速参数/).waitFor();
+  await nav.getByRole("tab", { name: /检测与测速/ }).click();
+  await selected(/检测与测速/).waitFor();
   assert.equal(await dialog.count(), 0);
-  await retentionTab.click();
-  await selected(/留存与隐私/).waitFor();
+  await nav.getByRole("tab", { name: /报告与隐私/ }).click();
+  await page.locator(".admin-subtabs").getByRole("tab", { name: /数据留存与隐私/ }).click();
   await tabpanel.locator('[name="custom_days"]').fill(stored === "45" ? "46" : "45");
-  await page.getByRole("tab", { name: /测速参数/ }).click();
+  await nav.getByRole("tab", { name: /检测与测速/ }).click();
   await dialog.waitFor();
   await dialog.getByRole("button", { name: "离开" }).click();
-  await selected(/测速参数/).waitFor();
-  assert.equal(hash(), "#admin/speed");
+  await selected(/检测与测速/).waitFor();
+  assert.equal(hash(), "#admin/testing/targets");
 }
 // Account settings: four blocks, each with a title, a description and its
 // actions last, aligned to the right edge.
@@ -1082,6 +1197,13 @@ async function verifyAccountLayout(page) {
     assert.equal(b.right, true, b.title + " actions should end at the right edge");
     assert.equal(b.bottom, true, b.title + " actions should be the last row");
   }
+  // Unbound admin account shows 3-step Telegram binding guidance explaining admin sync.
+  const bindSteps = page.locator("#content .bind-steps .bind-step");
+  assert.equal(await bindSteps.count(), 3);
+  await page
+    .locator("#content .bind-steps")
+    .filter({ hasText: "实例管理员可直接绑定未注册或普通角色的空闲 Telegram ID" })
+    .waitFor();
 }
 // The confirmation flags a mismatch while typing; a form with field errors
 // sends no request.
@@ -1377,43 +1499,52 @@ async function verifyQuotaEditing(page) {
   // The exhausted total caps what the space can still use there.
   await row().locator(".meter.bad").filter({ hasText: "任务数" }).waitFor();
 
-  // The account quota form opens with the saved personal quota.
-  await page.goto(base + "/#admin");
-  await page.getByRole("tab", { name: /账号与群组/ }).click();
-  const account = page.locator("details.fold-card").filter({ hasText: "test-admin" });
-  await account.locator("summary").first().click();
-  await account.getByText("替换月度额度").click();
-  const limitForm = account.locator("form").filter({ has: page.getByLabel("月下载额度") });
-  await limitForm.waitFor();
-  assert.equal(await limitForm.getByLabel("月下载额度").inputValue(), "5");
-  assert.equal(await limitForm.getByLabel("流量单位").inputValue(), String(GiB));
-  assert(await limitForm.locator('input[name="tasks_unlimited"]').isChecked());
-  await limitForm.locator('input[name="download_unlimited"]').check();
-  await limitForm.getByRole("button", { name: "设置个人额度" }).click();
+  // The account quota modal opens with the saved personal quota (no nested details folds).
+  await page.goto(base + "/#admin/members/accounts");
+  const tabpanel = page.locator("#content [role=tabpanel]");
+  await tabpanel.locator(".entity-row").first().waitFor();
+  assert.equal(await tabpanel.locator("details.fold-card").count(), 0);
+  const accountRow = tabpanel.locator(".entity-row").filter({ hasText: "test-admin" });
+  await accountRow.getByRole("button", { name: "月度额度" }).click();
+  const limitDialog = page.getByRole("dialog", { name: "设置个人月度额度" });
+  await limitDialog.waitFor();
+  await limitDialog.getByLabel("月下载额度").waitFor();
+  assert.equal(await limitDialog.getByLabel("月下载额度").inputValue(), "5");
+  assert.equal(await limitDialog.getByLabel("流量单位").inputValue(), String(GiB));
+  assert(await limitDialog.locator('input[name="tasks_unlimited"]').isChecked());
+  await limitDialog.locator('input[name="download_unlimited"]').check();
+  await limitDialog.getByRole("button", { name: "保存个人额度" }).click();
+  await limitDialog.waitFor({ state: "detached" });
   await page.locator("#notice").filter({ hasText: "个人额度已保存。" }).waitFor();
-  // The group allocation form opens with the group's current allocation.
-  await page
-    .locator(".list-row")
+  // The group allocation modal opens with the group's current allocation.
+  await page.locator(".admin-subtabs").getByRole("tab", { name: /群资源分配/ }).click();
+  await tabpanel
+    .locator(".entity-row")
     .filter({ hasText: "受控测试群" })
-    .getByRole("button", { name: "修改分配" })
+    .getByRole("button", { name: "编辑分配" })
     .click();
-  const grant = page
-    .locator("details.fold-card")
-    .filter({ hasText: "创建或替换群分配" });
-  assert.equal(await grant.getByLabel("群 ID").inputValue(), "-100321");
-  assert.equal(await grant.getByLabel("群名称").inputValue(), "受控测试群");
-  assert.equal(await grant.getByLabel("月任务数").inputValue(), "2");
-  assert.equal(await grant.getByLabel("月下载额度").inputValue(), "1024");
-  assert.equal(await grant.getByLabel("流量单位").inputValue(), "1");
-  assert(await grant.getByLabel("受控执行点").isChecked());
-  assert(await grant.getByLabel("启用群入口").isChecked());
-  // Typing the ID of an existing group in a blank form fills it too.
-  await grant.getByRole("button", { name: "新建其他群分配" }).click();
-  assert(await grant.locator('input[name="tasks_unlimited"]').isChecked());
-  await grant.getByLabel("群 ID").fill("-100321");
-  await grant.getByLabel("群 ID").blur();
-  await grant.getByText("正在修改「受控测试群」的现有分配。").waitFor();
-  assert.equal(await grant.getByLabel("月任务数").inputValue(), "2");
+  const grantDialog = page.getByRole("dialog", { name: "编辑群资源分配" });
+  await grantDialog.waitFor();
+  assert.equal(await grantDialog.getByLabel("群 ID").inputValue(), "-100321");
+  assert.equal(await grantDialog.getByLabel("群名称").inputValue(), "受控测试群");
+  assert.equal(await grantDialog.getByLabel("月任务数").inputValue(), "2");
+  assert.equal(await grantDialog.getByLabel("月下载额度").inputValue(), "1024");
+  assert.equal(await grantDialog.getByLabel("流量单位").inputValue(), "1");
+  assert(await grantDialog.getByLabel("受控执行点").isChecked());
+  assert(await grantDialog.getByLabel("启用群入口").isChecked());
+  await grantDialog.getByRole("button", { name: "取消" }).click();
+  await grantDialog.waitFor({ state: "detached" });
+  // Typing the ID of an existing group in a new allocation modal auto-loads it.
+  await tabpanel.getByRole("button", { name: "新增群分配" }).click();
+  const newGrantDialog = page.getByRole("dialog", { name: "新增群资源分配" });
+  await newGrantDialog.waitFor();
+  assert(await newGrantDialog.locator('input[name="tasks_unlimited"]').isChecked());
+  await newGrantDialog.getByLabel("群 ID").fill("-100321");
+  await newGrantDialog.getByLabel("群 ID").blur();
+  await newGrantDialog.getByText("已自动载入「受控测试群」的现有分配配置。").waitFor();
+  assert.equal(await newGrantDialog.getByLabel("月任务数").inputValue(), "2");
+  await newGrantDialog.getByRole("button", { name: "取消" }).click();
+  await newGrantDialog.waitFor({ state: "detached" });
 
   // Direct launch refusal names the exhausted backend and resource in place.
   await page.goto(base + "/#new");
@@ -1421,6 +1552,7 @@ async function verifyQuotaEditing(page) {
   await page
     .getByLabel("订阅或节点配置")
     .fill("proxies:\n  - {name: quota-node, type: socks5, server: 127.0.0.1, port: 1}");
+  await page.getByRole("tab", { name: /执行后端/ }).click();
   for (const box of await page.locator('input[name="backends"]').all())
     if (await box.isEnabled()) await box.uncheck();
   await page.getByLabel(/受控执行点/).check();
@@ -1433,7 +1565,7 @@ async function verifyQuotaEditing(page) {
     .locator("td");
   assert.equal(await remaining.nth(1).innerText(), "0");
   assert.equal(await remaining.nth(2).innerText(), "不限");
-  await page.getByRole("button", { name: "开始测试" }).click();
+  await page.locator(".workbench-summary-card button[data-main]").click();
   await page
     .locator(".diag-card")
     .filter({ hasText: "后端「受控执行点」的任务数总额度不足（剩余 0）" })
@@ -1494,15 +1626,11 @@ async function verifyQuotaEditing(page) {
         });
     };
     await save("desktop");
-    // The home quick launch stays compact: options start collapsed.
-    assert.equal(
-      await page
-        .locator(".launch-card")
-        .getByRole("button", { name: "自定义条件", exact: true })
-        .getAttribute("aria-expanded"),
-      "false",
-    );
-    await page.locator(".launch-card h2").filter({ hasText: "极速直测" }).waitFor();
+    // The home quick launch stays lightweight without embedding the advanced wall.
+    await page.locator(".home-quick-card.launch-card h2").filter({ hasText: "极速直测" }).waitFor();
+    assert.equal(await page.locator(".home-quick-card .custom-tabs").count(), 0);
+    await page.locator(".home-quick-card").getByRole("button", { name: "高级自定义" }).waitFor();
+    await verifyHiddenScope(page);
     // A new instance shows the three-step guide instead of zero counters.
     const guide = page.locator(".getting-started");
     await guide.getByRole("heading", { name: "开始使用" }).waitFor();
@@ -1512,8 +1640,15 @@ async function verifyQuotaEditing(page) {
     await page.locator(".recent-empty").waitFor();
     assert.equal(await page.getByRole("link", { name: "开始首次检测" }).count(), 0);
     await verifyBaselineHelpers(page);
-    await page.getByRole("link", { name: "＋ 新建测试" }).click();
+    // "高级自定义" on #home carries current input directly into #new.
+    await page.getByLabel("订阅或节点配置").fill("https://example.test/from-home");
+    await page.locator(".home-quick-card").getByRole("button", { name: "高级自定义" }).click();
     await page.getByRole("heading", { name: "新建测试" }).waitFor();
+    assert.equal(
+      await page.getByLabel("订阅或节点配置").inputValue(),
+      "https://example.test/from-home",
+    );
+    await page.getByRole("button", { name: "清空输入" }).click();
     await verifyWorkbench(page);
     await page.getByLabel("订阅或节点配置").fill("https://example.test/sub");
     assert.equal(
@@ -1528,8 +1663,8 @@ async function verifyQuotaEditing(page) {
       "https://example.test/sub",
     );
     await verifyProxyAndDiscard(page, false);
-    // #new keeps its options open, so no toggle click is needed here.
     await verifyControlHeights(page, 38);
+    await page.getByRole("tab", { name: /执行后端/ }).click();
     await page.getByLabel(/未公布目录的远端/).check();
     await page.getByLabel(/受控执行点/).check();
     await page
@@ -1538,8 +1673,8 @@ async function verifyQuotaEditing(page) {
     await page.getByLabel("HTTP(S) 地址用途").selectOption("subscription_url");
     await page.getByRole("button", { name: "预览节点与额度" }).click();
     await page.locator(".preview-drawer").waitFor();
-    // The sticky action bar summary picks up the preview's node count.
-    await page.locator(".launch-action-bar").filter({ hasText: "1 个命中节点" }).waitFor();
+    // The sticky summary card picks up the preview's node count.
+    await page.locator(".workbench-summary-card").filter({ hasText: "1 个命中节点" }).waitFor();
     await page.getByText("各后端检测能力", { exact: true }).click();
     const matrix = page
       .locator(".preview-drawer details")
@@ -1556,22 +1691,28 @@ async function verifyQuotaEditing(page) {
     assert.notEqual(await local.nth(2).innerText(), "—");
     assert.notEqual(await remote.nth(3).innerText(), "—");
     await page.getByLabel(/未公布目录的远端/).uncheck();
-    // The preview no longer matches the configuration: its count leaves the bar.
+    // The preview no longer matches the configuration: its count leaves the summary and drawer turns stale.
     assert.equal(
-      await page.locator(".launch-action-bar").filter({ hasText: "个命中节点" }).count(),
+      await page.locator(".workbench-summary-card").filter({ hasText: "个命中节点" }).count(),
       0,
     );
+    await page.locator(".preview-drawer.is-stale").waitFor();
     await save("wizard-options");
-    await page.getByLabel("规则名称").fill("浏览器首测");
+    // Saving a reusable preset happens cleanly in the modal dialog.
+    await page.getByRole("button", { name: "保存为常用方案" }).click();
+    const saveRuleDialog = page.getByRole("dialog", { name: "保存为常用方案" });
+    await saveRuleDialog.waitFor();
+    await saveRuleDialog.getByLabel("规则名称").fill("浏览器首测");
     const saved = page.waitForResponse(
       (r) => r.url().endsWith("/v1/rules") && r.request().method() === "POST",
     );
-    await page.getByRole("button", { name: "保存规则", exact: true }).click();
+    await saveRuleDialog.getByRole("button", { name: "保存规则", exact: true }).click();
     const savedResponse = await saved;
     assert(savedResponse.ok(), await savedResponse.text());
-    // The "saved" toast sits above the sticky action bar, not over start.
+    await saveRuleDialog.waitFor({ state: "detached" });
+    // The "saved" toast sits clear of the desktop summary Start button.
     await verifyToastClearsActionBar(page, "规则已保存");
-    await page.getByRole("button", { name: "开始测试" }).click();
+    await page.locator(".workbench-summary-card button[data-main]").click();
     await page
       .getByRole("heading", { name: "检测报告" })
       .waitFor({ timeout: 40000 });
@@ -1598,12 +1739,37 @@ async function verifyQuotaEditing(page) {
           .getAttribute("download"),
       ),
     );
-    await page.getByLabel("节点", { exact: true }).fill("boundary-node");
-    await page
-      .locator("td")
-      .filter({ hasText: "boundary-node" })
-      .first()
-      .waitFor();
+    // Single-node Report Observations view: clean node summary header, single-
+    // line proto tag, no redundant node search box or repeated node column,
+    // and human-readable failure owners & reasons.
+    const singleHeader = page.locator(".obs-single-header");
+    await singleHeader.locator(".obs-single-name").filter({ hasText: "boundary-node" }).waitFor();
+    const protoTag = singleHeader.locator(".proto-tag");
+    await protoTag.filter({ hasText: "SOCKS5" }).waitFor();
+    const protoSingleLine = await protoTag.evaluate((n) => {
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      const rects = [...range.getClientRects()].filter((r) => r.width > 0);
+      const tops = rects.map((r) => r.top + r.height / 2);
+      const lineH = parseFloat(getComputedStyle(n).fontSize) * 0.9;
+      return tops.length > 0 && Math.max(...tops) - Math.min(...tops) <= lineH;
+    });
+    assert.equal(protoSingleLine, true, "proto-tag must not wrap across lines");
+    assert.equal(await page.getByLabel("节点", { exact: true }).count(), 0);
+    assert.equal(await page.locator("#content table th").filter({ hasText: /^节点$/ }).count(), 0);
+    const obsHelpers = await page.evaluate(async () => {
+      const { failureOwnerLabel, readableReason } = await import("/assets/reports.js");
+      return {
+        nodeOwner: failureOwnerLabel("node"),
+        serviceOwner: failureOwnerLabel("service"),
+        srcReason: readableReason("source=latency.tcp").text,
+        bwReason: readableReason("total_bytes=1048576; elapsed=1200ms;").text,
+      };
+    });
+    assert.equal(obsHelpers.nodeOwner, "节点连接问题");
+    assert.equal(obsHelpers.serviceOwner, "目标服务受限");
+    assert.equal(obsHelpers.srcReason, "基于 TCP 延迟 采样计算");
+    assert.match(obsHelpers.bwReason, /^传输 1 MiB · 用时 1200 ms$/);
     await page.setViewportSize({ width: 390, height: 844 });
     assert(
       await page.evaluate(
@@ -1628,17 +1794,20 @@ async function verifyQuotaEditing(page) {
       .getByLabel("订阅或节点配置")
       .fill(process.env.TIDEECHO_FIXTURE_SUB + "?flow=rule");
     await page.getByLabel("HTTP(S) 地址用途").selectOption("subscription_url");
-    await page.getByRole("button", { name: "自定义条件" }).click();
     await verifyControlHeights(page, 44);
     await verifyMobileBaseline(page);
-    await page.getByLabel("规则名称").fill("更新后的连通性规则");
+    await page.getByRole("button", { name: "更新或另存方案" }).click();
+    const updateRuleDialog = page.getByRole("dialog", { name: "保存或更新常用方案" });
+    await updateRuleDialog.waitFor();
+    await updateRuleDialog.getByLabel("规则名称").fill("更新后的连通性规则");
     const updated = page.waitForResponse(
       (r) => r.url().includes("/v1/rules/") && r.request().method() === "PUT",
     );
-    await page.getByRole("button", { name: "更新此规则" }).click();
+    await updateRuleDialog.getByRole("button", { name: "更新此规则" }).click();
     const updatedResponse = await updated;
     assert(updatedResponse.ok(), await updatedResponse.text());
-    await page.getByRole("button", { name: "开始测试" }).click();
+    await updateRuleDialog.waitFor({ state: "detached" });
+    await page.locator(".workbench-summary-card button[data-main]").click();
     await page.getByRole("heading", { name: "检测报告" }).waitFor({ timeout: 40000 });
     await openNav(page, "常用规则");
     await page.getByText("更新后的连通性规则", { exact: true }).waitFor();
@@ -1650,16 +1819,17 @@ async function verifyQuotaEditing(page) {
     await verifyAccountLayout(page);
     await verifyPasswordCheck(page);
     await verifyUnsavedGuard(page);
-    // On mobile, administration renders compact group/tab navigation.
-    await page.locator(".admin-mobile-nav").waitFor();
-    await page.locator(".admin-mobile-nav .admin-group-pill").filter({ hasText: "权限与审计" }).click();
+    // On mobile, administration renders compact 6-module switcher.
+    await page.locator(".admin-mobile-switcher").waitFor();
+    await page.locator(".admin-mobile-switcher .admin-nav-item").filter({ hasText: "成员与审计" }).click();
+    await page.locator(".admin-subtabs").getByRole("tab", { name: /群资源分配/ }).click();
     await page.getByRole("heading", { name: "群资源分配" }).waitFor();
-    // Desktop viewport: verify full tablist keyboard navigation & modal target editing.
+    // Desktop viewport: verify Overview, 6-module sidebar navigation, instant-save targets, and retention guard.
     await page.setViewportSize({ width: 1360, height: 850 });
     await verifyAdminTabNavigation(page);
     await verifyAdminTabs(page);
-    // Administration opens on its first tab; group allocation is under accounts.
-    await page.getByRole("tab", { name: /账号与群组/ }).click();
+    await page.locator(".admin-nav").getByRole("tab", { name: /成员与审计/ }).click();
+    await page.locator(".admin-subtabs").getByRole("tab", { name: /群资源分配/ }).click();
     await page.getByRole("heading", { name: "群资源分配" }).waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
     await page.locator("#nav").getByRole("link", { name: "工作台", exact: true }).click();
@@ -1748,6 +1918,8 @@ async function verifyQuotaEditing(page) {
       .fill(
         "proxies:\n  - {name: group-node, type: socks5, server: 127.0.0.1, port: 1}",
       );
+    await mini.locator(".home-quick-card").getByRole("button", { name: "高级自定义" }).click();
+    await mini.getByRole("heading", { name: "新建测试" }).waitFor();
     const draftResponse = mini.waitForResponse((r) =>
       r.url().endsWith("/v1/preview"),
     );
@@ -1836,7 +2008,7 @@ async function verifyQuotaEditing(page) {
     assert.deepEqual(comparison, ["2 ms", "节点无法唯一匹配"]);
     await second.close();
     console.log(
-      "PASS independent Chrome desktop/mobile: login, first-use guide (single call to action), ui baseline helpers, new-test workbench (sticky action bar, live summary, field-level checks, default-open options), offline backend hint, control heights, report actions and progress page (counts, elapsed, backend runs, auto report), history delete names and keyboard rows, usage meters (no stacked unlimited, 80% warning, backend cards), dialog focus trap, offline banner, unsaved-change guard, session expiry return, mobile touch sizes and More-panel preferences, task preview and confirm, rule, completed report, usage, account (block layout, live password check), management (tab keys, tabpanel, guarded switch), task page breadcrumb, history, reverse backend onboarding, quota editing and backend quota refusal, dark badge contrast (AA), logout, keyboard-only login/start/open report/delete; signed Mini App fixture, cross-account denial, group billing, zero-value and ambiguous-node report comparisons",
+      "PASS independent Chrome desktop/mobile: login, lightweight home quick-launch & Advanced transfer, hidden .scope check, first-use guide, ui baseline helpers, dual-column new-test workbench (scene cards, progressive customization, conditional bandwidth controls, sticky summary, modal rule saving, field-level checks), offline backend hint, control heights, Report Observations (single-node header, non-wrapping proto-tag, human-readable failure owners & reasons), report actions and progress page, history delete names and keyboard rows, usage meters, dialog focus trap, offline banner, unsaved-change guard, session expiry return, mobile touch sizes and More-panel preferences, task preview and confirm, rule, completed report, usage, account (block layout, 3-step Telegram binding guide, live password check), 6-module admin (Overview KPIs/alerts, legacy 12-tab redirects, instant-save targets, 3-tab Studio probe modal, modal accounts & groups, vertical tablist keys, guarded switch), task page breadcrumb, history, reverse backend guided onboarding & fixed-footer modal, quota editing and backend quota refusal, dark badge contrast (AA), logout, keyboard-only login/start/open report/delete; signed Mini App fixture, cross-account denial, group billing, zero-value and ambiguous-node report comparisons",
     );
   } finally {
     await browser.close();
