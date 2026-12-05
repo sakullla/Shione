@@ -555,25 +555,82 @@ var enDict = map[string]string{
 	"🩵 上行":                                    "🩵 Upload",
 	"🩵 下行":                                    "🩵 Download",
 
-	helpZH: `<b>Shione · Commands</b>
+	"🔒 账号尚未开通或登录状态已失效，请发送 /start 查看绑定与开通方式": "🔒 Account not enabled or session expired. Send /start for binding & access steps.",
+	"🌊 汐音 · 尚未开通个人测试": "🌊 Shione · Personal Testing Not Enabled",
+	"🌊 汐音工作台": "🌊 Shione Workbench",
+	"🌊 汐音": "🌊 Shione",
+	"未授权 · 账号未注册": "Unauthorized · account not registered",
+	"未授权 · 没有测试权限": "Unauthorized · testing not enabled",
+	"网页账号": "Web account",
+	"开通方式": "How to get access",
+	"1. 已有网页账号：登录网页「账号设置 → Telegram 绑定」输入上方 ID 获取绑定码，再发送 %s":    "1. Have a web account: Open Web \"Account → Telegram binding\", enter your ID above to get a code, then send %s",
+	"1. 已有已授权网页账号：登录网页「账号设置 → Telegram 绑定」输入上方 ID 获取绑定码，再发送 %s": "1. Have an authorized web account: Open Web \"Account → Telegram binding\", enter your ID above to get a code, then send %s",
+	"2. 尚无网页账号：将上方 ID 发给管理员开通（管理员可执行 %s）":                       "2. No web account yet: Send your ID above to an admin (admin can run %s)",
+	"2. 联系管理员开通个人测试权限（管理员可执行 %s）":                                "2. Ask an admin to grant personal testing access (admin can run %s)",
+	"完成绑定或授权后，点击下方「刷新状态」即可进入工作台。":                                 "Tap \"Refresh status\" below once bound or granted.",
+	"🔄 刷新状态":        "🔄 Refresh status",
+	"❓ 使用帮助":        "❓ Help",
+	"🌐 打开 Web 工作台": "🌐 Open Web Workbench",
+	"🏠 主页":          "🏠 Home",
+	"⚡ 快捷方案":        "⚡ Quick presets",
+	"📋 我的任务":        "📋 My tasks",
+	"📋 群任务":         "📋 Group tasks",
+	"⚙️ 测试配置":       "⚙️ Test config",
+	"← 测试配置":        "← Test config",
+	"🎨 报告样式":        "🎨 Report style",
+	"📚 常用规则":        "📚 Saved rules",
+	"📊 账号与用量":       "📊 Account & usage",
+	"📝 继续草稿":        "📝 Resume draft",
+	"🧪 检测项目":        "🧪 Test items",
+	"🖥 执行后端":        "🖥 Backends",
+	"🔍 节点筛选":        "🔍 Node filter",
+	"⏱ 执行参数":        "⏱ Run params",
+	"检测项目":          "Test items",
+	"执行后端":          "Backends",
+	"测试配置":          "Test config",
+	"账号身份":          "Account ID",
+	"👤 账号身份":        "👤 Account Identity",
+	"🔗 关联账号":        "🔗 Link Account",
+	"🚀 新测试":         "🚀 New test",
+	"🚀 快捷单次提交":      "🚀 Quick one-time submit",
+	"🧪 检测项 · 已选 %d/%d": "🧪 Tests · %d/%d selected",
+	"🖥 后端 · 已选 %d/%d":  "🖥 Backends · %d/%d selected",
+	"⚡ 快捷方案 · 与网页端同步":   "⚡ Quick presets · synced with web",
+	"🎨 报告样式 · 与网页端同步":   "🎨 Report style · synced with web",
+	"📊 账号与用量 · %s":      "📊 Account & usage · %s",
+	"📊 资源用量 · %s":       "📊 Usage · %s",
+	"📚 规则详情 · %s":       "📚 Rule details · %s",
+	"📄 报告 · 共 %d 页":     "📄 Report · %d pages",
+	"%s（%d/%d 在线）":       "%s (%d/%d online)",
+	"全部可用（%d 项）":         "All available (%d)",
+	"已选 %d/%d 项：%s":      "%d/%d selected: %s",
+	"暂无可用项":              "None available",
+	"无筛选":                "No filter",
+	"并发默认":               "Default concurrency",
+	"选择下方配置项进行调整，修改后自动与网页端同步。": "Pick a section below to customize; changes sync with the web app.",
+
+	helpZH: `<b>❓ Shione · Help</b>
 Send a subscription, node links or a config file to start testing right away.
 
+<b>⚡ Quick testing</b>
 <code>/test</code> [#preset]  one-step test (or reply to a message)
 <code>/preview</code>  preview and adjust before running
-<code>/preset</code>  switch or set default preset
-<code>/items</code>  pick test items
-<code>/backends</code>  pick backends
-<code>/style</code>  report theme / HiDPI / sort / appearance
-<code>/filter</code>  node filter (keywords / regex / protocols)
-<code>/params</code>  run parameters (concurrency / duration / timeouts / per-node limit)
-<code>/tasks</code>  my tasks
-<code>/report</code>  get report
-<code>/rules</code>  saved rules
-<code>/usage</code>  resource usage
 <code>/invite</code>  quick one-time submit
-<code>/stop</code>  stop a task
-<code>/cancel</code>  clear draft
-<code>/start</code>  home
 
-Groups: <code>/test@bot</code> [#preset] to start · reply to a member with <code>/invite</code>`,
+<b>⚙️ Config & appearance</b>
+<code>/config</code>  test config hub
+<code>/preset</code>  switch or set default preset
+<code>/items</code> · <code>/backends</code>  test items & backends
+<code>/filter</code> · <code>/params</code>  node filter & run parameters
+<code>/style</code>  report theme, HiDPI & sort
+
+<b>📋 Tasks & account</b>
+<code>/tasks</code> · <code>/report</code>  my tasks & fetch report
+<code>/rules</code> · <code>/usage</code>  saved rules & account usage
+<code>/whoami</code> · <code>/link</code>  view ID & bind web account
+<code>/stop</code> · <code>/cancel</code>  stop task & clear draft
+<code>/start</code>  workbench home
+
+<b>👥 Group usage</b>
+In groups: <code>/test@bot</code> [#preset] to start · reply to a member with <code>/invite</code>`,
 }

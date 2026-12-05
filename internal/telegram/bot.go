@@ -261,7 +261,7 @@ func (b *Bot) HandleUpdate(ctx context.Context, update Update) error {
 // access control
 
 // requireUser resolves the persisted user and test authorization. It replies
-// with the reason and returns false for an unknown or unauthorized user.
+// with the onboarding card and returns false for an unknown or unauthorized user.
 func (b *Bot) requireUser(ctx context.Context, sess *session) (bool, error) {
 	if sess.GroupID != "" {
 		if _, err := b.ctrl.RequireGroup(ctx, sess.Actor, sess.GroupID, false); err != nil {
@@ -269,22 +269,13 @@ func (b *Bot) requireUser(ctx context.Context, sess *session) (bool, error) {
 		}
 		return true, nil
 	}
-	role, err := b.ctrl.Role(ctx, sess.Actor)
+	info, err := b.inspectAccess(ctx, sess)
 	if err != nil {
-		if control.IsCode(err, control.CodeUnauthorized) {
-			return false, b.reply(ctx, sess.ChatID, trf(sess.lang, "🔒 未授权 · 账号未注册\nTelegram ID：%s · 管理员可执行 %s", hcode(sess.Actor), hcode("/grant "+sess.Actor)))
-		}
 		return false, err
 	}
-	sess.Role = role
-	if role == control.RoleAdmin {
-		return true, nil
-	}
-	if _, err := b.ctrl.ScopedBackends(ctx, sess.Actor, sess.GroupID); err != nil {
-		if control.IsCode(err, control.CodeForbidden) {
-			return false, b.reply(ctx, sess.ChatID, trf(sess.lang, "🔒 未授权 · 没有测试权限\nTelegram ID：%s", hcode(sess.Actor)))
-		}
-		return false, err
+	sess.Role = info.Role
+	if !info.Authorized {
+		return false, b.onboardingCard(ctx, sess, info)
 	}
 	return true, nil
 }
@@ -491,16 +482,28 @@ func (b *Bot) handleCommand(ctx context.Context, sess *session, text string) err
 	switch cmd {
 	case "start", "new":
 		return b.home(ctx, sess)
+	case "config":
+		if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
+			return err
+		}
+		b.hydratePersonalPrefs(ctx, sess)
+		return b.configCard(ctx, sess)
 	case "help":
-		return b.reply(ctx, sess.ChatID, helpText(sess.lang))
+		return b.helpCard(ctx, sess)
 	case "tasks":
+		if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
+			return err
+		}
 		return b.tasksCard(ctx, sess, 0)
 	case "stop":
+		if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
+			return err
+		}
 		return b.stopTask(ctx, sess, args)
 	case "link":
 		return b.linkCard(ctx, sess, args)
 	case "whoami":
-		return b.reply(ctx, sess.ChatID, b.statusLine(ctx, sess))
+		return b.whoamiCard(ctx, sess)
 	case "cancel":
 		if err := b.discardDraft(ctx, sess); err != nil {
 			return b.replyControlError(ctx, sess.ChatID, err)
@@ -1505,7 +1508,7 @@ func localizeControlError(l lang, reqErr *control.RequestError) string {
 	case reqErr.Code == control.CodeBackendOffline:
 		out = tr(l, "🔴 当前没有可用的在线后端")
 	case reqErr.Code == control.CodeUnauthorized:
-		out = tr(l, "🔒 账号未授权或登录状态已失效")
+		out = tr(l, "🔒 账号尚未开通或登录状态已失效，请发送 /start 查看绑定与开通方式")
 	case reqErr.Code == control.CodeNotFound:
 		out = tr(l, "🔍 记录已不可用 · /tasks 查看其他任务")
 	case reqErr.Code == control.CodeForbidden:
@@ -1533,28 +1536,23 @@ func (b *Bot) replyControlError(ctx context.Context, chatID int64, err error) er
 	return b.reply(ctx, chatID, "❌ 暂时无法完成，请稍后重试")
 }
 
-func (b *Bot) statusLine(ctx context.Context, sess *session) string {
-	l := sess.lang
-	idCode := hcode(strconv.FormatInt(sess.TGID, 10))
-	role, err := b.ctrl.Role(ctx, sess.Actor)
-	if err != nil {
-		return tr(l, "🔒 尚未开通个人测试") + "\n" + trf(l, "用户 ID：%s", idCode)
-	}
-	authorized := role == control.RoleAdmin
-	if !authorized {
-		if _, err := b.ctrl.ScopedBackends(ctx, sess.Actor, sess.GroupID); err == nil {
-			authorized = true
+func (b *Bot) replySessionControlError(ctx context.Context, s *session, err error) error {
+	var reqErr *control.RequestError
+	if errors.As(err, &reqErr) && s.GroupID == "" && (reqErr.Code == control.CodeUnauthorized || reqErr.Code == control.CodeForbidden) {
+		if info, iErr := b.inspectAccess(ctx, s); iErr == nil && !info.Authorized {
+			return b.onboardingCard(ctx, s, info)
 		}
 	}
-	label := tr(l, "成员")
-	if role == control.RoleAdmin {
-		label = tr(l, "管理员")
+	return b.replyControlError(ctx, s.ChatID, err)
+}
+
+func (b *Bot) statusLine(ctx context.Context, sess *session) string {
+	info, err := b.inspectAccess(ctx, sess)
+	if err != nil {
+		idCode := hcode(strconv.FormatInt(sess.TGID, 10))
+		return tr(sess.lang, "🔒 尚未开通个人测试") + "\n" + trf(sess.lang, "用户 ID：%s", idCode)
 	}
-	access := tr(l, "未开通测试")
-	if authorized {
-		access = tr(l, "已开通测试")
-	}
-	return trf(l, "👤 用户 ID：%s", idCode) + "\n" + fact(l, "身份", label+" · "+access)
+	return formatWhoami(sess.lang, info)
 }
 
 func (b *Bot) ensureBackends(ctx context.Context, sess *session) ([]string, error) {

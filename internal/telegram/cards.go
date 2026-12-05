@@ -67,8 +67,8 @@ func (b *Bot) keys(ctx context.Context, s *session, rows [][]choice) (keyboard, 
 			key := nonce()
 			version := s.Version
 			switch item.command {
-			case "status", "pages", "page", "morepages", "pages-all", "live-report", "retest", "stop", "share":
-				version = 0 // These actions recheck access to a specific submitted task.
+			case "status", "pages", "page", "morepages", "pages-all", "live-report", "retest", "stop", "share", "home", "help":
+				version = 0 // Task and top-level navigation actions recheck access cleanly across refreshes/binding.
 			}
 			_, err = tx.ExecContext(ctx, `INSERT INTO tg_actions(id,actor,tgid,chat,thread,slot,version,command,value,expires) VALUES(?,?,?,?,?,?,?,?,?,?)`, key, s.Actor, s.TGID, s.ChatID, s.ThreadID, s.Key, version, item.command, item.value, b.now().Add(24*time.Hour).Unix())
 			if err != nil {
@@ -403,15 +403,107 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 	return errors.Join(actionErr, b.saveSession(ctx, s, true))
 }
 
-func (b *Bot) chitchatCard(ctx context.Context, s *session) error {
+type accessInfo struct {
+	TGID       string
+	Actor      string
+	Role       string
+	Username   string
+	Registered bool
+	Authorized bool
+}
+
+func (b *Bot) inspectAccess(ctx context.Context, s *session) (accessInfo, error) {
+	tgID := strconv.FormatInt(s.TGID, 10)
+	info := accessInfo{
+		TGID:  tgID,
+		Actor: s.Actor,
+	}
+	if info.Actor == "" {
+		if resolved, err := b.ctrl.ResolveTelegram(ctx, tgID); err == nil {
+			info.Actor = resolved
+		}
+	}
+	role, err := b.ctrl.Role(ctx, info.Actor)
+	if err != nil {
+		if control.IsCode(err, control.CodeUnauthorized) {
+			return info, nil
+		}
+		return info, err
+	}
+	info.Registered = true
+	info.Role = role
+	if acc, accErr := b.ctrl.Account(ctx, info.Actor); accErr == nil {
+		info.Username = acc.Username
+	}
+	if role == control.RoleAdmin {
+		info.Authorized = true
+		return info, nil
+	}
+	if _, bErr := b.ctrl.ScopedBackends(ctx, info.Actor, s.GroupID); bErr == nil {
+		info.Authorized = true
+	} else if !control.IsCode(bErr, control.CodeForbidden) {
+		return info, bErr
+	}
+	return info, nil
+}
+
+func (b *Bot) onboardingCard(ctx context.Context, s *session, info accessInfo) error {
 	l := s.lang
 	rows := [][]choice{
-		{{"主页", "home", ""}, {"快捷方案", "presets", ""}},
+		{{"🔄 刷新状态", "home", ""}, {"❓ 使用帮助", "help", ""}},
+	}
+	keys, err := b.keys(ctx, s, rows)
+	if err != nil {
+		return err
+	}
+	if b.cfg.MiniAppName != "" {
+		if name, err := b.botName(ctx); err == nil {
+			keys = append(keys, []button{{Text: tr(l, "🌐 打开 Web 工作台"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName}})
+		}
+	}
+	_, err = b.show(ctx, s, formatOnboarding(l, info), keys)
+	return err
+}
+
+func (b *Bot) helpCard(ctx context.Context, s *session) error {
+	l := s.lang
+	back := choice{"🏠 主页", "home", ""}
+	if s.GroupID == "" {
+		if info, err := b.inspectAccess(ctx, s); err == nil && !info.Authorized {
+			back = choice{"🔄 刷新状态", "home", ""}
+		}
+	}
+	return b.card(ctx, s, helpText(l), []choice{back})
+}
+
+func (b *Bot) whoamiCard(ctx context.Context, s *session) error {
+	info, err := b.inspectAccess(ctx, s)
+	if err != nil {
+		return b.replySessionControlError(ctx, s, err)
+	}
+	var rows [][]choice
+	if info.Authorized {
+		rows = [][]choice{{{"📊 账号与用量", "usage", ""}, {"🏠 主页", "home", ""}}}
+	} else {
+		rows = [][]choice{{{"🔄 刷新状态", "home", ""}, {"❓ 使用帮助", "help", ""}}}
+	}
+	return b.card(ctx, s, formatWhoami(s.lang, info), rows...)
+}
+
+func (b *Bot) chitchatCard(ctx context.Context, s *session) error {
+	if s.GroupID == "" {
+		if info, err := b.inspectAccess(ctx, s); err == nil && !info.Authorized {
+			return b.onboardingCard(ctx, s, info)
+		}
+	}
+	l := s.lang
+	rows := [][]choice{
+		{{"🏠 主页", "home", ""}, {"⚡ 快捷方案", "presets", ""}},
 	}
 	if (s.Input != nil || s.DraftID != "") && s.TaskID == "" {
-		rows[0] = append(rows[0], choice{"继续草稿", "preview", ""})
+		rows[0] = append(rows[0], choice{"📝 继续草稿", "preview", ""})
 	}
-	text := hb(tr(l, "汐音")) + "\n" +
+	text := hb(tr(l, "🌊 汐音")) + "\n" +
 		tr(l, "请直接发送订阅链接、分享链接或 Clash/Mihomo YAML 配置文件开始测试。") + "\n" +
 		trf(l, "也可以点击下方快捷入口，或发送 %s 查看全部命令。", hcode("/help"))
 	return b.card(ctx, s, text, rows...)
@@ -427,34 +519,37 @@ func scopeLabel(id string) string {
 
 func (b *Bot) home(ctx context.Context, s *session) error {
 	l := s.lang
+	var info accessInfo
+	if s.GroupID == "" {
+		var err error
+		info, err = b.inspectAccess(ctx, s)
+		if err != nil {
+			return b.replyControlError(ctx, s.ChatID, err)
+		}
+		if !info.Authorized {
+			return b.onboardingCard(ctx, s, info)
+		}
+	}
 	rows := [][]choice{
-		{{"新测试", "fresh", ""}, {"我的任务", "history", ""}},
-		{{"快捷方案", "presets", ""}, {"报告样式", "style", ""}},
-		{{"后端", "backends", ""}, {"筛选节点", "draft-options", ""}, {"执行参数", "params", ""}},
+		{{"⚡ 快捷方案", "presets", ""}, {"📋 我的任务", "history", ""}},
+		{{"⚙️ 测试配置", "config", ""}, {"🎨 报告样式", "style", ""}},
+		{{"📚 常用规则", "rules", ""}, {"📊 账号与用量", "usage", ""}},
 	}
-	last := []choice{{"常用规则", "rules", ""}, {"资源用量", "usage", ""}}
 	if (s.Input != nil || s.DraftID != "") && s.TaskID == "" {
-		last = append(last, choice{"继续草稿", "preview", ""})
+		rows = append(rows, []choice{{"📝 继续草稿", "preview", ""}})
 	}
-	rows = append(rows, last)
-	lines := []string{hb(tr(l, "汐音")) + "\n" + tr(l, "发送订阅链接、节点链接或配置文件立即开始测试。")}
-	if cat, err := b.ctrl.Catalog(ctx, s.Actor, s.GroupID, nil); err == nil {
-		eff := effectiveReportPrefs(cat.Preferences.ReportPrefs, cat.ReportDefaults)
-		lines = append(lines,
-			fact(l, "方案", activePresetLabel(l, cat)),
-			fact(l, "样式", formatStyleSummary(l, eff)),
-		)
-	}
+	cat, catErr := b.ctrl.Catalog(ctx, s.Actor, s.GroupID, nil)
+	text := formatHomeDashboard(l, info, cat, catErr == nil)
 	keys, err := b.keys(ctx, s, rows)
 	if err != nil {
 		return err
 	}
 	if b.cfg.MiniAppName != "" {
 		if name, err := b.botName(ctx); err == nil {
-			keys = append(keys, []button{{Text: tr(l, "打开工作台"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName}})
+			keys = append(keys, []button{{Text: tr(l, "🌐 打开 Web 工作台"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName}})
 		}
 	}
-	_, err = b.show(ctx, s, strings.Join(lines, "\n"), keys)
+	_, err = b.show(ctx, s, text, keys)
 	return err
 }
 func (b *Bot) linkCard(ctx context.Context, s *session, code string) error {
@@ -475,12 +570,12 @@ func (b *Bot) linkCard(ctx context.Context, s *session, code string) error {
 	if err != nil {
 		return b.replyControlError(ctx, s.ChatID, err)
 	}
-	return b.card(ctx, s, hb(tr(s.lang, "关联账号"))+"\n"+trf(s.lang, "将当前 Telegram 身份关联到 %s？", hcode(target)), []choice{{"确认关联", "link", code}})
+	return b.card(ctx, s, hb(tr(s.lang, "🔗 关联账号"))+"\n"+trf(s.lang, "将当前 Telegram 身份关联到 %s？", hcode(target)), []choice{{"确认关联", "link", code}})
 }
 func (b *Bot) tasksCard(ctx context.Context, s *session, offset int) error {
 	tasks, err := b.ctrl.ScopedTasks(ctx, s.Actor, s.GroupID)
 	if err != nil {
-		return b.replyControlError(ctx, s.ChatID, err)
+		return b.replySessionControlError(ctx, s, err)
 	}
 	var rows [][]choice
 	if offset < 0 || offset >= len(tasks) {
@@ -496,9 +591,9 @@ func (b *Bot) tasksCard(ctx context.Context, s *session, offset int) error {
 	if nav := listNavigation("history", offset, len(tasks)); len(nav) != 0 {
 		rows = append(rows, nav)
 	}
-	head := tr(s.lang, "我的任务")
+	head := tr(s.lang, "📋 我的任务")
 	if s.GroupID != "" {
-		head = tr(s.lang, "群任务")
+		head = tr(s.lang, "📋 群任务")
 	}
 	var text string
 	if len(tasks) == 0 {
@@ -506,7 +601,7 @@ func (b *Bot) tasksCard(ctx context.Context, s *session, offset int) error {
 	} else {
 		text = hb(head + " · " + trf(s.lang, "共 %d 个", len(tasks)))
 	}
-	rows = append(rows, []choice{{"主页", "home", ""}})
+	rows = append(rows, []choice{{"🏠 主页", "home", ""}})
 	return b.card(ctx, s, text, rows...)
 }
 func listNavigation(command string, offset, total int) []choice {

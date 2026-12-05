@@ -598,7 +598,7 @@ func (b *Bot) handlePreset(ctx context.Context, sess *session, args string) erro
 	}
 	cat, err := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, catalogBackends(sess))
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.replySessionControlError(ctx, sess, err)
 	}
 	resolved := resolvePresetToken(cat, strings.TrimPrefix(trimmed, "#"))
 	if !resolved.Found {
@@ -665,7 +665,7 @@ func (b *Bot) presetCard(ctx context.Context, sess *session, offset int) error {
 	sess.BackendsModified = false
 	cat, err := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, catalogBackends(sess))
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.replySessionControlError(ctx, sess, err)
 	}
 	l := sess.lang
 	prefs := cat.Preferences
@@ -724,7 +724,7 @@ func (b *Bot) presetCard(ctx context.Context, sess *session, offset int) error {
 		}
 		rows = append(rows, []choice{{"返回预览", backCmd, ""}})
 	} else {
-		rows = append(rows, []choice{{"主页", "home", ""}})
+		rows = append(rows, []choice{{"⚙️ 测试配置", "config", ""}, {"🏠 主页", "home", ""}})
 	}
 	return b.card(ctx, sess, formatPresetCard(l, cat), rows...)
 }
@@ -836,11 +836,11 @@ func (b *Bot) styleCard(ctx context.Context, sess *session) error {
 	l := sess.lang
 	prefs, err := b.ctrl.GetUserPreferences(ctx, sess.Actor)
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.replySessionControlError(ctx, sess, err)
 	}
 	defaults, err := b.ctrl.LoadStoredReportDefaults(ctx)
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.replySessionControlError(ctx, sess, err)
 	}
 	eff := effectiveReportPrefs(prefs.ReportPrefs, defaults)
 	mark := func(active bool, label string) string {
@@ -887,7 +887,7 @@ func (b *Bot) styleCard(ctx context.Context, sess *session) error {
 	if hasActiveDraft(sess) {
 		nav = append(nav, choice{"返回预览", "current-preview", ""})
 	} else {
-		nav = append(nav, choice{"主页", "home", ""})
+		nav = append(nav, choice{"🏠 主页", "home", ""})
 	}
 	rows = append(rows, nav)
 	return b.card(ctx, sess, formatStyleCard(l, eff), rows...)
@@ -897,11 +897,11 @@ func (b *Bot) styleHideCard(ctx context.Context, sess *session) error {
 	l := sess.lang
 	prefs, err := b.ctrl.GetUserPreferences(ctx, sess.Actor)
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.replySessionControlError(ctx, sess, err)
 	}
 	defaults, err := b.ctrl.LoadStoredReportDefaults(ctx)
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.replySessionControlError(ctx, sess, err)
 	}
 	eff := effectiveReportPrefs(prefs.ReportPrefs, defaults)
 	var rows [][]choice
@@ -936,11 +936,11 @@ func (b *Bot) stylePageCard(ctx context.Context, sess *session) error {
 	l := sess.lang
 	prefs, err := b.ctrl.GetUserPreferences(ctx, sess.Actor)
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.replySessionControlError(ctx, sess, err)
 	}
 	defaults, err := b.ctrl.LoadStoredReportDefaults(ctx)
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.replySessionControlError(ctx, sess, err)
 	}
 	eff := effectiveReportPrefs(prefs.ReportPrefs, defaults)
 	mark := func(active bool, label string) string {
@@ -1017,5 +1017,5 @@ func backCommandFor(s *session) (label, cmd string) {
 	if hasActiveDraft(s) {
 		return "返回预览", "current-preview"
 	}
-	return "主页", "home"
+	return "🏠 主页", "home"
 }

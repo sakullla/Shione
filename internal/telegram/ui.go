@@ -604,7 +604,7 @@ func formatFilter(l lang, filter model.Filter) string {
 		exclude = esc(listJoin(l, filter.Exclude))
 	}
 	lines := []string{
-		hb(tr(l, "筛选")),
+		hb(tr(l, "🔍 节点筛选")),
 		fact(l, "包含", include),
 		fact(l, "排除", exclude),
 	}
@@ -924,8 +924,7 @@ func formatStyleCard(l lang, eff model.ReportPreferences) string {
 		}
 		hidden = listJoin(l, labels)
 	}
-	lines := []string{
-		hb(tr(l, "报告样式 · 与网页端同步")),
+	summary := []string{
 		fact(l, "主题", themeLabel(l, eff.Theme)),
 		fact(l, "清晰度", scaleLabel(l, eff.Scale)),
 		fact(l, "排序", sortByLabel(l, eff.SortBy)),
@@ -934,13 +933,17 @@ func formatStyleCard(l lang, eff model.ReportPreferences) string {
 		fact(l, "隐藏列", hidden),
 	}
 	if eff.Brand != "" {
-		lines = append(lines, fact(l, "品牌", esc(eff.Brand)))
+		summary = append(summary, fact(l, "品牌", esc(eff.Brand)))
 	}
 	if eff.Title != "" {
-		lines = append(lines, fact(l, "标题", esc(eff.Title)))
+		summary = append(summary, fact(l, "标题", esc(eff.Title)))
 	}
 	if eff.Footer != "" {
-		lines = append(lines, fact(l, "页脚", esc(eff.Footer)))
+		summary = append(summary, fact(l, "页脚", esc(eff.Footer)))
+	}
+	lines := []string{
+		hb(tr(l, "🎨 报告样式 · 与网页端同步")),
+		"<blockquote>" + strings.Join(summary, "\n") + "</blockquote>",
 	}
 	return strings.Join(lines, "\n")
 }
@@ -983,14 +986,17 @@ func equalStringSets(a, b []string) bool {
 }
 
 func formatPresetCard(l lang, cat control.CatalogView) string {
-	lines := []string{
-		hb(tr(l, "快捷方案 · 与网页端同步")),
+	summary := []string{
 		fact(l, "当前", activePresetLabel(l, cat)),
 	}
 	if f := filterSummary(l, cat.Preferences.LastFilter); f != "" {
-		lines = append(lines, fact(l, "筛选", f))
+		summary = append(summary, fact(l, "筛选", f))
 	}
-	lines = append(lines, trf(l, "发送订阅时将按当前方案一键直测，也可用 %s 临时指定。", hcode(tr(l, "/test #方案名"))))
+	lines := []string{
+		hb(tr(l, "⚡ 快捷方案 · 与网页端同步")),
+		"<blockquote>" + strings.Join(summary, "\n") + "</blockquote>",
+		trf(l, "发送订阅时将按当前方案一键直测，也可用 %s 临时指定。", hcode(tr(l, "/test #方案名"))),
+	}
 	return strings.Join(lines, "\n")
 }
 
@@ -1027,24 +1033,44 @@ func formatParams(l lang, params control.Params, limit *model.PayloadBytes, spee
 	if maxConc > 0 {
 		conc += trf(l, "（上限 %d）", maxConc)
 	}
-	lines := []string{
-		hb(tr(l, "参数")),
+	summary := []string{
 		fact(l, "测速", trf(l, "延迟样本 %d · 下载 %s · 上传 %s", n.LatencySamples, duration(params.DownloadSeconds, speed.DefaultDownloadSeconds), duration(params.UploadSeconds, speed.DefaultUploadSeconds))),
 		fact(l, "上限", trf(l, "下载 %s · 上传 %s", secondsLimit(l, speed.MaxDownloadSeconds), secondsLimit(l, speed.MaxUploadSeconds))),
 		fact(l, "并发", conc+" · "+fact(l, "排序", sortByLabel(l, params.SortBy))),
 		fact(l, "超时", trf(l, "总 %ds · 单项 %ds · 脚本 %ds", n.TimeoutSeconds, n.SingleTimeoutSeconds, n.ScriptTimeoutSeconds)),
 		fact(l, "单节点流量", formatPerNodeLimit(l, limit)),
+	}
+	lines := []string{
+		hb(tr(l, "⏱ 执行参数")),
+		"<blockquote>" + strings.Join(summary, "\n") + "</blockquote>",
 		trf(l, "命令示例：%s", hcode("/params download=15 upload=15 concurrency=8")),
 	}
 	return strings.Join(lines, "\n")
 }
 
-func formatUsageCard(l lang, groupID string, u control.UsageView) string {
-	lines := []string{
-		hb(trf(l, "资源用量 · %s", quotaLabel(l, groupID))),
-	}
-	if u.Period != "" {
-		lines = append(lines, fact(l, "周期", esc(u.Period)))
+func formatAccountUsageCard(l lang, groupID string, info *accessInfo, u control.UsageView) string {
+	var lines []string
+	if groupID == "" && info != nil {
+		lines = append(lines, hb(trf(l, "📊 账号与用量 · %s", quotaLabel(l, groupID))))
+		roleLabel := tr(l, "成员")
+		if info.Role == control.RoleAdmin {
+			roleLabel = tr(l, "管理员")
+		}
+		meta := []string{
+			"👤 " + fact(l, "身份", roleLabel+" · ID "+hcode(info.TGID)),
+		}
+		if info.Username != "" {
+			meta = append(meta, "🔗 "+fact(l, "网页账号", hcode(info.Username)))
+		}
+		if u.Period != "" {
+			meta = append(meta, "📅 "+fact(l, "周期", esc(u.Period)))
+		}
+		lines = append(lines, "<blockquote>"+strings.Join(meta, "\n")+"</blockquote>")
+	} else {
+		lines = append(lines, hb(trf(l, "📊 资源用量 · %s", quotaLabel(l, groupID))))
+		if u.Period != "" {
+			lines = append(lines, fact(l, "周期", esc(u.Period)))
+		}
 	}
 	quotaPair := func(used, limit, rem int64, isBytes bool) string {
 		if isBytes {
@@ -1077,10 +1103,209 @@ func formatUsageCard(l lang, groupID string, u control.UsageView) string {
 	return strings.Join(lines, "\n")
 }
 
+func formatUsageCard(l lang, groupID string, u control.UsageView) string {
+	return formatAccountUsageCard(l, groupID, nil, u)
+}
+
+func formatOnboarding(l lang, info accessInfo) string {
+	idCode := hcode(info.TGID)
+	statusText := tr(l, "未授权 · 账号未注册")
+	if info.Registered {
+		statusText = tr(l, "未授权 · 没有测试权限")
+	}
+	meta := []string{
+		fact(l, "Telegram ID", idCode),
+		fact(l, "状态", statusText),
+	}
+	if info.Username != "" {
+		meta = append(meta, fact(l, "网页账号", hcode(info.Username)))
+	}
+	var steps []string
+	if info.Registered {
+		steps = []string{
+			trf(l, "1. 已有已授权网页账号：登录网页「账号设置 → Telegram 绑定」输入上方 ID 获取绑定码，再发送 %s", hcode(tr(l, "/link 绑定码"))),
+			trf(l, "2. 联系管理员开通个人测试权限（管理员可执行 %s）", hcode("/grant "+info.TGID)),
+		}
+	} else {
+		steps = []string{
+			trf(l, "1. 已有网页账号：登录网页「账号设置 → Telegram 绑定」输入上方 ID 获取绑定码，再发送 %s", hcode(tr(l, "/link 绑定码"))),
+			trf(l, "2. 尚无网页账号：将上方 ID 发给管理员开通（管理员可执行 %s）", hcode("/grant "+info.TGID)),
+		}
+	}
+	lines := []string{
+		hb(tr(l, "🌊 汐音 · 尚未开通个人测试")),
+		"<blockquote>" + strings.Join(meta, "\n") + "</blockquote>",
+		hb(tr(l, "开通方式")),
+		strings.Join(steps, "\n"),
+		"",
+		tr(l, "完成绑定或授权后，点击下方「刷新状态」即可进入工作台。"),
+	}
+	return strings.Join(lines, "\n")
+}
+
+func formatWhoami(l lang, info accessInfo) string {
+	idCode := hcode(info.TGID)
+	meta := []string{
+		trf(l, "用户 ID：%s", idCode),
+	}
+	if info.Username != "" {
+		meta = append(meta, fact(l, "网页账号", hcode(info.Username)))
+	}
+	if !info.Registered {
+		meta = append(meta, fact(l, "身份", tr(l, "未授权 · 账号未注册")))
+	} else {
+		label := tr(l, "成员")
+		if info.Role == control.RoleAdmin {
+			label = tr(l, "管理员")
+		}
+		access := tr(l, "未开通测试")
+		if info.Authorized {
+			access = tr(l, "已开通测试")
+		}
+		meta = append(meta, fact(l, "身份", label+" · "+access))
+	}
+	lines := []string{
+		hb(tr(l, "👤 账号身份")),
+		"<blockquote>" + strings.Join(meta, "\n") + "</blockquote>",
+	}
+	if !info.Authorized {
+		lines = append(lines,
+			hb(tr(l, "开通方式")),
+			trf(l, "1. 已有网页账号：登录网页「账号设置 → Telegram 绑定」输入上方 ID 获取绑定码，再发送 %s", hcode(tr(l, "/link 绑定码"))),
+			trf(l, "2. 尚无网页账号：将上方 ID 发给管理员开通（管理员可执行 %s）", hcode("/grant "+info.TGID)),
+		)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func formatBackendsSummary(l lang, all []control.BackendView, selected []string) string {
+	if len(all) == 0 {
+		return tr(l, "尚未注册后端")
+	}
+	online := 0
+	byID := make(map[string]control.BackendView, len(all))
+	for _, bv := range all {
+		byID[bv.ID] = bv
+		if bv.State == model.BackendOnline {
+			online++
+		}
+	}
+	var names []string
+	for _, id := range selected {
+		if bv, ok := byID[id]; ok {
+			names = append(names, esc(bv.Name))
+		}
+	}
+	if len(names) == 0 {
+		for _, bv := range all {
+			names = append(names, esc(bv.Name))
+		}
+	}
+	summary := trf(l, "%s（%d/%d 在线）", listPreview(l, names, 2), online, len(all))
+	if online == 0 {
+		return "🔴 " + summary
+	}
+	return summary
+}
+
+func formatHomeDashboard(l lang, info accessInfo, cat control.CatalogView, hasCat bool) string {
+	title := tr(l, "🌊 汐音工作台")
+	if info.Username != "" {
+		title += " · " + esc(info.Username)
+	} else if info.Role == control.RoleAdmin {
+		title += " · " + tr(l, "管理员")
+	}
+	lines := []string{hb(title)}
+	if hasCat {
+		eff := effectiveReportPrefs(cat.Preferences.ReportPrefs, cat.ReportDefaults)
+		effBackends := filterKnownBackends(cat.Preferences.LastBackends, cat.Backends)
+		if len(effBackends) == 0 {
+			effBackends = cat.DefaultBackends
+		}
+		summary := []string{
+			"🎯 " + fact(l, "方案", activePresetLabel(l, cat)),
+			"🖥 " + fact(l, "后端", formatBackendsSummary(l, cat.Backends, effBackends)),
+			"🎨 " + fact(l, "样式", formatStyleSummary(l, eff)),
+		}
+		lines = append(lines, "<blockquote>"+strings.Join(summary, "\n")+"</blockquote>")
+	}
+	lines = append(lines, tr(l, "发送订阅链接、节点链接或配置文件立即开始测试。"))
+	return strings.Join(lines, "\n")
+}
+
+func formatItemsCompact(l lang, offered []model.TestItem, selected []string) string {
+	var avail []model.TestItem
+	for _, it := range offered {
+		if it.Enabled {
+			avail = append(avail, it)
+		}
+	}
+	if len(avail) == 0 {
+		return tr(l, "暂无可用项")
+	}
+	if selected == nil {
+		return trf(l, "全部可用（%d 项）", len(avail))
+	}
+	var labels []string
+	for _, id := range selected {
+		if it, ok := offeredItem(offered, id); ok && it.Enabled {
+			labels = append(labels, esc(itemLabel(l, it)))
+		}
+	}
+	if len(labels) == 0 {
+		return tr(l, "未选择")
+	}
+	if len(labels) == len(avail) {
+		return trf(l, "全部可用（%d 项）", len(avail))
+	}
+	return trf(l, "已选 %d/%d 项：%s", len(labels), len(avail), listPreview(l, labels, 2))
+}
+
+func formatParamsCompact(l lang, params control.Params, limit *model.PayloadBytes, speed control.SpeedEffective) string {
+	dur := func(v, def int) string {
+		if v > 0 {
+			return fmt.Sprintf("%ds", v)
+		}
+		return trf(l, "默认 %ds", def)
+	}
+	conc := tr(l, "并发默认")
+	if params.Concurrency > 0 {
+		conc = trf(l, "并发 %d", params.Concurrency)
+	}
+	parts := []string{
+		conc,
+		"↓ " + dur(params.DownloadSeconds, speed.DefaultDownloadSeconds),
+		"↑ " + dur(params.UploadSeconds, speed.DefaultUploadSeconds),
+	}
+	if limit != nil && (limit.DownloadBytes > 0 || limit.UploadBytes > 0) {
+		parts = append(parts, formatPerNodeLimit(l, limit))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func formatConfigHub(l lang, itemsSummary, backendsSummary string, filter model.Filter, params control.Params, limit *model.PayloadBytes, speed control.SpeedEffective) string {
+	flt := filterSummary(l, filter)
+	if flt == "" {
+		flt = tr(l, "无筛选")
+	}
+	summary := []string{
+		"🧪 " + fact(l, "检测项目", itemsSummary),
+		"🖥 " + fact(l, "执行后端", backendsSummary),
+		"🔍 " + fact(l, "节点筛选", flt),
+		"⏱ " + fact(l, "执行参数", formatParamsCompact(l, params, limit, speed)),
+	}
+	lines := []string{
+		hb(tr(l, "⚙️ 测试配置")),
+		"<blockquote>" + strings.Join(summary, "\n") + "</blockquote>",
+		tr(l, "选择下方配置项进行调整，修改后自动与网页端同步。"),
+	}
+	return strings.Join(lines, "\n")
+}
+
 func formatRuleDetail(l lang, rule control.Rule, isDefault bool, backendNames, itemNames []string) string {
-	title := trf(l, "规则详情 · %s", esc(rule.Name))
+	title := trf(l, "📚 规则详情 · %s", esc(rule.Name))
 	if isDefault {
-		title = "★ " + title
+		title = "★ " + trf(l, "规则详情 · %s", esc(rule.Name))
 	}
 	lines := []string{hb(title)}
 	if isDefault {
@@ -1132,27 +1357,30 @@ func formatRuleDetail(l lang, rule control.Rule, isDefault bool, backendNames, i
 	return strings.Join(lines, "\n")
 }
 
-const helpZH = `<b>汐音 · 命令</b>
+const helpZH = `<b>❓ 汐音 · 使用帮助</b>
 直接发送订阅、节点链接或配置文件即可一键开测。
 
+<b>⚡ 快速测试</b>
 <code>/test</code> [#方案]　一键直测（可回复消息）
 <code>/preview</code>　预览并微调后再开测
-<code>/preset</code>　切换或设默认快捷方案
-<code>/items</code>　选择检测项
-<code>/backends</code>　选择执行后端
-<code>/style</code>　设置报告主题/清晰度/排序/外观
-<code>/filter</code>　节点筛选（关键词/正则/协议）
-<code>/params</code>　执行参数（并发/测速时长/超时/单节点流量）
-<code>/tasks</code>　我的任务
-<code>/report</code>　获取报告
-<code>/rules</code>　常用规则
-<code>/usage</code>　资源用量
 <code>/invite</code>　快捷单次提交
-<code>/stop</code>　中止任务
-<code>/cancel</code>　清除草稿
-<code>/start</code>　主页
 
-群内：<code>/test@机器人</code> [#方案] 发起 · 回复成员 <code>/invite</code> 邀请`
+<b>⚙️ 配置与外观</b>
+<code>/config</code>　测试配置中心
+<code>/preset</code>　切换或设默认快捷方案
+<code>/items</code> · <code>/backends</code>　检测项与执行后端
+<code>/filter</code> · <code>/params</code>　节点筛选与执行参数
+<code>/style</code>　报告主题、清晰度与排序
+
+<b>📋 任务与账号</b>
+<code>/tasks</code> · <code>/report</code>　我的任务与获取报告
+<code>/rules</code> · <code>/usage</code>　常用规则与账号用量
+<code>/whoami</code> · <code>/link</code>　查看 ID 与绑定网页账号
+<code>/stop</code> · <code>/cancel</code>　中止任务与清除草稿
+<code>/start</code>　工作台主页
+
+<b>👥 群组用法</b>
+群内 <code>/test@机器人</code> [#方案] 发起 · 回复成员 <code>/invite</code> 邀请`
 
 func helpText(l lang) string { return tr(l, helpZH) }
 

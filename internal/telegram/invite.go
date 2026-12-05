@@ -69,9 +69,9 @@ func (b *Bot) inviteModeCard(ctx context.Context, s *session) error {
 		{{"🔵 连通性", "invite-mode", "check"}, {"🔵 延迟", "invite-mode", "ping"}},
 		{{"🩵 下行", "invite-mode", "down"}, {"🩵 上行", "invite-mode", "up"}},
 		{{"🟣 拓扑", "invite-mode", "topo"}, {"🟣 UDP 类型", "invite-mode", "udp"}},
-		{{"主页", "home", ""}},
+		{{"🏠 主页", "home", ""}},
 	}
-	text := hb(tr(l, "快捷单次提交")) + "\n" + tr(l, "选择本次检测模式，随后发送订阅、节点链接或配置文件。")
+	text := hb(tr(l, "🚀 快捷单次提交")) + "\n" + tr(l, "选择本次检测模式，随后发送订阅、节点链接或配置文件。")
 	return b.card(ctx, s, text, rows...)
 }
 

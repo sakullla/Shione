@@ -32,12 +32,16 @@ func TestHTMLParseModeAndStrictEscaping(t *testing.T) {
 	if home.ParseMode != "HTML" {
 		t.Fatalf("home parse_mode = %q, want HTML", home.ParseMode)
 	}
-	if !strings.Contains(home.Text, "<b>汐音</b>") {
+	if !strings.Contains(home.Text, "<b>🌊 汐音工作台</b>") {
 		t.Fatalf("home missing HTML header: %q", home.Text)
+	}
+	if strings.Contains(home.Text, "<A>") || !strings.Contains(home.Text, "Edge &lt;A&gt;&amp;&#34;B&#34;") {
+		t.Fatalf("home backend name not strictly escaped: %q", home.Text)
 	}
 
 	// Edit preserves parse_mode=HTML.
-	e.click(t, 200, home, "后端")
+	e.click(t, 200, home, "⚙️ 测试配置")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🖥 执行后端")
 	backends := e.api.cardAt(t, 200, 0)
 	if backends.ParseMode != "HTML" {
 		t.Fatalf("edited backends parse_mode = %q, want HTML", backends.ParseMode)
@@ -136,9 +140,10 @@ func TestInteractiveParamsCardAndDurationPresets(t *testing.T) {
 		t.Fatalf("reset params card = %q", card.Text)
 	}
 
-	// Linked from Home, Preview, and More.
+	// Linked from Home (via 测试配置 hub), Preview, and More.
 	e.send(200, "/start")
-	findButton(t, e.api.cardAt(t, 200, 0), "执行参数")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚙️ 测试配置")
+	findButton(t, e.api.cardAt(t, 200, 0), "⏱ 执行参数")
 	e.send(200, "/preview "+nativeYAML)
 	preview := e.api.cardAt(t, 200, 0)
 	findButton(t, preview, "参数")
@@ -205,30 +210,31 @@ func TestHomeShortcutsUsageFreshRulesAndPresetPagination(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false, func(c *Config) { c.MiniAppName = "workbench" })
 
-	// Home has backends/filter/params/usage/Mini App shortcuts.
+	// Home has structured 3-row hierarchy + Mini App shortcut.
 	e.send(200, "/start")
 	home := e.api.cardAt(t, 200, 0)
-	for _, label := range []string{"后端", "筛选节点", "执行参数", "资源用量", "打开工作台"} {
+	for _, label := range []string{"⚡ 快捷方案", "📋 我的任务", "⚙️ 测试配置", "🎨 报告样式", "📚 常用规则", "📊 账号与用量", "🌐 打开 Web 工作台"} {
 		findButton(t, home, label)
 	}
-	if appBtn := findButton(t, home, "打开工作台"); !strings.Contains(appBtn.URL, "/workbench") {
+	if appBtn := findButton(t, home, "🌐 打开 Web 工作台"); !strings.Contains(appBtn.URL, "/workbench") {
 		t.Fatalf("mini app button url = %q", appBtn.URL)
 	}
 
-	// Usage card works from Home.
-	e.click(t, 200, home, "资源用量")
+	// Account & Usage card works from Home.
+	e.click(t, 200, home, "📊 账号与用量")
 	usage := e.api.cardAt(t, 200, 0)
-	if !strings.Contains(usage.Text, "资源用量") {
+	if !strings.Contains(usage.Text, "账号与用量") {
 		t.Fatalf("usage card = %q", usage.Text)
 	}
-	e.click(t, 200, usage, "主页")
+	e.click(t, 200, usage, "🏠 主页")
 
-	// Fresh has navigation buttons (no dead end).
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "新测试")
-	fresh := e.api.cardAt(t, 200, 0)
-	findButton(t, fresh, "快捷方案")
-	findButton(t, fresh, "执行参数")
-	findButton(t, fresh, "主页")
+	// Test config hub summarizes and links to all 4 editors without dead ends.
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚙️ 测试配置")
+	cfg := e.api.cardAt(t, 200, 0)
+	for _, label := range []string{"🧪 检测项目", "🖥 执行后端", "🔍 节点筛选", "⏱ 执行参数", "⚡ 快捷方案", "🏠 主页"} {
+		findButton(t, cfg, label)
+	}
+	e.click(t, 200, cfg, "🏠 主页")
 
 	// Create 8 rules to test both /preset pagination (no 6-rule truncation) and /rules inspect/default/unset/delete.
 	var ruleIDs []string

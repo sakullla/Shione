@@ -876,9 +876,8 @@ func TestFilterAndParamsHydrateWebPreferencesAfterFreshSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Reset Telegram session via "新测试" (fresh).
-	e.send(200, "/start")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "新测试")
+	// Reset Telegram session via /cancel.
+	e.send(200, "/cancel")
 
 	// /filter must hydrate from Web UserPreferences instead of showing empty defaults.
 	e.send(200, "/filter")
@@ -897,9 +896,8 @@ func TestFilterAndParamsHydrateWebPreferencesAfterFreshSession(t *testing.T) {
 		t.Fatalf("partial /filter wiped Web preferences: %+v", prefs.LastFilter)
 	}
 
-	// After another "新测试", tapping protocol callback must ALSO hydrate and preserve existing fields.
-	e.send(200, "/start")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "新测试")
+	// After another fresh reset, tapping protocol callback must ALSO hydrate and preserve existing fields.
+	e.send(200, "/cancel")
 	e.send(200, "/preset")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "节点筛选")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "按协议筛选")
@@ -913,8 +911,7 @@ func TestFilterAndParamsHydrateWebPreferencesAfterFreshSession(t *testing.T) {
 	}
 
 	// /params must hydrate Web preferences and preserve Concurrency/Timeout on partial update.
-	e.send(200, "/start")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "新测试")
+	e.send(200, "/cancel")
 	paramsReply := e.send(200, "/params")
 	if !strings.Contains(paramsReply, "并发　3") || !strings.Contains(paramsReply, "总 45s") {
 		t.Fatalf("/params did not hydrate Web preferences: %q", paramsReply)

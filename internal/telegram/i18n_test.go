@@ -148,14 +148,27 @@ func TestEnglishUserGetsEnglishCards(t *testing.T) {
 	}
 	send("/start")
 	home := e.api.cardAt(t, 200, 0)
-	if !strings.Contains(home.Text, "Send a subscription link") {
+	if !strings.Contains(home.Text, "Shione Workbench") || !strings.Contains(home.Text, "Send a subscription link") {
 		t.Fatalf("home = %q", home.Text)
 	}
-	findButton(t, home, "New test")
-	findButton(t, home, "My tasks")
-	findButton(t, home, "Quick presets")
-	findButton(t, home, "Report style")
+	findButton(t, home, "⚡ Quick presets")
+	findButton(t, home, "📋 My tasks")
+	findButton(t, home, "⚙️ Test config")
+	findButton(t, home, "🎨 Report style")
+	findButton(t, home, "📚 Saved rules")
+	findButton(t, home, "📊 Account & usage")
 	noChinese("home", home)
+
+	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, home, "⚙️ Test config")
+	cfgCard := e.api.cardAt(t, 200, 0)
+	if cfgCard.ID != home.ID || !strings.Contains(cfgCard.Text, "Test config") {
+		t.Fatalf("config hub = %+v", cfgCard)
+	}
+	findButton(t, cfgCard, "🧪 Test items")
+	findButton(t, cfgCard, "🖥 Backends")
+	findButton(t, cfgCard, "🔍 Node filter")
+	findButton(t, cfgCard, "⏱ Run params")
+	noChinese("config hub", cfgCard)
 
 	send("/preset")
 	presetCard := e.api.cardAt(t, 200, 0)

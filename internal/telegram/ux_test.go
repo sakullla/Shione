@@ -177,14 +177,14 @@ func TestHomeAndTaskListNavigateInPlace(t *testing.T) {
 	e.send(200, "/items latency.tcp")
 	e.send(200, nativeYAML)
 	home := e.send(200, "/start")
-	if !strings.HasPrefix(home, "<b>汐音</b>\n发送订阅链接、节点链接或配置文件立即开始测试。") {
+	if !strings.HasPrefix(home, "<b>🌊 汐音工作台</b>") || !strings.Contains(home, "发送订阅链接、节点链接或配置文件立即开始测试。") {
 		t.Fatalf("home = %q", home)
 	}
 	card := e.api.cardAt(t, 200, 0)
 	sent := e.api.count()
-	e.click(t, 200, card, "我的任务")
+	e.click(t, 200, card, "📋 我的任务")
 	list := e.api.cardAt(t, 200, 0)
-	if list.ID != card.ID || !strings.HasPrefix(list.Text, "<b>我的任务 · 共 1 个</b>") {
+	if list.ID != card.ID || !strings.HasPrefix(list.Text, "<b>📋 我的任务 · 共 1 个</b>") {
 		t.Fatalf("task list = %+v", list)
 	}
 	task := e.tasks("200")[0]
@@ -207,7 +207,7 @@ func TestHomeAndTaskListNavigateInPlace(t *testing.T) {
 		t.Fatalf("stopped detail = %+v", stopped)
 	}
 	e.click(t, 200, stopped, "我的任务")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "主页")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🏠 主页")
 	if c := e.api.cardAt(t, 200, 0); c.ID != card.ID || c.Text != home || e.api.count() != sent {
 		t.Fatalf("navigation sent messages or lost the card: %+v", c)
 	}
