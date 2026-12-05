@@ -67,6 +67,10 @@ type reportLocale struct {
 	rateUnlockPage     string
 	noSamples          string
 	peakLabel          string
+	avgLabel           string
+	minLabel           string
+	dataLabel          string
+	jitterLabel        string
 	entrySummaryTitle  string
 	exitSummaryTitle   string
 	multiEntryLabel    string
@@ -134,6 +138,10 @@ func localeFor(lang string) reportLocale {
 			rateUnlockPage:     "Page Unlock",
 			noSamples:          "No samples",
 			peakLabel:          "Peak",
+			avgLabel:           "AVG",
+			minLabel:           "Min",
+			dataLabel:          "Transfer",
+			jitterLabel:        "Jitter",
 			entrySummaryTitle:  "Entry Summary",
 			exitSummaryTitle:   "Exit Analysis",
 			multiEntryLabel:    "Multi-entry",
@@ -199,6 +207,10 @@ func localeFor(lang string) reportLocale {
 		rateUnlockPage:     "本页解锁率",
 		noSamples:          "未记录分段采样",
 		peakLabel:          "峰值",
+		avgLabel:           "均值",
+		minLabel:           "最低",
+		dataLabel:          "传输量",
+		jitterLabel:        "波动",
 		entrySummaryTitle:  "入口汇总",
 		exitSummaryTitle:   "出口分析",
 		multiEntryLabel:    "多入口",

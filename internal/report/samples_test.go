@@ -42,11 +42,47 @@ func TestRenderSamples(t *testing.T) {
 	views := map[string]model.ReportView{
 		"single-speed": {Title: "汐音测试报告", State: model.TaskCompleted, BackendNames: backends, Page: model.NewPage(0, 50, 1), GeneratedAt: at,
 			Nodes: []model.NodeView{{NodeID: "n1", Name: "🇭🇰 香港 01 · IPLC", Protocol: "vless", Entrance: "香港 · AS4515 · 203.0.113.0/24", Metrics: []model.MetricView{
-				speed("bandwidth.download", "下载速度", 286.42, 10), speed("bandwidth.upload", "上传速度", 94.18, 10),
+				func() model.MetricView {
+					m := speed("bandwidth.download", "下载速度", 286.42, 15)
+					m.Stats = &model.Stats{Count: 15, Min: 204.5, Max: 342.8, Peak: 342.8, Mean: 286.42, StdDev: 31.4, Total: 537 << 20}
+					return m
+				}(),
+				func() model.MetricView {
+					m := speed("bandwidth.upload", "上传速度", 94.18, 15)
+					m.Stats = &model.Stats{Count: 15, Min: 68.2, Max: 118.6, Peak: 118.6, Mean: 94.18, StdDev: 14.2, Total: 176 << 20}
+					return m
+				}(),
 				ms("latency.tcp", "TCP 延迟", 38.4), ms("latency.http", "HTTP 时延", 121.7),
 				{ItemID: "latency.loss", BackendID: "sh", Label: "RTT 丢包率", Unit: model.UnitPercent, Status: model.StatusSuccess, HasValue: true, Value: 0, DisplayValue: "0%"},
 				text("topology.exit_ip", "出口 IP 与地区", "ExitIP: 203.0.113.8 Location: 🇭🇰 香港", model.StatusSuccess),
 				{ItemID: "node.kernel", BackendID: "sh", Label: "内核版本", Status: model.StatusSuccess, DisplayValue: "mihomo v1.19.0"},
+			}}}},
+		"single-dmit": {Title: "汐音测试报告", State: model.TaskCompleted, BackendNames: map[string]string{"home": "my-home"}, Page: model.NewPage(0, 50, 1), GeneratedAt: at,
+			Nodes: []model.NodeView{{NodeID: "n1", Name: "dmit", Protocol: "anytls", Entrance: "入口为域名，未选择入口解析", Metrics: []model.MetricView{
+				{
+					ItemID: "bandwidth.download", BackendID: "home", Label: "下载速度", Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: 88.21, DisplayValue: "88.21 Mbps",
+					Stats: &model.Stats{Count: 15, Min: 6.4, Max: 114.06, Peak: 114.06, Mean: 88.21, StdDev: 24.8, Total: 165 << 20},
+					Samples: []model.Sample{
+						{Offset: 1 * time.Second, Value: 6.4}, {Offset: 2 * time.Second, Value: 68.0}, {Offset: 3 * time.Second, Value: 88.5},
+						{Offset: 4 * time.Second, Value: 97.2}, {Offset: 5 * time.Second, Value: 114.06}, {Offset: 6 * time.Second, Value: 66.8},
+						{Offset: 7 * time.Second, Value: 98.4}, {Offset: 8 * time.Second, Value: 106.2}, {Offset: 9 * time.Second, Value: 101.5},
+						{Offset: 10 * time.Second, Value: 94.0}, {Offset: 11 * time.Second, Value: 75.3}, {Offset: 12 * time.Second, Value: 113.4},
+						{Offset: 13 * time.Second, Value: 109.1}, {Offset: 14 * time.Second, Value: 110.2}, {Offset: 15 * time.Second, Value: 78.6},
+					},
+				},
+				{
+					ItemID: "bandwidth.upload", BackendID: "home", Label: "上传速度", Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: 35.79, DisplayValue: "35.79 Mbps",
+					Stats: &model.Stats{Count: 15, Min: 0, Max: 134.22, Peak: 134.22, Mean: 35.79, StdDev: 52.1, Total: 67 << 20},
+					Samples: []model.Sample{
+						{Offset: 1 * time.Second, Value: 5.2}, {Offset: 2 * time.Second, Value: 128.4}, {Offset: 3 * time.Second, Value: 0},
+						{Offset: 4 * time.Second, Value: 0}, {Offset: 5 * time.Second, Value: 0}, {Offset: 6 * time.Second, Value: 134.22},
+						{Offset: 7 * time.Second, Value: 0}, {Offset: 8 * time.Second, Value: 0}, {Offset: 9 * time.Second, Value: 0},
+						{Offset: 10 * time.Second, Value: 0}, {Offset: 11 * time.Second, Value: 131.8}, {Offset: 12 * time.Second, Value: 0},
+						{Offset: 13 * time.Second, Value: 0}, {Offset: 14 * time.Second, Value: 0}, {Offset: 15 * time.Second, Value: 28.4},
+					},
+				},
+				{ItemID: "latency.tcp", BackendID: "home", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 30.44, DisplayValue: "30.44 ms"},
+				{ItemID: "topology.exit_ip", BackendID: "home", Label: "出口 IP 与地区", Status: model.StatusSuccess, HasText: true, Text: "🇺🇸 美国 · AS906", DisplayValue: "🇺🇸 美国 · AS906"},
 			}}}},
 		"single-fail": {Title: "汐音测试报告", State: model.TaskFailed, BackendNames: backends, Page: model.NewPage(0, 50, 1), GeneratedAt: at,
 			Failure: &model.Failure{Code: "task_failed", Message: "本次检测没有成功项"},

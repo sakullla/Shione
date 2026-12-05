@@ -270,28 +270,17 @@ func TestSpeedBarsRequireRecordedSamples(t *testing.T) {
 					t.Fatalf("samples=%t: width = %d, want %d", sampled, img.Bounds().Dx(), wantW)
 				}
 				heights[sampled] = img.Bounds().Dy()
-				// Inspect the speed plot box: headerH(104) + gap(16) + plotYOffset(90) = 210..286 (logical)
-				bars := 0
-				maxRun := 0
-				for y := 215 * scale; y < 282*scale; y++ {
-					run := 0
-					for x := 40 * scale; x < (singleNarrowWidth-40)*scale; x++ {
+				// Inspect the speed plot box: headerH(108) + gap(16) + plotYOffset(98) = 222..328 (logical)
+				plotAccent := 0
+				for y := 228 * scale; y < 312*scale; y++ {
+					for x := 90 * scale; x < (singleNarrowWidth-44)*scale; x++ {
 						if color.RGBAModel.Convert(img.At(x, y)) == pal.speedDown {
-							bars++
-							run++
-							if run > maxRun {
-								maxRun = run
-							}
-						} else {
-							run = 0
+							plotAccent++
 						}
 					}
 				}
-				if (bars > 0) != sampled {
-					t.Errorf("samples=%t, chart pixels=%d", sampled, bars)
-				}
-				if sampled && maxRun > 32*scale {
-					t.Errorf("sampled bar width = %d px, expected bounded <= %d px", maxRun, 32*scale)
+				if (plotAccent > 0) != sampled {
+					t.Errorf("samples=%t, chart pixels=%d", sampled, plotAccent)
 				}
 			}
 			if heights[false] >= heights[true] {
