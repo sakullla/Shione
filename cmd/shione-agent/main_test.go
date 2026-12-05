@@ -88,6 +88,7 @@ func TestVersionAndUsage(t *testing.T) {
 type fakeControl struct {
 	mu      sync.Mutex
 	headers map[string]http.Header
+	counts  map[string]int
 }
 
 func (f *fakeControl) record(path string, h http.Header) {
@@ -96,7 +97,17 @@ func (f *fakeControl) record(path string, h http.Header) {
 	if f.headers == nil {
 		f.headers = map[string]http.Header{}
 	}
+	if f.counts == nil {
+		f.counts = map[string]int{}
+	}
 	f.headers[path] = h.Clone()
+	f.counts[path]++
+}
+
+func (f *fakeControl) count(path string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.counts[path]
 }
 
 func (f *fakeControl) header(path string) http.Header {
@@ -163,5 +174,65 @@ func TestEnrollAndRunMarkLiteBuild(t *testing.T) {
 	h := control.header("/v1/agent/connect")
 	if h.Get(workerhttp.AgentBuildHeader) != workerhttp.AgentBuildLite || h.Get("X-Shione-Backend") != "agent-0001" {
 		t.Fatalf("tunnel headers: %v", h)
+	}
+}
+
+func TestComposeRestartWithStaleRevokedCodeIdlesThenEnrollsFreshCode(t *testing.T) {
+	control, srv := newFakeControl(t)
+	dir := t.TempDir()
+	t.Setenv("SHIONE_DATA_DIR", dir)
+	t.Setenv("SHIONE_AGENT_SERVER", srv.URL)
+	t.Setenv("SHIONE_AGENT_CODE", "used-code")
+
+	// 1. First Compose start with a rejected code exits 78 and records its hash.
+	code, _, errOut := runCLI(t, srv.Client(), "run")
+	if code != agent.ExitRevoked || !strings.Contains(errOut, "enrollment_used") || strings.Contains(errOut, "used-code") {
+		t.Fatalf("first compose run: code=%d err=%q", code, errOut)
+	}
+	if got := control.count("/v1/agent/enroll"); got != 1 {
+		t.Fatalf("enroll count after first run = %d, want 1", got)
+	}
+	st, ok, err := agent.LoadState(dir)
+	if err != nil || !ok || st.RejectedCodeHash == "" {
+		t.Fatalf("state after refused compose run = %+v ok=%v err=%v", st, ok, err)
+	}
+
+	// 2. Restart with the same stale env var idles instead of storming control.
+	var stdout, stderr bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	if exitCode := run(ctx, []string{"run"}, &stdout, &stderr, srv.Client()); exitCode != 0 {
+		t.Fatalf("stale restart exit = %d stderr=%q", exitCode, stderr.String())
+	}
+	if got := control.count("/v1/agent/enroll"); got != 1 {
+		t.Fatalf("enroll count after stale restart = %d, want 1", got)
+	}
+	if !strings.Contains(stderr.String(), "Idle until stopped") || strings.Contains(stderr.String(), "used-code") {
+		t.Fatalf("stale restart stderr = %q", stderr.String())
+	}
+
+	// 3. Updating SHIONE_AGENT_CODE to a fresh code enrolls immediately, then
+	// records good-code's hash when the tunnel reports credential_revoked.
+	t.Setenv("SHIONE_AGENT_CODE", "good-code")
+	code, _, errOut = runCLI(t, srv.Client(), "run")
+	if code != agent.ExitRevoked {
+		t.Fatalf("run with fresh code (revoked connect): code=%d err=%q", code, errOut)
+	}
+	if got := control.count("/v1/agent/enroll"); got != 2 {
+		t.Fatalf("enroll count after fresh code = %d, want 2", got)
+	}
+	if got := control.count("/v1/agent/connect"); got != 1 {
+		t.Fatalf("connect count after fresh code = %d, want 1", got)
+	}
+
+	// 4. Restarting with the now-stale good-code idles with zero further enroll requests.
+	stderr.Reset()
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel2()
+	if exitCode := run(ctx2, []string{"run"}, &stdout, &stderr, srv.Client()); exitCode != 0 {
+		t.Fatalf("post-revocation restart exit = %d stderr=%q", exitCode, stderr.String())
+	}
+	if got := control.count("/v1/agent/enroll"); got != 2 {
+		t.Fatalf("enroll count after post-revocation restart = %d, want 2", got)
 	}
 }

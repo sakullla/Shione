@@ -3,6 +3,7 @@ package control
 import (
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/tideecho/tideecho/internal/model"
@@ -14,13 +15,15 @@ import (
 // report renderer, Chromium, fonts or geo databases.
 const AgentImage = "ghcr.io/sakullla/shione-agent"
 
-// AgentCommands are the shell commands an administrator runs on an
-// execution machine, for the Docker image and for the installer script.
+// AgentCommands are the deployment commands and Compose YAML an administrator
+// uses on an execution machine, for Docker Compose, Docker CLI and the
+// installer script.
 type AgentCommands struct {
-	// Image is the agent image reference the Docker command uses.
-	Image  string `json:"image"`
-	Docker string `json:"docker"`
-	Shell  string `json:"shell"`
+	// Image is the agent image reference the Docker and Compose commands use.
+	Image   string `json:"image"`
+	Compose string `json:"compose"`
+	Docker  string `json:"docker"`
+	Shell   string `json:"shell"`
 }
 
 var releaseTagRe = regexp.MustCompile(`^v\d+\.\d+\.\d+(-[0-9A-Za-z][0-9A-Za-z.]*)?$`)
@@ -39,6 +42,12 @@ func agentImageTag(version string) string {
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
+// yamlQuote formats s as a double-quoted YAML scalar safe for Docker Compose
+// environment values ($ is doubled so Compose does not interpolate it).
+func yamlQuote(s string) string {
+	return strconv.Quote(strings.ReplaceAll(s, "$", "$$"))
+}
+
 // agentServerPlaceholder stands for the control address when the request
 // that produced the commands did not reveal it.
 const agentServerPlaceholder = "<控制端地址>"
@@ -47,9 +56,42 @@ func agentRunCommand(image string) string {
 	return "docker run -d --name shione-agent --init --restart unless-stopped -v shione-agent:/var/lib/shione " + image
 }
 
+func agentJoinCompose(image, server, code string) string {
+	return "services:\n" +
+		"  shione-agent:\n" +
+		"    image: " + image + "\n" +
+		"    init: true\n" +
+		"    restart: unless-stopped\n" +
+		"    environment:\n" +
+		"      SHIONE_AGENT_SERVER: " + yamlQuote(server) + "\n" +
+		"      SHIONE_AGENT_CODE: " + yamlQuote(code) + "\n" +
+		"      SHIONE_DATA_DIR: \"/var/lib/shione\"\n" +
+		"    volumes:\n" +
+		"      - shione-agent:/var/lib/shione\n" +
+		"\n" +
+		"volumes:\n" +
+		"  shione-agent:\n"
+}
+
+func agentMigrationCompose(image string) string {
+	return "services:\n" +
+		"  shione-agent:\n" +
+		"    image: " + image + "\n" +
+		"    init: true\n" +
+		"    restart: unless-stopped\n" +
+		"    environment:\n" +
+		"      SHIONE_DATA_DIR: \"/var/lib/shione\"\n" +
+		"    volumes:\n" +
+		"      - shione-agent:/var/lib/shione\n" +
+		"\n" +
+		"volumes:\n" +
+		"  shione-agent:\n" +
+		"    external: true\n"
+}
+
 // AgentJoinCommands returns the one-time enrollment commands for a new
-// execution machine. Both use the lightweight agent: the Docker command the
-// agent image, the shell command the installer that downloads the
+// execution machine. All use the lightweight agent: Compose and Docker use the
+// agent image, and the shell command uses the installer that downloads the
 // shione-agent release package.
 func AgentJoinCommands(server, code, version string) AgentCommands {
 	if server == "" {
@@ -58,7 +100,8 @@ func AgentJoinCommands(server, code, version string) AgentCommands {
 	image := AgentImage + ":" + agentImageTag(version)
 	s, c := shellQuote(server), shellQuote(code)
 	return AgentCommands{
-		Image: image,
+		Image:   image,
+		Compose: agentJoinCompose(image, server, code),
 		Docker: "docker run --rm -v shione-agent:/var/lib/shione " + image + " enroll --server " + s + " --code " + c +
 			" && " + agentRunCommand(image),
 		Shell: "curl -fsSL " + shellQuote(server+"/install/agent.sh") + " | sudo sh -s -- --server " + s + " --code " + c,
@@ -74,9 +117,10 @@ func AgentMigrationCommands(server, version string) AgentCommands {
 	}
 	image := AgentImage + ":" + agentImageTag(version)
 	return AgentCommands{
-		Image:  image,
-		Docker: "docker pull " + image + " && docker rm -f shione-agent && " + agentRunCommand(image),
-		Shell:  "curl -fsSL " + shellQuote(server+"/install/agent.sh") + " | sudo sh -s --",
+		Image:   image,
+		Compose: agentMigrationCompose(image),
+		Docker:  "docker pull " + image + " && docker rm -f shione-agent && " + agentRunCommand(image),
+		Shell:   "curl -fsSL " + shellQuote(server+"/install/agent.sh") + " | sudo sh -s --",
 	}
 }
 

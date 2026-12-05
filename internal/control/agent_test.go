@@ -8,11 +8,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"go.yaml.in/yaml/v3"
 	"golang.org/x/net/http2"
 
 	"github.com/tideecho/tideecho/internal/engine"
@@ -1088,5 +1091,156 @@ func TestAgentConfigPushRetriesServerErrors(t *testing.T) {
 	var rejected *agentConfigRejected
 	if err := c.pushLatestConfig(ctx, s); !errors.As(err, &rejected) || rejected.temporary() {
 		t.Fatalf("4xx push error = %v", err)
+	}
+}
+
+type composeSpec struct {
+	Services map[string]struct {
+		Image       string            `yaml:"image"`
+		Init        bool              `yaml:"init"`
+		Restart     string            `yaml:"restart"`
+		Environment map[string]string `yaml:"environment"`
+		Volumes     []string          `yaml:"volumes"`
+	} `yaml:"services"`
+	Volumes map[string]struct {
+		External bool `yaml:"external"`
+	} `yaml:"volumes"`
+}
+
+func parseComposeSpec(t *testing.T, raw string) composeSpec {
+	t.Helper()
+	var spec composeSpec
+	if err := yaml.Unmarshal([]byte(raw), &spec); err != nil {
+		t.Fatalf("invalid compose YAML: %v\n%s", err, raw)
+	}
+	return spec
+}
+
+func TestAgentCommandsComposeYAML(t *testing.T) {
+	// Root compose.agent.yaml exists and defines the lightweight agent service.
+	rootCompose, err := os.ReadFile(filepath.Join("..", "..", "compose.agent.yaml"))
+	if err != nil {
+		t.Fatalf("read compose.agent.yaml: %v", err)
+	}
+	rootSpec := parseComposeSpec(t, string(rootCompose))
+	rootSvc, ok := rootSpec.Services["shione-agent"]
+	if !ok {
+		t.Fatalf("compose.agent.yaml missing shione-agent service: %+v", rootSpec)
+	}
+	if !strings.HasPrefix(rootSvc.Image, AgentImage+":") || !rootSvc.Init || rootSvc.Restart != "unless-stopped" {
+		t.Fatalf("compose.agent.yaml service = %+v", rootSvc)
+	}
+	if _, hasServer := rootSvc.Environment["SHIONE_AGENT_SERVER"]; !hasServer {
+		t.Fatalf("compose.agent.yaml missing SHIONE_AGENT_SERVER: %+v", rootSvc.Environment)
+	}
+	if _, hasCode := rootSvc.Environment["SHIONE_AGENT_CODE"]; !hasCode {
+		t.Fatalf("compose.agent.yaml missing SHIONE_AGENT_CODE: %+v", rootSvc.Environment)
+	}
+	if rootSvc.Environment["SHIONE_DATA_DIR"] != "/var/lib/shione" {
+		t.Fatalf("compose.agent.yaml SHIONE_DATA_DIR = %q", rootSvc.Environment["SHIONE_DATA_DIR"])
+	}
+	if len(rootSvc.Volumes) != 1 || rootSvc.Volumes[0] != "shione-agent:/var/lib/shione" {
+		t.Fatalf("compose.agent.yaml volumes = %v", rootSvc.Volumes)
+	}
+	if vol, ok := rootSpec.Volumes["shione-agent"]; !ok || vol.External {
+		t.Fatalf("compose.agent.yaml top-level volumes = %+v", rootSpec.Volumes)
+	}
+
+	// AgentJoinCommands produces valid Compose YAML alongside unchanged Docker/Shell.
+	join := AgentJoinCommands("https://ctl.example", "shn_secret0123", "v1.2.3")
+	if join.Image != AgentImage+":v1.2.3" ||
+		!strings.Contains(join.Docker, "enroll --server 'https://ctl.example' --code 'shn_secret0123'") ||
+		join.Shell != "curl -fsSL 'https://ctl.example/install/agent.sh' | sudo sh -s -- --server 'https://ctl.example' --code 'shn_secret0123'" {
+		t.Fatalf("join commands broke compatibility: %+v", join)
+	}
+	joinSpec := parseComposeSpec(t, join.Compose)
+	joinSvc := joinSpec.Services["shione-agent"]
+	if joinSvc.Image != AgentImage+":v1.2.3" || !joinSvc.Init || joinSvc.Restart != "unless-stopped" ||
+		joinSvc.Environment["SHIONE_AGENT_SERVER"] != "https://ctl.example" ||
+		joinSvc.Environment["SHIONE_AGENT_CODE"] != "shn_secret0123" ||
+		joinSvc.Environment["SHIONE_DATA_DIR"] != "/var/lib/shione" ||
+		len(joinSvc.Volumes) != 1 || joinSvc.Volumes[0] != "shione-agent:/var/lib/shione" {
+		t.Fatalf("join compose service = %+v\n%s", joinSvc, join.Compose)
+	}
+	if vol, ok := joinSpec.Volumes["shione-agent"]; !ok || vol.External {
+		t.Fatalf("join compose volumes = %+v", joinSpec.Volumes)
+	}
+
+	// Placeholder server, special YAML/Compose characters, and non-release tag.
+	quoted := AgentJoinCommands("", `shn_code$1"quote`, "v1.2.3-4-gabcdef")
+	quotedSpec := parseComposeSpec(t, quoted.Compose)
+	quotedSvc := quotedSpec.Services["shione-agent"]
+	if quotedSvc.Image != AgentImage+":latest" ||
+		quotedSvc.Environment["SHIONE_AGENT_SERVER"] != agentServerPlaceholder ||
+		quotedSvc.Environment["SHIONE_AGENT_CODE"] != `shn_code$$1"quote` {
+		t.Fatalf("quoted join compose service = %+v\n%s", quotedSvc, quoted.Compose)
+	}
+
+	// AgentMigrationCommands reuses external shione-agent volume without a code.
+	mig := AgentMigrationCommands("https://ctl.example", "v1.2.3")
+	if mig.Image != AgentImage+":v1.2.3" ||
+		!strings.Contains(mig.Docker, "docker pull "+AgentImage+":v1.2.3") ||
+		mig.Shell != "curl -fsSL 'https://ctl.example/install/agent.sh' | sudo sh -s --" {
+		t.Fatalf("migration commands broke compatibility: %+v", mig)
+	}
+	migSpec := parseComposeSpec(t, mig.Compose)
+	migSvc := migSpec.Services["shione-agent"]
+	if migSvc.Image != AgentImage+":v1.2.3" || !migSvc.Init || migSvc.Restart != "unless-stopped" ||
+		migSvc.Environment["SHIONE_DATA_DIR"] != "/var/lib/shione" ||
+		len(migSvc.Volumes) != 1 || migSvc.Volumes[0] != "shione-agent:/var/lib/shione" {
+		t.Fatalf("migration compose service = %+v\n%s", migSvc, mig.Compose)
+	}
+	if _, hasCode := migSvc.Environment["SHIONE_AGENT_CODE"]; hasCode {
+		t.Fatalf("migration compose should not include SHIONE_AGENT_CODE: %+v", migSvc.Environment)
+	}
+	if vol, ok := migSpec.Volumes["shione-agent"]; !ok || !vol.External {
+		t.Fatalf("migration compose must reuse external shione-agent volume: %+v", migSpec.Volumes)
+	}
+
+	// HTTP endpoints expose compose alongside docker and shell.
+	env := newTestEnv(t, false)
+	api := httptest.NewServer(NewServer(env.ctrl, HeaderAuthenticator()).Handler())
+	defer api.Close()
+
+	status, body := apiDo(t, api.URL, http.MethodPost, "/v1/admin/agent-enrollments", "root", AgentEnrollmentInput{Name: "compose-edge"})
+	if status != http.StatusCreated {
+		t.Fatalf("issue status = %d body = %s", status, body)
+	}
+	var issued AgentEnrollmentIssued
+	if err := json.Unmarshal(body, &issued); err != nil {
+		t.Fatal(err)
+	}
+	apiJoinSpec := parseComposeSpec(t, issued.Commands.Compose)
+	if apiJoinSpec.Services["shione-agent"].Environment["SHIONE_AGENT_CODE"] != issued.Code ||
+		apiJoinSpec.Services["shione-agent"].Environment["SHIONE_AGENT_SERVER"] != api.URL {
+		t.Fatalf("API issued compose = %s", issued.Commands.Compose)
+	}
+
+	// Enroll a legacy agent (no lite header) and check migration.compose in /v1/admin/backends.
+	if status, out := enrollOverHTTP(t, api.URL, issued.Code); status != http.StatusOK || out["backend_id"] == "" {
+		t.Fatalf("legacy enroll = %d %v", status, out)
+	}
+	status, body = apiDo(t, api.URL, http.MethodGet, "/v1/admin/backends", "root", nil)
+	if status != http.StatusOK {
+		t.Fatalf("backends status = %d body = %s", status, body)
+	}
+	var resp struct {
+		Backends []AdminBackendDetail `json:"backends"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatal(err)
+	}
+	foundMigration := false
+	for _, b := range resp.Backends {
+		if b.Kind == model.BackendAgent && b.Migration != nil {
+			foundMigration = true
+			spec := parseComposeSpec(t, b.Migration.Compose)
+			if !spec.Volumes["shione-agent"].External {
+				t.Fatalf("API migration compose missing external volume:\n%s", b.Migration.Compose)
+			}
+		}
+	}
+	if !foundMigration {
+		t.Fatalf("expected migration commands for legacy agent in %+v", resp.Backends)
 	}
 }

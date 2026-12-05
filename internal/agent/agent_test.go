@@ -260,3 +260,213 @@ func TestApplyConfigPersistsAndValidatesCustomProbes(t *testing.T) {
 		t.Fatalf("executor custom probes = %+v", gotProbes)
 	}
 }
+
+func TestRunRejectedCodeAvoidsRestartStormAndAcceptsFreshCode(t *testing.T) {
+	const (
+		badCode   = "shn_usedcode0123456789abcdef0123456789"
+		freshCode = "shn_freshcode9876543210fedcba987654321"
+	)
+	var mu sync.Mutex
+	enrollHits := 0
+	connectHits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/agent/enroll":
+			mu.Lock()
+			enrollHits++
+			mu.Unlock()
+			if r.Header.Get("Authorization") != "Enrollment "+freshCode {
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"code":  "enrollment_used",
+					"error": "enrollment code has already been used",
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"backend_id": "agent-0000beef",
+				"credential": "fresh-cred-0123456789abcdef",
+			})
+		case "/v1/agent/connect":
+			mu.Lock()
+			connectHits++
+			mu.Unlock()
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	var log bytes.Buffer
+
+	// First attempt with a refused code hits control once, records only its hash, and returns RejectedError.
+	err := Run(context.Background(), Options{
+		DataDir: dir, Server: server.URL, Code: badCode, Log: &log, WorkerHandler: noHandler,
+	})
+	var rejected *RejectedError
+	if !errors.As(err, &rejected) || rejected.Code != "enrollment_used" {
+		t.Fatalf("first Run = %v, want enrollment_used RejectedError", err)
+	}
+	st, ok, err := LoadState(dir)
+	if err != nil || !ok || st.Enrolled() || st.RejectedCodeHash != hashEnrollmentCode(badCode) || st.Revoked == "" {
+		t.Fatalf("state after rejection = %+v ok=%v err=%v", st, ok, err)
+	}
+	rawState, _ := os.ReadFile(filepath.Join(dir, StateFile))
+	if strings.Contains(string(rawState), badCode) || strings.Contains(log.String(), badCode) {
+		t.Fatalf("plain enrollment code leaked into state or log")
+	}
+
+	// Simulated container restart with the same stale code idles cleanly with zero extra enrollment calls.
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	log.Reset()
+	if err := Run(ctx, Options{
+		DataDir: dir, Server: server.URL, Code: badCode, Log: &log, WorkerHandler: noHandler,
+	}); err != nil {
+		t.Fatalf("restart with rejected code = %v, want nil on ctx cancel", err)
+	}
+	mu.Lock()
+	hitsAfterRestart := enrollHits
+	mu.Unlock()
+	if hitsAfterRestart != 1 {
+		t.Fatalf("enrollHits after stale restart = %d, want 1", hitsAfterRestart)
+	}
+	if !strings.Contains(log.String(), "Idle until stopped") || strings.Contains(log.String(), badCode) {
+		t.Fatalf("stale restart log = %q", log.String())
+	}
+
+	// Providing a fresh code immediately enrolls, clears RejectedCodeHash, and starts connecting.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel2()
+	if err := Run(ctx2, Options{
+		DataDir: dir, Server: server.URL, Code: freshCode, Log: &log, WorkerHandler: noHandler,
+		MinBackoff: 50 * time.Millisecond, MaxBackoff: 50 * time.Millisecond,
+	}); err != nil {
+		t.Fatalf("Run with fresh code = %v", err)
+	}
+	mu.Lock()
+	gotEnroll, gotConnect := enrollHits, connectHits
+	mu.Unlock()
+	if gotEnroll != 2 || gotConnect < 1 {
+		t.Fatalf("after fresh code: enrollHits=%d connectHits=%d", gotEnroll, gotConnect)
+	}
+	st, _, err = LoadState(dir)
+	if err != nil || !st.Enrolled() || st.BackendID != "agent-0000beef" || st.RejectedCodeHash != "" || st.Revoked != "" {
+		t.Fatalf("state after fresh enroll = %+v err=%v", st, err)
+	}
+}
+
+func TestRunRevokedBackendRecordsStaleComposeCodeAndAvoidsStorm(t *testing.T) {
+	const (
+		staleCode = "shn_stalecode0123456789abcdef012345678"
+		freshCode = "shn_newcode0123456789abcdef0123456789a"
+	)
+	var mu sync.Mutex
+	enrollHits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/agent/connect":
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": "credential_revoked", "error": "agent credential is not valid"})
+		case "/v1/agent/enroll":
+			mu.Lock()
+			enrollHits++
+			mu.Unlock()
+			if r.Header.Get("Authorization") != "Enrollment "+freshCode {
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]string{"code": "enrollment_used", "error": "already used"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"backend_id": "agent-00009999", "credential": "new-cred-0123456789"})
+		}
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	if err := SaveState(dir, State{Server: server.URL, BackendID: "agent-00000009", Credential: "old-cred-0123456789"}); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	// Compose keeps SHIONE_AGENT_CODE in env after first enrollment; when revoked, its hash is recorded.
+	err := Run(context.Background(), Options{
+		DataDir: dir, Server: server.URL, Code: staleCode, Log: &log, WorkerHandler: noHandler, MinBackoff: 10 * time.Millisecond,
+	})
+	if !errors.Is(err, ErrRevoked) {
+		t.Fatalf("revoked Run = %v, want ErrRevoked", err)
+	}
+	st, _, _ := LoadState(dir)
+	if st.Credential != "" || st.RejectedCodeHash != hashEnrollmentCode(staleCode) {
+		t.Fatalf("state after revocation = %+v", st)
+	}
+
+	// Container restart with the same stale SHIONE_AGENT_CODE makes zero calls to /v1/agent/enroll.
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	if err := Run(ctx, Options{
+		DataDir: dir, Server: server.URL, Code: staleCode, Log: &log, WorkerHandler: noHandler,
+	}); err != nil {
+		t.Fatalf("restart after revocation = %v", err)
+	}
+	mu.Lock()
+	gotHits := enrollHits
+	mu.Unlock()
+	if gotHits != 0 {
+		t.Fatalf("enrollHits after revocation restart = %d, want 0", gotHits)
+	}
+
+	// Replacing SHIONE_AGENT_CODE with a fresh code immediately triggers enrollment.
+	err = Run(context.Background(), Options{
+		DataDir: dir, Server: server.URL, Code: freshCode, Log: &log, WorkerHandler: noHandler, MinBackoff: 10 * time.Millisecond,
+	})
+	if !errors.Is(err, ErrRevoked) {
+		// Re-enrollment succeeded and then connect returned credential_revoked on this test server.
+		t.Fatalf("Run with fresh code = %v, want ErrRevoked after enroll+connect", err)
+	}
+	mu.Lock()
+	gotHits = enrollHits
+	mu.Unlock()
+	if gotHits != 1 {
+		t.Fatalf("enrollHits after fresh code = %d, want 1", gotHits)
+	}
+	st, _, _ = LoadState(dir)
+	if st.BackendID != "agent-00009999" {
+		t.Fatalf("state after re-enroll = %+v", st)
+	}
+}
+
+func TestEnrollTransientErrorDoesNotPoisonCode(t *testing.T) {
+	const code = "shn_transient0123456789abcdef012345678"
+	attempts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts == 1 {
+			http.Error(w, "starting up", http.StatusServiceUnavailable)
+			return
+		}
+		if attempts == 2 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": "rate_limited", "error": "try again later"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"backend_id": "agent-00001111", "credential": "cred-0123456789"})
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	for i := 0; i < 2; i++ {
+		_, err := Enroll(context.Background(), Options{DataDir: dir, Server: server.URL, Code: code, Log: &bytes.Buffer{}})
+		var rejected *RejectedError
+		if err == nil || errors.As(err, &rejected) {
+			t.Fatalf("attempt %d err = %v, want transient non-RejectedError", i+1, err)
+		}
+		if st, _, _ := LoadState(dir); st.RejectedCodeHash != "" {
+			t.Fatalf("transient error poisoned RejectedCodeHash: %+v", st)
+		}
+	}
+	st, err := Enroll(context.Background(), Options{DataDir: dir, Server: server.URL, Code: code, Log: &bytes.Buffer{}})
+	if err != nil || !st.Enrolled() || st.BackendID != "agent-00001111" {
+		t.Fatalf("enrollment after transient errors = %+v err=%v", st, err)
+	}
+}

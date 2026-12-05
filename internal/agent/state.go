@@ -6,11 +6,15 @@
 package agent
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/engine"
@@ -29,14 +33,32 @@ type State struct {
 	Targets            []engine.Target     `json:"targets,omitempty"`
 	CustomProbes       []model.CustomProbe `json:"custom_probes,omitempty"`
 	MaxConcurrentNodes int                 `json:"max_concurrent_nodes,omitempty"`
-	// Revoked records why the credential was cleared, so a later start can
-	// explain why it stays idle.
+	// Revoked records why the credential was cleared or the last enrollment
+	// code was refused, so a later start can explain why it stays idle.
 	Revoked string `json:"revoked,omitempty"`
+	// RejectedCodeHash stores the SHA-256 hex digest of an enrollment code
+	// that was refused or belonged to a revoked backend, preventing container
+	// restart policies from storming the control service with a stale code.
+	RejectedCodeHash string `json:"rejected_code_hash,omitempty"`
 }
 
 // Enrolled reports whether the state holds a usable identity.
 func (s State) Enrolled() bool {
 	return s.Server != "" && s.BackendID != "" && s.Credential != ""
+}
+
+func hashEnrollmentCode(code string) string {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(code))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s State) isRejectedCode(code string) bool {
+	h := hashEnrollmentCode(code)
+	return h != "" && s.RejectedCodeHash != "" && subtle.ConstantTimeCompare([]byte(s.RejectedCodeHash), []byte(h)) == 1
 }
 
 // LoadState reads agent.json. A missing file returns an empty state and false.

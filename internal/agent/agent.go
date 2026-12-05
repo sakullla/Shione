@@ -150,6 +150,14 @@ func Enroll(ctx context.Context, opts Options) (State, error) {
 	return enroll(ctx, &opts, st)
 }
 
+func isPermanentEnrollmentRejection(status int, code string) bool {
+	switch code {
+	case "enrollment_unknown", "enrollment_used", "enrollment_expired", "enrollment_revoked":
+		return true
+	}
+	return status == http.StatusUnauthorized || status == http.StatusConflict || status == http.StatusGone
+}
+
 func enroll(ctx context.Context, opts *Options, st State) (State, error) {
 	server, err := NormalizeServer(opts.Server)
 	if err != nil {
@@ -185,7 +193,22 @@ func enroll(ctx context.Context, opts *Options, st State) (State, error) {
 			Code  string `json:"code"`
 		}
 		_ = json.Unmarshal(raw, &payload)
-		return State{}, &RejectedError{Status: resp.StatusCode, Code: payload.Code, Message: importer.Redact(payload.Error)}
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			msg := importer.Redact(payload.Error)
+			if msg == "" {
+				msg = http.StatusText(resp.StatusCode)
+			}
+			return State{}, fmt.Errorf("control service temporarily refused enrollment (%d): %s", resp.StatusCode, msg)
+		}
+		rejected := &RejectedError{Status: resp.StatusCode, Code: payload.Code, Message: importer.Redact(payload.Error)}
+		if isPermanentEnrollmentRejection(resp.StatusCode, payload.Code) {
+			st.RejectedCodeHash = hashEnrollmentCode(opts.Code)
+			st.Revoked = rejected.Error()
+			if saveErr := SaveState(opts.DataDir, st); saveErr != nil {
+				opts.logf("cannot persist rejected enrollment code hash: %v", saveErr)
+			}
+		}
+		return State{}, rejected
 	}
 	var result struct {
 		BackendID  string `json:"backend_id"`
@@ -237,7 +260,16 @@ func Run(ctx context.Context, opts Options) error {
 			if st.Revoked != "" {
 				reason = st.Revoked
 			}
-			opts.logf("%s; run the join command with --server and --code from the control service to enroll. Idle until stopped.", reason)
+			opts.logf("%s; set SHIONE_AGENT_SERVER and a fresh SHIONE_AGENT_CODE (or run the join command from the control service) to enroll. Idle until stopped.", reason)
+			<-ctx.Done()
+			return nil
+		}
+		if st.isRejectedCode(opts.Code) {
+			reason := "the configured enrollment code was already rejected or revoked"
+			if st.Revoked != "" {
+				reason = st.Revoked
+			}
+			opts.logf("%s; generate a new enrollment code in the control service and update SHIONE_AGENT_CODE to enroll. Idle until stopped.", reason)
 			<-ctx.Done()
 			return nil
 		}
@@ -329,6 +361,9 @@ func (r *runner) loop(ctx context.Context) error {
 			r.mu.Lock()
 			r.state.Credential = ""
 			r.state.Revoked = "the control service revoked backend " + r.state.BackendID + " (it was deleted)"
+			if h := hashEnrollmentCode(r.opts.Code); h != "" {
+				r.state.RejectedCodeHash = h
+			}
 			saveErr := SaveState(r.opts.DataDir, r.state)
 			r.mu.Unlock()
 			if saveErr != nil {

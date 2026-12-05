@@ -1,0 +1,20 @@
+services:
+  shione-agent:
+    image: ghcr.io/sakullla/shione-agent:${SHIONE_AGENT_TAG:-latest}
+    init: true
+    restart: unless-stopped
+    environment:
+      # Control service URL and one-time enrollment code for first start.
+      # Once enrolled, credentials are persisted in the shione-agent volume;
+      # restarts and upgrades (docker compose pull && docker compose up -d)
+      # reuse the stored credential and ignore SHIONE_AGENT_CODE.
+      SHIONE_AGENT_SERVER: "${SHIONE_AGENT_SERVER:-}"
+      SHIONE_AGENT_CODE: "${SHIONE_AGENT_CODE:-}"
+      SHIONE_DATA_DIR: "/var/lib/shione"
+      # Optional: time zone of agent logs (default: UTC; zone data is built in)
+      TZ: "${TZ:-UTC}"
+    volumes:
+      - shione-agent:/var/lib/shione
+
+volumes:
+  shione-agent:
