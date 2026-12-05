@@ -18,9 +18,10 @@ function signedLaunch(start) {
   return fields.toString();
 }
 async function openNav(page, name) {
-  const destination = page.getByRole("link", { name, exact: true });
+  const nav = page.locator("#nav");
+  const destination = nav.getByRole("link", { name, exact: true });
   if (!(await destination.isVisible()))
-    await page.getByRole("button", { name: "更多" }).click();
+    await nav.getByRole("button", { name: "更多" }).click();
   await destination.click();
 }
 async function verifyProxyAndDiscard(page, rule) {
@@ -707,7 +708,7 @@ async function verifyKeyboardPath(browser) {
   await page.getByRole("heading", { name: "检测工作台" }).waitFor();
   await page.locator("#content[aria-busy=false]").waitFor();
 
-  await tabTo(page, page.getByRole("link", { name: "新建测试", exact: true }));
+  await tabTo(page, page.locator("#nav").getByRole("link", { name: "新建测试", exact: true }));
   await page.keyboard.press("Enter");
   await page.getByRole("heading", { name: "新建测试" }).waitFor();
   await page.locator("#content[aria-busy=false]").waitFor();
@@ -721,7 +722,7 @@ async function verifyKeyboardPath(browser) {
   assert(report, "the started test opened its report");
 
   // The navigation precedes the page content: go back to it.
-  await tabTo(page, page.getByRole("link", { name: "任务历史", exact: true }), { back: true });
+  await tabTo(page, page.locator("#nav").getByRole("link", { name: "任务历史", exact: true }), { back: true });
   await page.keyboard.press("Enter");
   await page.getByRole("heading", { name: "任务历史" }).waitFor();
   const row = page.locator(`#content .task-row[href$="report=${report}"]`);
@@ -925,6 +926,7 @@ async function verifyAdminTabNavigation(page) {
   const hash = () => new URL(page.url()).hash;
   await openNav(page, "管理");
   await page.waitForFunction(() => location.hash === "#admin");
+  await selected(/检测目标/).waitFor();
   const first = (await page.getByRole("tab", { selected: true }).textContent()).trim();
   await page.getByRole("tab", { name: /测速参数/ }).click();
   await selected(/测速参数/).waitFor();
@@ -1660,7 +1662,7 @@ async function verifyQuotaEditing(page) {
     await page.getByRole("tab", { name: /账号与群组/ }).click();
     await page.getByRole("heading", { name: "群资源分配" }).waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.getByRole("link", { name: "工作台", exact: true }).click();
+    await page.locator("#nav").getByRole("link", { name: "工作台", exact: true }).click();
     await page.getByRole("heading", { name: "检测工作台" }).waitFor();
     // After the first tests: counters and recent tasks replace the guide.
     await page.locator("#content .stats .stat").first().waitFor();

@@ -62,6 +62,37 @@ async function checkEndClear(page, name) {
   });
   if (gap !== null && gap < 0) layoutIssues.push(name + " · last block hidden behind the bottom navigation by " + -gap + "px");
 }
+// checkHorizontalOverflow flags document-level horizontal overflow as well as
+// launch/content containers extending past their parent or the viewport edge.
+async function checkHorizontalOverflow(page, name) {
+  const found = await page.evaluate(() => {
+    const out = [];
+    const doc = document.documentElement;
+    const vw = doc.clientWidth;
+    if (doc.scrollWidth > vw + 1) {
+      out.push(`horizontal overflow: scrollWidth=${doc.scrollWidth} > clientWidth=${vw}`);
+    }
+    for (const bar of document.querySelectorAll(".launch-action-bar")) {
+      if (!bar.getClientRects().length || bar.closest("[hidden], .sk-card, .modal-backdrop")) continue;
+      const barBox = bar.getBoundingClientRect();
+      if (barBox.right > vw + 1) {
+        out.push(`launch-action-bar overflows viewport by ${Math.round(barBox.right - vw)}px`);
+      }
+      const chips = bar.querySelector(".launch-summary-chips");
+      if (chips && chips.getClientRects().length) {
+        const chipsBox = chips.getBoundingClientRect();
+        if (chipsBox.right > barBox.right + 1) {
+          out.push(`launch-summary-chips overflows launch-action-bar by ${Math.round(chipsBox.right - barBox.right)}px`);
+        }
+        if (chipsBox.right > vw + 1) {
+          out.push(`launch-summary-chips overflows viewport by ${Math.round(chipsBox.right - vw)}px`);
+        }
+      }
+    }
+    return out;
+  });
+  for (const issue of found) layoutIssues.push(name + " · " + issue);
+}
 
 // Full-page shots grow the viewport to the document height so fixed chrome
 // (sidebar, bottom navigation) renders where a user would see it.
@@ -69,6 +100,7 @@ async function shot(page, name, full = true) {
   await page.waitForTimeout(350);
   const size = page.viewportSize();
   await checkText(page, name);
+  await checkHorizontalOverflow(page, name);
   if (full && size.width <= 720) await checkEndClear(page, name);
   if (full) {
     await page.evaluate(() => window.scrollTo(0, 0));
