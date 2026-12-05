@@ -18,21 +18,34 @@ var slaveMatrices = map[string]string{
 	engine.ItemTCPPing: MatrixRTTPing, engine.ItemHTTP: MatrixHTTPPing,
 }
 
-func (c *SlaveClient) Supports(id string) bool {
+// SlaveOptionSupports reports whether a MiaoSpeed slave configured with opt
+// can execute the given Shione engine item ID.
+func SlaveOptionSupports(opt Configs, id string) bool {
 	switch id {
 	case engine.ItemDownload:
-		return c.config.Option.DownloadURL != ""
+		return opt.DownloadURL != ""
 	case engine.ItemUpload:
-		return c.config.Option.ApiVersion >= 3 && c.config.Option.UploadURL != ""
+		return opt.ApiVersion >= 3 && opt.UploadURL != ""
 	case engine.ItemTCPPing, engine.ItemHTTP:
-		return c.config.Option.PingAddress != ""
+		return opt.PingAddress != ""
 	}
 	return false
 }
 
-// Probe signs a normal request with no test matrices. The fixture is parsed
-// by the backend, but no outbound measurement is requested.
+func (c *SlaveClient) Supports(id string) bool {
+	return SlaveOptionSupports(c.config.Option, id)
+}
+
+// Probe signs a normal request with no test matrices for forward slaves, or
+// checks whether an authenticated msr-v1 session is connected for reverse
+// slaves. No outbound measurement through any node is requested.
 func (c *SlaveClient) Probe(ctx context.Context) error {
+	if c.config.Reverse {
+		if !c.ReverseConnected() {
+			return rejected("no connected reverse slave session")
+		}
+		return nil
+	}
 	n := Node{"shione-check", "name: shione-check\ntype: socks5\nserver: 127.0.0.1\nport: 1\n"}
 	r := c.request(newTaskID(), []Node{n}, []MatrixEntry{})
 	res, err := c.exchange(ctx, r)

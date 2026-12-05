@@ -28,12 +28,16 @@ func (c *SlaveClient) reverseExchange(ctx context.Context, r Request) (*TaskResu
 	defer cancel()
 	select {
 	case c.reverseJobs <- j:
+	case <-c.clientCtx.Done():
+		return nil, rejected("slave client closed")
 	case <-wait.Done():
 		return nil, rejected("no connected reverse slave session")
 	}
 	select {
 	case v := <-j.done:
 		return v.result, v.err
+	case <-c.clientCtx.Done():
+		return nil, rejected("slave client closed")
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -42,7 +46,14 @@ func (c *SlaveClient) reverseExchange(ctx context.Context, r Request) (*TaskResu
 // ReverseHandler accepts authenticated msr-v1 sessions. One session serves
 // one task; miaospeed replenishes its connection pool after disconnection.
 func (c *SlaveClient) ReverseHandler(lifetime context.Context) http.Handler {
+	if lifetime == nil {
+		lifetime = context.Background()
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if c.clientCtx.Err() != nil {
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Path != c.config.Path {
 			http.NotFound(w, r)
 			return
@@ -56,6 +67,8 @@ func (c *SlaveClient) ReverseHandler(lifetime context.Context) http.Handler {
 		defer cancel()
 		cleanup := context.AfterFunc(r.Context(), cancel)
 		defer cleanup()
+		stopOnClose := context.AfterFunc(c.clientCtx, cancel)
+		defer stopOnClose()
 		conn.SetReadLimit(8192)
 		auth, end := context.WithTimeout(ctx, 5*time.Second)
 		defer end()
@@ -93,6 +106,14 @@ func (c *SlaveClient) ReverseHandler(lifetime context.Context) http.Handler {
 			return
 		}
 		end()
+		if c.reverseActive.Add(1) == 1 {
+			c.notifyReverseState(true)
+		}
+		defer func() {
+			if c.reverseActive.Add(-1) == 0 {
+				c.notifyReverseState(false)
+			}
+		}()
 		conn.SetReadLimit(maxMessageBytes)
 		frames := make(chan Response)
 		go func() {

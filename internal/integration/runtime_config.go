@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/tideecho/tideecho/internal/control"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/importer"
+	"github.com/tideecho/tideecho/internal/model"
 	"github.com/tideecho/tideecho/internal/telegram"
 	"github.com/tideecho/tideecho/internal/worker"
 )
@@ -33,6 +35,12 @@ func (a *App) applyStoredSettings(ctx context.Context) error {
 	// 2. Remote backend tokens
 	if tokens, err := a.ctrl.LoadStoredRemoteTokens(ctx); err == nil && len(tokens) > 0 {
 		a.ApplyRemoteTokens(tokens)
+	}
+	// 2b. Web-managed Koipy (MiaoSpeed) slaves
+	if slaves, err := a.ctrl.LoadStoredKoipySlaves(ctx); err == nil && len(slaves) > 0 {
+		if err := a.ApplyKoipySlaves(slaves); err != nil {
+			return err
+		}
 	}
 	// 3. Telegram override (or YAML baseline)
 	tgCfg := a.DefaultTelegram()
@@ -124,6 +132,164 @@ func (a *App) remoteToken(id string) string {
 	a.rtMu.Lock()
 	defer a.rtMu.Unlock()
 	return a.remoteTokens[id]
+}
+
+// slaveExecutor delegates execution and probing to a live compat.SlaveClient
+// without exposing Close() to Controller's executor cache, since App owns
+// SlaveClient lifecycle across hot reloads and shutdown.
+type slaveExecutor struct {
+	client *compat.SlaveClient
+}
+
+func (e slaveExecutor) Run(ctx context.Context, req worker.ExecRequest) (worker.ExecResult, error) {
+	return e.client.Run(ctx, req)
+}
+
+func (e slaveExecutor) Status(ctx context.Context, taskID, backendID string, attempt int) (worker.ExecStatus, error) {
+	return e.client.Status(ctx, taskID, backendID, attempt)
+}
+
+func (e slaveExecutor) Probe(ctx context.Context) error {
+	return e.client.Probe(ctx)
+}
+
+// ApplyKoipySlaves hot-reloads Web-managed Koipy (MiaoSpeed) slave clients
+// without restarting the process, preserving static koipy_config slaves and
+// keeping unchanged live reverse sessions connected.
+func (a *App) ApplyKoipySlaves(slaves map[string]control.KoipySlaveRecord) error {
+	invoker, _, _ := strings.Cut(a.activeTelegramToken(), ":")
+
+	a.rtMu.Lock()
+	prevWeb := make(map[string]*compat.SlaveClient, len(a.webSlaves))
+	for k, v := range a.webSlaves {
+		prevWeb[k] = v
+	}
+	prevRecs := make(map[string]control.KoipySlaveRecord, len(a.webSlaveRecs))
+	for k, v := range a.webSlaveRecs {
+		prevRecs[k] = v
+	}
+	staticIDs := make(map[string]bool, len(a.staticSlaves))
+	for k := range a.staticSlaves {
+		staticIDs[k] = true
+	}
+	a.rtMu.Unlock()
+
+	newWeb := make(map[string]*compat.SlaveClient, len(slaves))
+	newRecs := make(map[string]control.KoipySlaveRecord, len(slaves))
+	created := make([]*compat.SlaveClient, 0)
+	reused := make(map[*compat.SlaveClient]bool)
+
+	for id, rec := range slaves {
+		if staticIDs[id] {
+			continue
+		}
+		rec.ID = id
+		if rec.Source == "" {
+			rec.Source = control.KoipySourceWeb
+		}
+		if oldRec, ok := prevRecs[id]; ok && reflect.DeepEqual(oldRec, rec) && prevWeb[id] != nil {
+			newWeb[id] = prevWeb[id]
+			newRecs[id] = rec
+			reused[prevWeb[id]] = true
+			continue
+		}
+		client, err := compat.NewSlaveClient(rec.ToCompatSlave(), invoker)
+		if err != nil {
+			for _, c := range created {
+				_ = c.Close()
+			}
+			return fmt.Errorf("initialize koipy slave %q: %w", id, err)
+		}
+		if rec.Mode == control.KoipyModeReverse {
+			slaveID := id
+			client.SetReverseStateHook(func(connected bool) {
+				a.onKoipyReverseState(slaveID, connected)
+			})
+		}
+		newWeb[id] = client
+		newRecs[id] = rec
+		created = append(created, client)
+	}
+
+	var toClose []*compat.SlaveClient
+	a.rtMu.Lock()
+	for _, oldClient := range a.webSlaves {
+		if oldClient != nil && !reused[oldClient] {
+			toClose = append(toClose, oldClient)
+		}
+	}
+	a.webSlaves = newWeb
+	a.webSlaveRecs = newRecs
+	merged := make(map[string]*compat.SlaveClient, len(newWeb)+len(a.staticSlaves))
+	for k, v := range newWeb {
+		merged[k] = v
+	}
+	for k, v := range a.staticSlaves {
+		merged[k] = v
+	}
+	a.slaves = merged
+	a.rtMu.Unlock()
+
+	for _, oldClient := range toClose {
+		_ = oldClient.Close()
+	}
+
+	if a.ctrl != nil {
+		supports := make(map[string]func(string) bool, len(newWeb))
+		for id, client := range newWeb {
+			supports[id] = client.Supports
+		}
+		a.ctrl.SetDynamicSlaveSupports(supports)
+	}
+	return nil
+}
+
+// KoipyReverseHandler returns the live msr-v1 WebSocket handler for a
+// Web-managed reverse Koipy slave, mounted on the main control server under
+// /v1/compat/reverse/{id}.
+func (a *App) KoipyReverseHandler(id string) http.Handler {
+	a.rtMu.Lock()
+	client := a.webSlaves[id]
+	rec, ok := a.webSlaveRecs[id]
+	a.rtMu.Unlock()
+	if client == nil || !ok || rec.Mode != control.KoipyModeReverse {
+		return nil
+	}
+	return client.ReverseHandler(a.runCtx)
+}
+
+// KoipyReverseConnected reports whether a reverse Koipy slave currently has an
+// active authenticated msr-v1 session.
+func (a *App) KoipyReverseConnected(id string) bool {
+	a.rtMu.Lock()
+	client := a.slaves[id]
+	a.rtMu.Unlock()
+	if client == nil {
+		return false
+	}
+	return client.ReverseConnected()
+}
+
+// StaticKoipySlaves returns read-only metadata for slaves loaded from koipy_config.
+func (a *App) StaticKoipySlaves() map[string]control.KoipySlaveRecord {
+	a.rtMu.Lock()
+	defer a.rtMu.Unlock()
+	out := make(map[string]control.KoipySlaveRecord, len(a.staticSlaveRec))
+	for k, v := range a.staticSlaveRec {
+		out[k] = v
+	}
+	return out
+}
+
+func (a *App) onKoipyReverseState(id string, connected bool) {
+	if a.ctrl == nil {
+		return
+	}
+	state := model.BackendOffline
+	if connected {
+		state = model.BackendOnline
+	}
+	a.ctrl.SetKoipyReverseState(context.Background(), id, state)
 }
 
 // ApplyTelegram hot-starts, reloads, or stops the Telegram bot without process restart.

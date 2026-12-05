@@ -88,9 +88,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/admin/users/{id}/revoke", s.adminRevoke)
 	mux.HandleFunc("GET /v1/admin/backends", s.adminBackends)
 	mux.HandleFunc("POST /v1/admin/backends", s.adminRegisterBackend)
+	mux.HandleFunc("POST /v1/admin/backends/koipy/parse", s.adminParseKoipyYAML)
+	mux.HandleFunc("POST /v1/admin/backends/koipy", s.adminSaveKoipySlave)
+	mux.HandleFunc("PUT /v1/admin/backends/koipy/{id}", s.adminUpdateKoipySlave)
 	mux.HandleFunc("DELETE /v1/admin/backends/{id}", s.adminDeleteBackend)
 	mux.HandleFunc("POST /v1/admin/backends/{id}/probe", s.adminProbeBackend)
 	mux.HandleFunc("POST /v1/admin/backends/{id}/heartbeat", s.adminHeartbeat)
+	mux.HandleFunc("GET /v1/compat/reverse/{id}", s.koipyReverse)
+	mux.HandleFunc("GET /v1/compat/reverse/{id}/{path...}", s.koipyReverse)
 	mux.HandleFunc("GET /v1/admin/settings", s.adminSettings)
 	mux.HandleFunc("PUT /v1/admin/settings/retention", s.adminSaveRetention)
 	mux.HandleFunc("POST /v1/admin/retention/purge", s.adminPurgeRetention)
@@ -472,6 +477,68 @@ func (s *Server) adminRegisterBackend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, backendView(backend))
+}
+
+func (s *Server) adminParseKoipyYAML(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req KoipyParseRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	slaves, err := s.ctrl.ParseKoipySlavesYAML(r.Context(), actor, req.YAML)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, KoipyParseResult{Slaves: slaves})
+}
+
+func (s *Server) adminSaveKoipySlave(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req KoipySlaveSpec
+	if !decode(w, r, &req) {
+		return
+	}
+	saved, err := s.ctrl.saveKoipySlave(r.Context(), actor, req, requestOrigin(r), false)
+	identityResponse(w, saved, err)
+}
+
+func (s *Server) adminUpdateKoipySlave(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req KoipySlaveSpec
+	if !decode(w, r, &req) {
+		return
+	}
+	req.ID = r.PathValue("id")
+	saved, err := s.ctrl.saveKoipySlave(r.Context(), actor, req, requestOrigin(r), true)
+	identityResponse(w, saved, err)
+}
+
+func (s *Server) koipyReverse(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		http.NotFound(w, r)
+		return
+	}
+	h := s.ctrl.koipyReverseHandler(id)
+	if h == nil {
+		http.NotFound(w, r)
+		return
+	}
+	h.ServeHTTP(w, r)
 }
 
 func (s *Server) adminHeartbeat(w http.ResponseWriter, r *http.Request) {

@@ -214,17 +214,20 @@ type TelegramSettings struct {
 
 // CompatSettings is the persisted forward WSS MiaoSpeed compat configuration.
 type CompatSettings struct {
-	Enabled       bool   `json:"enabled"`
-	Listen        string `json:"listen"`
-	Path          string `json:"path"`
-	Token         string `json:"token,omitempty"`
-	ClearToken    bool   `json:"clear_token,omitempty"`
-	HasToken      bool   `json:"has_token,omitempty"`
-	TokenHint     string `json:"token_hint,omitempty"`
-	BuildToken    string `json:"build_token,omitempty"`
-	UploadEnabled bool   `json:"upload_enabled"`
-	BackendID     string `json:"backend_id"`
-	Version       string `json:"version"`
+	Enabled         bool   `json:"enabled"`
+	Listen          string `json:"listen"`
+	Path            string `json:"path"`
+	Token           string `json:"token,omitempty"`
+	ClearToken      bool   `json:"clear_token,omitempty"`
+	HasToken        bool   `json:"has_token,omitempty"`
+	TokenHint       string `json:"token_hint,omitempty"`
+	BuildToken      string `json:"build_token,omitempty"`
+	ClearBuildToken bool   `json:"clear_build_token,omitempty"`
+	HasBuildToken   bool   `json:"has_build_token,omitempty"`
+	BuildTokenHint  string `json:"build_token_hint,omitempty"`
+	UploadEnabled   bool   `json:"upload_enabled"`
+	BackendID       string `json:"backend_id"`
+	Version         string `json:"version"`
 }
 
 // RuntimeStatus reports live status of dynamically managed components.
@@ -242,6 +245,10 @@ type SettingsApplier interface {
 	ApplyTelegram(ctx context.Context, cfg TelegramSettings) error
 	ApplyCompat(ctx context.Context, cfg CompatSettings) error
 	ApplyRemoteTokens(tokens map[string]string)
+	ApplyKoipySlaves(slaves map[string]KoipySlaveRecord) error
+	KoipyReverseHandler(id string) http.Handler
+	KoipyReverseConnected(id string) bool
+	StaticKoipySlaves() map[string]KoipySlaveRecord
 	RuntimeStatus() RuntimeStatus
 	DefaultTelegram() TelegramSettings
 	DefaultCompat() CompatSettings
@@ -620,6 +627,10 @@ func (c *Controller) AdminSettings(ctx context.Context, actor string) (SystemSet
 	compSanitized.TokenHint = maskSecret(comp.Token)
 	compSanitized.Token = ""
 	compSanitized.ClearToken = false
+	compSanitized.HasBuildToken = strings.TrimSpace(comp.BuildToken) != ""
+	compSanitized.BuildTokenHint = maskSecret(comp.BuildToken)
+	compSanitized.BuildToken = ""
+	compSanitized.ClearBuildToken = false
 
 	var rt RuntimeStatus
 	if applier != nil {
@@ -1025,6 +1036,11 @@ func (c *Controller) SaveCompat(ctx context.Context, actor string, in CompatSett
 	} else if merged.Token == "" {
 		merged.Token = existing.Token
 	}
+	if in.ClearBuildToken {
+		merged.BuildToken = ""
+	} else if merged.BuildToken == "" {
+		merged.BuildToken = existing.BuildToken
+	}
 	if merged.Enabled {
 		if merged.Listen == "" {
 			return CompatSettings{}, requestError(CodeInvalid, "compat listen address is required when enabled")
@@ -1045,6 +1061,11 @@ func (c *Controller) SaveCompat(ctx context.Context, actor string, in CompatSett
 	sanitized.HasToken = merged.Token != ""
 	sanitized.TokenHint = maskSecret(merged.Token)
 	sanitized.Token = ""
+	sanitized.ClearToken = false
+	sanitized.HasBuildToken = merged.BuildToken != ""
+	sanitized.BuildTokenHint = maskSecret(merged.BuildToken)
+	sanitized.BuildToken = ""
+	sanitized.ClearBuildToken = false
 	return sanitized, nil
 }
 
@@ -1058,6 +1079,8 @@ type AdminBackendDetail struct {
 	Targets            []TargetSpec `json:"targets"`
 	HasToken           bool         `json:"has_token,omitempty"`
 	TokenHint          string       `json:"token_hint,omitempty"`
+	HasBuildToken      bool         `json:"has_build_token,omitempty"`
+	BuildTokenHint     string       `json:"build_token_hint,omitempty"`
 	// SpeedLimits are the backend's own duration overrides (zero: instance
 	// value). SpeedConfigurable is false for a koipy slave, whose durations
 	// come from its koipy configuration.
@@ -1066,6 +1089,8 @@ type AdminBackendDetail struct {
 	// Migration is set for an agent run by the main program: the commands
 	// that move it to the lightweight agent without a new enrollment code.
 	Migration *AgentCommands `json:"migration,omitempty"`
+	// Koipy carries sanitized MiaoSpeed slave settings for BackendMiaoSpeed rows.
+	Koipy *KoipySlaveView `json:"koipy,omitempty"`
 }
 
 // AdminBackends returns full backend definitions for the admin UI.
@@ -1084,12 +1109,47 @@ func (c *Controller) adminBackends(ctx context.Context, actor, server string) ([
 		return nil, err
 	}
 	tokens, _ := c.LoadStoredRemoteTokens(ctx)
+	webKoipy, _ := c.LoadStoredKoipySlaves(ctx)
+	staticKoipy := c.staticKoipySlaves()
+	c.settingsMu.RLock()
+	applier := c.applier
+	c.settingsMu.RUnlock()
 	out := make([]AdminBackendDetail, 0, len(list))
 	for _, b := range list {
-		if b.Kind == model.BackendMiaoSpeed && c.cfg.SlaveSupports[b.ID] == nil {
+		if b.Kind == model.BackendMiaoSpeed && c.slaveSupportsFor(b.ID) == nil {
 			continue
 		}
 		tok := tokens[b.ID]
+		hasToken := tok != ""
+		tokenHint := maskSecret(tok)
+		hasBuildToken := false
+		buildTokenHint := ""
+		var koipyView *KoipySlaveView
+		if b.Kind == model.BackendMiaoSpeed {
+			if rec, ok := webKoipy[b.ID]; ok {
+				connected := false
+				if applier != nil && rec.Mode == KoipyModeReverse {
+					connected = applier.KoipyReverseConnected(b.ID)
+				}
+				v := rec.View(server, connected)
+				koipyView = &v
+				hasToken = v.HasToken
+				tokenHint = v.TokenHint
+				hasBuildToken = v.HasBuildToken
+				buildTokenHint = v.BuildTokenHint
+			} else if rec, ok := staticKoipy[b.ID]; ok {
+				connected := false
+				if applier != nil && rec.Mode == KoipyModeReverse {
+					connected = applier.KoipyReverseConnected(b.ID)
+				}
+				v := rec.View(server, connected)
+				koipyView = &v
+				hasToken = v.HasToken
+				tokenHint = v.TokenHint
+				hasBuildToken = v.HasBuildToken
+				buildTokenHint = v.BuildTokenHint
+			}
+		}
 		var migration *AgentCommands
 		if legacyAgent(b) {
 			cmds := AgentMigrationCommands(server, buildinfo.Version)
@@ -1102,10 +1162,13 @@ func (c *Controller) adminBackends(ctx context.Context, actor, server string) ([
 			BaseURL:            b.BaseURL,
 			MaxConcurrentNodes: max(1, b.MaxConcurrentNodes),
 			Targets:            fromEngineTargets(b.Targets),
-			HasToken:           tok != "",
-			TokenHint:          maskSecret(tok),
+			HasToken:           hasToken,
+			TokenHint:          tokenHint,
+			HasBuildToken:      hasBuildToken,
+			BuildTokenHint:     buildTokenHint,
 			SpeedLimits:        b.SpeedLimits,
 			SpeedConfigurable:  speedConfigurable(b.Kind),
+			Koipy:              koipyView,
 		})
 	}
 	return out, nil
@@ -1120,6 +1183,9 @@ func (c *Controller) DeleteBackend(ctx context.Context, actor, id string) error 
 	if id == "" {
 		return requestError(CodeInvalid, "backend id is required")
 	}
+	if c.isStaticKoipySlave(id) {
+		return requestError(CodeConflict, "koipy backend %q is configured via koipy_config and cannot be deleted via Web", id)
+	}
 	if _, err := c.store.loadBackend(id); err != nil {
 		return err
 	}
@@ -1132,16 +1198,27 @@ func (c *Controller) DeleteBackend(ctx context.Context, actor, id string) error 
 	}
 	c.agents.disconnect(id)
 	c.retireExecutor(id)
+	c.settingsMu.RLock()
+	applier := c.applier
+	c.settingsMu.RUnlock()
 	tokens, err := c.LoadStoredRemoteTokens(ctx)
 	if err == nil {
 		if _, exists := tokens[id]; exists {
 			delete(tokens, id)
 			_ = c.saveSettingJSON(ctx, "", "remote_tokens", "", tokens)
-			c.settingsMu.RLock()
-			applier := c.applier
-			c.settingsMu.RUnlock()
 			if applier != nil {
 				applier.ApplyRemoteTokens(tokens)
+			}
+		}
+	}
+	slaves, err := c.LoadStoredKoipySlaves(ctx)
+	if err == nil {
+		if _, exists := slaves[id]; exists {
+			delete(slaves, id)
+			_ = c.saveKoipySlavesSetting(ctx, "", "", slaves)
+			c.setDynamicSlaveSupportsFromRecords(slaves)
+			if applier != nil {
+				_ = applier.ApplyKoipySlaves(slaves)
 			}
 		}
 	}
@@ -1205,6 +1282,8 @@ func (c *Controller) ProbeBackend(ctx context.Context, actor, id string) (Backen
 	var caps worker.Capabilities
 	if m, ok := exec.(worker.ManagedExecutor); ok {
 		caps, err = m.Capabilities(probeCtx)
+	} else if p, ok := exec.(interface{ Probe(context.Context) error }); ok {
+		err = p.Probe(probeCtx)
 	} else {
 		_, err = exec.Status(probeCtx, "_probe", b.ID, 1)
 	}

@@ -40,8 +40,12 @@ type App struct {
 	compatPath    string
 	compatErr     string
 
-	remoteTokens map[string]string
-	slaves       map[string]*compat.SlaveClient
+	remoteTokens   map[string]string
+	staticSlaves   map[string]*compat.SlaveClient
+	staticSlaveRec map[string]control.KoipySlaveRecord
+	webSlaves      map[string]*compat.SlaveClient
+	webSlaveRecs   map[string]control.KoipySlaveRecord
+	slaves         map[string]*compat.SlaveClient
 
 	servers []*managedServer
 
@@ -100,6 +104,10 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 }
 
 func (a *App) startControl(ctx context.Context, registerLocal bool) error {
+	a.staticSlaves = make(map[string]*compat.SlaveClient)
+	a.staticSlaveRec = make(map[string]control.KoipySlaveRecord)
+	a.webSlaves = make(map[string]*compat.SlaveClient)
+	a.webSlaveRecs = make(map[string]control.KoipySlaveRecord)
 	a.slaves = make(map[string]*compat.SlaveClient)
 	slaveItems := make(map[string]func(string) bool)
 	invoker, _, _ := strings.Cut(a.cfg.Telegram.Token, ":")
@@ -109,9 +117,15 @@ func (a *App) startControl(ctx context.Context, registerLocal bool) error {
 		if err != nil {
 			return fmt.Errorf("initialize imported slave %s: %w", id, err)
 		}
+		a.staticSlaves[id] = client
+		a.staticSlaveRec[id] = control.KoipySlaveRecordFromCompat(id, s, control.KoipySourceConfig)
 		a.slaves[id] = client
 		slaveItems[id] = client.Supports
 		if s.Reverse {
+			slaveID := id
+			client.SetReverseStateHook(func(connected bool) {
+				a.onKoipyReverseState(slaveID, connected)
+			})
 			var tlsSettings TLS
 			if s.ReverseTLS {
 				tlsSettings = TLS{CertFile: s.ReverseCert, KeyFile: s.ReverseKey}
@@ -384,11 +398,13 @@ func (a *App) registerBackend(ctx context.Context, actor string, backend Backend
 func (a *App) executorFor(backend control.Backend) (worker.Executor, error) {
 	switch backend.Kind {
 	case model.BackendMiaoSpeed:
+		a.rtMu.Lock()
 		client := a.slaves[backend.ID]
+		a.rtMu.Unlock()
 		if client == nil {
-			return nil, fmt.Errorf("slave %q missing from koipy_config", backend.ID)
+			return nil, fmt.Errorf("slave %q is not configured", backend.ID)
 		}
-		return client, nil
+		return slaveExecutor{client: client}, nil
 	case model.BackendLocal:
 		var customProbes []model.CustomProbe
 		if a.ctrl != nil {
@@ -520,7 +536,16 @@ func (a *App) Close() error {
 		a.rtMu.Lock()
 		bot := a.bot
 		botCancel := a.botCancel
+		slaves := make([]*compat.SlaveClient, 0, len(a.slaves))
+		for _, sc := range a.slaves {
+			if sc != nil {
+				slaves = append(slaves, sc)
+			}
+		}
 		a.rtMu.Unlock()
+		for _, sc := range slaves {
+			_ = sc.Close()
+		}
 		if botCancel != nil {
 			botCancel()
 		}

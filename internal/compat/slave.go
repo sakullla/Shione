@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -46,23 +47,70 @@ type Slave struct {
 }
 
 func ReadSlaves(path string) ([]Slave, error) {
-	var doc struct {
-		SlaveConfig struct {
-			Slaves []Slave `yaml:"slaves"`
-		} `yaml:"slaveConfig"`
-	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	return ParseSlavesYAML(data, filepath.Dir(path))
+}
+
+// ParseSlavesYAML parses MiaoSpeed slaves from a koipy YAML document in memory.
+// It accepts:
+//   - full koipy config with slaveConfig.slaves
+//   - a top-level slaves list
+//   - a bare YAML sequence of slave objects
+//   - a single slave YAML mapping
+//
+// When baseDir is non-empty (file-based koipy_config loading), hidden entries
+// are skipped, reverse slaves require reverseListen (and reverse TLS cert/key
+// when reverseTLS is set), and relative certificate paths are resolved against
+// baseDir. When baseDir is empty (in-memory/Web YAML snippet parsing), reverse
+// slaves may omit reverseListen because they share the control server port.
+func ParseSlavesYAML(data []byte, baseDir string) ([]Slave, error) {
+	if strings.TrimSpace(string(data)) == "" {
+		return nil, errors.New("empty koipy YAML")
+	}
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
 		return nil, errors.New("invalid koipy YAML or slave options")
 	}
+	node := &root
+	if node.Kind == yaml.DocumentNode {
+		if len(node.Content) == 0 {
+			return nil, errors.New("empty koipy YAML")
+		}
+		node = node.Content[0]
+	}
+
+	rawSlaves, isSingle, err := extractSlaveNodes(node)
+	if err != nil {
+		return nil, err
+	}
+
 	var out []Slave
 	seen := map[string]bool{}
-	for i, s := range doc.SlaveConfig.Slaves {
-		if s.Hidden || s.Type != "miaospeed" {
+	for i, s := range rawSlaves {
+		s.ID = strings.TrimSpace(s.ID)
+		s.Comment = strings.TrimSpace(s.Comment)
+		s.Address = strings.TrimSpace(s.Address)
+		s.Path = strings.TrimSpace(s.Path)
+		s.Token = strings.TrimSpace(s.Token)
+		s.BuildToken = strings.TrimSpace(s.BuildToken)
+		s.Listen = strings.TrimSpace(s.Listen)
+		s.Type = strings.TrimSpace(s.Type)
+
+		if s.Type != "" && !strings.EqualFold(s.Type, "miaospeed") {
 			continue
+		}
+		if s.Type == "" {
+			s.Type = "miaospeed"
+		}
+		if s.Hidden {
+			// File-based koipy_config skips hidden slaves. In-memory multi-slave
+			// lists also skip placeholder disabled entries lacking connection fields.
+			if baseDir != "" || (!isSingle && s.Token == "" && s.Address == "" && !s.Reverse) {
+				continue
+			}
 		}
 		if s.ID == "" || seen[s.ID] || s.Token == "" || s.Option.ApiVersion < 0 || s.Option.ApiVersion > 3 {
 			return nil, fmt.Errorf("invalid id, token or API version in koipy slave %d", i+1)
@@ -72,15 +120,17 @@ func ReadSlaves(path string) ([]Slave, error) {
 			return nil, fmt.Errorf("slave %d requires forward TLS and a client certificate/key for mTLS", i+1)
 		}
 		s.Path = "/" + strings.TrimLeft(s.Path, "/")
-		if s.Reverse && (s.Listen == "" || s.ReverseTLS && (s.ReverseCert == "" || s.ReverseKey == "")) {
+		if s.Reverse && baseDir != "" && (s.Listen == "" || s.ReverseTLS && (s.ReverseCert == "" || s.ReverseKey == "")) {
 			return nil, fmt.Errorf("missing reverse listener settings for slave %d", i+1)
 		}
-		if !s.Reverse && (s.Address == "" || strings.ContainsAny(s.Address, "/@?#")) {
+		if !s.Reverse && (s.Address == "" || strings.ContainsAny(s.Address, "/@?# \t\r\n")) {
 			return nil, fmt.Errorf("invalid forward address for slave %d", i+1)
 		}
-		for _, f := range []*string{&s.CA, &s.Cert, &s.Key, &s.ReverseCert, &s.ReverseKey} {
-			if *f != "" && !filepath.IsAbs(*f) {
-				*f = filepath.Join(filepath.Dir(path), *f)
+		if baseDir != "" {
+			for _, f := range []*string{&s.CA, &s.Cert, &s.Key, &s.ReverseCert, &s.ReverseKey} {
+				if *f != "" && !filepath.IsAbs(*f) {
+					*f = filepath.Join(baseDir, *f)
+				}
 			}
 		}
 		out = append(out, s)
@@ -91,13 +141,81 @@ func ReadSlaves(path string) ([]Slave, error) {
 	return out, nil
 }
 
+func extractSlaveNodes(node *yaml.Node) ([]Slave, bool, error) {
+	switch node.Kind {
+	case yaml.SequenceNode:
+		var list []Slave
+		if err := node.Decode(&list); err != nil {
+			return nil, false, errors.New("invalid koipy YAML or slave options")
+		}
+		return list, false, nil
+	case yaml.MappingNode:
+		if sc := yamlMappingField(node, "slaveConfig"); sc != nil {
+			if sc.Kind != yaml.MappingNode {
+				return nil, false, errors.New("invalid koipy YAML or slave options")
+			}
+			slavesNode := yamlMappingField(sc, "slaves")
+			if slavesNode == nil {
+				return nil, false, errors.New("no visible miaospeed slaves in koipy configuration")
+			}
+			if slavesNode.Kind != yaml.SequenceNode {
+				return nil, false, errors.New("invalid koipy YAML or slave options")
+			}
+			var list []Slave
+			if err := slavesNode.Decode(&list); err != nil {
+				return nil, false, errors.New("invalid koipy YAML or slave options")
+			}
+			return list, false, nil
+		}
+		if slavesNode := yamlMappingField(node, "slaves"); slavesNode != nil {
+			if slavesNode.Kind != yaml.SequenceNode {
+				return nil, false, errors.New("invalid koipy YAML or slave options")
+			}
+			var list []Slave
+			if err := slavesNode.Decode(&list); err != nil {
+				return nil, false, errors.New("invalid koipy YAML or slave options")
+			}
+			return list, false, nil
+		}
+		// Single slave YAML object.
+		var single Slave
+		if err := node.Decode(&single); err != nil {
+			return nil, false, errors.New("invalid koipy YAML or slave options")
+		}
+		if single.ID == "" && single.Address == "" && single.Token == "" && single.Comment == "" && !single.Reverse && single.Type == "" {
+			return nil, false, errors.New("no visible miaospeed slaves in koipy configuration")
+		}
+		return []Slave{single}, true, nil
+	default:
+		return nil, false, errors.New("invalid koipy YAML or slave options")
+	}
+}
+
+func yamlMappingField(mapping *yaml.Node, key string) *yaml.Node {
+	if mapping == nil || mapping.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if mapping.Content[i].Value == key {
+			return mapping.Content[i+1]
+		}
+	}
+	return nil
+}
+
 type SlaveClient struct {
-	config      Slave
-	invoker     string
-	http        *http.Client
-	reverseJobs chan reverseJob
-	nonceMu     sync.Mutex
-	nonces      map[string]int64
+	config        Slave
+	invoker       string
+	http          *http.Client
+	reverseJobs   chan reverseJob
+	clientCtx     context.Context
+	clientCancel  context.CancelFunc
+	closeOnce     sync.Once
+	reverseActive atomic.Int32
+	reverseHookMu sync.RWMutex
+	reverseHook   func(connected bool)
+	nonceMu       sync.Mutex
+	nonces        map[string]int64
 }
 
 func NewSlaveClient(s Slave, invoker string) (*SlaveClient, error) {
@@ -124,7 +242,70 @@ func NewSlaveClient(s Slave, invoker string) (*SlaveClient, error) {
 		}
 		t.TLSClientConfig.Certificates = []tls.Certificate{cert}
 	}
-	return &SlaveClient{config: s, invoker: invoker, http: &http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, reverseJobs: make(chan reverseJob), nonces: make(map[string]int64)}, nil
+	clientCtx, clientCancel := context.WithCancel(context.Background())
+	return &SlaveClient{
+		config:       s,
+		invoker:      invoker,
+		http:         &http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		reverseJobs:  make(chan reverseJob),
+		clientCtx:    clientCtx,
+		clientCancel: clientCancel,
+		nonces:       make(map[string]int64),
+	}, nil
+}
+
+// Config returns a copy of the slave's static configuration.
+func (c *SlaveClient) Config() Slave {
+	if c == nil {
+		return Slave{}
+	}
+	return c.config
+}
+
+// ReverseConnected reports whether at least one authenticated msr-v1 reverse
+// session is currently connected.
+func (c *SlaveClient) ReverseConnected() bool {
+	if c == nil {
+		return false
+	}
+	return c.reverseActive.Load() > 0
+}
+
+// SetReverseStateHook registers a callback invoked when reverse connectivity
+// transitions between disconnected (0 active sessions) and connected (>=1).
+func (c *SlaveClient) SetReverseStateHook(fn func(connected bool)) {
+	if c == nil {
+		return
+	}
+	c.reverseHookMu.Lock()
+	c.reverseHook = fn
+	c.reverseHookMu.Unlock()
+}
+
+func (c *SlaveClient) notifyReverseState(connected bool) {
+	c.reverseHookMu.RLock()
+	fn := c.reverseHook
+	c.reverseHookMu.RUnlock()
+	if fn != nil {
+		fn(connected)
+	}
+}
+
+// Close shuts down active reverse sessions and idle forward HTTP connections.
+// It is safe to call multiple times.
+func (c *SlaveClient) Close() error {
+	if c == nil {
+		return nil
+	}
+	c.closeOnce.Do(func() {
+		if c.clientCancel != nil {
+			c.clientCancel()
+		}
+		if c.http != nil {
+			c.http.CloseIdleConnections()
+		}
+	})
+	return nil
 }
 
 func (c *SlaveClient) request(task string, nodes []Node, matrices []MatrixEntry) Request {

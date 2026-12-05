@@ -215,7 +215,7 @@ func (c *Controller) visibleBackendIDs(admin bool) ([]string, bool, error) {
 	}
 	var ids []string
 	for _, b := range list {
-		if b.Hidden || (b.Kind == model.BackendMiaoSpeed && c.cfg.SlaveSupports[b.ID] == nil) {
+		if b.Hidden || (b.Kind == model.BackendMiaoSpeed && c.slaveSupportsFor(b.ID) == nil) {
 			continue
 		}
 		ids = append(ids, b.ID)

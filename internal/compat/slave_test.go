@@ -92,3 +92,211 @@ func TestReverseHelloRejectsReusedNonce(t *testing.T) {
 		conn.CloseNow()
 	}
 }
+
+func TestParseSlavesYAMLFormats(t *testing.T) {
+	t.Run("full slaveConfig.slaves", func(t *testing.T) {
+		raw := []byte(`
+slaveConfig:
+  slaves:
+    - id: hk-1
+      comment: Hong Kong
+      type: miaospeed
+      address: "10.0.0.1:8765"
+      path: ws
+      token: tok1
+      buildtoken: btok1
+      tls: true
+      skipCertVerify: true
+      option:
+        apiVersion: 3
+        downloadURL: https://example.org/dl
+        uploadURL: https://example.org/ul
+        pingAddress: https://www.gstatic.com/generate_204
+    - id: rev-1
+      comment: Reverse Node
+      type: miaospeed
+      reverse: true
+      path: /rev
+      token: tok2
+      option:
+        apiVersion: 2
+        pingAddress: https://www.gstatic.com/generate_204
+`)
+		slaves, err := ParseSlavesYAML(raw, "")
+		if err != nil {
+			t.Fatalf("ParseSlavesYAML failed: %v", err)
+		}
+		if len(slaves) != 2 {
+			t.Fatalf("got %d slaves, want 2", len(slaves))
+		}
+		if slaves[0].ID != "hk-1" || slaves[0].Path != "/ws" || slaves[0].BuildToken != "btok1" || !slaves[0].TLS || !slaves[0].SkipVerify || slaves[0].Option.ApiVersion != 3 {
+			t.Fatalf("unexpected forward slave: %+v", slaves[0])
+		}
+		if slaves[1].ID != "rev-1" || !slaves[1].Reverse || slaves[1].Path != "/rev" || slaves[1].Option.ApiVersion != 2 {
+			t.Fatalf("unexpected reverse slave: %+v", slaves[1])
+		}
+	})
+
+	t.Run("top-level slaves list", func(t *testing.T) {
+		raw := []byte(`
+slaves:
+  - id: sg-1
+    comment: Singapore
+    address: "sg.example.com:8443"
+    token: secret-sg
+    option:
+      apiVersion: 1
+      pingAddress: https://www.gstatic.com/generate_204
+`)
+		slaves, err := ParseSlavesYAML(raw, "")
+		if err != nil {
+			t.Fatalf("ParseSlavesYAML top-level slaves failed: %v", err)
+		}
+		if len(slaves) != 1 || slaves[0].ID != "sg-1" || slaves[0].Path != "/" || slaves[0].Type != "miaospeed" {
+			t.Fatalf("unexpected slave: %+v", slaves)
+		}
+	})
+
+	t.Run("bare sequence", func(t *testing.T) {
+		raw := []byte(`
+- id: jp-1
+  address: "jp.example.com:9000"
+  token: secret-jp
+  path: /miao
+`)
+		slaves, err := ParseSlavesYAML(raw, "")
+		if err != nil {
+			t.Fatalf("ParseSlavesYAML bare sequence failed: %v", err)
+		}
+		if len(slaves) != 1 || slaves[0].ID != "jp-1" || slaves[0].Path != "/miao" {
+			t.Fatalf("unexpected slave: %+v", slaves)
+		}
+	})
+
+	t.Run("single slave object", func(t *testing.T) {
+		raw := []byte(`
+id: us-rev
+comment: US Reverse
+reverse: true
+path: /custom
+token: secret-us
+option:
+  apiVersion: 3
+  downloadURL: https://example.org/10mb
+`)
+		slaves, err := ParseSlavesYAML(raw, "")
+		if err != nil {
+			t.Fatalf("ParseSlavesYAML single slave failed: %v", err)
+		}
+		if len(slaves) != 1 || slaves[0].ID != "us-rev" || !slaves[0].Reverse || slaves[0].Path != "/custom" {
+			t.Fatalf("unexpected slave: %+v", slaves)
+		}
+		if !SlaveOptionSupports(slaves[0].Option, engine.ItemDownload) || SlaveOptionSupports(slaves[0].Option, engine.ItemUpload) {
+			t.Fatalf("unexpected supports for %+v", slaves[0].Option)
+		}
+	})
+
+	t.Run("validation errors", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			yaml    string
+			baseDir string
+		}{
+			{"empty", "   ", ""},
+			{"broken yaml", "id: [unterminated", ""},
+			{"missing token", "id: x\naddress: 1.2.3.4:80", ""},
+			{"bad api version", "id: x\naddress: 1.2.3.4:80\ntoken: t\noption:\n  apiVersion: 4", ""},
+			{"negative api version", "id: x\naddress: 1.2.3.4:80\ntoken: t\noption:\n  apiVersion: -1", ""},
+			{"bad forward address", "id: x\naddress: http://1.2.3.4:80/ws\ntoken: t", ""},
+			{"duplicate id", "slaves:\n  - {id: dup, address: 1.2.3.4:80, token: t}\n  - {id: dup, address: 1.2.3.5:80, token: t}", ""},
+			{"reverse requires listen in file mode", "id: r\nreverse: true\ntoken: t", "/tmp"},
+		}
+		for _, tc := range cases {
+			if _, err := ParseSlavesYAML([]byte(tc.yaml), tc.baseDir); err == nil {
+				t.Errorf("%s: expected error, got nil", tc.name)
+			}
+		}
+	})
+}
+
+func TestReverseConnectedProbeAndClose(t *testing.T) {
+	c, err := NewSlaveClient(Slave{ID: "rev1", Token: fixtureToken, Reverse: true, Path: "/v1/compat/reverse/rev1"}, "123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ReverseConnected() {
+		t.Fatal("expected ReverseConnected false before connection")
+	}
+	if err := c.Probe(t.Context()); !errors.As(err, new(rejected)) {
+		t.Fatalf("expected offline reverse probe rejection, got %v", err)
+	}
+
+	stateChanges := make(chan bool, 4)
+	c.SetReverseStateHook(func(connected bool) {
+		stateChanges <- connected
+	})
+
+	srv := httptest.NewServer(c.ReverseHandler(t.Context()))
+	defer srv.Close()
+
+	now := time.Now().Unix()
+	hello := map[string]any{
+		"Type":      "hello",
+		"Protocol":  "msr-v1",
+		"Nonce":     "probe-nonce-1",
+		"Timestamp": now,
+		"Sign":      signRequest(fixtureToken, "", fmt.Sprintf("reverse-hello|probe-nonce-1|%d", now)),
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+
+	conn := dialServer(t, srv, "/v1/compat/reverse/rev1", nil)
+	defer conn.CloseNow()
+	if err := wsjson.Write(ctx, conn, hello); err != nil {
+		t.Fatal(err)
+	}
+	var ack struct{ Type string }
+	if err := wsjson.Read(ctx, conn, &ack); err != nil || ack.Type != "ack" {
+		t.Fatalf("ack failed: %+v %v", ack, err)
+	}
+
+	select {
+	case connected := <-stateChanges:
+		if !connected {
+			t.Fatal("expected connected=true hook")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for connected state hook")
+	}
+
+	if !c.ReverseConnected() {
+		t.Fatal("expected ReverseConnected true while session active")
+	}
+	if err := c.Probe(ctx); err != nil {
+		t.Fatalf("expected connected reverse probe to succeed, got %v", err)
+	}
+
+	// Closing client must drop the active reverse session cleanly and reset ReverseConnected.
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	// Close is idempotent.
+	if err := c.Close(); err != nil {
+		t.Fatalf("second Close failed: %v", err)
+	}
+
+	select {
+	case connected := <-stateChanges:
+		if connected {
+			t.Fatal("expected connected=false hook after Close")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for disconnected state hook")
+	}
+	if c.ReverseConnected() {
+		t.Fatal("expected ReverseConnected false after Close")
+	}
+	if err := c.Probe(ctx); !errors.As(err, new(rejected)) {
+		t.Fatalf("expected probe rejection after Close, got %v", err)
+	}
+}

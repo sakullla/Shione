@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tideecho/tideecho/internal/compat"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/importer"
 	"github.com/tideecho/tideecho/internal/model"
@@ -76,6 +77,8 @@ type Controller struct {
 	configMu              sync.RWMutex
 	settingsMu            sync.RWMutex
 	applier               SettingsApplier
+	slaveMu               sync.RWMutex
+	dynamicSlaveSupports  map[string]func(itemID string) bool
 
 	ephemeralMu      sync.RWMutex
 	ephemeral        map[string]*ephemeralEntry
@@ -139,8 +142,9 @@ func New(cfg Config) (*Controller, error) {
 		ephemeralPending: map[string]bool{},
 		queue:            make(chan string, 256),
 		stopCh:           make(chan struct{}),
-		agents:           newAgentHub(),
-		enrollLimiter:    &rateLimiter{limit: enrollLimit, window: enrollWindow},
+		agents:               newAgentHub(),
+		enrollLimiter:        &rateLimiter{limit: enrollLimit, window: enrollWindow},
+		dynamicSlaveSupports: map[string]func(itemID string) bool{},
 	}
 	c.SetIdentityHistoryTransfer(transferTaskHistory)
 	// No tunnel survives a restart: every agent is offline until it dials in.
@@ -166,6 +170,7 @@ func New(cfg Config) (*Controller, error) {
 		_ = store.Close()
 		return nil, err
 	}
+	c.loadDynamicSlaveSupports(context.Background())
 	if cfg.AutoDispatch && !cfg.DeferStart {
 		c.Start()
 	}
@@ -1113,7 +1118,7 @@ func (c *Controller) backendItemAvailability(backendIDs []string) (map[string]mo
 	for _, item := range eng.BuildSelection(nil).Offered {
 		item.Enabled = hasControlled && item.Enabled
 		for _, id := range slaves {
-			if supports := c.cfg.SlaveSupports[id]; supports != nil && supports(item.ID) {
+			if supports := c.slaveSupportsFor(id); supports != nil && supports(item.ID) {
 				item.Enabled = true
 				break
 			}
@@ -1198,7 +1203,7 @@ func (c *Controller) backendViewsFor(ctx context.Context, ids []string) ([]Backe
 		}
 		out := make([]BackendView, 0, len(list))
 		for _, backend := range list {
-			if backend.Kind != model.BackendMiaoSpeed || c.cfg.SlaveSupports[backend.ID] != nil {
+			if backend.Kind != model.BackendMiaoSpeed || c.slaveSupportsFor(backend.ID) != nil {
 				out = append(out, backendView(backend))
 			}
 		}
@@ -1218,7 +1223,7 @@ func (c *Controller) backendViewsFor(ctx context.Context, ids []string) ([]Backe
 			}
 			return nil, err
 		}
-		if backend.Kind != model.BackendMiaoSpeed || c.cfg.SlaveSupports[backend.ID] != nil {
+		if backend.Kind != model.BackendMiaoSpeed || c.slaveSupportsFor(backend.ID) != nil {
 			out = append(out, backendView(backend))
 		}
 	}
@@ -1241,7 +1246,7 @@ func (c *Controller) validateBackends(ids []string) ([]string, error) {
 			}
 			return nil, err
 		}
-		if backend.Kind == model.BackendMiaoSpeed && c.cfg.SlaveSupports[id] == nil {
+		if backend.Kind == model.BackendMiaoSpeed && c.slaveSupportsFor(id) == nil {
 			return nil, requestError(CodeInvalid, "slave %q is no longer configured", id)
 		}
 		out = append(out, id)
@@ -1887,6 +1892,15 @@ func (c *Controller) buildExecutor(backend Backend) (worker.Executor, error) {
 			})
 		case model.BackendAgent:
 			executor = c.AgentExecutor(backend.ID, c.cfg.TaskTimeout)
+		case model.BackendMiaoSpeed:
+			slaves, loadErr := c.LoadStoredKoipySlaves(context.Background())
+			if loadErr != nil {
+				err = loadErr
+			} else if rec, ok := slaves[backend.ID]; ok {
+				executor, err = compat.NewSlaveClient(rec.ToCompatSlave(), "")
+			} else {
+				err = fmt.Errorf("slave %q is not configured", backend.ID)
+			}
 		default:
 			err = fmt.Errorf("backend %q has unknown kind %q", backend.ID, backend.Kind)
 		}
