@@ -269,6 +269,7 @@ func TestRunRejectedCodeAvoidsRestartStormAndAcceptsFreshCode(t *testing.T) {
 	var mu sync.Mutex
 	enrollHits := 0
 	connectHits := 0
+	connectedCh := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/agent/enroll":
@@ -291,6 +292,10 @@ func TestRunRejectedCodeAvoidsRestartStormAndAcceptsFreshCode(t *testing.T) {
 			mu.Lock()
 			connectHits++
 			mu.Unlock()
+			select {
+			case connectedCh <- struct{}{}:
+			default:
+			}
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		default:
 			http.NotFound(w, r)
@@ -338,8 +343,15 @@ func TestRunRejectedCodeAvoidsRestartStormAndAcceptsFreshCode(t *testing.T) {
 	}
 
 	// Providing a fresh code immediately enrolls, clears RejectedCodeHash, and starts connecting.
-	ctx2, cancel2 := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel2()
+	go func() {
+		select {
+		case <-connectedCh:
+			cancel2()
+		case <-ctx2.Done():
+		}
+	}()
 	if err := Run(ctx2, Options{
 		DataDir: dir, Server: server.URL, Code: freshCode, Log: &log, WorkerHandler: noHandler,
 		MinBackoff: 50 * time.Millisecond, MaxBackoff: 50 * time.Millisecond,
