@@ -148,6 +148,14 @@ func legacySchema(tx *sql.Tx) error {
 			task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
 			profile_json TEXT NOT NULL
 		)`,
+		// Per-backend execution notices (stable codes, no addresses), for
+		// example a backend that ignored the subscription DNS settings.
+		`CREATE TABLE IF NOT EXISTS task_backend_notices (
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			backend_id TEXT NOT NULL,
+			code TEXT NOT NULL,
+			PRIMARY KEY (task_id, backend_id, code)
+		)`,
 		`CREATE TABLE IF NOT EXISTS task_scripts (
 			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
 			script_id TEXT NOT NULL,
@@ -857,7 +865,32 @@ func (s *Store) loadBackendRuns(taskID string) (map[string]BackendRun, error) {
 		}
 		out[run.BackendID] = run
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	notices, err := s.db.Query(`SELECT backend_id, code FROM task_backend_notices WHERE task_id = ? ORDER BY backend_id, code`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer notices.Close()
+	for notices.Next() {
+		var backendID, code string
+		if err := notices.Scan(&backendID, &code); err != nil {
+			return nil, err
+		}
+		if run, ok := out[backendID]; ok {
+			run.Notices = append(run.Notices, code)
+			out[backendID] = run
+		}
+	}
+	return out, notices.Err()
+}
+
+// addBackendNotice records an execution notice for one backend of a task.
+func (s *Store) addBackendNotice(taskID, backendID, code string) error {
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO task_backend_notices(task_id, backend_id, code) VALUES(?, ?, ?)`, taskID, backendID, code)
+	return err
 }
 
 func (s *Store) setBackendRun(taskID, backendID string, state BackendRunState, attempt int, failure *model.Failure, at time.Time) error {

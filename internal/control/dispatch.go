@@ -419,11 +419,13 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 		}
 	}
 	journal := ""
+	resolverHonored := false
 	m, managed := exec.(worker.ManagedExecutor)
 	if managed {
 		probe, cancel := context.WithTimeout(ctx, 3*time.Second)
 		caps, e := m.Capabilities(probe)
 		cancel()
+		resolverHonored = caps.SubscriptionDNS
 		if e != nil {
 			if !pending {
 				return c.markUncertain(ctx, id, bid)
@@ -506,6 +508,13 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 	ok, err := c.claim(ctx, rec.Task.UserID, group, req, journal, run, unmetered)
 	if err != nil || !ok {
 		return err
+	}
+	if rec.Resolver.Active() && !resolverHonored {
+		// The backend ignores the resolver field and resolves node servers
+		// with its own DNS; say so on its result instead of staying silent.
+		if err := c.store.addBackendNotice(id, bid, NoticeSubscriptionDNSUnsupported); err != nil {
+			return err
+		}
 	}
 	if managed {
 		first, e := m.Start(ctx, req)

@@ -181,6 +181,10 @@ type Capabilities struct {
 	Durable      bool   `json:"durable"`
 	Cancellation bool   `json:"cancellation"`
 	Metered      bool   `json:"metered"`
+	// SubscriptionDNS reports that the backend honors ExecRequest.Resolver.
+	// Older agents and workers omit it and resolve node servers with their
+	// own system DNS.
+	SubscriptionDNS bool `json:"subscription_dns,omitempty"`
 }
 
 // JournalExecutor binds all attempt operations to the specified durable journal.

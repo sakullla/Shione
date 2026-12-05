@@ -27,36 +27,40 @@ func resolveTimeout(p Params) time.Duration {
 
 // pinNodeServer resolves the node server with the subscription's hosts/dns
 // settings and returns the node with its server replaced by the chosen
-// address (TLS/HTTP identity keeps the original domain), plus every resolved
-// address for the entry item. A node whose server is already an IP, or whose
-// TLS name cannot be preserved (socks5 over verified TLS), is returned as is.
-func pinNodeServer(ctx context.Context, servers *engine.ServerResolver, node model.ProxyNode, timeout time.Duration) (model.ProxyNode, []string, error) {
+// address (TLS/HTTP identity keeps the original domain), plus the entry for
+// the node entry item: every resolved address, or, when only a hosts domain
+// mapping applied, the mapped host the kernel will actually dial. A node whose
+// server is already an IP, or whose TLS name cannot be preserved (socks5 over
+// verified TLS), is returned as is with an empty entry.
+func pinNodeServer(ctx context.Context, servers *engine.ServerResolver, node model.ProxyNode, timeout time.Duration) (pinned model.ProxyNode, entry serverEntry, err error) {
 	host := strings.TrimSpace(fmt.Sprint(nonNilValue(node.Config["server"])))
 	if host == "" {
 		host = strings.TrimSpace(node.Server)
 	}
 	if host == "" {
-		return node, nil, nil
+		return node, serverEntry{}, nil
 	}
 	if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
-		return node, nil, nil
+		return node, serverEntry{}, nil
 	}
 	if nodes.PinLosesTLSName(node.Config) {
-		return node, nil, nil
+		return node, serverEntry{}, nil
 	}
 	rctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	res, err := servers.Resolve(rctx, host)
 	if err != nil {
-		return node, nil, err
+		return node, serverEntry{}, err
 	}
 	if len(res.IPs) == 0 {
 		// Only a hosts domain mapping applied and the subscription has no
-		// nameserver: the kernel resolves the mapped name as Mihomo would.
+		// nameserver: the kernel resolves the mapped name as Mihomo would,
+		// and the entry item must resolve that same name.
 		if !strings.EqualFold(res.Host, host) && res.Host != "" {
 			node.Config = nodes.PinServer(node.Config, res.Host, host)
+			return node, serverEntry{Host: res.Host}, nil
 		}
-		return node, nil, nil
+		return node, serverEntry{}, nil
 	}
 	ip := chooseServerIP(res.IPs, fmt.Sprint(nonNilValue(node.Config["ip-version"])))
 	node.Config = nodes.PinServer(node.Config, ip.String(), host)
@@ -64,7 +68,23 @@ func pinNodeServer(ctx context.Context, servers *engine.ServerResolver, node mod
 	for _, addr := range res.IPs {
 		ips = append(ips, addr.String())
 	}
-	return node, ips, nil
+	return node, serverEntry{IPs: ips}, nil
+}
+
+// serverEntry is what the node entry item should report after pinning: the
+// resolved addresses, or the host the kernel dials when only a hosts domain
+// mapping applied. The zero value keeps the node's own server.
+type serverEntry struct {
+	Host string
+	IPs  []string
+}
+
+// batchServer returns the server and addresses for engine.Batch.
+func (e serverEntry) batchServer(original string) (string, []string) {
+	if e.Host != "" {
+		return e.Host, e.IPs
+	}
+	return original, e.IPs
 }
 
 // chooseServerIP follows the node's ip-version preference (Mihomo default:

@@ -331,7 +331,8 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 			estimate.UploadBytes, estimate.DownloadBytes = n*cap.UploadBytes, n*cap.DownloadBytes
 		}
 		d.Caps[id] = backendBudget{PayloadBytes: cap, RequireMetering: &requireMetering, Estimate: &estimate, Speed: frozen}
-		if transfer {
+		resolverActive := d.Resolver.Active() && len(d.Nodes) > 0
+		if transfer || resolverActive {
 			exec, release, e := c.acquire(b)
 			if e == nil {
 				defer release()
@@ -342,6 +343,16 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 				timeout, cancel := context.WithTimeout(ctx, 3*time.Second)
 				caps, e = m.Capabilities(timeout)
 				cancel()
+			}
+			// Only a backend that answered can be called outdated; an
+			// unreachable one is reported by dispatch instead.
+			if resolverActive && e == nil && !caps.SubscriptionDNS {
+				if warning := subscriptionDNSUnsupportedWarning(b.Name); !slices.Contains(p.Warnings, warning) {
+					p.Warnings = append(p.Warnings, warning)
+				}
+			}
+			if !transfer {
+				continue
 			}
 			if requireMetering && (!ok || e != nil || !caps.Durable || !caps.Metered || !caps.Cancellation) {
 				p.Restrictions = append(p.Restrictions, b.Name+" 暂时不能执行限额测速。请选择其他执行位置，或改做轻量检查。")

@@ -217,13 +217,14 @@ func (e *LocalExecutor) runNode(ctx context.Context, req ExecRequest, node model
 	if serversErr != nil {
 		return resolveFailedMeasurements(req, node, serversErr), nil
 	}
-	var serverIPs []string
+	server, serverIPs := node.Server, []string(nil)
 	if servers != nil {
-		pinned, ips, err := pinNodeServer(ctx, servers, node, resolveTimeout(req.Params))
+		pinned, entry, err := pinNodeServer(ctx, servers, node, resolveTimeout(req.Params))
 		if err != nil {
 			return resolveFailedMeasurements(req, node, err), nil
 		}
-		node, serverIPs = pinned, ips
+		node = pinned
+		server, serverIPs = entry.batchServer(node.Server)
 	}
 	path, release, err := e.opts.Paths.Build(node)
 	if err != nil {
@@ -251,7 +252,7 @@ func (e *LocalExecutor) runNode(ctx context.Context, req ExecRequest, node model
 	// snapshot instead of the engine defaults (R2/R4).
 	cfg = req.Params.EngineConfig(cfg)
 	eng := engine.NewWithScripts(cfg, req.Scripts)
-	batch := engine.Batch{Server: node.Server, ServerIPs: serverIPs,
+	batch := engine.Batch{Server: server, ServerIPs: serverIPs,
 		TaskID: req.TaskID, NodeID: node.InstanceID, BackendID: req.BackendID,
 		Attempt: req.Attempt, Selection: &req.Selection, Selected: req.Selection.Selected,
 	}

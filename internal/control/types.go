@@ -452,6 +452,9 @@ type BackendRun struct {
 	Attempt   int             `json:"attempt"`
 	Failure   *model.Failure  `json:"failure,omitempty"`
 	UpdatedAt time.Time       `json:"updated_at"`
+	// Notices are stable execution notice codes for this backend, such as
+	// NoticeSubscriptionDNSUnsupported.
+	Notices []string `json:"notices,omitempty"`
 }
 
 // TaskResult is the structured API result. It embeds model.ResultSet (the

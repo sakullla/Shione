@@ -400,6 +400,7 @@ func backendOutcomes(runs []BackendRun, task model.TaskState) map[string]model.B
 		if canceled && o.State != model.BackendRunCompleted {
 			o.State = model.BackendRunCanceled
 		}
+		o.Notice, o.NoticeEN = backendNoticeText(run.Notices)
 		out[run.BackendID] = o
 	}
 	return out

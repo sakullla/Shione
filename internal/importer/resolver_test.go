@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -139,5 +141,92 @@ func TestDropSelfListen(t *testing.T) {
 		if !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("dropSelfListen(%v, %q) = %v, want %v", tc.in, tc.listen, got, tc.want)
 		}
+	}
+}
+
+// Sub-Store returns only proxies; the hosts/dns settings are read from the
+// original subscription document instead of being dropped silently.
+func TestSubStoreURLKeepsOriginalResolverProfile(t *testing.T) {
+	var originUA string
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		originUA = r.UserAgent()
+		_, _ = w.Write([]byte(sssShapedConfig))
+	}))
+	defer origin.Close()
+	subStore := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("proxies:\n  - {name: A, type: trojan, server: node-a.fixture.test, port: 443, password: secret}\n"))
+	}))
+	defer subStore.Close()
+
+	rep := New(Options{SubStore: NewSubStoreConfig(subStore.URL)}).Import(context.Background(), Request{Kind: KindSubscriptionURL, URL: origin.URL + "/sub"})
+	if rep.Failed() || len(rep.Nodes) != 1 {
+		t.Fatalf("import: %+v", rep.Failures)
+	}
+	if originUA == "" {
+		t.Fatal("the original subscription was not read")
+	}
+	if rep.Resolver == nil || len(rep.Resolver.Hosts) == 0 || len(rep.Resolver.Nameserver) == 0 {
+		t.Fatalf("resolver = %+v, want the original document's hosts/dns", rep.Resolver)
+	}
+	if len(rep.Warnings) != 0 {
+		t.Fatalf("warnings = %v", rep.Warnings)
+	}
+
+	// A base64-encoded original document works the same way.
+	encoded := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString([]byte(sssShapedConfig))))
+	}))
+	defer encoded.Close()
+	rep = New(Options{SubStore: NewSubStoreConfig(subStore.URL)}).Import(context.Background(), Request{Kind: KindSubscriptionURL, URL: encoded.URL})
+	if rep.Resolver == nil || len(rep.Resolver.Hosts) == 0 {
+		t.Fatalf("base64 original: resolver = %+v", rep.Resolver)
+	}
+}
+
+func TestSubStoreURLWarnsWhenOriginalUnreadable(t *testing.T) {
+	subStore := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("proxies:\n  - {name: A, type: trojan, server: node-a.fixture.test, port: 443, password: secret}\n"))
+	}))
+	defer subStore.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer origin.Close()
+
+	rep := New(Options{SubStore: NewSubStoreConfig(subStore.URL)}).Import(context.Background(), Request{Kind: KindSubscriptionURL, URL: origin.URL + "/sub?token=secret"})
+	if rep.Failed() || len(rep.Nodes) != 1 {
+		t.Fatalf("the Sub-Store import itself must succeed: %+v", rep.Failures)
+	}
+	if rep.Resolver != nil {
+		t.Fatalf("resolver = %+v", rep.Resolver)
+	}
+	if len(rep.Warnings) != 1 || rep.Warnings[0] != SubStoreResolverUnknownWarning {
+		t.Fatalf("warnings = %v, want one bilingual notice", rep.Warnings)
+	}
+	if strings.Contains(rep.Warnings[0], "secret") || !strings.Contains(rep.Warnings[0], "hosts/DNS") {
+		t.Fatalf("warning = %q", rep.Warnings[0])
+	}
+
+	// A share-link original (no hosts/dns to lose) adds no warning.
+	links := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("trojan://secret@node-a.fixture.test:443#A\n"))
+	}))
+	defer links.Close()
+	rep = New(Options{SubStore: NewSubStoreConfig(subStore.URL)}).Import(context.Background(), Request{Kind: KindSubscriptionURL, URL: links.URL})
+	if rep.Resolver != nil || len(rep.Warnings) != 0 {
+		t.Fatalf("share-link original: resolver=%+v warnings=%v", rep.Resolver, rep.Warnings)
+	}
+}
+
+// Content converted by Sub-Store keeps the hosts/dns of the submitted document.
+func TestSubStoreContentKeepsResolverProfile(t *testing.T) {
+	subStore := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"success","data":{"processed":[{"name":"A","type":"trojan","server":"node-a.fixture.test","port":443,"password":"x"}]}}`))
+	}))
+	defer subStore.Close()
+	encoded := base64.StdEncoding.EncodeToString([]byte(sssShapedConfig))
+	rep := New(Options{SubStore: NewSubStoreConfig(subStore.URL)}).Import(context.Background(), Request{Kind: KindBase64File, Content: encoded})
+	if rep.Failed() || rep.Resolver == nil || len(rep.Resolver.Hosts) == 0 {
+		t.Fatalf("failures=%+v resolver=%+v", rep.Failures, rep.Resolver)
 	}
 }

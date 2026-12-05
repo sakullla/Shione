@@ -3,7 +3,9 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -152,4 +154,83 @@ func mustJSON(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(raw)
+}
+
+// dnsAwareExecutor advertises that it honors ExecRequest.Resolver (a current
+// agent or worker). It is not metered, so dispatch still uses Run.
+type dnsAwareExecutor struct{ fakeExecutor }
+
+func (e *dnsAwareExecutor) Start(context.Context, worker.ExecRequest) (worker.ExecStatus, error) {
+	return worker.ExecStatus{}, errors.New("not used")
+}
+func (e *dnsAwareExecutor) Cancel(context.Context, string, string, int) (worker.ExecStatus, error) {
+	return worker.ExecStatus{}, errors.New("not used")
+}
+func (e *dnsAwareExecutor) Capabilities(context.Context) (worker.Capabilities, error) {
+	return worker.Capabilities{SubscriptionDNS: true}, nil
+}
+
+// A backend that does not advertise subscription_dns (an older agent/worker
+// or a third-party backend) ignores the resolver field: the preview warns and
+// its result carries a bilingual notice instead of silently using its own DNS.
+func TestOutdatedBackendIgnoringResolverIsReported(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("old", model.BackendOnline)
+	env.executors["new"] = &dnsAwareExecutor{}
+	env.registerBackend("new", model.BackendOnline)
+	setMaxBackends(t, env.ctrl, 2)
+
+	input := InputRequest{Kind: model.InputNativeYAML, Value: subscriptionWithPrivateDNS}
+	preview, err := env.ctrl.Preview(ctx, "alice", PreviewRequest{Input: input, Items: []string{engine.ItemTCPPing}, Backends: []string{"old", "new"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(preview.Warnings, subscriptionDNSUnsupportedWarning("old")) {
+		t.Fatalf("preview warnings = %v, want the outdated-backend notice for old", preview.Warnings)
+	}
+	if slices.Contains(preview.Warnings, subscriptionDNSUnsupportedWarning("new")) {
+		t.Fatalf("a backend that honors the resolver must not be warned about: %v", preview.Warnings)
+	}
+	status, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{DraftID: preview.DraftID, Revision: preview.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ctrl.DispatchTask(ctx, status.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	result, err := env.ctrl.Result(ctx, "alice", status.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, okOld := result.BackendStates["old"]
+	fresh, okNew := result.BackendStates["new"]
+	if !okOld || !okNew {
+		t.Fatalf("backend states = %+v", result.BackendStates)
+	}
+	if old.Notice == "" || !strings.Contains(old.Notice, "订阅 DNS") || !strings.Contains(old.NoticeEN, "subscription DNS") {
+		t.Fatalf("old backend outcome = %+v, want the bilingual notice", old)
+	}
+	if fresh.Notice != "" || fresh.NoticeEN != "" {
+		t.Fatalf("new backend outcome = %+v", fresh)
+	}
+	raw, _ := json.Marshal(result)
+	assertNoPrivateDNS(t, "result", string(raw))
+
+	// A task without a profile never gets the notice.
+	plain, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{Input: yamlInput(), Items: []string{engine.ItemTCPPing}, Backends: []string{"old"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ctrl.DispatchTask(ctx, plain.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	result, err = env.ctrl.Result(ctx, "alice", plain.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := result.BackendStates["old"]; o.Notice != "" {
+		t.Fatalf("plain task outcome = %+v", o)
+	}
 }

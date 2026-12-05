@@ -111,6 +111,16 @@ func (i *Importer) importURL(ctx context.Context, req Request, rep *Report) ([]r
 			rep.AddFailure(CodeOutputFormat, "Sub-Store output is not a proxy document: "+err.Error(), model.OwnerInput)
 			return nil, nil
 		}
+		if rep.Resolver == nil && len(raws) > 0 {
+			// Sub-Store usually returns only proxies; the hosts/dns settings
+			// live in the original document, so read them from there.
+			res := fetchSubscription(ctx, req.URL, i.opts.Fetch)
+			if res.err != nil {
+				rep.Warnings = append(rep.Warnings, SubStoreResolverUnknownWarning)
+			} else {
+				rep.Resolver = resolverProfileFromText(string(res.body))
+			}
+		}
 		return raws, invalid
 	}
 
@@ -149,6 +159,9 @@ func (i *Importer) importInline(ctx context.Context, kind Kind, content string, 
 		if err != nil {
 			rep.AddFailure(CodeOutputFormat, "Sub-Store output is not a proxy document: "+err.Error(), model.OwnerInput)
 			return nil, nil
+		}
+		if rep.Resolver == nil {
+			rep.Resolver = resolverProfileFromText(content)
 		}
 		return raws, invalid
 	}

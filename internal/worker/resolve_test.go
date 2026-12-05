@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	D "github.com/miekg/dns"
 	mresolver "github.com/metacubex/mihomo/component/resolver"
+	D "github.com/miekg/dns"
 
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/importer"
@@ -251,6 +251,84 @@ func TestLocalExecutorConfiguredDNSFailureDoesNotFallBack(t *testing.T) {
 	}
 	if sys.calls.Load() != 0 {
 		t.Fatal("system resolver used as a fallback")
+	}
+}
+
+// Hosts maps the node domain to another domain and the subscription has no
+// nameserver (dns disabled): the kernel dials the mapped domain through the
+// system resolver, so the entry item must resolve that same mapped domain.
+func TestLocalExecutorHostsOnlyDomainMappingEntryUsesMappedHost(t *testing.T) {
+	ns, asked := startUDPDNS(t, map[string]string{"edge-a.fixture.test": "198.51.100.31", "node-a.fixture.test": "203.0.113.99"})
+	oldGo := net.DefaultResolver
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "udp", ns)
+	}}
+	t.Cleanup(func() { net.DefaultResolver = oldGo })
+
+	rep := importer.New(importer.Options{}).Import(context.Background(), importer.Request{Kind: importer.KindAuto, Content: `
+hosts:
+  node-a.fixture.test: edge-a.fixture.test
+dns:
+  enable: false
+proxies:
+  - {name: A, type: trojan, server: node-a.fixture.test, port: 443, password: secret}
+`})
+	if rep.Failed() || len(rep.Nodes) != 1 || rep.Resolver == nil {
+		t.Fatalf("import: %+v resolver=%v", rep.Failures, rep.Resolver)
+	}
+	paths := &recordingPathFactory{}
+	exec := NewLocalExecutor(LocalOptions{BackendID: "local", Paths: paths})
+	res, err := exec.Run(context.Background(), ExecRequest{
+		TaskID: "task-hosts", BackendID: "local", Attempt: 1, Nodes: rep.Nodes,
+		Selection: entrySelection(), Resolver: rep.Resolver,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, ok := paths.node("A")
+	if !ok || a.Config["server"] != "edge-a.fixture.test" || a.Config["sni"] != "node-a.fixture.test" {
+		t.Fatalf("node A config = %v; want the mapped domain dialed with the original SNI", a.Config)
+	}
+	entry := measurementFor(t, res, rep.Nodes[0].InstanceID)
+	if entry.Status != model.StatusSuccess || entry.Text != "198.51.100.31" {
+		t.Fatalf("entry = %+v; want the address of the mapped domain", entry)
+	}
+	if asked("node-a.fixture.test") != 0 {
+		t.Fatal("the original domain was resolved for the entry item")
+	}
+}
+
+// A dns section whose nameservers are only "system" resolves like Mihomo: the
+// kernel resolves the node domain itself; nothing fails.
+func TestLocalExecutorSystemOnlyNameserverDoesNotFail(t *testing.T) {
+	rep := importer.New(importer.Options{}).Import(context.Background(), importer.Request{Kind: importer.KindAuto, Content: `
+dns:
+  enable: true
+  nameserver: [system, "dhcp://system"]
+proxies:
+  - {name: A, type: trojan, server: node-a.fixture.test, port: 443, password: secret}
+`})
+	if rep.Failed() || len(rep.Nodes) != 1 {
+		t.Fatalf("import: %+v", rep.Failures)
+	}
+	paths := &recordingPathFactory{}
+	exec := NewLocalExecutor(LocalOptions{BackendID: "local", Paths: paths})
+	res, err := exec.Run(context.Background(), ExecRequest{
+		TaskID: "task-system", BackendID: "local", Attempt: 1, Nodes: rep.Nodes,
+		Selection: entrySelection(), Resolver: rep.Resolver,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, ok := paths.node("A")
+	if !ok || a.Config["server"] != "node-a.fixture.test" || a.Config["sni"] != nil {
+		t.Fatalf("node A must be built unchanged: %v (%+v)", a.Config, res.Measurements)
+	}
+	for _, m := range res.Measurements {
+		if strings.HasPrefix(m.Message, model.SubscriptionDNSFailurePrefix) {
+			t.Fatalf("system-only nameservers must not fail: %+v", m)
+		}
 	}
 }
 

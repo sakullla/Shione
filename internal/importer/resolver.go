@@ -67,6 +67,29 @@ func extractResolverProfile(data []byte) *model.ResolverProfile {
 	return p
 }
 
+// SubStoreResolverUnknownWarning is the import warning when Sub-Store
+// converted a subscription URL and the original document, which may carry
+// hosts/dns settings, could not be read. Clients show it as is.
+const SubStoreResolverUnknownWarning = "未能读取订阅原始配置，其中的 hosts/DNS 设置（如有）不会生效，节点服务器将按执行节点自身的 DNS 解析。" +
+	" / Could not read the original subscription config; its hosts/DNS settings (if any) are not applied and node servers resolve with the backend's own DNS."
+
+// resolverProfileFromText extracts the profile from a raw subscription body:
+// a full Mihomo YAML document, or the same document base64 encoded. Share
+// link lists carry no profile.
+func resolverProfileFromText(text string) *model.ResolverProfile {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return nil
+	}
+	if p := extractResolverProfile([]byte(trimmed)); p != nil {
+		return p
+	}
+	if decoded, err := decodeBase64Text(trimmed); err == nil {
+		return extractResolverProfile([]byte(decoded))
+	}
+	return nil
+}
+
 // dropSelfListen removes nameservers that point back at the configuration's
 // own dns.listen (for example proxy-server-nameserver: udp://127.0.0.1:1053
 // with listen: 0.0.0.0:1053). In the client that address is Mihomo itself,

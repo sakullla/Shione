@@ -259,9 +259,9 @@ func TestServerResolverProfileEdges(t *testing.T) {
 	if r, err := NewServerResolver(&model.ResolverProfile{Hosts: map[string][]string{"a.test": {"1.1.1.1"}}, UseHosts: &off}); r != nil || err != nil {
 		t.Fatalf("use-hosts:false without nameservers must be inactive: %v, %v", r, err)
 	}
-	// Only system/dhcp nameservers cannot be honored without the system resolver.
-	if _, err := NewServerResolver(&model.ResolverProfile{Nameserver: []string{"system", "dhcp://en0"}}); err == nil {
-		t.Fatal("system-only nameservers must be rejected")
+	// Only unreachable non-system transports leave nothing to resolve with.
+	if _, err := NewServerResolver(&model.ResolverProfile{Nameserver: []string{"rcode://refused"}}); err == nil {
+		t.Fatal("a list without any usable nameserver must be rejected")
 	}
 	// Hosts only: an unmapped name is left to the kernel unchanged.
 	r, err := NewServerResolver(&model.ResolverProfile{Hosts: map[string][]string{"+.cdn.test": {"192.0.2.9"}}})
@@ -276,6 +276,46 @@ func TestServerResolverProfileEdges(t *testing.T) {
 	}
 	if res, _ := r.Resolve(context.Background(), "[2001:db8::1]"); len(res.IPs) != 1 || !res.IPs[0].Is6() {
 		t.Fatalf("IP literal = %+v", res)
+	}
+}
+
+// In Mihomo "system" and "dhcp://" mean the system resolver: such a list keeps
+// the hosts table and leaves every other name to the kernel instead of failing.
+func TestServerResolverSystemOnlyNameserversUseKernel(t *testing.T) {
+	for _, servers := range [][]string{{"system"}, {"system://"}, {"dhcp://system"}, {"system", "dhcp://en0"}} {
+		r, err := NewServerResolver(&model.ResolverProfile{Nameserver: servers})
+		if err != nil || r != nil {
+			t.Fatalf("%v without hosts = %v, %v; want no resolver (kernel resolves)", servers, r, err)
+		}
+		r, err = NewServerResolver(&model.ResolverProfile{
+			Hosts:                 map[string][]string{"node.fixture.test": {"192.0.2.44"}, "alias.fixture.test": {"edge.fixture.test"}},
+			ProxyServerNameserver: servers,
+		})
+		if err != nil || r == nil {
+			t.Fatalf("%v with hosts = %v, %v", servers, r, err)
+		}
+		if res, err := r.Resolve(context.Background(), "node.fixture.test"); err != nil || len(res.IPs) != 1 || res.IPs[0].String() != "192.0.2.44" {
+			t.Fatalf("hosts entry = %+v, %v", res, err)
+		}
+		if res, err := r.Resolve(context.Background(), "alias.fixture.test"); err != nil || len(res.IPs) != 0 || res.Host != "edge.fixture.test" {
+			t.Fatalf("hosts domain mapping = %+v, %v", res, err)
+		}
+		if res, err := r.Resolve(context.Background(), "other.fixture.test"); err != nil || len(res.IPs) != 0 || res.Host != "other.fixture.test" {
+			t.Fatalf("unmapped = %+v, %v; want the name left to the kernel", res, err)
+		}
+	}
+	// A mixed list keeps using only the reachable servers.
+	dnsSrv := startFakeUDPDNS(t, map[string]string{"node.fixture.test": "192.0.2.45"})
+	sys := trapSystemResolvers(t)
+	r, err := NewServerResolver(&model.ResolverProfile{Nameserver: []string{"system", dnsSrv.addr}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := r.Resolve(context.Background(), "node.fixture.test"); err != nil || len(res.IPs) != 1 || res.IPs[0].String() != "192.0.2.45" {
+		t.Fatalf("mixed list = %+v, %v", res, err)
+	}
+	if sys.calls.Load() != 0 {
+		t.Fatal("system resolver used for a mixed list")
 	}
 }
 

@@ -70,7 +70,7 @@ func TestManagedWorkerHTTPReplayAndCapabilityNegotiation(t *testing.T) {
 	defer service.Close()
 	remote := worker.NewRemoteExecutor(worker.RemoteOptions{Endpoint: service.URL, BackendID: "b", Token: "secret"})
 	caps, err := remote.Capabilities(ctx)
-	if err != nil || !caps.Durable || !caps.Metered || !caps.Cancellation {
+	if err != nil || !caps.Durable || !caps.Metered || !caps.Cancellation || !caps.SubscriptionDNS {
 		t.Fatalf("capabilities %+v %v", caps, err)
 	}
 	denied := worker.NewRemoteExecutor(worker.RemoteOptions{Endpoint: service.URL, BackendID: "b"})

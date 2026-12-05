@@ -40,8 +40,10 @@ func (e *ResolveError) Unwrap() error { return e.Err }
 // are followed), then proxy-server-nameserver (or nameserver). It owns an
 // independent Mihomo DNS resolver and never touches Mihomo's process-wide
 // resolvers, so concurrent tasks with different subscriptions do not interfere.
-// When the profile names nameservers, a failure is final: the system resolver
-// is never consulted.
+// When the profile names reachable nameservers, a failure is final: the system
+// resolver is never consulted. A list made only of "system"/"dhcp://" entries
+// asks for the system resolver in Mihomo, so it keeps the hosts table and
+// leaves unmapped names to the kernel, like a profile without nameservers.
 type ServerResolver struct {
 	hosts *trie.DomainTrie[resolver.HostValue]
 	dns   *dns.Resolver
@@ -76,18 +78,26 @@ func NewServerResolver(p *model.ResolverProfile) (*ServerResolver, error) {
 		r.hosts = tree
 	}
 	if servers := p.ServerNameservers(); len(servers) > 0 {
-		main, needBootstrap, err := parseNameservers(servers)
+		main, needBootstrap, systemSeen, err := parseNameservers(servers)
 		if err != nil {
 			return nil, &ResolveError{Cause: model.ResolveCauseConfig, Err: err}
 		}
 		if len(main) == 0 {
+			if systemSeen {
+				// Mihomo resolves with the system resolver here: only the
+				// hosts table is ours to apply.
+				if r.hosts == nil {
+					return nil, nil
+				}
+				return r, nil
+			}
 			return nil, &ResolveError{Cause: model.ResolveCauseNoServer, Err: errors.New("no supported nameserver")}
 		}
 		defaults := p.DefaultNameserver
 		if len(defaults) == 0 && needBootstrap {
 			defaults = mihomoDefaultNameservers
 		}
-		boot, _, err := parseNameservers(defaults)
+		boot, _, _, err := parseNameservers(defaults)
 		if err != nil {
 			return nil, &ResolveError{Cause: model.ResolveCauseConfig, Err: err}
 		}
@@ -196,11 +206,11 @@ func classifyResolveError(ctx context.Context, err error) error {
 
 // parseNameservers follows Mihomo's dns address syntax (config.parseNameServer)
 // for the transports a test backend can reach by itself. "system" and "dhcp"
-// are skipped because they would resolve with the backend's own system
-// configuration; a "#proxy" routing fragment is dropped because the backend
+// are skipped (systemSeen reports them) because they mean the backend's own
+// system resolver; a "#proxy" routing fragment is dropped because the backend
 // has no such proxy group, while "key=value" parameters are kept.
 // needBootstrap reports whether any server is addressed by name.
-func parseNameservers(servers []string) (out []dns.NameServer, needBootstrap bool, err error) {
+func parseNameservers(servers []string) (out []dns.NameServer, needBootstrap, systemSeen bool, err error) {
 	for _, server := range servers {
 		server = strings.TrimSpace(server)
 		if server == "" {
@@ -213,14 +223,15 @@ func parseNameservers(servers []string) (out []dns.NameServer, needBootstrap boo
 				server = "udp://" + server
 			}
 		} else if !strings.Contains(server, "://") {
-			if server == "system" {
+			if strings.EqualFold(server, "system") {
+				systemSeen = true
 				continue
 			}
 			server = "udp://" + server
 		}
 		u, perr := url.Parse(server)
 		if perr != nil {
-			return nil, false, perr
+			return nil, false, systemSeen, perr
 		}
 		params := map[string]string{}
 		for _, part := range strings.Split(u.Fragment, "&") {
@@ -252,11 +263,14 @@ func parseNameservers(servers []string) (out []dns.NameServer, needBootstrap boo
 		case "quic":
 			addr, err = hostWithDefaultPort(u.Host, "853")
 			netType = "quic"
+		case "system", "dhcp":
+			systemSeen = true
+			continue
 		default:
-			continue // system, dhcp, rcode, tailscale, easytier: not reachable here
+			continue // rcode, tailscale, easytier: not reachable here
 		}
 		if err != nil {
-			return nil, false, err
+			return nil, false, systemSeen, err
 		}
 		if host := u.Hostname(); host != "" {
 			if _, perr := netip.ParseAddr(host); perr != nil {
@@ -265,7 +279,7 @@ func parseNameservers(servers []string) (out []dns.NameServer, needBootstrap boo
 		}
 		out = append(out, dns.NameServer{Net: netType, Addr: addr, Params: params})
 	}
-	return out, needBootstrap, nil
+	return out, needBootstrap, systemSeen, nil
 }
 
 func pureIPNameservers(in []dns.NameServer) []dns.NameServer {

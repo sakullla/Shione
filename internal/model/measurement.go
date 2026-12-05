@@ -208,6 +208,11 @@ type BackendOutcome struct {
 	Reason   string `json:"reason,omitempty"`
 	ReasonEN string `json:"reason_en,omitempty"`
 	Detail   string `json:"detail,omitempty"`
+	// Notice/NoticeEN explain a caveat of a run that may still have
+	// completed, for example a backend that resolved node servers with its
+	// own DNS instead of the subscription DNS settings.
+	Notice   string `json:"notice,omitempty"`
+	NoticeEN string `json:"notice_en,omitempty"`
 }
 
 // Active reports whether the backend may still deliver results.
