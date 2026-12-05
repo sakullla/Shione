@@ -10,7 +10,6 @@ import (
 	"sync"
 
 	"github.com/tideecho/tideecho/internal/model"
-	"github.com/tideecho/tideecho/internal/regionflags"
 )
 
 const (
@@ -469,6 +468,8 @@ func RenderViewWithOptions(view model.ReportView, opts Options) ([]byte, error) 
 	customTitle := opts.hasCustomTitle()
 	view = applyViewOptions(view, opts)
 	norm := normalized(opts)
+	lang := norm.Lang
+	loc := localeFor(lang)
 	pal := paletteFor(norm.Theme)
 	scale := norm.Scale
 
@@ -478,39 +479,36 @@ func RenderViewWithOptions(view model.ReportView, opts Options) ([]byte, error) 
 
 	regular, topology := reportSections(view)
 	if topology && len(regular.Nodes) == 0 {
-		width = topoWidth
-		prepared := prepareTopology(face, view, width, true, opts)
+		prepared := prepareTopology(face, view, 0, true, opts)
+		width = prepared.width
 		height = max(pageMinH, prepared.draw(nil, face, view, pal, 1, opts))
 		renderAt = func(band *image.RGBA, activeScale int) {
 			prepared.draw(band, face, view, pal, activeScale, opts)
 		}
 	} else if !singleSite(view) {
 		hasService := false
+		hasNonService := false
 		for _, n := range regular.Nodes {
 			for _, m := range n.Metrics {
 				if strings.HasPrefix(m.ItemID, "service.") {
 					hasService = true
-					break
+				} else {
+					hasNonService = true
 				}
 			}
-			if hasService {
-				break
-			}
 		}
-		if hasService {
-			if !customTitle && (strings.TrimSpace(regular.Title) == "" || regular.Title == defaultReportTitle) {
-				regular.Title = "汐音 · 服务解锁测试"
-			}
-			for i := range regular.Nodes {
-				regular.Nodes[i].Entrance = ""
-			}
+		pureUnlock := hasService && !hasNonService
+		if pureUnlock && !customTitle && loc.isDefaultTitle(regular.Title) {
+			regular.Title = loc.unlockTitle
 		}
 		matrix := sizeMatrix(face, regular, opts)
 		width = matrix.width
+		var preparedTopo preparedTopology
 		if topology {
-			width = max(width, topoWidth)
-			extra := width - matrix.width
-			if extra > 0 {
+			preparedTopo = prepareTopology(face, view, width, false, opts)
+			if preparedTopo.width > matrix.width {
+				width = preparedTopo.width
+				extra := width - matrix.width
 				if len(matrix.columns) > 0 {
 					matrix.name += extra / 4
 					extra -= extra / 4
@@ -525,7 +523,7 @@ func RenderViewWithOptions(view model.ReportView, opts Options) ([]byte, error) 
 				matrix.width = width
 			}
 		}
-		preparedMatrix := matrix.prepare(face, regular, hasService, !topology, opts)
+		preparedMatrix := matrix.prepare(face, regular, pureUnlock, !topology, opts)
 		matrixH := preparedMatrix.draw(nil, face, regular, pal, 1, opts)
 		if !topology {
 			height = max(pageMinH, matrixH)
@@ -533,7 +531,6 @@ func RenderViewWithOptions(view model.ReportView, opts Options) ([]byte, error) 
 				preparedMatrix.draw(band, face, regular, pal, activeScale, opts)
 			}
 		} else {
-			preparedTopo := prepareTopology(face, view, width, false, opts)
 			topoH := preparedTopo.draw(nil, face, view, pal, 1, opts)
 			height = max(pageMinH, matrixH+topoH)
 			renderAt = func(band *image.RGBA, activeScale int) {
@@ -572,7 +569,7 @@ func RenderViewWithOptions(view model.ReportView, opts Options) ([]byte, error) 
 	physW := width * scale
 	physH := height * scale
 	if physH > maxRenderHeight {
-		return nil, fmt.Errorf("报告过大，请减少节点数或指定分页大小")
+		return nil, fmt.Errorf("%s", loc.reportTooLarge)
 	}
 
 	drawBand := func(band *image.RGBA) {
@@ -586,16 +583,26 @@ func RenderViewWithOptions(view model.ReportView, opts Options) ([]byte, error) 
 }
 
 // applyViewOptions ensures direct RenderViewWithOptions callers also get custom
-// titles, hidden-column filtering, and IP masking without mutating caller slices.
+// titles, language localization, hidden-column filtering, and IP masking without
+// mutating caller slices.
 func applyViewOptions(view model.ReportView, opts Options) model.ReportView {
+	lang := opts.effectiveLang()
+	loc := localeFor(lang)
 	if opts.hasCustomTitle() {
 		view.Title = strings.TrimSpace(opts.Title)
-	} else if strings.TrimSpace(view.Title) == "" {
-		view.Title = defaultReportTitle
+	} else if loc.isDefaultTitle(view.Title) {
+		view.Title = loc.defaultTitle
+	}
+	if loc.en && len(view.BackendNames) > 0 {
+		bn := make(map[string]string, len(view.BackendNames))
+		for k, v := range view.BackendNames {
+			bn[k] = loc.localizeBackendName(v)
+		}
+		view.BackendNames = bn
 	}
 	hidden := opts.hiddenSet()
 	maskIP := opts.maskIPEnabled()
-	if len(hidden) == 0 && !maskIP {
+	if len(hidden) == 0 && !maskIP && !loc.en {
 		return view
 	}
 	nodes := make([]model.NodeView, len(view.Nodes))
@@ -614,24 +621,36 @@ func applyViewOptions(view model.ReportView, opts Options) model.ReportView {
 					maskedParts := make([]string, 0, len(rawEntries))
 					for _, e := range rawEntries {
 						unmaskedParts = append(unmaskedParts, e.String())
-						maskedParts = append(maskedParts, formatNetwork(e, true))
+						maskedParts = append(maskedParts, formatNetworkLang(e, true, lang))
 					}
 					if n.Entrance == strings.Join(unmaskedParts, " / ") {
 						n.Entrance = strings.Join(maskedParts, " / ")
 					} else {
-						n.Entrance = stripCIDRAndMaskIP(n.Entrance)
+						n.Entrance = stripCIDRAndMaskIPLang(n.Entrance, lang)
 					}
 				}
 				n.Entries = cloneNetworks(rawEntries, true)
 			} else if n.Entrance != "" {
-				n.Entrance = stripCIDRAndMaskIP(n.Entrance)
+				n.Entrance = stripCIDRAndMaskIPLang(n.Entrance, lang)
 			}
+		} else if loc.en && len(n.Entries) > 0 && n.Entrance != "" {
+			parts := make([]string, 0, len(n.Entries))
+			for _, e := range n.Entries {
+				parts = append(parts, formatNetworkLang(e, false, lang))
+			}
+			n.Entrance = strings.Join(parts, " / ")
+		}
+		if loc.en && n.Entrance == "地区未知" {
+			n.Entrance = loc.unknownRegion
 		}
 		if len(n.Metrics) > 0 {
 			ms := make([]model.MetricView, 0, len(n.Metrics))
 			for _, m := range n.Metrics {
 				if isHiddenItem(m.ItemID, hidden) {
 					continue
+				}
+				if loc.en {
+					m.Label = localizeItemLabel(m.ItemID, m.Label, lang, maskIP)
 				}
 				rawMetricEntries := m.Entries
 				rawMetricNet := m.Network
@@ -647,7 +666,7 @@ func applyViewOptions(view model.ReportView, opts Options) model.ReportView {
 					m.Network = &cloned
 				}
 				if maskIP {
-					maskMetricView(&m, rawMetricEntries, rawMetricNet, rawText)
+					maskMetricViewLang(&m, rawMetricEntries, rawMetricNet, rawText, lang)
 				}
 				ms = append(ms, m)
 			}
@@ -689,27 +708,94 @@ func wrapText(face *fontFace, text string, size, maxWidth int) []string {
 
 var reportLineBreaks = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
 
+func isCJKOrFullwidth(r rune) bool {
+	return (r >= 0x2E80 && r <= 0x9FFF) ||
+		(r >= 0xAC00 && r <= 0xD7AF) ||
+		(r >= 0xF900 && r <= 0xFAFF) ||
+		(r >= 0xFF00 && r <= 0xFFEF)
+}
+
+func isBreakAfterDelim(r rune) bool {
+	switch r {
+	case '-', '/', ':', '.', '|', '·', ',', '_':
+		return true
+	}
+	return false
+}
+
+// wrapTextW wraps text into lines fitting within maxWidth, preferring spaces
+// and token delimiters (- / : . | · , _) for Latin/ASN/CIDR tokens and natural
+// character boundaries for CJK runs before falling back to hard rune breaks.
 func wrapTextW(face *fontFace, text string, size, weight, maxWidth int) []string {
 	text = reportLineBreaks.Replace(text)
-	var out []string
-	start, width := 0, 0.0
-	for i := 0; i < len(text); {
-		token, _, r, _ := regionflags.Next(text[i:])
-		advance := face.measureW(token, size, weight)
-		if i > start && width+advance > float64(maxWidth) {
-			out = append(out, text[start:i])
-			start, width = i, 0
-			if r == ' ' {
-				i += len(token)
-				start = i
-				continue
-			}
-		}
-		width += advance
-		i += len(token)
+	if text == "" || maxWidth <= 0 {
+		return []string{text}
 	}
+	var out []string
+	start := 0
+	width := 0.0
+	spaceBreak := -1
+	spaceNext := -1
+	softBreak := -1
+
+	for i := 0; i < len(text); {
+		token, _, r, isFlag := nextTextToken(text[i:])
+		n := len(token)
+		advance := face.measureW(token, size, weight)
+
+		if i > start && width+advance > float64(maxWidth) {
+			breakAt := i
+			nextStart := i
+			if spaceBreak > start {
+				// Prefer breaking before the current whitespace-delimited token
+				// when that whole token fits on a fresh line (keeps English words,
+				// ASNs and CIDRs intact). If the token itself exceeds maxWidth,
+				// use a delimiter/CJK break inside it when available.
+				wordEnd := spaceNext
+				for wordEnd < len(text) && text[wordEnd] != ' ' && text[wordEnd] != '\t' {
+					wordEnd++
+				}
+				if softBreak > spaceNext && face.measureW(text[spaceNext:wordEnd], size, weight) > float64(maxWidth) {
+					breakAt = softBreak
+					nextStart = softBreak
+				} else {
+					breakAt = spaceBreak
+					nextStart = spaceNext
+				}
+			} else if softBreak > start {
+				breakAt = softBreak
+				nextStart = softBreak
+			}
+
+			line := strings.TrimRight(text[start:breakAt], " \t")
+			out = append(out, line)
+			for nextStart < len(text) && (text[nextStart] == ' ' || text[nextStart] == '\t') {
+				nextStart++
+			}
+			start = nextStart
+			i = start
+			width = 0
+			spaceBreak = -1
+			spaceNext = -1
+			softBreak = -1
+			continue
+		}
+
+		if r == ' ' || r == '\t' {
+			if spaceBreak < 0 || spaceNext < i {
+				spaceBreak = i
+			}
+			spaceNext = i + n
+		} else if isBreakAfterDelim(r) || isCJKOrFullwidth(r) || isFlag || isSupportedEmoji(r) {
+			softBreak = i + n
+		}
+
+		width += advance
+		i += n
+	}
+
 	if start < len(text) || len(out) == 0 {
-		out = append(out, text[start:])
+		out = append(out, strings.TrimRight(text[start:], " \t"))
 	}
 	return out
 }

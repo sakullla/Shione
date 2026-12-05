@@ -30,8 +30,8 @@ const (
 	defaultReportBrand = "Shione"
 )
 
-// Options controls pagination, HiDPI scaling, theme, header/footer text,
-// column visibility, node sorting, and IP masking.
+// Options controls pagination, HiDPI scaling, theme, language, header/footer
+// text, column visibility, node sorting, and IP masking.
 type Options struct {
 	// PageSize is the maximum number of nodes on one image. Zero or negative
 	// renders all nodes onto a single unpaginated image.
@@ -40,6 +40,8 @@ type Options struct {
 	Scale int
 	// Theme selects the visual color palette ("light" or "dark"). Empty defaults to "light".
 	Theme string
+	// Lang selects the report language ("zh" or "en"). Empty or unsupported defaults to "zh".
+	Lang string
 	// Title overrides the default report title.
 	Title string
 	// Brand overrides the brand/watermark label. Empty defaults to "Shione".
@@ -105,6 +107,10 @@ func (o Options) effectiveTheme() string {
 	return model.ReportThemeLight
 }
 
+func (o Options) effectiveLang() string {
+	return normalizeLang(o.Lang)
+}
+
 func (o Options) effectiveBrand() string {
 	if b := strings.TrimSpace(o.Brand); b != "" {
 		return b
@@ -162,11 +168,12 @@ func (o Options) hidesColumn(name string) bool {
 func normalized(opts Options) Options {
 	opts.Scale = opts.effectiveScale()
 	opts.Theme = opts.effectiveTheme()
+	opts.Lang = opts.effectiveLang()
 	opts.Brand = opts.effectiveBrand()
 	opts.Footer = opts.effectiveFooter()
 	opts.SortBy = opts.effectiveSortBy()
 	if strings.TrimSpace(opts.Title) == "" {
-		opts.Title = defaultReportTitle
+		opts.Title = localeFor(opts.Lang).defaultTitle
 	} else {
 		opts.Title = strings.TrimSpace(opts.Title)
 	}
@@ -225,6 +232,8 @@ func BuildViews(result model.ResultSet, opts Options) []model.ReportView {
 // unlock metadata enrichment so JSON/Web and PNG share one source of truth.
 func BuildView(result model.ResultSet, page model.Page, opts Options) model.ReportView {
 	norm := normalized(opts)
+	lang := norm.Lang
+	loc := localeFor(lang)
 	hidden := opts.hiddenSet()
 	maskIP := opts.maskIPEnabled()
 
@@ -247,14 +256,13 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 	for index, id := range result.Backends {
 		name := result.BackendNames[id]
 		if name == "" {
-			name = fmt.Sprintf("执行位置 %d", index+1)
-			if id == "local" {
-				name = "本机"
-			}
+			name = loc.backendFallback(id, index)
+		} else {
+			name = loc.localizeBackendName(name)
 		}
 		view.BackendNames[id] = name
 	}
-	view.Items = filterItemViews(itemViews(result), hidden)
+	view.Items = filterItemViews(itemViewsLang(result, lang, maskIP), hidden)
 
 	order := sortedNodeOrder(result, norm.SortBy)
 	start := page.Index * page.Size
@@ -293,7 +301,7 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 	for index, nodeID := range order[start:end] {
 		name := result.NodeNames[nodeID]
 		if name == "" {
-			name = fmt.Sprintf("节点 %d", start+index+1)
+			name = loc.nodeFallback(start + index + 1)
 		}
 		proto := result.NodeProtocols[nodeID]
 		if hidden["protocol"] {
@@ -306,7 +314,7 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 				node.Entries = cloneNetworks(rawEntries, maskIP)
 				entries := make([]string, 0, len(rawEntries))
 				for _, entry := range rawEntries {
-					entries = append(entries, formatNetwork(entry, maskIP))
+					entries = append(entries, formatNetworkLang(entry, maskIP, lang))
 				}
 				node.Entrance = strings.Join(entries, " / ")
 			}
@@ -314,6 +322,7 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 		observed, failed, missing := false, false, false
 		for _, itemID := range selected {
 			label, unit, direction, kind := itemMeta(result.Selection, itemID)
+			label = localizeItemLabel(itemID, label, lang, maskIP)
 			for _, backendID := range backends {
 				metric := model.MetricView{
 					ItemID: itemID, BackendID: backendID, Label: label, Kind: kind,
@@ -328,14 +337,14 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 						cloned := cloneNetwork(*m.Network, maskIP)
 						metric.Network = &cloned
 					}
-					metric.Summary = m.UnlockSummary()
+					metric.Summary = m.UnlockSummaryLang(lang)
 					metric.Kind = m.Kind
 					metric.Unit = m.Unit
 					metric.Direction = m.Direction
 					metric.Status = m.Status
 					metric.HasValue = m.HasValue
 					metric.Value = m.Value
-					metric.DisplayValue = DisplayValue(m)
+					metric.DisplayValue = DisplayValueLang(m, lang)
 					metric.HasText = m.HasText
 					metric.Text = m.Text
 					metric.ServiceRegion = m.ServiceRegion
@@ -343,13 +352,13 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 					metric.SiteRegion = m.SiteRegion
 					metric.Evidence = m.Evidence
 					metric.UnlockLevel = m.UnlockLevel()
-					metric.Reason = Reason(m)
+					metric.Reason = ReasonLang(m, lang)
 					metric.FailureOwner = m.FailureOwner
 					metric.Stats = m.Stats
 					metric.Samples = m.Samples
 
 					if maskIP {
-						applyMetricIPMask(&metric, m)
+						applyMetricIPMaskLang(&metric, m, lang)
 					}
 
 					switch m.Status {
@@ -368,7 +377,7 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 					}
 				} else {
 					metric.Status = StatusMissing
-					metric.Reason = "无结果：后端未返回该项"
+					metric.Reason = loc.missingReason
 					missing = true
 				}
 				node.Metrics = append(node.Metrics, metric)
@@ -627,19 +636,14 @@ func cloneNetworks(src []netinfo.Network, maskIP bool) []netinfo.Network {
 // formatNetwork formats a network entry/exit, omitting CIDR when maskIP is true
 // so only flag, region and ASN remain visible.
 func formatNetwork(n netinfo.Network, maskIP bool) string {
-	if !maskIP {
+	return formatNetworkLang(n, maskIP, model.ReportLangZH)
+}
+
+func formatNetworkLang(n netinfo.Network, maskIP bool, lang string) string {
+	if !maskIP && !isEnglish(lang) {
 		return n.String()
 	}
-	var parts []string
-	if n.Country != "" {
-		parts = append(parts, netinfo.Region(n.Country))
-	} else {
-		parts = append(parts, "地区未知")
-	}
-	if n.ASN > 0 {
-		parts = append(parts, fmt.Sprintf("AS%d", n.ASN))
-	}
-	return strings.Join(parts, " · ")
+	return localeFor(lang).formatNetwork(n, maskIP)
 }
 
 var (
@@ -650,9 +654,14 @@ var (
 // stripCIDRAndMaskIP removes CIDR tokens (cleaning adjacent middot separators
 // per " / "-delimited entry segment) and masks any remaining IPv4/IPv6 literals.
 func stripCIDRAndMaskIP(s string) string {
+	return stripCIDRAndMaskIPLang(s, model.ReportLangZH)
+}
+
+func stripCIDRAndMaskIPLang(s, lang string) string {
 	if s == "" {
 		return ""
 	}
+	loc := localeFor(lang)
 	segments := entrySeparatorRe.Split(s, -1)
 	cleanedSegs := make([]string, 0, len(segments))
 	for _, seg := range segments {
@@ -672,50 +681,76 @@ func stripCIDRAndMaskIP(s string) string {
 		}
 		joined := strings.TrimSpace(strings.Join(kept, " · "))
 		if joined != "" {
-			cleanedSegs = append(cleanedSegs, netinfo.Mask(joined))
+			if loc.en {
+				joined = strings.ReplaceAll(joined, "地区未知", loc.unknownRegion)
+			}
+			cleanedSegs = append(cleanedSegs, loc.maskBrackets(netinfo.Mask(joined)))
 		}
 	}
 	if len(cleanedSegs) == 0 && strings.TrimSpace(s) != "" {
-		return "已隐藏"
+		return loc.hiddenPlaceholder
 	}
 	return strings.Join(cleanedSegs, " / ")
 }
 
 func maskExitIPDisplay(text string, net *netinfo.Network, maskIP bool) string {
+	return maskExitIPDisplayLang(text, net, maskIP, model.ReportLangZH)
+}
+
+func maskExitIPDisplayLang(text string, net *netinfo.Network, maskIP bool, lang string) string {
+	loc := localeFor(lang)
 	if !maskIP {
-		if ip, loc, ok := strings.Cut(strings.TrimPrefix(text, "ExitIP: "), " Location: "); ok {
-			if loc == "未知" {
-				return ip + " · 地区未知"
+		if ip, locationText, ok := strings.Cut(strings.TrimPrefix(text, "ExitIP: "), " Location: "); ok {
+			if locationText == "未知" || strings.EqualFold(locationText, "unknown") {
+				return ip + " · " + loc.unknownRegion
 			}
-			return ip + " · " + loc
+			if isEnglish(lang) {
+				if net != nil && net.Country != "" {
+					return ip + " · " + loc.region(net.Country)
+				}
+				return ip + " · " + loc.localizeFlagRegionEN(locationText)
+			}
+			return ip + " · " + locationText
 		}
-		return strings.Replace(strings.Replace(strings.TrimPrefix(text, "ExitIP: "), " Location: 未知", " · 地区未知", 1), " Location: ", " · ", 1)
+		return strings.Replace(strings.Replace(strings.TrimPrefix(text, "ExitIP: "), " Location: 未知", " · "+loc.unknownRegion, 1), " Location: ", " · ", 1)
 	}
 	if net != nil && (net.Country != "" || net.ASN > 0) {
-		return formatNetwork(*net, true)
+		return formatNetworkLang(*net, true, lang)
 	}
-	if _, loc, ok := strings.Cut(strings.TrimPrefix(text, "ExitIP: "), " Location: "); ok {
-		loc = strings.TrimSpace(loc)
-		if loc == "" || loc == "未知" {
-			return "地区未知"
+	if _, locationText, ok := strings.Cut(strings.TrimPrefix(text, "ExitIP: "), " Location: "); ok {
+		locationText = strings.TrimSpace(locationText)
+		if locationText == "" || locationText == "未知" || strings.EqualFold(locationText, "unknown") {
+			return loc.unknownRegion
 		}
-		return netinfo.Mask(loc)
+		if isEnglish(lang) {
+			locationText = loc.localizeFlagRegionEN(locationText)
+		}
+		return loc.maskBrackets(netinfo.Mask(locationText))
 	}
-	return stripCIDRAndMaskIP(strings.TrimPrefix(text, "ExitIP: "))
+	return stripCIDRAndMaskIPLang(strings.TrimPrefix(text, "ExitIP: "), lang)
 }
 
 func applyMetricIPMask(metric *model.MetricView, raw model.Measurement) {
-	maskMetricView(metric, raw.Entries, raw.Network, raw.Text)
+	maskMetricViewLang(metric, raw.Entries, raw.Network, raw.Text, model.ReportLangZH)
+}
+
+func applyMetricIPMaskLang(metric *model.MetricView, raw model.Measurement, lang string) {
+	maskMetricViewLang(metric, raw.Entries, raw.Network, raw.Text, lang)
 }
 
 // maskMetricView applies uniform IP and CIDR masking across both BuildView and
 // direct RenderView/RenderViewWithOptions paths.
 func maskMetricView(metric *model.MetricView, rawEntries []netinfo.Network, rawNetwork *netinfo.Network, rawText string) {
+	maskMetricViewLang(metric, rawEntries, rawNetwork, rawText, model.ReportLangZH)
+}
+
+func maskMetricViewLang(metric *model.MetricView, rawEntries []netinfo.Network, rawNetwork *netinfo.Network, rawText, lang string) {
+	loc := localeFor(lang)
 	if metric.Reason != "" {
-		metric.Reason = netinfo.Mask(metric.Reason)
+		metric.Reason = loc.maskBrackets(netinfo.Mask(metric.Reason))
 	}
 	if metric.Summary != "" {
-		metric.Summary = netinfo.Mask(metric.Summary)
+		metric.Summary = loc.maskBrackets(netinfo.Mask(metric.Summary))
 	}
 	switch {
 	case metric.ItemID == "topology.exit_ip":
@@ -727,7 +762,7 @@ func maskMetricView(metric *model.MetricView, rawEntries []netinfo.Network, rawN
 			src = metric.DisplayValue
 		}
 		if metric.HasText || src != "" {
-			masked := maskExitIPDisplay(src, rawNetwork, true)
+			masked := maskExitIPDisplayLang(src, rawNetwork, true, lang)
 			if metric.HasText || metric.Text != "" {
 				metric.Text = masked
 			}
@@ -739,7 +774,7 @@ func maskMetricView(metric *model.MetricView, rawEntries []netinfo.Network, rawN
 		if len(rawEntries) > 0 {
 			parts := make([]string, 0, len(rawEntries))
 			for _, e := range rawEntries {
-				parts = append(parts, formatNetwork(e, true))
+				parts = append(parts, formatNetworkLang(e, true, lang))
 			}
 			joined := strings.Join(parts, " / ")
 			if metric.HasText || metric.Text != "" {
@@ -750,15 +785,15 @@ func maskMetricView(metric *model.MetricView, rawEntries []netinfo.Network, rawN
 			}
 		} else {
 			if metric.Text != "" {
-				metric.Text = stripCIDRAndMaskIP(metric.Text)
+				metric.Text = stripCIDRAndMaskIPLang(metric.Text, lang)
 			}
 			if metric.DisplayValue != "" {
-				metric.DisplayValue = stripCIDRAndMaskIP(metric.DisplayValue)
+				metric.DisplayValue = stripCIDRAndMaskIPLang(metric.DisplayValue, lang)
 			}
 		}
 	case metric.Unit == model.UnitIP || strings.HasPrefix(metric.ItemID, "topology."):
 		if rawNetwork != nil && (rawNetwork.Country != "" || rawNetwork.ASN > 0) && (metric.HasText || metric.Text != "" || metric.DisplayValue != "") {
-			masked := formatNetwork(*rawNetwork, true)
+			masked := formatNetworkLang(*rawNetwork, true, lang)
 			if metric.HasText || metric.Text != "" {
 				metric.Text = masked
 			}
@@ -767,18 +802,18 @@ func maskMetricView(metric *model.MetricView, rawEntries []netinfo.Network, rawN
 			}
 		} else {
 			if metric.Text != "" {
-				metric.Text = stripCIDRAndMaskIP(metric.Text)
+				metric.Text = stripCIDRAndMaskIPLang(metric.Text, lang)
 			}
 			if metric.DisplayValue != "" {
-				metric.DisplayValue = stripCIDRAndMaskIP(metric.DisplayValue)
+				metric.DisplayValue = stripCIDRAndMaskIPLang(metric.DisplayValue, lang)
 			}
 		}
 	default:
 		if metric.Text != "" {
-			metric.Text = netinfo.Mask(metric.Text)
+			metric.Text = loc.maskBrackets(netinfo.Mask(metric.Text))
 		}
 		if metric.DisplayValue != "" {
-			metric.DisplayValue = netinfo.Mask(metric.DisplayValue)
+			metric.DisplayValue = loc.maskBrackets(netinfo.Mask(metric.DisplayValue))
 		}
 	}
 }
@@ -794,6 +829,10 @@ func selectedItems(result model.ResultSet) []string {
 // itemViews lists every offered item with its selection and availability, so
 // "not selected" and "disabled" stay visible in the report.
 func itemViews(result model.ResultSet) []model.ItemView {
+	return itemViewsLang(result, model.ReportLangZH, true)
+}
+
+func itemViewsLang(result model.ResultSet, lang string, maskIP bool) []model.ItemView {
 	selection := result.Selection
 	selected := map[string]bool{}
 	for _, id := range selectedItems(result) {
@@ -804,7 +843,7 @@ func itemViews(result model.ResultSet) []model.ItemView {
 	for _, item := range selection.Offered {
 		seen[item.ID] = true
 		out = append(out, model.ItemView{
-			ItemID: item.ID, Label: item.Label, Unit: item.Unit, Direction: item.Direction,
+			ItemID: item.ID, Label: localizeItemLabel(item.ID, item.Label, lang, maskIP), Unit: item.Unit, Direction: item.Direction,
 			Selected: selected[item.ID], Enabled: item.Enabled,
 		})
 	}
@@ -815,7 +854,7 @@ func itemViews(result model.ResultSet) []model.ItemView {
 		seen[id] = true
 		label, unit, direction, _ := itemMeta(selection, id)
 		out = append(out, model.ItemView{
-			ItemID: id, Label: label, Unit: unit, Direction: direction,
+			ItemID: id, Label: localizeItemLabel(id, label, lang, maskIP), Unit: unit, Direction: direction,
 			Selected: true, Enabled: true,
 		})
 	}
@@ -977,17 +1016,39 @@ func TaskStateLabel(state model.TaskState) string {
 
 // Lines returns a text representation of the report with full metric details.
 func Lines(view model.ReportView) []Line {
+	return LinesWithLang(view, model.ReportLangZH)
+}
+
+// LinesWithLang returns a localized text representation of the report ("zh" or "en").
+func LinesWithLang(view model.ReportView, lang string) []Line {
+	en := isEnglish(lang)
 	var out []Line
-	out = append(out, Line{Text: view.Title, Kind: "title"})
-	out = append(out, Line{Text: "状态：" + TaskStateLabel(view.State), Kind: "meta"})
+	title := view.Title
+	if en && localeFor(lang).isDefaultTitle(title) {
+		title = defaultReportTitleEN
+	}
+	out = append(out, Line{Text: title, Kind: "title"})
+	if en {
+		out = append(out, Line{Text: "Status: " + TaskStateLabelLang(view.State, lang), Kind: "meta"})
+	} else {
+		out = append(out, Line{Text: "状态：" + TaskStateLabel(view.State), Kind: "meta"})
+	}
 	if !view.GeneratedAt.IsZero() {
-		out = append(out, Line{Text: "生成时间：" + view.GeneratedAt.Format("2006-01-02 15:04:05"), Kind: "meta"})
+		if en {
+			out = append(out, Line{Text: "Generated: " + view.GeneratedAt.Format(reportTimestampFormat), Kind: "meta"})
+		} else {
+			out = append(out, Line{Text: "生成时间：" + view.GeneratedAt.Format("2006-01-02 15:04:05"), Kind: "meta"})
+		}
 	}
 	totalPages := view.Page.TotalPages
 	if totalPages <= 0 {
 		totalPages = 1
 	}
-	out = append(out, Line{Text: fmt.Sprintf("第 %d/%d 页（共 %d 个节点）", view.Page.Index+1, totalPages, view.Page.Total), Kind: "meta"})
+	if en {
+		out = append(out, Line{Text: fmt.Sprintf("Page %d/%d (%s)", view.Page.Index+1, totalPages, localeFor(lang).nodeCount(view.Page.Total)), Kind: "meta"})
+	} else {
+		out = append(out, Line{Text: fmt.Sprintf("第 %d/%d 页（共 %d 个节点）", view.Page.Index+1, totalPages, view.Page.Total), Kind: "meta"})
+	}
 	out = append(out, Line{Text: "", Kind: "blank"})
 
 	multiBackend := false
@@ -1012,41 +1073,65 @@ func Lines(view model.ReportView) []Line {
 			kind = "warning"
 		}
 		heading := "节点：" + node.Name
+		if en {
+			heading = "Node: " + node.Name
+		}
 		if node.State == model.StatusPartial || node.State == model.StatusFailed {
-			heading += " — " + StatusLabel(node.State)
+			heading += " — " + StatusLabelLang(node.State, lang)
 		}
 		out = append(out, Line{Text: heading, Kind: kind, Status: node.State})
 		for _, metric := range node.Metrics {
-			out = append(out, metricLine(metric, multiBackend, view.BackendNames[metric.BackendID]))
+			out = append(out, metricLineLang(metric, multiBackend, localeFor(lang).localizeBackendName(view.BackendNames[metric.BackendID]), lang))
 		}
-		out = append(out, itemSummary(view.Items, "未选择", func(item model.ItemView) bool {
-			return !item.Selected && item.Enabled
-		})...)
-		out = append(out, itemSummary(view.Items, "不可用", func(item model.ItemView) bool {
-			return !item.Enabled
-		})...)
+		if en {
+			out = append(out, itemSummaryLang(view.Items, "Unselected", ", ", lang, func(item model.ItemView) bool {
+				return !item.Selected && item.Enabled
+			})...)
+			out = append(out, itemSummaryLang(view.Items, "Unavailable", ", ", lang, func(item model.ItemView) bool {
+				return !item.Enabled
+			})...)
+		} else {
+			out = append(out, itemSummaryLang(view.Items, "未选择", "、", lang, func(item model.ItemView) bool {
+				return !item.Selected && item.Enabled
+			})...)
+			out = append(out, itemSummaryLang(view.Items, "不可用", "、", lang, func(item model.ItemView) bool {
+				return !item.Enabled
+			})...)
+		}
 		out = append(out, Line{Text: "", Kind: "blank"})
 	}
 	if view.Failure != nil {
-		reason := view.Failure.Message
-		if reason == "" {
-			reason = view.Failure.Code
+		reason := failureTextLang(view.Failure, lang)
+		if en {
+			out = append(out, Line{Text: "Task failure: " + reason, Kind: "failure"})
+		} else {
+			out = append(out, Line{Text: "任务失败原因：" + reason, Kind: "failure"})
 		}
-		out = append(out, Line{Text: "任务失败原因：" + reason, Kind: "failure"})
 	}
-	out = append(out, Line{Text: "图例：成功=已完成；失败/超时=未完成；无结果=缺少测量；未选择=本次未勾选", Kind: "legend"})
+	if en {
+		out = append(out, Line{Text: "Legend: OK=passed; Failed/Timeout=incomplete; Missing=no reading; Unselected=not requested", Kind: "legend"})
+	} else {
+		out = append(out, Line{Text: "图例：成功=已完成；失败/超时=未完成；无结果=缺少测量；未选择=本次未勾选", Kind: "legend"})
+	}
 	return out
 }
 
-func metricLine(metric model.MetricView, multiBackend bool, backendName string) Line {
-	label := metric.Label
+func metricLineLang(metric model.MetricView, multiBackend bool, backendName, lang string) Line {
+	en := isEnglish(lang)
+	label := localizeItemLabel(metric.ItemID, metric.Label, lang, true)
 	if label == "" {
 		label = metric.ItemID
 	}
 	if multiBackend && metric.BackendID != "" {
 		label = label + " [" + backendName + "]"
 	}
-	status := StatusLabel(metric.Status)
+	status := StatusLabelLang(metric.Status, lang)
+	sep := "："
+	openP, closeP := "（", "）"
+	if en {
+		sep = ": "
+		openP, closeP = " (", ")"
+	}
 	switch metric.Status {
 	case model.StatusSuccess:
 		value := metric.DisplayValue
@@ -1054,61 +1139,67 @@ func metricLine(metric model.MetricView, multiBackend bool, backendName string) 
 			value = metric.Text
 		}
 		if value == "" {
-			value = "无值"
+			if en {
+				value = "no value"
+			} else {
+				value = "无值"
+			}
 		}
-		text := label + "：成功 " + value
+		text := label + sep + status + " " + value
 		if metric.Reason != "" {
-			text += "（" + metric.Reason + "）"
+			text += openP + reportReasonLang(metric, lang) + closeP
 		}
 		return Line{Text: text, Kind: "success", Status: metric.Status}
 	case model.StatusPartial:
 		if strings.HasPrefix(metric.ItemID, "service.") {
-			val := metric.Summary
-			if val == "" {
-				val = metric.Text
+			val := localizeServiceSummary(metric, lang)
+			partialWord := "部分解锁"
+			if en {
+				partialWord = "Partial"
 			}
-			if val == "" {
-				val = "仅自制"
-			}
-			text := label + "：部分解锁 " + val
-			if metric.HasText && metric.Text != "" && metric.Text != val {
-				text += "（" + metric.Text + "）"
+			text := label + sep + partialWord + " " + val
+			if !en && metric.HasText && metric.Text != "" && metric.Text != val {
+				text += openP + metric.Text + closeP
 			}
 			return Line{Text: text, Kind: "warning", Status: metric.Status}
 		}
-		text := label + "：" + status
+		text := label + sep + status
 		if metric.Reason != "" {
-			text += "（" + metric.Reason + "）"
+			text += openP + reportReasonLang(metric, lang) + closeP
 		}
 		return Line{Text: text, Kind: "warning", Status: metric.Status}
 	case model.StatusRestricted, model.StatusUnknown, model.StatusUnsupported:
-		text := label + "：" + status
-		if strings.HasPrefix(metric.ItemID, "service.") && metric.HasText {
-			return Line{Text: text + "（" + metric.Text + "）", Kind: "warning", Status: metric.Status}
+		text := label + sep + status
+		if strings.HasPrefix(metric.ItemID, "service.") && metric.HasText && !en {
+			return Line{Text: text + openP + metric.Text + closeP, Kind: "warning", Status: metric.Status}
 		}
 		if metric.Reason != "" {
-			text += "（" + metric.Reason + "）"
+			text += openP + reportReasonLang(metric, lang) + closeP
 		}
 		return Line{Text: text, Kind: "warning", Status: metric.Status}
 	case StatusMissing:
-		return Line{Text: label + "：" + status + "（" + metric.Reason + "）", Kind: "muted", Status: metric.Status}
+		reason := metric.Reason
+		if en {
+			reason = translateReasonEN(reason)
+		}
+		return Line{Text: label + sep + status + openP + reason + closeP, Kind: "muted", Status: metric.Status}
 	default:
-		text := label + "：" + status
+		text := label + sep + status
 		if metric.Reason != "" {
-			text += "（" + metric.Reason + "）"
+			text += openP + reportReasonLang(metric, lang) + closeP
 		}
 		return Line{Text: text, Kind: "failure", Status: metric.Status}
 	}
 }
 
-// itemSummary renders one compact line listing item labels matching keep.
-func itemSummary(items []model.ItemView, prefix string, keep func(model.ItemView) bool) []Line {
+// itemSummaryLang renders one compact line listing item labels matching keep.
+func itemSummaryLang(items []model.ItemView, prefix, sep, lang string, keep func(model.ItemView) bool) []Line {
 	var labels []string
 	for _, item := range items {
 		if !keep(item) {
 			continue
 		}
-		label := item.Label
+		label := localizeItemLabel(item.ItemID, item.Label, lang, true)
 		if label == "" {
 			label = item.ItemID
 		}
@@ -1117,14 +1208,19 @@ func itemSummary(items []model.ItemView, prefix string, keep func(model.ItemView
 	if len(labels) == 0 {
 		return nil
 	}
-	return []Line{{Text: prefix + "：" + strings.Join(labels, "、"), Kind: "muted"}}
+	colon := "："
+	if isEnglish(lang) {
+		colon = ": "
+	}
+	return []Line{{Text: prefix + colon + strings.Join(labels, sep), Kind: "muted"}}
 }
 
 // AllLines returns the lines of every page for text-level verification.
 func AllLines(result model.ResultSet, opts Options) []Line {
+	lang := opts.effectiveLang()
 	var out []Line
 	for _, view := range BuildViews(result, opts) {
-		out = append(out, Lines(view)...)
+		out = append(out, LinesWithLang(view, lang)...)
 	}
 	return out
 }

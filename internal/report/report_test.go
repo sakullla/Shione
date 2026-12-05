@@ -1384,3 +1384,602 @@ func TestTopologyEntryBadgeDynamicWidthAndFit(t *testing.T) {
 		t.Fatalf("decode multi-entry topology PNG: %v", err)
 	}
 }
+
+func TestTidePaletteTokensAndTimestampFormat(t *testing.T) {
+	light := lightPalette()
+	if light.paper != (color.RGBA{0xf6, 0xf9, 0xfb, 0xff}) {
+		t.Fatalf("light paper = %#v, want #f6f9fb", light.paper)
+	}
+	if light.surface != (color.RGBA{0xff, 0xff, 0xff, 0xff}) {
+		t.Fatalf("light surface = %#v, want #ffffff", light.surface)
+	}
+	if light.accent != (color.RGBA{0x0e, 0x74, 0x90, 0xff}) {
+		t.Fatalf("light accent = %#v, want #0e7490", light.accent)
+	}
+
+	dark := darkPalette()
+	if dark.paper != (color.RGBA{0x0a, 0x10, 0x17, 0xff}) {
+		t.Fatalf("dark paper = %#v, want #0a1017", dark.paper)
+	}
+	if dark.surface != (color.RGBA{0x10, 0x19, 0x23, 0xff}) {
+		t.Fatalf("dark surface = %#v, want #101923", dark.surface)
+	}
+	if dark.accent != (color.RGBA{0x22, 0xb8, 0xcf, 0xff}) {
+		t.Fatalf("dark accent = %#v, want #22b8cf", dark.accent)
+	}
+
+	if reportTimestampFormat != "2006-01-02 15:04 MST" {
+		t.Fatalf("reportTimestampFormat = %q", reportTimestampFormat)
+	}
+}
+
+func TestReportI18nEnglishZeroHardcodedChinese(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"", model.ReportLangZH},
+		{"zh", model.ReportLangZH},
+		{"zh-CN", model.ReportLangZH},
+		{"en", model.ReportLangEN},
+		{"EN-US", model.ReportLangEN},
+		{"en_GB", model.ReportLangEN},
+		{"ja", model.ReportLangZH},
+	} {
+		if got := model.NormalizeReportLang(tc.in); got != tc.want {
+			t.Fatalf("NormalizeReportLang(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// Verify model.Measurement.UnlockSummaryLang("en") across semantic levels.
+	for _, tc := range []struct {
+		m    model.Measurement
+		want string
+	}{
+		{model.Measurement{ItemID: "service.netflix", Status: model.StatusSuccess, Evidence: "http_probe_full", ServiceRegion: "US"}, "Unlocked 🇺🇸 US"},
+		{model.Measurement{ItemID: "service.netflix", Status: model.StatusPartial, Evidence: "http_probe_originals", ServiceRegion: "JP"}, "Originals 🇯🇵 JP"},
+		{model.Measurement{ItemID: "service.chatgpt", Status: model.StatusRestricted, Evidence: "http_probe_restricted"}, "Restricted"},
+		{model.Measurement{ItemID: "service.claude", Status: model.StatusUnknown, Message: "触发限流 (HTTP 429)"}, "Rate Ltd"},
+		{model.Measurement{ItemID: "service.chatgpt", Status: model.StatusUnknown, Message: "需要人机验证"}, "Challenge"},
+		{model.Measurement{ItemID: "service.disney", Status: model.StatusTimeout}, "Timeout"},
+		{model.Measurement{ItemID: "service.youtube", Status: model.StatusFailed}, "Failed"},
+	} {
+		got := tc.m.UnlockSummaryLang("en")
+		if got != tc.want {
+			t.Fatalf("UnlockSummaryLang(en) = %q, want %q", got, tc.want)
+		}
+		if containsCJK(got) {
+			t.Fatalf("UnlockSummaryLang(en) leaked CJK: %q", got)
+		}
+	}
+
+	entry := netinfo.Network{Family: "IPv4", CIDR: "203.0.113.0/24", Country: "HK", ASN: 4515, Organization: "HKT"}
+	exit := netinfo.Network{Family: "IPv4", CIDR: "198.51.100.0/24", Country: "JP", ASN: 2914, Organization: "NTT"}
+	at := time.Date(2026, 12, 4, 15, 4, 0, 0, time.UTC)
+
+	rs := model.ResultSet{
+		TaskID: "task-en", State: model.TaskPartial, GeneratedAt: at,
+		NodeOrder:     []string{"n1", "n2"},
+		NodeNames:     map[string]string{"n1": "🇭🇰 HK-01", "n2": "🇯🇵 JP-01"},
+		NodeProtocols: map[string]string{"n1": "vless", "n2": "trojan"},
+		NodeEntrances: map[string][]netinfo.Network{"n1": {entry}, "n2": {entry}},
+		Backends:      []string{"local"},
+		BackendNames:  map[string]string{"local": "本机"},
+		SelectedItems: []string{"latency.tcp", "bandwidth.download", "service.netflix", "service.chatgpt", "topology.exit_v4"},
+		Selection: model.ItemSelection{
+			Selected: []string{"latency.tcp", "bandwidth.download", "service.netflix", "service.chatgpt", "topology.exit_v4"},
+			Offered: []model.TestItem{
+				{ID: "latency.tcp", Label: "TCP 延迟", Kind: model.MetricLatency, Unit: model.UnitMillisecond, Enabled: true},
+				{ID: "bandwidth.download", Label: "下载速度", Kind: model.MetricDownload, Unit: model.UnitMegabit, Enabled: true},
+				{ID: "service.netflix", Label: "Netflix", Kind: model.MetricService, Unit: model.UnitText, Enabled: true},
+				{ID: "service.chatgpt", Label: "ChatGPT", Kind: model.MetricService, Unit: model.UnitText, Enabled: true},
+				{ID: "topology.exit_v4", Label: "IPv4 出口", Kind: model.MetricTopology, Unit: model.UnitIP, Enabled: true},
+				{ID: "service.disney", Label: "Disney+", Kind: model.MetricService, Unit: model.UnitText, Enabled: true},
+			},
+		},
+		Measurements: []model.Measurement{
+			{NodeID: "n1", BackendID: "local", ItemID: "latency.tcp", Kind: model.MetricLatency, Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 32.5},
+			{NodeID: "n1", BackendID: "local", ItemID: "bandwidth.download", Kind: model.MetricDownload, Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: 210.4, Samples: []model.Sample{{Offset: time.Second, Value: 190}, {Offset: 2 * time.Second, Value: 230}}},
+			{NodeID: "n1", BackendID: "local", ItemID: "service.netflix", Kind: model.MetricService, Status: model.StatusPartial, Evidence: "http_probe_originals", ServiceRegion: "HK"},
+			{NodeID: "n1", BackendID: "local", ItemID: "service.chatgpt", Kind: model.MetricService, Status: model.StatusRestricted, Evidence: "http_probe_restricted", Message: "地区受限"},
+			{NodeID: "n1", BackendID: "local", ItemID: "topology.exit_v4", Kind: model.MetricTopology, Status: model.StatusSuccess, Network: &exit},
+
+			{NodeID: "n2", BackendID: "local", ItemID: "latency.tcp", Kind: model.MetricLatency, Unit: model.UnitMillisecond, Status: model.StatusTimeout, Message: "请求超时"},
+			{NodeID: "n2", BackendID: "local", ItemID: "bandwidth.download", Kind: model.MetricDownload, Unit: model.UnitMegabit, Status: model.StatusFailed, Message: "连接被重置"},
+			{NodeID: "n2", BackendID: "local", ItemID: "service.netflix", Kind: model.MetricService, Status: model.StatusSuccess, Evidence: "http_probe_full", ServiceRegion: "JP"},
+			{NodeID: "n2", BackendID: "local", ItemID: "service.chatgpt", Kind: model.MetricService, Status: model.StatusUnknown, Message: "触发限流 (HTTP 429)"},
+			{NodeID: "n2", BackendID: "local", ItemID: "topology.exit_v4", Kind: model.MetricTopology, Status: model.StatusTimeout, Message: "请求超时"},
+		},
+	}
+
+	enOpts := Options{Lang: "en", SortBy: model.SortDownloadDesc, Now: at}
+	view := BuildView(rs, model.NewPage(0, 10, 2), enOpts)
+	if containsCJK(view.Title) || view.Title != defaultReportTitleEN {
+		t.Fatalf("EN title = %q, want %q", view.Title, defaultReportTitleEN)
+	}
+	if view.BackendNames["local"] != "Local" {
+		t.Fatalf("EN backend name = %q, want Local", view.BackendNames["local"])
+	}
+	for _, n := range view.Nodes {
+		if containsCJK(n.Entrance) {
+			t.Fatalf("EN node entrance leaked CJK: %q", n.Entrance)
+		}
+		for _, m := range n.Metrics {
+			for _, field := range []string{m.Label, m.Summary, m.DisplayValue, m.Reason} {
+				if containsCJK(field) {
+					t.Fatalf("EN metric %s leaked CJK in %q", m.ItemID, field)
+				}
+			}
+		}
+	}
+	if view.Nodes[1].Metrics[3].Summary != "Rate Ltd" {
+		t.Fatalf("EN rate-limited Summary = %q, want Rate Ltd", view.Nodes[1].Metrics[3].Summary)
+	}
+	allEN := lineText(AllLines(rs, enOpts))
+	if containsCJK(allEN) {
+		t.Fatalf("EN AllLines leaked CJK:\n%s", allEN)
+	}
+	for _, want := range []string{"Shione Test Report", "TCP Latency", "Download", "Originals", "Restricted", "Rate limited (HTTP 429)", "Request timed out", "Connection reset"} {
+		if !strings.Contains(allEN, want) {
+			t.Fatalf("EN AllLines missing %q:\n%s", want, allEN)
+		}
+	}
+
+	// Render EN PNG across matrix+topology, standalone topology, and single-node in both themes.
+	for _, theme := range []string{model.ReportThemeLight, model.ReportThemeDark} {
+		opts := Options{Lang: "en", Theme: theme, SortBy: model.SortDownloadDesc}
+		if pages, err := RenderPages(rs, opts); err != nil {
+			t.Fatalf("EN matrix+topo (%s): %v", theme, err)
+		} else if _, err := png.Decode(bytes.NewReader(pages[0].PNG)); err != nil {
+			t.Fatalf("decode EN matrix+topo (%s): %v", theme, err)
+		}
+
+		// Single-node EN
+		singleRS := rs
+		singleRS.NodeOrder = []string{"n1"}
+		if pages, err := RenderPages(singleRS, opts); err != nil {
+			t.Fatalf("EN single (%s): %v", theme, err)
+		} else if _, err := png.Decode(bytes.NewReader(pages[0].PNG)); err != nil {
+			t.Fatalf("decode EN single (%s): %v", theme, err)
+		}
+
+		// Standalone topology EN
+		topoOpts := opts
+		topoOpts.HideColumns = []string{"latency.tcp", "bandwidth.download", "service.netflix", "service.chatgpt"}
+		if pages, err := RenderPages(rs, topoOpts); err != nil {
+			t.Fatalf("EN topology (%s): %v", theme, err)
+		} else if _, err := png.Decode(bytes.NewReader(pages[0].PNG)); err != nil {
+			t.Fatalf("decode EN topology (%s): %v", theme, err)
+		}
+	}
+}
+
+func TestMixedUnlockMatrixPreservesEntranceAndAllFooterBars(t *testing.T) {
+	face, err := loadedFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := netinfo.Network{Family: "IPv4", CIDR: "203.0.113.0/24", Country: "HK", ASN: 4515, Organization: "HKT"}
+	at := time.Date(2026, 12, 4, 15, 4, 0, 0, time.UTC)
+
+	mixed := model.ReportView{
+		Title: defaultReportTitle, State: model.TaskCompleted,
+		BackendNames: map[string]string{"b1": "上海"},
+		Page:         model.NewPage(0, 10, 2), GeneratedAt: at,
+		Nodes: []model.NodeView{
+			{NodeID: "n1", Name: "🇭🇰 HK-01", Protocol: "vless", Entrance: formatNetwork(entry, true), Entries: []netinfo.Network{entry}, Metrics: []model.MetricView{
+				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 32, DisplayValue: "32.00 ms"},
+				{ItemID: "bandwidth.download", BackendID: "b1", Label: "下载速度", Kind: model.MetricDownload, Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: 300, DisplayValue: "300.00 Mbps"},
+				{ItemID: "service.netflix", BackendID: "b1", Label: "Netflix", Kind: model.MetricService, Status: model.StatusSuccess, Summary: "解锁 🇭🇰 HK", UnlockLevel: model.UnlockFull},
+				{ItemID: "service.youtube", BackendID: "b1", Label: "YouTube", Kind: model.MetricService, Status: model.StatusSuccess, Summary: "解锁 🇭🇰 HK", UnlockLevel: model.UnlockFull},
+			}},
+			{NodeID: "n2", Name: "🇯🇵 JP-01", Protocol: "trojan", Entrance: formatNetwork(entry, true), Entries: []netinfo.Network{entry}, Metrics: []model.MetricView{
+				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusFailed},
+				{ItemID: "bandwidth.download", BackendID: "b1", Label: "下载速度", Kind: model.MetricDownload, Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: 150, DisplayValue: "150.00 Mbps"},
+				{ItemID: "service.netflix", BackendID: "b1", Label: "Netflix", Kind: model.MetricService, Status: model.StatusRestricted, Summary: "地区受限", UnlockLevel: model.UnlockRestricted},
+				{ItemID: "service.youtube", BackendID: "b1", Label: "YouTube", Kind: model.MetricService, Status: model.StatusSuccess, Summary: "解锁 🇯🇵 JP", UnlockLevel: model.UnlockFull},
+			}},
+		},
+	}
+
+	ml := sizeMatrix(face, mixed, Options{})
+	if ml.entry == 0 {
+		t.Fatal("mixed unlock matrix lost Entrance column")
+	}
+	pm := ml.prepare(face, mixed, false, true, Options{})
+	if pm.groupHeaderH == 0 || len(pm.groups) < 4 {
+		t.Fatalf("expected column group headers for mixed matrix, got h=%d groups=%+v", pm.groupHeaderH, pm.groups)
+	}
+	if pm.colMaxBW[1] != 300 {
+		t.Fatalf("colMaxBW[download] = %.1f, want 300", pm.colMaxBW[1])
+	}
+	if pm.success[0] != 1 || pm.success[1] != 2 || pm.success[2] != 1 || pm.success[3] != 2 {
+		t.Fatalf("success counts = %v, want [1 2 1 2]", pm.success)
+	}
+
+	// Render 1x and inspect footer progress bar pixels in BOTH non-service (col 0: tcp, col 1: download) and service (col 2, col 3) columns.
+	pal := lightPalette()
+	data, err := RenderViewWithOptions(mixed, Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Footer progress bar sits near the bottom of the matrix card (y = headerH(78)+14 + summaryH + 12 + totalHeaderH + bodyH + 31).
+	footerBarY := 78 + 14 + pm.summaryH + 12 + pm.groupHeaderH + pm.headerRowH + pm.bodyH + 31
+	colStartX := 24 + 48 + ml.name + 82 + ml.entry
+	for i, cw := range ml.columns {
+		colored := 0
+		for x := colStartX + 4; x < colStartX+cw-4; x++ {
+			c := color.RGBAModel.Convert(img.At(x, footerBarY+1)).(color.RGBA)
+			if c == pal.success || c == pal.partial || c == pal.failure {
+				colored++
+			}
+		}
+		if colored == 0 {
+			t.Fatalf("matrix column %d missing availability bar in footer at y=%d", i, footerBarY+1)
+		}
+		colStartX += cw
+	}
+
+	// Hiding entry via HideColumns hides Entrance cleanly.
+	hiddenView := applyViewOptions(mixed, Options{HideColumns: []string{"entry"}})
+	if sizeMatrix(face, hiddenView, Options{HideColumns: []string{"entry"}}).entry != 0 {
+		t.Fatal("HideColumns=[entry] did not hide Entrance column")
+	}
+
+	// Wide 12-service matrix stays compact enough for 2x HiDPI (width*2 <= maxRenderWidth).
+	wide := model.ReportView{
+		Title: defaultReportTitle, State: model.TaskCompleted,
+		BackendNames: map[string]string{"b1": "本机"},
+		Page:         model.NewPage(0, 10, 2), GeneratedAt: at,
+	}
+	for r := 0; r < 2; r++ {
+		n := model.NodeView{NodeID: fmt.Sprintf("n%d", r), Name: fmt.Sprintf("🇭🇰 Hong Kong Premium %02d", r+1), Protocol: "vless", Entrance: formatNetwork(entry, true)}
+		n.Metrics = append(n.Metrics,
+			model.MetricView{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 35, DisplayValue: "35.00 ms"},
+			model.MetricView{ItemID: "bandwidth.download", BackendID: "b1", Label: "下载速度", Kind: model.MetricDownload, Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: 250, DisplayValue: "250.00 Mbps"},
+		)
+		for s := 0; s < 12; s++ {
+			n.Metrics = append(n.Metrics, model.MetricView{
+				ItemID: fmt.Sprintf("service.svc%d", s), BackendID: "b1", Label: fmt.Sprintf("Service%d", s+1),
+				Kind: model.MetricService, Status: model.StatusSuccess, Summary: "解锁 🇺🇸 US", UnlockLevel: model.UnlockFull,
+			})
+		}
+		wide.Nodes = append(wide.Nodes, n)
+	}
+	widePNG, err := RenderViewWithOptions(wide, Options{Scale: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(widePNG))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Width > maxRenderWidth || cfg.Width < 1600 {
+		t.Fatalf("wide 12-service 2x PNG width = %d, expected crisp 2x <= %d", cfg.Width, maxRenderWidth)
+	}
+}
+
+func TestSummaryStripWrapsWithoutSilentTruncation(t *testing.T) {
+	face, err := loadedFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := model.ReportView{
+		Title: defaultReportTitle, State: model.TaskPartial,
+		BackendNames: map[string]string{"b1": "本机"},
+		Page:         model.NewPage(0, 10, 2),
+		GeneratedAt:  time.Date(2026, 12, 4, 15, 4, 0, 0, time.UTC),
+		Nodes: []model.NodeView{
+			{NodeID: "n1", Name: "N1", Protocol: "vless", State: model.StatusSuccess, Metrics: []model.MetricView{
+				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 28.5, DisplayValue: "28.50 ms"},
+				{ItemID: "bandwidth.download", BackendID: "b1", Label: "DL", Kind: model.MetricDownload, Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: 420.5, DisplayValue: "420.50 Mbps"},
+				{ItemID: "service.netflix", BackendID: "b1", Label: "NF", Kind: model.MetricService, Status: model.StatusSuccess, Summary: "解锁 🇺🇸 US"},
+			}},
+			{NodeID: "n2", Name: "N2", Protocol: "vless", State: model.StatusPartial, Metrics: []model.MetricView{
+				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP", Unit: model.UnitMillisecond, Status: model.StatusFailed},
+				{ItemID: "bandwidth.download", BackendID: "b1", Label: "DL", Kind: model.MetricDownload, Unit: model.UnitMegabit, Status: model.StatusFailed},
+				{ItemID: "service.netflix", BackendID: "b1", Label: "NF", Kind: model.MetricService, Status: model.StatusPartial, Summary: "仅自制 🇺🇸 US"},
+			}},
+		},
+	}
+	opts := Options{SortBy: model.SortDownloadDesc, Lang: "en"}
+	ml := sizeMatrix(face, view, opts)
+	pm := ml.prepare(face, view, false, true, opts)
+	totalKPIs := 0
+	for _, row := range pm.summaryRows {
+		totalKPIs += len(row)
+	}
+	if totalKPIs != 6 {
+		t.Fatalf("expected all 6 summary KPIs retained, got %d across %d rows", totalKPIs, len(pm.summaryRows))
+	}
+	if len(pm.summaryRows) < 2 || pm.summaryH <= 40 {
+		t.Fatalf("narrow matrix with 6 KPIs + sort tag should wrap onto >=2 rows, got rows=%d h=%d", len(pm.summaryRows), pm.summaryH)
+	}
+	if _, err := RenderViewWithOptions(view, opts); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSingleNodeSpeedAxisTicksMultilineBadgesAndMultiBackend(t *testing.T) {
+	at := time.Date(2026, 12, 4, 15, 4, 0, 0, time.UTC)
+	pal := lightPalette()
+
+	// 1. Speed chart Y-axis Mbps & X-axis time ticks + multiline semantic badge styling.
+	longService := "Unlocked 🇺🇸 US · Verified Full Streaming Catalog & Originals Across Multiple Regions"
+	single := model.ReportView{
+		Title: defaultReportTitleEN, State: model.TaskCompleted,
+		BackendNames: map[string]string{"b1": "Tokyo"},
+		Page:         model.NewPage(0, 10, 1), GeneratedAt: at,
+		Nodes: []model.NodeView{{
+			NodeID: "n1", Name: "🇯🇵 JP-Premium", Protocol: "vless",
+			Metrics: []model.MetricView{
+				{
+					ItemID: "bandwidth.download", BackendID: "b1", Label: "Download",
+					Kind: model.MetricDownload, Unit: model.UnitMegabit, Status: model.StatusSuccess,
+					HasValue: true, Value: 240.5, DisplayValue: "240.50 Mbps",
+					Samples: []model.Sample{
+						{Offset: time.Second, Value: 210},
+						{Offset: 2 * time.Second, Value: 255},
+						{Offset: 3 * time.Second, Value: 260},
+						{Offset: 4 * time.Second, Value: 237},
+					},
+				},
+				{
+					ItemID: "service.custom.stream", BackendID: "b1", Label: "Custom Stream",
+					Kind: model.MetricService, Status: model.StatusSuccess,
+					HasText: true, Summary: longService, UnlockLevel: model.UnlockFull,
+				},
+			},
+		}},
+	}
+
+	pngBytes, err := RenderViewWithOptions(single, Options{Scale: 1, Lang: "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(bytes.NewReader(pngBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Y-axis gutter: plotX = margin(24)+16 = 40, yAxis gutter is [42..88], plotY = 104+16+90 = 210..280.
+	yAxisInk := 0
+	for y := 214; y <= 284; y++ {
+		for x := 42; x <= 88; x++ {
+			if color.RGBAModel.Convert(img.At(x, y)) != pal.plotBg {
+				yAxisInk++
+			}
+		}
+	}
+	if yAxisInk < 20 {
+		t.Fatalf("expected Y-axis Mbps tick labels in left plot gutter, found only %d non-bg pixels", yAxisInk)
+	}
+	// X-axis label strip: baseline is innerY(220)+innerH(60)=280, labels sit in [284..304].
+	xAxisInk := 0
+	for y := 284; y <= 304; y++ {
+		for x := 88; x <= singleNarrowWidth-44; x++ {
+			if color.RGBAModel.Convert(img.At(x, y)) != pal.plotBg {
+				xAxisInk++
+			}
+		}
+	}
+	if xAxisInk < 15 {
+		t.Fatalf("expected X-axis time tick labels below plot baseline, found only %d non-bg pixels", xAxisInk)
+	}
+	// Multiline service value must keep its badgeSuccess background container.
+	badgePixels := 0
+	for y := 340; y < img.Bounds().Dy()-30; y++ {
+		for x := singleNarrowWidth / 2; x < singleNarrowWidth-30; x++ {
+			if color.RGBAModel.Convert(img.At(x, y)) == pal.badgeSuccess.bg {
+				badgePixels++
+			}
+		}
+	}
+	if badgePixels < 2000 {
+		t.Fatalf("expected multiline metric value to keep semantic badge container, found only %d badge pixels", badgePixels)
+	}
+
+	// 2. Single-node multi-backend stays on detail sheet (not matrix).
+	multiB := model.ReportView{
+		Title: defaultReportTitle, State: model.TaskPartial,
+		BackendNames: map[string]string{"sh": "上海", "tk": "东京"},
+		Page:         model.NewPage(0, 10, 1), GeneratedAt: at,
+		Nodes: []model.NodeView{{
+			NodeID: "n1", Name: "🇭🇰 香港 01", Protocol: "vless",
+			Metrics: []model.MetricView{
+				{ItemID: "bandwidth.download", BackendID: "sh", Label: "下载速度", Kind: model.MetricDownload, Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: 180, DisplayValue: "180.00 Mbps", Samples: []model.Sample{{Offset: time.Second, Value: 180}}},
+				{ItemID: "latency.tcp", BackendID: "sh", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 35, DisplayValue: "35.00 ms"},
+				{ItemID: "bandwidth.download", BackendID: "tk", Label: "下载速度", Kind: model.MetricDownload, Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: 290, DisplayValue: "290.00 Mbps", Samples: []model.Sample{{Offset: time.Second, Value: 290}}},
+				{ItemID: "latency.tcp", BackendID: "tk", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusTimeout, Reason: "context deadline exceeded"},
+			},
+		}},
+	}
+	if !singleSite(multiB) {
+		t.Fatal("single-node multi-backend view should stay on detail sheet (singleSite == true)")
+	}
+	mbPNG, err := RenderViewWithOptions(multiB, Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mbCfg, err := png.DecodeConfig(bytes.NewReader(mbPNG))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mbCfg.Width != singleNarrowWidth {
+		t.Fatalf("single-node multi-backend width = %d, want detail sheet width %d", mbCfg.Width, singleNarrowWidth)
+	}
+	if mbCfg.Height < 650 {
+		t.Fatalf("single-node multi-backend height = %d, expected stacked backend detail sections", mbCfg.Height)
+	}
+}
+
+func TestTopologyNumericSortingAdaptiveWidthBadgesAndDiagnostics(t *testing.T) {
+	face, err := loadedFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 4, 15, 4, 0, 0, time.UTC)
+	exit := netinfo.Network{Family: "IPv4", CIDR: "198.51.100.0/24", Country: "JP", ASN: 2914, Organization: "NTT"}
+
+	// Build 12 distinct entries + 1 multi-entry node (#1,2,3,4) + 1 failed probe node.
+	var nodes []model.NodeView
+	var entries []netinfo.Network
+	for i := 1; i <= 12; i++ {
+		e := netinfo.Network{Family: "IPv4", CIDR: fmt.Sprintf("203.0.%d.0/24", 100+i), Country: "HK", ASN: uint32(4500 + i), Organization: "Carrier"}
+		entries = append(entries, e)
+		nodes = append(nodes, model.NodeView{
+			NodeID: fmt.Sprintf("n%02d", i), Name: fmt.Sprintf("Node-%02d", i),
+			Entries: []netinfo.Network{e},
+			Metrics: []model.MetricView{{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &exit}},
+		})
+	}
+	// Multi-entry node referencing entries 1,2,3,4
+	nodes = append(nodes, model.NodeView{
+		NodeID: "n-multi", Name: "Multi-Entry",
+		Entries: entries[:4],
+		Metrics: []model.MetricView{{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &exit}},
+	})
+	// Failed exit node without entry (must sort last as "—" and emit diagnostic)
+	nodes = append(nodes, model.NodeView{
+		NodeID: "n-fail", Name: "Dead-Node",
+		Metrics: []model.MetricView{{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusTimeout, Reason: "context deadline exceeded"}},
+	})
+
+	view := model.ReportView{
+		Title: defaultReportTitle, State: model.TaskPartial,
+		BackendNames: map[string]string{"b1": "本机"},
+		Page:         model.NewPage(0, 50, len(nodes)), GeneratedAt: at,
+		Nodes: nodes,
+	}
+
+	_, exits, diags := topologyRowsLang(view, "en", false)
+	var order []string
+	for _, ex := range exits {
+		order = append(order, ex.entry)
+	}
+	wantOrder := []string{"1", "1,2,3,4", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "—"}
+	if strings.Join(order, "|") != strings.Join(wantOrder, "|") {
+		t.Fatalf("topology numeric entry order = %v, want %v", order, wantOrder)
+	}
+	if len(diags) != 1 || !strings.Contains(diags[0].reason, "timed out") {
+		t.Fatalf("topology diagnostics = %+v, want 1 timeout diagnostic", diags)
+	}
+
+	pt := prepareTopology(face, view, 0, true, Options{MaskIP: boolPtr(false), Lang: "en"})
+	badgeText, _ := entryBadgeLayout(face, pt.outWidths[0], "#1,2,3,4")
+	if badgeText != "#1,2,3,4" {
+		t.Fatalf("multi-entry badge clipped to %q in column width %d", badgeText, pt.outWidths[0])
+	}
+	if len(pt.summaryRows) == 0 || len(pt.diagLines) == 0 {
+		t.Fatalf("expected topology summary and diagnostics, got summary=%d diags=%d", len(pt.summaryRows), len(pt.diagLines))
+	}
+	if pngBytes, err := RenderViewWithOptions(view, Options{MaskIP: boolPtr(false), Lang: "en"}); err != nil {
+		t.Fatal(err)
+	} else if _, err := png.Decode(bytes.NewReader(pngBytes)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Single-node pure topology adapts to a compact width (< 1360).
+	singleTopo := model.ReportView{
+		Title: defaultReportTitle, State: model.TaskCompleted,
+		BackendNames: map[string]string{"b1": "本机"},
+		Page:         model.NewPage(0, 10, 1), GeneratedAt: at,
+		Nodes: []model.NodeView{{
+			NodeID: "n1", Name: "HK-01",
+			Entries: []netinfo.Network{entries[0]},
+			Metrics: []model.MetricView{{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &exit}},
+		}},
+	}
+	stPNG, err := RenderViewWithOptions(singleTopo, Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stCfg, err := png.DecodeConfig(bytes.NewReader(stPNG))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stCfg.Width >= topoMaxWidth || stCfg.Width < singleNarrowWidth {
+		t.Fatalf("single-node pure topology width = %d, expected compact width in [%d, %d)", stCfg.Width, singleNarrowWidth, topoMaxWidth)
+	}
+}
+
+func TestEmojiRenderingNoTofuAndSmartWordWrap(t *testing.T) {
+	face, err := loadedFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Variation selector U+FE0F adds zero advance and high-frequency emoji draw colored ink.
+	if w1, w2 := face.measureW("✈️", 14, weightRegular), face.measureW("✈", 14, weightRegular); math.Abs(w1-w2) > 0.01 {
+		t.Fatalf("U+FE0F changed width: with=%.2f without=%.2f", w1, w2)
+	}
+	bg := color.RGBA{0xff, 0xff, 0xff, 0xff}
+	fg := color.RGBA{0x0f, 0x1d, 0x2c, 0xff}
+	img := image.NewRGBA(image.Rect(0, 0, 320, 48))
+	for y := 0; y < 48; y++ {
+		for x := 0; x < 320; x++ {
+			img.SetRGBA(x, y, bg)
+		}
+	}
+	sample := "⚡🚀🔥💎⭐✈️🏠🟢🛡️🧠"
+	endX := face.drawTextWScaled(img, 8, 10, sample, 20, weightSemiBold, 1, fg, color.RGBA{})
+	if endX <= 120 {
+		t.Fatalf("expected positive pen advance for emoji sample, got %.1f", endX)
+	}
+	colored := 0
+	for y := 0; y < 48; y++ {
+		for x := 0; x < 320; x++ {
+			c := img.RGBAAt(x, y)
+			if c != bg && (c.R != c.G || c.G != c.B) {
+				colored++
+			}
+		}
+	}
+	if colored < 200 {
+		t.Fatalf("expected crisp colored vector emoji pixels, found only %d", colored)
+	}
+
+	// Unknown unmapped emoji must NOT render the font's .notdef glyph 0 mask.
+	notdefMask := face.maskW(0, 20, weightRegular)
+	unkImg := image.NewRGBA(image.Rect(0, 0, 40, 40))
+	notdefImg := image.NewRGBA(image.Rect(0, 0, 40, 40))
+	face.drawTextWScaled(unkImg, 4, 8, "\U0001F9E0", 20, weightRegular, 1, fg, color.RGBA{})
+	if notdefMask != nil {
+		blendMask(notdefImg, 4+notdefMask.xoff, int(math.Round(8+face.ascentPixels(20)))+notdefMask.yoff, notdefMask, fg)
+		if bytes.Equal(unkImg.Pix, notdefImg.Pix) {
+			t.Fatal("unknown emoji fell back to raw .notdef tofu box")
+		}
+	}
+
+	// 2. Smart word wrapping keeps English words and CIDRs intact at boundaries.
+	words := wrapTextW(face, "Very Long International Transit Carrier", 13, weightRegular, 120)
+	for _, line := range words {
+		if face.measureW(line, 13, weightRegular) > 120.5 {
+			t.Fatalf("wrapped line %q exceeds maxWidth 120", line)
+		}
+	}
+	if len(words) < 2 || words[0] != "Very Long" {
+		t.Fatalf("English word wrap broke mid-word: %#v", words)
+	}
+
+	cidrLines := wrapTextW(face, "香港 · AS4515 · 203.0.113.0/24", 12, weightRegular, 145)
+	foundIntactCIDR := false
+	for _, line := range cidrLines {
+		if line == "203.0.113.0/24" {
+			foundIntactCIDR = true
+		}
+	}
+	if !foundIntactCIDR {
+		t.Fatalf("CIDR split unnecessarily instead of wrapping at word boundary: %#v", cidrLines)
+	}
+
+	ipv6Lines := wrapTextW(face, "2001:db8:abcd:ef01::/64", 12, weightRegular, 110)
+	if len(ipv6Lines) < 2 || !strings.HasSuffix(ipv6Lines[0], ":") {
+		t.Fatalf("narrow IPv6 CIDR should break at ':' boundary, got %#v", ipv6Lines)
+	}
+
+	hyphenLines := wrapTextW(face, "HK-IPLC-Premium-Node", 13, weightSemiBold, 100)
+	if len(hyphenLines) < 2 || !strings.HasSuffix(hyphenLines[0], "-") {
+		t.Fatalf("hyphenated token should break at '-' boundary, got %#v", hyphenLines)
+	}
+}

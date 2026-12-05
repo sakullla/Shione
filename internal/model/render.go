@@ -103,11 +103,14 @@ type ReportView struct {
 	Failure      *Failure          `json:"failure,omitempty"`
 }
 
-// Report theme and node sort identifiers shared across report renderer,
+// Report theme, language and node sort identifiers shared across report renderer,
 // control API, Web UI and Telegram Bot.
 const (
 	ReportThemeLight = "light"
 	ReportThemeDark  = "dark"
+
+	ReportLangZH = "zh"
+	ReportLangEN = "en"
 
 	SortOriginal     = "original"
 	SortName         = "name"
@@ -116,6 +119,16 @@ const (
 	SortUploadDesc   = "upload_desc"
 	SortUnlocksDesc  = "unlocks_desc"
 )
+
+// NormalizeReportLang normalizes a report language code to "zh" or "en",
+// safely defaulting empty or unsupported values to "zh".
+func NormalizeReportLang(lang string) string {
+	s := strings.ToLower(strings.TrimSpace(lang))
+	if s == ReportLangEN || strings.HasPrefix(s, "en-") || strings.HasPrefix(s, "en_") {
+		return ReportLangEN
+	}
+	return ReportLangZH
+}
 
 // ValidSortBy reports whether sortBy is empty (default) or one of the
 // supported node sort orders.

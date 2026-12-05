@@ -32,6 +32,13 @@ type outbound struct {
 	stack                      string
 }
 
+type topoDiagnostic struct {
+	nodeName    string
+	backendName string
+	metricLabel string
+	reason      string
+}
+
 // Split by actual requested measurements so a plain unlock report stays compact.
 func reportSections(v model.ReportView) (regular model.ReportView, topo bool) {
 	regular = v
@@ -63,11 +70,11 @@ func networkGroupKey(n netinfo.Network) string {
 	return fmt.Sprintf("%s|%s|%d|%s|%s", n.Family, n.Country, n.ASN, n.Organization, n.Detail)
 }
 
-func location(n netinfo.Network) string {
+func locationLang(n netinfo.Network, loc reportLocale) string {
 	if n.Country == "" {
-		return "未知"
+		return loc.unknownShort
 	}
-	return netinfo.Region(n.Country)
+	return loc.region(n.Country)
 }
 
 func asLabel(n netinfo.Network) string {
@@ -84,10 +91,72 @@ func valueOrDash(s string) string {
 	return s
 }
 
+// compareEntryRef compares entry group reference tags numerically so #2 sorts
+// before #10, multi-entry refs (#1,2) compare element-by-element, and missing
+// entries ("—") always sort last.
+func compareEntryRef(a, b string) int {
+	aDash := a == "" || a == "—"
+	bDash := b == "" || b == "—"
+	if aDash != bDash {
+		if aDash {
+			return 1
+		}
+		return -1
+	}
+	if aDash && bDash {
+		return 0
+	}
+	ap := strings.Split(strings.TrimPrefix(a, "#"), ",")
+	bp := strings.Split(strings.TrimPrefix(b, "#"), ",")
+	limit := min(len(ap), len(bp))
+	for i := 0; i < limit; i++ {
+		an, aErr := strconv.Atoi(strings.TrimSpace(ap[i]))
+		bn, bErr := strconv.Atoi(strings.TrimSpace(bp[i]))
+		if aErr == nil && bErr == nil {
+			if an != bn {
+				if an < bn {
+					return -1
+				}
+				return 1
+			}
+		} else if ap[i] != bp[i] {
+			if ap[i] < bp[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	if len(ap) != len(bp) {
+		if len(ap) < len(bp) {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
 func topologyRows(v model.ReportView) ([]entryGroup, []outbound) {
+	groups, exits, _ := topologyRowsLang(v, model.ReportLangZH, true)
+	return groups, exits
+}
+
+func topologyRowsLang(v model.ReportView, lang string, maskIP bool) ([]entryGroup, []outbound, []topoDiagnostic) {
+	loc := localeFor(lang)
 	var groups []entryGroup
 	var exits []outbound
+	var diags []topoDiagnostic
 	indices := map[string]int{}
+
+	seenBackends := map[string]bool{}
+	for _, n := range v.Nodes {
+		for _, m := range n.Metrics {
+			if topologyMetric(m.ItemID) && m.BackendID != "" {
+				seenBackends[m.BackendID] = true
+			}
+		}
+	}
+	multiBackend := len(seenBackends) > 1
+
 	for _, n := range v.Nodes {
 		byBackend := map[string][]model.MetricView{}
 		var backends []string
@@ -112,6 +181,22 @@ func topologyRows(v model.ReportView) ([]entryGroup, []outbound) {
 			var results []netinfo.Network
 			var missing []string
 			for _, m := range ms {
+				if m.Status != model.StatusSuccess {
+					reason := reportReasonLang(m, lang)
+					if reason == "" {
+						reason = StatusLabelLang(m.Status, lang)
+					}
+					bName := ""
+					if multiBackend {
+						bName = loc.localizeBackendName(v.BackendNames[backend])
+					}
+					diags = append(diags, topoDiagnostic{
+						nodeName:    printableName(n.Name),
+						backendName: bName,
+						metricLabel: localizeItemLabel(m.ItemID, m.Label, lang, maskIP),
+						reason:      reason,
+					})
+				}
 				if m.Network != nil {
 					if key := networkGroupKey(*m.Network); key != "" {
 						if !unique[key] {
@@ -122,7 +207,7 @@ func topologyRows(v model.ReportView) ([]entryGroup, []outbound) {
 					}
 				}
 				if m.ItemID == "topology.exit_v6" || m.ItemID == "topology.exit_v4" {
-					missing = append(missing, strings.TrimPrefix(m.ItemID, "topology.exit_")+" 未取得")
+					missing = append(missing, loc.missingStack(strings.TrimPrefix(m.ItemID, "topology.exit_")))
 				}
 			}
 			var refs []string
@@ -165,8 +250,8 @@ func topologyRows(v model.ReportView) ([]entryGroup, []outbound) {
 	}
 	sort.SliceStable(exits, func(i, j int) bool {
 		a, b := exits[i], exits[j]
-		if a.entry != b.entry {
-			return a.entry < b.entry
+		if cmp := compareEntryRef(a.entry, b.entry); cmp != 0 {
+			return cmp < 0
 		}
 		if a.network.Country != b.network.Country {
 			return a.network.Country < b.network.Country
@@ -176,10 +261,10 @@ func topologyRows(v model.ReportView) ([]entryGroup, []outbound) {
 		}
 		return a.network.CIDR < b.network.CIDR
 	})
-	return groups, exits
+	return groups, exits, diags
 }
 
-const topoWidth = 1360
+const topoMaxWidth = 1360
 
 type entryRowData struct {
 	vals  []string
@@ -207,18 +292,61 @@ type preparedTopology struct {
 	rows        [][]string
 	offsets     []int
 	outBodyH    int
+	summaryRows [][]summaryKPI
+	summaryH    int
+	diagnostics []topoDiagnostic
+	diagLines   [][]string
 }
 
-func prepareTopology(face *fontFace, v model.ReportView, width int, standalone bool, opts Options) preparedTopology {
-	const margin = 24
-	if width < topoWidth {
-		width = topoWidth
+func measureAdaptiveCols(face *fontFace, headers []string, rows [][]string, mins, maxs []int, entryMinW int) []int {
+	cols := make([]int, len(headers))
+	for i, h := range headers {
+		w := int(math.Ceil(face.measureW(h, 12, weightSemiBold))) + 24
+		if i < len(mins) {
+			w = max(w, mins[i])
+		}
+		if i == 0 && entryMinW > 0 {
+			w = max(w, entryMinW)
+		}
+		cols[i] = w
 	}
-	cardW := width - 2*margin
-	showCIDR := !opts.maskIPEnabled()
+	for _, row := range rows {
+		for i, val := range row {
+			if i >= len(cols) {
+				break
+			}
+			var need int
+			if i == 0 {
+				need = int(math.Ceil(face.measureW(val, 11, weightBold))) + 28
+			} else {
+				need = int(math.Ceil(face.measureW(val, 13, weightMedium))) + 26
+			}
+			if i < len(maxs) && maxs[i] > 0 {
+				need = min(need, maxs[i])
+			}
+			cols[i] = max(cols[i], need)
+		}
+	}
+	for i := range cols {
+		if i < len(maxs) && maxs[i] > 0 {
+			cols[i] = min(cols[i], maxs[i])
+		}
+		if i == 0 && entryMinW > 0 {
+			cols[i] = max(cols[i], entryMinW)
+		}
+	}
+	return cols
+}
+
+func prepareTopology(face *fontFace, v model.ReportView, minWidth int, standalone bool, opts Options) preparedTopology {
+	const margin = 24
+	lang := opts.effectiveLang()
+	loc := localeFor(lang)
+	maskIP := opts.maskIPEnabled()
+	showCIDR := !maskIP
 	hideEntry := opts.hidesColumn("entry")
 	hideExit := opts.hidesColumn("exit")
-	groups, out := topologyRows(v)
+	groups, out, diags := topologyRowsLang(v, lang, maskIP)
 
 	uniqueExits := map[string]bool{}
 	for _, r := range out {
@@ -235,41 +363,135 @@ func prepareTopology(face *fontFace, v model.ReportView, width int, standalone b
 		}
 	}
 
-	var inHeaders []string
-	var inWidths []int
+	inHeaders := loc.entryHeaders(showCIDR, hasDetail)
 	inColCIDR := -1
+	if showCIDR {
+		inColCIDR = 5
+	}
+	inRawRows := make([][]string, len(groups))
+	for i, g := range groups {
+		n := g.network
+		tag := "#" + strconv.Itoa(i+1)
+		switch {
+		case showCIDR && hasDetail:
+			inRawRows[i] = []string{tag, locationLang(n, loc), asLabel(n), valueOrDash(n.Organization), valueOrDash(n.Family), valueOrDash(n.CIDR), valueOrDash(n.Detail), strconv.Itoa(len(g.nodes)), strconv.Itoa(len(g.exits))}
+		case showCIDR:
+			inRawRows[i] = []string{tag, locationLang(n, loc), asLabel(n), valueOrDash(n.Organization), valueOrDash(n.Family), valueOrDash(n.CIDR), strconv.Itoa(len(g.nodes)), strconv.Itoa(len(g.exits))}
+		case hasDetail:
+			inRawRows[i] = []string{tag, locationLang(n, loc), asLabel(n), valueOrDash(n.Organization), valueOrDash(n.Family), valueOrDash(n.Detail), strconv.Itoa(len(g.nodes)), strconv.Itoa(len(g.exits))}
+		default:
+			inRawRows[i] = []string{tag, locationLang(n, loc), asLabel(n), valueOrDash(n.Organization), valueOrDash(n.Family), strconv.Itoa(len(g.nodes)), strconv.Itoa(len(g.exits))}
+		}
+	}
+
+	outHeaders := loc.exitHeaders(showCIDR)
+	outColCIDR := -1
+	outColNode := 5
+	if showCIDR {
+		outColCIDR = 5
+		outColNode = 6
+	}
+
+	backends := map[string]bool{}
+	for _, r := range out {
+		backends[r.backend] = true
+	}
+	rows := make([][]string, 0, len(out))
+	maxEntryBadgeW := 0
+	for _, r := range out {
+		n := r.network
+		name := r.name
+		if len(backends) > 1 {
+			name += " · " + loc.localizeBackendName(v.BackendNames[r.backend])
+		}
+		entryTag := r.entry
+		if entryTag != "—" {
+			entryTag = "#" + entryTag
+			tw := int(math.Ceil(face.measureW(entryTag, 11, weightBold)))
+			if tw > maxEntryBadgeW {
+				maxEntryBadgeW = tw
+			}
+		}
+		if showCIDR {
+			rows = append(rows, []string{entryTag, locationLang(n, loc), asLabel(n), valueOrDash(n.Organization), valueOrDash(r.stack), valueOrDash(n.CIDR), name})
+		} else {
+			rows = append(rows, []string{entryTag, locationLang(n, loc), asLabel(n), valueOrDash(n.Organization), valueOrDash(r.stack), name})
+		}
+	}
+	for i := range groups {
+		tw := int(math.Ceil(face.measureW("#"+strconv.Itoa(i+1), 11, weightBold)))
+		if tw > maxEntryBadgeW {
+			maxEntryBadgeW = tw
+		}
+	}
+	// Ensure multi-entry badges like #1,2,3 or #1,2,3,4 fit cleanly without clipping.
+	entryColMinW := max(76, min(168, maxEntryBadgeW+28))
+
+	var inMins, inMaxs []int
 	switch {
 	case showCIDR && hasDetail:
-		inHeaders = []string{"入口", "地区", "ASN", "组织", "地址族", "入口网段 CIDR", "详细地区", "节点数", "出口数"}
-		inWidths = scaleCols([]int{68, 210, 106, 250, 86, 216, 178, 95, 95}, cardW)
-		inColCIDR = 5
+		inMins = []int{entryColMinW, 120, 82, 140, 74, 150, 110, 68, 68}
+		inMaxs = []int{168, 210, 118, 250, 100, 220, 180, 96, 96}
 	case showCIDR:
-		inHeaders = []string{"入口", "地区", "ASN", "组织", "地址族", "入口网段 CIDR", "节点数", "出口网段数"}
-		inWidths = scaleCols([]int{76, 240, 118, 300, 96, 254, 110, 110}, cardW)
-		inColCIDR = 5
+		inMins = []int{entryColMinW, 124, 84, 150, 76, 156, 72, 76}
+		inMaxs = []int{168, 220, 120, 280, 104, 240, 108, 108}
 	case hasDetail:
-		inHeaders = []string{"入口", "地区", "ASN", "组织", "地址族", "详细地区", "节点数", "出口数"}
-		inWidths = scaleCols([]int{72, 236, 114, 300, 96, 244, 118, 118}, cardW)
+		inMins = []int{entryColMinW, 124, 84, 150, 76, 120, 72, 72}
+		inMaxs = []int{168, 220, 120, 280, 104, 220, 108, 108}
 	default:
-		inHeaders = []string{"入口", "地区", "ASN", "组织", "地址族", "节点数", "出口数"}
-		inWidths = scaleCols([]int{80, 280, 128, 386, 108, 150, 150}, cardW)
+		inMins = []int{entryColMinW, 128, 86, 160, 78, 76, 76}
+		inMaxs = []int{168, 240, 124, 320, 110, 120, 120}
 	}
+
+	var outMins, outMaxs []int
+	if showCIDR {
+		outMins = []int{entryColMinW, 124, 84, 140, 82, 150, 160}
+		outMaxs = []int{168, 210, 118, 250, 156, 230, 320}
+	} else {
+		outMins = []int{entryColMinW, 128, 86, 150, 86, 170}
+		outMaxs = []int{168, 220, 124, 290, 166, 360}
+	}
+
+	inNat := measureAdaptiveCols(face, inHeaders, inRawRows, inMins, inMaxs, entryColMinW)
+	outNat := measureAdaptiveCols(face, outHeaders, rows, outMins, outMaxs, entryColMinW)
+
+	sumSlice := func(xs []int) int {
+		t := 0
+		for _, x := range xs {
+			t += x
+		}
+		return t
+	}
+	natCardW := 0
+	if !hideEntry {
+		natCardW = max(natCardW, sumSlice(inNat))
+	}
+	if !hideExit {
+		natCardW = max(natCardW, sumSlice(outNat))
+	}
+
+	// Adaptive canvas width: compact for single-node topology, bounded for multi-node.
+	floorW := 780
+	capW := topoMaxWidth
+	if standalone && len(v.Nodes) <= 1 {
+		floorW = singleNarrowWidth
+		capW = 1180
+	}
+	if minWidth > floorW {
+		floorW = minWidth
+	}
+	if minWidth > capW {
+		capW = minWidth
+	}
+	width := max(floorW, min(capW, natCardW+2*margin))
+	cardW := width - 2*margin
+
+	inWidths := scaleColsProtected(inNat, cardW, entryColMinW)
+	outWidths := scaleColsProtected(outNat, cardW, entryColMinW)
 
 	inRows := make([]entryRowData, len(groups))
 	inBodyH := 0
-	for i, g := range groups {
-		n := g.network
-		var vals []string
-		switch {
-		case showCIDR && hasDetail:
-			vals = []string{"#" + strconv.Itoa(i+1), location(n), asLabel(n), valueOrDash(n.Organization), valueOrDash(n.Family), valueOrDash(n.CIDR), valueOrDash(n.Detail), strconv.Itoa(len(g.nodes)), strconv.Itoa(len(g.exits))}
-		case showCIDR:
-			vals = []string{"#" + strconv.Itoa(i+1), location(n), asLabel(n), valueOrDash(n.Organization), valueOrDash(n.Family), valueOrDash(n.CIDR), strconv.Itoa(len(g.nodes)), strconv.Itoa(len(g.exits))}
-		case hasDetail:
-			vals = []string{"#" + strconv.Itoa(i+1), location(n), asLabel(n), valueOrDash(n.Organization), valueOrDash(n.Family), valueOrDash(n.Detail), strconv.Itoa(len(g.nodes)), strconv.Itoa(len(g.exits))}
-		default:
-			vals = []string{"#" + strconv.Itoa(i+1), location(n), asLabel(n), valueOrDash(n.Organization), valueOrDash(n.Family), strconv.Itoa(len(g.nodes)), strconv.Itoa(len(g.exits))}
-		}
+	for i, vals := range inRawRows {
 		lines := make([][]string, len(vals))
 		rh := 38
 		for k, s := range vals {
@@ -281,43 +503,6 @@ func prepareTopology(face *fontFace, v model.ReportView, width int, standalone b
 	}
 	if len(groups) == 0 {
 		inBodyH = 48
-	}
-
-	var outHeaders []string
-	var outWidths []int
-	outColCIDR := -1
-	outColNode := 5
-	if showCIDR {
-		outHeaders = []string{"入口", "出口地区", "ASN", "组织", "地址族", "出口网段 CIDR", "节点名称"}
-		outWidths = scaleCols([]int{76, 172, 112, 250, 142, 222, 330}, cardW)
-		outColCIDR = 5
-		outColNode = 6
-	} else {
-		outHeaders = []string{"入口", "出口地区", "ASN", "组织", "地址族", "节点名称"}
-		outWidths = scaleCols([]int{80, 210, 124, 310, 166, 414}, cardW)
-		outColNode = 5
-	}
-
-	backends := map[string]bool{}
-	for _, r := range out {
-		backends[r.backend] = true
-	}
-	rows := make([][]string, 0, len(out))
-	for _, r := range out {
-		n := r.network
-		name := r.name
-		if len(backends) > 1 {
-			name += " · " + v.BackendNames[r.backend]
-		}
-		entryTag := r.entry
-		if entryTag != "—" {
-			entryTag = "#" + entryTag
-		}
-		if showCIDR {
-			rows = append(rows, []string{entryTag, location(n), asLabel(n), valueOrDash(n.Organization), valueOrDash(r.stack), valueOrDash(n.CIDR), name})
-		} else {
-			rows = append(rows, []string{entryTag, location(n), asLabel(n), valueOrDash(n.Organization), valueOrDash(r.stack), name})
-		}
 	}
 
 	offsets := make([]int, 0, len(rows)+1)
@@ -338,7 +523,26 @@ func prepareTopology(face *fontFace, v model.ReportView, width int, standalone b
 		outBodyH = 48
 	}
 
-	return preparedTopology{
+	// Build wrapped failure diagnostics lines
+	var diagLines [][]string
+	const maxDiagItems = 20
+	for i, d := range diags {
+		if i >= maxDiagItems {
+			diagLines = append(diagLines, wrapTextW(face, loc.moreDiag(len(diags)-maxDiagItems), 13, weightMedium, cardW-40))
+			break
+		}
+		label := d.nodeName
+		if d.backendName != "" {
+			label += " [" + d.backendName + "]"
+		}
+		line := fmt.Sprintf("%s · %s · %s", label, d.metricLabel, d.reason)
+		diagLines = append(diagLines, wrapTextW(face, line, 13, weightMedium, cardW-40))
+	}
+	if standalone && v.Failure != nil {
+		diagLines = append(diagLines, wrapTextW(face, failureTextLang(v.Failure, lang), 13, weightSemiBold, cardW-40))
+	}
+
+	pt := preparedTopology{
 		width:       width,
 		standalone:  standalone,
 		showCIDR:    showCIDR,
@@ -358,12 +562,71 @@ func prepareTopology(face *fontFace, v model.ReportView, width int, standalone b
 		rows:        rows,
 		offsets:     offsets,
 		outBodyH:    outBodyH,
+		diagnostics: diags,
+		diagLines:   diagLines,
+	}
+	if standalone {
+		pt.layoutTopoSummary(face, v, opts)
+	}
+	return pt
+}
+
+func (pt *preparedTopology) layoutTopoSummary(face *fontFace, v model.ReportView, opts Options) {
+	lang := opts.effectiveLang()
+	loc := localeFor(lang)
+	pal := paletteFor(opts.effectiveTheme())
+	cardW := pt.width - 48
+
+	items := []summaryKPI{
+		{dot: pal.accent, label: loc.kpiNodes, val: strconv.Itoa(len(v.Nodes)), col: pal.ink},
+		{dot: pal.speedDown, label: loc.kpiEntries, val: strconv.Itoa(len(pt.groups)), col: pal.ink},
+		{dot: pal.success, label: loc.kpiExits, val: strconv.Itoa(pt.uniqueExits), col: pal.ink},
+	}
+	if len(pt.diagnostics) > 0 {
+		items = append(items, summaryKPI{dot: pal.failure, label: loc.kpiIssues, val: strconv.Itoa(len(pt.diagnostics)), col: pal.failure})
+	}
+	for i := range items {
+		items[i].lw = int(math.Ceil(face.measureW(items[i].label, 12, weightMedium)))
+		items[i].vw = int(math.Ceil(face.measureW(items[i].val, 12, weightBold)))
+		items[i].need = 12 + items[i].lw + 6 + items[i].vw
+	}
+
+	const padL, padR = 16, 14
+	const sepW = 28
+	avail := cardW - padL - padR
+	var rows [][]summaryKPI
+	var cur []summaryKPI
+	curW := 0
+	for _, it := range items {
+		add := it.need
+		if len(cur) > 0 {
+			add += sepW
+		}
+		if len(cur) > 0 && curW+add > avail {
+			rows = append(rows, cur)
+			cur = []summaryKPI{it}
+			curW = it.need
+		} else {
+			cur = append(cur, it)
+			curW += add
+		}
+	}
+	if len(cur) > 0 {
+		rows = append(rows, cur)
+	}
+	pt.summaryRows = rows
+	if len(rows) <= 1 {
+		pt.summaryH = 40
+	} else {
+		pt.summaryH = 12 + len(rows)*30
 	}
 }
 
 func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportView, pal reportPalette, scale int, opts Options) int {
 	c := sheetCanvas{img: img, face: face, pal: pal, scale: scale}
 	s := c.s()
+	lang := opts.effectiveLang()
+	loc := localeFor(lang)
 	const margin = 24
 	width := pt.width
 	cardW := width - 2*margin
@@ -378,39 +641,47 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 	if pt.standalone {
 		const headerH = 78
 		c.sheetHeader(width, headerH)
-		title := "汐音 · 节点拓扑分析"
+		title := loc.topologyTitle
 		if opts.hasCustomTitle() {
 			title = strings.TrimSpace(opts.Title)
-		} else if t := strings.TrimSpace(v.Title); t != "" && t != defaultReportTitle {
-			title = t
+		} else if !loc.isDefaultTitle(v.Title) {
+			title = strings.TrimSpace(v.Title)
 		}
 		c.textW(margin, 13, 22, weightBold, fitW(face, title, 22, weightBold, width-margin*2-140), pal.ink)
 		c.brandWordmark(width-margin, 14, 24, brand)
 		pc := pal.statePill(v.State)
 		metaY := 44
-		pw := c.pill(margin, metaY, 22, 11, TaskStateLabel(v.State), pc.bg, pc.border, pc.fg, pc.dot)
-		var meta string
-		if pt.showCIDR {
-			meta = fmt.Sprintf("%d 个节点 · %d 个入口网段 · %d 个出口网段",
-				len(v.Nodes), len(pt.groups), pt.uniqueExits)
-		} else {
-			meta = fmt.Sprintf("%d 个节点 · %d 个入口分组 · %d 个出口分组",
-				len(v.Nodes), len(pt.groups), pt.uniqueExits)
-		}
+		pw := c.pill(margin, metaY, 22, 11, TaskStateLabelLang(v.State, lang), pc.bg, pc.border, pc.fg, pc.dot)
+		meta := loc.topoMeta(len(v.Nodes), len(pt.groups), pt.uniqueExits, pt.showCIDR)
 		if v.Page.TotalPages > 1 {
-			meta += fmt.Sprintf(" · 第 %d/%d 页", v.Page.Index+1, v.Page.TotalPages)
+			meta += " · " + loc.pageOf(v.Page.Index+1, v.Page.TotalPages)
 		}
 		c.textMidW(margin+pw+10, metaY, 22, 12, weightMedium, fitW(face, meta, 12, weightMedium, width-margin*2-pw-12), pal.muted)
-		y = headerH + 16
+		y = headerH + 14
+
+		// Standalone Topology Summary Strip
+		if len(pt.summaryRows) > 0 {
+			summaryH := max(40, pt.summaryH)
+			c.card(margin, y, cardW, summaryH, 10)
+			if img != nil && (y+summaryH)*s > bandMinY && y*s < bandMaxY {
+				if len(pt.summaryRows) == 1 {
+					drawKPIRow(c, margin+16, y, summaryH, pt.summaryRows[0])
+				} else {
+					rowY := y + 6
+					for _, row := range pt.summaryRows {
+						drawKPIRow(c, margin+16, rowY, 30, row)
+						rowY += 30
+					}
+				}
+			}
+			y += summaryH + 12
+		}
 	} else {
 		y = 4
 		c.rect(margin, y, cardW, 1, pal.border)
 		y += 14
-		c.textMidW(margin, y, 26, 17, weightBold, "节点拓扑分析", pal.ink)
-		sub := fmt.Sprintf("%d 个入口分组 · %d 个出口分组", len(pt.groups), pt.uniqueExits)
-		if pt.showCIDR {
-			sub = fmt.Sprintf("%d 个入口网段 · %d 个出口网段", len(pt.groups), pt.uniqueExits)
-		}
+		c.textMidW(margin, y, 26, 17, weightBold, loc.topologySubTitle, pal.ink)
+		sub := loc.topoSubMeta(len(pt.groups), pt.uniqueExits, pt.showCIDR)
 		c.textRightMidW(width-margin, y, 26, 12, weightMedium, sub, pal.muted)
 		y += 34
 	}
@@ -427,8 +698,9 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 			c.roundRect(margin+1, y+1, cardW-2, secHeadH, 9, pal.surface)
 			c.rect(margin+1, y+secHeadH-8, cardW-2, 8, pal.surface)
 			c.rect(margin+1, y+secHeadH, cardW-2, 1, pal.border)
-			c.textMidW(margin+16, y, secHeadH, 15, weightBold, "入口汇总", pal.ink)
-			c.tag(margin+86, y+(secHeadH-22)/2, 22, 11, fmt.Sprintf("%d 组", len(pt.groups)), pal.surfaceSubtle, pal.border, pal.inkSecondary)
+			titleW := int(math.Ceil(face.measureW(loc.entrySummaryTitle, 15, weightBold)))
+			c.textMidW(margin+16, y, secHeadH, 15, weightBold, loc.entrySummaryTitle, pal.ink)
+			c.tag(margin+16+titleW+10, y+(secHeadH-22)/2, 22, 11, loc.groupCountTag(len(pt.groups)), pal.surfaceSubtle, pal.border, pal.inkSecondary)
 
 			ry := y + secHeadH
 			c.rect(margin+1, ry, cardW-2, colHeadH, pal.surfaceSubtle)
@@ -436,9 +708,9 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 			cx := margin
 			for i, title := range pt.inHeaders {
 				if i == 0 || i >= len(pt.inHeaders)-2 {
-					c.textCenterMidW(cx, pt.inWidths[i], ry, colHeadH, 12, weightSemiBold, title, pal.muted)
+					c.textCenterMidW(cx, pt.inWidths[i], ry, colHeadH, 12, weightSemiBold, fitW(face, title, 12, weightSemiBold, pt.inWidths[i]-8), pal.muted)
 				} else {
-					c.textMidW(cx+10, ry, colHeadH, 12, weightSemiBold, title, pal.muted)
+					c.textMidW(cx+10, ry, colHeadH, 12, weightSemiBold, fitW(face, title, 12, weightSemiBold, pt.inWidths[i]-16), pal.muted)
 				}
 				cx += pt.inWidths[i]
 			}
@@ -446,7 +718,7 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 
 		ry := y + secHeadH + colHeadH
 		if len(pt.groups) == 0 {
-			c.textMidW(margin+16, ry, 48, 13, weightMedium, "未取得入口数据", pal.muted)
+			c.textMidW(margin+16, ry, 48, 13, weightMedium, loc.noEntryData, pal.muted)
 		} else {
 			for idx, er := range pt.inRows {
 				if img == nil || (ry+er.h)*s <= bandMinY || ry*s >= bandMaxY {
@@ -508,8 +780,9 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 			c.roundRect(margin+1, y+1, cardW-2, secHeadH, 9, pal.surface)
 			c.rect(margin+1, y+secHeadH-8, cardW-2, 8, pal.surface)
 			c.rect(margin+1, y+secHeadH, cardW-2, 1, pal.border)
-			c.textMidW(margin+16, y, secHeadH, 15, weightBold, "出口分析", pal.ink)
-			c.tag(margin+86, y+(secHeadH-22)/2, 22, 11, fmt.Sprintf("%d 条记录", len(pt.rows)), pal.surfaceSubtle, pal.border, pal.inkSecondary)
+			titleW := int(math.Ceil(face.measureW(loc.exitSummaryTitle, 15, weightBold)))
+			c.textMidW(margin+16, y, secHeadH, 15, weightBold, loc.exitSummaryTitle, pal.ink)
+			c.tag(margin+16+titleW+10, y+(secHeadH-22)/2, 22, 11, loc.rowCountTag(len(pt.rows)), pal.surfaceSubtle, pal.border, pal.inkSecondary)
 
 			ry := y + secHeadH
 			c.rect(margin+1, ry, cardW-2, colHeadH, pal.surfaceSubtle)
@@ -517,9 +790,9 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 			cx := margin
 			for i, title := range pt.outHeaders {
 				if i == 0 {
-					c.textCenterMidW(cx, pt.outWidths[i], ry, colHeadH, 12, weightSemiBold, title, pal.muted)
+					c.textCenterMidW(cx, pt.outWidths[i], ry, colHeadH, 12, weightSemiBold, fitW(face, title, 12, weightSemiBold, pt.outWidths[i]-8), pal.muted)
 				} else {
-					c.textMidW(cx+10, ry, colHeadH, 12, weightSemiBold, title, pal.muted)
+					c.textMidW(cx+10, ry, colHeadH, 12, weightSemiBold, fitW(face, title, 12, weightSemiBold, pt.outWidths[i]-16), pal.muted)
 				}
 				cx += pt.outWidths[i]
 			}
@@ -527,7 +800,7 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 
 		ry := y + secHeadH + colHeadH
 		if len(pt.rows) == 0 {
-			c.textMidW(margin+16, ry, 48, 13, weightMedium, "未取得出口分析数据", pal.muted)
+			c.textMidW(margin+16, ry, 48, 13, weightMedium, loc.noExitData, pal.muted)
 		} else if img != nil && (ry+pt.outBodyH)*s > bandMinY && ry*s < bandMaxY {
 			drawExitGroups(c, face, margin, ry, pt.outWidths, pt.rows, pt.offsets, pt.outColCIDR, pt.outColNode)
 		}
@@ -535,15 +808,44 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 		y += outCardH + 12
 	}
 
+	// --- Section 3: Topology Probe Failure Diagnostics ---
+	if len(pt.diagLines) > 0 {
+		dh := 32
+		for _, lines := range pt.diagLines {
+			dh += len(lines)*20 + 4
+		}
+		dh += 8
+		if img == nil || ((y+dh)*s > bandMinY && y*s < bandMaxY) {
+			c.roundRectBorder(margin, y, cardW, dh, 10, pal.calloutErrorBg, pal.calloutErrorBorder)
+			c.textMidW(margin+16, y+6, 22, 12, weightBold, loc.topoDiagTitle, pal.calloutErrorTitle)
+			dy := y + 30
+			for idx, lines := range pt.diagLines {
+				isTaskFail := pt.standalone && v.Failure != nil && idx == len(pt.diagLines)-1
+				col := pal.calloutErrorInk
+				wt := weightMedium
+				if isTaskFail {
+					col = pal.calloutErrorTitle
+					wt = weightSemiBold
+				}
+				c.circle(float64(margin+16), float64(dy)+10.0, 2.6, pal.failure)
+				for j, line := range lines {
+					c.textMidW(margin+26, dy+j*20, 20, 13, wt, line, col)
+				}
+				dy += len(lines)*20 + 4
+			}
+		}
+		y += dh + 12
+	}
+
 	footNote := customFooter
 	if footNote == "" {
 		if pt.showCIDR {
-			footNote = "入口按候选网段归组 · 出口网段按 CIDR 去重"
+			footNote = loc.topoFooterCIDR
 		} else {
-			footNote = "入口按地区与 ASN 归组 · 已隐藏 IP 与网段"
+			footNote = loc.topoFooterMasked
 		}
 	}
-	drawReportFooter(c, margin, y, cardW, brand, footNote, v.GeneratedAt.Format("2006-01-02 15:04 MST"))
+	drawReportFooter(c, margin, y, cardW, brand, footNote, v.GeneratedAt.Format(reportTimestampFormat))
 	return y + 30
 }
 
@@ -562,6 +864,26 @@ func scaleCols(base []int, total int) []int {
 			used += out[i]
 		}
 	}
+	return out
+}
+
+// scaleColsProtected scales column widths to total while keeping column 0 at
+// least minCol0 so multi-entry badges never get squeezed when adapting width.
+func scaleColsProtected(base []int, total, minCol0 int) []int {
+	if len(base) == 0 {
+		return nil
+	}
+	if len(base) == 1 {
+		return []int{total}
+	}
+	col0 := max(base[0], minCol0)
+	if col0 > total/3 {
+		col0 = max(minCol0, total/3)
+	}
+	rest := scaleCols(base[1:], max(len(base)-1, total-col0))
+	out := make([]int, len(base))
+	out[0] = col0
+	copy(out[1:], rest)
 	return out
 }
 

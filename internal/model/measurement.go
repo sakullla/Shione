@@ -289,14 +289,19 @@ func (m Measurement) UnlockLevel() string {
 	case StatusUnsupported, StatusSkipped:
 		return UnlockUnsupported
 	default:
+		lowerMsg := strings.ToLower(m.Message)
 		switch {
-		case strings.Contains(m.Message, "限流"):
+		case strings.Contains(m.Message, "限流") || strings.Contains(lowerMsg, "rate limit") || strings.Contains(lowerMsg, "too many requests") || strings.Contains(lowerMsg, "429"):
 			return UnlockRateLimited
 		case strings.Contains(m.Message, "人机") ||
 			strings.Contains(m.Message, "风控") ||
 			strings.Contains(m.Message, "验证") ||
 			strings.Contains(m.Message, "登录") ||
-			strings.Contains(m.Message, "密钥"):
+			strings.Contains(m.Message, "密钥") ||
+			strings.Contains(lowerMsg, "captcha") ||
+			strings.Contains(lowerMsg, "challenge") ||
+			strings.Contains(lowerMsg, "login") ||
+			strings.Contains(lowerMsg, "api key"):
 			return UnlockChallenge
 		default:
 			return UnlockUnknown
@@ -306,41 +311,94 @@ func (m Measurement) UnlockLevel() string {
 
 // UnlockSummary keeps the matrix concise; Text and Message retain the evidence.
 func (m Measurement) UnlockSummary() string {
+	return m.UnlockSummaryLang(ReportLangZH)
+}
+
+// UnlockSummaryLang formats a concise service unlock summary in the requested
+// language ("zh" or "en").
+func (m Measurement) UnlockSummaryLang(lang string) string {
 	if !strings.HasPrefix(m.ItemID, "service.") {
 		return ""
 	}
+	en := NormalizeReportLang(lang) == ReportLangEN
 	status := "未知"
+	if en {
+		status = "Unknown"
+	}
 	switch m.Status {
 	case StatusSuccess:
 		if m.Evidence == "article_extract" {
-			status = "可读"
+			if en {
+				status = "Readable"
+			} else {
+				status = "可读"
+			}
 		} else if m.Evidence != "" {
-			status = "解锁"
+			if en {
+				status = "Unlocked"
+			} else {
+				status = "解锁"
+			}
 		}
 	case StatusPartial:
 		if label := strings.TrimSpace(m.PartialLabel); label != "" {
-			status = label
+			if en {
+				status = translatePartialLabelEN(label)
+			} else {
+				status = label
+			}
+		} else if en {
+			status = "Originals"
 		} else {
 			status = "仅自制"
 		}
 	case StatusRestricted:
-		status = "地区受限"
+		if en {
+			status = "Restricted"
+		} else {
+			status = "地区受限"
+		}
 	case StatusTimeout:
-		status = "超时"
+		if en {
+			status = "Timeout"
+		} else {
+			status = "超时"
+		}
 	case StatusFailed:
-		status = "失败"
+		if en {
+			status = "Failed"
+		} else {
+			status = "失败"
+		}
 	case StatusUnsupported, StatusSkipped:
 		status = "N/A"
 	default:
+		lowerMsg := strings.ToLower(m.Message)
 		switch {
-		case strings.Contains(m.Message, "限流"):
-			status = "限流"
-		case strings.Contains(m.Message, "人机") || strings.Contains(m.Message, "风控") || strings.Contains(m.Message, "验证"):
-			status = "需验证"
-		case strings.Contains(m.Message, "登录"):
-			status = "需登录"
-		case strings.Contains(m.Message, "密钥"):
-			status = "需密钥"
+		case strings.Contains(m.Message, "限流") || strings.Contains(lowerMsg, "rate limit") || strings.Contains(lowerMsg, "429"):
+			if en {
+				status = "Rate Ltd"
+			} else {
+				status = "限流"
+			}
+		case strings.Contains(m.Message, "人机") || strings.Contains(m.Message, "风控") || strings.Contains(m.Message, "验证") || strings.Contains(lowerMsg, "captcha") || strings.Contains(lowerMsg, "challenge"):
+			if en {
+				status = "Challenge"
+			} else {
+				status = "需验证"
+			}
+		case strings.Contains(m.Message, "登录") || strings.Contains(lowerMsg, "login"):
+			if en {
+				status = "Login Req"
+			} else {
+				status = "需登录"
+			}
+		case strings.Contains(m.Message, "密钥") || strings.Contains(lowerMsg, "api key"):
+			if en {
+				status = "Key Req"
+			} else {
+				status = "需密钥"
+			}
 		}
 	}
 	if m.ServiceRegion != "" {
@@ -351,4 +409,17 @@ func (m Measurement) UnlockSummary() string {
 		}
 	}
 	return strings.TrimSpace(status)
+}
+
+func translatePartialLabelEN(label string) string {
+	switch strings.TrimSpace(label) {
+	case "仅自制", "仅自制剧":
+		return "Originals"
+	case "仅预告", "仅预告片":
+		return "Trailers"
+	case "部分解锁", "部分可用":
+		return "Partial"
+	default:
+		return label
+	}
 }

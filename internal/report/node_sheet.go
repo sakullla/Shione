@@ -10,47 +10,73 @@ import (
 	"github.com/tideecho/tideecho/internal/model"
 )
 
-// Use a detail sheet when a report describes a single node and execution site.
-// Pages from larger jobs retain the comparison layout, even on the final page.
+// singleSite reports whether the view describes a single-node task (including
+// single-node multi-backend runs) so it renders on the rich detail sheet
+// instead of degrading into a 1-row matrix. Pages from larger jobs retain the
+// comparison layout even on a 1-node final page.
 func singleSite(v model.ReportView) bool {
-	if len(v.Nodes) != 1 || v.Page.Total != 1 {
-		return false
+	return len(v.Nodes) == 1 && v.Page.Total == 1
+}
+
+type nodeBackendGroup struct {
+	id      string
+	name    string
+	metrics []model.MetricView
+}
+
+func groupNodeMetricsByBackend(v model.ReportView, n model.NodeView, loc reportLocale) []nodeBackendGroup {
+	if len(n.Metrics) == 0 {
+		return nil
 	}
-	metrics := v.Nodes[0].Metrics
-	for _, m := range metrics {
-		if m.BackendID != metrics[0].BackendID {
-			return false
+	indexByID := map[string]int{}
+	var groups []nodeBackendGroup
+	for _, m := range n.Metrics {
+		idx, ok := indexByID[m.BackendID]
+		if !ok {
+			idx = len(groups)
+			indexByID[m.BackendID] = idx
+			name := loc.localizeBackendName(v.BackendNames[m.BackendID])
+			if name == "" && m.BackendID != "" {
+				name = m.BackendID
+			}
+			groups = append(groups, nodeBackendGroup{id: m.BackendID, name: name})
 		}
+		groups[idx].metrics = append(groups[idx].metrics, m)
 	}
-	return true
+	return groups
 }
 
 // nodeSheetWidth selects a compact single-node canvas width based on whether
-// download and upload speed panels sit side-by-side.
+// any backend has download and upload speed panels sitting side-by-side.
 func nodeSheetWidth(v model.ReportView) int {
 	if len(v.Nodes) == 0 {
 		return singleNarrowWidth
 	}
-	speedCount := 0
+	byBackend := map[string]int{}
 	for _, m := range v.Nodes[0].Metrics {
 		if m.ItemID == "bandwidth.download" || m.ItemID == "bandwidth.upload" {
-			speedCount++
+			byBackend[m.BackendID]++
+			if byBackend[m.BackendID] >= 2 {
+				return singleWideWidth
+			}
 		}
-	}
-	if speedCount >= 2 {
-		return singleWideWidth
 	}
 	return singleNarrowWidth
 }
 
 func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width int, pal reportPalette, scale int, opts Options) int {
 	c := sheetCanvas{img: img, face: face, pal: pal, scale: scale}
+	lang := opts.effectiveLang()
+	loc := localeFor(lang)
 	const margin = 24
 	w := width - 2*margin
 	n := v.Nodes[0]
 	brand := opts.effectiveBrand()
 	customFooter := opts.effectiveFooter()
 	maskIP := opts.maskIPEnabled()
+
+	groups := groupNodeMetricsByBackend(v, n, loc)
+	multiBackend := len(groups) > 1
 
 	// 1. Crisp Themed Document Header
 	const headerH = 104
@@ -59,13 +85,17 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 	c.brandWordmark(width-margin, 12, 18, brand)
 	c.textW(margin, 33, 24, weightBold, fitW(face, printableName(n.Name), 24, weightBold, w), pal.ink)
 
-	site := ""
-	if len(n.Metrics) > 0 {
-		site = v.BackendNames[n.Metrics[0].BackendID]
+	var siteNames []string
+	for _, g := range groups {
+		if g.name != "" {
+			siteNames = append(siteNames, g.name)
+		}
 	}
+	site := strings.Join(siteNames, loc.listSep)
+
 	pc := pal.statePill(v.State)
 	metaY := 68
-	pw := c.pill(margin, metaY, 24, 12, TaskStateLabel(v.State), pc.bg, pc.border, pc.fg, pc.dot)
+	pw := c.pill(margin, metaY, 24, 12, TaskStateLabelLang(v.State, lang), pc.bg, pc.border, pc.fg, pc.dot)
 	curX := margin + pw + 8
 	if n.Protocol != "" {
 		protoW := c.tag(curX, metaY+1, 22, 11, strings.ToUpper(n.Protocol), pal.surfaceSubtle, pal.border, pal.inkSecondary)
@@ -79,12 +109,12 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 
 	// 2. Optional Entry Route Strip
 	if n.Entrance != "" && !hasEntryMetric(n) {
-		tagW := int(math.Ceil(face.measureW("入口候选", 11, weightMedium))) + 14
+		tagW := int(math.Ceil(face.measureW(loc.entryTag, 11, weightMedium))) + 14
 		entryX := margin + 12 + tagW + 10
 		entryLines := wrapTextW(face, n.Entrance, 13, weightMedium, margin+w-14-entryX)
 		stripH := max(38, len(entryLines)*20+16)
 		c.card(margin, y, w, stripH, 10)
-		c.tag(margin+12, y+(stripH-22)/2, 22, 11, "入口候选", pal.surfaceSubtle, pal.border, pal.inkSecondary)
+		c.tag(margin+12, y+(stripH-22)/2, 22, 11, loc.entryTag, pal.surfaceSubtle, pal.border, pal.inkSecondary)
 		if len(entryLines) == 1 {
 			c.textMidW(entryX, y, stripH, 13, weightMedium, entryLines[0], pal.inkSecondary)
 		} else {
@@ -96,177 +126,254 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 		y += stripH + 14
 	}
 
-	var speed, other []model.MetricView
-	for _, m := range n.Metrics {
-		switch m.ItemID {
-		case "bandwidth.download", "bandwidth.upload":
-			speed = append(speed, m)
-		default:
-			other = append(other, m)
-		}
-	}
-
-	// 3. Node-level TCP Failure Callout Banner
-	var banneredTCP bool
-	for _, m := range other {
-		if m.ItemID == "latency.tcp" && m.FailureOwner == model.OwnerNode && m.Status == model.StatusFailed {
-			reason := reportReason(m)
-			lines := wrapTextW(face, reason, 14, weightSemiBold, w-44)
-			bh := max(44, len(lines)*22+18)
-			c.roundRectBorder(margin, y, w, bh, 10, pal.calloutErrorBg, pal.calloutErrorBorder)
-			c.roundRect(margin+10, y+10, 3, bh-20, 2, pal.failure)
-			if len(lines) == 1 {
-				c.textMidW(margin+24, y, bh, 14, weightSemiBold, lines[0], pal.calloutErrorTitle)
-			} else {
-				startY := y + (bh-len(lines)*22)/2
-				for i, line := range lines {
-					c.textMidW(margin+24, startY+i*22, 22, 14, weightSemiBold, line, pal.calloutErrorTitle)
-				}
-			}
-			y += bh + 14
-			banneredTCP = true
-			break
-		}
-	}
-
-	// 4. Speed Test Panels (compact height when unsampled or failed)
-	if len(speed) > 0 {
-		panels := min(2, len(speed))
-		const gap = 14
-		pw := (w - (panels-1)*gap) / panels
-		for rowStart := 0; rowStart < len(speed); rowStart += panels {
-			rowEnd := min(len(speed), rowStart+panels)
-			ph := 0
-			for _, m := range speed[rowStart:rowEnd] {
-				ph = max(ph, speedPanelHeight(m))
-			}
-			for j, m := range speed[rowStart:rowEnd] {
-				panelX := margin + j*(pw+gap)
-				c.speedPanel(panelX, y, pw, ph, m)
-			}
-			y += ph + 14
-		}
-	}
-
-	// 5. Structured Metric Details Card
-	type metricRow struct {
-		label  string
-		lines  []string
-		status model.MeasurementStatus
-		metric model.MetricView
-		tone   color.RGBA
-		h      int
-	}
-	var rows []metricRow
 	var kernelText string
-	bodyH := 0
-	labelColW := 180
-	valMaxW := max(220, w-labelColW-54)
-	for _, m := range other {
-		if m.ItemID == "node.kernel" {
-			kernelText = m.Label + " " + m.DisplayValue
-			continue
+	var diagLines [][]string
+
+	for _, grp := range groups {
+		if multiBackend {
+			// Backend section bar for single-node multi-backend runs
+			const barH = 30
+			okCnt, totalCnt := 0, 0
+			for _, m := range grp.metrics {
+				if m.ItemID == "node.kernel" {
+					continue
+				}
+				totalCnt++
+				if m.Status == model.StatusSuccess || (strings.HasPrefix(m.ItemID, "service.") && m.Status == model.StatusPartial) {
+					okCnt++
+				}
+			}
+			c.roundRectBorder(margin, y, w, barH, 8, pal.surfaceSubtle, pal.border)
+			c.circle(float64(margin+14), float64(y)+float64(barH)/2.0, 3.5, pal.accent)
+			bLabel := grp.name
+			if bLabel == "" {
+				bLabel = grp.id
+			}
+			c.textMidW(margin+24, y, barH, 13, weightSemiBold, fitW(face, bLabel, 13, weightSemiBold, w-120), pal.ink)
+			if totalCnt > 0 {
+				statText := fmt.Sprintf("%d/%d", okCnt, totalCnt)
+				bc := pal.badgeSuccess
+				if okCnt == 0 {
+					bc = pal.badgeFailure
+				} else if okCnt < totalCnt {
+					bc = pal.badgePartial
+				}
+				tw := int(math.Ceil(face.measureW(statText, 11, weightMedium))) + 14
+				c.tag(margin+w-10-tw, y+(barH-20)/2, 20, 11, statText, bc.bg, bc.border, bc.fg)
+			}
+			y += barH + 10
 		}
-		val := m.DisplayValue
-		if m.Status != model.StatusSuccess || val == "" {
-			val = StatusLabel(m.Status)
-		}
-		if strings.HasPrefix(m.ItemID, "service.") {
-			if m.Summary != "" {
-				val = m.Summary
-			} else if m.HasText && m.Text != "" {
-				val = m.Text
-			} else if m.Status == model.StatusPartial {
-				val = "仅自制"
+
+		var speed, other []model.MetricView
+		for _, m := range grp.metrics {
+			switch m.ItemID {
+			case "bandwidth.download", "bandwidth.upload":
+				speed = append(speed, m)
+			default:
+				other = append(other, m)
 			}
 		}
-		if m.ItemID == "topology.exit_ip" && m.HasText {
-			val = maskExitIPDisplay(m.Text, m.Network, maskIP)
-		}
-		if m.ItemID == "connectivity.http" && m.HasValue && m.Text != "" {
-			val += " · " + m.Text
-		}
-		tone := pal.ink
-		if m.Status != model.StatusSuccess {
-			tone = pal.metricTone(m.Status)
-		} else if m.Unit == model.UnitMillisecond && m.HasValue {
-			tone = pal.latencyTone(m.Value)
-		} else if m.ItemID == "latency.loss" && m.HasValue {
-			tone = pal.lossTone(m.Value)
-		}
-		lines := wrapTextW(face, val, 14, weightSemiBold, valMaxW)
-		rh := max(40, len(lines)*20+18)
-		rows = append(rows, metricRow{m.Label, lines, m.Status, m, tone, rh})
-		bodyH += rh
-	}
-	if len(rows) > 0 {
-		const headH = 34
-		cardH := headH + bodyH
-		c.card(margin, y, w, cardH, 10)
-		c.roundRect(margin+1, y+1, w-2, headH, 9, pal.surfaceSubtle)
-		c.rect(margin+1, y+headH-8, w-2, 8, pal.surfaceSubtle)
-		c.rect(margin+1, y+headH, w-2, 1, pal.border)
-		c.textMidW(margin+16, y, headH, 12, weightSemiBold, "检测项目", pal.muted)
-		c.textRightMidW(margin+w-16, y, headH, 12, weightSemiBold, "观测结果", pal.muted)
 
-		ry := y + headH
-		for i, r := range rows {
-			if i%2 == 1 {
-				if i == len(rows)-1 {
-					c.roundRect(margin+1, ry, w-2, r.h-1, 9, pal.rowStripe)
-					c.rect(margin+1, ry, w-2, min(9, r.h-1), pal.rowStripe)
+		// 3. Node-level TCP Failure Callout Banner
+		var banneredTCP bool
+		for _, m := range other {
+			if m.ItemID == "latency.tcp" && m.FailureOwner == model.OwnerNode && m.Status == model.StatusFailed {
+				reason := reportReasonLang(m, lang)
+				lines := wrapTextW(face, reason, 14, weightSemiBold, w-44)
+				bh := max(44, len(lines)*22+18)
+				c.roundRectBorder(margin, y, w, bh, 10, pal.calloutErrorBg, pal.calloutErrorBorder)
+				c.roundRect(margin+10, y+10, 3, bh-20, 2, pal.failure)
+				if len(lines) == 1 {
+					c.textMidW(margin+24, y, bh, 14, weightSemiBold, lines[0], pal.calloutErrorTitle)
 				} else {
-					c.rect(margin+1, ry, w-2, r.h-1, pal.rowStripe)
+					startY := y + (bh-len(lines)*22)/2
+					for i, line := range lines {
+						c.textMidW(margin+24, startY+i*22, 22, 14, weightSemiBold, line, pal.calloutErrorTitle)
+					}
 				}
+				y += bh + 14
+				banneredTCP = true
+				break
 			}
-			dot := r.tone
-			if dot == pal.ink {
-				dot = pal.success
-			}
-			c.circle(float64(margin+20), float64(ry)+float64(r.h)/2.0, 3.2, dot)
-			c.textMidW(margin+32, ry, r.h, 14, weightMedium, fitW(face, r.label, 14, weightMedium, labelColW), pal.inkSecondary)
-
-			if len(r.lines) == 1 && (r.status != model.StatusSuccess || r.metric.Unit == model.UnitMillisecond || r.metric.ItemID == "latency.loss" || strings.HasPrefix(r.metric.ItemID, "service.")) {
-				bg, brd, fg := pal.metricBadge(r.metric)
-				tw := int(math.Ceil(face.measureW(r.lines[0], 13, weightSemiBold)))
-				bw := tw + 18
-				bh := 24
-				bx := margin + w - 16 - bw
-				by := ry + (r.h-bh)/2
-				c.roundRectBorder(bx, by, bw, bh, 6, bg, brd)
-				c.textMidW(bx+9, by, bh, 13, weightSemiBold, r.lines[0], fg)
-			} else if len(r.lines) == 1 {
-				c.textRightMidW(margin+w-16, ry, r.h, 14, weightSemiBold, r.lines[0], r.tone)
-			} else {
-				startY := ry + (r.h-len(r.lines)*20)/2
-				for j, line := range r.lines {
-					c.textW(margin+labelColW+38, startY+j*20, 14, weightSemiBold, line, r.tone)
-				}
-			}
-			if i < len(rows)-1 {
-				c.rect(margin+16, ry+r.h-1, w-32, 1, pal.rule)
-			}
-			ry += r.h
 		}
-		y += cardH + 14
+
+		// 4. Speed Test Panels (with Y-axis Mbps & X-axis time ticks when sampled)
+		if len(speed) > 0 {
+			panels := min(2, len(speed))
+			const gap = 14
+			pw := (w - (panels-1)*gap) / panels
+			for rowStart := 0; rowStart < len(speed); rowStart += panels {
+				rowEnd := min(len(speed), rowStart+panels)
+				ph := 0
+				for _, m := range speed[rowStart:rowEnd] {
+					ph = max(ph, speedPanelHeight(m))
+				}
+				for j, m := range speed[rowStart:rowEnd] {
+					panelX := margin + j*(pw+gap)
+					c.speedPanel(panelX, y, pw, ph, m, lang)
+				}
+				y += ph + 14
+			}
+		}
+
+		// 5. Structured Metric Details Card
+		type metricRow struct {
+			label   string
+			lines   []string
+			status  model.MeasurementStatus
+			metric  model.MetricView
+			tone    color.RGBA
+			isBadge bool
+			h       int
+		}
+		var rows []metricRow
+		bodyH := 0
+		labelColW := 180
+		valMaxW := max(220, w-labelColW-60)
+		for _, m := range other {
+			label := localizeItemLabel(m.ItemID, m.Label, lang, maskIP)
+			if m.ItemID == "node.kernel" {
+				if kernelText == "" {
+					kernelText = label + " " + m.DisplayValue
+				}
+				continue
+			}
+			val := m.DisplayValue
+			if m.Status != model.StatusSuccess || val == "" {
+				val = StatusLabelLang(m.Status, lang)
+			} else if isEnglish(lang) {
+				if val == "是" {
+					val = "Yes"
+				} else if val == "否" {
+					val = "No"
+				}
+			}
+			if strings.HasPrefix(m.ItemID, "service.") {
+				val = localizeServiceSummary(m, lang)
+			}
+			if m.ItemID == "topology.exit_ip" && m.HasText {
+				val = maskExitIPDisplayLang(m.Text, m.Network, maskIP, lang)
+			}
+			if m.ItemID == "connectivity.http" && m.HasValue && m.Text != "" {
+				val += " · " + m.Text
+			}
+			tone := pal.ink
+			if m.Status != model.StatusSuccess {
+				tone = pal.metricTone(m.Status)
+			} else if m.Unit == model.UnitMillisecond && m.HasValue {
+				tone = pal.latencyTone(m.Value)
+			} else if m.ItemID == "latency.loss" && m.HasValue {
+				tone = pal.lossTone(m.Value)
+			}
+			isBadge := m.Status != model.StatusSuccess ||
+				m.Unit == model.UnitMillisecond ||
+				m.ItemID == "latency.loss" ||
+				m.ItemID == "network.ip_risk" ||
+				strings.HasPrefix(m.ItemID, "service.")
+			wrapW := valMaxW
+			fontSize := 14
+			if isBadge {
+				wrapW = max(180, valMaxW-20)
+				fontSize = 13
+			}
+			lines := wrapTextW(face, val, fontSize, weightSemiBold, wrapW)
+			rh := max(40, len(lines)*20+18)
+			if isBadge && len(lines) > 1 {
+				rh = max(rh, len(lines)*19+24)
+			}
+			rows = append(rows, metricRow{label, lines, m.Status, m, tone, isBadge, rh})
+			bodyH += rh
+		}
+		if len(rows) > 0 {
+			const headH = 34
+			cardH := headH + bodyH
+			c.card(margin, y, w, cardH, 10)
+			c.roundRect(margin+1, y+1, w-2, headH, 9, pal.surfaceSubtle)
+			c.rect(margin+1, y+headH-8, w-2, 8, pal.surfaceSubtle)
+			c.rect(margin+1, y+headH, w-2, 1, pal.border)
+			c.textMidW(margin+16, y, headH, 12, weightSemiBold, loc.colMetric, pal.muted)
+			c.textRightMidW(margin+w-16, y, headH, 12, weightSemiBold, loc.colResult, pal.muted)
+
+			ry := y + headH
+			for i, r := range rows {
+				if i%2 == 1 {
+					if i == len(rows)-1 {
+						c.roundRect(margin+1, ry, w-2, r.h-1, 9, pal.rowStripe)
+						c.rect(margin+1, ry, w-2, min(9, r.h-1), pal.rowStripe)
+					} else {
+						c.rect(margin+1, ry, w-2, r.h-1, pal.rowStripe)
+					}
+				}
+				dot := r.tone
+				if dot == pal.ink {
+					dot = pal.success
+				}
+				c.circle(float64(margin+20), float64(ry)+float64(r.h)/2.0, 3.2, dot)
+				c.textMidW(margin+32, ry, r.h, 14, weightMedium, fitW(face, r.label, 14, weightMedium, labelColW), pal.inkSecondary)
+
+				if r.isBadge {
+					bg, brd, fg := pal.metricBadge(r.metric)
+					if len(r.lines) == 1 {
+						tw := int(math.Ceil(face.measureW(r.lines[0], 13, weightSemiBold)))
+						bw := min(valMaxW, tw+18)
+						bh := 24
+						bx := margin + w - 16 - bw
+						by := ry + (r.h-bh)/2
+						c.roundRectBorder(bx, by, bw, bh, 6, bg, brd)
+						c.textMidW(bx+9, by, bh, 13, weightSemiBold, r.lines[0], fg)
+					} else {
+						maxTW := 0
+						for _, line := range r.lines {
+							maxTW = max(maxTW, int(math.Ceil(face.measureW(line, 13, weightSemiBold))))
+						}
+						bw := min(valMaxW, maxTW+18)
+						bh := len(r.lines)*19 + 10
+						bx := margin + w - 16 - bw
+						by := ry + (r.h-bh)/2
+						c.roundRectBorder(bx, by, bw, bh, 6, bg, brd)
+						startY := by + 5
+						for j, line := range r.lines {
+							c.textMidW(bx+9, startY+j*19, 19, 13, weightSemiBold, line, fg)
+						}
+					}
+				} else if len(r.lines) == 1 {
+					c.textRightMidW(margin+w-16, ry, r.h, 14, weightSemiBold, r.lines[0], r.tone)
+				} else {
+					startY := ry + (r.h-len(r.lines)*20)/2
+					for j, line := range r.lines {
+						c.textRightMidW(margin+w-16, startY+j*20, 20, 14, weightSemiBold, line, r.tone)
+					}
+				}
+				if i < len(rows)-1 {
+					c.rect(margin+16, ry+r.h-1, w-32, 1, pal.rule)
+				}
+				ry += r.h
+			}
+			y += cardH + 14
+		}
+
+		// Collect diagnostics for this backend group
+		for _, m := range grp.metrics {
+			if m.Status == model.StatusSuccess || m.Reason == "" {
+				continue
+			}
+			if strings.HasPrefix(m.ItemID, "service.") && m.Status == model.StatusPartial {
+				continue
+			}
+			if banneredTCP && m.ItemID == "latency.tcp" && m.FailureOwner == model.OwnerNode && m.Status == model.StatusFailed {
+				continue
+			}
+			prefix := localizeItemLabel(m.ItemID, m.Label, lang, maskIP)
+			if multiBackend && grp.name != "" {
+				prefix = "[" + grp.name + "] " + prefix
+			}
+			diagLines = append(diagLines, wrapTextW(face, prefix+" · "+reportReasonLang(m, lang), 13, weightMedium, w-40))
+		}
 	}
 
 	// 6. Consolidated Failure Diagnostics Box
-	var diagLines [][]string
-	for _, m := range n.Metrics {
-		if m.Status == model.StatusSuccess || m.Reason == "" {
-			continue
-		}
-		if strings.HasPrefix(m.ItemID, "service.") && m.Status == model.StatusPartial {
-			continue
-		}
-		if banneredTCP && m.ItemID == "latency.tcp" && m.FailureOwner == model.OwnerNode && m.Status == model.StatusFailed {
-			continue
-		}
-		diagLines = append(diagLines, wrapTextW(face, m.Label+" · "+reportReason(m), 13, weightMedium, w-40))
-	}
 	if v.Failure != nil {
-		diagLines = append(diagLines, wrapTextW(face, failureText(v.Failure), 13, weightSemiBold, w-40))
+		diagLines = append(diagLines, wrapTextW(face, failureTextLang(v.Failure, lang), 13, weightSemiBold, w-40))
 	}
 	if len(diagLines) > 0 {
 		dh := 12
@@ -293,14 +400,14 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 		y += dh + 14
 	}
 
-	// 7. Minimal Text-Only Footer
+	// 7. Minimal Text-Only Footer (unified 2006-01-02 15:04 MST timestamp format)
 	c.rect(margin, y, w, 1, pal.border)
 	footerY := y + 8
 	leftFoot := brand
 	if kernelText != "" {
 		leftFoot = kernelText + " · " + brand
 	}
-	drawReportFooter(c, margin, footerY, w, leftFoot, customFooter, v.GeneratedAt.Format("2006-01-02 15:04:05 MST"))
+	drawReportFooter(c, margin, footerY, w, leftFoot, customFooter, v.GeneratedAt.Format(reportTimestampFormat))
 	return footerY + 30
 }
 
@@ -311,11 +418,35 @@ func speedPanelHeight(m model.MetricView) int {
 	if len(m.Samples) == 0 {
 		return 102
 	}
-	return 182
+	return 204
 }
 
-func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView) {
+func formatAxisMbps(v float64) string {
+	switch {
+	case v <= 0:
+		return "0"
+	case v >= 100:
+		return fmt.Sprintf("%.0f", v)
+	case v >= 10:
+		return fmt.Sprintf("%.1f", v)
+	default:
+		return fmt.Sprintf("%.2f", v)
+	}
+}
+
+func formatAxisSec(sec float64) string {
+	if sec <= 0 {
+		return "0s"
+	}
+	if sec == math.Trunc(sec) {
+		return fmt.Sprintf("%.0fs", sec)
+	}
+	return fmt.Sprintf("%.1fs", sec)
+}
+
+func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, lang string) {
 	pal := c.pal
+	loc := localeFor(lang)
 	isUpload := m.ItemID == "bandwidth.upload"
 	barCol := pal.speedDown
 	if isUpload {
@@ -326,15 +457,15 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView) {
 
 	// Header row: indicator dot + direction label on left, duration/samples on right
 	c.circle(float64(x+20), float64(y+23), 3.5, barCol)
-	c.textMidW(x+30, y+13, 20, 13, weightSemiBold, m.Label, pal.inkSecondary)
+	c.textMidW(x+30, y+13, 20, 13, weightSemiBold, localizeItemLabel(m.ItemID, m.Label, lang, true), pal.inkSecondary)
 
 	if m.Status != model.StatusSuccess || !m.HasValue {
-		c.textW(x+16, y+44, 24, weightBold, StatusLabel(m.Status), pal.metricTone(m.Status))
+		c.textW(x+16, y+44, 24, weightBold, StatusLabelLang(m.Status, lang), pal.metricTone(m.Status))
 		return
 	}
 
 	if len(m.Samples) == 0 {
-		c.textRightMidW(x+w-16, y+13, 20, 11, weightMedium, "未记录分段采样", pal.subtle)
+		c.textRightMidW(x+w-16, y+13, 20, 11, weightMedium, loc.noSamples, pal.subtle)
 		number := fmt.Sprintf("%.2f", m.Value)
 		numY := y + 42
 		c.textW(x+16, numY, 32, weightBold, number, pal.ink)
@@ -349,9 +480,9 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView) {
 	for _, s := range m.Samples {
 		peak = math.Max(peak, s.Value)
 	}
-	metaRight := fmt.Sprintf("%d 段采样", len(m.Samples))
+	metaRight := loc.samplesCount(len(m.Samples))
 	if end > 0 {
-		metaRight = fmt.Sprintf("%.2f s · %d 段采样", end.Seconds(), len(m.Samples))
+		metaRight = loc.samplesDuration(end.Seconds(), len(m.Samples))
 	}
 	c.textRightMidW(x+w-16, y+13, 20, 12, weightMedium, metaRight, pal.muted)
 
@@ -366,21 +497,61 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView) {
 	peakVal := fmt.Sprintf("%.2f %s", peak, string(m.Unit))
 	peakValW := c.face.measureW(peakVal, 14, weightSemiBold)
 	c.textRightBaselineW(float64(x+w-16), baseline, 14, weightSemiBold, peakVal, barCol)
-	c.textRightBaselineW(float64(x+w-16)-peakValW-5, baseline, 12, weightMedium, "峰值", pal.muted)
+	c.textRightBaselineW(float64(x+w-16)-peakValW-5, baseline, 12, weightMedium, loc.peakLabel, pal.muted)
 
-	// Sample plot container
-	plotX, plotY, plotW, plotH := x+16, y+90, w-32, 76
+	// Sample plot container with Y-axis Mbps ticks and X-axis time ticks
+	plotX, plotY, plotW, plotH := x+16, y+90, w-32, 98
 	c.roundRectBorder(plotX, plotY, plotW, plotH, 8, pal.plotBg, pal.border)
 
-	innerX, innerY, innerW, innerH := plotX+12, plotY+10, plotW-24, plotH-20
-	// Subtle dashed horizontal gridlines at 25%, 50%, 75% and solid baseline
-	for _, frac := range []float64{0.25, 0.50, 0.75} {
+	unitStr := string(m.Unit)
+	if unitStr == "" {
+		unitStr = "Mbps"
+	}
+	yTopLabel := formatAxisMbps(peak) + " " + unitStr
+	yMidLabel := formatAxisMbps(peak / 2.0)
+	yBotLabel := "0"
+	yAxisW := max(52, min(88, int(math.Ceil(c.face.measureW(yTopLabel, 9, weightMedium)))+14))
+
+	innerX := plotX + yAxisW
+	innerY := plotY + 10
+	innerW := max(40, plotW-yAxisW-12)
+	innerH := 60
+
+	// Subtle dashed horizontal gridlines at 0% (top=peak), 50% and solid baseline at 0 Mbps
+	for _, frac := range []float64{0.0, 0.50} {
 		gy := innerY + int(math.Round(float64(innerH)*frac))
 		for dx := 0; dx < innerW; dx += 8 {
 			c.rect(innerX+dx, gy, min(4, innerW-dx), 1, pal.rule)
 		}
 	}
 	c.rect(innerX, innerY+innerH, innerW, 1, pal.borderStrong)
+
+	// Y-axis Mbps tick labels (right-aligned to the left of the plot area)
+	yLabelRight := innerX - 6
+	c.textRightMidW(yLabelRight, innerY-5, 12, 9, weightMedium, fitW(c.face, yTopLabel, 9, weightMedium, yAxisW-10), pal.subtle)
+	c.textRightMidW(yLabelRight, innerY+innerH/2-6, 12, 9, weightMedium, yMidLabel, pal.subtle)
+	c.textRightMidW(yLabelRight, innerY+innerH-7, 12, 9, weightMedium, yBotLabel, pal.subtle)
+
+	// X-axis time ticks along the bottom baseline
+	xTickY := innerY + innerH + 1
+	xLabelY := innerY + innerH + 5
+	c.rect(innerX, xTickY, 1, 3, pal.borderStrong)
+	c.rect(innerX+innerW-1, xTickY, 1, 3, pal.borderStrong)
+	if end > 0 {
+		c.textMidW(innerX, xLabelY, 14, 9, weightMedium, "0s", pal.subtle)
+		if innerW >= 150 {
+			midX := innerX + innerW/2
+			c.rect(midX, xTickY, 1, 3, pal.borderStrong)
+			midLabel := formatAxisSec(end.Seconds() / 2.0)
+			c.textCenterMidW(midX-26, 52, xLabelY, 14, 9, weightMedium, midLabel, pal.subtle)
+		}
+		c.textRightMidW(innerX+innerW, xLabelY, 14, 9, weightMedium, formatAxisSec(end.Seconds()), pal.subtle)
+	} else {
+		c.textMidW(innerX, xLabelY, 14, 9, weightMedium, "#1", pal.subtle)
+		if len(m.Samples) > 1 {
+			c.textRightMidW(innerX+innerW, xLabelY, 14, 9, weightMedium, fmt.Sprintf("#%d", len(m.Samples)), pal.subtle)
+		}
+	}
 
 	// Compute sample positions first so area fill renders cleanly behind bars and trend line
 	nSamples := len(m.Samples)
@@ -446,24 +617,5 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView) {
 }
 
 func reportReason(m model.MetricView) string {
-	s := m.Reason
-	switch {
-	case strings.Contains(s, "TCP dials through the node failed"):
-		count, _, _ := strings.Cut(s, " ")
-		detail := " 次经节点 TCP 连接失败"
-		if strings.Contains(s, "failed to create session: EOF") {
-			detail += "，建立会话时连接关闭"
-		}
-		return count + detail
-	case strings.Contains(s, "failed to create session: EOF"):
-		return "建立节点会话时连接关闭"
-	case strings.Contains(s, "context deadline exceeded") || strings.Contains(s, "timed out"):
-		return "请求超时"
-	case strings.Contains(s, "target answered HTTP 403"):
-		return "测速目标拒绝请求（HTTP 403）"
-	case strings.Contains(s, "remote: invalid target addr"):
-		return "远端拒绝目标地址"
-	default:
-		return s
-	}
+	return reportReasonLang(m, model.ReportLangZH)
 }

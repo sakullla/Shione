@@ -10,37 +10,95 @@ import (
 	"strings"
 
 	"github.com/tideecho/tideecho/internal/model"
-	"github.com/tideecho/tideecho/internal/regionflags"
 )
 
 type matrixLayout struct {
 	width, name, entry int
 	hideProto          bool
 	maskIP             bool
+	lang               string
 	columns            []int
 	backends           []string
 }
 
+type colGroupKind int
+
+const (
+	colGroupConnectivity colGroupKind = iota + 1
+	colGroupBandwidth
+	colGroupNetwork
+	colGroupUnlock
+	colGroupOther
+)
+
+type colGroupSpan struct {
+	label    string
+	startCol int // index into metric columns (-1 for base columns)
+	endCol   int // exclusive
+	x, w     int
+}
+
+func metricGroupKind(m model.MetricView) colGroupKind {
+	switch {
+	case strings.HasPrefix(m.ItemID, "service.") || m.Kind == model.MetricService:
+		return colGroupUnlock
+	case strings.HasPrefix(m.ItemID, "bandwidth.") || m.Kind == model.MetricDownload || m.Kind == model.MetricUpload:
+		return colGroupBandwidth
+	case strings.HasPrefix(m.ItemID, "latency.") || strings.HasPrefix(m.ItemID, "connectivity.") ||
+		m.Kind == model.MetricLatency || m.Kind == model.MetricHTTP || m.Kind == model.MetricPacketLoss:
+		return colGroupConnectivity
+	case strings.HasPrefix(m.ItemID, "topology.") || strings.HasPrefix(m.ItemID, "network.") ||
+		strings.HasPrefix(m.ItemID, "node.") || m.Kind == model.MetricTopology:
+		return colGroupNetwork
+	default:
+		return colGroupOther
+	}
+}
+
+func (g colGroupKind) label(loc reportLocale) string {
+	switch g {
+	case colGroupConnectivity:
+		return loc.groupConnectivity
+	case colGroupBandwidth:
+		return loc.groupBandwidth
+	case colGroupNetwork:
+		return loc.groupNetwork
+	case colGroupUnlock:
+		return loc.groupUnlock
+	default:
+		return loc.groupOther
+	}
+}
+
 func matrixValue(m model.MetricView, maskIP bool) string {
+	return matrixValueLang(m, maskIP, model.ReportLangZH)
+}
+
+func matrixValueLang(m model.MetricView, maskIP bool, lang string) string {
 	if m.ItemID == "topology.exit_ip" && m.HasText {
-		return maskExitIPDisplay(m.Text, m.Network, maskIP)
+		return maskExitIPDisplayLang(m.Text, m.Network, maskIP, lang)
+	}
+	if strings.HasPrefix(m.ItemID, "service.") {
+		return localizeServiceSummary(m, lang)
 	}
 	if m.Summary != "" {
 		return m.Summary
 	}
-	if strings.HasPrefix(m.ItemID, "service.") && m.HasText {
-		return m.Text
-	}
-	if m.Status == model.StatusPartial && strings.HasPrefix(m.ItemID, "service.") {
-		return "仅自制"
-	}
 	if m.Status != model.StatusSuccess {
-		return StatusLabel(m.Status)
+		return StatusLabelLang(m.Status, lang)
 	}
 	if m.DisplayValue != "" {
+		if isEnglish(lang) {
+			if m.DisplayValue == "是" {
+				return "Yes"
+			}
+			if m.DisplayValue == "否" {
+				return "No"
+			}
+		}
 		return m.DisplayValue
 	}
-	return StatusLabel(m.Status)
+	return StatusLabelLang(m.Status, lang)
 }
 
 // useMatrixBadge limits cell badges to high-signal semantic metrics so large
@@ -61,6 +119,11 @@ func useMatrixBadge(m model.MetricView) bool {
 	return false
 }
 
+func isBandwidthMetric(m model.MetricView) bool {
+	return m.Unit == model.UnitMegabit || m.ItemID == "bandwidth.download" || m.ItemID == "bandwidth.upload" ||
+		m.Kind == model.MetricDownload || m.Kind == model.MetricUpload
+}
+
 func hasEntryMetric(n model.NodeView) bool {
 	for _, m := range n.Metrics {
 		if m.ItemID == "topology.node_entry" {
@@ -71,44 +134,68 @@ func hasEntryMetric(n model.NodeView) bool {
 }
 
 func entryColTitle(maskIP bool) string {
-	if maskIP {
-		return "入口地区 / ASN"
-	}
-	return "入口地区 / ASN / CIDR"
+	return entryColTitleLang(maskIP, model.ReportLangZH)
 }
 
 func sizeMatrix(face *fontFace, v model.ReportView, opts Options) matrixLayout {
 	maskIP := opts.maskIPEnabled()
+	lang := opts.effectiveLang()
 	l := matrixLayout{
 		name:      188,
 		hideProto: opts.hidesColumn("protocol"),
 		maskIP:    maskIP,
+		lang:      lang,
 	}
+	colCount := 0
+	if len(v.Nodes) > 0 {
+		colCount = len(v.Nodes[0].Metrics)
+	}
+	wide := colCount >= 6
+	minColW := 102
+	maxColW := 240
+	maxNameW := 340
+	maxEntryW := 280
+	colPad := 28
+	if wide {
+		minColW = 86
+		maxColW = 156
+		maxNameW = 260
+		maxEntryW = 216
+		colPad = 20
+	}
+
 	for _, n := range v.Nodes {
 		if n.Entrance != "" && !hasEntryMetric(n) {
-			l.entry = max(l.entry, min(296, int(math.Ceil(face.measureW(n.Entrance, 12, weightRegular)))+24))
+			l.entry = max(l.entry, min(maxEntryW, int(math.Ceil(face.measureW(n.Entrance, 12, weightRegular)))+22))
 		}
-		l.name = max(l.name, min(360, int(math.Ceil(face.measureW(printableName(n.Name), 14, weightSemiBold)))+28))
+		l.name = max(l.name, min(maxNameW, int(math.Ceil(face.measureW(printableName(n.Name), 14, weightSemiBold)))+26))
 		for i, m := range n.Metrics {
 			if len(l.columns) <= i {
-				label := m.Label
-				if m.ItemID == "topology.node_entry" {
-					label = entryColTitle(maskIP)
+				label := localizeItemLabel(m.ItemID, m.Label, lang, maskIP)
+				headerMin := minColW
+				headerMax := min(maxColW, 220)
+				if wide && strings.HasPrefix(m.ItemID, "service.") {
+					headerMin = 82
+					headerMax = 148
 				}
-				l.columns = append(l.columns, max(106, min(230, int(math.Ceil(face.measureW(label, 12, weightSemiBold)))+28)))
+				l.columns = append(l.columns, max(headerMin, min(headerMax, int(math.Ceil(face.measureW(label, 12, weightSemiBold)))+colPad)))
 				if m.BackendID != "" && !slices.Contains(l.backends, m.BackendID) {
 					l.backends = append(l.backends, m.BackendID)
 				}
 			}
 			if m.ItemID == "topology.node_entry" {
-				l.columns[i] = max(180, l.columns[i])
+				l.columns[i] = max(172, l.columns[i])
 			}
-			valW := int(math.Ceil(face.measureW(matrixValue(m, maskIP), 13, weightSemiBold))) + 30
-			l.columns[i] = max(l.columns[i], min(250, valW))
+			valCap := maxColW
+			if wide && strings.HasPrefix(m.ItemID, "service.") {
+				valCap = 148
+			}
+			valW := int(math.Ceil(face.measureW(matrixValueLang(m, maskIP, lang), 13, weightSemiBold))) + colPad
+			l.columns[i] = max(l.columns[i], min(valCap, valW))
 		}
 	}
 	if l.entry > 0 {
-		headerW := int(math.Ceil(face.measureW(entryColTitle(maskIP), 12, weightSemiBold))) + 24
+		headerW := int(math.Ceil(face.measureW(entryColTitleLang(maskIP, lang), 12, weightSemiBold))) + 24
 		l.entry = max(l.entry, headerW)
 	}
 	protoW := 82
@@ -116,10 +203,39 @@ func sizeMatrix(face *fontFace, v model.ReportView, opts Options) matrixLayout {
 		protoW = 0
 	}
 	// Outer horizontal margins (24 * 2) + inner card columns: idx(48) + name + proto + entry + metrics + rightPad(10)
-	l.width = 48 + 48 + l.name + protoW + l.entry + 10
+	fixedW := 48 + 48 + protoW + 10
+	l.width = fixedW + l.name + l.entry
 	for _, w := range l.columns {
 		l.width += w
 	}
+
+	// Compact wide matrices gently to avoid needlessly exceeding 2x maxRenderWidth (4096 logical px).
+	const maxLogical2x = maxRenderWidth / 2
+	if l.width > maxLogical2x && len(l.columns) > 0 {
+		targetCols := maxLogical2x - fixedW
+		if l.name > 180 {
+			l.name = 180
+		}
+		if l.entry > 156 {
+			l.entry = 156
+		}
+		avail := targetCols - l.name - l.entry
+		sumCols := 0
+		for _, w := range l.columns {
+			sumCols += w
+		}
+		if avail > 0 && sumCols > avail {
+			for i, w := range l.columns {
+				scaled := w * avail / sumCols
+				l.columns[i] = max(78, scaled)
+			}
+		}
+		l.width = fixedW + l.name + l.entry
+		for _, w := range l.columns {
+			l.width += w
+		}
+	}
+
 	if l.width < 780 {
 		l.name += 780 - l.width
 		l.width = 780
@@ -142,29 +258,107 @@ type matrixSummaryStats struct {
 	bestLatency     float64
 	hasPeakDownload bool
 	peakDownload    float64
+	hasPeakUpload   bool
+	peakUpload      float64
 	serviceCells    int
 	fullUnlocks     int
 	partialUnlocks  int
 }
 
-type preparedMatrix struct {
-	layout     matrixLayout
-	headerRowH int
-	rows       []measuredMatrixRow
-	bodyH      int
-	success    []int
-	isUnlock   bool
-	showFooter bool
-	stats      matrixSummaryStats
+type summaryKPI struct {
+	dot   color.RGBA
+	label string
+	val   string
+	col   color.RGBA
+	lw    int
+	vw    int
+	need  int
 }
 
-func (l matrixLayout) prepare(face *fontFace, v model.ReportView, isUnlock, showFooter bool, opts Options) preparedMatrix {
+type preparedMatrix struct {
+	layout       matrixLayout
+	groupHeaderH int
+	headerRowH   int
+	groups       []colGroupSpan
+	groupBounds  map[int]bool // metric column indices that start a new visual group
+	rows         []measuredMatrixRow
+	bodyH        int
+	success      []int
+	colMaxBW     []float64
+	pureUnlock   bool
+	showFooter   bool
+	stats        matrixSummaryStats
+	summaryRows  [][]summaryKPI
+	summaryH     int
+	sortTag      string
+	sortTagW     int
+	sortOnRow0   bool
+}
+
+func (l matrixLayout) prepare(face *fontFace, v model.ReportView, pureUnlock, showFooter bool, opts Options) preparedMatrix {
+	lang := opts.effectiveLang()
+	loc := localeFor(lang)
+
 	headerRowH := 36
 	if len(l.backends) > 1 {
 		headerRowH = 50
 	}
+
+	// Detect column groups for wide / mixed matrices.
+	groupHeaderH := 0
+	var groups []colGroupSpan
+	groupBounds := map[int]bool{}
+	if len(v.Nodes) > 0 && len(v.Nodes[0].Metrics) > 0 {
+		distinct := map[colGroupKind]bool{}
+		kinds := make([]colGroupKind, len(v.Nodes[0].Metrics))
+		for i, m := range v.Nodes[0].Metrics {
+			k := metricGroupKind(m)
+			kinds[i] = k
+			distinct[k] = true
+		}
+		if len(distinct) >= 2 || len(kinds) >= 4 {
+			groupHeaderH = 24
+			const margin = 24
+			const colIdxW = 48
+			colProtoW := 82
+			if l.hideProto {
+				colProtoW = 0
+			}
+			baseW := colIdxW + l.name + colProtoW + l.entry
+			groups = append(groups, colGroupSpan{
+				label:    loc.groupBase,
+				startCol: -1,
+				endCol:   0,
+				x:        margin,
+				w:        baseW,
+			})
+			cx := margin + baseW
+			for i := 0; i < len(kinds); {
+				j := i + 1
+				for j < len(kinds) && kinds[j] == kinds[i] {
+					j++
+				}
+				spanW := 0
+				for k := i; k < j; k++ {
+					spanW += l.columns[k]
+				}
+				groupBounds[i] = true
+				groups = append(groups, colGroupSpan{
+					label:    kinds[i].label(loc),
+					startCol: i,
+					endCol:   j,
+					x:        cx,
+					w:        spanW,
+				})
+				cx += spanW
+				i = j
+			}
+		}
+	}
+
 	mRows := make([]measuredMatrixRow, len(v.Nodes))
 	success := make([]int, len(l.columns))
+	colMaxBW := make([]float64, len(l.columns))
 	bodyH := 0
 	var stats matrixSummaryStats
 	for r, n := range v.Nodes {
@@ -173,7 +367,6 @@ func (l matrixLayout) prepare(face *fontFace, v model.ReportView, isUnlock, show
 		} else if n.State == model.StatusFailed || n.State == model.StatusPartial {
 			stats.issueNodes++
 		} else {
-			// When a ReportView is constructed directly without State, infer from metrics.
 			hasSuccess, hasFail := false, false
 			for _, m := range n.Metrics {
 				if m.Status == model.StatusSuccess || (strings.HasPrefix(m.ItemID, "service.") && m.Status == model.StatusPartial) {
@@ -197,7 +390,7 @@ func (l matrixLayout) prepare(face *fontFace, v model.ReportView, isUnlock, show
 		rh := max(38, max(len(names)*20+16, len(entries)*18+16))
 		cells := make([][]string, len(n.Metrics))
 		for i, m := range n.Metrics {
-			cells[i] = wrapTextW(face, matrixValue(m, l.maskIP), 13, weightSemiBold, l.columns[i]-24)
+			cells[i] = wrapTextW(face, matrixValueLang(m, l.maskIP, lang), 13, weightSemiBold, l.columns[i]-20)
 			rh = max(rh, len(cells[i])*18+18)
 			if i < len(success) && m.Status == model.StatusSuccess {
 				success[i]++
@@ -210,6 +403,13 @@ func (l matrixLayout) prepare(face *fontFace, v model.ReportView, isUnlock, show
 				if (m.ItemID == "bandwidth.download" || m.Kind == model.MetricDownload) && m.Unit == model.UnitMegabit && (!stats.hasPeakDownload || m.Value > stats.peakDownload) {
 					stats.hasPeakDownload = true
 					stats.peakDownload = m.Value
+				}
+				if (m.ItemID == "bandwidth.upload" || m.Kind == model.MetricUpload) && m.Unit == model.UnitMegabit && (!stats.hasPeakUpload || m.Value > stats.peakUpload) {
+					stats.hasPeakUpload = true
+					stats.peakUpload = m.Value
+				}
+				if i < len(colMaxBW) && isBandwidthMetric(m) && m.Value > colMaxBW[i] {
+					colMaxBW[i] = m.Value
 				}
 			}
 			if strings.HasPrefix(m.ItemID, "service.") {
@@ -225,15 +425,106 @@ func (l matrixLayout) prepare(face *fontFace, v model.ReportView, isUnlock, show
 		mRows[r] = measuredMatrixRow{names: names, entries: entries, cells: cells, h: rh, offset: bodyH}
 		bodyH += rh
 	}
-	return preparedMatrix{
-		layout:     l,
-		headerRowH: headerRowH,
-		rows:       mRows,
-		bodyH:      bodyH,
-		success:    success,
-		isUnlock:   isUnlock,
-		showFooter: showFooter,
-		stats:      stats,
+
+	pm := preparedMatrix{
+		layout:       l,
+		groupHeaderH: groupHeaderH,
+		headerRowH:   headerRowH,
+		groups:       groups,
+		groupBounds:  groupBounds,
+		rows:         mRows,
+		bodyH:        bodyH,
+		success:      success,
+		colMaxBW:     colMaxBW,
+		pureUnlock:   pureUnlock,
+		showFooter:   showFooter,
+		stats:        stats,
+	}
+	pm.layoutSummary(face, v, opts)
+	return pm
+}
+
+func (p *preparedMatrix) layoutSummary(face *fontFace, v model.ReportView, opts Options) {
+	if len(v.Nodes) == 0 {
+		return
+	}
+	lang := opts.effectiveLang()
+	loc := localeFor(lang)
+	pal := paletteFor(opts.effectiveTheme())
+	cardW := p.layout.width - 48
+
+	p.sortTag = sortByLabelLang(opts.effectiveSortBy(), lang)
+	if p.sortTag != "" {
+		p.sortTagW = int(math.Ceil(face.measureW(p.sortTag, 11, weightMedium))) + 14
+	}
+
+	items := []summaryKPI{
+		{dot: pal.success, label: loc.kpiHealthy, val: fmt.Sprintf("%d/%d", p.stats.okNodes, len(v.Nodes)), col: pal.ink},
+	}
+	if p.stats.issueNodes > 0 {
+		items = append(items, summaryKPI{dot: pal.failure, label: loc.kpiIssues, val: fmt.Sprintf("%d", p.stats.issueNodes), col: pal.failure})
+	}
+	if p.stats.hasBestLatency {
+		items = append(items, summaryKPI{dot: pal.latencyTone(p.stats.bestLatency), label: loc.kpiBestLatency, val: fmt.Sprintf("%.1f ms", p.stats.bestLatency), col: pal.ink})
+	}
+	if p.stats.hasPeakDownload {
+		items = append(items, summaryKPI{dot: pal.speedDown, label: loc.kpiPeakDown, val: fmt.Sprintf("%.1f Mbps", p.stats.peakDownload), col: pal.speedDown})
+	} else if p.stats.hasPeakUpload {
+		items = append(items, summaryKPI{dot: pal.speedUp, label: loc.kpiPeakUp, val: fmt.Sprintf("%.1f Mbps", p.stats.peakUpload), col: pal.speedUp})
+	}
+	if p.stats.serviceCells > 0 {
+		items = append(items, summaryKPI{dot: pal.success, label: loc.kpiFullUnlock, val: fmt.Sprintf("%d", p.stats.fullUnlocks), col: pal.success})
+		if p.stats.partialUnlocks > 0 {
+			items = append(items, summaryKPI{dot: pal.partial, label: loc.kpiOriginals, val: fmt.Sprintf("%d", p.stats.partialUnlocks), col: pal.partial})
+		}
+	}
+
+	for i := range items {
+		items[i].lw = int(math.Ceil(face.measureW(items[i].label, 12, weightMedium)))
+		items[i].vw = int(math.Ceil(face.measureW(items[i].val, 12, weightBold)))
+		items[i].need = 12 + items[i].lw + 6 + items[i].vw
+	}
+
+	const padL, padR = 16, 14
+	const sepW = 28 // 14 before rule + 1 rule + 13 after rule
+	fullAvail := cardW - padL - padR
+	row0Avail := fullAvail
+	if p.sortTagW > 0 && fullAvail-(p.sortTagW+12) >= items[0].need {
+		p.sortOnRow0 = true
+		row0Avail = fullAvail - p.sortTagW - 12
+	}
+
+	var rows [][]summaryKPI
+	var cur []summaryKPI
+	curW := 0
+	rowAvail := row0Avail
+	for _, it := range items {
+		add := it.need
+		if len(cur) > 0 {
+			add += sepW
+		}
+		if len(cur) > 0 && curW+add > rowAvail {
+			rows = append(rows, cur)
+			cur = []summaryKPI{it}
+			curW = it.need
+			rowAvail = fullAvail
+		} else {
+			cur = append(cur, it)
+			curW += add
+		}
+	}
+	if len(cur) > 0 {
+		rows = append(rows, cur)
+	}
+	p.summaryRows = rows
+	rowCount := len(rows)
+	if p.sortTagW > 0 && !p.sortOnRow0 {
+		rowCount++
+	}
+	if rowCount <= 1 {
+		p.summaryH = 40
+	} else {
+		p.summaryH = 12 + rowCount*30
 	}
 }
 
@@ -241,6 +532,8 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 	l := p.layout
 	c := sheetCanvas{img: img, face: face, pal: pal, scale: scale}
 	s := c.s()
+	lang := opts.effectiveLang()
+	loc := localeFor(lang)
 	const margin = 24
 	cardW := l.width - 2*margin
 	brand := opts.effectiveBrand()
@@ -254,17 +547,17 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 
 	pc := pal.statePill(v.State)
 	metaY := 44
-	pw := c.pill(margin, metaY, 22, 11, TaskStateLabel(v.State), pc.bg, pc.border, pc.fg, pc.dot)
-	meta := fmt.Sprintf("%d 个节点", v.Page.Total)
+	pw := c.pill(margin, metaY, 22, 11, TaskStateLabelLang(v.State, lang), pc.bg, pc.border, pc.fg, pc.dot)
+	meta := loc.nodeCount(v.Page.Total)
 	if v.Page.TotalPages > 1 {
-		meta += fmt.Sprintf(" · 第 %d/%d 页", v.Page.Index+1, v.Page.TotalPages)
+		meta += " · " + loc.pageOf(v.Page.Index+1, v.Page.TotalPages)
 	}
 	if len(l.backends) > 0 {
 		names := make([]string, 0, len(l.backends))
 		for _, id := range l.backends {
-			names = append(names, v.BackendNames[id])
+			names = append(names, loc.localizeBackendName(v.BackendNames[id]))
 		}
-		meta += " · " + strings.Join(names, "、")
+		meta += " · " + strings.Join(names, loc.listSep)
 	}
 	c.textMidW(margin+pw+10, metaY, 22, 12, weightMedium, fitW(face, meta, 12, weightMedium, l.width-margin*2-pw-12), pal.muted)
 
@@ -272,9 +565,9 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 
 	// Empty node set fallback card (e.g., task failed before producing nodes)
 	if len(v.Nodes) == 0 {
-		msg := "暂无节点观测记录"
+		msg := loc.emptyNotice
 		if v.Failure != nil {
-			msg = failureText(v.Failure)
+			msg = failureTextLang(v.Failure, lang)
 		}
 		lines := wrapTextW(face, msg, 14, weightMedium, cardW-48)
 		eh := max(76, len(lines)*22+40)
@@ -291,19 +584,22 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 		if !p.showFooter {
 			return y
 		}
-		drawReportFooter(c, margin, y, cardW, brand, customFooter, v.GeneratedAt.Format("2006-01-02 15:04 MST"))
+		drawReportFooter(c, margin, y, cardW, brand, customFooter, v.GeneratedAt.Format(reportTimestampFormat))
 		return y + 30
 	}
 
-	// 1.5 Compact Top Summary Strip
-	const summaryH = 40
+	// 1.5 Adaptive Wrapping Top Summary Strip (zero silent truncation)
+	summaryH := p.summaryH
+	if summaryH <= 0 {
+		summaryH = 40
+	}
 	var bandMinY, bandMaxY int
 	if img != nil {
 		bandMinY, bandMaxY = img.Bounds().Min.Y, img.Bounds().Max.Y
 	}
 	c.card(margin, y, cardW, summaryH, 10)
 	if img != nil && (y+summaryH)*s > bandMinY && y*s < bandMaxY {
-		p.drawSummaryStrip(c, margin, y, cardW, summaryH, v, opts)
+		p.drawSummaryStrip(c, margin, y, cardW, summaryH)
 	}
 	y += summaryH + 12
 
@@ -313,45 +609,55 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 		colProtoW = 0
 	}
 	const footerRowH = 46
-	headerRowH := p.headerRowH
-	totalCardH := headerRowH + p.bodyH + footerRowH
+	totalHeaderH := p.groupHeaderH + p.headerRowH
+	totalCardH := totalHeaderH + p.bodyH + footerRowH
 	c.card(margin, y, cardW, totalCardH, 10)
 
-	// 2. Table Header inside Card
+	// 2. Table Header inside Card (optional group band + column labels)
 	colX := margin
 	nameX := colX + colIdxW
 	protoX := nameX + l.name
 	entryX := protoX + colProtoW
-	if img == nil || ((y+headerRowH)*s > bandMinY && y*s < bandMaxY) {
-		c.roundRect(margin+1, y+1, cardW-2, headerRowH, 9, pal.surfaceSubtle)
-		c.rect(margin+1, y+headerRowH-8, cardW-2, 8, pal.surfaceSubtle)
-		c.rect(margin+1, y+headerRowH, cardW-2, 1, pal.border)
-		c.textCenterMidW(colX, colIdxW, y, headerRowH, 12, weightSemiBold, "#", pal.muted)
-		c.textMidW(nameX+8, y, headerRowH, 12, weightSemiBold, "节点名称", pal.muted)
+	if img == nil || ((y+totalHeaderH)*s > bandMinY && y*s < bandMaxY) {
+		c.roundRect(margin+1, y+1, cardW-2, totalHeaderH, 9, pal.surfaceSubtle)
+		c.rect(margin+1, y+totalHeaderH-8, cardW-2, 8, pal.surfaceSubtle)
+		c.rect(margin+1, y+totalHeaderH, cardW-2, 1, pal.border)
+
+		if p.groupHeaderH > 0 {
+			gy := y
+			c.rect(margin+1, gy+p.groupHeaderH, cardW-2, 1, pal.border)
+			for idx, grp := range p.groups {
+				if idx > 0 {
+					c.rect(grp.x, gy+4, 1, totalHeaderH-8, pal.border)
+				}
+				c.textCenterMidW(grp.x, grp.w, gy+1, p.groupHeaderH-1, 10, weightSemiBold, fitW(face, grp.label, 10, weightSemiBold, grp.w-10), pal.subtle)
+			}
+		}
+
+		hy := y + p.groupHeaderH
+		c.textCenterMidW(colX, colIdxW, hy, p.headerRowH, 12, weightSemiBold, "#", pal.muted)
+		c.textMidW(nameX+8, hy, p.headerRowH, 12, weightSemiBold, loc.colNode, pal.muted)
 		if !l.hideProto {
-			c.textMidW(protoX+8, y, headerRowH, 12, weightSemiBold, "协议", pal.muted)
+			c.textMidW(protoX+8, hy, p.headerRowH, 12, weightSemiBold, loc.colProto, pal.muted)
 		}
 		if l.entry > 0 {
-			c.textMidW(entryX+8, y, headerRowH, 12, weightSemiBold, fitW(face, entryColTitle(l.maskIP), 12, weightSemiBold, l.entry-16), pal.muted)
+			c.textMidW(entryX+8, hy, p.headerRowH, 12, weightSemiBold, fitW(face, entryColTitleLang(l.maskIP, lang), 12, weightSemiBold, l.entry-16), pal.muted)
 		}
 		x := entryX + l.entry
 		for i, m := range v.Nodes[0].Metrics {
-			label := m.Label
-			if m.ItemID == "topology.node_entry" {
-				label = entryColTitle(l.maskIP)
-			}
+			label := localizeItemLabel(m.ItemID, m.Label, lang, l.maskIP)
 			if len(l.backends) > 1 {
-				c.textCenterMidW(x, l.columns[i], y+5, 20, 12, weightSemiBold, fitW(face, label, 12, weightSemiBold, l.columns[i]-14), pal.muted)
-				c.textCenterMidW(x, l.columns[i], y+25, 18, 11, weightMedium, fitW(face, v.BackendNames[m.BackendID], 11, weightMedium, l.columns[i]-14), pal.subtle)
+				c.textCenterMidW(x, l.columns[i], hy+5, 20, 12, weightSemiBold, fitW(face, label, 12, weightSemiBold, l.columns[i]-12), pal.muted)
+				c.textCenterMidW(x, l.columns[i], hy+25, 18, 11, weightMedium, fitW(face, loc.localizeBackendName(v.BackendNames[m.BackendID]), 11, weightMedium, l.columns[i]-12), pal.subtle)
 			} else {
-				c.textCenterMidW(x, l.columns[i], y, headerRowH, 12, weightSemiBold, fitW(face, label, 12, weightSemiBold, l.columns[i]-14), pal.muted)
+				c.textCenterMidW(x, l.columns[i], hy, p.headerRowH, 12, weightSemiBold, fitW(face, label, 12, weightSemiBold, l.columns[i]-12), pal.muted)
 			}
 			x += l.columns[i]
 		}
 	}
 
 	// 3. Draw only rows intersecting the current band.
-	bodyY := y + headerRowH
+	bodyY := y + totalHeaderH
 	first := len(p.rows)
 	if img != nil {
 		first = sort.Search(len(p.rows), func(i int) bool {
@@ -405,18 +711,21 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 		x := entryX + l.entry
 		for i, m := range n.Metrics {
 			cw := l.columns[i]
+			if p.groupBounds[i] {
+				c.rect(x, ry, 1, mr.h-1, pal.rule)
+			}
 			if useMatrixBadge(m) {
 				bg, brd, fg := pal.metricBadge(m)
 				if len(mr.cells[i]) == 1 {
 					tw := int(math.Ceil(face.measureW(mr.cells[i][0], 13, weightSemiBold)))
-					bw := min(cw-12, max(44, tw+18))
+					bw := min(cw-10, max(44, tw+16))
 					bh := 24
 					bx := x + (cw-bw)/2
 					by := ry + (mr.h-bh)/2
 					c.roundRectBorder(bx, by, bw, bh, 6, bg, brd)
 					c.textCenterMidW(bx, bw, by, bh, 13, weightSemiBold, mr.cells[i][0], fg)
 				} else {
-					padX, padY := 6, 5
+					padX, padY := 5, 5
 					c.roundRectBorder(x+padX, ry+padY, cw-padX*2, mr.h-padY*2, 6, bg, brd)
 					startY := ry + (mr.h-len(mr.cells[i])*18)/2
 					for j, line := range mr.cells[i] {
@@ -424,15 +733,41 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 						c.textW(x+int((float64(cw)-tw)/2.0), startY+j*18, 13, weightSemiBold, line, fg)
 					}
 				}
-			} else {
-				fg := pal.ink
-				if m.Unit == model.UnitMegabit && m.HasValue {
-					if m.ItemID == "bandwidth.upload" || m.Kind == model.MetricUpload {
-						fg = pal.speedUp
-					} else {
-						fg = pal.speedDown
+			} else if isBandwidthMetric(m) && m.HasValue && m.Status == model.StatusSuccess {
+				fg := pal.speedDown
+				if m.ItemID == "bandwidth.upload" || m.Kind == model.MetricUpload {
+					fg = pal.speedUp
+				}
+				// Subtle proportional bandwidth bar for instant relative scanning
+				maxBW := 0.0
+				if i < len(p.colMaxBW) {
+					maxBW = p.colMaxBW[i]
+				}
+				barTrackW := max(24, cw-22)
+				barX := x + (cw-barTrackW)/2
+				barY := ry + mr.h - 9
+				if maxBW > 0 && m.Value > 0 {
+					ratio := math.Min(1.0, math.Max(0.06, m.Value/maxBW))
+					fillW := max(4, int(math.Round(float64(barTrackW)*ratio)))
+					tintAlpha := 0.09
+					if pal.dark {
+						tintAlpha = 0.14
+					}
+					c.roundRectAlpha(barX, ry+5, fillW, mr.h-14, 4, fg, tintAlpha)
+					c.roundRect(barX, barY, barTrackW, 3, 1, pal.rule)
+					c.roundRect(barX, barY, fillW, 3, 1, fg)
+				}
+				if len(mr.cells[i]) == 1 {
+					c.textCenterMidW(x, cw, ry+3, mr.h-11, 13, weightSemiBold, mr.cells[i][0], fg)
+				} else {
+					startY := ry + (mr.h-10-len(mr.cells[i])*18)/2
+					for j, line := range mr.cells[i] {
+						tw := face.measureW(line, 13, weightSemiBold)
+						c.textW(x+int((float64(cw)-tw)/2.0), startY+j*18, 13, weightSemiBold, line, fg)
 					}
 				}
+			} else {
+				fg := pal.ink
 				if len(mr.cells[i]) == 1 {
 					c.textCenterMidW(x, cw, ry, mr.h, 13, weightSemiBold, mr.cells[i][0], fg)
 				} else {
@@ -449,31 +784,34 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 		c.rect(margin+1, ry+mr.h-1, cardW-2, 1, pal.rule)
 	}
 
-	// 4. Summary Footer Row inside Card (clean rate + 4pt progress bar)
+	// 4. Summary Footer Row inside Card (clean availability rate + 4pt progress bar for ALL columns)
 	ry := bodyY + p.bodyH
 	if img != nil && (ry+footerRowH)*s > bandMinY && ry*s < bandMaxY {
 		c.roundRect(margin+1, ry, cardW-2, footerRowH-1, 9, pal.surfaceSubtle)
 		c.rect(margin+1, ry, cardW-2, 10, pal.surfaceSubtle)
 		c.rect(margin+1, ry, cardW-2, 1, pal.border)
-		footerLabel := "成功率"
+		footerLabel := loc.rateAvail
 		if v.Page.TotalPages > 1 {
-			footerLabel = "本页成功率"
+			footerLabel = loc.rateAvailPage
 		}
-		if p.isUnlock {
-			footerLabel = "解锁率"
+		if p.pureUnlock {
+			footerLabel = loc.rateUnlock
 			if v.Page.TotalPages > 1 {
-				footerLabel = "本页解锁率"
+				footerLabel = loc.rateUnlockPage
 			}
 		}
 		c.textMidW(margin+14, ry, footerRowH, 13, weightSemiBold, footerLabel, pal.inkSecondary)
 
 		x := entryX + l.entry
 		for i, cw := range l.columns {
-			if len(v.Nodes) > 0 && i < len(v.Nodes[0].Metrics) && (!p.isUnlock || strings.HasPrefix(v.Nodes[0].Metrics[i].ItemID, "service.")) {
+			if p.groupBounds[i] {
+				c.rect(x, ry+4, 1, footerRowH-8, pal.border)
+			}
+			if len(v.Nodes) > 0 && i < len(v.Nodes[0].Metrics) {
 				pct := 100 * float64(p.success[i]) / float64(len(v.Nodes))
 				rc := pal.rateTone(pct)
 				c.textCenterMidW(x, cw, ry+5, 22, 13, weightBold, fmt.Sprintf("%.1f%%", pct), rc)
-				barW := min(cw-28, 72)
+				barW := min(cw-24, 72)
 				barX := x + (cw-barW)/2
 				barY := ry + 31
 				c.roundRect(barX, barY, barW, 4, 2, pal.border)
@@ -490,7 +828,7 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 
 	// Optional task-level failure banner
 	if v.Failure != nil {
-		fLines := wrapTextW(face, failureText(v.Failure), 13, weightSemiBold, cardW-36)
+		fLines := wrapTextW(face, failureTextLang(v.Failure, lang), 13, weightSemiBold, cardW-36)
 		fh := len(fLines)*20 + 18
 		c.roundRectBorder(margin, y, cardW, fh, 8, pal.calloutErrorBg, pal.calloutErrorBorder)
 		for i, line := range fLines {
@@ -503,96 +841,51 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 	if !p.showFooter {
 		return y
 	}
-	drawReportFooter(c, margin, y, cardW, brand, customFooter, v.GeneratedAt.Format("2006-01-02 15:04 MST"))
+	drawReportFooter(c, margin, y, cardW, brand, customFooter, v.GeneratedAt.Format(reportTimestampFormat))
 	return y + 30
 }
 
-func (p preparedMatrix) drawSummaryStrip(c sheetCanvas, x, y, w, h int, v model.ReportView, opts Options) {
+func (p preparedMatrix) drawSummaryStrip(c sheetCanvas, x, y, w, h int) {
 	pal := c.pal
-	sortTag := sortByLabel(opts.effectiveSortBy())
-	rightLimit := x + w - 14
-	if sortTag != "" {
-		tw := int(math.Ceil(c.face.measureW(sortTag, 11, weightMedium))) + 14
-		c.tag(rightLimit-tw, y+(h-22)/2, 22, 11, sortTag, pal.surfaceSubtle, pal.border, pal.inkSecondary)
-		rightLimit -= tw + 12
+	if len(p.summaryRows) == 0 {
+		return
 	}
-
-	type statItem struct {
-		dot   color.RGBA
-		label string
-		val   string
-		col   color.RGBA
-	}
-	items := []statItem{
-		{
-			dot:   pal.success,
-			label: "正常",
-			val:   fmt.Sprintf("%d/%d", p.stats.okNodes, len(v.Nodes)),
-			col:   pal.ink,
-		},
-	}
-	if p.stats.issueNodes > 0 {
-		items = append(items, statItem{
-			dot:   pal.failure,
-			label: "异常",
-			val:   fmt.Sprintf("%d", p.stats.issueNodes),
-			col:   pal.failure,
-		})
-	}
-	if p.stats.hasBestLatency {
-		items = append(items, statItem{
-			dot:   pal.latencyTone(p.stats.bestLatency),
-			label: "最低延迟",
-			val:   fmt.Sprintf("%.1f ms", p.stats.bestLatency),
-			col:   pal.ink,
-		})
-	}
-	if p.stats.hasPeakDownload {
-		items = append(items, statItem{
-			dot:   pal.speedDown,
-			label: "最高下载",
-			val:   fmt.Sprintf("%.1f Mbps", p.stats.peakDownload),
-			col:   pal.speedDown,
-		})
-	}
-	if p.stats.serviceCells > 0 {
-		items = append(items, statItem{
-			dot:   pal.success,
-			label: "完整解锁",
-			val:   fmt.Sprintf("%d", p.stats.fullUnlocks),
-			col:   pal.success,
-		})
-		if p.stats.partialUnlocks > 0 {
-			items = append(items, statItem{
-				dot:   pal.partial,
-				label: "仅自制",
-				val:   fmt.Sprintf("%d", p.stats.partialUnlocks),
-				col:   pal.partial,
-			})
+	if len(p.summaryRows) == 1 && (p.sortTag == "" || p.sortOnRow0) {
+		if p.sortTag != "" {
+			c.tag(x+w-14-p.sortTagW, y+(h-22)/2, 22, 11, p.sortTag, pal.surfaceSubtle, pal.border, pal.inkSecondary)
 		}
+		drawKPIRow(c, x+16, y, h, p.summaryRows[0])
+		return
 	}
 
-	cx := x + 16
+	rowY := y + 6
+	const rowH = 30
+	for rIdx, row := range p.summaryRows {
+		if rIdx == 0 && p.sortTag != "" && p.sortOnRow0 {
+			c.tag(x+w-14-p.sortTagW, rowY+(rowH-22)/2, 22, 11, p.sortTag, pal.surfaceSubtle, pal.border, pal.inkSecondary)
+		}
+		drawKPIRow(c, x+16, rowY, rowH, row)
+		rowY += rowH
+	}
+	if p.sortTag != "" && !p.sortOnRow0 {
+		c.tag(x+16, rowY+(rowH-22)/2, 22, 11, p.sortTag, pal.surfaceSubtle, pal.border, pal.inkSecondary)
+	}
+}
+
+func drawKPIRow(c sheetCanvas, startX, rowY, rowH int, items []summaryKPI) {
+	pal := c.pal
+	cx := startX
 	for idx, it := range items {
-		lw := int(math.Ceil(c.face.measureW(it.label, 12, weightMedium)))
-		vw := int(math.Ceil(c.face.measureW(it.val, 12, weightBold)))
-		need := 12 + lw + 6 + vw
 		if idx > 0 {
-			need += 18
-		}
-		if cx+need > rightLimit {
-			break
-		}
-		if idx > 0 {
-			c.rect(cx, y+12, 1, h-24, pal.rule)
+			c.rect(cx, rowY+8, 1, max(10, rowH-16), pal.rule)
 			cx += 14
 		}
-		c.circle(float64(cx+4), float64(y)+float64(h)/2.0, 3.0, it.dot)
+		c.circle(float64(cx+4), float64(rowY)+float64(rowH)/2.0, 3.0, it.dot)
 		cx += 12
-		c.textMidW(cx, y, h, 12, weightMedium, it.label, pal.muted)
-		cx += lw + 6
-		c.textMidW(cx, y, h, 12, weightBold, it.val, it.col)
-		cx += vw + 14
+		c.textMidW(cx, rowY, rowH, 12, weightMedium, it.label, pal.muted)
+		cx += it.lw + 6
+		c.textMidW(cx, rowY, rowH, 12, weightBold, it.val, it.col)
+		cx += it.vw + 14
 	}
 }
 
@@ -629,7 +922,7 @@ func fitW(face *fontFace, s string, size, weight, width int) string {
 	room := float64(width) - face.measureW("…", size, weight)
 	used := 0.0
 	for i := 0; i < len(s); {
-		token, _, _, _ := regionflags.Next(s[i:])
+		token, _, _, _ := nextTextToken(s[i:])
 		used += face.measureW(token, size, weight)
 		if used > room {
 			return s[:i] + "…"
