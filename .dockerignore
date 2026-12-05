@@ -4,9 +4,14 @@
 !cmd/
 !cmd/tideecho/
 !cmd/tideecho/*.go
+!cmd/shione-agent/
+!cmd/shione-agent/*.go
 !internal/
 !internal/*/
 !internal/*/*.go
+!internal/*/*/
+!internal/*/*/*.go
+!internal/agent/install/agent.sh
 !internal/web/index.html
 !internal/web/assets/
 !internal/web/assets/*

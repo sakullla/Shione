@@ -119,14 +119,14 @@ type installerEnv struct {
 }
 
 const fakeBinary = `#!/bin/sh
-# Fake tideecho used by the installer tests.
+# Fake shione-agent used by the installer tests.
 if [ "$1" = -version ]; then
-	echo '{"version": "vtest"}'
+	echo '{"version": "vtest", "build": "lite"}'
 	exit 0
 fi
-echo "$*" >>"$STUB_STATE/tideecho.log"
-[ "$1 $2" = "agent enroll" ] || exit 2
-shift 2
+echo "$*" >>"$STUB_STATE/agent.log"
+[ "$1" = enroll ] || exit 2
+shift
 dir=
 while [ "$#" -gt 0 ]; do
 	case $1 in --data-dir) dir=$2; shift ;; esac
@@ -169,9 +169,14 @@ func newInstallerEnv(t *testing.T) *installerEnv {
 	if runtime.GOOS != "linux" {
 		t.Skip("installer run tests need a Linux userland; skipped on " + runtime.GOOS)
 	}
-	for _, tool := range []string{"sh", "tar", "sha256sum", "awk", "install", "mktemp", "curl"} {
+	for _, tool := range []string{"sh", "tar", "sha256sum", "awk", "install", "mktemp"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s not available: %v", tool, err)
+		}
+	}
+	if _, err := exec.LookPath("curl"); err != nil {
+		if _, err := exec.LookPath("wget"); err != nil {
+			t.Skip("neither curl nor wget is available")
 		}
 	}
 	dir := t.TempDir()
@@ -192,10 +197,10 @@ func newInstallerEnv(t *testing.T) *installerEnv {
 	}
 	archive := releaseArchive(t, "amd64")
 	sum := sha256.Sum256(archive)
-	e.sums = hex.EncodeToString(sum[:]) + "  tideecho-linux-amd64.tar.gz\n"
+	e.sums = hex.EncodeToString(sum[:]) + "  shione-agent-linux-amd64.tar.gz\n"
 	e.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/rel/tideecho-linux-amd64.tar.gz":
+		case "/rel/shione-agent-linux-amd64.tar.gz":
 			_, _ = w.Write(archive)
 		case "/rel/SHA256SUMS":
 			_, _ = w.Write([]byte(e.sums))
@@ -212,7 +217,7 @@ func releaseArchive(t *testing.T, arch string) []byte {
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	name := "tideecho-linux-" + arch + "/tideecho"
+	name := "shione-agent-linux-" + arch + "/shione-agent"
 	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(fakeBinary)), Typeflag: tar.TypeReg}); err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +282,7 @@ func (e *installerEnv) assertUntouched(out string) {
 
 func TestInstallerRejectsBadChecksum(t *testing.T) {
 	e := newInstallerEnv(t)
-	e.sums = strings.Repeat("0", 64) + "  tideecho-linux-amd64.tar.gz\n"
+	e.sums = strings.Repeat("0", 64) + "  shione-agent-linux-amd64.tar.gz\n"
 	out, err := e.install(nil, "good-code")
 	if err == nil {
 		t.Fatalf("install succeeded with a wrong checksum\n%s", out)
@@ -348,7 +353,7 @@ func TestInstallerInstallUpdateUninstall(t *testing.T) {
 	unit := e.read(e.path("etc/systemd/system/shione-agent.service"))
 	for _, line := range []string{
 		"Restart=always", "RestartSec=5", "RestartPreventExitStatus=78",
-		"ExecStart=/opt/shione-agent/bin/tideecho agent run",
+		"ExecStart=/opt/shione-agent/bin/shione-agent run",
 		"Environment=SHIONE_DATA_DIR=/var/lib/shione-agent",
 		"User=shione-agent",
 	} {
@@ -356,10 +361,10 @@ func TestInstallerInstallUpdateUninstall(t *testing.T) {
 			t.Fatalf("unit lacks %q:\n%s", line, unit)
 		}
 	}
-	if !e.exists("opt/shione-agent/bin/tideecho") || !strings.Contains(e.read(e.path("var/lib/shione-agent/agent.json")), `"credential"`) {
+	if !e.exists("opt/shione-agent/bin/shione-agent") || !strings.Contains(e.read(e.path("var/lib/shione-agent/agent.json")), `"credential"`) {
 		t.Fatal("binary or agent.json missing after install")
 	}
-	enrolls := strings.Count(e.read(filepath.Join(e.state, "tideecho.log")), "agent enroll")
+	enrolls := strings.Count(e.read(filepath.Join(e.state, "agent.log")), "enroll")
 	if enrolls != 1 {
 		t.Fatalf("enroll ran %d times", enrolls)
 	}
@@ -375,7 +380,7 @@ func TestInstallerInstallUpdateUninstall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("update: %v\n%s", err, out)
 	}
-	if n := strings.Count(e.read(filepath.Join(e.state, "tideecho.log")), "agent enroll"); n != 1 {
+	if n := strings.Count(e.read(filepath.Join(e.state, "agent.log")), "enroll"); n != 1 {
 		t.Fatalf("enroll ran %d times after update\n%s", n, out)
 	}
 	if !strings.Contains(out, "跳过注册") || !strings.Contains(out, "已更新程序") {
@@ -388,17 +393,17 @@ func TestInstallerInstallUpdateUninstall(t *testing.T) {
 	if strings.Count(e.read(filepath.Join(e.state, "calls")), "useradd") != 1 {
 		t.Fatal("service user created twice")
 	}
-	if e.exists("opt/shione-agent/bin/tideecho.bak") {
+	if e.exists("opt/shione-agent/bin/shione-agent.bak") || e.exists("etc/systemd/system/shione-agent.service.bak") {
 		t.Fatal("backup binary left behind")
 	}
 
 	// A failed update restores the previous binary and keeps the service.
-	before := e.read(e.path("opt/shione-agent/bin/tideecho"))
+	before := e.read(e.path("opt/shione-agent/bin/shione-agent"))
 	out, err = e.install([]string{"FAKE_RESTART_FAIL=1"}, "")
 	if err == nil {
 		t.Fatalf("update succeeded although restart failed\n%s", out)
 	}
-	if !e.exists("etc/systemd/system/shione-agent.service") || e.read(e.path("opt/shione-agent/bin/tideecho")) != before {
+	if !e.exists("etc/systemd/system/shione-agent.service") || e.read(e.path("opt/shione-agent/bin/shione-agent")) != before {
 		t.Fatalf("failed update did not keep the previous install\n%s", out)
 	}
 
@@ -424,4 +429,86 @@ func TestInstallerRequiresCodeOnFirstInstall(t *testing.T) {
 		t.Fatalf("want missing code error, got %v\n%s", err, out)
 	}
 	e.assertUntouched(out)
+}
+
+// The script downloads the lightweight agent package and runs it directly.
+func TestScriptInstallsLightweightAgent(t *testing.T) {
+	s := string(Script("v1.0.0"))
+	for _, want := range []string{
+		`asset="shione-agent-linux-$ARCH.tar.gz"`,
+		`ExecStart=$INSTALL_DIR_REAL/bin/shione-agent run`,
+		`"$BIN" enroll --data-dir`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("script lacks %q", want)
+		}
+	}
+	for _, old := range []string{"tideecho-linux-", "tideecho agent run", "agent enroll --data-dir"} {
+		if strings.Contains(s, old) {
+			t.Fatalf("script still uses the main program: %q", old)
+		}
+	}
+}
+
+// legacyUnit is the unit written by installers that ran the main program.
+const legacyUnit = `[Unit]
+Description=Shione reverse agent
+
+[Service]
+ExecStart=/opt/shione-agent/bin/tideecho agent run
+`
+
+func (e *installerEnv) legacyInstall() {
+	e.t.Helper()
+	files := map[string]string{
+		"opt/shione-agent/bin/tideecho":           "#!/bin/sh\necho legacy\n",
+		"etc/systemd/system/shione-agent.service": legacyUnit,
+		"var/lib/shione-agent/agent.json":         `{"server":"https://control.example","backend_id":"agent-0000","credential":"secret"}`,
+	}
+	for p, body := range files {
+		if err := os.MkdirAll(filepath.Dir(e.path(p)), 0o755); err != nil {
+			e.t.Fatal(err)
+		}
+		if err := os.WriteFile(e.path(p), []byte(body), 0o755); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(e.state, "user"), nil, 0o644); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func TestInstallerMigratesLegacyInstall(t *testing.T) {
+	// A failed migration keeps the legacy binary and unit.
+	e := newInstallerEnv(t)
+	e.legacyInstall()
+	out, err := e.install([]string{"FAKE_RESTART_FAIL=1"}, "")
+	if err == nil {
+		t.Fatalf("migration succeeded although restart failed\n%s", out)
+	}
+	if e.read(e.path("etc/systemd/system/shione-agent.service")) != legacyUnit || !e.exists("opt/shione-agent/bin/tideecho") ||
+		e.exists("opt/shione-agent/bin/shione-agent") || e.exists("etc/systemd/system/shione-agent.service.bak") {
+		t.Fatalf("failed migration did not restore the legacy install\n%s", out)
+	}
+
+	out, err = e.install(nil, "")
+	if err != nil {
+		t.Fatalf("migration: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "已更新程序") || !strings.Contains(out, "迁移到轻量 agent") {
+		t.Fatalf("migration output:\n%s", out)
+	}
+	if strings.Contains(e.read(filepath.Join(e.state, "agent.log")), "enroll") {
+		t.Fatal("migration enrolled again")
+	}
+	unit := e.read(e.path("etc/systemd/system/shione-agent.service"))
+	if !strings.Contains(unit, "ExecStart=/opt/shione-agent/bin/shione-agent run\n") {
+		t.Fatalf("unit after migration:\n%s", unit)
+	}
+	if e.exists("opt/shione-agent/bin/tideecho") || !e.exists("opt/shione-agent/bin/shione-agent") {
+		t.Fatalf("binaries after migration\n%s", out)
+	}
+	if !strings.Contains(e.read(e.path("var/lib/shione-agent/agent.json")), `"credential":"secret"`) {
+		t.Fatal("credential changed by migration")
+	}
 }

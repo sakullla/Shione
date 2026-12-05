@@ -8,6 +8,17 @@ services:
     environment:
       SHIONE_LISTEN: "0.0.0.0:8080"
       SHIONE_DATA_DIR: "/var/lib/shione"
+      # Optional: time zone of report timestamps and logs (default: UTC; zone data is built in)
+      # TZ: "Asia/Shanghai"
+      # Geo databases: the image ships MetaCubeX/meta-rules-dat country.mmdb and
+      # GeoLite2-ASN.mmdb and refreshes them every 30 days into /var/lib/shione/geo.
+      # Optional: disable the refresh or use a mirror
+      # SHIONE_GEO_AUTO_UPDATE: "false"
+      # SHIONE_GEO_COUNTRY_URL: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb"
+      # SHIONE_GEO_ASN_URL: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.mmdb"
+      # Optional: your own MaxMind-format databases (mount them and point here; never auto-updated)
+      # SHIONE_COUNTRY_MMDB: "/etc/shione/geo/country.mmdb"
+      # SHIONE_ASN_MMDB: "/etc/shione/geo/asn.mmdb"
       # Optional: default test record retention in days (default: 7, 0 = zero-retention, -1 = forever)
       # SHIONE_RETENTION_DAYS: "7"
       # Optional: pre-seed the first admin account automatically (otherwise use the browser setup wizard)

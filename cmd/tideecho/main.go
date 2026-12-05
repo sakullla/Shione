@@ -11,6 +11,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -27,9 +28,13 @@ import (
 	"github.com/tideecho/tideecho/internal/control"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/integration"
+	"github.com/tideecho/tideecho/internal/netinfo"
 	"github.com/tideecho/tideecho/internal/nodes"
 	"github.com/tideecho/tideecho/internal/worker"
 	"golang.org/x/term"
+
+	// Embedded zone data lets TZ work in minimal images without /usr/share/zoneinfo.
+	_ "time/tzdata"
 )
 
 const agentUsage = `usage:
@@ -39,7 +44,58 @@ const agentUsage = `usage:
 Environment: SHIONE_AGENT_SERVER, SHIONE_AGENT_CODE and SHIONE_DATA_DIR
 provide the same values. Exit status 78 means the code or credential was
 refused and the join command must be generated again.
+
+Deprecated: use the lightweight shione-agent binary (release archive
+shione-agent-<os>-<arch>) or the ghcr.io/sakullla/shione-agent image with the
+same arguments; it keeps this data directory and credential.
 `
+
+// agentDeprecation is printed whenever the main program runs an agent.
+const agentDeprecation = "shione agent: warning: running the agent from the main program is deprecated. " +
+	"Use the lightweight shione-agent binary or the ghcr.io/sakullla/shione-agent image with the same arguments; " +
+	"it reuses this data directory and credential without enrolling again.\n"
+
+// configureTimezone applies TZ to time.Local on every platform (Windows and
+// minimal images ignore or cannot resolve it otherwise). An unknown zone is
+// reported and UTC is used instead of failing at startup.
+func configureTimezone(tz string, warn io.Writer) {
+	tz = strings.TrimPrefix(strings.TrimSpace(tz), ":")
+	if tz == "" {
+		return
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		fmt.Fprintf(warn, "tideecho: warning: TZ=%q is not a known time zone (%v); using UTC\n", tz, err)
+		time.Local = time.UTC
+		return
+	}
+	time.Local = loc
+}
+
+// checkGeo validates the country.mmdb and asn.mmdb files in dir, as the
+// container build does for the databases it downloads.
+func checkGeo(dir string, out, errOut io.Writer) error {
+	m := netinfo.NewManager(netinfo.GeoConfig{
+		BuiltinDir: dir,
+		Logf:       func(format string, args ...any) { fmt.Fprintf(errOut, format+"\n", args...) },
+	})
+	var problems []string
+	for _, st := range m.Status() {
+		if st.Source == "" {
+			reason := st.LoadError
+			if reason == "" {
+				reason = "file not found"
+			}
+			problems = append(problems, fmt.Sprintf("%s database in %s: %s", st.Kind, dir, reason))
+			continue
+		}
+		fmt.Fprintf(out, "%s database ok: %s (%s, built %s)\n", st.Kind, st.Path, st.DatabaseType, st.BuiltAt.Format(time.DateOnly))
+	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	return nil
+}
 
 // runAgent implements the reverse-connected backend subcommands and returns
 // the process exit status.
@@ -49,6 +105,7 @@ func runAgent(args []string) int {
 		return 2
 	}
 	command := args[0]
+	fmt.Fprint(os.Stderr, agentDeprecation)
 	fs := flag.NewFlagSet("agent "+command, flag.ContinueOnError)
 	fs.Usage = func() { fmt.Fprint(os.Stderr, agentUsage) }
 	dataDir := fs.String("data-dir", envOr("SHIONE_DATA_DIR", "data"), "agent data directory")
@@ -99,6 +156,7 @@ func envOr(key, fallback string) string {
 }
 
 func main() {
+	configureTimezone(os.Getenv("TZ"), os.Stderr)
 	if len(os.Args) > 1 && os.Args[1] == "agent" {
 		os.Exit(runAgent(os.Args[2:]))
 	}
@@ -108,10 +166,17 @@ func main() {
 	checkSlaves := flag.Bool("check-slaves", false, "probe koipy forward slaves with a signed request and exit")
 	version := flag.Bool("version", false, "print build and component information and exit")
 	initAdmin := flag.String("init-admin", "", "create the first Web administrator locally and exit (password from terminal or stdin)")
+	geoDir := flag.String("check-geo", "", "validate country.mmdb and asn.mmdb in the given directory and exit")
 	flag.Parse()
 
 	if *version {
 		printVersion()
+		return
+	}
+	if *geoDir != "" {
+		if err := checkGeo(*geoDir, os.Stdout, os.Stderr); err != nil {
+			fatalf("%v", err)
+		}
 		return
 	}
 	cfgPath := strings.TrimSpace(*configPath)

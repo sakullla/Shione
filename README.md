@@ -39,6 +39,15 @@ go build -o tideecho ./cmd/tideecho
 ./tideecho -version
 ```
 
+轻量反向 agent 是单独的程序，只链接执行检测所需的包（不含控制端、Web、报告、
+Telegram 与兼容入口）：
+
+```bash
+go build -o shione-agent ./cmd/shione-agent
+./shione-agent -version
+docker build -f Dockerfile.agent -t ghcr.io/sakullla/shione-agent:local .
+```
+
 `-version` 输出 Go 版本、内核模块/版本、检测器版本、兼容协议参照版本以及
 `CGO_ENABLED` 设置。可复现构建应记录该输出与 `go version -m ./tideecho`，
 并写入 `deploy/versions.example.yaml` 的对应字段。
@@ -120,7 +129,23 @@ docker run -d --name shione -p 8080:8080 -v shione-data:/var/lib/shione ghcr.io/
 
 进入工作台后，管理员可在「管理」页面一站式可视化管理检测目标、测试记录留存与清理、执行后端（支持在线探活/编辑/删除）、Telegram 机器人、Sub-Store 转换、Koipy/MiaoSpeed 兼容入口、账号权限与群组资源，所有修改持久化至数据目录并即时热生效，无需重启服务。
 
-仍完全兼容传统 YAML 配置文件部署与环境变量覆盖（`SHIONE_LISTEN`、`SHIONE_DATA_DIR`、`SHIONE_ROLE`、`SHIONE_RETENTION_DAYS`、`SHIONE_ADMIN_USER`、`SHIONE_ADMIN_PASS`、`SHIONE_CONFIG`）：
+仍完全兼容传统 YAML 配置文件部署与环境变量覆盖（`SHIONE_LISTEN`、`SHIONE_DATA_DIR`、`SHIONE_ROLE`、`SHIONE_RETENTION_DAYS`、`SHIONE_ADMIN_USER`、`SHIONE_ADMIN_PASS`、`SHIONE_CONFIG`）。其他常用环境变量：
+
+| 变量 | 作用 |
+| --- | --- |
+| `TZ` | 报告时间与日志的时区，例如 `Asia/Shanghai`；镜像默认 `UTC`，时区数据已内置，无效值会告警并回退 UTC |
+| `SHIONE_COUNTRY_MMDB`、`SHIONE_ASN_MMDB` | 自备的国家库与 ASN 库（MaxMind 格式），优先于自动更新库与镜像内置库 |
+| `SHIONE_GEO_AUTO_UPDATE` | 设为 `false` 关闭地区库每 30 天的自动更新 |
+| `SHIONE_GEO_COUNTRY_URL`、`SHIONE_GEO_ASN_URL` | 地区库下载源（默认 MetaCubeX/meta-rules-dat 发布页） |
+| `SHIONE_GEO_DIR` | 内置地区库目录，镜像中为 `/usr/share/shione/geo` |
+
+镜像内置 MetaCubeX/meta-rules-dat 的 `country.mmdb` 与 `GeoLite2-ASN.mmdb`，用于为入口与出口补全国家/地区、ASN 与组织；`shione -check-geo <目录>` 可校验库文件。详见[使用指南](docs/usage.md#地区与-asn-数据库)。
+
+```sh
+docker run -d --name shione -p 8080:8080 -e TZ=Asia/Shanghai -v shione-data:/var/lib/shione ghcr.io/sakullla/shione:latest
+```
+
+传统配置文件启动：
 
 ```sh
 ./tideecho -config config.yaml -init-admin admin
@@ -276,8 +301,11 @@ slaveConfig:
 其他后端已完成的结果仍会保留。多后端同名节点按后端分别展示。
 
 反向接入：执行机器没有公网地址时，管理员在 Web「管理 → 执行后端」生成一次性
-注册码，在执行机器上运行页面给出的 Docker 命令或
-`curl -fsSL '<控制端>/install/agent.sh' | sudo sh -s -- --server '<控制端>' --code '<注册码>'`。
+注册码，在执行机器上运行页面给出的 Docker 命令（轻量镜像
+`ghcr.io/sakullla/shione-agent`）或
+`curl -fsSL '<控制端>/install/agent.sh' | sudo sh -s -- --server '<控制端>' --code '<注册码>'`
+（安装轻量 agent 包 `shione-agent-linux-<arch>`）。轻量 agent 不含 Chromium、字体与
+地区库；主程序的 `shione agent` 子命令仍可用但已弃用，沿用同一数据目录即可迁移。
 后端经控制端主端口的 WebSocket（`/v1/agent/connect`）主动回连，不监听端口；
 控制端在反向代理之后时需允许 WebSocket 升级。该版本把数据库升级到 schema v6，
 升级前请备份数据目录。详见[使用指南](docs/usage.md#一键接入反向后端)。
@@ -318,6 +346,12 @@ SQLite 临时库和假 Telegram/远端服务，覆盖：
 - `github.com/dop251/goja`：受限检测脚本宿主。
 - `go.yaml.in/yaml/v3`：配置与节点 YAML 解析。
 - `github.com/coder/websocket`：兼容服务端 WebSocket 传输。
+- `github.com/oschwald/maxminddb-golang`：读取地区与 ASN 数据库。
+
+地区数据：镜像内置并自动更新的 `country.mmdb` 与 `GeoLite2-ASN.mmdb` 来自
+[MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat)，基于 MaxMind
+GeoLite2 数据。This product includes GeoLite2 data created by MaxMind, available from
+https://www.maxmind.com（[GeoLite2 EULA](https://www.maxmind.com/en/geolite2/eula)）。
 
 核对命令：
 

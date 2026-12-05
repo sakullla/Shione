@@ -8,33 +8,41 @@ import (
 	"golang.org/x/text/language/display"
 	"net"
 	"net/netip"
-	"os"
 	"regexp"
 	"strings"
 )
 
+// Databases is one immutable pair of geo databases. The zero value has no
+// databases and only formats the addresses it is given.
 type Databases struct{ country, asn *mmdb.Reader }
 
+// Open loads the given database files; an empty path skips that database.
+// Long-running services should prefer Manager, which also falls back to
+// downloaded and image databases and refreshes them.
 func Open(countryPath, asnPath string) (Databases, error) {
 	var d Databases
 	for _, entry := range []struct {
 		path string
+		kind string
 		db   **mmdb.Reader
-	}{{countryPath, &d.country}, {asnPath, &d.asn}} {
+	}{{countryPath, KindCountry, &d.country}, {asnPath, KindASN, &d.asn}} {
 		if entry.path == "" {
 			continue
 		}
-		buf, err := os.ReadFile(entry.path)
+		reader, err := openDatabase(entry.path, entry.kind)
 		if err != nil {
 			return d, err
 		}
-		*entry.db, err = mmdb.FromBytes(buf)
-		if err != nil {
-			return d, err
-		}
+		*entry.db = reader
 	}
 	return d, nil
 }
+
+// HasCountry reports whether a country database is loaded.
+func (d Databases) HasCountry() bool { return d.country != nil }
+
+// HasASN reports whether an ASN database is loaded.
+func (d Databases) HasASN() bool { return d.asn != nil }
 
 type Network struct {
 	Family       string `json:"family"`
@@ -87,9 +95,17 @@ func (d Databases) Describe(ip netip.Addr, country string) Network {
 			Country struct {
 				ISO string `maxminddb:"iso_code"`
 			} `maxminddb:"country"`
+			Registered struct {
+				ISO string `maxminddb:"iso_code"`
+			} `maxminddb:"registered_country"`
 		}
 		if err := d.country.Lookup(addr, &row); err == nil {
-			n.Country = row.Country.ISO
+			// meta-rules-dat country.mmdb may carry lower-case codes or list
+			// names such as PRIVATE; only real country codes are kept.
+			n.Country = tagCountry(row.Country.ISO)
+			if n.Country == "" {
+				n.Country = tagCountry(row.Registered.ISO)
+			}
 			var areas []string
 			for _, sub := range row.Subdivisions {
 				if name := placeName(sub.Names); name != "" {

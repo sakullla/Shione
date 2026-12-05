@@ -41,9 +41,18 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
         run: |
+          ldflags="-s -w -X github.com/tideecho/tideecho/internal/buildinfo.Version=$VERSION"
           binary="$RUNNER_TEMP/tideecho-$GOOS-$GOARCH"
-          go build -mod=readonly -trimpath -ldflags="-s -w -X github.com/tideecho/tideecho/internal/buildinfo.Version=$VERSION" -o "$binary" ./cmd/tideecho
+          go build -mod=readonly -trimpath -ldflags="$ldflags" -o "$binary" ./cmd/tideecho
           python3 tools/package_release.py "$binary" "$GOOS" "$GOARCH"
+          # Lightweight reverse agent: no control service, Web, report or Chromium.
+          agent="$RUNNER_TEMP/shione-agent-$GOOS-$GOARCH"
+          go build -mod=readonly -trimpath -ldflags="$ldflags" -o "$agent" ./cmd/shione-agent
+          if go list -deps ./cmd/shione-agent | grep -E '/internal/(control|web|report|telegram|compat|integration)$'; then
+            echo "shione-agent links control-plane packages" >&2; exit 1
+          fi
+          python3 tools/package_release.py --name shione-agent "$agent" "$GOOS" "$GOARCH"
+          ls -l "$binary" "$agent"
       - uses: actions/upload-artifact@v4
         with:
           name: tideecho-${{ matrix.goos }}-${{ matrix.goarch }}
@@ -83,7 +92,65 @@ jobs:
           docker run --rm "$image" -config /etc/shione/config.yaml -check-config
           docker run --rm "$image" -version | grep -F "\"version\": \"$GITHUB_REF_NAME\""
           docker run --rm --entrypoint chromium "$image" --version
+          docker run --rm "$image" -check-geo /usr/share/shione/geo
+          docker run --rm -e TZ=Asia/Shanghai "$image" -version >/dev/null
           docker push "$image"
+
+  agent-image:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build, test and push the native agent image
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-agent:$GITHUB_REF_NAME-$ARCH"
+          docker build -f Dockerfile.agent --platform "linux/$ARCH" --build-arg "VERSION=$GITHUB_REF_NAME" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.version=$GITHUB_REF_NAME" -t "$image" .
+          docker run --rm "$image" -version | tee /dev/stderr | grep -F "\"version\": \"$GITHUB_REF_NAME\""
+          docker run --rm "$image" -version | grep -F '"build": "lite"'
+          if docker run --rm --entrypoint sh "$image" -c 'command -v chromium || ls /usr/share/shione/geo' >/dev/null 2>&1; then
+            echo "agent image must not ship chromium or geo databases" >&2; exit 1
+          fi
+          docker image ls "$image"
+          docker push "$image"
+
+  agent-image-index:
+    needs: agent-image
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish multi-platform agent image
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-agent"
+          tags=(-t "$image:$GITHUB_REF_NAME")
+          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then tags+=(-t "$image:latest"); fi
+          docker buildx imagetools create "${tags[@]}" "$image:$GITHUB_REF_NAME-amd64" "$image:$GITHUB_REF_NAME-arm64"
+          docker buildx imagetools inspect "$image:$GITHUB_REF_NAME"
 
   image-index:
     needs: image
@@ -106,7 +173,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [package, image-index]
+    needs: [package, image-index, agent-image-index]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -117,6 +184,8 @@ jobs:
           pattern: tideecho-*
           merge-multiple: true
           path: dist
+      # Archives: tideecho-<os>-<arch> (main program) and shione-agent-<os>-<arch>
+      # (lightweight reverse agent, downloaded by agent.sh).
       - name: Publish archives, installer and checksums
         working-directory: dist
         env:
@@ -130,6 +199,7 @@ jobs:
           sed -e "s|@@SHIONE_DEFAULT_VERSION@@|$RELEASE_TAG|g" -e "s|@@SHIONE_DEFAULT_REPO@@|$GH_REPO|g" ../internal/agent/install/agent.sh > agent.sh
           if grep -q '@@SHIONE_' agent.sh; then echo "agent.sh placeholders not substituted" >&2; exit 1; fi
           sh -n agent.sh
+          ls shione-agent-linux-amd64.tar.gz shione-agent-linux-arm64.tar.gz
           sha256sum *.tar.gz *.zip compose.yaml config.docker.example.yaml agent.sh > SHA256SUMS
           flags=(--verify-tag --generate-notes)
           if [[ "$RELEASE_TAG" == *-* ]]; then flags+=(--prerelease); fi

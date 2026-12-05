@@ -8,3 +8,16 @@ Source: https://fonts.google.com/noto/specimen/Noto+Sans+SC
 
 The font file is embedded as a binary package asset only. TideEcho does not
 modify the font. Reports are rendered offline without any font service.
+
+Geo databases (container image and automatic updates)
+
+Files: /usr/share/shione/geo/country.mmdb, /usr/share/shione/geo/asn.mmdb
+       and <data dir>/geo/*.mmdb after automatic updates
+Source: MetaCubeX/meta-rules-dat releases (country.mmdb, GeoLite2-ASN.mmdb)
+        https://github.com/MetaCubeX/meta-rules-dat
+Data: This product includes GeoLite2 data created by MaxMind, available from
+      https://www.maxmind.com. Use of the data is subject to the GeoLite2 End
+      User License Agreement: https://www.maxmind.com/en/geolite2/eula
+The country database is customized by meta-rules-dat; Shione only reads the
+databases and does not modify them. The lightweight shione-agent image does
+not include them.

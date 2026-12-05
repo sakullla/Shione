@@ -4,9 +4,11 @@
 #   curl -fsSL '<控制端地址>/install/agent.sh' | sudo sh -s -- --server '<控制端地址>' --code '<注册码>'
 #   curl -fsSL '<控制端地址>/install/agent.sh' | sudo sh -s -- uninstall [--purge]
 #
-# 安装流程：检查系统 → 下载发行包与 SHA256SUMS 并校验 → 安装程序 → 首次安装时
-# 用注册码向控制端注册 → 写入并启动 systemd 服务。任何一步失败都会回滚本次改动，
-# 注册失败时不会写入服务。重复执行只更新程序并重启服务，不会重复注册。
+# 安装流程：检查系统 → 下载轻量 agent 发行包（shione-agent-linux-<arch>.tar.gz）与
+# SHA256SUMS 并校验 → 安装程序 → 首次安装时用注册码向控制端注册 → 写入并启动
+# systemd 服务。任何一步失败都会回滚本次改动，注册失败时不会写入服务。重复执行只
+# 更新程序并重启服务，不会重复注册；旧版（由主程序 tideecho 运行）的安装会被原地
+# 迁移到轻量 agent，凭据与数据目录保持不变。
 #
 # 本脚本由控制端 GET /install/agent.sh 提供，也随 GitHub Release 发布以便审阅。
 set -eu
@@ -22,7 +24,9 @@ ROOT=${SHIONE_INSTALL_ROOT:-}
 INSTALL_DIR_REAL=/opt/shione-agent
 DATA_DIR_REAL=/var/lib/shione-agent
 INSTALL_DIR="$ROOT$INSTALL_DIR_REAL"
-BIN="$INSTALL_DIR/bin/tideecho"
+BIN="$INSTALL_DIR/bin/shione-agent"
+# 旧版安装脚本安装的主程序，迁移成功后删除。
+LEGACY_BIN="$INSTALL_DIR/bin/tideecho"
 DATA_DIR="$ROOT$DATA_DIR_REAL"
 UNIT="$ROOT/etc/systemd/system/$SERVICE.service"
 
@@ -41,7 +45,9 @@ CREATED_INSTALL_DIR=0
 CREATED_DATA_DIR=0
 CREATED_USER=0
 CREATED_UNIT=0
+CREATED_BIN=0
 BACKUP=
+UNIT_BACKUP=
 
 log() { printf 'shione-agent: %s\n' "$*" >&2; }
 warn() { printf 'shione-agent: 注意：%s\n' "$*" >&2; }
@@ -60,7 +66,7 @@ usage() {
   --code CODE          Web「执行后端」生成的一次性注册码，首次安装必填
   --version TAG        安装的发行版本，默认与控制端一致（latest 表示最新稳定版）
   --repo OWNER/NAME    下载发行包的 GitHub 仓库
-  --download-base URL  镜像地址：其下需包含 tideecho-linux-<arch>.tar.gz 与 SHA256SUMS
+  --download-base URL  镜像地址：其下需包含 shione-agent-linux-<arch>.tar.gz 与 SHA256SUMS
   --purge              卸载时同时删除数据目录（含凭据）与系统用户
 
 已安装（存在 /var/lib/shione-agent/agent.json 凭据）时再次执行只更新程序并重启服务。
@@ -101,11 +107,17 @@ rollback() {
 		rm -f "$UNIT"
 		systemctl daemon-reload >/dev/null 2>&1 || true
 	fi
+	if [ -n "$UNIT_BACKUP" ] && [ -f "$UNIT_BACKUP" ]; then
+		mv -f "$UNIT_BACKUP" "$UNIT"
+		systemctl daemon-reload >/dev/null 2>&1 || true
+	fi
 	if [ -n "$BACKUP" ] && [ -f "$BACKUP" ]; then
 		mv -f "$BACKUP" "$BIN"
-		if [ "$CREATED_UNIT" = 0 ] && [ -f "$UNIT" ]; then
-			systemctl restart "$SERVICE.service" >/dev/null 2>&1 || true
-		fi
+	elif [ "$CREATED_BIN" = 1 ]; then
+		rm -f "$BIN"
+	fi
+	if [ "$CREATED_UNIT" = 0 ] && [ -f "$UNIT" ]; then
+		systemctl restart "$SERVICE.service" >/dev/null 2>&1 || true
 	fi
 	if [ "$CREATED_INSTALL_DIR" = 1 ]; then
 		rm -rf "$INSTALL_DIR"
@@ -181,7 +193,7 @@ fetch() {
 	if [ "$FETCH" = curl ]; then
 		curl -fsSL --retry 3 --connect-timeout 20 -o "$2" "$1"
 	else
-		wget -q --tries=3 --timeout=20 -O "$2" "$1"
+		wget -q -T 20 -O "$2" "$1"
 	fi
 }
 
@@ -221,7 +233,7 @@ Group=$SERVICE_USER
 Environment=SHIONE_DATA_DIR=$DATA_DIR_REAL
 Environment=HOME=$DATA_DIR_REAL
 WorkingDirectory=$DATA_DIR_REAL
-ExecStart=$INSTALL_DIR_REAL/bin/tideecho agent run
+ExecStart=$INSTALL_DIR_REAL/bin/shione-agent run
 Restart=always
 RestartSec=5
 RestartPreventExitStatus=78
@@ -230,6 +242,10 @@ RestartPreventExitStatus=78
 WantedBy=multi-user.target
 EOF
 	chmod 0644 "$UNIT.tmp"
+	if [ "$CREATED_UNIT" = 0 ] && [ -f "$UNIT" ]; then
+		cp -p "$UNIT" "$UNIT.bak"
+		UNIT_BACKUP="$UNIT.bak"
+	fi
 	mv -f "$UNIT.tmp" "$UNIT"
 }
 
@@ -301,7 +317,7 @@ do_install() {
 	else
 		base="https://github.com/$REPO/releases/download/$VERSION"
 	fi
-	asset="tideecho-linux-$ARCH.tar.gz"
+	asset="shione-agent-linux-$ARCH.tar.gz"
 
 	TMP=$(mktemp -d "${TMPDIR:-/tmp}/shione-agent.XXXXXX")
 	log "下载 $base/$asset"
@@ -315,8 +331,8 @@ do_install() {
 
 	mkdir "$TMP/x"
 	tar -xzf "$TMP/$asset" -C "$TMP/x" || die "解压 $asset 失败。"
-	new="$TMP/x/tideecho-linux-$ARCH/tideecho"
-	[ -f "$new" ] || die "发行包中没有 tideecho-linux-$ARCH/tideecho。"
+	new="$TMP/x/shione-agent-linux-$ARCH/shione-agent"
+	[ -f "$new" ] || die "发行包中没有 shione-agent-linux-$ARCH/shione-agent。"
 	chmod 0755 "$new"
 	"$new" -version >/dev/null 2>&1 || die "下载的程序无法在本机运行。"
 
@@ -336,6 +352,8 @@ do_install() {
 	if [ -f "$BIN" ]; then
 		cp -p "$BIN" "$BIN.bak"
 		BACKUP="$BIN.bak"
+	else
+		CREATED_BIN=1
 	fi
 	install -m 0755 "$new" "$BIN.new"
 	mv -f "$BIN.new" "$BIN"
@@ -344,7 +362,7 @@ do_install() {
 	if [ "$UPDATE" = 0 ]; then
 		log "正在向控制端注册……"
 		status=0
-		SHIONE_AGENT_SERVER=$SERVER SHIONE_AGENT_CODE=$CODE "$BIN" agent enroll --data-dir "$DATA_DIR" || status=$?
+		SHIONE_AGENT_SERVER=$SERVER SHIONE_AGENT_CODE=$CODE "$BIN" enroll --data-dir "$DATA_DIR" || status=$?
 		if [ "$status" -ne 0 ]; then
 			if [ "$status" = 78 ]; then
 				die "控制端拒绝了注册码（已使用、过期、撤销或不存在）。请在 Web「执行后端」重新生成接入命令。未写入服务。"
@@ -363,8 +381,14 @@ do_install() {
 	systemctl enable "$SERVICE.service" >/dev/null 2>&1 || systemctl enable "$SERVICE.service"
 	systemctl restart "$SERVICE.service"
 	COMMITTED=1
-	if [ -n "$BACKUP" ]; then
-		rm -f "$BACKUP"
+	for f in "$BACKUP" "$UNIT_BACKUP"; do
+		if [ -n "$f" ]; then
+			rm -f "$f"
+		fi
+	done
+	if [ -f "$LEGACY_BIN" ]; then
+		rm -f "$LEGACY_BIN"
+		log "已从主程序 tideecho 迁移到轻量 agent（shione-agent），凭据与数据目录未变。"
 	fi
 
 	if [ "$UPDATE" = 1 ]; then

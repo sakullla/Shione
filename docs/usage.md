@@ -51,6 +51,30 @@ docker run -d --name shione -p 127.0.0.1:8080:8080 -v shione-data:/var/lib/shion
 
 `SHIONE_PORT` 设置宿主机端口，`SHIONE_BIND` 设置绑定地址（默认 `127.0.0.1`），`SHIONE_RETENTION_DAYS` 设置默认保留天数（`0` 为零存留、`-1` 为永久保留）。如需使用自定义 YAML 配置，可将文件挂载至 `/etc/shione/config.yaml` 并设置 `SHIONE_CONFIG=/etc/shione/config.yaml`。容器以 UID 10001 运行，数据保存在 `shione-data` 卷。
 
+#### 时区
+
+报告时间、日志与 Telegram 消息按 `TZ` 环境变量显示，镜像默认 `TZ=UTC`。在 `compose.yaml` 的 `environment` 中加入 `TZ: "Asia/Shanghai"`（或 `docker run -e TZ=Asia/Shanghai`）即可改为北京时间，报告时间会带上时区缩写（如 `CST`）。时区数据已内置在程序中，不依赖系统的 `/usr/share/zoneinfo`；Windows 上直接运行发行包时同样生效。`TZ` 不是有效的时区名时，程序会在日志中给出警告并按 UTC 运行，不会启动失败。月度额度始终按 UTC 自然月统计。
+
+#### 地区与 ASN 数据库
+
+报告中入口与出口的国家/地区、ASN 和组织由控制端查询本地 MMDB 数据库得到。镜像内置 [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) 发布的 `country.mmdb`（国家库）与 `GeoLite2-ASN.mmdb`（ASN 库），位于 `/usr/share/shione/geo/`。控制端按以下优先级加载，每种库各自选择第一个可用的来源：
+
+1. 环境变量 `SHIONE_COUNTRY_MMDB`、`SHIONE_ASN_MMDB` 指定的自备库（MaxMind 格式；国家库也接受 meta-rules-dat 的 `geoip.metadb`）。自备库不会被自动更新覆盖。
+2. 数据目录下 `geo/` 中自动更新得到的库（Docker 部署即 `shione-data` 卷中的 `geo/country.mmdb` 与 `geo/asn.mmdb`）。
+3. 镜像内置库（目录可用 `SHIONE_GEO_DIR` 修改）。
+
+控制端每 30 天检查一次更新：新文件先下载到临时文件，确认能作为对应类型的数据库打开后才原子替换并立即生效；下载失败或文件损坏时保留当前库，记录日志并在 12 小时后重试。相关环境变量：
+
+| 变量 | 作用 |
+| --- | --- |
+| `SHIONE_GEO_AUTO_UPDATE` | 设为 `false` 关闭自动更新 |
+| `SHIONE_GEO_COUNTRY_URL`、`SHIONE_GEO_ASN_URL` | 更换下载源，例如 jsDelivr 镜像 `https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb` |
+| `SHIONE_GEO_DIR` | 内置库目录，默认 `/usr/share/shione/geo` |
+
+直接运行发行包时没有内置库，控制端会在首次启动约 30 秒后把库下载到数据目录的 `geo/`；无法访问 GitHub 时请设置镜像地址或自备库。执行 `shione -check-geo <目录>` 可以检查目录中的 `country.mmdb` 与 `asn.mmdb` 能否正常使用。没有可用国家库时，报告会说明「未配置地区库」。自行构建镜像时可用 `--build-arg GEO_COUNTRY_URL=… --build-arg GEO_ASN_URL=…` 改用镜像源。
+
+数据来源：国家库来自 MetaCubeX/meta-rules-dat，基于 MaxMind GeoLite2 数据并按其规则定制（部分 CDN、私有网段以列表名代替国家码，这些地址的国家/地区显示为未知）；ASN 库为 MaxMind GeoLite2 ASN。This product includes GeoLite2 data created by MaxMind, available from https://www.maxmind.com，使用须遵守 [GeoLite2 最终用户许可协议](https://www.maxmind.com/en/geolite2/eula)。
+
 升级前停服务并备份数据卷和配置。将 `.env` 中的 `SHIONE_TAG` 改为目标标签，在新的 shell 中运行 `docker compose pull` 和 `docker compose up -d`。将标签设为 `latest` 会在下次拉取时使用最新稳定版。自行构建时，在源码目录运行 `docker build -t ghcr.io/sakullla/shione:local .`，再用 `SHIONE_TAG=local docker compose up -d --pull never` 启动。
 
 ### 沿用 koipy 的测速后端
@@ -110,7 +134,7 @@ Web「新建测试」和 Telegram 常规测试的后端选择器使用旧配置�
 反向后端由执行机器主动连接控制端，执行机器不需要公网地址，也不监听任何端口。控制端的 Web 入口需要能从执行机器访问。
 
 1. 管理员在「管理 → 执行后端」点「添加反向后端」，填写名称、注册码有效期（1 小时、24 小时或 7 天，默认 24 小时）和控制端地址。控制端地址默认取当前浏览器地址，执行机器访问控制端的地址不同时请改成那个地址。
-2. 生成后页面给出 Docker 与 Shell 两条命令，任选其一在执行机器上运行。注册码只显示一次，用过一次即失效。离开或刷新页面、切换管理页分类后，命令会被清除且无法再次查看，请先复制再离开。丢失时撤销该注册码并重新生成即可。未使用的注册码可在同一页撤销。
+2. 生成后页面给出 Docker 与 Shell 两条命令，任选其一在执行机器上运行。两条命令都使用轻量 agent（`shione-agent`）：只包含执行检测所需的部分，不含控制端、Web、报告渲染、Chromium、字体和地区库。注册码只显示一次，用过一次即失效。离开或刷新页面、切换管理页分类后，命令会被清除且无法再次查看，请先复制再离开。丢失时撤销该注册码并重新生成即可。未使用的注册码可在同一页撤销。
 3. 执行机器注册成功后，后端列表出现带「反向」标签的新后端，连接期间自动显示在线。为它配置检测目标后即可在新建测试中选择。
 
 反向后端的在线状态只由它的连接决定：连接建立即在线，断开即离线，列表约每 10 秒刷新一次。控制端重启后，反向后端先显示离线，执行机器重连后恢复在线。「探测」和管理员手动设置状态都不会改变它。连接仍在时探测失败（例如执行机器繁忙导致超时）只显示错误，不会把后端标为离线。
@@ -122,10 +146,18 @@ Web「新建测试」和 Telegram 常规测试的后端选择器使用旧配置�
 需要已安装 Docker，支持 amd64 与 arm64。命令先用一次性容器注册，成功后才创建常驻容器，不发布任何端口：
 
 ```sh
-docker run --rm -v shione-agent:/var/lib/shione ghcr.io/sakullla/shione:<版本> agent enroll --server 'https://控制端地址' --code '<注册码>' && docker run -d --name shione-agent --init --restart unless-stopped -v shione-agent:/var/lib/shione ghcr.io/sakullla/shione:<版本> agent run
+docker run --rm -v shione-agent:/var/lib/shione ghcr.io/sakullla/shione-agent:<版本> enroll --server 'https://控制端地址' --code '<注册码>' && docker run -d --name shione-agent --init --restart unless-stopped -v shione-agent:/var/lib/shione ghcr.io/sakullla/shione-agent:<版本>
 ```
 
-凭据保存在 `shione-agent` 卷的 `agent.json` 中，重建容器时只要挂载同一个卷，就不需要新的注册码。升级时先 `docker pull` 新镜像，再执行 `docker rm -f shione-agent`，然后重新运行上面 `&&` 之后的 `docker run -d …` 部分。镜像自带 chromium，浏览器类服务检测可直接使用。
+轻量镜像 `ghcr.io/sakullla/shione-agent` 基于 Alpine，只有 `shione-agent` 一个程序，默认执行 `run`；`docker run --rm ghcr.io/sakullla/shione-agent:<版本> -version` 可查看版本。凭据保存在 `shione-agent` 卷的 `agent.json` 中，重建容器时只要挂载同一个卷，就不需要新的注册码。升级时先 `docker pull` 新镜像，再执行 `docker rm -f shione-agent`，然后重新运行上面 `&&` 之后的 `docker run -d …` 部分。可用 `-e TZ=Asia/Shanghai` 让日志使用本地时间。
+
+**从主程序镜像迁移**：早期版本的命令使用主程序镜像 `ghcr.io/sakullla/shione:<版本> agent run`，这种方式仍可运行，但会打印弃用提示，管理页也会提示迁移。轻量镜像使用同一个数据目录（`/var/lib/shione`）和同一个用户 ID（10001），迁移不需要新的注册码：
+
+```sh
+docker pull ghcr.io/sakullla/shione-agent:<版本>
+docker rm -f shione-agent
+docker run -d --name shione-agent --init --restart unless-stopped -v shione-agent:/var/lib/shione ghcr.io/sakullla/shione-agent:<版本>
+```
 
 卸载时先执行 `docker rm -f shione-agent`；确定不再使用这台机器时再执行 `docker volume rm shione-agent`，这会删除凭据和执行记录。
 
@@ -140,12 +172,14 @@ curl -fsSL 'https://控制端地址/install/agent.sh' | sudo sh -s -- --server '
 安装脚本由控制端在 `/install/agent.sh` 提供，可以先下载下来审阅。每个 GitHub Release 也附带同版本的 `agent.sh`，并列在 `SHA256SUMS` 中。脚本按以下顺序执行：
 
 1. 检查系统、处理器架构、systemd 和 root 权限，不满足时给出原因并退出。
-2. 从 GitHub Releases 下载 `tideecho-linux-<arch>.tar.gz` 与 `SHA256SUMS` 并校验。默认下载与控制端相同的版本，控制端是开发构建时下载最新稳定版。校验和不符时立即停止，系统不会有任何改动。
-3. 安装程序到 `/opt/shione-agent/bin/tideecho`，创建系统用户 `shione-agent`，数据目录为 `/var/lib/shione-agent`。
+2. 从 GitHub Releases 下载轻量 agent 包 `shione-agent-linux-<arch>.tar.gz` 与 `SHA256SUMS` 并校验。默认下载与控制端相同的版本，控制端是开发构建时下载最新稳定版。校验和不符时立即停止，系统不会有任何改动。
+3. 安装程序到 `/opt/shione-agent/bin/shione-agent`，创建系统用户 `shione-agent`，数据目录为 `/var/lib/shione-agent`。
 4. 用注册码向控制端注册。注册失败时回滚本次安装的文件和用户，不写入服务。
 5. 写入 `/etc/systemd/system/shione-agent.service` 并启动服务。服务异常退出 5 秒后自动重启，开机自启。
 
-已安装的机器再次执行同一条命令，只更新程序并重启服务，不会重复注册，注册码也不会被消耗。可选参数：`--version v1.2.3` 指定版本，`--download-base URL` 改用镜像（该地址下需有发行包和 `SHA256SUMS`）。未检测到 chromium 时脚本会提示浏览器类服务检测不可用，其他检测不受影响；需要时安装 chromium，再执行 `systemctl restart shione-agent`。
+已安装的机器再次执行同一条命令，只更新程序并重启服务，不会重复注册，注册码也不会被消耗。可选参数：`--version v1.2.3` 指定版本，`--download-base URL` 改用镜像（该地址下需有 `shione-agent-linux-<arch>.tar.gz` 和 `SHA256SUMS`）。
+
+早期版本的脚本把主程序安装为 `/opt/shione-agent/bin/tideecho` 并以 `tideecho agent run` 运行。对这样的机器再次执行安装命令（不需要 `--code`）会原地迁移到轻量 agent：服务改为运行 `shione-agent run`，凭据与数据目录不变，迁移成功后删除旧程序；迁移失败时恢复原来的程序和服务文件。
 
 运行状态用 `systemctl status shione-agent` 查看，日志用 `journalctl -u shione-agent -f` 查看。
 
@@ -230,4 +264,4 @@ koipy 正向兼容入口（`compat`）在控制端或单机进程中启用时，
 
 ## 维护者发布版本
 
-在 GitHub Actions 的 **Release** 工作流选择 **Run workflow**，可先对选定分支执行全量 Go 测试并试打六个平台包，在运行页面下载 artifacts。正式发布时，将形如 `v1.2.3` 的标签推送到包含该工作流的提交。测试和所有打包任务成功后，工作流创建 GitHub Release，上传六个压缩包、反向后端安装脚本 `agent.sh`（默认版本为该标签）及 `SHA256SUMS`。形如 `v1.2.3-rc.1` 的标签会标记为预发布。
+在 GitHub Actions 的 **Release** 工作流选择 **Run workflow**，可先对选定分支执行全量 Go 测试并试打六个平台包，在运行页面下载 artifacts。正式发布时，将形如 `v1.2.3` 的标签推送到包含该工作流的提交。测试和所有打包任务成功后，工作流创建 GitHub Release，上传主程序的六个压缩包（`tideecho-<os>-<arch>`）、轻量 agent 的六个压缩包（`shione-agent-<os>-<arch>`）、反向后端安装脚本 `agent.sh`（默认版本为该标签）及 `SHA256SUMS`。同时推送多架构镜像 `ghcr.io/<仓库>:<标签>`（主程序，构建时下载并校验地区库）与 `ghcr.io/<仓库>-agent:<标签>`（轻量 agent，冒烟检查 `-version` 且确认不含 Chromium 与地区库）；正式版本还会更新 `latest` 标签。形如 `v1.2.3-rc.1` 的标签会标记为预发布。
