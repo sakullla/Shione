@@ -346,7 +346,14 @@ func (loc reportLocale) localizeFlagRegionEN(s string) string {
 	if !loc.en || s == "" {
 		return s
 	}
-	token, rest, _, isFlag := nextTextToken(s)
+	trimmed := strings.TrimSpace(s)
+	switch trimmed {
+	case "地区未知":
+		return loc.unknownRegion
+	case "未知":
+		return loc.unknownShort
+	}
+	token, rest, _, isFlag := nextTextToken(trimmed)
 	if !isFlag || !containsCJK(rest) {
 		return s
 	}
@@ -356,6 +363,35 @@ func (loc reportLocale) localizeFlagRegionEN(s string) string {
 	}
 	code := string([]byte{byte('A' + (runes[0] - 0x1f1e6)), byte('A' + (runes[1] - 0x1f1e6))})
 	return loc.region(code)
+}
+
+// localizeNetworkTextEN translates Chinese region tokens inside formatted
+// network display strings (e.g. "🇭🇰 香港 · AS4515 · 203.0.113.0/24 / 地区未知")
+// while preserving ASNs, CIDRs, and multi-entry " / " structure.
+func (loc reportLocale) localizeNetworkTextEN(s string) string {
+	if !loc.en || s == "" {
+		return s
+	}
+	segments := entrySeparatorRe.Split(s, -1)
+	outSegs := make([]string, 0, len(segments))
+	for _, seg := range segments {
+		parts := strings.Split(seg, "·")
+		outParts := make([]string, 0, len(parts))
+		for _, p := range parts {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			outParts = append(outParts, loc.localizeFlagRegionEN(p))
+		}
+		if len(outParts) > 0 {
+			outSegs = append(outSegs, strings.Join(outParts, " · "))
+		}
+	}
+	if len(outSegs) == 0 {
+		return s
+	}
+	return loc.maskBrackets(strings.Join(outSegs, " / "))
 }
 
 func (loc reportLocale) region(code string) string {
@@ -663,12 +699,24 @@ func translateChineseUnlockText(s string) (string, bool) {
 	s = strings.TrimSpace(s)
 	replacements := []struct{ zh, en string }{
 		{"完整解锁", "Unlocked"},
+		{"地区可用", "Unlocked"},
+		{"已生成回复", "Unlocked"},
+		{"已读取文章", "Readable"},
 		{"仅自制剧", "Originals"},
 		{"仅自制", "Originals"},
 		{"仅预告片", "Trailers"},
 		{"仅预告", "Trailers"},
+		{"仅网页可用", "Web Only"},
+		{"仅网页", "Web Only"},
+		{"仅大陆", "Mainland"},
+		{"仅海外", "Overseas"},
+		{"内容地区受限", "Restricted"},
+		{"ISP 受限", "ISP Restricted"},
 		{"地区受限", "Restricted"},
 		{"部分解锁", "Partial"},
+		{"部分可用", "Partial"},
+		{"服务限流风控", "Rate Ltd"},
+		{"服务限流", "Rate Ltd"},
 		{"解锁", "Unlocked"},
 		{"可读", "Readable"},
 		{"可用", "Unlocked"},
@@ -743,7 +791,7 @@ func reportReasonLang(m model.MetricView, lang string) string {
 		return count + detail
 	case strings.Contains(s, "failed to create session: EOF"):
 		return "Node session closed (EOF)"
-	case strings.Contains(s, "context deadline exceeded") || strings.Contains(s, "timed out") || strings.Contains(s, "超时"):
+	case strings.Contains(s, "context deadline exceeded") || strings.Contains(s, "timed out"):
 		return "Request timed out"
 	case strings.Contains(s, "target answered HTTP 403"):
 		return "Target rejected request (HTTP 403)"
@@ -760,28 +808,73 @@ func translateReasonEN(s string) string {
 		return ""
 	}
 	exact := map[string]string{
-		"无结果：后端未返回该项":         "Missing: backend returned no measurement",
-		"成功但缺少结果值":            "Succeeded without a measurement value",
-		"检测失败":                "Probe failed",
-		"检测超时":                "Probe timed out",
-		"目标明确限制访问":            "Access restricted by target",
-		"该节点或检测项不受支持":         "Unsupported node or item",
-		"无法判定":                "Inconclusive",
-		"已跳过":                 "Skipped",
-		"请求超时":                "Request timed out",
-		"连接被重置":               "Connection reset",
-		"服务限流":                "Rate limited",
-		"需要人机验证":              "CAPTCHA required",
-		"地区受限":                "Region restricted",
-		"本次检测没有成功项":           "No test items succeeded",
-		"没有可用的节点":             "No available nodes",
-		"历史记录缺少服务功能或地区限制证据":   "Missing service verification evidence",
-		"功能未验证 · 地区未披露":       "Unverified · Region undisclosed",
+		"本次检测没有成功项，可在节点观测中查看原因。": "No test items succeeded; check node diagnostics for details.",
+		"本次检测没有成功项":             "No test items succeeded",
+		"没有可用的节点":               "No available nodes",
+		"无结果：后端未返回该项":           "Missing: backend returned no measurement",
+		"成功但缺少结果值":              "Succeeded without a measurement value",
+		"检测失败":                  "Probe failed",
+		"检测超时":                  "Probe timed out",
+		"目标明确限制访问":              "Access restricted by target",
+		"该节点或检测项不受支持":           "Unsupported node or item",
+		"无法判定":                  "Inconclusive",
+		"已跳过":                   "Skipped",
+		"请求超时":                  "Request timed out",
+		"服务响应超时":                "Service response timed out",
+		"连接被重置":                 "Connection reset",
+		"经节点连接服务失败":             "Failed to connect to service via node",
+		"服务请求未完成":               "Service request did not complete",
+		"后端未配置此服务":              "Service not configured on backend",
+		"服务地址无效":                "Invalid service endpoint URL",
+		"未知服务项":                 "Unknown service item",
+		"未识别服务":                 "Unrecognized service",
+		"回显地址族与检测目标不符":          "Echo IP family mismatched target",
+		"未记录入口主机":               "Entry host not recorded",
+		"入口主机解析无结果":             "Entry host DNS lookup returned no records",
+		"服务限流":                  "Rate limited",
+		"服务限流风控":                "Rate limited / risk control",
+		"触发风控验证":                "Risk control challenge",
+		"触发风控或拒绝访问":             "Blocked by risk control or access denied",
+		"需要人机验证":                "CAPTCHA required",
+		"需要授权":                  "Authorization required",
+		"服务拒绝访问":                "Service denied access",
+		"地区受限":                  "Region restricted",
+		"内容地区受限":                "Content region restricted",
+		"ISP 受限":                "ISP restricted",
+		"客户端接口探测未完成":            "Client API probe did not complete",
+		"未验证生成":                 "Generation not verified",
+		"未取得文章正文":               "Article content unavailable",
+		"未识别到 Netflix 响应特征":     "Unrecognized Netflix response",
+		"未识别到 YouTube 页面特征":     "Unrecognized YouTube page",
+		"未识别到 Disney+ 状态特征":     "Unrecognized Disney+ response",
+		"未识别到 ChatGPT 响应特征":     "Unrecognized ChatGPT response",
+		"未识别到 OpenAI 响应特征":      "Unrecognized OpenAI response",
+		"未识别到 Claude 响应特征":      "Unrecognized Claude response",
+		"未识别到 Copilot 响应特征":     "Unrecognized Copilot response",
+		"未识别到 Spotify 响应特征":     "Unrecognized Spotify response",
+		"未识别到 TikTok 地区特征":      "Unrecognized TikTok region",
+		"未识别到 Viu 响应特征":         "Unrecognized Viu response",
+		"未识别到哔哩哔哩响应特征":          "Unrecognized Bilibili response",
+		"历史记录缺少服务功能或地区限制证据":     "Missing service verification evidence",
+		"功能未验证 · 地区未披露":         "Unverified · Region undisclosed",
 	}
 	if en, ok := exact[t]; ok {
 		return en
 	}
+	prefixes := []struct{ zh, en string }{
+		{"未命中规则 · HTTP ", "Rule unmatched · HTTP "},
+		{"未识别状态 · HTTP ", "Unrecognized status · HTTP "},
+		{"客户端接口异常 · HTTP ", "Client API error · HTTP "},
+		{"未识别到 Netflix 响应特征 · HTTP ", "Unrecognized Netflix response · HTTP "},
+	}
+	for _, p := range prefixes {
+		if strings.HasPrefix(t, p.zh) {
+			return p.en + strings.TrimPrefix(t, p.zh)
+		}
+	}
 	switch {
+	case strings.Contains(t, "超时"):
+		return "Request timed out"
 	case strings.Contains(t, "限流"):
 		if strings.Contains(t, "429") {
 			return "Rate limited (HTTP 429)"
@@ -797,6 +890,8 @@ func translateReasonEN(s string) string {
 		return "Connection reset"
 	case strings.Contains(t, "拒绝连接"):
 		return "Connection refused"
+	case strings.Contains(t, "拒绝访问"):
+		return "Access denied"
 	}
 	return t
 }
@@ -864,6 +959,29 @@ func ReasonLang(m model.Measurement, lang string) string {
 		return "Skipped"
 	}
 	return translateReasonEN(m.Message)
+}
+
+func translateRegionSourceEN(src string) string {
+	switch strings.TrimSpace(src) {
+	case "网页市场":
+		return "Web Market"
+	case "服务区域":
+		return "Service Region"
+	case "目录地区":
+		return "Catalog Region"
+	case "站点 Cookie":
+		return "Site Cookie"
+	case "注册市场":
+		return "Signup Market"
+	case "站点入口":
+		return "Site Entry"
+	case "站点市场":
+		return "Site Market"
+	case "自定义探测":
+		return "Custom Probe"
+	default:
+		return src
+	}
 }
 
 func DisplayValueLang(m model.Measurement, lang string) string {

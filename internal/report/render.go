@@ -639,9 +639,8 @@ func applyViewOptions(view model.ReportView, opts Options) model.ReportView {
 				parts = append(parts, formatNetworkLang(e, false, lang))
 			}
 			n.Entrance = strings.Join(parts, " / ")
-		}
-		if loc.en && n.Entrance == "地区未知" {
-			n.Entrance = loc.unknownRegion
+		} else if loc.en && n.Entrance != "" {
+			n.Entrance = loc.localizeNetworkTextEN(n.Entrance)
 		}
 		if len(n.Metrics) > 0 {
 			ms := make([]model.MetricView, 0, len(n.Metrics))
@@ -667,6 +666,9 @@ func applyViewOptions(view model.ReportView, opts Options) model.ReportView {
 				}
 				if maskIP {
 					maskMetricViewLang(&m, rawMetricEntries, rawMetricNet, rawText, lang)
+				}
+				if loc.en {
+					localizeMetricViewLang(&m, rawMetricEntries, rawMetricNet, rawText, maskIP, lang)
 				}
 				ms = append(ms, m)
 			}

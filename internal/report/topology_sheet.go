@@ -298,6 +298,24 @@ type preparedTopology struct {
 	diagLines   [][]string
 }
 
+func inColWeight(col, colCIDR int) int {
+	if col == 1 || col == colCIDR {
+		return weightMedium
+	}
+	return weightRegular
+}
+
+func exitColWeight(col, colCIDR, colNode int) int {
+	switch col {
+	case colNode:
+		return weightSemiBold
+	case 1, colCIDR:
+		return weightMedium
+	default:
+		return weightRegular
+	}
+}
+
 func measureAdaptiveCols(face *fontFace, headers []string, rows [][]string, mins, maxs []int, entryMinW int) []int {
 	cols := make([]int, len(headers))
 	for i, h := range headers {
@@ -495,7 +513,7 @@ func prepareTopology(face *fontFace, v model.ReportView, minWidth int, standalon
 		lines := make([][]string, len(vals))
 		rh := 38
 		for k, s := range vals {
-			lines[k] = wrapTextW(face, s, 13, weightRegular, inWidths[k]-20)
+			lines[k] = wrapTextW(face, s, 13, inColWeight(k, inColCIDR), inWidths[k]-20)
 			rh = max(rh, len(lines[k])*19+18)
 		}
 		inRows[i] = entryRowData{vals: vals, lines: lines, h: rh}
@@ -510,10 +528,7 @@ func prepareTopology(face *fontFace, v model.ReportView, minWidth int, standalon
 	for _, row := range rows {
 		rh := 38
 		for k, val := range row {
-			wt := weightRegular
-			if k == 1 || k == outColNode {
-				wt = weightMedium
-			}
+			wt := exitColWeight(k, outColCIDR, outColNode)
 			rh = max(rh, 19*len(wrapTextW(face, val, 13, wt, outWidths[k]-20))+18)
 		}
 		offsets = append(offsets, offsets[len(offsets)-1]+rh)
@@ -745,10 +760,9 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 					case k >= len(pt.inWidths)-2:
 						c.textCenterMidW(cx, cw, ry, er.h, 13, weightSemiBold, er.vals[k], pal.ink)
 					default:
-						wt := weightRegular
+						wt := inColWeight(k, pt.inColCIDR)
 						col := pal.inkSecondary
-						if k == 1 || k == pt.inColCIDR {
-							wt = weightMedium
+						if wt == weightMedium {
 							col = pal.ink
 						}
 						if len(er.lines[k]) == 1 {
@@ -954,13 +968,9 @@ func drawExitGroups(c sheetCanvas, face *fontFace, startX, baseY int, widths []i
 			case col == 4 && val != "—" && !strings.Contains(val, "/"):
 				c.tag(x+10, top+(h-22)/2, 22, 11, val, pal.badgeInfo.bg, pal.badgeInfo.border, pal.badgeInfo.fg)
 			default:
-				wt := weightRegular
+				wt := exitColWeight(col, colCIDR, colNode)
 				colInk := pal.inkSecondary
-				if col == 1 || col == colCIDR {
-					wt = weightMedium
-					colInk = pal.ink
-				} else if col == colNode {
-					wt = weightSemiBold
+				if col == 1 || col == colCIDR || col == colNode {
 					colInk = pal.ink
 				}
 				lines := wrapTextW(face, val, 13, wt, cw-20)

@@ -1983,3 +1983,197 @@ func TestEmojiRenderingNoTofuAndSmartWordWrap(t *testing.T) {
 		t.Fatalf("hyphenated token should break at '-' boundary, got %#v", hyphenLines)
 	}
 }
+
+func TestEnglishReportTranslatesPublicResultAndEnginePayloads(t *testing.T) {
+	entry := netinfo.Network{Family: "IPv4", CIDR: "203.0.113.0/24", Country: "HK", ASN: 4515, Organization: "HKT"}
+	exit4 := netinfo.Network{Family: "IPv4", CIDR: "198.51.100.0/24", Country: "JP", ASN: 2914, Organization: "NTT"}
+	exit6 := netinfo.Network{Family: "IPv6", CIDR: "2001:db8:12::/48", Country: "US", ASN: 13335, Organization: "Cloudflare"}
+	backendNet := netinfo.Network{Family: "IPv4", CIDR: "192.0.2.0/24", Country: "SG", ASN: 4657, Organization: "StarHub"}
+
+	// Simulate real control.publicResult + engine measurement outputs (Chinese Region/Network.String/Reason/PartialLabel).
+	svcFull := model.Measurement{
+		NodeID: "n1", BackendID: "b1", ItemID: "service.netflix",
+		Kind: model.MetricService, Unit: model.UnitText, Status: model.StatusSuccess,
+		Evidence: "http_probe_full", ServiceRegion: "HK", HasText: true, Text: "完整解锁 · HK",
+	}
+	svcFull.DescribeServiceRegion()
+
+	svcMainland := model.Measurement{
+		NodeID: "n1", BackendID: "b1", ItemID: "service.custom.bili",
+		Kind: model.MetricService, Unit: model.UnitText, Status: model.StatusPartial,
+		Evidence: "http_probe_custom", PartialLabel: "仅大陆", ServiceRegion: "CN",
+		HasText: true, Text: "仅大陆 · CN",
+	}
+	svcMainland.DescribeServiceRegion()
+
+	svcOverseas := model.Measurement{
+		NodeID: "n1", BackendID: "b1", ItemID: "service.custom.iqiyi",
+		Kind: model.MetricService, Unit: model.UnitText, Status: model.StatusPartial,
+		Evidence: "http_probe_custom", PartialLabel: "仅海外", ServiceRegion: "SG",
+		HasText: true, Text: "仅海外 · SG",
+	}
+	svcOverseas.DescribeServiceRegion()
+
+	svcWebOnly := model.Measurement{
+		NodeID: "n1", BackendID: "b1", ItemID: "service.chatgpt",
+		Kind: model.MetricService, Unit: model.UnitText, Status: model.StatusPartial,
+		Evidence: "http_probe_partial", PartialLabel: "仅网页", ServiceRegion: "US",
+		HasText: true, Text: "仅网页可用 · US",
+	}
+	svcWebOnly.DescribeServiceRegion()
+
+	rs := model.ResultSet{
+		TaskID: "task-public-en", State: model.TaskPartial,
+		GeneratedAt:   time.Date(2026, 12, 4, 15, 4, 0, 0, time.UTC),
+		NodeOrder:     []string{"n1"},
+		NodeNames:     map[string]string{"n1": "HK-01"},
+		NodeProtocols: map[string]string{"n1": "vless"},
+		NodeEntrances: map[string][]netinfo.Network{"n1": {entry}},
+		Backends:      []string{"b1"},
+		BackendNames:  map[string]string{"b1": "本机"},
+		Failure:       &model.Failure{Code: "task_failed", Message: "本次检测没有成功项，可在节点观测中查看原因。"},
+		SelectedItems: []string{
+			"network.dns", "topology.node_entry", "topology.entry_ip", "topology.exit_ip", "topology.exit_v4", "topology.exit_v6",
+			"service.netflix", "service.custom.bili", "service.custom.iqiyi", "service.chatgpt",
+		},
+		Selection: model.ItemSelection{
+			Selected: []string{
+				"network.dns", "topology.node_entry", "topology.entry_ip", "topology.exit_ip", "topology.exit_v4", "topology.exit_v6",
+				"service.netflix", "service.custom.bili", "service.custom.iqiyi", "service.chatgpt",
+			},
+			Offered: []model.TestItem{
+				{ID: "network.dns", Label: "DNS 地区", Kind: model.MetricTopology, Unit: model.UnitText, Enabled: true},
+				{ID: "topology.node_entry", Label: "节点入口解析", Kind: model.MetricTopology, Unit: model.UnitText, Enabled: true},
+				{ID: "topology.entry_ip", Label: "后端公网出口", Kind: model.MetricTopology, Unit: model.UnitText, Enabled: true},
+				{ID: "topology.exit_ip", Label: "出口 IP 与地区", Kind: model.MetricTopology, Unit: model.UnitText, Enabled: true},
+				{ID: "topology.exit_v4", Label: "IPv4 出口", Kind: model.MetricTopology, Unit: model.UnitText, Enabled: true},
+				{ID: "topology.exit_v6", Label: "IPv6 出口", Kind: model.MetricTopology, Unit: model.UnitText, Enabled: true},
+				{ID: "service.netflix", Label: "Netflix", Kind: model.MetricService, Unit: model.UnitText, Enabled: true},
+				{ID: "service.custom.bili", Label: "BiliCustom", Kind: model.MetricService, Unit: model.UnitText, Enabled: true},
+				{ID: "service.custom.iqiyi", Label: "IqiyiCustom", Kind: model.MetricService, Unit: model.UnitText, Enabled: true},
+				{ID: "service.chatgpt", Label: "ChatGPT", Kind: model.MetricService, Unit: model.UnitText, Enabled: true},
+			},
+		},
+		Measurements: []model.Measurement{
+			{NodeID: "n1", BackendID: "b1", ItemID: "network.dns", Kind: model.MetricTopology, Unit: model.UnitText, Status: model.StatusSuccess, HasText: true, Text: netinfo.Region("JP")},
+			{NodeID: "n1", BackendID: "b1", ItemID: "topology.node_entry", Kind: model.MetricTopology, Unit: model.UnitText, Status: model.StatusSuccess, HasText: true, Text: entry.String(), Entries: []netinfo.Network{entry}},
+			{NodeID: "n1", BackendID: "b1", ItemID: "topology.entry_ip", Kind: model.MetricTopology, Unit: model.UnitText, Status: model.StatusSuccess, HasText: true, Text: backendNet.String(), Network: &backendNet},
+			{NodeID: "n1", BackendID: "b1", ItemID: "topology.exit_ip", Kind: model.MetricTopology, Unit: model.UnitText, Status: model.StatusSuccess, HasText: true, Text: exit4.String(), Network: &exit4},
+			{NodeID: "n1", BackendID: "b1", ItemID: "topology.exit_v4", Kind: model.MetricTopology, Unit: model.UnitText, Status: model.StatusSuccess, HasText: true, Text: exit4.String(), Network: &exit4},
+			{NodeID: "n1", BackendID: "b1", ItemID: "topology.exit_v6", Kind: model.MetricTopology, Unit: model.UnitText, Status: model.StatusSuccess, HasText: true, Text: exit6.String(), Network: &exit6},
+			svcFull, svcMainland, svcOverseas, svcWebOnly,
+		},
+	}
+
+	for _, mask := range []bool{true, false} {
+		opts := Options{Lang: "en", MaskIP: boolPtr(mask)}
+		view := BuildView(rs, model.NewPage(0, 10, 1), opts)
+		if containsCJK(view.Nodes[0].Entrance) {
+			t.Fatalf("mask=%v EN Entrance leaked CJK: %q", mask, view.Nodes[0].Entrance)
+		}
+		for _, m := range view.Nodes[0].Metrics {
+			for _, field := range []string{m.Label, m.Summary, m.DisplayValue, m.Text, m.RegionSource, m.Reason} {
+				if containsCJK(field) {
+					t.Fatalf("mask=%v EN metric %s leaked CJK in %q", mask, m.ItemID, field)
+				}
+			}
+			if !mask && m.ItemID == "topology.exit_ip" && !strings.Contains(m.DisplayValue, "198.51.100.0/24") {
+				t.Fatalf("mask=false exit_ip lost CIDR: %q", m.DisplayValue)
+			}
+		}
+		all := lineText(AllLines(rs, opts))
+		if containsCJK(all) {
+			t.Fatalf("mask=%v EN AllLines leaked CJK:\n%s", mask, all)
+		}
+		for _, want := range []string{"🇯🇵 Japan", "Mainland", "Overseas", "Web Only", "No test items succeeded"} {
+			if !strings.Contains(all, want) {
+				t.Fatalf("mask=%v EN AllLines missing %q:\n%s", mask, want, all)
+			}
+		}
+		// Also verify direct applyViewOptions + RenderViewWithOptions on a ZH-built view with Lang="en".
+		zhView := BuildView(rs, model.NewPage(0, 10, 1), Options{Lang: "zh", MaskIP: boolPtr(mask)})
+		enDirect := applyViewOptions(zhView, opts)
+		if containsCJK(enDirect.Nodes[0].Entrance) {
+			t.Fatalf("mask=%v direct EN Entrance leaked CJK: %q", mask, enDirect.Nodes[0].Entrance)
+		}
+		for _, m := range enDirect.Nodes[0].Metrics {
+			for _, field := range []string{m.Label, m.Summary, m.DisplayValue, m.Text, m.Reason} {
+				if containsCJK(field) {
+					t.Fatalf("mask=%v direct EN metric %s leaked CJK in %q", mask, m.ItemID, field)
+				}
+			}
+		}
+		if pngBytes, err := RenderViewWithOptions(zhView, opts); err != nil {
+			t.Fatalf("mask=%v direct EN PNG render: %v", mask, err)
+		} else if _, err := png.Decode(bytes.NewReader(pngBytes)); err != nil {
+			t.Fatalf("mask=%v direct EN PNG decode: %v", mask, err)
+		}
+	}
+
+	// Verify all built-in engine & control Chinese failure reasons translate with zero CJK.
+	reasons := []string{
+		"本次检测没有成功项，可在节点观测中查看原因。",
+		"经节点连接服务失败",
+		"服务请求未完成",
+		"后端未配置此服务",
+		"服务地址无效",
+		"未知服务项",
+		"回显地址族与检测目标不符",
+		"未记录入口主机",
+		"入口主机解析无结果",
+		"未命中规则 · HTTP 403",
+		"未识别状态 · HTTP 502",
+		"客户端接口异常 · HTTP 500",
+		"未识别到 Netflix 响应特征 · HTTP 404",
+		"服务响应超时",
+		"触发风控验证",
+		"触发风控或拒绝访问",
+		"服务限流风控",
+		"内容地区受限",
+		"ISP 受限",
+		"未识别到哔哩哔哩响应特征",
+	}
+	for _, zh := range reasons {
+		gotReason := ReasonLang(model.Measurement{Status: model.StatusUnknown, Message: zh}, "en")
+		if gotReason == "" || containsCJK(gotReason) {
+			t.Fatalf("ReasonLang(%q, en) leaked CJK or empty: %q", zh, gotReason)
+		}
+		gotReport := reportReasonLang(model.MetricView{Reason: zh}, "en")
+		if gotReport == "" || containsCJK(gotReport) {
+			t.Fatalf("reportReasonLang(%q, en) leaked CJK or empty: %q", zh, gotReport)
+		}
+	}
+}
+
+func TestTopologyExitRowHeightMatchesDrawWeight(t *testing.T) {
+	face, err := loadedFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := netinfo.Network{Family: "IPv4", CIDR: "203.0.113.0/24", Country: "HK", ASN: 4515, Organization: "HKT"}
+	exit := netinfo.Network{Family: "IPv6", CIDR: "2001:db8:abcd:ef01::/64", Country: "US", ASN: 13335, Organization: "Cloudflare Inc."}
+	view := model.ReportView{
+		Title: defaultReportTitleEN, State: model.TaskCompleted,
+		BackendNames: map[string]string{"b1": "Local"},
+		Page:         model.NewPage(0, 10, 1),
+		GeneratedAt:  time.Date(2026, 12, 4, 15, 4, 0, 0, time.UTC),
+		Nodes: []model.NodeView{{
+			NodeID: "n1", Name: "VeryLongPremiumTransitNodeName-WithMultipleSegments-01",
+			Entries: []netinfo.Network{entry},
+			Metrics: []model.MetricView{{ItemID: "topology.exit_v6", BackendID: "b1", Label: "IPv6 Exit", Status: model.StatusSuccess, Network: &exit}},
+		}},
+	}
+	pt := prepareTopology(face, view, 0, true, Options{MaskIP: boolPtr(false), Lang: "en"})
+	if len(pt.rows) != 1 || len(pt.offsets) != 2 {
+		t.Fatalf("unexpected topology rows=%d offsets=%d", len(pt.rows), len(pt.offsets))
+	}
+	measuredH := pt.offsets[1] - pt.offsets[0]
+	for col, val := range pt.rows[0] {
+		wt := exitColWeight(col, pt.outColCIDR, pt.outColNode)
+		lines := wrapTextW(face, val, 13, wt, pt.outWidths[col]-20)
+		needH := max(38, 19*len(lines)+18)
+		if measuredH < needH {
+			t.Fatalf("col %d (wt=%d) drawn lines=%d need height %d > prepared height %d", col, wt, len(lines), needH, measuredH)
+		}
+	}
+}

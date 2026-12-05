@@ -417,6 +417,12 @@ func translatePartialLabelEN(label string) string {
 		return "Originals"
 	case "仅预告", "仅预告片":
 		return "Trailers"
+	case "仅网页", "仅网页可用":
+		return "Web Only"
+	case "仅大陆":
+		return "Mainland"
+	case "仅海外":
+		return "Overseas"
 	case "部分解锁", "部分可用":
 		return "Partial"
 	default:

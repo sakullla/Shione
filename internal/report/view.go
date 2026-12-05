@@ -360,6 +360,9 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 					if maskIP {
 						applyMetricIPMaskLang(&metric, m, lang)
 					}
+					if isEnglish(lang) {
+						localizeMetricViewLang(&metric, m.Entries, m.Network, m.Text, maskIP, lang)
+					}
 
 					switch m.Status {
 					case model.StatusSuccess:
@@ -676,14 +679,14 @@ func stripCIDRAndMaskIPLang(s, lang string) string {
 		for _, p := range parts {
 			p = strings.TrimSpace(p)
 			if p != "" {
+				if loc.en {
+					p = loc.localizeFlagRegionEN(p)
+				}
 				kept = append(kept, p)
 			}
 		}
 		joined := strings.TrimSpace(strings.Join(kept, " · "))
 		if joined != "" {
-			if loc.en {
-				joined = strings.ReplaceAll(joined, "地区未知", loc.unknownRegion)
-			}
 			cleanedSegs = append(cleanedSegs, loc.maskBrackets(netinfo.Mask(joined)))
 		}
 	}
@@ -712,7 +715,17 @@ func maskExitIPDisplayLang(text string, net *netinfo.Network, maskIP bool, lang 
 			}
 			return ip + " · " + locationText
 		}
-		return strings.Replace(strings.Replace(strings.TrimPrefix(text, "ExitIP: "), " Location: 未知", " · "+loc.unknownRegion, 1), " Location: ", " · ", 1)
+		if isEnglish(lang) && !strings.HasPrefix(text, "ExitIP: ") {
+			if net != nil && (net.Country != "" || net.ASN > 0 || net.CIDR != "") {
+				return formatNetworkLang(*net, false, lang)
+			}
+			return loc.localizeNetworkTextEN(text)
+		}
+		res := strings.Replace(strings.Replace(strings.TrimPrefix(text, "ExitIP: "), " Location: 未知", " · "+loc.unknownRegion, 1), " Location: ", " · ", 1)
+		if isEnglish(lang) {
+			return loc.localizeNetworkTextEN(res)
+		}
+		return res
 	}
 	if net != nil && (net.Country != "" || net.ASN > 0) {
 		return formatNetworkLang(*net, true, lang)
@@ -728,6 +741,103 @@ func maskExitIPDisplayLang(text string, net *netinfo.Network, maskIP bool, lang 
 		return loc.maskBrackets(netinfo.Mask(locationText))
 	}
 	return stripCIDRAndMaskIPLang(strings.TrimPrefix(text, "ExitIP: "), lang)
+}
+
+// localizeMetricViewLang translates Chinese region/network/reason display values
+// for English reports across both MaskIP=true and MaskIP=false paths, covering
+// control.publicResult outputs (network.dns, topology.exit_ip/entry_ip/node_entry/
+// exit_v4/exit_v6) and direct ReportView callers.
+func localizeMetricViewLang(metric *model.MetricView, rawEntries []netinfo.Network, rawNetwork *netinfo.Network, rawText string, maskIP bool, lang string) {
+	if !isEnglish(lang) {
+		return
+	}
+	loc := localeFor(lang)
+	if metric.Reason != "" {
+		metric.Reason = reportReasonLang(*metric, lang)
+	}
+	switch {
+	case strings.HasPrefix(metric.ItemID, "service."):
+		metric.Summary = localizeServiceSummary(*metric, lang)
+		if metric.Summary != "" {
+			if metric.DisplayValue == "" || containsCJK(metric.DisplayValue) {
+				metric.DisplayValue = metric.Summary
+			}
+			if containsCJK(metric.Text) {
+				metric.Text = metric.Summary
+			}
+		}
+		if metric.RegionSource != "" {
+			metric.RegionSource = translateRegionSourceEN(metric.RegionSource)
+		}
+	case metric.ItemID == "network.dns":
+		if metric.Text != "" {
+			metric.Text = loc.localizeFlagRegionEN(metric.Text)
+		}
+		if metric.DisplayValue != "" {
+			metric.DisplayValue = loc.localizeFlagRegionEN(metric.DisplayValue)
+		}
+	case metric.ItemID == "topology.node_entry":
+		if !maskIP {
+			if len(rawEntries) > 0 {
+				parts := make([]string, 0, len(rawEntries))
+				for _, e := range rawEntries {
+					parts = append(parts, formatNetworkLang(e, false, lang))
+				}
+				joined := strings.Join(parts, " / ")
+				if metric.HasText || metric.Text != "" {
+					metric.Text = joined
+				}
+				if metric.HasText || metric.DisplayValue != "" || len(rawEntries) > 0 {
+					metric.DisplayValue = joined
+				}
+			} else {
+				if metric.Text != "" {
+					metric.Text = loc.localizeNetworkTextEN(metric.Text)
+				}
+				if metric.DisplayValue != "" {
+					metric.DisplayValue = loc.localizeNetworkTextEN(metric.DisplayValue)
+				}
+			}
+		}
+	case metric.ItemID == "topology.exit_ip":
+		if !maskIP {
+			src := rawText
+			if src == "" {
+				src = metric.Text
+			}
+			if src == "" {
+				src = metric.DisplayValue
+			}
+			if metric.HasText || src != "" {
+				formatted := maskExitIPDisplayLang(src, rawNetwork, false, lang)
+				if metric.HasText || metric.Text != "" {
+					metric.Text = formatted
+				}
+				if metric.HasText || metric.DisplayValue != "" {
+					metric.DisplayValue = formatted
+				}
+			}
+		}
+	case metric.Unit == model.UnitIP || strings.HasPrefix(metric.ItemID, "topology."):
+		if !maskIP {
+			if rawNetwork != nil && (rawNetwork.Country != "" || rawNetwork.ASN > 0 || rawNetwork.CIDR != "") && (metric.HasText || metric.Text != "" || metric.DisplayValue != "") {
+				formatted := formatNetworkLang(*rawNetwork, false, lang)
+				if metric.HasText || metric.Text != "" {
+					metric.Text = formatted
+				}
+				if metric.HasText || metric.DisplayValue != "" {
+					metric.DisplayValue = formatted
+				}
+			} else {
+				if metric.Text != "" {
+					metric.Text = loc.localizeNetworkTextEN(metric.Text)
+				}
+				if metric.DisplayValue != "" {
+					metric.DisplayValue = loc.localizeNetworkTextEN(metric.DisplayValue)
+				}
+			}
+		}
+	}
 }
 
 func applyMetricIPMask(metric *model.MetricView, raw model.Measurement) {
