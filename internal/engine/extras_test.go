@@ -537,3 +537,70 @@ func TestDownloadRedirectCapPreservesPriorRounds(t *testing.T) {
 		t.Fatalf("expected /file hit once before round-2 redirect duration cap, got %d", durFileHits.Load())
 	}
 }
+
+func TestNormalizeDownloadURLCloudflareClamp(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{
+			in:   "https://speed.cloudflare.com/__down?bytes=104857600",
+			want: "https://speed.cloudflare.com/__down?bytes=52428800",
+		},
+		{
+			in:   "https://speed.cloudflare.com/__down?bytes=100000000",
+			want: "https://speed.cloudflare.com/__down?bytes=52428800",
+		},
+		{
+			in:   "https://speed.cloudflare.com/__down?bytes=52428800",
+			want: "https://speed.cloudflare.com/__down?bytes=52428800",
+		},
+		{
+			in:   "https://speed.cloudflare.com/__down?bytes=26214400",
+			want: "https://speed.cloudflare.com/__down?bytes=26214400",
+		},
+		{
+			in:   "https://example.com/__down?bytes=104857600",
+			want: "https://example.com/__down?bytes=104857600",
+		},
+	}
+	for _, tc := range cases {
+		if got := normalizeDownloadURL(tc.in); got != tc.want {
+			t.Fatalf("normalizeDownloadURL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestBandwidthSendsDefaultUserAgentAndHonorsOverride(t *testing.T) {
+	var seenUA string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenUA = r.Header.Get("User-Agent")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(make([]byte, 16<<10))
+	}))
+	defer srv.Close()
+
+	eng := New(Config{
+		Targets:         []Target{{Purpose: PurposeDownload, URL: srv.URL + "/dl", SizeBytes: 16 << 10}},
+		DownloadSeconds: 2,
+		Clock:           newFakeClock(),
+	}, nil)
+	if m := runOne(t, eng, &fakePath{}, ItemDownload); m.Status != model.StatusSuccess {
+		t.Fatalf("default UA download = %+v", m)
+	}
+	if seenUA != defaultUserAgent {
+		t.Fatalf("default User-Agent = %q, want %q", seenUA, defaultUserAgent)
+	}
+
+	engCustom := New(Config{
+		Targets:         []Target{{Purpose: PurposeDownload, URL: srv.URL + "/dl", SizeBytes: 16 << 10, HTTPHeader: "User-Agent: CustomBench/1.0"}},
+		DownloadSeconds: 2,
+		Clock:           newFakeClock(),
+	}, nil)
+	if m := runOne(t, engCustom, &fakePath{}, ItemDownload); m.Status != model.StatusSuccess {
+		t.Fatalf("custom UA download = %+v", m)
+	}
+	if seenUA != "CustomBench/1.0" {
+		t.Fatalf("custom User-Agent = %q, want CustomBench/1.0", seenUA)
+	}
+}

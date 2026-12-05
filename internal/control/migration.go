@@ -18,15 +18,17 @@ const identitySchemaVersion = 1
 // refuse to open a newer file, so upgrades are one-way without a backup.
 const currentSchemaVersion = 9
 
-// Built-in Cloudflare bandwidth preset endpoints (legacy fixed-size vs. v8
-// duration-driven sustained testing).
+// Built-in Cloudflare bandwidth preset endpoints (legacy fixed-size / 100 MiB
+// chunk vs. 50 MiB duration-driven sustained testing under Cloudflare's
+// 100,000,000-byte single-request HTTP 403 cap).
 const (
-	legacyCloudflareDownloadURL   = "https://speed.cloudflare.com/__down?bytes=26214400"
-	legacyCloudflareDownloadBytes = int64(26214400)
-	legacyCloudflareUploadURL     = "https://speed.cloudflare.com/__up"
-	legacyCloudflareUploadBytes   = int64(10485760)
-	cloudflareDownloadURL         = "https://speed.cloudflare.com/__down?bytes=104857600"
-	cloudflareUploadURL           = "https://speed.cloudflare.com/__up"
+	legacyCloudflareDownloadURL       = "https://speed.cloudflare.com/__down?bytes=26214400"
+	legacyCloudflareDownloadBytes     = int64(26214400)
+	legacyCloudflare100MiBDownloadURL = "https://speed.cloudflare.com/__down?bytes=104857600"
+	legacyCloudflareUploadURL         = "https://speed.cloudflare.com/__up"
+	legacyCloudflareUploadBytes       = int64(10485760)
+	cloudflareDownloadURL             = "https://speed.cloudflare.com/__down?bytes=52428800"
+	cloudflareUploadURL               = "https://speed.cloudflare.com/__up"
 )
 
 // migrate keeps the original input, task and rule IDs in place. Before upgrading

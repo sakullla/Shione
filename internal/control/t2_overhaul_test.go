@@ -981,7 +981,7 @@ func TestCloudflareBandwidthPresetAndV8Migration(t *testing.T) {
 	if bwPreset == nil || len(bwPreset.Targets) != 2 {
 		t.Fatalf("bandwidth preset = %+v", bwPreset)
 	}
-	if bwPreset.Targets[0].Purpose != "download" || bwPreset.Targets[0].URL != "https://speed.cloudflare.com/__down?bytes=104857600" || bwPreset.Targets[0].SizeBytes != 0 {
+	if bwPreset.Targets[0].Purpose != "download" || bwPreset.Targets[0].URL != "https://speed.cloudflare.com/__down?bytes=52428800" || bwPreset.Targets[0].SizeBytes != 0 {
 		t.Fatalf("bandwidth download preset = %+v", bwPreset.Targets[0])
 	}
 	if bwPreset.Targets[1].Purpose != "upload" || bwPreset.Targets[1].URL != "https://speed.cloudflare.com/__up" || bwPreset.Targets[1].SizeBytes != 0 {
@@ -1100,5 +1100,51 @@ func TestCloudflareBandwidthPresetAndV8Migration(t *testing.T) {
 	}
 	if bCustom.Targets[2].URL != legacyCloudflareUploadURL || bCustom.Targets[2].SizeBytes != legacyCloudflareUploadBytes || bCustom.Targets[2].HTTPHeader != "X-Custom: yes" {
 		t.Fatalf("b-custom upload with header altered: %+v", bCustom.Targets[2])
+	}
+}
+
+func TestMigrateLegacyCloudflare100MiBDownloadTargets(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.registerBackend("b-cf100", model.BackendOnline)
+
+	if _, err := env.ctrl.SaveTargets(ctx, "root", []TargetSpec{
+		{Purpose: "download", URL: legacyCloudflare100MiBDownloadURL},
+		{Purpose: "download", URL: "https://custom.example/dl?bytes=104857600"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{
+		ID: "b-cf100", Name: "CF100", Kind: model.BackendLocal, State: model.BackendOnline,
+		Targets: []engine.Target{
+			{Purpose: engine.PurposeDownload, URL: legacyCloudflare100MiBDownloadURL},
+			{Purpose: engine.PurposeUpload, URL: cloudflareUploadURL},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ctrl.Close(); err != nil {
+		t.Fatal(err)
+	}
+	env.ctrl = nil
+
+	reopened := env.reopen(false)
+
+	shared, ok, err := reopened.LoadStoredTargets(ctx)
+	if err != nil || !ok || len(shared) != 2 {
+		t.Fatalf("shared targets = %+v ok=%v err=%v", shared, ok, err)
+	}
+	if shared[0].URL != cloudflareDownloadURL {
+		t.Fatalf("shared[0].URL = %q, want %q", shared[0].URL, cloudflareDownloadURL)
+	}
+	if shared[1].URL != "https://custom.example/dl?bytes=104857600" {
+		t.Fatalf("custom download URL altered: %q", shared[1].URL)
+	}
+	b, err := reopened.store.loadBackend("b-cf100")
+	if err != nil || len(b.Targets) != 2 {
+		t.Fatalf("backend = %+v err=%v", b, err)
+	}
+	if b.Targets[0].URL != cloudflareDownloadURL {
+		t.Fatalf("backend download URL = %q, want %q", b.Targets[0].URL, cloudflareDownloadURL)
 	}
 }

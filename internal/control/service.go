@@ -170,6 +170,10 @@ func New(cfg Config) (*Controller, error) {
 		_ = store.Close()
 		return nil, err
 	}
+	if err := c.migrateLegacyCloudflareDownloadTargets(context.Background()); err != nil {
+		_ = store.Close()
+		return nil, err
+	}
 	c.loadDynamicSlaveSupports(context.Background())
 	if cfg.AutoDispatch && !cfg.DeferStart {
 		c.Start()

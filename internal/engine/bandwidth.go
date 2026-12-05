@@ -7,6 +7,8 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,7 +23,39 @@ const (
 	// defaultUploadChunkBytes bounds each individual upload POST body so public
 	// speed endpoints do not reject sustained transfers with 413 Payload Too Large.
 	defaultUploadChunkBytes = 16 << 20
+	// cloudflareMaxDownloadQueryBytes is Cloudflare speedtest's strict single-request
+	// limit on https://speed.cloudflare.com/__down?bytes=... (values >= 100,000,000
+	// return HTTP 403 Forbidden).
+	cloudflareMaxDownloadQueryBytes = int64(100000000)
+	// cloudflareSafeDownloadChunkBytes is the per-request chunk size used when
+	// clamping oversized speed.cloudflare.com/__down queries during keep-alive looping.
+	cloudflareSafeDownloadChunkBytes = int64(50 << 20)
 )
+
+// normalizeDownloadURL clamps oversized speed.cloudflare.com/__down bytes
+// queries (>= 100,000,000) down to 50 MiB so sustained keep-alive download
+// tests succeed even with legacy or manually configured 100 MiB Cloudflare URLs.
+func normalizeDownloadURL(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || !strings.EqualFold(u.Hostname(), "speed.cloudflare.com") {
+		return rawURL
+	}
+	if strings.TrimRight(u.Path, "/") != "/__down" {
+		return rawURL
+	}
+	q := u.Query()
+	rawBytes := strings.TrimSpace(q.Get("bytes"))
+	if rawBytes == "" {
+		return rawURL
+	}
+	n, err := strconv.ParseInt(rawBytes, 10, 64)
+	if err != nil || n < cloudflareMaxDownloadQueryBytes {
+		return rawURL
+	}
+	q.Set("bytes", strconv.FormatInt(cloudflareSafeDownloadChunkBytes, 10))
+	u.RawQuery = q.Encode()
+	return u.String()
+}
 
 // uploadChunkBytes is the per-POST chunk size used by uploadItem; tests may
 // lower it temporarily to verify multi-request chunked looping without
@@ -195,6 +229,7 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) (measurement
 	meteredClient.Transport = dlTransport
 	defer func() { measurement.PayloadBytes = meter.total }()
 
+	reqURL := normalizeDownloadURL(target.URL)
 	var durationCapped bool
 	for {
 		if ctx.Err() != nil {
@@ -207,10 +242,11 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) (measurement
 			durationCapped = true
 			break
 		}
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target.URL, nil)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, reqURL, nil)
 		if err != nil {
 			return fail(r.base(item), model.OwnerInput, err.Error())
 		}
+		req.Header.Set("User-Agent", defaultUserAgent)
 		for name, value := range headers {
 			req.Header.Set(name, value)
 		}
@@ -393,6 +429,7 @@ func uploadItem(ctx context.Context, r *run, item model.TestItem) (measurement m
 		body := &meteredReader{meter: meter, reader: &bodyGenerator{remaining: chunk, seed: uploadPattern}}
 		req.Body = body
 		req.ContentLength = chunk
+		req.Header.Set("User-Agent", defaultUserAgent)
 		req.Header.Set("Content-Type", "application/octet-stream")
 		for name, value := range headers {
 			req.Header.Set(name, value)

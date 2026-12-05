@@ -417,6 +417,62 @@ func (c *Controller) migrateLegacyDNSTargets(ctx context.Context) error {
 	return nil
 }
 
+func isLegacyCloudflare100MiBDownloadTarget(purpose, rawURL string) bool {
+	return strings.EqualFold(strings.TrimSpace(purpose), "download") &&
+		strings.TrimSpace(rawURL) == legacyCloudflare100MiBDownloadURL
+}
+
+// migrateLegacyCloudflareDownloadTargets rewrites the built-in 100 MiB
+// Cloudflare download endpoint (which speed.cloudflare.com now rejects with
+// HTTP 403 because bytes >= 100,000,000) to the 50 MiB chunk URL across both
+// shared settings and backend targets. It is idempotent and runs at startup.
+func (c *Controller) migrateLegacyCloudflareDownloadTargets(ctx context.Context) error {
+	var specs []TargetSpec
+	ok, err := c.loadSettingJSON(ctx, "targets", &specs)
+	if err != nil {
+		return err
+	}
+	changed := false
+	for i := range specs {
+		if isLegacyCloudflare100MiBDownloadTarget(specs[i].Purpose, specs[i].URL) {
+			specs[i].URL = cloudflareDownloadURL
+			changed = true
+		}
+	}
+	if ok && changed {
+		if err := c.saveSettingJSON(ctx, "", "targets", "", specs); err != nil {
+			return err
+		}
+	}
+	backends, err := c.store.listBackends()
+	if err != nil {
+		return err
+	}
+	for _, b := range backends {
+		legacy := false
+		for _, t := range b.Targets {
+			if isLegacyCloudflare100MiBDownloadTarget(string(t.Purpose), t.URL) {
+				legacy = true
+				break
+			}
+		}
+		if !legacy {
+			continue
+		}
+		err := c.updateBackend(ctx, b.ID, func(b *Backend) {
+			for i := range b.Targets {
+				if isLegacyCloudflare100MiBDownloadTarget(string(b.Targets[i].Purpose), b.Targets[i].URL) {
+					b.Targets[i].URL = cloudflareDownloadURL
+				}
+			}
+		})
+		if err != nil && !IsCode(err, CodeNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
 // LoadStoredTargets returns persisted shared detection targets if present.
 func (c *Controller) LoadStoredTargets(ctx context.Context) ([]engine.Target, bool, error) {
 	var specs []TargetSpec
