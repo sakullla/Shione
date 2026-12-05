@@ -65,7 +65,7 @@ export function Shell({
     {
       id: "account",
       href: "#account",
-      label: t("账号"),
+      label: lang === "en" ? "Account" : "账号",
       icon: <User className="h-4 w-4" />,
     },
   ];
@@ -105,7 +105,7 @@ export function Shell({
     const titles: Record<PrimaryPage, string> = {
       test: t("测速"),
       history: route.rawPage === "task" ? t("检测报告") : t("记录"),
-      account: t("账号"),
+      account: lang === "en" ? "Account" : "账号",
       admin: t("管理"),
     };
     document.title = `${titles[route.page]} · ${t("汐音")}`;

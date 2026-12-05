@@ -1389,12 +1389,17 @@ export function AdminBackends({
                               <span>{t("API 版本 (0–3)")}</span>
                               <select
                                 value={koipyForm.api_version}
-                                onChange={(e) =>
+                                onChange={(e) => {
+                                  const v = Number(e.target.value);
                                   setKoipyForm((p) => ({
                                     ...p,
-                                    api_version: Number(e.target.value),
-                                  }))
-                                }
+                                    api_version: v,
+                                    option: {
+                                      ...(p.option || {}),
+                                      ApiVersion: v,
+                                    },
+                                  }));
+                                }}
                                 className="field-input"
                               >
                                 <option value={0}>0</option>

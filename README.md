@@ -32,9 +32,14 @@ HTTP 契约执行。新版可查询能力与持久执行记录，支持取消及
 
 ## 构建
 
-要求 Go 1.27.3。默认构建不需要 cgo；SQLite 使用 `modernc.org/sqlite`。
+要求 Go 1.27.3；如需修改 `web/` 前端代码，另需 Node.js 22+（仓库已提交构建好的 `internal/web/dist`，直接编译 Go 二进制或使用 `Dockerfile` 时无需手动安装前端依赖）：
 
 ```bash
+# 修改 web/ 后重新构建嵌入式前端产物
+npm --prefix web ci
+npm --prefix web run typecheck && npm --prefix web run build
+
+# 构建主程序（默认不需要 cgo；SQLite 使用 modernc.org/sqlite）
 go build -o tideecho ./cmd/tideecho
 ./tideecho -version
 ```
