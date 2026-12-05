@@ -13,6 +13,7 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -116,16 +117,29 @@ func TestPublicPageSessionsAndMiniApp(t *testing.T) {
 		}
 		return r.StatusCode, b
 	}
-	for _, p := range []string{"/", "/assets/app.js", "/assets/workspace.css"} {
-		code, b := do("GET", p, nil, nil)
-		if code != 200 || len(b) == 0 {
-			t.Fatal(p, code)
-		}
-		if p == "/" && bytes.Contains(b, []byte("telegram.org/js")) {
-			t.Fatal("standalone page loads remote SDK")
+	code, b := do("GET", "/", nil, nil)
+	if code != 200 || len(b) == 0 {
+		t.Fatal("/", code)
+	}
+	if bytes.Contains(b, []byte("telegram.org/js")) {
+		t.Fatal("standalone page loads remote SDK")
+	}
+	assetRe := regexp.MustCompile(`(?:src|href)="(/assets/[^"]+)"`)
+	matches := assetRe.FindAllSubmatch(b, -1)
+	if len(matches) < 3 {
+		t.Fatalf("expected embedded assets in index.html, got %d", len(matches))
+	}
+	for _, m := range matches {
+		p := string(m[1])
+		code, ab := do("GET", p, nil, nil)
+		if code != 200 || len(ab) == 0 {
+			t.Fatalf("GET %s: code=%d len=%d", p, code, len(ab))
 		}
 	}
-	code, b := do("GET", "/mini-app", nil, nil)
+	if code, fb := do("GET", "/assets/flags.png", nil, nil); code != 200 || !bytes.HasPrefix(fb, []byte{0x89, 'P', 'N', 'G'}) {
+		t.Fatalf("GET /assets/flags.png: code=%d len=%d", code, len(fb))
+	}
+	code, b = do("GET", "/mini-app", nil, nil)
 	if code != 200 || !bytes.Contains(b, []byte("telegram.org/js")) {
 		t.Fatal("Mini App bridge missing")
 	}
@@ -156,7 +170,7 @@ func TestPublicPageSessionsAndMiniApp(t *testing.T) {
 	}
 }
 
-func TestMinimalistVisualAssets(t *testing.T) {
+func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 	read := func(name string) string {
 		t.Helper()
 		b, err := files.ReadFile(name)
@@ -165,103 +179,87 @@ func TestMinimalistVisualAssets(t *testing.T) {
 		}
 		return string(b)
 	}
-	html := read("index.html")
-	css := read("assets/workspace.css")
-	themeJS := read("assets/theme.js")
-	markSVG := read("assets/mark.svg")
-	appJS := read("assets/app.js")
-	uiJS := read("assets/ui.js")
-	wizardJS := read("assets/wizard.js")
-	reportsJS := read("assets/reports.js")
-	settingsJS := read("assets/settings.js")
-	setupJS := read("assets/setup.js")
-	i18nJS := read("assets/i18n.js")
 
-	for _, tc := range []struct {
-		name      string
-		content   string
-		forbidden []string
-		required  []string
-	}{
-		{
-			name:      "index.html",
-			content:   html,
-			forbidden: []string{"login-cover", "cover-tags", `class="ocean"`, "shione.png", "#f6f9fb"},
-			required:  []string{`id="login-form"`, `id="setup"`, `id="retention-pill"`, `id="content"`, "lang-toggle", "theme-toggle", `id="net-status"`, `id="login-hint"`, `aria-describedby="login-error"`, `<h1 data-i18n="登录汐音">`, `content="#f5f6fb"`, `class="toast-stack"`, `id="route-announcer"`},
-		},
-		{
-			name:      "assets/workspace.css",
-			content:   css,
-			forbidden: []string{"--grad-soft", "--bg-tint", "shione.png", ".login-cover", ".hero", "--c-violet", "--c-pink", "max-width: 680px", "background: #0f172a", "#0e7490", "#22b8cf", "#66d9e8", "#f6f9fb", "#101923", "#a3ecd6"},
-			required:  []string{`:root[data-theme="dark"]`, "--bg: #f5f6fb;", "--brand: #4f46e5;", "--brand-2: #7c3aed;", "--accent: #0891b2;", "--bg: #0b0d1c;", "--brand: #818cf8;", "--accent: #22d3ee;", "--grad: linear-gradient(135deg, #4f46e5, #7c3aed 55%, #0891b2);", "--grad-btn:", "--glass:", "--shadow-card:", "background-image: var(--grad-btn);", "1. TOKENS", "2. BASE", "3. SHELL", "4. COMPONENTS", "5. PAGES", "6. RESPONSIVE", ".badge > .badge-text", ".badge.shrink", ".card-head", ".card-title", "td.cell-truncate", ".truncate", "sk-shimmer", "#notice .toast.warn", "#notice .toast.info", "flex-direction: column;\n    align-items: stretch;\n    gap: var(--space-2);", "tabular-nums", ".confirm-alerts", ".note > span", "#nav-more.current", "background-color: var(--surface);", ".inline-copy", ".is-selected", ".setup-card", ".scope[hidden]", ".retention-tile", ".ephemeral-banner", ".modal-dialog", ".modal-dialog.modal-edit", ".modal-edit-head", ".modal-edit-body", ".modal-edit-footer", ".toggle-switch", ".launch-card", ".preset-strip", ".workbench-grid", ".workbench-aside", ".workbench-mobile-bar", ".scene-card", ".custom-tabs", ".param-context-box", ".preview-drawer.is-stale", ".report-customizer", ".probe-pack-grid", ".probe-test-result", "--control-h:", "--control-h-sm:", "--space-1:", "--space-6:", "--toast-bg", ".field-error", ".net-status", ".page-back", ".nav-prefs", "/* ---- Page: report ---- */", ".launch-kbd", ".backend-offline-hint", ".launch-head.untitled", "body:has(.launch-action-bar) #notice", "body:has(.workbench-mobile-bar) #notice", "--launch-bar-clear", ".getting-started", ".progress-stats", ".ghost.ghost-danger", ".scroll-hints.more-right::after", ".quota-backend-grid", ".meter-mini", ".panel-actions", ".account-section .panel-actions", ".admin-shell", ".admin-nav", ".admin-mobile-switcher", ".admin-subtabs", ".admin-panel", ".overview-kpi-grid", ".overview-alert", ".studio-tabs", ".studio-url-row", ".studio-tier-switcher", ".obs-single-header", ".obs-owner-badge", ".proto-tag", ".bind-steps", ".entity-row", ".danger-zone", ".cell-drawer", ".png-loading", ".dark-canvas", ".batch-bar", ".diff-summary", ".tg-bound-card", ".duration-pill", ".limit-unlimited"},
-		},
-		{
-			name:      "assets/mark.svg",
-			content:   markSVG,
-			forbidden: []string{"#a3ecd6", "#103d40"},
-			required:  []string{"linearGradient", "#4f46e5", "#7c3aed", "#0891b2"},
-		},
-		{
-			name:      "assets/theme.js",
-			content:   themeJS,
-			forbidden: []string{"--grad", "--bg-tint", "#f6f9fb", "#0a1017"},
-			required:  []string{"tide-theme", "tide-lang", "__applyTelegramTheme", "#f5f6fb", "#0b0d1c", `"--brand-2"`},
-		},
-		{
-			name:      "assets/app.js",
-			content:   appJS,
-			forbidden: []string{"navColors", "waves(", ".ocean", "window.confirm", "#0e7490", "#22b8cf", "#0a1017", "#f6f9fb", "#101923"},
-			required:  []string{`id: "nav-more"`, "MainButton", "BackButton", "/v1/setup/status", "/v1/system/info", "beforeunload", `"offline"`, "confirmLeave(", "nav-prefs", "skeleton(skeletonKind[path])", "tide-route-replaced", "pageName(path, resource)", "paintTitle(title)", "crumb-link", "announceRoute(", "handleMiniBack", "closeOverlaysForNavigation", `overview: "实例总览"`, `backends: "执行节点"`, `testing: "检测与测速"`, `integrations: "接入与集成"`, `report: "报告与隐私"`, `members: "成员与审计"`, "resolveAdminRoute(", "legacyAdminRoutes", `t("测试与报告")`, `"#4f46e5"`, `"#818cf8"`},
-		},
-		{
-			name:      "assets/ui.js",
-			content:   uiJS,
-			forbidden: []string{"function waves(", "window.confirm"},
-			required:  []string{"export function card(", "export const tag = ", "export const iconButton = ", "badge-text", "toastTones", "cell-truncate", "empty-title", "export function friendlyMessage(", "export async function copyText(", "export function confirmDialog(", "export function openModal(", "export function toggleSwitch(", "export function actionMenu(", "modal-edit-head", "modal-edit-body", "modal-edit-footer", "headerExtra", "export function retentionLabel(", "content_unparsable", "no (?:valid|usable) nodes", "max_concurrency", "max_seconds", "d.requested_seconds ?? d.requested", "single_timeout_seconds:", "export function fieldError(", "export function clearFieldErrors(", "export function validateNumbers(", "export async function confirmLeave(", "dirtyGuard", `reconciling: "核对中"`, ".inert = true", "MAX_TOASTS", "tasks_unlimited", "account already bound to Telegram", "telegram identity already bound to another account", "no failed nodes to retest"},
-		},
-		{
-			name:      "assets/wizard.js",
-			content:   wizardJS,
-			forbidden: []string{"categoryColor", "window.confirm", `t("单页直测工作台")`, `show(e.message || t("无法开始测试，请检查配置。"), true)`, `show(e.message || t("预览失败，请检查输入。"), true)`},
-			required:  []string{"export function launchWorkbench(", "/v1/catalog", "direct: true", "/v1/preferences", "include_regex", "exclude_regex", "protocols", "concurrency", "sort_by", "preview-drawer", "diag-card", "isItemEnabledForBackends", "shouldAttachRuleID", "syncRuleMeta", "getEffectiveDefaultID", `"connectivity.http"`, "home-quick-card", "workbench-grid", "workbench-aside", "workbench-mobile-bar", "scene-card", "custom-tabs", "syncBandwidthVisibility", "param-context-box", "openSaveRuleModal", "goToAdvancedCustomize", "toggleSwitch(", "summarizeWarnings", "summarizeRestrictions", "addressKindManual", "confirm-alerts", "ephemeral", "format-hint", "validateNumbers(root", "checkFields()", "launch-kbd", "watchActionBar(mobileBar, root)", "previewKey === configKey()", `link(t("管理后端"), "admin/backends", "chip-link")`, "{ back: [t(\"返回工作台\"), \"home\"] }", "launch-dirty-guard", "syncPreviewStale", "duration-pill", `t("清空输入")`, `t("清除文件")`},
-		},
-		{
-			name:      "assets/reports.js",
-			content:   reportsJS,
-			forbidden: []string{`class: "hero"`, `class: "ocean"`, "linearGradient", "名称、项目、后端或日期", "window.confirm", "styleState.page_size !== 50", "if (styleState.hide_columns.size > 0)", "savedReport.hide_columns?.length", `t("后端总量已用 / 上限")`, `"aria-label": t("删除记录")`},
-			required:  []string{"launchWorkbench(", "scrollIntoView", "taskSearchText", "当前无法加载资源用量：", "名称、项目或日期", "ephemeral-banner", "quick-launch", "guide-card", "report-customizer", "hide_columns", `Array.isArray(savedReport.hide_columns)`, `params.set("hide_columns", [...styleState.hide_columns].join(","))`, `params.set("lang", lang)`, "mask_ip", "sort_by", "/v1/preferences", "buildTextSummary", "/retest", "failed_only", "/v1/tasks/batch-delete", "effectiveDefaultID", "backend-offline-hint", "个执行后端离线", "getting-started", "Date.parse(p.started_at)", "progress-stats", "backend_runs", "quickMatch[matrixFilter]", "ghost ghost-danger", "scrollHints(", "quota-backend-card", `t("删除「{0}」", taskName(task))`, `{ back: [t("返回历史"), "history"] }`, "export function failureOwnerLabel(", "export function readableReason(", "obs-single-header", "obs-owner-badge", "proto-tag", "listDetailCell", "cell-drawer", "png-loading", "dark-canvas", "diff-summary", "visibilitychange", `t("导出 CSV")`, `t("保存后端额度")`},
-		},
-		{
-			name:      "assets/settings.js",
-			content:   settingsJS,
-			forbidden: []string{`"data-color": "violet"`, `"data-color": "cyan"`, "window.confirm"},
-			required:  []string{"copyText(", `"/link " + code`, "完成绑定后当前会话将失效，需重新登录。", "/v1/admin/settings", "/v1/auth/password", "admin-shell", "admin-nav", "admin-mobile-switcher", "admin-subtabs", "buildOverviewModule", "LEGACY_ADMIN_ROUTES", "commitTargets", "buildProbesTab", "/v1/admin/probes", "/v1/admin/probes/presets", "/v1/admin/probes/test", "/v1/admin/settings/report", "/v1/admin/settings/targets/test", "/v1/admin/scripts/", "settingsData.custom_probes = probes", "validateProbeRegex", "studio-tabs", "studio-url-row", "studio-tier-switcher", "openCreateAccountModal", "openResetPasswordModal", "openUserLimitsModal", "openGroupAllocationModal", "bind-steps", "toggleSwitch(", "danger-zone", "max_concurrency:", "account-section", "confirmMismatch(", "stopImmediatePropagation()", `role: "tabpanel"`, `"aria-controls": contentHost.id`, `"aria-labelledby"`, "ArrowRight", "confirmLeave(contentHost)", `new Event("tide-route-replaced")`, "openModal(", "tg-bound-card", "strength-bars", "默认时长为 15 秒"},
-		},
-		{
-			name:      "assets/setup.js",
-			content:   setupJS,
-			forbidden: []string{"window.confirm", "style:"},
-			required:  []string{"/v1/setup/complete", "preset-card", "retention-tile", "probe_preset_packs", "probe_preset_ids", `"aria-pressed"`, `"aria-describedby": "setup-error"`, "请输入 1–3650 之间的整数天数。"},
-		},
-		{
-			name:     "assets/i18n.js",
-			content:  i18nJS,
-			required: []string{`"仅复测失败节点"`, `"批量删除"`, `"按时长持续"`, `"编辑检测目标"`, `"已切换至：{0}"`, `"跨国流媒体"`, `"实例总览"`, `"执行节点"`, `"检测与测速"`, `"接入与集成"`, `"报告与隐私"`, `"成员与审计"`, `"保存为常用方案"`, `"带宽测速时长"`, `"测试与报告"`},
-		},
+	html := read("dist/index.html")
+	themeBoot := read("dist/assets/theme-boot.js")
+	markSVG := read("dist/assets/mark.svg")
+
+	for _, req := range []string{
+		`data-mini="{{.Mini}}"`,
+		`{{if .Mini}}<script src="https://telegram.org/js/telegram-web-app.js"></script>{{end}}`,
+		`/assets/theme-boot.js`,
+		`/assets/favicon.ico`,
+		`/assets/touch-icon.png`,
+		`<script type="module"`,
+		`rel="stylesheet"`,
 	} {
-		for _, bad := range tc.forbidden {
-			if strings.Contains(tc.content, bad) {
-				t.Errorf("%s still contains forbidden token %q", tc.name, bad)
-			}
-		}
-		for _, req := range tc.required {
-			if !strings.Contains(tc.content, req) {
-				t.Errorf("%s missing expected token %q", tc.name, req)
-			}
+		if !strings.Contains(html, req) {
+			t.Errorf("dist/index.html missing %q", req)
 		}
 	}
-	if got := strings.Count(wizardJS, `split(data.get("include"))`); got != 1 {
-		t.Errorf("assets/wizard.js should read include filter only in step 1 (got %d occurrences)", got)
+	for _, bad := range []string{"fonts.googleapis.com", "cdn.jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com"} {
+		if strings.Contains(html, bad) {
+			t.Errorf("dist/index.html references external CDN %q", bad)
+		}
+	}
+
+	for _, req := range []string{"tide-theme", "tide-lang", "__applyTelegramTheme", "#f8fafc", "#090d16"} {
+		if !strings.Contains(themeBoot, req) {
+			t.Errorf("dist/assets/theme-boot.js missing %q", req)
+		}
+	}
+	for _, req := range []string{"linearGradient", "#4f46e5", "#7c3aed", "#0891b2"} {
+		if !strings.Contains(markSVG, req) {
+			t.Errorf("dist/assets/mark.svg missing %q", req)
+		}
+	}
+
+	var allCSS, allJS strings.Builder
+	entries, err := fs.ReadDir(files, "dist/assets")
+	if err != nil {
+		t.Fatalf("readdir dist/assets: %v", err)
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if strings.HasSuffix(name, ".css") {
+			allCSS.WriteString(read("dist/assets/" + name))
+		} else if strings.HasSuffix(name, ".js") && name != "theme-boot.js" {
+			allJS.WriteString(read("dist/assets/" + name))
+		}
+	}
+
+	css := allCSS.String()
+	js := allJS.String()
+	if css == "" || js == "" {
+		t.Fatalf("missing compiled css (%d) or js (%d) assets in dist/assets", len(css), len(js))
+	}
+	for _, req := range []string{`data-theme=dark`, "#f8fafc", "#090d16", "#4f46e5", "#818cf8", "tabular-nums"} {
+		if !strings.Contains(css, req) {
+			t.Errorf("compiled CSS missing token %q", req)
+		}
+	}
+	for _, req := range []string{
+		"/v1/catalog",
+		"/v1/preferences",
+		"/v1/tasks/batch-delete",
+		"/v1/setup/complete",
+		"/v1/admin/agent-enrollments",
+		"/v1/admin/backends/koipy/parse",
+		"/v1/admin/backends/koipy",
+		"/v1/admin/probes/test",
+		"compose.yaml",
+	} {
+		if !strings.Contains(js, req) {
+			t.Errorf("compiled JS bundle missing expected feature/endpoint %q", req)
+		}
+	}
+	for _, bad := range []string{"fonts.googleapis.com", "cdn.jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com"} {
+		if strings.Contains(css, bad) || strings.Contains(js, bad) {
+			t.Errorf("compiled bundle references external CDN %q", bad)
+		}
 	}
 }
 
@@ -292,15 +290,15 @@ func TestBrandIconsUseIndigo(t *testing.T) {
 		}
 		return raw
 	}
-	touch := decode("touch-icon.png", read("assets/touch-icon.png"))
+	touch := decode("touch-icon.png", read("dist/assets/touch-icon.png"))
 	if touch.Bounds().Dx() != 180 {
 		t.Errorf("touch icon is %v, want 180x180", touch.Bounds())
 	}
 	indigo("touch-icon.png", touch.At(12, 12))
-	mark := decode("mark.png", read("assets/mark.png"))
+	mark := decode("mark.png", read("dist/assets/mark.png"))
 	indigo("mark.png", mark.At(32, 4))
 	// favicon.ico: every entry is a PNG of the same mark.
-	ico := read("assets/favicon.ico")
+	ico := read("dist/assets/favicon.ico")
 	if len(ico) < 6 || binary.LittleEndian.Uint16(ico[2:]) != 1 {
 		t.Fatal("favicon.ico is not an icon file")
 	}
@@ -456,26 +454,31 @@ func TestWebHandlerDirectLaunchProbesAndReportCustomization(t *testing.T) {
 		return r.StatusCode, r.Header, b
 	}
 
-	// Verify all embedded assets are served cleanly with CSP on root.
-	for _, asset := range []string{
-		"/",
-		"/assets/workspace.css",
-		"/assets/theme.js",
-		"/assets/i18n.js",
-		"/assets/ui.js",
-		"/assets/wizard.js",
-		"/assets/reports.js",
-		"/assets/settings.js",
-		"/assets/setup.js",
-		"/assets/app.js",
-	} {
-		code, hdr, b := do("GET", asset, nil, "")
+	// Verify root page, CSP, Mini App CSP, flags.png, and all referenced Vite assets.
+	code, hdr, rootHTML := do("GET", "/", nil, "")
+	if code != http.StatusOK || len(rootHTML) == 0 {
+		t.Fatalf("GET /: status=%d len=%d", code, len(rootHTML))
+	}
+	if csp := hdr.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self'") || strings.Contains(csp, "telegram.org") {
+		t.Fatalf("unexpected standalone CSP on /: %q", csp)
+	}
+	if hdr.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("missing nosniff header")
+	}
+	code, hdr, _ = do("GET", "/mini-app", nil, "")
+	if code != http.StatusOK || !strings.Contains(hdr.Get("Content-Security-Policy"), "https://telegram.org") {
+		t.Fatalf("unexpected Mini App CSP: status=%d csp=%q", code, hdr.Get("Content-Security-Policy"))
+	}
+	assetRe := regexp.MustCompile(`(?:src|href)="(/assets/[^"]+)"`)
+	for _, m := range assetRe.FindAllSubmatch(rootHTML, -1) {
+		asset := string(m[1])
+		code, _, b := do("GET", asset, nil, "")
 		if code != http.StatusOK || len(b) == 0 {
 			t.Fatalf("GET %s: status=%d len=%d", asset, code, len(b))
 		}
-		if asset == "/" && !strings.Contains(hdr.Get("Content-Security-Policy"), "script-src 'self'") {
-			t.Fatalf("unexpected CSP on /: %q", hdr.Get("Content-Security-Policy"))
-		}
+	}
+	if code, hdr, b := do("GET", "/assets/flags.png", nil, ""); code != http.StatusOK || hdr.Get("Content-Type") != "image/png" || len(b) == 0 {
+		t.Fatalf("GET /assets/flags.png: status=%d type=%q len=%d", code, hdr.Get("Content-Type"), len(b))
 	}
 
 	// Log in as bootstrapped admin to obtain session cookie + CSRF token.
@@ -694,12 +697,28 @@ func TestWebHandlerDirectLaunchProbesAndReportCustomization(t *testing.T) {
 	if code != http.StatusOK || !bytes.Contains(body, []byte(`"deleted":2`)) {
 		t.Fatalf("batch delete failed: %d %s", code, body)
 	}
+
+	// 8. Agent Docker Compose enrollment and Koipy YAML parse endpoint through web handler.
+	code, _, body = do("POST", "/v1/admin/agent-enrollments", map[string]any{
+		"name":      "compose-qa-agent",
+		"ttl_hours": 24,
+	}, me.CSRF)
+	if code != http.StatusCreated || !bytes.Contains(body, []byte(`"compose"`)) || !bytes.Contains(body, []byte(`SHIONE_AGENT_CODE`)) {
+		t.Fatalf("agent compose enrollment failed: %d %s", code, body)
+	}
+	code, _, body = do("POST", "/v1/admin/backends/koipy/parse", map[string]any{
+		"yaml": "id: qa-ms\ncomment: QA MiaoSpeed\naddress: 127.0.0.1:8765\npath: /ws\ntoken: secret-token\n",
+	}, me.CSRF)
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"qa-ms"`)) {
+		t.Fatalf("koipy yaml parse failed: %d %s", code, body)
+	}
 }
 
 func TestWebI18nDictionaryCompleteness(t *testing.T) {
-	i18nRaw, err := files.ReadFile("assets/i18n.js")
+	dictPath := filepath.Join("..", "..", "web", "src", "i18n", "dict.ts")
+	i18nRaw, err := os.ReadFile(dictPath)
 	if err != nil {
-		t.Fatalf("read assets/i18n.js: %v", err)
+		t.Fatalf("read %s: %v", dictPath, err)
 	}
 	entryRe := regexp.MustCompile(`(?m)^\s*"((?:\\.|[^"\\])*)"\s*:\s*\n?\s*"((?:\\.|[^"\\])*)"\s*,`)
 	placeholderRe := regexp.MustCompile(`\{\d+\}`)
@@ -727,22 +746,25 @@ func TestWebI18nDictionaryCompleteness(t *testing.T) {
 			t.Errorf("i18n placeholder mismatch for %q => %q", key, val)
 		}
 	}
-	if len(enMap) < 500 {
+	if len(enMap) < 1500 {
 		t.Fatalf("parsed unexpectedly few i18n entries: %d", len(enMap))
 	}
 
-	tCallRe := regexp.MustCompile(`\b(?:t|has)\(\s*"((?:\\.|[^"\\])*)"`)
-	for _, asset := range []string{
-		"assets/app.js",
-		"assets/ui.js",
-		"assets/wizard.js",
-		"assets/reports.js",
-		"assets/settings.js",
-		"assets/setup.js",
-	} {
-		raw, err := files.ReadFile(asset)
+	tCallRe := regexp.MustCompile(`\bt\(\s*"((?:\\.|[^"\\])*)"`)
+	srcRoot := filepath.Join("..", "..", "web", "src")
+	err = filepath.WalkDir(srcRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || filepath.Base(path) == "dict.ts" {
+			return nil
+		}
+		if !strings.HasSuffix(path, ".ts") && !strings.HasSuffix(path, ".tsx") {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
 		if err != nil {
-			t.Fatalf("read %s: %v", asset, err)
+			return err
 		}
 		for _, m := range tCallRe.FindAllStringSubmatch(string(raw), -1) {
 			key, err := strconv.Unquote(`"` + m[1] + `"`)
@@ -750,19 +772,12 @@ func TestWebI18nDictionaryCompleteness(t *testing.T) {
 				continue
 			}
 			if hanRe.MatchString(key) && enMap[key] == "" {
-				t.Errorf("%s uses untranslated key %q", asset, key)
+				t.Errorf("%s uses untranslated key %q", path, key)
 			}
 		}
-	}
-
-	htmlRaw, err := files.ReadFile("index.html")
+		return nil
+	})
 	if err != nil {
-		t.Fatalf("read index.html: %v", err)
-	}
-	htmlAttrRe := regexp.MustCompile(`data-i18n(?:-label)?="([^"]+)"`)
-	for _, m := range htmlAttrRe.FindAllStringSubmatch(string(htmlRaw), -1) {
-		if hanRe.MatchString(m[1]) && enMap[m[1]] == "" {
-			t.Errorf("index.html uses untranslated key %q", m[1])
-		}
+		t.Fatalf("walk %s: %v", srcRoot, err)
 	}
 }

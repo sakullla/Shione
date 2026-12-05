@@ -25,10 +25,10 @@ import (
 	"github.com/tideecho/tideecho/internal/regionflags"
 )
 
-//go:embed assets/* index.html
+//go:embed all:dist
 var files embed.FS
 
-var page = template.Must(template.ParseFS(files, "index.html"))
+var page = template.Must(template.ParseFS(files, "dist/index.html"))
 
 // NewHandler wraps the existing authenticated API and PNG handler. Only the Mini
 // App entry loads Telegram's bridge; standalone deployments have no CDN dependencies.
@@ -40,7 +40,7 @@ func NewHandler(ctrl *control.Controller, botToken string, api http.Handler) htt
 // Web-configured Telegram settings take effect for Mini App auth without restart.
 func NewHandlerWithTokenSource(ctrl *control.Controller, tokenSource func() string, api http.Handler) http.Handler {
 	mux := http.NewServeMux()
-	assets, err := fs.Sub(files, "assets")
+	assets, err := fs.Sub(files, "dist/assets")
 	if err != nil {
 		panic(err)
 	}

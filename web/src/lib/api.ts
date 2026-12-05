@@ -1,0 +1,279 @@
+import { getLocale, hasTranslation, t } from "@/i18n";
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  data?: Record<string, unknown>;
+
+  constructor(
+    message: string,
+    status: number,
+    data?: Record<string, unknown>
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = typeof data?.code === "string" ? data.code : undefined;
+    this.data = data;
+  }
+}
+
+let csrfToken = "";
+let hasActiveAccount = false;
+
+export function setApiSession(csrf: string, active: boolean): void {
+  csrfToken = csrf;
+  hasActiveAccount = active;
+}
+
+export function friendlyMessage(
+  rawMessage: string,
+  data?: Record<string, unknown>
+): string {
+  const message = String(rawMessage || "").trim();
+  const code = typeof data?.code === "string" ? data.code : "";
+  const details = (data?.details || {}) as Record<string, unknown>;
+
+  if (code === "quota_exceeded" && details) {
+    const resMap: Record<string, string> = {
+      tasks: t("月任务数"),
+      download: t("月下载流量"),
+      upload: t("月上传流量"),
+    };
+    const resLabel = resMap[String(details.resource || "")] || t("配额");
+    if (details.backend_name) {
+      return t(
+        "执行节点「{0}」的{1}额度不足，请调整测试范围或联系管理员。",
+        String(details.backend_name),
+        resLabel
+      );
+    }
+    return t("当前空间的{0}额度不足，请调整测试范围或联系管理员。", resLabel);
+  }
+
+  if (details && typeof details.max_concurrency === "number") {
+    if (details.backend_name) {
+      return t(
+        "并发数 {0} 超过执行节点「{1}」的上限 {2}。",
+        Number(details.requested || 0),
+        String(details.backend_name),
+        details.max_concurrency
+      );
+    }
+    return t(
+      "并发数 {0} 超过当前策略上限 {1}。",
+      Number(details.requested || 0),
+      details.max_concurrency
+    );
+  }
+
+  if (details && typeof details.max_seconds === "number") {
+    const reqSec = Number(
+      details.requested_seconds ?? details.requested ?? 0
+    );
+    const dir =
+      details.direction === "upload" ? t("上传测速") : t("下载测速");
+    return t(
+      "{0}时长 {1} 秒超过节点「{2}」的上限 {3} 秒。",
+      dir,
+      reqSec,
+      String(details.backend_name || ""),
+      details.max_seconds
+    );
+  }
+
+  if (details && typeof details.max_backends === "number") {
+    return t(
+      "单次测试最多同时选择 {0} 个执行节点。",
+      details.max_backends
+    );
+  }
+
+  if (/content_unparsable/i.test(message)) {
+    return t("无法识别此订阅或节点内容，请确认格式正确后重试。");
+  }
+  if (/no (?:valid|usable) nodes/i.test(message)) {
+    return t("未解析出可用节点，请检查输入内容或筛选条件。");
+  }
+  if (message === "account already bound to Telegram") {
+    return t("当前账号已绑定 Telegram，请先解绑后再操作。");
+  }
+  if (message === "telegram identity already bound to another account") {
+    return t("该 Telegram 身份已绑定到其他账号。");
+  }
+  if (message === "account roles conflict") {
+    return t("账号角色与该 Telegram 身份冲突，无法绑定。");
+  }
+  if (message === "binding challenge expired or belongs to another user") {
+    return t("绑定码已过期或不属于当前账号，请重新生成绑定码。");
+  }
+  if (message === "binding requires both confirmations") {
+    return t("请先在 Telegram 机器人中发送绑定码完成确认。");
+  }
+  if (message === "invalid Telegram user") {
+    return t("请输入有效的数字 Telegram ID。");
+  }
+  if (message === "no removable binding") {
+    return t("当前没有可解绑的 Telegram 绑定。");
+  }
+  if (message === "no failed nodes to retest") {
+    return t("本次任务没有可复测的失败节点。");
+  }
+  if (message === "task snapshot is not retained and cannot be retested") {
+    return t("该任务节点快照未留存（零存留或已清理），无法复测。");
+  }
+  if (message === "task node snapshots are not available for retest") {
+    return t("该任务缺少可复测的节点快照，请发起新测试。");
+  }
+  if (message === "only the initiator can reuse this private input") {
+    return t("只有原任务发起人才能复测此任务。");
+  }
+  if (message === "built-in scripts cannot be deleted; disable it instead") {
+    return t("内置脚本无法删除，如需停用请关闭启用开关。");
+  }
+  if (/retention days must be/i.test(message)) {
+    return t("留存天数需为 -1（永久）、0（零存留）或 1–3650 之间的整数。");
+  }
+  if (message === "current password is incorrect") {
+    return t("当前密码不正确，请核对后重试。");
+  }
+  if (message === "cannot demote the last instance administrator") {
+    return t("至少需要保留一位实例管理员。");
+  }
+  if (message === "active task cannot be deleted; cancel it first") {
+    return t("进行中的任务无法直接删除，请先取消任务。");
+  }
+  if (message === "instance is already initialized") {
+    return t("实例已完成初始化，请直接登录。");
+  }
+  if (message === "login name already in use") {
+    return t("该登录名已被使用，请更换。");
+  }
+  if (/password must be between/i.test(message)) {
+    return t("密码长度需至少 8 位。");
+  }
+  if (/invalid Sub-Store URL/i.test(message)) {
+    return t("Sub-Store 地址格式无效，需以 http:// 或 https:// 开头。");
+  }
+  if (/compat listen address is required/i.test(message)) {
+    return t("启用兼容入口时请填写监听地址（如 0.0.0.0:9443）。");
+  }
+  if (/compat token is required/i.test(message)) {
+    return t("启用兼容入口时请设置共享 Token。");
+  }
+  if (/koipy backend id is required/i.test(message)) {
+    return t("请填写 Koipy 节点 ID。");
+  }
+  if (/token is required for koipy slave/i.test(message)) {
+    return t("请填写 Koipy 节点连接 Token。");
+  }
+  if (/forward koipy slave requires an address/i.test(message)) {
+    return t("正向直连 Koipy 节点需要填写地址（host:port）。");
+  }
+  if (/configured via koipy_config and is read-only/i.test(message)) {
+    return t("该 Koipy 节点来自静态配置文件，为只读状态。");
+  }
+  if (/api_version must be between/i.test(message)) {
+    return t("API 版本需在 0 至 3 之间。");
+  }
+  if (/reverse path .* conflicts/i.test(message)) {
+    return t("反向回连路径与其他节点冲突，请更换路径或节点 ID。");
+  }
+  if (
+    /^(?:probe\[\d+\][^:]*:|id:|name:|url:|method:|headers:|timeout_seconds:|single_timeout_seconds:|script_timeout_seconds:|concurrency:|(?:restricted|full|partial)(?:\.[a-z_]+|_url_regex)?:|partial_label:|region_regex:|region_source:|match:|scale:|theme:|sort_by:|page_size:|title:|brand:|footer:|invalid (?:report defaults|report preferences|report query):)/i.test(
+      message
+    )
+  ) {
+    return message;
+  }
+  return "";
+}
+
+export async function api<T = unknown>(
+  path: string,
+  opts: {
+    method?: string;
+    body?: unknown;
+    signal?: AbortSignal;
+  } = {}
+): Promise<T> {
+  const method = opts.method || "GET";
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "Accept-Language": getLocale(),
+  };
+  if (opts.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+  if (method !== "GET" && csrfToken) {
+    headers["X-CSRF-Token"] = csrfToken;
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers,
+      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: opts.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    throw new ApiError(t("暂时无法连接工作台，请检查网络后重试。"), 0);
+  }
+
+  let data: Record<string, unknown> = {};
+  try {
+    data = (await res.json()) as Record<string, unknown>;
+  } catch {
+    // non-json response
+  }
+
+  if (!res.ok) {
+    const statusMsgs: Record<number, string> = {
+      401: "会话已失效，请重新登录。",
+      403: "当前账号没有此操作的权限。",
+      404: "此记录不存在或已不可访问。",
+      409: "内容已变更，请重新预览并确认。",
+    };
+    const rawMsg = typeof data.error === "string" ? data.error : "";
+    const friendly = friendlyMessage(rawMsg, data);
+    const hasUsefulCN =
+      /[\u3400-\u9fff]/.test(rawMsg) &&
+      !/(?:task|draft|acct|rule)_[0-9a-f]{8}/i.test(rawMsg);
+
+    let detail =
+      friendly ||
+      (statusMsgs[res.status] ? t(statusMsgs[res.status]) : "");
+    if (!friendly && hasUsefulCN && res.status < 500) {
+      detail = hasTranslation(rawMsg) ? t(rawMsg) : rawMsg;
+    } else if (!detail) {
+      detail =
+        res.status >= 500
+          ? t("工作台暂时没有响应，请稍后重试。")
+          : rawMsg || t("未能完成操作，请检查填写的内容后重试。");
+    }
+
+    if (
+      res.status === 401 &&
+      hasActiveAccount &&
+      path !== "/v1/auth/mini-app"
+    ) {
+      window.dispatchEvent(new Event("tide-expired"));
+    }
+    throw new ApiError(detail, res.status, data);
+  }
+
+  return data as T;
+}
+
+export const apiPost = <T = unknown>(path: string, body: unknown = {}) =>
+  api<T>(path, { method: "POST", body });
+
+export const apiPut = <T = unknown>(path: string, body: unknown) =>
+  api<T>(path, { method: "PUT", body });
+
+export const apiDel = <T = unknown>(path: string) =>
+  api<T>(path, { method: "DELETE" });

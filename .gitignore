@@ -2,6 +2,8 @@
 /tideecho
 /tideecho.exe
 /dist/
+/web/node_modules/
+/web/.vite/
 
 # Runtime data and SQLite files
 /data/

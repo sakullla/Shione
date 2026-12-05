@@ -1,26 +1,43 @@
-// Lists every Chinese source string passed to t() / data-i18n and reports the
-// ones missing an English entry in assets/i18n.js. Usage:
-//   node testdata/i18n-check.cjs          -> missing keys, exit 1 if any
-//   node testdata/i18n-check.cjs --all    -> every key
+// Lists every Chinese source string passed to t() in web/src and reports any
+// missing English entry in web/src/i18n/dict.ts. Usage:
+//   node internal/web/testdata/i18n-check.cjs          -> missing keys, exit 1 if any
+//   node internal/web/testdata/i18n-check.cjs --all    -> every key
 const fs = require("node:fs");
 const path = require("node:path");
-const dir = path.join(__dirname, "..");
+const srcRoot = path.join(__dirname, "..", "..", "..", "web", "src");
 const keys = new Set();
 const add = (s) => s && /[\u4e00-\u9fff]/.test(s) && keys.add(s);
-for (const f of ["app.js", "ui.js", "reports.js", "wizard.js", "settings.js", "setup.js"]) {
-  const src = fs.readFileSync(path.join(dir, "assets", f), "utf8");
-  for (const m of src.matchAll(/\bt\(\s*"((?:[^"\\]|\\.)*)"/g)) add(m[1]);
-  // Lookup tables whose values are translated at use (states, categories, audit actions).
-  for (const m of src.matchAll(/^\s+"?[\w.]+"?: "([^"]+)",?$/gm)) add(m[1]);
+
+function walk(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walk(full);
+    else if (/\.(ts|tsx)$/.test(entry.name) && entry.name !== "dict.ts") {
+      const src = fs.readFileSync(full, "utf8");
+      for (const m of src.matchAll(/\bt\(\s*"((?:[^"\\]|\\.)*)"/g)) {
+        try {
+          add(JSON.parse('"' + m[1] + '"'));
+        } catch {
+          add(m[1]);
+        }
+      }
+    }
+  }
 }
-const html = fs.readFileSync(path.join(dir, "index.html"), "utf8");
-for (const m of html.matchAll(/data-i18n(?:-label)?="([^"]+)"/g)) add(m[1]);
-const dict = fs.readFileSync(path.join(dir, "assets", "i18n.js"), "utf8");
+
+walk(srcRoot);
+const dict = fs.readFileSync(path.join(srcRoot, "i18n", "dict.ts"), "utf8");
 const known = new Set(
-  [...dict.matchAll(/^\s*"((?:[^"\\]|\\.)*)":/gm)].map((m) => m[1]),
+  [...dict.matchAll(/^\s*"((?:[^"\\]|\\.)*)":/gm)].map((m) => {
+    try {
+      return JSON.parse('"' + m[1] + '"');
+    } catch {
+      return m[1];
+    }
+  })
 );
 const all = process.argv.includes("--all");
 const missing = [...keys].filter((k) => all || !known.has(k));
-console.log(missing.join("\n"));
+if (missing.length) console.log(missing.join("\n"));
 console.error((all ? "keys: " : "missing: ") + missing.length + " / " + keys.size);
 if (!all && missing.length) process.exitCode = 1;

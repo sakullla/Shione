@@ -16,6 +16,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build Web frontend
+        run: |
+          npm --prefix web ci
+          npm --prefix web run typecheck
+          npm --prefix web run build
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -31,6 +41,15 @@ jobs:
         goarch: [amd64, arm64]
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build Web frontend
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -193,14 +212,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          cp ../compose.yaml ../deploy/config.docker.example.yaml .
+          cp ../compose.yaml ../compose.agent.yaml ../deploy/config.docker.example.yaml .
           # The reverse-agent installer defaults to this release; the control
           # service serves the same embedded script at /install/agent.sh.
           sed -e "s|@@SHIONE_DEFAULT_VERSION@@|$RELEASE_TAG|g" -e "s|@@SHIONE_DEFAULT_REPO@@|$GH_REPO|g" ../internal/agent/install/agent.sh > agent.sh
           if grep -q '@@SHIONE_' agent.sh; then echo "agent.sh placeholders not substituted" >&2; exit 1; fi
           sh -n agent.sh
           ls shione-agent-linux-amd64.tar.gz shione-agent-linux-arm64.tar.gz
-          sha256sum *.tar.gz *.zip compose.yaml config.docker.example.yaml agent.sh > SHA256SUMS
+          sha256sum *.tar.gz *.zip compose.yaml compose.agent.yaml config.docker.example.yaml agent.sh > SHA256SUMS
           flags=(--verify-tag --generate-notes)
           if [[ "$RELEASE_TAG" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$RELEASE_TAG" "${flags[@]}" *.tar.gz *.zip compose.yaml config.docker.example.yaml agent.sh SHA256SUMS
+          gh release create "$RELEASE_TAG" "${flags[@]}" *.tar.gz *.zip compose.yaml compose.agent.yaml config.docker.example.yaml agent.sh SHA256SUMS

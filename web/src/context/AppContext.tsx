@@ -1,0 +1,377 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+} from "react";
+import { getLang, setLang, t, type Lang } from "@/i18n";
+import { api, apiPost, ApiError, setApiSession } from "@/lib/api";
+import {
+  getTelegramBridge,
+  haptic,
+  isMiniApp,
+  paintThemeSurface,
+} from "@/lib/telegram";
+import type {
+  Account,
+  AuthMeResponse,
+  Group,
+  SetupStatus,
+  SystemInfo,
+} from "@/types/api";
+
+export type BootStage = "loading" | "setup" | "login" | "ready" | "mini-error";
+
+interface AppContextValue {
+  stage: BootStage;
+  setupInfo: SetupStatus | null;
+  loginHint: string;
+  miniError: string;
+  account: Account | null;
+  authSource: string;
+  groups: Group[];
+  activeGroup: string;
+  canManageGroup: boolean;
+  systemInfo: SystemInfo | null;
+  theme: "light" | "dark";
+  lang: Lang;
+  online: boolean;
+  setActiveGroup: (groupId: string) => Promise<void>;
+  toggleTheme: () => void;
+  toggleLang: () => void;
+  enterWorkspace: (startParam?: string, miniCsrf?: string) => Promise<void>;
+  logout: () => Promise<void>;
+  refreshSystem: () => Promise<void>;
+  refreshGroups: () => Promise<void>;
+  refreshAccount: () => Promise<void>;
+}
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+export function useApp(): AppContextValue {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error("useApp must be used within AppProvider");
+  return ctx;
+}
+
+export function AppProvider({ children }: { children: React.ReactNode }) {
+  const [stage, setStage] = useState<BootStage>("loading");
+  const [setupInfo, setSetupInfo] = useState<SetupStatus | null>(null);
+  const [loginHint, setLoginHint] = useState("");
+  const [miniError, setMiniError] = useState("");
+  const [account, setAccount] = useState<Account | null>(null);
+  const [authSource, setAuthSource] = useState("");
+  const [groups, setGroups] = useState<Group[]>([]);
+  const [activeGroup, setActiveGroupState] = useState<string>(() => {
+    const p = new URL(window.location.href).searchParams.get("group_id");
+    return p || "";
+  });
+  const [canManageGroup, setCanManageGroup] = useState(false);
+  const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
+  const [online, setOnline] = useState(() => navigator.onLine !== false);
+  const [theme, setThemeState] = useState<"light" | "dark">(() =>
+    document.documentElement.dataset.theme === "dark" ? "dark" : "light"
+  );
+  const [lang, setLangState] = useState<Lang>(() => getLang());
+
+  const checkGroupPermission = useCallback(async (groupId: string) => {
+    if (!groupId) {
+      setCanManageGroup(false);
+      return;
+    }
+    try {
+      await api(`/v1/groups/${encodeURIComponent(groupId)}/policy`);
+      setCanManageGroup(true);
+    } catch {
+      setCanManageGroup(false);
+    }
+  }, []);
+
+  const refreshSystem = useCallback(async () => {
+    try {
+      const info = await api<SystemInfo>("/v1/system/info");
+      setSystemInfo(info);
+    } catch {
+      setSystemInfo(null);
+    }
+  }, []);
+
+  const refreshGroups = useCallback(async () => {
+    try {
+      const list = (await api<Group[]>("/v1/groups")) || [];
+      setGroups(list);
+      const cur = new URL(window.location.href).searchParams.get("group_id") || "";
+      if (cur && list.some((g) => g.id === cur)) {
+        setActiveGroupState(cur);
+        await checkGroupPermission(cur);
+      } else {
+        setActiveGroupState("");
+        setCanManageGroup(false);
+      }
+    } catch {
+      setGroups([]);
+      setCanManageGroup(false);
+    }
+  }, [checkGroupPermission]);
+
+  const refreshAccount = useCallback(async () => {
+    const me = await api<AuthMeResponse>("/v1/auth/me");
+    setAccount(me.account);
+    setAuthSource(me.source || "");
+    setApiSession(me.csrf_token || "", true);
+  }, []);
+
+  const enterWorkspace = useCallback(
+    async (startParam = "", miniCsrf = "") => {
+      const me = await api<AuthMeResponse>("/v1/auth/me");
+      if (isMiniApp() && (me.source !== "telegram" || me.csrf_token !== miniCsrf)) {
+        throw new Error(t("Telegram 会话未建立，请从机器人重新打开。"));
+      }
+      setAccount(me.account);
+      setAuthSource(me.source || "");
+      setApiSession(me.csrf_token || "", true);
+      await Promise.all([refreshGroups(), refreshSystem()]);
+
+      if (startParam) {
+        if (startParam.startsWith("launch_")) {
+          const launch = await api<{ group_id?: string; draft_id?: string }>(
+            `/v1/telegram/launch/${encodeURIComponent(startParam.slice(7))}`
+          );
+          if (launch.group_id) {
+            setActiveGroupState(launch.group_id);
+            await checkGroupPermission(launch.group_id);
+          }
+          const target = launch.draft_id
+            ? `#draft/${encodeURIComponent(launch.draft_id)}`
+            : "#home";
+          window.history.replaceState(null, "", target);
+        } else if (startParam.startsWith("draft_")) {
+          window.history.replaceState(
+            null,
+            "",
+            `#draft/${encodeURIComponent(startParam)}`
+          );
+        } else if (startParam.startsWith("task_")) {
+          window.history.replaceState(
+            null,
+            "",
+            `#task/${encodeURIComponent(startParam)}`
+          );
+        }
+      }
+      setLoginHint("");
+      setStage("ready");
+    },
+    [checkGroupPermission, refreshGroups, refreshSystem]
+  );
+
+  const setActiveGroup = useCallback(
+    async (groupId: string) => {
+      const url = new URL(window.location.href);
+      if (groupId) url.searchParams.set("group_id", groupId);
+      else url.searchParams.delete("group_id");
+      url.searchParams.delete("report");
+      url.searchParams.delete("draft");
+      url.searchParams.delete("rule");
+      url.hash = "#home";
+      window.history.replaceState(null, "", url);
+      setActiveGroupState(groupId);
+      await checkGroupPermission(groupId);
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    },
+    [checkGroupPermission]
+  );
+
+  const logout = useCallback(async () => {
+    try {
+      await apiPost("/v1/auth/logout");
+    } catch {
+      // ignore 401
+    }
+    setApiSession("", false);
+    setAccount(null);
+    setGroups([]);
+    setActiveGroupState("");
+    setCanManageGroup(false);
+    setSystemInfo(null);
+    window.history.replaceState(null, "", window.location.pathname);
+    const tg = getTelegramBridge();
+    if (isMiniApp() && tg) {
+      setMiniError(t("已退出。请从机器人重新打开工作台。"));
+      setStage("mini-error");
+      tg.close?.();
+      return;
+    }
+    setStage("login");
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    haptic("light");
+    setThemeState((prev) => {
+      const next = prev === "dark" ? "light" : "dark";
+      try {
+        localStorage.setItem("tide-theme", next);
+      } catch {
+        // ignore
+      }
+      paintThemeSurface(next);
+      return next;
+    });
+  }, []);
+
+  const toggleLang = useCallback(() => {
+    haptic("light");
+    const next: Lang = lang === "en" ? "zh" : "en";
+    setLang(next);
+    setLangState(next);
+  }, [lang]);
+
+  useEffect(() => {
+    paintThemeSurface(theme);
+  }, [theme]);
+
+  useEffect(() => {
+    const onOnline = () => setOnline(true);
+    const onOffline = () => setOnline(false);
+    const onExpired = () => {
+      setApiSession("", false);
+      setAccount(null);
+      if (isMiniApp()) {
+        setMiniError(t("会话已失效，请从机器人重新进入。"));
+        setStage("mini-error");
+      } else {
+        setLoginHint(t("会话已失效，请重新登录。登录后将回到刚才的页面。"));
+        setStage("login");
+      }
+    };
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("tide-expired", onExpired);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("tide-expired", onExpired);
+    };
+  }, []);
+
+  useEffect(() => {
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!media) return;
+    const onChange = (e: MediaQueryListEvent) => {
+      try {
+        if (localStorage.getItem("tide-theme")) return;
+      } catch {
+        // ignore
+      }
+      if (!isMiniApp()) {
+        const next = e.matches ? "dark" : "light";
+        setThemeState(next);
+        paintThemeSurface(next);
+      }
+    };
+    media.addEventListener?.("change", onChange);
+    return () => media.removeEventListener?.("change", onChange);
+  }, []);
+
+  // Boot sequence
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      if (isMiniApp()) {
+        try {
+          const bridge = getTelegramBridge();
+          if (!bridge?.initData) {
+            throw new Error(t("请从 Telegram 机器人重新打开此入口。"));
+          }
+          const auth = await apiPost<{ csrf_token: string; start_param: string }>(
+            "/v1/auth/mini-app",
+            {
+              init_data: bridge.initData,
+              framed: window.top !== window.self,
+            }
+          );
+          if (window.location.hash.includes("tgWebApp")) {
+            window.history.replaceState(null, "", window.location.pathname);
+          }
+          bridge.ready?.();
+          bridge.expand?.();
+          bridge.disableVerticalSwipes?.();
+          bridge.onEvent?.("themeChanged", () => {
+            try {
+              if (localStorage.getItem("tide-theme")) return;
+            } catch {
+              // ignore
+            }
+            const next = bridge.colorScheme === "dark" ? "dark" : "light";
+            setThemeState(next);
+            paintThemeSurface(next);
+          });
+          if (!cancelled) {
+            await enterWorkspace(auth.start_param || "", auth.csrf_token);
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setMiniError(
+              err instanceof Error ? err.message : t("Telegram 会话未建立，请从机器人重新打开。")
+            );
+            setStage("mini-error");
+          }
+        }
+        return;
+      }
+
+      try {
+        await enterWorkspace();
+      } catch (err) {
+        if (cancelled) return;
+        if (err instanceof ApiError && err.status === 401) {
+          try {
+            const st = await api<SetupStatus>("/v1/setup/status");
+            if (!cancelled && st.needs_setup) {
+              setSetupInfo(st);
+              setStage("setup");
+              return;
+            }
+          } catch {
+            // fallback to login
+          }
+        }
+        setStage("login");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [enterWorkspace]);
+
+  return (
+    <AppContext.Provider
+      value={{
+        stage,
+        setupInfo,
+        loginHint,
+        miniError,
+        account,
+        authSource,
+        groups,
+        activeGroup,
+        canManageGroup,
+        systemInfo,
+        theme,
+        lang,
+        online,
+        setActiveGroup,
+        toggleTheme,
+        toggleLang,
+        enterWorkspace,
+        logout,
+        refreshSystem,
+        refreshGroups,
+        refreshAccount,
+      }}
+    >
+      {children}
+    </AppContext.Provider>
+  );
+}

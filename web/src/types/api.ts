@@ -1,0 +1,662 @@
+export interface Account {
+  id: string;
+  name: string;
+  role: "admin" | "user" | string;
+  authorized: boolean;
+  created_at: string;
+  username?: string;
+  telegram_id?: string;
+}
+
+export interface AuthMeResponse {
+  account: Account;
+  csrf_token?: string;
+  source?: string;
+}
+
+export interface SystemInfo {
+  retention_days: number;
+  has_targets: boolean;
+  telegram_enabled: boolean;
+  backends_online: number;
+  backends_total: number;
+}
+
+export interface Failure {
+  code?: string;
+  message?: string;
+  detail?: string;
+}
+
+export interface KernelVersion {
+  name?: string;
+  version?: string;
+}
+
+export interface BackendView {
+  id: string;
+  name: string;
+  kind: "local" | "remote" | "agent" | "miaospeed" | string;
+  state: "online" | "offline" | "degraded" | "unknown" | string;
+  kernel?: KernelVersion;
+  last_seen?: string;
+  failure?: Failure | null;
+  version?: string;
+  platform?: string;
+  targets_missing?: boolean;
+  hidden?: boolean;
+  agent_build?: string;
+  legacy_agent?: boolean;
+}
+
+export interface AgentCommands {
+  image: string;
+  compose: string;
+  docker: string;
+  shell: string;
+}
+
+export interface KoipyOptionConfigs {
+  STUNURL?: string;
+  DownloadURL?: string;
+  DownloadDuration?: number;
+  DownloadThreading?: number;
+  PingAverageOver?: number;
+  PingAddress?: string;
+  TaskRetry?: number;
+  DNSServers?: string[];
+  TaskTimeout?: number;
+  ApiVersion?: number;
+  UploadURL?: string;
+  UploadDuration?: number;
+  UploadThreading?: number;
+}
+
+export interface KoipySlaveView {
+  mode: "forward" | "reverse" | string;
+  source: "web" | "config" | string;
+  address?: string;
+  path?: string;
+  tls?: boolean;
+  skip_cert_verify?: boolean;
+  api_version: number;
+  option?: KoipyOptionConfigs;
+  has_token: boolean;
+  token_hint?: string;
+  has_build_token: boolean;
+  build_token_hint?: string;
+  reverse_path?: string;
+  reverse_url?: string;
+  connected?: boolean;
+}
+
+export interface KoipySlaveSpec {
+  id: string;
+  name: string;
+  mode: "forward" | "reverse";
+  address?: string;
+  path?: string;
+  token?: string;
+  clear_token?: boolean;
+  build_token?: string;
+  clear_build_token?: boolean;
+  tls?: boolean;
+  skip_cert_verify?: boolean;
+  api_version: number;
+  option?: KoipyOptionConfigs;
+  hidden?: boolean;
+  source?: string;
+  create_only?: boolean;
+}
+
+export interface SpeedLimits {
+  default_download_seconds: number;
+  default_upload_seconds: number;
+  max_download_seconds: number;
+  max_upload_seconds: number;
+}
+
+export interface SpeedEffective {
+  default_download_seconds: number;
+  default_upload_seconds: number;
+  max_download_seconds?: number;
+  max_upload_seconds?: number;
+}
+
+export interface SpeedSummary {
+  backends: Record<string, SpeedEffective>;
+  names: Record<string, string>;
+  combined: SpeedEffective;
+}
+
+export interface TargetSpec {
+  purpose: string;
+  url: string;
+  size_bytes?: number;
+  match?: string;
+  service?: string;
+  item_id?: string;
+  http_header?: string;
+}
+
+export interface TargetPreset {
+  id: string;
+  name: string;
+  description: string;
+  targets: TargetSpec[];
+}
+
+export interface AdminBackendDetail extends BackendView {
+  address?: string;
+  base_url?: string;
+  max_concurrent_nodes: number;
+  targets: TargetSpec[];
+  has_token?: boolean;
+  token_hint?: string;
+  has_build_token?: boolean;
+  build_token_hint?: string;
+  default_download_seconds: number;
+  default_upload_seconds: number;
+  max_download_seconds: number;
+  max_upload_seconds: number;
+  speed_configurable: boolean;
+  migration?: AgentCommands | null;
+  koipy?: KoipySlaveView | null;
+}
+
+export interface AgentEnrollment {
+  id: string;
+  name: string;
+  created_by: string;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface AgentEnrollmentIssued extends AgentEnrollment {
+  code: string;
+  version: string;
+  commands: AgentCommands;
+}
+
+export interface TestItem {
+  id: string;
+  label: string;
+  description?: string;
+  category?: string;
+  kind?: string;
+  unit?: string;
+  enabled: boolean;
+  reason?: string;
+}
+
+export interface QuickPreset {
+  id: string;
+  name: string;
+  description: string;
+  items: string[];
+  sort_by?: string;
+}
+
+export interface NodeFilter {
+  include?: string[];
+  exclude?: string[];
+  include_regex?: string;
+  exclude_regex?: string;
+  protocols?: string[];
+}
+
+export interface PayloadBytes {
+  download_bytes: number;
+  upload_bytes: number;
+}
+
+export interface TaskParams {
+  download_seconds?: number;
+  upload_seconds?: number;
+  single_timeout_seconds?: number;
+  script_timeout_seconds?: number;
+  concurrency?: number;
+  sort_by?: string;
+}
+
+export interface ReportPreferences {
+  scale?: number;
+  theme?: string;
+  title?: string;
+  brand?: string;
+  footer?: string;
+  hide_columns?: string[];
+  sort_by?: string;
+  mask_ip?: boolean;
+  page_size?: number;
+}
+
+export interface UserPreferences {
+  default_rule_id?: string;
+  last_backends?: string[];
+  last_items?: string[];
+  last_filter?: NodeFilter;
+  last_params?: TaskParams;
+  report_prefs?: ReportPreferences;
+  updated_at?: string;
+}
+
+export interface Rule {
+  id: string;
+  number?: number;
+  owner_id: string;
+  group_id?: string;
+  name: string;
+  description?: string;
+  is_default?: boolean;
+  sort_by?: string;
+  filter: NodeFilter;
+  items?: string[];
+  backends: string[];
+  params: TaskParams;
+  per_node_limit?: PayloadBytes | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GroupLimits {
+  tasks: number;
+  upload_bytes: number;
+  download_bytes: number;
+}
+
+export interface BackendQuotaView {
+  id: string;
+  name: string;
+  scope_limits: GroupLimits;
+  scope_used: GroupLimits;
+  scope_reserved: GroupLimits;
+  scope_remaining: GroupLimits;
+  total_limits?: GroupLimits | null;
+  total_used?: GroupLimits | null;
+  total_reserved?: GroupLimits | null;
+  total_remaining?: GroupLimits | null;
+  remaining: GroupLimits;
+}
+
+export interface UsageView {
+  period: string;
+  limits: GroupLimits;
+  used: GroupLimits;
+  reserved: GroupLimits;
+  remaining: GroupLimits;
+  pending_reconciliation: number;
+  legacy_unknown: boolean;
+  member_names?: Record<string, string>;
+  members?: Record<string, GroupLimits>;
+  backends?: BackendQuotaView[];
+  editable: boolean;
+}
+
+export interface CatalogView {
+  group_id?: string;
+  backends: BackendView[];
+  default_backends: string[];
+  items: TestItem[];
+  backend_items: Record<string, Record<string, string>>;
+  backend_speed?: Record<string, SpeedEffective>;
+  speed: SpeedSummary;
+  max_concurrency: Record<string, number>;
+  default_params: TaskParams;
+  quick_presets: QuickPreset[];
+  rules: Rule[];
+  preferences: UserPreferences;
+  report_defaults: ReportPreferences;
+  usage: UsageView;
+  retention_days: number;
+  max_backends: number;
+}
+
+export interface NodeInfo {
+  instance_id: string;
+  name: string;
+  protocol: string;
+  source?: {
+    kind?: string;
+    reference?: string;
+  };
+}
+
+export interface InvalidEntry {
+  index?: number;
+  name?: string;
+  code?: string;
+  message: string;
+}
+
+export interface PreviewResponse {
+  draft_id: string;
+  draft_number?: number;
+  revision: number;
+  group_id?: string;
+  estimate: GroupLimits;
+  usage: UsageView;
+  filter: NodeFilter;
+  params: TaskParams;
+  selected_backends: string[];
+  per_node_limit?: PayloadBytes | null;
+  restrictions?: string[];
+  input: { kind: string; value?: string; file_name?: string };
+  recognized: number;
+  valid: number;
+  filtered: number;
+  nodes: NodeInfo[];
+  candidates: NodeInfo[];
+  selection: { offered: TestItem[]; selected: string[] };
+  unavailable?: string[];
+  backends?: BackendView[];
+  backend_items: Record<string, Record<string, string>>;
+  backend_speed?: Record<string, SpeedEffective>;
+  failures?: Failure[];
+  invalid?: InvalidEntry[];
+  warnings?: string[];
+  duplicate_names?: string[];
+}
+
+export interface BackendProgress {
+  total: number;
+  done: number;
+  failed: number;
+  skipped: number;
+  nodes_done: number;
+  nodes_total: number;
+}
+
+export interface TaskProgress {
+  started_at?: string | null;
+  nodes_done?: number;
+  nodes_total?: number;
+  total: number;
+  done: number;
+  failed: number;
+  skipped: number;
+}
+
+export interface TaskStatus {
+  task_id: string;
+  title?: string;
+  report_number?: number;
+  backends?: string[];
+  backend_names?: Record<string, string>;
+  item_labels?: string[];
+  source_kind?: string;
+  source_label?: string;
+  group_id?: string;
+  actor_id: string;
+  created_at: string;
+  updated_at: string;
+  state: "pending" | "running" | "partial" | "completed" | "failed" | "canceling" | "canceled" | string;
+  progress: TaskProgress;
+  backend_progress?: Record<string, BackendProgress>;
+  failure?: Failure | null;
+  ephemeral?: boolean;
+  expires_at?: string | null;
+}
+
+export interface NetworkInfo {
+  ip?: string;
+  family?: string;
+  country?: string;
+  region?: string;
+  region_en?: string;
+  flag?: string;
+  asn?: number;
+  organization?: string;
+  label?: string;
+}
+
+export interface Measurement {
+  task_id: string;
+  node_id: string;
+  backend_id: string;
+  item_id: string;
+  kind: string;
+  unit: string;
+  direction?: string;
+  status: string;
+  failure_owner?: string;
+  has_value: boolean;
+  value: number;
+  has_text?: boolean;
+  text?: string;
+  message?: string;
+  reason?: string;
+  reason_en?: string;
+  network_note?: string;
+  network_note_en?: string;
+  service_region?: string;
+  site_region?: string;
+  partial_label?: string;
+  evidence?: string;
+  payload_bytes?: number;
+  entrances?: NetworkInfo[];
+  network?: NetworkInfo | null;
+  stats?: {
+    count: number;
+    min: number;
+    max: number;
+    mean: number;
+    peak: number;
+    loss_percent: number;
+  } | null;
+  tested_at?: string;
+}
+
+export interface BackendRun {
+  backend_id: string;
+  state: string;
+  attempt: number;
+  failure?: Failure | null;
+  updated_at: string;
+  notices?: string[];
+}
+
+export interface TaskResult {
+  task_id: string;
+  title?: string;
+  state: string;
+  actor_id: string;
+  created_at: string;
+  started_at?: string | null;
+  group_id?: string;
+  ephemeral?: boolean;
+  expires_at?: string | null;
+  sort_by?: string;
+  node_order: string[];
+  node_names: Record<string, string>;
+  node_protocols?: Record<string, string>;
+  node_entrances?: Record<string, NetworkInfo[]>;
+  node_entrance_notes?: Record<string, string>;
+  node_entrance_notes_en?: Record<string, string>;
+  backends: string[];
+  backend_names?: Record<string, string>;
+  selected_items: string[];
+  selection?: { offered: TestItem[]; selected: string[] };
+  measurements: Measurement[];
+  backend_runs?: BackendRun[];
+  failure?: Failure | null;
+}
+
+export interface ProbeMatch {
+  status_codes?: number[];
+  body_regex?: string;
+  header_regex?: string;
+  url_regex?: string;
+}
+
+export interface CustomProbe {
+  id: string;
+  name: string;
+  description?: string;
+  enabled: boolean;
+  order?: number;
+  url: string;
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  follow_redirects?: boolean;
+  timeout_seconds?: number;
+  restricted?: ProbeMatch;
+  full?: ProbeMatch;
+  partial?: ProbeMatch;
+  restricted_url_regex?: string;
+  full_url_regex?: string;
+  partial_url_regex?: string;
+  partial_label?: string;
+  region_regex?: string;
+  region_source?: string;
+}
+
+export interface ProbePresetPack {
+  id: string;
+  name: string;
+  region?: string;
+  description?: string;
+  probes: CustomProbe[];
+}
+
+export interface RetentionStatus {
+  days: number;
+  stored_tasks: number;
+  ephemeral_tasks: number;
+  oldest_task_at?: string | null;
+  last_cleanup_at?: string | null;
+  last_purged_count: number;
+}
+
+export interface SubStoreSettings {
+  base_url: string;
+  target: string;
+  subscription_name: string;
+  convert_content: boolean;
+  timeout_seconds: number;
+}
+
+export interface TelegramSettings {
+  token?: string;
+  clear_token?: boolean;
+  has_token?: boolean;
+  token_hint?: string;
+  username: string;
+  mini_app_name: string;
+  base_url: string;
+  file_base_url: string;
+  page_size: number;
+  upload_kib_per_second: number;
+  disable_auto_report: boolean;
+}
+
+export interface CompatSettings {
+  enabled: boolean;
+  listen: string;
+  path: string;
+  token?: string;
+  clear_token?: boolean;
+  has_token?: boolean;
+  token_hint?: string;
+  build_token?: string;
+  clear_build_token?: boolean;
+  has_build_token?: boolean;
+  build_token_hint?: string;
+  upload_enabled: boolean;
+  backend_id: string;
+  version: string;
+}
+
+export interface RuntimeStatus {
+  telegram_running: boolean;
+  telegram_error?: string;
+  compat_running: boolean;
+  compat_url?: string;
+  compat_error?: string;
+}
+
+export interface GeoSourceStatus {
+  kind: string;
+  source?: string;
+  updated_at?: string;
+  error?: string;
+}
+
+export interface SystemSettingsView {
+  retention: RetentionStatus;
+  targets: TargetSpec[];
+  target_presets: TargetPreset[];
+  custom_probes: CustomProbe[];
+  probe_preset_packs: ProbePresetPack[];
+  report_defaults: ReportPreferences;
+  substore: SubStoreSettings;
+  telegram: TelegramSettings;
+  compat: CompatSettings;
+  runtime: RuntimeStatus;
+  speed: SpeedLimits;
+  task: { max_backends: number };
+  geo?: GeoSourceStatus[];
+}
+
+export interface SetupStatus {
+  needs_setup: boolean;
+  retention_days?: number;
+  has_targets?: boolean;
+  target_presets?: TargetPreset[];
+  probe_preset_packs?: ProbePresetPack[];
+}
+
+export interface GroupAllocation {
+  id: string;
+  name: string;
+  enabled: boolean;
+  backends: string[];
+  limits: GroupLimits;
+  max_concurrency?: number;
+}
+
+export interface GroupPolicy {
+  enabled: boolean;
+  backends: string[];
+  limits: GroupLimits;
+  max_concurrency?: number;
+  listed_only: boolean;
+  telegram_users?: string[];
+  private_details: boolean;
+}
+
+export interface Group extends GroupAllocation {
+  policy: GroupPolicy;
+}
+
+export interface AuditEntry {
+  at: string;
+  actor: string;
+  actor_name?: string;
+  group_id?: string;
+  action: string;
+  subject: string;
+}
+
+export interface ScriptDetail {
+  id: string;
+  name: string;
+  version: string;
+  description?: string;
+  kind?: string;
+  item_id: string;
+  enabled: boolean;
+  code?: string;
+  timeout_seconds?: number;
+  builtin?: boolean;
+}
+
+export interface LinkChallenge {
+  code?: string;
+  telegram_id: string;
+  proved: boolean;
+  expires_at: string;
+  personal_tasks: number;
+  personal_rules: number;
+}

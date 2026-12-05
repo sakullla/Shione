@@ -1,0 +1,1234 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  Copy,
+  Download,
+  FileSpreadsheet,
+  Image as ImageIcon,
+  Layers,
+  Loader2,
+  Maximize2,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  Shield,
+  StopCircle,
+  Table as TableIcon,
+  X,
+} from "lucide-react";
+import { getLang, t } from "@/i18n";
+import { useApp } from "@/context/AppContext";
+import { useToast } from "@/context/ToastContext";
+import { api, apiPost, apiPut } from "@/lib/api";
+import {
+  buildCSV,
+  buildTextSummary,
+  copyText,
+  downloadTextFile,
+  failureOwnerLabel,
+  formatDateTime,
+  formatElapsed,
+  formatMetricCell,
+  isTerminalState,
+  readableReason,
+  statusLabel,
+  statusTone,
+} from "@/lib/format";
+import { navigateTo } from "@/lib/router";
+import {
+  AlertBanner,
+  Badge,
+  Card,
+  PageHeader,
+  Skeleton,
+  Toggle,
+} from "@/components/ui";
+import type {
+  Measurement,
+  NetworkInfo,
+  ReportPreferences,
+  TaskResult,
+  TaskStatus,
+  UserPreferences,
+} from "@/types/api";
+
+const HIDEABLE_COLUMNS = [
+  { id: "protocol", label: "协议" },
+  { id: "entrance", label: "入口" },
+  { id: "exit", label: "出口" },
+];
+
+export function TaskDetailPage({ taskKey }: { taskKey: string }) {
+  const { theme } = useApp();
+  const { toast, confirm } = useToast();
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [taskId, setTaskId] = useState("");
+  const [reportNumber, setReportNumber] = useState<number>(0);
+  const [status, setStatus] = useState<TaskStatus | null>(null);
+  const [result, setResult] = useState<TaskResult | null>(null);
+  const [canceling, setCanceling] = useState(false);
+  const [retesting, setRetesting] = useState(false);
+
+  // Report view state
+  const [viewMode, setViewMode] = useState<"table" | "png">("table");
+  const [search, setSearch] = useState("");
+  const [rowFilter, setRowFilter] = useState<"all" | "healthy" | "issues">("all");
+  const [sortCol, setSortCol] = useState<string>("original");
+  const [activeBackendTab, setActiveBackendTab] = useState<string>("");
+  const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
+
+  // PNG customizer state
+  const [pngTheme, setPngTheme] = useState<string>(theme);
+  const [pngScale, setPngScale] = useState<number>(2);
+  const [pngSortBy, setPngSortBy] = useState<string>("");
+  const [pngMaskIP, setPngMaskIP] = useState<boolean>(false);
+  const [pngTitle, setPngTitle] = useState<string>("");
+  const [pngBrand, setPngBrand] = useState<string>("");
+  const [pngFooter, setPngFooter] = useState<string>("");
+  const [pngHideCols, setPngHideCols] = useState<string[]>([]);
+  const [pngLoading, setPngLoading] = useState(false);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [savingPrefs, setSavingPrefs] = useState(false);
+  const [userPrefs, setUserPrefs] = useState<UserPreferences | null>(null);
+
+  const loadInitial = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const resolved = await api<{ number: number; resource: TaskStatus }>(
+        `/v1/workspace/task/${encodeURIComponent(taskKey)}`
+      );
+      const st = resolved.resource;
+      setTaskId(st.task_id);
+      setReportNumber(resolved.number || st.report_number || 0);
+      setStatus(st);
+
+      // Load saved user report preferences
+      try {
+        const prefs = await api<UserPreferences>("/v1/preferences");
+        setUserPrefs(prefs);
+        const rp = prefs.report_prefs || {};
+        if (rp.theme) setPngTheme(rp.theme);
+        if (rp.scale) setPngScale(rp.scale);
+        if (rp.sort_by) setPngSortBy(rp.sort_by);
+        if (typeof rp.mask_ip === "boolean") setPngMaskIP(rp.mask_ip);
+        if (rp.title) setPngTitle(rp.title);
+        if (rp.brand) setPngBrand(rp.brand);
+        if (rp.footer) setPngFooter(rp.footer);
+        if (Array.isArray(rp.hide_columns)) setPngHideCols(rp.hide_columns);
+      } catch {
+        // ignore preference load errors
+      }
+
+      if (isTerminalState(st.state)) {
+        const res = await api<TaskResult>(
+          `/v1/tasks/${encodeURIComponent(st.task_id)}/result`
+        );
+        setResult(res);
+        if (res.backends?.length) setActiveBackendTab(res.backends[0]);
+      } else {
+        setResult(null);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("无法加载任务详情。"));
+    } finally {
+      setLoading(false);
+    }
+  }, [taskKey]);
+
+  useEffect(() => {
+    loadInitial();
+  }, [loadInitial]);
+
+  // Live polling when task is active (pauses when tab hidden)
+  useEffect(() => {
+    if (!taskId || !status || isTerminalState(status.state)) return;
+    let timer = 0;
+    let stopped = false;
+
+    const poll = async () => {
+      if (stopped || document.hidden) return;
+      try {
+        const fresh = await api<TaskStatus>(
+          `/v1/tasks/${encodeURIComponent(taskId)}`
+        );
+        if (stopped) return;
+        setStatus(fresh);
+        if (isTerminalState(fresh.state)) {
+          const res = await api<TaskResult>(
+            `/v1/tasks/${encodeURIComponent(taskId)}/result`
+          );
+          if (!stopped) {
+            setResult(res);
+            if (res.backends?.length) setActiveBackendTab(res.backends[0]);
+          }
+          return;
+        }
+      } catch {
+        // retry on next tick
+      }
+      if (!stopped) {
+        timer = window.setTimeout(poll, 1500);
+      }
+    };
+
+    timer = window.setTimeout(poll, 1500);
+    const onVis = () => {
+      if (!document.hidden && !stopped) {
+        window.clearTimeout(timer);
+        poll();
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [taskId, status]);
+
+  async function cancelTask() {
+    if (!taskId) return;
+    const ok = await confirm({
+      title: t("中止测试任务"),
+      message: t("将停止尚未完成的检测节点，已完成的部分结果仍可查看。"),
+      confirmText: t("确认中止"),
+      danger: true,
+    });
+    if (!ok) return;
+    setCanceling(true);
+    try {
+      const updated = await apiPost<TaskStatus>(
+        `/v1/tasks/${encodeURIComponent(taskId)}/cancel`
+      );
+      setStatus(updated);
+      toast(t("已发送取消请求。"), "info");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : t("取消失败"), "error");
+    } finally {
+      setCanceling(false);
+    }
+  }
+
+  async function retest(failedOnly: boolean) {
+    if (!taskId) return;
+    setRetesting(true);
+    try {
+      const created = await apiPost<{ task_id: string }>(
+        `/v1/tasks/${encodeURIComponent(taskId)}/retest`,
+        { failed_only: failedOnly }
+      );
+      toast(
+        failedOnly ? t("已发起失败节点复测。") : t("已重新发起测试。"),
+        "ok"
+      );
+      navigateTo(`task/${encodeURIComponent(created.task_id)}`);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : t("复测失败"), "error");
+    } finally {
+      setRetesting(false);
+    }
+  }
+
+  // Measurements index for table & KPIs
+  const itemMeta = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const it of result?.selection?.offered || []) {
+      map.set(it.id, it.label || it.id);
+    }
+    return map;
+  }, [result]);
+
+  const activeBackend = useMemo(() => {
+    if (!result?.backends?.length) return "";
+    if (activeBackendTab && result.backends.includes(activeBackendTab))
+      return activeBackendTab;
+    return result.backends[0];
+  }, [result, activeBackendTab]);
+
+  const rows = useMemo(() => {
+    if (!result) return [];
+    const byNode = new Map<string, Map<string, Measurement>>();
+    for (const m of result.measurements || []) {
+      if (activeBackend && m.backend_id !== activeBackend) continue;
+      if (!byNode.has(m.node_id)) byNode.set(m.node_id, new Map());
+      byNode.get(m.node_id)!.set(m.item_id, m);
+    }
+    return (result.node_order || []).map((nid, idx) => {
+      const mMap = byNode.get(nid) || new Map<string, Measurement>();
+      const list = Array.from(mMap.values());
+      const hasFailure = list.some((m) =>
+        ["failed", "timeout"].includes(m.status)
+      );
+      const allOk =
+        list.length > 0 &&
+        list.every((m) => ["success", "partial", "skipped", "unsupported"].includes(m.status));
+      let minLatency = Infinity;
+      let maxDownload = 0;
+      let unlockCount = 0;
+      for (const m of list) {
+        if (m.has_value && m.unit === "ms" && m.status === "success") {
+          minLatency = Math.min(minLatency, m.value);
+        }
+        if (
+          m.has_value &&
+          (m.kind === "download" || m.item_id.includes("download")) &&
+          m.status === "success"
+        ) {
+          const mbps = m.unit === "B/s" ? (m.value * 8) / 1_000_000 : m.value;
+          maxDownload = Math.max(maxDownload, mbps);
+        }
+        if (
+          m.kind === "service" &&
+          (m.status === "success" || m.status === "partial")
+        ) {
+          unlockCount++;
+        }
+      }
+      return {
+        idx,
+        nodeId: nid,
+        name: result.node_names?.[nid] || nid,
+        protocol: result.node_protocols?.[nid] || "",
+        entrances: result.node_entrances?.[nid] || [],
+        measurements: mMap,
+        healthy: allOk && !hasFailure,
+        hasFailure,
+        minLatency,
+        maxDownload,
+        unlockCount,
+      };
+    });
+  }, [result, activeBackend]);
+
+  const kpis = useMemo(() => {
+    const total = rows.length;
+    const healthy = rows.filter((r) => r.healthy).length;
+    const issues = total - healthy;
+    const rate = total > 0 ? Math.round((healthy / total) * 100) : 0;
+    const latencies = rows
+      .map((r) => r.minLatency)
+      .filter((v) => Number.isFinite(v));
+    const fastestMs = latencies.length ? Math.round(Math.min(...latencies)) : null;
+    const peakMbps = Math.max(0, ...rows.map((r) => r.maxDownload));
+    return { total, healthy, issues, rate, fastestMs, peakMbps };
+  }, [rows]);
+
+  // Grouped topology overview (by entry network -> exits)
+  const topologyGroups = useMemo(() => {
+    if (!result) return [];
+    const groups = new Map<
+      string,
+      {
+        entryLabel: string;
+        nodes: { name: string; exitLabel: string }[];
+      }
+    >();
+    for (const r of rows) {
+      const entry = r.entrances[0];
+      const exitMeas = Array.from(r.measurements.values()).find(
+        (m) => m.network && (m.item_id.includes("exit") || m.kind === "topology")
+      );
+      if (!entry && !exitMeas?.network) continue;
+      const entryText = entry
+        ? `${entry.flag || ""} ${
+            getLang() === "en" ? entry.region_en || entry.region || entry.country || "" : entry.region || entry.country || ""
+          } ${entry.asn ? `AS${entry.asn}` : ""} ${entry.organization || ""}`.trim()
+        : t("直连 / 未解析入口");
+      const ex: NetworkInfo | null | undefined = exitMeas?.network;
+      const exitText = ex
+        ? `${ex.flag || ""} ${
+            getLang() === "en" ? ex.region_en || ex.region || ex.country || "" : ex.region || ex.country || ""
+          } ${ex.asn ? `AS${ex.asn}` : ""} ${ex.organization || ""}`.trim()
+        : "—";
+      if (!groups.has(entryText)) {
+        groups.set(entryText, { entryLabel: entryText, nodes: [] });
+      }
+      groups.get(entryText)!.nodes.push({ name: r.name, exitLabel: exitText });
+    }
+    return Array.from(groups.values());
+  }, [result, rows]);
+
+  const displayedRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    let list = rows.filter((r) => {
+      if (rowFilter === "healthy" && !r.healthy) return false;
+      if (rowFilter === "issues" && r.healthy) return false;
+      if (!q) return true;
+      return (
+        r.name.toLowerCase().includes(q) ||
+        r.protocol.toLowerCase().includes(q)
+      );
+    });
+    if (sortCol === "latency") {
+      list = [...list].sort((a, b) => a.minLatency - b.minLatency);
+    } else if (sortCol === "download") {
+      list = [...list].sort((a, b) => b.maxDownload - a.maxDownload);
+    } else if (sortCol === "unlocks") {
+      list = [...list].sort((a, b) => b.unlockCount - a.unlockCount);
+    } else if (sortCol === "name") {
+      list = [...list].sort((a, b) => a.name.localeCompare(b.name));
+    }
+    return list;
+  }, [rows, search, rowFilter, sortCol]);
+
+  const pngUrl = useMemo(() => {
+    if (!taskId) return "";
+    const base = reportNumber
+      ? `/v1/reports/${reportNumber}/image.png`
+      : `/v1/tasks/${encodeURIComponent(taskId)}/report.png`;
+    const params = new URLSearchParams();
+    params.set("theme", pngTheme);
+    params.set("scale", String(pngScale));
+    params.set("lang", getLang());
+    params.set("mask_ip", String(pngMaskIP));
+    params.set("hide_columns", pngHideCols.join(","));
+    if (pngSortBy) params.set("sort_by", pngSortBy);
+    if (pngTitle.trim()) params.set("title", pngTitle.trim());
+    if (pngBrand.trim()) params.set("brand", pngBrand.trim());
+    if (pngFooter.trim()) params.set("footer", pngFooter.trim());
+    return `${base}?${params.toString()}`;
+  }, [
+    taskId,
+    reportNumber,
+    pngTheme,
+    pngScale,
+    pngMaskIP,
+    pngHideCols,
+    pngSortBy,
+    pngTitle,
+    pngBrand,
+    pngFooter,
+  ]);
+
+  async function saveReportPrefs() {
+    setSavingPrefs(true);
+    try {
+      const rp: ReportPreferences = {
+        scale: pngScale,
+        theme: pngTheme,
+        title: pngTitle.trim(),
+        brand: pngBrand.trim(),
+        footer: pngFooter.trim(),
+        sort_by: pngSortBy,
+        mask_ip: pngMaskIP,
+        hide_columns: pngHideCols,
+      };
+      const saved = await apiPut<UserPreferences>("/v1/preferences", {
+        ...(userPrefs || {}),
+        report_prefs: rp,
+      });
+      setUserPrefs(saved);
+      toast(t("已保存为个人默认报告外观。"), "ok");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : t("保存偏好失败"), "error");
+    } finally {
+      setSavingPrefs(false);
+    }
+  }
+
+  if (loading) return <Skeleton kind="report" />;
+  if (error || !status) {
+    return (
+      <AlertBanner
+        tone="bad"
+        title={error || t("此记录不存在或已不可访问。")}
+        actions={
+          <a
+            href="#history"
+            className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
+          >
+            {t("返回历史")}
+          </a>
+        }
+      />
+    );
+  }
+
+  const titleText =
+    status.title ||
+    status.source_label ||
+    (reportNumber ? `${t("检测报告")} #${reportNumber}` : t("检测报告"));
+
+  // Active / In-Progress View
+  if (!isTerminalState(status.state)) {
+    const total = status.progress?.total || 0;
+    const completed =
+      (status.progress?.done || 0) +
+      (status.progress?.failed || 0) +
+      (status.progress?.skipped || 0);
+    const pct = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0;
+
+    return (
+      <div className="mx-auto max-w-3xl space-y-5">
+        <PageHeader
+          backHref="#history"
+          backLabel={t("返回历史")}
+          title={t("任务进度")}
+          subtitle={`${titleText} · ${formatDateTime(status.created_at)}`}
+          actions={
+            <button
+              type="button"
+              disabled={canceling || status.state === "canceling"}
+              onClick={cancelTask}
+              className="btn-danger inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+            >
+              {canceling ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <StopCircle className="h-3.5 w-3.5" />
+              )}
+              {status.state === "canceling" ? t("取消中…") : t("中止测试")}
+            </button>
+          }
+        />
+
+        <Card>
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--brand-soft)] text-[var(--brand-ink)]">
+                <Activity className="h-6 w-6 animate-pulse" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-2xl font-bold tabular-nums">{pct}%</span>
+                  <Badge tone={statusTone(status.state)}>
+                    {statusLabel(status.state)}
+                  </Badge>
+                </div>
+                <div className="mt-0.5 text-xs text-[var(--muted)] tabular-nums">
+                  {t("节点完成")} {status.progress?.nodes_done || 0} /{" "}
+                  {status.progress?.nodes_total || 0} · {t("检测项")}{" "}
+                  {completed} / {total} · {t("已耗时")}{" "}
+                  {formatElapsed(status.progress?.started_at || status.created_at)}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-4 h-2.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-[var(--brand)] to-[var(--brand-2)] transition-all duration-300"
+              style={{ width: `${Math.max(4, pct)}%` }}
+            />
+          </div>
+
+          {status.backend_progress &&
+            Object.keys(status.backend_progress).length > 0 && (
+              <div className="mt-5 space-y-2.5 border-t border-[var(--line)] pt-4">
+                <div className="text-xs font-semibold text-[var(--ink-2)]">
+                  {t("执行节点进度")}
+                </div>
+                {Object.entries(status.backend_progress).map(([bid, bp]) => {
+                  const bDone = bp.done + bp.failed + bp.skipped;
+                  const bPct =
+                    bp.total > 0
+                      ? Math.min(100, Math.round((bDone / bp.total) * 100))
+                      : 0;
+                  return (
+                    <div
+                      key={bid}
+                      className="rounded-xl bg-[var(--surface-2)]/70 p-3"
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-medium text-[var(--ink)]">
+                          {status.backend_names?.[bid] || bid}
+                        </span>
+                        <span className="text-[var(--muted)] tabular-nums">
+                          {bp.nodes_done}/{bp.nodes_total} {t("节点")} · {bPct}%
+                        </span>
+                      </div>
+                      <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[var(--surface-3)]">
+                        <div
+                          className="h-full rounded-full bg-[var(--brand)] transition-all"
+                          style={{ width: `${bPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+        </Card>
+      </div>
+    );
+  }
+
+  // Completed / Terminal Report Detail View
+  const drawerRow = drawerNodeId
+    ? rows.find((r) => r.nodeId === drawerNodeId) || null
+    : null;
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        backHref="#history"
+        backLabel={t("返回历史")}
+        title={
+          <span className="inline-flex flex-wrap items-center gap-2">
+            <span>{titleText}</span>
+            <Badge tone={statusTone(status.state)}>
+              {statusLabel(status.state)}
+            </Badge>
+          </span>
+        }
+        subtitle={`${formatDateTime(status.created_at)} · ${
+          (result?.backends || status.backends || [])
+            .map((id) => result?.backend_names?.[id] || status.backend_names?.[id] || id)
+            .join(", ")
+        }`}
+        actions={
+          <>
+            {!status.ephemeral && (
+              <>
+                <button
+                  type="button"
+                  disabled={retesting}
+                  onClick={() => retest(false)}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  {t("重新测试")}
+                </button>
+                {kpis.issues > 0 && (
+                  <button
+                    type="button"
+                    disabled={retesting}
+                    onClick={() => retest(true)}
+                    className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    {t("仅复测失败节点")}
+                  </button>
+                )}
+              </>
+            )}
+            {result && (
+              <>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await copyText(
+                      buildTextSummary(result, reportNumber)
+                    );
+                    toast(
+                      ok ? t("已复制文字摘要。") : t("复制失败"),
+                      ok ? "ok" : "error"
+                    );
+                  }}
+                  className="btn-ghost inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  {t("复制摘要")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    downloadTextFile(
+                      `shione-report-${reportNumber || taskId}.csv`,
+                      buildCSV(result),
+                      "text/csv;charset=utf-8"
+                    );
+                  }}
+                  className="btn-ghost inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  {t("导出 CSV")}
+                </button>
+              </>
+            )}
+            <a
+              href={pngUrl}
+              download={`shione-report-${reportNumber || taskId}.png`}
+              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {t("下载 PNG")}
+            </a>
+          </>
+        }
+      />
+
+      {status.ephemeral && (
+        <AlertBanner tone="warn" title={t("零存留临时报告")}>
+          {t("此报告未写入数据库，仅在内存中临时保留。建议及时下载 PNG 或导出 CSV。")}
+        </AlertBanner>
+      )}
+
+      {/* Hero KPI Strip matching R7 PNG report aesthetics */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="card-surface rounded-2xl p-4">
+          <div className="text-xs text-[var(--muted)]">{t("可用率")}</div>
+          <div className="mt-1 flex items-baseline gap-2">
+            <span className="text-2xl font-bold tabular-nums text-[var(--ink)]">
+              {kpis.rate}%
+            </span>
+            <span className="text-xs text-[var(--muted)] tabular-nums">
+              {kpis.healthy}/{kpis.total}
+            </span>
+          </div>
+        </div>
+        <div className="card-surface rounded-2xl p-4">
+          <div className="text-xs text-[var(--muted)]">{t("正常 / 异常节点")}</div>
+          <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+            <span className="text-2xl font-bold text-[var(--ok)]">
+              {kpis.healthy}
+            </span>
+            <span className="text-sm text-[var(--muted)]">/</span>
+            <span className="text-2xl font-bold text-[var(--bad)]">
+              {kpis.issues}
+            </span>
+          </div>
+        </div>
+        <div className="card-surface rounded-2xl p-4">
+          <div className="text-xs text-[var(--muted)]">{t("最低延迟")}</div>
+          <div className="mt-1 text-2xl font-bold tabular-nums text-[var(--ink)]">
+            {kpis.fastestMs !== null ? `${kpis.fastestMs} ms` : "—"}
+          </div>
+        </div>
+        <div className="card-surface rounded-2xl p-4">
+          <div className="text-xs text-[var(--muted)]">{t("峰值下载")}</div>
+          <div className="mt-1 text-2xl font-bold tabular-nums text-[var(--ink)]">
+            {kpis.peakMbps > 0 ? `${kpis.peakMbps.toFixed(1)} Mbps` : "—"}
+          </div>
+        </div>
+      </div>
+
+      {/* View Switcher: Node Details Table vs PNG Report Preview & Customizer */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex rounded-xl border border-[var(--line)] bg-[var(--surface)] p-1">
+          <button
+            type="button"
+            onClick={() => setViewMode("table")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors ${
+              viewMode === "table"
+                ? "bg-[var(--brand)] text-[var(--brand-on)]"
+                : "text-[var(--muted)] hover:text-[var(--ink)]"
+            }`}
+          >
+            <TableIcon className="h-3.5 w-3.5" />
+            {t("节点明细")}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setViewMode("png");
+              setPngLoading(true);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors ${
+              viewMode === "png"
+                ? "bg-[var(--brand)] text-[var(--brand-on)]"
+                : "text-[var(--muted)] hover:text-[var(--ink)]"
+            }`}
+          >
+            <ImageIcon className="h-3.5 w-3.5" />
+            {t("PNG 长图预览与导出")}
+          </button>
+        </div>
+
+        {/* Multi-backend switcher when task ran on >1 backend */}
+        {viewMode === "table" && (result?.backends?.length || 0) > 1 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {result!.backends.map((bid) => (
+              <button
+                key={bid}
+                type="button"
+                onClick={() => setActiveBackendTab(bid)}
+                className={`rounded-lg border px-2.5 py-1 text-xs font-medium ${
+                  activeBackend === bid
+                    ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                    : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)]"
+                }`}
+              >
+                {result!.backend_names?.[bid] || bid}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Mode 1: Interactive Node Details Table + Topology Groups */}
+      {viewMode === "table" && result && (
+        <div className="space-y-5">
+          <Card noPadding>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] px-4 py-3">
+              <div className="relative min-w-[180px] flex-1 sm:max-w-xs">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted)]" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={t("搜索节点名或协议…")}
+                  className="field-input py-1.5 pl-8 text-xs"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1 rounded-lg bg-[var(--surface-2)] p-0.5 text-xs">
+                  {(
+                    [
+                      ["all", t("全部")],
+                      ["healthy", t("仅正常")],
+                      ["issues", t("仅异常")],
+                    ] as const
+                  ).map(([id, lbl]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setRowFilter(id)}
+                      className={`rounded-md px-2.5 py-1 font-medium ${
+                        rowFilter === id
+                          ? "bg-[var(--surface)] text-[var(--ink)] shadow-xs"
+                          : "text-[var(--muted)]"
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+
+                <select
+                  aria-label={t("排序方式")}
+                  value={sortCol}
+                  onChange={(e) => setSortCol(e.target.value)}
+                  className="field-input w-auto py-1.5 text-xs"
+                >
+                  <option value="original">{t("原始顺序")}</option>
+                  <option value="latency">{t("延迟最低")}</option>
+                  <option value="download">{t("下载最快")}</option>
+                  <option value="unlocks">{t("解锁最多")}</option>
+                  <option value="name">{t("名称排序")}</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--line)] bg-[var(--surface-2)]/60 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+                    <th className="sticky left-0 z-10 bg-[var(--surface)] px-4 py-2.5">
+                      {t("节点")}
+                    </th>
+                    <th className="px-3 py-2.5">{t("协议")}</th>
+                    {(result.selected_items || []).map((itemId) => (
+                      <th key={itemId} className="whitespace-nowrap px-3 py-2.5">
+                        {itemMeta.get(itemId) || itemId}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--line)]">
+                  {displayedRows.map((row) => (
+                    <tr
+                      key={row.nodeId}
+                      onClick={() => setDrawerNodeId(row.nodeId)}
+                      className="cursor-pointer transition-colors hover:bg-[var(--surface-2)]/60"
+                    >
+                      <td className="sticky left-0 z-10 max-w-[220px] truncate bg-[var(--surface)] px-4 py-2.5 font-medium text-[var(--ink)]">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                              row.healthy ? "bg-[var(--ok)]" : "bg-[var(--bad)]"
+                            }`}
+                          />
+                          <span className="truncate">{row.name}</span>
+                        </span>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 uppercase text-[var(--muted)]">
+                        {row.protocol || "—"}
+                      </td>
+                      {(result.selected_items || []).map((itemId) => {
+                        const cell = formatMetricCell(
+                          row.measurements.get(itemId)
+                        );
+                        const colorClass =
+                          cell.tone === "ok"
+                            ? "text-[var(--ok)] font-medium"
+                            : cell.tone === "warn"
+                              ? "text-[var(--warn)] font-medium"
+                              : cell.tone === "bad"
+                                ? "text-[var(--bad)] font-medium"
+                                : cell.tone === "info"
+                                  ? "text-[var(--info)] font-medium"
+                                  : "text-[var(--muted)]";
+                        return (
+                          <td
+                            key={itemId}
+                            className={`whitespace-nowrap px-3 py-2.5 tabular-nums ${colorClass}`}
+                            title={cell.sub || ""}
+                          >
+                            {cell.text}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+
+          {/* Grouped Topology Summary */}
+          {topologyGroups.length > 0 && (
+            <Card
+              title={
+                <span className="inline-flex items-center gap-2">
+                  <Layers className="h-4 w-4 text-[var(--brand)]" />
+                  {t("节点拓扑分析")}
+                </span>
+              }
+              subtitle={t("按入口网络分组展示对应出口与归属节点。")}
+            >
+              <div className="space-y-3">
+                {topologyGroups.map((g, i) => (
+                  <div
+                    key={i}
+                    className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-3.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-2">
+                      <span className="text-xs font-semibold text-[var(--ink)]">
+                        #{i + 1} · {g.entryLabel}
+                      </span>
+                      <Badge tone="neutral">
+                        {g.nodes.length} {t("节点")}
+                      </Badge>
+                    </div>
+                    <div className="mt-2.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                      {g.nodes.map((n, j) => (
+                        <div
+                          key={j}
+                          className="flex items-center justify-between gap-2 rounded-lg bg-[var(--surface)] px-2.5 py-1.5 text-xs"
+                        >
+                          <span className="truncate font-medium text-[var(--ink)]">
+                            {n.name}
+                          </span>
+                          <span className="shrink-0 text-[var(--muted)]">
+                            {n.exitLabel}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {/* Mode 2: PNG Long-Image Preview & Customizer */}
+      {viewMode === "png" && (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[300px_1fr]">
+          <Card
+            title={t("外观自定义")}
+            subtitle={t("调整实时生效，可保存为个人默认偏好。")}
+          >
+            <div className="space-y-3.5 text-xs">
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="space-y-1 font-medium text-[var(--ink-2)]">
+                  <span>{t("主题")}</span>
+                  <select
+                    value={pngTheme}
+                    onChange={(e) => {
+                      setPngTheme(e.target.value);
+                      setPngLoading(true);
+                    }}
+                    className="field-input py-1.5 text-xs"
+                  >
+                    <option value="light">{t("浅色")}</option>
+                    <option value="dark">{t("深色")}</option>
+                  </select>
+                </label>
+                <label className="space-y-1 font-medium text-[var(--ink-2)]">
+                  <span>{t("清晰度")}</span>
+                  <select
+                    value={pngScale}
+                    onChange={(e) => {
+                      setPngScale(Number(e.target.value));
+                      setPngLoading(true);
+                    }}
+                    className="field-input py-1.5 text-xs"
+                  >
+                    <option value={2}>2x HiDPI</option>
+                    <option value={1}>1x {t("标准")}</option>
+                  </select>
+                </label>
+              </div>
+
+              <label className="block space-y-1 font-medium text-[var(--ink-2)]">
+                <span>{t("节点排序")}</span>
+                <select
+                  value={pngSortBy}
+                  onChange={(e) => {
+                    setPngSortBy(e.target.value);
+                    setPngLoading(true);
+                  }}
+                  className="field-input py-1.5 text-xs"
+                >
+                  <option value="">{t("跟随任务默认")}</option>
+                  <option value="original">{t("原始顺序")}</option>
+                  <option value="latency_asc">{t("延迟从低到高")}</option>
+                  <option value="download_desc">{t("下载速度从高到低")}</option>
+                  <option value="upload_desc">{t("上传速度从高到低")}</option>
+                  <option value="unlocks_desc">{t("解锁数量从多到少")}</option>
+                  <option value="name">{t("节点名称")}</option>
+                </select>
+              </label>
+
+              <label className="block space-y-1 font-medium text-[var(--ink-2)]">
+                <span>{t("自定义标题")}</span>
+                <input
+                  type="text"
+                  value={pngTitle}
+                  onChange={(e) => setPngTitle(e.target.value)}
+                  placeholder={t("留空使用默认")}
+                  className="field-input py-1.5 text-xs"
+                />
+              </label>
+
+              <label className="block space-y-1 font-medium text-[var(--ink-2)]">
+                <span>{t("品牌标识")}</span>
+                <input
+                  type="text"
+                  value={pngBrand}
+                  onChange={(e) => setPngBrand(e.target.value)}
+                  placeholder="Shione"
+                  className="field-input py-1.5 text-xs"
+                />
+              </label>
+
+              <label className="block space-y-1 font-medium text-[var(--ink-2)]">
+                <span>{t("自定义页脚")}</span>
+                <input
+                  type="text"
+                  value={pngFooter}
+                  onChange={(e) => setPngFooter(e.target.value)}
+                  placeholder={t("可选页脚说明")}
+                  className="field-input py-1.5 text-xs"
+                />
+              </label>
+
+              <div>
+                <span className="mb-1.5 block font-medium text-[var(--ink-2)]">
+                  {t("隐藏列")}
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {HIDEABLE_COLUMNS.map((col) => {
+                    const active = pngHideCols.includes(col.id);
+                    return (
+                      <button
+                        key={col.id}
+                        type="button"
+                        onClick={() => {
+                          setPngHideCols((prev) =>
+                            prev.includes(col.id)
+                              ? prev.filter((x) => x !== col.id)
+                              : [...prev, col.id]
+                          );
+                          setPngLoading(true);
+                        }}
+                        className={`rounded-lg border px-2.5 py-1 text-xs font-medium ${
+                          active
+                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                            : "border-[var(--line-strong)] text-[var(--muted)]"
+                        }`}
+                      >
+                        {t(col.label)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="pt-1">
+                <Toggle
+                  checked={pngMaskIP}
+                  onChange={(v) => {
+                    setPngMaskIP(v);
+                    setPngLoading(true);
+                  }}
+                  label={t("隐藏 / 脱敏 IP 地址")}
+                />
+              </div>
+
+              <button
+                type="button"
+                disabled={savingPrefs}
+                onClick={saveReportPrefs}
+                className="btn-secondary mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
+              >
+                {savingPrefs ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" />
+                )}
+                {t("保存为我的默认外观")}
+              </button>
+            </div>
+          </Card>
+
+          <Card
+            title={t("PNG 报告预览")}
+            actions={
+              <button
+                type="button"
+                onClick={() => setLightboxOpen(true)}
+                className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+                {t("全屏查看")}
+              </button>
+            }
+          >
+            <div className="relative flex min-h-[260px] items-center justify-center overflow-auto rounded-xl bg-[var(--surface-2)] p-3">
+              {pngLoading && (
+                <div className="absolute inset-0 z-10 flex items-center justify-center bg-[var(--surface-2)]/80 backdrop-blur-[1px]">
+                  <Loader2 className="h-6 w-6 animate-spin text-[var(--brand)]" />
+                </div>
+              )}
+              <img
+                src={pngUrl}
+                alt={titleText}
+                onLoad={() => setPngLoading(false)}
+                onError={() => setPngLoading(false)}
+                className="max-w-full cursor-zoom-in rounded-lg shadow-[var(--shadow-sm)]"
+                onClick={() => setLightboxOpen(true)}
+              />
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* Slide-over Single-Node Diagnostic Drawer */}
+      {drawerRow && (
+        <div
+          className="fixed inset-0 z-[75] flex justify-end bg-black/45 backdrop-blur-[1px]"
+          onClick={() => setDrawerNodeId(null)}
+        >
+          <div
+            role="dialog"
+            aria-label={drawerRow.name}
+            className="flex h-full w-full max-w-md flex-col border-l border-[var(--line)] bg-[var(--surface)] shadow-[var(--shadow-lg)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--line)] px-5 py-4">
+              <div className="min-w-0">
+                <h3 className="truncate text-base font-semibold text-[var(--ink)]">
+                  {drawerRow.name}
+                </h3>
+                <div className="mt-1 flex items-center gap-2 text-xs text-[var(--muted)]">
+                  {drawerRow.protocol && (
+                    <Badge tone="neutral">{drawerRow.protocol.toUpperCase()}</Badge>
+                  )}
+                  <Badge tone={drawerRow.healthy ? "ok" : "bad"}>
+                    {drawerRow.healthy ? t("正常") : t("存在异常")}
+                  </Badge>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label={t("关闭窗口")}
+                onClick={() => setDrawerNodeId(null)}
+                className="rounded-lg p-1.5 text-[var(--muted)] hover:bg-[var(--surface-2)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-3 overflow-y-auto p-5">
+              {drawerRow.entrances.length > 0 && (
+                <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-3">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+                    {t("入口归属")}
+                  </div>
+                  {drawerRow.entrances.map((ent, idx) => (
+                    <div key={idx} className="mt-1 text-xs text-[var(--ink)]">
+                      {ent.flag} {ent.region || ent.country} {ent.ip}{" "}
+                      {ent.asn ? `· AS${ent.asn}` : ""} {ent.organization}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {(result?.selected_items || []).map((itemId) => {
+                const m = drawerRow.measurements.get(itemId);
+                const cell = formatMetricCell(m);
+                const reason = readableReason(m);
+                const owner = failureOwnerLabel(m?.failure_owner);
+                return (
+                  <div
+                    key={itemId}
+                    className="rounded-xl border border-[var(--line)] p-3.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[var(--ink)]">
+                        {itemMeta.get(itemId) || itemId}
+                      </span>
+                      <Badge tone={cell.tone}>{cell.text}</Badge>
+                    </div>
+                    {owner && (
+                      <div className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--warn)]">
+                        <AlertTriangle className="h-3 w-3" />
+                        {owner}
+                      </div>
+                    )}
+                    {reason && (
+                      <p className="mt-1 text-xs leading-relaxed text-[var(--ink-2)]">
+                        {reason}
+                      </p>
+                    )}
+                    {m?.network && (
+                      <div className="mt-1.5 text-xs text-[var(--muted)]">
+                        {m.network.flag} {m.network.region || m.network.country}{" "}
+                        {m.network.ip} {m.network.asn ? `· AS${m.network.asn}` : ""}{" "}
+                        {m.network.organization}
+                      </div>
+                    )}
+                    {m?.message && m.message !== reason && (
+                      <details className="mt-2">
+                        <summary className="cursor-pointer text-[11px] text-[var(--muted)]">
+                          {t("原始技术详情")}
+                        </summary>
+                        <pre className="mt-1 overflow-x-auto rounded-lg bg-[var(--surface-2)] p-2 font-mono text-[11px] text-[var(--ink-2)]">
+                          {m.message}
+                        </pre>
+                      </details>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen Lightbox */}
+      {lightboxOpen && (
+        <div
+          className="fixed inset-0 z-[85] flex items-center justify-center bg-black/85 p-4"
+          onClick={() => setLightboxOpen(false)}
+        >
+          <button
+            type="button"
+            aria-label={t("关闭窗口")}
+            onClick={() => setLightboxOpen(false)}
+            className="fixed right-4 top-4 rounded-full bg-white/15 p-2 text-white hover:bg-white/25"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <img
+            src={pngUrl}
+            alt={titleText}
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[92vh] max-w-[95vw] rounded-lg object-contain"
+          />
+        </div>
+      )}
+    </div>
+  );
+}
