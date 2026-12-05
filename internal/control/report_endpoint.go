@@ -56,6 +56,10 @@ func (s *Server) reportPNG(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	opts.Lang = parseReportQueryLang(r)
+	if opts.Now.IsZero() {
+		opts.Now = s.ctrl.now()
+	}
 	index := 1
 	if raw := strings.TrimSpace(r.URL.Query().Get("page")); raw != "" {
 		if parsed, parseErr := strconv.Atoi(raw); parseErr == nil && parsed > 0 {
@@ -136,4 +140,11 @@ func parseReportQueryPrefs(r *http.Request) (model.ReportPreferences, error) {
 		return model.ReportPreferences{}, requestError(CodeInvalid, "%s", err.Error())
 	}
 	return prefs.Normalized(), nil
+}
+
+func parseReportQueryLang(r *http.Request) string {
+	if raw := strings.TrimSpace(r.URL.Query().Get("lang")); raw != "" {
+		return model.NormalizeReportLang(raw)
+	}
+	return model.ReportLangZH
 }

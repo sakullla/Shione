@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -644,6 +646,120 @@ func (c *Controller) SaveTargets(ctx context.Context, actor string, specs []Targ
 		}
 	}
 	return clean, nil
+}
+
+// TargetTestResult reports the outcome of a bounded single-target connectivity check.
+type TargetTestResult struct {
+	OK         bool   `json:"ok"`
+	StatusCode int    `json:"status_code,omitempty"`
+	LatencyMS  int64  `json:"latency_ms"`
+	Error      string `json:"error,omitempty"`
+}
+
+// TestTarget runs a safe, read-only connectivity probe against a single TargetSpec
+// with a bounded 5-second timeout without modifying stored settings.
+func (c *Controller) TestTarget(ctx context.Context, actor string, spec TargetSpec) (TargetTestResult, error) {
+	if _, err := c.requireAdmin(actor); err != nil {
+		return TargetTestResult{}, err
+	}
+	spec.Purpose = strings.TrimSpace(spec.Purpose)
+	spec.URL = strings.TrimSpace(spec.URL)
+	if spec.URL == "" {
+		return TargetTestResult{}, requestError(CodeInvalid, "target URL is required")
+	}
+	if spec.Purpose != "" {
+		if _, err := toEngineTargets([]TargetSpec{spec}); err != nil {
+			return TargetTestResult{}, err
+		}
+	} else if strings.ContainsAny(spec.HTTPHeader, "\r\n") {
+		return TargetTestResult{}, requestError(CodeInvalid, "target header contains newline")
+	}
+
+	purpose := strings.ToLower(spec.Purpose)
+	u, err := url.Parse(spec.URL)
+	if err != nil {
+		return TargetTestResult{}, requestError(CodeInvalid, "invalid target URL")
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	// Non-HTTP targets (ssh / udp_echo) use bounded direct socket dial checks.
+	if purpose == "ssh" || u.Scheme == "ssh" || u.Scheme == "tcp" {
+		addr := u.Host
+		if addr == "" {
+			addr = spec.URL
+		}
+		if _, _, splitErr := net.SplitHostPort(addr); splitErr != nil {
+			addr = net.JoinHostPort(addr, "22")
+		}
+		start := time.Now()
+		conn, dialErr := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(probeCtx, "tcp", addr)
+		elapsed := time.Since(start).Milliseconds()
+		if dialErr != nil {
+			return TargetTestResult{OK: false, LatencyMS: elapsed, Error: importer.Redact(dialErr.Error())}, nil
+		}
+		_ = conn.Close()
+		return TargetTestResult{OK: true, LatencyMS: elapsed}, nil
+	}
+	if purpose == "udp_echo" || u.Scheme == "udp" {
+		addr := u.Host
+		if addr == "" {
+			addr = spec.URL
+		}
+		start := time.Now()
+		conn, dialErr := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(probeCtx, "udp", addr)
+		elapsed := time.Since(start).Milliseconds()
+		if dialErr != nil {
+			return TargetTestResult{OK: false, LatencyMS: elapsed, Error: importer.Redact(dialErr.Error())}, nil
+		}
+		_ = conn.Close()
+		return TargetTestResult{OK: true, LatencyMS: elapsed}, nil
+	}
+
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return TargetTestResult{}, requestError(CodeInvalid, "target URL must be http:// or https://")
+	}
+
+	method := http.MethodGet
+	var body io.Reader
+	if purpose == "upload" {
+		method = http.MethodPost
+		body = http.NoBody
+	}
+	req, err := http.NewRequestWithContext(probeCtx, method, spec.URL, body)
+	if err != nil {
+		return TargetTestResult{}, requestError(CodeInvalid, "invalid target URL")
+	}
+	for _, line := range strings.Split(spec.HTTPHeader, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if name, val, ok := strings.Cut(line, ":"); ok {
+			name = strings.TrimSpace(name)
+			if name != "" {
+				req.Header.Set(name, strings.TrimSpace(val))
+			}
+		}
+	}
+	if purpose == "download" && req.Header.Get("Range") == "" {
+		req.Header.Set("Range", "bytes=0-1023")
+	}
+
+	start := time.Now()
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	elapsed := time.Since(start).Milliseconds()
+	if err != nil {
+		return TargetTestResult{OK: false, LatencyMS: elapsed, Error: importer.Redact(err.Error())}, nil
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	return TargetTestResult{
+		OK:         resp.StatusCode < 500,
+		StatusCode: resp.StatusCode,
+		LatencyMS:  elapsed,
+	}, nil
 }
 
 // SaveSubStore validates, persists, and hot-applies Sub-Store conversion settings.

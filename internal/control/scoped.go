@@ -200,6 +200,20 @@ func (s *Server) taskRoutes(mux *http.ServeMux) {
 		n, err := s.ctrl.ClearTasks(r.Context(), a, r.URL.Query().Get("group_id"))
 		return map[string]int{"deleted": n}, err
 	})
+	mux.HandleFunc("POST /v1/tasks/batch-delete", func(w http.ResponseWriter, r *http.Request) {
+		a, ok := s.identityActor(w, r)
+		if !ok {
+			return
+		}
+		var req struct {
+			TaskIDs []string `json:"task_ids"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		res, err := s.ctrl.BatchDeleteTasks(r.Context(), a, req.TaskIDs)
+		identityResponse(w, res, err)
+	})
 	handle("DELETE /v1/rules/{id}", func(r *http.Request, a string) (any, error) {
 		return map[string]bool{"deleted": true}, s.ctrl.DeleteRule(r.Context(), a, r.PathValue("id"))
 	})

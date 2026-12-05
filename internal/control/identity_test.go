@@ -159,6 +159,12 @@ func TestBindingProofConflictHistoryAndUnlink(t *testing.T) {
 		t.Fatalf("failed transfer changed history: %v", err)
 	}
 	c.SetIdentityHistoryTransfer(nil)
+	// Start a concurrent challenge for another web account targeting the same TG ID
+	// before web finishes binding, to verify stale challenges are also invalidated.
+	rival, err := c.BeginTelegramLink(ctx, other.ID, "123")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err = c.FinishTelegramLink(ctx, web.ID, ch.Code); err != nil {
 		t.Fatal(err)
 	}
@@ -181,15 +187,14 @@ func TestBindingProofConflictHistoryAndUnlink(t *testing.T) {
 	if err = c.FinishTelegramLink(ctx, web.ID, ch.Code); !IsCode(err, CodeForbidden) {
 		t.Fatalf("replay: %v", err)
 	}
-	b, err := c.BeginTelegramLink(ctx, other.ID, "123")
-	if err != nil {
-		t.Fatal(err)
+	if _, err = c.BeginTelegramLink(ctx, other.ID, "123"); !IsCode(err, CodeConflict) || !strings.Contains(err.Error(), "telegram identity already bound to another account") {
+		t.Fatalf("expected occupied TG rejection at BeginTelegramLink, got %v", err)
 	}
-	if err = c.ConfirmTelegramLink(ctx, "123", b.Code); err != nil {
-		t.Fatal(err)
+	if _, err = c.BeginTelegramLink(ctx, web.ID, "456"); !IsCode(err, CodeConflict) || !strings.Contains(err.Error(), "account already bound to Telegram") {
+		t.Fatalf("expected already-bound account rejection at BeginTelegramLink, got %v", err)
 	}
-	if err = c.FinishTelegramLink(ctx, other.ID, b.Code); !IsCode(err, CodeConflict) {
-		t.Fatalf("occupied identity %v", err)
+	if _, err = c.TelegramLinkTarget(ctx, "123", rival.Code); !IsCode(err, CodeForbidden) {
+		t.Fatalf("rival challenge should have been cleared on finish: %v", err)
 	}
 	tg, err := c.TelegramSession(ctx, "123")
 	if err != nil || tg.ActorID != web.ID {
@@ -198,7 +203,7 @@ func TestBindingProofConflictHistoryAndUnlink(t *testing.T) {
 	if err = c.UnlinkTelegram(ctx, web.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err = c.FinishTelegramLink(ctx, other.ID, b.Code); !IsCode(err, CodeForbidden) {
+	if err = c.FinishTelegramLink(ctx, other.ID, rival.Code); !IsCode(err, CodeForbidden) {
 		t.Fatalf("proof collected during prior binding survived unlink: %v", err)
 	}
 	if _, err = c.Session(ctx, tg.Token); !IsCode(err, CodeUnauthorized) {
@@ -414,19 +419,11 @@ func TestBindingRejectsConflictingRolesAndOtherProofs(t *testing.T) {
 	if _, err = c.CreateUser(ctx, "root", UserInput{ID: "111", Role: RoleAdmin}); err != nil {
 		t.Fatal(err)
 	}
-	ch, err := c.BeginTelegramLink(ctx, a.ID, "111")
-	if err != nil {
-		t.Fatal(err)
+	if _, err = c.BeginTelegramLink(ctx, a.ID, "111"); !IsCode(err, CodeConflict) || !strings.Contains(err.Error(), "account roles conflict") {
+		t.Fatalf("expected role conflict at BeginTelegramLink, got %v", err)
 	}
-	name, err := c.TelegramLinkTarget(ctx, "111", ch.Code)
-	if err != nil || name != "owner" {
-		t.Fatalf("proof target %s %v", name, err)
-	}
-	if err = c.ConfirmTelegramLink(ctx, "111", ch.Code); err != nil {
-		t.Fatal(err)
-	}
-	if err = c.FinishTelegramLink(ctx, a.ID, ch.Code); !IsCode(err, CodeConflict) {
-		t.Fatalf("mixed privilege %v", err)
+	if _, err = c.TelegramLinkStatus(ctx, a.ID); !IsCode(err, CodeNotFound) {
+		t.Fatalf("rejected BeginTelegramLink must not persist a challenge: %v", err)
 	}
 	if id, err := c.ResolveTelegram(ctx, "111"); err != nil || id != "111" {
 		t.Fatalf("restored identity %s %v", id, err)
@@ -440,6 +437,165 @@ func TestBindingRejectsConflictingRolesAndOtherProofs(t *testing.T) {
 	api.ServeHTTP(w, r)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("legacy API was accepted as independent password proof: %d", w.Code)
+	}
+}
+
+func TestTelegramLinkFullLifecycleConflictPrevention(t *testing.T) {
+	ctx := context.Background()
+	c := newTestEnv(t, false).ctrl
+	alice, err := c.CreateAccount(ctx, "root", AccountInput{Username: "alice", Password: "alice-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := c.CreateAccount(ctx, "root", AccountInput{Username: "bob", Password: "bob-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	carol, err := c.CreateAccount(ctx, "root", AccountInput{Username: "carol", Password: "carol-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Stage 1: BeginTelegramLink rejects already-bound account, occupied TG ID, and role conflict
+	// without writing any link_challenges rows.
+	if err := linkIdentitiesForTest(t, c, alice.ID, "1001"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.BeginTelegramLink(ctx, alice.ID, "1002"); !IsCode(err, CodeConflict) || !strings.Contains(err.Error(), "account already bound to Telegram") {
+		t.Fatalf("BeginTelegramLink already-bound account: %v", err)
+	}
+	if _, err := c.TelegramLinkStatus(ctx, alice.ID); !IsCode(err, CodeNotFound) {
+		t.Fatalf("already-bound BeginTelegramLink created challenge: %v", err)
+	}
+	if _, err := c.BeginTelegramLink(ctx, bob.ID, "1001"); !IsCode(err, CodeConflict) || !strings.Contains(err.Error(), "telegram identity already bound to another account") {
+		t.Fatalf("BeginTelegramLink occupied TG: %v", err)
+	}
+	if _, err := c.TelegramLinkStatus(ctx, bob.ID); !IsCode(err, CodeNotFound) {
+		t.Fatalf("occupied-TG BeginTelegramLink created challenge: %v", err)
+	}
+	if _, err := c.CreateUser(ctx, "root", UserInput{ID: "1099", Role: RoleAdmin}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.BeginTelegramLink(ctx, bob.ID, "1099"); !IsCode(err, CodeConflict) || !strings.Contains(err.Error(), "account roles conflict") {
+		t.Fatalf("BeginTelegramLink role conflict: %v", err)
+	}
+
+	// Verify HTTP POST /v1/auth/telegram/link returns 409 with exact conflict message.
+	api := NewServer(c, HeaderAuthenticator()).Handler()
+	loginCall := func(username, password string) (*http.Cookie, string) {
+		r := httptest.NewRequest("POST", "https://tide.example/v1/auth/login", strings.NewReader(`{"username":"`+username+`","password":"`+password+`"}`))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatalf("login %s: %d %s", username, w.Code, w.Body)
+		}
+		var s Session
+		_ = json.Unmarshal(w.Body.Bytes(), &s)
+		return w.Result().Cookies()[0], s.CSRF
+	}
+	aliceCK, aliceCSRF := loginCall("alice", "alice-password")
+	req := httptest.NewRequest("POST", "https://tide.example/v1/auth/telegram/link", strings.NewReader(`{"telegram_id":"1002"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(CSRFHeader, aliceCSRF)
+	req.AddCookie(aliceCK)
+	w := httptest.NewRecorder()
+	api.ServeHTTP(w, req)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "account already bound to Telegram") {
+		t.Fatalf("HTTP already-bound link: %d %s", w.Code, w.Body)
+	}
+
+	// Stage 2 & 3: TelegramLinkTarget and ConfirmTelegramLink reject mid-flight conflicts
+	// (e.g. role changed or account/TG bound after BeginTelegramLink) and never set proved=1.
+	chRole, err := c.BeginTelegramLink(ctx, bob.ID, "2001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.CreateUser(ctx, "root", UserInput{ID: "2001", Role: RoleAdmin}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.TelegramLinkTarget(ctx, "2001", chRole.Code); !IsCode(err, CodeConflict) || !strings.Contains(err.Error(), "account roles conflict") {
+		t.Fatalf("TelegramLinkTarget role conflict: %v", err)
+	}
+	if err := c.ConfirmTelegramLink(ctx, "2001", chRole.Code); !IsCode(err, CodeConflict) || !strings.Contains(err.Error(), "account roles conflict") {
+		t.Fatalf("ConfirmTelegramLink role conflict: %v", err)
+	}
+	st, err := c.TelegramLinkStatus(ctx, bob.ID)
+	if err != nil || st.Proved {
+		t.Fatalf("rejected ConfirmTelegramLink must not mark proved: %+v %v", st, err)
+	}
+
+	// Mid-flight occupied TG ID at TelegramLinkTarget / ConfirmTelegramLink:
+	// Both bob and carol start challenges for 2002, then simulate direct binding of 2002 to carol
+	// while bob's challenge still exists.
+	chBob, err := c.BeginTelegramLink(ctx, bob.ID, "2002")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.store.db.ExecContext(ctx, "INSERT INTO telegram_bindings(telegram_id,user_id) VALUES(?,?)", "2002", carol.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.TelegramLinkTarget(ctx, "2002", chBob.Code); !IsCode(err, CodeConflict) || !strings.Contains(err.Error(), "telegram identity already bound to another account") {
+		t.Fatalf("TelegramLinkTarget occupied TG: %v", err)
+	}
+	if err := c.ConfirmTelegramLink(ctx, "2002", chBob.Code); !IsCode(err, CodeConflict) || !strings.Contains(err.Error(), "telegram identity already bound to another account") {
+		t.Fatalf("ConfirmTelegramLink occupied TG: %v", err)
+	}
+
+	// Mid-flight already-bound web account at TelegramLinkTarget / ConfirmTelegramLink:
+	chBob2, err := c.BeginTelegramLink(ctx, bob.ID, "2003")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.store.db.ExecContext(ctx, "INSERT INTO telegram_bindings(telegram_id,user_id) VALUES(?,?)", "2004", bob.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.TelegramLinkTarget(ctx, "2003", chBob2.Code); !IsCode(err, CodeConflict) || !strings.Contains(err.Error(), "account already bound to Telegram") {
+		t.Fatalf("TelegramLinkTarget already-bound account: %v", err)
+	}
+	if err := c.ConfirmTelegramLink(ctx, "2003", chBob2.Code); !IsCode(err, CodeConflict) || !strings.Contains(err.Error(), "account already bound to Telegram") {
+		t.Fatalf("ConfirmTelegramLink already-bound account: %v", err)
+	}
+
+	// Stage 4: FinishTelegramLink rejects all 3 conflicts inside its transaction even after proof.
+	dave, err := c.CreateAccount(ctx, "root", AccountInput{Username: "dave", Password: "dave-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chFinish, err := c.BeginTelegramLink(ctx, dave.ID, "3001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ConfirmTelegramLink(ctx, "3001", chFinish.Code); err != nil {
+		t.Fatal(err)
+	}
+	// Role flips after confirmation -> FinishTelegramLink rejects with role conflict.
+	if _, err := c.CreateUser(ctx, "root", UserInput{ID: "3001", Role: RoleAdmin}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.FinishTelegramLink(ctx, dave.ID, chFinish.Code); !IsCode(err, CodeConflict) || !strings.Contains(err.Error(), "account roles conflict") {
+		t.Fatalf("FinishTelegramLink role conflict: %v", err)
+	}
+	// Restore role, occupy 3001 -> FinishTelegramLink rejects occupied TG.
+	if _, err := c.CreateUser(ctx, "root", UserInput{ID: "3001", Role: RoleUser}); err != nil {
+		t.Fatal(err)
+	}
+	erin, err := c.CreateAccount(ctx, "root", AccountInput{Username: "erin", Password: "erin-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.store.db.ExecContext(ctx, "INSERT INTO telegram_bindings(telegram_id,user_id) VALUES(?,?)", "3001", erin.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.FinishTelegramLink(ctx, dave.ID, chFinish.Code); !IsCode(err, CodeConflict) || !strings.Contains(err.Error(), "telegram identity already bound to another account") {
+		t.Fatalf("FinishTelegramLink occupied TG: %v", err)
+	}
+	// Bind dave to another TG -> FinishTelegramLink rejects already-bound account.
+	if _, err := c.store.db.ExecContext(ctx, "INSERT INTO telegram_bindings(telegram_id,user_id) VALUES(?,?)", "3002", dave.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.FinishTelegramLink(ctx, dave.ID, chFinish.Code); !IsCode(err, CodeConflict) || !strings.Contains(err.Error(), "account already bound to Telegram") {
+		t.Fatalf("FinishTelegramLink already-bound account: %v", err)
 	}
 }
 

@@ -192,6 +192,28 @@ type ScriptInput struct {
 	Source         string           `json:"source"`
 }
 
+// ScriptDetail is the administrator-only script descriptor including its source code.
+type ScriptDetail struct {
+	model.Script
+	Code           string `json:"code"`
+	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
+	Builtin        bool   `json:"builtin"`
+}
+
+// ScriptUpdateInput updates fields on an existing detection script (admin only).
+// Both "code" and "source" are accepted for script source updates.
+type ScriptUpdateInput struct {
+	Name           *string           `json:"name,omitempty"`
+	Version        *string           `json:"version,omitempty"`
+	Description    *string           `json:"description,omitempty"`
+	Kind           *model.ScriptKind `json:"kind,omitempty"`
+	ItemID         *string           `json:"item_id,omitempty"`
+	TimeoutSeconds *int              `json:"timeout_seconds,omitempty"`
+	Enabled        *bool             `json:"enabled,omitempty"`
+	Code           *string           `json:"code,omitempty"`
+	Source         *string           `json:"source,omitempty"`
+}
+
 // InputRequest is one submitted input. Value carries a subscription URL, raw
 // share links, YAML or base64 text. It is stored only in restricted storage.
 type InputRequest struct {
@@ -329,6 +351,11 @@ type ConcurrencyLimitExceeded struct {
 	Requested      int    `json:"requested"`
 	MaxConcurrency int    `json:"max_concurrency"`
 	Source         string `json:"source"`
+}
+
+// RetestRequest optionally scopes a task retest to only previously failed nodes.
+type RetestRequest struct {
+	FailedOnly bool `json:"failed_only,omitempty"`
 }
 
 // RuleSubmitRequest executes a saved rule with an input and optional per-run

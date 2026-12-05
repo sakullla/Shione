@@ -363,6 +363,10 @@ func (s *Store) putScript(script Script, at time.Time, actor, action string) err
 	return err
 }
 
+func (s *Store) deleteScript(id string, at time.Time, actor string) error {
+	return s.execAdminChange(at, actor, "script.delete", id, `DELETE FROM scripts WHERE id = ?`, id)
+}
+
 func (s *Store) loadScript(id string) (Script, error) {
 	var (
 		data   string

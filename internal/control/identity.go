@@ -326,12 +326,63 @@ type LinkChallenge struct {
 	Rules      int       `json:"personal_rules"`
 }
 
+type queryRower interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func validateTelegramLinkAllowed(ctx context.Context, q queryRower, actor, tgID string) error {
+	var actorBound bool
+	if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM telegram_bindings WHERE user_id=?)", actor).Scan(&actorBound); err != nil {
+		return err
+	}
+	if actorBound {
+		return requestError(CodeConflict, "account already bound to Telegram")
+	}
+	var tgBound bool
+	if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM telegram_bindings WHERE telegram_id=?)", tgID).Scan(&tgBound); err != nil {
+		return err
+	}
+	if tgBound {
+		return requestError(CodeConflict, "telegram identity already bound to another account")
+	}
+	var actorRole string
+	if err := q.QueryRowContext(ctx, "SELECT role FROM users WHERE id=?", actor).Scan(&actorRole); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return requestError(CodeForbidden, "independent account required")
+		}
+		return err
+	}
+	var oldRole string
+	if err := q.QueryRowContext(ctx, "SELECT COALESCE((SELECT role FROM users WHERE id=?), ?)", tgID, RoleUser).Scan(&oldRole); err != nil {
+		return err
+	}
+	if oldRole != actorRole {
+		return requestError(CodeConflict, "account roles conflict")
+	}
+	return nil
+}
+
 func (c *Controller) BeginTelegramLink(ctx context.Context, actor, tgID string) (LinkChallenge, error) {
 	if !validTelegramID(tgID) {
 		return LinkChallenge{}, requestError(CodeInvalid, "invalid Telegram user")
 	}
+	tx, err := c.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return LinkChallenge{}, err
+	}
+	defer tx.Rollback()
+	var hasCredentials bool
+	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM credentials WHERE user_id=?)", actor).Scan(&hasCredentials); err != nil {
+		return LinkChallenge{}, err
+	}
+	if !hasCredentials {
+		return LinkChallenge{}, requestError(CodeForbidden, "independent account required")
+	}
+	if err = validateTelegramLinkAllowed(ctx, tx, actor, tgID); err != nil {
+		return LinkChallenge{}, err
+	}
 	ch := LinkChallenge{Code: opaqueToken(), TelegramID: tgID, Expires: c.now().Add(10 * time.Minute)}
-	r, err := c.store.db.ExecContext(ctx, `INSERT INTO link_challenges(code_hash,user_id,telegram_id,expires)
+	r, err := tx.ExecContext(ctx, `INSERT INTO link_challenges(code_hash,user_id,telegram_id,expires)
 SELECT ?,user_id,?,? FROM credentials WHERE user_id=?
 ON CONFLICT(user_id) DO UPDATE SET code_hash=excluded.code_hash,telegram_id=excluded.telegram_id,expires=excluded.expires,proved=0`, tokenHash(ch.Code), tgID, ch.Expires.Unix(), actor)
 	if err != nil {
@@ -340,30 +391,56 @@ ON CONFLICT(user_id) DO UPDATE SET code_hash=excluded.code_hash,telegram_id=excl
 	if n, _ := r.RowsAffected(); n != 1 {
 		return LinkChallenge{}, requestError(CodeForbidden, "independent account required")
 	}
+	if err = tx.Commit(); err != nil {
+		return LinkChallenge{}, err
+	}
 	return ch, nil
 }
 
 // TelegramLinkTarget identifies the requesting browser login for the private-chat
 // confirmation button without exposing anyone's task details or credentials.
 func (c *Controller) TelegramLinkTarget(ctx context.Context, tgID, code string) (string, error) {
-	var name string
-	err := c.store.db.QueryRowContext(ctx, `SELECT c.username FROM credentials c JOIN link_challenges l ON l.user_id=c.user_id
-WHERE l.telegram_id=? AND l.code_hash=? AND l.proved=0 AND l.expires>?`, tgID, tokenHash(code), c.now().Unix()).Scan(&name)
+	var userID, name string
+	err := c.store.db.QueryRowContext(ctx, `SELECT l.user_id, c.username FROM credentials c JOIN link_challenges l ON l.user_id=c.user_id
+WHERE l.telegram_id=? AND l.code_hash=? AND l.proved=0 AND l.expires>?`, tgID, tokenHash(code), c.now().Unix()).Scan(&userID, &name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", requestError(CodeForbidden, "binding challenge expired or belongs to another user")
 	}
-	return name, err
+	if err != nil {
+		return "", err
+	}
+	if err = validateTelegramLinkAllowed(ctx, c.store.db, userID, tgID); err != nil {
+		return "", err
+	}
+	return name, nil
 }
 
 func (c *Controller) ConfirmTelegramLink(ctx context.Context, tgID, code string) error {
-	r, err := c.store.db.ExecContext(ctx, "UPDATE link_challenges SET proved=1 WHERE telegram_id=? AND code_hash=? AND expires>? AND proved=0", tgID, tokenHash(code), c.now().Unix())
+	tx, err := c.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	nowUnix := c.now().Unix()
+	var userID string
+	err = tx.QueryRowContext(ctx, `SELECT user_id FROM link_challenges WHERE telegram_id=? AND code_hash=? AND expires>? AND proved=0`, tgID, tokenHash(code), nowUnix).Scan(&userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return requestError(CodeForbidden, "binding challenge expired or belongs to another user")
+	}
+	if err != nil {
+		return err
+	}
+	if err = validateTelegramLinkAllowed(ctx, tx, userID, tgID); err != nil {
+		return err
+	}
+	r, err := tx.ExecContext(ctx, "UPDATE link_challenges SET proved=1 WHERE telegram_id=? AND code_hash=? AND expires>? AND proved=0", tgID, tokenHash(code), nowUnix)
 	if err != nil {
 		return err
 	}
 	if n, _ := r.RowsAffected(); n != 1 {
 		return requestError(CodeForbidden, "binding challenge expired or belongs to another user")
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (c *Controller) TelegramLinkStatus(ctx context.Context, actor string) (LinkChallenge, error) {
@@ -386,29 +463,17 @@ func (c *Controller) FinishTelegramLink(ctx context.Context, actor, code string)
 		return err
 	}
 	defer tx.Rollback()
-	var tgID, role string
-	err = tx.QueryRow(`SELECT c.telegram_id,u.role FROM link_challenges c JOIN users u ON u.id=c.user_id
-WHERE c.code_hash=? AND c.user_id=? AND c.proved=1 AND c.expires>?`, tokenHash(code), actor, c.now().Unix()).Scan(&tgID, &role)
+	var tgID string
+	err = tx.QueryRowContext(ctx, `SELECT c.telegram_id FROM link_challenges c JOIN users u ON u.id=c.user_id
+WHERE c.code_hash=? AND c.user_id=? AND c.proved=1 AND c.expires>?`, tokenHash(code), actor, c.now().Unix()).Scan(&tgID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return requestError(CodeForbidden, "binding requires both confirmations")
 	}
 	if err != nil {
 		return err
 	}
-	var occupied bool
-	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM telegram_bindings WHERE telegram_id=? OR user_id=?)", tgID, actor).Scan(&occupied); err != nil {
+	if err = validateTelegramLinkAllowed(ctx, tx, actor, tgID); err != nil {
 		return err
-	}
-	if occupied {
-		return requestError(CodeConflict, "identity already bound")
-	}
-	var oldRole string
-	err = tx.QueryRow("SELECT COALESCE((SELECT role FROM users WHERE id=?), ?)", tgID, RoleUser).Scan(&oldRole)
-	if err != nil {
-		return err
-	}
-	if oldRole != role {
-		return requestError(CodeConflict, "account roles conflict")
 	}
 	// Ownership of preexisting personal history is explicitly transferred.
 	// The numeric legacy identity remains for old API tokens and future unlink.

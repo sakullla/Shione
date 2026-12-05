@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -407,12 +408,41 @@ func (s *Server) groupConfigure(w http.ResponseWriter, r *http.Request) {
 	identityResponse(w, v, err)
 }
 
+func parseAuditQuery(r *http.Request) (AuditQuery, error) {
+	q := r.URL.Query()
+	out := AuditQuery{
+		Q:      strings.TrimSpace(q.Get("q")),
+		Action: strings.TrimSpace(q.Get("action")),
+		Actor:  strings.TrimSpace(q.Get("actor")),
+	}
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > MaxAuditLimit {
+			return AuditQuery{}, requestError(CodeInvalid, "limit must be between 1 and %d", MaxAuditLimit)
+		}
+		out.Limit = n
+	}
+	if raw := strings.TrimSpace(q.Get("offset")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			return AuditQuery{}, requestError(CodeInvalid, "offset must be non-negative")
+		}
+		out.Offset = n
+	}
+	return out, nil
+}
+
 func (s *Server) audit(w http.ResponseWriter, r *http.Request) {
 	id, ok := s.identityActor(w, r)
 	if !ok {
 		return
 	}
-	v, err := s.ctrl.Audit(r.Context(), id, r.PathValue("id"))
+	query, err := parseAuditQuery(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	v, err := s.ctrl.AuditFiltered(r.Context(), id, r.PathValue("id"), query)
 	identityResponse(w, v, err)
 }
 

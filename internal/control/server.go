@@ -1,6 +1,7 @@
 package control
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
@@ -94,6 +95,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/admin/settings/retention", s.adminSaveRetention)
 	mux.HandleFunc("POST /v1/admin/retention/purge", s.adminPurgeRetention)
 	mux.HandleFunc("PUT /v1/admin/settings/targets", s.adminSaveTargets)
+	mux.HandleFunc("POST /v1/admin/settings/targets/test", s.adminTestTarget)
 	mux.HandleFunc("PUT /v1/admin/settings/substore", s.adminSaveSubStore)
 	mux.HandleFunc("POST /v1/admin/settings/substore/test", s.adminTestSubStore)
 	mux.HandleFunc("PUT /v1/admin/settings/telegram", s.adminSaveTelegram)
@@ -109,6 +111,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/admin/probes/test", s.adminTestProbe)
 	mux.HandleFunc("GET /v1/admin/scripts", s.adminScripts)
 	mux.HandleFunc("POST /v1/admin/scripts", s.adminAddScript)
+	mux.HandleFunc("GET /v1/admin/scripts/{id}", s.adminGetScript)
+	mux.HandleFunc("PUT /v1/admin/scripts/{id}", s.adminUpdateScript)
+	mux.HandleFunc("DELETE /v1/admin/scripts/{id}", s.adminDeleteScript)
 	mux.HandleFunc("POST /v1/admin/scripts/{id}/enable", s.adminEnableScript)
 	mux.HandleFunc("POST /v1/admin/scripts/{id}/disable", s.adminDisableScript)
 	mux.HandleFunc("POST /v1/internal/receipts", s.internalReceipt)
@@ -310,7 +315,21 @@ func (s *Server) retest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
 		return
 	}
-	status, err := s.ctrl.Retest(r.Context(), actor, r.PathValue("id"))
+	var req RetestRequest
+	if r.Body != nil {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			writeError(w, &RequestError{Code: CodeInvalid, Message: "invalid JSON body: " + importer.Redact(err.Error())})
+			return
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				writeError(w, &RequestError{Code: CodeInvalid, Message: "invalid JSON body: " + importer.Redact(err.Error())})
+				return
+			}
+		}
+	}
+	status, err := s.ctrl.RetestWithOptions(r.Context(), actor, r.PathValue("id"), req)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -583,6 +602,27 @@ func (s *Server) adminSaveTargets(w http.ResponseWriter, r *http.Request) {
 	identityResponse(w, map[string]any{"targets": saved}, err)
 }
 
+func (s *Server) adminTestTarget(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req struct {
+		TargetSpec
+		Target *TargetSpec `json:"target,omitempty"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	spec := req.TargetSpec
+	if strings.TrimSpace(spec.URL) == "" && req.Target != nil {
+		spec = *req.Target
+	}
+	res, err := s.ctrl.TestTarget(r.Context(), actor, spec)
+	identityResponse(w, res, err)
+}
+
 func (s *Server) adminSaveSubStore(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actorID(r)
 	if !ok {
@@ -799,6 +839,40 @@ func (s *Server) adminAddScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, script)
+}
+
+func (s *Server) adminGetScript(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	detail, err := s.ctrl.ScriptDetail(r.Context(), actor, r.PathValue("id"))
+	identityResponse(w, detail, err)
+}
+
+func (s *Server) adminUpdateScript(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req ScriptUpdateInput
+	if !decode(w, r, &req) {
+		return
+	}
+	detail, err := s.ctrl.UpdateScript(r.Context(), actor, r.PathValue("id"), req)
+	identityResponse(w, detail, err)
+}
+
+func (s *Server) adminDeleteScript(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	err := s.ctrl.DeleteScript(r.Context(), actor, r.PathValue("id"))
+	identityResponse(w, map[string]bool{"deleted": err == nil}, err)
 }
 
 func (s *Server) adminEnableScript(w http.ResponseWriter, r *http.Request) {

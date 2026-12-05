@@ -621,6 +621,130 @@ func (c *Controller) Scripts(ctx context.Context, actorID string) ([]model.Scrip
 	return out, nil
 }
 
+func isBuiltinScript(script Script) bool {
+	if script.Kind == model.ScriptBuiltin || strings.HasPrefix(script.Script.Source, "builtin:") {
+		return true
+	}
+	for _, b := range engine.BuiltinScripts() {
+		if b.Script.ID == script.ID {
+			return true
+		}
+	}
+	return false
+}
+
+func scriptDetailOf(script Script) ScriptDetail {
+	return ScriptDetail{
+		Script:         script.Script,
+		Code:           script.Source,
+		TimeoutSeconds: int(script.Timeout / time.Second),
+		Builtin:        isBuiltinScript(script),
+	}
+}
+
+// ScriptDetail returns one detection script including its source code (administrator only).
+func (c *Controller) ScriptDetail(ctx context.Context, actorID, scriptID string) (ScriptDetail, error) {
+	if _, err := c.requireAdmin(actorID); err != nil {
+		return ScriptDetail{}, err
+	}
+	id := strings.TrimSpace(scriptID)
+	if id == "" {
+		return ScriptDetail{}, requestError(CodeInvalid, "script id is required")
+	}
+	script, err := c.store.loadScript(id)
+	if err != nil {
+		return ScriptDetail{}, err
+	}
+	return scriptDetailOf(script), nil
+}
+
+// UpdateScript updates an existing detection script's metadata and/or source code (administrator only).
+func (c *Controller) UpdateScript(ctx context.Context, actorID, scriptID string, in ScriptUpdateInput) (ScriptDetail, error) {
+	c.configMu.Lock()
+	defer c.configMu.Unlock()
+	if _, err := c.requireAdmin(actorID); err != nil {
+		return ScriptDetail{}, err
+	}
+	id := strings.TrimSpace(scriptID)
+	if id == "" {
+		return ScriptDetail{}, requestError(CodeInvalid, "script id is required")
+	}
+	script, err := c.store.loadScript(id)
+	if err != nil {
+		return ScriptDetail{}, err
+	}
+	if in.Name != nil {
+		name := strings.TrimSpace(*in.Name)
+		if name == "" {
+			return ScriptDetail{}, requestError(CodeInvalid, "script name is required")
+		}
+		script.Name = name
+	}
+	if in.Version != nil {
+		script.Version = strings.TrimSpace(*in.Version)
+	}
+	if in.Description != nil {
+		script.Description = *in.Description
+	}
+	if in.Kind != nil && *in.Kind != "" {
+		script.Kind = *in.Kind
+	}
+	if in.ItemID != nil {
+		itemID := strings.TrimSpace(*in.ItemID)
+		if itemID == "" {
+			return ScriptDetail{}, requestError(CodeInvalid, "script item id is required")
+		}
+		script.ItemID = itemID
+	}
+	if in.TimeoutSeconds != nil {
+		if *in.TimeoutSeconds < 0 {
+			return ScriptDetail{}, requestError(CodeInvalid, "timeout_seconds must be non-negative")
+		}
+		script.Timeout = time.Duration(*in.TimeoutSeconds) * time.Second
+	}
+	if in.Enabled != nil {
+		script.Enabled = *in.Enabled
+	}
+	if in.Code != nil {
+		if strings.TrimSpace(*in.Code) == "" {
+			return ScriptDetail{}, requestError(CodeInvalid, "script source is required")
+		}
+		script.Source = *in.Code
+	} else if in.Source != nil {
+		if strings.TrimSpace(*in.Source) == "" {
+			return ScriptDetail{}, requestError(CodeInvalid, "script source is required")
+		}
+		script.Source = *in.Source
+	}
+	if err := c.store.putScript(script, c.now(), actorID, "script.update"); err != nil {
+		return ScriptDetail{}, err
+	}
+	return scriptDetailOf(script), nil
+}
+
+// DeleteScript deletes a custom detection script (administrator only). Built-in
+// scripts are protected from deletion and return CodeConflict so administrators
+// can disable them instead.
+func (c *Controller) DeleteScript(ctx context.Context, actorID, scriptID string) error {
+	c.configMu.Lock()
+	defer c.configMu.Unlock()
+	if _, err := c.requireAdmin(actorID); err != nil {
+		return err
+	}
+	id := strings.TrimSpace(scriptID)
+	if id == "" {
+		return requestError(CodeInvalid, "script id is required")
+	}
+	script, err := c.store.loadScript(id)
+	if err != nil {
+		return err
+	}
+	if isBuiltinScript(script) {
+		return requestError(CodeConflict, "built-in scripts cannot be deleted; disable it instead")
+	}
+	return c.store.deleteScript(id, c.now(), actorID)
+}
+
 func firstNonEmpty(values ...string) string {
 	for _, v := range values {
 		if strings.TrimSpace(v) != "" {
@@ -1406,15 +1530,96 @@ func (c *Controller) SubmitRuleWithOptions(ctx context.Context, actorID, ruleID 
 // conditions (R4). Import errors are recorded on the new task so a now-invalid
 // subscription is visible.
 func (c *Controller) Retest(ctx context.Context, actorID, taskID string) (model.TaskStatus, error) {
+	return c.RetestWithOptions(ctx, actorID, taskID, RetestRequest{})
+}
+
+// RetestWithOptions retests either the original full input or, when
+// req.FailedOnly is true, only the nodes from persisted task_nodes snapshots
+// that did not succeed completely on the original task.
+func (c *Controller) RetestWithOptions(ctx context.Context, actorID, taskID string, req RetestRequest) (model.TaskStatus, error) {
 	rec, err := c.actionTask(ctx, actorID, taskID, false)
 	if err != nil {
+		if IsCode(err, CodeNotFound) {
+			if entry, ok := c.getEphemeral(taskID); ok {
+				if authErr := c.authorizeEphemeral(ctx, actorID, entry, false); authErr != nil {
+					return model.TaskStatus{}, authErr
+				}
+				resolved := actorID
+				if validTelegramID(resolved) {
+					var rErr error
+					resolved, rErr = c.ResolveTelegram(ctx, resolved)
+					if rErr != nil {
+						return model.TaskStatus{}, rErr
+					}
+				}
+				if entry.ActorID != resolved {
+					return model.TaskStatus{}, requestError(CodeForbidden, "only the initiator can reuse this private input")
+				}
+				return model.TaskStatus{}, requestError(CodeNotFound, "task snapshot is not retained and cannot be retested")
+			}
+		}
 		return model.TaskStatus{}, err
 	}
 	params := rec.Params
-	return c.submit(ctx, actorID, SubmitRequest{
-		GroupID: rec.GroupID, PerNodeLimit: rec.PerNodeLimit, Input: rec.Input, Filter: rec.Task.Filter, Items: rec.Task.Selection.Selected,
-		Backends: rec.Task.Backends, Params: &params, RuleID: rec.RuleID,
-	}, rec.Task.ID)
+	submitReq := SubmitRequest{
+		GroupID:      rec.GroupID,
+		PerNodeLimit: rec.PerNodeLimit,
+		Input:        rec.Input,
+		Filter:       rec.Task.Filter,
+		Items:        rec.Task.Selection.Selected,
+		Backends:     rec.Task.Backends,
+		Params:       &params,
+		RuleID:       rec.RuleID,
+	}
+	if !req.FailedOnly {
+		return c.submit(ctx, actorID, submitReq, rec.Task.ID)
+	}
+	if len(rec.Nodes) == 0 {
+		return model.TaskStatus{}, requestError(CodeNotFound, "task node snapshots are not available for retest")
+	}
+	measurements, err := c.store.loadMeasurements(rec.Task.ID)
+	if err != nil {
+		return model.TaskStatus{}, err
+	}
+	for i := range measurements {
+		model.ReviewServiceEvidence(&measurements[i])
+	}
+	failedNodes := selectFailedNodes(rec.Nodes, measurements, len(rec.Task.Selection.Selected)*len(rec.Task.Backends))
+	if len(failedNodes) == 0 {
+		return model.TaskStatus{}, requestError(CodeInvalid, "no failed nodes to retest")
+	}
+	inRef := rec.Task.Input
+	return c.submitDirectWithNodes(ctx, actorID, submitReq, rec.Task.ID, false, failedNodes, &inRef)
+}
+
+func selectFailedNodes(nodes []model.ProxyNode, measurements []model.Measurement, expectedPerNode int) []model.ProxyNode {
+	type nodeStats struct {
+		recorded  int
+		completed int
+		failed    int
+	}
+	stats := make(map[string]*nodeStats, len(nodes))
+	for _, m := range measurements {
+		s := stats[m.NodeID]
+		if s == nil {
+			s = &nodeStats{}
+			stats[m.NodeID] = s
+		}
+		s.recorded++
+		if observationCompleted(m) {
+			s.completed++
+		} else if m.Status != model.StatusSkipped {
+			s.failed++
+		}
+	}
+	var out []model.ProxyNode
+	for _, n := range nodes {
+		s := stats[n.InstanceID]
+		if s == nil || s.failed > 0 || s.completed == 0 || (expectedPerNode > 0 && s.recorded < expectedPerNode) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // ---------------------------------------------------------------------------

@@ -580,11 +580,70 @@ func (c *Controller) PurgeAllTasks(ctx context.Context, actor string) (int, Rete
 	return purged, status, err
 }
 
+const MaxBatchDeleteTasks = 200
+
+// BatchDeleteResult reports the outcome of POST /v1/tasks/batch-delete.
+type BatchDeleteResult struct {
+	Deleted int      `json:"deleted"`
+	Skipped []string `json:"skipped"`
+}
+
+func (c *Controller) authorizeDeletePersisted(ctx context.Context, actor string, rec *taskRecord) error {
+	if !rec.Task.State.Terminal() {
+		return requestError(CodeConflict, "active task cannot be deleted; cancel it first")
+	}
+	if validTelegramID(actor) {
+		var err error
+		actor, err = c.ResolveTelegram(ctx, actor)
+		if err != nil {
+			return err
+		}
+	}
+	if rec.GroupID != "" {
+		if rec.Task.UserID != actor {
+			if _, err := c.RequireGroup(ctx, actor, rec.GroupID, true); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	u, err := c.requireUser(actor)
+	if err != nil {
+		return err
+	}
+	if rec.Task.UserID != u.ID && u.Role != RoleAdmin {
+		return requestError(CodeForbidden, "task belongs to another user")
+	}
+	return nil
+}
+
+func (c *Controller) authorizeDeleteEphemeral(ctx context.Context, actor string, entry *ephemeralEntry) error {
+	if err := c.authorizeEphemeral(ctx, actor, entry, false); err != nil {
+		return err
+	}
+	if entry.GroupID != "" {
+		resolved := actor
+		if validTelegramID(resolved) {
+			var err error
+			resolved, err = c.ResolveTelegram(ctx, resolved)
+			if err != nil {
+				return err
+			}
+		}
+		if entry.ActorID != resolved {
+			if _, err := c.RequireGroup(ctx, resolved, entry.GroupID, true); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // DeleteTask destroys an in-memory ephemeral task immediately or deletes a
 // persisted terminal task owned by actor (or managed by an admin).
 func (c *Controller) DeleteTask(ctx context.Context, actor, id string) error {
 	if entry, ok := c.getEphemeral(id); ok {
-		if err := c.authorizeEphemeral(ctx, actor, entry, false); err != nil {
+		if err := c.authorizeDeleteEphemeral(ctx, actor, entry); err != nil {
 			return err
 		}
 		c.ephemeralMu.Lock()
@@ -597,29 +656,8 @@ func (c *Controller) DeleteTask(ctx context.Context, actor, id string) error {
 	if err != nil {
 		return err
 	}
-	if !rec.Task.State.Terminal() {
-		return requestError(CodeConflict, "active task cannot be deleted; cancel it first")
-	}
-	if validTelegramID(actor) {
-		actor, err = c.ResolveTelegram(ctx, actor)
-		if err != nil {
-			return err
-		}
-	}
-	if rec.GroupID != "" {
-		if rec.Task.UserID != actor {
-			if _, err = c.RequireGroup(ctx, actor, rec.GroupID, true); err != nil {
-				return err
-			}
-		}
-	} else {
-		u, err := c.requireUser(actor)
-		if err != nil {
-			return err
-		}
-		if rec.Task.UserID != u.ID && u.Role != RoleAdmin {
-			return requestError(CodeForbidden, "task belongs to another user")
-		}
+	if err := c.authorizeDeletePersisted(ctx, actor, rec); err != nil {
+		return err
 	}
 	tx, err := c.store.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -630,6 +668,112 @@ func (c *Controller) DeleteTask(ctx context.Context, actor, id string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// BatchDeleteTasks deletes up to MaxBatchDeleteTasks authorized terminal tasks
+// while preserving monthly space and per-backend usage via rollupAndDeleteTaskTx.
+// Active, missing, or unauthorized task IDs are skipped rather than failing the batch.
+func (c *Controller) BatchDeleteTasks(ctx context.Context, actor string, taskIDs []string) (BatchDeleteResult, error) {
+	if strings.TrimSpace(actor) == "" {
+		return BatchDeleteResult{}, requestError(CodeUnauthorized, "authentication required")
+	}
+	if len(taskIDs) == 0 {
+		return BatchDeleteResult{}, requestError(CodeInvalid, "at least one task id is required")
+	}
+	if len(taskIDs) > MaxBatchDeleteTasks {
+		return BatchDeleteResult{}, requestError(CodeInvalid, "at most %d task_ids are allowed per request", MaxBatchDeleteTasks)
+	}
+
+	unique := make([]string, 0, len(taskIDs))
+	seen := make(map[string]bool, len(taskIDs))
+	for _, raw := range taskIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return BatchDeleteResult{}, requestError(CodeInvalid, "at least one task id is required")
+	}
+
+	res := BatchDeleteResult{Skipped: []string{}}
+	var (
+		persistedIDs []string
+		ephemeralIDs []string
+	)
+	for _, id := range unique {
+		if entry, ok := c.getEphemeral(id); ok {
+			if err := c.authorizeDeleteEphemeral(ctx, actor, entry); err != nil {
+				if IsCode(err, CodeForbidden) || IsCode(err, CodeNotFound) || IsCode(err, CodeUnauthorized) {
+					res.Skipped = append(res.Skipped, id)
+					continue
+				}
+				return BatchDeleteResult{}, err
+			}
+			ephemeralIDs = append(ephemeralIDs, id)
+			continue
+		}
+		rec, err := c.viewTask(ctx, actor, id)
+		if err != nil {
+			if IsCode(err, CodeNotFound) || IsCode(err, CodeForbidden) || IsCode(err, CodeUnauthorized) {
+				res.Skipped = append(res.Skipped, id)
+				continue
+			}
+			return BatchDeleteResult{}, err
+		}
+		if err := c.authorizeDeletePersisted(ctx, actor, rec); err != nil {
+			if IsCode(err, CodeConflict) || IsCode(err, CodeForbidden) || IsCode(err, CodeNotFound) || IsCode(err, CodeUnauthorized) {
+				res.Skipped = append(res.Skipped, id)
+				continue
+			}
+			return BatchDeleteResult{}, err
+		}
+		persistedIDs = append(persistedIDs, id)
+	}
+
+	if len(persistedIDs) > 0 {
+		tx, err := c.store.db.BeginTx(ctx, nil)
+		if err != nil {
+			return BatchDeleteResult{}, err
+		}
+		defer tx.Rollback()
+		for _, id := range persistedIDs {
+			var state string
+			err := tx.QueryRowContext(ctx, "SELECT state FROM tasks WHERE id = ?", id).Scan(&state)
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && !model.TaskState(state).Terminal()) {
+				res.Skipped = append(res.Skipped, id)
+				continue
+			}
+			if err != nil {
+				return BatchDeleteResult{}, err
+			}
+			if err := rollupAndDeleteTaskTx(ctx, tx, id); err != nil {
+				return BatchDeleteResult{}, err
+			}
+			res.Deleted++
+		}
+		if err := tx.Commit(); err != nil {
+			return BatchDeleteResult{}, err
+		}
+	}
+
+	if len(ephemeralIDs) > 0 {
+		c.ephemeralMu.Lock()
+		for _, id := range ephemeralIDs {
+			if entry, ok := c.ephemeral[id]; ok {
+				delete(c.ephemeralByNum, entry.ReportNumber)
+				delete(c.ephemeral, id)
+				res.Deleted++
+			} else {
+				res.Skipped = append(res.Skipped, id)
+			}
+		}
+		c.ephemeralMu.Unlock()
+	}
+
+	return res, nil
 }
 
 // ClearTasks deletes all terminal tasks visible to actor in the specified scope.
@@ -696,7 +840,8 @@ func (c *Controller) ClearTasks(ctx context.Context, actor, groupID string) (int
 	return len(ids), nil
 }
 
-// DeleteRule removes a saved rule owned by actor (or managed by admin / group admin).
+// DeleteRule removes a saved rule owned by actor (or managed by admin / group admin)
+// and clears any dangling user_preferences.default_rule_id references.
 func (c *Controller) DeleteRule(ctx context.Context, actor, id string) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -722,6 +867,7 @@ func (c *Controller) DeleteRule(ctx context.Context, actor, id string) error {
 		}
 		actor = u.ID
 	}
+	now := c.now()
 	tx, err := c.store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -730,10 +876,59 @@ func (c *Controller) DeleteRule(ctx context.Context, actor, id string) error {
 	if _, err = tx.ExecContext(ctx, "DELETE FROM rules WHERE id=?", id); err != nil {
 		return err
 	}
+	if err = clearDefaultRuleRefsTx(ctx, tx, id, now); err != nil {
+		return err
+	}
 	if rule.GroupID != "" {
-		if err = auditIdentity(tx, c.now().UnixNano(), actor, rule.GroupID, "rule.delete", id); err != nil {
+		if err = auditIdentity(tx, now.UnixNano(), actor, rule.GroupID, "rule.delete", id); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+func clearDefaultRuleRefsTx(ctx context.Context, tx *sql.Tx, ruleID string, now time.Time) error {
+	rows, err := tx.QueryContext(ctx, `SELECT user_id, prefs_json FROM user_preferences
+		WHERE json_valid(prefs_json) AND json_extract(prefs_json, '$.default_rule_id') = ?`, ruleID)
+	if err != nil {
+		return err
+	}
+	type prefRow struct {
+		userID string
+		raw    string
+	}
+	var matches []prefRow
+	for rows.Next() {
+		var r prefRow
+		if err := rows.Scan(&r.userID, &r.raw); err != nil {
+			rows.Close()
+			return err
+		}
+		matches = append(matches, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, m := range matches {
+		var prefs UserPreferences
+		if err := json.Unmarshal([]byte(m.raw), &prefs); err != nil {
+			return err
+		}
+		if prefs.DefaultRuleID != ruleID {
+			continue
+		}
+		prefs.DefaultRuleID = ""
+		prefs.UpdatedAt = now
+		updated, err := json.Marshal(prefs)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE user_preferences SET prefs_json = ?, updated_at = ? WHERE user_id = ?`,
+			string(updated), now.UnixNano(), m.userID); err != nil {
+			return err
+		}
+	}
+	return nil
 }

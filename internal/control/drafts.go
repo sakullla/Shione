@@ -487,6 +487,10 @@ func directDiagnosticsFromPreview(p Preview) DirectLaunchDiagnostics {
 // parameter errors or quota failures return structured diagnostics in place
 // without creating an empty task or reserving quota.
 func (c *Controller) submitDirect(ctx context.Context, actor string, req SubmitRequest, retry string, expandRule bool) (model.TaskStatus, error) {
+	return c.submitDirectWithNodes(ctx, actor, req, retry, expandRule, nil, nil)
+}
+
+func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, req SubmitRequest, retry string, expandRule bool, snapshotNodes []model.ProxyNode, snapshotInput *model.InputSpec) (model.TaskStatus, error) {
 	var none model.TaskStatus
 	if expandRule && req.Direct && strings.TrimSpace(req.RuleID) != "" && retry == "" {
 		rule, err := c.visibleRule(ctx, actor, req.RuleID)
@@ -524,7 +528,7 @@ func (c *Controller) submitDirect(ctx context.Context, actor string, req SubmitR
 	if err := req.Filter.Validate(); err != nil {
 		return none, requestError(CodeInvalid, "invalid filter: %s", err.Error())
 	}
-	if strings.TrimSpace(req.Input.Value) == "" {
+	if len(snapshotNodes) == 0 && strings.TrimSpace(req.Input.Value) == "" {
 		return none, requestError(CodeInvalid, "input required")
 	}
 
@@ -560,7 +564,6 @@ func (c *Controller) submitDirect(ctx context.Context, actor string, req SubmitR
 		return none, err
 	}
 
-	importReport := c.runImport(ctx, req.Input, req.Filter)
 	previewReq := PreviewRequest{
 		GroupID:        req.GroupID,
 		ContinuationID: req.ContinuationID,
@@ -571,31 +574,62 @@ func (c *Controller) submitDirect(ctx context.Context, actor string, req SubmitR
 		Items:          req.Items,
 		Backends:       req.Backends,
 	}
-	d := draftSnapshot{
-		Request:        previewReq,
-		Nodes:          importReport.Nodes,
-		ImportWarnings: slices.Clone(importReport.Warnings),
-		RuleID:         req.RuleID,
-		RetryOf:        retry,
-	}
-	d.Preview = Preview{
-		Input:            redactedInput(req.Input, model.InputKind(importReport.Kind)),
-		Recognized:       importReport.Recognized,
-		Valid:            importReport.Valid,
-		Filtered:         importReport.Filtered,
-		Failures:         importReport.Failures,
-		Invalid:          importReport.Invalid,
-		Warnings:         importReport.Warnings,
-		Duplicates:       importReport.Duplicates,
-		GroupID:          req.GroupID,
-		Filter:           req.Filter,
-		SelectedBackends: req.Backends,
-		PerNodeLimit:     req.PerNodeLimit,
-	}
-	for _, node := range importReport.Nodes {
-		d.Preview.Nodes = append(d.Preview.Nodes, NodeInfo{
-			InstanceID: node.InstanceID, Name: node.Name, Protocol: node.Protocol, Source: node.Source,
-		})
+	var d draftSnapshot
+	if len(snapshotNodes) > 0 {
+		nodes := slices.Clone(snapshotNodes)
+		inRef := redactedInput(req.Input, req.Input.Kind)
+		if snapshotInput != nil {
+			inRef = *snapshotInput
+		}
+		d = draftSnapshot{
+			Request: previewReq,
+			Nodes:   nodes,
+			RuleID:  req.RuleID,
+			RetryOf: retry,
+		}
+		d.Preview = Preview{
+			Input:            inRef,
+			Recognized:       len(nodes),
+			Valid:            len(nodes),
+			Filtered:         len(nodes),
+			GroupID:          req.GroupID,
+			Filter:           req.Filter,
+			SelectedBackends: req.Backends,
+			PerNodeLimit:     req.PerNodeLimit,
+		}
+		for _, node := range nodes {
+			d.Preview.Nodes = append(d.Preview.Nodes, NodeInfo{
+				InstanceID: node.InstanceID, Name: node.Name, Protocol: node.Protocol, Source: node.Source,
+			})
+		}
+	} else {
+		importReport := c.runImport(ctx, req.Input, req.Filter)
+		d = draftSnapshot{
+			Request:        previewReq,
+			Nodes:          importReport.Nodes,
+			ImportWarnings: slices.Clone(importReport.Warnings),
+			RuleID:         req.RuleID,
+			RetryOf:        retry,
+		}
+		d.Preview = Preview{
+			Input:            redactedInput(req.Input, model.InputKind(importReport.Kind)),
+			Recognized:       importReport.Recognized,
+			Valid:            importReport.Valid,
+			Filtered:         importReport.Filtered,
+			Failures:         importReport.Failures,
+			Invalid:          importReport.Invalid,
+			Warnings:         importReport.Warnings,
+			Duplicates:       importReport.Duplicates,
+			GroupID:          req.GroupID,
+			Filter:           req.Filter,
+			SelectedBackends: req.Backends,
+			PerNodeLimit:     req.PerNodeLimit,
+		}
+		for _, node := range importReport.Nodes {
+			d.Preview.Nodes = append(d.Preview.Nodes, NodeInfo{
+				InstanceID: node.InstanceID, Name: node.Name, Protocol: node.Protocol, Source: node.Source,
+			})
+		}
 	}
 
 	// Configuration changes serialize with single-pass materialization and admission.

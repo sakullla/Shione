@@ -307,17 +307,38 @@ func (c *Controller) ConfigureGroup(ctx context.Context, actor, id string, in Gr
 	return g, tx.Commit()
 }
 
+const (
+	DefaultAuditLimit = 200
+	MaxAuditLimit     = 500
+)
+
 type AuditEntry struct {
-	At      time.Time `json:"at"`
-	Actor   string    `json:"actor"`
-	GroupID string    `json:"group_id,omitempty"`
-	Action  string    `json:"action"`
-	Subject string    `json:"subject"`
+	At        time.Time `json:"at"`
+	Actor     string    `json:"actor"`
+	ActorName string    `json:"actor_name,omitempty"`
+	GroupID   string    `json:"group_id,omitempty"`
+	Action    string    `json:"action"`
+	Subject   string    `json:"subject"`
+}
+
+type AuditQuery struct {
+	Q      string
+	Action string
+	Actor  string
+	Limit  int
+	Offset int
+}
+
+func escapeLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
 }
 
 func (c *Controller) Audit(ctx context.Context, actor, group string) ([]AuditEntry, error) {
-	q := "SELECT at,actor,group_id,action,subject FROM identity_audit"
-	var args []any
+	return c.AuditFiltered(ctx, actor, group, AuditQuery{})
+}
+
+func (c *Controller) AuditFiltered(ctx context.Context, actor, group string, query AuditQuery) ([]AuditEntry, error) {
 	if group == "" {
 		if _, err := c.requireAdmin(actor); err != nil {
 			return nil, err
@@ -326,10 +347,76 @@ func (c *Controller) Audit(ctx context.Context, actor, group string) ([]AuditEnt
 		if _, err := c.RequireGroup(ctx, actor, group, true); err != nil {
 			return nil, err
 		}
-		q += " WHERE group_id=?"
+	}
+	limit := query.Limit
+	if limit <= 0 {
+		limit = DefaultAuditLimit
+	}
+	if limit > MaxAuditLimit {
+		limit = MaxAuditLimit
+	}
+	offset := query.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	var (
+		where []string
+		args  []any
+	)
+	if group != "" {
+		where = append(where, "group_id = ?")
 		args = append(args, group)
 	}
-	rows, err := c.store.db.QueryContext(ctx, q+" ORDER BY id DESC LIMIT 200", args...)
+	if act := strings.TrimSpace(query.Action); act != "" {
+		switch {
+		case strings.HasSuffix(act, "."):
+			where = append(where, `action LIKE ? ESCAPE '\'`)
+			args = append(args, escapeLike(act)+"%")
+		case !strings.Contains(act, "."):
+			where = append(where, `(action = ? OR action LIKE ? ESCAPE '\')`)
+			args = append(args, act, escapeLike(act)+".%")
+		default:
+			where = append(where, "action = ?")
+			args = append(args, act)
+		}
+	}
+	if af := strings.TrimSpace(query.Actor); af != "" {
+		where = append(where, "(actor = ? OR lower(actor_name) = lower(?) OR lower(actor_username) = lower(?))")
+		args = append(args, af, af, af)
+	}
+	if q := strings.TrimSpace(query.Q); q != "" {
+		pat := "%" + escapeLike(strings.ToLower(q)) + "%"
+		where = append(where, `(lower(actor) LIKE ? ESCAPE '\' OR lower(actor_name) LIKE ? ESCAPE '\' OR lower(actor_username) LIKE ? ESCAPE '\' OR lower(action) LIKE ? ESCAPE '\' OR lower(subject) LIKE ? ESCAPE '\' OR lower(group_id) LIKE ? ESCAPE '\')`)
+		args = append(args, pat, pat, pat, pat, pat, pat)
+	}
+
+	sqlQuery := `SELECT at, actor, actor_name, group_id, action, subject FROM (
+		SELECT a.id, a.at, a.actor,
+			COALESCE(
+				NULLIF(CASE WHEN tb.user_id IS NULL OR (u.name != '' AND u.name != a.actor) THEN u.name ELSE '' END, ''),
+				NULLIF(c.username, ''),
+				NULLIF(bu.name, ''),
+				NULLIF(bc.username, ''),
+				NULLIF(u.name, ''),
+				a.actor
+			) AS actor_name,
+			COALESCE(c.username, bc.username, '') AS actor_username,
+			a.group_id, a.action, a.subject
+		FROM identity_audit a
+		LEFT JOIN users u ON u.id = a.actor
+		LEFT JOIN credentials c ON c.user_id = a.actor
+		LEFT JOIN telegram_bindings tb ON tb.telegram_id = a.actor
+		LEFT JOIN users bu ON bu.id = tb.user_id
+		LEFT JOIN credentials bc ON bc.user_id = tb.user_id
+	)`
+	if len(where) > 0 {
+		sqlQuery += " WHERE " + strings.Join(where, " AND ")
+	}
+	sqlQuery += " ORDER BY id DESC LIMIT ? OFFSET ?"
+	args = append(args, limit, offset)
+
+	rows, err := c.store.db.QueryContext(ctx, sqlQuery, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +425,7 @@ func (c *Controller) Audit(ctx context.Context, actor, group string) ([]AuditEnt
 	for rows.Next() {
 		var e AuditEntry
 		var at int64
-		if err = rows.Scan(&at, &e.Actor, &e.GroupID, &e.Action, &e.Subject); err != nil {
+		if err = rows.Scan(&at, &e.Actor, &e.ActorName, &e.GroupID, &e.Action, &e.Subject); err != nil {
 			return nil, err
 		}
 		e.At = time.Unix(0, at)
