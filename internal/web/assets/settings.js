@@ -1141,6 +1141,7 @@ function buildOverviewModule({ settingsData, bs, users, scriptList, navigate }) 
   const rt = settingsData.runtime || {};
   const ret = settingsData.retention || { days: 7, stored_tasks: 0, ephemeral_tasks: 0 };
   const sub = settingsData.substore || {};
+  const speed = settingsData.speed || {};
   const targets = settingsData.targets || [];
   const probes = settingsData.custom_probes || [];
 
@@ -1149,6 +1150,12 @@ function buildOverviewModule({ settingsData, bs, users, scriptList, navigate }) 
   const missingTargetBackends = bs.filter((b) => b.kind === "agent" && b.targets_missing);
   const enabledProbes = probes.filter((p) => p.enabled !== false);
   const enabledScripts = scriptList.filter((s) => s.enabled);
+  const defaultDlSec = speed.default_download_seconds > 0 ? speed.default_download_seconds : 15;
+  const defaultUlSec = speed.default_upload_seconds > 0 ? speed.default_upload_seconds : 15;
+  const speedSummary =
+    defaultDlSec === defaultUlSec
+      ? t("默认测速 {0}s", defaultDlSec)
+      : t("默认测速 下 {0}s / 上 {1}s", defaultDlSec, defaultUlSec);
 
   const backendTone =
     onlineBackends.length === 0 ? "bad" : offlineBackends.length > 0 || missingTargetBackends.length > 0 ? "warn" : "ok";
@@ -1339,10 +1346,11 @@ function buildOverviewModule({ settingsData, bs, users, scriptList, navigate }) 
         label: t("检测与探测能力"),
         value: `${targets.length} + ${enabledProbes.length}`,
         caption: t(
-          "{0} 个目标 · {1} 条启用探测 · {2} 个启用脚本",
+          "{0} 个目标 · {1} 条探测 · {2} 个脚本 · {3}",
           targets.length,
           enabledProbes.length,
           enabledScripts.length,
+          speedSummary,
         ),
         iconName: "target",
         kpiTone: targets.length === 0 ? "warn" : "ok",
@@ -1801,17 +1809,22 @@ function buildBackendsTab(backendsList, signal, opts = {}) {
             b.state || "online",
           ),
         );
-        const baseField = field(
-          t("基础 URL（可选）"),
-          input("base_url", "url", b.base_url || ""),
-        );
+        const baseInput = input("base_url", "url", b.base_url || "");
+        const baseField = field(t("基础 URL（可选）"), baseInput);
         statusField.hidden = agent;
         baseField.hidden = agent;
+        baseInput.disabled = agent;
         const syncKind = () => {
           const remote = kindSel.value === "remote";
           addrField.hidden = !remote;
           tokenField.hidden = !remote;
-          if (clearToken) clearToken.hidden = !remote;
+          addrInput.disabled = !remote;
+          tokenInput.disabled = !remote;
+          if (clearToken) {
+            clearToken.hidden = !remote;
+            const cb = clearToken.querySelector("input");
+            if (cb) cb.disabled = !remote;
+          }
         };
         kindSel.addEventListener("change", syncKind);
         syncKind();
@@ -2620,8 +2633,12 @@ function buildTestingTargetsSubtab(settingsData, opts = {}) {
 
         const syncVisibility = () => {
           const p = purposeSel.value;
-          serviceField.hidden = p !== "service";
-          sizeField.hidden = !["download", "upload"].includes(p);
+          const isService = p === "service";
+          const isBw = ["download", "upload"].includes(p);
+          serviceField.hidden = !isService;
+          serviceSel.disabled = !isService;
+          sizeField.hidden = !isBw;
+          sizeMiBInput.disabled = !isBw;
         };
         purposeSel.addEventListener("change", syncVisibility);
         syncVisibility();
@@ -3287,14 +3304,17 @@ function buildProbesTab(settingsData, bs, opts = {}) {
     return payload;
   }
 
+  const liveTestSeq = new WeakMap();
   async function runLiveTest(probeObj, resultHost, backendID, nodeText) {
+    const seq = (liveTestSeq.get(resultHost) || 0) + 1;
+    liveTestSeq.set(resultHost, seq);
     resultHost.replaceChildren(note(t("正在执行在线试测…"), "plain"));
     try {
       const req = { probe: probeObj };
       if (backendID) req.backend_id = backendID;
       if (nodeText) req.node = { kind: "auto", value: nodeText };
       const res = await post("/v1/admin/probes/test", req);
-      if (!resultHost.isConnected) return;
+      if (liveTestSeq.get(resultHost) !== seq || !resultHost.isConnected) return;
       const toneCls =
         res.status === "success"
           ? "ok"
@@ -3325,6 +3345,7 @@ function buildProbesTab(settingsData, bs, opts = {}) {
       );
       resultHost.scrollIntoView({ behavior: "smooth", block: "nearest" });
     } catch (err) {
+      if (liveTestSeq.get(resultHost) !== seq) return;
       if (err.name === "AbortError") {
         if (resultHost.isConnected) resultHost.replaceChildren();
         return;
@@ -3918,7 +3939,7 @@ function buildProbesTab(settingsData, bs, opts = {}) {
           t("在线试测"),
           () => {
             switchStudioTabRef?.("test");
-            runStudioTestRef?.();
+            return runStudioTestRef?.();
           },
           "secondary",
           "play",
@@ -3938,6 +3959,16 @@ function buildProbesTab(settingsData, bs, opts = {}) {
   }
 
   function openPacksModal() {
+    const footerSummary = el("small", { class: "muted" });
+    const syncFooterSummary = () => {
+      footerSummary.textContent = t(
+        "共 {0} 个分区预设包 · 当前已配置 {1} 条规则",
+        packs.length,
+        probes.length,
+      );
+    };
+    syncFooterSummary();
+
     openModal({
       title: t("分区域流媒体与 AI 解锁预设库"),
       subtitle: t("覆盖全球 13 个分区，可一键启用单个分区或全量预设，启用后支持自由二次编辑。"),
@@ -3951,6 +3982,7 @@ function buildProbesTab(settingsData, bs, opts = {}) {
         const packsHost = el("div", { class: "flow" });
 
         function renderPacks() {
+          syncFooterSummary();
           const q = searchPack.value.trim().toLowerCase();
           const existingIDs = new Set(probes.map((p) => p.id));
           const visible = packs.filter((pack) => {
@@ -4059,11 +4091,7 @@ function buildProbesTab(settingsData, bs, opts = {}) {
         return el("div", { class: "flow" }, searchPack, packsHost);
       },
       footer: (modal) => [
-        el(
-          "small",
-          { class: "muted" },
-          t("共 {0} 个分区预设包 · 当前已配置 {1} 条规则", packs.length, probes.length),
-        ),
+        footerSummary,
         el(
           "div",
           { class: "actions" },
@@ -4103,12 +4131,16 @@ function buildProbesTab(settingsData, bs, opts = {}) {
   }
 
   function openProbesJsonModal() {
+    const initialJson = JSON.stringify(probes, null, 2);
+    let dirty = false;
+
     openModal({
       title: t("自定义探测规则 JSON 导入导出"),
       subtitle: t("支持备份导出、合并导入或全量替换当前自定义探测规则。"),
       icon: "code",
       size: "lg",
-      guardDirty: false,
+      guardDirty: true,
+      isDirty: () => dirty,
       body: (modal) => {
         const probeJsonArea = el(
           "textarea",
@@ -4118,8 +4150,11 @@ function buildProbesTab(settingsData, bs, opts = {}) {
             spellcheck: false,
             placeholder:
               '[{"id":"my_probe","name":"My Service","url":"https://example.com","full":{"status_codes":[200]}}]',
+            oninput: () => {
+              dirty = probeJsonArea.value !== initialJson;
+            },
           },
-          JSON.stringify(probes, null, 2),
+          initialJson,
         );
         const errHost = el("div", { class: "flow" });
         modal.__getJsonArea = () => probeJsonArea;
@@ -4183,6 +4218,7 @@ function buildProbesTab(settingsData, bs, opts = {}) {
             try {
               const res = await put("/v1/admin/probes", { probes: incoming });
               syncProbes(res.probes || incoming);
+              dirty = false;
               show(
                 t("已替换并热同步 {0} 条自定义探测规则。", (res.probes || incoming).length),
               );
@@ -4197,7 +4233,7 @@ function buildProbesTab(settingsData, bs, opts = {}) {
         el(
           "div",
           { class: "actions" },
-          btn(t("取消"), () => modal.close(true), "ghost"),
+          btn(t("取消"), () => modal.requestClose("cancel"), "ghost"),
           btn(
             t("合并导入"),
             async () => {
@@ -4222,6 +4258,7 @@ function buildProbesTab(settingsData, bs, opts = {}) {
               try {
                 const res = await put("/v1/admin/probes", { probes: merged });
                 syncProbes(res.probes || merged);
+                dirty = false;
                 show(t("已合并导入 {0} 条自定义探测规则并热同步。", incoming.length));
                 modal.close(true);
               } catch (err) {
@@ -5129,17 +5166,150 @@ function buildReportDefaultsTab(settingsData) {
   const extraHidden = (rd.hide_columns || []).filter(
     (c) => !["protocol", "entry", "exit"].includes(c),
   );
+  const sortLabels = {
+    original: "原提交顺序",
+    name: "节点名称",
+    latency_asc: "延迟升序",
+    download_desc: "下载降序",
+    upload_desc: "上传降序",
+    unlocks_desc: "解锁数降序",
+  };
+  const colLabels = {
+    protocol: "协议列",
+    entry: "入口列",
+    exit: "出口列",
+  };
+
+  const themeSel = select(
+    "theme",
+    [
+      ["light", t("浅色主题 (Light)")],
+      ["dark", t("深色主题 (Dark)")],
+    ],
+    rd.theme || "light",
+  );
+  const scaleSel = select(
+    "scale",
+    [
+      ["2", t("2x 高清 HiDPI（默认）")],
+      ["1", t("1x 标准清晰度")],
+    ],
+    String(rd.scale === 1 ? 1 : 2),
+  );
+  const sortSel = select(
+    "sort_by",
+    Object.entries(sortLabels).map(([k, l]) => [k, t(l)]),
+    rd.sort_by || "original",
+  );
+  const pageSizeInput = input("page_size", "number", rd.page_size || 0, {
+    min: 0,
+    max: 500,
+    step: 1,
+  });
+  const titleInput = input("title", "text", rd.title || "", {
+    maxlength: 120,
+    placeholder: t("留空则按任务自动生成标题"),
+  });
+  const brandInput = input("brand", "text", rd.brand || "Shione", {
+    maxlength: 64,
+    placeholder: "Shione",
+  });
+  const footerInput = input("footer", "text", rd.footer || "", {
+    maxlength: 160,
+    placeholder: t("例如：内部节点巡检报告"),
+  });
+  const hideExtraInput = input("hide_extra", "text", extraHidden.join(", "), {
+    placeholder: "latency.loss, service.wikipedia",
+  });
   const extraFold = fold(
     t("高级：其他默认隐藏项 ID"),
     field(
       t("自定义隐藏项 ID（逗号分隔）"),
-      input("hide_extra", "text", extraHidden.join(", "), {
-        placeholder: "latency.loss, service.wikipedia",
-      }),
+      hideExtraInput,
       t("填写检测项或字段 ID，未自定义导出偏好时将默认隐藏这些列。"),
     ),
   );
   if (extraHidden.length > 0) extraFold.open = true;
+
+  const hideColChecks = [
+    check("hide_col", t("隐藏协议列"), hiddenSet.has("protocol"), "protocol"),
+    check("hide_col", t("隐藏入口列"), hiddenSet.has("entry"), "entry"),
+    check("hide_col", t("隐藏出口列"), hiddenSet.has("exit"), "exit"),
+  ];
+  const maskSwitch = toggleSwitch("mask_ip", t("默认启用 IP 脱敏 / 隐藏"), rd.mask_ip !== false, {
+    description: t("普通用户底层始终强制脱敏；关闭后仅管理员导出默认展示完整 IP。"),
+  });
+
+  const summaryChipsHost = el("div", { class: "chips" });
+  const summaryKvHost = el("dl", { class: "kv" });
+  const summaryCard = el(
+    "div",
+    { class: "target-group-card report-defaults-summary" },
+    el(
+      "div",
+      { class: "target-group-head" },
+      el("h3", {}, icon("eye"), t("当前生效默认值摘要")),
+      summaryChipsHost,
+    ),
+    summaryKvHost,
+  );
+
+  function updateSummary() {
+    const themeVal = themeSel.value === "dark" ? "dark" : "light";
+    const scaleVal = scaleSel.value === "1" ? "1x" : "2x";
+    const sortText = t(sortLabels[sortSel.value] || "原提交顺序");
+    const pageNum = Number(pageSizeInput.value || 0);
+    const pageText =
+      Number.isFinite(pageNum) && pageNum > 0
+        ? t("每页 {0} 个节点", Math.round(pageNum))
+        : t("自动分页");
+    const brandText = brandInput.value.trim() || "Shione";
+    const titleText = titleInput.value.trim();
+    const footerText = footerInput.value.trim();
+    const brandSummary = [
+      brandText,
+      titleText && t("自定义标题"),
+      footerText && t("自定义页脚"),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
+    const checkedCols = hideColChecks
+      .map((wrap) => wrap.querySelector("input"))
+      .filter((cb) => cb?.checked)
+      .map((cb) => cb.value);
+    const allHidden = [...new Set([...checkedCols, ...split(hideExtraInput.value)])];
+    const hiddenText = allHidden.length
+      ? allHidden.map((c) => (colLabels[c] ? t(colLabels[c]) : c)).join("、")
+      : t("全部列默认显示");
+    const masked = Boolean(maskSwitch.input?.checked);
+
+    summaryChipsHost.replaceChildren(
+      el("span", { class: "chip" }, themeVal === "dark" ? t("深色主题") : t("浅色主题")),
+      el("span", { class: "chip info" }, scaleVal),
+      el(
+        "span",
+        { class: "chip " + (masked ? "ok" : "warn") },
+        masked ? t("IP 默认脱敏") : t("管理员可见原 IP"),
+      ),
+    );
+    summaryKvHost.replaceChildren(
+      el("dt", {}, t("默认排序与分页")),
+      el("dd", {}, `${sortText} · ${pageText}`),
+      el("dt", {}, t("品牌水印与标题")),
+      el("dd", {}, brandSummary),
+      el("dt", {}, t("默认隐藏列")),
+      el("dd", {}, hiddenText),
+      el("dt", {}, t("IP 隐私策略")),
+      el(
+        "dd",
+        {},
+        masked
+          ? t("默认启用 IP 脱敏 / 隐藏")
+          : t("管理员默认展示完整 IP（普通用户仍强制脱敏）"),
+      ),
+    );
+  }
 
   const f = form(
     async (d) => {
@@ -5162,95 +5332,36 @@ function buildReportDefaultsTab(settingsData) {
     el(
       "div",
       { class: "field-grid" },
-      field(
-        t("默认主题风格"),
-        select(
-          "theme",
-          [
-            ["light", t("浅色主题 (Light)")],
-            ["dark", t("深色主题 (Dark)")],
-          ],
-          rd.theme || "light",
-        ),
-      ),
-      field(
-        t("默认清晰度倍率"),
-        select(
-          "scale",
-          [
-            ["2", t("2x 高清 HiDPI（默认）")],
-            ["1", t("1x 标准清晰度")],
-          ],
-          String(rd.scale === 1 ? 1 : 2),
-        ),
-      ),
-      field(
-        t("默认节点排序"),
-        select(
-          "sort_by",
-          [
-            ["original", t("原提交顺序")],
-            ["name", t("节点名称")],
-            ["latency_asc", t("延迟升序")],
-            ["download_desc", t("下载降序")],
-            ["upload_desc", t("上传降序")],
-            ["unlocks_desc", t("解锁数降序")],
-          ],
-          rd.sort_by || "original",
-        ),
-      ),
-      field(
-        t("默认每页节点数（0 为自动）"),
-        input("page_size", "number", rd.page_size || 0, { min: 0, max: 500, step: 1 }),
-      ),
+      field(t("默认主题风格"), themeSel),
+      field(t("默认清晰度倍率"), scaleSel),
+      field(t("默认节点排序"), sortSel),
+      field(t("默认每页节点数（0 为自动）"), pageSizeInput),
     ),
     el(
       "div",
       { class: "field-grid" },
-      field(
-        t("默认报告标题（可选）"),
-        input("title", "text", rd.title || "", {
-          maxlength: 120,
-          placeholder: t("留空则按任务自动生成标题"),
-        }),
-      ),
-      field(
-        t("品牌名 / 水印"),
-        input("brand", "text", rd.brand || "Shione", {
-          maxlength: 64,
-          placeholder: "Shione",
-        }),
-      ),
-      field(
-        t("默认页脚说明（可选）"),
-        input("footer", "text", rd.footer || "", {
-          maxlength: 160,
-          placeholder: t("例如：内部节点巡检报告"),
-        }),
-      ),
+      field(t("默认报告标题（可选）"), titleInput),
+      field(t("品牌名 / 水印"), brandInput),
+      field(t("默认页脚说明（可选）"), footerInput),
     ),
     el(
       "fieldset",
       {},
       el("legend", {}, t("默认隐藏列（勾选即默认不显示）")),
-      el(
-        "div",
-        { class: "check-list" },
-        check("hide_col", t("隐藏协议列"), hiddenSet.has("protocol"), "protocol"),
-        check("hide_col", t("隐藏入口列"), hiddenSet.has("entry"), "entry"),
-        check("hide_col", t("隐藏出口列"), hiddenSet.has("exit"), "exit"),
-      ),
+      el("div", { class: "check-list" }, ...hideColChecks),
     ),
     extraFold,
-    toggleSwitch("mask_ip", t("默认启用 IP 脱敏 / 隐藏"), rd.mask_ip !== false, {
-      description: t("普通用户底层始终强制脱敏；关闭后仅管理员导出默认展示完整 IP。"),
-    }),
+    maskSwitch,
     note(
       t("优先级：单次导出参数 > 个人报告偏好 > 实例默认外观 > 内置默认（2x 浅色）。"),
       "plain",
     ),
     el("div", { class: "actions" }, submit(t("保存默认外观"), "primary", "save")),
   );
+  f.addEventListener("input", updateSummary);
+  f.addEventListener("change", updateSummary);
+  updateSummary();
+
   return [
     panel(
       null,
@@ -5258,6 +5369,7 @@ function buildReportDefaultsTab(settingsData) {
         [t("PNG 报告默认外观"), "palette"],
         t("统一配置 2x 高清渲染、主题风格、品牌水印、默认排序与列显隐，Web 与 Telegram 报告导出共用。"),
       ),
+      summaryCard,
       f,
     ),
   ];
@@ -6084,13 +6196,6 @@ export async function administration(signal, initialTab = "") {
   const mobileButtons = new Map();
   const subtabCountNodes = new Map();
 
-  function backendHealthTone() {
-    if (!bs.length || bs.every((b) => b.state === "offline")) return "bad";
-    if (bs.some((b) => b.state === "offline" || (b.kind === "agent" && b.targets_missing)))
-      return "warn";
-    return "ok";
-  }
-
   function integrationHealthTone() {
     if (rt.telegram_error || rt.compat_error) return "bad";
     if (rt.telegram_running || rt.compat_running || settingsData.substore?.base_url) return "ok";
@@ -6111,8 +6216,6 @@ export async function administration(signal, initialTab = "") {
       const m = mobileButtons.get(modId)?.querySelector(".admin-nav-badge");
       if (m) m.textContent = String(count);
     }
-    const bDot = desktopButtons.get("backends")?.querySelector(".admin-nav-dot");
-    if (bDot) bDot.className = "admin-nav-dot " + backendHealthTone();
   }
 
   function buildSubtabBar(items, currentSub, onSelect) {
@@ -6385,12 +6488,7 @@ export async function administration(signal, initialTab = "") {
     },
     el("span", { class: "admin-nav-label" }, t("管理模块")),
     modules.map((m) => {
-      const dotTone =
-        m.id === "backends"
-          ? backendHealthTone()
-          : m.id === "integrations"
-            ? integrationHealthTone()
-            : "";
+      const dotTone = m.id === "integrations" ? integrationHealthTone() : "";
       const b = el(
         "button",
         {
