@@ -528,9 +528,17 @@ export function actionMenu(
     if (restoreFocus && trigger.isConnected) trigger.focus();
   };
   const onOutside = (e) => {
+    if (!wrap.isConnected) {
+      close(false);
+      return;
+    }
     if (!wrap.contains(e.target)) close(false);
   };
   const onKey = (e) => {
+    if (!wrap.isConnected) {
+      close(false);
+      return;
+    }
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -1579,11 +1587,9 @@ export function openModal({
   const renderSlot = (slot) => (typeof slot === "function" ? slot(handle) : slot);
   const mountSlot = (container, slot, hideWhenEmpty = false) => {
     const rendered = renderSlot(slot);
-    const list = Array.isArray(rendered)
-      ? rendered.filter(Boolean)
-      : rendered
-        ? [rendered]
-        : [];
+    const list = (
+      Array.isArray(rendered) ? rendered.flat(Infinity) : [rendered]
+    ).filter((item) => item !== null && item !== undefined && item !== false);
     container.replaceChildren(...list);
     if (hideWhenEmpty) container.hidden = list.length === 0;
   };
@@ -1620,9 +1626,10 @@ export function openModal({
     isClosed: () => closed,
   };
 
-  mountSlot(headerExtraEl, headerExtra, true);
-  mountSlot(bodyEl, body, false);
-  mountSlot(footerEl, footer, true);
+  if (headerExtra !== null && headerExtra !== undefined)
+    mountSlot(headerExtraEl, headerExtra, true);
+  if (body !== null && body !== undefined) mountSlot(bodyEl, body, false);
+  if (footer !== null && footer !== undefined) mountSlot(footerEl, footer, true);
 
   backdrop.__closeModal = () => requestClose("back");
   backdrop.__forceClose = () => finishClose("navigate", false);
