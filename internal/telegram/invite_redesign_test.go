@@ -1002,3 +1002,112 @@ func TestInviteReviewP2PersonalQuotaGroupInviteRetestSucceeds(t *testing.T) {
 		t.Fatalf("retest card did not reach terminal state: %+v", retestCard)
 	}
 }
+
+func TestInviteReviewA2ExpiredStaysExpiredAfterSweepAndReopen(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false, func(c *Config) { c.PollInterval = time.Hour })
+	setupGroup(t, e)
+	sess301, _ := e.ctrl.TelegramSession(ctx, "301")
+	handler := e.bot.InviteHandler(e.ctrl.HTTPAuthenticator(nil))
+
+	do := func(method, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://localhost"+path, nil)
+		req.AddCookie(&http.Cookie{Name: control.SessionCookie, Value: sess301.Token})
+		if method != http.MethodGet {
+			req.Header.Set(control.CSRFHeader, sess301.CSRF)
+			req.Header.Set("Origin", "http://localhost")
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Case 1: Expired via sweepInvites -> GET, POST /release, and DM /start MUST all report expired, NOT canceled.
+	msg1 := &Message{MessageID: 140, ThreadID: 71, From: &User{ID: 200}, ReplyTo: &Message{MessageID: 139, From: &User{ID: 301}}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/invite"}
+	_ = e.bot.HandleUpdate(ctx, Update{Message: msg1})
+	_, inv1, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 71), "💬 私聊提交").URL, "?start=invite_")
+
+	future := e.bot.now().Add(16 * time.Minute)
+	e.bot.now = func() time.Time { return future }
+	e.bot.sweepInvites(ctx)
+
+	// Case 2: Expired on first post-expiry access WITHOUT prior sweep -> second access MUST ALSO report expired, NOT canceled.
+	msg2 := &Message{MessageID: 142, ThreadID: 72, From: &User{ID: 200}, ReplyTo: &Message{MessageID: 141, From: &User{ID: 301}}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/invite"}
+	_ = e.bot.HandleUpdate(ctx, Update{Message: msg2})
+	_, inv2, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 72), "💬 私聊提交").URL, "?start=invite_")
+	future2 := future.Add(16 * time.Minute)
+	e.bot.now = func() time.Time { return future2 }
+
+	for _, id := range []string{inv1, inv2} {
+		// Trigger twice to confirm post-DiscardContinuation stability.
+		for attempt := 1; attempt <= 2; attempt++ {
+			if rec := do(http.MethodGet, "/v1/telegram/invites/"+id); rec.Code != http.StatusGone || !strings.Contains(rec.Body.String(), `"code":"expired"`) {
+				t.Fatalf("inv=%s attempt=%d GET = %d %s, want 410 expired", id, attempt, rec.Code, rec.Body.String())
+			}
+			if rec := do(http.MethodPost, "/v1/telegram/invites/"+id+"/release"); rec.Code != http.StatusGone || !strings.Contains(rec.Body.String(), `"code":"expired"`) {
+				t.Fatalf("inv=%s attempt=%d POST /release = %d %s, want 410 expired", id, attempt, rec.Code, rec.Body.String())
+			}
+			if got := e.send(301, "/start invite_"+id); !strings.Contains(got, "过期") || strings.Contains(got, "取消") {
+				t.Fatalf("inv=%s attempt=%d DM /start = %q, want expired not canceled", id, attempt, got)
+			}
+		}
+	}
+}
+
+func TestInviteReviewA2DMSelfInviteCustomAllowsLaunchContinuation(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false, func(c *Config) {
+		c.PollInterval = time.Hour
+		c.MiniAppName = "shioneapp"
+	})
+
+	e.send(200, "/invite")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🧪 自选检测项")
+	slot, err := e.bot.activeKey(ctx, 200)
+	if err != nil || !strings.HasPrefix(slot, "invite_custom_") {
+		t.Fatalf("custom self-invite slot = %q err=%v", slot, err)
+	}
+	invID, _ := invitePayloadParts(strings.TrimPrefix(slot, "invite_"))
+
+	// Send YAML -> transitions to pending_confirm and shows item picker.
+	e.send(200, nativeYAML)
+	inv, _, err := e.bot.readInvite(ctx, invID)
+	if err != nil || inv.State != inviteStatePendingConfirm {
+		t.Fatalf("after custom self-invite YAML: state=%q err=%v, want pending_confirm", inv.State, err)
+	}
+
+	// "在工作台继续" (?startapp=launch_<id>) calls GET /v1/telegram/launch/<id> -> MUST return 200 OK with draft_id!
+	sess200, _ := e.ctrl.TelegramSession(ctx, "200")
+	req := httptest.NewRequest(http.MethodGet, "http://localhost/v1/telegram/launch/"+invID, nil)
+	req.AddCookie(&http.Cookie{Name: control.SessionCookie, Value: sess200.Token})
+	rec := httptest.NewRecorder()
+	e.bot.LaunchHandler(e.ctrl.HTTPAuthenticator(nil)).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"draft_id"`) {
+		t.Fatalf("GET /v1/telegram/launch/%s = %d %s, want 200 with draft_id", invID, rec.Code, rec.Body.String())
+	}
+}
+
+func TestInviteReviewA2CardlessRetestInviteNeverPostsSpuriousCardOnExpiry(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false, func(c *Config) { c.PollInterval = time.Hour })
+	setupGroup(t, e)
+
+	// Simulate a cardless personal-quota retest continuation (Card=0, State=pending_confirm).
+	id := nonce()
+	if err := e.bot.createLaunch(ctx, launch{ID: id, Actor: "200", TGID: 200, Chat: -10001, Thread: 75, Card: 0, GroupID: ""}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.bot.insertInvite(ctx, inviteRecord{
+		ID: id, Recipient: 301, Expires: e.bot.now().Add(inviteTTL).Unix(),
+		State: inviteStatePendingConfirm, SponsorName: "200", GroupTitle: "Test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	beforeCount := e.api.count()
+	future := e.bot.now().Add(16 * time.Minute)
+	e.bot.now = func() time.Time { return future }
+	e.bot.sweepInvites(ctx)
+	if afterCount := e.api.count(); afterCount != beforeCount {
+		t.Fatalf("cardless retest expiry posted %d spurious message(s):\n%s", afterCount-beforeCount, e.api.allMessages())
+	}
+}

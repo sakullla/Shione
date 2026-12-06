@@ -158,11 +158,12 @@ func (b *Bot) insertInvite(ctx context.Context, inv inviteRecord) error {
 }
 
 func (b *Bot) updateInviteConfig(ctx context.Context, inv inviteRecord) error {
-	_, err := b.db.ExecContext(ctx, `UPDATE tg_invites SET recipient=?,recipient_name=?,claimed_by=?,claimed_name=?,claim_expires=?,preset_kind=?,preset_id=?,preset_name=?,allow_pick=?,backends=?,items=?,require_confirm=?,personal_group_report=?,state=?,draft_id='',draft_rev=0,draft_nodes=0 WHERE id=?`,
+	_, err := b.db.ExecContext(ctx, `UPDATE tg_invites SET recipient=?,recipient_name=?,claimed_by=?,claimed_name=?,claim_expires=?,preset_kind=?,preset_id=?,preset_name=?,allow_pick=?,backends=?,items=?,require_confirm=?,personal_group_report=?,state=?,draft_id='',draft_rev=0,draft_nodes=0 WHERE id=? AND state IN (?,?)`,
 		inv.Recipient, inv.RecipientName, inv.ClaimedBy, inv.ClaimedName, inv.ClaimExpires,
 		inv.PresetKind, inv.PresetID, inv.PresetName,
 		boolInt(inv.AllowPick), encodeStringSlice(inv.Backends), encodeStringSlice(inv.Items),
 		boolInt(inv.RequireConfirm), boolInt(inv.PersonalGroupReport), inv.State, inv.ID,
+		inviteStateOpen, inviteStateClaimed,
 	)
 	return err
 }
@@ -733,6 +734,12 @@ func (b *Bot) renderGroupInviteCard(ctx context.Context, ln launch, inv inviteRe
 
 func (b *Bot) syncGroupInviteCard(ctx context.Context, ln launch, inv inviteRecord, lg lang) error {
 	if ln.Chat >= 0 || inv.State == inviteStateSubmitted {
+		return nil
+	}
+	// Launches created without a group invite card (e.g. retest continuations)
+	// must never post a spurious canceled/expired card into the group topic.
+	if ln.Card == 0 && (inv.State == inviteStateCanceled || inv.State == inviteStateExpired) {
+		_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET card_synced_state=? WHERE id=?", inv.State, inv.ID)
 		return nil
 	}
 	text, keys, err := b.renderGroupInviteCard(ctx, ln, inv, lg)
@@ -1308,7 +1315,7 @@ func (b *Bot) claimInvite(ctx context.Context, id string, tg int64, name string,
 	}
 	now := b.now()
 	nowUnix := now.Unix()
-	if inv.State == inviteStateCanceled || ln.Task == "discarded" {
+	if inv.State == inviteStateCanceled || (ln.Task == "discarded" && inv.State != inviteStateExpired) {
 		return inv, ln, &inviteAccessError{Code: "canceled", Message: "此邀请已被发起人取消"}
 	}
 	if inv.State == inviteStateSubmitted || inv.State == inviteStatePendingConfirm {
@@ -2258,7 +2265,10 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 	// Personal self-invite in direct mode submits straight into a single live progress card.
 	if updatedLn.Chat > 0 {
 		if updatedInv.RequireConfirm {
-			// Custom item picker for self-invite.
+			// Custom item picker for self-invite: transition to pending_confirm so
+			// "在工作台继续" (?startapp=launch_<id>) passes lookupLaunch cleanly.
+			_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET state=?, claimed=-1, draft_id=?, draft_rev=?, draft_nodes=? WHERE id=? AND state IN (?,?)",
+				inviteStatePendingConfirm, p.DraftID, p.Revision, p.Filtered, inv.ID, inviteStateOpen, inviteStateClaimed)
 			sponsorSess.Launch = updatedLn.ID
 			sponsorSess.restorePreview(p)
 			sponsorSess.Items = []string{}

@@ -820,6 +820,11 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 			if e = b.createLaunch(ctx, newLaunch); e != nil {
 				return toast("❌ 暂时无法发起复测")
 			}
+			p, pErr := b.ctrl.RetestPreview(ctx, actor, a.Value, newLaunch.ID)
+			if pErr != nil {
+				_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", newLaunch.ID)
+				return toast("❌ 无法复用原任务配置")
+			}
 			if isPersonalGroupInvite {
 				retestInv := origInv
 				retestInv.ID = newLaunch.ID
@@ -827,18 +832,14 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 				retestInv.Claimed = -1
 				retestInv.ClaimExpires = 0
 				retestInv.State = inviteStatePendingConfirm
-				retestInv.DraftID = ""
-				retestInv.DraftRev = 0
-				retestInv.DraftNodes = 0
+				retestInv.DraftID = p.DraftID
+				retestInv.DraftRev = p.Revision
+				retestInv.DraftNodes = p.Filtered
 				retestInv.TaskID = ""
 				retestInv.CardSyncedState = ""
 				if e = b.insertInvite(ctx, retestInv); e != nil {
 					return toast("❌ 暂时无法发起复测")
 				}
-			}
-			p, pErr := b.ctrl.RetestPreview(ctx, actor, a.Value, newLaunch.ID)
-			if pErr != nil {
-				return toast("❌ 无法复用原任务配置")
 			}
 			b.deliveryMu.Lock()
 			st, subErr := b.ctrl.Submit(ctx, actor, control.SubmitRequest{DraftID: p.DraftID, Revision: p.Revision})

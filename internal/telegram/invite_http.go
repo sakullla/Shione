@@ -327,7 +327,7 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 			role = "sponsor"
 		}
 
-		if inv.State == inviteStateCanceled || ln.Task == "discarded" {
+		if inv.State == inviteStateCanceled || (ln.Task == "discarded" && inv.State != inviteStateExpired) {
 			b.syncCanceledInviteCard(ctx, inv.ID)
 			writeInviteError(w, http.StatusGone, "canceled", "此邀请已被发起人取消")
 			return
@@ -483,7 +483,7 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 			writeInviteAccessErr(w, vErr)
 			return
 		}
-		if inv.State == inviteStateCanceled || ln.Task == "discarded" {
+		if inv.State == inviteStateCanceled || (ln.Task == "discarded" && inv.State != inviteStateExpired) {
 			writeInviteError(w, http.StatusGone, "canceled", "此邀请已被发起人取消")
 			return
 		}
