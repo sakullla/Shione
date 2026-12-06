@@ -327,6 +327,12 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 			role = "sponsor"
 		}
 
+		if inv.State == inviteStateCanceled || ln.Task == "discarded" {
+			b.syncCanceledInviteCard(ctx, inv.ID)
+			writeInviteError(w, http.StatusGone, "canceled", "此邀请已被发起人取消")
+			return
+		}
+
 		// Submitted or pending_confirm invites are readable strictly by the sponsor
 		// and the verified invitee of this single invitation.
 		if inv.State == inviteStateSubmitted || inv.State == inviteStatePendingConfirm {
@@ -340,6 +346,17 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 					return
 				}
 			} else {
+				nowUnix := b.now().Unix()
+				if inv.Expires <= nowUnix || ln.Expires <= nowUnix {
+					_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET state=?,claimed_by=0,claim_expires=0,draft_id='',draft_rev=0,draft_nodes=0 WHERE id=? AND state=?",
+						inviteStateExpired, inv.ID, inviteStatePendingConfirm)
+					_ = b.ctrl.DiscardContinuation(ctx, ln.Actor, inv.ID)
+					b.clearInviteActiveSlots(ctx, inv.ID)
+					inv.State = inviteStateExpired
+					_ = b.syncGroupInviteCard(ctx, ln, inv, b.langOf(ctx, ln.TGID))
+					writeInviteError(w, http.StatusGone, "expired", "此邀请已过期（超过 15 分钟有效期）")
+					return
+				}
 				if vErr := b.verifyInviteActors(ctx, ln, tgID, true); vErr != nil {
 					writeInviteAccessErr(w, vErr)
 					return
@@ -426,6 +443,10 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 				return
 			}
 		}
+		if strings.TrimSpace(req.DraftID) == "" {
+			writeInviteError(w, http.StatusBadRequest, "invalid_request", "请先预览有效节点后再提交")
+			return
+		}
 		id := r.PathValue("id")
 		inv, _, status, err := b.commitInviteDraft(ctx, id, tgID, displayName, req.DraftID, req.Revision)
 		if err != nil {
@@ -462,8 +483,24 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 			writeInviteAccessErr(w, vErr)
 			return
 		}
+		if inv.State == inviteStateCanceled || ln.Task == "discarded" {
+			writeInviteError(w, http.StatusGone, "canceled", "此邀请已被发起人取消")
+			return
+		}
+		if inv.State == inviteStateExpired || inv.Expires <= b.now().Unix() {
+			writeInviteError(w, http.StatusGone, "expired", "此邀请已过期（超过 15 分钟有效期）")
+			return
+		}
+		if inv.State == inviteStateSubmitted || inv.State == inviteStatePendingConfirm {
+			writeInviteError(w, http.StatusConflict, "used", "此邀请已提交完成")
+			return
+		}
 		if inv.Recipient > 0 && inv.Recipient != tgID && tgID != ln.TGID {
 			writeInviteError(w, http.StatusForbidden, "wrong_recipient", "此邀请不属于你")
+			return
+		}
+		if inv.Recipient == 0 && inv.State == inviteStateClaimed && inv.ClaimedBy != tgID && inv.ClaimExpires > b.now().Unix() {
+			writeInviteError(w, http.StatusConflict, "claimed_by_other", "此开放邀请正由其他群成员填写中，请稍后再试")
 			return
 		}
 		updated, _, err := b.releaseInvite(ctx, id, tgID)

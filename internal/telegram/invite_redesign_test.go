@@ -711,3 +711,294 @@ func TestGuestInviteHTTPAPIIsolationAndLifecycle(t *testing.T) {
 		t.Fatalf("removed invitee GET /result = %d, want 403", r.Code)
 	}
 }
+
+func TestInviteReviewP0NoCrossUserDraftHijackAndPresetPreserved(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, true, func(c *Config) { c.PollInterval = time.Hour })
+	setupGroup(t, e)
+
+	msg := &Message{MessageID: 101, ThreadID: 61, From: &User{ID: 200, FirstName: "Sponsor"}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/invite open"}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
+		t.Fatal(err)
+	}
+	card := e.api.cardAt(t, -10001, 61)
+	e.click(t, 200, card, "⚙️ 调整")
+	e.click(t, 200, e.api.cardAt(t, -10001, 61), "☐ 允许受邀人自选")
+	e.click(t, 200, e.api.cardAt(t, -10001, 61), "↩️ 返回邀请卡")
+	_, invID, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 61), "💬 私聊提交").URL, "?start=invite_")
+
+	origInv, _, err := e.bot.readInvite(ctx, invID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sess301, _ := e.ctrl.TelegramSession(ctx, "301")
+	sess302, _ := e.ctrl.TelegramSession(ctx, "302")
+	sess200, _ := e.ctrl.TelegramSession(ctx, "200")
+	invHandler := e.bot.InviteHandler(e.ctrl.HTTPAuthenticator(nil))
+	launchHandler := e.bot.LaunchHandler(e.ctrl.HTTPAuthenticator(nil))
+
+	do := func(h http.Handler, method, path string, sess *control.Session, body any) *httptest.ResponseRecorder {
+		var rBody *bytes.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			rBody = bytes.NewReader(raw)
+		} else {
+			rBody = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, "http://localhost"+path, rBody)
+		req.AddCookie(&http.Cookie{Name: control.SessionCookie, Value: sess.Token})
+		if method != http.MethodGet {
+			req.Header.Set(control.CSRFHeader, sess.CSRF)
+			req.Header.Set("Origin", "http://localhost")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Member 301 claims and previews private YAML while choosing an override preset ("unlock").
+	if rec := do(invHandler, http.MethodGet, "/v1/telegram/invites/"+invID, &sess301, nil); rec.Code != http.StatusOK {
+		t.Fatalf("301 GET = %d %s", rec.Code, rec.Body.String())
+	}
+	prevRec := do(invHandler, http.MethodPost, "/v1/telegram/invites/"+invID+"/preview", &sess301, map[string]any{
+		"input":       map[string]any{"value": nativeYAML},
+		"preset_kind": "quick",
+		"preset_id":   "unlock",
+	})
+	if prevRec.Code != http.StatusOK {
+		t.Fatalf("301 preview = %d %s", prevRec.Code, prevRec.Body.String())
+	}
+	var prev301 invitePreviewResponse
+	_ = json.Unmarshal(prevRec.Body.Bytes(), &prev301)
+
+	// 1. Sponsor MUST NOT prematurely access invitee 301's unsubmitted draft via /start launch_ or /v1/telegram/launch/!
+	if got := e.send(200, "/start launch_"+invID); !strings.Contains(got, "过期") && !strings.Contains(got, "不属于") {
+		t.Fatalf("sponsor prematurely opened launch_ before pending_confirm: %q", got)
+	}
+	if rec := do(launchHandler, http.MethodGet, "/v1/telegram/launch/"+invID, &sess200, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("sponsor GET /v1/telegram/launch/%s = %d, want 403", invID, rec.Code)
+	}
+
+	// 2. Lease expires (3m later) WITHOUT sweeping; member 302 directly takes over via claimInvite.
+	now := e.bot.now().Add(3 * time.Minute)
+	e.bot.now = func() time.Time { return now }
+	if rec := do(invHandler, http.MethodGet, "/v1/telegram/invites/"+invID, &sess302, nil); rec.Code != http.StatusOK {
+		t.Fatalf("302 handover GET = %d %s", rec.Code, rec.Body.String())
+	}
+	// Invitee 301's unsubmitted draft MUST be wiped and sponsor's default preset preserved!
+	if _, dErr := e.ctrl.ContinuationDraft(ctx, "200", invID); !control.IsCode(dErr, control.CodeNotFound) {
+		t.Fatalf("301's unsubmitted draft survived lease handover: err=%v", dErr)
+	}
+	afterHandover, _, _ := e.bot.readInvite(ctx, invID)
+	if afterHandover.DraftID != "" || afterHandover.PresetID != origInv.PresetID {
+		t.Fatalf("handover state leaked draft or preset: draft=%q preset=%q wantPreset=%q", afterHandover.DraftID, afterHandover.PresetID, origInv.PresetID)
+	}
+	// Member 302 attempting empty submit OR replaying 301's draft_id MUST fail!
+	if rec := do(invHandler, http.MethodPost, "/v1/telegram/invites/"+invID+"/submit", &sess302, map[string]any{}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("302 empty submit = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+	if rec := do(invHandler, http.MethodPost, "/v1/telegram/invites/"+invID+"/submit", &sess302, map[string]any{
+		"draft_id": prev301.DraftID, "revision": prev301.Revision,
+	}); rec.Code != http.StatusBadRequest && rec.Code != http.StatusConflict {
+		t.Fatalf("302 replaying 301 draft_id = %d %s, want 400/409", rec.Code, rec.Body.String())
+	}
+
+	// 3. Member 302 previews their own nodes; sponsor edits target on the card -> draft MUST be invalidated!
+	prevRec302 := do(invHandler, http.MethodPost, "/v1/telegram/invites/"+invID+"/preview", &sess302, map[string]any{
+		"input": map[string]any{"value": nativeYAML},
+	})
+	if prevRec302.Code != http.StatusOK {
+		t.Fatalf("302 preview = %d %s", prevRec302.Code, prevRec302.Body.String())
+	}
+	e.click(t, 200, e.api.cardAt(t, -10001, 61), "⚙️ 调整")
+	e.click(t, 200, e.api.cardAt(t, -10001, 61), "👤 切回仅本人提交")
+	if _, dErr := e.ctrl.ContinuationDraft(ctx, "200", invID); !control.IsCode(dErr, control.CodeNotFound) {
+		t.Fatalf("302's draft survived sponsor target edit: err=%v", dErr)
+	}
+}
+
+func TestInviteReviewP1StaleSponsorButtonsDoNotOverwriteSubmittedCard(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnvWithExecutor(t, true, worker.NewLocalExecutor(worker.LocalOptions{StateDir: t.TempDir(), BackendID: "b1"}), func(c *Config) {
+		c.PollInterval = time.Hour
+	})
+	setupGroup(t, e)
+
+	msg := &Message{MessageID: 102, ThreadID: 62, From: &User{ID: 200, FirstName: "Sponsor"}, ReplyTo: &Message{MessageID: 101, From: &User{ID: 301}}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/invite"}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
+		t.Fatal(err)
+	}
+	staleOpenCard := e.api.cardAt(t, -10001, 62)
+	_, invID, _ := strings.Cut(findButton(t, staleOpenCard, "💬 私聊提交").URL, "?start=invite_")
+
+	e.send(301, "/start invite_"+invID)
+	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
+	e.click(t, 301, e.api.cardAt(t, 301, 0), "✅ 确认开测")
+
+	tasks, _ := e.ctrl.ScopedTasks(ctx, "200", "-10001")
+	e.dispatch(tasks[0].TaskID)
+	e.bot.drain(ctx)
+	completedCard := e.api.cardAt(t, -10001, 62)
+	findButton(t, completedCard, "私聊看原图")
+
+	// Clicking stale Adjust or Cancel from the original open invite card MUST NOT overwrite the completed card!
+	e.click(t, 200, staleOpenCard, "⚙️ 调整")
+	if toast := e.api.lastToast(); !strings.Contains(toast, "已提交") {
+		t.Fatalf("stale adjust toast = %q", toast)
+	}
+	e.click(t, 200, staleOpenCard, "✖ 取消")
+	if toast := e.api.lastToast(); !strings.Contains(toast, "已提交") {
+		t.Fatalf("stale cancel toast = %q", toast)
+	}
+	afterCard := e.api.cardAt(t, -10001, 62)
+	if afterCard.Text != completedCard.Text {
+		t.Fatalf("stale sponsor callback overwrote completed card: got=%q want=%q", afterCard.Text, completedCard.Text)
+	}
+	findButton(t, afterCard, "私聊看原图")
+}
+
+func TestInviteReviewP1PendingConfirmExpiryAndDiscardLifecycleSync(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, true, func(c *Config) { c.PollInterval = time.Hour })
+	setupGroup(t, e)
+	sess200, _ := e.ctrl.TelegramSession(ctx, "200")
+	handler := e.bot.InviteHandler(e.ctrl.HTTPAuthenticator(nil))
+
+	// Case A: Expired pending_confirm cannot be submitted even before sweepInvites runs.
+	msgA := &Message{MessageID: 110, ThreadID: 63, From: &User{ID: 200}, ReplyTo: &Message{MessageID: 109, From: &User{ID: 301}}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/invite"}
+	_ = e.bot.HandleUpdate(ctx, Update{Message: msgA})
+	e.click(t, 200, e.api.cardAt(t, -10001, 63), "⚙️ 调整")
+	e.click(t, 200, e.api.cardAt(t, -10001, 63), "☐ 需我确认后再测")
+	e.click(t, 200, e.api.cardAt(t, -10001, 63), "↩️ 返回邀请卡")
+	_, invA, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 63), "💬 私聊提交").URL, "?start=invite_")
+
+	e.send(301, "/start invite_"+invA)
+	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
+	e.click(t, 301, e.api.cardAt(t, 301, 0), "📤 提交给发起人确认")
+	recA, _, _ := e.bot.readInvite(ctx, invA)
+	if recA.State != inviteStatePendingConfirm {
+		t.Fatalf("state = %q, want pending_confirm", recA.State)
+	}
+
+	// Advance past 15m TTL WITHOUT running sweepInvites yet.
+	expiredNow := e.bot.now().Add(16 * time.Minute)
+	e.bot.now = func() time.Time { return expiredNow }
+	if _, err := e.ctrl.Submit(ctx, "200", control.SubmitRequest{DraftID: recA.DraftID, Revision: recA.DraftRev}); !control.IsCode(err, control.CodeForbidden) {
+		t.Fatalf("expired pending_confirm Submit = %v, want CodeForbidden", err)
+	}
+	// GET /v1/telegram/invites/{id} MUST return 410 expired and expire the card!
+	reqA := httptest.NewRequest(http.MethodGet, "http://localhost/v1/telegram/invites/"+invA, nil)
+	reqA.AddCookie(&http.Cookie{Name: control.SessionCookie, Value: sess200.Token})
+	respA := httptest.NewRecorder()
+	handler.ServeHTTP(respA, reqA)
+	if respA.Code != http.StatusGone || !strings.Contains(respA.Body.String(), "expired") {
+		t.Fatalf("expired pending_confirm GET = %d %s", respA.Code, respA.Body.String())
+	}
+
+	// Case B: Discarding a pending_confirm draft from Web/DM marks tg_invites canceled and syncs the group card!
+	msgB := &Message{MessageID: 112, ThreadID: 64, From: &User{ID: 200}, ReplyTo: &Message{MessageID: 111, From: &User{ID: 301}}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/invite"}
+	_ = e.bot.HandleUpdate(ctx, Update{Message: msgB})
+	e.click(t, 200, e.api.cardAt(t, -10001, 64), "⚙️ 调整")
+	e.click(t, 200, e.api.cardAt(t, -10001, 64), "☐ 需我确认后再测")
+	e.click(t, 200, e.api.cardAt(t, -10001, 64), "↩️ 返回邀请卡")
+	cardB := e.api.cardAt(t, -10001, 64)
+	_, invB, _ := strings.Cut(findButton(t, cardB, "💬 私聊提交").URL, "?start=invite_")
+
+	e.send(301, "/start invite_"+invB)
+	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
+	e.click(t, 301, e.api.cardAt(t, 301, 0), "📤 提交给发起人确认")
+	recB, _, _ := e.bot.readInvite(ctx, invB)
+
+	// Simulate Web DELETE /v1/drafts/{id} via ctrl.DiscardDraft.
+	if err := e.ctrl.DiscardDraft(ctx, "200", recB.DraftID); err != nil {
+		t.Fatal(err)
+	}
+	// GET /v1/telegram/invites/{id} returns 410 canceled, and sweepInvites syncs group card to canceled!
+	reqB := httptest.NewRequest(http.MethodGet, "http://localhost/v1/telegram/invites/"+invB, nil)
+	reqB.AddCookie(&http.Cookie{Name: control.SessionCookie, Value: sess200.Token})
+	respB := httptest.NewRecorder()
+	handler.ServeHTTP(respB, reqB)
+	if respB.Code != http.StatusGone || !strings.Contains(respB.Body.String(), "canceled") {
+		t.Fatalf("discarded pending_confirm GET = %d %s", respB.Code, respB.Body.String())
+	}
+	e.bot.sweepInvites(ctx)
+	afterB := e.api.cardAt(t, -10001, 64)
+	if afterB.ID != cardB.ID || !strings.Contains(afterB.Text, "测试邀请已取消") {
+		t.Fatalf("discarded pending_confirm group card = %+v", afterB)
+	}
+}
+
+func TestInviteReviewP2NonClaimerCannotClearClaimerDMSlot(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false, func(c *Config) { c.PollInterval = time.Hour })
+	setupGroup(t, e)
+
+	msg := &Message{MessageID: 120, ThreadID: 65, From: &User{ID: 200}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/invite open"}
+	_ = e.bot.HandleUpdate(ctx, Update{Message: msg})
+	_, invID, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 65), "💬 私聊提交").URL, "?start=invite_")
+
+	// Member 301 claims via DM.
+	e.send(301, "/start invite_"+invID)
+	if slot, _ := e.bot.activeKey(ctx, 301); slot != "invite_"+invID {
+		t.Fatalf("301 active slot = %q, want invite_%s", slot, invID)
+	}
+
+	// Member 302 calls POST /v1/telegram/invites/{id}/release -> 409 claimed_by_other, and 301's DM slot stays intact!
+	sess302, _ := e.ctrl.TelegramSession(ctx, "302")
+	handler := e.bot.InviteHandler(e.ctrl.HTTPAuthenticator(nil))
+	req := httptest.NewRequest(http.MethodPost, "http://localhost/v1/telegram/invites/"+invID+"/release", nil)
+	req.AddCookie(&http.Cookie{Name: control.SessionCookie, Value: sess302.Token})
+	req.Header.Set(control.CSRFHeader, sess302.CSRF)
+	req.Header.Set("Origin", "http://localhost")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "claimed_by_other") {
+		t.Fatalf("non-claimer POST /release = %d %s, want 409 claimed_by_other", rec.Code, rec.Body.String())
+	}
+	if slot, _ := e.bot.activeKey(ctx, 301); slot != "invite_"+invID {
+		t.Fatalf("non-claimer cleared 301's DM active slot! got %q", slot)
+	}
+}
+
+func TestInviteReviewP2PersonalQuotaGroupInviteRetestSucceeds(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnvWithExecutor(t, true, worker.NewLocalExecutor(worker.LocalOptions{StateDir: t.TempDir(), BackendID: "b1"}), func(c *Config) {
+		c.PollInterval = time.Hour
+	})
+	setupGroup(t, e)
+
+	msg := &Message{MessageID: 130, ThreadID: 66, From: &User{ID: 200}, ReplyTo: &Message{MessageID: 129, From: &User{ID: 301}}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/invite"}
+	_ = e.bot.HandleUpdate(ctx, Update{Message: msg})
+	e.click(t, 200, e.api.cardAt(t, -10001, 66), "⚙️ 调整")
+	e.click(t, 200, e.api.cardAt(t, -10001, 66), "💳 切到个人额度")
+	e.click(t, 200, e.api.cardAt(t, -10001, 66), "↩️ 返回邀请卡")
+	_, invID, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 66), "💬 私聊提交").URL, "?start=invite_")
+
+	e.send(301, "/start invite_"+invID)
+	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
+	e.click(t, 301, e.api.cardAt(t, 301, 0), "✅ 确认开测")
+
+	tasks := e.tasks("200")
+	if len(tasks) != 1 {
+		t.Fatalf("tasks = %d, want 1", len(tasks))
+	}
+	e.dispatch(tasks[0].TaskID)
+	e.bot.drain(ctx)
+
+	doneCard := e.api.cardAt(t, -10001, 66)
+	e.click(t, 200, doneCard, "复测")
+	if toast := e.api.lastToast(); !strings.Contains(toast, "已在本话题发起复测") {
+		t.Fatalf("personal-quota group-retest toast = %q", toast)
+	}
+	tasksAfter := e.tasks("200")
+	if len(tasksAfter) != 2 || tasksAfter[0].GroupID != "" {
+		t.Fatalf("expected 2 personal-quota tasks after retest, got %+v", tasksAfter)
+	}
+	e.dispatch(tasksAfter[0].TaskID)
+	e.bot.drain(ctx)
+	retestCard := e.api.cardAt(t, -10001, 66)
+	if !strings.Contains(retestCard.Text, "完成") {
+		t.Fatalf("retest card did not reach terminal state: %+v", retestCard)
+	}
+}

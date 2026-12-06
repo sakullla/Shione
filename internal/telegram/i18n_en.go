@@ -715,6 +715,7 @@ In groups: <code>/test@bot</code> [#preset] to start · reply to a member with <
 	"⌛ 测试邀请已过期":              "⌛ Test invitation expired",
 	"⌛ 规则已不存在":               "⌛ Rule no longer exists",
 	"⌛ 邀请已失效":                "⌛ Invitation is no longer valid",
+	"⌛ 邀请已提交并进入测试":           "⌛ This invitation has already been submitted",
 	"⌛ 邀请状态已变更":              "⌛ Invitation state has changed",
 	"⏳ 已接收 %d 个节点，等待发起人确认":   "⏳ Received %d nodes, waiting for sponsor confirmation",
 	"⏳ 此开放邀请正由其他群成员填写中，若对方放弃或 2 分钟内未提交将自动释放": "⏳ Another group member is currently filling this open invitation; it releases after 2m or on cancel",

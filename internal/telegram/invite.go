@@ -158,7 +158,7 @@ func (b *Bot) insertInvite(ctx context.Context, inv inviteRecord) error {
 }
 
 func (b *Bot) updateInviteConfig(ctx context.Context, inv inviteRecord) error {
-	_, err := b.db.ExecContext(ctx, `UPDATE tg_invites SET recipient=?,recipient_name=?,claimed_by=?,claimed_name=?,claim_expires=?,preset_kind=?,preset_id=?,preset_name=?,allow_pick=?,backends=?,items=?,require_confirm=?,personal_group_report=?,state=? WHERE id=?`,
+	_, err := b.db.ExecContext(ctx, `UPDATE tg_invites SET recipient=?,recipient_name=?,claimed_by=?,claimed_name=?,claim_expires=?,preset_kind=?,preset_id=?,preset_name=?,allow_pick=?,backends=?,items=?,require_confirm=?,personal_group_report=?,state=?,draft_id='',draft_rev=0,draft_nodes=0 WHERE id=?`,
 		inv.Recipient, inv.RecipientName, inv.ClaimedBy, inv.ClaimedName, inv.ClaimExpires,
 		inv.PresetKind, inv.PresetID, inv.PresetName,
 		boolInt(inv.AllowPick), encodeStringSlice(inv.Backends), encodeStringSlice(inv.Items),
@@ -172,6 +172,22 @@ func (b *Bot) clearInviteActiveSlots(ctx context.Context, id string) {
 		return
 	}
 	_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_active WHERE slot=? OR slot LIKE ?", "invite_"+id, "invite_%_"+id)
+}
+
+func (b *Bot) clearInviteActiveSlotForUser(ctx context.Context, tg int64, id string) {
+	if tg <= 0 || id == "" {
+		return
+	}
+	_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_active WHERE tgid=? AND (slot=? OR slot LIKE ?)", tg, "invite_"+id, "invite_%_"+id)
+}
+
+func (b *Bot) syncCanceledInviteCard(ctx context.Context, id string) {
+	inv, ln, err := b.readInvite(ctx, id)
+	if err != nil || ln.Chat >= 0 || inv.State != inviteStateCanceled || inv.CardSyncedState == inviteStateCanceled {
+		return
+	}
+	b.clearInviteActiveSlots(ctx, id)
+	_ = b.syncGroupInviteCard(ctx, ln, inv, b.langOf(ctx, ln.TGID))
 }
 
 func displayUserName(u *User) string {
@@ -620,6 +636,9 @@ func (b *Bot) renderGroupInviteCard(ctx context.Context, ln launch, inv inviteRe
 	}
 
 	switch inv.State {
+	case inviteStateSubmitted:
+		return "", nil, nil
+
 	case inviteStateCanceled:
 		lines := []string{
 			sponsorLine,
@@ -713,11 +732,11 @@ func (b *Bot) renderGroupInviteCard(ctx context.Context, ln launch, inv inviteRe
 }
 
 func (b *Bot) syncGroupInviteCard(ctx context.Context, ln launch, inv inviteRecord, lg lang) error {
-	if ln.Chat >= 0 {
+	if ln.Chat >= 0 || inv.State == inviteStateSubmitted {
 		return nil
 	}
 	text, keys, err := b.renderGroupInviteCard(ctx, ln, inv, lg)
-	if err != nil {
+	if err != nil || text == "" {
 		return err
 	}
 	if ln.Card > 0 {
@@ -860,6 +879,9 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 	if q.From.ID != ln.TGID || ln.Actor != actor {
 		return toast("🚫 仅发起人可调整或取消此邀请")
 	}
+	if inv.State == inviteStateSubmitted {
+		return toast("⌛ 邀请已提交并进入测试")
+	}
 	if a.Command == "inv-reissue" {
 		if inv.State != inviteStateCanceled && inv.State != inviteStateExpired {
 			return toast("⌛ 当前邀请无需重新发起")
@@ -937,13 +959,16 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 	}
 
 	if a.Command == "inv-cancel" {
-		res, err := b.db.ExecContext(ctx, "UPDATE tg_invites SET state=?,claimed=-1,claimed_by=0,claim_expires=0 WHERE id=? AND state IN (?,?,?)",
+		res, err := b.db.ExecContext(ctx, "UPDATE tg_invites SET state=?,claimed=-1,claimed_by=0,claim_expires=0,draft_id='',draft_rev=0,draft_nodes=0 WHERE id=? AND state IN (?,?,?)",
 			inviteStateCanceled, inv.ID, inviteStateOpen, inviteStateClaimed, inviteStatePendingConfirm)
 		if err != nil {
 			return err
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
-			_ = b.syncGroupInviteCard(ctx, ln, inv, lg)
+			latest, latestLn, rErr := b.readInvite(ctx, inv.ID)
+			if rErr == nil && latest.State != inviteStateSubmitted {
+				_ = b.syncGroupInviteCard(ctx, latestLn, latest, lg)
+			}
 			return toast("⌛ 邀请状态已变更")
 		}
 		_ = b.ctrl.DiscardContinuation(ctx, ln.Actor, inv.ID)
@@ -952,6 +977,9 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		inv.State = inviteStateCanceled
 		inv.ClaimedBy = 0
 		inv.ClaimExpires = 0
+		inv.DraftID = ""
+		inv.DraftRev = 0
+		inv.DraftNodes = 0
 		_ = b.answer(ctx, q.ID, tr(lg, "⏹ 已取消邀请"))
 		return b.syncGroupInviteCard(ctx, ln, inv, lg)
 	}
@@ -959,10 +987,14 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 	// All remaining adjustment commands require an active open/claimed invite.
 	if inv.Expires <= b.now().Unix() || (inv.State != inviteStateOpen && inv.State != inviteStateClaimed) {
 		if inv.Expires <= b.now().Unix() && (inv.State == inviteStateOpen || inv.State == inviteStateClaimed) {
-			_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET state=? WHERE id=?", inviteStateExpired, inv.ID)
+			_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET state=?,claimed_by=0,claim_expires=0,draft_id='',draft_rev=0,draft_nodes=0 WHERE id=? AND state IN (?,?)",
+				inviteStateExpired, inv.ID, inviteStateOpen, inviteStateClaimed)
+			_ = b.ctrl.DiscardContinuation(ctx, ln.Actor, inv.ID)
 			inv.State = inviteStateExpired
 		}
-		_ = b.syncGroupInviteCard(ctx, ln, inv, lg)
+		if inv.State != inviteStateSubmitted {
+			_ = b.syncGroupInviteCard(ctx, ln, inv, lg)
+		}
 		return toast("⌛ 邀请状态已变更")
 	}
 
@@ -1007,6 +1039,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		if err := b.updateInviteConfig(ctx, inv); err != nil {
 			return err
 		}
+		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
 		_ = b.answer(ctx, q.ID, tr(lg, "✅ 已切换方案"))
 		text, keys, err := b.renderInviteAdjustCard(ctx, ln, inv, lg)
 		if err != nil {
@@ -1037,6 +1070,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		if err := b.updateInviteConfig(ctx, inv); err != nil {
 			return err
 		}
+		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
 		_ = b.answer(ctx, q.ID, tr(lg, "✅ 已切换方案"))
 		text, keys, err := b.renderInviteAdjustCard(ctx, ln, inv, lg)
 		if err != nil {
@@ -1098,6 +1132,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		if err := b.updateInviteConfig(ctx, inv); err != nil {
 			return err
 		}
+		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
 		_ = b.answer(ctx, q.ID, "")
 		text, keys, err := b.renderInviteBackendsAdjust(ctx, ln, inv, lg)
 		if err != nil {
@@ -1106,6 +1141,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
 
 	case "inv-toggle-target":
+		prevClaimedBy := inv.ClaimedBy
 		if inv.Recipient != 0 {
 			inv.Recipient = 0
 			inv.RecipientName = ""
@@ -1125,6 +1161,10 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		}
 		if err := b.updateInviteConfig(ctx, inv); err != nil {
 			return err
+		}
+		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
+		if prevClaimedBy > 0 {
+			b.clearInviteActiveSlotForUser(ctx, prevClaimedBy, inv.ID)
 		}
 		text, keys, err := b.renderInviteAdjustCard(ctx, ln, inv, lg)
 		if err != nil {
@@ -1180,6 +1220,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		if err := b.updateInviteConfig(ctx, inv); err != nil {
 			return err
 		}
+		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
 		text, keys, err := b.renderInviteAdjustCard(ctx, ln, inv, lg)
 		if err != nil {
 			return err
@@ -1191,6 +1232,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		if err := b.updateInviteConfig(ctx, inv); err != nil {
 			return err
 		}
+		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
 		_ = b.answer(ctx, q.ID, "")
 		text, keys, err := b.renderInviteAdjustCard(ctx, ln, inv, lg)
 		if err != nil {
@@ -1203,6 +1245,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		if err := b.updateInviteConfig(ctx, inv); err != nil {
 			return err
 		}
+		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
 		_ = b.answer(ctx, q.ID, "")
 		text, keys, err := b.renderInviteAdjustCard(ctx, ln, inv, lg)
 		if err != nil {
@@ -1273,8 +1316,10 @@ func (b *Bot) claimInvite(ctx context.Context, id string, tg int64, name string,
 	}
 	if inv.State == inviteStateExpired || inv.Expires <= nowUnix || ln.Expires <= nowUnix {
 		if inv.State == inviteStateOpen || inv.State == inviteStateClaimed {
-			_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET state=?,claimed_by=0,claim_expires=0 WHERE id=? AND state IN (?,?)",
+			_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET state=?,claimed_by=0,claim_expires=0,draft_id='',draft_rev=0,draft_nodes=0 WHERE id=? AND state IN (?,?)",
 				inviteStateExpired, inv.ID, inviteStateOpen, inviteStateClaimed)
+			_ = b.ctrl.DiscardContinuation(ctx, ln.Actor, inv.ID)
+			b.clearInviteActiveSlots(ctx, inv.ID)
 			inv.State = inviteStateExpired
 			_ = b.syncGroupInviteCard(ctx, ln, inv, b.langOf(ctx, ln.TGID))
 		}
@@ -1298,12 +1343,17 @@ func (b *Bot) claimInvite(ctx context.Context, id string, tg int64, name string,
 			return inv, ln, nil
 		}
 		leaseUntil := now.Add(inviteClaimLease).Unix()
+		prevClaimer := inv.ClaimedBy
 		wasSameClaimer := inv.State == inviteStateClaimed && inv.ClaimedBy == tg && inv.ClaimExpires > nowUnix
 		res, err := b.db.ExecContext(ctx, `UPDATE tg_invites
-			SET state=?, claimed_by=?, claimed_name=?, claim_expires=?, claimed=?, invitee_chat=?
+			SET state=?, claimed_by=?, claimed_name=?, claim_expires=?, claimed=?, invitee_chat=?,
+				draft_id=CASE WHEN claimed_by<>? THEN '' ELSE draft_id END,
+				draft_rev=CASE WHEN claimed_by<>? THEN 0 ELSE draft_rev END,
+				draft_nodes=CASE WHEN claimed_by<>? THEN 0 ELSE draft_nodes END
 			WHERE id=? AND recipient=0 AND expires>?
 			  AND (state=? OR (state=? AND (claimed_by=? OR claim_expires<=?)))`,
 			inviteStateClaimed, tg, name, leaseUntil, leaseUntil, tg,
+			tg, tg, tg,
 			inv.ID, nowUnix, inviteStateOpen, inviteStateClaimed, tg, nowUnix,
 		)
 		if err != nil {
@@ -1317,6 +1367,15 @@ func (b *Bot) claimInvite(ctx context.Context, id string, tg int64, name string,
 				exp = &t
 			}
 			return latest, ln, &inviteAccessError{Code: "claimed_by_other", Message: "此开放邀请正由其他群成员填写中，请稍后再试", ClaimExpiresAt: exp}
+		}
+		if prevClaimer != 0 && prevClaimer != tg {
+			// Lease handover to a new member: drop the prior claimer's unsubmitted
+			// private subscription draft and clear only the prior claimer's DM slot.
+			_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
+			b.clearInviteActiveSlotForUser(ctx, prevClaimer, inv.ID)
+			inv.DraftID = ""
+			inv.DraftRev = 0
+			inv.DraftNodes = 0
 		}
 		inv.State = inviteStateClaimed
 		inv.ClaimedBy = tg
@@ -1344,7 +1403,7 @@ func (b *Bot) claimInvite(ctx context.Context, id string, tg int64, name string,
 }
 
 func (b *Bot) releaseInvite(ctx context.Context, id string, tg int64) (inviteRecord, launch, error) {
-	b.clearInviteActiveSlots(ctx, id)
+	b.clearInviteActiveSlotForUser(ctx, tg, id)
 	_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_sessions WHERE tgid=? AND (slot=? OR slot LIKE ?)", tg, "invite_"+id, "invite_%_"+id)
 	inv, ln, err := b.readInvite(ctx, id)
 	if err != nil {
@@ -1360,6 +1419,7 @@ func (b *Bot) releaseInvite(ctx context.Context, id string, tg int64) (inviteRec
 			return inv, ln, err
 		}
 		if n, _ := res.RowsAffected(); n == 1 {
+			_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
 			inv.State = inviteStateOpen
 			inv.ClaimedBy = 0
 			inv.ClaimedName = ""
@@ -1370,7 +1430,11 @@ func (b *Bot) releaseInvite(ctx context.Context, id string, tg int64) (inviteRec
 			_ = b.syncGroupInviteCard(ctx, ln, inv, b.langOf(ctx, ln.TGID))
 		}
 	} else if inv.Recipient == tg && inv.State == inviteStateOpen {
+		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
 		_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET draft_id='', draft_rev=0, draft_nodes=0 WHERE id=? AND state=?", inv.ID, inviteStateOpen)
+		inv.DraftID = ""
+		inv.DraftRev = 0
+		inv.DraftNodes = 0
 	}
 	return inv, ln, nil
 }
@@ -1517,14 +1581,17 @@ func (b *Bot) previewInviteInput(ctx context.Context, id string, tg int64, name 
 		return p, inv, ln, err
 	}
 	if p.Filtered > 0 {
+		// Return the invitee's effective preset on the in-memory response without
+		// mutating tg_invites.preset_* so abandoning an open invite preserves the
+		// sponsor's default preset cleanly.
 		if inv.AllowPick && effID != "" && (effKind != inv.PresetKind || effID != inv.PresetID) {
 			inv.PresetKind, inv.PresetID, inv.PresetName = effKind, effID, effName
 		}
 		inv.DraftID = p.DraftID
 		inv.DraftRev = p.Revision
 		inv.DraftNodes = p.Filtered
-		_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET preset_kind=?,preset_id=?,preset_name=?,draft_id=?,draft_rev=?,draft_nodes=? WHERE id=?",
-			inv.PresetKind, inv.PresetID, inv.PresetName, inv.DraftID, inv.DraftRev, inv.DraftNodes, inv.ID)
+		_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET draft_id=?,draft_rev=?,draft_nodes=? WHERE id=?",
+			inv.DraftID, inv.DraftRev, inv.DraftNodes, inv.ID)
 	}
 	return p, inv, ln, nil
 }
@@ -1534,14 +1601,14 @@ func (b *Bot) commitInviteDraft(ctx context.Context, id string, tg int64, name s
 	if err != nil {
 		return inv, ln, model.TaskStatus{}, err
 	}
-	if inv.DraftID == "" {
+	if inv.DraftID == "" || strings.TrimSpace(draftID) == "" {
 		return inv, ln, model.TaskStatus{}, &inviteAccessError{Code: "invalid_request", Message: "请先预览有效节点后再提交"}
 	}
 	p, err := b.ctrl.ContinuationDraft(ctx, ln.Actor, inv.ID)
 	if err != nil {
 		return inv, ln, model.TaskStatus{}, &inviteAccessError{Code: "invalid_request", Message: "请先预览有效节点后再提交"}
 	}
-	if p.DraftID != inv.DraftID || (draftID != "" && (p.DraftID != draftID || (draftRev > 0 && p.Revision != draftRev))) {
+	if p.DraftID != inv.DraftID || p.DraftID != draftID || (draftRev > 0 && p.Revision != draftRev) {
 		return inv, ln, model.TaskStatus{}, &inviteAccessError{Code: "conflict", Message: "预览草稿已更新，请重新预览后再提交"}
 	}
 	if p.Filtered == 0 {
@@ -1682,6 +1749,7 @@ func (b *Bot) sweepInvites(ctx context.Context) {
 			if n, _ := res.RowsAffected(); n == 1 {
 				b.clearInviteActiveSlots(ctx, id)
 				if inv, ln, rErr := b.readInvite(ctx, id); rErr == nil {
+					_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, id)
 					_ = b.syncGroupInviteCard(ctx, ln, inv, b.langOf(ctx, ln.TGID))
 				}
 			}
@@ -1702,7 +1770,7 @@ func (b *Bot) sweepInvites(ctx context.Context) {
 		expRows.Close()
 		for _, id := range ids {
 			res, uErr := b.db.ExecContext(ctx, `UPDATE tg_invites
-				SET state=?, claimed_by=0, claim_expires=0
+				SET state=?, claimed_by=0, claim_expires=0, draft_id='', draft_rev=0, draft_nodes=0
 				WHERE id=? AND state IN (?,?,?) AND expires<=?`,
 				inviteStateExpired, id, inviteStateOpen, inviteStateClaimed, inviteStatePendingConfirm, nowUnix)
 			if uErr != nil {
@@ -1711,9 +1779,27 @@ func (b *Bot) sweepInvites(ctx context.Context) {
 			if n, _ := res.RowsAffected(); n == 1 {
 				b.clearInviteActiveSlots(ctx, id)
 				if inv, ln, rErr := b.readInvite(ctx, id); rErr == nil {
+					_ = b.ctrl.DiscardContinuation(ctx, ln.Actor, id)
 					_ = b.syncGroupInviteCard(ctx, ln, inv, b.langOf(ctx, ln.TGID))
 				}
 			}
+		}
+	}
+
+	// 3. Sync canceled group cards whose draft was discarded from DM or Web.
+	cancelRows, err := b.db.QueryContext(ctx, `SELECT id FROM tg_invites WHERE state=? AND card_synced_state<>? LIMIT 20`,
+		inviteStateCanceled, inviteStateCanceled)
+	if err == nil {
+		var ids []string
+		for cancelRows.Next() {
+			var id string
+			if cancelRows.Scan(&id) == nil {
+				ids = append(ids, id)
+			}
+		}
+		cancelRows.Close()
+		for _, id := range ids {
+			b.syncCanceledInviteCard(ctx, id)
 		}
 	}
 }
@@ -2068,7 +2154,7 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 	if err != nil {
 		var accErr *inviteAccessError
 		if errors.As(err, &accErr) {
-			b.clearInviteActiveSlots(ctx, id)
+			b.clearInviteActiveSlotForUser(ctx, tg, id)
 			return b.reply(ctx, tg, tr(lg, inviteErrorBanner(accErr.Code)))
 		}
 		return b.reply(ctx, tg, tr(lg, "⌛ 邀请已失效或已填写"))
@@ -2268,7 +2354,7 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 	if err != nil {
 		var accErr *inviteAccessError
 		if errors.As(err, &accErr) {
-			b.clearInviteActiveSlots(ctx, invID)
+			b.clearInviteActiveSlotForUser(ctx, tg, invID)
 			return toast(inviteErrorBanner(accErr.Code))
 		}
 		return toast("⌛ 邀请已失效")
@@ -2279,10 +2365,19 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 	dmSess.Launch = inv.ID
 	dmSess.lang = lg
 
+	// Apply any temporary invitee preset override stored in dmSess.Role without
+	// mutating tg_invites (so abandoning an open invite keeps sponsor's default).
+	displayInv := inv
+	if inv.AllowPick && dmSess.Role != "" {
+		if _, _, _, _, effKind, effID, effName, rErr := b.resolveInviteExecution(ctx, ln, inv, updatedPresetKind(dmSess), updatedPresetID(dmSess)); rErr == nil && effID != "" {
+			displayInv.PresetKind, displayInv.PresetID, displayInv.PresetName = effKind, effID, effName
+		}
+	}
+
 	switch a.Command {
 	case "inv-dm-back":
 		_ = b.answer(ctx, q.ID, "")
-		text, keys, err := b.inviteGuidanceCard(ctx, actor, tg, ln, inv, lg)
+		text, keys, err := b.inviteGuidanceCard(ctx, actor, tg, ln, displayInv, lg)
 		if err != nil {
 			return err
 		}
@@ -2303,7 +2398,7 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 				continue
 			}
 			prefix := quickPresetIcon(qp.ID) + " "
-			if inv.PresetKind == "quick" && inv.PresetID == qp.ID {
+			if displayInv.PresetKind == "quick" && displayInv.PresetID == qp.ID {
 				prefix = "✓ "
 			}
 			cur = append(cur, choice{prefix + tr(lg, qp.Name), "inv-dm-set-preset", inv.ID + "|quick:" + qp.ID})
@@ -2317,7 +2412,7 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 		}
 		for _, r := range cat.Rules {
 			prefix := "📌 "
-			if inv.PresetKind == "rule" && inv.PresetID == r.ID {
+			if displayInv.PresetKind == "rule" && displayInv.PresetID == r.ID {
 				prefix = "✓ 📌 "
 			}
 			rows = append(rows, []choice{{prefix + r.Name, "inv-dm-set-preset", inv.ID + "|rule:" + r.ID}})
@@ -2343,7 +2438,7 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 		if kind == "quick" {
 			for _, qp := range cat.QuickPresets {
 				if qp.ID == pid && len(qp.Items) > 0 {
-					inv.PresetKind, inv.PresetID, inv.PresetName = "quick", qp.ID, qp.Name
+					displayInv.PresetKind, displayInv.PresetID, displayInv.PresetName = "quick", qp.ID, qp.Name
 					found = true
 					break
 				}
@@ -2351,7 +2446,7 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 		} else if kind == "rule" {
 			for _, r := range cat.Rules {
 				if r.ID == pid {
-					inv.PresetKind, inv.PresetID, inv.PresetName = "rule", r.ID, r.Name
+					displayInv.PresetKind, displayInv.PresetID, displayInv.PresetName = "rule", r.ID, r.Name
 					found = true
 					break
 				}
@@ -2360,11 +2455,10 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 		if !found {
 			return toast("⛔ 所选方案当前不可用")
 		}
-		dmSess.Role = inv.PresetKind + "|" + inv.PresetID
+		dmSess.Role = displayInv.PresetKind + "|" + displayInv.PresetID
 		_ = b.saveSession(ctx, dmSess, true)
-		_ = b.updateInviteConfig(ctx, inv)
 		_ = b.answer(ctx, q.ID, tr(lg, "✅ 已切换方案"))
-		text, keys, err := b.inviteGuidanceCard(ctx, actor, tg, ln, inv, lg)
+		text, keys, err := b.inviteGuidanceCard(ctx, actor, tg, ln, displayInv, lg)
 		if err != nil {
 			return err
 		}
@@ -2385,8 +2479,10 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 		dmSess.DraftID = ""
 		dmSess.Revision = 0
 		_ = b.saveSession(ctx, dmSess, true)
+		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
+		_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET draft_id='',draft_rev=0,draft_nodes=0 WHERE id=? AND state IN (?,?)", inv.ID, inviteStateOpen, inviteStateClaimed)
 		_ = b.answer(ctx, q.ID, tr(lg, "🔁 请重新发送订阅或文件"))
-		text, keys, err := b.inviteGuidanceCard(ctx, actor, tg, ln, inv, lg)
+		text, keys, err := b.inviteGuidanceCard(ctx, actor, tg, ln, displayInv, lg)
 		if err != nil {
 			return err
 		}

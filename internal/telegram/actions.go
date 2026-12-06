@@ -775,7 +775,7 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 	case "group-report", "group-stop", "group-refresh", "group-retest":
 		status, e := b.ctrl.Status(ctx, actor, a.Value)
 		chatID := strconv.FormatInt(a.Chat, 10)
-		_, invLaunch, hasInv := b.inviteByTask(ctx, a.Value)
+		origInv, invLaunch, hasInv := b.inviteByTask(ctx, a.Value)
 		isPersonalGroupInvite := hasInv && invLaunch.Chat == a.Chat && status.GroupID == ""
 		if e != nil || (status.GroupID != chatID && !isPersonalGroupInvite) {
 			return toast("🚫 群权限已变更")
@@ -810,9 +810,31 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 		}
 		if a.Command == "group-retest" {
 			groupID := strconv.FormatInt(a.Chat, 10)
-			newLaunch := launch{ID: nonce(), Actor: actor, TGID: a.TGID, Chat: a.Chat, Thread: a.Thread, GroupID: groupID}
+			retestGroupID := groupID
+			retestKind := "group"
+			if isPersonalGroupInvite {
+				retestGroupID = ""
+				retestKind = "group_personal"
+			}
+			newLaunch := launch{ID: nonce(), Actor: actor, TGID: a.TGID, Chat: a.Chat, Thread: a.Thread, GroupID: retestGroupID}
 			if e = b.createLaunch(ctx, newLaunch); e != nil {
 				return toast("❌ 暂时无法发起复测")
+			}
+			if isPersonalGroupInvite {
+				retestInv := origInv
+				retestInv.ID = newLaunch.ID
+				retestInv.Expires = b.now().Add(inviteTTL).Unix()
+				retestInv.Claimed = -1
+				retestInv.ClaimExpires = 0
+				retestInv.State = inviteStatePendingConfirm
+				retestInv.DraftID = ""
+				retestInv.DraftRev = 0
+				retestInv.DraftNodes = 0
+				retestInv.TaskID = ""
+				retestInv.CardSyncedState = ""
+				if e = b.insertInvite(ctx, retestInv); e != nil {
+					return toast("❌ 暂时无法发起复测")
+				}
 			}
 			p, pErr := b.ctrl.RetestPreview(ctx, actor, a.Value, newLaunch.ID)
 			if pErr != nil {
@@ -821,7 +843,7 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 			b.deliveryMu.Lock()
 			st, subErr := b.ctrl.Submit(ctx, actor, control.SubmitRequest{DraftID: p.DraftID, Revision: p.Revision})
 			if subErr == nil {
-				d := delivery{Task: st.TaskID, Actor: actor, TG: a.TGID, Chat: a.Chat, Thread: a.Thread, Kind: "group"}
+				d := delivery{Task: st.TaskID, Actor: actor, TG: a.TGID, Chat: a.Chat, Thread: a.Thread, Kind: retestKind}
 				if summary, sumErr := b.ctrl.Summary(ctx, actor, st.TaskID); sumErr == nil {
 					body := groupSummary(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now())
 					keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())

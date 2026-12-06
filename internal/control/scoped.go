@@ -105,6 +105,24 @@ func (c *Controller) RetestPreview(ctx context.Context, actor, task string, cont
 	}
 	return c.savePreview(ctx, actor, PreviewRequest{PerNodeLimit: r.PerNodeLimit, ContinuationID: optionalContinuation(continuation), Input: r.Input, Filter: r.Task.Filter, Items: r.Task.Selection.Selected, Backends: r.Task.Backends, GroupID: r.GroupID, Params: &r.Params}, r.RuleID, r.Task.ID)
 }
+
+// ClearContinuationDraft removes any unsubmitted preview draft bound to
+// continuation without invoking the continuation discarder, so a reusable
+// Telegram launch (such as an open invitation) remains active.
+func (c *Controller) ClearContinuationDraft(ctx context.Context, actor, continuation string) error {
+	if continuation == "" {
+		return nil
+	}
+	if validTelegramID(actor) {
+		var err error
+		actor, err = c.ResolveTelegram(ctx, actor)
+		if err != nil {
+			return err
+		}
+	}
+	_, err := c.store.db.ExecContext(ctx, `DELETE FROM drafts WHERE actor=? AND task_id='' AND json_extract(snapshot,'$.Request.continuation_id')=?`, actor, continuation)
+	return err
+}
 func (c *Controller) viewTask(ctx context.Context, actor, id string) (*taskRecord, error) {
 	return c.authorizeRead(ctx, actor, id, false)
 }

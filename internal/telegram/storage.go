@@ -215,7 +215,10 @@ func (b *Bot) lookupLaunch(ctx context.Context, actor, id string) (launch, error
 	var invState string
 	var invExpires int64
 	if iErr := b.db.QueryRowContext(ctx, "SELECT state,expires FROM tg_invites WHERE id=?", id).Scan(&invState, &invExpires); iErr == nil {
-		if invState == inviteStateCanceled || invState == inviteStateExpired || invExpires <= b.now().Unix() {
+		// Sponsor continuation links (?start=launch_<id> / /v1/telegram/launch/<id>)
+		// are only accessible once an invitee explicitly hands off a draft for
+		// sponsor confirmation, preventing premature access to unsubmitted nodes.
+		if invState != inviteStatePendingConfirm || invExpires <= b.now().Unix() {
 			return l, errors.New("入口已过期、已使用或身份不符")
 		}
 	}
@@ -233,14 +236,22 @@ func (b *Bot) createLaunch(ctx context.Context, l launch) error {
 }
 
 func (b *Bot) discardDraft(ctx context.Context, s *session) error {
+	launchID := s.Launch
 	if s.DraftID != "" {
 		err := b.ctrl.DiscardDraft(ctx, s.Actor, s.DraftID)
 		if !control.IsCode(err, control.CodeNotFound) {
+			if err == nil && launchID != "" {
+				b.syncCanceledInviteCard(ctx, launchID)
+			}
 			return err
 		}
 	}
-	if s.Launch != "" {
-		return b.ctrl.DiscardContinuation(ctx, s.Actor, s.Launch)
+	if launchID != "" {
+		err := b.ctrl.DiscardContinuation(ctx, s.Actor, launchID)
+		if err == nil {
+			b.syncCanceledInviteCard(ctx, launchID)
+		}
+		return err
 	}
 	return nil
 }
@@ -249,6 +260,12 @@ func (b *Bot) discardLaunch(ctx context.Context, tx *sql.Tx, actor, id string) e
 	// Keep the original card claimed until its buttons expire, so replaying
 	// the original callback cannot recreate a canceled continuation.
 	if _, err := tx.ExecContext(ctx, "UPDATE tg_launches SET task='discarded' WHERE id=? AND actor=? AND task=''", id, actor); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE tg_invites
+		SET state=?, claimed=-1, claimed_by=0, claim_expires=0, draft_id='', draft_rev=0, draft_nodes=0
+		WHERE id=? AND state IN (?,?,?)`,
+		inviteStateCanceled, id, inviteStateOpen, inviteStateClaimed, inviteStatePendingConfirm); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM tg_actions WHERE actor=? AND version>0 AND slot IN
@@ -298,8 +315,15 @@ func (b *Bot) bindLaunch(ctx context.Context, tx *sql.Tx, actor, group, id, task
 		return err
 	}
 	if isInvite {
-		if _, err = tx.ExecContext(ctx, "UPDATE tg_invites SET state='submitted', task_id=?, claimed=-1 WHERE id=?", task, id); err != nil {
+		res, err := tx.ExecContext(ctx, `UPDATE tg_invites
+			SET state=?, task_id=?, claimed=-1
+			WHERE id=? AND state NOT IN (?,?) AND expires>?`,
+			inviteStateSubmitted, task, id, inviteStateCanceled, inviteStateExpired, b.now().Unix())
+		if err != nil {
 			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return &control.RequestError{Code: control.CodeForbidden, Message: "Telegram 入口已过期或不属于本任务"}
 		}
 	}
 	var preview int64
