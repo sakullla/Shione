@@ -611,3 +611,35 @@ func moveBackendQuotas(ctx context.Context, tx *sql.Tx, oldID, newID string) err
 	_, err = tx.ExecContext(ctx, "DELETE FROM backend_quota WHERE scope=?", "u:"+oldID)
 	return err
 }
+
+// taskEstimate sums the per-backend estimates frozen in task_budget.caps at
+// confirmation. It is a read-only view of what the task reserved and never
+// feeds quota accounting. Tasks without a budget (zero-retention, or confirmed
+// before backend quotas existed) return nil.
+func (c *Controller) taskEstimate(ctx context.Context, taskID string) (*GroupLimits, error) {
+	var capsJSON string
+	err := c.store.db.QueryRowContext(ctx, "SELECT caps FROM task_budget WHERE task_id=?", taskID).Scan(&capsJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	caps := map[string]backendBudget{}
+	if strings.TrimSpace(capsJSON) == "" || json.Unmarshal([]byte(capsJSON), &caps) != nil {
+		return nil, nil
+	}
+	var sum *GroupLimits
+	for _, budget := range caps {
+		if budget.Estimate == nil {
+			continue
+		}
+		if sum == nil {
+			sum = &GroupLimits{}
+		}
+		sum.Tasks += budget.Estimate.Tasks
+		sum.UploadBytes += budget.Estimate.UploadBytes
+		sum.DownloadBytes += budget.Estimate.DownloadBytes
+	}
+	return sum, nil
+}

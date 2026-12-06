@@ -55,6 +55,44 @@ type CatalogView struct {
 	RetentionDays   int                          `json:"retention_days"`
 	// MaxBackends is the instance limit of backends one test may select.
 	MaxBackends int `json:"max_backends"`
+	// BackendState is a read-only diagnosis of why the space has no usable
+	// backend (see CatalogBackendState). It never names hidden backends.
+	BackendState CatalogBackendState `json:"backend_state"`
+}
+
+// CatalogBackendState explains whether a space has an online backend the
+// actor may use and, when it has none, why.
+type CatalogBackendState string
+
+const (
+	// CatalogBackendsOK: at least one visible backend is online.
+	CatalogBackendsOK CatalogBackendState = "ok"
+	// CatalogBackendsUnallocated: the instance grant of the group has no
+	// backend (group spaces only).
+	CatalogBackendsUnallocated CatalogBackendState = "unallocated"
+	// CatalogBackendsNotEnabled: the group is granted backends but none the
+	// actor may see is enabled in the group policy (group spaces only).
+	CatalogBackendsNotEnabled CatalogBackendState = "not_enabled"
+	// CatalogBackendsOffline: visible backends exist but all are offline, or
+	// the personal space has no visible backend at all.
+	CatalogBackendsOffline CatalogBackendState = "offline"
+)
+
+// catalogBackendState derives CatalogBackendState from the backends the actor
+// sees in the space; online reports whether any of them is online.
+func catalogBackendState(groupID string, g Group, visible []BackendView, online bool) CatalogBackendState {
+	switch {
+	case online:
+		return CatalogBackendsOK
+	case groupID == "":
+		return CatalogBackendsOffline
+	case len(g.Backends) == 0:
+		return CatalogBackendsUnallocated
+	case len(visible) == 0:
+		return CatalogBackendsNotEnabled
+	default:
+		return CatalogBackendsOffline
+	}
 }
 
 func (c *Controller) resolvePreferenceActor(ctx context.Context, actor string) (string, bool, error) {
@@ -281,7 +319,8 @@ func (c *Controller) resolveDefaultBackends(ctx context.Context, actor, groupID 
 func (c *Controller) buildQuickPresets(items []model.TestItem) []QuickPreset {
 	enabled := make(map[string]bool, len(items))
 	var serviceIDs []string
-	var allEnabled []string
+	// Never nil: an empty space must serialize "items": [] for every preset.
+	allEnabled := []string{}
 	for _, it := range items {
 		if !it.Enabled {
 			continue
@@ -482,6 +521,7 @@ func (c *Controller) Catalog(ctx context.Context, actor, groupID string, backend
 	if rules == nil {
 		rules = []Rule{}
 	}
+	backendState := catalogBackendState(groupID, g, visibleBackends, len(defaultBackends) > 0)
 
 	return CatalogView{
 		GroupID:         groupID,
@@ -500,5 +540,6 @@ func (c *Controller) Catalog(ctx context.Context, actor, groupID string, backend
 		Usage:           usage,
 		RetentionDays:   c.RetentionDays(ctx),
 		MaxBackends:     taskSettings.MaxBackends,
+		BackendState:    backendState,
 	}, nil
 }

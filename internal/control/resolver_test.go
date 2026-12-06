@@ -278,8 +278,8 @@ DELETE FROM migration_history WHERE version >= 9; PRAGMA user_version = 8;`); er
 
 	ctrl := env.reopen(false)
 	db := ctrl.store.db
-	if v := schemaVersion(t, db); v != 9 || currentSchemaVersion != 9 {
-		t.Fatalf("schema version after upgrade = %d, want 9", v)
+	if v := schemaVersion(t, db); v != 10 || currentSchemaVersion != 10 {
+		t.Fatalf("schema version after upgrade = %d, want 10", v)
 	}
 	var history int
 	if err := db.QueryRow("SELECT count(*) FROM migration_history WHERE version=9").Scan(&history); err != nil || history != 1 {

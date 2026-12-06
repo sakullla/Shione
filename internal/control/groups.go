@@ -153,7 +153,9 @@ func (c *Controller) Group(ctx context.Context, id string) (Group, error) {
 // the group admin did not narrow follows the new allocation (so raising a
 // grant takes effect), while a narrowed value is kept and capped by the new
 // allocation. Backends removed from the grant are dropped from the policy;
-// newly granted backends stay opt-in for the group admin.
+// newly granted backends (absent from the previous grant) are enabled in the
+// group by default, while previously granted backends the group admin turned
+// off stay off.
 func (c *Controller) AllocateGroup(ctx context.Context, actor string, in GroupAllocation) (Group, error) {
 	if _, err := c.requireAdmin(actor); err != nil {
 		return Group{}, err
@@ -188,6 +190,13 @@ func (c *Controller) AllocateGroup(ctx context.Context, actor string, in GroupAl
 		if old.Policy.MaxConcurrency == old.MaxConcurrency {
 			policy.MaxConcurrency = in.MaxConcurrency
 		}
+		policy.Backends = slices.Clone(policy.Backends)
+		for _, id := range in.Backends {
+			if !slices.Contains(old.Backends, id) && !slices.Contains(policy.Backends, id) {
+				policy.Backends = append(policy.Backends, id)
+			}
+		}
+		policy.Backends = canonicalIDs(policy.Backends)
 		policy = constrained(policy, in)
 	} else if !IsCode(err, CodeNotFound) {
 		return Group{}, err

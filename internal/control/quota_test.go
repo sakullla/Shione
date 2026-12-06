@@ -616,8 +616,8 @@ func TestAllocateGroupFollowsAllocation(t *testing.T) {
 		t.Fatalf("narrowed finite allocation %+v policy %+v", a, p)
 	}
 	g, err := f.c.Group(f.ctx, group)
-	if err != nil || !slices.Equal(g.Policy.Backends, []string{"A"}) {
-		t.Fatalf("newly granted backend must stay opt-in %+v %v", g.Policy, err)
+	if err != nil || !slices.Equal(g.Policy.Backends, []string{"A", "B"}) {
+		t.Fatalf("newly granted backend must be enabled in the group by default %+v %v", g.Policy, err)
 	}
 	// Unlimited new allocation keeps the narrowed tasks value; upload and
 	// download now equal the allocation (download was capped to it), so they
@@ -627,5 +627,47 @@ func TestAllocateGroupFollowsAllocation(t *testing.T) {
 	}
 	if u, err := f.c.Usage(f.ctx, "101", group); err != nil || u.Limits != (GroupLimits{3, -1, -1}) {
 		t.Fatalf("usage after unlimited %+v %v", u, err)
+	}
+	if g, err := f.c.Group(f.ctx, group); err != nil || !slices.Equal(g.Policy.Backends, []string{"A"}) {
+		t.Fatalf("backend removed from the grant must leave the policy %+v %v", g.Policy, err)
+	}
+}
+
+// A previously granted backend the group admin switched off stays off when the
+// instance admin re-saves the same (or a superset) allocation; only backends
+// that were not granted before are enabled automatically.
+func TestAllocateGroupKeepsGroupAdminDisabledBackend(t *testing.T) {
+	group := "-100783"
+	f := groupQuotaFixture(t, group, GroupLimits{-1, -1, -1})
+	f.allocate(t, group, []string{"A", "B"}, GroupLimits{-1, -1, -1})
+	if g, err := f.c.Group(f.ctx, group); err != nil || !slices.Equal(g.Policy.Backends, []string{"A", "B"}) {
+		t.Fatalf("new grant must be enabled %+v %v", g.Policy, err)
+	}
+	if _, err := f.c.ConfigureGroup(f.ctx, "root", group, GroupPolicy{Enabled: true, Backends: []string{"A"}, Limits: GroupLimits{-1, -1, -1}}); err != nil {
+		t.Fatal(err)
+	}
+	f.allocate(t, group, []string{"A", "B"}, GroupLimits{-1, -1, -1})
+	if g, err := f.c.Group(f.ctx, group); err != nil || !slices.Equal(g.Policy.Backends, []string{"A"}) {
+		t.Fatalf("group admin disabled backend must stay off after re-save %+v %v", g.Policy, err)
+	}
+	// Disabling everything is also a group admin choice that a re-save keeps.
+	if _, err := f.c.ConfigureGroup(f.ctx, "root", group, GroupPolicy{Enabled: true, Limits: GroupLimits{-1, -1, -1}}); err != nil {
+		t.Fatal(err)
+	}
+	f.allocate(t, group, []string{"A", "B"}, GroupLimits{-1, -1, -1})
+	if g, err := f.c.Group(f.ctx, group); err != nil || len(g.Policy.Backends) != 0 {
+		t.Fatalf("all-disabled policy must stay off after re-save %+v %v", g.Policy, err)
+	}
+}
+
+// Replacing the whole grant enables the new backend and drops the removed one,
+// which is the field report: a group moved to a single new backend must not end
+// up with an empty group policy.
+func TestAllocateGroupReplacedGrantEnablesNewBackend(t *testing.T) {
+	group := "-100784"
+	f := groupQuotaFixture(t, group, GroupLimits{-1, -1, -1})
+	f.allocate(t, group, []string{"B"}, GroupLimits{-1, -1, -1})
+	if g, err := f.c.Group(f.ctx, group); err != nil || !slices.Equal(g.Policy.Backends, []string{"B"}) {
+		t.Fatalf("replaced grant policy %+v %v", g.Policy, err)
 	}
 }

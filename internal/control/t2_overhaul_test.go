@@ -1043,8 +1043,8 @@ func TestCloudflareBandwidthPresetAndV8Migration(t *testing.T) {
 	}
 
 	ctrl := env.reopen(false)
-	if v := schemaVersion(t, ctrl.store.db); v != 9 {
-		t.Fatalf("schema version after v8 migration = %d, want 9", v)
+	if v := schemaVersion(t, ctrl.store.db); v != 10 {
+		t.Fatalf("schema version after v8 migration = %d, want 10", v)
 	}
 	var v8History int
 	if err := ctrl.store.db.QueryRow("SELECT count(*) FROM migration_history WHERE version=8").Scan(&v8History); err != nil || v8History != 1 {

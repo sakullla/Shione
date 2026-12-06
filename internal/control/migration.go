@@ -16,7 +16,7 @@ const identitySchemaVersion = 1
 
 // currentSchemaVersion is the newest layout this build writes. Older builds
 // refuse to open a newer file, so upgrades are one-way without a backup.
-const currentSchemaVersion = 9
+const currentSchemaVersion = 10
 
 // Built-in Cloudflare bandwidth preset endpoints (legacy fixed-size / 100 MiB
 // chunk vs. 50 MiB duration-driven sustained testing under Cloudflare's
@@ -43,6 +43,9 @@ func (s *Store) migrate() error {
 	}
 	if version == currentSchemaVersion {
 		return nil
+	}
+	if version == 9 {
+		return s.upgradeTaskSchema(groupBackendsEnabledV10Schema)
 	}
 	if version == 8 {
 		return s.upgradeTaskSchema(subscriptionResolverV9Schema)
@@ -438,6 +441,81 @@ CREATE TABLE IF NOT EXISTS task_backend_notices (
 );
 INSERT OR REPLACE INTO migration_history VALUES(9,unixepoch(),0);
 PRAGMA user_version=9;
+`)
+	if err != nil {
+		return err
+	}
+	return groupBackendsEnabledV10Schema(tx)
+}
+
+// groupBackendsEnabledV10Schema (v10) repairs groups whose instance grant has
+// backends but whose group policy enables none of them. Before v10 a backend
+// newly added to an existing grant stayed opt-in and no client exposed the
+// group-level switch, so replacing a grant left such groups with no usable
+// backend. Those groups now enable every granted backend; every other group
+// policy is left untouched.
+func groupBackendsEnabledV10Schema(tx *sql.Tx) error {
+	type grantRow struct {
+		id, allocation, policy string
+	}
+	rows, err := tx.Query("SELECT group_id, allocation, policy FROM group_grants ORDER BY group_id")
+	if err != nil {
+		return err
+	}
+	var grants []grantRow
+	for rows.Next() {
+		var row grantRow
+		if err := rows.Scan(&row.id, &row.allocation, &row.policy); err != nil {
+			rows.Close()
+			return err
+		}
+		grants = append(grants, row)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, row := range grants {
+		var a GroupAllocation
+		if err := json.Unmarshal([]byte(row.allocation), &a); err != nil {
+			return fmt.Errorf("control: migrate v10 group %s allocation: %w", row.id, err)
+		}
+		if len(a.Backends) == 0 {
+			continue
+		}
+		// Decode into a generic map as well so unknown policy fields survive.
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(row.policy), &raw); err != nil {
+			return fmt.Errorf("control: migrate v10 group %s policy: %w", row.id, err)
+		}
+		var p GroupPolicy
+		if err := json.Unmarshal([]byte(row.policy), &p); err != nil {
+			return fmt.Errorf("control: migrate v10 group %s policy: %w", row.id, err)
+		}
+		if len(p.Backends) != 0 {
+			continue
+		}
+		backends, err := json.Marshal(canonicalIDs(a.Backends))
+		if err != nil {
+			return err
+		}
+		if raw == nil {
+			raw = map[string]json.RawMessage{}
+		}
+		raw["backends"] = backends
+		updated, err := json.Marshal(raw)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE group_grants SET policy=? WHERE group_id=?", string(updated), row.id); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(`
+INSERT OR REPLACE INTO migration_history VALUES(10,unixepoch(),0);
+PRAGMA user_version=10;
 `)
 	return err
 }

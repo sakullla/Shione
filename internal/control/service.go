@@ -1419,6 +1419,9 @@ func (c *Controller) Status(ctx context.Context, actorID, taskID string) (model.
 type TaskStatusView struct {
 	model.TaskStatus
 	BackendRuns []BackendRun `json:"backend_runs,omitempty"`
+	// Estimate is the sum of every backend's quota estimate frozen at
+	// confirmation (read-only). It is omitted when the task has no budget.
+	Estimate *GroupLimits `json:"estimate,omitempty"`
 }
 
 // StatusView returns Status together with each task backend's run state.
@@ -1438,6 +1441,9 @@ func (c *Controller) StatusView(ctx context.Context, actorID, taskID string) (Ta
 		if f := view.BackendRuns[i].Failure; f != nil {
 			f.Message = netinfo.Mask(f.Message)
 		}
+	}
+	if view.Estimate, err = c.taskEstimate(ctx, rec.Task.ID); err != nil {
+		return TaskStatusView{}, err
 	}
 	return view, nil
 }
