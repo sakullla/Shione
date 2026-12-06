@@ -63,6 +63,7 @@ func checkCardLayout(t *testing.T, c cardCase) {
 			}
 		}
 	}
+	checkNoIconMix(t, c.name, rows)
 	if c.first != "" && (len(rows[0]) != 1 || rows[0][0].Text != c.first) {
 		t.Errorf("%s: first row = %+v, want %q alone", c.name, rows[0], c.first)
 	}
@@ -277,7 +278,7 @@ func TestAdjustPanelSubCardsReturnToConfirmation(t *testing.T) {
 	e.click(t, 200, e.api.cardAt(t, 200, 0), lblBackends)
 	backends := e.api.cardAt(t, 200, 0)
 	findButton(t, backends, lblCapabilities)
-	e.click(t, 200, backends, "完成")
+	e.click(t, 200, backends, lblDone)
 	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "准备就绪") {
 		t.Fatalf("backends done = %q", c.Text)
 	}
@@ -387,7 +388,7 @@ func TestPagePickerHasNoPageCap(t *testing.T) {
 			labels = append(labels, c.label)
 		}
 	}
-	for _, want := range []string{"第 17 页 (33–34)", "第 20 页 (39–40)", lblPrevGroup, lblAllPages} {
+	for _, want := range []string{"📄 第 17 页 (33–34)", "📄 第 20 页 (39–40)", lblPrevGroup, lblAllPages} {
 		if !slices.Contains(labels, want) {
 			t.Fatalf("picker lacks %q: %v", want, labels)
 		}

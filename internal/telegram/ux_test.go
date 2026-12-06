@@ -50,12 +50,12 @@ func TestCallbacksEditTheTappedCard(t *testing.T) {
 	if !strings.Contains(items.Text, "检测项 · 已选 5/") || !strings.Contains(items.Text, "🔵 连通性") {
 		t.Fatalf("items card = %q", items.Text)
 	}
-	e.click(t, 200, items, "清空")
+	e.click(t, 200, items, lblSelectNone)
 	items = same("clear")
 	if !strings.Contains(items.Text, "已选 0/") {
 		t.Fatalf("cleared items = %q", items.Text)
 	}
-	e.click(t, 200, items, "完成") // rejected with a toast; card stays
+	e.click(t, 200, items, lblDone) // rejected with a toast; card stays
 	if c := same("empty done"); c.Text != items.Text {
 		t.Fatalf("empty selection left the items card: %q", c.Text)
 	}
@@ -65,7 +65,7 @@ func TestCallbacksEditTheTappedCard(t *testing.T) {
 	e.click(t, 200, catCard, "○ TCP 延迟")
 	catCard = same("toggle")
 	findButton(t, catCard, "✓ TCP 延迟")
-	e.click(t, 200, catCard, "完成")
+	e.click(t, 200, catCard, lblDone)
 	back := same("done")
 	if !strings.Contains(back.Text, "测试预览") || !strings.Contains(back.Text, "检测　1 项：TCP 延迟") {
 		t.Fatalf("preview after items = %q", back.Text)
@@ -77,7 +77,7 @@ func TestCallbacksEditTheTappedCard(t *testing.T) {
 		t.Fatalf("backends card = %q", backends.Text)
 	}
 	findButton(t, backends, "✓ 本地")
-	e.click(t, 200, backends, "完成")
+	e.click(t, 200, backends, lblDone)
 
 	// Secondary controls live inside the in-place "更多" panel.
 	e.click(t, 200, same("backends done"), "🛠 调整")
@@ -86,7 +86,7 @@ func TestCallbacksEditTheTappedCard(t *testing.T) {
 		t.Fatalf("more card = %q", more.Text)
 	}
 	e.click(t, 200, more, "🔍 筛选节点")
-	e.click(t, 200, same("filter"), "排除")
+	e.click(t, 200, same("filter"), lblExclude)
 	prompt := same("exclude prompt")
 	if !strings.HasPrefix(prompt.Text, "<b>排除关键词</b>") {
 		t.Fatalf("prompt = %q", prompt.Text)
@@ -102,7 +102,7 @@ func TestCallbacksEditTheTappedCard(t *testing.T) {
 	// The keyword prompt still accepts typed input, which answers with a new card.
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "🛠 调整")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "🔍 筛选节点")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "排除")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblExclude)
 	filtered := e.send(200, "Excluded")
 	if !strings.Contains(filtered, "排除 Excluded") || !strings.Contains(filtered, "节点　3 个") {
 		t.Fatalf("filtered preview = %q", filtered)
@@ -244,10 +244,10 @@ func TestButtonStylesReflectActionSemantics(t *testing.T) {
 	e.click(t, 200, more, "← 返回")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "🧪 检测项目")
 	items := e.api.cardAt(t, 200, 0)
-	if got := findButton(t, items, "清空").Style; got != "danger" {
+	if got := findButton(t, items, lblSelectNone).Style; got != "danger" {
 		t.Fatalf("clear button style = %q, want danger", got)
 	}
-	if got := findButton(t, items, "完成").Style; got != "" {
+	if got := findButton(t, items, lblDone).Style; got != "" {
 		t.Fatalf("done button style = %q, want neutral empty", got)
 	}
 	e.click(t, 200, items, "🔵 连通性 4/4")
@@ -255,7 +255,7 @@ func TestButtonStylesReflectActionSemantics(t *testing.T) {
 	if got := findButton(t, catCard, "✓ TCP 延迟").Style; got != "" {
 		t.Fatalf("selected item style = %q, want neutral empty", got)
 	}
-	if got := findButton(t, catCard, "整类清空").Style; got != "danger" {
+	if got := findButton(t, catCard, lblCategoryNone).Style; got != "danger" {
 		t.Fatalf("category clear style = %q, want danger", got)
 	}
 }
@@ -363,7 +363,7 @@ func TestUnsupportedProtocolShowsActionableGuidanceWithoutButtons(t *testing.T) 
 		t.Fatalf("filtered empty reply = %q", filteredReply)
 	}
 	filteredCard := e.api.cardAt(t, 200, 0)
-	if got := findButton(t, filteredCard, "清除筛选").Style; got != "danger" {
+	if got := findButton(t, filteredCard, lblClearFilter).Style; got != "danger" {
 		t.Fatalf("clear filter button style = %q, want danger", got)
 	}
 

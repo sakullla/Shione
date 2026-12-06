@@ -119,11 +119,14 @@ func (b *Bot) bareTestNotice(ctx context.Context, m *Message, args string) error
 	if err != nil || !g.Enabled {
 		return nil
 	}
-	if !b.allowGroupNotice("bare-test:" + strconv.FormatInt(m.Chat.ID, 10)) {
+	key := "bare-test:" + strconv.FormatInt(m.Chat.ID, 10)
+	stamp, ok := b.allowGroupNotice(key)
+	if !ok {
 		return nil
 	}
 	name, err := b.botName(ctx)
 	if err != nil {
+		b.releaseGroupNotice(key, stamp)
 		return err
 	}
 	l := b.resolveUserLang(ctx, m.From.ID, m.From.LanguageCode)
@@ -134,31 +137,64 @@ func (b *Bot) bareTestNotice(ctx context.Context, m *Message, args string) error
 	if m.Document != nil || looksImportable(args) {
 		lines = append(lines, tr(l, "🔒 原消息含订阅，请自行删除以免泄露。"))
 	}
-	return b.sendGroupNotice(ctx, m, strings.Join(lines, "\n"), nil)
+	if err := b.sendGroupNotice(ctx, m, strings.Join(lines, "\n"), nil); err != nil {
+		// Nothing was shown: the next bare /test may try again.
+		b.releaseGroupNotice(key, stamp)
+		return err
+	}
+	return nil
 }
 
 // groupNoticeKey names the throttle bucket of a "testing not enabled" card:
-// group-wide reasons per group, per-member reasons per group and member.
-func groupNoticeKey(chat, user int64, reqErr error) string {
-	key := strconv.FormatInt(chat, 10)
+// group-wide reasons (not allocated, disabled) per group, per-member reasons
+// per group and member. member reports a per-member reason.
+func groupNoticeKey(chat, user int64, reqErr error) (key string, member bool) {
+	key = strconv.FormatInt(chat, 10)
 	switch {
 	case control.IsCode(reqErr, control.CodeNotFound):
 	case reqErr != nil && strings.Contains(reqErr.Error(), "group is disabled"):
 	default:
-		key += ":" + strconv.FormatInt(user, 10)
+		return key + ":" + strconv.FormatInt(user, 10), true
 	}
-	return key
+	return key, false
 }
 
 // allowGroupNotice reports whether the notice key may be shown now and
-// records the showing.
-func (b *Bot) allowGroupNotice(key string) bool {
+// reserves the showing. The caller releases the reservation with
+// releaseGroupNotice when the notice could not be sent, so a failed send
+// does not mute the group for groupNoticeQuiet.
+func (b *Bot) allowGroupNotice(key string) (time.Time, bool) {
 	now := b.now()
-	if last, ok := b.groupNotices.Load(key); ok && now.Sub(last.(time.Time)) < groupNoticeQuiet {
-		return false
+	for {
+		last, loaded := b.groupNotices.LoadOrStore(key, now)
+		if !loaded {
+			return now, true
+		}
+		if now.Sub(last.(time.Time)) < groupNoticeQuiet {
+			return time.Time{}, false
+		}
+		if b.groupNotices.CompareAndSwap(key, last, now) {
+			return now, true
+		}
 	}
-	b.groupNotices.Store(key, now)
-	return true
+}
+
+// releaseGroupNotice drops the reservation made by allowGroupNotice at stamp
+// unless a later showing replaced it.
+func (b *Bot) releaseGroupNotice(key string, stamp time.Time) {
+	b.groupNotices.CompareAndDelete(key, stamp)
+}
+
+// pruneGroupNotices forgets throttle entries older than groupNoticeQuiet so
+// per-member keys do not accumulate.
+func (b *Bot) pruneGroupNotices() {
+	now := b.now()
+	b.groupNotices.Range(func(key, value any) bool {
+		if now.Sub(value.(time.Time)) >= groupNoticeQuiet {
+			b.groupNotices.CompareAndDelete(key, value)
+		}
+		return true
+	})
 }
 
 // hasPersonalAccess reports whether actor may test with personal quota.
@@ -236,8 +272,10 @@ func (b *Bot) replyNoBackend(ctx context.Context, m *Message, actor, groupID str
 
 // takeGroupSource removes a staged group input and queues its command and
 // source messages for deletion. It reports whether this call removed it, so
-// concurrent expiry and cancellation close the card only once.
-func (b *Bot) takeGroupSource(ctx context.Context, chat int64, id string, submitter int64) (bool, error) {
+// concurrent expiry and cancellation close the card only once. With
+// expiredOnly the row is taken only while it is still expired, so an input
+// claimed for a launch in the meantime (see claimGroupSource) is left alone.
+func (b *Bot) takeGroupSource(ctx context.Context, chat int64, id string, submitter int64, expiredOnly bool) (bool, error) {
 	if !strings.HasPrefix(id, "source_") {
 		return false, nil
 	}
@@ -247,7 +285,13 @@ func (b *Bot) takeGroupSource(ctx context.Context, chat int64, id string, submit
 	}
 	defer tx.Rollback()
 	var command, source int64
-	err = tx.QueryRowContext(ctx, "DELETE FROM tg_group_sources WHERE id=? AND chat=? RETURNING command,source", id, chat).Scan(&command, &source)
+	query := "DELETE FROM tg_group_sources WHERE id=? AND chat=? RETURNING command,source"
+	args := []any{id, chat}
+	if expiredOnly {
+		query = "DELETE FROM tg_group_sources WHERE id=? AND chat=? AND expires<=? RETURNING command,source"
+		args = append(args, b.now().Unix())
+	}
+	err = tx.QueryRowContext(ctx, query, args...).Scan(&command, &source)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -304,7 +348,7 @@ func (b *Bot) expireGroupSources(ctx context.Context) {
 	}
 	rows.Close()
 	for _, j := range jobs {
-		taken, err := b.takeGroupSource(ctx, j.chat, j.id, j.tgid)
+		taken, err := b.takeGroupSource(ctx, j.chat, j.id, j.tgid, true)
 		if err != nil || !taken {
 			continue
 		}

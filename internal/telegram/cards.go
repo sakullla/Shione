@@ -203,10 +203,13 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	reply := m.ReplyTo
 	inviteReply := cmd == "/invite" && reply != nil && reply.From != nil && reply.From.ID > 0 &&
 		!reply.From.IsBot && reply.SenderChat == nil && reply.ForumTopicCreated == nil
-	testReply := cmd == "/test" && m.ReplyTo != nil && m.ReplyTo.From != nil && !m.ReplyTo.From.IsBot
-	if !at && cmd != "/invite" && !testReply && (m.ReplyTo == nil || m.ReplyTo.From == nil || !m.ReplyTo.From.IsBot) {
+	args := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), command[0]))
+	// Only messages clearly addressed to this bot run: a command with
+	// @bot, or a reply to one of its own messages. A /test without @bot that
+	// replies to a member (koipy's usual pattern) only gets the usage notice.
+	if !at && cmd != "/invite" && (m.ReplyTo == nil || m.ReplyTo.From == nil || !m.ReplyTo.From.IsBot) {
 		if cmd == "/test" {
-			return b.bareTestNotice(ctx, m, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), command[0])))
+			return b.bareTestNotice(ctx, m, args)
 		}
 		return nil
 	}
@@ -214,7 +217,7 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	if err != nil {
 		return err
 	}
-	if at && !strings.EqualFold(target, name) || !at && cmd != "/invite" && !testReply && !strings.EqualFold(m.ReplyTo.From.Username, name) {
+	if at && !strings.EqualFold(target, name) || !at && cmd != "/invite" && !strings.EqualFold(m.ReplyTo.From.Username, name) {
 		return nil
 	}
 	l := b.resolveUserLang(ctx, m.From.ID, m.From.LanguageCode)
@@ -232,7 +235,16 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	groupID := strconv.FormatInt(m.Chat.ID, 10)
 	g, err := b.ctrl.RequireGroup(ctx, actor, groupID, false)
 	if err != nil {
-		return b.groupOnboardingCard(ctx, m, l, err)
+		// Subscriptions in the refused message (or in the replied message a
+		// /test points at) are removed right away, like any group source.
+		var sensitive []int64
+		if m.Document != nil || looksImportable(args) {
+			sensitive = append(sensitive, m.MessageID)
+		}
+		if cmd == "/test" && replyImportable(m) {
+			sensitive = append(sensitive, m.ReplyTo.MessageID)
+		}
+		return b.groupOnboardingCard(ctx, m, l, err, sensitive)
 	}
 	s := &session{Actor: actor, TGID: m.From.ID, ChatID: m.Chat.ID, ThreadID: m.ThreadID, lang: l}
 	if cmd == "/help" {
@@ -683,7 +695,7 @@ func (b *Bot) linkCard(ctx context.Context, s *session, code string) error {
 	if err != nil {
 		return b.sessionErrorCard(ctx, s, err)
 	}
-	return b.card(ctx, s, hb(tr(s.lang, "🔗 关联账号"))+"\n"+trf(s.lang, "将当前 Telegram 身份关联到 %s？", hcode(target)), []choice{{"确认关联", "link", code}})
+	return b.card(ctx, s, hb(tr(s.lang, "🔗 关联账号"))+"\n"+trf(s.lang, "将当前 Telegram 身份关联到 %s？", hcode(target)), []choice{{lblConfirmLink, "link", code}})
 }
 func (b *Bot) tasksCard(ctx context.Context, s *session, offset int) error {
 	tasks, err := b.ctrl.ScopedTasks(ctx, s.Actor, s.GroupID)

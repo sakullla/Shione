@@ -101,7 +101,7 @@ func TestInteractiveParamsCardAndDurationPresets(t *testing.T) {
 	if !strings.Contains(card.Text, "下载 默认 15s") || !strings.Contains(card.Text, "上传 默认 15s") {
 		t.Fatalf("params card = %q", card.Text)
 	}
-	for _, label := range []string{"↓ 5s", "↓ 10s", "↓ 15s", "↓ 30s", "↑ 5s", "↑ 10s", "↑ 15s", "↑ 30s", "并发", "超时", "单节点流量", "重置默认"} {
+	for _, label := range []string{"↓ 5s", "↓ 10s", "↓ 15s", "↓ 30s", "↑ 5s", "↑ 10s", "↑ 15s", "↑ 30s", lblConcurrency, lblTimeout, lblNodeLimit, lblResetDefault} {
 		findButton(t, card, label)
 	}
 
@@ -123,19 +123,19 @@ func TestInteractiveParamsCardAndDurationPresets(t *testing.T) {
 	}
 
 	// Sub-cards: timeout and per-node traffic limit.
-	e.click(t, 200, card, "超时")
+	e.click(t, 200, card, lblTimeout)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 总 60s")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "返回参数")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "单节点流量")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblBackParams)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblNodeLimit)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "↓ 100 MiB")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "返回参数")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblBackParams)
 	card = e.api.cardAt(t, 200, 0)
 	if !strings.Contains(card.Text, "总 60s") || !strings.Contains(card.Text, "100 MiB") {
 		t.Fatalf("updated params card = %q", card.Text)
 	}
 
 	// Reset clears params and per-node limit.
-	e.click(t, 200, card, "重置默认")
+	e.click(t, 200, card, lblResetDefault)
 	card = e.api.cardAt(t, 200, 0)
 	if !strings.Contains(card.Text, "下载 默认 15s") || !strings.Contains(card.Text, "单节点流量\u3000不限") {
 		t.Fatalf("reset params card = %q", card.Text)
@@ -163,13 +163,13 @@ func TestBareItemsBackendsAndFullStyleCoverage(t *testing.T) {
 	if len(itemsCard.Markup.Rows) == 0 {
 		t.Fatalf("bare /items did not open interactive card: %+v", itemsCard)
 	}
-	findButton(t, itemsCard, "全选")
+	findButton(t, itemsCard, lblSelectAll)
 	e.send(200, "/backends")
 	backendsCard := e.api.cardAt(t, 200, 0)
 	if len(backendsCard.Markup.Rows) == 0 {
 		t.Fatalf("bare /backends did not open interactive card: %+v", backendsCard)
 	}
-	findButton(t, backendsCard, "完成")
+	findButton(t, backendsCard, lblDone)
 
 	// /style covers all 9 model.ReportPreferences fields.
 	e.send(200, "/style")
@@ -177,17 +177,17 @@ func TestBareItemsBackendsAndFullStyleCoverage(t *testing.T) {
 	e.click(t, 200, sc, "○ 深色")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 1x 标准")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 上传降序")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "IP 脱敏：开")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "隐藏列")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🛡 IP 脱敏：开")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblHideColumns)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 协议")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "返回样式")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "每页节点")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblBackStyle)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblPageSize)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 50")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "品牌")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblStyleBrand)
 	e.send(200, "TideLab")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "标题")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblStyleTitle)
 	e.send(200, "Weekly Check")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "页脚")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblStyleFooter)
 	e.send(200, "Internal Use")
 
 	prefs, err := e.ctrl.GetUserPreferences(ctx, "200")
@@ -257,33 +257,33 @@ func TestHomeShortcutsUsageFreshRulesAndPresetPagination(t *testing.T) {
 	e.send(200, "/preset")
 	p1 := e.api.cardAt(t, 200, 0)
 	findButton(t, p1, "☆ 规则-08")
-	findButton(t, p1, "下一页")
-	e.click(t, 200, p1, "下一页")
+	findButton(t, p1, lblNextPage)
+	e.click(t, 200, p1, lblNextPage)
 	p2 := e.api.cardAt(t, 200, 0)
 	findButton(t, p2, "☆ 规则-01")
-	findButton(t, p2, "上一页")
+	findButton(t, p2, lblPrevPage)
 
 	// Standalone /rules supports inspect -> set default -> unset default -> delete.
 	e.send(200, "/rules")
 	rulesCard := e.api.cardAt(t, 200, 0)
-	e.click(t, 200, rulesCard, "规则-01")
+	e.click(t, 200, rulesCard, "📌 规则-01")
 	detail := e.api.cardAt(t, 200, 0)
 	if !strings.Contains(detail.Text, "规则详情 · 规则-01") {
 		t.Fatalf("rule detail = %q", detail.Text)
 	}
-	e.click(t, 200, detail, "设为默认")
+	e.click(t, 200, detail, lblSetDefault)
 	detail = e.api.cardAt(t, 200, 0)
-	findButton(t, detail, "取消默认")
+	findButton(t, detail, lblUnsetDefault)
 	if prefs, _ := e.ctrl.GetUserPreferences(ctx, "200"); prefs.DefaultRuleID != ruleIDs[0] {
 		t.Fatalf("default rule not set: %+v", prefs)
 	}
-	e.click(t, 200, detail, "取消默认")
+	e.click(t, 200, detail, lblUnsetDefault)
 	detail = e.api.cardAt(t, 200, 0)
-	findButton(t, detail, "设为默认")
+	findButton(t, detail, lblSetDefault)
 	if prefs, _ := e.ctrl.GetUserPreferences(ctx, "200"); prefs.DefaultRuleID != "" {
 		t.Fatalf("default rule not unset: %+v", prefs)
 	}
-	e.click(t, 200, detail, "删除规则")
+	e.click(t, 200, detail, lblDeleteRule)
 	rulesAfter, _ := e.ctrl.Rules(ctx, "200")
 	if len(rulesAfter) != 7 {
 		t.Fatalf("rules after delete = %d, want 7", len(rulesAfter))
@@ -319,10 +319,10 @@ func TestPerBackendProgressLiveActivePageMediaGroupAnd2xThumbnails(t *testing.T)
 	// While running: select page 2 via 选页, then tapping 实时报告 respects active page 2.
 	e.click(t, 200, prog, "📄 选页")
 	pagesCard := e.api.cardAt(t, 200, 0)
-	findButton(t, pagesCard, "第 1 页 (1–2)")
-	findButton(t, pagesCard, "第 2 页 (3–4)")
+	findButton(t, pagesCard, "📄 第 1 页 (1–2)")
+	findButton(t, pagesCard, "📄 第 2 页 (3–4)")
 	findButton(t, pagesCard, "📥 发送全部页")
-	e.click(t, 200, pagesCard, "第 2 页 (3–4)")
+	e.click(t, 200, pagesCard, "📄 第 2 页 (3–4)")
 	if e.api.photoCount() != 1 || !strings.Contains(e.api.photo(0).Filename, "-2.png") {
 		t.Fatalf("expected page 2, got %+v", e.api.photos)
 	}
@@ -414,11 +414,11 @@ func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
 	}
 	e.click(t, 303, scopeCard, "👤 我的额度")
 	denied := e.api.cardAt(t, -10001, 61)
-	findButton(t, denied, "改用本群额度")
+	findButton(t, denied, lblGroupQuota)
 	findButton(t, denied, lblCancel)
-	e.click(t, 303, denied, "改用本群额度")
+	e.click(t, 303, denied, lblGroupQuota)
 	fallback := e.api.cardAt(t, -10001, 61)
-	findButton(t, fallback, "私聊填写")
+	findButton(t, fallback, lblDMFill)
 
 	// 2. acceptGroupSource cleans up sensitive source messages even on 0-valid / parse failure.
 	badMsg := &Message{
@@ -465,7 +465,7 @@ func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
 	topicDone := e.api.cardAt(t, -10001, 63)
 
 	// group-report sends page 1 + pagesCard to DM.
-	e.click(t, 200, topicDone, "私聊看原图")
+	e.click(t, 200, topicDone, lblReportDM)
 	dmCard := e.api.cardAt(t, 200, 0)
 	if !strings.Contains(dmCard.Text, "报告 · 共 2 页") {
 		t.Fatalf("group-report multi-page DM missing pagination card: %q", dmCard.Text)
@@ -475,7 +475,7 @@ func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
 	// group-retest fails (Tasks limit = 1 already exhausted) -> posts clickable DM & Mini App buttons in topic.
 	e.click(t, 200, topicDone, "🔁 复测")
 	retestFallback := e.api.cardAt(t, -10001, 63)
-	dmBtn := findButton(t, retestFallback, "私聊调整")
+	dmBtn := findButton(t, retestFallback, lblDMAdjust)
 	if !strings.Contains(dmBtn.URL, "?start=launch_") {
 		t.Fatalf("group-retest DM link = %q", dmBtn.URL)
 	}
@@ -621,9 +621,9 @@ func TestPreviewParamsAndProtocolFilterRefreshBeforeConfirmAndDirectLaunchPerNod
 	preview1 := e.api.cardAt(t, 200, 0)
 	e.click(t, 200, preview1, "⏱ 执行参数")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "↓ 5s")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "单节点流量")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblNodeLimit)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "↓ 10 MiB")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "返回参数")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblBackParams)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "← 返回")
 	preview2 := e.api.cardAt(t, 200, 0)
 	// Preview must have been refreshed with the 10 MiB per-node limit (4 nodes * 10 MiB = 40 MiB, not 400 MiB).
@@ -647,16 +647,16 @@ func TestPreviewParamsAndProtocolFilterRefreshBeforeConfirmAndDirectLaunchPerNod
 	pProto := e.api.cardAt(t, 200, 0)
 	e.click(t, 200, pProto, "🛠 调整")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "🔍 筛选节点")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "按协议筛选")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblFilterProto)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ vmess")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "完成")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblDone)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "← 返回")
 	refreshedProto := e.api.cardAt(t, 200, 0)
 	if !strings.Contains(refreshedProto.Text, "均被当前筛选排除") {
 		t.Fatalf("protocol filter change was ignored on 返回预览:\n%s", refreshedProto.Text)
 	}
-	findButton(t, refreshedProto, "清除筛选")
-	e.click(t, 200, refreshedProto, "清除筛选")
+	findButton(t, refreshedProto, lblClearFilter)
+	e.click(t, 200, refreshedProto, lblClearFilter)
 
 	// 3. Standalone PerNodeLimit set in /params is honored on one-step directLaunch (strict quota proof:
 	//    task #1 reserved 40 MiB, monthly limit = 100 MiB => 60 MiB remaining; target = 100 MiB/node =>
@@ -694,7 +694,7 @@ func TestStyleHideColumnsAndHTMLEscapingConsistency(t *testing.T) {
 
 	// 1. /style 隐藏列 uses engine.ItemHTTP ("connectivity.http"), localized properly in ZH and EN.
 	e.send(200, "/style")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "隐藏列")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblHideColumns)
 	hideCard := e.api.cardAt(t, 200, 0)
 	findButton(t, hideCard, "○ HTTP 时延")
 	e.click(t, 200, hideCard, "○ HTTP 时延")

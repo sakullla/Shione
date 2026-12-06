@@ -86,7 +86,7 @@ func TestUnauthorizedOnboardingRefreshAndBindingLifecycle(t *testing.T) {
 	}
 	e.send(302, "/link "+ch.Code)
 	linkCard := e.api.cardAt(t, 302, 0)
-	e.click(t, 302, linkCard, "确认关联")
+	e.click(t, 302, linkCard, lblConfirmLink)
 	confirmedCard := e.api.cardAt(t, 302, 0)
 	findButton(t, confirmedCard, "🔄 刷新状态")
 	if err := e.ctrl.FinishTelegramLink(ctx, webAdmin.ID, ch.Code); err != nil {
@@ -257,7 +257,7 @@ func TestAuthorizedDashboardAndUnifiedConfigHub(t *testing.T) {
 
 	// Standalone "完成" on items/backends persists and returns to ⚙️ 测试配置.
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "🖥 执行后端")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "完成")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblDone)
 	if afterDone := e.api.cardAt(t, 200, 0); !strings.Contains(afterDone.Text, "<b>⚙️ 测试配置</b>") {
 		t.Fatalf("standalone backends 完成 did not return to config hub: %q", afterDone.Text)
 	}
@@ -315,7 +315,7 @@ func TestConfigHubStandaloneParamsAndEmptyItemsDefaultRule(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, backendsCard, "完成")
+	e.click(t, 200, backendsCard, lblDone)
 	cfg := e.api.cardAt(t, 200, 0)
 	if !strings.Contains(cfg.Text, "<b>⚙️ 测试配置</b>") {
 		t.Fatalf("expected config hub after standalone backends 完成, got %q", cfg.Text)

@@ -490,7 +490,7 @@ func (b *Bot) previewAndReply(ctx context.Context, sess *session) error {
 	preview, err := b.refreshPreview(ctx, sess)
 	if err != nil {
 		if errors.Is(err, errNoInput) {
-			return b.reply(ctx, sess.ChatID, msgNoInput)
+			return b.noInputCard(ctx, sess)
 		}
 		return b.sessionErrorCard(ctx, sess, err)
 	}
@@ -619,7 +619,7 @@ func (b *Bot) handleFilter(ctx context.Context, sess *session, args string) erro
 	switch action {
 	case "include", "exclude":
 		if len(values) == 0 {
-			return b.reply(ctx, sess.ChatID, "用法：/filter include|exclude 关键词1,关键词2")
+			return b.commandHint(ctx, sess, "用法：/filter include|exclude 关键词1,关键词2", choice{lblFilter, "draft-options", ""})
 		}
 		if action == "include" {
 			next.Include = values
@@ -628,7 +628,7 @@ func (b *Bot) handleFilter(ctx context.Context, sess *session, args string) erro
 		}
 	case "regex", "include_regex", "inc_regex":
 		if rest == "" {
-			return b.reply(ctx, sess.ChatID, "用法：/filter regex 正则表达式（用 clear 清除）")
+			return b.commandHint(ctx, sess, "用法：/filter regex 正则表达式（用 clear 清除）", choice{lblFilter, "draft-options", ""})
 		}
 		if strings.EqualFold(rest, "clear") || rest == "-" {
 			next.IncludeRegex = ""
@@ -637,7 +637,7 @@ func (b *Bot) handleFilter(ctx context.Context, sess *session, args string) erro
 		}
 	case "exclude_regex", "exc_regex":
 		if rest == "" {
-			return b.reply(ctx, sess.ChatID, "用法：/filter exclude_regex 正则表达式（用 clear 清除）")
+			return b.commandHint(ctx, sess, "用法：/filter exclude_regex 正则表达式（用 clear 清除）", choice{lblFilter, "draft-options", ""})
 		}
 		if strings.EqualFold(rest, "clear") || rest == "-" {
 			next.ExcludeRegex = ""
@@ -646,7 +646,7 @@ func (b *Bot) handleFilter(ctx context.Context, sess *session, args string) erro
 		}
 	case "proto", "protocol", "protocols":
 		if len(values) == 0 {
-			return b.reply(ctx, sess.ChatID, "用法：/filter proto vmess,vless,trojan（用 clear 清除）")
+			return b.commandHint(ctx, sess, "用法：/filter proto vmess,vless,trojan（用 clear 清除）", choice{lblFilter, "draft-options", ""})
 		}
 		if len(values) == 1 && (strings.EqualFold(values[0], "clear") || strings.EqualFold(values[0], "all")) {
 			next.Protocols = nil
@@ -662,10 +662,10 @@ func (b *Bot) handleFilter(ctx context.Context, sess *session, args string) erro
 	case "show":
 		return b.filterCard(ctx, sess)
 	default:
-		return b.reply(ctx, sess.ChatID, "用法：/filter include|exclude|regex|exclude_regex|proto|clear 条件")
+		return b.commandHint(ctx, sess, "用法：/filter include|exclude|regex|exclude_regex|proto|clear 条件", choice{lblFilter, "draft-options", ""})
 	}
 	if err := next.Validate(); err != nil {
-		return b.reply(ctx, sess.ChatID, trf(l, "❌ 筛选正则无效：%s", esc(err.Error())))
+		return b.commandHint(ctx, sess, trf(l, "❌ 筛选正则无效：%s", esc(err.Error())), choice{lblFilter, "draft-options", ""})
 	}
 	sess.Filter = next
 	if sess.GroupID == "" {
@@ -888,7 +888,7 @@ func (b *Bot) handleRun(ctx context.Context, sess *session) error {
 		return b.confirm(ctx, sess, sess.DraftID, sess.Revision)
 	}
 	if sess.Input == nil {
-		return b.reply(ctx, sess.ChatID, msgNoInput)
+		return b.noInputCard(ctx, sess)
 	}
 	if len(effectiveItems(sess)) == 0 {
 		return b.reply(ctx, sess.ChatID, "☑️ 当前没有可用检测项")
@@ -987,49 +987,49 @@ func (b *Bot) handleParams(ctx context.Context, sess *session, args string) erro
 		}
 		key, value, ok := strings.Cut(field, "=")
 		if !ok {
-			return b.reply(ctx, sess.ChatID, "用法：/params concurrency=8 latency=5 download=15 upload=15 timeout=90 single=5 limit_down=100 sort=latency_asc")
+			return b.commandHint(ctx, sess, "用法：/params concurrency=8 latency=5 download=15 upload=15 timeout=90 single=5 limit_down=100 sort=latency_asc", choice{lblParams, "params", ""})
 		}
 		k := strings.ToLower(key)
 		if k == "sort" || k == "sort_by" {
 			v := strings.ToLower(strings.TrimSpace(value))
 			if !model.ValidSortBy(v) {
-				return b.reply(ctx, sess.ChatID, trf(sess.lang, "❌ 不支持的排序方式：%s", esc(value)))
+				return b.commandHint(ctx, sess, trf(sess.lang, "❌ 不支持的排序方式：%s", esc(value)), choice{lblParams, "params", ""})
 			}
 			next.SortBy = v
 			continue
 		}
 		n, err := strconv.Atoi(value)
 		if err != nil || n < 0 {
-			return b.reply(ctx, sess.ChatID, trf(sess.lang, "❌ 参数须为非负整数：%s", esc(field)))
+			return b.commandHint(ctx, sess, trf(sess.lang, "❌ 参数须为非负整数：%s", esc(field)), choice{lblParams, "params", ""})
 		}
 		switch k {
 		case "latency", "samples":
 			next.LatencySamples = n
 		case "download":
 			if limit := speed.Combined.MaxDownloadSeconds; limit > 0 && n > limit {
-				return b.reply(ctx, sess.ChatID, esc(speedLimitText(sess.lang, "download", limit, speed, func(e control.SpeedEffective) int { return e.MaxDownloadSeconds })))
+				return b.commandHint(ctx, sess, esc(speedLimitText(sess.lang, "download", limit, speed, func(e control.SpeedEffective) int { return e.MaxDownloadSeconds })), choice{lblParams, "params", ""})
 			}
 			next.DownloadSeconds = n
 		case "upload":
 			if limit := speed.Combined.MaxUploadSeconds; limit > 0 && n > limit {
-				return b.reply(ctx, sess.ChatID, esc(speedLimitText(sess.lang, "upload", limit, speed, func(e control.SpeedEffective) int { return e.MaxUploadSeconds })))
+				return b.commandHint(ctx, sess, esc(speedLimitText(sess.lang, "upload", limit, speed, func(e control.SpeedEffective) int { return e.MaxUploadSeconds })), choice{lblParams, "params", ""})
 			}
 			next.UploadSeconds = n
 		case "concurrency", "conc":
 			if maxConc > 0 && n > maxConc {
-				return b.reply(ctx, sess.ChatID, concurrencyExceededText(sess.lang, control.ConcurrencyLimitExceeded{
+				return b.commandHint(ctx, sess, concurrencyExceededText(sess.lang, control.ConcurrencyLimitExceeded{
 					BackendName: concOwner, Requested: n, MaxConcurrency: maxConc,
-				}))
+				}), choice{lblParams, "params", ""})
 			}
 			next.Concurrency = n
 		case "timeout":
 			if n != 0 && (n < 5 || n > 300) {
-				return b.reply(ctx, sess.ChatID, "❌ 总超时须为 5–300 秒（0 为默认）")
+				return b.commandHint(ctx, sess, "❌ 总超时须为 5–300 秒（0 为默认）", choice{lblParams, "params", ""})
 			}
 			next.TimeoutSeconds = n
 		case "single":
 			if n != 0 && (n < 1 || n > 60) {
-				return b.reply(ctx, sess.ChatID, "❌ 单项超时须为 1–60 秒（0 为默认）")
+				return b.commandHint(ctx, sess, "❌ 单项超时须为 1–60 秒（0 为默认）", choice{lblParams, "params", ""})
 			}
 			next.SingleTimeoutSeconds = n
 		case "script":
@@ -1048,7 +1048,7 @@ func (b *Bot) handleParams(ctx context.Context, sess *session, args string) erro
 			next = control.Params{}
 			nextLimit = nil
 		default:
-			return b.reply(ctx, sess.ChatID, trf(sess.lang, "❓ 未知参数：%s", esc(key)))
+			return b.commandHint(ctx, sess, trf(sess.lang, "❓ 未知参数：%s", esc(key)), choice{lblParams, "params", ""})
 		}
 	}
 	if nextLimit != nil && nextLimit.DownloadBytes == 0 && nextLimit.UploadBytes == 0 {
@@ -1106,7 +1106,7 @@ func (b *Bot) handleRuleRun(ctx context.Context, sess *session, args string) err
 		return b.reply(ctx, sess.ChatID, "用法：/rule_run 规则ID")
 	}
 	if sess.Input == nil {
-		return b.reply(ctx, sess.ChatID, msgNoInput)
+		return b.noInputCard(ctx, sess)
 	}
 	return b.ruleCard(ctx, sess, ruleID)
 }
@@ -1593,10 +1593,6 @@ func (b *Bot) sessionErrorCard(ctx context.Context, s *session, err error) error
 		text = localizeControlError(l, reqErr)
 		rows = errorNextSteps(reqErr)
 	}
-	if s.ChatID <= 0 || s.Actor == "" {
-		_, sendErr := b.client.SendMessage(ctx, s.ChatID, text)
-		return sendErr
-	}
 	if hasActiveDraft(s) {
 		backLabel, backCmd := backCommandFor(s)
 		for _, row := range rows {
@@ -1606,6 +1602,21 @@ func (b *Bot) sessionErrorCard(ctx context.Context, s *session, err error) error
 				}
 			}
 		}
+	}
+	return b.sessionNoticeCard(ctx, s, text, rows...)
+}
+
+// sessionNoticeCard sends an already localized notice with next-step
+// buttons registered on s's own slot. Group chats and sessions without an
+// actor get the plain text.
+func (b *Bot) sessionNoticeCard(ctx context.Context, s *session, text string, rows ...[]choice) error {
+	l := s.lang
+	if l == "" {
+		l = b.langOf(ctx, s.ChatID)
+	}
+	if s.ChatID <= 0 || s.Actor == "" {
+		_, sendErr := b.client.SendMessage(ctx, s.ChatID, text)
+		return sendErr
 	}
 	// Version 0: the buttons recheck the session when tapped, so they stay
 	// usable whether or not the caller saves the session afterwards.
@@ -1658,6 +1669,34 @@ func (b *Bot) noticeCard(ctx context.Context, chatID int64, text string, rows ..
 	}
 	_, err := b.client.SendMessage(ctx, chatID, text)
 	return err
+}
+
+// noInputCard answers a command that needs a draft input (/preview, /run,
+// a confirmation without a draft) when none was sent yet.
+func (b *Bot) noInputCard(ctx context.Context, s *session) error {
+	return b.sessionNoticeCard(ctx, s, tr(b.sessionLang(ctx, s), msgNoInput), []choice{{lblHelp, "help", ""}, homeChoice()})
+}
+
+// noVisibleBackendCard answers a launch in a scope without any backend the
+// user can see (none registered, or all hidden). Nothing on the draft can fix
+// it, so the card leads to the account and usage, the help and home.
+func (b *Bot) noVisibleBackendCard(ctx context.Context, s *session) error {
+	l := b.sessionLang(ctx, s)
+	text := tr(l, "🔴 当前没有可用的在线后端") + "\n" + tr(l, "请联系管理员注册或开通执行后端，可在账号与用量中查看当前权限。")
+	return b.sessionNoticeCard(ctx, s, text, []choice{{lblAccount, "usage", ""}, {lblHelp, "help", ""}}, navRow(homeChoice()))
+}
+
+// commandHint answers a command usage or value error with the card where the
+// setting can be changed and the help.
+func (b *Bot) commandHint(ctx context.Context, s *session, text string, next choice) error {
+	return b.sessionNoticeCard(ctx, s, tr(b.sessionLang(ctx, s), text), []choice{next, {lblHelp, "help", ""}})
+}
+
+func (b *Bot) sessionLang(ctx context.Context, s *session) lang {
+	if s.lang != "" {
+		return s.lang
+	}
+	return b.langOf(ctx, s.ChatID)
 }
 
 // replyHint answers a private input problem (empty input, file too large,

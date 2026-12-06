@@ -265,7 +265,7 @@ func TestRawDMConfirmationCardAllInputFormatsAndInPlaceAdjust(t *testing.T) {
 	}
 	e.click(t, 200, updated, "🛠 调整")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "🔍 筛选节点")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "排除")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblExclude)
 	filteredConfirm := e.send(200, "Excluded")
 	if !strings.Contains(filteredConfirm, "准备就绪") || !strings.Contains(filteredConfirm, "3 个节点") {
 		t.Fatalf("filtered confirm card = %q", filteredConfirm)

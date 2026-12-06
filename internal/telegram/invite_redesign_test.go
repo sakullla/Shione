@@ -412,7 +412,7 @@ func TestInviteeSingleTaskReportClosureInPrivateGroupAndPersonalQuota(t *testing
 	doneCard := e.api.cardAt(t, -10001, 33)
 
 	// Unrelated 3rd member 302 clicking "私聊看原图" MUST be rejected!
-	e.click(t, 302, doneCard, "私聊看原图")
+	e.click(t, 302, doneCard, lblReportDM)
 	if toast := e.api.lastToast(); !strings.Contains(toast, "仅发起人可操作") {
 		t.Fatalf("3rd party group-report toast = %q", toast)
 	}
@@ -421,7 +421,7 @@ func TestInviteeSingleTaskReportClosureInPrivateGroupAndPersonalQuota(t *testing
 	}
 
 	// Verified ungranted invitee 301 clicking "私聊看原图" MUST receive the report in DM!
-	e.click(t, 301, doneCard, "私聊看原图")
+	e.click(t, 301, doneCard, lblReportDM)
 	if e.api.photoCount() != 1 || e.api.photo(0).ChatID != 301 {
 		t.Fatalf("invitee did not receive DM report: count=%d", e.api.photoCount())
 	}
@@ -437,7 +437,7 @@ func TestInviteeSingleTaskReportClosureInPrivateGroupAndPersonalQuota(t *testing
 	e.api.mu.Lock()
 	e.api.nonMember = map[int64]bool{301: true}
 	e.api.mu.Unlock()
-	e.click(t, 301, doneCard, "私聊看原图")
+	e.click(t, 301, doneCard, lblReportDM)
 	if e.api.photoCount() != 1 {
 		t.Fatal("removed member was still able to fetch report image")
 	}
@@ -503,7 +503,7 @@ func TestPersonalQuotaGroupInviteDeliveryAndGroupReportToggle(t *testing.T) {
 					t.Fatalf("expected no group image when personal_group_report=0, got %d", e.api.photoCount())
 				}
 				// Invitee 301 can still fetch the report privately from the group card!
-				e.click(t, 301, groupCard, "私聊看原图")
+				e.click(t, 301, groupCard, lblReportDM)
 				if e.api.photoCount() != 1 || e.api.photo(0).ChatID != 301 {
 					t.Fatalf("invitee failed to fetch personal-quota report privately: count=%d", e.api.photoCount())
 				}
@@ -840,7 +840,7 @@ func TestInviteReviewP1StaleSponsorButtonsDoNotOverwriteSubmittedCard(t *testing
 	e.dispatch(tasks[0].TaskID)
 	e.bot.drain(ctx)
 	completedCard := e.api.cardAt(t, -10001, 62)
-	findButton(t, completedCard, "私聊看原图")
+	findButton(t, completedCard, lblReportDM)
 
 	// Clicking stale Adjust or Cancel from the original open invite card MUST NOT overwrite the completed card!
 	e.click(t, 200, staleOpenCard, "🛠 调整")
@@ -855,7 +855,7 @@ func TestInviteReviewP1StaleSponsorButtonsDoNotOverwriteSubmittedCard(t *testing
 	if afterCard.Text != completedCard.Text {
 		t.Fatalf("stale sponsor callback overwrote completed card: got=%q want=%q", afterCard.Text, completedCard.Text)
 	}
-	findButton(t, afterCard, "私聊看原图")
+	findButton(t, afterCard, lblReportDM)
 }
 
 func TestInviteReviewP1PendingConfirmExpiryAndDiscardLifecycleSync(t *testing.T) {

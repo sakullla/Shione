@@ -232,7 +232,7 @@ func TestGroupReplySourceDeletedAfterDraftAndPrivateCardRestored(t *testing.T) {
 	if strings.Contains(card.Text, "US Node") {
 		t.Fatal(card.Text)
 	}
-	_, launch, ok := strings.Cut(findButton(t, card, "私聊确认").URL, "?start=launch_")
+	_, launch, ok := strings.Cut(findButton(t, card, lblDMConfirm).URL, "?start=launch_")
 	if !ok {
 		t.Fatal("missing launch")
 	}

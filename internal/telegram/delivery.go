@@ -52,7 +52,7 @@ func (b *Bot) groupTaskKeys(ctx context.Context, d delivery, terminal bool) (key
 	s := &session{Actor: d.Actor, TGID: d.TG, ChatID: d.Chat, ThreadID: d.Thread, lang: l}
 	row := []choice{{lblLiveReportDM, "group-report", d.Task}, {lblRefresh, "group-refresh", d.Task}, {lblStop, "group-stop", d.Task}}
 	if terminal {
-		row = []choice{{"私聊看原图", "group-report", d.Task}, {lblRetest, "group-retest", d.Task}, {lblNewTest, "group-new", ""}}
+		row = []choice{{lblReportDM, "group-report", d.Task}, {lblRetest, "group-retest", d.Task}, {lblNewTest, "group-new", ""}}
 	}
 	keys, err := b.keys(ctx, s, [][]choice{row})
 	if err != nil {
@@ -239,8 +239,8 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 		}
 		return err
 	}
-	// The group card keeps the launch adjustment notes on every edit; the
-	// completion notice below repeats only the summary.
+	// The card keeps the launch adjustment notes on every edit; it is the only
+	// message of the task besides the report pages (no completion notice).
 	card := b.withCardNotes(ctx, d, body)
 	if card != d.Last {
 		var keys keyboard

@@ -94,11 +94,27 @@ func (b *Bot) groupTestInput(ctx context.Context, m *Message, actor, query, args
 	return staged, source.MessageID, ok, nil
 }
 
+// claimGroupSource reads a staged input that has not expired and pushes its
+// expiry forward in the same statement, so expireGroupSources cannot take the
+// row (and turn the card that becomes the progress card into "expired")
+// while the launch is being submitted. The row is still removed by the
+// launch's cleanup; if the launch stops halfway it expires later as usual.
+func (b *Bot) claimGroupSource(ctx context.Context, chat int64, id string) (raw string, command, source int64, err error) {
+	err = b.db.QueryRowContext(ctx, "UPDATE tg_group_sources SET expires=max(expires,?) WHERE id=? AND chat=? AND expires>? RETURNING input,command,source",
+		b.now().Add(groupSourceClaim).Unix(), id, chat, b.now().Unix()).Scan(&raw, &command, &source)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, 0, nil
+	}
+	return raw, command, source, err
+}
+
+// groupSourceClaim is how long a claimed staged input stays out of reach of
+// the expiry sweep while its launch runs.
+const groupSourceClaim = 5 * time.Minute
+
 func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lang) error {
-	var raw string
-	var command, source int64
-	err := b.db.QueryRowContext(ctx, "SELECT input,command,source FROM tg_group_sources WHERE id=? AND chat=? AND expires>?", id, l.Chat, b.now().Unix()).Scan(&raw, &command, &source)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	raw, command, source, err := b.claimGroupSource(ctx, l.Chat, id)
+	if err != nil {
 		return err
 	}
 	cleanupSource := func() error {
@@ -179,7 +195,7 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 		b.deliveryMu.Unlock()
 		var keys keyboard
 		if name, nameErr := b.botName(ctx); nameErr == nil {
-			keys = keyboard{{{Text: tr(lg, "前往私聊"), URL: "https://t.me/" + name}}}
+			keys = keyboard{{{Text: tr(lg, lblDMOpen), URL: "https://t.me/" + name}}}
 		}
 		editErr := b.edit(ctx, l.Chat, l.Card, withNotes(hb(tr(lg, "✅ 已用个人额度开始测试"))+"\n"+tr(lg, "进度与报告在私聊查看"), notes), keys)
 		return errors.Join(cleanErr, editErr)
@@ -270,7 +286,7 @@ func withNotes(text string, notes []string) string {
 }
 
 func (b *Bot) discardGroupSource(ctx context.Context, chat int64, id string, submitter int64) error {
-	_, err := b.takeGroupSource(ctx, chat, id, submitter)
+	_, err := b.takeGroupSource(ctx, chat, id, submitter, false)
 	return err
 }
 
@@ -291,7 +307,7 @@ func (b *Bot) editGroupConfirmLink(ctx context.Context, l launch, lg lang, nodes
 	if err != nil {
 		return err
 	}
-	key := keyboard{{{Text: tr(lg, "私聊确认"), URL: "https://t.me/" + name + "?start=launch_" + l.ID, Style: "primary"}}}
+	key := keyboard{{{Text: tr(lg, lblDMConfirm), URL: "https://t.me/" + name + "?start=launch_" + l.ID, Style: "primary"}}}
 	if b.cfg.MiniAppName != "" {
 		key = append(key, []button{{Text: tr(lg, lblAppContinue), URL: miniAppURL(name, b.cfg.MiniAppName, "launch_"+l.ID)}})
 	}

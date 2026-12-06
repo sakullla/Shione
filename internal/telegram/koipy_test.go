@@ -303,7 +303,7 @@ func TestBackendKeyboardHiddenAndLimit(t *testing.T) {
 	if toast := e.api.toasts[len(e.api.toasts)-1]; !strings.Contains(toast, "不可用") {
 		t.Fatalf("hidden pick toast = %q", toast)
 	}
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "完成")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblDone)
 	if reply := e.send(200, "/run"); !strings.Contains(reply, "排队中") {
 		t.Fatalf("run reply = %q\n%s", reply, e.api.allMessages())
 	}

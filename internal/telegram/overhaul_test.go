@@ -134,10 +134,10 @@ func TestDirectLaunchRepairCardsAndOneTapFixes(t *testing.T) {
 			t.Fatal("blocked launch created a task")
 		}
 		card := e.api.cardAt(t, 200, 0)
-		if btn := findButton(t, card, "剔除不可用项并开测"); btn.Style != "success" {
+		if btn := findButton(t, card, lblDropUnavailable); btn.Style != "success" {
 			t.Fatalf("fix button style = %q, want success", btn.Style)
 		}
-		e.click(t, 200, card, "剔除不可用项并开测")
+		e.click(t, 200, card, lblDropUnavailable)
 		if got := e.api.cardAt(t, 200, 0).Text; !strings.HasPrefix(got, "<b>⏳ 排队中") {
 			t.Fatalf("after 1-tap fix = %q", got)
 		}
@@ -203,7 +203,7 @@ func TestDirectLaunchRepairCardsAndOneTapFixes(t *testing.T) {
 		if len(e.tasks("200")) != 0 {
 			t.Fatal("over-concurrency launch created a task")
 		}
-		e.click(t, 200, e.api.cardAt(t, 200, 0), "恢复默认参数并开测")
+		e.click(t, 200, e.api.cardAt(t, 200, 0), lblResetParamsRun)
 		if got := e.api.cardAt(t, 200, 0).Text; !strings.HasPrefix(got, "<b>⏳ 排队中") {
 			t.Fatalf("after param reset = %q", got)
 		}
@@ -336,13 +336,13 @@ func TestUpgradedFilterAndParamsCommands(t *testing.T) {
 
 	// Protocol toggle card works in place.
 	e.send(200, "/filter")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "按协议筛选")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblFilterProto)
 	protoCard := e.api.cardAt(t, 200, 0)
 	findButton(t, protoCard, "✓ socks5")
 	e.click(t, 200, protoCard, "○ vmess")
 	findButton(t, e.api.cardAt(t, 200, 0), "✓ vmess")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "全部协议")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "完成")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblAllProtocols)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblDone)
 
 	// Upgraded /params supports concurrency & sort and enforces backend concurrency cap.
 	if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
@@ -411,7 +411,7 @@ func TestCategoryGroupedItemPickerAndCustomProbes(t *testing.T) {
 			streamToggleBtn = row[1]
 		}
 	}
-	if streamToggleBtn.Text != "整类关" {
+	if streamToggleBtn.Text != lblCategoryOff {
 		t.Fatalf("expected 整类关 for Streaming & AI, got %+v", streamToggleBtn)
 	}
 	if err := e.bot.HandleUpdate(ctx, Update{CallbackQuery: &CallbackQuery{
@@ -428,7 +428,7 @@ func TestCategoryGroupedItemPickerAndCustomProbes(t *testing.T) {
 	e.click(t, 200, overview, "🧩 自定义服务 1/1")
 	customCard := e.api.cardAt(t, 200, 0)
 	findButton(t, customCard, "✓ MyStream Custom")
-	e.click(t, 200, customCard, "完成")
+	e.click(t, 200, customCard, lblDone)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 立即开测")
 
 	jobs := e.tasks("200")
@@ -501,7 +501,7 @@ func TestGroupTopicDirectLaunchRefreshRetestAndSmartPagination(t *testing.T) {
 	if !strings.HasPrefix(doneCard.Text, "<b>✅ 已完成") {
 		t.Fatalf("terminal topic card = %q", doneCard.Text)
 	}
-	findButton(t, doneCard, "私聊看原图")
+	findButton(t, doneCard, lblReportDM)
 	findButton(t, doneCard, "🔁 复测")
 	if e.api.photoCount() != 1 || e.api.photo(0).ChatID != -10001 || e.api.photo(0).ThreadID != 91 {
 		t.Fatalf("group 2x report delivery mismatch: count=%d", e.api.photoCount())
@@ -519,7 +519,7 @@ func TestGroupTopicDirectLaunchRefreshRetestAndSmartPagination(t *testing.T) {
 	e.api.nonMember = map[int64]bool{200: true}
 	e.api.mu.Unlock()
 	beforePhotos := e.api.photoCount()
-	e.click(t, 200, doneCard, "私聊看原图")
+	e.click(t, 200, doneCard, lblReportDM)
 	if e.api.photoCount() != beforePhotos {
 		t.Fatal("departed member received private report from group card")
 	}
@@ -571,7 +571,7 @@ func TestCategoryOffOnLastSelectedCategoryStaysZero(t *testing.T) {
 	e := newBotEnv(t, false)
 	e.send(200, "/preview "+nativeYAML)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "🧪 检测项目")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "清空")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblSelectNone)
 
 	// Enable only Connectivity via whole-category toggle.
 	overview := e.api.cardAt(t, 200, 0)
@@ -581,7 +581,7 @@ func TestCategoryOffOnLastSelectedCategoryStaysZero(t *testing.T) {
 			connToggle = row[1]
 		}
 	}
-	if connToggle.Text != "整类开" {
+	if connToggle.Text != lblCategoryOn {
 		t.Fatalf("expected 整类开, got %+v", connToggle)
 	}
 	if err := e.bot.HandleUpdate(ctx, Update{CallbackQuery: &CallbackQuery{
@@ -602,7 +602,7 @@ func TestCategoryOffOnLastSelectedCategoryStaysZero(t *testing.T) {
 			connToggle = row[1]
 		}
 	}
-	if connToggle.Text != "整类关" {
+	if connToggle.Text != lblCategoryOff {
 		t.Fatalf("expected 整类关, got %+v", connToggle)
 	}
 	if err := e.bot.HandleUpdate(ctx, Update{CallbackQuery: &CallbackQuery{
@@ -619,12 +619,12 @@ func TestCategoryOffOnLastSelectedCategoryStaysZero(t *testing.T) {
 
 	// Also verify "整类清空" inside category detail view stays at 0.
 	e.click(t, 200, overview, "🔵 连通性 0/4")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "整类全选")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "整类清空")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblCategoryAll)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblCategoryNone)
 	if detail := e.api.cardAt(t, 200, 0); !strings.Contains(detail.Text, "已选 0/4") {
 		t.Fatalf("detail after 整类清空 = %q", detail.Text)
 	}
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "返回分类")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblBackCategories)
 	if back := e.api.cardAt(t, 200, 0); !strings.Contains(back.Text, "已选 0/5") {
 		t.Fatalf("overview after 整类清空 = %q", back.Text)
 	}
@@ -660,7 +660,7 @@ func TestPresetReturnPreservesDefaultRuleAndWorksOnInputlessDraft(t *testing.T) 
 
 	// Opening and closing 后端 -> 完成 must NOT wipe DefaultRuleID.
 	e.click(t, 200, preview, "🖥 执行后端")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "完成")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblDone)
 	prefs, err = e.ctrl.GetUserPreferences(ctx, "200")
 	if err != nil || prefs.DefaultRuleID != rule.ID {
 		t.Fatalf("DefaultRuleID wiped after 后端 -> 完成: %+v err=%v", prefs, err)
@@ -802,7 +802,7 @@ func TestGroupSourceFallbackDeletesSourceOnParamLimitOrFilterEmpty(t *testing.T)
 		if !strings.Contains(card.Text, "并发数 10") {
 			t.Fatalf("expected concurrency hint on fallback card: %q", card.Text)
 		}
-		findButton(t, card, "私聊确认")
+		findButton(t, card, lblDMConfirm)
 
 		e.bot.cleanGroupSources(ctx)
 		e.api.mu.Lock()
@@ -846,7 +846,7 @@ func TestGroupSourceFallbackDeletesSourceOnParamLimitOrFilterEmpty(t *testing.T)
 		if !strings.Contains(card.Text, "筛选排除") {
 			t.Fatalf("expected filter exclusion hint: %q", card.Text)
 		}
-		_, launchID, ok := strings.Cut(findButton(t, card, "私聊确认").URL, "?start=launch_")
+		_, launchID, ok := strings.Cut(findButton(t, card, lblDMConfirm).URL, "?start=launch_")
 		if !ok {
 			t.Fatal("missing DM confirm link")
 		}
@@ -865,7 +865,7 @@ func TestGroupSourceFallbackDeletesSourceOnParamLimitOrFilterEmpty(t *testing.T)
 
 		// Opening the DM continuation restores the draft so user can clear the filter.
 		e.send(200, "/start launch_"+launchID)
-		findButton(t, e.api.cardAt(t, 200, 0), "清除筛选")
+		findButton(t, e.api.cardAt(t, 200, 0), lblClearFilter)
 	})
 }
 
@@ -915,7 +915,7 @@ func TestFilterAndParamsHydrateWebPreferencesAfterFreshSession(t *testing.T) {
 	e.send(200, "/cancel")
 	e.send(200, "/preset")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "🔍 筛选节点")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "按协议筛选")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblFilterProto)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ vless")
 	prefs, err = e.ctrl.GetUserPreferences(ctx, "200")
 	if err != nil {
@@ -1020,7 +1020,7 @@ func TestPostDirectLaunchHydratesWebPreferencesWithoutFresh(t *testing.T) {
 	}
 
 	// Protocol callback must also hydrate and preserve Web prefs.
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "按协议筛选")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblFilterProto)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ vless")
 	prefs, err = e.ctrl.GetUserPreferences(ctx, "200")
 	if err != nil {
@@ -1134,13 +1134,13 @@ func TestPostSubmitPreviewLifecycleAndNoCodeConflict(t *testing.T) {
 	}
 	preview := e.api.cardAt(t, 200, 0)
 	e.click(t, 200, preview, "🧪 检测项目")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "完成")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblDone)
 	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "测试预览") {
 		t.Fatalf("检测项 -> 完成 after post-launch /preview ejected from preview: %q", c.Text)
 	}
 
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "🖥 执行后端")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "完成")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblDone)
 	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "测试预览") {
 		t.Fatalf("后端 -> 完成 after post-launch /preview ejected from preview: %q", c.Text)
 	}
@@ -1154,7 +1154,7 @@ func TestPostSubmitPreviewLifecycleAndNoCodeConflict(t *testing.T) {
 
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "🛠 调整")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "🔍 筛选节点")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "排除")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblExclude)
 	if filtered := e.send(200, "Excluded"); !strings.Contains(filtered, "测试预览") || !strings.Contains(filtered, "节点　3 个") {
 		t.Fatalf("draft filter after post-launch /preview = %q", filtered)
 	}
@@ -1259,7 +1259,7 @@ func TestStandaloneItemsRefreshesCustomProbesAndProtectsLastBackends(t *testing.
 	}
 	e.click(t, 200, overview, "🧩 自定义服务 0/1")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ FreshProbe")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "完成")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblDone)
 
 	prefs, err := e.ctrl.GetUserPreferences(ctx, "200")
 	if err != nil {

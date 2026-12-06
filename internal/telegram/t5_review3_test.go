@@ -42,7 +42,7 @@ func TestGroupRuleFallbackPreviewKeepsRuleBackends(t *testing.T) {
 	if !strings.Contains(card.Text, "额度") {
 		t.Fatalf("fallback card lacks quota hint: %q", card.Text)
 	}
-	_, launchID, ok := strings.Cut(findButton(t, card, "私聊确认").URL, "?start=launch_")
+	_, launchID, ok := strings.Cut(findButton(t, card, lblDMConfirm).URL, "?start=launch_")
 	if !ok {
 		t.Fatal("missing DM confirm link")
 	}

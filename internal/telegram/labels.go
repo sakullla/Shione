@@ -51,10 +51,53 @@ const (
 	lblBackSettings  = "← 偏好与设置"
 	lblLight         = "🪶 轻量检查"
 	lblCapabilities  = "📡 后端能力"
-	lblPrevGroup     = "上一组"
-	lblNextGroup     = "下一组"
-	lblPrevPage      = "上一页"
-	lblNextPage      = "下一页"
+	lblPrevGroup     = "⬅️ 上一组"
+	lblNextGroup     = "➡️ 下一组"
+	lblPrevPage      = "⬅️ 上一页"
+	lblNextPage      = "➡️ 下一页"
+	lblPrevBackend   = "⏮ 上个后端"
+	lblNextBackend   = "⏭ 下个后端"
+
+	// Fix actions on blocked confirmation and /test failure cards.
+	lblClearFilter     = "🧹 清除筛选"
+	lblDropUnavailable = "✂️ 剔除不可用项并开测"
+	lblLightRun        = "🪶 轻量检查并开测"
+	lblResetParamsRun  = "♻️ 恢复默认参数并开测"
+
+	// Item, filter, parameter, style and rule sub-cards.
+	lblDone           = "✅ 完成"
+	lblSelectAll      = "☑️ 全选"
+	lblSelectNone     = "⬜ 清空"
+	lblCategoryOn     = "☑️ 整类开"
+	lblCategoryOff    = "⬜ 整类关"
+	lblCategoryAll    = "☑️ 整类全选"
+	lblCategoryNone   = "⬜ 整类清空"
+	lblBackCategories = "← 返回分类"
+	lblInclude        = "➕ 包含"
+	lblExclude        = "➖ 排除"
+	lblIncludeRegex   = "✳️ 包含正则"
+	lblExcludeRegex   = "✴️ 排除正则"
+	lblFilterProto    = "📶 按协议筛选"
+	lblAllProtocols   = "📶 全部协议"
+	lblConcurrency    = "🔀 并发"
+	lblTimeout        = "⏳ 超时"
+	lblNodeLimit      = "📦 单节点流量"
+	lblUnlimited      = "♾️ 不限"
+	lblResetDefault   = "♻️ 恢复默认"
+	lblBackParams     = "← 返回参数"
+	lblHideColumns    = "🙈 隐藏列"
+	lblPageSize       = "📑 每页节点"
+	lblStyleTitle     = "🏷 标题"
+	lblStyleBrand     = "🔖 品牌"
+	lblStyleFooter    = "🔻 页脚"
+	lblShowAll        = "👁 全部显示"
+	lblBackStyle      = "← 返回样式"
+	lblClearValue     = "🧽 清除当前值"
+	lblSetDefault     = "⭐ 设为默认"
+	lblUnsetDefault   = "☆ 取消默认"
+	lblDeleteRule     = "🗑 删除规则"
+	lblConfirmLink    = "🔗 确认关联"
+	lblShare          = "📤 分享到原话题"
 
 	// Group and invitation cards.
 	lblMyQuota       = "👤 我的额度"
@@ -62,6 +105,11 @@ const (
 	lblCancel        = "✖ 取消"
 	lblDiscardDraft  = "✖ 放弃草稿"
 	lblLiveReportDM  = "📊 私聊看实时报告"
+	lblReportDM      = "🖼 私聊看原图"
+	lblDMAdjust      = "💬 私聊调整"
+	lblDMConfirm     = "💬 私聊确认"
+	lblDMFill        = "💬 私聊填写"
+	lblDMOpen        = "💬 前往私聊"
 	lblBackInvite    = "← 返回邀请卡"
 	lblBackAdjust    = "← 返回调整"
 	lblKeepInvite    = "✍️ 继续提交"
@@ -85,7 +133,15 @@ var vocabulary = []string{
 	lblReport, lblRetest, lblNewTest, lblStop, lblRefresh, lblRefreshState,
 	lblLiveReport, lblPickPages, lblAllPages, lblTaskList, lblDraft, lblLight,
 	lblCapabilities, lblReview, lblBackConfig, lblBackSettings, lblPrevGroup, lblNextGroup, lblPrevPage, lblNextPage,
-	lblMyQuota, lblGroupQuota, lblCancel, lblDiscardDraft, lblLiveReportDM, lblBackInvite, lblBackAdjust,
+	lblPrevBackend, lblNextBackend,
+	lblClearFilter, lblDropUnavailable, lblLightRun, lblResetParamsRun,
+	lblDone, lblSelectAll, lblSelectNone, lblCategoryOn, lblCategoryOff, lblCategoryAll, lblCategoryNone,
+	lblBackCategories, lblInclude, lblExclude, lblIncludeRegex, lblExcludeRegex, lblFilterProto, lblAllProtocols,
+	lblConcurrency, lblTimeout, lblNodeLimit, lblUnlimited, lblResetDefault, lblBackParams, lblHideColumns,
+	lblPageSize, lblStyleTitle, lblStyleBrand, lblStyleFooter, lblShowAll, lblBackStyle, lblClearValue,
+	lblSetDefault, lblUnsetDefault, lblDeleteRule, lblConfirmLink, lblShare,
+	lblMyQuota, lblGroupQuota, lblCancel, lblDiscardDraft, lblLiveReportDM, lblReportDM, lblBackInvite, lblBackAdjust,
+	lblDMAdjust, lblDMConfirm, lblDMFill, lblDMOpen,
 	lblKeepInvite, lblLeaveInvite, lblAbandonInvite, lblBackTask,
 	lblAppOpen, lblAppContinue, lblAppView, lblAppSubmit,
 }

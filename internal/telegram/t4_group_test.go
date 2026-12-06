@@ -460,7 +460,7 @@ func TestGroupNoticesInEnglish(t *testing.T) {
 
 	e.groupMsg(t, &Message{MessageID: 83, From: en, ThreadID: 19, Text: "/test@TestBot"})
 	e.clickAs(t, en, e.api.cardAt(t, -10001, 19), tr(langEN, lblGroupQuota))
-	_, code, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 19), "Fill in DM").URL, "?start=launch_")
+	_, code, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 19), tr(langEN, lblDMFill)).URL, "?start=launch_")
 	if err := e.bot.HandleUpdate(ctx, Update{Message: &Message{MessageID: 2, From: en, Chat: Chat{ID: 200, Type: "private"}, Text: "/start launch_" + code}}); err != nil {
 		t.Fatal(err)
 	}
@@ -486,7 +486,7 @@ func TestGroupAndInviteCardsUseSharedVocabulary(t *testing.T) {
 	setupGroup(t, e)
 	// Card-specific actions without a shared counterpart.
 	specific := map[string]bool{
-		"💬 私聊提交": true, "私聊看原图": true, "👥 切换为开放邀请": true, "💳 切到个人额度": true,
+		"💬 私聊提交": true, "👥 切换为开放邀请": true, "💳 切到个人额度": true,
 		"☐ 允许受邀人自选": true, "☐ 需我确认后再测": true, "🔁 重新发起": true,
 	}
 	dynamic := func(s string) bool { return specific[s] }

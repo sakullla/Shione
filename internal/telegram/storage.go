@@ -134,6 +134,7 @@ func (b *Bot) openDelivery() error {
 func (b *Bot) cleanup(ctx context.Context) error {
 	// Expired staged inputs close their cards before the rows go away.
 	b.expireGroupSources(ctx)
+	b.pruneGroupNotices()
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -389,7 +390,7 @@ func (b *Bot) chooseGroup(ctx context.Context, l launch, kind, recipient string,
 		if _, err := b.ctrl.Backends(ctx, l.Actor); err != nil {
 			s := &session{Actor: l.Actor, TGID: l.TGID, ChatID: l.Chat, ThreadID: l.Thread, lang: lg}
 			keys, kErr := b.keys(ctx, s, [][]choice{
-				{{"改用本群额度", "group", recipient}, {lblCancel, "group-cancel", recipient}},
+				{{lblGroupQuota, "group", recipient}, {lblCancel, "group-cancel", recipient}},
 			})
 			if kErr != nil {
 				return kErr
@@ -421,7 +422,7 @@ func (b *Bot) chooseGroup(ctx context.Context, l launch, kind, recipient string,
 	if err != nil {
 		return err
 	}
-	key := keyboard{{{Text: tr(lg, "私聊填写"), URL: "https://t.me/" + name + "?start=launch_" + l.ID}}}
+	key := keyboard{{{Text: tr(lg, lblDMFill), URL: "https://t.me/" + name + "?start=launch_" + l.ID}}}
 	if b.cfg.MiniAppName != "" {
 		key = append(key, []button{{Text: tr(lg, lblAppContinue), URL: miniAppURL(name, b.cfg.MiniAppName, "launch_"+l.ID)}})
 	}

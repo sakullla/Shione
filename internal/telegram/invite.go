@@ -384,12 +384,31 @@ func backendNamesSummary(cat control.CatalogView, ids []string) string {
 	return strings.Join(out, ", ")
 }
 
-func (b *Bot) groupOnboardingCard(ctx context.Context, m *Message, l lang, reqErr error) error {
-	// One card per group (or per member for member-specific reasons) within
-	// groupNoticeQuiet; repeated triggers only remove the command message.
-	if !b.allowGroupNotice(groupNoticeKey(m.Chat.ID, m.From.ID, reqErr)) {
-		return b.queueGroupCommand(ctx, m.Chat.ID, m.MessageID, m.From.ID)
+// groupOnboardingCard explains why a group command cannot run (group not
+// allocated or disabled, membership not verifiable, member not whitelisted).
+// Messages in sensitive carry subscriptions: they are deleted right away and
+// the sender is told privately when the bot cannot delete them. A full card is
+// shown once per group (group-wide reasons) or per member (member reasons)
+// within groupNoticeQuiet. Inside that window a group-wide reason only removes
+// the command, while a member still gets a short self-deleting reply so every
+// retry has feedback.
+func (b *Bot) groupOnboardingCard(ctx context.Context, m *Message, l lang, reqErr error, sensitive []int64) error {
+	for _, msg := range sensitive {
+		if err := b.queueSensitiveDelete(ctx, m.Chat.ID, msg, m.From.ID); err != nil {
+			return err
+		}
 	}
+	cleanCommand := func(delay time.Duration) error {
+		if slices.Contains(sensitive, m.MessageID) {
+			return nil
+		}
+		if delay <= 0 {
+			return b.queueGroupCommand(ctx, m.Chat.ID, m.MessageID, m.From.ID)
+		}
+		return b.scheduleBotDelete(ctx, m.Chat.ID, m.MessageID, delay)
+	}
+	key, memberReason := groupNoticeKey(m.Chat.ID, m.From.ID, reqErr)
+	stamp, ok := b.allowGroupNotice(key)
 	groupID := strconv.FormatInt(m.Chat.ID, 10)
 	reason := tr(l, "当前群暂不可用，或暂时无法核实成员身份")
 	guide := tr(l, "管理员请登录 Web 管理后台「群组分配」，添加上述群 ID 并启用后端与额度。")
@@ -407,6 +426,16 @@ func (b *Bot) groupOnboardingCard(ctx context.Context, m *Message, l lang, reqEr
 		reason = tr(l, "本群已开启白名单，你的账号暂未在允许名单中")
 		guide = tr(l, "请联系群管理员在 Web 管理后台「群组策略」将你加入白名单。")
 	}
+	if !ok {
+		if !memberReason {
+			return cleanCommand(0)
+		}
+		short := "🚫 " + esc(reason) + "\n" + esc(guide)
+		if err := b.sendGroupNotice(ctx, m, short, nil); err != nil {
+			return err
+		}
+		return cleanCommand(transientNoticeLife)
+	}
 	lines := []string{
 		fact(l, "群组 ID", hcode(groupID)),
 		fact(l, "原因", esc(reason)),
@@ -414,9 +443,11 @@ func (b *Bot) groupOnboardingCard(ctx context.Context, m *Message, l lang, reqEr
 	}
 	text := hb(tr(l, "🚫 本群暂未开通测试")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
 	if err := b.sendGroupNotice(ctx, m, text, nil); err != nil {
+		// Nothing was shown: the next trigger may try again.
+		b.releaseGroupNotice(key, stamp)
 		return err
 	}
-	return b.scheduleBotDelete(ctx, m.Chat.ID, m.MessageID, transientNoticeLife)
+	return cleanCommand(transientNoticeLife)
 }
 
 func (b *Bot) startGroupInvite(ctx context.Context, m *Message, actor string, g control.Group, l lang, inviteReply bool, rawArgs string) error {

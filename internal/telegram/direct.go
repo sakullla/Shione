@@ -386,7 +386,7 @@ func (b *Bot) confirmInput(ctx context.Context, sess *session, input control.Inp
 		return b.reply(ctx, sess.ChatID, esc(err.Error()))
 	}
 	if len(cat.Backends) == 0 {
-		return b.reply(ctx, sess.ChatID, "🔴 当前没有可用的在线后端")
+		return b.noVisibleBackendCard(ctx, sess)
 	}
 	if req.RuleID == "" && req.PerNodeLimit == nil && sess.PerNodeLimit != nil {
 		cp := *sess.PerNodeLimit
@@ -419,13 +419,13 @@ func (b *Bot) confirmInput(ctx context.Context, sess *session, input control.Inp
 		if errors.As(err, &reqErr) && reqErr.Code == control.CodeInvalid {
 			if speed, ok := reqErr.Details.(control.SpeedLimitExceeded); ok {
 				return b.card(ctx, sess, speedExceededText(sess.lang, speed),
-					[]choice{{"恢复默认参数并开测", "fix-reset-params", ""}},
+					[]choice{{lblResetParamsRun, "fix-reset-params", ""}},
 					[]choice{{lblParams, "params", ""}},
 				)
 			}
 			if conc, ok := reqErr.Details.(control.ConcurrencyLimitExceeded); ok {
 				return b.card(ctx, sess, concurrencyExceededText(sess.lang, conc),
-					[]choice{{"恢复默认参数并开测", "fix-reset-params", ""}},
+					[]choice{{lblResetParamsRun, "fix-reset-params", ""}},
 					[]choice{{lblParams, "params", ""}},
 				)
 			}
@@ -511,7 +511,7 @@ func (b *Bot) directLaunch(ctx context.Context, sess *session, input control.Inp
 
 func (b *Bot) directLaunchWithSession(ctx context.Context, sess *session) error {
 	if sess.Input == nil {
-		return b.reply(ctx, sess.ChatID, msgNoInput)
+		return b.noInputCard(ctx, sess)
 	}
 	if len(sess.Backends) > 0 {
 		// Keep a stale selection within the visible backends and the limit.
@@ -627,7 +627,7 @@ func (b *Bot) handleDirectLaunchFailure(ctx context.Context, sess *session, err 
 			text += "\n" + fact(l, "筛选", f)
 		}
 		return b.card(ctx, sess, text,
-			[]choice{{"清除筛选", "filter-clear", ""}},
+			[]choice{{lblClearFilter, "filter-clear", ""}},
 			[]choice{{lblFilter, "draft-options", ""}, {lblReview, "preview", ""}},
 		)
 	}
@@ -651,7 +651,8 @@ func (b *Bot) handleDirectLaunchFailure(ctx context.Context, sess *session, err 
 				[]choice{{lblSwitchBackend, "backends", ""}, {lblReview, "preview", ""}},
 			)
 		}
-		return b.reply(ctx, sess.ChatID, text)
+		// No backend is visible at all: nothing on the draft can fix it.
+		return b.noVisibleBackendCard(ctx, sess)
 	}
 
 	// Selected items unavailable on selected backend(s).
@@ -671,7 +672,7 @@ func (b *Bot) handleDirectLaunchFailure(ctx context.Context, sess *session, err 
 			text = trf(l, "⚠️ 以下检测项在当前后端不可用：%s", esc(listPreview(l, labels, 4)))
 		}
 		return b.card(ctx, sess, text,
-			[]choice{{"剔除不可用项并开测", "fix-drop-unavailable", ""}},
+			[]choice{{lblDropUnavailable, "fix-drop-unavailable", ""}},
 			[]choice{{lblItems, "items", ""}, {lblSwitchBackend, "backends", ""}, {lblReview, "preview", ""}},
 		)
 	}
@@ -684,7 +685,7 @@ func (b *Bot) handleDirectLaunchFailure(ctx context.Context, sess *session, err 
 		}
 		text := "⛔ " + strings.Join(summarizeRestrictions(l, diag.Restrictions), sep)
 		return b.card(ctx, sess, text,
-			[]choice{{"轻量检查并开测", "light-run", ""}, {lblSwitchBackend, "backends", ""}},
+			[]choice{{lblLightRun, "light-run", ""}, {lblSwitchBackend, "backends", ""}},
 			[]choice{{lblReview, "preview", ""}},
 		)
 	}
@@ -696,7 +697,7 @@ func (b *Bot) handleDirectLaunchFailure(ctx context.Context, sess *session, err 
 			text = quotaExceededText(l, quota)
 		}
 		return b.card(ctx, sess, text,
-			[]choice{{"轻量检查并开测", "light-run", ""}, {lblFilter, "draft-options", ""}},
+			[]choice{{lblLightRun, "light-run", ""}, {lblFilter, "draft-options", ""}},
 			[]choice{{lblSwitchBackend, "backends", ""}, {lblReview, "preview", ""}},
 		)
 	}
@@ -705,13 +706,13 @@ func (b *Bot) handleDirectLaunchFailure(ctx context.Context, sess *session, err 
 	if reqErr.Code == control.CodeInvalid {
 		if speed, ok := reqErr.Details.(control.SpeedLimitExceeded); ok {
 			return b.card(ctx, sess, speedExceededText(l, speed),
-				[]choice{{"恢复默认参数并开测", "fix-reset-params", ""}},
+				[]choice{{lblResetParamsRun, "fix-reset-params", ""}},
 				[]choice{{lblReview, "preview", ""}},
 			)
 		}
 		if conc, ok := reqErr.Details.(control.ConcurrencyLimitExceeded); ok {
 			return b.card(ctx, sess, concurrencyExceededText(l, conc),
-				[]choice{{"恢复默认参数并开测", "fix-reset-params", ""}},
+				[]choice{{lblResetParamsRun, "fix-reset-params", ""}},
 				[]choice{{lblReview, "preview", ""}},
 			)
 		}
@@ -999,9 +1000,9 @@ func (b *Bot) styleCard(ctx context.Context, sess *session) error {
 		}
 		return "○ " + tr(l, label)
 	}
-	maskLabel := tr(l, "IP 脱敏：开")
+	maskLabel := "🛡 " + tr(l, "IP 脱敏：开")
 	if eff.MaskIP != nil && !*eff.MaskIP {
-		maskLabel = tr(l, "IP 脱敏：关")
+		maskLabel = "🛡 " + tr(l, "IP 脱敏：关")
 	}
 	rows := [][]choice{
 		{
@@ -1024,16 +1025,16 @@ func (b *Bot) styleCard(ctx context.Context, sess *session) error {
 		},
 		{
 			{maskLabel, "style-mask", "toggle"},
-			{"隐藏列", "style-hide", ""},
-			{"每页节点", "style-page", ""},
+			{lblHideColumns, "style-hide", ""},
+			{lblPageSize, "style-page", ""},
 		},
 		{
-			{"标题", "style-title", ""},
-			{"品牌", "style-brand", ""},
-			{"页脚", "style-footer", ""},
+			{lblStyleTitle, "style-title", ""},
+			{lblStyleBrand, "style-brand", ""},
+			{lblStyleFooter, "style-footer", ""},
 		},
 	}
-	nav := []choice{{"恢复默认", "style-reset", ""}}
+	nav := []choice{{lblResetDefault, "style-reset", ""}}
 	if hasActiveDraft(sess) {
 		backLabel := lblBack
 		if sess.ConfirmMode {
@@ -1073,7 +1074,7 @@ func (b *Bot) styleHideCard(ctx context.Context, sess *session) error {
 	if len(row) > 0 {
 		rows = append(rows, row)
 	}
-	rows = append(rows, []choice{{"全部显示", "style-hide-clear", ""}, {"返回样式", "style", ""}})
+	rows = append(rows, []choice{{lblShowAll, "style-hide-clear", ""}, {lblBackStyle, "style", ""}})
 	cur := tr(l, "无")
 	if len(eff.HideColumns) > 0 {
 		labels := make([]string, len(eff.HideColumns))
@@ -1112,7 +1113,7 @@ func (b *Bot) stylePageCard(ctx context.Context, sess *session) error {
 		{
 			{mark(eff.PageSize == 50, "50"), "style-set-page", "50"},
 			{mark(eff.PageSize == 100, "100"), "style-set-page", "100"},
-			{"返回样式", "style", ""},
+			{lblBackStyle, "style", ""},
 		},
 	}
 	cur := tr(l, "自动（单图合并）")
