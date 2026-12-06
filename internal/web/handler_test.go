@@ -316,6 +316,183 @@ func TestMiniAppInviteGuestSessionAndRoutes(t *testing.T) {
 	}
 }
 
+func TestMiniAppInviteMidFlightLockAndBackendChange(t *testing.T) {
+	ctrl, _ := newTestControl(t)
+	auth := ctrl.HTTPAuthenticator(nil)
+
+	// Simulate stateful invite API matching internal/telegram/invite_http.go mid-flight lock & backend drift.
+	allowPick := true
+	udpEnabled := true
+	maxDlThreads := 8
+	draftValid := false
+
+	apiMux := http.NewServeMux()
+	apiMux.HandleFunc("GET /v1/telegram/invites/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := auth(r); !ok {
+			http.Error(w, `{"code":"unauthorized","error":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":         r.PathValue("id"),
+			"state":      "claimed",
+			"can_submit": true,
+			"allow_pick": allowPick,
+			"preset":     map[string]any{"kind": "quick", "id": "fast", "name": "Fast", "items": []string{"latency.tcp"}},
+			"offered_items": []map[string]any{
+				{"id": "latency.tcp", "label": "TCP", "enabled": true},
+				{"id": "network.udp", "label": "UDP", "enabled": udpEnabled},
+			},
+			"speed": map[string]any{
+				"default_download_threads": 1,
+				"max_download_threads":     maxDlThreads,
+			},
+		})
+	})
+	apiMux.HandleFunc("POST /v1/telegram/invites/{id}/preview", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := auth(r); !ok {
+			http.Error(w, `{"code":"unauthorized","error":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			PresetKind      string   `json:"preset_kind"`
+			PresetID        string   `json:"preset_id"`
+			Items           []string `json:"items"`
+			DownloadThreads int      `json:"download_threads"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		hasOverride := req.PresetKind != "" || req.PresetID != "" || req.Items != nil || req.DownloadThreads > 0
+		if !allowPick && hasOverride {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"code":"invalid_request","error":"发起人已锁定本次测试方案与检测项，不允许修改"}`))
+			return
+		}
+		if req.DownloadThreads > maxDlThreads {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"code":"invalid_request","error":"下载线程数超过上限"}`))
+			return
+		}
+		for _, it := range req.Items {
+			if it == "network.udp" && !udpEnabled {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"code":"invalid_request","error":"UDP 当前不可用"}`))
+				return
+			}
+		}
+		draftValid = true
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"draft_id": "draft_1",
+			"revision": 1,
+			"filtered": 1,
+		})
+	})
+	apiMux.HandleFunc("POST /v1/telegram/invites/{id}/submit", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := auth(r); !ok {
+			http.Error(w, `{"code":"unauthorized","error":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		if !draftValid {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"code":"invalid_request","error":"请先预览有效节点后再提交"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": r.PathValue("id"), "state": "submitted", "task_id": "task_ok"})
+	})
+	apiMux.Handle("/", control.NewServer(ctrl, nil).Handler())
+
+	s := httptest.NewServer(NewHandler(ctrl, "invite-midflight-token", apiMux))
+	defer s.Close()
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+	do := func(method, path string, data any, csrf string) (int, []byte) {
+		t.Helper()
+		var body io.Reader
+		if data != nil {
+			b, _ := json.Marshal(data)
+			body = bytes.NewReader(b)
+		}
+		req, err := http.NewRequest(method, s.URL+path, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if csrf != "" {
+			req.Header.Set(control.CSRFHeader, csrf)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		out, _ := io.ReadAll(res.Body)
+		return res.StatusCode, out
+	}
+
+	code, body := do("POST", "/v1/auth/mini-app", map[string]string{
+		"init_data": signedInit("invite-midflight-token", 887766, time.Now(), "invite_inv_mid"),
+	}, "")
+	var authResp struct {
+		CSRF string `json:"csrf_token"`
+	}
+	if code != http.StatusOK || json.Unmarshal(body, &authResp) != nil || authResp.CSRF == "" {
+		t.Fatalf("mini-app auth failed: code=%d body=%s", code, body)
+	}
+
+	// 1. Mid-flight backend change disables network.udp and lowers thread cap to 4.
+	udpEnabled = false
+	maxDlThreads = 4
+	if code, _ = do("POST", "/v1/telegram/invites/inv_mid/preview", map[string]any{
+		"items":            []string{"latency.tcp", "network.udp"},
+		"download_threads": 8,
+	}, authResp.CSRF); code != http.StatusBadRequest {
+		t.Fatalf("stale override preview = %d, want 400", code)
+	}
+	// Resync GET reflects updated offered_items & speed; pruned retry succeeds.
+	if code, body = do("GET", "/v1/telegram/invites/inv_mid", nil, ""); code != http.StatusOK || !bytes.Contains(body, []byte(`"max_download_threads":4`)) {
+		t.Fatalf("resync GET failed: code=%d body=%s", code, body)
+	}
+	if code, _ = do("POST", "/v1/telegram/invites/inv_mid/preview", map[string]any{
+		"items":            []string{"latency.tcp"},
+		"download_threads": 4,
+	}, authResp.CSRF); code != http.StatusOK {
+		t.Fatalf("pruned preview retry = %d, want 200", code)
+	}
+
+	// 2. Post-preview mid-flight sponsor lock clears draft; submit returns 400 invalid_request.
+	allowPick = false
+	draftValid = false
+	if code, _ = do("POST", "/v1/telegram/invites/inv_mid/submit", map[string]any{
+		"draft_id": "draft_1",
+		"revision": 1,
+	}, authResp.CSRF); code != http.StatusBadRequest {
+		t.Fatalf("stale draft submit after lock = %d, want 400", code)
+	}
+	// Resync GET flips allow_pick=false; subsequent override-free preview + submit succeed.
+	if code, body = do("GET", "/v1/telegram/invites/inv_mid", nil, ""); code != http.StatusOK || !bytes.Contains(body, []byte(`"allow_pick":false`)) {
+		t.Fatalf("resync GET after lock failed: code=%d body=%s", code, body)
+	}
+	if code, _ = do("POST", "/v1/telegram/invites/inv_mid/preview", map[string]any{
+		"input": map[string]any{"kind": "auto", "value": "ss://demo"},
+	}, authResp.CSRF); code != http.StatusOK {
+		t.Fatalf("locked override-free preview = %d, want 200", code)
+	}
+	if code, body = do("POST", "/v1/telegram/invites/inv_mid/submit", map[string]any{
+		"draft_id": "draft_1",
+		"revision": 1,
+	}, authResp.CSRF); code != http.StatusOK || !bytes.Contains(body, []byte(`"submitted"`)) {
+		t.Fatalf("submit after resync = %d body=%s, want 200 submitted", code, body)
+	}
+}
+
 func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 	read := func(name string) string {
 		t.Helper()
@@ -411,6 +588,7 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 		"upload_threads",
 		"offered_items",
 		"speed-chart",
+		"刷新邀请配置",
 	} {
 		if !strings.Contains(js, req) {
 			t.Errorf("compiled JS bundle missing expected feature/endpoint %q", req)

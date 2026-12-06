@@ -1,0 +1,258 @@
+// Pure helpers for reconciling InvitePage selection/thread state against fresh
+// server InviteContext payloads and handling mid-flight sponsor lock / backend
+// drift without deadlocking (R10).
+
+export interface InviteSyncItemLike {
+  id: string;
+  enabled: boolean;
+}
+
+export interface InviteSyncPresetLike {
+  kind: string;
+  id: string;
+  items?: string[];
+}
+
+export interface InviteSyncSpeedLike {
+  default_download_threads?: number;
+  default_upload_threads?: number;
+  max_download_threads?: number;
+  max_upload_threads?: number;
+}
+
+export interface InviteSyncContextLike {
+  allow_pick: boolean;
+  preset: InviteSyncPresetLike;
+  available_presets?: InviteSyncPresetLike[];
+  items?: string[];
+  offered_items?: InviteSyncItemLike[];
+  speed?: InviteSyncSpeedLike | null;
+}
+
+export interface InviteSelectionState {
+  selectedPresetKey: string;
+  selectedItems: string[];
+  downloadThreads: number;
+  uploadThreads: number;
+}
+
+export interface ReconciledInviteSelection extends InviteSelectionState {
+  removedItems: string[];
+  threadsAdjusted: boolean;
+}
+
+const MAX_THREADS = 32;
+const THREAD_PRESETS = [1, 4, 8];
+
+function clampThreadOverride(value: number, maxThreads?: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  const normalized = Math.floor(value);
+  const cap =
+    maxThreads && maxThreads > 0
+      ? Math.min(MAX_THREADS, Math.floor(maxThreads))
+      : MAX_THREADS;
+  if (normalized <= cap) return normalized;
+  // Snap to the highest visible quick-pick preset <= cap, or reset to 0 (default)
+  // when cap <= 1 or does not match a quick-pick value so UI stays synchronized.
+  const presets = THREAD_PRESETS.filter((n) => n <= cap);
+  if (presets.includes(cap) && cap > 1) return cap;
+  return 0;
+}
+
+function defaultItemsForContext(fresh: InviteSyncContextLike): string[] {
+  const offered = fresh.offered_items || [];
+  const rawInitial =
+    fresh.items && fresh.items.length > 0
+      ? fresh.items
+      : fresh.preset?.items && fresh.preset.items.length > 0
+        ? fresh.preset.items
+        : offered
+            .filter((it) => it.enabled)
+            .slice(0, 4)
+            .map((it) => it.id);
+
+  if (!fresh.allow_pick) {
+    return Array.from(new Set(rawInitial));
+  }
+
+  if (offered.length > 0) {
+    const enabledSet = new Set(
+      offered.filter((it) => it.enabled).map((it) => it.id)
+    );
+    const filtered = rawInitial.filter((id) => enabledSet.has(id));
+    if (filtered.length > 0) return Array.from(new Set(filtered));
+    const fallbackEnabled = offered
+      .filter((it) => it.enabled)
+      .slice(0, 4)
+      .map((it) => it.id);
+    if (fallbackEnabled.length > 0) return Array.from(new Set(fallbackEnabled));
+  }
+
+  return Array.from(new Set(rawInitial));
+}
+
+/**
+ * reconcileInviteSelection synchronizes local invite preset/item/thread state
+ * with a fresh GET /v1/telegram/invites/{id} response.
+ *
+ * - When allow_pick flips false (mid-flight sponsor lock), all local overrides
+ *   snap back to the server's locked preset/items and 0 (default) threads.
+ * - When allow_pick stays true and preserveUserChoice is true, user selections
+ *   are preserved EXCEPT items that became disabled after a backend change are
+ *   pruned (falling back to enabled defaults if none remain) and thread
+ *   overrides above the new backend max are clamped/reset.
+ */
+export function reconcileInviteSelection(
+  prev: InviteSelectionState,
+  fresh: InviteSyncContextLike,
+  opts?: { preserveUserChoice?: boolean }
+): ReconciledInviteSelection {
+  const defaultPresetKey = fresh.preset?.id
+    ? `${fresh.preset.kind}:${fresh.preset.id}`
+    : "";
+  const defaultItems = defaultItemsForContext(fresh);
+
+  if (!fresh.allow_pick) {
+    return {
+      selectedPresetKey: defaultPresetKey,
+      selectedItems: defaultItems,
+      downloadThreads: 0,
+      uploadThreads: 0,
+      removedItems: [],
+      threadsAdjusted: prev.downloadThreads !== 0 || prev.uploadThreads !== 0,
+    };
+  }
+
+  const preserve = Boolean(opts?.preserveUserChoice);
+  const offered = fresh.offered_items || [];
+  const enabledSet =
+    offered.length > 0
+      ? new Set(offered.filter((it) => it.enabled).map((it) => it.id))
+      : null;
+
+  let nextPresetKey = defaultPresetKey;
+  if (preserve) {
+    if (prev.selectedPresetKey === "") {
+      nextPresetKey = "";
+    } else if (
+      fresh.available_presets?.some(
+        (p) => `${p.kind}:${p.id}` === prev.selectedPresetKey
+      )
+    ) {
+      nextPresetKey = prev.selectedPresetKey;
+    }
+  }
+
+  let nextItems = defaultItems;
+  let removedItems: string[] = [];
+  if (preserve && prev.selectedItems.length > 0) {
+    if (enabledSet) {
+      const kept: string[] = [];
+      for (const id of prev.selectedItems) {
+        if (enabledSet.has(id)) {
+          kept.push(id);
+        } else {
+          removedItems.push(id);
+        }
+      }
+      if (kept.length > 0) {
+        nextItems = Array.from(new Set(kept));
+      } else {
+        nextItems = defaultItems;
+      }
+    } else {
+      nextItems = Array.from(new Set(prev.selectedItems));
+    }
+  }
+
+  const nextDlThreads = preserve
+    ? clampThreadOverride(prev.downloadThreads, fresh.speed?.max_download_threads)
+    : 0;
+  const nextUlThreads = preserve
+    ? clampThreadOverride(prev.uploadThreads, fresh.speed?.max_upload_threads)
+    : 0;
+
+  return {
+    selectedPresetKey: nextPresetKey,
+    selectedItems: nextItems,
+    downloadThreads: nextDlThreads,
+    uploadThreads: nextUlThreads,
+    removedItems,
+    threadsAdjusted:
+      nextDlThreads !== prev.downloadThreads ||
+      nextUlThreads !== prev.uploadThreads,
+  };
+}
+
+/**
+ * buildInvitePreviewBody builds the POST /v1/telegram/invites/{id}/preview
+ * request body. When allow_pick is false, no preset/item/thread overrides are
+ * sent. When allow_pick is true and the user kept the sponsor's unchanged
+ * default preset, preset_kind/preset_id are omitted so a mid-flight sponsor
+ * lock does not spuriously fail an unmodified default preview.
+ */
+export function buildInvitePreviewBody(args: {
+  input: { kind: string; value: string; file_name?: string };
+  filter?: unknown;
+  invite: InviteSyncContextLike;
+  selectedPresetKey: string;
+  selectedPreset: InviteSyncPresetLike | null;
+  selectedItems: readonly string[];
+  hasDownloadItem: boolean;
+  downloadThreads: number;
+  hasUploadItem: boolean;
+  uploadThreads: number;
+}): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    input: args.input,
+    filter: args.filter,
+  };
+  if (!args.invite.allow_pick) {
+    return body;
+  }
+
+  const defaultPresetKey = args.invite.preset?.id
+    ? `${args.invite.preset.kind}:${args.invite.preset.id}`
+    : "";
+
+  if (args.selectedPresetKey && args.selectedPreset) {
+    if (args.selectedPresetKey !== defaultPresetKey) {
+      body.preset_kind = args.selectedPreset.kind;
+      body.preset_id = args.selectedPreset.id;
+    }
+  } else if (args.selectedItems.length > 0) {
+    body.items = [...args.selectedItems];
+  }
+
+  if (args.hasDownloadItem && args.downloadThreads > 0) {
+    body.download_threads = args.downloadThreads;
+  }
+  if (args.hasUploadItem && args.uploadThreads > 0) {
+    body.upload_threads = args.uploadThreads;
+  }
+  return body;
+}
+
+/**
+ * shouldResyncInviteOnError reports whether a non-fatal preview/submit API
+ * error may indicate mid-flight invite config drift (sponsor lock, backend
+ * change, lowered thread limit, or cleared continuation draft), requiring
+ * InvitePage to clear stale preview state and re-fetch GET /invites/{id}.
+ */
+export function shouldResyncInviteOnError(
+  status: number,
+  code?: string
+): boolean {
+  const c = String(code || "").toLowerCase();
+  if (
+    c === "invalid_request" ||
+    c === "conflict" ||
+    c === "item_not_available" ||
+    c === "backend_offline" ||
+    c === "invite_locked" ||
+    c === "invite_config_changed"
+  ) {
+    return true;
+  }
+  return status === 400 || status === 409;
+}

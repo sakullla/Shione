@@ -72,6 +72,11 @@ import {
   type Tone,
 } from "@/lib/format";
 import { allowedThreadPresets } from "@/lib/speedEffective";
+import {
+  buildInvitePreviewBody,
+  reconcileInviteSelection,
+  shouldResyncInviteOnError,
+} from "@/lib/inviteSync";
 import { navigateTo } from "@/lib/router";
 import { getTelegramBridge, haptic, isMiniApp } from "@/lib/telegram";
 import {
@@ -447,6 +452,19 @@ export function InvitePage({
   const [itemSearch, setItemSearch] = useState("");
   const [downloadThreads, setDownloadThreads] = useState<number>(0);
   const [uploadThreads, setUploadThreads] = useState<number>(0);
+  const [refreshingInvite, setRefreshingInvite] = useState(false);
+  const selectionStateRef = useRef({
+    selectedPresetKey: "",
+    selectedItems: [] as string[],
+    downloadThreads: 0,
+    uploadThreads: 0,
+  });
+  selectionStateRef.current = {
+    selectedPresetKey,
+    selectedItems,
+    downloadThreads,
+    uploadThreads,
+  };
 
   // Quick filter state
   const [filterOpen, setFilterOpen] = useState(false);
@@ -531,60 +549,44 @@ export function InvitePage({
         setInvite(data);
         setLoadError(null);
         setReleased(false);
-        setSelectedPresetKey((prev) => {
-          if (
-            prev &&
-            data.allow_pick &&
-            data.available_presets?.some((p) => `${p.kind}:${p.id}` === prev)
-          ) {
-            return prev;
-          }
-          if (data.preset?.id) {
-            return `${data.preset.kind}:${data.preset.id}`;
-          }
-          return "";
-        });
-        setSelectedItems((prev) => {
-          if (prev.length > 0 && data.allow_pick && opts?.silent) {
-            return prev;
-          }
-          const rawInitial =
-            data.items && data.items.length > 0
-              ? data.items
-              : data.preset?.items && data.preset.items.length > 0
-                ? data.preset.items
-                : (data.offered_items || [])
-                    .filter((it) => it.enabled)
-                    .slice(0, 4)
-                    .map((it) => it.id);
-          if (data.offered_items && data.offered_items.length > 0) {
-            const enabledSet = new Set(
-              data.offered_items.filter((it) => it.enabled).map((it) => it.id)
-            );
-            const filtered = rawInitial.filter((id) => enabledSet.has(id));
-            if (filtered.length > 0) return Array.from(new Set(filtered));
-          }
-          return Array.from(new Set(rawInitial));
-        });
-      } catch (err) {
-        if (err instanceof ApiError) {
-          const claimExp =
-            typeof err.data?.claim_expires_at === "string"
-              ? err.data.claim_expires_at
-              : undefined;
-          setLoadError({
-            code: err.code || (err.status === 404 ? "not_found" : "error"),
-            message: err.message,
-            claimExpiresAt: claimExp,
-          });
-          setInvite(null);
-        } else {
-          setLoadError({
-            code: "error",
-            message:
-              err instanceof Error ? err.message : t("无法加载邀请信息。"),
-          });
+        const reconciled = reconcileInviteSelection(
+          selectionStateRef.current,
+          data,
+          { preserveUserChoice: Boolean(opts?.silent) }
+        );
+        setSelectedPresetKey(reconciled.selectedPresetKey);
+        setSelectedItems(reconciled.selectedItems);
+        setDownloadThreads(reconciled.downloadThreads);
+        setUploadThreads(reconciled.uploadThreads);
+        if (!data.allow_pick) {
+          setCustomItemsOpen(false);
         }
+        return data;
+      } catch (err) {
+        const isFatal =
+          err instanceof ApiError &&
+          FATAL_INVITE_ERROR_CODES.has(err.code || "");
+        if (!opts?.silent || isFatal) {
+          if (err instanceof ApiError) {
+            const claimExp =
+              typeof err.data?.claim_expires_at === "string"
+                ? err.data.claim_expires_at
+                : undefined;
+            setLoadError({
+              code: err.code || (err.status === 404 ? "not_found" : "error"),
+              message: err.message,
+              claimExpiresAt: claimExp,
+            });
+            setInvite(null);
+          } else {
+            setLoadError({
+              code: "error",
+              message:
+                err instanceof Error ? err.message : t("无法加载邀请信息。"),
+            });
+          }
+        }
+        return null;
       } finally {
         if (!opts?.silent) {
           setLoading(false);
@@ -905,6 +907,7 @@ export function InvitePage({
     haptic("light");
     const key = `${p.kind}:${p.id}`;
     setSelectedPresetKey(key);
+    setPreviewError("");
     const rawItems = p.items || [];
     if (offeredItems.length > 0) {
       const enabledSet = new Set(
@@ -931,6 +934,7 @@ export function InvitePage({
     }
     haptic("light");
     setSelectedPresetKey("");
+    setPreviewError("");
     setSelectedItems((prev) =>
       prev.includes(item.id)
         ? prev.filter((x) => x !== item.id)
@@ -943,6 +947,7 @@ export function InvitePage({
     const addIds = list.filter((it) => it.enabled).map((it) => it.id);
     if (addIds.length === 0) return;
     setSelectedPresetKey("");
+    setPreviewError("");
     setSelectedItems((prev) => Array.from(new Set([...prev, ...addIds])));
   }
 
@@ -950,7 +955,25 @@ export function InvitePage({
     haptic("light");
     const removeSet = new Set(list.map((it) => it.id));
     setSelectedPresetKey("");
+    setPreviewError("");
     setSelectedItems((prev) => prev.filter((id) => !removeSet.has(id)));
+  }
+
+  async function refreshInviteConfig() {
+    if (refreshingInvite) return;
+    setRefreshingInvite(true);
+    setPreview(null);
+    setPreviewConfigKey("");
+    setPreviewError("");
+    try {
+      const fresh = await loadInvite({ silent: true });
+      if (fresh) {
+        haptic("light");
+        toast(t("已同步最新邀请配置。"), "ok");
+      }
+    } finally {
+      setRefreshingInvite(false);
+    }
   }
 
   const activeFilterCount = useMemo(() => {
@@ -1053,28 +1076,22 @@ export function InvitePage({
       });
 
       try {
-        const body: Record<string, unknown> = {
+        const body = buildInvitePreviewBody({
           input: {
             kind,
             value: raw,
             file_name: fname || undefined,
           },
           filter: currentFilter,
-        };
-        if (invite.allow_pick) {
-          if (selectedPresetKey && selectedPreset) {
-            body.preset_kind = selectedPreset.kind;
-            body.preset_id = selectedPreset.id;
-          } else if (selectedItems.length > 0) {
-            body.items = selectedItems;
-          }
-          if (hasDownloadItem && downloadThreads > 0) {
-            body.download_threads = downloadThreads;
-          }
-          if (hasUploadItem && uploadThreads > 0) {
-            body.upload_threads = uploadThreads;
-          }
-        }
+          invite,
+          selectedPresetKey,
+          selectedPreset,
+          selectedItems,
+          hasDownloadItem,
+          downloadThreads,
+          hasUploadItem,
+          uploadThreads,
+        });
         const res = await apiPost<InvitePreviewResponse>(
           `/v1/telegram/invites/${encodeURIComponent(cleanId)}/preview`,
           body
@@ -1111,6 +1128,14 @@ export function InvitePage({
           setInvite(null);
           return null;
         }
+        if (
+          err instanceof ApiError &&
+          shouldResyncInviteOnError(err.status, err.code)
+        ) {
+          setPreview(null);
+          setPreviewConfigKey("");
+          void loadInvite({ silent: true });
+        }
         setPreviewError(
           err instanceof Error ? err.message : t("预览失败，请检查输入。")
         );
@@ -1136,6 +1161,7 @@ export function InvitePage({
       hasUploadItem,
       uploadThreads,
       currentFilter,
+      loadInvite,
     ]
   );
 
@@ -1149,6 +1175,7 @@ export function InvitePage({
 
   useEffect(() => {
     if (!canSubmitForm) return;
+    if (previewError) return;
     const trimmed = inputText.trim();
     if (!trimmed || inputTooLarge) return;
     if (preview && previewConfigKey === currentConfigKey) return;
@@ -1162,6 +1189,7 @@ export function InvitePage({
     return () => window.clearTimeout(timer);
   }, [
     canSubmitForm,
+    previewError,
     inputText,
     inputTooLarge,
     inputSummary.isHTTPURL,
@@ -1271,10 +1299,14 @@ export function InvitePage({
           claimExpiresAt: claimExp,
         });
         setInvite(null);
-      } else if (err instanceof ApiError && err.code === "conflict") {
+      } else if (
+        err instanceof ApiError &&
+        shouldResyncInviteOnError(err.status, err.code)
+      ) {
         setPreviewError(err.message);
         setPreview(null);
         setPreviewConfigKey("");
+        void loadInvite({ silent: true });
       } else {
         setPreviewError(
           err instanceof Error ? err.message : t("提交失败，请重试。")
@@ -2902,7 +2934,10 @@ export function InvitePage({
                       <div className="flex flex-wrap gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setDownloadThreads(0)}
+                          onClick={() => {
+                            setDownloadThreads(0);
+                            setPreviewError("");
+                          }}
                           className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium tabular-nums ${
                             downloadThreads === 0
                               ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
@@ -2915,7 +2950,10 @@ export function InvitePage({
                           <button
                             key={n}
                             type="button"
-                            onClick={() => setDownloadThreads(n)}
+                            onClick={() => {
+                              setDownloadThreads(n);
+                              setPreviewError("");
+                            }}
                             className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium tabular-nums ${
                               downloadThreads === n
                                 ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
@@ -2941,7 +2979,10 @@ export function InvitePage({
                       <div className="flex flex-wrap gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setUploadThreads(0)}
+                          onClick={() => {
+                            setUploadThreads(0);
+                            setPreviewError("");
+                          }}
                           className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium tabular-nums ${
                             uploadThreads === 0
                               ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
@@ -2954,7 +2995,10 @@ export function InvitePage({
                           <button
                             key={n}
                             type="button"
-                            onClick={() => setUploadThreads(n)}
+                            onClick={() => {
+                              setUploadThreads(n);
+                              setPreviewError("");
+                            }}
                             className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium tabular-nums ${
                               uploadThreads === n
                                 ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
@@ -3398,10 +3442,28 @@ export function InvitePage({
 
         {/* Preview Error & Diagnostics Card */}
         {previewError && (
-          <AlertBanner tone="bad" title={t("无法完成解析或提交")}>
+          <AlertBanner
+            tone="bad"
+            title={t("无法完成解析或提交")}
+            actions={
+              <button
+                type="button"
+                disabled={refreshingInvite}
+                onClick={refreshInviteConfig}
+                className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+              >
+                {refreshingInvite ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                {t("刷新邀请配置")}
+              </button>
+            }
+          >
             <p>{previewError}</p>
             <p className="mt-1 text-[11px] text-[var(--muted)]">
-              {t("本次邀请名额尚未消耗，修改输入或筛选条件后即可重试。")}
+              {t("本次邀请名额尚未消耗，若发起人调整了锁定状态或执行节点，已自动同步最新配置，确认后即可重新预览。")}
             </p>
           </AlertBanner>
         )}

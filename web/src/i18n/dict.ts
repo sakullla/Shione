@@ -2899,4 +2899,7 @@ export const EN_DICT: Record<string, string> = {
   "支持标准 STUN 地址（stun://host:3478，可添加多条辅助判定 NAT）或自定义 UDP 回显地址。": "Supports standard STUN URIs (stun://host:3478; add multiple for NAT mapping checks) or legacy UDP echo endpoints.",
   "支持结构化 JSON IP 质量接口（风险分/住宅/机房/代理标记）及纯 0–100 风险分接口。": "Supports structured JSON IP quality endpoints (score/ISP type/proxy flags) and plain 0–100 score responses.",
   "连通正常：{0} ms": "Reachable: {0} ms",
+  "刷新邀请配置": "Refresh invite config",
+  "已同步最新邀请配置。": "Synced latest invite configuration.",
+  "本次邀请名额尚未消耗，若发起人调整了锁定状态或执行节点，已自动同步最新配置，确认后即可重新预览。": "Your invite slot has not been consumed. If the sponsor locked options or changed backends, the latest config has been synced—review and preview again.",
 };
