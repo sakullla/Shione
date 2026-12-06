@@ -187,6 +187,35 @@ func TestMiniAppInviteGuestSessionAndRoutes(t *testing.T) {
 			"method": r.Method,
 		})
 	})
+	apiMux.HandleFunc("GET /v1/telegram/invites/{id}/report.png", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := auth(r); !ok {
+			http.Error(w, `{"code":"unauthorized","error":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		pageSize, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
+		if page > 1 && pageSize <= 0 {
+			http.Error(w, `{"code":"invalid_request","error":"页码超出范围"}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	})
+	apiMux.HandleFunc("GET /v1/telegram/launch/{id}", func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := auth(r)
+		if !ok {
+			http.Error(w, "请先登录", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"group_id":        "-100999",
+			"continuation_id": r.PathValue("id"),
+			"draft_id":        "draft_pending_1",
+			"actor":           actor,
+		})
+	})
 	apiMux.Handle("/", control.NewServer(ctrl, nil).Handler())
 
 	s := httptest.NewServer(NewHandler(ctrl, "invite-fixture-token", apiMux))
@@ -272,6 +301,19 @@ func TestMiniAppInviteGuestSessionAndRoutes(t *testing.T) {
 	if code, body = do("POST", "/v1/telegram/invites/inv_demo_123", map[string]any{}, map[string]string{control.CSRFHeader: authResp.CSRF}); code != http.StatusOK || !bytes.Contains(body, []byte(`"method":"POST"`)) {
 		t.Fatalf("guest POST invite with CSRF failed: code=%d body=%s", code, body)
 	}
+
+	// Paginated report.png requires explicit page_size when requesting page > 1, and returns PNG when supplied.
+	if code, _ = do("GET", "/v1/telegram/invites/inv_demo_123/report.png?page=2", nil, nil); code != http.StatusBadRequest {
+		t.Fatalf("paginated report.png without page_size = %d, want 400", code)
+	}
+	if code, body = do("GET", "/v1/telegram/invites/inv_demo_123/report.png?page=2&page_size=25", nil, nil); code != http.StatusOK || !bytes.HasPrefix(body, []byte{0x89, 'P', 'N', 'G'}) {
+		t.Fatalf("paginated report.png with page_size=25 failed: code=%d len=%d", code, len(body))
+	}
+
+	// Workspace launch handoff route resolves group_id, continuation_id, and draft_id for sponsor confirmation.
+	if code, body = do("GET", "/v1/telegram/launch/inv_demo_123", nil, nil); code != http.StatusOK || !bytes.Contains(body, []byte(`"group_id":"-100999"`)) || !bytes.Contains(body, []byte(`"draft_id":"draft_pending_1"`)) {
+		t.Fatalf("GET /v1/telegram/launch/inv_demo_123 failed: code=%d body=%s", code, body)
+	}
 }
 
 func TestEmbeddedBundleAndDesignContract(t *testing.T) {
@@ -355,9 +397,12 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 		"/v1/admin/backends/koipy",
 		"/v1/admin/probes/test",
 		"/v1/telegram/invites/",
+		"/v1/telegram/launch/",
 		"#invite/",
 		"invite_",
 		"/report.png",
+		"page_size",
+		"sponsor_changed",
 		"compose.yaml",
 	} {
 		if !strings.Contains(js, req) {

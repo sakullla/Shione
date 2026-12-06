@@ -95,6 +95,20 @@ import type {
 const MAX_INPUT_BYTES = 16 * MiB;
 const DEFAULT_REPORT_PAGE_SIZE = 25;
 
+const FATAL_INVITE_ERROR_CODES = new Set([
+  "expired",
+  "canceled",
+  "used",
+  "claimed_by_other",
+  "not_group_member",
+  "group_disabled",
+  "wrong_recipient",
+  "sponsor_changed",
+  "not_found",
+  "forbidden",
+  "telegram_unlinked",
+]);
+
 const PROTOCOL_OPTIONS = [
   "ss",
   "vmess",
@@ -391,7 +405,7 @@ export function InvitePage({
   unauthenticated?: boolean;
   onRequestLogin?: () => void;
 }) {
-  const { account, theme, lang } = useApp();
+  const { account, theme, lang, openLaunchInWorkspace } = useApp();
   const { toast, confirm } = useToast();
   const mini = isMiniApp();
   const cleanId = (inviteId || "").trim();
@@ -402,6 +416,7 @@ export function InvitePage({
   const [loadError, setLoadError] = useState<InviteErrorInfo | null>(null);
   const [released, setReleased] = useState(false);
   const [releasing, setReleasing] = useState(false);
+  const [openingWorkspace, setOpeningWorkspace] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const serverOffsetRef = useRef(0);
   const expiredReloadedRef = useRef(false);
@@ -898,9 +913,7 @@ export function InvitePage({
         haptic("error");
         if (
           err instanceof ApiError &&
-          ["expired", "canceled", "used", "claimed_by_other", "not_group_member", "group_disabled", "wrong_recipient"].includes(
-            err.code || ""
-          )
+          FATAL_INVITE_ERROR_CODES.has(err.code || "")
         ) {
           const claimExp =
             typeof err.data?.claim_expires_at === "string"
@@ -1047,9 +1060,7 @@ export function InvitePage({
       haptic("error");
       if (
         err instanceof ApiError &&
-        ["expired", "canceled", "used", "claimed_by_other", "not_group_member", "group_disabled", "wrong_recipient"].includes(
-          err.code || ""
-        )
+        FATAL_INVITE_ERROR_CODES.has(err.code || "")
       ) {
         const claimExp =
           typeof err.data?.claim_expires_at === "string"
@@ -1072,6 +1083,26 @@ export function InvitePage({
       }
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleOpenSponsorWorkspace() {
+    if (!cleanId || openingWorkspace) return;
+    setOpeningWorkspace(true);
+    try {
+      await openLaunchInWorkspace(cleanId);
+      haptic("light");
+    } catch (err) {
+      haptic("error");
+      toast(
+        err instanceof Error
+          ? err.message
+          : t("无法进入工作台确认，请刷新后重试。"),
+        "error"
+      );
+      loadInvite({ silent: true });
+    } finally {
+      setOpeningWorkspace(false);
     }
   }
 
@@ -1206,16 +1237,31 @@ export function InvitePage({
     return Math.max(1, Math.ceil(count / DEFAULT_REPORT_PAGE_SIZE));
   }, [result?.node_order?.length, taskStatus?.progress?.nodes_total]);
 
+  const effectivePngPage = Math.max(1, Math.min(pngPage, totalPngPages));
+
+  useEffect(() => {
+    setPngPage((p) => (p > totalPngPages ? totalPngPages : p < 1 ? 1 : p));
+  }, [totalPngPages]);
+
   const pngUrl = useMemo(() => {
     if (!cleanId || !isSubmitted || !isTaskTerminal) return "";
     const params = new URLSearchParams();
     params.set("theme", pngTheme);
     params.set("scale", "2");
     params.set("lang", lang);
-    params.set("page", String(pngPage));
+    params.set("page", String(effectivePngPage));
+    params.set("page_size", String(DEFAULT_REPORT_PAGE_SIZE));
     if (pngSortBy) params.set("sort_by", pngSortBy);
     return `/v1/telegram/invites/${encodeURIComponent(cleanId)}/report.png?${params.toString()}`;
-  }, [cleanId, isSubmitted, isTaskTerminal, pngTheme, lang, pngPage, pngSortBy]);
+  }, [
+    cleanId,
+    isSubmitted,
+    isTaskTerminal,
+    pngTheme,
+    lang,
+    effectivePngPage,
+    pngSortBy,
+  ]);
 
   useEffect(() => {
     if (pngUrl) {
@@ -1732,12 +1778,15 @@ export function InvitePage({
                 {invite.role === "sponsor" && invite.draft_id && (
                   <button
                     type="button"
-                    onClick={() =>
-                      navigateTo(`draft/${encodeURIComponent(invite.draft_id!)}`)
-                    }
+                    disabled={openingWorkspace}
+                    onClick={handleOpenSponsorWorkspace}
                     className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
                   >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {openingWorkspace ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    )}
                     {t("前往工作台确认")}
                   </button>
                 )}
@@ -1745,7 +1794,11 @@ export function InvitePage({
                   <button
                     type="button"
                     onClick={closeToGroup}
-                    className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
+                    className={
+                      invite.role === "sponsor" && invite.draft_id
+                        ? "btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+                        : "btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
+                    }
                   >
                     {t("返回群聊")}
                   </button>
@@ -2086,7 +2139,7 @@ export function InvitePage({
                       </button>
                       <a
                         href={pngUrl}
-                        download={`shione-invite-${cleanId.slice(0, 8)}-p${pngPage}.png`}
+                        download={`shione-invite-${cleanId.slice(0, 8)}-p${effectivePngPage}.png`}
                         className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
                       >
                         <Download className="h-3.5 w-3.5" />
@@ -2149,21 +2202,25 @@ export function InvitePage({
                     <div className="mt-3 flex items-center justify-between gap-2 text-xs">
                       <button
                         type="button"
-                        disabled={pngPage <= 1}
-                        onClick={() => setPngPage((p) => Math.max(1, p - 1))}
+                        disabled={effectivePngPage <= 1}
+                        onClick={() =>
+                          setPngPage((p) => Math.max(1, Math.min(p, totalPngPages) - 1))
+                        }
                         className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-medium disabled:opacity-40"
                       >
                         <ChevronLeft className="h-3.5 w-3.5" />
                         {t("上一页")}
                       </button>
                       <span className="text-[var(--muted)] tabular-nums">
-                        {t("第 {0} / {1} 页", pngPage, totalPngPages)}
+                        {t("第 {0} / {1} 页", effectivePngPage, totalPngPages)}
                       </span>
                       <button
                         type="button"
-                        disabled={pngPage >= totalPngPages}
+                        disabled={effectivePngPage >= totalPngPages}
                         onClick={() =>
-                          setPngPage((p) => Math.min(totalPngPages, p + 1))
+                          setPngPage((p) =>
+                            Math.min(totalPngPages, Math.max(1, p) + 1)
+                          )
                         }
                         className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-medium disabled:opacity-40"
                       >
@@ -2732,16 +2789,35 @@ export function InvitePage({
                 <span>{t("发起人已预设节点筛选")}</span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
+                {invite.filter?.include && invite.filter.include.length > 0 && (
+                  <Badge tone="info">
+                    {t("包含")} {invite.filter.include.join(", ")}
+                  </Badge>
+                )}
                 {invite.filter?.include_regex && (
                   <Badge tone="info">
-                    {t("包含")} {invite.filter.include_regex}
+                    {t("包含")} /{invite.filter.include_regex}/
+                  </Badge>
+                )}
+                {invite.filter?.exclude && invite.filter.exclude.length > 0 && (
+                  <Badge tone="warn">
+                    {t("排除")} {invite.filter.exclude.join(", ")}
                   </Badge>
                 )}
                 {invite.filter?.exclude_regex && (
                   <Badge tone="warn">
-                    {t("排除")} {invite.filter.exclude_regex}
+                    {t("排除")} /{invite.filter.exclude_regex}/
                   </Badge>
                 )}
+                {invite.filter?.protocols &&
+                  invite.filter.protocols.length > 0 && (
+                    <Badge tone="brand">
+                      {t("协议")}{" "}
+                      {invite.filter.protocols
+                        .map((p) => p.toUpperCase())
+                        .join(", ")}
+                    </Badge>
+                  )}
                 <Badge tone="neutral">
                   <Lock className="h-3 w-3" />
                   {t("已锁定")}

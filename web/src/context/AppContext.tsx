@@ -40,6 +40,7 @@ interface AppContextValue {
   online: boolean;
   setActiveGroup: (groupId: string) => Promise<void>;
   clearContinuation: () => void;
+  openLaunchInWorkspace: (launchId: string) => Promise<void>;
   toggleTheme: () => void;
   toggleLang: () => void;
   enterWorkspace: (startParam?: string, miniCsrf?: string) => Promise<void>;
@@ -209,6 +210,44 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const clearContinuation = useCallback(() => {
     setContinuationId("");
   }, []);
+
+  const openLaunchInWorkspace = useCallback(
+    async (launchId: string) => {
+      const cleanId = launchId.trim();
+      if (!cleanId) {
+        throw new Error(t("入口不可用"));
+      }
+      const launch = await api<{
+        group_id?: string;
+        continuation_id?: string;
+        draft_id?: string;
+      }>(`/v1/telegram/launch/${encodeURIComponent(cleanId)}`);
+
+      await Promise.all([refreshGroups(), refreshSystem()]);
+
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.delete("invite");
+      nextUrl.searchParams.delete("report");
+      nextUrl.searchParams.delete("draft");
+      nextUrl.searchParams.delete("rule");
+      if (launch.group_id) {
+        nextUrl.searchParams.set("group_id", launch.group_id);
+        setActiveGroupState(launch.group_id);
+        await checkGroupPermission(launch.group_id);
+      } else {
+        nextUrl.searchParams.delete("group_id");
+        setActiveGroupState("");
+        setCanManageGroup(false);
+      }
+      setContinuationId(launch.continuation_id || "");
+      nextUrl.hash = launch.draft_id
+        ? `#draft/${encodeURIComponent(launch.draft_id)}`
+        : "#home";
+      window.history.replaceState(null, "", nextUrl);
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    },
+    [checkGroupPermission, refreshGroups, refreshSystem]
+  );
 
   const logout = useCallback(async () => {
     try {
@@ -396,6 +435,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         online,
         setActiveGroup,
         clearContinuation,
+        openLaunchInWorkspace,
         toggleTheme,
         toggleLang,
         enterWorkspace,

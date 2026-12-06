@@ -2735,4 +2735,6 @@ export const EN_DICT: Record<string, string> = {
   "请先通过 Telegram 打开此邀请，或登录已绑定 Telegram 的账号": "Open this invite in Telegram, or sign in with a Telegram-linked account",
   "当前网页账号尚未绑定 Telegram，请先绑定或在 Telegram 内打开": "This web account is not linked to Telegram. Link it first or open in Telegram",
   "预览草稿已更新，请重新预览后再提交": "Preview draft changed. Please re-preview before submitting",
+  "入口不可用": "Entry link is unavailable",
+  "无法进入工作台确认，请刷新后重试。": "Unable to open workbench confirmation. Please refresh and try again.",
 };
