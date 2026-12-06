@@ -275,7 +275,7 @@ func TestBackendKeyboardHiddenAndLimit(t *testing.T) {
 	registerBackend(t, e, "b-hidden", "隐藏机", true)
 
 	e.send(200, "/preview "+nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "后端")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🖥 执行后端")
 	card := e.api.cardAt(t, 200, 0)
 	if strings.Contains(card.Text, "隐藏机") {
 		t.Fatalf("hidden backend listed: %q", card.Text)
@@ -320,7 +320,7 @@ func TestBackendKeyboardHiddenAndLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	e2.send(200, "/preview "+nativeYAML)
-	e2.click(t, 200, e2.api.cardAt(t, 200, 0), "后端")
+	e2.click(t, 200, e2.api.cardAt(t, 200, 0), "🖥 执行后端")
 	e2.click(t, 200, e2.api.cardAt(t, 200, 0), "○ 二号")
 	card = e2.api.cardAt(t, 200, 0)
 	findButton(t, card, "✓ 本地")

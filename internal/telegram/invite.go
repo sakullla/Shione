@@ -678,7 +678,7 @@ func (b *Bot) renderGroupInviteCard(ctx context.Context, ln launch, inv inviteRe
 		text := hb(trf(lg, "⏳ 已接收 %d 个节点，等待发起人确认", inv.DraftNodes)) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
 		confirmRow := []button{{Text: tr(lg, "✅ 前往私聊确认"), URL: "https://t.me/" + name + "?start=launch_" + inv.ID, Style: "success"}}
 		if b.cfg.MiniAppName != "" {
-			confirmRow = append(confirmRow, button{Text: tr(lg, "🌐 工作台确认"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=launch_" + inv.ID})
+			confirmRow = append(confirmRow, button{Text: tr(lg, lblAppContinue), URL: miniAppURL(name, b.cfg.MiniAppName, "launch_"+inv.ID)})
 		}
 		cancelKeys, err := b.keys(ctx, sess, [][]choice{{{"✖ 取消", "inv-cancel", inv.ID}}})
 		if err != nil {
@@ -715,8 +715,8 @@ func (b *Bot) renderGroupInviteCard(ctx context.Context, ln launch, inv inviteRe
 		var keys keyboard
 		dmURL := "https://t.me/" + name + "?start=invite_" + inv.ID
 		if b.cfg.MiniAppName != "" {
-			appURL := "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=invite_" + inv.ID
-			keys = append(keys, []button{{Text: tr(lg, "🌐 打开受邀提交页"), URL: appURL, Style: "primary"}})
+			appURL := miniAppURL(name, b.cfg.MiniAppName, "invite_"+inv.ID)
+			keys = append(keys, []button{{Text: tr(lg, lblAppSubmit), URL: appURL, Style: "primary"}})
 			keys = append(keys, []button{{Text: tr(lg, "💬 私聊提交"), URL: dmURL}})
 		} else {
 			keys = append(keys, []button{{Text: tr(lg, "💬 私聊提交"), URL: dmURL, Style: "primary"}})
@@ -1904,7 +1904,7 @@ func (b *Bot) inviteModeCard(ctx context.Context, s *session) error {
 		rows = append(rows, cur)
 	}
 	rows = append(rows, []choice{{"🧪 自选检测项", "invite-mode", "custom"}})
-	rows = append(rows, []choice{{"🏠 主页", "home", ""}})
+	rows = append(rows, []choice{homeChoice()})
 	text := hb(tr(l, "🚀 快捷单次提交")) + "\n" + tr(l, "选择本次检测方案，随后发送订阅、节点链接或配置文件。")
 	return b.card(ctx, s, text, rows...)
 }
@@ -2029,7 +2029,7 @@ func (b *Bot) inviteGuidanceCard(ctx context.Context, actor string, tg int64, ln
 	var keys keyboard
 	if b.cfg.MiniAppName != "" {
 		if name, err := b.botName(ctx); err == nil {
-			keys = append(keys, []button{{Text: tr(lg, "🌐 浮层提交"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=invite_" + inv.ID, Style: "primary"}})
+			keys = append(keys, []button{{Text: tr(lg, lblAppSubmit), URL: miniAppURL(name, b.cfg.MiniAppName, "invite_"+inv.ID), Style: "primary"}})
 		}
 	}
 	var actionRow []choice
@@ -2335,7 +2335,7 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 	tg := q.From.ID
 
 	// Invitee single-task pagination callbacks (for restricted/personal group invite reports).
-	if a.Command == "inv-page" || a.Command == "inv-pages-all" {
+	if a.Command == "inv-page" || a.Command == "inv-pages-all" || a.Command == "inv-pages" {
 		invID, pageStr, _ := strings.Cut(a.Value, "|")
 		inv, ln, _, authErr := b.authorizeInviteTask(ctx, invID, "", tg)
 		if authErr != nil {
@@ -2348,6 +2348,17 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 		_ = b.answer(ctx, q.ID, "")
 		if a.Command == "inv-pages-all" {
 			return b.sendInviteeAllPages(ctx, ln.Actor, tg, q.Message.MessageID, res)
+		}
+		if a.Command == "inv-pages" {
+			_, size, total, oErr := b.reportOptions(ctx, ln.Actor, res, lg)
+			if oErr != nil {
+				return oErr
+			}
+			text, keys, pErr := b.inviteePagePicker(ctx, invID, tg, res, size, total, atoi(pageStr), lg)
+			if pErr != nil {
+				return pErr
+			}
+			return b.edit(ctx, tg, q.Message.MessageID, text, keys)
 		}
 		return b.sendInviteeSinglePage(ctx, ln.Actor, tg, q.Message.MessageID, res, atoi(pageStr))
 	}
@@ -2571,26 +2582,36 @@ func (b *Bot) sendInviteeAllPages(ctx context.Context, sponsorActor string, invi
 	return nil
 }
 
+// sendInviteePagesCard sends the invitee the same page picker the task owner
+// gets. Every page tap rechecks the invitation authorization.
 func (b *Bot) sendInviteePagesCard(ctx context.Context, invID string, inviteeTG int64, total int, lg lang) error {
-	var rows [][]choice
-	var cur []choice
-	for i := 1; i <= total && i <= 12; i++ {
-		cur = append(cur, choice{trf(lg, "第 %d 页", i), "inv-page", fmt.Sprintf("%s|%d", invID, i)})
-		if len(cur) == 3 {
-			rows = append(rows, cur)
-			cur = nil
-		}
+	inv, ln, _, err := b.authorizeInviteTask(ctx, invID, "", inviteeTG)
+	if err != nil {
+		return err
 	}
-	if len(cur) > 0 {
-		rows = append(rows, cur)
+	res, err := b.ctrl.Result(ctx, ln.Actor, inv.TaskID)
+	if err != nil {
+		return err
 	}
-	rows = append(rows, []choice{{"📥 一次获取全部页", "inv-pages-all", invID}})
+	_, size, total, err := b.reportOptions(ctx, ln.Actor, res, lg)
+	if err != nil {
+		return err
+	}
+	text, keys, err := b.inviteePagePicker(ctx, invID, inviteeTG, res, size, total, 0, lg)
+	if err != nil {
+		return err
+	}
+	_, err = b.client.sendCard(ctx, inviteeTG, 0, text, keys)
+	return err
+}
+
+func (b *Bot) inviteePagePicker(ctx context.Context, invID string, inviteeTG int64, res control.TaskResult, size, total, offset int, lg lang) (string, keyboard, error) {
+	rows := pagePickerRows(lg, "inv-page", "inv-pages", "inv-pages-all", invID, total, size, len(res.NodeOrder), offset)
 	actor, _ := b.ctrl.ResolveTelegram(ctx, strconv.FormatInt(inviteeTG, 10))
 	dmSess := &session{Actor: actor, TGID: inviteeTG, ChatID: inviteeTG, Key: "invite_report_" + invID, lang: lg}
 	keys, err := b.keys(ctx, dmSess, rows)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
-	_, err = b.client.sendCard(ctx, inviteeTG, 0, hb(trf(lg, "📑 报告共 %d 页", total))+"\n"+tr(lg, "选择页码获取其余报告原图。"), keys)
-	return err
+	return pagePickerText(lg, total, len(res.NodeOrder)), keys, nil
 }

@@ -29,7 +29,7 @@ func TestUnauthorizedOnboardingRefreshAndBindingLifecycle(t *testing.T) {
 	}
 	findButton(t, onboard, "🔄 刷新状态")
 	findButton(t, onboard, "❓ 使用帮助")
-	findButton(t, onboard, "🌐 打开 Web 工作台")
+	findButton(t, onboard, "🌐 打开工作台")
 	for _, row := range onboard.Markup.Rows {
 		for _, btn := range row {
 			if strings.Contains(btn.Text, "我的任务") || strings.Contains(btn.Text, "快捷方案") || strings.Contains(btn.Text, "测试配置") {
@@ -70,7 +70,7 @@ func TestUnauthorizedOnboardingRefreshAndBindingLifecycle(t *testing.T) {
 	if u301After.ID != u301.ID || !strings.Contains(u301After.Text, "🌊 汐音工作台") {
 		t.Fatalf("refresh after grant did not switch in-place: %+v", u301After)
 	}
-	findButton(t, u301After, "⚙️ 设置与方案")
+	findButton(t, u301After, "⚙️ 偏好与设置")
 
 	// 5. Web Admin binds unregistered TG ID 302 (R1 + R4 end-to-end):
 	//    onboard -> /link -> confirm -> Web finish -> tap Refresh on onboarding card -> Admin dashboard!
@@ -110,7 +110,7 @@ func TestRevokedUserCallbackShowsOnboardingInsteadOfIsolatedError(t *testing.T) 
 
 	// 1. Each authorized Home button gets its own fresh authorized /start card before revocation,
 	//    verifying it transitions in-place from authorized -> onboarding (not a stale-version toast).
-	for _, btn := range []string{"📋 任务与报告", "⚙️ 设置与方案", "📊 用量与账号"} {
+	for _, btn := range []string{"📋 任务与报告", "⚙️ 偏好与设置", "📊 账号与用量"} {
 		e.send(100, "/grant 200")
 		e.send(200, "/start")
 		oldHome := e.api.cardAt(t, 200, 0)
@@ -199,8 +199,8 @@ func TestAuthorizedDashboardAndUnifiedConfigHub(t *testing.T) {
 		t.Fatalf("authorized home rows = %d, want 2: %+v", len(home.Markup.Rows), home.Markup.Rows)
 	}
 	wantRows := [][]string{
-		{"📋 任务与报告", "⚙️ 设置与方案"},
-		{"📊 用量与账号", "❓ 使用说明"},
+		{"📋 任务与报告", "⚙️ 偏好与设置"},
+		{"📊 账号与用量", "❓ 使用帮助"},
 	}
 	for r, want := range wantRows {
 		if len(home.Markup.Rows[r]) != len(want) {
@@ -217,7 +217,7 @@ func TestAuthorizedDashboardAndUnifiedConfigHub(t *testing.T) {
 	}
 
 	// Open unified ⚙️ 偏好与设置 -> ⚙️ 测试配置 hub and verify 4 summaries + 2x2 navigation + back navigation.
-	e.click(t, 200, home, "⚙️ 设置与方案")
+	e.click(t, 200, home, "⚙️ 偏好与设置")
 	settingsHub := e.api.cardAt(t, 200, 0)
 	if settingsHub.ID != home.ID || !strings.Contains(settingsHub.Text, "<b>⚙️ 偏好与设置</b>") {
 		t.Fatalf("settings hub = %+v", settingsHub)
@@ -239,7 +239,7 @@ func TestAuthorizedDashboardAndUnifiedConfigHub(t *testing.T) {
 	}{
 		{"🧪 检测项目", "检测项 · 已选"},
 		{"🖥 执行后端", "后端 · 已选"},
-		{"🔍 节点筛选", "节点筛选"},
+		{"🔍 筛选节点", "节点筛选"},
 		{"⏱ 执行参数", "执行参数"},
 	} {
 		e.click(t, 200, e.api.cardAt(t, 200, 0), editor.btn)

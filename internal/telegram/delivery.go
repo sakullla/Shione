@@ -50,9 +50,9 @@ func (b *Bot) reportOptions(ctx context.Context, actor string, res control.TaskR
 func (b *Bot) groupTaskKeys(ctx context.Context, d delivery, terminal bool) (keyboard, error) {
 	l := b.langOf(ctx, d.TG)
 	s := &session{Actor: d.Actor, TGID: d.TG, ChatID: d.Chat, ThreadID: d.Thread, lang: l}
-	row := []choice{{"私聊看进度", "group-report", d.Task}, {"刷新", "group-refresh", d.Task}, {"中止", "group-stop", d.Task}}
+	row := []choice{{"私聊看进度", "group-report", d.Task}, {lblRefresh, "group-refresh", d.Task}, {lblStop, "group-stop", d.Task}}
 	if terminal {
-		row = []choice{{"私聊看原图", "group-report", d.Task}, {"复测", "group-retest", d.Task}, {"新测试", "group-new", ""}}
+		row = []choice{{"私聊看原图", "group-report", d.Task}, {lblRetest, "group-retest", d.Task}, {lblNewTest, "group-new", ""}}
 	}
 	keys, err := b.keys(ctx, s, [][]choice{row})
 	if err != nil {
@@ -61,9 +61,9 @@ func (b *Bot) groupTaskKeys(ctx context.Context, d delivery, terminal bool) (key
 	if b.cfg.MiniAppName != "" {
 		if name, e := b.botName(ctx); e == nil {
 			if inv, _, ok := b.inviteByTask(ctx, d.Task); ok {
-				keys = append(keys, []button{{Text: tr(l, "🌐 查看详情与报告"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=invite_" + inv.ID}})
+				keys = append(keys, []button{{Text: tr(l, lblAppView), URL: miniAppURL(name, b.cfg.MiniAppName, "invite_"+inv.ID)}})
 			} else {
-				keys = append(keys, []button{{Text: tr(l, "打开工作台"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName}})
+				keys = append(keys, []button{{Text: tr(l, lblAppOpen), URL: miniAppURL(name, b.cfg.MiniAppName, "")}})
 			}
 		}
 	}
@@ -239,15 +239,12 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 	}
 	// The group card keeps the launch adjustment notes on every edit; the
 	// completion notice below repeats only the summary.
-	card := body
-	if d.Kind == "group" || d.Kind == "group_personal" {
-		card = b.withCardNotes(ctx, d, body)
-	}
+	card := b.withCardNotes(ctx, d, body)
 	if card != d.Last {
 		var keys keyboard
 		if d.Chat > 0 {
 			sess := &session{Actor: d.Actor, TGID: d.TG, ChatID: d.Chat, Key: "personal", lang: l}
-			keys, err = b.keys(ctx, sess, b.taskChoices(ctx, d.Task, status.State.Terminal(), true))
+			keys, err = b.keys(ctx, sess, b.taskChoices(ctx, d.Chat, d.Task, status.State.Terminal(), true))
 			if err != nil {
 				return err
 			}
@@ -316,6 +313,11 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 				return err
 			}
 		}
+		if d.Chat > 0 && d.Card > 0 {
+			// Every page arrived: retest and new test become the primary
+			// actions of the finished progress card.
+			b.refreshPrivateTaskKeys(ctx, d, card, l)
+		}
 	}
 	if d.Kind == "group" && !groupImage {
 		keys, err := b.groupTaskKeys(ctx, d, true)
@@ -338,6 +340,20 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 	}
 	return b.recordDelivery(ctx, d, "sent", "", b.now())
 }
+
+// refreshPrivateTaskKeys re-renders the keyboard of a finished private
+// progress card after its report delivery changed.
+func (b *Bot) refreshPrivateTaskKeys(ctx context.Context, d delivery, body string, l lang) {
+	sess := &session{Actor: d.Actor, TGID: d.TG, ChatID: d.Chat, Key: "personal", lang: l}
+	keys, err := b.keys(ctx, sess, b.taskChoices(ctx, d.Chat, d.Task, true, true))
+	if err != nil {
+		return
+	}
+	b.deliveryMu.Lock()
+	defer b.deliveryMu.Unlock()
+	_ = b.edit(ctx, d.Chat, d.Card, body, keys)
+}
+
 func (b *Bot) deliverPage(ctx context.Context, d delivery, p report.PNGPage) (string, time.Duration, error) {
 	page := p.Index + 1
 	// An uncertain page is never sent again by the background loop, even

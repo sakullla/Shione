@@ -179,7 +179,7 @@ func TestDirectLaunchRepairCardsAndOneTapFixes(t *testing.T) {
 		if len(e.tasks("200")) != 0 {
 			t.Fatal("quota-blocked launch created a task")
 		}
-		findButton(t, e.api.cardAt(t, 200, 0), "⚙️ 切换场景 / 筛选")
+		findButton(t, e.api.cardAt(t, 200, 0), "🛠 调整")
 	})
 
 	// 4. Concurrency limit exceeded -> repair card + 1-tap "恢复默认参数并开测".
@@ -396,7 +396,7 @@ func TestCategoryGroupedItemPickerAndCustomProbes(t *testing.T) {
 	}
 
 	e.send(200, "/preview "+nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "检测项")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🧪 检测项目")
 	overview := e.api.cardAt(t, 200, 0)
 	if !strings.Contains(overview.Text, "🟠 流媒体与 AI") || !strings.Contains(overview.Text, "🧩 自定义服务") {
 		t.Fatalf("category overview missing service/custom categories:\n%s", overview.Text)
@@ -429,7 +429,7 @@ func TestCategoryGroupedItemPickerAndCustomProbes(t *testing.T) {
 	customCard := e.api.cardAt(t, 200, 0)
 	findButton(t, customCard, "✓ MyStream Custom")
 	e.click(t, 200, customCard, "完成")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "开始测试")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 立即开测")
 
 	jobs := e.tasks("200")
 	if len(jobs) != 1 {
@@ -475,8 +475,8 @@ func TestGroupTopicDirectLaunchRefreshRetestAndSmartPagination(t *testing.T) {
 	if strings.Contains(topicCard.Text, "US Node") {
 		t.Fatalf("topic card leaked node names: %q", topicCard.Text)
 	}
-	findButton(t, topicCard, "刷新")
-	findButton(t, topicCard, "中止")
+	findButton(t, topicCard, "🔄 刷新")
+	findButton(t, topicCard, "⏹ 中止")
 
 	// Source messages are queued and deleted asynchronously.
 	e.bot.cleanGroupSources(ctx)
@@ -488,7 +488,7 @@ func TestGroupTopicDirectLaunchRefreshRetestAndSmartPagination(t *testing.T) {
 	}
 
 	// Refresh button works in place.
-	e.click(t, 200, topicCard, "刷新")
+	e.click(t, 200, topicCard, "🔄 刷新")
 
 	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if err != nil || len(jobs) != 1 {
@@ -502,13 +502,13 @@ func TestGroupTopicDirectLaunchRefreshRetestAndSmartPagination(t *testing.T) {
 		t.Fatalf("terminal topic card = %q", doneCard.Text)
 	}
 	findButton(t, doneCard, "私聊看原图")
-	findButton(t, doneCard, "复测")
+	findButton(t, doneCard, "🔁 复测")
 	if e.api.photoCount() != 1 || e.api.photo(0).ChatID != -10001 || e.api.photo(0).ThreadID != 91 {
 		t.Fatalf("group 2x report delivery mismatch: count=%d", e.api.photoCount())
 	}
 
 	// Group retest button starts a second task directly in the same topic.
-	e.click(t, 200, doneCard, "复测")
+	e.click(t, 200, doneCard, "🔁 复测")
 	jobs, err = e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if err != nil || len(jobs) != 2 {
 		t.Fatalf("group tasks after retest = %d, want 2", len(jobs))
@@ -570,7 +570,7 @@ func TestCategoryOffOnLastSelectedCategoryStaysZero(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
 	e.send(200, "/preview "+nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "检测项")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🧪 检测项目")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "清空")
 
 	// Enable only Connectivity via whole-category toggle.
@@ -644,10 +644,10 @@ func TestPresetReturnPreservesDefaultRuleAndWorksOnInputlessDraft(t *testing.T) 
 
 	// From an active preview draft: open 更多 -> 快捷方案 -> select default rule -> 返回预览.
 	e.send(200, "/preview "+nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "快捷方案")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🛠 调整")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚡ 快捷方案")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "☆ 默认方案A")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "返回预览")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "← 返回")
 
 	preview := e.api.cardAt(t, 200, 0)
 	if !strings.Contains(preview.Text, "测试预览") {
@@ -659,7 +659,7 @@ func TestPresetReturnPreservesDefaultRuleAndWorksOnInputlessDraft(t *testing.T) 
 	}
 
 	// Opening and closing 后端 -> 完成 must NOT wipe DefaultRuleID.
-	e.click(t, 200, preview, "后端")
+	e.click(t, 200, preview, "🖥 执行后端")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "完成")
 	prefs, err = e.ctrl.GetUserPreferences(ctx, "200")
 	if err != nil || prefs.DefaultRuleID != rule.ID {
@@ -668,11 +668,11 @@ func TestPresetReturnPreservesDefaultRuleAndWorksOnInputlessDraft(t *testing.T) 
 
 	// On an inputless draft (/retest), opening /preset and tapping 返回预览 must
 	// return to the preview card instead of looping on presetCard.
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "开始测试")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 立即开测")
 	taskID := e.tasks("200")[0].TaskID
 	e.send(200, "/retest "+taskID)
 	e.send(200, "/preset")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "返回预览")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "← 返回")
 	if back := e.api.cardAt(t, 200, 0); !strings.Contains(back.Text, "测试预览") {
 		t.Fatalf("inputless draft 返回预览 looped: %q", back.Text)
 	}
@@ -707,7 +707,7 @@ func TestGroupRefreshNeverResurrectsTerminalOrUncertainDelivery(t *testing.T) {
 	}
 	e.click(t, 200, e.api.cardAt(t, -10001, 95), "本群额度")
 	staleCard := e.api.cardAt(t, -10001, 95)
-	findButton(t, staleCard, "刷新")
+	findButton(t, staleCard, "🔄 刷新")
 
 	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if err != nil || len(jobs) != 1 {
@@ -732,7 +732,7 @@ func TestGroupRefreshNeverResurrectsTerminalOrUncertainDelivery(t *testing.T) {
 	}
 
 	// Tap the stale "刷新" button after delivery reached 'sent'.
-	e.click(t, 200, staleCard, "刷新")
+	e.click(t, 200, staleCard, "🔄 刷新")
 	var state string
 	if err := e.bot.db.QueryRow("SELECT state FROM tg_delivery WHERE task=? AND kind='group'", jobs[0].TaskID).Scan(&state); err != nil || state != "sent" {
 		t.Fatalf("group-refresh mutated sent delivery state to %q (err=%v)", state, err)
@@ -746,7 +746,7 @@ func TestGroupRefreshNeverResurrectsTerminalOrUncertainDelivery(t *testing.T) {
 	if _, err := e.bot.db.Exec("UPDATE tg_delivery SET state='uncertain' WHERE task=? AND kind='group'", jobs[0].TaskID); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, staleCard, "刷新")
+	e.click(t, 200, staleCard, "🔄 刷新")
 	if err := e.bot.db.QueryRow("SELECT state FROM tg_delivery WHERE task=? AND kind='group'", jobs[0].TaskID).Scan(&state); err != nil || state != "uncertain" {
 		t.Fatalf("group-refresh mutated uncertain delivery state to %q (err=%v)", state, err)
 	}
@@ -909,7 +909,7 @@ func TestFilterAndParamsHydrateWebPreferencesAfterFreshSession(t *testing.T) {
 	// After another fresh reset, tapping protocol callback must ALSO hydrate and preserve existing fields.
 	e.send(200, "/cancel")
 	e.send(200, "/preset")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "节点筛选")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🔍 筛选节点")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "按协议筛选")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ vless")
 	prefs, err = e.ctrl.GetUserPreferences(ctx, "200")
@@ -1128,34 +1128,34 @@ func TestPostSubmitPreviewLifecycleAndNoCodeConflict(t *testing.T) {
 		t.Fatalf("post-launch /preview = %q", reply)
 	}
 	preview := e.api.cardAt(t, 200, 0)
-	e.click(t, 200, preview, "检测项")
+	e.click(t, 200, preview, "🧪 检测项目")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "完成")
 	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "测试预览") {
 		t.Fatalf("检测项 -> 完成 after post-launch /preview ejected from preview: %q", c.Text)
 	}
 
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "后端")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🖥 执行后端")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "完成")
 	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "测试预览") {
 		t.Fatalf("后端 -> 完成 after post-launch /preview ejected from preview: %q", c.Text)
 	}
 
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "快捷方案")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "返回预览")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🛠 调整")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚡ 快捷方案")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "← 返回")
 	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "测试预览") {
 		t.Fatalf("快捷方案 -> 返回预览 did not return to preview: %q", c.Text)
 	}
 
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "筛选节点")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🛠 调整")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🔍 筛选节点")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "排除")
 	if filtered := e.send(200, "Excluded"); !strings.Contains(filtered, "测试预览") || !strings.Contains(filtered, "节点　3 个") {
 		t.Fatalf("draft filter after post-launch /preview = %q", filtered)
 	}
 
 	// Confirm the draft -> Part B: post-confirm commands must never hit CodeConflict.
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "开始测试")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 立即开测")
 	if c := e.api.cardAt(t, 200, 0); !strings.HasPrefix(c.Text, "<b>⏳ 排队中") {
 		t.Fatalf("confirm reply = %q", c.Text)
 	}
@@ -1247,7 +1247,7 @@ func TestStandaloneItemsRefreshesCustomProbesAndProtectsLastBackends(t *testing.
 	// Without tapping "新测试", /preset -> 检测项 must show FreshProbe, allow
 	// toggling it, and preserve LastBackends=["b1"] on 完成.
 	e.send(200, "/preset")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "检测项")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🧪 检测项目")
 	overview := e.api.cardAt(t, 200, 0)
 	if !strings.Contains(overview.Text, "已选 2/6") {
 		t.Fatalf("standalone items overview did not hydrate Web LastItems + new custom probe: %q", overview.Text)

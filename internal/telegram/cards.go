@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tideecho/tideecho/internal/control"
+	"github.com/tideecho/tideecho/internal/model"
 )
 
 type button struct {
@@ -68,7 +69,7 @@ func (b *Bot) keys(ctx context.Context, s *session, rows [][]choice) (keyboard, 
 			version := s.Version
 			switch item.command {
 			case "status", "pages", "page", "morepages", "pages-all", "live-report", "retest", "stop", "share", "home", "help", "settings",
-				"inv-page", "inv-pages-all", "inv-dm-confirm", "inv-dm-abandon", "inv-dm-presets", "inv-dm-set-preset", "inv-dm-filter", "inv-dm-resend", "inv-dm-back",
+				"inv-page", "inv-pages", "inv-pages-all", "inv-dm-confirm", "inv-dm-abandon", "inv-dm-presets", "inv-dm-set-preset", "inv-dm-filter", "inv-dm-resend", "inv-dm-back",
 				"inv-cfg", "inv-back", "inv-cancel", "inv-reissue", "inv-presets", "inv-set-quick", "inv-set-rule", "inv-backends", "inv-toggle-backend",
 				"inv-toggle-target", "inv-toggle-quota", "inv-toggle-pick", "inv-toggle-confirm", "inv-toggle-group-report":
 				version = 0 // Task, invitation and top-level navigation actions recheck access cleanly across refreshes/binding.
@@ -305,7 +306,13 @@ func (b *Bot) handleTestCommand(ctx context.Context, s *session, m *Message, que
 	case replyText != "":
 		return b.handleDirectInput(ctx, s, replyText, parsed.Launch)
 	}
-	return b.reply(ctx, s.ChatID, "用法：/test [#方案] 订阅链接 [包含] [排除]，或回复节点消息发送 /test [#方案] x [包含] [排除]")
+	return b.testUsageCard(ctx, s)
+}
+
+// testUsageCard answers a bare /test with the short form of the help
+// "start a test" section.
+func (b *Bot) testUsageCard(ctx context.Context, s *session) error {
+	return b.card(ctx, s, testUsageText(s.lang), []choice{{lblHelp, "help", ""}, homeChoice()})
 }
 
 func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
@@ -501,16 +508,14 @@ func (b *Bot) inspectAccess(ctx context.Context, s *session) (accessInfo, error)
 func (b *Bot) onboardingCard(ctx context.Context, s *session, info accessInfo) error {
 	l := s.lang
 	rows := [][]choice{
-		{{"🔄 刷新状态", "home", ""}, {"❓ 使用帮助", "help", ""}},
+		{{lblRefreshState, "home", ""}, {lblHelp, "help", ""}},
 	}
 	keys, err := b.keys(ctx, s, rows)
 	if err != nil {
 		return err
 	}
-	if b.cfg.MiniAppName != "" {
-		if name, err := b.botName(ctx); err == nil {
-			keys = append(keys, []button{{Text: tr(l, "🌐 打开 Web 工作台"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName}})
-		}
+	if app, ok := b.appButton(ctx, l, lblAppOpen, ""); ok {
+		keys = append(keys, []button{app})
 	}
 	_, err = b.show(ctx, s, formatOnboarding(l, info), keys)
 	return err
@@ -518,13 +523,16 @@ func (b *Bot) onboardingCard(ctx context.Context, s *session, info accessInfo) e
 
 func (b *Bot) helpCard(ctx context.Context, s *session) error {
 	l := s.lang
-	back := choice{"🏠 主页", "home", ""}
+	rows := [][]choice{
+		{{lblTasks, "history", ""}, {lblSettings, "settings", ""}},
+		navRow(homeChoice()),
+	}
 	if s.GroupID == "" {
 		if info, err := b.inspectAccess(ctx, s); err == nil && !info.Authorized {
-			back = choice{"🔄 刷新状态", "home", ""}
+			rows = [][]choice{{{lblRefreshState, "home", ""}}}
 		}
 	}
-	return b.card(ctx, s, helpText(l), []choice{back})
+	return b.card(ctx, s, helpText(l), rows...)
 }
 
 func (b *Bot) whoamiCard(ctx context.Context, s *session) error {
@@ -534,9 +542,9 @@ func (b *Bot) whoamiCard(ctx context.Context, s *session) error {
 	}
 	var rows [][]choice
 	if info.Authorized {
-		rows = [][]choice{{{"📊 账号与用量", "usage", ""}, {"🏠 主页", "home", ""}}}
+		rows = [][]choice{{{lblAccount, "usage", ""}, homeChoice()}}
 	} else {
-		rows = [][]choice{{{"🔄 刷新状态", "home", ""}, {"❓ 使用帮助", "help", ""}}}
+		rows = [][]choice{{{lblRefreshState, "home", ""}, {lblHelp, "help", ""}}}
 	}
 	return b.card(ctx, s, formatWhoami(s.lang, info), rows...)
 }
@@ -548,12 +556,11 @@ func (b *Bot) chitchatCard(ctx context.Context, s *session) error {
 		}
 	}
 	l := s.lang
-	rows := [][]choice{
-		{{"🏠 主页", "home", ""}, {"⚙️ 设置与方案", "settings", ""}},
-	}
+	var rows [][]choice
 	if (s.Input != nil || s.DraftID != "") && s.TaskID == "" {
-		rows[0] = append(rows[0], choice{"📝 继续草稿", "preview", ""})
+		rows = append(rows, []choice{{lblDraft, "preview", ""}})
 	}
+	rows = append(rows, []choice{{lblHelp, "help", ""}, {lblSettings, "settings", ""}}, navRow(homeChoice()))
 	text := hb(tr(l, "🌊 汐音")) + "\n" +
 		tr(l, "请直接发送订阅链接、分享链接或 Clash/Mihomo YAML 配置文件开始测试。") + "\n" +
 		trf(l, "也可以点击下方快捷入口，或发送 %s 查看全部命令。", hcode("/help"))
@@ -582,11 +589,11 @@ func (b *Bot) home(ctx context.Context, s *session) error {
 		}
 	}
 	rows := [][]choice{
-		{{"📋 任务与报告", "history", ""}, {"⚙️ 设置与方案", "settings", ""}},
-		{{"📊 用量与账号", "usage", ""}, {"❓ 使用说明", "help", ""}},
+		{{lblTasks, "history", ""}, {lblSettings, "settings", ""}},
+		{{lblAccount, "usage", ""}, {lblHelp, "help", ""}},
 	}
 	if (s.Input != nil || s.DraftID != "") && s.TaskID == "" {
-		rows = append(rows, []choice{{"📝 继续草稿", "preview", ""}})
+		rows = append(rows, []choice{{lblDraft, "preview", ""}})
 	}
 	cat, catErr := b.ctrl.Catalog(ctx, s.Actor, s.GroupID, nil)
 	text := formatHomeDashboard(l, info, cat, catErr == nil)
@@ -594,10 +601,8 @@ func (b *Bot) home(ctx context.Context, s *session) error {
 	if err != nil {
 		return err
 	}
-	if b.cfg.MiniAppName != "" {
-		if name, err := b.botName(ctx); err == nil {
-			keys = append(keys, []button{{Text: tr(l, "🌐 打开 Web 工作台"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName}})
-		}
+	if app, ok := b.appButton(ctx, l, lblAppOpen, ""); ok {
+		keys = append(keys, []button{app})
 	}
 	_, err = b.show(ctx, s, text, keys)
 	return err
@@ -627,40 +632,68 @@ func (b *Bot) tasksCard(ctx context.Context, s *session, offset int) error {
 	if err != nil {
 		return b.replySessionControlError(ctx, s, err)
 	}
+	l := s.lang
+	if len(tasks) == 0 {
+		text := hb(tr(l, lblTasks)) + "\n" + tr(l, "暂无任务，发送订阅即可开始。")
+		return b.card(ctx, s, text, []choice{homeChoice(), {lblHelp, "help", ""}})
+	}
 	var rows [][]choice
 	if offset < 0 || offset >= len(tasks) {
 		offset = 0
 	}
-	for _, task := range tasks[offset:min(len(tasks), offset+12)] {
-		title := task.Title
-		if title == "" {
-			title = tr(s.lang, "节点测试")
+	for _, task := range tasks[offset:min(len(tasks), offset+tasksPerPage)] {
+		if task.SourceLabel == "" {
+			// The list omits the source; the task status names the uploaded
+			// file or the rule the reader may see.
+			if st, sErr := b.ctrl.Status(ctx, s.Actor, task.TaskID); sErr == nil {
+				task.SourceLabel = st.SourceLabel
+			}
 		}
-		rows = append(rows, []choice{{stateIcon(task.State) + " " + task.CreatedAt.Local().Format("01/02 15:04") + " · " + title, "status", task.TaskID}})
+		rows = append(rows, []choice{{taskListLabel(l, task), "status", task.TaskID}})
 	}
 	if nav := listNavigation("history", offset, len(tasks)); len(nav) != 0 {
 		rows = append(rows, nav)
 	}
-	head := tr(s.lang, "📋 我的任务")
+	pages := (len(tasks) + tasksPerPage - 1) / tasksPerPage
+	head := tr(l, lblTasks)
 	if s.GroupID != "" {
-		head = tr(s.lang, "📋 群任务")
+		head = tr(l, "📋 群任务")
 	}
-	var text string
-	if len(tasks) == 0 {
-		text = hb(head) + "\n" + tr(s.lang, "暂无任务，发送订阅即可开始。")
-	} else {
-		text = hb(head + " · " + trf(s.lang, "共 %d 个", len(tasks)))
-	}
-	rows = append(rows, []choice{{"🏠 主页", "home", ""}})
+	text := hb(head+" · "+trf(l, "第 %d/%d 页", offset/tasksPerPage+1, pages)) + "\n" + trf(l, "共 %d 个任务，点选查看详情与报告。", len(tasks))
+	rows = append(rows, navRow(homeChoice()))
 	return b.card(ctx, s, text, rows...)
 }
+
+// tasksPerPage is the number of tasks on one /tasks page.
+const tasksPerPage = 12
+
+// taskListLabel is one task list button: state, time, a distinguishable
+// title (the source label when known) and the node count. Long titles are
+// cut so the state and time always stay visible.
+func taskListLabel(l lang, task model.TaskStatus) string {
+	title := strings.TrimSpace(task.SourceLabel)
+	if title == "" {
+		title = tr(l, strings.TrimSpace(task.Title))
+	}
+	if title == "" {
+		title = tr(l, "节点测试")
+	}
+	head := stateIcon(task.State) + " " + task.CreatedAt.Local().Format("01/02 15:04")
+	tail := ""
+	if n := task.Progress.NodesTotal; n > 0 {
+		tail = " · " + trf(l, "%d节点", n)
+	}
+	budget := 32 - len([]rune(head)) - len([]rune(tail)) - 3
+	return head + " · " + truncateRunes(title, max(6, budget)) + tail
+}
+
 func listNavigation(command string, offset, total int) []choice {
 	var nav []choice
 	if offset > 0 {
-		nav = append(nav, choice{"上一页", command, strconv.Itoa(max(0, offset-12))})
+		nav = append(nav, choice{lblPrevPage, command, strconv.Itoa(max(0, offset-12))})
 	}
 	if offset+12 < total {
-		nav = append(nav, choice{"下一页", command, strconv.Itoa(offset + 12)})
+		nav = append(nav, choice{lblNextPage, command, strconv.Itoa(offset + 12)})
 	}
 	return nav
 }

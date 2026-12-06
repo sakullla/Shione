@@ -92,7 +92,7 @@ func TestGroupCardKeepsNotesAcrossProgressEdits(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	e.click(t, 200, card, "刷新")
+	e.click(t, 200, card, "🔄 刷新")
 	if got := e.api.cardAt(t, -10001, 92).Text; !strings.Contains(got, note) {
 		t.Fatalf("refreshed card lost notes: %q", got)
 	}

@@ -40,7 +40,7 @@ func TestHTMLParseModeAndStrictEscaping(t *testing.T) {
 	}
 
 	// Edit preserves parse_mode=HTML.
-	e.click(t, 200, home, "⚙️ 设置与方案")
+	e.click(t, 200, home, "⚙️ 偏好与设置")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚙️ 测试配置")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "🖥 执行后端")
 	backends := e.api.cardAt(t, 200, 0)
@@ -143,14 +143,14 @@ func TestInteractiveParamsCardAndDurationPresets(t *testing.T) {
 
 	// Linked from Home (via 设置与方案 -> 测试配置 hub), Preview, and More.
 	e.send(200, "/start")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚙️ 设置与方案")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚙️ 偏好与设置")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚙️ 测试配置")
 	findButton(t, e.api.cardAt(t, 200, 0), "⏱ 执行参数")
 	e.send(200, "/preview "+nativeYAML)
 	preview := e.api.cardAt(t, 200, 0)
-	findButton(t, preview, "参数")
-	e.click(t, 200, preview, "更多")
-	findButton(t, e.api.cardAt(t, 200, 0), "执行参数")
+	findButton(t, preview, "⏱ 执行参数")
+	e.click(t, 200, preview, "🛠 调整")
+	findButton(t, e.api.cardAt(t, 200, 0), "⏱ 执行参数")
 }
 
 func TestBareItemsBackendsAndFullStyleCoverage(t *testing.T) {
@@ -215,15 +215,15 @@ func TestHomeShortcutsUsageFreshRulesAndPresetPagination(t *testing.T) {
 	// Home has streamlined 2-row 4-button grid + Mini App shortcut.
 	e.send(200, "/start")
 	home := e.api.cardAt(t, 200, 0)
-	for _, label := range []string{"📋 任务与报告", "⚙️ 设置与方案", "📊 用量与账号", "❓ 使用说明", "🌐 打开 Web 工作台"} {
+	for _, label := range []string{"📋 任务与报告", "⚙️ 偏好与设置", "📊 账号与用量", "❓ 使用帮助", "🌐 打开工作台"} {
 		findButton(t, home, label)
 	}
-	if appBtn := findButton(t, home, "🌐 打开 Web 工作台"); !strings.Contains(appBtn.URL, "/workbench") {
+	if appBtn := findButton(t, home, "🌐 打开工作台"); !strings.Contains(appBtn.URL, "/workbench") {
 		t.Fatalf("mini app button url = %q", appBtn.URL)
 	}
 
 	// Account & Usage card works from Home.
-	e.click(t, 200, home, "📊 用量与账号")
+	e.click(t, 200, home, "📊 账号与用量")
 	usage := e.api.cardAt(t, 200, 0)
 	if !strings.Contains(usage.Text, "账号与用量") {
 		t.Fatalf("usage card = %q", usage.Text)
@@ -231,10 +231,10 @@ func TestHomeShortcutsUsageFreshRulesAndPresetPagination(t *testing.T) {
 	e.click(t, 200, usage, "🏠 主页")
 
 	// Settings -> Test config hub summarizes and links to all 4 editors without dead ends.
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚙️ 设置与方案")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚙️ 偏好与设置")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚙️ 测试配置")
 	cfg := e.api.cardAt(t, 200, 0)
-	for _, label := range []string{"🧪 检测项目", "🖥 执行后端", "🔍 节点筛选", "⏱ 执行参数", "⚡ 快捷方案", "⚙️ 偏好与设置", "🏠 主页"} {
+	for _, label := range []string{"🧪 检测项目", "🖥 执行后端", "🔍 筛选节点", "⏱ 执行参数", "⚡ 快捷方案", "⚙️ 偏好与设置", "🏠 主页"} {
 		findButton(t, cfg, label)
 	}
 	e.click(t, 200, cfg, "🏠 主页")
@@ -317,16 +317,16 @@ func TestPerBackendProgressLiveActivePageMediaGroupAnd2xThumbnails(t *testing.T)
 	}
 
 	// While running: select page 2 via 选页, then tapping 实时报告 respects active page 2.
-	e.click(t, 200, prog, "选页")
+	e.click(t, 200, prog, "📄 选页")
 	pagesCard := e.api.cardAt(t, 200, 0)
 	findButton(t, pagesCard, "第 1 页 (1–2)")
 	findButton(t, pagesCard, "第 2 页 (3–4)")
-	findButton(t, pagesCard, "发送全部页")
+	findButton(t, pagesCard, "📥 发送全部页")
 	e.click(t, 200, pagesCard, "第 2 页 (3–4)")
 	if e.api.photoCount() != 1 || !strings.Contains(e.api.photo(0).Filename, "-2.png") {
 		t.Fatalf("expected page 2, got %+v", e.api.photos)
 	}
-	e.click(t, 200, prog, "实时报告")
+	e.click(t, 200, prog, "📊 实时报告")
 	if e.api.photoCount() != 2 || !strings.Contains(e.api.photo(1).Filename, "-2.png") {
 		t.Fatalf("live report did not respect active page 2: count=%d last=%s", e.api.photoCount(), e.api.photo(e.api.photoCount()-1).Filename)
 	}
@@ -341,8 +341,8 @@ func TestPerBackendProgressLiveActivePageMediaGroupAnd2xThumbnails(t *testing.T)
 
 	// "发送全部页" uses sendMediaGroup, and falls back to single-page sends when sendMediaGroup fails.
 	beforePhotos := e.api.photoCount()
-	e.click(t, 200, done, "获取报告")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "发送全部页")
+	e.click(t, 200, done, "📥 获取报告")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "📥 发送全部页")
 	e.api.mu.Lock()
 	mgCount := e.api.mediaGroups
 	e.api.mediaGroupFault = true
@@ -351,7 +351,7 @@ func TestPerBackendProgressLiveActivePageMediaGroupAnd2xThumbnails(t *testing.T)
 	if mgCount != 1 || e.api.photoCount() != beforePhotos+2 {
 		t.Fatalf("sendMediaGroup count=%d photos=%d (before=%d)", mgCount, e.api.photoCount(), beforePhotos)
 	}
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "发送全部页")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "📥 发送全部页")
 	if e.api.photoCount() != beforePhotos+4 {
 		t.Fatalf("media group fallback did not deliver both pages: count=%d", e.api.photoCount())
 	}
@@ -454,16 +454,16 @@ func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
 	if !strings.Contains(dmCard.Text, "报告 · 共 2 页") {
 		t.Fatalf("group-report multi-page DM missing pagination card: %q", dmCard.Text)
 	}
-	findButton(t, dmCard, "发送全部页")
+	findButton(t, dmCard, "📥 发送全部页")
 
 	// group-retest fails (Tasks limit = 1 already exhausted) -> posts clickable DM & Mini App buttons in topic.
-	e.click(t, 200, topicDone, "复测")
+	e.click(t, 200, topicDone, "🔁 复测")
 	retestFallback := e.api.cardAt(t, -10001, 63)
 	dmBtn := findButton(t, retestFallback, "私聊调整")
 	if !strings.Contains(dmBtn.URL, "?start=launch_") {
 		t.Fatalf("group-retest DM link = %q", dmBtn.URL)
 	}
-	appBtn := findButton(t, retestFallback, "打开工作台")
+	appBtn := findButton(t, retestFallback, "🌐 在工作台继续")
 	if !strings.Contains(appBtn.URL, "?startapp=launch_") {
 		t.Fatalf("group-retest Mini App link = %q", appBtn.URL)
 	}
@@ -492,7 +492,7 @@ func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
 		t.Fatalf("chitchat reply = %q", chatReply)
 	}
 	// Original preview card buttons still work because session & version were NOT reset!
-	e.click(t, 200, previewCard, "检测项")
+	e.click(t, 200, previewCard, "🧪 检测项目")
 	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "检测项 · 已选") {
 		t.Fatalf("chitchat broke active preview card: %q", c.Text)
 	}
@@ -594,12 +594,12 @@ func TestPreviewParamsAndProtocolFilterRefreshBeforeConfirmAndDirectLaunchPerNod
 	// 1. From active preview, modify /params (duration + per-node limit) -> 返回预览 -> 开始测试.
 	e.send(200, "/preview "+nativeYAML)
 	preview1 := e.api.cardAt(t, 200, 0)
-	e.click(t, 200, preview1, "参数")
+	e.click(t, 200, preview1, "⏱ 执行参数")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "↓ 5s")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "单节点流量")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "↓ 10 MiB")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "返回参数")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "返回预览")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "← 返回")
 	preview2 := e.api.cardAt(t, 200, 0)
 	// Preview must have been refreshed with the 10 MiB per-node limit (4 nodes * 10 MiB = 40 MiB, not 400 MiB).
 	if !strings.Contains(preview2.Text, "↓ 40 MiB") {
@@ -612,7 +612,7 @@ func TestPreviewParamsAndProtocolFilterRefreshBeforeConfirmAndDirectLaunchPerNod
 	if sess.LastPreview.Params.DownloadSeconds != 5 || sess.LastPreview.PerNodeLimit == nil || sess.LastPreview.PerNodeLimit.DownloadBytes != 10<<20 {
 		t.Fatalf("refreshed preview did not persist new params/limit: params=%+v limit=%+v", sess.LastPreview.Params, sess.LastPreview.PerNodeLimit)
 	}
-	e.click(t, 200, preview2, "开始测试")
+	e.click(t, 200, preview2, "🚀 立即开测")
 	if len(e.tasks("200")) != 1 {
 		t.Fatalf("expected 1 submitted task, got %d", len(e.tasks("200")))
 	}
@@ -620,12 +620,12 @@ func TestPreviewParamsAndProtocolFilterRefreshBeforeConfirmAndDirectLaunchPerNod
 	// 2. From active preview, change protocol filter -> 完成 -> 返回 -> preview must re-run and reflect 0 matching nodes.
 	e.send(200, "/preview "+nativeYAML)
 	pProto := e.api.cardAt(t, 200, 0)
-	e.click(t, 200, pProto, "更多")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "筛选节点")
+	e.click(t, 200, pProto, "🛠 调整")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🔍 筛选节点")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "按协议筛选")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ vmess")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "完成")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "返回")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "← 返回")
 	refreshedProto := e.api.cardAt(t, 200, 0)
 	if !strings.Contains(refreshedProto.Text, "均被当前筛选排除") {
 		t.Fatalf("protocol filter change was ignored on 返回预览:\n%s", refreshedProto.Text)

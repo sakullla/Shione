@@ -318,7 +318,7 @@ func (b *Bot) editGroupConfirmLink(ctx context.Context, l launch, lg lang, nodes
 	}
 	key := keyboard{{{Text: tr(lg, "私聊确认"), URL: "https://t.me/" + name + "?start=launch_" + l.ID, Style: "primary"}}}
 	if b.cfg.MiniAppName != "" {
-		key = append(key, []button{{Text: tr(lg, "打开工作台"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=launch_" + l.ID}})
+		key = append(key, []button{{Text: tr(lg, lblAppContinue), URL: miniAppURL(name, b.cfg.MiniAppName, "launch_"+l.ID)}})
 	}
 	scope := tr(lg, "进度与报告在私聊查看")
 	if l.GroupID != "" {

@@ -245,10 +245,10 @@ func TestGroupReplySourceDeletedAfterDraftAndPrivateCardRestored(t *testing.T) {
 		t.Fatal(d)
 	}
 	e.send(200, "/start launch_"+launch)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🧪 检测项目")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🪶 轻量检查")
 	preview := e.api.cardAt(t, 200, 0)
-	e.click(t, 200, preview, "开始测试")
+	e.click(t, 200, preview, "🚀 立即开测")
 	live := e.api.cardAt(t, 200, 0)
 	if live.ID != preview.ID || !strings.Contains(live.Text, "⏳ 排队中") {
 		t.Fatal(live)
@@ -267,7 +267,7 @@ func TestGroupReplySourceDeletedAfterDraftAndPrivateCardRestored(t *testing.T) {
 		}
 	}
 	e.api.mu.Unlock()
-	findButton(t, terminal, "新测试")
+	findButton(t, terminal, "➕ 新测试")
 	notice := e.api.cardAt(t, -10001, 76)
 	if !strings.Contains(notice.Text, "已完成") || notice.ID != card.ID {
 		t.Fatalf("topic card %d, expected %d, body %s", notice.ID, card.ID, notice.Text)
@@ -309,7 +309,7 @@ func TestReportStillArrivesWhenUserDeletesProgressCard(t *testing.T) {
 	e.bot.drain(ctx)
 	e.bot.drain(ctx)
 	restored := e.api.cardAt(t, 200, 0)
-	findButton(t, restored, "新测试")
+	findButton(t, restored, "➕ 新测试")
 	if restored.ID == original.ID || e.api.photoCount() != 1 {
 		t.Fatal("expected a replacement card and exactly one automatic report")
 	}

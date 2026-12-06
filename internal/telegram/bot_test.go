@@ -501,6 +501,13 @@ func newBotEnv(t *testing.T, autoReport bool, configure ...func(*Config)) *botEn
 
 func newBotEnvWithExecutor(t *testing.T, autoReport bool, backendExecutor worker.Executor, configure ...func(*Config)) *botEnv {
 	t.Helper()
+	// A local executor keeps its attempt journal (SQLite) open until Close.
+	// Registered before the bot and controller cleanups, it runs after them
+	// and before the executor's TempDir is removed (Windows cannot delete an
+	// open database file).
+	if closer, ok := backendExecutor.(io.Closer); ok {
+		t.Cleanup(func() { _ = closer.Close() })
+	}
 	api := newFakeTelegram(t)
 	executor := &fakeExecutor{}
 	ctrl, err := control.New(control.Config{

@@ -960,6 +960,7 @@ func liveStatusView(l lang, view control.TaskStatusView, now time.Time) string {
 		lines[0] = hb(fmt.Sprintf("%s · %.0f%%", head, pct))
 		lines = append(lines, progressBar(pct))
 	}
+	lines = append(lines, taskScopeLines(l, view)...)
 	var facts []string
 	if p.NodesTotal > 0 {
 		facts = append(facts, trf(l, "节点 %d/%d", p.NodesDone, p.NodesTotal))
@@ -984,6 +985,30 @@ func liveStatusView(l lang, view control.TaskStatusView, now time.Time) string {
 		lines = append(lines, fact(l, "原因", esc(truncateRunes(friendlyFailure(l, status.Failure.Message), 120))))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// taskScopeLines summarize what this run covers: node count, backends and
+// item count, plus the quota estimate frozen at confirmation when known.
+func taskScopeLines(l lang, view control.TaskStatusView) []string {
+	status := view.TaskStatus
+	var scope []string
+	if n := status.Progress.NodesTotal; n > 0 {
+		scope = append(scope, trf(l, "节点 %d", n))
+	}
+	if names := statusLocations(l, status); names != "" {
+		scope = append(scope, trf(l, "后端 %s", esc(names)))
+	}
+	if k := len(status.ItemLabels); k > 0 {
+		scope = append(scope, trf(l, "检测项 %d", k))
+	}
+	var out []string
+	if len(scope) > 0 {
+		out = append(out, fact(l, "本次", strings.Join(scope, " · ")))
+	}
+	if est := view.Estimate; est != nil {
+		out = append(out, fact(l, "预估额度", trf(l, "任务 %d · ↓ %s · ↑ %s", est.Tasks, formatBudgetBytes(l, est.DownloadBytes), formatBudgetBytes(l, est.UploadBytes))))
+	}
+	return out
 }
 
 // formatStatus is the task detail card opened from the task list or /status.
@@ -1419,7 +1444,7 @@ func formatHomeDashboard(l lang, info accessInfo, cat control.CatalogView, hasCa
 		}
 		lines = append(lines, "<blockquote>"+strings.Join(summary, "\n")+"</blockquote>")
 	}
-	lines = append(lines, tr(l, "直接发送订阅链接、节点或配置文件即可开测。"))
+	lines = append(lines, trf(l, "直接发送订阅链接、节点或配置文件，确认后开测；也可用 %s 直接开测。", hcode(tr(l, "/test 链接"))))
 	return strings.Join(lines, "\n")
 }
 
@@ -1581,24 +1606,34 @@ func formatRuleDetail(l lang, rule control.Rule, isDefault bool, backendNames, i
 }
 
 const helpZH = `<b>❓ 汐音 · 使用帮助</b>
-直接发送订阅链接、节点或配置文件，确认后 1 次点击即可开测。
 
-<b>🧭 核心命令</b>
-<code>/start</code>　工作台主页与快速指引
-<code>/test</code> [#方案] 订阅 [包含] [排除]　一键直测（支持 <code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=</code>）
-<code>/tasks</code>　最近任务与报告
+<b>🚀 开始测试</b>
+· 粘贴确认：直接发送订阅链接、分享链接或配置文件 → 核对确认卡 → 点「🚀 立即开测」；可先点「🛠 调整」换方案、筛选或后端。
+· 直接开测：<code>/test</code> [#方案] 链接 [包含] [排除] 跳过确认卡立即开测（支持 <code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=</code>）。
+
+<b>📋 任务与报告</b>
+<code>/tasks</code>　最近任务、进度与报告；报告完成后自动发送，也可点「📥 获取报告」再取
+
+<b>⚙️ 偏好与设置</b>
 <code>/settings</code>　默认方案、报告样式、参数、规则、语言与账号
-<code>/help</code>　查看本使用说明
-
-<b>🔧 兼容快捷命令</b>
-<code>/preview</code> · <code>/preset</code> · <code>/config</code> · <code>/style</code>　预览、方案、配置与样式
-<code>/filter</code> · <code>/params</code> · <code>/rules</code> · <code>/report</code>　筛选、参数、规则与报告
-<code>/stop</code> · <code>/cancel</code> · <code>/whoami</code> · <code>/link</code> · <code>/invite</code>　中止、草稿、身份绑定与快捷提交
+<code>/start</code>　工作台主页 · <code>/help</code>　本帮助
 
 <b>👥 群组用法</b>
-群内 <code>/test@机器人</code> [#方案] 发起 · 回复成员 <code>/invite</code> 邀请`
+<code>/test@机器人</code> 订阅　在群内发起测试
+<code>/invite@机器人</code> [包含] [排除]　邀请成员私聊提交节点；回复成员可定向邀请
+<code>@机器人</code> 订阅　同 /test@机器人
+
+兼容命令：<code>/preview</code> <code>/preset</code> <code>/config</code> <code>/style</code> <code>/filter</code> <code>/params</code> <code>/rules</code> <code>/report</code> <code>/stop</code> <code>/cancel</code> <code>/whoami</code> <code>/link</code> <code>/invite</code>`
 
 func helpText(l lang) string { return tr(l, helpZH) }
+
+// testUsageText is the bare /test reply: the short form of the help section
+// on starting a test.
+func testUsageText(l lang) string {
+	return hb(tr(l, "🚀 /test 直接开测")) + "\n" +
+		tr(l, "用法：/test [#方案] 订阅链接 [包含] [排除]，或回复节点消息发送 /test [#方案] x [包含] [排除]") + "\n" +
+		tr(l, "跳过确认卡立即开测；想先核对节点与方案，请直接发送订阅链接。")
+}
 
 const backendAddUsage = `用法 / Usage: /backend_add ID [名称] [local|remote] [地址] [目标…]
 目标 targets: latency= download= upload= entry_echo= exit_echo= udp_echo= dns= ip_risk= speedtest= ssh=

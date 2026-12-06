@@ -94,7 +94,7 @@ func TestTopicInputsAndPrivateDraftRemainIsolated(t *testing.T) {
 	e.send(301, "/start launch_"+c2)
 	e.send(301, strings.ReplaceAll(nativeYAML, "US Node", "secret-b"))
 	e.click(t, 301, e.api.cardAt(t, 301, 0), "轻量检查并开测")
-	e.click(t, 200, personal, "开始测试")
+	e.click(t, 200, personal, "🚀 立即开测")
 	my, err := e.ctrl.ScopedTasks(ctx, "200", "")
 	if err != nil || len(my) != 1 {
 		t.Fatalf("personal tasks=%v err=%v", my, err)
@@ -255,7 +255,7 @@ func TestUncertainPageRemainsManualAfterRestart(t *testing.T) {
 	if e.api.photoCount() != 1 || !strings.Contains(next.deliveryNote(ctx, langZH, "200", task), "不确定") {
 		t.Fatalf("automatic replay or missing status: %v", e.api.photoCount())
 	}
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "获取报告")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "📥 获取报告")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "第 2 页 (2–2)")
 	if e.api.photoCount() != 2 || !strings.Contains(e.api.photo(1).Filename, "-2.png") {
 		t.Fatal("manual page selection did not deliver the requested page")
@@ -339,8 +339,8 @@ func TestContinuationRestoresLatestDraftInBothClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.send(200, "/start launch_"+code)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🧪 检测项目")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🪶 轻量检查")
 	var launchInfo struct {
 		Draft string `json:"draft_id"`
 	}
@@ -367,7 +367,7 @@ func TestCapabilityCardsKeepUnknownSeparateFromUnavailable(t *testing.T) {
 	if err := e.bot.previewCard(ctx, s, p, ""); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "后端能力")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "📡 后端能力")
 	card := e.api.cardAt(t, 200, 0)
 	if !strings.Contains(card.Text, "speed.upload · 不可用") || !strings.Contains(card.Text, "latency.tcp · 可用") {
 		t.Fatal(card.Text)
@@ -377,8 +377,8 @@ func TestCapabilityCardsKeepUnknownSeparateFromUnavailable(t *testing.T) {
 	if !strings.Contains(card.Text, "latency.tcp · 未知") {
 		t.Fatal(card.Text)
 	}
-	e.click(t, 200, card, "返回预览")
-	findButton(t, e.api.cardAt(t, 200, 0), "后端能力")
+	e.click(t, 200, card, "← 返回")
+	findButton(t, e.api.cardAt(t, 200, 0), "📡 后端能力")
 }
 
 // clickAs taps a button as a specific Telegram user (with language code).

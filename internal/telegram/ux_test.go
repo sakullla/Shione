@@ -45,7 +45,7 @@ func TestCallbacksEditTheTappedCard(t *testing.T) {
 		return c
 	}
 
-	e.click(t, 200, preview, "检测项")
+	e.click(t, 200, preview, "🧪 检测项目")
 	items := same("items")
 	if !strings.Contains(items.Text, "检测项 · 已选 5/") || !strings.Contains(items.Text, "🔵 连通性") {
 		t.Fatalf("items card = %q", items.Text)
@@ -71,7 +71,7 @@ func TestCallbacksEditTheTappedCard(t *testing.T) {
 		t.Fatalf("preview after items = %q", back.Text)
 	}
 
-	e.click(t, 200, back, "后端")
+	e.click(t, 200, back, "🖥 执行后端")
 	backends := same("backends")
 	if !strings.Contains(backends.Text, "🟢 本地　在线") {
 		t.Fatalf("backends card = %q", backends.Text)
@@ -80,18 +80,18 @@ func TestCallbacksEditTheTappedCard(t *testing.T) {
 	e.click(t, 200, backends, "完成")
 
 	// Secondary controls live inside the in-place "更多" panel.
-	e.click(t, 200, same("backends done"), "更多")
+	e.click(t, 200, same("backends done"), "🛠 调整")
 	more := same("more")
-	if !strings.Contains(more.Text, "更多设置") {
+	if !strings.Contains(more.Text, "🛠 调整") {
 		t.Fatalf("more card = %q", more.Text)
 	}
-	e.click(t, 200, more, "筛选节点")
+	e.click(t, 200, more, "🔍 筛选节点")
 	e.click(t, 200, same("filter"), "排除")
 	prompt := same("exclude prompt")
 	if !strings.HasPrefix(prompt.Text, "<b>排除关键词</b>") {
 		t.Fatalf("prompt = %q", prompt.Text)
 	}
-	e.click(t, 200, prompt, "返回")
+	e.click(t, 200, prompt, "← 返回")
 	if c := same("prompt back"); !strings.Contains(c.Text, "测试预览") {
 		t.Fatalf("back from prompt = %q", c.Text)
 	}
@@ -100,8 +100,8 @@ func TestCallbacksEditTheTappedCard(t *testing.T) {
 	}
 
 	// The keyword prompt still accepts typed input, which answers with a new card.
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "筛选节点")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🛠 调整")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🔍 筛选节点")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "排除")
 	filtered := e.send(200, "Excluded")
 	if !strings.Contains(filtered, "排除 Excluded") || !strings.Contains(filtered, "节点　3 个") {
@@ -114,13 +114,13 @@ func TestCallbacksEditTheTappedCard(t *testing.T) {
 
 	// A rejected edit (e.g. a deleted or too old message) sends a new card
 	// and moves the anchor to it.
-	e.click(t, 200, typed, "更多")
+	e.click(t, 200, typed, "🧪 检测项目")
 	typedMore := e.api.cardAt(t, 200, 0)
 	e.api.mu.Lock()
 	e.api.failEdit = true
 	e.api.mu.Unlock()
 	before := e.api.count()
-	e.click(t, 200, typedMore, "轻量检查")
+	e.click(t, 200, typedMore, "🪶 轻量检查")
 	fallback := e.api.cardAt(t, 200, 0)
 	if e.api.count() != before+1 || fallback.ID == typed.ID || !strings.Contains(fallback.Text, "测试预览") {
 		t.Fatalf("edit failure fallback = %+v", fallback)
@@ -146,17 +146,20 @@ func TestProgressCardIsNotRepurposed(t *testing.T) {
 	if terminal.ID != progress.ID || !strings.HasPrefix(terminal.Text, "<b>✅ 已完成</b>") {
 		t.Fatalf("terminal card = %+v", terminal)
 	}
-	// Terminal task buttons are converged into a single compact neutral row.
-	if len(terminal.Markup.Rows) != 1 || len(terminal.Markup.Rows[0]) != 3 {
-		t.Fatalf("terminal rows = %+v, want 1 row with 3 buttons", terminal.Markup.Rows)
+	// Without an automatic report, fetching it is the primary action; retest
+	// and new test follow on one row. All terminal buttons stay neutral.
+	if len(terminal.Markup.Rows) != 2 || len(terminal.Markup.Rows[0]) != 1 || terminal.Markup.Rows[0][0].Text != "📥 获取报告" || len(terminal.Markup.Rows[1]) != 2 {
+		t.Fatalf("terminal rows = %+v, want [📥 获取报告] / [🔁 复测][➕ 新测试]", terminal.Markup.Rows)
 	}
-	for _, b := range terminal.Markup.Rows[0] {
-		if b.Style != "" {
-			t.Fatalf("terminal button %q style = %q, want neutral", b.Text, b.Style)
+	for _, row := range terminal.Markup.Rows {
+		for _, b := range row {
+			if b.Style != "" {
+				t.Fatalf("terminal button %q style = %q, want neutral", b.Text, b.Style)
+			}
 		}
 	}
-	findButton(t, terminal, "复测")
-	e.click(t, 200, terminal, "复测")
+	findButton(t, terminal, "🔁 复测")
+	e.click(t, 200, terminal, "🔁 复测")
 	retest := e.api.cardAt(t, 200, 0)
 	if retest.ID == terminal.ID || !strings.Contains(retest.Text, "测试预览") {
 		t.Fatalf("retest replaced the progress card: %+v", retest)
@@ -178,14 +181,14 @@ func TestHomeAndTaskListNavigateInPlace(t *testing.T) {
 	e.send(200, nativeYAML)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 立即开测")
 	home := e.send(200, "/start")
-	if !strings.HasPrefix(home, "<b>🌊 汐音工作台</b>") || !strings.Contains(home, "直接发送订阅链接、节点或配置文件即可开测。") {
+	if !strings.HasPrefix(home, "<b>🌊 汐音工作台</b>") || !strings.Contains(home, "直接发送订阅链接、节点或配置文件，确认后开测") {
 		t.Fatalf("home = %q", home)
 	}
 	card := e.api.cardAt(t, 200, 0)
 	sent := e.api.count()
 	e.click(t, 200, card, "📋 任务与报告")
 	list := e.api.cardAt(t, 200, 0)
-	if list.ID != card.ID || !strings.HasPrefix(list.Text, "<b>📋 我的任务 · 共 1 个</b>") {
+	if list.ID != card.ID || !strings.HasPrefix(list.Text, "<b>📋 任务与报告 · 第 1/1 页</b>") {
 		t.Fatalf("task list = %+v", list)
 	}
 	task := e.tasks("200")[0]
@@ -198,16 +201,16 @@ func TestHomeAndTaskListNavigateInPlace(t *testing.T) {
 	if detail.ID != card.ID || !strings.HasPrefix(detail.Text, "<b>⏳ 排队中") || strings.Contains(detail.Text, task.TaskID) {
 		t.Fatalf("task detail = %+v", detail)
 	}
-	findButton(t, detail, "刷新")
-	if got := findButton(t, detail, "中止").Style; got != "danger" {
+	findButton(t, detail, "🔄 刷新")
+	if got := findButton(t, detail, "⏹ 中止").Style; got != "danger" {
 		t.Fatalf("stop button style = %q, want danger", got)
 	}
-	e.click(t, 200, detail, "中止")
+	e.click(t, 200, detail, "⏹ 中止")
 	stopped := e.api.cardAt(t, 200, 0)
 	if stopped.ID != card.ID || !strings.HasPrefix(stopped.Text, "<b>⏹") {
 		t.Fatalf("stopped detail = %+v", stopped)
 	}
-	e.click(t, 200, stopped, "我的任务")
+	e.click(t, 200, stopped, "← 任务列表")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "🏠 主页")
 	if c := e.api.cardAt(t, 200, 0); c.ID != card.ID || c.Text != home || e.api.count() != sent {
 		t.Fatalf("navigation sent messages or lost the card: %+v", c)
@@ -218,28 +221,28 @@ func TestButtonStylesReflectActionSemantics(t *testing.T) {
 	e := newBotEnv(t, false)
 	e.send(200, "/preview "+nativeYAML)
 	preview := e.api.cardAt(t, 200, 0)
-	// Main preview card converges to 2 rows: confirm + Tests/Backend/More.
-	if len(preview.Markup.Rows) != 2 {
-		t.Fatalf("preview rows = %d, want 2: %+v", len(preview.Markup.Rows), preview.Markup.Rows)
+	// The compatible preview card: confirm, then 2 secondary buttons per row.
+	if len(preview.Markup.Rows) != 3 {
+		t.Fatalf("preview rows = %d, want 3: %+v", len(preview.Markup.Rows), preview.Markup.Rows)
 	}
-	if got := findButton(t, preview, "开始测试").Style; got != "success" {
+	if got := findButton(t, preview, "🚀 立即开测").Style; got != "success" {
 		t.Fatalf("start button style = %q, want success", got)
 	}
-	for _, label := range []string{"检测项", "后端", "更多"} {
+	for _, label := range []string{"🧪 检测项目", "🖥 执行后端", "⏱ 执行参数", "🛠 调整"} {
 		if got := findButton(t, preview, label).Style; got != "" {
 			t.Fatalf("%s button style = %q, want neutral empty", label, got)
 		}
 	}
 	// Secondary panel keeps all controls neutral.
-	e.click(t, 200, preview, "更多")
+	e.click(t, 200, preview, "🛠 调整")
 	more := e.api.cardAt(t, 200, 0)
-	for _, label := range []string{"轻量检查", "筛选节点", "套用规则", "存为规则", "快捷方案", "报告样式", "后端能力", "返回预览"} {
+	for _, label := range []string{"⚡ 快捷方案", "🧪 检测项目", "🔍 筛选节点", "🖥 执行后端", "⏱ 执行参数", "🎨 报告样式", "📚 常用规则", "← 返回"} {
 		if got := findButton(t, more, label).Style; got != "" {
 			t.Fatalf("more button %q style = %q, want neutral empty", label, got)
 		}
 	}
-	e.click(t, 200, more, "返回预览")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "检测项")
+	e.click(t, 200, more, "← 返回")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🧪 检测项目")
 	items := e.api.cardAt(t, 200, 0)
 	if got := findButton(t, items, "清空").Style; got != "danger" {
 		t.Fatalf("clear button style = %q, want danger", got)
@@ -337,8 +340,8 @@ func TestUnsupportedProtocolShowsActionableGuidanceWithoutButtons(t *testing.T) 
 		t.Fatalf("expected actionable socks5 guidance, got: %q", reply)
 	}
 	card := e.api.cardAt(t, 200, 0)
-	if len(card.Markup.Rows) != 0 {
-		t.Fatalf("zero-valid-node card should not show config buttons: %+v", card.Markup.Rows)
+	if len(card.Markup.Rows) != 1 || len(card.Markup.Rows[0]) != 1 || card.Markup.Rows[0][0].Text != "❓ 使用帮助" {
+		t.Fatalf("zero-valid-node card should only link the help: %+v", card.Markup.Rows)
 	}
 
 	// English private chat
@@ -349,8 +352,8 @@ func TestUnsupportedProtocolShowsActionableGuidanceWithoutButtons(t *testing.T) 
 	if !strings.Contains(enCard.Text, "Unsupported share link protocol: socks5://") || hasHan(enCard.Text) {
 		t.Fatalf("unexpected English socks5 error: %q", enCard.Text)
 	}
-	if len(enCard.Markup.Rows) != 0 {
-		t.Fatalf("English zero-valid-node card had buttons: %+v", enCard.Markup.Rows)
+	if len(enCard.Markup.Rows) != 1 || enCard.Markup.Rows[0][0].Text != "❓ Help" {
+		t.Fatalf("English zero-valid-node card should only link the help: %+v", enCard.Markup.Rows)
 	}
 
 	// Valid nodes excluded by filter keep actionable filter-clear recovery.

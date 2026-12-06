@@ -19,6 +19,7 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/textproto"
 	"net/url"
@@ -166,6 +167,48 @@ func (c *Client) endpoint(method string) string {
 	return c.baseURL() + "/bot" + c.Token + "/" + method
 }
 
+type interactiveKey struct{}
+
+// withInteractiveRetry marks ctx as handling a user update: answers, sends
+// and edits made while handling it are retried once on a short rate limit or
+// a temporary network error, so a tap rarely ends without feedback.
+func withInteractiveRetry(ctx context.Context) context.Context {
+	return context.WithValue(ctx, interactiveKey{}, true)
+}
+
+// maxInteractiveRetryAfter bounds how long an interactive request waits for
+// a Telegram rate limit before giving up.
+const maxInteractiveRetryAfter = 5 * time.Second
+
+// interactiveRetry decides whether a failed interactive request is retried
+// once and after which delay. A 429 is retried after retry_after (at most
+// 5s). Network errors are retried for idempotent edits and answers; a send
+// is retried only when the connection was never established, so a message
+// is never posted twice.
+func interactiveRetry(ctx context.Context, method string, err error) (time.Duration, bool) {
+	if err == nil || ctx.Err() != nil || ctx.Value(interactiveKey{}) == nil {
+		return 0, false
+	}
+	switch method {
+	case "sendMessage", "editMessageText", "answerCallbackQuery":
+	default:
+		return 0, false
+	}
+	var api *APIError
+	if errors.As(err, &api) {
+		if api.Code != 429 {
+			return 0, false
+		}
+		delay := time.Duration(max(api.RetryAfter, 1)) * time.Second
+		return delay, delay <= maxInteractiveRetryAfter
+	}
+	var op *net.OpError
+	if method == "sendMessage" && !(errors.As(err, &op) && op.Op == "dial") {
+		return 0, false
+	}
+	return 300 * time.Millisecond, true
+}
+
 // Transport errors contain the request URL, which embeds the bot token.
 func transportError(method string, err error) error {
 	var requestErr *url.Error
@@ -252,6 +295,16 @@ func (c *Client) call(ctx context.Context, method string, payload any, out any) 
 		return err
 	}
 	env, err := c.do(ctx, method, "application/json", body)
+	if delay, ok := interactiveRetry(ctx, method, err); ok {
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return err
+		case <-timer.C:
+		}
+		env, err = c.do(ctx, method, "application/json", body)
+	}
 	if err != nil {
 		return err
 	}

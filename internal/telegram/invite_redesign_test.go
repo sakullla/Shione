@@ -256,7 +256,7 @@ func TestSponsorAdjustmentPanelRequireConfirmAndReissueInPlace(t *testing.T) {
 	}
 	card := e.api.cardAt(t, -10001, 21)
 	// With MiniAppName configured, primary button is Mini App startapp=invite_<id>.
-	miniBtn := findButton(t, card, "🌐 打开受邀提交页")
+	miniBtn := findButton(t, card, "🌐 网页提交")
 	if miniBtn.Style != "primary" || !strings.Contains(miniBtn.URL, "?startapp=invite_") {
 		t.Fatalf("mini app CTA = %+v", miniBtn)
 	}
@@ -303,7 +303,7 @@ func TestSponsorAdjustmentPanelRequireConfirmAndReissueInPlace(t *testing.T) {
 	if !strings.Contains(guidance.Text, "Alpha Group") || !strings.Contains(guidance.Text, "绝不发往群聊") {
 		t.Fatalf("DM guidance card = %q", guidance.Text)
 	}
-	findButton(t, guidance, "🌐 浮层提交")
+	findButton(t, guidance, "🌐 网页提交")
 	findButton(t, guidance, "🎯 切换方案")
 	findButton(t, guidance, "❌ 放弃邀请")
 
@@ -338,7 +338,7 @@ func TestSponsorAdjustmentPanelRequireConfirmAndReissueInPlace(t *testing.T) {
 	if !strings.Contains(confirmDM.URL, "?start=launch_"+invID) {
 		t.Fatalf("sponsor confirm DM link = %q", confirmDM.URL)
 	}
-	confirmWeb := findButton(t, pendingCard, "🌐 工作台确认")
+	confirmWeb := findButton(t, pendingCard, "🌐 在工作台继续")
 	if !strings.Contains(confirmWeb.URL, "?startapp=launch_"+invID) {
 		t.Fatalf("sponsor confirm web link = %q", confirmWeb.URL)
 	}
@@ -413,7 +413,7 @@ func TestInviteeSingleTaskReportClosureInPrivateGroupAndPersonalQuota(t *testing
 
 	// Unrelated 3rd member 302 clicking "私聊看原图" MUST be rejected!
 	e.click(t, 302, doneCard, "私聊看原图")
-	if toast := e.api.lastToast(); !strings.Contains(toast, "不属于") {
+	if toast := e.api.lastToast(); !strings.Contains(toast, "仅发起人可操作") {
 		t.Fatalf("3rd party group-report toast = %q", toast)
 	}
 	if e.api.photoCount() != 0 {
@@ -987,7 +987,7 @@ func TestInviteReviewP2PersonalQuotaGroupInviteRetestSucceeds(t *testing.T) {
 	e.bot.drain(ctx)
 
 	doneCard := e.api.cardAt(t, -10001, 66)
-	e.click(t, 200, doneCard, "复测")
+	e.click(t, 200, doneCard, "🔁 复测")
 	if toast := e.api.lastToast(); !strings.Contains(toast, "已在本话题发起复测") {
 		t.Fatalf("personal-quota group-retest toast = %q", toast)
 	}

@@ -344,7 +344,7 @@ func (b *Bot) handleConfirmInput(ctx context.Context, sess *session, text string
 	}
 	req, ok := DetectInput(text)
 	if !ok {
-		return b.reply(ctx, sess.ChatID, "📭 输入为空")
+		return b.replyHint(ctx, sess.ChatID, "📭 输入为空")
 	}
 	return b.confirmInput(ctx, sess, req)
 }
@@ -354,7 +354,7 @@ func (b *Bot) handleConfirmDocument(ctx context.Context, sess *session, doc *Doc
 		return err
 	}
 	if doc.FileSize > 16<<20 {
-		return b.reply(ctx, sess.ChatID, "❌ 文件超过 16 MiB")
+		return b.replyHint(ctx, sess.ChatID, "❌ 文件超过 16 MiB")
 	}
 	file, err := b.client.GetFile(ctx, doc.FileID)
 	if err != nil {
@@ -420,13 +420,13 @@ func (b *Bot) confirmInput(ctx context.Context, sess *session, input control.Inp
 			if speed, ok := reqErr.Details.(control.SpeedLimitExceeded); ok {
 				return b.card(ctx, sess, speedExceededText(sess.lang, speed),
 					[]choice{{"恢复默认参数并开测", "fix-reset-params", ""}},
-					[]choice{{"⏱ 执行参数", "params", ""}},
+					[]choice{{lblParams, "params", ""}},
 				)
 			}
 			if conc, ok := reqErr.Details.(control.ConcurrencyLimitExceeded); ok {
 				return b.card(ctx, sess, concurrencyExceededText(sess.lang, conc),
 					[]choice{{"恢复默认参数并开测", "fix-reset-params", ""}},
-					[]choice{{"⏱ 执行参数", "params", ""}},
+					[]choice{{lblParams, "params", ""}},
 				)
 			}
 		}
@@ -441,7 +441,7 @@ func (b *Bot) handleDirectInput(ctx context.Context, sess *session, text string,
 	}
 	req, ok := DetectInput(text)
 	if !ok {
-		return b.reply(ctx, sess.ChatID, "📭 输入为空")
+		return b.replyHint(ctx, sess.ChatID, "📭 输入为空")
 	}
 	return b.directLaunch(ctx, sess, req, launch)
 }
@@ -451,7 +451,7 @@ func (b *Bot) handleDirectDocument(ctx context.Context, sess *session, doc *Docu
 		return err
 	}
 	if doc.FileSize > 16<<20 {
-		return b.reply(ctx, sess.ChatID, "❌ 文件超过 16 MiB")
+		return b.replyHint(ctx, sess.ChatID, "❌ 文件超过 16 MiB")
 	}
 	file, err := b.client.GetFile(ctx, doc.FileID)
 	if err != nil {
@@ -480,11 +480,9 @@ func (b *Bot) directLaunch(ctx context.Context, sess *session, input control.Inp
 		}
 		return b.reply(ctx, sess.ChatID, esc(err.Error()))
 	}
-	if notes = append(append([]string(nil), launch.Notes...), notes...); len(notes) > 0 {
-		if err := b.reply(ctx, sess.ChatID, strings.Join(notes, "\n")); err != nil {
-			return err
-		}
-	}
+	// Adjustment notes are attached to the progress card (or shown with a
+	// failure) so a direct /test produces a single message.
+	sess.notes = append(append([]string(nil), launch.Notes...), notes...)
 	if req.RuleID == "" && req.PerNodeLimit == nil && sess.PerNodeLimit != nil {
 		cp := *sess.PerNodeLimit
 		req.PerNodeLimit = &cp
@@ -517,7 +515,7 @@ func (b *Bot) directLaunchWithSession(ctx context.Context, sess *session) error 
 	}
 	if len(sess.Backends) > 0 {
 		// Keep a stale selection within the visible backends and the limit.
-		_, _ = b.ensureBackends(ctx, sess)
+		_, _ = b.selectBackends(ctx, sess, true)
 	}
 	params := sess.Params
 	req := control.SubmitRequest{
@@ -551,8 +549,15 @@ func (b *Bot) submitDirectSession(ctx context.Context, sess *session, req contro
 		}
 	}
 	status, err := b.ctrl.Submit(ctx, sess.Actor, req)
+	notes := sess.notes
+	sess.notes = nil
 	if err != nil {
 		b.deliveryMu.Unlock()
+		if len(notes) > 0 {
+			if nErr := b.reply(ctx, sess.ChatID, strings.Join(notes, "\n")); nErr != nil {
+				return nErr
+			}
+		}
 		if req.RuleID != "" && len(req.Backends) == 0 {
 			if text, ok := ruleBackendErrorText(sess.lang, err); ok {
 				return b.reply(ctx, sess.ChatID, text)
@@ -566,6 +571,7 @@ func (b *Bot) submitDirectSession(ctx context.Context, sess *session, req contro
 		kind = "monitor"
 	}
 	d := delivery{Task: status.TaskID, Chat: sess.ChatID, Kind: kind}
+	_ = b.setCardNotes(ctx, d, notes)
 	var anchor int64
 	_ = b.db.QueryRowContext(ctx, "SELECT card FROM tg_delivery WHERE task=? AND chat=? AND kind=?", d.Task, d.Chat, kind).Scan(&anchor)
 	sv := control.TaskStatusView{TaskStatus: status}
@@ -573,12 +579,12 @@ func (b *Bot) submitDirectSession(ctx context.Context, sess *session, req contro
 		sv = full
 	}
 	if anchor > 0 {
-		res, keyErr := b.keys(ctx, sess, b.taskChoices(ctx, status.TaskID, status.State.Terminal(), true))
+		res, keyErr := b.keys(ctx, sess, b.taskChoices(ctx, sess.ChatID, status.TaskID, status.State.Terminal(), true))
 		if keyErr != nil {
 			b.deliveryMu.Unlock()
 			return keyErr
 		}
-		body := liveStatusView(sess.lang, sv, b.now())
+		body := b.withCardNotes(ctx, d, liveStatusView(sess.lang, sv, b.now()))
 		editErr := b.edit(ctx, d.Chat, anchor, body, res)
 		if editErr == nil {
 			editErr = b.setCard(ctx, d, anchor, body)
@@ -592,11 +598,11 @@ func (b *Bot) submitDirectSession(ctx context.Context, sess *session, req contro
 		return cardErr
 	}
 	b.deliveryMu.Unlock()
-	res, keyErr := b.keys(ctx, sess, b.taskChoices(ctx, status.TaskID, status.State.Terminal(), true))
+	res, keyErr := b.keys(ctx, sess, b.taskChoices(ctx, sess.ChatID, status.TaskID, status.State.Terminal(), true))
 	if keyErr != nil {
 		return keyErr
 	}
-	_, sendErr := b.show(ctx, sess, liveStatusView(sess.lang, sv, b.now()), res)
+	_, sendErr := b.show(ctx, sess, b.withCardNotes(ctx, d, liveStatusView(sess.lang, sv, b.now())), res)
 	return sendErr
 }
 
@@ -611,7 +617,7 @@ func (b *Bot) handleDirectLaunchFailure(ctx context.Context, sess *session, err 
 	// Zero valid nodes (invalid syntax, unsupported protocol, fetch error):
 	// return actionable guidance without config buttons.
 	if reqErr.Code == control.CodeInvalid && hasDiag && diag.Valid == 0 && diag.Filtered == 0 {
-		return b.reply(ctx, sess.ChatID, formatInputFailure(l, previewFromDiagnostics(diag), nil))
+		return b.noticeCard(ctx, sess.ChatID, formatInputFailure(l, previewFromDiagnostics(diag), nil), []choice{{lblHelp, "help", ""}})
 	}
 
 	// All valid nodes were excluded by filter.
@@ -622,7 +628,7 @@ func (b *Bot) handleDirectLaunchFailure(ctx context.Context, sess *session, err 
 		}
 		return b.card(ctx, sess, text,
 			[]choice{{"清除筛选", "filter-clear", ""}},
-			[]choice{{"筛选节点", "draft-options", ""}, {"预览微调", "preview", ""}},
+			[]choice{{lblFilter, "draft-options", ""}, {lblReview, "preview", ""}},
 		)
 	}
 
@@ -642,7 +648,7 @@ func (b *Bot) handleDirectLaunchFailure(ctx context.Context, sess *session, err 
 		}
 		if hasDiag && len(diag.Backends) > 0 {
 			return b.card(ctx, sess, text,
-				[]choice{{"切换后端", "backends", ""}, {"预览微调", "preview", ""}},
+				[]choice{{lblSwitchBackend, "backends", ""}, {lblReview, "preview", ""}},
 			)
 		}
 		return b.reply(ctx, sess.ChatID, text)
@@ -666,7 +672,7 @@ func (b *Bot) handleDirectLaunchFailure(ctx context.Context, sess *session, err 
 		}
 		return b.card(ctx, sess, text,
 			[]choice{{"剔除不可用项并开测", "fix-drop-unavailable", ""}},
-			[]choice{{"检测项", "items", ""}, {"切换后端", "backends", ""}, {"预览微调", "preview", ""}},
+			[]choice{{lblItems, "items", ""}, {lblSwitchBackend, "backends", ""}, {lblReview, "preview", ""}},
 		)
 	}
 
@@ -678,8 +684,8 @@ func (b *Bot) handleDirectLaunchFailure(ctx context.Context, sess *session, err 
 		}
 		text := "⛔ " + strings.Join(summarizeRestrictions(l, diag.Restrictions), sep)
 		return b.card(ctx, sess, text,
-			[]choice{{"轻量检查并开测", "light-run", ""}, {"切换后端", "backends", ""}},
-			[]choice{{"预览微调", "preview", ""}},
+			[]choice{{"轻量检查并开测", "light-run", ""}, {lblSwitchBackend, "backends", ""}},
+			[]choice{{lblReview, "preview", ""}},
 		)
 	}
 
@@ -690,8 +696,8 @@ func (b *Bot) handleDirectLaunchFailure(ctx context.Context, sess *session, err 
 			text = quotaExceededText(l, quota)
 		}
 		return b.card(ctx, sess, text,
-			[]choice{{"轻量检查并开测", "light-run", ""}, {"筛选节点", "draft-options", ""}},
-			[]choice{{"切换后端", "backends", ""}, {"预览微调", "preview", ""}},
+			[]choice{{"轻量检查并开测", "light-run", ""}, {lblFilter, "draft-options", ""}},
+			[]choice{{lblSwitchBackend, "backends", ""}, {lblReview, "preview", ""}},
 		)
 	}
 
@@ -700,13 +706,13 @@ func (b *Bot) handleDirectLaunchFailure(ctx context.Context, sess *session, err 
 		if speed, ok := reqErr.Details.(control.SpeedLimitExceeded); ok {
 			return b.card(ctx, sess, speedExceededText(l, speed),
 				[]choice{{"恢复默认参数并开测", "fix-reset-params", ""}},
-				[]choice{{"预览微调", "preview", ""}},
+				[]choice{{lblReview, "preview", ""}},
 			)
 		}
 		if conc, ok := reqErr.Details.(control.ConcurrencyLimitExceeded); ok {
 			return b.card(ctx, sess, concurrencyExceededText(l, conc),
 				[]choice{{"恢复默认参数并开测", "fix-reset-params", ""}},
-				[]choice{{"预览微调", "preview", ""}},
+				[]choice{{lblReview, "preview", ""}},
 			)
 		}
 	}
@@ -848,20 +854,19 @@ func (b *Bot) presetCard(ctx context.Context, sess *session, offset int) error {
 	}
 	var ruleNav []choice
 	if offset > 0 {
-		ruleNav = append(ruleNav, choice{"上一页", "presets", strconv.Itoa(max(0, offset-presetRulesPerPage))})
+		ruleNav = append(ruleNav, choice{lblPrevPage, "presets", strconv.Itoa(max(0, offset-presetRulesPerPage))})
 	}
 	if offset+presetRulesPerPage < len(cat.Rules) {
-		ruleNav = append(ruleNav, choice{"下一页", "presets", strconv.Itoa(offset + presetRulesPerPage)})
+		ruleNav = append(ruleNav, choice{lblNextPage, "presets", strconv.Itoa(offset + presetRulesPerPage)})
 	}
 	if len(ruleNav) > 0 {
 		rows = append(rows, ruleNav)
 	}
-	nav := []choice{{"检测项", "items", ""}, {"节点筛选", "draft-options", ""}, {"执行参数", "params", ""}}
-	rows = append(rows, nav)
+	rows = append(rows, []choice{{lblItems, "items", ""}, {lblFilter, "draft-options", ""}}, []choice{{lblParams, "params", ""}})
 	if hasActiveDraft(sess) {
-		backLabel := "返回预览"
+		backLabel := lblBack
 		if sess.ConfirmMode {
-			backLabel = "← 返回确认"
+			backLabel = lblBackConfirm
 		}
 		backCmd := "current-preview"
 		if sess.Input != nil {
@@ -869,7 +874,7 @@ func (b *Bot) presetCard(ctx context.Context, sess *session, offset int) error {
 		}
 		rows = append(rows, []choice{{backLabel, backCmd, ""}})
 	} else {
-		rows = append(rows, []choice{{"⚙️ 偏好与设置", "settings", ""}, {"🏠 主页", "home", ""}})
+		rows = append(rows, []choice{{lblSettings, "settings", ""}, homeChoice()})
 	}
 	return b.card(ctx, sess, formatPresetCard(l, cat), rows...)
 }
@@ -1030,13 +1035,13 @@ func (b *Bot) styleCard(ctx context.Context, sess *session) error {
 	}
 	nav := []choice{{"恢复默认", "style-reset", ""}}
 	if hasActiveDraft(sess) {
-		backLabel := "返回预览"
+		backLabel := lblBack
 		if sess.ConfirmMode {
-			backLabel = "← 返回确认"
+			backLabel = lblBackConfirm
 		}
 		nav = append(nav, choice{backLabel, "current-preview", ""})
 	} else {
-		nav = append(nav, choice{"⚙️ 偏好与设置", "settings", ""}, choice{"🏠 主页", "home", ""})
+		nav = append(nav, choice{lblSettings, "settings", ""}, homeChoice())
 	}
 	rows = append(rows, nav)
 	return b.card(ctx, sess, formatStyleCard(l, eff), rows...)
@@ -1165,9 +1170,9 @@ func (b *Bot) ensureOffered(ctx context.Context, s *session) error {
 func backCommandFor(s *session) (label, cmd string) {
 	if hasActiveDraft(s) {
 		if s.ConfirmMode {
-			return "← 返回确认", "current-preview"
+			return lblBackConfirm, "current-preview"
 		}
-		return "返回预览", "current-preview"
+		return lblBack, "current-preview"
 	}
-	return "🏠 主页", "home"
+	return lblHome, "home"
 }

@@ -84,8 +84,8 @@ func TestDraftDiscardInvalidatesBothEntrypoints(t *testing.T) {
 			entry := e.launchFor(t, 200, 7, "本群额度")
 			e.send(200, "/start launch_"+entry)
 			e.send(200, "/preview "+nativeYAML)
-			e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
-			e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
+			e.click(t, 200, e.api.cardAt(t, 200, 0), "🧪 检测项目")
+			e.click(t, 200, e.api.cardAt(t, 200, 0), "🪶 轻量检查")
 			card := e.api.cardAt(t, 200, 0)
 			p, err := e.ctrl.ContinuationDraft(ctx, "200", entry)
 			if err != nil {
@@ -110,8 +110,8 @@ func TestDraftDiscardInvalidatesBothEntrypoints(t *testing.T) {
 					}
 				}
 				e.send(200, "/start launch_"+entry)
-				e.click(t, 200, e.api.cardAt(t, 200, 0), "更多")
-				e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查")
+				e.click(t, 200, e.api.cardAt(t, 200, 0), "🧪 检测项目")
+				e.click(t, 200, e.api.cardAt(t, 200, 0), "🪶 轻量检查")
 				updated, err := e.ctrl.ContinuationDraft(ctx, "200", entry)
 				if err != nil || updated.DraftID != p.DraftID || updated.Revision <= p.Revision {
 					t.Fatalf("owner could not resume original draft %s at revision %d: %v", p.DraftID, p.Revision, err)
@@ -131,7 +131,7 @@ func TestDraftDiscardInvalidatesBothEntrypoints(t *testing.T) {
 			if _, err = e.bot.lookupLaunch(ctx, "200", entry); err == nil {
 				t.Fatal("old continuation valid")
 			}
-			e.click(t, 200, card, "开始测试")
+			e.click(t, 200, card, "🚀 立即开测")
 			e.send(200, "/start launch_"+entry)
 			if !strings.Contains(e.api.cardAt(t, 200, 0).Text, "过期") {
 				t.Fatal("old private link restored")
@@ -164,7 +164,7 @@ func TestRetestUsesSourceTopicAndPreservesOtherDraft(t *testing.T) {
 	e.send(200, "/preview "+nativeYAML)
 	before, _ := e.ctrl.ContinuationDraft(ctx, "200", b)
 	e.send(200, "/retest "+src.Task)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "开始测试")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 立即开测")
 	var newTask string
 	var thread int64
 	err := e.bot.db.QueryRow("SELECT task,thread FROM tg_delivery WHERE task<>? AND kind='group'", src.Task).Scan(&newTask, &thread)

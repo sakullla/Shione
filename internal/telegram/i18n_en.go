@@ -642,22 +642,24 @@ var enDict = map[string]string{
 	"用法：/test [#方案] 订阅链接 [包含] [排除]，或回复节点消息发送 /test [#方案] x [包含] [排除]": "Usage: /test [#preset] [subscription link] [include] [exclude], or reply /test [#preset] x [include] [exclude] to a node message",
 
 	helpZH: `<b>❓ Shione · Help</b>
-Send a subscription link, node links, or config file and tap once to start testing.
 
-<b>🧭 Core commands</b>
-<code>/start</code>  Workbench home & quick guide
-<code>/test</code> [#preset] subscription [include] [exclude]  Direct test (supports <code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=</code>)
-<code>/tasks</code>  Recent tasks & reports
+<b>🚀 Start a test</b>
+· Paste and confirm: send a subscription link, share links or a config file → review the confirmation card → tap "🚀 Start test"; tap "🛠 Adjust" first to change the preset, filter or backends.
+· Direct test: <code>/test</code> [#preset] link [include] [exclude] skips the confirmation and starts right away (supports <code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=</code>).
+
+<b>📋 Tasks & reports</b>
+<code>/tasks</code>  Recent tasks, progress and reports; finished reports are sent automatically, or tap "📥 Get report" again
+
+<b>⚙️ Preferences</b>
 <code>/settings</code>  Presets, report style, params, rules, language & account
-<code>/help</code>  Show this help
-
-<b>🔧 Compatible shortcuts</b>
-<code>/preview</code> · <code>/preset</code> · <code>/config</code> · <code>/style</code>  Preview, presets, config & style
-<code>/filter</code> · <code>/params</code> · <code>/rules</code> · <code>/report</code>  Filter, params, rules & report
-<code>/stop</code> · <code>/cancel</code> · <code>/whoami</code> · <code>/link</code> · <code>/invite</code>  Stop, draft, account binding & quick submit
+<code>/start</code>  Workbench home · <code>/help</code>  This help
 
 <b>👥 Group usage</b>
-In groups: <code>/test@bot</code> [#preset] to start · reply to a member with <code>/invite</code>`,
+<code>/test@bot</code> subscription  Start a test in the group
+<code>/invite@bot</code> [include] [exclude]  Invite members to submit nodes privately; reply to a member to target them
+<code>@bot</code> subscription  Same as /test@bot
+
+Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</code> <code>/style</code> <code>/filter</code> <code>/params</code> <code>/rules</code> <code>/report</code> <code>/stop</code> <code>/cancel</code> <code>/whoami</code> <code>/link</code> <code>/invite</code>`,
 
 	// --- backend execution notices ---
 	"⚠️ 该执行节点版本过旧或不支持订阅 DNS 配置，节点服务器按其自身 DNS 解析。": "⚠️ This backend is outdated or does not support the subscription DNS config; node servers were resolved with its own DNS.",
@@ -884,4 +886,50 @@ In groups: <code>/test@bot</code> [#preset] to start · reply to a member with <
 	"🚫 本群暂未开通测试":             "🚫 Group testing not enabled",
 	"🚫 此邀请已定向发给其他群成员，不属于你":   "🚫 This invitation was targeted to another member",
 	"🚫 群成员身份或群策略已变更，无法查看报告":  "🚫 Group membership or policy changed; report unavailable",
+	// --- shared vocabulary (labels.go) and T3 private chat cards ---
+	"%d节点":            "%d nodes",
+	"/test 链接":         "/test link",
+	"← 任务列表":           "← Tasks",
+	"← 返回":             "← Back",
+	"⌛ 按钮已过期，请使用最新卡片":   "⌛ This button expired; please use the latest card",
+	"⏹ 中止":             "⏹ Stop",
+	"➕ 新测试":            "➕ New test",
+	"任务 %d · ↓ %s · ↑ %s": "tasks %d · ↓ %s · ↑ %s",
+	"任务可能已过期、被删除，或你已无权查看。": "The task may have expired or been deleted, or you can no longer view it.",
+	"共 %d 个任务，点选查看详情与报告。":   "%d tasks. Tap one for details and reports.",
+	"后端 %s":                 "backends %s",
+	"综合节点检测":   "Full node test",
+	"节点测速":     "Speed test",
+	"拓扑与服务检测":  "Topology & services test",
+	"服务可用性检测":  "Service availability test",
+	"网络拓扑检测":   "Network topology test",
+	"连通性检测":    "Connectivity test",
+	"节点检测":     "Node test",
+	"暂无规则，可在确认卡「🛠 调整 → 📚 常用规则」中存为规则。": "No rules yet. Save one from a confirmation card via \"🛠 Adjust → 📚 Rules\".",
+	"暂无规则，可点「💾 存为规则」保存当前配置。":           "No rules yet. Tap \"💾 Save as rule\" to save the current setup.",
+	"点选规则套用到本次测试，或把当前配置存为规则。":           "Tap a rule to apply it to this test, or save the current setup as a rule.",
+	"本次":    "This run",
+	"检测项 %d": "%d tests",
+	"节点 %d":  "%d nodes",
+	"预估额度":  "Estimated quota",
+	"直接发送订阅链接、节点或配置文件，确认后开测；也可用 %s 直接开测。": "Send a subscription link, nodes or a config file and confirm to start; or use %s to start directly.",
+	"调整本次测试的方案、检测项目、筛选、执行后端或参数，完成后返回确认开测。": "Adjust this test's preset, test items, filter, backends or parameters, then return to confirm and start.",
+	"跳过确认卡立即开测；想先核对节点与方案，请直接发送订阅链接。": "Starts right away without a confirmation card; to review nodes and preset first, just send the subscription link.",
+	"🌐 在工作台查看":  "🌐 View in workbench",
+	"🌐 在工作台继续":  "🌐 Continue in workbench",
+	"🌐 打开工作台":   "🌐 Open workbench",
+	"🌐 网页提交":    "🌐 Submit on web",
+	"📄 选页":      "📄 Pick page",
+	"📊 实时报告":    "📊 Live report",
+	"📝 核对并调整":   "📝 Review & adjust",
+	"📡 后端能力":    "📡 Backend capabilities",
+	"📥 发送全部页":   "📥 Send all pages",
+	"📥 获取报告":    "📥 Get report",
+	"🔁 复测":      "🔁 Retest",
+	"🔄 刷新":      "🔄 Refresh",
+	"🔍 任务已不可用":  "🔍 Task unavailable",
+	"🚀 /test 直接开测": "🚀 /test direct test",
+	"🚫 仅发起人可操作此卡片": "🚫 Only the initiator can use this card",
+	"🛠 调整":      "🛠 Adjust",
+	"🪶 轻量检查":    "🪶 Quick check",
 }

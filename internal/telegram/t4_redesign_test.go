@@ -174,7 +174,7 @@ func TestSettingsHubUnifiedAccessAndLanguageSwitch(t *testing.T) {
 	}
 
 	// Switch back to Auto -> follows Telegram client language again (zh-hans -> zh).
-	e.clickAs(t, &User{ID: 200, LanguageCode: "zh-hans"}, enHome, "⚙️ Settings & presets")
+	e.clickAs(t, &User{ID: 200, LanguageCode: "zh-hans"}, enHome, "⚙️ Settings")
 	e.clickAs(t, &User{ID: 200, LanguageCode: "zh-hans"}, e.api.cardAt(t, 200, 0), "🌐 Language")
 	e.clickAs(t, &User{ID: 200, LanguageCode: "zh-hans"}, e.api.cardAt(t, 200, 0), "○ Auto (Telegram)")
 	autoCard := e.api.cardAt(t, 200, 0)
@@ -244,16 +244,16 @@ func TestRawDMConfirmationCardAllInputFormatsAndInPlaceAdjust(t *testing.T) {
 			if startBtn.Style != "success" {
 				t.Fatalf("%s start button style = %q, want success", tc.name, startBtn.Style)
 			}
-			findButton(t, card, "⚙️ 切换场景 / 筛选")
+			findButton(t, card, "🛠 调整")
 		})
 	}
 
 	// Adjust scenario & filter in-place from confirmation card, then return and start in 1 tap.
 	e.send(200, nativeYAML)
 	confirmCard := e.api.cardAt(t, 200, 0)
-	e.click(t, 200, confirmCard, "⚙️ 切换场景 / 筛选")
+	e.click(t, 200, confirmCard, "🛠 调整")
 	adjustCard := e.api.cardAt(t, 200, 0)
-	if adjustCard.ID != confirmCard.ID || !strings.Contains(adjustCard.Text, "切换场景 / 筛选") {
+	if adjustCard.ID != confirmCard.ID || !strings.Contains(adjustCard.Text, "🛠 调整") {
 		t.Fatalf("adjust card = %+v", adjustCard)
 	}
 	e.click(t, 200, adjustCard, "⚡ 快捷方案")
@@ -263,7 +263,7 @@ func TestRawDMConfirmationCardAllInputFormatsAndInPlaceAdjust(t *testing.T) {
 	if updated.ID != confirmCard.ID || !strings.Contains(updated.Text, "准备就绪") || !strings.Contains(updated.Text, "极速连通") {
 		t.Fatalf("updated confirm card after preset switch = %+v", updated)
 	}
-	e.click(t, 200, updated, "⚙️ 切换场景 / 筛选")
+	e.click(t, 200, updated, "🛠 调整")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "🔍 筛选节点")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "排除")
 	filteredConfirm := e.send(200, "Excluded")
@@ -495,7 +495,7 @@ func TestDirectLaunchClearsConfirmModeForRepairPreview(t *testing.T) {
 	if !strings.Contains(repairReply, "均被当前筛选排除") {
 		t.Fatalf("/test filter repair reply = %q", repairReply)
 	}
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "预览微调")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "📝 核对并调整")
 	preview := e.api.cardAt(t, 200, 0)
 	if !strings.Contains(preview.Text, "测试预览") || strings.Contains(preview.Text, "准备就绪") {
 		t.Fatalf("预览微调 from /test repair card rendered stale confirm card: %q", preview.Text)

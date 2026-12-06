@@ -73,22 +73,25 @@ type session struct {
 	// handling that callback replace it instead of sending a new message.
 	editCard int64
 	// lang is the interface language of the user driving this session.
-	lang        lang
-	TGID        int64
-	Key         string
-	GroupID     string
-	Launch      string
-	ThreadID    int64
-	Version     int
-	Pending     string
-	DraftID     string
-	Revision    int
-	LastPreview control.Preview
-	Actor       string
-	ChatID      int64
-	Role        string
-	Input       *control.InputRequest
-	Filter      model.Filter
+	lang lang
+	// notes are launch adjustment notes of a direct /test; they are shown at
+	// the end of its progress card instead of as separate messages.
+	notes          []string
+	TGID           int64
+	Key            string
+	GroupID        string
+	Launch         string
+	ThreadID       int64
+	Version        int
+	Pending        string
+	DraftID        string
+	Revision       int
+	LastPreview    control.Preview
+	Actor          string
+	ChatID         int64
+	Role           string
+	Input          *control.InputRequest
+	Filter         model.Filter
 	Items          []string
 	Backends       []string
 	Params         control.Params
@@ -242,11 +245,19 @@ func (b *Bot) HandleUpdate(ctx context.Context, update Update) error {
 		}
 		b.nextCleanup = b.now().Add(time.Hour)
 	}
+	ctx = withInteractiveRetry(ctx)
 	if q := update.CallbackQuery; q != nil {
+		l := langZH
 		if q.From != nil && !q.From.IsBot {
-			b.resolveUserLang(ctx, q.From.ID, q.From.LanguageCode)
+			l = b.resolveUserLang(ctx, q.From.ID, q.From.LanguageCode)
 		}
-		return b.action(ctx, q)
+		err := b.action(ctx, q)
+		if err != nil && ctx.Err() == nil {
+			// Best effort: a callback that already got its answer rejects
+			// this one, which is fine.
+			_ = b.answer(ctx, q.ID, tr(l, toastRetryLater))
+		}
+		return err
 	}
 	msg := update.Message
 	if msg == nil || msg.From == nil || msg.From.IsBot || msg.Chat.ID == 0 {
@@ -302,7 +313,7 @@ func (b *Bot) handleInput(ctx context.Context, sess *session, text string) error
 	}
 	req, ok := DetectInput(text)
 	if !ok {
-		return b.reply(ctx, sess.ChatID, "📭 输入为空")
+		return b.replyHint(ctx, sess.ChatID, "📭 输入为空")
 	}
 	b.resetChoice(sess)
 	sess.ConfirmMode = false
@@ -325,7 +336,7 @@ func (b *Bot) handleDocument(ctx context.Context, sess *session, doc *Document) 
 		return err
 	}
 	if doc.FileSize > 16<<20 {
-		return b.reply(ctx, sess.ChatID, "❌ 文件超过 16 MiB")
+		return b.replyHint(ctx, sess.ChatID, "❌ 文件超过 16 MiB")
 	}
 	file, err := b.client.GetFile(ctx, doc.FileID)
 	if err != nil {
@@ -1552,10 +1563,54 @@ func (b *Bot) replyControlError(ctx context.Context, chatID int64, err error) er
 	l := b.langOf(ctx, chatID)
 	var reqErr *control.RequestError
 	if errors.As(err, &reqErr) {
-		_, err := b.client.SendMessage(ctx, chatID, localizeControlError(l, reqErr))
-		return err
+		return b.noticeCard(ctx, chatID, localizeControlError(l, reqErr), errorNextSteps(reqErr)...)
 	}
-	return b.reply(ctx, chatID, "❌ 暂时无法完成，请稍后重试")
+	return b.noticeCard(ctx, chatID, tr(l, toastRetryLater), navRow(homeChoice()))
+}
+
+// errorNextSteps are the buttons of an error card: the place where the user
+// can resolve the problem, then home.
+func errorNextSteps(e *control.RequestError) [][]choice {
+	lower := strings.ToLower(strings.TrimSpace(e.Message))
+	_, isSpeed := e.Details.(control.SpeedLimitExceeded)
+	_, isConc := e.Details.(control.ConcurrencyLimitExceeded)
+	_, isTooMany := e.Details.(control.TooManyBackends)
+	switch {
+	case e.Code == control.CodeQuotaExceeded || lower == "insufficient remaining quota for this scope":
+		return [][]choice{{{lblAccount, "usage", ""}, homeChoice()}}
+	case e.Code == control.CodeBackendOffline || isTooMany || lower == "backend is not available" || lower == "backend is outside group allocation":
+		return [][]choice{{{lblBackends, "backends", ""}, homeChoice()}}
+	case isSpeed || isConc:
+		return [][]choice{{{lblParams, "params", ""}, homeChoice()}}
+	case e.Code == control.CodeNotFound:
+		return [][]choice{{{lblTasks, "history", ""}}}
+	case e.Code == control.CodeUnauthorized:
+		return [][]choice{{{lblRefreshState, "home", ""}}}
+	default:
+		return [][]choice{navRow(homeChoice())}
+	}
+}
+
+// noticeCard sends an already localized notice with next-step buttons to a
+// private chat. Group chats and unknown users get the plain text.
+func (b *Bot) noticeCard(ctx context.Context, chatID int64, text string, rows ...[]choice) error {
+	if chatID > 0 && len(rows) > 0 {
+		if actor, err := b.ctrl.ResolveTelegram(ctx, strconv.FormatInt(chatID, 10)); err == nil {
+			s := &session{Actor: actor, TGID: chatID, ChatID: chatID, Key: "personal", lang: b.langOf(ctx, chatID)}
+			if keys, err := b.keys(ctx, s, rows); err == nil {
+				_, err = b.client.sendCard(ctx, chatID, 0, text, keys)
+				return err
+			}
+		}
+	}
+	_, err := b.client.SendMessage(ctx, chatID, text)
+	return err
+}
+
+// replyHint answers a private input problem (empty input, file too large,
+// unsupported format) with a link to the help card.
+func (b *Bot) replyHint(ctx context.Context, chatID int64, text string) error {
+	return b.noticeCard(ctx, chatID, tr(b.langOf(ctx, chatID), text), []choice{{lblHelp, "help", ""}})
 }
 
 func (b *Bot) replySessionControlError(ctx context.Context, s *session, err error) error {
@@ -1582,6 +1637,12 @@ func (b *Bot) statusLine(ctx context.Context, sess *session) string {
 // selection it picks one backend: the first remembered one that is online,
 // otherwise the first online one, otherwise the first visible one.
 func (b *Bot) ensureBackends(ctx context.Context, sess *session) ([]string, error) {
+	return b.selectBackends(ctx, sess, false)
+}
+
+// selectBackends is ensureBackends; with collect the clamp note is kept in
+// sess.notes for the progress card of a direct launch instead of being sent.
+func (b *Bot) selectBackends(ctx context.Context, sess *session, collect bool) ([]string, error) {
 	list, err := b.ctrl.ScopedBackends(ctx, sess.Actor, sess.GroupID)
 	if err != nil {
 		return nil, err
@@ -1590,7 +1651,9 @@ func (b *Bot) ensureBackends(ctx context.Context, sess *session) ([]string, erro
 		return nil, errors.New(tr(sess.lang, "🖥 尚未注册测试后端"))
 	}
 	if kept, note := clampBackends(sess.lang, sess.Backends, list, b.maxBackends(ctx)); len(kept) > 0 {
-		if note != "" {
+		if note != "" && collect {
+			sess.notes = append(sess.notes, note)
+		} else if note != "" {
 			// Shown once: the session keeps the cut selection.
 			_, _ = b.client.SendMessage(ctx, sess.ChatID, note)
 		}

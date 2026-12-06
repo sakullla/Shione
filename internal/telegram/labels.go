@@ -1,0 +1,135 @@
+package telegram
+
+import "context"
+
+// Button and title vocabulary shared by every Telegram card. Chinese is the
+// source text; English lives in i18n_en.go. One purpose has exactly one name,
+// so cards never refer to the same action with different wording.
+//
+// Keyboard layout rules (see primaryRow/navRow):
+//   - the primary action owns the first row;
+//   - secondary actions use at most two buttons per row;
+//   - a Mini App row sits right above the navigation row;
+//   - the navigation row (← back / 🏠 home) is always the last row.
+const (
+	lblHome          = "🏠 主页"
+	lblSettings      = "⚙️ 偏好与设置"
+	lblAccount       = "📊 账号与用量"
+	lblHelp          = "❓ 使用帮助"
+	lblTasks         = "📋 任务与报告"
+	lblLaunch        = "🚀 立即开测"
+	lblAdjust        = "🛠 调整"
+	lblBackConfirm   = "← 返回确认"
+	lblBack          = "← 返回"
+	lblItems         = "🧪 检测项目"
+	lblBackends      = "🖥 执行后端"
+	lblSwitchBackend = "🖥 切换后端"
+	lblParams        = "⏱ 执行参数"
+	lblFilter        = "🔍 筛选节点"
+	lblPresets       = "⚡ 快捷方案"
+	lblRules         = "📚 常用规则"
+	lblSaveRule      = "💾 存为规则"
+	lblStyle         = "🎨 报告样式"
+	lblConfig        = "⚙️ 测试配置"
+	lblLanguage      = "🌐 界面语言"
+	lblReport        = "📥 获取报告"
+	lblRetest        = "🔁 复测"
+	lblNewTest       = "➕ 新测试"
+	lblStop          = "⏹ 中止"
+	lblRefresh       = "🔄 刷新"
+	lblRefreshState  = "🔄 刷新状态"
+	lblLiveReport    = "📊 实时报告"
+	lblPickPages     = "📄 选页"
+	lblAllPages      = "📥 发送全部页"
+	lblTaskList      = "← 任务列表"
+	lblDraft         = "📝 继续草稿"
+	lblReview        = "📝 核对并调整"
+	lblBackConfig    = "← 测试配置"
+	lblBackSettings  = "← 偏好与设置"
+	lblLight         = "🪶 轻量检查"
+	lblCapabilities  = "📡 后端能力"
+	lblPrevGroup     = "上一组"
+	lblNextGroup     = "下一组"
+	lblPrevPage      = "上一页"
+	lblNextPage      = "下一页"
+
+	// Mini App buttons: exactly four names.
+	lblAppOpen     = "🌐 打开工作台"  // no context: home, onboarding, group cards
+	lblAppContinue = "🌐 在工作台继续" // a launch draft, confirmation or pending decision
+	lblAppView     = "🌐 在工作台查看" // a task or invitation task detail and report
+	lblAppSubmit   = "🌐 网页提交"   // the invitee submission page
+)
+
+// vocabulary lists every fixed button name; tests use it to check that cards
+// only use the shared names.
+var vocabulary = []string{
+	lblHome, lblSettings, lblAccount, lblHelp, lblTasks, lblLaunch, lblAdjust,
+	lblBackConfirm, lblBack, lblItems, lblBackends, lblSwitchBackend, lblParams,
+	lblFilter, lblPresets, lblRules, lblSaveRule, lblStyle, lblConfig, lblLanguage,
+	lblReport, lblRetest, lblNewTest, lblStop, lblRefresh, lblRefreshState,
+	lblLiveReport, lblPickPages, lblAllPages, lblTaskList, lblDraft, lblLight,
+	lblCapabilities, lblReview, lblBackConfig, lblBackSettings, lblPrevGroup, lblNextGroup, lblPrevPage, lblNextPage,
+	lblAppOpen, lblAppContinue, lblAppView, lblAppSubmit,
+}
+
+// navRow builds the closing navigation row from non-empty choices.
+func navRow(items ...choice) []choice {
+	var row []choice
+	for _, c := range items {
+		if c.label != "" {
+			row = append(row, c)
+		}
+	}
+	return row
+}
+
+func homeChoice() choice { return choice{lblHome, "home", ""} }
+
+// miniAppURL is the t.me direct link that opens the Mini App inside Telegram
+// with an optional start parameter.
+func miniAppURL(bot, app, start string) string {
+	u := "https://t.me/" + bot + "/" + app
+	if start != "" {
+		u += "?startapp=" + start
+	}
+	return u
+}
+
+// appButton returns a Mini App button, or false when the Mini App is not
+// configured or the bot name is unknown.
+func (b *Bot) appButton(ctx context.Context, l lang, label, start string) (button, bool) {
+	if b.cfg.MiniAppName == "" {
+		return button{}, false
+	}
+	name, err := b.botName(ctx)
+	if err != nil {
+		return button{}, false
+	}
+	return button{Text: tr(l, label), URL: miniAppURL(name, b.cfg.MiniAppName, start)}, true
+}
+
+// insertBeforeNav places extra rows right above the last (navigation) row.
+func insertBeforeNav(keys keyboard, extra ...[]button) keyboard {
+	if len(extra) == 0 {
+		return keys
+	}
+	if len(keys) == 0 {
+		return append(keys, extra...)
+	}
+	last := keys[len(keys)-1]
+	out := append(keyboard{}, keys[:len(keys)-1]...)
+	out = append(out, extra...)
+	return append(out, last)
+}
+
+// controlTaskTitles are the default task titles control derives from the
+// selected categories; cards translate them like other catalog phrases.
+var controlTaskTitles = []string{"综合节点检测", "节点测速", "拓扑与服务检测", "服务可用性检测", "网络拓扑检测", "连通性检测", "节点检测"}
+
+// Callback toasts that explain why a tap did nothing.
+const (
+	toastExpired      = "⌛ 按钮已过期，请使用最新卡片"
+	toastOwnerOnly    = "🚫 仅发起人可操作此卡片"
+	toastGroupChanged = "🚫 群权限已变更"
+	toastRetryLater   = "❌ 暂时无法完成，请稍后重试"
+)

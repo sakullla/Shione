@@ -154,12 +154,12 @@ func TestEnglishUserGetsEnglishCards(t *testing.T) {
 		t.Fatalf("home = %q", home.Text)
 	}
 	findButton(t, home, "📋 Tasks & reports")
-	findButton(t, home, "⚙️ Settings & presets")
+	findButton(t, home, "⚙️ Settings")
 	findButton(t, home, "📊 Account & usage")
 	findButton(t, home, "❓ Help")
 	noChinese("home", home)
 
-	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, home, "⚙️ Settings & presets")
+	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, home, "⚙️ Settings")
 	settingsCard := e.api.cardAt(t, 200, 0)
 	if settingsCard.ID != home.ID || !strings.Contains(settingsCard.Text, "Settings") {
 		t.Fatalf("settings hub = %+v", settingsCard)
@@ -177,7 +177,7 @@ func TestEnglishUserGetsEnglishCards(t *testing.T) {
 	}
 	findButton(t, cfgCard, "🧪 Test items")
 	findButton(t, cfgCard, "🖥 Backends")
-	findButton(t, cfgCard, "🔍 Node filter")
+	findButton(t, cfgCard, "🔍 Filter nodes")
 	findButton(t, cfgCard, "⏱ Run params")
 	noChinese("config hub", cfgCard)
 
@@ -200,28 +200,29 @@ func TestEnglishUserGetsEnglishCards(t *testing.T) {
 	if !strings.Contains(preview.Text, "Test preview · Personal quota") || !strings.Contains(preview.Text, "Nodes: 4") || !strings.Contains(preview.Text, "Source: Node config") {
 		t.Fatalf("preview = %q", preview.Text)
 	}
-	findButton(t, preview, "Start test")
-	findButton(t, preview, "Tests")
-	findButton(t, preview, "Backend")
-	findButton(t, preview, "More")
+	findButton(t, preview, "🚀 Start test")
+	findButton(t, preview, "🧪 Test items")
+	findButton(t, preview, "🖥 Backends")
+	findButton(t, preview, "🛠 Adjust")
 	noChinese("preview", preview)
 
-	// Tap "More" in English and verify secondary options are localized.
-	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, preview, "More")
+	// Tap "Adjust" in English and verify the grouped panel is localized.
+	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, preview, "🛠 Adjust")
 	more := e.api.cardAt(t, 200, 0)
-	if more.ID != preview.ID || !strings.Contains(more.Text, "More options") {
-		t.Fatalf("more card = %+v", more)
+	if more.ID != preview.ID || !strings.Contains(more.Text, "🛠 Adjust") {
+		t.Fatalf("adjust card = %+v", more)
 	}
-	findButton(t, more, "Quick check")
-	findButton(t, more, "Filter nodes")
-	findButton(t, more, "Back to preview")
-	noChinese("more", more)
+	findButton(t, more, "⚡ Quick presets")
+	findButton(t, more, "🔍 Filter nodes")
+	findButton(t, more, "📚 Saved rules")
+	findButton(t, more, "← Back")
+	noChinese("adjust", more)
 
-	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, more, "Back to preview")
+	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, more, "← Back")
 	preview = e.api.cardAt(t, 200, 0)
 
 	// A callback edits the same card and keeps the language.
-	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, preview, "Backend")
+	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, preview, "🖥 Backends")
 	backends := e.api.cardAt(t, 200, 0)
 	if backends.ID != preview.ID || !strings.Contains(backends.Text, "Backends · 1/1 selected") || !strings.Contains(backends.Text, "online") {
 		t.Fatalf("backends card = %+v", backends)
@@ -238,7 +239,7 @@ func TestEnglishUserGetsEnglishCards(t *testing.T) {
 		t.Fatalf("confirm parse_mode = %q, want HTML", confirmCard.ParseMode)
 	}
 	findButton(t, confirmCard, "🚀 Start test")
-	findButton(t, confirmCard, "⚙️ Scenario / Filter")
+	findButton(t, confirmCard, "🛠 Adjust")
 	noChinese("confirm", confirmCard)
 
 	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, confirmCard, "🚀 Start test")
