@@ -19,8 +19,11 @@ export function SetupPage({ info }: { info: SetupStatus }) {
   const [password, setPassword] = useState("");
   const [confirmPwd, setConfirmPwd] = useState("");
   const [selectedPresets, setSelectedPresets] = useState<string[]>(() =>
-    (info.target_presets || []).map((p) => p.id)
+    (info.target_presets || [])
+      .filter((p) => p.id !== "quality_nat")
+      .map((p) => p.id)
   );
+  const [expandedPresetUrls, setExpandedPresetUrls] = useState<Record<string, boolean>>({});
   const [selectedProbePacks, setSelectedProbePacks] = useState<string[]>([]);
   const [retentionDays, setRetentionDays] = useState<number>(
     info.retention_days ?? 7
@@ -179,7 +182,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
             </div>
           </section>
 
-          {/* Step 2: Target presets */}
+          {/* Step 2: Target presets with transparent URL preview */}
           {(info.target_presets || []).length > 0 && (
             <section className="card-surface rounded-2xl p-5">
               <div className="flex items-center gap-2">
@@ -188,33 +191,87 @@ export function SetupPage({ info }: { info: SetupStatus }) {
                   2. {t("推荐检测目标")}
                 </h2>
               </div>
-              <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <p className="mt-1 text-xs text-[var(--muted)]">
+                {t("下方透明列示每组预设包含的具体外部探测地址，仅在您明确勾选后才会启用。")}
+              </p>
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {(info.target_presets || []).map((preset) => {
                   const active = selectedPresets.includes(preset.id);
+                  const expanded = Boolean(expandedPresetUrls[preset.id]);
+                  const visibleTargets = expanded
+                    ? preset.targets
+                    : preset.targets.slice(0, 3);
+                  const hasMore = preset.targets.length > 3;
                   return (
-                    <button
+                    <div
                       key={preset.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => togglePreset(preset.id)}
-                      className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-all ${
+                      className={`flex flex-col justify-between rounded-xl border p-3.5 transition-all ${
                         active
-                          ? "border-[var(--brand)] bg-[var(--brand-soft)]"
+                          ? "border-[var(--brand)] bg-[var(--brand-soft)]/70"
                           : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)]"
                       }`}
                     >
-                      <div className="flex w-full items-center justify-between gap-2">
-                        <span className="text-sm font-medium text-[var(--ink)]">
-                          {preset.name}
-                        </span>
-                        {active && (
-                          <Check className="h-4 w-4 shrink-0 text-[var(--brand-ink)]" />
-                        )}
-                      </div>
-                      <p className="mt-1 text-xs leading-relaxed text-[var(--muted)]">
-                        {preset.description}
-                      </p>
-                    </button>
+                      <button
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => togglePreset(preset.id)}
+                        className="flex w-full flex-col items-start text-left"
+                      >
+                        <div className="flex w-full items-center justify-between gap-2">
+                          <span className="flex flex-wrap items-center gap-1.5 text-sm font-medium text-[var(--ink)]">
+                            <span>{preset.name}</span>
+                            {preset.id === "quality_nat" && (
+                              <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--muted)]">
+                                {t("可选")}
+                              </span>
+                            )}
+                          </span>
+                          <span
+                            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
+                              active
+                                ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
+                                : "border-[var(--line-strong)] bg-[var(--surface)]"
+                            }`}
+                          >
+                            {active && <Check className="h-3.5 w-3.5" />}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs leading-relaxed text-[var(--muted)]">
+                          {preset.description}
+                        </p>
+                      </button>
+
+                      {preset.targets && preset.targets.length > 0 && (
+                        <div className="mt-2.5 border-t border-[var(--line)]/70 pt-2">
+                          <ul className="space-y-0.5 font-mono text-[10px] text-[var(--ink-2)]">
+                            {visibleTargets.map((tg, i) => (
+                              <li key={i} className="truncate" title={tg.url}>
+                                <span className="text-[var(--muted)]">
+                                  [{tg.service || tg.purpose}]
+                                </span>{" "}
+                                {tg.url}
+                              </li>
+                            ))}
+                          </ul>
+                          {hasMore && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedPresetUrls((prev) => ({
+                                  ...prev,
+                                  [preset.id]: !prev[preset.id],
+                                }))
+                              }
+                              className="mt-1 text-[11px] font-medium text-[var(--brand-ink)] hover:underline"
+                            >
+                              {expanded
+                                ? t("收起地址列表")
+                                : t("查看全部 {0} 个探测地址", preset.targets.length)}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>

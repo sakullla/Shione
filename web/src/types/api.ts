@@ -114,6 +114,10 @@ export interface SpeedLimits {
   default_upload_seconds: number;
   max_download_seconds: number;
   max_upload_seconds: number;
+  default_download_threads?: number;
+  default_upload_threads?: number;
+  max_download_threads?: number;
+  max_upload_threads?: number;
 }
 
 export interface SpeedEffective {
@@ -121,6 +125,17 @@ export interface SpeedEffective {
   default_upload_seconds: number;
   max_download_seconds?: number;
   max_upload_seconds?: number;
+  default_download_threads?: number;
+  default_upload_threads?: number;
+  max_download_threads?: number;
+  max_upload_threads?: number;
+}
+
+export interface FrozenSpeed {
+  download_seconds: number;
+  upload_seconds: number;
+  download_threads?: number;
+  upload_threads?: number;
 }
 
 export interface SpeedSummary {
@@ -159,6 +174,10 @@ export interface AdminBackendDetail extends BackendView {
   default_upload_seconds: number;
   max_download_seconds: number;
   max_upload_seconds: number;
+  default_download_threads?: number;
+  default_upload_threads?: number;
+  max_download_threads?: number;
+  max_upload_threads?: number;
   speed_configurable: boolean;
   migration?: AgentCommands | null;
   koipy?: KoipySlaveView | null;
@@ -213,6 +232,8 @@ export interface PayloadBytes {
 export interface TaskParams {
   download_seconds?: number;
   upload_seconds?: number;
+  download_threads?: number;
+  upload_threads?: number;
   single_timeout_seconds?: number;
   script_timeout_seconds?: number;
   concurrency?: number;
@@ -398,6 +419,7 @@ export interface TaskStatus {
   failure?: Failure | null;
   ephemeral?: boolean;
   expires_at?: string | null;
+  can_export_nodes?: boolean;
 }
 
 export interface NetworkInfo {
@@ -412,6 +434,32 @@ export interface NetworkInfo {
   label?: string;
 }
 
+export interface Sample {
+  offset: number;
+  value: number;
+}
+
+export interface IPQuality {
+  score?: number;
+  risk_level?: string;
+  ip_type?: string;
+  native?: boolean;
+  proxy?: boolean;
+  vpn?: boolean;
+  tor?: boolean;
+  tags?: string[];
+}
+
+export interface BackendOutcome {
+  state: string;
+  code?: string;
+  reason?: string;
+  reason_en?: string;
+  detail?: string;
+  notice?: string;
+  notice_en?: string;
+}
+
 export interface Measurement {
   task_id: string;
   node_id: string;
@@ -424,6 +472,7 @@ export interface Measurement {
   failure_owner?: string;
   has_value: boolean;
   value: number;
+  samples?: Sample[];
   has_text?: boolean;
   text?: string;
   message?: string;
@@ -436,6 +485,11 @@ export interface Measurement {
   partial_label?: string;
   evidence?: string;
   payload_bytes?: number;
+  threads?: number;
+  nat_type?: string;
+  ip_quality?: IPQuality | null;
+  unlock_relation?: "native" | "cross_region" | string;
+  exit_region?: string;
   entrances?: NetworkInfo[];
   network?: NetworkInfo | null;
   stats?: {
@@ -443,6 +497,8 @@ export interface Measurement {
     min: number;
     max: number;
     mean: number;
+    total?: number;
+    stddev?: number;
     peak: number;
     loss_percent: number;
   } | null;
@@ -468,6 +524,7 @@ export interface TaskResult {
   group_id?: string;
   ephemeral?: boolean;
   expires_at?: string | null;
+  can_export_nodes?: boolean;
   sort_by?: string;
   node_order: string[];
   node_names: Record<string, string>;
@@ -477,11 +534,51 @@ export interface TaskResult {
   node_entrance_notes_en?: Record<string, string>;
   backends: string[];
   backend_names?: Record<string, string>;
+  backend_states?: Record<string, BackendOutcome>;
+  backend_speed?: Record<string, FrozenSpeed>;
   selected_items: string[];
   selection?: { offered: TestItem[]; selected: string[] };
   measurements: Measurement[];
   backend_runs?: BackendRun[];
   failure?: Failure | null;
+}
+
+export interface SkippedExportNode {
+  instance_id?: string;
+  name: string;
+  protocol: string;
+  reason: string;
+  reason_en?: string;
+}
+
+export interface ExportNodesRequest {
+  format?: "mihomo_yaml" | "share_links" | "base64";
+  naming?: "original" | "with_metrics";
+  preview_only?: boolean;
+  backend_id?: string;
+  backend_mode?: "single" | "any" | "all";
+  search?: string;
+  status?: "all" | "healthy" | "issues" | "partial";
+  protocols?: string[];
+  max_latency_ms?: number;
+  min_download_mbps?: number;
+  require_unlocks?: string[];
+  require_full_unlock?: boolean;
+  node_ids?: string[];
+}
+
+export interface ExportNodesResponse {
+  format: string;
+  naming: string;
+  filename: string;
+  content_type: string;
+  total_nodes: number;
+  matched_count: number;
+  exported_count: number;
+  skipped_count: number;
+  skipped?: SkippedExportNode[];
+  content?: string;
+  links?: string[];
 }
 
 export interface ProbeMatch {
@@ -720,6 +817,8 @@ export interface InviteContext {
   allow_pick: boolean;
   preset: InvitePresetOption;
   available_presets?: InvitePresetOption[];
+  offered_items?: TestItem[];
+  speed?: SpeedEffective | null;
   backends: InviteBackendSummary[];
   items?: string[];
   filter: NodeFilter;

@@ -137,36 +137,171 @@ export function readableReason(m?: Measurement | null): string {
   return m.reason || m.message || "";
 }
 
+export function formatIPType(ipType?: string): string {
+  switch (String(ipType || "").toLowerCase().trim()) {
+    case "residential":
+    case "isp":
+      return t("住宅");
+    case "hosting":
+    case "datacenter":
+    case "dch":
+      return t("机房");
+    case "business":
+    case "commercial":
+      return t("商宽");
+    case "mobile":
+    case "cellular":
+      return t("移动");
+    case "education":
+    case "edu":
+      return t("教育");
+    case "government":
+    case "gov":
+      return t("政务");
+    default:
+      return ipType ? String(ipType) : "";
+  }
+}
+
+export function formatNATType(natType?: string): {
+  text: string;
+  tone: Tone;
+  sub: string;
+} | null {
+  switch (String(natType || "").toLowerCase().trim()) {
+    case "full_cone":
+      return { text: "Full Cone", tone: "ok", sub: t("完全锥形 NAT (NAT1)") };
+    case "restricted_cone":
+      return { text: "Restricted", tone: "info", sub: t("地址受限锥形 NAT (NAT2)") };
+    case "port_restricted_cone":
+      return { text: "Port Restricted", tone: "warn", sub: t("端口受限锥形 NAT (NAT3)") };
+    case "symmetric":
+      return { text: "Symmetric", tone: "warn", sub: t("对称形 NAT (NAT4)") };
+    case "udp_blocked":
+      return { text: "UDP Blocked", tone: "bad", sub: t("UDP 被屏蔽或全部超时") };
+    case "unsupported":
+      return { text: t("不支持"), tone: "neutral", sub: t("当前代理协议不支持 UDP") };
+    case "unknown":
+      return {
+        text: t("UDP 可通 (NAT 未知)"),
+        tone: "info",
+        sub: t("UDP 转发正常，但 STUN 目标未提供变更地址属性"),
+      };
+    default:
+      return null;
+  }
+}
+
 export function formatMetricCell(m?: Measurement | null): {
   text: string;
   tone: Tone;
   sub?: string;
+  badge?: string;
+  badgeTone?: Tone;
+  hint?: string;
 } {
   if (!m) return { text: "—", tone: "neutral" };
   if (m.status === "skipped") return { text: t("跳过"), tone: "neutral" };
   if (m.status === "unsupported") return { text: t("不支持"), tone: "neutral" };
+
+  // STUN UDP NAT semantic classification (handle before generic status === restricted)
+  if (m.nat_type) {
+    const nat = formatNATType(m.nat_type);
+    if (nat) {
+      return {
+        text: nat.text,
+        tone: nat.tone,
+        sub: readableReason(m) || nat.sub,
+      };
+    }
+  }
+
   if (m.status === "timeout") return { text: t("超时"), tone: "warn" };
   if (m.status === "restricted") {
     return {
       text: m.service_region ? `${t("受限")} (${m.service_region})` : t("受限"),
       tone: "warn",
+      sub: readableReason(m),
     };
   }
   if (m.status === "failed") {
     return { text: t("失败"), tone: "bad", sub: readableReason(m) };
   }
+
+  // Structured IP Quality (network.ip_risk)
+  if (m.ip_quality || m.item_id === "network.ip_risk") {
+    const iq = m.ip_quality;
+    const score =
+      iq && typeof iq.score === "number" && Number.isFinite(iq.score)
+        ? iq.score
+        : m.has_value && Number.isFinite(m.value)
+          ? m.value
+          : null;
+    const levelRaw = String(iq?.risk_level || "").toLowerCase();
+    const tone: Tone =
+      levelRaw === "low"
+        ? "ok"
+        : levelRaw === "medium"
+          ? "warn"
+          : levelRaw === "high"
+            ? "bad"
+            : score !== null
+              ? score <= 15
+                ? "ok"
+                : score <= 50
+                  ? "warn"
+                  : "bad"
+              : statusTone(m.status);
+    const typeLabel = formatIPType(iq?.ip_type);
+    const parts: string[] = [];
+    if (score !== null) parts.push(`${Math.round(score)}`);
+    if (typeLabel) parts.push(typeLabel);
+    const flags: string[] = [];
+    if (iq?.native === true) flags.push(t("原生"));
+    if (iq?.native === false) flags.push(t("广播"));
+    if (iq?.proxy) flags.push("Proxy");
+    if (iq?.vpn) flags.push("VPN");
+    if (iq?.tor) flags.push("Tor");
+    if (parts.length > 0) {
+      return {
+        text: parts.join(" · "),
+        tone,
+        sub: flags.length > 0 ? flags.join(" / ") : readableReason(m) || m.text,
+      };
+    }
+  }
+
   if (m.kind === "service") {
+    const crossHint =
+      m.unlock_relation === "cross_region"
+        ? m.exit_region && m.service_region
+          ? t("跨区 / 疑似 DNS 解锁（出口 {0} → 服务 {1}）", m.exit_region, m.service_region)
+          : t("跨区 / 疑似 DNS 解锁")
+        : m.unlock_relation === "native"
+          ? m.exit_region
+            ? t("原生 / 同区解锁（{0}）", m.exit_region)
+            : t("原生 / 同区解锁")
+          : undefined;
+    const crossBadge = m.unlock_relation === "cross_region" ? "DNS?" : undefined;
     if (m.status === "partial") {
       const lbl = m.partial_label || t("部分解锁");
       return {
         text: m.service_region ? `${lbl} · ${m.service_region}` : lbl,
         tone: "warn",
+        badge: crossBadge,
+        badgeTone: crossBadge ? "warn" : undefined,
+        hint: crossHint,
+        sub: crossHint || readableReason(m),
       };
     }
     if (m.status === "success") {
       return {
         text: m.service_region ? `${t("解锁")} · ${m.service_region}` : t("解锁"),
         tone: "ok",
+        badge: crossBadge,
+        badgeTone: crossBadge ? "warn" : undefined,
+        hint: crossHint,
+        sub: crossHint,
       };
     }
     return { text: m.text || statusLabel(m.status), tone: statusTone(m.status) };
@@ -183,12 +318,24 @@ export function formatMetricCell(m?: Measurement | null): {
     if (m.unit === "Mbps") {
       const v = m.value;
       const tone: Tone = v >= 50 ? "ok" : v >= 10 ? "info" : "warn";
-      return { text: `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} Mbps`, tone };
+      const threadBadge = m.threads && m.threads > 1 ? `${m.threads}T` : undefined;
+      return {
+        text: `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} Mbps`,
+        tone,
+        badge: threadBadge,
+        badgeTone: threadBadge ? "neutral" : undefined,
+      };
     }
     if (m.unit === "B/s") {
       const mbps = (m.value * 8) / 1_000_000;
       const tone: Tone = mbps >= 50 ? "ok" : mbps >= 10 ? "info" : "warn";
-      return { text: `${mbps >= 100 ? mbps.toFixed(0) : mbps.toFixed(1)} Mbps`, tone };
+      const threadBadge = m.threads && m.threads > 1 ? `${m.threads}T` : undefined;
+      return {
+        text: `${mbps >= 100 ? mbps.toFixed(0) : mbps.toFixed(1)} Mbps`,
+        tone,
+        badge: threadBadge,
+        badgeTone: threadBadge ? "neutral" : undefined,
+      };
     }
     if (m.unit === "%") {
       const tone: Tone = m.value <= 0 ? "ok" : m.value <= 20 ? "warn" : "bad";

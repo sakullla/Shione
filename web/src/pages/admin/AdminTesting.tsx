@@ -132,7 +132,20 @@ export function AdminTesting({
     settings.speed?.default_upload_seconds || 0
   );
   const [maxUl, setMaxUl] = useState(settings.speed?.max_upload_seconds || 0);
+  const [defDlThreads, setDefDlThreads] = useState(
+    settings.speed?.default_download_threads || 0
+  );
+  const [maxDlThreads, setMaxDlThreads] = useState(
+    settings.speed?.max_download_threads || 0
+  );
+  const [defUlThreads, setDefUlThreads] = useState(
+    settings.speed?.default_upload_threads || 0
+  );
+  const [maxUlThreads, setMaxUlThreads] = useState(
+    settings.speed?.max_upload_threads || 0
+  );
   const [savingLimits, setSavingLimits] = useState(false);
+  const [targetPresetsOpen, setTargetPresetsOpen] = useState(false);
 
   // Target edit modal (instant-save)
   const [targetModalOpen, setTargetModalOpen] = useState(false);
@@ -197,6 +210,10 @@ export function AdminTesting({
     setMaxDl(settings.speed?.max_download_seconds || 0);
     setDefUl(settings.speed?.default_upload_seconds || 0);
     setMaxUl(settings.speed?.max_upload_seconds || 0);
+    setDefDlThreads(settings.speed?.default_download_threads || 0);
+    setMaxDlThreads(settings.speed?.max_download_threads || 0);
+    setDefUlThreads(settings.speed?.default_upload_threads || 0);
+    setMaxUlThreads(settings.speed?.max_upload_threads || 0);
   }, [settings]);
 
   const loadScripts = useCallback(async () => {
@@ -238,6 +255,10 @@ export function AdminTesting({
           max_download_seconds: Math.max(0, Number(maxDl) || 0),
           default_upload_seconds: Math.max(0, Number(defUl) || 0),
           max_upload_seconds: Math.max(0, Number(maxUl) || 0),
+          default_download_threads: Math.max(0, Number(defDlThreads) || 0),
+          max_download_threads: Math.max(0, Number(maxDlThreads) || 0),
+          default_upload_threads: Math.max(0, Number(defUlThreads) || 0),
+          max_upload_threads: Math.max(0, Number(maxUlThreads) || 0),
         }),
       ]);
       toast(t("全局测速与任务上限已保存。"), "ok");
@@ -576,64 +597,145 @@ export function AdminTesting({
                 {t("全局测速与任务上限")}
               </span>
             }
-            subtitle={t("设为 0 表示使用引擎默认时长（15 秒）或不设上限。")}
+            subtitle={t(
+              "时长设为 0 表示引擎默认（15 秒）或不设上限；线程设为 0 表示默认 1 线程或不设上限（硬上限 32）。"
+            )}
           >
-            <form
-              onSubmit={saveSpeedAndTask}
-              className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5"
-            >
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("单次最多选执行节点数")}</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={20}
-                  value={maxBackends}
-                  onChange={(e) => setMaxBackends(Number(e.target.value))}
-                  className="field-input tabular-nums"
-                />
-              </label>
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("默认下载时长（秒）")}</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={defDl}
-                  onChange={(e) => setDefDl(Number(e.target.value))}
-                  className="field-input tabular-nums"
-                />
-              </label>
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("最大下载时长（秒）")}</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={maxDl}
-                  onChange={(e) => setMaxDl(Number(e.target.value))}
-                  className="field-input tabular-nums"
-                />
-              </label>
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("默认上传时长（秒）")}</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={defUl}
-                  onChange={(e) => setDefUl(Number(e.target.value))}
-                  className="field-input tabular-nums"
-                />
-              </label>
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("最大上传时长（秒）")}</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={maxUl}
-                  onChange={(e) => setMaxUl(Number(e.target.value))}
-                  className="field-input tabular-nums"
-                />
-              </label>
-              <div className="sm:col-span-2 lg:col-span-5">
+            <form onSubmit={saveSpeedAndTask} className="space-y-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("单次最多选执行节点数")}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={maxBackends}
+                    onChange={(e) => setMaxBackends(Number(e.target.value))}
+                    className="field-input tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("默认下载时长（秒）")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={defDl}
+                    onChange={(e) => setDefDl(Number(e.target.value))}
+                    className="field-input tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("最大下载时长（秒）")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={maxDl}
+                    onChange={(e) => setMaxDl(Number(e.target.value))}
+                    className="field-input tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("默认上传时长（秒）")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={defUl}
+                    onChange={(e) => setDefUl(Number(e.target.value))}
+                    className="field-input tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("最大上传时长（秒）")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={maxUl}
+                    onChange={(e) => setMaxUl(Number(e.target.value))}
+                    className="field-input tabular-nums"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 border-t border-[var(--line)] pt-3.5 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("默认下载线程数")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={32}
+                    value={defDlThreads}
+                    onChange={(e) => setDefDlThreads(Number(e.target.value))}
+                    className="field-input tabular-nums"
+                  />
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {[1, 4, 8].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() => setDefDlThreads(n)}
+                        className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
+                          defDlThreads === n
+                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                            : "border-[var(--line)] text-[var(--muted)]"
+                        }`}
+                      >
+                        {n}T
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("最大下载线程数 (0=不限)")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={32}
+                    value={maxDlThreads}
+                    onChange={(e) => setMaxDlThreads(Number(e.target.value))}
+                    className="field-input tabular-nums"
+                  />
+                </label>
+                <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("默认上传线程数")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={32}
+                    value={defUlThreads}
+                    onChange={(e) => setDefUlThreads(Number(e.target.value))}
+                    className="field-input tabular-nums"
+                  />
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {[1, 4, 8].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() => setDefUlThreads(n)}
+                        className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
+                          defUlThreads === n
+                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                            : "border-[var(--line)] text-[var(--muted)]"
+                        }`}
+                      >
+                        {n}T
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("最大上传线程数 (0=不限)")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={32}
+                    value={maxUlThreads}
+                    onChange={(e) => setMaxUlThreads(Number(e.target.value))}
+                    className="field-input tabular-nums"
+                  />
+                </label>
+              </div>
+
+              <div>
                 <button
                   type="submit"
                   disabled={savingLimits}
@@ -651,16 +753,16 @@ export function AdminTesting({
             subtitle={t("保存即热生效，所有本机与沿用全局目标的在线反向节点将自动同步。")}
             actions={
               <>
-                {(settings.target_presets || []).map((preset) => (
+                {(settings.target_presets || []).length > 0 && (
                   <button
-                    key={preset.id}
                     type="button"
-                    onClick={() => applyTargetPreset(preset.id)}
-                    className="btn-secondary rounded-xl px-2.5 py-1.5 text-xs font-medium"
+                    onClick={() => setTargetPresetsOpen((v) => !v)}
+                    className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
                   >
-                    + {preset.name}
+                    <Sparkles className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
+                    {targetPresetsOpen ? t("收起目标预设") : t("预览并启用目标预设")}
                   </button>
-                ))}
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -682,6 +784,47 @@ export function AdminTesting({
               </>
             }
           >
+            {targetPresetsOpen && (settings.target_presets || []).length > 0 && (
+              <div className="mb-4 grid grid-cols-1 gap-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-3.5 sm:grid-cols-2">
+                {(settings.target_presets || []).map((preset) => (
+                  <div
+                    key={preset.id}
+                    className="flex flex-col justify-between rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3 text-xs"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[var(--ink)]">
+                          {preset.name}
+                        </span>
+                        <Badge tone="neutral">
+                          {t("{0} 条目标", preset.targets.length)}
+                        </Badge>
+                      </div>
+                      <p className="mt-1 text-[11px] leading-relaxed text-[var(--muted)]">
+                        {preset.description}
+                      </p>
+                      <ul className="mt-2 max-h-28 space-y-1 overflow-y-auto rounded-lg bg-[var(--surface-2)]/60 p-2 font-mono text-[10px] text-[var(--ink-2)]">
+                        {preset.targets.map((tg, i) => (
+                          <li key={i} className="truncate" title={tg.url}>
+                            <span className="text-[var(--muted)]">
+                              [{tg.service || tg.purpose}]
+                            </span>{" "}
+                            {tg.url}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => applyTargetPreset(preset.id)}
+                      className="btn-secondary mt-2.5 w-full rounded-lg py-1.5 text-xs font-medium"
+                    >
+                      + {t("启用此预设目标")}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             {groupedTargets.length === 0 ? (
               <EmptyState
                 icon={<Target className="h-5 w-5" />}
@@ -1086,9 +1229,25 @@ export function AdminTesting({
               onChange={(e) =>
                 setTargetForm((p) => ({ ...p, url: e.target.value }))
               }
-              placeholder="https://www.gstatic.com/generate_204"
+              placeholder={
+                targetForm.purpose === "udp_echo"
+                  ? "stun://stun.miwifi.com:3478"
+                  : targetForm.purpose === "ip_risk"
+                    ? "https://api.ipapi.is/"
+                    : "https://www.gstatic.com/generate_204"
+              }
               className="field-input font-mono text-xs"
             />
+            {targetForm.purpose === "udp_echo" && (
+              <span className="block text-[11px] font-normal text-[var(--muted)]">
+                {t("支持标准 STUN 地址（stun://host:3478，可添加多条辅助判定 NAT）或自定义 UDP 回显地址。")}
+              </span>
+            )}
+            {targetForm.purpose === "ip_risk" && (
+              <span className="block text-[11px] font-normal text-[var(--muted)]">
+                {t("支持结构化 JSON IP 质量接口（风险分/住宅/机房/代理标记）及纯 0–100 风险分接口。")}
+              </span>
+            )}
           </label>
           {targetForm.purpose === "service" && (
             <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
@@ -1119,11 +1278,13 @@ export function AdminTesting({
           {targetTestRes && (
             <AlertBanner tone={targetTestRes.ok ? "ok" : "bad"}>
               {targetTestRes.ok
-                ? t(
-                    "连通正常：HTTP {0} · {1} ms",
-                    targetTestRes.status_code || 200,
-                    targetTestRes.latency_ms || 0
-                  )
+                ? targetTestRes.status_code
+                  ? t(
+                      "连通正常：HTTP {0} · {1} ms",
+                      targetTestRes.status_code,
+                      targetTestRes.latency_ms || 0
+                    )
+                  : t("连通正常：{0} ms", targetTestRes.latency_ms || 0)
                 : targetTestRes.error || t("目标不可达")}
             </AlertBanner>
           )}

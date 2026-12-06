@@ -71,6 +71,7 @@ import {
   statusTone,
   type Tone,
 } from "@/lib/format";
+import { allowedThreadPresets } from "@/lib/speedEffective";
 import { navigateTo } from "@/lib/router";
 import { getTelegramBridge, haptic, isMiniApp } from "@/lib/telegram";
 import {
@@ -90,7 +91,17 @@ import type {
   NodeFilter,
   TaskResult,
   TaskStatus,
+  TestItem,
 } from "@/types/api";
+
+const CATEGORY_LABELS: Record<string, string> = {
+  connectivity: "基础连通与延迟",
+  latency: "基础连通与延迟",
+  bandwidth: "带宽测速",
+  topology: "入口与出口拓扑",
+  service: "流媒体与 AI 解锁",
+  script: "扩展脚本",
+};
 
 const MAX_INPUT_BYTES = 16 * MiB;
 const DEFAULT_REPORT_PAGE_SIZE = 25;
@@ -429,8 +440,13 @@ export function InvitePage({
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Preset picker state
+  // Preset & custom item picker state
   const [selectedPresetKey, setSelectedPresetKey] = useState("");
+  const [selectedItems, setSelectedItems] = useState<string[]>([]);
+  const [customItemsOpen, setCustomItemsOpen] = useState(false);
+  const [itemSearch, setItemSearch] = useState("");
+  const [downloadThreads, setDownloadThreads] = useState<number>(0);
+  const [uploadThreads, setUploadThreads] = useState<number>(0);
 
   // Quick filter state
   const [filterOpen, setFilterOpen] = useState(false);
@@ -523,7 +539,32 @@ export function InvitePage({
           ) {
             return prev;
           }
-          return `${data.preset.kind}:${data.preset.id}`;
+          if (data.preset?.id) {
+            return `${data.preset.kind}:${data.preset.id}`;
+          }
+          return "";
+        });
+        setSelectedItems((prev) => {
+          if (prev.length > 0 && data.allow_pick && opts?.silent) {
+            return prev;
+          }
+          const rawInitial =
+            data.items && data.items.length > 0
+              ? data.items
+              : data.preset?.items && data.preset.items.length > 0
+                ? data.preset.items
+                : (data.offered_items || [])
+                    .filter((it) => it.enabled)
+                    .slice(0, 4)
+                    .map((it) => it.id);
+          if (data.offered_items && data.offered_items.length > 0) {
+            const enabledSet = new Set(
+              data.offered_items.filter((it) => it.enabled).map((it) => it.id)
+            );
+            const filtered = rawInitial.filter((id) => enabledSet.has(id));
+            if (filtered.length > 0) return Array.from(new Set(filtered));
+          }
+          return Array.from(new Set(rawInitial));
         });
       } catch (err) {
         if (err instanceof ApiError) {
@@ -567,6 +608,11 @@ export function InvitePage({
     setResultError("");
     setPngPage(1);
     setActiveBackendTab("");
+    setSelectedItems([]);
+    setCustomItemsOpen(false);
+    setItemSearch("");
+    setDownloadThreads(0);
+    setUploadThreads(0);
     if (!unauthenticated && cleanId) {
       loadInvite();
     } else {
@@ -796,6 +842,7 @@ export function InvitePage({
   const selectedPreset = useMemo<InvitePresetOption | null>(() => {
     if (!invite) return null;
     if (invite.allow_pick && invite.available_presets?.length) {
+      if (!selectedPresetKey) return null;
       const found = invite.available_presets.find(
         (p) => `${p.kind}:${p.id}` === selectedPresetKey
       );
@@ -803,6 +850,108 @@ export function InvitePage({
     }
     return invite.preset;
   }, [invite, selectedPresetKey]);
+
+  const offeredItems = useMemo<TestItem[]>(
+    () => invite?.offered_items || [],
+    [invite?.offered_items]
+  );
+
+  const offeredLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const it of offeredItems) {
+      map.set(it.id, it.label || it.id);
+    }
+    return map;
+  }, [offeredItems]);
+
+  const groupedOfferedItems = useMemo(() => {
+    const q = itemSearch.trim().toLowerCase();
+    const groups = new Map<string, TestItem[]>();
+    for (const item of offeredItems) {
+      if (
+        q &&
+        !item.label.toLowerCase().includes(q) &&
+        !item.id.toLowerCase().includes(q) &&
+        !(item.description || "").toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+      const cat = item.category || "connectivity";
+      if (!groups.has(cat)) groups.set(cat, []);
+      groups.get(cat)!.push(item);
+    }
+    return Array.from(groups.entries());
+  }, [offeredItems, itemSearch]);
+
+  const hasDownloadItem = useMemo(
+    () =>
+      selectedItems.some(
+        (id) => id === "bandwidth.download" || id.includes("download")
+      ),
+    [selectedItems]
+  );
+  const hasUploadItem = useMemo(
+    () =>
+      selectedItems.some(
+        (id) => id === "bandwidth.upload" || id.includes("upload")
+      ),
+    [selectedItems]
+  );
+  const customSelectionEmpty = Boolean(
+    invite?.allow_pick && offeredItems.length > 0 && selectedItems.length === 0
+  );
+
+  function selectInvitePreset(p: InvitePresetOption) {
+    haptic("light");
+    const key = `${p.kind}:${p.id}`;
+    setSelectedPresetKey(key);
+    const rawItems = p.items || [];
+    if (offeredItems.length > 0) {
+      const enabledSet = new Set(
+        offeredItems.filter((it) => it.enabled).map((it) => it.id)
+      );
+      const filtered = rawItems.filter((id) => enabledSet.has(id));
+      setSelectedItems(filtered.length > 0 ? filtered : rawItems);
+    } else {
+      setSelectedItems(rawItems);
+    }
+  }
+
+  function toggleInviteItem(item: TestItem) {
+    const checked = selectedItems.includes(item.id);
+    if (!item.enabled && !checked) {
+      haptic("warning");
+      toast(
+        item.reason ||
+          item.description ||
+          t("当前邀请所选执行节点不支持此检测项"),
+        "warn"
+      );
+      return;
+    }
+    haptic("light");
+    setSelectedPresetKey("");
+    setSelectedItems((prev) =>
+      prev.includes(item.id)
+        ? prev.filter((x) => x !== item.id)
+        : [...prev, item.id]
+    );
+  }
+
+  function selectAllCategory(list: TestItem[]) {
+    haptic("light");
+    const addIds = list.filter((it) => it.enabled).map((it) => it.id);
+    if (addIds.length === 0) return;
+    setSelectedPresetKey("");
+    setSelectedItems((prev) => Array.from(new Set([...prev, ...addIds])));
+  }
+
+  function clearCategory(list: TestItem[]) {
+    haptic("light");
+    const removeSet = new Set(list.map((it) => it.id));
+    setSelectedPresetKey("");
+    setSelectedItems((prev) => prev.filter((id) => !removeSet.has(id)));
+  }
 
   const activeFilterCount = useMemo(() => {
     let n = 0;
@@ -836,9 +985,24 @@ export function InvitePage({
         preset: selectedPreset
           ? `${selectedPreset.kind}:${selectedPreset.id}`
           : "",
+        items: invite?.allow_pick ? [...selectedItems].sort() : [],
+        dlT: invite?.allow_pick && hasDownloadItem ? downloadThreads : 0,
+        ulT: invite?.allow_pick && hasUploadItem ? uploadThreads : 0,
         filter: currentFilter || null,
       }),
-    [inputText, httpKind, fileName, selectedPreset, currentFilter]
+    [
+      inputText,
+      httpKind,
+      fileName,
+      selectedPreset,
+      invite?.allow_pick,
+      selectedItems,
+      hasDownloadItem,
+      downloadThreads,
+      hasUploadItem,
+      uploadThreads,
+      currentFilter,
+    ]
   );
 
   const previewStale = Boolean(preview && previewConfigKey !== currentConfigKey);
@@ -860,6 +1024,10 @@ export function InvitePage({
         setPreviewError(t("输入内容超过 16 MiB 上限，请精简后再试。"));
         return null;
       }
+      if (invite.allow_pick && offeredItems.length > 0 && selectedItems.length === 0) {
+        setPreviewError(t("请至少选择 1 个检测项。"));
+        return null;
+      }
 
       const seq = ++previewSeqRef.current;
       setPreviewing(true);
@@ -878,22 +1046,38 @@ export function InvitePage({
         preset: selectedPreset
           ? `${selectedPreset.kind}:${selectedPreset.id}`
           : "",
+        items: invite.allow_pick ? [...selectedItems].sort() : [],
+        dlT: invite.allow_pick && hasDownloadItem ? downloadThreads : 0,
+        ulT: invite.allow_pick && hasUploadItem ? uploadThreads : 0,
         filter: currentFilter || null,
       });
 
       try {
+        const body: Record<string, unknown> = {
+          input: {
+            kind,
+            value: raw,
+            file_name: fname || undefined,
+          },
+          filter: currentFilter,
+        };
+        if (invite.allow_pick) {
+          if (selectedPresetKey && selectedPreset) {
+            body.preset_kind = selectedPreset.kind;
+            body.preset_id = selectedPreset.id;
+          } else if (selectedItems.length > 0) {
+            body.items = selectedItems;
+          }
+          if (hasDownloadItem && downloadThreads > 0) {
+            body.download_threads = downloadThreads;
+          }
+          if (hasUploadItem && uploadThreads > 0) {
+            body.upload_threads = uploadThreads;
+          }
+        }
         const res = await apiPost<InvitePreviewResponse>(
           `/v1/telegram/invites/${encodeURIComponent(cleanId)}/preview`,
-          {
-            input: {
-              kind,
-              value: raw,
-              file_name: fname || undefined,
-            },
-            filter: currentFilter,
-            preset_kind: invite.allow_pick ? selectedPreset?.kind : undefined,
-            preset_id: invite.allow_pick ? selectedPreset?.id : undefined,
-          }
+          body
         );
         if (seq !== previewSeqRef.current) return null;
         setPreview(res);
@@ -937,7 +1121,22 @@ export function InvitePage({
         }
       }
     },
-    [invite, cleanId, inputText, fileName, httpKind, selectedPreset, currentFilter]
+    [
+      invite,
+      cleanId,
+      inputText,
+      fileName,
+      httpKind,
+      selectedPreset,
+      selectedPresetKey,
+      selectedItems,
+      offeredItems.length,
+      hasDownloadItem,
+      downloadThreads,
+      hasUploadItem,
+      uploadThreads,
+      currentFilter,
+    ]
   );
 
   // Auto-debounced preview for pasted non-URL configs & filter/preset changes
@@ -2364,10 +2563,23 @@ export function InvitePage({
                                   return (
                                     <td
                                       key={itemId}
-                                      title={reason || undefined}
+                                      title={cell.sub || reason || undefined}
                                       className={`whitespace-nowrap px-2.5 py-2.5 font-medium tabular-nums ${toneColor[cell.tone]}`}
                                     >
-                                      {cell.text}
+                                      <span className="inline-flex items-center gap-1">
+                                        <span>{cell.text}</span>
+                                        {cell.badge && (
+                                          <span
+                                            className={`rounded px-1 py-0.5 font-mono text-[10px] font-semibold ${
+                                              cell.badgeTone === "warn"
+                                                ? "bg-[var(--warn-soft)] text-[var(--warn)]"
+                                                : "bg-[var(--surface-2)] text-[var(--muted)]"
+                                            }`}
+                                          >
+                                            {cell.badge}
+                                          </span>
+                                        )}
+                                      </span>
                                     </td>
                                   );
                                 })}
@@ -2419,6 +2631,7 @@ export function InvitePage({
     previewing ||
     !inputText.trim() ||
     inputTooLarge ||
+    customSelectionEmpty ||
     (Boolean(preview) && !previewStale && preview!.filtered <= 0);
 
   const primaryLabel = submitting
@@ -2473,99 +2686,342 @@ export function InvitePage({
       <div className="space-y-4">
         {contextHero}
 
-        {/* Preset Picker (optional when allow_pick=true, locked badge otherwise) */}
-        {invite.allow_pick &&
-        invite.available_presets &&
-        invite.available_presets.length > 0 ? (
+        {/* Preset Picker + Categorized Custom Item Selection (allow_pick=true) vs Locked Item Badges */}
+        {invite.allow_pick ? (
           <Card
-            title={t("选择测试方案")}
-            subtitle={t("发起人已开放方案自选，可任选其一进行检测。")}
-            actions={<Badge tone="brand">{t("允许自选")}</Badge>}
+            title={t("选择测试方案与检测项")}
+            subtitle={t(
+              "发起人已开放自选，可一键套用快捷方案，或在下方自由勾选单项检测项与测速线程。"
+            )}
+            actions={
+              <div className="flex flex-wrap items-center gap-1.5">
+                {selectedItems.length > 0 && (
+                  <Badge tone="neutral">
+                    {t("已选 {0} 项", selectedItems.length)}
+                  </Badge>
+                )}
+                <Badge tone="brand">
+                  {selectedPresetKey ? t("允许自选") : t("自定义检测项")}
+                </Badge>
+              </div>
+            }
           >
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              {invite.available_presets.map((p) => {
-                const key = `${p.kind}:${p.id}`;
-                const active =
-                  selectedPreset &&
-                  `${selectedPreset.kind}:${selectedPreset.id}` === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => {
-                      haptic("light");
-                      setSelectedPresetKey(key);
-                    }}
-                    className={`flex items-start gap-3 rounded-xl border p-3 text-left transition-all ${
-                      active
-                        ? "border-[var(--brand)] bg-[var(--brand-soft)] shadow-xs"
-                        : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)]/40"
-                    }`}
-                  >
-                    <div
-                      className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+            {invite.available_presets && invite.available_presets.length > 0 && (
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {invite.available_presets.map((p) => {
+                  const key = `${p.kind}:${p.id}`;
+                  const active = Boolean(selectedPresetKey) && selectedPresetKey === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => selectInvitePreset(p)}
+                      className={`flex items-start gap-3 rounded-xl border p-3 text-left transition-all ${
                         active
-                          ? "bg-[var(--brand)] text-[var(--brand-on)]"
-                          : "bg-[var(--surface-2)] text-[var(--muted)]"
+                          ? "border-[var(--brand)] bg-[var(--brand-soft)] shadow-xs"
+                          : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)]/40"
                       }`}
                     >
-                      {presetIcon(p)}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-xs font-semibold text-[var(--ink)]">
-                          {p.name}
-                        </span>
-                        {active && (
-                          <Check className="h-3.5 w-3.5 shrink-0 text-[var(--brand-ink)]" />
-                        )}
+                      <div
+                        className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                          active
+                            ? "bg-[var(--brand)] text-[var(--brand-on)]"
+                            : "bg-[var(--surface-2)] text-[var(--muted)]"
+                        }`}
+                      >
+                        {presetIcon(p)}
                       </div>
-                      {p.description ? (
-                        <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-[var(--muted)]">
-                          {p.description}
-                        </p>
-                      ) : (
-                        <div className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--muted)]">
-                          {p.kind === "rule" && (
-                            <Badge tone="neutral">{t("空间规则")}</Badge>
-                          )}
-                          {p.items && p.items.length > 0 && (
-                            <span>{t("{0} 项检测", p.items.length)}</span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-xs font-semibold text-[var(--ink)]">
+                            {p.name}
+                          </span>
+                          {active && (
+                            <Check className="h-3.5 w-3.5 shrink-0 text-[var(--brand-ink)]" />
                           )}
                         </div>
-                      )}
+                        {p.description ? (
+                          <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-[var(--muted)]">
+                            {p.description}
+                          </p>
+                        ) : (
+                          <div className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--muted)]">
+                            {p.kind === "rule" && (
+                              <Badge tone="neutral">{t("空间规则")}</Badge>
+                            )}
+                            {p.items && p.items.length > 0 && (
+                              <span>{t("{0} 项检测", p.items.length)}</span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Categorized Custom Item Picker */}
+            {offeredItems.length > 0 && (
+              <div className="mt-3.5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35">
+                <button
+                  type="button"
+                  aria-expanded={customItemsOpen}
+                  onClick={() => setCustomItemsOpen((v) => !v)}
+                  className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-2)]/60"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Sparkles className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
+                    <span>{t("自定义检测项")}</span>
+                    <Badge tone={selectedItems.length > 0 ? "info" : "warn"}>
+                      {t("已选 {0} / {1}", selectedItems.length, offeredItems.filter((it) => it.enabled).length)}
+                    </Badge>
+                  </span>
+                  {customItemsOpen ? (
+                    <ChevronUp className="h-4 w-4 text-[var(--muted)]" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4 text-[var(--muted)]" />
+                  )}
+                </button>
+
+                {customItemsOpen && (
+                  <div className="space-y-3.5 border-t border-[var(--line)] p-3.5">
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted)]" />
+                      <input
+                        type="text"
+                        value={itemSearch}
+                        onChange={(e) => setItemSearch(e.target.value)}
+                        placeholder={t("搜索检测项名称或 ID…")}
+                        className="field-input py-1.5 pl-8 text-xs"
+                      />
                     </div>
-                  </button>
-                );
-              })}
-            </div>
+
+                    <div className="space-y-3">
+                      {groupedOfferedItems.map(([cat, list]) => {
+                        const enabledCount = list.filter((it) => it.enabled).length;
+                        const pickedCount = list.filter((it) =>
+                          selectedItems.includes(it.id)
+                        ).length;
+                        return (
+                          <div key={cat} className="space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[11px] font-semibold text-[var(--muted)]">
+                                {t(CATEGORY_LABELS[cat] || cat)}{" "}
+                                <span className="tabular-nums font-normal">
+                                  ({pickedCount}/{enabledCount})
+                                </span>
+                              </span>
+                              <div className="flex items-center gap-2 text-[11px]">
+                                {enabledCount > 0 && pickedCount < enabledCount && (
+                                  <button
+                                    type="button"
+                                    onClick={() => selectAllCategory(list)}
+                                    className="font-medium text-[var(--brand-ink)] hover:underline"
+                                  >
+                                    {t("全选")}
+                                  </button>
+                                )}
+                                {pickedCount > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => clearCategory(list)}
+                                    className="font-medium text-[var(--muted)] hover:text-[var(--bad)]"
+                                  >
+                                    {t("清空")}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {list.map((item) => {
+                                const checked = selectedItems.includes(item.id);
+                                const disabledReason =
+                                  !item.enabled
+                                    ? item.reason || item.description || t("当前邀请所选执行节点不支持此检测项")
+                                    : item.description || "";
+                                return (
+                                  <button
+                                    key={item.id}
+                                    type="button"
+                                    aria-pressed={checked}
+                                    aria-disabled={!item.enabled && !checked ? true : undefined}
+                                    onClick={() => toggleInviteItem(item)}
+                                    title={disabledReason}
+                                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                                      checked && !item.enabled
+                                        ? "border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)]"
+                                        : checked
+                                          ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                                          : item.enabled
+                                            ? "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)]"
+                                            : "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)] opacity-55"
+                                    }`}
+                                  >
+                                    {checked && !item.enabled ? (
+                                      <AlertTriangle className="h-3 w-3" />
+                                    ) : (
+                                      checked && <Check className="h-3 w-3" />
+                                    )}
+                                    <span>{item.label || item.id}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {selectedItems.length === 0 && (
+                      <AlertBanner tone="warn" title={t("请至少选择 1 个检测项")} />
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Thread quick-picks when download or upload bandwidth item is selected */}
+            {(hasDownloadItem || hasUploadItem) && (
+              <div className="mt-3.5 rounded-xl border border-[var(--brand-line)] bg-[var(--brand-soft)]/35 p-3 space-y-2.5 text-xs">
+                <div className="flex items-center gap-1.5 font-semibold text-[var(--brand-ink)]">
+                  <Gauge className="h-3.5 w-3.5" />
+                  <span>{t("带宽测速线程设置")}</span>
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {hasDownloadItem && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] text-[var(--ink-2)]">
+                        <span>{t("下载线程数")}</span>
+                        {invite.speed?.max_download_threads ? (
+                          <span className="text-[var(--muted)] tabular-nums">
+                            {t("上限 {0} 线程", invite.speed.max_download_threads)}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setDownloadThreads(0)}
+                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium tabular-nums ${
+                            downloadThreads === 0
+                              ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
+                              : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)]"
+                          }`}
+                        >
+                          {t("默认 ({0}T)", invite.speed?.default_download_threads || 1)}
+                        </button>
+                        {allowedThreadPresets(invite.speed?.max_download_threads).map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() => setDownloadThreads(n)}
+                            className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium tabular-nums ${
+                              downloadThreads === n
+                                ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
+                                : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)]"
+                            }`}
+                          >
+                            {n}T
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {hasUploadItem && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] text-[var(--ink-2)]">
+                        <span>{t("上传线程数")}</span>
+                        {invite.speed?.max_upload_threads ? (
+                          <span className="text-[var(--muted)] tabular-nums">
+                            {t("上限 {0} 线程", invite.speed.max_upload_threads)}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setUploadThreads(0)}
+                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium tabular-nums ${
+                            uploadThreads === 0
+                              ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
+                              : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)]"
+                          }`}
+                        >
+                          {t("默认 ({0}T)", invite.speed?.default_upload_threads || 1)}
+                        </button>
+                        {allowedThreadPresets(invite.speed?.max_upload_threads).map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() => setUploadThreads(n)}
+                            className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium tabular-nums ${
+                              uploadThreads === n
+                                ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
+                                : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)]"
+                            }`}
+                          >
+                            {n}T
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </Card>
         ) : (
-          <div className="card-surface flex flex-wrap items-center justify-between gap-2.5 rounded-2xl px-4 py-3.5 sm:px-5">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--brand-soft)] text-[var(--brand-ink)]">
-                {presetIcon(invite.preset)}
-              </div>
-              <div className="min-w-0">
-                <div className="text-[11px] text-[var(--muted)]">
-                  {t("测试方案")}
+          <div className="card-surface space-y-3 rounded-2xl px-4 py-3.5 sm:px-5">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--brand-soft)] text-[var(--brand-ink)]">
+                  {presetIcon(invite.preset)}
                 </div>
-                <div className="truncate text-sm font-semibold text-[var(--ink)]">
-                  {invite.preset?.name || t("默认方案")}
+                <div className="min-w-0">
+                  <div className="text-[11px] text-[var(--muted)]">
+                    {t("测试方案")}
+                  </div>
+                  <div className="truncate text-sm font-semibold text-[var(--ink)]">
+                    {invite.preset?.name || t("默认方案")}
+                  </div>
                 </div>
               </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {invite.preset?.items && invite.preset.items.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {((invite.items && invite.items.length > 0) ||
+                  (invite.preset?.items && invite.preset.items.length > 0)) && (
+                  <Badge tone="neutral">
+                    {t(
+                      "{0} 项检测",
+                      (invite.items && invite.items.length > 0
+                        ? invite.items
+                        : invite.preset?.items || []
+                      ).length
+                    )}
+                  </Badge>
+                )}
                 <Badge tone="neutral">
-                  {t("{0} 项检测", invite.preset.items.length)}
+                  <Lock className="h-3 w-3" />
+                  {t("发起人已锁定检测项")}
                 </Badge>
-              )}
-              <Badge tone="neutral">
-                <Lock className="h-3 w-3" />
-                {t("发起人锁定")}
-              </Badge>
+              </div>
             </div>
+            {(() => {
+              const lockedItems =
+                invite.items && invite.items.length > 0
+                  ? invite.items
+                  : invite.preset?.items || [];
+              if (lockedItems.length === 0) return null;
+              return (
+                <div className="flex flex-wrap gap-1.5 border-t border-[var(--line)] pt-2.5">
+                  {lockedItems.map((id) => (
+                    <Badge key={id} tone="neutral">
+                      {offeredLabelMap.get(id) || id}
+                    </Badge>
+                  ))}
+                </div>
+              );
+            })()}
           </div>
         )}
 

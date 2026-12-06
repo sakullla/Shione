@@ -1,0 +1,90 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import {
+  buildMultiBackendComparison,
+  type CompareResultLike,
+} from "./multiBackendCompare.ts";
+
+const sampleResult: CompareResultLike = {
+  backends: ["hk", "jp", "us"],
+  node_order: ["n1", "n2"],
+  node_names: { n1: "Tokyo-01", n2: "US-02" },
+  node_protocols: { n1: "vless", n2: "ss" },
+  selected_items: [
+    "latency.tcp",
+    "bandwidth.download",
+    "bandwidth.upload",
+    "service.netflix",
+    "service.chatgpt",
+  ],
+  backend_states: {
+    hk: { state: "completed" },
+    jp: { state: "completed" },
+    us: { state: "offline", reason: "backend offline" },
+  },
+  measurements: [
+    // n1 on hk: 45ms, 150 Mbps down (4T), 60 Mbps up, 1 unlock
+    { node_id: "n1", backend_id: "hk", item_id: "latency.tcp", kind: "latency", unit: "ms", status: "success", has_value: true, value: 45 },
+    { node_id: "n1", backend_id: "hk", item_id: "bandwidth.download", kind: "download", unit: "Mbps", status: "success", has_value: true, value: 150, threads: 4 },
+    { node_id: "n1", backend_id: "hk", item_id: "bandwidth.upload", kind: "upload", unit: "Mbps", status: "success", has_value: true, value: 60 },
+    { node_id: "n1", backend_id: "hk", item_id: "service.netflix", kind: "service", unit: "text", status: "success", has_value: false, value: 0 },
+    { node_id: "n1", backend_id: "hk", item_id: "service.chatgpt", kind: "service", unit: "text", status: "restricted", has_value: false, value: 0 },
+
+    // n1 on jp: 20ms (best latency), 120 Mbps down, 90 Mbps up (best upload), 2 unlocks (best unlocks)
+    { node_id: "n1", backend_id: "jp", item_id: "latency.tcp", kind: "latency", unit: "ms", status: "success", has_value: true, value: 20 },
+    { node_id: "n1", backend_id: "jp", item_id: "bandwidth.download", kind: "download", unit: "Mbps", status: "success", has_value: true, value: 120, threads: 2 },
+    { node_id: "n1", backend_id: "jp", item_id: "bandwidth.upload", kind: "upload", unit: "Mbps", status: "success", has_value: true, value: 90 },
+    { node_id: "n1", backend_id: "jp", item_id: "service.netflix", kind: "service", unit: "text", status: "success", has_value: false, value: 0 },
+    { node_id: "n1", backend_id: "jp", item_id: "service.chatgpt", kind: "service", unit: "text", status: "partial", has_value: false, value: 0 },
+
+    // n2: failed on hk, ok on jp
+    { node_id: "n2", backend_id: "hk", item_id: "latency.tcp", kind: "latency", unit: "ms", status: "failed", has_value: false, value: 0 },
+    { node_id: "n2", backend_id: "jp", item_id: "latency.tcp", kind: "latency", unit: "ms", status: "success", has_value: true, value: 110 },
+  ],
+};
+
+describe("buildMultiBackendComparison", () => {
+  it("highlights lowest latency, highest download/upload, and most unlocks per node", () => {
+    const lat = buildMultiBackendComparison(sampleResult, ["n1", "n2"], "latency");
+    assert.deepEqual(lat[0].bestBackends, ["jp"]);
+    assert.equal(lat[0].cells.jp.isBest, true);
+    assert.equal(lat[0].cells.hk.isBest, false);
+    assert.equal(lat[0].cells.us.status, "offline");
+    assert.deepEqual(lat[1].bestBackends, ["jp"]);
+    assert.equal(lat[1].cells.hk.status, "failed");
+
+    const dl = buildMultiBackendComparison(sampleResult, ["n1"], "download");
+    assert.deepEqual(dl[0].bestBackends, ["hk"]);
+    assert.equal(dl[0].cells.hk.downloadThreads, 4);
+
+    const ul = buildMultiBackendComparison(sampleResult, ["n1"], "upload");
+    assert.deepEqual(ul[0].bestBackends, ["jp"]);
+
+    const ulk = buildMultiBackendComparison(sampleResult, ["n1"], "unlocks");
+    assert.deepEqual(ulk[0].bestBackends, ["jp"]);
+    assert.equal(ulk[0].cells.jp.unlockCount, 2);
+    assert.equal(ulk[0].cells.hk.unlockCount, 1);
+  });
+
+  it("picks best overview backend while ignoring offline/failed backends", () => {
+    const ov = buildMultiBackendComparison(sampleResult, ["n1", "n2"], "overview");
+    assert.deepEqual(ov[0].bestBackends, ["hk"]); // both ok, hk has higher download
+    assert.deepEqual(ov[1].bestBackends, ["jp"]); // hk failed, us offline
+  });
+
+  it("marks backends with partial or missing measurements as pending while task is active", () => {
+    const activeRes: CompareResultLike = {
+      backends: ["hk", "jp"],
+      node_order: ["n1"],
+      selected_items: ["latency.tcp", "bandwidth.download"],
+      backend_states: { hk: { state: "running" }, jp: { state: "pending" } },
+      measurements: [
+        { node_id: "n1", backend_id: "hk", item_id: "latency.tcp", kind: "latency", unit: "ms", status: "success", has_value: true, value: 30 },
+      ],
+    };
+    const rows = buildMultiBackendComparison(activeRes, ["n1"], "latency", true);
+    assert.equal(rows[0].cells.hk.status, "pending");
+    assert.equal(rows[0].cells.jp.status, "pending");
+    assert.deepEqual(rows[0].bestBackends, ["hk"]);
+  });
+});

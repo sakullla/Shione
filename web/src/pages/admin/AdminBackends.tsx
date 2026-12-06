@@ -241,6 +241,14 @@ export function AdminBackends({
   const [stdConcurrency, setStdConcurrency] = useState(4);
   const [stdHidden, setStdHidden] = useState(false);
   const [stdTargetsJson, setStdTargetsJson] = useState("");
+  const [stdDefDlSec, setStdDefDlSec] = useState(0);
+  const [stdMaxDlSec, setStdMaxDlSec] = useState(0);
+  const [stdDefUlSec, setStdDefUlSec] = useState(0);
+  const [stdMaxUlSec, setStdMaxUlSec] = useState(0);
+  const [stdDefDlThreads, setStdDefDlThreads] = useState(0);
+  const [stdMaxDlThreads, setStdMaxDlThreads] = useState(0);
+  const [stdDefUlThreads, setStdDefUlThreads] = useState(0);
+  const [stdMaxUlThreads, setStdMaxUlThreads] = useState(0);
   const [stdSaving, setStdSaving] = useState(false);
 
   const loadEnrollments = useCallback(async () => {
@@ -540,6 +548,14 @@ export function AdminBackends({
     setStdTargetsJson(
       (b.targets || []).length > 0 ? JSON.stringify(b.targets, null, 2) : ""
     );
+    setStdDefDlSec(b.default_download_seconds || 0);
+    setStdMaxDlSec(b.max_download_seconds || 0);
+    setStdDefUlSec(b.default_upload_seconds || 0);
+    setStdMaxUlSec(b.max_upload_seconds || 0);
+    setStdDefDlThreads(b.default_download_threads || 0);
+    setStdMaxDlThreads(b.max_download_threads || 0);
+    setStdDefUlThreads(b.default_upload_threads || 0);
+    setStdMaxUlThreads(b.max_upload_threads || 0);
     setStdEditOpen(true);
   }
 
@@ -599,6 +615,14 @@ export function AdminBackends({
         max_concurrent_nodes: Math.max(1, Number(stdConcurrency) || 1),
         hidden: stdHidden,
         targets: parsedTargets,
+        default_download_seconds: Math.max(0, Number(stdDefDlSec) || 0),
+        max_download_seconds: Math.max(0, Number(stdMaxDlSec) || 0),
+        default_upload_seconds: Math.max(0, Number(stdDefUlSec) || 0),
+        max_upload_seconds: Math.max(0, Number(stdMaxUlSec) || 0),
+        default_download_threads: Math.max(0, Number(stdDefDlThreads) || 0),
+        max_download_threads: Math.max(0, Number(stdMaxDlThreads) || 0),
+        default_upload_threads: Math.max(0, Number(stdDefUlThreads) || 0),
+        max_upload_threads: Math.max(0, Number(stdMaxUlThreads) || 0),
       });
       setStdEditOpen(false);
       setAddOpen(false);
@@ -656,6 +680,14 @@ export function AdminBackends({
                 setStdConcurrency(4);
                 setStdHidden(false);
                 setStdTargetsJson("");
+                setStdDefDlSec(0);
+                setStdMaxDlSec(0);
+                setStdDefUlSec(0);
+                setStdMaxUlSec(0);
+                setStdDefDlThreads(0);
+                setStdMaxDlThreads(0);
+                setStdDefUlThreads(0);
+                setStdMaxUlThreads(0);
                 setKoipyEditId(null);
                 setKoipyViewHint(null);
                 setKoipyForm(DEFAULT_KOIPY_SPEC);
@@ -736,6 +768,17 @@ export function AdminBackends({
                           {t("并发上限")} {b.max_concurrent_nodes || 1}
                         </span>
                       )}
+                      {b.kind !== "miaospeed" &&
+                        ((b.default_download_threads || 0) > 0 ||
+                          (b.max_download_threads || 0) > 0 ||
+                          (b.default_upload_threads || 0) > 0 ||
+                          (b.max_upload_threads || 0) > 0) && (
+                          <span className="tabular-nums">
+                            {t("线程覆盖")}{" "}
+                            {t("下")} {b.default_download_threads || "—"}/{b.max_download_threads || "∞"} ·{" "}
+                            {t("上")} {b.default_upload_threads || "—"}/{b.max_upload_threads || "∞"}
+                          </span>
+                        )}
                       {b.kind !== "miaospeed" && b.kind !== "remote" && (
                         <span>
                           {(b.targets || []).length} {t("个专属目标")}
@@ -1600,6 +1643,102 @@ export function AdminBackends({
                 </>
               )}
             </div>
+            <div className="space-y-2.5 border-t border-[var(--line)] pt-3">
+              <div>
+                <div className="text-xs font-semibold text-[var(--ink)]">
+                  {t("单节点测速时长与线程覆盖（0 = 沿用全局设置）")}
+                </div>
+                <p className="mt-0.5 text-[11px] text-[var(--muted)]">
+                  {t("留 0 则自动继承「检测能力 → 全局测速与任务上限」的设置。")}
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("默认下载时长(秒)")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={stdDefDlSec}
+                    onChange={(e) => setStdDefDlSec(Number(e.target.value))}
+                    className="field-input tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("最大下载时长(秒)")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={stdMaxDlSec}
+                    onChange={(e) => setStdMaxDlSec(Number(e.target.value))}
+                    className="field-input tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("默认上传时长(秒)")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={stdDefUlSec}
+                    onChange={(e) => setStdDefUlSec(Number(e.target.value))}
+                    className="field-input tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("最大上传时长(秒)")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={stdMaxUlSec}
+                    onChange={(e) => setStdMaxUlSec(Number(e.target.value))}
+                    className="field-input tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("默认下载线程")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={32}
+                    value={stdDefDlThreads}
+                    onChange={(e) => setStdDefDlThreads(Number(e.target.value))}
+                    className="field-input tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("最大下载线程")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={32}
+                    value={stdMaxDlThreads}
+                    onChange={(e) => setStdMaxDlThreads(Number(e.target.value))}
+                    className="field-input tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("默认上传线程")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={32}
+                    value={stdDefUlThreads}
+                    onChange={(e) => setStdDefUlThreads(Number(e.target.value))}
+                    className="field-input tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("最大上传线程")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={32}
+                    value={stdMaxUlThreads}
+                    onChange={(e) => setStdMaxUlThreads(Number(e.target.value))}
+                    className="field-input tabular-nums"
+                  />
+                </label>
+              </div>
+            </div>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
@@ -1705,6 +1844,113 @@ export function AdminBackends({
             onChange={setStdHidden}
             label={t("对普通成员隐藏此节点")}
           />
+
+          <div className="space-y-2.5 border-t border-[var(--line)] pt-3">
+            <div>
+              <div className="text-xs font-semibold text-[var(--ink)]">
+                {t("单节点测速时长与线程覆盖（0 = 沿用全局设置）")}
+              </div>
+              <p className="mt-0.5 text-[11px] text-[var(--muted)] tabular-nums">
+                {t(
+                  "当前全局参考：下载 {0}s/{1}T（上限 {2}s/{3}T）· 上传 {4}s/{5}T（上限 {6}s/{7}T）",
+                  settings.speed?.default_download_seconds || 15,
+                  settings.speed?.default_download_threads || 1,
+                  settings.speed?.max_download_seconds || "∞",
+                  settings.speed?.max_download_threads || "∞",
+                  settings.speed?.default_upload_seconds || 15,
+                  settings.speed?.default_upload_threads || 1,
+                  settings.speed?.max_upload_seconds || "∞",
+                  settings.speed?.max_upload_threads || "∞"
+                )}
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                <span>{t("默认下载时长(秒)")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={stdDefDlSec}
+                  onChange={(e) => setStdDefDlSec(Number(e.target.value))}
+                  className="field-input tabular-nums"
+                />
+              </label>
+              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                <span>{t("最大下载时长(秒)")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={stdMaxDlSec}
+                  onChange={(e) => setStdMaxDlSec(Number(e.target.value))}
+                  className="field-input tabular-nums"
+                />
+              </label>
+              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                <span>{t("默认上传时长(秒)")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={stdDefUlSec}
+                  onChange={(e) => setStdDefUlSec(Number(e.target.value))}
+                  className="field-input tabular-nums"
+                />
+              </label>
+              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                <span>{t("最大上传时长(秒)")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={stdMaxUlSec}
+                  onChange={(e) => setStdMaxUlSec(Number(e.target.value))}
+                  className="field-input tabular-nums"
+                />
+              </label>
+              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                <span>{t("默认下载线程")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={32}
+                  value={stdDefDlThreads}
+                  onChange={(e) => setStdDefDlThreads(Number(e.target.value))}
+                  className="field-input tabular-nums"
+                />
+              </label>
+              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                <span>{t("最大下载线程")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={32}
+                  value={stdMaxDlThreads}
+                  onChange={(e) => setStdMaxDlThreads(Number(e.target.value))}
+                  className="field-input tabular-nums"
+                />
+              </label>
+              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                <span>{t("默认上传线程")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={32}
+                  value={stdDefUlThreads}
+                  onChange={(e) => setStdDefUlThreads(Number(e.target.value))}
+                  className="field-input tabular-nums"
+                />
+              </label>
+              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                <span>{t("最大上传线程")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={32}
+                  value={stdMaxUlThreads}
+                  onChange={(e) => setStdMaxUlThreads(Number(e.target.value))}
+                  className="field-input tabular-nums"
+                />
+              </label>
+            </div>
+          </div>
 
           {stdKind !== "remote" && (
             <div className="space-y-2 border-t border-[var(--line)] pt-3">

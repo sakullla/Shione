@@ -404,6 +404,13 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 		"page_size",
 		"sponsor_changed",
 		"compose.yaml",
+		"/export-nodes",
+		"mihomo_yaml",
+		"share_links",
+		"download_threads",
+		"upload_threads",
+		"offered_items",
+		"speed-chart",
 	} {
 		if !strings.Contains(js, req) {
 			t.Errorf("compiled JS bundle missing expected feature/endpoint %q", req)
@@ -909,6 +916,21 @@ func TestWebHandlerDirectLaunchProbesAndReportCustomization(t *testing.T) {
 	}, me.CSRF)
 	if code != http.StatusOK || !bytes.Contains(body, []byte(`"qa-ms"`)) {
 		t.Fatalf("koipy yaml parse failed: %d %s", code, body)
+	}
+
+	// 9. Global speed thread limits round-trip through web handler.
+	code, _, body = do("PUT", "/v1/admin/settings/speed", map[string]any{
+		"default_download_seconds": 15,
+		"max_download_seconds":     30,
+		"default_upload_seconds":   10,
+		"max_upload_seconds":       20,
+		"default_download_threads": 4,
+		"max_download_threads":     8,
+		"default_upload_threads":   2,
+		"max_upload_threads":       4,
+	}, me.CSRF)
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"default_download_threads":4`)) || !bytes.Contains(body, []byte(`"max_download_threads":8`)) {
+		t.Fatalf("save speed thread limits failed: %d %s", code, body)
 	}
 }
 

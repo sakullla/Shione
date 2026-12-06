@@ -41,6 +41,11 @@ import {
 import { navigateTo } from "@/lib/router";
 import { backendNotice, itemAvailability } from "@/lib/itemAvailability";
 import {
+  allowedThreadPresets,
+  combineEffectiveSpeed,
+  ENGINE_MAX_THREADS,
+} from "@/lib/speedEffective";
+import {
   AlertBanner,
   Badge,
   Card,
@@ -171,6 +176,8 @@ export function WorkbenchPage({
   // Execution params (bandwidth values preserved even when hidden)
   const [downloadSec, setDownloadSec] = useState<string>("");
   const [uploadSec, setUploadSec] = useState<string>("");
+  const [downloadThreads, setDownloadThreads] = useState<string>("");
+  const [uploadThreads, setUploadThreads] = useState<string>("");
   const [perNodeDlMiB, setPerNodeDlMiB] = useState<string>("");
   const [perNodeUlMiB, setPerNodeUlMiB] = useState<string>("");
   const [concurrency, setConcurrency] = useState<string>("");
@@ -220,6 +227,12 @@ export function WorkbenchPage({
     );
     setUploadSec(
       rule.params?.upload_seconds ? String(rule.params.upload_seconds) : ""
+    );
+    setDownloadThreads(
+      rule.params?.download_threads ? String(rule.params.download_threads) : ""
+    );
+    setUploadThreads(
+      rule.params?.upload_threads ? String(rule.params.upload_threads) : ""
     );
     setConcurrency(
       rule.params?.concurrency ? String(rule.params.concurrency) : ""
@@ -359,6 +372,16 @@ export function WorkbenchPage({
     return f;
   }, [includeText, excludeText, includeRegex, excludeRegex, selectedProtocols]);
 
+  const effectiveSpeed = useMemo(
+    () =>
+      combineEffectiveSpeed(
+        selectedBackends,
+        catalog?.speed?.backends || catalog?.backend_speed,
+        catalog?.speed?.combined
+      ),
+    [selectedBackends, catalog]
+  );
+
   const currentParams = useMemo<TaskParams>(() => {
     const p: TaskParams = {};
     if (hasDownloadItem && Number(downloadSec) > 0) {
@@ -366,6 +389,12 @@ export function WorkbenchPage({
     }
     if (hasUploadItem && Number(uploadSec) > 0) {
       p.upload_seconds = Math.floor(Number(uploadSec));
+    }
+    if (hasDownloadItem && Number(downloadThreads) > 0) {
+      p.download_threads = Math.floor(Number(downloadThreads));
+    }
+    if (hasUploadItem && Number(uploadThreads) > 0) {
+      p.upload_threads = Math.floor(Number(uploadThreads));
     }
     if (Number(concurrency) > 0) {
       p.concurrency = Math.floor(Number(concurrency));
@@ -383,8 +412,10 @@ export function WorkbenchPage({
   }, [
     hasDownloadItem,
     downloadSec,
+    downloadThreads,
     hasUploadItem,
     uploadSec,
+    uploadThreads,
     concurrency,
     singleTimeout,
     scriptTimeout,
@@ -449,8 +480,8 @@ export function WorkbenchPage({
       count++;
     }
     if (
-      (hasDownloadItem && downloadSec) ||
-      (hasUploadItem && uploadSec) ||
+      (hasDownloadItem && (downloadSec || downloadThreads)) ||
+      (hasUploadItem && (uploadSec || uploadThreads)) ||
       (showBandwidthParams && (perNodeDlMiB || perNodeUlMiB)) ||
       concurrency ||
       singleTimeout ||
@@ -471,8 +502,10 @@ export function WorkbenchPage({
     selectedProtocols.length,
     hasDownloadItem,
     downloadSec,
+    downloadThreads,
     hasUploadItem,
     uploadSec,
+    uploadThreads,
     showBandwidthParams,
     perNodeDlMiB,
     perNodeUlMiB,
@@ -771,6 +804,12 @@ export function WorkbenchPage({
       }
       if (Number(uploadSec) > 0) {
         ruleParams.upload_seconds = Math.floor(Number(uploadSec));
+      }
+      if (Number(downloadThreads) > 0) {
+        ruleParams.download_threads = Math.floor(Number(downloadThreads));
+      }
+      if (Number(uploadThreads) > 0) {
+        ruleParams.upload_threads = Math.floor(Number(uploadThreads));
       }
       const dlCap = Number(perNodeDlMiB) > 0 ? Math.round(Number(perNodeDlMiB) * MiB) : 0;
       const ulCap = Number(perNodeUlMiB) > 0 ? Math.round(Number(perNodeUlMiB) * MiB) : 0;
@@ -1607,28 +1646,38 @@ export function WorkbenchPage({
               {advancedTab === "params" && (
                 <div className="space-y-4">
                   {showBandwidthParams && (
-                    <div className="rounded-xl border border-[var(--brand-line)] bg-[var(--brand-soft)]/40 p-3.5">
-                      <div className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold text-[var(--brand-ink)]">
-                        <Gauge className="h-3.5 w-3.5" />
-                        {t("带宽测速参数")}
+                    <div className="space-y-3 rounded-xl border border-[var(--brand-line)] bg-[var(--brand-soft)]/40 p-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--brand-ink)]">
+                          <Gauge className="h-3.5 w-3.5" />
+                          {t("带宽测速参数")}
+                        </div>
+                        <span className="text-[11px] text-[var(--muted)] tabular-nums">
+                          {selectedBackends.length > 1
+                            ? t("多节点取各后端最小生效默认与上限")
+                            : t("留空按所选后端生效默认执行")}
+                        </span>
                       </div>
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                         {hasDownloadItem && (
                           <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                            <span>{t("下载测速时长（秒）")}</span>
+                            <span className="flex items-center justify-between gap-1">
+                              <span>{t("下载测速时长（秒）")}</span>
+                              {effectiveSpeed.max_download_seconds > 0 && (
+                                <span className="text-[10px] font-normal text-[var(--muted)] tabular-nums">
+                                  {t("上限 {0}s", effectiveSpeed.max_download_seconds)}
+                                </span>
+                              )}
+                            </span>
                             <input
                               type="number"
                               min={1}
-                              max={
-                                catalog?.speed?.combined?.max_download_seconds ||
-                                120
-                              }
+                              max={effectiveSpeed.max_download_seconds || 120}
                               value={downloadSec}
                               onChange={(e) => setDownloadSec(e.target.value)}
                               placeholder={t(
                                 "默认 {0} 秒",
-                                catalog?.speed?.combined?.default_download_seconds ||
-                                  15
+                                effectiveSpeed.default_download_seconds
                               )}
                               className="field-input tabular-nums"
                             />
@@ -1636,24 +1685,139 @@ export function WorkbenchPage({
                         )}
                         {hasUploadItem && (
                           <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                            <span>{t("上传测速时长（秒）")}</span>
+                            <span className="flex items-center justify-between gap-1">
+                              <span>{t("上传测速时长（秒）")}</span>
+                              {effectiveSpeed.max_upload_seconds > 0 && (
+                                <span className="text-[10px] font-normal text-[var(--muted)] tabular-nums">
+                                  {t("上限 {0}s", effectiveSpeed.max_upload_seconds)}
+                                </span>
+                              )}
+                            </span>
                             <input
                               type="number"
                               min={1}
-                              max={
-                                catalog?.speed?.combined?.max_upload_seconds ||
-                                120
-                              }
+                              max={effectiveSpeed.max_upload_seconds || 120}
                               value={uploadSec}
                               onChange={(e) => setUploadSec(e.target.value)}
                               placeholder={t(
                                 "默认 {0} 秒",
-                                catalog?.speed?.combined?.default_upload_seconds ||
-                                  15
+                                effectiveSpeed.default_upload_seconds
                               )}
                               className="field-input tabular-nums"
                             />
                           </label>
+                        )}
+                        {hasDownloadItem && (
+                          <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                            <div className="flex items-center justify-between gap-1">
+                              <span>{t("下载线程数")}</span>
+                              {effectiveSpeed.max_download_threads > 0 && (
+                                <span className="text-[10px] font-normal text-[var(--muted)] tabular-nums">
+                                  {t("上限 {0} 线程", effectiveSpeed.max_download_threads)}
+                                </span>
+                              )}
+                            </div>
+                            <input
+                              type="number"
+                              min={1}
+                              max={
+                                effectiveSpeed.max_download_threads ||
+                                ENGINE_MAX_THREADS
+                              }
+                              value={downloadThreads}
+                              onChange={(e) => setDownloadThreads(e.target.value)}
+                              placeholder={t(
+                                "默认 {0} 线程",
+                                effectiveSpeed.default_download_threads
+                              )}
+                              className="field-input tabular-nums"
+                            />
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              <button
+                                type="button"
+                                onClick={() => setDownloadThreads("")}
+                                className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
+                                  !downloadThreads
+                                    ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
+                                    : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)]"
+                                }`}
+                              >
+                                {t("默认")}
+                              </button>
+                              {allowedThreadPresets(
+                                effectiveSpeed.max_download_threads
+                              ).map((n) => (
+                                <button
+                                  key={n}
+                                  type="button"
+                                  onClick={() => setDownloadThreads(String(n))}
+                                  className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
+                                    downloadThreads === String(n)
+                                      ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
+                                      : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)]"
+                                  }`}
+                                >
+                                  {n}T
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {hasUploadItem && (
+                          <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                            <div className="flex items-center justify-between gap-1">
+                              <span>{t("上传线程数")}</span>
+                              {effectiveSpeed.max_upload_threads > 0 && (
+                                <span className="text-[10px] font-normal text-[var(--muted)] tabular-nums">
+                                  {t("上限 {0} 线程", effectiveSpeed.max_upload_threads)}
+                                </span>
+                              )}
+                            </div>
+                            <input
+                              type="number"
+                              min={1}
+                              max={
+                                effectiveSpeed.max_upload_threads ||
+                                ENGINE_MAX_THREADS
+                              }
+                              value={uploadThreads}
+                              onChange={(e) => setUploadThreads(e.target.value)}
+                              placeholder={t(
+                                "默认 {0} 线程",
+                                effectiveSpeed.default_upload_threads
+                              )}
+                              className="field-input tabular-nums"
+                            />
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              <button
+                                type="button"
+                                onClick={() => setUploadThreads("")}
+                                className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
+                                  !uploadThreads
+                                    ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
+                                    : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)]"
+                                }`}
+                              >
+                                {t("默认")}
+                              </button>
+                              {allowedThreadPresets(
+                                effectiveSpeed.max_upload_threads
+                              ).map((n) => (
+                                <button
+                                  key={n}
+                                  type="button"
+                                  onClick={() => setUploadThreads(String(n))}
+                                  className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
+                                    uploadThreads === String(n)
+                                      ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
+                                      : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)]"
+                                  }`}
+                                >
+                                  {n}T
+                                </button>
+                              ))}
+                            </div>
+                          </div>
                         )}
                         {hasDownloadItem && (
                           <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">

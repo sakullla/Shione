@@ -67,6 +67,21 @@ export function friendlyMessage(
     );
   }
 
+  if (details && (details.kind === "threads" || typeof details.max_threads === "number")) {
+    const reqThreads = Number(
+      details.requested_threads ?? details.requested ?? 0
+    );
+    const dir =
+      details.direction === "upload" ? t("上传测速") : t("下载测速");
+    return t(
+      "{0}线程数 {1} 超过节点「{2}」的上限 {3}。",
+      dir,
+      reqThreads,
+      String(details.backend_name || ""),
+      Number(details.max_threads || 0)
+    );
+  }
+
   if (details && typeof details.max_seconds === "number") {
     const reqSec = Number(
       details.requested_seconds ?? details.requested ?? 0
@@ -127,6 +142,18 @@ export function friendlyMessage(
   }
   if (message === "only the initiator can reuse this private input") {
     return t("只有原任务发起人才能复测此任务。");
+  }
+  if (message === "only the task initiator can export node configurations") {
+    return t("仅任务发起人本人可导出原始节点配置。");
+  }
+  if (message === "zero-retention task does not retain node snapshots for export") {
+    return t("零存留任务未留存原始节点快照，无法导出配置。");
+  }
+  if (message === "task node snapshots are not available for export") {
+    return t("该任务的原始节点快照已清理或不可用，无法导出配置。");
+  }
+  if (message === "no nodes match the current export filters") {
+    return t("当前筛选条件下没有匹配的节点，请放宽条件后重试。");
   }
   if (message === "built-in scripts cannot be deleted; disable it instead") {
     return t("内置脚本无法删除，如需停用请关闭启用开关。");
