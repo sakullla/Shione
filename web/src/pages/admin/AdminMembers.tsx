@@ -374,7 +374,7 @@ export function AdminMembers({
   return (
     <div className="space-y-5">
       {/* Flat Sub-tabs */}
-      <div className="inline-flex flex-wrap gap-1 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-1">
+      <div className="flex w-full flex-wrap gap-1 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-1 sm:inline-flex sm:w-auto">
         {[
           { id: "accounts", label: t("账号管理"), icon: <Users className="h-3.5 w-3.5" /> },
           { id: "groups", label: t("群资源分配"), icon: <Sliders className="h-3.5 w-3.5" /> },
@@ -422,15 +422,15 @@ export function AdminMembers({
               {accounts.map((acc) => (
                 <div
                   key={acc.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-xs"
+                  className="flex flex-col gap-3 px-4 py-3.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-5"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold text-[var(--ink)]">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                      <span className="break-words text-sm font-semibold text-[var(--ink)]">
                         {acc.name || acc.username || acc.id}
                       </span>
                       {acc.username && (
-                        <span className="font-mono text-[var(--muted)]">
+                        <span className="break-all font-mono text-[var(--muted)]">
                           @{acc.username}
                         </span>
                       )}
@@ -445,11 +445,11 @@ export function AdminMembers({
                       )}
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--line)] pt-2.5 sm:shrink-0 sm:border-t-0 sm:pt-0">
                     <button
                       type="button"
                       onClick={() => openUserLimits(acc)}
-                      className="btn-secondary rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                      className="btn-secondary whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
                     >
                       {t("额度")}
                     </button>
@@ -460,7 +460,7 @@ export function AdminMembers({
                           setResetTarget(acc);
                           setResetPwd("");
                         }}
-                        className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                        className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
                       >
                         <KeyRound className="h-3 w-3" />
                         {t("重置密码")}
@@ -471,7 +471,7 @@ export function AdminMembers({
                         <button
                           type="button"
                           onClick={() => toggleGrant(acc)}
-                          className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium"
+                          className="btn-ghost inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-medium"
                         >
                           {acc.authorized ? (
                             <>
@@ -488,7 +488,7 @@ export function AdminMembers({
                         <button
                           type="button"
                           onClick={() => toggleRole(acc)}
-                          className="btn-ghost rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--muted)]"
+                          className="btn-ghost whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--muted)]"
                         >
                           {acc.role === "admin" ? t("降为成员") : t("设为管理员")}
                         </button>
@@ -544,44 +544,53 @@ export function AdminMembers({
               {groups.map((g) => (
                 <div
                   key={g.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-xs"
+                  className="flex flex-col gap-3 px-4 py-3.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-5"
                 >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-semibold text-[var(--ink)]">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                      <span className="break-words text-sm font-semibold text-[var(--ink)]">
                         {g.name}
                       </span>
-                      <span className="font-mono text-[var(--muted)]">
+                      <span className="break-all font-mono text-[var(--muted)]">
                         {g.id}
                       </span>
                       <Badge tone={g.enabled ? "ok" : "neutral"}>
                         {g.enabled ? t("已启用") : t("已停用")}
                       </Badge>
                     </div>
-                    <div className="mt-1 text-[var(--muted)] tabular-nums">
-                      {t("节点")}：{g.backends.length} · {t("月任务")}：
-                      {g.limits.tasks < 0 ? t("不限") : g.limits.tasks} ·{" "}
-                      {t("下载")}：{formatBytes(g.limits.download_bytes)}
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[var(--muted)] tabular-nums">
+                      <span>{t("节点")}：{g.backends.length}</span>
+                      <span>·</span>
+                      <span>
+                        {t("月任务")}：
+                        {g.limits.tasks < 0 ? t("不限") : g.limits.tasks}
+                      </span>
+                      <span>·</span>
+                      <span>
+                        {t("下载")}：{formatBytes(g.limits.download_bytes)}
+                      </span>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setGroupIsEdit(true);
-                      setGroupForm({
-                        id: g.id,
-                        name: g.name,
-                        enabled: g.enabled,
-                        backends: [...g.backends],
-                        limits: { ...g.limits },
-                        max_concurrency: g.max_concurrency || 0,
-                      });
-                      setGroupModalOpen(true);
-                    }}
-                    className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
-                  >
-                    {t("编辑分配")}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--line)] pt-2.5 sm:shrink-0 sm:border-t-0 sm:pt-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGroupIsEdit(true);
+                        setGroupForm({
+                          id: g.id,
+                          name: g.name,
+                          enabled: g.enabled,
+                          backends: [...g.backends],
+                          limits: { ...g.limits },
+                          max_concurrency: g.max_concurrency || 0,
+                        });
+                        setGroupModalOpen(true);
+                      }}
+                      className="btn-secondary whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
+                    >
+                      {t("编辑分配")}
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -827,8 +836,8 @@ export function AdminMembers({
           title={t("操作审计记录")}
           subtitle={t("记录账号变更、节点配置、策略修改等管理操作（绝不包含明文密钥）。")}
           actions={
-            <div className="flex items-center gap-2">
-              <div className="relative">
+            <div className="flex w-full items-center gap-2 sm:w-auto">
+              <div className="relative min-w-0 flex-1 sm:w-52 sm:flex-initial">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted)]" />
                 <input
                   type="text"
@@ -850,7 +859,7 @@ export function AdminMembers({
                   setAuditOffset(0);
                   loadAudit(auditQuery, 0);
                 }}
-                className="btn-secondary rounded-xl px-3 py-1.5 text-xs font-medium"
+                className="btn-secondary shrink-0 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
               >
                 {t("查询")}
               </button>

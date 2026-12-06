@@ -41,7 +41,7 @@ export function Badge({
 }) {
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium leading-tight ${BADGE_CLASSES[tone]} ${className}`}
+      className={`inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-xs font-medium leading-tight ${BADGE_CLASSES[tone]} ${className}`}
     >
       {children}
     </span>
@@ -65,27 +65,27 @@ export function Card({
 }) {
   return (
     <section
-      className={`card-surface rounded-2xl ${noPadding ? "" : "p-5"} ${className}`}
+      className={`card-surface rounded-2xl ${noPadding ? "" : "p-4 sm:p-5"} ${className}`}
     >
       {(title || actions) && (
         <div
           className={`flex flex-wrap items-start justify-between gap-3 ${
-            noPadding ? "border-b border-[var(--line)] px-5 py-4" : "mb-4"
+            noPadding ? "border-b border-[var(--line)] px-4 py-3.5 sm:px-5 sm:py-4" : "mb-4"
           }`}
         >
-          <div className="min-w-0">
+          <div className="min-w-0 max-w-full">
             {title && (
-              <h2 className="text-base font-semibold tracking-tight text-[var(--ink)]">
+              <h2 className="break-words text-base font-semibold tracking-tight text-[var(--ink)]">
                 {title}
               </h2>
             )}
             {subtitle && (
-              <p className="mt-0.5 text-xs leading-relaxed text-[var(--muted)]">
+              <p className="mt-0.5 break-words text-xs leading-relaxed text-[var(--muted)]">
                 {subtitle}
               </p>
             )}
           </div>
-          {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+          {actions && <div className="flex max-w-full flex-wrap items-center gap-2">{actions}</div>}
         </div>
       )}
       {children}
@@ -107,8 +107,8 @@ export function PageHeader({
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
-      <div className="min-w-0">
+    <div className="mb-4 flex flex-wrap items-start justify-between gap-3 sm:mb-5">
+      <div className="min-w-0 max-w-full">
         {backHref && backLabel && (
           <a
             href={backHref}
@@ -118,15 +118,15 @@ export function PageHeader({
             {backLabel}
           </a>
         )}
-        <h1 className="text-xl font-semibold tracking-tight text-[var(--ink)] sm:text-2xl">
+        <h1 className="break-words text-xl font-semibold tracking-tight text-[var(--ink)] sm:text-2xl">
           {title}
         </h1>
         {subtitle && (
-          <p className="mt-1 text-sm text-[var(--muted)]">{subtitle}</p>
+          <p className="mt-1 break-words text-sm text-[var(--muted)]">{subtitle}</p>
         )}
       </div>
       {actions && (
-        <div className="flex flex-wrap items-center gap-2">{actions}</div>
+        <div className="flex max-w-full flex-wrap items-center gap-2">{actions}</div>
       )}
     </div>
   );
@@ -165,20 +165,20 @@ export function AlertBanner({
   return (
     <div
       role={tone === "bad" ? "alert" : "status"}
-      className={`flex flex-wrap items-start justify-between gap-3 rounded-xl border px-3.5 py-3 text-sm ${styles[tone]} ${className}`}
+      className={`flex flex-col gap-3 rounded-xl border px-3.5 py-3 text-sm sm:flex-row sm:items-start sm:justify-between ${styles[tone]} ${className}`}
     >
       <div className="flex min-w-0 flex-1 items-start gap-2.5">
         <span className="mt-0.5">{icon}</span>
         <div className="min-w-0 flex-1 space-y-1">
-          {title && <div className="font-medium">{title}</div>}
+          {title && <div className="break-words font-medium">{title}</div>}
           {children && (
-            <div className="text-xs leading-relaxed text-[var(--ink-2)]">
+            <div className="break-words text-xs leading-relaxed text-[var(--ink-2)]">
               {children}
             </div>
           )}
         </div>
       </div>
-      {actions && <div className="flex items-center gap-2">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2 sm:shrink-0">{actions}</div>}
     </div>
   );
 }
@@ -293,27 +293,27 @@ export function Modal({
         className={`flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--surface)] shadow-[var(--shadow-lg)] ${widthClass}`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--line)] px-5 py-4">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--line)] px-4 py-3.5 sm:px-5 sm:py-4">
           <div className="min-w-0">
-            <h2 className="text-base font-semibold text-[var(--ink)]">{title}</h2>
+            <h2 className="break-words text-base font-semibold text-[var(--ink)]">{title}</h2>
             {subtitle && (
-              <p className="mt-0.5 text-xs text-[var(--muted)]">{subtitle}</p>
+              <p className="mt-0.5 break-words text-xs text-[var(--muted)]">{subtitle}</p>
             )}
           </div>
           <button
             type="button"
             aria-label={t("关闭窗口")}
             onClick={onClose}
-            className="rounded-lg p-1.5 text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+            className="shrink-0 rounded-lg p-1.5 text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        <div className="flex-1 overflow-y-auto px-4 py-3.5 sm:px-5 sm:py-4">{children}</div>
 
         {footer && (
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2.5 border-t border-[var(--line)] bg-[var(--surface)] px-5 py-3.5">
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2.5 border-t border-[var(--line)] bg-[var(--surface)] px-4 py-3 sm:px-5 sm:py-3.5">
             {footer}
           </div>
         )}
@@ -524,7 +524,7 @@ export function Select<T extends string | number = string>({
       if (target && menuRef.current?.contains(target)) return;
       updatePosition();
     };
-    const onMouseDown = (e: MouseEvent) => {
+    const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
       if (triggerRef.current?.contains(target)) return;
@@ -549,12 +549,12 @@ export function Select<T extends string | number = string>({
 
     window.addEventListener("resize", onResize);
     window.addEventListener("scroll", onScroll, true);
-    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("keydown", onWindowKeyDown, true);
     return () => {
       window.removeEventListener("resize", onResize);
       window.removeEventListener("scroll", onScroll, true);
-      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onWindowKeyDown, true);
     };
   }, [open, updatePosition]);

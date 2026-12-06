@@ -544,7 +544,7 @@ export function AdminTesting({
   return (
     <div className="space-y-5">
       {/* Sub-tabs */}
-      <div className="inline-flex flex-wrap gap-1 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-1">
+      <div className="flex w-full flex-wrap gap-1 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-1 sm:inline-flex sm:w-auto">
         {[
           { id: "targets", label: t("基础检测目标与测速"), icon: <Target className="h-3.5 w-3.5" /> },
           { id: "probes", label: t("自定义解锁探测"), icon: <Globe className="h-3.5 w-3.5" /> },
@@ -699,10 +699,10 @@ export function AdminTesting({
                       {rows.map(({ item, index }) => (
                         <div
                           key={index}
-                          className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                          className="flex flex-col gap-2.5 px-3.5 py-3 text-xs sm:flex-row sm:items-center sm:justify-between sm:py-2.5"
                         >
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <Badge tone="neutral">
                                 {t(PURPOSE_META[item.purpose]?.label || item.purpose)}
                               </Badge>
@@ -710,11 +710,11 @@ export function AdminTesting({
                                 <Badge tone="brand">{item.service}</Badge>
                               )}
                             </div>
-                            <div className="mt-1 truncate font-mono text-[11px] text-[var(--muted)]">
+                            <div className="mt-1.5 break-all font-mono text-[11px] text-[var(--muted)] sm:mt-1 sm:truncate">
                               {item.url}
                             </div>
                           </div>
-                          <div className="flex items-center gap-1">
+                          <div className="flex items-center gap-1 border-t border-[var(--line)] pt-2 sm:shrink-0 sm:border-t-0 sm:pt-0">
                             <button
                               type="button"
                               onClick={() => {
@@ -788,25 +788,25 @@ export function AdminTesting({
               {(settings.custom_probes || []).map((probe) => (
                 <div
                   key={probe.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-xs"
+                  className="flex flex-col gap-3 px-4 py-3.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-5"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold text-[var(--ink)]">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                      <span className="break-words text-sm font-semibold text-[var(--ink)]">
                         {probe.name}
                       </span>
-                      <span className="font-mono text-[11px] text-[var(--muted)]">
+                      <span className="break-all font-mono text-[11px] text-[var(--muted)]">
                         {probe.id}
                       </span>
                       <Badge tone={probe.enabled ? "ok" : "neutral"}>
                         {probe.enabled ? t("已启用") : t("已停用")}
                       </Badge>
                     </div>
-                    <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--muted)]">
+                    <div className="mt-1 break-all font-mono text-[11px] text-[var(--muted)] sm:mt-0.5 sm:truncate">
                       {probe.method || "GET"} {probe.url}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2 border-t border-[var(--line)] pt-2.5 sm:shrink-0 sm:border-t-0 sm:pt-0">
                     <Toggle
                       checked={probe.enabled}
                       onChange={() => toggleProbeEnabled(probe)}
@@ -814,7 +814,7 @@ export function AdminTesting({
                     <button
                       type="button"
                       onClick={() => openProbeStudio(probe)}
-                      className="btn-secondary rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                      className="btn-secondary whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
                     >
                       {t("编辑")}
                     </button>
@@ -878,20 +878,20 @@ export function AdminTesting({
                 {scripts.map((s) => (
                   <div
                     key={s.id}
-                    className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-xs"
+                    className="flex flex-col gap-3 px-4 py-3.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-3"
                   >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-[var(--ink)]">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                        <span className="break-words text-sm font-semibold text-[var(--ink)]">
                           {s.name}
                         </span>
-                        <span className="font-mono text-[var(--muted)]">
+                        <span className="break-all font-mono text-[var(--muted)]">
                           {s.item_id}
                         </span>
                         {s.builtin && <Badge tone="neutral">{t("内置")}</Badge>}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2 border-t border-[var(--line)] pt-2.5 sm:shrink-0 sm:border-t-0 sm:pt-0">
                       <Toggle
                         checked={s.enabled}
                         onChange={async () => {
@@ -913,7 +913,7 @@ export function AdminTesting({
                       <button
                         type="button"
                         onClick={() => openEditScript(s)}
-                        className="btn-secondary rounded-lg px-2.5 py-1 text-xs"
+                        className="btn-secondary whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
                       >
                         {t("编辑")}
                       </button>

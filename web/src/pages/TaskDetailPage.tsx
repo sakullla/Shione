@@ -913,8 +913,8 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       {viewMode === "table" && result && result.task_id === taskId && rows.length > 0 && (
         <div className="space-y-5">
           <Card noPadding>
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] px-4 py-3">
-              <div className="relative min-w-[180px] flex-1 sm:max-w-xs">
+            <div className="flex flex-col gap-3 border-b border-[var(--line)] px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+              <div className="relative w-full min-w-0 sm:min-w-[180px] sm:flex-1 sm:max-w-xs">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted)]" />
                 <input
                   type="text"
@@ -925,7 +925,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
                 />
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-start">
                 <div className="flex items-center gap-1 rounded-lg bg-[var(--surface-2)] p-0.5 text-xs">
                   {(
                     [

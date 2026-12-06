@@ -876,10 +876,10 @@ export function WorkbenchPage({
       {/* Main 3-Step Unified Workbench Card */}
       <div className="card-surface overflow-hidden rounded-2xl">
         {/* Step 1: Node Source */}
-        <div className="border-b border-[var(--line)] p-5 sm:p-6">
+        <div className="border-b border-[var(--line)] p-4 sm:p-6">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--brand)] text-xs font-bold text-[var(--brand-on)]">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--brand)] text-xs font-bold text-[var(--brand-on)]">
                 1
               </span>
               <h2 className="text-sm font-semibold text-[var(--ink)] sm:text-base">
@@ -893,7 +893,7 @@ export function WorkbenchPage({
               )}
               {fileName && (
                 <Badge tone="info">
-                  {fileName}
+                  <span className="max-w-[160px] truncate">{fileName}</span>
                 </Badge>
               )}
             </div>
@@ -988,7 +988,7 @@ export function WorkbenchPage({
                 value={httpKind}
                 onChange={setHttpKind}
                 minMenuWidth={220}
-                className="w-auto min-w-[200px] py-1 text-xs"
+                className="w-full py-1 text-xs sm:w-auto sm:min-w-[200px]"
                 options={[
                   { value: "auto", label: t("自动识别（订阅链接）") },
                   { value: "share_links", label: t("作为单个 HTTP(S) 代理节点") },
@@ -999,7 +999,7 @@ export function WorkbenchPage({
         </div>
 
         {/* Step 2: Visual Scenario Cards + Saved Rules */}
-        <div className="border-b border-[var(--line)] p-5 sm:p-6">
+        <div className="border-b border-[var(--line)] p-4 sm:p-6">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--brand)] text-xs font-bold text-[var(--brand-on)]">
@@ -1092,7 +1092,7 @@ export function WorkbenchPage({
         </div>
 
         {/* Step 3: Action Bar + Progressive Disclosure Toggle */}
-        <div className="bg-[var(--surface-2)]/40 p-5 sm:p-6">
+        <div className="bg-[var(--surface-2)]/40 p-4 sm:p-6">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -1687,11 +1687,11 @@ export function WorkbenchPage({
               <a
                 key={task.task_id}
                 href={`#task/${encodeURIComponent(task.task_id)}`}
-                className="flex items-center justify-between gap-3 px-5 py-3 transition-colors hover:bg-[var(--surface-2)]/60"
+                className="flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-[var(--surface-2)]/60 sm:px-5"
               >
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="truncate text-sm font-medium text-[var(--ink)]">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="max-w-full truncate text-sm font-medium text-[var(--ink)]">
                       {task.title ||
                         task.source_label ||
                         (task.report_number
@@ -1716,7 +1716,7 @@ export function WorkbenchPage({
                       </span>
                     ) : null}
                     {task.item_labels?.length ? (
-                      <span className="truncate">
+                      <span className="max-w-full truncate">
                         · {task.item_labels.slice(0, 3).join(", ")}
                         {task.item_labels.length > 3 ? "…" : ""}
                       </span>

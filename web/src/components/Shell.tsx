@@ -229,15 +229,15 @@ export function Shell({
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Header */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-[var(--line)] bg-[var(--surface)]/92 px-4 backdrop-blur-md lg:px-6">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <a href="#home" className="flex items-center gap-2 lg:hidden">
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--surface)]/92 px-3 backdrop-blur-md sm:gap-3 sm:px-4 lg:px-6">
+          <div className="flex min-w-0 shrink-0 items-center gap-2">
+            <a href="#home" className="flex shrink-0 items-center gap-1.5 sm:gap-2 lg:hidden">
               <img
                 src="/assets/mark.svg"
                 alt=""
                 width={24}
                 height={24}
-                className="h-6 w-6 rounded-md"
+                className="h-6 w-6 shrink-0 rounded-md"
               />
               <span className="text-sm font-bold tracking-tight">Shione</span>
             </a>
@@ -250,9 +250,9 @@ export function Shell({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 items-center gap-1 sm:gap-2">
             {groups.length > 0 && (
-              <div className="lg:hidden">
+              <div className="min-w-0 lg:hidden">
                 <Select
                   ariaLabel={t("资源空间")}
                   value={activeGroup}
@@ -260,7 +260,7 @@ export function Shell({
                   options={workspaceOptions}
                   align="right"
                   minMenuWidth={208}
-                  className="max-w-[148px] py-1 text-xs font-medium"
+                  className="max-w-[120px] px-2 py-1 text-xs font-medium min-[400px]:max-w-[148px] sm:max-w-[180px]"
                 />
               </div>
             )}
@@ -287,7 +287,7 @@ export function Shell({
             <button
               type="button"
               onClick={toggleLang}
-              className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium"
+              className="btn-ghost inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-1.5 py-1.5 text-xs font-medium sm:px-2"
             >
               <Globe className="h-3.5 w-3.5" />
               <span>{lang === "en" ? "中文" : "EN"}</span>
@@ -298,7 +298,7 @@ export function Shell({
               onClick={toggleTheme}
               aria-label={theme === "dark" ? t("切换到浅色") : t("切换到深色")}
               title={theme === "dark" ? t("切换到浅色") : t("切换到深色")}
-              className="btn-ghost rounded-lg p-2"
+              className="btn-ghost shrink-0 rounded-lg p-1.5 sm:p-2"
             >
               {theme === "dark" ? (
                 <Sun className="h-4 w-4" />
@@ -312,7 +312,7 @@ export function Shell({
               onClick={logout}
               title={t("退出登录")}
               aria-label={t("退出登录")}
-              className="btn-ghost rounded-lg p-2 lg:hidden"
+              className="btn-ghost shrink-0 rounded-lg p-1.5 sm:p-2 lg:hidden"
             >
               <LogOut className="h-4 w-4" />
             </button>
@@ -334,7 +334,7 @@ export function Shell({
         <main
           id="content"
           tabIndex={-1}
-          className="mx-auto w-full max-w-6xl flex-1 px-4 pb-24 pt-5 sm:px-6 lg:pb-10 lg:pt-7"
+          className="mx-auto w-full max-w-6xl flex-1 px-3.5 pb-24 pt-4 sm:px-6 sm:pt-5 lg:pb-10 lg:pt-7"
         >
           {children}
         </main>

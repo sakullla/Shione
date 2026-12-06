@@ -1383,7 +1383,7 @@ export function InvitePage({
 
               {onRequestLogin && (
                 <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0 flex-1">
                       <div className="text-sm font-semibold text-[var(--ink)]">
                         {t("已有已绑定 Telegram 的网页账号？")}
@@ -1395,7 +1395,7 @@ export function InvitePage({
                     <button
                       type="button"
                       onClick={onRequestLogin}
-                      className="btn-secondary inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
+                      className="btn-secondary inline-flex shrink-0 items-center gap-1.5 self-start whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold sm:self-auto"
                     >
                       <LogIn className="h-3.5 w-3.5" />
                       {t("登录已有账号")}
@@ -1583,10 +1583,10 @@ export function InvitePage({
   const contextHero = (
     <section className="card-surface overflow-hidden rounded-2xl">
       <div className="border-b border-[var(--line)] bg-gradient-to-br from-[var(--brand-soft)]/80 via-transparent to-transparent px-4 py-4 sm:px-5">
-        <div className="flex flex-wrap items-start justify-between gap-2.5">
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--ink)] sm:text-base">
+              <span className="inline-flex max-w-full items-center gap-1.5 text-sm font-semibold text-[var(--ink)] sm:text-base">
                 <Users className="h-4 w-4 shrink-0 text-[var(--brand-ink)]" />
                 <span className="truncate">
                   {invite.group_title || invite.group_id}
@@ -1596,10 +1596,12 @@ export function InvitePage({
                 <Badge tone="brand">{t("群内开放名额")}</Badge>
               ) : (
                 <Badge tone="info">
-                  <UserCheck className="h-3 w-3" />
-                  {invite.recipient_name
-                    ? t("定向 · {0}", invite.recipient_name)
-                    : t("定向邀请")}
+                  <UserCheck className="h-3 w-3 shrink-0" />
+                  <span className="max-w-[160px] truncate">
+                    {invite.recipient_name
+                      ? t("定向 · {0}", invite.recipient_name)
+                      : t("定向邀请")}
+                  </span>
                 </Badge>
               )}
             </div>
@@ -1609,9 +1611,9 @@ export function InvitePage({
           </div>
 
           {showExpiryCountdown && (
-            <div className="flex flex-col items-end gap-1">
+            <div className="flex flex-wrap items-center gap-2 sm:shrink-0 sm:flex-col sm:items-end sm:gap-1">
               <span
-                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold tabular-nums ${
+                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold tabular-nums ${
                   expiryWarn
                     ? "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]"
                     : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink)]"
@@ -2262,8 +2264,8 @@ export function InvitePage({
                     </div>
                   ) : (
                     <>
-                      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--line)] px-4 py-3">
-                        <div className="relative min-w-[160px] flex-1">
+                      <div className="flex flex-col gap-2.5 border-b border-[var(--line)] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="relative w-full min-w-0 sm:min-w-[160px] sm:flex-1">
                           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted)]" />
                           <input
                             type="text"
@@ -2450,7 +2452,7 @@ export function InvitePage({
         type="button"
         disabled={primaryDisabled}
         onClick={handleSubmit}
-        className="btn-primary flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold"
+        className="btn-primary flex min-w-0 flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold"
       >
         {submitting || previewing ? (
           <Loader2 className="h-4 w-4 animate-spin" />
@@ -2553,7 +2555,7 @@ export function InvitePage({
                 </div>
               </div>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {invite.preset?.items && invite.preset.items.length > 0 && (
                 <Badge tone="neutral">
                   {t("{0} 项检测", invite.preset.items.length)}
@@ -2952,7 +2954,7 @@ export function InvitePage({
           <Card
             title={t("解析预览与诊断")}
             actions={
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {previewStale && (
                   <Badge tone="warn">{t("内容已变动，需重新预览")}</Badge>
                 )}

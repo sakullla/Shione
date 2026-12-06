@@ -76,7 +76,7 @@ function CommandTabsPanel({
   return (
     <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex rounded-lg border border-[var(--line)] bg-[var(--surface)] p-0.5 text-xs">
+        <div className="inline-flex max-w-full flex-wrap rounded-lg border border-[var(--line)] bg-[var(--surface)] p-0.5 text-xs">
           {(
             [
               ["compose", "Docker Compose", true],
@@ -686,10 +686,10 @@ export function AdminBackends({
         ) : (
           <div className="divide-y divide-[var(--line)]">
             {backends.map((b) => (
-              <div key={b.id} className="space-y-2.5 px-5 py-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
+              <div key={b.id} className="px-4 py-4 sm:px-5">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
                       <span
                         className={`h-2.5 w-2.5 shrink-0 rounded-full ${
                           b.state === "online"
@@ -699,10 +699,10 @@ export function AdminBackends({
                               : "bg-[var(--warn)]"
                         }`}
                       />
-                      <span className="text-sm font-semibold text-[var(--ink)]">
+                      <span className="break-words text-sm font-semibold text-[var(--ink)]">
                         {b.name}
                       </span>
-                      <span className="font-mono text-xs text-[var(--muted)]">
+                      <span className="break-all font-mono text-xs text-[var(--muted)]">
                         ({b.id})
                       </span>
                       {kindBadge(b)}
@@ -721,7 +721,7 @@ export function AdminBackends({
                       )}
                     </div>
 
-                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--muted)]">
+                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--muted)]">
                       {b.version && (
                         <span>
                           {t("版本")} {b.version}
@@ -729,7 +729,7 @@ export function AdminBackends({
                         </span>
                       )}
                       {b.address && (
-                        <span className="font-mono">{b.address}</span>
+                        <span className="break-all font-mono">{b.address}</span>
                       )}
                       {b.kind !== "miaospeed" && (
                         <span>
@@ -753,11 +753,11 @@ export function AdminBackends({
 
                     {/* Reverse Koipy copyable URL */}
                     {b.koipy?.mode === "reverse" && b.koipy.reverse_url && (
-                      <div className="mt-2 inline-flex max-w-full items-center gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-1 text-xs">
+                      <div className="mt-2.5 flex max-w-full items-center gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs sm:inline-flex">
                         <span className="shrink-0 text-[var(--muted)]">
                           {t("反向回连地址")}:
                         </span>
-                        <code className="truncate font-mono text-[var(--ink)]">
+                        <code className="min-w-0 flex-1 truncate font-mono text-[var(--ink)]">
                           {b.koipy.reverse_url}
                         </code>
                         <button
@@ -766,7 +766,7 @@ export function AdminBackends({
                             await copyText(b.koipy!.reverse_url!);
                             toast(t("已复制反向回连地址。"), "ok");
                           }}
-                          className="btn-ghost rounded p-0.5 text-[var(--brand-ink)]"
+                          className="btn-ghost shrink-0 rounded p-0.5 text-[var(--brand-ink)]"
                           title={t("复制")}
                         >
                           <Copy className="h-3.5 w-3.5" />
@@ -776,12 +776,12 @@ export function AdminBackends({
                   </div>
 
                   {/* Row Actions */}
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--line)] pt-2.5 sm:shrink-0 sm:border-t-0 sm:pt-0">
                     <button
                       type="button"
                       disabled={probingId === b.id}
                       onClick={() => probeBackend(b)}
-                      className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                      className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
                     >
                       {probingId === b.id ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -795,7 +795,7 @@ export function AdminBackends({
                       <button
                         type="button"
                         onClick={() => setMigrateBackend(b)}
-                        className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--warn)]"
+                        className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--warn)]"
                       >
                         <ArrowUpCircle className="h-3.5 w-3.5" />
                         {t("迁移升级")}
@@ -807,7 +807,7 @@ export function AdminBackends({
                         <button
                           type="button"
                           onClick={() => openEditBackend(b)}
-                          className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                          className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
                         >
                           <Edit3 className="h-3.5 w-3.5" />
                           {t("编辑")}
@@ -816,7 +816,7 @@ export function AdminBackends({
                           type="button"
                           disabled={busyId === b.id}
                           onClick={() => toggleHidden(b)}
-                          className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                          className="btn-ghost inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
                         >
                           {b.hidden ? (
                             <>
@@ -860,23 +860,25 @@ export function AdminBackends({
             {enrollments.map((enr) => (
               <div
                 key={enr.id}
-                className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-xs"
+                className="flex flex-col gap-2.5 px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-5"
               >
-                <div>
-                  <span className="font-semibold text-[var(--ink)]">
+                <div className="min-w-0 flex-1">
+                  <span className="break-words font-semibold text-[var(--ink)]">
                     {enr.name || enr.id}
                   </span>
-                  <span className="ml-2 text-[var(--muted)]">
+                  <span className="mt-0.5 block text-[var(--muted)] tabular-nums sm:ml-2 sm:mt-0 sm:inline">
                     {t("有效期至")} {formatDateTime(enr.expires_at)}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => revokeEnrollment(enr)}
-                  className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--bad)]"
-                >
-                  {t("撤销")}
-                </button>
+                <div className="flex items-center gap-1.5 border-t border-[var(--line)] pt-2 sm:shrink-0 sm:border-t-0 sm:pt-0">
+                  <button
+                    type="button"
+                    onClick={() => revokeEnrollment(enr)}
+                    className="btn-secondary whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--bad)]"
+                  >
+                    {t("撤销")}
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -901,7 +903,7 @@ export function AdminBackends({
       >
         {/* 3-Mode Switcher (only when adding) */}
         {!koipyEditId && (
-          <div className="mb-5 grid grid-cols-3 gap-2">
+          <div className="mb-5 grid grid-cols-1 gap-2 sm:grid-cols-3">
             {(
               [
                 ["agent", t("反向 Agent"), t("Docker Compose 首选")],

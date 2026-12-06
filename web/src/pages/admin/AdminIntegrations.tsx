@@ -124,8 +124,8 @@ export function AdminIntegrations({
       {/* Telegram Bot Card */}
       <Card
         title={
-          <span className="inline-flex items-center gap-2">
-            <Send className="h-4 w-4 text-[var(--brand)]" />
+          <span className="inline-flex flex-wrap items-center gap-2">
+            <Send className="h-4 w-4 shrink-0 text-[var(--brand)]" />
             Telegram Bot
             <Badge tone={settings.runtime?.telegram_running ? "ok" : "neutral"}>
               {settings.runtime?.telegram_running ? t("运行中") : t("未运行")}
@@ -285,8 +285,8 @@ export function AdminIntegrations({
       {/* Sub-Store Card */}
       <Card
         title={
-          <span className="inline-flex items-center gap-2">
-            <Globe className="h-4 w-4 text-[var(--brand)]" />
+          <span className="inline-flex flex-wrap items-center gap-2">
+            <Globe className="h-4 w-4 shrink-0 text-[var(--brand)]" />
             Sub-Store
             <Badge tone={settings.substore?.base_url ? "ok" : "neutral"}>
               {settings.substore?.base_url ? t("已配置") : t("未启用")}
@@ -409,8 +409,8 @@ export function AdminIntegrations({
       {/* Koipy Compat Server Card */}
       <Card
         title={
-          <span className="inline-flex items-center gap-2">
-            <Radio className="h-4 w-4 text-[var(--brand)]" />
+          <span className="inline-flex flex-wrap items-center gap-2">
+            <Radio className="h-4 w-4 shrink-0 text-[var(--brand)]" />
             {t("Koipy 兼容服务端入口")}
             <Badge tone={settings.runtime?.compat_running ? "ok" : "neutral"}>
               {settings.runtime?.compat_running ? t("监听中") : t("未启用")}

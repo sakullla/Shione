@@ -158,15 +158,15 @@ function GroupAdminConsole({ groupId }: { groupId: string }) {
             {audit.map((a, i) => (
               <div
                 key={i}
-                className="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5"
+                className="flex flex-col gap-1.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-2 sm:px-5 sm:py-2.5"
               >
-                <div>
+                <div className="min-w-0 flex-1 break-words">
                   <span className="font-medium">{a.actor_name || a.actor}</span>{" "}
-                  <span className="font-mono text-[var(--brand-ink)]">
+                  <span className="break-all font-mono text-[var(--brand-ink)]">
                     {a.action}
                   </span>
                 </div>
-                <span className="tabular-nums text-[var(--muted)]">
+                <span className="shrink-0 tabular-nums text-[var(--muted)]">
                   {formatDateTime(a.at)}
                 </span>
               </div>

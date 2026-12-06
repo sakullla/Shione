@@ -302,7 +302,7 @@ export function AccountPage({
       />
 
       {/* Sub-navigation */}
-      <div className="inline-flex flex-wrap gap-1 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-1">
+      <div className="flex w-full flex-wrap gap-1 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-1 sm:inline-flex sm:w-auto">
         {[
           { id: "profile", label: t("资料与绑定"), icon: <User className="h-3.5 w-3.5" /> },
           { id: "usage", label: t("资源用量"), icon: <BarChart3 className="h-3.5 w-3.5" /> },
@@ -369,14 +369,14 @@ export function AccountPage({
           >
             {account?.telegram_id ? (
               <div className="space-y-4">
-                <div className="flex items-center justify-between rounded-xl border border-[var(--ok-line)] bg-[var(--ok-soft)] px-4 py-3">
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="h-4 w-4 text-[var(--ok)]" />
-                    <div>
+                <div className="flex flex-col gap-3 rounded-xl border border-[var(--ok-line)] bg-[var(--ok-soft)] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--ok)]" />
+                    <div className="min-w-0">
                       <div className="text-xs font-semibold text-[var(--ink)]">
                         {t("已绑定 Telegram")}
                       </div>
-                      <div className="font-mono text-xs text-[var(--muted)]">
+                      <div className="break-all font-mono text-xs text-[var(--muted)]">
                         ID: {account.telegram_id}
                       </div>
                     </div>
@@ -386,7 +386,7 @@ export function AccountPage({
                       type="button"
                       disabled={tgBusy}
                       onClick={unlinkTelegram}
-                      className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--bad)]"
+                      className="btn-secondary inline-flex shrink-0 items-center gap-1 self-start whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--bad)] sm:self-auto"
                     >
                       <Unlink className="h-3.5 w-3.5" />
                       {t("解除绑定")}
@@ -406,14 +406,14 @@ export function AccountPage({
                   </div>
                   {challenge.code ? (
                     <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-2 font-mono text-xs">
-                      <code>/link {challenge.code}</code>
+                      <code className="min-w-0 break-all">/link {challenge.code}</code>
                       <button
                         type="button"
                         onClick={async () => {
                           await copyText(`/link ${challenge.code}`);
                           toast(t("已复制绑定指令。"), "ok");
                         }}
-                        className="btn-ghost rounded-md p-1"
+                        className="btn-ghost shrink-0 rounded-md p-1"
                       >
                         <Copy className="h-3.5 w-3.5" />
                       </button>
@@ -625,8 +625,8 @@ export function AccountPage({
                       key={b.id}
                       className="rounded-xl border border-[var(--line)] p-4"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-semibold text-[var(--ink)]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="min-w-0 break-words text-sm font-semibold text-[var(--ink)]">
                           {b.name}
                         </span>
                         {usage.editable && (
@@ -636,7 +636,7 @@ export function AccountPage({
                               setQuotaModal(b);
                               setQuotaDraft({ ...b.scope_limits });
                             }}
-                            className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
+                            className="btn-secondary shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium"
                           >
                             {t("调整额度")}
                           </button>
@@ -691,27 +691,27 @@ export function AccountPage({
                 {(page) => page.map((r) => (
                     <div
                       key={r.id}
-                      className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5"
+                      className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5"
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span className="font-semibold text-sm text-[var(--ink)]">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                          <span className="break-words text-sm font-semibold text-[var(--ink)]">
                             {r.name}
                           </span>
                           {r.is_default && <Badge tone="brand">{t("默认")}</Badge>}
                         </div>
-                        <div className="mt-0.5 text-xs text-[var(--muted)]">
+                        <div className="mt-1 break-words text-xs text-[var(--muted)] sm:mt-0.5">
                           {r.description || `${(r.items || []).length} ${t("项检测")}`} ·{" "}
                           {formatDateTime(r.updated_at)}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2 border-t border-[var(--line)] pt-2.5 sm:shrink-0 sm:border-t-0 sm:pt-0">
                         <button
                           type="button"
                           onClick={() =>
                             navigateTo(`rule/${encodeURIComponent(r.id)}`)
                           }
-                          className="btn-secondary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
+                          className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
                         >
                           <Play className="h-3.5 w-3.5" />
                           {t("使用方案")}
