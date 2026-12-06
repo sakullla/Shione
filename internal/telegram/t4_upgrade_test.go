@@ -681,3 +681,128 @@ func launchGroupLang(t *testing.T, e *botEnv, user, thread int64, langCode, choi
 	}
 	return code
 }
+
+func TestInviteMidFlightLockDoesNotDeadlockDMSubmission(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnvWithExecutor(t, true, worker.NewLocalExecutor(worker.LocalOptions{StateDir: t.TempDir(), BackendID: "b1"}), func(c *Config) {
+		c.PollInterval = time.Hour
+	})
+	setupGroup(t, e)
+
+	msg := &Message{
+		MessageID: 301, ThreadID: 96,
+		From:    &User{ID: 200, FirstName: "Sponsor"},
+		ReplyTo: &Message{MessageID: 300, From: &User{ID: 301, FirstName: "Guest"}},
+		Chat:    Chat{ID: -10001, Type: "supergroup", Title: "Lock Group"},
+		Text:    "/invite@TestBot",
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
+		t.Fatal(err)
+	}
+	groupCard := e.api.cardAt(t, -10001, 96)
+	_, invID, _ := strings.Cut(findButton(t, groupCard, "💬 私聊提交").URL, "?start=invite_")
+
+	// 1. Invitee opens DM while AllowPick=true and picks a custom item / preset.
+	e.send(301, "/start invite_"+invID)
+	e.click(t, 301, e.api.cardAt(t, 301, 0), lblPickItems)
+	dmCat := e.api.cardAt(t, 301, 0)
+	var connBtn string
+	for _, row := range dmCat.Markup.Rows {
+		for _, btn := range row {
+			if strings.Contains(btn.Text, "连通性") {
+				connBtn = btn.Text
+			}
+		}
+	}
+	e.click(t, 301, dmCat, connBtn)
+	e.click(t, 301, e.api.cardAt(t, 301, 0), "✓ TCP 延迟")
+
+	// 2. Sponsor locks the invite mid-flight (AllowPick=false).
+	e.click(t, 200, groupCard, lblAdjust)
+	e.click(t, 200, e.api.cardAt(t, -10001, 96), "✓ 允许受邀人自选")
+	e.click(t, 200, e.api.cardAt(t, -10001, 96), lblBackInvite)
+
+	// 3. Invitee clicks Back in DM and sends nodes.yaml — must NOT deadlock; submits under sponsor's locked preset!
+	e.click(t, 301, e.api.cardAt(t, 301, 0), lblBack)
+	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
+	prevCard := e.api.cardAt(t, 301, 0)
+	if !strings.Contains(prevCard.Text, "受邀预览确认") || !strings.Contains(prevCard.Text, "已锁定") {
+		t.Fatalf("DM invitee deadlocked after mid-flight lock: %q", prevCard.Text)
+	}
+	e.click(t, 301, prevCard, "✅ 确认开测")
+	tasks, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("expected 1 submitted task after mid-flight lock, got %v err=%v", tasks, err)
+	}
+	// Task must include TCP 延迟 from sponsor's locked preset (not the invitee's stale deselection).
+	if res := e.result(tasks[0].TaskID); !slices.Contains(res.SelectedItems, engine.ItemTCPPing) {
+		t.Fatalf("locked preset was not honored after mid-flight lock: %v", res.SelectedItems)
+	}
+}
+
+func TestPreviewThreadsLineFiltersSelectedBackendsOnly(t *testing.T) {
+	base := control.Preview{
+		Selection: model.ItemSelection{Selected: []string{engine.ItemDownload}},
+		BackendSpeed: map[string]control.SpeedEffective{
+			"b1": {DefaultDownloadThreads: 1, DefaultUploadThreads: 1},
+			"b2": {DefaultDownloadThreads: 4, DefaultUploadThreads: 2},
+		},
+	}
+
+	// Selecting only b2 must show b2's 4T/2T defaults even though b1 has 1T in BackendSpeed.
+	pB2 := base
+	pB2.SelectedBackends = []string{"b2"}
+	zh := previewThreadsLine(langZH, pB2)
+	en := previewThreadsLine(langEN, pB2)
+	if !strings.Contains(zh, "下载 4T · 上传 2T") {
+		t.Fatalf("b2-only ZH thread line = %q, want 4T/2T", zh)
+	}
+	if hasHan(en) || !strings.Contains(en, "DL 4T · UL 2T") {
+		t.Fatalf("b2-only EN thread line = %q, want DL 4T · UL 2T", en)
+	}
+
+	// Selecting only b1 (1T/1T) with no explicit override stays uncluttered.
+	pB1 := base
+	pB1.SelectedBackends = []string{"b1"}
+	if got := previewThreadsLine(langZH, pB1); got != "" {
+		t.Fatalf("b1-only single-thread line = %q, want empty", got)
+	}
+
+	// Selecting both b1 and b2 combines via min(1,4)=1 -> uncluttered.
+	pBoth := base
+	pBoth.SelectedBackends = []string{"b1", "b2"}
+	if got := previewThreadsLine(langZH, pBoth); got != "" {
+		t.Fatalf("combined [b1,b2] line = %q, want empty", got)
+	}
+}
+
+func TestDeliveryNoteLocalizesPermissionReason(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, true, func(c *Config) { c.PollInterval = time.Hour })
+	setupGroup(t, e)
+	code := e.launchFor(t, 200, 97, lblGroupQuota)
+	p, err := e.ctrl.Preview(ctx, "200", control.PreviewRequest{GroupID: "-10001", ContinuationID: code, Input: control.InputRequest{Value: nativeYAML}, Items: []string{"latency.tcp"}, Backends: []string{"b1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := e.ctrl.Submit(ctx, "200", control.SubmitRequest{DraftID: p.DraftID, Revision: p.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.dispatch(task.TaskID)
+	e.api.mu.Lock()
+	e.api.photoTries = 0
+	e.api.photoFault = 1
+	e.api.photoCode = 403
+	e.api.mu.Unlock()
+	e.bot.drain(ctx)
+
+	zhNote := e.bot.deliveryNote(ctx, langZH, "200", task.TaskID)
+	if strings.Contains(zhNote, "permission") || !strings.Contains(zhNote, "机器人缺少发图或发文件权限") {
+		t.Fatalf("ZH deliveryNote = %q, want localized Chinese reason", zhNote)
+	}
+	enNote := e.bot.deliveryNote(ctx, langEN, "200", task.TaskID)
+	if hasHan(enNote) || !strings.Contains(enNote, "Bot lacks permission to send images or files") {
+		t.Fatalf("EN deliveryNote = %q, want localized English reason without Chinese", enNote)
+	}
+}

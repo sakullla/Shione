@@ -2493,13 +2493,11 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 				dmSess.Filter = f
 			}
 		}
-		p, updatedInv, updatedLn, pErr := b.previewInviteInput(ctx, inv.ID, tg, displayUserName(m.From), *dmSess.Input, invitePreviewOptions{
-			Filter:     &dmSess.Filter,
-			PresetKind: updatedPresetKind(dmSess),
-			PresetID:   updatedPresetID(dmSess),
-			Items:      dmSess.Items,
-			ItemsSet:   dmSess.ItemsKnown && inv.AllowPick,
-		})
+		opts, cleared := inviteeDMPreviewOptions(inv, dmSess, &dmSess.Filter)
+		if cleared {
+			_ = b.saveSession(ctx, dmSess, true)
+		}
+		p, updatedInv, updatedLn, pErr := b.previewInviteInput(ctx, inv.ID, tg, displayUserName(m.From), *dmSess.Input, opts)
 		if pErr != nil || p.Filtered == 0 {
 			_ = b.saveSession(ctx, dmSess, true)
 			return b.reply(ctx, tg, formatInputFailure(lg, p, pErr))
@@ -2565,13 +2563,11 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 		return b.reply(ctx, tg, tr(lg, msgNoInput))
 	}
 
-	p, updatedInv, updatedLn, pErr := b.previewInviteInput(ctx, inv.ID, tg, displayUserName(m.From), input, invitePreviewOptions{
-		Filter:     filterOverride,
-		PresetKind: updatedPresetKind(dmSess),
-		PresetID:   updatedPresetID(dmSess),
-		Items:      dmSess.Items,
-		ItemsSet:   dmSess.ItemsKnown && inv.AllowPick,
-	})
+	opts, cleared := inviteeDMPreviewOptions(inv, dmSess, filterOverride)
+	if cleared {
+		_ = b.saveSession(ctx, dmSess, true)
+	}
+	p, updatedInv, updatedLn, pErr := b.previewInviteInput(ctx, inv.ID, tg, displayUserName(m.From), input, opts)
 	if pErr != nil || p.Filtered == 0 {
 		return b.reply(ctx, tg, formatInputFailure(lg, p, pErr))
 	}
@@ -2635,6 +2631,34 @@ func updatedPresetID(s *session) string {
 	}
 	_, id, _ := strings.Cut(s.Role, "|")
 	return id
+}
+
+// inviteeDMPreviewOptions builds preview options from an invitee's DM session.
+// When the sponsor has locked the invite (AllowPick == false), any stale DM
+// preset or custom-item choices are cleared instead of being forwarded as
+// overrides, preventing a mid-flight lock from deadlocking DM submission.
+func inviteeDMPreviewOptions(inv inviteRecord, dmSess *session, filter *model.Filter) (invitePreviewOptions, bool) {
+	opts := invitePreviewOptions{Filter: filter}
+	if dmSess == nil {
+		return opts, false
+	}
+	if !inv.AllowPick {
+		cleared := dmSess.Role != "" || dmSess.ItemsKnown || len(dmSess.Items) > 0
+		if cleared {
+			dmSess.Role = ""
+			dmSess.Items = nil
+			dmSess.ItemsKnown = false
+		}
+		return opts, cleared
+	}
+	if dmSess.ItemsKnown {
+		opts.Items = dmSess.Items
+		opts.ItemsSet = true
+		return opts, false
+	}
+	opts.PresetKind = updatedPresetKind(dmSess)
+	opts.PresetID = updatedPresetID(dmSess)
+	return opts, false
 }
 
 func groupMessageLink(chatID, msgID int64) string {
@@ -2741,19 +2765,17 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 	switch a.Command {
 	case "inv-dm-back":
 		_ = b.answer(ctx, q.ID, "")
+		var flt *model.Filter
+		if !dmSess.Filter.Empty() {
+			f := dmSess.Filter
+			flt = &f
+		}
+		opts, cleared := inviteeDMPreviewOptions(inv, dmSess, flt)
+		if cleared {
+			_ = b.saveSession(ctx, dmSess, true)
+		}
 		if dmSess.Input != nil {
-			var flt *model.Filter
-			if !dmSess.Filter.Empty() {
-				f := dmSess.Filter
-				flt = &f
-			}
-			if p, updatedInv, updatedLn, pErr := b.previewInviteInput(ctx, inv.ID, tg, displayUserName(q.From), *dmSess.Input, invitePreviewOptions{
-				Filter:     flt,
-				PresetKind: updatedPresetKind(dmSess),
-				PresetID:   updatedPresetID(dmSess),
-				Items:      dmSess.Items,
-				ItemsSet:   dmSess.ItemsKnown && inv.AllowPick,
-			}); pErr == nil && p.Filtered > 0 {
+			if p, updatedInv, updatedLn, pErr := b.previewInviteInput(ctx, inv.ID, tg, displayUserName(q.From), *dmSess.Input, opts); pErr == nil && p.Filtered > 0 {
 				dmSess.DraftID, dmSess.Revision = p.DraftID, p.Revision
 				_ = b.saveSession(ctx, dmSess, true)
 				effFilter := dmSess.Filter

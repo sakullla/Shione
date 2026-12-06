@@ -125,7 +125,7 @@ func (b *Bot) storedGroupDeliveryFailureNote(ctx context.Context, d delivery, l 
 	if err != nil || state == "sent" || (state == "pending" && reason == "") {
 		return ""
 	}
-	if reason == "permission" {
+	if reason == "permission" || reason == "机器人缺少发图或发文件权限" {
 		return tr(l, "⚠️ 自动发图失败 · 机器人缺少发图或发文件权限，授权后可点下方「群内发原图」补发")
 	}
 	var page int
@@ -454,7 +454,7 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 			if err != nil || state != "sent" {
 				reason := fmt.Sprintf("第 %d 页待取", page.Index+1)
 				if isTelegramPermissionError(err) {
-					reason = "permission"
+					reason = "机器人缺少发图或发文件权限"
 				}
 				if state != "" {
 					_ = b.recordDelivery(ctx, d, state, reason, b.now().Add(delay))
@@ -600,7 +600,9 @@ func (b *Bot) deliveryNote(ctx context.Context, l lang, actor, task string) stri
 		}
 		note := tr(l, labels[state])
 		var page int
-		if _, e := fmt.Sscanf(reason, "第 %d 页待取", &page); e == nil {
+		if reason == "permission" {
+			reason = "机器人缺少发图或发文件权限"
+		} else if _, e := fmt.Sscanf(reason, "第 %d 页待取", &page); e == nil {
 			reason = trf(l, "第 %d 页待取", page)
 		}
 		if reason != "" {

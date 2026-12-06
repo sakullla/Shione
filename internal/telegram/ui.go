@@ -724,7 +724,7 @@ func previewThreadsLine(l lang, p control.Preview) string {
 	}
 	defDL, defUL := engine.DefaultDownloadThreads, engine.DefaultUploadThreads
 	first := true
-	for _, sp := range p.BackendSpeed {
+	applySpeed := func(sp control.SpeedEffective) {
 		d := max(1, sp.DefaultDownloadThreads)
 		u := max(1, sp.DefaultUploadThreads)
 		if first {
@@ -732,6 +732,28 @@ func previewThreadsLine(l lang, p control.Preview) string {
 		} else {
 			defDL = min(defDL, d)
 			defUL = min(defUL, u)
+		}
+	}
+	var targetIDs []string
+	if len(p.SelectedBackends) > 0 {
+		targetIDs = p.SelectedBackends
+	} else if len(p.Backends) > 0 {
+		targetIDs = make([]string, 0, len(p.Backends))
+		for _, bk := range p.Backends {
+			if bk.ID != "" {
+				targetIDs = append(targetIDs, bk.ID)
+			}
+		}
+	}
+	if len(targetIDs) > 0 {
+		for _, id := range targetIDs {
+			if sp, ok := p.BackendSpeed[id]; ok {
+				applySpeed(sp)
+			}
+		}
+	} else {
+		for _, sp := range p.BackendSpeed {
+			applySpeed(sp)
 		}
 	}
 	dl := p.Params.DownloadThreads

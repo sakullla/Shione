@@ -1028,6 +1028,7 @@ Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</c
 	"ℹ️ 个人额度未开启回群出图，默认私聊查看":                              "ℹ️ Personal quota group posting disabled; view report in DM",
 	"ℹ️ 已关闭自动发图，可点下方获取原图":                                "ℹ️ Auto-report disabled; tap below to get full PNG",
 	"⚠️ 自动发图失败 · 机器人缺少发图或发文件权限，授权后可点下方「群内发原图」补发":   "⚠️ Auto-report failed · Bot lacks permission to send images/files; grant permission then tap \"Send PNG here\"",
+	"机器人缺少发图或发文件权限":                                      "Bot lacks permission to send images or files",
 	"📬 自动发图受限流 · 第 %d 页稍后重试，也可点下方获取原图":                  "📬 Auto-report rate-limited · Page %d will retry, or tap below for full PNG",
 	"⚠️ 自动发图状态未确认 · 第 %d 页可点下方获取原图":                      "⚠️ Auto-report delivery unconfirmed · Tap below to get page %d",
 	"⚠️ 自动发图失败 · 第 %d 页未送达，可点下方获取原图":                    "⚠️ Auto-report failed · Page %d was not delivered; tap below for full PNG",
