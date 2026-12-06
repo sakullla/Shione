@@ -433,7 +433,7 @@ func TestCallbackFeedbackSeparatesExpiredOwnerAndGroup(t *testing.T) {
 	}
 
 	setupGroup(t, e)
-	code := e.launchFor(t, 200, 7, "本群额度")
+	code := e.launchFor(t, 200, 7, "🏢 本群额度")
 	e.send(200, "/start launch_"+code)
 	e.send(200, nativeYAML)
 	groupConfirm := e.api.cardAt(t, 200, 0)
@@ -501,7 +501,7 @@ func TestSessionErrorCardActsOnFailingDraft(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
 	setupGroup(t, e)
-	code := e.launchFor(t, 200, 7, "本群额度")
+	code := e.launchFor(t, 200, 7, "🏢 本群额度")
 	e.send(200, "/start launch_"+code)
 	e.send(200, nativeYAML)
 	s, err := e.bot.loadSession(ctx, "200", 200, code)

@@ -37,7 +37,7 @@ func isSponsorInviteCommand(cmd string) bool {
 func isInviteeDMCommand(cmd string) bool {
 	switch cmd {
 	case "inv-dm-presets", "inv-dm-set-preset", "inv-dm-confirm", "inv-dm-filter", "inv-dm-resend",
-		"inv-dm-abandon", "inv-dm-back", "inv-page", "inv-pages", "inv-pages-all":
+		"inv-dm-abandon", "inv-dm-back", "inv-page", "inv-pages", "inv-pages-all", "inv-slot-keep", "inv-slot-leave":
 		return true
 	}
 	return false
@@ -162,6 +162,8 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 				[]choice{{lblSettings, "settings", ""}, homeChoice()},
 			)
 		}
+	case "launch-discard":
+		s, err = b.discardLaunchDraft(ctx, s)
 	case "home":
 		err = b.home(ctx, s)
 	case "help":
@@ -717,7 +719,7 @@ func knownPrivateCommand(cmd string) bool {
 		"pick-proto", "filter-proto-clear", "backends", "capabilities", "pick-item", "pick-backend", "ready", "light",
 		"light-run", "fix-drop-unavailable", "fix-reset-params", "include", "exclude", "include-regex", "exclude-regex", "save",
 		"filter-clear", "confirm", "status", "pages", "morepages", "pages-all", "live-report", "page",
-		"stop", "retest", "rule", "link", "share":
+		"stop", "retest", "rule", "link", "share", "launch-discard":
 		return true
 	}
 	return false
@@ -796,13 +798,28 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 			return e
 		}
 		s := &session{Actor: actor, TGID: a.TGID, ChatID: a.Chat, ThreadID: a.Thread, lang: l}
-		return b.card(ctx, s, hb(tr(l, "新测试 · 选择额度")), quotaChoices(""))
+		groupID := strconv.FormatInt(a.Chat, 10)
+		personal := b.hasPersonalAccess(ctx, actor)
+		state := b.groupBackendState(ctx, actor, groupID)
+		groupOK := state == control.CatalogBackendsOK
+		if !groupOK && !personal {
+			text, keys := b.noBackendCard(ctx, actor, groupID, state, l)
+			_, e := b.client.sendCard(ctx, a.Chat, a.Thread, text, keys)
+			return e
+		}
+		prompt := hb(tr(l, "新测试 · 选择额度"))
+		if !groupOK {
+			prompt += "\n" + tr(l, "ℹ️ 本群暂无可用执行节点，可使用个人额度")
+		}
+		return b.card(ctx, s, prompt, groupQuotaRows(personal, groupOK, "")...)
 	case "group-cancel":
 		if e := b.answer(ctx, q.ID, ""); e != nil {
 			return e
 		}
+		// The staged input goes like an expired one: the source messages are
+		// deleted and the card is cleaned up after a short while.
 		_ = b.discardGroupSource(ctx, a.Chat, a.Value, a.TGID)
-		return b.edit(ctx, a.Chat, q.Message.MessageID, tr(l, "⏹ 已取消测试"), nil)
+		return b.closeGroupCard(ctx, a.Chat, q.Message.MessageID, tr(l, "⏹ 已取消测试"))
 	case "group-report", "group-stop", "group-refresh", "group-retest":
 		status, e := b.ctrl.Status(ctx, actor, a.Value)
 		chatID := strconv.FormatInt(a.Chat, 10)

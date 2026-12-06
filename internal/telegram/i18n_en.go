@@ -657,7 +657,7 @@ var enDict = map[string]string{
 <b>👥 Group usage</b>
 <code>/test@bot</code> subscription  Start a test in the group
 <code>/invite@bot</code> [include] [exclude]  Invite members to submit nodes privately; reply to a member to target them
-<code>@bot</code> subscription  Same as /test@bot
+<code>@bot</code> subscription  Same as /test@bot; <code>@bot</code> alone starts a test invitation
 
 Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</code> <code>/style</code> <code>/filter</code> <code>/params</code> <code>/rules</code> <code>/report</code> <code>/stop</code> <code>/cancel</code> <code>/whoami</code> <code>/link</code> <code>/invite</code>`,
 
@@ -932,4 +932,48 @@ Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</c
 	"🚫 仅发起人可操作此卡片": "🚫 Only the initiator can use this card",
 	"🛠 调整":      "🛠 Adjust",
 	"🪶 轻量检查":    "🪶 Quick check",
+	// --- group routing, notices, quota picker, no-backend reasons, invitations ---
+	"%s [#方案] [订阅]\u3000发起测试":         "%s [#preset] [subscription] — start a test",
+	"%s 订阅链接\u3000同 %s；只发 %s 即发起测试邀请": "%s subscription link — same as %s; %s alone creates a test invitation",
+	"💡 群内用法":       "💡 Group usage",
+	"💡 群内测试需指明机器人": "💡 Address the bot to test in a group",
+	"请使用 %s 订阅链接 发起测试，或回复含订阅的消息发送 %s。":    "Send %s with a subscription link to start a test, or reply %s to a message with a subscription.",
+	"🔒 含订阅的原消息将自动删除。":                     "🔒 The original message with the subscription will be deleted.",
+	"ℹ️ 本群暂无可用执行节点，可使用个人额度":               "ℹ️ This group has no usable backend; you can use your personal quota",
+	"⛔ 本群暂无可用执行节点":                        "⛔ No usable backend in this group",
+	"本群尚未分配执行节点":                          "No backend is allocated to this group",
+	"请联系实例管理员在管理后台「群组分配」为本群分配执行节点。":       "Ask an instance administrator to allocate backends to this group under \"Group allocation\" in the admin console.",
+	"已分配的执行节点尚未在群内启用":                     "The allocated backends are not enabled in this group",
+	"请联系群管理员在群空间管理中启用执行节点。":               "Ask a group administrator to enable backends in group space management.",
+	"你是群管理员：请在群空间管理中勾选群内可用执行节点后重试。":       "You are a group administrator: enable the group's backends in group space management, then try again.",
+	"已启用的执行节点均离线或不可用":                     "The enabled backends are all offline or unavailable",
+	"请稍后重试，或联系管理员检查执行节点状态。":               "Try again later, or ask an administrator to check the backends.",
+	"⌛ 输入已过期，请重新发送 %s":                    "⌛ The input expired; send %s again",
+	"📝 群测试草稿 · %s":                        "📝 Group test draft · %s",
+	"发送订阅链接、节点或配置文件，确认后开测。":               "Send a subscription link, nodes or a config file, then confirm to start.",
+	"确认后在原话题显示进度与摘要。":                     "After you confirm, progress and the summary appear in the original topic.",
+	"确认后进度与报告在私聊查看。":                      "After you confirm, progress and reports appear in this chat.",
+	"🗑 已放弃群测试草稿":                          "🗑 Group test draft discarded",
+	"可回原话题重新发起，或直接在此发送订阅进行个人测试。":          "Start again in the original topic, or send a subscription here for a personal test.",
+	"📨 你正在提交邀请":                           "📨 You are submitting an invitation",
+	"执行 %s 将放弃当前邀请。":                      "Running %s abandons the current invitation.",
+	"继续提交请直接发送订阅链接、分享链接或配置文件。":            "To keep submitting, send a subscription link, share links or a config file.",
+	"✍️ 继续提交邀请":                           "✍️ Keep submitting",
+	"⌛ 测试邀请已过期（超过 15 分钟有效期）":              "⌛ Test invitation expired (15-minute limit)",
+	"✅ 测试邀请已使用":                           "✅ Test invitation already used",
+	"⏳ 开放邀请 · 他人填写中，若对方放弃或 2 分钟内未提交将自动释放": "⏳ Open invitation · another member is filling it in; it is released if they give up or do not submit within 2 minutes",
+	"🚫 本群暂未开通测试或群权限已变更":                   "🚫 Group testing is not enabled or group permissions changed",
+	"🚫 发起人身份已变更，请重新发起":                    "🚫 The sponsor's identity changed; please start a new invitation",
+	"⚡ 选择本次测试方案":                          "⚡ Choose preset",
+	"⚡ 选择邀请测试方案":                          "⚡ Choose invite preset",
+	"🛠 调整邀请配置":                            "🛠 Adjust invitation",
+	"💬 返回群聊":                              "💬 Return to group",
+	"👤 我的额度":                              "👤 My quota",
+	"🏢 本群额度":                              "🏢 Group quota",
+	"✖ 放弃草稿":                              "✖ Discard draft",
+	"📊 私聊看实时报告":                           "📊 Live report in DM",
+	"← 返回邀请卡":                             "← Back to invitation",
+	"← 返回调整":                              "← Back to adjust",
+	"✍️ 继续提交":                             "✍️ Keep submitting",
+	"❌ 放弃邀请并执行":                           "❌ Abandon and run",
 }

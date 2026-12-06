@@ -1,6 +1,9 @@
 package telegram
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Button and title vocabulary shared by every Telegram card. Chinese is the
 // source text; English lives in i18n_en.go. One purpose has exactly one name,
@@ -53,6 +56,18 @@ const (
 	lblPrevPage      = "上一页"
 	lblNextPage      = "下一页"
 
+	// Group and invitation cards.
+	lblMyQuota       = "👤 我的额度"
+	lblGroupQuota    = "🏢 本群额度"
+	lblCancel        = "✖ 取消"
+	lblDiscardDraft  = "✖ 放弃草稿"
+	lblLiveReportDM  = "📊 私聊看实时报告"
+	lblBackInvite    = "← 返回邀请卡"
+	lblBackAdjust    = "← 返回调整"
+	lblKeepInvite    = "✍️ 继续提交"
+	lblLeaveInvite   = "❌ 放弃邀请并执行"
+	lblAbandonInvite = "❌ 放弃邀请"
+
 	// Mini App buttons: exactly four names.
 	lblAppOpen     = "🌐 打开工作台"  // no context: home, onboarding, group cards
 	lblAppContinue = "🌐 在工作台继续" // a launch draft, confirmation or pending decision
@@ -69,6 +84,8 @@ var vocabulary = []string{
 	lblReport, lblRetest, lblNewTest, lblStop, lblRefresh, lblRefreshState,
 	lblLiveReport, lblPickPages, lblAllPages, lblTaskList, lblDraft, lblLight,
 	lblCapabilities, lblReview, lblBackConfig, lblBackSettings, lblPrevGroup, lblNextGroup, lblPrevPage, lblNextPage,
+	lblMyQuota, lblGroupQuota, lblCancel, lblDiscardDraft, lblLiveReportDM, lblBackInvite, lblBackAdjust,
+	lblKeepInvite, lblLeaveInvite, lblAbandonInvite,
 	lblAppOpen, lblAppContinue, lblAppView, lblAppSubmit,
 }
 
@@ -133,3 +150,11 @@ const (
 	toastGroupChanged = "🚫 群权限已变更"
 	toastRetryLater   = "❌ 暂时无法完成，请稍后重试"
 )
+
+// transientNoticeLife is how long short group notices (usage hints, the bare
+// /test hint, the not-enabled group card) stay before the bot deletes them.
+const transientNoticeLife = 60 * time.Second
+
+// groupNoticeQuiet is the window in which a group is told at most once that
+// testing is not enabled there.
+const groupNoticeQuiet = 10 * time.Minute

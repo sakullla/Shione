@@ -137,7 +137,7 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 		return b.editGroupConfirmLink(ctx, l, lg, nodes, hint)
 	}
 	if raw == "" {
-		return b.edit(ctx, l.Chat, l.Card, tr(lg, "⌛ 输入已过期，请重新发送 /test"), nil)
+		return b.closeGroupCard(ctx, l.Chat, l.Card, b.expiredSourceText(ctx, lg))
 	}
 	staged, err := decodeStagedGroupInput(raw)
 	if err != nil {
@@ -270,33 +270,8 @@ func withNotes(text string, notes []string) string {
 }
 
 func (b *Bot) discardGroupSource(ctx context.Context, chat int64, id string, submitter int64) error {
-	if !strings.HasPrefix(id, "source_") {
-		return nil
-	}
-	var command, source int64
-	err := b.db.QueryRowContext(ctx, "SELECT command,source FROM tg_group_sources WHERE id=? AND chat=?", id, chat).Scan(&command, &source)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	tx, err := b.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, msg := range []int64{command, source} {
-		if msg > 0 {
-			if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO tg_source_deletes(chat,message,submitter) VALUES(?,?,?)", chat, msg, submitter); err != nil {
-				return err
-			}
-		}
-	}
-	if _, err = tx.ExecContext(ctx, "DELETE FROM tg_group_sources WHERE id=?", id); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err := b.takeGroupSource(ctx, chat, id, submitter)
+	return err
 }
 
 func isParamLimitError(err error) bool {

@@ -103,7 +103,7 @@ func TestGroupRuleAboveLimitIsRefusedAndNotesShown(t *testing.T) {
 	setupGroup(t, e)
 	saveWideRule(t, e, 1)
 	e.groupSend(t, 200, 81, "/test@TestBot 宽规则 "+sub)
-	e.click(t, 200, e.api.cardAt(t, -10001, 81), "我的额度")
+	e.click(t, 200, e.api.cardAt(t, -10001, 81), "👤 我的额度")
 	if got := e.api.cardAt(t, -10001, 81).Text; !strings.Contains(got, "最多 1 个后端") || !strings.Contains(got, "请编辑规则") {
 		t.Fatalf("group rule card = %q", got)
 	}
@@ -125,7 +125,7 @@ func TestGroupRuleAboveLimitIsRefusedAndNotesShown(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.groupSend(t, 200, 82, "/test@TestBot "+sub)
-	e.click(t, 200, e.api.cardAt(t, -10001, 82), "我的额度")
+	e.click(t, 200, e.api.cardAt(t, -10001, 82), "👤 我的额度")
 	if got := e.api.cardAt(t, -10001, 82).Text; !strings.Contains(got, "本次只使用") || !strings.Contains(got, "二号") {
 		t.Fatalf("group note card = %q", got)
 	}

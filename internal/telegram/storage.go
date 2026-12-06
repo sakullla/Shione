@@ -92,6 +92,14 @@ func (b *Bot) openDelivery() error {
 	}); err != nil {
 		return err
 	}
+	// card and tgid let an expired staged input close its scope card and
+	// report an undeletable source to the initiator.
+	if err = ensureTableColumns(tx, "tg_group_sources", [][2]string{
+		{"card", "INTEGER NOT NULL DEFAULT 0"},
+		{"tgid", "INTEGER NOT NULL DEFAULT 0"},
+	}); err != nil {
+		return err
+	}
 	if err = ensureTableColumns(tx, "tg_invites", [][2]string{
 		{"sponsor_name", "TEXT NOT NULL DEFAULT ''"},
 		{"recipient_name", "TEXT NOT NULL DEFAULT ''"},
@@ -124,6 +132,8 @@ func (b *Bot) openDelivery() error {
 }
 
 func (b *Bot) cleanup(ctx context.Context) error {
+	// Expired staged inputs close their cards before the rows go away.
+	b.expireGroupSources(ctx)
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -133,9 +143,13 @@ func (b *Bot) cleanup(ctx context.Context) error {
 	if _, err = tx.ExecContext(ctx, "DELETE FROM tg_preview_cards WHERE launch NOT IN (SELECT id FROM tg_launches WHERE expires>=? AND task='')", now.Unix()); err != nil {
 		return err
 	}
+	// Staged inputs normally close through expireGroupSources; rows it could
+	// not close are dropped a day later.
+	if _, err = tx.ExecContext(ctx, "DELETE FROM tg_group_sources WHERE expires<?", now.Add(-24*time.Hour).Unix()); err != nil {
+		return err
+	}
 	// An expired deep link can still identify the group card of an ongoing task.
 	for _, q := range []string{
-		"DELETE FROM tg_group_sources WHERE expires<?",
 		"DELETE FROM tg_actions WHERE expires<?",
 		"DELETE FROM tg_sessions WHERE expires<?",
 		"DELETE FROM tg_launches WHERE task IN ('','discarded') AND expires<?",
@@ -375,7 +389,7 @@ func (b *Bot) chooseGroup(ctx context.Context, l launch, kind, recipient string,
 		if _, err := b.ctrl.Backends(ctx, l.Actor); err != nil {
 			s := &session{Actor: l.Actor, TGID: l.TGID, ChatID: l.Chat, ThreadID: l.Thread, lang: lg}
 			keys, kErr := b.keys(ctx, s, [][]choice{
-				{{"改用本群额度", "group", recipient}, {"取消", "group-cancel", recipient}},
+				{{"改用本群额度", "group", recipient}, {lblCancel, "group-cancel", recipient}},
 			})
 			if kErr != nil {
 				return kErr

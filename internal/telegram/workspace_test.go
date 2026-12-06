@@ -83,8 +83,8 @@ func TestTopicInputsAndPrivateDraftRemainIsolated(t *testing.T) {
 	}
 	e.send(200, "/preview "+nativeYAML)
 	personal := e.api.cardAt(t, 200, 0)
-	c1 := e.launchFor(t, 200, 19, "本群额度")
-	c2 := e.launchFor(t, 301, 29, "本群额度") // No personal grant or existing account.
+	c1 := e.launchFor(t, 200, 19, "🏢 本群额度")
+	c2 := e.launchFor(t, 301, 29, "🏢 本群额度") // No personal grant or existing account.
 	e.send(200, "/start launch_"+c1)
 	e.send(200, strings.ReplaceAll(nativeYAML, "US Node", "secret-a"))
 	confirm := e.api.cardAt(t, 200, 0)
@@ -125,7 +125,7 @@ func TestMiniAppLaunchChecksOwnerMembershipAndOriginalTarget(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
 	setupGroup(t, e)
-	code := e.launchFor(t, 200, 123, "本群额度")
+	code := e.launchFor(t, 200, 123, "🏢 本群额度")
 	read := func(actor string) int {
 		h := e.bot.LaunchHandler(func(*http.Request) (string, bool) { return actor, true })
 		w := httptest.NewRecorder()
@@ -211,7 +211,7 @@ func TestPersonalShareRequiresExplicitOwnerConsent(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
 	setupGroup(t, e)
-	code := e.launchFor(t, 200, 71, "我的额度")
+	code := e.launchFor(t, 200, 71, "👤 我的额度")
 	e.send(200, "/start launch_"+code)
 	e.send(200, "/preview "+nativeYAML)
 	e.send(200, "/items latency.tcp")
@@ -268,9 +268,9 @@ func TestGroupCardCannotSwitchResourceOnReplay(t *testing.T) {
 	setupGroup(t, e)
 	e.groupSend(t, 200, 79, "/test@TestBot")
 	card := e.api.cardAt(t, -10001, 79)
-	e.click(t, 200, card, "我的额度")
+	e.click(t, 200, card, "👤 我的额度")
 	first := findButton(t, e.api.cardAt(t, -10001, 79), "私聊填写")
-	e.click(t, 200, card, "本群额度")
+	e.click(t, 200, card, "🏢 本群额度")
 	after := findButton(t, e.api.cardAt(t, -10001, 79), "私聊填写")
 	var n int
 	if err := e.bot.db.QueryRowContext(ctx, "SELECT count(*) FROM tg_launches WHERE card=? AND chat=?", card.ID, card.ChatID).Scan(&n); err != nil || n != 1 || first.URL != after.URL {
@@ -333,7 +333,7 @@ func TestContinuationRestoresLatestDraftInBothClients(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
 	setupGroup(t, e)
-	code := e.launchFor(t, 200, 53, "本群额度")
+	code := e.launchFor(t, 200, 53, "🏢 本群额度")
 	p, err := e.ctrl.Preview(ctx, "200", control.PreviewRequest{GroupID: "-10001", ContinuationID: code, Input: control.InputRequest{Value: nativeYAML}, Items: []string{"latency.tcp"}, Backends: []string{"b1"}})
 	if err != nil {
 		t.Fatal(err)

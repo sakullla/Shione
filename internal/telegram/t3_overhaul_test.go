@@ -392,15 +392,31 @@ func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
 	e := newBotEnv(t, false, func(c *Config) { c.PageSize = 2; c.MiniAppName = "workbench" })
 	setupGroup(t, e)
 
-	// 1. Group personal quota denial keeps "改用本群额度" + "取消" fallback buttons.
-	// User 301 has no personal grant, only group access.
-	e.groupSend(t, 301, 61, "/test@TestBot")
+	// 1. User 301 has no personal grant, only group access: the scope card
+	// offers only the group quota and cancel.
+	e.groupSend(t, 301, 60, "/test@TestBot")
+	onlyGroup := e.api.cardAt(t, -10001, 60)
+	if len(onlyGroup.Markup.Rows) != 1 || len(onlyGroup.Markup.Rows[0]) != 2 || onlyGroup.Markup.Rows[0][0].Text != lblGroupQuota || onlyGroup.Markup.Rows[0][1].Text != lblCancel {
+		t.Fatalf("scope card without personal rights = %+v", onlyGroup.Markup.Rows)
+	}
+	// A card shown while user 303 still had a personal grant falls back to
+	// "改用本群额度" + cancel once the grant is gone.
+	if _, err := e.ctrl.CreateUser(ctx, "100", control.UserInput{ID: "303", Name: "Carol"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ctrl.Grant(ctx, "100", "303"); err != nil {
+		t.Fatal(err)
+	}
+	e.groupSend(t, 303, 61, "/test@TestBot")
 	scopeCard := e.api.cardAt(t, -10001, 61)
-	e.click(t, 301, scopeCard, "我的额度")
+	if _, err := e.ctrl.Revoke(ctx, "100", "303"); err != nil {
+		t.Fatal(err)
+	}
+	e.click(t, 303, scopeCard, "👤 我的额度")
 	denied := e.api.cardAt(t, -10001, 61)
 	findButton(t, denied, "改用本群额度")
-	findButton(t, denied, "取消")
-	e.click(t, 301, denied, "改用本群额度")
+	findButton(t, denied, lblCancel)
+	e.click(t, 303, denied, "改用本群额度")
 	fallback := e.api.cardAt(t, -10001, 61)
 	findButton(t, fallback, "私聊填写")
 
@@ -413,7 +429,7 @@ func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
 	if err := e.bot.HandleUpdate(ctx, Update{Message: badMsg}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 62), "本群额度")
+	e.click(t, 200, e.api.cardAt(t, -10001, 62), "🏢 本群额度")
 	e.bot.cleanGroupSources(ctx)
 	e.api.mu.Lock()
 	delCount := len(e.api.deleted)
@@ -439,7 +455,7 @@ func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
 	if err := e.bot.HandleUpdate(ctx, Update{Message: okMsg}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 63), "本群额度")
+	e.click(t, 200, e.api.cardAt(t, -10001, 63), "🏢 本群额度")
 	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if err != nil || len(jobs) != 1 {
 		t.Fatalf("group tasks = %+v err=%v", jobs, err)
@@ -482,7 +498,16 @@ func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
 	if !strings.HasPrefix(slot, "invite_fast_") {
 		t.Fatalf("invite mode slot = %q, want invite_fast_*", slot)
 	}
+	// Another command while submitting asks first; abandoning runs it.
 	e.send(200, "/start")
+	leave := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(leave.Text, "你正在提交邀请") {
+		t.Fatalf("invite slot command = %q", leave.Text)
+	}
+	e.click(t, 200, leave, lblLeaveInvite)
+	if slot, _ = e.bot.activeKey(ctx, 200); slot != "personal" {
+		t.Fatalf("slot after abandoning = %q", slot)
+	}
 
 	// 5. Stray DM chitchat gives friendly guidance without resetting active draft or bumping version.
 	e.send(200, "/preview "+nativeYAML)
@@ -703,7 +728,7 @@ func TestStyleHideColumnsAndHTMLEscapingConsistency(t *testing.T) {
 	if err := e.bot.HandleUpdate(ctx, Update{Message: badPresetMsg}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 88), "本群额度")
+	e.click(t, 200, e.api.cardAt(t, -10001, 88), "🏢 本群额度")
 	groupErr := e.api.cardAt(t, -10001, 88).Text
 	if !strings.Contains(groupErr, "&lt;tag&gt;") || strings.Contains(groupErr, "&amp;lt;") {
 		t.Fatalf("group unknown preset error double-escaped or unescaped: %q", groupErr)

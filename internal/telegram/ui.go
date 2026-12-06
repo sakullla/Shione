@@ -1621,7 +1621,7 @@ const helpZH = `<b>❓ 汐音 · 使用帮助</b>
 <b>👥 群组用法</b>
 <code>/test@机器人</code> 订阅　在群内发起测试
 <code>/invite@机器人</code> [包含] [排除]　邀请成员私聊提交节点；回复成员可定向邀请
-<code>@机器人</code> 订阅　同 /test@机器人
+<code>@机器人</code> 订阅　同 /test@机器人；只发 <code>@机器人</code> 即发起测试邀请
 
 兼容命令：<code>/preview</code> <code>/preset</code> <code>/config</code> <code>/style</code> <code>/filter</code> <code>/params</code> <code>/rules</code> <code>/report</code> <code>/stop</code> <code>/cancel</code> <code>/whoami</code> <code>/link</code> <code>/invite</code>`
 

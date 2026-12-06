@@ -37,7 +37,7 @@ func TestGroupRuleFallbackPreviewKeepsRuleBackends(t *testing.T) {
 	}
 
 	e.groupSend(t, 200, 91, "/test@TestBot #二号规则 "+sub)
-	e.click(t, 200, e.api.cardAt(t, -10001, 91), "我的额度")
+	e.click(t, 200, e.api.cardAt(t, -10001, 91), "👤 我的额度")
 	card := e.api.cardAt(t, -10001, 91)
 	if !strings.Contains(card.Text, "额度") {
 		t.Fatalf("fallback card lacks quota hint: %q", card.Text)
@@ -80,7 +80,7 @@ func TestGroupCardKeepsNotesAcrossProgressEdits(t *testing.T) {
 	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 92), "本群额度")
+	e.click(t, 200, e.api.cardAt(t, -10001, 92), "🏢 本群额度")
 	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if err != nil || len(jobs) != 1 {
 		t.Fatalf("group tasks = %v err=%v", jobs, err)
@@ -109,9 +109,9 @@ func TestGroupCardKeepsNotesAcrossProgressEdits(t *testing.T) {
 	if !strings.HasPrefix(got, "<b>✅ 已完成") || !strings.Contains(got, note) {
 		t.Fatalf("progress edit lost notes: %q", got)
 	}
-	// The completion notice repeats only the summary.
-	if done := e.api.cardAt(t, -10001, 92).Text; !strings.Contains(done, "测试已结束") || strings.Contains(done, note) {
-		t.Fatalf("completion notice = %q", done)
+	// No completion notice: the edited card is the last message of the topic.
+	if done := e.api.cardAt(t, -10001, 92); done.ID != card.ID || strings.Contains(e.api.allMessages(), "测试已结束") {
+		t.Fatalf("completion notice = %+v", done)
 	}
 }
 

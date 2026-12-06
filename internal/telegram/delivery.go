@@ -50,7 +50,7 @@ func (b *Bot) reportOptions(ctx context.Context, actor string, res control.TaskR
 func (b *Bot) groupTaskKeys(ctx context.Context, d delivery, terminal bool) (keyboard, error) {
 	l := b.langOf(ctx, d.TG)
 	s := &session{Actor: d.Actor, TGID: d.TG, ChatID: d.Chat, ThreadID: d.Thread, lang: l}
-	row := []choice{{"私聊看进度", "group-report", d.Task}, {lblRefresh, "group-refresh", d.Task}, {lblStop, "group-stop", d.Task}}
+	row := []choice{{lblLiveReportDM, "group-report", d.Task}, {lblRefresh, "group-refresh", d.Task}, {lblStop, "group-stop", d.Task}}
 	if terminal {
 		row = []choice{{"私聊看原图", "group-report", d.Task}, {lblRetest, "group-retest", d.Task}, {lblNewTest, "group-new", ""}}
 	}
@@ -79,6 +79,7 @@ func (b *Bot) deliveryLoop() {
 			return
 		case <-timer.C:
 			b.scanDeliveries(b.watchCtx, true)
+			b.expireGroupSources(b.watchCtx)
 			b.cleanGroupSources(b.watchCtx)
 			b.sweepInvites(b.watchCtx)
 		}
@@ -86,6 +87,7 @@ func (b *Bot) deliveryLoop() {
 }
 func (b *Bot) drain(ctx context.Context) {
 	b.scanDeliveries(ctx, false)
+	b.expireGroupSources(ctx)
 	b.sweepInvites(ctx)
 }
 func (b *Bot) scanDeliveries(ctx context.Context, background bool) {
@@ -319,25 +321,8 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 			b.refreshPrivateTaskKeys(ctx, d, card, l)
 		}
 	}
-	if d.Kind == "group" && !groupImage {
-		keys, err := b.groupTaskKeys(ctx, d, true)
-		if err != nil {
-			return err
-		}
-		// Persist the send intent first; an unacknowledged network send must not be replayed.
-		claim, e := b.db.ExecContext(ctx, "UPDATE tg_delivery SET state='uncertain',reason='完成通知待确认' WHERE task=? AND chat=? AND thread=? AND kind=? AND state='pending'", d.Task, d.Chat, d.Thread, d.Kind)
-		if e != nil {
-			return e
-		}
-		if n, _ := claim.RowsAffected(); n != 1 {
-			return nil
-		}
-		_, err = b.client.replyCard(ctx, d.Chat, d.Thread, hb(tr(l, "🏁 测试已结束"))+"\n"+body, keys, d.Card)
-		if err != nil {
-			state, wait := deliveryFault(err)
-			return errors.Join(err, b.recordDelivery(ctx, d, state, "群完成通知未确认", b.now().Add(wait)))
-		}
-	}
+	// A group without report images ends with the progress card itself, now
+	// edited to its final summary and buttons; no extra completion message.
 	return b.recordDelivery(ctx, d, "sent", "", b.now())
 }
 

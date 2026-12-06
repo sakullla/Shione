@@ -465,7 +465,7 @@ func TestGroupTopicDirectLaunchRefreshRetestAndSmartPagination(t *testing.T) {
 		t.Fatal(err)
 	}
 	choiceCard := e.api.cardAt(t, -10001, 91)
-	e.click(t, 200, choiceCard, "本群额度")
+	e.click(t, 200, choiceCard, "🏢 本群额度")
 
 	// Launched directly in 1 step: topic card is already showing live progress (no DM confirmation link!).
 	topicCard := e.api.cardAt(t, -10001, 91)
@@ -536,7 +536,7 @@ func TestGroupTopicDirectLaunchRefreshRetestAndSmartPagination(t *testing.T) {
 	if err := e.bot.HandleUpdate(ctx, Update{Message: msgPersonal}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 92), "我的额度")
+	e.click(t, 200, e.api.cardAt(t, -10001, 92), "👤 我的额度")
 	pTopicCard := e.api.cardAt(t, -10001, 92)
 	if !strings.Contains(pTopicCard.Text, "已用个人额度开始测试") || strings.Contains(pTopicCard.Text, "US Node") {
 		t.Fatalf("personal-in-group topic card = %q", pTopicCard.Text)
@@ -705,7 +705,7 @@ func TestGroupRefreshNeverResurrectsTerminalOrUncertainDelivery(t *testing.T) {
 	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 95), "本群额度")
+	e.click(t, 200, e.api.cardAt(t, -10001, 95), "🏢 本群额度")
 	staleCard := e.api.cardAt(t, -10001, 95)
 	findButton(t, staleCard, "🔄 刷新")
 
@@ -727,8 +727,13 @@ func TestGroupRefreshNeverResurrectsTerminalOrUncertainDelivery(t *testing.T) {
 		}
 		return n
 	}
-	if got := countFinishedNotices(); got != 1 {
-		t.Fatalf("finished notices = %d, want 1", got)
+	// Without report images the progress card itself turns into the final
+	// summary; no separate completion notice is posted.
+	if got := countFinishedNotices(); got != 0 {
+		t.Fatalf("finished notices = %d, want 0", got)
+	}
+	if done := e.api.cardAt(t, -10001, 95); done.ID != staleCard.ID || !strings.Contains(done.Text, "已完成") {
+		t.Fatalf("terminal group card = %+v", done)
 	}
 
 	// Tap the stale "刷新" button after delivery reached 'sent'.
@@ -738,8 +743,8 @@ func TestGroupRefreshNeverResurrectsTerminalOrUncertainDelivery(t *testing.T) {
 		t.Fatalf("group-refresh mutated sent delivery state to %q (err=%v)", state, err)
 	}
 	e.bot.drain(ctx)
-	if got := countFinishedNotices(); got != 1 {
-		t.Fatalf("stale refresh caused duplicate completion notice: count=%d", got)
+	if got := countFinishedNotices(); got != 0 {
+		t.Fatalf("stale refresh caused a completion notice: count=%d", got)
 	}
 
 	// Also verify 'uncertain' state is never reverted to 'pending'.
@@ -788,7 +793,7 @@ func TestGroupSourceFallbackDeletesSourceOnParamLimitOrFilterEmpty(t *testing.T)
 		if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
 			t.Fatal(err)
 		}
-		e.click(t, 200, e.api.cardAt(t, -10001, 96), "本群额度")
+		e.click(t, 200, e.api.cardAt(t, -10001, 96), "🏢 本群额度")
 
 		card := e.api.cardAt(t, -10001, 96)
 		if strings.Contains(card.Text, "未识别到可用节点") {
@@ -835,7 +840,7 @@ func TestGroupSourceFallbackDeletesSourceOnParamLimitOrFilterEmpty(t *testing.T)
 		if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
 			t.Fatal(err)
 		}
-		e.click(t, 200, e.api.cardAt(t, -10001, 97), "本群额度")
+		e.click(t, 200, e.api.cardAt(t, -10001, 97), "🏢 本群额度")
 
 		card := e.api.cardAt(t, -10001, 97)
 		if !strings.Contains(card.Text, "筛选排除") {

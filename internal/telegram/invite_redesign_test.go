@@ -133,7 +133,7 @@ func TestNonAdminCommandDeleteSuppressesDMWarningWhileSensitiveSourceWarns(t *te
 	if err := e.bot.HandleUpdate(ctx, Update{Message: testMsg}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 9), "本群额度")
+	e.click(t, 200, e.api.cardAt(t, -10001, 9), "🏢 本群额度")
 	e.bot.cleanGroupSources(ctx)
 	if !strings.Contains(e.api.allMessages(), "源消息未能删除") {
 		t.Fatalf("sensitive /test source did NOT send DM delete warning:\n%s", e.api.allMessages())
@@ -264,7 +264,7 @@ func TestSponsorAdjustmentPanelRequireConfirmAndReissueInPlace(t *testing.T) {
 	_, invID, _ := strings.Cut(dmBtn.URL, "?start=invite_")
 
 	// Non-sponsor clicking Adjust or Cancel gets explicit toast and card does NOT change.
-	e.click(t, 301, card, "⚙️ 调整")
+	e.click(t, 301, card, "🛠 调整")
 	if toast := e.api.lastToast(); !strings.Contains(toast, "仅发起人") {
 		t.Fatalf("non-sponsor adjust toast = %q", toast)
 	}
@@ -273,12 +273,12 @@ func TestSponsorAdjustmentPanelRequireConfirmAndReissueInPlace(t *testing.T) {
 	}
 
 	// Sponsor adjusts in place: switch preset -> allow_pick -> require_confirm -> back to invite card.
-	e.click(t, 200, card, "⚙️ 调整")
+	e.click(t, 200, card, "🛠 调整")
 	adj := e.api.cardAt(t, -10001, 21)
 	if adj.ID != card.ID || !strings.Contains(adj.Text, "调整邀请配置") {
 		t.Fatalf("adjust panel = %+v", adj)
 	}
-	e.click(t, 200, adj, "🎯 切换方案")
+	e.click(t, 200, adj, "⚡ 快捷方案")
 	e.click(t, 200, e.api.cardAt(t, -10001, 21), "🎬 全量解锁")
 	adj = e.api.cardAt(t, -10001, 21)
 	if !strings.Contains(adj.Text, "全量解锁") {
@@ -286,7 +286,7 @@ func TestSponsorAdjustmentPanelRequireConfirmAndReissueInPlace(t *testing.T) {
 	}
 	e.click(t, 200, adj, "☐ 允许受邀人自选")
 	e.click(t, 200, e.api.cardAt(t, -10001, 21), "☐ 需我确认后再测")
-	e.click(t, 200, e.api.cardAt(t, -10001, 21), "↩️ 返回邀请卡")
+	e.click(t, 200, e.api.cardAt(t, -10001, 21), "← 返回邀请卡")
 	updatedCard := e.api.cardAt(t, -10001, 21)
 	if updatedCard.ID != card.ID || !strings.Contains(updatedCard.Text, "需发起人确认") || !strings.Contains(updatedCard.Text, "允许自选") {
 		t.Fatalf("updated invite card = %q", updatedCard.Text)
@@ -304,7 +304,7 @@ func TestSponsorAdjustmentPanelRequireConfirmAndReissueInPlace(t *testing.T) {
 		t.Fatalf("DM guidance card = %q", guidance.Text)
 	}
 	findButton(t, guidance, "🌐 网页提交")
-	findButton(t, guidance, "🎯 切换方案")
+	findButton(t, guidance, "⚡ 快捷方案")
 	findButton(t, guidance, "❌ 放弃邀请")
 
 	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
@@ -470,12 +470,12 @@ func TestPersonalQuotaGroupInviteDeliveryAndGroupReportToggle(t *testing.T) {
 				t.Fatal(err)
 			}
 			card := e.api.cardAt(t, -10001, 44)
-			e.click(t, 200, card, "⚙️ 调整")
+			e.click(t, 200, card, "🛠 调整")
 			e.click(t, 200, e.api.cardAt(t, -10001, 44), "💳 切到个人额度")
 			if allowGroupReport {
 				e.click(t, 200, e.api.cardAt(t, -10001, 44), "☐ 个人额度回群出图")
 			}
-			e.click(t, 200, e.api.cardAt(t, -10001, 44), "↩️ 返回邀请卡")
+			e.click(t, 200, e.api.cardAt(t, -10001, 44), "← 返回邀请卡")
 			updated := e.api.cardAt(t, -10001, 44)
 			_, invID, _ := strings.Cut(findButton(t, updated, "💬 私聊提交").URL, "?start=invite_")
 
@@ -531,9 +531,9 @@ func TestGuestInviteHTTPAPIIsolationAndLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	card := e.api.cardAt(t, -10001, 55)
-	e.click(t, 200, card, "⚙️ 调整")
+	e.click(t, 200, card, "🛠 调整")
 	e.click(t, 200, e.api.cardAt(t, -10001, 55), "☐ 允许受邀人自选")
-	e.click(t, 200, e.api.cardAt(t, -10001, 55), "↩️ 返回邀请卡")
+	e.click(t, 200, e.api.cardAt(t, -10001, 55), "← 返回邀请卡")
 	_, invID, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 55), "💬 私聊提交").URL, "?start=invite_")
 
 	// Mint real Telegram Mini App sessions for ungranted guests 301, 302 and sponsor 200.
@@ -722,9 +722,9 @@ func TestInviteReviewP0NoCrossUserDraftHijackAndPresetPreserved(t *testing.T) {
 		t.Fatal(err)
 	}
 	card := e.api.cardAt(t, -10001, 61)
-	e.click(t, 200, card, "⚙️ 调整")
+	e.click(t, 200, card, "🛠 调整")
 	e.click(t, 200, e.api.cardAt(t, -10001, 61), "☐ 允许受邀人自选")
-	e.click(t, 200, e.api.cardAt(t, -10001, 61), "↩️ 返回邀请卡")
+	e.click(t, 200, e.api.cardAt(t, -10001, 61), "← 返回邀请卡")
 	_, invID, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 61), "💬 私聊提交").URL, "?start=invite_")
 
 	origInv, _, err := e.bot.readInvite(ctx, invID)
@@ -811,7 +811,7 @@ func TestInviteReviewP0NoCrossUserDraftHijackAndPresetPreserved(t *testing.T) {
 	if prevRec302.Code != http.StatusOK {
 		t.Fatalf("302 preview = %d %s", prevRec302.Code, prevRec302.Body.String())
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 61), "⚙️ 调整")
+	e.click(t, 200, e.api.cardAt(t, -10001, 61), "🛠 调整")
 	e.click(t, 200, e.api.cardAt(t, -10001, 61), "👤 切回仅本人提交")
 	if _, dErr := e.ctrl.ContinuationDraft(ctx, "200", invID); !control.IsCode(dErr, control.CodeNotFound) {
 		t.Fatalf("302's draft survived sponsor target edit: err=%v", dErr)
@@ -843,7 +843,7 @@ func TestInviteReviewP1StaleSponsorButtonsDoNotOverwriteSubmittedCard(t *testing
 	findButton(t, completedCard, "私聊看原图")
 
 	// Clicking stale Adjust or Cancel from the original open invite card MUST NOT overwrite the completed card!
-	e.click(t, 200, staleOpenCard, "⚙️ 调整")
+	e.click(t, 200, staleOpenCard, "🛠 调整")
 	if toast := e.api.lastToast(); !strings.Contains(toast, "已提交") {
 		t.Fatalf("stale adjust toast = %q", toast)
 	}
@@ -868,9 +868,9 @@ func TestInviteReviewP1PendingConfirmExpiryAndDiscardLifecycleSync(t *testing.T)
 	// Case A: Expired pending_confirm cannot be submitted even before sweepInvites runs.
 	msgA := &Message{MessageID: 110, ThreadID: 63, From: &User{ID: 200}, ReplyTo: &Message{MessageID: 109, From: &User{ID: 301}}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/invite"}
 	_ = e.bot.HandleUpdate(ctx, Update{Message: msgA})
-	e.click(t, 200, e.api.cardAt(t, -10001, 63), "⚙️ 调整")
+	e.click(t, 200, e.api.cardAt(t, -10001, 63), "🛠 调整")
 	e.click(t, 200, e.api.cardAt(t, -10001, 63), "☐ 需我确认后再测")
-	e.click(t, 200, e.api.cardAt(t, -10001, 63), "↩️ 返回邀请卡")
+	e.click(t, 200, e.api.cardAt(t, -10001, 63), "← 返回邀请卡")
 	_, invA, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 63), "💬 私聊提交").URL, "?start=invite_")
 
 	e.send(301, "/start invite_"+invA)
@@ -899,9 +899,9 @@ func TestInviteReviewP1PendingConfirmExpiryAndDiscardLifecycleSync(t *testing.T)
 	// Case B: Discarding a pending_confirm draft from Web/DM marks tg_invites canceled and syncs the group card!
 	msgB := &Message{MessageID: 112, ThreadID: 64, From: &User{ID: 200}, ReplyTo: &Message{MessageID: 111, From: &User{ID: 301}}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/invite"}
 	_ = e.bot.HandleUpdate(ctx, Update{Message: msgB})
-	e.click(t, 200, e.api.cardAt(t, -10001, 64), "⚙️ 调整")
+	e.click(t, 200, e.api.cardAt(t, -10001, 64), "🛠 调整")
 	e.click(t, 200, e.api.cardAt(t, -10001, 64), "☐ 需我确认后再测")
-	e.click(t, 200, e.api.cardAt(t, -10001, 64), "↩️ 返回邀请卡")
+	e.click(t, 200, e.api.cardAt(t, -10001, 64), "← 返回邀请卡")
 	cardB := e.api.cardAt(t, -10001, 64)
 	_, invB, _ := strings.Cut(findButton(t, cardB, "💬 私聊提交").URL, "?start=invite_")
 
@@ -970,9 +970,9 @@ func TestInviteReviewP2PersonalQuotaGroupInviteRetestSucceeds(t *testing.T) {
 
 	msg := &Message{MessageID: 130, ThreadID: 66, From: &User{ID: 200}, ReplyTo: &Message{MessageID: 129, From: &User{ID: 301}}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/invite"}
 	_ = e.bot.HandleUpdate(ctx, Update{Message: msg})
-	e.click(t, 200, e.api.cardAt(t, -10001, 66), "⚙️ 调整")
+	e.click(t, 200, e.api.cardAt(t, -10001, 66), "🛠 调整")
 	e.click(t, 200, e.api.cardAt(t, -10001, 66), "💳 切到个人额度")
-	e.click(t, 200, e.api.cardAt(t, -10001, 66), "↩️ 返回邀请卡")
+	e.click(t, 200, e.api.cardAt(t, -10001, 66), "← 返回邀请卡")
 	_, invID, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 66), "💬 私聊提交").URL, "?start=invite_")
 
 	e.send(301, "/start invite_"+invID)

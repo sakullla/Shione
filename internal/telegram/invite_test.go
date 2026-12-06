@@ -115,7 +115,7 @@ func TestInvitationIsBoundToRecipientAndSponsor(t *testing.T) {
 		t.Fatalf("expected preview confirmation card: %s", preview.Text)
 	}
 	e.click(t, 301, preview, "✅ 确认开测")
-	if got := e.send(301, "/start invite_"+code); !strings.Contains(got, "已填写") {
+	if got := e.send(301, "/start invite_"+code); !strings.Contains(got, "已使用") {
 		t.Fatalf("replay: %s; history: %s", got, e.api.allMessages())
 	}
 	if _, err := e.ctrl.Backends(ctx, "301"); err == nil {
@@ -139,7 +139,7 @@ func TestRestrictedGroupReceivesOnlySummary(t *testing.T) {
 			e := newBotEnv(t, true, func(c *Config) { c.PollInterval = time.Hour })
 			setupGroup(t, e)
 			ctx := context.Background()
-			code := e.launchFor(t, 200, 42, "本群额度")
+			code := e.launchFor(t, 200, 42, "🏢 本群额度")
 			p, err := e.ctrl.Preview(ctx, "200", control.PreviewRequest{GroupID: "-10001", ContinuationID: code, Input: control.InputRequest{Value: nativeYAML}, Items: []string{"latency.tcp"}, Backends: []string{"b1"}})
 			if err != nil {
 				t.Fatal(err)
@@ -160,8 +160,9 @@ func TestRestrictedGroupReceivesOnlySummary(t *testing.T) {
 			}
 			e.dispatch(task.TaskID)
 			e.bot.drain(ctx)
-			if e.api.photoCount() != 0 || !strings.Contains(e.api.cardAt(t, -10001, 42).Text, "测试已结束") {
-				t.Fatal("expected summary only")
+			// The group card itself ends as the summary; no extra notice.
+			if e.api.photoCount() != 0 || !strings.Contains(e.api.cardAt(t, -10001, 42).Text, "已完成") || strings.Contains(e.api.allMessages(), "测试已结束") {
+				t.Fatalf("expected summary only: %s", e.api.allMessages())
 			}
 		})
 	}
@@ -226,7 +227,7 @@ func TestGroupReplySourceDeletedAfterDraftAndPrivateCardRestored(t *testing.T) {
 	if beforeDraft != 0 {
 		t.Fatal("source deleted before a usable draft existed")
 	}
-	e.click(t, 200, choice, "本群额度")
+	e.click(t, 200, choice, "🏢 本群额度")
 	card := e.api.cardAt(t, -10001, 76)
 	if strings.Contains(card.Text, "US Node") {
 		t.Fatal(card.Text)

@@ -249,7 +249,7 @@ func TestKoipyGroupTestUsesSameParser(t *testing.T) {
 	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 71), "我的额度")
+	e.click(t, 200, e.api.cardAt(t, -10001, 71), "👤 我的额度")
 	task, names := e.lastTask(t)
 	if !slices.Equal(names, []string{"日本 05 剩余流量", "日本 06"}) {
 		t.Fatalf("nodes = %v", names)

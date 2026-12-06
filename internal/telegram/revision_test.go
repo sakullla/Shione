@@ -36,7 +36,7 @@ func TestPageDeliveryReauthorizesAfterFirstPhoto(t *testing.T) {
 			if mode == "manual-left-group" {
 				group = "-10001"
 				setupGroup(t, e)
-				e.send(200, "/start launch_"+e.launchFor(t, 200, 31, "本群额度"))
+				e.send(200, "/start launch_"+e.launchFor(t, 200, 31, "🏢 本群额度"))
 			}
 			e.send(200, "/preview "+nativeYAML)
 			e.send(200, "/items latency.tcp")
@@ -81,7 +81,7 @@ func TestDraftDiscardInvalidatesBothEntrypoints(t *testing.T) {
 			ctx := context.Background()
 			e := newBotEnv(t, false)
 			setupGroup(t, e)
-			entry := e.launchFor(t, 200, 7, "本群额度")
+			entry := e.launchFor(t, 200, 7, "🏢 本群额度")
 			e.send(200, "/start launch_"+entry)
 			e.send(200, "/preview "+nativeYAML)
 			e.click(t, 200, e.api.cardAt(t, 200, 0), "🧪 检测项目")
@@ -136,7 +136,7 @@ func TestDraftDiscardInvalidatesBothEntrypoints(t *testing.T) {
 			if !strings.Contains(e.api.cardAt(t, 200, 0).Text, "过期") {
 				t.Fatal("old private link restored")
 			}
-			fresh := e.launchFor(t, 200, 7, "本群额度")
+			fresh := e.launchFor(t, 200, 7, "🏢 本群额度")
 			e.send(200, "/start launch_"+fresh)
 			e.send(200, nativeYAML)
 			e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查并开测")
@@ -152,14 +152,14 @@ func TestRetestUsesSourceTopicAndPreservesOtherDraft(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
 	setupGroup(t, e)
-	a := e.launchFor(t, 200, 11, "本群额度")
+	a := e.launchFor(t, 200, 11, "🏢 本群额度")
 	e.send(200, "/start launch_"+a)
 	e.send(200, nativeYAML)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查并开测")
 	src, _ := e.bot.readLaunch(ctx, a)
 	e.dispatch(src.Task)
 	e.bot.drain(ctx)
-	b := e.launchFor(t, 200, 22, "本群额度")
+	b := e.launchFor(t, 200, 22, "🏢 本群额度")
 	e.send(200, "/start launch_"+b)
 	e.send(200, "/preview "+nativeYAML)
 	before, _ := e.ctrl.ContinuationDraft(ctx, "200", b)
@@ -200,7 +200,7 @@ func TestDisableAutoReportKeepsLiveProgressAndGroupSummary(t *testing.T) {
 			break
 		}
 	}
-	g := e.launchFor(t, 200, 52, "本群额度")
+	g := e.launchFor(t, 200, 52, "🏢 本群额度")
 	e.send(200, "/start launch_"+g)
 	e.send(200, nativeYAML)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "轻量检查并开测")

@@ -30,7 +30,7 @@ func buttonStyle(c choice) string {
 	switch c.command {
 	case "confirm", "link", "light-run", "fix-drop-unavailable", "fix-reset-params", "inv-dm-confirm":
 		return "success"
-	case "stop", "group-stop", "items-none", "items-cat-off", "filter-clear", "rule-delete", "inv-cancel", "inv-dm-abandon":
+	case "stop", "group-stop", "items-none", "items-cat-off", "filter-clear", "rule-delete", "inv-cancel", "inv-dm-abandon", "inv-slot-leave", "launch-discard":
 		return "danger"
 	default:
 		return ""
@@ -71,7 +71,8 @@ func (b *Bot) keys(ctx context.Context, s *session, rows [][]choice) (keyboard, 
 			case "status", "pages", "page", "morepages", "pages-all", "live-report", "retest", "stop", "share", "home", "help", "settings",
 				"inv-page", "inv-pages", "inv-pages-all", "inv-dm-confirm", "inv-dm-abandon", "inv-dm-presets", "inv-dm-set-preset", "inv-dm-filter", "inv-dm-resend", "inv-dm-back",
 				"inv-cfg", "inv-back", "inv-cancel", "inv-reissue", "inv-presets", "inv-set-quick", "inv-set-rule", "inv-backends", "inv-toggle-backend",
-				"inv-toggle-target", "inv-toggle-quota", "inv-toggle-pick", "inv-toggle-confirm", "inv-toggle-group-report":
+				"inv-toggle-target", "inv-toggle-quota", "inv-toggle-pick", "inv-toggle-confirm", "inv-toggle-group-report",
+				"inv-slot-keep", "inv-slot-leave":
 				version = 0 // Task, invitation and top-level navigation actions recheck access cleanly across refreshes/binding.
 			}
 			_, err = tx.ExecContext(ctx, `INSERT INTO tg_actions(id,actor,tgid,chat,thread,slot,version,command,value,expires) VALUES(?,?,?,?,?,?,?,?,?,?)`, key, s.Actor, s.TGID, s.ChatID, s.ThreadID, s.Key, version, item.command, item.value, b.now().Add(24*time.Hour).Unix())
@@ -167,19 +168,26 @@ func (b *Bot) membership(ctx context.Context, group, tg string) (control.GroupMe
 	return control.GroupMembership{Admin: admin, Member: admin || member.Status == "member" || (member.Status == "restricted" && member.IsMember)}, err
 }
 
-// quotaChoices is the scope picker shown in groups.
-func quotaChoices(value string) []choice {
-	return []choice{{"我的额度", "personal", value}, {"本群额度", "group", value}}
-}
-
 func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	text := m.Text
 	if text == "" {
 		text = m.Caption
 	}
 	command := strings.Fields(text)
+	// "@bot" alone invites, "@bot <subscription>" (or a file, or a reply to
+	// a message with nodes) tests, any other text gets a usage notice.
+	usageOnly := false
 	if len(command) >= 1 && strings.HasPrefix(command[0], "@") && isBotUsername(command[0][1:]) {
-		text = "/invite" + strings.TrimSpace(text)
+		rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), command[0]))
+		switch mentionRoute(m, rest) {
+		case "test":
+			text = "/test" + strings.TrimSpace(text)
+		case "usage":
+			usageOnly = true
+			text = "/help" + command[0]
+		default:
+			text = "/invite" + strings.TrimSpace(text)
+		}
 		command = strings.Fields(text)
 	}
 	if len(command) == 0 || !strings.HasPrefix(command[0], "/") {
@@ -197,6 +205,9 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 		!reply.From.IsBot && reply.SenderChat == nil && reply.ForumTopicCreated == nil
 	testReply := cmd == "/test" && m.ReplyTo != nil && m.ReplyTo.From != nil && !m.ReplyTo.From.IsBot
 	if !at && cmd != "/invite" && !testReply && (m.ReplyTo == nil || m.ReplyTo.From == nil || !m.ReplyTo.From.IsBot) {
+		if cmd == "/test" {
+			return b.bareTestNotice(ctx, m, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), command[0])))
+		}
 		return nil
 	}
 	name, err := b.botName(ctx)
@@ -207,6 +218,9 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 		return nil
 	}
 	l := b.resolveUserLang(ctx, m.From.ID, m.From.LanguageCode)
+	if usageOnly {
+		return b.groupUsageNotice(ctx, m, l, name)
+	}
 	say := func(text string) error {
 		_, err := b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, text, nil)
 		return err
@@ -215,13 +229,14 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	if err != nil {
 		return err
 	}
-	g, err := b.ctrl.RequireGroup(ctx, actor, strconv.FormatInt(m.Chat.ID, 10), false)
+	groupID := strconv.FormatInt(m.Chat.ID, 10)
+	g, err := b.ctrl.RequireGroup(ctx, actor, groupID, false)
 	if err != nil {
 		return b.groupOnboardingCard(ctx, m, l, err)
 	}
 	s := &session{Actor: actor, TGID: m.From.ID, ChatID: m.Chat.ID, ThreadID: m.ThreadID, lang: l}
 	if cmd == "/help" {
-		return say(hb(tr(l, "汐音 · 群组")) + "\n" + trf(l, "%s [#方案]　发起测试", hcode("/test@"+name)) + "\n" + trf(l, "%s [open] [#方案] [包含] [排除]　发起测试邀请；回复成员可定向邀请", hcode("/invite@"+name)))
+		return say(hb(tr(l, "汐音 · 群组")) + "\n" + strings.Join(groupHelpLines(l, name), "\n"))
 	}
 	if cmd == "/invite" {
 		_, _, _, args := splitCommandQuery(text)
@@ -229,8 +244,12 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	}
 	value := ""
 	prompt := hb(tr(l, "新测试 · 选择额度"))
+	var staged stagedGroupInput
+	var source int64
+	hasInput := false
 	if cmd == "/test" {
-		staged, source, ok, e := b.groupTestInput(ctx, m, actor, query, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), command[0])), l)
+		var e error
+		staged, source, hasInput, e = b.groupTestInput(ctx, m, actor, query, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), command[0])), l)
 		var argErr *testArgsError
 		if errors.As(e, &argErr) {
 			return say(esc(argErr.Error()))
@@ -238,30 +257,60 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 		if e != nil {
 			return say(tr(l, "❌ 无法读取配置文件，请重试或私聊发送"))
 		}
-		if ok {
-			raw, e := json.Marshal(staged)
-			if e != nil {
-				return e
-			}
-			value = "source_" + nonce()
-			if _, e = b.db.ExecContext(ctx, "INSERT INTO tg_group_sources(id,chat,command,source,input,expires) VALUES(?,?,?,?,?,?)", value, m.Chat.ID, m.MessageID, source, string(raw), b.now().Add(15*time.Minute).Unix()); e != nil {
-				return e
-			}
-			prompt = hb(tr(l, "已收到节点 · 选择额度")) + "\n" + tr(l, "选定后立即开测，源消息自动删除")
-			if len(staged.Notes) > 0 {
-				prompt += "\n" + strings.Join(staged.Notes, "\n")
-			}
-		} else if strings.TrimSpace(query) != "" || staged.Preset != "" || !staged.Overrides.empty() {
-			prompt += "\n" + tr(l, "ℹ️ 未附带节点，此流程中方案、筛选与 ? 参数不生效")
-		}
 	}
-	if err = b.card(ctx, s, prompt, quotaChoices(value)); err != nil {
+	// Offer only the quotas that can run: personal quota needs personal
+	// testing rights, group quota a usable group backend.
+	personal := b.hasPersonalAccess(ctx, actor)
+	state := b.groupBackendState(ctx, actor, groupID)
+	groupOK := state == control.CatalogBackendsOK
+	if !groupOK && !personal {
+		if hasInput {
+			// The test cannot start: still remove the subscription from the chat.
+			for _, msg := range []int64{m.MessageID, source} {
+				if err = b.queueSensitiveDelete(ctx, m.Chat.ID, msg, m.From.ID); err != nil {
+					return err
+				}
+			}
+		}
+		return b.replyNoBackend(ctx, m, actor, groupID, state, l)
+	}
+	if hasInput {
+		raw, e := json.Marshal(staged)
+		if e != nil {
+			return e
+		}
+		value = "source_" + nonce()
+		if _, e = b.db.ExecContext(ctx, "INSERT INTO tg_group_sources(id,chat,command,source,input,expires,tgid) VALUES(?,?,?,?,?,?,?)", value, m.Chat.ID, m.MessageID, source, string(raw), b.now().Add(15*time.Minute).Unix(), m.From.ID); e != nil {
+			return e
+		}
+		prompt = hb(tr(l, "已收到节点 · 选择额度")) + "\n" + tr(l, "选定后立即开测，源消息自动删除")
+		if len(staged.Notes) > 0 {
+			prompt += "\n" + strings.Join(staged.Notes, "\n")
+		}
+	} else if strings.TrimSpace(query) != "" || staged.Preset != "" || !staged.Overrides.empty() {
+		prompt += "\n" + tr(l, "ℹ️ 未附带节点，此流程中方案、筛选与 ? 参数不生效")
+	}
+	if !groupOK {
+		prompt += "\n" + tr(l, "ℹ️ 本群暂无可用执行节点，可使用个人额度")
+	}
+	card, err := b.cardMessage(ctx, s, prompt, groupQuotaRows(personal, groupOK, value)...)
+	if err != nil {
 		return err
 	}
 	if value == "" {
 		return b.queueGroupCommand(ctx, m.Chat.ID, m.MessageID, m.From.ID)
 	}
-	return nil
+	_, err = b.db.ExecContext(ctx, "UPDATE tg_group_sources SET card=? WHERE id=?", card, value)
+	return err
+}
+
+// cardMessage is card that also returns the message now carrying the card.
+func (b *Bot) cardMessage(ctx context.Context, s *session, text string, rows ...[]choice) (int64, error) {
+	keys, err := b.keys(ctx, s, rows)
+	if err != nil {
+		return 0, err
+	}
+	return b.show(ctx, s, tr(s.lang, text), keys)
 }
 
 // replySource returns the replied message when it can carry nodes: a user
@@ -338,6 +387,10 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 			return b.receiveInvite(ctx, m, strings.TrimPrefix(key, "invite_"))
 		}
 		invID, _ := invitePayloadParts(strings.TrimPrefix(key, "invite_"))
+		if cmd != "cancel" && b.inviteSlotLive(ctx, m.From.ID, invID) {
+			// Another command would silently drop the invitation: ask first.
+			return b.inviteSlotConfirm(ctx, actor, m, key, invID, cmd)
+		}
 		_, _, _ = b.releaseInvite(ctx, invID, m.From.ID)
 		if cmd == "cancel" {
 			return b.reply(ctx, m.Chat.ID, tr(b.langOf(ctx, m.From.ID), "👋 已退出本次邀请，未提交任何测试。"))
@@ -378,7 +431,7 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 				if err = b.saveSession(ctx, s, true); err != nil {
 					return err
 				}
-				return b.reply(ctx, s.ChatID, hb(trf(s.lang, "%s草稿", quotaLabel(s.lang, s.GroupID)))+"\n"+tr(s.lang, "发送订阅链接、节点链接或配置文件。"))
+				return b.launchDraftCard(ctx, s, launch)
 			}
 			key = "personal"
 		}

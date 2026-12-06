@@ -60,6 +60,9 @@ type Bot struct {
 	username         string
 	offset           int64
 	nextCleanup      time.Time
+	// groupNotices throttles the "testing not enabled" card per group (see
+	// groupNoticeQuiet). It is process local: a restart may repeat it once.
+	groupNotices sync.Map // notice key -> time.Time
 
 	watchCtx    context.Context
 	watchCancel context.CancelFunc
