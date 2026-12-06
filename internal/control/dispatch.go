@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -543,12 +544,14 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 	}
 	journal := ""
 	resolverHonored := false
+	multiThreadHonored := false
 	m, managed := exec.(worker.ManagedExecutor)
 	if managed {
 		probe, cancel := context.WithTimeout(ctx, 3*time.Second)
 		caps, e := m.Capabilities(probe)
 		cancel()
 		resolverHonored = caps.SubscriptionDNS
+		multiThreadHonored = caps.MultiThreadSpeed
 		if e != nil {
 			if !pending {
 				return c.markUncertain(ctx, id, bid)
@@ -622,9 +625,21 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 		}
 	}
 	customProbes := frozenCustomProbes(c.loadedCustomProbesBestEffort(ctx), selection)
+	execParams := withFrozenSpeed(rec.Params, speed)
+	hasDownload := slices.Contains(selection.Selected, engine.ItemDownload)
+	hasUpload := slices.Contains(selection.Selected, engine.ItemUpload)
+	multiThreadRequested := speedConfigurable(b.Kind) && ((hasDownload && execParams.DownloadThreads > 1) || (hasUpload && execParams.UploadThreads > 1))
+	if multiThreadRequested && !multiThreadHonored {
+		if hasDownload && execParams.DownloadThreads > 1 {
+			execParams.DownloadThreads = engine.DefaultDownloadThreads
+		}
+		if hasUpload && execParams.UploadThreads > 1 {
+			execParams.UploadThreads = engine.DefaultUploadThreads
+		}
+	}
 	req := worker.ExecRequest{
 		TaskID: id, BackendID: bid, Attempt: attempt, Nodes: rec.Nodes, Selection: selection,
-		Scripts: scripts, CustomProbes: customProbes, Params: withFrozenSpeed(rec.Params, speed),
+		Scripts: scripts, CustomProbes: customProbes, Params: execParams,
 		PerNodeLimit: limit, Deadline: time.Now().Add(c.cfg.TaskTimeout), MaxConcurrentNodes: maxConcurrent,
 		Resolver: rec.Resolver,
 	}
@@ -636,6 +651,11 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 		// The backend ignores the resolver field and resolves node servers
 		// with its own DNS; say so on its result instead of staying silent.
 		if err := c.store.addBackendNotice(id, bid, NoticeSubscriptionDNSUnsupported); err != nil {
+			return err
+		}
+	}
+	if multiThreadRequested && !multiThreadHonored {
+		if err := c.store.addBackendNotice(id, bid, NoticeMultiThreadUnsupported); err != nil {
 			return err
 		}
 	}

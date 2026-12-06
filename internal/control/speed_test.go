@@ -20,15 +20,15 @@ func TestEffectiveSpeedResolution(t *testing.T) {
 		want            SpeedEffective
 	}{
 		{"unset keeps engine default and no limit", SpeedLimits{}, SpeedLimits{},
-			SpeedEffective{DefaultDownloadSeconds: engine.DefaultDownloadSeconds, DefaultUploadSeconds: engine.DefaultUploadSeconds}},
+			SpeedEffective{DefaultDownloadSeconds: engine.DefaultDownloadSeconds, DefaultUploadSeconds: engine.DefaultUploadSeconds, DefaultDownloadThreads: engine.DefaultDownloadThreads, DefaultUploadThreads: engine.DefaultUploadThreads}},
 		{"global default and limit", SpeedLimits{DefaultDownloadSeconds: 5, MaxUploadSeconds: 20}, SpeedLimits{},
-			SpeedEffective{DefaultDownloadSeconds: 5, DefaultUploadSeconds: 15, MaxUploadSeconds: 20}},
+			SpeedEffective{DefaultDownloadSeconds: 5, DefaultUploadSeconds: 15, MaxUploadSeconds: 20, DefaultDownloadThreads: 1, DefaultUploadThreads: 1}},
 		{"backend overrides global", SpeedLimits{DefaultDownloadSeconds: 5, MaxDownloadSeconds: 30}, SpeedLimits{DefaultDownloadSeconds: 8, MaxDownloadSeconds: 15},
-			SpeedEffective{DefaultDownloadSeconds: 8, DefaultUploadSeconds: 15, MaxDownloadSeconds: 15}},
+			SpeedEffective{DefaultDownloadSeconds: 8, DefaultUploadSeconds: 15, MaxDownloadSeconds: 15, DefaultDownloadThreads: 1, DefaultUploadThreads: 1}},
 		{"global default above backend limit uses the limit", SpeedLimits{DefaultDownloadSeconds: 20}, SpeedLimits{MaxDownloadSeconds: 15},
-			SpeedEffective{DefaultDownloadSeconds: 15, DefaultUploadSeconds: 15, MaxDownloadSeconds: 15}},
+			SpeedEffective{DefaultDownloadSeconds: 15, DefaultUploadSeconds: 15, MaxDownloadSeconds: 15, DefaultDownloadThreads: 1, DefaultUploadThreads: 1}},
 		{"engine default above limit uses the limit", SpeedLimits{MaxUploadSeconds: 4}, SpeedLimits{},
-			SpeedEffective{DefaultDownloadSeconds: 15, DefaultUploadSeconds: 4, MaxUploadSeconds: 4}},
+			SpeedEffective{DefaultDownloadSeconds: 15, DefaultUploadSeconds: 4, MaxUploadSeconds: 4, DefaultDownloadThreads: 1, DefaultUploadThreads: 1}},
 	}
 	for _, tc := range cases {
 		if got := effectiveSpeed(tc.global, tc.backend); got != tc.want {
@@ -318,7 +318,7 @@ func TestScopedSpeedCombinesSelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := SpeedEffective{DefaultDownloadSeconds: 6, DefaultUploadSeconds: 15, MaxDownloadSeconds: 6, MaxUploadSeconds: 30}
+	want := SpeedEffective{DefaultDownloadSeconds: 6, DefaultUploadSeconds: 15, MaxDownloadSeconds: 6, MaxUploadSeconds: 30, DefaultDownloadThreads: 1, DefaultUploadThreads: 1}
 	if s.Combined != want || len(s.Backends) != 2 {
 		t.Fatalf("combined = %+v backends=%v, want %+v", s.Combined, s.Backends, want)
 	}
@@ -326,7 +326,7 @@ func TestScopedSpeedCombinesSelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (SpeedEffective{DefaultDownloadSeconds: 8, DefaultUploadSeconds: 15, MaxUploadSeconds: 30}); s.Combined != want {
+	if want := (SpeedEffective{DefaultDownloadSeconds: 8, DefaultUploadSeconds: 15, MaxUploadSeconds: 30, DefaultDownloadThreads: 1, DefaultUploadThreads: 1}); s.Combined != want {
 		t.Fatalf("b only = %+v, want %+v", s.Combined, want)
 	}
 }

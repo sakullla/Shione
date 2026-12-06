@@ -241,6 +241,7 @@ func (c *Controller) publicResult(r *TaskResult, nodes []model.ProxyNode) {
 		m.Network = nil
 		m.Entries = nil
 		m.NetworkNote, m.NetworkNoteEN = "", ""
+		m.UnlockRelation, m.ExitRegion = "", ""
 		safeNetworkText := ""
 		if m.ItemID == engine.ItemNodeEntry && m.HasText {
 			var display []string
@@ -311,6 +312,7 @@ func (c *Controller) publicResult(r *TaskResult, nodes []model.ProxyNode) {
 			}
 		}
 	}
+	correlateUnlockRegions(r.Measurements)
 	if len(entryNotes) > 0 {
 		r.NodeEntranceNotes = make(map[string]string, len(entryNotes))
 		r.NodeEntranceNotesEN = make(map[string]string, len(entryNotes))
@@ -420,4 +422,72 @@ func publicFailure(f *model.Failure) *model.Failure {
 		v.Message = "本次检测没有成功项，可在节点观测中查看原因。"
 	}
 	return &v
+}
+
+// correlateUnlockRegions compares each (NodeID, BackendID)'s exit IP country
+// against verified service unlock regions to populate UnlockRelation
+// ("native" / "cross_region") and ExitRegion (2-letter ISO code only).
+// It never alters Status, Evidence, ServiceRegion, or UnlockLevel.
+func correlateUnlockRegions(measurements []model.Measurement) {
+	type key struct {
+		nodeID    string
+		backendID string
+	}
+	type exitEntry struct {
+		country  string
+		priority int
+	}
+	exits := make(map[key]exitEntry)
+	for i := range measurements {
+		m := &measurements[i]
+		if m.Status != model.StatusSuccess || m.Network == nil {
+			continue
+		}
+		prio := 0
+		switch m.ItemID {
+		case engine.ItemExitIP:
+			prio = 3
+		case engine.ItemExitV4:
+			prio = 2
+		case engine.ItemExitV6:
+			prio = 1
+		default:
+			continue
+		}
+		country := netinfo.CanonicalCountry(m.Network.Country)
+		if country == "" {
+			continue
+		}
+		k := key{nodeID: m.NodeID, backendID: m.BackendID}
+		if cur, ok := exits[k]; !ok || prio > cur.priority {
+			exits[k] = exitEntry{country: country, priority: prio}
+		}
+	}
+	if len(exits) == 0 {
+		return
+	}
+	for i := range measurements {
+		m := &measurements[i]
+		if !strings.HasPrefix(m.ItemID, "service.") {
+			continue
+		}
+		level := m.UnlockLevel()
+		if level != model.UnlockFull && level != model.UnlockPartial {
+			continue
+		}
+		svcCountry := netinfo.CanonicalCountry(m.ServiceRegion)
+		if svcCountry == "" {
+			continue
+		}
+		exit, ok := exits[key{nodeID: m.NodeID, backendID: m.BackendID}]
+		if !ok || exit.country == "" {
+			continue
+		}
+		m.ExitRegion = exit.country
+		if exit.country == svcCountry {
+			m.UnlockRelation = model.UnlockRelationNative
+		} else {
+			m.UnlockRelation = model.UnlockRelationCrossRegion
+		}
+	}
 }

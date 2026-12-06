@@ -465,10 +465,11 @@ type TaskResult struct {
 	NodeKeys  map[string]string `json:"node_keys,omitempty"`
 	ActorID   string            `json:"actor_id"`
 	CreatedAt time.Time         `json:"created_at"`
-	GroupID   string            `json:"group_id,omitempty"`
-	Ephemeral bool              `json:"ephemeral,omitempty"`
-	ExpiresAt *time.Time        `json:"expires_at,omitempty"`
-	SortBy    string            `json:"sort_by,omitempty"`
+	GroupID        string            `json:"group_id,omitempty"`
+	Ephemeral      bool              `json:"ephemeral,omitempty"`
+	ExpiresAt      *time.Time        `json:"expires_at,omitempty"`
+	CanExportNodes bool              `json:"can_export_nodes,omitempty"`
+	SortBy         string            `json:"sort_by,omitempty"`
 	model.ResultSet
 	BackendRuns []BackendRun      `json:"backend_runs,omitempty"`
 	ScriptRuns  []model.ScriptRun `json:"script_runs,omitempty"`

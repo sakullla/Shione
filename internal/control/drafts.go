@@ -329,6 +329,7 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 		}
 		d.Caps[id] = backendBudget{PayloadBytes: cap, RequireMetering: &requireMetering, Estimate: &estimate, Speed: frozen}
 		resolverActive := d.Resolver.Active() && len(d.Nodes) > 0
+		multiThreadActive := speedConfigurable(b.Kind) && frozen != nil && ((cap.DownloadBytes > 0 && frozen.DownloadThreads > 1) || (cap.UploadBytes > 0 && frozen.UploadThreads > 1))
 		if transfer || resolverActive {
 			exec, release, e := c.acquire(b)
 			if e == nil {
@@ -345,6 +346,11 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 			// unreachable one is reported by dispatch instead.
 			if resolverActive && e == nil && !caps.SubscriptionDNS {
 				if warning := subscriptionDNSUnsupportedWarning(b.Name); !slices.Contains(p.Warnings, warning) {
+					p.Warnings = append(p.Warnings, warning)
+				}
+			}
+			if multiThreadActive && e == nil && !caps.MultiThreadSpeed {
+				if warning := multiThreadUnsupportedWarning(b.Name); !slices.Contains(p.Warnings, warning) {
 					p.Warnings = append(p.Warnings, warning)
 				}
 			}

@@ -16,43 +16,60 @@ import (
 // duration defaults and limits.
 const speedSettingKey = "speed"
 
-// SpeedLimits are the speed test duration defaults and limits, in seconds.
-// The same shape is stored instance-wide (system_settings key "speed") and on
-// each backend. Zero means "not set": a backend falls back to the instance
-// value and the instance falls back to the engine default (15 s) and no limit.
+// SpeedLimits are the speed test duration (seconds) and thread count defaults
+// and limits. The same shape is stored instance-wide (system_settings key
+// "speed") and on each backend. Zero means "not set": a backend falls back to
+// the instance value and the instance falls back to the engine default (15 s /
+// 1 thread) and no limit (threads remain capped by engine.MaxSpeedThreads).
 type SpeedLimits struct {
 	DefaultDownloadSeconds int `json:"default_download_seconds"`
 	DefaultUploadSeconds   int `json:"default_upload_seconds"`
 	MaxDownloadSeconds     int `json:"max_download_seconds"`
 	MaxUploadSeconds       int `json:"max_upload_seconds"`
+	DefaultDownloadThreads int `json:"default_download_threads"`
+	DefaultUploadThreads   int `json:"default_upload_threads"`
+	MaxDownloadThreads     int `json:"max_download_threads"`
+	MaxUploadThreads       int `json:"max_upload_threads"`
 }
 
-// SpeedEffective is the duration one backend actually applies: the default
-// used when a task leaves the duration empty and the largest accepted value.
-// A zero maximum means unlimited.
+// SpeedEffective is the duration and thread policy one backend actually
+// applies: the default used when a task leaves a field empty and the largest
+// accepted value. A zero maximum means no administrator limit (threads remain
+// subject to engine.MaxSpeedThreads).
 type SpeedEffective struct {
 	DefaultDownloadSeconds int `json:"default_download_seconds"`
 	DefaultUploadSeconds   int `json:"default_upload_seconds"`
 	MaxDownloadSeconds     int `json:"max_download_seconds,omitempty"`
 	MaxUploadSeconds       int `json:"max_upload_seconds,omitempty"`
+	DefaultDownloadThreads int `json:"default_download_threads"`
+	DefaultUploadThreads   int `json:"default_upload_threads"`
+	MaxDownloadThreads     int `json:"max_download_threads,omitempty"`
+	MaxUploadThreads       int `json:"max_upload_threads,omitempty"`
 }
 
-// FrozenSpeed is the duration a task uses on one backend, fixed when the task
-// is confirmed so later setting changes never alter an existing task.
+// FrozenSpeed is the duration and thread count a task uses on one backend,
+// fixed when the task is confirmed so later setting changes never alter an
+// existing task.
 type FrozenSpeed struct {
 	DownloadSeconds int `json:"download_seconds"`
 	UploadSeconds   int `json:"upload_seconds"`
+	DownloadThreads int `json:"download_threads,omitempty"`
+	UploadThreads   int `json:"upload_threads,omitempty"`
 }
 
-// SpeedLimitExceeded is the RequestError detail of a duration above the
-// effective limit of a selected backend.
+// SpeedLimitExceeded is the RequestError detail of a duration or thread count
+// above the effective limit of a selected backend.
 type SpeedLimitExceeded struct {
 	BackendID   string `json:"backend_id"`
 	BackendName string `json:"backend_name"`
+	// Kind is "duration" or "threads". Empty defaults to "duration" for legacy callers.
+	Kind string `json:"kind,omitempty"`
 	// Direction is "download" or "upload".
-	Direction  string `json:"direction"`
-	Requested  int    `json:"requested_seconds"`
-	MaxSeconds int    `json:"max_seconds"`
+	Direction        string `json:"direction"`
+	Requested        int    `json:"requested_seconds,omitempty"`
+	MaxSeconds       int    `json:"max_seconds,omitempty"`
+	RequestedThreads int    `json:"requested_threads,omitempty"`
+	MaxThreads       int    `json:"max_threads,omitempty"`
 }
 
 // SpeedSummary describes the effective durations of a backend selection.
@@ -64,16 +81,30 @@ type SpeedSummary struct {
 	Combined SpeedEffective            `json:"combined"`
 }
 
-// validate rejects negative values and a default above its own limit.
+// validate rejects negative values, thread counts above engine.MaxSpeedThreads,
+// and any default above its own limit.
 func (l SpeedLimits) validate() error {
 	if l.DefaultDownloadSeconds < 0 || l.DefaultUploadSeconds < 0 || l.MaxDownloadSeconds < 0 || l.MaxUploadSeconds < 0 {
 		return requestError(CodeInvalid, "speed durations must be non-negative")
+	}
+	if l.DefaultDownloadThreads < 0 || l.DefaultUploadThreads < 0 || l.MaxDownloadThreads < 0 || l.MaxUploadThreads < 0 {
+		return requestError(CodeInvalid, "speed thread counts must be non-negative")
+	}
+	if l.DefaultDownloadThreads > engine.MaxSpeedThreads || l.DefaultUploadThreads > engine.MaxSpeedThreads ||
+		l.MaxDownloadThreads > engine.MaxSpeedThreads || l.MaxUploadThreads > engine.MaxSpeedThreads {
+		return requestError(CodeInvalid, "speed thread counts must not exceed %d", engine.MaxSpeedThreads)
 	}
 	if l.MaxDownloadSeconds > 0 && l.DefaultDownloadSeconds > l.MaxDownloadSeconds {
 		return requestError(CodeInvalid, "default download duration %ds exceeds the maximum %ds", l.DefaultDownloadSeconds, l.MaxDownloadSeconds)
 	}
 	if l.MaxUploadSeconds > 0 && l.DefaultUploadSeconds > l.MaxUploadSeconds {
 		return requestError(CodeInvalid, "default upload duration %ds exceeds the maximum %ds", l.DefaultUploadSeconds, l.MaxUploadSeconds)
+	}
+	if l.MaxDownloadThreads > 0 && l.DefaultDownloadThreads > l.MaxDownloadThreads {
+		return requestError(CodeInvalid, "default download threads %d exceeds the maximum %d", l.DefaultDownloadThreads, l.MaxDownloadThreads)
+	}
+	if l.MaxUploadThreads > 0 && l.DefaultUploadThreads > l.MaxUploadThreads {
+		return requestError(CodeInvalid, "default upload threads %d exceeds the maximum %d", l.DefaultUploadThreads, l.MaxUploadThreads)
 	}
 	return nil
 }
@@ -93,15 +124,19 @@ func pick(values ...int) int {
 	return 0
 }
 
-// effectiveSpeed resolves one backend's durations: backend value, then the
-// instance value, then the engine default. A default above the resolved limit
-// is lowered to the limit.
+// effectiveSpeed resolves one backend's durations and thread counts: backend
+// value, then the instance value, then the engine default. A default above the
+// resolved limit is lowered to the limit.
 func effectiveSpeed(global, backend SpeedLimits) SpeedEffective {
 	e := SpeedEffective{
 		MaxDownloadSeconds:     pick(backend.MaxDownloadSeconds, global.MaxDownloadSeconds),
 		MaxUploadSeconds:       pick(backend.MaxUploadSeconds, global.MaxUploadSeconds),
 		DefaultDownloadSeconds: pick(backend.DefaultDownloadSeconds, global.DefaultDownloadSeconds, engine.DefaultDownloadSeconds),
 		DefaultUploadSeconds:   pick(backend.DefaultUploadSeconds, global.DefaultUploadSeconds, engine.DefaultUploadSeconds),
+		MaxDownloadThreads:     min(pick(backend.MaxDownloadThreads, global.MaxDownloadThreads), engine.MaxSpeedThreads),
+		MaxUploadThreads:       min(pick(backend.MaxUploadThreads, global.MaxUploadThreads), engine.MaxSpeedThreads),
+		DefaultDownloadThreads: min(pick(backend.DefaultDownloadThreads, global.DefaultDownloadThreads, engine.DefaultDownloadThreads), engine.MaxSpeedThreads),
+		DefaultUploadThreads:   min(pick(backend.DefaultUploadThreads, global.DefaultUploadThreads, engine.DefaultUploadThreads), engine.MaxSpeedThreads),
 	}
 	if e.MaxDownloadSeconds > 0 && e.DefaultDownloadSeconds > e.MaxDownloadSeconds {
 		e.DefaultDownloadSeconds = e.MaxDownloadSeconds
@@ -109,23 +144,52 @@ func effectiveSpeed(global, backend SpeedLimits) SpeedEffective {
 	if e.MaxUploadSeconds > 0 && e.DefaultUploadSeconds > e.MaxUploadSeconds {
 		e.DefaultUploadSeconds = e.MaxUploadSeconds
 	}
+	if e.MaxDownloadThreads > 0 && e.DefaultDownloadThreads > e.MaxDownloadThreads {
+		e.DefaultDownloadThreads = e.MaxDownloadThreads
+	}
+	if e.MaxUploadThreads > 0 && e.DefaultUploadThreads > e.MaxUploadThreads {
+		e.DefaultUploadThreads = e.MaxUploadThreads
+	}
 	return e
 }
 
-// freeze returns the durations a task requesting params uses on this backend,
-// or a SpeedLimitExceeded error when a requested value is above the limit.
+// freeze returns the durations and thread counts a task requesting params uses
+// on this backend, or a SpeedLimitExceeded error when a requested value is
+// above the effective limit.
 func (e SpeedEffective) freeze(params Params, b Backend) (FrozenSpeed, error) {
-	f := FrozenSpeed{DownloadSeconds: pick(params.DownloadSeconds, e.DefaultDownloadSeconds), UploadSeconds: pick(params.UploadSeconds, e.DefaultUploadSeconds)}
-	exceeded := func(direction string, requested, limit int) error {
+	f := FrozenSpeed{
+		DownloadSeconds: pick(params.DownloadSeconds, e.DefaultDownloadSeconds),
+		UploadSeconds:   pick(params.UploadSeconds, e.DefaultUploadSeconds),
+		DownloadThreads: pick(params.DownloadThreads, e.DefaultDownloadThreads, engine.DefaultDownloadThreads),
+		UploadThreads:   pick(params.UploadThreads, e.DefaultUploadThreads, engine.DefaultUploadThreads),
+	}
+	exceededDuration := func(direction string, requested, limit int) error {
 		return &RequestError{Code: CodeInvalid,
 			Message: fmt.Sprintf("the %s duration of %ds exceeds the %ds limit of backend %s", direction, requested, limit, b.Name),
-			Details: SpeedLimitExceeded{BackendID: b.ID, BackendName: b.Name, Direction: direction, Requested: requested, MaxSeconds: limit}}
+			Details: SpeedLimitExceeded{BackendID: b.ID, BackendName: b.Name, Kind: "duration", Direction: direction, Requested: requested, MaxSeconds: limit}}
+	}
+	exceededThreads := func(direction string, requested, limit int) error {
+		return &RequestError{Code: CodeInvalid,
+			Message: fmt.Sprintf("the %s thread count of %d exceeds the %d thread limit of backend %s", direction, requested, limit, b.Name),
+			Details: SpeedLimitExceeded{BackendID: b.ID, BackendName: b.Name, Kind: "threads", Direction: direction, RequestedThreads: requested, MaxThreads: limit}}
 	}
 	if e.MaxDownloadSeconds > 0 && f.DownloadSeconds > e.MaxDownloadSeconds {
-		return f, exceeded("download", f.DownloadSeconds, e.MaxDownloadSeconds)
+		return f, exceededDuration("download", f.DownloadSeconds, e.MaxDownloadSeconds)
 	}
 	if e.MaxUploadSeconds > 0 && f.UploadSeconds > e.MaxUploadSeconds {
-		return f, exceeded("upload", f.UploadSeconds, e.MaxUploadSeconds)
+		return f, exceededDuration("upload", f.UploadSeconds, e.MaxUploadSeconds)
+	}
+	if e.MaxDownloadThreads > 0 && f.DownloadThreads > e.MaxDownloadThreads {
+		return f, exceededThreads("download", f.DownloadThreads, e.MaxDownloadThreads)
+	}
+	if f.DownloadThreads > engine.MaxSpeedThreads {
+		return f, exceededThreads("download", f.DownloadThreads, engine.MaxSpeedThreads)
+	}
+	if e.MaxUploadThreads > 0 && f.UploadThreads > e.MaxUploadThreads {
+		return f, exceededThreads("upload", f.UploadThreads, e.MaxUploadThreads)
+	}
+	if f.UploadThreads > engine.MaxSpeedThreads {
+		return f, exceededThreads("upload", f.UploadThreads, engine.MaxSpeedThreads)
 	}
 	return f, nil
 }
@@ -144,11 +208,32 @@ func (e SpeedEffective) Clamp(download, upload int) (int, int) {
 	return download, upload
 }
 
-// validateParamDurations rejects negative durations. Zero keeps its meaning
-// "use the backend default".
+// ClampThreads applies the effective default to an empty thread count and
+// lowers a thread count above the effective limit (or engine hard cap) to the
+// limit. The koipy forward entry uses it because a compatibility request is
+// truncated, never rejected.
+func (e SpeedEffective) ClampThreads(download, upload int) (int, int) {
+	download = pick(download, e.DefaultDownloadThreads, engine.DefaultDownloadThreads)
+	upload = pick(upload, e.DefaultUploadThreads, engine.DefaultUploadThreads)
+	if e.MaxDownloadThreads > 0 {
+		download = min(download, e.MaxDownloadThreads)
+	}
+	if e.MaxUploadThreads > 0 {
+		upload = min(upload, e.MaxUploadThreads)
+	}
+	download = min(download, engine.MaxSpeedThreads)
+	upload = min(upload, engine.MaxSpeedThreads)
+	return download, upload
+}
+
+// validateParamDurations rejects negative durations and thread counts. Zero
+// keeps its meaning "use the backend default".
 func validateParamDurations(p Params) error {
 	if p.DownloadSeconds < 0 || p.UploadSeconds < 0 {
 		return requestError(CodeInvalid, "speed durations must be non-negative")
+	}
+	if p.DownloadThreads < 0 || p.UploadThreads < 0 {
+		return requestError(CodeInvalid, "speed thread counts must be non-negative")
 	}
 	return nil
 }
@@ -209,11 +294,12 @@ func (c *Controller) checkConcurrency(ctx context.Context, g Group, params Param
 }
 
 // normalizedParams fills the documented defaults of every field except the
-// speed durations, which stay as requested so each backend applies its own
-// effective default when the task is confirmed.
+// speed durations and thread counts, which stay as requested so each backend
+// applies its own effective default when the task is confirmed.
 func normalizedParams(p Params) Params {
 	n := p.Normalized()
 	n.DownloadSeconds, n.UploadSeconds = p.DownloadSeconds, p.UploadSeconds
+	n.DownloadThreads, n.UploadThreads = p.DownloadThreads, p.UploadThreads
 	return n
 }
 
@@ -331,16 +417,20 @@ func combineSpeed(acc, e SpeedEffective, first bool) SpeedEffective {
 		DefaultUploadSeconds:   min(acc.DefaultUploadSeconds, e.DefaultUploadSeconds),
 		MaxDownloadSeconds:     minLimit(acc.MaxDownloadSeconds, e.MaxDownloadSeconds),
 		MaxUploadSeconds:       minLimit(acc.MaxUploadSeconds, e.MaxUploadSeconds),
+		DefaultDownloadThreads: min(acc.DefaultDownloadThreads, e.DefaultDownloadThreads),
+		DefaultUploadThreads:   min(acc.DefaultUploadThreads, e.DefaultUploadThreads),
+		MaxDownloadThreads:     minLimit(acc.MaxDownloadThreads, e.MaxDownloadThreads),
+		MaxUploadThreads:       minLimit(acc.MaxUploadThreads, e.MaxUploadThreads),
 	}
 }
 
 // checkSpeed validates params against every selected backend that honours
-// task durations. Rules use it so a saved rule cannot exceed a limit.
+// task durations and threads. Rules use it so a saved rule cannot exceed a limit.
 func (c *Controller) checkSpeed(ctx context.Context, params Params, backendIDs []string) error {
 	if err := validateParamDurations(params); err != nil {
 		return err
 	}
-	if params.DownloadSeconds == 0 && params.UploadSeconds == 0 {
+	if params.DownloadSeconds == 0 && params.UploadSeconds == 0 && params.DownloadThreads == 0 && params.UploadThreads == 0 {
 		return nil
 	}
 	global, err := loadSpeedSettings(ctx, c.store.db)
@@ -390,10 +480,17 @@ func (c *Controller) frozenSpeeds(ctx context.Context, taskID string) (map[strin
 	return out, nil
 }
 
-// withFrozenSpeed applies a backend's frozen durations to the task params.
+// withFrozenSpeed applies a backend's frozen durations and thread counts to
+// the task params.
 func withFrozenSpeed(p Params, f *FrozenSpeed) Params {
 	if f != nil {
 		p.DownloadSeconds, p.UploadSeconds = f.DownloadSeconds, f.UploadSeconds
+		if f.DownloadThreads > 0 {
+			p.DownloadThreads = f.DownloadThreads
+		}
+		if f.UploadThreads > 0 {
+			p.UploadThreads = f.UploadThreads
+		}
 	}
 	return p
 }

@@ -1422,6 +1422,24 @@ type TaskStatusView struct {
 	// Estimate is the sum of every backend's quota estimate frozen at
 	// confirmation (read-only). It is omitted when the task has no budget.
 	Estimate *GroupLimits `json:"estimate,omitempty"`
+	// CanExportNodes is true only when the caller is the task initiator and
+	// raw node snapshots are retained and available for export.
+	CanExportNodes bool `json:"can_export_nodes,omitempty"`
+}
+
+func (c *Controller) canExportNodes(ctx context.Context, actorID string, rec *taskRecord, ephemeral bool) bool {
+	if rec == nil || ephemeral || len(rec.Nodes) == 0 || actorID == "" {
+		return false
+	}
+	resolved := actorID
+	if validTelegramID(resolved) {
+		var err error
+		resolved, err = c.ResolveTelegram(ctx, resolved)
+		if err != nil {
+			return false
+		}
+	}
+	return rec.Task.UserID == resolved
 }
 
 // StatusView returns Status together with each task backend's run state.
@@ -1434,6 +1452,7 @@ func (c *Controller) StatusView(ctx context.Context, actorID, taskID string) (Ta
 	if rec == nil {
 		return view, nil
 	}
+	view.CanExportNodes = c.canExportNodes(ctx, actorID, rec, status.Ephemeral)
 	if view.BackendRuns, err = c.backendRuns(rec); err != nil {
 		return TaskStatusView{}, err
 	}
@@ -1557,6 +1576,10 @@ func (c *Controller) Result(ctx context.Context, actorID, taskID string) (TaskRe
 	if result.BackendSpeed, err = c.frozenSpeeds(ctx, taskID); err != nil {
 		return TaskResult{}, err
 	}
+	if c.isEphemeralPending(taskID) {
+		result.Ephemeral = true
+	}
+	result.CanExportNodes = c.canExportNodes(ctx, actorID, rec, result.Ephemeral)
 	c.publicResult(&result, rec.Nodes)
 	return result, nil
 }

@@ -77,6 +77,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/reports/{number}/image.png", s.reportPNG)
 	mux.HandleFunc("GET /v1/reports/{number}/data.json", s.taskResult)
 	mux.HandleFunc("POST /v1/tasks/{id}/retest", s.retest)
+	mux.HandleFunc("POST /v1/tasks/{id}/export-nodes", s.exportNodes)
 	mux.HandleFunc("POST /v1/rules", s.saveRule)
 	mux.HandleFunc("PUT /v1/rules/{id}", s.saveRule)
 	mux.HandleFunc("GET /v1/rules", s.listRules)
@@ -341,6 +342,34 @@ func (s *Server) retest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, status)
+}
+
+func (s *Server) exportNodes(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req ExportNodesRequest
+	if r.Body != nil {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			writeError(w, &RequestError{Code: CodeInvalid, Message: "invalid JSON body: " + importer.Redact(err.Error())})
+			return
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				writeError(w, &RequestError{Code: CodeInvalid, Message: "invalid JSON body: " + importer.Redact(err.Error())})
+				return
+			}
+		}
+	}
+	res, err := s.ctrl.ExportNodes(r.Context(), actor, r.PathValue("id"), req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) saveRule(w http.ResponseWriter, r *http.Request) {

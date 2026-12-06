@@ -82,6 +82,16 @@ func TargetPresets() []TargetPreset {
 				{Purpose: "service", Service: "viu", URL: "https://www.viu.com/"},
 			},
 		},
+		{
+			ID:          "quality_nat",
+			Name:        "IP 质量与 UDP NAT 探测",
+			Description: "使用公开免 Key STUN 服务器探测 UDP NAT 类型（Full Cone / Restricted / Symmetric）与结构化 JSON IP 质量接口（风险分与住宅/机房类型），需管理员审查并启用后生效",
+			Targets: []TargetSpec{
+				{Purpose: "udp_echo", URL: "stun://stun.miwifi.com:3478"},
+				{Purpose: "udp_echo", URL: "stun://stun.syncthing.net:3478"},
+				{Purpose: "ip_risk", URL: "https://api.ipapi.is/"},
+			},
+		},
 	}
 }
 
@@ -826,6 +836,24 @@ func (c *Controller) TestTarget(ctx context.Context, actor string, spec TargetSp
 
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+
+	// STUN targets perform a bounded direct STUN Binding probe.
+	if strings.EqualFold(u.Scheme, "stun") {
+		if purpose != "" && purpose != "udp_echo" {
+			return TargetTestResult{}, requestError(CodeInvalid, "stun:// target is only supported for udp_echo purpose")
+		}
+		start := time.Now()
+		_, _, probeErr := engine.ProbeSTUNDirect(probeCtx, spec.URL, 5*time.Second)
+		elapsed := time.Since(start).Milliseconds()
+		if probeErr != nil {
+			errMsg := probeErr.Error()
+			if strings.Contains(errMsg, "must be a stun://") || strings.Contains(errMsg, "empty stun host") || strings.Contains(errMsg, "invalid stun port") {
+				return TargetTestResult{}, requestError(CodeInvalid, "%s", errMsg)
+			}
+			return TargetTestResult{OK: false, LatencyMS: elapsed, Error: importer.Redact(errMsg)}, nil
+		}
+		return TargetTestResult{OK: true, LatencyMS: elapsed}, nil
+	}
 
 	// Non-HTTP targets (ssh / udp_echo) use bounded direct socket dial checks.
 	if purpose == "ssh" || u.Scheme == "ssh" || u.Scheme == "tcp" {
