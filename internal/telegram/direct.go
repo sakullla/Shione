@@ -358,11 +358,11 @@ func (b *Bot) handleConfirmDocument(ctx context.Context, sess *session, doc *Doc
 	}
 	file, err := b.client.GetFile(ctx, doc.FileID)
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.sessionErrorCard(ctx, sess, err)
 	}
 	data, err := b.client.DownloadFile(ctx, file.FilePath)
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.sessionErrorCard(ctx, sess, err)
 	}
 	req := control.InputRequest{Kind: model.InputAuto, Value: string(data), FileName: doc.FileName}
 	return b.confirmInput(ctx, sess, req)
@@ -455,11 +455,11 @@ func (b *Bot) handleDirectDocument(ctx context.Context, sess *session, doc *Docu
 	}
 	file, err := b.client.GetFile(ctx, doc.FileID)
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.sessionErrorCard(ctx, sess, err)
 	}
 	data, err := b.client.DownloadFile(ctx, file.FilePath)
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.sessionErrorCard(ctx, sess, err)
 	}
 	req := control.InputRequest{Kind: model.InputAuto, Value: string(data), FileName: doc.FileName}
 	return b.directLaunch(ctx, sess, req, launch)
@@ -476,7 +476,7 @@ func (b *Bot) directLaunch(ctx context.Context, sess *session, input control.Inp
 	if err != nil {
 		var reqErr *control.RequestError
 		if errors.As(err, &reqErr) {
-			return b.replyControlError(ctx, sess.ChatID, err)
+			return b.sessionErrorCard(ctx, sess, err)
 		}
 		return b.reply(ctx, sess.ChatID, esc(err.Error()))
 	}
@@ -610,7 +610,7 @@ func (b *Bot) handleDirectLaunchFailure(ctx context.Context, sess *session, err 
 	l := sess.lang
 	var reqErr *control.RequestError
 	if !errors.As(err, &reqErr) {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.sessionErrorCard(ctx, sess, err)
 	}
 	diag, hasDiag := reqErr.Details.(control.DirectLaunchDiagnostics)
 
@@ -717,7 +717,7 @@ func (b *Bot) handleDirectLaunchFailure(ctx context.Context, sess *session, err 
 		}
 	}
 
-	return b.replyControlError(ctx, sess.ChatID, err)
+	return b.sessionErrorCard(ctx, sess, err)
 }
 
 // ---------------------------------------------------------------------------
@@ -737,7 +737,7 @@ func (b *Bot) handlePreset(ctx context.Context, sess *session, args string) erro
 				p.DefaultRuleID = ""
 				p.LastItems = nil
 			}); err != nil {
-				return b.replyControlError(ctx, sess.ChatID, err)
+				return b.sessionErrorCard(ctx, sess, err)
 			}
 		}
 		sess.Items, sess.ItemsKnown = nil, false
@@ -753,12 +753,12 @@ func (b *Bot) handlePreset(ctx context.Context, sess *session, args string) erro
 	}
 	if resolved.Kind == "quick" {
 		if err := b.applyQuickPreset(ctx, sess, resolved.Quick); err != nil {
-			return b.replyControlError(ctx, sess.ChatID, err)
+			return b.sessionErrorCard(ctx, sess, err)
 		}
 		return b.presetCard(ctx, sess, 0)
 	}
 	if err := b.applyDefaultRule(ctx, sess, resolved.Rule); err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.sessionErrorCard(ctx, sess, err)
 	}
 	return b.presetCard(ctx, sess, 0)
 }

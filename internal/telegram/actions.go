@@ -56,7 +56,9 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		return toast(toastExpired)
 	}
 	if resolveErr != nil {
-		return toast(toastOwnerOnly)
+		// ResolveTelegram fails only on an invalid ID or a storage error;
+		// unbound users resolve to their own Telegram ID.
+		return toast(toastRetryLater)
 	}
 	if a.Chat < 0 {
 		if isSponsorInviteCommand(a.Command) {
@@ -1152,6 +1154,13 @@ func (b *Bot) confirmReadyCard(ctx context.Context, s *session, p control.Previe
 		case len(p.Restrictions) > 0 || quotaBlocked:
 			if !tasksExhausted && len(lightItems(s)) > 0 && (len(p.Restrictions) > 0 || p.Estimate.DownloadBytes > 0 || p.Estimate.UploadBytes > 0) {
 				rows = append(rows, []choice{{"轻量检查并开测", "light-run", ""}})
+			} else if quotaBlocked {
+				// Nothing on this card lifts a quota block; point to usage.
+				rows = append(rows, []choice{{lblAccount, "usage", ""}})
+			} else {
+				// Remaining restrictions are backend limits (e.g. no metered
+				// speed test); another backend resolves them.
+				rows = append(rows, []choice{{lblSwitchBackend, "backends", ""}})
 			}
 		case len(p.Selection.Selected) == 0:
 			rows = append(rows, []choice{{lblItems, "items", ""}})
@@ -1947,7 +1956,7 @@ func (b *Bot) confirm(ctx context.Context, s *session, id string, rev int) error
 	}
 	status, err := b.ctrl.Submit(ctx, s.Actor, control.SubmitRequest{DraftID: id, Revision: rev})
 	if err != nil {
-		return b.replyControlError(ctx, s.ChatID, err)
+		return b.sessionErrorCard(ctx, s, err)
 	}
 	s.TaskID = status.TaskID
 	res, err := b.keys(ctx, s, b.taskChoices(ctx, s.ChatID, status.TaskID, status.State.Terminal(), true))
@@ -2214,15 +2223,15 @@ func (b *Bot) reuseOrigin(ctx context.Context, s *session, group, previous strin
 func (b *Bot) retestCard(ctx context.Context, s *session, id string) error {
 	status, err := b.ctrl.Status(ctx, s.Actor, id)
 	if err != nil {
-		return b.replyControlError(ctx, s.ChatID, err)
+		return b.sessionErrorCard(ctx, s, err)
 	}
 	l, err := b.reuseOrigin(ctx, s, status.GroupID, id)
 	if err != nil {
-		return b.replyControlError(ctx, s.ChatID, err)
+		return b.sessionErrorCard(ctx, s, err)
 	}
 	p, err := b.ctrl.RetestPreview(ctx, s.Actor, id, l)
 	if err != nil {
-		return b.replyControlError(ctx, s.ChatID, err)
+		return b.sessionErrorCard(ctx, s, err)
 	}
 	s.Launch = l
 	s.Key = l
@@ -2231,18 +2240,18 @@ func (b *Bot) retestCard(ctx context.Context, s *session, id string) error {
 func (b *Bot) ruleCard(ctx context.Context, s *session, id string) error {
 	rules, err := b.ctrl.ScopedRules(ctx, s.Actor, s.GroupID)
 	if err != nil {
-		return b.replyControlError(ctx, s.ChatID, err)
+		return b.sessionErrorCard(ctx, s, err)
 	}
 	if !slices.ContainsFunc(rules, func(r control.Rule) bool { return r.ID == id }) {
 		return b.reply(ctx, s.ChatID, "🚫 规则不属于当前空间")
 	}
 	l, err := b.reuseOrigin(ctx, s, s.GroupID, "")
 	if err != nil {
-		return b.replyControlError(ctx, s.ChatID, err)
+		return b.sessionErrorCard(ctx, s, err)
 	}
 	p, err := b.ctrl.RulePreview(ctx, s.Actor, id, *s.Input, l)
 	if err != nil {
-		return b.replyControlError(ctx, s.ChatID, err)
+		return b.sessionErrorCard(ctx, s, err)
 	}
 	s.Launch = l
 	return b.acceptPreview(ctx, s, p)

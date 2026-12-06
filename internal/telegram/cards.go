@@ -373,7 +373,7 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 					return b.previewCard(ctx, s, p, "")
 				}
 				if !control.IsCode(err, control.CodeNotFound) {
-					return b.replyControlError(ctx, s.ChatID, err)
+					return b.sessionErrorCard(ctx, s, err)
 				}
 				if err = b.saveSession(ctx, s, true); err != nil {
 					return err
@@ -582,7 +582,7 @@ func (b *Bot) home(ctx context.Context, s *session) error {
 		var err error
 		info, err = b.inspectAccess(ctx, s)
 		if err != nil {
-			return b.replyControlError(ctx, s.ChatID, err)
+			return b.sessionErrorCard(ctx, s, err)
 		}
 		if !info.Authorized {
 			return b.onboardingCard(ctx, s, info)
@@ -623,7 +623,7 @@ func (b *Bot) linkCard(ctx context.Context, s *session, code string) error {
 	}
 	target, err := b.ctrl.TelegramLinkTarget(ctx, tgID, code)
 	if err != nil {
-		return b.replyControlError(ctx, s.ChatID, err)
+		return b.sessionErrorCard(ctx, s, err)
 	}
 	return b.card(ctx, s, hb(tr(s.lang, "🔗 关联账号"))+"\n"+trf(s.lang, "将当前 Telegram 身份关联到 %s？", hcode(target)), []choice{{"确认关联", "link", code}})
 }
@@ -704,7 +704,7 @@ func (b *Bot) stopTask(ctx context.Context, s *session, id string) error {
 	}
 	status, err := b.ctrl.Cancel(ctx, s.Actor, id)
 	if err != nil {
-		return b.replyControlError(ctx, s.ChatID, err)
+		return b.sessionErrorCard(ctx, s, err)
 	}
 	return b.reply(ctx, s.ChatID, formatStatus(s.lang, status))
 }

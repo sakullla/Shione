@@ -494,6 +494,132 @@ func TestErrorCardsOfferNextStep(t *testing.T) {
 	}
 }
 
+// TestSessionErrorCardActsOnFailingDraft keeps the next steps of an error
+// raised in a group launch draft on that draft: the backends and usage
+// buttons open the group draft's cards and never touch the personal session.
+func TestSessionErrorCardActsOnFailingDraft(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	setupGroup(t, e)
+	code := e.launchFor(t, 200, 7, "本群额度")
+	e.send(200, "/start launch_"+code)
+	e.send(200, nativeYAML)
+	s, err := e.bot.loadSession(ctx, "200", 200, code)
+	if err != nil || s.GroupID != "-10001" || !hasActiveDraft(s) {
+		t.Fatalf("group draft = %+v err=%v", s, err)
+	}
+	draft := s.DraftID
+	personalRows := func() int {
+		var n int
+		if err := e.bot.db.QueryRow(`SELECT COUNT(*) FROM tg_sessions WHERE actor='200' AND tgid=200 AND slot='personal'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	beforePersonal := personalRows()
+	activeSlot := func() string {
+		var slot string
+		if err := e.bot.db.QueryRow(`SELECT slot FROM tg_active WHERE tgid=200`).Scan(&slot); err != nil {
+			t.Fatal(err)
+		}
+		return slot
+	}
+
+	// A backend error offers the group draft's backends and a way back to it.
+	if err := e.bot.sessionErrorCard(ctx, s, &control.RequestError{Code: control.CodeBackendOffline, Message: "offline"}); err != nil {
+		t.Fatal(err)
+	}
+	card := e.api.cardAt(t, 200, 0)
+	if got := card.Markup.Rows; len(got) != 1 || len(got[0]) != 2 || got[0][0].Text != lblBackends || got[0][1].Text != lblBackConfirm {
+		t.Fatalf("group draft error buttons = %+v", got)
+	}
+	e.click(t, 200, card, lblBackends)
+	backends := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(backends.Text, "后端 · 已选") || e.api.lastToast() != "" {
+		t.Fatalf("backends card = %q toast=%q", backends.Text, e.api.lastToast())
+	}
+	if slot := activeSlot(); slot != code {
+		t.Fatalf("active slot = %q, want group draft %q", slot, code)
+	}
+	if after, err := e.bot.loadSession(ctx, "200", 200, code); err != nil || after.DraftID != draft || after.GroupID != "-10001" {
+		t.Fatalf("group draft after = %+v err=%v", after, err)
+	}
+
+	// A quota error opens the group's usage, not the personal account card.
+	s, err = e.bot.loadSession(ctx, "200", 200, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.bot.sessionErrorCard(ctx, s, &control.RequestError{Code: control.CodeQuotaExceeded, Message: "quota"}); err != nil {
+		t.Fatal(err)
+	}
+	card = e.api.cardAt(t, 200, 0)
+	e.click(t, 200, card, lblAccount)
+	usage := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(usage.Text, "资源用量") || strings.Contains(usage.Text, "账号与用量") {
+		t.Fatalf("usage card = %q", usage.Text)
+	}
+	if slot := activeSlot(); slot != code || personalRows() != beforePersonal {
+		t.Fatalf("active slot = %q personal rows %d -> %d", slot, beforePersonal, personalRows())
+	}
+
+	// The back button returns to the group draft's confirmation card.
+	s, _ = e.bot.loadSession(ctx, "200", 200, code)
+	if err := e.bot.sessionErrorCard(ctx, s, errors.New("boom")); err != nil {
+		t.Fatal(err)
+	}
+	card = e.api.cardAt(t, 200, 0)
+	e.click(t, 200, card, lblBackConfirm)
+	if back := e.api.cardAt(t, 200, 0); findButton(t, back, lblAdjust).Data == "" {
+		t.Fatalf("back card = %+v", back)
+	}
+}
+
+// TestConfirmCardBlockedFirstRowResolves puts the button that lifts a block
+// first when no light check can run: usage for a quota block, another
+// backend for a backend restriction.
+func TestConfirmCardBlockedFirstRowResolves(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	e.send(200, nativeYAML)
+	s, err := e.bot.loadSession(ctx, "200", 200, "personal")
+	if err != nil || !hasActiveDraft(s) {
+		t.Fatalf("draft = %+v err=%v", s, err)
+	}
+	base := s.LastPreview
+	unlimited := control.GroupLimits{Tasks: -1, DownloadBytes: -1, UploadBytes: -1}
+
+	quota := base
+	quota.Restrictions = nil
+	quota.Usage.Backends = nil
+	quota.Usage.Remaining = control.GroupLimits{Tasks: 0, DownloadBytes: -1, UploadBytes: -1}
+	quota.Estimate.Tasks = 1
+	restricted := base
+	restricted.Usage.Backends = nil
+	restricted.Usage.Remaining = unlimited
+	restricted.Restrictions = []string{"b1 暂时不能执行限额测速。请选择其他执行位置，或改做轻量检查。"}
+	for _, c := range []struct {
+		p       control.Preview
+		offered []model.TestItem
+		want    string
+	}{
+		{quota, s.Offered, lblAccount},
+		{restricted, nil, lblSwitchBackend},
+	} {
+		cs := *s
+		cs.Offered = c.offered
+		cs.editCard = 0
+		if err := e.bot.confirmReadyCard(ctx, &cs, c.p, ""); err != nil {
+			t.Fatal(err)
+		}
+		card := e.api.cardAt(t, 200, 0)
+		if len(card.Markup.Rows) == 0 || card.Markup.Rows[0][0].Text != c.want {
+			t.Fatalf("blocked first row = %+v, want %s", card.Markup.Rows, c.want)
+		}
+		e.click(t, 200, card, c.want)
+	}
+}
+
 // TestInteractiveRequestsRetryOnceOnRateLimit retries a 429 within 5s once
 // and a broken connection of an idempotent call once, only while handling
 // an update.

@@ -481,12 +481,12 @@ func (b *Bot) deliveryNote(ctx context.Context, l lang, actor, task string) stri
 func (b *Bot) sendSinglePage(ctx context.Context, s *session, task string, page int) error {
 	res, err := b.privateResult(ctx, s.Actor, s.ChatID, task)
 	if err != nil {
-		return b.replyControlError(ctx, s.ChatID, err)
+		return b.sessionErrorCard(ctx, s, err)
 	}
 	l := b.langOf(ctx, s.ChatID)
 	opts, size, _, err := b.reportOptions(ctx, s.Actor, res, l)
 	if err != nil {
-		return b.replyControlError(ctx, s.ChatID, err)
+		return b.sessionErrorCard(ctx, s, err)
 	}
 	selection := model.NewPage(page-1, size, len(res.NodeOrder))
 	if page < 1 || page > selection.TotalPages {
@@ -497,7 +497,7 @@ func (b *Bot) sendSinglePage(ctx context.Context, s *session, task string, page 
 		return err
 	}
 	if _, err := b.privateResult(ctx, s.Actor, s.ChatID, task); err != nil {
-		return b.replyControlError(ctx, s.ChatID, err)
+		return b.sessionErrorCard(ctx, s, err)
 	}
 	_, err = b.client.sendPage(ctx, s.ChatID, reportFilename(res, page, p.Total), p.PNG, reportCaption(l, res, p), s.replyTo)
 	if err != nil {
@@ -512,12 +512,12 @@ func (b *Bot) sendSinglePage(ctx context.Context, s *session, task string, page 
 func (b *Bot) sendAllPages(ctx context.Context, s *session, task string) error {
 	res, err := b.privateResult(ctx, s.Actor, s.ChatID, task)
 	if err != nil {
-		return b.replyControlError(ctx, s.ChatID, err)
+		return b.sessionErrorCard(ctx, s, err)
 	}
 	if err := b.deliverReportPages(ctx, s.Actor, s.ChatID, s.replyTo, res); err != nil {
 		var reqErr *control.RequestError
 		if errors.As(err, &reqErr) {
-			return b.replyControlError(ctx, s.ChatID, err)
+			return b.sessionErrorCard(ctx, s, err)
 		}
 		return b.reply(ctx, s.ChatID, "❌ 报告未完全送达，可点选单页重新获取")
 	}

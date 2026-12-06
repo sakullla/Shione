@@ -281,6 +281,8 @@ func (b *Bot) HandleUpdate(ctx context.Context, update Update) error {
 func (b *Bot) requireUser(ctx context.Context, sess *session) (bool, error) {
 	if sess.GroupID != "" {
 		if _, err := b.ctrl.RequireGroup(ctx, sess.Actor, sess.GroupID, false); err != nil {
+			// The group scope itself is gone: next steps lead to the personal
+			// session, which the group draft can no longer serve.
 			return false, b.replyControlError(ctx, sess.ChatID, err)
 		}
 		return true, nil
@@ -340,11 +342,11 @@ func (b *Bot) handleDocument(ctx context.Context, sess *session, doc *Document) 
 	}
 	file, err := b.client.GetFile(ctx, doc.FileID)
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.sessionErrorCard(ctx, sess, err)
 	}
 	data, err := b.client.DownloadFile(ctx, file.FilePath)
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.sessionErrorCard(ctx, sess, err)
 	}
 	req := control.InputRequest{Kind: model.InputAuto, Value: string(data), FileName: doc.FileName}
 	b.resetChoice(sess)
@@ -487,7 +489,7 @@ func (b *Bot) previewAndReply(ctx context.Context, sess *session) error {
 		if errors.Is(err, errNoInput) {
 			return b.reply(ctx, sess.ChatID, msgNoInput)
 		}
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.sessionErrorCard(ctx, sess, err)
 	}
 	return b.previewCard(ctx, sess, preview, "")
 }
@@ -530,7 +532,7 @@ func (b *Bot) handleCommand(ctx context.Context, sess *session, text string) err
 		return b.whoamiCard(ctx, sess)
 	case "cancel":
 		if err := b.discardDraft(ctx, sess); err != nil {
-			return b.replyControlError(ctx, sess.ChatID, err)
+			return b.sessionErrorCard(ctx, sess, err)
 		}
 		sess.Launch = ""
 		sess.Input, sess.TaskID = nil, ""
@@ -677,7 +679,7 @@ func (b *Bot) handleFilter(ctx context.Context, sess *session, args string) erro
 	b.resetChoice(sess)
 	preview, err := b.refreshPreview(ctx, sess)
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.sessionErrorCard(ctx, sess, err)
 	}
 	return b.previewCard(ctx, sess, preview, "")
 }
@@ -703,12 +705,12 @@ func (b *Bot) handleItems(ctx context.Context, sess *session, args string) error
 	}
 	if sess.Input != nil && sess.TaskID == "" {
 		if err := b.ensureFresh(ctx, sess); err != nil {
-			return b.replyControlError(ctx, sess.ChatID, err)
+			return b.sessionErrorCard(ctx, sess, err)
 		}
 	} else {
 		cat, err := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, catalogBackends(sess))
 		if err != nil {
-			return b.replyControlError(ctx, sess.ChatID, err)
+			return b.sessionErrorCard(ctx, sess, err)
 		}
 		sess.Offered = append([]model.TestItem(nil), cat.Items...)
 		first := strings.ToLower(firstField(fields))
@@ -775,7 +777,7 @@ func (b *Bot) handleBackends(ctx context.Context, sess *session, args string) er
 	l := sess.lang
 	list, err := b.ctrl.ScopedBackends(ctx, sess.Actor, sess.GroupID)
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.sessionErrorCard(ctx, sess, err)
 	}
 	fields := strings.Fields(args)
 	if len(fields) == 0 {
@@ -818,7 +820,7 @@ func (b *Bot) handleBackends(ctx context.Context, sess *session, args string) er
 	note := ""
 	if sess.Input != nil && sess.TaskID == "" {
 		if _, err := b.refreshPreview(ctx, sess); err != nil {
-			b.replyControlError(ctx, sess.ChatID, err)
+			b.sessionErrorCard(ctx, sess, err)
 			b.resetChoice(sess)
 		} else {
 			note = b.availabilityNote(ctx, sess)
@@ -890,7 +892,7 @@ func (b *Bot) handleRun(ctx context.Context, sess *session) error {
 	}
 	if !sess.matchesPreview() {
 		if _, err := b.refreshPreview(ctx, sess); err != nil {
-			return b.replyControlError(ctx, sess.ChatID, err)
+			return b.sessionErrorCard(ctx, sess, err)
 		}
 	}
 	return b.confirm(ctx, sess, sess.DraftID, sess.Revision)
@@ -906,7 +908,7 @@ func (b *Bot) handleStatus(ctx context.Context, sess *session, args string) erro
 	}
 	view, err := b.ctrl.StatusView(ctx, sess.Actor, taskID)
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.sessionErrorCard(ctx, sess, err)
 	}
 	return b.taskView(ctx, sess, view)
 }
@@ -924,12 +926,12 @@ func (b *Bot) handleReport(ctx context.Context, sess *session, args string) erro
 		sess.ActivePageTask = taskID
 		sess.ActivePage = page
 		if err := b.sendSinglePage(ctx, sess, taskID, page); err != nil {
-			return b.replyControlError(ctx, sess.ChatID, err)
+			return b.sessionErrorCard(ctx, sess, err)
 		}
 		return nil
 	}
 	if err := b.DeliverReport(ctx, sess.Actor, sess.ChatID, taskID); err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.sessionErrorCard(ctx, sess, err)
 	}
 	return nil
 }
@@ -965,7 +967,7 @@ func (b *Bot) handleParams(ctx context.Context, sess *session, args string) erro
 	}
 	speed, err := b.ctrl.ScopedSpeed(ctx, sess.Actor, sess.GroupID, targetBackends)
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.sessionErrorCard(ctx, sess, err)
 	}
 	maxConc, concOwner := b.maxConcurrencyFor(ctx, sess.Actor, sess.GroupID, targetBackends)
 	next := sess.Params
@@ -1075,7 +1077,7 @@ func (b *Bot) handleRuleSave(ctx context.Context, sess *session, args string) er
 		return b.reply(ctx, sess.ChatID, esc(err.Error()))
 	}
 	if err := b.ensureFresh(ctx, sess); err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.sessionErrorCard(ctx, sess, err)
 	}
 	items := effectiveItems(sess)
 	if len(items) == 0 {
@@ -1087,7 +1089,7 @@ func (b *Bot) handleRuleSave(ctx context.Context, sess *session, args string) er
 		Backends: backends, Params: &params, PerNodeLimit: sess.PerNodeLimit,
 	})
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.sessionErrorCard(ctx, sess, err)
 	}
 	return b.reply(ctx, sess.ChatID, trf(sess.lang, "💾 已保存规则：%s", esc(rule.Name)))
 }
@@ -1120,21 +1122,21 @@ func (b *Bot) handleGrant(ctx context.Context, sess *session, args string, grant
 	if grant {
 		if _, err := b.ctrl.Role(ctx, userID); err != nil {
 			if !control.IsCode(err, control.CodeUnauthorized) {
-				return b.replyControlError(ctx, sess.ChatID, err)
+				return b.sessionErrorCard(ctx, sess, err)
 			}
 			if _, err := b.ctrl.CreateUser(ctx, sess.Actor, control.UserInput{ID: userID, Name: userID}); err != nil {
-				return b.replyControlError(ctx, sess.ChatID, err)
+				return b.sessionErrorCard(ctx, sess, err)
 			}
 		}
 		user, err := b.ctrl.Grant(ctx, sess.Actor, userID)
 		if err != nil {
-			return b.replyControlError(ctx, sess.ChatID, err)
+			return b.sessionErrorCard(ctx, sess, err)
 		}
 		return b.reply(ctx, sess.ChatID, trf(sess.lang, "✅ 已授权用户 %s · %s", esc(user.ID), esc(user.Role)))
 	}
 	user, err := b.ctrl.Revoke(ctx, sess.Actor, userID)
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.sessionErrorCard(ctx, sess, err)
 	}
 	return b.reply(ctx, sess.ChatID, trf(sess.lang, "⏹ 已撤销用户 %s 的测试权限", esc(user.ID)))
 }
@@ -1209,7 +1211,7 @@ func (b *Bot) handleBackendAdd(ctx context.Context, sess *session, args string) 
 	}
 	backend, err := b.ctrl.RegisterBackend(ctx, sess.Actor, input)
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.sessionErrorCard(ctx, sess, err)
 	}
 	msg := trf(sess.lang, "✅ 后端 %s 已注册：%s · %s · %s · 目标 %d",
 		hcode(backend.ID), esc(backend.Name), backend.Kind, backend.State, len(backend.Targets))
@@ -1398,7 +1400,7 @@ func (b *Bot) handleBackendState(ctx context.Context, sess *session, args string
 	}
 	view, err := b.ctrl.Heartbeat(ctx, sess.Actor, fields[0], state, nil)
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.sessionErrorCard(ctx, sess, err)
 	}
 	return b.reply(ctx, sess.ChatID, trf(sess.lang, "%s 后端 %s 状态：%s", backendDot(view.State), esc(view.ID), view.State))
 }
@@ -1409,7 +1411,7 @@ func (b *Bot) handleScripts(ctx context.Context, sess *session) error {
 	}
 	scripts, err := b.ctrl.Scripts(ctx, sess.Actor)
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.sessionErrorCard(ctx, sess, err)
 	}
 	if len(scripts) == 0 {
 		return b.reply(ctx, sess.ChatID, "🧩 尚无检测脚本")
@@ -1435,7 +1437,7 @@ func (b *Bot) handleScriptToggle(ctx context.Context, sess *session, args string
 	}
 	script, err := b.ctrl.SetScriptEnabled(ctx, sess.Actor, scriptID, enabled)
 	if err != nil {
-		return b.replyControlError(ctx, sess.ChatID, err)
+		return b.sessionErrorCard(ctx, sess, err)
 	}
 	if script.Enabled {
 		return b.reply(ctx, sess.ChatID, trf(sess.lang, "🟢 脚本 %s 已启用", esc(script.ID)))
@@ -1559,6 +1561,9 @@ func localizeControlError(l lang, reqErr *control.RequestError) string {
 	return out
 }
 
+// replyControlError answers a control error in a chat without a draft
+// session; its next-step buttons act on the personal session. Errors raised
+// while handling a session use sessionErrorCard instead.
 func (b *Bot) replyControlError(ctx context.Context, chatID int64, err error) error {
 	l := b.langOf(ctx, chatID)
 	var reqErr *control.RequestError
@@ -1566,6 +1571,51 @@ func (b *Bot) replyControlError(ctx context.Context, chatID int64, err error) er
 		return b.noticeCard(ctx, chatID, localizeControlError(l, reqErr), errorNextSteps(reqErr)...)
 	}
 	return b.noticeCard(ctx, chatID, tr(l, toastRetryLater), navRow(homeChoice()))
+}
+
+// sessionErrorCard answers a control error raised while handling session s.
+// The next-step buttons are registered on s's own slot, so they open the
+// usage, backends or parameters of the scope and draft that failed (a group
+// or launch draft rather than the personal session). Inside an active draft
+// the home button becomes the way back to that draft.
+func (b *Bot) sessionErrorCard(ctx context.Context, s *session, err error) error {
+	l := s.lang
+	if l == "" {
+		l = b.langOf(ctx, s.ChatID)
+	}
+	var reqErr *control.RequestError
+	text := tr(l, toastRetryLater)
+	rows := [][]choice{navRow(homeChoice())}
+	if errors.As(err, &reqErr) {
+		text = localizeControlError(l, reqErr)
+		rows = errorNextSteps(reqErr)
+	}
+	if s.ChatID <= 0 || s.Actor == "" {
+		_, sendErr := b.client.SendMessage(ctx, s.ChatID, text)
+		return sendErr
+	}
+	if hasActiveDraft(s) {
+		backLabel, backCmd := backCommandFor(s)
+		for _, row := range rows {
+			for i, c := range row {
+				if c.label == lblHome && c.command == "home" {
+					row[i] = choice{backLabel, backCmd, ""}
+				}
+			}
+		}
+	}
+	// Version 0: the buttons recheck the session when tapped, so they stay
+	// usable whether or not the caller saves the session afterwards.
+	ks := *s
+	ks.Version = 0
+	ks.lang = l
+	keys, kErr := b.keys(ctx, &ks, rows)
+	if kErr != nil {
+		_, sendErr := b.client.SendMessage(ctx, s.ChatID, text)
+		return sendErr
+	}
+	_, sendErr := b.client.sendCard(ctx, s.ChatID, s.ThreadID, text, keys)
+	return sendErr
 }
 
 // errorNextSteps are the buttons of an error card: the place where the user
@@ -1620,7 +1670,7 @@ func (b *Bot) replySessionControlError(ctx context.Context, s *session, err erro
 			return b.onboardingCard(ctx, s, info)
 		}
 	}
-	return b.replyControlError(ctx, s.ChatID, err)
+	return b.sessionErrorCard(ctx, s, err)
 }
 
 func (b *Bot) statusLine(ctx context.Context, sess *session) string {
