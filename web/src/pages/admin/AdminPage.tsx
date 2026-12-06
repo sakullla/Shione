@@ -30,6 +30,7 @@ import { AdminMembers } from "./AdminMembers";
 import type {
   AdminBackendDetail,
   AuditEntry,
+  BackendView,
   Group,
   GroupPolicy,
   SystemSettingsView,
@@ -43,18 +44,34 @@ function GroupAdminConsole({ groupId }: { groupId: string }) {
   const [allowUsersText, setAllowUsersText] = useState("");
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [saving, setSaving] = useState(false);
+  // Names of the backends this actor may see. Hidden backends are listed
+  // only for instance administrators; others see them as unavailable.
+  const [backendViews, setBackendViews] = useState<Record<string, BackendView>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [g, a] = await Promise.all([
-        api<Group>(`/v1/groups/${encodeURIComponent(groupId)}/policy`),
-        api<AuditEntry[]>(
-          `/v1/groups/${encodeURIComponent(groupId)}/audit?limit=30`
-        ).catch(() => []),
+      const q = encodeURIComponent(groupId);
+      const [g, a, inGroup, visible] = await Promise.all([
+        api<Group>(`/v1/groups/${q}/policy`),
+        api<AuditEntry[]>(`/v1/groups/${q}/audit?limit=30`).catch(() => []),
+        // Enabled backends of the group space.
+        api<{ backends: BackendView[] }>(`/v1/backends?group_id=${q}`).catch(
+          () => ({ backends: [] as BackendView[] })
+        ),
+        // Backends visible to the actor (names of granted but not enabled
+        // ones); fails for accounts without personal testing.
+        api<{ backends: BackendView[] }>("/v1/backends").catch(() => ({
+          backends: [] as BackendView[],
+        })),
       ]);
+      const views: Record<string, BackendView> = {};
+      for (const b of [...(visible.backends || []), ...(inGroup.backends || [])]) {
+        views[b.id] = b;
+      }
+      setBackendViews(views);
       setGroup(g);
-      setPolicy(g.policy);
+      setPolicy({ ...g.policy, backends: g.policy.backends ?? [] });
       setAllowUsersText((g.policy.telegram_users || []).join(", "));
       setAudit(a || []);
     } catch (e) {
@@ -92,6 +109,31 @@ function GroupAdminConsole({ groupId }: { groupId: string }) {
 
   if (loading || !group || !policy) return <Skeleton kind="form" />;
 
+  const granted = group.backends ?? [];
+  let unnamed = 0;
+  const grantedOptions = granted.map((id) => {
+    const view = backendViews[id];
+    return {
+      id,
+      view,
+      label: view?.name || t("未显示名称的节点 {0}", ++unnamed),
+    };
+  });
+  const enabledCount = policy.backends.filter((id) => granted.includes(id)).length;
+
+  function toggleBackend(id: string) {
+    setPolicy((p) =>
+      p
+        ? {
+            ...p,
+            backends: p.backends.includes(id)
+              ? p.backends.filter((x) => x !== id)
+              : [...p.backends, id],
+          }
+        : p
+    );
+  }
+
   return (
     <div className="space-y-5">
       <PageHeader
@@ -121,6 +163,53 @@ function GroupAdminConsole({ groupId }: { groupId: string }) {
               label={t("仅白名单成员可使用")}
             />
           </div>
+
+          <fieldset className="space-y-1.5">
+            <legend className="mb-1.5 text-xs font-medium text-[var(--ink-2)]">
+              {t("群内可用执行节点")}
+            </legend>
+            {grantedOptions.length === 0 ? (
+              <p className="text-xs text-[var(--muted)]">
+                {t("实例管理员尚未给本群分配执行节点。")}
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {grantedOptions.map((o) => {
+                  const active = policy.backends.includes(o.id);
+                  return (
+                    <button
+                      key={o.id}
+                      type="button"
+                      role="checkbox"
+                      aria-checked={active}
+                      onClick={() => toggleBackend(o.id)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium ${
+                        active
+                          ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                          : "border-[var(--line-strong)] text-[var(--muted)]"
+                      }`}
+                    >
+                      {o.view && (
+                        <span
+                          className={`h-2 w-2 rounded-full ${
+                            o.view.state === "online"
+                              ? "bg-[var(--ok)]"
+                              : "bg-[var(--bad)]"
+                          }`}
+                        />
+                      )}
+                      <span>{o.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <p className="text-[11px] text-[var(--muted)]">
+              {grantedOptions.length > 0 && enabledCount === 0
+                ? t("未启用任何执行节点时，群成员无法在本群发起测试。")
+                : t("选项为实例管理员分配给本群的节点；新分配的节点默认启用。")}
+            </p>
+          </fieldset>
 
           {policy.listed_only && (
             <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">

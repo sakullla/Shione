@@ -89,6 +89,39 @@ function signedLaunch(start) {
     await page.getByRole("button", { name: "开始测试" }).click();
     assert.equal((await ruleTaskResp).status(), 201);
 
+    // 5b. Test items stay selectable once a backend is selected. Status
+    // strings in backend_items used to disable every unchecked item.
+    await page.goto(base + "/#home");
+    await page.getByRole("heading", { name: "节点来源" }).waitFor();
+    await page.getByRole("button", { name: "自定义 / 高级设置" }).click();
+    await page.locator("[data-item-id]").first().waitFor();
+    const pickable = page.locator(
+      '[data-item-id][aria-pressed="false"]:not([data-unavailable])',
+    );
+    assert.ok((await pickable.count()) > 0, "no selectable unchecked test item");
+    const pickId = await pickable.first().getAttribute("data-item-id");
+    const pickBtn = page.locator(`[data-item-id="${pickId}"]`);
+    assert.equal(await pickBtn.isDisabled(), false);
+    await pickBtn.click();
+    assert.equal(await pickBtn.getAttribute("aria-pressed"), "true");
+    await pickBtn.click();
+    assert.equal(await pickBtn.getAttribute("aria-pressed"), "false");
+    // An unavailable item explains itself on tap instead of being inert.
+    const blocked = page.locator(
+      '[data-item-id][aria-pressed="false"][data-unavailable="true"]',
+    );
+    if ((await blocked.count()) > 0) {
+      const first = blocked.first();
+      assert.equal(await first.getAttribute("aria-disabled"), "true");
+      const reason = await first.getAttribute("title");
+      assert.ok(reason, "unavailable item has no reason");
+      // aria-disabled keeps the button clickable for users; Playwright
+      // treats it as disabled, so force the tap.
+      await first.click({ force: true });
+      assert.equal(await first.getAttribute("aria-pressed"), "false");
+      await page.locator('[aria-live="polite"]').getByText(reason).first().waitFor();
+    }
+
     // 6. Admin 5-module console: Overview, Backends (Agent Compose + Koipy), Testing, Integrations, Members
     await page.goto(base + "/#admin/backends");
     await page.getByRole("button", { name: "添加执行节点" }).click();
@@ -133,6 +166,75 @@ function signedLaunch(start) {
     await miniPage.goto(base + "/mini-app?group_id=-100321");
     await miniPage.getByRole("heading", { name: "节点来源" }).waitFor();
     await miniContext.close();
+
+    // 7b. group_<id> start parameter opens that group space; a member who
+    // may not manage it lands on its workbench.
+    const openMini = async (start) => {
+      const ctx = await browser.newContext({ locale: "zh-CN" });
+      await ctx.route("https://telegram.org/**", (route) =>
+        route.fulfill({ status: 200, contentType: "application/javascript", body: "" }),
+      );
+      const p = await ctx.newPage();
+      await p.addInitScript((initData) => {
+        window.Telegram = {
+          WebApp: {
+            initData,
+            colorScheme: "light",
+            themeParams: {},
+            ready() {},
+            expand() {},
+            disableVerticalSwipes() {},
+            isVersionAtLeast() { return true; },
+            setHeaderColor() {},
+            setBackgroundColor() {},
+            setBottomBarColor() {},
+            onEvent() {},
+            BackButton: { show() {}, hide() {}, onClick() {}, offClick() {} },
+          },
+        };
+      }, signedLaunch(start));
+      await p.goto(base + "/mini-app");
+      return { ctx, p };
+    };
+    {
+      const { ctx, p } = await openMini("group_-100321");
+      await p.getByRole("heading", { name: "节点来源" }).waitFor();
+      const landed = new URL(p.url());
+      assert.equal(landed.searchParams.get("group_id"), "-100321");
+      assert.equal(landed.hash, "#home");
+      await ctx.close();
+    }
+
+    // 7c. A group granted a backend its policy does not enable: the group
+    // admin enters through group_<id>, the workbench shows the reason (no
+    // blank page) and the admin enables the backend in group management.
+    {
+      const { ctx, p } = await openMini("group_-100322");
+      const pageErrors = [];
+      p.on("pageerror", (e) => pageErrors.push(String(e)));
+      await p.getByRole("heading", { name: "群空间管理" }).waitFor();
+      assert.equal(new URL(p.url()).searchParams.get("group_id"), "-100322");
+      await p.evaluate(() => { window.location.hash = "#home"; });
+      const noBackend = p.getByTestId("no-backend-state");
+      await noBackend.getByText("本群未启用执行节点").waitFor();
+      assert.deepEqual(pageErrors, []);
+      await noBackend.getByRole("button", { name: "前往群空间管理" }).click();
+      await p.getByRole("heading", { name: "群空间管理" }).waitFor();
+      const groupBackend = p.getByRole("group", { name: "群内可用执行节点" }).getByRole("checkbox");
+      assert.equal(await groupBackend.count(), 1);
+      assert.equal(await groupBackend.getAttribute("aria-checked"), "false");
+      await groupBackend.click();
+      const policyResp = p.waitForResponse(
+        (r) => r.request().method() === "PUT" && r.url().endsWith("/v1/groups/-100322/policy"),
+      );
+      await p.getByRole("button", { name: "保存群策略" }).click();
+      const saved = await (await policyResp).json();
+      assert.deepEqual(saved.policy.backends, ["local-fixture"]);
+      await p.evaluate(() => { window.location.hash = "#home"; });
+      await p.getByRole("heading", { name: "节点来源" }).waitFor();
+      assert.deepEqual(pageErrors, []);
+      await ctx.close();
+    }
 
     console.log("browser.cjs checks passed");
   } finally {

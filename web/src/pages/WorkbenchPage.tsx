@@ -39,10 +39,12 @@ import {
   statusTone,
 } from "@/lib/format";
 import { navigateTo } from "@/lib/router";
+import { backendNotice, itemAvailability } from "@/lib/itemAvailability";
 import {
   AlertBanner,
   Badge,
   Card,
+  EmptyState,
   Modal,
   Select,
   Skeleton,
@@ -120,7 +122,14 @@ export function WorkbenchPage({
   draftKey?: string;
   ruleKey?: string;
 }) {
-  const { account, activeGroup, canManageGroup, continuationId, clearContinuation } = useApp();
+  const {
+    account,
+    activeGroup,
+    canManageGroup,
+    continuationId,
+    clearContinuation,
+    setActiveGroup,
+  } = useApp();
   const { toast, confirm } = useToast();
 
   const [loading, setLoading] = useState(true);
@@ -197,7 +206,7 @@ export function WorkbenchPage({
     if (rule.items?.length) setSelectedItems(rule.items);
     if (rule.backends?.length) {
       const validIds = cat
-        ? rule.backends.filter((id) => cat.backends.some((b) => b.id === id))
+        ? rule.backends.filter((id) => (cat.backends ?? []).some((b) => b.id === id))
         : rule.backends;
       if (validIds.length) setSelectedBackends(validIds);
     }
@@ -258,7 +267,7 @@ export function WorkbenchPage({
       // Initialize default backends & items
       const initBackends = cat.default_backends?.length
         ? cat.default_backends
-        : cat.backends
+        : (cat.backends ?? [])
             .filter((b) => b.state === "online")
             .slice(0, Math.max(1, cat.max_backends || 1))
             .map((b) => b.id);
@@ -286,10 +295,10 @@ export function WorkbenchPage({
         setActivePresetId("");
       } else if (defaultPreset) {
         setActivePresetId(defaultPreset.id);
-        setSelectedItems(defaultPreset.items);
+        setSelectedItems(defaultPreset.items ?? []);
         setSortBy(defaultPreset.sort_by || "");
       } else {
-        const enabled = cat.items.filter((i) => i.enabled).map((i) => i.id);
+        const enabled = (cat.items ?? []).filter((i) => i.enabled).map((i) => i.id);
         setSelectedItems(enabled.slice(0, 4));
       }
     } catch (err) {
@@ -500,13 +509,47 @@ export function WorkbenchPage({
     return Array.from(groups.entries());
   }, [catalog, itemSearch]);
 
-  function isItemAvailable(item: TestItem): boolean {
-    if (!catalog) return item.enabled;
-    if (selectedBackends.length === 0) return item.enabled;
-    return selectedBackends.some((bid) => {
-      const reasons = catalog.backend_items?.[bid];
-      return !reasons || !reasons[item.id];
+  function availabilityOf(item: TestItem) {
+    return itemAvailability(item, selectedBackends, catalog?.backend_items, t);
+  }
+
+  // Selected items the current backend selection cannot run. They stay
+  // selected (so the user can remove them) and are flagged before launch.
+  const unavailableSelected = useMemo(() => {
+    const byId = new Map((catalog?.items ?? []).map((i) => [i.id, i]));
+    return selectedItems.filter((id) => {
+      const item = byId.get(id);
+      return item
+        ? !itemAvailability(item, selectedBackends, catalog?.backend_items, t).available
+        : false;
     });
+  }, [catalog, selectedItems, selectedBackends]);
+
+  // Reason and next step when the space has no visible online backend.
+  const noBackendNotice = useMemo(
+    () =>
+      catalog
+        ? backendNotice(
+            catalog.backend_state,
+            onlineBackends.length > 0,
+            {
+              inGroup: Boolean(activeGroup),
+              canManageGroup,
+              instanceAdmin: account?.role === "admin",
+            },
+            t
+          )
+        : null,
+    [catalog, onlineBackends.length, activeGroup, canManageGroup, account?.role]
+  );
+
+  function onItemClick(item: TestItem, checked: boolean) {
+    const avail = availabilityOf(item);
+    if (!avail.available && !checked) {
+      toast(avail.reason || t("所选执行节点不支持此检测项"), "warn");
+      return;
+    }
+    toggleItem(item.id);
   }
 
   function handleFile(file: File) {
@@ -529,7 +572,7 @@ export function WorkbenchPage({
     if (!p) return;
     setActivePresetId(p.id);
     setActiveRuleId("");
-    setSelectedItems(p.items);
+    setSelectedItems(p.items ?? []);
     if (p.sort_by !== undefined) setSortBy(p.sort_by || "");
   }
 
@@ -620,6 +663,14 @@ export function WorkbenchPage({
     if (previewStale) {
       setLaunchError(t("配置或输入已修改，旧预览已失效。请重新预览或清除预览后再开始测试。"));
       return;
+    }
+    if (unavailableSelected.length > 0) {
+      const ok = await confirm({
+        title: t("部分检测项不可用"),
+        message: t("{0} 个已选检测项在所选执行节点上不可用。仍要开始测试吗？", unavailableSelected.length),
+        confirmText: t("仍要开始"),
+      });
+      if (!ok) return;
     }
     setLaunchError("");
     setDiagnostics(null);
@@ -853,27 +904,45 @@ export function WorkbenchPage({
 
   return (
     <div className="space-y-6">
-      {/* Offline warning banner */}
-      {onlineBackends.length === 0 && (
-        <AlertBanner
-          tone="warn"
-          title={t("暂无在线执行节点")}
-          actions={
-            account?.role === "admin" ? (
-              <a
-                href="#admin/backends"
-                className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
-              >
-                {t("前往接入节点")}
-              </a>
-            ) : undefined
-          }
-        >
-          {t("需要至少 1 个在线的执行节点才能发起测试。")}
-        </AlertBanner>
-      )}
-
-      {/* Main 3-Step Unified Workbench Card */}
+      {/* No usable backend: reason and next step instead of the test area */}
+      {noBackendNotice ? (
+        <div data-testid="no-backend-state">
+          <EmptyState
+            icon={<Server className="h-5 w-5" />}
+            title={noBackendNotice.title}
+            description={noBackendNotice.message}
+            action={
+              noBackendNotice.action === "manage_group" ? (
+                <button
+                  type="button"
+                  onClick={() => navigateTo("admin")}
+                  className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
+                >
+                  {t("前往群空间管理")}
+                </button>
+              ) : noBackendNotice.action === "personal_space" ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void setActiveGroup("");
+                  }}
+                  className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+                >
+                  {t("切换到个人空间")}
+                </button>
+              ) : noBackendNotice.action === "admin_backends" ? (
+                <a
+                  href="#admin/backends"
+                  className="btn-secondary inline-block rounded-xl px-4 py-2 text-xs font-medium"
+                >
+                  {t("前往接入节点")}
+                </a>
+              ) : undefined
+            }
+          />
+        </div>
+      ) : (
+      /* Main 3-Step Unified Workbench Card */
       <div className="card-surface overflow-hidden rounded-2xl">
         {/* Step 1: Node Source */}
         <div className="border-b border-[var(--line)] p-4 sm:p-6">
@@ -1011,6 +1080,12 @@ export function WorkbenchPage({
             </div>
             <span className="text-xs text-[var(--muted)] tabular-nums">
               {t("已选 {0} 项检测 · {1} 个执行节点", selectedItems.length, selectedBackends.length)}
+              {unavailableSelected.length > 0 && (
+                <span className="ml-1.5 inline-flex items-center gap-1 font-medium text-[var(--warn)]">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  {t("{0} 个已选检测项在所选执行节点上不可用", unavailableSelected.length)}
+                </span>
+              )}
             </span>
           </div>
 
@@ -1046,7 +1121,7 @@ export function WorkbenchPage({
                       {icons[idx % icons.length]}
                     </span>
                     <span className="text-[11px] font-medium text-[var(--muted)] tabular-nums">
-                      {preset.items.length} {t("项")}
+                      {(preset.items ?? []).length} {t("项")}
                     </span>
                   </div>
                   <div className="mt-2.5 text-sm font-semibold text-[var(--ink)]">
@@ -1389,23 +1464,38 @@ export function WorkbenchPage({
                           <div className="flex flex-wrap gap-2">
                             {list.map((item) => {
                               const checked = selectedItems.includes(item.id);
-                              const avail = isItemAvailable(item);
+                              const avail = availabilityOf(item);
+                              // Unavailable items stay focusable: a tap explains
+                              // why (touch has no hover) instead of doing nothing.
                               return (
                                 <button
                                   key={item.id}
                                   type="button"
-                                  disabled={!avail && !checked}
-                                  onClick={() => toggleItem(item.id)}
-                                  title={item.description || item.reason || ""}
+                                  aria-pressed={checked}
+                                  data-item-id={item.id}
+                                  aria-disabled={!avail.available && !checked ? true : undefined}
+                                  data-unavailable={!avail.available ? "true" : undefined}
+                                  onClick={() => onItemClick(item, checked)}
+                                  title={
+                                    avail.available
+                                      ? item.description || ""
+                                      : avail.reason || ""
+                                  }
                                   className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                                    checked
-                                      ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                                      : avail
-                                        ? "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)]"
-                                        : "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)] opacity-55"
+                                    checked && !avail.available
+                                      ? "border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)]"
+                                      : checked
+                                        ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                                        : avail.available
+                                          ? "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)]"
+                                          : "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)] opacity-55"
                                   }`}
                                 >
-                                  {checked && <Check className="h-3 w-3" />}
+                                  {checked && !avail.available ? (
+                                    <AlertTriangle className="h-3 w-3" />
+                                  ) : (
+                                    checked && <Check className="h-3 w-3" />
+                                  )}
                                   <span>{item.label}</span>
                                 </button>
                               );
@@ -1666,6 +1756,7 @@ export function WorkbenchPage({
           )}
         </div>
       </div>
+      )}
 
       {/* Below the fold: Compact Recent Tasks Strip */}
       {recentTasks.length > 0 && (

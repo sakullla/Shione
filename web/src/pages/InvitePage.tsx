@@ -181,7 +181,7 @@ function describeInviteError(err: InviteErrorInfo): {
       return {
         icon: <Clock className="h-6 w-6" />,
         tone: "warn",
-        title: t("此邀请已过期"),
+        title: t("测试邀请已过期"),
         description:
           err.message ||
           t("群聊邀请默认有效 15 分钟，请联系发起人在群内重新发起。"),
@@ -191,7 +191,7 @@ function describeInviteError(err: InviteErrorInfo): {
       return {
         icon: <XCircle className="h-6 w-6" />,
         tone: "neutral",
-        title: t("此邀请已取消"),
+        title: t("测试邀请已取消"),
         description:
           err.message || t("发起人已取消此次邀请，如需测试请在群内重新发起。"),
         retryable: false,
@@ -200,7 +200,7 @@ function describeInviteError(err: InviteErrorInfo): {
       return {
         icon: <CheckCircle2 className="h-6 w-6" />,
         tone: "info",
-        title: t("此邀请已被使用"),
+        title: t("测试邀请已使用"),
         description:
           err.message || t("单次邀请名额已完成提交，无法重复使用。"),
         retryable: false,
@@ -209,7 +209,7 @@ function describeInviteError(err: InviteErrorInfo): {
       return {
         icon: <Users className="h-6 w-6" />,
         tone: "warn",
-        title: t("其他群成员正在填写"),
+        title: t("开放邀请 · 他人填写中"),
         description:
           err.message ||
           t("当前开放邀请名额已被其他群成员临时锁定，若对方放弃或租约到期将自动释放。"),
@@ -219,7 +219,7 @@ function describeInviteError(err: InviteErrorInfo): {
       return {
         icon: <Lock className="h-6 w-6" />,
         tone: "bad",
-        title: t("此邀请为定向专属邀请"),
+        title: t("此邀请已定向发给其他群成员"),
         description:
           err.message ||
           t("该邀请已绑定给其他群成员，当前 Telegram 身份无法使用。"),
@@ -229,7 +229,7 @@ function describeInviteError(err: InviteErrorInfo): {
       return {
         icon: <ShieldAlert className="h-6 w-6" />,
         tone: "bad",
-        title: t("仅限本群成员参与"),
+        title: t("仅当前群成员可参与此邀请"),
         description:
           err.message ||
           t("系统未能核实您当前处于该 Telegram 群组中，无法继续访问。"),
@@ -239,7 +239,7 @@ function describeInviteError(err: InviteErrorInfo): {
       return {
         icon: <ShieldOff className="h-6 w-6" />,
         tone: "bad",
-        title: t("本群暂不可用"),
+        title: t("本群暂未开通测试"),
         description:
           err.message ||
           t("该群策略已停用或发起人权限已变更，请联系管理员检查群配置。"),
@@ -1374,7 +1374,7 @@ export function InvitePage({
                     </div>
                     <p className="mt-1 text-xs leading-relaxed text-[var(--ink-2)]">
                       {t(
-                        "请返回原 Telegram 群聊，点击邀请卡片上的「浮层提交」或「私聊提交」按钮，系统将自动完成免登录验身。"
+                        "请返回原 Telegram 群聊，点击邀请卡片上的「网页提交」或「私聊提交」按钮，系统将自动完成免登录验身。"
                       )}
                     </p>
                   </div>

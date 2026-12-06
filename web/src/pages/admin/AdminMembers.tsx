@@ -1114,9 +1114,22 @@ export function AdminMembers({
             <span className="mb-1.5 block text-xs font-medium text-[var(--ink-2)]">
               {t("允许使用的执行节点")}
             </span>
+            <p className="mb-1.5 text-[11px] text-[var(--muted)]">
+              {t("新分配的节点默认在群内启用；标有「群内未启用」的节点已由群管理员关闭。")}
+            </p>
             <div className="flex flex-wrap gap-1.5">
               {backends.map((b) => {
                 const active = groupForm.backends.includes(b.id);
+                // Granted before but switched off by the group admin. Newly
+                // granted backends are enabled in the group on save.
+                const editing = groupIsEdit
+                  ? groups.find((g) => g.id === groupForm.id)
+                  : undefined;
+                const notEnabled =
+                  active &&
+                  Boolean(editing) &&
+                  (editing!.backends ?? []).includes(b.id) &&
+                  !(editing!.policy?.backends ?? []).includes(b.id);
                 return (
                   <button
                     key={b.id}
@@ -1129,13 +1142,16 @@ export function AdminMembers({
                           : [...p.backends, b.id],
                       }))
                     }
-                    className={`rounded-lg border px-2.5 py-1 text-xs font-medium ${
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium ${
                       active
                         ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
                         : "border-[var(--line-strong)] text-[var(--muted)]"
                     }`}
                   >
-                    {b.name}
+                    <span>{b.name}</span>
+                    {notEnabled && (
+                      <Badge tone="warn">{t("群内未启用")}</Badge>
+                    )}
                   </button>
                 );
               })}

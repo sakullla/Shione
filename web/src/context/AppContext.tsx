@@ -82,13 +82,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const checkGroupPermission = useCallback(async (groupId: string) => {
     if (!groupId) {
       setCanManageGroup(false);
-      return;
+      return false;
     }
     try {
       await api(`/v1/groups/${encodeURIComponent(groupId)}/policy`);
       setCanManageGroup(true);
+      return true;
     } catch {
       setCanManageGroup(false);
+      return false;
     }
   }, []);
 
@@ -101,23 +103,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const refreshGroups = useCallback(async () => {
+  // loadGroups refreshes the group list and resolves the group of the
+  // current URL. It reports the active group and whether the actor manages it.
+  const loadGroups = useCallback(async (): Promise<{
+    active: string;
+    manage: boolean;
+  }> => {
     try {
       const list = (await api<Group[]>("/v1/groups")) || [];
       setGroups(list);
       const cur = new URL(window.location.href).searchParams.get("group_id") || "";
       if (cur && list.some((g) => g.id === cur)) {
         setActiveGroupState(cur);
-        await checkGroupPermission(cur);
-      } else {
-        setActiveGroupState("");
-        setCanManageGroup(false);
+        return { active: cur, manage: await checkGroupPermission(cur) };
       }
+      setActiveGroupState("");
+      setCanManageGroup(false);
     } catch {
       setGroups([]);
       setCanManageGroup(false);
     }
+    return { active: "", manage: false };
   }, [checkGroupPermission]);
+
+  const refreshGroups = useCallback(async () => {
+    await loadGroups();
+  }, [loadGroups]);
 
   const refreshAccount = useCallback(async () => {
     const me = await api<AuthMeResponse>("/v1/auth/me");
@@ -136,8 +147,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setAuthSource(me.source || "");
       setApiSession(me.csrf_token || "", true);
       const isInviteStart = startParam.startsWith("invite_");
+      // group_<id> opens that group's space management page (sent by the
+      // bot when the group has backends allocated but none enabled).
+      const groupStart = startParam.startsWith("group_")
+        ? startParam.slice(6).trim()
+        : "";
+      if (groupStart) {
+        const groupUrl = new URL(window.location.href);
+        groupUrl.searchParams.set("group_id", groupStart);
+        window.history.replaceState(null, "", groupUrl);
+      }
+      let resolved = { active: "", manage: false };
       if (!isInviteStart) {
-        await Promise.all([refreshGroups(), refreshSystem()]);
+        [resolved] = await Promise.all([loadGroups(), refreshSystem()]);
       }
 
       if (startParam) {
@@ -173,6 +195,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             : "#home";
           window.history.replaceState(null, "", nextUrl);
           window.dispatchEvent(new HashChangeEvent("hashchange"));
+        } else if (groupStart) {
+          // Not a member: stay in the personal space. A member who may not
+          // manage the group lands on its workbench.
+          if (resolved.active === groupStart) {
+            nextUrl.hash = resolved.manage ? "#admin" : "#home";
+          } else {
+            nextUrl.searchParams.delete("group_id");
+            nextUrl.hash = "#home";
+          }
+          window.history.replaceState(null, "", nextUrl);
+          window.dispatchEvent(new HashChangeEvent("hashchange"));
         } else if (startParam.startsWith("draft_")) {
           nextUrl.hash = `#draft/${encodeURIComponent(startParam)}`;
           window.history.replaceState(null, "", nextUrl);
@@ -186,7 +219,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setLoginHint("");
       setStage("ready");
     },
-    [checkGroupPermission, refreshGroups, refreshSystem]
+    [checkGroupPermission, loadGroups, refreshSystem]
   );
 
   const setActiveGroup = useCallback(

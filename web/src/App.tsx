@@ -3,8 +3,9 @@ import { Loader2 } from "lucide-react";
 import { t } from "@/i18n";
 import { AppProvider, useApp } from "@/context/AppContext";
 import { ToastProvider } from "@/context/ToastContext";
-import { parseLocation, type ParsedRoute } from "@/lib/router";
+import { navigateTo, parseLocation, type ParsedRoute } from "@/lib/router";
 import { Shell } from "@/components/Shell";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Skeleton } from "@/components/ui";
 import { LoginPage } from "@/pages/LoginPage";
 import { SetupPage } from "@/pages/SetupPage";
@@ -89,32 +90,42 @@ function WorkspaceRouter() {
     return <LoginPage />;
   }
 
+  // Any route change clears a caught render error.
+  const routeKey = `${window.location.search}|${route.rawPage}/${route.id}/${route.adminModule}/${route.adminSub}/${route.bookmarkKey || ""}`;
+  const goHome = () => navigateTo("home");
+
   if (route.rawPage === "invite") {
-    return <InvitePage inviteId={route.id} />;
+    return (
+      <ErrorBoundary resetKey={routeKey} onHome={goHome}>
+        <InvitePage inviteId={route.id} />
+      </ErrorBoundary>
+    );
   }
 
   return (
     <Shell route={route}>
-      {route.page === "test" && (
-        <WorkbenchPage
-          draftKey={route.bookmarkKind === "draft" ? route.bookmarkKey : undefined}
-          ruleKey={route.bookmarkKind === "rule" ? route.bookmarkKey : undefined}
-        />
-      )}
-      {route.page === "history" &&
-        (route.rawPage === "task" && route.id ? (
-          <TaskDetailPage taskKey={route.id} />
-        ) : (
-          <HistoryPage />
-        ))}
-      {route.page === "account" && (
-        <AccountPage initialTab={route.accountTab || "profile"} />
-      )}
-      {route.page === "admin" && (
-        <Suspense fallback={<Skeleton kind="form" />}>
-          <AdminPage module={route.adminModule} sub={route.adminSub} />
-        </Suspense>
-      )}
+      <ErrorBoundary resetKey={routeKey} onHome={goHome}>
+        {route.page === "test" && (
+          <WorkbenchPage
+            draftKey={route.bookmarkKind === "draft" ? route.bookmarkKey : undefined}
+            ruleKey={route.bookmarkKind === "rule" ? route.bookmarkKey : undefined}
+          />
+        )}
+        {route.page === "history" &&
+          (route.rawPage === "task" && route.id ? (
+            <TaskDetailPage taskKey={route.id} />
+          ) : (
+            <HistoryPage />
+          ))}
+        {route.page === "account" && (
+          <AccountPage initialTab={route.accountTab || "profile"} />
+        )}
+        {route.page === "admin" && (
+          <Suspense fallback={<Skeleton kind="form" />}>
+            <AdminPage module={route.adminModule} sub={route.adminSub} />
+          </Suspense>
+        )}
+      </ErrorBoundary>
     </Shell>
   );
 }

@@ -310,6 +310,8 @@ export interface CatalogView {
   usage: UsageView;
   retention_days: number;
   max_backends: number;
+  /** Why the space has no usable backend: ok | unallocated | not_enabled | offline. */
+  backend_state?: "ok" | "unallocated" | "not_enabled" | "offline" | string;
 }
 
 export interface NodeInfo {

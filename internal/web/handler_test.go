@@ -489,13 +489,30 @@ func TestWorkspaceInBrowser(t *testing.T) {
 	}
 	const groupID = "-100321"
 	ctrl.SetGroupMemberVerifier(func(_ context.Context, group, telegramID string) (control.GroupMembership, error) {
-		return control.GroupMembership{Member: group == groupID && telegramID == "321"}, nil
+		// 321 is a member of both groups and an admin of the idle one.
+		idle := group == "-100322" && telegramID == "321"
+		return control.GroupMembership{Member: (group == groupID && telegramID == "321") || idle, Admin: idle}, nil
 	})
 	_, err = ctrl.AllocateGroup(context.Background(), admin.ID, control.GroupAllocation{
 		ID: groupID, Name: "受控测试群", Enabled: true, Backends: []string{"local-fixture"},
 		Limits: control.GroupLimits{Tasks: 2, DownloadBytes: 1024, UploadBytes: 1024},
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	// A group granted a backend that its policy does not enable: the
+	// workbench must show the reason instead of a blank page (browser.cjs).
+	const idleGroupID = "-100322"
+	idle, err := ctrl.AllocateGroup(context.Background(), admin.ID, control.GroupAllocation{
+		ID: idleGroupID, Name: "未启用节点的群", Enabled: true, Backends: []string{"local-fixture"},
+		Limits: control.GroupLimits{Tasks: 2, DownloadBytes: 1024, UploadBytes: 1024},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idlePolicy := idle.Policy
+	idlePolicy.Backends = []string{}
+	if _, err = ctrl.ConfigureGroup(context.Background(), admin.ID, idleGroupID, idlePolicy); err != nil {
 		t.Fatal(err)
 	}
 	const botToken = "browser-fixture-token"
