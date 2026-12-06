@@ -1,3 +1,4 @@
+import { PagedList } from "@/components/PagedList";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -1065,24 +1066,26 @@ export function WorkbenchPage({
                 <Bookmark className="h-3.5 w-3.5" />
                 {t("常用方案")}：
               </span>
-              {(catalog?.rules || []).map((rule) => {
-                const active = activeRuleId === rule.id;
-                return (
-                  <button
-                    key={rule.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => applyRuleToState(rule, catalog)}
-                    className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                      active
-                        ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                        : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:bg-[var(--surface-2)]"
-                    }`}
-                  >
-                    {rule.name}
-                  </button>
-                );
-              })}
+              <PagedList key={catalog?.group_id} items={catalog?.rules || []} pageSize={20} nameOf={(rule) => rule.name}>
+                {(page) => page.map((rule) => {
+                    const active = activeRuleId === rule.id;
+                    return (
+                      <button
+                        key={rule.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => applyRuleToState(rule, catalog)}
+                        className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                          active
+                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                            : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:bg-[var(--surface-2)]"
+                        }`}
+                      >
+                        {rule.name}
+                      </button>
+                    );
+                  })}
+              </PagedList>
             </div>
           )}
         </div>

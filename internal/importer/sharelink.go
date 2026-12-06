@@ -104,6 +104,9 @@ func parseLinkParts(raw, scheme string) (linkParts, error) {
 	if u.Hostname() == "" {
 		return linkParts{}, fmt.Errorf("%s link has no server", scheme)
 	}
+	if (scheme == "http" || scheme == "https") && u.Path != "" && u.Path != "/" {
+		return linkParts{}, errors.New("HTTP proxy link contains a resource path; import a subscription URL instead")
+	}
 	server := u.Hostname()
 	rawPort := u.Port()
 	if rawPort == "" && !strings.HasSuffix(u.Host, ":") {

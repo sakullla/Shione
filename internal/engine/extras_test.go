@@ -280,6 +280,26 @@ func TestDownloadSustainedDurationLoop(t *testing.T) {
 	}
 }
 
+func TestDownloadWaitsForResponseBeforeSampling(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(1200 * time.Millisecond):
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = io.WriteString(w, "sample")
+	}))
+	defer srv.Close()
+	eng := New(Config{
+		Targets:         []Target{{Purpose: PurposeDownload, URL: srv.URL, SizeBytes: 6}},
+		DownloadSeconds: 1, SingleTimeout: 3 * time.Second,
+	}, nil)
+	m := runOne(t, eng, &fakePath{}, ItemDownload)
+	if m.Status != model.StatusSuccess || m.PayloadBytes != 6 || !m.HasValue {
+		t.Fatalf("slow response = %+v", m)
+	}
+}
+
 // TestUploadSustainedDurationLoop verifies that uploadItem sends chunked
 // keep-alive POST requests until UploadSeconds expires or a byte/quota cap is
 // reached, and aborts immediately on target errors or parent cancellation.

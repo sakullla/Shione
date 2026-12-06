@@ -107,10 +107,7 @@ func (c *Controller) savePreview(ctx context.Context, actor string, r PreviewReq
 	for _, node := range report.Nodes {
 		d.Preview.Nodes = append(d.Preview.Nodes, NodeInfo{InstanceID: node.InstanceID, Name: node.Name, Protocol: node.Protocol, Source: node.Source})
 	}
-	d.Preview.Candidates = make([]NodeInfo, 0, len(candidates))
-	for _, node := range candidates {
-		d.Preview.Candidates = append(d.Preview.Candidates, NodeInfo{InstanceID: node.InstanceID, Name: node.Name, Protocol: node.Protocol, Source: node.Source})
-	}
+	d.Preview.Candidates = candidates
 	if err := c.materialize(ctx, actor, g, &d); err != nil {
 		return Preview{}, err
 	}

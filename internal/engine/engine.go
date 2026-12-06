@@ -124,9 +124,8 @@ type Batch struct {
 	Selected  []string
 }
 
-// Engine runs detection items. One Engine per node per task is the intended
-// pattern (Engine keeps the run state of one batch in flight). RunNode runs
-// a batch against an explicit path so backends can multiplex nodes.
+// Engine holds detector configuration and compiled scripts. Once configured, it
+// can run concurrent batches with independent node paths and measurement state.
 type Engine struct {
 	Config  Config
 	Scripts []model.Script
@@ -280,35 +279,25 @@ func (e *Engine) RunNodeWithScriptRuns(ctx context.Context, path NodePath, batch
 	run := newRun(e, path, batch)
 	items := run.items()
 	results := make([]model.Measurement, len(items))
-	// Phase 1: the latency items, because RTT loss aggregates their samples.
-	// Phase 2: every other item runs concurrently. A failure or panic in one
-	// item never blocks another.
-	var wg sync.WaitGroup
-	latencyPhase := func(item model.TestItem) bool {
-		return item.ID == ItemTCPPing || item.ID == ItemHTTP
-	}
+	// Only RTT loss consumes latency samples. Keep bandwidth and other heavy
+	// probes behind the latency barrier to avoid distorting the samples.
+	var latency, probes sync.WaitGroup
+	var deferred []int
 	for i, item := range items {
-		if !latencyPhase(item) {
-			continue
+		switch item.ID {
+		case ItemTCPPing, ItemHTTP:
+			latency.Go(func() { results[i] = run.runItem(ctx, item) })
+		case ItemEntryIP, ItemNodeEntry, ItemExitIP, ItemExitV4, ItemExitV6, ItemDNSRegion:
+			probes.Go(func() { results[i] = run.runItem(ctx, item) })
+		default:
+			deferred = append(deferred, i)
 		}
-		wg.Add(1)
-		go func(i int, item model.TestItem) {
-			defer wg.Done()
-			results[i] = run.runItem(ctx, item)
-		}(i, item)
 	}
-	wg.Wait()
-	for i, item := range items {
-		if latencyPhase(item) {
-			continue
-		}
-		wg.Add(1)
-		go func(i int, item model.TestItem) {
-			defer wg.Done()
-			results[i] = run.runItem(ctx, item)
-		}(i, item)
+	latency.Wait()
+	for _, i := range deferred {
+		probes.Go(func() { results[i] = run.runItem(ctx, items[i]) })
 	}
-	wg.Wait()
+	probes.Wait()
 	return results, run.scriptRunRecords()
 }
 

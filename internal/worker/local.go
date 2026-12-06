@@ -4,6 +4,7 @@ import (
 	"context"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/engine"
@@ -63,7 +64,7 @@ type LocalOptions struct {
 
 // LocalExecutor runs the engine in this process against the real node
 // adapters. It is safe for concurrent use; one Run may execute several nodes
-// concurrently but every node keeps its own adapter and engine.
+// concurrently, with a separate adapter and detector state for every node.
 type LocalExecutor struct {
 	opts LocalOptions
 
@@ -170,30 +171,58 @@ func (e *LocalExecutor) execute(ctx context.Context, req ExecRequest, progress *
 	// cache, and other tasks never see this subscription's DNS settings.
 	servers, serversErr := engine.NewServerResolver(req.Resolver)
 
+	cfg := engine.Config{
+		PayloadLimit: req.PerNodeLimit,
+		PayloadRead:  progress.recordBytes,
+		Measured:     progress.recordMeasurement,
+		BackendID:    req.BackendID,
+		Targets:      progress.targets,
+		CustomProbes: mergeCustomProbes(progress.customProbes, req.CustomProbes),
+		Prober:       e.opts.Prober,
+		BaseURL:      e.opts.BaseURL,
+		Clock:        e.opts.Clock,
+	}
+	// Apply the task snapshot parameters (latency sample count, bandwidth
+	// duration and the three timeout limits) so execution matches the stored
+	// snapshot instead of the engine defaults (R2/R4).
+	cfg = req.Params.EngineConfig(cfg)
+	eng := engine.NewWithScripts(cfg, req.Scripts)
+
 	nodeResults := make([][]model.Measurement, len(req.Nodes))
 	nodeRuns := make([][]model.ScriptRun, len(req.Nodes))
-	sem := make(chan struct{}, concurrency)
+	// Workers claim nodes in submission order as slots become available.
+	// Queued nodes occupy no goroutine and never build a path after cancellation.
+	var next atomic.Int64
 	var wg sync.WaitGroup
-	for i := range req.Nodes {
-		i := i
-		node := req.Nodes[i]
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-			case <-ctx.Done():
-				nodeResults[i] = failedNodeMeasurements(req, node, ctx.Err())
-				return
+	for range concurrency {
+		wg.Go(func() {
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= len(req.Nodes) {
+					return
+				}
+				node := req.Nodes[i]
+				if err := ctx.Err(); err != nil {
+					nodeResults[i] = failedNodeMeasurements(req, node, err)
+					continue
+				}
+				nodeResults[i], nodeRuns[i] = e.runNode(ctx, req, node, eng, servers, serversErr)
 			}
-			defer func() { <-sem }()
-			measurements, runs := e.runNode(ctx, req, node, progress, servers, serversErr)
-			nodeResults[i] = measurements
-			nodeRuns[i] = runs
-		}()
+		})
 	}
 	wg.Wait()
 
+	var measurements, runs int
+	for i := range nodeResults {
+		measurements += len(nodeResults[i])
+		runs += len(nodeRuns[i])
+	}
+	if measurements > 0 {
+		result.Measurements = make([]model.Measurement, 0, measurements)
+	}
+	if runs > 0 {
+		result.ScriptRuns = make([]model.ScriptRun, 0, runs)
+	}
 	for i := range nodeResults {
 		result.Measurements = append(result.Measurements, nodeResults[i]...)
 		result.ScriptRuns = append(result.ScriptRuns, nodeRuns[i]...)
@@ -213,7 +242,7 @@ func (e *LocalExecutor) execute(ctx context.Context, req ExecRequest, progress *
 	return result
 }
 
-func (e *LocalExecutor) runNode(ctx context.Context, req ExecRequest, node model.ProxyNode, progress *localAttempt, servers *engine.ServerResolver, serversErr error) ([]model.Measurement, []model.ScriptRun) {
+func (e *LocalExecutor) runNode(ctx context.Context, req ExecRequest, node model.ProxyNode, eng *engine.Engine, servers *engine.ServerResolver, serversErr error) ([]model.Measurement, []model.ScriptRun) {
 	if serversErr != nil {
 		return resolveFailedMeasurements(req, node, serversErr), nil
 	}
@@ -236,22 +265,6 @@ func (e *LocalExecutor) runNode(ctx context.Context, req ExecRequest, node model
 		}
 	}()
 
-	cfg := engine.Config{
-		PayloadLimit: req.PerNodeLimit,
-		PayloadRead:  progress.recordBytes,
-		Measured:     progress.recordMeasurement,
-		BackendID:    req.BackendID,
-		Targets:      progress.targets,
-		CustomProbes: mergeCustomProbes(progress.customProbes, req.CustomProbes),
-		Prober:       e.opts.Prober,
-		BaseURL:      e.opts.BaseURL,
-		Clock:        e.opts.Clock,
-	}
-	// Apply the task snapshot parameters (latency sample count, bandwidth
-	// duration and the three timeout limits) so execution matches the stored
-	// snapshot instead of the engine defaults (R2/R4).
-	cfg = req.Params.EngineConfig(cfg)
-	eng := engine.NewWithScripts(cfg, req.Scripts)
 	batch := engine.Batch{Server: server, ServerIPs: serverIPs,
 		TaskID: req.TaskID, NodeID: node.InstanceID, BackendID: req.BackendID,
 		Attempt: req.Attempt, Selection: &req.Selection, Selected: req.Selection.Selected,

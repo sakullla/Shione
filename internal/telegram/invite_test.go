@@ -2,6 +2,8 @@ package telegram
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +11,74 @@ import (
 	"github.com/tideecho/tideecho/internal/control"
 	"github.com/tideecho/tideecho/internal/worker"
 )
+
+func TestGroupInviteWithoutMemberOffersPrivateSubmission(t *testing.T) {
+	e := newBotEnvWithExecutor(t, true, worker.NewLocalExecutor(worker.LocalOptions{StateDir: t.TempDir(), BackendID: "b1"}), func(c *Config) { c.PollInterval = time.Hour })
+	setupGroup(t, e)
+	for i, tc := range []struct{ name, text, reply string }{
+		{"mention", "@TestBot", "null"},
+		{"addressed command", "/invite@TestBot", "null"},
+		{"reply to bot prompt", "/invite@TestBot", `{"from":{"id":900,"is_bot":true,"username":"TestBot"}}`},
+		{"implicit topic reply", "/invite@TestBot", `{"message_id":51,"from":{"id":301},"forum_topic_created":{"name":"闲聊"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &Message{MessageID: int64(95 + i), ThreadID: 51, From: &User{ID: 200}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: tc.text}
+			if err := json.Unmarshal([]byte(tc.reply), &m.ReplyTo); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.bot.HandleUpdate(t.Context(), Update{Message: m}); err != nil {
+				t.Fatal(err)
+			}
+			card := e.api.cardAt(t, -10001, 51)
+			if !strings.Contains(card.Text, "测试邀请") || card.Reply.MessageID != m.MessageID {
+				t.Fatalf("group prompt: %s", card.Text)
+			}
+			_, payload, ok := strings.Cut(findButton(t, card, "私聊测速").URL, "?start=")
+			if !ok {
+				t.Fatal("missing private submission link")
+			}
+			if got := e.send(301, "/start "+payload); !strings.Contains(got, "不属于") {
+				t.Fatalf("another member could open the invitation: %s", got)
+			}
+			if got := e.send(200, "/start "+payload); !strings.Contains(got, "下载速度") {
+				t.Fatalf("sender could not open the invitation: %s", got)
+			}
+			if tc.name == "mention" {
+				e.sendDocument(200, "nodes.yaml", []byte(nativeYAML))
+				tasks, err := e.ctrl.ScopedTasks(t.Context(), "200", "-10001")
+				if err != nil || len(tasks) != 1 {
+					t.Fatalf("group tasks after submission: %v, %v", tasks, err)
+				}
+				// Exercise a task that outlives the invitation link.
+				now := e.bot.now().Add(16 * time.Minute)
+				e.bot.now = func() time.Time { return now }
+				if err := e.bot.cleanup(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				e.dispatch(tasks[0].TaskID)
+				e.api.photoFault, e.api.photoCode = 1, 429
+				e.bot.drain(t.Context())
+				e.bot.cleanGroupSources(t.Context())
+				invitation := [2]int64{m.Chat.ID, card.ID}
+				if slices.Contains(e.api.deleted, invitation) || e.api.photoCount() != 0 {
+					t.Fatal("invitation removed or report sent before retry")
+				}
+				now = now.Add(time.Minute)
+				e.bot.drain(t.Context())
+				e.bot.cleanGroupSources(t.Context())
+				if e.api.photoCount() == 0 {
+					t.Fatal("no group report")
+				}
+				if photo := e.api.photo(0); photo.ChatID != m.Chat.ID || photo.ThreadID != m.ThreadID {
+					t.Fatalf("report destination: %d/%d", photo.ChatID, photo.ThreadID)
+				}
+				if !slices.Contains(e.api.deleted, invitation) {
+					t.Fatal("delivered invitation was not deleted")
+				}
+			}
+		})
+	}
+}
 
 func TestInvitationIsBoundToRecipientAndSponsor(t *testing.T) {
 	ctx := context.Background()
@@ -231,6 +301,53 @@ func TestReportStillArrivesWhenUserDeletesProgressCard(t *testing.T) {
 	findButton(t, restored, "新测试")
 	if restored.ID == original.ID || e.api.photoCount() != 1 {
 		t.Fatal("expected a replacement card and exactly one automatic report")
+	}
+}
+
+func TestInviteFiltersNodesBeforeSubmission(t *testing.T) {
+	for _, source := range []string{"group command", "private command", "subscription arguments", "file caption"} {
+		t.Run(source, func(t *testing.T) {
+			e := newBotEnvWithExecutor(t, true, worker.NewLocalExecutor(worker.LocalOptions{StateDir: t.TempDir(), BackendID: "b1"}), func(c *Config) { c.PollInterval = time.Hour })
+			const patterns = " 日本 过期|剩余"
+			switch source {
+			case "group command":
+				setupGroup(t, e)
+				m := &Message{MessageID: 5, ThreadID: 51, From: &User{ID: 200}, ReplyTo: &Message{From: &User{ID: 301}}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/invite@TestBot" + patterns}
+				if err := e.bot.HandleUpdate(t.Context(), Update{Message: m}); err != nil {
+					t.Fatal(err)
+				}
+				card := e.api.cardAt(t, -10001, 51)
+				_, payload, _ := strings.Cut(findButton(t, card, "私聊测速").URL, "?start=")
+				e.send(301, "/start "+payload)
+				e.sendDocument(301, "nodes.yaml", []byte(koipyYAML))
+				tasks, err := e.ctrl.ScopedTasks(t.Context(), "200", "-10001")
+				if err != nil || len(tasks) != 1 {
+					t.Fatalf("group tasks: %v, %v; messages: %s", tasks, err, e.api.allMessages())
+				}
+				result := e.result(tasks[0].TaskID)
+				if len(result.NodeOrder) != 1 || result.NodeNames[result.NodeOrder[0]] != "日本 06" {
+					t.Fatalf("group nodes: %v", result.NodeNames)
+				}
+				return
+			case "private command":
+				e.send(200, "/invite speed"+patterns)
+				e.sendDocument(200, "nodes.yaml", []byte(koipyYAML))
+			case "file caption":
+				e.send(200, "/invite speed")
+				e.sendDocumentWithCaption(200, "nodes.yaml", []byte(koipyYAML), "/filter"+patterns)
+			case "subscription arguments":
+				e.send(200, "/invite speed")
+				sub := koipySubscription(t)
+				if got := e.send(200, sub+" ["); !strings.Contains(got, "无效") {
+					t.Fatalf("invalid regex: %s", got)
+				}
+				e.send(200, sub+patterns)
+			}
+			_, names := e.lastTask(t)
+			if !slices.Equal(names, []string{"日本 06"}) {
+				t.Fatalf("nodes = %v", names)
+			}
+		})
 	}
 }
 

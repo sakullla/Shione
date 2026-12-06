@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -878,28 +879,15 @@ func (c *Controller) runImport(ctx context.Context, in InputRequest, filter mode
 	return importer.New(opts).Import(ctx, in.importerRequest())
 }
 
-// runImportWithCandidates imports without the filter, then applies it here so
-// the valid nodes before filtering are known (Preview.Candidates). The report
-// matches runImport: Nodes/Filtered are the filtered set and an empty result
-// carries the same filtered_empty failure.
-func (c *Controller) runImportWithCandidates(ctx context.Context, in InputRequest, filter model.Filter) (*importer.Report, []model.ProxyNode) {
-	if err := filter.Validate(); err != nil {
-		return c.runImport(ctx, in, filter), nil
+// Keep public candidate metadata without retaining rejected proxy configurations.
+func (c *Controller) runImportWithCandidates(ctx context.Context, in InputRequest, filter model.Filter) (*importer.Report, []NodeInfo) {
+	candidates := []NodeInfo{}
+	opts := importer.Options{Filter: filter, SubStore: c.currentSubStore(), Fetch: c.cfg.Fetch}
+	opts.OnValidNode = func(node model.ProxyNode) {
+		candidates = append(candidates, NodeInfo{InstanceID: node.InstanceID, Name: node.Name, Protocol: node.Protocol, Source: node.Source})
 	}
-	rep := c.runImport(ctx, in, model.Filter{})
-	candidates := rep.Nodes
-	kept := make([]model.ProxyNode, 0, len(candidates))
-	for _, node := range candidates {
-		if filter.MatchNode(node.Name, node.Protocol) {
-			kept = append(kept, node)
-		}
-	}
-	rep.Nodes = kept
-	rep.Filtered = len(kept)
-	if rep.Valid > 0 && rep.Filtered == 0 {
-		rep.AddFailure(importer.CodeFilteredEmpty, fmt.Sprintf("filter removed all %d valid node(s)", rep.Valid), model.OwnerInput)
-	}
-	return rep, candidates
+	report := importer.New(opts).Import(ctx, in.importerRequest())
+	return report, candidates
 }
 
 func redactedInput(in InputRequest, actual model.InputKind) model.InputSpec {
@@ -1971,21 +1959,23 @@ func (c *Controller) ApplyReceipt(ctx context.Context, receipt Receipt) (bool, e
 }
 
 func (c *Controller) applyReceiptLocked(ctx context.Context, receipt Receipt) (bool, error) {
-	rec, err := c.store.loadTask(receipt.TaskID)
+	// Polls carry no new node configuration. Read only the admission facts
+	// needed to classify the receipt, including those for already-terminal tasks.
+	var state model.TaskState
+	var known bool
+	err := c.store.db.QueryRowContext(ctx, `SELECT state,
+		EXISTS (SELECT 1 FROM json_each(tasks.backends_json) WHERE value = ?)
+		FROM tasks WHERE id = ?`, receipt.BackendID, receipt.TaskID).Scan(&state, &known)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, notFound("task " + receipt.TaskID)
+	}
 	if err != nil {
 		return false, err
-	}
-	known := false
-	for _, id := range rec.Task.Backends {
-		if id == receipt.BackendID {
-			known = true
-			break
-		}
 	}
 	if !known {
 		return false, requestError(CodeInvalid, "backend %q is not part of task %q", receipt.BackendID, receipt.TaskID)
 	}
-	if rec.Task.State.Terminal() {
+	if state.Terminal() {
 		// A late receipt may only be a duplicate; it must not change a
 		// terminal task's stored results.
 		return false, nil

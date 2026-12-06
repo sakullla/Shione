@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -49,17 +50,32 @@ func (i *Importer) Import(ctx context.Context, req Request) *Report {
 		rep.Source = "inline"
 	}
 
-	if err := i.opts.Filter.Validate(); err != nil {
+	matcher, err := i.opts.Filter.Compile()
+	if err != nil {
 		rep.AddFailure(CodeInvalidFilter, "invalid filter: "+err.Error(), model.OwnerInput)
 		return rep
 	}
 
-	kind := req.Kind
+	kind := rep.Kind
 	if kind == KindAuto {
+		if req.URL == "" {
+			raw := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(req.Content), "\ufeff"))
+			if subscriptionPath(raw) {
+				req.URL = raw
+				rep.Source = HostRef(raw)
+			}
+		}
 		if req.URL != "" {
 			kind = KindSubscriptionURL
 		} else {
-			kind = detectKind(req.Content)
+			entries, profile, parseErr := parseYAMLEntries([]byte(req.Content))
+			if parseErr == nil && len(entries) > 0 {
+				rep.Kind, rep.Resolver = KindNativeYAML, profile
+				raws, invalid := i.toEntries(entries)
+				i.finalize(rep, raws, invalid, matcher)
+				return rep
+			}
+			kind = detectEncodedOrLinks(req.Content)
 			if kind == "" {
 				rep.AddFailure(CodeContentUnparsable, "content is not a recognizable proxy input", model.OwnerInput)
 				return rep
@@ -89,8 +105,18 @@ func (i *Importer) Import(ctx context.Context, req Request) *Report {
 		rep.Recognized = len(invalid)
 		return rep
 	}
-	i.finalize(rep, raws, invalid)
+	i.finalize(rep, raws, invalid, matcher)
 	return rep
+}
+
+// HTTP proxy endpoints have an authority and optionally a label or TLS query.
+// A standalone HTTP URL with a resource path points to a subscription document.
+func subscriptionPath(raw string) bool {
+	if len(raw) < 7 || !strings.EqualFold(raw[:4], "http") || strings.ContainsAny(raw, " \t\r\n") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.Path != "" && u.Path != "/"
 }
 
 func (i *Importer) importURL(ctx context.Context, req Request, rep *Report) ([]rawEntry, []InvalidEntry) {
@@ -110,6 +136,16 @@ func (i *Importer) importURL(ctx context.Context, req Request, rep *Report) ([]r
 		if err != nil {
 			rep.AddFailure(CodeOutputFormat, "Sub-Store output is not a proxy document: "+err.Error(), model.OwnerInput)
 			return nil, nil
+		}
+		// Some converters return the subscription's host/path as one HTTP
+		// proxy server. Read the actual document before accepting that result.
+		if len(raws) == 1 && raws[0].protocol == "http" && strings.Contains(stringField(raws[0].config, "server"), "/") {
+			origin := fetchResolverOrigin(ctx, req.URL, i.opts.Fetch)
+			if origin.err != nil {
+				rep.AddFailure(origin.code, origin.err.Error(), model.OwnerInput)
+				return nil, nil
+			}
+			return i.parseAny(string(origin.body), rep)
 		}
 		if rep.Resolver == nil && len(raws) > 0 {
 			// Sub-Store usually returns only proxies; the hosts/dns settings
@@ -133,12 +169,12 @@ func (i *Importer) importURL(ctx context.Context, req Request, rep *Report) ([]r
 }
 
 func (i *Importer) importYAML(content string, rep *Report) ([]rawEntry, []InvalidEntry) {
-	entries, err := parseYAMLEntries([]byte(content))
+	entries, profile, err := parseYAMLEntries([]byte(content))
 	if err != nil {
 		rep.AddFailure(CodeContentUnparsable, "content is not a Mihomo YAML document: "+err.Error(), model.OwnerInput)
 		return nil, nil
 	}
-	rep.Resolver = extractResolverProfile([]byte(content))
+	rep.Resolver = profile
 	return i.toEntries(entries)
 }
 
@@ -180,11 +216,11 @@ func (i *Importer) importInline(ctx context.Context, kind Kind, content string, 
 
 // parseConverted reads the YAML or JSON proxy document returned by Sub-Store.
 func (i *Importer) parseConverted(data []byte, rep *Report) ([]rawEntry, []InvalidEntry, error) {
-	entries, err := parseYAMLEntries(data)
+	entries, profile, err := parseYAMLEntries(data)
 	if err != nil {
 		return nil, nil, err
 	}
-	rep.Resolver = extractResolverProfile(data)
+	rep.Resolver = profile
 	raws, invalid := i.toEntries(entries)
 	return raws, invalid, nil
 }
@@ -196,13 +232,13 @@ func (i *Importer) parseAny(text string, rep *Report) ([]rawEntry, []InvalidEntr
 		rep.AddFailure(CodeEmptyNodeSet, "input is empty", model.OwnerInput)
 		return nil, nil
 	}
-	if entries, err := parseYAMLEntries([]byte(trimmed)); err == nil {
-		rep.Resolver = extractResolverProfile([]byte(trimmed))
+	if entries, profile, err := parseYAMLEntries([]byte(trimmed)); err == nil {
+		rep.Resolver = profile
 		return i.toEntries(entries)
 	}
 	if decoded, err := decodeBase64Text(trimmed); err == nil {
-		if entries, err := parseYAMLEntries([]byte(decoded)); err == nil {
-			rep.Resolver = extractResolverProfile([]byte(decoded))
+		if entries, profile, err := parseYAMLEntries([]byte(decoded)); err == nil {
+			rep.Resolver = profile
 			return i.toEntries(entries)
 		}
 		if looksLikeProxyText(decoded) {
@@ -277,15 +313,17 @@ func (i *Importer) toEntries(entries []yamlEntry) ([]rawEntry, []InvalidEntry) {
 	return raws, invalid
 }
 
-func (i *Importer) finalize(rep *Report, raws []rawEntry, invalid []InvalidEntry) {
+func (i *Importer) finalize(rep *Report, raws []rawEntry, invalid []InvalidEntry, matcher model.CompiledFilter) {
 	rep.Invalid = invalid
 	rep.Recognized = len(raws) + len(invalid)
 
 	nameCount := map[string]int{}
-	duplicates := map[string]struct{}{}
-	var validNodes []model.ProxyNode
 
 	for _, entry := range raws {
+		if entry.protocol == "http" && strings.Contains(stringField(entry.config, "server"), "/") {
+			rep.Invalid = append(rep.Invalid, InvalidEntry{Index: entry.index, Line: entry.line, Protocol: entry.protocol, Code: CodeContentUnparsable, Message: "HTTP proxy server contains a URL path"})
+			continue
+		}
 		if i.opts.Validator != nil {
 			if err := i.opts.Validator.Validate(entry.config); err != nil {
 				code := CodeKernelRejected
@@ -304,9 +342,17 @@ func (i *Importer) finalize(rep *Report, raws []rawEntry, invalid []InvalidEntry
 				continue
 			}
 		}
+		rep.Valid++
 		nameCount[entry.name]++
+		if nameCount[entry.name] == 2 {
+			rep.Duplicates = append(rep.Duplicates, entry.name)
+		}
+		keep := matcher.MatchNode(entry.name, entry.protocol)
+		if !keep && i.opts.OnValidNode == nil {
+			continue
+		}
 		instanceID := fmt.Sprintf("%s-%04d", kindPrefix(rep.Kind), entry.index+1)
-		validNodes = append(validNodes, model.ProxyNode{
+		node := model.ProxyNode{
 			InstanceID: instanceID,
 			Name:       entry.name,
 			Protocol:   entry.protocol,
@@ -319,31 +365,25 @@ func (i *Importer) finalize(rep *Report, raws []rawEntry, invalid []InvalidEntry
 				Line:      entry.line,
 			},
 			Config: entry.config,
-		})
+		}
+		if i.opts.OnValidNode != nil {
+			i.opts.OnValidNode(node)
+		}
+		if keep {
+			rep.Nodes = append(rep.Nodes, node)
+		}
 	}
 
-	for name, count := range nameCount {
-		if count > 1 {
-			duplicates[name] = struct{}{}
-		}
-	}
-	if len(duplicates) > 0 {
-		for name := range duplicates {
-			rep.Duplicates = append(rep.Duplicates, name)
-		}
+	if len(rep.Duplicates) > 0 {
 		sort.Strings(rep.Duplicates)
 		rep.Warnings = append(rep.Warnings, fmt.Sprintf("有 %d 组节点同名，已按导入顺序分别保留。", len(rep.Duplicates)))
 	}
 
-	rep.Valid = len(validNodes)
-	kept := validNodes[:0]
-	for _, node := range validNodes {
-		if i.opts.Filter.MatchNode(node.Name, node.Protocol) {
-			kept = append(kept, node)
-		}
+	// A valid input with no matches is represented by an empty JSON array.
+	if rep.Valid > 0 && rep.Nodes == nil {
+		rep.Nodes = []model.ProxyNode{}
 	}
-	rep.Nodes = kept
-	rep.Filtered = len(kept)
+	rep.Filtered = len(rep.Nodes)
 
 	switch {
 	case rep.Valid == 0:
@@ -396,20 +436,17 @@ func kindPrefix(kind Kind) string {
 	}
 }
 
-// detectKind labels content for KindAuto. It returns "" when unrecognized.
-func detectKind(content string) Kind {
+// detectEncodedOrLinks classifies auto input after native YAML has been ruled out.
+func detectEncodedOrLinks(content string) Kind {
 	trimmed := strings.TrimSpace(content)
 	if trimmed == "" {
 		return ""
-	}
-	if entries, err := parseYAMLEntries([]byte(trimmed)); err == nil && len(entries) > 0 {
-		return KindNativeYAML
 	}
 	if decoded, err := decodeBase64Text(trimmed); err == nil {
 		if looksLikeProxyText(decoded) {
 			return KindBase64File
 		}
-		if entries, err := parseYAMLEntries([]byte(decoded)); err == nil && len(entries) > 0 {
+		if entries, _, err := parseYAMLEntries([]byte(decoded)); err == nil && len(entries) > 0 {
 			return KindBase64File
 		}
 	}
@@ -439,8 +476,7 @@ func decodeBase64Text(text string) (string, error) {
 
 // sanitizeProxyMap removes Sub-Store internal bookkeeping fields that are not
 // part of the Mihomo proxy schema while keeping every nested transport field.
-func sanitizeProxyMap(in map[string]any) map[string]any {
-	cfg := normalizeMap(in)
+func sanitizeProxyMap(cfg map[string]any) map[string]any {
 	for key := range cfg {
 		if key == "id" || strings.HasPrefix(key, "_") {
 			delete(cfg, key)

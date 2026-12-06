@@ -174,6 +174,9 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 		text = m.Caption
 	}
 	command := strings.Fields(text)
+	if len(command) == 1 && strings.HasPrefix(command[0], "@") && isBotUsername(command[0][1:]) {
+		command[0] = "/invite" + command[0]
+	}
 	if len(command) == 0 || !strings.HasPrefix(command[0], "/") {
 		return nil
 	}
@@ -184,7 +187,9 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	default:
 		return nil
 	}
-	inviteReply := cmd == "/invite" && m.ReplyTo != nil && m.ReplyTo.From != nil && !m.ReplyTo.From.IsBot
+	reply := m.ReplyTo
+	inviteReply := cmd == "/invite" && reply != nil && reply.From != nil && reply.From.ID > 0 &&
+		!reply.From.IsBot && reply.SenderChat == nil && reply.ForumTopicCreated == nil
 	testReply := cmd == "/test" && m.ReplyTo != nil && m.ReplyTo.From != nil && !m.ReplyTo.From.IsBot
 	if !at && !inviteReply && !testReply && (m.ReplyTo == nil || m.ReplyTo.From == nil || !m.ReplyTo.From.IsBot) {
 		return nil
@@ -211,17 +216,23 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	}
 	s := &session{Actor: actor, TGID: m.From.ID, ChatID: m.Chat.ID, ThreadID: m.ThreadID, lang: l}
 	if cmd == "/help" {
-		return say(hb(tr(l, "汐音 · 群组")) + "\n" + trf(l, "%s [#方案]　发起测试", hcode("/test@"+name)) + "\n" + trf(l, "回复成员 + %s　邀请提交", hcode("/invite@"+name)))
+		return say(hb(tr(l, "汐音 · 群组")) + "\n" + trf(l, "%s [#方案]　发起测试", hcode("/test@"+name)) + "\n" + trf(l, "%s [包含] [排除]　获取测试邀请；回复成员可邀请对方", hcode("/invite@"+name)))
 	}
 	if cmd == "/invite" {
-		if !inviteReply {
-			return say(trf(l, "请回复成员消息后发送 %s", hcode("/invite@"+name)))
+		recipient := m.From.ID
+		if inviteReply {
+			recipient = reply.From.ID
 		}
 		launch := launch{ID: nonce(), Actor: actor, TGID: m.From.ID, Chat: m.Chat.ID, Thread: m.ThreadID, GroupID: strconv.FormatInt(m.Chat.ID, 10)}
-		if err = b.createLaunch(ctx, launch); err != nil {
+		_, _, _, args := splitCommandQuery(text)
+		filter, items, err := b.inviteOptions(ctx, launch, l, splitArgs(args))
+		if err != nil {
+			return say(esc(err.Error()))
+		}
+		if err = b.createFilteredInvite(ctx, launch, filter, items); err != nil {
 			return err
 		}
-		if err = b.inviteCard(ctx, launch, l, m.ReplyTo.From.ID, m.MessageID); err != nil {
+		if err = b.inviteCard(ctx, launch, l, recipient, m.MessageID); err != nil {
 			return err
 		}
 		return b.queueGroupCommand(ctx, m.Chat.ID, m.MessageID, m.From.ID)
@@ -327,7 +338,7 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 		return b.openInvite(ctx, actor, m.From.ID, strings.TrimPrefix(args, "invite_"))
 	}
 	if strings.HasPrefix(key, "invite_") {
-		if !strings.HasPrefix(rawText, "/") {
+		if !strings.HasPrefix(rawText, "/") || m.Document != nil && cmd == "filter" {
 			return b.receiveInvite(ctx, m, strings.TrimPrefix(key, "invite_"))
 		}
 		key = "personal"

@@ -35,6 +35,18 @@ func extractResolverProfile(data []byte) *model.ResolverProfile {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil
 	}
+	return doc.profile()
+}
+
+func resolverFromNode(root *yaml.Node) *model.ResolverProfile {
+	var doc rawResolverDoc
+	if err := root.Decode(&doc); err != nil {
+		return nil
+	}
+	return doc.profile()
+}
+
+func (doc rawResolverDoc) profile() *model.ResolverProfile {
 	p := &model.ResolverProfile{}
 	for domain, value := range doc.Hosts {
 		domain = strings.ToLower(strings.TrimSpace(domain))

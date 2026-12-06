@@ -326,6 +326,33 @@ func TestSubscriptionURLFetch(t *testing.T) {
 	}
 }
 
+func TestAutoSubscriptionPath(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/share/col/example" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(nativeYAML))
+	}))
+	defer origin.Close()
+	rep := kernelImporter(Options{}).Import(context.Background(), Request{
+		Kind: KindAuto, Content: "\ufeff" + origin.URL + "/share/col/example\n", FileName: "sub.txt",
+	})
+	if rep.Kind != KindSubscriptionURL || len(rep.Nodes) != 4 || rep.Source != origin.URL {
+		t.Fatalf("kind=%s nodes=%d source=%q failures=%v", rep.Kind, len(rep.Nodes), rep.Source, rep.Failures)
+	}
+	converter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("proxies:\n  - {type: http, name: incorrect, server: sub.example/share/col/example, port: 443}\n"))
+	}))
+	defer converter.Close()
+	rep = kernelImporter(Options{SubStore: NewSubStoreConfig(converter.URL)}).Import(context.Background(), Request{
+		Kind: KindSubscriptionURL, URL: origin.URL + "/share/col/example",
+	})
+	if rep.Kind != KindSubscriptionURL || len(rep.Nodes) != 4 || rep.Nodes[0].Name != "US-WS" {
+		t.Fatalf("converted subscription nodes=%v failures=%v", rep.Nodes, rep.Failures)
+	}
+}
+
 func TestSubscriptionFetchFailures(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "nope", http.StatusBadGateway)

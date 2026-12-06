@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/tideecho/tideecho/internal/model"
 )
 
 var errNoProxies = errors.New("document has no proxies list")
@@ -21,35 +23,35 @@ type yamlEntry struct {
 // parseYAMLEntries extracts proxies one item at a time. Decoding the whole
 // document into a typed []map[string]any makes one scalar/null item abort or
 // panic the entire import, so the document is walked as yaml.Node instead.
-func parseYAMLEntries(data []byte) ([]yamlEntry, error) {
+func parseYAMLEntries(data []byte) ([]yamlEntry, *model.ResolverProfile, error) {
 	if len(trimSpaceBytes(data)) == 0 {
-		return nil, errNoProxies
+		return nil, nil, errNoProxies
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
-		return nil, errNoProxies
+		return nil, nil, errNoProxies
 	}
 	root := doc.Content[0]
 	switch root.Kind {
 	case yaml.MappingNode:
 		if seq := mappingValue(root, "proxies"); seq != nil {
 			if seq.Kind != yaml.SequenceNode {
-				return nil, errors.New("proxies is not a sequence")
+				return nil, nil, errors.New("proxies is not a sequence")
 			}
-			return decodeSequence(seq), nil
+			return decodeSequence(seq), resolverFromNode(root), nil
 		}
 		if mappingValue(root, "type") != nil {
 			cfg, err := decodeMapping(root)
-			return []yamlEntry{{index: 0, line: root.Line, config: cfg, err: err}}, nil
+			return []yamlEntry{{index: 0, line: root.Line, config: cfg, err: err}}, resolverFromNode(root), nil
 		}
-		return nil, errNoProxies
+		return nil, nil, errNoProxies
 	case yaml.SequenceNode:
-		return decodeSequence(root), nil
+		return decodeSequence(root), nil, nil
 	default:
-		return nil, errNoProxies
+		return nil, nil, errNoProxies
 	}
 }
 
@@ -108,11 +110,10 @@ func normalizeMap(in map[string]any) map[string]any {
 	if in == nil {
 		return nil
 	}
-	out := make(map[string]any, len(in))
 	for k, v := range in {
-		out[k] = normalizeValue(v)
+		in[k] = normalizeValue(v)
 	}
-	return out
+	return in
 }
 
 func normalizeValue(v any) any {
@@ -126,11 +127,10 @@ func normalizeValue(v any) any {
 		}
 		return out
 	case []any:
-		out := make([]any, len(value))
 		for i, item := range value {
-			out[i] = normalizeValue(item)
+			value[i] = normalizeValue(item)
 		}
-		return out
+		return value
 	case []map[string]any:
 		out := make([]map[string]any, len(value))
 		for i, item := range value {

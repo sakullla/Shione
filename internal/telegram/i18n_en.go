@@ -3,6 +3,18 @@ package telegram
 // enDict translates the Chinese source phrases of this package to English.
 // TestEnglishCatalogCoversSources keeps it complete.
 var enDict = map[string]string{
+	"自选检测项": "Choose tests",
+	"🧪 自选检测项": "🧪 Choose tests",
+	"私聊提交节点": "Submit nodes privately",
+	"请在 items= 后填写检测项 ID，用逗号分隔。": "List the test item IDs after items=, separated by commas.",
+	"请提交节点，随后由发起人在私聊选择检测项并确认开测。": "Send your nodes. The initiator can review the test items and confirm in private chat.",
+	"本次邀请的节点筛选": "Node filters for this invitation",
+	"邀请已指定筛选，请直接发送订阅链接或文件。": "This invitation already has filters. Send the subscription URL or file on its own.",
+	"可发送「订阅链接 香港 过期」，或在文件说明写 /filter 香港 过期。仅排除时用 * 占位。": "Send the URL followed by include and exclude patterns, e.g. URL HK Expired, or add /filter HK Expired as the file caption. Use * to exclude only.",
+	"筛选格式：[包含] [排除]，仅排除时用 * 占位。": "Filter syntax: [include] [exclude]. Use * for the first argument to exclude only.",
+	"%s [包含] [排除]　获取测试邀请；回复成员可邀请对方": "%s [include] [exclude]  Get a test invitation, or reply to a member to invite them.",
+	"📨 测试邀请": "📨 Test invitation",
+	"请在 15 分钟内选择模式，私聊提交节点。": "Choose a test and submit your nodes privately within 15 minutes.",
 	"私聊测速": "Start speed test privately",
 	"受邀成员请在 15 分钟内私聊提交节点，结果回到本话题。":   "Send your nodes privately within 15 minutes. Results will appear in this topic.",
 	"结果将回到发起邀请的群话题。":                 "Results will be posted in the group topic where you were invited.",

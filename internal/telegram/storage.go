@@ -43,6 +43,16 @@ func (b *Bot) openDelivery() error {
 		`CREATE TABLE IF NOT EXISTS tg_lang(tgid INTEGER PRIMARY KEY,lang TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS tg_lang_pref(tgid INTEGER PRIMARY KEY,lang TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS tg_delivery(task TEXT NOT NULL,actor TEXT NOT NULL,tgid INTEGER NOT NULL,chat INTEGER NOT NULL,thread INTEGER NOT NULL,card INTEGER NOT NULL,kind TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',last_text TEXT NOT NULL DEFAULT '',next INTEGER NOT NULL DEFAULT 0,reason TEXT NOT NULL DEFAULT '',PRIMARY KEY(task,chat,thread,kind))`,
+		// Queue the original invitation only after the final group report (or summary)
+		// is acknowledged. The delivery update and cleanup intent commit together.
+		`CREATE TRIGGER IF NOT EXISTS tg_delete_delivered_invitation
+		 AFTER UPDATE OF state ON tg_delivery
+		 WHEN NEW.kind='group' AND NEW.state='sent' AND OLD.state<>'sent'
+		 BEGIN
+		   INSERT OR IGNORE INTO tg_source_deletes(chat,message,submitter)
+		   SELECT l.chat,l.card,l.tgid FROM tg_launches l JOIN tg_invites i ON i.id=l.id
+		   WHERE l.task=NEW.task AND l.chat=NEW.chat AND l.thread=NEW.thread AND l.card>0;
+		 END`,
 		`CREATE TABLE IF NOT EXISTS tg_card_notes(task TEXT NOT NULL,chat INTEGER NOT NULL,thread INTEGER NOT NULL,kind TEXT NOT NULL,notes TEXT NOT NULL,PRIMARY KEY(task,chat,thread,kind))`,
 		`CREATE TABLE IF NOT EXISTS tg_pages(task TEXT NOT NULL,chat INTEGER NOT NULL,page INTEGER NOT NULL,state TEXT NOT NULL,receipt INTEGER NOT NULL DEFAULT 0,next INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(task,chat,page))`,
 	} {
@@ -62,7 +72,18 @@ func (b *Bot) cleanup(ctx context.Context) error {
 	if _, err = tx.ExecContext(ctx, "DELETE FROM tg_preview_cards WHERE launch NOT IN (SELECT id FROM tg_launches WHERE expires>=? AND task='')", b.now().Unix()); err != nil {
 		return err
 	}
-	for _, q := range []string{"DELETE FROM tg_group_sources WHERE expires<?", "DELETE FROM tg_invites WHERE expires<?", "DELETE FROM tg_actions WHERE expires<?", "DELETE FROM tg_sessions WHERE expires<?", "DELETE FROM tg_launches WHERE task IN ('','discarded') AND expires<?"} {
+	// An expired deep link can still identify the group card of an ongoing task.
+	for _, q := range []string{
+		"DELETE FROM tg_group_sources WHERE expires<?",
+		"DELETE FROM tg_actions WHERE expires<?",
+		"DELETE FROM tg_sessions WHERE expires<?",
+		"DELETE FROM tg_launches WHERE task IN ('','discarded') AND expires<?",
+		`DELETE FROM tg_invites WHERE expires<? AND NOT EXISTS (
+			SELECT 1 FROM tg_launches l WHERE l.id=tg_invites.id AND l.group_id<>''
+			AND (l.task='' OR EXISTS (
+				SELECT 1 FROM tg_delivery d WHERE d.task=l.task AND d.chat=l.chat AND d.thread=l.thread
+				AND d.kind='group' AND d.state IN ('pending','uncertain'))))`,
+	} {
 		if _, err = tx.ExecContext(ctx, q, b.now().Unix()); err != nil {
 			return err
 		}

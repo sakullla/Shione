@@ -102,16 +102,18 @@ type PhotoSize struct {
 
 // Message is an incoming or sent message.
 type Message struct {
-	MessageID int64       `json:"message_id"`
-	ThreadID  int64       `json:"message_thread_id,omitempty"`
-	ReplyTo   *Message    `json:"reply_to_message,omitempty"`
-	From      *User       `json:"from"`
-	Chat      Chat        `json:"chat"`
-	Date      int64       `json:"date"`
-	Text      string      `json:"text"`
-	Caption   string      `json:"caption"`
-	Document  *Document   `json:"document"`
-	Photo     []PhotoSize `json:"photo"`
+	MessageID         int64       `json:"message_id"`
+	ThreadID          int64       `json:"message_thread_id,omitempty"`
+	ReplyTo           *Message    `json:"reply_to_message,omitempty"`
+	ForumTopicCreated *struct{}   `json:"forum_topic_created,omitempty"`
+	SenderChat        *Chat       `json:"sender_chat,omitempty"`
+	From              *User       `json:"from"`
+	Chat              Chat        `json:"chat"`
+	Date              int64       `json:"date"`
+	Text              string      `json:"text"`
+	Caption           string      `json:"caption"`
+	Document          *Document   `json:"document"`
+	Photo             []PhotoSize `json:"photo"`
 }
 
 // CallbackQuery is an inline button callback.

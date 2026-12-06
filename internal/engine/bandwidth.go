@@ -211,10 +211,15 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) (measurement
 		return fail(r.base(item), model.OwnerInput, "download payload limit exhausted")
 	}
 	duration := time.Duration(r.engine.Config.DownloadSeconds) * speedSampleInterval
-	reqCtx, cancel := context.WithTimeout(ctx, duration)
-	defer cancel()
+	// Allow time for the node handshake and first response. Once headers
+	// arrive, one sampling window covers the body and all subsequent GETs.
+	setupTimeout := max(r.engine.Config.SingleTimeout, duration)
+	reqCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	timer := time.AfterFunc(setupTimeout, func() { cancel(context.DeadlineExceeded) })
+	defer timer.Stop()
 	headers := parseHeaderMap(target.HTTPHeader)
-	client := keepAliveClient(r.path, transferTimeout(r.engine.Config.DownloadSeconds))
+	client := keepAliveClient(r.path, setupTimeout+duration)
 	defer client.CloseIdleConnections()
 	meter := newSpeedMeter(r.engine.Config.Clock, model.DirectionDownload, maxBytes, r.engine.Config.DownloadSeconds)
 	meter.onRead = r.engine.Config.PayloadRead
@@ -224,7 +229,13 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) (measurement
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	dlTransport := &downloadTransport{transport: transport, meter: meter}
+	dlTransport := &downloadTransport{transport: transport, meter: meter, onFirstResponse: func() {
+		if timer.Stop() {
+			meter.start = meter.clock.Now()
+			meter.next = meter.start.Add(speedSampleInterval)
+			timer.Reset(duration)
+		}
+	}}
 	meteredClient := *client
 	meteredClient.Transport = dlTransport
 	defer func() { measurement.PayloadBytes = meter.total }()
@@ -267,11 +278,16 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) (measurement
 				}
 				return transferError(r.base(item), err, model.DirectionDownload)
 			}
-			if meter.total > 0 && errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
+			if meter.total > 0 && errors.Is(context.Cause(reqCtx), context.DeadlineExceeded) {
 				if meter.total < maxBytes {
 					durationCapped = true
 				}
 				break
+			}
+			if dlTransport.onFirstResponse != nil && errors.Is(context.Cause(reqCtx), context.DeadlineExceeded) {
+				m := transferError(r.base(item), context.DeadlineExceeded, model.DirectionDownload)
+				m.Message = "download timed out waiting for response headers"
+				return m
 			}
 			return transferError(r.base(item), err, model.DirectionDownload)
 		}
@@ -289,11 +305,14 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) (measurement
 			if ctx.Err() != nil {
 				return transferError(r.base(item), ctx.Err(), model.DirectionDownload)
 			}
-			if meter.total > 0 && (dlTransport.stopped || errors.Is(reqCtx.Err(), context.DeadlineExceeded)) {
+			if meter.total > 0 && (dlTransport.stopped || errors.Is(context.Cause(reqCtx), context.DeadlineExceeded)) {
 				if meter.total < maxBytes {
 					durationCapped = true
 				}
 				break
+			}
+			if cause := context.Cause(reqCtx); cause != nil {
+				copyErr = cause
 			}
 			return transferError(r.base(item), copyErr, model.DirectionDownload)
 		}
@@ -314,7 +333,7 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) (measurement
 	}
 	if meter.total == 0 {
 		if reqCtx.Err() != nil {
-			return transferError(r.base(item), reqCtx.Err(), model.DirectionDownload)
+			return transferError(r.base(item), context.Cause(reqCtx), model.DirectionDownload)
 		}
 		return fail(r.base(item), model.OwnerTarget, "download target returned no bytes")
 	}
@@ -333,9 +352,10 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) (measurement
 var errRedirectLimitReached = errors.New("download limit reached while following a redirect")
 
 type downloadTransport struct {
-	transport http.RoundTripper
-	meter     *speedMeter
-	stopped   bool
+	transport       http.RoundTripper
+	meter           *speedMeter
+	stopped         bool
+	onFirstResponse func()
 }
 
 func (t *downloadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -344,6 +364,10 @@ func (t *downloadTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	}
 	resp, err := t.transport.RoundTrip(req)
 	if err == nil && resp.Body != nil {
+		if t.onFirstResponse != nil {
+			t.onFirstResponse()
+			t.onFirstResponse = nil
+		}
 		resp.Body = &downloadBody{ReadCloser: resp.Body, chain: t}
 	}
 	return resp, err

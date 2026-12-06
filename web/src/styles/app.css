@@ -195,6 +195,8 @@
   opacity: 0.92;
 }
 
+/* In @layer components so Tailwind utilities (e.g. pl-9 for search icons) can override it. */
+@layer components {
 .field-input {
   width: 100%;
   background-color: var(--surface);
@@ -220,6 +222,7 @@
 
 .field-input[aria-invalid="true"] {
   border-color: var(--bad);
+}
 }
 
 @keyframes shimmer {

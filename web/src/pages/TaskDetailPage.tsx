@@ -1,3 +1,4 @@
+import { PagedList } from "@/components/PagedList";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
@@ -309,14 +310,17 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
 
   const kpis = useMemo(() => {
     const total = rows.length;
-    const healthy = rows.filter((r) => r.healthy).length;
+    let healthy = 0;
+    let lowestLatency = Infinity;
+    let peakMbps = 0;
+    for (const row of rows) {
+      if (row.healthy) healthy++;
+      lowestLatency = Math.min(lowestLatency, row.minLatency);
+      peakMbps = Math.max(peakMbps, row.maxDownload);
+    }
+    const fastestMs = Number.isFinite(lowestLatency) ? Math.round(lowestLatency) : null;
     const issues = total - healthy;
     const rate = total > 0 ? Math.round((healthy / total) * 100) : 0;
-    const latencies = rows
-      .map((r) => r.minLatency)
-      .filter((v) => Number.isFinite(v));
-    const fastestMs = latencies.length ? Math.round(Math.min(...latencies)) : null;
-    const peakMbps = Math.max(0, ...rows.map((r) => r.maxDownload));
     return { total, healthy, issues, rate, fastestMs, peakMbps };
   }, [rows]);
 
@@ -357,7 +361,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
 
   const displayedRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    let list = rows.filter((r) => {
+    const list = rows.filter((r) => {
       if (rowFilter === "healthy" && !r.healthy) return false;
       if (rowFilter === "issues" && r.healthy) return false;
       if (!q) return true;
@@ -367,13 +371,13 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       );
     });
     if (sortCol === "latency") {
-      list = [...list].sort((a, b) => a.minLatency - b.minLatency);
+      list.sort((a, b) => a.minLatency - b.minLatency);
     } else if (sortCol === "download") {
-      list = [...list].sort((a, b) => b.maxDownload - a.maxDownload);
+      list.sort((a, b) => b.maxDownload - a.maxDownload);
     } else if (sortCol === "unlocks") {
-      list = [...list].sort((a, b) => b.unlockCount - a.unlockCount);
+      list.sort((a, b) => b.unlockCount - a.unlockCount);
     } else if (sortCol === "name") {
-      list = [...list].sort((a, b) => a.name.localeCompare(b.name));
+      list.sort((a, b) => a.name.localeCompare(b.name));
     }
     return list;
   }, [rows, search, rowFilter, sortCol]);
@@ -850,70 +854,74 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
               </div>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-[var(--line)] bg-[var(--surface-2)]/60 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-                    <th className="sticky left-0 z-10 bg-[var(--surface)] px-4 py-2.5">
-                      {t("节点")}
-                    </th>
-                    <th className="px-3 py-2.5">{t("协议")}</th>
-                    {(result.selected_items || []).map((itemId) => (
-                      <th key={itemId} className="whitespace-nowrap px-3 py-2.5">
-                        {itemMeta.get(itemId) || itemId}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--line)]">
-                  {displayedRows.map((row) => (
-                    <tr
-                      key={row.nodeId}
-                      onClick={() => setDrawerNodeId(row.nodeId)}
-                      className="cursor-pointer transition-colors hover:bg-[var(--surface-2)]/60"
-                    >
-                      <td className="sticky left-0 z-10 max-w-[220px] truncate bg-[var(--surface)] px-4 py-2.5 font-medium text-[var(--ink)]">
-                        <span className="inline-flex items-center gap-1.5">
-                          <span
-                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                              row.healthy ? "bg-[var(--ok)]" : "bg-[var(--bad)]"
-                            }`}
-                          />
-                          <span className="truncate">{row.name}</span>
-                        </span>
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 uppercase text-[var(--muted)]">
-                        {row.protocol || "—"}
-                      </td>
-                      {(result.selected_items || []).map((itemId) => {
-                        const cell = formatMetricCell(
-                          row.measurements.get(itemId)
-                        );
-                        const colorClass =
-                          cell.tone === "ok"
-                            ? "text-[var(--ok)] font-medium"
-                            : cell.tone === "warn"
-                              ? "text-[var(--warn)] font-medium"
-                              : cell.tone === "bad"
-                                ? "text-[var(--bad)] font-medium"
-                                : cell.tone === "info"
-                                  ? "text-[var(--info)] font-medium"
-                                  : "text-[var(--muted)]";
-                        return (
-                          <td
-                            key={itemId}
-                            className={`whitespace-nowrap px-3 py-2.5 tabular-nums ${colorClass}`}
-                            title={cell.sub || ""}
-                          >
-                            {cell.text}
+            <PagedList key={JSON.stringify([taskKey, activeBackend, search, rowFilter, sortCol])} items={displayedRows} pageSize={100}>
+              {(page) => (
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[var(--line)] bg-[var(--surface-2)]/60 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+                        <th className="sticky left-0 z-10 bg-[var(--surface)] px-4 py-2.5">
+                          {t("节点")}
+                        </th>
+                        <th className="px-3 py-2.5">{t("协议")}</th>
+                        {(result.selected_items || []).map((itemId) => (
+                          <th key={itemId} className="whitespace-nowrap px-3 py-2.5">
+                            {itemMeta.get(itemId) || itemId}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--line)]">
+                      {page.map((row) => (
+                        <tr
+                          key={row.nodeId}
+                          onClick={() => setDrawerNodeId(row.nodeId)}
+                          className="cursor-pointer transition-colors hover:bg-[var(--surface-2)]/60"
+                        >
+                          <td className="sticky left-0 z-10 max-w-[220px] truncate bg-[var(--surface)] px-4 py-2.5 font-medium text-[var(--ink)]">
+                            <span className="inline-flex items-center gap-1.5">
+                              <span
+                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                  row.healthy ? "bg-[var(--ok)]" : "bg-[var(--bad)]"
+                                }`}
+                              />
+                              <span className="truncate">{row.name}</span>
+                            </span>
                           </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                          <td className="whitespace-nowrap px-3 py-2.5 uppercase text-[var(--muted)]">
+                            {row.protocol || "—"}
+                          </td>
+                          {(result.selected_items || []).map((itemId) => {
+                            const cell = formatMetricCell(
+                              row.measurements.get(itemId)
+                            );
+                            const colorClass =
+                              cell.tone === "ok"
+                                ? "text-[var(--ok)] font-medium"
+                                : cell.tone === "warn"
+                                  ? "text-[var(--warn)] font-medium"
+                                  : cell.tone === "bad"
+                                    ? "text-[var(--bad)] font-medium"
+                                    : cell.tone === "info"
+                                      ? "text-[var(--info)] font-medium"
+                                      : "text-[var(--muted)]";
+                            return (
+                              <td
+                                key={itemId}
+                                className={`whitespace-nowrap px-3 py-2.5 tabular-nums ${colorClass}`}
+                                title={cell.sub || ""}
+                              >
+                                {cell.text}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </PagedList>
           </Card>
 
           {/* Grouped Topology Summary */}
@@ -928,36 +936,40 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
               subtitle={t("按入口网络分组展示对应出口与归属节点。")}
             >
               <div className="space-y-3">
-                {topologyGroups.map((g, i) => (
-                  <div
-                    key={i}
-                    className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-3.5"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-2">
-                      <span className="text-xs font-semibold text-[var(--ink)]">
-                        #{i + 1} · {g.entryLabel}
-                      </span>
-                      <Badge tone="neutral">
-                        {g.nodes.length} {t("节点")}
-                      </Badge>
+                <PagedList key={JSON.stringify([taskKey, activeBackend])} items={topologyGroups} pageSize={10}>
+                  {(groups, offset) => groups.map((g, i) => (
+                    <div
+                      key={g.entryLabel}
+                      className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-3.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-2">
+                        <span className="text-xs font-semibold text-[var(--ink)]">
+                          #{offset + i + 1} · {g.entryLabel}
+                        </span>
+                        <Badge tone="neutral">
+                          {g.nodes.length} {t("节点")}
+                        </Badge>
+                      </div>
+                      <div className="mt-2.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                        <PagedList items={g.nodes} pageSize={25}>
+                          {(nodes) => nodes.map((n, j) => (
+                            <div
+                              key={j}
+                              className="flex items-center justify-between gap-2 rounded-lg bg-[var(--surface)] px-2.5 py-1.5 text-xs"
+                            >
+                              <span className="truncate font-medium text-[var(--ink)]">
+                                {n.name}
+                              </span>
+                              <span className="shrink-0 text-[var(--muted)]">
+                                {n.exitLabel}
+                              </span>
+                            </div>
+                          ))}
+                        </PagedList>
+                      </div>
                     </div>
-                    <div className="mt-2.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                      {g.nodes.map((n, j) => (
-                        <div
-                          key={j}
-                          className="flex items-center justify-between gap-2 rounded-lg bg-[var(--surface)] px-2.5 py-1.5 text-xs"
-                        >
-                          <span className="truncate font-medium text-[var(--ink)]">
-                            {n.name}
-                          </span>
-                          <span className="shrink-0 text-[var(--muted)]">
-                            {n.exitLabel}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ))}
+                  ))}
+                </PagedList>
               </div>
             </Card>
           )}

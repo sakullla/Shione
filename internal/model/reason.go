@@ -186,6 +186,7 @@ var reasonRules = []reasonRule{
 		return withCause("经节点建立连接失败", "Connecting through the node failed", lower)
 	}},
 	{match: has("transfer failed after connecting"), zh: "连接后传输中断", en: "Transfer interrupted after connecting"},
+	{match: has("download timed out waiting for response headers"), zh: "等待下载目标返回响应头超时", en: "Timed out waiting for the download target's response headers"},
 	{match: has("did not finish before its deadline"), zh: "检测未在时限内完成", en: "The check did not finish in time"},
 	{match: has("node is not initialized"), zh: "节点未能初始化", en: "The node could not be initialized"},
 	{match: has("kernel rejected proxy protocol"), zh: "内核不支持该节点协议", en: "The kernel does not support this protocol"},

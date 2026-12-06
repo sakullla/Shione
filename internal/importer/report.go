@@ -59,10 +59,12 @@ type Validator interface {
 
 // Options configures an Importer. The zero value is usable for native YAML.
 type Options struct {
-	Filter    model.Filter
-	Validator Validator
-	SubStore  *SubStoreConfig
-	Fetch     FetchConfig
+	// OnValidNode observes each kernel-validated candidate in source order before filtering.
+	OnValidNode func(model.ProxyNode)
+	Filter      model.Filter
+	Validator   Validator
+	SubStore    *SubStoreConfig
+	Fetch       FetchConfig
 }
 
 // InvalidEntry describes one rejected entry in a mixed input. Index is the zero
@@ -187,6 +189,7 @@ func unescapeOnce(text string) (string, bool) {
 
 // HostRef returns a credential-free reference for a subscription URL.
 func HostRef(raw string) string {
+	raw = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "\ufeff"))
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
 		return Redact(raw)

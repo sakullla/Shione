@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/control"
+	"github.com/tideecho/tideecho/internal/model"
 )
 
 type inviteMode struct {
@@ -26,6 +28,7 @@ var inviteModes = []inviteMode{
 	{"ping", "🔵", "延迟", []string{"latency.tcp", "latency.loss"}},
 	{"udp", "🟣", "UDP 类型", []string{"network.udp"}},
 	{"speed", "", "测速", []string{"bandwidth.download"}},
+	{"custom", "🧪", "自选检测项", nil},
 }
 
 func inviteSelection(payload string) (string, inviteMode) {
@@ -53,9 +56,13 @@ func (b *Bot) selfInvite(ctx context.Context, s *session, args string) error {
 	if ok, err := b.requireUser(ctx, s); !ok || err != nil {
 		return err
 	}
-	if modeKey := strings.TrimSpace(args); modeKey != "" {
+	if tokens := splitArgs(args); len(tokens) > 0 {
+		modeKey := tokens[0]
+		if strings.HasPrefix(modeKey, "items=") {
+			return b.startSelfInviteMode(ctx, s, "custom", tokens...)
+		}
 		if mode, ok := findInviteMode(modeKey); ok {
-			return b.startSelfInviteMode(ctx, s, mode.key)
+			return b.startSelfInviteMode(ctx, s, mode.key, tokens[1:]...)
 		}
 		return b.reply(ctx, s.ChatID, trf(s.lang, "❓ 未知邀请模式：%s · 发送 %s 选择模式", esc(modeKey), hcode("/invite")))
 	}
@@ -69,19 +76,78 @@ func (b *Bot) inviteModeCard(ctx context.Context, s *session) error {
 		{{"🔵 连通性", "invite-mode", "check"}, {"🔵 延迟", "invite-mode", "ping"}},
 		{{"🩵 下行", "invite-mode", "down"}, {"🩵 上行", "invite-mode", "up"}},
 		{{"🟣 拓扑", "invite-mode", "topo"}, {"🟣 UDP 类型", "invite-mode", "udp"}},
+		{{"🧪 自选检测项", "invite-mode", "custom"}},
 		{{"🏠 主页", "home", ""}},
 	}
 	text := hb(tr(l, "🚀 快捷单次提交")) + "\n" + tr(l, "选择本次检测模式，随后发送订阅、节点链接或配置文件。")
 	return b.card(ctx, s, text, rows...)
 }
 
-func (b *Bot) startSelfInviteMode(ctx context.Context, s *session, modeKey string) error {
+func inviteFilter(l lang, tokens []string) (model.Filter, error) {
+	var f model.Filter
+	if len(tokens) > 2 {
+		return f, errors.New(tr(l, "筛选格式：[包含] [排除]，仅排除时用 * 占位。"))
+	}
+	for i, dst := range []*string{&f.IncludeRegex, &f.ExcludeRegex} {
+		if i < len(tokens) && !emptyFilterToken(tokens[i]) {
+			pattern, err := koipyRegex(l, tokens[i])
+			if err != nil {
+				return f, err
+			}
+			*dst = pattern
+		}
+	}
+	return f, nil
+}
+
+// An optional leading items= list leaves the two positional node filters intact.
+func (b *Bot) inviteOptions(ctx context.Context, l launch, lg lang, tokens []string) (model.Filter, []string, error) {
+	var items []string
+	if raw, ok := strings.CutPrefix(firstField(tokens), "items="); ok {
+		names := parseList([]string{raw})
+		if len(names) == 0 {
+			return model.Filter{}, nil, errors.New(tr(lg, "请在 items= 后填写检测项 ID，用逗号分隔。"))
+		}
+		catalog, err := b.ctrl.Catalog(ctx, l.Actor, l.GroupID, nil)
+		if err != nil {
+			return model.Filter{}, nil, err
+		}
+		for _, name := range names {
+			item, ok := offeredItem(catalog.Items, name)
+			if !ok {
+				return model.Filter{}, nil, errors.New(trf(lg, "❓ 未知检测项：%s", name))
+			}
+			if !item.Enabled {
+				return model.Filter{}, nil, errors.New(trf(lg, "⛔ %s 当前不可用", itemLabel(lg, item)))
+			}
+			if !slices.Contains(items, item.ID) {
+				items = append(items, item.ID)
+			}
+		}
+		tokens = tokens[1:]
+	}
+	filter, err := inviteFilter(lg, tokens)
+	return filter, items, err
+}
+
+func (b *Bot) createFilteredInvite(ctx context.Context, l launch, filter model.Filter, items []string) error {
+	if err := b.createLaunch(ctx, l); err != nil || filter.Empty() && len(items) == 0 {
+		return err
+	}
+	return b.saveSession(ctx, &session{Key: l.ID, Actor: l.Actor, TGID: l.TGID, ChatID: l.TGID, GroupID: l.GroupID, Launch: l.ID, Filter: filter, Items: items}, false)
+}
+
+func (b *Bot) startSelfInviteMode(ctx context.Context, s *session, modeKey string, tokens ...string) error {
 	mode, ok := findInviteMode(modeKey)
 	if !ok {
-		mode = inviteModes[len(inviteModes)-1] // speed
+		mode, _ = findInviteMode("speed")
 	}
 	l := launch{ID: nonce(), Actor: s.Actor, TGID: s.TGID, Chat: s.ChatID}
-	if err := b.createLaunch(ctx, l); err != nil {
+	filter, items, err := b.inviteOptions(ctx, l, s.lang, tokens)
+	if err != nil {
+		return b.reply(ctx, s.ChatID, esc(err.Error()))
+	}
+	if err := b.createFilteredInvite(ctx, l, filter, items); err != nil {
 		return err
 	}
 	if err := b.registerInvite(ctx, l.ID, s.TGID); err != nil {
@@ -117,8 +183,20 @@ func (b *Bot) inviteCard(ctx context.Context, l launch, lg lang, recipient int64
 			{Text: "🟣 " + tr(lg, "UDP 类型"), URL: link("udp")},
 			{Text: "🌈 " + tr(lg, "全量"), URL: link("all")},
 		},
+		{{Text: tr(lg, "🧪 自选检测项"), URL: link("custom")}},
 	}
-	text := hb(tr(lg, "📨 群组邀请")) + "\n" + tr(lg, "受邀成员请在 15 分钟内选择模式并私聊提交节点，结果回到本话题。")
+	text := hb(tr(lg, "📨 测试邀请")) + "\n" + tr(lg, "请在 15 分钟内选择模式，私聊提交节点。")
+	sponsor, err := b.loadSession(ctx, l.Actor, l.TGID, l.ID)
+	if err != nil {
+		return err
+	}
+	if len(sponsor.Items) != 0 {
+		keys = keyboard{{{Text: tr(lg, "私聊提交节点"), URL: link("custom"), Style: "primary"}}}
+		text = hb(tr(lg, "📨 测试邀请")) + "\n" + tr(lg, "检测项") + " · " + esc(strings.Join(sponsor.Items, ", "))
+	}
+	if l.GroupID != "" {
+		text += "\n" + tr(lg, "结果将回到发起邀请的群话题。")
+	}
 	if l.Card > 0 {
 		return b.edit(ctx, l.Chat, l.Card, text, keys)
 	}
@@ -160,14 +238,29 @@ func (b *Bot) openInvite(ctx context.Context, actor string, tg int64, payload st
 		return err
 	}
 	lg := b.langOf(ctx, tg)
+	hint := tr(lg, "可发送「订阅链接 香港 过期」，或在文件说明写 /filter 香港 过期。仅排除时用 * 占位。")
+	sponsor, err := b.loadSession(ctx, l.Actor, l.TGID, id)
+	if err != nil {
+		return err
+	}
+	if !sponsor.Filter.Empty() {
+		hint = tr(lg, "本次邀请的节点筛选") + "\n" + filterSummary(lg, sponsor.Filter)
+	}
+	if len(sponsor.Items) != 0 {
+		mode, _ = findInviteMode("custom")
+		hint += "\n" + tr(lg, "检测项") + " · " + esc(strings.Join(sponsor.Items, ", "))
+	}
+	if mode.key == "custom" {
+		return b.reply(ctx, tg, hb(tr(lg, "🧪 自选检测项"))+"\n"+tr(lg, "请提交节点，随后由发起人在私聊选择检测项并确认开测。")+"\n"+hint)
+	}
 	if mode.key == "speed" {
 		prompt := hb(tr(lg, "📨 邀请 · 测速")) + "\n" + tr(lg, "请在私聊发送订阅、节点链接或配置文件，收到后立即测下载速度。")
 		if l.GroupID != "" {
 			prompt += "\n" + tr(lg, "结果将回到发起邀请的群话题。")
 		}
-		return b.reply(ctx, tg, prompt)
+		return b.reply(ctx, tg, prompt+"\n"+hint)
 	}
-	return b.reply(ctx, tg, hb(trf(lg, "📨 邀请 · %s", tr(lg, mode.label)))+"\n"+tr(lg, "请发送订阅链接、节点链接或配置文件。")+"\n"+trf(lg, "发起人可见节点名称和报告，使用%s确认 · %s 退出", quotaLabel(lg, l.GroupID), hcode("/start")))
+	return b.reply(ctx, tg, hb(trf(lg, "📨 邀请 · %s", tr(lg, mode.label)))+"\n"+tr(lg, "请发送订阅链接、节点链接或配置文件。")+"\n"+hint+"\n"+trf(lg, "发起人可见节点名称和报告，使用%s确认 · %s 退出", quotaLabel(lg, l.GroupID), hcode("/start")))
 }
 func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) error {
 	id, mode := inviteSelection(payload)
@@ -187,14 +280,40 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 		return b.reply(ctx, tg, "⏳ 邀请已处理或正在接收")
 	}
 	defer b.db.ExecContext(ctx, "UPDATE tg_invites SET claimed=0 WHERE id=? AND claimed=?", id, now.Add(2*time.Minute).Unix())
-	sponsor := &session{Key: id, Actor: l.Actor, TGID: l.TGID, ChatID: l.TGID, Launch: id, GroupID: l.GroupID, lang: b.langOf(ctx, l.TGID)}
+	sponsor, err := b.loadSession(ctx, l.Actor, l.TGID, id)
+	if err != nil {
+		return err
+	}
+	sponsor.Launch, sponsor.GroupID = id, l.GroupID
+	preselected := len(sponsor.Items) > 0
+	if preselected {
+		mode, _ = findInviteMode("custom")
+	}
 	lg := b.langOf(ctx, tg)
 	previous, err := b.ctrl.ContinuationDraft(ctx, l.Actor, id)
 	if err != nil && !control.IsCode(err, control.CodeNotFound) {
 		return b.reply(ctx, tg, "❌ 暂时无法读取邀请，请稍后重试")
 	}
 	if previous.Filtered == 0 {
-		input, ok := DetectInput(m.Text)
+		text := strings.TrimSpace(m.Text)
+		var filterArgs string
+		if m.Document == nil && !strings.ContainsAny(text, "\n\r") {
+			if i := strings.IndexAny(text, " \t"); i > 0 && isSubscriptionURL(text[:i]) {
+				text, filterArgs = text[:i], text[i:]
+			}
+		} else if cmd, args := splitCommand(strings.TrimSpace(m.Caption)); m.Document != nil && cmd == "filter" && strings.HasPrefix(strings.TrimSpace(m.Caption), "/") {
+			filterArgs = args
+		}
+		if filterArgs != "" {
+			if !sponsor.Filter.Empty() {
+				return b.reply(ctx, tg, tr(lg, "邀请已指定筛选，请直接发送订阅链接或文件。"))
+			}
+			sponsor.Filter, err = inviteFilter(lg, splitArgs(filterArgs))
+			if err != nil {
+				return b.reply(ctx, tg, esc(err.Error()))
+			}
+		}
+		input, ok := DetectInput(text)
 		if doc := m.Document; doc != nil {
 			if doc.FileSize > 16<<20 {
 				return b.reply(ctx, tg, "❌ 文件超过 16 MiB")
@@ -213,7 +332,9 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 		if !ok {
 			return b.reply(ctx, tg, msgNoInput)
 		}
-		sponsor.Items = mode.items
+		if !preselected {
+			sponsor.Items = mode.items
+		}
 		if mode.key == "speed" {
 			id, err := b.ctrl.InviteSpeedBackend(ctx, l.Actor, l.GroupID)
 			if err != nil {
@@ -272,6 +393,10 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 		return nil
 	}
 	sponsor.restorePreview(previous)
+	pickItems := mode.key == "custom" && !preselected
+	if pickItems {
+		sponsor.Items = []string{}
+	}
 	sponsor.Input = &control.InputRequest{}
 	sponsor.Version = previous.Revision
 	if err = b.saveSession(ctx, sponsor, l.TGID == tg); err != nil {
@@ -285,7 +410,12 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 	if l.GroupID != "" {
 		prefix = trf(sl, "📨 邀请已提交 · %s · 进度见原话题", tr(sl, mode.label)) + "\n"
 	}
-	if err = b.previewCard(ctx, sponsor, previous, prefix); err != nil {
+	if pickItems {
+		err = b.itemsCategoryOverviewCard(ctx, sponsor)
+	} else {
+		err = b.previewCard(ctx, sponsor, previous, prefix)
+	}
+	if err != nil {
 		return b.reply(ctx, tg, "💾 草稿已保存，请发起人点「发起人查看草稿」")
 	}
 	if tg != l.TGID {

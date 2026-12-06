@@ -71,87 +71,87 @@ func (f Filter) Empty() bool {
 		len(f.Protocols) == 0
 }
 
-// Validate verifies that any configured regular expressions compile cleanly.
+// CompiledFilter is an immutable matcher shared by all nodes in one import.
+type CompiledFilter struct {
+	include, exclude     []string
+	includeRE, excludeRE *regexp.Regexp
+	protocols            map[string]bool
+}
+
+// Compile prepares regular expressions and normalizes filter terms once.
+func (f Filter) Compile() (CompiledFilter, error) {
+	var m CompiledFilter
+	var err error
+	if pattern := strings.TrimSpace(f.IncludeRegex); pattern != "" {
+		m.includeRE, err = regexp.Compile(pattern)
+		if err != nil {
+			return m, fmt.Errorf("include_regex: %w", err)
+		}
+	}
+	if pattern := strings.TrimSpace(f.ExcludeRegex); pattern != "" {
+		m.excludeRE, err = regexp.Compile(pattern)
+		if err != nil {
+			return m, fmt.Errorf("exclude_regex: %w", err)
+		}
+	}
+	for _, term := range f.Include {
+		m.include = append(m.include, strings.ToLower(strings.TrimSpace(term)))
+	}
+	for _, term := range f.Exclude {
+		if term = strings.ToLower(strings.TrimSpace(term)); term != "" {
+			m.exclude = append(m.exclude, term)
+		}
+	}
+	for _, protocol := range f.Protocols {
+		if p := normalizeProtocolName(protocol); p != "" {
+			if m.protocols == nil {
+				m.protocols = make(map[string]bool)
+			}
+			m.protocols[p] = true
+		}
+	}
+	return m, nil
+}
+
 func (f Filter) Validate() error {
-	if inc := strings.TrimSpace(f.IncludeRegex); inc != "" {
-		if _, err := regexp.Compile(inc); err != nil {
-			return fmt.Errorf("include_regex: %w", err)
-		}
-	}
-	if exc := strings.TrimSpace(f.ExcludeRegex); exc != "" {
-		if _, err := regexp.Compile(exc); err != nil {
-			return fmt.Errorf("exclude_regex: %w", err)
-		}
-	}
-	return nil
+	_, err := f.Compile()
+	return err
 }
 
-// Match reports whether name passes the name portion of the filter.
 func (f Filter) Match(name string) bool {
-	return f.matchName(name)
+	m, err := f.Compile()
+	return err == nil && m.matchName(name)
 }
 
-// MatchNode reports whether a node with the given name and protocol passes the filter.
 func (f Filter) MatchNode(name, protocol string) bool {
-	if !f.matchProtocol(protocol) {
-		return false
-	}
-	return f.matchName(name)
+	m, err := f.Compile()
+	return err == nil && m.MatchNode(name, protocol)
 }
 
-func (f Filter) matchProtocol(protocol string) bool {
-	if len(f.Protocols) == 0 {
-		return true
-	}
-	wantAny := false
-	got := normalizeProtocolName(protocol)
-	for _, raw := range f.Protocols {
-		p := normalizeProtocolName(raw)
-		if p == "" {
-			continue
+func (m CompiledFilter) MatchNode(name, protocol string) bool {
+	return (len(m.protocols) == 0 || m.protocols[normalizeProtocolName(protocol)]) && m.matchName(name)
+}
+
+func (m CompiledFilter) matchName(name string) bool {
+	if len(m.include)+len(m.exclude) > 0 {
+		lower := strings.ToLower(name)
+		if len(m.include) > 0 && !containsTerm(lower, m.include) {
+			return false
 		}
-		wantAny = true
-		if got != "" && got == p {
+		if containsTerm(lower, m.exclude) {
+			return false
+		}
+	}
+	return (m.includeRE == nil || m.includeRE.MatchString(name)) && (m.excludeRE == nil || !m.excludeRE.MatchString(name))
+}
+
+func containsTerm(name string, terms []string) bool {
+	for _, term := range terms {
+		if term != "" && strings.Contains(name, term) {
 			return true
 		}
 	}
-	return !wantAny
-}
-
-func (f Filter) matchName(name string) bool {
-	lower := strings.ToLower(name)
-	if len(f.Include) > 0 {
-		found := false
-		for _, want := range f.Include {
-			want = strings.ToLower(strings.TrimSpace(want))
-			if want != "" && strings.Contains(lower, want) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false
-		}
-	}
-	if inc := strings.TrimSpace(f.IncludeRegex); inc != "" {
-		re, err := regexp.Compile(inc)
-		if err != nil || !re.MatchString(name) {
-			return false
-		}
-	}
-	for _, deny := range f.Exclude {
-		deny = strings.ToLower(strings.TrimSpace(deny))
-		if deny != "" && strings.Contains(lower, deny) {
-			return false
-		}
-	}
-	if exc := strings.TrimSpace(f.ExcludeRegex); exc != "" {
-		re, err := regexp.Compile(exc)
-		if err != nil || re.MatchString(name) {
-			return false
-		}
-	}
-	return true
+	return false
 }
 
 func normalizeProtocolName(raw string) string {

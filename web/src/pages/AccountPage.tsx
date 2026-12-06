@@ -1,3 +1,4 @@
+import { PagedList } from "@/components/PagedList";
 import React, { useCallback, useEffect, useState } from "react";
 import {
   BarChart3,
@@ -686,45 +687,47 @@ export function AccountPage({
         ) : (
           <Card noPadding>
             <div className="divide-y divide-[var(--line)]">
-              {rules.map((r) => (
-                <div
-                  key={r.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-sm text-[var(--ink)]">
-                        {r.name}
-                      </span>
-                      {r.is_default && <Badge tone="brand">{t("默认")}</Badge>}
-                    </div>
-                    <div className="mt-0.5 text-xs text-[var(--muted)]">
-                      {r.description || `${(r.items || []).length} ${t("项检测")}`} ·{" "}
-                      {formatDateTime(r.updated_at)}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        navigateTo(`rule/${encodeURIComponent(r.id)}`)
-                      }
-                      className="btn-secondary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
+              <PagedList items={rules} pageSize={25} nameOf={(rule) => rule.name}>
+                {(page) => page.map((r) => (
+                    <div
+                      key={r.id}
+                      className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5"
                     >
-                      <Play className="h-3.5 w-3.5" />
-                      {t("使用方案")}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => deleteRule(r)}
-                      className="btn-ghost rounded-lg p-2 text-[var(--muted)] hover:text-[var(--bad)]"
-                      aria-label={t("删除")}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-sm text-[var(--ink)]">
+                            {r.name}
+                          </span>
+                          {r.is_default && <Badge tone="brand">{t("默认")}</Badge>}
+                        </div>
+                        <div className="mt-0.5 text-xs text-[var(--muted)]">
+                          {r.description || `${(r.items || []).length} ${t("项检测")}`} ·{" "}
+                          {formatDateTime(r.updated_at)}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            navigateTo(`rule/${encodeURIComponent(r.id)}`)
+                          }
+                          className="btn-secondary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                          {t("使用方案")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteRule(r)}
+                          className="btn-ghost rounded-lg p-2 text-[var(--muted)] hover:text-[var(--bad)]"
+                          aria-label={t("删除")}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+              </PagedList>
             </div>
           </Card>
         ))}

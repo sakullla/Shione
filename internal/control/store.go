@@ -1113,7 +1113,18 @@ func (s *Store) putRule(ctx context.Context, actor, action string, rule Rule, gr
 	return tx.Commit()
 }
 
+const ruleSelect = `SELECT id, group_id, per_node_limit, owner_id, name, description, is_default, sort_by, filter_json, items_json, backends_json, params_json,
+		created_at, updated_at,(SELECT number FROM rules_links WHERE resource=rules.id) FROM rules`
+
 func (s *Store) loadRule(id string) (Rule, error) {
+	rule, err := scanRule(s.db.QueryRow(ruleSelect+" WHERE id = ?", id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Rule{}, notFound("rule " + id)
+	}
+	return rule, err
+}
+
+func scanRule(row interface{ Scan(...any) error }) (Rule, error) {
 	var (
 		rule                            Rule
 		filter, items, backends, params string
@@ -1121,12 +1132,7 @@ func (s *Store) loadRule(id string) (Rule, error) {
 		isDefault                       int
 	)
 	var cap string
-	err := s.db.QueryRow(`SELECT id, group_id, per_node_limit, owner_id, name, description, is_default, sort_by, filter_json, items_json, backends_json, params_json,
-		created_at, updated_at,(SELECT number FROM rules_links WHERE resource=rules.id) FROM rules WHERE id = ?`, id).
-		Scan(&rule.ID, &rule.GroupID, &cap, &rule.OwnerID, &rule.Name, &rule.Description, &isDefault, &rule.SortBy, &filter, &items, &backends, &params, &createdAt, &updatedAt, &rule.Number)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Rule{}, notFound("rule " + id)
-	}
+	err := row.Scan(&rule.ID, &rule.GroupID, &cap, &rule.OwnerID, &rule.Name, &rule.Description, &isDefault, &rule.SortBy, &filter, &items, &backends, &params, &createdAt, &updatedAt, &rule.Number)
 	if err != nil {
 		return Rule{}, err
 	}
@@ -1152,7 +1158,7 @@ func (s *Store) loadRule(id string) (Rule, error) {
 }
 
 func (s *Store) listRules(ownerID string, admin bool, group string) ([]Rule, error) {
-	query := `SELECT id FROM rules WHERE group_id=?`
+	query := ruleSelect + ` WHERE group_id=?`
 	args := []any{group}
 	if !admin {
 		query += ` AND owner_id = ?`
@@ -1163,29 +1169,17 @@ func (s *Store) listRules(ownerID string, admin bool, group string) ([]Rule, err
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	defer rows.Close()
+	out := []Rule{}
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	// Close before loading each rule: the store uses a single connection, so a
-	// nested query while this result set is open would deadlock.
-	rows.Close()
-	out := make([]Rule, 0, len(ids))
-	for _, id := range ids {
-		rule, err := s.loadRule(id)
+		rule, err := scanRule(rows)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, rule)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

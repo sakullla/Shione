@@ -56,6 +56,21 @@ func (a *localAttempt) recordMeasurement(m model.Measurement) {
 func (a *localAttempt) snapshot() ExecStatus {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.snapshotLocked()
+}
+
+// The lease still needs a heartbeat when progress is unchanged.
+func (a *localAttempt) checkpointSince(sequence int64) *ExecStatus {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.status.Result.Sequence == sequence {
+		return nil
+	}
+	state := a.snapshotLocked()
+	return &state
+}
+
+func (a *localAttempt) snapshotLocked() ExecStatus {
 	status := a.status
 	if status.Result != nil {
 		result := *status.Result
@@ -161,11 +176,7 @@ func (e *LocalExecutor) perform(ctx context.Context, id attemptID, req ExecReque
 				case <-stopLease:
 					return
 				case <-tick.C:
-					state := a.snapshot()
-					var update *ExecStatus
-					if state.Result.Sequence != persisted {
-						update = &state
-					}
+					update := a.checkpointSince(persisted)
 					stop, err := e.journal.checkpoint(id, update)
 					if err != nil {
 						a.mu.Lock()
@@ -174,7 +185,9 @@ func (e *LocalExecutor) perform(ctx context.Context, id attemptID, req ExecReque
 						a.cancel()
 						return
 					}
-					persisted = state.Result.Sequence
+					if update != nil {
+						persisted = update.Result.Sequence
+					}
 					if stop {
 						a.cancel()
 					}
