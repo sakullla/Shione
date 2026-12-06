@@ -753,6 +753,8 @@ func localizeServiceSummary(m model.MetricView, lang string) string {
 
 func translateChineseUnlockText(s string) (string, bool) {
 	s = strings.TrimSpace(s)
+	s = strings.ReplaceAll(s, " · 跨区/DNS?", " · DNS?")
+	s = strings.ReplaceAll(s, " · 跨区", " · DNS?")
 	replacements := []struct{ zh, en string }{
 		{"完整解锁", "Unlocked"},
 		{"地区可用", "Unlocked"},
@@ -926,6 +928,9 @@ func translateReasonEN(s string) string {
 		"未识别到哔哩哔哩响应特征":           "Unrecognized Bilibili response",
 		"历史记录缺少服务功能或地区限制证据":      "Missing service verification evidence",
 		"功能未验证 · 地区未披露":          "Unverified · Region undisclosed",
+		"UDP 可通（NAT 类型未知）":       "UDP OK (NAT Unknown)",
+		"UDP 可通（NAT 未知）":         "UDP OK (NAT Unknown)",
+		"UDP 可通 · 未知":            "UDP OK · Unknown",
 	}
 	if en, ok := exact[t]; ok {
 		return en

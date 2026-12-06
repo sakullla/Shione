@@ -414,6 +414,24 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 					metric.FailureOwner = m.FailureOwner
 					metric.Stats = m.Stats
 					metric.Samples = m.Samples
+					metric.Threads = m.Threads
+					metric.NATType = m.NATType
+					if m.IPQuality != nil {
+						metric.IPQuality = m.IPQuality.Clone()
+					}
+					metric.UnlockRelation = m.UnlockRelation
+					metric.ExitRegion = m.ExitRegion
+					if strings.HasPrefix(metric.ItemID, "service.") {
+						metric.Summary = formatServiceSummaryLang(metric, lang, true)
+					} else if hasSTUNNATType(metric) {
+						if lbl := formatNATTypeLabelLang(metric.NATType, lang, false); lbl != "" {
+							metric.DisplayValue = lbl
+						}
+					} else if metric.ItemID == "network.ip_risk" && metric.Status == model.StatusSuccess && metric.IPQuality != nil {
+						if formatted := formatIPQualityLang(metric.IPQuality, lang, false); formatted != "" {
+							metric.DisplayValue = formatted
+						}
+					}
 
 					if maskIP {
 						applyMetricIPMaskLang(&metric, m, lang)
@@ -913,7 +931,7 @@ func localizeMetricViewLang(metric *model.MetricView, rawEntries []netinfo.Netwo
 	}
 	switch {
 	case strings.HasPrefix(metric.ItemID, "service."):
-		metric.Summary = localizeServiceSummary(*metric, lang)
+		metric.Summary = formatServiceSummaryLang(*metric, lang, true)
 		if metric.Summary != "" {
 			if metric.DisplayValue == "" || containsCJK(metric.DisplayValue) {
 				metric.DisplayValue = metric.Summary
@@ -924,6 +942,43 @@ func localizeMetricViewLang(metric *model.MetricView, rawEntries []netinfo.Netwo
 		}
 		if metric.RegionSource != "" {
 			metric.RegionSource = translateRegionSourceEN(metric.RegionSource)
+		}
+	case metric.ItemID == "network.udp":
+		if lbl := formatNATTypeLabelLang(metric.NATType, lang, false); lbl != "" {
+			metric.Text = lbl
+			metric.DisplayValue = lbl
+			if metric.Summary != "" {
+				metric.Summary = lbl
+			}
+		} else {
+			if containsCJK(metric.Text) {
+				metric.Text = translateReasonEN(metric.Text)
+			}
+			if containsCJK(metric.DisplayValue) {
+				metric.DisplayValue = translateReasonEN(metric.DisplayValue)
+			}
+			if containsCJK(metric.Summary) {
+				metric.Summary = translateReasonEN(metric.Summary)
+			}
+		}
+	case metric.ItemID == "network.ip_risk":
+		if metric.Status == model.StatusSuccess && metric.IPQuality != nil {
+			if formatted := formatIPQualityLang(metric.IPQuality, lang, false); formatted != "" {
+				metric.DisplayValue = formatted
+				if containsCJK(metric.Text) || metric.Text == "" {
+					metric.Text = formatted
+				}
+				if metric.Summary != "" && containsCJK(metric.Summary) {
+					metric.Summary = formatted
+				}
+			}
+		} else {
+			if containsCJK(metric.Text) {
+				metric.Text = translateReasonEN(metric.Text)
+			}
+			if containsCJK(metric.DisplayValue) {
+				metric.DisplayValue = translateReasonEN(metric.DisplayValue)
+			}
 		}
 	case metric.ItemID == "network.dns":
 		if metric.Text != "" {
@@ -1020,6 +1075,13 @@ func maskMetricViewLang(metric *model.MetricView, rawEntries []netinfo.Network, 
 	}
 	if metric.Summary != "" {
 		metric.Summary = loc.maskBrackets(netinfo.Mask(metric.Summary))
+	}
+	if metric.ExitRegion != "" {
+		if code := canonicalISO2(metric.ExitRegion); code != "" {
+			metric.ExitRegion = code
+		} else {
+			metric.ExitRegion = loc.maskBrackets(netinfo.Mask(metric.ExitRegion))
+		}
 	}
 	switch {
 	case metric.ItemID == "topology.exit_ip":
@@ -1411,6 +1473,21 @@ func metricLineLang(metric model.MetricView, multiBackend bool, backendName, lan
 		if value == "" {
 			value = metric.Text
 		}
+		if hasSTUNNATType(metric) {
+			if lbl := formatNATTypeLabelLang(metric.NATType, lang, false); lbl != "" {
+				value = lbl
+			}
+		} else if metric.ItemID == "network.ip_risk" && metric.IPQuality != nil {
+			if formatted := formatIPQualityLang(metric.IPQuality, lang, false); formatted != "" {
+				value = formatted
+			}
+		} else if isBandwidthMetric(metric) && metric.Threads > 1 && value != "" {
+			value = appendBandwidthThreads(value, metric.Threads)
+		} else if isCrossRegionUnlock(metric) && value != "" {
+			if hint := crossRegionHintLang(metric, lang, false); hint != "" {
+				value = stripCrossRegionSuffix(value) + " · " + hint
+			}
+		}
 		if value == "" {
 			if en {
 				value = "no value"
@@ -1425,7 +1502,7 @@ func metricLineLang(metric model.MetricView, multiBackend bool, backendName, lan
 		return Line{Text: text, Kind: "success", Status: metric.Status}
 	case model.StatusPartial:
 		if strings.HasPrefix(metric.ItemID, "service.") {
-			val := localizeServiceSummary(metric, lang)
+			val := formatServiceSummaryLang(metric, lang, false)
 			partialWord := "部分解锁"
 			if en {
 				partialWord = "Partial"
@@ -1442,6 +1519,15 @@ func metricLineLang(metric model.MetricView, multiBackend bool, backendName, lan
 		}
 		return Line{Text: text, Kind: "warning", Status: metric.Status}
 	case model.StatusRestricted, model.StatusUnknown, model.StatusUnsupported:
+		if hasSTUNNATType(metric) {
+			if natLbl := formatNATTypeLabelLang(metric.NATType, lang, false); natLbl != "" {
+				text := label + sep + natLbl
+				if metric.Reason != "" {
+					text += openP + reportReasonLang(metric, lang) + closeP
+				}
+				return Line{Text: text, Kind: "warning", Status: metric.Status}
+			}
+		}
 		text := label + sep + status
 		if strings.HasPrefix(metric.ItemID, "service.") && metric.HasText && !en {
 			return Line{Text: text + openP + metric.Text + closeP, Kind: "warning", Status: metric.Status}

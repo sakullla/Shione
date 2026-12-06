@@ -267,7 +267,15 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 				}
 			}
 			if strings.HasPrefix(m.ItemID, "service.") {
-				val = localizeServiceSummary(m, lang)
+				val = formatServiceSummaryLang(m, lang, false)
+			} else if hasSTUNNATType(m) {
+				if lbl := formatNATTypeLabelLang(m.NATType, lang, false); lbl != "" {
+					val = lbl
+				}
+			} else if m.ItemID == "network.ip_risk" && m.Status == model.StatusSuccess && m.IPQuality != nil {
+				if formatted := formatIPQualityLang(m.IPQuality, lang, false); formatted != "" {
+					val = formatted
+				}
 			}
 			if m.ItemID == "topology.exit_ip" && m.HasText {
 				val = maskExitIPDisplayLang(m.Text, m.Network, maskIP, lang)
@@ -276,7 +284,11 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 				val += " · " + m.Text
 			}
 			tone := pal.ink
-			if m.Status != model.StatusSuccess {
+			if hasSTUNNATType(m) {
+				tone = pal.natTone(m.NATType)
+			} else if m.ItemID == "network.ip_risk" && m.Status == model.StatusSuccess && m.IPQuality != nil {
+				tone = pal.ipQualityTone(m.IPQuality)
+			} else if m.Status != model.StatusSuccess {
 				tone = pal.metricTone(m.Status)
 			} else if m.Unit == model.UnitMillisecond && m.HasValue {
 				tone = pal.latencyTone(m.Value)
@@ -285,6 +297,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 			}
 			isBadge := m.Status != model.StatusSuccess ||
 				m.ItemID == "network.ip_risk" ||
+				hasSTUNNATType(m) ||
 				strings.HasPrefix(m.ItemID, "service.")
 
 			// Decide if this metric fits cleanly in a 2-column bento tile:
@@ -731,11 +744,26 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, lang string)
 	// Crisp colored top accent bar inset smoothly along the top edge
 	c.roundRect(x+16, y+1, w-32, 3, 2, accentCol)
 
-	// Header row: directional icon badge + title on left, duration/sample pill on right
+	// Header row: directional icon badge + title (+ optional multi-thread chip) on left, duration/sample pill on right
 	drawDirectionBadge(c, x+16, y+14, isUpload, accentCol, tintBadge.bg, tintBadge.border)
-	c.textMidW(x+48, y+14, 24, 14, weightSemiBold, localizeItemLabel(m.ItemID, m.Label, lang, true), pal.ink)
+	title := localizeItemLabel(m.ItemID, m.Label, lang, true)
+	c.textMidW(x+48, y+14, 24, 14, weightSemiBold, title, pal.ink)
+
+	drawThreadChip := func(rightLimit int) {
+		chip := formatThreadChip(m.Threads)
+		if chip == "" {
+			return
+		}
+		titleW := int(math.Ceil(c.face.measureW(title, 14, weightSemiBold)))
+		chipX := x + 48 + titleW + 8
+		chipW := int(math.Ceil(c.face.measureW(chip, 11, weightMedium))) + 14
+		if chipX+chipW <= rightLimit {
+			c.tag(chipX, y+16, 20, 11, chip, tintBadge.bg, tintBadge.border, tintBadge.fg)
+		}
+	}
 
 	if m.Status != model.StatusSuccess || !m.HasValue {
+		drawThreadChip(x + w - 16)
 		stText := StatusLabelLang(m.Status, lang)
 		c.textW(x+16, y+52, 24, weightBold, stText, pal.metricTone(m.Status))
 		return
@@ -748,7 +776,9 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, lang string)
 
 	if len(m.Samples) == 0 {
 		tw := int(math.Ceil(c.face.measureW(loc.noSamples, 11, weightMedium))) + 14
-		c.tag(x+w-16-tw, y+16, 20, 11, loc.noSamples, pal.surfaceSubtle, pal.border, pal.subtle)
+		tagX := x + w - 16 - tw
+		drawThreadChip(tagX - 8)
+		c.tag(tagX, y+16, 20, 11, loc.noSamples, pal.surfaceSubtle, pal.border, pal.subtle)
 		number := fmt.Sprintf("%.2f", m.Value)
 		numY := y + 50
 		c.textW(x+16, numY, 34, weightBold, number, pal.ink)
@@ -783,7 +813,9 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, lang string)
 		metaRight = loc.samplesDuration(end.Seconds(), len(m.Samples))
 	}
 	metaW := int(math.Ceil(c.face.measureW(metaRight, 11, weightMedium))) + 14
-	c.tag(x+w-16-metaW, y+16, 20, 11, metaRight, pal.surfaceSubtle, pal.border, pal.muted)
+	metaX := x + w - 16 - metaW
+	drawThreadChip(metaX - 8)
+	c.tag(metaX, y+16, 20, 11, metaRight, pal.surfaceSubtle, pal.border, pal.muted)
 
 	// Hero readout row: bold average Mbps on left + tinted Peak chip on right
 	number := fmt.Sprintf("%.2f", m.Value)

@@ -75,11 +75,24 @@ func matrixValue(m model.MetricView, maskIP bool) string {
 }
 
 func matrixValueLang(m model.MetricView, maskIP bool, lang string) string {
+	if awaiting(m.Status) || m.Status == StatusMissing || m.Status == StatusUnselected {
+		return StatusLabelLang(m.Status, lang)
+	}
 	if m.ItemID == "topology.exit_ip" && m.HasText {
 		return maskExitIPDisplayLang(m.Text, m.Network, maskIP, lang)
 	}
 	if strings.HasPrefix(m.ItemID, "service.") {
-		return localizeServiceSummary(m, lang)
+		return formatServiceSummaryLang(m, lang, true)
+	}
+	if hasSTUNNATType(m) {
+		if lbl := formatNATTypeLabelLang(m.NATType, lang, true); lbl != "" {
+			return lbl
+		}
+	}
+	if m.ItemID == "network.ip_risk" && m.Status == model.StatusSuccess && m.IPQuality != nil {
+		if formatted := formatIPQualityLang(m.IPQuality, lang, true); formatted != "" {
+			return formatted
+		}
 	}
 	if m.Summary != "" {
 		return m.Summary
@@ -88,27 +101,34 @@ func matrixValueLang(m model.MetricView, maskIP bool, lang string) string {
 		return StatusLabelLang(m.Status, lang)
 	}
 	if m.DisplayValue != "" {
+		val := m.DisplayValue
 		if isEnglish(lang) {
-			if m.DisplayValue == "是" {
+			if val == "是" {
 				return "Yes"
 			}
-			if m.DisplayValue == "否" {
+			if val == "否" {
 				return "No"
 			}
 		}
-		return m.DisplayValue
+		if isBandwidthMetric(m) && m.Threads > 1 {
+			return appendBandwidthThreads(val, m.Threads)
+		}
+		return val
+	}
+	if isBandwidthMetric(m) && m.HasValue {
+		return appendBandwidthThreads(formatFloat(m.Value, 2)+" Mbps", m.Threads)
 	}
 	return StatusLabelLang(m.Status, lang)
 }
 
 // useMatrixBadge limits cell badges to high-signal semantic states (failures,
-// timeouts, warnings, service unlocks, and IP risk) so normal latency/loss
-// numbers stay airy, clean, and fast to scan without box clutter.
+// timeouts, warnings, service unlocks, STUN NAT types, and IP risk) so normal
+// latency/loss numbers stay airy, clean, and fast to scan without box clutter.
 func useMatrixBadge(m model.MetricView) bool {
 	if m.Status != model.StatusSuccess {
 		return true
 	}
-	if strings.HasPrefix(m.ItemID, "service.") || m.ItemID == "network.ip_risk" {
+	if strings.HasPrefix(m.ItemID, "service.") || m.ItemID == "network.ip_risk" || hasSTUNNATType(m) {
 		return true
 	}
 	return false

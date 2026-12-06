@@ -342,12 +342,18 @@ func (p reportPalette) metricTone(s model.MeasurementStatus) color.RGBA {
 	}
 }
 
-// metricBadge maps semantic metrics (including unlock levels, latency, packet
-// loss, IP risk and bandwidth) into high-contrast theme-aware badge colors.
+// metricBadge maps semantic metrics (including unlock levels, STUN NAT types,
+// latency, packet loss, risk-graded IP quality and bandwidth) into
+// high-contrast theme-aware badge colors.
 func (p reportPalette) metricBadge(m model.MetricView) (bg, border, fg color.RGBA) {
 	if strings.HasPrefix(m.ItemID, "service.") {
 		bc := p.serviceBadge(m)
 		return bc.bg, bc.border, bc.fg
+	}
+	if hasSTUNNATType(m) {
+		if bc, ok := p.natBadge(m.NATType); ok {
+			return bc.bg, bc.border, bc.fg
+		}
 	}
 	switch m.Status {
 	case model.StatusTimeout:
@@ -382,7 +388,8 @@ func (p reportPalette) metricBadge(m model.MetricView) (bg, border, fg color.RGB
 			}
 		}
 		if m.ItemID == "network.ip_risk" {
-			return p.badgeIndigo.bg, p.badgeIndigo.border, p.badgeIndigo.fg
+			bc := p.ipQualityBadge(m.IPQuality)
+			return bc.bg, bc.border, bc.fg
 		}
 		if m.Unit == model.UnitMegabit && m.HasValue {
 			return p.badgeInfo.bg, p.badgeInfo.border, p.badgeInfo.fg
@@ -390,6 +397,76 @@ func (p reportPalette) metricBadge(m model.MetricView) (bg, border, fg color.RGB
 		return p.badgeSuccess.bg, p.badgeSuccess.border, p.badgeSuccess.fg
 	default:
 		return p.badgeNeutral.bg, p.badgeNeutral.border, p.badgeNeutral.fg
+	}
+}
+
+func (p reportPalette) natBadge(natType string) (badgeColors, bool) {
+	switch strings.ToLower(strings.TrimSpace(natType)) {
+	case model.NATFullCone:
+		return p.badgeSuccess, true
+	case model.NATRestrictedCone:
+		return p.badgeInfo, true
+	case model.NATPortRestrictedCone:
+		return p.badgePartial, true
+	case model.NATSymmetric:
+		return p.badgeRestricted, true
+	case model.NATUDPBlocked:
+		return p.badgeFailure, true
+	case model.NATUnsupported:
+		return p.badgeNeutral, true
+	case model.NATUnknown:
+		return p.badgeRateLimited, true
+	default:
+		return badgeColors{}, false
+	}
+}
+
+func (p reportPalette) natTone(natType string) color.RGBA {
+	switch strings.ToLower(strings.TrimSpace(natType)) {
+	case model.NATFullCone:
+		return p.success
+	case model.NATRestrictedCone:
+		return p.speedDown
+	case model.NATPortRestrictedCone:
+		return p.partial
+	case model.NATSymmetric:
+		return p.restricted
+	case model.NATUDPBlocked:
+		return p.failure
+	case model.NATUnsupported:
+		return p.muted
+	case model.NATUnknown:
+		return p.rateLimit
+	default:
+		return p.ink
+	}
+}
+
+// ipQualityBadge maps structured IPQuality risk tiers to emerald/amber/rose
+// badges while preserving badgeIndigo for legacy measurements with nil IPQuality.
+func (p reportPalette) ipQualityBadge(q *model.IPQuality) badgeColors {
+	switch ipQualityRiskLevel(q) {
+	case "low":
+		return p.badgeSuccess
+	case "medium":
+		return p.badgePartial
+	case "high":
+		return p.badgeFailure
+	default:
+		return p.badgeIndigo
+	}
+}
+
+func (p reportPalette) ipQualityTone(q *model.IPQuality) color.RGBA {
+	switch ipQualityRiskLevel(q) {
+	case "low":
+		return p.success
+	case "medium":
+		return p.partial
+	case "high":
+		return p.failure
+	default:
+		return p.accent
 	}
 }
 
