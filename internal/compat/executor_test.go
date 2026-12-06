@@ -367,3 +367,42 @@ func TestEngineConfigTruncatesDurations(t *testing.T) {
 		t.Fatalf("without limits engine config = download %d upload %d", cfg.DownloadSeconds, cfg.UploadSeconds)
 	}
 }
+
+func TestEngineConfigTruncatesThreadsAndMapsRequestThreading(t *testing.T) {
+	req := Request{Configs: Configs{
+		DownloadDuration:  10,
+		UploadDuration:    8,
+		DownloadThreading: 16,
+		UploadThreading:   6,
+	}}
+	params := paramsFromRequest(req)
+	if params.DownloadThreads != 16 || params.UploadThreads != 6 {
+		t.Fatalf("paramsFromRequest threads = %d/%d, want 16/6", params.DownloadThreads, params.UploadThreads)
+	}
+
+	clamp := func(ctx context.Context, download, upload int) (int, int) {
+		if download == 0 {
+			download = 2
+		}
+		if upload == 0 {
+			upload = 3
+		}
+		return min(download, 8), min(upload, 4)
+	}
+	exec := NewEngineExecutor(EngineExecutorOptions{BackendID: "compat", Threads: clamp})
+	cfg := exec.engineConfig(context.Background(), params)
+	if cfg.DownloadThreads != 8 || cfg.UploadThreads != 4 {
+		t.Fatalf("clamped threads = %d/%d, want 8/4", cfg.DownloadThreads, cfg.UploadThreads)
+	}
+	cfgDefault := exec.engineConfig(context.Background(), ExecParams{})
+	if cfgDefault.DownloadThreads != 2 || cfgDefault.UploadThreads != 3 {
+		t.Fatalf("default threads = %d/%d, want 2/3", cfgDefault.DownloadThreads, cfgDefault.UploadThreads)
+	}
+
+	// Without hook, hard cap engine.MaxSpeedThreads still protects engine.Config.
+	plain := NewEngineExecutor(EngineExecutorOptions{BackendID: "compat"})
+	cfgHardCap := plain.engineConfig(context.Background(), ExecParams{DownloadThreads: 99, UploadThreads: 50})
+	if cfgHardCap.DownloadThreads != engine.MaxSpeedThreads || cfgHardCap.UploadThreads != engine.MaxSpeedThreads {
+		t.Fatalf("hard-capped threads = %d/%d, want %d", cfgHardCap.DownloadThreads, cfgHardCap.UploadThreads, engine.MaxSpeedThreads)
+	}
+}

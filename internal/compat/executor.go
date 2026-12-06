@@ -62,6 +62,11 @@ type EngineExecutorOptions struct {
 	// is lowered to it, so a compatibility request is truncated, never
 	// rejected. Nil keeps the requested durations (engine default when empty).
 	Durations func(ctx context.Context, download, upload int) (int, int)
+	// Threads resolves the speed test thread counts a request runs with: an
+	// empty value takes the effective default and a value above the effective
+	// limit is lowered to it, so a compatibility request is truncated, never
+	// rejected. Nil keeps the requested threads (clamped to MaxSpeedThreads).
+	Threads func(ctx context.Context, download, upload int) (int, int)
 }
 
 // EngineExecutor runs the real TideEcho detection engine for each node.
@@ -116,6 +121,10 @@ func (e *EngineExecutor) engineConfig(ctx context.Context, params ExecParams) en
 	if e.opts.Durations != nil {
 		download, upload = e.opts.Durations(ctx, max(download, 0), max(upload, 0))
 	}
+	dlThreads, ulThreads := params.DownloadThreads, params.UploadThreads
+	if e.opts.Threads != nil {
+		dlThreads, ulThreads = e.opts.Threads(ctx, max(dlThreads, 0), max(ulThreads, 0))
+	}
 	if params.LatencySamples > 0 {
 		cfg.LatencySamples = params.LatencySamples
 	}
@@ -124,6 +133,12 @@ func (e *EngineExecutor) engineConfig(ctx context.Context, params ExecParams) en
 	}
 	if upload > 0 {
 		cfg.UploadSeconds = upload
+	}
+	if dlThreads > 0 {
+		cfg.DownloadThreads = min(dlThreads, engine.MaxSpeedThreads)
+	}
+	if ulThreads > 0 {
+		cfg.UploadThreads = min(ulThreads, engine.MaxSpeedThreads)
 	}
 	if params.Timeout > 0 {
 		cfg.Timeout = params.Timeout

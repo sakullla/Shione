@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/model"
@@ -62,20 +63,37 @@ func normalizeDownloadURL(rawURL string) string {
 // transferring tens of megabytes.
 var uploadChunkBytes int64 = defaultUploadChunkBytes
 
+func clampSpeedThreads(n, fallback int) int {
+	if n <= 0 {
+		n = fallback
+	}
+	if n <= 0 {
+		n = 1
+	}
+	if n > MaxSpeedThreads {
+		n = MaxSpeedThreads
+	}
+	return n
+}
+
 // keepAliveClient returns an HTTP client derived from path.HTTPClient with
-// HTTP keep-alive enabled so sustained bandwidth transfers reuse the dialed
-// node connection across sequential requests while preserving all node-path
-// dialing and proxy invariants.
-func keepAliveClient(path NodePath, timeout time.Duration) *http.Client {
+// HTTP keep-alive enabled and connection pool sized for the configured thread
+// count so sustained bandwidth transfers reuse dialed node connections across
+// sequential and concurrent requests while preserving all node-path invariants.
+func keepAliveClient(path NodePath, timeout time.Duration, threads int) *http.Client {
 	client := path.HTTPClient(timeout)
 	if tr, ok := client.Transport.(*http.Transport); ok && tr != nil {
 		cp := tr.Clone()
 		cp.DisableKeepAlives = false
-		if cp.MaxIdleConns == 0 {
-			cp.MaxIdleConns = 4
+		pool := max(4, threads*2)
+		if cp.MaxIdleConns < pool {
+			cp.MaxIdleConns = pool
 		}
-		if cp.MaxIdleConnsPerHost == 0 {
-			cp.MaxIdleConnsPerHost = 2
+		if cp.MaxIdleConnsPerHost < pool {
+			cp.MaxIdleConnsPerHost = pool
+		}
+		if cp.MaxConnsPerHost == 0 || cp.MaxConnsPerHost < pool {
+			cp.MaxConnsPerHost = pool
 		}
 		clientCopy := *client
 		clientCopy.Transport = cp
@@ -87,12 +105,14 @@ func keepAliveClient(path NodePath, timeout time.Duration) *http.Client {
 // speedSampleInterval is the per-window sampling interval of both directions.
 const speedSampleInterval = time.Second
 
-// speedMeter accumulates bytes on the injected clock and emits one sample
-// for every completed 1s window. Every sample is the Mbps of the bytes
+// speedMeter accumulates bytes across one or more concurrent transfer
+// goroutines on the injected clock and emits one aggregate sample for every
+// completed 1s window. Every sample is the aggregate Mbps of the bytes
 // transferred during that window only (not a running cumulative), so Peak is
 // the best second and StdDev describes second-to-second variation. Average is
 // total bytes / transfer duration, which is independent of window boundaries.
 type speedMeter struct {
+	mu        sync.Mutex
 	direction model.Direction
 	clock     Clock
 	onRead    func(model.Direction, int64)
@@ -100,10 +120,13 @@ type speedMeter struct {
 	deadline  time.Duration
 	start     time.Time
 
-	samples    []model.Sample
-	total      int64
-	windowSize int64 // bytes in the current window
-	next       time.Time
+	samples        []model.Sample
+	total          int64
+	reserved       int64
+	windowSize     int64 // bytes in the current window
+	next           time.Time
+	stopped        bool
+	durationCapped bool
 }
 
 func newSpeedMeter(clock Clock, direction model.Direction, maxBytes int64, seconds int) *speedMeter {
@@ -119,24 +142,162 @@ func newSpeedMeter(clock Clock, direction model.Direction, maxBytes int64, secon
 	return m
 }
 
-// add records n bytes. It flushes completed windows and returns false when
-// the total-byte or duration cap is reached (the caller must stop).
-func (m *speedMeter) add(n int) bool {
+func (m *speedMeter) resetStart() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	now := m.clock.Now()
-	m.total += int64(n)
-	if m.onRead != nil {
-		m.onRead(m.direction, int64(n))
+	m.start = now
+	m.next = now.Add(speedSampleInterval)
+}
+
+func (m *speedMeter) startTime() time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.start
+}
+
+func (m *speedMeter) totalBytes() int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.total
+}
+
+func (m *speedMeter) remainingReserved() int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped || m.reserved >= m.maxBytes {
+		return 0
 	}
-	m.windowSize += int64(n)
+	return m.maxBytes - m.reserved
+}
+
+func (m *speedMeter) isStopped() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stopped
+}
+
+func (m *speedMeter) wasDurationCapped() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.durationCapped
+}
+
+// reserve atomically claims up to want bytes from the shared per-node byte cap.
+func (m *speedMeter) reserve(want int64) int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped || want <= 0 {
+		return 0
+	}
+	rem := m.maxBytes - m.reserved
+	if rem <= 0 {
+		return 0
+	}
+	grant := min(want, rem)
+	m.reserved += grant
+	return grant
+}
+
+// release returns unused reserved bytes back to the shared cap.
+func (m *speedMeter) release(unused int64) {
+	if unused <= 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reserved -= unused
+	if m.reserved < m.total {
+		m.reserved = m.total
+	}
+}
+
+// commit settles a prior reserve(reserved) with actual bytes transferred.
+func (m *speedMeter) commit(reserved, actual int64) bool {
+	m.mu.Lock()
+	if reserved > actual {
+		m.reserved -= (reserved - actual)
+	} else if actual > reserved {
+		m.reserved += (actual - reserved)
+	}
+	if m.reserved < m.total {
+		m.reserved = m.total
+	}
+	var ok bool
+	if actual > 0 {
+		ok = m.addLocked(actual)
+	} else {
+		now := m.clock.Now()
+		if now.Sub(m.start) >= m.deadline {
+			m.durationCapped = true
+			m.stopped = true
+		}
+		ok = !m.stopped && m.total < m.maxBytes
+	}
+	onRead := m.onRead
+	dir := m.direction
+	m.mu.Unlock()
+	if onRead != nil && actual > 0 {
+		onRead(dir, actual)
+	}
+	return ok
+}
+
+// addReserved records n bytes that were already accounted for in m.reserved
+// (used by upload meteredReader).
+func (m *speedMeter) addReserved(n int) bool {
+	m.mu.Lock()
+	ok := m.addLocked(int64(n))
+	onRead := m.onRead
+	dir := m.direction
+	m.mu.Unlock()
+	if onRead != nil && n > 0 {
+		onRead(dir, int64(n))
+	}
+	return ok
+}
+
+// add records n bytes directly. It flushes completed windows and returns false
+// when the total-byte or duration cap is reached (the caller must stop).
+func (m *speedMeter) add(n int) bool {
+	m.mu.Lock()
+	ok := m.addLocked(int64(n))
+	onRead := m.onRead
+	dir := m.direction
+	m.mu.Unlock()
+	if onRead != nil && n > 0 {
+		onRead(dir, int64(n))
+	}
+	return ok
+}
+
+func (m *speedMeter) addLocked(n int64) bool {
+	now := m.clock.Now()
+	m.total += n
+	if m.reserved < m.total {
+		m.reserved = m.total
+	}
+	m.windowSize += n
 	for !now.Before(m.next) {
 		m.samples = append(m.samples, model.Sample{Offset: m.next.Sub(m.start), Value: windowMbps(m.windowSize, speedSampleInterval)})
 		m.windowSize = 0
 		m.next = m.next.Add(speedSampleInterval)
 		if m.next.Sub(m.start) > m.deadline {
+			m.durationCapped = true
+			m.stopped = true
 			return false
 		}
 	}
-	return m.total < m.maxBytes && now.Sub(m.start) < m.deadline
+	if m.total >= m.maxBytes {
+		m.stopped = true
+		return false
+	}
+	if now.Sub(m.start) >= m.deadline {
+		m.durationCapped = true
+		m.stopped = true
+		return false
+	}
+	return true
 }
 
 func windowMbps(bytes int64, window time.Duration) float64 {
@@ -148,6 +309,8 @@ func windowMbps(bytes int64, window time.Duration) float64 {
 
 // finish flushes the trailing partial window and computes statistics.
 func (m *speedMeter) finish(elapsed time.Duration) (float64, model.Stats) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	now := m.clock.Now()
 	if rem := now.Sub(m.start) - time.Duration(len(m.samples))*speedSampleInterval; rem > 0 && m.windowSize > 0 {
 		m.samples = append(m.samples, model.Sample{Offset: now.Sub(m.start), Value: windowMbps(m.windowSize, rem)})
@@ -160,6 +323,17 @@ func (m *speedMeter) finish(elapsed time.Duration) (float64, model.Stats) {
 	st := SampleStats(m.samples)
 	st.Total = float64(m.total)
 	return avg, st
+}
+
+func (m *speedMeter) samplesCopy() []model.Sample {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.samples) == 0 {
+		return nil
+	}
+	out := make([]model.Sample, len(m.samples))
+	copy(out, m.samples)
+	return out
 }
 
 // SampleStats computes min/max/peak/mean/stddev over window samples.
@@ -190,11 +364,23 @@ func SampleStats(samples []model.Sample) model.Stats {
 	return st
 }
 
-// downloadItem streams the download target through the node, looping keep-alive
-// HTTP GET requests until the configured DownloadSeconds duration expires or an
-// explicit byte/quota cap is reached. The measurement value is the average Mbps;
-// Stats carries peak, min/max per-second samples and total bytes; Samples are
-// the per-second observations.
+var (
+	errRedirectLimitReached = errors.New("download limit reached while following a redirect")
+	errTransferByteCapped   = errors.New("transfer byte cap reached")
+)
+
+type workerOutcome struct {
+	err            error
+	httpStatus     int
+	clean          bool
+	durationCapped bool
+}
+
+// downloadItem streams the download target through the node across N concurrent
+// goroutines sharing a single byte cap, duration cap and mutex-safe speedMeter.
+// The measurement value is the aggregate average Mbps; Stats carries peak,
+// min/max per-second samples and total bytes; Samples are the aggregate
+// per-second observations.
 func downloadItem(ctx context.Context, r *run, item model.TestItem) (measurement model.Measurement) {
 	target := r.engine.target(PurposeDownload)
 	if target == nil {
@@ -210,16 +396,17 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) (measurement
 	if maxBytes <= 0 {
 		return fail(r.base(item), model.OwnerInput, "download payload limit exhausted")
 	}
+	threads := clampSpeedThreads(r.engine.Config.DownloadThreads, DefaultDownloadThreads)
 	duration := time.Duration(r.engine.Config.DownloadSeconds) * speedSampleInterval
 	// Allow time for the node handshake and first response. Once headers
-	// arrive, one sampling window covers the body and all subsequent GETs.
+	// arrive on any thread, one sampling window covers all concurrent streams.
 	setupTimeout := max(r.engine.Config.SingleTimeout, duration)
 	reqCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	timer := time.AfterFunc(setupTimeout, func() { cancel(context.DeadlineExceeded) })
 	defer timer.Stop()
 	headers := parseHeaderMap(target.HTTPHeader)
-	client := keepAliveClient(r.path, setupTimeout+duration)
+	client := keepAliveClient(r.path, setupTimeout+duration, threads)
 	defer client.CloseIdleConnections()
 	meter := newSpeedMeter(r.engine.Config.Clock, model.DirectionDownload, maxBytes, r.engine.Config.DownloadSeconds)
 	meter.onRead = r.engine.Config.PayloadRead
@@ -229,33 +416,170 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) (measurement
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	dlTransport := &downloadTransport{transport: transport, meter: meter, onFirstResponse: func() {
-		if timer.Stop() {
-			meter.start = meter.clock.Now()
-			meter.next = meter.start.Add(speedSampleInterval)
-			timer.Reset(duration)
-		}
-	}}
+	dlTransport := &downloadTransport{
+		transport: transport,
+		meter:     meter,
+		onFirstResponse: func() {
+			if timer.Stop() {
+				meter.resetStart()
+				timer.Reset(duration)
+			}
+		},
+		onCapReached: func(durationCap bool) {
+			if durationCap {
+				cancel(context.DeadlineExceeded)
+			} else {
+				cancel(errTransferByteCapped)
+			}
+		},
+	}
 	meteredClient := *client
 	meteredClient.Transport = dlTransport
-	defer func() { measurement.PayloadBytes = meter.total }()
+	defer func() {
+		measurement.PayloadBytes = meter.totalBytes()
+		measurement.Threads = threads
+	}()
 
 	reqURL := normalizeDownloadURL(target.URL)
-	var durationCapped bool
+	outcomes := make([]workerOutcome, threads)
+	var wg sync.WaitGroup
+	for i := 0; i < threads; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			outcomes[idx] = runDownloadWorker(ctx, reqCtx, r, &meteredClient, dlTransport, meter, reqURL, headers, maxBytes, duration, threads)
+		}(i)
+	}
+	wg.Wait()
+
+	if ctx.Err() != nil {
+		return transferError(r.base(item), ctx.Err(), model.DirectionDownload)
+	}
+
+	var (
+		cleanWorkers   int
+		durationCapped = meter.wasDurationCapped()
+		firstErr       error
+		firstStatus    int
+	)
+	for _, out := range outcomes {
+		if out.clean {
+			cleanWorkers++
+		}
+		if out.durationCapped {
+			durationCapped = true
+		}
+		if out.httpStatus >= 400 && firstStatus == 0 {
+			firstStatus = out.httpStatus
+		}
+		if out.err != nil && firstErr == nil {
+			firstErr = out.err
+		}
+	}
+
+	total := meter.totalBytes()
+	if total >= maxBytes {
+		durationCapped = false
+	}
+
+	// Single-thread exact parity: any 4xx/5xx or non-capped error aborts as failed/restricted.
+	if threads == 1 {
+		if firstStatus >= 400 {
+			m := fail(r.base(item), model.OwnerTarget, fmt.Sprintf("download target answered HTTP %d", firstStatus))
+			if firstStatus == http.StatusTooManyRequests || firstStatus == http.StatusForbidden {
+				m.Status = model.StatusRestricted
+			}
+			return m
+		}
+		if firstErr != nil {
+			return transferError(r.base(item), firstErr, model.DirectionDownload)
+		}
+	}
+
+	if total == 0 {
+		if firstStatus >= 400 {
+			m := fail(r.base(item), model.OwnerTarget, fmt.Sprintf("download target answered HTTP %d", firstStatus))
+			if firstStatus == http.StatusTooManyRequests || firstStatus == http.StatusForbidden {
+				m.Status = model.StatusRestricted
+			}
+			return m
+		}
+		if !dlTransport.firstRespSeen.Load() && errors.Is(context.Cause(reqCtx), context.DeadlineExceeded) {
+			m := transferError(r.base(item), context.DeadlineExceeded, model.DirectionDownload)
+			m.Message = "download timed out waiting for response headers"
+			return m
+		}
+		if firstErr != nil {
+			return transferError(r.base(item), firstErr, model.DirectionDownload)
+		}
+		if reqCtx.Err() != nil {
+			return transferError(r.base(item), context.Cause(reqCtx), model.DirectionDownload)
+		}
+		return fail(r.base(item), model.OwnerTarget, "download target returned no bytes")
+	}
+
+	// Multi-thread convergence: if at least one thread succeeded cleanly or
+	// hit the byte/duration cap, retain aggregate valid samples and bytes.
+	if threads > 1 && cleanWorkers == 0 && !durationCapped && total < maxBytes {
+		if firstStatus >= 400 {
+			m := fail(r.base(item), model.OwnerTarget, fmt.Sprintf("download target answered HTTP %d", firstStatus))
+			if firstStatus == http.StatusTooManyRequests || firstStatus == http.StatusForbidden {
+				m.Status = model.StatusRestricted
+			}
+			return m
+		}
+		if firstErr != nil {
+			return transferError(r.base(item), firstErr, model.DirectionDownload)
+		}
+	}
+
+	elapsed := r.engine.Config.Clock.Now().Sub(meter.startTime())
+	avg, st := meter.finish(elapsed)
+	m := okValue(r.base(item), avg)
+	m.Samples = meter.samplesCopy()
+	m.Stats = &st
+	m.Message = speedNote(model.DirectionDownload, total, elapsed, threads)
+	if durationCapped {
+		m.Message += "; stopped at the duration cap"
+	}
+	return m
+}
+
+func runDownloadWorker(
+	ctx, reqCtx context.Context,
+	r *run,
+	meteredClient *http.Client,
+	dlTransport *downloadTransport,
+	meter *speedMeter,
+	reqURL string,
+	headers map[string]string,
+	maxBytes int64,
+	duration time.Duration,
+	threads int,
+) workerOutcome {
+	var out workerOutcome
 	for {
 		if ctx.Err() != nil {
-			return transferError(r.base(item), ctx.Err(), model.DirectionDownload)
+			out.err = ctx.Err()
+			return out
 		}
-		if meter.total >= maxBytes {
-			break
+		if meter.totalBytes() >= maxBytes || meter.remainingReserved() <= 0 {
+			if meter.totalBytes() >= maxBytes {
+				out.clean = true
+			}
+			return out
 		}
-		if dlTransport.stopped || reqCtx.Err() != nil || r.engine.Config.Clock.Now().Sub(meter.start) >= duration {
-			durationCapped = true
-			break
+		if dlTransport.stopped.Load() || reqCtx.Err() != nil || r.engine.Config.Clock.Now().Sub(meter.startTime()) >= duration {
+			if !errors.Is(context.Cause(reqCtx), errTransferByteCapped) && meter.totalBytes() < maxBytes {
+				out.durationCapped = true
+			}
+			out.clean = true
+			return out
 		}
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, reqURL, nil)
 		if err != nil {
-			return fail(r.base(item), model.OwnerInput, err.Error())
+			out.err = err
+			return out
 		}
 		req.Header.Set("User-Agent", defaultUserAgent)
 		for name, value := range headers {
@@ -263,110 +587,114 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) (measurement
 		}
 		req.Header.Set("Accept-Encoding", "identity")
 
-		before := meter.total
+		before := meter.totalBytes()
 		resp, err := meteredClient.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
-				return transferError(r.base(item), ctx.Err(), model.DirectionDownload)
+				out.err = ctx.Err()
+				return out
 			}
 			if errors.Is(err, errRedirectLimitReached) {
 				if before > 0 {
-					if meter.total < maxBytes {
-						durationCapped = true
+					if meter.totalBytes() < maxBytes {
+						out.durationCapped = true
 					}
-					break
+					out.clean = true
+					return out
 				}
-				return transferError(r.base(item), err, model.DirectionDownload)
+				out.err = err
+				return out
 			}
-			if meter.total > 0 && errors.Is(context.Cause(reqCtx), context.DeadlineExceeded) {
-				if meter.total < maxBytes {
-					durationCapped = true
+			if errors.Is(context.Cause(reqCtx), errTransferByteCapped) {
+				out.clean = true
+				return out
+			}
+			if meter.totalBytes() > 0 && errors.Is(context.Cause(reqCtx), context.DeadlineExceeded) {
+				if meter.totalBytes() < maxBytes {
+					out.durationCapped = true
 				}
-				break
+				out.clean = true
+				return out
 			}
-			if dlTransport.onFirstResponse != nil && errors.Is(context.Cause(reqCtx), context.DeadlineExceeded) {
-				m := transferError(r.base(item), context.DeadlineExceeded, model.DirectionDownload)
-				m.Message = "download timed out waiting for response headers"
-				return m
+			if !dlTransport.firstRespSeen.Load() && errors.Is(context.Cause(reqCtx), context.DeadlineExceeded) {
+				out.err = context.DeadlineExceeded
+				return out
 			}
-			return transferError(r.base(item), err, model.DirectionDownload)
+			out.err = err
+			return out
 		}
 		if resp.StatusCode >= 400 {
 			_ = resp.Body.Close()
-			m := fail(r.base(item), model.OwnerTarget, fmt.Sprintf("download target answered HTTP %d", resp.StatusCode))
-			if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden {
-				m.Status = model.StatusRestricted
-			}
-			return m
+			out.httpStatus = resp.StatusCode
+			return out
 		}
-		_, copyErr := io.Copy(io.Discard, resp.Body)
+		bodyBytes, copyErr := io.Copy(io.Discard, resp.Body)
 		_ = resp.Body.Close()
 		if copyErr != nil {
 			if ctx.Err() != nil {
-				return transferError(r.base(item), ctx.Err(), model.DirectionDownload)
+				out.err = ctx.Err()
+				return out
 			}
-			if meter.total > 0 && (dlTransport.stopped || errors.Is(context.Cause(reqCtx), context.DeadlineExceeded)) {
-				if meter.total < maxBytes {
-					durationCapped = true
+			if errors.Is(context.Cause(reqCtx), errTransferByteCapped) {
+				out.clean = true
+				return out
+			}
+			if meter.totalBytes() > 0 && (dlTransport.stopped.Load() || errors.Is(context.Cause(reqCtx), context.DeadlineExceeded)) {
+				if meter.totalBytes() < maxBytes {
+					out.durationCapped = true
 				}
-				break
+				out.clean = true
+				return out
 			}
 			if cause := context.Cause(reqCtx); cause != nil {
 				copyErr = cause
 			}
-			return transferError(r.base(item), copyErr, model.DirectionDownload)
+			out.err = copyErr
+			return out
 		}
-		if meter.total == before {
+		if bodyBytes == 0 {
 			// Guard against tight infinite loops when a target returns an empty body.
-			if meter.total == 0 {
-				return fail(r.base(item), model.OwnerTarget, "download target returned no bytes")
+			if meter.totalBytes() > 0 && (out.clean || threads > 1) {
+				return out
 			}
-			break
+			return out
 		}
-		if meter.total >= maxBytes {
-			break
+		out.clean = true
+		if meter.totalBytes() >= maxBytes || meter.remainingReserved() <= 0 {
+			return out
 		}
-		if dlTransport.stopped || reqCtx.Err() != nil || r.engine.Config.Clock.Now().Sub(meter.start) >= duration {
-			durationCapped = true
-			break
+		if dlTransport.stopped.Load() || reqCtx.Err() != nil || r.engine.Config.Clock.Now().Sub(meter.startTime()) >= duration {
+			if meter.totalBytes() < maxBytes {
+				out.durationCapped = true
+			}
+			return out
 		}
 	}
-	if meter.total == 0 {
-		if reqCtx.Err() != nil {
-			return transferError(r.base(item), context.Cause(reqCtx), model.DirectionDownload)
-		}
-		return fail(r.base(item), model.OwnerTarget, "download target returned no bytes")
-	}
-	elapsed := r.engine.Config.Clock.Now().Sub(meter.start)
-	avg, st := meter.finish(elapsed)
-	m := okValue(r.base(item), avg)
-	m.Samples = meter.samples
-	m.Stats = &st
-	m.Message = speedNote(model.DirectionDownload, meter.total, elapsed)
-	if durationCapped {
-		m.Message += "; stopped at the duration cap"
-	}
-	return m
 }
-
-var errRedirectLimitReached = errors.New("download limit reached while following a redirect")
 
 type downloadTransport struct {
 	transport       http.RoundTripper
 	meter           *speedMeter
-	stopped         bool
+	stopped         atomic.Bool
+	firstRespOnce   sync.Once
+	firstRespSeen   atomic.Bool
 	onFirstResponse func()
+	onCapReached    func(durationCap bool)
 }
 
 func (t *downloadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if t.stopped {
+	if t.stopped.Load() {
 		return nil, errRedirectLimitReached
 	}
 	resp, err := t.transport.RoundTrip(req)
 	if err == nil && resp.Body != nil {
 		if t.onFirstResponse != nil {
-			t.onFirstResponse()
-			t.onFirstResponse = nil
+			t.firstRespOnce.Do(func() {
+				t.firstRespSeen.Store(true)
+				t.onFirstResponse()
+			})
+		} else {
+			t.firstRespSeen.Store(true)
 		}
 		resp.Body = &downloadBody{ReadCloser: resp.Body, chain: t}
 	}
@@ -380,26 +708,33 @@ type downloadBody struct {
 
 func (b *downloadBody) Read(p []byte) (int, error) {
 	t := b.chain
-	if t.stopped {
+	if t.stopped.Load() {
 		return 0, io.EOF
 	}
-	rem := t.meter.maxBytes - t.meter.total
-	if rem <= 0 {
-		t.stopped = true
+	grant := t.meter.reserve(int64(len(p)))
+	if grant <= 0 {
+		if t.meter.totalBytes() >= t.meter.maxBytes || t.meter.isStopped() {
+			t.stopped.Store(true)
+			if t.onCapReached != nil {
+				t.onCapReached(t.meter.wasDurationCapped())
+			}
+		}
 		return 0, io.EOF
 	}
-	p = p[:min(int64(len(p)), rem)]
-	n, err := b.ReadCloser.Read(p)
-	if n > 0 && !t.meter.add(n) {
-		t.stopped = true
+	n, err := b.ReadCloser.Read(p[:grant])
+	if !t.meter.commit(grant, int64(n)) {
+		t.stopped.Store(true)
+		if t.onCapReached != nil {
+			t.onCapReached(t.meter.wasDurationCapped())
+		}
 	}
 	return n, err
 }
 
-// uploadItem sends deterministic bytes to the upload target through the node,
-// looping keep-alive chunked HTTP POST requests (up to uploadChunkBytes per
-// request) until the configured UploadSeconds duration expires or an explicit
-// byte/quota cap is reached.
+// uploadItem sends deterministic bytes to the upload target through the node
+// across N concurrent goroutines looping keep-alive chunked HTTP POST requests
+// (up to uploadChunkBytes per request) until the configured UploadSeconds
+// duration expires or the shared per-node byte/quota cap is reached.
 func uploadItem(ctx context.Context, r *run, item model.TestItem) (measurement model.Measurement) {
 	target := r.engine.target(PurposeUpload)
 	if target == nil {
@@ -415,40 +750,156 @@ func uploadItem(ctx context.Context, r *run, item model.TestItem) (measurement m
 	if maxBytes <= 0 {
 		return fail(r.base(item), model.OwnerInput, "upload payload limit exhausted")
 	}
+	threads := clampSpeedThreads(r.engine.Config.UploadThreads, DefaultUploadThreads)
 	duration := time.Duration(r.engine.Config.UploadSeconds) * speedSampleInterval
 	meter := newSpeedMeter(r.engine.Config.Clock, model.DirectionUpload, maxBytes, r.engine.Config.UploadSeconds)
 	meter.onRead = r.engine.Config.PayloadRead
-	defer func() { measurement.PayloadBytes = meter.total }()
+	defer func() {
+		measurement.PayloadBytes = meter.totalBytes()
+		measurement.Threads = threads
+	}()
 	// The duration cap must interrupt a slow peer too, so it is enforced by
 	// the request context and not only by the meter's byte counter.
 	reqCtx, cancel := context.WithTimeout(ctx, duration)
 	defer cancel()
 	headers := parseHeaderMap(target.HTTPHeader)
-	client := keepAliveClient(r.path, transferTimeout(r.engine.Config.UploadSeconds))
+	client := keepAliveClient(r.path, transferTimeout(r.engine.Config.UploadSeconds), threads)
 	defer client.CloseIdleConnections()
 
+	outcomes := make([]workerOutcome, threads)
+	var wg sync.WaitGroup
+	for i := 0; i < threads; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			outcomes[idx] = runUploadWorker(ctx, reqCtx, r, client, meter, target.URL, headers, duration)
+		}(i)
+	}
+	wg.Wait()
+
 	var (
-		durationCapped bool
-		lastErr        error
-		lastStatus     int
+		cleanWorkers   int
+		durationCapped = meter.wasDurationCapped()
+		firstErr       error
+		firstStatus    int
 	)
+	for _, out := range outcomes {
+		if out.clean {
+			cleanWorkers++
+		}
+		if out.durationCapped {
+			durationCapped = true
+		}
+		if out.httpStatus >= 400 && firstStatus == 0 {
+			firstStatus = out.httpStatus
+		}
+		if out.err != nil && firstErr == nil {
+			firstErr = out.err
+		}
+	}
+
+	total := meter.totalBytes()
+	if total >= maxBytes {
+		durationCapped = false
+	}
+
+	if threads == 1 && firstStatus >= 400 {
+		elapsed := r.engine.Config.Clock.Now().Sub(meter.startTime())
+		_, st := meter.finish(elapsed)
+		m := r.base(item)
+		m.Status = model.StatusRestricted
+		m.FailureOwner = model.OwnerTarget
+		m.HasValue = false
+		m.Value = 0
+		m.Samples = meter.samplesCopy()
+		m.Stats = &st
+		m.PayloadBytes = total
+		m.Message = speedNote(model.DirectionUpload, total, elapsed, threads) + fmt.Sprintf("; upload target answered HTTP %d", firstStatus)
+		return m
+	}
+
+	if total == 0 {
+		if firstStatus >= 400 {
+			elapsed := r.engine.Config.Clock.Now().Sub(meter.startTime())
+			_, st := meter.finish(elapsed)
+			m := r.base(item)
+			m.Status = model.StatusRestricted
+			m.FailureOwner = model.OwnerTarget
+			m.HasValue = false
+			m.Value = 0
+			m.Samples = meter.samplesCopy()
+			m.Stats = &st
+			m.PayloadBytes = 0
+			m.Message = speedNote(model.DirectionUpload, 0, elapsed, threads) + fmt.Sprintf("; upload target answered HTTP %d", firstStatus)
+			return m
+		}
+		if firstErr != nil {
+			return transferError(r.base(item), firstErr, model.DirectionUpload)
+		}
+		if reqCtx.Err() != nil {
+			return transferError(r.base(item), reqCtx.Err(), model.DirectionUpload)
+		}
+		return fail(r.base(item), model.OwnerTarget, "upload transferred no bytes")
+	}
+
+	elapsed := r.engine.Config.Clock.Now().Sub(meter.startTime())
+	avg, st := meter.finish(elapsed)
+	m := okValue(r.base(item), avg)
+	m.Samples = meter.samplesCopy()
+	m.Stats = &st
+	m.PayloadBytes = total
+	m.Message = speedNote(model.DirectionUpload, total, elapsed, threads)
+
+	switch {
+	case ctx.Err() != nil:
+		// The task context (cancel or task deadline) ended the upload, not the
+		// per-transfer duration cap.
+		m = transferError(m, ctx.Err(), model.DirectionUpload)
+	case threads > 1 && cleanWorkers == 0 && firstStatus >= 400:
+		m.Status = model.StatusRestricted
+		m.FailureOwner = model.OwnerTarget
+		m.HasValue = false
+		m.Value = 0
+		m.Message = speedNote(model.DirectionUpload, total, elapsed, threads) + fmt.Sprintf("; upload target answered HTTP %d", firstStatus)
+	case durationCapped:
+		m.Message += "; stopped at the duration cap"
+	case threads == 1 && firstErr != nil:
+		m = transferError(m, firstErr, model.DirectionUpload)
+	case threads > 1 && cleanWorkers == 0 && total < maxBytes && firstErr != nil:
+		m = transferError(m, firstErr, model.DirectionUpload)
+	}
+	return m
+}
+
+func runUploadWorker(
+	ctx, reqCtx context.Context,
+	r *run,
+	client *http.Client,
+	meter *speedMeter,
+	targetURL string,
+	headers map[string]string,
+	duration time.Duration,
+) workerOutcome {
+	var out workerOutcome
 	for {
 		if ctx.Err() != nil {
-			lastErr = ctx.Err()
-			break
+			out.err = ctx.Err()
+			return out
 		}
-		remaining := maxBytes - meter.total
-		if remaining <= 0 {
-			break
+		if reqCtx.Err() != nil || meter.wasDurationCapped() || r.engine.Config.Clock.Now().Sub(meter.startTime()) >= duration {
+			out.durationCapped = true
+			out.clean = true
+			return out
 		}
-		if reqCtx.Err() != nil || r.engine.Config.Clock.Now().Sub(meter.start) >= duration {
-			durationCapped = true
-			break
+		chunk := meter.reserve(uploadChunkBytes)
+		if chunk <= 0 {
+			return out
 		}
-		chunk := min(remaining, uploadChunkBytes)
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, target.URL, nil)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, targetURL, nil)
 		if err != nil {
-			return fail(r.base(item), model.OwnerInput, err.Error())
+			meter.release(chunk)
+			out.err = err
+			return out
 		}
 		body := &meteredReader{meter: meter, reader: &bodyGenerator{remaining: chunk, seed: uploadPattern}}
 		req.Body = body
@@ -459,99 +910,64 @@ func uploadItem(ctx context.Context, r *run, item model.TestItem) (measurement m
 			req.Header.Set(name, value)
 		}
 
-		before := meter.total
+		var statusCode int
 		resp, err := client.Do(req)
 		if err == nil {
-			lastStatus = resp.StatusCode
+			statusCode = resp.StatusCode
 			// Drain small response bodies so http.Transport can reuse the
 			// keep-alive connection for subsequent upload chunks.
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
 		}
 		// RoundTripper may close/read the request body after Do returns.
-		// Seal the reader before inspecting meter.total or starting the next chunk.
+		// Seal the reader and release any unconsumed reservation before
+		// inspecting meter state or starting the next chunk.
 		_ = body.Close()
 
-		if lastStatus >= 400 {
-			break
+		if statusCode >= 400 {
+			out.httpStatus = statusCode
+			return out
 		}
 		if ctx.Err() != nil {
-			lastErr = ctx.Err()
-			break
+			out.err = ctx.Err()
+			return out
 		}
-		if body.capped {
-			durationCapped = true
-			break
+		if body.isCapped() {
+			out.durationCapped = true
+			out.clean = true
+			return out
 		}
 		if err != nil {
 			if errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
-				durationCapped = true
-				break
+				out.durationCapped = true
+				out.clean = true
+				return out
 			}
-			lastErr = err
-			break
+			out.err = err
+			return out
 		}
-		if meter.total == before {
+		if body.sentBytes() == 0 {
 			// Guard against tight infinite loops when a target answers 2xx
 			// without consuming any request body bytes.
-			if meter.total == 0 {
-				return fail(r.base(item), model.OwnerTarget, "upload transferred no bytes")
-			}
-			break
+			return out
 		}
-		if meter.total >= maxBytes {
-			break
+		out.clean = true
+		if meter.remainingReserved() <= 0 {
+			return out
 		}
-		if reqCtx.Err() != nil || r.engine.Config.Clock.Now().Sub(meter.start) >= duration {
-			durationCapped = true
-			break
+		if reqCtx.Err() != nil || meter.wasDurationCapped() || r.engine.Config.Clock.Now().Sub(meter.startTime()) >= duration {
+			out.durationCapped = true
+			return out
 		}
 	}
-	if lastStatus >= 400 {
-		elapsed := r.engine.Config.Clock.Now().Sub(meter.start)
-		_, st := meter.finish(elapsed)
-		m := r.base(item)
-		m.Status = model.StatusRestricted
-		m.FailureOwner = model.OwnerTarget
-		m.HasValue = false
-		m.Value = 0
-		m.Samples = meter.samples
-		m.Stats = &st
-		m.PayloadBytes = meter.total
-		m.Message = speedNote(model.DirectionUpload, meter.total, elapsed) + fmt.Sprintf("; upload target answered HTTP %d", lastStatus)
-		return m
-	}
-	if meter.total == 0 {
-		if lastErr != nil {
-			return transferError(r.base(item), lastErr, model.DirectionUpload)
-		}
-		if reqCtx.Err() != nil {
-			return transferError(r.base(item), reqCtx.Err(), model.DirectionUpload)
-		}
-		return fail(r.base(item), model.OwnerTarget, "upload transferred no bytes")
-	}
-	elapsed := r.engine.Config.Clock.Now().Sub(meter.start)
-	avg, st := meter.finish(elapsed)
-	m := okValue(r.base(item), avg)
-	m.Samples = meter.samples
-	m.Stats = &st
-	m.PayloadBytes = meter.total
-	m.Message = speedNote(model.DirectionUpload, meter.total, elapsed)
-	switch {
-	case lastErr != nil && ctx.Err() != nil:
-		// The task context (cancel or task deadline) ended the upload, not the
-		// per-transfer duration cap.
-		m = transferError(m, ctx.Err(), model.DirectionUpload)
-	case durationCapped:
-		m.Message += "; stopped at the duration cap"
-	case lastErr != nil:
-		m = transferError(m, lastErr, model.DirectionUpload)
-	}
-	return m
 }
 
-func speedNote(direction model.Direction, bytes int64, elapsed time.Duration) string {
-	return fmt.Sprintf("direction=%s unit=Mbps total_bytes=%d elapsed=%s", direction, bytes, elapsed.Round(time.Millisecond))
+func speedNote(direction model.Direction, bytes int64, elapsed time.Duration, threads int) string {
+	note := fmt.Sprintf("direction=%s unit=Mbps total_bytes=%d elapsed=%s", direction, bytes, elapsed.Round(time.Millisecond))
+	if threads > 1 {
+		note += fmt.Sprintf(" threads=%d", threads)
+	}
+	return note
 }
 
 // meteredReader counts sent bytes and ends the stream at the meter cap. The
@@ -562,15 +978,37 @@ type meteredReader struct {
 	meter  *speedMeter
 	reader *bodyGenerator
 	capped bool
+	sent   int64
 	mu     sync.Mutex
 	closed bool
 }
 
 func (m *meteredReader) Close() error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil
+	}
 	m.closed = true
+	unused := m.reader.remaining
+	m.reader.remaining = 0
+	m.mu.Unlock()
+	if unused > 0 {
+		m.meter.release(unused)
+	}
 	return nil
+}
+
+func (m *meteredReader) isCapped() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.capped
+}
+
+func (m *meteredReader) sentBytes() int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sent
 }
 
 func (m *meteredReader) Read(p []byte) (int, error) {
@@ -583,10 +1021,13 @@ func (m *meteredReader) Read(p []byte) (int, error) {
 		return 0, errTransferCapped
 	}
 	n, err := m.reader.Read(p)
-	if n > 0 && !m.meter.add(n) && m.reader.remaining > 0 {
-		// The meter stopped before the body was exhausted: the duration cap
-		// fired. Return this read's bytes, then abort the next read.
-		m.capped = true
+	if n > 0 {
+		m.sent += int64(n)
+		if !m.meter.addReserved(n) && m.reader.remaining > 0 {
+			// The meter stopped before the body was exhausted: the duration cap
+			// fired. Return this read's bytes, then abort the next read.
+			m.capped = true
+		}
 	}
 	return n, err
 }

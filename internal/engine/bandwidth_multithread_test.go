@@ -1,0 +1,289 @@
+package engine
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/model"
+)
+
+func TestEngineConfigThreadDefaultsAndHardCap(t *testing.T) {
+	engDefault := New(Config{}, nil)
+	if engDefault.Config.DownloadThreads != DefaultDownloadThreads || engDefault.Config.UploadThreads != DefaultUploadThreads {
+		t.Fatalf("default threads = %d/%d, want %d/%d",
+			engDefault.Config.DownloadThreads, engDefault.Config.UploadThreads,
+			DefaultDownloadThreads, DefaultUploadThreads)
+	}
+	engClamped := New(Config{DownloadThreads: 99, UploadThreads: 128}, nil)
+	if engClamped.Config.DownloadThreads != MaxSpeedThreads || engClamped.Config.UploadThreads != MaxSpeedThreads {
+		t.Fatalf("clamped threads = %d/%d, want %d/%d",
+			engClamped.Config.DownloadThreads, engClamped.Config.UploadThreads,
+			MaxSpeedThreads, MaxSpeedThreads)
+	}
+	engNeg := New(Config{DownloadThreads: -3, UploadThreads: -1}, nil)
+	if engNeg.Config.DownloadThreads != 1 || engNeg.Config.UploadThreads != 1 {
+		t.Fatalf("negative threads = %d/%d, want 1/1",
+			engNeg.Config.DownloadThreads, engNeg.Config.UploadThreads)
+	}
+}
+
+func TestDownloadMultiThreadConcurrencyAndSharedByteCap(t *testing.T) {
+	var active atomic.Int32
+	var maxActive atomic.Int32
+	chunk := make([]byte, 32<<10)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := active.Add(1)
+		for {
+			prev := maxActive.Load()
+			if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer active.Add(-1)
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		for i := 0; i < 4; i++ {
+			select {
+			case <-r.Context().Done():
+				return
+			default:
+			}
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}))
+	defer srv.Close()
+
+	const capBytes int64 = 384 << 10
+	var metered atomic.Int64
+	eng := New(Config{
+		Targets:         []Target{{Purpose: PurposeDownload, URL: srv.URL, SizeBytes: capBytes}},
+		DownloadSeconds: 5,
+		DownloadThreads: 4,
+		PayloadRead: func(dir model.Direction, n int64) {
+			if dir == model.DirectionDownload {
+				metered.Add(n)
+			}
+		},
+	}, nil)
+
+	m := runOne(t, eng, &fakePath{}, ItemDownload)
+	if m.Status != model.StatusSuccess || !m.HasValue || m.Value <= 0 {
+		t.Fatalf("multi-thread download = %+v", m)
+	}
+	if m.Threads != 4 {
+		t.Fatalf("Threads = %d, want 4", m.Threads)
+	}
+	if m.PayloadBytes != capBytes {
+		t.Fatalf("PayloadBytes = %d, want exact cap %d", m.PayloadBytes, capBytes)
+	}
+	if metered.Load() != capBytes {
+		t.Fatalf("PayloadRead sum = %d, want exact cap %d", metered.Load(), capBytes)
+	}
+	if m.Stats == nil || int64(m.Stats.Total) != capBytes {
+		t.Fatalf("Stats.Total = %+v, want %d", m.Stats, capBytes)
+	}
+	if got := maxActive.Load(); got < 2 {
+		t.Fatalf("expected concurrent download streams (>=2 active), got max %d", got)
+	}
+	if !strings.Contains(m.Message, "threads=4") {
+		t.Fatalf("expected threads=4 note in message: %q", m.Message)
+	}
+}
+
+func TestDownloadMultiThreadPartialFailureConverges(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		if n == 1 {
+			// Drop the first connection immediately to simulate transient jitter on one thread.
+			if hj, ok := w.(http.Hijacker); ok {
+				conn, _, err := hj.Hijack()
+				if err == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(make([]byte, 32<<10))
+		time.Sleep(20 * time.Millisecond)
+	}))
+	defer srv.Close()
+
+	const capBytes int64 = 128 << 10
+	eng := New(Config{
+		Targets:         []Target{{Purpose: PurposeDownload, URL: srv.URL, SizeBytes: capBytes}},
+		DownloadSeconds: 3,
+		DownloadThreads: 4,
+	}, nil)
+	m := runOne(t, eng, &fakePath{}, ItemDownload)
+	if m.Status != model.StatusSuccess || !m.HasValue || m.PayloadBytes != capBytes || m.Threads != 4 {
+		t.Fatalf("partial-failure multi-thread download = %+v", m)
+	}
+}
+
+func TestDownloadMultiThreadAllRestrictedAndNodeFailure(t *testing.T) {
+	srv429 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv429.Close()
+
+	eng := New(Config{
+		Targets:         []Target{{Purpose: PurposeDownload, URL: srv429.URL}},
+		DownloadSeconds: 2,
+		DownloadThreads: 4,
+	}, nil)
+	m := runOne(t, eng, &fakePath{}, ItemDownload)
+	if m.Status != model.StatusRestricted || m.FailureOwner != model.OwnerTarget || m.PayloadBytes != 0 {
+		t.Fatalf("all-429 multi-thread download = %+v", m)
+	}
+
+	dead := &fakePath{tcpErr: nodeUnavailable(errors.New("node dial refused"))}
+	mDead := runOne(t, eng, dead, ItemDownload)
+	if mDead.Status != model.StatusFailed || mDead.FailureOwner != model.OwnerNode || mDead.PayloadBytes != 0 {
+		t.Fatalf("dead-node multi-thread download = %+v", mDead)
+	}
+}
+
+func TestUploadMultiThreadConcurrencyAndSharedByteCap(t *testing.T) {
+	oldChunk := uploadChunkBytes
+	uploadChunkBytes = 32 << 10
+	t.Cleanup(func() { uploadChunkBytes = oldChunk })
+
+	var active atomic.Int32
+	var maxActive atomic.Int32
+	var received atomic.Int64
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := active.Add(1)
+		for {
+			prev := maxActive.Load()
+			if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer active.Add(-1)
+		n, _ := io.Copy(io.Discard, r.Body)
+		received.Add(n)
+		time.Sleep(30 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	const capBytes int64 = 256 << 10
+	var metered atomic.Int64
+	eng := New(Config{
+		Targets:       []Target{{Purpose: PurposeUpload, URL: srv.URL}},
+		UploadSeconds: 5,
+		UploadThreads: 4,
+		PayloadLimit:  &model.PayloadBytes{UploadBytes: capBytes},
+		PayloadRead: func(dir model.Direction, n int64) {
+			if dir == model.DirectionUpload {
+				metered.Add(n)
+			}
+		},
+	}, nil)
+
+	m := runOne(t, eng, &fakePath{}, ItemUpload)
+	if m.Status != model.StatusSuccess || !m.HasValue || m.Value <= 0 {
+		t.Fatalf("multi-thread upload = %+v", m)
+	}
+	if m.Threads != 4 {
+		t.Fatalf("Threads = %d, want 4", m.Threads)
+	}
+	if m.PayloadBytes != capBytes || received.Load() != capBytes || metered.Load() != capBytes {
+		t.Fatalf("upload bytes mismatch: payload=%d received=%d metered=%d want=%d",
+			m.PayloadBytes, received.Load(), metered.Load(), capBytes)
+	}
+	if got := maxActive.Load(); got < 2 {
+		t.Fatalf("expected concurrent upload streams (>=2 active), got max %d", got)
+	}
+	if !strings.Contains(m.Message, "threads=4") {
+		t.Fatalf("expected threads=4 note in message: %q", m.Message)
+	}
+}
+
+func TestUploadMultiThreadPartialFailureConverges(t *testing.T) {
+	oldChunk := uploadChunkBytes
+	uploadChunkBytes = 32 << 10
+	t.Cleanup(func() { uploadChunkBytes = oldChunk })
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		if n == 1 {
+			if hj, ok := w.(http.Hijacker); ok {
+				conn, _, err := hj.Hijack()
+				if err == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		time.Sleep(15 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	const capBytes int64 = 160 << 10
+	eng := New(Config{
+		Targets:       []Target{{Purpose: PurposeUpload, URL: srv.URL, SizeBytes: capBytes}},
+		UploadSeconds: 4,
+		UploadThreads: 4,
+	}, nil)
+	m := runOne(t, eng, &fakePath{}, ItemUpload)
+	if m.Status != model.StatusSuccess || !m.HasValue || m.PayloadBytes == 0 || m.PayloadBytes > capBytes || m.Threads != 4 {
+		t.Fatalf("partial-failure multi-thread upload = %+v", m)
+	}
+}
+
+func TestSpeedMeterConcurrentMutexSafety(t *testing.T) {
+	clock := newFakeClock()
+	const capBytes int64 = 1 << 20
+	meter := newSpeedMeter(clock, model.DirectionDownload, capBytes, 5)
+	var reported atomic.Int64
+	meter.onRead = func(_ model.Direction, n int64) { reported.Add(n) }
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				grant := meter.reserve(16 << 10)
+				if grant == 0 {
+					return
+				}
+				actual := grant
+				if grant > 8<<10 {
+					actual = grant - 1024
+				}
+				if !meter.commit(grant, actual) {
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if got := meter.totalBytes(); got != capBytes {
+		t.Fatalf("concurrent totalBytes = %d, want %d", got, capBytes)
+	}
+	if got := reported.Load(); got != capBytes {
+		t.Fatalf("concurrent onRead sum = %d, want %d", got, capBytes)
+	}
+}

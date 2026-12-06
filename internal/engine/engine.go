@@ -35,13 +35,21 @@ type Target struct {
 	HTTPHeader string
 }
 
-// ValidURL reports whether the target has a parseable http(s) URL.
+// ValidURL reports whether the target has a parseable http(s) URL, or a
+// stun://host[:port] URL for PurposeUDPEcho targets.
 func (t Target) ValidURL() bool {
 	if t.URL == "" {
 		return false
 	}
 	u, err := url.Parse(t.URL)
-	return err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https")
+	if err != nil || u.Host == "" {
+		return false
+	}
+	if t.Purpose == PurposeUDPEcho && strings.EqualFold(u.Scheme, "stun") {
+		_, err := parseSTUNURL(t.URL)
+		return err == nil
+	}
+	return u.Scheme == "http" || u.Scheme == "https"
 }
 
 // Config configures an Engine for one backend. Node and Targets come from
@@ -78,6 +86,8 @@ type Config struct {
 	Timeout         time.Duration
 	DownloadSeconds int
 	UploadSeconds   int
+	DownloadThreads int
+	UploadThreads   int
 
 	// ScriptTimeout limits one script run; default DefaultScriptTimeout.
 	ScriptTimeout   time.Duration
@@ -93,6 +103,9 @@ const (
 	DefaultTimeout         = 90 * time.Second
 	DefaultDownloadSeconds = 15
 	DefaultUploadSeconds   = 15
+	DefaultDownloadThreads = 1
+	DefaultUploadThreads   = 1
+	MaxSpeedThreads        = 32
 	DefaultScriptTimeout   = 5 * time.Second
 	DefaultScriptMaxOutput = 2000
 )
@@ -162,6 +175,16 @@ func New(cfg Config, scripts []model.Script) *Engine {
 	}
 	if cfg.UploadSeconds <= 0 {
 		cfg.UploadSeconds = DefaultUploadSeconds
+	}
+	if cfg.DownloadThreads <= 0 {
+		cfg.DownloadThreads = DefaultDownloadThreads
+	} else if cfg.DownloadThreads > MaxSpeedThreads {
+		cfg.DownloadThreads = MaxSpeedThreads
+	}
+	if cfg.UploadThreads <= 0 {
+		cfg.UploadThreads = DefaultUploadThreads
+	} else if cfg.UploadThreads > MaxSpeedThreads {
+		cfg.UploadThreads = MaxSpeedThreads
 	}
 	if cfg.ScriptTimeout <= 0 {
 		cfg.ScriptTimeout = DefaultScriptTimeout

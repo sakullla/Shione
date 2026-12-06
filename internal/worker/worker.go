@@ -26,6 +26,8 @@ type Params struct {
 	LatencySamples       int    `json:"latency_samples,omitempty"`
 	DownloadSeconds      int    `json:"download_seconds,omitempty"`
 	UploadSeconds        int    `json:"upload_seconds,omitempty"`
+	DownloadThreads      int    `json:"download_threads,omitempty"`
+	UploadThreads        int    `json:"upload_threads,omitempty"`
 	TimeoutSeconds       int    `json:"timeout_seconds,omitempty"`
 	SingleTimeoutSeconds int    `json:"single_timeout_seconds,omitempty"`
 	ScriptTimeoutSeconds int    `json:"script_timeout_seconds,omitempty"`
@@ -43,6 +45,16 @@ func (p Params) Normalized() Params {
 	}
 	if p.UploadSeconds <= 0 {
 		p.UploadSeconds = engine.DefaultUploadSeconds
+	}
+	if p.DownloadThreads <= 0 {
+		p.DownloadThreads = engine.DefaultDownloadThreads
+	} else if p.DownloadThreads > engine.MaxSpeedThreads {
+		p.DownloadThreads = engine.MaxSpeedThreads
+	}
+	if p.UploadThreads <= 0 {
+		p.UploadThreads = engine.DefaultUploadThreads
+	} else if p.UploadThreads > engine.MaxSpeedThreads {
+		p.UploadThreads = engine.MaxSpeedThreads
 	}
 	if p.TimeoutSeconds <= 0 {
 		p.TimeoutSeconds = int(engine.DefaultTimeout / time.Second)
@@ -62,6 +74,12 @@ func (p Params) Normalized() Params {
 
 // Validate checks explicit parameter bounds (zero values mean "use default").
 func (p Params) Validate() error {
+	if p.DownloadThreads < 0 || p.DownloadThreads > engine.MaxSpeedThreads {
+		return fmt.Errorf("download_threads: must be between 0 and %d", engine.MaxSpeedThreads)
+	}
+	if p.UploadThreads < 0 || p.UploadThreads > engine.MaxSpeedThreads {
+		return fmt.Errorf("upload_threads: must be between 0 and %d", engine.MaxSpeedThreads)
+	}
 	if p.TimeoutSeconds != 0 && (p.TimeoutSeconds < 5 || p.TimeoutSeconds > 300) {
 		return fmt.Errorf("timeout_seconds: must be between 5 and 300")
 	}
@@ -88,6 +106,8 @@ func (p Params) EngineConfig(cfg engine.Config) engine.Config {
 	cfg.LatencySamples = p.LatencySamples
 	cfg.DownloadSeconds = p.DownloadSeconds
 	cfg.UploadSeconds = p.UploadSeconds
+	cfg.DownloadThreads = p.DownloadThreads
+	cfg.UploadThreads = p.UploadThreads
 	cfg.Timeout = time.Duration(p.TimeoutSeconds) * time.Second
 	cfg.SingleTimeout = time.Duration(p.SingleTimeoutSeconds) * time.Second
 	cfg.ScriptTimeout = time.Duration(p.ScriptTimeoutSeconds) * time.Second
@@ -185,6 +205,10 @@ type Capabilities struct {
 	// Older agents and workers omit it and resolve node servers with their
 	// own system DNS.
 	SubscriptionDNS bool `json:"subscription_dns,omitempty"`
+	// MultiThreadSpeed reports that the backend honors Params.DownloadThreads
+	// and Params.UploadThreads. Older agents and workers omit it and execute
+	// single-threaded bandwidth tests.
+	MultiThreadSpeed bool `json:"multi_thread_speed,omitempty"`
 }
 
 // JournalExecutor binds all attempt operations to the specified durable journal.

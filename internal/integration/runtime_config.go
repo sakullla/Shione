@@ -455,6 +455,7 @@ func (a *App) ApplyCompat(ctx context.Context, cfg control.CompatSettings) error
 		Targets:   targets,
 		BaseURL:   a.cfg.Compat.BaseURL,
 		Durations: a.compatDurations(backendID),
+		Threads:   a.compatThreads(backendID),
 	})
 	compatServer, err := compat.NewServer(compat.Config{
 		Token:         cfg.Token,

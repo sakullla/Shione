@@ -71,6 +71,72 @@ const (
 	UnlockUnknown     = "unknown"
 )
 
+// STUN UDP NAT classification constants shared across engine, API, Web and PNG
+// report renderers.
+const (
+	NATFullCone           = "full_cone"
+	NATRestrictedCone     = "restricted_cone"
+	NATPortRestrictedCone = "port_restricted_cone"
+	NATSymmetric          = "symmetric"
+	NATUDPBlocked         = "udp_blocked"
+	NATUnsupported        = "unsupported"
+	NATUnknown            = "unknown"
+)
+
+// Unlock relation constants comparing a node's exit IP country against a
+// service's observed unlock region.
+const (
+	UnlockRelationNative      = "native"
+	UnlockRelationCrossRegion = "cross_region"
+)
+
+// IPQuality holds structured multi-dimensional IP quality attributes parsed
+// from JSON IP quality endpoints. Missing attributes stay nil or empty rather
+// than being guessed.
+type IPQuality struct {
+	Score     *float64 `json:"score,omitempty"`
+	RiskLevel string   `json:"risk_level,omitempty"`
+	IPType    string   `json:"ip_type,omitempty"`
+	Native    *bool    `json:"native,omitempty"`
+	Proxy     *bool    `json:"proxy,omitempty"`
+	VPN       *bool    `json:"vpn,omitempty"`
+	Tor       *bool    `json:"tor,omitempty"`
+	Tags      []string `json:"tags,omitempty"`
+}
+
+// Clone returns a deep copy of q, or nil when q is nil.
+func (q *IPQuality) Clone() *IPQuality {
+	if q == nil {
+		return nil
+	}
+	cp := *q
+	if q.Score != nil {
+		v := *q.Score
+		cp.Score = &v
+	}
+	if q.Native != nil {
+		v := *q.Native
+		cp.Native = &v
+	}
+	if q.Proxy != nil {
+		v := *q.Proxy
+		cp.Proxy = &v
+	}
+	if q.VPN != nil {
+		v := *q.VPN
+		cp.VPN = &v
+	}
+	if q.Tor != nil {
+		v := *q.Tor
+		cp.Tor = &v
+	}
+	if len(q.Tags) > 0 {
+		cp.Tags = make([]string, len(q.Tags))
+		copy(cp.Tags, q.Tags)
+	}
+	return &cp
+}
+
 // MetricKind groups metrics by their test category.
 type MetricKind string
 
@@ -117,8 +183,22 @@ type Measurement struct {
 	PartialLabel  string            `json:"partial_label,omitempty"`
 	// PayloadBytes counts only the upload request or download response body.
 	// It remains available when a partially transferred measurement fails.
-	PayloadBytes int64  `json:"payload_bytes,omitempty"`
-	TaskID       string `json:"task_id"`
+	PayloadBytes int64 `json:"payload_bytes,omitempty"`
+	// Threads records the effective concurrency used by a bandwidth download or
+	// upload measurement. Zero in legacy records means unspecified (1 thread).
+	Threads int `json:"threads,omitempty"`
+	// NATType classifies a STUN UDP NAT detection result.
+	NATType string `json:"nat_type,omitempty"`
+	// IPQuality carries structured IP quality attributes parsed from JSON
+	// network.ip_risk responses.
+	IPQuality *IPQuality `json:"ip_quality,omitempty"`
+	// UnlockRelation compares a service measurement's ServiceRegion against
+	// ExitRegion ("native" or "cross_region"). Populated in public views.
+	UnlockRelation string `json:"unlock_relation,omitempty"`
+	// ExitRegion is the 2-letter ISO country code of the node's exit IP used
+	// when computing UnlockRelation (never an IP address).
+	ExitRegion string `json:"exit_region,omitempty"`
+	TaskID     string `json:"task_id"`
 	NodeID       string `json:"node_id"`
 	BackendID    string `json:"backend_id"`
 	ItemID       string `json:"item_id"`

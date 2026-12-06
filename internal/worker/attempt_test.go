@@ -355,3 +355,44 @@ func TestExecutionDeadlineAndExplicitStop(t *testing.T) {
 		})
 	}
 }
+
+func TestCapabilitiesAdvertisesMultiThreadSpeed(t *testing.T) {
+	exec := NewLocalExecutor(LocalOptions{BackendID: "local"})
+	defer exec.Close()
+	caps, err := exec.Capabilities(context.Background())
+	if err != nil {
+		t.Fatalf("Capabilities: %v", err)
+	}
+	if !caps.MultiThreadSpeed || !caps.SubscriptionDNS || !caps.Metered || !caps.Cancellation {
+		t.Fatalf("unexpected LocalExecutor capabilities: %+v", caps)
+	}
+}
+
+func TestParamsThreadsValidationAndEngineConfig(t *testing.T) {
+	// Zero defaults to 1; above MaxSpeedThreads clamps to 32 in Normalized/EngineConfig.
+	norm := (Params{}).Normalized()
+	if norm.DownloadThreads != engine.DefaultDownloadThreads || norm.UploadThreads != engine.DefaultUploadThreads {
+		t.Fatalf("default normalized threads = %d/%d", norm.DownloadThreads, norm.UploadThreads)
+	}
+	clamped := (Params{DownloadThreads: 99, UploadThreads: 64}).Normalized()
+	if clamped.DownloadThreads != engine.MaxSpeedThreads || clamped.UploadThreads != engine.MaxSpeedThreads {
+		t.Fatalf("clamped threads = %d/%d, want %d", clamped.DownloadThreads, clamped.UploadThreads, engine.MaxSpeedThreads)
+	}
+	cfg := (Params{DownloadThreads: 4, UploadThreads: 8}).EngineConfig(engine.Config{})
+	if cfg.DownloadThreads != 4 || cfg.UploadThreads != 8 {
+		t.Fatalf("EngineConfig threads = %d/%d, want 4/8", cfg.DownloadThreads, cfg.UploadThreads)
+	}
+	if err := (Params{DownloadThreads: 4, UploadThreads: 8}).Validate(); err != nil {
+		t.Fatalf("valid threads rejected: %v", err)
+	}
+	for _, bad := range []Params{
+		{DownloadThreads: -1},
+		{UploadThreads: -2},
+		{DownloadThreads: engine.MaxSpeedThreads + 1},
+		{UploadThreads: engine.MaxSpeedThreads + 1},
+	} {
+		if err := bad.Validate(); err == nil {
+			t.Fatalf("expected error for invalid threads %+v", bad)
+		}
+	}
+}

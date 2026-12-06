@@ -734,3 +734,104 @@ func TestModernProtocolsBuildOutbounds(t *testing.T) {
 		}
 	}
 }
+
+func TestListenPacketOverSocks5MultiPeer(t *testing.T) {
+	socks := newTestSocks5(t)
+
+	// Start two distinct UDP echo peers.
+	startUDPPeer := func(prefix string) *net.UDPAddr {
+		pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen udp peer: %v", err)
+		}
+		t.Cleanup(func() { _ = pc.Close() })
+		go func() {
+			buf := make([]byte, 1500)
+			for {
+				n, addr, err := pc.ReadFrom(buf)
+				if err != nil {
+					return
+				}
+				_, _ = pc.WriteTo([]byte(prefix+":"+string(buf[:n])), addr)
+			}
+		}()
+		return pc.LocalAddr().(*net.UDPAddr)
+	}
+	peer1 := startUDPPeer("p1")
+	peer2 := startUDPPeer("p2")
+
+	node, err := NewKernel().Build(map[string]any{
+		"name": "socks-udp", "type": "socks5", "server": "127.0.0.1", "port": socks.Port(), "udp": true,
+	})
+	if err != nil {
+		t.Fatalf("build socks node: %v", err)
+	}
+	defer node.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	pc, err := node.ListenPacket(ctx, peer1.String())
+	if err != nil {
+		t.Fatalf("ListenPacket: %v", err)
+	}
+	defer pc.Close()
+	_ = pc.SetDeadline(time.Now().Add(3 * time.Second))
+
+	for _, tc := range []struct {
+		peer *net.UDPAddr
+		want string
+	}{
+		{peer1, "p1:hello1"},
+		{peer2, "p2:hello2"},
+	} {
+		msg := tc.want[3:]
+		if _, err := pc.WriteTo([]byte(msg), tc.peer); err != nil {
+			t.Fatalf("WriteTo %s: %v", tc.peer, err)
+		}
+		buf := make([]byte, 128)
+		n, _, err := pc.ReadFrom(buf)
+		if err != nil {
+			t.Fatalf("ReadFrom %s: %v", tc.peer, err)
+		}
+		if got := string(buf[:n]); got != tc.want {
+			t.Fatalf("reply from %s = %q, want %q", tc.peer, got, tc.want)
+		}
+	}
+	if socks.udpHits(peer1.String()) == 0 || socks.udpHits(peer2.String()) == 0 {
+		t.Fatalf("UDP traffic did not traverse socks5 proxy: peer1=%d peer2=%d",
+			socks.udpHits(peer1.String()), socks.udpHits(peer2.String()))
+	}
+}
+
+func TestListenPacketErrors(t *testing.T) {
+	// Adapter with udp=false returns ErrUDPUnsupported without opening sockets.
+	noUDP, err := NewKernel().Build(map[string]any{
+		"name": "no-udp", "type": "socks5", "server": "127.0.0.1", "port": 1080, "udp": false,
+	})
+	if err != nil {
+		t.Fatalf("build no-udp node: %v", err)
+	}
+	defer noUDP.Close()
+	if _, err := noUDP.ListenPacket(context.Background(), "127.0.0.1:3478"); !errors.Is(err, ErrUDPUnsupported) {
+		t.Fatalf("no-udp ListenPacket err = %v, want ErrUDPUnsupported", err)
+	}
+
+	// Invalid address returns ErrInvalidAddress.
+	udpNode, err := NewKernel().Build(map[string]any{
+		"name": "with-udp", "type": "socks5", "server": "127.0.0.1", "port": 1080, "udp": true,
+	})
+	if err != nil {
+		t.Fatalf("build udp node: %v", err)
+	}
+	if _, err := udpNode.ListenPacket(context.Background(), "not-a-host-port"); !errors.Is(err, ErrInvalidAddress) {
+		t.Fatalf("invalid addr ListenPacket err = %v, want ErrInvalidAddress", err)
+	}
+
+	// Closed node returns ErrorClosed.
+	_ = udpNode.Close()
+	_, err = udpNode.ListenPacket(context.Background(), "127.0.0.1:3478")
+	var nodeErr *Error
+	if !errors.As(err, &nodeErr) || nodeErr.Kind != ErrorClosed {
+		t.Fatalf("closed ListenPacket err = %v, want ErrorClosed", err)
+	}
+}

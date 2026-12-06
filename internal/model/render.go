@@ -65,9 +65,14 @@ type MetricView struct {
 	// Detail is the raw technical message behind Reason, kept for a
 	// collapsible "technical details" view. Empty when it equals Reason.
 	Detail       string       `json:"detail,omitempty"`
-	FailureOwner FailureOwner `json:"failure_owner,omitempty"`
-	Stats        *Stats       `json:"stats,omitempty"`
-	Samples      []Sample     `json:"samples,omitempty"`
+	FailureOwner   FailureOwner `json:"failure_owner,omitempty"`
+	Stats          *Stats       `json:"stats,omitempty"`
+	Samples        []Sample     `json:"samples,omitempty"`
+	Threads        int          `json:"threads,omitempty"`
+	NATType        string       `json:"nat_type,omitempty"`
+	IPQuality      *IPQuality   `json:"ip_quality,omitempty"`
+	UnlockRelation string       `json:"unlock_relation,omitempty"`
+	ExitRegion     string       `json:"exit_region,omitempty"`
 }
 
 // NodeView is one node block in a report page.

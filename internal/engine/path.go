@@ -57,6 +57,14 @@ type NodePath interface {
 	SupportsUDP() bool
 }
 
+// PacketListener is an optional extension of NodePath that opens an unconnected
+// net.PacketConn through the node, allowing multi-peer UDP protocols such as
+// STUN (RFC 5780) to exchange datagrams with primary and alternate server
+// addresses over one NAT mapping.
+type PacketListener interface {
+	ListenPacket(ctx context.Context, network, initialAddr string) (net.PacketConn, error)
+}
+
 // nodePath is the production NodePath backed by one core nodes.Node.
 type nodePath struct {
 	node *nodes.Node
@@ -66,7 +74,10 @@ type nodePath struct {
 // forwarded to nodes.Node.DialTCP / DialUDP; there is no other dialer here.
 func NewNodePath(node *nodes.Node) NodePath { return &nodePath{node: node} }
 
-var _ NodePath = (*nodePath)(nil)
+var (
+	_ NodePath       = (*nodePath)(nil)
+	_ PacketListener = (*nodePath)(nil)
+)
 
 func (p *nodePath) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	switch network {
@@ -94,6 +105,22 @@ func (p *nodePath) DialPacket(ctx context.Context, network, address string) (net
 			return nil, nodeUnavailable(err)
 		}
 		return conn, nil
+	default:
+		return nil, nodeUnavailable(fmt.Errorf("unsupported network %q", network))
+	}
+}
+
+func (p *nodePath) ListenPacket(ctx context.Context, network, initialAddr string) (net.PacketConn, error) {
+	switch network {
+	case "udp", "udp4", "udp6":
+		pc, err := p.node.ListenPacket(ctx, initialAddr)
+		if err != nil {
+			if errors.Is(err, nodes.ErrUDPUnsupported) {
+				return nil, err
+			}
+			return nil, nodeUnavailable(err)
+		}
+		return pc, nil
 	default:
 		return nil, nodeUnavailable(fmt.Errorf("unsupported network %q", network))
 	}

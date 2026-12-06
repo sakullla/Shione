@@ -453,3 +453,108 @@ func TestReportPreferencesHideColumnsNilVsEmptySemantics(t *testing.T) {
 		t.Fatalf("populated override failed to replace HideColumns: %#v", replaced.HideColumns)
 	}
 }
+
+func TestMeasurementAndMetricViewProbeExtensionsJSON(t *testing.T) {
+	// 1. Legacy JSON without new fields unmarshals to zero/nil cleanly.
+	legacyJSON := `{"task_id":"t1","node_id":"n1","backend_id":"b1","item_id":"bandwidth.download","kind":"download","unit":"Mbps","direction":"download","status":"success","has_value":true,"value":120.5}`
+	var legacy Measurement
+	if err := json.Unmarshal([]byte(legacyJSON), &legacy); err != nil {
+		t.Fatalf("unmarshal legacy measurement: %v", err)
+	}
+	if legacy.Threads != 0 || legacy.NATType != "" || legacy.IPQuality != nil || legacy.UnlockRelation != "" || legacy.ExitRegion != "" {
+		t.Fatalf("legacy zero fields polluted: %+v", legacy)
+	}
+	encodedLegacy, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatalf("marshal legacy: %v", err)
+	}
+	for _, key := range []string{`"threads"`, `"nat_type"`, `"ip_quality"`, `"unlock_relation"`, `"exit_region"`} {
+		if strings.Contains(string(encodedLegacy), key) {
+			t.Fatalf("zero field %s not omitted: %s", key, encodedLegacy)
+		}
+	}
+
+	// 2. Populated fields round-trip on Measurement and MetricView.
+	score := 12.5
+	native := true
+	proxy := false
+	vpn := true
+	tor := false
+	q := &IPQuality{
+		Score:     &score,
+		RiskLevel: "low",
+		IPType:    "hosting",
+		Native:    &native,
+		Proxy:     &proxy,
+		VPN:       &vpn,
+		Tor:       &tor,
+		Tags:      []string{"abuser"},
+	}
+	orig := Measurement{
+		TaskID:         "t2",
+		NodeID:         "n2",
+		BackendID:      "b1",
+		ItemID:         "network.ip_risk",
+		Status:         StatusSuccess,
+		HasValue:       true,
+		Value:          12.5,
+		Threads:        4,
+		NATType:        NATFullCone,
+		IPQuality:      q,
+		UnlockRelation: UnlockRelationCrossRegion,
+		ExitRegion:     "US",
+	}
+	raw, err := json.Marshal(orig)
+	if err != nil {
+		t.Fatalf("marshal extended measurement: %v", err)
+	}
+	var decoded Measurement
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal extended measurement: %v", err)
+	}
+	if decoded.Threads != 4 || decoded.NATType != NATFullCone || decoded.UnlockRelation != UnlockRelationCrossRegion || decoded.ExitRegion != "US" {
+		t.Fatalf("decoded fields mismatch: %+v", decoded)
+	}
+	if decoded.IPQuality == nil || decoded.IPQuality.Score == nil || *decoded.IPQuality.Score != 12.5 ||
+		decoded.IPQuality.RiskLevel != "low" || decoded.IPQuality.IPType != "hosting" ||
+		decoded.IPQuality.Native == nil || !*decoded.IPQuality.Native ||
+		decoded.IPQuality.Proxy == nil || *decoded.IPQuality.Proxy ||
+		decoded.IPQuality.VPN == nil || !*decoded.IPQuality.VPN ||
+		decoded.IPQuality.Tor == nil || *decoded.IPQuality.Tor ||
+		len(decoded.IPQuality.Tags) != 1 || decoded.IPQuality.Tags[0] != "abuser" {
+		t.Fatalf("decoded IPQuality mismatch: %+v", decoded.IPQuality)
+	}
+
+	// Clone is independent of original.
+	cloned := q.Clone()
+	*cloned.Score = 99
+	*cloned.Native = false
+	cloned.Tags[0] = "mutated"
+	if *q.Score != 12.5 || !*q.Native || q.Tags[0] != "abuser" {
+		t.Fatalf("IPQuality.Clone aliased original: %+v", q)
+	}
+	if (*IPQuality)(nil).Clone() != nil {
+		t.Fatal("nil Clone must return nil")
+	}
+
+	// MetricView round-trip.
+	mv := MetricView{
+		ItemID:         "service.netflix",
+		Threads:        8,
+		NATType:        NATSymmetric,
+		IPQuality:      q.Clone(),
+		UnlockRelation: UnlockRelationNative,
+		ExitRegion:     "JP",
+	}
+	mvRaw, err := json.Marshal(mv)
+	if err != nil {
+		t.Fatalf("marshal MetricView: %v", err)
+	}
+	var mvDec MetricView
+	if err := json.Unmarshal(mvRaw, &mvDec); err != nil {
+		t.Fatalf("unmarshal MetricView: %v", err)
+	}
+	if mvDec.Threads != 8 || mvDec.NATType != NATSymmetric || mvDec.UnlockRelation != UnlockRelationNative || mvDec.ExitRegion != "JP" || mvDec.IPQuality == nil {
+		t.Fatalf("decoded MetricView mismatch: %+v", mvDec)
+	}
+}

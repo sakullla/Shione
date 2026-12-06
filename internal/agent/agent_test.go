@@ -482,3 +482,18 @@ func TestEnrollTransientErrorDoesNotPoisonCode(t *testing.T) {
 		t.Fatalf("enrollment after transient errors = %+v err=%v", st, err)
 	}
 }
+
+func TestAgentExecutorAdvertisesMultiThreadSpeed(t *testing.T) {
+	exec := worker.NewLocalExecutor(worker.LocalOptions{
+		StateDir:  filepath.Join(t.TempDir(), "worker-state"),
+		BackendID: "agent-caps",
+	})
+	defer exec.Close()
+	caps, err := exec.Capabilities(context.Background())
+	if err != nil {
+		t.Fatalf("agent executor capabilities: %v", err)
+	}
+	if !caps.MultiThreadSpeed {
+		t.Fatalf("agent executor must advertise multi_thread_speed=true, got %+v", caps)
+	}
+}

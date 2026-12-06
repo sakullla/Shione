@@ -82,7 +82,13 @@ func (a *localAttempt) snapshotLocked() ExecStatus {
 }
 
 func (e *LocalExecutor) Capabilities(context.Context) (Capabilities, error) {
-	caps := Capabilities{Durable: e.journal != nil, Cancellation: true, Metered: true, SubscriptionDNS: true}
+	caps := Capabilities{
+		Durable:          e.journal != nil,
+		Cancellation:     true,
+		Metered:          true,
+		SubscriptionDNS:  true,
+		MultiThreadSpeed: true,
+	}
 	if e.journal != nil {
 		caps.JournalID = e.journal.id
 	}

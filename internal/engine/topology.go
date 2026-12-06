@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/netip"
 	"regexp"
@@ -373,14 +374,25 @@ func firstToken(s string) string {
 	return strings.Trim(s, `"',`)
 }
 
-// udpItem sends one datagram through the node to the UDP echo target and
-// classifies the reply against the configured signer names.
+// udpItem probes UDP through the node. When any PurposeUDPEcho target uses the
+// stun:// scheme, it runs standard RFC 5780/3489 STUN NAT classification;
+// otherwise it preserves the legacy TideEcho/1 UDP echo protocol.
 func udpItem(ctx context.Context, r *run, item model.TestItem) model.Measurement {
 	base := r.base(item)
-	target := r.engine.target(PurposeUDPEcho)
-	if target == nil {
+	targets := r.engine.targets(PurposeUDPEcho)
+	if len(targets) == 0 {
 		return fail(base, model.OwnerBackend, "no udp echo target configured")
 	}
+	var stunTargets []*Target
+	for _, t := range targets {
+		if isSTUNTarget(t) {
+			stunTargets = append(stunTargets, t)
+		}
+	}
+	if len(stunTargets) > 0 {
+		return stunNATItem(ctx, r, base, stunTargets)
+	}
+	target := targets[0]
 	addr, err := site(target.URL)
 	if err != nil {
 		return fail(base, model.OwnerInput, err.Error())
@@ -453,7 +465,10 @@ func evaluateUDPReply(base model.Measurement, payload string, target *Target) mo
 	return unknownMeasurement(base, "udp reply does not name a configured signer: "+line, "")
 }
 
-// ipRiskItem queries the IP risk endpoint through the node for a 0-100 score.
+// ipRiskItem queries the IP risk/quality endpoint through the node. Structured
+// JSON responses populate Measurement.IPQuality (score, risk level, ISP type,
+// native/proxy/VPN/Tor flags); plain numeric responses fall back to 0-100 float
+// parsing for full backwards compatibility.
 func ipRiskItem(ctx context.Context, r *run, item model.TestItem) model.Measurement {
 	base := r.base(item)
 	target := r.engine.target(PurposeIPRisk)
@@ -471,6 +486,22 @@ func ipRiskItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 	case res.StatusCode != 200:
 		return unknownMeasurement(base, fmt.Sprintf("ip risk endpoint replied HTTP %d", res.StatusCode), "")
 	}
+	if q, ok, jsonErr := parseIPQualityJSON(res.Body); jsonErr {
+		return unknownMeasurement(base, "ip risk endpoint returned an error response", strings.TrimSpace(res.Body))
+	} else if ok {
+		var m model.Measurement
+		if q.Score != nil {
+			m = okValue(base, *q.Score)
+		} else {
+			m = okText(base, formatIPQualityText(q))
+		}
+		m.IPQuality = q
+		if txt := formatIPQualityText(q); txt != "" {
+			m.Text, m.HasText = txt, true
+		}
+		m.Message = "IPRiskScore"
+		return m
+	}
 	v, ok := firstFloat(res.Body)
 	if !ok || v < 0 || v > 100 {
 		return unknownMeasurement(base, "ip risk response could not be parsed as 0-100", res.Body)
@@ -479,6 +510,426 @@ func ipRiskItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 	m.Text, m.HasText = strings.TrimSpace(res.Body), true
 	m.Message = "IPRiskScore"
 	return m
+}
+
+func parseIPQualityJSON(body string) (*model.IPQuality, bool, bool) {
+	trimmed := strings.TrimSpace(body)
+	if !strings.HasPrefix(trimmed, "{") {
+		return nil, false, false
+	}
+	var obj map[string]any
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return nil, false, false
+	}
+
+	// Unwrap common single-level envelopes (e.g. {"data":{...}} or {"result":{...}})
+	// while keeping top-level fields searchable too.
+	sources := []map[string]any{obj}
+	for _, key := range []string{"data", "result", "ip_info", "ipinfo"} {
+		if sub, ok := obj[key].(map[string]any); ok {
+			sources = append(sources, sub)
+		}
+	}
+
+	q := &model.IPQuality{}
+	var hintedRiskLevel string
+
+	// 1. Score parsing (0-100 direct scores, then ratio abuser_score fields).
+	for _, src := range sources {
+		if q.Score == nil {
+			if score, ok := jsonScore0To100(src, "score", "risk_score", "riskScore", "fraud_score", "fraudScore", "abuse_score", "abuseScore", "ip_score", "ipScore"); ok {
+				q.Score = &score
+			} else if score, ok := jsonNumericScore0To100(src, "risk"); ok {
+				q.Score = &score
+			}
+		}
+		if q.Score == nil {
+			for _, nestedKey := range []string{"company", "asn", "abuse", "risk", "security"} {
+				sub, ok := src[nestedKey].(map[string]any)
+				if !ok {
+					continue
+				}
+				if score, level, ok := parseAbuserScore(sub["abuser_score"]); ok {
+					q.Score = &score
+					if hintedRiskLevel == "" && level != "" {
+						hintedRiskLevel = level
+					}
+					break
+				}
+				if score, ok := jsonScore0To100(sub, "score", "risk_score", "fraud_score", "abuse_score"); ok {
+					q.Score = &score
+					break
+				}
+			}
+		}
+		if q.Score == nil {
+			if score, level, ok := parseAbuserScore(src["abuser_score"]); ok {
+				q.Score = &score
+				if hintedRiskLevel == "" && level != "" {
+					hintedRiskLevel = level
+				}
+			}
+		}
+	}
+
+	// 2. Explicit risk level.
+	for _, src := range sources {
+		if q.RiskLevel == "" {
+			if raw := jsonString(src, "risk_level", "riskLevel", "threat_level", "threatLevel"); raw != "" {
+				q.RiskLevel = normalizeRiskLevel(raw)
+			}
+		}
+		if q.RiskLevel == "" {
+			if raw, ok := src["risk"].(string); ok {
+				q.RiskLevel = normalizeRiskLevel(raw)
+			}
+		}
+		if q.RiskLevel == "" {
+			for _, nestedKey := range []string{"abuse", "risk", "security"} {
+				if sub, ok := src[nestedKey].(map[string]any); ok {
+					if raw := jsonString(sub, "level", "risk_level", "risk"); raw != "" {
+						if lvl := normalizeRiskLevel(raw); lvl != "" {
+							q.RiskLevel = lvl
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	if q.RiskLevel == "" && hintedRiskLevel != "" {
+		q.RiskLevel = hintedRiskLevel
+	}
+	if q.RiskLevel == "" && q.Score != nil {
+		q.RiskLevel = riskLevelFromScore(*q.Score)
+	}
+
+	// 3. Explicit boolean flags (leave nil when absent; never guess).
+	var isDatacenter, isMobile *bool
+	for _, src := range sources {
+		if q.Proxy == nil {
+			q.Proxy = jsonBoolPtr(src, "is_proxy", "proxy", "isProxy")
+		}
+		if q.VPN == nil {
+			q.VPN = jsonBoolPtr(src, "is_vpn", "vpn", "isVPN")
+		}
+		if q.Tor == nil {
+			q.Tor = jsonBoolPtr(src, "is_tor", "tor", "isTor")
+		}
+		if q.Native == nil {
+			q.Native = jsonBoolPtr(src, "native", "is_native", "isNative", "is_native_ip")
+			if q.Native == nil {
+				if b := jsonBoolPtr(src, "is_broadcast", "broadcast"); b != nil {
+					v := !*b
+					q.Native = &v
+				}
+			}
+		}
+		if isDatacenter == nil {
+			isDatacenter = jsonBoolPtr(src, "is_datacenter", "datacenter", "is_hosting", "hosting", "isDatacenter")
+		}
+		if isMobile == nil {
+			isMobile = jsonBoolPtr(src, "is_mobile", "mobile", "isMobile")
+		}
+		for _, nestedKey := range []string{"security", "privacy", "traits"} {
+			sub, ok := src[nestedKey].(map[string]any)
+			if !ok {
+				continue
+			}
+			if q.Proxy == nil {
+				q.Proxy = jsonBoolPtr(sub, "proxy", "is_proxy", "is_anonymous_proxy")
+			}
+			if q.VPN == nil {
+				q.VPN = jsonBoolPtr(sub, "vpn", "is_vpn")
+			}
+			if q.Tor == nil {
+				q.Tor = jsonBoolPtr(sub, "tor", "is_tor", "is_tor_exit_node")
+			}
+			if isDatacenter == nil {
+				isDatacenter = jsonBoolPtr(sub, "hosting", "is_hosting", "datacenter", "is_datacenter")
+			}
+		}
+	}
+
+	// 4. ISP / IP usage type.
+	for _, src := range sources {
+		if q.IPType == "" {
+			if raw := jsonString(src, "ip_type", "ipType", "isp_type", "ispType", "usage_type", "usageType", "network_type", "connection_type"); raw != "" {
+				q.IPType = normalizeIPType(raw)
+			}
+		}
+	}
+	if q.IPType == "" && isDatacenter != nil && *isDatacenter {
+		q.IPType = "hosting"
+	}
+	if q.IPType == "" && isMobile != nil && *isMobile {
+		q.IPType = "mobile"
+	}
+	if q.IPType == "" {
+		for _, src := range sources {
+			for _, nestedKey := range []string{"company", "asn", "connection", "network"} {
+				if sub, ok := src[nestedKey].(map[string]any); ok {
+					if raw := jsonString(sub, "type", "usage_type", "ip_type"); raw != "" {
+						if t := normalizeIPType(raw); t != "" {
+							q.IPType = t
+							break
+						}
+					}
+				}
+			}
+			if q.IPType != "" {
+				break
+			}
+			if raw := jsonString(src, "type"); raw != "" {
+				if t := normalizeIPType(raw); t != "" {
+					q.IPType = t
+					break
+				}
+			}
+		}
+	}
+
+	// 5. Optional tags.
+	tagSet := map[string]bool{}
+	addTag := func(tag string) {
+		tag = strings.TrimSpace(tag)
+		if tag == "" || tagSet[tag] {
+			return
+		}
+		tagSet[tag] = true
+		q.Tags = append(q.Tags, tag)
+	}
+	for _, src := range sources {
+		if rawTags, ok := src["tags"].([]any); ok {
+			for _, item := range rawTags {
+				if s, ok := item.(string); ok {
+					addTag(s)
+				}
+			}
+		}
+		for _, flag := range [][2]string{
+			{"is_abuser", "abuser"},
+			{"is_crawler", "crawler"},
+			{"is_satellite", "satellite"},
+			{"is_relay", "relay"},
+		} {
+			if b := jsonBoolPtr(src, flag[0]); b != nil && *b {
+				addTag(flag[1])
+			}
+		}
+	}
+
+	hasStructured := q.Score != nil || q.RiskLevel != "" || q.IPType != "" ||
+		q.Native != nil || q.Proxy != nil || q.VPN != nil || q.Tor != nil || len(q.Tags) > 0
+	if hasStructured {
+		return q, true, false
+	}
+	if errVal, exists := obj["error"]; exists && errVal != nil {
+		switch v := errVal.(type) {
+		case string:
+			if strings.TrimSpace(v) != "" {
+				return nil, false, true
+			}
+		case bool:
+			if v {
+				return nil, false, true
+			}
+		case map[string]any:
+			if len(v) > 0 {
+				return nil, false, true
+			}
+		}
+	}
+	return nil, false, false
+}
+
+func jsonScore0To100(obj map[string]any, keys ...string) (float64, bool) {
+	for _, k := range keys {
+		v, ok := obj[k]
+		if !ok || v == nil {
+			continue
+		}
+		f, parsed := parseJSONFloat(v)
+		if !parsed || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 100 {
+			continue
+		}
+		if f > 0 && f < 1 {
+			f = math.Round(f*10000) / 100
+		}
+		return f, true
+	}
+	return 0, false
+}
+
+func jsonNumericScore0To100(obj map[string]any, key string) (float64, bool) {
+	v, ok := obj[key]
+	if !ok || v == nil {
+		return 0, false
+	}
+	switch v.(type) {
+	case json.Number, float64, int, int64:
+		return jsonScore0To100(obj, key)
+	default:
+		return 0, false
+	}
+}
+
+func parseAbuserScore(raw any) (float64, string, bool) {
+	if raw == nil {
+		return 0, "", false
+	}
+	switch v := raw.(type) {
+	case json.Number:
+		f, err := v.Float64()
+		if err != nil || f < 0 || f > 100 {
+			return 0, "", false
+		}
+		if f <= 1 {
+			f = math.Round(f*10000) / 100
+		}
+		return f, "", true
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100 {
+			return 0, "", false
+		}
+		if v <= 1 {
+			v = math.Round(v*10000) / 100
+		}
+		return v, "", true
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			return 0, "", false
+		}
+		f, ok := firstFloat(s)
+		if !ok || f < 0 || f > 100 {
+			return 0, "", false
+		}
+		if f <= 1 {
+			f = math.Round(f*10000) / 100
+		}
+		var lvl string
+		if open := strings.IndexByte(s, '('); open >= 0 {
+			if close := strings.IndexByte(s[open+1:], ')'); close > 0 {
+				lvl = normalizeRiskLevel(s[open+1 : open+1+close])
+			}
+		}
+		return f, lvl, true
+	default:
+		return 0, "", false
+	}
+}
+
+func parseJSONFloat(raw any) (float64, bool) {
+	switch v := raw.(type) {
+	case json.Number:
+		f, err := v.Float64()
+		return f, err == nil
+	case float64:
+		return v, true
+	case int:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			return 0, false
+		}
+		f, err := strconv.ParseFloat(s, 64)
+		return f, err == nil
+	default:
+		return 0, false
+	}
+}
+
+func jsonBoolPtr(obj map[string]any, keys ...string) *bool {
+	for _, k := range keys {
+		raw, ok := obj[k]
+		if !ok || raw == nil {
+			continue
+		}
+		if b, ok := raw.(bool); ok {
+			v := b
+			return &v
+		}
+	}
+	return nil
+}
+
+func normalizeRiskLevel(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "very low", "low", "clean", "minimal", "none", "safe":
+		return "low"
+	case "medium", "moderate", "elevated", "warn", "warning", "suspicious":
+		return "medium"
+	case "high", "very high", "critical", "severe", "extreme", "malicious", "bad":
+		return "high"
+	default:
+		return ""
+	}
+}
+
+func riskLevelFromScore(score float64) string {
+	switch {
+	case score <= 15:
+		return "low"
+	case score <= 50:
+		return "medium"
+	default:
+		return "high"
+	}
+}
+
+func normalizeIPType(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	switch {
+	case strings.Contains(s, "resid") || s == "isp" || strings.Contains(s, "fixed line") || strings.Contains(s, "home") || strings.Contains(s, "broadband") || strings.Contains(s, "consumer"):
+		return "residential"
+	case strings.Contains(s, "host") || strings.Contains(s, "datacenter") || strings.Contains(s, "data center") || strings.Contains(s, "cloud") || strings.Contains(s, "vps") || strings.Contains(s, "transit") || strings.Contains(s, "cdn") || strings.Contains(s, "server"):
+		return "hosting"
+	case strings.Contains(s, "mobile") || strings.Contains(s, "cellular") || strings.Contains(s, "wireless") || strings.Contains(s, "carrier"):
+		return "mobile"
+	case strings.Contains(s, "edu") || strings.Contains(s, "univ") || strings.Contains(s, "academic") || strings.Contains(s, "school"):
+		return "education"
+	case strings.Contains(s, "gov") || strings.Contains(s, "military"):
+		return "government"
+	case strings.Contains(s, "bus") || strings.Contains(s, "comm") || strings.Contains(s, "corp") || strings.Contains(s, "enterprise") || strings.Contains(s, "company") || strings.Contains(s, "org"):
+		return "business"
+	default:
+		return ""
+	}
+}
+
+func formatIPQualityText(q *model.IPQuality) string {
+	if q == nil {
+		return ""
+	}
+	var parts []string
+	if q.Score != nil {
+		parts = append(parts, strconv.FormatFloat(*q.Score, 'f', -1, 64))
+	}
+	if q.IPType != "" {
+		parts = append(parts, q.IPType)
+	}
+	if q.Proxy != nil && *q.Proxy {
+		parts = append(parts, "proxy")
+	}
+	if q.VPN != nil && *q.VPN {
+		parts = append(parts, "vpn")
+	}
+	if q.Tor != nil && *q.Tor {
+		parts = append(parts, "tor")
+	}
+	if len(parts) == 0 && q.RiskLevel != "" {
+		parts = append(parts, q.RiskLevel)
+	}
+	return strings.Join(parts, " · ")
 }
 
 // hijackItem downloads the speedtest target through the node and directly

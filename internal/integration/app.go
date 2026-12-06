@@ -270,6 +270,7 @@ func (a *App) startCompat() error {
 		Targets:   targets,
 		BaseURL:   a.cfg.Compat.BaseURL,
 		Durations: a.compatDurations(a.cfg.Compat.BackendID),
+		Threads:   a.compatThreads(a.cfg.Compat.BackendID),
 	})
 	compatServer, err := compat.NewServer(compat.Config{
 		Token:         a.cfg.Compat.Token,
@@ -306,6 +307,38 @@ func (a *App) compatDurations(backendID string) func(context.Context, int, int) 
 		}
 		return speed.Clamp(download, upload)
 	}
+}
+
+// compatThreads applies the control service's effective thread default and
+// limit of the compatibility backend ID to forward koipy requests. A
+// backend-role process has no control service and keeps requested values
+// (clamped to the engine's hard cap).
+func (a *App) compatThreads(backendID string) func(context.Context, int, int) (int, int) {
+	if a.ctrl == nil {
+		return nil
+	}
+	ctrl := a.ctrl
+	return func(ctx context.Context, download, upload int) (int, int) {
+		speed, err := ctrl.EffectiveSpeed(ctx, backendID)
+		if err != nil {
+			return clampCompatThreads(download), clampCompatThreads(upload)
+		}
+		if clamper, ok := any(speed).(interface{ ClampThreads(int, int) (int, int) }); ok {
+			dl, ul := clamper.ClampThreads(download, upload)
+			return clampCompatThreads(dl), clampCompatThreads(ul)
+		}
+		return clampCompatThreads(download), clampCompatThreads(upload)
+	}
+}
+
+func clampCompatThreads(n int) int {
+	if n <= 0 {
+		return engine.DefaultDownloadThreads
+	}
+	if n > engine.MaxSpeedThreads {
+		return engine.MaxSpeedThreads
+	}
+	return n
 }
 
 func (a *App) bootstrap(ctx context.Context, registerLocal bool) error {

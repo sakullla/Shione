@@ -63,3 +63,104 @@ func TestExitIPItemCarriesEchoNetwork(t *testing.T) {
 		t.Fatalf("message = %q", m.Message)
 	}
 }
+
+func TestIPRiskStructuredJSONAndPlainFallback(t *testing.T) {
+	runIPRisk := func(t *testing.T, status int, body string) model.Measurement {
+		t.Helper()
+		prober := &fakeProber{handler: func(FetchRequest) (FetchResult, error) {
+			return FetchResult{StatusCode: status, Body: body}, nil
+		}}
+		eng := New(Config{
+			Targets: []Target{{Purpose: PurposeIPRisk, URL: "https://api.ipapi.is/"}},
+			Prober:  prober,
+		}, nil)
+		return runOne(t, eng, &fakePath{}, ItemIPRisk)
+	}
+
+	t.Run("ipapi.is structured JSON", func(t *testing.T) {
+		body := `{
+			"ip": "1.2.3.4",
+			"is_datacenter": true,
+			"is_proxy": true,
+			"is_vpn": false,
+			"is_tor": false,
+			"is_mobile": false,
+			"is_abuser": false,
+			"company": {"name": "Cloud Inc", "abuser_score": "0.0023 (Low)", "type": "hosting"},
+			"asn": {"asn": 13335, "abuser_score": "0.001 (Very Low)", "type": "isp"}
+		}`
+		m := runIPRisk(t, 200, body)
+		if m.Status != model.StatusSuccess || !m.HasValue || m.Value != 0.23 {
+			t.Fatalf("ipapi.is measurement = %+v", m)
+		}
+		if m.IPQuality == nil || m.IPQuality.Score == nil || *m.IPQuality.Score != 0.23 {
+			t.Fatalf("IPQuality score = %+v", m.IPQuality)
+		}
+		if m.IPQuality.RiskLevel != "low" || m.IPQuality.IPType != "hosting" {
+			t.Fatalf("IPQuality level/type = %+v", m.IPQuality)
+		}
+		if m.IPQuality.Proxy == nil || !*m.IPQuality.Proxy || m.IPQuality.VPN == nil || *m.IPQuality.VPN || m.IPQuality.Tor == nil || *m.IPQuality.Tor {
+			t.Fatalf("IPQuality flags = %+v", m.IPQuality)
+		}
+		if m.IPQuality.Native != nil {
+			t.Fatalf("missing Native must stay nil, got %v", *m.IPQuality.Native)
+		}
+	})
+
+	t.Run("custom structured JSON with all attributes", func(t *testing.T) {
+		body := `{"score":68,"risk_level":"high","ip_type":"residential","native":true,"proxy":false,"vpn":true,"tor":false,"tags":["clean"]}`
+		m := runIPRisk(t, 200, body)
+		if m.Status != model.StatusSuccess || !m.HasValue || m.Value != 68 {
+			t.Fatalf("custom JSON measurement = %+v", m)
+		}
+		q := m.IPQuality
+		if q == nil || q.RiskLevel != "high" || q.IPType != "residential" ||
+			q.Native == nil || !*q.Native || q.VPN == nil || !*q.VPN ||
+			len(q.Tags) != 1 || q.Tags[0] != "clean" {
+			t.Fatalf("custom IPQuality = %+v", q)
+		}
+	})
+
+	t.Run("ratio score normalized to 0-100", func(t *testing.T) {
+		m := runIPRisk(t, 200, `{"score":0.42,"usage_type":"Mobile","is_proxy":false}`)
+		if m.Status != model.StatusSuccess || !m.HasValue || m.Value != 42 {
+			t.Fatalf("ratio JSON = %+v", m)
+		}
+		if m.IPQuality == nil || m.IPQuality.RiskLevel != "medium" || m.IPQuality.IPType != "mobile" {
+			t.Fatalf("ratio IPQuality = %+v", m.IPQuality)
+		}
+	})
+
+	t.Run("JSON without score preserves structured attributes", func(t *testing.T) {
+		m := runIPRisk(t, 200, `{"is_datacenter":true,"is_proxy":true}`)
+		if m.Status != model.StatusSuccess || m.HasValue {
+			t.Fatalf("scoreless JSON = %+v", m)
+		}
+		if m.IPQuality == nil || m.IPQuality.Score != nil || m.IPQuality.IPType != "hosting" || m.IPQuality.Proxy == nil || !*m.IPQuality.Proxy {
+			t.Fatalf("scoreless IPQuality = %+v", m.IPQuality)
+		}
+	})
+
+	t.Run("JSON error payload is unknown not misparsed", func(t *testing.T) {
+		m := runIPRisk(t, 200, `{"error":"rate limit 50 exceeded"}`)
+		if m.Status != model.StatusUnknown || m.HasValue || m.IPQuality != nil {
+			t.Fatalf("JSON error = %+v, want StatusUnknown", m)
+		}
+	})
+
+	t.Run("plain numeric fallback preserves legacy behavior", func(t *testing.T) {
+		m := runIPRisk(t, 200, "15")
+		if m.Status != model.StatusSuccess || !m.HasValue || m.Value != 15 || m.Text != "15" || m.IPQuality != nil {
+			t.Fatalf("plain fallback = %+v", m)
+		}
+	})
+
+	t.Run("403 and 429 are restricted", func(t *testing.T) {
+		for _, code := range []int{403, 429} {
+			m := runIPRisk(t, code, `{"error":"denied"}`)
+			if m.Status != model.StatusRestricted || m.FailureOwner != model.OwnerTarget {
+				t.Fatalf("HTTP %d = %+v, want restricted/target", code, m)
+			}
+		}
+	})
+}

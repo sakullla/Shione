@@ -19,6 +19,8 @@ type ExecParams struct {
 	LatencySamples  int
 	DownloadSeconds int
 	UploadSeconds   int
+	DownloadThreads int
+	UploadThreads   int
 	Timeout         time.Duration
 	SingleTimeout   time.Duration
 	ScriptTimeout   time.Duration
@@ -29,6 +31,8 @@ func paramsFromRequest(req Request) ExecParams {
 		LatencySamples:  req.Configs.PingAverageOver,
 		DownloadSeconds: int(req.Configs.DownloadDuration),
 		UploadSeconds:   int(req.Configs.UploadDuration),
+		DownloadThreads: req.Configs.DownloadThreading,
+		UploadThreads:   req.Configs.UploadThreading,
 	}
 	if req.Configs.TaskTimeout > 0 {
 		// The reference TaskTimeout is expressed in milliseconds and bounds one

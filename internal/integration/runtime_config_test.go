@@ -842,3 +842,31 @@ control:
 		t.Fatal("static reverse koipy slave did not transition to online after control bootstrap")
 	}
 }
+
+func TestCompatThreadsWiring(t *testing.T) {
+	// Backend-only app (no controller) returns nil hook.
+	if fn := (&App{}).compatThreads("local"); fn != nil {
+		t.Fatal("expected nil compatThreads hook when controller is nil")
+	}
+
+	ctx := context.Background()
+	ctrl, err := control.New(control.Config{Path: filepath.Join(t.TempDir(), "test.db")})
+	if err != nil {
+		t.Fatalf("open control: %v", err)
+	}
+	defer ctrl.Close()
+
+	app := &App{ctrl: ctrl}
+	hook := app.compatThreads("local")
+	if hook == nil {
+		t.Fatal("expected non-nil compatThreads hook when controller is present")
+	}
+	dl, ul := hook(ctx, 0, 99)
+	if dl != engine.DefaultDownloadThreads || ul != engine.MaxSpeedThreads {
+		t.Fatalf("compatThreads(0, 99) = %d/%d, want %d/%d", dl, ul, engine.DefaultDownloadThreads, engine.MaxSpeedThreads)
+	}
+	dl2, ul2 := hook(ctx, 4, 8)
+	if dl2 != 4 || ul2 != 8 {
+		t.Fatalf("compatThreads(4, 8) = %d/%d, want 4/8", dl2, ul2)
+	}
+}

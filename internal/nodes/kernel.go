@@ -298,6 +298,38 @@ func (n *Node) DialUDP(ctx context.Context, address string) (net.Conn, error) {
 	return &connectedPacketConn{pc: pc, dst: dst}, nil
 }
 
+// ListenPacket opens an unconnected UDP packet socket through this node over
+// Mihomo's ListenPacketContext. Unlike DialUDP, the returned net.PacketConn is
+// not bound to a single remote address, allowing protocols such as STUN
+// (RFC 5780/3489) to exchange packets with multiple server addresses/ports over
+// a single NAT mapping. initialAddr supplies the initial destination metadata
+// required by Mihomo adapters. When UDP is unsupported, ErrUDPUnsupported is
+// returned and no direct socket is opened.
+func (n *Node) ListenPacket(ctx context.Context, initialAddr string) (net.PacketConn, error) {
+	if n.proxy == nil || n.closed.Load() {
+		return nil, &Error{Kind: ErrorClosed, NodeID: n.Info.InstanceID, Message: "node is not initialized or already closed"}
+	}
+	if !n.proxy.SupportUDP() {
+		return nil, &Error{Kind: ErrorUDPUnsupported, NodeID: n.Info.InstanceID, Message: "udp not supported by adapter " + n.Info.Protocol, Err: ErrUDPUnsupported}
+	}
+	metadata, err := metadataFor(constant.UDP, initialAddr)
+	if err != nil {
+		return nil, err
+	}
+	pc, err := n.proxy.ListenPacketContext(ctx, metadata)
+	if err != nil {
+		if errors.Is(err, constant.ErrNotSupport) {
+			return nil, &Error{Kind: ErrorUDPUnsupported, NodeID: n.Info.InstanceID, Message: "udp not supported by kernel adapter: " + err.Error(), Err: ErrUDPUnsupported}
+		}
+		return nil, &Error{Kind: ErrorDial, NodeID: n.Info.InstanceID, Message: "udp packet session through node failed: " + err.Error(), Err: err}
+	}
+	if err := pc.ResolveUDP(ctx, metadata); err != nil {
+		_ = pc.Close()
+		return nil, &Error{Kind: ErrorDial, NodeID: n.Info.InstanceID, Message: "udp destination resolve failed: " + err.Error(), Err: err}
+	}
+	return pc, nil
+}
+
 // DialResult is the outcome of one node in a concurrent dial.
 type DialResult struct {
 	Node *Node
