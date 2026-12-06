@@ -24,7 +24,12 @@ func (p *stubPath) DialContext(ctx context.Context, network, address string) (ne
 		return nil, p.dialErr
 	}
 	client, server := net.Pipe()
-	_ = server.Close()
+	go func() {
+		defer server.Close()
+		var buf [512]byte
+		_, _ = server.Read(buf[:])
+		_, _ = server.Write([]byte("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"))
+	}()
 	return client, nil
 }
 

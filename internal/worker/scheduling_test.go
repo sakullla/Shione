@@ -19,7 +19,12 @@ type schedulingPath struct {
 
 func (p schedulingPath) DialContext(context.Context, string, string) (net.Conn, error) {
 	a, b := net.Pipe()
-	b.Close()
+	go func() {
+		defer b.Close()
+		var buf [512]byte
+		_, _ = b.Read(buf[:])
+		_, _ = b.Write([]byte("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"))
+	}()
 	return a, nil
 }
 
@@ -78,7 +83,7 @@ type schedulingProbe struct{}
 
 func (schedulingProbe) Fetch(ctx context.Context, path engine.NodePath, req engine.FetchRequest) (engine.FetchResult, error) {
 	delay := 2 * time.Millisecond
-	if req.URL != "https://latency.test/" {
+	if req.URL != "http://latency.test/" {
 		delay *= 10
 	}
 	slow := path.(schedulingPath).slow
@@ -98,7 +103,7 @@ func (schedulingProbe) Fetch(ctx context.Context, path engine.NodePath, req engi
 
 func BenchmarkScheduleNodes(b *testing.B) {
 	targets := []engine.Target{
-		{Purpose: engine.PurposeLatency, URL: "https://latency.test/"},
+		{Purpose: engine.PurposeLatency, URL: "http://latency.test/"},
 		{Purpose: engine.PurposeDNS, URL: "https://dns.test/"},
 		{Purpose: engine.PurposeExitEcho, URL: "https://exit.test/"},
 	}
