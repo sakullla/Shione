@@ -46,6 +46,13 @@ export interface CompareNodeRow {
   protocol: string;
   cells: Record<string, CompareCell>;
   bestBackends: string[];
+  anyHealthy: boolean;
+  hasIssue: boolean;
+  allPending: boolean;
+  bestLatency: number;
+  bestDownload: number;
+  bestUpload: number;
+  bestUnlocks: number;
 }
 
 export interface CompareResultLike {
@@ -295,15 +302,92 @@ export function buildMultiBackendComparison(
     const bestBackends = findBestBackends(cellList, metric);
     const bestSet = new Set(bestBackends);
     const cells: Record<string, CompareCell> = {};
+    let anyHealthy = false;
+    let hasFailureOrPartial = false;
+    let allPending = cellList.length > 0;
+    let bestLatency = Infinity;
+    let bestDownload = 0;
+    let bestUpload = 0;
+    let bestUnlocks = 0;
+
     for (const c of cellList) {
       cells[c.backendId] = { ...c, isBest: bestSet.has(c.backendId) };
+      if (c.status === "ok") anyHealthy = true;
+      if (c.status === "failed" || c.status === "partial") {
+        hasFailureOrPartial = true;
+      }
+      if (c.status !== "pending") {
+        allPending = false;
+      }
+      if (c.status !== "offline" && c.status !== "failed" && c.status !== "empty") {
+        if (c.minLatency !== null && c.minLatency < bestLatency) {
+          bestLatency = c.minLatency;
+        }
+        if (c.maxDownload !== null && c.maxDownload > bestDownload) {
+          bestDownload = c.maxDownload;
+        }
+        if (c.maxUpload !== null && c.maxUpload > bestUpload) {
+          bestUpload = c.maxUpload;
+        }
+        if (c.unlockCount > bestUnlocks) {
+          bestUnlocks = c.unlockCount;
+        }
+      }
     }
+
+    const hasIssue = !allPending && (hasFailureOrPartial || !anyHealthy);
+
     return {
       nodeId,
       name: result.node_names?.[nodeId] || nodeId,
       protocol: result.node_protocols?.[nodeId] || "",
       cells,
       bestBackends,
+      anyHealthy,
+      hasIssue,
+      allPending,
+      bestLatency,
+      bestDownload,
+      bestUpload,
+      bestUnlocks,
     };
   });
+}
+
+/**
+ * filterAndSortCompareRows filters and sorts comparison rows using cross-backend
+ * aggregated health and metrics rather than any single selected backend tab.
+ */
+export function filterAndSortCompareRows(
+  rows: readonly CompareNodeRow[],
+  opts: {
+    search?: string;
+    rowFilter?: "all" | "healthy" | "issues";
+    sortCol?: string;
+  }
+): CompareNodeRow[] {
+  const q = (opts.search || "").trim().toLowerCase();
+  const rowFilter = opts.rowFilter || "all";
+  const sortCol = opts.sortCol || "original";
+
+  const list = rows.filter((r) => {
+    if (rowFilter === "healthy" && !r.anyHealthy) return false;
+    if (rowFilter === "issues" && !r.hasIssue) return false;
+    if (!q) return true;
+    return (
+      r.name.toLowerCase().includes(q) ||
+      r.protocol.toLowerCase().includes(q)
+    );
+  });
+
+  if (sortCol === "latency") {
+    list.sort((a, b) => a.bestLatency - b.bestLatency);
+  } else if (sortCol === "download") {
+    list.sort((a, b) => b.bestDownload - a.bestDownload);
+  } else if (sortCol === "unlocks") {
+    list.sort((a, b) => b.bestUnlocks - a.bestUnlocks);
+  } else if (sortCol === "name") {
+    list.sort((a, b) => a.name.localeCompare(b.name));
+  }
+  return list;
 }

@@ -25,6 +25,48 @@ describe("normalizeSpeedSeries", () => {
     );
   });
 
+  it("returns null for failed, restricted, timeout, or has_value=false measurements even with >= 2 samples", () => {
+    const samples = [
+      { offset: 1_000_000_000, value: 25 },
+      { offset: 2_000_000_000, value: 30 },
+    ];
+    for (const status of ["failed", "timeout", "restricted", "unsupported", "skipped", "unknown"]) {
+      assert.equal(
+        normalizeSpeedSeries({
+          status,
+          unit: "Mbps",
+          has_value: false,
+          value: 0,
+          samples,
+          stats: { mean: 27.5, peak: 30 },
+        }),
+        null,
+        `status=${status} should return null`
+      );
+      assert.equal(
+        normalizeSpeedSeries({
+          status,
+          unit: "Mbps",
+          has_value: true,
+          value: 27.5,
+          samples,
+        }),
+        null,
+        `status=${status} even with has_value=true should return null`
+      );
+    }
+    assert.equal(
+      normalizeSpeedSeries({
+        status: "success",
+        unit: "Mbps",
+        has_value: false,
+        value: 0,
+        samples,
+      }),
+      null
+    );
+  });
+
   it("converts Go nanosecond offsets to seconds and preserves avg/peak/stddev/threads", () => {
     const series = normalizeSpeedSeries({
       unit: "Mbps",

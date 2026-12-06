@@ -60,6 +60,14 @@ export function normalizeSpeedSeries(
   if (!m || !Array.isArray(m.samples) || m.samples.length < 2) {
     return null;
   }
+  // Failed, timed-out, restricted, or value-less speed measurements must degrade
+  // gracefully to text statistics and failure reason rather than plotting a curve.
+  if (m.status && m.status !== "success") {
+    return null;
+  }
+  if (m.has_value === false) {
+    return null;
+  }
   const points: NormalizedPoint[] = [];
   for (let i = 0; i < m.samples.length; i++) {
     const s = m.samples[i];

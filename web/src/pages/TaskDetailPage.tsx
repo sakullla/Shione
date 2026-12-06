@@ -45,6 +45,7 @@ import {
 } from "@/lib/format";
 import {
   buildMultiBackendComparison,
+  filterAndSortCompareRows,
   type CompareCell,
   type CompareMetric,
 } from "@/lib/multiBackendCompare";
@@ -550,13 +551,14 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
 
   const compareRows = useMemo(() => {
     if (!result || !hasMultiBackend || viewMode !== "compare") return [];
-    return buildMultiBackendComparison(
+    const allRows = buildMultiBackendComparison(
       result,
-      displayedRows.map((r) => r.nodeId),
+      result.node_order || [],
       compareMetric,
       isActive
     );
-  }, [result, hasMultiBackend, viewMode, displayedRows, compareMetric, isActive]);
+    return filterAndSortCompareRows(allRows, { search, rowFilter, sortCol });
+  }, [result, hasMultiBackend, viewMode, compareMetric, isActive, search, rowFilter, sortCol]);
 
   const pngUrl = useMemo(() => {
     if (!taskId) return "";
@@ -1500,8 +1502,31 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
-              <span className="inline-flex items-center gap-1 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-start">
+              <div className="flex items-center gap-1 rounded-lg bg-[var(--surface-2)] p-0.5 text-xs">
+                {(
+                  [
+                    ["all", t("全部")],
+                    ["healthy", t("仅正常")],
+                    ["issues", t("仅异常")],
+                  ] as const
+                ).map(([id, lbl]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setRowFilter(id)}
+                    className={`rounded-md px-2.5 py-1 font-medium ${
+                      rowFilter === id
+                        ? "bg-[var(--surface)] text-[var(--ink)] shadow-xs"
+                        : "text-[var(--muted)]"
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+
+              <span className="hidden items-center gap-1 text-[11px] text-[var(--muted)] md:inline-flex">
                 <Award className="h-3.5 w-3.5 text-[var(--ok)]" />
                 {t("每行高亮最优执行节点；点击单元格查看该节点详情")}
               </span>

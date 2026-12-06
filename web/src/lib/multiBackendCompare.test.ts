@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildMultiBackendComparison,
+  filterAndSortCompareRows,
   type CompareResultLike,
 } from "./multiBackendCompare.ts";
 
@@ -86,5 +87,74 @@ describe("buildMultiBackendComparison", () => {
     assert.equal(rows[0].cells.hk.status, "pending");
     assert.equal(rows[0].cells.jp.status, "pending");
     assert.deepEqual(rows[0].bestBackends, ["hk"]);
+    assert.equal(rows[0].allPending, true);
+    assert.equal(rows[0].hasIssue, false);
+  });
+
+  it("filters and sorts across all backends even when the first backend is offline or failed", () => {
+    const firstOfflineResult: CompareResultLike = {
+      backends: ["b-offline", "b-healthy"],
+      node_order: ["n1", "n2", "n3"],
+      node_names: { n1: "Slow-JP", n2: "Fast-HK", n3: "Broken-US" },
+      node_protocols: { n1: "vless", n2: "ss", n3: "trojan" },
+      selected_items: ["latency.tcp", "bandwidth.download", "service.netflix"],
+      backend_states: {
+        "b-offline": { state: "offline" },
+        "b-healthy": { state: "completed" },
+      },
+      measurements: [
+        { node_id: "n1", backend_id: "b-healthy", item_id: "latency.tcp", kind: "latency", unit: "ms", status: "success", has_value: true, value: 180 },
+        { node_id: "n1", backend_id: "b-healthy", item_id: "bandwidth.download", kind: "download", unit: "Mbps", status: "success", has_value: true, value: 40 },
+        { node_id: "n1", backend_id: "b-healthy", item_id: "service.netflix", kind: "service", unit: "text", status: "success", has_value: false, value: 0 },
+
+        { node_id: "n2", backend_id: "b-healthy", item_id: "latency.tcp", kind: "latency", unit: "ms", status: "success", has_value: true, value: 25 },
+        { node_id: "n2", backend_id: "b-healthy", item_id: "bandwidth.download", kind: "download", unit: "Mbps", status: "success", has_value: true, value: 250 },
+        { node_id: "n2", backend_id: "b-healthy", item_id: "service.netflix", kind: "service", unit: "text", status: "restricted", has_value: false, value: 0 },
+
+        { node_id: "n3", backend_id: "b-healthy", item_id: "latency.tcp", kind: "latency", unit: "ms", status: "failed", has_value: false, value: 0 },
+      ],
+    };
+
+    const allRows = buildMultiBackendComparison(
+      firstOfflineResult,
+      firstOfflineResult.node_order!,
+      "overview"
+    );
+
+    // Healthy filter keeps nodes healthy on b-healthy despite b-offline being offline
+    const healthyOnly = filterAndSortCompareRows(allRows, {
+      rowFilter: "healthy",
+      sortCol: "latency",
+    });
+    assert.deepEqual(
+      healthyOnly.map((r) => r.nodeId),
+      ["n2", "n1"]
+    );
+
+    // Download sort orders by b-healthy download speed descending
+    const byDownload = filterAndSortCompareRows(allRows, {
+      rowFilter: "all",
+      sortCol: "download",
+    });
+    assert.deepEqual(
+      byDownload.map((r) => r.nodeId),
+      ["n2", "n1", "n3"]
+    );
+
+    // Unlocks sort puts n1 (1 unlock) ahead of n2 and n3
+    const byUnlocks = filterAndSortCompareRows(allRows, {
+      rowFilter: "all",
+      sortCol: "unlocks",
+    });
+    assert.equal(byUnlocks[0].nodeId, "n1");
+
+    // Issues filter includes Broken-US (n3) and excludes fully ok-on-healthy n1/n2
+    const issuesOnly = filterAndSortCompareRows(allRows, {
+      rowFilter: "issues",
+    });
+    assert.deepEqual(
+      issuesOnly.map((r) => r.nodeId),
+      ["n3"]
+    );
   });
 });
