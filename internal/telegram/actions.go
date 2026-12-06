@@ -2240,15 +2240,15 @@ func (b *Bot) reuseOrigin(ctx context.Context, s *session, group, previous strin
 func (b *Bot) retestCard(ctx context.Context, s *session, id string) error {
 	status, err := b.ctrl.Status(ctx, s.Actor, id)
 	if err != nil {
-		return b.sessionErrorCard(ctx, s, err)
+		return b.retestErrorCard(ctx, s, id, "", err)
 	}
 	l, err := b.reuseOrigin(ctx, s, status.GroupID, id)
 	if err != nil {
-		return b.sessionErrorCard(ctx, s, err)
+		return b.retestErrorCard(ctx, s, id, status.GroupID, err)
 	}
 	p, err := b.ctrl.RetestPreview(ctx, s.Actor, id, l)
 	if err != nil {
-		return b.sessionErrorCard(ctx, s, err)
+		return b.retestErrorCard(ctx, s, id, status.GroupID, err)
 	}
 	s.Launch = l
 	s.Key = l

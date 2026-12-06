@@ -426,6 +426,11 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 					return b.previewCard(ctx, s, p, "")
 				}
 				if !control.IsCode(err, control.CodeNotFound) {
+					// Save the launch session (with its group scope) first so the
+					// error card buttons act on it, not on an empty session.
+					if saveErr := b.saveSession(ctx, s, true); saveErr != nil {
+						return saveErr
+					}
 					return b.sessionErrorCard(ctx, s, err)
 				}
 				if err = b.saveSession(ctx, s, true); err != nil {

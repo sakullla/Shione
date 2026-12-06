@@ -92,12 +92,16 @@ func TestMentionRoutesByContent(t *testing.T) {
 	}
 }
 
-// TestBareGroupTestHintsAndRemovesSensitiveSource answers a group /test
-// without @bot with a short notice; a message with a subscription is queued
-// for deletion like any sensitive source and the notice cleans itself up.
-func TestBareGroupTestHintsAndRemovesSensitiveSource(t *testing.T) {
+// TestBareGroupTestHintsOnceAndKeepsTheMessage answers a group /test
+// without @bot with a self-cleaning usage notice at most once per group in
+// ten minutes. The message may belong to another bot (koipy), so it is never
+// deleted; a subscription in it only makes the notice ask the sender to
+// delete it.
+func TestBareGroupTestHintsOnceAndKeepsTheMessage(t *testing.T) {
 	e := newBotEnv(t, false)
-	// Not allocated: the command may be for another bot, stay silent.
+	now := time.Now()
+	e.bot.now = func() time.Time { return now }
+	// Not allocated: stay silent.
 	e.groupMsg(t, &Message{MessageID: 20, From: &User{ID: 200}, Text: "/test https://example.com/sub"})
 	if e.api.count() != 0 {
 		t.Fatalf("unallocated group answered: %s", e.api.allMessages())
@@ -106,29 +110,38 @@ func TestBareGroupTestHintsAndRemovesSensitiveSource(t *testing.T) {
 
 	e.groupMsg(t, &Message{MessageID: 21, From: &User{ID: 200}, ThreadID: 7, Text: "/test https://example.com/sub?token=secret"})
 	hint := e.api.cardAt(t, -10001, 7)
-	if !strings.Contains(hint.Text, "/test@testbot") || !strings.Contains(hint.Text, "自动删除") || strings.Contains(hint.Text, "secret") {
+	if !strings.Contains(hint.Text, "/test@testbot") || !strings.Contains(hint.Text, "请自行删除") || strings.Contains(hint.Text, "secret") {
 		t.Fatalf("bare /test hint = %q", hint.Text)
 	}
-	if next, warn, submitter, ok := e.pendingDelete(t, -10001, 21); !ok || warn != 1 || submitter != 200 || next != 0 {
-		t.Fatalf("sensitive source queue next=%d warn=%d submitter=%d ok=%v", next, warn, submitter, ok)
+	if _, _, _, ok := e.pendingDelete(t, -10001, 21); ok {
+		t.Fatal("the original message must never be deleted")
 	}
-	if next, warn, _, ok := e.pendingDelete(t, -10001, hint.ID); !ok || warn != 0 || next <= e.bot.now().Unix() {
+	if next, warn, _, ok := e.pendingDelete(t, -10001, hint.ID); !ok || warn != 0 || next != now.Add(transientNoticeLife).Unix() {
 		t.Fatalf("hint cleanup next=%d warn=%d ok=%v", next, warn, ok)
 	}
+
+	// Within the quiet window the group gets no second notice.
+	sent := e.api.count()
+	e.groupMsg(t, &Message{MessageID: 22, From: &User{ID: 301}, ThreadID: 8, Text: "/test"})
+	if e.api.count() != sent {
+		t.Fatalf("second notice within ten minutes: %s", e.api.lastMessage())
+	}
+	if _, _, _, ok := e.pendingDelete(t, -10001, 22); ok {
+		t.Fatal("a plain /test command must not be deleted")
+	}
+
+	now = now.Add(groupNoticeQuiet + time.Minute)
+	e.groupMsg(t, &Message{MessageID: 23, From: &User{ID: 200}, ThreadID: 9, Text: "/test"})
+	if hint := e.api.cardAt(t, -10001, 9); !strings.Contains(hint.Text, "/test@testbot") || strings.Contains(hint.Text, "请自行删除") {
+		t.Fatalf("bare /test without input = %q", hint.Text)
+	}
+	// Only the expired first notice is removed; user messages never are.
 	e.bot.cleanGroupSources(context.Background())
 	e.api.mu.Lock()
 	deleted := append([][2]int64(nil), e.api.deleted...)
 	e.api.mu.Unlock()
-	if len(deleted) != 1 || deleted[0] != [2]int64{-10001, 21} {
-		t.Fatalf("deleted = %v, want only the source now", deleted)
-	}
-
-	e.groupMsg(t, &Message{MessageID: 22, From: &User{ID: 200}, ThreadID: 8, Text: "/test"})
-	if hint := e.api.cardAt(t, -10001, 8); !strings.Contains(hint.Text, "/test@testbot") || strings.Contains(hint.Text, "自动删除") {
-		t.Fatalf("bare /test without input = %q", hint.Text)
-	}
-	if _, _, _, ok := e.pendingDelete(t, -10001, 22); ok {
-		t.Fatal("a plain /test command must not be deleted")
+	if len(deleted) != 1 || deleted[0] != [2]int64{-10001, hint.ID} {
+		t.Fatalf("deleted = %v, want only the expired notice %d", deleted, hint.ID)
 	}
 }
 
@@ -512,5 +525,76 @@ func TestGroupAndInviteCardsUseSharedVocabulary(t *testing.T) {
 		}
 		c.card.Markup.Rows = rows
 		checkCardLayout(t, c)
+	}
+}
+
+// TestRetestFailureCardLeadsBackToTask: a retest that fails before its draft
+// exists offers the task and task list, not the caller's draft.
+func TestRetestFailureCardLeadsBackToTask(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	e.send(200, "/test #fast "+nativeYAML)
+	task := e.tasks("200")[0].TaskID
+	e.dispatch(task)
+	e.bot.drain(ctx)
+	terminal := e.api.cardAt(t, 200, 0)
+	// An open personal draft must not take over the error card's buttons.
+	e.send(200, "/preview "+nativeYAML)
+	// The task's only backend is gone: the retest preview fails.
+	if err := e.ctrl.DeleteBackend(ctx, "100", "b1"); err != nil {
+		t.Fatal(err)
+	}
+	e.click(t, 200, terminal, lblRetest)
+	card := e.api.cardAt(t, 200, 0)
+	back := findButton(t, card, lblBackTask)
+	findButton(t, card, lblTasks)
+	for _, row := range card.Markup.Rows {
+		for _, b := range row {
+			if b.Text == lblBack || b.Text == lblBackConfirm {
+				t.Fatalf("retest error card points at the draft: %+v", card.Markup.Rows)
+			}
+		}
+	}
+	var cmd, value string
+	if err := e.bot.db.QueryRow("SELECT command,value FROM tg_actions WHERE id=?", back.Data).Scan(&cmd, &value); err != nil || cmd != "status" || value != task {
+		t.Fatalf("back to task = %s %s err=%v (card %q)", cmd, value, err, card.Text)
+	}
+	e.click(t, 200, card, lblBackTask)
+	if detail := e.api.cardAt(t, 200, 0); detail.ID != card.ID {
+		t.Fatalf("back to task did not open the task in place: %+v", detail)
+	}
+}
+
+// TestLaunchEntryErrorKeepsGroupScope: when a group entry's draft cannot be
+// read, the launch session (with its group) is saved before the error card,
+// so its buttons act in the group scope.
+func TestLaunchEntryErrorKeepsGroupScope(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	setupGroup(t, e)
+	code := e.launchFor(t, 200, 40, lblGroupQuota)
+	e.send(200, "/start launch_"+code)
+	e.send(200, nativeYAML)
+	if _, err := e.bot.db.Exec("DELETE FROM tg_sessions WHERE slot=?", code); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.bot.db.Exec(`UPDATE drafts SET snapshot=json_set(snapshot,'$.Request.group_id',123) WHERE json_extract(snapshot,'$.Request.continuation_id')=?`, code); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ctrl.ContinuationDraft(ctx, "200", code); err == nil || control.IsCode(err, control.CodeNotFound) {
+		t.Fatalf("draft read error = %v, want a non-NotFound failure", err)
+	}
+	e.send(200, "/start launch_"+code)
+	card := e.api.cardAt(t, 200, 0)
+	if len(card.Markup.Rows) == 0 {
+		t.Fatalf("error card without buttons: %q", card.Text)
+	}
+	s, err := e.bot.loadSession(ctx, "200", 200, code)
+	if err != nil || s.GroupID != "-10001" || s.Launch != code {
+		t.Fatalf("launch session group=%q launch=%q err=%v", s.GroupID, s.Launch, err)
+	}
+	var slot string
+	if err := e.bot.db.QueryRow("SELECT slot FROM tg_actions WHERE id=?", card.Markup.Rows[0][0].Data).Scan(&slot); err != nil || slot != code {
+		t.Fatalf("error card bound to slot %q err=%v", slot, err)
 	}
 }

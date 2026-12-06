@@ -938,7 +938,7 @@ Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</c
 	"💡 群内用法":       "💡 Group usage",
 	"💡 群内测试需指明机器人": "💡 Address the bot to test in a group",
 	"请使用 %s 订阅链接 发起测试，或回复含订阅的消息发送 %s。":    "Send %s with a subscription link to start a test, or reply %s to a message with a subscription.",
-	"🔒 含订阅的原消息将自动删除。":                     "🔒 The original message with the subscription will be deleted.",
+	"🔒 原消息含订阅，请自行删除以免泄露。": "🔒 Your message contains a subscription; please delete it yourself to keep it private.",
 	"ℹ️ 本群暂无可用执行节点，可使用个人额度":               "ℹ️ This group has no usable backend; you can use your personal quota",
 	"⛔ 本群暂无可用执行节点":                        "⛔ No usable backend in this group",
 	"本群尚未分配执行节点":                          "No backend is allocated to this group",
@@ -975,5 +975,6 @@ Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</c
 	"← 返回邀请卡":                             "← Back to invitation",
 	"← 返回调整":                              "← Back to adjust",
 	"✍️ 继续提交":                             "✍️ Keep submitting",
+	"← 返回任务": "← Back to task",
 	"❌ 放弃邀请并执行":                           "❌ Abandon and run",
 }

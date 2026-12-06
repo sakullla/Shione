@@ -109,12 +109,17 @@ func (b *Bot) groupUsageNotice(ctx context.Context, m *Message, l lang, name str
 	return b.sendGroupNotice(ctx, m, text, nil)
 }
 
-// bareTestNotice answers a group /test without @bot. A message that carries
-// importable input is removed like any sensitive source. Groups where the bot
-// is not allocated stay silent, since the command may be for another bot.
+// bareTestNotice answers a group /test without @bot with a usage notice, at
+// most once per group within groupNoticeQuiet. The command may belong to
+// another bot in the group (such as koipy), so the original message is never
+// deleted; when it carries a subscription the notice asks the sender to
+// delete it. Groups where the bot is not allocated stay silent.
 func (b *Bot) bareTestNotice(ctx context.Context, m *Message, args string) error {
 	g, err := b.ctrl.Group(ctx, strconv.FormatInt(m.Chat.ID, 10))
 	if err != nil || !g.Enabled {
+		return nil
+	}
+	if !b.allowGroupNotice("bare-test:" + strconv.FormatInt(m.Chat.ID, 10)) {
 		return nil
 	}
 	name, err := b.botName(ctx)
@@ -127,10 +132,7 @@ func (b *Bot) bareTestNotice(ctx context.Context, m *Message, args string) error
 		trf(l, "请使用 %s 订阅链接 发起测试，或回复含订阅的消息发送 %s。", hcode("/test@"+name), hcode("/test@"+name)),
 	}
 	if m.Document != nil || looksImportable(args) {
-		if err = b.queueSensitiveDelete(ctx, m.Chat.ID, m.MessageID, m.From.ID); err != nil {
-			return err
-		}
-		lines = append(lines, tr(l, "🔒 含订阅的原消息将自动删除。"))
+		lines = append(lines, tr(l, "🔒 原消息含订阅，请自行删除以免泄露。"))
 	}
 	return b.sendGroupNotice(ctx, m, strings.Join(lines, "\n"), nil)
 }
@@ -395,4 +397,45 @@ func (b *Bot) inviteSlotConfirm(ctx context.Context, actor string, m *Message, s
 		trf(l, "执行 %s 将放弃当前邀请。", hcode("/"+cmd)) + "\n" +
 		tr(l, "继续提交请直接发送订阅链接、分享链接或配置文件。")
 	return b.card(ctx, s, text, []choice{{lblKeepInvite, "inv-slot-keep", id}, {lblLeaveInvite, "inv-slot-leave", id + "|" + string(raw)}})
+}
+
+// retestErrorCard reports a retest that failed before a retest draft exists.
+// Its next steps lead back to the task (and, in the personal scope, the task
+// list) instead of acting on whatever draft the caller's session holds.
+func (b *Bot) retestErrorCard(ctx context.Context, s *session, id, groupID string, err error) error {
+	l := s.lang
+	if l == "" {
+		l = b.langOf(ctx, s.ChatID)
+	}
+	text := tr(l, toastRetryLater)
+	var reqErr *control.RequestError
+	if errors.As(err, &reqErr) {
+		text = localizeControlError(l, reqErr)
+	}
+	var row []choice
+	if s.GroupID == "" && groupID == "" {
+		row = append(row, choice{lblTasks, "history", ""})
+	}
+	if !control.IsCode(err, control.CodeNotFound) {
+		row = append(row, choice{lblBackTask, "status", id})
+	}
+	if len(row) == 0 {
+		row = append(row, homeChoice())
+	}
+	if s.ChatID <= 0 || s.Actor == "" {
+		_, sendErr := b.client.SendMessage(ctx, s.ChatID, text)
+		return sendErr
+	}
+	// Version 0: the buttons recheck access when tapped and do not depend on
+	// the caller's draft revision.
+	ks := *s
+	ks.Version = 0
+	ks.lang = l
+	keys, kErr := b.keys(ctx, &ks, [][]choice{row})
+	if kErr != nil {
+		_, sendErr := b.client.SendMessage(ctx, s.ChatID, text)
+		return sendErr
+	}
+	_, sendErr := b.client.sendCard(ctx, s.ChatID, s.ThreadID, text, keys)
+	return sendErr
 }
