@@ -134,14 +134,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setAccount(me.account);
       setAuthSource(me.source || "");
       setApiSession(me.csrf_token || "", true);
-      await Promise.all([refreshGroups(), refreshSystem()]);
+      const isInviteStart = startParam.startsWith("invite_");
+      if (!isInviteStart) {
+        await Promise.all([refreshGroups(), refreshSystem()]);
+      }
 
       if (startParam) {
         const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.delete("invite");
         nextUrl.searchParams.delete("report");
         nextUrl.searchParams.delete("draft");
         nextUrl.searchParams.delete("rule");
-        if (startParam.startsWith("launch_")) {
+        if (isInviteStart) {
+          const inviteId = startParam.slice(7);
+          nextUrl.searchParams.delete("group_id");
+          nextUrl.hash = `#invite/${encodeURIComponent(inviteId)}`;
+          window.history.replaceState(null, "", nextUrl);
+          window.dispatchEvent(new HashChangeEvent("hashchange"));
+        } else if (startParam.startsWith("launch_")) {
           const launch = await api<{
             group_id?: string;
             continuation_id?: string;
@@ -310,7 +320,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             }
           );
           if (window.location.hash.includes("tgWebApp")) {
-            window.history.replaceState(null, "", window.location.pathname);
+            window.history.replaceState(
+              null,
+              "",
+              window.location.pathname + window.location.search
+            );
           }
           bridge.ready?.();
           bridge.expand?.();

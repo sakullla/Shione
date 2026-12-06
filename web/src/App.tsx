@@ -12,6 +12,7 @@ import { WorkbenchPage } from "@/pages/WorkbenchPage";
 import { HistoryPage } from "@/pages/HistoryPage";
 import { TaskDetailPage } from "@/pages/TaskDetailPage";
 import { AccountPage } from "@/pages/AccountPage";
+import { InvitePage } from "@/pages/InvitePage";
 
 const AdminPage = React.lazy(() =>
   import("@/pages/admin/AdminPage").then((m) => ({ default: m.AdminPage }))
@@ -20,6 +21,7 @@ const AdminPage = React.lazy(() =>
 function WorkspaceRouter() {
   const { stage, setupInfo, miniError } = useApp();
   const [route, setRoute] = useState<ParsedRoute>(() => parseLocation());
+  const [allowInviteLogin, setAllowInviteLogin] = useState(false);
 
   useEffect(() => {
     const sync = () => setRoute(parseLocation());
@@ -31,12 +33,22 @@ function WorkspaceRouter() {
     };
   }, []);
 
+  useEffect(() => {
+    if (stage !== "login" || route.rawPage !== "invite") {
+      setAllowInviteLogin(false);
+    }
+  }, [stage, route.rawPage, route.id]);
+
   if (stage === "loading") {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] text-sm text-[var(--muted)]">
         <div className="flex items-center gap-2.5">
           <Loader2 className="h-4 w-4 animate-spin text-[var(--brand)]" />
-          <span>{t("正在打开汐音工作台…")}</span>
+          <span>
+            {route.rawPage === "invite"
+              ? t("正在验证受邀身份…")
+              : t("正在打开汐音工作台…")}
+          </span>
         </div>
       </div>
     );
@@ -65,7 +77,20 @@ function WorkspaceRouter() {
   }
 
   if (stage === "login") {
+    if (route.rawPage === "invite" && !allowInviteLogin) {
+      return (
+        <InvitePage
+          inviteId={route.id}
+          unauthenticated
+          onRequestLogin={() => setAllowInviteLogin(true)}
+        />
+      );
+    }
     return <LoginPage />;
+  }
+
+  if (route.rawPage === "invite") {
+    return <InvitePage inviteId={route.id} />;
   }
 
   return (

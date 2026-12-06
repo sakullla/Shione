@@ -660,3 +660,71 @@ export interface LinkChallenge {
   personal_tasks: number;
   personal_rules: number;
 }
+
+export interface InvitePresetOption {
+  kind: "quick" | "rule" | "custom" | string;
+  id: string;
+  name: string;
+  description?: string;
+  items?: string[];
+  sort_by?: string;
+}
+
+export interface InviteBackendSummary {
+  id: string;
+  name: string;
+  state: "online" | "offline" | "degraded" | "unknown" | string;
+}
+
+export type InviteState =
+  | "open"
+  | "claimed"
+  | "pending_confirm"
+  | "submitted"
+  | "canceled"
+  | "expired"
+  | string;
+
+export interface InviteContext {
+  id: string;
+  state: InviteState;
+  role: "invitee" | "sponsor" | string;
+  can_submit: boolean;
+  group_id: string;
+  group_title: string;
+  sponsor_name: string;
+  recipient_id: number;
+  recipient_name?: string;
+  quota_scope: "group" | "personal" | string;
+  quota_label: string;
+  personal_group_report: boolean;
+  require_confirm: boolean;
+  allow_pick: boolean;
+  preset: InvitePresetOption;
+  available_presets?: InvitePresetOption[];
+  backends: InviteBackendSummary[];
+  items?: string[];
+  filter: NodeFilter;
+  filter_locked: boolean;
+  expires_at: string;
+  claim_expires_at?: string | null;
+  server_now: string;
+  draft_id?: string;
+  draft_revision?: number;
+  draft_nodes?: number;
+  task_id?: string;
+}
+
+export interface InvitePreviewResponse extends PreviewResponse {
+  preset: InvitePresetOption;
+  claim_expires_at?: string | null;
+}
+
+export interface InviteSubmitResponse {
+  id: string;
+  state: InviteState;
+  task_id?: string;
+  draft_id?: string;
+  draft_nodes?: number;
+  status?: TaskStatus | null;
+}

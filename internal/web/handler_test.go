@@ -170,6 +170,110 @@ func TestPublicPageSessionsAndMiniApp(t *testing.T) {
 	}
 }
 
+func TestMiniAppInviteGuestSessionAndRoutes(t *testing.T) {
+	ctrl, _ := newTestControl(t)
+	apiMux := http.NewServeMux()
+	auth := ctrl.HTTPAuthenticator(nil)
+	apiMux.HandleFunc("/v1/telegram/invites/{id}", func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := auth(r)
+		if !ok {
+			http.Error(w, `{"code":"unauthorized","error":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":     r.PathValue("id"),
+			"actor":  actor,
+			"method": r.Method,
+		})
+	})
+	apiMux.Handle("/", control.NewServer(ctrl, nil).Handler())
+
+	s := httptest.NewServer(NewHandler(ctrl, "invite-fixture-token", apiMux))
+	defer s.Close()
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+	do := func(method, path string, data any, extra map[string]string) (int, []byte) {
+		t.Helper()
+		var body io.Reader
+		if data != nil {
+			encoded, _ := json.Marshal(data)
+			body = bytes.NewReader(encoded)
+		}
+		req, err := http.NewRequest(method, s.URL+path, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		for k, v := range extra {
+			req.Header.Set(k, v)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.StatusCode, b
+	}
+
+	// Browser ?invite=<id> route serves standalone shell HTML without remote Telegram SDK.
+	code, html := do("GET", "/?invite=inv_demo_123", nil, nil)
+	if code != http.StatusOK || len(html) == 0 || bytes.Contains(html, []byte("telegram.org/js")) {
+		t.Fatalf("GET /?invite=... unexpected: code=%d len=%d", code, len(html))
+	}
+
+	// Unauthenticated guest invite API call is rejected with 401.
+	if code, _ = do("GET", "/v1/telegram/invites/inv_demo_123", nil, nil); code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated guest invite = %d, want 401", code)
+	}
+
+	// Mini App signs in an ungranted Telegram guest with start_param=invite_inv_demo_123.
+	signed := map[string]string{
+		"init_data": signedInit("invite-fixture-token", 998877, time.Now(), "invite_inv_demo_123"),
+	}
+	code, body := do("POST", "/v1/auth/mini-app", signed, nil)
+	var authResp struct {
+		CSRF       string `json:"csrf_token"`
+		StartParam string `json:"start_param"`
+	}
+	if code != http.StatusOK || json.Unmarshal(body, &authResp) != nil || authResp.StartParam != "invite_inv_demo_123" || authResp.CSRF == "" {
+		t.Fatalf("mini-app invite auth failed: code=%d body=%s", code, body)
+	}
+
+	// /v1/auth/me returns source=telegram and authorized=false (no personal grants).
+	code, body = do("GET", "/v1/auth/me", nil, nil)
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"source":"telegram"`)) || !bytes.Contains(body, []byte(`"authorized":false`)) {
+		t.Fatalf("guest /v1/auth/me unexpected: code=%d body=%s", code, body)
+	}
+
+	// Guest still cannot access personal workspace APIs.
+	if code, _ = do("GET", "/v1/backends", nil, nil); code != http.StatusForbidden {
+		t.Fatalf("guest /v1/backends = %d, want 403", code)
+	}
+	if code, _ = do("GET", "/v1/catalog", nil, nil); code != http.StatusForbidden {
+		t.Fatalf("guest /v1/catalog = %d, want 403", code)
+	}
+
+	// Guest can call /v1/telegram/invites/{id}, and POST requires valid CSRF token.
+	code, body = do("GET", "/v1/telegram/invites/inv_demo_123", nil, nil)
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"id":"inv_demo_123"`)) {
+		t.Fatalf("guest GET invite failed: code=%d body=%s", code, body)
+	}
+	if code, _ = do("POST", "/v1/telegram/invites/inv_demo_123", map[string]any{}, nil); code != http.StatusUnauthorized {
+		t.Fatalf("guest POST invite without CSRF = %d, want 401", code)
+	}
+	if code, body = do("POST", "/v1/telegram/invites/inv_demo_123", map[string]any{}, map[string]string{control.CSRFHeader: authResp.CSRF}); code != http.StatusOK || !bytes.Contains(body, []byte(`"method":"POST"`)) {
+		t.Fatalf("guest POST invite with CSRF failed: code=%d body=%s", code, body)
+	}
+}
+
 func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 	read := func(name string) string {
 		t.Helper()
@@ -250,6 +354,10 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 		"/v1/admin/backends/koipy/parse",
 		"/v1/admin/backends/koipy",
 		"/v1/admin/probes/test",
+		"/v1/telegram/invites/",
+		"#invite/",
+		"invite_",
+		"/report.png",
 		"compose.yaml",
 	} {
 		if !strings.Contains(js, req) {

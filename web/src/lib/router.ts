@@ -11,6 +11,7 @@ export interface ParsedRoute {
   page: PrimaryPage;
   rawPage: string;
   id: string;
+  inviteId?: string;
   bookmarkKind?: "task" | "draft" | "rule";
   bookmarkKey?: string;
   accountTab?: "profile" | "usage" | "rules";
@@ -58,6 +59,17 @@ export function resolveAdminRoute(rawKey: string): {
 export function parseLocation(loc: Location = window.location): ParsedRoute {
   const url = new URL(loc.href);
   if (!loc.hash || loc.hash === "#") {
+    if (url.searchParams.has("invite")) {
+      const inviteId = (url.searchParams.get("invite") || "").trim();
+      return {
+        page: "test",
+        rawPage: "invite",
+        id: inviteId,
+        inviteId,
+        adminModule: "overview",
+        adminSub: "",
+      };
+    }
     if (url.searchParams.has("report")) {
       return {
         page: "history",
@@ -108,6 +120,17 @@ export function parseLocation(loc: Location = window.location): ParsedRoute {
     .join("/");
 
   switch (first) {
+    case "invite": {
+      const inviteId = rest.trim();
+      return {
+        page: "test",
+        rawPage: "invite",
+        id: inviteId,
+        inviteId,
+        adminModule: "overview",
+        adminSub: "",
+      };
+    }
     case "home":
     case "new":
     case "test":
@@ -207,6 +230,7 @@ export function parseLocation(loc: Location = window.location): ParsedRoute {
 
 export function navigateTo(hash: string): void {
   const url = new URL(window.location.href);
+  url.searchParams.delete("invite");
   url.searchParams.delete("report");
   url.searchParams.delete("draft");
   url.searchParams.delete("rule");
