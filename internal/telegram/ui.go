@@ -186,6 +186,7 @@ func filterSummary(l lang, filter model.Filter) string {
 
 const (
 	legacyExecutorWarningSuffix   = " 使用旧版执行器，测速流量可能无法统计，开始后也可能无法中止。"
+	multiThreadWarningSuffix      = " 版本过旧或不支持多线程测速，将自动降级为单线程执行。"
 	meteredSpeedRestrictionSuffix = " 暂时不能执行限额测速。请选择其他执行位置，或改做轻量检查。"
 )
 
@@ -193,8 +194,10 @@ const (
 // executor notices) into one localized line and deduplicates the rest.
 func summarizeWarnings(l lang, warnings []string) []string {
 	var legacy []string
+	var singleThread []string
 	var others []string
 	seenLegacy := map[string]bool{}
+	seenSingleThread := map[string]bool{}
 	seenOther := map[string]bool{}
 	for _, w := range warnings {
 		w = strings.TrimSpace(w)
@@ -209,9 +212,24 @@ func summarizeWarnings(l lang, warnings []string) []string {
 			}
 			continue
 		}
+		zhPart, enPart, hasBilingual := strings.Cut(w, " / ")
+		if name, ok := strings.CutSuffix(strings.TrimSpace(zhPart), multiThreadWarningSuffix); ok {
+			name = strings.TrimSpace(name)
+			if name != "" && !seenSingleThread[name] {
+				seenSingleThread[name] = true
+				singleThread = append(singleThread, name)
+			}
+			continue
+		}
 		var dup int
 		if _, err := fmt.Sscanf(w, "有 %d 组节点同名，已按导入顺序分别保留。", &dup); err == nil && w == fmt.Sprintf("有 %d 组节点同名，已按导入顺序分别保留。", dup) {
 			w = trf(l, "有 %d 组节点同名，已按导入顺序分别保留。", dup)
+		} else if hasBilingual && strings.TrimSpace(zhPart) != "" && strings.TrimSpace(enPart) != "" {
+			if l == langEN {
+				w = strings.TrimSpace(enPart)
+			} else {
+				w = strings.TrimSpace(zhPart)
+			}
 		}
 		if !seenOther[w] {
 			seenOther[w] = true
@@ -224,6 +242,13 @@ func summarizeWarnings(l lang, warnings []string) []string {
 			out = append(out, trf(l, "%s 使用旧版执行器，流量统计与中止可能受限", esc(listJoin(l, legacy))))
 		} else {
 			out = append(out, trf(l, "%s 等 %d 个后端使用旧版执行器，流量统计与中止可能受限", esc(listJoin(l, legacy[:3])), len(legacy)))
+		}
+	}
+	if len(singleThread) > 0 {
+		if len(singleThread) <= 3 {
+			out = append(out, trf(l, "%s 不支持多线程测速，将自动降级为单线程", esc(listJoin(l, singleThread))))
+		} else {
+			out = append(out, trf(l, "%s 等 %d 个后端不支持多线程测速，将自动降级为单线程", esc(listJoin(l, singleThread[:3])), len(singleThread)))
 		}
 	}
 	for _, w := range others {
@@ -424,6 +449,9 @@ func formatPreview(l lang, p control.Preview) string {
 		}
 		lines = append(lines, fact(l, "后端", listJoin(l, names)))
 	}
+	if tLine := previewThreadsLine(l, p); tLine != "" {
+		lines = append(lines, tLine)
+	}
 	est, left := p.Estimate, p.Usage.Remaining
 	limited := left.Tasks >= 0 || left.DownloadBytes >= 0 || left.UploadBytes >= 0
 	if est.DownloadBytes > 0 || est.UploadBytes > 0 {
@@ -561,6 +589,9 @@ func formatConfirmCard(l lang, p control.Preview, cat control.CatalogView, hasCa
 	if f := filterSummary(l, p.Filter); f != "" {
 		summary = append(summary, fact(l, "筛选", f))
 	}
+	if tLine := previewThreadsLine(l, p); tLine != "" {
+		summary = append(summary, tLine)
+	}
 	left := p.Usage.Remaining
 	limited := left.Tasks >= 0 || left.DownloadBytes >= 0 || left.UploadBytes >= 0
 	if limited {
@@ -659,16 +690,62 @@ func quotaExceededText(l lang, q control.QuotaExceeded) string {
 	}
 }
 
-// speedExceededText names the backend whose duration limit refused a task.
+// speedExceededText names the backend whose duration or thread limit refused a task.
 func speedExceededText(l lang, e control.SpeedLimitExceeded) string {
 	name := e.BackendName
 	if name == "" {
 		name = e.BackendID
 	}
+	if e.Kind == "threads" {
+		if e.Direction == "upload" {
+			return trf(l, "🧵 上传线程 %d 超过后端 %s 的上限 %d", e.RequestedThreads, esc(name), e.MaxThreads)
+		}
+		return trf(l, "🧵 下载线程 %d 超过后端 %s 的上限 %d", e.RequestedThreads, esc(name), e.MaxThreads)
+	}
 	if e.Direction == "upload" {
 		return trf(l, "⏱ 上传时长 %ds 超过后端 %s 的上限 %ds", e.Requested, esc(name), e.MaxSeconds)
 	}
 	return trf(l, "⏱ 下载时长 %ds 超过后端 %s 的上限 %ds", e.Requested, esc(name), e.MaxSeconds)
+}
+
+// previewThreadsLine formats effective download/upload threads for preview and
+// confirmation cards whenever multi-thread or explicit thread overrides apply.
+func previewThreadsLine(l lang, p control.Preview) string {
+	hasDown, hasUp := false, false
+	for _, id := range p.Selection.Selected {
+		if id == engine.ItemDownload {
+			hasDown = true
+		} else if id == engine.ItemUpload {
+			hasUp = true
+		}
+	}
+	if !hasDown && !hasUp && p.Params.DownloadThreads == 0 && p.Params.UploadThreads == 0 {
+		return ""
+	}
+	defDL, defUL := engine.DefaultDownloadThreads, engine.DefaultUploadThreads
+	first := true
+	for _, sp := range p.BackendSpeed {
+		d := max(1, sp.DefaultDownloadThreads)
+		u := max(1, sp.DefaultUploadThreads)
+		if first {
+			defDL, defUL, first = d, u, false
+		} else {
+			defDL = min(defDL, d)
+			defUL = min(defUL, u)
+		}
+	}
+	dl := p.Params.DownloadThreads
+	if dl <= 0 {
+		dl = defDL
+	}
+	ul := p.Params.UploadThreads
+	if ul <= 0 {
+		ul = defUL
+	}
+	if dl <= 1 && ul <= 1 && p.Params.DownloadThreads == 0 && p.Params.UploadThreads == 0 {
+		return ""
+	}
+	return fact(l, "线程", trf(l, "下载 %dT · 上传 %dT", dl, ul))
 }
 
 // concurrencyExceededText names the backend or group policy ceiling that refused a task.
@@ -702,6 +779,41 @@ func speedLimitText(l lang, direction string, limit int, speed control.SpeedSumm
 		return trf(l, "⏱ 上传时长不能超过 %ds（后端 %s 的上限）", limit, who)
 	}
 	return trf(l, "⏱ 下载时长不能超过 %ds（后端 %s 的上限）", limit, who)
+}
+
+// threadLimitText refuses a /params thread count above the smallest limit of
+// the selected backends and names the backends that impose it.
+func threadLimitText(l lang, direction string, limit int, speed control.SpeedSummary, maxFn func(control.SpeedEffective) int) string {
+	var names []string
+	for id, e := range speed.Backends {
+		if maxFn(e) == limit {
+			name := speed.Names[id]
+			if name == "" {
+				name = id
+			}
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	who := strings.Join(names, ", ")
+	if who == "" {
+		if direction == "upload" {
+			return trf(l, "🧵 上传线程不能超过 %d", limit)
+		}
+		return trf(l, "🧵 下载线程不能超过 %d", limit)
+	}
+	if direction == "upload" {
+		return trf(l, "🧵 上传线程不能超过 %d（后端 %s 的上限）", limit, who)
+	}
+	return trf(l, "🧵 下载线程不能超过 %d（后端 %s 的上限）", limit, who)
+}
+
+// threadsLimit renders a thread limit; zero means unlimited (up to engine hard cap).
+func threadsLimit(l lang, threads int) string {
+	if threads <= 0 {
+		return tr(l, "不限")
+	}
+	return fmt.Sprintf("%dT", threads)
 }
 
 // secondsLimit renders a duration limit; zero means unlimited.
@@ -878,6 +990,8 @@ func backendNoticeLines(l lang, codes []string) []string {
 		switch code {
 		case control.NoticeSubscriptionDNSUnsupported:
 			out = append(out, tr(l, "⚠️ 该执行节点版本过旧或不支持订阅 DNS 配置，节点服务器按其自身 DNS 解析。"))
+		case control.NoticeMultiThreadUnsupported:
+			out = append(out, tr(l, "⚠️ 该执行节点版本过旧或不支持多线程测速，已自动降级为单线程执行。"))
 		}
 	}
 	return out
@@ -1241,6 +1355,12 @@ func formatParams(l lang, params control.Params, limit *model.PayloadBytes, spee
 		}
 		return trf(l, "默认 %ds", def)
 	}
+	threads := func(value, def int) string {
+		if value > 0 {
+			return fmt.Sprintf("%dT", value)
+		}
+		return trf(l, "默认 %dT", max(1, def))
+	}
 	conc := tr(l, "默认")
 	if params.Concurrency > 0 {
 		conc = strconv.Itoa(params.Concurrency)
@@ -1251,6 +1371,7 @@ func formatParams(l lang, params control.Params, limit *model.PayloadBytes, spee
 	summary := []string{
 		fact(l, "测速", trf(l, "延迟样本 %d · 下载 %s · 上传 %s", n.LatencySamples, duration(params.DownloadSeconds, speed.DefaultDownloadSeconds), duration(params.UploadSeconds, speed.DefaultUploadSeconds))),
 		fact(l, "上限", trf(l, "下载 %s · 上传 %s", secondsLimit(l, speed.MaxDownloadSeconds), secondsLimit(l, speed.MaxUploadSeconds))),
+		fact(l, "线程", trf(l, "下载 %s（上限 %s） · 上传 %s（上限 %s）", threads(params.DownloadThreads, speed.DefaultDownloadThreads), threadsLimit(l, speed.MaxDownloadThreads), threads(params.UploadThreads, speed.DefaultUploadThreads), threadsLimit(l, speed.MaxUploadThreads))),
 		fact(l, "并发", conc+" · "+fact(l, "排序", sortByLabel(l, params.SortBy))),
 		fact(l, "超时", trf(l, "总 %ds · 单项 %ds · 脚本 %ds", n.TimeoutSeconds, n.SingleTimeoutSeconds, n.ScriptTimeoutSeconds)),
 		fact(l, "单节点流量", formatPerNodeLimit(l, limit)),
@@ -1258,7 +1379,7 @@ func formatParams(l lang, params control.Params, limit *model.PayloadBytes, spee
 	lines := []string{
 		hb(tr(l, "⏱ 执行参数")),
 		"<blockquote>" + strings.Join(summary, "\n") + "</blockquote>",
-		trf(l, "命令示例：%s", hcode("/params download=15 upload=15 concurrency=8")),
+		trf(l, "命令示例：%s", hcode("/params download=15 dl_threads=4 ul_threads=4 concurrency=8")),
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1520,10 +1641,22 @@ func formatParamsCompact(l lang, params control.Params, limit *model.PayloadByte
 	if params.Concurrency > 0 {
 		conc = trf(l, "并发 %d", params.Concurrency)
 	}
+	dlText := "↓ " + dur(params.DownloadSeconds, speed.DefaultDownloadSeconds)
+	if params.DownloadThreads > 0 {
+		dlText += fmt.Sprintf(" %dT", params.DownloadThreads)
+	} else if speed.DefaultDownloadThreads > 1 {
+		dlText += fmt.Sprintf(" %dT", speed.DefaultDownloadThreads)
+	}
+	ulText := "↑ " + dur(params.UploadSeconds, speed.DefaultUploadSeconds)
+	if params.UploadThreads > 0 {
+		ulText += fmt.Sprintf(" %dT", params.UploadThreads)
+	} else if speed.DefaultUploadThreads > 1 {
+		ulText += fmt.Sprintf(" %dT", speed.DefaultUploadThreads)
+	}
 	parts := []string{
 		conc,
-		"↓ " + dur(params.DownloadSeconds, speed.DefaultDownloadSeconds),
-		"↑ " + dur(params.UploadSeconds, speed.DefaultUploadSeconds),
+		dlText,
+		ulText,
 	}
 	if limit != nil && (limit.DownloadBytes > 0 || limit.UploadBytes > 0) {
 		parts = append(parts, formatPerNodeLimit(l, limit))
@@ -1587,6 +1720,12 @@ func formatRuleDetail(l lang, rule control.Rule, isDefault bool, backendNames, i
 	}
 	if rule.Params.UploadSeconds > 0 {
 		pParts = append(pParts, trf(l, "上传 %ds", rule.Params.UploadSeconds))
+	}
+	if rule.Params.DownloadThreads > 0 {
+		pParts = append(pParts, trf(l, "下载 %dT", rule.Params.DownloadThreads))
+	}
+	if rule.Params.UploadThreads > 0 {
+		pParts = append(pParts, trf(l, "上传 %dT", rule.Params.UploadThreads))
 	}
 	sortBy := rule.Params.SortBy
 	if sortBy == "" {

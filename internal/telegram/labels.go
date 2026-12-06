@@ -104,9 +104,12 @@ const (
 	lblGroupQuota    = "🏢 本群额度"
 	lblCancel        = "✖ 取消"
 	lblDiscardDraft  = "✖ 放弃草稿"
-	lblLiveReportDM  = "📊 私聊看实时报告"
-	lblReportDM      = "🖼 私聊看原图"
-	lblDMAdjust      = "💬 私聊调整"
+	lblLiveReportDM    = "📊 私聊看实时报告"
+	lblReportDM        = "🖼 私聊看原图"
+	lblReportGroupDoc  = "🖼 群内发原图"
+	lblPublishGroupDoc = "📤 发到本群"
+	lblPickItems       = "☑️ 自选检测项"
+	lblDMAdjust        = "💬 私聊调整"
 	lblDMConfirm     = "💬 私聊确认"
 	lblDMFill        = "💬 私聊填写"
 	lblDMOpen        = "💬 前往私聊"
@@ -140,7 +143,7 @@ var vocabulary = []string{
 	lblConcurrency, lblTimeout, lblNodeLimit, lblUnlimited, lblResetDefault, lblBackParams, lblHideColumns,
 	lblPageSize, lblStyleTitle, lblStyleBrand, lblStyleFooter, lblShowAll, lblBackStyle, lblClearValue,
 	lblSetDefault, lblUnsetDefault, lblDeleteRule, lblConfirmLink, lblShare,
-	lblMyQuota, lblGroupQuota, lblCancel, lblDiscardDraft, lblLiveReportDM, lblReportDM, lblBackInvite, lblBackAdjust,
+	lblMyQuota, lblGroupQuota, lblCancel, lblDiscardDraft, lblLiveReportDM, lblReportDM, lblReportGroupDoc, lblPublishGroupDoc, lblPickItems, lblBackInvite, lblBackAdjust,
 	lblDMAdjust, lblDMConfirm, lblDMFill, lblDMOpen,
 	lblKeepInvite, lblLeaveInvite, lblAbandonInvite, lblBackTask,
 	lblAppOpen, lblAppContinue, lblAppView, lblAppSubmit,

@@ -487,7 +487,7 @@ func TestGroupAndInviteCardsUseSharedVocabulary(t *testing.T) {
 	// Card-specific actions without a shared counterpart.
 	specific := map[string]bool{
 		"💬 私聊提交": true, "👥 切换为开放邀请": true, "💳 切到个人额度": true,
-		"☐ 允许受邀人自选": true, "☐ 需我确认后再测": true, "🔁 重新发起": true,
+		"☐ 允许受邀人自选": true, "✓ 允许受邀人自选": true, "☐ 需我确认后再测": true, "🔁 重新发起": true,
 	}
 	dynamic := func(s string) bool { return specific[s] }
 	var cases []cardCase

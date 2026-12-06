@@ -135,6 +135,7 @@ func (b *Bot) cleanup(ctx context.Context) error {
 	// Expired staged inputs close their cards before the rows go away.
 	b.expireGroupSources(ctx)
 	b.pruneGroupNotices()
+	b.pruneGroupDocCooldown()
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

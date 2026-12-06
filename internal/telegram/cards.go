@@ -69,8 +69,10 @@ func (b *Bot) keys(ctx context.Context, s *session, rows [][]choice) (keyboard, 
 			version := s.Version
 			switch item.command {
 			case "status", "pages", "page", "morepages", "pages-all", "live-report", "retest", "stop", "share", "home", "help", "settings",
-				"inv-page", "inv-pages", "inv-pages-all", "inv-dm-confirm", "inv-dm-abandon", "inv-dm-presets", "inv-dm-set-preset", "inv-dm-filter", "inv-dm-resend", "inv-dm-back",
-				"inv-cfg", "inv-back", "inv-cancel", "inv-reissue", "inv-presets", "inv-set-quick", "inv-set-rule", "inv-backends", "inv-toggle-backend",
+				"inv-page", "inv-pages", "inv-pages-all", "inv-dm-confirm", "inv-dm-abandon", "inv-dm-presets", "inv-dm-set-preset",
+				"inv-dm-items", "inv-dm-item-cat", "inv-dm-item-toggle", "inv-dm-filter", "inv-dm-resend", "inv-dm-back",
+				"inv-cfg", "inv-back", "inv-cancel", "inv-reissue", "inv-presets", "inv-set-quick", "inv-set-rule",
+				"inv-items", "inv-item-cat", "inv-item-toggle", "inv-backends", "inv-toggle-backend",
 				"inv-toggle-target", "inv-toggle-quota", "inv-toggle-pick", "inv-toggle-confirm", "inv-toggle-group-report",
 				"inv-slot-keep", "inv-slot-leave":
 				version = 0 // Task, invitation and top-level navigation actions recheck access cleanly across refreshes/binding.

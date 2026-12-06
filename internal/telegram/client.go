@@ -412,6 +412,12 @@ func (c *Client) sendPageTo(ctx context.Context, chatID int64, filename string, 
 	}
 	return c.upload(ctx, chatID, filename, data, caption, "document", thread, reply)
 }
+
+// sendDocumentTo uploads a lossless PNG report file via sendDocument to the
+// target chat/topic, preserving thumbnails and upload rate pacing.
+func (c *Client) sendDocumentTo(ctx context.Context, chatID int64, filename string, data []byte, caption string, thread, reply int64) (int64, error) {
+	return c.upload(ctx, chatID, filename, data, caption, "document", thread, reply)
+}
 func (c *Client) upload(ctx context.Context, chatID int64, filename string, data []byte, caption, field string, thread, reply int64) (int64, error) {
 	var buf bytes.Buffer
 	writer := multipart.NewWriter(&buf)

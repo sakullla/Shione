@@ -284,7 +284,9 @@ func TestSponsorAdjustmentPanelRequireConfirmAndReissueInPlace(t *testing.T) {
 	if !strings.Contains(adj.Text, "全量解锁") {
 		t.Fatalf("preset not updated: %q", adj.Text)
 	}
-	e.click(t, 200, adj, "☐ 允许受邀人自选")
+	// New invites default to AllowPick=true; verify sponsor can toggle lock off and back on.
+	e.click(t, 200, adj, "✓ 允许受邀人自选")
+	e.click(t, 200, e.api.cardAt(t, -10001, 21), "☐ 允许受邀人自选")
 	e.click(t, 200, e.api.cardAt(t, -10001, 21), "☐ 需我确认后再测")
 	e.click(t, 200, e.api.cardAt(t, -10001, 21), "← 返回邀请卡")
 	updatedCard := e.api.cardAt(t, -10001, 21)
@@ -530,11 +532,9 @@ func TestGuestInviteHTTPAPIIsolationAndLifecycle(t *testing.T) {
 	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
 		t.Fatal(err)
 	}
+	// New group invites default to allow_pick=true without needing sponsor adjustment.
 	card := e.api.cardAt(t, -10001, 55)
-	e.click(t, 200, card, "🛠 调整")
-	e.click(t, 200, e.api.cardAt(t, -10001, 55), "☐ 允许受邀人自选")
-	e.click(t, 200, e.api.cardAt(t, -10001, 55), "← 返回邀请卡")
-	_, invID, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 55), "💬 私聊提交").URL, "?start=invite_")
+	_, invID, _ := strings.Cut(findButton(t, card, "💬 私聊提交").URL, "?start=invite_")
 
 	// Mint real Telegram Mini App sessions for ungranted guests 301, 302 and sponsor 200.
 	sess301, err := e.ctrl.TelegramSession(ctx, "301")
@@ -722,10 +722,7 @@ func TestInviteReviewP0NoCrossUserDraftHijackAndPresetPreserved(t *testing.T) {
 		t.Fatal(err)
 	}
 	card := e.api.cardAt(t, -10001, 61)
-	e.click(t, 200, card, "🛠 调整")
-	e.click(t, 200, e.api.cardAt(t, -10001, 61), "☐ 允许受邀人自选")
-	e.click(t, 200, e.api.cardAt(t, -10001, 61), "← 返回邀请卡")
-	_, invID, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 61), "💬 私聊提交").URL, "?start=invite_")
+	_, invID, _ := strings.Cut(findButton(t, card, "💬 私聊提交").URL, "?start=invite_")
 
 	origInv, _, err := e.bot.readInvite(ctx, invID)
 	if err != nil {

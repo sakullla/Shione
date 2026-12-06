@@ -25,6 +25,7 @@ var untranslated = map[string]bool{
 	"入口已过期、已使用或身份不符":        true,
 	"尚未提交订阅、分享链接或节点配置": true,
 	legacyExecutorWarningSuffix:   true, // control-owned suffix matched for cross-backend aggregation
+	multiThreadWarningSuffix:      true, // control-owned suffix matched for cross-backend aggregation
 	meteredSpeedRestrictionSuffix: true, // control-owned suffix matched for cross-backend aggregation
 }
 

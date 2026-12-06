@@ -551,6 +551,7 @@ func (b *Bot) startGroupInvite(ctx context.Context, m *Message, actor string, g 
 		PresetKind:    presetKind,
 		PresetID:      presetID,
 		PresetName:    presetName,
+		AllowPick:     true,
 		Backends:      backends,
 		Items:         items,
 		State:         inviteStateOpen,
@@ -595,6 +596,7 @@ func (b *Bot) inviteCard(ctx context.Context, l launch, lg lang, recipient int64
 		PresetKind:  presetKind,
 		PresetID:    presetID,
 		PresetName:  presetName,
+		AllowPick:   true,
 		Backends:    backends,
 		State:       inviteStateOpen,
 	}
@@ -634,6 +636,8 @@ func (b *Bot) invitePresetDisplay(l lang, inv inviteRecord) string {
 	}
 	if inv.AllowPick {
 		base += " · " + tr(l, "允许自选")
+	} else {
+		base += " · " + tr(l, "已锁定")
 	}
 	return base
 }
@@ -837,16 +841,18 @@ func (b *Bot) renderInviteAdjustCard(ctx context.Context, ln launch, inv inviteR
 		quotaBtn = tr(lg, "💳 切回本群额度")
 	}
 	rows := [][]choice{
-		{{lblPresets, "inv-presets", inv.ID}, {lblBackends, "inv-backends", inv.ID}},
-		{{targetLabel, "inv-toggle-target", inv.ID}, {quotaBtn, "inv-toggle-quota", inv.ID}},
-		{{pickLabel, "inv-toggle-pick", inv.ID}, {confirmLabel, "inv-toggle-confirm", inv.ID}},
+		{{lblPresets, "inv-presets", inv.ID}, {lblPickItems, "inv-items", inv.ID}},
+		{{lblBackends, "inv-backends", inv.ID}, {quotaBtn, "inv-toggle-quota", inv.ID}},
+		{{targetLabel, "inv-toggle-target", inv.ID}, {confirmLabel, "inv-toggle-confirm", inv.ID}},
 	}
 	if ln.GroupID == "" {
 		reportLabel := "☐ " + tr(lg, "个人额度回群出图")
 		if inv.PersonalGroupReport {
 			reportLabel = "✓ " + tr(lg, "个人额度回群出图")
 		}
-		rows = append(rows, []choice{{reportLabel, "inv-toggle-group-report", inv.ID}})
+		rows = append(rows, []choice{{pickLabel, "inv-toggle-pick", inv.ID}, {reportLabel, "inv-toggle-group-report", inv.ID}})
+	} else {
+		rows = append(rows, []choice{{pickLabel, "inv-toggle-pick", inv.ID}})
 	}
 	rows = append(rows, []choice{{lblBackInvite, "inv-back", inv.ID}, {lblCancel, "inv-cancel", inv.ID}})
 	sess := &session{Actor: ln.Actor, TGID: ln.TGID, ChatID: ln.Chat, ThreadID: ln.Thread, lang: lg}
@@ -914,6 +920,125 @@ func (b *Bot) renderInviteBackendsAdjust(ctx context.Context, ln launch, inv inv
 	rows = append(rows, []choice{{lblBackAdjust, "inv-cfg", inv.ID}})
 	text := hb(tr(lg, "🖥 选择邀请执行后端")) + "\n" + tr(lg, "至少保留 1 个在线后端。")
 	sess := &session{Actor: ln.Actor, TGID: ln.TGID, ChatID: ln.Chat, ThreadID: ln.Thread, lang: lg}
+	keys, err := b.keys(ctx, sess, rows)
+	return text, keys, err
+}
+
+func (b *Bot) effectiveInviteSelectedItems(ctx context.Context, ln launch, inv inviteRecord, dmSess *session) (control.CatalogView, []string, error) {
+	if dmSess != nil && dmSess.ItemsKnown && inv.AllowPick {
+		cat, _, _, _, _, _, _, err := b.resolveInviteExecution(ctx, ln, inv, "", "")
+		if err != nil {
+			return control.CatalogView{}, nil, err
+		}
+		return cat, intersectAvailable(dmSess.Items, cat.Items), nil
+	}
+	ovKind, ovID := "", ""
+	if dmSess != nil && dmSess.Role != "" && inv.AllowPick {
+		ovKind, ovID = updatedPresetKind(dmSess), updatedPresetID(dmSess)
+	}
+	cat, items, _, _, _, _, _, err := b.resolveInviteExecution(ctx, ln, inv, ovKind, ovID)
+	if err != nil {
+		return control.CatalogView{}, nil, err
+	}
+	return cat, intersectAvailable(items, cat.Items), nil
+}
+
+func (b *Bot) renderInviteItemsCategories(ctx context.Context, sess *session, invID string, cat control.CatalogView, selected []string, catCmd, backLabel, backCmd string, lg lang) (string, keyboard, error) {
+	chosen := make(map[string]bool, len(selected))
+	for _, id := range selected {
+		chosen[id] = true
+	}
+	var rows [][]choice
+	var cur []choice
+	var totalOn, totalAvail int
+	for _, c := range categories {
+		var on, avail int
+		for _, it := range cat.Items {
+			if !it.Enabled || categoryOf(it).id != c.id {
+				continue
+			}
+			avail++
+			if chosen[it.ID] {
+				on++
+			}
+		}
+		if avail == 0 {
+			continue
+		}
+		totalOn += on
+		totalAvail += avail
+		cur = append(cur, choice{fmt.Sprintf("%s %s (%d/%d)", c.dot, tr(lg, c.name), on, avail), catCmd, invID + "|" + c.id + "|0"})
+		if len(cur) == 2 {
+			rows = append(rows, cur)
+			cur = nil
+		}
+	}
+	if len(cur) > 0 {
+		rows = append(rows, cur)
+	}
+	rows = append(rows, []choice{{backLabel, backCmd, invID}})
+	text := hb(tr(lg, lblPickItems)) + "\n" + trf(lg, "已选 %d/%d 项 · 点选分类勾选单项", totalOn, totalAvail)
+	keys, err := b.keys(ctx, sess, rows)
+	return text, keys, err
+}
+
+func (b *Bot) renderInviteItemsCategoryDetail(ctx context.Context, sess *session, invID string, cat control.CatalogView, selected []string, catID string, page int, catCmd, toggleCmd, overviewCmd, backLabel, backCmd string, lg lang) (string, keyboard, error) {
+	c, ok := categoryByID(catID)
+	if !ok {
+		return b.renderInviteItemsCategories(ctx, sess, invID, cat, selected, catCmd, backLabel, backCmd, lg)
+	}
+	chosen := make(map[string]bool, len(selected))
+	for _, id := range selected {
+		chosen[id] = true
+	}
+	var catItems []model.TestItem
+	onCount := 0
+	for _, it := range cat.Items {
+		if !it.Enabled || categoryOf(it).id != catID {
+			continue
+		}
+		catItems = append(catItems, it)
+		if chosen[it.ID] {
+			onCount++
+		}
+	}
+	if len(catItems) == 0 {
+		return b.renderInviteItemsCategories(ctx, sess, invID, cat, selected, catCmd, backLabel, backCmd, lg)
+	}
+	totalPages := (len(catItems) + itemsPerCategoryPage - 1) / itemsPerCategoryPage
+	if page < 0 || page >= totalPages {
+		page = 0
+	}
+	start := page * itemsPerCategoryPage
+	end := min(len(catItems), start+itemsPerCategoryPage)
+	var rows [][]choice
+	var cur []choice
+	for _, it := range catItems[start:end] {
+		prefix := "○ "
+		if chosen[it.ID] {
+			prefix = "✓ "
+		}
+		cur = append(cur, choice{prefix + itemLabel(lg, it), toggleCmd, fmt.Sprintf("%s|%s|%d|%s", invID, catID, page, it.ID)})
+		if len(cur) == 2 {
+			rows = append(rows, cur)
+			cur = nil
+		}
+	}
+	if len(cur) > 0 {
+		rows = append(rows, cur)
+	}
+	var pager []choice
+	if page > 0 {
+		pager = append(pager, choice{lblPrevPage, catCmd, fmt.Sprintf("%s|%s|%d", invID, catID, page-1)})
+	}
+	if page+1 < totalPages {
+		pager = append(pager, choice{lblNextPage, catCmd, fmt.Sprintf("%s|%s|%d", invID, catID, page+1)})
+	}
+	if len(pager) > 0 {
+		rows = append(rows, pager)
+	}
+	rows = append(rows, []choice{{lblBackCategories, overviewCmd, invID}, {backLabel, backCmd, invID}})
+	text := hb(c.dot+" "+tr(lg, c.name)) + "\n" + trf(lg, "已选 %d/%d 项 · 点击项目切换勾选", onCount, len(catItems))
 	keys, err := b.keys(ctx, sess, rows)
 	return text, keys, err
 }
@@ -1063,6 +1188,71 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 	case "inv-presets":
 		_ = b.answer(ctx, q.ID, "")
 		text, keys, err := b.renderInvitePresetsAdjust(ctx, ln, inv, lg)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
+
+	case "inv-items":
+		cat, selected, err := b.effectiveInviteSelectedItems(ctx, ln, inv, nil)
+		if err != nil {
+			return toast("❌ 暂时无法加载检测项")
+		}
+		_ = b.answer(ctx, q.ID, "")
+		sess := &session{Actor: ln.Actor, TGID: ln.TGID, ChatID: ln.Chat, ThreadID: ln.Thread, lang: lg}
+		text, keys, err := b.renderInviteItemsCategories(ctx, sess, inv.ID, cat, selected, "inv-item-cat", lblBackAdjust, "inv-cfg", lg)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
+
+	case "inv-item-cat":
+		catID, pageStr, _ := strings.Cut(extra, "|")
+		cat, selected, err := b.effectiveInviteSelectedItems(ctx, ln, inv, nil)
+		if err != nil {
+			return toast("❌ 暂时无法加载检测项")
+		}
+		_ = b.answer(ctx, q.ID, "")
+		sess := &session{Actor: ln.Actor, TGID: ln.TGID, ChatID: ln.Chat, ThreadID: ln.Thread, lang: lg}
+		text, keys, err := b.renderInviteItemsCategoryDetail(ctx, sess, inv.ID, cat, selected, catID, atoi(pageStr), "inv-item-cat", "inv-item-toggle", "inv-items", lblBackAdjust, "inv-cfg", lg)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
+
+	case "inv-item-toggle":
+		parts := strings.SplitN(extra, "|", 3)
+		if len(parts) != 3 {
+			return toast("⌛ 选项已失效")
+		}
+		catID, page, itemID := parts[0], atoi(parts[1]), parts[2]
+		cat, selected, err := b.effectiveInviteSelectedItems(ctx, ln, inv, nil)
+		if err != nil {
+			return toast("❌ 暂时无法加载检测项")
+		}
+		offered, ok := offeredItem(cat.Items, itemID)
+		if !ok || !offered.Enabled {
+			return toast("⛔ 该项当前不可用")
+		}
+		next := toggled(selected, itemID)
+		if len(next) == 0 {
+			return toast("☑️ 请至少保留 1 个检测项")
+		}
+		inv.PresetKind = "custom"
+		inv.PresetID = "custom"
+		inv.PresetName = "自定义检测项"
+		inv.Items = next
+		if err := b.updateInviteConfig(ctx, inv); err != nil {
+			return err
+		}
+		if sponsorSess, sErr := b.loadSession(ctx, ln.Actor, ln.TGID, ln.ID); sErr == nil && len(sponsorSess.Items) > 0 {
+			sponsorSess.Items = slices.Clone(next)
+			_ = b.saveSession(ctx, sponsorSess, false)
+		}
+		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
+		_ = b.answer(ctx, q.ID, "")
+		sess := &session{Actor: ln.Actor, TGID: ln.TGID, ChatID: ln.Chat, ThreadID: ln.Thread, lang: lg}
+		text, keys, err := b.renderInviteItemsCategoryDetail(ctx, sess, inv.ID, cat, next, catID, page, "inv-item-cat", "inv-item-toggle", "inv-items", lblBackAdjust, "inv-cfg", lg)
 		if err != nil {
 			return err
 		}
@@ -1282,7 +1472,11 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 			return err
 		}
 		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
-		_ = b.answer(ctx, q.ID, "")
+		if inv.AllowPick {
+			_ = b.answer(ctx, q.ID, tr(lg, "✅ 已允许受邀人自选方案与检测项"))
+		} else {
+			_ = b.answer(ctx, q.ID, tr(lg, "🔒 已锁定方案，受邀人不可更改"))
+		}
 		text, keys, err := b.renderInviteAdjustCard(ctx, ln, inv, lg)
 		if err != nil {
 			return err
@@ -1596,24 +1790,82 @@ func (b *Bot) resolveInviteExecution(ctx context.Context, ln launch, inv inviteR
 	return
 }
 
-func (b *Bot) previewInviteInput(ctx context.Context, id string, tg int64, name string, input control.InputRequest, filterOverride *model.Filter, presetKind, presetID string) (control.Preview, inviteRecord, launch, error) {
+type invitePreviewOptions struct {
+	Filter          *model.Filter
+	PresetKind      string
+	PresetID        string
+	Items           []string
+	ItemsSet        bool
+	DownloadThreads int
+	UploadThreads   int
+}
+
+func (b *Bot) previewInviteInput(ctx context.Context, id string, tg int64, name string, input control.InputRequest, opts invitePreviewOptions) (control.Preview, inviteRecord, launch, error) {
 	inv, ln, err := b.claimInvite(ctx, id, tg, name, true)
 	if err != nil {
 		return control.Preview{}, inv, ln, err
 	}
-	_, items, backends, params, effKind, effID, effName, err := b.resolveInviteExecution(ctx, ln, inv, presetKind, presetID)
+	lg := b.langOf(ctx, tg)
+	if opts.DownloadThreads < 0 || opts.UploadThreads < 0 {
+		return control.Preview{}, inv, ln, &inviteAccessError{Code: "invalid_request", Message: tr(lg, "测速线程数不能为负数")}
+	}
+	hasPresetOverride := strings.TrimSpace(opts.PresetKind) != "" || strings.TrimSpace(opts.PresetID) != ""
+	hasThreadOverride := opts.DownloadThreads > 0 || opts.UploadThreads > 0
+	if !inv.AllowPick && (opts.ItemsSet || hasPresetOverride || hasThreadOverride) {
+		return control.Preview{}, inv, ln, &inviteAccessError{Code: "invalid_request", Message: tr(lg, "发起人已锁定本次测试方案与检测项，不允许修改")}
+	}
+	cat, items, backends, params, effKind, effID, effName, err := b.resolveInviteExecution(ctx, ln, inv, opts.PresetKind, opts.PresetID)
 	if err != nil {
 		return control.Preview{}, inv, ln, err
+	}
+	if inv.AllowPick && opts.ItemsSet {
+		var cleaned []string
+		seen := make(map[string]bool, len(opts.Items))
+		for _, raw := range opts.Items {
+			itemID := strings.TrimSpace(raw)
+			if itemID == "" || seen[itemID] {
+				continue
+			}
+			offered, ok := offeredItem(cat.Items, itemID)
+			if !ok {
+				return control.Preview{}, inv, ln, &inviteAccessError{Code: "invalid_request", Message: trf(lg, "❓ 未知检测项：%s", itemID)}
+			}
+			if !offered.Enabled {
+				return control.Preview{}, inv, ln, &inviteAccessError{Code: "invalid_request", Message: trf(lg, "⛔ %s 当前不可用", itemLabel(lg, offered))}
+			}
+			seen[itemID] = true
+			cleaned = append(cleaned, itemID)
+		}
+		if len(cleaned) == 0 {
+			return control.Preview{}, inv, ln, &inviteAccessError{Code: "invalid_request", Message: tr(lg, "☑️ 请至少选择 1 个检测项")}
+		}
+		items = cleaned
+		effKind, effID, effName = "custom", "custom", "自定义检测项"
+	} else if inv.AllowPick && strings.TrimSpace(opts.PresetID) != "" && effID != strings.TrimSpace(opts.PresetID) {
+		return control.Preview{}, inv, ln, &inviteAccessError{Code: "invalid_request", Message: tr(lg, "⛔ 所选方案当前不可用")}
+	}
+	if opts.DownloadThreads > 0 || opts.UploadThreads > 0 {
+		var p control.Params
+		if params != nil {
+			p = *params
+		}
+		if opts.DownloadThreads > 0 {
+			p.DownloadThreads = opts.DownloadThreads
+		}
+		if opts.UploadThreads > 0 {
+			p.UploadThreads = opts.UploadThreads
+		}
+		params = &p
 	}
 	sponsorSess, err := b.loadSession(ctx, ln.Actor, ln.TGID, ln.ID)
 	if err != nil {
 		return control.Preview{}, inv, ln, err
 	}
 	effFilter := sponsorSess.Filter
-	if effFilter.Empty() && filterOverride != nil {
-		effFilter = *filterOverride
+	if effFilter.Empty() && opts.Filter != nil {
+		effFilter = *opts.Filter
 	}
-	if len(sponsorSess.Items) > 0 && inv.PresetKind == "custom" {
+	if len(items) == 0 && len(sponsorSess.Items) > 0 && inv.PresetKind == "custom" {
 		items = slices.Clone(sponsorSess.Items)
 	}
 	req := control.PreviewRequest{
@@ -1633,8 +1885,11 @@ func (b *Bot) previewInviteInput(ctx context.Context, id string, tg int64, name 
 		// Return the invitee's effective preset on the in-memory response without
 		// mutating tg_invites.preset_* so abandoning an open invite preserves the
 		// sponsor's default preset cleanly.
-		if inv.AllowPick && effID != "" && (effKind != inv.PresetKind || effID != inv.PresetID) {
+		if inv.AllowPick && (opts.ItemsSet || (effID != "" && (effKind != inv.PresetKind || effID != inv.PresetID))) {
 			inv.PresetKind, inv.PresetID, inv.PresetName = effKind, effID, effName
+			if effKind == "custom" {
+				inv.Items = slices.Clone(items)
+			}
 		}
 		inv.DraftID = p.DraftID
 		inv.DraftRev = p.Revision
@@ -2074,13 +2329,13 @@ func (b *Bot) inviteGuidanceCard(ctx context.Context, actor string, tg int64, ln
 			keys = append(keys, []button{{Text: tr(lg, lblAppSubmit), URL: miniAppURL(name, b.cfg.MiniAppName, "invite_"+inv.ID), Style: "primary"}})
 		}
 	}
-	var actionRow []choice
+	var rows [][]choice
 	if inv.AllowPick {
-		actionRow = append(actionRow, choice{lblPresets, "inv-dm-presets", inv.ID})
+		rows = append(rows, []choice{{lblPresets, "inv-dm-presets", inv.ID}, {lblPickItems, "inv-dm-items", inv.ID}})
 	}
-	actionRow = append(actionRow, choice{lblAbandonInvite, "inv-dm-abandon", inv.ID})
+	rows = append(rows, []choice{{lblAbandonInvite, "inv-dm-abandon", inv.ID}})
 	dmSess := &session{Actor: actor, TGID: tg, ChatID: tg, Key: "invite_" + inv.ID, lang: lg}
-	btnKeys, err := b.keys(ctx, dmSess, [][]choice{actionRow})
+	btnKeys, err := b.keys(ctx, dmSess, rows)
 	if err != nil {
 		return "", nil, err
 	}
@@ -2114,9 +2369,14 @@ func (b *Bot) invitePreviewConfirmCard(ctx context.Context, actor string, tg int
 	}
 	rows := [][]choice{
 		{{cta, "inv-dm-confirm", inv.ID}},
-		{{"🔍 关键词筛选", "inv-dm-filter", inv.ID}, {"🔁 重新发送", "inv-dm-resend", inv.ID}},
-		{{lblAbandonInvite, "inv-dm-abandon", inv.ID}},
 	}
+	if inv.AllowPick {
+		rows = append(rows, []choice{{lblPresets, "inv-dm-presets", inv.ID}, {lblPickItems, "inv-dm-items", inv.ID}})
+	}
+	rows = append(rows,
+		[]choice{{"🔍 关键词筛选", "inv-dm-filter", inv.ID}, {"🔁 重新发送", "inv-dm-resend", inv.ID}},
+		[]choice{{lblAbandonInvite, "inv-dm-abandon", inv.ID}},
+	)
 	dmSess := &session{Actor: actor, TGID: tg, ChatID: tg, Key: "invite_" + inv.ID, lang: lg}
 	keys, err := b.keys(ctx, dmSess, rows)
 	return text, keys, err
@@ -2233,7 +2493,13 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 				dmSess.Filter = f
 			}
 		}
-		p, updatedInv, updatedLn, pErr := b.previewInviteInput(ctx, inv.ID, tg, displayUserName(m.From), *dmSess.Input, &dmSess.Filter, updatedPresetKind(dmSess), updatedPresetID(dmSess))
+		p, updatedInv, updatedLn, pErr := b.previewInviteInput(ctx, inv.ID, tg, displayUserName(m.From), *dmSess.Input, invitePreviewOptions{
+			Filter:     &dmSess.Filter,
+			PresetKind: updatedPresetKind(dmSess),
+			PresetID:   updatedPresetID(dmSess),
+			Items:      dmSess.Items,
+			ItemsSet:   dmSess.ItemsKnown && inv.AllowPick,
+		})
 		if pErr != nil || p.Filtered == 0 {
 			_ = b.saveSession(ctx, dmSess, true)
 			return b.reply(ctx, tg, formatInputFailure(lg, p, pErr))
@@ -2299,7 +2565,13 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 		return b.reply(ctx, tg, tr(lg, msgNoInput))
 	}
 
-	p, updatedInv, updatedLn, pErr := b.previewInviteInput(ctx, inv.ID, tg, displayUserName(m.From), input, filterOverride, updatedPresetKind(dmSess), updatedPresetID(dmSess))
+	p, updatedInv, updatedLn, pErr := b.previewInviteInput(ctx, inv.ID, tg, displayUserName(m.From), input, invitePreviewOptions{
+		Filter:     filterOverride,
+		PresetKind: updatedPresetKind(dmSess),
+		PresetID:   updatedPresetID(dmSess),
+		Items:      dmSess.Items,
+		ItemsSet:   dmSess.ItemsKnown && inv.AllowPick,
+	})
 	if pErr != nil || p.Filtered == 0 {
 		return b.reply(ctx, tg, formatInputFailure(lg, p, pErr))
 	}
@@ -2450,19 +2722,115 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 	dmSess.Launch = inv.ID
 	dmSess.lang = lg
 
-	// Apply any temporary invitee preset override stored in dmSess.Role without
-	// mutating tg_invites (so abandoning an open invite keeps sponsor's default).
+	// Apply any temporary invitee preset or custom item override stored in dmSess
+	// without mutating tg_invites (so abandoning an open invite keeps sponsor's default).
 	displayInv := inv
-	if inv.AllowPick && dmSess.Role != "" {
-		if _, _, _, _, effKind, effID, effName, rErr := b.resolveInviteExecution(ctx, ln, inv, updatedPresetKind(dmSess), updatedPresetID(dmSess)); rErr == nil && effID != "" {
-			displayInv.PresetKind, displayInv.PresetID, displayInv.PresetName = effKind, effID, effName
+	if inv.AllowPick {
+		if dmSess.ItemsKnown && len(dmSess.Items) > 0 {
+			displayInv.PresetKind = "custom"
+			displayInv.PresetID = "custom"
+			displayInv.PresetName = "自定义检测项"
+			displayInv.Items = slices.Clone(dmSess.Items)
+		} else if dmSess.Role != "" {
+			if _, _, _, _, effKind, effID, effName, rErr := b.resolveInviteExecution(ctx, ln, inv, updatedPresetKind(dmSess), updatedPresetID(dmSess)); rErr == nil && effID != "" {
+				displayInv.PresetKind, displayInv.PresetID, displayInv.PresetName = effKind, effID, effName
+			}
 		}
 	}
 
 	switch a.Command {
 	case "inv-dm-back":
 		_ = b.answer(ctx, q.ID, "")
+		if dmSess.Input != nil {
+			var flt *model.Filter
+			if !dmSess.Filter.Empty() {
+				f := dmSess.Filter
+				flt = &f
+			}
+			if p, updatedInv, updatedLn, pErr := b.previewInviteInput(ctx, inv.ID, tg, displayUserName(q.From), *dmSess.Input, invitePreviewOptions{
+				Filter:     flt,
+				PresetKind: updatedPresetKind(dmSess),
+				PresetID:   updatedPresetID(dmSess),
+				Items:      dmSess.Items,
+				ItemsSet:   dmSess.ItemsKnown && inv.AllowPick,
+			}); pErr == nil && p.Filtered > 0 {
+				dmSess.DraftID, dmSess.Revision = p.DraftID, p.Revision
+				_ = b.saveSession(ctx, dmSess, true)
+				effFilter := dmSess.Filter
+				if sponsorSess, sErr := b.loadSession(ctx, updatedLn.Actor, updatedLn.TGID, updatedLn.ID); sErr == nil && !sponsorSess.Filter.Empty() {
+					effFilter = sponsorSess.Filter
+				}
+				text, keys, err := b.invitePreviewConfirmCard(ctx, actor, tg, updatedLn, updatedInv, p, effFilter, lg)
+				if err != nil {
+					return err
+				}
+				return b.edit(ctx, tg, q.Message.MessageID, text, keys)
+			}
+		}
 		text, keys, err := b.inviteGuidanceCard(ctx, actor, tg, ln, displayInv, lg)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, tg, q.Message.MessageID, text, keys)
+
+	case "inv-dm-items":
+		if !inv.AllowPick {
+			return toast("🔒 发起人已锁定本次测试方案")
+		}
+		cat, selected, err := b.effectiveInviteSelectedItems(ctx, ln, inv, dmSess)
+		if err != nil {
+			return toast("❌ 暂时无法加载检测项")
+		}
+		_ = b.answer(ctx, q.ID, "")
+		text, keys, err := b.renderInviteItemsCategories(ctx, dmSess, inv.ID, cat, selected, "inv-dm-item-cat", lblBack, "inv-dm-back", lg)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, tg, q.Message.MessageID, text, keys)
+
+	case "inv-dm-item-cat":
+		if !inv.AllowPick {
+			return toast("🔒 发起人已锁定本次测试方案")
+		}
+		catID, pageStr, _ := strings.Cut(extra, "|")
+		cat, selected, err := b.effectiveInviteSelectedItems(ctx, ln, inv, dmSess)
+		if err != nil {
+			return toast("❌ 暂时无法加载检测项")
+		}
+		_ = b.answer(ctx, q.ID, "")
+		text, keys, err := b.renderInviteItemsCategoryDetail(ctx, dmSess, inv.ID, cat, selected, catID, atoi(pageStr), "inv-dm-item-cat", "inv-dm-item-toggle", "inv-dm-items", lblBack, "inv-dm-back", lg)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, tg, q.Message.MessageID, text, keys)
+
+	case "inv-dm-item-toggle":
+		if !inv.AllowPick {
+			return toast("🔒 发起人已锁定本次测试方案")
+		}
+		parts := strings.SplitN(extra, "|", 3)
+		if len(parts) != 3 {
+			return toast("⌛ 选项已失效")
+		}
+		catID, page, itemID := parts[0], atoi(parts[1]), parts[2]
+		cat, selected, err := b.effectiveInviteSelectedItems(ctx, ln, inv, dmSess)
+		if err != nil {
+			return toast("❌ 暂时无法加载检测项")
+		}
+		offered, ok := offeredItem(cat.Items, itemID)
+		if !ok || !offered.Enabled {
+			return toast("⛔ 该项当前不可用")
+		}
+		next := toggled(selected, itemID)
+		if len(next) == 0 {
+			return toast("☑️ 请至少保留 1 个检测项")
+		}
+		dmSess.Items = next
+		dmSess.ItemsKnown = true
+		dmSess.Role = "custom|custom"
+		_ = b.saveSession(ctx, dmSess, true)
+		_ = b.answer(ctx, q.ID, "")
+		text, keys, err := b.renderInviteItemsCategoryDetail(ctx, dmSess, inv.ID, cat, next, catID, page, "inv-dm-item-cat", "inv-dm-item-toggle", "inv-dm-items", lblBack, "inv-dm-back", lg)
 		if err != nil {
 			return err
 		}
@@ -2541,8 +2909,34 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 			return toast("⛔ 所选方案当前不可用")
 		}
 		dmSess.Role = displayInv.PresetKind + "|" + displayInv.PresetID
+		dmSess.Items = nil
+		dmSess.ItemsKnown = false
 		_ = b.saveSession(ctx, dmSess, true)
 		_ = b.answer(ctx, q.ID, tr(lg, "✅ 已切换方案"))
+		if dmSess.Input != nil {
+			var flt *model.Filter
+			if !dmSess.Filter.Empty() {
+				f := dmSess.Filter
+				flt = &f
+			}
+			if p, updatedInv, updatedLn, pErr := b.previewInviteInput(ctx, inv.ID, tg, displayUserName(q.From), *dmSess.Input, invitePreviewOptions{
+				Filter:     flt,
+				PresetKind: updatedPresetKind(dmSess),
+				PresetID:   updatedPresetID(dmSess),
+			}); pErr == nil && p.Filtered > 0 {
+				dmSess.DraftID, dmSess.Revision = p.DraftID, p.Revision
+				_ = b.saveSession(ctx, dmSess, true)
+				effFilter := dmSess.Filter
+				if sponsorSess, sErr := b.loadSession(ctx, updatedLn.Actor, updatedLn.TGID, updatedLn.ID); sErr == nil && !sponsorSess.Filter.Empty() {
+					effFilter = sponsorSess.Filter
+				}
+				text, keys, err := b.invitePreviewConfirmCard(ctx, actor, tg, updatedLn, updatedInv, p, effFilter, lg)
+				if err != nil {
+					return err
+				}
+				return b.edit(ctx, tg, q.Message.MessageID, text, keys)
+			}
+		}
 		text, keys, err := b.inviteGuidanceCard(ctx, actor, tg, ln, displayInv, lg)
 		if err != nil {
 			return err
@@ -2597,8 +2991,17 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 				trf(lg, "已接收 %d 个节点，发起人确认后将在原群话题同步进度。", committedInv.DraftNodes)
 			return b.edit(ctx, tg, q.Message.MessageID, text, keys)
 		}
-		text := hb(tr(lg, "🚀 已开始测试")) + "\n" +
-			tr(lg, "进度已同步到原群话题，完成后可点击群卡片「私聊看原图」获取完整报告。")
+		hint := tr(lg, "进度已同步到原群话题，完成后可点击群卡片「私聊看原图」获取完整报告。")
+		if committedLn.Chat < 0 {
+			kind := "group"
+			if committedLn.GroupID == "" {
+				kind = "group_personal"
+			}
+			if pub, _, _ := b.groupImagePolicy(ctx, delivery{Task: committedInv.TaskID, Chat: committedLn.Chat, Kind: kind}); pub {
+				hint = tr(lg, "进度已同步到原群话题，完成后可在群卡片点击「群内发原图」获取完整无损报告。")
+			}
+		}
+		text := hb(tr(lg, "🚀 已开始测试")) + "\n" + hint
 		return b.edit(ctx, tg, q.Message.MessageID, text, keys)
 	}
 	return toast("⌛ 未知操作")

@@ -48,9 +48,11 @@ type inviteContextResponse struct {
 	AllowPick           bool                   `json:"allow_pick"`
 	Preset              invitePresetOption     `json:"preset"`
 	AvailablePresets    []invitePresetOption   `json:"available_presets,omitempty"`
-	Backends            []inviteBackendSummary `json:"backends"`
-	Items               []string               `json:"items,omitempty"`
-	Filter              model.Filter           `json:"filter"`
+	Backends            []inviteBackendSummary  `json:"backends"`
+	Items               []string                `json:"items,omitempty"`
+	OfferedItems        []model.TestItem        `json:"offered_items,omitempty"`
+	Speed               *control.SpeedEffective `json:"speed,omitempty"`
+	Filter              model.Filter            `json:"filter"`
 	FilterLocked        bool                   `json:"filter_locked"`
 	ExpiresAt           time.Time              `json:"expires_at"`
 	ClaimExpiresAt      *time.Time             `json:"claim_expires_at,omitempty"`
@@ -62,10 +64,13 @@ type inviteContextResponse struct {
 }
 
 type invitePreviewRequest struct {
-	Input      control.InputRequest `json:"input"`
-	Filter     *model.Filter        `json:"filter,omitempty"`
-	PresetKind string               `json:"preset_kind,omitempty"`
-	PresetID   string               `json:"preset_id,omitempty"`
+	Input           control.InputRequest `json:"input"`
+	Filter          *model.Filter        `json:"filter,omitempty"`
+	PresetKind      string               `json:"preset_kind,omitempty"`
+	PresetID        string               `json:"preset_id,omitempty"`
+	Items           []string             `json:"items,omitempty"`
+	DownloadThreads int                  `json:"download_threads,omitempty"`
+	UploadThreads   int                  `json:"upload_threads,omitempty"`
 }
 
 type invitePreviewResponse struct {
@@ -190,6 +195,11 @@ func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord
 	targetIDs := inv.Backends
 	if len(targetIDs) == 0 {
 		targetIDs = onlineBackendsFromCatalog(cat)
+		if len(targetIDs) > 0 {
+			if resolvedCat, cErr := b.ctrl.Catalog(ctx, ln.Actor, ln.GroupID, targetIDs); cErr == nil {
+				cat = resolvedCat
+			}
+		}
 	}
 	for _, id := range targetIDs {
 		if bk, ok := byID[id]; ok {
@@ -267,6 +277,7 @@ func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord
 		quotaLbl = "个人额度"
 	}
 
+	speedEff := cat.Speed.Combined
 	resp := inviteContextResponse{
 		ID:                  inv.ID,
 		State:               inv.State,
@@ -286,6 +297,8 @@ func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord
 		AvailablePresets:    available,
 		Backends:            backends,
 		Items:               slices.Clone(inv.Items),
+		OfferedItems:        slices.Clone(cat.Items),
+		Speed:               &speedEff,
 		Filter:              filter,
 		FilterLocked:        filterLocked,
 		ExpiresAt:           time.Unix(inv.Expires, 0),
@@ -408,7 +421,15 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 			return
 		}
 		id := r.PathValue("id")
-		p, inv, _, err := b.previewInviteInput(ctx, id, tgID, displayName, req.Input, req.Filter, req.PresetKind, req.PresetID)
+		p, inv, _, err := b.previewInviteInput(ctx, id, tgID, displayName, req.Input, invitePreviewOptions{
+			Filter:          req.Filter,
+			PresetKind:      req.PresetKind,
+			PresetID:        req.PresetID,
+			Items:           req.Items,
+			ItemsSet:        req.Items != nil,
+			DownloadThreads: req.DownloadThreads,
+			UploadThreads:   req.UploadThreads,
+		})
 		if err != nil {
 			writeInviteAccessErr(w, err)
 			return

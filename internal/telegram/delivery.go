@@ -47,14 +47,147 @@ func (b *Bot) reportOptions(ctx context.Context, actor string, res control.TaskR
 	return opts, size, total, nil
 }
 
+// groupImagePolicy determines whether a group task card allows public in-group
+// report images, whether automatic image delivery should run, and the localized
+// suppression reason when automatic delivery is disabled. Member allowlists
+// (ListedOnly) gate quota/initiation only and never suppress group reports.
+func (b *Bot) groupImagePolicy(ctx context.Context, d delivery) (publicInGroup, autoReport bool, suppressReason string) {
+	if d.Chat >= 0 || (d.Kind != "group" && d.Kind != "group_personal") {
+		return false, false, ""
+	}
+	g, err := b.ctrl.Group(ctx, strconv.FormatInt(d.Chat, 10))
+	if err != nil {
+		return false, false, ""
+	}
+	if g.Policy.PrivateDetails {
+		return false, false, "ℹ️ 已启用私密详情，默认私聊查看"
+	}
+	if d.Kind == "group_personal" {
+		inv, _, hasInv := b.inviteByTask(ctx, d.Task)
+		if !hasInv || !inv.PersonalGroupReport {
+			return false, false, "ℹ️ 个人额度未开启回群出图，默认私聊查看"
+		}
+	}
+	if b.cfg.DisableAutoReport {
+		return true, false, "ℹ️ 已关闭自动发图，可点下方获取原图"
+	}
+	return true, true, ""
+}
+
+func isTelegramPermissionError(err error) bool {
+	var api *APIError
+	if !errors.As(err, &api) {
+		return false
+	}
+	if api.Code == 403 {
+		return true
+	}
+	if api.Code == 400 {
+		desc := strings.ToLower(api.Description)
+		for _, needle := range []string{
+			"not enough rights",
+			"have no rights",
+			"can't send",
+			"chat_write_forbidden",
+			"send_documents",
+			"send_media",
+			"send_photos",
+			"forbidden",
+		} {
+			if strings.Contains(desc, needle) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func groupDeliveryFailureNote(l lang, state string, page int, err error) string {
+	if isTelegramPermissionError(err) {
+		return tr(l, "⚠️ 自动发图失败 · 机器人缺少发图或发文件权限，授权后可点下方「群内发原图」补发")
+	}
+	if page <= 0 {
+		page = 1
+	}
+	switch state {
+	case "pending":
+		return trf(l, "📬 自动发图受限流 · 第 %d 页稍后重试，也可点下方获取原图", page)
+	case "uncertain":
+		return trf(l, "⚠️ 自动发图状态未确认 · 第 %d 页可点下方获取原图", page)
+	default:
+		return trf(l, "⚠️ 自动发图失败 · 第 %d 页未送达，可点下方获取原图", page)
+	}
+}
+
+func (b *Bot) storedGroupDeliveryFailureNote(ctx context.Context, d delivery, l lang) string {
+	var state, reason string
+	err := b.db.QueryRowContext(ctx, `SELECT state,reason FROM tg_delivery WHERE task=? AND chat=? AND thread=? AND kind=?`, d.Task, d.Chat, d.Thread, d.Kind).Scan(&state, &reason)
+	if err != nil || state == "sent" || (state == "pending" && reason == "") {
+		return ""
+	}
+	if reason == "permission" {
+		return tr(l, "⚠️ 自动发图失败 · 机器人缺少发图或发文件权限，授权后可点下方「群内发原图」补发")
+	}
+	var page int
+	if _, e := fmt.Sscanf(reason, "第 %d 页待取", &page); e == nil && page > 0 {
+		return groupDeliveryFailureNote(l, state, page, nil)
+	}
+	return groupDeliveryFailureNote(l, state, 1, nil)
+}
+
+func (b *Bot) groupCardBody(ctx context.Context, d delivery, l lang, summary control.TaskSummary, failureNote string) string {
+	body := b.withCardNotes(ctx, d, groupSummary(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now()))
+	if !summary.State.Terminal() {
+		return body
+	}
+	if failureNote != "" {
+		return body + "\n" + failureNote
+	}
+	_, autoReport, suppressReason := b.groupImagePolicy(ctx, d)
+	if !autoReport && suppressReason != "" {
+		return body + "\n" + tr(l, suppressReason)
+	}
+	if stored := b.storedGroupDeliveryFailureNote(ctx, d, l); stored != "" {
+		return body + "\n" + stored
+	}
+	return body
+}
+
+func (b *Bot) updateGroupCardFailure(ctx context.Context, d delivery, baseCard string, l lang, note string) {
+	if d.Chat >= 0 || d.Card <= 0 || note == "" {
+		return
+	}
+	updated := baseCard + "\n" + note
+	keys, err := b.groupTaskKeys(ctx, d, true)
+	if err != nil {
+		return
+	}
+	b.deliveryMu.Lock()
+	defer b.deliveryMu.Unlock()
+	if b.edit(ctx, d.Chat, d.Card, updated, keys) == nil {
+		_, _ = b.db.ExecContext(ctx, `UPDATE tg_delivery SET last_text=? WHERE task=? AND chat=? AND thread=? AND kind=?`,
+			updated, d.Task, d.Chat, d.Thread, d.Kind)
+	}
+}
+
 func (b *Bot) groupTaskKeys(ctx context.Context, d delivery, terminal bool) (keyboard, error) {
 	l := b.langOf(ctx, d.TG)
 	s := &session{Actor: d.Actor, TGID: d.TG, ChatID: d.Chat, ThreadID: d.Thread, lang: l}
-	row := []choice{{lblLiveReportDM, "group-report", d.Task}, {lblRefresh, "group-refresh", d.Task}, {lblStop, "group-stop", d.Task}}
-	if terminal {
-		row = []choice{{lblReportDM, "group-report", d.Task}, {lblRetest, "group-retest", d.Task}, {lblNewTest, "group-new", ""}}
+	var rows [][]choice
+	if !terminal {
+		rows = [][]choice{{{lblLiveReportDM, "group-report", d.Task}, {lblRefresh, "group-refresh", d.Task}, {lblStop, "group-stop", d.Task}}}
+	} else if publicInGroup, _, _ := b.groupImagePolicy(ctx, d); publicInGroup {
+		rows = [][]choice{
+			{{lblReportGroupDoc, "group-report-doc", d.Task}, {lblRetest, "group-retest", d.Task}, {lblNewTest, "group-new", ""}},
+			{{lblReportDM, "group-report", d.Task}},
+		}
+	} else {
+		rows = [][]choice{
+			{{lblReportDM, "group-report", d.Task}, {lblPublishGroupDoc, "group-publish-doc", d.Task}},
+			{{lblRetest, "group-retest", d.Task}, {lblNewTest, "group-new", ""}},
+		}
 	}
-	keys, err := b.keys(ctx, s, [][]choice{row})
+	keys, err := b.keys(ctx, s, rows)
 	if err != nil {
 		return nil, err
 	}
@@ -198,20 +331,15 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 	}
 	var status model.TaskStatus
 	var groupImage bool
+	var suppressReason string
 	if d.Chat < 0 {
-		var g control.Group
-		if g, err = b.ctrl.RequireGroup(ctx, d.Actor, strconv.FormatInt(d.Chat, 10), false); err != nil {
+		if _, err = b.ctrl.RequireGroup(ctx, d.Actor, strconv.FormatInt(d.Chat, 10), false); err != nil {
 			if errors.Is(err, control.ErrMembershipUnavailable) {
 				return b.recordDelivery(ctx, d, "pending", "等待核实群成员身份", b.now().Add(10*time.Second))
 			}
 			return b.recordDelivery(ctx, d, "failed", "群成员或策略不再允许投递", b.now())
 		}
-		if d.Kind == "group" {
-			groupImage = !g.Policy.PrivateDetails && !g.Policy.ListedOnly && !b.cfg.DisableAutoReport
-		} else if d.Kind == "group_personal" {
-			inv, _, hasInv := b.inviteByTask(ctx, d.Task)
-			groupImage = hasInv && inv.PersonalGroupReport && !g.Policy.PrivateDetails && !g.Policy.ListedOnly && !b.cfg.DisableAutoReport
-		}
+		_, groupImage, suppressReason = b.groupImagePolicy(ctx, d)
 	}
 	body := ""
 	l := b.langOf(ctx, d.TG)
@@ -220,6 +348,9 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 		err = e
 		if err == nil {
 			body = groupSummary(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now())
+			if summary.State.Terminal() && !groupImage && suppressReason != "" {
+				body += "\n" + tr(l, suppressReason)
+			}
 			status.State = summary.State
 		}
 	} else {
@@ -296,21 +427,40 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 	if groupImage || (d.Kind == "private" || d.Kind == "monitor") && !b.cfg.DisableAutoReport {
 		res, err := b.ctrl.Result(ctx, d.Actor, d.Task)
 		if err != nil {
+			if d.Chat < 0 {
+				_ = b.recordDelivery(ctx, d, "failed", "第 1 页待取", b.now())
+				b.updateGroupCardFailure(ctx, d, card, l, groupDeliveryFailureNote(l, "failed", 1, err))
+			}
 			return err
 		}
 		opts, size, total, err := b.reportOptions(ctx, d.Actor, res, l)
 		if err != nil {
+			if d.Chat < 0 {
+				_ = b.recordDelivery(ctx, d, "failed", "第 1 页待取", b.now())
+				b.updateGroupCardFailure(ctx, d, card, l, groupDeliveryFailureNote(l, "failed", 1, err))
+			}
 			return err
 		}
 		for i := 0; i < total; i++ {
 			page, err := report.RenderPage(res.ResultSet, model.NewPage(i, size, len(res.NodeOrder)), opts)
 			if err != nil {
+				if d.Chat < 0 {
+					_ = b.recordDelivery(ctx, d, "failed", fmt.Sprintf("第 %d 页待取", i+1), b.now())
+					b.updateGroupCardFailure(ctx, d, card, l, groupDeliveryFailureNote(l, "failed", i+1, err))
+				}
 				return err
 			}
 			state, delay, err := b.deliverPage(ctx, d, page)
 			if err != nil || state != "sent" {
+				reason := fmt.Sprintf("第 %d 页待取", page.Index+1)
+				if isTelegramPermissionError(err) {
+					reason = "permission"
+				}
 				if state != "" {
-					_ = b.recordDelivery(ctx, d, state, fmt.Sprintf("第 %d 页待取", page.Index+1), b.now().Add(delay))
+					_ = b.recordDelivery(ctx, d, state, reason, b.now().Add(delay))
+				}
+				if d.Chat < 0 {
+					b.updateGroupCardFailure(ctx, d, card, l, groupDeliveryFailureNote(l, state, page.Index+1, err))
 				}
 				return err
 			}
@@ -390,7 +540,7 @@ func (b *Bot) deliveryResult(ctx context.Context, d delivery) (control.TaskResul
 	if err != nil {
 		return control.TaskResult{}, err
 	}
-	if g.Policy.PrivateDetails || g.Policy.ListedOnly {
+	if g.Policy.PrivateDetails {
 		return control.TaskResult{}, errors.New("group report details are restricted")
 	}
 	res, err := b.ctrl.Result(ctx, d.Actor, d.Task)
@@ -611,6 +761,89 @@ func reportCaption(l lang, r control.TaskResult, p report.PNGPage) string {
 		if len(facts) > 0 {
 			text += "\n" + strings.Join(facts, " · ")
 		}
+		if extra := reportMetricHighlights(l, r); extra != "" {
+			text += "\n" + extra
+		}
 	}
 	return text
+}
+
+func reportMetricHighlights(l lang, r control.TaskResult) string {
+	var parts []string
+	var maxDLT, maxULT int
+	natCounts := map[string]int{}
+	var ipRes, ipDC, ipOther int
+	crossRegion := 0
+	for _, m := range r.Measurements {
+		switch {
+		case m.Kind == model.MetricDownload && m.Threads > maxDLT:
+			maxDLT = m.Threads
+		case m.Kind == model.MetricUpload && m.Threads > maxULT:
+			maxULT = m.Threads
+		case m.ItemID == "network.udp" && m.NATType != "":
+			natCounts[m.NATType]++
+		case m.ItemID == "network.ip_risk" && m.IPQuality != nil:
+			switch strings.ToLower(strings.TrimSpace(m.IPQuality.IPType)) {
+			case "residential", "isp":
+				ipRes++
+			case "hosting", "datacenter":
+				ipDC++
+			default:
+				ipOther++
+			}
+		case strings.HasPrefix(m.ItemID, "service.") && m.UnlockRelation == model.UnlockRelationCrossRegion:
+			crossRegion++
+		}
+	}
+	var threadTags []string
+	if maxDLT > 1 {
+		threadTags = append(threadTags, fmt.Sprintf("↓%dT", maxDLT))
+	}
+	if maxULT > 1 {
+		threadTags = append(threadTags, fmt.Sprintf("↑%dT", maxULT))
+	}
+	if len(threadTags) > 0 {
+		parts = append(parts, trf(l, "线程 %s", strings.Join(threadTags, " ")))
+	}
+	if len(natCounts) > 0 {
+		order := []struct {
+			key   string
+			label string
+		}{
+			{model.NATFullCone, "Full Cone"},
+			{model.NATRestrictedCone, "Restricted"},
+			{model.NATPortRestrictedCone, "Port Restricted"},
+			{model.NATSymmetric, "Symmetric"},
+			{model.NATUDPBlocked, "Blocked"},
+			{model.NATUnknown, "Unknown"},
+		}
+		var natParts []string
+		for _, entry := range order {
+			if c := natCounts[entry.key]; c > 0 {
+				natParts = append(natParts, fmt.Sprintf("%s×%d", entry.label, c))
+			}
+		}
+		if len(natParts) > 0 {
+			parts = append(parts, "NAT "+strings.Join(natParts, "/"))
+		}
+	}
+	if ipRes+ipDC+ipOther > 0 {
+		var ipParts []string
+		if ipRes > 0 {
+			ipParts = append(ipParts, trf(l, "住宅×%d", ipRes))
+		}
+		if ipDC > 0 {
+			ipParts = append(ipParts, trf(l, "机房×%d", ipDC))
+		}
+		if ipOther > 0 && ipRes+ipDC == 0 {
+			ipParts = append(ipParts, trf(l, "已测×%d", ipOther))
+		}
+		if len(ipParts) > 0 {
+			parts = append(parts, trf(l, "IP 质量 %s", strings.Join(ipParts, "/")))
+		}
+	}
+	if crossRegion > 0 {
+		parts = append(parts, trf(l, "跨区/DNS 解锁 %d 项", crossRegion))
+	}
+	return strings.Join(parts, " · ")
 }

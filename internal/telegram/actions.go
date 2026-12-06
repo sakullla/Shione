@@ -13,6 +13,7 @@ import (
 	"github.com/tideecho/tideecho/internal/control"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/report"
 )
 
 // itemsPerCategoryPage is the number of item toggles on one page of a category detail card (2 columns x 6 rows).
@@ -27,6 +28,7 @@ var commonFilterProtocols = []string{
 func isSponsorInviteCommand(cmd string) bool {
 	switch cmd {
 	case "inv-cfg", "inv-back", "inv-cancel", "inv-reissue", "inv-presets", "inv-set-quick", "inv-set-rule",
+		"inv-items", "inv-item-cat", "inv-item-toggle",
 		"inv-backends", "inv-toggle-backend", "inv-toggle-target", "inv-toggle-quota", "inv-toggle-pick",
 		"inv-toggle-confirm", "inv-toggle-group-report":
 		return true
@@ -36,7 +38,8 @@ func isSponsorInviteCommand(cmd string) bool {
 
 func isInviteeDMCommand(cmd string) bool {
 	switch cmd {
-	case "inv-dm-presets", "inv-dm-set-preset", "inv-dm-confirm", "inv-dm-filter", "inv-dm-resend",
+	case "inv-dm-presets", "inv-dm-set-preset", "inv-dm-items", "inv-dm-item-cat", "inv-dm-item-toggle",
+		"inv-dm-confirm", "inv-dm-filter", "inv-dm-resend",
 		"inv-dm-abandon", "inv-dm-back", "inv-page", "inv-pages", "inv-pages-all", "inv-slot-keep", "inv-slot-leave":
 		return true
 	}
@@ -66,6 +69,15 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 				return toast("🚫 仅发起人可调整或取消此邀请")
 			}
 			return b.handleSponsorInviteAction(ctx, q, a, actor, l)
+		}
+		if a.Command == "group-report-doc" {
+			return b.handleGroupReportDoc(ctx, q, a, actor, l, false)
+		}
+		if a.Command == "group-publish-doc" {
+			if q.From.ID != a.TGID || a.Actor != actor {
+				return toast("🚫 仅发起人可公开到本群")
+			}
+			return b.handleGroupReportDoc(ctx, q, a, actor, l, true)
 		}
 		if a.Command == "group-report" || a.Command == "group-refresh" {
 			if q.From.ID == a.TGID && a.Actor == actor {
@@ -119,7 +131,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	}
 	answered := false
 	switch a.Command {
-	case "stop", "params-dl", "params-ul", "params-set-conc", "pick-backend":
+	case "stop", "params-dl", "params-ul", "params-dl-t", "params-ul-t", "params-set-conc", "pick-backend":
 	default:
 		if err = b.answer(ctx, q.ID, ""); err != nil {
 			return err
@@ -280,6 +292,44 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 				s.Params.UploadSeconds = 0
 			} else {
 				s.Params.UploadSeconds = sec
+			}
+			b.persistSessionParams(ctx, s)
+			err = b.paramsCard(ctx, s)
+		}
+	case "params-dl-t", "params-ul-t":
+		b.hydratePersonalPrefs(ctx, s)
+		n := atoi(a.Value)
+		speed, _, sErr := b.paramsPolicy(ctx, s)
+		if sErr != nil {
+			_ = b.answer(ctx, q.ID, "")
+			err = sErr
+		} else if a.Command == "params-dl-t" {
+			if n > 0 && speed.Combined.MaxDownloadThreads > 0 && n > speed.Combined.MaxDownloadThreads {
+				return toast(threadLimitText(l, "download", speed.Combined.MaxDownloadThreads, speed, func(e control.SpeedEffective) int { return e.MaxDownloadThreads }))
+			}
+			if n > engine.MaxSpeedThreads {
+				return toast(trf(l, "🧵 下载线程不能超过 %d", engine.MaxSpeedThreads))
+			}
+			_ = b.answer(ctx, q.ID, "")
+			if n == 0 || s.Params.DownloadThreads == n {
+				s.Params.DownloadThreads = 0
+			} else {
+				s.Params.DownloadThreads = n
+			}
+			b.persistSessionParams(ctx, s)
+			err = b.paramsCard(ctx, s)
+		} else {
+			if n > 0 && speed.Combined.MaxUploadThreads > 0 && n > speed.Combined.MaxUploadThreads {
+				return toast(threadLimitText(l, "upload", speed.Combined.MaxUploadThreads, speed, func(e control.SpeedEffective) int { return e.MaxUploadThreads }))
+			}
+			if n > engine.MaxSpeedThreads {
+				return toast(trf(l, "🧵 上传线程不能超过 %d", engine.MaxSpeedThreads))
+			}
+			_ = b.answer(ctx, q.ID, "")
+			if n == 0 || s.Params.UploadThreads == n {
+				s.Params.UploadThreads = 0
+			} else {
+				s.Params.UploadThreads = n
 			}
 			b.persistSessionParams(ctx, s)
 			err = b.paramsCard(ctx, s)
@@ -711,7 +761,7 @@ func knownPrivateCommand(cmd string) bool {
 	case
 		"fresh", "home", "help", "settings", "settings-lang", "settings-set-lang", "config", "history",
 		"rules", "rule-detail", "rule-set-default", "rule-unset-default", "rule-delete", "usage", "presets", "preset-quick",
-		"preset-rule", "params", "params-dl", "params-ul", "params-conc", "params-set-conc", "params-timeout", "params-set-timeout",
+		"preset-rule", "params", "params-dl", "params-ul", "params-dl-t", "params-ul-t", "params-conc", "params-set-conc", "params-timeout", "params-set-timeout",
 		"params-set-single", "params-limit", "params-set-limit", "params-reset", "style", "style-theme", "style-scale", "style-sort",
 		"style-mask", "style-hide", "style-hide-toggle", "style-hide-clear", "style-page", "style-set-page", "style-title", "style-brand",
 		"style-footer", "style-clear-text", "style-reset", "invite-mode", "more", "current-preview", "preview", "items",
@@ -748,7 +798,7 @@ func (b *Bot) inviteeGroupTaskAction(ctx context.Context, q *CallbackQuery, a ac
 		}
 		d := delivery{Task: inv.TaskID, Actor: ln.Actor, TG: ln.TGID, Chat: a.Chat, Thread: a.Thread, Card: q.Message.MessageID, Kind: kind}
 		sl := b.langOf(ctx, ln.TGID)
-		body := b.withCardNotes(ctx, d, groupSummary(sl, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now()))
+		body := b.groupCardBody(ctx, d, sl, summary, "")
 		keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
 		if keyErr == nil {
 			b.deliveryMu.Lock()
@@ -844,7 +894,7 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 				kind = "group_personal"
 			}
 			d := delivery{Task: a.Value, Actor: actor, TG: a.TGID, Chat: a.Chat, Thread: a.Thread, Card: q.Message.MessageID, Kind: kind}
-			body := b.withCardNotes(ctx, d, groupSummary(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now()))
+			body := b.groupCardBody(ctx, d, l, summary, "")
 			keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
 			if keyErr == nil {
 				b.deliveryMu.Lock()
@@ -954,6 +1004,131 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 	return toast("请在私聊操作")
 }
 
+// handleGroupReportDoc sends lossless PNG report document(s) directly to the
+// group topic. For non-private group cards (publish == false), any current
+// verified group member may trigger it with per-(task, chat) cooldown. For
+// private/personal-unshared cards (publish == true), only the task initiator
+// may explicitly publish to the group.
+func (b *Bot) handleGroupReportDoc(ctx context.Context, q *CallbackQuery, a actionRecord, clickerActor string, l lang, publish bool) error {
+	toast := func(text string) error { return b.answer(ctx, q.ID, tr(l, text)) }
+	groupID := strconv.FormatInt(a.Chat, 10)
+	g, err := b.ctrl.Group(ctx, groupID)
+	if err != nil || !g.Enabled || !g.Policy.Enabled {
+		return toast(toastGroupChanged)
+	}
+	currentSponsor, err := b.ctrl.ResolveTelegram(ctx, strconv.FormatInt(a.TGID, 10))
+	if err != nil || currentSponsor != a.Actor {
+		return toast(toastGroupChanged)
+	}
+	if _, err := b.ctrl.RequireGroup(ctx, a.Actor, groupID, false); err != nil {
+		if errors.Is(err, control.ErrMembershipUnavailable) {
+			return toast("⏳ 暂时无法核实群成员身份，请稍后再试")
+		}
+		return toast(toastGroupChanged)
+	}
+	// Verify the clicking user is a current valid member of this group.
+	m, mErr := b.membership(ctx, groupID, strconv.FormatInt(q.From.ID, 10))
+	if mErr != nil {
+		return toast("⏳ 暂时无法核实群成员身份，请稍后再试")
+	}
+	if !m.Member {
+		return toast("🚫 仅当前群成员可获取本群报告")
+	}
+	status, sErr := b.ctrl.Status(ctx, a.Actor, a.Value)
+	if sErr != nil {
+		return toast(toastGroupChanged)
+	}
+	inv, invLaunch, hasInv := b.inviteByTask(ctx, a.Value)
+	isPersonalGroupInvite := hasInv && invLaunch.Chat == a.Chat && status.GroupID == ""
+	isShareTask := false
+	if status.GroupID == "" && !isPersonalGroupInvite {
+		var cnt int
+		if b.db.QueryRowContext(ctx, "SELECT count(*) FROM tg_launches WHERE task=? AND actor=? AND chat=?", a.Value, a.Actor, a.Chat).Scan(&cnt) == nil && cnt > 0 {
+			isShareTask = true
+		}
+	}
+	if status.GroupID != groupID && !isPersonalGroupInvite && !isShareTask {
+		return toast(toastGroupChanged)
+	}
+	if !publish {
+		if g.Policy.PrivateDetails {
+			return toast("🔒 本群已开启私密详情，请使用私聊查看")
+		}
+		if isPersonalGroupInvite && (!hasInv || !inv.PersonalGroupReport) {
+			return toast("🔒 该任务未允许回群出图，请使用私聊查看")
+		}
+		if isShareTask {
+			return toast("🚫 仅发起人可公开到本群")
+		}
+	} else if q.From.ID != a.TGID || a.Actor != clickerActor {
+		return toast("🚫 仅发起人可公开到本群")
+	}
+
+	cdKey := groupDocCooldownKey{task: a.Value, chat: a.Chat}
+	now := b.now()
+	b.groupDocMu.Lock()
+	if until, ok := b.groupDocCooldown[cdKey]; ok && now.Before(until) {
+		remain := int(until.Sub(now).Seconds()) + 1
+		if remain < 1 {
+			remain = 1
+		}
+		b.groupDocMu.Unlock()
+		return b.answer(ctx, q.ID, trf(l, "⏳ 刚刚已发送过原图，请 %d 秒后再试", remain))
+	}
+	b.groupDocCooldown[cdKey] = now.Add(groupDocCooldownWindow)
+	b.groupDocMu.Unlock()
+
+	clearCooldown := func() {
+		b.groupDocMu.Lock()
+		delete(b.groupDocCooldown, cdKey)
+		b.groupDocMu.Unlock()
+	}
+
+	res, resErr := b.ctrl.Result(ctx, a.Actor, a.Value)
+	if resErr != nil {
+		clearCooldown()
+		return toast("❌ 暂时无法获取报告")
+	}
+	if len(res.NodeOrder) == 0 && res.Failure == nil {
+		clearCooldown()
+		return toast("📭 任务没有可渲染的节点")
+	}
+	opts, size, total, optErr := b.reportOptions(ctx, a.Actor, res, l)
+	if optErr != nil {
+		clearCooldown()
+		return toast("❌ 暂时无法获取报告")
+	}
+	firstPage, renderErr := report.RenderPage(res.ResultSet, model.NewPage(0, size, len(res.NodeOrder)), opts)
+	if renderErr != nil {
+		clearCooldown()
+		return toast("❌ 报告渲染失败，请稍后重试")
+	}
+	if _, sendErr := b.client.sendDocumentTo(ctx, a.Chat, reportFilename(res, 1, firstPage.Total), firstPage.PNG, reportCaption(l, res, firstPage), a.Thread, q.Message.MessageID); sendErr != nil {
+		clearCooldown()
+		if isTelegramPermissionError(sendErr) {
+			return toast("🚫 机器人缺少在本群发送文件的权限，请授权后重试，或点击「私聊看原图」/ 工作台查看")
+		}
+		return toast("❌ 群内发送原图失败，请稍后重试或点击「私聊看原图」查看")
+	}
+	if total <= 1 {
+		if publish {
+			return toast("📤 已公开发送无损原图到本群")
+		}
+		return toast("🖼 已发送无损原图到本群")
+	}
+	_ = b.answer(ctx, q.ID, trf(l, "🖼 正在发送 %d 页无损原图到本群", total))
+	for i := 1; i < total; i++ {
+		page, pErr := report.RenderPage(res.ResultSet, model.NewPage(i, size, len(res.NodeOrder)), opts)
+		if pErr != nil {
+			return pErr
+		}
+		if _, sErr := b.client.sendDocumentTo(ctx, a.Chat, reportFilename(res, page.Index+1, page.Total), page.PNG, reportCaption(l, res, page), a.Thread, 0); sErr != nil {
+			return sErr
+		}
+	}
+	return nil
+}
+
 // precheck validates a draft button against the session without side
 // effects. A non-empty result is shown as a toast.
 func precheck(s *session, a actionRecord) string {
@@ -1040,7 +1215,11 @@ func (s *session) matchesPreview() bool {
 // backend, which is not necessarily the engine default an explicit value may
 // equal, so a draft previewed with one cannot be confirmed for the other.
 func sameParams(a, b control.Params) bool {
-	return a.Normalized() == b.Normalized() && a.DownloadSeconds == b.DownloadSeconds && a.UploadSeconds == b.UploadSeconds
+	return a.Normalized() == b.Normalized() &&
+		a.DownloadSeconds == b.DownloadSeconds &&
+		a.UploadSeconds == b.UploadSeconds &&
+		a.DownloadThreads == b.DownloadThreads &&
+		a.UploadThreads == b.UploadThreads
 }
 
 // previewCard shows the draft. During a callback it replaces the tapped card;
@@ -1677,6 +1856,7 @@ func (b *Bot) persistSessionParams(ctx context.Context, s *session) {
 }
 
 var quickDurationPresets = []int{5, 10, 15, 30}
+var quickThreadPresets = []int{0, 1, 4, 8}
 
 func (b *Bot) paramsCard(ctx context.Context, s *session) error {
 	l := s.lang
@@ -1695,9 +1875,25 @@ func (b *Bot) paramsCard(ctx context.Context, s *session) error {
 		}
 		return row
 	}
+	threadRow := func(prefix, cmd string, current int) []choice {
+		row := make([]choice, 0, len(quickThreadPresets))
+		for _, n := range quickThreadPresets {
+			label := fmt.Sprintf("%s %dT", prefix, n)
+			if n == 0 {
+				label = prefix + " " + tr(l, "默认")
+			}
+			if current == n {
+				label = "✓ " + label
+			}
+			row = append(row, choice{label, cmd, strconv.Itoa(n)})
+		}
+		return row
+	}
 	rows := [][]choice{
 		durRow("↓", "params-dl", s.Params.DownloadSeconds),
 		durRow("↑", "params-ul", s.Params.UploadSeconds),
+		threadRow("↓", "params-dl-t", s.Params.DownloadThreads),
+		threadRow("↑", "params-ul-t", s.Params.UploadThreads),
 		{{lblConcurrency, "params-conc", ""}, {lblTimeout, "params-timeout", ""}, {lblNodeLimit, "params-limit", ""}},
 	}
 	if hasActiveDraft(s) {

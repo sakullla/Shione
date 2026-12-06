@@ -160,9 +160,20 @@ func TestRestrictedGroupReceivesOnlySummary(t *testing.T) {
 			}
 			e.dispatch(task.TaskID)
 			e.bot.drain(ctx)
-			// The group card itself ends as the summary; no extra notice.
-			if e.api.photoCount() != 0 || !strings.Contains(e.api.cardAt(t, -10001, 42).Text, "已完成") || strings.Contains(e.api.allMessages(), "测试已结束") {
-				t.Fatalf("expected summary only: %s", e.api.allMessages())
+			card := e.api.cardAt(t, -10001, 42)
+			if !strings.Contains(card.Text, "已完成") || strings.Contains(e.api.allMessages(), "测试已结束") {
+				t.Fatalf("unexpected group terminal card: %s", e.api.allMessages())
+			}
+			if mode == "private" {
+				// PrivateDetails suppresses group report images and explains why on the card.
+				if e.api.photoCount() != 0 || !strings.Contains(card.Text, "私密详情") {
+					t.Fatalf("expected private summary with suppression note and no image: photos=%d text=%q", e.api.photoCount(), card.Text)
+				}
+			} else {
+				// ListedOnly gates group quota/initiation only and no longer blocks group auto-image delivery.
+				if e.api.photoCount() != 1 {
+					t.Fatalf("expected ListedOnly group to auto-deliver 1 report image, got %d", e.api.photoCount())
+				}
 			}
 		})
 	}

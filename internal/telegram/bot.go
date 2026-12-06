@@ -64,9 +64,31 @@ type Bot struct {
 	// groupNoticeQuiet). It is process local: a restart may repeat it once.
 	groupNotices sync.Map // notice key -> time.Time
 
+	// groupDocCooldown throttles manual lossless group PNG sends per (task, chat).
+	groupDocMu       sync.Mutex
+	groupDocCooldown map[groupDocCooldownKey]time.Time
+
 	watchCtx    context.Context
 	watchCancel context.CancelFunc
 	wg          sync.WaitGroup
+}
+
+type groupDocCooldownKey struct {
+	task string
+	chat int64
+}
+
+const groupDocCooldownWindow = 30 * time.Second
+
+func (b *Bot) pruneGroupDocCooldown() {
+	now := b.now()
+	b.groupDocMu.Lock()
+	defer b.groupDocMu.Unlock()
+	for k, until := range b.groupDocCooldown {
+		if !now.Before(until) {
+			delete(b.groupDocCooldown, k)
+		}
+	}
 }
 
 type session struct {
@@ -160,7 +182,8 @@ func New(cfg Config) (*Bot, error) {
 	b := &Bot{
 		deliverySlots: make(chan struct{}, 6), ctrl: cfg.Controller, client: cfg.Client, cfg: cfg, now: now,
 		db: cfg.Controller.TelegramDB(), username: strings.TrimPrefix(cfg.Username, "@"),
-		watchCtx: watchCtx, watchCancel: cancel,
+		groupDocCooldown: map[groupDocCooldownKey]time.Time{},
+		watchCtx:         watchCtx, watchCancel: cancel,
 	}
 	if err := b.openDelivery(); err != nil {
 		cancel()
@@ -987,7 +1010,7 @@ func (b *Bot) handleParams(ctx context.Context, sess *session, args string) erro
 		}
 		key, value, ok := strings.Cut(field, "=")
 		if !ok {
-			return b.commandHint(ctx, sess, "用法：/params concurrency=8 latency=5 download=15 upload=15 timeout=90 single=5 limit_down=100 sort=latency_asc", choice{lblParams, "params", ""})
+			return b.commandHint(ctx, sess, "用法：/params concurrency=8 latency=5 download=15 upload=15 dl_threads=4 ul_threads=4 timeout=90 single=5 limit_down=100 sort=latency_asc", choice{lblParams, "params", ""})
 		}
 		k := strings.ToLower(key)
 		if k == "sort" || k == "sort_by" {
@@ -1015,6 +1038,22 @@ func (b *Bot) handleParams(ctx context.Context, sess *session, args string) erro
 				return b.commandHint(ctx, sess, esc(speedLimitText(sess.lang, "upload", limit, speed, func(e control.SpeedEffective) int { return e.MaxUploadSeconds })), choice{lblParams, "params", ""})
 			}
 			next.UploadSeconds = n
+		case "dl_threads", "dthreads", "download_threads":
+			if limit := speed.Combined.MaxDownloadThreads; limit > 0 && n > limit {
+				return b.commandHint(ctx, sess, esc(threadLimitText(sess.lang, "download", limit, speed, func(e control.SpeedEffective) int { return e.MaxDownloadThreads })), choice{lblParams, "params", ""})
+			}
+			if n > engine.MaxSpeedThreads {
+				return b.commandHint(ctx, sess, trf(sess.lang, "🧵 下载线程不能超过 %d", engine.MaxSpeedThreads), choice{lblParams, "params", ""})
+			}
+			next.DownloadThreads = n
+		case "ul_threads", "uthreads", "upload_threads":
+			if limit := speed.Combined.MaxUploadThreads; limit > 0 && n > limit {
+				return b.commandHint(ctx, sess, esc(threadLimitText(sess.lang, "upload", limit, speed, func(e control.SpeedEffective) int { return e.MaxUploadThreads })), choice{lblParams, "params", ""})
+			}
+			if n > engine.MaxSpeedThreads {
+				return b.commandHint(ctx, sess, trf(sess.lang, "🧵 上传线程不能超过 %d", engine.MaxSpeedThreads), choice{lblParams, "params", ""})
+			}
+			next.UploadThreads = n
 		case "concurrency", "conc":
 			if maxConc > 0 && n > maxConc {
 				return b.commandHint(ctx, sess, concurrencyExceededText(sess.lang, control.ConcurrencyLimitExceeded{
