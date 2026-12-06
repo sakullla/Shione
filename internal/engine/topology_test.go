@@ -141,10 +141,17 @@ func TestIPRiskStructuredJSONAndPlainFallback(t *testing.T) {
 		}
 	})
 
-	t.Run("JSON error payload is unknown not misparsed", func(t *testing.T) {
-		m := runIPRisk(t, 200, `{"error":"rate limit 50 exceeded"}`)
-		if m.Status != model.StatusUnknown || m.HasValue || m.IPQuality != nil {
-			t.Fatalf("JSON error = %+v, want StatusUnknown", m)
+	t.Run("JSON without quality fields does not misparse IP or status code", func(t *testing.T) {
+		for _, body := range []string{
+			`{"error":"rate limit 50 exceeded"}`,
+			`{"ip":"1.2.3.4","country":"US"}`,
+			`{"status":"fail","code":40,"message":"invalid key"}`,
+			`{}`,
+		} {
+			m := runIPRisk(t, 200, body)
+			if m.Status != model.StatusUnknown || m.HasValue || m.IPQuality != nil {
+				t.Fatalf("JSON %s => %+v, want StatusUnknown without value/IPQuality", body, m)
+			}
 		}
 	})
 

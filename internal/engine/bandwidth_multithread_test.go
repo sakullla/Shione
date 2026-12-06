@@ -287,3 +287,77 @@ func TestSpeedMeterConcurrentMutexSafety(t *testing.T) {
 		t.Fatalf("concurrent onRead sum = %d, want %d", got, capBytes)
 	}
 }
+
+func TestUploadMultiThreadProductionChunkSizeSmallByteCap(t *testing.T) {
+	// Do NOT lower uploadChunkBytes: verify production 16 MiB default splits
+	// across all threads when maxBytes <= 16 MiB.
+	if uploadChunkBytes != defaultUploadChunkBytes {
+		t.Fatalf("uploadChunkBytes = %d, want production %d", uploadChunkBytes, defaultUploadChunkBytes)
+	}
+	var active atomic.Int32
+	var maxActive atomic.Int32
+	var received atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := active.Add(1)
+		for {
+			prev := maxActive.Load()
+			if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer active.Add(-1)
+		n, _ := io.Copy(io.Discard, r.Body)
+		received.Add(n)
+		time.Sleep(40 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	const capBytes int64 = 512 << 10 // well below 16 MiB defaultUploadChunkBytes
+	eng := New(Config{
+		Targets:       []Target{{Purpose: PurposeUpload, URL: srv.URL}},
+		UploadSeconds: 5,
+		UploadThreads: 4,
+		PayloadLimit:  &model.PayloadBytes{UploadBytes: capBytes},
+	}, nil)
+	m := runOne(t, eng, &fakePath{}, ItemUpload)
+	if m.Status != model.StatusSuccess || !m.HasValue || m.Threads != 4 {
+		t.Fatalf("small-cap production-chunk upload = %+v", m)
+	}
+	if m.PayloadBytes != capBytes || received.Load() != capBytes {
+		t.Fatalf("bytes mismatch: payload=%d received=%d want=%d", m.PayloadBytes, received.Load(), capBytes)
+	}
+	if got := maxActive.Load(); got < 2 {
+		t.Fatalf("expected concurrent upload connections (>=2) with production 16 MiB chunk and 512 KiB cap, got %d", got)
+	}
+}
+
+func TestUploadMultiThreadAllWorkersResetAtCapFails(t *testing.T) {
+	// Every worker writes its full chunk into the TCP buffer (reaching maxBytes),
+	// then the server reads the body and drops the connection without any 2xx
+	// HTTP response. With cleanWorkers == 0 and !durationCapped, uploadItem must
+	// report StatusFailed, never StatusSuccess.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if hj, ok := w.(http.Hijacker); ok {
+			conn, _, err := hj.Hijack()
+			if err == nil {
+				_ = conn.Close()
+				return
+			}
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	const capBytes int64 = 256 << 10
+	eng := New(Config{
+		Targets:       []Target{{Purpose: PurposeUpload, URL: srv.URL, SizeBytes: capBytes}},
+		UploadSeconds: 5,
+		UploadThreads: 4,
+	}, nil)
+	m := runOne(t, eng, &fakePath{}, ItemUpload)
+	if m.Status != model.StatusFailed || m.HasValue {
+		t.Fatalf("all-workers-reset upload must fail, got %+v", m)
+	}
+}

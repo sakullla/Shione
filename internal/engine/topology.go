@@ -486,9 +486,7 @@ func ipRiskItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 	case res.StatusCode != 200:
 		return unknownMeasurement(base, fmt.Sprintf("ip risk endpoint replied HTTP %d", res.StatusCode), "")
 	}
-	if q, ok, jsonErr := parseIPQualityJSON(res.Body); jsonErr {
-		return unknownMeasurement(base, "ip risk endpoint returned an error response", strings.TrimSpace(res.Body))
-	} else if ok {
+	if q, ok, isJSON := parseIPQualityJSON(res.Body); ok {
 		var m model.Measurement
 		if q.Score != nil {
 			m = okValue(base, *q.Score)
@@ -501,6 +499,8 @@ func ipRiskItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 		}
 		m.Message = "IPRiskScore"
 		return m
+	} else if isJSON {
+		return unknownMeasurement(base, "ip risk JSON response contains no recognized IP quality fields", strings.TrimSpace(res.Body))
 	}
 	v, ok := firstFloat(res.Body)
 	if !ok || v < 0 || v > 100 {
@@ -724,25 +724,9 @@ func parseIPQualityJSON(body string) (*model.IPQuality, bool, bool) {
 	hasStructured := q.Score != nil || q.RiskLevel != "" || q.IPType != "" ||
 		q.Native != nil || q.Proxy != nil || q.VPN != nil || q.Tor != nil || len(q.Tags) > 0
 	if hasStructured {
-		return q, true, false
+		return q, true, true
 	}
-	if errVal, exists := obj["error"]; exists && errVal != nil {
-		switch v := errVal.(type) {
-		case string:
-			if strings.TrimSpace(v) != "" {
-				return nil, false, true
-			}
-		case bool:
-			if v {
-				return nil, false, true
-			}
-		case map[string]any:
-			if len(v) > 0 {
-				return nil, false, true
-			}
-		}
-	}
-	return nil, false, false
+	return nil, false, true
 }
 
 func jsonScore0To100(obj map[string]any, keys ...string) (float64, bool) {

@@ -29,10 +29,13 @@ const (
 )
 
 type fakeSTUNServerCfg struct {
-	addr      netip.AddrPort
-	otherAddr netip.AddrPort // invalid => server omits OTHER-ADDRESS
-	malformed bool
-	errResp   bool
+	addr              netip.AddrPort
+	otherAddr         netip.AddrPort // invalid => server omits OTHER-ADDRESS
+	malformed         bool
+	errResp           bool
+	changeReqErr      bool // return 420-style Binding Error on CHANGE-REQUEST
+	ignoreChangeReq   bool // reply from primary IP:port even when CHANGE-REQUEST set
+	onChangePortDelay func()
 }
 
 // fakeNATPacketConn simulates an unconnected proxy PacketConn behind a
@@ -135,16 +138,42 @@ func (c *fakeNATPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 		off += 4 + ((al + 3) &^ 3)
 	}
 
-	// Apply NAT filtering rules for changeIP / changePort responses.
-	if changeIP && changePort {
-		if behavior != simFullCone {
+	// Apply server CHANGE-REQUEST quirks and NAT filtering rules.
+	replyFrom := udpAddr
+	if changeIP || changePort {
+		if srv.changeReqErr {
 			c.mu.Unlock()
-			return len(p), nil // Filtered out by NAT
+			resp := make([]byte, stunHeaderSize)
+			binary.BigEndian.PutUint16(resp[0:2], stunBindingError)
+			binary.BigEndian.PutUint32(resp[4:8], stunMagicCookie)
+			copy(resp[8:20], txID[:])
+			c.enqueue(resp, udpAddr)
+			return len(p), nil
 		}
-	} else if changePort {
-		if behavior != simFullCone && behavior != simRestrictedCone {
-			c.mu.Unlock()
-			return len(p), nil // Filtered out by Port Restricted / Symmetric NAT
+		if !srv.ignoreChangeReq {
+			if changeIP && changePort {
+				if behavior != simFullCone {
+					c.mu.Unlock()
+					return len(p), nil // Filtered out by NAT
+				}
+				if srv.otherAddr.IsValid() {
+					replyFrom = addrPortToUDPAddr(srv.otherAddr)
+				}
+			} else if changePort {
+				if srv.onChangePortDelay != nil {
+					cb := srv.onChangePortDelay
+					c.mu.Unlock()
+					cb()
+					return len(p), nil
+				}
+				if behavior != simFullCone && behavior != simRestrictedCone {
+					c.mu.Unlock()
+					return len(p), nil // Filtered out by Port Restricted / Symmetric NAT
+				}
+				if srv.otherAddr.IsValid() {
+					replyFrom = &net.UDPAddr{IP: udpAddr.IP, Port: int(srv.otherAddr.Port())}
+				}
+			}
 		}
 	}
 
@@ -169,7 +198,7 @@ func (c *fakeNATPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	c.mu.Unlock()
 
 	reply := encodeTestSTUNSuccess(txID, mapped, other)
-	c.enqueue(reply, udpAddr)
+	c.enqueue(reply, replyFrom)
 	return len(p), nil
 }
 
@@ -531,5 +560,123 @@ func TestTargetValidURLAcceptsSTUNOnlyForUDPEcho(t *testing.T) {
 		{Purpose: PurposeUDPEcho, URL: "stun://stun.syncthing.net"},
 	}); len(probs) != 0 {
 		t.Fatalf("valid stun targets rejected: %v", probs)
+	}
+}
+
+func TestSTUNChangeRequestErrorsAndIgnoredReplies(t *testing.T) {
+	srvAddr := netip.MustParseAddrPort("203.0.113.10:3478")
+	srvOther := netip.MustParseAddrPort("203.0.113.11:3479")
+
+	for _, tc := range []struct {
+		name       string
+		behavior   fakeNATBehavior
+		srvCfg     fakeSTUNServerCfg
+		wantStatus model.MeasurementStatus
+		wantNAT    string
+	}{
+		{
+			name:       "420 Binding Error on CHANGE-REQUEST under Cone NAT yields honest Unknown",
+			behavior:   simFullCone,
+			srvCfg:     fakeSTUNServerCfg{addr: srvAddr, otherAddr: srvOther, changeReqErr: true},
+			wantStatus: model.StatusUnknown,
+			wantNAT:    model.NATUnknown,
+		},
+		{
+			name:       "420 Binding Error on CHANGE-REQUEST still detects Symmetric via Test IB",
+			behavior:   simSymmetric,
+			srvCfg:     fakeSTUNServerCfg{addr: srvAddr, otherAddr: srvOther, changeReqErr: true},
+			wantStatus: model.StatusSuccess,
+			wantNAT:    model.NATSymmetric,
+		},
+		{
+			name:       "Server ignoring CHANGE-REQUEST under Cone NAT yields honest Unknown not Full Cone",
+			behavior:   simPortRestrictedCone,
+			srvCfg:     fakeSTUNServerCfg{addr: srvAddr, otherAddr: srvOther, ignoreChangeReq: true},
+			wantStatus: model.StatusUnknown,
+			wantNAT:    model.NATUnknown,
+		},
+		{
+			name:       "Server ignoring CHANGE-REQUEST under Symmetric NAT still detects Symmetric not Full Cone",
+			behavior:   simSymmetric,
+			srvCfg:     fakeSTUNServerCfg{addr: srvAddr, otherAddr: srvOther, ignoreChangeReq: true},
+			wantStatus: model.StatusSuccess,
+			wantNAT:    model.NATSymmetric,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := &stunFakePath{
+				fakePath: fakePath{supports: true},
+				listenFn: func(ctx context.Context, network, initialAddr string) (net.PacketConn, error) {
+					return newFakeNATPacketConn(tc.behavior, tc.srvCfg), nil
+				},
+			}
+			eng := New(Config{
+				Targets:       []Target{{Purpose: PurposeUDPEcho, URL: "stun://203.0.113.10:3478"}},
+				SingleTimeout: 200 * time.Millisecond,
+			}, nil)
+			m := runOne(t, eng, path, ItemUDP)
+			if m.Status != tc.wantStatus || m.NATType != tc.wantNAT {
+				t.Fatalf("got status=%s nat=%q (msg=%q), want status=%s nat=%q",
+					m.Status, m.NATType, m.Message, tc.wantStatus, tc.wantNAT)
+			}
+		})
+	}
+}
+
+func TestSTUNCancellationDuringTestIIIDoesNotClaimPortRestricted(t *testing.T) {
+	srvAddr := netip.MustParseAddrPort("203.0.113.10:3478")
+	srvOther := netip.MustParseAddrPort("203.0.113.11:3479")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	path := &stunFakePath{
+		fakePath: fakePath{supports: true},
+		listenFn: func(ctx context.Context, network, initialAddr string) (net.PacketConn, error) {
+			return newFakeNATPacketConn(simPortRestrictedCone, fakeSTUNServerCfg{
+				addr:              srvAddr,
+				otherAddr:         srvOther,
+				onChangePortDelay: cancel,
+			}), nil
+		},
+	}
+	eng := New(Config{
+		Targets:       []Target{{Purpose: PurposeUDPEcho, URL: "stun://203.0.113.10:3478"}},
+		SingleTimeout: 200 * time.Millisecond,
+	}, nil)
+	got := eng.RunNode(ctx, path, Batch{TaskID: "t", NodeID: "n", BackendID: "b", Selection: selectionOf(ItemUDP)})
+	if len(got) != 1 {
+		t.Fatalf("expected 1 measurement, got %d", len(got))
+	}
+	m := got[0]
+	if m.Status == model.StatusSuccess || m.NATType == model.NATPortRestrictedCone {
+		t.Fatalf("canceled Test III must not claim Port Restricted Cone: %+v", m)
+	}
+}
+
+func TestSTUNPassesResolvedIPToListenPacket(t *testing.T) {
+	var seenInitialAddr string
+	path := &stunFakePath{
+		fakePath: fakePath{supports: true},
+		listenFn: func(ctx context.Context, network, initialAddr string) (net.PacketConn, error) {
+			seenInitialAddr = initialAddr
+			ap, err := netip.ParseAddrPort(initialAddr)
+			if err != nil {
+				t.Errorf("ListenPacket initialAddr %q is not a resolved ip:port: %v", initialAddr, err)
+				return nil, err
+			}
+			other := netip.AddrPortFrom(netip.MustParseAddr("203.0.113.11"), 3479)
+			return newFakeNATPacketConn(simFullCone, fakeSTUNServerCfg{addr: ap, otherAddr: other}), nil
+		},
+	}
+	eng := New(Config{
+		Targets:       []Target{{Purpose: PurposeUDPEcho, URL: "stun://localhost:3478"}},
+		SingleTimeout: 200 * time.Millisecond,
+	}, nil)
+	m := runOne(t, eng, path, ItemUDP)
+	if m.Status != model.StatusSuccess || m.NATType != model.NATFullCone {
+		t.Fatalf("localhost stun measurement = %+v", m)
+	}
+	if strings.Contains(seenInitialAddr, "localhost") {
+		t.Fatalf("ListenPacket received unresolved hostname %q", seenInitialAddr)
 	}
 }

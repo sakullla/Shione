@@ -766,13 +766,18 @@ func uploadItem(ctx context.Context, r *run, item model.TestItem) (measurement m
 	client := keepAliveClient(r.path, transferTimeout(r.engine.Config.UploadSeconds), threads)
 	defer client.CloseIdleConnections()
 
+	reqChunk := uploadChunkBytes
+	if threads > 1 {
+		reqChunk = min(uploadChunkBytes, max(int64(1), maxBytes/int64(threads)))
+	}
+
 	outcomes := make([]workerOutcome, threads)
 	var wg sync.WaitGroup
 	for i := 0; i < threads; i++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			outcomes[idx] = runUploadWorker(ctx, reqCtx, r, client, meter, target.URL, headers, duration)
+			outcomes[idx] = runUploadWorker(ctx, reqCtx, r, client, meter, target.URL, headers, duration, reqChunk)
 		}(i)
 	}
 	wg.Wait()
@@ -865,7 +870,7 @@ func uploadItem(ctx context.Context, r *run, item model.TestItem) (measurement m
 		m.Message += "; stopped at the duration cap"
 	case threads == 1 && firstErr != nil:
 		m = transferError(m, firstErr, model.DirectionUpload)
-	case threads > 1 && cleanWorkers == 0 && total < maxBytes && firstErr != nil:
+	case threads > 1 && cleanWorkers == 0 && firstErr != nil:
 		m = transferError(m, firstErr, model.DirectionUpload)
 	}
 	return m
@@ -879,6 +884,7 @@ func runUploadWorker(
 	targetURL string,
 	headers map[string]string,
 	duration time.Duration,
+	reqChunk int64,
 ) workerOutcome {
 	var out workerOutcome
 	for {
@@ -891,7 +897,7 @@ func runUploadWorker(
 			out.clean = true
 			return out
 		}
-		chunk := meter.reserve(uploadChunkBytes)
+		chunk := meter.reserve(reqChunk)
 		if chunk <= 0 {
 			return out
 		}

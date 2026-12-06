@@ -41,10 +41,11 @@ const (
 )
 
 var (
-	errSTUNTxMismatch   = errors.New("stun transaction id mismatch")
-	errSTUNTimeout      = errors.New("stun request timed out")
-	errSTUNBindingError = errors.New("stun server returned binding error response")
-	errSTUNMalformed    = errors.New("malformed stun response")
+	errSTUNTxMismatch    = errors.New("stun transaction id mismatch")
+	errSTUNTimeout       = errors.New("stun request timed out")
+	errSTUNBindingError  = errors.New("stun server returned binding error response")
+	errSTUNMalformed     = errors.New("malformed stun response")
+	errSTUNChangeIgnored = errors.New("stun server ignored CHANGE-REQUEST and replied from primary address")
 )
 
 type stunResponse struct {
@@ -290,6 +291,19 @@ func udpAddrToAddrPort(a *net.UDPAddr) netip.AddrPort {
 	return netip.AddrPortFrom(addr.Unmap(), uint16(a.Port))
 }
 
+func addrToAddrPort(a net.Addr) netip.AddrPort {
+	if a == nil {
+		return netip.AddrPort{}
+	}
+	if u, ok := a.(*net.UDPAddr); ok {
+		return udpAddrToAddrPort(u)
+	}
+	if ap, err := netip.ParseAddrPort(a.String()); err == nil {
+		return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+	}
+	return netip.AddrPort{}
+}
+
 func usableOtherAddress(primary *net.UDPAddr, other netip.AddrPort) bool {
 	if !other.IsValid() || other.Port() == 0 || other.Addr().IsUnspecified() {
 		return false
@@ -332,7 +346,7 @@ func stunExchange(ctx context.Context, pc net.PacketConn, dst *net.UDPAddr, chan
 			return stunResponse{}, fmt.Errorf("stun write failed: %w", err)
 		}
 		for {
-			n, _, err := pc.ReadFrom(buf)
+			n, from, err := pc.ReadFrom(buf)
 			if err != nil {
 				if ctx.Err() != nil {
 					return stunResponse{}, ctx.Err()
@@ -344,6 +358,19 @@ func stunExchange(ctx context.Context, pc net.PacketConn, dst *net.UDPAddr, chan
 			}
 			resp, parseErr := parseSTUNResponse(buf[:n], txID)
 			if parseErr == nil {
+				if changeIP || changePort {
+					fromAP := addrToAddrPort(from)
+					dstAP := udpAddrToAddrPort(dst)
+					if !fromAP.IsValid() || !dstAP.IsValid() {
+						return stunResponse{}, errSTUNChangeIgnored
+					}
+					if changeIP && fromAP.Addr().Unmap() == dstAP.Addr().Unmap() {
+						return stunResponse{}, errSTUNChangeIgnored
+					}
+					if changePort && fromAP.Port() == dstAP.Port() {
+						return stunResponse{}, errSTUNChangeIgnored
+					}
+				}
 				return resp, nil
 			}
 			if errors.Is(parseErr, errSTUNBindingError) {
@@ -450,7 +477,7 @@ func stunNATItem(ctx context.Context, r *run, base model.Measurement, targets []
 	if !ok {
 		return stunFallbackConnected(ctx, r, base, resolved[0], stepTimeout)
 	}
-	pc, err := listener.ListenPacket(ctx, "udp", resolved[0].hostPort)
+	pc, err := listener.ListenPacket(ctx, "udp", resolved[0].addr.String())
 	if err != nil {
 		if errors.Is(err, nodes.ErrUDPUnsupported) {
 			return stunUnsupported(base, "udp not supported by node or adapter: "+err.Error())
@@ -527,6 +554,9 @@ func stunNATItem(ctx context.Context, r *run, base model.Measurement, targets []
 		}
 		resp2, err := stunExchange(ctx, pc, secondary.addr, false, false, stepTimeout)
 		if err != nil {
+			if ctx.Err() != nil {
+				return stunCanceled(base, ctx.Err())
+			}
 			continue
 		}
 		if resp2.Mapped != mapped1 {
@@ -542,56 +572,93 @@ func stunNATItem(ctx context.Context, r *run, base model.Measurement, targets []
 			}
 		}
 		return stunUnknown(base,
-			fmt.Sprintf("stun=%s+%s nat=%s mapped=%s; endpoint-independent mapping observed but server lacks OTHER-ADDRESS", primary.rawURL, secondary.rawURL, model.NATUnknown, mapped1))
+			fmt.Sprintf("stun=%s+%s nat=%s mapped=%s; endpoint-independent mapping observed but cone filtering could not be verified", primary.rawURL, secondary.rawURL, model.NATUnknown, mapped1))
 	}
 
-	// Honest unknown: UDP works, but without OTHER-ADDRESS we cannot determine
-	// the NAT classification without guessing.
+	// Honest unknown: UDP works, but without verified OTHER-ADDRESS/CHANGE-REQUEST
+	// support we cannot determine the NAT classification without guessing.
 	return stunUnknown(base,
-		fmt.Sprintf("stun=%s nat=%s mapped=%s; server did not return OTHER-ADDRESS", primary.rawURL, model.NATUnknown, mapped1))
+		fmt.Sprintf("stun=%s nat=%s mapped=%s; server did not support full NAT filtering classification", primary.rawURL, model.NATUnknown, mapped1))
+}
+
+func stunCanceled(base model.Measurement, err error) model.Measurement {
+	m := fail(base, model.OwnerBackend, "stun detection canceled: "+err.Error())
+	if errors.Is(err, context.DeadlineExceeded) {
+		m.Status = model.StatusTimeout
+	}
+	return m
 }
 
 func classifyWithChangeRequest(ctx context.Context, pc net.PacketConn, base model.Measurement, srv resolvedSTUN, mapped1, other netip.AddrPort, stepTimeout time.Duration) (model.Measurement, bool) {
 	// Test II: ask server to reply from a different IP and port.
-	if _, err := stunExchange(ctx, pc, srv.addr, true, true, stepTimeout); err == nil {
+	_, err := stunExchange(ctx, pc, srv.addr, true, true, stepTimeout)
+	if err == nil {
 		return stunSuccess(base, model.NATFullCone, "Full Cone",
 			fmt.Sprintf("stun=%s nat=%s mapped=%s", srv.rawURL, model.NATFullCone, mapped1)), true
 	}
+	if ctx.Err() != nil {
+		return stunCanceled(base, ctx.Err()), true
+	}
+	// Only an actual UDP timeout proves the NAT filtered Test II; a Binding
+	// Error (e.g. 420 Unknown Attribute) or ignored CHANGE-REQUEST means this
+	// server cannot verify cone filtering, though Test IB can still detect
+	// Symmetric NAT.
+	testIIFiltered := errors.Is(err, errSTUNTimeout)
 
 	// Test IB: send plain Binding Request directly to OTHER-ADDRESS to test
 	// whether mapping changes per destination (Symmetric vs Cone).
 	respOther, err := stunExchange(ctx, pc, addrPortToUDPAddr(other), false, false, stepTimeout)
 	if err != nil {
+		if ctx.Err() != nil {
+			return stunCanceled(base, ctx.Err()), true
+		}
 		return model.Measurement{}, false
 	}
 	if respOther.Mapped != mapped1 {
 		return stunSuccess(base, model.NATSymmetric, "Symmetric",
 			fmt.Sprintf("stun=%s nat=%s mapped1=%s mapped2=%s", srv.rawURL, model.NATSymmetric, mapped1, respOther.Mapped)), true
 	}
+	if !testIIFiltered {
+		return model.Measurement{}, false
+	}
 
-	// Mapping is endpoint-independent; Test II already timed out, so run Test
-	// III to distinguish Restricted vs Port Restricted Cone.
+	// Mapping is endpoint-independent and Test II genuinely timed out, so run
+	// Test III to distinguish Restricted vs Port Restricted Cone.
 	return classifyConeFiltering(ctx, pc, base, srv, mapped1, stepTimeout, false)
 }
 
 func classifyConeFiltering(ctx context.Context, pc net.PacketConn, base model.Measurement, srv resolvedSTUN, mapped netip.AddrPort, stepTimeout time.Duration, checkFullCone bool) (model.Measurement, bool) {
 	if checkFullCone {
-		if _, err := stunExchange(ctx, pc, srv.addr, true, true, stepTimeout); err == nil {
+		_, err := stunExchange(ctx, pc, srv.addr, true, true, stepTimeout)
+		if err == nil {
 			return stunSuccess(base, model.NATFullCone, "Full Cone",
 				fmt.Sprintf("stun=%s nat=%s mapped=%s", srv.rawURL, model.NATFullCone, mapped)), true
 		}
+		if ctx.Err() != nil {
+			return stunCanceled(base, ctx.Err()), true
+		}
+		if !errors.Is(err, errSTUNTimeout) {
+			return model.Measurement{}, false
+		}
 	}
 	// Test III: ask server to reply from the same IP but a different port.
-	if _, err := stunExchange(ctx, pc, srv.addr, false, true, stepTimeout); err == nil {
+	_, err := stunExchange(ctx, pc, srv.addr, false, true, stepTimeout)
+	if err == nil {
 		return stunSuccess(base, model.NATRestrictedCone, "Restricted Cone",
 			fmt.Sprintf("stun=%s nat=%s mapped=%s", srv.rawURL, model.NATRestrictedCone, mapped)), true
 	}
-	return stunSuccess(base, model.NATPortRestrictedCone, "Port Restricted Cone",
-		fmt.Sprintf("stun=%s nat=%s mapped=%s", srv.rawURL, model.NATPortRestrictedCone, mapped)), true
+	if ctx.Err() != nil {
+		return stunCanceled(base, ctx.Err()), true
+	}
+	if errors.Is(err, errSTUNTimeout) {
+		return stunSuccess(base, model.NATPortRestrictedCone, "Port Restricted Cone",
+			fmt.Sprintf("stun=%s nat=%s mapped=%s", srv.rawURL, model.NATPortRestrictedCone, mapped)), true
+	}
+	return model.Measurement{}, false
 }
 
 func stunFallbackConnected(ctx context.Context, r *run, base model.Measurement, srv resolvedSTUN, stepTimeout time.Duration) model.Measurement {
-	conn, err := r.path.DialPacket(ctx, "udp", srv.hostPort)
+	conn, err := r.path.DialPacket(ctx, "udp", srv.addr.String())
 	if err != nil {
 		if errors.Is(err, nodes.ErrUDPUnsupported) {
 			return stunUnsupported(base, "udp not supported by node or adapter: "+err.Error())
