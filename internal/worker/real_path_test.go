@@ -118,20 +118,7 @@ func socksAddr(r io.Reader, atyp byte) (string, int, error) {
 
 func TestLocalExecutorUsesRealMihomoNodePath(t *testing.T) {
 	proxy := newSocks5Recorder(t)
-	target, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer target.Close()
-	go func() {
-		for {
-			conn, err := target.Accept()
-			if err != nil {
-				return
-			}
-			_ = conn.Close()
-		}
-	}()
+	target := newHTTP204Server(t)
 
 	proxyHost, proxyPortText, err := net.SplitHostPort(proxy.ln.Addr().String())
 	if err != nil {
@@ -148,7 +135,7 @@ func TestLocalExecutorUsesRealMihomoNodePath(t *testing.T) {
 	}
 	executor := NewLocalExecutor(LocalOptions{
 		BackendID: "real-backend",
-		Targets:   []engine.Target{{Purpose: "latency", URL: "http://" + target.Addr().String()}},
+		Targets:   []engine.Target{{Purpose: "latency", URL: target.URL}},
 	})
 	result, err := executor.Run(context.Background(), ExecRequest{
 		TaskID: "task-real", BackendID: "real-backend", Attempt: 1,
@@ -165,7 +152,7 @@ func TestLocalExecutorUsesRealMihomoNodePath(t *testing.T) {
 	if m.Status != model.StatusSuccess || !m.HasValue {
 		t.Fatalf("measurement = %+v", m)
 	}
-	if proxy.hits(target.Addr().String()) == 0 {
+	if proxy.hits(target.Listener.Addr().String()) == 0 {
 		t.Fatal("detection traffic did not traverse the socks5 node")
 	}
 }

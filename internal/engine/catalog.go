@@ -103,7 +103,7 @@ func nativeSpecs() []ItemSpec {
 		native(ItemKernel, "内核版本", model.MetricTopology, model.UnitText, model.DirectionNone, CategoryConnectivity,
 			"报告后端编译使用的 Mihomo 内核版本（模块名、内核版本号、模块版本）；本机信息，成功即测得"),
 		native(ItemTCPPing, "TCP 延迟", model.MetricLatency, model.UnitMillisecond, model.DirectionRoundTrip, CategoryConnectivity,
-			"经节点对延迟目标各做一次新连接 TCP 握手，以单调时钟计时；单次超过超时记丢包。成功：至少一次握手完成；失败：节点拨号失败或全部超时"),
+			"经节点对延迟目标新建连接并完成真实线上握手往返（https 目标执行 TLS 握手，http 目标发送最小 HEAD 并读取首字节响应），以单调时钟计时并报告有效样本中位数（P50）；单次超过超时记丢包。成功：至少一次握手完成；失败：节点拨号/握手失败或全部超时"),
 		native(ItemHTTP, "HTTP 时延", model.MetricHTTP, model.UnitMillisecond, model.DirectionRoundTrip, CategoryConnectivity,
 			"经节点请求延迟目标的 HTTP 地址，逐次记录请求耗时，文本记录最后一次状态码与协议。2xx/3xx 成功；4xx/5xx 记目标限制；请求超时逐次记丢包"),
 		native(ItemPacketLoss, "RTT 丢包率", model.MetricPacketLoss, model.UnitPercent, model.DirectionRoundTrip, CategoryConnectivity,

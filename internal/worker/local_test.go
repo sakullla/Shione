@@ -60,23 +60,19 @@ func latencySelection(items ...string) model.ItemSelection {
 	return selection
 }
 
-func TestLocalExecutorRunsRealEngineAgainstControlledPath(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			_ = conn.Close()
-		}
-	}()
+func newHTTP204Server(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
 
-	target := engine.Target{Purpose: "latency", URL: "http://" + listener.Addr().String()}
+func TestLocalExecutorRunsRealEngineAgainstControlledPath(t *testing.T) {
+	srv := newHTTP204Server(t)
+
+	target := engine.Target{Purpose: "latency", URL: srv.URL}
 	executor := NewLocalExecutor(LocalOptions{
 		BackendID: "backend-1", Targets: []engine.Target{target},
 		Paths: &testPathFactory{}, MaxConcurrentNodes: 2,
@@ -125,24 +121,11 @@ func TestLocalExecutorRunsRealEngineAgainstControlledPath(t *testing.T) {
 }
 
 func TestLocalExecutorAppliesTaskParams(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			_ = conn.Close()
-		}
-	}()
+	srv := newHTTP204Server(t)
 
 	executor := NewLocalExecutor(LocalOptions{
 		BackendID: "backend-1",
-		Targets:   []engine.Target{{Purpose: "latency", URL: "http://" + listener.Addr().String()}},
+		Targets:   []engine.Target{{Purpose: "latency", URL: srv.URL}},
 		Paths:     &testPathFactory{},
 	})
 	result, err := executor.Run(context.Background(), ExecRequest{
@@ -185,23 +168,10 @@ func TestParamsEngineConfigMapsAllFields(t *testing.T) {
 }
 
 func TestLocalExecutorRetainsPriorAttemptReceipt(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			_ = conn.Close()
-		}
-	}()
+	srv := newHTTP204Server(t)
 	executor := NewLocalExecutor(LocalOptions{
 		BackendID: "backend-1",
-		Targets:   []engine.Target{{Purpose: "latency", URL: "http://" + listener.Addr().String()}},
+		Targets:   []engine.Target{{Purpose: "latency", URL: srv.URL}},
 		Paths:     &testPathFactory{},
 	})
 	req := ExecRequest{
@@ -313,20 +283,7 @@ func (f gatedPathFactory) Build(model.ProxyNode) (engine.NodePath, func() error,
 }
 
 func TestSetTargetsAppliesToLaterAttemptsOnly(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			_ = conn.Close()
-		}
-	}()
+	srv := newHTTP204Server(t)
 	gate := make(chan struct{})
 	executor := NewLocalExecutor(LocalOptions{BackendID: "agent-1", Paths: gatedPathFactory{gate: gate}})
 	defer executor.Close()
@@ -339,7 +296,7 @@ func TestSetTargetsAppliesToLaterAttemptsOnly(t *testing.T) {
 	if _, err := executor.Start(context.Background(), req); err != nil {
 		t.Fatal(err)
 	}
-	target := engine.Target{Purpose: "latency", URL: "http://" + listener.Addr().String()}
+	target := engine.Target{Purpose: "latency", URL: srv.URL}
 	executor.SetTargets([]engine.Target{target}, 3)
 	if got := executor.Targets(); len(got) != 1 || got[0].URL != target.URL {
 		t.Fatalf("Targets() = %+v", got)

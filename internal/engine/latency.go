@@ -2,9 +2,15 @@ package engine
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/url"
+	"os"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/model"
@@ -15,16 +21,22 @@ import (
 // least the single timeout" — the sample value for timeout attempts.
 const rttTimeoutMs = -1
 
-// tcpPingItem performs fresh TCP handshakes through the node path. Each
-// attempt is one model.Sample; statistics are computed by the engine from
-// the item's latency record. Every dial is bounded by the single timeout so a
-// handshake that hangs (e.g. a stalled AnyTLS session) costs one attempt, not
-// the whole item budget; such an attempt counts as a timeout, not a node
-// failure.
+// tcpPingItem performs fresh TCP dials followed by a minimal wire-level
+// round-trip handshake through the node path (TLS ClientHello->ServerHello for
+// https:// targets, or HTTP HEAD + first-byte read for http:// targets). Each
+// attempt is one model.Sample; statistics are computed by the engine from the
+// item's latency record, and the representative value is the P50 median over
+// verified samples. Every attempt is bounded by the single timeout so a dial
+// or handshake that hangs costs one attempt, not the whole item budget; such
+// an attempt counts as a timeout, not a node failure.
 func tcpPingItem(ctx context.Context, r *run, item model.TestItem) model.Measurement {
 	target := r.engine.target(PurposeLatency)
 	if target == nil {
 		return fail(r.base(item), model.OwnerBackend, "no latency target configured")
+	}
+	parsedURL, err := parseHTTPURL(target.URL)
+	if err != nil {
+		return fail(r.base(item), model.OwnerInput, err.Error())
 	}
 	addr, err := site(target.URL)
 	if err != nil {
@@ -43,30 +55,29 @@ func tcpPingItem(ctx context.Context, r *run, item model.TestItem) model.Measure
 			break
 		}
 		begin := r.engine.Config.Clock.Now()
-		conn, err, timedOut := dialOnce(ctx, r.path, addr, single)
+		err, timedOut := probeTCPOnce(ctx, r.path, parsedURL, addr, single)
 		elapsed := r.engine.Config.Clock.Now().Sub(begin)
 		ms := float64(elapsed) / float64(time.Millisecond)
 		offset := begin.Sub(r.start)
 		if err != nil && !timedOut && ctx.Err() != nil {
-			// The item budget ended mid-dial: not a node verdict.
+			// The item budget ended mid-probe: not a node verdict.
 			break
 		}
 		switch {
 		case err == nil:
-			_ = conn.Close()
 			rec.add(attempt{offset: offset, ms: ms, ok: true})
 			success++
 		case timedOut:
-			// The handshake did not finish within the single timeout.
+			// The dial or wire handshake did not finish within the single timeout.
 			timeouts++
 			if firstErr == nil {
 				firstErr = err
 			}
 			rec.add(attempt{offset: offset, ms: rttTimeoutMs})
 		default:
-			// Any failure to establish the TCP connection through the node
-			// is a node failure (R2: 节点连接失败), never a direct retry and
-			// never plain loss.
+			// Any failure to establish and verify the TCP connection through
+			// the node is a node failure (R2: 节点连接失败), never a direct
+			// retry and never plain loss.
 			nodeFails++
 			if firstErr == nil {
 				firstErr = err
@@ -76,8 +87,8 @@ func tcpPingItem(ctx context.Context, r *run, item model.TestItem) model.Measure
 	}
 	switch {
 	case success > 0:
-		_, totals := rec.snapshot()
-		m := okValue(r.base(item), totals/float64(success))
+		attempts, _ := rec.snapshot()
+		m := okValue(r.base(item), medianOK(attempts))
 		switch {
 		case nodeFails > 0 && timeouts > 0:
 			m.Message = fmt.Sprintf("%d/%d TCP dials through the node failed and %d/%d timed out after %s; both count as RTT loss", nodeFails, samples, timeouts, samples, single)
@@ -104,40 +115,122 @@ func tcpPingItem(ctx context.Context, r *run, item model.TestItem) model.Measure
 	}
 }
 
-// dialOnce performs one TCP dial through the node bounded by timeout. The
-// dial runs in its own goroutine so a path that ignores its context still
-// cannot hold the item past the single timeout; a late connection is closed.
-// timedOut reports that the single-attempt deadline (not the caller's
+// probeTCPOnce performs one TCP dial through the node followed by a minimal
+// wire handshake bounded by timeout. Both dial and handshake run in their own
+// goroutine so a path or connection that ignores cancellation or deadlines
+// still cannot hold the item past the single timeout; a late connection is
+// closed. timedOut reports that the single-attempt deadline (not the caller's
 // context) ended the attempt.
-func dialOnce(parent context.Context, path NodePath, addr string, timeout time.Duration) (net.Conn, error, bool) {
+func probeTCPOnce(parent context.Context, path NodePath, target *url.URL, addr string, timeout time.Duration) (error, bool) {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	type dialed struct {
-		conn net.Conn
-		err  error
+	deadline, _ := ctx.Deadline()
+
+	type probeResult struct {
+		err      error
+		dialDone bool
 	}
-	done := make(chan dialed, 1)
+	done := make(chan probeResult, 1)
 	go func() {
 		conn, err := path.DialContext(ctx, "tcp", addr)
-		done <- dialed{conn, err}
+		if err != nil {
+			done <- probeResult{err: err}
+			return
+		}
+		defer conn.Close()
+		if ctx.Err() != nil {
+			done <- probeResult{err: ctx.Err(), dialDone: true}
+			return
+		}
+		if !deadline.IsZero() {
+			_ = conn.SetDeadline(deadline)
+		}
+		stopWatch := context.AfterFunc(ctx, func() {
+			_ = conn.Close()
+		})
+		defer stopWatch()
+
+		err = verifyTCPWire(ctx, conn, target, addr)
+		done <- probeResult{err: err, dialDone: true}
 	}()
+
 	select {
-	case d := <-done:
-		if d.err != nil && parent.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, fmt.Errorf("tcp dial %s timed out after %s: %w", addr, timeout, d.err), true
+	case res := <-done:
+		if res.err == nil {
+			return nil, false
 		}
-		return d.conn, d.err, false
-	case <-ctx.Done():
-		go func() {
-			if d := <-done; d.conn != nil {
-				_ = d.conn.Close()
-			}
-		}()
 		if parent.Err() != nil {
-			return nil, parent.Err(), false
+			return parent.Err(), false
 		}
-		return nil, fmt.Errorf("tcp dial %s timed out after %s: %w", addr, timeout, context.DeadlineExceeded), true
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || (res.dialDone && isProbeTimeout(res.err)) {
+			return fmt.Errorf("tcp probe %s timed out after %s: %w", addr, timeout, res.err), true
+		}
+		return res.err, false
+	case <-ctx.Done():
+		if parent.Err() != nil {
+			return parent.Err(), false
+		}
+		return fmt.Errorf("tcp probe %s timed out after %s: %w", addr, timeout, context.DeadlineExceeded), true
 	}
+}
+
+// verifyTCPWire forces a real end-to-end wire round-trip over conn so pooled
+// multiplexed adapters measure remote RTT and lazy early-data adapters flush
+// proxy headers and surface authentication/reachability failures.
+func verifyTCPWire(ctx context.Context, conn net.Conn, target *url.URL, addr string) error {
+	if strings.EqualFold(target.Scheme, "https") {
+		tlsConn := tls.Client(conn, &tls.Config{
+			ServerName:         target.Hostname(),
+			InsecureSkipVerify: true,
+			NextProtos:         []string{"http/1.1"},
+		})
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			return fmt.Errorf("tls handshake %s: %w", addr, err)
+		}
+		return nil
+	}
+	reqPath := target.RequestURI()
+	if reqPath == "" {
+		reqPath = "/"
+	}
+	req := fmt.Sprintf("HEAD %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", reqPath, target.Host)
+	if _, err := io.WriteString(conn, req); err != nil {
+		return fmt.Errorf("http probe write %s: %w", addr, err)
+	}
+	var first [1]byte
+	if _, err := io.ReadFull(conn, first[:]); err != nil {
+		return fmt.Errorf("http probe read %s: %w", addr, err)
+	}
+	return nil
+}
+
+func isProbeTimeout(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+func medianOK(attempts []attempt) float64 {
+	vals := make([]float64, 0, len(attempts))
+	for _, a := range attempts {
+		if a.ok {
+			vals = append(vals, a.ms)
+		}
+	}
+	if len(vals) == 0 {
+		return 0
+	}
+	sort.Float64s(vals)
+	mid := len(vals) / 2
+	if len(vals)%2 == 1 {
+		return vals[mid]
+	}
+	return (vals[mid-1] + vals[mid]) / 2
 }
 
 // httpLatencyItem issues fresh HTTP requests through the node and records
