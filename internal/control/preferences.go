@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -70,17 +71,23 @@ const (
 	// CatalogBackendsUnallocated: the instance grant of the group has no
 	// backend (group spaces only).
 	CatalogBackendsUnallocated CatalogBackendState = "unallocated"
-	// CatalogBackendsNotEnabled: the group is granted backends but none the
-	// actor may see is enabled in the group policy (group spaces only).
+	// CatalogBackendsNotEnabled: the group is granted backends but the group
+	// policy enables none of them (group spaces only). It depends only on the
+	// group policy, never on what the actor may see.
 	CatalogBackendsNotEnabled CatalogBackendState = "not_enabled"
-	// CatalogBackendsOffline: visible backends exist but all are offline, or
-	// the personal space has no visible backend at all.
+	// CatalogBackendsOffline: the space has backends, but none the actor may
+	// use is online. That covers enabled backends that are all offline, enabled
+	// backends that are all hidden from this actor (shown as unavailable
+	// without naming them), and a personal space with no visible backend.
 	CatalogBackendsOffline CatalogBackendState = "offline"
 )
 
-// catalogBackendState derives CatalogBackendState from the backends the actor
-// sees in the space; online reports whether any of them is online.
-func catalogBackendState(groupID string, g Group, visible []BackendView, online bool) CatalogBackendState {
+// catalogBackendState derives CatalogBackendState for one space. online
+// reports whether any backend the actor may use is online. In a group space
+// not_enabled is decided from the group policy restricted to the allocation,
+// not from the actor's visible list, so hidden backends enabled by the group
+// admin are reported as offline/unavailable rather than "not enabled".
+func catalogBackendState(groupID string, g Group, online bool) CatalogBackendState {
 	switch {
 	case online:
 		return CatalogBackendsOK
@@ -88,11 +95,13 @@ func catalogBackendState(groupID string, g Group, visible []BackendView, online 
 		return CatalogBackendsOffline
 	case len(g.Backends) == 0:
 		return CatalogBackendsUnallocated
-	case len(visible) == 0:
-		return CatalogBackendsNotEnabled
-	default:
-		return CatalogBackendsOffline
 	}
+	for _, id := range g.Policy.Backends {
+		if slices.Contains(g.Backends, id) {
+			return CatalogBackendsOffline
+		}
+	}
+	return CatalogBackendsNotEnabled
 }
 
 func (c *Controller) resolvePreferenceActor(ctx context.Context, actor string) (string, bool, error) {
@@ -521,7 +530,7 @@ func (c *Controller) Catalog(ctx context.Context, actor, groupID string, backend
 	if rules == nil {
 		rules = []Rule{}
 	}
-	backendState := catalogBackendState(groupID, g, visibleBackends, len(defaultBackends) > 0)
+	backendState := catalogBackendState(groupID, g, len(defaultBackends) > 0)
 
 	return CatalogView{
 		GroupID:         groupID,

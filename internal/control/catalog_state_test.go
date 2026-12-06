@@ -19,8 +19,9 @@ func catalogState(t *testing.T, c *Controller, actor, group string) CatalogView 
 }
 
 // Catalog explains why a space has no usable backend: unallocated, not enabled
-// in the group (including when only hidden backends are enabled for a normal
-// member, without naming them), all offline, or ok.
+// in the group policy, offline/unavailable (including when only hidden backends
+// are enabled for a normal member, without naming them), or ok. not_enabled is
+// decided from the group policy, never from what the actor may see.
 func TestCatalogBackendStateReasons(t *testing.T) {
 	ctx := context.Background()
 	env := newTestEnv(t, false)
@@ -28,15 +29,37 @@ func TestCatalogBackendStateReasons(t *testing.T) {
 	env.registerBackend("A", model.BackendOnline)
 	env.registerBackend("OFF", model.BackendOffline)
 	hidden := true
-	in := localBackendInput("SECRETNODE")
-	in.Hidden = &hidden
-	if _, err := env.ctrl.RegisterBackend(ctx, "root", in); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{"SECRETNODE", "SECRETOFF"} {
+		in := localBackendInput(id)
+		in.Hidden = &hidden
+		if id == "SECRETOFF" {
+			in.State = model.BackendOffline
+		}
+		if _, err := env.ctrl.RegisterBackend(ctx, "root", in); err != nil {
+			t.Fatal(err)
+		}
 	}
 	c := env.ctrl
-	c.SetGroupMemberVerifier(func(context.Context, string, string) (GroupMembership, error) {
-		return GroupMembership{Member: true}, nil
+	// "111" is an instance administrator who is also a group member; "103"
+	// is a group administrator without instance rights; "101" is a member.
+	if _, err := c.CreateUser(ctx, "root", UserInput{ID: "111", Role: RoleAdmin}); err != nil {
+		t.Fatal(err)
+	}
+	c.SetGroupMemberVerifier(func(_ context.Context, _ string, tg string) (GroupMembership, error) {
+		return GroupMembership{Member: true, Admin: tg == "103"}, nil
 	})
+	noLeak := func(v CatalogView, names ...string) {
+		t.Helper()
+		body, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range names {
+			if strings.Contains(string(body), name) {
+				t.Fatalf("hidden backend %s leaked: %s", name, body)
+			}
+		}
+	}
 	allocate := func(id string, backends ...string) {
 		t.Helper()
 		if _, err := c.AllocateGroup(ctx, "root", GroupAllocation{ID: id, Name: "G", Enabled: true, Backends: backends, Limits: GroupLimits{-1, -1, -1}}); err != nil {
@@ -71,19 +94,51 @@ func TestCatalogBackendStateReasons(t *testing.T) {
 		t.Fatalf("one online: %q", v.BackendState)
 	}
 
-	// Only a hidden backend is enabled: a normal member sees "not enabled"
-	// and the hidden backend never appears in the payload.
+	// Only a hidden backend is enabled: the group admin has enabled it, so a
+	// normal member and a group admin without instance rights see
+	// offline/unavailable (not "not enabled") and the hidden backend never
+	// appears in the payload.
 	allocate("-2005", "SECRETNODE")
-	v := catalogState(t, c, "101", "-2005")
-	if v.BackendState != CatalogBackendsNotEnabled {
-		t.Fatalf("hidden-only for a member: %q", v.BackendState)
+	for _, actor := range []string{"101", "103"} {
+		v := catalogState(t, c, actor, "-2005")
+		if v.BackendState != CatalogBackendsOffline {
+			t.Fatalf("hidden-only for %s: %q", actor, v.BackendState)
+		}
+		noLeak(v, "SECRETNODE")
 	}
-	body, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
+	// An instance administrator sees the online hidden backend: ok.
+	if v := catalogState(t, c, "111", "-2005"); v.BackendState != CatalogBackendsOK {
+		t.Fatalf("hidden online for admin: %q", v.BackendState)
 	}
-	if strings.Contains(string(body), "SECRETNODE") {
-		t.Fatalf("hidden backend leaked: %s", body)
+
+	// Policy enables one hidden backend and one visible offline backend: a
+	// member sees offline, without the hidden name.
+	allocate("-2006", "SECRETNODE", "OFF")
+	v := catalogState(t, c, "101", "-2006")
+	if v.BackendState != CatalogBackendsOffline {
+		t.Fatalf("hidden + offline for a member: %q", v.BackendState)
+	}
+	noLeak(v, "SECRETNODE")
+
+	// Only an offline hidden backend is enabled: the instance administrator
+	// sees offline, the member sees offline without the name.
+	allocate("-2007", "SECRETOFF")
+	if v := catalogState(t, c, "111", "-2007"); v.BackendState != CatalogBackendsOffline {
+		t.Fatalf("hidden offline for admin: %q", v.BackendState)
+	}
+	v = catalogState(t, c, "101", "-2007")
+	if v.BackendState != CatalogBackendsOffline {
+		t.Fatalf("hidden offline for a member: %q", v.BackendState)
+	}
+	noLeak(v, "SECRETOFF")
+
+	// The group admin disables every node: not_enabled for everyone,
+	// including the instance administrator.
+	configure("-2005")
+	for _, actor := range []string{"101", "103", "111"} {
+		if v := catalogState(t, c, actor, "-2005"); v.BackendState != CatalogBackendsNotEnabled {
+			t.Fatalf("disabled policy for %s: %q", actor, v.BackendState)
+		}
 	}
 
 	// Personal space: ok with an online backend.
