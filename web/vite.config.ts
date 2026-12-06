@@ -23,7 +23,9 @@ function shioneGoTemplatePlugin(): Plugin {
           "<!--SHIONE_MINI_APP_BRIDGE-->",
           '{{if .Mini}}<script src="https://telegram.org/js/telegram-web-app.js"></script>{{end}}'
         );
-        return out;
+        // A Windows checkout gives web/index.html CRLF while Vite injects LF:
+        // emit LF only so the committed dist is identical on every platform.
+        return out.replace(/\r\n?/g, "\n");
       },
     },
   };

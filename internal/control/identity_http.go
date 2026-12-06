@@ -377,7 +377,7 @@ func (s *Server) groupPolicy(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	v, err := s.ctrl.RequireGroup(r.Context(), id, r.PathValue("id"), true)
+	v, err := s.ctrl.GroupManage(r.Context(), id, r.PathValue("id"))
 	identityResponse(w, v, err)
 }
 

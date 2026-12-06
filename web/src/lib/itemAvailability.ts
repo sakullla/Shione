@@ -102,9 +102,13 @@ export interface BackendNoticeContext {
  * backendNotice maps CatalogView.backend_state to the empty-state copy shown
  * when the space has no visible online backend. It returns null when the
  * space has one ("ok"). An unknown or missing state falls back to the
- * offline wording so an older server still gets a reason. Group admins are
- * sent to the group space management page, other group members to their
- * personal space.
+ * offline wording so an older server still gets a reason.
+ *
+ * Only not_enabled (group policy enables none of the granted backends) says
+ * "not enabled by the group admin" and offers the group management entry,
+ * and only to those who may manage the group. offline also covers backends
+ * hidden from this member, so its wording is "offline or unavailable" and
+ * names no backend. Every other group case points to the personal space.
  */
 export function backendNotice(
   state: CatalogBackendState | null | undefined,
@@ -113,16 +117,13 @@ export function backendNotice(
   t: Translate = sourceText
 ): BackendNotice | null {
   if (state === "ok" || (!state && hasOnlineBackend)) return null;
-  const groupAction: BackendNoticeAction = ctx.canManageGroup
-    ? "manage_group"
-    : "personal_space";
   if (ctx.inGroup) {
     switch (state) {
       case "unallocated":
         return {
           title: t("本群尚未分配执行节点"),
           message: t("实例管理员还没有给本群分配执行节点，请联系实例管理员分配后再测试。"),
-          action: groupAction,
+          action: "personal_space",
         };
       case "not_enabled":
         return {
@@ -130,19 +131,19 @@ export function backendNotice(
           message: ctx.canManageGroup
             ? t("已分配给本群的执行节点都未在群内启用，请在群空间管理中勾选「群内可用执行节点」。")
             : t("已分配给本群的执行节点都未在群内启用，请联系群管理员启用。"),
-          action: groupAction,
+          action: ctx.canManageGroup ? "manage_group" : "personal_space",
         };
       default:
         return {
-          title: t("本群执行节点均不在线"),
-          message: t("本群可用的执行节点当前都不在线，请稍后再试或联系管理员检查节点状态。"),
-          action: groupAction,
+          title: t("本群执行节点离线或不可用"),
+          message: t("本群执行节点当前离线或不可用，请稍后再试或联系管理员检查节点状态。"),
+          action: "personal_space",
         };
     }
   }
   return {
-    title: t("暂无在线执行节点"),
-    message: t("当前没有可用的在线执行节点，请稍后再试或联系管理员检查节点状态。"),
+    title: t("暂无可用执行节点"),
+    message: t("执行节点当前离线或不可用，请稍后再试或联系管理员检查节点状态。"),
     action: ctx.instanceAdmin ? "admin_backends" : "",
   };
 }

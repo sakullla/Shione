@@ -96,7 +96,8 @@ test("unallocated group", () => {
   const n = backendNotice("unallocated", false, member)!;
   assert.equal(n.title, "本群尚未分配执行节点");
   assert.equal(n.action, "personal_space");
-  assert.equal(backendNotice("unallocated", false, groupAdmin)!.action, "manage_group");
+  // Group admins cannot fix a missing grant: no management entry.
+  assert.equal(backendNotice("unallocated", false, groupAdmin)!.action, "personal_space");
 });
 
 test("not enabled in group: admin is sent to group management", () => {
@@ -111,16 +112,21 @@ test("not enabled in group: admin is sent to group management", () => {
 
 test("offline in group and in personal space", () => {
   const g = backendNotice("offline", false, member)!;
-  assert.equal(g.title, "本群执行节点均不在线");
+  assert.equal(g.title, "本群执行节点离线或不可用");
   assert.equal(g.action, "personal_space");
+  // Offline (incl. all hidden) never offers the enable entry nor says "not enabled".
+  const ga = backendNotice("offline", false, groupAdmin)!;
+  assert.equal(ga.action, "personal_space");
+  assert.doesNotMatch(ga.title + ga.message, /未启用/);
   const p = backendNotice("offline", false, personal)!;
-  assert.equal(p.title, "暂无在线执行节点");
+  assert.equal(p.title, "暂无可用执行节点");
+  assert.match(p.message, /离线或不可用/);
   assert.equal(p.action, "");
   const admin = backendNotice("offline", false, { ...personal, instanceAdmin: true })!;
   assert.equal(admin.action, "admin_backends");
 });
 
 test("missing state without online backend falls back to offline wording", () => {
-  assert.equal(backendNotice(undefined, false, personal)!.title, "暂无在线执行节点");
-  assert.equal(backendNotice("", false, member)!.title, "本群执行节点均不在线");
+  assert.equal(backendNotice(undefined, false, personal)!.title, "暂无可用执行节点");
+  assert.equal(backendNotice("", false, member)!.title, "本群执行节点离线或不可用");
 });

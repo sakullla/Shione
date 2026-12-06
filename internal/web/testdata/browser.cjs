@@ -135,6 +135,43 @@ function signedLaunch(start) {
     const issued = await (await enrResp).json();
     assert.ok(issued.commands.compose.includes("SHIONE_AGENT_CODE"));
 
+    // 6b. ErrorBoundary: a render error shows a short notice (no stack)
+    // instead of a blank page; retry re-renders the page, home leaves it.
+    {
+      const crash = page.getByRole("alert").filter({ hasText: "页面出错了" });
+      const breakOnce = (path, mutate) =>
+        page.route(
+          (u) => u.pathname === path,
+          async (route) => {
+            if (route.request().method() !== "GET") return route.fallback();
+            const res = await route.fetch();
+            const body = await res.json();
+            mutate(body);
+            await route.fulfill({ response: res, json: body });
+          },
+          { times: 1 },
+        );
+      await page.goto(base + "/#home");
+      await page.getByRole("heading", { name: "节点来源" }).waitFor();
+      // A non-iterable item list breaks the workbench render.
+      await page.goto(base + "/#history");
+      await breakOnce("/v1/catalog", (b) => { b.items = { broken: true }; });
+      await page.goto(base + "/#home");
+      await crash.waitFor();
+      assert.doesNotMatch(await crash.innerText(), /TypeError|at \w+ \(/);
+      await crash.getByRole("button", { name: "重试" }).click();
+      await page.getByRole("heading", { name: "节点来源" }).waitFor();
+      assert.equal(await crash.count(), 0);
+      // The history page breaks the same way; home returns to the workbench.
+      await breakOnce("/v1/tasks", (b) => { b.tasks = { broken: true }; });
+      await page.goto(base + "/#history");
+      await crash.waitFor();
+      await crash.getByRole("button", { name: "返回首页" }).click();
+      await page.getByRole("heading", { name: "节点来源" }).waitFor();
+      assert.equal(new URL(page.url()).hash, "#home");
+      assert.equal(await crash.count(), 0);
+    }
+
     // 7. Mini App HMAC auth boot check
     const miniContext = await browser.newContext({ locale: "zh-CN" });
     await miniContext.route("https://telegram.org/**", (route) =>
@@ -223,6 +260,9 @@ function signedLaunch(start) {
       const groupBackend = p.getByRole("group", { name: "群内可用执行节点" }).getByRole("checkbox");
       assert.equal(await groupBackend.count(), 1);
       assert.equal(await groupBackend.getAttribute("aria-checked"), "false");
+      // 321 is only a group administrator (no personal grant) and still
+      // sees the allocated backend's real name from allocated_backends.
+      assert.equal((await groupBackend.innerText()).trim(), "受控执行点");
       await groupBackend.click();
       const policyResp = p.waitForResponse(
         (r) => r.request().method() === "PUT" && r.url().endsWith("/v1/groups/-100322/policy"),
@@ -232,6 +272,27 @@ function signedLaunch(start) {
       assert.deepEqual(saved.policy.backends, ["local-fixture"]);
       await p.evaluate(() => { window.location.hash = "#home"; });
       await p.getByRole("heading", { name: "节点来源" }).waitFor();
+      assert.deepEqual(pageErrors, []);
+      await ctx.close();
+    }
+
+    // 7d. Unallocated and offline group spaces: the workbench gives the
+    // reason and only the personal space entry, even to a group admin
+    // (enabling is not the fix).
+    for (const [gid, title] of [
+      ["-100323", "本群尚未分配执行节点"],
+      ["-100324", "本群执行节点离线或不可用"],
+    ]) {
+      const { ctx, p } = await openMini("group_" + gid);
+      const pageErrors = [];
+      p.on("pageerror", (e) => pageErrors.push(String(e)));
+      await p.getByRole("heading", { name: "群空间管理" }).waitFor();
+      await p.evaluate(() => { window.location.hash = "#home"; });
+      const noBackend = p.getByTestId("no-backend-state");
+      await noBackend.getByText(title).waitFor();
+      assert.equal(await noBackend.getByRole("button", { name: "前往群空间管理" }).count(), 0);
+      await noBackend.getByRole("button", { name: "切换到个人空间" }).click();
+      await p.waitForFunction(() => !new URL(window.location.href).searchParams.has("group_id"));
       assert.deepEqual(pageErrors, []);
       await ctx.close();
     }

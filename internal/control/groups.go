@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tideecho/tideecho/internal/model"
 )
 
 // -1 is unlimited, 0 grants no capacity. Each limit applies per UTC calendar month.
@@ -270,6 +272,53 @@ func (c *Controller) RequireGroup(ctx context.Context, actor, id string, manage 
 		return Group{}, requestError(CodeForbidden, "group policy does not grant access")
 	}
 	return g, nil
+}
+
+// AllocatedBackend is one backend of the instance allocation as shown to a
+// group administrator: its display name, state and whether the group policy
+// enables it. A hidden backend carries neither name nor state for anyone but an
+// instance administrator; a backend that no longer exists carries only its ID.
+type AllocatedBackend struct {
+	ID      string             `json:"id"`
+	Name    string             `json:"name,omitempty"`
+	State   model.BackendState `json:"state,omitempty"`
+	Enabled bool               `json:"enabled"`
+	Hidden  bool               `json:"hidden,omitempty"`
+}
+
+// GroupManageView is the read-only group space management view. The
+// allocated_backends list lets a group administrator without personal testing
+// rights name the allocated backends that are not enabled in the group.
+type GroupManageView struct {
+	Group
+	AllocatedBackends []AllocatedBackend `json:"allocated_backends"`
+}
+
+// GroupManage returns the group for its administrators (group or instance)
+// together with the allocated backends. Other actors are refused like
+// RequireGroup(manage=true).
+func (c *Controller) GroupManage(ctx context.Context, actor, id string) (GroupManageView, error) {
+	g, err := c.RequireGroup(ctx, actor, id, true)
+	if err != nil {
+		return GroupManageView{}, err
+	}
+	admin := c.actorIsAdmin(ctx, actor)
+	out := make([]AllocatedBackend, 0, len(g.Backends))
+	for _, bid := range g.Backends {
+		row := AllocatedBackend{ID: bid, Enabled: slices.Contains(g.Policy.Backends, bid)}
+		b, err := c.store.loadBackend(bid)
+		switch {
+		case IsCode(err, CodeNotFound):
+		case err != nil:
+			return GroupManageView{}, err
+		case b.Hidden && !admin:
+			row.Hidden = true
+		default:
+			row.Name, row.State, row.Hidden = b.Name, b.State, b.Hidden
+		}
+		out = append(out, row)
+	}
+	return GroupManageView{Group: g, AllocatedBackends: out}, nil
 }
 
 func (c *Controller) ConfigureGroup(ctx context.Context, actor, id string, in GroupPolicy) (Group, error) {

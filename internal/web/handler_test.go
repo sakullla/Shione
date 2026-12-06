@@ -488,10 +488,26 @@ func TestWorkspaceInBrowser(t *testing.T) {
 		t.Fatalf("default max backends: %+v %v", got, err)
 	}
 	const groupID = "-100321"
+	// An offline backend for the "offline" empty state (browser.cjs 7d).
+	_, err = ctrl.RegisterBackend(context.Background(), admin.ID, control.BackendInput{
+		ID: "z-offline-fixture", Name: "离线执行点", Kind: model.BackendRemote, State: model.BackendOffline, Address: "http://127.0.0.1:1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctrl.SetGroupMemberVerifier(func(_ context.Context, group, telegramID string) (control.GroupMembership, error) {
-		// 321 is a member of both groups and an admin of the idle one.
-		idle := group == "-100322" && telegramID == "321"
-		return control.GroupMembership{Member: (group == groupID && telegramID == "321") || idle, Admin: idle}, nil
+		// 321 is a member of every fixture group and an admin of all but
+		// the first one.
+		if telegramID != "321" {
+			return control.GroupMembership{}, nil
+		}
+		switch group {
+		case groupID:
+			return control.GroupMembership{Member: true}, nil
+		case "-100322", "-100323", "-100324":
+			return control.GroupMembership{Member: true, Admin: true}, nil
+		}
+		return control.GroupMembership{}, nil
 	})
 	_, err = ctrl.AllocateGroup(context.Background(), admin.ID, control.GroupAllocation{
 		ID: groupID, Name: "受控测试群", Enabled: true, Backends: []string{"local-fixture"},
@@ -514,6 +530,18 @@ func TestWorkspaceInBrowser(t *testing.T) {
 	idlePolicy.Backends = []string{}
 	if _, err = ctrl.ConfigureGroup(context.Background(), admin.ID, idleGroupID, idlePolicy); err != nil {
 		t.Fatal(err)
+	}
+	// A group without any allocated backend and one whose only backend is
+	// offline: the workbench explains each without a group management entry
+	// (browser.cjs 7d).
+	for _, g := range []control.GroupAllocation{
+		{ID: "-100323", Name: "未分配节点的群", Enabled: true},
+		{ID: "-100324", Name: "节点离线的群", Enabled: true, Backends: []string{"z-offline-fixture"}},
+	} {
+		g.Limits = control.GroupLimits{Tasks: 2, DownloadBytes: 1024, UploadBytes: 1024}
+		if _, err = ctrl.AllocateGroup(context.Background(), admin.ID, g); err != nil {
+			t.Fatal(err)
+		}
 	}
 	const botToken = "browser-fixture-token"
 	var ordinary, byRule, fetchedAsProxy atomic.Int32

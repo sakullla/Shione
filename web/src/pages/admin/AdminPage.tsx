@@ -12,6 +12,7 @@ import { useApp } from "@/context/AppContext";
 import { useToast } from "@/context/ToastContext";
 import { api, apiPut } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
+import { groupBackendOptions } from "@/lib/groupBackends";
 import { navigateTo, type AdminModule } from "@/lib/router";
 import {
   AlertBanner,
@@ -30,8 +31,7 @@ import { AdminMembers } from "./AdminMembers";
 import type {
   AdminBackendDetail,
   AuditEntry,
-  BackendView,
-  Group,
+  GroupManageView,
   GroupPolicy,
   SystemSettingsView,
 } from "@/types/api";
@@ -39,37 +39,22 @@ import type {
 function GroupAdminConsole({ groupId }: { groupId: string }) {
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
-  const [group, setGroup] = useState<Group | null>(null);
+  const [group, setGroup] = useState<GroupManageView | null>(null);
   const [policy, setPolicy] = useState<GroupPolicy | null>(null);
   const [allowUsersText, setAllowUsersText] = useState("");
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [saving, setSaving] = useState(false);
-  // Names of the backends this actor may see. Hidden backends are listed
-  // only for instance administrators; others see them as unavailable.
-  const [backendViews, setBackendViews] = useState<Record<string, BackendView>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const q = encodeURIComponent(groupId);
-      const [g, a, inGroup, visible] = await Promise.all([
-        api<Group>(`/v1/groups/${q}/policy`),
+      // The policy view names every allocated backend for group and instance
+      // administrators; hidden backends carry no name for others.
+      const [g, a] = await Promise.all([
+        api<GroupManageView>(`/v1/groups/${q}/policy`),
         api<AuditEntry[]>(`/v1/groups/${q}/audit?limit=30`).catch(() => []),
-        // Enabled backends of the group space.
-        api<{ backends: BackendView[] }>(`/v1/backends?group_id=${q}`).catch(
-          () => ({ backends: [] as BackendView[] })
-        ),
-        // Backends visible to the actor (names of granted but not enabled
-        // ones); fails for accounts without personal testing.
-        api<{ backends: BackendView[] }>("/v1/backends").catch(() => ({
-          backends: [] as BackendView[],
-        })),
       ]);
-      const views: Record<string, BackendView> = {};
-      for (const b of [...(visible.backends || []), ...(inGroup.backends || [])]) {
-        views[b.id] = b;
-      }
-      setBackendViews(views);
       setGroup(g);
       setPolicy({ ...g.policy, backends: g.policy.backends ?? [] });
       setAllowUsersText((g.policy.telegram_users || []).join(", "));
@@ -110,15 +95,7 @@ function GroupAdminConsole({ groupId }: { groupId: string }) {
   if (loading || !group || !policy) return <Skeleton kind="form" />;
 
   const granted = group.backends ?? [];
-  let unnamed = 0;
-  const grantedOptions = granted.map((id) => {
-    const view = backendViews[id];
-    return {
-      id,
-      view,
-      label: view?.name || t("未显示名称的节点 {0}", ++unnamed),
-    };
-  });
+  const grantedOptions = groupBackendOptions(granted, group.allocated_backends, t);
   const enabledCount = policy.backends.filter((id) => granted.includes(id)).length;
 
   function toggleBackend(id: string) {
@@ -189,10 +166,11 @@ function GroupAdminConsole({ groupId }: { groupId: string }) {
                           : "border-[var(--line-strong)] text-[var(--muted)]"
                       }`}
                     >
-                      {o.view && (
+                      {o.state && (
                         <span
+                          title={o.state === "online" ? t("在线") : t("离线")}
                           className={`h-2 w-2 rounded-full ${
-                            o.view.state === "online"
+                            o.state === "online"
                               ? "bg-[var(--ok)]"
                               : "bg-[var(--bad)]"
                           }`}

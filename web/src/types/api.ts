@@ -632,6 +632,22 @@ export interface Group extends GroupAllocation {
   policy: GroupPolicy;
 }
 
+/** One allocated backend in the group space management view. Hidden backends
+ *  carry no name/state for anyone but an instance administrator; a deleted
+ *  backend carries only its id. */
+export interface AllocatedBackend {
+  id: string;
+  name?: string;
+  state?: BackendView["state"];
+  enabled: boolean;
+  hidden?: boolean;
+}
+
+/** GET /v1/groups/{id}/policy (group or instance administrators only). */
+export interface GroupManageView extends Group {
+  allocated_backends?: AllocatedBackend[];
+}
+
 export interface AuditEntry {
   at: string;
   actor: string;
