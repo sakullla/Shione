@@ -21,10 +21,16 @@ import (
 // same number of requests.
 func TestLatencyTrafficTraversesNode(t *testing.T) {
 	socks := newTestSocks5(t)
-	var hits int32
+	var headHits, getHits int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&hits, 1)
-		_, _ = w.Write([]byte("ok"))
+		switch r.Method {
+		case http.MethodHead:
+			atomic.AddInt32(&headHits, 1)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			atomic.AddInt32(&getHits, 1)
+			_, _ = w.Write([]byte("ok"))
+		}
 	}))
 	defer srv.Close()
 	target := srv.URL + "/latency"
@@ -57,14 +63,17 @@ func TestLatencyTrafficTraversesNode(t *testing.T) {
 		}
 	}
 	targetAddr := strings.TrimPrefix(srv.URL, "http://")
-	// 3 TCP handshakes plus 3 HTTP requests, every one dialed through socks.
+	// 3 TCP/HEAD probes plus 3 HTTP GET requests, every one dialed through socks.
 	if socks.hits(targetAddr) != 6 {
 		t.Fatalf("socks saw %d connections to %s, want 6", socks.hits(targetAddr), targetAddr)
 	}
-	if got := atomic.LoadInt32(&hits); got != 3 {
-		t.Fatalf("target saw %d requests, want 3", got)
+	if got := atomic.LoadInt32(&headHits); got != 3 {
+		t.Fatalf("target saw %d HEAD requests for TCP ping, want 3", got)
 	}
-	t.Logf("observed: socks5 connections to target=%d, target HTTP requests=%d (all detection traffic traversed the node)", socks.hits(targetAddr), hits)
+	if got := atomic.LoadInt32(&getHits); got != 3 {
+		t.Fatalf("target saw %d GET requests for HTTP latency, want 3", got)
+	}
+	t.Logf("observed: socks5 connections to target=%d, target HEAD=%d GET=%d (all detection traffic traversed the node)", socks.hits(targetAddr), headHits, getHits)
 }
 
 // TestDeadNodeDoesNotFallBackToDirect is the explicit "no direct fallback"
