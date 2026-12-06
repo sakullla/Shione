@@ -26,6 +26,7 @@ import {
   Card,
   EmptyState,
   Modal,
+  Select,
   Toggle,
 } from "@/components/ui";
 import type {
@@ -991,16 +992,17 @@ export function AdminTesting({
                 <span className="font-medium text-[var(--ink-2)]">
                   {t("导入类型")}：
                 </span>
-                <select
+                <Select
+                  ariaLabel={t("导入类型")}
                   value={importKind}
-                  onChange={(e) =>
-                    setImportKind(e.target.value as "targets" | "probes")
-                  }
-                  className="field-input w-auto py-1 text-xs"
-                >
-                  <option value="targets">{t("共享检测目标")}</option>
-                  <option value="probes">{t("自定义解锁探测")}</option>
-                </select>
+                  onChange={setImportKind}
+                  minMenuWidth={168}
+                  className="w-auto min-w-[148px] py-1 text-xs"
+                  options={[
+                    { value: "targets", label: t("共享检测目标") },
+                    { value: "probes", label: t("自定义解锁探测") },
+                  ]}
+                />
               </div>
               <textarea
                 rows={5}
@@ -1065,19 +1067,15 @@ export function AdminTesting({
         <form id="target-modal-form" onSubmit={saveTargetModal} className="space-y-3.5">
           <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
             <span>{t("目标用途")}</span>
-            <select
+            <Select
+              ariaLabel={t("目标用途")}
               value={targetForm.purpose}
-              onChange={(e) =>
-                setTargetForm((p) => ({ ...p, purpose: e.target.value }))
-              }
-              className="field-input"
-            >
-              {Object.entries(PURPOSE_META).map(([k, m]) => (
-                <option key={k} value={k}>
-                  {t(m.label)} ({k})
-                </option>
-              ))}
-            </select>
+              onChange={(v) => setTargetForm((p) => ({ ...p, purpose: v }))}
+              options={Object.entries(PURPOSE_META).map(([k, m]) => ({
+                value: k,
+                label: `${t(m.label)} (${k})`,
+              }))}
+            />
           </label>
           <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
             <span>{t("目标 URL / 地址")}</span>
@@ -1274,17 +1272,17 @@ export function AdminTesting({
                 </label>
               </div>
               <div className="grid grid-cols-[110px_1fr] gap-2">
-                <select
+                <Select
+                  ariaLabel="HTTP Method"
                   value={probeForm.method || "GET"}
-                  onChange={(e) =>
-                    setProbeForm((p) => ({ ...p, method: e.target.value }))
-                  }
-                  className="field-input font-mono text-xs"
-                >
-                  <option value="GET">GET</option>
-                  <option value="POST">POST</option>
-                  <option value="HEAD">HEAD</option>
-                </select>
+                  onChange={(v) => setProbeForm((p) => ({ ...p, method: v }))}
+                  className="font-mono text-xs"
+                  options={[
+                    { value: "GET", label: "GET" },
+                    { value: "POST", label: "POST" },
+                    { value: "HEAD", label: "HEAD" },
+                  ]}
+                />
                 <input
                   type="url"
                   required
@@ -1448,20 +1446,18 @@ export function AdminTesting({
                 </label>
                 <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                   <span>{t("地区提取来源")}</span>
-                  <select
+                  <Select
+                    ariaLabel={t("地区提取来源")}
                     value={probeForm.region_source || "body"}
-                    onChange={(e) =>
-                      setProbeForm((p) => ({
-                        ...p,
-                        region_source: e.target.value,
-                      }))
+                    onChange={(v) =>
+                      setProbeForm((p) => ({ ...p, region_source: v }))
                     }
-                    className="field-input"
-                  >
-                    <option value="body">{t("响应体 (body)")}</option>
-                    <option value="header">{t("响应头 (header)")}</option>
-                    <option value="url">{t("最终 URL (url)")}</option>
-                  </select>
+                    options={[
+                      { value: "body", label: t("响应体 (body)") },
+                      { value: "header", label: t("响应头 (header)") },
+                      { value: "url", label: t("最终 URL (url)") },
+                    ]}
+                  />
                 </label>
               </div>
             </div>
@@ -1475,20 +1471,19 @@ export function AdminTesting({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                   <span>{t("执行节点（留空直连本机）")}</span>
-                  <select
+                  <Select
+                    ariaLabel={t("执行节点（留空直连本机）")}
                     value={probeTestBackend}
-                    onChange={(e) => setProbeTestBackend(e.target.value)}
-                    className="field-input"
-                  >
-                    <option value="">{t("控制端直接请求")}</option>
-                    {backends
-                      .filter((b) => b.kind !== "miaospeed" && b.state === "online")
-                      .map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.name}
-                        </option>
-                      ))}
-                  </select>
+                    onChange={setProbeTestBackend}
+                    options={[
+                      { value: "", label: t("控制端直接请求") },
+                      ...backends
+                        .filter(
+                          (b) => b.kind !== "miaospeed" && b.state === "online"
+                        )
+                        .map((b) => ({ value: b.id, label: b.name })),
+                    ]}
+                  />
                 </label>
                 <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                   <span>{t("示例代理节点（可选）")}</span>

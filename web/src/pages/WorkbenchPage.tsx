@@ -44,6 +44,7 @@ import {
   Badge,
   Card,
   Modal,
+  Select,
   Skeleton,
   Toggle,
 } from "@/components/ui";
@@ -982,17 +983,17 @@ export function WorkbenchPage({
               <label htmlFor="http-kind-select" className="font-medium text-[var(--ink-2)]">
                 {t("HTTP(S) 地址用途")}
               </label>
-              <select
+              <Select
                 id="http-kind-select"
                 value={httpKind}
-                onChange={(e) =>
-                  setHttpKind(e.target.value as "auto" | "share_links")
-                }
-                className="field-input w-auto py-1 text-xs"
-              >
-                <option value="auto">{t("自动识别（订阅链接）")}</option>
-                <option value="share_links">{t("作为单个 HTTP(S) 代理节点")}</option>
-              </select>
+                onChange={setHttpKind}
+                minMenuWidth={220}
+                className="w-auto min-w-[200px] py-1 text-xs"
+                options={[
+                  { value: "auto", label: t("自动识别（订阅链接）") },
+                  { value: "share_links", label: t("作为单个 HTTP(S) 代理节点") },
+                ]}
+              />
             </div>
           )}
         </div>
@@ -1637,17 +1638,15 @@ export function WorkbenchPage({
                     </label>
                     <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                       <span>{t("报告节点排序")}</span>
-                      <select
+                      <Select
+                        ariaLabel={t("报告节点排序")}
                         value={sortBy}
-                        onChange={(e) => setSortBy(e.target.value)}
-                        className="field-input"
-                      >
-                        {SORT_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {t(opt.label)}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={setSortBy}
+                        options={SORT_OPTIONS.map((opt) => ({
+                          value: opt.value,
+                          label: t(opt.label),
+                        }))}
+                      />
                     </label>
                   </div>
 

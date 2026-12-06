@@ -1,9 +1,19 @@
-import React, { useEffect } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import {
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
+  Check,
   CheckCircle2,
+  ChevronDown,
   Info,
   X,
 } from "lucide-react";
@@ -248,6 +258,7 @@ export function Modal({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
@@ -357,6 +368,460 @@ export function Skeleton({ kind = "list" }: { kind?: "list" | "report" | "form" 
   );
 }
 
+export interface SelectOption<T extends string | number = string> {
+  value: T;
+  label: string;
+  description?: string;
+  icon?: React.ReactNode;
+  badge?: React.ReactNode;
+  disabled?: boolean;
+}
+
+export interface SelectProps<T extends string | number = string> {
+  value: T;
+  onChange: (value: T) => void;
+  options: SelectOption<T>[];
+  id?: string;
+  ariaLabel?: string;
+  ariaLabelledBy?: string;
+  placeholder?: string;
+  disabled?: boolean;
+  className?: string;
+  menuClassName?: string;
+  align?: "left" | "right";
+  minMenuWidth?: number;
+  emptyText?: string;
+}
+
+interface SelectMenuPosition {
+  left: number;
+  top?: number;
+  bottom?: number;
+  width: number;
+  maxHeight: number;
+  placement: "bottom" | "top";
+}
+
+export function Select<T extends string | number = string>({
+  value,
+  onChange,
+  options,
+  id,
+  ariaLabel,
+  ariaLabelledBy,
+  placeholder,
+  disabled = false,
+  className = "",
+  menuClassName = "",
+  align = "left",
+  minMenuWidth,
+  emptyText,
+}: SelectProps<T>) {
+  const listboxId = useId();
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const [menuPos, setMenuPos] = useState<SelectMenuPosition | null>(null);
+
+  const selectedIndex = options.findIndex((o) => o.value === value);
+  const selectedOption = selectedIndex >= 0 ? options[selectedIndex] : null;
+
+  const findFirstEnabled = useCallback(() => {
+    return options.findIndex((o) => !o.disabled);
+  }, [options]);
+
+  const findLastEnabled = useCallback(() => {
+    for (let i = options.length - 1; i >= 0; i--) {
+      if (!options[i].disabled) return i;
+    }
+    return -1;
+  }, [options]);
+
+  const findNextEnabled = useCallback(
+    (start: number, step: 1 | -1) => {
+      if (options.length === 0) return -1;
+      for (let offset = 1; offset <= options.length; offset++) {
+        const idx = (start + step * offset + options.length) % options.length;
+        if (!options[idx].disabled) return idx;
+      }
+      return -1;
+    },
+    [options]
+  );
+
+  const updatePosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (
+      (rect.width === 0 && rect.height === 0) ||
+      rect.bottom < 0 ||
+      rect.top > vh
+    ) {
+      setOpen(false);
+      return;
+    }
+
+    const gap = 6;
+    const edgePad = 8;
+    const desiredWidth = Math.max(rect.width, minMenuWidth ?? 0);
+    const width = Math.min(desiredWidth, Math.max(120, vw - edgePad * 2));
+
+    let left = align === "right" ? rect.right - width : rect.left;
+    left = Math.max(edgePad, Math.min(left, vw - width - edgePad));
+
+    const spaceBelow = Math.max(0, vh - rect.bottom - gap - edgePad);
+    const spaceAbove = Math.max(0, rect.top - gap - edgePad);
+    const measuredHeight = menuRef.current
+      ? Math.min(menuRef.current.scrollHeight + 10, 280)
+      : Math.min(Math.max(options.length, 1) * 38 + 14, 280);
+
+    const flipTop =
+      spaceBelow < Math.min(measuredHeight, 180) && spaceAbove > spaceBelow;
+
+    if (flipTop) {
+      setMenuPos({
+        left,
+        bottom: Math.max(edgePad, vh - rect.top + gap),
+        width,
+        maxHeight: Math.min(280, Math.max(110, spaceAbove)),
+        placement: "top",
+      });
+    } else {
+      setMenuPos({
+        left,
+        top: Math.max(edgePad, rect.bottom + gap),
+        width,
+        maxHeight: Math.min(280, Math.max(110, spaceBelow)),
+        placement: "bottom",
+      });
+    }
+  }, [align, minMenuWidth, options.length]);
+
+  useEffect(() => {
+    if (disabled && open) setOpen(false);
+  }, [disabled, open]);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setMenuPos(null);
+      return;
+    }
+    updatePosition();
+    const raf = window.requestAnimationFrame(updatePosition);
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, updatePosition]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onResize = () => updatePosition();
+    const onScroll = (e: Event) => {
+      const target = e.target as Node | null;
+      if (target && menuRef.current?.contains(target)) return;
+      updatePosition();
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (triggerRef.current?.contains(target)) return;
+      if (menuRef.current?.contains(target)) return;
+      const labels = triggerRef.current?.labels;
+      if (labels) {
+        for (let i = 0; i < labels.length; i++) {
+          if (labels[i].contains(target)) return;
+        }
+      }
+      setOpen(false);
+    };
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
+    document.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onWindowKeyDown, true);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
+      document.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onWindowKeyDown, true);
+    };
+  }, [open, updatePosition]);
+
+  useEffect(() => {
+    if (!open || activeIndex < 0) return;
+    optionRefs.current[activeIndex]?.scrollIntoView({ block: "nearest" });
+  }, [open, activeIndex]);
+
+  const openMenu = useCallback(
+    (initialIdx?: number) => {
+      if (disabled) return;
+      const targetIdx =
+        typeof initialIdx === "number" && initialIdx >= 0
+          ? initialIdx
+          : selectedIndex >= 0 && !options[selectedIndex]?.disabled
+            ? selectedIndex
+            : findFirstEnabled();
+      setActiveIndex(targetIdx);
+      setOpen(true);
+    },
+    [disabled, selectedIndex, options, findFirstEnabled]
+  );
+
+  const commitValue = useCallback(
+    (nextVal: T) => {
+      if (nextVal !== value) onChange(nextVal);
+      setOpen(false);
+      triggerRef.current?.focus();
+    },
+    [value, onChange]
+  );
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (disabled) return;
+    if (!open) {
+      if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        openMenu();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        openMenu(
+          selectedIndex >= 0 && !options[selectedIndex]?.disabled
+            ? selectedIndex
+            : findLastEnabled()
+        );
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        openMenu(findFirstEnabled());
+      } else if (e.key === "End") {
+        e.preventDefault();
+        openMenu(findLastEnabled());
+      }
+      return;
+    }
+
+    switch (e.key) {
+      case "ArrowDown": {
+        e.preventDefault();
+        const next =
+          activeIndex < 0
+            ? findFirstEnabled()
+            : findNextEnabled(activeIndex, 1);
+        if (next >= 0) setActiveIndex(next);
+        break;
+      }
+      case "ArrowUp": {
+        e.preventDefault();
+        const prev =
+          activeIndex < 0
+            ? findLastEnabled()
+            : findNextEnabled(activeIndex, -1);
+        if (prev >= 0) setActiveIndex(prev);
+        break;
+      }
+      case "Home": {
+        e.preventDefault();
+        const first = findFirstEnabled();
+        if (first >= 0) setActiveIndex(first);
+        break;
+      }
+      case "End": {
+        e.preventDefault();
+        const last = findLastEnabled();
+        if (last >= 0) setActiveIndex(last);
+        break;
+      }
+      case "Enter":
+      case " ": {
+        e.preventDefault();
+        const chosen = options[activeIndex];
+        if (chosen && !chosen.disabled) {
+          commitValue(chosen.value);
+        } else {
+          setOpen(false);
+        }
+        break;
+      }
+      case "Escape": {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+        break;
+      }
+      case "Tab": {
+        setOpen(false);
+        break;
+      }
+    }
+  };
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        id={id}
+        type="button"
+        role="combobox"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={open ? listboxId : undefined}
+        aria-activedescendant={
+          open && activeIndex >= 0 ? `${listboxId}-opt-${activeIndex}` : undefined
+        }
+        aria-label={ariaLabel}
+        aria-labelledby={ariaLabelledBy}
+        disabled={disabled}
+        onClick={() => {
+          if (disabled) return;
+          if (open) setOpen(false);
+          else openMenu();
+        }}
+        onKeyDown={handleKeyDown}
+        className={`select-trigger ${className}`}
+      >
+        <span className="flex min-w-0 flex-1 items-center gap-2">
+          {selectedOption?.icon && (
+            <span className="flex shrink-0 items-center text-[var(--muted)]">
+              {selectedOption.icon}
+            </span>
+          )}
+          <span
+            className={`truncate ${
+              selectedOption ? "text-[var(--ink)]" : "text-[var(--muted)]"
+            }`}
+          >
+            {selectedOption ? selectedOption.label : placeholder || ""}
+          </span>
+          {selectedOption?.badge && (
+            <span className="shrink-0">{selectedOption.badge}</span>
+          )}
+        </span>
+        <ChevronDown
+          className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${
+            open ? "rotate-180 text-[var(--brand-ink)]" : "text-[var(--muted)]"
+          }`}
+          aria-hidden="true"
+        />
+      </button>
+
+      {open &&
+        menuPos &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={menuRef}
+            id={listboxId}
+            role="listbox"
+            aria-label={ariaLabel}
+            aria-labelledby={ariaLabelledBy}
+            data-placement={menuPos.placement}
+            tabIndex={-1}
+            onKeyDown={handleKeyDown}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "fixed",
+              left: `${menuPos.left}px`,
+              top: menuPos.top !== undefined ? `${menuPos.top}px` : undefined,
+              bottom:
+                menuPos.bottom !== undefined ? `${menuPos.bottom}px` : undefined,
+              width: `${menuPos.width}px`,
+              maxHeight: `${menuPos.maxHeight}px`,
+            }}
+            className={`select-menu z-[95] overflow-y-auto ${menuClassName}`}
+          >
+            {options.length === 0 ? (
+              <div className="px-3 py-2.5 text-center text-xs text-[var(--muted)]">
+                {emptyText || t("暂无可选项")}
+              </div>
+            ) : (
+              options.map((opt, idx) => {
+                const isSelected = opt.value === value;
+                const isActive = idx === activeIndex;
+                return (
+                  <button
+                    key={String(opt.value)}
+                    ref={(el) => {
+                      optionRefs.current[idx] = el;
+                    }}
+                    id={`${listboxId}-opt-${idx}`}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    aria-disabled={opt.disabled || undefined}
+                    disabled={opt.disabled}
+                    onMouseEnter={() => {
+                      if (!opt.disabled) setActiveIndex(idx);
+                    }}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!opt.disabled) commitValue(opt.value);
+                    }}
+                    className={`flex min-h-[34px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors sm:text-[13px] ${
+                      opt.disabled
+                        ? "cursor-not-allowed text-[var(--muted)] opacity-45"
+                        : isSelected
+                          ? isActive
+                            ? "bg-[var(--brand-soft)] font-medium text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
+                            : "bg-[var(--brand-soft)] font-medium text-[var(--brand-ink)]"
+                          : isActive
+                            ? "bg-[var(--surface-2)] text-[var(--ink)]"
+                            : "text-[var(--ink-2)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+                    }`}
+                  >
+                    {opt.icon && (
+                      <span
+                        className={`flex shrink-0 items-center ${
+                          isSelected
+                            ? "text-[var(--brand-ink)]"
+                            : "text-[var(--muted)]"
+                        }`}
+                      >
+                        {opt.icon}
+                      </span>
+                    )}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{opt.label}</span>
+                      {opt.description && (
+                        <span className="block truncate text-[11px] font-normal text-[var(--muted)]">
+                          {opt.description}
+                        </span>
+                      )}
+                    </span>
+                    {opt.badge && (
+                      <span className="shrink-0">{opt.badge}</span>
+                    )}
+                    <span
+                      className="flex h-3.5 w-3.5 shrink-0 items-center justify-center"
+                      aria-hidden="true"
+                    >
+                      {isSelected && (
+                        <Check className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
+                      )}
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>,
+          document.body
+        )}
+    </>
+  );
+}
+
 export function LimitsEditor({
   value,
   onChange,
@@ -419,15 +884,16 @@ export function LimitsEditor({
         <span className="block text-xs font-medium text-[var(--ink-2)]">
           {t("流量单位")}
         </span>
-        <select
+        <Select
+          ariaLabel={t("流量单位")}
           value={unit}
-          onChange={(e) => setUnit(Number(e.target.value))}
-          className="field-input"
-        >
-          <option value={GiB}>GiB</option>
-          <option value={MiB}>MiB</option>
-          <option value={1}>{t("字节 (B)")}</option>
-        </select>
+          onChange={setUnit}
+          options={[
+            { value: GiB, label: "GiB" },
+            { value: MiB, label: "MiB" },
+            { value: 1, label: t("字节 (B)") },
+          ]}
+        />
       </div>
 
       <div className="space-y-1">

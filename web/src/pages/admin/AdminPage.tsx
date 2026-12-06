@@ -18,6 +18,7 @@ import {
   Card,
   LimitsEditor,
   PageHeader,
+  Select,
   Skeleton,
   Toggle,
 } from "@/components/ui";
@@ -291,18 +292,17 @@ export function AdminPage({
 
       {/* Mobile compact module switcher */}
       <div className="md:hidden">
-        <select
-          aria-label={t("管理模块")}
+        <Select
+          ariaLabel={t("管理模块")}
           value={module}
-          onChange={(e) => navigateTo(`admin/${e.target.value}`)}
-          className="field-input text-sm font-medium"
-        >
-          {modules.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.label}
-            </option>
-          ))}
-        </select>
+          onChange={(v) => navigateTo(`admin/${v}`)}
+          className="text-sm font-medium"
+          options={modules.map((m) => ({
+            value: m.id,
+            label: m.label,
+            icon: m.icon,
+          }))}
+        />
       </div>
 
       {/* Desktop Left Rail + Main Panel */}

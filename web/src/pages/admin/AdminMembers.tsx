@@ -28,6 +28,7 @@ import {
   EmptyState,
   LimitsEditor,
   Modal,
+  Select,
   Toggle,
 } from "@/components/ui";
 import type {
@@ -598,49 +599,43 @@ export function AdminMembers({
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
               <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                 <span>{t("默认主题")}</span>
-                <select
+                <Select
+                  ariaLabel={t("默认主题")}
                   value={reportPrefs.theme || "light"}
-                  onChange={(e) =>
-                    setReportPrefs((p) => ({ ...p, theme: e.target.value }))
-                  }
-                  className="field-input"
-                >
-                  <option value="light">{t("浅色")}</option>
-                  <option value="dark">{t("深色")}</option>
-                </select>
+                  onChange={(v) => setReportPrefs((p) => ({ ...p, theme: v }))}
+                  options={[
+                    { value: "light", label: t("浅色") },
+                    { value: "dark", label: t("深色") },
+                  ]}
+                />
               </label>
               <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                 <span>{t("清晰度")}</span>
-                <select
+                <Select
+                  ariaLabel={t("清晰度")}
                   value={reportPrefs.scale || 2}
-                  onChange={(e) =>
-                    setReportPrefs((p) => ({
-                      ...p,
-                      scale: Number(e.target.value),
-                    }))
-                  }
-                  className="field-input"
-                >
-                  <option value={2}>2x HiDPI</option>
-                  <option value={1}>1x {t("标准")}</option>
-                </select>
+                  onChange={(v) => setReportPrefs((p) => ({ ...p, scale: v }))}
+                  options={[
+                    { value: 2, label: "2x HiDPI" },
+                    { value: 1, label: `1x ${t("标准")}` },
+                  ]}
+                />
               </label>
               <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                 <span>{t("默认节点排序")}</span>
-                <select
+                <Select
+                  ariaLabel={t("默认节点排序")}
                   value={reportPrefs.sort_by || "original"}
-                  onChange={(e) =>
-                    setReportPrefs((p) => ({ ...p, sort_by: e.target.value }))
-                  }
-                  className="field-input"
-                >
-                  <option value="original">{t("原始顺序")}</option>
-                  <option value="latency_asc">{t("延迟从低到高")}</option>
-                  <option value="download_desc">{t("下载速度从高到低")}</option>
-                  <option value="upload_desc">{t("上传速度从高到低")}</option>
-                  <option value="unlocks_desc">{t("解锁数量从多到少")}</option>
-                  <option value="name">{t("节点名称")}</option>
-                </select>
+                  onChange={(v) => setReportPrefs((p) => ({ ...p, sort_by: v }))}
+                  options={[
+                    { value: "original", label: t("原始顺序") },
+                    { value: "latency_asc", label: t("延迟从低到高") },
+                    { value: "download_desc", label: t("下载速度从高到低") },
+                    { value: "upload_desc", label: t("上传速度从高到低") },
+                    { value: "unlocks_desc", label: t("解锁数量从多到少") },
+                    { value: "name", label: t("节点名称") },
+                  ]}
+                />
               </label>
               <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                 <span>{t("默认标题")}</span>

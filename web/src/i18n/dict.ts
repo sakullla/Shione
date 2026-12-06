@@ -2582,4 +2582,11 @@ export const EN_DICT: Record<string, string> = {
   "已复制 PNG 报告图到剪贴板。": "PNG report copied to clipboard.",
   "复制 PNG": "Copy PNG",
   "已删除扩展脚本。": "Extension script deleted.",
+  "暂无可选项": "No options available",
+  "正在加载节点明细…": "Loading node details…",
+  "无法加载节点明细": "Failed to load node details",
+  "无法加载节点明细。": "Failed to load node details.",
+  "重新加载": "Reload",
+  "暂无节点明细": "No node details",
+  "本次任务未产生可展示的节点检测结果。": "This task produced no displayable node measurement results.",
 };

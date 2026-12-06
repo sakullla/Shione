@@ -1,5 +1,5 @@
 import { PagedList } from "@/components/PagedList";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -43,7 +43,9 @@ import {
   AlertBanner,
   Badge,
   Card,
+  EmptyState,
   PageHeader,
+  Select,
   Skeleton,
   Toggle,
 } from "@/components/ui";
@@ -72,6 +74,10 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   const [reportNumber, setReportNumber] = useState<number>(0);
   const [status, setStatus] = useState<TaskStatus | null>(null);
   const [result, setResult] = useState<TaskResult | null>(null);
+  const [resultLoading, setResultLoading] = useState(false);
+  const [resultError, setResultError] = useState("");
+  const [resultReloadTick, setResultReloadTick] = useState(0);
+  const loadReqRef = useRef(0);
   const [canceling, setCanceling] = useState(false);
   const [retesting, setRetesting] = useState(false);
 
@@ -99,12 +105,23 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   const [userPrefs, setUserPrefs] = useState<UserPreferences | null>(null);
 
   const loadInitial = useCallback(async () => {
+    const reqId = ++loadReqRef.current;
     setLoading(true);
     setError("");
+    setTaskId("");
+    setReportNumber(0);
+    setStatus(null);
+    setResult(null);
+    setResultError("");
+    setResultLoading(false);
+    setActiveBackendTab("");
+    setDrawerNodeId(null);
+
     try {
       const resolved = await api<{ number: number; resource: TaskStatus }>(
         `/v1/workspace/task/${encodeURIComponent(taskKey)}`
       );
+      if (reqId !== loadReqRef.current) return;
       const st = resolved.resource;
       setTaskId(st.task_id);
       setReportNumber(resolved.number || st.report_number || 0);
@@ -113,6 +130,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       // Load saved user report preferences
       try {
         const prefs = await api<UserPreferences>("/v1/preferences");
+        if (reqId !== loadReqRef.current) return;
         setUserPrefs(prefs);
         const rp = prefs.report_prefs || {};
         if (rp.theme) setPngTheme(rp.theme);
@@ -126,20 +144,13 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       } catch {
         // ignore preference load errors
       }
-
-      if (isTerminalState(st.state)) {
-        const res = await api<TaskResult>(
-          `/v1/tasks/${encodeURIComponent(st.task_id)}/result`
-        );
-        setResult(res);
-        if (res.backends?.length) setActiveBackendTab(res.backends[0]);
-      } else {
-        setResult(null);
-      }
     } catch (e) {
+      if (reqId !== loadReqRef.current) return;
       setError(e instanceof Error ? e.message : t("无法加载任务详情。"));
     } finally {
-      setLoading(false);
+      if (reqId === loadReqRef.current) {
+        setLoading(false);
+      }
     }
   }, [taskKey]);
 
@@ -147,9 +158,12 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     loadInitial();
   }, [loadInitial]);
 
-  // Live polling when task is active (pauses when tab hidden)
+  const isTerminal = Boolean(status && isTerminalState(status.state));
+  const isActive = Boolean(status && !isTerminalState(status.state));
+
+  // Decoupled live status polling when task is active (depends only on [taskId, isActive])
   useEffect(() => {
-    if (!taskId || !status || isTerminalState(status.state)) return;
+    if (!taskId || !isActive) return;
     let timer = 0;
     let stopped = false;
 
@@ -162,13 +176,6 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         if (stopped) return;
         setStatus(fresh);
         if (isTerminalState(fresh.state)) {
-          const res = await api<TaskResult>(
-            `/v1/tasks/${encodeURIComponent(taskId)}/result`
-          );
-          if (!stopped) {
-            setResult(res);
-            if (res.backends?.length) setActiveBackendTab(res.backends[0]);
-          }
           return;
         }
       } catch {
@@ -192,7 +199,49 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [taskId, status]);
+  }, [taskId, isActive]);
+
+  // Decoupled terminal TaskResult fetch (auto-retries once + supports explicit retry)
+  useEffect(() => {
+    if (!taskId || !isTerminal) return;
+    let cancelled = false;
+
+    const fetchResult = async () => {
+      setResultLoading(true);
+      setResultError("");
+      let lastErr: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (attempt > 0) {
+          await new Promise((resolve) => window.setTimeout(resolve, 500));
+          if (cancelled) return;
+        }
+        try {
+          const res = await api<TaskResult>(
+            `/v1/tasks/${encodeURIComponent(taskId)}/result`
+          );
+          if (cancelled) return;
+          setResult(res);
+          if (res.backends?.length) setActiveBackendTab(res.backends[0]);
+          setResultError("");
+          setResultLoading(false);
+          return;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      if (!cancelled) {
+        setResultError(
+          lastErr instanceof Error ? lastErr.message : t("无法加载节点明细。")
+        );
+        setResultLoading(false);
+      }
+    };
+
+    fetchResult();
+    return () => {
+      cancelled = true;
+    };
+  }, [taskId, isTerminal, resultReloadTick]);
 
   async function cancelTask() {
     if (!taskId) return;
@@ -593,7 +642,9 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     );
   }
 
-  // Completed / Terminal Report Detail View
+  // Hero KPI Strip matching R7 PNG report aesthetics
+  const awaitingResult = isTerminal && (!result || result.task_id !== taskId) && !resultError;
+  const kpiPending = awaitingResult || (resultLoading && (!result || result.task_id !== taskId));
   const drawerRow = drawerNodeId
     ? rows.find((r) => r.nodeId === drawerNodeId) || null
     : null;
@@ -711,38 +762,54 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="card-surface rounded-2xl p-4">
           <div className="text-xs text-[var(--muted)]">{t("可用率")}</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-2xl font-bold tabular-nums text-[var(--ink)]">
-              {kpis.rate}%
-            </span>
-            <span className="text-xs text-[var(--muted)] tabular-nums">
-              {kpis.healthy}/{kpis.total}
-            </span>
-          </div>
+          {kpiPending ? (
+            <div className="skeleton-box mt-2 h-7 w-24 rounded-lg" />
+          ) : (
+            <div className="mt-1 flex items-baseline gap-2">
+              <span className="text-2xl font-bold tabular-nums text-[var(--ink)]">
+                {kpis.rate}%
+              </span>
+              <span className="text-xs text-[var(--muted)] tabular-nums">
+                {kpis.healthy}/{kpis.total}
+              </span>
+            </div>
+          )}
         </div>
         <div className="card-surface rounded-2xl p-4">
           <div className="text-xs text-[var(--muted)]">{t("正常 / 异常节点")}</div>
-          <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-            <span className="text-2xl font-bold text-[var(--ok)]">
-              {kpis.healthy}
-            </span>
-            <span className="text-sm text-[var(--muted)]">/</span>
-            <span className="text-2xl font-bold text-[var(--bad)]">
-              {kpis.issues}
-            </span>
-          </div>
+          {kpiPending ? (
+            <div className="skeleton-box mt-2 h-7 w-20 rounded-lg" />
+          ) : (
+            <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+              <span className="text-2xl font-bold text-[var(--ok)]">
+                {kpis.healthy}
+              </span>
+              <span className="text-sm text-[var(--muted)]">/</span>
+              <span className="text-2xl font-bold text-[var(--bad)]">
+                {kpis.issues}
+              </span>
+            </div>
+          )}
         </div>
         <div className="card-surface rounded-2xl p-4">
           <div className="text-xs text-[var(--muted)]">{t("最低延迟")}</div>
-          <div className="mt-1 text-2xl font-bold tabular-nums text-[var(--ink)]">
-            {kpis.fastestMs !== null ? `${kpis.fastestMs} ms` : "—"}
-          </div>
+          {kpiPending ? (
+            <div className="skeleton-box mt-2 h-7 w-20 rounded-lg" />
+          ) : (
+            <div className="mt-1 text-2xl font-bold tabular-nums text-[var(--ink)]">
+              {kpis.fastestMs !== null ? `${kpis.fastestMs} ms` : "—"}
+            </div>
+          )}
         </div>
         <div className="card-surface rounded-2xl p-4">
           <div className="text-xs text-[var(--muted)]">{t("峰值下载")}</div>
-          <div className="mt-1 text-2xl font-bold tabular-nums text-[var(--ink)]">
-            {kpis.peakMbps > 0 ? `${kpis.peakMbps.toFixed(1)} Mbps` : "—"}
-          </div>
+          {kpiPending ? (
+            <div className="skeleton-box mt-2 h-7 w-24 rounded-lg" />
+          ) : (
+            <div className="mt-1 text-2xl font-bold tabular-nums text-[var(--ink)]">
+              {kpis.peakMbps > 0 ? `${kpis.peakMbps.toFixed(1)} Mbps` : "—"}
+            </div>
+          )}
         </div>
       </div>
 
@@ -800,7 +867,50 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       </div>
 
       {/* Mode 1: Interactive Node Details Table + Topology Groups */}
-      {viewMode === "table" && result && (
+      {viewMode === "table" && (awaitingResult || (resultLoading && (!result || result.task_id !== taskId))) && (
+        <Card>
+          <div className="space-y-3" aria-busy="true" aria-label={t("正在加载节点明细…")}>
+            <div className="flex items-center justify-between gap-3">
+              <div className="skeleton-box h-8 w-52 rounded-xl" />
+              <div className="skeleton-box h-8 w-36 rounded-xl" />
+            </div>
+            <div className="space-y-2 pt-1">
+              {[0, 1, 2, 3, 4].map((idx) => (
+                <div key={idx} className="skeleton-box h-10 w-full rounded-xl" />
+              ))}
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {viewMode === "table" && !kpiPending && resultError && (!result || result.task_id !== taskId) && (
+        <AlertBanner
+          tone="bad"
+          title={t("无法加载节点明细")}
+          actions={
+            <button
+              type="button"
+              onClick={() => setResultReloadTick((n) => n + 1)}
+              className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              {t("重新加载")}
+            </button>
+          }
+        >
+          {resultError}
+        </AlertBanner>
+      )}
+
+      {viewMode === "table" && result && result.task_id === taskId && rows.length === 0 && (
+        <EmptyState
+          icon={<TableIcon className="h-5 w-5" />}
+          title={t("暂无节点明细")}
+          description={t("本次任务未产生可展示的节点检测结果。")}
+        />
+      )}
+
+      {viewMode === "table" && result && result.task_id === taskId && rows.length > 0 && (
         <div className="space-y-5">
           <Card noPadding>
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] px-4 py-3">
@@ -839,18 +949,21 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
                   ))}
                 </div>
 
-                <select
-                  aria-label={t("排序方式")}
+                <Select
+                  ariaLabel={t("排序方式")}
                   value={sortCol}
-                  onChange={(e) => setSortCol(e.target.value)}
-                  className="field-input w-auto py-1.5 text-xs"
-                >
-                  <option value="original">{t("原始顺序")}</option>
-                  <option value="latency">{t("延迟最低")}</option>
-                  <option value="download">{t("下载最快")}</option>
-                  <option value="unlocks">{t("解锁最多")}</option>
-                  <option value="name">{t("名称排序")}</option>
-                </select>
+                  onChange={setSortCol}
+                  align="right"
+                  minMenuWidth={144}
+                  className="w-auto min-w-[112px] py-1.5 text-xs"
+                  options={[
+                    { value: "original", label: t("原始顺序") },
+                    { value: "latency", label: t("延迟最低") },
+                    { value: "download", label: t("下载最快") },
+                    { value: "unlocks", label: t("解锁最多") },
+                    { value: "name", label: t("名称排序") },
+                  ]}
+                />
               </div>
             </div>
 
@@ -987,52 +1100,58 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
               <div className="grid grid-cols-2 gap-2.5">
                 <label className="space-y-1 font-medium text-[var(--ink-2)]">
                   <span>{t("主题")}</span>
-                  <select
+                  <Select
+                    ariaLabel={t("主题")}
                     value={pngTheme}
-                    onChange={(e) => {
-                      setPngTheme(e.target.value);
+                    onChange={(v) => {
+                      setPngTheme(v);
                       setPngLoading(true);
                     }}
-                    className="field-input py-1.5 text-xs"
-                  >
-                    <option value="light">{t("浅色")}</option>
-                    <option value="dark">{t("深色")}</option>
-                  </select>
+                    className="py-1.5 text-xs"
+                    options={[
+                      { value: "light", label: t("浅色") },
+                      { value: "dark", label: t("深色") },
+                    ]}
+                  />
                 </label>
                 <label className="space-y-1 font-medium text-[var(--ink-2)]">
                   <span>{t("清晰度")}</span>
-                  <select
+                  <Select
+                    ariaLabel={t("清晰度")}
                     value={pngScale}
-                    onChange={(e) => {
-                      setPngScale(Number(e.target.value));
+                    onChange={(v) => {
+                      setPngScale(v);
                       setPngLoading(true);
                     }}
-                    className="field-input py-1.5 text-xs"
-                  >
-                    <option value={2}>2x HiDPI</option>
-                    <option value={1}>1x {t("标准")}</option>
-                  </select>
+                    className="py-1.5 text-xs"
+                    options={[
+                      { value: 2, label: "2x HiDPI" },
+                      { value: 1, label: `1x ${t("标准")}` },
+                    ]}
+                  />
                 </label>
               </div>
 
               <label className="block space-y-1 font-medium text-[var(--ink-2)]">
                 <span>{t("节点排序")}</span>
-                <select
+                <Select
+                  ariaLabel={t("节点排序")}
                   value={pngSortBy}
-                  onChange={(e) => {
-                    setPngSortBy(e.target.value);
+                  onChange={(v) => {
+                    setPngSortBy(v);
                     setPngLoading(true);
                   }}
-                  className="field-input py-1.5 text-xs"
-                >
-                  <option value="">{t("跟随任务默认")}</option>
-                  <option value="original">{t("原始顺序")}</option>
-                  <option value="latency_asc">{t("延迟从低到高")}</option>
-                  <option value="download_desc">{t("下载速度从高到低")}</option>
-                  <option value="upload_desc">{t("上传速度从高到低")}</option>
-                  <option value="unlocks_desc">{t("解锁数量从多到少")}</option>
-                  <option value="name">{t("节点名称")}</option>
-                </select>
+                  className="py-1.5 text-xs"
+                  options={[
+                    { value: "", label: t("跟随任务默认") },
+                    { value: "original", label: t("原始顺序") },
+                    { value: "latency_asc", label: t("延迟从低到高") },
+                    { value: "download_desc", label: t("下载速度从高到低") },
+                    { value: "upload_desc", label: t("上传速度从高到低") },
+                    { value: "unlocks_desc", label: t("解锁数量从多到少") },
+                    { value: "name", label: t("节点名称") },
+                  ]}
+                />
               </label>
 
               <label className="block space-y-1 font-medium text-[var(--ink-2)]">

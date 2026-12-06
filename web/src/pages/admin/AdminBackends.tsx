@@ -37,6 +37,7 @@ import {
   Card,
   EmptyState,
   Modal,
+  Select,
   Toggle,
 } from "@/components/ui";
 import type {
@@ -951,15 +952,16 @@ export function AdminBackends({
                   </label>
                   <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                     <span>{t("注册码有效期")}</span>
-                    <select
+                    <Select
+                      ariaLabel={t("注册码有效期")}
                       value={agentTTL}
-                      onChange={(e) => setAgentTTL(Number(e.target.value))}
-                      className="field-input"
-                    >
-                      <option value={1}>{t("1 小时")}</option>
-                      <option value={24}>{t("24 小时（推荐）")}</option>
-                      <option value={168}>{t("7 天")}</option>
-                    </select>
+                      onChange={setAgentTTL}
+                      options={[
+                        { value: 1, label: t("1 小时") },
+                        { value: 24, label: t("24 小时（推荐）") },
+                        { value: 168, label: t("7 天") },
+                      ]}
+                    />
                   </label>
                 </div>
                 <AlertBanner tone="info">
@@ -1387,10 +1389,10 @@ export function AdminBackends({
                             </label>
                             <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                               <span>{t("API 版本 (0–3)")}</span>
-                              <select
+                              <Select
+                                ariaLabel={t("API 版本 (0–3)")}
                                 value={koipyForm.api_version}
-                                onChange={(e) => {
-                                  const v = Number(e.target.value);
+                                onChange={(v) =>
                                   setKoipyForm((p) => ({
                                     ...p,
                                     api_version: v,
@@ -1398,15 +1400,15 @@ export function AdminBackends({
                                       ...(p.option || {}),
                                       ApiVersion: v,
                                     },
-                                  }));
-                                }}
-                                className="field-input"
-                              >
-                                <option value={0}>0</option>
-                                <option value={1}>1</option>
-                                <option value={2}>2 ({t("推荐")})</option>
-                                <option value={3}>3</option>
-                              </select>
+                                  }))
+                                }
+                                options={[
+                                  { value: 0, label: "0" },
+                                  { value: 1, label: "1" },
+                                  { value: 2, label: `2 (${t("推荐")})` },
+                                  { value: 3, label: "3" },
+                                ]}
+                              />
                             </label>
                             <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                               <span>Download URL</span>
@@ -1550,16 +1552,15 @@ export function AdminBackends({
               </label>
               <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                 <span>{t("节点类型")}</span>
-                <select
+                <Select
+                  ariaLabel={t("节点类型")}
                   value={stdKind}
-                  onChange={(e) =>
-                    setStdKind(e.target.value as "remote" | "local")
-                  }
-                  className="field-input"
-                >
-                  <option value="remote">{t("远端 Worker")}</option>
-                  <option value="local">{t("本机执行器")}</option>
-                </select>
+                  onChange={setStdKind}
+                  options={[
+                    { value: "remote", label: t("远端 Worker") },
+                    { value: "local", label: t("本机执行器") },
+                  ]}
+                />
               </label>
               <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                 <span>{t("最大并发节点数")}</span>

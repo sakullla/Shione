@@ -11,7 +11,7 @@ import {
 import { t } from "@/i18n";
 import { useToast } from "@/context/ToastContext";
 import { apiPost, apiPut } from "@/lib/api";
-import { AlertBanner, Badge, Card, Toggle } from "@/components/ui";
+import { AlertBanner, Badge, Card, Select, Toggle } from "@/components/ui";
 import type {
   AdminBackendDetail,
   CompatSettings,
@@ -518,20 +518,20 @@ export function AdminIntegrations({
                   </label>
                   <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                     <span>{t("绑定的执行节点")}</span>
-                    <select
+                    <Select
+                      ariaLabel={t("绑定的执行节点")}
                       value={compat.backend_id || ""}
-                      onChange={(e) =>
-                        setCompat((p) => ({ ...p, backend_id: e.target.value }))
+                      onChange={(v) =>
+                        setCompat((p) => ({ ...p, backend_id: v }))
                       }
-                      className="field-input"
-                    >
-                      <option value="">{t("默认本机执行器")}</option>
-                      {backends.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.name} ({b.id})
-                        </option>
-                      ))}
-                    </select>
+                      options={[
+                        { value: "", label: t("默认本机执行器") },
+                        ...backends.map((b) => ({
+                          value: b.id,
+                          label: `${b.name} (${b.id})`,
+                        })),
+                      ]}
+                    />
                   </label>
                   <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                     <span>{t("通告版本")}</span>

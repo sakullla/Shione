@@ -47,7 +47,9 @@ function signedLaunch(start) {
     proxy.search = "?flow=proxy";
     proxy.hash = "office-node";
     await page.getByLabel("订阅或节点配置").fill(proxy.href);
-    await page.getByLabel("HTTP(S) 地址用途").selectOption("share_links");
+    const httpKindTrigger = page.getByRole("combobox", { name: "HTTP(S) 地址用途" });
+    await httpKindTrigger.click();
+    await page.getByRole("option", { name: "作为单个 HTTP(S) 代理节点" }).click();
     const previewResp = page.waitForResponse(
       (r) => r.request().method() === "POST" && r.url().endsWith("/v1/preview"),
     );
@@ -58,7 +60,8 @@ function signedLaunch(start) {
 
     // 4. Ordinary direct subscription launch
     await page.getByLabel("订阅或节点配置").fill(subURL + "?flow=ordinary");
-    await page.getByLabel("HTTP(S) 地址用途").selectOption("auto");
+    await httpKindTrigger.click();
+    await page.getByRole("option", { name: "自动识别（订阅链接）" }).click();
     const clearPrev = page.getByRole("button", { name: "清除预览" });
     if (await clearPrev.isVisible()) await clearPrev.click();
     const taskResp = page.waitForResponse(

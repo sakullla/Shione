@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useMemo } from "react";
 import {
   Globe,
   History,
@@ -9,9 +9,11 @@ import {
   SlidersHorizontal,
   Sun,
   User,
+  Users,
   WifiOff,
   Zap,
 } from "lucide-react";
+import { Select } from "@/components/ui";
 import { t } from "@/i18n";
 import { useApp } from "@/context/AppContext";
 import { retentionLabel } from "@/lib/format";
@@ -115,6 +117,22 @@ export function Shell({
     account?.name || account?.username || t("Telegram 用户");
   const avatarChar = Array.from(displayName)[0]?.toUpperCase() || "汐";
 
+  const workspaceOptions = useMemo(
+    () => [
+      {
+        value: "",
+        label: t("个人空间"),
+        icon: <User className="h-3.5 w-3.5" />,
+      },
+      ...groups.map((g) => ({
+        value: g.id,
+        label: g.name,
+        icon: <Users className="h-3.5 w-3.5" />,
+      })),
+    ],
+    [groups, lang]
+  );
+
   return (
     <div className="flex min-h-screen bg-[var(--bg)] text-[var(--ink)]">
       {/* Desktop Left Sidebar */}
@@ -142,22 +160,21 @@ export function Shell({
         {/* Workspace Scope Switcher (when user has groups) */}
         {groups.length > 0 && (
           <div className="border-b border-[var(--line)] px-3 py-2.5">
-            <label className="block text-[11px] font-medium text-[var(--muted)]">
+            <label
+              htmlFor="desktop-workspace-select"
+              className="block text-[11px] font-medium text-[var(--muted)]"
+            >
               {t("资源空间")}
             </label>
-            <select
-              aria-label={t("资源空间")}
+            <Select
+              id="desktop-workspace-select"
+              ariaLabel={t("资源空间")}
               value={activeGroup}
-              onChange={(e) => setActiveGroup(e.target.value)}
-              className="field-input mt-1 py-1.5 text-xs"
-            >
-              <option value="">{t("个人空间")}</option>
-              {groups.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.name}
-                </option>
-              ))}
-            </select>
+              onChange={setActiveGroup}
+              options={workspaceOptions}
+              minMenuWidth={216}
+              className="mt-1 py-1.5 text-xs font-medium"
+            />
           </div>
         )}
 
@@ -235,19 +252,17 @@ export function Shell({
 
           <div className="flex items-center gap-2">
             {groups.length > 0 && (
-              <select
-                aria-label={t("资源空间")}
-                value={activeGroup}
-                onChange={(e) => setActiveGroup(e.target.value)}
-                className="field-input max-w-[130px] py-1 text-xs lg:hidden"
-              >
-                <option value="">{t("个人空间")}</option>
-                {groups.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name}
-                  </option>
-                ))}
-              </select>
+              <div className="lg:hidden">
+                <Select
+                  ariaLabel={t("资源空间")}
+                  value={activeGroup}
+                  onChange={setActiveGroup}
+                  options={workspaceOptions}
+                  align="right"
+                  minMenuWidth={208}
+                  className="max-w-[148px] py-1 text-xs font-medium"
+                />
+              </div>
             )}
 
             {systemInfo && !activeGroup && (
