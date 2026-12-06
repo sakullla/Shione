@@ -2,6 +2,8 @@ package telegram
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -10,77 +12,251 @@ import (
 	"time"
 
 	"github.com/tideecho/tideecho/internal/control"
+	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/report"
 )
 
-type inviteMode struct {
-	key, dot, label string
-	items           []string
+const (
+	inviteTTL        = 15 * time.Minute
+	inviteClaimLease = 2 * time.Minute
+
+	inviteStateOpen           = "open"
+	inviteStateClaimed        = "claimed"
+	inviteStatePendingConfirm = "pending_confirm"
+	inviteStateSubmitted      = "submitted"
+	inviteStateCanceled       = "canceled"
+	inviteStateExpired        = "expired"
+)
+
+type inviteRecord struct {
+	ID                  string
+	Recipient           int64 // 0 = open FCFS, >0 = targeted TG user ID
+	Expires             int64
+	Claimed             int64 // legacy compat: 0 open, >0 lease, -1 consumed, -2 committing
+	SponsorName         string
+	RecipientName       string
+	GroupTitle          string
+	ClaimedBy           int64
+	ClaimedName         string
+	ClaimExpires        int64
+	PresetKind          string // "quick", "rule", "custom"
+	PresetID            string
+	PresetName          string
+	AllowPick           bool
+	Backends            []string
+	Items               []string
+	RequireConfirm      bool
+	PersonalGroupReport bool
+	State               string
+	DraftID             string
+	DraftRev            int
+	DraftNodes          int
+	TaskID              string
+	InviteeChat         int64
+	CardSyncedState     string
 }
 
-// Invite modes carry the colour dot of their item category.
-var inviteModes = []inviteMode{
-	{"check", "🔵", "连通性", []string{"connectivity.http"}},
-	{"topo", "🟣", "拓扑", []string{"topology.node_entry", "topology.exit_ip"}},
-	{"down", "🩵", "下行", []string{"bandwidth.download"}},
-	{"up", "🩵", "上行", []string{"bandwidth.upload"}},
-	{"all", "🌈", "全量", nil},
-	{"ping", "🔵", "延迟", []string{"latency.tcp", "latency.loss"}},
-	{"udp", "🟣", "UDP 类型", []string{"network.udp"}},
-	{"speed", "", "测速", []string{"bandwidth.download"}},
-	{"custom", "🧪", "自选检测项", nil},
+type inviteAccessError struct {
+	Code           string
+	Message        string
+	ClaimExpiresAt *time.Time
 }
 
-func inviteSelection(payload string) (string, inviteMode) {
-	for _, mode := range inviteModes {
-		if id, ok := strings.CutPrefix(payload, mode.key+"_"); ok && len(id) == 20 {
-			return id, mode
+func (e *inviteAccessError) Error() string { return e.Message }
+
+const inviteColumns = `id,recipient,expires,claimed,sponsor_name,recipient_name,group_title,claimed_by,claimed_name,claim_expires,preset_kind,preset_id,preset_name,allow_pick,backends,items,require_confirm,personal_group_report,state,draft_id,draft_rev,draft_nodes,task_id,invitee_chat,card_synced_state`
+
+func scanInvite(row interface{ Scan(...any) error }) (inviteRecord, error) {
+	var inv inviteRecord
+	var allowPick, reqConfirm, personalReport int
+	var backendsRaw, itemsRaw string
+	err := row.Scan(
+		&inv.ID, &inv.Recipient, &inv.Expires, &inv.Claimed,
+		&inv.SponsorName, &inv.RecipientName, &inv.GroupTitle,
+		&inv.ClaimedBy, &inv.ClaimedName, &inv.ClaimExpires,
+		&inv.PresetKind, &inv.PresetID, &inv.PresetName,
+		&allowPick, &backendsRaw, &itemsRaw,
+		&reqConfirm, &personalReport,
+		&inv.State, &inv.DraftID, &inv.DraftRev, &inv.DraftNodes,
+		&inv.TaskID, &inv.InviteeChat, &inv.CardSyncedState,
+	)
+	if err != nil {
+		return inviteRecord{}, err
+	}
+	inv.AllowPick = allowPick != 0
+	inv.RequireConfirm = reqConfirm != 0
+	inv.PersonalGroupReport = personalReport != 0
+	if inv.State == "" {
+		inv.State = inviteStateOpen
+	}
+	_ = json.Unmarshal([]byte(backendsRaw), &inv.Backends)
+	_ = json.Unmarshal([]byte(itemsRaw), &inv.Items)
+	return inv, nil
+}
+
+func boolInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func encodeStringSlice(v []string) string {
+	if len(v) == 0 {
+		return "[]"
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "[]"
+	}
+	return string(raw)
+}
+
+func (b *Bot) readInvite(ctx context.Context, id string) (inviteRecord, launch, error) {
+	inv, err := scanInvite(b.db.QueryRowContext(ctx, "SELECT "+inviteColumns+" FROM tg_invites WHERE id=?", id))
+	if err != nil {
+		return inviteRecord{}, launch{}, err
+	}
+	l, err := b.readLaunch(ctx, id)
+	if err != nil {
+		return inv, launch{}, err
+	}
+	return inv, l, nil
+}
+
+func (b *Bot) inviteByTask(ctx context.Context, taskID string) (inviteRecord, launch, bool) {
+	if taskID == "" {
+		return inviteRecord{}, launch{}, false
+	}
+	inv, err := scanInvite(b.db.QueryRowContext(ctx, "SELECT "+inviteColumns+" FROM tg_invites WHERE task_id=?", taskID))
+	if err != nil {
+		return inviteRecord{}, launch{}, false
+	}
+	l, err := b.readLaunch(ctx, inv.ID)
+	if err != nil {
+		return inv, launch{}, false
+	}
+	return inv, l, true
+}
+
+func (b *Bot) insertInvite(ctx context.Context, inv inviteRecord) error {
+	if inv.State == "" {
+		inv.State = inviteStateOpen
+	}
+	_, err := b.db.ExecContext(ctx, `INSERT INTO tg_invites(`+inviteColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
+		inv.ID, inv.Recipient, inv.Expires, inv.Claimed,
+		inv.SponsorName, inv.RecipientName, inv.GroupTitle,
+		inv.ClaimedBy, inv.ClaimedName, inv.ClaimExpires,
+		inv.PresetKind, inv.PresetID, inv.PresetName,
+		boolInt(inv.AllowPick), encodeStringSlice(inv.Backends), encodeStringSlice(inv.Items),
+		boolInt(inv.RequireConfirm), boolInt(inv.PersonalGroupReport),
+		inv.State, inv.DraftID, inv.DraftRev, inv.DraftNodes,
+		inv.TaskID, inv.InviteeChat, inv.CardSyncedState,
+	)
+	return err
+}
+
+func (b *Bot) updateInviteConfig(ctx context.Context, inv inviteRecord) error {
+	_, err := b.db.ExecContext(ctx, `UPDATE tg_invites SET recipient=?,recipient_name=?,claimed_by=?,claimed_name=?,claim_expires=?,preset_kind=?,preset_id=?,preset_name=?,allow_pick=?,backends=?,items=?,require_confirm=?,personal_group_report=?,state=? WHERE id=?`,
+		inv.Recipient, inv.RecipientName, inv.ClaimedBy, inv.ClaimedName, inv.ClaimExpires,
+		inv.PresetKind, inv.PresetID, inv.PresetName,
+		boolInt(inv.AllowPick), encodeStringSlice(inv.Backends), encodeStringSlice(inv.Items),
+		boolInt(inv.RequireConfirm), boolInt(inv.PersonalGroupReport), inv.State, inv.ID,
+	)
+	return err
+}
+
+func (b *Bot) clearInviteActiveSlots(ctx context.Context, id string) {
+	if id == "" {
+		return
+	}
+	_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_active WHERE slot=? OR slot LIKE ?", "invite_"+id, "invite_%_"+id)
+}
+
+func displayUserName(u *User) string {
+	if u == nil {
+		return ""
+	}
+	name := strings.TrimSpace(strings.TrimSpace(u.FirstName) + " " + strings.TrimSpace(u.LastName))
+	if name != "" {
+		return name
+	}
+	if u.Username != "" {
+		return "@" + u.Username
+	}
+	if u.ID > 0 {
+		return strconv.FormatInt(u.ID, 10)
+	}
+	return ""
+}
+
+func userMention(tgID int64, name string) string {
+	label := strings.TrimSpace(name)
+	if label == "" && tgID > 0 {
+		label = strconv.FormatInt(tgID, 10)
+	}
+	if tgID > 0 {
+		return fmt.Sprintf(`<a href="tg://user?id=%d">%s</a>`, tgID, esc(label))
+	}
+	return esc(label)
+}
+
+func quickPresetIcon(id string) string {
+	switch id {
+	case "fast":
+		return "⚡"
+	case "unlock":
+		return "🎬"
+	case "speed":
+		return "🚀"
+	case "topology":
+		return "🌐"
+	case "full":
+		return "🌈"
+	default:
+		return "🧪"
+	}
+}
+
+func localizedPresetLabel(l lang, kind, id, name string) string {
+	if kind == "custom" {
+		if name != "" {
+			return tr(l, name)
+		}
+		return tr(l, "自定义检测项")
+	}
+	if kind == "quick" {
+		if name != "" {
+			return tr(l, name)
+		}
+		switch id {
+		case "fast":
+			return tr(l, "极速连通")
+		case "unlock":
+			return tr(l, "全量解锁")
+		case "speed":
+			return tr(l, "带宽测速")
+		case "topology":
+			return tr(l, "拓扑分析")
+		case "full":
+			return tr(l, "全量综合")
 		}
 	}
-	return payload, inviteModes[4] // Existing invitation links used the default selection.
+	if name != "" {
+		return name
+	}
+	return tr(l, "默认方案")
 }
 
-func findInviteMode(key string) (inviteMode, bool) {
-	key = strings.ToLower(strings.TrimSpace(key))
-	for _, mode := range inviteModes {
-		if mode.key == key {
-			return mode, true
-		}
+// invitePayloadParts extracts the 20-char invite ID and any legacy mode prefix
+// from deep-link payloads ("<id>" or "<mode>_<id>"). Because nonce() uses
+// base64url which may contain '_', split by the fixed 20-byte tail length.
+func invitePayloadParts(payload string) (id, legacyMode string) {
+	if len(payload) > 21 && payload[len(payload)-21] == '_' {
+		return payload[len(payload)-20:], payload[:len(payload)-21]
 	}
-	return inviteMode{}, false
-}
-
-// Self-invites use the same one-time private input as group invitations.
-// Without a mode argument, present an interactive mode selector card.
-func (b *Bot) selfInvite(ctx context.Context, s *session, args string) error {
-	if ok, err := b.requireUser(ctx, s); !ok || err != nil {
-		return err
-	}
-	if tokens := splitArgs(args); len(tokens) > 0 {
-		modeKey := tokens[0]
-		if strings.HasPrefix(modeKey, "items=") {
-			return b.startSelfInviteMode(ctx, s, "custom", tokens...)
-		}
-		if mode, ok := findInviteMode(modeKey); ok {
-			return b.startSelfInviteMode(ctx, s, mode.key, tokens[1:]...)
-		}
-		return b.reply(ctx, s.ChatID, trf(s.lang, "❓ 未知邀请模式：%s · 发送 %s 选择模式", esc(modeKey), hcode("/invite")))
-	}
-	return b.inviteModeCard(ctx, s)
-}
-
-func (b *Bot) inviteModeCard(ctx context.Context, s *session) error {
-	l := s.lang
-	rows := [][]choice{
-		{{"🚀 测速", "invite-mode", "speed"}, {"🌈 全量", "invite-mode", "all"}},
-		{{"🔵 连通性", "invite-mode", "check"}, {"🔵 延迟", "invite-mode", "ping"}},
-		{{"🩵 下行", "invite-mode", "down"}, {"🩵 上行", "invite-mode", "up"}},
-		{{"🟣 拓扑", "invite-mode", "topo"}, {"🟣 UDP 类型", "invite-mode", "udp"}},
-		{{"🧪 自选检测项", "invite-mode", "custom"}},
-		{{"🏠 主页", "home", ""}},
-	}
-	text := hb(tr(l, "🚀 快捷单次提交")) + "\n" + tr(l, "选择本次检测模式，随后发送订阅、节点链接或配置文件。")
-	return b.card(ctx, s, text, rows...)
+	return payload, ""
 }
 
 func inviteFilter(l lang, tokens []string) (model.Filter, error) {
@@ -137,65 +313,238 @@ func (b *Bot) createFilteredInvite(ctx context.Context, l launch, filter model.F
 	return b.saveSession(ctx, &session{Key: l.ID, Actor: l.Actor, TGID: l.TGID, ChatID: l.TGID, GroupID: l.GroupID, Launch: l.ID, Filter: filter, Items: items}, false)
 }
 
-func (b *Bot) startSelfInviteMode(ctx context.Context, s *session, modeKey string, tokens ...string) error {
-	mode, ok := findInviteMode(modeKey)
-	if !ok {
-		mode, _ = findInviteMode("speed")
+func pickDefaultQuickPreset(cat control.CatalogView) (kind, id, name string) {
+	for _, preferred := range []string{"fast", "speed", "unlock", "topology", "full"} {
+		for _, qp := range cat.QuickPresets {
+			if qp.ID == preferred && len(qp.Items) > 0 {
+				return "quick", qp.ID, qp.Name
+			}
+		}
 	}
-	l := launch{ID: nonce(), Actor: s.Actor, TGID: s.TGID, Chat: s.ChatID}
-	filter, items, err := b.inviteOptions(ctx, l, s.lang, tokens)
-	if err != nil {
-		return b.reply(ctx, s.ChatID, esc(err.Error()))
+	for _, qp := range cat.QuickPresets {
+		if len(qp.Items) > 0 {
+			return "quick", qp.ID, qp.Name
+		}
 	}
-	if err := b.createFilteredInvite(ctx, l, filter, items); err != nil {
-		return err
-	}
-	if err := b.registerInvite(ctx, l.ID, s.TGID); err != nil {
-		return err
-	}
-	return b.openInvite(ctx, s.Actor, s.TGID, mode.key+"_"+l.ID)
+	return "quick", "full", "全量综合"
 }
 
-func (b *Bot) registerInvite(ctx context.Context, id string, recipient int64) error {
-	_, err := b.db.ExecContext(ctx, "INSERT INTO tg_invites(id,recipient,expires) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING", id, recipient, b.now().Add(15*time.Minute).Unix())
+func onlineBackendsFromCatalog(cat control.CatalogView) []string {
+	if len(cat.DefaultBackends) > 0 {
+		return slices.Clone(cat.DefaultBackends)
+	}
+	for _, b := range cat.Backends {
+		if b.State != model.BackendOffline {
+			return []string{b.ID}
+		}
+	}
+	return nil
+}
+
+func backendNamesSummary(cat control.CatalogView, ids []string) string {
+	names := make(map[string]string, len(cat.Backends))
+	for _, bk := range cat.Backends {
+		n := bk.Name
+		if n == "" {
+			n = bk.ID
+		}
+		names[bk.ID] = n
+	}
+	if len(ids) == 0 {
+		ids = onlineBackendsFromCatalog(cat)
+	}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if n := names[id]; n != "" {
+			out = append(out, n)
+		} else {
+			out = append(out, id)
+		}
+	}
+	if len(out) == 0 {
+		return "-"
+	}
+	return strings.Join(out, ", ")
+}
+
+func (b *Bot) groupOnboardingCard(ctx context.Context, m *Message, l lang, reqErr error) error {
+	groupID := strconv.FormatInt(m.Chat.ID, 10)
+	reason := tr(l, "当前群暂不可用，或暂时无法核实成员身份")
+	guide := tr(l, "管理员请登录 Web 管理后台「群组分配」，添加上述群 ID 并启用后端与额度。")
+	switch {
+	case control.IsCode(reqErr, control.CodeNotFound):
+		reason = tr(l, "本群尚未在管理后台分配")
+		guide = tr(l, "管理员请登录 Web 管理后台「群组分配」，填入上方群 ID 并分配后端与额度。")
+	case errors.Is(reqErr, control.ErrMembershipUnavailable):
+		reason = tr(l, "暂时无法核实你的群成员身份")
+		guide = tr(l, "请稍后重试，或确认机器人已在群内且网络连接正常。")
+	case reqErr != nil && strings.Contains(reqErr.Error(), "group is disabled"):
+		reason = tr(l, "本群已被停用或群策略已关闭")
+		guide = tr(l, "管理员请登录 Web 管理后台「群组策略」重新启用本群。")
+	case reqErr != nil && strings.Contains(reqErr.Error(), "group policy does not grant access"):
+		reason = tr(l, "本群已开启白名单，你的账号暂未在允许名单中")
+		guide = tr(l, "请联系群管理员在 Web 管理后台「群组策略」将你加入白名单。")
+	}
+	lines := []string{
+		fact(l, "群组 ID", hcode(groupID)),
+		fact(l, "原因", esc(reason)),
+		fact(l, "指引", esc(guide)),
+	}
+	text := hb(tr(l, "🚫 本群暂未开通测试")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
+	_, err := b.client.replyCard(ctx, m.Chat.ID, m.ThreadID, text, nil, m.MessageID)
 	return err
 }
+
+func (b *Bot) startGroupInvite(ctx context.Context, m *Message, actor string, g control.Group, l lang, inviteReply bool, rawArgs string) error {
+	groupID := strconv.FormatInt(m.Chat.ID, 10)
+	cat, err := b.ctrl.Catalog(ctx, actor, groupID, nil)
+	if err != nil {
+		var reqErr *control.RequestError
+		msg := esc(err.Error())
+		if errors.As(err, &reqErr) {
+			msg = localizeControlError(l, reqErr)
+		}
+		_, e := b.client.replyCard(ctx, m.Chat.ID, m.ThreadID, msg, nil, m.MessageID)
+		return e
+	}
+	backends := onlineBackendsFromCatalog(cat)
+	if len(backends) == 0 {
+		_, e := b.client.replyCard(ctx, m.Chat.ID, m.ThreadID, hb(tr(l, "⛔ 暂无可用后端"))+"\n"+tr(l, "当前空间没有在线可执行后端，请联系管理员检查后端状态。"), nil, m.MessageID)
+		return e
+	}
+
+	tokens := splitArgs(rawArgs)
+	isOpen := false
+	presetToken := ""
+	var rest []string
+	for _, tok := range tokens {
+		if len(rest) == 0 && strings.EqualFold(tok, "open") && !isOpen {
+			isOpen = true
+			continue
+		}
+		if len(rest) == 0 && strings.HasPrefix(tok, "#") && presetToken == "" {
+			presetToken = strings.TrimPrefix(tok, "#")
+			continue
+		}
+		rest = append(rest, tok)
+	}
+
+	ln := launch{ID: nonce(), Actor: actor, TGID: m.From.ID, Chat: m.Chat.ID, Thread: m.ThreadID, GroupID: groupID}
+	filter, items, err := b.inviteOptions(ctx, ln, l, rest)
+	if err != nil {
+		_, e := b.client.replyCard(ctx, m.Chat.ID, m.ThreadID, esc(err.Error()), nil, m.MessageID)
+		return e
+	}
+
+	presetKind, presetID, presetName := pickDefaultQuickPreset(cat)
+	if len(items) > 0 {
+		presetKind = "custom"
+		presetID = "custom"
+		presetName = "自定义检测项"
+	} else if presetToken != "" {
+		resolved := resolvePresetToken(cat, presetToken)
+		if !resolved.Found {
+			_, e := b.client.replyCard(ctx, m.Chat.ID, m.ThreadID, trf(l, "❓ 未找到方案：%s · 可直接发送 %s 并在卡片中点击「调整」切换", esc(presetToken), hcode("/invite")), nil, m.MessageID)
+			return e
+		}
+		if resolved.Kind == "quick" {
+			if len(resolved.Quick.Items) == 0 {
+				_, e := b.client.replyCard(ctx, m.Chat.ID, m.ThreadID, tr(l, "⛔ 当前后端不支持所选方案，请切换其他方案"), nil, m.MessageID)
+				return e
+			}
+			presetKind, presetID, presetName = "quick", resolved.Quick.ID, resolved.Quick.Name
+		} else {
+			presetKind, presetID, presetName = "rule", resolved.Rule.ID, resolved.Rule.Name
+			if rb := filterKnownBackends(resolved.Rule.Backends, cat.Backends); len(rb) > 0 {
+				backends = rb
+			}
+		}
+	}
+
+	sponsorName := displayUserName(m.From)
+	recipient := m.From.ID
+	recipientName := sponsorName
+	if isOpen {
+		recipient = 0
+		recipientName = ""
+	} else if inviteReply && m.ReplyTo != nil && m.ReplyTo.From != nil {
+		recipient = m.ReplyTo.From.ID
+		recipientName = displayUserName(m.ReplyTo.From)
+	}
+	groupTitle := strings.TrimSpace(m.Chat.Title)
+	if groupTitle == "" {
+		groupTitle = strings.TrimSpace(g.Name)
+	}
+	if groupTitle == "" {
+		groupTitle = groupID
+	}
+
+	if err = b.createFilteredInvite(ctx, ln, filter, items); err != nil {
+		return err
+	}
+	inv := inviteRecord{
+		ID:            ln.ID,
+		Recipient:     recipient,
+		Expires:       b.now().Add(inviteTTL).Unix(),
+		SponsorName:   sponsorName,
+		RecipientName: recipientName,
+		GroupTitle:    groupTitle,
+		PresetKind:    presetKind,
+		PresetID:      presetID,
+		PresetName:    presetName,
+		Backends:      backends,
+		Items:         items,
+		State:         inviteStateOpen,
+	}
+	if err = b.insertInvite(ctx, inv); err != nil {
+		return err
+	}
+	text, keys, err := b.renderGroupInviteCard(ctx, ln, inv, l)
+	if err != nil {
+		return err
+	}
+	msg, err := b.client.replyCard(ctx, ln.Chat, ln.Thread, text, keys, m.MessageID)
+	if err != nil {
+		return err
+	}
+	if _, err = b.db.ExecContext(ctx, "UPDATE tg_launches SET card=? WHERE id=?", msg.MessageID, ln.ID); err != nil {
+		return err
+	}
+	return b.queueGroupCommand(ctx, m.Chat.ID, m.MessageID, m.From.ID)
+}
+
+// inviteCard keeps chooseGroup fallback compatible with the redesigned invitation flow.
 func (b *Bot) inviteCard(ctx context.Context, l launch, lg lang, recipient int64, origin ...int64) error {
-	name, err := b.botName(ctx)
+	cat, err := b.ctrl.Catalog(ctx, l.Actor, l.GroupID, nil)
 	if err != nil {
 		return err
 	}
-	if err = b.registerInvite(ctx, l.ID, recipient); err != nil {
+	presetKind, presetID, presetName := pickDefaultQuickPreset(cat)
+	backends := onlineBackendsFromCatalog(cat)
+	groupTitle := l.GroupID
+	if l.Chat < 0 {
+		if g, gErr := b.ctrl.Group(ctx, strconv.FormatInt(l.Chat, 10)); gErr == nil && g.Name != "" {
+			groupTitle = g.Name
+		}
+	}
+	inv := inviteRecord{
+		ID:          l.ID,
+		Recipient:   recipient,
+		Expires:     b.now().Add(inviteTTL).Unix(),
+		SponsorName: strconv.FormatInt(l.TGID, 10),
+		GroupTitle:  groupTitle,
+		PresetKind:  presetKind,
+		PresetID:    presetID,
+		PresetName:  presetName,
+		Backends:    backends,
+		State:       inviteStateOpen,
+	}
+	if err := b.insertInvite(ctx, inv); err != nil {
 		return err
 	}
-	link := func(modeKey string) string {
-		return "https://t.me/" + name + "?start=invite_" + modeKey + "_" + l.ID
-	}
-	keys := keyboard{
-		{{Text: tr(lg, "私聊测速"), URL: link("speed"), Style: "primary"}},
-		{
-			{Text: "🔵 " + tr(lg, "连通性"), URL: link("check")},
-			{Text: "🔵 " + tr(lg, "延迟"), URL: link("ping")},
-			{Text: "🟣 " + tr(lg, "拓扑"), URL: link("topo")},
-		},
-		{
-			{Text: "🩵 " + tr(lg, "上行"), URL: link("up")},
-			{Text: "🟣 " + tr(lg, "UDP 类型"), URL: link("udp")},
-			{Text: "🌈 " + tr(lg, "全量"), URL: link("all")},
-		},
-		{{Text: tr(lg, "🧪 自选检测项"), URL: link("custom")}},
-	}
-	text := hb(tr(lg, "📨 测试邀请")) + "\n" + tr(lg, "请在 15 分钟内选择模式，私聊提交节点。")
-	sponsor, err := b.loadSession(ctx, l.Actor, l.TGID, l.ID)
+	text, keys, err := b.renderGroupInviteCard(ctx, l, inv, lg)
 	if err != nil {
 		return err
-	}
-	if len(sponsor.Items) != 0 {
-		keys = keyboard{{{Text: tr(lg, "私聊提交节点"), URL: link("custom"), Style: "primary"}}}
-		text = hb(tr(lg, "📨 测试邀请")) + "\n" + tr(lg, "检测项") + " · " + esc(strings.Join(sponsor.Items, ", "))
-	}
-	if l.GroupID != "" {
-		text += "\n" + tr(lg, "结果将回到发起邀请的群话题。")
 	}
 	if l.Card > 0 {
 		return b.edit(ctx, l.Chat, l.Card, text, keys)
@@ -206,233 +555,1936 @@ func (b *Bot) inviteCard(ctx context.Context, l launch, lg lang, recipient int64
 	}
 	return err
 }
-func (b *Bot) invitedLaunch(ctx context.Context, tg int64, id string) (launch, error) {
-	var owner string
-	err := b.db.QueryRowContext(ctx, "SELECT l.actor FROM tg_invites i JOIN tg_launches l ON l.id=i.id WHERE i.id=? AND recipient=? AND i.expires>? AND claimed>=0", id, tg, b.now().Unix()).Scan(&owner)
-	if err != nil {
-		return launch{}, err
+
+func (b *Bot) inviteQuotaDisplay(l lang, groupID string, personalGroupReport bool) string {
+	if groupID != "" {
+		return tr(l, "本群额度")
 	}
-	l, err := b.lookupLaunch(ctx, owner, id)
-	if err != nil {
-		return l, err
+	if personalGroupReport {
+		return tr(l, "个人额度 · 回群出图")
 	}
-	current, err := b.ctrl.ResolveTelegram(ctx, strconv.FormatInt(l.TGID, 10))
-	if err != nil || current != owner {
-		return l, errors.New("邀请账号已变更")
-	}
-	if l.Chat < 0 {
-		membership, err := b.membership(ctx, strconv.FormatInt(l.Chat, 10), strconv.FormatInt(tg, 10))
-		if err != nil || !membership.Member {
-			return l, errors.New("无法核实受邀人的群成员身份")
-		}
-	}
-	return l, nil
+	return tr(l, "个人额度 · 私聊看图")
 }
-func (b *Bot) openInvite(ctx context.Context, actor string, tg int64, payload string) error {
-	id, mode := inviteSelection(payload)
-	l, err := b.invitedLaunch(ctx, tg, id)
-	if err != nil {
-		return b.reply(ctx, tg, "⌛ 邀请已过期、已填写或不属于你")
+
+func (b *Bot) invitePresetDisplay(l lang, inv inviteRecord) string {
+	var base string
+	if inv.PresetKind == "custom" && len(inv.Items) > 0 {
+		base = trf(l, "自定义检测项 (%d 项)", len(inv.Items))
+	} else {
+		base = localizedPresetLabel(l, inv.PresetKind, inv.PresetID, inv.PresetName)
 	}
-	if err = b.saveSession(ctx, &session{Key: "invite_" + payload, Actor: actor, TGID: tg, ChatID: tg}, true); err != nil {
-		return err
+	if inv.AllowPick {
+		base += " · " + tr(l, "允许自选")
 	}
-	lg := b.langOf(ctx, tg)
-	hint := tr(lg, "可发送「订阅链接 香港 过期」，或在文件说明写 /filter 香港 过期。仅排除时用 * 占位。")
-	sponsor, err := b.loadSession(ctx, l.Actor, l.TGID, id)
-	if err != nil {
-		return err
-	}
-	if !sponsor.Filter.Empty() {
-		hint = tr(lg, "本次邀请的节点筛选") + "\n" + filterSummary(lg, sponsor.Filter)
-	}
-	if len(sponsor.Items) != 0 {
-		mode, _ = findInviteMode("custom")
-		hint += "\n" + tr(lg, "检测项") + " · " + esc(strings.Join(sponsor.Items, ", "))
-	}
-	if mode.key == "custom" {
-		return b.reply(ctx, tg, hb(tr(lg, "🧪 自选检测项"))+"\n"+tr(lg, "请提交节点，随后由发起人在私聊选择检测项并确认开测。")+"\n"+hint)
-	}
-	if mode.key == "speed" {
-		prompt := hb(tr(lg, "📨 邀请 · 测速")) + "\n" + tr(lg, "请在私聊发送订阅、节点链接或配置文件，收到后立即测下载速度。")
-		if l.GroupID != "" {
-			prompt += "\n" + tr(lg, "结果将回到发起邀请的群话题。")
-		}
-		return b.reply(ctx, tg, prompt+"\n"+hint)
-	}
-	return b.reply(ctx, tg, hb(trf(lg, "📨 邀请 · %s", tr(lg, mode.label)))+"\n"+tr(lg, "请发送订阅链接、节点链接或配置文件。")+"\n"+hint+"\n"+trf(lg, "发起人可见节点名称和报告，使用%s确认 · %s 退出", quotaLabel(lg, l.GroupID), hcode("/start")))
+	return base
 }
-func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) error {
-	id, mode := inviteSelection(payload)
-	tg := m.From.ID
-	l, err := b.invitedLaunch(ctx, tg, id)
+
+func (b *Bot) inviteModeDisplay(l lang, inv inviteRecord) string {
+	if inv.RequireConfirm {
+		return tr(l, "需发起人确认")
+	}
+	return tr(l, "预览后直接开测")
+}
+
+func (b *Bot) inviteRecipientDisplay(l lang, ln launch, inv inviteRecord) string {
+	if inv.Recipient == 0 {
+		if inv.State == inviteStateClaimed && inv.ClaimedBy > 0 {
+			return trf(l, "开放邀请 · %s 填写中", userMention(inv.ClaimedBy, inv.ClaimedName))
+		}
+		return esc(tr(l, "本群开放（先到先得）"))
+	}
+	if inv.Recipient == ln.TGID {
+		return userMention(ln.TGID, inv.SponsorName) + "（" + esc(tr(l, "仅本人提交")) + "）"
+	}
+	return userMention(inv.Recipient, inv.RecipientName)
+}
+
+func (b *Bot) renderGroupInviteCard(ctx context.Context, ln launch, inv inviteRecord, lg lang) (string, keyboard, error) {
+	name, err := b.botName(ctx)
 	if err != nil {
-		return b.reply(ctx, tg, "⌛ 邀请已失效或已填写")
+		return "", nil, err
 	}
-	// A lease also serializes two polling processes during a restart. A saved
-	// continuation can be recovered after a crash between preview and handoff.
-	now := b.now()
-	res, err := b.db.ExecContext(ctx, "UPDATE tg_invites SET claimed=? WHERE id=? AND claimed>=0 AND claimed<=? AND expires>?", now.Add(2*time.Minute).Unix(), id, now.Unix(), now.Unix())
-	if err != nil {
-		return err
+	cat, _ := b.ctrl.Catalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
+	backendsText := esc(backendNamesSummary(cat, inv.Backends))
+	presetText := esc(b.invitePresetDisplay(lg, inv))
+	quotaText := esc(b.inviteQuotaDisplay(lg, ln.GroupID, inv.PersonalGroupReport))
+	modeText := esc(b.inviteModeDisplay(lg, inv))
+	deadline := time.Unix(inv.Expires, 0).Local().Format("15:04")
+	sponsorLine := fact(lg, "发起人", userMention(ln.TGID, inv.SponsorName))
+	recipientLine := fact(lg, "受邀人", b.inviteRecipientDisplay(lg, ln, inv))
+
+	sess := &session{Actor: ln.Actor, TGID: ln.TGID, ChatID: ln.Chat, ThreadID: ln.Thread, lang: lg}
+	var filterLine string
+	if sponsorSess, sErr := b.loadSession(ctx, ln.Actor, ln.TGID, ln.ID); sErr == nil && !sponsorSess.Filter.Empty() {
+		filterLine = fact(lg, "筛选", filterSummary(lg, sponsorSess.Filter))
 	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return b.reply(ctx, tg, "⏳ 邀请已处理或正在接收")
-	}
-	defer b.db.ExecContext(ctx, "UPDATE tg_invites SET claimed=0 WHERE id=? AND claimed=?", id, now.Add(2*time.Minute).Unix())
-	sponsor, err := b.loadSession(ctx, l.Actor, l.TGID, id)
-	if err != nil {
-		return err
-	}
-	sponsor.Launch, sponsor.GroupID = id, l.GroupID
-	preselected := len(sponsor.Items) > 0
-	if preselected {
-		mode, _ = findInviteMode("custom")
-	}
-	lg := b.langOf(ctx, tg)
-	previous, err := b.ctrl.ContinuationDraft(ctx, l.Actor, id)
-	if err != nil && !control.IsCode(err, control.CodeNotFound) {
-		return b.reply(ctx, tg, "❌ 暂时无法读取邀请，请稍后重试")
-	}
-	if previous.Filtered == 0 {
-		text := strings.TrimSpace(m.Text)
-		var filterArgs string
-		if m.Document == nil && !strings.ContainsAny(text, "\n\r") {
-			if i := strings.IndexAny(text, " \t"); i > 0 && isSubscriptionURL(text[:i]) {
-				text, filterArgs = text[:i], text[i:]
-			}
-		} else if cmd, args := splitCommand(strings.TrimSpace(m.Caption)); m.Document != nil && cmd == "filter" && strings.HasPrefix(strings.TrimSpace(m.Caption), "/") {
-			filterArgs = args
+
+	switch inv.State {
+	case inviteStateCanceled:
+		lines := []string{
+			sponsorLine,
+			recipientLine,
+			fact(lg, "方案", presetText),
+			fact(lg, "状态", esc(tr(lg, "已由发起人取消"))),
 		}
-		if filterArgs != "" {
-			if !sponsor.Filter.Empty() {
-				return b.reply(ctx, tg, tr(lg, "邀请已指定筛选，请直接发送订阅链接或文件。"))
-			}
-			sponsor.Filter, err = inviteFilter(lg, splitArgs(filterArgs))
-			if err != nil {
-				return b.reply(ctx, tg, esc(err.Error()))
-			}
+		text := hb(tr(lg, "⏹ 测试邀请已取消")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
+		keys, err := b.keys(ctx, sess, [][]choice{{{"🔁 重新发起", "inv-reissue", inv.ID}}})
+		return text, keys, err
+
+	case inviteStateExpired:
+		lines := []string{
+			sponsorLine,
+			recipientLine,
+			fact(lg, "方案", presetText),
+			fact(lg, "状态", esc(tr(lg, "已超过 15 分钟有效期"))),
 		}
-		input, ok := DetectInput(text)
-		if doc := m.Document; doc != nil {
-			if doc.FileSize > 16<<20 {
-				return b.reply(ctx, tg, "❌ 文件超过 16 MiB")
-			}
-			file, err := b.client.GetFile(ctx, doc.FileID)
-			if err != nil {
-				return b.reply(ctx, tg, "❌ 无法读取文件，请重新发送")
-			}
-			data, err := b.client.DownloadFile(ctx, file.FilePath)
-			if err != nil {
-				return b.reply(ctx, tg, "❌ 无法读取文件，请重新发送")
-			}
-			input = control.InputRequest{Value: string(data), FileName: doc.FileName}
-			ok = true
+		text := hb(tr(lg, "⌛ 测试邀请已过期")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
+		keys, err := b.keys(ctx, sess, [][]choice{{{"🔁 重新发起", "inv-reissue", inv.ID}}})
+		return text, keys, err
+
+	case inviteStatePendingConfirm:
+		inviteeMention := userMention(inv.ClaimedBy, inv.ClaimedName)
+		if inv.ClaimedBy == 0 {
+			inviteeMention = b.inviteRecipientDisplay(lg, ln, inv)
 		}
-		if !ok {
-			return b.reply(ctx, tg, msgNoInput)
+		lines := []string{
+			sponsorLine,
+			fact(lg, "受邀人", inviteeMention),
+			fact(lg, "已提交", esc(trf(lg, "%d 个有效节点", inv.DraftNodes))),
+			fact(lg, "方案", presetText),
+			fact(lg, "后端", backendsText),
+			fact(lg, "额度", quotaText),
 		}
-		if !preselected {
-			sponsor.Items = mode.items
+		text := hb(trf(lg, "⏳ 已接收 %d 个节点，等待发起人确认", inv.DraftNodes)) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
+		confirmRow := []button{{Text: tr(lg, "✅ 前往私聊确认"), URL: "https://t.me/" + name + "?start=launch_" + inv.ID, Style: "success"}}
+		if b.cfg.MiniAppName != "" {
+			confirmRow = append(confirmRow, button{Text: tr(lg, "🌐 工作台确认"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=launch_" + inv.ID})
 		}
-		if mode.key == "speed" {
-			id, err := b.ctrl.InviteSpeedBackend(ctx, l.Actor, l.GroupID)
-			if err != nil {
-				return b.replyControlError(ctx, tg, err)
-			}
-			sponsor.Backends = []string{id}
-		}
-		if mode.key == "topo" || mode.key == "check" {
-			sponsor.Items, err = b.ctrl.AvailableInviteItems(ctx, l.Actor, l.GroupID, mode.key)
-			if err != nil || len(sponsor.Items) == 0 {
-				return b.reply(ctx, tg, "⛔ 后端未配置所选检测项")
-			}
-		}
-		sponsor.Input = &input
-		sponsor.DraftID = previous.DraftID
-		sponsor.Revision = previous.Revision
-		previous, err = b.runPreview(ctx, sponsor)
+		cancelKeys, err := b.keys(ctx, sess, [][]choice{{{"✖ 取消", "inv-cancel", inv.ID}}})
 		if err != nil {
-			if mode.key == "speed" {
-				return b.replyControlError(ctx, tg, err)
-			}
-			return b.reply(ctx, tg, formatInputFailure(lg, previous, err))
+			return "", nil, err
 		}
-		if previous.Filtered == 0 {
-			return b.reply(ctx, tg, formatInputFailure(lg, previous, nil))
+		keys := append(keyboard{confirmRow}, cancelKeys...)
+		return text, keys, nil
+
+	default: // open or claimed
+		title := tr(lg, "📨 测试邀请")
+		if inv.Recipient == 0 {
+			title = tr(lg, "📨 开放测试邀请")
 		}
+		if inv.State == inviteStateClaimed && inv.ClaimedBy > 0 {
+			title = tr(lg, "✍️ 开放邀请 · 填写中")
+		}
+		lines := []string{
+			sponsorLine,
+			recipientLine,
+			fact(lg, "方案", presetText),
+			fact(lg, "后端", backendsText),
+			fact(lg, "额度", quotaText),
+			fact(lg, "模式", modeText),
+		}
+		if filterLine != "" {
+			lines = append(lines, filterLine)
+		}
+		lines = append(lines, fact(lg, "截止", esc(deadline)))
+		if inv.State == inviteStateClaimed && inv.ClaimedBy > 0 {
+			lines = append(lines, fact(lg, "认领人", userMention(inv.ClaimedBy, inv.ClaimedName)+"（"+esc(tr(lg, "2 分钟未提交自动释放"))+"）"))
+		}
+		text := hb(title) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
+
+		var keys keyboard
+		dmURL := "https://t.me/" + name + "?start=invite_" + inv.ID
+		if b.cfg.MiniAppName != "" {
+			appURL := "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=invite_" + inv.ID
+			keys = append(keys, []button{{Text: tr(lg, "🌐 打开受邀提交页"), URL: appURL, Style: "primary"}})
+			keys = append(keys, []button{{Text: tr(lg, "💬 私聊提交"), URL: dmURL}})
+		} else {
+			keys = append(keys, []button{{Text: tr(lg, "💬 私聊提交"), URL: dmURL, Style: "primary"}})
+		}
+		ctrlKeys, err := b.keys(ctx, sess, [][]choice{
+			{{"⚙️ 调整", "inv-cfg", inv.ID}, {"✖ 取消", "inv-cancel", inv.ID}},
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		keys = append(keys, ctrlKeys...)
+		return text, keys, nil
 	}
-	if mode.key == "speed" {
-		b.deliveryMu.Lock()
-		status, submitErr := b.ctrl.Submit(ctx, l.Actor, control.SubmitRequest{DraftID: previous.DraftID, Revision: previous.Revision})
-		if submitErr != nil {
-			b.deliveryMu.Unlock()
-			return b.replyControlError(ctx, tg, submitErr)
+}
+
+func (b *Bot) syncGroupInviteCard(ctx context.Context, ln launch, inv inviteRecord, lg lang) error {
+	if ln.Chat >= 0 {
+		return nil
+	}
+	text, keys, err := b.renderGroupInviteCard(ctx, ln, inv, lg)
+	if err != nil {
+		return err
+	}
+	if ln.Card > 0 {
+		err = b.edit(ctx, ln.Chat, ln.Card, text, keys)
+		if err == nil {
+			_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET card_synced_state=? WHERE id=?", inv.State, inv.ID)
+			return nil
 		}
-		_, delErr := b.db.ExecContext(ctx, "DELETE FROM tg_active WHERE tgid=? AND slot=?", tg, "invite_"+payload)
-		var cardErr error
-		if l.GroupID == "" {
-			cardSess := &session{Actor: l.Actor, TGID: l.TGID, ChatID: l.TGID, Key: "personal", lang: sponsor.lang, TaskID: status.TaskID}
-			cardErr = b.bindPrivateProgressCard(ctx, cardSess, status)
-		}
-		b.deliveryMu.Unlock()
-		if err := errors.Join(delErr, cardErr); err != nil {
+		var api *APIError
+		if !(errors.As(err, &api) && api.Code == 400 && strings.Contains(strings.ToLower(api.Description), "message to edit not found")) {
 			return err
 		}
-		if l.GroupID != "" {
-			text := tr(lg, "已提交测速，进度见原话题。")
-			if target, ok := strings.CutPrefix(strconv.FormatInt(l.Chat, 10), "-100"); ok && l.Card > 0 {
-				_, err = b.client.replyCard(ctx, tg, 0, text, keyboard{{{Text: tr(lg, "返回原对话"), URL: fmt.Sprintf("https://t.me/c/%s/%d", target, l.Card)}}}, m.MessageID)
+	}
+	msg, sendErr := b.client.sendCard(ctx, ln.Chat, ln.Thread, text, keys)
+	if sendErr != nil {
+		return sendErr
+	}
+	_, _ = b.db.ExecContext(ctx, "UPDATE tg_launches SET card=? WHERE id=?", msg.MessageID, ln.ID)
+	_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET card_synced_state=? WHERE id=?", inv.State, inv.ID)
+	return nil
+}
+
+// --- Sponsor In-Place Adjustment Panel ---
+
+func (b *Bot) renderInviteAdjustCard(ctx context.Context, ln launch, inv inviteRecord, lg lang) (string, keyboard, error) {
+	cat, _ := b.ctrl.Catalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
+	lines := []string{
+		fact(lg, "受邀人", b.inviteRecipientDisplay(lg, ln, inv)),
+		fact(lg, "方案", esc(b.invitePresetDisplay(lg, inv))),
+		fact(lg, "后端", esc(backendNamesSummary(cat, inv.Backends))),
+		fact(lg, "额度", esc(b.inviteQuotaDisplay(lg, ln.GroupID, inv.PersonalGroupReport))),
+		fact(lg, "模式", esc(b.inviteModeDisplay(lg, inv))),
+	}
+	text := hb(tr(lg, "⚙️ 调整邀请配置")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
+	pickLabel := "☐ " + tr(lg, "允许受邀人自选")
+	if inv.AllowPick {
+		pickLabel = "✓ " + tr(lg, "允许受邀人自选")
+	}
+	confirmLabel := "☐ " + tr(lg, "需我确认后再测")
+	if inv.RequireConfirm {
+		confirmLabel = "✓ " + tr(lg, "需我确认后再测")
+	}
+	targetLabel := tr(lg, "👥 切换为开放邀请")
+	if inv.Recipient == 0 {
+		targetLabel = tr(lg, "👤 切回仅本人提交")
+	}
+	quotaBtn := tr(lg, "💳 切到个人额度")
+	if ln.GroupID == "" {
+		quotaBtn = tr(lg, "💳 切回本群额度")
+	}
+	rows := [][]choice{
+		{{"🎯 切换方案", "inv-presets", inv.ID}, {"🖥 切换后端", "inv-backends", inv.ID}},
+		{{targetLabel, "inv-toggle-target", inv.ID}, {quotaBtn, "inv-toggle-quota", inv.ID}},
+		{{pickLabel, "inv-toggle-pick", inv.ID}, {confirmLabel, "inv-toggle-confirm", inv.ID}},
+	}
+	if ln.GroupID == "" {
+		reportLabel := "☐ " + tr(lg, "个人额度回群出图")
+		if inv.PersonalGroupReport {
+			reportLabel = "✓ " + tr(lg, "个人额度回群出图")
+		}
+		rows = append(rows, []choice{{reportLabel, "inv-toggle-group-report", inv.ID}})
+	}
+	rows = append(rows, []choice{{"↩️ 返回邀请卡", "inv-back", inv.ID}, {"✖ 取消邀请", "inv-cancel", inv.ID}})
+	sess := &session{Actor: ln.Actor, TGID: ln.TGID, ChatID: ln.Chat, ThreadID: ln.Thread, lang: lg}
+	keys, err := b.keys(ctx, sess, rows)
+	return text, keys, err
+}
+
+func (b *Bot) renderInvitePresetsAdjust(ctx context.Context, ln launch, inv inviteRecord, lg lang) (string, keyboard, error) {
+	cat, err := b.ctrl.Catalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
+	if err != nil {
+		return "", nil, err
+	}
+	var rows [][]choice
+	var quickRow []choice
+	for _, qp := range cat.QuickPresets {
+		if len(qp.Items) == 0 {
+			continue
+		}
+		prefix := quickPresetIcon(qp.ID) + " "
+		if inv.PresetKind == "quick" && inv.PresetID == qp.ID {
+			prefix = "✓ "
+		}
+		quickRow = append(quickRow, choice{prefix + tr(lg, qp.Name), "inv-set-quick", inv.ID + "|" + qp.ID})
+		if len(quickRow) == 2 {
+			rows = append(rows, quickRow)
+			quickRow = nil
+		}
+	}
+	if len(quickRow) > 0 {
+		rows = append(rows, quickRow)
+	}
+	for _, r := range cat.Rules {
+		prefix := "📌 "
+		if inv.PresetKind == "rule" && inv.PresetID == r.ID {
+			prefix = "✓ 📌 "
+		}
+		rows = append(rows, []choice{{prefix + r.Name, "inv-set-rule", inv.ID + "|" + r.ID}})
+	}
+	rows = append(rows, []choice{{"↩️ 返回调整", "inv-cfg", inv.ID}})
+	text := hb(tr(lg, "🎯 选择邀请测试方案")) + "\n" + tr(lg, "选择后立即生效，当前邀请链接不变。")
+	sess := &session{Actor: ln.Actor, TGID: ln.TGID, ChatID: ln.Chat, ThreadID: ln.Thread, lang: lg}
+	keys, err := b.keys(ctx, sess, rows)
+	return text, keys, err
+}
+
+func (b *Bot) renderInviteBackendsAdjust(ctx context.Context, ln launch, inv inviteRecord, lg lang) (string, keyboard, error) {
+	cat, err := b.ctrl.Catalog(ctx, ln.Actor, ln.GroupID, nil)
+	if err != nil {
+		return "", nil, err
+	}
+	var rows [][]choice
+	for _, bk := range cat.Backends {
+		selected := slices.Contains(inv.Backends, bk.ID)
+		mark := ""
+		if selected {
+			mark = "✓ "
+		}
+		name := bk.Name
+		if name == "" {
+			name = bk.ID
+		}
+		label := fmt.Sprintf("%s%s %s (%s)", mark, backendDot(bk.State), name, backendStateName(lg, bk.State))
+		rows = append(rows, []choice{{label, "inv-toggle-backend", inv.ID + "|" + bk.ID}})
+	}
+	rows = append(rows, []choice{{"↩️ 返回调整", "inv-cfg", inv.ID}})
+	text := hb(tr(lg, "🖥 选择邀请执行后端")) + "\n" + tr(lg, "至少保留 1 个在线后端。")
+	sess := &session{Actor: ln.Actor, TGID: ln.TGID, ChatID: ln.Chat, ThreadID: ln.Thread, lang: lg}
+	keys, err := b.keys(ctx, sess, rows)
+	return text, keys, err
+}
+
+func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a actionRecord, actor string, lg lang) error {
+	toast := func(text string) error { return b.answer(ctx, q.ID, tr(lg, text)) }
+	invID, extra, _ := strings.Cut(a.Value, "|")
+	inv, ln, err := b.readInvite(ctx, invID)
+	if err != nil {
+		return toast("⌛ 邀请已失效")
+	}
+	if q.From.ID != ln.TGID || ln.Actor != actor {
+		return toast("🚫 仅发起人可调整或取消此邀请")
+	}
+	if a.Command == "inv-reissue" {
+		if inv.State != inviteStateCanceled && inv.State != inviteStateExpired {
+			return toast("⌛ 当前邀请无需重新发起")
+		}
+		groupID := strconv.FormatInt(ln.Chat, 10)
+		if _, err := b.ctrl.RequireGroup(ctx, actor, groupID, false); err != nil {
+			return toast("🚫 群权限不可用")
+		}
+		if ln.GroupID == "" {
+			if _, err := b.ctrl.Backends(ctx, actor); err != nil {
+				ln.GroupID = groupID
+			}
+		}
+		cat, err := b.ctrl.Catalog(ctx, actor, ln.GroupID, nil)
+		if err != nil || len(onlineBackendsFromCatalog(cat)) == 0 {
+			return toast("⛔ 当前空间没有在线可执行后端")
+		}
+		newID := nonce()
+		newLaunch := launch{
+			ID: newID, Actor: actor, TGID: ln.TGID,
+			Chat: ln.Chat, Thread: ln.Thread, Card: q.Message.MessageID, GroupID: ln.GroupID,
+		}
+		newInv := inv
+		newInv.ID = newID
+		newInv.Expires = b.now().Add(inviteTTL).Unix()
+		newInv.Claimed = 0
+		newInv.ClaimedBy = 0
+		newInv.ClaimedName = ""
+		newInv.ClaimExpires = 0
+		newInv.State = inviteStateOpen
+		newInv.DraftID = ""
+		newInv.DraftRev = 0
+		newInv.DraftNodes = 0
+		newInv.TaskID = ""
+		newInv.InviteeChat = 0
+		newInv.CardSyncedState = ""
+		if len(filterKnownBackends(newInv.Backends, cat.Backends)) == 0 {
+			newInv.Backends = onlineBackendsFromCatalog(cat)
+		}
+
+		tx, txErr := b.db.BeginTx(ctx, nil)
+		if txErr != nil {
+			return txErr
+		}
+		defer tx.Rollback()
+		// Release tg_launch_origin unique slot on the old launch so the reissued
+		// invite updates the exact same group card in place.
+		if _, txErr = tx.ExecContext(ctx, "UPDATE tg_launches SET card=0 WHERE id=?", ln.ID); txErr != nil {
+			return txErr
+		}
+		if _, txErr = tx.ExecContext(ctx, `INSERT INTO tg_launches(id,actor,tgid,chat,thread,card,group_id,expires) VALUES(?,?,?,?,?,?,?,?)`,
+			newLaunch.ID, newLaunch.Actor, newLaunch.TGID, newLaunch.Chat, newLaunch.Thread, newLaunch.Card, newLaunch.GroupID, b.now().Add(launchLife).Unix()); txErr != nil {
+			return txErr
+		}
+		if _, txErr = tx.ExecContext(ctx, `INSERT INTO tg_invites(`+inviteColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			newInv.ID, newInv.Recipient, newInv.Expires, newInv.Claimed,
+			newInv.SponsorName, newInv.RecipientName, newInv.GroupTitle,
+			newInv.ClaimedBy, newInv.ClaimedName, newInv.ClaimExpires,
+			newInv.PresetKind, newInv.PresetID, newInv.PresetName,
+			boolInt(newInv.AllowPick), encodeStringSlice(newInv.Backends), encodeStringSlice(newInv.Items),
+			boolInt(newInv.RequireConfirm), boolInt(newInv.PersonalGroupReport),
+			newInv.State, newInv.DraftID, newInv.DraftRev, newInv.DraftNodes,
+			newInv.TaskID, newInv.InviteeChat, newInv.CardSyncedState,
+		); txErr != nil {
+			return txErr
+		}
+		if txErr = tx.Commit(); txErr != nil {
+			return txErr
+		}
+		if oldSess, sErr := b.loadSession(ctx, ln.Actor, ln.TGID, ln.ID); sErr == nil && (!oldSess.Filter.Empty() || len(oldSess.Items) > 0) {
+			_ = b.saveSession(ctx, &session{Key: newID, Actor: ln.Actor, TGID: ln.TGID, ChatID: ln.TGID, GroupID: newLaunch.GroupID, Launch: newID, Filter: oldSess.Filter, Items: oldSess.Items}, false)
+		}
+		_ = b.answer(ctx, q.ID, tr(lg, "🔁 已重新发起邀请"))
+		return b.syncGroupInviteCard(ctx, newLaunch, newInv, lg)
+	}
+
+	if a.Command == "inv-cancel" {
+		res, err := b.db.ExecContext(ctx, "UPDATE tg_invites SET state=?,claimed=-1,claimed_by=0,claim_expires=0 WHERE id=? AND state IN (?,?,?)",
+			inviteStateCanceled, inv.ID, inviteStateOpen, inviteStateClaimed, inviteStatePendingConfirm)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			_ = b.syncGroupInviteCard(ctx, ln, inv, lg)
+			return toast("⌛ 邀请状态已变更")
+		}
+		_ = b.ctrl.DiscardContinuation(ctx, ln.Actor, inv.ID)
+		_, _ = b.db.ExecContext(ctx, "UPDATE tg_launches SET task='discarded' WHERE id=? AND task=''", inv.ID)
+		b.clearInviteActiveSlots(ctx, inv.ID)
+		inv.State = inviteStateCanceled
+		inv.ClaimedBy = 0
+		inv.ClaimExpires = 0
+		_ = b.answer(ctx, q.ID, tr(lg, "⏹ 已取消邀请"))
+		return b.syncGroupInviteCard(ctx, ln, inv, lg)
+	}
+
+	// All remaining adjustment commands require an active open/claimed invite.
+	if inv.Expires <= b.now().Unix() || (inv.State != inviteStateOpen && inv.State != inviteStateClaimed) {
+		if inv.Expires <= b.now().Unix() && (inv.State == inviteStateOpen || inv.State == inviteStateClaimed) {
+			_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET state=? WHERE id=?", inviteStateExpired, inv.ID)
+			inv.State = inviteStateExpired
+		}
+		_ = b.syncGroupInviteCard(ctx, ln, inv, lg)
+		return toast("⌛ 邀请状态已变更")
+	}
+
+	switch a.Command {
+	case "inv-back":
+		_ = b.answer(ctx, q.ID, "")
+		return b.syncGroupInviteCard(ctx, ln, inv, lg)
+
+	case "inv-cfg":
+		_ = b.answer(ctx, q.ID, "")
+		text, keys, err := b.renderInviteAdjustCard(ctx, ln, inv, lg)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
+
+	case "inv-presets":
+		_ = b.answer(ctx, q.ID, "")
+		text, keys, err := b.renderInvitePresetsAdjust(ctx, ln, inv, lg)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
+
+	case "inv-set-quick":
+		cat, err := b.ctrl.Catalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
+		if err != nil {
+			return toast("❌ 暂时无法加载方案")
+		}
+		found := false
+		for _, qp := range cat.QuickPresets {
+			if qp.ID == extra && len(qp.Items) > 0 {
+				inv.PresetKind, inv.PresetID, inv.PresetName = "quick", qp.ID, qp.Name
+				inv.Items = nil
+				found = true
+				break
+			}
+		}
+		if !found {
+			return toast("⛔ 当前后端不支持该方案")
+		}
+		if err := b.updateInviteConfig(ctx, inv); err != nil {
+			return err
+		}
+		_ = b.answer(ctx, q.ID, tr(lg, "✅ 已切换方案"))
+		text, keys, err := b.renderInviteAdjustCard(ctx, ln, inv, lg)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
+
+	case "inv-set-rule":
+		cat, err := b.ctrl.Catalog(ctx, ln.Actor, ln.GroupID, nil)
+		if err != nil {
+			return toast("❌ 暂时无法加载规则")
+		}
+		found := false
+		for _, r := range cat.Rules {
+			if r.ID == extra {
+				inv.PresetKind, inv.PresetID, inv.PresetName = "rule", r.ID, r.Name
+				inv.Items = nil
+				if rb := filterKnownBackends(r.Backends, cat.Backends); len(rb) > 0 {
+					inv.Backends = rb
+				}
+				found = true
+				break
+			}
+		}
+		if !found {
+			return toast("⌛ 规则已不存在")
+		}
+		if err := b.updateInviteConfig(ctx, inv); err != nil {
+			return err
+		}
+		_ = b.answer(ctx, q.ID, tr(lg, "✅ 已切换方案"))
+		text, keys, err := b.renderInviteAdjustCard(ctx, ln, inv, lg)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
+
+	case "inv-backends":
+		_ = b.answer(ctx, q.ID, "")
+		text, keys, err := b.renderInviteBackendsAdjust(ctx, ln, inv, lg)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
+
+	case "inv-toggle-backend":
+		cat, err := b.ctrl.Catalog(ctx, ln.Actor, ln.GroupID, nil)
+		if err != nil {
+			return toast("❌ 暂时无法加载后端")
+		}
+		var target *control.BackendView
+		for i := range cat.Backends {
+			if cat.Backends[i].ID == extra {
+				target = &cat.Backends[i]
+				break
+			}
+		}
+		if target == nil {
+			return toast("⌛ 后端已不可用")
+		}
+		next := slices.Clone(inv.Backends)
+		if idx := slices.Index(next, extra); idx >= 0 {
+			if len(next) <= 1 {
+				return toast("🖥 请至少保留 1 个后端")
+			}
+			next = slices.Delete(next, idx, idx+1)
+		} else {
+			if target.State == model.BackendOffline {
+				return toast("🔴 该后端当前离线，无法选择")
+			}
+			if cat.MaxBackends > 0 && len(next) >= cat.MaxBackends {
+				return toast(trf(lg, "🖥 单次最多选择 %d 个后端", cat.MaxBackends))
+			}
+			next = append(next, extra)
+		}
+		// Ensure at least one selected backend is online.
+		hasOnline := false
+		for _, id := range next {
+			for _, bk := range cat.Backends {
+				if bk.ID == id && bk.State != model.BackendOffline {
+					hasOnline = true
+				}
+			}
+		}
+		if !hasOnline {
+			return toast("⛔ 至少保留 1 个在线后端")
+		}
+		inv.Backends = next
+		if err := b.updateInviteConfig(ctx, inv); err != nil {
+			return err
+		}
+		_ = b.answer(ctx, q.ID, "")
+		text, keys, err := b.renderInviteBackendsAdjust(ctx, ln, inv, lg)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
+
+	case "inv-toggle-target":
+		if inv.Recipient != 0 {
+			inv.Recipient = 0
+			inv.RecipientName = ""
+			inv.State = inviteStateOpen
+			inv.ClaimedBy = 0
+			inv.ClaimedName = ""
+			inv.ClaimExpires = 0
+			_ = b.answer(ctx, q.ID, tr(lg, "✅ 已切换为本群开放（先到先得）"))
+		} else {
+			inv.Recipient = ln.TGID
+			inv.RecipientName = inv.SponsorName
+			inv.State = inviteStateOpen
+			inv.ClaimedBy = 0
+			inv.ClaimedName = ""
+			inv.ClaimExpires = 0
+			_ = b.answer(ctx, q.ID, tr(lg, "✅ 已切换为仅发起人本人提交"))
+		}
+		if err := b.updateInviteConfig(ctx, inv); err != nil {
+			return err
+		}
+		text, keys, err := b.renderInviteAdjustCard(ctx, ln, inv, lg)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
+
+	case "inv-toggle-quota":
+		groupID := strconv.FormatInt(ln.Chat, 10)
+		if ln.GroupID != "" {
+			if _, err := b.ctrl.Backends(ctx, ln.Actor); err != nil {
+				return toast("🚫 你还没有个人测试权限，保持使用本群额度")
+			}
+			cat, err := b.ctrl.Catalog(ctx, ln.Actor, "", nil)
+			if err != nil || len(onlineBackendsFromCatalog(cat)) == 0 {
+				return toast("⛔ 个人空间暂无在线后端，保持使用本群额度")
+			}
+			ln.GroupID = ""
+			if _, err := b.db.ExecContext(ctx, "UPDATE tg_launches SET group_id='' WHERE id=?", ln.ID); err != nil {
 				return err
 			}
-			return b.reply(ctx, tg, text)
+			if rb := filterKnownBackends(inv.Backends, cat.Backends); len(rb) > 0 {
+				inv.Backends = rb
+			} else {
+				inv.Backends = onlineBackendsFromCatalog(cat)
+			}
+			if inv.PresetKind == "rule" {
+				inv.PresetKind, inv.PresetID, inv.PresetName = pickDefaultQuickPreset(cat)
+			}
+			_ = b.answer(ctx, q.ID, tr(lg, "✅ 已切换为个人额度"))
+		} else {
+			if _, err := b.ctrl.RequireGroup(ctx, ln.Actor, groupID, false); err != nil {
+				return toast("🚫 群权限不可用")
+			}
+			cat, err := b.ctrl.Catalog(ctx, ln.Actor, groupID, nil)
+			if err != nil || len(onlineBackendsFromCatalog(cat)) == 0 {
+				return toast("⛔ 本群暂无在线后端")
+			}
+			ln.GroupID = groupID
+			if _, err := b.db.ExecContext(ctx, "UPDATE tg_launches SET group_id=? WHERE id=?", groupID, ln.ID); err != nil {
+				return err
+			}
+			if rb := filterKnownBackends(inv.Backends, cat.Backends); len(rb) > 0 {
+				inv.Backends = rb
+			} else {
+				inv.Backends = onlineBackendsFromCatalog(cat)
+			}
+			if inv.PresetKind == "rule" {
+				inv.PresetKind, inv.PresetID, inv.PresetName = pickDefaultQuickPreset(cat)
+			}
+			_ = b.answer(ctx, q.ID, tr(lg, "✅ 已切换为本群额度"))
 		}
-		if tg != l.TGID {
-			return b.reply(ctx, tg, tr(lg, "✅ 已提交测速"))
+		if err := b.updateInviteConfig(ctx, inv); err != nil {
+			return err
+		}
+		text, keys, err := b.renderInviteAdjustCard(ctx, ln, inv, lg)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
+
+	case "inv-toggle-pick":
+		inv.AllowPick = !inv.AllowPick
+		if err := b.updateInviteConfig(ctx, inv); err != nil {
+			return err
+		}
+		_ = b.answer(ctx, q.ID, "")
+		text, keys, err := b.renderInviteAdjustCard(ctx, ln, inv, lg)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
+
+	case "inv-toggle-confirm":
+		inv.RequireConfirm = !inv.RequireConfirm
+		if err := b.updateInviteConfig(ctx, inv); err != nil {
+			return err
+		}
+		_ = b.answer(ctx, q.ID, "")
+		text, keys, err := b.renderInviteAdjustCard(ctx, ln, inv, lg)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
+
+	case "inv-toggle-group-report":
+		inv.PersonalGroupReport = !inv.PersonalGroupReport
+		if err := b.updateInviteConfig(ctx, inv); err != nil {
+			return err
+		}
+		_ = b.answer(ctx, q.ID, "")
+		text, keys, err := b.renderInviteAdjustCard(ctx, ln, inv, lg)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
+	}
+	return toast("⌛ 未知操作")
+}
+
+// --- Shared Atomic Claim / Preview / Commit / Release / Sweep ---
+
+func (b *Bot) verifyInviteActors(ctx context.Context, ln launch, tg int64, checkInviteeMember bool) error {
+	current, err := b.ctrl.ResolveTelegram(ctx, strconv.FormatInt(ln.TGID, 10))
+	if err != nil || current != ln.Actor {
+		return &inviteAccessError{Code: "sponsor_changed", Message: "发起人账号绑定已变更"}
+	}
+	if ln.Chat < 0 {
+		groupID := strconv.FormatInt(ln.Chat, 10)
+		g, err := b.ctrl.Group(ctx, groupID)
+		if err != nil || !g.Enabled || !g.Policy.Enabled {
+			return &inviteAccessError{Code: "group_disabled", Message: "本群已停用或不再可用"}
+		}
+		if _, err := b.ctrl.RequireGroup(ctx, ln.Actor, groupID, false); err != nil {
+			return &inviteAccessError{Code: "group_disabled", Message: "发起人已不再具备该群使用资格"}
+		}
+		if ln.GroupID == "" {
+			if _, err := b.ctrl.Backends(ctx, ln.Actor); err != nil {
+				return &inviteAccessError{Code: "group_disabled", Message: "发起人的个人测试权限已变更"}
+			}
+		}
+		if checkInviteeMember {
+			m, err := b.membership(ctx, groupID, strconv.FormatInt(tg, 10))
+			if err != nil || !m.Member {
+				return &inviteAccessError{Code: "not_group_member", Message: "仅当前群成员可参与此邀请"}
+			}
+		}
+	}
+	return nil
+}
+
+// claimInvite validates access and (for open invites) atomically acquires or
+// refreshes the 2-minute lease for tg.
+func (b *Bot) claimInvite(ctx context.Context, id string, tg int64, name string, autoClaim bool) (inviteRecord, launch, error) {
+	inv, ln, err := b.readInvite(ctx, id)
+	if err != nil {
+		return inviteRecord{}, launch{}, &inviteAccessError{Code: "not_found", Message: "邀请不存在或已失效"}
+	}
+	now := b.now()
+	nowUnix := now.Unix()
+	if inv.State == inviteStateCanceled || ln.Task == "discarded" {
+		return inv, ln, &inviteAccessError{Code: "canceled", Message: "此邀请已被发起人取消"}
+	}
+	if inv.State == inviteStateSubmitted || inv.State == inviteStatePendingConfirm {
+		return inv, ln, &inviteAccessError{Code: "used", Message: "此邀请已提交完成"}
+	}
+	if inv.State == inviteStateExpired || inv.Expires <= nowUnix || ln.Expires <= nowUnix {
+		if inv.State == inviteStateOpen || inv.State == inviteStateClaimed {
+			_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET state=?,claimed_by=0,claim_expires=0 WHERE id=? AND state IN (?,?)",
+				inviteStateExpired, inv.ID, inviteStateOpen, inviteStateClaimed)
+			inv.State = inviteStateExpired
+			_ = b.syncGroupInviteCard(ctx, ln, inv, b.langOf(ctx, ln.TGID))
+		}
+		return inv, ln, &inviteAccessError{Code: "expired", Message: "此邀请已过期（超过 15 分钟有效期）"}
+	}
+	if err := b.verifyInviteActors(ctx, ln, tg, true); err != nil {
+		return inv, ln, err
+	}
+	if inv.Recipient > 0 && inv.Recipient != tg {
+		return inv, ln, &inviteAccessError{Code: "wrong_recipient", Message: "此邀请已定向发给其他群成员，不属于你"}
+	}
+	if name == "" {
+		name = strconv.FormatInt(tg, 10)
+	}
+	if inv.Recipient == 0 {
+		if !autoClaim {
+			if inv.State == inviteStateClaimed && inv.ClaimedBy != tg && inv.ClaimExpires > nowUnix {
+				exp := time.Unix(inv.ClaimExpires, 0)
+				return inv, ln, &inviteAccessError{Code: "claimed_by_other", Message: "此开放邀请正由其他群成员填写中，请稍后再试", ClaimExpiresAt: &exp}
+			}
+			return inv, ln, nil
+		}
+		leaseUntil := now.Add(inviteClaimLease).Unix()
+		wasSameClaimer := inv.State == inviteStateClaimed && inv.ClaimedBy == tg && inv.ClaimExpires > nowUnix
+		res, err := b.db.ExecContext(ctx, `UPDATE tg_invites
+			SET state=?, claimed_by=?, claimed_name=?, claim_expires=?, claimed=?, invitee_chat=?
+			WHERE id=? AND recipient=0 AND expires>?
+			  AND (state=? OR (state=? AND (claimed_by=? OR claim_expires<=?)))`,
+			inviteStateClaimed, tg, name, leaseUntil, leaseUntil, tg,
+			inv.ID, nowUnix, inviteStateOpen, inviteStateClaimed, tg, nowUnix,
+		)
+		if err != nil {
+			return inv, ln, err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			latest, _, _ := b.readInvite(ctx, id)
+			var exp *time.Time
+			if latest.ClaimExpires > nowUnix {
+				t := time.Unix(latest.ClaimExpires, 0)
+				exp = &t
+			}
+			return latest, ln, &inviteAccessError{Code: "claimed_by_other", Message: "此开放邀请正由其他群成员填写中，请稍后再试", ClaimExpiresAt: exp}
+		}
+		inv.State = inviteStateClaimed
+		inv.ClaimedBy = tg
+		inv.ClaimedName = name
+		inv.ClaimExpires = leaseUntil
+		inv.Claimed = leaseUntil
+		inv.InviteeChat = tg
+		if !wasSameClaimer && ln.Chat < 0 {
+			_ = b.syncGroupInviteCard(ctx, ln, inv, b.langOf(ctx, ln.TGID))
+		}
+		return inv, ln, nil
+	}
+
+	// Targeted invite: record recipient display name and DM chat.
+	if inv.ClaimedBy != tg || inv.InviteeChat != tg || (inv.ClaimedName == "" && name != "") {
+		if inv.RecipientName != "" && (name == "" || name == strconv.FormatInt(tg, 10)) {
+			name = inv.RecipientName
+		}
+		_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET claimed_by=?,claimed_name=?,invitee_chat=? WHERE id=?", tg, name, tg, inv.ID)
+		inv.ClaimedBy = tg
+		inv.ClaimedName = name
+		inv.InviteeChat = tg
+	}
+	return inv, ln, nil
+}
+
+func (b *Bot) releaseInvite(ctx context.Context, id string, tg int64) (inviteRecord, launch, error) {
+	b.clearInviteActiveSlots(ctx, id)
+	_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_sessions WHERE tgid=? AND (slot=? OR slot LIKE ?)", tg, "invite_"+id, "invite_%_"+id)
+	inv, ln, err := b.readInvite(ctx, id)
+	if err != nil {
+		return inviteRecord{}, launch{}, err
+	}
+	if inv.Recipient == 0 && inv.State == inviteStateClaimed && inv.ClaimedBy == tg {
+		res, err := b.db.ExecContext(ctx, `UPDATE tg_invites
+			SET state=?, claimed_by=0, claimed_name='', claim_expires=0, claimed=0, draft_id='', draft_rev=0, draft_nodes=0
+			WHERE id=? AND recipient=0 AND state=? AND claimed_by=?`,
+			inviteStateOpen, inv.ID, inviteStateClaimed, tg,
+		)
+		if err != nil {
+			return inv, ln, err
+		}
+		if n, _ := res.RowsAffected(); n == 1 {
+			inv.State = inviteStateOpen
+			inv.ClaimedBy = 0
+			inv.ClaimedName = ""
+			inv.ClaimExpires = 0
+			inv.DraftID = ""
+			inv.DraftRev = 0
+			inv.DraftNodes = 0
+			_ = b.syncGroupInviteCard(ctx, ln, inv, b.langOf(ctx, ln.TGID))
+		}
+	} else if inv.Recipient == tg && inv.State == inviteStateOpen {
+		_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET draft_id='', draft_rev=0, draft_nodes=0 WHERE id=? AND state=?", inv.ID, inviteStateOpen)
+	}
+	return inv, ln, nil
+}
+
+func (b *Bot) resolveInviteExecution(ctx context.Context, ln launch, inv inviteRecord, overrideKind, overrideID string) (cat control.CatalogView, items []string, backends []string, params *control.Params, presetKind, presetID, presetName string, err error) {
+	cat, err = b.ctrl.Catalog(ctx, ln.Actor, ln.GroupID, nil)
+	if err != nil {
+		return
+	}
+	backends = filterKnownBackends(inv.Backends, cat.Backends)
+	// Filter out offline backends when choosing executable targets.
+	onlineSet := make(map[string]bool, len(cat.Backends))
+	for _, bk := range cat.Backends {
+		if bk.State != model.BackendOffline {
+			onlineSet[bk.ID] = true
+		}
+	}
+	var usable []string
+	for _, id := range backends {
+		if onlineSet[id] {
+			usable = append(usable, id)
+		}
+	}
+	if len(usable) == 0 {
+		usable = onlineBackendsFromCatalog(cat)
+	}
+	if len(usable) == 0 {
+		err = &inviteAccessError{Code: "invalid_request", Message: "当前空间没有在线可执行后端"}
+		return
+	}
+	backends = usable
+	cat, err = b.ctrl.Catalog(ctx, ln.Actor, ln.GroupID, backends)
+	if err != nil {
+		return
+	}
+
+	presetKind, presetID, presetName = inv.PresetKind, inv.PresetID, inv.PresetName
+	if inv.AllowPick && overrideID != "" {
+		if overrideKind == "" {
+			overrideKind = "quick"
+		}
+		switch overrideKind {
+		case "quick":
+			for _, qp := range cat.QuickPresets {
+				if qp.ID == overrideID && len(qp.Items) > 0 {
+					presetKind, presetID, presetName = "quick", qp.ID, qp.Name
+					break
+				}
+			}
+		case "rule":
+			for _, r := range cat.Rules {
+				if r.ID == overrideID {
+					presetKind, presetID, presetName = "rule", r.ID, r.Name
+					break
+				}
+			}
+		}
+	}
+
+	switch presetKind {
+	case "custom":
+		items = slices.Clone(inv.Items)
+	case "rule":
+		for _, r := range cat.Rules {
+			if r.ID == presetID {
+				items = slices.Clone(r.Items)
+				p := r.Params
+				params = &p
+				if rb := filterKnownBackends(r.Backends, cat.Backends); len(rb) > 0 {
+					var onlineRB []string
+					for _, id := range rb {
+						if onlineSet[id] {
+							onlineRB = append(onlineRB, id)
+						}
+					}
+					if len(onlineRB) > 0 {
+						backends = onlineRB
+					}
+				}
+				break
+			}
+		}
+	default: // "quick" or empty
+		if presetID == "" {
+			presetKind, presetID, presetName = pickDefaultQuickPreset(cat)
+		}
+		for _, qp := range cat.QuickPresets {
+			if qp.ID == presetID {
+				items = slices.Clone(qp.Items)
+				if qp.SortBy != "" {
+					p := cat.Preferences.LastParams
+					p.SortBy = qp.SortBy
+					params = &p
+				}
+				if presetName == "" {
+					presetName = qp.Name
+				}
+				break
+			}
+		}
+	}
+	if len(items) == 0 && presetKind != "custom" {
+		// Fall back to all offered enabled items if preset items aren't available.
+		for _, it := range cat.Items {
+			if it.Enabled {
+				items = append(items, it.ID)
+			}
+		}
+	}
+	return
+}
+
+func (b *Bot) previewInviteInput(ctx context.Context, id string, tg int64, name string, input control.InputRequest, filterOverride *model.Filter, presetKind, presetID string) (control.Preview, inviteRecord, launch, error) {
+	inv, ln, err := b.claimInvite(ctx, id, tg, name, true)
+	if err != nil {
+		return control.Preview{}, inv, ln, err
+	}
+	_, items, backends, params, effKind, effID, effName, err := b.resolveInviteExecution(ctx, ln, inv, presetKind, presetID)
+	if err != nil {
+		return control.Preview{}, inv, ln, err
+	}
+	sponsorSess, err := b.loadSession(ctx, ln.Actor, ln.TGID, ln.ID)
+	if err != nil {
+		return control.Preview{}, inv, ln, err
+	}
+	effFilter := sponsorSess.Filter
+	if effFilter.Empty() && filterOverride != nil {
+		effFilter = *filterOverride
+	}
+	if len(sponsorSess.Items) > 0 && inv.PresetKind == "custom" {
+		items = slices.Clone(sponsorSess.Items)
+	}
+	req := control.PreviewRequest{
+		GroupID:        ln.GroupID,
+		Input:          input,
+		Filter:         effFilter,
+		Items:          items,
+		Backends:       backends,
+		Params:         params,
+		ContinuationID: inv.ID,
+	}
+	p, err := b.ctrl.Preview(ctx, ln.Actor, req)
+	if err != nil {
+		return p, inv, ln, err
+	}
+	if p.Filtered > 0 {
+		if inv.AllowPick && effID != "" && (effKind != inv.PresetKind || effID != inv.PresetID) {
+			inv.PresetKind, inv.PresetID, inv.PresetName = effKind, effID, effName
+		}
+		inv.DraftID = p.DraftID
+		inv.DraftRev = p.Revision
+		inv.DraftNodes = p.Filtered
+		_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET preset_kind=?,preset_id=?,preset_name=?,draft_id=?,draft_rev=?,draft_nodes=? WHERE id=?",
+			inv.PresetKind, inv.PresetID, inv.PresetName, inv.DraftID, inv.DraftRev, inv.DraftNodes, inv.ID)
+	}
+	return p, inv, ln, nil
+}
+
+func (b *Bot) commitInviteDraft(ctx context.Context, id string, tg int64, name string, draftID string, draftRev int) (inviteRecord, launch, model.TaskStatus, error) {
+	inv, ln, err := b.claimInvite(ctx, id, tg, name, true)
+	if err != nil {
+		return inv, ln, model.TaskStatus{}, err
+	}
+	if inv.DraftID == "" {
+		return inv, ln, model.TaskStatus{}, &inviteAccessError{Code: "invalid_request", Message: "请先预览有效节点后再提交"}
+	}
+	p, err := b.ctrl.ContinuationDraft(ctx, ln.Actor, inv.ID)
+	if err != nil {
+		return inv, ln, model.TaskStatus{}, &inviteAccessError{Code: "invalid_request", Message: "请先预览有效节点后再提交"}
+	}
+	if p.DraftID != inv.DraftID || (draftID != "" && (p.DraftID != draftID || (draftRev > 0 && p.Revision != draftRev))) {
+		return inv, ln, model.TaskStatus{}, &inviteAccessError{Code: "conflict", Message: "预览草稿已更新，请重新预览后再提交"}
+	}
+	if p.Filtered == 0 {
+		return inv, ln, model.TaskStatus{}, &inviteAccessError{Code: "invalid_request", Message: "没有符合条件的有效节点"}
+	}
+	if name == "" {
+		name = inv.ClaimedName
+	}
+	if name == "" {
+		name = strconv.FormatInt(tg, 10)
+	}
+	nowUnix := b.now().Unix()
+
+	if inv.RequireConfirm {
+		res, err := b.db.ExecContext(ctx, `UPDATE tg_invites
+			SET state=?, draft_id=?, draft_rev=?, draft_nodes=?, claimed=-1, claimed_by=?, claimed_name=?, invitee_chat=?
+			WHERE id=? AND state IN (?,?) AND expires>?
+			  AND (recipient=? OR (recipient=0 AND claimed_by=?))`,
+			inviteStatePendingConfirm, p.DraftID, p.Revision, p.Filtered, tg, name, tg,
+			inv.ID, inviteStateOpen, inviteStateClaimed, nowUnix, tg, tg,
+		)
+		if err != nil {
+			return inv, ln, model.TaskStatus{}, err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return inv, ln, model.TaskStatus{}, &inviteAccessError{Code: "conflict", Message: "邀请已处理或状态已变更"}
+		}
+		inv.State = inviteStatePendingConfirm
+		inv.DraftID = p.DraftID
+		inv.DraftRev = p.Revision
+		inv.DraftNodes = p.Filtered
+		inv.ClaimedBy = tg
+		inv.ClaimedName = name
+		inv.InviteeChat = tg
+
+		// Prepare sponsor session so sponsor can confirm via DM (?start=launch_<id>) or Mini App (?startapp=launch_<id>).
+		sponsorSess, sErr := b.loadSession(ctx, ln.Actor, ln.TGID, ln.ID)
+		if sErr == nil {
+			sponsorSess.Launch = ln.ID
+			sponsorSess.GroupID = ln.GroupID
+			sponsorSess.restorePreview(p)
+			sponsorSess.Input = &control.InputRequest{}
+			sponsorSess.Version = p.Revision
+			_ = b.saveSession(ctx, sponsorSess, ln.TGID == tg)
+			// Best-effort DM notification to sponsor; ignore errors if sponsor never started DM with bot.
+			sl := sponsorSess.lang
+			prefix := trf(sl, "📨 受邀人已提交 %d 个节点 · 等待你确认", p.Filtered) + "\n"
+			if ln.Chat < 0 {
+				prefix = trf(sl, "📨 群邀请已提交 %d 个节点 · 确认后在原话题同步进度", p.Filtered) + "\n"
+			}
+			_ = b.previewCard(ctx, sponsorSess, p, prefix)
+		}
+		b.clearInviteActiveSlots(ctx, inv.ID)
+		if ln.Chat < 0 {
+			_ = b.syncGroupInviteCard(ctx, ln, inv, b.langOf(ctx, ln.TGID))
+		}
+		return inv, ln, model.TaskStatus{}, nil
+	}
+
+	// Direct launch mode: acquire atomic commit lock so concurrent clicks produce at most 1 task.
+	lockRes, err := b.db.ExecContext(ctx, `UPDATE tg_invites
+		SET claimed=-2, claimed_by=?, claimed_name=?, invitee_chat=?
+		WHERE id=? AND state IN (?,?) AND expires>?
+		  AND claimed<>-2 AND claimed<>-1
+		  AND (recipient=? OR (recipient=0 AND claimed_by=?))`,
+		tg, name, tg, inv.ID, inviteStateOpen, inviteStateClaimed, nowUnix, tg, tg,
+	)
+	if err != nil {
+		return inv, ln, model.TaskStatus{}, err
+	}
+	if n, _ := lockRes.RowsAffected(); n != 1 {
+		return inv, ln, model.TaskStatus{}, &inviteAccessError{Code: "conflict", Message: "邀请已处理或正在提交中"}
+	}
+
+	b.deliveryMu.Lock()
+	status, submitErr := b.ctrl.Submit(ctx, ln.Actor, control.SubmitRequest{DraftID: p.DraftID, Revision: p.Revision})
+	if submitErr != nil {
+		b.deliveryMu.Unlock()
+		_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET claimed=0 WHERE id=? AND claimed=-2", inv.ID)
+		return inv, ln, model.TaskStatus{}, submitErr
+	}
+	b.clearInviteActiveSlots(ctx, inv.ID)
+	inv.State = inviteStateSubmitted
+	inv.TaskID = status.TaskID
+	inv.Claimed = -1
+	inv.ClaimedBy = tg
+	inv.ClaimedName = name
+	inv.InviteeChat = tg
+
+	if ln.Chat < 0 {
+		kind := "group"
+		if ln.GroupID == "" {
+			kind = "group_personal"
+		}
+		d := delivery{Task: status.TaskID, Actor: ln.Actor, TG: ln.TGID, Chat: ln.Chat, Thread: ln.Thread, Card: ln.Card, Kind: kind}
+		if summary, sumErr := b.ctrl.Summary(ctx, ln.Actor, status.TaskID); sumErr == nil {
+			sl := b.langOf(ctx, ln.TGID)
+			body := groupSummary(sl, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now())
+			if keys, kErr := b.groupTaskKeys(ctx, d, summary.State.Terminal()); kErr == nil {
+				if ln.Card > 0 && b.edit(ctx, ln.Chat, ln.Card, body, keys) == nil {
+					_ = b.setCard(ctx, d, ln.Card, body)
+				}
+			}
+		}
+	} else {
+		cardSess := &session{Actor: ln.Actor, TGID: ln.TGID, ChatID: ln.TGID, Key: "personal", lang: b.langOf(ctx, ln.TGID), TaskID: status.TaskID}
+		_ = b.bindPrivateProgressCard(ctx, cardSess, status)
+	}
+	b.deliveryMu.Unlock()
+	return inv, ln, status, nil
+}
+
+// sweepInvites releases expired 2-minute open-invite claim leases and
+// transitions expired invites to terminal state while refreshing group cards.
+func (b *Bot) sweepInvites(ctx context.Context) {
+	nowUnix := b.now().Unix()
+
+	// 1. Release expired open-invite leases.
+	leaseRows, err := b.db.QueryContext(ctx, `SELECT id FROM tg_invites WHERE recipient=0 AND state=? AND claim_expires>0 AND claim_expires<=? AND expires>? LIMIT 20`,
+		inviteStateClaimed, nowUnix, nowUnix)
+	if err == nil {
+		var ids []string
+		for leaseRows.Next() {
+			var id string
+			if leaseRows.Scan(&id) == nil {
+				ids = append(ids, id)
+			}
+		}
+		leaseRows.Close()
+		for _, id := range ids {
+			res, uErr := b.db.ExecContext(ctx, `UPDATE tg_invites
+				SET state=?, claimed_by=0, claimed_name='', claim_expires=0, claimed=0, draft_id='', draft_rev=0, draft_nodes=0
+				WHERE id=? AND recipient=0 AND state=? AND claim_expires>0 AND claim_expires<=?`,
+				inviteStateOpen, id, inviteStateClaimed, nowUnix)
+			if uErr != nil {
+				continue
+			}
+			if n, _ := res.RowsAffected(); n == 1 {
+				b.clearInviteActiveSlots(ctx, id)
+				if inv, ln, rErr := b.readInvite(ctx, id); rErr == nil {
+					_ = b.syncGroupInviteCard(ctx, ln, inv, b.langOf(ctx, ln.TGID))
+				}
+			}
+		}
+	}
+
+	// 2. Expire invites whose 15-minute TTL has passed.
+	expRows, err := b.db.QueryContext(ctx, `SELECT id FROM tg_invites WHERE state IN (?,?,?) AND expires<=? LIMIT 20`,
+		inviteStateOpen, inviteStateClaimed, inviteStatePendingConfirm, nowUnix)
+	if err == nil {
+		var ids []string
+		for expRows.Next() {
+			var id string
+			if expRows.Scan(&id) == nil {
+				ids = append(ids, id)
+			}
+		}
+		expRows.Close()
+		for _, id := range ids {
+			res, uErr := b.db.ExecContext(ctx, `UPDATE tg_invites
+				SET state=?, claimed_by=0, claim_expires=0
+				WHERE id=? AND state IN (?,?,?) AND expires<=?`,
+				inviteStateExpired, id, inviteStateOpen, inviteStateClaimed, inviteStatePendingConfirm, nowUnix)
+			if uErr != nil {
+				continue
+			}
+			if n, _ := res.RowsAffected(); n == 1 {
+				b.clearInviteActiveSlots(ctx, id)
+				if inv, ln, rErr := b.readInvite(ctx, id); rErr == nil {
+					_ = b.syncGroupInviteCard(ctx, ln, inv, b.langOf(ctx, ln.TGID))
+				}
+			}
+		}
+	}
+}
+
+// authorizeInviteTask verifies that tg (either sponsor or the verified invitee
+// of this single invite) is still permitted to read the invite's single task.
+func (b *Bot) authorizeInviteTask(ctx context.Context, invID, taskID string, tg int64) (inviteRecord, launch, bool, error) {
+	var (
+		inv inviteRecord
+		ln  launch
+		err error
+	)
+	if invID != "" {
+		inv, ln, err = b.readInvite(ctx, invID)
+	} else {
+		var ok bool
+		inv, ln, ok = b.inviteByTask(ctx, taskID)
+		if !ok {
+			err = sql.ErrNoRows
+		}
+	}
+	if err != nil {
+		return inviteRecord{}, launch{}, false, &inviteAccessError{Code: "not_found", Message: "邀请记录不存在"}
+	}
+	if inv.TaskID == "" || (taskID != "" && inv.TaskID != taskID) {
+		return inv, ln, false, &inviteAccessError{Code: "not_found", Message: "该邀请尚未生成测试任务"}
+	}
+	isSponsor := tg == ln.TGID
+	isInvitee := tg > 0 && tg == inv.ClaimedBy
+	if !isSponsor && !isInvitee {
+		return inv, ln, false, &inviteAccessError{Code: "forbidden", Message: "你无权查看此次邀请的测试报告"}
+	}
+	currentSponsor, err := b.ctrl.ResolveTelegram(ctx, strconv.FormatInt(ln.TGID, 10))
+	if err != nil || currentSponsor != ln.Actor {
+		return inv, ln, isSponsor, &inviteAccessError{Code: "sponsor_changed", Message: "发起人账号绑定已变更"}
+	}
+	if ln.Chat < 0 {
+		groupID := strconv.FormatInt(ln.Chat, 10)
+		g, err := b.ctrl.Group(ctx, groupID)
+		if err != nil || !g.Enabled || !g.Policy.Enabled {
+			return inv, ln, isSponsor, &inviteAccessError{Code: "group_disabled", Message: "本群已停用，无法查看报告"}
+		}
+		if isSponsor {
+			if _, err := b.ctrl.RequireGroup(ctx, ln.Actor, groupID, false); err != nil {
+				return inv, ln, true, &inviteAccessError{Code: "group_disabled", Message: "群权限已变更，无法查看报告"}
+			}
+		} else {
+			m, err := b.membership(ctx, groupID, strconv.FormatInt(tg, 10))
+			if err != nil || !m.Member {
+				return inv, ln, false, &inviteAccessError{Code: "not_group_member", Message: "你已不在该群中，无法查看报告"}
+			}
+		}
+	}
+	return inv, ln, isSponsor, nil
+}
+
+// --- Personal Private /invite (QuickPresets-driven, legacy-compatible) ---
+
+func (b *Bot) selfInvite(ctx context.Context, s *session, args string) error {
+	if ok, err := b.requireUser(ctx, s); !ok || err != nil {
+		return err
+	}
+	if tokens := splitArgs(args); len(tokens) > 0 {
+		modeKey := tokens[0]
+		if strings.HasPrefix(modeKey, "items=") {
+			return b.startSelfInvitePreset(ctx, s, "custom", tokens...)
+		}
+		if strings.HasPrefix(modeKey, "#") {
+			return b.startSelfInvitePreset(ctx, s, strings.TrimPrefix(modeKey, "#"), tokens[1:]...)
+		}
+		return b.startSelfInvitePreset(ctx, s, modeKey, tokens[1:]...)
+	}
+	return b.inviteModeCard(ctx, s)
+}
+
+func (b *Bot) inviteModeCard(ctx context.Context, s *session) error {
+	l := s.lang
+	cat, err := b.ctrl.Catalog(ctx, s.Actor, "", nil)
+	if err != nil {
+		return b.replySessionControlError(ctx, s, err)
+	}
+	var rows [][]choice
+	var cur []choice
+	for _, qp := range cat.QuickPresets {
+		if len(qp.Items) == 0 {
+			continue
+		}
+		cur = append(cur, choice{quickPresetIcon(qp.ID) + " " + tr(l, qp.Name), "invite-mode", qp.ID})
+		if len(cur) == 2 {
+			rows = append(rows, cur)
+			cur = nil
+		}
+	}
+	if len(cur) > 0 {
+		rows = append(rows, cur)
+	}
+	rows = append(rows, []choice{{"🧪 自选检测项", "invite-mode", "custom"}})
+	rows = append(rows, []choice{{"🏠 主页", "home", ""}})
+	text := hb(tr(l, "🚀 快捷单次提交")) + "\n" + tr(l, "选择本次检测方案，随后发送订阅、节点链接或配置文件。")
+	return b.card(ctx, s, text, rows...)
+}
+
+func (b *Bot) startSelfInvitePreset(ctx context.Context, s *session, token string, rest ...string) error {
+	l := s.lang
+	cat, err := b.ctrl.Catalog(ctx, s.Actor, "", nil)
+	if err != nil {
+		return b.replySessionControlError(ctx, s, err)
+	}
+	backends := onlineBackendsFromCatalog(cat)
+	if len(backends) == 0 {
+		return b.reply(ctx, s.ChatID, tr(l, "⛔ 当前没有在线可执行后端，请先检查后端状态"))
+	}
+
+	ln := launch{ID: nonce(), Actor: s.Actor, TGID: s.TGID, Chat: s.ChatID}
+	filter, cliItems, err := b.inviteOptions(ctx, ln, l, rest)
+	if err != nil {
+		return b.reply(ctx, s.ChatID, esc(err.Error()))
+	}
+
+	lower := strings.ToLower(strings.TrimSpace(token))
+	presetKind, presetID, presetName := "", "", ""
+	var items []string
+	requireConfirm := false
+	slotPrefix := lower
+
+	switch lower {
+	case "custom":
+		presetKind, presetID, presetName = "custom", "custom", "自选检测项"
+		items = cliItems
+		requireConfirm = len(cliItems) == 0
+	case "ping":
+		presetKind, presetID, presetName = "custom", "ping", "延迟"
+		items = []string{engine.ItemTCPPing, engine.ItemPacketLoss}
+	case "down":
+		presetKind, presetID, presetName = "custom", "down", "下行"
+		items = []string{engine.ItemDownload}
+	case "up":
+		presetKind, presetID, presetName = "custom", "up", "上行"
+		items = []string{engine.ItemUpload}
+	case "udp":
+		presetKind, presetID, presetName = "custom", "udp", "UDP 类型"
+		items = []string{engine.ItemUDP}
+	case "check":
+		presetKind, presetID, presetName = "quick", "fast", "极速连通"
+	case "topo":
+		presetKind, presetID, presetName = "quick", "topology", "拓扑分析"
+	default:
+		resolved := resolvePresetToken(cat, token)
+		if !resolved.Found {
+			return b.reply(ctx, s.ChatID, trf(l, "❓ 未知邀请模式：%s · 发送 %s 选择模式", esc(token), hcode("/invite")))
+		}
+		if resolved.Kind == "quick" {
+			presetKind, presetID, presetName = "quick", resolved.Quick.ID, resolved.Quick.Name
+			slotPrefix = resolved.Quick.ID
+		} else {
+			presetKind, presetID, presetName = "rule", resolved.Rule.ID, resolved.Rule.Name
+			slotPrefix = "rule"
+			if rb := filterKnownBackends(resolved.Rule.Backends, cat.Backends); len(rb) > 0 {
+				backends = rb
+			}
+		}
+	}
+	if len(cliItems) > 0 {
+		items = cliItems
+		presetKind, presetID, presetName = "custom", "custom", "自定义检测项"
+		requireConfirm = false
+	}
+
+	if err := b.createFilteredInvite(ctx, ln, filter, items); err != nil {
+		return err
+	}
+	inv := inviteRecord{
+		ID:             ln.ID,
+		Recipient:      s.TGID,
+		Expires:        b.now().Add(inviteTTL).Unix(),
+		SponsorName:    strconv.FormatInt(s.TGID, 10),
+		RecipientName:  strconv.FormatInt(s.TGID, 10),
+		PresetKind:     presetKind,
+		PresetID:       presetID,
+		PresetName:     presetName,
+		Backends:       backends,
+		Items:          items,
+		RequireConfirm: requireConfirm,
+		State:          inviteStateOpen,
+	}
+	if err := b.insertInvite(ctx, inv); err != nil {
+		return err
+	}
+	return b.openInvite(ctx, s.Actor, s.TGID, slotPrefix+"_"+ln.ID, nil)
+}
+
+// --- Bot Private Chat Invitee Flow (R4) ---
+
+func (b *Bot) inviteGuidanceCard(ctx context.Context, actor string, tg int64, ln launch, inv inviteRecord, lg lang) (string, keyboard, error) {
+	cat, _ := b.ctrl.Catalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
+	remainMin := max(1, int(time.Until(time.Unix(inv.Expires, 0)).Minutes()+0.5))
+	if !b.now().IsZero() {
+		remainMin = max(1, int(time.Unix(inv.Expires, 0).Sub(b.now()).Minutes()+0.5))
+	}
+	deadline := time.Unix(inv.Expires, 0).Local().Format("15:04")
+	groupTitle := inv.GroupTitle
+	if groupTitle == "" {
+		groupTitle = ln.GroupID
+	}
+	lines := []string{
+		fact(lg, "来源群", esc(groupTitle)),
+		fact(lg, "发起人", esc(inv.SponsorName)),
+		fact(lg, "方案", esc(b.invitePresetDisplay(lg, inv))),
+		fact(lg, "后端", esc(backendNamesSummary(cat, inv.Backends))),
+		fact(lg, "模式", esc(b.inviteModeDisplay(lg, inv))),
+		fact(lg, "有效期", esc(trf(lg, "约 %d 分钟（截止 %s）", remainMin, deadline))),
+		fact(lg, "隐私", esc(tr(lg, "原始订阅仅用于本次解析，绝不发往群聊"))),
+	}
+	if sponsorSess, sErr := b.loadSession(ctx, ln.Actor, ln.TGID, ln.ID); sErr == nil && !sponsorSess.Filter.Empty() {
+		lines = append(lines, fact(lg, "预设筛选", filterSummary(lg, sponsorSess.Filter)))
+	}
+	text := hb(tr(lg, "📨 受邀提交节点")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>\n" +
+		tr(lg, "请直接发送订阅链接、分享链接或 Clash/Mihomo YAML 配置文件。")
+
+	var keys keyboard
+	if b.cfg.MiniAppName != "" {
+		if name, err := b.botName(ctx); err == nil {
+			keys = append(keys, []button{{Text: tr(lg, "🌐 浮层提交"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=invite_" + inv.ID, Style: "primary"}})
+		}
+	}
+	var actionRow []choice
+	if inv.AllowPick {
+		actionRow = append(actionRow, choice{"🎯 切换方案", "inv-dm-presets", inv.ID})
+	}
+	actionRow = append(actionRow, choice{"❌ 放弃邀请", "inv-dm-abandon", inv.ID})
+	dmSess := &session{Actor: actor, TGID: tg, ChatID: tg, Key: "invite_" + inv.ID, lang: lg}
+	btnKeys, err := b.keys(ctx, dmSess, [][]choice{actionRow})
+	if err != nil {
+		return "", nil, err
+	}
+	keys = append(keys, btnKeys...)
+	return text, keys, nil
+}
+
+func (b *Bot) invitePreviewConfirmCard(ctx context.Context, actor string, tg int64, ln launch, inv inviteRecord, p control.Preview, filter model.Filter, lg lang) (string, keyboard, error) {
+	cat, _ := b.ctrl.Catalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
+	nodeText := trf(lg, "%d 个有效节点", p.Filtered)
+	if p.Valid != p.Filtered {
+		nodeText = trf(lg, "共 %d 个，筛选后 %d 个", p.Valid, p.Filtered)
+	}
+	lines := []string{
+		fact(lg, "节点", esc(nodeText)),
+		fact(lg, "方案", esc(b.invitePresetDisplay(lg, inv))),
+		fact(lg, "后端", esc(backendNamesSummary(cat, inv.Backends))),
+		fact(lg, "模式", esc(b.inviteModeDisplay(lg, inv))),
+	}
+	if !filter.Empty() {
+		lines = append(lines, fact(lg, "筛选", filterSummary(lg, filter)))
+	}
+	if warnings := summarizeWarnings(lg, p.Warnings); len(warnings) > 0 {
+		lines = append(lines, fact(lg, "提示", esc(strings.Join(warnings, "；"))))
+	}
+	text := hb(tr(lg, "📋 受邀预览确认")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
+
+	cta := "✅ 确认开测"
+	if inv.RequireConfirm {
+		cta = "📤 提交给发起人确认"
+	}
+	rows := [][]choice{
+		{{cta, "inv-dm-confirm", inv.ID}},
+		{{"🔍 关键词筛选", "inv-dm-filter", inv.ID}, {"🔁 重新发送", "inv-dm-resend", inv.ID}},
+		{{"❌ 放弃邀请", "inv-dm-abandon", inv.ID}},
+	}
+	dmSess := &session{Actor: actor, TGID: tg, ChatID: tg, Key: "invite_" + inv.ID, lang: lg}
+	keys, err := b.keys(ctx, dmSess, rows)
+	return text, keys, err
+}
+
+func (b *Bot) openInvite(ctx context.Context, actor string, tg int64, payload string, from *User) error {
+	lg := b.langOf(ctx, tg)
+	id, legacyMode := invitePayloadParts(payload)
+	inv, ln, err := b.claimInvite(ctx, id, tg, displayUserName(from), true)
+	if err != nil {
+		var accErr *inviteAccessError
+		if errors.As(err, &accErr) {
+			return b.reply(ctx, tg, tr(lg, inviteErrorBanner(accErr.Code)))
+		}
+		return b.reply(ctx, tg, tr(lg, "⌛ 邀请已过期、已填写或不属于你"))
+	}
+
+	slot := "invite_" + inv.ID
+	if ln.Chat > 0 && legacyMode != "" {
+		slot = "invite_" + legacyMode + "_" + inv.ID
+	}
+	dmSess := &session{Key: slot, Actor: actor, TGID: tg, ChatID: tg, Launch: inv.ID, lang: lg}
+	if err = b.saveSession(ctx, dmSess, true); err != nil {
+		return err
+	}
+
+	// Group invitation: render rich structured R4 guidance card with action buttons.
+	if ln.Chat < 0 {
+		text, keys, err := b.inviteGuidanceCard(ctx, actor, tg, ln, inv, lg)
+		if err != nil {
+			return err
+		}
+		_, err = b.client.sendCard(ctx, tg, 0, text, keys)
+		return err
+	}
+
+	// Personal self-invite (DM /invite): concise prompt with filter hint and exit button.
+	hint := tr(lg, "可发送「订阅链接 香港 过期」，或在文件说明写 /filter 香港 过期。仅排除时用 * 占位。")
+	if sponsorSess, sErr := b.loadSession(ctx, ln.Actor, ln.TGID, ln.ID); sErr == nil && !sponsorSess.Filter.Empty() {
+		hint = tr(lg, "本次邀请的节点筛选") + "\n" + filterSummary(lg, sponsorSess.Filter)
+	}
+	label := localizedPresetLabel(lg, inv.PresetKind, inv.PresetID, inv.PresetName)
+	prompt := hb(trf(lg, "📨 快捷提交 · %s", label)) + "\n" + tr(lg, "请发送订阅链接、节点链接或配置文件。") + "\n" + hint
+	keys, err := b.keys(ctx, dmSess, [][]choice{{{"❌ 取消", "inv-dm-abandon", inv.ID}}})
+	if err != nil {
+		return err
+	}
+	_, err = b.client.sendCard(ctx, tg, 0, prompt, keys)
+	return err
+}
+
+func inviteErrorBanner(code string) string {
+	switch code {
+	case "canceled":
+		return "⏹ 此邀请已被发起人取消"
+	case "expired":
+		return "⌛ 此邀请已过期（超过 15 分钟有效期）"
+	case "used":
+		return "✅ 此邀请已填写完成"
+	case "wrong_recipient":
+		return "🚫 此邀请已定向发给其他群成员，不属于你"
+	case "claimed_by_other":
+		return "⏳ 此开放邀请正由其他群成员填写中，若对方放弃或 2 分钟内未提交将自动释放"
+	case "not_group_member":
+		return "🚫 仅当前群成员可参与此邀请"
+	case "group_disabled":
+		return "🚫 本群已停用或群权限已变更"
+	case "sponsor_changed":
+		return "🚫 发起人账号状态已变更，请重新发起"
+	default:
+		return "⌛ 邀请已过期、已填写或不属于你"
+	}
+}
+
+func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) error {
+	tg := m.From.ID
+	lg := b.langOf(ctx, tg)
+	actor, err := b.ctrl.ResolveTelegram(ctx, strconv.FormatInt(tg, 10))
+	if err != nil {
+		return err
+	}
+	id, _ := invitePayloadParts(payload)
+	inv, ln, err := b.claimInvite(ctx, id, tg, displayUserName(m.From), true)
+	if err != nil {
+		var accErr *inviteAccessError
+		if errors.As(err, &accErr) {
+			b.clearInviteActiveSlots(ctx, id)
+			return b.reply(ctx, tg, tr(lg, inviteErrorBanner(accErr.Code)))
+		}
+		return b.reply(ctx, tg, tr(lg, "⌛ 邀请已失效或已填写"))
+	}
+
+	slot := "invite_" + payload
+	dmSess, _ := b.loadSession(ctx, actor, tg, slot)
+	dmSess.Key = slot
+	dmSess.Launch = inv.ID
+	dmSess.lang = lg
+
+	// Handle keyword filter reply when invitee tapped "🔍 关键词筛选" on preview confirmation card.
+	if m.Document == nil && dmSess.Pending == "inv-filter" && dmSess.Input != nil {
+		raw := strings.TrimSpace(m.Text)
+		dmSess.Pending = ""
+		if strings.EqualFold(raw, "clear") || raw == "清除" || raw == "*" {
+			dmSess.Filter = model.Filter{}
+		} else {
+			tokens := splitArgs(raw)
+			if len(tokens) == 1 && !strings.ContainsAny(tokens[0], "|.*+?()[]") {
+				dmSess.Filter = model.Filter{Include: []string{tokens[0]}}
+			} else {
+				f, fErr := inviteFilter(lg, tokens)
+				if fErr != nil {
+					return b.reply(ctx, tg, esc(fErr.Error()))
+				}
+				dmSess.Filter = f
+			}
+		}
+		p, updatedInv, updatedLn, pErr := b.previewInviteInput(ctx, inv.ID, tg, displayUserName(m.From), *dmSess.Input, &dmSess.Filter, updatedPresetKind(dmSess), updatedPresetID(dmSess))
+		if pErr != nil || p.Filtered == 0 {
+			_ = b.saveSession(ctx, dmSess, true)
+			return b.reply(ctx, tg, formatInputFailure(lg, p, pErr))
+		}
+		dmSess.DraftID, dmSess.Revision = p.DraftID, p.Revision
+		_ = b.saveSession(ctx, dmSess, true)
+		text, keys, err := b.invitePreviewConfirmCard(ctx, actor, tg, updatedLn, updatedInv, p, dmSess.Filter, lg)
+		if err != nil {
+			return err
+		}
+		_, err = b.client.replyCard(ctx, tg, 0, text, keys, m.MessageID)
+		return err
+	}
+
+	// Parse input (text subscription/share links/YAML or uploaded document <= 16 MiB) + optional inline filter.
+	text := strings.TrimSpace(m.Text)
+	var filterArgs string
+	if m.Document == nil && !strings.ContainsAny(text, "\n\r") {
+		if i := strings.IndexAny(text, " \t"); i > 0 && isSubscriptionURL(text[:i]) {
+			text, filterArgs = text[:i], text[i:]
+		}
+	} else if cmd, args := splitCommand(strings.TrimSpace(m.Caption)); m.Document != nil && cmd == "filter" && strings.HasPrefix(strings.TrimSpace(m.Caption), "/") {
+		filterArgs = args
+	}
+
+	sponsorSess, err := b.loadSession(ctx, ln.Actor, ln.TGID, ln.ID)
+	if err != nil {
+		return err
+	}
+	var filterOverride *model.Filter
+	if filterArgs != "" {
+		if !sponsorSess.Filter.Empty() {
+			return b.reply(ctx, tg, tr(lg, "邀请已指定筛选，请直接发送订阅链接或文件。"))
+		}
+		f, fErr := inviteFilter(lg, splitArgs(filterArgs))
+		if fErr != nil {
+			return b.reply(ctx, tg, esc(fErr.Error()))
+		}
+		filterOverride = &f
+		dmSess.Filter = f
+	} else if !dmSess.Filter.Empty() {
+		f := dmSess.Filter
+		filterOverride = &f
+	}
+
+	input, ok := DetectInput(text)
+	if doc := m.Document; doc != nil {
+		if doc.FileSize > 16<<20 {
+			return b.reply(ctx, tg, tr(lg, "❌ 文件超过 16 MiB"))
+		}
+		file, err := b.client.GetFile(ctx, doc.FileID)
+		if err != nil {
+			return b.reply(ctx, tg, tr(lg, "❌ 无法读取文件，请重新发送"))
+		}
+		data, err := b.client.DownloadFile(ctx, file.FilePath)
+		if err != nil {
+			return b.reply(ctx, tg, tr(lg, "❌ 无法读取文件，请重新发送"))
+		}
+		input = control.InputRequest{Value: string(data), FileName: doc.FileName}
+		ok = true
+	}
+	if !ok {
+		return b.reply(ctx, tg, tr(lg, msgNoInput))
+	}
+
+	p, updatedInv, updatedLn, pErr := b.previewInviteInput(ctx, inv.ID, tg, displayUserName(m.From), input, filterOverride, updatedPresetKind(dmSess), updatedPresetID(dmSess))
+	if pErr != nil || p.Filtered == 0 {
+		return b.reply(ctx, tg, formatInputFailure(lg, p, pErr))
+	}
+
+	// Personal self-invite in direct mode submits straight into a single live progress card.
+	if updatedLn.Chat > 0 {
+		if updatedInv.RequireConfirm {
+			// Custom item picker for self-invite.
+			sponsorSess.Launch = updatedLn.ID
+			sponsorSess.restorePreview(p)
+			sponsorSess.Items = []string{}
+			sponsorSess.Input = &control.InputRequest{}
+			sponsorSess.Version = p.Revision
+			if err := b.saveSession(ctx, sponsorSess, true); err != nil {
+				return err
+			}
+			b.clearInviteActiveSlots(ctx, inv.ID)
+			return b.itemsCategoryOverviewCard(ctx, sponsorSess)
+		}
+		_, _, _, submitErr := b.commitInviteDraft(ctx, inv.ID, tg, displayUserName(m.From), p.DraftID, p.Revision)
+		if submitErr != nil {
+			return b.replyControlError(ctx, tg, submitErr)
 		}
 		return nil
 	}
-	sponsor.restorePreview(previous)
-	pickItems := mode.key == "custom" && !preselected
-	if pickItems {
-		sponsor.Items = []string{}
-	}
-	sponsor.Input = &control.InputRequest{}
-	sponsor.Version = previous.Revision
-	if err = b.saveSession(ctx, sponsor, l.TGID == tg); err != nil {
+
+	// Group invitation: always present the interactive R4 preview confirmation card.
+	dmSess.Input = &input
+	dmSess.DraftID = p.DraftID
+	dmSess.Revision = p.Revision
+	dmSess.Pending = ""
+	if err := b.saveSession(ctx, dmSess, true); err != nil {
 		return err
 	}
-	if _, err = b.db.ExecContext(ctx, "UPDATE tg_invites SET claimed=-1 WHERE id=?", id); err != nil {
-		return err
+	effFilter := sponsorSess.Filter
+	if effFilter.Empty() {
+		effFilter = dmSess.Filter
 	}
-	sl := sponsor.lang
-	prefix := trf(sl, "📨 邀请已提交 · %s", tr(sl, mode.label)) + "\n"
-	if l.GroupID != "" {
-		prefix = trf(sl, "📨 邀请已提交 · %s · 进度见原话题", tr(sl, mode.label)) + "\n"
-	}
-	if pickItems {
-		err = b.itemsCategoryOverviewCard(ctx, sponsor)
-	} else {
-		err = b.previewCard(ctx, sponsor, previous, prefix)
-	}
+	cardText, keys, err := b.invitePreviewConfirmCard(ctx, actor, tg, updatedLn, updatedInv, p, effFilter, lg)
 	if err != nil {
-		return b.reply(ctx, tg, "💾 草稿已保存，请发起人点「发起人查看草稿」")
+		return err
 	}
-	if tg != l.TGID {
-		_, err = b.db.ExecContext(ctx, "DELETE FROM tg_active WHERE tgid=? AND slot=?", tg, "invite_"+payload)
+	_, err = b.client.replyCard(ctx, tg, 0, cardText, keys, m.MessageID)
+	return err
+}
+
+func updatedPresetKind(s *session) string {
+	if s == nil || s.Role == "" {
+		return ""
+	}
+	kind, _, _ := strings.Cut(s.Role, "|")
+	return kind
+}
+
+func updatedPresetID(s *session) string {
+	if s == nil || s.Role == "" {
+		return ""
+	}
+	_, id, _ := strings.Cut(s.Role, "|")
+	return id
+}
+
+func groupMessageLink(chatID, msgID int64) string {
+	if target, ok := strings.CutPrefix(strconv.FormatInt(chatID, 10), "-100"); ok && msgID > 0 {
+		return fmt.Sprintf("https://t.me/c/%s/%d", target, msgID)
+	}
+	return ""
+}
+
+func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a actionRecord, actor string, lg lang) error {
+	toast := func(text string) error { return b.answer(ctx, q.ID, tr(lg, text)) }
+	tg := q.From.ID
+
+	// Invitee single-task pagination callbacks (for restricted/personal group invite reports).
+	if a.Command == "inv-page" || a.Command == "inv-pages-all" {
+		invID, pageStr, _ := strings.Cut(a.Value, "|")
+		inv, ln, _, authErr := b.authorizeInviteTask(ctx, invID, "", tg)
+		if authErr != nil {
+			return toast("🚫 群成员身份或群策略已变更，无法查看报告")
+		}
+		res, err := b.ctrl.Result(ctx, ln.Actor, inv.TaskID)
+		if err != nil {
+			return toast("❌ 暂时无法获取报告")
+		}
+		_ = b.answer(ctx, q.ID, "")
+		if a.Command == "inv-pages-all" {
+			return b.sendInviteeAllPages(ctx, ln.Actor, tg, q.Message.MessageID, res)
+		}
+		return b.sendInviteeSinglePage(ctx, ln.Actor, tg, q.Message.MessageID, res, atoi(pageStr))
+	}
+
+	invID, extra, _ := strings.Cut(a.Value, "|")
+
+	if a.Command == "inv-dm-abandon" {
+		_, _, _ = b.releaseInvite(ctx, invID, tg)
+		_ = b.answer(ctx, q.ID, tr(lg, "👋 已放弃本次邀请"))
+		return b.edit(ctx, tg, q.Message.MessageID, tr(lg, "👋 已退出本次邀请，未提交任何测试。"), nil)
+	}
+
+	inv, ln, err := b.claimInvite(ctx, invID, tg, displayUserName(q.From), true)
+	if err != nil {
+		var accErr *inviteAccessError
+		if errors.As(err, &accErr) {
+			b.clearInviteActiveSlots(ctx, invID)
+			return toast(inviteErrorBanner(accErr.Code))
+		}
+		return toast("⌛ 邀请已失效")
+	}
+
+	dmSess, _ := b.loadSession(ctx, actor, tg, "invite_"+inv.ID)
+	dmSess.Key = "invite_" + inv.ID
+	dmSess.Launch = inv.ID
+	dmSess.lang = lg
+
+	switch a.Command {
+	case "inv-dm-back":
+		_ = b.answer(ctx, q.ID, "")
+		text, keys, err := b.inviteGuidanceCard(ctx, actor, tg, ln, inv, lg)
 		if err != nil {
 			return err
 		}
-		text := tr(lg, "✅ 已提交 · 发起人确认后在其私聊出报告")
-		if l.GroupID != "" {
-			text = tr(lg, "✅ 已提交 · 发起人确认后在原话题看进度")
-			if target, ok := strings.CutPrefix(strconv.FormatInt(l.Chat, 10), "-100"); ok && l.Card > 0 {
-				_, err = b.client.replyCard(ctx, tg, 0, text, keyboard{{{Text: tr(lg, "返回原对话"), URL: fmt.Sprintf("https://t.me/c/%s/%d", target, l.Card)}}}, m.MessageID)
-				return err
+		return b.edit(ctx, tg, q.Message.MessageID, text, keys)
+
+	case "inv-dm-presets":
+		if !inv.AllowPick {
+			return toast("🔒 发起人已锁定本次测试方案")
+		}
+		cat, err := b.ctrl.Catalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
+		if err != nil {
+			return toast("❌ 暂时无法加载方案")
+		}
+		var rows [][]choice
+		var cur []choice
+		for _, qp := range cat.QuickPresets {
+			if len(qp.Items) == 0 {
+				continue
+			}
+			prefix := quickPresetIcon(qp.ID) + " "
+			if inv.PresetKind == "quick" && inv.PresetID == qp.ID {
+				prefix = "✓ "
+			}
+			cur = append(cur, choice{prefix + tr(lg, qp.Name), "inv-dm-set-preset", inv.ID + "|quick:" + qp.ID})
+			if len(cur) == 2 {
+				rows = append(rows, cur)
+				cur = nil
 			}
 		}
-		_, err = b.client.replyCard(ctx, tg, 0, text, nil, m.MessageID)
+		if len(cur) > 0 {
+			rows = append(rows, cur)
+		}
+		for _, r := range cat.Rules {
+			prefix := "📌 "
+			if inv.PresetKind == "rule" && inv.PresetID == r.ID {
+				prefix = "✓ 📌 "
+			}
+			rows = append(rows, []choice{{prefix + r.Name, "inv-dm-set-preset", inv.ID + "|rule:" + r.ID}})
+		}
+		rows = append(rows, []choice{{"↩️ 返回", "inv-dm-back", inv.ID}})
+		_ = b.answer(ctx, q.ID, "")
+		keys, err := b.keys(ctx, dmSess, rows)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, tg, q.Message.MessageID, hb(tr(lg, "🎯 选择本次测试方案"))+"\n"+tr(lg, "选择后请直接发送订阅链接或配置文件。"), keys)
+
+	case "inv-dm-set-preset":
+		if !inv.AllowPick {
+			return toast("🔒 发起人已锁定本次测试方案")
+		}
+		kind, pid, _ := strings.Cut(extra, ":")
+		cat, err := b.ctrl.Catalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
+		if err != nil {
+			return toast("❌ 暂时无法加载方案")
+		}
+		found := false
+		if kind == "quick" {
+			for _, qp := range cat.QuickPresets {
+				if qp.ID == pid && len(qp.Items) > 0 {
+					inv.PresetKind, inv.PresetID, inv.PresetName = "quick", qp.ID, qp.Name
+					found = true
+					break
+				}
+			}
+		} else if kind == "rule" {
+			for _, r := range cat.Rules {
+				if r.ID == pid {
+					inv.PresetKind, inv.PresetID, inv.PresetName = "rule", r.ID, r.Name
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			return toast("⛔ 所选方案当前不可用")
+		}
+		dmSess.Role = inv.PresetKind + "|" + inv.PresetID
+		_ = b.saveSession(ctx, dmSess, true)
+		_ = b.updateInviteConfig(ctx, inv)
+		_ = b.answer(ctx, q.ID, tr(lg, "✅ 已切换方案"))
+		text, keys, err := b.inviteGuidanceCard(ctx, actor, tg, ln, inv, lg)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, tg, q.Message.MessageID, text, keys)
+
+	case "inv-dm-filter":
+		if sponsorSess, sErr := b.loadSession(ctx, ln.Actor, ln.TGID, ln.ID); sErr == nil && !sponsorSess.Filter.Empty() {
+			return toast("🔒 发起人已预设节点筛选条件")
+		}
+		dmSess.Pending = "inv-filter"
+		_ = b.saveSession(ctx, dmSess, true)
+		_ = b.answer(ctx, q.ID, "")
+		return b.reply(ctx, tg, tr(lg, "🔍 请发送筛选关键词，格式：[包含] [排除]（仅排除时用 * 占位，发送「清除」可重置）。"))
+
+	case "inv-dm-resend":
+		dmSess.Pending = ""
+		dmSess.Input = nil
+		dmSess.DraftID = ""
+		dmSess.Revision = 0
+		_ = b.saveSession(ctx, dmSess, true)
+		_ = b.answer(ctx, q.ID, tr(lg, "🔁 请重新发送订阅或文件"))
+		text, keys, err := b.inviteGuidanceCard(ctx, actor, tg, ln, inv, lg)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, tg, q.Message.MessageID, text, keys)
+
+	case "inv-dm-confirm":
+		committedInv, committedLn, _, submitErr := b.commitInviteDraft(ctx, inv.ID, tg, displayUserName(q.From), inv.DraftID, inv.DraftRev)
+		if submitErr != nil {
+			var accErr *inviteAccessError
+			if errors.As(submitErr, &accErr) {
+				return toast(accErr.Message)
+			}
+			var reqErr *control.RequestError
+			if errors.As(submitErr, &reqErr) {
+				_ = b.answer(ctx, q.ID, "")
+				return b.replyControlError(ctx, tg, submitErr)
+			}
+			return toast("❌ 提交失败，请稍后重试")
+		}
+		_ = b.answer(ctx, q.ID, tr(lg, "✅ 已提交"))
+		var keys keyboard
+		if link := groupMessageLink(committedLn.Chat, committedLn.Card); link != "" {
+			keys = append(keys, []button{{Text: tr(lg, "↩️ 返回原群话题"), URL: link, Style: "primary"}})
+		}
+		if committedInv.State == inviteStatePendingConfirm {
+			text := hb(tr(lg, "📤 已提交给发起人确认")) + "\n" +
+				trf(lg, "已接收 %d 个节点，发起人确认后将在原群话题同步进度。", committedInv.DraftNodes)
+			return b.edit(ctx, tg, q.Message.MessageID, text, keys)
+		}
+		text := hb(tr(lg, "🚀 已开始测试")) + "\n" +
+			tr(lg, "进度已同步到原群话题，完成后可点击群卡片「私聊看原图」获取完整报告。")
+		return b.edit(ctx, tg, q.Message.MessageID, text, keys)
+	}
+	return toast("⌛ 未知操作")
+}
+
+// --- Invitee Single-Task Report Rendering Helpers ---
+
+func (b *Bot) sendInviteeSinglePage(ctx context.Context, sponsorActor string, inviteeChat, replyTo int64, res control.TaskResult, page int) error {
+	lg := b.langOf(ctx, inviteeChat)
+	opts, size, _, err := b.reportOptions(ctx, sponsorActor, res, lg)
+	if err != nil {
 		return err
 	}
+	selection := model.NewPage(page-1, size, len(res.NodeOrder))
+	if page < 1 || page > selection.TotalPages {
+		return b.reply(ctx, inviteeChat, trf(lg, "页码须在 1–%d 之间", selection.TotalPages))
+	}
+	p, err := report.RenderPage(res.ResultSet, selection, opts)
+	if err != nil {
+		return err
+	}
+	_, err = b.client.sendPage(ctx, inviteeChat, reportFilename(res, page, p.Total), p.PNG, reportCaption(lg, res, p), replyTo)
+	if err != nil {
+		return b.reply(ctx, inviteeChat, tr(lg, "❌ 报告未送达，可稍后再试"))
+	}
 	return nil
+}
+
+func (b *Bot) sendInviteeAllPages(ctx context.Context, sponsorActor string, inviteeChat, replyTo int64, res control.TaskResult) error {
+	lg := b.langOf(ctx, inviteeChat)
+	opts, size, total, err := b.reportOptions(ctx, sponsorActor, res, lg)
+	if err != nil {
+		return err
+	}
+	for i := 0; i < total; i++ {
+		p, err := report.RenderPage(res.ResultSet, model.NewPage(i, size, len(res.NodeOrder)), opts)
+		if err != nil {
+			return err
+		}
+		if _, err := b.client.sendPage(ctx, inviteeChat, reportFilename(res, p.Index+1, p.Total), p.PNG, reportCaption(lg, res, p), replyTo); err != nil {
+			return b.reply(ctx, inviteeChat, tr(lg, "❌ 报告未完全送达，可点选单页重新获取"))
+		}
+		replyTo = 0
+	}
+	return nil
+}
+
+func (b *Bot) sendInviteePagesCard(ctx context.Context, invID string, inviteeTG int64, total int, lg lang) error {
+	var rows [][]choice
+	var cur []choice
+	for i := 1; i <= total && i <= 12; i++ {
+		cur = append(cur, choice{trf(lg, "第 %d 页", i), "inv-page", fmt.Sprintf("%s|%d", invID, i)})
+		if len(cur) == 3 {
+			rows = append(rows, cur)
+			cur = nil
+		}
+	}
+	if len(cur) > 0 {
+		rows = append(rows, cur)
+	}
+	rows = append(rows, []choice{{"📥 一次获取全部页", "inv-pages-all", invID}})
+	actor, _ := b.ctrl.ResolveTelegram(ctx, strconv.FormatInt(inviteeTG, 10))
+	dmSess := &session{Actor: actor, TGID: inviteeTG, ChatID: inviteeTG, Key: "invite_report_" + invID, lang: lg}
+	keys, err := b.keys(ctx, dmSess, rows)
+	if err != nil {
+		return err
+	}
+	_, err = b.client.sendCard(ctx, inviteeTG, 0, hb(trf(lg, "📑 报告共 %d 页", total))+"\n"+tr(lg, "选择页码获取其余报告原图。"), keys)
+	return err
 }

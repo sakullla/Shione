@@ -92,6 +92,8 @@ type fakeTelegram struct {
 	authFail        bool
 	nextID          int64
 	nonMember       map[int64]bool
+	blockedDM       map[int64]bool
+	deleteError     int
 	failEdit        bool
 	pollFault       bool
 	photoFault      int
@@ -176,8 +178,15 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		f.mu.Lock()
-		f.deleted = append(f.deleted, [2]int64{req.Chat, req.Message})
+		delErr := f.deleteError
+		if delErr == 0 {
+			f.deleted = append(f.deleted, [2]int64{req.Chat, req.Message})
+		}
 		f.mu.Unlock()
+		if delErr != 0 {
+			writeAPIError(w, delErr, "Bad Request: message can't be deleted")
+			return
+		}
 		writeAPI(w, 200, true)
 	case "editMessageText":
 		var payload sentMessage
@@ -210,6 +219,11 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.mu.Lock()
+		if f.blockedDM[payload.ChatID] {
+			f.mu.Unlock()
+			writeAPIError(w, 403, "Forbidden: bot can't initiate conversation with a user")
+			return
+		}
 		f.nextID++
 		payload.ID = f.nextID
 		f.messages = append(f.messages, payload)

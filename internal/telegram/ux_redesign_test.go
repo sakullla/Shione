@@ -172,7 +172,7 @@ func TestRevokedUserCallbackShowsOnboardingInsteadOfIsolatedError(t *testing.T) 
 		t.Fatalf("pre-revoke /invite = %q", inviteCard.Text)
 	}
 	e.send(100, "/revoke 200")
-	e.click(t, 200, inviteCard, "🔵 连通性")
+	e.click(t, 200, inviteCard, "⚡ 极速连通")
 	afterInvite := e.api.cardAt(t, 200, 0)
 	if afterInvite.ID != inviteCard.ID || !strings.Contains(afterInvite.Text, "尚未开通个人测试") {
 		t.Fatalf("revoked invite-mode got %+v, want onboarding card", afterInvite)

@@ -1,0 +1,634 @@
+package telegram
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/control"
+	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/report"
+)
+
+type invitePresetOption struct {
+	Kind        string   `json:"kind"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	Items       []string `json:"items,omitempty"`
+	SortBy      string   `json:"sort_by,omitempty"`
+}
+
+type inviteBackendSummary struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	State string `json:"state"`
+}
+
+type inviteContextResponse struct {
+	ID                  string                 `json:"id"`
+	State               string                 `json:"state"`
+	Role                string                 `json:"role"`
+	CanSubmit           bool                   `json:"can_submit"`
+	GroupID             string                 `json:"group_id"`
+	GroupTitle          string                 `json:"group_title"`
+	SponsorName         string                 `json:"sponsor_name"`
+	RecipientID         int64                  `json:"recipient_id"`
+	RecipientName       string                 `json:"recipient_name,omitempty"`
+	QuotaScope          string                 `json:"quota_scope"`
+	QuotaLabel          string                 `json:"quota_label"`
+	PersonalGroupReport bool                   `json:"personal_group_report"`
+	RequireConfirm      bool                   `json:"require_confirm"`
+	AllowPick           bool                   `json:"allow_pick"`
+	Preset              invitePresetOption     `json:"preset"`
+	AvailablePresets    []invitePresetOption   `json:"available_presets,omitempty"`
+	Backends            []inviteBackendSummary `json:"backends"`
+	Items               []string               `json:"items,omitempty"`
+	Filter              model.Filter           `json:"filter"`
+	FilterLocked        bool                   `json:"filter_locked"`
+	ExpiresAt           time.Time              `json:"expires_at"`
+	ClaimExpiresAt      *time.Time             `json:"claim_expires_at,omitempty"`
+	ServerNow           time.Time              `json:"server_now"`
+	DraftID             string                 `json:"draft_id,omitempty"`
+	DraftRevision       int                    `json:"draft_revision,omitempty"`
+	DraftNodes          int                    `json:"draft_nodes,omitempty"`
+	TaskID              string                 `json:"task_id,omitempty"`
+}
+
+type invitePreviewRequest struct {
+	Input      control.InputRequest `json:"input"`
+	Filter     *model.Filter        `json:"filter,omitempty"`
+	PresetKind string               `json:"preset_kind,omitempty"`
+	PresetID   string               `json:"preset_id,omitempty"`
+}
+
+type invitePreviewResponse struct {
+	control.Preview
+	Preset         invitePresetOption `json:"preset"`
+	ClaimExpiresAt *time.Time         `json:"claim_expires_at,omitempty"`
+}
+
+type inviteSubmitRequest struct {
+	DraftID  string `json:"draft_id"`
+	Revision int    `json:"revision"`
+}
+
+type inviteSubmitResponse struct {
+	ID         string            `json:"id"`
+	State      string            `json:"state"`
+	TaskID     string            `json:"task_id,omitempty"`
+	DraftID    string            `json:"draft_id,omitempty"`
+	DraftNodes int               `json:"draft_nodes,omitempty"`
+	Status     *model.TaskStatus `json:"status,omitempty"`
+}
+
+func writeInviteJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeInviteError(w http.ResponseWriter, status int, code, msg string, extra ...func(map[string]any)) {
+	payload := map[string]any{
+		"code":  code,
+		"error": msg,
+	}
+	for _, fn := range extra {
+		fn(payload)
+	}
+	writeInviteJSON(w, status, payload)
+}
+
+func writeInviteAccessErr(w http.ResponseWriter, err error) {
+	var accErr *inviteAccessError
+	if errors.As(err, &accErr) {
+		status := http.StatusForbidden
+		switch accErr.Code {
+		case "not_found":
+			status = http.StatusNotFound
+		case "expired", "canceled":
+			status = http.StatusGone
+		case "used", "claimed_by_other", "conflict":
+			status = http.StatusConflict
+		case "invalid_request":
+			status = http.StatusBadRequest
+		}
+		var extras []func(map[string]any)
+		if accErr.ClaimExpiresAt != nil {
+			exp := *accErr.ClaimExpiresAt
+			extras = append(extras, func(m map[string]any) { m["claim_expires_at"] = exp })
+		}
+		writeInviteError(w, status, accErr.Code, accErr.Message, extras...)
+		return
+	}
+	var reqErr *control.RequestError
+	if errors.As(err, &reqErr) {
+		status := http.StatusBadRequest
+		switch reqErr.Code {
+		case control.CodeUnauthorized:
+			status = http.StatusUnauthorized
+		case control.CodeForbidden:
+			status = http.StatusForbidden
+		case control.CodeNotFound:
+			status = http.StatusNotFound
+		case control.CodeConflict:
+			status = http.StatusConflict
+		case control.CodeRateLimited:
+			status = http.StatusTooManyRequests
+		}
+		payload := map[string]any{
+			"code":  string(reqErr.Code),
+			"error": reqErr.Error(),
+		}
+		if reqErr.Details != nil {
+			payload["details"] = reqErr.Details
+		}
+		writeInviteJSON(w, status, payload)
+		return
+	}
+	writeInviteError(w, http.StatusInternalServerError, "internal_error", "服务器内部错误，请稍后重试")
+}
+
+func (b *Bot) authenticateInviteCaller(r *http.Request, auth func(*http.Request) (string, bool)) (actor string, tgID int64, displayName string, status int, code, msg string) {
+	actor, ok := auth(r)
+	if !ok || strings.TrimSpace(actor) == "" {
+		return "", 0, "", http.StatusUnauthorized, "unauthorized", "请先通过 Telegram 打开此邀请，或登录已绑定 Telegram 的账号"
+	}
+	tgStr, err := b.ctrl.TelegramIDForActor(r.Context(), actor)
+	if err != nil {
+		return actor, 0, "", http.StatusForbidden, "telegram_unlinked", "当前网页账号尚未绑定 Telegram，请先绑定或在 Telegram 内打开"
+	}
+	tgID, err = strconv.ParseInt(tgStr, 10, 64)
+	if err != nil || tgID <= 0 {
+		return actor, 0, "", http.StatusForbidden, "telegram_unlinked", "无法识别有效的 Telegram 身份"
+	}
+	displayName = tgStr
+	if acc, err := b.ctrl.Account(r.Context(), actor); err == nil {
+		if strings.TrimSpace(acc.Name) != "" && acc.Name != tgStr {
+			displayName = acc.Name
+		} else if strings.TrimSpace(acc.Username) != "" {
+			displayName = acc.Username
+		}
+	}
+	return actor, tgID, displayName, 0, "", ""
+}
+
+func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord, role string, canSubmit bool) inviteContextResponse {
+	cat, _ := b.ctrl.Catalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
+	backends := make([]inviteBackendSummary, 0, len(inv.Backends))
+	byID := make(map[string]control.BackendView, len(cat.Backends))
+	for _, bk := range cat.Backends {
+		byID[bk.ID] = bk
+	}
+	targetIDs := inv.Backends
+	if len(targetIDs) == 0 {
+		targetIDs = onlineBackendsFromCatalog(cat)
+	}
+	for _, id := range targetIDs {
+		if bk, ok := byID[id]; ok {
+			name := bk.Name
+			if name == "" {
+				name = bk.ID
+			}
+			backends = append(backends, inviteBackendSummary{ID: bk.ID, Name: name, State: string(bk.State)})
+		} else {
+			backends = append(backends, inviteBackendSummary{ID: id, Name: id, State: string(model.BackendOnline)})
+		}
+	}
+
+	presetOpt := invitePresetOption{
+		Kind:  inv.PresetKind,
+		ID:    inv.PresetID,
+		Name:  inv.PresetName,
+		Items: slices.Clone(inv.Items),
+	}
+	for _, qp := range cat.QuickPresets {
+		if inv.PresetKind == "quick" && qp.ID == inv.PresetID {
+			presetOpt.Name = qp.Name
+			presetOpt.Description = qp.Description
+			presetOpt.Items = slices.Clone(qp.Items)
+			presetOpt.SortBy = qp.SortBy
+			break
+		}
+	}
+	for _, r := range cat.Rules {
+		if inv.PresetKind == "rule" && r.ID == inv.PresetID {
+			presetOpt.Name = r.Name
+			presetOpt.Items = slices.Clone(r.Items)
+			presetOpt.SortBy = r.Params.SortBy
+			break
+		}
+	}
+
+	var available []invitePresetOption
+	if inv.AllowPick {
+		for _, qp := range cat.QuickPresets {
+			if len(qp.Items) == 0 {
+				continue
+			}
+			available = append(available, invitePresetOption{
+				Kind:        "quick",
+				ID:          qp.ID,
+				Name:        qp.Name,
+				Description: qp.Description,
+				Items:       slices.Clone(qp.Items),
+				SortBy:      qp.SortBy,
+			})
+		}
+		for _, r := range cat.Rules {
+			available = append(available, invitePresetOption{
+				Kind:   "rule",
+				ID:     r.ID,
+				Name:   r.Name,
+				Items:  slices.Clone(r.Items),
+				SortBy: r.Params.SortBy,
+			})
+		}
+	}
+
+	var filter model.Filter
+	filterLocked := false
+	if sponsorSess, err := b.loadSession(ctx, ln.Actor, ln.TGID, ln.ID); err == nil && !sponsorSess.Filter.Empty() {
+		filter = sponsorSess.Filter
+		filterLocked = true
+	}
+
+	quotaScope := "group"
+	quotaLbl := "本群额度"
+	if ln.GroupID == "" {
+		quotaScope = "personal"
+		quotaLbl = "个人额度"
+	}
+
+	resp := inviteContextResponse{
+		ID:                  inv.ID,
+		State:               inv.State,
+		Role:                role,
+		CanSubmit:           canSubmit,
+		GroupID:             strconv.FormatInt(ln.Chat, 10),
+		GroupTitle:          inv.GroupTitle,
+		SponsorName:         inv.SponsorName,
+		RecipientID:         inv.Recipient,
+		RecipientName:       inv.RecipientName,
+		QuotaScope:          quotaScope,
+		QuotaLabel:          quotaLbl,
+		PersonalGroupReport: inv.PersonalGroupReport,
+		RequireConfirm:      inv.RequireConfirm,
+		AllowPick:           inv.AllowPick,
+		Preset:              presetOpt,
+		AvailablePresets:    available,
+		Backends:            backends,
+		Items:               slices.Clone(inv.Items),
+		Filter:              filter,
+		FilterLocked:        filterLocked,
+		ExpiresAt:           time.Unix(inv.Expires, 0),
+		ServerNow:           b.now(),
+		DraftID:             inv.DraftID,
+		DraftRevision:       inv.DraftRev,
+		DraftNodes:          inv.DraftNodes,
+		TaskID:              inv.TaskID,
+	}
+	if inv.ClaimExpires > 0 && inv.State == inviteStateClaimed {
+		t := time.Unix(inv.ClaimExpires, 0)
+		resp.ClaimExpiresAt = &t
+	}
+	return resp
+}
+
+// InviteHandler serves the isolated guest invitation HTTP API under
+// /v1/telegram/invites/*. It verifies Telegram identity, live group membership,
+// and single-invite ownership on every request without granting personal access.
+func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /v1/telegram/invites/{id}", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		_, tgID, displayName, st, code, msg := b.authenticateInviteCaller(r, auth)
+		if st != 0 {
+			writeInviteError(w, st, code, msg)
+			return
+		}
+		id := r.PathValue("id")
+		inv, ln, err := b.readInvite(ctx, id)
+		if err != nil {
+			writeInviteError(w, http.StatusNotFound, "not_found", "邀请不存在或已失效")
+			return
+		}
+		isSponsor := tgID == ln.TGID
+		role := "invitee"
+		if isSponsor {
+			role = "sponsor"
+		}
+
+		// Submitted or pending_confirm invites are readable strictly by the sponsor
+		// and the verified invitee of this single invitation.
+		if inv.State == inviteStateSubmitted || inv.State == inviteStatePendingConfirm {
+			if !isSponsor && tgID != inv.ClaimedBy {
+				writeInviteError(w, http.StatusConflict, "used", "此邀请已被其他成员使用")
+				return
+			}
+			if inv.State == inviteStateSubmitted {
+				if _, _, _, authErr := b.authorizeInviteTask(ctx, inv.ID, inv.TaskID, tgID); authErr != nil {
+					writeInviteAccessErr(w, authErr)
+					return
+				}
+			} else {
+				if vErr := b.verifyInviteActors(ctx, ln, tgID, true); vErr != nil {
+					writeInviteAccessErr(w, vErr)
+					return
+				}
+			}
+			writeInviteJSON(w, http.StatusOK, buildInviteContext(ctx, b, ln, inv, role, false))
+			return
+		}
+
+		// If sponsor opens an open invite currently claimed by another member,
+		// show read-only status without evicting the active invitee's lease.
+		if isSponsor && inv.Recipient == 0 && inv.State == inviteStateClaimed && inv.ClaimedBy != tgID && inv.ClaimExpires > b.now().Unix() && inv.Expires > b.now().Unix() {
+			if vErr := b.verifyInviteActors(ctx, ln, tgID, true); vErr != nil {
+				writeInviteAccessErr(w, vErr)
+				return
+			}
+			writeInviteJSON(w, http.StatusOK, buildInviteContext(ctx, b, ln, inv, "sponsor", false))
+			return
+		}
+
+		// Open/claimed/expired/canceled: validate & atomically claim lease if eligible.
+		claimedInv, claimedLn, claimErr := b.claimInvite(ctx, id, tgID, displayName, true)
+		if claimErr != nil {
+			writeInviteAccessErr(w, claimErr)
+			return
+		}
+		writeInviteJSON(w, http.StatusOK, buildInviteContext(ctx, b, claimedLn, claimedInv, role, true))
+	})
+
+	mux.HandleFunc("POST /v1/telegram/invites/{id}/preview", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		_, tgID, displayName, st, code, msg := b.authenticateInviteCaller(r, auth)
+		if st != 0 {
+			writeInviteError(w, st, code, msg)
+			return
+		}
+		var req invitePreviewRequest
+		body := http.MaxBytesReader(w, r.Body, 17<<20)
+		if err := json.NewDecoder(body).Decode(&req); err != nil {
+			writeInviteError(w, http.StatusBadRequest, "invalid_request", "请求内容无效或超过大小限制")
+			return
+		}
+		if strings.TrimSpace(req.Input.Value) == "" {
+			writeInviteError(w, http.StatusBadRequest, "invalid_request", "请提供订阅链接、分享链接或节点配置")
+			return
+		}
+		if len(req.Input.Value) > 16<<20 {
+			writeInviteError(w, http.StatusBadRequest, "invalid_request", "节点配置超过 16 MiB 上限")
+			return
+		}
+		id := r.PathValue("id")
+		p, inv, _, err := b.previewInviteInput(ctx, id, tgID, displayName, req.Input, req.Filter, req.PresetKind, req.PresetID)
+		if err != nil {
+			writeInviteAccessErr(w, err)
+			return
+		}
+		resp := invitePreviewResponse{
+			Preview: p,
+			Preset: invitePresetOption{
+				Kind:  inv.PresetKind,
+				ID:    inv.PresetID,
+				Name:  inv.PresetName,
+				Items: slices.Clone(p.Selection.Selected),
+			},
+		}
+		if inv.ClaimExpires > 0 && inv.State == inviteStateClaimed {
+			t := time.Unix(inv.ClaimExpires, 0)
+			resp.ClaimExpiresAt = &t
+		}
+		writeInviteJSON(w, http.StatusOK, resp)
+	})
+
+	mux.HandleFunc("POST /v1/telegram/invites/{id}/submit", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		_, tgID, displayName, st, code, msg := b.authenticateInviteCaller(r, auth)
+		if st != 0 {
+			writeInviteError(w, st, code, msg)
+			return
+		}
+		var req inviteSubmitRequest
+		if r.Body != nil {
+			if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+				writeInviteError(w, http.StatusBadRequest, "invalid_request", "无效的提交参数")
+				return
+			}
+		}
+		id := r.PathValue("id")
+		inv, _, status, err := b.commitInviteDraft(ctx, id, tgID, displayName, req.DraftID, req.Revision)
+		if err != nil {
+			writeInviteAccessErr(w, err)
+			return
+		}
+		resp := inviteSubmitResponse{
+			ID:         inv.ID,
+			State:      inv.State,
+			TaskID:     inv.TaskID,
+			DraftID:    inv.DraftID,
+			DraftNodes: inv.DraftNodes,
+		}
+		if status.TaskID != "" {
+			resp.Status = &status
+		}
+		writeInviteJSON(w, http.StatusOK, resp)
+	})
+
+	mux.HandleFunc("POST /v1/telegram/invites/{id}/release", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		_, tgID, _, st, code, msg := b.authenticateInviteCaller(r, auth)
+		if st != 0 {
+			writeInviteError(w, st, code, msg)
+			return
+		}
+		id := r.PathValue("id")
+		inv, ln, err := b.readInvite(ctx, id)
+		if err != nil {
+			writeInviteError(w, http.StatusNotFound, "not_found", "邀请不存在或已失效")
+			return
+		}
+		if vErr := b.verifyInviteActors(ctx, ln, tgID, true); vErr != nil {
+			writeInviteAccessErr(w, vErr)
+			return
+		}
+		if inv.Recipient > 0 && inv.Recipient != tgID && tgID != ln.TGID {
+			writeInviteError(w, http.StatusForbidden, "wrong_recipient", "此邀请不属于你")
+			return
+		}
+		updated, _, err := b.releaseInvite(ctx, id, tgID)
+		if err != nil {
+			writeInviteAccessErr(w, err)
+			return
+		}
+		writeInviteJSON(w, http.StatusOK, map[string]any{"released": true, "state": updated.State})
+	})
+
+	mux.HandleFunc("GET /v1/telegram/invites/{id}/task", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		_, tgID, _, st, code, msg := b.authenticateInviteCaller(r, auth)
+		if st != 0 {
+			writeInviteError(w, st, code, msg)
+			return
+		}
+		inv, ln, _, err := b.authorizeInviteTask(ctx, r.PathValue("id"), "", tgID)
+		if err != nil {
+			writeInviteAccessErr(w, err)
+			return
+		}
+		sv, err := b.ctrl.StatusView(ctx, ln.Actor, inv.TaskID)
+		if err != nil {
+			writeInviteAccessErr(w, err)
+			return
+		}
+		writeInviteJSON(w, http.StatusOK, sv)
+	})
+
+	mux.HandleFunc("GET /v1/telegram/invites/{id}/result", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		_, tgID, _, st, code, msg := b.authenticateInviteCaller(r, auth)
+		if st != 0 {
+			writeInviteError(w, st, code, msg)
+			return
+		}
+		inv, ln, _, err := b.authorizeInviteTask(ctx, r.PathValue("id"), "", tgID)
+		if err != nil {
+			writeInviteAccessErr(w, err)
+			return
+		}
+		res, err := b.ctrl.Result(ctx, ln.Actor, inv.TaskID)
+		if err != nil {
+			writeInviteAccessErr(w, err)
+			return
+		}
+		writeInviteJSON(w, http.StatusOK, res)
+	})
+
+	mux.HandleFunc("GET /v1/telegram/invites/{id}/report.png", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		_, tgID, _, st, code, msg := b.authenticateInviteCaller(r, auth)
+		if st != 0 {
+			writeInviteError(w, st, code, msg)
+			return
+		}
+		inv, ln, _, err := b.authorizeInviteTask(ctx, r.PathValue("id"), "", tgID)
+		if err != nil {
+			writeInviteAccessErr(w, err)
+			return
+		}
+		res, err := b.ctrl.Result(ctx, ln.Actor, inv.TaskID)
+		if err != nil {
+			writeInviteAccessErr(w, err)
+			return
+		}
+		queryPrefs, err := parseInviteReportQueryPrefs(r)
+		if err != nil {
+			writeInviteError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			return
+		}
+		opts, err := b.ctrl.ResolveTaskReportOptions(ctx, ln.Actor, res.SortBy, queryPrefs)
+		if err != nil {
+			writeInviteAccessErr(w, err)
+			return
+		}
+		if rawLang := strings.TrimSpace(r.URL.Query().Get("lang")); rawLang != "" {
+			opts.Lang = model.NormalizeReportLang(rawLang)
+		} else {
+			opts.Lang = model.NormalizeReportLang(string(b.langOf(ctx, tgID)))
+		}
+		if opts.Now.IsZero() {
+			opts.Now = b.now()
+		}
+		pageIndex := 1
+		if raw := strings.TrimSpace(r.URL.Query().Get("page")); raw != "" {
+			if parsed, parseErr := strconv.Atoi(raw); parseErr == nil && parsed > 0 {
+				pageIndex = parsed
+			}
+		}
+		size := report.EffectivePageSize(opts.PageSize, len(res.NodeOrder))
+		selected := model.NewPage(pageIndex-1, size, len(res.NodeOrder))
+		if pageIndex > selected.TotalPages {
+			writeInviteError(w, http.StatusBadRequest, "invalid_request", "页码超出范围")
+			return
+		}
+		page, err := report.RenderPage(res.ResultSet, selected, opts)
+		if err != nil {
+			writeInviteAccessErr(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(page.PNG)
+	})
+
+	return mux
+}
+
+func parseInviteReportQueryPrefs(r *http.Request) (model.ReportPreferences, error) {
+	q := r.URL.Query()
+	var prefs model.ReportPreferences
+	if raw := strings.TrimSpace(q.Get("scale")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || (v != 1 && v != 2) {
+			return model.ReportPreferences{}, errors.New("scale must be 1 or 2")
+		}
+		prefs.Scale = v
+	}
+	if raw := strings.TrimSpace(q.Get("theme")); raw != "" {
+		prefs.Theme = raw
+	}
+	if raw := strings.TrimSpace(q.Get("title")); raw != "" {
+		prefs.Title = raw
+	}
+	if raw := strings.TrimSpace(q.Get("brand")); raw != "" {
+		prefs.Brand = raw
+	}
+	if raw := strings.TrimSpace(q.Get("footer")); raw != "" {
+		prefs.Footer = raw
+	}
+	if raw := strings.TrimSpace(q.Get("sort_by")); raw != "" {
+		prefs.SortBy = raw
+	}
+	if q.Has("hide_columns") {
+		cols := []string{}
+		for _, entry := range q["hide_columns"] {
+			for _, part := range strings.Split(entry, ",") {
+				col := strings.TrimSpace(part)
+				if col == "" || strings.EqualFold(col, "none") {
+					continue
+				}
+				cols = append(cols, col)
+			}
+		}
+		prefs.HideColumns = cols
+	}
+	if raw := strings.TrimSpace(q.Get("mask_ip")); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			return model.ReportPreferences{}, errors.New("mask_ip must be a boolean")
+		}
+		prefs.MaskIP = &v
+	}
+	if raw := strings.TrimSpace(q.Get("page_size")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 || v > 500 {
+			return model.ReportPreferences{}, errors.New("page_size must be between 0 and 500")
+		}
+		prefs.PageSize = v
+	}
+	if err := prefs.Validate(); err != nil {
+		return model.ReportPreferences{}, err
+	}
+	return prefs.Normalized(), nil
+}

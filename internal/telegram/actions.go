@@ -24,6 +24,25 @@ var commonFilterProtocols = []string{
 	"anytls", "socks5", "http",
 }
 
+func isSponsorInviteCommand(cmd string) bool {
+	switch cmd {
+	case "inv-cfg", "inv-back", "inv-cancel", "inv-reissue", "inv-presets", "inv-set-quick", "inv-set-rule",
+		"inv-backends", "inv-toggle-backend", "inv-toggle-target", "inv-toggle-quota", "inv-toggle-pick",
+		"inv-toggle-confirm", "inv-toggle-group-report":
+		return true
+	}
+	return false
+}
+
+func isInviteeDMCommand(cmd string) bool {
+	switch cmd {
+	case "inv-dm-presets", "inv-dm-set-preset", "inv-dm-confirm", "inv-dm-filter", "inv-dm-resend",
+		"inv-dm-abandon", "inv-dm-back", "inv-page", "inv-pages-all":
+		return true
+	}
+	return false
+}
+
 func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	if q.From == nil || q.From.IsBot || q.Message == nil {
 		return nil
@@ -33,12 +52,36 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	var a actionRecord
 	err := b.db.QueryRowContext(ctx, `SELECT actor,tgid,chat,thread,slot,version,command,value FROM tg_actions WHERE id=? AND expires>?`, q.Data, b.now().Unix()).Scan(&a.Actor, &a.TGID, &a.Chat, &a.Thread, &a.Key, &a.Version, &a.Command, &a.Value)
 	actor, resolveErr := b.ctrl.ResolveTelegram(ctx, strconv.FormatInt(q.From.ID, 10))
-	allowActorRefresh := a.Chat > 0 && (a.Command == "home" || a.Command == "help")
-	if err != nil || resolveErr != nil || (!allowActorRefresh && a.Actor != actor) || q.From.ID != a.TGID || q.Message.Chat.ID != a.Chat || q.Message.ThreadID != a.Thread {
+	if err != nil || resolveErr != nil || q.Message.Chat.ID != a.Chat || q.Message.ThreadID != a.Thread {
 		return toast("⌛ 按钮已失效或不属于你")
 	}
 	if a.Chat < 0 {
+		if isSponsorInviteCommand(a.Command) {
+			if q.From.ID != a.TGID || a.Actor != actor {
+				return toast("🚫 仅发起人可调整或取消此邀请")
+			}
+			return b.handleSponsorInviteAction(ctx, q, a, actor, l)
+		}
+		if a.Command == "group-report" || a.Command == "group-refresh" {
+			if q.From.ID == a.TGID && a.Actor == actor {
+				return b.groupAction(ctx, q, a, actor, l)
+			}
+			return b.inviteeGroupTaskAction(ctx, q, a, l)
+		}
+		if q.From.ID != a.TGID || a.Actor != actor {
+			return toast("⌛ 按钮已失效或不属于你")
+		}
 		return b.groupAction(ctx, q, a, actor, l)
+	}
+	if isInviteeDMCommand(a.Command) {
+		if q.From.ID != a.TGID {
+			return toast("⌛ 按钮已失效或不属于你")
+		}
+		return b.handleInviteeDMAction(ctx, q, a, actor, l)
+	}
+	allowActorRefresh := a.Chat > 0 && (a.Command == "home" || a.Command == "help")
+	if (!allowActorRefresh && a.Actor != actor) || q.From.ID != a.TGID {
+		return toast("⌛ 按钮已失效或不属于你")
 	}
 	s, err := b.loadSession(ctx, actor, a.TGID, a.Key)
 	if err != nil {
@@ -393,7 +436,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 			err = b.styleCard(ctx, s)
 		}
 	case "invite-mode":
-		if err = b.startSelfInviteMode(ctx, s, a.Value); err != nil {
+		if err = b.startSelfInvitePreset(ctx, s, a.Value); err != nil {
 			var re *control.RequestError
 			if errors.As(err, &re) {
 				return b.replyControlError(ctx, a.Chat, err)
@@ -649,6 +692,66 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	return errors.Join(err, b.saveSession(ctx, s, true))
 }
 
+// inviteeGroupTaskAction handles group-report and group-refresh clicks from
+// the verified invitee of an invitation-originated task without granting any
+// personal testing quota or access to other tasks.
+func (b *Bot) inviteeGroupTaskAction(ctx context.Context, q *CallbackQuery, a actionRecord, l lang) error {
+	toast := func(text string) error { return b.answer(ctx, q.ID, tr(l, text)) }
+	inv, ln, isSponsor, authErr := b.authorizeInviteTask(ctx, "", a.Value, q.From.ID)
+	if authErr != nil || isSponsor || ln.Chat != a.Chat {
+		if inv.TaskID != "" && q.From.ID == inv.ClaimedBy {
+			return toast("🚫 群成员身份或群策略已变更，无法查看报告")
+		}
+		return toast("⌛ 按钮已失效或不属于你")
+	}
+	if a.Command == "group-refresh" {
+		summary, sumErr := b.ctrl.Summary(ctx, ln.Actor, inv.TaskID)
+		if sumErr != nil {
+			return toast("❌ 暂时无法刷新")
+		}
+		kind := "group"
+		if ln.GroupID == "" {
+			kind = "group_personal"
+		}
+		d := delivery{Task: inv.TaskID, Actor: ln.Actor, TG: ln.TGID, Chat: a.Chat, Thread: a.Thread, Card: q.Message.MessageID, Kind: kind}
+		sl := b.langOf(ctx, ln.TGID)
+		body := b.withCardNotes(ctx, d, groupSummary(sl, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now()))
+		keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
+		if keyErr == nil {
+			b.deliveryMu.Lock()
+			if b.edit(ctx, a.Chat, q.Message.MessageID, body, keys) == nil {
+				_, _ = b.db.ExecContext(ctx, `UPDATE tg_delivery SET card=?,last_text=? WHERE task=? AND chat=? AND thread=? AND kind=? AND state='pending'`,
+					q.Message.MessageID, body, d.Task, d.Chat, d.Thread, d.Kind)
+			}
+			b.deliveryMu.Unlock()
+		}
+		return toast("🔄 已刷新")
+	}
+	// group-report: deliver this single invite task's report to the invitee's DM.
+	res, resErr := b.ctrl.Result(ctx, ln.Actor, inv.TaskID)
+	if resErr != nil {
+		return toast("❌ 暂时无法获取报告")
+	}
+	_, _, total, optErr := b.reportOptions(ctx, ln.Actor, res, b.langOf(ctx, q.From.ID))
+	if optErr != nil {
+		total = 1
+	}
+	toastText := tr(l, "📬 已发送到你的私聊")
+	if total > 1 {
+		toastText = trf(l, "📬 已发送第 1/%d 页到私聊，可在私聊获取其余页", total)
+	}
+	if err := b.answer(ctx, q.ID, toastText); err != nil {
+		return err
+	}
+	if err := b.sendInviteeSinglePage(ctx, ln.Actor, q.From.ID, 0, res, 1); err != nil {
+		return err
+	}
+	if total > 1 {
+		return b.sendInviteePagesCard(ctx, inv.ID, q.From.ID, total, l)
+	}
+	return nil
+}
+
 // groupAction handles buttons on group cards: scope choice, the next-test
 // shortcut and the live task buttons.
 func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord, actor string, l lang) error {
@@ -671,7 +774,10 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 		return b.edit(ctx, a.Chat, q.Message.MessageID, tr(l, "⏹ 已取消测试"), nil)
 	case "group-report", "group-stop", "group-refresh", "group-retest":
 		status, e := b.ctrl.Status(ctx, actor, a.Value)
-		if e != nil || status.GroupID != strconv.FormatInt(a.Chat, 10) {
+		chatID := strconv.FormatInt(a.Chat, 10)
+		_, invLaunch, hasInv := b.inviteByTask(ctx, a.Value)
+		isPersonalGroupInvite := hasInv && invLaunch.Chat == a.Chat && status.GroupID == ""
+		if e != nil || (status.GroupID != chatID && !isPersonalGroupInvite) {
 			return toast("🚫 群权限已变更")
 		}
 		if a.Command == "group-stop" {
@@ -685,7 +791,11 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 			if sumErr != nil {
 				return toast("❌ 暂时无法刷新")
 			}
-			d := delivery{Task: a.Value, Actor: actor, TG: a.TGID, Chat: a.Chat, Thread: a.Thread, Card: q.Message.MessageID, Kind: "group"}
+			kind := "group"
+			if isPersonalGroupInvite {
+				kind = "group_personal"
+			}
+			d := delivery{Task: a.Value, Actor: actor, TG: a.TGID, Chat: a.Chat, Thread: a.Thread, Card: q.Message.MessageID, Kind: kind}
 			body := b.withCardNotes(ctx, d, groupSummary(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now()))
 			keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
 			if keyErr == nil {

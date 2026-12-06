@@ -178,6 +178,7 @@ func (a *App) startControl(ctx context.Context, registerLocal bool) error {
 	}
 	api := http.NewServeMux()
 	api.Handle("/v1/telegram/launch/", a.launchHandler(ctrl.HTTPAuthenticator(a.authenticate)))
+	api.Handle("/v1/telegram/invites/", a.inviteHandler(ctrl.HTTPAuthenticator(a.authenticate)))
 	api.Handle("/", NewControlHandler(ctrl, a.authenticate))
 	server, err := a.serve("control", a.cfg.Control.Listen, a.cfg.Control.TLS,
 		web.NewHandlerWithTokenSource(ctrl, a.activeTelegramToken, api))

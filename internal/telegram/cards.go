@@ -27,9 +27,9 @@ type button struct {
 // and explicit destructive/stop actions; all other controls stay neutral.
 func buttonStyle(c choice) string {
 	switch c.command {
-	case "confirm", "link", "light-run", "fix-drop-unavailable", "fix-reset-params":
+	case "confirm", "link", "light-run", "fix-drop-unavailable", "fix-reset-params", "inv-dm-confirm":
 		return "success"
-	case "stop", "group-stop", "items-none", "items-cat-off", "filter-clear", "rule-delete":
+	case "stop", "group-stop", "items-none", "items-cat-off", "filter-clear", "rule-delete", "inv-cancel", "inv-dm-abandon":
 		return "danger"
 	default:
 		return ""
@@ -67,8 +67,11 @@ func (b *Bot) keys(ctx context.Context, s *session, rows [][]choice) (keyboard, 
 			key := nonce()
 			version := s.Version
 			switch item.command {
-			case "status", "pages", "page", "morepages", "pages-all", "live-report", "retest", "stop", "share", "home", "help", "settings":
-				version = 0 // Task and top-level navigation actions recheck access cleanly across refreshes/binding.
+			case "status", "pages", "page", "morepages", "pages-all", "live-report", "retest", "stop", "share", "home", "help", "settings",
+				"inv-page", "inv-pages-all", "inv-dm-confirm", "inv-dm-abandon", "inv-dm-presets", "inv-dm-set-preset", "inv-dm-filter", "inv-dm-resend", "inv-dm-back",
+				"inv-cfg", "inv-back", "inv-cancel", "inv-reissue", "inv-presets", "inv-set-quick", "inv-set-rule", "inv-backends", "inv-toggle-backend",
+				"inv-toggle-target", "inv-toggle-quota", "inv-toggle-pick", "inv-toggle-confirm", "inv-toggle-group-report":
+				version = 0 // Task, invitation and top-level navigation actions recheck access cleanly across refreshes/binding.
 			}
 			_, err = tx.ExecContext(ctx, `INSERT INTO tg_actions(id,actor,tgid,chat,thread,slot,version,command,value,expires) VALUES(?,?,?,?,?,?,?,?,?,?)`, key, s.Actor, s.TGID, s.ChatID, s.ThreadID, s.Key, version, item.command, item.value, b.now().Add(24*time.Hour).Unix())
 			if err != nil {
@@ -174,8 +177,9 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 		text = m.Caption
 	}
 	command := strings.Fields(text)
-	if len(command) == 1 && strings.HasPrefix(command[0], "@") && isBotUsername(command[0][1:]) {
-		command[0] = "/invite" + command[0]
+	if len(command) >= 1 && strings.HasPrefix(command[0], "@") && isBotUsername(command[0][1:]) {
+		text = "/invite" + strings.TrimSpace(text)
+		command = strings.Fields(text)
 	}
 	if len(command) == 0 || !strings.HasPrefix(command[0], "/") {
 		return nil
@@ -191,14 +195,14 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	inviteReply := cmd == "/invite" && reply != nil && reply.From != nil && reply.From.ID > 0 &&
 		!reply.From.IsBot && reply.SenderChat == nil && reply.ForumTopicCreated == nil
 	testReply := cmd == "/test" && m.ReplyTo != nil && m.ReplyTo.From != nil && !m.ReplyTo.From.IsBot
-	if !at && !inviteReply && !testReply && (m.ReplyTo == nil || m.ReplyTo.From == nil || !m.ReplyTo.From.IsBot) {
+	if !at && cmd != "/invite" && !testReply && (m.ReplyTo == nil || m.ReplyTo.From == nil || !m.ReplyTo.From.IsBot) {
 		return nil
 	}
 	name, err := b.botName(ctx)
 	if err != nil {
 		return err
 	}
-	if at && !strings.EqualFold(target, name) || !at && !inviteReply && !testReply && !strings.EqualFold(m.ReplyTo.From.Username, name) {
+	if at && !strings.EqualFold(target, name) || !at && cmd != "/invite" && !testReply && !strings.EqualFold(m.ReplyTo.From.Username, name) {
 		return nil
 	}
 	l := b.resolveUserLang(ctx, m.From.ID, m.From.LanguageCode)
@@ -210,32 +214,17 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	if err != nil {
 		return err
 	}
-	_, err = b.ctrl.RequireGroup(ctx, actor, strconv.FormatInt(m.Chat.ID, 10), false)
+	g, err := b.ctrl.RequireGroup(ctx, actor, strconv.FormatInt(m.Chat.ID, 10), false)
 	if err != nil {
-		return say(tr(l, "🚫 本群未开通，或暂时无法核实成员身份"))
+		return b.groupOnboardingCard(ctx, m, l, err)
 	}
 	s := &session{Actor: actor, TGID: m.From.ID, ChatID: m.Chat.ID, ThreadID: m.ThreadID, lang: l}
 	if cmd == "/help" {
-		return say(hb(tr(l, "汐音 · 群组")) + "\n" + trf(l, "%s [#方案]　发起测试", hcode("/test@"+name)) + "\n" + trf(l, "%s [包含] [排除]　获取测试邀请；回复成员可邀请对方", hcode("/invite@"+name)))
+		return say(hb(tr(l, "汐音 · 群组")) + "\n" + trf(l, "%s [#方案]　发起测试", hcode("/test@"+name)) + "\n" + trf(l, "%s [open] [#方案] [包含] [排除]　发起测试邀请；回复成员可定向邀请", hcode("/invite@"+name)))
 	}
 	if cmd == "/invite" {
-		recipient := m.From.ID
-		if inviteReply {
-			recipient = reply.From.ID
-		}
-		launch := launch{ID: nonce(), Actor: actor, TGID: m.From.ID, Chat: m.Chat.ID, Thread: m.ThreadID, GroupID: strconv.FormatInt(m.Chat.ID, 10)}
 		_, _, _, args := splitCommandQuery(text)
-		filter, items, err := b.inviteOptions(ctx, launch, l, splitArgs(args))
-		if err != nil {
-			return say(esc(err.Error()))
-		}
-		if err = b.createFilteredInvite(ctx, launch, filter, items); err != nil {
-			return err
-		}
-		if err = b.inviteCard(ctx, launch, l, recipient, m.MessageID); err != nil {
-			return err
-		}
-		return b.queueGroupCommand(ctx, m.Chat.ID, m.MessageID, m.From.ID)
+		return b.startGroupInvite(ctx, m, actor, g, l, inviteReply, args)
 	}
 	value := ""
 	prompt := hb(tr(l, "新测试 · 选择额度"))
@@ -335,11 +324,16 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 	}
 	cmd, args := splitCommand(strings.TrimSpace(rawText))
 	if cmd == "start" && strings.HasPrefix(rawText, "/") && strings.HasPrefix(args, "invite_") {
-		return b.openInvite(ctx, actor, m.From.ID, strings.TrimPrefix(args, "invite_"))
+		return b.openInvite(ctx, actor, m.From.ID, strings.TrimPrefix(args, "invite_"), m.From)
 	}
 	if strings.HasPrefix(key, "invite_") {
 		if !strings.HasPrefix(rawText, "/") || m.Document != nil && cmd == "filter" {
 			return b.receiveInvite(ctx, m, strings.TrimPrefix(key, "invite_"))
+		}
+		invID, _ := invitePayloadParts(strings.TrimPrefix(key, "invite_"))
+		_, _, _ = b.releaseInvite(ctx, invID, m.From.ID)
+		if cmd == "cancel" {
+			return b.reply(ctx, m.Chat.ID, tr(b.langOf(ctx, m.From.ID), "👋 已退出本次邀请，未提交任何测试。"))
 		}
 		key = "personal"
 	}

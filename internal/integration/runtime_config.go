@@ -522,3 +522,17 @@ func (a *App) launchHandler(auth func(*http.Request) (string, bool)) http.Handle
 		bot.LaunchHandler(auth).ServeHTTP(w, r)
 	})
 }
+
+// inviteHandler delegates /v1/telegram/invites/ to whichever bot instance is currently active.
+func (a *App) inviteHandler(auth func(*http.Request) (string, bool)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bot := a.activeBot()
+		if bot == nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"code":"service_unavailable","error":"telegram bot is not enabled"}`))
+			return
+		}
+		bot.InviteHandler(auth).ServeHTTP(w, r)
+	})
+}

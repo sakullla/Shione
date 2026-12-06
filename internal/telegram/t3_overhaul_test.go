@@ -468,18 +468,19 @@ func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
 		t.Fatalf("group-retest Mini App link = %q", appBtn.URL)
 	}
 
-	// 4. Private menu has exactly 5 core commands, and legacy /invite still offers mode selection.
+	// 4. Private menu has exactly 5 core commands, and /invite offers modern QuickPresets selection.
 	if len(privateMenu) != 5 {
 		t.Fatalf("len(privateMenu) = %d, want 5: %+v", len(privateMenu), privateMenu)
 	}
 	e.send(200, "/invite")
 	inviteModesCard := e.api.cardAt(t, 200, 0)
-	findButton(t, inviteModesCard, "🔵 连通性")
-	findButton(t, inviteModesCard, "🌈 全量")
-	e.click(t, 200, inviteModesCard, "🔵 连通性")
+	findButton(t, inviteModesCard, "⚡ 极速连通")
+	findButton(t, inviteModesCard, "🎬 全量解锁")
+	findButton(t, inviteModesCard, "🌈 全量综合")
+	e.click(t, 200, inviteModesCard, "⚡ 极速连通")
 	slot, _ := e.bot.activeKey(ctx, 200)
-	if !strings.HasPrefix(slot, "invite_check_") {
-		t.Fatalf("invite mode slot = %q, want invite_check_*", slot)
+	if !strings.HasPrefix(slot, "invite_fast_") {
+		t.Fatalf("invite mode slot = %q, want invite_fast_*", slot)
 	}
 	e.send(200, "/start")
 

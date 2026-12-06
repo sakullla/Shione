@@ -33,18 +33,23 @@ func TestGroupInviteWithoutMemberOffersPrivateSubmission(t *testing.T) {
 			if !strings.Contains(card.Text, "测试邀请") || card.Reply.MessageID != m.MessageID {
 				t.Fatalf("group prompt: %s", card.Text)
 			}
-			_, payload, ok := strings.Cut(findButton(t, card, "私聊测速").URL, "?start=")
+			_, payload, ok := strings.Cut(findButton(t, card, "💬 私聊提交").URL, "?start=")
 			if !ok {
 				t.Fatal("missing private submission link")
 			}
 			if got := e.send(301, "/start "+payload); !strings.Contains(got, "不属于") {
 				t.Fatalf("another member could open the invitation: %s", got)
 			}
-			if got := e.send(200, "/start "+payload); !strings.Contains(got, "下载速度") {
+			if got := e.send(200, "/start "+payload); !strings.Contains(got, "受邀提交节点") {
 				t.Fatalf("sender could not open the invitation: %s", got)
 			}
 			if tc.name == "mention" {
 				e.sendDocument(200, "nodes.yaml", []byte(nativeYAML))
+				previewCard := e.api.cardAt(t, 200, 0)
+				if !strings.Contains(previewCard.Text, "受邀预览确认") {
+					t.Fatalf("expected invitee preview confirm card, got: %s", previewCard.Text)
+				}
+				e.click(t, 200, previewCard, "✅ 确认开测")
 				tasks, err := e.ctrl.ScopedTasks(t.Context(), "200", "-10001")
 				if err != nil || len(tasks) != 1 {
 					t.Fatalf("group tasks after submission: %v, %v", tasks, err)
@@ -72,8 +77,9 @@ func TestGroupInviteWithoutMemberOffersPrivateSubmission(t *testing.T) {
 				if photo := e.api.photo(0); photo.ChatID != m.Chat.ID || photo.ThreadID != m.ThreadID {
 					t.Fatalf("report destination: %d/%d", photo.ChatID, photo.ThreadID)
 				}
-				if !slices.Contains(e.api.deleted, invitation) {
-					t.Fatal("delivered invitation was not deleted")
+				// Legacy auto-delete trigger is removed so the completed group card stays actionable.
+				if slices.Contains(e.api.deleted, invitation) {
+					t.Fatal("completed group invitation card should remain in place and actionable")
 				}
 			}
 		})
@@ -89,7 +95,7 @@ func TestInvitationIsBoundToRecipientAndSponsor(t *testing.T) {
 		t.Fatal(err)
 	}
 	card := e.api.cardAt(t, -10001, 51)
-	inviteBtn := findButton(t, card, "私聊测速")
+	inviteBtn := findButton(t, card, "💬 私聊提交")
 	if inviteBtn.Style != "primary" {
 		t.Fatalf("invite CTA style = %q, want primary", inviteBtn.Style)
 	}
@@ -100,10 +106,15 @@ func TestInvitationIsBoundToRecipientAndSponsor(t *testing.T) {
 	if got := e.send(302, "/start invite_"+code); !strings.Contains(got, "不属于") {
 		t.Fatal(got)
 	}
-	if got := e.send(301, "/start invite_"+code); !strings.Contains(got, "下载速度") {
+	if got := e.send(301, "/start invite_"+code); !strings.Contains(got, "受邀提交节点") {
 		t.Fatal(got)
 	}
 	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
+	preview := e.api.cardAt(t, 301, 0)
+	if !strings.Contains(preview.Text, "受邀预览确认") {
+		t.Fatalf("expected preview confirmation card: %s", preview.Text)
+	}
+	e.click(t, 301, preview, "✅ 确认开测")
 	if got := e.send(301, "/start invite_"+code); !strings.Contains(got, "已填写") {
 		t.Fatalf("replay: %s; history: %s", got, e.api.allMessages())
 	}
@@ -112,10 +123,10 @@ func TestInvitationIsBoundToRecipientAndSponsor(t *testing.T) {
 	}
 	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if err != nil || len(jobs) != 1 {
-		t.Fatalf("expected one group speed test: %v %v %s", jobs, err, e.api.allMessages())
+		t.Fatalf("expected one group test: %v %v %s", jobs, err, e.api.allMessages())
 	}
-	if got := strings.Join(e.result(jobs[0].TaskID).SelectedItems, ","); got != "bandwidth.download" {
-		t.Fatal(got)
+	if len(e.result(jobs[0].TaskID).SelectedItems) == 0 {
+		t.Fatal("expected selected items from quick preset")
 	}
 	if got := e.api.cardAt(t, -10001, 51).Text; strings.Contains(got, "US Node") {
 		t.Fatal("group saw input")
@@ -185,7 +196,7 @@ func TestPrivateTestCommandAndExpiredSelfInvitation(t *testing.T) {
 		t.Fatalf("expected 1 task from direct /test, got %d", len(jobs))
 	}
 	e.send(200, "/invite")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 测速")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 带宽测速")
 	slot, err := e.bot.activeKey(ctx, 200)
 	if err != nil || !strings.HasPrefix(slot, "invite_speed_") {
 		t.Fatalf("expected a private speed invitation: %s %v", slot, err)
@@ -317,9 +328,10 @@ func TestInviteFiltersNodesBeforeSubmission(t *testing.T) {
 					t.Fatal(err)
 				}
 				card := e.api.cardAt(t, -10001, 51)
-				_, payload, _ := strings.Cut(findButton(t, card, "私聊测速").URL, "?start=")
+				_, payload, _ := strings.Cut(findButton(t, card, "💬 私聊提交").URL, "?start=")
 				e.send(301, "/start "+payload)
 				e.sendDocument(301, "nodes.yaml", []byte(koipyYAML))
+				e.click(t, 301, e.api.cardAt(t, 301, 0), "✅ 确认开测")
 				tasks, err := e.ctrl.ScopedTasks(t.Context(), "200", "-10001")
 				if err != nil || len(tasks) != 1 {
 					t.Fatalf("group tasks: %v, %v; messages: %s", tasks, err, e.api.allMessages())

@@ -63,6 +63,11 @@ func validGroupID(id string) bool {
 	return err == nil && n < 0 && strconv.FormatInt(n, 10) == id
 }
 
+// TelegramIDForActor returns the verified Telegram user ID for actor.
+func (c *Controller) TelegramIDForActor(ctx context.Context, actor string) (string, error) {
+	return c.telegramForActor(ctx, actor)
+}
+
 func (c *Controller) telegramForActor(ctx context.Context, actor string) (string, error) {
 	var id string
 	err := c.store.db.QueryRowContext(ctx, "SELECT telegram_id FROM telegram_bindings WHERE user_id=?", actor).Scan(&id)

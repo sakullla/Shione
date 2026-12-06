@@ -213,3 +213,203 @@ func TestGroupMiniAppSubmissionUpdatesOriginalTopic(t *testing.T) {
 		t.Fatalf("group ledger %+v", usage)
 	}
 }
+
+func TestGroupMiniAppGuestInviteEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	const token = "719:synthetic-invite-token"
+	const gid = "-10042"
+	const sponsorID = 1201
+	const guestID = 1302
+	cards := make(chan topicCard, 32)
+	transport := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var result any = true
+		switch path.Base(r.URL.Path) {
+		case "getUpdates":
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+			result = []any{}
+		case "getChatMember":
+			result = map[string]any{"status": "member"}
+		case "getMe":
+			result = map[string]any{"id": 44, "is_bot": true, "username": "fixture_bot"}
+		case "sendMessage", "editMessageText":
+			var card topicCard
+			if err := json.NewDecoder(r.Body).Decode(&card); err != nil {
+				t.Errorf("decode Bot message: %v", err)
+				return
+			}
+			if card.ID == 0 {
+				card.ID = 88
+			}
+			cards <- card
+			result = map[string]any{"message_id": card.ID, "chat": map[string]any{"id": card.Chat}, "message_thread_id": card.Thread}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result})
+	}))
+	defer transport.Close()
+
+	node, target := newTestSocks5(t), newTestTarget(t)
+	app, err := Start(ctx, Config{
+		Role:     RoleStandalone,
+		DataDir:  t.TempDir(),
+		Control:  Control{Listen: "127.0.0.1:0", Admins: []string{"root"}},
+		Backend:  Worker{ID: "local"},
+		Targets:  latencyTargets(target),
+		Telegram: Telegram{Token: token, Username: "fixture_bot", MiniAppName: "workbench", BaseURL: transport.URL, PollIntervalSeconds: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	limits := control.GroupLimits{Tasks: 2, DownloadBytes: -1, UploadBytes: -1}
+	g, err := app.Controller().AllocateGroup(ctx, "root", control.GroupAllocation{ID: gid, Name: "Private Invite Group", Enabled: true, Backends: []string{"local"}, Limits: limits})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Policy.PrivateDetails = true
+	if _, err := app.Controller().ConfigureGroup(ctx, "root", gid, g.Policy); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sponsor invites ungranted guest via targeted reply /invite.
+	chat := telegram.Chat{ID: -10042, Type: "supergroup", Title: "Private Invite Group"}
+	if err := app.Bot().HandleUpdate(ctx, telegram.Update{Message: &telegram.Message{
+		MessageID: 10, ThreadID: 19,
+		From:    &telegram.User{ID: sponsorID, FirstName: "Sponsor"},
+		ReplyTo: &telegram.Message{MessageID: 9, From: &telegram.User{ID: guestID, FirstName: "Guest"}},
+		Chat:    chat,
+		Text:    "/invite",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	inviteCard := receiveTopicCard(t, cards, func(c topicCard) bool { return strings.Contains(c.Text, "测试邀请") })
+	var startParam string
+	for _, row := range inviteCard.Keyboard.Rows {
+		for _, btn := range row {
+			u, _ := url.Parse(btn.URL)
+			if u != nil && u.Query().Has("startapp") {
+				startParam = u.Query().Get("startapp")
+			}
+		}
+	}
+	if !strings.HasPrefix(startParam, "invite_") {
+		t.Fatalf("missing startapp=invite_* button on invite card: %+v", inviteCard.Keyboard)
+	}
+	inviteID := strings.TrimPrefix(startParam, "invite_")
+
+	// Sign Telegram Mini App initData for ungranted guest.
+	values := url.Values{"auth_date": {fmt.Sprint(time.Now().Unix())}, "start_param": {startParam}, "user": {fmt.Sprintf(`{"id":%d,"first_name":"Guest"}`, guestID)}}
+	signed := "auth_date=" + values.Get("auth_date") + "\nstart_param=" + startParam + "\nuser=" + values.Get("user")
+	secret := hmac.New(sha256.New, []byte("WebAppData"))
+	secret.Write([]byte(token))
+	mac := hmac.New(sha256.New, secret.Sum(nil))
+	mac.Write([]byte(signed))
+	values.Set("hash", hex.EncodeToString(mac.Sum(nil)))
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar, Timeout: 10 * time.Second}
+	csrf := ""
+	doJSON := func(method, route string, body, out any) int {
+		t.Helper()
+		var data io.Reader
+		if body != nil {
+			buf, e := json.Marshal(body)
+			if e != nil {
+				t.Fatal(e)
+			}
+			data = bytes.NewReader(buf)
+		}
+		req, e := http.NewRequest(method, app.ControlURL()+route, data)
+		if e != nil {
+			t.Fatal(e)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", app.ControlURL())
+		req.Header.Set(control.CSRFHeader, csrf)
+		res, e := client.Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer res.Body.Close()
+		if out != nil && res.StatusCode >= 200 && res.StatusCode < 300 {
+			if e = json.NewDecoder(res.Body).Decode(out); e != nil {
+				t.Fatal(e)
+			}
+		}
+		return res.StatusCode
+	}
+
+	if code := doJSON("POST", "/v1/auth/mini-app", map[string]string{"init_data": values.Encode()}, nil); code != http.StatusOK {
+		t.Fatalf("mini-app auth = %d", code)
+	}
+	var me struct {
+		CSRF string `json:"csrf_token"`
+	}
+	if code := doJSON("GET", "/v1/auth/me", nil, &me); code != http.StatusOK {
+		t.Fatalf("auth/me = %d", code)
+	}
+	csrf = me.CSRF
+
+	// Ungranted guest still gets 403 on personal /v1/backends.
+	if code := doJSON("GET", "/v1/backends", nil, nil); code != http.StatusForbidden {
+		t.Fatalf("guest /v1/backends = %d, want 403", code)
+	}
+
+	// Guest fetches invite context, previews, and submits via /v1/telegram/invites/*.
+	var invCtx struct {
+		ID        string `json:"id"`
+		CanSubmit bool   `json:"can_submit"`
+		GroupID   string `json:"group_id"`
+	}
+	if code := doJSON("GET", "/v1/telegram/invites/"+inviteID, nil, &invCtx); code != http.StatusOK || !invCtx.CanSubmit || invCtx.GroupID != gid {
+		t.Fatalf("GET invite = %d ctx=%+v", code, invCtx)
+	}
+
+	var prev control.Preview
+	if code := doJSON("POST", "/v1/telegram/invites/"+inviteID+"/preview", map[string]any{
+		"input": control.InputRequest{Kind: model.InputNativeYAML, Value: workingOnlyYAML(node.Port())},
+	}, &prev); code != http.StatusOK || prev.Filtered != 1 {
+		t.Fatalf("POST invite preview = %d prev=%+v", code, prev)
+	}
+
+	var sub struct {
+		State  string `json:"state"`
+		TaskID string `json:"task_id"`
+	}
+	if code := doJSON("POST", "/v1/telegram/invites/"+inviteID+"/submit", map[string]any{
+		"draft_id": prev.DraftID,
+		"revision": prev.Revision,
+	}, &sub); code != http.StatusOK || sub.State != "submitted" || sub.TaskID == "" {
+		t.Fatalf("POST invite submit = %d sub=%+v", code, sub)
+	}
+
+	waitFor(t, 10*time.Second, "guest invite task completed", func() bool {
+		var sv control.TaskStatusView
+		code := doJSON("GET", "/v1/telegram/invites/"+inviteID+"/task", nil, &sv)
+		return code == http.StatusOK && sv.State == model.TaskCompleted
+	})
+
+	var res control.TaskResult
+	if code := doJSON("GET", "/v1/telegram/invites/"+inviteID+"/result", nil, &res); code != http.StatusOK || len(res.NodeOrder) != 1 {
+		t.Fatalf("GET invite result = %d len=%d", code, len(res.NodeOrder))
+	}
+
+	pngReq, _ := http.NewRequest("GET", app.ControlURL()+"/v1/telegram/invites/"+inviteID+"/report.png?scale=1", nil)
+	pngRes, err := client.Do(pngReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pngRes.Body.Close()
+	if pngRes.StatusCode != http.StatusOK || pngRes.Header.Get("Content-Type") != "image/png" {
+		t.Fatalf("GET invite report.png = %d ct=%q", pngRes.StatusCode, pngRes.Header.Get("Content-Type"))
+	}
+
+	// Guest STILL has zero personal testing access after completing the invite!
+	if code := doJSON("GET", "/v1/backends", nil, nil); code != http.StatusForbidden {
+		t.Fatalf("post-invite guest /v1/backends = %d, want 403", code)
+	}
+}

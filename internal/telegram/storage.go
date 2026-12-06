@@ -20,6 +20,40 @@ type launch struct {
 
 const launchColumns = "id,actor,tgid,chat,thread,card,group_id,expires,task"
 
+func ensureTableColumns(tx *sql.Tx, table string, cols [][2]string) error {
+	rows, err := tx.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return err
+	}
+	existing := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		existing[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, col := range cols {
+		if existing[col[0]] {
+			continue
+		}
+		if _, err := tx.Exec("ALTER TABLE " + table + " ADD COLUMN " + col[0] + " " + col[1]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (b *Bot) openDelivery() error {
 	if b.db == nil {
 		return errors.New("telegram: control database unavailable")
@@ -33,7 +67,7 @@ func (b *Bot) openDelivery() error {
 		`CREATE TABLE IF NOT EXISTS tg_launches(id TEXT PRIMARY KEY,actor TEXT NOT NULL,tgid INTEGER NOT NULL,chat INTEGER NOT NULL,thread INTEGER NOT NULL,card INTEGER NOT NULL,group_id TEXT NOT NULL,expires INTEGER NOT NULL,task TEXT NOT NULL DEFAULT '')`,
 		`CREATE TABLE IF NOT EXISTS tg_preview_cards(launch TEXT PRIMARY KEY,chat INTEGER NOT NULL,card INTEGER NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS tg_group_sources(id TEXT PRIMARY KEY,chat INTEGER NOT NULL,command INTEGER NOT NULL,source INTEGER NOT NULL,input TEXT NOT NULL,expires INTEGER NOT NULL)`,
-		`CREATE TABLE IF NOT EXISTS tg_source_deletes(chat INTEGER NOT NULL,message INTEGER NOT NULL,submitter INTEGER NOT NULL,next INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(chat,message))`,
+		`CREATE TABLE IF NOT EXISTS tg_source_deletes(chat INTEGER NOT NULL,message INTEGER NOT NULL,submitter INTEGER NOT NULL,next INTEGER NOT NULL DEFAULT 0,warn INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(chat,message))`,
 		`CREATE INDEX IF NOT EXISTS tg_launch_task ON tg_launches(task)`,
 		`CREATE TABLE IF NOT EXISTS tg_invites(id TEXT PRIMARY KEY, recipient INTEGER NOT NULL, expires INTEGER NOT NULL, claimed INTEGER NOT NULL DEFAULT 0)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS tg_launch_origin ON tg_launches(chat,thread,card) WHERE chat<0 AND card>0`,
@@ -43,22 +77,48 @@ func (b *Bot) openDelivery() error {
 		`CREATE TABLE IF NOT EXISTS tg_lang(tgid INTEGER PRIMARY KEY,lang TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS tg_lang_pref(tgid INTEGER PRIMARY KEY,lang TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS tg_delivery(task TEXT NOT NULL,actor TEXT NOT NULL,tgid INTEGER NOT NULL,chat INTEGER NOT NULL,thread INTEGER NOT NULL,card INTEGER NOT NULL,kind TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',last_text TEXT NOT NULL DEFAULT '',next INTEGER NOT NULL DEFAULT 0,reason TEXT NOT NULL DEFAULT '',PRIMARY KEY(task,chat,thread,kind))`,
-		// Queue the original invitation only after the final group report (or summary)
-		// is acknowledged. The delivery update and cleanup intent commit together.
-		`CREATE TRIGGER IF NOT EXISTS tg_delete_delivered_invitation
-		 AFTER UPDATE OF state ON tg_delivery
-		 WHEN NEW.kind='group' AND NEW.state='sent' AND OLD.state<>'sent'
-		 BEGIN
-		   INSERT OR IGNORE INTO tg_source_deletes(chat,message,submitter)
-		   SELECT l.chat,l.card,l.tgid FROM tg_launches l JOIN tg_invites i ON i.id=l.id
-		   WHERE l.task=NEW.task AND l.chat=NEW.chat AND l.thread=NEW.thread AND l.card>0;
-		 END`,
+		// Remove legacy auto-delete trigger so completed group invitation cards
+		// stay in place and remain actionable for both sponsor and invitee.
+		`DROP TRIGGER IF EXISTS tg_delete_delivered_invitation`,
 		`CREATE TABLE IF NOT EXISTS tg_card_notes(task TEXT NOT NULL,chat INTEGER NOT NULL,thread INTEGER NOT NULL,kind TEXT NOT NULL,notes TEXT NOT NULL,PRIMARY KEY(task,chat,thread,kind))`,
 		`CREATE TABLE IF NOT EXISTS tg_pages(task TEXT NOT NULL,chat INTEGER NOT NULL,page INTEGER NOT NULL,state TEXT NOT NULL,receipt INTEGER NOT NULL DEFAULT 0,next INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(task,chat,page))`,
 	} {
 		if _, err = tx.Exec(q); err != nil {
 			return err
 		}
+	}
+	if err = ensureTableColumns(tx, "tg_source_deletes", [][2]string{
+		{"warn", "INTEGER NOT NULL DEFAULT 1"},
+	}); err != nil {
+		return err
+	}
+	if err = ensureTableColumns(tx, "tg_invites", [][2]string{
+		{"sponsor_name", "TEXT NOT NULL DEFAULT ''"},
+		{"recipient_name", "TEXT NOT NULL DEFAULT ''"},
+		{"group_title", "TEXT NOT NULL DEFAULT ''"},
+		{"claimed_by", "INTEGER NOT NULL DEFAULT 0"},
+		{"claimed_name", "TEXT NOT NULL DEFAULT ''"},
+		{"claim_expires", "INTEGER NOT NULL DEFAULT 0"},
+		{"preset_kind", "TEXT NOT NULL DEFAULT ''"},
+		{"preset_id", "TEXT NOT NULL DEFAULT ''"},
+		{"preset_name", "TEXT NOT NULL DEFAULT ''"},
+		{"allow_pick", "INTEGER NOT NULL DEFAULT 0"},
+		{"backends", "TEXT NOT NULL DEFAULT '[]'"},
+		{"items", "TEXT NOT NULL DEFAULT '[]'"},
+		{"require_confirm", "INTEGER NOT NULL DEFAULT 0"},
+		{"personal_group_report", "INTEGER NOT NULL DEFAULT 0"},
+		{"state", "TEXT NOT NULL DEFAULT 'open'"},
+		{"draft_id", "TEXT NOT NULL DEFAULT ''"},
+		{"draft_rev", "INTEGER NOT NULL DEFAULT 0"},
+		{"draft_nodes", "INTEGER NOT NULL DEFAULT 0"},
+		{"task_id", "TEXT NOT NULL DEFAULT ''"},
+		{"invitee_chat", "INTEGER NOT NULL DEFAULT 0"},
+		{"card_synced_state", "TEXT NOT NULL DEFAULT ''"},
+	}); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`CREATE INDEX IF NOT EXISTS tg_invites_task ON tg_invites(task_id)`); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -69,7 +129,8 @@ func (b *Bot) cleanup(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, "DELETE FROM tg_preview_cards WHERE launch NOT IN (SELECT id FROM tg_launches WHERE expires>=? AND task='')", b.now().Unix()); err != nil {
+	now := b.now()
+	if _, err = tx.ExecContext(ctx, "DELETE FROM tg_preview_cards WHERE launch NOT IN (SELECT id FROM tg_launches WHERE expires>=? AND task='')", now.Unix()); err != nil {
 		return err
 	}
 	// An expired deep link can still identify the group card of an ongoing task.
@@ -78,15 +139,15 @@ func (b *Bot) cleanup(ctx context.Context) error {
 		"DELETE FROM tg_actions WHERE expires<?",
 		"DELETE FROM tg_sessions WHERE expires<?",
 		"DELETE FROM tg_launches WHERE task IN ('','discarded') AND expires<?",
-		`DELETE FROM tg_invites WHERE expires<? AND NOT EXISTS (
-			SELECT 1 FROM tg_launches l WHERE l.id=tg_invites.id AND l.group_id<>''
-			AND (l.task='' OR EXISTS (
-				SELECT 1 FROM tg_delivery d WHERE d.task=l.task AND d.chat=l.chat AND d.thread=l.thread
-				AND d.kind='group' AND d.state IN ('pending','uncertain'))))`,
 	} {
-		if _, err = tx.ExecContext(ctx, q, b.now().Unix()); err != nil {
+		if _, err = tx.ExecContext(ctx, q, now.Unix()); err != nil {
 			return err
 		}
+	}
+	// Retain completed invite records (task_id <> '') for invitee report closure
+	// and keep expired/canceled invites for 24h so sponsor reissue remains valid.
+	if _, err = tx.ExecContext(ctx, `DELETE FROM tg_invites WHERE task_id='' AND expires<?`, now.Add(-24*time.Hour).Unix()); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -150,6 +211,13 @@ func (b *Bot) lookupLaunch(ctx context.Context, actor, id string) (launch, error
 	}
 	if l.Actor != actor || l.Expires <= b.now().Unix() || l.Task != "" {
 		return l, errors.New("入口已过期、已使用或身份不符")
+	}
+	var invState string
+	var invExpires int64
+	if iErr := b.db.QueryRowContext(ctx, "SELECT state,expires FROM tg_invites WHERE id=?", id).Scan(&invState, &invExpires); iErr == nil {
+		if invState == inviteStateCanceled || invState == inviteStateExpired || invExpires <= b.now().Unix() {
+			return l, errors.New("入口已过期、已使用或身份不符")
+		}
 	}
 	if l.Chat < 0 {
 		_, err = b.ctrl.RequireGroup(ctx, actor, strconv.FormatInt(l.Chat, 10), false)
@@ -225,6 +293,15 @@ func (b *Bot) bindLaunch(ctx context.Context, tx *sql.Tx, actor, group, id, task
 	if err != nil {
 		return err
 	}
+	var isInvite bool
+	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tg_invites WHERE id=?)", id).Scan(&isInvite); err != nil {
+		return err
+	}
+	if isInvite {
+		if _, err = tx.ExecContext(ctx, "UPDATE tg_invites SET state='submitted', task_id=?, claimed=-1 WHERE id=?", task, id); err != nil {
+			return err
+		}
+	}
 	var preview int64
 	err = tx.QueryRowContext(ctx, "SELECT card FROM tg_preview_cards WHERE launch=? AND chat=?", id, tg).Scan(&preview)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -233,12 +310,18 @@ func (b *Bot) bindLaunch(ctx context.Context, tx *sql.Tx, actor, group, id, task
 	if _, err = tx.ExecContext(ctx, "DELETE FROM tg_preview_cards WHERE launch=?", id); err != nil {
 		return err
 	}
-	if group != "" && preview > 0 {
+	if (group != "" || (isInvite && chat < 0)) && preview > 0 {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO tg_delivery(task,actor,tgid,chat,thread,card,kind) VALUES(?,?,?,?,0,?,'monitor')`, task, actor, tg, tg, preview); err != nil {
 			return err
 		}
 	}
 	if group == "" {
+		if isInvite && chat < 0 {
+			// Group invitation funded by personal quota: keep updating the
+			// original group card in place with sanitized progress/summary.
+			_, err = tx.ExecContext(ctx, `INSERT INTO tg_delivery(task,actor,tgid,chat,thread,card,kind) VALUES(?,?,?,?,?,?,'group_personal')`, task, actor, tg, chat, thread, card)
+			return err
+		}
 		if chat < 0 {
 			card = 0
 		}

@@ -336,24 +336,27 @@ func (b *Bot) queueGroupCommand(ctx context.Context, chat, msg, submitter int64)
 	if chat >= 0 || msg <= 0 {
 		return nil
 	}
-	_, err := b.db.ExecContext(ctx, "INSERT OR IGNORE INTO tg_source_deletes(chat,message,submitter) VALUES(?,?,?)", chat, msg, submitter)
+	// Plain group command messages (e.g. /invite, @bot, bare /test) carry no
+	// sensitive subscription content; warn=0 suppresses DM warnings when the
+	// bot lacks admin delete permission.
+	_, err := b.db.ExecContext(ctx, "INSERT OR IGNORE INTO tg_source_deletes(chat,message,submitter,warn) VALUES(?,?,?,0)", chat, msg, submitter)
 	return err
 }
 func (b *Bot) cleanGroupSources(ctx context.Context) {
-	rows, err := b.db.QueryContext(ctx, "SELECT chat,message,submitter FROM tg_source_deletes WHERE next<=? LIMIT 20", b.now().Unix())
+	rows, err := b.db.QueryContext(ctx, "SELECT chat,message,submitter,warn FROM tg_source_deletes WHERE next<=? LIMIT 20", b.now().Unix())
 	if err != nil {
 		return
 	}
-	var jobs [][3]int64
+	var jobs [][4]int64
 	for rows.Next() {
-		var pair [3]int64
-		if rows.Scan(&pair[0], &pair[1], &pair[2]) == nil {
+		var pair [4]int64
+		if rows.Scan(&pair[0], &pair[1], &pair[2], &pair[3]) == nil {
 			jobs = append(jobs, pair)
 		}
 	}
 	rows.Close()
 	for _, pair := range jobs {
-		chat, msg := pair[0], pair[1]
+		chat, msg, submitter, warn := pair[0], pair[1], pair[2], pair[3]
 		if chat >= 0 || msg <= 0 {
 			continue
 		}
@@ -368,10 +371,10 @@ func (b *Bot) cleanGroupSources(ctx context.Context) {
 			continue
 		}
 		_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_source_deletes WHERE chat=? AND message=?", chat, msg)
-		if err != nil && api != nil && !strings.Contains(strings.ToLower(api.Description), "not found") {
-			// Notify the submitter privately; never repeat their source in chat.
-			if actor := pair[2]; actor > 0 {
-				_ = b.reply(ctx, actor, trf(b.langOf(ctx, actor), "⚠️ 群 %s 的源消息未能删除，请授予删除权限或手动清理", strconv.FormatInt(chat, 10)))
+		if warn != 0 && err != nil && api != nil && !strings.Contains(strings.ToLower(api.Description), "not found") {
+			// Notify the submitter privately only for messages containing sensitive input; never repeat their source in chat.
+			if submitter > 0 {
+				_ = b.reply(ctx, submitter, trf(b.langOf(ctx, submitter), "⚠️ 群 %s 的源消息未能删除，请授予删除权限或手动清理", strconv.FormatInt(chat, 10)))
 			}
 		}
 	}

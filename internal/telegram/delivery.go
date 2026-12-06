@@ -60,7 +60,11 @@ func (b *Bot) groupTaskKeys(ctx context.Context, d delivery, terminal bool) (key
 	}
 	if b.cfg.MiniAppName != "" {
 		if name, e := b.botName(ctx); e == nil {
-			keys = append(keys, []button{{Text: tr(l, "打开工作台"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName}})
+			if inv, _, ok := b.inviteByTask(ctx, d.Task); ok {
+				keys = append(keys, []button{{Text: tr(l, "🌐 查看详情与报告"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName + "?startapp=invite_" + inv.ID}})
+			} else {
+				keys = append(keys, []button{{Text: tr(l, "打开工作台"), URL: "https://t.me/" + name + "/" + b.cfg.MiniAppName}})
+			}
 		}
 	}
 	return keys, nil
@@ -76,10 +80,14 @@ func (b *Bot) deliveryLoop() {
 		case <-timer.C:
 			b.scanDeliveries(b.watchCtx, true)
 			b.cleanGroupSources(b.watchCtx)
+			b.sweepInvites(b.watchCtx)
 		}
 	}
 }
-func (b *Bot) drain(ctx context.Context) { b.scanDeliveries(ctx, false) }
+func (b *Bot) drain(ctx context.Context) {
+	b.scanDeliveries(ctx, false)
+	b.sweepInvites(ctx)
+}
 func (b *Bot) scanDeliveries(ctx context.Context, background bool) {
 	rows, err := b.db.QueryContext(ctx, `SELECT task,actor,tgid,chat,thread,card,kind,last_text,state FROM tg_delivery WHERE state='pending' AND next<=? ORDER BY next,rowid LIMIT 50`, b.now().UnixMilli())
 	if err != nil {
@@ -196,7 +204,12 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 			}
 			return b.recordDelivery(ctx, d, "failed", "群成员或策略不再允许投递", b.now())
 		}
-		groupImage = d.Kind == "group" && !g.Policy.PrivateDetails && !g.Policy.ListedOnly && !b.cfg.DisableAutoReport
+		if d.Kind == "group" {
+			groupImage = !g.Policy.PrivateDetails && !g.Policy.ListedOnly && !b.cfg.DisableAutoReport
+		} else if d.Kind == "group_personal" {
+			inv, _, hasInv := b.inviteByTask(ctx, d.Task)
+			groupImage = hasInv && inv.PersonalGroupReport && !g.Policy.PrivateDetails && !g.Policy.ListedOnly && !b.cfg.DisableAutoReport
+		}
 	}
 	body := ""
 	l := b.langOf(ctx, d.TG)
@@ -227,7 +240,7 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 	// The group card keeps the launch adjustment notes on every edit; the
 	// completion notice below repeats only the summary.
 	card := body
-	if d.Kind == "group" {
+	if d.Kind == "group" || d.Kind == "group_personal" {
 		card = b.withCardNotes(ctx, d, body)
 	}
 	if card != d.Last {
@@ -368,7 +381,7 @@ func (b *Bot) deliverPage(ctx context.Context, d delivery, p report.PNGPage) (st
 
 // Recheck the audience immediately before each upload, including after a retry.
 func (b *Bot) deliveryResult(ctx context.Context, d delivery) (control.TaskResult, error) {
-	if d.Kind != "group" {
+	if d.Kind != "group" && d.Kind != "group_personal" {
 		return b.privateResult(ctx, d.Actor, d.Chat, d.Task)
 	}
 	groupID := strconv.FormatInt(d.Chat, 10)
@@ -380,10 +393,20 @@ func (b *Bot) deliveryResult(ctx context.Context, d delivery) (control.TaskResul
 		return control.TaskResult{}, errors.New("group report details are restricted")
 	}
 	res, err := b.ctrl.Result(ctx, d.Actor, d.Task)
-	if err == nil && res.GroupID != groupID {
+	if err != nil {
+		return control.TaskResult{}, err
+	}
+	if d.Kind == "group_personal" {
+		inv, ln, ok := b.inviteByTask(ctx, d.Task)
+		if !ok || !inv.PersonalGroupReport || ln.Chat != d.Chat || res.GroupID != "" {
+			return control.TaskResult{}, errors.New("personal group report is not permitted")
+		}
+		return res, nil
+	}
+	if res.GroupID != groupID {
 		return control.TaskResult{}, errors.New("report belongs to another audience")
 	}
-	return res, err
+	return res, nil
 }
 
 // groupSummary is the topic card body: counts only, never node names, inputs

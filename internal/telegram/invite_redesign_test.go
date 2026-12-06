@@ -1,0 +1,713 @@
+package telegram
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tideecho/tideecho/internal/control"
+	"github.com/tideecho/tideecho/internal/worker"
+)
+
+func (f *fakeTelegram) lastToast() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.toasts) == 0 {
+		return ""
+	}
+	return f.toasts[len(f.toasts)-1]
+}
+
+func TestInviteSchemaMigrationIdempotentAndDropsLegacyTrigger(t *testing.T) {
+	e := newBotEnv(t, false)
+	// Simulate an upgraded database that still had the legacy auto-delete trigger.
+	if _, err := e.bot.db.Exec(`CREATE TRIGGER IF NOT EXISTS tg_delete_delivered_invitation
+		AFTER UPDATE OF state ON tg_delivery
+		WHEN NEW.kind='group' AND NEW.state='sent' AND OLD.state<>'sent'
+		BEGIN
+			SELECT 1;
+		END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.bot.openDelivery(); err != nil {
+		t.Fatalf("second openDelivery() failed: %v", err)
+	}
+	var triggerCount int
+	if err := e.bot.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name='tg_delete_delivered_invitation'`).Scan(&triggerCount); err != nil {
+		t.Fatal(err)
+	}
+	if triggerCount != 0 {
+		t.Fatalf("legacy trigger tg_delete_delivered_invitation still exists (%d)", triggerCount)
+	}
+	// Verify extended tg_invites columns and tg_source_deletes.warn exist.
+	for _, col := range []string{"sponsor_name", "claimed_by", "claim_expires", "preset_kind", "allow_pick", "require_confirm", "personal_group_report", "state", "task_id"} {
+		var found int
+		if err := e.bot.db.QueryRow(`SELECT count(*) FROM pragma_table_info('tg_invites') WHERE name=?`, col).Scan(&found); err != nil || found != 1 {
+			t.Fatalf("tg_invites missing column %q (found=%d err=%v)", col, found, err)
+		}
+	}
+	var warnCol int
+	if err := e.bot.db.QueryRow(`SELECT count(*) FROM pragma_table_info('tg_source_deletes') WHERE name='warn'`).Scan(&warnCol); err != nil || warnCol != 1 {
+		t.Fatalf("tg_source_deletes missing warn column (found=%d err=%v)", warnCol, err)
+	}
+}
+
+func TestUnallocatedDisabledAndAllowlistedGroupOnboardingCard(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+
+	// 1. Unallocated group shows copyable group ID and admin allocation path.
+	unallocMsg := &Message{MessageID: 10, ThreadID: 5, From: &User{ID: 200, FirstName: "Alice"}, Chat: Chat{ID: -100999, Type: "supergroup", Title: "Unalloc"}, Text: "/invite"}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: unallocMsg}); err != nil {
+		t.Fatal(err)
+	}
+	card := e.api.cardAt(t, -100999, 5)
+	if !strings.Contains(card.Text, "<code>-100999</code>") || !strings.Contains(card.Text, "尚未在管理后台分配") || !strings.Contains(card.Text, "群组分配") {
+		t.Fatalf("unallocated onboarding card = %q", card.Text)
+	}
+
+	// 2. Disabled group shows disabled reason.
+	setupGroup(t, e)
+	g, err := e.ctrl.Group(ctx, "-10001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Policy.Enabled = false
+	if _, err := e.ctrl.ConfigureGroup(ctx, "100", g.ID, g.Policy); err != nil {
+		t.Fatal(err)
+	}
+	disMsg := &Message{MessageID: 11, ThreadID: 5, From: &User{ID: 200}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/invite"}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: disMsg}); err != nil {
+		t.Fatal(err)
+	}
+	disCard := e.api.cardAt(t, -10001, 5)
+	if !strings.Contains(disCard.Text, "<code>-10001</code>") || !strings.Contains(disCard.Text, "停用") {
+		t.Fatalf("disabled onboarding card = %q", disCard.Text)
+	}
+
+	// 3. Allowlist group rejects non-listed member with allowlist guidance.
+	g.Policy.Enabled = true
+	g.Policy.ListedOnly = true
+	g.Policy.TelegramUsers = []string{"200"}
+	if _, err := e.ctrl.ConfigureGroup(ctx, "100", g.ID, g.Policy); err != nil {
+		t.Fatal(err)
+	}
+	nonListed := &Message{MessageID: 12, ThreadID: 5, From: &User{ID: 301}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/invite"}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: nonListed}); err != nil {
+		t.Fatal(err)
+	}
+	allowCard := e.api.cardAt(t, -10001, 5)
+	if !strings.Contains(allowCard.Text, "<code>-10001</code>") || !strings.Contains(allowCard.Text, "白名单") {
+		t.Fatalf("allowlist onboarding card = %q", allowCard.Text)
+	}
+}
+
+func TestNonAdminCommandDeleteSuppressesDMWarningWhileSensitiveSourceWarns(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false, func(c *Config) { c.PollInterval = time.Hour })
+	setupGroup(t, e)
+	e.api.mu.Lock()
+	e.api.deleteError = 400
+	e.api.mu.Unlock()
+
+	// 1. Plain /invite command without sensitive content: delete fails silently with ZERO DM warnings.
+	invMsg := &Message{MessageID: 40, ThreadID: 9, From: &User{ID: 200}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/invite"}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: invMsg}); err != nil {
+		t.Fatal(err)
+	}
+	e.bot.cleanGroupSources(ctx)
+	if strings.Contains(e.api.allMessages(), "源消息未能删除") {
+		t.Fatalf("plain /invite triggered spurious DM delete warning:\n%s", e.api.allMessages())
+	}
+
+	// 2. Group /test carrying sensitive YAML: delete failure STILL warns user privately.
+	testMsg := &Message{MessageID: 41, ThreadID: 9, From: &User{ID: 200}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/test@TestBot " + nativeYAML}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: testMsg}); err != nil {
+		t.Fatal(err)
+	}
+	e.click(t, 200, e.api.cardAt(t, -10001, 9), "本群额度")
+	e.bot.cleanGroupSources(ctx)
+	if !strings.Contains(e.api.allMessages(), "源消息未能删除") {
+		t.Fatalf("sensitive /test source did NOT send DM delete warning:\n%s", e.api.allMessages())
+	}
+}
+
+func TestOpenInviteConcurrentClaimLeaseExpiryAndSweep(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false, func(c *Config) { c.PollInterval = time.Hour })
+	setupGroup(t, e)
+
+	// Bare /invite open #unlock creates an open first-come-first-served invite.
+	msg := &Message{MessageID: 50, ThreadID: 12, From: &User{ID: 200, FirstName: "Sponsor"}, Chat: Chat{ID: -10001, Type: "supergroup", Title: "Dev Group"}, Text: "/invite open #unlock"}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
+		t.Fatal(err)
+	}
+	card := e.api.cardAt(t, -10001, 12)
+	if !strings.Contains(card.Text, "开放测试邀请") || !strings.Contains(card.Text, "全量解锁") {
+		t.Fatalf("open invite card = %q", card.Text)
+	}
+	_, invID, ok := strings.Cut(findButton(t, card, "💬 私聊提交").URL, "?start=invite_")
+	if !ok {
+		t.Fatalf("missing invite link on card: %+v", card.Markup)
+	}
+
+	// Concurrent claim race between members 301 and 302: exactly 1 succeeds!
+	var wg sync.WaitGroup
+	results := make([]error, 2)
+	users := []struct {
+		id   int64
+		name string
+	}{{301, "Bob"}, {302, "Carol"}}
+	for i, u := range users {
+		wg.Add(1)
+		go func(idx int, tg int64, name string) {
+			defer wg.Done()
+			_, _, results[idx] = e.bot.claimInvite(ctx, invID, tg, name, true)
+		}(i, u.id, u.name)
+	}
+	wg.Wait()
+	winners, conflicts := 0, 0
+	var winnerID int64
+	for i, err := range results {
+		if err == nil {
+			winners++
+			winnerID = users[i].id
+		} else if strings.Contains(err.Error(), "正由其他群成员填写中") {
+			conflicts++
+		} else {
+			t.Fatalf("unexpected claim error for user %d: %v", users[i].id, err)
+		}
+	}
+	if winners != 1 || conflicts != 1 {
+		t.Fatalf("concurrent open claim: winners=%d conflicts=%d results=%v", winners, conflicts, results)
+	}
+
+	// Group card updated in place to claimed state.
+	claimedCard := e.api.cardAt(t, -10001, 12)
+	if claimedCard.ID != card.ID || !strings.Contains(claimedCard.Text, "填写中") {
+		t.Fatalf("claimed card did not edit in place: id=%d want=%d text=%q", claimedCard.ID, card.ID, claimedCard.Text)
+	}
+
+	// After 2m lease expires, sweepInvites releases lease back to open and updates group card in place.
+	now := e.bot.now().Add(3 * time.Minute)
+	e.bot.now = func() time.Time { return now }
+	e.bot.sweepInvites(ctx)
+	reopened := e.api.cardAt(t, -10001, 12)
+	if reopened.ID != card.ID || !strings.Contains(reopened.Text, "本群开放") {
+		t.Fatalf("card after lease sweep = %q", reopened.Text)
+	}
+
+	// Loser can now claim it!
+	loserID := int64(302)
+	if winnerID == 302 {
+		loserID = 301
+	}
+	if _, _, err := e.bot.claimInvite(ctx, invID, loserID, "Next", true); err != nil {
+		t.Fatalf("claim after lease expiry failed: %v", err)
+	}
+
+	// After 15m TTL passes, sweepInvites expires the invite and removes submit buttons.
+	now = now.Add(13 * time.Minute)
+	e.bot.now = func() time.Time { return now }
+	e.bot.sweepInvites(ctx)
+	expiredCard := e.api.cardAt(t, -10001, 12)
+	if expiredCard.ID != card.ID || !strings.Contains(expiredCard.Text, "测试邀请已过期") {
+		t.Fatalf("expired card = %q", expiredCard.Text)
+	}
+	findButton(t, expiredCard, "🔁 重新发起")
+	if strings.Contains(expiredCard.Text, "私聊提交") {
+		t.Fatalf("expired card leaked submit copy: %q", expiredCard.Text)
+	}
+	for _, row := range expiredCard.Markup.Rows {
+		for _, btn := range row {
+			if strings.Contains(btn.URL, "invite_") {
+				t.Fatalf("expired card kept dead submit button: %+v", btn)
+			}
+		}
+	}
+}
+
+func TestSponsorAdjustmentPanelRequireConfirmAndReissueInPlace(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false, func(c *Config) {
+		c.PollInterval = time.Hour
+		c.MiniAppName = "shioneapp"
+	})
+	setupGroup(t, e)
+
+	// Targeted invite to member 301.
+	msg := &Message{
+		MessageID: 60, ThreadID: 21,
+		From:    &User{ID: 200, FirstName: "Sponsor"},
+		ReplyTo: &Message{MessageID: 59, From: &User{ID: 301, FirstName: "Guest"}},
+		Chat:    Chat{ID: -10001, Type: "supergroup", Title: "Alpha Group"},
+		Text:    "/invite",
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
+		t.Fatal(err)
+	}
+	card := e.api.cardAt(t, -10001, 21)
+	// With MiniAppName configured, primary button is Mini App startapp=invite_<id>.
+	miniBtn := findButton(t, card, "🌐 打开受邀提交页")
+	if miniBtn.Style != "primary" || !strings.Contains(miniBtn.URL, "?startapp=invite_") {
+		t.Fatalf("mini app CTA = %+v", miniBtn)
+	}
+	dmBtn := findButton(t, card, "💬 私聊提交")
+	_, invID, _ := strings.Cut(dmBtn.URL, "?start=invite_")
+
+	// Non-sponsor clicking Adjust or Cancel gets explicit toast and card does NOT change.
+	e.click(t, 301, card, "⚙️ 调整")
+	if toast := e.api.lastToast(); !strings.Contains(toast, "仅发起人") {
+		t.Fatalf("non-sponsor adjust toast = %q", toast)
+	}
+	if after := e.api.cardAt(t, -10001, 21); after.Text != card.Text {
+		t.Fatalf("non-sponsor mutated card: %q", after.Text)
+	}
+
+	// Sponsor adjusts in place: switch preset -> allow_pick -> require_confirm -> back to invite card.
+	e.click(t, 200, card, "⚙️ 调整")
+	adj := e.api.cardAt(t, -10001, 21)
+	if adj.ID != card.ID || !strings.Contains(adj.Text, "调整邀请配置") {
+		t.Fatalf("adjust panel = %+v", adj)
+	}
+	e.click(t, 200, adj, "🎯 切换方案")
+	e.click(t, 200, e.api.cardAt(t, -10001, 21), "🎬 全量解锁")
+	adj = e.api.cardAt(t, -10001, 21)
+	if !strings.Contains(adj.Text, "全量解锁") {
+		t.Fatalf("preset not updated: %q", adj.Text)
+	}
+	e.click(t, 200, adj, "☐ 允许受邀人自选")
+	e.click(t, 200, e.api.cardAt(t, -10001, 21), "☐ 需我确认后再测")
+	e.click(t, 200, e.api.cardAt(t, -10001, 21), "↩️ 返回邀请卡")
+	updatedCard := e.api.cardAt(t, -10001, 21)
+	if updatedCard.ID != card.ID || !strings.Contains(updatedCard.Text, "需发起人确认") || !strings.Contains(updatedCard.Text, "允许自选") {
+		t.Fatalf("updated invite card = %q", updatedCard.Text)
+	}
+
+	// Simulate sponsor NEVER having started DM with the bot (403 on DM sendMessage).
+	e.api.mu.Lock()
+	e.api.blockedDM = map[int64]bool{200: true}
+	e.api.mu.Unlock()
+
+	// Invitee 301 opens DM, switches preset, sends YAML, filters, and submits for confirmation!
+	e.send(301, "/start invite_"+invID)
+	guidance := e.api.cardAt(t, 301, 0)
+	if !strings.Contains(guidance.Text, "Alpha Group") || !strings.Contains(guidance.Text, "绝不发往群聊") {
+		t.Fatalf("DM guidance card = %q", guidance.Text)
+	}
+	findButton(t, guidance, "🌐 浮层提交")
+	findButton(t, guidance, "🎯 切换方案")
+	findButton(t, guidance, "❌ 放弃邀请")
+
+	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
+	preview := e.api.cardAt(t, 301, 0)
+	if !strings.Contains(preview.Text, "受邀预览确认") {
+		t.Fatalf("preview confirm card = %q", preview.Text)
+	}
+	// Keyword filter in DM preview card.
+	e.click(t, 301, preview, "🔍 关键词筛选")
+	e.send(301, "JP")
+	filteredPreview := e.api.cardAt(t, 301, 0)
+	if !strings.Contains(filteredPreview.Text, "筛选后 1 个") {
+		t.Fatalf("filtered preview card = %q", filteredPreview.Text)
+	}
+	e.click(t, 301, filteredPreview, "📤 提交给发起人确认")
+
+	// Verify tg_active cleared for invitee 301.
+	if slot, _ := e.bot.activeKey(ctx, 301); strings.HasPrefix(slot, "invite_") {
+		t.Fatalf("tg_active not cleared after submit: %q", slot)
+	}
+
+	// Verify group card updated in place to pending_confirm with DIRECT sponsor links and NO phantom button text!
+	pendingCard := e.api.cardAt(t, -10001, 21)
+	if pendingCard.ID != card.ID || !strings.Contains(pendingCard.Text, "等待发起人确认") {
+		t.Fatalf("pending_confirm group card = %+v", pendingCard)
+	}
+	if strings.Contains(e.api.allMessages(), "发起人查看草稿") {
+		t.Fatalf("legacy phantom button text leaked into messages:\n%s", e.api.allMessages())
+	}
+	confirmDM := findButton(t, pendingCard, "✅ 前往私聊确认")
+	if !strings.Contains(confirmDM.URL, "?start=launch_"+invID) {
+		t.Fatalf("sponsor confirm DM link = %q", confirmDM.URL)
+	}
+	confirmWeb := findButton(t, pendingCard, "🌐 工作台确认")
+	if !strings.Contains(confirmWeb.URL, "?startapp=launch_"+invID) {
+		t.Fatalf("sponsor confirm web link = %q", confirmWeb.URL)
+	}
+
+	// Sponsor cancels pending invite -> card converges to canceled -> sponsor clicks Reissue -> edits SAME card in place!
+	e.api.mu.Lock()
+	e.api.blockedDM[200] = false
+	e.api.mu.Unlock()
+	e.click(t, 200, pendingCard, "✖ 取消")
+	canceledCard := e.api.cardAt(t, -10001, 21)
+	if canceledCard.ID != card.ID || !strings.Contains(canceledCard.Text, "测试邀请已取消") {
+		t.Fatalf("canceled card = %+v", canceledCard)
+	}
+	e.click(t, 200, canceledCard, "🔁 重新发起")
+	reissuedCard := e.api.cardAt(t, -10001, 21)
+	if reissuedCard.ID != card.ID || !strings.Contains(reissuedCard.Text, "测试邀请") || !strings.Contains(reissuedCard.Text, "需发起人确认") {
+		t.Fatalf("reissued card did not preserve config in place: %+v", reissuedCard)
+	}
+	newDM := findButton(t, reissuedCard, "💬 私聊提交")
+	if newDM.URL == dmBtn.URL {
+		t.Fatal("reissued invite reused old ID instead of generating a new ID")
+	}
+}
+
+func TestInviteeSingleTaskReportClosureInPrivateGroupAndPersonalQuota(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnvWithExecutor(t, true, worker.NewLocalExecutor(worker.LocalOptions{StateDir: t.TempDir(), BackendID: "b1"}), func(c *Config) {
+		c.PollInterval = time.Hour
+	})
+	setupGroup(t, e)
+	// Enable PrivateDetails + ListedOnly (only sponsor 200 is on allowlist; invitee 301 is a regular ungranted group member).
+	g, err := e.ctrl.Group(ctx, "-10001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Policy.PrivateDetails = true
+	g.Policy.ListedOnly = true
+	g.Policy.TelegramUsers = []string{"200"}
+	if _, err := e.ctrl.ConfigureGroup(ctx, "100", g.ID, g.Policy); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sponsor 200 invites ungranted member 301.
+	msg := &Message{
+		MessageID: 70, ThreadID: 33,
+		From:    &User{ID: 200, FirstName: "Sponsor"},
+		ReplyTo: &Message{MessageID: 69, From: &User{ID: 301, FirstName: "Guest"}},
+		Chat:    Chat{ID: -10001, Type: "supergroup"},
+		Text:    "/invite",
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
+		t.Fatal(err)
+	}
+	card := e.api.cardAt(t, -10001, 33)
+	_, invID, _ := strings.Cut(findButton(t, card, "💬 私聊提交").URL, "?start=invite_")
+	e.send(301, "/start invite_"+invID)
+	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
+	e.click(t, 301, e.api.cardAt(t, 301, 0), "✅ 确认开测")
+
+	tasks, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks = %v err=%v", tasks, err)
+	}
+	e.dispatch(tasks[0].TaskID)
+	e.bot.drain(ctx)
+
+	// Group topic must NOT have any report image (PrivateDetails + ListedOnly).
+	if e.api.photoCount() != 0 {
+		t.Fatalf("private/listed group leaked %d report images", e.api.photoCount())
+	}
+	doneCard := e.api.cardAt(t, -10001, 33)
+
+	// Unrelated 3rd member 302 clicking "私聊看原图" MUST be rejected!
+	e.click(t, 302, doneCard, "私聊看原图")
+	if toast := e.api.lastToast(); !strings.Contains(toast, "不属于") {
+		t.Fatalf("3rd party group-report toast = %q", toast)
+	}
+	if e.api.photoCount() != 0 {
+		t.Fatal("3rd party received report image")
+	}
+
+	// Verified ungranted invitee 301 clicking "私聊看原图" MUST receive the report in DM!
+	e.click(t, 301, doneCard, "私聊看原图")
+	if e.api.photoCount() != 1 || e.api.photo(0).ChatID != 301 {
+		t.Fatalf("invitee did not receive DM report: count=%d", e.api.photoCount())
+	}
+	// Invitee 301 STILL has NO personal grant and cannot list personal or group tasks!
+	if _, err := e.ctrl.Backends(ctx, "301"); err == nil {
+		t.Fatal("invitee gained personal backends grant")
+	}
+	if _, err := e.ctrl.ScopedTasks(ctx, "301", "-10001"); err == nil {
+		t.Fatal("non-allowlisted invitee gained ScopedTasks access")
+	}
+
+	// If invitee 301 leaves the group, fail-closed immediately blocks subsequent report requests!
+	e.api.mu.Lock()
+	e.api.nonMember = map[int64]bool{301: true}
+	e.api.mu.Unlock()
+	e.click(t, 301, doneCard, "私聊看原图")
+	if e.api.photoCount() != 1 {
+		t.Fatal("removed member was still able to fetch report image")
+	}
+	if toast := e.api.lastToast(); !strings.Contains(toast, "群成员身份") {
+		t.Fatalf("removed member toast = %q", toast)
+	}
+}
+
+func TestPersonalQuotaGroupInviteDeliveryAndGroupReportToggle(t *testing.T) {
+	for _, allowGroupReport := range []bool{false, true} {
+		name := "dm_only"
+		if allowGroupReport {
+			name = "group_report_on"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			e := newBotEnvWithExecutor(t, true, worker.NewLocalExecutor(worker.LocalOptions{StateDir: t.TempDir(), BackendID: "b1"}), func(c *Config) {
+				c.PollInterval = time.Hour
+			})
+			setupGroup(t, e)
+
+			msg := &Message{
+				MessageID: 80, ThreadID: 44,
+				From:    &User{ID: 200, FirstName: "Sponsor"},
+				ReplyTo: &Message{MessageID: 79, From: &User{ID: 301, FirstName: "Guest"}},
+				Chat:    Chat{ID: -10001, Type: "supergroup"},
+				Text:    "/invite",
+			}
+			if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
+				t.Fatal(err)
+			}
+			card := e.api.cardAt(t, -10001, 44)
+			e.click(t, 200, card, "⚙️ 调整")
+			e.click(t, 200, e.api.cardAt(t, -10001, 44), "💳 切到个人额度")
+			if allowGroupReport {
+				e.click(t, 200, e.api.cardAt(t, -10001, 44), "☐ 个人额度回群出图")
+			}
+			e.click(t, 200, e.api.cardAt(t, -10001, 44), "↩️ 返回邀请卡")
+			updated := e.api.cardAt(t, -10001, 44)
+			_, invID, _ := strings.Cut(findButton(t, updated, "💬 私聊提交").URL, "?start=invite_")
+
+			e.send(301, "/start invite_"+invID)
+			e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
+			e.click(t, 301, e.api.cardAt(t, 301, 0), "✅ 确认开测")
+
+			tasks := e.tasks("200")
+			if len(tasks) != 1 || tasks[0].GroupID != "" {
+				t.Fatalf("expected 1 personal-quota task, got %+v", tasks)
+			}
+			e.dispatch(tasks[0].TaskID)
+			e.bot.drain(ctx)
+
+			groupCard := e.api.cardAt(t, -10001, 44)
+			if groupCard.ID != card.ID || !strings.Contains(groupCard.Text, "完成") {
+				t.Fatalf("personal-quota group card did not update in place to terminal state: %+v", groupCard)
+			}
+			if allowGroupReport {
+				if e.api.photoCount() != 1 || e.api.photo(0).ChatID != -10001 {
+					t.Fatalf("expected group report image when personal_group_report=1, got count=%d", e.api.photoCount())
+				}
+			} else {
+				if e.api.photoCount() != 0 {
+					t.Fatalf("expected no group image when personal_group_report=0, got %d", e.api.photoCount())
+				}
+				// Invitee 301 can still fetch the report privately from the group card!
+				e.click(t, 301, groupCard, "私聊看原图")
+				if e.api.photoCount() != 1 || e.api.photo(0).ChatID != 301 {
+					t.Fatalf("invitee failed to fetch personal-quota report privately: count=%d", e.api.photoCount())
+				}
+			}
+		})
+	}
+}
+
+func TestGuestInviteHTTPAPIIsolationAndLifecycle(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnvWithExecutor(t, true, worker.NewLocalExecutor(worker.LocalOptions{StateDir: t.TempDir(), BackendID: "b1"}), func(c *Config) {
+		c.PollInterval = time.Hour
+	})
+	setupGroup(t, e)
+	// Restrict group to PrivateDetails so only sponsor + invitee of THIS invite may see its result/PNG.
+	g, _ := e.ctrl.Group(ctx, "-10001")
+	g.Policy.PrivateDetails = true
+	if _, err := e.ctrl.ConfigureGroup(ctx, "100", g.ID, g.Policy); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create an open group invite with allow_pick=true.
+	msg := &Message{MessageID: 90, ThreadID: 55, From: &User{ID: 200, FirstName: "Sponsor"}, Chat: Chat{ID: -10001, Type: "supergroup", Title: "HTTP Group"}, Text: "/invite open"}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
+		t.Fatal(err)
+	}
+	card := e.api.cardAt(t, -10001, 55)
+	e.click(t, 200, card, "⚙️ 调整")
+	e.click(t, 200, e.api.cardAt(t, -10001, 55), "☐ 允许受邀人自选")
+	e.click(t, 200, e.api.cardAt(t, -10001, 55), "↩️ 返回邀请卡")
+	_, invID, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 55), "💬 私聊提交").URL, "?start=invite_")
+
+	// Mint real Telegram Mini App sessions for ungranted guests 301, 302 and sponsor 200.
+	sess301, err := e.ctrl.TelegramSession(ctx, "301")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess302, err := e.ctrl.TelegramSession(ctx, "302")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess200, err := e.ctrl.TelegramSession(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Also create a web-only account NOT bound to Telegram.
+	webAcc, err := e.ctrl.CreateAccount(ctx, "100", control.AccountInput{Username: "unlinked_web", Password: "password-1234", Grant: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessWeb, err := e.ctrl.Login(ctx, webAcc.Username, "password-1234")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	handler := e.bot.InviteHandler(e.ctrl.HTTPAuthenticator(nil))
+	doReq := func(method, path string, sess *control.Session, body any) *httptest.ResponseRecorder {
+		var rBody *bytes.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			rBody = bytes.NewReader(raw)
+		} else {
+			rBody = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, "http://localhost"+path, rBody)
+		if sess != nil {
+			req.AddCookie(&http.Cookie{Name: control.SessionCookie, Value: sess.Token})
+			if method != http.MethodGet {
+				req.Header.Set(control.CSRFHeader, sess.CSRF)
+				req.Header.Set("Origin", "http://localhost")
+			}
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Unauthenticated -> 401 unauthorized.
+	if rec := doReq(http.MethodGet, "/v1/telegram/invites/"+invID, nil, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Unlinked web account -> 403 telegram_unlinked.
+	if rec := doReq(http.MethodGet, "/v1/telegram/invites/"+invID, &sessWeb, nil); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "telegram_unlinked") {
+		t.Fatalf("unlinked GET = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Guest 301 opens & claims open invite -> 200 with available_presets populated.
+	rec := doReq(http.MethodGet, "/v1/telegram/invites/"+invID, &sess301, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("guest 301 GET = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var ctxResp inviteContextResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &ctxResp); err != nil {
+		t.Fatal(err)
+	}
+	if ctxResp.State != inviteStateClaimed || !ctxResp.CanSubmit || !ctxResp.AllowPick || len(ctxResp.AvailablePresets) == 0 {
+		t.Fatalf("unexpected context response: %+v", ctxResp)
+	}
+
+	// 4. Guest 302 attempting to open while 301 holds 2m lease -> 409 claimed_by_other (no leaked data).
+	rec = doReq(http.MethodGet, "/v1/telegram/invites/"+invID, &sess302, nil)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "claimed_by_other") {
+		t.Fatalf("guest 302 concurrent GET = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Guest 301 releases -> guest 302 can now claim, or 301 re-claims.
+	if rec := doReq(http.MethodPost, "/v1/telegram/invites/"+invID+"/release", &sess301, nil); rec.Code != http.StatusOK {
+		t.Fatalf("release = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodGet, "/v1/telegram/invites/"+invID, &sess301, nil); rec.Code != http.StatusOK {
+		t.Fatalf("re-claim by 301 = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 6. Guest 301 previews invalid input -> error without consuming invite, then previews valid YAML with preset override.
+	if rec := doReq(http.MethodPost, "/v1/telegram/invites/"+invID+"/preview", &sess301, map[string]any{
+		"input": map[string]any{"value": "not-a-node"},
+	}); rec.Code == http.StatusOK {
+		var pResp invitePreviewResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &pResp)
+		if pResp.Filtered != 0 {
+			t.Fatalf("expected 0 filtered for invalid input: %+v", pResp)
+		}
+	}
+	rec = doReq(http.MethodPost, "/v1/telegram/invites/"+invID+"/preview", &sess301, map[string]any{
+		"input":       map[string]any{"value": nativeYAML},
+		"preset_kind": "quick",
+		"preset_id":   "unlock",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var prevResp invitePreviewResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &prevResp); err != nil {
+		t.Fatal(err)
+	}
+	if prevResp.Filtered != 4 || prevResp.Preset.ID != "unlock" {
+		t.Fatalf("unexpected preview: filtered=%d preset=%+v", prevResp.Filtered, prevResp.Preset)
+	}
+
+	// 7. Guest 301 submits -> 200 submitted with task_id; duplicate submit -> 409!
+	rec = doReq(http.MethodPost, "/v1/telegram/invites/"+invID+"/submit", &sess301, map[string]any{
+		"draft_id": prevResp.DraftID,
+		"revision": prevResp.Revision,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("submit = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var subResp inviteSubmitResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &subResp); err != nil {
+		t.Fatal(err)
+	}
+	if subResp.State != inviteStateSubmitted || subResp.TaskID == "" {
+		t.Fatalf("unexpected submit response: %+v", subResp)
+	}
+	if dup := doReq(http.MethodPost, "/v1/telegram/invites/"+invID+"/submit", &sess301, map[string]any{
+		"draft_id": prevResp.DraftID,
+		"revision": prevResp.Revision,
+	}); dup.Code != http.StatusConflict {
+		t.Fatalf("duplicate submit = %d body=%s, want 409", dup.Code, dup.Body.String())
+	}
+
+	// Dispatch task to completion.
+	e.dispatch(subResp.TaskID)
+	e.bot.drain(ctx)
+
+	// 8. Both guest 301 and sponsor 200 can read /task, /result, and /report.png!
+	for _, pair := range []struct {
+		who  string
+		sess *control.Session
+	}{{"invitee 301", &sess301}, {"sponsor 200", &sess200}} {
+		if r := doReq(http.MethodGet, "/v1/telegram/invites/"+invID+"/task", pair.sess, nil); r.Code != http.StatusOK {
+			t.Fatalf("%s GET /task = %d body=%s", pair.who, r.Code, r.Body.String())
+		}
+		if r := doReq(http.MethodGet, "/v1/telegram/invites/"+invID+"/result", pair.sess, nil); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "US Node") {
+			t.Fatalf("%s GET /result = %d body=%s", pair.who, r.Code, r.Body.String())
+		}
+		rPNG := doReq(http.MethodGet, "/v1/telegram/invites/"+invID+"/report.png?scale=1", pair.sess, nil)
+		if rPNG.Code != http.StatusOK || rPNG.Header().Get("Content-Type") != "image/png" {
+			t.Fatalf("%s GET /report.png = %d ct=%q", pair.who, rPNG.Code, rPNG.Header().Get("Content-Type"))
+		}
+		if _, err := png.Decode(bytes.NewReader(rPNG.Body.Bytes())); err != nil {
+			t.Fatalf("%s report.png invalid PNG: %v", pair.who, err)
+		}
+	}
+
+	// 9. Unrelated member 302 is blocked from /task, /result, /report.png AND GET invite!
+	for _, suffix := range []string{"", "/task", "/result", "/report.png"} {
+		r := doReq(http.MethodGet, "/v1/telegram/invites/"+invID+suffix, &sess302, nil)
+		if r.Code != http.StatusForbidden && r.Code != http.StatusConflict {
+			t.Fatalf("3rd party 302 GET %s = %d body=%s", suffix, r.Code, r.Body.String())
+		}
+	}
+
+	// 10. Guest 301 still has ZERO personal access on control service!
+	if _, err := e.ctrl.Backends(ctx, strconv.Itoa(301)); err == nil {
+		t.Fatal("guest 301 acquired personal Backends access via HTTP invite API")
+	}
+
+	// 11. If guest 301 leaves the group, /result and /report.png immediately return 403!
+	e.api.mu.Lock()
+	e.api.nonMember = map[int64]bool{301: true}
+	e.api.mu.Unlock()
+	if r := doReq(http.MethodGet, "/v1/telegram/invites/"+invID+"/result", &sess301, nil); r.Code != http.StatusForbidden {
+		t.Fatalf("removed invitee GET /result = %d, want 403", r.Code)
+	}
+}
