@@ -289,11 +289,21 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 		return b.startGroupInvite(ctx, m, actor, g, l, false, "")
 	}
 	staged, source, hasInput, e := b.groupTestInput(ctx, m, actor, query, args, l)
-	var argErr *testArgsError
-	if errors.As(e, &argErr) {
-		return say(esc(argErr.Error()))
-	}
 	if e != nil {
+		if m.Document != nil || looksImportable(args) {
+			if delErr := b.queueSensitiveDelete(ctx, m.Chat.ID, m.MessageID, m.From.ID); delErr != nil {
+				return delErr
+			}
+		}
+		if replyImportable(m) {
+			if delErr := b.queueSensitiveDelete(ctx, m.Chat.ID, m.ReplyTo.MessageID, m.From.ID); delErr != nil {
+				return delErr
+			}
+		}
+		var argErr *testArgsError
+		if errors.As(e, &argErr) {
+			return say(esc(argErr.Error()))
+		}
 		return say(tr(l, "❌ 无法读取配置文件，请重试或私聊发送"))
 	}
 	if !hasInput {

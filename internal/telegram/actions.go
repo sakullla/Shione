@@ -865,12 +865,23 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 		}
 		return b.startGroupInviteFromCallback(ctx, q, a, actor, g, l)
 	case "group-cancel":
+		if b.isDeliveryCard(ctx, a.Chat, q.Message.MessageID) {
+			return toast(toastExpired)
+		}
+		if strings.HasPrefix(a.Value, "source_") {
+			taken, err := b.takeGroupSource(ctx, a.Chat, a.Value, a.TGID, false)
+			if err != nil {
+				return err
+			}
+			if !taken {
+				return toast(toastExpired)
+			}
+		}
 		if e := b.answer(ctx, q.ID, ""); e != nil {
 			return e
 		}
 		// The staged input goes like an expired one: the source messages are
 		// deleted and the card is cleaned up after a short while.
-		_ = b.discardGroupSource(ctx, a.Chat, a.Value, a.TGID)
 		return b.closeGroupCard(ctx, a.Chat, q.Message.MessageID, tr(l, "⏹ 已取消测试"))
 	case "group-report", "group-stop", "group-refresh", "group-retest":
 		status, e := b.ctrl.Status(ctx, actor, a.Value)

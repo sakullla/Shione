@@ -71,11 +71,12 @@ func decodeStagedGroupInput(raw string) (stagedGroupInput, error) {
 // The private payload expires and is removed once the controller owns the task or draft.
 func (b *Bot) groupTestInput(ctx context.Context, m *Message, actor, query, args string, l lang) (stagedGroupInput, int64, bool, error) {
 	replyDoc, replyText := replySource(m)
+	replyHasInput := replyDoc != nil || looksImportable(replyText)
 	kind := sourceNone
 	switch {
 	case m.Document != nil:
 		kind = sourceFile
-	case replyDoc != nil || replyText != "":
+	case replyHasInput:
 		kind = sourceReply
 	}
 	// Rules of either quota scope may be named; the chosen scope resolves
@@ -89,10 +90,10 @@ func (b *Bot) groupTestInput(ctx context.Context, m *Message, actor, query, args
 	preset, rest := parsed.Launch.Preset, parsed.Input
 	source := m
 	if rest == "" && m.Document == nil {
-		if m.ReplyTo == nil || m.ReplyTo.From != nil && m.ReplyTo.From.IsBot {
-			// No input: the caller falls back to the choose-quota flow, where
-			// these choices do not apply; it tells the user so.
-			return stagedGroupInput{Preset: preset, Overrides: parsed.Launch.Overrides}, 0, false, nil
+		if !replyHasInput {
+			// No importable input (including replies to normal member chat messages):
+			// caller routes to the unified group test/invitation card.
+			return stagedGroupInput{Preset: preset, Overrides: parsed.Launch.Overrides, Notes: parsed.Launch.Notes}, 0, false, nil
 		}
 		source = m.ReplyTo
 		rest = replyText
@@ -113,6 +114,9 @@ func (b *Bot) groupTestInput(ctx context.Context, m *Message, actor, query, args
 		}
 		staged.Input = control.InputRequest{Value: string(buf), FileName: doc.FileName}
 		return staged, source.MessageID, true, nil
+	}
+	if !looksImportable(rest) {
+		return stagedGroupInput{Preset: preset, Overrides: parsed.Launch.Overrides, Notes: parsed.Launch.Notes}, 0, false, nil
 	}
 	input, ok := DetectInput(rest)
 	staged.Input = input
@@ -404,22 +408,26 @@ func (b *Bot) cleanGroupSources(ctx context.Context) {
 }
 
 // queueGroupInputDelete immediately queues cleanup for a group /test message
-// with subscription input: messages carrying real subscriptions/files get
-// warn=1 (DM alert if bot lacks delete permission), while a plain command
-// replying to a sensitive message gets warn=0 (silent delete attempt).
+// with subscription input: only messages that actually carry an attached file
+// or importable text get warn=1 (DM alert if bot lacks delete permission);
+// plain commands or non-sensitive messages use warn=0 (silent delete attempt).
 func (b *Bot) queueGroupInputDelete(ctx context.Context, m *Message, source int64, args string) error {
 	if m.Chat.ID >= 0 {
 		return nil
 	}
+	msgSensitive := m.Document != nil || looksImportable(args)
 	if source == m.MessageID {
-		return b.queueSensitiveDelete(ctx, m.Chat.ID, m.MessageID, m.From.ID)
+		if msgSensitive {
+			return b.queueSensitiveDelete(ctx, m.Chat.ID, m.MessageID, m.From.ID)
+		}
+		return b.queueGroupCommand(ctx, m.Chat.ID, m.MessageID, m.From.ID)
 	}
-	if source > 0 {
+	if source > 0 && replyImportable(m) {
 		if err := b.queueSensitiveDelete(ctx, m.Chat.ID, source, m.From.ID); err != nil {
 			return err
 		}
 	}
-	if m.Document != nil || looksImportable(args) {
+	if msgSensitive {
 		return b.queueSensitiveDelete(ctx, m.Chat.ID, m.MessageID, m.From.ID)
 	}
 	return b.queueGroupCommand(ctx, m.Chat.ID, m.MessageID, m.From.ID)
@@ -933,6 +941,17 @@ func (b *Bot) buildStagedSubmitRequest(ctx context.Context, actor, quotaGroupID 
 	}
 	if staged.IgnorePrefParams {
 		req.Params = nil
+	}
+	if (staged.IgnorePrefFilter || staged.IgnorePrefParams) && req.RuleID != "" {
+		// Keep the rule's expanded backends (plus Items/PerNodeLimit and the
+		// untouched Filter/Params side already copied onto req) and clear RuleID
+		// so control.submitDirectWithNodes does not re-inject the cleared field.
+		if len(req.Backends) == 0 {
+			if rb := ruleBackends(cat, req.RuleID); len(rb) > 0 {
+				req.Backends = rb
+			}
+		}
+		req.RuleID = ""
 	}
 	return req, cat, notes, nil
 }

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/tideecho/tideecho/internal/control"
+	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
 )
 
@@ -760,4 +761,289 @@ func TestUnifiedGroupFlowConfirmCardAdjustLaunchAndTerminalNewTest(t *testing.T)
 	if !strings.Contains(fallbackNew.Text, "测试邀请") || !strings.Contains(fallbackNew.Text, "自动使用个人额度") {
 		t.Fatalf("group-new personal fallback = %q", fallbackNew.Text)
 	}
+}
+
+// TestGroupReplyToPlainChatRoutesToTargetedInviteWithoutDeletingChat covers
+// T3-A2 finding 1: replying /test@bot to a normal chat message must create a
+// targeted invitation without deleting the replied chat message or sending
+// warn=1 DM alerts, and non-importable /test@bot options (open / items=) also
+// route cleanly with warn=0.
+func TestGroupReplyToPlainChatRoutesToTargetedInviteWithoutDeletingChat(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false, func(c *Config) { c.PollInterval = time.Hour })
+	setupGroup(t, e)
+	e.api.mu.Lock()
+	e.api.deleteError = 400
+	e.api.mu.Unlock()
+
+	e.groupMsg(t, &Message{
+		MessageID: 601, ThreadID: 61,
+		From:    &User{ID: 200, FirstName: "Sponsor"},
+		Text:    "/test@TestBot",
+		ReplyTo: &Message{MessageID: 600, ThreadID: 61, From: &User{ID: 301, FirstName: "Guest"}, Text: "今天天气不错"},
+	})
+	card := e.api.cardAt(t, -10001, 61)
+	if !strings.Contains(card.Text, "测试邀请") || !strings.Contains(card.Text, "Guest") {
+		t.Fatalf("reply to plain chat should create targeted invite: %q", card.Text)
+	}
+	if _, _, _, ok := e.pendingDelete(t, -10001, 600); ok {
+		t.Fatal("replied normal chat message 600 must NOT be queued for deletion")
+	}
+	if _, warn, _, ok := e.pendingDelete(t, -10001, 601); !ok || warn != 0 {
+		t.Fatalf("plain /test@bot command warn=%d ok=%v, want warn=0", warn, ok)
+	}
+
+	// Non-importable /test@bot options route to unified invite with warn=0.
+	e.groupMsg(t, &Message{MessageID: 602, ThreadID: 62, From: &User{ID: 200}, Text: "/test@TestBot open"})
+	if c := e.api.cardAt(t, -10001, 62); !strings.Contains(c.Text, "开放测试邀请") {
+		t.Fatalf("/test@TestBot open = %q", c.Text)
+	}
+	if _, warn, _, ok := e.pendingDelete(t, -10001, 602); !ok || warn != 0 {
+		t.Fatalf("/test@TestBot open delete warn=%d ok=%v, want warn=0", warn, ok)
+	}
+
+	e.groupMsg(t, &Message{MessageID: 603, ThreadID: 63, From: &User{ID: 200}, Text: "/test@TestBot items=latency.tcp"})
+	if c := e.api.cardAt(t, -10001, 63); !strings.Contains(c.Text, "测试邀请") || !strings.Contains(c.Text, "自定义检测项") {
+		t.Fatalf("/test@TestBot items= = %q", c.Text)
+	}
+	if _, warn, _, ok := e.pendingDelete(t, -10001, 603); !ok || warn != 0 {
+		t.Fatalf("/test@TestBot items= delete warn=%d ok=%v, want warn=0", warn, ok)
+	}
+
+	e.bot.cleanGroupSources(ctx)
+	if strings.Contains(e.api.allMessages(), "源消息未能删除") {
+		t.Fatalf("plain commands/chat triggered spurious DM delete warning:\n%s", e.api.allMessages())
+	}
+}
+
+// TestGroupTestDeletesSensitiveSourceOnParseOrAttachmentError covers T3-A2
+// finding 2: invalid /test arguments or failed/oversized attachments must still
+// queue warn=1 deletion on any sensitive command or replied source message.
+func TestGroupTestDeletesSensitiveSourceOnParseOrAttachmentError(t *testing.T) {
+	e := newBotEnv(t, false, func(c *Config) { c.PollInterval = time.Hour })
+	setupGroup(t, e)
+
+	// 1. Invalid regex with inline subscription URL.
+	e.groupMsg(t, &Message{MessageID: 610, ThreadID: 64, From: &User{ID: 200}, Text: "/test@TestBot https://example.com/sub?token=secret (bad"})
+	if c := e.api.cardAt(t, -10001, 64); !strings.Contains(c.Text, "无效的筛选正则") {
+		t.Fatalf("bad regex reply = %q", c.Text)
+	}
+	if _, warn, _, ok := e.pendingDelete(t, -10001, 610); !ok || warn != 1 {
+		t.Fatalf("inline sub with bad regex warn=%d ok=%v, want warn=1", warn, ok)
+	}
+
+	// 2. Invalid regex replying to sensitive YAML.
+	e.groupMsg(t, &Message{
+		MessageID: 612, ThreadID: 65, From: &User{ID: 200}, Text: "/test@TestBot x (bad",
+		ReplyTo: &Message{MessageID: 611, ThreadID: 65, From: &User{ID: 200}, Text: nativeYAML},
+	})
+	if c := e.api.cardAt(t, -10001, 65); !strings.Contains(c.Text, "无效的筛选正则") {
+		t.Fatalf("reply bad regex reply = %q", c.Text)
+	}
+	if _, warn, _, ok := e.pendingDelete(t, -10001, 611); !ok || warn != 1 {
+		t.Fatalf("replied YAML with bad regex warn=%d ok=%v, want warn=1", warn, ok)
+	}
+
+	// 3. Oversized attached config file (> 16 MiB).
+	e.groupMsg(t, &Message{
+		MessageID: 613, ThreadID: 66, From: &User{ID: 200}, Caption: "/test@TestBot",
+		Document: &Document{FileID: "huge", FileName: "sub.yaml", FileSize: 17 << 20},
+	})
+	if c := e.api.cardAt(t, -10001, 66); !strings.Contains(c.Text, "无法读取配置文件") {
+		t.Fatalf("oversized doc reply = %q", c.Text)
+	}
+	if _, warn, _, ok := e.pendingDelete(t, -10001, 613); !ok || warn != 1 {
+		t.Fatalf("oversized attachment warn=%d ok=%v, want warn=1", warn, ok)
+	}
+
+	// 4. Reply to an attachment whose download fails.
+	e.groupMsg(t, &Message{
+		MessageID: 615, ThreadID: 67, From: &User{ID: 200}, Text: "/test@TestBot",
+		ReplyTo: &Message{
+			MessageID: 614, ThreadID: 67, From: &User{ID: 200},
+			Document: &Document{FileID: "missing-file", FileName: "nodes.yaml", FileSize: 128},
+		},
+	})
+	if c := e.api.cardAt(t, -10001, 67); !strings.Contains(c.Text, "无法读取配置文件") {
+		t.Fatalf("failed reply doc reply = %q", c.Text)
+	}
+	if _, warn, _, ok := e.pendingDelete(t, -10001, 614); !ok || warn != 1 {
+		t.Fatalf("replied unreadable doc warn=%d ok=%v, want warn=1", warn, ok)
+	}
+}
+
+// TestStaleGroupCancelNeverOverwritesOrDeletesLiveOrTerminalTaskCard covers
+// T3-A2 finding 3: replaying a stale group-cancel callback after launch (or
+// against any delivery card) must return toastExpired without overwriting or
+// scheduling deletion of the task card.
+func TestStaleGroupCancelNeverOverwritesOrDeletesLiveOrTerminalTaskCard(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false, func(c *Config) { c.PollInterval = time.Hour })
+	setupGroup(t, e)
+
+	e.groupMsg(t, &Message{MessageID: 620, ThreadID: 68, From: &User{ID: 200}, Text: "/test@TestBot " + nativeYAML})
+	confirm := e.api.cardAt(t, -10001, 68)
+	e.click(t, 200, confirm, lblLaunch)
+	live := e.api.cardAt(t, -10001, 68)
+	if live.ID != confirm.ID || !strings.HasPrefix(live.Text, "<b>⏳ 排队中") {
+		t.Fatalf("expected live progress card, got %+v", live)
+	}
+
+	// Replay stale cancel button while task is running.
+	e.click(t, 200, confirm, lblCancel)
+	if got := e.api.lastToast(); got != toastExpired {
+		t.Fatalf("stale cancel on running card toast = %q, want %q", got, toastExpired)
+	}
+	if after := e.api.cardAt(t, -10001, 68); after.ID != live.ID || !strings.HasPrefix(after.Text, "<b>⏳ 排队中") {
+		t.Fatalf("stale cancel overwrote running card: %+v", after)
+	}
+	if _, _, _, ok := e.pendingDelete(t, -10001, live.ID); ok {
+		t.Fatal("stale cancel scheduled deletion of running progress card")
+	}
+
+	// Finish task and replay stale cancel button on terminal card.
+	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("tasks = %v err=%v", jobs, err)
+	}
+	e.dispatch(jobs[0].TaskID)
+	e.bot.drain(ctx)
+	done := e.api.cardAt(t, -10001, 68)
+	if done.ID != live.ID || !strings.HasPrefix(done.Text, "<b>✅ 已完成") {
+		t.Fatalf("expected terminal card, got %+v", done)
+	}
+
+	e.click(t, 200, confirm, lblCancel)
+	if got := e.api.lastToast(); got != toastExpired {
+		t.Fatalf("stale cancel on terminal card toast = %q, want %q", got, toastExpired)
+	}
+	if after := e.api.cardAt(t, -10001, 68); after.ID != done.ID || !strings.HasPrefix(after.Text, "<b>✅ 已完成") {
+		t.Fatalf("stale cancel overwrote terminal card: %+v", after)
+	}
+	if _, _, _, ok := e.pendingDelete(t, -10001, done.ID); ok {
+		t.Fatal("stale cancel scheduled deletion of terminal task card")
+	}
+
+	// Legacy non-source_ group-cancel on a delivery card is also blocked.
+	legacySess := &session{Actor: "200", TGID: 200, ChatID: -10001, ThreadID: 68, lang: langZH}
+	legacyKeys, err := e.bot.keys(ctx, legacySess, [][]choice{{{lblCancel, "group-cancel", ""}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyCancelCard := sentMessage{ID: done.ID, ChatID: -10001, ThreadID: 68}
+	legacyCancelCard.Markup.Rows = legacyKeys
+	e.click(t, 200, legacyCancelCard, lblCancel)
+	if got := e.api.lastToast(); got != toastExpired {
+		t.Fatalf("legacy cancel on delivery card toast = %q, want %q", got, toastExpired)
+	}
+	if after := e.api.cardAt(t, -10001, 68); !strings.HasPrefix(after.Text, "<b>✅ 已完成") {
+		t.Fatalf("legacy cancel overwrote delivery card: %+v", after)
+	}
+}
+
+// TestGroupRuleFallbackClearFilterAndResetParamsBypassRuleReinjection covers
+// T3-A2 finding 4: clearing filter or resetting params on a confirmation card
+// that fell back from a saved rule must clear RuleID (while preserving rule
+// items/backends/untouched settings) so control does not re-inject the blocked
+// filter or parameters.
+func TestGroupRuleFallbackClearFilterAndResetParamsBypassRuleReinjection(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("rule-filter-clear", func(t *testing.T) {
+		e := newBotEnv(t, false, func(c *Config) { c.PollInterval = time.Hour })
+		if _, err := e.ctrl.AllocateGroup(ctx, "100", control.GroupAllocation{
+			ID: "-10001", Name: "规则群", Enabled: true, Backends: []string{"b1"},
+			Limits: control.GroupLimits{Tasks: 20, UploadBytes: -1, DownloadBytes: -1},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.ctrl.SaveRule(ctx, "200", control.RuleInput{
+			Name:     "空筛选规则",
+			Items:    []string{engine.ItemTCPPing},
+			Backends: []string{"b1"},
+			Filter:   model.Filter{IncludeRegex: "^NoSuchNode$"},
+			Params:   &control.Params{TimeoutSeconds: 45},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		e.groupMsg(t, &Message{MessageID: 630, ThreadID: 69, From: &User{ID: 200}, Text: "/test@TestBot #空筛选规则 " + nativeYAML})
+		card := e.api.cardAt(t, -10001, 69)
+		if !strings.Contains(card.Text, "筛选排除") {
+			t.Fatalf("expected filter exclusion hint: %q", card.Text)
+		}
+		e.click(t, 200, card, lblClearFilter)
+		e.click(t, 200, e.api.cardAt(t, -10001, 69), lblLaunch)
+
+		tasks := e.tasks("200")
+		if len(tasks) != 1 {
+			t.Fatalf("expected 1 task after clearing rule filter, got %d (card=%q)", len(tasks), e.api.cardAt(t, -10001, 69).Text)
+		}
+		res := e.result(tasks[0].TaskID)
+		if len(res.NodeOrder) != 4 || len(res.SelectedItems) != 1 || res.SelectedItems[0] != engine.ItemTCPPing {
+			t.Fatalf("unexpected task result nodes=%d items=%v", len(res.NodeOrder), res.SelectedItems)
+		}
+	})
+
+	t.Run("rule-params-reset", func(t *testing.T) {
+		e := newBotEnv(t, false, func(c *Config) { c.PollInterval = time.Hour })
+		if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+			ID: "b1", Name: "本地", Kind: model.BackendLocal, State: model.BackendOnline,
+			MaxConcurrentNodes: 16,
+			Targets: []engine.Target{
+				{Purpose: "latency", URL: "http://127.0.0.1:9"},
+				{Purpose: "download", URL: "http://127.0.0.1:9/file", SizeBytes: 1024},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.ctrl.AllocateGroup(ctx, "100", control.GroupAllocation{
+			ID: "-10001", Name: "规则群", Enabled: true, Backends: []string{"b1"},
+			Limits: control.GroupLimits{Tasks: 20, UploadBytes: -1, DownloadBytes: -1},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.ctrl.SaveRule(ctx, "200", control.RuleInput{
+			Name:     "高并发规则",
+			Items:    []string{engine.ItemTCPPing},
+			Backends: []string{"b1"},
+			Filter:   model.Filter{Include: []string{"US"}},
+			Params:   &control.Params{Concurrency: 10},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Lower backend concurrency ceiling after rule creation.
+		if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+			ID: "b1", Name: "本地", Kind: model.BackendLocal, State: model.BackendOnline,
+			MaxConcurrentNodes: 2,
+			Targets: []engine.Target{
+				{Purpose: "latency", URL: "http://127.0.0.1:9"},
+				{Purpose: "download", URL: "http://127.0.0.1:9/file", SizeBytes: 1024},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		e.groupMsg(t, &Message{MessageID: 631, ThreadID: 70, From: &User{ID: 200}, Text: "/test@TestBot #高并发规则 " + nativeYAML})
+		card := e.api.cardAt(t, -10001, 70)
+		if !strings.Contains(card.Text, "并发数 10") {
+			t.Fatalf("expected concurrency ceiling hint: %q", card.Text)
+		}
+		e.click(t, 200, card, lblResetDefault)
+		e.click(t, 200, e.api.cardAt(t, -10001, 70), lblLaunch)
+
+		tasks := e.tasks("200")
+		if len(tasks) != 1 {
+			t.Fatalf("expected 1 task after resetting rule params, got %d (card=%q)", len(tasks), e.api.cardAt(t, -10001, 70).Text)
+		}
+		res := e.result(tasks[0].TaskID)
+		if len(res.NodeOrder) != 2 || len(res.SelectedItems) != 1 || res.SelectedItems[0] != engine.ItemTCPPing {
+			t.Fatalf("expected 2 US nodes with latency.tcp, got nodes=%d items=%v", len(res.NodeOrder), res.SelectedItems)
+		}
+		for _, id := range res.NodeOrder {
+			if !strings.Contains(res.NodeNames[id], "US") {
+				t.Fatalf("rule filter was not preserved: node=%q", res.NodeNames[id])
+			}
+		}
+	})
 }
