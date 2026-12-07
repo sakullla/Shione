@@ -261,7 +261,7 @@ func TestMissingCellOfFinishedTaskIsNeverPending(t *testing.T) {
 }
 
 func TestPendingServiceCellsUseNeutralBadge(t *testing.T) {
-	for _, theme := range []string{"light", "dark"} {
+	for _, theme := range model.ReportThemes() {
 		pal := paletteFor(theme)
 		for _, status := range []model.MeasurementStatus{StatusPending, StatusCanceled} {
 			m := model.MetricView{ItemID: "service.netflix", Status: status, Reason: "等待中：后端仍在执行"}

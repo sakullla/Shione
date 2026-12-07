@@ -73,6 +73,9 @@ type reportLocale struct {
 	jitterLabel        string
 	entrySummaryTitle  string
 	exitSummaryTitle   string
+	flowTitle          string
+	flowEntryHeader    string
+	flowExitHeader     string
 	multiEntryLabel    string
 	unassignedEntry    string
 	noEntryData        string
@@ -144,6 +147,9 @@ func localeFor(lang string) reportLocale {
 			jitterLabel:        "Jitter",
 			entrySummaryTitle:  "Entry Summary",
 			exitSummaryTitle:   "Exit Analysis",
+			flowTitle:          "Entry → Exit Flow",
+			flowEntryHeader:    "ENTRY GATEWAYS",
+			flowExitHeader:     "EXIT DESTINATIONS",
 			multiEntryLabel:    "Multi-entry",
 			unassignedEntry:    "Unassigned Entry",
 			noEntryData:        "No entry data available",
@@ -213,6 +219,9 @@ func localeFor(lang string) reportLocale {
 		jitterLabel:        "波动",
 		entrySummaryTitle:  "入口汇总",
 		exitSummaryTitle:   "出口分析",
+		flowTitle:          "入口 → 出口流向",
+		flowEntryHeader:    "入口网关",
+		flowExitHeader:     "出口分流",
 		multiEntryLabel:    "多入口",
 		unassignedEntry:    "未归组入口",
 		noEntryData:        "未取得入口数据",
@@ -304,6 +313,31 @@ func (loc reportLocale) sectionSummaryCount(nodes, exits int) string {
 		return nLbl + " · " + eLbl
 	}
 	return fmt.Sprintf("%d 节点 · %d 出口", nodes, exits)
+}
+
+func (loc reportLocale) flowSummaryTag(entries, exits int) string {
+	if loc.en {
+		inLbl := fmt.Sprintf("%d entries", entries)
+		if entries == 1 {
+			inLbl = "1 entry"
+		}
+		outLbl := fmt.Sprintf("%d exits", exits)
+		if exits == 1 {
+			outLbl = "1 exit"
+		}
+		return inLbl + " · " + outLbl
+	}
+	return fmt.Sprintf("%d 入口 · %d 出口", entries, exits)
+}
+
+func (loc reportLocale) flowNodeBadge(nodes int) string {
+	if loc.en {
+		if nodes == 1 {
+			return "1 node"
+		}
+		return fmt.Sprintf("%d nodes", nodes)
+	}
+	return fmt.Sprintf("%d 节点", nodes)
 }
 
 func (loc reportLocale) topoMeta(nodes, entries, exits int, showCIDR bool) string {

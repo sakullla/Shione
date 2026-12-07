@@ -20,7 +20,7 @@ func TestEmbeddedFontHasNewMetricGlyphs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadedFont: %v", err)
 	}
-	const sample = "→跨区住宅机房商宽移动教育政企代理原生广播低中高风险可通未知"
+	const sample = "→跨区住宅机房商宽移动教育政企代理原生广播低中高风险可通未知入口出流向网关分峰值"
 	for _, r := range sample {
 		if idx := face.glyphIndex(r); idx == 0 {
 			t.Errorf("embedded font missing glyph for %q (U+%04X)", r, r)
@@ -135,7 +135,7 @@ func TestMultiThreadBandwidthDisplayAndSingleNodeChip(t *testing.T) {
 func TestSTUNNATSemanticBadgesAndMasking(t *testing.T) {
 	at := time.Date(2026, 12, 6, 15, 30, 0, 0, time.UTC)
 
-	for _, theme := range []string{model.ReportThemeLight, model.ReportThemeDark} {
+	for _, theme := range model.ReportThemes() {
 		pal := paletteFor(theme)
 		badgeCases := []struct {
 			natType string
@@ -244,7 +244,7 @@ func TestSTUNNATSemanticBadgesAndMasking(t *testing.T) {
 }
 
 func TestIPQualityRiskGradedBadgesAndLegacyCompatibility(t *testing.T) {
-	for _, theme := range []string{model.ReportThemeLight, model.ReportThemeDark} {
+	for _, theme := range model.ReportThemes() {
 		pal := paletteFor(theme)
 
 		// Legacy nil IPQuality retains badgeIndigo and plain value.
@@ -552,7 +552,7 @@ func TestCombinedMatrixTopologySingleNodeAndLegacyRenderWithinLimits(t *testing.
 	}
 
 	for _, lang := range []string{"zh", "en"} {
-		for _, theme := range []string{model.ReportThemeLight, model.ReportThemeDark} {
+		for _, theme := range model.ReportThemes() {
 			opts := Options{Lang: lang, Theme: theme, Scale: 2}
 			page, err := RenderPage(rs, model.NewPage(0, 50, len(rs.NodeOrder)), opts)
 			if err != nil {
@@ -568,11 +568,11 @@ func TestCombinedMatrixTopologySingleNodeAndLegacyRenderWithinLimits(t *testing.
 		}
 	}
 
-	// Single-node rich sheet with all new metrics (both ZH and EN, light and dark).
+	// Single-node rich sheet with all new metrics (both ZH and EN, all 4 themes).
 	singleRS := rs
 	singleRS.NodeOrder = []string{"n02"}
 	for _, lang := range []string{"zh", "en"} {
-		for _, theme := range []string{model.ReportThemeLight, model.ReportThemeDark} {
+		for _, theme := range model.ReportThemes() {
 			opts := Options{Lang: lang, Theme: theme, Scale: 2}
 			page, err := RenderPage(singleRS, model.NewPage(0, 10, 1), opts)
 			if err != nil {

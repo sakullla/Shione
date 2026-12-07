@@ -265,7 +265,46 @@ func topologyRowsLang(v model.ReportView, lang string, maskIP bool) ([]entryGrou
 	return groups, exits, diags
 }
 
-const topoMaxWidth = 1360
+const (
+	topoMaxWidth       = 1360
+	topoFlowMaxEntries = 12
+	topoFlowMaxExits   = 24
+)
+
+type topoFlowEntry struct {
+	idx       int
+	tag       string
+	region    string
+	sub       string
+	nodeCount int
+	y, h      int
+}
+
+type topoFlowExit struct {
+	idx          int
+	key          string
+	region       string
+	sub          string
+	nodeCount    int
+	primaryEntry int
+	y, h         int
+}
+
+type topoFlowEdge struct {
+	entryIdx  int
+	exitIdx   int
+	nodeCount int
+}
+
+type topoFlowGraph struct {
+	enabled      bool
+	entries      []topoFlowEntry
+	exits        []topoFlowExit
+	edges        []topoFlowEdge
+	maxEdgeNodes int
+	diagramH     int
+	cardH        int
+}
 
 type entryRowData struct {
 	vals  []string
@@ -316,6 +355,7 @@ type preparedTopology struct {
 	diagnostics  []topoDiagnostic
 	entryNote    string
 	diagLines    [][]string
+	flow         topoFlowGraph
 }
 
 func inColWeight(col, colCIDR int) int {
@@ -757,11 +797,224 @@ func prepareTopology(face *fontFace, v model.ReportView, minWidth int, standalon
 		outBodyH:     outBodyH,
 		diagnostics:  diags,
 		diagLines:    diagLines,
+		flow:         buildTopoFlow(groups, out, hideEntry, hideExit, showCIDR, loc),
 	}
 	if standalone {
 		pt.layoutTopoSummary(face, v, opts)
 	}
 	return pt
+}
+
+func buildTopoFlow(groups []entryGroup, out []outbound, hideEntry, hideExit, showCIDR bool, loc reportLocale) topoFlowGraph {
+	if hideEntry || hideExit || len(groups) == 0 || len(groups) > topoFlowMaxEntries {
+		return topoFlowGraph{}
+	}
+
+	type exitAccum struct {
+		key          string
+		network      netinfo.Network
+		stack        string
+		nodeSet      map[string]bool
+		entryWeights map[int]int
+	}
+	exitByKey := map[string]*exitAccum{}
+	var exitOrder []string
+
+	type edgeKey struct {
+		entryIdx int
+		exitKey  string
+	}
+	edgeNodes := map[edgeKey]map[string]bool{}
+
+	for _, r := range out {
+		rk := networkGroupKey(r.network)
+		if rk == "" || r.entry == "" || r.entry == "—" {
+			continue
+		}
+		parts := strings.Split(r.entry, ",")
+		var validEntries []int
+		for _, p := range parts {
+			if idx, err := strconv.Atoi(strings.TrimSpace(p)); err == nil && idx >= 1 && idx <= len(groups) {
+				validEntries = append(validEntries, idx-1)
+			}
+		}
+		if len(validEntries) == 0 {
+			continue
+		}
+		acc, ok := exitByKey[rk]
+		if !ok {
+			acc = &exitAccum{
+				key:          rk,
+				network:      r.network,
+				stack:        r.stack,
+				nodeSet:      map[string]bool{},
+				entryWeights: map[int]int{},
+			}
+			exitByKey[rk] = acc
+			exitOrder = append(exitOrder, rk)
+		}
+		acc.nodeSet[r.node] = true
+		for _, eIdx := range validEntries {
+			acc.entryWeights[eIdx]++
+			ek := edgeKey{entryIdx: eIdx, exitKey: rk}
+			if edgeNodes[ek] == nil {
+				edgeNodes[ek] = map[string]bool{}
+			}
+			edgeNodes[ek][r.node] = true
+		}
+	}
+
+	if len(exitOrder) == 0 || len(exitOrder) > topoFlowMaxExits {
+		return topoFlowGraph{}
+	}
+
+	// Sort exits by weighted average connected entry index to minimize Bezier crossings.
+	barycenter := func(acc *exitAccum) float64 {
+		sum, total := 0.0, 0.0
+		for eIdx, w := range acc.entryWeights {
+			sum += float64(eIdx) * float64(w)
+			total += float64(w)
+		}
+		if total <= 0 {
+			return 0
+		}
+		return sum / total
+	}
+	sort.SliceStable(exitOrder, func(i, j int) bool {
+		a, b := exitByKey[exitOrder[i]], exitByKey[exitOrder[j]]
+		ba, bb := barycenter(a), barycenter(b)
+		if math.Abs(ba-bb) > 1e-6 {
+			return ba < bb
+		}
+		if a.network.Country != b.network.Country {
+			return a.network.Country < b.network.Country
+		}
+		if a.network.ASN != b.network.ASN {
+			return a.network.ASN < b.network.ASN
+		}
+		return a.network.CIDR < b.network.CIDR
+	})
+
+	formatSub := func(n netinfo.Network, stack string, includeCIDR bool) string {
+		var segs []string
+		if n.ASN > 0 {
+			s := fmt.Sprintf("AS%d", n.ASN)
+			if n.Organization != "" {
+				s += " " + n.Organization
+			}
+			segs = append(segs, s)
+		} else if n.Organization != "" {
+			segs = append(segs, n.Organization)
+		}
+		if stack != "" {
+			segs = append(segs, stack)
+		} else if n.Family != "" {
+			segs = append(segs, n.Family)
+		}
+		if includeCIDR && n.CIDR != "" && len(segs) < 2 {
+			segs = append(segs, n.CIDR)
+		}
+		if len(segs) == 0 {
+			return "—"
+		}
+		return strings.Join(segs, " · ")
+	}
+
+	const (
+		flowSecHeadH  = 40
+		flowColLabelH = 26
+		entryCardH    = 48
+		entryCardGap  = 10
+		exitCardH     = 42
+		exitCardGap   = 7
+	)
+
+	entries := make([]topoFlowEntry, len(groups))
+	for i, g := range groups {
+		entries[i] = topoFlowEntry{
+			idx:       i,
+			tag:       "#" + strconv.Itoa(i+1),
+			region:    locationLang(g.network, loc),
+			sub:       formatSub(g.network, g.network.Family, showCIDR),
+			nodeCount: len(g.nodes),
+			h:         entryCardH,
+		}
+	}
+
+	exitIdxByKey := make(map[string]int, len(exitOrder))
+	exits := make([]topoFlowExit, len(exitOrder))
+	for i, key := range exitOrder {
+		acc := exitByKey[key]
+		exitIdxByKey[key] = i
+		primary := 0
+		bestW := -1
+		for eIdx, w := range acc.entryWeights {
+			if w > bestW || (w == bestW && eIdx < primary) {
+				bestW = w
+				primary = eIdx
+			}
+		}
+		exits[i] = topoFlowExit{
+			idx:          i,
+			key:          key,
+			region:       locationLang(acc.network, loc),
+			sub:          formatSub(acc.network, acc.stack, showCIDR),
+			nodeCount:    len(acc.nodeSet),
+			primaryEntry: primary,
+			h:            exitCardH,
+		}
+	}
+
+	edges := make([]topoFlowEdge, 0, len(edgeNodes))
+	maxEdgeNodes := 1
+	for ek, nodes := range edgeNodes {
+		xIdx, ok := exitIdxByKey[ek.exitKey]
+		if !ok {
+			continue
+		}
+		cnt := len(nodes)
+		if cnt > maxEdgeNodes {
+			maxEdgeNodes = cnt
+		}
+		edges = append(edges, topoFlowEdge{
+			entryIdx:  ek.entryIdx,
+			exitIdx:   xIdx,
+			nodeCount: cnt,
+		})
+	}
+	if len(edges) == 0 {
+		return topoFlowGraph{}
+	}
+	sort.Slice(edges, func(i, j int) bool {
+		if edges[i].entryIdx != edges[j].entryIdx {
+			return edges[i].entryIdx < edges[j].entryIdx
+		}
+		return edges[i].exitIdx < edges[j].exitIdx
+	})
+
+	leftTotalH := len(entries)*entryCardH + max(0, len(entries)-1)*entryCardGap
+	rightTotalH := len(exits)*exitCardH + max(0, len(exits)-1)*exitCardGap
+	diagramH := max(leftTotalH, rightTotalH)
+	leftStartY := (diagramH - leftTotalH) / 2
+	rightStartY := (diagramH - rightTotalH) / 2
+
+	for i := range entries {
+		entries[i].y = leftStartY + i*(entryCardH+entryCardGap)
+	}
+	for i := range exits {
+		exits[i].y = rightStartY + i*(exitCardH+exitCardGap)
+	}
+
+	cardH := flowSecHeadH + flowColLabelH + diagramH + 26
+	return topoFlowGraph{
+		enabled:      true,
+		entries:      entries,
+		exits:        exits,
+		edges:        edges,
+		maxEdgeNodes: maxEdgeNodes,
+		diagramH:     diagramH,
+		cardH:        cardH,
+	}
 }
 
 func (pt *preparedTopology) layoutTopoSummary(face *fontFace, v model.ReportView, opts Options) {
@@ -805,10 +1058,10 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 		} else if !loc.isDefaultTitle(v.Title) {
 			title = strings.TrimSpace(v.Title)
 		}
-		c.textW(margin, 15, 22, weightBold, fitW(face, title, 22, weightBold, width-margin*2-170), pal.ink)
-		c.brandWordmark(width-margin, 15, 26, brand)
+		c.textW(margin, 18, 22, weightBold, fitW(face, title, 22, weightBold, width-margin*2-180), pal.ink)
+		c.brandWordmark(width-margin, 17, 26, brand)
 		pc := pal.statePill(v.State)
-		metaY := 48
+		metaY := 52
 		pw := c.pill(margin, metaY, 22, 11, TaskStateLabelLang(v.State, lang), pc.bg, pc.border, pc.fg, pc.dot)
 		meta := loc.topoMeta(len(v.Nodes), len(pt.groups), pt.uniqueExits, pt.showCIDR)
 		if v.Page.TotalPages > 1 {
@@ -842,10 +1095,18 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 	const secHeadH = 40
 	const colHeadH = 32
 
+	// --- Section 0: Visual Entry -> Exit Bezier Flow Canvas (moderate topologies) ---
+	if pt.flow.enabled {
+		if img != nil && (y+pt.flow.cardH)*s > bandMinY && y*s < bandMaxY {
+			drawTopoFlowCard(c, face, margin, y, cardW, pt.flow, loc)
+		}
+		y += pt.flow.cardH + 16
+	}
+
 	// --- Section 1: Entry Summary Card ---
 	if !pt.hideEntry {
 		inCardH := secHeadH + colHeadH + pt.inBodyH
-		c.card(margin, y, cardW, inCardH, 12)
+		c.softShadowCard(margin, y, cardW, inCardH, 12)
 
 		if img != nil && (y+secHeadH+colHeadH)*s > bandMinY && y*s < bandMaxY {
 			c.roundRect(margin+1, y+1, cardW-2, secHeadH, 11, pal.surface)
@@ -926,7 +1187,7 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 	// --- Section 2: Per-Entry Grouped Exit Analysis Card ---
 	if !pt.hideExit {
 		outCardH := secHeadH + colHeadH + pt.outBodyH
-		c.card(margin, y, cardW, outCardH, 12)
+		c.softShadowCard(margin, y, cardW, outCardH, 12)
 
 		if img != nil && (y+secHeadH+colHeadH)*s > bandMinY && y*s < bandMaxY {
 			c.roundRect(margin+1, y+1, cardW-2, secHeadH, 11, pal.surface)
@@ -1056,10 +1317,12 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 				hdrBg = pal.entryAlt1
 			}
 			c.rect(startX+1, secTop, cardW-2, sec.headerH, hdrBg)
-			// Accent stripe along the left inner edge of the section header
+			// Accent stripe along the left inner edge of the section header (color-linked to flow canvas)
 			stripeCol := pal.accent
 			if sec.entryTag == "—" {
 				stripeCol = pal.subtle
+			} else if firstNum, err := strconv.Atoi(strings.Split(strings.TrimPrefix(sec.entryTag, "#"), ",")[0]); err == nil && firstNum >= 1 {
+				stripeCol = pal.flowColor(firstNum - 1)
 			}
 			c.rect(startX+1, secTop, 3, sec.headerH, stripeCol)
 			if sIdx > 0 {
@@ -1186,4 +1449,143 @@ func drawEntryBadge(c sheetCanvas, face *fontFace, x, cw, top, h int, val string
 	by := top + (h-bh)/2
 	c.roundRectBorder(bx, by, bw, bh, 6, c.pal.badgeEntry.bg, c.pal.badgeEntry.border)
 	c.textCenterMidW(bx, bw, by, bh, 11, weightBold, text, c.pal.badgeEntry.fg)
+}
+
+func drawTopoFlowCard(c sheetCanvas, face *fontFace, margin, top, cardW int, flow topoFlowGraph, loc reportLocale) {
+	if c.img == nil || !flow.enabled {
+		return
+	}
+	pal := c.pal
+	s := c.s()
+	b := c.img.Bounds()
+	const secHeadH = 40
+	const colLabelH = 26
+
+	c.softShadowCard(margin, top, cardW, flow.cardH, 12)
+
+	// Section header bar
+	if (top+secHeadH)*s > b.Min.Y && top*s < b.Max.Y {
+		c.roundRect(margin+1, top+1, cardW-2, secHeadH, 11, pal.surface)
+		c.rect(margin+1, top+secHeadH-10, cardW-2, 10, pal.surface)
+		c.rect(margin+1, top+secHeadH, cardW-2, 1, pal.border)
+		titleW := int(math.Ceil(face.measureW(loc.flowTitle, 15, weightBold)))
+		c.textMidW(margin+16, top, secHeadH, 15, weightBold, loc.flowTitle, pal.ink)
+		c.tag(margin+16+titleW+10, top+(secHeadH-22)/2, 22, 11, loc.flowSummaryTag(len(flow.entries), len(flow.exits)), pal.surfaceSubtle, pal.border, pal.inkSecondary)
+	}
+
+	const padX = 18
+	innerW := cardW - 2*padX
+	entryW := max(190, min(300, innerW*31/100))
+	exitW := max(200, min(316, innerW*33/100))
+	midW := max(110, innerW-entryW-exitW)
+	if entryW+exitW+midW > innerW {
+		entryW = (innerW - midW) / 2
+		exitW = innerW - midW - entryW
+	}
+	leftX := margin + padX
+	rightX := leftX + entryW + midW
+	canvasTop := top + secHeadH + colLabelH + 8
+
+	// Column micro-headers
+	if (top+secHeadH+colLabelH+6)*s > b.Min.Y && (top+secHeadH)*s < b.Max.Y {
+		ly := top + secHeadH + 8
+		c.textMidW(leftX+2, ly, 18, 10, weightSemiBold, loc.flowEntryHeader, pal.subtle)
+		c.textRightMidW(rightX+exitW-2, ly, 18, 10, weightSemiBold, loc.flowExitHeader, pal.subtle)
+	}
+
+	// Subtle plot backdrop behind the flow corridor and cards
+	bgTop := canvasTop - 6
+	bgH := flow.diagramH + 12
+	if (bgTop+bgH)*s > b.Min.Y && bgTop*s < b.Max.Y {
+		c.roundRectBorder(margin+12, bgTop, cardW-24, bgH, 10, pal.plotBg, pal.rule)
+	}
+
+	// 1. Draw smooth cubic Bezier flow ribbons anchored directly to entry/exit ports.
+	x0 := float64(leftX + entryW)
+	x1 := float64(rightX)
+	cx1 := x0 + float64(midW)*0.48
+	cx2 := x1 - float64(midW)*0.48
+	baseAlpha := 0.56
+	if pal.dark {
+		baseAlpha = 0.68
+	}
+	for _, e := range flow.edges {
+		ent := flow.entries[e.entryIdx]
+		ex := flow.exits[e.exitIdx]
+
+		y0 := float64(canvasTop+ent.y) + float64(ent.h)/2.0
+		y1 := float64(canvasTop+ex.y) + float64(ex.h)/2.0
+
+		weightFrac := 0.0
+		if flow.maxEdgeNodes > 1 {
+			weightFrac = float64(e.nodeCount-1) / float64(flow.maxEdgeNodes-1)
+		}
+		thick := 1.9 + weightFrac*2.5
+		col := pal.flowColor(e.entryIdx)
+		endCol := lerpRGBA(col, pal.accent2, 0.18)
+		alpha := math.Min(0.88, baseAlpha+weightFrac*0.14)
+		c.cubicBezierRibbon(x0, y0, cx1, y0, cx2, y1, x1, y1, thick, col, endCol, alpha)
+	}
+
+	// 2. Draw Entry Gateway cards on the left column + right-edge anchors.
+	for _, ent := range flow.entries {
+		ey := canvasTop + ent.y
+		if (ey+ent.h+4)*s <= b.Min.Y || (ey-4)*s >= b.Max.Y {
+			continue
+		}
+		col := pal.flowColor(ent.idx)
+		c.roundRectBorder(leftX, ey, entryW, ent.h, 9, pal.surface, pal.border)
+		c.roundRect(leftX+1, ey+7, 4, ent.h-14, 2, col)
+
+		// Top row: #N tag + region + node count badge
+		tagW := max(26, int(math.Ceil(face.measureW(ent.tag, 10, weightBold)))+10)
+		c.roundRectAlpha(leftX+10, ey+6, tagW, 18, 5, col, 0.14)
+		c.textCenterMidW(leftX+10, tagW, ey+6, 18, 10, weightBold, ent.tag, col)
+
+		cntText := loc.flowNodeBadge(ent.nodeCount)
+		cntW := int(math.Ceil(face.measureW(cntText, 10, weightSemiBold))) + 12
+		cntX := leftX + entryW - 10 - cntW
+		c.roundRect(cntX, ey+6, cntW, 18, 5, pal.surfaceSubtle)
+		c.textCenterMidW(cntX, cntW, ey+6, 18, 10, weightSemiBold, cntText, pal.muted)
+
+		regX := leftX + 10 + tagW + 7
+		regMaxW := max(30, cntX-regX-6)
+		c.textMidW(regX, ey+5, 20, 12, weightSemiBold, fitW(face, ent.region, 12, weightSemiBold, regMaxW), pal.ink)
+
+		// Bottom row: ASN + Org + Family
+		c.textMidW(leftX+10, ey+27, 16, 11, weightRegular, fitW(face, ent.sub, 11, weightRegular, entryW-22), pal.muted)
+
+		// Right-edge anchor dot
+		anchorY := float64(ey) + float64(ent.h)/2.0
+		c.circle(x0, anchorY, 4.4, pal.surface)
+		c.circle(x0, anchorY, 2.8, col)
+	}
+
+	// 3. Draw Exit Destination cards on the right column + left-edge anchors.
+	for _, ex := range flow.exits {
+		xy := canvasTop + ex.y
+		if (xy+ex.h+4)*s <= b.Min.Y || (xy-4)*s >= b.Max.Y {
+			continue
+		}
+		col := pal.flowColor(ex.primaryEntry)
+		c.roundRectBorder(rightX, xy, exitW, ex.h, 9, pal.surface, pal.border)
+
+		// Top row: region + node count badge
+		cntText := loc.flowNodeBadge(ex.nodeCount)
+		cntW := int(math.Ceil(face.measureW(cntText, 10, weightSemiBold))) + 12
+		cntX := rightX + exitW - 10 - cntW
+		c.roundRect(cntX, xy+5, cntW, 17, 5, pal.surfaceSubtle)
+		c.textCenterMidW(cntX, cntW, xy+5, 17, 10, weightSemiBold, cntText, pal.muted)
+
+		regMaxW := max(36, cntX-(rightX+12)-6)
+		c.textMidW(rightX+12, xy+4, 19, 12, weightSemiBold, fitW(face, ex.region, 12, weightSemiBold, regMaxW), pal.ink)
+
+		// Bottom row: ASN + Org + Family
+		c.textMidW(rightX+12, xy+22, 16, 11, weightRegular, fitW(face, ex.sub, 11, weightRegular, exitW-22), pal.muted)
+
+		// Left-edge anchor dot
+		anchorY := float64(xy) + float64(ex.h)/2.0
+		c.circle(x1, anchorY, 4.2, pal.surface)
+		c.circle(x1, anchorY, 2.6, col)
+	}
 }

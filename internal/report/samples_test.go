@@ -125,10 +125,74 @@ func TestRenderSamples(t *testing.T) {
 	}
 	unlock.Page = model.NewPage(0, 50, len(unlock.Nodes))
 	views["matrix-unlock"] = unlock
+
+	// Rich bandwidth + latency + STUN + IP risk + unlock comparison matrix
+	bwMatrix := model.ReportView{Title: "汐音测试报告", State: model.TaskPartial, BackendNames: backends, GeneratedAt: at}
+	bwSpecs := []struct {
+		name, proto string
+		tcp, dl, ul float64
+		nat         string
+		risk        *model.IPQuality
+		nf          string
+		nfSt        model.MeasurementStatus
+		gpt         string
+		gptSt       model.MeasurementStatus
+		fail        bool
+	}{
+		{"🇭🇰 香港 01 · IPLC", "vless", 32.4, 486.2, 214.8, model.NATFullCone, &model.IPQuality{Score: floatPtr(6), RiskLevel: "low", IPType: "residential"}, "解锁 🇭🇰 HK", model.StatusSuccess, "地区受限", model.StatusRestricted, false},
+		{"🇯🇵 东京 01 · BGP", "trojan", 68.5, 342.6, 156.3, model.NATRestrictedCone, &model.IPQuality{Score: floatPtr(14), RiskLevel: "low", IPType: "business"}, "解锁 🇯🇵 JP", model.StatusSuccess, "解锁 🇯🇵 JP", model.StatusSuccess, false},
+		{"🇸🇬 新加坡 01 · CN2", "hysteria2", 95.1, 265.0, 118.4, model.NATPortRestrictedCone, &model.IPQuality{Score: floatPtr(32), RiskLevel: "medium", IPType: "hosting"}, "仅自制 🇸🇬 SG", model.StatusPartial, "解锁 🇸🇬 SG", model.StatusSuccess, false},
+		{"🇺🇸 洛杉矶 01 · GIA", "vless", 158.8, 198.4, 92.5, model.NATFullCone, &model.IPQuality{Score: floatPtr(8), RiskLevel: "low", IPType: "residential"}, "解锁 🇺🇸 US", model.StatusSuccess, "解锁 🇺🇸 US", model.StatusSuccess, false},
+		{"🇩🇪 法兰克福 01", "ss", 234.6, 112.8, 48.2, model.NATSymmetric, &model.IPQuality{Score: floatPtr(68), RiskLevel: "high", IPType: "hosting", Proxy: boolPtr(true)}, "仅自制 🇩🇪 DE", model.StatusPartial, "限流", model.StatusUnknown, false},
+		{"🇬🇧 伦敦 01", "vmess", 518.2, 64.5, 22.9, model.NATUDPBlocked, &model.IPQuality{Score: floatPtr(44), RiskLevel: "medium", IPType: "hosting"}, "解锁 🇬🇧 GB", model.StatusSuccess, "解锁 🇬🇧 GB", model.StatusSuccess, false},
+		{"🇰🇷 首尔 02 · 备用", "trojan", 0, 0, 0, model.NATUnknown, nil, "超时", model.StatusTimeout, "超时", model.StatusTimeout, true},
+	}
+	for i, sp := range bwSpecs {
+		tcpM := ms("latency.tcp", "TCP 延迟", sp.tcp)
+		dlM := model.MetricView{ItemID: "bandwidth.download", BackendID: "sh", Label: "下载速度", Kind: model.MetricDownload, Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: sp.dl, DisplayValue: fmt.Sprintf("%.1f Mbps", sp.dl), Threads: 4}
+		ulM := model.MetricView{ItemID: "bandwidth.upload", BackendID: "sh", Label: "上传速度", Kind: model.MetricUpload, Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: sp.ul, DisplayValue: fmt.Sprintf("%.1f Mbps", sp.ul), Threads: 4}
+		natSt := model.StatusSuccess
+		if sp.nat == model.NATUDPBlocked {
+			natSt = model.StatusRestricted
+		} else if sp.nat == model.NATUnknown {
+			natSt = model.StatusUnknown
+		}
+		udpM := model.MetricView{ItemID: "network.udp", BackendID: "sh", Label: "UDP 类型", Status: natSt, NATType: sp.nat}
+		riskM := model.MetricView{ItemID: "network.ip_risk", BackendID: "sh", Label: "IP 风险", Status: model.StatusSuccess, IPQuality: sp.risk}
+		if sp.fail {
+			tcpM = model.MetricView{ItemID: "latency.tcp", BackendID: "sh", Label: "TCP 延迟", Status: model.StatusTimeout}
+			dlM = model.MetricView{ItemID: "bandwidth.download", BackendID: "sh", Label: "下载速度", Kind: model.MetricDownload, Unit: model.UnitMegabit, Status: model.StatusTimeout}
+			ulM = model.MetricView{ItemID: "bandwidth.upload", BackendID: "sh", Label: "上传速度", Kind: model.MetricUpload, Unit: model.UnitMegabit, Status: model.StatusTimeout}
+			riskM = model.MetricView{ItemID: "network.ip_risk", BackendID: "sh", Label: "IP 风险", Status: model.StatusTimeout}
+		}
+		bwMatrix.Nodes = append(bwMatrix.Nodes, model.NodeView{
+			NodeID: fmt.Sprintf("bw%d", i), Name: sp.name, Protocol: sp.proto,
+			Metrics: []model.MetricView{
+				tcpM, dlM, ulM, udpM, riskM,
+				text("service.netflix", "Netflix", sp.nf, sp.nfSt),
+				text("service.chatgpt", "ChatGPT", sp.gpt, sp.gptSt),
+			},
+		})
+	}
+	bwMatrix.Page = model.NewPage(0, 50, len(bwMatrix.Nodes))
+	views["matrix-bandwidth"] = bwMatrix
+
 	topo := model.ReportView{Title: "汐音测试报告", State: model.TaskCompleted, BackendNames: backends, GeneratedAt: at}
-	for i, name := range names[:5] {
-		entry := netinfo.Network{Family: "IPv4", CIDR: fmt.Sprintf("203.0.%d.0/24", 110+i%2), Country: "HK", ASN: 4515, Organization: "HKT Limited"}
-		exit := netinfo.Network{Family: "IPv4", CIDR: fmt.Sprintf("198.51.%d.0/24", 100+i), Country: []string{"JP", "SG", "US"}[i%3], ASN: 2914 + uint32(i), Organization: "NTT America"}
+	topoEntries := []netinfo.Network{
+		{Family: "IPv4", CIDR: "113.108.10.0/24", Country: "CN", ASN: 4134, Organization: "Chinanet"},
+		{Family: "IPv4", CIDR: "203.0.113.0/24", Country: "HK", ASN: 4515, Organization: "HKT Limited"},
+		{Family: "IPv4", CIDR: "198.51.100.0/24", Country: "SG", ASN: 4657, Organization: "StarHub"},
+	}
+	topoExits := []netinfo.Network{
+		{Family: "IPv4", CIDR: "198.51.101.0/24", Country: "JP", ASN: 2914, Organization: "NTT Communications"},
+		{Family: "IPv4", CIDR: "198.51.102.0/24", Country: "SG", ASN: 7473, Organization: "Singtel"},
+		{Family: "IPv4", CIDR: "198.51.103.0/24", Country: "US", ASN: 13335, Organization: "Cloudflare Inc."},
+		{Family: "IPv4", CIDR: "198.51.104.0/24", Country: "GB", ASN: 2856, Organization: "BT Group"},
+		{Family: "IPv4", CIDR: "198.51.105.0/24", Country: "TW", ASN: 3462, Organization: "Chunghwa Telecom"},
+	}
+	for i, name := range names {
+		entry := topoEntries[i%len(topoEntries)]
+		exit := topoExits[i%len(topoExits)]
 		topo.Nodes = append(topo.Nodes, model.NodeView{NodeID: fmt.Sprint(i), Name: name, Entries: []netinfo.Network{entry}, Metrics: []model.MetricView{
 			{ItemID: "topology.exit_v4", BackendID: "sh", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &exit},
 		}})
@@ -196,7 +260,7 @@ func TestRenderSamples(t *testing.T) {
 	full45.Page = model.NewPage(0, 50, len(full45.Nodes))
 	views["matrix-45-topo"] = full45
 
-	for _, theme := range []string{model.ReportThemeLight, model.ReportThemeDark} {
+	for _, theme := range model.ReportThemes() {
 		for name, v := range views {
 			data, err := RenderViewWithOptions(v, Options{Theme: theme, Footer: "2x HiDPI 预览样例"})
 			if err != nil {

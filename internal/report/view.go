@@ -44,7 +44,7 @@ type Options struct {
 	PageSize int
 	// Scale controls HiDPI rasterization density (1 or 2). Zero defaults to 2.
 	Scale int
-	// Theme selects the visual color palette ("light" or "dark"). Empty defaults to "light".
+	// Theme selects the visual color palette ("light", "dark", "ocean", or "paper"). Empty defaults to "light".
 	Theme string
 	// Lang selects the report language ("zh" or "en"). Empty or unsupported defaults to "zh".
 	Lang string
@@ -107,10 +107,7 @@ func (o Options) effectiveScale() int {
 }
 
 func (o Options) effectiveTheme() string {
-	if strings.EqualFold(strings.TrimSpace(o.Theme), model.ReportThemeDark) {
-		return model.ReportThemeDark
-	}
-	return model.ReportThemeLight
+	return model.NormalizeReportTheme(o.Theme)
 }
 
 func (o Options) effectiveLang() string {

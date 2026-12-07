@@ -395,31 +395,483 @@ func (c sheetCanvas) fillAreaSegment(x0, y0, x1, y1, baseY float64, col color.RG
 	}
 }
 
-// sheetHeader draws a modern themed hero header with a subtle top brand accent
-// bar and a crisp 1pt bottom divider.
+func lerpRGBA(a, b color.RGBA, t float64) color.RGBA {
+	if t <= 0 {
+		return a
+	}
+	if t >= 1 {
+		return b
+	}
+	return color.RGBA{
+		R: uint8(float64(a.R)*(1-t) + float64(b.R)*t + 0.5),
+		G: uint8(float64(a.G)*(1-t) + float64(b.G)*t + 0.5),
+		B: uint8(float64(a.B)*(1-t) + float64(b.B)*t + 0.5),
+		A: uint8(float64(a.A)*(1-t) + float64(b.A)*t + 0.5),
+	}
+}
+
+func lerpRGBA3(a, b, c color.RGBA, t float64) color.RGBA {
+	if t <= 0.5 {
+		return lerpRGBA(a, b, t*2.0)
+	}
+	return lerpRGBA(b, c, (t-0.5)*2.0)
+}
+
+// hGradientRect fills an axis-aligned rectangle with a smooth horizontal
+// 2-stop gradient, clipped to the active band.
+func (c sheetCanvas) hGradientRect(x, y, w, h int, left, right color.RGBA) {
+	c.hGradientRect3(x, y, w, h, left, lerpRGBA(left, right, 0.5), right)
+}
+
+// hGradientRect3 fills an axis-aligned rectangle with a smooth horizontal
+// 3-stop gradient, clipped to the active band.
+func (c sheetCanvas) hGradientRect3(x, y, w, h int, left, mid, right color.RGBA) {
+	if c.img == nil || w <= 0 || h <= 0 {
+		return
+	}
+	s := c.s()
+	px, py, pw, ph := x*s, y*s, w*s, h*s
+	b := c.img.Bounds()
+	y0, y1 := max(py, b.Min.Y), min(py+ph, b.Max.Y)
+	x0, x1 := max(px, b.Min.X), min(px+pw, b.Max.X)
+	if y0 >= y1 || x0 >= x1 {
+		return
+	}
+	denom := float64(max(1, pw-1))
+	opaque := left.A == 255 && mid.A == 255 && right.A == 255
+	for gx := x0; gx < x1; gx++ {
+		t := float64(gx-px) / denom
+		col := lerpRGBA3(left, mid, right, t)
+		if opaque {
+			for gy := y0; gy < y1; gy++ {
+				o := c.img.PixOffset(gx, gy)
+				c.img.Pix[o] = col.R
+				c.img.Pix[o+1] = col.G
+				c.img.Pix[o+2] = col.B
+				c.img.Pix[o+3] = 255
+			}
+		} else {
+			a := float64(col.A) / 255.0
+			for gy := y0; gy < y1; gy++ {
+				blendPixel(c.img, gx, gy, col, a)
+			}
+		}
+	}
+}
+
+// hGradientRoundRect fills a rounded rectangle with anti-aliased corners and
+// a smooth horizontal 2-stop gradient, clipped strictly to the active band.
+func (c sheetCanvas) hGradientRoundRect(x, y, w, h, r int, left, right color.RGBA) {
+	if c.img == nil || w <= 0 || h <= 0 {
+		return
+	}
+	s := c.s()
+	c.hGradientRoundRectPhys(x*s, y*s, w*s, h*s, r*s, left, right)
+}
+
+func (c sheetCanvas) hGradientRoundRectPhys(x, y, w, h, r int, left, right color.RGBA) {
+	if c.img == nil || w <= 0 || h <= 0 {
+		return
+	}
+	r = min(r, w/2, h/2)
+	b := c.img.Bounds()
+	y0, y1 := max(y, b.Min.Y), min(y+h, b.Max.Y)
+	x0, x1 := max(x, b.Min.X), min(x+w, b.Max.X)
+	if y0 >= y1 || x0 >= x1 {
+		return
+	}
+	denom := float64(max(1, w-1))
+	for px := x0; px < x1; px++ {
+		t := float64(px-x) / denom
+		col := lerpRGBA(left, right, t)
+		colA := float64(col.A) / 255.0
+		if colA <= 0 {
+			continue
+		}
+		for py := y0; py < y1; py++ {
+			cover := 1.0
+			if d, inCorner := cornerDist(px, py, x, y, w, h, r); inCorner {
+				cover = math.Max(0, math.Min(1, float64(r)-d+0.5))
+			}
+			if cover <= 0 {
+				continue
+			}
+			if cover >= 1.0 && colA >= 1.0 {
+				o := c.img.PixOffset(px, py)
+				c.img.Pix[o] = col.R
+				c.img.Pix[o+1] = col.G
+				c.img.Pix[o+2] = col.B
+				c.img.Pix[o+3] = 255
+			} else {
+				blendPixel(c.img, px, py, col, cover*colA)
+			}
+		}
+	}
+}
+
+// softShadowCard renders an elevated themed card. Light/paper themes cast a
+// subtle multi-layer soft drop shadow around the card perimeter; dark/ocean
+// themes add a crisp 1px top inner highlight line. Strictly band-safe and fast
+// even on tall multi-hundred-row tables.
+func (c sheetCanvas) softShadowCard(x, y, w, h, r int) {
+	if c.img == nil || w <= 0 || h <= 0 {
+		return
+	}
+	s := c.s()
+	px, py, pw, ph, pr := x*s, y*s, w*s, h*s, r*s
+	b := c.img.Bounds()
+	// Shadow extends at most 4 logical px below and 2 logical px horizontally.
+	if py+ph+5*s <= b.Min.Y || py-s >= b.Max.Y {
+		return
+	}
+
+	outer := image.Rect(px, py, px+pw, py+ph)
+	inner := outer.Inset(max(s, pr))
+
+	drawShadowLayer := func(sx, sy, sw, sh, sr int, alpha float64) {
+		shRect := image.Rect(sx, sy, sx+sw, sy+sh)
+		if !shRect.Overlaps(b) {
+			return
+		}
+		if inner.Empty() {
+			c.roundRectAlphaPhys(sx, sy, sw, sh, sr, c.pal.cardShadow, alpha)
+			return
+		}
+		// Only paint shadow strips outside the card's opaque interior so tall
+		// tables pay zero shadow cost on middle bands.
+		for _, strip := range [...]image.Rectangle{
+			image.Rect(shRect.Min.X, shRect.Min.Y, shRect.Max.X, inner.Min.Y),
+			image.Rect(shRect.Min.X, inner.Max.Y, shRect.Max.X, shRect.Max.Y),
+			image.Rect(shRect.Min.X, inner.Min.Y, inner.Min.X, inner.Max.Y),
+			image.Rect(inner.Max.X, inner.Min.Y, shRect.Max.X, inner.Max.Y),
+		} {
+			clipped := strip.Intersect(b)
+			if clipped.Empty() {
+				continue
+			}
+			sheetCanvas{
+				img:   c.img.SubImage(clipped).(*image.RGBA),
+				face:  c.face,
+				pal:   c.pal,
+				scale: s,
+			}.roundRectAlphaPhys(sx, sy, sw, sh, sr, c.pal.cardShadow, alpha)
+		}
+	}
+
+	if !c.pal.dark {
+		drawShadowLayer(px-s, py+4*s, pw+2*s, ph, pr+s, 0.022)
+		drawShadowLayer(px, py+2*s, pw, ph, pr, 0.038)
+		drawShadowLayer(px, py+s, pw, ph, pr, 0.048)
+	} else {
+		drawShadowLayer(px, py+2*s, pw, ph, pr, 0.16)
+	}
+
+	c.card(x, y, w, h, r)
+
+	// Crisp 1px top inner specular highlight for dark/ocean themes.
+	if c.pal.dark && c.pal.cardHighlight.A > 0 {
+		hy := py + s
+		if hy >= b.Min.Y && hy < b.Max.Y {
+			inset := max(s+1, pr)
+			hx0 := max(b.Min.X, px+inset)
+			hx1 := min(b.Max.X, px+pw-inset)
+			baseA := float64(c.pal.cardHighlight.A) / 255.0
+			fadeSpan := float64(max(1, 14*s))
+			for gx := hx0; gx < hx1; gx++ {
+				fade := 1.0
+				dL := float64(gx - (px + inset))
+				dR := float64((px + pw - inset - 1) - gx)
+				if dL < fadeSpan {
+					fade = math.Min(fade, dL/fadeSpan)
+				}
+				if dR < fadeSpan {
+					fade = math.Min(fade, dR/fadeSpan)
+				}
+				if fade > 0 {
+					blendPixel(c.img, gx, hy, c.pal.cardHighlight, baseA*fade)
+				}
+			}
+		}
+	}
+}
+
+// ringGauge renders a pixel-level radially anti-aliased circular progress ring
+// centered at logical (cx, cy) with logical radius and stroke thickness,
+// sweeping clockwise from 12 o'clock for pct in [0, 1]. Strictly band-safe.
+func (c sheetCanvas) ringGauge(cx, cy, radius, thickness, pct float64, trackCol, fillStart, fillEnd color.RGBA) {
+	if c.img == nil || radius <= 0 || thickness <= 0 {
+		return
+	}
+	s := float64(c.s())
+	cx, cy, radius, thickness = cx*s, cy*s, radius*s, thickness*s
+	rOuter := radius + thickness/2.0
+	rInner := math.Max(0, radius-thickness/2.0)
+	b := c.img.Bounds()
+	y0 := max(b.Min.Y, int(math.Floor(cy-rOuter-1.5)))
+	y1 := min(b.Max.Y-1, int(math.Ceil(cy+rOuter+1.5)))
+	if y0 > y1 {
+		return
+	}
+	x0 := max(b.Min.X, int(math.Floor(cx-rOuter-1.5)))
+	x1 := min(b.Max.X-1, int(math.Ceil(cx+rOuter+1.5)))
+
+	pct = math.Max(0, math.Min(1, pct))
+	sweep := pct * 2.0 * math.Pi
+	capR := thickness / 2.0
+	startCapX, startCapY := cx, cy-radius
+	endAngle := -math.Pi/2.0 + sweep
+	endCapX, endCapY := cx+radius*math.Cos(endAngle), cy+radius*math.Sin(endAngle)
+	trackA := float64(trackCol.A) / 255.0
+
+	for py := y0; py <= y1; py++ {
+		dy := float64(py) + 0.5 - cy
+		for px := x0; px <= x1; px++ {
+			dx := float64(px) + 0.5 - cx
+			d := math.Sqrt(dx*dx + dy*dy)
+			if d > rOuter+1.2 || d < rInner-1.2 {
+				continue
+			}
+			ringCover := math.Max(0, math.Min(1, math.Min(rOuter-d, d-rInner)+0.5))
+			if ringCover > 0 && trackA > 0 {
+				blendPixel(c.img, px, py, trackCol, ringCover*trackA)
+			}
+			if pct <= 0 {
+				continue
+			}
+			var arcCover float64
+			var gradT float64
+			if pct >= 0.999 {
+				arcCover = ringCover
+				ang := math.Atan2(dy, dx) + math.Pi/2.0
+				if ang < 0 {
+					ang += 2.0 * math.Pi
+				}
+				gradT = ang / (2.0 * math.Pi)
+			} else {
+				ang := math.Atan2(dy, dx) + math.Pi/2.0
+				if ang < 0 {
+					ang += 2.0 * math.Pi
+				}
+				if ang <= sweep {
+					arcCover = ringCover
+					gradT = ang / math.Max(1e-6, sweep)
+				}
+				// Anti-aliased rounded endcaps at start (12 o'clock) and end of arc.
+				dStart := math.Hypot(float64(px)+0.5-startCapX, float64(py)+0.5-startCapY)
+				cStart := math.Max(0, math.Min(1, capR-dStart+0.5))
+				if cStart > arcCover {
+					arcCover = cStart
+					gradT = 0
+				}
+				dEnd := math.Hypot(float64(px)+0.5-endCapX, float64(py)+0.5-endCapY)
+				cEnd := math.Max(0, math.Min(1, capR-dEnd+0.5))
+				if cEnd > arcCover {
+					arcCover = cEnd
+					gradT = 1
+				}
+			}
+			if arcCover > 0 {
+				col := lerpRGBA(fillStart, fillEnd, gradT)
+				blendPixel(c.img, px, py, col, arcCover*(float64(col.A)/255.0))
+			}
+		}
+	}
+}
+
+// progressCapsule draws a pill-shaped track and an anti-aliased horizontal
+// gradient fill bar proportional to ratio in [0, 1]. Strictly band-safe.
+func (c sheetCanvas) progressCapsule(x, y, w, h int, ratio float64, trackCol, fillStart, fillEnd color.RGBA) {
+	if c.img == nil || w <= 0 || h <= 0 {
+		return
+	}
+	s := c.s()
+	px, py, pw, ph := x*s, y*s, w*s, h*s
+	b := c.img.Bounds()
+	if py+ph <= b.Min.Y || py >= b.Max.Y {
+		return
+	}
+	pr := ph / 2
+	if trackCol.A > 0 {
+		c.roundRectAlphaPhys(px, py, pw, ph, pr, trackCol, float64(trackCol.A)/255.0)
+	}
+	if ratio <= 0 {
+		return
+	}
+	if ratio > 1 {
+		ratio = 1
+	}
+	fillW := int(math.Round(float64(pw) * ratio))
+	if fillW < ph {
+		fillW = min(pw, max(s*2, fillW))
+	}
+	c.hGradientRoundRectPhys(px, py, fillW, ph, min(pr, fillW/2), fillStart, fillEnd)
+}
+
+// cubicBezierRibbon draws a smooth, anti-aliased cubic Bezier ribbon from
+// (x0,y0) to (x1,y1) with control points (cx1,cy1) and (cx2,cy2), blending
+// color from colStart to colEnd with single-pass per-pixel coverage so
+// semi-transparent curves have zero double-blended joint artifacts. Band-safe.
+func (c sheetCanvas) cubicBezierRibbon(x0, y0, cx1, cy1, cx2, cy2, x1, y1, thickness float64, colStart, colEnd color.RGBA, alpha float64) {
+	if c.img == nil || thickness <= 0 || alpha <= 0 {
+		return
+	}
+	s := float64(c.s())
+	x0, y0 = x0*s, y0*s
+	cx1, cy1 = cx1*s, cy1*s
+	cx2, cy2 = cx2*s, cy2*s
+	x1, y1 = x1*s, y1*s
+	r := (thickness * s) / 2.0
+
+	b := c.img.Bounds()
+	// Convex hull vertical band rejection (O(1) fast path for off-band curves).
+	hullMinY := math.Min(math.Min(y0, y1), math.Min(cy1, cy2)) - r - 1.5
+	hullMaxY := math.Max(math.Max(y0, y1), math.Max(cy1, cy2)) + r + 1.5
+	if hullMaxY < float64(b.Min.Y) || hullMinY >= float64(b.Max.Y) {
+		return
+	}
+
+	const steps = 40
+	var pts [steps + 1][2]float64
+	monotonicX := true
+	for i := 0; i <= steps; i++ {
+		t := float64(i) / float64(steps)
+		u := 1.0 - t
+		u2, t2 := u*u, t*t
+		u3, t3 := u2*u, t2*t
+		px := u3*x0 + 3*u2*t*cx1 + 3*u*t2*cx2 + t3*x1
+		py := u3*y0 + 3*u2*t*cy1 + 3*u*t2*cy2 + t3*y1
+		pts[i] = [2]float64{px, py}
+		if i > 0 && px < pts[i-1][0] {
+			monotonicX = false
+		}
+	}
+
+	distSeg := func(fx, fy, ax, ay, bx, by float64) (float64, float64) {
+		vx, vy := bx-ax, by-ay
+		lenSq := vx*vx + vy*vy
+		t := 0.0
+		if lenSq > 0 {
+			t = ((fx-ax)*vx + (fy-ay)*vy) / lenSq
+			if t < 0 {
+				t = 0
+			} else if t > 1 {
+				t = 1
+			}
+		}
+		dx, dy := fx-(ax+t*vx), fy-(ay+t*vy)
+		return math.Sqrt(dx*dx + dy*dy), t
+	}
+
+	if monotonicX {
+		minX := max(b.Min.X, int(math.Floor(pts[0][0]-r-1)))
+		maxX := min(b.Max.X-1, int(math.Ceil(pts[steps][0]+r+1)))
+		winStart := 0
+		for gx := minX; gx <= maxX; gx++ {
+			fx := float64(gx) + 0.5
+			for winStart < steps-1 && pts[winStart+1][0] < fx-r-1.5 {
+				winStart++
+			}
+			winEnd := winStart
+			segMinY, segMaxY := math.MaxFloat64, -math.MaxFloat64
+			for k := winStart; k < steps; k++ {
+				if pts[k][0] > fx+r+1.5 {
+					break
+				}
+				winEnd = k + 1
+				if pts[k][1] < segMinY {
+					segMinY = pts[k][1]
+				}
+				if pts[k][1] > segMaxY {
+					segMaxY = pts[k][1]
+				}
+				if pts[k+1][1] < segMinY {
+					segMinY = pts[k+1][1]
+				}
+				if pts[k+1][1] > segMaxY {
+					segMaxY = pts[k+1][1]
+				}
+			}
+			if winEnd <= winStart {
+				continue
+			}
+			gy0 := max(b.Min.Y, int(math.Floor(segMinY-r-1.5)))
+			gy1 := min(b.Max.Y-1, int(math.Ceil(segMaxY+r+1.5)))
+			for gy := gy0; gy <= gy1; gy++ {
+				fy := float64(gy) + 0.5
+				bestD := math.MaxFloat64
+				bestT := 0.0
+				for k := winStart; k < winEnd; k++ {
+					d, st := distSeg(fx, fy, pts[k][0], pts[k][1], pts[k+1][0], pts[k+1][1])
+					if d < bestD {
+						bestD = d
+						bestT = (float64(k) + st) / float64(steps)
+					}
+				}
+				cover := math.Max(0, math.Min(1, r-bestD+0.5))
+				if cover > 0 {
+					col := lerpRGBA(colStart, colEnd, bestT)
+					blendPixel(c.img, gx, gy, col, cover*alpha)
+				}
+			}
+		}
+		return
+	}
+
+	// General non-monotonic fallback: bounding-box single-pass distance check.
+	hullMinX := math.Min(math.Min(x0, x1), math.Min(cx1, cx2)) - r - 1.5
+	hullMaxX := math.Max(math.Max(x0, x1), math.Max(cx1, cx2)) + r + 1.5
+	gy0 := max(b.Min.Y, int(math.Floor(hullMinY)))
+	gy1 := min(b.Max.Y-1, int(math.Ceil(hullMaxY)))
+	gx0 := max(b.Min.X, int(math.Floor(hullMinX)))
+	gx1 := min(b.Max.X-1, int(math.Ceil(hullMaxX)))
+	for gy := gy0; gy <= gy1; gy++ {
+		fy := float64(gy) + 0.5
+		for gx := gx0; gx <= gx1; gx++ {
+			fx := float64(gx) + 0.5
+			bestD := math.MaxFloat64
+			bestT := 0.0
+			for k := 0; k < steps; k++ {
+				d, st := distSeg(fx, fy, pts[k][0], pts[k][1], pts[k+1][0], pts[k+1][1])
+				if d < bestD {
+					bestD = d
+					bestT = (float64(k) + st) / float64(steps)
+				}
+			}
+			cover := math.Max(0, math.Min(1, r-bestD+0.5))
+			if cover > 0 {
+				col := lerpRGBA(colStart, colEnd, bestT)
+				blendPixel(c.img, gx, gy, col, cover*alpha)
+			}
+		}
+	}
+}
+
+// sheetHeader draws a modern themed hero header with a 5pt multi-stop brand
+// gradient ribbon, subtle ambient horizontal surface wash, and crisp divider.
 func (c sheetCanvas) sheetHeader(w, h int) {
 	if c.img == nil || w <= 0 || h <= 0 {
 		return
 	}
-	c.rect(0, 0, w, 3, c.pal.accent)
-	c.rect(0, 3, w, max(0, h-4), c.pal.surface)
+	c.hGradientRect3(0, 0, w, 5, c.pal.accent, c.pal.accent2, c.pal.accent3)
+	c.hGradientRect(0, 5, w, max(0, h-6), c.pal.headerGradStart, c.pal.headerGradEnd)
 	c.rect(0, h-1, w, 1, c.pal.border)
 }
 
-// brandWordmark renders a crisp brand pill with accent dot on the right side of a header.
+// brandWordmark renders a crisp brand pill with a gradient tide mark on the right side of a header.
 func (c sheetCanvas) brandWordmark(rightX, boxY, boxH int, brand string) {
 	if strings.TrimSpace(brand) == "" {
 		brand = defaultReportBrand
 	}
 	text := fitW(c.face, brand, 12, weightSemiBold, 200)
 	tw := int(math.Ceil(c.face.measureW(text, 12, weightSemiBold)))
-	pillH := min(24, boxH)
-	pillW := tw + 26
+	pillH := min(26, boxH)
+	pillW := tw + 30
 	px := rightX - pillW
 	py := boxY + (boxH-pillH)/2
 	c.roundRectBorder(px, py, pillW, pillH, pillH/2, c.pal.surfaceSubtle, c.pal.border)
-	c.circle(float64(px+10), float64(py)+float64(pillH)/2.0, 3.0, c.pal.accent)
-	c.textMidW(px+18, py, pillH, 12, weightSemiBold, text, c.pal.inkSecondary)
+	// Crisp mini dual-tone gradient tide bar inside the pill
+	c.hGradientRoundRect(px+9, py+(pillH-8)/2, 8, 8, 4, c.pal.accent, c.pal.accent2)
+	c.textMidW(px+22, py, pillH, 12, weightSemiBold, text, c.pal.inkSecondary)
 }
 
 // pill draws a rounded status badge with a leading indicator dot and centered text.
