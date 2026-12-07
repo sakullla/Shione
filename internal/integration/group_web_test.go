@@ -105,24 +105,11 @@ func TestGroupMiniAppSubmissionUpdatesOriginalTopic(t *testing.T) {
 	if menu.Chat != chat.ID || menu.Thread != 17 {
 		t.Fatalf("wrong topic: %+v", menu)
 	}
-	var action string
-	for _, row := range menu.Keyboard.Rows {
-		for _, button := range row {
-			if strings.Contains(button.Text, "本群") {
-				action = button.Data
-			}
-		}
+	if !strings.Contains(menu.Text, "测试邀请") {
+		t.Fatalf("bare /test@bot did not open unified group test/invite card: %+v", menu)
 	}
-	if action == "" {
-		t.Fatal("group resource option missing")
-	}
-	err = app.Bot().HandleUpdate(ctx, telegram.Update{CallbackQuery: &telegram.CallbackQuery{ID: "cb", From: user, Data: action, Message: &telegram.Message{Chat: chat, ThreadID: 17, MessageID: menu.ID}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	launch := receiveTopicCard(t, cards, func(c topicCard) bool { return c.ID == menu.ID && strings.Contains(c.Text, "私") })
 	var start string
-	for _, row := range launch.Keyboard.Rows {
+	for _, row := range menu.Keyboard.Rows {
 		for _, button := range row {
 			u, _ := url.Parse(button.URL)
 			if u != nil && u.Query().Has("startapp") {
@@ -130,9 +117,11 @@ func TestGroupMiniAppSubmissionUpdatesOriginalTopic(t *testing.T) {
 			}
 		}
 	}
-	if !strings.HasPrefix(start, "launch_") {
-		t.Fatal("Mini App link missing")
+	if !strings.HasPrefix(start, "invite_") {
+		t.Fatalf("Mini App invite link missing on unified card: %+v", menu.Keyboard)
 	}
+	inviteID := strings.TrimPrefix(start, "invite_")
+
 	values := url.Values{"auth_date": {fmt.Sprint(time.Now().Unix())}, "start_param": {start}, "user": {fmt.Sprintf(`{"id":%d}`, actor)}}
 	signed := "auth_date=" + values.Get("auth_date") + "\nstart_param=" + start + "\nuser=" + values.Get("user")
 	secret := hmac.New(sha256.New, []byte("WebAppData"))
@@ -143,7 +132,7 @@ func TestGroupMiniAppSubmissionUpdatesOriginalTopic(t *testing.T) {
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{Jar: jar, Timeout: 10 * time.Second}
 	csrf := ""
-	request := func(method, route string, body, out any) {
+	doRequest := func(method, route string, body, out any) (int, []byte) {
 		t.Helper()
 		var data io.Reader
 		if body != nil {
@@ -164,14 +153,22 @@ func TestGroupMiniAppSubmissionUpdatesOriginalTopic(t *testing.T) {
 			t.Fatal(e)
 		}
 		defer res.Body.Close()
-		if res.StatusCode < 200 || res.StatusCode >= 300 {
-			b, _ := io.ReadAll(res.Body)
-			t.Fatalf("%s %s: %d %s", method, route, res.StatusCode, b)
+		raw, e := io.ReadAll(res.Body)
+		if e != nil {
+			t.Fatal(e)
 		}
-		if out != nil {
-			if e = json.NewDecoder(res.Body).Decode(out); e != nil {
+		if out != nil && res.StatusCode >= 200 && res.StatusCode < 300 {
+			if e = json.Unmarshal(raw, out); e != nil {
 				t.Fatal(e)
 			}
+		}
+		return res.StatusCode, raw
+	}
+	request := func(method, route string, body, out any) {
+		t.Helper()
+		code, raw := doRequest(method, route, body, out)
+		if code < 200 || code >= 300 {
+			t.Fatalf("%s %s: %d %s", method, route, code, raw)
 		}
 	}
 	request("POST", "/v1/auth/mini-app", map[string]string{"init_data": values.Encode()}, nil)
@@ -180,22 +177,45 @@ func TestGroupMiniAppSubmissionUpdatesOriginalTopic(t *testing.T) {
 	}
 	request("GET", "/v1/auth/me", nil, &me)
 	csrf = me.CSRF
-	var ref struct {
-		Group string `json:"group_id"`
-		ID    string `json:"continuation_id"`
+	var invCtx struct {
+		ID         string `json:"id"`
+		GroupID    string `json:"group_id"`
+		QuotaScope string `json:"quota_scope"`
+		CanSubmit  bool   `json:"can_submit"`
 	}
-	request("GET", "/v1/telegram/launch/"+strings.TrimPrefix(start, "launch_"), nil, &ref)
-	if ref.Group != gid || ref.ID == "" {
-		t.Fatalf("incorrect launch %+v", ref)
+	request("GET", "/v1/telegram/invites/"+inviteID, nil, &invCtx)
+	if invCtx.ID != inviteID || invCtx.GroupID != gid || invCtx.QuotaScope != "group" || !invCtx.CanSubmit {
+		t.Fatalf("incorrect invite context %+v", invCtx)
 	}
 	var preview control.Preview
-	request("POST", "/v1/preview", map[string]any{"group_id": gid, "continuation_id": ref.ID, "backends": []string{"local"}, "items": []string{engine.ItemTCPPing}, "input": control.InputRequest{Kind: model.InputNativeYAML, Value: workingOnlyYAML(node.Port())}}, &preview)
-	var st, duplicate model.TaskStatus
+	request("POST", "/v1/telegram/invites/"+inviteID+"/preview", map[string]any{
+		"items": []string{engine.ItemTCPPing},
+		"input": control.InputRequest{Kind: model.InputNativeYAML, Value: workingOnlyYAML(node.Port())},
+	}, &preview)
+	if preview.DraftID == "" || preview.Filtered != 1 {
+		t.Fatalf("unexpected invite preview %+v", preview)
+	}
+	var st struct {
+		State  string `json:"state"`
+		TaskID string `json:"task_id"`
+	}
 	confirm := map[string]any{"draft_id": preview.DraftID, "revision": preview.Revision}
-	request("POST", "/v1/tasks", confirm, &st)
-	request("POST", "/v1/tasks", confirm, &duplicate)
-	if st.TaskID == "" || st.TaskID != duplicate.TaskID {
-		t.Fatal("confirmation replay created another task")
+	request("POST", "/v1/telegram/invites/"+inviteID+"/submit", confirm, &st)
+	if st.State != "submitted" || st.TaskID == "" {
+		t.Fatalf("unexpected invite submit %+v", st)
+	}
+	// Replay submission must not create a second task (returns 409 used or same task_id).
+	var dup struct {
+		Code   string `json:"code"`
+		TaskID string `json:"task_id"`
+	}
+	dupCode, dupBody := doRequest("POST", "/v1/telegram/invites/"+inviteID+"/submit", confirm, &dup)
+	if dupCode == http.StatusConflict {
+		if !strings.Contains(string(dupBody), `"used"`) {
+			t.Fatalf("unexpected replay conflict body: %s", dupBody)
+		}
+	} else if dupCode < 200 || dupCode >= 300 || dup.TaskID != st.TaskID {
+		t.Fatalf("confirmation replay created another task or failed: status=%d body=%s", dupCode, dupBody)
 	}
 	waitFor(t, 10*time.Second, "group task completed", func() bool {
 		s, e := app.Controller().Status(ctx, fmt.Sprint(actor), st.TaskID)
