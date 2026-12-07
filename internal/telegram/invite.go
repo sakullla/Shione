@@ -294,16 +294,12 @@ func inviteFilter(l lang, tokens []string) (model.Filter, error) {
 }
 
 // An optional leading items= list leaves the two positional node filters intact.
-func (b *Bot) inviteOptions(ctx context.Context, l launch, lg lang, tokens []string) (model.Filter, []string, error) {
+func inviteOptions(catalog control.CatalogView, lg lang, tokens []string) (model.Filter, []string, error) {
 	var items []string
 	if raw, ok := strings.CutPrefix(firstField(tokens), "items="); ok {
 		names := parseList([]string{raw})
 		if len(names) == 0 {
 			return model.Filter{}, nil, errors.New(tr(lg, "请在 items= 后填写检测项 ID，用逗号分隔。"))
-		}
-		catalog, err := b.ctrl.Catalog(ctx, l.Actor, l.GroupID, nil)
-		if err != nil {
-			return model.Filter{}, nil, err
 		}
 		for _, name := range names {
 			item, ok := offeredItem(catalog.Items, name)
@@ -489,7 +485,7 @@ func (b *Bot) startGroupInvite(ctx context.Context, m *Message, actor string, g 
 	}
 
 	ln := launch{ID: nonce(), Actor: actor, TGID: m.From.ID, Chat: m.Chat.ID, Thread: m.ThreadID, GroupID: groupID}
-	filter, items, err := b.inviteOptions(ctx, ln, l, rest)
+	filter, items, err := inviteOptions(cat, l, rest)
 	if err != nil {
 		_, e := b.client.replyCard(ctx, m.Chat.ID, m.ThreadID, esc(err.Error()), nil, m.MessageID)
 		return e
@@ -559,7 +555,7 @@ func (b *Bot) startGroupInvite(ctx context.Context, m *Message, actor string, g 
 	if err = b.insertInvite(ctx, inv); err != nil {
 		return err
 	}
-	text, keys, err := b.renderGroupInviteCard(ctx, ln, inv, l)
+	text, keys, err := b.renderGroupInviteCard(ctx, ln, inv, l, cat)
 	if err != nil {
 		return err
 	}
@@ -603,7 +599,7 @@ func (b *Bot) inviteCard(ctx context.Context, l launch, lg lang, recipient int64
 	if err := b.insertInvite(ctx, inv); err != nil {
 		return err
 	}
-	text, keys, err := b.renderGroupInviteCard(ctx, l, inv, lg)
+	text, keys, err := b.renderGroupInviteCard(ctx, l, inv, lg, cat)
 	if err != nil {
 		return err
 	}
@@ -662,12 +658,11 @@ func (b *Bot) inviteRecipientDisplay(l lang, ln launch, inv inviteRecord) string
 	return userMention(inv.Recipient, inv.RecipientName)
 }
 
-func (b *Bot) renderGroupInviteCard(ctx context.Context, ln launch, inv inviteRecord, lg lang) (string, keyboard, error) {
+func (b *Bot) renderGroupInviteCard(ctx context.Context, ln launch, inv inviteRecord, lg lang, cat control.CatalogView) (string, keyboard, error) {
 	name, err := b.botName(ctx)
 	if err != nil {
 		return "", nil, err
 	}
-	cat, _ := b.ctrl.Catalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
 	backendsText := esc(backendNamesSummary(cat, inv.Backends))
 	presetText := esc(b.invitePresetDisplay(lg, inv))
 	quotaText := esc(b.inviteQuotaDisplay(lg, ln.GroupID, inv.PersonalGroupReport))
@@ -788,7 +783,8 @@ func (b *Bot) syncGroupInviteCard(ctx context.Context, ln launch, inv inviteReco
 		_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET card_synced_state=? WHERE id=?", inv.State, inv.ID)
 		return nil
 	}
-	text, keys, err := b.renderGroupInviteCard(ctx, ln, inv, lg)
+	cat, _ := b.ctrl.Catalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
+	text, keys, err := b.renderGroupInviteCard(ctx, ln, inv, lg, cat)
 	if err != nil || text == "" {
 		return err
 	}
@@ -2218,7 +2214,7 @@ func (b *Bot) startSelfInvitePreset(ctx context.Context, s *session, token strin
 	}
 
 	ln := launch{ID: nonce(), Actor: s.Actor, TGID: s.TGID, Chat: s.ChatID}
-	filter, cliItems, err := b.inviteOptions(ctx, ln, l, rest)
+	filter, cliItems, err := inviteOptions(cat, l, rest)
 	if err != nil {
 		return b.reply(ctx, s.ChatID, esc(err.Error()))
 	}

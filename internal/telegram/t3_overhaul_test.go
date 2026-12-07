@@ -356,6 +356,17 @@ func TestPerBackendProgressLiveActivePageMediaGroupAnd2xThumbnails(t *testing.T)
 		t.Fatalf("media group fallback did not deliver both pages: count=%d", e.api.photoCount())
 	}
 
+	// Both attachments reached Telegram, but only one receipt came back.
+	// Signal uncertainty without re-sending either file.
+	e.api.mu.Lock()
+	e.api.mediaGroupFault = false
+	e.api.partialReceipts = true
+	e.api.mu.Unlock()
+	batch := []mediaItem{{Filename: "p1.png", AsPhoto: true}, {Filename: "p2.png", AsPhoto: true}}
+	if err := e.bot.sendReportBatch(ctx, "200", 200, 0, taskID, batch); err == nil || !strings.Contains(err.Error(), "incomplete media group receipts") || e.api.photoCount() != beforePhotos+6 {
+		t.Fatalf("incomplete album receipt: err=%v delivered=%d", err, e.api.photoCount()-beforePhotos-4)
+	}
+
 	// Report options pass user language (EN vs ZH).
 	optsEN, _, _, err := e.bot.reportOptions(ctx, "200", control.TaskResult{}, langEN)
 	if err != nil || optsEN.Lang != model.ReportLangEN {

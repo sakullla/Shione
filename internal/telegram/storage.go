@@ -82,6 +82,10 @@ func (b *Bot) openDelivery() error {
 		`DROP TRIGGER IF EXISTS tg_delete_delivered_invitation`,
 		`CREATE TABLE IF NOT EXISTS tg_card_notes(task TEXT NOT NULL,chat INTEGER NOT NULL,thread INTEGER NOT NULL,kind TEXT NOT NULL,notes TEXT NOT NULL,PRIMARY KEY(task,chat,thread,kind))`,
 		`CREATE TABLE IF NOT EXISTS tg_pages(task TEXT NOT NULL,chat INTEGER NOT NULL,page INTEGER NOT NULL,state TEXT NOT NULL,receipt INTEGER NOT NULL DEFAULT 0,next INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(task,chat,page))`,
+		`CREATE INDEX IF NOT EXISTS tg_delivery_pending ON tg_delivery(next) WHERE state='pending'`,
+		`CREATE INDEX IF NOT EXISTS tg_delivery_card ON tg_delivery(chat,card)`,
+		`CREATE INDEX IF NOT EXISTS tg_group_sources_expiry ON tg_group_sources(expires)`,
+		`CREATE INDEX IF NOT EXISTS tg_source_deletes_due ON tg_source_deletes(next)`,
 	} {
 		if _, err = tx.Exec(q); err != nil {
 			return err
@@ -128,12 +132,16 @@ func (b *Bot) openDelivery() error {
 	if _, err = tx.Exec(`CREATE INDEX IF NOT EXISTS tg_invites_task ON tg_invites(task_id)`); err != nil {
 		return err
 	}
+	if _, err = tx.Exec(`CREATE INDEX IF NOT EXISTS tg_invites_state_expiry ON tg_invites(state,expires)`); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
 func (b *Bot) cleanup(ctx context.Context) error {
-	// Expired staged inputs close their cards before the rows go away.
-	b.expireGroupSources(ctx)
+	// Both maps are read-through caches. Drop inactive users between sweeps.
+	b.langs.Clear()
+	b.langPrefs.Clear()
 	b.pruneGroupNotices()
 	b.pruneGroupDocCooldown()
 	tx, err := b.db.BeginTx(ctx, nil)

@@ -221,14 +221,15 @@ func transportError(method string, err error) error {
 // pacedBody limits writes on upload-constrained proxy routes. Context cancellation
 // interrupts the wait even if a large report is still being sent.
 type pacedBody struct {
-	data           *bytes.Reader
+	data           io.Reader
+	remaining      int64
 	ctx            context.Context
 	next           time.Time
 	bytesPerSecond int64
 }
 
 func (p *pacedBody) Read(buf []byte) (int, error) {
-	if p.data.Len() == 0 {
+	if p.remaining == 0 {
 		return 0, io.EOF
 	}
 	if delay := time.Until(p.next); delay > 0 {
@@ -241,6 +242,7 @@ func (p *pacedBody) Read(buf []byte) (int, error) {
 		}
 	}
 	n, err := p.data.Read(buf[:min(len(buf), 2048)])
+	p.remaining -= int64(n)
 	p.next = time.Now().Add(time.Duration(n) * time.Second / time.Duration(p.bytesPerSecond))
 	return n, err
 }
@@ -252,14 +254,18 @@ func (c *Client) do(ctx context.Context, method, contentType string, body []byte
 		return nil, err
 	}
 	req.Header.Set("Content-Type", contentType)
+	return c.doRequest(req, method)
+}
+
+func (c *Client) doRequest(req *http.Request, method string) (*envelope, error) {
 	client := c.httpClient()
 	if (method == "sendDocument" || method == "sendPhoto" || method == "sendMediaGroup") && c.UploadKiBPerSecond > 0 {
 		rate := int64(min(c.UploadKiBPerSecond, 1<<20)) * 1024
-		req.Body = io.NopCloser(&pacedBody{ctx: ctx, data: bytes.NewReader(body), bytesPerSecond: rate})
+		req.Body = io.NopCloser(&pacedBody{ctx: req.Context(), data: req.Body, remaining: req.ContentLength, bytesPerSecond: rate})
 		req.GetBody = nil
 		bounded := *client
 		if bounded.Timeout > 0 {
-			bounded.Timeout += time.Duration(len(body)) * time.Second / time.Duration(rate)
+			bounded.Timeout += time.Duration(req.ContentLength) * time.Second / time.Duration(rate)
 		}
 		client = &bounded
 	}
@@ -418,9 +424,60 @@ func (c *Client) sendPageTo(ctx context.Context, chatID int64, filename string, 
 func (c *Client) sendDocumentTo(ctx context.Context, chatID int64, filename string, data []byte, caption string, thread, reply int64) (int64, error) {
 	return c.upload(ctx, chatID, filename, data, caption, "document", thread, reply)
 }
+
+// Keep multipart framing and the already-rendered PNGs in separate slices so
+// uploads can stream with a known Content-Length without copying entire pages.
+type reportForm struct {
+	*multipart.Writer
+	framing bytes.Buffer
+	chunks  [][]byte
+}
+
+func newReportForm() *reportForm {
+	form := &reportForm{}
+	form.Writer = multipart.NewWriter(&form.framing)
+	return form
+}
+
+func (f *reportForm) addPNG(field, filename string, data []byte) error {
+	header := textproto.MIMEHeader{}
+	header.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": field, "filename": filename}))
+	header.Set("Content-Type", "image/png")
+	if _, err := f.CreatePart(header); err != nil {
+		return err
+	}
+	f.chunks = append(f.chunks, f.framing.Bytes(), data)
+	f.framing = bytes.Buffer{}
+	return nil
+}
+
+func (f *reportForm) send(ctx context.Context, c *Client, method string) (*envelope, error) {
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
+	f.chunks = append(f.chunks, f.framing.Bytes())
+	open := func() (io.ReadCloser, error) {
+		readers := make([]io.Reader, len(f.chunks))
+		for i, chunk := range f.chunks {
+			readers[i] = bytes.NewReader(chunk)
+		}
+		return io.NopCloser(io.MultiReader(readers...)), nil
+	}
+	body, _ := open()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(method), body)
+	if err != nil {
+		return nil, err
+	}
+	req.GetBody = open
+	for _, chunk := range f.chunks {
+		req.ContentLength += int64(len(chunk))
+	}
+	req.Header.Set("Content-Type", f.FormDataContentType())
+	return c.doRequest(req, method)
+}
+
 func (c *Client) upload(ctx context.Context, chatID int64, filename string, data []byte, caption, field string, thread, reply int64) (int64, error) {
-	var buf bytes.Buffer
-	writer := multipart.NewWriter(&buf)
+	writer := newReportForm()
 	if err := writer.WriteField("chat_id", strconv.FormatInt(chatID, 10)); err != nil {
 		return 0, err
 	}
@@ -442,29 +499,19 @@ func (c *Client) upload(ctx context.Context, chatID int64, filename string, data
 			return 0, err
 		}
 	}
-	header := textproto.MIMEHeader{}
-	header.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": field, "filename": filename}))
-	header.Set("Content-Type", "image/png")
-	part, err := writer.CreatePart(header)
-	if err != nil {
-		return 0, err
-	}
-	if _, err := part.Write(data); err != nil {
+	if err := writer.addPNG(field, filename, data); err != nil {
 		return 0, err
 	}
 	if field == "document" {
-		if err := reportThumbnail(writer, data); err != nil {
+		if err := reportThumbnail(writer.Writer, data); err != nil {
 			return 0, err
 		}
-	}
-	if err := writer.Close(); err != nil {
-		return 0, err
 	}
 	method := "sendDocument"
 	if field == "photo" {
 		method = "sendPhoto"
 	}
-	env, err := c.do(ctx, method, writer.FormDataContentType(), buf.Bytes())
+	env, err := writer.send(ctx, c, method)
 	if err != nil {
 		return 0, err
 	}
@@ -492,8 +539,7 @@ func (c *Client) sendMediaGroup(ctx context.Context, chatID int64, items []media
 	if len(items) < 2 || len(items) > 10 {
 		return nil, errors.New("telegram: media group requires 2..10 items")
 	}
-	var buf bytes.Buffer
-	writer := multipart.NewWriter(&buf)
+	writer := newReportForm()
 	if err := writer.WriteField("chat_id", strconv.FormatInt(chatID, 10)); err != nil {
 		return nil, err
 	}
@@ -522,14 +568,7 @@ func (c *Client) sendMediaGroup(ctx context.Context, chatID int64, items []media
 			entry["caption"] = truncateHTML(item.Caption, 1000)
 			entry["parse_mode"] = "HTML"
 		}
-		header := textproto.MIMEHeader{}
-		header.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": attachName, "filename": item.Filename}))
-		header.Set("Content-Type", "image/png")
-		part, err := writer.CreatePart(header)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := part.Write(item.Data); err != nil {
+		if err := writer.addPNG(attachName, item.Filename, item.Data); err != nil {
 			return nil, err
 		}
 		if kind == "document" {
@@ -557,10 +596,7 @@ func (c *Client) sendMediaGroup(ctx context.Context, chatID int64, items []media
 	if err := writer.WriteField("media", string(mediaJSON)); err != nil {
 		return nil, err
 	}
-	if err := writer.Close(); err != nil {
-		return nil, err
-	}
-	env, err := c.do(ctx, "sendMediaGroup", writer.FormDataContentType(), buf.Bytes())
+	env, err := writer.send(ctx, c, "sendMediaGroup")
 	if err != nil {
 		return nil, err
 	}
@@ -568,14 +604,15 @@ func (c *Client) sendMediaGroup(ctx context.Context, chatID int64, items []media
 	if err := json.Unmarshal(env.Result, &msgs); err != nil {
 		return nil, err
 	}
-	ids := make([]int64, 0, len(msgs))
-	for _, m := range msgs {
-		if m.MessageID > 0 {
-			ids = append(ids, m.MessageID)
-		}
+	if len(msgs) != len(items) {
+		return nil, errors.New("telegram: incomplete media group receipts")
 	}
-	if len(ids) == 0 {
-		return nil, fmt.Errorf("telegram: missing media group receipts")
+	ids := make([]int64, len(msgs))
+	for i, m := range msgs {
+		if m.MessageID <= 0 {
+			return nil, errors.New("telegram: missing media group receipt")
+		}
+		ids[i] = m.MessageID
 	}
 	return ids, nil
 }

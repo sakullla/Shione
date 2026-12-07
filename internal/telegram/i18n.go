@@ -58,17 +58,14 @@ func (b *Bot) userLangPref(ctx context.Context, tg int64) string {
 	}
 	var raw string
 	err := b.db.QueryRowContext(ctx, "SELECT lang FROM tg_lang_pref WHERE tgid=?", tg).Scan(&raw)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			b.langPrefs.Store(tg, "")
-		}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return ""
 	}
 	if raw != string(langZH) && raw != string(langEN) {
 		raw = ""
 	}
-	b.langPrefs.Store(tg, raw)
-	return raw
+	v, _ := b.langPrefs.LoadOrStore(tg, raw)
+	return v.(string)
 }
 
 // setUserLangPref saves an explicit language override ("zh", "en") or clears
@@ -90,14 +87,12 @@ func (b *Bot) setUserLangPref(ctx context.Context, tg int64, pref string) error 
 			return err
 		}
 		b.langPrefs.Store(tg, "")
-		b.langs.Delete(tg)
 		return nil
 	}
 	if _, err := b.db.ExecContext(ctx, `INSERT INTO tg_lang_pref(tgid,lang) VALUES(?,?) ON CONFLICT(tgid) DO UPDATE SET lang=excluded.lang`, tg, pref); err != nil {
 		return err
 	}
 	b.langPrefs.Store(tg, pref)
-	b.langs.Store(tg, lang(pref))
 	return nil
 }
 
@@ -118,16 +113,12 @@ func (b *Bot) rememberLang(ctx context.Context, tg int64, l lang) {
 	if tg <= 0 {
 		return
 	}
-	if pref := b.userLangPref(ctx, tg); pref != "" {
-		_, _ = b.db.ExecContext(ctx, `INSERT INTO tg_lang(tgid,lang) VALUES(?,?) ON CONFLICT(tgid) DO UPDATE SET lang=excluded.lang`, tg, string(l))
-		b.langs.Store(tg, lang(pref))
-		return
-	}
 	if old, ok := b.langs.Load(tg); ok && old.(lang) == l {
 		return
 	}
-	b.langs.Store(tg, l)
-	_, _ = b.db.ExecContext(ctx, `INSERT INTO tg_lang(tgid,lang) VALUES(?,?) ON CONFLICT(tgid) DO UPDATE SET lang=excluded.lang`, tg, string(l))
+	if _, err := b.db.ExecContext(ctx, `INSERT INTO tg_lang(tgid,lang) VALUES(?,?) ON CONFLICT(tgid) DO UPDATE SET lang=excluded.lang WHERE lang<>excluded.lang`, tg, string(l)); err == nil {
+		b.langs.Store(tg, l)
+	}
 }
 
 // langOf returns the remembered language of a Telegram user (or private
@@ -144,16 +135,13 @@ func (b *Bot) langOf(ctx context.Context, tg int64) lang {
 	}
 	var raw string
 	err := b.db.QueryRowContext(ctx, "SELECT lang FROM tg_lang WHERE tgid=?", tg).Scan(&raw)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			b.langs.Store(tg, langZH)
-		}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return langZH
 	}
 	l := lang(raw)
 	if l != langEN {
 		l = langZH
 	}
-	b.langs.Store(tg, l)
-	return l
+	v, _ := b.langs.LoadOrStore(tg, l)
+	return v.(lang)
 }

@@ -1523,17 +1523,35 @@ func (c *Controller) Tasks(ctx context.Context, actorID string) ([]model.TaskSta
 	return c.ScopedTasks(ctx, actorID, "")
 }
 
-// Result returns the structured result shared with the report renderer (R3).
-func (c *Controller) Result(ctx context.Context, actorID, taskID string) (TaskResult, error) {
+func (c *Controller) readableResult(ctx context.Context, actorID, taskID string) (*ephemeralEntry, *taskRecord, error) {
 	if entry, ok := c.getEphemeral(taskID); ok {
-		if err := c.authorizeEphemeral(ctx, actorID, entry, false); err != nil {
-			return TaskResult{}, err
-		}
-		return entry.Result, nil
+		return entry, nil, c.authorizeEphemeral(ctx, actorID, entry, false)
 	}
 	rec, err := c.viewTask(ctx, actorID, taskID)
+	return nil, rec, err
+}
+
+// ResultGroupID rechecks access to full result details before a report is sent
+// and identifies its group (empty for personal tasks), without loading measurements.
+func (c *Controller) ResultGroupID(ctx context.Context, actorID, taskID string) (string, error) {
+	entry, rec, err := c.readableResult(ctx, actorID, taskID)
+	if err != nil {
+		return "", err
+	}
+	if entry != nil {
+		return entry.Result.GroupID, nil
+	}
+	return rec.GroupID, nil
+}
+
+// Result returns the structured result shared with the report renderer (R3).
+func (c *Controller) Result(ctx context.Context, actorID, taskID string) (TaskResult, error) {
+	entry, rec, err := c.readableResult(ctx, actorID, taskID)
 	if err != nil {
 		return TaskResult{}, err
+	}
+	if entry != nil {
+		return entry.Result, nil
 	}
 	measurements, err := c.store.loadMeasurements(taskID)
 	if err != nil {

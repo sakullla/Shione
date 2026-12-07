@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/control"
@@ -143,6 +144,8 @@ func (b *Bot) isDeliveryCard(ctx context.Context, chat, msg int64) bool {
 }
 
 func (b *Bot) botName(ctx context.Context) (string, error) {
+	b.usernameMu.Lock()
+	defer b.usernameMu.Unlock()
 	if b.username != "" {
 		return b.username, nil
 	}
@@ -156,7 +159,30 @@ func (b *Bot) botName(ctx context.Context) (string, error) {
 	b.username = user.Username
 	return b.username, nil
 }
+
+// Reuse one membership lookup while building a single card or authorizing a
+// single upload. Further updates and deliveries use a fresh context.
+type membershipLookupKey struct{}
+type membershipLookup struct {
+	group, tg string
+	lookup    func() (control.GroupMembership, error)
+}
+
+func (b *Bot) withMembershipLookup(ctx context.Context, group, tg string) context.Context {
+	lookup := sync.OnceValues(func() (control.GroupMembership, error) {
+		return b.fetchMembership(ctx, group, tg)
+	})
+	return context.WithValue(ctx, membershipLookupKey{}, membershipLookup{group: group, tg: tg, lookup: lookup})
+}
+
 func (b *Bot) membership(ctx context.Context, group, tg string) (control.GroupMembership, error) {
+	if check, ok := ctx.Value(membershipLookupKey{}).(membershipLookup); ok && check.group == group && check.tg == tg {
+		return check.lookup()
+	}
+	return b.fetchMembership(ctx, group, tg)
+}
+
+func (b *Bot) fetchMembership(ctx context.Context, group, tg string) (control.GroupMembership, error) {
 	id, err := strconv.ParseInt(tg, 10, 64)
 	if err != nil {
 		return control.GroupMembership{}, err
@@ -230,11 +256,13 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 		_, err := b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, text, nil)
 		return err
 	}
-	actor, err := b.ctrl.ResolveTelegram(ctx, strconv.FormatInt(m.From.ID, 10))
+	tg := strconv.FormatInt(m.From.ID, 10)
+	actor, err := b.ctrl.ResolveTelegram(ctx, tg)
 	if err != nil {
 		return err
 	}
 	groupID := strconv.FormatInt(m.Chat.ID, 10)
+	ctx = b.withMembershipLookup(ctx, groupID, tg)
 	g, err := b.ctrl.RequireGroup(ctx, actor, groupID, false)
 	if err != nil {
 		// Subscriptions in the refused message (or in the replied message a

@@ -27,6 +27,30 @@ import (
 
 const testToken = "test-token"
 
+func BenchmarkMediaGroupUpload(b *testing.B) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, err := io.Copy(io.Discard, r.Body)
+		if err != nil || n != r.ContentLength {
+			b.Errorf("upload length %d, expected %d: %v", n, r.ContentLength, err)
+		}
+		io.WriteString(w, `{"ok":true,"result":[{"message_id":1},{"message_id":2},{"message_id":3},{"message_id":4}]}`)
+	}))
+	defer srv.Close()
+	client := NewClient(testToken, srv.Client())
+	client.BaseURL = srv.URL
+	items := make([]mediaItem, 4)
+	for i := range items {
+		items[i] = mediaItem{Filename: "page.png", Data: make([]byte, 2<<20), AsPhoto: true}
+	}
+	b.ReportAllocs()
+	b.SetBytes(8 << 20)
+	for b.Loop() {
+		if _, err := client.sendMediaGroup(b.Context(), 123, items, 0, 0); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 const nativeYAML = `proxies:
   - name: "US Node"
     type: socks5
@@ -87,11 +111,13 @@ type fakeTelegram struct {
 	mediaGroups     int
 	mediaGroupFault bool
 	mediaGroupCode  int
+	partialReceipts bool
 	files           map[string][]byte
 	updates         []Update
 	authFail        bool
 	nextID          int64
 	nonMember       map[int64]bool
+	memberChecks    int
 	blockedDM       map[int64]bool
 	deleteError     int
 	failEdit        bool
@@ -165,6 +191,7 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&payload)
 		f.mu.Lock()
 		left := f.nonMember[payload.ID]
+		f.memberChecks++
 		f.mu.Unlock()
 		status := "member"
 		if left {
@@ -353,6 +380,9 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 			})
 			f.nextID++
 			receipts = append(receipts, map[string]any{"message_id": f.nextID, "chat": map[string]any{"id": chatID}})
+		}
+		if f.partialReceipts {
+			receipts = receipts[:1]
 		}
 		f.mu.Unlock()
 		writeAPI(w, http.StatusOK, receipts)

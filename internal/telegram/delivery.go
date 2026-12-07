@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -206,6 +207,7 @@ func (b *Bot) deliveryLoop() {
 	defer b.wg.Done()
 	timer := time.NewTicker(b.cfg.PollInterval)
 	defer timer.Stop()
+	var nextCleanup time.Time
 	for {
 		select {
 		case <-b.watchCtx.Done():
@@ -215,6 +217,13 @@ func (b *Bot) deliveryLoop() {
 			b.expireGroupSources(b.watchCtx)
 			b.cleanGroupSources(b.watchCtx)
 			b.sweepInvites(b.watchCtx)
+			if now := b.now(); !now.Before(nextCleanup) {
+				nextCleanup = now.Add(time.Hour)
+				if err := b.cleanup(b.watchCtx); err != nil && b.watchCtx.Err() == nil {
+					slog.Warn("Telegram storage cleanup failed", "error", err)
+					nextCleanup = now.Add(time.Minute)
+				}
+			}
 		}
 	}
 }
@@ -332,8 +341,11 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 	var status model.TaskStatus
 	var groupImage bool
 	var suppressReason string
+	cardCtx := ctx
 	if d.Chat < 0 {
-		if _, err = b.ctrl.RequireGroup(ctx, d.Actor, strconv.FormatInt(d.Chat, 10), false); err != nil {
+		group := strconv.FormatInt(d.Chat, 10)
+		cardCtx = b.withMembershipLookup(ctx, group, strconv.FormatInt(d.TG, 10))
+		if _, err = b.ctrl.RequireGroup(cardCtx, d.Actor, group, false); err != nil {
 			if errors.Is(err, control.ErrMembershipUnavailable) {
 				return b.recordDelivery(ctx, d, "pending", "等待核实群成员身份", b.now().Add(10*time.Second))
 			}
@@ -344,7 +356,7 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 	body := ""
 	l := b.langOf(ctx, d.TG)
 	if d.Chat < 0 {
-		summary, e := b.ctrl.Summary(ctx, d.Actor, d.Task)
+		summary, e := b.ctrl.Summary(cardCtx, d.Actor, d.Task)
 		err = e
 		if err == nil {
 			body = groupSummary(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now())
@@ -383,7 +395,7 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 			}
 		}
 		if d.Chat < 0 {
-			keys, err = b.groupTaskKeys(ctx, d, status.State.Terminal())
+			keys, err = b.groupTaskKeys(cardCtx, d, status.State.Terminal())
 			if err != nil {
 				return err
 			}
@@ -450,7 +462,7 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 				}
 				return err
 			}
-			state, delay, err := b.deliverPage(ctx, d, page)
+			state, delay, err := b.deliverPage(ctx, d, res, page)
 			if err != nil || state != "sent" {
 				reason := fmt.Sprintf("第 %d 页待取", page.Index+1)
 				if isTelegramPermissionError(err) {
@@ -489,7 +501,7 @@ func (b *Bot) refreshPrivateTaskKeys(ctx context.Context, d delivery, body strin
 	_ = b.edit(ctx, d.Chat, d.Card, body, keys)
 }
 
-func (b *Bot) deliverPage(ctx context.Context, d delivery, p report.PNGPage) (string, time.Duration, error) {
+func (b *Bot) deliverPage(ctx context.Context, d delivery, res control.TaskResult, p report.PNGPage) (string, time.Duration, error) {
 	page := p.Index + 1
 	// An uncertain page is never sent again by the background loop, even
 	// after a restart. A definite 429 response explicitly permits a retry.
@@ -514,8 +526,7 @@ func (b *Bot) deliverPage(ctx context.Context, d delivery, p report.PNGPage) (st
 	var id int64
 	var delay time.Duration
 	state := "sent"
-	res, authErr := b.deliveryResult(ctx, d)
-	if err = authErr; err != nil {
+	if err = b.checkDeliveryAccess(ctx, d); err != nil {
 		state = "failed"
 		if errors.Is(err, control.ErrMembershipUnavailable) {
 			state, delay = "pending", 10*time.Second
@@ -531,33 +542,34 @@ func (b *Bot) deliverPage(ctx context.Context, d delivery, p report.PNGPage) (st
 }
 
 // Recheck the audience immediately before each upload, including after a retry.
-func (b *Bot) deliveryResult(ctx context.Context, d delivery) (control.TaskResult, error) {
+func (b *Bot) checkDeliveryAccess(ctx context.Context, d delivery) error {
 	if d.Kind != "group" && d.Kind != "group_personal" {
-		return b.privateResult(ctx, d.Actor, d.Chat, d.Task)
+		return b.checkPrivateReportAccess(ctx, d.Actor, d.Chat, d.Task)
 	}
 	groupID := strconv.FormatInt(d.Chat, 10)
+	ctx = b.withMembershipLookup(ctx, groupID, strconv.FormatInt(d.TG, 10))
 	g, err := b.ctrl.RequireGroup(ctx, d.Actor, groupID, false)
 	if err != nil {
-		return control.TaskResult{}, err
+		return err
 	}
 	if g.Policy.PrivateDetails {
-		return control.TaskResult{}, errors.New("group report details are restricted")
+		return errors.New("group report details are restricted")
 	}
-	res, err := b.ctrl.Result(ctx, d.Actor, d.Task)
+	resultGroup, err := b.ctrl.ResultGroupID(ctx, d.Actor, d.Task)
 	if err != nil {
-		return control.TaskResult{}, err
+		return err
 	}
 	if d.Kind == "group_personal" {
 		inv, ln, ok := b.inviteByTask(ctx, d.Task)
-		if !ok || !inv.PersonalGroupReport || ln.Chat != d.Chat || res.GroupID != "" {
-			return control.TaskResult{}, errors.New("personal group report is not permitted")
+		if !ok || !inv.PersonalGroupReport || ln.Chat != d.Chat || resultGroup != "" {
+			return errors.New("personal group report is not permitted")
 		}
-		return res, nil
+		return nil
 	}
-	if res.GroupID != groupID {
-		return control.TaskResult{}, errors.New("report belongs to another audience")
+	if resultGroup != groupID {
+		return errors.New("report belongs to another audience")
 	}
-	return res, nil
+	return nil
 }
 
 // groupSummary is the topic card body: counts only, never node names, inputs
@@ -633,7 +645,7 @@ func (b *Bot) sendSinglePage(ctx context.Context, s *session, task string, page 
 	if err != nil {
 		return err
 	}
-	if _, err := b.privateResult(ctx, s.Actor, s.ChatID, task); err != nil {
+	if err := b.checkPrivateReportAccess(ctx, s.Actor, s.ChatID, task); err != nil {
 		return b.sessionErrorCard(ctx, s, err)
 	}
 	_, err = b.client.sendPage(ctx, s.ChatID, reportFilename(res, page, p.Total), p.PNG, reportCaption(l, res, p), s.replyTo)
@@ -670,72 +682,99 @@ func (b *Bot) deliverReportPages(ctx context.Context, actor string, chatID, repl
 	if err != nil {
 		return err
 	}
-	pages := make([]mediaItem, 0, total)
+	const maxMediaGroup = 10
+	batch := make([]mediaItem, 0, min(total, maxMediaGroup))
+	flush := func() error {
+		err := b.sendReportBatch(ctx, actor, chatID, replyTo, result.TaskID, batch)
+		clear(batch)
+		batch = batch[:0]
+		replyTo = 0
+		return err
+	}
 	for i := 0; i < total; i++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		page, err := report.RenderPage(result.ResultSet, model.NewPage(i, size, len(result.NodeOrder)), opts)
 		if err != nil {
 			return err
 		}
-		pages = append(pages, mediaItem{
+		asPhoto := shouldSendAsPhoto(page.PNG, chatID < 0)
+		if len(batch) > 0 && asPhoto != batch[0].AsPhoto {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+		batch = append(batch, mediaItem{
 			Filename: reportFilename(result, page.Index+1, page.Total),
 			Data:     page.PNG,
 			Caption:  reportCaption(l, result, page),
-			AsPhoto:  shouldSendAsPhoto(page.PNG, chatID < 0),
+			AsPhoto:  asPhoto,
 		})
-	}
-	if len(pages) == 1 {
-		if _, err := b.privateResult(ctx, actor, chatID, result.TaskID); err != nil {
-			return err
-		}
-		_, err := b.client.sendPage(ctx, chatID, pages[0].Filename, pages[0].Data, pages[0].Caption, replyTo)
-		return err
-	}
-	const maxMediaGroup = 10
-	for start := 0; start < len(pages); {
-		end := start + 1
-		// Telegram requires every item in one media group to share the same media type
-		// (photos with photos, documents with documents) and at most 10 items per batch.
-		for end < len(pages) && end-start < maxMediaGroup && pages[end].AsPhoto == pages[start].AsPhoto {
-			end++
-		}
-		batch := pages[start:end]
-		if _, err := b.privateResult(ctx, actor, chatID, result.TaskID); err != nil {
-			return err
-		}
-		if len(batch) >= 2 {
-			if _, err := b.client.sendMediaGroup(ctx, chatID, batch, 0, replyTo); err == nil {
-				start = end
-				replyTo = 0
-				continue
-			}
-			// Graceful fallback to individual uploads on size/rate-limit/format rejection.
-		}
-		for _, item := range batch {
-			if _, err := b.privateResult(ctx, actor, chatID, result.TaskID); err != nil {
+		if len(batch) == maxMediaGroup || i+1 == total {
+			if err := flush(); err != nil {
 				return err
 			}
-			if _, err := b.client.sendPage(ctx, chatID, item.Filename, item.Data, item.Caption, replyTo); err != nil {
-				return err
-			}
-			replyTo = 0
 		}
-		start = end
+	}
+	return nil
+}
+
+func (b *Bot) sendReportBatch(ctx context.Context, actor string, chatID, replyTo int64, task string, batch []mediaItem) error {
+	if len(batch) > 1 {
+		if err := b.checkPrivateReportAccess(ctx, actor, chatID, task); err != nil {
+			return err
+		}
+		_, err := b.client.sendMediaGroup(ctx, chatID, batch, 0, replyTo)
+		if err == nil {
+			return nil
+		}
+		// A missing receipt or broken connection can mean Telegram already
+		// delivered the album. Only split batches on a definite rejection.
+		var api *APIError
+		if !errors.As(err, &api) || !(api.Code == 400 || api.Code == 413 || api.Code == 429 && api.RetryAfter == 0) {
+			return err
+		}
+	}
+	for _, item := range batch {
+		if err := b.checkPrivateReportAccess(ctx, actor, chatID, task); err != nil {
+			return err
+		}
+		if _, err := b.client.sendPage(ctx, chatID, item.Filename, item.Data, item.Caption, replyTo); err != nil {
+			return err
+		}
+		replyTo = 0
 	}
 	return nil
 }
 
 // Resolve the destination again immediately before each private upload. A web
 // account can keep access to the task after its Telegram chat has been unlinked.
-func (b *Bot) privateResult(ctx context.Context, actor string, chat int64, task string) (control.TaskResult, error) {
+func (b *Bot) checkPrivateRecipient(ctx context.Context, actor string, chat int64) error {
 	if chat <= 0 {
-		return control.TaskResult{}, errors.New(tr(b.langOf(ctx, chat), "报告只能在私聊获取"))
+		return errors.New(tr(b.langOf(ctx, chat), "报告只能在私聊获取"))
 	}
 	current, err := b.ctrl.ResolveTelegram(ctx, strconv.FormatInt(chat, 10))
 	if err != nil {
-		return control.TaskResult{}, err
+		return err
 	}
 	if current != actor {
-		return control.TaskResult{}, &control.RequestError{Code: control.CodeForbidden, Message: "报告接收身份已改变"}
+		return &control.RequestError{Code: control.CodeForbidden, Message: "报告接收身份已改变"}
+	}
+	return nil
+}
+
+func (b *Bot) checkPrivateReportAccess(ctx context.Context, actor string, chat int64, task string) error {
+	if err := b.checkPrivateRecipient(ctx, actor, chat); err != nil {
+		return err
+	}
+	_, err := b.ctrl.ResultGroupID(ctx, actor, task)
+	return err
+}
+
+func (b *Bot) privateResult(ctx context.Context, actor string, chat int64, task string) (control.TaskResult, error) {
+	if err := b.checkPrivateRecipient(ctx, actor, chat); err != nil {
+		return control.TaskResult{}, err
 	}
 	return b.ctrl.Result(ctx, actor, task)
 }

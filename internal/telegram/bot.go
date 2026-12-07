@@ -52,14 +52,14 @@ type Bot struct {
 	mu               sync.Mutex
 	updates          sync.Mutex
 	activeDeliveries sync.Map
-	langs            sync.Map // Telegram user ID -> lang
+	langs            sync.Map // Telegram user ID -> detected client language
 	langPrefs        sync.Map // Telegram user ID -> explicit pref ("", "zh", "en")
 	deliverySlots    chan struct{}
 	deliveryMu       sync.Mutex
 	db               *sql.DB
+	usernameMu       sync.Mutex
 	username         string
 	offset           int64
-	nextCleanup      time.Time
 	// groupNotices throttles the "testing not enabled" card per group (see
 	// groupNoticeQuiet). It is process local: a restart may repeat it once.
 	groupNotices sync.Map // notice key -> time.Time
@@ -265,12 +265,6 @@ func (b *Bot) Offset() int64 {
 func (b *Bot) HandleUpdate(ctx context.Context, update Update) error {
 	b.updates.Lock()
 	defer b.updates.Unlock()
-	if !b.now().Before(b.nextCleanup) {
-		if err := b.cleanup(ctx); err != nil {
-			return err
-		}
-		b.nextCleanup = b.now().Add(time.Hour)
-	}
 	ctx = withInteractiveRetry(ctx)
 	if q := update.CallbackQuery; q != nil {
 		l := langZH
@@ -289,13 +283,13 @@ func (b *Bot) HandleUpdate(ctx context.Context, update Update) error {
 	if msg == nil || msg.From == nil || msg.From.IsBot || msg.Chat.ID == 0 {
 		return nil
 	}
-	b.resolveUserLang(ctx, msg.From.ID, msg.From.LanguageCode)
 	if msg.Chat.Type == "group" || msg.Chat.Type == "supergroup" || msg.Chat.ID < 0 {
 		return b.groupMessage(ctx, msg)
 	}
 	if msg.Chat.ID != msg.From.ID {
 		return nil
 	}
+	b.resolveUserLang(ctx, msg.From.ID, msg.From.LanguageCode)
 	return b.privateMessage(ctx, msg)
 }
 
@@ -1516,7 +1510,7 @@ func (b *Bot) sendResultReport(ctx context.Context, actor string, chatID int64, 
 		}
 		caption := reportCaption(l, result, page)
 		filename := reportFilename(result, page.Index+1, page.Total)
-		if _, err := b.privateResult(ctx, actor, chatID, result.TaskID); err != nil {
+		if err := b.checkPrivateReportAccess(ctx, actor, chatID, result.TaskID); err != nil {
 			return err
 		}
 		if _, err := b.client.sendPage(ctx, chatID, filename, page.PNG, caption); err != nil {

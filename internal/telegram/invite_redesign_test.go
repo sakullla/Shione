@@ -26,6 +26,31 @@ func (f *fakeTelegram) lastToast() string {
 	return f.toasts[len(f.toasts)-1]
 }
 
+func TestGroupCommandChecksMembershipOnce(t *testing.T) {
+	e := newBotEnv(t, false, func(c *Config) { c.PollInterval = time.Hour })
+	setupGroup(t, e)
+	for _, cmd := range []string{"/invite@TestBot", "/test@TestBot"} {
+		e.api.mu.Lock()
+		before := e.api.memberChecks
+		e.api.mu.Unlock()
+		e.groupSend(t, 200, 9, cmd)
+		e.api.mu.Lock()
+		checks := e.api.memberChecks - before
+		e.api.mu.Unlock()
+		if checks != 1 {
+			t.Errorf("%s made %d Telegram membership requests, want 1", cmd, checks)
+		}
+	}
+	e.api.mu.Lock()
+	e.api.nonMember = map[int64]bool{200: true}
+	e.api.mu.Unlock()
+	e.groupSend(t, 200, 9, "/invite@TestBot")
+	var invites int
+	if err := e.bot.db.QueryRow("SELECT count(*) FROM tg_invites").Scan(&invites); err != nil || invites != 1 {
+		t.Fatalf("after leaving group: invites=%d err=%v", invites, err)
+	}
+}
+
 func TestInviteSchemaMigrationIdempotentAndDropsLegacyTrigger(t *testing.T) {
 	e := newBotEnv(t, false)
 	// Simulate an upgraded database that still had the legacy auto-delete trigger.
