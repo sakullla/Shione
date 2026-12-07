@@ -175,8 +175,12 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 	status, submitErr := b.ctrl.Submit(ctx, l.Actor, req)
 	if submitErr == nil {
 		cleanErr := cleanupSource()
-		if l.GroupID != "" {
-			d := delivery{Task: status.TaskID, Actor: l.Actor, TG: l.TGID, Chat: l.Chat, Thread: l.Thread, Card: l.Card, Kind: "group"}
+		if l.GroupID != "" || b.hasGroupPersonalDelivery(ctx, status.TaskID) {
+			kind := "group"
+			if l.GroupID == "" {
+				kind = "group_personal"
+			}
+			d := delivery{Task: status.TaskID, Actor: l.Actor, TG: l.TGID, Chat: l.Chat, Thread: l.Thread, Card: l.Card, Kind: kind}
 			_ = b.setCardNotes(ctx, d, notes)
 			if summary, sumErr := b.ctrl.Summary(ctx, l.Actor, status.TaskID); sumErr == nil {
 				body := withNotes(groupSummary(lg, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now()), notes)

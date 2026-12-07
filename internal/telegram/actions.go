@@ -875,7 +875,8 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 		chatID := strconv.FormatInt(a.Chat, 10)
 		origInv, invLaunch, hasInv := b.inviteByTask(ctx, a.Value)
 		isPersonalGroupInvite := hasInv && invLaunch.Chat == a.Chat && status.GroupID == ""
-		if e != nil || (status.GroupID != chatID && !isPersonalGroupInvite) {
+		isPersonalGroupTask := status.GroupID == "" && (isPersonalGroupInvite || b.hasPersonalGroupLaunch(ctx, a.Value, actor, a.Chat))
+		if e != nil || (status.GroupID != chatID && !isPersonalGroupTask) {
 			return toast(toastGroupChanged)
 		}
 		if a.Command == "group-stop" {
@@ -890,7 +891,7 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 				return toast("❌ 暂时无法刷新")
 			}
 			kind := "group"
-			if isPersonalGroupInvite {
+			if isPersonalGroupTask {
 				kind = "group_personal"
 			}
 			d := delivery{Task: a.Value, Actor: actor, TG: a.TGID, Chat: a.Chat, Thread: a.Thread, Card: q.Message.MessageID, Kind: kind}
@@ -910,7 +911,7 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 			groupID := strconv.FormatInt(a.Chat, 10)
 			retestGroupID := groupID
 			retestKind := "group"
-			if isPersonalGroupInvite {
+			if isPersonalGroupTask {
 				retestGroupID = ""
 				retestKind = "group_personal"
 			}
@@ -942,6 +943,12 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 			b.deliveryMu.Lock()
 			st, subErr := b.ctrl.Submit(ctx, actor, control.SubmitRequest{DraftID: p.DraftID, Revision: p.Revision})
 			if subErr == nil {
+				if retestKind == "group_personal" && !b.hasGroupPersonalDelivery(ctx, st.TaskID) {
+					cardSess := &session{Actor: actor, TGID: a.TGID, ChatID: a.TGID, Key: "personal", lang: b.langOf(ctx, a.TGID), TaskID: st.TaskID}
+					_ = b.bindPrivateProgressCard(ctx, cardSess, st)
+					b.deliveryMu.Unlock()
+					return toast("✅ 已用个人额度发起复测，请在私聊查看")
+				}
 				d := delivery{Task: st.TaskID, Actor: actor, TG: a.TGID, Chat: a.Chat, Thread: a.Thread, Kind: retestKind}
 				if summary, sumErr := b.ctrl.Summary(ctx, actor, st.TaskID); sumErr == nil {
 					body := groupSummary(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now())
@@ -1040,22 +1047,28 @@ func (b *Bot) handleGroupReportDoc(ctx context.Context, q *CallbackQuery, a acti
 	}
 	inv, invLaunch, hasInv := b.inviteByTask(ctx, a.Value)
 	isPersonalGroupInvite := hasInv && invLaunch.Chat == a.Chat && status.GroupID == ""
-	isShareTask := false
+	var hasPersonalGroupDelivery bool
 	if status.GroupID == "" && !isPersonalGroupInvite {
+		_ = b.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tg_delivery WHERE task=? AND chat=? AND kind='group_personal')", a.Value, a.Chat).Scan(&hasPersonalGroupDelivery)
+	}
+	isPersonalGroupTask := isPersonalGroupInvite || hasPersonalGroupDelivery
+	isShareTask := false
+	if status.GroupID == "" && !isPersonalGroupTask {
 		var cnt int
 		if b.db.QueryRowContext(ctx, "SELECT count(*) FROM tg_launches WHERE task=? AND actor=? AND chat=?", a.Value, a.Actor, a.Chat).Scan(&cnt) == nil && cnt > 0 {
 			isShareTask = true
 		}
 	}
-	if status.GroupID != groupID && !isPersonalGroupInvite && !isShareTask {
+	if status.GroupID != groupID && !isPersonalGroupTask && !isShareTask {
 		return toast(toastGroupChanged)
 	}
+	_ = inv
 	if !publish {
 		if g.Policy.PrivateDetails {
 			return toast("🔒 本群已开启私密详情，请使用私聊查看")
 		}
-		if isPersonalGroupInvite && (!hasInv || !inv.PersonalGroupReport) {
-			return toast("🔒 该任务未允许回群出图，请使用私聊查看")
+		if isPersonalGroupTask && !g.Policy.DirectImageEnabled() {
+			return toast("🔒 本群未开启直出图，请使用私聊查看")
 		}
 		if isShareTask {
 			return toast("🚫 仅发起人可公开到本群")
@@ -2182,7 +2195,7 @@ func (b *Bot) confirm(ctx context.Context, s *session, id string, rev int) error
 	}
 	body := liveStatusView(s.lang, sv, b.now())
 	kind := "private"
-	if s.GroupID != "" {
+	if s.GroupID != "" || b.hasGroupPersonalDelivery(ctx, status.TaskID) {
 		kind = "monitor"
 	}
 	d := delivery{Task: status.TaskID, Chat: s.ChatID, Kind: kind}
@@ -2271,7 +2284,7 @@ func (b *Bot) taskChoices(ctx context.Context, chat int64, id string, terminal, 
 	default:
 		rows = append(rows, []choice{{lblReport, "pages", id}}, []choice{{lblRetest, "retest", id}, {lblNewTest, "fresh", ""}})
 	}
-	if share {
+	if share && !b.hasGroupPersonalDelivery(ctx, id) {
 		var count int
 		if b.db.QueryRowContext(ctx, "SELECT count(*) FROM tg_launches WHERE task=? AND group_id='' AND chat<0", id).Scan(&count) == nil && count > 0 {
 			rows = append(rows, []choice{{lblShare, "share", id}})

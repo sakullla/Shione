@@ -358,14 +358,25 @@ func (b *Bot) bindLaunch(ctx context.Context, tx *sql.Tx, actor, group, id, task
 	if _, err = tx.ExecContext(ctx, "DELETE FROM tg_preview_cards WHERE launch=?", id); err != nil {
 		return err
 	}
-	if (group != "" || (isInvite && chat < 0)) && preview > 0 {
+	var groupDirectImage bool
+	if group == "" && chat < 0 && !isInvite {
+		var policyRaw string
+		if pErr := tx.QueryRowContext(ctx, "SELECT policy FROM group_grants WHERE group_id=?", strconv.FormatInt(chat, 10)).Scan(&policyRaw); pErr == nil {
+			var pol control.GroupPolicy
+			if json.Unmarshal([]byte(policyRaw), &pol) == nil {
+				groupDirectImage = pol.DirectImageEnabled()
+			}
+		}
+	}
+	personalGroupCard := group == "" && chat < 0 && (isInvite || groupDirectImage)
+	if (group != "" || personalGroupCard) && preview > 0 {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO tg_delivery(task,actor,tgid,chat,thread,card,kind) VALUES(?,?,?,?,0,?,'monitor')`, task, actor, tg, tg, preview); err != nil {
 			return err
 		}
 	}
 	if group == "" {
-		if isInvite && chat < 0 {
-			// Group invitation funded by personal quota: keep updating the
+		if personalGroupCard {
+			// Group task or invitation funded by personal quota: keep updating the
 			// original group card in place with sanitized progress/summary.
 			_, err = tx.ExecContext(ctx, `INSERT INTO tg_delivery(task,actor,tgid,chat,thread,card,kind) VALUES(?,?,?,?,?,?,'group_personal')`, task, actor, tg, chat, thread, card)
 			return err

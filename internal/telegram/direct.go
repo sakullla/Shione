@@ -567,7 +567,7 @@ func (b *Bot) submitDirectSession(ctx context.Context, sess *session, req contro
 	}
 	sess.TaskID = status.TaskID
 	kind := "private"
-	if sess.GroupID != "" {
+	if sess.GroupID != "" || b.hasGroupPersonalDelivery(ctx, status.TaskID) {
 		kind = "monitor"
 	}
 	d := delivery{Task: status.TaskID, Chat: sess.ChatID, Kind: kind}
@@ -592,7 +592,7 @@ func (b *Bot) submitDirectSession(ctx context.Context, sess *session, req contro
 		b.deliveryMu.Unlock()
 		return editErr
 	}
-	if sess.GroupID == "" {
+	if kind == "private" {
 		cardErr := b.bindPrivateProgressCard(ctx, sess, status)
 		b.deliveryMu.Unlock()
 		return cardErr

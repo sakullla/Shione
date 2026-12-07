@@ -723,6 +723,7 @@ export interface GroupPolicy {
   listed_only: boolean;
   telegram_users?: string[];
   private_details: boolean;
+  direct_image?: boolean;
 }
 
 export interface Group extends GroupAllocation {
@@ -743,6 +744,7 @@ export interface AllocatedBackend {
 /** GET /v1/groups/{id}/policy (group or instance administrators only). */
 export interface GroupManageView extends Group {
   allocated_backends?: AllocatedBackend[];
+  default_direct_image?: boolean;
 }
 
 export interface AuditEntry {

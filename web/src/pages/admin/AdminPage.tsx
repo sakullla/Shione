@@ -97,6 +97,11 @@ function GroupAdminConsole({ groupId }: { groupId: string }) {
   const granted = group.backends ?? [];
   const grantedOptions = groupBackendOptions(granted, group.allocated_backends, t);
   const enabledCount = policy.backends.filter((id) => granted.includes(id)).length;
+  const effectiveDirectImage =
+    !policy.private_details &&
+    (policy.direct_image !== undefined
+      ? policy.direct_image
+      : Boolean(group.default_direct_image));
 
   function toggleBackend(id: string) {
     setPolicy((p) =>
@@ -119,26 +124,64 @@ function GroupAdminConsole({ groupId }: { groupId: string }) {
       />
       <Card title={t("群内测试策略")}>
         <form onSubmit={save} className="space-y-4">
-          <div className="flex flex-wrap gap-5">
-            <Toggle
-              checked={policy.enabled}
-              onChange={(v) => setPolicy((p) => (p ? { ...p, enabled: v } : p))}
-              label={t("启用群内测速")}
-            />
-            <Toggle
-              checked={policy.private_details}
-              onChange={(v) =>
-                setPolicy((p) => (p ? { ...p, private_details: v } : p))
-              }
-              label={t("仅发起人与管理员可查看详情")}
-            />
-            <Toggle
-              checked={policy.listed_only}
-              onChange={(v) =>
-                setPolicy((p) => (p ? { ...p, listed_only: v } : p))
-              }
-              label={t("仅白名单成员可使用")}
-            />
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap gap-5">
+              <Toggle
+                checked={policy.enabled}
+                onChange={(v) => setPolicy((p) => (p ? { ...p, enabled: v } : p))}
+                label={t("启用群内测速")}
+              />
+              <Toggle
+                checked={effectiveDirectImage}
+                onChange={(v) =>
+                  setPolicy((p) =>
+                    p
+                      ? {
+                          ...p,
+                          direct_image: v,
+                          ...(v ? { private_details: false } : {}),
+                        }
+                      : p
+                  )
+                }
+                label={t("群内直出图")}
+              />
+              <Toggle
+                checked={policy.private_details}
+                onChange={(v) =>
+                  setPolicy((p) =>
+                    p
+                      ? {
+                          ...p,
+                          private_details: v,
+                          ...(v ? { direct_image: false } : {}),
+                        }
+                      : p
+                  )
+                }
+                label={t("仅发起人与管理员可查看详情")}
+              />
+              <Toggle
+                checked={policy.listed_only}
+                onChange={(v) =>
+                  setPolicy((p) => (p ? { ...p, listed_only: v } : p))
+                }
+                label={t("仅白名单成员可使用")}
+              />
+            </div>
+            <p className="text-[11px] text-[var(--muted)]">
+              {policy.private_details
+                ? t(
+                    "已开启私密详情，群内不自动直出报告图；开启「群内直出图」将自动关闭私密详情。"
+                  )
+                : effectiveDirectImage
+                  ? t(
+                      "开启「群内直出图」后，本群测试（含本群与个人额度）完成后将自动直出报告图，且不受全局「禁用自动推送」限制；与「仅发起人与管理员可查看详情」互斥。"
+                    )
+                  : t(
+                      "关闭「群内直出图」后，群内测试完成仅展示摘要卡片，不自动发送报告图。"
+                    )}
+            </p>
           </div>
 
           <fieldset className="space-y-1.5">

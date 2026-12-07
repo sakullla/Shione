@@ -165,3 +165,97 @@ func TestGroupManageMissingAndEmpty(t *testing.T) {
 		t.Fatalf("missing backend: %+v", v.AllocatedBackends)
 	}
 }
+
+func TestGroupPolicyDirectImageAndPrivateDetailsMutualExclusion(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.registerBackend("A", model.BackendOnline)
+	c := env.ctrl
+	const gid = "-2304"
+	if _, err := c.AllocateGroup(ctx, "root", GroupAllocation{
+		ID: gid, Name: "G", Enabled: true, Backends: []string{"A"}, Limits: GroupLimits{-1, -1, -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default: DirectImage is nil, DefaultDirectImage reflects !DisableAutoReport (true).
+	v, err := c.GroupManage(ctx, "root", gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Policy.DirectImage != nil || v.Policy.DirectImageEnabled() || v.Policy.DirectImageDisabled() {
+		t.Fatalf("unexpected initial DirectImage: %+v", v.Policy)
+	}
+	if !v.DefaultDirectImage {
+		t.Fatalf("DefaultDirectImage = false, want true when DisableAutoReport is false")
+	}
+
+	// Explicitly enable DirectImage.
+	trVal := true
+	updated, err := c.ConfigureGroup(ctx, "root", gid, GroupPolicy{
+		Enabled:     true,
+		Backends:    []string{"A"},
+		Limits:      GroupLimits{-1, -1, -1},
+		DirectImage: &trVal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !updated.Policy.DirectImageEnabled() || updated.Policy.DirectImageDisabled() {
+		t.Fatalf("DirectImageEnabled = false after enabling: %+v", updated.Policy)
+	}
+
+	// Re-allocating preserves DirectImage.
+	reallocated, err := c.AllocateGroup(ctx, "root", GroupAllocation{
+		ID: gid, Name: "G2", Enabled: true, Backends: []string{"A"}, Limits: GroupLimits{-1, -1, -1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reallocated.Policy.DirectImageEnabled() {
+		t.Fatalf("AllocateGroup lost DirectImage: %+v", reallocated.Policy)
+	}
+
+	// PrivateDetails=true forces DirectImage=false even if caller sends DirectImage=true.
+	bothTrue, err := c.ConfigureGroup(ctx, "root", gid, GroupPolicy{
+		Enabled:        true,
+		Backends:       []string{"A"},
+		Limits:         GroupLimits{-1, -1, -1},
+		PrivateDetails: true,
+		DirectImage:    &trVal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bothTrue.Policy.PrivateDetails || bothTrue.Policy.DirectImageEnabled() || !bothTrue.Policy.DirectImageDisabled() {
+		t.Fatalf("PrivateDetails must force DirectImage=false: %+v", bothTrue.Policy)
+	}
+
+	// Explicitly disable DirectImage with PrivateDetails=false.
+	flVal := false
+	disabled, err := c.ConfigureGroup(ctx, "root", gid, GroupPolicy{
+		Enabled:        true,
+		Backends:       []string{"A"},
+		Limits:         GroupLimits{-1, -1, -1},
+		PrivateDetails: false,
+		DirectImage:    &flVal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disabled.Policy.DirectImageEnabled() || !disabled.Policy.DirectImageDisabled() {
+		t.Fatalf("DirectImageDisabled = false after disabling: %+v", disabled.Policy)
+	}
+
+	// Saving global Telegram DisableAutoReport=true flips DefaultDirectImage to false.
+	if _, err := c.SaveTelegram(ctx, "root", TelegramSettings{DisableAutoReport: true}); err != nil {
+		t.Fatal(err)
+	}
+	v2, err := c.GroupManage(ctx, "root", gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v2.DefaultDirectImage {
+		t.Fatalf("DefaultDirectImage = true, want false when DisableAutoReport is true")
+	}
+}

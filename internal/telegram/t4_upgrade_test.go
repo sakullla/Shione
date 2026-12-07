@@ -268,11 +268,143 @@ func TestListedOnlyDecoupledAndAutoReportSuppressionReasons(t *testing.T) {
 			t.Fatalf("expected 0 auto images, got %d", e.api.photoCount())
 		}
 		card := e.api.cardAt(t, -10001, 73)
-		if !strings.Contains(card.Text, "个人额度未开启回群出图") {
+		if !strings.Contains(card.Text, "本群未开启直出图") {
 			t.Fatalf("missing personal unshared suppression reason: %q", card.Text)
 		}
 		findButton(t, card, lblReportDM)
 		findButton(t, card, lblPublishGroupDoc)
+	})
+}
+
+func TestGroupPolicyDirectImageOverridesAndPersonalGroupTest(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("direct_image_true_overrides_global_disable_auto_report_for_group_and_personal_test", func(t *testing.T) {
+		e := newBotEnv(t, true, func(c *Config) {
+			c.PollInterval = time.Hour
+			c.DisableAutoReport = true
+		})
+		setupGroup(t, e)
+		g, _ := e.ctrl.Group(ctx, "-10001")
+		trVal := true
+		g.Policy.DirectImage = &trVal
+		if _, err := e.ctrl.ConfigureGroup(ctx, "100", g.ID, g.Policy); err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. Group-quota test auto-delivers image despite global DisableAutoReport=true.
+		code := e.launchFor(t, 200, 95, lblGroupQuota)
+		p, err := e.ctrl.Preview(ctx, "200", control.PreviewRequest{GroupID: "-10001", ContinuationID: code, Input: control.InputRequest{Value: nativeYAML}, Items: []string{"latency.tcp"}, Backends: []string{"b1"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		task, err := e.ctrl.Submit(ctx, "200", control.SubmitRequest{DraftID: p.DraftID, Revision: p.Revision})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.dispatch(task.TaskID)
+		e.bot.drain(ctx)
+
+		if e.api.photoCount() != 1 || e.api.photo(0).ChatID != -10001 || e.api.photo(0).ThreadID != 95 {
+			t.Fatalf("DirectImage=true should override DisableAutoReport for group quota: count=%d", e.api.photoCount())
+		}
+		findButton(t, e.api.cardAt(t, -10001, 95), lblReportGroupDoc)
+
+		// 2. Personal-quota /test@bot in the same group also updates the group card and auto-delivers image.
+		msgPersonal := &Message{
+			From: &User{ID: 200}, Chat: Chat{ID: -10001, Type: "supergroup"}, ThreadID: 96, MessageID: 601,
+			Text:    "/test@TestBot #fast",
+			ReplyTo: &Message{From: &User{ID: 200}, Chat: Chat{ID: -10001, Type: "supergroup"}, ThreadID: 96, MessageID: 600, Text: nativeYAML},
+		}
+		if err := e.bot.HandleUpdate(ctx, Update{Message: msgPersonal}); err != nil {
+			t.Fatal(err)
+		}
+		e.click(t, 200, e.api.cardAt(t, -10001, 96), lblMyQuota)
+		tasks := e.tasks("200")
+		var personalTaskID string
+		for _, tk := range tasks {
+			if tk.GroupID == "" {
+				personalTaskID = tk.TaskID
+				break
+			}
+		}
+		if personalTaskID == "" {
+			t.Fatalf("expected personal-quota task, got %+v", tasks)
+		}
+		e.dispatch(personalTaskID)
+		e.bot.drain(ctx)
+
+		if e.api.photoCount() != 2 || e.api.photo(1).ChatID != -10001 || e.api.photo(1).ThreadID != 96 {
+			t.Fatalf("DirectImage=true should auto-deliver personal-quota /test image to group: count=%d", e.api.photoCount())
+		}
+		doneCard := e.api.cardAt(t, -10001, 96)
+		findButton(t, doneCard, lblReportGroupDoc)
+
+		// Any current group member can click "群内发原图" for lossless PNG on this public group_personal card.
+		e.click(t, 301, doneCard, lblReportGroupDoc)
+		if e.api.photoCount() != 3 || e.api.photo(2).Method != "sendDocument" || e.api.photo(2).ChatID != -10001 {
+			t.Fatalf("group-report-doc on DirectImage personal task failed: count=%d", e.api.photoCount())
+		}
+
+		// Sponsor can trigger group-retest on this personal-quota group card.
+		e.click(t, 200, doneCard, lblRetest)
+		if toast := e.api.lastToast(); !strings.Contains(toast, "复测") {
+			t.Fatalf("group-retest on DirectImage personal task toast = %q", toast)
+		}
+	})
+
+	t.Run("direct_image_false_suppresses_group_auto_report_zh_and_en", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			langCode string
+			wantHint string
+			noHan    bool
+		}{
+			{"zh", "zh-hans", "本群已关闭直出图", false},
+			{"en", "en-US", "Group direct images disabled", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				e := newBotEnv(t, true, func(c *Config) {
+					c.PollInterval = time.Hour
+					c.DisableAutoReport = false
+				})
+				setupGroup(t, e)
+				g, _ := e.ctrl.Group(ctx, "-10001")
+				flVal := false
+				g.Policy.DirectImage = &flVal
+				if _, err := e.ctrl.ConfigureGroup(ctx, "100", g.ID, g.Policy); err != nil {
+					t.Fatal(err)
+				}
+				l := langFor(tc.langCode)
+				if tc.name == "en" {
+					if err := e.bot.setUserLangPref(ctx, 200, string(langEN)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				code := launchGroupLang(t, e, 200, 97, tc.langCode, tr(l, lblGroupQuota))
+				p, err := e.ctrl.Preview(ctx, "200", control.PreviewRequest{GroupID: "-10001", ContinuationID: code, Input: control.InputRequest{Value: nativeYAML}, Items: []string{"latency.tcp"}, Backends: []string{"b1"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				task, err := e.ctrl.Submit(ctx, "200", control.SubmitRequest{DraftID: p.DraftID, Revision: p.Revision})
+				if err != nil {
+					t.Fatal(err)
+				}
+				e.dispatch(task.TaskID)
+				e.bot.drain(ctx)
+
+				if e.api.photoCount() != 0 {
+					t.Fatalf("DirectImage=false should suppress group auto-report even when DisableAutoReport=false, got %d", e.api.photoCount())
+				}
+				card := e.api.cardAt(t, -10001, 97)
+				if !strings.Contains(card.Text, tc.wantHint) {
+					t.Fatalf("card missing suppression hint %q: %q", tc.wantHint, card.Text)
+				}
+				if tc.noHan && hasHan(card.Text) {
+					t.Fatalf("EN card leaked Chinese: %q", card.Text)
+				}
+			})
+		}
 	})
 }
 

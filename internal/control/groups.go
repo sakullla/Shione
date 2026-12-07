@@ -39,6 +39,25 @@ type GroupPolicy struct {
 	TelegramUsers []string `json:"telegram_users,omitempty"`
 	// When enabled, only the initiating member and authorized administrators may read details.
 	PrivateDetails bool `json:"private_details"`
+	// DirectImage controls whether completed group tests (both group-quota and
+	// personal-quota tasks/invites) automatically post report images directly
+	// in the group chat. Nil preserves legacy defaults (group-quota follows
+	// global DisableAutoReport; personal-quota stays DM-only). When true (and
+	// PrivateDetails is false), overrides global DisableAutoReport. When false,
+	// suppresses automatic group report images.
+	DirectImage *bool `json:"direct_image,omitempty"`
+}
+
+// DirectImageEnabled reports whether the policy explicitly enables direct
+// in-group report image delivery (always false when PrivateDetails is enabled).
+func (p GroupPolicy) DirectImageEnabled() bool {
+	return !p.PrivateDetails && p.DirectImage != nil && *p.DirectImage
+}
+
+// DirectImageDisabled reports whether the policy explicitly disables direct
+// in-group report image delivery.
+func (p GroupPolicy) DirectImageDisabled() bool {
+	return p.DirectImage != nil && !*p.DirectImage
 }
 
 type Group struct {
@@ -292,6 +311,9 @@ type AllocatedBackend struct {
 type GroupManageView struct {
 	Group
 	AllocatedBackends []AllocatedBackend `json:"allocated_backends"`
+	// DefaultDirectImage reports whether group-quota tests default to automatic
+	// image delivery when policy.direct_image is unset (i.e. !global DisableAutoReport).
+	DefaultDirectImage bool `json:"default_direct_image"`
 }
 
 // GroupManage returns the group for its administrators (group or instance)
@@ -318,7 +340,20 @@ func (c *Controller) GroupManage(ctx context.Context, actor, id string) (GroupMa
 		}
 		out = append(out, row)
 	}
-	return GroupManageView{Group: g, AllocatedBackends: out}, nil
+	var tg TelegramSettings
+	if ok, tErr := c.loadSettingJSON(ctx, "telegram", &tg); tErr == nil && !ok {
+		c.settingsMu.RLock()
+		applier := c.applier
+		c.settingsMu.RUnlock()
+		if applier != nil {
+			tg = applier.DefaultTelegram()
+		}
+	}
+	return GroupManageView{
+		Group:              g,
+		AllocatedBackends:  out,
+		DefaultDirectImage: !tg.DisableAutoReport,
+	}, nil
 }
 
 func (c *Controller) ConfigureGroup(ctx context.Context, actor, id string, in GroupPolicy) (Group, error) {
@@ -355,6 +390,11 @@ func (c *Controller) ConfigureGroup(ctx context.Context, actor, id string, in Gr
 	allowed := constrained(in, g.GroupAllocation)
 	if in.Limits != allowed.Limits || !slices.Equal(allowed.Backends, in.Backends) || in.MaxConcurrency != allowed.MaxConcurrency {
 		return Group{}, requestError(CodeForbidden, "group policy exceeds instance allocation")
+	}
+	// PrivateDetails is fail-closed and mutually exclusive with DirectImage.
+	if in.PrivateDetails && in.DirectImage != nil && *in.DirectImage {
+		f := false
+		in.DirectImage = &f
 	}
 	p, err := json.Marshal(in)
 	if err != nil {

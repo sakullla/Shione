@@ -276,6 +276,12 @@ func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord
 		quotaScope = "personal"
 		quotaLbl = "个人额度"
 	}
+	personalGroupReport := false
+	if ln.Chat < 0 {
+		if g, err := b.ctrl.Group(ctx, strconv.FormatInt(ln.Chat, 10)); err == nil {
+			personalGroupReport = g.Policy.DirectImageEnabled()
+		}
+	}
 
 	speedEff := cat.Speed.Combined
 	resp := inviteContextResponse{
@@ -290,7 +296,7 @@ func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord
 		RecipientName:       inv.RecipientName,
 		QuotaScope:          quotaScope,
 		QuotaLabel:          quotaLbl,
-		PersonalGroupReport: inv.PersonalGroupReport,
+		PersonalGroupReport: personalGroupReport,
 		RequireConfirm:      inv.RequireConfirm,
 		AllowPick:           inv.AllowPick,
 		Preset:              presetOpt,

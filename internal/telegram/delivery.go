@@ -52,6 +52,13 @@ func (b *Bot) reportOptions(ctx context.Context, actor string, res control.TaskR
 // report images, whether automatic image delivery should run, and the localized
 // suppression reason when automatic delivery is disabled. Member allowlists
 // (ListedOnly) gate quota/initiation only and never suppress group reports.
+// In-group direct image delivery is controlled centrally by GroupPolicy.DirectImage:
+//   - PrivateDetails=true always suppresses public/auto group images.
+//   - DirectImage=true enables automatic in-group report images for both group-quota
+//     and personal-quota group tasks, overriding instance DisableAutoReport.
+//   - DirectImage=false suppresses automatic in-group report images.
+//   - DirectImage=nil preserves legacy defaults (group-quota follows DisableAutoReport;
+//     personal-quota stays DM-only).
 func (b *Bot) groupImagePolicy(ctx context.Context, d delivery) (publicInGroup, autoReport bool, suppressReason string) {
 	if d.Chat >= 0 || (d.Kind != "group" && d.Kind != "group_personal") {
 		return false, false, ""
@@ -63,16 +70,44 @@ func (b *Bot) groupImagePolicy(ctx context.Context, d delivery) (publicInGroup, 
 	if g.Policy.PrivateDetails {
 		return false, false, "ℹ️ 已启用私密详情，默认私聊查看"
 	}
-	if d.Kind == "group_personal" {
-		inv, _, hasInv := b.inviteByTask(ctx, d.Task)
-		if !hasInv || !inv.PersonalGroupReport {
-			return false, false, "ℹ️ 个人额度未开启回群出图，默认私聊查看"
+	if g.Policy.DirectImageEnabled() {
+		return true, true, ""
+	}
+	if g.Policy.DirectImageDisabled() {
+		if d.Kind == "group_personal" {
+			return false, false, "ℹ️ 本群已关闭直出图，默认私聊查看"
 		}
+		return true, false, "ℹ️ 本群已关闭直出图，可点下方获取原图"
+	}
+	if d.Kind == "group_personal" {
+		return false, false, "ℹ️ 本群未开启直出图，默认私聊查看"
 	}
 	if b.cfg.DisableAutoReport {
 		return true, false, "ℹ️ 已关闭自动发图，可点下方获取原图"
 	}
 	return true, true, ""
+}
+
+func (b *Bot) hasGroupPersonalDelivery(ctx context.Context, taskID string) bool {
+	if taskID == "" {
+		return false
+	}
+	var ok bool
+	return b.db.QueryRowContext(ctx,
+		"SELECT EXISTS(SELECT 1 FROM tg_delivery WHERE task=? AND kind='group_personal')",
+		taskID,
+	).Scan(&ok) == nil && ok
+}
+
+func (b *Bot) hasPersonalGroupLaunch(ctx context.Context, taskID, actor string, chat int64) bool {
+	if taskID == "" || chat >= 0 {
+		return false
+	}
+	var ok bool
+	return b.db.QueryRowContext(ctx,
+		"SELECT EXISTS(SELECT 1 FROM tg_launches WHERE task=? AND actor=? AND chat=? AND group_id='')",
+		taskID, actor, chat,
+	).Scan(&ok) == nil && ok
 }
 
 func isTelegramPermissionError(err error) bool {
@@ -552,7 +587,7 @@ func (b *Bot) checkDeliveryAccess(ctx context.Context, d delivery) error {
 	if err != nil {
 		return err
 	}
-	if g.Policy.PrivateDetails {
+	if g.Policy.PrivateDetails || g.Policy.DirectImageDisabled() {
 		return errors.New("group report details are restricted")
 	}
 	resultGroup, err := b.ctrl.ResultGroupID(ctx, d.Actor, d.Task)
@@ -560,11 +595,13 @@ func (b *Bot) checkDeliveryAccess(ctx context.Context, d delivery) error {
 		return err
 	}
 	if d.Kind == "group_personal" {
-		inv, ln, ok := b.inviteByTask(ctx, d.Task)
-		if !ok || !inv.PersonalGroupReport || ln.Chat != d.Chat || resultGroup != "" {
+		if !g.Policy.DirectImageEnabled() || resultGroup != "" || !b.hasPersonalGroupLaunch(ctx, d.Task, d.Actor, d.Chat) {
 			return errors.New("personal group report is not permitted")
 		}
 		return nil
+	}
+	if !g.Policy.DirectImageEnabled() && b.cfg.DisableAutoReport {
+		return errors.New("group report auto-delivery is disabled")
 	}
 	if resultGroup != groupID {
 		return errors.New("report belongs to another audience")

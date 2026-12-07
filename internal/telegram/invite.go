@@ -613,12 +613,14 @@ func (b *Bot) inviteCard(ctx context.Context, l launch, lg lang, recipient int64
 	return err
 }
 
-func (b *Bot) inviteQuotaDisplay(l lang, groupID string, personalGroupReport bool) string {
+func (b *Bot) inviteQuotaDisplay(ctx context.Context, l lang, chatID int64, groupID string) string {
 	if groupID != "" {
 		return tr(l, "本群额度")
 	}
-	if personalGroupReport {
-		return tr(l, "个人额度 · 回群出图")
+	if chatID < 0 {
+		if g, err := b.ctrl.Group(ctx, strconv.FormatInt(chatID, 10)); err == nil && g.Policy.DirectImageEnabled() {
+			return tr(l, "个人额度 · 群内直出图")
+		}
 	}
 	return tr(l, "个人额度 · 私聊看图")
 }
@@ -665,7 +667,7 @@ func (b *Bot) renderGroupInviteCard(ctx context.Context, ln launch, inv inviteRe
 	}
 	backendsText := esc(backendNamesSummary(cat, inv.Backends))
 	presetText := esc(b.invitePresetDisplay(lg, inv))
-	quotaText := esc(b.inviteQuotaDisplay(lg, ln.GroupID, inv.PersonalGroupReport))
+	quotaText := esc(b.inviteQuotaDisplay(ctx, lg, ln.Chat, ln.GroupID))
 	modeText := esc(b.inviteModeDisplay(lg, inv))
 	deadline := time.Unix(inv.Expires, 0).Local().Format("15:04")
 	sponsorLine := fact(lg, "发起人", userMention(ln.TGID, inv.SponsorName))
@@ -816,7 +818,7 @@ func (b *Bot) renderInviteAdjustCard(ctx context.Context, ln launch, inv inviteR
 		fact(lg, "受邀人", b.inviteRecipientDisplay(lg, ln, inv)),
 		fact(lg, "方案", esc(b.invitePresetDisplay(lg, inv))),
 		fact(lg, "后端", esc(backendNamesSummary(cat, inv.Backends))),
-		fact(lg, "额度", esc(b.inviteQuotaDisplay(lg, ln.GroupID, inv.PersonalGroupReport))),
+		fact(lg, "额度", esc(b.inviteQuotaDisplay(ctx, lg, ln.Chat, ln.GroupID))),
 		fact(lg, "模式", esc(b.inviteModeDisplay(lg, inv))),
 	}
 	text := hb(tr(lg, "🛠 调整邀请配置")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
@@ -840,17 +842,9 @@ func (b *Bot) renderInviteAdjustCard(ctx context.Context, ln launch, inv inviteR
 		{{lblPresets, "inv-presets", inv.ID}, {lblPickItems, "inv-items", inv.ID}},
 		{{lblBackends, "inv-backends", inv.ID}, {quotaBtn, "inv-toggle-quota", inv.ID}},
 		{{targetLabel, "inv-toggle-target", inv.ID}, {confirmLabel, "inv-toggle-confirm", inv.ID}},
+		{{pickLabel, "inv-toggle-pick", inv.ID}},
+		{{lblBackInvite, "inv-back", inv.ID}, {lblCancel, "inv-cancel", inv.ID}},
 	}
-	if ln.GroupID == "" {
-		reportLabel := "☐ " + tr(lg, "个人额度回群出图")
-		if inv.PersonalGroupReport {
-			reportLabel = "✓ " + tr(lg, "个人额度回群出图")
-		}
-		rows = append(rows, []choice{{pickLabel, "inv-toggle-pick", inv.ID}, {reportLabel, "inv-toggle-group-report", inv.ID}})
-	} else {
-		rows = append(rows, []choice{{pickLabel, "inv-toggle-pick", inv.ID}})
-	}
-	rows = append(rows, []choice{{lblBackInvite, "inv-back", inv.ID}, {lblCancel, "inv-cancel", inv.ID}})
 	sess := &session{Actor: ln.Actor, TGID: ln.TGID, ChatID: ln.Chat, ThreadID: ln.Thread, lang: lg}
 	keys, err := b.keys(ctx, sess, rows)
 	return text, keys, err
@@ -1493,11 +1487,10 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
 
 	case "inv-toggle-group-report":
-		inv.PersonalGroupReport = !inv.PersonalGroupReport
-		if err := b.updateInviteConfig(ctx, inv); err != nil {
-			return err
-		}
-		_ = b.answer(ctx, q.ID, "")
+		// Retired user-level toggle: in-group direct images are now controlled
+		// centrally by GroupPolicy.DirectImage. Refresh the adjust card to drop
+		// the stale button cleanly.
+		_ = b.answer(ctx, q.ID, tr(lg, "ℹ️ 群内出图已由群内测试策略统一控制"))
 		text, keys, err := b.renderInviteAdjustCard(ctx, ln, inv, lg)
 		if err != nil {
 			return err

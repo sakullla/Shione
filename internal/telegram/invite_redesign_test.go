@@ -473,11 +473,11 @@ func TestInviteeSingleTaskReportClosureInPrivateGroupAndPersonalQuota(t *testing
 	}
 }
 
-func TestPersonalQuotaGroupInviteDeliveryAndGroupReportToggle(t *testing.T) {
-	for _, allowGroupReport := range []bool{false, true} {
-		name := "dm_only"
-		if allowGroupReport {
-			name = "group_report_on"
+func TestPersonalQuotaGroupInviteDeliveryAndGroupPolicyDirectImage(t *testing.T) {
+	for _, allowDirectImage := range []bool{false, true} {
+		name := "direct_image_off"
+		if allowDirectImage {
+			name = "direct_image_on"
 		}
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -485,6 +485,11 @@ func TestPersonalQuotaGroupInviteDeliveryAndGroupReportToggle(t *testing.T) {
 				c.PollInterval = time.Hour
 			})
 			setupGroup(t, e)
+			g, _ := e.ctrl.Group(ctx, "-10001")
+			g.Policy.DirectImage = &allowDirectImage
+			if _, err := e.ctrl.ConfigureGroup(ctx, "100", g.ID, g.Policy); err != nil {
+				t.Fatal(err)
+			}
 
 			msg := &Message{
 				MessageID: 80, ThreadID: 44,
@@ -499,10 +504,21 @@ func TestPersonalQuotaGroupInviteDeliveryAndGroupReportToggle(t *testing.T) {
 			card := e.api.cardAt(t, -10001, 44)
 			e.click(t, 200, card, "🛠 调整")
 			e.click(t, 200, e.api.cardAt(t, -10001, 44), "💳 切到个人额度")
-			if allowGroupReport {
-				e.click(t, 200, e.api.cardAt(t, -10001, 44), "☐ 个人额度回群出图")
+			adjustCard := e.api.cardAt(t, -10001, 44)
+			for _, row := range adjustCard.Markup.Rows {
+				for _, btn := range row {
+					if strings.Contains(btn.Text, "个人额度回群出图") {
+						t.Fatalf("retired user-level personal group report button still shown: %+v", adjustCard.Markup.Rows)
+					}
+				}
 			}
-			e.click(t, 200, e.api.cardAt(t, -10001, 44), "← 返回邀请卡")
+			if allowDirectImage && !strings.Contains(adjustCard.Text, "个人额度 · 群内直出图") {
+				t.Fatalf("expected direct-image quota display, got: %q", adjustCard.Text)
+			}
+			if !allowDirectImage && !strings.Contains(adjustCard.Text, "个人额度 · 私聊看图") {
+				t.Fatalf("expected DM-only quota display, got: %q", adjustCard.Text)
+			}
+			e.click(t, 200, adjustCard, "← 返回邀请卡")
 			updated := e.api.cardAt(t, -10001, 44)
 			_, invID, _ := strings.Cut(findButton(t, updated, "💬 私聊提交").URL, "?start=invite_")
 
@@ -521,13 +537,13 @@ func TestPersonalQuotaGroupInviteDeliveryAndGroupReportToggle(t *testing.T) {
 			if groupCard.ID != card.ID || !strings.Contains(groupCard.Text, "完成") {
 				t.Fatalf("personal-quota group card did not update in place to terminal state: %+v", groupCard)
 			}
-			if allowGroupReport {
+			if allowDirectImage {
 				if e.api.photoCount() != 1 || e.api.photo(0).ChatID != -10001 {
-					t.Fatalf("expected group report image when personal_group_report=1, got count=%d", e.api.photoCount())
+					t.Fatalf("expected group report image when policy.direct_image=true, got count=%d", e.api.photoCount())
 				}
 			} else {
 				if e.api.photoCount() != 0 {
-					t.Fatalf("expected no group image when personal_group_report=0, got %d", e.api.photoCount())
+					t.Fatalf("expected no group image when policy.direct_image=false, got %d", e.api.photoCount())
 				}
 				// Invitee 301 can still fetch the report privately from the group card!
 				e.click(t, 301, groupCard, lblReportDM)
