@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"net/netip"
@@ -475,7 +476,18 @@ func ipRiskItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 	if target == nil {
 		return fail(base, model.OwnerBackend, "no ip risk target configured")
 	}
-	res := r.fetch(ctx, FetchRequest{URL: target.URL, MaxBytes: 1 << 16, Header: parseHeaderMap(target.HTTPHeader)})
+	ctx, cancel := context.WithTimeout(ctx, r.engine.Config.SingleTimeout)
+	defer cancel()
+	req := FetchRequest{URL: target.URL, MaxBytes: 1 << 16, Header: parseHeaderMap(target.HTTPHeader)}
+	res := r.fetch(ctx, req)
+	if ipRiskConnectionClosed(res) {
+		if ctx.Err() == nil {
+			res = r.fetch(ctx, req)
+		}
+		if ipRiskConnectionClosed(res) {
+			return unknownMeasurement(base, "ip risk connection closed before HTTP response: "+res.Err.Error(), "")
+		}
+	}
 	switch {
 	case res.NodeErr != nil:
 		return fail(base, model.OwnerNode, "ip risk endpoint unreachable through node: "+res.NodeErr.Error())
@@ -510,6 +522,22 @@ func ipRiskItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 	m.Text, m.HasText = strings.TrimSpace(res.Body), true
 	m.Message = "IPRiskScore"
 	return m
+}
+
+func ipRiskConnectionClosed(res FetchResult) bool {
+	if res.Err == nil || res.StatusCode != 0 || res.NodeErr != nil || res.Invalid {
+		return false
+	}
+	if errors.Is(res.Err, io.EOF) || errors.Is(res.Err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	// AnyTLS reports a remote stream close as a plain error, wrapped by net/http.
+	for err := res.Err; err != nil; err = errors.Unwrap(err) {
+		if err.Error() == "remote: closed" {
+			return true
+		}
+	}
+	return false
 }
 
 func parseIPQualityJSON(body string) (*model.IPQuality, bool, bool) {

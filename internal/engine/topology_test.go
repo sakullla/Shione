@@ -1,11 +1,61 @@
 package engine
 
 import (
+	"errors"
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/tideecho/tideecho/internal/model"
 )
+
+func TestIPRiskConnectionClosed(t *testing.T) {
+	const endpoint = "https://api.ipapi.is/"
+	closed := &url.Error{Op: "Get", URL: endpoint, Err: errors.New("remote: closed")}
+	for _, tc := range []struct {
+		name       string
+		first      FetchResult
+		second     FetchResult
+		wantCalls  int
+		wantStatus model.MeasurementStatus
+	}{
+		{"recovers", FetchResult{Err: closed}, FetchResult{StatusCode: 200, Body: "15"}, 2, model.StatusSuccess},
+		{"closes twice", FetchResult{Err: closed}, FetchResult{Err: closed}, 2, model.StatusUnknown},
+		{"rate limited", FetchResult{StatusCode: 429}, FetchResult{}, 1, model.StatusRestricted},
+		{"node dial failed", FetchResult{NodeErr: closed, Err: closed}, FetchResult{}, 1, model.StatusFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			prober := &fakeProber{handler: func(req FetchRequest) (FetchResult, error) {
+				calls++
+				if req.URL != endpoint || req.Header["X-Test"] != "risk" {
+					t.Errorf("unexpected request: %+v", req)
+				}
+				if calls == 1 {
+					return tc.first, nil
+				}
+				return tc.second, nil
+			}}
+			path := &fakePath{}
+			eng := New(Config{Targets: []Target{{Purpose: PurposeIPRisk, URL: endpoint, HTTPHeader: "X-Test: risk"}}, Prober: prober}, nil)
+			m := runOne(t, eng, path, ItemIPRisk)
+			if calls != tc.wantCalls || m.Status != tc.wantStatus {
+				t.Fatalf("%d requests, measurement %+v", calls, m)
+			}
+			for _, observed := range prober.pathSeen {
+				if observed != path {
+					t.Fatal("request used a different node")
+				}
+			}
+			if m.Status == model.StatusUnknown && (m.HasValue || m.FailureOwner != model.OwnerNone || !strings.Contains(m.Message, "remote: closed")) {
+				t.Fatalf("unexpected inconclusive result: %+v", m)
+			}
+			if m.Status == model.StatusSuccess && (!m.HasValue || m.Value != 15) {
+				t.Fatalf("unexpected risk score: %+v", m)
+			}
+		})
+	}
+}
 
 // TestParseEchoReplyNetwork covers the ASN/organization/ISP layouts of the
 // common IP echo services.

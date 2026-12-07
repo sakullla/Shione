@@ -230,6 +230,7 @@ var reasonRules = []reasonRule{
 	{match: has("target answered http 403"), zh: "测速目标拒绝请求（HTTP 403）", en: "Target rejected the request (HTTP 403)"},
 	{match: has("remote: invalid target addr"), zh: "远端拒绝目标地址", en: "Remote rejected the target address"},
 	{match: has("ip risk endpoint"), zh: "IP 风险查询服务不可用", en: "IP risk service unavailable"},
+	{match: has("ip risk connection closed before http response"), zh: "收到风险查询响应前连接已关闭，无法判断 IP 风险", en: "The connection closed before a response arrived, so IP risk is unknown"},
 	{match: has("ip risk request failed"), zh: "IP 风险查询失败", en: "IP risk query failed"},
 	{match: has("ip risk response could not be parsed"), zh: "IP 风险结果无法解析", en: "IP risk result could not be parsed"},
 	{match: has("hijack undecidable"), zh: "无法判定测速劫持：后端直连测速不可用", en: "Speed hijack undecidable: direct download unavailable"},
