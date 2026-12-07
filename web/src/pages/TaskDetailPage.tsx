@@ -7,7 +7,14 @@ import {
   computeColumnPeaks,
   MetricCellView,
 } from "@/components/NodeMetricBadges";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   Activity,
@@ -143,7 +150,65 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [userPrefs, setUserPrefs] = useState<UserPreferences | null>(null);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const moreMenuRef = useRef<HTMLDivElement>(null);
+  const [moreMenuPos, setMoreMenuPos] = useState<{
+    left: number;
+    top?: number;
+    bottom?: number;
+    width: number;
+    maxHeight: number;
+    placement: "bottom" | "top";
+  } | null>(null);
+
+  const updateMoreMenuPos = useCallback(() => {
+    const trigger = moreTriggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (
+      (rect.width === 0 && rect.height === 0) ||
+      rect.bottom < 0 ||
+      rect.top > vh
+    ) {
+      setMoreMenuOpen(false);
+      return;
+    }
+
+    const gap = 6;
+    const edgePad = 8;
+    const width = Math.min(192, Math.max(140, vw - edgePad * 2));
+    const left = Math.max(
+      edgePad,
+      Math.min(rect.right - width, vw - width - edgePad)
+    );
+    const spaceBelow = Math.max(0, vh - rect.bottom - gap - edgePad);
+    const spaceAbove = Math.max(0, rect.top - gap - edgePad);
+    const measuredHeight = moreMenuRef.current
+      ? Math.min(moreMenuRef.current.scrollHeight + 10, 280)
+      : 220;
+    const flipTop =
+      spaceBelow < Math.min(measuredHeight, 180) && spaceAbove > spaceBelow;
+
+    if (flipTop) {
+      setMoreMenuPos({
+        left,
+        bottom: Math.max(edgePad, vh - rect.top + gap),
+        width,
+        maxHeight: Math.min(280, Math.max(120, spaceAbove)),
+        placement: "top",
+      });
+    } else {
+      setMoreMenuPos({
+        left,
+        top: Math.max(edgePad, rect.bottom + gap),
+        width,
+        maxHeight: Math.min(280, Math.max(120, spaceBelow)),
+        placement: "bottom",
+      });
+    }
+  }, []);
 
   // Debounce free-text PNG inputs by 350ms to prevent firing image requests on every keystroke
   useEffect(() => {
@@ -167,23 +232,51 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     return () => window.clearTimeout(timer);
   }, [pngTitle, pngBrand, pngFooter]);
 
-  // Close header "more actions" dropdown on outside click or Escape
+  // Compute portal coordinates for header "more actions" dropdown
+  useLayoutEffect(() => {
+    if (!moreMenuOpen) {
+      setMoreMenuPos(null);
+      return;
+    }
+    updateMoreMenuPos();
+    const raf = window.requestAnimationFrame(updateMoreMenuPos);
+    return () => window.cancelAnimationFrame(raf);
+  }, [moreMenuOpen, updateMoreMenuPos]);
+
+  // Reposition on resize/scroll and close header "more actions" dropdown on outside click or Escape
   useEffect(() => {
     if (!moreMenuOpen) return;
+    const onResize = () => updateMoreMenuPos();
+    const onScroll = (e: Event) => {
+      const target = e.target as Node | null;
+      if (target && moreMenuRef.current?.contains(target)) return;
+      updateMoreMenuPos();
+    };
     const onPointerDown = (e: PointerEvent) => {
-      if (moreMenuRef.current?.contains(e.target as Node)) return;
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (moreTriggerRef.current?.contains(target)) return;
+      if (moreMenuRef.current?.contains(target)) return;
       setMoreMenuOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMoreMenuOpen(false);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMoreMenuOpen(false);
+        moreTriggerRef.current?.focus();
+      }
     };
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
     document.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("keydown", onKey);
     return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
       document.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKey);
     };
-  }, [moreMenuOpen]);
+  }, [moreMenuOpen, updateMoreMenuPos]);
 
   // Diagnostic drawer Escape key & body scroll lock
   useEffect(() => {
@@ -218,6 +311,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     setDrawerNodeId(null);
     setViewMode("table");
     setExportModalOpen(false);
+    setMoreMenuOpen(false);
 
     try {
       const resolved = await api<{ number: number; resource: TaskStatus }>(
@@ -974,9 +1068,10 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
                 {t("下载 PNG")}
               </a>
 
-              {/* Consolidated secondary actions dropdown (eliminates mobile 7-button wrap wall) */}
-              <div ref={moreMenuRef} className="relative">
+              {/* Consolidated secondary actions dropdown (portal + viewport clamped for all widths) */}
+              <div className="relative">
                 <button
+                  ref={moreTriggerRef}
                   type="button"
                   aria-haspopup="menu"
                   aria-expanded={moreMenuOpen}
@@ -987,103 +1082,123 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
                   <span>{t("更多操作")}</span>
                 </button>
 
-                {moreMenuOpen && (
-                  <div
-                    role="menu"
-                    className="select-menu absolute right-0 top-full z-40 mt-1.5 w-48 space-y-0.5"
-                  >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={copyingPng}
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        void copyPngImage();
+                {moreMenuOpen &&
+                  moreMenuPos &&
+                  typeof document !== "undefined" &&
+                  createPortal(
+                    <div
+                      ref={moreMenuRef}
+                      role="menu"
+                      data-placement={moreMenuPos.placement}
+                      style={{
+                        position: "fixed",
+                        left: `${moreMenuPos.left}px`,
+                        top:
+                          moreMenuPos.top !== undefined
+                            ? `${moreMenuPos.top}px`
+                            : undefined,
+                        bottom:
+                          moreMenuPos.bottom !== undefined
+                            ? `${moreMenuPos.bottom}px`
+                            : undefined,
+                        width: `${moreMenuPos.width}px`,
+                        maxHeight: `${moreMenuPos.maxHeight}px`,
                       }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)] disabled:opacity-50"
+                      className="select-menu z-[95] space-y-0.5 overflow-y-auto"
                     >
-                      {copyingPng ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5 text-[var(--muted)]" />
-                      )}
-                      {t("复制 PNG")}
-                    </button>
-
-                    {result && (
-                      <>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={async () => {
-                            setMoreMenuOpen(false);
-                            const ok = await copyText(
-                              buildTextSummary(result, reportNumber)
-                            );
-                            toast(
-                              ok ? t("已复制文字摘要。") : t("复制失败"),
-                              ok ? "ok" : "error"
-                            );
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
-                        >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={copyingPng}
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          void copyPngImage();
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)] disabled:opacity-50"
+                      >
+                        {copyingPng ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
                           <Copy className="h-3.5 w-3.5 text-[var(--muted)]" />
-                          {t("复制摘要")}
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setMoreMenuOpen(false);
-                            downloadTextFile(
-                              `shione-report-${reportNumber || taskId}.csv`,
-                              buildCSV(result),
-                              "text/csv;charset=utf-8"
-                            );
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
-                        >
-                          <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--muted)]" />
-                          {t("导出 CSV")}
-                        </button>
-                      </>
-                    )}
+                        )}
+                        {t("复制 PNG")}
+                      </button>
 
-                    {!status.ephemeral && (
-                      <>
-                        <div className="my-1 border-t border-[var(--line)]" />
-                        <button
-                          type="button"
-                          role="menuitem"
-                          disabled={retesting}
-                          onClick={() => {
-                            setMoreMenuOpen(false);
-                            void retest(false);
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)] disabled:opacity-50"
-                        >
-                          <RotateCcw className="h-3.5 w-3.5 text-[var(--muted)]" />
-                          {t("重新测试")}
-                        </button>
-                        {kpis.issues > 0 && (
+                      {result && (
+                        <>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={async () => {
+                              setMoreMenuOpen(false);
+                              const ok = await copyText(
+                                buildTextSummary(result, reportNumber)
+                              );
+                              toast(
+                                ok ? t("已复制文字摘要。") : t("复制失败"),
+                                ok ? "ok" : "error"
+                              );
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+                          >
+                            <Copy className="h-3.5 w-3.5 text-[var(--muted)]" />
+                            {t("复制摘要")}
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              downloadTextFile(
+                                `shione-report-${reportNumber || taskId}.csv`,
+                                buildCSV(result),
+                                "text/csv;charset=utf-8"
+                              );
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+                          >
+                            <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--muted)]" />
+                            {t("导出 CSV")}
+                          </button>
+                        </>
+                      )}
+
+                      {!status.ephemeral && (
+                        <>
+                          <div className="my-1 border-t border-[var(--line)]" />
                           <button
                             type="button"
                             role="menuitem"
                             disabled={retesting}
                             onClick={() => {
                               setMoreMenuOpen(false);
-                              void retest(true);
+                              void retest(false);
                             }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--warn)] transition-colors hover:bg-[var(--warn-soft)] disabled:opacity-50"
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)] disabled:opacity-50"
                           >
-                            <RefreshCw className="h-3.5 w-3.5" />
-                            {t("仅复测失败节点")}
+                            <RotateCcw className="h-3.5 w-3.5 text-[var(--muted)]" />
+                            {t("重新测试")}
                           </button>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )}
+                          {kpis.issues > 0 && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              disabled={retesting}
+                              onClick={() => {
+                                setMoreMenuOpen(false);
+                                void retest(true);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--warn)] transition-colors hover:bg-[var(--warn-soft)] disabled:opacity-50"
+                            >
+                              <RefreshCw className="h-3.5 w-3.5" />
+                              {t("仅复测失败节点")}
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>,
+                    document.body
+                  )}
               </div>
             </div>
           )
