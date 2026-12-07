@@ -857,8 +857,10 @@ func (c sheetCanvas) sheetHeader(w, h int) {
 	c.rect(0, h-1, w, 1, c.pal.border)
 }
 
-// brandWordmark renders a crisp brand pill with a gradient tide mark on the right side of a header.
-func (c sheetCanvas) brandWordmark(rightX, boxY, boxH int, brand string) {
+// brandWordmark renders a crisp brand pill with a gradient tide mark on the
+// right side of a header and returns its logical width so callers can fit
+// adjacent header titles without overlap.
+func (c sheetCanvas) brandWordmark(rightX, boxY, boxH int, brand string) int {
 	if strings.TrimSpace(brand) == "" {
 		brand = defaultReportBrand
 	}
@@ -872,6 +874,7 @@ func (c sheetCanvas) brandWordmark(rightX, boxY, boxH int, brand string) {
 	// Crisp mini dual-tone gradient tide bar inside the pill
 	c.hGradientRoundRect(px+9, py+(pillH-8)/2, 8, 8, 4, c.pal.accent, c.pal.accent2)
 	c.textMidW(px+22, py, pillH, 12, weightSemiBold, text, c.pal.inkSecondary)
+	return pillW
 }
 
 // pill draws a rounded status badge with a leading indicator dot and centered text.

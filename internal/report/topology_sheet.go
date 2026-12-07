@@ -1058,8 +1058,8 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 		} else if !loc.isDefaultTitle(v.Title) {
 			title = strings.TrimSpace(v.Title)
 		}
-		c.textW(margin, 18, 22, weightBold, fitW(face, title, 22, weightBold, width-margin*2-180), pal.ink)
-		c.brandWordmark(width-margin, 17, 26, brand)
+		brandW := c.brandWordmark(width-margin, 17, 26, brand)
+		c.textW(margin, 18, 22, weightBold, fitW(face, title, 22, weightBold, max(80, cardW-brandW-14)), pal.ink)
 		pc := pal.statePill(v.State)
 		metaY := 52
 		pw := c.pill(margin, metaY, 22, 11, TaskStateLabelLang(v.State, lang), pc.bg, pc.border, pc.fg, pc.dot)
@@ -1076,7 +1076,7 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 		// Standalone Topology Hero KPI Stat Cards
 		if len(pt.summaryRows) > 0 {
 			summaryH := max(kpiCardH, pt.summaryH)
-			if img != nil && (y+summaryH)*s > bandMinY && y*s < bandMaxY {
+			if img != nil && (y+summaryH+5)*s > bandMinY && (y-1)*s < bandMaxY {
 				drawKPICardGrid(c, margin, y, cardW, pt.summaryRows)
 			}
 			y += summaryH + 14
@@ -1097,7 +1097,7 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 
 	// --- Section 0: Visual Entry -> Exit Bezier Flow Canvas (moderate topologies) ---
 	if pt.flow.enabled {
-		if img != nil && (y+pt.flow.cardH)*s > bandMinY && y*s < bandMaxY {
+		if img != nil && (y+pt.flow.cardH+5)*s > bandMinY && (y-1)*s < bandMaxY {
 			drawTopoFlowCard(c, face, margin, y, cardW, pt.flow, loc)
 		}
 		y += pt.flow.cardH + 16

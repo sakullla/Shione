@@ -90,8 +90,8 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 	// 1. Modern Hero Header with 5pt Brand Gradient Ribbon
 	const headerH = 108
 	c.sheetHeader(width, headerH)
-	c.textMidW(margin, 15, 18, 12, weightMedium, fitW(face, v.Title, 12, weightMedium, w-180), pal.muted)
-	c.brandWordmark(width-margin, 13, 26, brand)
+	brandW := c.brandWordmark(width-margin, 13, 26, brand)
+	c.textMidW(margin, 15, 18, 12, weightMedium, fitW(face, v.Title, 12, weightMedium, max(80, w-brandW-14)), pal.muted)
 	c.textW(margin, 37, 24, weightBold, fitW(face, printableName(n.Name), 24, weightBold, w), pal.ink)
 
 	var siteNames []string
@@ -302,24 +302,15 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 				hasSTUNNATType(m) ||
 				strings.HasPrefix(m.ItemID, "service.")
 
-			// Decide if this metric fits cleanly in a 2-column bento tile:
-			// single-line label + single-line value with generous breathing room.
-			labelW := int(math.Ceil(face.measureW(label, 12, weightMedium)))
-			valFont := 14
-			if isBadge {
-				valFont = 13
-			}
-			valW := int(math.Ceil(face.measureW(val, valFont, weightSemiBold)))
-			extraPad := 44
-			if isBadge {
-				extraPad = 62
-			}
-			fitsTile := !strings.Contains(val, "\n") && (labelW+valW+extraPad <= tileW)
-			if fitsTile {
+			// Decide if this metric fits cleanly in a 2-column bento tile using
+			// exact drawMetricTile typography and horizontal padding so values
+			// never collide with labels or truncate prematurely instead of
+			// falling back to full-width rows.
+			if metricFitsTile(face, label, val, m, isBadge, tileW) {
 				compactTiles = append(compactTiles, metricItem{
 					label: label, val: val, lines: []string{val},
 					status: m.Status, metric: m, tone: tone,
-					isBadge: isBadge, compact: true, h: 48,
+					isBadge: isBadge, compact: true, h: 52,
 				})
 				continue
 			}
@@ -489,6 +480,43 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 	return footerY + 30
 }
 
+const (
+	tileLabelLeft   = 26 // stripe + dot + left margin before label
+	tileMinGap      = 16 // guaranteed breathing room between label and value/badge
+	tileRightPad    = 14 // right inner margin
+	tileBadgePadX   = 20 // 10pt horizontal padding inside badge on each side
+	tileLatencyBarW = 54
+)
+
+func isTileLatencyOrLoss(m model.MetricView) bool {
+	return m.Status == model.StatusSuccess && m.HasValue && (m.Unit == model.UnitMillisecond || m.ItemID == "latency.loss")
+}
+
+// metricFitsTile checks whether label and val fit side-by-side inside a 2-column
+// Bento tile of width tileW using the exact font sizes, weights, and paddings
+// drawn by drawMetricTile (with at least tileMinGap between label and value).
+func metricFitsTile(face *fontFace, label, val string, m model.MetricView, isBadge bool, tileW int) bool {
+	if strings.Contains(val, "\n") {
+		return false
+	}
+	labelW := int(math.Ceil(face.measureW(label, 13, weightMedium)))
+	if isBadge {
+		valW := int(math.Ceil(face.measureW(val, 13, weightSemiBold)))
+		need := tileLabelLeft + labelW + tileMinGap + (valW + tileBadgePadX) + tileRightPad
+		return need <= tileW
+	}
+	valWt := weightSemiBold
+	if isTileLatencyOrLoss(m) {
+		valWt = weightBold
+	}
+	valW := int(math.Ceil(face.measureW(val, 15, valWt)))
+	if isTileLatencyOrLoss(m) {
+		valW = max(tileLatencyBarW, valW)
+	}
+	need := tileLabelLeft + labelW + tileMinGap + valW + tileRightPad
+	return need <= tileW
+}
+
 // drawMetricTile renders a single compact, nest-free Bento metric tile.
 func drawMetricTile(c sheetCanvas, x, y, w, h int, label, val string, m model.MetricView, tone color.RGBA, isBadge bool) {
 	pal := c.pal
@@ -500,24 +528,26 @@ func drawMetricTile(c sheetCanvas, x, y, w, h int, label, val string, m model.Me
 	// Subtle semantic left stripe inside the elevated tile
 	c.roundRect(x+1, y+11, 3, h-22, 2, dot)
 	c.circle(float64(x+16), float64(y)+float64(h)/2.0, 3.0, dot)
-	c.textMidW(x+26, y, h, 13, weightMedium, label, pal.muted)
+	c.textMidW(x+tileLabelLeft, y, h, 13, weightMedium, label, pal.muted)
 
 	// Semantic badges render as borderless soft-tinted micro-blocks (no nested hard borders).
 	if isBadge {
 		bg, _, fg := pal.metricBadge(m)
+		labelW := int(math.Ceil(c.face.measureW(label, 13, weightMedium)))
+		maxBadgeW := max(40, w-tileLabelLeft-labelW-tileMinGap-tileRightPad)
 		tw := int(math.Ceil(c.face.measureW(val, 13, weightSemiBold)))
-		bw := min(w-96, tw+20)
+		bw := min(maxBadgeW, tw+tileBadgePadX)
 		bh := 26
-		bx := x + w - 14 - bw
+		bx := x + w - tileRightPad - bw
 		by := y + (h-bh)/2
 		c.roundRect(bx, by, bw, bh, 7, bg)
-		c.textCenterMidW(bx, bw, by, bh, 13, weightSemiBold, fitW(c.face, val, 13, weightSemiBold, bw-10), fg)
+		c.textCenterMidW(bx, bw, by, bh, 13, weightSemiBold, fitW(c.face, val, 13, weightSemiBold, max(12, bw-12)), fg)
 		return
 	}
 
 	// Latency & packet loss render vivid colored readout + sleek 4pt mini capsule bar.
-	if m.Status == model.StatusSuccess && m.HasValue && (m.Unit == model.UnitMillisecond || m.ItemID == "latency.loss") {
-		c.textRightMidW(x+w-14, y+5, h-16, 15, weightBold, val, tone)
+	if isTileLatencyOrLoss(m) {
+		c.textRightMidW(x+w-tileRightPad, y+5, h-16, 15, weightBold, val, tone)
 		ratio := 0.25
 		if m.Unit == model.UnitMillisecond {
 			ratio = math.Max(0.14, math.Min(1.0, m.Value/500.0))
@@ -526,11 +556,10 @@ func drawMetricTile(c sheetCanvas, x, y, w, h int, label, val string, m model.Me
 		} else {
 			ratio = math.Max(0.16, math.Min(1.0, m.Value/100.0))
 		}
-		barW := 54
-		c.progressCapsule(x+w-14-barW, y+h-12, barW, 4, ratio, pal.gaugeTrack, tone, tone)
+		c.progressCapsule(x+w-tileRightPad-tileLatencyBarW, y+h-12, tileLatencyBarW, 4, ratio, pal.gaugeTrack, tone, tone)
 		return
 	}
-	c.textRightMidW(x+w-14, y, h, 15, weightSemiBold, val, tone)
+	c.textRightMidW(x+w-tileRightPad, y, h, 15, weightSemiBold, val, tone)
 }
 
 func speedPanelHeight(m model.MetricView) int {

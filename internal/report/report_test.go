@@ -2549,3 +2549,282 @@ func TestTopologyBezierFlowGraphAndLargeDegradation(t *testing.T) {
 		t.Fatalf("oversized topology with %d exits (>%d) should gracefully disable flow canvas", ptWide.uniqueExits, topoFlowMaxExits)
 	}
 }
+
+func TestSingleNodeMetricTileFitMatchesDrawnGeometryAndAvoidsOverlap(t *testing.T) {
+	face, err := loadedFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const narrowTileW = (singleNarrowWidth - 48 - 12) / 2 // 330pt on 720pt narrow single-node sheet
+
+	// 1. Borderline long badge / latency / text metrics that exceed exact drawn
+	// geometry must NOT claim fitsTile=true (they fall back cleanly to wideRows).
+	borderlineBadge := model.MetricView{
+		ItemID: "service.netflix", Status: model.StatusSuccess,
+		UnlockLevel: model.UnlockFull,
+	}
+	// Long label + medium badge value that used to pass 12pt/62pad or hit w-96 truncation:
+	if metricFitsTile(face, "IP 质量与风控检测", "88.5 · Hosting · VPN · Tor", borderlineBadge, true, narrowTileW) {
+		t.Fatal("oversized label+badge must fall back to wideRows on narrow 330pt tile")
+	}
+	// Tight badge where label(13pt)+val(13pt)+76 > 330 must not squeeze or truncate:
+	if metricFitsTile(face, "Disney+ Streaming", "Originals 🇸🇬 SG · Cross-Region", borderlineBadge, true, narrowTileW) {
+		t.Fatal("wide badge value must fall back to wideRows rather than truncating in tile")
+	}
+
+	// 2. Any metric that DOES pass metricFitsTile must have >= 16pt clear gap
+	// between label and value/badge AND zero badge truncation.
+	fitCases := []struct {
+		name    string
+		label   string
+		val     string
+		m       model.MetricView
+		isBadge bool
+	}{
+		{"short tcp", "TCP 延迟", "38.40 ms", model.MetricView{ItemID: "latency.tcp", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 38.4}, false},
+		{"short loss", "RTT 丢包率", "0%", model.MetricView{ItemID: "latency.loss", Unit: model.UnitPercent, Status: model.StatusSuccess, HasValue: true, Value: 0}, false},
+		{"short unlock", "Netflix", "解锁 🇭🇰 HK", borderlineBadge, true},
+		{"medium stun", "UDP 类型", "Port Restricted Cone", model.MetricView{ItemID: "network.udp", Status: model.StatusSuccess, NATType: model.NATPortRestrictedCone}, true},
+		{"short exit", "出口地区", "🇭🇰 香港 · AS4515", model.MetricView{ItemID: "topology.exit_ip", Status: model.StatusSuccess}, false},
+	}
+	for _, tc := range fitCases {
+		if !metricFitsTile(face, tc.label, tc.val, tc.m, tc.isBadge, narrowTileW) {
+			continue
+		}
+		labelW := int(math.Ceil(face.measureW(tc.label, 13, weightMedium)))
+		labelRight := tileLabelLeft + labelW
+		if tc.isBadge {
+			tw := int(math.Ceil(face.measureW(tc.val, 13, weightSemiBold)))
+			maxBadgeW := max(40, narrowTileW-tileLabelLeft-labelW-tileMinGap-tileRightPad)
+			if tw+tileBadgePadX > maxBadgeW {
+				t.Fatalf("%s: badge width %d exceeds maxBadgeW %d (would truncate prematurely)", tc.name, tw+tileBadgePadX, maxBadgeW)
+			}
+			bw := min(maxBadgeW, tw+tileBadgePadX)
+			bx := narrowTileW - tileRightPad - bw
+			if bx-labelRight < tileMinGap {
+				t.Fatalf("%s: badge left %d - label right %d = %d < min gap %d", tc.name, bx, labelRight, bx-labelRight, tileMinGap)
+			}
+		} else {
+			wt := weightSemiBold
+			if isTileLatencyOrLoss(tc.m) {
+				wt = weightBold
+			}
+			valW := int(math.Ceil(face.measureW(tc.val, 15, wt)))
+			if isTileLatencyOrLoss(tc.m) {
+				valW = max(tileLatencyBarW, valW)
+			}
+			valLeft := narrowTileW - tileRightPad - valW
+			if valLeft-labelRight < tileMinGap {
+				t.Fatalf("%s: value left %d - label right %d = %d < min gap %d", tc.name, valLeft, labelRight, valLeft-labelRight, tileMinGap)
+			}
+		}
+	}
+
+	// 3. Render a 720pt narrow single-node sheet with both compact and borderline
+	// fallback metrics and verify crisp rendering in light & dark themes.
+	at := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	view := model.ReportView{
+		Title: defaultReportTitleEN, State: model.TaskCompleted,
+		BackendNames: map[string]string{"b1": "Local"},
+		Page:         model.NewPage(0, 10, 1), GeneratedAt: at,
+		Nodes: []model.NodeView{{
+			NodeID: "n1", Name: "🇭🇰 HK-Compact", Protocol: "vless",
+			Metrics: []model.MetricView{
+				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP Latency", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 42.8, DisplayValue: "42.80 ms"},
+				{ItemID: "network.udp", BackendID: "b1", Label: "UDP NAT", Status: model.StatusSuccess, NATType: model.NATPortRestrictedCone},
+				{ItemID: "service.netflix", BackendID: "b1", Label: "Netflix Streaming", Status: model.StatusSuccess, Summary: "Unlocked 🇺🇸 US · Cross-Region", UnlockLevel: model.UnlockFull},
+				{ItemID: "network.ip_risk", BackendID: "b1", Label: "IP Risk Quality", Status: model.StatusSuccess, IPQuality: &model.IPQuality{Score: floatPtr(78), RiskLevel: "high", IPType: "hosting", Proxy: boolPtr(true), VPN: boolPtr(true)}},
+			},
+		}},
+	}
+	for _, theme := range []string{model.ReportThemeLight, model.ReportThemeDark} {
+		data, err := RenderViewWithOptions(view, Options{Scale: 1, Theme: theme, Lang: "en"})
+		if err != nil {
+			t.Fatalf("theme=%s render narrow single-node: %v", theme, err)
+		}
+		cfg, err := png.DecodeConfig(bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("theme=%s decode: %v", theme, err)
+		}
+		if cfg.Width != singleNarrowWidth {
+			t.Fatalf("theme=%s width = %d, want %d", theme, cfg.Width, singleNarrowWidth)
+		}
+	}
+}
+
+func TestBandedShadowClippingMatchesFullFrameForKPIAndFlowCards(t *testing.T) {
+	face, err := loadedFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	e1 := netinfo.Network{Family: "IPv4", CIDR: "113.108.10.0/24", Country: "CN", ASN: 4134, Organization: "Chinanet"}
+	ex1 := netinfo.Network{Family: "IPv4", CIDR: "198.51.100.0/24", Country: "JP", ASN: 2914, Organization: "NTT"}
+	ex2 := netinfo.Network{Family: "IPv4", CIDR: "198.51.101.0/24", Country: "US", ASN: 13335, Organization: "Cloudflare"}
+
+	pal := lightPalette()
+	opts := Options{Theme: model.ReportThemeLight, Scale: 1}
+
+	// Verify standalone topology (KPI cards + Bezier flow card) produces byte-identical
+	// pixels when sliced right through the 5pt shadow below KPI and flow cards.
+	topoView := model.ReportView{
+		Title: defaultReportTitle, State: model.TaskCompleted,
+		BackendNames: map[string]string{"b1": "上海"},
+		Page:         model.NewPage(0, 10, 2), GeneratedAt: at,
+		Nodes: []model.NodeView{
+			{NodeID: "n1", Name: "JP-01", Entries: []netinfo.Network{e1}, Metrics: []model.MetricView{{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &ex1}}},
+			{NodeID: "n2", Name: "US-02", Entries: []netinfo.Network{e1}, Metrics: []model.MetricView{{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &ex2}}},
+		},
+	}
+	pt := prepareTopology(face, topoView, 0, true, opts)
+	h := pt.draw(nil, face, topoView, pal, 1, opts)
+
+	kpiBottom := matrixHeaderH + 14 + max(kpiCardH, pt.summaryH)
+	flowBottom := kpiBottom + 14 + pt.flow.cardH
+
+	full := image.NewRGBA(image.Rect(0, 0, pt.width, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < pt.width; x++ {
+			full.SetRGBA(x, y, pal.paper)
+		}
+	}
+	pt.draw(full, face, topoView, pal, 1, opts)
+
+	// Cut horizontal bands at exact card bottoms (kpiBottom+1 and flowBottom+1)
+	// so the lower 4px of each softShadowCard lands in the NEXT band.
+	seams := []int{0, kpiBottom + 1, flowBottom + 1, h}
+	banded := image.NewRGBA(image.Rect(0, 0, pt.width, h))
+	for i := 0; i < len(seams)-1; i++ {
+		y0, y1 := seams[i], seams[i+1]
+		band := banded.SubImage(image.Rect(0, y0, pt.width, y1)).(*image.RGBA)
+		for y := y0; y < y1; y++ {
+			for x := 0; x < pt.width; x++ {
+				band.SetRGBA(x, y, pal.paper)
+			}
+		}
+		pt.draw(band, face, topoView, pal, 1, opts)
+	}
+	if !bytes.Equal(full.Pix, banded.Pix) {
+		t.Fatalf("topology banded render with seams at card shadow edges (%v) diverged from full-frame render", seams)
+	}
+
+	// Same shadow-seam check for matrix KPI grid.
+	matView := model.ReportView{
+		Title: defaultReportTitle, State: model.TaskCompleted,
+		BackendNames: map[string]string{"b1": "上海"},
+		Page:         model.NewPage(0, 10, 2), GeneratedAt: at,
+		Nodes: []model.NodeView{
+			{NodeID: "n1", Name: "HK-01", Protocol: "vless", Metrics: []model.MetricView{{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 35, DisplayValue: "35.00 ms"}}},
+			{NodeID: "n2", Name: "JP-01", Protocol: "trojan", Metrics: []model.MetricView{{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 65, DisplayValue: "65.00 ms"}}},
+		},
+	}
+	ml := sizeMatrix(face, matView, opts)
+	pm := ml.prepare(face, matView, false, true, opts)
+	mh := pm.draw(nil, face, matView, pal, 1, opts)
+	mKpiBottom := matrixHeaderH + 14 + max(kpiCardH, pm.summaryH)
+
+	mFull := image.NewRGBA(image.Rect(0, 0, ml.width, mh))
+	for y := 0; y < mh; y++ {
+		for x := 0; x < ml.width; x++ {
+			mFull.SetRGBA(x, y, pal.paper)
+		}
+	}
+	pm.draw(mFull, face, matView, pal, 1, opts)
+
+	mBanded := image.NewRGBA(image.Rect(0, 0, ml.width, mh))
+	for _, seg := range [][2]int{{0, mKpiBottom + 1}, {mKpiBottom + 1, mh}} {
+		band := mBanded.SubImage(image.Rect(0, seg[0], ml.width, seg[1])).(*image.RGBA)
+		for y := seg[0]; y < seg[1]; y++ {
+			for x := 0; x < ml.width; x++ {
+				band.SetRGBA(x, y, pal.paper)
+			}
+		}
+		pm.draw(band, face, matView, pal, 1, opts)
+	}
+	if !bytes.Equal(mFull.Pix, mBanded.Pix) {
+		t.Fatalf("matrix banded render with seam at KPI shadow edge (y=%d) diverged from full-frame render", mKpiBottom+1)
+	}
+}
+
+func TestBrandWordmarkDynamicWidthPreventsTitleOverlap(t *testing.T) {
+	face, err := loadedFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pal := lightPalette()
+	longBrand := "Shione Enterprise Telemetry Cloud Edition"
+	longTitle := "Ultra Long Custom Benchmark Title That Must Truncate Cleanly Before Reaching The Brand Pill"
+	pillW := sheetCanvas{face: face, pal: pal, scale: 1}.brandWordmark(700, 17, 26, longBrand)
+	if pillW <= 180 {
+		t.Fatalf("expected long brand pillW > 180, got %d", pillW)
+	}
+
+	at := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	entry := netinfo.Network{Family: "IPv4", CIDR: "203.0.113.0/24", Country: "HK", ASN: 4515, Organization: "HKT"}
+	exit := netinfo.Network{Family: "IPv4", CIDR: "198.51.100.0/24", Country: "JP", ASN: 2914, Organization: "NTT"}
+
+	layouts := map[string]struct {
+		view       model.ReportView
+		titleBandY [2]int
+	}{
+		"matrix": {
+			view: model.ReportView{
+				Title: longTitle, State: model.TaskCompleted, BackendNames: map[string]string{"b1": "Local"},
+				Page: model.NewPage(0, 10, 2), GeneratedAt: at,
+				Nodes: []model.NodeView{
+					{NodeID: "n1", Name: "HK-01", Protocol: "vless", Metrics: []model.MetricView{{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 35, DisplayValue: "35.00 ms"}}},
+					{NodeID: "n2", Name: "JP-01", Protocol: "trojan", Metrics: []model.MetricView{{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 55, DisplayValue: "55.00 ms"}}},
+				},
+			},
+			titleBandY: [2]int{16, 42},
+		},
+		"single": {
+			view: model.ReportView{
+				Title: longTitle, State: model.TaskCompleted, BackendNames: map[string]string{"b1": "Local"},
+				Page: model.NewPage(0, 10, 1), GeneratedAt: at,
+				Nodes: []model.NodeView{
+					{NodeID: "n1", Name: "HK-01", Protocol: "vless", Metrics: []model.MetricView{{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 35, DisplayValue: "35.00 ms"}}},
+				},
+			},
+			titleBandY: [2]int{14, 34},
+		},
+		"topology": {
+			view: model.ReportView{
+				Title: longTitle, State: model.TaskCompleted, BackendNames: map[string]string{"b1": "Local"},
+				Page: model.NewPage(0, 10, 2), GeneratedAt: at,
+				Nodes: []model.NodeView{
+					{NodeID: "n1", Name: "HK-01", Entries: []netinfo.Network{entry}, Metrics: []model.MetricView{{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 Exit", Status: model.StatusSuccess, Network: &exit}}},
+					{NodeID: "n2", Name: "JP-01", Entries: []netinfo.Network{entry}, Metrics: []model.MetricView{{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 Exit", Status: model.StatusSuccess, Network: &exit}}},
+				},
+			},
+			titleBandY: [2]int{16, 42},
+		},
+	}
+
+	for name, tc := range layouts {
+		data, err := RenderViewWithOptions(tc.view, Options{Scale: 1, Theme: model.ReportThemeLight, Title: longTitle, Brand: longBrand})
+		if err != nil {
+			t.Fatalf("%s render: %v", name, err)
+		}
+		img, err := png.Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("%s decode: %v", name, err)
+		}
+		// Inspect a clean 10px gutter immediately left of the brand pill; it must contain
+		// only header gradient pixels (no dark title text ink colliding into the brand pill).
+		w := img.Bounds().Dx()
+		pillLeft := w - 24 - pillW
+		for y := tc.titleBandY[0]; y < tc.titleBandY[1]; y++ {
+			for x := pillLeft - 11; x <= pillLeft-2; x++ {
+				got := color.RGBAModel.Convert(img.At(x, y)).(color.RGBA)
+				want := lerpRGBA(pal.headerGradStart, pal.headerGradEnd, float64(x)/float64(max(1, w-1)))
+				dr := int(got.R) - int(want.R)
+				dg := int(got.G) - int(want.G)
+				db := int(got.B) - int(want.B)
+				if dr < -2 || dr > 2 || dg < -2 || dg > 2 || db < -2 || db > 2 {
+					t.Fatalf("%s: title text overlapped brand gutter at (%d,%d): got=%v want=%v (pillLeft=%d)", name, x, y, got, want, pillLeft)
+				}
+			}
+		}
+	}
+}

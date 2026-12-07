@@ -604,8 +604,8 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 
 	// 1. Modern Hero Header with 5pt Brand Gradient Ribbon
 	c.sheetHeader(l.width, matrixHeaderH)
-	c.textW(margin, 18, 22, weightBold, fitW(face, v.Title, 22, weightBold, l.width-margin*2-180), pal.ink)
-	c.brandWordmark(l.width-margin, 17, 26, brand)
+	brandW := c.brandWordmark(l.width-margin, 17, 26, brand)
+	c.textW(margin, 18, 22, weightBold, fitW(face, v.Title, 22, weightBold, max(80, cardW-brandW-14)), pal.ink)
 
 	pc := pal.statePill(v.State)
 	metaY := 52
@@ -671,7 +671,7 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 	if img != nil {
 		bandMinY, bandMaxY = img.Bounds().Min.Y, img.Bounds().Max.Y
 	}
-	if img != nil && (y+summaryH)*s > bandMinY && y*s < bandMaxY {
+	if img != nil && (y+summaryH+5)*s > bandMinY && (y-1)*s < bandMaxY {
 		drawKPICardGrid(c, margin, y, cardW, p.summaryRows)
 	}
 	y += summaryH + 14
