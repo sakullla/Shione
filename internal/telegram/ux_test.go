@@ -377,7 +377,6 @@ func TestUnsupportedProtocolShowsActionableGuidanceWithoutButtons(t *testing.T) 
 	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 88), "🏢 本群额度")
 	groupErr := e.api.cardAt(t, -10001, 88).Text
 	if !strings.Contains(groupErr, "socks5://") || !strings.Contains(groupErr, "Clash/Mihomo YAML") {
 		t.Fatalf("group socks5 error = %q", groupErr)
@@ -394,7 +393,6 @@ func TestUnsupportedProtocolShowsActionableGuidanceWithoutButtons(t *testing.T) 
 	if err := e.bot.HandleUpdate(ctx, Update{Message: msgPrefixSecret}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 89), "🏢 本群额度")
 	groupSecretErr := e.api.cardAt(t, -10001, 89).Text
 	if !strings.Contains(groupSecretErr, "暂不支持该分享链接协议") || strings.Contains(groupSecretErr, "secret123") || strings.Contains(groupSecretErr, "token=") {
 		t.Fatalf("group error leaked prefix before '://': %q", groupSecretErr)

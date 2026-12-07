@@ -464,10 +464,8 @@ func TestGroupTopicDirectLaunchRefreshRetestAndSmartPagination(t *testing.T) {
 	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
 		t.Fatal(err)
 	}
-	choiceCard := e.api.cardAt(t, -10001, 91)
-	e.click(t, 200, choiceCard, "🏢 本群额度")
 
-	// Launched directly in 1 step: topic card is already showing live progress (no DM confirmation link!).
+	// Launched directly in 1 step: topic card is already showing live progress (no quota picker or DM confirmation link!).
 	topicCard := e.api.cardAt(t, -10001, 91)
 	if !strings.HasPrefix(topicCard.Text, "<b>⏳ 排队中") {
 		t.Fatalf("expected immediate group progress card, got %q", topicCard.Text)
@@ -527,16 +525,19 @@ func TestGroupTopicDirectLaunchRefreshRetestAndSmartPagination(t *testing.T) {
 	e.api.nonMember = nil
 	e.api.mu.Unlock()
 
-	// Personal quota chosen in group launches directly without leaking to group.
+	// Personal quota chosen in group via in-place adjust launches without leaking to group.
 	msgPersonal := &Message{
 		From: &User{ID: 200}, Chat: group, ThreadID: 92, MessageID: 505,
-		Text:    "/test@TestBot #fast",
+		Text:    "/test@TestBot",
 		ReplyTo: &Message{From: &User{ID: 200}, Chat: group, ThreadID: 92, MessageID: 504, Text: nativeYAML},
 	}
 	if err := e.bot.HandleUpdate(ctx, Update{Message: msgPersonal}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 92), "👤 我的额度")
+	e.click(t, 200, e.api.cardAt(t, -10001, 92), lblAdjust)
+	e.click(t, 200, e.api.cardAt(t, -10001, 92), "💳 切到个人额度")
+	e.click(t, 200, e.api.cardAt(t, -10001, 92), lblBackConfirm)
+	e.click(t, 200, e.api.cardAt(t, -10001, 92), lblLaunch)
 	pTopicCard := e.api.cardAt(t, -10001, 92)
 	if !strings.Contains(pTopicCard.Text, "已用个人额度开始测试") || strings.Contains(pTopicCard.Text, "US Node") {
 		t.Fatalf("personal-in-group topic card = %q", pTopicCard.Text)
@@ -705,7 +706,6 @@ func TestGroupRefreshNeverResurrectsTerminalOrUncertainDelivery(t *testing.T) {
 	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 95), "🏢 本群额度")
 	staleCard := e.api.cardAt(t, -10001, 95)
 	findButton(t, staleCard, "🔄 刷新")
 
@@ -793,7 +793,16 @@ func TestGroupSourceFallbackDeletesSourceOnParamLimitOrFilterEmpty(t *testing.T)
 		if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
 			t.Fatal(err)
 		}
-		e.click(t, 200, e.api.cardAt(t, -10001, 96), "🏢 本群额度")
+		// Source messages are queued for immediate deletion on receipt.
+		e.bot.cleanGroupSources(ctx)
+		e.api.mu.Lock()
+		deleted := len(e.api.deleted)
+		e.api.mu.Unlock()
+		if deleted != 2 {
+			t.Fatalf("source messages not deleted immediately on receipt: deleted=%d", deleted)
+		}
+
+		e.click(t, 200, e.api.cardAt(t, -10001, 96), lblLaunch)
 
 		card := e.api.cardAt(t, -10001, 96)
 		if strings.Contains(card.Text, "未识别到可用节点") {
@@ -802,14 +811,11 @@ func TestGroupSourceFallbackDeletesSourceOnParamLimitOrFilterEmpty(t *testing.T)
 		if !strings.Contains(card.Text, "并发数 10") {
 			t.Fatalf("expected concurrency hint on fallback card: %q", card.Text)
 		}
-		findButton(t, card, lblDMConfirm)
-
-		e.bot.cleanGroupSources(ctx)
-		e.api.mu.Lock()
-		deleted := len(e.api.deleted)
-		e.api.mu.Unlock()
-		if deleted != 2 {
-			t.Fatalf("source messages not deleted on param fallback: deleted=%d", deleted)
+		// Reset params in place and launch right from the confirmation card.
+		e.click(t, 200, card, lblResetDefault)
+		e.click(t, 200, e.api.cardAt(t, -10001, 96), lblLaunch)
+		if live := e.api.cardAt(t, -10001, 96); !strings.Contains(live.Text, "⏳ 排队中") {
+			t.Fatalf("in-place launch after param reset = %q", live.Text)
 		}
 		var left int
 		if err := e.bot.db.QueryRow("SELECT count(*) FROM tg_group_sources").Scan(&left); err != nil || left != 0 {
@@ -840,32 +846,29 @@ func TestGroupSourceFallbackDeletesSourceOnParamLimitOrFilterEmpty(t *testing.T)
 		if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
 			t.Fatal(err)
 		}
-		e.click(t, 200, e.api.cardAt(t, -10001, 97), "🏢 本群额度")
-
-		card := e.api.cardAt(t, -10001, 97)
-		if !strings.Contains(card.Text, "筛选排除") {
-			t.Fatalf("expected filter exclusion hint: %q", card.Text)
-		}
-		_, launchID, ok := strings.Cut(findButton(t, card, lblDMConfirm).URL, "?start=launch_")
-		if !ok {
-			t.Fatal("missing DM confirm link")
-		}
-
 		e.bot.cleanGroupSources(ctx)
 		e.api.mu.Lock()
 		deleted := len(e.api.deleted)
 		e.api.mu.Unlock()
 		if deleted != 2 {
-			t.Fatalf("source messages not deleted on filter-empty fallback: deleted=%d", deleted)
+			t.Fatalf("source messages not deleted immediately on receipt: deleted=%d", deleted)
+		}
+
+		e.click(t, 200, e.api.cardAt(t, -10001, 97), lblLaunch)
+		card := e.api.cardAt(t, -10001, 97)
+		if !strings.Contains(card.Text, "筛选排除") {
+			t.Fatalf("expected filter exclusion hint: %q", card.Text)
+		}
+		// Clear filter in place on the confirmation card and launch immediately.
+		e.click(t, 200, card, lblClearFilter)
+		e.click(t, 200, e.api.cardAt(t, -10001, 97), lblLaunch)
+		if live := e.api.cardAt(t, -10001, 97); !strings.Contains(live.Text, "⏳ 排队中") {
+			t.Fatalf("in-place launch after clearing filter = %q", live.Text)
 		}
 		var left int
 		if err := e.bot.db.QueryRow("SELECT count(*) FROM tg_group_sources").Scan(&left); err != nil || left != 0 {
 			t.Fatalf("raw group source retained: %d %v", left, err)
 		}
-
-		// Opening the DM continuation restores the draft so user can clear the filter.
-		e.send(200, "/start launch_"+launchID)
-		findButton(t, e.api.cardAt(t, 200, 0), lblClearFilter)
 	})
 }
 

@@ -36,6 +36,15 @@ func isSponsorInviteCommand(cmd string) bool {
 	return false
 }
 
+func isGroupSourceCommand(cmd string) bool {
+	switch cmd {
+	case "gs-run", "gs-cfg", "gs-back", "gs-presets", "gs-set-quick", "gs-set-rule",
+		"gs-backends", "gs-toggle-backend", "gs-toggle-quota", "gs-clear-filter", "gs-reset-params":
+		return true
+	}
+	return false
+}
+
 func isInviteeDMCommand(cmd string) bool {
 	switch cmd {
 	case "inv-dm-presets", "inv-dm-set-preset", "inv-dm-items", "inv-dm-item-cat", "inv-dm-item-toggle",
@@ -69,6 +78,12 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 				return toast("🚫 仅发起人可调整或取消此邀请")
 			}
 			return b.handleSponsorInviteAction(ctx, q, a, actor, l)
+		}
+		if isGroupSourceCommand(a.Command) {
+			if q.From.ID != a.TGID || a.Actor != actor {
+				return toast(toastOwnerOnly)
+			}
+			return b.handleGroupSourceAction(ctx, q, a, actor, l)
 		}
 		if a.Command == "group-report-doc" {
 			return b.handleGroupReportDoc(ctx, q, a, actor, l, false)
@@ -841,27 +856,14 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 	toast := func(text string) error { return b.answer(ctx, q.ID, tr(l, text)) }
 	switch a.Command {
 	case "group-new":
-		if _, e := b.ctrl.RequireGroup(ctx, actor, strconv.FormatInt(a.Chat, 10), false); e != nil {
+		g, e := b.ctrl.RequireGroup(ctx, actor, strconv.FormatInt(a.Chat, 10), false)
+		if e != nil {
 			return toast(toastGroupChanged)
 		}
 		if e := b.answer(ctx, q.ID, ""); e != nil {
 			return e
 		}
-		s := &session{Actor: actor, TGID: a.TGID, ChatID: a.Chat, ThreadID: a.Thread, lang: l}
-		groupID := strconv.FormatInt(a.Chat, 10)
-		personal := b.hasPersonalAccess(ctx, actor)
-		state := b.groupBackendState(ctx, actor, groupID)
-		groupOK := state == control.CatalogBackendsOK
-		if !groupOK && !personal {
-			text, keys := b.noBackendCard(ctx, actor, groupID, state, l)
-			_, e := b.client.sendCard(ctx, a.Chat, a.Thread, text, keys)
-			return e
-		}
-		prompt := hb(tr(l, "新测试 · 选择额度"))
-		if !groupOK {
-			prompt += "\n" + tr(l, "ℹ️ 本群暂无可用执行节点，可使用个人额度")
-		}
-		return b.card(ctx, s, prompt, groupQuotaRows(personal, groupOK, "")...)
+		return b.startGroupInviteFromCallback(ctx, q, a, actor, g, l)
 	case "group-cancel":
 		if e := b.answer(ctx, q.ID, ""); e != nil {
 			return e

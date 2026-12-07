@@ -29,9 +29,9 @@ type button struct {
 // and explicit destructive/stop actions; all other controls stay neutral.
 func buttonStyle(c choice) string {
 	switch c.command {
-	case "confirm", "link", "light-run", "fix-drop-unavailable", "fix-reset-params", "inv-dm-confirm":
+	case "confirm", "link", "light-run", "fix-drop-unavailable", "fix-reset-params", "inv-dm-confirm", "gs-run":
 		return "success"
-	case "stop", "group-stop", "items-none", "items-cat-off", "filter-clear", "rule-delete", "inv-cancel", "inv-dm-abandon", "inv-slot-leave", "launch-discard":
+	case "stop", "group-stop", "group-cancel", "items-none", "items-cat-off", "filter-clear", "rule-delete", "inv-cancel", "inv-dm-abandon", "inv-slot-leave", "launch-discard":
 		return "danger"
 	default:
 		return ""
@@ -75,7 +75,9 @@ func (b *Bot) keys(ctx context.Context, s *session, rows [][]choice) (keyboard, 
 				"inv-cfg", "inv-back", "inv-cancel", "inv-reissue", "inv-presets", "inv-set-quick", "inv-set-rule",
 				"inv-items", "inv-item-cat", "inv-item-toggle", "inv-backends", "inv-toggle-backend",
 				"inv-toggle-target", "inv-toggle-quota", "inv-toggle-pick", "inv-toggle-confirm", "inv-toggle-group-report",
-				"inv-slot-keep", "inv-slot-leave":
+				"inv-slot-keep", "inv-slot-leave",
+				"gs-run", "gs-cfg", "gs-back", "gs-presets", "gs-set-quick", "gs-set-rule",
+				"gs-backends", "gs-toggle-backend", "gs-toggle-quota", "gs-clear-filter", "gs-reset-params", "group-cancel":
 				version = 0 // Task, invitation and top-level navigation actions recheck access cleanly across refreshes/binding.
 			}
 			_, err = tx.ExecContext(ctx, `INSERT INTO tg_actions(id,actor,tgid,chat,thread,slot,version,command,value,expires) VALUES(?,?,?,?,?,?,?,?,?,?)`, key, s.Actor, s.TGID, s.ChatID, s.ThreadID, s.Key, version, item.command, item.value, b.now().Add(24*time.Hour).Unix())
@@ -276,74 +278,47 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 		}
 		return b.groupOnboardingCard(ctx, m, l, err, sensitive)
 	}
-	s := &session{Actor: actor, TGID: m.From.ID, ChatID: m.Chat.ID, ThreadID: m.ThreadID, lang: l}
 	if cmd == "/help" {
 		return say(hb(tr(l, "汐音 · 群组")) + "\n" + strings.Join(groupHelpLines(l, name), "\n"))
 	}
 	if cmd == "/invite" {
-		_, _, _, args := splitCommandQuery(text)
-		return b.startGroupInvite(ctx, m, actor, g, l, inviteReply, args)
+		_, _, _, inviteArgs := splitCommandQuery(text)
+		return b.startGroupInvite(ctx, m, actor, g, l, inviteReply, inviteArgs)
 	}
-	value := ""
-	prompt := hb(tr(l, "新测试 · 选择额度"))
-	var staged stagedGroupInput
-	var source int64
-	hasInput := false
-	if cmd == "/test" {
-		var e error
-		staged, source, hasInput, e = b.groupTestInput(ctx, m, actor, query, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), command[0])), l)
-		var argErr *testArgsError
-		if errors.As(e, &argErr) {
-			return say(esc(argErr.Error()))
-		}
-		if e != nil {
-			return say(tr(l, "❌ 无法读取配置文件，请重试或私聊发送"))
-		}
+	if cmd == "/start" || cmd == "/new" {
+		return b.startGroupInvite(ctx, m, actor, g, l, false, "")
 	}
-	// Offer only the quotas that can run: personal quota needs personal
-	// testing rights, group quota a usable group backend.
-	personal := b.hasPersonalAccess(ctx, actor)
-	state := b.groupBackendState(ctx, actor, groupID)
-	groupOK := state == control.CatalogBackendsOK
-	if !groupOK && !personal {
-		if hasInput {
-			// The test cannot start: still remove the subscription from the chat.
-			for _, msg := range []int64{m.MessageID, source} {
-				if err = b.queueSensitiveDelete(ctx, m.Chat.ID, msg, m.From.ID); err != nil {
-					return err
-				}
-			}
-		}
-		return b.replyNoBackend(ctx, m, actor, groupID, state, l)
+	staged, source, hasInput, e := b.groupTestInput(ctx, m, actor, query, args, l)
+	var argErr *testArgsError
+	if errors.As(e, &argErr) {
+		return say(esc(argErr.Error()))
 	}
-	if hasInput {
-		raw, e := json.Marshal(staged)
-		if e != nil {
-			return e
-		}
-		value = "source_" + nonce()
-		if _, e = b.db.ExecContext(ctx, "INSERT INTO tg_group_sources(id,chat,command,source,input,expires,tgid) VALUES(?,?,?,?,?,?,?)", value, m.Chat.ID, m.MessageID, source, string(raw), b.now().Add(15*time.Minute).Unix(), m.From.ID); e != nil {
-			return e
-		}
-		prompt = hb(tr(l, "已收到节点 · 选择额度")) + "\n" + tr(l, "选定后立即开测，源消息自动删除")
-		if len(staged.Notes) > 0 {
-			prompt += "\n" + strings.Join(staged.Notes, "\n")
-		}
-	} else if strings.TrimSpace(query) != "" || staged.Preset != "" || !staged.Overrides.empty() {
-		prompt += "\n" + tr(l, "ℹ️ 未附带节点，此流程中方案、筛选与 ? 参数不生效")
+	if e != nil {
+		return say(tr(l, "❌ 无法读取配置文件，请重试或私聊发送"))
 	}
-	if !groupOK {
-		prompt += "\n" + tr(l, "ℹ️ 本群暂无可用执行节点，可使用个人额度")
+	if !hasInput {
+		seed := groupInviteSeed{
+			Overrides: staged.Overrides,
+			Preset:    staged.Preset,
+			Notes:     staged.Notes,
+		}
+		replyMember := reply != nil && reply.From != nil && reply.From.ID > 0 &&
+			!reply.From.IsBot && reply.SenderChat == nil && reply.ForumTopicCreated == nil
+		return b.startGroupInviteWithSeed(ctx, m, actor, g, l, replyMember, args, seed)
 	}
-	card, err := b.cardMessage(ctx, s, prompt, groupQuotaRows(personal, groupOK, value)...)
-	if err != nil {
+	// Input carries a subscription or config: immediately queue sensitive
+	// deletion (warn=1) before checking backends or sending the confirmation card.
+	if err = b.queueGroupInputDelete(ctx, m, source, args); err != nil {
 		return err
 	}
-	if value == "" {
-		return b.queueGroupCommand(ctx, m.Chat.ID, m.MessageID, m.From.ID)
+	staged.DeletedQueued = true
+	personalOK := b.hasPersonalOnlineBackend(ctx, actor)
+	state := b.groupBackendState(ctx, actor, groupID)
+	groupOK := state == control.CatalogBackendsOK
+	if !groupOK && !personalOK {
+		return b.replyNoBackend(ctx, m, actor, groupID, state, l)
 	}
-	_, err = b.db.ExecContext(ctx, "UPDATE tg_group_sources SET card=? WHERE id=?", card, value)
-	return err
+	return b.handleGroupTestWithInput(ctx, m, actor, groupID, source, staged, groupOK, personalOK, l)
 }
 
 // cardMessage is card that also returns the message now carrying the card.

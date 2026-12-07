@@ -203,6 +203,19 @@ func (b *Bot) hasPersonalAccess(ctx context.Context, actor string) bool {
 	return err == nil
 }
 
+// hasPersonalOnlineBackend reports whether actor has personal testing access
+// with at least one usable online backend.
+func (b *Bot) hasPersonalOnlineBackend(ctx context.Context, actor string) bool {
+	if !b.hasPersonalAccess(ctx, actor) {
+		return false
+	}
+	cat, err := b.ctrl.Catalog(ctx, actor, "", nil)
+	if err != nil {
+		return false
+	}
+	return len(onlineBackendsFromCatalog(cat)) > 0
+}
+
 // groupQuotaRows is the scope picker of a group /test card. "My quota" is
 // offered only with personal testing rights and "group quota" only when the
 // group has a usable backend; cancel is always there.
@@ -285,23 +298,27 @@ func (b *Bot) takeGroupSource(ctx context.Context, chat int64, id string, submit
 	}
 	defer tx.Rollback()
 	var command, source int64
-	query := "DELETE FROM tg_group_sources WHERE id=? AND chat=? RETURNING command,source"
+	var raw string
+	query := "DELETE FROM tg_group_sources WHERE id=? AND chat=? RETURNING command,source,input"
 	args := []any{id, chat}
 	if expiredOnly {
-		query = "DELETE FROM tg_group_sources WHERE id=? AND chat=? AND expires<=? RETURNING command,source"
+		query = "DELETE FROM tg_group_sources WHERE id=? AND chat=? AND expires<=? RETURNING command,source,input"
 		args = append(args, b.now().Unix())
 	}
-	err = tx.QueryRowContext(ctx, query, args...).Scan(&command, &source)
+	err = tx.QueryRowContext(ctx, query, args...).Scan(&command, &source, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	for _, msg := range []int64{command, source} {
-		if msg > 0 {
-			if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO tg_source_deletes(chat,message,submitter) VALUES(?,?,?)", chat, msg, submitter); err != nil {
-				return false, err
+	staged, _ := decodeStagedGroupInput(raw)
+	if !staged.DeletedQueued {
+		for _, msg := range []int64{command, source} {
+			if msg > 0 {
+				if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO tg_source_deletes(chat,message,submitter) VALUES(?,?,?)", chat, msg, submitter); err != nil {
+					return false, err
+				}
 			}
 		}
 	}

@@ -64,15 +64,16 @@ func TestMentionRoutesByContent(t *testing.T) {
 
 	e.groupMsg(t, &Message{MessageID: 12, From: user, ThreadID: 3, Text: "@TestBot " + nativeYAML})
 	scope := e.api.cardAt(t, -10001, 3)
-	if !strings.Contains(scope.Text, "已收到节点") {
+	if !strings.Contains(scope.Text, "群测试就绪") || !strings.Contains(scope.Text, "4 个有效节点") {
 		t.Fatalf("@bot nodes = %q", scope.Text)
 	}
-	findButton(t, scope, lblGroupQuota)
+	findButton(t, scope, lblLaunch)
+	findButton(t, scope, lblAdjust)
 
 	// A reply to a member's subscription is a test of that subscription.
 	e.groupMsg(t, &Message{MessageID: 14, From: user, ThreadID: 4, Text: "@TestBot",
 		ReplyTo: &Message{MessageID: 13, From: &User{ID: 301}, ThreadID: 4, Text: "https://example.com/sub?token=x"}})
-	if c := e.api.cardAt(t, -10001, 4); !strings.Contains(c.Text, "已收到节点") {
+	if c := e.api.cardAt(t, -10001, 4); !strings.Contains(c.Text, "群测试就绪") {
 		t.Fatalf("@bot reply to subscription = %q", c.Text)
 	}
 
@@ -227,8 +228,8 @@ func TestGroupScopeCardCancelAndExpiryCleanUp(t *testing.T) {
 	if n := e.countRows(t, "SELECT count(*) FROM tg_group_sources"); n != 0 {
 		t.Fatalf("%d staged sources left", n)
 	}
-	// The stale scope buttons are gone; a replayed tap cannot restart it.
-	e.click(t, 200, staged, lblGroupQuota)
+	// The stale confirmation buttons are gone; a replayed tap cannot restart it.
+	e.click(t, 200, staged, lblLaunch)
 	if n := e.countRows(t, "SELECT count(*) FROM tg_delivery"); n != 0 {
 		t.Fatalf("expired input started %d deliveries", n)
 	}
@@ -327,7 +328,6 @@ func TestGroupTaskCardRunningButtonsAndOwnerToast(t *testing.T) {
 	e := newBotEnv(t, false)
 	setupGroup(t, e)
 	e.groupMsg(t, &Message{MessageID: 60, From: &User{ID: 200}, ThreadID: 14, Text: "/test@TestBot #fast " + nativeYAML})
-	e.click(t, 200, e.api.cardAt(t, -10001, 14), lblGroupQuota)
 	running := e.api.cardAt(t, -10001, 14)
 	findButton(t, running, lblLiveReportDM)
 	e.click(t, 301, running, lblStop)
@@ -377,14 +377,22 @@ func TestGroupWithoutUsableBackendExplainsWhy(t *testing.T) {
 	if !strings.Contains(member.Text, "尚未在群内启用") || !strings.Contains(member.Text, "联系群管理员") || len(member.Markup.Rows) != 0 {
 		t.Fatalf("not enabled for a member = %+v", member)
 	}
-	admin := ask(100, "/invite@TestBot")
-	if !strings.Contains(admin.Text, "你是群管理员") {
-		t.Fatalf("not enabled for an administrator = %q", admin.Text)
+	// Admin 100 has personal online backend: /invite auto-falls back to personal quota.
+	adminFallback := ask(100, "/invite@TestBot")
+	if !strings.Contains(adminFallback.Text, "测试邀请") || !strings.Contains(adminFallback.Text, "自动使用个人额度") {
+		t.Fatalf("admin invite personal fallback = %q", adminFallback.Text)
 	}
+	// noBackendCard directly for a group administrator offers the group space Mini App link.
+	adminNoBackendText, adminNoBackendKeys := e.bot.noBackendCard(ctx, "100", "-10001", control.CatalogBackendsNotEnabled, langZH)
+	if !strings.Contains(adminNoBackendText, "你是群管理员") {
+		t.Fatalf("not enabled for an administrator = %q", adminNoBackendText)
+	}
+	admin := sentMessage{Text: adminNoBackendText}
+	admin.Markup.Rows = adminNoBackendKeys
 	if app := findButton(t, admin, lblAppOpen); !strings.HasSuffix(app.URL, "startapp=group_-10001") {
 		t.Fatalf("administrator entry = %+v", app)
 	}
-	// /test without personal rights: the reason instead of a scope card, and
+	// /test without personal rights: the reason instead of a confirmation card, and
 	// the subscription is still removed from the chat.
 	reason := ask(301, "/test@TestBot "+nativeYAML)
 	if !strings.Contains(reason.Text, "尚未在群内启用") {
@@ -393,11 +401,13 @@ func TestGroupWithoutUsableBackendExplainsWhy(t *testing.T) {
 	if _, warn, _, ok := e.pendingDelete(t, -10001, thread); !ok || warn != 1 {
 		t.Fatal("source of a refused /test is not deleted")
 	}
-	// With personal rights only "my quota" is offered.
+	// With personal rights, /test auto-falls back to personal quota on the confirmation card.
 	personal := ask(200, "/test@TestBot "+nativeYAML)
-	if rows := personal.Markup.Rows; len(rows) != 1 || len(rows[0]) != 2 || rows[0][0].Text != lblMyQuota || rows[0][1].Text != lblCancel {
-		t.Fatalf("personal-only scope card = %+v", rows)
+	if !strings.Contains(personal.Text, "群测试就绪") || !strings.Contains(personal.Text, "个人额度") || !strings.Contains(personal.Text, "自动使用个人额度") {
+		t.Fatalf("personal-fallback confirmation card = %q", personal.Text)
 	}
+	findButton(t, personal, lblLaunch)
+	findButton(t, personal, lblCancel)
 
 	g.Policy.Backends = []string{"b1"}
 	if _, err = e.ctrl.ConfigureGroup(ctx, "100", g.ID, g.Policy); err != nil {
@@ -437,12 +447,13 @@ func TestGroupNoticesInEnglish(t *testing.T) {
 	en := &User{ID: 200, LanguageCode: "en"}
 	noChinese := func(what string, c sentMessage) {
 		t.Helper()
-		if hasHan(strings.ReplaceAll(c.Text, "测试群", "")) {
+		cleaned := strings.ReplaceAll(strings.ReplaceAll(c.Text, "测试群", ""), "本地", "")
+		if hasHan(cleaned) {
 			t.Errorf("%s text has Chinese: %q", what, c.Text)
 		}
 		for _, row := range c.Markup.Rows {
 			for _, b := range row {
-				if hasHan(b.Text) {
+				if hasHan(strings.ReplaceAll(b.Text, "本地", "")) {
 					t.Errorf("%s button has Chinese: %q", what, b.Text)
 				}
 			}
@@ -454,17 +465,14 @@ func TestGroupNoticesInEnglish(t *testing.T) {
 	noChinese("bare test", e.api.cardAt(t, -10001, 17))
 	e.groupMsg(t, &Message{MessageID: 82, From: en, ThreadID: 18, Text: "/test@TestBot " + nativeYAML})
 	scope := e.api.cardAt(t, -10001, 18)
-	noChinese("scope", scope)
-	e.clickAs(t, en, scope, tr(langEN, lblCancel))
+	noChinese("confirm card", scope)
+	e.clickAs(t, en, scope, tr(langEN, lblAdjust))
+	noChinese("confirm adjust", e.api.cardAt(t, -10001, 18))
+	e.clickAs(t, en, e.api.cardAt(t, -10001, 18), tr(langEN, lblCancel))
 	noChinese("canceled", e.api.cardAt(t, -10001, 18))
 
 	e.groupMsg(t, &Message{MessageID: 83, From: en, ThreadID: 19, Text: "/test@TestBot"})
-	e.clickAs(t, en, e.api.cardAt(t, -10001, 19), tr(langEN, lblGroupQuota))
-	_, code, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 19), tr(langEN, lblDMFill)).URL, "?start=launch_")
-	if err := e.bot.HandleUpdate(ctx, Update{Message: &Message{MessageID: 2, From: en, Chat: Chat{ID: 200, Type: "private"}, Text: "/start launch_" + code}}); err != nil {
-		t.Fatal(err)
-	}
-	noChinese("launch draft", e.api.cardAt(t, 200, 0))
+	noChinese("bare test unified invite", e.api.cardAt(t, -10001, 19))
 
 	g, err := e.ctrl.Group(ctx, "-10001")
 	if err != nil {
@@ -475,7 +483,10 @@ func TestGroupNoticesInEnglish(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.groupMsg(t, &Message{MessageID: 84, From: en, ThreadID: 20, Text: "/invite@TestBot"})
-	noChinese("no backend", e.api.cardAt(t, -10001, 20))
+	noChinese("personal fallback invite", e.api.cardAt(t, -10001, 20))
+	enGuest := &User{ID: 301, LanguageCode: "en"}
+	e.groupMsg(t, &Message{MessageID: 85, From: enGuest, ThreadID: 21, Text: "/invite@TestBot"})
+	noChinese("no backend", e.api.cardAt(t, -10001, 21))
 }
 
 // TestGroupAndInviteCardsUseSharedVocabulary walks the group scope card, the
@@ -492,10 +503,13 @@ func TestGroupAndInviteCardsUseSharedVocabulary(t *testing.T) {
 	dynamic := func(s string) bool { return specific[s] }
 	var cases []cardCase
 
+	e.groupMsg(t, &Message{MessageID: 89, From: &User{ID: 200}, ThreadID: 29, Text: "/test@TestBot " + nativeYAML})
+	confirm := e.api.cardAt(t, -10001, 29)
+	cases = append(cases, cardCase{name: "group confirm", card: confirm, dynamic: dynamic})
+	e.click(t, 200, confirm, lblAdjust)
+	cases = append(cases, cardCase{name: "group confirm adjust", card: e.api.cardAt(t, -10001, 29), dynamic: dynamic})
+
 	e.groupMsg(t, &Message{MessageID: 90, From: &User{ID: 200}, ThreadID: 30, Text: "/test@TestBot #fast " + nativeYAML})
-	scope := e.api.cardAt(t, -10001, 30)
-	cases = append(cases, cardCase{name: "group scope", card: scope, dynamic: dynamic})
-	e.click(t, 200, scope, lblGroupQuota)
 	cases = append(cases, cardCase{name: "group running", card: e.api.cardAt(t, -10001, 30), dynamic: dynamic})
 
 	e.groupMsg(t, &Message{MessageID: 92, From: &User{ID: 200, FirstName: "Sponsor"}, ThreadID: 31, Text: "/invite@TestBot",
@@ -596,5 +610,154 @@ func TestLaunchEntryErrorKeepsGroupScope(t *testing.T) {
 	var slot string
 	if err := e.bot.db.QueryRow("SELECT slot FROM tg_actions WHERE id=?", card.Markup.Rows[0][0].Data).Scan(&slot); err != nil || slot != code {
 		t.Fatalf("error card bound to slot %q err=%v", slot, err)
+	}
+}
+
+// TestUnifiedGroupFlowConfirmCardAdjustLaunchAndTerminalNewTest covers the T3
+// unified group flow end-to-end: immediate sensitive delete, sanitized in-place
+// confirmation card with preset/backend/quota adjustment, single-card evolution
+// into live progress, double-click idempotency, unified bare commands & terminal
+// "新测试" routing into the modern group test/invitation card with personal
+// quota fallback.
+func TestUnifiedGroupFlowConfirmCardAdjustLaunchAndTerminalNewTest(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false, func(c *Config) {
+		c.PollInterval = time.Hour
+		c.MiniAppName = "workbench"
+	})
+	registerBackend(t, e, "b2", "二号", false)
+	if _, err := e.ctrl.AllocateGroup(ctx, "100", control.GroupAllocation{
+		ID: "-10001", Name: "统一流群", Enabled: true, Backends: []string{"b1", "b2"},
+		Limits: control.GroupLimits{Tasks: 20, UploadBytes: -1, DownloadBytes: -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Reply with /test@TestBot to a subscription: replied sensitive source gets warn=1,
+	// plain command gets warn=0, and confirmation card is sanitized with default group quota.
+	e.groupMsg(t, &Message{
+		MessageID: 501, ThreadID: 41, From: &User{ID: 200, FirstName: "Alice"},
+		Text:    "/test@TestBot",
+		ReplyTo: &Message{MessageID: 500, ThreadID: 41, From: &User{ID: 200}, Text: nativeYAML},
+	})
+	if _, warn, _, ok := e.pendingDelete(t, -10001, 500); !ok || warn != 1 {
+		t.Fatalf("sensitive replied source warn=%d ok=%v, want warn=1 immediate", warn, ok)
+	}
+	if _, warn, _, ok := e.pendingDelete(t, -10001, 501); !ok || warn != 0 {
+		t.Fatalf("plain reply command warn=%d ok=%v, want warn=0", warn, ok)
+	}
+	confirm := e.api.cardAt(t, -10001, 41)
+	if !strings.Contains(confirm.Text, "群测试就绪") || !strings.Contains(confirm.Text, "4 个有效节点") ||
+		!strings.Contains(confirm.Text, "本群额度") || strings.Contains(confirm.Text, "US Node") {
+		t.Fatalf("confirmation card = %q", confirm.Text)
+	}
+	if findButton(t, confirm, lblLaunch).Style != "success" || findButton(t, confirm, lblCancel).Style != "danger" {
+		t.Fatalf("confirmation card button styles = %+v", confirm.Markup.Rows)
+	}
+
+	// Non-owner cannot adjust or launch another member's confirmation card.
+	e.click(t, 301, confirm, lblAdjust)
+	if got := e.api.lastToast(); got != toastOwnerOnly {
+		t.Fatalf("foreign adjust toast = %q", got)
+	}
+	e.click(t, 301, confirm, lblLaunch)
+	if got := e.api.lastToast(); got != toastOwnerOnly {
+		t.Fatalf("foreign launch toast = %q", got)
+	}
+
+	// 2. Owner adjusts preset, backend, and quota in place.
+	e.click(t, 200, confirm, lblAdjust)
+	adj := e.api.cardAt(t, -10001, 41)
+	if adj.ID != confirm.ID || !strings.Contains(adj.Text, "调整测试配置") {
+		t.Fatalf("adjust card = %+v", adj)
+	}
+	findButton(t, adj, "💳 切到个人额度")
+
+	// Switch preset to 全量解锁.
+	e.click(t, 200, adj, lblPresets)
+	e.click(t, 200, e.api.cardAt(t, -10001, 41), "🎬 全量解锁")
+	if got := e.api.cardAt(t, -10001, 41).Text; !strings.Contains(got, "全量解锁") {
+		t.Fatalf("preset not updated: %q", got)
+	}
+
+	// Toggle quota to personal (displays group-policy destination) and back to group.
+	e.click(t, 200, e.api.cardAt(t, -10001, 41), "💳 切到个人额度")
+	if got := e.api.cardAt(t, -10001, 41).Text; !strings.Contains(got, "个人额度 · 私聊看图") {
+		t.Fatalf("personal quota display = %q", got)
+	}
+	e.click(t, 200, e.api.cardAt(t, -10001, 41), "💳 切回本群额度")
+	if got := e.api.cardAt(t, -10001, 41).Text; !strings.Contains(got, "本群额度") {
+		t.Fatalf("group quota display = %q", got)
+	}
+
+	// Switch backend from b1 to b2 (1-tap replacement under default MaxBackends=1).
+	e.click(t, 200, e.api.cardAt(t, -10001, 41), lblBackends)
+	e.click(t, 200, e.api.cardAt(t, -10001, 41), "🟢 二号 (在线)")
+	e.click(t, 200, e.api.cardAt(t, -10001, 41), lblBackAdjust)
+	e.click(t, 200, e.api.cardAt(t, -10001, 41), lblBackConfirm)
+
+	updated := e.api.cardAt(t, -10001, 41)
+	if updated.ID != confirm.ID || !strings.Contains(updated.Text, "全量解锁") || !strings.Contains(updated.Text, "二号") {
+		t.Fatalf("updated confirm card = %q", updated.Text)
+	}
+
+	// Launch in place: edits the exact same message into live progress; replay is idempotent.
+	e.click(t, 200, updated, lblLaunch)
+	live := e.api.cardAt(t, -10001, 41)
+	if live.ID != confirm.ID || !strings.HasPrefix(live.Text, "<b>⏳ 排队中") {
+		t.Fatalf("in-place progress card = %+v", live)
+	}
+	e.click(t, 200, updated, lblLaunch)
+	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("double-click created %d tasks (err=%v)", len(jobs), err)
+	}
+	e.dispatch(jobs[0].TaskID)
+	e.bot.drain(ctx)
+
+	// 3. Terminal card "➕ 新测试" routes into the unified modern group test/invitation card.
+	doneCard := e.api.cardAt(t, -10001, 41)
+	e.click(t, 200, doneCard, lblNewTest)
+	newInvite := e.api.cardAt(t, -10001, 41)
+	if newInvite.ID == doneCard.ID || !strings.Contains(newInvite.Text, "测试邀请") || !strings.Contains(newInvite.Text, "仅本人提交") {
+		t.Fatalf("terminal group-new card = %+v", newInvite)
+	}
+	findButton(t, newInvite, lblAppSubmit)
+
+	// 4. User 301 without personal rights does NOT see the quota toggle button in adjust panel.
+	e.groupMsg(t, &Message{MessageID: 510, ThreadID: 42, From: &User{ID: 301}, Text: "/test@TestBot " + nativeYAML})
+	e.click(t, 301, e.api.cardAt(t, -10001, 42), lblAdjust)
+	adj301 := e.api.cardAt(t, -10001, 42)
+	for _, row := range adj301.Markup.Rows {
+		for _, bt := range row {
+			if strings.Contains(bt.Text, "额度") {
+				t.Fatalf("single-quota user should not see quota toggle button: %+v", adj301.Markup.Rows)
+			}
+		}
+	}
+
+	// 5. Bare /test@bot, /new@bot, /start@bot, /invite, bare @bot all enter the unified invite card.
+	for i, cmd := range []string{"/test@TestBot", "/new@TestBot", "/start@TestBot", "/invite", "@TestBot"} {
+		th := int64(50 + i)
+		e.groupMsg(t, &Message{MessageID: 520 + int64(i), ThreadID: th, From: &User{ID: 200}, Text: cmd})
+		c := e.api.cardAt(t, -10001, th)
+		if !strings.Contains(c.Text, "测试邀请") {
+			t.Fatalf("%s did not enter unified invite card: %q", cmd, c.Text)
+		}
+		if _, warn, _, ok := e.pendingDelete(t, -10001, 520+int64(i)); !ok || warn != 0 {
+			t.Fatalf("%s plain command delete warn=%d ok=%v, want warn=0", cmd, warn, ok)
+		}
+	}
+
+	// 6. When group has no enabled backend, terminal "新测试" auto-falls back to personal quota.
+	g, _ := e.ctrl.Group(ctx, "-10001")
+	g.Policy.Backends = nil
+	if _, err := e.ctrl.ConfigureGroup(ctx, "100", g.ID, g.Policy); err != nil {
+		t.Fatal(err)
+	}
+	e.click(t, 200, doneCard, lblNewTest)
+	fallbackNew := e.api.cardAt(t, -10001, 41)
+	if !strings.Contains(fallbackNew.Text, "测试邀请") || !strings.Contains(fallbackNew.Text, "自动使用个人额度") {
+		t.Fatalf("group-new personal fallback = %q", fallbackNew.Text)
 	}
 }

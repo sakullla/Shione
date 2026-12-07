@@ -446,8 +446,20 @@ func (b *Bot) groupOnboardingCard(ctx context.Context, m *Message, l lang, reqEr
 	return cleanCommand(transientNoticeLife)
 }
 
+type groupInviteSeed struct {
+	Overrides testOverrides
+	Preset    string
+	Notes     []string
+}
+
 func (b *Bot) startGroupInvite(ctx context.Context, m *Message, actor string, g control.Group, l lang, inviteReply bool, rawArgs string) error {
+	return b.startGroupInviteWithSeed(ctx, m, actor, g, l, inviteReply, rawArgs, groupInviteSeed{})
+}
+
+func (b *Bot) startGroupInviteWithSeed(ctx context.Context, m *Message, actor string, g control.Group, l lang, inviteReply bool, rawArgs string, seed groupInviteSeed) error {
 	groupID := strconv.FormatInt(m.Chat.ID, 10)
+	quotaGroupID := groupID
+	var fallbackNotes []string
 	cat, err := b.ctrl.Catalog(ctx, actor, groupID, nil)
 	if err != nil {
 		var reqErr *control.RequestError
@@ -460,17 +472,31 @@ func (b *Bot) startGroupInvite(ctx context.Context, m *Message, actor string, g 
 	}
 	backends := onlineBackendsFromCatalog(cat)
 	if len(backends) == 0 {
-		// Say why: nothing allocated, not enabled in the group, or offline.
-		state := cat.BackendState
-		if state == "" || state == control.CatalogBackendsOK {
-			state = control.CatalogBackendsOffline
+		// Group has no usable backend: automatically fall back to personal
+		// quota when the initiator has an online personal backend.
+		if b.hasPersonalAccess(ctx, actor) {
+			if pCat, pErr := b.ctrl.Catalog(ctx, actor, "", nil); pErr == nil {
+				if pBackends := onlineBackendsFromCatalog(pCat); len(pBackends) > 0 {
+					quotaGroupID = ""
+					cat = pCat
+					backends = pBackends
+					fallbackNotes = append(fallbackNotes, tr(l, "ℹ️ 本群暂无可用执行节点，已自动使用个人额度"))
+				}
+			}
 		}
-		return b.replyNoBackend(ctx, m, actor, groupID, state, l)
+		if len(backends) == 0 {
+			// Say why: nothing allocated, not enabled in the group, or offline.
+			state := cat.BackendState
+			if state == "" || state == control.CatalogBackendsOK {
+				state = control.CatalogBackendsOffline
+			}
+			return b.replyNoBackend(ctx, m, actor, groupID, state, l)
+		}
 	}
 
 	tokens := splitArgs(rawArgs)
 	isOpen := false
-	presetToken := ""
+	presetToken := seed.Preset
 	var rest []string
 	for _, tok := range tokens {
 		if len(rest) == 0 && strings.EqualFold(tok, "open") && !isOpen {
@@ -483,12 +509,35 @@ func (b *Bot) startGroupInvite(ctx context.Context, m *Message, actor string, g 
 		}
 		rest = append(rest, tok)
 	}
+	if seed.Preset != "" && len(rest) > 0 && (strings.EqualFold(rest[0], seed.Preset) || strings.EqualFold(rest[0], "#"+seed.Preset)) {
+		rest = rest[1:]
+	}
 
-	ln := launch{ID: nonce(), Actor: actor, TGID: m.From.ID, Chat: m.Chat.ID, Thread: m.ThreadID, GroupID: groupID}
+	ln := launch{ID: nonce(), Actor: actor, TGID: m.From.ID, Chat: m.Chat.ID, Thread: m.ThreadID, GroupID: quotaGroupID}
 	filter, items, err := inviteOptions(cat, l, rest)
 	if err != nil {
 		_, e := b.client.replyCard(ctx, m.Chat.ID, m.ThreadID, esc(err.Error()), nil, m.MessageID)
 		return e
+	}
+	if filter.IncludeRegex == "" && seed.Overrides.Include != "" {
+		filter.IncludeRegex = seed.Overrides.Include
+	}
+	if filter.ExcludeRegex == "" && seed.Overrides.Exclude != "" {
+		filter.ExcludeRegex = seed.Overrides.Exclude
+	}
+	if len(seed.Overrides.Backends) > 0 {
+		ids, unknown := resolveBackendTokens(cat.Backends, seed.Overrides.Backends)
+		if unknown != "" {
+			_, e := b.client.replyCard(ctx, m.Chat.ID, m.ThreadID, esc(trf(l, "❓ 未知后端：%s", unknown)), nil, m.MessageID)
+			return e
+		}
+		if limit := maxBackendsOf(cat); len(ids) > limit {
+			_, e := b.client.replyCard(ctx, m.Chat.ID, m.ThreadID, esc(trf(l, "❌ 单次测试最多 %d 个后端，已指定 %d 个", limit, len(ids))), nil, m.MessageID)
+			return e
+		}
+		if len(ids) > 0 {
+			backends = ids
+		}
 	}
 
 	presetKind, presetID, presetName := pickDefaultQuickPreset(cat)
@@ -498,6 +547,17 @@ func (b *Bot) startGroupInvite(ctx context.Context, m *Message, actor string, g 
 		presetName = "自定义检测项"
 	} else if presetToken != "" {
 		resolved := resolvePresetToken(cat, presetToken)
+		if !resolved.Found && quotaGroupID != "" && b.hasPersonalOnlineBackend(ctx, actor) {
+			if pCat, pErr := b.ctrl.Catalog(ctx, actor, "", nil); pErr == nil {
+				if pRes := resolvePresetToken(pCat, presetToken); pRes.Found {
+					quotaGroupID = ""
+					ln.GroupID = ""
+					cat = pCat
+					backends = onlineBackendsFromCatalog(pCat)
+					resolved = pRes
+				}
+			}
+		}
 		if !resolved.Found {
 			_, e := b.client.replyCard(ctx, m.Chat.ID, m.ThreadID, trf(l, "❓ 未找到方案：%s · 可直接发送 %s 并在卡片中点击「调整」切换", esc(presetToken), hcode("/invite")), nil, m.MessageID)
 			return e
@@ -559,6 +619,8 @@ func (b *Bot) startGroupInvite(ctx context.Context, m *Message, actor string, g 
 	if err != nil {
 		return err
 	}
+	notes := append(fallbackNotes, seed.Notes...)
+	text = withNotes(text, notes)
 	msg, err := b.client.replyCard(ctx, ln.Chat, ln.Thread, text, keys, m.MessageID)
 	if err != nil {
 		return err
@@ -567,6 +629,91 @@ func (b *Bot) startGroupInvite(ctx context.Context, m *Message, actor string, g 
 		return err
 	}
 	return b.queueGroupCommand(ctx, m.Chat.ID, m.MessageID, m.From.ID)
+}
+
+// startGroupInviteFromCallback creates a unified modern group test/invitation
+// card when the initiator taps "新测试" on a terminal group task card.
+func (b *Bot) startGroupInviteFromCallback(ctx context.Context, q *CallbackQuery, a actionRecord, actor string, g control.Group, l lang) error {
+	groupID := strconv.FormatInt(a.Chat, 10)
+	quotaGroupID := groupID
+	var fallbackNotes []string
+	cat, err := b.ctrl.Catalog(ctx, actor, groupID, nil)
+	if err != nil {
+		var reqErr *control.RequestError
+		msg := esc(err.Error())
+		if errors.As(err, &reqErr) {
+			msg = localizeControlError(l, reqErr)
+		}
+		_, e := b.client.sendCard(ctx, a.Chat, a.Thread, msg, nil)
+		return e
+	}
+	backends := onlineBackendsFromCatalog(cat)
+	if len(backends) == 0 {
+		if b.hasPersonalAccess(ctx, actor) {
+			if pCat, pErr := b.ctrl.Catalog(ctx, actor, "", nil); pErr == nil {
+				if pBackends := onlineBackendsFromCatalog(pCat); len(pBackends) > 0 {
+					quotaGroupID = ""
+					cat = pCat
+					backends = pBackends
+					fallbackNotes = append(fallbackNotes, tr(l, "ℹ️ 本群暂无可用执行节点，已自动使用个人额度"))
+				}
+			}
+		}
+		if len(backends) == 0 {
+			state := cat.BackendState
+			if state == "" || state == control.CatalogBackendsOK {
+				state = control.CatalogBackendsOffline
+			}
+			text, keys := b.noBackendCard(ctx, actor, groupID, state, l)
+			_, e := b.client.sendCard(ctx, a.Chat, a.Thread, text, keys)
+			return e
+		}
+	}
+
+	presetKind, presetID, presetName := pickDefaultQuickPreset(cat)
+	sponsorName := displayUserName(q.From)
+	if sponsorName == "" {
+		sponsorName = strconv.FormatInt(a.TGID, 10)
+	}
+	groupTitle := strings.TrimSpace(g.Name)
+	if groupTitle == "" && q.Message != nil {
+		groupTitle = strings.TrimSpace(q.Message.Chat.Title)
+	}
+	if groupTitle == "" {
+		groupTitle = groupID
+	}
+	ln := launch{ID: nonce(), Actor: actor, TGID: a.TGID, Chat: a.Chat, Thread: a.Thread, GroupID: quotaGroupID}
+	if err = b.createLaunch(ctx, ln); err != nil {
+		return err
+	}
+	inv := inviteRecord{
+		ID:            ln.ID,
+		Recipient:     a.TGID,
+		Expires:       b.now().Add(inviteTTL).Unix(),
+		SponsorName:   sponsorName,
+		RecipientName: sponsorName,
+		GroupTitle:    groupTitle,
+		PresetKind:    presetKind,
+		PresetID:      presetID,
+		PresetName:    presetName,
+		AllowPick:     true,
+		Backends:      backends,
+		State:         inviteStateOpen,
+	}
+	if err = b.insertInvite(ctx, inv); err != nil {
+		return err
+	}
+	text, keys, err := b.renderGroupInviteCard(ctx, ln, inv, l, cat)
+	if err != nil {
+		return err
+	}
+	text = withNotes(text, fallbackNotes)
+	msg, err := b.client.sendCard(ctx, ln.Chat, ln.Thread, text, keys)
+	if err != nil {
+		return err
+	}
+	_, err = b.db.ExecContext(ctx, "UPDATE tg_launches SET card=? WHERE id=?", msg.MessageID, ln.ID)
+	return err
 }
 
 // inviteCard keeps chooseGroup fallback compatible with the redesigned invitation flow.
@@ -1340,10 +1487,16 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 			if target.State == model.BackendOffline {
 				return toast("🔴 该后端当前离线，无法选择")
 			}
-			if cat.MaxBackends > 0 && len(next) >= cat.MaxBackends {
-				return toast(trf(lg, "🖥 单次最多选择 %d 个后端", cat.MaxBackends))
+			limit := maxBackendsOf(cat)
+			if len(next) >= limit {
+				if limit == 1 {
+					next = []string{extra}
+				} else {
+					return toast(trf(lg, "🖥 单次最多选择 %d 个后端", limit))
+				}
+			} else {
+				next = append(next, extra)
 			}
-			next = append(next, extra)
 		}
 		// Ensure at least one selected backend is online.
 		hasOnline := false

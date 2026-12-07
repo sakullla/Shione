@@ -46,7 +46,7 @@ func TestGroupCommandChecksMembershipOnce(t *testing.T) {
 	e.api.mu.Unlock()
 	e.groupSend(t, 200, 9, "/invite@TestBot")
 	var invites int
-	if err := e.bot.db.QueryRow("SELECT count(*) FROM tg_invites").Scan(&invites); err != nil || invites != 1 {
+	if err := e.bot.db.QueryRow("SELECT count(*) FROM tg_invites").Scan(&invites); err != nil || invites != 2 {
 		t.Fatalf("after leaving group: invites=%d err=%v", invites, err)
 	}
 }
@@ -153,12 +153,12 @@ func TestNonAdminCommandDeleteSuppressesDMWarningWhileSensitiveSourceWarns(t *te
 		t.Fatalf("plain /invite triggered spurious DM delete warning:\n%s", e.api.allMessages())
 	}
 
-	// 2. Group /test carrying sensitive YAML: delete failure STILL warns user privately.
+	// 2. Group /test carrying sensitive YAML: queued immediately on receipt (warn=1)
+	// and delete failure STILL warns user privately without waiting for a button tap.
 	testMsg := &Message{MessageID: 41, ThreadID: 9, From: &User{ID: 200}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/test@TestBot " + nativeYAML}
 	if err := e.bot.HandleUpdate(ctx, Update{Message: testMsg}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 9), "🏢 本群额度")
 	e.bot.cleanGroupSources(ctx)
 	if !strings.Contains(e.api.allMessages(), "源消息未能删除") {
 		t.Fatalf("sensitive /test source did NOT send DM delete warning:\n%s", e.api.allMessages())
@@ -1147,5 +1147,115 @@ func TestInviteReviewA2CardlessRetestInviteNeverPostsSpuriousCardOnExpiry(t *tes
 	e.bot.sweepInvites(ctx)
 	if afterCount := e.api.count(); afterCount != beforeCount {
 		t.Fatalf("cardless retest expiry posted %d spurious message(s):\n%s", afterCount-beforeCount, e.api.allMessages())
+	}
+}
+
+func TestReportFourThemesInStyleAndInviteReportPNG(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnvWithExecutor(t, false, worker.NewLocalExecutor(worker.LocalOptions{StateDir: t.TempDir(), BackendID: "b1"}), func(c *Config) {
+		c.PollInterval = time.Hour
+	})
+	setupGroup(t, e)
+
+	// 1. /style renders 2x2 theme buttons (light, dark, ocean, paper) in ZH and EN.
+	e.send(200, "/style")
+	zhCard := e.api.cardAt(t, 200, 0)
+	findButton(t, zhCard, "✓ 浅色")
+	findButton(t, zhCard, "○ 深色")
+	findButton(t, zhCard, "○ 潮汐青")
+	findButton(t, zhCard, "○ 暖纸白")
+
+	// Tap Ocean and Paper buttons via callbacks and verify persistence + labels.
+	e.click(t, 200, zhCard, "○ 潮汐青")
+	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "主题　潮汐青") {
+		t.Fatalf("ocean style card = %q", c.Text)
+	}
+	if prefs, err := e.ctrl.GetUserPreferences(ctx, "200"); err != nil || prefs.ReportPrefs.Theme != "ocean" {
+		t.Fatalf("ocean pref = %+v err=%v", prefs, err)
+	}
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 暖纸白")
+	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "主题　暖纸白") {
+		t.Fatalf("paper style card = %q", c.Text)
+	}
+	if prefs, err := e.ctrl.GetUserPreferences(ctx, "200"); err != nil || prefs.ReportPrefs.Theme != "paper" {
+		t.Fatalf("paper pref = %+v err=%v", prefs, err)
+	}
+
+	// Text /style commands support all 4 themes and reject invalid ones.
+	for _, tc := range []struct {
+		cmd  string
+		want string
+	}{
+		{"/style ocean", "ocean"},
+		{"/style paper", "paper"},
+		{"/style dark", "dark"},
+		{"/style light", "light"},
+	} {
+		e.send(200, tc.cmd)
+		if prefs, err := e.ctrl.GetUserPreferences(ctx, "200"); err != nil || prefs.ReportPrefs.Theme != tc.want {
+			t.Fatalf("%s -> theme=%q err=%v", tc.cmd, prefs.ReportPrefs.Theme, err)
+		}
+	}
+	if bad := e.send(200, "/style neon"); !strings.Contains(bad, "ocean|paper") {
+		t.Fatalf("invalid theme reply = %q", bad)
+	}
+
+	// English /style card renders all 4 theme names without Chinese leakage.
+	enUser := &User{ID: 200, LanguageCode: "en-US"}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: &Message{MessageID: 10, From: enUser, Chat: Chat{ID: 200, Type: "private"}, Text: "/style ocean"}}); err != nil {
+		t.Fatal(err)
+	}
+	enCard := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(enCard.Text, "Theme: Ocean") || hasHan(enCard.Text) {
+		t.Fatalf("EN ocean style card = %q", enCard.Text)
+	}
+	findButton(t, enCard, "✓ Ocean")
+	findButton(t, enCard, "○ Paper")
+	findButton(t, enCard, "○ Light")
+	findButton(t, enCard, "○ Dark")
+
+	// 2. GET /v1/telegram/invites/{id}/report.png accepts all 4 themes and rejects invalid themes.
+	msg := &Message{
+		MessageID: 90, ThreadID: 48,
+		From: &User{ID: 200, FirstName: "Sponsor"},
+		Chat: Chat{ID: -10001, Type: "supergroup"},
+		Text: "/invite #fast",
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
+		t.Fatal(err)
+	}
+	_, invID, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 48), "💬 私聊提交").URL, "?start=invite_")
+	e.send(200, "/start invite_"+invID)
+	e.send(200, nativeYAML)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "✅ 确认开测")
+	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("invite tasks = %v err=%v", jobs, err)
+	}
+	e.dispatch(jobs[0].TaskID)
+
+	sess200, err := e.ctrl.TelegramSession(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := e.bot.InviteHandler(e.ctrl.HTTPAuthenticator(nil))
+	for _, theme := range []string{"light", "dark", "ocean", "paper"} {
+		req := httptest.NewRequest(http.MethodGet, "http://localhost/v1/telegram/invites/"+invID+"/report.png?theme="+theme, nil)
+		req.AddCookie(&http.Cookie{Name: control.SessionCookie, Value: sess200.Token})
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("report.png?theme=%s status=%d body=%s", theme, rec.Code, rec.Body.String())
+		}
+		if _, err := png.DecodeConfig(bytes.NewReader(rec.Body.Bytes())); err != nil {
+			t.Fatalf("report.png?theme=%s invalid PNG: %v", theme, err)
+		}
+	}
+	badReq := httptest.NewRequest(http.MethodGet, "http://localhost/v1/telegram/invites/"+invID+"/report.png?theme=neon", nil)
+	badReq.AddCookie(&http.Cookie{Name: control.SessionCookie, Value: sess200.Token})
+	badRec := httptest.NewRecorder()
+	handler.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("report.png?theme=neon status=%d, want 400", badRec.Code)
 	}
 }

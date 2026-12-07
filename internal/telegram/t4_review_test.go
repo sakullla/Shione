@@ -208,12 +208,16 @@ func TestGroupQuotaFallbackUsesSharedName(t *testing.T) {
 	if _, err := e.ctrl.Grant(ctx, "100", "303"); err != nil {
 		t.Fatal(err)
 	}
-	e.groupSend(t, 303, 61, "/test@TestBot")
-	scope := e.api.cardAt(t, -10001, 61)
+	legacyMsg, err := e.bot.client.sendCard(ctx, -10001, 61, hb("新测试"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := e.ctrl.Revoke(ctx, "100", "303"); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 303, scope, lblMyQuota)
+	if err := e.bot.chooseGroup(ctx, launch{ID: nonce(), Actor: "303", TGID: 303, Chat: -10001, Thread: 61, Card: legacyMsg.MessageID}, "personal", "", langZH); err != nil {
+		t.Fatal(err)
+	}
 	denied := e.api.cardAt(t, -10001, 61)
 	if rows := denied.Markup.Rows; len(rows) != 1 || len(rows[0]) != 2 || rows[0][0].Text != lblGroupQuota || rows[0][1].Text != lblCancel {
 		t.Fatalf("fallback rows = %+v", rows)
@@ -435,15 +439,15 @@ func TestBareReplyTestOnlyHints(t *testing.T) {
 	if e.api.count() != before {
 		t.Fatalf("reply to another bot answered: %s", e.api.lastMessage())
 	}
-	// /test@bot replying to the subscription still stages it.
+	// /test@bot replying to the subscription still stages it into the confirmation card.
 	e.groupMsg(t, &Message{MessageID: 63, From: &User{ID: 200}, ThreadID: 11, Text: "/test@TestBot", ReplyTo: sub})
-	if c := e.api.cardAt(t, -10001, 11); !strings.Contains(c.Text, "已收到节点") {
+	if c := e.api.cardAt(t, -10001, 11); !strings.Contains(c.Text, "群测试就绪") {
 		t.Fatalf("/test@bot reply = %q", c.Text)
 	}
-	// A reply to this bot's own message keeps addressing it.
+	// A reply to this bot's own message keeps addressing it and opens the unified invite card.
 	own := e.api.cardAt(t, -10001, 11)
 	e.groupMsg(t, &Message{MessageID: 64, From: &User{ID: 200}, ThreadID: 12, Text: "/test", ReplyTo: &Message{MessageID: own.ID, From: &User{ID: 999, IsBot: true, Username: "testbot"}, Text: own.Text}})
-	if c := e.api.cardAt(t, -10001, 12); !strings.Contains(c.Text, "选择额度") {
+	if c := e.api.cardAt(t, -10001, 12); !strings.Contains(c.Text, "测试邀请") {
 		t.Fatalf("reply to the bot = %q", c.Text)
 	}
 }

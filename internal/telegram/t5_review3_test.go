@@ -37,26 +37,23 @@ func TestGroupRuleFallbackPreviewKeepsRuleBackends(t *testing.T) {
 	}
 
 	e.groupSend(t, 200, 91, "/test@TestBot #二号规则 "+sub)
-	e.click(t, 200, e.api.cardAt(t, -10001, 91), "👤 我的额度")
 	card := e.api.cardAt(t, -10001, 91)
+	if !strings.Contains(card.Text, "群测试就绪") || !strings.Contains(card.Text, "二号规则") || !strings.Contains(card.Text, "二号") || strings.Contains(card.Text, "本地") {
+		t.Fatalf("fallback confirmation card must preserve rule backend 二号 only: %q", card.Text)
+	}
 	if !strings.Contains(card.Text, "额度") {
 		t.Fatalf("fallback card lacks quota hint: %q", card.Text)
-	}
-	_, launchID, ok := strings.Cut(findButton(t, card, lblDMConfirm).URL, "?start=launch_")
-	if !ok {
-		t.Fatal("missing DM confirm link")
 	}
 	if n := len(e.tasks("200")); n != 0 {
 		t.Fatalf("quota-blocked rule created %d task(s)", n)
 	}
-
-	e.send(200, "/start launch_"+launchID)
-	preview := e.api.cardAt(t, 200, 0).Text
-	if !strings.Contains(preview, "二号") || strings.Contains(preview, "本地") {
-		t.Fatalf("DM preview must use the rule backend 二号 only: %q", preview)
-	}
-	if !strings.Contains(preview, "后端额度") || !strings.Contains(preview, "剩余 0 次") {
-		t.Fatalf("DM preview lacks the quota line: %q", preview)
+	// Initiator can switch quota in place and launch without leaving the group.
+	e.click(t, 200, card, lblAdjust)
+	e.click(t, 200, e.api.cardAt(t, -10001, 91), "💳 切回本群额度")
+	e.click(t, 200, e.api.cardAt(t, -10001, 91), lblBackConfirm)
+	e.click(t, 200, e.api.cardAt(t, -10001, 91), lblLaunch)
+	if jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001"); err != nil || len(jobs) != 1 {
+		t.Fatalf("group tasks after in-place quota switch = %v err=%v", jobs, err)
 	}
 }
 
@@ -80,7 +77,6 @@ func TestGroupCardKeepsNotesAcrossProgressEdits(t *testing.T) {
 	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 92), "🏢 本群额度")
 	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if err != nil || len(jobs) != 1 {
 		t.Fatalf("group tasks = %v err=%v", jobs, err)

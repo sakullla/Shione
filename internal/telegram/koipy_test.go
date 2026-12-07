@@ -249,7 +249,16 @@ func TestKoipyGroupTestUsesSameParser(t *testing.T) {
 	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 71), "👤 我的额度")
+	// Group quota restricts metered speed; card falls back cleanly with the
+	// parsed filters intact so the initiator can switch to personal quota in place.
+	card := e.api.cardAt(t, -10001, 71)
+	if !strings.Contains(card.Text, "群测试就绪") || !strings.Contains(card.Text, "筛选后 2 个") {
+		t.Fatalf("koipy fallback confirm card = %q", card.Text)
+	}
+	e.click(t, 200, card, lblAdjust)
+	e.click(t, 200, e.api.cardAt(t, -10001, 71), "💳 切到个人额度")
+	e.click(t, 200, e.api.cardAt(t, -10001, 71), lblBackConfirm)
+	e.click(t, 200, e.api.cardAt(t, -10001, 71), lblLaunch)
 	task, names := e.lastTask(t)
 	if !slices.Equal(names, []string{"日本 05 剩余流量", "日本 06"}) {
 		t.Fatalf("nodes = %v", names)

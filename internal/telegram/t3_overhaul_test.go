@@ -403,27 +403,35 @@ func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
 	e := newBotEnv(t, false, func(c *Config) { c.PageSize = 2; c.MiniAppName = "workbench" })
 	setupGroup(t, e)
 
-	// 1. User 301 has no personal grant, only group access: the scope card
-	// offers only the group quota and cancel.
+	// 1. User 301 has no personal grant, only group access: bare /test@TestBot
+	// goes straight into the unified modern group test/invitation card locked to 301.
 	e.groupSend(t, 301, 60, "/test@TestBot")
 	onlyGroup := e.api.cardAt(t, -10001, 60)
-	if len(onlyGroup.Markup.Rows) != 1 || len(onlyGroup.Markup.Rows[0]) != 2 || onlyGroup.Markup.Rows[0][0].Text != lblGroupQuota || onlyGroup.Markup.Rows[0][1].Text != lblCancel {
-		t.Fatalf("scope card without personal rights = %+v", onlyGroup.Markup.Rows)
+	if !strings.Contains(onlyGroup.Text, "测试邀请") || !strings.Contains(onlyGroup.Text, "仅本人提交") {
+		t.Fatalf("unified invite card without personal rights = %q", onlyGroup.Text)
 	}
-	// A card shown while user 303 still had a personal grant falls back to
-	// "改用本群额度" + cancel once the grant is gone.
+	findButton(t, onlyGroup, lblAppSubmit)
+	findButton(t, onlyGroup, "💬 私聊提交")
+	findButton(t, onlyGroup, lblAdjust)
+	findButton(t, onlyGroup, lblCancel)
+	// Legacy chooseGroup callback still falls back to lblGroupQuota + cancel once
+	// a user's personal grant is revoked.
 	if _, err := e.ctrl.CreateUser(ctx, "100", control.UserInput{ID: "303", Name: "Carol"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.ctrl.Grant(ctx, "100", "303"); err != nil {
 		t.Fatal(err)
 	}
-	e.groupSend(t, 303, 61, "/test@TestBot")
-	scopeCard := e.api.cardAt(t, -10001, 61)
+	legacyMsg, err := e.bot.client.sendCard(ctx, -10001, 61, hb("新测试"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := e.ctrl.Revoke(ctx, "100", "303"); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 303, scopeCard, "👤 我的额度")
+	if err := e.bot.chooseGroup(ctx, launch{ID: nonce(), Actor: "303", TGID: 303, Chat: -10001, Thread: 61, Card: legacyMsg.MessageID}, "personal", "", langZH); err != nil {
+		t.Fatal(err)
+	}
 	denied := e.api.cardAt(t, -10001, 61)
 	findButton(t, denied, lblGroupQuota)
 	findButton(t, denied, lblCancel)
@@ -431,7 +439,7 @@ func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
 	fallback := e.api.cardAt(t, -10001, 61)
 	findButton(t, fallback, lblDMFill)
 
-	// 2. acceptGroupSource cleans up sensitive source messages even on 0-valid / parse failure.
+	// 2. Group /test immediately cleans up sensitive source messages even on 0-valid / parse failure.
 	badMsg := &Message{
 		From: &User{ID: 200}, Chat: Chat{ID: -10001, Type: "supergroup"}, ThreadID: 62, MessageID: 901,
 		Text:    "/test@TestBot",
@@ -440,7 +448,6 @@ func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
 	if err := e.bot.HandleUpdate(ctx, Update{Message: badMsg}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 62), "🏢 本群额度")
 	e.bot.cleanGroupSources(ctx)
 	e.api.mu.Lock()
 	delCount := len(e.api.deleted)
@@ -466,7 +473,6 @@ func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
 	if err := e.bot.HandleUpdate(ctx, Update{Message: okMsg}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 63), "🏢 本群额度")
 	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if err != nil || len(jobs) != 1 {
 		t.Fatalf("group tasks = %+v err=%v", jobs, err)
@@ -739,7 +745,6 @@ func TestStyleHideColumnsAndHTMLEscapingConsistency(t *testing.T) {
 	if err := e.bot.HandleUpdate(ctx, Update{Message: badPresetMsg}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 88), "🏢 本群额度")
 	groupErr := e.api.cardAt(t, -10001, 88).Text
 	if !strings.Contains(groupErr, "&lt;tag&gt;") || strings.Contains(groupErr, "&amp;lt;") {
 		t.Fatalf("group unknown preset error double-escaped or unescaped: %q", groupErr)

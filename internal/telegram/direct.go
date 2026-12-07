@@ -901,7 +901,7 @@ func (b *Bot) handleStyle(ctx context.Context, sess *session, args string) error
 
 	var mutate func(*model.ReportPreferences)
 	switch cmd {
-	case "light", "dark":
+	case model.ReportThemeLight, model.ReportThemeDark, model.ReportThemeOcean, model.ReportThemePaper:
 		theme := cmd
 		mutate = func(rp *model.ReportPreferences) { rp.Theme = theme }
 	case "1x", "1":
@@ -972,7 +972,7 @@ func (b *Bot) handleStyle(ctx context.Context, sess *session, args string) error
 	case "reset", "clear":
 		mutate = func(rp *model.ReportPreferences) { *rp = model.ReportPreferences{} }
 	default:
-		return b.reply(ctx, sess.ChatID, "用法：/style light|dark|2x|1x|sort [方式]|mask on|off|page [数]|hide [列]|brand [名]|title [文本]|footer [文本]|reset")
+		return b.reply(ctx, sess.ChatID, "用法：/style light|dark|ocean|paper|2x|1x|sort [方式]|mask on|off|page [数]|hide [列]|brand [名]|title [文本]|footer [文本]|reset")
 	}
 
 	if err := b.updateUserPrefs(ctx, sess.Actor, func(p *control.UserPreferences) {
@@ -1004,10 +1004,15 @@ func (b *Bot) styleCard(ctx context.Context, sess *session) error {
 	if eff.MaskIP != nil && !*eff.MaskIP {
 		maskLabel = "🛡 " + tr(l, "IP 脱敏：关")
 	}
+	curTheme := model.NormalizeReportTheme(eff.Theme)
 	rows := [][]choice{
 		{
-			{mark(eff.Theme != model.ReportThemeDark, "浅色"), "style-theme", model.ReportThemeLight},
-			{mark(eff.Theme == model.ReportThemeDark, "深色"), "style-theme", model.ReportThemeDark},
+			{mark(curTheme == model.ReportThemeLight, "浅色"), "style-theme", model.ReportThemeLight},
+			{mark(curTheme == model.ReportThemeDark, "深色"), "style-theme", model.ReportThemeDark},
+		},
+		{
+			{mark(curTheme == model.ReportThemeOcean, "潮汐青"), "style-theme", model.ReportThemeOcean},
+			{mark(curTheme == model.ReportThemePaper, "暖纸白"), "style-theme", model.ReportThemePaper},
 		},
 		{
 			{mark(eff.Scale != 1, "2x 高清"), "style-scale", "2"},

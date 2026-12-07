@@ -1214,10 +1214,16 @@ func sortByLabel(l lang, sortBy string) string {
 }
 
 func themeLabel(l lang, theme string) string {
-	if strings.EqualFold(strings.TrimSpace(theme), model.ReportThemeDark) {
+	switch model.NormalizeReportTheme(theme) {
+	case model.ReportThemeDark:
 		return tr(l, "深色")
+	case model.ReportThemeOcean:
+		return tr(l, "潮汐青")
+	case model.ReportThemePaper:
+		return tr(l, "暖纸白")
+	default:
+		return tr(l, "浅色")
 	}
-	return tr(l, "浅色")
 }
 
 func scaleLabel(l lang, scale int) string {

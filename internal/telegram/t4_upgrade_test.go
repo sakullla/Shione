@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -310,16 +311,19 @@ func TestGroupPolicyDirectImageOverridesAndPersonalGroupTest(t *testing.T) {
 		}
 		findButton(t, e.api.cardAt(t, -10001, 95), lblReportGroupDoc)
 
-		// 2. Personal-quota /test@bot in the same group also updates the group card and auto-delivers image.
+		// 2. Personal-quota /test@bot in the same group (switched in place) also updates the group card and auto-delivers image.
 		msgPersonal := &Message{
 			From: &User{ID: 200}, Chat: Chat{ID: -10001, Type: "supergroup"}, ThreadID: 96, MessageID: 601,
-			Text:    "/test@TestBot #fast",
+			Text:    "/test@TestBot",
 			ReplyTo: &Message{From: &User{ID: 200}, Chat: Chat{ID: -10001, Type: "supergroup"}, ThreadID: 96, MessageID: 600, Text: nativeYAML},
 		}
 		if err := e.bot.HandleUpdate(ctx, Update{Message: msgPersonal}); err != nil {
 			t.Fatal(err)
 		}
-		e.click(t, 200, e.api.cardAt(t, -10001, 96), lblMyQuota)
+		e.click(t, 200, e.api.cardAt(t, -10001, 96), lblAdjust)
+		e.click(t, 200, e.api.cardAt(t, -10001, 96), "💳 切到个人额度")
+		e.click(t, 200, e.api.cardAt(t, -10001, 96), lblBackConfirm)
+		e.click(t, 200, e.api.cardAt(t, -10001, 96), lblLaunch)
 		tasks := e.tasks("200")
 		var personalTaskID string
 		for _, tk := range tasks {
@@ -800,14 +804,26 @@ func TestInviteDefaultAllowPickHTTPContractAndCategorizedItemPickers(t *testing.
 
 func launchGroupLang(t *testing.T, e *botEnv, user, thread int64, langCode, choice string) string {
 	t.Helper()
-	u := &User{ID: user, LanguageCode: langCode}
-	msg := &Message{From: u, Chat: Chat{ID: -10001, Type: "supergroup"}, ThreadID: thread, Text: "/new@TestBot"}
-	if err := e.bot.HandleUpdate(context.Background(), Update{Message: msg}); err != nil {
+	ctx := context.Background()
+	l := langFor(langCode)
+	e.bot.rememberLang(ctx, user, l)
+	actor, err := e.ctrl.ResolveTelegram(ctx, strconv.FormatInt(user, 10))
+	if err != nil {
 		t.Fatal(err)
 	}
-	e.clickAs(t, u, e.api.cardAt(t, -10001, thread), choice)
+	msg, err := e.bot.client.sendCard(ctx, -10001, thread, hb(tr(l, "新测试")), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kind := "group"
+	if choice == tr(l, lblMyQuota) {
+		kind = "personal"
+	}
+	if err := e.bot.chooseGroup(ctx, launch{ID: nonce(), Actor: actor, TGID: user, Chat: -10001, Thread: thread, Card: msg.MessageID}, kind, "", l); err != nil {
+		t.Fatal(err)
+	}
 	card := e.api.cardAt(t, -10001, thread)
-	_, code, ok := strings.Cut(findButton(t, card, tr(langFor(langCode), lblDMFill)).URL, "?start=launch_")
+	_, code, ok := strings.Cut(findButton(t, card, tr(l, lblDMFill)).URL, "?start=launch_")
 	if !ok {
 		t.Fatalf("missing launch button on %+v", card)
 	}

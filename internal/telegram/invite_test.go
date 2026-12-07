@@ -230,23 +230,11 @@ func TestGroupReplySourceDeletedAfterDraftAndPrivateCardRestored(t *testing.T) {
 	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
 		t.Fatal(err)
 	}
-	choice := e.api.cardAt(t, -10001, 76)
-	e.bot.cleanGroupSources(ctx)
-	e.api.mu.Lock()
-	beforeDraft := len(e.api.deleted)
-	e.api.mu.Unlock()
-	if beforeDraft != 0 {
-		t.Fatal("source deleted before a usable draft existed")
-	}
-	e.click(t, 200, choice, "🏢 本群额度")
 	card := e.api.cardAt(t, -10001, 76)
-	if strings.Contains(card.Text, "US Node") {
-		t.Fatal(card.Text)
+	if !strings.Contains(card.Text, "群测试就绪") || !strings.Contains(card.Text, "4 个有效节点") || strings.Contains(card.Text, "US Node") {
+		t.Fatalf("confirmation card = %q", card.Text)
 	}
-	_, launch, ok := strings.Cut(findButton(t, card, lblDMConfirm).URL, "?start=launch_")
-	if !ok {
-		t.Fatal("missing launch")
-	}
+	// Sensitive replied source (79) and command (81) are queued immediately on receipt.
 	e.bot.cleanGroupSources(ctx)
 	e.bot.cleanGroupSources(ctx)
 	e.api.mu.Lock()
@@ -256,14 +244,11 @@ func TestGroupReplySourceDeletedAfterDraftAndPrivateCardRestored(t *testing.T) {
 		!(d[0][1] == 79 && d[1][1] == 81 || d[0][1] == 81 && d[1][1] == 79) {
 		t.Fatal(d)
 	}
-	e.send(200, "/start launch_"+launch)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "🧪 检测项目")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "🪶 轻量检查")
-	preview := e.api.cardAt(t, 200, 0)
-	e.click(t, 200, preview, "🚀 立即开测")
-	live := e.api.cardAt(t, 200, 0)
-	if live.ID != preview.ID || !strings.Contains(live.Text, "⏳ 排队中") {
-		t.Fatal(live)
+	// Clicking "立即开测" launches in place and edits the confirmation card into progress.
+	e.click(t, 200, card, lblLaunch)
+	live := e.api.cardAt(t, -10001, 76)
+	if live.ID != card.ID || !strings.Contains(live.Text, "⏳ 排队中") {
+		t.Fatalf("in-place progress card = %+v", live)
 	}
 	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if err != nil || len(jobs) != 1 {
@@ -271,19 +256,11 @@ func TestGroupReplySourceDeletedAfterDraftAndPrivateCardRestored(t *testing.T) {
 	}
 	e.dispatch(jobs[0].TaskID)
 	e.bot.drain(ctx)
-	var terminal sentMessage
-	e.api.mu.Lock()
-	for _, m := range e.api.messages {
-		if m.ID == preview.ID && m.ChatID == 200 {
-			terminal = m
-		}
-	}
-	e.api.mu.Unlock()
-	findButton(t, terminal, "➕ 新测试")
 	notice := e.api.cardAt(t, -10001, 76)
 	if !strings.Contains(notice.Text, "已完成") || notice.ID != card.ID {
 		t.Fatalf("topic card %d, expected %d, body %s", notice.ID, card.ID, notice.Text)
 	}
+	findButton(t, notice, lblNewTest)
 	var groupPages int
 	for i := range e.api.photoCount() {
 		p := e.api.photo(i)

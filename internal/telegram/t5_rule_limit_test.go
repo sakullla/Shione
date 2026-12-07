@@ -103,7 +103,6 @@ func TestGroupRuleAboveLimitIsRefusedAndNotesShown(t *testing.T) {
 	setupGroup(t, e)
 	saveWideRule(t, e, 1)
 	e.groupSend(t, 200, 81, "/test@TestBot 宽规则 "+sub)
-	e.click(t, 200, e.api.cardAt(t, -10001, 81), "👤 我的额度")
 	if got := e.api.cardAt(t, -10001, 81).Text; !strings.Contains(got, "最多 1 个后端") || !strings.Contains(got, "请编辑规则") {
 		t.Fatalf("group rule card = %q", got)
 	}
@@ -111,7 +110,8 @@ func TestGroupRuleAboveLimitIsRefusedAndNotesShown(t *testing.T) {
 		t.Fatalf("group rule created %d task(s)", n)
 	}
 
-	// A remembered selection above the limit is cut, and the group card says so.
+	// A remembered personal selection above the limit is cut when falling back to
+	// personal quota, and the group card says so.
 	e = newBotEnv(t, false)
 	setupGroup(t, e)
 	registerBackend(t, e, "b2", "二号", false)
@@ -124,18 +124,33 @@ func TestGroupRuleAboveLimitIsRefusedAndNotesShown(t *testing.T) {
 	if _, err := e.ctrl.SaveTaskSettings(ctx, "100", control.TaskSettings{MaxBackends: 1}); err != nil {
 		t.Fatal(err)
 	}
-	e.groupSend(t, 200, 82, "/test@TestBot "+sub)
-	e.click(t, 200, e.api.cardAt(t, -10001, 82), "👤 我的额度")
-	if got := e.api.cardAt(t, -10001, 82).Text; !strings.Contains(got, "本次只使用") || !strings.Contains(got, "二号") {
-		t.Fatalf("group note card = %q", got)
+	// Disable group backends so /test@TestBot auto-falls back to personal quota.
+	g, err := e.ctrl.Group(ctx, "-10001")
+	if err != nil {
+		t.Fatal(err)
 	}
+	g.Policy.Backends = nil
+	if _, err := e.ctrl.ConfigureGroup(ctx, "100", g.ID, g.Policy); err != nil {
+		t.Fatal(err)
+	}
+	e.groupSend(t, 200, 82, "/test@TestBot "+sub)
+	confirmCard := e.api.cardAt(t, -10001, 82)
+	if !strings.Contains(confirmCard.Text, "本次只使用") || !strings.Contains(confirmCard.Text, "二号") {
+		t.Fatalf("group note confirm card = %q", confirmCard.Text)
+	}
+	e.click(t, 200, confirmCard, lblLaunch)
 	if task, _ := e.lastTask(t); !slices.Equal(task.Backends, []string{"b2"}) {
 		t.Fatalf("backends = %v", task.Backends)
 	}
 
-	// /test with query parameters but no nodes says they do not apply.
+	// Re-enable group backend: /test?s=b1@TestBot without nodes opens the unified
+	// group test/invitation card with b1 pre-selected.
+	g.Policy.Backends = []string{"b1"}
+	if _, err := e.ctrl.ConfigureGroup(ctx, "100", g.ID, g.Policy); err != nil {
+		t.Fatal(err)
+	}
 	e.groupSend(t, 200, 83, "/test?s=b1@TestBot")
-	if got := e.api.cardAt(t, -10001, 83).Text; !strings.Contains(got, "不生效") {
+	if got := e.api.cardAt(t, -10001, 83).Text; !strings.Contains(got, "测试邀请") || !strings.Contains(got, "本地") {
 		t.Fatalf("no-input query card = %q", got)
 	}
 }

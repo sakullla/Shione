@@ -61,9 +61,22 @@ func setupGroup(t *testing.T, e *botEnv) {
 }
 func (e *botEnv) launchFor(t *testing.T, user, thread int64, label string) string {
 	t.Helper()
-	e.groupSend(t, user, thread, "/test@TestBot")
-	card := e.api.cardAt(t, -10001, thread)
-	e.click(t, user, card, label)
+	ctx := context.Background()
+	actor, err := e.ctrl.ResolveTelegram(ctx, strconv.FormatInt(user, 10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := e.bot.client.sendCard(ctx, -10001, thread, hb(tr(langZH, "新测试")), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kind := "group"
+	if label == lblMyQuota {
+		kind = "personal"
+	}
+	if err := e.bot.chooseGroup(ctx, launch{ID: nonce(), Actor: actor, TGID: user, Chat: -10001, Thread: thread, Card: msg.MessageID}, kind, "", langZH); err != nil {
+		t.Fatal(err)
+	}
 	target := findButton(t, e.api.cardAt(t, -10001, thread), lblDMFill).URL
 	_, code, ok := strings.Cut(target, "?start=launch_")
 	if !ok {
@@ -266,14 +279,20 @@ func TestGroupCardCannotSwitchResourceOnReplay(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
 	setupGroup(t, e)
-	e.groupSend(t, 200, 79, "/test@TestBot")
-	card := e.api.cardAt(t, -10001, 79)
-	e.click(t, 200, card, "👤 我的额度")
+	msg, err := e.bot.client.sendCard(ctx, -10001, 79, hb("新测试"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.bot.chooseGroup(ctx, launch{ID: nonce(), Actor: "200", TGID: 200, Chat: -10001, Thread: 79, Card: msg.MessageID}, "personal", "", langZH); err != nil {
+		t.Fatal(err)
+	}
 	first := findButton(t, e.api.cardAt(t, -10001, 79), lblDMFill)
-	e.click(t, 200, card, "🏢 本群额度")
+	if err := e.bot.chooseGroup(ctx, launch{ID: nonce(), Actor: "200", TGID: 200, Chat: -10001, Thread: 79, Card: msg.MessageID}, "group", "", langZH); err != nil {
+		t.Fatal(err)
+	}
 	after := findButton(t, e.api.cardAt(t, -10001, 79), lblDMFill)
 	var n int
-	if err := e.bot.db.QueryRowContext(ctx, "SELECT count(*) FROM tg_launches WHERE card=? AND chat=?", card.ID, card.ChatID).Scan(&n); err != nil || n != 1 || first.URL != after.URL {
+	if err := e.bot.db.QueryRowContext(ctx, "SELECT count(*) FROM tg_launches WHERE card=? AND chat=?", msg.MessageID, int64(-10001)).Scan(&n); err != nil || n != 1 || first.URL != after.URL {
 		t.Fatalf("origin has %d launches: %v", n, err)
 	}
 }
