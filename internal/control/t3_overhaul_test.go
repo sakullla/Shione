@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1390,5 +1391,180 @@ func TestReportHideColumnsClearingAndInheritance(t *testing.T) {
 	}
 	if pngOverriddenNone := fetchPNG("/v1/tasks/" + st.TaskID + "/report.png?hide_columns=none"); !bytes.Equal(pngOverriddenNone, expectedAll.PNG) {
 		t.Fatal("GET report.png?hide_columns=none did not override personal hide_columns=[protocol]")
+	}
+}
+
+func TestReportFourThemesEndToEndControlAndEndpoint(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b1", model.BackendOnline)
+
+	st, err := env.ctrl.DirectSubmit(ctx, "alice", SubmitRequest{
+		Input:    yamlInput(),
+		Items:    []string{engine.ItemTCPPing},
+		Backends: []string{"b1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ctrl.DispatchTask(ctx, st.TaskID); err != nil {
+		t.Fatal(err)
+	}
+
+	api := httptest.NewServer(NewServer(env.ctrl, HeaderAuthenticator()).Handler())
+	defer api.Close()
+
+	// 1. parseReportQueryPrefs accepts all 4 themes (including mixed-case/whitespace) and empty,
+	// and rejects unsupported theme names.
+	for _, tc := range []struct {
+		query string
+		want  string
+	}{
+		{"", ""},
+		{"?theme=", ""},
+		{"?theme=light", model.ReportThemeLight},
+		{"?theme=dark", model.ReportThemeDark},
+		{"?theme=ocean", model.ReportThemeOcean},
+		{"?theme=paper", model.ReportThemePaper},
+		{"?theme=%20OCEAN%20", model.ReportThemeOcean},
+		{"?theme=Paper", model.ReportThemePaper},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/tasks/t1/report.png"+tc.query, nil)
+		parsed, err := parseReportQueryPrefs(req)
+		if err != nil {
+			t.Fatalf("parseReportQueryPrefs(%q) err = %v", tc.query, err)
+		}
+		if parsed.Theme != tc.want {
+			t.Fatalf("parseReportQueryPrefs(%q).Theme = %q, want %q", tc.query, parsed.Theme, tc.want)
+		}
+	}
+	for _, bad := range []string{"neon", "sepia", "midnight"} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/tasks/t1/report.png?theme="+bad, nil)
+		if _, err := parseReportQueryPrefs(req); !IsCode(err, CodeInvalid) {
+			t.Fatalf("parseReportQueryPrefs(theme=%q) err = %v, want %s", bad, err, CodeInvalid)
+		}
+	}
+
+	// 2. Instance defaults (PUT /v1/admin/settings/report) accept all 4 themes (normalized),
+	// reflect in AdminSettings and Catalog, and reject invalid themes.
+	if status, body := apiDo(t, api.URL, http.MethodPut, "/v1/admin/settings/report", "root", model.ReportPreferences{Theme: "neon"}); status != http.StatusBadRequest {
+		t.Fatalf("invalid instance theme status = %d body = %s, want 400", status, body)
+	}
+	for _, theme := range []string{"OCEAN", model.ReportThemePaper, model.ReportThemeDark, model.ReportThemeLight, model.ReportThemeOcean} {
+		want := strings.ToLower(strings.TrimSpace(theme))
+		status, body := apiDo(t, api.URL, http.MethodPut, "/v1/admin/settings/report", "root", model.ReportPreferences{Theme: theme})
+		if status != http.StatusOK {
+			t.Fatalf("PUT instance report theme=%q status=%d body=%s", theme, status, body)
+		}
+		var saved model.ReportPreferences
+		if err := json.Unmarshal(body, &saved); err != nil {
+			t.Fatal(err)
+		}
+		if saved.Theme != want {
+			t.Fatalf("PUT instance report theme=%q returned %q, want %q", theme, saved.Theme, want)
+		}
+		settings, err := env.ctrl.AdminSettings(ctx, "root")
+		if err != nil || settings.ReportDefaults.Theme != want {
+			t.Fatalf("AdminSettings ReportDefaults.Theme = %q err=%v, want %q", settings.ReportDefaults.Theme, err, want)
+		}
+		cat, err := env.ctrl.Catalog(ctx, "alice", "", nil)
+		if err != nil || cat.ReportDefaults.Theme != want {
+			t.Fatalf("Catalog ReportDefaults.Theme = %q err=%v, want %q", cat.ReportDefaults.Theme, err, want)
+		}
+	}
+
+	// 3. User preferences (PUT/GET /v1/preferences) accept all 4 themes + "" (inherit) and reject invalid themes.
+	if status, body := apiDo(t, api.URL, http.MethodPut, "/v1/preferences", "alice", UserPreferences{
+		ReportPrefs: model.ReportPreferences{Theme: "sepia"},
+	}); status != http.StatusBadRequest {
+		t.Fatalf("invalid user theme status = %d body = %s, want 400", status, body)
+	}
+	// Instance default is currently "ocean".
+	// Empty user theme inherits instance default ("ocean").
+	if status, body := apiDo(t, api.URL, http.MethodPut, "/v1/preferences", "alice", UserPreferences{
+		ReportPrefs: model.ReportPreferences{Theme: ""},
+	}); status != http.StatusOK {
+		t.Fatalf("PUT empty user theme status=%d body=%s", status, body)
+	}
+	if opts, err := env.ctrl.ResolveReportOptions(ctx, "alice", model.ReportPreferences{}); err != nil || opts.Theme != model.ReportThemeOcean {
+		t.Fatalf("inherited instance ocean theme = %q err=%v, want ocean", opts.Theme, err)
+	}
+	// Explicit user theme "Paper" normalizes to "paper" and overrides instance default ("ocean").
+	if status, body := apiDo(t, api.URL, http.MethodPut, "/v1/preferences", "alice", UserPreferences{
+		ReportPrefs: model.ReportPreferences{Theme: " Paper "},
+	}); status != http.StatusOK {
+		t.Fatalf("PUT paper user theme status=%d body=%s", status, body)
+	}
+	status, body := apiDo(t, api.URL, http.MethodGet, "/v1/preferences", "alice", nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET preferences status=%d body=%s", status, body)
+	}
+	var gotPrefs UserPreferences
+	if err := json.Unmarshal(body, &gotPrefs); err != nil {
+		t.Fatal(err)
+	}
+	if gotPrefs.ReportPrefs.Theme != model.ReportThemePaper {
+		t.Fatalf("GET preferences theme = %q, want %q", gotPrefs.ReportPrefs.Theme, model.ReportThemePaper)
+	}
+	if opts, err := env.ctrl.ResolveReportOptions(ctx, "alice", model.ReportPreferences{}); err != nil || opts.Theme != model.ReportThemePaper {
+		t.Fatalf("user paper theme = %q err=%v, want paper", opts.Theme, err)
+	}
+	// Query override supersedes user preference across all 4 themes.
+	for _, theme := range model.ReportThemes() {
+		opts, err := env.ctrl.ResolveReportOptions(ctx, "alice", model.ReportPreferences{Theme: theme})
+		if err != nil || opts.Theme != theme {
+			t.Fatalf("ResolveReportOptions(query theme=%q) = %q err=%v", theme, opts.Theme, err)
+		}
+	}
+
+	// 4. Clearing instance defaults back to "" restores built-in default "light" (backward compatibility).
+	if _, err := env.ctrl.SaveReportDefaults(ctx, "root", model.ReportPreferences{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.SaveUserPreferences(ctx, "alice", UserPreferences{}); err != nil {
+		t.Fatal(err)
+	}
+	if opts, err := env.ctrl.ResolveReportOptions(ctx, "alice", model.ReportPreferences{}); err != nil || opts.Theme != model.ReportThemeLight {
+		t.Fatalf("built-in fallback theme = %q err=%v, want light", opts.Theme, err)
+	}
+
+	// 5. HTTP PNG endpoints (/v1/tasks/{id}/report.png and /v1/reports/{number}/image.png)
+	// accept all 4 themes and reject invalid theme queries with 400.
+	fetchPNG := func(path string) (int, []byte) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, api.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set(UserHeader, "alice")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, data
+	}
+
+	for _, theme := range model.ReportThemes() {
+		for _, path := range []string{
+			"/v1/tasks/" + st.TaskID + "/report.png?scale=1&theme=" + theme,
+			"/v1/reports/" + strconv.FormatInt(st.ReportNumber, 10) + "/image.png?scale=1&theme=" + theme,
+		} {
+			code, data := fetchPNG(path)
+			if code != http.StatusOK {
+				t.Fatalf("GET %s status=%d body=%s", path, code, string(data))
+			}
+			if _, err := png.DecodeConfig(bytes.NewReader(data)); err != nil {
+				t.Fatalf("GET %s invalid PNG: %v", path, err)
+			}
+		}
+	}
+	if code, _ := fetchPNG("/v1/tasks/" + st.TaskID + "/report.png?theme=invalid"); code != http.StatusBadRequest {
+		t.Fatalf("GET report.png?theme=invalid status=%d, want 400", code)
+	}
+	if code, _ := fetchPNG("/v1/reports/" + strconv.FormatInt(st.ReportNumber, 10) + "/image.png?theme=invalid"); code != http.StatusBadRequest {
+		t.Fatalf("GET reports/{number}/image.png?theme=invalid status=%d, want 400", code)
 	}
 }

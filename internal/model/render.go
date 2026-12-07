@@ -137,6 +137,8 @@ type ReportStats struct {
 const (
 	ReportThemeLight = "light"
 	ReportThemeDark  = "dark"
+	ReportThemeOcean = "ocean"
+	ReportThemePaper = "paper"
 
 	ReportLangZH = "zh"
 	ReportLangEN = "en"
@@ -148,6 +150,38 @@ const (
 	SortUploadDesc   = "upload_desc"
 	SortUnlocksDesc  = "unlocks_desc"
 )
+
+// ReportThemes returns all supported report theme identifiers in canonical order.
+func ReportThemes() []string {
+	return []string{ReportThemeLight, ReportThemeDark, ReportThemeOcean, ReportThemePaper}
+}
+
+// ValidReportTheme reports whether theme is empty (unset/inherit) or one of the
+// supported report themes (light, dark, ocean, paper).
+func ValidReportTheme(theme string) bool {
+	switch strings.ToLower(strings.TrimSpace(theme)) {
+	case "", ReportThemeLight, ReportThemeDark, ReportThemeOcean, ReportThemePaper:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeReportTheme normalizes a report theme identifier to one of the
+// supported themes (light, dark, ocean, paper), safely defaulting empty or
+// unsupported values to ReportThemeLight.
+func NormalizeReportTheme(theme string) string {
+	switch strings.ToLower(strings.TrimSpace(theme)) {
+	case ReportThemeDark:
+		return ReportThemeDark
+	case ReportThemeOcean:
+		return ReportThemeOcean
+	case ReportThemePaper:
+		return ReportThemePaper
+	default:
+		return ReportThemeLight
+	}
+}
 
 // NormalizeReportLang normalizes a report language code to "zh" or "en",
 // safely defaulting empty or unsupported values to "zh".
@@ -277,8 +311,8 @@ func (p ReportPreferences) Validate() error {
 	if p.Scale != 0 && p.Scale != 1 && p.Scale != 2 {
 		return fmt.Errorf("scale: must be 1 or 2")
 	}
-	if theme := strings.ToLower(strings.TrimSpace(p.Theme)); theme != "" && theme != ReportThemeLight && theme != ReportThemeDark {
-		return fmt.Errorf("theme: must be light or dark")
+	if !ValidReportTheme(p.Theme) {
+		return fmt.Errorf("theme: must be light, dark, ocean, or paper")
 	}
 	if !ValidSortBy(p.SortBy) {
 		return fmt.Errorf("sort_by: unsupported sort order %q", p.SortBy)
@@ -335,7 +369,7 @@ func (p ReportPreferences) Merge(override ReportPreferences) ReportPreferences {
 	if ov.Scale != 0 {
 		out.Scale = ov.Scale
 	}
-	if ov.Theme != "" {
+	if ov.Theme != "" && ValidReportTheme(ov.Theme) {
 		out.Theme = ov.Theme
 	}
 	if ov.Title != "" {

@@ -95,6 +95,9 @@ func parseReportQueryPrefs(r *http.Request) (model.ReportPreferences, error) {
 		prefs.Scale = v
 	}
 	if raw := strings.TrimSpace(q.Get("theme")); raw != "" {
+		if !model.ValidReportTheme(raw) {
+			return model.ReportPreferences{}, requestError(CodeInvalid, "theme: must be light, dark, ocean, or paper")
+		}
 		prefs.Theme = raw
 	}
 	if raw := strings.TrimSpace(q.Get("title")); raw != "" {

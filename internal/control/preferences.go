@@ -143,6 +143,10 @@ func (c *Controller) loadUserPreferencesByID(ctx context.Context, userID string)
 	if err := json.Unmarshal([]byte(raw), &prefs); err != nil {
 		return UserPreferences{}, err
 	}
+	prefs.ReportPrefs = prefs.ReportPrefs.Normalized()
+	if !model.ValidReportTheme(prefs.ReportPrefs.Theme) {
+		prefs.ReportPrefs.Theme = ""
+	}
 	if updatedAt > 0 {
 		prefs.UpdatedAt = time.Unix(0, updatedAt)
 	}

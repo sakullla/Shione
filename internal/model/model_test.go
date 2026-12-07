@@ -336,6 +336,99 @@ func TestReportPreferencesValidationAndMerge(t *testing.T) {
 	}
 }
 
+func TestReportThemesValidationNormalizationAndMerge(t *testing.T) {
+	themes := ReportThemes()
+	wantThemes := []string{ReportThemeLight, ReportThemeDark, ReportThemeOcean, ReportThemePaper}
+	if len(themes) != len(wantThemes) {
+		t.Fatalf("ReportThemes() = %v, want %v", themes, wantThemes)
+	}
+	for i := range wantThemes {
+		if themes[i] != wantThemes[i] {
+			t.Fatalf("ReportThemes()[%d] = %q, want %q", i, themes[i], wantThemes[i])
+		}
+	}
+	// Returned slice must be a fresh copy.
+	themes[0] = "mutated"
+	if ReportThemes()[0] != ReportThemeLight {
+		t.Fatalf("ReportThemes() aliased internal slice: %v", ReportThemes())
+	}
+
+	if DefaultReportPreferences().Theme != ReportThemeLight {
+		t.Fatalf("default theme = %q, want %q", DefaultReportPreferences().Theme, ReportThemeLight)
+	}
+
+	validCases := []struct {
+		raw        string
+		normalized string
+		resolved   string
+	}{
+		{"", "", ReportThemeLight},
+		{"   ", "", ReportThemeLight},
+		{"light", ReportThemeLight, ReportThemeLight},
+		{" LIGHT ", ReportThemeLight, ReportThemeLight},
+		{"dark", ReportThemeDark, ReportThemeDark},
+		{"Dark", ReportThemeDark, ReportThemeDark},
+		{"ocean", ReportThemeOcean, ReportThemeOcean},
+		{" OCEAN ", ReportThemeOcean, ReportThemeOcean},
+		{"paper", ReportThemePaper, ReportThemePaper},
+		{"\tPaper\n", ReportThemePaper, ReportThemePaper},
+	}
+	for _, tc := range validCases {
+		if !ValidReportTheme(tc.raw) {
+			t.Fatalf("ValidReportTheme(%q) = false, want true", tc.raw)
+		}
+		if got := NormalizeReportTheme(tc.raw); got != tc.resolved {
+			t.Fatalf("NormalizeReportTheme(%q) = %q, want %q", tc.raw, got, tc.resolved)
+		}
+		prefs := ReportPreferences{Theme: tc.raw}
+		if err := prefs.Validate(); err != nil {
+			t.Fatalf("ReportPreferences{Theme:%q}.Validate() = %v, want nil", tc.raw, err)
+		}
+		norm := prefs.Normalized()
+		if norm.Theme != tc.normalized {
+			t.Fatalf("ReportPreferences{Theme:%q}.Normalized().Theme = %q, want %q", tc.raw, norm.Theme, tc.normalized)
+		}
+		if err := norm.Validate(); err != nil {
+			t.Fatalf("normalized ReportPreferences{Theme:%q}.Validate() = %v, want nil", tc.raw, err)
+		}
+	}
+
+	for _, bad := range []string{"neon", "midnight", "sepia", "light-dark", "blue"} {
+		if ValidReportTheme(bad) {
+			t.Fatalf("ValidReportTheme(%q) = true, want false", bad)
+		}
+		if got := NormalizeReportTheme(bad); got != ReportThemeLight {
+			t.Fatalf("NormalizeReportTheme(%q) = %q, want default %q", bad, got, ReportThemeLight)
+		}
+		prefs := ReportPreferences{Theme: bad}
+		if err := prefs.Validate(); err == nil || !strings.Contains(err.Error(), "theme:") {
+			t.Fatalf("ReportPreferences{Theme:%q}.Validate() = %v, want theme error", bad, err)
+		}
+		if err := prefs.Normalized().Validate(); err == nil {
+			t.Fatalf("normalized invalid theme %q unexpectedly passed Validate()", bad)
+		}
+	}
+
+	// Merge overlays all 4 themes cleanly, inherits on empty, and ignores invalid themes.
+	base := DefaultReportPreferences()
+	ocean := base.Merge(ReportPreferences{Theme: " OCEAN "})
+	if ocean.Theme != ReportThemeOcean {
+		t.Fatalf("ocean merged theme = %q, want %q", ocean.Theme, ReportThemeOcean)
+	}
+	inherited := ocean.Merge(ReportPreferences{Theme: "   "})
+	if inherited.Theme != ReportThemeOcean {
+		t.Fatalf("empty override clobbered theme: got %q, want %q", inherited.Theme, ReportThemeOcean)
+	}
+	paper := ocean.Merge(ReportPreferences{Theme: "Paper"})
+	if paper.Theme != ReportThemePaper {
+		t.Fatalf("paper merged theme = %q, want %q", paper.Theme, ReportThemePaper)
+	}
+	ignoredBad := paper.Merge(ReportPreferences{Theme: "neon"})
+	if ignoredBad.Theme != ReportThemePaper {
+		t.Fatalf("invalid override clobbered theme: got %q, want %q", ignoredBad.Theme, ReportThemePaper)
+	}
+}
+
 func TestReportPreferencesHideColumnsNilVsEmptySemantics(t *testing.T) {
 	// 1. IsEmpty distinguishes nil vs non-nil empty HideColumns.
 	if !(ReportPreferences{}).IsEmpty() {
