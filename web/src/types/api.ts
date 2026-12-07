@@ -240,9 +240,11 @@ export interface TaskParams {
   sort_by?: string;
 }
 
+export type ReportTheme = "light" | "dark" | "ocean" | "paper";
+
 export interface ReportPreferences {
   scale?: number;
-  theme?: string;
+  theme?: ReportTheme | string;
   title?: string;
   brand?: string;
   footer?: string;

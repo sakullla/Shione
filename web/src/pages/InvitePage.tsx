@@ -1,4 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { PagedList } from "@/components/PagedList";
+import { SpeedChart } from "@/components/SpeedChart";
+import { ReportThemePicker } from "@/components/ReportThemePicker";
+import { PngLightbox } from "@/components/PngLightbox";
+import {
+  computeColumnPeaks,
+  isDownloadMeasurement,
+  isUploadMeasurement,
+  MetricCellView,
+} from "@/components/NodeMetricBadges";
 import {
   Activity,
   AlertCircle,
@@ -60,9 +71,11 @@ import {
   copyText,
   detectInputSummary,
   downloadTextFile,
+  failureOwnerLabel,
   formatBytes,
   formatDateTime,
   formatElapsed,
+  formatIPType,
   formatMetricCell,
   isTerminalState,
   MiB,
@@ -503,6 +516,26 @@ export function InvitePage({
     "all" | "healthy" | "issues"
   >("all");
   const [activeBackendTab, setActiveBackendTab] = useState("");
+  const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
+
+  // Single-node drawer Escape key & scroll lock
+  useEffect(() => {
+    if (!drawerNodeId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setDrawerNodeId(null);
+      }
+    };
+    const prevOverflow = document.body.style.overflow;
+    window.addEventListener("keydown", onKey);
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [drawerNodeId]);
 
   useEffect(() => {
     document.title = `${t("群聊受邀测速")} · ${t("汐音")}`;
@@ -610,6 +643,7 @@ export function InvitePage({
     setResultError("");
     setPngPage(1);
     setActiveBackendTab("");
+    setDrawerNodeId(null);
     setSelectedItems([]);
     setCustomItemsOpen(false);
     setItemSearch("");
@@ -1425,9 +1459,19 @@ export function InvitePage({
     return map;
   }, [result]);
 
+  const activeResultBackend = useMemo(
+    () => activeBackendTab || result?.backends?.[0] || "",
+    [activeBackendTab, result?.backends]
+  );
+
+  const columnPeaks = useMemo(
+    () => computeColumnPeaks(result?.measurements, activeResultBackend),
+    [result?.measurements, activeResultBackend]
+  );
+
   const tableRows = useMemo(() => {
     if (!result) return [];
-    const bid = activeBackendTab || result.backends?.[0] || "";
+    const bid = activeResultBackend;
     const byNode = new Map<string, Map<string, Measurement>>();
     for (const m of result.measurements || []) {
       if (bid && m.backend_id !== bid) continue;
@@ -1440,12 +1484,15 @@ export function InvitePage({
       .map((nodeId) => {
         const name = result.node_names?.[nodeId] || nodeId;
         const protocol = result.node_protocols?.[nodeId] || "";
+        const entrances = result.node_entrances?.[nodeId] || [];
         const mMap = byNode.get(nodeId) || new Map<string, Measurement>();
         const vals = Array.from(mMap.values());
         const healthy =
           vals.length > 0 &&
-          vals.every((m) => m.status === "success" || m.status === "partial");
-        return { nodeId, name, protocol, mMap, healthy };
+          vals.every((m) =>
+            ["success", "partial", "skipped", "unsupported"].includes(m.status)
+          );
+        return { nodeId, name, protocol, entrances, mMap, healthy };
       })
       .filter((row) => {
         if (tableRowFilter === "healthy" && !row.healthy) return false;
@@ -1459,7 +1506,50 @@ export function InvitePage({
         }
         return true;
       });
-  }, [result, activeBackendTab, tableSearch, tableRowFilter]);
+  }, [result, activeResultBackend, tableSearch, tableRowFilter]);
+
+  const drawerRow = useMemo(() => {
+    if (!drawerNodeId || !result) return null;
+    const found = tableRows.find((r) => r.nodeId === drawerNodeId);
+    if (found) return found;
+    const bid = activeResultBackend;
+    const mMap = new Map<string, Measurement>();
+    for (const m of result.measurements || []) {
+      if (m.node_id !== drawerNodeId) continue;
+      if (bid && m.backend_id !== bid) continue;
+      mMap.set(m.item_id, m);
+    }
+    const vals = Array.from(mMap.values());
+    return {
+      nodeId: drawerNodeId,
+      name: result.node_names?.[drawerNodeId] || drawerNodeId,
+      protocol: result.node_protocols?.[drawerNodeId] || "",
+      entrances: result.node_entrances?.[drawerNodeId] || [],
+      mMap,
+      healthy:
+        vals.length > 0 &&
+        vals.every((m) =>
+          ["success", "partial", "skipped", "unsupported"].includes(m.status)
+        ),
+    };
+  }, [drawerNodeId, result, tableRows, activeResultBackend]);
+
+  const drawerDownloadMeas = useMemo(() => {
+    if (!drawerRow) return null;
+    return (
+      Array.from(drawerRow.mMap.values()).find((m) =>
+        isDownloadMeasurement(m)
+      ) || null
+    );
+  }, [drawerRow]);
+
+  const drawerUploadMeas = useMemo(() => {
+    if (!drawerRow) return null;
+    return (
+      Array.from(drawerRow.mMap.values()).find((m) => isUploadMeasurement(m)) ||
+      null
+    );
+  }, [drawerRow]);
 
   const totalPngPages = useMemo(() => {
     const count =
@@ -1813,12 +1903,19 @@ export function InvitePage({
 
   const contextHero = (
     <section className="card-surface overflow-hidden rounded-2xl">
-      <div className="border-b border-[var(--line)] bg-gradient-to-br from-[var(--brand-soft)]/80 via-transparent to-transparent px-4 py-4 sm:px-5">
-        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
+      <div
+        className="h-1 w-full"
+        style={{
+          background:
+            "linear-gradient(90deg, var(--brand), var(--brand-2), #14b8a6)",
+        }}
+      />
+      <div className="px-4 py-3.5 sm:px-5">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <span className="inline-flex max-w-full items-center gap-1.5 text-sm font-semibold text-[var(--ink)] sm:text-base">
-                <Users className="h-4 w-4 shrink-0 text-[var(--brand-ink)]" />
+                <Users className="h-4 w-4 shrink-0 text-[var(--brand)]" />
                 <span className="truncate">
                   {invite.group_title || invite.group_id}
                 </span>
@@ -1836,21 +1933,21 @@ export function InvitePage({
                 </Badge>
               )}
             </div>
-            <p className="mt-1 text-xs text-[var(--muted)]">
+            <p className="mt-0.5 text-xs text-[var(--muted)]">
               {t("由 {0} 发起邀请", invite.sponsor_name || t("群成员"))}
             </p>
           </div>
 
           {showExpiryCountdown && (
-            <div className="flex flex-wrap items-center gap-2 sm:shrink-0 sm:flex-col sm:items-end sm:gap-1">
+            <div className="flex flex-wrap items-center gap-2 sm:shrink-0 sm:flex-col sm:items-end sm:gap-0.5">
               <span
-                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold tabular-nums ${
+                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold tabular-nums ${
                   expiryWarn
                     ? "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]"
-                    : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink)]"
+                    : "border-[var(--line)] bg-[var(--surface-2)]/70 text-[var(--ink)]"
                 }`}
               >
-                <Clock className="h-3.5 w-3.5" />
+                <Clock className="h-3 w-3" />
                 {t("剩余 {0}", formatCountdown(inviteRemainingMs))}
               </span>
               {invite.recipient_id === 0 &&
@@ -1864,7 +1961,7 @@ export function InvitePage({
           )}
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
           <Badge tone={invite.quota_scope === "personal" ? "info" : "neutral"}>
             {invite.quota_scope === "personal"
               ? t("个人额度赞助")
@@ -1890,8 +1987,8 @@ export function InvitePage({
         </div>
       </div>
 
-      <div className="flex items-center gap-2 bg-[var(--ok-soft)]/70 px-4 py-2.5 text-xs text-[var(--ink-2)] sm:px-5">
-        <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--ok)]" />
+      <div className="flex items-center gap-2 border-t border-[var(--line)] bg-[var(--ok-soft)]/55 px-4 py-2 text-[11px] text-[var(--ink-2)] sm:px-5">
+        <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
         <span>
           {t("原始订阅仅用于本次解析，绝不发往群聊或泄露给无关成员。")}
         </span>
@@ -2327,21 +2424,18 @@ export function InvitePage({
 
               {resultTab === "png" ? (
                 <Card>
-                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Select
-                        ariaLabel={t("报告主题")}
-                        value={pngTheme}
-                        onChange={(v) => {
-                          setPngTheme(v);
-                          setPngPage(1);
-                        }}
-                        options={[
-                          { value: "light", label: t("浅色主题") },
-                          { value: "dark", label: t("深色主题") },
-                        ]}
-                        className="w-32"
-                      />
+                  <div className="mb-3.5 space-y-3">
+                    <ReportThemePicker
+                      ariaLabel={t("报告主题")}
+                      value={pngTheme}
+                      onChange={(v) => {
+                        setPngTheme(v);
+                        setPngPage(1);
+                      }}
+                      compact
+                    />
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <Select
                         ariaLabel={t("节点排序")}
                         value={pngSortBy}
@@ -2353,40 +2447,40 @@ export function InvitePage({
                           value: o.value,
                           label: t(o.label),
                         }))}
-                        className="w-44"
+                        className="w-44 py-1.5 text-xs"
                       />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={copyPngImage}
-                        disabled={copyingPng || pngImgError}
-                        className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                      >
-                        {copyingPng ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                        {t("复制图片")}
-                      </button>
-                      <a
-                        href={pngUrl}
-                        download={`shione-invite-${cleanId.slice(0, 8)}-p${effectivePngPage}.png`}
-                        className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        {t("下载 PNG")}
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() => setLightboxOpen(true)}
-                        disabled={pngImgError}
-                        className="btn-ghost rounded-lg p-1.5"
-                        aria-label={t("放大查看")}
-                      >
-                        <Maximize2 className="h-4 w-4" />
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={copyPngImage}
+                          disabled={copyingPng || pngImgError}
+                          className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                        >
+                          {copyingPng ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                          {t("复制图片")}
+                        </button>
+                        <a
+                          href={pngUrl}
+                          download={`shione-invite-${cleanId.slice(0, 8)}-p${effectivePngPage}.png`}
+                          className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          {t("下载 PNG")}
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => setLightboxOpen(true)}
+                          disabled={pngImgError}
+                          className="btn-ghost rounded-lg p-1.5"
+                          aria-label={t("放大查看")}
+                        >
+                          <Maximize2 className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -2549,77 +2643,141 @@ export function InvitePage({
                         </div>
                       )}
 
-                      <div className="overflow-x-auto">
-                        <table className="w-full border-collapse text-left text-xs">
-                          <thead>
-                            <tr className="border-b border-[var(--line)] bg-[var(--surface-2)]/50 text-[11px] font-semibold text-[var(--muted)]">
-                              <th className="sticky left-0 z-10 bg-[var(--surface)] px-3.5 py-2.5">
-                                {t("节点")}
-                              </th>
-                              <th className="px-2.5 py-2.5">{t("协议")}</th>
-                              {(result.selected_items || []).map((itemId) => (
-                                <th
-                                  key={itemId}
-                                  className="whitespace-nowrap px-2.5 py-2.5"
+                      <PagedList
+                        key={JSON.stringify([
+                          cleanId,
+                          activeResultBackend,
+                          tableSearch,
+                          tableRowFilter,
+                        ])}
+                        items={tableRows}
+                        pageSize={50}
+                      >
+                        {(page) => (
+                          <>
+                            {/* Mobile dedicated node cards (tap any node for SpeedChart & full diagnostics) */}
+                            <div className="divide-y divide-[var(--line)] md:hidden">
+                              {page.map((row) => (
+                                <button
+                                  key={row.nodeId}
+                                  type="button"
+                                  onClick={() => setDrawerNodeId(row.nodeId)}
+                                  className="flex w-full flex-col gap-2 px-4 py-3 text-left transition-colors hover:bg-[var(--surface-2)]/50 active:bg-[var(--surface-2)]"
                                 >
-                                  {itemLabels.get(itemId) || itemId}
-                                </th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-[var(--line)]">
-                            {tableRows.map((row) => (
-                              <tr
-                                key={row.nodeId}
-                                className="hover:bg-[var(--surface-2)]/40"
-                              >
-                                <td className="sticky left-0 z-10 max-w-[180px] truncate bg-[var(--surface)] px-3.5 py-2.5 font-medium text-[var(--ink)]">
-                                  {row.name}
-                                </td>
-                                <td className="whitespace-nowrap px-2.5 py-2.5">
-                                  <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--muted)]">
-                                    {row.protocol || "—"}
-                                  </span>
-                                </td>
-                                {(result.selected_items || []).map((itemId) => {
-                                  const m = row.mMap.get(itemId);
-                                  const cell = formatMetricCell(m);
-                                  const reason = readableReason(m);
-                                  const toneColor: Record<Tone, string> = {
-                                    ok: "text-[var(--ok)]",
-                                    warn: "text-[var(--warn)]",
-                                    bad: "text-[var(--bad)]",
-                                    info: "text-[var(--info)]",
-                                    neutral: "text-[var(--muted)]",
-                                  };
-                                  return (
-                                    <td
-                                      key={itemId}
-                                      title={cell.sub || reason || undefined}
-                                      className={`whitespace-nowrap px-2.5 py-2.5 font-medium tabular-nums ${toneColor[cell.tone]}`}
-                                    >
-                                      <span className="inline-flex items-center gap-1">
-                                        <span>{cell.text}</span>
-                                        {cell.badge && (
-                                          <span
-                                            className={`rounded px-1 py-0.5 font-mono text-[10px] font-semibold ${
-                                              cell.badgeTone === "warn"
-                                                ? "bg-[var(--warn-soft)] text-[var(--warn)]"
-                                                : "bg-[var(--surface-2)] text-[var(--muted)]"
-                                            }`}
-                                          >
-                                            {cell.badge}
-                                          </span>
-                                        )}
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex min-w-0 items-center gap-2">
+                                      <span
+                                        className={`h-2 w-2 shrink-0 rounded-full ${
+                                          row.healthy
+                                            ? "bg-[var(--ok)]"
+                                            : "bg-[var(--bad)]"
+                                        }`}
+                                      />
+                                      <span className="truncate text-sm font-semibold text-[var(--ink)]">
+                                        {row.name}
                                       </span>
-                                    </td>
-                                  );
-                                })}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
+                                    </div>
+                                    <div className="flex shrink-0 items-center gap-1.5">
+                                      {row.protocol && (
+                                        <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--muted)]">
+                                          {row.protocol}
+                                        </span>
+                                      )}
+                                      <ChevronRight className="h-4 w-4 text-[var(--muted)]" />
+                                    </div>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs">
+                                    {(result.selected_items || [])
+                                      .slice(0, 6)
+                                      .map((itemId) => (
+                                        <div
+                                          key={itemId}
+                                          className="flex flex-col gap-0.5"
+                                        >
+                                          <span className="text-[10px] text-[var(--muted)]">
+                                            {itemLabels.get(itemId) || itemId}
+                                          </span>
+                                          <MetricCellView
+                                            measurement={row.mMap.get(itemId)}
+                                            peaks={columnPeaks}
+                                            compact
+                                          />
+                                        </div>
+                                      ))}
+                                    {(result.selected_items || []).length > 6 && (
+                                      <span className="self-end text-[11px] font-medium text-[var(--brand-ink)]">
+                                        +{result.selected_items.length - 6}{" "}
+                                        {t("项详情")}
+                                      </span>
+                                    )}
+                                  </div>
+                                </button>
+                              ))}
+                            </div>
+
+                            {/* Desktop table with inline visualizations & tap-to-inspect drawer */}
+                            <div className="hidden overflow-x-auto md:block">
+                              <table className="w-full border-collapse text-left text-xs">
+                                <thead>
+                                  <tr className="border-b border-[var(--line)] bg-[var(--surface-2)]/50 text-[11px] font-semibold text-[var(--muted)]">
+                                    <th className="sticky left-0 z-10 bg-[var(--surface)] px-3.5 py-2.5">
+                                      {t("节点")}
+                                    </th>
+                                    <th className="px-2.5 py-2.5">{t("协议")}</th>
+                                    {(result.selected_items || []).map((itemId) => (
+                                      <th
+                                        key={itemId}
+                                        className="whitespace-nowrap px-2.5 py-2.5"
+                                      >
+                                        {itemLabels.get(itemId) || itemId}
+                                      </th>
+                                    ))}
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-[var(--line)]">
+                                  {page.map((row) => (
+                                    <tr
+                                      key={row.nodeId}
+                                      onClick={() => setDrawerNodeId(row.nodeId)}
+                                      className="group cursor-pointer transition-colors hover:bg-[var(--surface-2)]"
+                                    >
+                                      <td className="sticky left-0 z-10 max-w-[190px] truncate bg-[var(--surface)] px-3.5 py-2.5 font-medium text-[var(--ink)] transition-colors group-hover:bg-[var(--surface-2)]">
+                                        <span className="inline-flex items-center gap-1.5">
+                                          <span
+                                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                              row.healthy
+                                                ? "bg-[var(--ok)]"
+                                                : "bg-[var(--bad)]"
+                                            }`}
+                                          />
+                                          <span className="truncate">{row.name}</span>
+                                        </span>
+                                      </td>
+                                      <td className="whitespace-nowrap px-2.5 py-2.5">
+                                        <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--muted)]">
+                                          {row.protocol || "—"}
+                                        </span>
+                                      </td>
+                                      {(result.selected_items || []).map((itemId) => (
+                                        <td
+                                          key={itemId}
+                                          className="whitespace-nowrap px-2.5 py-2.5 tabular-nums"
+                                        >
+                                          <MetricCellView
+                                            measurement={row.mMap.get(itemId)}
+                                            peaks={columnPeaks}
+                                          />
+                                        </td>
+                                      ))}
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          </>
+                        )}
+                      </PagedList>
                     </>
                   )}
                 </Card>
@@ -2628,28 +2786,178 @@ export function InvitePage({
           )}
         </div>
 
-        {/* Lightbox for PNG full-screen zoom */}
-        {lightboxOpen && pngUrl && (
-          <div
-            className="fixed inset-0 z-[80] flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
-            onClick={() => setLightboxOpen(false)}
-          >
-            <button
-              type="button"
-              aria-label={t("关闭窗口")}
-              onClick={() => setLightboxOpen(false)}
-              className="fixed right-4 top-4 rounded-full bg-white/15 p-2 text-white hover:bg-white/25"
+        {/* Single-Node Diagnostic Drawer with SpeedChart */}
+        {drawerRow &&
+          typeof document !== "undefined" &&
+          createPortal(
+            <div
+              className="fixed inset-0 z-[75] flex justify-end bg-black/50 backdrop-blur-[2px]"
+              onClick={() => setDrawerNodeId(null)}
             >
-              <X className="h-5 w-5" />
-            </button>
-            <img
-              src={pngUrl}
-              alt={t("检测报告")}
-              onClick={(e) => e.stopPropagation()}
-              className="max-h-[90vh] max-w-full rounded-xl shadow-2xl"
-            />
-          </div>
-        )}
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label={drawerRow.name}
+                className="flex h-full w-full max-w-md flex-col border-l border-[var(--line)] bg-[var(--surface)] shadow-[var(--shadow-lg)]"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-start justify-between gap-3 border-b border-[var(--line)] px-5 py-4">
+                  <div className="min-w-0">
+                    <h3 className="truncate text-base font-semibold text-[var(--ink)]">
+                      {drawerRow.name}
+                    </h3>
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
+                      {drawerRow.protocol && (
+                        <Badge tone="neutral">
+                          {drawerRow.protocol.toUpperCase()}
+                        </Badge>
+                      )}
+                      <Badge tone={drawerRow.healthy ? "ok" : "bad"}>
+                        {drawerRow.healthy ? t("正常") : t("存在异常")}
+                      </Badge>
+                      {activeResultBackend && (result?.backends?.length || 0) > 1 && (
+                        <Badge tone="brand">
+                          {result?.backend_names?.[activeResultBackend] ||
+                            activeResultBackend}
+                        </Badge>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={t("关闭窗口")}
+                    onClick={() => setDrawerNodeId(null)}
+                    className="rounded-lg p-1.5 text-[var(--muted)] hover:bg-[var(--surface-2)]"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="flex-1 space-y-3 overflow-y-auto p-5">
+                  {drawerRow.entrances.length > 0 && (
+                    <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-3">
+                      <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+                        {t("入口归属")}
+                      </div>
+                      {drawerRow.entrances.map((ent, idx) => (
+                        <div key={idx} className="mt-1 text-xs text-[var(--ink)]">
+                          {ent.flag} {ent.region || ent.country} {ent.ip}{" "}
+                          {ent.asn ? `· AS${ent.asn}` : ""} {ent.organization}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <SpeedChart
+                    download={drawerDownloadMeas}
+                    upload={drawerUploadMeas}
+                  />
+
+                  {(result?.selected_items || []).map((itemId) => {
+                    const m = drawerRow.mMap.get(itemId);
+                    const cell = formatMetricCell(m);
+                    const reason = readableReason(m);
+                    const owner = failureOwnerLabel(m?.failure_owner);
+                    const iq = m?.ip_quality;
+                    return (
+                      <div
+                        key={itemId}
+                        className="rounded-xl border border-[var(--line)] p-3.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-[var(--ink)]">
+                            {itemLabels.get(itemId) || itemId}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {cell.badge && (
+                              <Badge tone={cell.badgeTone || "neutral"}>
+                                {cell.badge}
+                              </Badge>
+                            )}
+                            <Badge tone={cell.tone}>{cell.text}</Badge>
+                          </div>
+                        </div>
+
+                        {cell.hint && (
+                          <div
+                            className={`mt-1.5 text-[11px] font-medium ${
+                              m?.unlock_relation === "cross_region"
+                                ? "text-[var(--warn)]"
+                                : "text-[var(--ok)]"
+                            }`}
+                          >
+                            {cell.hint}
+                          </div>
+                        )}
+
+                        {iq && (
+                          <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
+                            {typeof iq.score === "number" && (
+                              <Badge tone={cell.tone}>
+                                {t("风险分")} {Math.round(iq.score)}/100
+                              </Badge>
+                            )}
+                            {iq.ip_type && (
+                              <Badge tone="neutral">
+                                {formatIPType(iq.ip_type)}
+                              </Badge>
+                            )}
+                            {iq.native === true && (
+                              <Badge tone="ok">{t("原生 IP")}</Badge>
+                            )}
+                            {iq.native === false && (
+                              <Badge tone="warn">{t("广播 IP")}</Badge>
+                            )}
+                            {iq.proxy && <Badge tone="warn">Proxy</Badge>}
+                            {iq.vpn && <Badge tone="warn">VPN</Badge>}
+                            {iq.tor && <Badge tone="bad">Tor</Badge>}
+                            {(iq.tags || []).slice(0, 4).map((tag) => (
+                              <Badge key={tag} tone="neutral">
+                                {tag}
+                              </Badge>
+                            ))}
+                          </div>
+                        )}
+
+                        {owner && (
+                          <div className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--warn)]">
+                            <AlertTriangle className="h-3 w-3" />
+                            {owner}
+                          </div>
+                        )}
+                        {reason && (
+                          <p className="mt-1 text-xs leading-relaxed text-[var(--ink-2)]">
+                            {reason}
+                          </p>
+                        )}
+                        {m?.network && (
+                          <div className="mt-1.5 text-xs text-[var(--muted)]">
+                            {m.network.flag} {m.network.region || m.network.country}{" "}
+                            {m.network.ip}{" "}
+                            {m.network.asn ? `· AS${m.network.asn}` : ""}{" "}
+                            {m.network.organization}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>,
+            document.body
+          )}
+
+        {/* Shared Fullscreen PNG Lightbox */}
+        <PngLightbox
+          open={lightboxOpen && Boolean(pngUrl)}
+          src={pngUrl}
+          alt={t("检测报告")}
+          title={invite.group_title || t("检测报告")}
+          downloadName={`shione-invite-${cleanId.slice(0, 8)}-p${effectivePngPage}.png`}
+          onClose={() => setLightboxOpen(false)}
+          onCopy={copyPngImage}
+          copying={copyingPng}
+        />
       </InviteChrome>
     );
   }
@@ -2739,7 +3047,7 @@ export function InvitePage({
             }
           >
             {invite.available_presets && invite.available_presets.length > 0 && (
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="grid grid-cols-2 gap-2">
                 {invite.available_presets.map((p) => {
                   const key = `${p.kind}:${p.id}`;
                   const active = Boolean(selectedPresetKey) && selectedPresetKey === key;

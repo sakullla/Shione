@@ -31,6 +31,7 @@ import {
   Select,
   Toggle,
 } from "@/components/ui";
+import { ReportThemePicker } from "@/components/ReportThemePicker";
 import type {
   Account,
   AdminBackendDetail,
@@ -605,19 +606,16 @@ export function AdminMembers({
           subtitle={t("对全实例新生成的报告生效，用户个人偏好与 URL 参数优先级更高。")}
         >
           <form onSubmit={saveReportDefaults} className="space-y-4">
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("默认主题")}</span>
-                <Select
-                  ariaLabel={t("默认主题")}
-                  value={reportPrefs.theme || "light"}
-                  onChange={(v) => setReportPrefs((p) => ({ ...p, theme: v }))}
-                  options={[
-                    { value: "light", label: t("浅色") },
-                    { value: "dark", label: t("深色") },
-                  ]}
-                />
-              </label>
+            <div className="space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
+              <span>{t("默认主题")}</span>
+              <ReportThemePicker
+                ariaLabel={t("默认主题")}
+                value={reportPrefs.theme || "light"}
+                onChange={(v) => setReportPrefs((p) => ({ ...p, theme: v }))}
+                compact
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
               <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                 <span>{t("清晰度")}</span>
                 <Select

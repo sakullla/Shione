@@ -1,11 +1,19 @@
 import { PagedList } from "@/components/PagedList";
 import { SpeedChart } from "@/components/SpeedChart";
 import { ExportNodesModal } from "@/components/ExportNodesModal";
+import { ReportThemePicker } from "@/components/ReportThemePicker";
+import { PngLightbox } from "@/components/PngLightbox";
+import {
+  computeColumnPeaks,
+  MetricCellView,
+} from "@/components/NodeMetricBadges";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Activity,
   AlertTriangle,
   Award,
+  ChevronRight,
   Columns3,
   Copy,
   Download,
@@ -14,6 +22,7 @@ import {
   Layers,
   Loader2,
   Maximize2,
+  MoreHorizontal,
   PackageOpen,
   RefreshCw,
   RotateCcw,
@@ -122,12 +131,78 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   const [pngTitle, setPngTitle] = useState<string>("");
   const [pngBrand, setPngBrand] = useState<string>("");
   const [pngFooter, setPngFooter] = useState<string>("");
+  const [debouncedPngText, setDebouncedPngText] = useState({
+    title: "",
+    brand: "",
+    footer: "",
+  });
   const [pngHideCols, setPngHideCols] = useState<string[]>([]);
   const [pngLoading, setPngLoading] = useState(false);
   const [copyingPng, setCopyingPng] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [userPrefs, setUserPrefs] = useState<UserPreferences | null>(null);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+
+  // Debounce free-text PNG inputs by 350ms to prevent firing image requests on every keystroke
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedPngText((prev) => {
+        const next = {
+          title: pngTitle.trim(),
+          brand: pngBrand.trim(),
+          footer: pngFooter.trim(),
+        };
+        if (
+          prev.title === next.title &&
+          prev.brand === next.brand &&
+          prev.footer === next.footer
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [pngTitle, pngBrand, pngFooter]);
+
+  // Close header "more actions" dropdown on outside click or Escape
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (moreMenuRef.current?.contains(e.target as Node)) return;
+      setMoreMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMoreMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [moreMenuOpen]);
+
+  // Diagnostic drawer Escape key & body scroll lock
+  useEffect(() => {
+    if (!drawerNodeId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setDrawerNodeId(null);
+      }
+    };
+    const prevOverflow = document.body.style.overflow;
+    window.addEventListener("keydown", onKey);
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [drawerNodeId]);
 
   const loadInitial = useCallback(async () => {
     const reqId = ++loadReqRef.current;
@@ -167,6 +242,11 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         if (rp.title) setPngTitle(rp.title);
         if (rp.brand) setPngBrand(rp.brand);
         if (rp.footer) setPngFooter(rp.footer);
+        setDebouncedPngText({
+          title: (rp.title || "").trim(),
+          brand: (rp.brand || "").trim(),
+          footer: (rp.footer || "").trim(),
+        });
         if (Array.isArray(rp.hide_columns)) setPngHideCols(rp.hide_columns);
       } catch {
         // ignore preference load errors
@@ -560,6 +640,11 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     return filterAndSortCompareRows(allRows, { search, rowFilter, sortCol });
   }, [result, hasMultiBackend, viewMode, compareMetric, isActive, search, rowFilter, sortCol]);
 
+  const columnPeaks = useMemo(
+    () => computeColumnPeaks(result?.measurements, activeBackend),
+    [result?.measurements, activeBackend]
+  );
+
   const pngUrl = useMemo(() => {
     if (!taskId) return "";
     const base = reportNumber
@@ -572,9 +657,9 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     params.set("mask_ip", String(pngMaskIP));
     params.set("hide_columns", pngHideCols.join(","));
     if (pngSortBy) params.set("sort_by", pngSortBy);
-    if (pngTitle.trim()) params.set("title", pngTitle.trim());
-    if (pngBrand.trim()) params.set("brand", pngBrand.trim());
-    if (pngFooter.trim()) params.set("footer", pngFooter.trim());
+    if (debouncedPngText.title) params.set("title", debouncedPngText.title);
+    if (debouncedPngText.brand) params.set("brand", debouncedPngText.brand);
+    if (debouncedPngText.footer) params.set("footer", debouncedPngText.footer);
     return `${base}?${params.toString()}`;
   }, [
     taskId,
@@ -585,10 +670,14 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     pngMaskIP,
     pngHideCols,
     pngSortBy,
-    pngTitle,
-    pngBrand,
-    pngFooter,
+    debouncedPngText,
   ]);
+
+  useEffect(() => {
+    if (viewMode === "png" && pngUrl) {
+      setPngLoading(true);
+    }
+  }, [viewMode, pngUrl]);
 
   async function copyPngImage() {
     if (!pngUrl || copyingPng) return;
@@ -864,88 +953,18 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
               {status.state === "canceling" ? t("取消中…") : t("中止测试")}
             </button>
           ) : (
-            <>
+            <div className="flex flex-wrap items-center gap-2">
               {canExportNodes && (
                 <button
                   type="button"
                   onClick={() => setExportModalOpen(true)}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-[var(--brand-ink)] border-[var(--brand-line)] bg-[var(--brand-soft)]/50 hover:bg-[var(--brand-soft)]"
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl border-[var(--brand-line)] bg-[var(--brand-soft)]/50 px-3 py-2 text-xs font-semibold text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
                 >
                   <PackageOpen className="h-3.5 w-3.5" />
                   {t("导出可用节点")}
                 </button>
               )}
-              {!status.ephemeral && (
-                <>
-                  <button
-                    type="button"
-                    disabled={retesting}
-                    onClick={() => retest(false)}
-                    className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    {t("重新测试")}
-                  </button>
-                  {kpis.issues > 0 && (
-                    <button
-                      type="button"
-                      disabled={retesting}
-                      onClick={() => retest(true)}
-                      className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      {t("仅复测失败节点")}
-                    </button>
-                  )}
-                </>
-              )}
-              {result && (
-                <>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const ok = await copyText(
-                        buildTextSummary(result, reportNumber)
-                      );
-                      toast(
-                        ok ? t("已复制文字摘要。") : t("复制失败"),
-                        ok ? "ok" : "error"
-                      );
-                    }}
-                    className="btn-ghost inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
-                  >
-                    <Copy className="h-3.5 w-3.5" />
-                    {t("复制摘要")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      downloadTextFile(
-                        `shione-report-${reportNumber || taskId}.csv`,
-                        buildCSV(result),
-                        "text/csv;charset=utf-8"
-                      );
-                    }}
-                    className="btn-ghost inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
-                  >
-                    <FileSpreadsheet className="h-3.5 w-3.5" />
-                    {t("导出 CSV")}
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                disabled={copyingPng}
-                onClick={copyPngImage}
-                className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
-              >
-                {copyingPng ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-                {t("复制 PNG")}
-              </button>
+
               <a
                 href={pngUrl}
                 download={`shione-report-${reportNumber || taskId}.png`}
@@ -954,7 +973,119 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
                 <Download className="h-3.5 w-3.5" />
                 {t("下载 PNG")}
               </a>
-            </>
+
+              {/* Consolidated secondary actions dropdown (eliminates mobile 7-button wrap wall) */}
+              <div ref={moreMenuRef} className="relative">
+                <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={moreMenuOpen}
+                  onClick={() => setMoreMenuOpen((v) => !v)}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
+                >
+                  <MoreHorizontal className="h-4 w-4" />
+                  <span>{t("更多操作")}</span>
+                </button>
+
+                {moreMenuOpen && (
+                  <div
+                    role="menu"
+                    className="select-menu absolute right-0 top-full z-40 mt-1.5 w-48 space-y-0.5"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={copyingPng}
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void copyPngImage();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)] disabled:opacity-50"
+                    >
+                      {copyingPng ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5 text-[var(--muted)]" />
+                      )}
+                      {t("复制 PNG")}
+                    </button>
+
+                    {result && (
+                      <>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={async () => {
+                            setMoreMenuOpen(false);
+                            const ok = await copyText(
+                              buildTextSummary(result, reportNumber)
+                            );
+                            toast(
+                              ok ? t("已复制文字摘要。") : t("复制失败"),
+                              ok ? "ok" : "error"
+                            );
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+                        >
+                          <Copy className="h-3.5 w-3.5 text-[var(--muted)]" />
+                          {t("复制摘要")}
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            downloadTextFile(
+                              `shione-report-${reportNumber || taskId}.csv`,
+                              buildCSV(result),
+                              "text/csv;charset=utf-8"
+                            );
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+                        >
+                          <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--muted)]" />
+                          {t("导出 CSV")}
+                        </button>
+                      </>
+                    )}
+
+                    {!status.ephemeral && (
+                      <>
+                        <div className="my-1 border-t border-[var(--line)]" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={retesting}
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            void retest(false);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)] disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5 text-[var(--muted)]" />
+                          {t("重新测试")}
+                        </button>
+                        {kpis.issues > 0 && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={retesting}
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              void retest(true);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--warn)] transition-colors hover:bg-[var(--warn-soft)] disabled:opacity-50"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                            {t("仅复测失败节点")}
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
           )
         }
       />
@@ -1063,14 +1194,32 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           {kpiPending ? (
             <div className="skeleton-box mt-2 h-7 w-24 rounded-lg" />
           ) : (
-            <div className="mt-1 flex items-baseline gap-2">
-              <span className="text-2xl font-bold tabular-nums text-[var(--ink)]">
-                {kpis.rate !== null ? `${kpis.rate}%` : "—"}
-              </span>
-              <span className="text-xs text-[var(--muted)] tabular-nums">
-                {kpis.healthy}/{kpis.evaluated}
-              </span>
-            </div>
+            <>
+              <div className="mt-1 flex items-baseline gap-2">
+                <span className="text-2xl font-bold tabular-nums text-[var(--ink)]">
+                  {kpis.rate !== null ? `${kpis.rate}%` : "—"}
+                </span>
+                <span className="text-xs text-[var(--muted)] tabular-nums">
+                  {kpis.healthy}/{kpis.evaluated}
+                </span>
+              </div>
+              {kpis.rate !== null && (
+                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
+                  <div
+                    className="h-full rounded-full transition-all"
+                    style={{
+                      width: `${kpis.rate}%`,
+                      background:
+                        kpis.rate >= 80
+                          ? "var(--ok)"
+                          : kpis.rate >= 50
+                            ? "var(--warn)"
+                            : "var(--bad)",
+                    }}
+                  />
+                </div>
+              )}
+            </>
           )}
         </div>
         <div className="card-surface rounded-2xl p-4">
@@ -1326,103 +1475,158 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
               pageSize={100}
             >
               {(page) => (
-                <div className="overflow-x-auto">
-                  <table className="w-full border-collapse text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-[var(--line)] bg-[var(--surface-2)]/60 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-                        <th className="sticky left-0 z-10 bg-[var(--surface)] px-4 py-2.5">
-                          {t("节点")}
-                        </th>
-                        <th className="px-3 py-2.5">{t("协议")}</th>
-                        {(result.selected_items || []).map((itemId) => (
-                          <th key={itemId} className="whitespace-nowrap px-3 py-2.5">
-                            {itemMeta.get(itemId) || itemId}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--line)]">
-                      {page.map((row) => (
-                        <tr
-                          key={row.nodeId}
-                          onClick={() => setDrawerNodeId(row.nodeId)}
-                          className="cursor-pointer transition-colors hover:bg-[var(--surface-2)]/60"
-                        >
-                          <td className="sticky left-0 z-10 max-w-[220px] truncate bg-[var(--surface)] px-4 py-2.5 font-medium text-[var(--ink)]">
-                            <span className="inline-flex items-center gap-1.5">
-                              <span
-                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                  row.queued
-                                    ? "bg-[var(--muted)]/60"
-                                    : row.inProgress && !row.hasFailure
-                                      ? "bg-[var(--info)] animate-pulse"
-                                      : row.healthy
-                                        ? "bg-[var(--ok)]"
-                                        : "bg-[var(--bad)]"
-                                }`}
-                              />
-                              <span className="truncate">{row.name}</span>
+                <>
+                  {/* Mobile dedicated node cards (eliminates horizontal scroll on phones) */}
+                  <div className="divide-y divide-[var(--line)] md:hidden">
+                    {page.map((row) => (
+                      <button
+                        key={row.nodeId}
+                        type="button"
+                        onClick={() => setDrawerNodeId(row.nodeId)}
+                        className="flex w-full flex-col gap-2.5 px-4 py-3 text-left transition-colors hover:bg-[var(--surface-2)]/50 active:bg-[var(--surface-2)]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span
+                              className={`h-2 w-2 shrink-0 rounded-full ${
+                                row.queued
+                                  ? "bg-[var(--muted)]/60"
+                                  : row.inProgress && !row.hasFailure
+                                    ? "bg-[var(--info)] animate-pulse"
+                                    : row.healthy
+                                      ? "bg-[var(--ok)]"
+                                      : "bg-[var(--bad)]"
+                              }`}
+                            />
+                            <span className="truncate text-sm font-semibold text-[var(--ink)]">
+                              {row.name}
                             </span>
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2.5 uppercase text-[var(--muted)]">
-                            {row.protocol || "—"}
-                          </td>
-                          {(result.selected_items || []).map((itemId) => {
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {row.protocol && (
+                              <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--muted)]">
+                                {row.protocol}
+                              </span>
+                            )}
+                            <ChevronRight className="h-4 w-4 text-[var(--muted)]" />
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs">
+                          {(result.selected_items || []).slice(0, 6).map((itemId) => {
                             const meas = row.measurements.get(itemId);
-                            if (!meas && (row.queued || row.inProgress)) {
-                              return (
-                                <td
-                                  key={itemId}
-                                  className="whitespace-nowrap px-3 py-2.5 text-[var(--muted)]/80"
-                                >
-                                  <span className="inline-flex items-center gap-1 text-[11px]">
+                            return (
+                              <div
+                                key={itemId}
+                                className="flex flex-col gap-0.5"
+                              >
+                                <span className="text-[10px] text-[var(--muted)]">
+                                  {itemMeta.get(itemId) || itemId}
+                                </span>
+                                {!meas && (row.queued || row.inProgress) ? (
+                                  <span className="inline-flex items-center gap-1 text-[11px] text-[var(--muted)]">
                                     {row.inProgress && (
                                       <Loader2 className="h-3 w-3 animate-spin text-[var(--brand)]" />
                                     )}
                                     {row.queued ? t("排队中") : t("检测中")}
                                   </span>
-                                </td>
-                              );
-                            }
-                            const cell = formatMetricCell(meas);
-                            const colorClass =
-                              cell.tone === "ok"
-                                ? "text-[var(--ok)] font-medium"
-                                : cell.tone === "warn"
-                                  ? "text-[var(--warn)] font-medium"
-                                  : cell.tone === "bad"
-                                    ? "text-[var(--bad)] font-medium"
-                                    : cell.tone === "info"
-                                      ? "text-[var(--info)] font-medium"
-                                      : "text-[var(--muted)]";
-                            return (
-                              <td
-                                key={itemId}
-                                className={`whitespace-nowrap px-3 py-2.5 tabular-nums ${colorClass}`}
-                                title={cell.sub || ""}
-                              >
-                                <span className="inline-flex items-center gap-1">
-                                  <span>{cell.text}</span>
-                                  {cell.badge && (
-                                    <span
-                                      className={`rounded px-1 py-0.5 font-mono text-[10px] font-semibold ${
-                                        cell.badgeTone === "warn"
-                                          ? "bg-[var(--warn-soft)] text-[var(--warn)]"
-                                          : "bg-[var(--surface-2)] text-[var(--muted)]"
-                                      }`}
-                                    >
-                                      {cell.badge}
-                                    </span>
-                                  )}
-                                </span>
-                              </td>
+                                ) : (
+                                  <MetricCellView
+                                    measurement={meas}
+                                    peaks={columnPeaks}
+                                    compact
+                                  />
+                                )}
+                              </div>
                             );
                           })}
+                          {(result.selected_items || []).length > 6 && (
+                            <span className="self-end text-[11px] font-medium text-[var(--brand-ink)]">
+                              +{result.selected_items.length - 6} {t("项详情")}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Desktop precision table with inline visualizations & matching sticky hover */}
+                  <div className="hidden overflow-x-auto md:block">
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-[var(--line)] bg-[var(--surface-2)]/60 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+                          <th className="sticky left-0 z-10 bg-[var(--surface)] px-4 py-2.5">
+                            {t("节点")}
+                          </th>
+                          <th className="px-3 py-2.5">{t("协议")}</th>
+                          {(result.selected_items || []).map((itemId) => (
+                            <th key={itemId} className="whitespace-nowrap px-3 py-2.5">
+                              {itemMeta.get(itemId) || itemId}
+                            </th>
+                          ))}
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--line)]">
+                        {page.map((row) => (
+                          <tr
+                            key={row.nodeId}
+                            onClick={() => setDrawerNodeId(row.nodeId)}
+                            className="group cursor-pointer transition-colors hover:bg-[var(--surface-2)]"
+                          >
+                            <td className="sticky left-0 z-10 max-w-[220px] truncate bg-[var(--surface)] px-4 py-2.5 font-medium text-[var(--ink)] transition-colors group-hover:bg-[var(--surface-2)]">
+                              <span className="inline-flex items-center gap-1.5">
+                                <span
+                                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                    row.queued
+                                      ? "bg-[var(--muted)]/60"
+                                      : row.inProgress && !row.hasFailure
+                                        ? "bg-[var(--info)] animate-pulse"
+                                        : row.healthy
+                                          ? "bg-[var(--ok)]"
+                                          : "bg-[var(--bad)]"
+                                  }`}
+                                />
+                                <span className="truncate">{row.name}</span>
+                              </span>
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] uppercase text-[var(--muted)]">
+                              {row.protocol || "—"}
+                            </td>
+                            {(result.selected_items || []).map((itemId) => {
+                              const meas = row.measurements.get(itemId);
+                              if (!meas && (row.queued || row.inProgress)) {
+                                return (
+                                  <td
+                                    key={itemId}
+                                    className="whitespace-nowrap px-3 py-2.5 text-[var(--muted)]/80"
+                                  >
+                                    <span className="inline-flex items-center gap-1 text-[11px]">
+                                      {row.inProgress && (
+                                        <Loader2 className="h-3 w-3 animate-spin text-[var(--brand)]" />
+                                      )}
+                                      {row.queued ? t("排队中") : t("检测中")}
+                                    </span>
+                                  </td>
+                                );
+                              }
+                              return (
+                                <td
+                                  key={itemId}
+                                  className="whitespace-nowrap px-3 py-2.5 tabular-nums"
+                                >
+                                  <MetricCellView
+                                    measurement={meas}
+                                    peaks={columnPeaks}
+                                  />
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               )}
             </PagedList>
           </Card>
@@ -1588,9 +1792,9 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
                     {page.map((row) => (
                       <tr
                         key={row.nodeId}
-                        className="transition-colors hover:bg-[var(--surface-2)]/40"
+                        className="group transition-colors hover:bg-[var(--surface-2)]"
                       >
-                        <td className="sticky left-0 z-10 min-w-[140px] max-w-[210px] truncate bg-[var(--surface)] px-4 py-2.5 font-medium text-[var(--ink)]">
+                        <td className="sticky left-0 z-10 min-w-[140px] max-w-[210px] truncate bg-[var(--surface)] px-4 py-2.5 font-medium text-[var(--ink)] transition-colors group-hover:bg-[var(--surface-2)]">
                           {row.name}
                         </td>
                         <td className="whitespace-nowrap px-3 py-2.5 uppercase text-[var(--muted)]">
@@ -1643,40 +1847,30 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         </Card>
       )}
 
-      {/* Mode 3: PNG Long-Image Preview & Customizer */}
+      {/* Mode 3: PNG Long-Image Preview & Customizer Studio */}
       {viewMode === "png" && isTerminal && (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[300px_1fr]">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[320px_1fr]">
           <Card
             title={t("外观自定义")}
             subtitle={t("调整实时生效，可保存为个人默认偏好。")}
           >
             <div className="space-y-3.5 text-xs">
+              <div className="space-y-1.5 font-medium text-[var(--ink-2)]">
+                <span>{t("主题")}</span>
+                <ReportThemePicker
+                  ariaLabel={t("主题")}
+                  value={pngTheme}
+                  onChange={(v) => setPngTheme(v)}
+                />
+              </div>
+
               <div className="grid grid-cols-2 gap-2.5">
-                <label className="space-y-1 font-medium text-[var(--ink-2)]">
-                  <span>{t("主题")}</span>
-                  <Select
-                    ariaLabel={t("主题")}
-                    value={pngTheme}
-                    onChange={(v) => {
-                      setPngTheme(v);
-                      setPngLoading(true);
-                    }}
-                    className="py-1.5 text-xs"
-                    options={[
-                      { value: "light", label: t("浅色") },
-                      { value: "dark", label: t("深色") },
-                    ]}
-                  />
-                </label>
                 <label className="space-y-1 font-medium text-[var(--ink-2)]">
                   <span>{t("清晰度")}</span>
                   <Select
                     ariaLabel={t("清晰度")}
                     value={pngScale}
-                    onChange={(v) => {
-                      setPngScale(v);
-                      setPngLoading(true);
-                    }}
+                    onChange={(v) => setPngScale(v)}
                     className="py-1.5 text-xs"
                     options={[
                       { value: 2, label: "2x HiDPI" },
@@ -1684,29 +1878,25 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
                     ]}
                   />
                 </label>
+                <label className="space-y-1 font-medium text-[var(--ink-2)]">
+                  <span>{t("节点排序")}</span>
+                  <Select
+                    ariaLabel={t("节点排序")}
+                    value={pngSortBy}
+                    onChange={(v) => setPngSortBy(v)}
+                    className="py-1.5 text-xs"
+                    options={[
+                      { value: "", label: t("跟随任务默认") },
+                      { value: "original", label: t("原始顺序") },
+                      { value: "latency_asc", label: t("延迟从低到高") },
+                      { value: "download_desc", label: t("下载速度从高到低") },
+                      { value: "upload_desc", label: t("上传速度从高到低") },
+                      { value: "unlocks_desc", label: t("解锁数量从多到少") },
+                      { value: "name", label: t("节点名称") },
+                    ]}
+                  />
+                </label>
               </div>
-
-              <label className="block space-y-1 font-medium text-[var(--ink-2)]">
-                <span>{t("节点排序")}</span>
-                <Select
-                  ariaLabel={t("节点排序")}
-                  value={pngSortBy}
-                  onChange={(v) => {
-                    setPngSortBy(v);
-                    setPngLoading(true);
-                  }}
-                  className="py-1.5 text-xs"
-                  options={[
-                    { value: "", label: t("跟随任务默认") },
-                    { value: "original", label: t("原始顺序") },
-                    { value: "latency_asc", label: t("延迟从低到高") },
-                    { value: "download_desc", label: t("下载速度从高到低") },
-                    { value: "upload_desc", label: t("上传速度从高到低") },
-                    { value: "unlocks_desc", label: t("解锁数量从多到少") },
-                    { value: "name", label: t("节点名称") },
-                  ]}
-                />
-              </label>
 
               <label className="block space-y-1 font-medium text-[var(--ink-2)]">
                 <span>{t("自定义标题")}</span>
@@ -1828,10 +2018,11 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
               </>
             }
           >
-            <div className="relative flex min-h-[260px] items-center justify-center overflow-auto rounded-xl bg-[var(--surface-2)] p-3">
+            <div className="relative flex min-h-[280px] items-center justify-center overflow-auto rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/65 p-3">
               {pngLoading && (
-                <div className="absolute inset-0 z-10 flex items-center justify-center bg-[var(--surface-2)]/80 backdrop-blur-[1px]">
-                  <Loader2 className="h-6 w-6 animate-spin text-[var(--brand)]" />
+                <div className="absolute inset-0 z-10 flex items-center justify-center gap-2 bg-[var(--surface)]/75 text-xs font-medium text-[var(--ink-2)] backdrop-blur-[2px]">
+                  <Loader2 className="h-5 w-5 animate-spin text-[var(--brand)]" />
+                  <span>{t("正在渲染报告图…")}</span>
                 </div>
               )}
               <img
@@ -1847,18 +2038,21 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         </div>
       )}
 
-      {/* Slide-over Single-Node Diagnostic Drawer with Interactive SVG SpeedChart */}
-      {drawerRow && (
-        <div
-          className="fixed inset-0 z-[75] flex justify-end bg-black/45 backdrop-blur-[1px]"
-          onClick={() => setDrawerNodeId(null)}
-        >
+      {/* Slide-over Single-Node Diagnostic Drawer with Interactive SVG SpeedChart (Portal + Escape + Scroll lock) */}
+      {drawerRow &&
+        typeof document !== "undefined" &&
+        createPortal(
           <div
-            role="dialog"
-            aria-label={drawerRow.name}
-            className="flex h-full w-full max-w-md flex-col border-l border-[var(--line)] bg-[var(--surface)] shadow-[var(--shadow-lg)]"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-[75] flex justify-end bg-black/50 backdrop-blur-[2px]"
+            onClick={() => setDrawerNodeId(null)}
           >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={drawerRow.name}
+              className="flex h-full w-full max-w-md flex-col border-l border-[var(--line)] bg-[var(--surface)] shadow-[var(--shadow-lg)]"
+              onClick={(e) => e.stopPropagation()}
+            >
             <div className="flex items-start justify-between gap-3 border-b border-[var(--line)] px-5 py-4">
               <div className="min-w-0">
                 <h3 className="truncate text-base font-semibold text-[var(--ink)]">
@@ -2081,8 +2275,9 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
               })}
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
 
       {/* Initiator-only Filtered Node Export Modal */}
       {canExportNodes && result && (
@@ -2098,42 +2293,17 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         />
       )}
 
-      {/* Fullscreen Lightbox */}
-      {lightboxOpen && (
-        <div
-          className="fixed inset-0 z-[85] flex items-center justify-center bg-black/85 p-4"
-          onClick={() => setLightboxOpen(false)}
-        >
-          <div
-            className="fixed right-4 top-4 flex items-center gap-2"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              disabled={copyingPng}
-              onClick={copyPngImage}
-              className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/25"
-            >
-              <Copy className="h-3.5 w-3.5" />
-              {t("复制 PNG")}
-            </button>
-            <button
-              type="button"
-              aria-label={t("关闭窗口")}
-              onClick={() => setLightboxOpen(false)}
-              className="rounded-full bg-white/15 p-2 text-white hover:bg-white/25"
-            >
-              <X className="h-5 w-5" />
-            </button>
-          </div>
-          <img
-            src={pngUrl}
-            alt={titleText}
-            onClick={(e) => e.stopPropagation()}
-            className="max-h-[92vh] max-w-[95vw] rounded-lg object-contain"
-          />
-        </div>
-      )}
+      {/* Shared Fullscreen PNG Lightbox */}
+      <PngLightbox
+        open={lightboxOpen}
+        src={pngUrl}
+        alt={titleText}
+        title={titleText}
+        downloadName={`shione-report-${reportNumber || taskId}.png`}
+        onClose={() => setLightboxOpen(false)}
+        onCopy={copyPngImage}
+        copying={copyingPng}
+      />
     </div>
   );
 }

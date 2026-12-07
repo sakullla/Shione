@@ -3,42 +3,42 @@
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 :root {
-  --bg: #f8fafc;
+  --bg: #f6f8fa;
   --surface: #ffffff;
-  --surface-2: #f1f5f9;
-  --surface-3: #e2e8f0;
-  --line: #e2e8f0;
-  --line-strong: #cbd5e1;
-  --ink: #0f172a;
+  --surface-2: #eff3f8;
+  --surface-3: #e3eaf2;
+  --line: rgba(12, 19, 34, 0.09);
+  --line-strong: rgba(12, 19, 34, 0.16);
+  --ink: #0c1322;
   --ink-2: #334155;
   --muted: #64748b;
 
-  --brand: #4f46e5;
-  --brand-2: #6366f1;
-  --brand-hover: #4338ca;
-  --brand-soft: rgba(79, 70, 229, 0.09);
-  --brand-line: rgba(79, 70, 229, 0.28);
-  --brand-ink: #4338ca;
+  --brand: #0a7b9a;
+  --brand-2: #0284c7;
+  --brand-hover: #08637c;
+  --brand-soft: rgba(10, 123, 154, 0.1);
+  --brand-line: rgba(10, 123, 154, 0.28);
+  --brand-ink: #08637c;
   --brand-on: #ffffff;
-  --ring: rgba(79, 70, 229, 0.22);
+  --ring: rgba(10, 123, 154, 0.24);
 
   --ok: #059669;
   --ok-soft: rgba(5, 150, 105, 0.1);
-  --ok-line: rgba(5, 150, 105, 0.25);
+  --ok-line: rgba(5, 150, 105, 0.26);
   --warn: #d97706;
   --warn-soft: rgba(217, 119, 6, 0.11);
-  --warn-line: rgba(217, 119, 6, 0.26);
+  --warn-line: rgba(217, 119, 6, 0.28);
   --bad: #e11d48;
   --bad-soft: rgba(225, 29, 72, 0.1);
-  --bad-line: rgba(225, 29, 72, 0.24);
+  --bad-line: rgba(225, 29, 72, 0.26);
   --info: #0284c7;
   --info-soft: rgba(2, 132, 199, 0.1);
-  --info-line: rgba(2, 132, 199, 0.24);
+  --info-line: rgba(2, 132, 199, 0.26);
 
-  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-md: 0 10px 25px -5px rgba(15, 23, 42, 0.08), 0 4px 10px -4px rgba(15, 23, 42, 0.04);
-  --shadow-lg: 0 24px 48px -12px rgba(15, 23, 42, 0.18);
+  --shadow-xs: 0 1px 2px rgba(12, 19, 34, 0.04);
+  --shadow-sm: 0 2px 6px -1px rgba(12, 19, 34, 0.06), 0 1px 2px rgba(12, 19, 34, 0.04);
+  --shadow-md: 0 12px 28px -6px rgba(12, 19, 34, 0.09), 0 4px 10px -4px rgba(12, 19, 34, 0.04);
+  --shadow-lg: 0 24px 50px -12px rgba(12, 19, 34, 0.18);
 
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
@@ -47,24 +47,24 @@
 }
 
 :root[data-theme="dark"] {
-  --bg: #090d16;
-  --surface: #111827;
-  --surface-2: #182234;
-  --surface-3: #223047;
+  --bg: #070c16;
+  --surface: #0e1624;
+  --surface-2: #152033;
+  --surface-3: #1e2d45;
   --line: rgba(255, 255, 255, 0.08);
   --line-strong: rgba(255, 255, 255, 0.16);
   --ink: #f1f5f9;
   --ink-2: #cbd5e1;
-  --muted: #94a3b8;
+  --muted: #8fa3bc;
 
-  --brand: #818cf8;
-  --brand-2: #6366f1;
-  --brand-hover: #a5b4fc;
-  --brand-soft: rgba(129, 140, 248, 0.14);
-  --brand-line: rgba(129, 140, 248, 0.34);
-  --brand-ink: #a5b4fc;
-  --brand-on: #090d16;
-  --ring: rgba(129, 140, 248, 0.3);
+  --brand: #38bdf8;
+  --brand-2: #2dd4bf;
+  --brand-hover: #7dd3fc;
+  --brand-soft: rgba(56, 189, 248, 0.14);
+  --brand-line: rgba(56, 189, 248, 0.34);
+  --brand-ink: #7dd3fc;
+  --brand-on: #070c16;
+  --ring: rgba(56, 189, 248, 0.3);
 
   --ok: #34d399;
   --ok-soft: rgba(52, 211, 153, 0.14);
@@ -79,10 +79,10 @@
   --info-soft: rgba(56, 189, 248, 0.14);
   --info-line: rgba(56, 189, 248, 0.28);
 
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.25);
-  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.3);
-  --shadow-md: 0 12px 28px -6px rgba(0, 0, 0, 0.45);
-  --shadow-lg: 0 24px 54px -12px rgba(0, 0, 0, 0.65);
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-sm: 0 3px 10px -2px rgba(0, 0, 0, 0.36);
+  --shadow-md: 0 14px 32px -8px rgba(0, 0, 0, 0.52);
+  --shadow-lg: 0 26px 58px -14px rgba(0, 0, 0, 0.72);
 }
 
 @layer base {
@@ -132,19 +132,38 @@
   background-color: var(--surface);
   border: 1px solid var(--line);
   box-shadow: var(--shadow-xs);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+:root[data-theme="dark"] .card-surface {
+  box-shadow: var(--shadow-xs), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.tide-backdrop {
+  background-image: radial-gradient(
+      ellipse 70% 45% at 50% -12%,
+      var(--brand-soft),
+      transparent 70%
+    ),
+    radial-gradient(
+      ellipse 40% 30% at 92% 4%,
+      color-mix(in srgb, var(--brand-2) 10%, transparent),
+      transparent 65%
+    );
 }
 
 .btn-primary {
   background: linear-gradient(135deg, var(--brand), var(--brand-2));
   color: var(--brand-on);
   border: 1px solid transparent;
-  box-shadow: 0 1px 2px rgba(79, 70, 229, 0.25);
-  transition: transform 0.12s ease, opacity 0.15s ease, box-shadow 0.15s ease;
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--brand) 28%, transparent);
+  transition: transform 0.12s ease, opacity 0.15s ease, box-shadow 0.16s ease,
+    filter 0.16s ease;
 }
 
 .btn-primary:hover:not(:disabled) {
-  opacity: 0.94;
-  box-shadow: 0 4px 12px rgba(79, 70, 229, 0.28);
+  filter: brightness(1.04);
+  box-shadow: 0 6px 16px -4px color-mix(in srgb, var(--brand) 38%, transparent);
 }
 
 .btn-primary:active:not(:disabled) {
@@ -152,7 +171,7 @@
 }
 
 .btn-primary:disabled {
-  opacity: 0.5;
+  opacity: 0.48;
   cursor: not-allowed;
 }
 
@@ -160,15 +179,18 @@
   background-color: var(--surface);
   color: var(--ink);
   border: 1px solid var(--line-strong);
-  transition: background-color 0.15s ease, border-color 0.15s ease;
+  box-shadow: var(--shadow-xs);
+  transition: background-color 0.15s ease, border-color 0.15s ease,
+    color 0.15s ease;
 }
 
 .btn-secondary:hover:not(:disabled) {
   background-color: var(--surface-2);
+  border-color: color-mix(in srgb, var(--line-strong) 80%, var(--ink));
 }
 
 .btn-secondary:disabled {
-  opacity: 0.5;
+  opacity: 0.48;
   cursor: not-allowed;
 }
 
@@ -184,15 +206,27 @@
   color: var(--ink);
 }
 
+.btn-ghost:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
 .btn-danger {
   background-color: var(--bad);
   color: #ffffff;
   border: 1px solid transparent;
-  transition: opacity 0.15s ease;
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--bad) 28%, transparent);
+  transition: opacity 0.15s ease, box-shadow 0.15s ease;
 }
 
 .btn-danger:hover:not(:disabled) {
-  opacity: 0.92;
+  opacity: 0.93;
+  box-shadow: 0 4px 12px -3px color-mix(in srgb, var(--bad) 35%, transparent);
+}
+
+.btn-danger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 /* In @layer components so Tailwind utilities (e.g. pl-9 for search icons) can override it. */
@@ -206,7 +240,11 @@
   padding: 0.55rem 0.75rem;
   font-size: 0.875rem;
   line-height: 1.4;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.field-input:hover:not(:disabled):not(:focus) {
+  border-color: color-mix(in srgb, var(--line-strong) 75%, var(--ink));
 }
 
 .field-input:focus {

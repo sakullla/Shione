@@ -51,6 +51,11 @@ export function AccountPage({
     setTab(initialTab);
   }, [initialTab]);
 
+  function selectTab(next: "profile" | "usage" | "rules") {
+    setTab(next);
+    navigateTo(next === "profile" ? "account" : `account/${next}`);
+  }
+
   // Profile & Password
   const [displayName, setDisplayName] = useState(account?.name || "");
   const [savingProfile, setSavingProfile] = useState(false);
@@ -312,7 +317,7 @@ export function AccountPage({
             key={item.id}
             type="button"
             onClick={() =>
-              setTab(item.id as "profile" | "usage" | "rules")
+              selectTab(item.id as "profile" | "usage" | "rules")
             }
             className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors ${
               tab === item.id
@@ -686,12 +691,18 @@ export function AccountPage({
           />
         ) : (
           <Card noPadding>
-            <div className="divide-y divide-[var(--line)]">
-              <PagedList items={rules} pageSize={25} nameOf={(rule) => rule.name}>
-                {(page) => page.map((r) => (
+            <PagedList
+              items={rules}
+              pageSize={25}
+              nameOf={(rule) => rule.name}
+              searchClassName="border-b border-[var(--line)] bg-[var(--surface-2)]/35 px-4 py-3 sm:px-5"
+            >
+              {(page) => (
+                <div className="divide-y divide-[var(--line)]">
+                  {page.map((r) => (
                     <div
                       key={r.id}
-                      className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5"
+                      className="flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-[var(--surface-2)]/40 sm:flex-row sm:items-center sm:justify-between sm:px-5"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
@@ -727,8 +738,9 @@ export function AccountPage({
                       </div>
                     </div>
                   ))}
-              </PagedList>
-            </div>
+                </div>
+              )}
+            </PagedList>
           </Card>
         ))}
 

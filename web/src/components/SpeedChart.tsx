@@ -120,7 +120,7 @@ export function SpeedChart({
   return (
     <div
       data-testid="speed-chart"
-      className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-3.5"
+      className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/45 p-3.5 shadow-[var(--shadow-xs)]"
     >
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">

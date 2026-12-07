@@ -190,6 +190,8 @@ export function WorkbenchPage({
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [previewConfigKey, setPreviewConfigKey] = useState<string>("");
   const [previewing, setPreviewing] = useState(false);
+  const [previewSearch, setPreviewSearch] = useState("");
+  const [previewExpanded, setPreviewExpanded] = useState(false);
 
   // Launch state & inline diagnostics
   const [submitting, setSubmitting] = useState(false);
@@ -679,6 +681,8 @@ export function WorkbenchPage({
       });
       setPreview(res);
       setPreviewConfigKey(currentConfigKey);
+      setPreviewSearch("");
+      setPreviewExpanded(false);
       toast(t("预览完成：匹配 {0} 个节点。", res.filtered), "ok");
     } catch (e) {
       setLaunchError(e instanceof Error ? e.message : t("预览失败，请检查输入。"));
@@ -982,7 +986,14 @@ export function WorkbenchPage({
         </div>
       ) : (
       /* Main 3-Step Unified Workbench Card */
-      <div className="card-surface overflow-hidden rounded-2xl">
+      <div className="card-surface overflow-hidden rounded-2xl shadow-[var(--shadow-sm)]">
+        <div
+          className="h-1 w-full"
+          style={{
+            background:
+              "linear-gradient(90deg, var(--brand), var(--brand-2), #14b8a6)",
+          }}
+        />
         {/* Step 1: Node Source */}
         <div className="border-b border-[var(--line)] p-4 sm:p-6">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -1128,7 +1139,7 @@ export function WorkbenchPage({
             </span>
           </div>
 
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
             {(catalog?.quick_presets || []).map((preset, idx) => {
               const active = activePresetId === preset.id;
               const icons = [
@@ -1143,18 +1154,18 @@ export function WorkbenchPage({
                   type="button"
                   aria-pressed={active}
                   onClick={() => selectPreset(preset.id)}
-                  className={`group flex flex-col items-start rounded-xl border p-3.5 text-left transition-all ${
+                  className={`group flex flex-col items-start rounded-xl border p-3 text-left transition-all sm:p-3.5 ${
                     active
-                      ? "border-[var(--brand)] bg-[var(--brand-soft)] shadow-xs"
+                      ? "border-[var(--brand)] bg-[var(--brand-soft)] shadow-[var(--shadow-xs)] ring-1 ring-inset ring-[var(--brand-line)]"
                       : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)]/50"
                   }`}
                 >
                   <div className="flex w-full items-center justify-between gap-2">
                     <span
-                      className={`inline-flex h-7 w-7 items-center justify-center rounded-lg ${
+                      className={`inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
                         active
                           ? "bg-[var(--brand)] text-[var(--brand-on)]"
-                          : "bg-[var(--surface-2)] text-[var(--ink-2)]"
+                          : "bg-[var(--surface-2)] text-[var(--ink-2)] group-hover:text-[var(--brand-ink)]"
                       }`}
                     >
                       {icons[idx % icons.length]}
@@ -1163,10 +1174,10 @@ export function WorkbenchPage({
                       {(preset.items ?? []).length} {t("项")}
                     </span>
                   </div>
-                  <div className="mt-2.5 text-sm font-semibold text-[var(--ink)]">
+                  <div className="mt-2 text-xs font-semibold text-[var(--ink)] sm:mt-2.5 sm:text-sm">
                     {preset.name}
                   </div>
-                  <p className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-[var(--muted)]">
+                  <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-[var(--muted)] sm:text-xs">
                     {preset.description}
                   </p>
                 </button>
@@ -1181,7 +1192,14 @@ export function WorkbenchPage({
                 <Bookmark className="h-3.5 w-3.5" />
                 {t("常用方案")}：
               </span>
-              <PagedList key={catalog?.group_id} items={catalog?.rules || []} pageSize={20} nameOf={(rule) => rule.name}>
+              <PagedList
+                key={catalog?.group_id}
+                items={catalog?.rules || []}
+                pageSize={20}
+                nameOf={(rule) => rule.name}
+                searchClassName="w-full pt-1"
+                pagerClassName="w-full rounded-xl border border-[var(--line)]"
+              >
                 {(page) => page.map((rule) => {
                     const active = activeRuleId === rule.id;
                     return (
@@ -1382,26 +1400,81 @@ export function WorkbenchPage({
                 </div>
               )}
 
-              {(preview.nodes || []).length > 0 && (
-                <div className="mt-3 flex flex-wrap gap-1.5">
-                  {preview.nodes.slice(0, 12).map((n) => (
-                    <span
-                      key={n.instance_id}
-                      className="inline-flex items-center gap-1 rounded-md border border-[var(--line)] bg-[var(--surface-2)] px-2 py-0.5 text-xs"
-                    >
-                      <span className="max-w-[160px] truncate">{n.name}</span>
-                      <span className="text-[10px] uppercase text-[var(--muted)]">
-                        {n.protocol}
-                      </span>
-                    </span>
-                  ))}
-                  {preview.nodes.length > 12 && (
-                    <span className="px-2 py-0.5 text-xs text-[var(--muted)]">
-                      +{preview.nodes.length - 12} …
-                    </span>
-                  )}
-                </div>
-              )}
+              {(preview.nodes || []).length > 0 && (() => {
+                const q = previewSearch.trim().toLowerCase();
+                const matchedNodes = q
+                  ? preview.nodes.filter(
+                      (n) =>
+                        n.name.toLowerCase().includes(q) ||
+                        n.protocol.toLowerCase().includes(q)
+                    )
+                  : preview.nodes;
+                const visibleNodes = previewExpanded
+                  ? matchedNodes
+                  : matchedNodes.slice(0, 12);
+                const hiddenCount = matchedNodes.length - visibleNodes.length;
+                return (
+                  <div className="mt-3 space-y-2.5">
+                    {preview.nodes.length > 8 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="relative w-full sm:max-w-xs">
+                          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted)]" />
+                          <input
+                            type="search"
+                            value={previewSearch}
+                            onChange={(e) => setPreviewSearch(e.target.value)}
+                            placeholder={t("搜索预览节点或协议…")}
+                            className="field-input py-1 pl-8 text-xs"
+                          />
+                        </div>
+                        {matchedNodes.length > 12 && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewExpanded((v) => !v)}
+                            className="text-xs font-medium text-[var(--brand-ink)] hover:underline"
+                          >
+                            {previewExpanded
+                              ? t("收起节点列表")
+                              : t("展开全部 {0} 个节点", matchedNodes.length)}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {matchedNodes.length === 0 ? (
+                      <div className="py-2 text-xs text-[var(--muted)]">
+                        {t("没有匹配的预览节点")}
+                      </div>
+                    ) : (
+                      <div
+                        className={`flex flex-wrap gap-1.5 ${
+                          previewExpanded ? "max-h-64 overflow-y-auto pr-1" : ""
+                        }`}
+                      >
+                        {visibleNodes.map((n) => (
+                          <span
+                            key={n.instance_id}
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--line)] bg-[var(--surface-2)] px-2 py-0.5 text-xs"
+                          >
+                            <span className="max-w-[180px] truncate">{n.name}</span>
+                            <span className="font-mono text-[10px] uppercase text-[var(--muted)]">
+                              {n.protocol}
+                            </span>
+                          </span>
+                        ))}
+                        {hiddenCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewExpanded(true)}
+                            className="rounded-md border border-dashed border-[var(--line-strong)] px-2 py-0.5 text-xs font-medium text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
+                          >
+                            +{hiddenCount} {t("展开全部")}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -1916,6 +1989,54 @@ export function WorkbenchPage({
                   </div>
                 </div>
               )}
+
+              {/* Bottom reachable action bar so mobile users don't have to scroll back to top */}
+              <div className="mt-5 flex flex-col gap-2.5 border-t border-[var(--line)] pt-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--muted)] tabular-nums">
+                  <span>
+                    {t(
+                      "已选 {0} 项检测 · {1} 个执行节点",
+                      selectedItems.length,
+                      selectedBackends.length
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setAdvancedOpen(false)}
+                    className="font-medium text-[var(--brand-ink)] hover:underline"
+                  >
+                    {t("收起高级设置")}
+                  </button>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={previewing || submitting}
+                    onClick={runPreview}
+                    className="btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium sm:flex-none"
+                  >
+                    {previewing ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
+                    {t("解析预览")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submitting || inputTooLarge}
+                    onClick={startTest}
+                    className="btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-5 py-2 text-xs font-semibold sm:flex-none"
+                  >
+                    {submitting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Play className="h-3.5 w-3.5 fill-current" />
+                    )}
+                    {t("应用并开测")}
+                  </button>
+                </div>
+              </div>
             </div>
           )}
         </div>

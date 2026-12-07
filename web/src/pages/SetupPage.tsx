@@ -33,6 +33,49 @@ export function SetupPage({ info }: { info: SetupStatus }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
+  const hasTargets = (info.target_presets || []).length > 0;
+  const hasProbes = (info.probe_preset_packs || []).length > 0;
+  const accountReady =
+    username.trim().length > 0 &&
+    password.length >= 8 &&
+    password === confirmPwd;
+
+  const steps = [
+    { id: "setup-step-account", num: 1, label: t("管理员账号"), done: accountReady },
+    ...(hasTargets
+      ? [
+          {
+            id: "setup-step-targets",
+            num: 2,
+            label: t("检测目标"),
+            done: selectedPresets.length > 0,
+          },
+        ]
+      : []),
+    ...(hasProbes
+      ? [
+          {
+            id: "setup-step-probes",
+            num: hasTargets ? 3 : 2,
+            label: t("区域预设"),
+            done: selectedProbePacks.length > 0,
+          },
+        ]
+      : []),
+    {
+      id: "setup-step-retention",
+      num: 1 + (hasTargets ? 1 : 0) + (hasProbes ? 1 : 0) + 1,
+      label: t("留存策略"),
+      done: true,
+    },
+    {
+      id: "setup-step-integrations",
+      num: 1 + (hasTargets ? 1 : 0) + (hasProbes ? 1 : 0) + 2,
+      label: t("可选集成"),
+      done: Boolean(tgToken.trim() || substoreUrl.trim()),
+    },
+  ];
+
   function togglePreset(id: string) {
     setSelectedPresets((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
@@ -86,19 +129,19 @@ export function SetupPage({ info }: { info: SetupStatus }) {
   }
 
   return (
-    <div className="min-h-screen bg-[var(--bg)] px-4 py-8 sm:py-12">
+    <div className="tide-backdrop min-h-screen bg-[var(--bg)] px-4 py-8 sm:py-12">
       <div className="mx-auto max-w-2xl">
-        <div className="mb-6 flex items-center justify-between">
+        <div className="mb-5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <img
               src="/assets/mark.svg"
               alt=""
-              width={36}
-              height={36}
-              className="h-9 w-9 rounded-xl"
+              width={40}
+              height={40}
+              className="h-10 w-10 rounded-xl shadow-[var(--shadow-xs)]"
             />
             <div>
-              <h1 className="text-lg font-bold tracking-tight text-[var(--ink)]">
+              <h1 className="text-lg font-bold tracking-tight text-[var(--ink)] sm:text-xl">
                 {t("初始化汐音实例")}
               </h1>
               <p className="text-xs text-[var(--muted)]">
@@ -106,7 +149,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
               onClick={toggleLang}
@@ -130,12 +173,47 @@ export function SetupPage({ info }: { info: SetupStatus }) {
           </div>
         </div>
 
+        {/* Step Indicator Strip */}
+        <nav
+          aria-label={t("初始化步骤")}
+          className="card-surface mb-6 flex flex-wrap items-center gap-1.5 rounded-2xl p-2"
+        >
+          {steps.map((st) => (
+            <button
+              key={st.id}
+              type="button"
+              onClick={() =>
+                document
+                  .getElementById(st.id)
+                  ?.scrollIntoView({ behavior: "smooth", block: "start" })
+              }
+              className="inline-flex flex-1 min-w-[100px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-2)]"
+            >
+              <span
+                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold tabular-nums ${
+                  st.done
+                    ? "bg-[var(--brand)] text-[var(--brand-on)]"
+                    : "bg-[var(--surface-2)] text-[var(--muted)]"
+                }`}
+              >
+                {st.done ? <Check className="h-3 w-3" /> : st.num}
+              </span>
+              <span className="truncate">{st.label}</span>
+            </button>
+          ))}
+        </nav>
+
         <form onSubmit={onSubmit} className="space-y-5">
           {/* Step 1: Admin account */}
-          <section className="card-surface rounded-2xl p-5">
-            <h2 className="text-sm font-semibold text-[var(--ink)]">
-              1. {t("管理员账号")}
-            </h2>
+          <section id="setup-step-account" className="card-surface scroll-mt-4 rounded-2xl p-5">
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--brand)] text-xs font-bold text-[var(--brand-on)]">
+                1
+              </span>
+              <h2 className="text-sm font-semibold text-[var(--ink)]">
+                {t("管理员账号")}
+              </h2>
+            </div>
             <div className="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
               <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                 <span>{t("登录用户名")}</span>
@@ -183,15 +261,18 @@ export function SetupPage({ info }: { info: SetupStatus }) {
           </section>
 
           {/* Step 2: Target presets with transparent URL preview */}
-          {(info.target_presets || []).length > 0 && (
-            <section className="card-surface rounded-2xl p-5">
-              <div className="flex items-center gap-2">
+          {hasTargets && (
+            <section id="setup-step-targets" className="card-surface scroll-mt-4 rounded-2xl p-5">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--brand)] text-xs font-bold text-[var(--brand-on)]">
+                  2
+                </span>
                 <Sparkles className="h-4 w-4 text-[var(--brand)]" />
                 <h2 className="text-sm font-semibold text-[var(--ink)]">
-                  2. {t("推荐检测目标")}
+                  {t("推荐检测目标")}
                 </h2>
               </div>
-              <p className="mt-1 text-xs text-[var(--muted)]">
+              <p className="mt-1.5 text-xs text-[var(--muted)]">
                 {t("下方透明列示每组预设包含的具体外部探测地址，仅在您明确勾选后才会启用。")}
               </p>
               <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -279,12 +360,17 @@ export function SetupPage({ info }: { info: SetupStatus }) {
           )}
 
           {/* Optional probe packs */}
-          {(info.probe_preset_packs || []).length > 0 && (
-            <section className="card-surface rounded-2xl p-5">
-              <h2 className="text-sm font-semibold text-[var(--ink)]">
-                3. {t("可选区域流媒体 / AI 预设包")}
-              </h2>
-              <p className="mt-1 text-xs text-[var(--muted)]">
+          {hasProbes && (
+            <section id="setup-step-probes" className="card-surface scroll-mt-4 rounded-2xl p-5">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--brand)] text-xs font-bold text-[var(--brand-on)]">
+                  {hasTargets ? 3 : 2}
+                </span>
+                <h2 className="text-sm font-semibold text-[var(--ink)]">
+                  {t("可选区域流媒体 / AI 预设包")}
+                </h2>
+              </div>
+              <p className="mt-1.5 text-xs text-[var(--muted)]">
                 {t("按需勾选，初始化后也可随时在后台「检测能力」调整。")}
               </p>
               <div className="mt-3 flex flex-wrap gap-2">
@@ -311,11 +397,14 @@ export function SetupPage({ info }: { info: SetupStatus }) {
           )}
 
           {/* Retention */}
-          <section className="card-surface rounded-2xl p-5">
-            <div className="flex items-center gap-2">
+          <section id="setup-step-retention" className="card-surface scroll-mt-4 rounded-2xl p-5">
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--brand)] text-xs font-bold text-[var(--brand-on)]">
+                {1 + (hasTargets ? 1 : 0) + (hasProbes ? 1 : 0) + 1}
+              </span>
               <Shield className="h-4 w-4 text-[var(--brand)]" />
               <h2 className="text-sm font-semibold text-[var(--ink)]">
-                4. {t("测试记录留存策略")}
+                {t("测试记录留存策略")}
               </h2>
             </div>
             <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
@@ -346,10 +435,15 @@ export function SetupPage({ info }: { info: SetupStatus }) {
           </section>
 
           {/* Optional Integrations */}
-          <section className="card-surface rounded-2xl p-5">
-            <h2 className="text-sm font-semibold text-[var(--ink)]">
-              5. {t("可选集成（可跳过）")}
-            </h2>
+          <section id="setup-step-integrations" className="card-surface scroll-mt-4 rounded-2xl p-5">
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--surface-2)] text-xs font-bold text-[var(--ink-2)]">
+                {1 + (hasTargets ? 1 : 0) + (hasProbes ? 1 : 0) + 2}
+              </span>
+              <h2 className="text-sm font-semibold text-[var(--ink)]">
+                {t("可选集成（可跳过）")}
+              </h2>
+            </div>
             <div className="mt-3 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
               <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                 <span>Telegram Bot Token</span>

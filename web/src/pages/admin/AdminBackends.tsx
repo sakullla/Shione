@@ -99,7 +99,7 @@ function CommandTabsPanel({
                 <span
                   className={`rounded px-1 text-[10px] ${
                     tab === id
-                      ? "bg-white/20 text-white"
+                      ? "bg-[var(--brand-on)]/15 text-[var(--brand-on)]"
                       : "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
                   }`}
                 >

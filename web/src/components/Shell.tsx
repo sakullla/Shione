@@ -133,18 +133,23 @@ export function Shell({
     [groups, lang]
   );
 
+  const activeGroupObj = useMemo(
+    () => (activeGroup ? groups.find((g) => g.id === activeGroup) || null : null),
+    [activeGroup, groups]
+  );
+
   return (
-    <div className="flex min-h-screen bg-[var(--bg)] text-[var(--ink)]">
+    <div className="tide-backdrop flex min-h-screen bg-[var(--bg)] text-[var(--ink)]">
       {/* Desktop Left Sidebar */}
-      <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col border-r border-[var(--line)] bg-[var(--surface)] lg:flex">
+      <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col border-r border-[var(--line)] bg-[var(--surface)]/95 backdrop-blur-md lg:flex">
         <div className="flex h-15 items-center gap-2.5 border-b border-[var(--line)] px-4">
-          <a href="#home" className="flex items-center gap-2.5">
+          <a href="#home" className="group flex items-center gap-2.5">
             <img
               src="/assets/mark.svg"
               alt=""
-              width={28}
-              height={28}
-              className="h-7 w-7 rounded-lg"
+              width={30}
+              height={30}
+              className="h-7.5 w-7.5 rounded-xl shadow-[var(--shadow-xs)] transition-transform duration-150 group-hover:scale-[1.03]"
             />
             <div>
               <div className="text-sm font-bold tracking-tight text-[var(--ink)]">
@@ -159,10 +164,10 @@ export function Shell({
 
         {/* Workspace Scope Switcher (when user has groups) */}
         {groups.length > 0 && (
-          <div className="border-b border-[var(--line)] px-3 py-2.5">
+          <div className="border-b border-[var(--line)] px-3 py-3">
             <label
               htmlFor="desktop-workspace-select"
-              className="block text-[11px] font-medium text-[var(--muted)]"
+              className="block px-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]"
             >
               {t("资源空间")}
             </label>
@@ -173,7 +178,7 @@ export function Shell({
               onChange={setActiveGroup}
               options={workspaceOptions}
               minMenuWidth={216}
-              className="mt-1 py-1.5 text-xs font-medium"
+              className="mt-1.5 py-1.5 text-xs font-medium"
             />
           </div>
         )}
@@ -186,13 +191,21 @@ export function Shell({
                 key={item.id}
                 href={item.href}
                 aria-current={active ? "page" : undefined}
-                className={`flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${
+                className={`relative flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition-all ${
                   active
-                    ? "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                    ? "bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[var(--shadow-xs)] ring-1 ring-inset ring-[var(--brand-line)]"
                     : "text-[var(--ink-2)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
                 }`}
               >
-                {item.icon}
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute left-0 top-1/2 h-4 w-1 -translate-y-1/2 rounded-r-full bg-[var(--brand)]"
+                  />
+                )}
+                <span className={active ? "text-[var(--brand)]" : "text-[var(--muted)]"}>
+                  {item.icon}
+                </span>
                 <span>{item.label}</span>
               </a>
             );
@@ -201,8 +214,13 @@ export function Shell({
 
         {/* Bottom User Profile */}
         <div className="border-t border-[var(--line)] p-3">
-          <div className="flex items-center gap-2.5 rounded-xl bg-[var(--surface-2)] px-2.5 py-2">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--brand)] text-xs font-semibold text-[var(--brand-on)]">
+          <div className="flex items-center gap-2.5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/70 px-2.5 py-2">
+            <div
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-bold text-[var(--brand-on)] shadow-[var(--shadow-xs)]"
+              style={{
+                background: "linear-gradient(135deg, var(--brand), var(--brand-2))",
+              }}
+            >
               {avatarChar}
             </div>
             <div className="min-w-0 flex-1">
@@ -218,7 +236,7 @@ export function Shell({
               onClick={logout}
               title={t("退出登录")}
               aria-label={t("退出登录")}
-              className="rounded-lg p-1.5 text-[var(--muted)] hover:bg-[var(--surface)] hover:text-[var(--ink)]"
+              className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--ink)]"
             >
               <LogOut className="h-4 w-4" />
             </button>
@@ -229,28 +247,30 @@ export function Shell({
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Header */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--surface)]/92 px-3 backdrop-blur-md sm:gap-3 sm:px-4 lg:px-6">
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--surface)]/86 px-3 backdrop-blur-lg sm:gap-3 sm:px-4 lg:px-6">
           <div className="flex min-w-0 shrink-0 items-center gap-2">
-            <a href="#home" className="flex shrink-0 items-center gap-1.5 sm:gap-2 lg:hidden">
+            <a href="#home" className="flex shrink-0 items-center gap-2 lg:hidden">
               <img
                 src="/assets/mark.svg"
                 alt=""
-                width={24}
-                height={24}
-                className="h-6 w-6 shrink-0 rounded-md"
+                width={26}
+                height={26}
+                className="h-6.5 w-6.5 shrink-0 rounded-lg shadow-[var(--shadow-xs)]"
               />
               <span className="text-sm font-bold tracking-tight">Shione</span>
             </a>
             <div className="hidden items-center gap-1.5 text-xs text-[var(--muted)] lg:flex">
-              <span>{t("汐音")}</span>
-              <span>/</span>
-              <span className="font-medium text-[var(--ink)]">
+              <span className="font-medium text-[var(--ink-2)]">
+                {activeGroupObj ? activeGroupObj.name : t("汐音")}
+              </span>
+              <span className="opacity-50">/</span>
+              <span className="font-semibold text-[var(--ink)]">
                 {navItems.find((i) => i.id === route.page)?.label || t("测速")}
               </span>
             </div>
           </div>
 
-          <div className="flex min-w-0 items-center gap-1 sm:gap-2">
+          <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
             {groups.length > 0 && (
               <div className="min-w-0 lg:hidden">
                 <Select
@@ -269,16 +289,16 @@ export function Shell({
               <a
                 href={account?.role === "admin" ? "#admin/members/retention" : undefined}
                 title={t("当前实例测试记录留存策略")}
-                className={`hidden items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium sm:inline-flex ${
+                className={`hidden items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors sm:inline-flex ${
                   systemInfo.retention_days === 0
                     ? "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]"
-                    : "border-[var(--line)] bg-[var(--surface-2)] text-[var(--ink-2)]"
+                    : "border-[var(--line)] bg-[var(--surface-2)]/80 text-[var(--ink-2)] hover:border-[var(--line-strong)]"
                 }`}
               >
                 {systemInfo.retention_days === 0 ? (
                   <Shield className="h-3.5 w-3.5" />
                 ) : (
-                  <ShieldCheck className="h-3.5 w-3.5" />
+                  <ShieldCheck className="h-3.5 w-3.5 text-[var(--ok)]" />
                 )}
                 <span>{retentionLabel(systemInfo.retention_days)}</span>
               </a>
@@ -287,7 +307,7 @@ export function Shell({
             <button
               type="button"
               onClick={toggleLang}
-              className="btn-ghost inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-1.5 py-1.5 text-xs font-medium sm:px-2"
+              className="btn-ghost inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-medium"
             >
               <Globe className="h-3.5 w-3.5" />
               <span>{lang === "en" ? "中文" : "EN"}</span>
@@ -340,10 +360,10 @@ export function Shell({
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation (3 or 4 clean destinations) */}
+      {/* Mobile Bottom Navigation (frosted glass, 3 or 4 clean destinations) */}
       <nav
         aria-label={t("主导航")}
-        className="safe-bottom fixed inset-x-0 bottom-0 z-40 flex border-t border-[var(--line)] bg-[var(--surface)]/95 backdrop-blur-md lg:hidden"
+        className="safe-bottom fixed inset-x-0 bottom-0 z-40 flex border-t border-[var(--line)] bg-[var(--surface)]/88 px-2 backdrop-blur-xl lg:hidden"
       >
         {navItems.map((item) => {
           const active = route.page === item.id;
@@ -352,11 +372,17 @@ export function Shell({
               key={item.id}
               href={item.href}
               aria-current={active ? "page" : undefined}
-              className={`flex flex-1 flex-col items-center justify-center gap-1 py-2 text-[11px] font-medium transition-colors ${
+              className={`flex flex-1 flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-medium transition-colors ${
                 active ? "text-[var(--brand-ink)]" : "text-[var(--muted)]"
               }`}
             >
-              {item.icon}
+              <span
+                className={`flex h-7 w-11 items-center justify-center rounded-full transition-colors ${
+                  active ? "bg-[var(--brand-soft)] text-[var(--brand)]" : ""
+                }`}
+              >
+                {item.icon}
+              </span>
               <span>{item.label}</span>
             </a>
           );
