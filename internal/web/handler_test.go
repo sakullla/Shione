@@ -526,12 +526,12 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 		}
 	}
 
-	for _, req := range []string{"tide-theme", "tide-lang", "__applyTelegramTheme", "#f8fafc", "#090d16"} {
+	for _, req := range []string{"tide-theme", "tide-lang", "__applyTelegramTheme", "#f6f8fa", "#070c16"} {
 		if !strings.Contains(themeBoot, req) {
 			t.Errorf("dist/assets/theme-boot.js missing %q", req)
 		}
 	}
-	for _, req := range []string{"linearGradient", "#4f46e5", "#7c3aed", "#0891b2"} {
+	for _, req := range []string{"linearGradient", "#0a7b9a", "#0284c7", "#14b8a6"} {
 		if !strings.Contains(markSVG, req) {
 			t.Errorf("dist/assets/mark.svg missing %q", req)
 		}
@@ -559,7 +559,7 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 	if css == "" || js == "" {
 		t.Fatalf("missing compiled css (%d) or js (%d) assets in dist/assets", len(css), len(js))
 	}
-	for _, req := range []string{`data-theme=dark`, "#f8fafc", "#090d16", "#4f46e5", "#818cf8", "tabular-nums"} {
+	for _, req := range []string{`data-theme=dark`, "#f6f8fa", "#070c16", "#0a7b9a", "#38bdf8", "#2dd4bf", "tabular-nums"} {
 		if !strings.Contains(css, req) {
 			t.Errorf("compiled CSS missing token %q", req)
 		}
@@ -589,6 +589,11 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 		"offered_items",
 		"speed-chart",
 		"刷新邀请配置",
+		"ocean",
+		"paper",
+		"潮汐青",
+		"暖纸白",
+		"1:1 原图",
 	} {
 		if !strings.Contains(js, req) {
 			t.Errorf("compiled JS bundle missing expected feature/endpoint %q", req)
@@ -601,15 +606,24 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 	}
 }
 
-// TestBrandIconsUseIndigo keeps the bitmap icons (favicon, touch icon, mark)
-// on the 深海靛蓝 palette of mark.svg: indigo/violet, not the old teal.
-func TestBrandIconsUseIndigo(t *testing.T) {
-	indigo := func(name string, c color.Color) {
+// TestBrandIconsUsePrecisionTide keeps the bitmap icons (favicon, touch icon, mark)
+// on the Shione Precision Tide palette of mark.svg (#0a7b9a -> #0284c7 -> #14b8a6),
+// not the legacy indigo/violet palette.
+func TestBrandIconsUsePrecisionTide(t *testing.T) {
+	tideCyan := func(name string, c color.Color) {
 		t.Helper()
 		r, g, b, a := c.RGBA()
-		r, g, b = r>>8, g>>8, b>>8
-		if a>>8 < 200 || b < g+60 || r < g {
-			t.Errorf("%s: pixel rgb(%d,%d,%d) alpha %d is not the indigo brand colour", name, r, g, b, a>>8)
+		r, g, b, a = r>>8, g>>8, b>>8, a>>8
+		if a < 200 || r > 40 || g < 100 || b < 140 || b <= g || g <= r+60 {
+			t.Errorf("%s: pixel rgb(%d,%d,%d) alpha %d is not the Precision Tide brand colour", name, r, g, b, a)
+		}
+	}
+	tideTeal := func(name string, c color.Color) {
+		t.Helper()
+		r, g, b, a := c.RGBA()
+		r, g, b, a = r>>8, g>>8, b>>8, a>>8
+		if a < 200 || r > 40 || g < 150 || b < 150 {
+			t.Errorf("%s: pixel rgb(%d,%d,%d) alpha %d is not the Precision Tide teal stop", name, r, g, b, a)
 		}
 	}
 	decode := func(name string, raw []byte) image.Image {
@@ -629,27 +643,34 @@ func TestBrandIconsUseIndigo(t *testing.T) {
 		return raw
 	}
 	touch := decode("touch-icon.png", read("dist/assets/touch-icon.png"))
-	if touch.Bounds().Dx() != 180 {
+	if touch.Bounds().Dx() != 180 || touch.Bounds().Dy() != 180 {
 		t.Errorf("touch icon is %v, want 180x180", touch.Bounds())
 	}
-	indigo("touch-icon.png", touch.At(12, 12))
+	tideCyan("touch-icon.png top-left", touch.At(12, 12))
+	tideTeal("touch-icon.png bottom-right", touch.At(168, 168))
 	mark := decode("mark.png", read("dist/assets/mark.png"))
-	indigo("mark.png", mark.At(32, 4))
+	if mark.Bounds().Dx() != 64 || mark.Bounds().Dy() != 64 {
+		t.Errorf("mark icon is %v, want 64x64", mark.Bounds())
+	}
+	if _, _, _, cornerA := mark.At(0, 0).RGBA(); cornerA>>8 != 0 {
+		t.Errorf("mark.png corner alpha = %d, want 0 (rounded square)", cornerA>>8)
+	}
+	tideCyan("mark.png", mark.At(32, 4))
 	// favicon.ico: every entry is a PNG of the same mark.
 	ico := read("dist/assets/favicon.ico")
 	if len(ico) < 6 || binary.LittleEndian.Uint16(ico[2:]) != 1 {
 		t.Fatal("favicon.ico is not an icon file")
 	}
 	n := int(binary.LittleEndian.Uint16(ico[4:]))
-	if n < 2 {
-		t.Fatalf("favicon.ico has %d sizes", n)
+	if n < 3 {
+		t.Fatalf("favicon.ico has %d sizes, want >= 3", n)
 	}
 	for i := 0; i < n; i++ {
 		e := ico[6+16*i:]
 		size, off := binary.LittleEndian.Uint32(e[8:]), binary.LittleEndian.Uint32(e[12:])
 		img := decode(fmt.Sprintf("favicon.ico#%d", i), ico[off:off+size])
 		w := img.Bounds().Dx()
-		indigo(fmt.Sprintf("favicon.ico %dpx", w), img.At(w/2, w/10))
+		tideCyan(fmt.Sprintf("favicon.ico %dpx", w), img.At(w/2, w/10))
 	}
 }
 
@@ -938,6 +959,13 @@ func TestWebHandlerDirectLaunchProbesAndReportCustomization(t *testing.T) {
 	code, hdr, pngBytes := do("GET", pngPath, nil, "")
 	if code != http.StatusOK || hdr.Get("Content-Type") != "image/png" || !bytes.HasPrefix(pngBytes, []byte{0x89, 'P', 'N', 'G'}) {
 		t.Fatalf("customized report PNG failed: code=%d type=%q len=%d", code, hdr.Get("Content-Type"), len(pngBytes))
+	}
+	for _, theme := range []string{"ocean", "paper"} {
+		themedPath := fmt.Sprintf("/v1/reports/%d/image.png?scale=1&theme=%s", created.ReportNumber, theme)
+		code, hdr, pngBytes = do("GET", themedPath, nil, "")
+		if code != http.StatusOK || hdr.Get("Content-Type") != "image/png" || !bytes.HasPrefix(pngBytes, []byte{0x89, 'P', 'N', 'G'}) {
+			t.Fatalf("report PNG theme=%s failed: code=%d type=%q len=%d", theme, code, hdr.Get("Content-Type"), len(pngBytes))
+		}
 	}
 
 	// 4. Save and retrieve cross-device preferences including report_prefs.

@@ -1,140 +1,257 @@
-"""Build Shione's wave emblem and runtime assets offline. Requires Pillow."""
+"""Generate Shione's Precision Tide bitmap icons offline using Python's stdlib.
+
+Outputs matching web/public/assets/mark.svg (Shione Precision Tide palette:
+#0a7b9a -> #0284c7 -> #14b8a6 with three white wave crests):
+  - web/public/assets/mark.png        (64x64 RGBA rounded mark)
+  - web/public/assets/touch-icon.png  (180x180 RGB opaque Apple touch icon)
+  - web/public/assets/favicon.ico     (16/32/48px RGBA PNG-in-ICO bundle)
+"""
+
+from __future__ import annotations
+
+import math
+import struct
+import zlib
 from pathlib import Path
-from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
-WEB = ROOT / "internal/web/assets"
-REPORT = ROOT / "internal/report/assets"
-MASTER = ROOT / "docs/design/shione-avatar.png"
-SIZE = 1024
+OUT_DIR = ROOT / "web" / "public" / "assets"
 
-def ribbon(draw, start, curves, color):
-    points = [start]
-    for first, second, end in curves:
-        x, y = points[-1]
-        for i in range(1, 49):
-            t = i / 48
-            u = 1 - t
-            points.append((
-                u**3*x + 3*u*u*t*first[0] + 3*u*t*t*second[0] + t**3*end[0],
-                u**3*y + 3*u*u*t*first[1] + 3*u*t*t*second[1] + t**3*end[1],
-            ))
-    draw.polygon(points, fill=color)
+VIEWBOX = 48.0
+CORNER_RADIUS = 14.0
+STROKE_HALF_WIDTH = 3.4 / 2.0
 
-def wave_icon():
-    image = Image.new("RGB", (SIZE, SIZE), "#102F3A")
-    draw = ImageDraw.Draw(image)
-    # A breaking crest and its offset echo share the upward sweep of a tide gauge.
-    ribbon(draw, (110, 612), [
-        ((318, 620), (350, 225), (657, 249)),
-        ((749, 257), (803, 311), (812, 373)),
-        ((708, 316), (651, 373), (620, 434)),
-        ((541, 609), (358, 741), (110, 612)),
-    ], "#72E6CA")
-    ribbon(draw, (210, 710), [
-        ((330, 743), (447, 704), (560, 594)),
-        ((713, 440), (787, 460), (916, 544)),
-        ((765, 518), (726, 601), (622, 683)),
-        ((500, 782), (354, 819), (210, 710)),
-    ], "#F6CE85")
-    # The pale fold and blush underside give the ribbon its cel-shaded profile.
-    ribbon(draw, (274, 582), [
-        ((423, 474), (449, 260), (649, 265)),
-        ((469, 303), (463, 482), (274, 582)),
-    ], "#D3F9EE")
-    ribbon(draw, (403, 750), [
-        ((589, 715), (680, 483), (841, 519)),
-        ((705, 524), (643, 695), (478, 750)),
-        ((443, 759), (419, 757), (403, 750)),
-    ], "#EBAAA9")
-    return image
+# Exact linearGradient stops from web/public/assets/mark.svg.
+GRADIENT_STOPS: list[tuple[float, tuple[float, float, float]]] = [
+    (0.00, (10.0, 123.0, 154.0)),   # #0a7b9a
+    (0.55, (2.0, 132.0, 199.0)),    # #0284c7
+    (1.00, (20.0, 184.0, 166.0)),   # #14b8a6
+]
+
+# Exact cubic Bezier wave crests from web/public/assets/mark.svg:
+#   M8 20c6 0 8-10 15-10s9 10 17 10   (opacity 0.58)
+#   M8 27c7 0 8-11 15-11s10 11 17 11  (opacity 0.82)
+#   M8 34c7 0 9-10 15-10s10 10 17 10  (opacity 1.00)
+WAVE_SPECS: list[tuple[float, list[tuple[tuple[float, float], ...]]]] = [
+    (
+        0.58,
+        [
+            ((8.0, 20.0), (14.0, 20.0), (16.0, 10.0), (23.0, 10.0)),
+            ((23.0, 10.0), (30.0, 10.0), (32.0, 20.0), (40.0, 20.0)),
+        ],
+    ),
+    (
+        0.82,
+        [
+            ((8.0, 27.0), (15.0, 27.0), (16.0, 16.0), (23.0, 16.0)),
+            ((23.0, 16.0), (30.0, 16.0), (33.0, 27.0), (40.0, 27.0)),
+        ],
+    ),
+    (
+        1.00,
+        [
+            ((8.0, 34.0), (15.0, 34.0), (17.0, 24.0), (23.0, 24.0)),
+            ((23.0, 24.0), (29.0, 24.0), (33.0, 34.0), (40.0, 34.0)),
+        ],
+    ),
+]
 
 
-def mascot():
-    """Original sea-fox mask. All curves share one 256-unit drawing grid."""
-    image = Image.new("RGBA", (SIZE, SIZE))
-    draw = ImageDraw.Draw(image)
-    ink, fur, foam, shade = "#173C49", "#FFF5DB", "#9AE9D8", "#50AEAD"
-
-    def shape(color, start, *segments):
-        def scale(p):
-            return (4 * p[0], 4 * p[1])
-        ribbon(draw, scale(start), [
-            tuple(scale(segment[i:i+2]) for i in range(0,6,2))
-            for segment in segments
-        ], color)
-
-    # Ears and cheek tufts form a single silhouette at avatar size.
-    shape(ink, (40,117), (33,91,35,53,46,31), (69,40,84,55,96,69),
-          (116,61,143,59,161,65), (178,48,198,36,211,33),
-          (219,60,216,94,213,111), (221,131,216,148,226,154),
-          (220,159,212,162,206,163), (208,168,214,173,218,175),
-          (202,179,194,184,182,189), (167,207,146,219,128,225),
-          (105,218,84,199,71,191), (60,188,48,181,35,179),
-          (41,175,45,171,49,167), (39,165,32,162,26,157),
-          (38,151,41,139,40,117))
-    shape(fur, (48,117), (41,88,42,57,49,41), (70,53,85,66,94,77),
-          (117,69,143,67,163,73), (179,55,193,47,207,42),
-          (213,66,209,96,205,115), (214,135,208,149,217,155),
-          (213,158,206,159,198,161), (201,166,203,171,207,174),
-          (195,177,187,182,177,184), (162,202,143,212,128,217),
-          (111,212,88,193,77,185), (67,183,58,178,47,176),
-          (52,172,56,168,59,163), (49,162,41,159,37,157),
-          (45,149,49,135,48,117))
-    shape("#F4B5A7",(49,53),(58,59,73,72,80,83),(66,84,59,93,53,103),(48,88,47,68,49,53))
-    shape("#F4B5A7",(202,53),(204,69,202,90,198,101),(191,87,181,83,174,81),(182,71,192,59,202,53))
-    # Asymmetric cel-shaded fringe, curling over the left eye.
-    shape(shade,(43,127),(45,87,73,75,98,70),(113,69,124,59,128,48),
-          (134,55,136,62,133,67),(157,52,181,57,193,66),
-          (180,66,177,71,174,75),(189,80,203,92,206,106),
-          (181,87,154,87,137,98),(131,111,117,125,92,128),
-          (101,119,106,111,108,104),(92,119,76,128,57,129),
-          (60,146,58,152,51,159),(46,148,43,137,43,127))
-    shape(foam,(43,119),(49,85,75,77,99,71),(116,68,123,57,128,48),
-          (132,57,130,68,125,73),(145,63,170,56,188,66),
-          (176,66,164,74,161,78),(178,78,191,87,196,94),
-          (173,84,151,86,137,96),(120,111,110,116,101,118),
-          (110,109,115,101,116,96),(94,111,81,120,57,123),
-          (56,134,54,142,52,146),(47,137,44,128,43,119))
-    shape("#DEFFF0",(60,104),(74,82,100,84,116,73),(108,87,84,89,60,104))
-    # Narrow eye silhouettes, amber irises, and a small shared catchlight.
-    for mirror in (False,True):
-        def eye_shape(color,start,*segments):
-            if mirror:
-                start=(256-start[0],start[1])
-                segments=[tuple(256-v if i%2==0 else v for i,v in enumerate(seg)) for seg in segments]
-            shape(color,start,*segments)
-        eye_shape(ink,(63,132),(80,133,98,133,111,145),(108,159,100,165,89,162),
-                  (79,158,75,149,71,143),(68,141,65,136,63,132))
-        eye_shape("#F1B96D",(80,141),(87,141,98,143,104,147),(102,157,95,161,90,157),
-                  (84,154,82,147,80,141))
-        eye_shape("#FFF9E1",(82,141),(85,139,89,141,89,144),(88,148,84,146,82,141))
-        eye_shape("#DE978E",(62,154),(69,156,73,158,78,163),(74,163,67,161,62,154))
-    shape(ink,(121,173),(125,170,132,170,136,173),(134,178,131,179,128,180),
-          (125,178,123,176,121,173))
-    shape("#EBB7A2",(114,188),(121,191,125,188,128,186),(132,189,137,191,143,187),
-          (140,197,134,198,128,193),(123,198,118,195,114,188))
-    # A four-point tide-star hairpin.
-    shape("#D29368",(168,82),(171,95,172,97,182,100),(172,102,171,108,168,118),
-          (166,106,162,103,155,100),(164,97,166,91,168,82))
-    shape("#FFE4A6",(167,81),(170,92,172,96,180,98),(172,101,170,104,167,114),
-          (165,104,161,100,154,98),(162,95,165,91,167,81))
-    return image
+def _clamp(value: float, low: float, high: float) -> float:
+    if value < low:
+        return low
+    if value > high:
+        return high
+    return value
 
 
-def main():
-    wave = wave_icon()
-    portrait = mascot()
-    image = Image.new("RGB", portrait.size, "#102F3A")
-    image.paste(portrait, mask=portrait.getchannel("A"))
-    portrait.resize((384,384),Image.Resampling.LANCZOS).save(WEB/"shione.png", optimize=True)
-    MASTER.parent.mkdir(parents=True, exist_ok=True)
-    image.save(MASTER, optimize=True)
-    for size, path in [(180, WEB/"touch-icon.png"), (64, WEB/"mark.png")]:
-        image.resize((size, size), Image.Resampling.LANCZOS).save(path, optimize=True)
-    for size, path in [(44, REPORT/"mark.png"), (104, REPORT/"portrait.png")]:
-        portrait.resize((size, size), Image.Resampling.LANCZOS).save(path, optimize=True)
-    wave.save(WEB/"favicon.ico", sizes=[(16,16), (32,32), (48,48)])
+def _sample_cubic(
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    p3: tuple[float, float],
+    steps: int = 48,
+) -> list[tuple[float, float]]:
+    pts: list[tuple[float, float]] = []
+    for i in range(steps + 1):
+        t = i / steps
+        u = 1.0 - t
+        uu = u * u
+        tt = t * t
+        x = (
+            uu * u * p0[0]
+            + 3.0 * uu * t * p1[0]
+            + 3.0 * u * tt * p2[0]
+            + tt * t * p3[0]
+        )
+        y = (
+            uu * u * p0[1]
+            + 3.0 * uu * t * p1[1]
+            + 3.0 * u * tt * p2[1]
+            + tt * t * p3[1]
+        )
+        pts.append((x, y))
+    return pts
+
+
+def _precompute_waves() -> list[tuple[float, float, float, list[tuple[float, float, float, float, float]]]]:
+    """Flatten each wave path into line segments with a vertical bounding box."""
+    prepared = []
+    for opacity, cubics in WAVE_SPECS:
+        points: list[tuple[float, float]] = []
+        for idx, (p0, p1, p2, p3) in enumerate(cubics):
+            sampled = _sample_cubic(p0, p1, p2, p3)
+            points.extend(sampled if idx == 0 else sampled[1:])
+        segments: list[tuple[float, float, float, float, float]] = []
+        min_y = min(p[1] for p in points)
+        max_y = max(p[1] for p in points)
+        for (ax, ay), (bx, by) in zip(points, points[1:]):
+            dx = bx - ax
+            dy = by - ay
+            len_sq = dx * dx + dy * dy
+            if len_sq > 0.0:
+                segments.append((ax, ay, dx, dy, len_sq))
+        prepared.append((opacity, min_y, max_y, segments))
+    return prepared
+
+
+WAVES = _precompute_waves()
+
+
+def _gradient_color(t: float) -> tuple[float, float, float]:
+    t = _clamp(t, 0.0, 1.0)
+    for (t0, c0), (t1, c1) in zip(GRADIENT_STOPS, GRADIENT_STOPS[1:]):
+        if t <= t1:
+            local = (t - t0) / (t1 - t0) if t1 > t0 else 0.0
+            return (
+                c0[0] + (c1[0] - c0[0]) * local,
+                c0[1] + (c1[1] - c0[1]) * local,
+                c0[2] + (c1[2] - c0[2]) * local,
+            )
+    return GRADIENT_STOPS[-1][1]
+
+
+def _distance_to_segments(
+    px: float,
+    py: float,
+    segments: list[tuple[float, float, float, float, float]],
+) -> float:
+    best_sq = float("inf")
+    for ax, ay, dx, dy, len_sq in segments:
+        proj = ((px - ax) * dx + (py - ay) * dy) / len_sq
+        if proj < 0.0:
+            proj = 0.0
+        elif proj > 1.0:
+            proj = 1.0
+        cx = ax + proj * dx
+        cy = ay + proj * dy
+        dist_sq = (px - cx) * (px - cx) + (py - cy) * (py - cy)
+        if dist_sq < best_sq:
+            best_sq = dist_sq
+    return math.sqrt(best_sq)
+
+
+def _render_icon(size: int, *, rounded: bool, rgba: bool) -> bytes:
+    """Render an anti-aliased PNG of the Shione Precision Tide mark."""
+    px_unit = VIEWBOX / float(size)
+    half_box = VIEWBOX * 0.5
+    inner_extent = half_box - CORNER_RADIUS
+    y_margin = STROKE_HALF_WIDTH + px_unit * 1.5
+    rows = bytearray()
+
+    for py in range(size):
+        rows.append(0)  # PNG filter type 0 (None)
+        vy = (py + 0.5) * px_unit
+        active_waves = [
+            (opacity, segs)
+            for opacity, min_y, max_y, segs in WAVES
+            if min_y - y_margin <= vy <= max_y + y_margin
+        ]
+        for px in range(size):
+            vx = (px + 0.5) * px_unit
+
+            if rounded:
+                qx = abs(vx - half_box) - inner_extent
+                qy = abs(vy - half_box) - inner_extent
+                d_bg = (
+                    math.hypot(max(qx, 0.0), max(qy, 0.0))
+                    + min(max(qx, qy), 0.0)
+                    - CORNER_RADIUS
+                )
+                bg_alpha = _clamp(0.5 - d_bg / px_unit, 0.0, 1.0)
+                if bg_alpha <= 0.0:
+                    rows.extend((0, 0, 0, 0))
+                    continue
+            else:
+                bg_alpha = 1.0
+
+            r, g, b = _gradient_color((vx + vy) / (2.0 * VIEWBOX))
+
+            for opacity, segs in active_waves:
+                dist = _distance_to_segments(vx, vy, segs)
+                cov = _clamp(0.5 - (dist - STROKE_HALF_WIDTH) / px_unit, 0.0, 1.0)
+                if cov > 0.0:
+                    a = cov * opacity
+                    inv = 1.0 - a
+                    r = r * inv + 255.0 * a
+                    g = g * inv + 255.0 * a
+                    b = b * inv + 255.0 * a
+
+            ri = int(round(_clamp(r, 0.0, 255.0)))
+            gi = int(round(_clamp(g, 0.0, 255.0)))
+            bi = int(round(_clamp(b, 0.0, 255.0)))
+            if rgba:
+                ai = int(round(_clamp(bg_alpha * 255.0, 0.0, 255.0)))
+                rows.extend((ri, gi, bi, ai))
+            else:
+                rows.extend((ri, gi, bi))
+
+    color_type = 6 if rgba else 2
+    return _encode_png(size, size, color_type, bytes(rows))
+
+
+def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
+    crc = zlib.crc32(chunk_type)
+    crc = zlib.crc32(data, crc) & 0xFFFFFFFF
+    return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
+
+
+def _encode_png(width: int, height: int, color_type: int, scanlines: bytes) -> bytes:
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
+    idat = zlib.compress(scanlines, level=9)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", ihdr)
+        + _png_chunk(b"IDAT", idat)
+        + _png_chunk(b"IEND", b"")
+    )
+
+
+def _encode_ico(png_images: list[tuple[int, bytes]]) -> bytes:
+    header = struct.pack("<HHH", 0, 1, len(png_images))
+    offset = 6 + 16 * len(png_images)
+    directory = bytearray()
+    payload = bytearray()
+    for size, png_bytes in png_images:
+        dim = 0 if size >= 256 else size
+        directory.extend(
+            struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(png_bytes), offset)
+        )
+        payload.extend(png_bytes)
+        offset += len(png_bytes)
+    return header + bytes(directory) + bytes(payload)
+
+
+def main() -> None:
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    (OUT_DIR / "mark.png").write_bytes(_render_icon(64, rounded=True, rgba=True))
+    (OUT_DIR / "touch-icon.png").write_bytes(_render_icon(180, rounded=False, rgba=False))
+    favicon_entries = [
+        (size, _render_icon(size, rounded=True, rgba=True))
+        for size in (16, 32, 48)
+    ]
+    (OUT_DIR / "favicon.ico").write_bytes(_encode_ico(favicon_entries))
+
 
 if __name__ == "__main__":
     main()
