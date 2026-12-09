@@ -31,7 +31,7 @@ var (
 	reSpotifyURLIntl       = regexp.MustCompile(`(?i)/intl-([a-z]{2})(?:/|$)`)
 	reTikTokCookie         = regexp.MustCompile(`(?mi)(?:^|;[ ]*)TTRegionCode=([A-Za-z]{2})(?:;|$)`)
 	reTikTokStoreRegion    = regexp.MustCompile(`(?i)"store_region"\s*:\s*"([A-Za-z]{2})"`)
-	reTikTokBodyRegion     = regexp.MustCompile(`(?i)"(?:region|ttRegionCode)"\s*:\s*"([A-Za-z]{2})"`)
+	reTikTokBodyRegion     = regexp.MustCompile(`(?i)"(?:region|regionCode|ttRegionCode|store_region)"\s*:\s*"([A-Za-z]{2})"`)
 	reCopilotRevIpCC       = regexp.MustCompile(`(?i)RevIpCC\s*:\s*"([A-Za-z]{2})"`)
 	reCopilotMarket        = regexp.MustCompile(`(?i)(?:mkt=[a-z]{2}-|cc=|"market"\s*:\s*"[a-z]{2}-)([A-Za-z]{2})`)
 	reViuURLRegion         = regexp.MustCompile(`(?i)/ott/([a-z]{2})(?:/|$)`)
@@ -86,6 +86,50 @@ func firstNonEmptyCC(vals ...string) string {
 	return ""
 }
 
+// browserNavHeaders clones caller headers and fills in standard browser
+// navigation headers without overriding caller-specified values or disabling
+// Go's transparent gzip negotiation.
+func browserNavHeaders(headers map[string]string) map[string]string {
+	hdr := cloneHeaderMap(headers)
+	defaults := [][2]string{
+		{"Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"},
+		{"Accept-Language", defaultAcceptLanguage},
+		{"Sec-Fetch-Dest", "document"},
+		{"Sec-Fetch-Mode", "navigate"},
+		{"Sec-Fetch-Site", "none"},
+		{"Upgrade-Insecure-Requests", "1"},
+	}
+	for _, kv := range defaults {
+		if !hasHeaderKey(hdr, kv[0]) {
+			hdr[kv[0]] = kv[1]
+		}
+	}
+	return hdr
+}
+
+// serviceHopTimeout budgets one HTTP hop inside a multi-hop service detector so
+// a slow primary hop does not exhaust the remaining context budget before
+// fallback hops can run.
+func serviceHopTimeout(ctx context.Context, r *run, hopCap time.Duration, remainingHops int) time.Duration {
+	base := r.engine.serviceTimeout()
+	if hopCap > 0 && base > hopCap {
+		base = hopCap
+	}
+	if remainingHops < 1 {
+		remainingHops = 1
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		rem := time.Until(dl)
+		if rem > 0 {
+			slice := rem / time.Duration(remainingHops)
+			if slice > 0 && slice < base {
+				base = slice
+			}
+		}
+	}
+	return base
+}
+
 // --- 1. Netflix ---
 
 func extractNetflixRegion(res FetchResult) string {
@@ -95,6 +139,7 @@ func extractNetflixRegion(res FetchResult) string {
 		firstSubmatch(reJSONCountry, res.Body),
 		firstSubmatch(reNetflixURLRegion, res.FinalURL),
 		firstSubmatch(reNetflixURLRegion, res.HeaderValue("Location")),
+		firstSubmatch(reNetflixURLRegion, res.HeaderValue("X-Originating-URL")),
 		firstSubmatch(reJSONLocaleCountry, res.Body),
 	)
 }
@@ -131,7 +176,11 @@ func netflixHasFullSignal(res FetchResult) bool {
 		strings.Contains(lower, "requestcountry") ||
 		strings.Contains(lower, `"countrycode"`) ||
 		strings.Contains(lower, `"videoid"`) ||
+		strings.Contains(lower, `"titleid"`) ||
 		strings.Contains(lower, "netflix.reactcontext") ||
+		strings.Contains(lower, "netflix.falcorcache") ||
+		strings.Contains(lower, `data-uia="title-info`) ||
+		strings.Contains(lower, `data-uia="nmtitle`) ||
 		strings.Contains(lower, `"promotion_enabled":true`) {
 		return true
 	}
@@ -145,7 +194,11 @@ func probeNetflix(ctx context.Context, r *run, m model.Measurement, u *url.URL, 
 		primaryURL = withPath(endpoint, "/title/81280792")
 	}
 
-	res := serviceFetch(ctx, r, FetchRequest{URL: primaryURL, MaxBytes: netflixMaxBytes, Header: cloneHeaderMap(headers)})
+	hop1Timeout := serviceHopTimeout(ctx, r, 6*time.Second, 3)
+	if !official {
+		hop1Timeout = serviceHopTimeout(ctx, r, 0, 1)
+	}
+	res := serviceFetch(ctx, r, FetchRequest{URL: primaryURL, MaxBytes: netflixMaxBytes, Timeout: hop1Timeout, Header: browserNavHeaders(headers)})
 	if res.Err != nil || res.NodeErr != nil {
 		return classifyServiceFetchError(m, res)
 	}
@@ -175,7 +228,12 @@ func probeNetflix(ctx context.Context, r *run, m model.Measurement, u *url.URL, 
 			return recordConclusion(m, c)
 		}
 		if ctx.Err() == nil {
-			res2 := serviceFetch(ctx, r, FetchRequest{URL: withPath(endpoint, "/title/70143836"), MaxBytes: netflixMaxBytes, Header: cloneHeaderMap(headers)})
+			res2 := serviceFetch(ctx, r, FetchRequest{
+				URL:      withPath(endpoint, "/title/70143836"),
+				MaxBytes: netflixMaxBytes,
+				Timeout:  serviceHopTimeout(ctx, r, 5*time.Second, 2),
+				Header:   browserNavHeaders(headers),
+			})
 			if res2.Err == nil && res2.NodeErr == nil {
 				if region == "" {
 					region = extractNetflixRegion(res2)
@@ -199,7 +257,12 @@ func probeNetflix(ctx context.Context, r *run, m model.Measurement, u *url.URL, 
 		}
 		// Fallback to Originals title 80018499 to distinguish Originals Only vs Restricted.
 		if ctx.Err() == nil {
-			orig := serviceFetch(ctx, r, FetchRequest{URL: withPath(endpoint, "/title/80018499"), MaxBytes: netflixMaxBytes, Header: cloneHeaderMap(headers)})
+			orig := serviceFetch(ctx, r, FetchRequest{
+				URL:      withPath(endpoint, "/title/80018499"),
+				MaxBytes: netflixMaxBytes,
+				Timeout:  serviceHopTimeout(ctx, r, 5*time.Second, 1),
+				Header:   browserNavHeaders(headers),
+			})
 			if orig.Err != nil || orig.NodeErr != nil {
 				return classifyServiceFetchError(m, orig)
 			}
@@ -349,8 +412,42 @@ func judgeYouTube(res FetchResult) conclusion {
 // --- 3. Disney+ ---
 
 func probeDisney(ctx context.Context, r *run, m model.Measurement, u *url.URL, endpoint string, headers map[string]string) model.Measurement {
-	res := serviceFetch(ctx, r, FetchRequest{URL: endpoint, Header: cloneHeaderMap(headers)})
-	if res.Err != nil || res.NodeErr != nil {
+	official := isOfficialHost(u.Hostname(), "disneyplus.com")
+	const disneyMaxBytes = 512 << 10
+	primaryTimeout := serviceHopTimeout(ctx, r, 7*time.Second, 2)
+	if !official {
+		primaryTimeout = serviceHopTimeout(ctx, r, 0, 1)
+	}
+	res := serviceFetch(ctx, r, FetchRequest{
+		URL:      endpoint,
+		MaxBytes: disneyMaxBytes,
+		Timeout:  primaryTimeout,
+		Header:   browserNavHeaders(headers),
+	})
+	if res.NodeErr != nil || isNodeError(res.Err) {
+		return classifyServiceFetchError(m, res)
+	}
+	if res.Err == nil {
+		c := judgeDisney(res)
+		if c.status == model.StatusSuccess || c.status == model.StatusRestricted || !official || (u.Path != "" && u.Path != "/") {
+			return recordConclusion(m, c)
+		}
+	}
+	if official && (u.Path == "" || u.Path == "/") && ctx.Err() == nil {
+		alt := serviceFetch(ctx, r, FetchRequest{
+			URL:      withPath(endpoint, "/home"),
+			MaxBytes: disneyMaxBytes,
+			Timeout:  serviceHopTimeout(ctx, r, 6*time.Second, 1),
+			Header:   browserNavHeaders(headers),
+		})
+		if alt.Err == nil && alt.NodeErr == nil {
+			return recordConclusion(m, judgeDisney(alt))
+		}
+		if res.Err != nil {
+			return classifyServiceFetchError(m, alt)
+		}
+	}
+	if res.Err != nil {
 		return classifyServiceFetchError(m, res)
 	}
 	return recordConclusion(m, judgeDisney(res))
@@ -410,7 +507,11 @@ func judgeDisney(res FetchResult) conclusion {
 			(data.InSupportedLocation != nil && *data.InSupportedLocation) ||
 			strings.Contains(lowerBody, "disneyplus") ||
 			strings.Contains(lowerBody, "disney+") ||
+			strings.Contains(lowerBody, "disney-plus") ||
 			strings.Contains(lowerBody, "bamgrid") ||
+			strings.Contains(lowerBody, "dssott") ||
+			strings.Contains(lowerBody, "starplus") ||
+			strings.Contains(lowerBody, `data-testid="hero`) ||
 			(region != "" && strings.Contains(lowerBody, "disney")) {
 			c := verified("完整解锁", "http_probe_full")
 			c.region = region
@@ -994,20 +1095,72 @@ func judgeSpotify(res FetchResult) conclusion {
 // --- 9. TikTok ---
 
 func probeTikTok(ctx context.Context, r *run, m model.Measurement, u *url.URL, endpoint string, headers map[string]string) model.Measurement {
-	res := serviceFetch(ctx, r, FetchRequest{URL: endpoint, Header: cloneHeaderMap(headers)})
+	official := isOfficialHost(u.Hostname(), "tiktok.com")
+	storeRegion := ""
+	// Official tiktok.com homepage is heavy and frequently stalls non-browser
+	// clients; probe the lightweight store_region API first and fall back to the
+	// main page only when the API cannot yield a definitive decision.
+	if official && !strings.Contains(u.Path, "store_region") {
+		apiHdr := cloneHeaderMap(headers)
+		if !hasHeaderKey(apiHdr, "Accept") {
+			apiHdr["Accept"] = "application/json, text/plain, */*"
+		}
+		if !hasHeaderKey(apiHdr, "Referer") {
+			apiHdr["Referer"] = "https://www.tiktok.com/"
+		}
+		postRes := serviceFetch(ctx, r, FetchRequest{
+			URL:      withPath(endpoint, "/passport/web/store_region/"),
+			Method:   http.MethodPost,
+			MaxBytes: 32 << 10,
+			Timeout:  serviceHopTimeout(ctx, r, 4*time.Second, 2),
+			Header:   apiHdr,
+		})
+		if postRes.NodeErr != nil || isNodeError(postRes.Err) {
+			return classifyServiceFetchError(m, postRes)
+		}
+		if postRes.Err == nil {
+			storeRegion = firstNonEmptyCC(
+				firstSubmatch(reTikTokStoreRegion, postRes.Body),
+				firstSubmatch(reTikTokCookie, postRes.HeaderValue("Set-Cookie")),
+				firstSubmatch(reTikTokBodyRegion, postRes.Body),
+			)
+			if storeRegion != "" {
+				if storeRegion == "CN" || storeRegion == "HK" {
+					c := serviceRestricted("地区受限", "http_probe_restricted")
+					c.region = storeRegion
+					c.regionSource = "区域接口"
+					return recordConclusion(m, c)
+				}
+				if postRes.StatusCode >= 200 && postRes.StatusCode < 300 {
+					c := verified("完整解锁", "http_probe_full")
+					c.region = storeRegion
+					c.regionSource = "区域接口"
+					return recordConclusion(m, c)
+				}
+			}
+			finalLower := strings.TrimRight(strings.TrimSpace(strings.ToLower(postRes.FinalURL)), "/")
+			locLower := strings.TrimRight(strings.TrimSpace(strings.ToLower(postRes.HeaderValue("Location"))), "/")
+			if strings.HasSuffix(finalLower, "/about") || strings.HasSuffix(locLower, "/about") ||
+				strings.Contains(finalLower+" "+locLower, "/status") {
+				c := serviceRestricted("地区受限", "http_probe_restricted")
+				c.region = storeRegion
+				return recordConclusion(m, c)
+			}
+		}
+	}
+
+	mainTimeout := serviceHopTimeout(ctx, r, 6*time.Second, 1)
+	if !official {
+		mainTimeout = serviceHopTimeout(ctx, r, 0, 1)
+	}
+	res := serviceFetch(ctx, r, FetchRequest{
+		URL:      endpoint,
+		MaxBytes: 512 << 10,
+		Timeout:  mainTimeout,
+		Header:   browserNavHeaders(headers),
+	})
 	if res.Err != nil || res.NodeErr != nil {
 		return classifyServiceFetchError(m, res)
-	}
-	storeRegion := ""
-	if isOfficialHost(u.Hostname(), "tiktok.com") && !strings.Contains(u.Path, "store_region") && ctx.Err() == nil {
-		postRes := serviceFetch(ctx, r, FetchRequest{
-			URL:    withPath(endpoint, "/passport/web/store_region/"),
-			Method: http.MethodPost,
-			Header: cloneHeaderMap(headers),
-		})
-		if postRes.Err == nil && postRes.NodeErr == nil {
-			storeRegion = firstSubmatch(reTikTokStoreRegion, postRes.Body)
-		}
 	}
 	return recordConclusion(m, judgeTikTok(res, storeRegion))
 }

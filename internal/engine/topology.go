@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"net/http"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -466,37 +467,174 @@ func evaluateUDPReply(base model.Measurement, payload string, target *Target) mo
 	return unknownMeasurement(base, "udp reply does not name a configured signer: "+line, "")
 }
 
-// ipRiskItem queries the IP risk/quality endpoint through the node. Structured
-// JSON responses populate Measurement.IPQuality (score, risk level, ISP type,
-// native/proxy/VPN/Tor flags); plain numeric responses fall back to 0-100 float
-// parsing for full backwards compatibility.
+// ipRiskLookupIPv4 resolves IPv4 addresses for IPv4-preferred ip_risk dialing.
+// Overridable in tests.
+var ipRiskLookupIPv4 = func(ctx context.Context, host string) ([]netip.Addr, error) {
+	return net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
+}
+
+// ipv4PreferredPath wraps a NodePath so HTTP clients prefer dialing an IPv4
+// address through the node before falling back to the original hostname (which
+// allows IPv6-only exits to keep working while avoiding IPv6-missing/blocked
+// IP quality lookups on dual-stack exits). All traffic still traverses NodePath.
+type ipv4PreferredPath struct {
+	NodePath
+	lookupIPv4 func(ctx context.Context, host string) ([]netip.Addr, error)
+}
+
+func (p *ipv4PreferredPath) HTTPClient(timeout time.Duration) *http.Client {
+	client := p.NodePath.HTTPClient(timeout)
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok || tr == nil {
+		return client
+	}
+	cp := tr.Clone()
+	baseDial := cp.DialContext
+	if baseDial == nil {
+		baseDial = p.NodePath.DialContext
+	}
+	lookup := p.lookupIPv4
+	if lookup == nil {
+		lookup = ipRiskLookupIPv4
+	}
+	cp.DialContext = func(dialCtx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err == nil && host != "" {
+			if _, ipErr := netip.ParseAddr(strings.Trim(host, "[]")); ipErr != nil {
+				rCtx, cancel := context.WithTimeout(dialCtx, 2*time.Second)
+				ips, lErr := lookup(rCtx, host)
+				cancel()
+				if lErr == nil {
+					for _, ip := range ips {
+						v4 := ip.Unmap()
+						if !v4.Is4() {
+							continue
+						}
+						conn, dErr := baseDial(dialCtx, "tcp4", net.JoinHostPort(v4.String(), port))
+						if dErr == nil {
+							return conn, nil
+						}
+						if dialCtx.Err() != nil {
+							return nil, dErr
+						}
+						break
+					}
+				}
+			}
+		}
+		return baseDial(dialCtx, network, address)
+	}
+	clientCopy := *client
+	clientCopy.Transport = cp
+	return &clientCopy
+}
+
+func (r *run) fetchWithPath(ctx context.Context, path NodePath, req FetchRequest) FetchResult {
+	prober := r.engine.Config.Prober
+	if req.Method == "" {
+		req.Method = http.MethodGet
+	}
+	if req.Timeout <= 0 {
+		req.Timeout = r.engine.Config.SingleTimeout
+	}
+	if req.MaxBytes <= 0 {
+		req.MaxBytes = 1 << 20
+	}
+	if _, err := parseHTTPURL(req.URL); err != nil {
+		return FetchResult{Err: err, Invalid: true}
+	}
+	ctx, cancel := context.WithTimeout(ctx, req.Timeout)
+	defer cancel()
+	start := r.engine.Config.Clock.Now()
+	result, err := prober.Fetch(ctx, path, req)
+	result.Duration = r.engine.Config.Clock.Now().Sub(start)
+	if result.Host == "" {
+		result.Host = hostOf(req.URL)
+	}
+	if result.FinalURL == "" {
+		result.FinalURL = req.URL
+	}
+	if err != nil && result.Err == nil {
+		result.Err = err
+	}
+	return result
+}
+
+func isIPAPIHost(rawURL string) bool {
+	return strings.Contains(strings.ToLower(strings.TrimSpace(rawURL)), "ipapi.is")
+}
+
+// ipRiskItem queries configured IP risk/quality endpoints sequentially through
+// the node until one yields structured JSON IPQuality data or a 0-100 score.
+// Native prober dials prefer IPv4 (with automatic fallback to hostname dialing)
+// so dual-stack nodes report IPv4 IP quality reliably.
 func ipRiskItem(ctx context.Context, r *run, item model.TestItem) model.Measurement {
 	base := r.base(item)
-	target := r.engine.target(PurposeIPRisk)
-	if target == nil {
+	targets := r.engine.targets(PurposeIPRisk)
+	if len(targets) == 0 {
 		return fail(base, model.OwnerBackend, "no ip risk target configured")
 	}
-	ctx, cancel := context.WithTimeout(ctx, r.engine.Config.SingleTimeout)
-	defer cancel()
-	req := FetchRequest{URL: target.URL, MaxBytes: 1 << 16, Header: parseHeaderMap(target.HTTPHeader)}
-	res := r.fetch(ctx, req)
+
+	probePath := r.path
+	if _, isNative := r.engine.Config.Prober.(*serviceProbe); isNative && r.path != nil {
+		probePath = &ipv4PreferredPath{NodePath: r.path}
+	}
+
+	var lastOutcome *model.Measurement
+	for idx, target := range targets {
+		if ctx.Err() != nil {
+			if lastOutcome != nil {
+				return *lastOutcome
+			}
+			m := fail(base, model.OwnerTarget, "ip risk request timed out: "+ctx.Err().Error())
+			m.Status = model.StatusTimeout
+			return m
+		}
+		targetCtx, cancel := context.WithTimeout(ctx, r.engine.Config.SingleTimeout)
+		req := FetchRequest{
+			URL:      target.URL,
+			MaxBytes: 1 << 16,
+			Header:   parseHeaderMap(target.HTTPHeader),
+			Timeout:  r.engine.Config.SingleTimeout,
+		}
+		res := r.fetchWithPath(targetCtx, probePath, req)
+		if ipRiskConnectionClosed(res) && targetCtx.Err() == nil {
+			res = r.fetchWithPath(targetCtx, probePath, req)
+		}
+		cancel()
+
+		m, ok := evaluateIPRiskResponse(base, target.URL, res)
+		if ok {
+			return m
+		}
+		// Keep the last failure; if multiple targets are configured, fall back
+		// to the next target whenever this source failed, was refused, or
+		// returned no usable IP quality fields (e.g. api.ipapi.is free tier).
+		outcome := m
+		lastOutcome = &outcome
+		if idx+1 < len(targets) {
+			continue
+		}
+	}
+	if lastOutcome != nil {
+		return *lastOutcome
+	}
+	return unknownMeasurement(base, "ip risk endpoints returned no usable data", "")
+}
+
+func evaluateIPRiskResponse(base model.Measurement, targetURL string, res FetchResult) (model.Measurement, bool) {
 	if ipRiskConnectionClosed(res) {
-		if ctx.Err() == nil {
-			res = r.fetch(ctx, req)
-		}
-		if ipRiskConnectionClosed(res) {
-			return unknownMeasurement(base, "ip risk connection closed before HTTP response: "+res.Err.Error(), "")
-		}
+		return unknownMeasurement(base, "ip risk connection closed before HTTP response: "+res.Err.Error(), ""), false
 	}
 	switch {
 	case res.NodeErr != nil:
-		return fail(base, model.OwnerNode, "ip risk endpoint unreachable through node: "+res.NodeErr.Error())
+		return fail(base, model.OwnerNode, "ip risk endpoint unreachable through node: "+res.NodeErr.Error()), false
 	case res.Err != nil:
-		return fail(base, model.OwnerTarget, "ip risk request failed: "+res.Err.Error())
+		return fail(base, model.OwnerTarget, "ip risk request failed: "+res.Err.Error()), false
 	case res.StatusCode == 204 || res.StatusCode == 403 || res.StatusCode == 429:
-		return restricted(base, fmt.Sprintf("ip risk endpoint refused (HTTP %d)", res.StatusCode), "")
+		return restricted(base, fmt.Sprintf("ip risk endpoint refused (HTTP %d)", res.StatusCode), ""), false
 	case res.StatusCode != 200:
-		return unknownMeasurement(base, fmt.Sprintf("ip risk endpoint replied HTTP %d", res.StatusCode), "")
+		return unknownMeasurement(base, fmt.Sprintf("ip risk endpoint replied HTTP %d", res.StatusCode), ""), false
 	}
 	if q, ok, isJSON := parseIPQualityJSON(res.Body); ok {
 		var m model.Measurement
@@ -510,18 +648,21 @@ func ipRiskItem(ctx context.Context, r *run, item model.TestItem) model.Measurem
 			m.Text, m.HasText = txt, true
 		}
 		m.Message = "IPRiskScore"
-		return m
+		return m, true
 	} else if isJSON {
-		return unknownMeasurement(base, "ip risk JSON response contains no recognized IP quality fields", strings.TrimSpace(res.Body))
+		if isIPAPIHost(targetURL) {
+			return unknownMeasurement(base, "api.ipapi.is JSON response contains no IP quality/risk fields (free tier or quota-limited); configure a fallback ip_risk target such as https://my.ippure.com/v1/info", strings.TrimSpace(res.Body)), false
+		}
+		return unknownMeasurement(base, "ip risk JSON response contains no recognized IP quality fields", strings.TrimSpace(res.Body)), false
 	}
 	v, ok := firstFloat(res.Body)
 	if !ok || v < 0 || v > 100 {
-		return unknownMeasurement(base, "ip risk response could not be parsed as 0-100", res.Body)
+		return unknownMeasurement(base, "ip risk response could not be parsed as 0-100", res.Body), false
 	}
 	m := okValue(base, v)
 	m.Text, m.HasText = strings.TrimSpace(res.Body), true
 	m.Message = "IPRiskScore"
-	return m
+	return m, true
 }
 
 func ipRiskConnectionClosed(res FetchResult) bool {
@@ -550,6 +691,11 @@ func parseIPQualityJSON(body string) (*model.IPQuality, bool, bool) {
 	dec.UseNumber()
 	if err := dec.Decode(&obj); err != nil || obj == nil {
 		return nil, false, false
+	}
+
+	// Reject explicit error envelopes (e.g. ip-api.com {"status":"fail",...}).
+	if strings.EqualFold(jsonString(obj, "status"), "fail") {
+		return nil, false, true
 	}
 
 	// Unwrap common single-level envelopes (e.g. {"data":{...}} or {"result":{...}})
@@ -586,7 +732,7 @@ func parseIPQualityJSON(body string) (*model.IPQuality, bool, bool) {
 					}
 					break
 				}
-				if score, ok := jsonScore0To100(sub, "score", "risk_score", "fraud_score", "abuse_score"); ok {
+				if score, ok := jsonScore0To100(sub, "score", "risk_score", "riskScore", "fraud_score", "fraudScore", "abuse_score", "abuseScore"); ok {
 					q.Score = &score
 					break
 				}
@@ -635,7 +781,7 @@ func parseIPQualityJSON(body string) (*model.IPQuality, bool, bool) {
 	}
 
 	// 3. Explicit boolean flags (leave nil when absent; never guess).
-	var isDatacenter, isMobile *bool
+	var isDatacenter, isMobile, isResidential *bool
 	for _, src := range sources {
 		if q.Proxy == nil {
 			q.Proxy = jsonBoolPtr(src, "is_proxy", "proxy", "isProxy")
@@ -649,7 +795,7 @@ func parseIPQualityJSON(body string) (*model.IPQuality, bool, bool) {
 		if q.Native == nil {
 			q.Native = jsonBoolPtr(src, "native", "is_native", "isNative", "is_native_ip")
 			if q.Native == nil {
-				if b := jsonBoolPtr(src, "is_broadcast", "broadcast"); b != nil {
+				if b := jsonBoolPtr(src, "is_broadcast", "broadcast", "isBroadcast"); b != nil {
 					v := !*b
 					q.Native = &v
 				}
@@ -660,6 +806,9 @@ func parseIPQualityJSON(body string) (*model.IPQuality, bool, bool) {
 		}
 		if isMobile == nil {
 			isMobile = jsonBoolPtr(src, "is_mobile", "mobile", "isMobile")
+		}
+		if isResidential == nil {
+			isResidential = jsonBoolPtr(src, "is_residential", "residential", "isResidential")
 		}
 		for _, nestedKey := range []string{"security", "privacy", "traits"} {
 			sub, ok := src[nestedKey].(map[string]any)
@@ -678,6 +827,9 @@ func parseIPQualityJSON(body string) (*model.IPQuality, bool, bool) {
 			if isDatacenter == nil {
 				isDatacenter = jsonBoolPtr(sub, "hosting", "is_hosting", "datacenter", "is_datacenter")
 			}
+			if isResidential == nil {
+				isResidential = jsonBoolPtr(sub, "is_residential", "residential", "isResidential")
+			}
 		}
 	}
 
@@ -694,6 +846,9 @@ func parseIPQualityJSON(body string) (*model.IPQuality, bool, bool) {
 	}
 	if q.IPType == "" && isMobile != nil && *isMobile {
 		q.IPType = "mobile"
+	}
+	if q.IPType == "" && isResidential != nil && *isResidential {
+		q.IPType = "residential"
 	}
 	if q.IPType == "" {
 		for _, src := range sources {
@@ -717,6 +872,12 @@ func parseIPQualityJSON(body string) (*model.IPQuality, bool, bool) {
 				}
 			}
 		}
+	}
+	if q.IPType == "" && isResidential != nil && !*isResidential {
+		q.IPType = "hosting"
+	}
+	if q.IPType == "" && isDatacenter != nil && !*isDatacenter && isMobile != nil && !*isMobile {
+		q.IPType = "residential"
 	}
 
 	// 5. Optional tags.
@@ -938,8 +1099,18 @@ func formatIPQualityText(q *model.IPQuality) string {
 	if q.Tor != nil && *q.Tor {
 		parts = append(parts, "tor")
 	}
+	if len(parts) == 0 && q.Native != nil {
+		if *q.Native {
+			parts = append(parts, "native")
+		} else {
+			parts = append(parts, "broadcast")
+		}
+	}
 	if len(parts) == 0 && q.RiskLevel != "" {
 		parts = append(parts, q.RiskLevel)
+	}
+	if len(parts) == 0 && q.Proxy != nil && !*q.Proxy {
+		parts = append(parts, "clean")
 	}
 	return strings.Join(parts, " · ")
 }

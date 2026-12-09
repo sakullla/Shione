@@ -85,11 +85,12 @@ func TargetPresets() []TargetPreset {
 		{
 			ID:          "quality_nat",
 			Name:        "IP 质量与 UDP NAT 探测",
-			Description: "使用公开免 Key STUN 服务器探测 UDP NAT 类型（Full Cone / Restricted / Symmetric）与结构化 JSON IP 质量接口（风险分与住宅/机房类型），需管理员审查并启用后生效",
+			Description: "使用公开免 Key STUN 服务器探测 UDP NAT 类型（Full Cone / Restricted / Symmetric）与免 Key IP 质量接口（my.ippure.com 主源 + ip-api.com 备源，自动回退），需管理员审查并启用后生效",
 			Targets: []TargetSpec{
 				{Purpose: "udp_echo", URL: "stun://stun.miwifi.com:3478"},
 				{Purpose: "udp_echo", URL: "stun://stun.syncthing.net:3478"},
-				{Purpose: "ip_risk", URL: "https://api.ipapi.is/"},
+				{Purpose: "ip_risk", URL: "https://my.ippure.com/v1/info"},
+				{Purpose: "ip_risk", URL: "http://ip-api.com/json/?fields=status,countryCode,isp,org,as,mobile,proxy,hosting"},
 			},
 		},
 	}

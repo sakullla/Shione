@@ -33,6 +33,46 @@ const (
 	cloudflareSafeDownloadChunkBytes = int64(50 << 20)
 )
 
+// downloadRetryDelays bounds backoff retries for HTTP 429 and transient 403
+// responses on shared egress IPs. Overridable in tests.
+var downloadRetryDelays = []time.Duration{
+	250 * time.Millisecond,
+	600 * time.Millisecond,
+}
+
+func downloadRetryDelay(status int, retryAfterHeader string, attempt int, maxWait time.Duration) (time.Duration, bool) {
+	maxAttempts := 0
+	switch status {
+	case http.StatusTooManyRequests:
+		maxAttempts = len(downloadRetryDelays)
+	case http.StatusForbidden:
+		if len(downloadRetryDelays) > 0 {
+			maxAttempts = 1
+		}
+	default:
+		return 0, false
+	}
+	if attempt >= maxAttempts || maxWait <= 0 {
+		return 0, false
+	}
+	delay := downloadRetryDelays[attempt]
+	if status == http.StatusTooManyRequests && strings.TrimSpace(retryAfterHeader) != "" {
+		if sec, err := strconv.Atoi(strings.TrimSpace(retryAfterHeader)); err == nil && sec > 0 {
+			ra := time.Duration(sec) * time.Second
+			if ra > delay {
+				delay = ra
+			}
+		}
+	}
+	if delay > 2*time.Second {
+		delay = 2 * time.Second
+	}
+	if delay >= maxWait {
+		return 0, false
+	}
+	return delay, true
+}
+
 // normalizeDownloadURL clamps oversized speed.cloudflare.com/__down bytes
 // queries (>= 100,000,000) down to 50 MiB so sustained keep-alive download
 // tests succeed even with legacy or manually configured 100 MiB Cloudflare URLs.
@@ -125,6 +165,7 @@ type speedMeter struct {
 	reserved       int64
 	windowSize     int64 // bytes in the current window
 	next           time.Time
+	lastRead       time.Time
 	stopped        bool
 	durationCapped bool
 }
@@ -148,12 +189,19 @@ func (m *speedMeter) resetStart() {
 	now := m.clock.Now()
 	m.start = now
 	m.next = now.Add(speedSampleInterval)
+	m.lastRead = time.Time{}
 }
 
 func (m *speedMeter) startTime() time.Time {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.start
+}
+
+func (m *speedMeter) lastReadTime() time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastRead
 }
 
 func (m *speedMeter) totalBytes() int64 {
@@ -274,6 +322,9 @@ func (m *speedMeter) add(n int) bool {
 func (m *speedMeter) addLocked(n int64) bool {
 	now := m.clock.Now()
 	m.total += n
+	if n > 0 {
+		m.lastRead = now
+	}
 	if m.reserved < m.total {
 		m.reserved = m.total
 	}
@@ -482,14 +533,21 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) (measurement
 		durationCapped = false
 	}
 
-	// Single-thread exact parity: any 4xx/5xx or non-capped error aborts as failed/restricted.
+	// Single-thread parity: any non-retried 4xx/5xx or error aborts, EXCEPT when
+	// valid transfer bytes were already observed before a subsequent chunk hit
+	// HTTP 429/403 rate limiting on a shared exit.
+	rateLimitedAfterData := false
 	if threads == 1 {
 		if firstStatus >= 400 {
-			m := fail(r.base(item), model.OwnerTarget, fmt.Sprintf("download target answered HTTP %d", firstStatus))
-			if firstStatus == http.StatusTooManyRequests || firstStatus == http.StatusForbidden {
-				m.Status = model.StatusRestricted
+			if total > 0 && (firstStatus == http.StatusTooManyRequests || firstStatus == http.StatusForbidden) {
+				rateLimitedAfterData = true
+			} else {
+				m := fail(r.base(item), model.OwnerTarget, fmt.Sprintf("download target answered HTTP %d", firstStatus))
+				if firstStatus == http.StatusTooManyRequests || firstStatus == http.StatusForbidden {
+					m.Status = model.StatusRestricted
+				}
+				return m
 			}
-			return m
 		}
 		if firstErr != nil {
 			return transferError(r.base(item), firstErr, model.DirectionDownload)
@@ -518,22 +576,32 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) (measurement
 		return fail(r.base(item), model.OwnerTarget, "download target returned no bytes")
 	}
 
-	// Multi-thread convergence: if at least one thread succeeded cleanly or
-	// hit the byte/duration cap, retain aggregate valid samples and bytes.
-	if threads > 1 && cleanWorkers == 0 && !durationCapped && total < maxBytes {
-		if firstStatus >= 400 {
-			m := fail(r.base(item), model.OwnerTarget, fmt.Sprintf("download target answered HTTP %d", firstStatus))
-			if firstStatus == http.StatusTooManyRequests || firstStatus == http.StatusForbidden {
-				m.Status = model.StatusRestricted
+	// Multi-thread convergence: if at least one thread succeeded cleanly, hit
+	// the byte/duration cap, or read valid bytes before subsequent HTTP 429/403
+	// rate limiting, retain aggregate valid samples and bytes.
+	if threads > 1 {
+		if firstStatus == http.StatusTooManyRequests || firstStatus == http.StatusForbidden {
+			if !durationCapped && total < maxBytes {
+				rateLimitedAfterData = true
 			}
-			return m
-		}
-		if firstErr != nil {
-			return transferError(r.base(item), firstErr, model.DirectionDownload)
+		} else if cleanWorkers == 0 && !durationCapped && total < maxBytes {
+			if firstStatus >= 400 {
+				return fail(r.base(item), model.OwnerTarget, fmt.Sprintf("download target answered HTTP %d", firstStatus))
+			}
+			if firstErr != nil {
+				return transferError(r.base(item), firstErr, model.DirectionDownload)
+			}
 		}
 	}
 
 	elapsed := r.engine.Config.Clock.Now().Sub(meter.startTime())
+	if rateLimitedAfterData && !durationCapped {
+		if lr := meter.lastReadTime(); !lr.IsZero() {
+			if d := lr.Sub(meter.startTime()); d > 0 && d < elapsed {
+				elapsed = d
+			}
+		}
+	}
 	avg, st := meter.finish(elapsed)
 	m := okValue(r.base(item), avg)
 	m.Samples = meter.samplesCopy()
@@ -541,6 +609,8 @@ func downloadItem(ctx context.Context, r *run, item model.TestItem) (measurement
 	m.Message = speedNote(model.DirectionDownload, total, elapsed, threads)
 	if durationCapped {
 		m.Message += "; stopped at the duration cap"
+	} else if rateLimitedAfterData {
+		m.Message += fmt.Sprintf("; stopped after HTTP %d on subsequent request", firstStatus)
 	}
 	return m
 }
@@ -558,6 +628,8 @@ func runDownloadWorker(
 	threads int,
 ) workerOutcome {
 	var out workerOutcome
+	setupBudget := max(r.engine.Config.SingleTimeout, duration)
+	rateLimitRetries := 0
 	for {
 		if ctx.Err() != nil {
 			out.err = ctx.Err()
@@ -624,7 +696,47 @@ func runDownloadWorker(
 			return out
 		}
 		if resp.StatusCode >= 400 {
+			retryAfter := resp.Header.Get("Retry-After")
 			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden {
+				var maxWait time.Duration
+				if dlTransport.firstRespSeen.Load() {
+					rem := duration - r.engine.Config.Clock.Now().Sub(meter.startTime())
+					if rateLimitRetries == 0 && rem > 200*time.Millisecond {
+						maxWait = rem / 2
+					}
+				} else {
+					maxWait = setupBudget / 2
+					if dl, ok := ctx.Deadline(); ok {
+						if rem := time.Until(dl) / 2; rem < maxWait {
+							maxWait = rem
+						}
+					}
+				}
+				if delay, ok := downloadRetryDelay(resp.StatusCode, retryAfter, rateLimitRetries, maxWait); ok {
+					rateLimitRetries++
+					timer := time.NewTimer(delay)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						out.err = ctx.Err()
+						return out
+					case <-reqCtx.Done():
+						timer.Stop()
+						if meter.totalBytes() > 0 {
+							if !errors.Is(context.Cause(reqCtx), errTransferByteCapped) && meter.totalBytes() < maxBytes {
+								out.durationCapped = true
+							}
+							out.clean = true
+						} else {
+							out.httpStatus = resp.StatusCode
+						}
+						return out
+					case <-timer.C:
+					}
+					continue
+				}
+			}
 			out.httpStatus = resp.StatusCode
 			return out
 		}
@@ -659,6 +771,7 @@ func runDownloadWorker(
 			}
 			return out
 		}
+		rateLimitRetries = 0
 		out.clean = true
 		if meter.totalBytes() >= maxBytes || meter.remainingReserved() <= 0 {
 			return out
@@ -687,14 +800,16 @@ func (t *downloadTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		return nil, errRedirectLimitReached
 	}
 	resp, err := t.transport.RoundTrip(req)
-	if err == nil && resp.Body != nil {
-		if t.onFirstResponse != nil {
-			t.firstRespOnce.Do(func() {
+	if err == nil && resp.Body != nil && resp.StatusCode < 400 {
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			if t.onFirstResponse != nil {
+				t.firstRespOnce.Do(func() {
+					t.firstRespSeen.Store(true)
+					t.onFirstResponse()
+				})
+			} else {
 				t.firstRespSeen.Store(true)
-				t.onFirstResponse()
-			})
-		} else {
-			t.firstRespSeen.Store(true)
+			}
 		}
 		resp.Body = &downloadBody{ReadCloser: resp.Body, chain: t}
 	}

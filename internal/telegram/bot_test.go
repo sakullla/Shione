@@ -98,6 +98,12 @@ type sentPhoto struct {
 	Thumbnail []byte
 }
 
+type chatActionRecord struct {
+	ChatID   int64  `json:"chat_id"`
+	ThreadID int64  `json:"message_thread_id"`
+	Action   string `json:"action"`
+}
+
 type fakeTelegram struct {
 	deleted         [][2]int64
 	edits           int
@@ -108,6 +114,8 @@ type fakeTelegram struct {
 	messages        []sentMessage
 	photos          []sentPhoto
 	toasts          []string
+	chatActions     []chatActionRecord
+	beforeMethod    func(method string, chatID int64)
 	mediaGroups     int
 	mediaGroupFault bool
 	mediaGroupCode  int
@@ -239,11 +247,24 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		f.mu.Unlock()
 		writeAPIError(w, 400, "Bad Request: message to edit not found")
+	case "sendChatAction":
+		var payload chatActionRecord
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		f.mu.Lock()
+		f.chatActions = append(f.chatActions, payload)
+		f.mu.Unlock()
+		writeAPI(w, http.StatusOK, true)
 	case "sendMessage":
 		var payload sentMessage
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			writeAPIError(w, 400, "bad json")
 			return
+		}
+		f.mu.Lock()
+		hook := f.beforeMethod
+		f.mu.Unlock()
+		if hook != nil {
+			hook("sendMessage", payload.ChatID)
 		}
 		f.mu.Lock()
 		if f.blockedDM[payload.ChatID] {
@@ -279,6 +300,12 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		chatID, _ := strconv.ParseInt(r.FormValue("chat_id"), 10, 64)
+		f.mu.Lock()
+		beforeHook := f.beforeMethod
+		f.mu.Unlock()
+		if beforeHook != nil {
+			beforeHook(parts[1], chatID)
+		}
 		field := "photo"
 		if parts[1] == "sendDocument" {
 			field = "document"
@@ -335,6 +362,12 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		chatID, _ := strconv.ParseInt(r.FormValue("chat_id"), 10, 64)
+		f.mu.Lock()
+		beforeHook := f.beforeMethod
+		f.mu.Unlock()
+		if beforeHook != nil {
+			beforeHook(parts[1], chatID)
+		}
 		thread, _ := strconv.ParseInt(r.FormValue("message_thread_id"), 10, 64)
 		var items []struct {
 			Type      string `json:"type"`
@@ -577,6 +610,9 @@ func newBotEnvWithExecutor(t *testing.T, autoReport bool, backendExecutor worker
 	cfg := Config{
 		Controller: ctrl, Client: client, DisableAutoReport: !autoReport,
 		PollInterval: 10 * time.Millisecond,
+		// Existing revocation tests mutate fakeTelegram.nonMember without advancing
+		// a fake clock; keep cache opt-in in newBotEnv while production defaults to 30s.
+		MemberCacheTTL: -1,
 	}
 	if !autoReport {
 		cfg.PollInterval = time.Hour
@@ -1074,4 +1110,280 @@ func joinLines(lines []report.Line) string {
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+func TestDefaultClientUsesHighReuseConnectionPool(t *testing.T) {
+	c := NewClient(testToken, nil)
+	if c.HTTP == nil {
+		t.Fatal("expected non-nil default HTTP client")
+	}
+	tr, ok := c.HTTP.Transport.(*http.Transport)
+	if !ok || tr == nil {
+		t.Fatalf("expected *http.Transport, got %T", c.HTTP.Transport)
+	}
+	if tr.MaxIdleConnsPerHost < 16 {
+		t.Fatalf("MaxIdleConnsPerHost = %d, want >= 16", tr.MaxIdleConnsPerHost)
+	}
+	if tr.MaxIdleConns < 16 {
+		t.Fatalf("MaxIdleConns = %d, want >= 16", tr.MaxIdleConns)
+	}
+}
+
+func TestCrossChatConcurrentUpdatesDoNotBlockEachOther(t *testing.T) {
+	env := newBotEnv(t, false)
+	ctx := context.Background()
+	if _, err := env.ctrl.CreateUser(ctx, "100", control.UserInput{ID: "201", Name: "Bob"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.Grant(ctx, "100", "201"); err != nil {
+		t.Fatal(err)
+	}
+
+	chatABlocked := make(chan struct{})
+	releaseChatA := make(chan struct{})
+	var blockOnce sync.Once
+	env.api.mu.Lock()
+	env.api.beforeMethod = func(method string, chatID int64) {
+		if method == "sendMessage" && chatID == 200 {
+			blockOnce.Do(func() {
+				close(chatABlocked)
+				<-releaseChatA
+			})
+		}
+	}
+	env.api.mu.Unlock()
+
+	// Queue slow chat A (200) and fast chat B (201) together in one poll batch.
+	env.api.mu.Lock()
+	env.api.updates = append(env.api.updates,
+		Update{UpdateID: 1, Message: &Message{MessageID: 1, From: &User{ID: 200}, Chat: Chat{ID: 200, Type: "private"}, Text: "/whoami"}},
+		Update{UpdateID: 2, Message: &Message{MessageID: 2, From: &User{ID: 201}, Chat: Chat{ID: 201, Type: "private"}, Text: "/whoami"}},
+	)
+	env.api.mu.Unlock()
+
+	runCtx, cancel := context.WithCancel(ctx)
+	runDone := make(chan error, 1)
+	go func() { runDone <- env.bot.Run(runCtx) }()
+
+	select {
+	case <-chatABlocked:
+	case <-time.After(2 * time.Second):
+		close(releaseChatA)
+		cancel()
+		t.Fatal("chat A never reached blocked handler")
+	}
+
+	// While chat A is still blocked, chat B MUST finish immediately.
+	deadline := time.Now().Add(2 * time.Second)
+	chatBReplied := false
+	for time.Now().Before(deadline) {
+		if strings.Contains(env.api.allMessages(), "用户 ID：<code>201</code>") {
+			chatBReplied = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(releaseChatA)
+	if !chatBReplied {
+		cancel()
+		<-runDone
+		t.Fatal("chat B was blocked by slow chat A")
+	}
+
+	deadline = time.Now().Add(2 * time.Second)
+	for env.bot.Offset() < 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if err := <-runDone; err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+	if !strings.Contains(env.api.allMessages(), "用户 ID：<code>200</code>") {
+		t.Fatalf("chat A did not finish after release: %q", env.api.allMessages())
+	}
+}
+
+func TestGetChatMemberShortTTLBoundedCache(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	env := newBotEnv(t, false, func(c *Config) {
+		c.MemberCacheTTL = 0 // use production default (30s)
+		c.Now = func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		}
+	})
+	ctx := context.Background()
+
+	// 1. Repeated lookups within 30s hit the cache (only 1 API call).
+	for i := 0; i < 3; i++ {
+		m, err := env.bot.membership(ctx, "-10001", "200")
+		if err != nil || !m.Member {
+			t.Fatalf("lookup %d = %+v err=%v", i, m, err)
+		}
+	}
+	env.api.mu.Lock()
+	checks := env.api.memberChecks
+	env.api.mu.Unlock()
+	if checks != 1 {
+		t.Fatalf("getChatMember calls within 30s = %d, want 1", checks)
+	}
+
+	// 2. Advancing past 30s expires cache and observes departed member.
+	clockMu.Lock()
+	now = now.Add(31 * time.Second)
+	clockMu.Unlock()
+	env.api.mu.Lock()
+	env.api.nonMember = map[int64]bool{200: true}
+	env.api.mu.Unlock()
+
+	m, err := env.bot.membership(ctx, "-10001", "200")
+	if err != nil || m.Member {
+		t.Fatalf("lookup after 30s = %+v err=%v, want non-member", m, err)
+	}
+	env.api.mu.Lock()
+	checks = env.api.memberChecks
+	env.api.mu.Unlock()
+	if checks != 2 {
+		t.Fatalf("getChatMember calls after 30s = %d, want 2", checks)
+	}
+
+	// 3. Negative non-member result is NOT cached (rejoining takes effect immediately).
+	env.api.mu.Lock()
+	env.api.nonMember = nil
+	env.api.mu.Unlock()
+	m, err = env.bot.membership(ctx, "-10001", "200")
+	if err != nil || !m.Member {
+		t.Fatalf("rejoined member lookup = %+v err=%v, want member", m, err)
+	}
+
+	// 4. Bounded cache size never exceeds maxMemberCacheEntries.
+	env.bot.memberCacheMu.Lock()
+	for i := 0; i < maxMemberCacheEntries+50; i++ {
+		env.bot.memberCache[memberCacheKey{group: "-10001", tg: strconv.Itoa(10000 + i)}] = memberCacheEntry{
+			membership: control.GroupMembership{Member: true},
+			expires:    now.Add(10 * time.Second),
+		}
+	}
+	env.bot.memberCacheMu.Unlock()
+	if _, err := env.bot.membership(ctx, "-10001", "99999"); err != nil {
+		t.Fatalf("membership under full cache: %v", err)
+	}
+	env.bot.memberCacheMu.Lock()
+	sz := len(env.bot.memberCache)
+	env.bot.memberCacheMu.Unlock()
+	if sz > maxMemberCacheEntries {
+		t.Fatalf("memberCache size = %d, exceeded max %d", sz, maxMemberCacheEntries)
+	}
+}
+
+func TestAsyncImageCallbackOffloadsToDeliverySlotsAndSendsTyping(t *testing.T) {
+	env := newBotEnv(t, true, func(c *Config) {
+		c.PollInterval = time.Hour
+		c.DisableAutoReport = true
+	})
+	ctx := context.Background()
+	if _, err := env.ctrl.AllocateGroup(ctx, "100", control.GroupAllocation{
+		ID: "-10001", Name: "TestGroup", Enabled: true, Backends: []string{"b1"},
+		Limits: control.GroupLimits{Tasks: 10, UploadBytes: -1, DownloadBytes: -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Trigger a private input to verify typing indicator is emitted.
+	env.send(200, nativeYAML)
+	deadline := time.Now().Add(time.Second)
+	sawTyping := false
+	for time.Now().Before(deadline) {
+		env.api.mu.Lock()
+		for _, act := range env.api.chatActions {
+			if act.ChatID == 200 && act.Action == "typing" {
+				sawTyping = true
+				break
+			}
+		}
+		env.api.mu.Unlock()
+		if sawTyping {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !sawTyping {
+		t.Fatal("expected typing chat action on node input")
+	}
+
+	// Run a group task so we get a terminal group card with lblReportGroupDoc.
+	group := Chat{ID: -10001, Type: "supergroup"}
+	msg := &Message{
+		From: &User{ID: 200}, Chat: group, ThreadID: 77, MessageID: 501,
+		Text:    "/test@TestBot #fast",
+		ReplyTo: &Message{From: &User{ID: 200}, Chat: group, ThreadID: 77, MessageID: 500, Text: nativeYAML},
+	}
+	if err := env.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := env.ctrl.ScopedTasks(ctx, "200", "-10001")
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks = %+v err=%v", tasks, err)
+	}
+	env.dispatch(tasks[0].TaskID)
+	env.bot.drain(ctx)
+
+	card := env.api.cardAt(t, -10001, 77)
+	btn := findButton(t, card, lblReportGroupDoc)
+
+	// Block sendDocument to prove async HandleUpdate answers callback & returns immediately.
+	uploadStarted := make(chan struct{})
+	releaseUpload := make(chan struct{})
+	var upOnce sync.Once
+	env.api.mu.Lock()
+	env.api.beforeMethod = func(method string, chatID int64) {
+		if method == "sendDocument" && chatID == -10001 {
+			upOnce.Do(func() {
+				close(uploadStarted)
+				<-releaseUpload
+			})
+		}
+	}
+	env.api.mu.Unlock()
+
+	cbStart := time.Now()
+	cbErr := env.bot.HandleUpdate(withAsyncDelivery(ctx), Update{
+		CallbackQuery: &CallbackQuery{
+			ID:      "cb-async-doc",
+			From:    &User{ID: 200},
+			Message: &Message{MessageID: card.ID, Chat: group, ThreadID: 77},
+			Data:    btn.Data,
+		},
+	})
+	cbElapsed := time.Since(cbStart)
+	if cbErr != nil {
+		close(releaseUpload)
+		t.Fatalf("async group-report-doc error: %v", cbErr)
+	}
+	if cbElapsed > 500*time.Millisecond {
+		close(releaseUpload)
+		t.Fatalf("async callback took %s, expected immediate return", cbElapsed)
+	}
+	if toast := env.api.lastToast(); !strings.Contains(toast, "无损原图到本群") {
+		close(releaseUpload)
+		t.Fatalf("immediate callback toast = %q", toast)
+	}
+
+	select {
+	case <-uploadStarted:
+	case <-time.After(2 * time.Second):
+		close(releaseUpload)
+		t.Fatal("offloaded sendDocument never started")
+	}
+	close(releaseUpload)
+
+	deadline = time.Now().Add(2 * time.Second)
+	for env.api.photoCount() < 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if env.api.photoCount() < 1 {
+		t.Fatal("offloaded sendDocument did not complete")
+	}
 }

@@ -46,11 +46,39 @@ type Client struct {
 	UploadKiBPerSecond int
 }
 
+const (
+	defaultMaxIdleConns        = 64
+	defaultMaxIdleConnsPerHost = 32
+)
+
+func newDefaultHTTPTransport() *http.Transport {
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{Proxy: http.ProxyFromEnvironment}
+	}
+	tr.MaxIdleConns = max(tr.MaxIdleConns, defaultMaxIdleConns)
+	tr.MaxIdleConnsPerHost = max(tr.MaxIdleConnsPerHost, defaultMaxIdleConnsPerHost)
+	tr.IdleConnTimeout = 90 * time.Second
+	tr.ForceAttemptHTTP2 = true
+	tr.TLSHandshakeTimeout = 10 * time.Second
+	tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	return tr
+}
+
 // NewClient returns a client using the supplied HTTP client (nil gets a
-// sensible default).
+// high-reuse pooled default client).
 func NewClient(token string, httpClient *http.Client) *Client {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 70 * time.Second}
+		httpClient = &http.Client{
+			Timeout:   70 * time.Second,
+			Transport: newDefaultHTTPTransport(),
+		}
+	} else if httpClient.Transport == nil {
+		cp := *httpClient
+		cp.Transport = newDefaultHTTPTransport()
+		httpClient = &cp
 	}
 	return &Client{Token: token, BaseURL: DefaultBaseURL, HTTP: httpClient}
 }
@@ -342,6 +370,20 @@ func (c *Client) GetUpdates(ctx context.Context, offset int64, timeout time.Dura
 // SendMessage sends HTML-formatted text and returns the sent message.
 func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) (*Message, error) {
 	return c.sendCard(ctx, chatID, 0, text, nil)
+}
+
+// SendChatAction sends a typing or upload status indicator ("typing",
+// "upload_photo", "upload_document") so users get immediate feedback during
+// slow fetches or report uploads.
+func (c *Client) SendChatAction(ctx context.Context, chatID, thread int64, action string) error {
+	if action == "" {
+		action = "typing"
+	}
+	payload := map[string]any{"chat_id": chatID, "action": action}
+	if thread != 0 {
+		payload["message_thread_id"] = thread
+	}
+	return c.call(ctx, "sendChatAction", payload, nil)
 }
 
 func (c *Client) sendCard(ctx context.Context, chatID, thread int64, text string, keys keyboard) (*Message, error) {

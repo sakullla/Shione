@@ -104,6 +104,7 @@ func (b *Bot) groupTestInput(ctx context.Context, m *Message, actor, query, args
 		if doc.FileSize > 16<<20 {
 			return stagedGroupInput{}, 0, false, errors.New("配置文件超过 16 MiB")
 		}
+		b.sendTyping(m.Chat.ID, m.ThreadID, "typing")
 		file, err := b.client.GetFile(ctx, doc.FileID)
 		if err != nil {
 			return stagedGroupInput{}, 0, false, err
@@ -438,6 +439,7 @@ func stagedPresetDisplay(l lang, staged stagedGroupInput) string {
 }
 
 func (b *Bot) handleGroupTestWithInput(ctx context.Context, m *Message, actor, groupID string, source int64, staged stagedGroupInput, groupOK, personalOK bool, l lang) error {
+	b.sendTyping(m.Chat.ID, m.ThreadID, "typing")
 	quotaGroupID := groupID
 	staged.SponsorName = displayUserName(m.From)
 	if staged.SponsorName == "" {

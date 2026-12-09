@@ -2613,6 +2613,9 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 	dmSess.Key = slot
 	dmSess.Launch = inv.ID
 	dmSess.lang = lg
+	if m.Document != nil || dmSess.Pending != "inv-filter" {
+		b.sendTyping(tg, 0, "typing")
+	}
 
 	// Handle keyword filter reply when invitee tapped "🔍 关键词筛选" on preview confirmation card.
 	if m.Document == nil && dmSess.Pending == "inv-filter" && dmSess.Input != nil {
@@ -2824,7 +2827,12 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 		}
 		_ = b.answer(ctx, q.ID, "")
 		if a.Command == "inv-pages-all" {
-			return b.sendInviteeAllPages(ctx, ln.Actor, tg, q.Message.MessageID, res)
+			sponsorActor := ln.Actor
+			replyMsgID := q.Message.MessageID
+			b.sendTyping(tg, 0, "upload_photo")
+			return b.offloadDelivery(ctx, func(bgCtx context.Context) error {
+				return b.sendInviteeAllPages(bgCtx, sponsorActor, tg, replyMsgID, res)
+			})
 		}
 		if a.Command == "inv-pages" {
 			_, size, total, oErr := b.reportOptions(ctx, ln.Actor, res, lg)
@@ -2837,7 +2845,13 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 			}
 			return b.edit(ctx, tg, q.Message.MessageID, text, keys)
 		}
-		return b.sendInviteeSinglePage(ctx, ln.Actor, tg, q.Message.MessageID, res, atoi(pageStr))
+		sponsorActor := ln.Actor
+		replyMsgID := q.Message.MessageID
+		pageNum := atoi(pageStr)
+		b.sendTyping(tg, 0, "upload_photo")
+		return b.offloadDelivery(ctx, func(bgCtx context.Context) error {
+			return b.sendInviteeSinglePage(bgCtx, sponsorActor, tg, replyMsgID, res, pageNum)
+		})
 	}
 
 	invID, extra, _ := strings.Cut(a.Value, "|")

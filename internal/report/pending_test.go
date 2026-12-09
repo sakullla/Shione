@@ -309,3 +309,93 @@ func TestNodeSheetBackendBadgeIgnoresWaitingCells(t *testing.T) {
 		t.Fatalf("render single-node running sheet: %v", err)
 	}
 }
+
+func TestNodeHealthStatsIgnoreServiceRestrictedAndNonCoreUnknown(t *testing.T) {
+	result := model.ResultSet{
+		TaskID:      "t-health",
+		State:       model.TaskCompleted,
+		GeneratedAt: time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC),
+		NodeOrder:   []string{"healthy-geo", "dead-core", "partial-core", "unknown-only"},
+		NodeNames: map[string]string{
+			"healthy-geo":  "HK-01",
+			"dead-core":    "Dead-02",
+			"partial-core": "Partial-03",
+			"unknown-only": "Unknown-04",
+		},
+		Backends: []string{"b1"},
+		Selection: model.ItemSelection{
+			Selected: []string{
+				"latency.tcp", "bandwidth.download", "topology.exit_ip",
+				"network.ip_risk", "network.udp",
+				"service.chatgpt", "service.claude",
+			},
+			Offered: []model.TestItem{
+				{ID: "latency.tcp", Label: "TCP 延迟", Kind: model.MetricLatency, Unit: model.UnitMillisecond, Enabled: true},
+				{ID: "bandwidth.download", Label: "下载速度", Kind: model.MetricDownload, Unit: model.UnitMegabit, Enabled: true},
+				{ID: "topology.exit_ip", Label: "出口", Kind: model.MetricTopology, Unit: model.UnitIP, Enabled: true},
+				{ID: "network.ip_risk", Label: "IP 风险", Kind: model.MetricTopology, Unit: model.UnitPercent, Enabled: true},
+				{ID: "network.udp", Label: "UDP 类型", Kind: model.MetricTopology, Unit: model.UnitText, Enabled: true},
+				{ID: "service.chatgpt", Label: "ChatGPT", Kind: model.MetricService, Unit: model.UnitText, Enabled: true},
+				{ID: "service.claude", Label: "Claude", Kind: model.MetricService, Unit: model.UnitText, Enabled: true},
+			},
+		},
+		Measurements: []model.Measurement{
+			// healthy-geo: all core items OK; ChatGPT geo-restricted; Claude CAPTCHA unknown; IP risk unknown; UDP unsupported -> Healthy!
+			{NodeID: "healthy-geo", BackendID: "b1", ItemID: "latency.tcp", Status: model.StatusSuccess, HasValue: true, Value: 32},
+			{NodeID: "healthy-geo", BackendID: "b1", ItemID: "bandwidth.download", Status: model.StatusSuccess, HasValue: true, Value: 280},
+			{NodeID: "healthy-geo", BackendID: "b1", ItemID: "topology.exit_ip", Status: model.StatusSuccess, HasText: true, Text: "ExitIP: 1.2.3.4 Location: HK"},
+			{NodeID: "healthy-geo", BackendID: "b1", ItemID: "network.ip_risk", Status: model.StatusUnknown, Message: "no quality fields"},
+			{NodeID: "healthy-geo", BackendID: "b1", ItemID: "network.udp", Status: model.StatusUnsupported, Message: "udp unsupported"},
+			{NodeID: "healthy-geo", BackendID: "b1", ItemID: "service.chatgpt", Status: model.StatusRestricted, Message: "地区受限"},
+			{NodeID: "healthy-geo", BackendID: "b1", ItemID: "service.claude", Status: model.StatusUnknown, Message: "需要人机验证"},
+
+			// dead-core: core connectivity failed -> Issues!
+			{NodeID: "dead-core", BackendID: "b1", ItemID: "latency.tcp", Status: model.StatusTimeout},
+			{NodeID: "dead-core", BackendID: "b1", ItemID: "bandwidth.download", Status: model.StatusFailed},
+			{NodeID: "dead-core", BackendID: "b1", ItemID: "topology.exit_ip", Status: model.StatusFailed},
+			{NodeID: "dead-core", BackendID: "b1", ItemID: "network.ip_risk", Status: model.StatusFailed},
+			{NodeID: "dead-core", BackendID: "b1", ItemID: "network.udp", Status: model.StatusUnsupported},
+			{NodeID: "dead-core", BackendID: "b1", ItemID: "service.chatgpt", Status: model.StatusFailed},
+			{NodeID: "dead-core", BackendID: "b1", ItemID: "service.claude", Status: model.StatusFailed},
+
+			// partial-core: TCP ok, but download failed -> Partial -> Issues!
+			{NodeID: "partial-core", BackendID: "b1", ItemID: "latency.tcp", Status: model.StatusSuccess, HasValue: true, Value: 45},
+			{NodeID: "partial-core", BackendID: "b1", ItemID: "bandwidth.download", Status: model.StatusFailed},
+			{NodeID: "partial-core", BackendID: "b1", ItemID: "topology.exit_ip", Status: model.StatusSuccess, HasText: true, Text: "ExitIP: 5.6.7.8 Location: JP"},
+			{NodeID: "partial-core", BackendID: "b1", ItemID: "network.ip_risk", Status: model.StatusUnknown},
+			{NodeID: "partial-core", BackendID: "b1", ItemID: "network.udp", Status: model.StatusUnsupported},
+			{NodeID: "partial-core", BackendID: "b1", ItemID: "service.chatgpt", Status: model.StatusSuccess},
+			{NodeID: "partial-core", BackendID: "b1", ItemID: "service.claude", Status: model.StatusSuccess},
+
+			// unknown-only: core exit unknown + everything else unknown -> NOT healthy.
+			{NodeID: "unknown-only", BackendID: "b1", ItemID: "latency.tcp", Status: model.StatusUnknown},
+			{NodeID: "unknown-only", BackendID: "b1", ItemID: "bandwidth.download", Status: model.StatusUnknown},
+			{NodeID: "unknown-only", BackendID: "b1", ItemID: "topology.exit_ip", Status: model.StatusUnknown},
+			{NodeID: "unknown-only", BackendID: "b1", ItemID: "network.ip_risk", Status: model.StatusUnknown},
+			{NodeID: "unknown-only", BackendID: "b1", ItemID: "network.udp", Status: model.StatusUnsupported},
+			{NodeID: "unknown-only", BackendID: "b1", ItemID: "service.chatgpt", Status: model.StatusUnknown},
+			{NodeID: "unknown-only", BackendID: "b1", ItemID: "service.claude", Status: model.StatusUnknown},
+		},
+	}
+
+	view := BuildView(result, model.NewPage(0, 10, 4), Options{})
+	states := map[string]model.MeasurementStatus{}
+	for _, n := range view.Nodes {
+		states[n.NodeID] = n.State
+	}
+	if states["healthy-geo"] != model.StatusSuccess {
+		t.Fatalf("healthy-geo state = %s, want success", states["healthy-geo"])
+	}
+	if states["dead-core"] != model.StatusFailed {
+		t.Fatalf("dead-core state = %s, want failed", states["dead-core"])
+	}
+	if states["partial-core"] != model.StatusPartial {
+		t.Fatalf("partial-core state = %s, want partial", states["partial-core"])
+	}
+	if states["unknown-only"] != model.StatusUnknown {
+		t.Fatalf("unknown-only state = %s, want unknown", states["unknown-only"])
+	}
+	if view.Stats.Healthy != 1 || view.Stats.Issues != 2 || view.Stats.Completed != 4 {
+		t.Fatalf("stats = %+v, want Healthy=1 Issues=2 Completed=4", view.Stats)
+	}
+}

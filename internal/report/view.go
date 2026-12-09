@@ -446,8 +446,23 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 						} else {
 							failed = true
 						}
-					case model.StatusFailed, model.StatusTimeout, model.StatusRestricted:
+					case model.StatusRestricted:
+						if strings.HasPrefix(m.ItemID, "service.") {
+							// Streaming/AI geo-restriction proves the node reached the
+							// service and is not a node connectivity failure.
+							observed = true
+						} else {
+							failed = true
+						}
+					case model.StatusFailed, model.StatusTimeout:
 						failed = true
+					case model.StatusUnknown, model.StatusUnsupported:
+						// Non-core inconclusive/unsupported probes (e.g. service CAPTCHA,
+						// IP risk unavailable, UDP unsupported) do not mark a connected
+						// node unhealthy.
+						if isCoreHealthItem(m.ItemID) {
+							missing = true
+						}
 					default:
 						missing = true
 					}
@@ -514,9 +529,17 @@ func nodeStats(nodes []model.NodeView) model.ReportStats {
 			// Mixed unknown nodes: classify by their metrics.
 			hasSuccess, hasFail := false, false
 			for _, m := range n.Metrics {
-				if m.Status == model.StatusSuccess || (strings.HasPrefix(m.ItemID, "service.") && m.Status == model.StatusPartial) {
+				isService := strings.HasPrefix(m.ItemID, "service.")
+				switch m.Status {
+				case model.StatusSuccess:
 					hasSuccess = true
-				} else if m.Status == model.StatusFailed || m.Status == model.StatusTimeout || m.Status == model.StatusRestricted {
+				case model.StatusPartial, model.StatusRestricted:
+					if isService {
+						hasSuccess = true
+					} else {
+						hasFail = true
+					}
+				case model.StatusFailed, model.StatusTimeout:
 					hasFail = true
 				}
 			}
@@ -529,6 +552,19 @@ func nodeStats(nodes []model.NodeView) model.ReportStats {
 	}
 	s.Completed = len(nodes) - s.Pending - s.Canceled
 	return s
+}
+
+// isCoreHealthItem reports whether an item measures core node connectivity,
+// bandwidth, or primary exit reachability (as opposed to auxiliary/streaming
+// probes whose unknown/unsupported outcomes do not imply an unhealthy node).
+func isCoreHealthItem(itemID string) bool {
+	switch itemID {
+	case "latency.tcp", "connectivity.http", "latency.loss",
+		"bandwidth.download", "bandwidth.upload",
+		"topology.exit_ip":
+		return true
+	}
+	return false
 }
 
 // awaiting reports whether a cell has no result yet because its backend is

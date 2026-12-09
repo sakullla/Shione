@@ -266,3 +266,40 @@ func TestZeroRetentionEphemeralTasks(t *testing.T) {
 		t.Fatalf("expected 404 after destroy, got %v", err)
 	}
 }
+
+func TestQualityNATPresetUsesKeylessIPQualitySourcesWithFallback(t *testing.T) {
+	var preset *TargetPreset
+	for _, p := range TargetPresets() {
+		if p.ID == "quality_nat" {
+			cp := p
+			preset = &cp
+			break
+		}
+	}
+	if preset == nil {
+		t.Fatal("quality_nat preset missing")
+	}
+	var ipRiskURLs []string
+	var stunCount int
+	for _, tgt := range preset.Targets {
+		switch tgt.Purpose {
+		case "ip_risk":
+			ipRiskURLs = append(ipRiskURLs, tgt.URL)
+		case "udp_echo":
+			stunCount++
+		}
+	}
+	if stunCount < 2 {
+		t.Fatalf("quality_nat stun targets = %d, want >= 2", stunCount)
+	}
+	want := []string{
+		"https://my.ippure.com/v1/info",
+		"http://ip-api.com/json/?fields=status,countryCode,isp,org,as,mobile,proxy,hosting",
+	}
+	if len(ipRiskURLs) != len(want) || ipRiskURLs[0] != want[0] || ipRiskURLs[1] != want[1] {
+		t.Fatalf("quality_nat ip_risk URLs = %v, want %v", ipRiskURLs, want)
+	}
+	if _, err := toEngineTargets(preset.Targets); err != nil {
+		t.Fatalf("toEngineTargets(quality_nat) failed: %v", err)
+	}
+}

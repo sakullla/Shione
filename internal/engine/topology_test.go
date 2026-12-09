@@ -1,10 +1,18 @@
 package engine
 
 import (
+	"context"
+	"crypto/tls"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/tideecho/tideecho/internal/model"
 )
@@ -218,6 +226,194 @@ func TestIPRiskStructuredJSONAndPlainFallback(t *testing.T) {
 			if m.Status != model.StatusRestricted || m.FailureOwner != model.OwnerTarget {
 				t.Fatalf("HTTP %d = %+v, want restricted/target", code, m)
 			}
+		}
+	})
+
+	t.Run("my.ippure.com schema with isResidential, isBroadcast and fraudScore", func(t *testing.T) {
+		bodyRes := `{"ip":"1.2.3.4","asn":4713,"asOrganization":"NTT","countryCode":"JP","isResidential":true,"isBroadcast":false,"fraudScore":12}`
+		m := runIPRisk(t, 200, bodyRes)
+		if m.Status != model.StatusSuccess || !m.HasValue || m.Value != 12 {
+			t.Fatalf("ippure residential measurement = %+v", m)
+		}
+		q := m.IPQuality
+		if q == nil || q.IPType != "residential" || q.Native == nil || !*q.Native || q.RiskLevel != "low" {
+			t.Fatalf("ippure residential IPQuality = %+v", q)
+		}
+
+		bodyDC := `{"ip":"5.6.7.8","isResidential":false,"isBroadcast":true,"fraudScore":74}`
+		m2 := runIPRisk(t, 200, bodyDC)
+		if m2.Status != model.StatusSuccess || !m2.HasValue || m2.Value != 74 {
+			t.Fatalf("ippure datacenter measurement = %+v", m2)
+		}
+		q2 := m2.IPQuality
+		if q2 == nil || q2.IPType != "hosting" || q2.Native == nil || *q2.Native || q2.RiskLevel != "high" {
+			t.Fatalf("ippure datacenter IPQuality = %+v", q2)
+		}
+	})
+
+	t.Run("ip-api.com schema hosting/mobile/proxy and fail envelope", func(t *testing.T) {
+		mHost := runIPRisk(t, 200, `{"status":"success","countryCode":"US","isp":"Vultr","org":"Vultr","as":"AS20473","mobile":false,"proxy":true,"hosting":true}`)
+		if mHost.Status != model.StatusSuccess || mHost.IPQuality == nil || mHost.IPQuality.IPType != "hosting" || mHost.IPQuality.Proxy == nil || !*mHost.IPQuality.Proxy {
+			t.Fatalf("ip-api hosting = %+v", mHost)
+		}
+		mRes := runIPRisk(t, 200, `{"status":"success","countryCode":"JP","isp":"NTT","org":"NTT","as":"AS4713","mobile":false,"proxy":false,"hosting":false}`)
+		if mRes.Status != model.StatusSuccess || mRes.IPQuality == nil || mRes.IPQuality.IPType != "residential" || mRes.IPQuality.Proxy == nil || *mRes.IPQuality.Proxy {
+			t.Fatalf("ip-api residential = %+v", mRes)
+		}
+		mFail := runIPRisk(t, 200, `{"status":"fail","message":"reserved range","hosting":false,"proxy":false}`)
+		if mFail.Status != model.StatusUnknown || mFail.IPQuality != nil {
+			t.Fatalf("ip-api fail envelope = %+v, want StatusUnknown", mFail)
+		}
+	})
+}
+
+func TestIPRiskMultiTargetSequentialFallbackAndIPAPIDiagnostic(t *testing.T) {
+	t.Run("falls back from api.ipapi.is missing fields to my.ippure.com", func(t *testing.T) {
+		var visited []string
+		prober := &fakeProber{handler: func(req FetchRequest) (FetchResult, error) {
+			visited = append(visited, req.URL)
+			switch req.URL {
+			case "https://api.ipapi.is/":
+				return FetchResult{StatusCode: 200, Body: `{"ip":"1.2.3.4","country":"US"}`}, nil
+			case "https://my.ippure.com/v1/info":
+				return FetchResult{StatusCode: 200, Body: `{"ip":"1.2.3.4","isResidential":true,"isBroadcast":false,"fraudScore":8}`}, nil
+			default:
+				return FetchResult{StatusCode: 500}, nil
+			}
+		}}
+		eng := New(Config{
+			Targets: []Target{
+				{Purpose: PurposeIPRisk, URL: "https://api.ipapi.is/"},
+				{Purpose: PurposeIPRisk, URL: "https://my.ippure.com/v1/info"},
+			},
+			Prober: prober,
+		}, nil)
+		m := runOne(t, eng, &fakePath{}, ItemIPRisk)
+		if m.Status != model.StatusSuccess || !m.HasValue || m.Value != 8 || m.IPQuality == nil || m.IPQuality.IPType != "residential" {
+			t.Fatalf("fallback measurement = %+v", m)
+		}
+		if len(visited) != 2 || visited[0] != "https://api.ipapi.is/" || visited[1] != "https://my.ippure.com/v1/info" {
+			t.Fatalf("visited = %v", visited)
+		}
+	})
+
+	t.Run("falls back from 429 primary to ip-api backup", func(t *testing.T) {
+		var visited []string
+		prober := &fakeProber{handler: func(req FetchRequest) (FetchResult, error) {
+			visited = append(visited, req.URL)
+			if strings.Contains(req.URL, "my.ippure.com") {
+				return FetchResult{StatusCode: 429, Body: `{"error":"rate limit"}`}, nil
+			}
+			return FetchResult{StatusCode: 200, Body: `{"status":"success","mobile":false,"proxy":false,"hosting":true}`}, nil
+		}}
+		eng := New(Config{
+			Targets: []Target{
+				{Purpose: PurposeIPRisk, URL: "https://my.ippure.com/v1/info"},
+				{Purpose: PurposeIPRisk, URL: "http://ip-api.com/json/?fields=status,countryCode,isp,org,as,mobile,proxy,hosting"},
+			},
+			Prober: prober,
+		}, nil)
+		m := runOne(t, eng, &fakePath{}, ItemIPRisk)
+		if m.Status != model.StatusSuccess || m.IPQuality == nil || m.IPQuality.IPType != "hosting" {
+			t.Fatalf("backup measurement = %+v", m)
+		}
+		if len(visited) != 2 {
+			t.Fatalf("visited = %v, want 2 attempts", visited)
+		}
+	})
+
+	t.Run("single api.ipapi.is without risk fields returns explicit diagnostic", func(t *testing.T) {
+		prober := &fakeProber{handler: func(FetchRequest) (FetchResult, error) {
+			return FetchResult{StatusCode: 200, Body: `{"ip":"1.2.3.4","country":"US"}`}, nil
+		}}
+		eng := New(Config{
+			Targets: []Target{{Purpose: PurposeIPRisk, URL: "https://api.ipapi.is/"}},
+			Prober:  prober,
+		}, nil)
+		m := runOne(t, eng, &fakePath{}, ItemIPRisk)
+		if m.Status != model.StatusUnknown || !strings.Contains(m.Message, "ipapi.is") {
+			t.Fatalf("ipapi.is diagnostic = %+v", m)
+		}
+	})
+}
+
+type recordingDialPath struct {
+	mu      sync.Mutex
+	dials   []string
+	failV4  bool
+	srvAddr string
+}
+
+func (p *recordingDialPath) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	p.mu.Lock()
+	p.dials = append(p.dials, network+":"+address)
+	failV4 := p.failV4
+	srvAddr := p.srvAddr
+	p.mu.Unlock()
+	if failV4 && network == "tcp4" {
+		return nil, nodeUnavailable(errors.New("ipv4 unreachable"))
+	}
+	var d net.Dialer
+	return d.DialContext(ctx, "tcp", srvAddr)
+}
+
+func (p *recordingDialPath) DialPacket(ctx context.Context, network, address string) (net.Conn, error) {
+	return nil, errors.New("unused")
+}
+
+func (p *recordingDialPath) HTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: &http.Transport{DialContext: p.DialContext, DisableKeepAlives: true},
+	}
+}
+
+func (p *recordingDialPath) TLSClient(timeout time.Duration, cfg *tls.Config) *http.Client {
+	return p.HTTPClient(timeout)
+}
+func (p *recordingDialPath) Describe() string  { return "test://recording" }
+func (p *recordingDialPath) SupportsUDP() bool { return false }
+
+func TestIPRiskPrefersIPv4DialAndFallsBackToHostname(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Host, "ippure.example") {
+			http.Error(w, "bad host "+r.Host, http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(`{"isResidential":true,"isBroadcast":false,"fraudScore":5}`))
+	}))
+	defer srv.Close()
+
+	oldLookup := ipRiskLookupIPv4
+	ipRiskLookupIPv4 = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	}
+	t.Cleanup(func() { ipRiskLookupIPv4 = oldLookup })
+
+	srvURL, _ := url.Parse(srv.URL)
+	targetURL := "http://ippure.example:" + srvURL.Port() + "/v1/info"
+
+	t.Run("prefers tcp4 dial while preserving Host header", func(t *testing.T) {
+		path := &recordingDialPath{srvAddr: srvURL.Host}
+		eng := New(Config{Targets: []Target{{Purpose: PurposeIPRisk, URL: targetURL}}}, nil)
+		m := runOne(t, eng, path, ItemIPRisk)
+		if m.Status != model.StatusSuccess || !m.HasValue || m.Value != 5 {
+			t.Fatalf("ipv4-preferred measurement = %+v", m)
+		}
+		if len(path.dials) != 1 || path.dials[0] != "tcp4:127.0.0.1:"+srvURL.Port() {
+			t.Fatalf("dials = %v, want single tcp4 dial", path.dials)
+		}
+	})
+
+	t.Run("falls back to original hostname when ipv4 dial fails", func(t *testing.T) {
+		path := &recordingDialPath{srvAddr: srvURL.Host, failV4: true}
+		eng := New(Config{Targets: []Target{{Purpose: PurposeIPRisk, URL: targetURL}}}, nil)
+		m := runOne(t, eng, path, ItemIPRisk)
+		if m.Status != model.StatusSuccess || !m.HasValue || m.Value != 5 {
+			t.Fatalf("fallback-to-hostname measurement = %+v", m)
+		}
+		if len(path.dials) != 2 || !strings.HasPrefix(path.dials[0], "tcp4:127.0.0.1:") || !strings.HasPrefix(path.dials[1], "tcp:ippure.example:") {
+			t.Fatalf("dials = %v, want tcp4 then hostname fallback", path.dials)
 		}
 	})
 }

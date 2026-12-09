@@ -189,13 +189,59 @@ func (b *Bot) fetchMembership(ctx context.Context, group, tg string) (control.Gr
 	if err != nil {
 		return control.GroupMembership{}, err
 	}
+	key := memberCacheKey{group: group, tg: tg}
+	if b.memberCacheTTL > 0 {
+		now := b.now()
+		b.memberCacheMu.Lock()
+		if entry, ok := b.memberCache[key]; ok {
+			if now.Before(entry.expires) {
+				b.memberCacheMu.Unlock()
+				return entry.membership, nil
+			}
+			delete(b.memberCache, key)
+		}
+		b.memberCacheMu.Unlock()
+	}
 	var member struct {
 		Status   string `json:"status"`
 		IsMember bool   `json:"is_member"`
 	}
 	err = b.client.call(ctx, "getChatMember", map[string]any{"chat_id": group, "user_id": id}, &member)
 	admin := member.Status == "administrator" || member.Status == "creator"
-	return control.GroupMembership{Admin: admin, Member: admin || member.Status == "member" || (member.Status == "restricted" && member.IsMember)}, err
+	res := control.GroupMembership{Admin: admin, Member: admin || member.Status == "member" || (member.Status == "restricted" && member.IsMember)}
+	if err == nil && res.Member && b.memberCacheTTL > 0 {
+		now := b.now()
+		b.memberCacheMu.Lock()
+		if b.memberCache == nil {
+			b.memberCache = map[memberCacheKey]memberCacheEntry{}
+		}
+		if len(b.memberCache) >= maxMemberCacheEntries {
+			for k, e := range b.memberCache {
+				if !now.Before(e.expires) {
+					delete(b.memberCache, k)
+				}
+			}
+			for len(b.memberCache) >= maxMemberCacheEntries {
+				var oldestKey memberCacheKey
+				var oldestExp time.Time
+				first := true
+				for k, e := range b.memberCache {
+					if first || e.expires.Before(oldestExp) {
+						oldestKey = k
+						oldestExp = e.expires
+						first = false
+					}
+				}
+				if first {
+					break
+				}
+				delete(b.memberCache, oldestKey)
+			}
+		}
+		b.memberCache[key] = memberCacheEntry{membership: res, expires: now.Add(b.memberCacheTTL)}
+		b.memberCacheMu.Unlock()
+	}
+	return res, err
 }
 
 func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
@@ -374,12 +420,16 @@ func (b *Bot) handleTestCommand(ctx context.Context, s *session, m *Message, que
 	}
 	switch {
 	case m.Document != nil:
+		b.sendTyping(s.ChatID, s.ThreadID, "typing")
 		return b.handleDirectDocument(ctx, s, m.Document, parsed.Launch)
 	case parsed.Input != "":
+		b.sendTyping(s.ChatID, s.ThreadID, "typing")
 		return b.handleDirectInput(ctx, s, parsed.Input, parsed.Launch)
 	case replyDoc != nil:
+		b.sendTyping(s.ChatID, s.ThreadID, "typing")
 		return b.handleDirectDocument(ctx, s, replyDoc, parsed.Launch)
 	case replyText != "":
+		b.sendTyping(s.ChatID, s.ThreadID, "typing")
 		return b.handleDirectInput(ctx, s, replyText, parsed.Launch)
 	}
 	return b.testUsageCard(ctx, s)
@@ -513,6 +563,7 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 			}
 		}
 	case m.Document != nil:
+		b.sendTyping(s.ChatID, s.ThreadID, "typing")
 		actionErr = b.handleConfirmDocument(ctx, s, m.Document)
 	case strings.TrimSpace(rawText) == "":
 		return nil
@@ -538,9 +589,11 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 		case "style-footer":
 			actionErr = b.handleStyle(ctx, s, "footer "+rawText)
 		default:
+			b.sendTyping(s.ChatID, s.ThreadID, "typing")
 			actionErr = b.handleConfirmInput(ctx, s, rawText)
 		}
 	default:
+		b.sendTyping(s.ChatID, s.ThreadID, "typing")
 		actionErr = b.handleConfirmInput(ctx, s, rawText)
 	}
 	return errors.Join(actionErr, b.saveSession(ctx, s, true))

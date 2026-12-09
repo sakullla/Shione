@@ -727,7 +727,12 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		id, p, _ := strings.Cut(a.Value, "|")
 		err = b.pagesCard(ctx, s, id, atoi(p))
 	case "pages-all":
-		err = b.sendAllPages(ctx, s, a.Value)
+		sessCopy := *s
+		taskID := a.Value
+		b.sendTyping(sessCopy.ChatID, sessCopy.ThreadID, "upload_photo")
+		err = b.offloadDelivery(ctx, func(bgCtx context.Context) error {
+			return b.sendAllPages(bgCtx, &sessCopy, taskID)
+		})
 	case "live-report":
 		id := a.Value
 		page := 1
@@ -739,13 +744,21 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 				page = total
 			}
 		}
-		err = b.sendSinglePage(ctx, s, id, page)
+		sessCopy := *s
+		b.sendTyping(sessCopy.ChatID, sessCopy.ThreadID, "upload_photo")
+		err = b.offloadDelivery(ctx, func(bgCtx context.Context) error {
+			return b.sendSinglePage(bgCtx, &sessCopy, id, page)
+		})
 	case "page":
 		id, p, _ := strings.Cut(a.Value, "|")
 		page := atoi(p)
 		s.ActivePageTask = id
 		s.ActivePage = page
-		err = b.sendSinglePage(ctx, s, id, page)
+		sessCopy := *s
+		b.sendTyping(sessCopy.ChatID, sessCopy.ThreadID, "upload_photo")
+		err = b.offloadDelivery(ctx, func(bgCtx context.Context) error {
+			return b.sendSinglePage(bgCtx, &sessCopy, id, page)
+		})
 	case "stop":
 		if _, e := b.ctrl.Cancel(ctx, s.Actor, a.Value); e != nil {
 			err = toast("❌ 未能中止，请刷新查看")
@@ -845,13 +858,19 @@ func (b *Bot) inviteeGroupTaskAction(ctx context.Context, q *CallbackQuery, a ac
 	if err := b.answer(ctx, q.ID, toastText); err != nil {
 		return err
 	}
-	if err := b.sendInviteeSinglePage(ctx, ln.Actor, q.From.ID, 0, res, 1); err != nil {
-		return err
-	}
-	if total > 1 {
-		return b.sendInviteePagesCard(ctx, inv.ID, q.From.ID, total, l)
-	}
-	return nil
+	inviteeTG := q.From.ID
+	sponsorActor := ln.Actor
+	invID := inv.ID
+	b.sendTyping(inviteeTG, 0, "upload_photo")
+	return b.offloadDelivery(ctx, func(bgCtx context.Context) error {
+		if err := b.sendInviteeSinglePage(bgCtx, sponsorActor, inviteeTG, 0, res, 1); err != nil {
+			return err
+		}
+		if total > 1 {
+			return b.sendInviteePagesCard(bgCtx, invID, inviteeTG, total, l)
+		}
+		return nil
+	})
 }
 
 // groupAction handles buttons on group cards: scope choice, the next-test
@@ -1012,13 +1031,17 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 		if err := b.answer(ctx, q.ID, toastText); err != nil {
 			return err
 		}
-		if err := b.sendSinglePage(ctx, dmSess, a.Value, 1); err != nil {
-			return err
-		}
-		if total > 1 {
-			return b.pagesCard(ctx, dmSess, a.Value, 0)
-		}
-		return nil
+		taskID := a.Value
+		b.sendTyping(dmSess.ChatID, 0, "upload_photo")
+		return b.offloadDelivery(ctx, func(bgCtx context.Context) error {
+			if err := b.sendSinglePage(bgCtx, dmSess, taskID, 1); err != nil {
+				return err
+			}
+			if total > 1 {
+				return b.pagesCard(bgCtx, dmSess, taskID, 0)
+			}
+			return nil
+		})
 	case "personal", "group":
 		if err := b.answer(ctx, q.ID, ""); err != nil {
 			return err
@@ -1127,6 +1150,47 @@ func (b *Bot) handleGroupReportDoc(ctx context.Context, q *CallbackQuery, a acti
 	if optErr != nil {
 		clearCooldown()
 		return toast("❌ 暂时无法获取报告")
+	}
+	if isAsyncDelivery(ctx) {
+		var ack string
+		switch {
+		case total > 1:
+			ack = trf(l, "🖼 正在发送 %d 页无损原图到本群", total)
+		case publish:
+			ack = tr(l, "📤 正在公开无损原图到本群")
+		default:
+			ack = tr(l, "🖼 正在发送无损原图到本群")
+		}
+		if err := b.answer(ctx, q.ID, ack); err != nil {
+			clearCooldown()
+			return err
+		}
+		b.sendTyping(a.Chat, a.Thread, "upload_document")
+		replyMsgID := q.Message.MessageID
+		return b.offloadDelivery(ctx, func(bgCtx context.Context) error {
+			firstPage, renderErr := report.RenderPage(res.ResultSet, model.NewPage(0, size, len(res.NodeOrder)), opts)
+			if renderErr != nil {
+				clearCooldown()
+				return renderErr
+			}
+			if _, sendErr := b.client.sendDocumentTo(bgCtx, a.Chat, reportFilename(res, 1, firstPage.Total), firstPage.PNG, reportCaption(l, res, firstPage), a.Thread, replyMsgID); sendErr != nil {
+				clearCooldown()
+				if isTelegramPermissionError(sendErr) {
+					_, _ = b.client.replyCard(bgCtx, a.Chat, a.Thread, tr(l, "🚫 机器人缺少在本群发送文件的权限，请授权后重试，或点击「私聊看原图」/ 工作台查看"), nil, replyMsgID)
+				}
+				return sendErr
+			}
+			for i := 1; i < total; i++ {
+				page, pErr := report.RenderPage(res.ResultSet, model.NewPage(i, size, len(res.NodeOrder)), opts)
+				if pErr != nil {
+					return pErr
+				}
+				if _, sErr := b.client.sendDocumentTo(bgCtx, a.Chat, reportFilename(res, page.Index+1, page.Total), page.PNG, reportCaption(l, res, page), a.Thread, 0); sErr != nil {
+					return sErr
+				}
+			}
+			return nil
+		})
 	}
 	firstPage, renderErr := report.RenderPage(res.ResultSet, model.NewPage(0, size, len(res.NodeOrder)), opts)
 	if renderErr != nil {

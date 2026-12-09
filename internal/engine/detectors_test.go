@@ -502,3 +502,112 @@ func TestExitFamilyRequiresMatchingEcho(t *testing.T) {
 		}()
 	}
 }
+
+func TestNetflixDisneyTikTokOptimizedProbePaths(t *testing.T) {
+	path := &fakePath{}
+
+	t.Run("netflix_sends_browser_headers_bounded_hops_and_originating_url_region", func(t *testing.T) {
+		var seen []FetchRequest
+		prober := &fakeProber{handler: func(req FetchRequest) (FetchResult, error) {
+			seen = append(seen, req)
+			return FetchResult{
+				StatusCode: 200,
+				Header:     map[string]string{"X-Originating-URL": "https://www.netflix.com/jp-en/title/81280792"},
+				Body:       `<html><script>netflix.falcorCache={"videos":{}}</script></html>`,
+			}, nil
+		}}
+		eng := New(Config{
+			Targets:        []Target{{Purpose: PurposeService, ItemID: ServiceNetflix, URL: "https://www.netflix.com/title/81280792"}},
+			Prober:         prober,
+			ServiceTimeout: 10 * time.Second,
+		}, nil)
+		m := runOne(t, eng, path, ServiceNetflix)
+		if m.Status != model.StatusSuccess || m.ServiceRegion != "JP" {
+			t.Fatalf("netflix = %+v, want success JP", m)
+		}
+		if len(seen) != 1 || seen[0].Header["Accept"] == "" || seen[0].Header["Sec-Fetch-Mode"] != "navigate" {
+			t.Fatalf("netflix headers missing browser defaults: %+v", seen)
+		}
+		if seen[0].Timeout > 6*time.Second {
+			t.Fatalf("netflix hop1 timeout = %s, want <= 6s", seen[0].Timeout)
+		}
+	})
+
+	t.Run("disney_falls_back_to_home_after_root_timeout_or_403", func(t *testing.T) {
+		var urls []string
+		prober := &fakeProber{handler: func(req FetchRequest) (FetchResult, error) {
+			urls = append(urls, req.URL)
+			if strings.HasSuffix(req.URL, "/home") {
+				return FetchResult{
+					StatusCode: 200,
+					FinalURL:   "https://www.disneyplus.com/en-sg/home",
+					Body:       `<html><script src="https://cdn.dssott.com/app.js"></script><div data-testid="hero"></div></html>`,
+				}, nil
+			}
+			return FetchResult{}, context.DeadlineExceeded
+		}}
+		eng := New(Config{
+			Targets:        []Target{{Purpose: PurposeService, ItemID: ServiceDisney, URL: "https://www.disneyplus.com/"}},
+			Prober:         prober,
+			ServiceTimeout: 8 * time.Second,
+		}, nil)
+		m := runOne(t, eng, path, ServiceDisney)
+		if m.Status != model.StatusSuccess || m.ServiceRegion != "SG" {
+			t.Fatalf("disney fallback = %+v, want success SG", m)
+		}
+		if len(urls) != 2 || !strings.HasSuffix(urls[1], "/home") {
+			t.Fatalf("disney urls = %v, want root then /home", urls)
+		}
+	})
+
+	t.Run("tiktok_lightweight_store_region_succeeds_without_fetching_heavy_homepage", func(t *testing.T) {
+		var urls []string
+		prober := &fakeProber{handler: func(req FetchRequest) (FetchResult, error) {
+			urls = append(urls, req.Method+" "+req.URL)
+			if strings.Contains(req.URL, "/passport/web/store_region/") {
+				return FetchResult{StatusCode: 200, Body: `{"data":{"store_region":"jp"},"message":"success"}`}, nil
+			}
+			t.Fatalf("should not fetch heavy homepage when store_region already succeeded: %s", req.URL)
+			return FetchResult{}, nil
+		}}
+		eng := New(Config{
+			Targets:        []Target{{Purpose: PurposeService, ItemID: ServiceTikTok, URL: "https://www.tiktok.com/"}},
+			Prober:         prober,
+			ServiceTimeout: 8 * time.Second,
+		}, nil)
+		m := runOne(t, eng, path, ServiceTikTok)
+		if m.Status != model.StatusSuccess || m.ServiceRegion != "JP" {
+			t.Fatalf("tiktok lightweight = %+v, want success JP", m)
+		}
+		if len(urls) != 1 || !strings.HasPrefix(urls[0], "POST ") {
+			t.Fatalf("tiktok calls = %v", urls)
+		}
+	})
+
+	t.Run("tiktok_lightweight_timeout_falls_back_to_homepage", func(t *testing.T) {
+		var urls []string
+		prober := &fakeProber{handler: func(req FetchRequest) (FetchResult, error) {
+			urls = append(urls, req.Method+" "+req.URL)
+			if strings.Contains(req.URL, "/passport/web/store_region/") {
+				return FetchResult{}, context.DeadlineExceeded
+			}
+			return FetchResult{
+				StatusCode: 200,
+				FinalURL:   "https://www.tiktok.com/",
+				Body:       `<html><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">{"regionCode":"US"}</script></html>`,
+			}, nil
+		}}
+		eng := New(Config{
+			Targets:        []Target{{Purpose: PurposeService, ItemID: ServiceTikTok, URL: "https://www.tiktok.com/"}},
+			Prober:         prober,
+			ServiceTimeout: 8 * time.Second,
+		}, nil)
+		m := runOne(t, eng, path, ServiceTikTok)
+		if m.Status != model.StatusSuccess || m.ServiceRegion != "US" {
+			t.Fatalf("tiktok fallback = %+v, want success US", m)
+		}
+		if len(urls) != 2 || !strings.Contains(urls[0], "store_region") || !strings.HasPrefix(urls[1], "GET ") {
+			t.Fatalf("tiktok calls = %v", urls)
+		}
+	})
+}

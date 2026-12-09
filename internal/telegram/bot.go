@@ -38,6 +38,44 @@ type Config struct {
 	Now         func() time.Time
 	Username    string
 	MiniAppName string
+	// MemberCacheTTL bounds how long positive getChatMember results are cached
+	// per (group, user). Zero uses the default (30s); negative disables caching.
+	MemberCacheTTL time.Duration
+	// MaxConcurrentUpdates bounds cross-chat parallel update handling in Run.
+	// Zero uses the default (16).
+	MaxConcurrentUpdates int
+}
+
+const (
+	defaultMemberCacheTTL       = 30 * time.Second
+	maxMemberCacheEntries       = 2048
+	defaultMaxConcurrentUpdates = 16
+)
+
+type chatLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+type memberCacheKey struct {
+	group string
+	tg    string
+}
+
+type memberCacheEntry struct {
+	membership control.GroupMembership
+	expires    time.Time
+}
+
+type asyncDeliveryKey struct{}
+
+func withAsyncDelivery(ctx context.Context) context.Context {
+	return context.WithValue(ctx, asyncDeliveryKey{}, true)
+}
+
+func isAsyncDelivery(ctx context.Context) bool {
+	v, _ := ctx.Value(asyncDeliveryKey{}).(bool)
+	return v
 }
 
 // Bot is the Telegram session state machine. All task operations go through the
@@ -50,7 +88,11 @@ type Bot struct {
 	now    func() time.Time
 
 	mu               sync.Mutex
-	updates          sync.Mutex
+	chatMu           sync.Mutex
+	chatLocks        map[int64]*chatLockEntry
+	memberCacheTTL   time.Duration
+	memberCacheMu    sync.Mutex
+	memberCache      map[memberCacheKey]memberCacheEntry
 	activeDeliveries sync.Map
 	langs            sync.Map // Telegram user ID -> detected client language
 	langPrefs        sync.Map // Telegram user ID -> explicit pref ("", "zh", "en")
@@ -68,6 +110,8 @@ type Bot struct {
 	groupDocMu       sync.Mutex
 	groupDocCooldown map[groupDocCooldownKey]time.Time
 
+	closeMu     sync.RWMutex
+	closed      bool
 	watchCtx    context.Context
 	watchCancel context.CancelFunc
 	wg          sync.WaitGroup
@@ -174,6 +218,15 @@ func New(cfg Config) (*Bot, error) {
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = 2 * time.Second
 	}
+	if cfg.MaxConcurrentUpdates <= 0 {
+		cfg.MaxConcurrentUpdates = defaultMaxConcurrentUpdates
+	}
+	memberCacheTTL := cfg.MemberCacheTTL
+	if memberCacheTTL == 0 {
+		memberCacheTTL = defaultMemberCacheTTL
+	} else if memberCacheTTL < 0 {
+		memberCacheTTL = 0
+	}
 	now := cfg.Now
 	if now == nil {
 		now = time.Now
@@ -181,7 +234,10 @@ func New(cfg Config) (*Bot, error) {
 	watchCtx, cancel := context.WithCancel(context.Background())
 	b := &Bot{
 		deliverySlots: make(chan struct{}, 6), ctrl: cfg.Controller, client: cfg.Client, cfg: cfg, now: now,
-		db: cfg.Controller.TelegramDB(), username: strings.TrimPrefix(cfg.Username, "@"),
+		chatLocks:      map[int64]*chatLockEntry{},
+		memberCacheTTL: memberCacheTTL,
+		memberCache:    map[memberCacheKey]memberCacheEntry{},
+		db:             cfg.Controller.TelegramDB(), username: strings.TrimPrefix(cfg.Username, "@"),
 		groupDocCooldown: map[groupDocCooldownKey]time.Time{},
 		watchCtx:         watchCtx, watchCancel: cancel,
 	}
@@ -197,23 +253,154 @@ func New(cfg Config) (*Bot, error) {
 	return b, nil
 }
 
-// Close stops automatic report watchers.
+// Close stops automatic report watchers and background deliveries.
 func (b *Bot) Close() {
+	b.closeMu.Lock()
+	b.closed = true
+	b.closeMu.Unlock()
 	b.watchCancel()
 	b.wg.Wait()
 }
 
-// Run long-polls the Bot API until ctx is canceled.
+func (b *Bot) startBackground(fn func(ctx context.Context)) bool {
+	b.closeMu.RLock()
+	if b.closed || b.watchCtx == nil || b.watchCtx.Err() != nil {
+		b.closeMu.RUnlock()
+		return false
+	}
+	b.wg.Add(1)
+	b.closeMu.RUnlock()
+	go func() {
+		defer b.wg.Done()
+		fn(b.watchCtx)
+	}()
+	return true
+}
+
+func (b *Bot) sendTyping(chatID, thread int64, action string) {
+	if chatID == 0 || b.client == nil {
+		return
+	}
+	if action == "" {
+		action = "typing"
+	}
+	b.startBackground(func(bgCtx context.Context) {
+		c, cancel := context.WithTimeout(bgCtx, 3*time.Second)
+		defer cancel()
+		_ = b.client.SendChatAction(c, chatID, thread, action)
+	})
+}
+
+func (b *Bot) offloadDelivery(ctx context.Context, fn func(context.Context) error) error {
+	if !isAsyncDelivery(ctx) {
+		return fn(ctx)
+	}
+	b.startBackground(func(bgCtx context.Context) {
+		select {
+		case b.deliverySlots <- struct{}{}:
+			defer func() { <-b.deliverySlots }()
+		case <-bgCtx.Done():
+			return
+		}
+		if err := fn(bgCtx); err != nil && bgCtx.Err() == nil {
+			slog.Warn("Telegram async delivery failed", "err", err)
+		}
+	})
+	return nil
+}
+
+func updateChatID(update Update) int64 {
+	if q := update.CallbackQuery; q != nil {
+		if q.Message != nil && q.Message.Chat.ID != 0 {
+			return q.Message.Chat.ID
+		}
+		if q.From != nil && q.From.ID != 0 {
+			return q.From.ID
+		}
+	}
+	if m := update.Message; m != nil && m.Chat.ID != 0 {
+		return m.Chat.ID
+	}
+	return 0
+}
+
+func (b *Bot) lockChat(chatID int64) func() {
+	b.chatMu.Lock()
+	if b.chatLocks == nil {
+		b.chatLocks = map[int64]*chatLockEntry{}
+	}
+	entry := b.chatLocks[chatID]
+	if entry == nil {
+		entry = &chatLockEntry{}
+		b.chatLocks[chatID] = entry
+	}
+	entry.refs++
+	b.chatMu.Unlock()
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		b.chatMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(b.chatLocks, chatID)
+		}
+		b.chatMu.Unlock()
+	}
+}
+
+// Run long-polls the Bot API until ctx is canceled. Updates belonging to
+// different chats execute concurrently up to MaxConcurrentUpdates while
+// preserving per-chat FIFO arrival order.
 func (b *Bot) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
+	var dispatchWG sync.WaitGroup
 	menuDone := make(chan struct{})
 	go func() { defer close(menuDone); b.syncMenu(ctx) }()
-	defer func() { cancel(); <-menuDone }()
+	defer func() {
+		cancel()
+		dispatchWG.Wait()
+		<-menuDone
+	}()
 	stop := context.AfterFunc(b.watchCtx, cancel)
 	defer stop()
+
+	maxConc := b.cfg.MaxConcurrentUpdates
+	if maxConc <= 0 {
+		maxConc = defaultMaxConcurrentUpdates
+	}
+	updateSlots := make(chan struct{}, maxConc)
+	perChatTail := map[int64]chan struct{}{}
+	nextOffset := b.Offset()
+
+	var offsetMu sync.Mutex
+	inFlight := map[int64]bool{}
+	maxDispatched := nextOffset - 1
+	markDone := func(id int64) {
+		offsetMu.Lock()
+		delete(inFlight, id)
+		var minPending int64
+		hasPending := false
+		for pendingID := range inFlight {
+			if !hasPending || pendingID < minPending {
+				minPending = pendingID
+				hasPending = true
+			}
+		}
+		watermark := maxDispatched + 1
+		if hasPending && minPending < watermark {
+			watermark = minPending
+		}
+		offsetMu.Unlock()
+		b.mu.Lock()
+		if watermark > b.offset {
+			b.offset = watermark
+		}
+		b.mu.Unlock()
+	}
+
 	backoff := time.Second
 	for ctx.Err() == nil {
-		updates, err := b.client.GetUpdates(ctx, b.Offset(), b.cfg.PollTimeout)
+		updates, err := b.client.GetUpdates(ctx, nextOffset, b.cfg.PollTimeout)
 		if err != nil {
 			if ctx.Err() != nil {
 				break
@@ -236,35 +423,70 @@ func (b *Bot) Run(ctx context.Context) error {
 			continue
 		}
 		backoff = time.Second
+		for id, ch := range perChatTail {
+			select {
+			case <-ch:
+				delete(perChatTail, id)
+			default:
+			}
+		}
 		for _, update := range updates {
-			if update.UpdateID < b.Offset() {
+			if update.UpdateID < nextOffset {
 				continue
 			}
-			// One update may already have changed persistent state or sent a
-			// message. Retry safe deliveries through their own checkpoints.
-			if err := b.HandleUpdate(ctx, update); err != nil && ctx.Err() == nil {
-				slog.Warn("Telegram update handling failed", "update_id", update.UpdateID)
+			select {
+			case updateSlots <- struct{}{}:
+			case <-ctx.Done():
+				return nil
 			}
-			b.mu.Lock()
-			b.offset = update.UpdateID + 1
-			b.mu.Unlock()
+			nextOffset = update.UpdateID + 1
+			offsetMu.Lock()
+			inFlight[update.UpdateID] = true
+			if update.UpdateID > maxDispatched {
+				maxDispatched = update.UpdateID
+			}
+			offsetMu.Unlock()
+
+			chatID := updateChatID(update)
+			prev := perChatTail[chatID]
+			done := make(chan struct{})
+			perChatTail[chatID] = done
+
+			dispatchWG.Add(1)
+			go func(u Update, waitPrev, myDone chan struct{}) {
+				defer dispatchWG.Done()
+				defer close(myDone)
+				defer func() { <-updateSlots }()
+				defer markDone(u.UpdateID)
+				if waitPrev != nil {
+					select {
+					case <-waitPrev:
+					case <-ctx.Done():
+						return
+					}
+				}
+				if err := b.HandleUpdate(withAsyncDelivery(ctx), u); err != nil && ctx.Err() == nil {
+					slog.Warn("Telegram update handling failed", "update_id", u.UpdateID)
+				}
+			}(update, prev, done)
 		}
 	}
 	return nil
 }
 
-// Offset returns the next getUpdates offset (the last update id + 1).
+// Offset returns the next getUpdates offset (the last completed contiguous update id + 1).
 func (b *Bot) Offset() int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.offset
 }
 
-// HandleUpdate processes one update. It is exported so tests can drive the
-// session without a network long poll.
+// HandleUpdate processes one update synchronously for its chat. Different chats
+// execute concurrently via per-chat sharded locks while same-chat updates stay
+// serialized. Exported so tests can drive the session without a network long poll.
 func (b *Bot) HandleUpdate(ctx context.Context, update Update) error {
-	b.updates.Lock()
-	defer b.updates.Unlock()
+	unlock := b.lockChat(updateChatID(update))
+	defer unlock()
 	ctx = withInteractiveRetry(ctx)
 	if q := update.CallbackQuery; q != nil {
 		l := langZH
@@ -337,6 +559,7 @@ func (b *Bot) handleInput(ctx context.Context, sess *session, text string) error
 	if !ok {
 		return b.replyHint(ctx, sess.ChatID, "📭 输入为空")
 	}
+	b.sendTyping(sess.ChatID, sess.ThreadID, "typing")
 	b.resetChoice(sess)
 	sess.ConfirmMode = false
 	sess.Input = &req
@@ -360,6 +583,7 @@ func (b *Bot) handleDocument(ctx context.Context, sess *session, doc *Document) 
 	if doc.FileSize > 16<<20 {
 		return b.replyHint(ctx, sess.ChatID, "❌ 文件超过 16 MiB")
 	}
+	b.sendTyping(sess.ChatID, sess.ThreadID, "typing")
 	file, err := b.client.GetFile(ctx, doc.FileID)
 	if err != nil {
 		return b.sessionErrorCard(ctx, sess, err)

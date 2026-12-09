@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -359,5 +360,117 @@ func TestUploadMultiThreadAllWorkersResetAtCapFails(t *testing.T) {
 	m := runOne(t, eng, &fakePath{}, ItemUpload)
 	if m.Status != model.StatusFailed || m.HasValue {
 		t.Fatalf("all-workers-reset upload must fail, got %+v", m)
+	}
+}
+
+func TestDownloadTransient429And403BackoffRecovery(t *testing.T) {
+	oldDelays := downloadRetryDelays
+	downloadRetryDelays = []time.Duration{20 * time.Millisecond, 40 * time.Millisecond}
+	t.Cleanup(func() { downloadRetryDelays = oldDelays })
+
+	for _, tc := range []struct {
+		name       string
+		failStatus int
+		failCount  int32
+	}{
+		{"recovers_after_two_429s", http.StatusTooManyRequests, 2},
+		{"recovers_after_one_403", http.StatusForbidden, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if hits.Add(1) <= tc.failCount {
+					w.WriteHeader(tc.failStatus)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(make([]byte, 64<<10))
+			}))
+			defer srv.Close()
+
+			const capBytes int64 = 64 << 10
+			eng := New(Config{
+				Targets:         []Target{{Purpose: PurposeDownload, URL: srv.URL, SizeBytes: capBytes}},
+				DownloadSeconds: 3,
+				DownloadThreads: 1,
+			}, nil)
+			m := runOne(t, eng, &fakePath{}, ItemDownload)
+			if m.Status != model.StatusSuccess || !m.HasValue || m.Value <= 0 || m.PayloadBytes != capBytes {
+				t.Fatalf("%s download = %+v", tc.name, m)
+			}
+		})
+	}
+}
+
+func TestDownloadRetainsMeasuredSamplesWhenSubsequentChunkHits429Or403(t *testing.T) {
+	oldDelays := downloadRetryDelays
+	downloadRetryDelays = []time.Duration{15 * time.Millisecond, 30 * time.Millisecond}
+	t.Cleanup(func() { downloadRetryDelays = oldDelays })
+
+	for _, threads := range []int{1, 4} {
+		for _, code := range []int{http.StatusTooManyRequests, http.StatusForbidden} {
+			name := "single"
+			if threads > 1 {
+				name = "multi"
+			}
+			t.Run(name+"_"+http.StatusText(code), func(t *testing.T) {
+				var hits atomic.Int32
+				const chunkBytes = 64 << 10
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if hits.Add(1) == 1 {
+						w.WriteHeader(http.StatusOK)
+						_, _ = w.Write(make([]byte, chunkBytes))
+						time.Sleep(25 * time.Millisecond)
+						return
+					}
+					w.WriteHeader(code)
+				}))
+				defer srv.Close()
+
+				eng := New(Config{
+					Targets:         []Target{{Purpose: PurposeDownload, URL: srv.URL, SizeBytes: 4 << 20}},
+					DownloadSeconds: 3,
+					DownloadThreads: threads,
+				}, nil)
+				m := runOne(t, eng, &fakePath{}, ItemDownload)
+				if m.Status != model.StatusSuccess || !m.HasValue || m.Value <= 0 {
+					t.Fatalf("threads=%d code=%d discarded valid bytes: %+v", threads, code, m)
+				}
+				if m.PayloadBytes != chunkBytes {
+					t.Fatalf("PayloadBytes = %d, want %d", m.PayloadBytes, chunkBytes)
+				}
+				if !strings.Contains(m.Message, "stopped after HTTP") {
+					t.Fatalf("expected subsequent HTTP note in message: %q", m.Message)
+				}
+			})
+		}
+	}
+}
+
+func TestDownload429BackoffHonorsContextCancel(t *testing.T) {
+	oldDelays := downloadRetryDelays
+	downloadRetryDelays = []time.Duration{5 * time.Second}
+	t.Cleanup(func() { downloadRetryDelays = oldDelays })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	eng := New(Config{
+		Targets:         []Target{{Purpose: PurposeDownload, URL: srv.URL}},
+		SingleTimeout:   15 * time.Second,
+		DownloadSeconds: 15,
+		DownloadThreads: 1,
+	}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	got := eng.RunNode(ctx, &fakePath{}, Batch{TaskID: "t", NodeID: "n", BackendID: "b", Selection: selectionOf(ItemDownload)})
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("backoff did not abort on ctx cancel: took %s", time.Since(start))
+	}
+	if len(got) != 1 || got[0].Status == model.StatusSuccess {
+		t.Fatalf("unexpected measurement on canceled backoff: %+v", got)
 	}
 }

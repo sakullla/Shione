@@ -1050,6 +1050,8 @@ Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</c
 	"❌ 群内发送原图失败，请稍后重试或点击「私聊看原图」查看":                    "❌ Failed to send PNG to group; retry later or tap \"Report in DM\"",
 	"🖼 已发送无损原图到本群":                                       "🖼 Lossless PNG sent to this group",
 	"📤 已公开发送无损原图到本群":                                     "📤 Lossless PNG posted to this group",
+	"🖼 正在发送无损原图到本群":                                      "🖼 Sending lossless PNG to this group",
+	"📤 正在公开无损原图到本群":                                      "📤 Posting lossless PNG to this group",
 	"🖼 正在发送 %d 页无损原图到本群":                                 "🖼 Sending %d lossless PNG pages to this group",
 	"进度已同步到原群话题，完成后可在群卡片点击「群内发原图」获取完整无损报告。": "Progress is synced to the group topic. Tap \"Send PNG here\" on the group card when finished.",
 	"已锁定":                                                "Locked",
