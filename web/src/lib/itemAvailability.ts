@@ -60,7 +60,7 @@ export function itemAvailability(
     (bid) => backendItems?.[bid]?.[item.id] !== "unavailable"
   );
   if (supported) return { available: true };
-  const base = t("所选执行节点不支持此检测项");
+  const base = t("所选测速后端不支持此检测项");
   const extra = item.reason?.trim();
   return {
     available: false,
@@ -121,29 +121,198 @@ export function backendNotice(
     switch (state) {
       case "unallocated":
         return {
-          title: t("本群尚未分配执行节点"),
-          message: t("实例管理员还没有给本群分配执行节点，请联系实例管理员分配后再测试。"),
+          title: t("本群尚未分配测速后端"),
+          message: t("实例管理员还没有给本群分配测速后端，请联系实例管理员分配后再测试。"),
           action: "personal_space",
         };
       case "not_enabled":
         return {
-          title: t("本群未启用执行节点"),
+          title: t("本群未启用测速后端"),
           message: ctx.canManageGroup
-            ? t("已分配给本群的执行节点都未在群内启用，请在群空间管理中勾选「群内可用执行节点」。")
-            : t("已分配给本群的执行节点都未在群内启用，请联系群管理员启用。"),
+            ? t("已分配给本群的测速后端都未在群内启用，请在群空间管理中勾选「群内可用测速后端」。")
+            : t("已分配给本群的测速后端都未在群内启用，请联系群管理员启用。"),
           action: ctx.canManageGroup ? "manage_group" : "personal_space",
         };
       default:
         return {
-          title: t("本群执行节点离线或不可用"),
-          message: t("本群执行节点当前离线或不可用，请稍后再试或联系管理员检查节点状态。"),
+          title: t("本群测速后端离线或不可用"),
+          message: t("本群测速后端当前离线或不可用，请稍后再试或联系管理员检查后端状态。"),
           action: "personal_space",
         };
     }
   }
   return {
-    title: t("暂无可用执行节点"),
-    message: t("执行节点当前离线或不可用，请稍后再试或联系管理员检查节点状态。"),
+    title: t("暂无可用测速后端"),
+    message: t("测速后端当前离线或不可用，请稍后再试或联系管理员检查后端状态。"),
     action: ctx.instanceAdmin ? "admin_backends" : "",
+  };
+}
+
+export interface WorkbenchCatalogLike {
+  backends?: ReadonlyArray<{ id: string; name?: string; state: string }>;
+  default_backends?: readonly string[];
+  default_backends_pinned?: readonly string[];
+  backend_selection_mode?: string;
+  default_items?: readonly string[];
+  default_items_source?: string;
+  items?: ReadonlyArray<{ id: string; enabled: boolean }>;
+  quick_presets?: ReadonlyArray<{
+    id: string;
+    items?: readonly string[];
+    sort_by?: string;
+  }>;
+  rules?: ReadonlyArray<{
+    id: string;
+    is_default?: boolean;
+    items?: readonly string[];
+    sort_by?: string;
+  }>;
+  preferences?: {
+    default_rule_id?: string;
+    default_items?: readonly string[];
+    last_items?: readonly string[];
+  };
+}
+
+export interface InitialWorkbenchSelection {
+  backends: string[];
+  selectionMode: "auto_single" | "pinned" | "manual_required" | "none";
+  pinnedOfflineNames: string[];
+  items: string[];
+  itemsSource: "custom" | "rule" | "preset";
+  activePresetId: string;
+  activeRuleId: string;
+  sortBy: string;
+}
+
+/**
+ * resolveInitialWorkbenchSelection applies the R1 multi-backend explicit
+ * selection policy and space-default items resolution when entering the
+ * workbench.
+ *
+ * - Never auto-selects an arbitrary backend when >= 2 online backends exist
+ *   and no usable default backend is pinned.
+ * - Prefers server-computed CatalogView.default_items / default_backends and
+ *   falls back cleanly for older server payloads.
+ */
+export function resolveInitialWorkbenchSelection(
+  cat: WorkbenchCatalogLike
+): InitialWorkbenchSelection {
+  const backends = cat.backends || [];
+  const onlineBackends = backends.filter((b) => b.state !== "offline");
+  const onlineSet = new Set(onlineBackends.map((b) => b.id));
+  const byId = new Map(backends.map((b) => [b.id, b]));
+
+  let selectionMode: InitialWorkbenchSelection["selectionMode"];
+  let selectedBackends: string[] = [];
+
+  if (
+    cat.backend_selection_mode === "none" ||
+    cat.backend_selection_mode === "auto_single" ||
+    cat.backend_selection_mode === "pinned" ||
+    cat.backend_selection_mode === "manual_required"
+  ) {
+    selectionMode = cat.backend_selection_mode;
+    if (selectionMode === "auto_single" || selectionMode === "pinned") {
+      selectedBackends = (cat.default_backends || []).filter((id) =>
+        onlineSet.has(id)
+      );
+      if (selectedBackends.length === 0 && onlineBackends.length === 1) {
+        selectedBackends = [onlineBackends[0].id];
+        selectionMode = "auto_single";
+      } else if (selectedBackends.length === 0 && onlineBackends.length >= 2) {
+        selectionMode = "manual_required";
+      }
+    }
+  } else {
+    // Legacy server fallback: never auto-pick when >=2 online without default_backends
+    if (onlineBackends.length === 0) {
+      selectionMode = "none";
+    } else if (onlineBackends.length === 1) {
+      selectionMode = "auto_single";
+      selectedBackends = [onlineBackends[0].id];
+    } else {
+      const serverDefaults = (cat.default_backends || []).filter((id) =>
+        onlineSet.has(id)
+      );
+      if (serverDefaults.length > 0) {
+        selectionMode = "pinned";
+        selectedBackends = serverDefaults;
+      } else {
+        selectionMode = "manual_required";
+      }
+    }
+  }
+
+  const pinnedOfflineNames = (cat.default_backends_pinned || [])
+    .filter((id) => !onlineSet.has(id))
+    .map((id) => byId.get(id)?.name || id);
+
+  // Resolve default items
+  const defaultPreset = cat.quick_presets?.[0];
+  const prefRule = cat.preferences?.default_rule_id
+    ? cat.rules?.find((r) => r.id === cat.preferences?.default_rule_id)
+    : cat.rules?.find((r) => r.is_default);
+
+  let items: string[] = [];
+  let itemsSource: InitialWorkbenchSelection["itemsSource"] = "preset";
+  let activePresetId = "";
+  let activeRuleId = "";
+  let sortBy = "";
+
+  if (cat.default_items && cat.default_items.length > 0) {
+    items = [...cat.default_items];
+    const src = cat.default_items_source;
+    itemsSource =
+      src === "custom" || src === "rule" || src === "preset" ? src : "custom";
+    if (itemsSource === "preset") {
+      const matched = (cat.quick_presets || []).find((p) => {
+        const pItems = p.items || [];
+        return (
+          pItems.length === items.length &&
+          pItems.every((id, idx) => id === items[idx])
+        );
+      });
+      if (matched) {
+        activePresetId = matched.id;
+        sortBy = matched.sort_by || "";
+      }
+    } else if (itemsSource === "rule" && prefRule) {
+      activeRuleId = prefRule.id;
+      sortBy = prefRule.sort_by || "";
+    }
+  } else if (cat.preferences?.default_items?.length) {
+    items = [...cat.preferences.default_items];
+    itemsSource = "custom";
+  } else if (prefRule && prefRule.items?.length) {
+    items = [...prefRule.items];
+    itemsSource = "rule";
+    activeRuleId = prefRule.id;
+    sortBy = prefRule.sort_by || "";
+  } else if (cat.preferences?.last_items?.length) {
+    items = [...cat.preferences.last_items];
+    itemsSource = "custom";
+  } else if (defaultPreset) {
+    items = [...(defaultPreset.items || [])];
+    itemsSource = "preset";
+    activePresetId = defaultPreset.id;
+    sortBy = defaultPreset.sort_by || "";
+  } else {
+    items = (cat.items || [])
+      .filter((i) => i.enabled)
+      .slice(0, 4)
+      .map((i) => i.id);
+    itemsSource = "preset";
+  }
+
+  return {
+    backends: selectedBackends,
+    selectionMode,
+    pinnedOfflineNames,
+    items,
+    itemsSource,
+    activePresetId,
+    activeRuleId,
+    sortBy,
   };
 }

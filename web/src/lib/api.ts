@@ -43,7 +43,7 @@ export function friendlyMessage(
     const resLabel = resMap[String(details.resource || "")] || t("配额");
     if (details.backend_name) {
       return t(
-        "执行节点「{0}」的{1}额度不足，请调整测试范围或联系管理员。",
+        "测速后端「{0}」的{1}额度不足，请调整测试范围或联系管理员。",
         String(details.backend_name),
         resLabel
       );
@@ -54,7 +54,7 @@ export function friendlyMessage(
   if (details && typeof details.max_concurrency === "number") {
     if (details.backend_name) {
       return t(
-        "并发数 {0} 超过执行节点「{1}」的上限 {2}。",
+        "并发数 {0} 超过测速后端「{1}」的上限 {2}。",
         Number(details.requested || 0),
         String(details.backend_name),
         details.max_concurrency
@@ -74,7 +74,7 @@ export function friendlyMessage(
     const dir =
       details.direction === "upload" ? t("上传测速") : t("下载测速");
     return t(
-      "{0}线程数 {1} 超过节点「{2}」的上限 {3}。",
+      "{0}线程数 {1} 超过测速后端「{2}」的上限 {3}。",
       dir,
       reqThreads,
       String(details.backend_name || ""),
@@ -89,7 +89,7 @@ export function friendlyMessage(
     const dir =
       details.direction === "upload" ? t("上传测速") : t("下载测速");
     return t(
-      "{0}时长 {1} 秒超过节点「{2}」的上限 {3} 秒。",
+      "{0}时长 {1} 秒超过测速后端「{2}」的上限 {3} 秒。",
       dir,
       reqSec,
       String(details.backend_name || ""),
@@ -99,9 +99,13 @@ export function friendlyMessage(
 
   if (details && typeof details.max_backends === "number") {
     return t(
-      "单次测试最多同时选择 {0} 个执行节点。",
+      "单次测试最多同时选择 {0} 个测速后端。",
       details.max_backends
     );
+  }
+
+  if (/select at least one .*backend|backend selection required/i.test(message)) {
+    return t("请先选择至少 1 个在线测速后端。");
   }
 
   if (/content_unparsable/i.test(message)) {
@@ -207,10 +211,10 @@ export function friendlyMessage(
     return t("反向回连路径与其他节点冲突，请更换路径或节点 ID。");
   }
   if (/backend id .* already exists/i.test(message)) {
-    return t("该执行节点 ID 已存在，请更换其他 ID。");
+    return t("该测速后端 ID 已存在，请更换其他 ID。");
   }
   if (/already belongs to a .* backend/i.test(message)) {
-    return t("该 ID 已被其他类型的执行节点占用，请更换其他 ID。");
+    return t("该 ID 已被其他类型的测速后端占用，请更换其他 ID。");
   }
   if (
     /^(?:probe\[\d+\][^:]*:|id:|name:|url:|method:|headers:|timeout_seconds:|single_timeout_seconds:|script_timeout_seconds:|concurrency:|(?:restricted|full|partial)(?:\.[a-z_]+|_url_regex)?:|partial_label:|region_regex:|region_source:|match:|scale:|theme:|sort_by:|page_size:|title:|brand:|footer:|invalid (?:report defaults|report preferences|report query):)/i.test(

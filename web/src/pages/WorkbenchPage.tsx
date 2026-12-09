@@ -1,26 +1,18 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
-  Bookmark,
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Eye,
-  FileUp,
-  Filter,
-  Gauge,
-  Globe,
   Loader2,
+  Pin,
   Play,
   Save,
   Server,
   Shield,
   SlidersHorizontal,
-  Sparkles,
-  Trash2,
   X,
-  Zap,
 } from "lucide-react";
 import { t } from "@/i18n";
 import { useApp } from "@/context/AppContext";
@@ -28,13 +20,12 @@ import { useToast } from "@/context/ToastContext";
 import { api, apiDel, apiPost, apiPut, ApiError } from "@/lib/api";
 import { detectInputSummary, formatBytes, MiB } from "@/lib/format";
 import { navigateTo } from "@/lib/router";
-import { backendNotice, itemAvailability } from "@/lib/itemAvailability";
 import {
-  allowedThreadPresets,
-  combineEffectiveSpeed,
-  ENGINE_MAX_THREADS,
-} from "@/lib/speedEffective";
-import { PagedList } from "@/components/PagedList";
+  backendNotice,
+  itemAvailability,
+  resolveInitialWorkbenchSelection,
+} from "@/lib/itemAvailability";
+import { combineEffectiveSpeed } from "@/lib/speedEffective";
 import {
   AlertBanner,
   Badge,
@@ -42,55 +33,28 @@ import {
   EmptyState,
   Modal,
   SearchInput,
-  SegmentedControl,
-  Select,
   Skeleton,
   Toggle,
 } from "@/components/ui";
-import { FilterPresetsBar } from "@/components/workbench/FilterPresetsBar";
+import { InputCanvas } from "@/components/workbench/InputCanvas";
+import { BackendSelectorBar } from "@/components/workbench/BackendSelectorBar";
+import { TestItemsBar } from "@/components/workbench/TestItemsBar";
+import { AdvancedDrawer } from "@/components/workbench/AdvancedDrawer";
 import { RecentTasksBar } from "@/components/workbench/RecentTasksBar";
 import type {
   CatalogView,
+  GroupManageView,
+  GroupPolicy,
   NodeFilter,
   PreviewResponse,
   Rule,
   TaskParams,
   TaskStatus,
   TestItem,
+  UserPreferences,
 } from "@/types/api";
 
 const MAX_INPUT_BYTES = 16 * MiB;
-
-const PROTOCOL_OPTIONS = [
-  "ss",
-  "vmess",
-  "vless",
-  "trojan",
-  "hysteria2",
-  "tuic",
-  "socks5",
-  "http",
-  "wireguard",
-  "anytls",
-];
-
-const SORT_OPTIONS = [
-  { value: "", label: "默认顺序（保持原序）" },
-  { value: "latency_asc", label: "延迟从低到高" },
-  { value: "download_desc", label: "下载速度从高到低" },
-  { value: "upload_desc", label: "上传速度从高到低" },
-  { value: "unlocks_desc", label: "解锁数量从多到少" },
-  { value: "name", label: "节点名称排序" },
-];
-
-const CATEGORY_LABELS: Record<string, string> = {
-  connectivity: "基础连通与延迟",
-  latency: "基础连通与延迟",
-  bandwidth: "带宽测速",
-  topology: "入口与出口拓扑",
-  service: "流媒体与 AI 解锁",
-  script: "扩展脚本",
-};
 
 function parseCommaList(raw: string): string[] {
   return raw
@@ -145,21 +109,19 @@ export function WorkbenchPage({
   const [inputText, setInputText] = useState("");
   const [fileName, setFileName] = useState("");
   const [httpKind, setHttpKind] = useState<"auto" | "share_links">("auto");
-  const [dragActive, setDragActive] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Scenario / Rule selection
+  // Selection state (presets, saved rules, items, backends)
   const [activePresetId, setActivePresetId] = useState<string>("");
-  const [activeRuleId, setActiveRuleId] = useState<string>("");
-
-  // Advanced layered panel state
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [advancedTab, setAdvancedTab] = useState<"items" | "filter" | "params">(
-    "items"
-  );
+  const [editingRuleId, setEditingRuleId] = useState<string>("");
+  const [ruleModified, setRuleModified] = useState(false);
+  const [defaultItemsSource, setDefaultItemsSource] = useState<string>("preset");
+  const [selectionMode, setSelectionMode] = useState<string>("manual_required");
+  const [pinnedOfflineNames, setPinnedOfflineNames] = useState<string[]>([]);
   const [selectedItems, setSelectedItems] = useState<string[]>([]);
   const [selectedBackends, setSelectedBackends] = useState<string[]>([]);
-  const [itemSearch, setItemSearch] = useState("");
+
+  // Collapsible advanced drawer (filter + execution params)
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   // Filter state
   const [includeText, setIncludeText] = useState("");
@@ -168,7 +130,7 @@ export function WorkbenchPage({
   const [excludeRegex, setExcludeRegex] = useState("");
   const [selectedProtocols, setSelectedProtocols] = useState<string[]>([]);
 
-  // Execution params (bandwidth values preserved even when hidden)
+  // Execution params
   const [downloadSec, setDownloadSec] = useState<string>("");
   const [uploadSec, setUploadSec] = useState<string>("");
   const [downloadThreads, setDownloadThreads] = useState<string>("");
@@ -181,7 +143,7 @@ export function WorkbenchPage({
   const [sortBy, setSortBy] = useState<string>("");
   const [ephemeral, setEphemeral] = useState(false);
 
-  // Preview state + invalidation key + interactive protocol filter
+  // Optional non-blocking preview state
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [previewConfigKey, setPreviewConfigKey] = useState<string>("");
   const [previewing, setPreviewing] = useState(false);
@@ -196,24 +158,35 @@ export function WorkbenchPage({
     null
   );
 
-  // Save preset modal
+  // Save as Preset (Rule) modal — supports both in-place update and save-as-new
   const [saveModalOpen, setSaveModalOpen] = useState(false);
+  const [saveMode, setSaveMode] = useState<"update" | "create">("create");
   const [ruleName, setRuleName] = useState("");
   const [ruleDesc, setRuleDesc] = useState("");
   const [ruleDefault, setRuleDefault] = useState(false);
   const [savingRule, setSavingRule] = useState(false);
 
+  // Save Space Default modal (default_items + optional default_backends)
+  const [spaceDefaultModalOpen, setSpaceDefaultModalOpen] = useState(false);
+  const [pinDefaultBackends, setPinDefaultBackends] = useState(false);
+  const [savingSpaceDefault, setSavingSpaceDefault] = useState(false);
+
   const canSaveRule = !activeGroup || canManageGroup;
 
   const applyRuleToState = useCallback((rule: Rule, cat?: CatalogView | null) => {
-    setActiveRuleId(rule.id);
+    setEditingRuleId(rule.id);
+    setRuleModified(false);
     setActivePresetId("");
     if (rule.items?.length) setSelectedItems(rule.items);
     if (rule.backends?.length) {
-      const validIds = cat
-        ? rule.backends.filter((id) => (cat.backends ?? []).some((b) => b.id === id))
+      const validOnline = cat
+        ? rule.backends.filter((id) =>
+            (cat.backends ?? []).some(
+              (b) => b.id === id && b.state !== "offline"
+            )
+          )
         : rule.backends;
-      if (validIds.length) setSelectedBackends(validIds);
+      if (validOnline.length) setSelectedBackends(validOnline);
     }
     setIncludeText((rule.filter?.include || []).join(", "));
     setExcludeText((rule.filter?.exclude || []).join(", "));
@@ -275,18 +248,11 @@ export function WorkbenchPage({
       setCatalog(cat);
       setRecentTasks((tasksRes.tasks || []).slice(0, 5));
 
-      const initBackends = cat.default_backends?.length
-        ? cat.default_backends
-        : (cat.backends ?? [])
-            .filter((b) => b.state === "online")
-            .slice(0, Math.max(1, cat.max_backends || 1))
-            .map((b) => b.id);
-      setSelectedBackends(initBackends);
-
-      const defaultPreset = cat.quick_presets?.[0];
-      const prefRule = cat.preferences?.default_rule_id
-        ? cat.rules?.find((r) => r.id === cat.preferences.default_rule_id)
-        : cat.rules?.find((r) => r.is_default);
+      const initial = resolveInitialWorkbenchSelection(cat);
+      setSelectedBackends(initial.backends);
+      setSelectionMode(initial.selectionMode);
+      setPinnedOfflineNames(initial.pinnedOfflineNames);
+      setDefaultItemsSource(initial.itemsSource);
 
       if (draftKey) {
         const resolved = await api<{ resource: PreviewResponse }>(
@@ -298,18 +264,27 @@ export function WorkbenchPage({
           `/v1/workspace/rule/${encodeURIComponent(ruleKey)}`
         );
         applyRuleToState(resolved.resource, cat);
-      } else if (prefRule) {
-        applyRuleToState(prefRule, cat);
-      } else if (cat.preferences?.last_items?.length) {
-        setSelectedItems(cat.preferences.last_items);
-        setActivePresetId("");
-      } else if (defaultPreset) {
-        setActivePresetId(defaultPreset.id);
-        setSelectedItems(defaultPreset.items ?? []);
-        setSortBy(defaultPreset.sort_by || "");
+      } else if (initial.activeRuleId) {
+        const matchedRule = (cat.rules || []).find(
+          (r) => r.id === initial.activeRuleId
+        );
+        if (matchedRule) {
+          applyRuleToState(matchedRule, cat);
+          // Respect R1 multi-backend explicit selection policy even if a legacy rule had backends
+          setSelectedBackends(initial.backends);
+        } else {
+          setSelectedItems(initial.items);
+          setActivePresetId(initial.activePresetId);
+          setEditingRuleId("");
+          setRuleModified(false);
+          setSortBy(initial.sortBy);
+        }
       } else {
-        const enabled = (cat.items ?? []).filter((i) => i.enabled).map((i) => i.id);
-        setSelectedItems(enabled.slice(0, 4));
+        setSelectedItems(initial.items);
+        setActivePresetId(initial.activePresetId);
+        setEditingRuleId("");
+        setRuleModified(false);
+        setSortBy(initial.sortBy);
       }
     } catch (err) {
       setLoadError(
@@ -439,7 +414,13 @@ export function WorkbenchPage({
         : 0;
     if (dl <= 0 && ul <= 0) return undefined;
     return { download_bytes: dl, upload_bytes: ul };
-  }, [showBandwidthParams, hasDownloadItem, perNodeDlMiB, hasUploadItem, perNodeUlMiB]);
+  }, [
+    showBandwidthParams,
+    hasDownloadItem,
+    perNodeDlMiB,
+    hasUploadItem,
+    perNodeUlMiB,
+  ]);
 
   const currentConfigKey = useMemo(
     () =>
@@ -469,7 +450,6 @@ export function WorkbenchPage({
 
   const previewStale = Boolean(preview && previewConfigKey !== currentConfigKey);
 
-  // Protocol breakdown inside preview result for quick interactive filtering
   const previewProtocols = useMemo(() => {
     if (!preview?.nodes?.length) return [];
     const counts = new Map<string, number>();
@@ -485,7 +465,7 @@ export function WorkbenchPage({
     const activePreset = catalog?.quick_presets?.find(
       (p) => p.id === activePresetId
     );
-    const activeRule = catalog?.rules?.find((r) => r.id === activeRuleId);
+    const activeRule = catalog?.rules?.find((r) => r.id === editingRuleId);
     const baselineSort = activePreset
       ? activePreset.sort_by || ""
       : activeRule
@@ -504,7 +484,6 @@ export function WorkbenchPage({
       count++;
     }
     if (ephemeral) count++;
-    if (!activePresetId && !activeRuleId) count++;
     return count;
   }, [
     catalog,
@@ -524,11 +503,11 @@ export function WorkbenchPage({
     sortBy,
     ephemeral,
     activePresetId,
-    activeRuleId,
+    editingRuleId,
   ]);
 
   const onlineBackends = useMemo(
-    () => (catalog?.backends || []).filter((b) => b.state === "online"),
+    () => (catalog?.backends || []).filter((b) => b.state !== "offline"),
     [catalog]
   );
 
@@ -536,25 +515,6 @@ export function WorkbenchPage({
     () => new Map((catalog?.items ?? []).map((i) => [i.id, i])),
     [catalog]
   );
-
-  const groupedItems = useMemo(() => {
-    const q = itemSearch.trim().toLowerCase();
-    const groups = new Map<string, TestItem[]>();
-    for (const item of catalog?.items || []) {
-      if (
-        q &&
-        !item.label.toLowerCase().includes(q) &&
-        !item.id.toLowerCase().includes(q) &&
-        !(item.description || "").toLowerCase().includes(q)
-      ) {
-        continue;
-      }
-      const cat = item.category || "connectivity";
-      if (!groups.has(cat)) groups.set(cat, []);
-      groups.get(cat)!.push(item);
-    }
-    return Array.from(groups.entries());
-  }, [catalog, itemSearch]);
 
   function availabilityOf(item: TestItem) {
     return itemAvailability(item, selectedBackends, catalog?.backend_items, t);
@@ -564,7 +524,8 @@ export function WorkbenchPage({
     return selectedItems.filter((id) => {
       const item = itemsById.get(id);
       return item
-        ? !itemAvailability(item, selectedBackends, catalog?.backend_items, t).available
+        ? !itemAvailability(item, selectedBackends, catalog?.backend_items, t)
+            .available
         : false;
     });
   }, [itemsById, selectedItems, selectedBackends, catalog?.backend_items]);
@@ -589,10 +550,31 @@ export function WorkbenchPage({
   function onItemClick(item: TestItem, checked: boolean) {
     const avail = availabilityOf(item);
     if (!avail.available && !checked) {
-      toast(avail.reason || t("所选执行节点不支持此检测项"), "warn");
+      toast(avail.reason || t("所选测速后端不支持此检测项"), "warn");
       return;
     }
-    toggleItem(item.id);
+    setActivePresetId("");
+    if (editingRuleId) setRuleModified(true);
+    setSelectedItems((prev) =>
+      prev.includes(item.id)
+        ? prev.filter((x) => x !== item.id)
+        : [...prev, item.id]
+    );
+  }
+
+  function handleSelectCategoryAll(list: TestItem[]) {
+    const addIds = list.map((it) => it.id);
+    if (addIds.length === 0) return;
+    setActivePresetId("");
+    if (editingRuleId) setRuleModified(true);
+    setSelectedItems((prev) => Array.from(new Set([...prev, ...addIds])));
+  }
+
+  function handleClearCategory(list: TestItem[]) {
+    const removeSet = new Set(list.map((it) => it.id));
+    setActivePresetId("");
+    if (editingRuleId) setRuleModified(true);
+    setSelectedItems((prev) => prev.filter((id) => !removeSet.has(id)));
   }
 
   function handleFile(file: File) {
@@ -614,32 +596,31 @@ export function WorkbenchPage({
     const p = catalog?.quick_presets?.find((x) => x.id === presetId);
     if (!p) return;
     setActivePresetId(p.id);
-    setActiveRuleId("");
+    setEditingRuleId("");
+    setRuleModified(false);
     setSelectedItems(p.items ?? []);
     if (p.sort_by !== undefined) setSortBy(p.sort_by || "");
   }
 
   function toggleBackend(id: string) {
+    const target = (catalog?.backends || []).find((b) => b.id === id);
+    if (!target || target.state === "offline") return;
     const maxB = Math.max(1, catalog?.max_backends || 1);
+    setLaunchError("");
+    if (editingRuleId) setRuleModified(true);
     setSelectedBackends((prev) => {
-      if (maxB === 1) return [id];
       if (prev.includes(id)) {
-        return prev.length > 1 ? prev.filter((x) => x !== id) : prev;
+        // Allow toggling off if another remains, or even to 0 when >=2 online
+        if (onlineBackends.length === 1) return prev;
+        return prev.filter((x) => x !== id);
       }
+      if (maxB === 1) return [id];
       if (prev.length >= maxB) {
-        toast(t("单次测试最多同时选择 {0} 个执行节点。", maxB), "warn");
+        toast(t("单次测试最多同时选择 {0} 个测速后端。", maxB), "warn");
         return prev;
       }
       return [...prev, id];
     });
-  }
-
-  function toggleItem(id: string) {
-    setActivePresetId("");
-    setActiveRuleId("");
-    setSelectedItems((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
   }
 
   function resetAllFilters() {
@@ -649,6 +630,7 @@ export function WorkbenchPage({
     setExcludeRegex("");
     setSelectedProtocols([]);
     setLaunchError("");
+    if (editingRuleId) setRuleModified(true);
   }
 
   function removeUnavailableItems() {
@@ -656,7 +638,7 @@ export function WorkbenchPage({
     const drop = new Set(unavailableSelected);
     const removedCount = unavailableSelected.length;
     setActivePresetId("");
-    setActiveRuleId("");
+    if (editingRuleId) setRuleModified(true);
     setSelectedItems((prev) => prev.filter((id) => !drop.has(id)));
     toast(t("已移除 {0} 个不可用检测项。", removedCount), "ok");
   }
@@ -673,10 +655,11 @@ export function WorkbenchPage({
   function validateBeforeRequest(): string {
     if (!inputText.trim()) return t("请先粘贴订阅链接、节点文本或拖入配置文件。");
     if (inputTooLarge) return t("输入内容超过 16 MiB 上限，请精简后再试。");
-    if (selectedItems.length === 0) return t("请至少选择 1 个检测项。");
     if (onlineBackends.length === 0)
-      return t("当前没有在线的执行节点，请先在后台接入或检查节点状态。");
-    if (selectedBackends.length === 0) return t("请至少选择 1 个执行节点。");
+      return t("当前没有在线的测速后端，请先在后台接入或检查后端状态。");
+    if (selectedBackends.length === 0)
+      return t("请先选择至少 1 个在线测速后端。");
+    if (selectedItems.length === 0) return t("请至少选择 1 个检测项。");
     if (includeRegexErr) return t("包含正则语法错误：{0}", includeRegexErr);
     if (excludeRegexErr) return t("排除正则语法错误：{0}", excludeRegexErr);
     return "";
@@ -750,13 +733,10 @@ export function WorkbenchPage({
       setLaunchError(err);
       return;
     }
-    if (previewStale) {
-      setLaunchError(
-        t("配置或输入已修改，旧预览已失效。请重新预览或清除预览后再开始测试。")
-      );
-      return;
-    }
-    if (preview && !previewStale) {
+
+    // Only reuse an active, matching preview draft; stale previews never block submission!
+    const useMatchingPreview = Boolean(preview && !previewStale);
+    if (useMatchingPreview && preview) {
       const restrictions = preview.restrictions || [];
       const failures = preview.failures || [];
       if (restrictions.length > 0) {
@@ -781,17 +761,19 @@ export function WorkbenchPage({
         return;
       }
     }
+
     if (unavailableSelected.length > 0) {
       const ok = await confirm({
         title: t("部分检测项不可用"),
         message: t(
-          "{0} 个已选检测项在所选执行节点上不可用。仍要开始测试吗？",
+          "{0} 个已选检测项在所选测速后端上不可用。仍要开始测试吗？",
           unavailableSelected.length
         ),
         confirmText: t("仍要开始"),
       });
       if (!ok) return;
     }
+
     setLaunchError("");
     setDiagnostics(null);
     setSubmitting(true);
@@ -806,14 +788,14 @@ export function WorkbenchPage({
         params: currentParams,
         per_node_limit: currentPerNodeLimit,
         ephemeral,
-        direct: !preview,
+        direct: !useMatchingPreview,
       };
-      if (preview && !previewStale) {
+      if (useMatchingPreview && preview) {
         payload.draft_id = preview.draft_id;
         payload.revision = preview.revision;
       }
-      if (activeRuleId) {
-        payload.rule_id = activeRuleId;
+      if (editingRuleId && !ruleModified) {
+        payload.rule_id = editingRuleId;
       }
       const created = await apiPost<{ task_id: string; report_number?: number }>(
         "/v1/tasks",
@@ -896,7 +878,7 @@ export function WorkbenchPage({
   async function saveAsRule(e: React.FormEvent) {
     e.preventDefault();
     if (!ruleName.trim()) {
-      toast(t("请填写方案名称。"), "warn");
+      toast(t("请填写预设名称。"), "warn");
       return;
     }
     setSavingRule(true);
@@ -934,17 +916,83 @@ export function WorkbenchPage({
         params: ruleParams,
         per_node_limit: rulePerNodeLimit,
       };
-      const saved = activeRuleId
-        ? await apiPut<Rule>(`/v1/rules/${encodeURIComponent(activeRuleId)}`, body)
+      const isUpdating = saveMode === "update" && Boolean(editingRuleId);
+      const saved = isUpdating
+        ? await apiPut<Rule>(
+            `/v1/rules/${encodeURIComponent(editingRuleId)}`,
+            body
+          )
         : await apiPost<Rule>("/v1/rules", body);
-      setActiveRuleId(saved.id);
+      setEditingRuleId(saved.id);
+      setRuleModified(false);
       setSaveModalOpen(false);
-      toast(t("已保存常用方案「{0}」。", saved.name), "ok");
+      toast(
+        isUpdating
+          ? t("已更新常用预设「{0}」。", saved.name)
+          : t("已保存常用预设「{0}」。", saved.name),
+        "ok"
+      );
       loadData();
     } catch (err) {
-      toast(err instanceof Error ? err.message : t("保存方案失败"), "error");
+      toast(err instanceof Error ? err.message : t("保存预设失败"), "error");
     } finally {
       setSavingRule(false);
+    }
+  }
+
+  async function saveSpaceDefault() {
+    if (selectedItems.length === 0) {
+      toast(t("请至少选择 1 个检测项。"), "warn");
+      return;
+    }
+    setSavingSpaceDefault(true);
+    try {
+      const nextDefaultBackends = pinDefaultBackends ? selectedBackends : [];
+      if (activeGroup) {
+        const current = await api<GroupManageView>(
+          `/v1/groups/${encodeURIComponent(activeGroup)}/policy`
+        );
+        const policy: GroupPolicy = {
+          enabled: current.policy.enabled,
+          backends: current.policy.backends || [],
+          limits: current.policy.limits,
+          max_concurrency: current.policy.max_concurrency,
+          listed_only: current.policy.listed_only,
+          telegram_users: current.policy.telegram_users,
+          private_details: current.policy.private_details,
+          ...(typeof current.policy.direct_image === "boolean"
+            ? { direct_image: current.policy.direct_image }
+            : {}),
+          default_items: selectedItems,
+          default_backends: nextDefaultBackends,
+        };
+        await apiPut(
+          `/v1/groups/${encodeURIComponent(activeGroup)}/policy`,
+          policy
+        );
+        toast(t("已更新本群默认配置。"), "ok");
+      } else {
+        const currentPrefs =
+          catalog?.preferences ||
+          (await api<UserPreferences>("/v1/preferences").catch(
+            () => ({}) as UserPreferences
+          ));
+        await apiPut<UserPreferences>("/v1/preferences", {
+          ...currentPrefs,
+          default_items: selectedItems,
+          default_backends: nextDefaultBackends,
+        });
+        toast(t("已更新个人默认配置。"), "ok");
+      }
+      setSpaceDefaultModalOpen(false);
+      await loadData();
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : t("保存默认配置失败"),
+        "error"
+      );
+    } finally {
+      setSavingSpaceDefault(false);
     }
   }
 
@@ -976,7 +1024,7 @@ export function WorkbenchPage({
         <Card
           title={t("提交前确认")}
           subtitle={t(
-            "草稿 #{0} · 匹配 {1} / {2} 个节点",
+            "草稿 #{0} · 匹配 {1} / {2} 个代理节点",
             loadedDraft.draft_number || loadedDraft.draft_id,
             loadedDraft.filtered,
             loadedDraft.valid
@@ -1011,7 +1059,7 @@ export function WorkbenchPage({
               </div>
             </div>
             <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-3">
-              <div className="text-xs text-[var(--muted)]">{t("执行节点")}</div>
+              <div className="text-xs text-[var(--muted)]">{t("测速后端")}</div>
               <div className="mt-1 text-lg font-semibold tabular-nums">
                 {loadedDraft.selected_backends?.length || 0}
               </div>
@@ -1050,6 +1098,12 @@ export function WorkbenchPage({
       </div>
     );
   }
+
+  const editingRule = editingRuleId
+    ? catalog?.rules?.find((r) => r.id === editingRuleId) || null
+    : null;
+  const needsBackendPick =
+    onlineBackends.length > 0 && selectedBackends.length === 0;
 
   return (
     <div className="space-y-4">
@@ -1095,328 +1149,83 @@ export function WorkbenchPage({
                   href="#admin/backends"
                   className="btn-secondary inline-block rounded-lg px-4 py-2 text-xs font-medium"
                 >
-                  {t("前往接入节点")}
+                  {t("前往接入测速后端")}
                 </a>
               ) : undefined
             }
           />
         </div>
       ) : (
-        /* Unified Studio Card */
+        /* Unified Modern Workbench Card */
         <div className="card-surface overflow-hidden rounded-xl">
-          {/* Canvas 1: High-focus Node Source Input */}
-          <div className="border-b border-[var(--line)] p-4 sm:p-5">
-            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <h2 className="text-[14px] font-semibold tracking-tight text-[var(--ink)]">
-                  {t("节点来源")}
-                </h2>
-                {inputSummary.kindLabel && (
-                  <Badge tone="brand" className="tabular-nums">
-                    {inputSummary.kindLabel}
-                    {inputSummary.approxCount > 0 && ` · ~${inputSummary.approxCount}`}
-                  </Badge>
-                )}
-                {fileName && (
-                  <Badge tone="info">
-                    <span className="max-w-[160px] truncate">{fileName}</span>
-                  </Badge>
-                )}
-              </div>
+          {/* Step 1: High-focus Proxy Node Source Input */}
+          <InputCanvas
+            inputText={inputText}
+            onInputTextChange={(val) => {
+              setInputText(val);
+              if (fileName) setFileName("");
+              setLaunchError("");
+            }}
+            fileName={fileName}
+            onFileSelected={handleFile}
+            onClear={() => {
+              setInputText("");
+              setFileName("");
+              clearPreview();
+              setDiagnostics(null);
+            }}
+            httpKind={httpKind}
+            onHttpKindChange={setHttpKind}
+            inputSummary={inputSummary}
+            inputByteSize={inputByteSize}
+            inputTooLarge={inputTooLarge}
+          />
 
-              <div className="flex items-center gap-1.5">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  className="hidden"
-                  accept=".yaml,.yml,.txt,.conf,.json,text/*"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleFile(f);
-                    e.target.value = "";
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                >
-                  <FileUp className="h-3.5 w-3.5" />
-                  {t("上传文件")}
-                </button>
-                {inputText && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInputText("");
-                      setFileName("");
-                      clearPreview();
-                      setDiagnostics(null);
-                    }}
-                    className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--bad)]"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    {fileName ? t("清除文件") : t("清空输入")}
-                  </button>
-                )}
-              </div>
-            </div>
+          {/* Step 2A: Flat First-Screen Test Backend Selector Bar */}
+          <BackendSelectorBar
+            backends={catalog?.backends || []}
+            selectedBackends={selectedBackends}
+            pinnedBackends={catalog?.default_backends_pinned || []}
+            pinnedOfflineNames={pinnedOfflineNames}
+            maxBackends={Math.max(1, catalog?.max_backends || 1)}
+            selectionMode={selectionMode}
+            onToggleBackend={toggleBackend}
+          />
 
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragActive(true);
-              }}
-              onDragLeave={() => setDragActive(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragActive(false);
-                const f = e.dataTransfer.files?.[0];
-                if (f) handleFile(f);
-              }}
-              className={`relative overflow-hidden rounded-xl border transition-colors ${
-                dragActive
-                  ? "border-[var(--brand)] bg-[var(--brand-soft)] ring-2 ring-[var(--ring)]"
-                  : inputTooLarge
-                    ? "border-[var(--bad)] bg-[var(--bad-soft)]/40"
-                    : "border-[var(--line-strong)] bg-[var(--bg)]/55 focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--ring)]"
-              }`}
-            >
-              <textarea
-                aria-label={t("订阅或节点配置")}
-                rows={4}
-                value={inputText}
-                onChange={(e) => {
-                  setInputText(e.target.value);
-                  if (fileName) setFileName("");
-                  setLaunchError("");
-                }}
-                placeholder={t(
-                  "粘贴订阅链接、节点分享链接（ss / vmess / vless / trojan / hy2）、Base64 或 Clash YAML，或直接拖入配置文件…"
-                )}
-                className="w-full resize-y bg-transparent px-3.5 py-3 font-mono text-xs leading-relaxed text-[var(--ink)] placeholder:font-sans placeholder:text-[var(--muted)] focus:outline-none sm:text-[13px]"
-              />
+          {/* Step 2B: One-Row Presets + Selected Items Tags + Space Default */}
+          <TestItemsBar
+            groupId={activeGroup}
+            quickPresets={catalog?.quick_presets || []}
+            rules={catalog?.rules || []}
+            items={catalog?.items || []}
+            itemsById={itemsById}
+            selectedItems={selectedItems}
+            activePresetId={activePresetId}
+            editingRuleId={editingRuleId}
+            ruleModified={ruleModified}
+            defaultItemsSource={defaultItemsSource}
+            unavailableSelected={unavailableSelected}
+            availabilityOf={availabilityOf}
+            onSelectPreset={selectPreset}
+            onSelectRule={(rule) => applyRuleToState(rule, catalog)}
+            onToggleItem={onItemClick}
+            onSelectCategoryAll={handleSelectCategoryAll}
+            onClearCategory={handleClearCategory}
+            onRemoveUnavailable={removeUnavailableItems}
+            canSaveSpaceDefault={canSaveRule}
+            savingSpaceDefault={savingSpaceDefault}
+            onOpenSaveSpaceDefault={() => {
+              const hasPinned = (catalog?.default_backends_pinned || []).length > 0;
+              setPinDefaultBackends(
+                hasPinned && selectedBackends.length > 0
+              );
+              setSpaceDefaultModalOpen(true);
+            }}
+          />
 
-              {/* Integrated dropzone footer telemetry */}
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] bg-[var(--surface)]/75 px-3.5 py-2 text-[11px] text-[var(--muted)]">
-                <span className="tabular-nums">
-                  {inputText.trim()
-                    ? `${formatBytes(inputByteSize)} / 16 MiB`
-                    : t("支持订阅链接、Base64、节点分享链接或拖入 Clash / Mihomo YAML")}
-                </span>
-
-                {inputSummary.isHTTPURL && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label
-                      htmlFor="http-kind-select"
-                      className="font-medium text-[var(--ink-2)]"
-                    >
-                      {t("HTTP(S) 地址用途")}
-                    </label>
-                    <Select
-                      id="http-kind-select"
-                      value={httpKind}
-                      onChange={setHttpKind}
-                      minMenuWidth={220}
-                      className="w-full py-1 text-xs sm:w-auto sm:min-w-[196px]"
-                      options={[
-                        { value: "auto", label: t("自动识别（订阅链接）") },
-                        {
-                          value: "share_links",
-                          label: t("作为单个 HTTP(S) 代理节点"),
-                        },
-                      ]}
-                    />
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {inputTooLarge && (
-              <p className="mt-2 text-xs font-medium text-[var(--bad)]">
-                {t(
-                  "输入内容已超过 16 MiB 上限（当前 {0}），请精简后再试。",
-                  formatBytes(inputByteSize)
-                )}
-              </p>
-            )}
-          </div>
-
-          {/* Canvas 2: Visual Scenario Cards + Saved Rules Strip */}
-          <div className="border-b border-[var(--line)] p-4 sm:p-5">
-            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-[14px] font-semibold tracking-tight text-[var(--ink)]">
-                {t("选测什么")}
-              </h2>
-              <span className="text-xs text-[var(--muted)] tabular-nums">
-                {t(
-                  "已选 {0} 项检测 · {1} 个执行节点",
-                  selectedItems.length,
-                  selectedBackends.length
-                )}
-                {unavailableSelected.length > 0 && (
-                  <span className="ml-1.5 inline-flex flex-wrap items-center gap-1.5 font-medium text-[var(--warn)]">
-                    <AlertTriangle className="h-3.5 w-3.5" />
-                    <span>
-                      {t(
-                        "{0} 个已选检测项在所选执行节点上不可用",
-                        unavailableSelected.length
-                      )}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={removeUnavailableItems}
-                      className="rounded-md border border-[var(--warn-line)] bg-[var(--warn-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--warn)] transition-colors hover:bg-[var(--warn)] hover:text-white"
-                    >
-                      {t("移除不可用项")}
-                    </button>
-                  </span>
-                )}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-              {(catalog?.quick_presets || []).map((preset, idx) => {
-                const active = activePresetId === preset.id;
-                const icons = [
-                  <Zap key="z" className="h-3.5 w-3.5" />,
-                  <Globe key="g" className="h-3.5 w-3.5" />,
-                  <Gauge key="ga" className="h-3.5 w-3.5" />,
-                  <Sparkles key="s" className="h-3.5 w-3.5" />,
-                ];
-                const unavailableInPreset = (preset.items ?? []).filter((id) => {
-                  const item = itemsById.get(id);
-                  return item
-                    ? !itemAvailability(
-                        item,
-                        selectedBackends,
-                        catalog?.backend_items,
-                        t
-                      ).available
-                    : false;
-                }).length;
-
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => selectPreset(preset.id)}
-                    className={`group flex flex-col items-start rounded-xl border p-3 text-left transition-all ${
-                      active
-                        ? "border-[var(--brand)] bg-[var(--brand-soft)] ring-1 ring-inset ring-[var(--brand-line)]"
-                        : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)]/45"
-                    }`}
-                  >
-                    <div className="flex w-full items-center justify-between gap-2">
-                      <span
-                        className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors ${
-                          active
-                            ? "bg-[var(--brand)] text-[var(--brand-on)]"
-                            : "border border-[var(--line)] bg-[var(--surface-2)] text-[var(--ink-2)] group-hover:text-[var(--brand-ink)]"
-                        }`}
-                      >
-                        {icons[idx % icons.length]}
-                      </span>
-                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--muted)] tabular-nums">
-                        {(preset.items ?? []).length} {t("项")}
-                        {unavailableInPreset > 0 && (
-                          <span
-                            title={t(
-                              "{0} 个已选检测项在所选执行节点上不可用",
-                              unavailableInPreset
-                            )}
-                            className="text-[var(--warn)]"
-                          >
-                            <AlertTriangle className="h-3 w-3" />
-                          </span>
-                        )}
-                      </span>
-                    </div>
-                    <div className="mt-2 text-xs font-semibold text-[var(--ink)] sm:text-[13px]">
-                      {preset.name}
-                    </div>
-                    <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-[var(--muted)]">
-                      {preset.description}
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Saved Rules quick strip */}
-            {(catalog?.rules || []).length > 0 && (
-              <div className="mt-3.5 flex flex-wrap items-center gap-1.5 border-t border-[var(--line)] pt-3">
-                <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--muted)]">
-                  <Bookmark className="h-3.5 w-3.5" />
-                  {t("常用方案")}：
-                </span>
-                <PagedList
-                  key={catalog?.group_id}
-                  items={catalog?.rules || []}
-                  pageSize={20}
-                  nameOf={(rule) => rule.name}
-                  searchClassName="w-full pt-1"
-                  pagerClassName="w-full rounded-xl border border-[var(--line)]"
-                >
-                  {(page) =>
-                    page.map((rule) => {
-                      const active = activeRuleId === rule.id;
-                      return (
-                        <button
-                          key={rule.id}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() => applyRuleToState(rule, catalog)}
-                          className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
-                            active
-                              ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                              : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:bg-[var(--surface-2)]"
-                          }`}
-                        >
-                          {rule.name}
-                        </button>
-                      );
-                    })
-                  }
-                </PagedList>
-              </div>
-            )}
-          </div>
-
-          {/* Interactive Preview Result & Layered Advanced Configuration (above unified execution bar) */}
-          {(previewStale || launchError || preview || advancedOpen) && (
+          {/* Optional Diagnostics / Non-Blocking Preview / Advanced Drawer */}
+          {(launchError || preview || advancedOpen) && (
             <div className="space-y-3.5 border-b border-[var(--line)] bg-[var(--surface-2)]/25 p-4 sm:p-5">
-              {/* Stale preview warning */}
-              {previewStale && (
-                <AlertBanner
-                  tone="warn"
-                  title={t("预览结果已过期")}
-                  actions={
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={runPreview}
-                        className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
-                      >
-                        {t("重新预览")}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={clearPreview}
-                        className="btn-ghost rounded-lg px-2.5 py-1 text-xs"
-                      >
-                        {t("清除预览")}
-                      </button>
-                    </div>
-                  }
-                >
-                  {t(
-                    "你修改了节点输入或检测参数，请重新预览确认或清除旧预览后直接开始。"
-                  )}
-                </AlertBanner>
-              )}
-
               {/* Inline Launch Error & Structured Diagnostics */}
               {launchError && (
                 <AlertBanner
@@ -1452,7 +1261,7 @@ export function WorkbenchPage({
                       {Array.isArray(diagnostics.offline_backends) &&
                         diagnostics.offline_backends.length > 0 && (
                           <div>
-                            • {t("离线节点")}：
+                            • {t("离线后端")}：
                             {diagnostics.offline_backends.join(", ")}
                           </div>
                         )}
@@ -1461,17 +1270,19 @@ export function WorkbenchPage({
                 </AlertBanner>
               )}
 
-              {/* Interactive Preview Result Panel */}
+              {/* Non-Blocking Interactive Preview Result Panel */}
               {preview &&
                 (() => {
                   const previewRestrictions = preview.restrictions || [];
                   const previewFailures = preview.failures || [];
                   const previewZeroNodes = preview.filtered <= 0;
                   const previewIsError =
-                    previewRestrictions.length > 0 ||
-                    (previewZeroNodes && preview.valid <= 0) ||
-                    (previewFailures.length > 0 && previewZeroNodes);
+                    !previewStale &&
+                    (previewRestrictions.length > 0 ||
+                      (previewZeroNodes && preview.valid <= 0) ||
+                      (previewFailures.length > 0 && previewZeroNodes));
                   const previewIsWarn =
+                    !previewStale &&
                     !previewIsError &&
                     (previewZeroNodes ||
                       previewFailures.length > 0 ||
@@ -1480,7 +1291,7 @@ export function WorkbenchPage({
                     <div
                       className={`rounded-xl border p-3.5 transition-opacity ${
                         previewStale
-                          ? "border-[var(--warn-line)] bg-[var(--warn-soft)]/35 opacity-80"
+                          ? "border-[var(--line-strong)] bg-[var(--surface)]/80"
                           : previewIsError
                             ? "border-[var(--bad-line)] bg-[var(--bad-soft)]/25"
                             : previewIsWarn
@@ -1489,7 +1300,7 @@ export function WorkbenchPage({
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold sm:text-[13px]">
+                        <div className="flex flex-wrap items-center gap-2 text-[13px] font-semibold">
                           {previewIsError ? (
                             <AlertTriangle className="h-4 w-4 text-[var(--bad)]" />
                           ) : previewIsWarn ? (
@@ -1499,8 +1310,11 @@ export function WorkbenchPage({
                           )}
                           <span className="tabular-nums">
                             {t("节点与额度预览")}：{preview.filtered} /{" "}
-                            {preview.valid} {t("个节点")}
+                            {preview.valid} {t("个代理节点")}
                           </span>
+                          {previewStale && (
+                            <Badge tone="info">{t("配置已变更 · 开测将按最新配置执行")}</Badge>
+                          )}
                           {preview.valid > preview.filtered && (
                             <Badge tone="neutral" className="tabular-nums">
                               {t("已排除 {0}", preview.valid - preview.filtered)}
@@ -1514,6 +1328,15 @@ export function WorkbenchPage({
                           )}
                         </div>
                         <div className="flex items-center gap-1.5">
+                          {previewStale && (
+                            <button
+                              type="button"
+                              onClick={runPreview}
+                              className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
+                            >
+                              {t("刷新预览")}
+                            </button>
+                          )}
                           {previewZeroNodes &&
                             preview.valid > 0 &&
                             hasActiveFilters && (
@@ -1536,7 +1359,7 @@ export function WorkbenchPage({
                         </div>
                       </div>
 
-                      {previewRestrictions.length > 0 && (
+                      {previewRestrictions.length > 0 && !previewStale && (
                         <div className="mt-2 space-y-1 text-xs font-medium text-[var(--bad)]">
                           {previewRestrictions.map((r, i) => (
                             <div key={i}>• {r}</div>
@@ -1544,28 +1367,31 @@ export function WorkbenchPage({
                         </div>
                       )}
 
-                      {previewFailures.length > 0 && (
+                      {previewFailures.length > 0 && !previewStale && (
                         <div className="mt-2 space-y-1 text-xs text-[var(--bad)]">
                           {previewFailures.map((f, i) => (
                             <div key={i}>
-                              • {f.message || f.detail || f.code || t("节点解析失败")}
+                              •{" "}
+                              {f.message || f.detail || f.code || t("节点解析失败")}
                             </div>
                           ))}
                         </div>
                       )}
 
-                      {previewZeroNodes && previewRestrictions.length === 0 && (
-                        <div className="mt-2 text-xs text-[var(--ink-2)]">
-                          {preview.valid > 0
-                            ? t(
-                                "当前筛选条件排除了全部 {0} 个节点，请清空筛选或放宽匹配条件。",
-                                preview.valid
-                              )
-                            : t(
-                                "未从当前输入中解析出有效代理节点，请检查订阅链接或节点格式。"
-                              )}
-                        </div>
-                      )}
+                      {previewZeroNodes &&
+                        previewRestrictions.length === 0 &&
+                        !previewStale && (
+                          <div className="mt-2 text-xs text-[var(--ink-2)]">
+                            {preview.valid > 0
+                              ? t(
+                                  "当前筛选条件排除了全部 {0} 个节点，请清空筛选或放宽匹配条件。",
+                                  preview.valid
+                                )
+                              : t(
+                                  "未从当前输入中解析出有效代理节点，请检查订阅链接或节点格式。"
+                                )}
+                          </div>
+                        )}
 
                       {(preview.warnings || []).length > 0 && (
                         <div className="mt-2 text-xs text-[var(--warn)]">
@@ -1597,7 +1423,6 @@ export function WorkbenchPage({
                             matchedNodes.length - visibleNodes.length;
                           return (
                             <div className="mt-3 space-y-2.5">
-                              {/* Protocol quick filter strip + search */}
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 {previewProtocols.length > 1 && (
                                   <div className="flex flex-wrap items-center gap-1">
@@ -1700,582 +1525,111 @@ export function WorkbenchPage({
                   );
                 })()}
 
-              {/* Layered Collapsible Advanced Configuration Panel (single unified execution bar stays at bottom) */}
+              {/* Collapsible Advanced Filter & Execution Params Drawer */}
               {advancedOpen && (
-                <div className="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-4">
-                  <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-3">
-                    <SegmentedControl<"items" | "filter" | "params">
-                      size="sm"
-                      ariaLabel={t("高级设置分组")}
-                      value={advancedTab}
-                      onChange={setAdvancedTab}
-                      options={[
-                        {
-                          value: "items",
-                          label: t("检测项与执行节点"),
-                          icon: <Server className="h-3.5 w-3.5" />,
-                        },
-                        {
-                          value: "filter",
-                          label: t("节点筛选"),
-                          icon: <Filter className="h-3.5 w-3.5" />,
-                          badge: hasActiveFilters ? "●" : undefined,
-                        },
-                        {
-                          value: "params",
-                          label: t("执行参数与隐私"),
-                          icon: <SlidersHorizontal className="h-3.5 w-3.5" />,
-                        },
-                      ]}
-                    />
-
-                    <button
-                      type="button"
-                      onClick={() => setAdvancedOpen(false)}
-                      className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
-                    >
-                      <ChevronUp className="h-3.5 w-3.5" />
-                      {t("收起高级设置")}
-                    </button>
-                  </div>
-
-                  {/* Tab 1: Items & Backends */}
-                  {advancedTab === "items" && (
-                    <div className="space-y-5">
-                      <div>
-                        <div className="mb-2 flex items-center justify-between">
-                          <span className="text-xs font-semibold text-[var(--ink)]">
-                            {t("执行节点")}
-                          </span>
-                          <span className="text-[11px] text-[var(--muted)]">
-                            {(catalog?.max_backends || 1) > 1
-                              ? t(
-                                  "最多可选 {0} 个节点",
-                                  catalog?.max_backends || 1
-                                )
-                              : t("单选模式")}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          {(catalog?.backends || []).map((b) => {
-                            const checked = selectedBackends.includes(b.id);
-                            return (
-                              <button
-                                key={b.id}
-                                type="button"
-                                onClick={() => toggleBackend(b.id)}
-                                className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition-all ${
-                                  checked
-                                    ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                                    : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:bg-[var(--surface-2)]"
-                                }`}
-                              >
-                                <span
-                                  className={`h-2 w-2 rounded-full ${
-                                    b.state === "online"
-                                      ? "bg-[var(--ok)]"
-                                      : "bg-[var(--bad)]"
-                                  }`}
-                                />
-                                <span>{b.name}</span>
-                                {b.hidden && (
-                                  <Badge tone="neutral">{t("隐藏")}</Badge>
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      <div>
-                        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-[var(--ink)]">
-                            {t("检测项")}
-                          </span>
-                          <SearchInput
-                            size="sm"
-                            value={itemSearch}
-                            onChange={setItemSearch}
-                            placeholder={t("搜索检测项…")}
-                            aria-label={t("搜索检测项…")}
-                            containerClassName="w-full sm:w-56"
-                          />
-                        </div>
-
-                        <div className="space-y-3.5">
-                          {groupedItems.map(([cat, list]) => (
-                            <div key={cat}>
-                              <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
-                                {t(CATEGORY_LABELS[cat] || cat)}
-                              </div>
-                              <div className="flex flex-wrap gap-1.5">
-                                {list.map((item) => {
-                                  const checked = selectedItems.includes(
-                                    item.id
-                                  );
-                                  const avail = availabilityOf(item);
-                                  return (
-                                    <button
-                                      key={item.id}
-                                      type="button"
-                                      aria-pressed={checked}
-                                      data-item-id={item.id}
-                                      aria-disabled={
-                                        !avail.available && !checked
-                                          ? true
-                                          : undefined
-                                      }
-                                      data-unavailable={
-                                        !avail.available ? "true" : undefined
-                                      }
-                                      onClick={() => onItemClick(item, checked)}
-                                      title={
-                                        avail.available
-                                          ? item.description || ""
-                                          : avail.reason || ""
-                                      }
-                                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                                        checked && !avail.available
-                                          ? "border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)]"
-                                          : checked
-                                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                                            : avail.available
-                                              ? "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)]"
-                                              : "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)] opacity-55"
-                                      }`}
-                                    >
-                                      {checked && !avail.available ? (
-                                        <AlertTriangle className="h-3 w-3" />
-                                      ) : (
-                                        checked && <Check className="h-3 w-3" />
-                                      )}
-                                      <span>{item.label}</span>
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Tab 2: Visual Filter Presets + Keywords / Regex / Protocols */}
-                  {advancedTab === "filter" && (
-                    <div className="space-y-4">
-                      <FilterPresetsBar
-                        includeText={includeText}
-                        excludeText={excludeText}
-                        onChangeInclude={setIncludeText}
-                        onChangeExclude={setExcludeText}
-                        onResetFilters={resetAllFilters}
-                        hasActiveFilters={hasActiveFilters}
-                      />
-
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                          <span>{t("仅保留名称包含（逗号分隔）")}</span>
-                          <input
-                            type="text"
-                            value={includeText}
-                            onChange={(e) => setIncludeText(e.target.value)}
-                            placeholder={t("例如：香港, 日本, IPLC")}
-                            className="field-input"
-                          />
-                        </label>
-                        <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                          <span>{t("排除名称包含（逗号分隔）")}</span>
-                          <input
-                            type="text"
-                            value={excludeText}
-                            onChange={(e) => setExcludeText(e.target.value)}
-                            placeholder={t("例如：过期, 官网, 剩余流量")}
-                            className="field-input"
-                          />
-                        </label>
-                        <div className="space-y-1">
-                          <label className="block text-xs font-medium text-[var(--ink-2)]">
-                            {t("包含正则 (include_regex)")}
-                          </label>
-                          <input
-                            type="text"
-                            value={includeRegex}
-                            aria-invalid={Boolean(includeRegexErr)}
-                            onChange={(e) => setIncludeRegex(e.target.value)}
-                            placeholder="(?i)HK|JP|SG"
-                            className="field-input font-mono text-xs"
-                          />
-                          {includeRegexErr && (
-                            <p className="text-[11px] text-[var(--bad)]">
-                              {includeRegexErr}
-                            </p>
-                          )}
-                        </div>
-                        <div className="space-y-1">
-                          <label className="block text-xs font-medium text-[var(--ink-2)]">
-                            {t("排除正则 (exclude_regex)")}
-                          </label>
-                          <input
-                            type="text"
-                            value={excludeRegex}
-                            aria-invalid={Boolean(excludeRegexErr)}
-                            onChange={(e) => setExcludeRegex(e.target.value)}
-                            placeholder="(?i)expire|traffic"
-                            className="field-input font-mono text-xs"
-                          />
-                          {excludeRegexErr && (
-                            <p className="text-[11px] text-[var(--bad)]">
-                              {excludeRegexErr}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-
-                      <div>
-                        <span className="mb-2 block text-xs font-medium text-[var(--ink-2)]">
-                          {t("限定代理协议（留空不限）")}
-                        </span>
-                        <div className="flex flex-wrap gap-1.5">
-                          {PROTOCOL_OPTIONS.map((proto) => {
-                            const active = selectedProtocols.includes(proto);
-                            return (
-                              <button
-                                key={proto}
-                                type="button"
-                                aria-pressed={active}
-                                onClick={() =>
-                                  setSelectedProtocols((prev) =>
-                                    prev.includes(proto)
-                                      ? prev.filter((x) => x !== proto)
-                                      : [...prev, proto]
-                                  )
-                                }
-                                className={`rounded-full border px-2.5 py-1 font-mono text-[11px] font-medium uppercase transition-colors ${
-                                  active
-                                    ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                                    : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--ink)]"
-                                }`}
-                              >
-                                {proto}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Tab 3: Execution Parameters */}
-                  {advancedTab === "params" && (
-                    <div className="space-y-4">
-                      {showBandwidthParams && (
-                        <div className="space-y-3 rounded-xl border border-[var(--brand-line)] bg-[var(--brand-soft)]/35 p-3.5">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--brand-ink)]">
-                              <Gauge className="h-3.5 w-3.5" />
-                              {t("带宽测速参数")}
-                            </div>
-                            <span className="text-[11px] text-[var(--muted)] tabular-nums">
-                              {selectedBackends.length > 1
-                                ? t("多节点取各后端最小生效默认与上限")
-                                : t("留空按所选后端生效默认执行")}
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                            {hasDownloadItem && (
-                              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                                <span className="flex items-center justify-between gap-1">
-                                  <span>{t("下载测速时长（秒）")}</span>
-                                  {effectiveSpeed.max_download_seconds > 0 && (
-                                    <span className="text-[10px] font-normal text-[var(--muted)] tabular-nums">
-                                      {t(
-                                        "上限 {0}s",
-                                        effectiveSpeed.max_download_seconds
-                                      )}
-                                    </span>
-                                  )}
-                                </span>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={
-                                    effectiveSpeed.max_download_seconds || 120
-                                  }
-                                  value={downloadSec}
-                                  onChange={(e) =>
-                                    setDownloadSec(e.target.value)
-                                  }
-                                  placeholder={t(
-                                    "默认 {0} 秒",
-                                    effectiveSpeed.default_download_seconds
-                                  )}
-                                  className="field-input tabular-nums"
-                                />
-                              </label>
-                            )}
-                            {hasUploadItem && (
-                              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                                <span className="flex items-center justify-between gap-1">
-                                  <span>{t("上传测速时长（秒）")}</span>
-                                  {effectiveSpeed.max_upload_seconds > 0 && (
-                                    <span className="text-[10px] font-normal text-[var(--muted)] tabular-nums">
-                                      {t(
-                                        "上限 {0}s",
-                                        effectiveSpeed.max_upload_seconds
-                                      )}
-                                    </span>
-                                  )}
-                                </span>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={effectiveSpeed.max_upload_seconds || 120}
-                                  value={uploadSec}
-                                  onChange={(e) => setUploadSec(e.target.value)}
-                                  placeholder={t(
-                                    "默认 {0} 秒",
-                                    effectiveSpeed.default_upload_seconds
-                                  )}
-                                  className="field-input tabular-nums"
-                                />
-                              </label>
-                            )}
-                            {hasDownloadItem && (
-                              <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                                <div className="flex items-center justify-between gap-1">
-                                  <span>{t("下载线程数")}</span>
-                                  {effectiveSpeed.max_download_threads > 0 && (
-                                    <span className="text-[10px] font-normal text-[var(--muted)] tabular-nums">
-                                      {t(
-                                        "上限 {0} 线程",
-                                        effectiveSpeed.max_download_threads
-                                      )}
-                                    </span>
-                                  )}
-                                </div>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={
-                                    effectiveSpeed.max_download_threads ||
-                                    ENGINE_MAX_THREADS
-                                  }
-                                  value={downloadThreads}
-                                  onChange={(e) =>
-                                    setDownloadThreads(e.target.value)
-                                  }
-                                  placeholder={t(
-                                    "默认 {0} 线程",
-                                    effectiveSpeed.default_download_threads
-                                  )}
-                                  className="field-input tabular-nums"
-                                />
-                                <div className="flex flex-wrap gap-1 pt-0.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => setDownloadThreads("")}
-                                    className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
-                                      !downloadThreads
-                                        ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                                        : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)]"
-                                    }`}
-                                  >
-                                    {t("默认")}
-                                  </button>
-                                  {allowedThreadPresets(
-                                    effectiveSpeed.max_download_threads
-                                  ).map((n) => (
-                                    <button
-                                      key={n}
-                                      type="button"
-                                      onClick={() =>
-                                        setDownloadThreads(String(n))
-                                      }
-                                      className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
-                                        downloadThreads === String(n)
-                                          ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                                          : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)]"
-                                      }`}
-                                    >
-                                      {n}T
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-                            {hasUploadItem && (
-                              <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                                <div className="flex items-center justify-between gap-1">
-                                  <span>{t("上传线程数")}</span>
-                                  {effectiveSpeed.max_upload_threads > 0 && (
-                                    <span className="text-[10px] font-normal text-[var(--muted)] tabular-nums">
-                                      {t(
-                                        "上限 {0} 线程",
-                                        effectiveSpeed.max_upload_threads
-                                      )}
-                                    </span>
-                                  )}
-                                </div>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={
-                                    effectiveSpeed.max_upload_threads ||
-                                    ENGINE_MAX_THREADS
-                                  }
-                                  value={uploadThreads}
-                                  onChange={(e) =>
-                                    setUploadThreads(e.target.value)
-                                  }
-                                  placeholder={t(
-                                    "默认 {0} 线程",
-                                    effectiveSpeed.default_upload_threads
-                                  )}
-                                  className="field-input tabular-nums"
-                                />
-                                <div className="flex flex-wrap gap-1 pt-0.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => setUploadThreads("")}
-                                    className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
-                                      !uploadThreads
-                                        ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                                        : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)]"
-                                    }`}
-                                  >
-                                    {t("默认")}
-                                  </button>
-                                  {allowedThreadPresets(
-                                    effectiveSpeed.max_upload_threads
-                                  ).map((n) => (
-                                    <button
-                                      key={n}
-                                      type="button"
-                                      onClick={() =>
-                                        setUploadThreads(String(n))
-                                      }
-                                      className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
-                                        uploadThreads === String(n)
-                                          ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                                          : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)]"
-                                      }`}
-                                    >
-                                      {n}T
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-                            {hasDownloadItem && (
-                              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                                <span>{t("单节点下载限额 (MiB)")}</span>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  value={perNodeDlMiB}
-                                  onChange={(e) =>
-                                    setPerNodeDlMiB(e.target.value)
-                                  }
-                                  placeholder={t("不限")}
-                                  className="field-input tabular-nums"
-                                />
-                              </label>
-                            )}
-                            {hasUploadItem && (
-                              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                                <span>{t("单节点上传限额 (MiB)")}</span>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  value={perNodeUlMiB}
-                                  onChange={(e) =>
-                                    setPerNodeUlMiB(e.target.value)
-                                  }
-                                  placeholder={t("不限")}
-                                  className="field-input tabular-nums"
-                                />
-                              </label>
-                            )}
-                          </div>
-                        </div>
-                      )}
-
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                        <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                          <span>{t("节点并发数")}</span>
-                          <input
-                            type="number"
-                            min={1}
-                            max={64}
-                            value={concurrency}
-                            onChange={(e) => setConcurrency(e.target.value)}
-                            placeholder={t("默认自动")}
-                            className="field-input tabular-nums"
-                          />
-                        </label>
-                        <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                          <span>{t("单次请求超时（秒）")}</span>
-                          <input
-                            type="number"
-                            min={1}
-                            max={120}
-                            value={singleTimeout}
-                            onChange={(e) => setSingleTimeout(e.target.value)}
-                            placeholder={String(
-                              catalog?.default_params?.single_timeout_seconds ||
-                                10
-                            )}
-                            className="field-input tabular-nums"
-                          />
-                        </label>
-                        <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                          <span>{t("脚本超时（秒）")}</span>
-                          <input
-                            type="number"
-                            min={1}
-                            max={180}
-                            value={scriptTimeout}
-                            onChange={(e) => setScriptTimeout(e.target.value)}
-                            placeholder={String(
-                              catalog?.default_params?.script_timeout_seconds ||
-                                20
-                            )}
-                            className="field-input tabular-nums"
-                          />
-                        </label>
-                        <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                          <span>{t("报告节点排序")}</span>
-                          <Select
-                            ariaLabel={t("报告节点排序")}
-                            value={sortBy}
-                            onChange={setSortBy}
-                            options={SORT_OPTIONS.map((opt) => ({
-                              value: opt.value,
-                              label: t(opt.label),
-                            }))}
-                          />
-                        </label>
-                      </div>
-
-                      <div className="border-t border-[var(--line)] pt-3">
-                        <Toggle
-                          checked={ephemeral}
-                          onChange={setEphemeral}
-                          label={t("本次任务使用零存留模式")}
-                          description={t(
-                            "测试结果仅保留在内存中供临时查看与导出（15 分钟后自动销毁），不写入数据库历史记录。"
-                          )}
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
+                <AdvancedDrawer
+                  onClose={() => setAdvancedOpen(false)}
+                  hasActiveFilters={hasActiveFilters}
+                  includeText={includeText}
+                  onChangeIncludeText={(v) => {
+                    setIncludeText(v);
+                    if (editingRuleId) setRuleModified(true);
+                  }}
+                  excludeText={excludeText}
+                  onChangeExcludeText={(v) => {
+                    setExcludeText(v);
+                    if (editingRuleId) setRuleModified(true);
+                  }}
+                  includeRegex={includeRegex}
+                  onChangeIncludeRegex={(v) => {
+                    setIncludeRegex(v);
+                    if (editingRuleId) setRuleModified(true);
+                  }}
+                  includeRegexErr={includeRegexErr}
+                  excludeRegex={excludeRegex}
+                  onChangeExcludeRegex={(v) => {
+                    setExcludeRegex(v);
+                    if (editingRuleId) setRuleModified(true);
+                  }}
+                  excludeRegexErr={excludeRegexErr}
+                  selectedProtocols={selectedProtocols}
+                  onToggleProtocol={(proto) => {
+                    if (editingRuleId) setRuleModified(true);
+                    setSelectedProtocols((prev) =>
+                      prev.includes(proto)
+                        ? prev.filter((x) => x !== proto)
+                        : [...prev, proto]
+                    );
+                  }}
+                  onResetFilters={resetAllFilters}
+                  selectedBackendsCount={selectedBackends.length}
+                  hasDownloadItem={hasDownloadItem}
+                  hasUploadItem={hasUploadItem}
+                  effectiveSpeed={effectiveSpeed}
+                  downloadSec={downloadSec}
+                  onChangeDownloadSec={(v) => {
+                    setDownloadSec(v);
+                    if (editingRuleId) setRuleModified(true);
+                  }}
+                  uploadSec={uploadSec}
+                  onChangeUploadSec={(v) => {
+                    setUploadSec(v);
+                    if (editingRuleId) setRuleModified(true);
+                  }}
+                  downloadThreads={downloadThreads}
+                  onChangeDownloadThreads={(v) => {
+                    setDownloadThreads(v);
+                    if (editingRuleId) setRuleModified(true);
+                  }}
+                  uploadThreads={uploadThreads}
+                  onChangeUploadThreads={(v) => {
+                    setUploadThreads(v);
+                    if (editingRuleId) setRuleModified(true);
+                  }}
+                  perNodeDlMiB={perNodeDlMiB}
+                  onChangePerNodeDlMiB={(v) => {
+                    setPerNodeDlMiB(v);
+                    if (editingRuleId) setRuleModified(true);
+                  }}
+                  perNodeUlMiB={perNodeUlMiB}
+                  onChangePerNodeUlMiB={(v) => {
+                    setPerNodeUlMiB(v);
+                    if (editingRuleId) setRuleModified(true);
+                  }}
+                  concurrency={concurrency}
+                  onChangeConcurrency={(v) => {
+                    setConcurrency(v);
+                    if (editingRuleId) setRuleModified(true);
+                  }}
+                  singleTimeout={singleTimeout}
+                  onChangeSingleTimeout={(v) => {
+                    setSingleTimeout(v);
+                    if (editingRuleId) setRuleModified(true);
+                  }}
+                  defaultSingleTimeout={
+                    catalog?.default_params?.single_timeout_seconds || 10
+                  }
+                  scriptTimeout={scriptTimeout}
+                  onChangeScriptTimeout={(v) => {
+                    setScriptTimeout(v);
+                    if (editingRuleId) setRuleModified(true);
+                  }}
+                  defaultScriptTimeout={
+                    catalog?.default_params?.script_timeout_seconds || 20
+                  }
+                  sortBy={sortBy}
+                  onChangeSortBy={(v) => {
+                    setSortBy(v);
+                    if (editingRuleId) setRuleModified(true);
+                  }}
+                  ephemeral={ephemeral}
+                  onChangeEphemeral={setEphemeral}
+                />
               )}
             </div>
           )}
 
-          {/* Single Unified Studio Execution Bar */}
+          {/* Step 3: Clean Unified Execution Bar */}
           <div className="flex flex-col gap-3 bg-[var(--surface-2)]/40 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -2285,7 +1639,7 @@ export function WorkbenchPage({
                 className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium"
               >
                 <SlidersHorizontal className="h-3.5 w-3.5" />
-                <span>{t("自定义 / 高级设置")}</span>
+                <span>{t("筛选与高级参数")}</span>
                 {advancedOverrideCount > 0 && (
                   <span className="rounded-full bg-[var(--brand)] px-1.5 py-px text-[10px] font-bold text-[var(--brand-on)] tabular-nums">
                     {advancedOverrideCount}
@@ -2302,18 +1656,25 @@ export function WorkbenchPage({
                 <button
                   type="button"
                   onClick={() => {
-                    const existing = catalog?.rules?.find(
-                      (r) => r.id === activeRuleId
-                    );
-                    setRuleName(existing?.name || "");
-                    setRuleDesc(existing?.description || "");
-                    setRuleDefault(Boolean(existing?.is_default));
+                    if (editingRule) {
+                      setSaveMode("update");
+                      setRuleName(editingRule.name);
+                      setRuleDesc(editingRule.description || "");
+                      setRuleDefault(Boolean(editingRule.is_default));
+                    } else {
+                      setSaveMode("create");
+                      setRuleName("");
+                      setRuleDesc("");
+                      setRuleDefault(false);
+                    }
                     setSaveModalOpen(true);
                   }}
                   className="btn-ghost inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium"
                 >
                   <Save className="h-3.5 w-3.5" />
-                  {t("保存为常用方案")}
+                  {editingRule
+                    ? t("保存 / 更新预设")
+                    : t("保存为常用预设")}
                 </button>
               )}
 
@@ -2328,7 +1689,7 @@ export function WorkbenchPage({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={previewing || submitting}
+                disabled={previewing || submitting || needsBackendPick}
                 onClick={runPreview}
                 className="btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium sm:flex-none sm:text-[13px]"
               >
@@ -2343,27 +1704,31 @@ export function WorkbenchPage({
               <button
                 type="button"
                 data-main="true"
-                disabled={submitting || inputTooLarge}
+                disabled={submitting || inputTooLarge || needsBackendPick}
                 onClick={startTest}
-                className="btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-5 py-2 text-xs font-semibold sm:flex-none sm:text-[13px]"
+                className="btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-5 py-2 text-[13px] font-semibold sm:flex-none"
               >
                 {submitting ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
                   <Play className="h-3.5 w-3.5 fill-current" />
                 )}
-                {t("开始测试")}
+                {needsBackendPick ? t("请先选择测速后端") : t("开始测试")}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Save Preset Modal */}
+      {/* Save / Update Saved Preset Modal */}
       <Modal
         open={saveModalOpen}
         onClose={() => setSaveModalOpen(false)}
-        title={activeRuleId ? t("更新常用方案") : t("保存为常用方案")}
+        title={
+          saveMode === "update" && editingRule
+            ? t("更新常用预设")
+            : t("保存为常用预设")
+        }
         subtitle={t(
           "保存当前选中的检测项、筛选条件与执行参数，方便下次一键调用。"
         )}
@@ -2373,7 +1738,7 @@ export function WorkbenchPage({
             <button
               type="button"
               onClick={() => setSaveModalOpen(false)}
-              className="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium sm:text-sm"
+              className="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium"
             >
               {t("取消")}
             </button>
@@ -2381,45 +1746,161 @@ export function WorkbenchPage({
               type="submit"
               form="save-rule-form"
               disabled={savingRule}
-              className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium sm:text-sm"
+              className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
             >
-              {savingRule && <Loader2 className="h-4 w-4 animate-spin" />}
-              {t("保存方案")}
+              {savingRule && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {saveMode === "update" && editingRule ? t("更新预设") : t("保存预设")}
             </button>
           </>
         }
       >
-        <form id="save-rule-form" onSubmit={saveAsRule} className="space-y-4">
+        <form id="save-rule-form" onSubmit={saveAsRule} className="space-y-3.5">
+          {editingRule && (
+            <div className="flex flex-wrap gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-2 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setSaveMode("update");
+                  setRuleName(editingRule.name);
+                  setRuleDesc(editingRule.description || "");
+                  setRuleDefault(Boolean(editingRule.is_default));
+                }}
+                className={`flex-1 rounded-lg px-3 py-1.5 font-medium transition-colors ${
+                  saveMode === "update"
+                    ? "bg-[var(--brand)] text-[var(--brand-on)]"
+                    : "text-[var(--ink-2)] hover:bg-[var(--surface)]"
+                }`}
+              >
+                {t("原地更新「{0}」", editingRule.name)}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSaveMode("create");
+                  setRuleName(`${editingRule.name} (${t("副本")})`);
+                  setRuleDefault(false);
+                }}
+                className={`flex-1 rounded-lg px-3 py-1.5 font-medium transition-colors ${
+                  saveMode === "create"
+                    ? "bg-[var(--brand)] text-[var(--brand-on)]"
+                    : "text-[var(--ink-2)] hover:bg-[var(--surface)]"
+                }`}
+              >
+                {t("另存为新预设")}
+              </button>
+            </div>
+          )}
+
           <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
-            <span>{t("方案名称")}</span>
+            <span>{t("预设名称")}</span>
             <input
               type="text"
               required
+              autoFocus
               value={ruleName}
               onChange={(e) => setRuleName(e.target.value)}
-              placeholder={t("例如：日常解锁体检")}
+              placeholder={t("例如：香港解锁速测")}
               className="field-input"
             />
           </label>
           <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
-            <span>{t("备注说明（可选）")}</span>
+            <span>{t("说明（可选）")}</span>
             <input
               type="text"
               value={ruleDesc}
               onChange={(e) => setRuleDesc(e.target.value)}
-              placeholder={t("简短描述该方案用途")}
+              placeholder={t("简短备注该预设的用途")}
               className="field-input"
             />
           </label>
           <Toggle
             checked={ruleDefault}
             onChange={setRuleDefault}
-            label={t("设为默认方案")}
-            description={t(
-              "打开测速工作台或通过 Telegram 直发订阅时自动选用此方案。"
-            )}
+            label={t("同时设为旧版默认预设回退")}
+            description={t("空间默认配置优先；未设置空间自定义默认项时将使用此预设。")}
           />
         </form>
+      </Modal>
+
+      {/* Save Space Default Modal */}
+      <Modal
+        open={spaceDefaultModalOpen}
+        onClose={() => setSpaceDefaultModalOpen(false)}
+        title={activeGroup ? t("设为本群默认配置") : t("设为个人默认配置")}
+        subtitle={
+          activeGroup
+            ? t(
+                "保存后，本群在 Web 工作台、群 /invite 与 /test@bot 中均会默认使用此配置，且不会被个人偏好覆盖。"
+              )
+            : t(
+                "保存后，个人空间在 Web 工作台与 Telegram 私聊中均会默认使用此配置。"
+              )
+        }
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setSpaceDefaultModalOpen(false)}
+              className="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium"
+            >
+              {t("取消")}
+            </button>
+            <button
+              type="button"
+              disabled={savingSpaceDefault}
+              onClick={saveSpaceDefault}
+              className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
+            >
+              {savingSpaceDefault ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Pin className="h-3.5 w-3.5" />
+              )}
+              {t("确认保存")}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-4 text-xs">
+          <div>
+            <div className="mb-1.5 font-medium text-[var(--ink-2)]">
+              {t("将保存为默认测试项目（{0} 项）", selectedItems.length)}
+            </div>
+            <div className="flex flex-wrap gap-1.5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-2.5">
+              {selectedItems.map((id) => (
+                <Badge key={id} tone="neutral">
+                  {itemsById.get(id)?.label || id}
+                </Badge>
+              ))}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/30 p-3">
+            <Toggle
+              checked={pinDefaultBackends}
+              onChange={setPinDefaultBackends}
+              disabled={selectedBackends.length === 0}
+              label={
+                selectedBackends.length > 0
+                  ? t(
+                      "同时固定当前测速后端为默认（{0}）",
+                      selectedBackends
+                        .map(
+                          (id) =>
+                            catalog?.backends?.find((b) => b.id === id)?.name ||
+                            id
+                        )
+                        .join(", ")
+                    )
+                  : t("固定默认测速后端（当前未选择后端）")
+              }
+              description={t(
+                "关闭时保持「每次手动选择」：存在多个在线测速后端时由使用者显式点选。"
+              )}
+            />
+          </div>
+        </div>
       </Modal>
     </div>
   );

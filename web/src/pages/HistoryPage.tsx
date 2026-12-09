@@ -347,7 +347,7 @@ export function HistoryPage() {
           </span>
         }
         subtitle={t(
-          "查看进行中的任务进度与历史检测报告，支持筛选、复测与清理。"
+          "查看进行中的测速任务与历史检测报告，支持筛选、复测与清理。"
         )}
         actions={
           <>
@@ -600,7 +600,7 @@ export function HistoryPage() {
                           </div>
                         )}
 
-                        <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-[var(--muted)] tabular-nums">
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-[var(--muted)] tabular-nums">
                           <span>{formatDateTime(task.created_at)}</span>
                           {durationLabel && (
                             <span className="inline-flex items-center gap-1 text-[var(--ink-2)]">
@@ -610,7 +610,7 @@ export function HistoryPage() {
                           )}
                           {task.progress?.nodes_total ? (
                             <span>
-                              {task.progress.nodes_total} {t("节点")}
+                              {task.progress.nodes_total} {t("个代理节点")}
                             </span>
                           ) : null}
                           {backendText && (

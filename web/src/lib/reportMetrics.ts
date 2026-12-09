@@ -81,13 +81,16 @@ export interface ReportKpis {
 }
 
 export type ReportRowFilter = "all" | "healthy" | "issues";
+export type ReportSortDir = "asc" | "desc";
 export type ReportSortColumn =
   | "original"
   | "latency"
   | "download"
   | "upload"
   | "unlocks"
-  | "name";
+  | "name"
+  | "protocol"
+  | `item:${string}`;
 
 export interface TopologyNodeRef {
   nodeId: string;
@@ -419,6 +422,67 @@ export function computeReportKpis<
   };
 }
 
+function itemSortRank(m: ReportMeasurementLike | undefined): {
+  missing: boolean;
+  num: number;
+  text: string;
+} {
+  if (!m) return { missing: true, num: 0, text: "" };
+  const mbps = measurementToMbps(m);
+  if (mbps !== null) {
+    return { missing: false, num: mbps, text: "" };
+  }
+  if (m.has_value && m.status === "success" && Number.isFinite(m.value)) {
+    return { missing: false, num: m.value, text: "" };
+  }
+  if (isServiceItem(m)) {
+    const score =
+      m.status === "success"
+        ? 3
+        : m.status === "partial"
+          ? 2
+          : m.status === "restricted"
+            ? 1
+            : 0;
+    return { missing: false, num: score, text: m.status };
+  }
+  if (m.network) {
+    const label = m.network.region || m.network.country || m.network.ip || "";
+    return { missing: !label, num: 0, text: label };
+  }
+  const statusScore =
+    m.status === "success"
+      ? 3
+      : m.status === "partial"
+        ? 2
+        : m.status === "restricted"
+          ? 1
+          : -1;
+  return { missing: statusScore < 0, num: statusScore, text: m.status };
+}
+
+export function defaultSortDirForColumn(sortCol: string): ReportSortDir {
+  if (
+    sortCol === "download" ||
+    sortCol === "upload" ||
+    sortCol === "unlocks"
+  ) {
+    return "desc";
+  }
+  if (sortCol.startsWith("item:")) {
+    const id = sortCol.slice(5);
+    if (
+      id.includes("download") ||
+      id.includes("upload") ||
+      id.startsWith("service.")
+    ) {
+      return "desc";
+    }
+    return "asc";
+  }
+  return "asc";
+}
+
 export function filterAndSortReportRows<
   M extends ReportMeasurementLike,
   N extends ReportNetworkLike,
@@ -428,11 +492,14 @@ export function filterAndSortReportRows<
     search?: string;
     rowFilter?: ReportRowFilter;
     sortCol?: string;
+    sortDir?: ReportSortDir;
   }
 ): NormalizedReportRow<M, N>[] {
   const q = (opts.search || "").trim().toLowerCase();
   const rowFilter = opts.rowFilter || "all";
   const sortCol = opts.sortCol || "original";
+  const dir = opts.sortDir || defaultSortDirForColumn(sortCol);
+  const mult = dir === "asc" ? 1 : -1;
 
   const list = rows.filter((r) => {
     if (rowFilter === "healthy" && !r.healthy) return false;
@@ -447,15 +514,33 @@ export function filterAndSortReportRows<
   });
 
   if (sortCol === "latency") {
-    list.sort((a, b) => a.minLatency - b.minLatency);
+    list.sort((a, b) => {
+      const aFin = Number.isFinite(a.minLatency);
+      const bFin = Number.isFinite(b.minLatency);
+      if (aFin !== bFin) return aFin ? -1 : 1;
+      if (!aFin && !bFin) return a.idx - b.idx;
+      return (a.minLatency - b.minLatency) * mult;
+    });
   } else if (sortCol === "download") {
-    list.sort((a, b) => b.maxDownload - a.maxDownload);
+    list.sort((a, b) => (a.maxDownload - b.maxDownload) * mult);
   } else if (sortCol === "upload") {
-    list.sort((a, b) => b.maxUpload - a.maxUpload);
+    list.sort((a, b) => (a.maxUpload - b.maxUpload) * mult);
   } else if (sortCol === "unlocks") {
-    list.sort((a, b) => b.unlockCount - a.unlockCount);
+    list.sort((a, b) => (a.unlockCount - b.unlockCount) * mult);
   } else if (sortCol === "name") {
-    list.sort((a, b) => a.name.localeCompare(b.name));
+    list.sort((a, b) => a.name.localeCompare(b.name) * mult);
+  } else if (sortCol === "protocol") {
+    list.sort((a, b) => a.protocol.localeCompare(b.protocol) * mult);
+  } else if (sortCol.startsWith("item:")) {
+    const itemId = sortCol.slice(5);
+    list.sort((a, b) => {
+      const ra = itemSortRank(a.measurements.get(itemId));
+      const rb = itemSortRank(b.measurements.get(itemId));
+      if (ra.missing !== rb.missing) return ra.missing ? 1 : -1;
+      if (ra.num !== rb.num) return (ra.num - rb.num) * mult;
+      if (ra.text !== rb.text) return ra.text.localeCompare(rb.text) * mult;
+      return a.idx - b.idx;
+    });
   }
   return list;
 }

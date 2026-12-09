@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   backendNotice,
   itemAvailability,
+  resolveInitialWorkbenchSelection,
   type BackendNoticeContext,
 } from "./itemAvailability.ts";
 
@@ -31,11 +32,11 @@ test("status strings are not mistaken for unavailable reasons", () => {
 test("unavailable on every selected backend disables with a reason", () => {
   const got = itemAvailability(item, ["c"], matrix);
   assert.equal(got.available, false);
-  assert.equal(got.reason, "所选执行节点不支持此检测项");
+  assert.equal(got.reason, "所选测速后端不支持此检测项");
   const dl = { id: "bandwidth.download", enabled: true, reason: "需要测速目标" };
   const both = itemAvailability(dl, ["a", "b"], matrix);
   assert.equal(both.available, false);
-  assert.equal(both.reason, "所选执行节点不支持此检测项（需要测速目标）");
+  assert.equal(both.reason, "所选测速后端不支持此检测项（需要测速目标）");
 });
 
 test("any selected backend supporting the item is enough", () => {
@@ -78,8 +79,8 @@ test("the translator receives the reason keys", () => {
     return "EN:" + k;
   };
   const got = itemAvailability(item, ["c"], matrix, t);
-  assert.equal(got.reason, "EN:所选执行节点不支持此检测项");
-  assert.deepEqual(seen, ["所选执行节点不支持此检测项"]);
+  assert.equal(got.reason, "EN:所选测速后端不支持此检测项");
+  assert.deepEqual(seen, ["所选测速后端不支持此检测项"]);
 });
 
 const member: BackendNoticeContext = { inGroup: true, canManageGroup: false, instanceAdmin: false };
@@ -94,7 +95,7 @@ test("ok state has no notice", () => {
 
 test("unallocated group", () => {
   const n = backendNotice("unallocated", false, member)!;
-  assert.equal(n.title, "本群尚未分配执行节点");
+  assert.equal(n.title, "本群尚未分配测速后端");
   assert.equal(n.action, "personal_space");
   // Group admins cannot fix a missing grant: no management entry.
   assert.equal(backendNotice("unallocated", false, groupAdmin)!.action, "personal_space");
@@ -102,7 +103,7 @@ test("unallocated group", () => {
 
 test("not enabled in group: admin is sent to group management", () => {
   const a = backendNotice("not_enabled", false, groupAdmin)!;
-  assert.equal(a.title, "本群未启用执行节点");
+  assert.equal(a.title, "本群未启用测速后端");
   assert.equal(a.action, "manage_group");
   assert.match(a.message, /群空间管理/);
   const m = backendNotice("not_enabled", false, member)!;
@@ -112,14 +113,14 @@ test("not enabled in group: admin is sent to group management", () => {
 
 test("offline in group and in personal space", () => {
   const g = backendNotice("offline", false, member)!;
-  assert.equal(g.title, "本群执行节点离线或不可用");
+  assert.equal(g.title, "本群测速后端离线或不可用");
   assert.equal(g.action, "personal_space");
   // Offline (incl. all hidden) never offers the enable entry nor says "not enabled".
   const ga = backendNotice("offline", false, groupAdmin)!;
   assert.equal(ga.action, "personal_space");
   assert.doesNotMatch(ga.title + ga.message, /未启用/);
   const p = backendNotice("offline", false, personal)!;
-  assert.equal(p.title, "暂无可用执行节点");
+  assert.equal(p.title, "暂无可用测速后端");
   assert.match(p.message, /离线或不可用/);
   assert.equal(p.action, "");
   const admin = backendNotice("offline", false, { ...personal, instanceAdmin: true })!;
@@ -127,6 +128,59 @@ test("offline in group and in personal space", () => {
 });
 
 test("missing state without online backend falls back to offline wording", () => {
-  assert.equal(backendNotice(undefined, false, personal)!.title, "暂无可用执行节点");
-  assert.equal(backendNotice("", false, member)!.title, "本群执行节点离线或不可用");
+  assert.equal(backendNotice(undefined, false, personal)!.title, "暂无可用测速后端");
+  assert.equal(backendNotice("", false, member)!.title, "本群测速后端离线或不可用");
+});
+
+test("resolveInitialWorkbenchSelection never auto-selects when >=2 online backends and manual_required", () => {
+  const got = resolveInitialWorkbenchSelection({
+    backends: [
+      { id: "hk", name: "HK", state: "online" },
+      { id: "jp", name: "JP", state: "online" },
+    ],
+    default_backends: [],
+    backend_selection_mode: "manual_required",
+    default_items: ["latency.tcp", "service.netflix"],
+    default_items_source: "custom",
+    quick_presets: [{ id: "fast", items: ["latency.tcp"] }],
+  });
+  assert.deepEqual(got.backends, []);
+  assert.equal(got.selectionMode, "manual_required");
+  assert.deepEqual(got.items, ["latency.tcp", "service.netflix"]);
+  assert.equal(got.itemsSource, "custom");
+  assert.equal(got.activePresetId, "");
+});
+
+test("resolveInitialWorkbenchSelection auto-selects single online backend and reports offline pinned defaults", () => {
+  const single = resolveInitialWorkbenchSelection({
+    backends: [
+      { id: "hk", name: "HK", state: "online" },
+      { id: "jp", name: "JP", state: "offline" },
+    ],
+    default_backends: ["hk"],
+    backend_selection_mode: "auto_single",
+    default_items: ["latency.tcp"],
+    default_items_source: "preset",
+    quick_presets: [{ id: "fast", items: ["latency.tcp"], sort_by: "latency_asc" }],
+  });
+  assert.deepEqual(single.backends, ["hk"]);
+  assert.equal(single.selectionMode, "auto_single");
+  assert.equal(single.activePresetId, "fast");
+  assert.equal(single.sortBy, "latency_asc");
+
+  const pinnedOffline = resolveInitialWorkbenchSelection({
+    backends: [
+      { id: "hk", name: "香港主节点", state: "offline" },
+      { id: "jp", name: "东京", state: "online" },
+      { id: "sg", name: "新加坡", state: "online" },
+    ],
+    default_backends: [],
+    default_backends_pinned: ["hk"],
+    backend_selection_mode: "manual_required",
+    default_items: ["latency.tcp"],
+    default_items_source: "custom",
+  });
+  assert.deepEqual(pinnedOffline.backends, []);
+  assert.equal(pinnedOffline.selectionMode, "manual_required");
+  assert.deepEqual(pinnedOffline.pinnedOfflineNames, ["香港主节点"]);
 });

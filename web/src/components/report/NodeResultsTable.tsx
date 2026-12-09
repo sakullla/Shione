@@ -1,5 +1,13 @@
-import React from "react";
-import { Award, ChevronRight, Loader2 } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Award,
+  ChevronRight,
+  Columns3,
+  Loader2,
+} from "lucide-react";
 import { t } from "@/i18n";
 import { PagedList } from "@/components/PagedList";
 import {
@@ -9,15 +17,19 @@ import {
 import {
   Badge,
   Card,
+  DropdownMenu,
   SearchInput,
   SegmentedControl,
   Select,
+  type DropdownMenuItem,
 } from "@/components/ui";
 import { statusLabel, statusTone } from "@/lib/format";
 import {
+  defaultSortDirForColumn,
   formatCompactMbps,
   type NormalizedReportRow,
   type ReportRowFilter,
+  type ReportSortDir,
 } from "@/lib/reportMetrics";
 import type {
   CompareCell,
@@ -33,6 +45,40 @@ export const COMPARE_METRICS: { id: CompareMetric; label: string }[] = [
   { id: "upload", label: "上传速度" },
   { id: "unlocks", label: "解锁数量" },
 ];
+
+type ColumnCategory = "all" | "connectivity" | "bandwidth" | "topology" | "service" | "script";
+
+const CATEGORY_FILTER_LABELS: Record<ColumnCategory, string> = {
+  all: "全部列",
+  connectivity: "连通延迟",
+  bandwidth: "带宽",
+  topology: "拓扑",
+  service: "解锁",
+  script: "脚本",
+};
+
+function inferItemCategory(
+  itemId: string,
+  offeredMap: Map<string, string>
+): ColumnCategory {
+  const fromOffered = offeredMap.get(itemId);
+  if (fromOffered === "latency" || fromOffered === "connectivity") {
+    return "connectivity";
+  }
+  if (
+    fromOffered === "bandwidth" ||
+    fromOffered === "topology" ||
+    fromOffered === "service" ||
+    fromOffered === "script"
+  ) {
+    return fromOffered;
+  }
+  if (itemId.startsWith("service.")) return "service";
+  if (itemId.startsWith("bandwidth.")) return "bandwidth";
+  if (itemId.startsWith("topology.")) return "topology";
+  if (itemId.startsWith("script.")) return "script";
+  return "connectivity";
+}
 
 function renderCompareValue(cell: CompareCell, metric: CompareMetric) {
   if (cell.status === "offline") {
@@ -179,7 +225,9 @@ export interface NodeResultsTableProps {
   rowFilter: ReportRowFilter;
   onRowFilterChange: (val: ReportRowFilter) => void;
   sortCol: string;
+  sortDir?: ReportSortDir;
   onSortColChange: (val: string) => void;
+  onSortDirChange?: (dir: ReportSortDir) => void;
   onSelectNode: (nodeId: string) => void;
   onSelectCompareCell?: (nodeId: string, backendId: string) => void;
   counts?: { all: number; healthy: number; issues: number };
@@ -200,12 +248,124 @@ export function NodeResultsTable({
   rowFilter,
   onRowFilterChange,
   sortCol,
+  sortDir,
   onSortColChange,
+  onSortDirChange,
   onSelectNode,
   onSelectCompareCell,
   counts,
 }: NodeResultsTableProps) {
   const isCompare = mode === "compare";
+  const [categoryFilter, setCategoryFilter] = useState<ColumnCategory>("all");
+  const [hiddenCols, setHiddenCols] = useState<string[]>([]);
+
+  const effectiveSortDir: ReportSortDir =
+    sortDir || defaultSortDirForColumn(sortCol);
+
+  const offeredCatMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const it of result.selection?.offered || []) {
+      if (it.category) map.set(it.id, it.category);
+    }
+    return map;
+  }, [result.selection?.offered]);
+
+  const selectedItems = useMemo(
+    () => result.selected_items || [],
+    [result.selected_items]
+  );
+
+  const availableCategories = useMemo(() => {
+    const set = new Set<ColumnCategory>();
+    for (const id of selectedItems) {
+      set.add(inferItemCategory(id, offeredCatMap));
+    }
+    const order: ColumnCategory[] = [
+      "connectivity",
+      "bandwidth",
+      "service",
+      "topology",
+      "script",
+    ];
+    return order.filter((c) => set.has(c));
+  }, [selectedItems, offeredCatMap]);
+
+  const visibleItems = useMemo(() => {
+    const hiddenSet = new Set(hiddenCols);
+    return selectedItems.filter((id) => {
+      if (hiddenSet.has(id)) return false;
+      if (categoryFilter === "all") return true;
+      return inferItemCategory(id, offeredCatMap) === categoryFilter;
+    });
+  }, [selectedItems, hiddenCols, categoryFilter, offeredCatMap]);
+
+  const showProtocolCol = !hiddenCols.includes("__protocol__");
+
+  function handleHeaderSort(targetCol: string) {
+    if (sortCol === targetCol) {
+      const nextDir: ReportSortDir = effectiveSortDir === "asc" ? "desc" : "asc";
+      if (onSortDirChange) {
+        onSortDirChange(nextDir);
+      } else {
+        onSortColChange("original");
+      }
+    } else {
+      onSortColChange(targetCol);
+      onSortDirChange?.(defaultSortDirForColumn(targetCol));
+    }
+  }
+
+  function renderSortIcon(targetCol: string) {
+    if (sortCol !== targetCol) {
+      return (
+        <ArrowUpDown className="h-3 w-3 shrink-0 opacity-35 transition-opacity group-hover/th:opacity-80" />
+      );
+    }
+    return effectiveSortDir === "asc" ? (
+      <ArrowUp className="h-3 w-3 shrink-0 text-[var(--brand)]" />
+    ) : (
+      <ArrowDown className="h-3 w-3 shrink-0 text-[var(--brand)]" />
+    );
+  }
+
+  const columnToggleItems = useMemo<DropdownMenuItem[]>(() => {
+    const list: DropdownMenuItem[] = [
+      {
+        id: "col-protocol",
+        label: t("协议"),
+        active: showProtocolCol,
+        onSelect: () =>
+          setHiddenCols((prev) =>
+            prev.includes("__protocol__")
+              ? prev.filter((x) => x !== "__protocol__")
+              : [...prev, "__protocol__"]
+          ),
+      },
+      ...selectedItems.map((id, idx) => ({
+        id: `col-${id}`,
+        label: itemLabels.get(id) || id,
+        active: !hiddenCols.includes(id),
+        dividerBefore: idx === 0,
+        onSelect: () =>
+          setHiddenCols((prev) =>
+            prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+          ),
+      })),
+    ];
+    if (hiddenCols.length > 0) {
+      list.push({
+        id: "col-reset",
+        label: t("恢复显示全部列"),
+        dividerBefore: true,
+        onSelect: () => setHiddenCols([]),
+      });
+    }
+    return list;
+  }, [selectedItems, itemLabels, hiddenCols, showProtocolCol]);
+
+  const sortSelectValue = sortCol.startsWith("item:") || sortCol === "protocol"
+    ? "original"
+    : sortCol;
 
   return (
     <Card noPadding>
@@ -215,8 +375,8 @@ export function NodeResultsTable({
           size="sm"
           value={search}
           onChange={onSearchChange}
-          placeholder={t("搜索节点名或协议…")}
-          aria-label={t("搜索节点名或协议…")}
+          placeholder={t("搜索代理节点名或协议…")}
+          aria-label={t("搜索代理节点名或协议…")}
           containerClassName="w-full min-w-0 sm:min-w-[180px] sm:flex-1 sm:max-w-xs"
         />
 
@@ -247,8 +407,11 @@ export function NodeResultsTable({
 
           <Select
             ariaLabel={t("排序方式")}
-            value={sortCol}
-            onChange={onSortColChange}
+            value={sortSelectValue}
+            onChange={(next) => {
+              onSortColChange(next);
+              onSortDirChange?.(defaultSortDirForColumn(next));
+            }}
             align="right"
             minMenuWidth={144}
             className="w-auto min-w-[116px] py-1.5 text-xs"
@@ -256,17 +419,68 @@ export function NodeResultsTable({
               { value: "original", label: t("原始顺序") },
               { value: "latency", label: t("延迟最低") },
               { value: "download", label: t("下载最快") },
+              { value: "upload", label: t("上传最快") },
               { value: "unlocks", label: t("解锁最多") },
               { value: "name", label: t("名称排序") },
             ]}
           />
+
+          {!isCompare && selectedItems.length > 0 && (
+            <DropdownMenu
+              ariaLabel={t("列显隐")}
+              align="right"
+              minWidth={200}
+              items={columnToggleItems}
+              triggerClassName="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+              trigger={
+                <>
+                  <Columns3 className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">{t("显示列")}</span>
+                  {hiddenCols.length > 0 && (
+                    <span className="rounded-full bg-[var(--brand-soft)] px-1.5 text-[10px] font-semibold text-[var(--brand-ink)] tabular-nums">
+                      -{hiddenCols.length}
+                    </span>
+                  )}
+                </>
+              }
+            />
+          )}
         </div>
       </div>
+
+      {/* Column Category Quick Filter Bar (when table has multiple item categories) */}
+      {!isCompare && availableCategories.length > 1 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/30 px-4 py-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(["all", ...availableCategories] as ColumnCategory[]).map((cat) => {
+              const active = categoryFilter === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setCategoryFilter(cat)}
+                  className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    active
+                      ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                      : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
+                  }`}
+                >
+                  {t(CATEGORY_FILTER_LABELS[cat])}
+                </button>
+              );
+            })}
+          </div>
+          <span className="hidden text-[11px] text-[var(--muted)] md:inline">
+            {t("点击表头可按任意列排序")}
+          </span>
+        </div>
+      )}
 
       {/* Compare Dimension Bar */}
       {isCompare && onCompareMetricChange && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/35 px-4 py-2">
-          <div className="overflow-x-auto max-w-full">
+          <div className="max-w-full overflow-x-auto">
             <SegmentedControl<CompareMetric>
               size="sm"
               ariaLabel={t("对比维度")}
@@ -280,12 +494,12 @@ export function NodeResultsTable({
           </div>
           <span className="hidden items-center gap-1.5 text-[11px] text-[var(--muted)] md:inline-flex">
             <Award className="h-3.5 w-3.5 text-[var(--ok)]" />
-            {t("每行高亮最优执行节点；点击单元格查看该节点详情")}
+            {t("每行高亮最优测速后端；点击单元格查看该节点详情")}
           </span>
         </div>
       )}
 
-      {/* Mode 1: Single-backend table & mobile cards */}
+      {/* Mode 1: Single-backend table & full mobile cards */}
       {!isCompare && (
         <PagedList key={listKey} items={rows} pageSize={100}>
           {(page) =>
@@ -295,7 +509,7 @@ export function NodeResultsTable({
               </div>
             ) : (
               <>
-                {/* Mobile dedicated node cards */}
+                {/* Mobile complete node cards (no hidden truncation!) */}
                 <div className="divide-y divide-[var(--line)] md:hidden">
                   {page.map((row) => (
                     <button
@@ -317,12 +531,12 @@ export function NodeResultsTable({
                                     : "bg-[var(--bad)]"
                             }`}
                           />
-                          <span className="truncate text-[13px] font-semibold text-[var(--ink)]">
+                          <span className="truncate text-[13.5px] font-semibold text-[var(--ink)]">
                             {row.name}
                           </span>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
-                          {row.protocol && (
+                          {showProtocolCol && row.protocol && (
                             <span className="rounded border border-[var(--line)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--muted)]">
                               {row.protocol}
                             </span>
@@ -331,15 +545,15 @@ export function NodeResultsTable({
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2 text-xs">
-                        {(result.selected_items || []).slice(0, 6).map((itemId) => {
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs min-[440px]:grid-cols-3">
+                        {visibleItems.map((itemId) => {
                           const meas = row.measurements.get(itemId);
                           return (
                             <div
                               key={itemId}
-                              className="flex flex-col gap-0.5"
+                              className="flex min-w-0 flex-col gap-0.5 rounded-lg bg-[var(--surface-2)]/45 px-2 py-1.5"
                             >
-                              <span className="text-[10px] text-[var(--muted)]">
+                              <span className="truncate text-[10.5px] text-[var(--muted)]">
                                 {itemLabels.get(itemId) || itemId}
                               </span>
                               {!meas && (row.queued || row.inProgress) ? (
@@ -359,33 +573,60 @@ export function NodeResultsTable({
                             </div>
                           );
                         })}
-                        {(result.selected_items || []).length > 6 && (
-                          <span className="self-end text-[11px] font-medium text-[var(--brand-ink)]">
-                            +{result.selected_items.length - 6} {t("项详情")}
-                          </span>
-                        )}
                       </div>
                     </button>
                   ))}
                 </div>
 
-                {/* Desktop borderless precision table */}
+                {/* Desktop borderless precision table with clickable sortable headers */}
                 <div className="hidden overflow-x-auto md:block">
-                  <table className="w-full border-collapse text-left text-xs">
+                  <table className="w-full border-collapse text-left text-[13px]">
                     <thead>
-                      <tr className="border-b border-[var(--line)] bg-[var(--surface-2)]/50 text-[11px] font-semibold tracking-wide text-[var(--muted)]">
+                      <tr className="border-b border-[var(--line)] bg-[var(--surface-2)]/55 text-xs font-semibold tracking-wide text-[var(--muted)]">
                         <th className="sticky left-0 z-10 border-r border-[var(--line)] bg-[var(--surface)] px-4 py-2.5">
-                          {t("节点")}
-                        </th>
-                        <th className="px-3 py-2.5">{t("协议")}</th>
-                        {(result.selected_items || []).map((itemId) => (
-                          <th
-                            key={itemId}
-                            className="whitespace-nowrap px-3 py-2.5"
+                          <button
+                            type="button"
+                            onClick={() => handleHeaderSort("name")}
+                            className="group/th inline-flex items-center gap-1 text-left transition-colors hover:text-[var(--ink)]"
                           >
-                            {itemLabels.get(itemId) || itemId}
+                            <span>{t("代理节点")}</span>
+                            {renderSortIcon("name")}
+                          </button>
+                        </th>
+                        {showProtocolCol && (
+                          <th className="whitespace-nowrap px-3 py-2.5">
+                            <button
+                              type="button"
+                              onClick={() => handleHeaderSort("protocol")}
+                              className="group/th inline-flex items-center gap-1 text-left transition-colors hover:text-[var(--ink)]"
+                            >
+                              <span>{t("协议")}</span>
+                              {renderSortIcon("protocol")}
+                            </button>
                           </th>
-                        ))}
+                        )}
+                        {visibleItems.map((itemId) => {
+                          const targetCol = `item:${itemId}`;
+                          return (
+                            <th
+                              key={itemId}
+                              className="whitespace-nowrap px-3 py-2.5"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => handleHeaderSort(targetCol)}
+                                className={`group/th inline-flex items-center gap-1 text-left transition-colors hover:text-[var(--ink)] ${
+                                  sortCol === targetCol
+                                    ? "text-[var(--brand-ink)]"
+                                    : ""
+                                }`}
+                              >
+                                <span>{itemLabels.get(itemId) || itemId}</span>
+                                {renderSortIcon(targetCol)}
+                              </button>
+                            </th>
+                          );
+                        })}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--line)]">
@@ -395,7 +636,7 @@ export function NodeResultsTable({
                           onClick={() => onSelectNode(row.nodeId)}
                           className="group cursor-pointer transition-colors hover:bg-[var(--surface-2)]/70"
                         >
-                          <td className="sticky left-0 z-10 max-w-[230px] truncate border-r border-[var(--line)] bg-[var(--surface)] px-4 py-2.5 font-medium text-[var(--ink)] transition-colors group-hover:bg-[var(--surface-2)]">
+                          <td className="sticky left-0 z-10 max-w-[260px] truncate border-r border-[var(--line)] bg-[var(--surface)] px-4 py-2.5 font-medium text-[var(--ink)] transition-colors group-hover:bg-[var(--surface-2)]">
                             <span className="inline-flex max-w-full items-center gap-2">
                               <span
                                 className={`h-1.5 w-1.5 shrink-0 rounded-full ${
@@ -411,10 +652,12 @@ export function NodeResultsTable({
                               <span className="truncate">{row.name}</span>
                             </span>
                           </td>
-                          <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] uppercase text-[var(--muted)]">
-                            {row.protocol || "—"}
-                          </td>
-                          {(result.selected_items || []).map((itemId) => {
+                          {showProtocolCol && (
+                            <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] uppercase text-[var(--muted)]">
+                              {row.protocol || "—"}
+                            </td>
+                          )}
+                          {visibleItems.map((itemId) => {
                             const meas = row.measurements.get(itemId);
                             if (!meas && (row.queued || row.inProgress)) {
                               return (
@@ -422,7 +665,7 @@ export function NodeResultsTable({
                                   key={itemId}
                                   className="whitespace-nowrap px-3 py-2.5 text-[var(--muted)]/80"
                                 >
-                                  <span className="inline-flex items-center gap-1 text-[11px]">
+                                  <span className="inline-flex items-center gap-1 text-xs">
                                     {row.inProgress && (
                                       <Loader2 className="h-3 w-3 animate-spin text-[var(--brand)]" />
                                     )}
@@ -454,7 +697,7 @@ export function NodeResultsTable({
         </PagedList>
       )}
 
-      {/* Mode 2: Multi-backend comparison (Desktop table + Mobile cards!) */}
+      {/* Mode 2: Multi-backend comparison (Desktop table + Mobile cards) */}
       {isCompare && (
         <PagedList key={listKey} items={compareRows} pageSize={100}>
           {(page) =>
@@ -464,7 +707,6 @@ export function NodeResultsTable({
               </div>
             ) : (
               <>
-                {/* Mobile card-based multi-backend comparison (no forced horizontal scroll!) */}
                 <div className="divide-y divide-[var(--line)] md:hidden">
                   {page.map((row) => (
                     <div key={row.nodeId} className="space-y-2 px-4 py-3">
@@ -479,7 +721,7 @@ export function NodeResultsTable({
                                   : "bg-[var(--bad)]"
                             }`}
                           />
-                          <span className="truncate text-[13px] font-semibold text-[var(--ink)]">
+                          <span className="truncate text-[13.5px] font-semibold text-[var(--ink)]">
                             {row.name}
                           </span>
                         </div>
@@ -536,13 +778,19 @@ export function NodeResultsTable({
                   ))}
                 </div>
 
-                {/* Desktop high-density comparison table */}
                 <div className="hidden overflow-x-auto md:block">
-                  <table className="w-full border-collapse text-left text-xs">
+                  <table className="w-full border-collapse text-left text-[13px]">
                     <thead>
-                      <tr className="border-b border-[var(--line)] bg-[var(--surface-2)]/50 text-[11px] font-semibold tracking-wide text-[var(--muted)]">
-                        <th className="sticky left-0 z-10 min-w-[150px] max-w-[220px] border-r border-[var(--line)] bg-[var(--surface)] px-4 py-2.5">
-                          {t("节点")}
+                      <tr className="border-b border-[var(--line)] bg-[var(--surface-2)]/55 text-xs font-semibold tracking-wide text-[var(--muted)]">
+                        <th className="sticky left-0 z-10 min-w-[160px] max-w-[240px] border-r border-[var(--line)] bg-[var(--surface)] px-4 py-2.5">
+                          <button
+                            type="button"
+                            onClick={() => handleHeaderSort("name")}
+                            className="group/th inline-flex items-center gap-1 text-left transition-colors hover:text-[var(--ink)]"
+                          >
+                            <span>{t("代理节点")}</span>
+                            {renderSortIcon("name")}
+                          </button>
                         </th>
                         <th className="whitespace-nowrap px-3 py-2.5">
                           {t("协议")}
@@ -552,7 +800,7 @@ export function NodeResultsTable({
                           return (
                             <th
                               key={bid}
-                              className="min-w-[136px] whitespace-nowrap px-3.5 py-2.5"
+                              className="min-w-[140px] whitespace-nowrap px-3.5 py-2.5"
                             >
                               <span className="inline-flex items-center gap-1.5">
                                 <span className="text-[var(--ink)]">
@@ -575,7 +823,7 @@ export function NodeResultsTable({
                           key={row.nodeId}
                           className="group transition-colors hover:bg-[var(--surface-2)]/65"
                         >
-                          <td className="sticky left-0 z-10 min-w-[150px] max-w-[220px] truncate border-r border-[var(--line)] bg-[var(--surface)] px-4 py-2.5 font-medium text-[var(--ink)] transition-colors group-hover:bg-[var(--surface-2)]">
+                          <td className="sticky left-0 z-10 min-w-[160px] max-w-[240px] truncate border-r border-[var(--line)] bg-[var(--surface)] px-4 py-2.5 font-medium text-[var(--ink)] transition-colors group-hover:bg-[var(--surface-2)]">
                             {row.name}
                           </td>
                           <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] uppercase text-[var(--muted)]">

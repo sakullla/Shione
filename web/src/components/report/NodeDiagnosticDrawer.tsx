@@ -130,7 +130,7 @@ export function NodeDiagnosticDrawer({
           {backends.length > 1 && onSelectBackend && (
             <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/50 p-1.5">
               <span className="px-1.5 text-[11px] font-medium text-[var(--muted)]">
-                {t("执行节点")}
+                {t("测速后端")}
               </span>
               {backends.map((bid) => {
                 const active = bid === activeBackend;

@@ -1,21 +1,26 @@
 import React, { useState } from "react";
 import {
+  AlertCircle,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Copy,
   Download,
   Loader2,
   Maximize2,
+  RefreshCw,
   Save,
   SlidersHorizontal,
 } from "lucide-react";
 import { t } from "@/i18n";
 import { ReportThemePicker } from "@/components/ReportThemePicker";
-import { Card, Select, Toggle } from "@/components/ui";
+import { Card, SegmentedControl, Select, Toggle } from "@/components/ui";
 
+// Column hide keys MUST match Go internal/report/matrix.go ("protocol", "entry", "exit").
 const HIDEABLE_COLUMNS = [
   { id: "protocol", label: "协议" },
-  { id: "entrance", label: "入口" },
+  { id: "entry", label: "入口" },
   { id: "exit", label: "出口" },
 ];
 
@@ -24,8 +29,10 @@ export interface PngStudioPanelProps {
   title: string;
   downloadName: string;
   pngLoading: boolean;
+  pngError?: boolean;
   onImageLoad: () => void;
   onImageError: () => void;
+  onRetryPng?: () => void;
   copyingPng: boolean;
   onCopyPng: () => void;
   onOpenLightbox: () => void;
@@ -45,6 +52,14 @@ export interface PngStudioPanelProps {
   onPngFooterChange: (v: string) => void;
   pngHideCols: string[];
   onToggleHideCol: (colId: string) => void;
+  pngPage?: number;
+  totalPngPages?: number;
+  onPngPageChange?: (page: number) => void;
+  pngPageSize?: number;
+  onPngPageSizeChange?: (size: number) => void;
+  hasTopology?: boolean;
+  pngViewMode?: "matrix" | "topology";
+  onPngViewModeChange?: (mode: "matrix" | "topology") => void;
   onSavePrefs?: () => void;
   savingPrefs?: boolean;
 }
@@ -54,8 +69,10 @@ export function PngStudioPanel({
   title,
   downloadName,
   pngLoading,
+  pngError = false,
   onImageLoad,
   onImageError,
+  onRetryPng,
   copyingPng,
   onCopyPng,
   onOpenLightbox,
@@ -75,6 +92,14 @@ export function PngStudioPanel({
   onPngFooterChange,
   pngHideCols,
   onToggleHideCol,
+  pngPage = 1,
+  totalPngPages = 1,
+  onPngPageChange,
+  pngPageSize,
+  onPngPageSizeChange,
+  hasTopology = false,
+  pngViewMode = "matrix",
+  onPngViewModeChange,
   onSavePrefs,
   savingPrefs = false,
 }: PngStudioPanelProps) {
@@ -82,6 +107,23 @@ export function PngStudioPanel({
 
   const controlsBody = (
     <div className="space-y-3.5 text-xs">
+      {hasTopology && onPngViewModeChange && (
+        <div className="space-y-1.5 font-medium text-[var(--ink-2)]">
+          <span>{t("报告视图")}</span>
+          <SegmentedControl<"matrix" | "topology">
+            size="sm"
+            fullWidth
+            ariaLabel={t("PNG 报告视图")}
+            value={pngViewMode}
+            onChange={onPngViewModeChange}
+            options={[
+              { value: "matrix", label: t("测速矩阵") },
+              { value: "topology", label: t("独立拓扑图") },
+            ]}
+          />
+        </div>
+      )}
+
       <div className="space-y-1.5 font-medium text-[var(--ink-2)]">
         <span>{t("主题")}</span>
         <ReportThemePicker
@@ -124,6 +166,25 @@ export function PngStudioPanel({
           />
         </label>
       </div>
+
+      {onPngPageSizeChange && pngPageSize !== undefined && (
+        <label className="block space-y-1 font-medium text-[var(--ink-2)]">
+          <span>{t("单页节点数")}</span>
+          <Select
+            ariaLabel={t("单页节点数")}
+            value={pngPageSize}
+            onChange={(v) => onPngPageSizeChange(v)}
+            className="py-1.5 text-xs"
+            options={[
+              { value: 0, label: t("自动分页（清晰度优先）") },
+              { value: 20, label: t("每页 20 个") },
+              { value: 35, label: t("每页 35 个") },
+              { value: 50, label: t("每页 50 个") },
+              { value: 100, label: t("每页 100 个") },
+            ]}
+          />
+        </label>
+      )}
 
       <label className="block space-y-1 font-medium text-[var(--ink-2)]">
         <span>{t("自定义标题")}</span>
@@ -170,6 +231,7 @@ export function PngStudioPanel({
                 key={col.id}
                 type="button"
                 aria-pressed={active}
+                data-hide-col={col.id}
                 onClick={() => onToggleHideCol(col.id)}
                 className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                   active
@@ -220,7 +282,7 @@ export function PngStudioPanel({
           <>
             <button
               type="button"
-              disabled={copyingPng}
+              disabled={copyingPng || pngError}
               onClick={onCopyPng}
               className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
             >
@@ -234,13 +296,14 @@ export function PngStudioPanel({
             <a
               href={pngUrl}
               download={downloadName}
-              className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+              className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
             >
               <Download className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{t("下载 PNG")}</span>
+              <span>{t("下载 PNG")}</span>
             </a>
             <button
               type="button"
+              disabled={pngError}
               onClick={onOpenLightbox}
               className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
             >
@@ -251,26 +314,80 @@ export function PngStudioPanel({
         }
       >
         <div className="relative flex min-h-[280px] items-center justify-center overflow-auto rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/55 p-3">
-          {pngLoading && (
+          {pngLoading && !pngError && (
             <div className="absolute inset-0 z-10 flex items-center justify-center gap-2 bg-[var(--surface)]/75 text-xs font-medium text-[var(--ink-2)] backdrop-blur-[2px]">
               <Loader2 className="h-5 w-5 animate-spin text-[var(--brand)]" />
               <span>{t("正在渲染报告图…")}</span>
             </div>
           )}
-          <img
-            src={pngUrl}
-            alt={title}
-            onLoad={onImageLoad}
-            onError={onImageError}
-            className="max-w-full cursor-zoom-in rounded-lg shadow-[var(--shadow-sm)]"
-            onClick={onOpenLightbox}
-          />
+
+          {pngError ? (
+            <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--bad-line)] bg-[var(--bad-soft)] text-[var(--bad)]">
+                <AlertCircle className="h-5 w-5" />
+              </div>
+              <div className="space-y-1">
+                <div className="text-sm font-semibold text-[var(--ink)]">
+                  {t("报告图加载失败")}
+                </div>
+                <p className="text-xs text-[var(--muted)]">
+                  {t("可能因网络波动或渲染超时导致，请点击重试。")}
+                </p>
+              </div>
+              {onRetryPng && (
+                <button
+                  type="button"
+                  onClick={onRetryPng}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  {t("重新加载")}
+                </button>
+              )}
+            </div>
+          ) : (
+            <img
+              src={pngUrl}
+              alt={title}
+              onLoad={onImageLoad}
+              onError={onImageError}
+              className="max-w-full cursor-zoom-in rounded-lg shadow-[var(--shadow-sm)]"
+              onClick={onOpenLightbox}
+            />
+          )}
         </div>
+
+        {totalPngPages > 1 && onPngPageChange && (
+          <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3.5 py-2 text-xs">
+            <button
+              type="button"
+              disabled={pngPage <= 1}
+              onClick={() => onPngPageChange(Math.max(1, pngPage - 1))}
+              className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium disabled:opacity-40"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              {t("上一页")}
+            </button>
+            <span className="font-medium text-[var(--ink-2)] tabular-nums">
+              {t("第 {0} / {1} 页", pngPage, totalPngPages)}
+            </span>
+            <button
+              type="button"
+              disabled={pngPage >= totalPngPages}
+              onClick={() =>
+                onPngPageChange(Math.min(totalPngPages, pngPage + 1))
+              }
+              className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium disabled:opacity-40"
+            >
+              {t("下一页")}
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
       </Card>
 
-      {/* Appearance customizer: collapsible on mobile, sticky left panel on desktop */}
+      {/* Appearance customizer: collapsible on mobile, left panel on desktop */}
       <div className="order-2 lg:order-1">
-        {/* Mobile toggle button */}
         <div className="lg:hidden">
           <button
             type="button"
@@ -293,7 +410,6 @@ export function PngStudioPanel({
           )}
         </div>
 
-        {/* Desktop always-visible panel */}
         <div className="hidden lg:block">
           <Card
             title={t("外观自定义")}

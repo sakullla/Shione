@@ -315,7 +315,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
                     {t("创建管理员账号")}
                   </h2>
                   <p className="mt-1 text-xs text-[var(--muted)]">
-                    {t("用于登录管理后台、配置执行节点与分配成员配额。")}
+                    {t("用于登录管理后台、配置测速后端与分配成员配额。")}
                   </p>
                 </div>
                 <Badge tone={accountReady ? "ok" : "neutral"}>

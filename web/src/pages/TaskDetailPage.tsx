@@ -37,10 +37,12 @@ import {
 import {
   buildTopologyFlow,
   computeReportKpis,
+  defaultSortDirForColumn,
   filterAndSortReportRows,
   normalizeReportRows,
   resolveActiveBackendRunning,
   type ReportRowFilter,
+  type ReportSortDir,
 } from "@/lib/reportMetrics";
 import { navigateTo } from "@/lib/router";
 import { computeColumnPeaks } from "@/components/NodeMetricBadges";
@@ -96,6 +98,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   const [search, setSearch] = useState("");
   const [rowFilter, setRowFilter] = useState<ReportRowFilter>("all");
   const [sortCol, setSortCol] = useState<string>("original");
+  const [sortDir, setSortDir] = useState<ReportSortDir>("asc");
   const [activeBackendTab, setActiveBackendTab] = useState<string>("");
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
   const [exportModalOpen, setExportModalOpen] = useState(false);
@@ -114,7 +117,12 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     footer: "",
   });
   const [pngHideCols, setPngHideCols] = useState<string[]>([]);
+  const [pngPageSize, setPngPageSize] = useState<number>(0);
+  const [pngPage, setPngPage] = useState<number>(1);
+  const [pngViewMode, setPngViewMode] = useState<"matrix" | "topology">("matrix");
   const [pngLoading, setPngLoading] = useState(false);
+  const [pngError, setPngError] = useState(false);
+  const [pngRetryTick, setPngRetryTick] = useState(0);
   const [copyingPng, setCopyingPng] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [savingPrefs, setSavingPrefs] = useState(false);
@@ -179,12 +187,20 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         if (rp.title) setPngTitle(rp.title);
         if (rp.brand) setPngBrand(rp.brand);
         if (rp.footer) setPngFooter(rp.footer);
+        if (typeof rp.page_size === "number" && rp.page_size >= 0) {
+          setPngPageSize(rp.page_size);
+        }
         setDebouncedPngText({
           title: (rp.title || "").trim(),
           brand: (rp.brand || "").trim(),
           footer: (rp.footer || "").trim(),
         });
-        if (Array.isArray(rp.hide_columns)) setPngHideCols(rp.hide_columns);
+        if (Array.isArray(rp.hide_columns)) {
+          // Migrate legacy "entrance" key to canonical "entry"
+          setPngHideCols(
+            rp.hide_columns.map((c) => (c === "entrance" ? "entry" : c))
+          );
+        }
       } catch {
         // ignore preference load errors
       }
@@ -404,8 +420,8 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   const kpis = useMemo(() => computeReportKpis(rows, isActive), [rows, isActive]);
 
   const displayedRows = useMemo(
-    () => filterAndSortReportRows(rows, { search, rowFilter, sortCol }),
-    [rows, search, rowFilter, sortCol]
+    () => filterAndSortReportRows(rows, { search, rowFilter, sortCol, sortDir }),
+    [rows, search, rowFilter, sortCol, sortDir]
   );
 
   const topologyFlow = useMemo(
@@ -455,6 +471,25 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     if (viewMode === "topology" && !hasTopology) setViewMode("table");
   }, [viewMode, hasMultiBackend, hasTopology]);
 
+  const totalPngPages = useMemo(() => {
+    if (pngViewMode === "topology" || pngPageSize <= 0) return 1;
+    const count =
+      result?.node_order?.length || status?.progress?.nodes_total || 0;
+    if (count <= pngPageSize) return 1;
+    return Math.max(1, Math.ceil(count / pngPageSize));
+  }, [
+    pngViewMode,
+    pngPageSize,
+    result?.node_order?.length,
+    status?.progress?.nodes_total,
+  ]);
+
+  const effectivePngPage = Math.max(1, Math.min(pngPage, totalPngPages));
+
+  useEffect(() => {
+    setPngPage((p) => (p > totalPngPages ? totalPngPages : p < 1 ? 1 : p));
+  }, [totalPngPages]);
+
   const pngUrl = useMemo(() => {
     if (!taskId) return "";
     const base = reportNumber
@@ -466,10 +501,17 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     params.set("lang", lang);
     params.set("mask_ip", String(pngMaskIP));
     params.set("hide_columns", pngHideCols.join(","));
+    if (pngViewMode === "topology") {
+      params.set("view", "topology");
+    } else if (pngPageSize > 0) {
+      params.set("page", String(effectivePngPage));
+      params.set("page_size", String(pngPageSize));
+    }
     if (pngSortBy) params.set("sort_by", pngSortBy);
     if (debouncedPngText.title) params.set("title", debouncedPngText.title);
     if (debouncedPngText.brand) params.set("brand", debouncedPngText.brand);
     if (debouncedPngText.footer) params.set("footer", debouncedPngText.footer);
+    if (pngRetryTick > 0) params.set("_r", String(pngRetryTick));
     return `${base}?${params.toString()}`;
   }, [
     taskId,
@@ -479,13 +521,18 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     lang,
     pngMaskIP,
     pngHideCols,
+    pngViewMode,
+    pngPageSize,
+    effectivePngPage,
     pngSortBy,
     debouncedPngText,
+    pngRetryTick,
   ]);
 
   useEffect(() => {
     if (viewMode === "png" && pngUrl) {
       setPngLoading(true);
+      setPngError(false);
     }
   }, [viewMode, pngUrl]);
 
@@ -529,6 +576,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         sort_by: pngSortBy,
         mask_ip: pngMaskIP,
         hide_columns: pngHideCols,
+        page_size: pngPageSize,
       };
       const saved = await apiPut<UserPreferences>("/v1/preferences", {
         ...(userPrefs || {}),
@@ -743,14 +791,16 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
                 </button>
               )}
 
-              <a
-                href={pngUrl}
-                download={`shione-report-${reportNumber || taskId}.png`}
-                className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold"
-              >
-                <Download className="h-3.5 w-3.5" />
-                {t("下载 PNG")}
-              </a>
+              {viewMode !== "png" && (
+                <a
+                  href={pngUrl}
+                  download={`shione-report-${reportNumber || taskId}.png`}
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {t("下载 PNG")}
+                </a>
+              )}
 
               <DropdownMenu
                 ariaLabel={t("更多操作")}
@@ -782,7 +832,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       )}
 
       {backendNotices.length > 0 && (
-        <AlertBanner tone="info" title={t("执行节点说明")}>
+        <AlertBanner tone="info" title={t("测速后端说明")}>
           <ul className="space-y-0.5 text-xs">
             {backendNotices.map((n, i) => (
               <li key={i}>
@@ -1007,44 +1057,40 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         />
       )}
 
-      {/* Mode 1: Precision Node Details Table + Inline SVG Topology Flow */}
+      {/* Mode 1: Precision Node Details Table (topology decoupled to dedicated tab) */}
       {viewMode === "table" && hasMatchingResult && result && rows.length > 0 && (
-        <div className="space-y-4">
-          <NodeResultsTable
-            mode="table"
-            listKey={JSON.stringify([
-              taskKey,
-              activeBackend,
-              search,
-              rowFilter,
-              sortCol,
-            ])}
-            result={result}
-            rows={displayedRows}
-            itemLabels={itemMeta}
-            columnPeaks={columnPeaks}
-            search={search}
-            onSearchChange={setSearch}
-            rowFilter={rowFilter}
-            onRowFilterChange={setRowFilter}
-            sortCol={sortCol}
-            onSortColChange={setSortCol}
-            onSelectNode={setDrawerNodeId}
-            counts={{
-              all: rows.length,
-              healthy: kpis.healthy,
-              issues: kpis.issues,
-            }}
-          />
-
-          {hasTopology && (
-            <TopologyFlowView
-              flow={topologyFlow}
-              listKey={`${taskKey}:${activeBackend}`}
-              onSelectNode={setDrawerNodeId}
-            />
-          )}
-        </div>
+        <NodeResultsTable
+          mode="table"
+          listKey={JSON.stringify([
+            taskKey,
+            activeBackend,
+            search,
+            rowFilter,
+            sortCol,
+            sortDir,
+          ])}
+          result={result}
+          rows={displayedRows}
+          itemLabels={itemMeta}
+          columnPeaks={columnPeaks}
+          search={search}
+          onSearchChange={setSearch}
+          rowFilter={rowFilter}
+          onRowFilterChange={setRowFilter}
+          sortCol={sortCol}
+          sortDir={sortDir}
+          onSortColChange={(next) => {
+            setSortCol(next);
+            setSortDir(defaultSortDirForColumn(next));
+          }}
+          onSortDirChange={setSortDir}
+          onSelectNode={setDrawerNodeId}
+          counts={{
+            all: rows.length,
+            healthy: kpis.healthy,
+            issues: kpis.issues,
+          }}
+        />
       )}
 
       {/* Mode 2: Multi-Backend Side-by-Side Comparison (Desktop + Mobile Cards) */}
@@ -1101,19 +1147,40 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         <PngStudioPanel
           pngUrl={pngUrl}
           title={titleText}
-          downloadName={`shione-report-${reportNumber || taskId}.png`}
+          downloadName={`shione-report-${reportNumber || taskId}${totalPngPages > 1 ? `-p${effectivePngPage}` : ""}.png`}
           pngLoading={pngLoading}
-          onImageLoad={() => setPngLoading(false)}
-          onImageError={() => setPngLoading(false)}
+          pngError={pngError}
+          onImageLoad={() => {
+            setPngLoading(false);
+            setPngError(false);
+          }}
+          onImageError={() => {
+            setPngLoading(false);
+            setPngError(true);
+          }}
+          onRetryPng={() => {
+            setPngError(false);
+            setPngLoading(true);
+            setPngRetryTick((n) => n + 1);
+          }}
           copyingPng={copyingPng}
           onCopyPng={copyPngImage}
           onOpenLightbox={() => setLightboxOpen(true)}
           pngTheme={pngTheme}
-          onPngThemeChange={setPngTheme}
+          onPngThemeChange={(v) => {
+            setPngTheme(v);
+            setPngPage(1);
+          }}
           pngScale={pngScale}
-          onPngScaleChange={setPngScale}
+          onPngScaleChange={(v) => {
+            setPngScale(v);
+            setPngPage(1);
+          }}
           pngSortBy={pngSortBy}
-          onPngSortByChange={setPngSortBy}
+          onPngSortByChange={(v) => {
+            setPngSortBy(v);
+            setPngPage(1);
+          }}
           pngMaskIP={pngMaskIP}
           onPngMaskIPChange={(v) => {
             setPngMaskIP(v);
@@ -1133,6 +1200,20 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
                 : [...prev, colId]
             );
             setPngLoading(true);
+          }}
+          pngPage={effectivePngPage}
+          totalPngPages={totalPngPages}
+          onPngPageChange={setPngPage}
+          pngPageSize={pngPageSize}
+          onPngPageSizeChange={(size) => {
+            setPngPageSize(size);
+            setPngPage(1);
+          }}
+          hasTopology={hasTopology}
+          pngViewMode={pngViewMode}
+          onPngViewModeChange={(mode) => {
+            setPngViewMode(mode);
+            setPngPage(1);
           }}
           onSavePrefs={saveReportPrefs}
           savingPrefs={savingPrefs}

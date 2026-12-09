@@ -103,8 +103,8 @@ export function LoginPage() {
             <h1 className="text-lg font-semibold tracking-tight text-[var(--ink)]">
               {t("登录汐音")}
             </h1>
-            <p className="mt-1 text-xs leading-relaxed text-[var(--muted)]">
-              {t("输入管理员或成员账号，进入节点测试工作台。")}
+            <p className="mt-1 text-[13px] leading-relaxed text-[var(--muted)]">
+              {t("输入管理员或成员账号，进入代理节点测速工作台。")}
             </p>
           </div>
 

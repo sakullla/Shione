@@ -201,7 +201,7 @@ export function InviteChrome({
 }) {
   const { theme, toggleTheme, lang, toggleLang } = useApp();
   const mini = isMiniApp();
-  const widthClass = wide ? "max-w-5xl" : "max-w-2xl";
+  const widthClass = wide ? "max-w-[1320px]" : "max-w-2xl";
 
   function closeMini() {
     haptic("light");
@@ -304,10 +304,12 @@ export function InviteContextHero({
   invite,
   inviteRemainingMs,
   claimRemainingMs,
+  compact = false,
 }: {
   invite: InviteContext;
   inviteRemainingMs: number;
   claimRemainingMs: number;
+  compact?: boolean;
 }) {
   const showExpiryCountdown =
     invite.state === "open" ||
@@ -315,9 +317,66 @@ export function InviteContextHero({
     invite.state === "pending_confirm";
   const expiryWarn = inviteRemainingMs > 0 && inviteRemainingMs < 2 * 60 * 1000;
 
+  if (compact) {
+    return (
+      <section className="card-surface overflow-hidden rounded-xl">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 sm:px-4">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-[13.5px] font-semibold text-[var(--ink)]">
+              <Users className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]" />
+              <span className="truncate">
+                {invite.group_title || invite.group_id}
+              </span>
+            </span>
+            <span className="text-xs text-[var(--muted)]">
+              · {t("由 {0} 邀请", invite.sponsor_name || t("群成员"))}
+            </span>
+            <Badge tone={invite.quota_scope === "personal" ? "info" : "neutral"}>
+              {invite.quota_scope === "personal"
+                ? t("个人额度赞助")
+                : t("本群额度")}
+            </Badge>
+            {invite.require_confirm && (
+              <Badge tone="warn">{t("需发起人确认")}</Badge>
+            )}
+          </div>
+
+          {showExpiryCountdown && (
+            <div className="flex shrink-0 items-center gap-1.5">
+              <span
+                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                  expiryWarn
+                    ? "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]"
+                    : "border-[var(--line)] bg-[var(--surface-2)]/70 text-[var(--ink-2)]"
+                }`}
+              >
+                <Clock className="h-3 w-3" />
+                {formatCountdown(inviteRemainingMs)}
+              </span>
+              {invite.recipient_id === 0 &&
+                invite.can_submit &&
+                claimRemainingMs > 0 && (
+                  <span className="hidden text-[11px] text-[var(--muted)] tabular-nums sm:inline">
+                    {t("锁定 {0}", formatCountdown(claimRemainingMs))}
+                  </span>
+                )}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 border-t border-[var(--line)] bg-[var(--ok-soft)]/45 px-3.5 py-1.5 text-[11px] text-[var(--ink-2)] sm:px-4">
+          <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
+          <span className="truncate">
+            {t("原始订阅仅用于本次解析，绝不发往群聊或泄露给无关成员。")}
+          </span>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section className="card-surface overflow-hidden rounded-xl">
-      <div className="px-4 py-3.5 sm:px-5">
+      <div className="px-4 py-3 sm:px-5">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -375,7 +434,7 @@ export function InviteContextHero({
               : t("本群额度")}
           </Badge>
           <Badge tone={invite.require_confirm ? "warn" : "ok"}>
-            {invite.require_confirm ? t("需发起人确认") : t("预览后直接开测")}
+            {invite.require_confirm ? t("需发起人确认") : t("一键直接开测")}
           </Badge>
           {(invite.backends || []).map((bk) => (
             <Badge key={bk.id} tone="neutral">

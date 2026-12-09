@@ -224,7 +224,7 @@ export function Shell({
         crumbs.push({ label: t("测试预览") });
       } else if (route.rawPage === "rule") {
         crumbs.push({ label: primaryLabel, href: "#home" });
-        crumbs.push({ label: t("使用规则") });
+        crumbs.push({ label: t("常用预设") });
       } else {
         crumbs.push({ label: primaryLabel });
       }
@@ -247,7 +247,7 @@ export function Shell({
       const tabLabels: Record<"profile" | "usage" | "rules", string> = {
         profile: t("个人资料"),
         usage: t("资源用量"),
-        rules: t("常用规则"),
+        rules: t("常用预设"),
       };
       const tab = route.accountTab || "profile";
       crumbs.push({ label: primaryLabel, href: "#account" });
@@ -263,7 +263,7 @@ export function Shell({
 
       const modLabels: Record<AdminModule, string> = {
         overview: t("总览"),
-        backends: t("执行节点"),
+        backends: t("测速后端"),
         testing: t("检测能力"),
         integrations: t("集成与接入"),
         members: t("成员与系统"),
@@ -632,15 +632,11 @@ export function Shell({
               </div>
             )}
 
-            {systemInfo && !activeGroup && (
+            {systemInfo && !activeGroup && account?.role === "admin" && (
               <a
-                href={
-                  account?.role === "admin"
-                    ? "#admin/members/retention"
-                    : undefined
-                }
+                href="#admin/members/retention"
                 title={t("当前实例测试记录留存策略")}
-                className={`hidden items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors sm:inline-flex ${
+                className={`hidden items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors sm:inline-flex ${
                   systemInfo.retention_days === 0
                     ? "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]"
                     : "border-[var(--line)] bg-[var(--surface-2)]/75 text-[var(--ink-2)] hover:border-[var(--line-strong)]"
@@ -705,7 +701,7 @@ export function Shell({
         <main
           id="content"
           tabIndex={-1}
-          className="mx-auto w-full max-w-6xl flex-1 px-3.5 pb-24 pt-4 sm:px-6 sm:pt-5 lg:pb-10 lg:pt-6"
+          className="mx-auto w-full max-w-[1400px] flex-1 px-3.5 pb-24 pt-4 sm:px-6 sm:pt-5 lg:px-8 lg:pb-12 lg:pt-6"
         >
           {children}
         </main>

@@ -193,6 +193,29 @@ describe("buildInvitePreviewBody", () => {
     assert.equal(body.download_threads, undefined);
     assert.equal(body.upload_threads, undefined);
   });
+
+  it("includes selected backends only when invite offers available_backends", () => {
+    const withBackends: InviteSyncContextLike = {
+      ...baseInvite,
+      available_backends: [
+        { id: "hk", state: "online" },
+        { id: "jp", state: "online" },
+      ],
+    };
+    const body = buildInvitePreviewBody({
+      input: { kind: "auto", value: "ss://..." },
+      invite: withBackends,
+      selectedPresetKey: "quick:fast",
+      selectedPreset: baseInvite.preset,
+      selectedItems: ["latency.tcp"],
+      selectedBackends: ["jp"],
+      hasDownloadItem: false,
+      downloadThreads: 0,
+      hasUploadItem: false,
+      uploadThreads: 0,
+    });
+    assert.deepEqual(body.backends, ["jp"]);
+  });
 });
 
 describe("shouldResyncInviteOnError", () => {

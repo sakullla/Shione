@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  AlertCircle,
   AlertTriangle,
   Bookmark,
   Check,
   ChevronDown,
   ChevronUp,
   Eye,
-  FileText,
   FileUp,
   Filter,
   Gauge,
@@ -105,20 +105,20 @@ function parseCommaList(raw: string): string[] {
 }
 
 function presetIcon(p: InvitePresetOption): React.ReactNode {
-  if (p.kind === "rule") return <Bookmark className="h-4 w-4" />;
+  if (p.kind === "rule") return <Bookmark className="h-3.5 w-3.5" />;
   switch (p.id) {
     case "fast":
-      return <Zap className="h-4 w-4" />;
+      return <Zap className="h-3.5 w-3.5" />;
     case "unlock":
-      return <Sparkles className="h-4 w-4" />;
+      return <Sparkles className="h-3.5 w-3.5" />;
     case "speed":
-      return <Gauge className="h-4 w-4" />;
+      return <Gauge className="h-3.5 w-3.5" />;
     case "topology":
-      return <Globe className="h-4 w-4" />;
+      return <Globe className="h-3.5 w-3.5" />;
     case "full":
-      return <Layers className="h-4 w-4" />;
+      return <Layers className="h-3.5 w-3.5" />;
     default:
-      return <Activity className="h-4 w-4" />;
+      return <Activity className="h-3.5 w-3.5" />;
   }
 }
 
@@ -147,18 +147,19 @@ export function InvitePage({
   const serverOffsetRef = useRef(0);
   const expiredReloadedRef = useRef(false);
 
-  // Submission form state
-  const [inputMode, setInputMode] = useState<"paste" | "file">("paste");
+  // Unified input state (paste + drag/upload in one canvas)
   const [inputText, setInputText] = useState("");
   const [fileName, setFileName] = useState("");
   const [httpKind, setHttpKind] = useState<"auto" | "share_links">("auto");
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Preset & custom item picker state
+  // Backend, preset & custom item picker state
+  const [selectedBackends, setSelectedBackends] = useState<string[]>([]);
   const [selectedPresetKey, setSelectedPresetKey] = useState("");
   const [selectedItems, setSelectedItems] = useState<string[]>([]);
   const [customItemsOpen, setCustomItemsOpen] = useState(false);
+  const [lockedItemsOpen, setLockedItemsOpen] = useState(false);
   const [itemSearch, setItemSearch] = useState("");
   const [downloadThreads, setDownloadThreads] = useState<number>(0);
   const [uploadThreads, setUploadThreads] = useState<number>(0);
@@ -215,7 +216,6 @@ export function InvitePage({
     document.title = `${t("群聊受邀测速")} · ${t("汐音")}`;
   }, [lang]);
 
-  // 1s clock ticker for countdowns and live elapsed display
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
@@ -252,6 +252,33 @@ export function InvitePage({
         setInvite(data);
         setLoadError(null);
         setReleased(false);
+
+        // Reconcile selectable backends if provided by invite context
+        if (data.available_backends && data.available_backends.length > 0) {
+          const onlineSet = new Set(
+            data.available_backends
+              .filter((b) => b.state !== "offline")
+              .map((b) => b.id)
+          );
+          setSelectedBackends((prev) => {
+            if (opts?.silent && prev.length > 0) {
+              const kept = prev.filter((id) => onlineSet.has(id));
+              if (kept.length > 0) return kept;
+            }
+            if (data.backend_selection_mode === "manual_required") {
+              return [];
+            }
+            const preselected = (data.backends || [])
+              .map((b) => b.id)
+              .filter((id) => onlineSet.has(id));
+            if (preselected.length > 0) return preselected;
+            if (onlineSet.size === 1) return Array.from(onlineSet);
+            return [];
+          });
+        } else {
+          setSelectedBackends((data.backends || []).map((b) => b.id));
+        }
+
         const reconciled = reconcileInviteSelection(
           selectionStateRef.current,
           data,
@@ -314,8 +341,10 @@ export function InvitePage({
     setResult(null);
     setResultLoading(false);
     setResultError("");
+    setSelectedBackends([]);
     setSelectedItems([]);
     setCustomItemsOpen(false);
+    setLockedItemsOpen(false);
     setItemSearch("");
     setDownloadThreads(0);
     setUploadThreads(0);
@@ -326,7 +355,6 @@ export function InvitePage({
     }
   }, [cleanId, unauthenticated, loadInvite]);
 
-  // Countdown calculations synced against server clock
   const syncedNowMs = nowMs + serverOffsetRef.current;
   const inviteRemainingMs = useMemo(() => {
     if (!invite?.expires_at) return 0;
@@ -349,7 +377,6 @@ export function InvitePage({
     syncedNowMs,
   ]);
 
-  // Auto-refresh once when an active unsubmitted invite expires
   useEffect(() => {
     if (
       !invite ||
@@ -366,7 +393,6 @@ export function InvitePage({
     }
   }, [invite, inviteRemainingMs, released, loadInvite]);
 
-  // Auto-poll invite context while waiting for sponsor confirmation OR sponsor watching open claim
   const shouldPollInviteState = Boolean(
     invite &&
       !released &&
@@ -420,7 +446,6 @@ export function InvitePage({
     };
   }, [shouldPollInviteState, loadInvite]);
 
-  // Submitted task status + live streaming result polling
   const isSubmitted = Boolean(invite && invite.state === "submitted");
   const isTaskTerminal = Boolean(
     taskStatus && isTerminalState(taskStatus.state)
@@ -590,7 +615,6 @@ export function InvitePage({
     };
   }, [isTaskActive, cleanId, fetchTaskAndLiveResult]);
 
-  // Final reconciliation TaskResult fetch when terminal (zero polling-completion race)
   useEffect(() => {
     if (!isSubmitted || !isTaskTerminal || !cleanId) return;
     let cancelled = false;
@@ -634,7 +658,7 @@ export function InvitePage({
     };
   }, [isSubmitted, isTaskTerminal, cleanId, resultReloadTick]);
 
-  // Input & filter derived helpers
+  // Input & selection derived helpers
   const inputBytes = useMemo(
     () => new TextEncoder().encode(inputText).length,
     [inputText]
@@ -644,6 +668,41 @@ export function InvitePage({
     () => detectInputSummary(inputText),
     [inputText, lang]
   );
+
+  const canPickBackends = Boolean(
+    invite?.available_backends && invite.available_backends.length > 0
+  );
+  const onlineAvailableBackends = useMemo(
+    () =>
+      (invite?.available_backends || []).filter((b) => b.state !== "offline"),
+    [invite?.available_backends]
+  );
+  const needsBackendSelection = Boolean(
+    canPickBackends &&
+      onlineAvailableBackends.length > 0 &&
+      selectedBackends.length === 0
+  );
+
+  function toggleInviteBackend(id: string) {
+    if (!invite?.available_backends) return;
+    const target = invite.available_backends.find((b) => b.id === id);
+    if (!target || target.state === "offline") return;
+    const maxB = Math.max(1, invite.max_backends || 1);
+    haptic("light");
+    setPreviewError("");
+    setSelectedBackends((prev) => {
+      if (prev.includes(id)) {
+        if (onlineAvailableBackends.length === 1) return prev;
+        return prev.filter((x) => x !== id);
+      }
+      if (maxB === 1) return [id];
+      if (prev.length >= maxB) {
+        toast(t("单次测试最多同时选择 {0} 个测速后端。", maxB), "warn");
+        return prev;
+      }
+      return [...prev, id];
+    });
+  }
 
   const selectedPreset = useMemo<InvitePresetOption | null>(() => {
     if (!invite) return null;
@@ -731,7 +790,7 @@ export function InvitePage({
       toast(
         item.reason ||
           item.description ||
-          t("当前邀请所选执行节点不支持此检测项"),
+          t("当前邀请所选测速后端不支持此检测项"),
         "warn"
       );
       return;
@@ -809,6 +868,7 @@ export function InvitePage({
         text: inputText.trim(),
         httpKind,
         fileName,
+        backends: canPickBackends ? [...selectedBackends].sort() : [],
         preset: selectedPreset
           ? `${selectedPreset.kind}:${selectedPreset.id}`
           : "",
@@ -821,6 +881,8 @@ export function InvitePage({
       inputText,
       httpKind,
       fileName,
+      canPickBackends,
+      selectedBackends,
       selectedPreset,
       invite?.allow_pick,
       selectedItems,
@@ -851,6 +913,10 @@ export function InvitePage({
         setPreviewError(t("输入内容超过 16 MiB 上限，请精简后再试。"));
         return null;
       }
+      if (needsBackendSelection) {
+        setPreviewError(t("请先选择至少 1 个在线测速后端。"));
+        return null;
+      }
       if (
         invite.allow_pick &&
         offeredItems.length > 0 &&
@@ -874,6 +940,7 @@ export function InvitePage({
         text: raw,
         httpKind,
         fileName: fname,
+        backends: canPickBackends ? [...selectedBackends].sort() : [],
         preset: selectedPreset
           ? `${selectedPreset.kind}:${selectedPreset.id}`
           : "",
@@ -895,6 +962,7 @@ export function InvitePage({
           selectedPresetKey,
           selectedPreset,
           selectedItems,
+          selectedBackends: canPickBackends ? selectedBackends : undefined,
           hasDownloadItem,
           downloadThreads,
           hasUploadItem,
@@ -960,6 +1028,9 @@ export function InvitePage({
       inputText,
       fileName,
       httpKind,
+      canPickBackends,
+      needsBackendSelection,
+      selectedBackends,
       selectedPreset,
       selectedPresetKey,
       selectedItems,
@@ -972,40 +1043,6 @@ export function InvitePage({
       loadInvite,
     ]
   );
-
-  // Auto-debounced preview for pasted non-URL configs & filter/preset changes
-  const canSubmitForm = Boolean(
-    invite &&
-      !released &&
-      invite.can_submit &&
-      (invite.state === "open" || invite.state === "claimed")
-  );
-
-  useEffect(() => {
-    if (!canSubmitForm) return;
-    if (previewError) return;
-    const trimmed = inputText.trim();
-    if (!trimmed || inputTooLarge) return;
-    if (preview && previewConfigKey === currentConfigKey) return;
-    // Avoid firing premature fetches while typing an incomplete HTTP URL
-    if (inputSummary.isHTTPURL && !preview) return;
-    if (trimmed.length < 12) return;
-
-    const timer = window.setTimeout(() => {
-      runPreview({ silentToast: true });
-    }, 850);
-    return () => window.clearTimeout(timer);
-  }, [
-    canSubmitForm,
-    previewError,
-    inputText,
-    inputTooLarge,
-    inputSummary.isHTTPURL,
-    preview,
-    previewConfigKey,
-    currentConfigKey,
-    runPreview,
-  ]);
 
   function handleFile(file: File) {
     if (file.size > MAX_INPUT_BYTES) {
@@ -1020,13 +1057,6 @@ export function InvitePage({
       setFileName(file.name);
       setPreviewError("");
       haptic("light");
-      if (content.trim()) {
-        runPreview({
-          rawText: content,
-          fileName: file.name,
-          silentToast: true,
-        });
-      }
     };
     reader.readAsText(file);
   }
@@ -1040,8 +1070,9 @@ export function InvitePage({
     if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
+  // One-click direct submit: automatically previews if needed, then commits immediately!
   async function handleSubmit() {
-    if (!invite || !cleanId || submitting) return;
+    if (!invite || !cleanId || submitting || previewing) return;
     if (!inputText.trim()) {
       setPreviewError(t("请先粘贴订阅链接、节点文本或拖入配置文件。"));
       return;
@@ -1050,11 +1081,21 @@ export function InvitePage({
       setPreviewError(t("输入内容超过 16 MiB 上限，请精简后再试。"));
       return;
     }
-    if (!preview || previewStale) {
-      await runPreview();
+    if (needsBackendSelection) {
+      setPreviewError(t("请先选择至少 1 个在线测速后端。"));
       return;
     }
-    if (preview.filtered <= 0) {
+    if (customSelectionEmpty) {
+      setPreviewError(t("请至少选择 1 个检测项。"));
+      return;
+    }
+
+    let activePreview = preview && !previewStale ? preview : null;
+    if (!activePreview) {
+      activePreview = await runPreview({ silentToast: true });
+      if (!activePreview) return;
+    }
+    if (activePreview.filtered <= 0) {
       haptic("warning");
       setPreviewError(t("未解析出可用节点，请检查输入内容或筛选条件。"));
       return;
@@ -1066,8 +1107,8 @@ export function InvitePage({
       const res = await apiPost<InviteSubmitResponse>(
         `/v1/telegram/invites/${encodeURIComponent(cleanId)}/submit`,
         {
-          draft_id: preview.draft_id,
-          revision: preview.revision,
+          draft_id: activePreview.draft_id,
+          revision: activePreview.revision,
         }
       );
       haptic("success");
@@ -1177,9 +1218,7 @@ export function InvitePage({
     }
   }
 
-  // ---------------------------------------------------------------------------
-  // States 1–7: Delegated to InviteStates
-  // ---------------------------------------------------------------------------
+  // States 1–7
   if (!cleanId) {
     return (
       <InviteEmptyState
@@ -1259,9 +1298,7 @@ export function InvitePage({
     );
   }
 
-  // ---------------------------------------------------------------------------
-  // State 8: Submitted -> Adaptive Wide Report View (max-w-5xl)
-  // ---------------------------------------------------------------------------
+  // State 8: Submitted -> Adaptive Wide Report View
   if (invite.state === "submitted") {
     return (
       <InviteChrome wide>
@@ -1270,6 +1307,7 @@ export function InvitePage({
             invite={invite}
             inviteRemainingMs={inviteRemainingMs}
             claimRemainingMs={claimRemainingMs}
+            compact
           />
           <InviteReportView
             cleanId={cleanId}
@@ -1290,29 +1328,38 @@ export function InvitePage({
     );
   }
 
-  // ---------------------------------------------------------------------------
-  // State 9: Active Guest Submission Form (max-w-2xl)
-  // ---------------------------------------------------------------------------
+  // State 9: Active Guest Submission Form — Mobile First-Screen Direct Input
+  const matchedPreview = preview && !previewStale ? preview : null;
   const primaryDisabled =
     submitting ||
     releasing ||
     previewing ||
     !inputText.trim() ||
     inputTooLarge ||
+    needsBackendSelection ||
     customSelectionEmpty ||
-    (Boolean(preview) && !previewStale && preview!.filtered <= 0);
+    (Boolean(matchedPreview) && matchedPreview!.filtered <= 0);
 
   const primaryLabel = submitting
     ? t("正在提交…")
     : previewing
-      ? t("正在解析预览…")
-      : !preview || previewStale
-        ? t("解析并预览节点")
-        : preview.filtered <= 0
+      ? t("正在解析并提交…")
+      : needsBackendSelection
+        ? t("请先选择测速后端")
+        : matchedPreview && matchedPreview.filtered <= 0
           ? t("暂无可用节点")
           : invite.require_confirm
-            ? t("提交给发起人确认（{0}）", preview.filtered)
-            : t("开始测试（{0} 个节点）", preview.filtered);
+            ? matchedPreview
+              ? t("提交给发起人确认（{0}）", matchedPreview.filtered)
+              : t("提交给发起人确认")
+            : matchedPreview
+              ? t("开始测试（{0} 个节点）", matchedPreview.filtered)
+              : t("开始测试");
+
+  const lockedItems =
+    invite.items && invite.items.length > 0
+      ? invite.items
+      : invite.preset?.items || [];
 
   const bottomActionBar = (
     <div className="flex items-center gap-2">
@@ -1331,18 +1378,17 @@ export function InvitePage({
       </button>
       <button
         type="button"
+        data-main="true"
         disabled={primaryDisabled}
         onClick={handleSubmit}
-        className="btn-primary flex min-w-0 flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold"
+        className="btn-primary flex min-w-0 flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold"
       >
         {submitting || previewing ? (
           <Loader2 className="h-4 w-4 animate-spin" />
-        ) : !preview || previewStale ? (
-          <Eye className="h-4 w-4" />
         ) : invite.require_confirm ? (
           <Send className="h-4 w-4" />
         ) : (
-          <Play className="h-4 w-4" />
+          <Play className="h-4 w-4 fill-current" />
         )}
         <span className="truncate">{primaryLabel}</span>
       </button>
@@ -1351,118 +1397,326 @@ export function InvitePage({
 
   return (
     <InviteChrome footer={bottomActionBar}>
-      <div className="space-y-4">
+      <div className="space-y-3.5">
+        {/* Compact Top Context Strip — keeps unified input on mobile first screen */}
         <InviteContextHero
           invite={invite}
           inviteRemainingMs={inviteRemainingMs}
           claimRemainingMs={claimRemainingMs}
+          compact
         />
 
-        {/* Preset Picker + Categorized Custom Item Selection (allow_pick=true) vs Locked Item Badges */}
-        {invite.allow_pick ? (
-          <Card
-            title={t("选择测试方案与检测项")}
-            subtitle={t(
-              "发起人已开放自选，可一键套用快捷方案，或在下方自由勾选单项检测项与测速线程。"
-            )}
-            actions={
-              <div className="flex flex-wrap items-center gap-1.5">
-                {selectedItems.length > 0 && (
-                  <Badge tone="neutral">
-                    {t("已选 {0} 项", selectedItems.length)}
+        {/* First-Screen Unified Paste + File Upload Input Card */}
+        <section className="card-surface overflow-hidden rounded-xl">
+          <div className="p-3.5 sm:p-4">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <h1 className="text-[14px] font-semibold tracking-tight text-[var(--ink)]">
+                  {t("粘贴或上传代理节点")}
+                </h1>
+                {inputSummary.kindLabel && (
+                  <Badge tone="brand" className="tabular-nums">
+                    {inputSummary.kindLabel}
+                    {inputSummary.approxCount > 0 &&
+                      ` · ~${inputSummary.approxCount}`}
                   </Badge>
                 )}
-                <Badge tone="brand">
-                  {selectedPresetKey ? t("允许自选") : t("自定义检测项")}
-                </Badge>
+                {fileName && (
+                  <Badge tone="info">
+                    <span className="max-w-[140px] truncate">{fileName}</span>
+                  </Badge>
+                )}
               </div>
-            }
-          >
-            {invite.available_presets && invite.available_presets.length > 0 && (
-              <div className="grid grid-cols-1 gap-2 min-[380px]:grid-cols-2">
-                {invite.available_presets.map((p) => {
-                  const key = `${p.kind}:${p.id}`;
-                  const active =
-                    Boolean(selectedPresetKey) && selectedPresetKey === key;
+
+              <div className="flex items-center gap-1">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".yaml,.yml,.txt,.conf,.sub,text/plain"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleFile(f);
+                    e.target.value = "";
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium"
+                >
+                  <FileUp className="h-3.5 w-3.5" />
+                  {t("上传文件")}
+                </button>
+                {inputText.trim() && (
+                  <button
+                    type="button"
+                    onClick={clearInput}
+                    className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--muted)] hover:text-[var(--bad)]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {t("清空")}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragActive(true);
+              }}
+              onDragLeave={() => setDragActive(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragActive(false);
+                const f = e.dataTransfer.files?.[0];
+                if (f) handleFile(f);
+              }}
+              className={`relative overflow-hidden rounded-xl border transition-colors ${
+                dragActive
+                  ? "border-[var(--brand)] bg-[var(--brand-soft)] ring-2 ring-[var(--ring)]"
+                  : inputTooLarge
+                    ? "border-[var(--bad)] bg-[var(--bad-soft)]/40"
+                    : "border-[var(--line-strong)] bg-[var(--bg)]/55 focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--ring)]"
+              }`}
+            >
+              <textarea
+                aria-label={t("粘贴订阅链接或代理节点配置")}
+                rows={4}
+                value={inputText}
+                onChange={(e) => {
+                  setInputText(e.target.value);
+                  setFileName("");
+                  setPreviewError("");
+                }}
+                spellCheck={false}
+                placeholder={t(
+                  "粘贴订阅链接、节点分享链接（ss / vmess / vless / trojan / hy2）、Base64 或 Clash YAML，或直接拖入配置文件…"
+                )}
+                className="w-full min-h-[108px] resize-y bg-transparent px-3 py-2.5 font-mono text-[13px] leading-relaxed text-[var(--ink)] placeholder:font-sans placeholder:text-[var(--muted)] focus:outline-none"
+              />
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] bg-[var(--surface)]/80 px-3 py-1.5 text-[11px] text-[var(--muted)]">
+                <span className="tabular-nums">
+                  {inputText.trim()
+                    ? `${formatBytes(inputBytes)} / 16 MiB`
+                    : t("支持订阅链接、分享链接、Base64 或 YAML 文件")}
+                </span>
+
+                {inputText.trim() && (
+                  <button
+                    type="button"
+                    disabled={
+                      previewing || inputTooLarge || needsBackendSelection
+                    }
+                    onClick={() => runPreview()}
+                    className="btn-ghost inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
+                  >
+                    {previewing ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Eye className="h-3 w-3" />
+                    )}
+                    {t("预览节点")}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {inputSummary.isHTTPURL && (
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/55 px-3 py-2 text-xs">
+                <span className="text-[var(--ink-2)]">
+                  {t("检测到 HTTP(S) 链接，解析方式：")}
+                </span>
+                <SegmentedControl<"auto" | "share_links">
+                  ariaLabel={t("HTTP(S) 链接解析方式")}
+                  size="sm"
+                  value={httpKind}
+                  onChange={setHttpKind}
+                  options={[
+                    { value: "auto", label: t("自动识别（订阅链接）") },
+                    { value: "share_links", label: t("按 HTTP 代理节点") },
+                  ]}
+                />
+              </div>
+            )}
+
+            {inputTooLarge && (
+              <AlertBanner tone="bad" className="mt-2.5">
+                {t(
+                  "输入内容已超过 16 MiB 上限（当前 {0}），请精简后再试。",
+                  formatBytes(inputBytes)
+                )}
+              </AlertBanner>
+            )}
+          </div>
+
+          {/* Backend Selection / Display Strip */}
+          <div className="border-t border-[var(--line)] bg-[var(--surface-2)]/20 px-3.5 py-3 sm:px-4">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
+                <Server className="h-3.5 w-3.5 text-[var(--brand)]" />
+                {t("测速后端")}
+              </span>
+              {canPickBackends && (
+                <span className="text-[11px] text-[var(--muted)] tabular-nums">
+                  {t(
+                    "已选 {0} / 最多 {1} 个",
+                    selectedBackends.length,
+                    Math.max(1, invite.max_backends || 1)
+                  )}
+                </span>
+              )}
+            </div>
+
+            {needsBackendSelection && (
+              <div
+                role="status"
+                className="mb-2 flex items-center gap-1.5 rounded-lg border border-[var(--warn-line)] bg-[var(--warn-soft)]/70 px-2.5 py-1.5 text-xs font-medium text-[var(--ink)]"
+              >
+                <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--warn)]" />
+                <span>{t("请先点选本次要使用的测速后端。")}</span>
+              </div>
+            )}
+
+            {canPickBackends ? (
+              <div className="flex flex-wrap gap-1.5">
+                {invite.available_backends!.map((bk) => {
+                  const offline = bk.state === "offline";
+                  const checked = selectedBackends.includes(bk.id);
                   return (
                     <button
-                      key={key}
+                      key={bk.id}
                       type="button"
-                      onClick={() => selectInvitePreset(p)}
-                      className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-all ${
-                        active
-                          ? "border-[var(--brand)] bg-[var(--brand-soft)] shadow-[var(--shadow-xs)]"
-                          : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)]/40"
+                      disabled={offline}
+                      aria-pressed={checked}
+                      onClick={() => toggleInviteBackend(bk.id)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-all ${
+                        offline
+                          ? "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)] opacity-55"
+                          : checked
+                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                            : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)]"
                       }`}
                     >
-                      <div
-                        className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
-                          active
-                            ? "bg-[var(--brand)] text-[var(--brand-on)]"
-                            : "bg-[var(--surface-2)] text-[var(--muted)]"
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          offline
+                            ? "bg-[var(--muted)]"
+                            : bk.state === "degraded"
+                              ? "bg-[var(--warn)]"
+                              : "bg-[var(--ok)]"
                         }`}
-                      >
-                        {presetIcon(p)}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-xs font-semibold text-[var(--ink)]">
-                            {p.name}
-                          </span>
-                          {active && (
-                            <Check className="h-3.5 w-3.5 shrink-0 text-[var(--brand-ink)]" />
-                          )}
-                        </div>
-                        {p.description ? (
-                          <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-[var(--muted)]">
-                            {p.description}
-                          </p>
-                        ) : (
-                          <div className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--muted)]">
-                            {p.kind === "rule" && (
-                              <Badge tone="neutral">{t("空间规则")}</Badge>
-                            )}
-                            {p.items && p.items.length > 0 && (
-                              <span>{t("{0} 项检测", p.items.length)}</span>
-                            )}
-                          </div>
-                        )}
-                      </div>
+                      />
+                      <span>{bk.name || bk.id}</span>
+                      {offline && (
+                        <span className="text-[10px] text-[var(--muted)]">
+                          {t("离线")}
+                        </span>
+                      )}
+                      {checked && !offline && (
+                        <Check className="h-3 w-3 text-[var(--brand)]" />
+                      )}
                     </button>
                   );
                 })}
               </div>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {(invite.backends || []).map((bk) => (
+                  <Badge key={bk.id} tone="neutral">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        bk.state === "online"
+                          ? "bg-[var(--ok)]"
+                          : bk.state === "degraded"
+                            ? "bg-[var(--warn)]"
+                            : "bg-[var(--bad)]"
+                      }`}
+                    />
+                    {bk.name || bk.id}
+                  </Badge>
+                ))}
+              </div>
             )}
+          </div>
 
-            {/* Categorized Custom Item Picker */}
-            {offeredItems.length > 0 && (
-              <div className="mt-3.5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35">
-                <button
-                  type="button"
-                  aria-expanded={customItemsOpen}
-                  onClick={() => setCustomItemsOpen((v) => !v)}
-                  className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-2)]/60"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <Sparkles className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
-                    <span>{t("自定义检测项")}</span>
-                    <Badge tone={selectedItems.length > 0 ? "info" : "warn"}>
-                      {t(
-                        "已选 {0} / {1}",
-                        selectedItems.length,
-                        offeredItems.filter((it) => it.enabled).length
-                      )}
+          {/* Preset & Test Item Selection */}
+          <div className="border-t border-[var(--line)] px-3.5 py-3 sm:px-4">
+            {invite.allow_pick ? (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-semibold text-[var(--ink)]">
+                      {t("测试项目")}
+                    </span>
+                    <Badge tone={selectedItems.length > 0 ? "neutral" : "warn"}>
+                      {t("已选 {0} 项", selectedItems.length)}
                     </Badge>
-                  </span>
-                  {customItemsOpen ? (
-                    <ChevronUp className="h-4 w-4 text-[var(--muted)]" />
-                  ) : (
-                    <ChevronDown className="h-4 w-4 text-[var(--muted)]" />
-                  )}
-                </button>
+                  </div>
 
-                {customItemsOpen && (
-                  <div className="space-y-3.5 border-t border-[var(--line)] p-3.5">
+                  {offeredItems.length > 0 && (
+                    <button
+                      type="button"
+                      aria-expanded={customItemsOpen}
+                      onClick={() => setCustomItemsOpen((v) => !v)}
+                      className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
+                    >
+                      <span>{t("自选检测项")}</span>
+                      {customItemsOpen ? (
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                {invite.available_presets &&
+                  invite.available_presets.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {invite.available_presets.map((p) => {
+                        const key = `${p.kind}:${p.id}`;
+                        const active =
+                          Boolean(selectedPresetKey) &&
+                          selectedPresetKey === key;
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            aria-pressed={active}
+                            title={p.description || ""}
+                            onClick={() => selectInvitePreset(p)}
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-all ${
+                              active
+                                ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                                : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:bg-[var(--surface-2)]/60"
+                            }`}
+                          >
+                            <span
+                              className={
+                                active
+                                  ? "text-[var(--brand)]"
+                                  : "text-[var(--muted)]"
+                              }
+                            >
+                              {presetIcon(p)}
+                            </span>
+                            <span>{p.name}</span>
+                            {p.items && p.items.length > 0 && (
+                              <span className="text-[10.5px] opacity-65 tabular-nums">
+                                {p.items.length}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                {customItemsOpen && offeredItems.length > 0 && (
+                  <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/30 p-3">
                     <SearchInput
                       size="sm"
                       value={itemSearch}
@@ -1483,7 +1737,7 @@ export function InvitePage({
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <span className="text-[11px] font-semibold text-[var(--muted)]">
                                 {t(CATEGORY_LABELS[cat] || cat)}{" "}
-                                <span className="tabular-nums font-normal">
+                                <span className="font-normal tabular-nums">
                                   ({pickedCount}/{enabledCount})
                                 </span>
                               </span>
@@ -1515,7 +1769,7 @@ export function InvitePage({
                                 const disabledReason = !item.enabled
                                   ? item.reason ||
                                     item.description ||
-                                    t("当前邀请所选执行节点不支持此检测项")
+                                    t("当前邀请所选测速后端不支持此检测项")
                                   : item.description || "";
                                 return (
                                   <button
@@ -1562,371 +1816,171 @@ export function InvitePage({
                     )}
                   </div>
                 )}
-              </div>
-            )}
 
-            {/* Thread quick-picks when download or upload bandwidth item is selected */}
-            {(hasDownloadItem || hasUploadItem) && (
-              <div className="mt-3.5 rounded-xl border border-[var(--brand-line)] bg-[var(--brand-soft)]/35 p-3 space-y-2.5 text-xs">
-                <div className="flex items-center gap-1.5 font-semibold text-[var(--brand-ink)]">
-                  <Gauge className="h-3.5 w-3.5" />
-                  <span>{t("带宽测速线程设置")}</span>
-                </div>
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  {hasDownloadItem && (
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-[11px] text-[var(--ink-2)]">
-                        <span>{t("下载线程数")}</span>
-                        {invite.speed?.max_download_threads ? (
-                          <span className="text-[var(--muted)] tabular-nums">
-                            {t("上限 {0} 线程", invite.speed.max_download_threads)}
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDownloadThreads(0);
-                            setPreviewError("");
-                          }}
-                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium tabular-nums ${
-                            downloadThreads === 0
-                              ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                              : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)]"
-                          }`}
-                        >
-                          {t(
-                            "默认 ({0}T)",
-                            invite.speed?.default_download_threads || 1
-                          )}
-                        </button>
-                        {allowedThreadPresets(
-                          invite.speed?.max_download_threads
-                        ).map((n) => (
-                          <button
-                            key={n}
-                            type="button"
-                            onClick={() => {
-                              setDownloadThreads(n);
-                              setPreviewError("");
-                            }}
-                            className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium tabular-nums ${
-                              downloadThreads === n
-                                ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                                : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)]"
-                            }`}
-                          >
-                            {n}T
-                          </button>
-                        ))}
-                      </div>
+                {(hasDownloadItem || hasUploadItem) && (
+                  <div className="space-y-2 rounded-xl border border-[var(--brand-line)] bg-[var(--brand-soft)]/30 p-3 text-xs">
+                    <div className="flex items-center gap-1.5 font-semibold text-[var(--brand-ink)]">
+                      <Gauge className="h-3.5 w-3.5" />
+                      <span>{t("带宽测速线程设置")}</span>
                     </div>
-                  )}
-                  {hasUploadItem && (
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-[11px] text-[var(--ink-2)]">
-                        <span>{t("上传线程数")}</span>
-                        {invite.speed?.max_upload_threads ? (
-                          <span className="text-[var(--muted)] tabular-nums">
-                            {t("上限 {0} 线程", invite.speed.max_upload_threads)}
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setUploadThreads(0);
-                            setPreviewError("");
-                          }}
-                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium tabular-nums ${
-                            uploadThreads === 0
-                              ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                              : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)]"
-                          }`}
-                        >
-                          {t(
-                            "默认 ({0}T)",
-                            invite.speed?.default_upload_threads || 1
-                          )}
-                        </button>
-                        {allowedThreadPresets(
-                          invite.speed?.max_upload_threads
-                        ).map((n) => (
-                          <button
-                            key={n}
-                            type="button"
-                            onClick={() => {
-                              setUploadThreads(n);
-                              setPreviewError("");
-                            }}
-                            className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium tabular-nums ${
-                              uploadThreads === n
-                                ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                                : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)]"
-                            }`}
-                          >
-                            {n}T
-                          </button>
-                        ))}
-                      </div>
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      {hasDownloadItem && (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px] text-[var(--ink-2)]">
+                            <span>{t("下载线程数")}</span>
+                            {invite.speed?.max_download_threads ? (
+                              <span className="text-[var(--muted)] tabular-nums">
+                                {t(
+                                  "上限 {0} 线程",
+                                  invite.speed.max_download_threads
+                                )}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDownloadThreads(0);
+                                setPreviewError("");
+                              }}
+                              className={`rounded-lg border px-2 py-1 text-[11px] font-medium tabular-nums ${
+                                downloadThreads === 0
+                                  ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
+                                  : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)]"
+                              }`}
+                            >
+                              {t(
+                                "默认 ({0}T)",
+                                invite.speed?.default_download_threads || 1
+                              )}
+                            </button>
+                            {allowedThreadPresets(
+                              invite.speed?.max_download_threads
+                            ).map((n) => (
+                              <button
+                                key={n}
+                                type="button"
+                                onClick={() => {
+                                  setDownloadThreads(n);
+                                  setPreviewError("");
+                                }}
+                                className={`rounded-lg border px-2 py-1 text-[11px] font-medium tabular-nums ${
+                                  downloadThreads === n
+                                    ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
+                                    : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)]"
+                                }`}
+                              >
+                                {n}T
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {hasUploadItem && (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px] text-[var(--ink-2)]">
+                            <span>{t("上传线程数")}</span>
+                            {invite.speed?.max_upload_threads ? (
+                              <span className="text-[var(--muted)] tabular-nums">
+                                {t(
+                                  "上限 {0} 线程",
+                                  invite.speed.max_upload_threads
+                                )}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setUploadThreads(0);
+                                setPreviewError("");
+                              }}
+                              className={`rounded-lg border px-2 py-1 text-[11px] font-medium tabular-nums ${
+                                uploadThreads === 0
+                                  ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
+                                  : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)]"
+                              }`}
+                            >
+                              {t(
+                                "默认 ({0}T)",
+                                invite.speed?.default_upload_threads || 1
+                              )}
+                            </button>
+                            {allowedThreadPresets(
+                              invite.speed?.max_upload_threads
+                            ).map((n) => (
+                              <button
+                                key={n}
+                                type="button"
+                                onClick={() => {
+                                  setUploadThreads(n);
+                                  setPreviewError("");
+                                }}
+                                className={`rounded-lg border px-2 py-1 text-[11px] font-medium tabular-nums ${
+                                  uploadThreads === n
+                                    ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
+                                    : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)]"
+                                }`}
+                              >
+                                {n}T
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-              </div>
-            )}
-          </Card>
-        ) : (
-          <div className="card-surface space-y-3 rounded-xl px-4 py-3.5 sm:px-5">
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex min-w-0 items-center gap-2.5">
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--brand-soft)] text-[var(--brand-ink)]">
-                  {presetIcon(invite.preset)}
-                </div>
-                <div className="min-w-0">
-                  <div className="text-[11px] text-[var(--muted)]">
-                    {t("测试方案")}
                   </div>
-                  <div className="truncate text-sm font-semibold text-[var(--ink)]">
-                    {invite.preset?.name || t("默认方案")}
-                  </div>
-                </div>
+                )}
               </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {((invite.items && invite.items.length > 0) ||
-                  (invite.preset?.items && invite.preset.items.length > 0)) && (
-                  <Badge tone="neutral">
-                    {t(
-                      "{0} 项检测",
-                      (invite.items && invite.items.length > 0
-                        ? invite.items
-                        : invite.preset?.items || []
-                      ).length
+            ) : (
+              <div>
+                <button
+                  type="button"
+                  aria-expanded={lockedItemsOpen}
+                  onClick={() => setLockedItemsOpen((v) => !v)}
+                  className="flex w-full items-center justify-between gap-2 text-left text-xs"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="font-semibold text-[var(--ink)]">
+                      {invite.preset?.name || t("默认配置")}
+                    </span>
+                    {lockedItems.length > 0 && (
+                      <Badge tone="neutral">
+                        {t("{0} 项检测", lockedItems.length)}
+                      </Badge>
                     )}
-                  </Badge>
-                )}
-                <Badge tone="neutral">
-                  <Lock className="h-3 w-3" />
-                  {t("发起人已锁定检测项")}
-                </Badge>
-              </div>
-            </div>
-            {(() => {
-              const lockedItems =
-                invite.items && invite.items.length > 0
-                  ? invite.items
-                  : invite.preset?.items || [];
-              if (lockedItems.length === 0) return null;
-              return (
-                <div className="flex flex-wrap gap-1.5 border-t border-[var(--line)] pt-2.5">
-                  {lockedItems.map((id) => (
-                    <Badge key={id} tone="neutral">
-                      {offeredLabelMap.get(id) || id}
+                    <Badge tone="neutral">
+                      <Lock className="h-3 w-3" />
+                      {t("已锁定")}
                     </Badge>
-                  ))}
-                </div>
-              );
-            })()}
+                  </div>
+                  {lockedItems.length > 0 &&
+                    (lockedItemsOpen ? (
+                      <ChevronUp className="h-4 w-4 text-[var(--muted)]" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4 text-[var(--muted)]" />
+                    ))}
+                </button>
+                {lockedItemsOpen && lockedItems.length > 0 && (
+                  <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-[var(--line)] pt-2.5">
+                    {lockedItems.map((id) => (
+                      <Badge key={id} tone="neutral">
+                        {offeredLabelMap.get(id) || id}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
-        )}
-
-        {/* Segmented Paste / File Upload Card */}
-        <Card
-          title={t("提交待测节点")}
-          subtitle={t(
-            "支持订阅链接、节点分享链接、Base64 或 Clash / Mihomo YAML 配置文件。"
-          )}
-          actions={
-            inputText.trim() ? (
-              <button
-                type="button"
-                onClick={clearInput}
-                className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--muted)] hover:text-[var(--bad)]"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                {t("清空")}
-              </button>
-            ) : undefined
-          }
-        >
-          <SegmentedControl<"paste" | "file">
-            ariaLabel={t("节点输入方式")}
-            fullWidth
-            size="sm"
-            className="mb-3"
-            value={inputMode}
-            onChange={setInputMode}
-            options={[
-              {
-                value: "paste",
-                label: t("粘贴内容"),
-                icon: <FileText className="h-3.5 w-3.5" />,
-              },
-              {
-                value: "file",
-                label: t("上传文件"),
-                icon: <FileUp className="h-3.5 w-3.5" />,
-              },
-            ]}
-          />
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".yaml,.yml,.txt,.conf,.sub,text/plain"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) handleFile(f);
-            }}
-          />
-
-          {inputMode === "paste" ? (
-            <div className="space-y-2.5">
-              <textarea
-                rows={5}
-                value={inputText}
-                onChange={(e) => {
-                  setInputText(e.target.value);
-                  setFileName("");
-                  setPreviewError("");
-                }}
-                spellCheck={false}
-                placeholder={t(
-                  "粘贴订阅链接、节点分享链接（ss / vmess / vless / trojan / hy2）、Base64 或 Clash YAML…"
-                )}
-                className="field-input min-h-[120px] resize-y font-mono text-xs leading-relaxed"
-              />
-
-              {inputSummary.isHTTPURL && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/55 px-3 py-2 text-xs">
-                  <span className="text-[var(--ink-2)]">
-                    {t("检测到 HTTP(S) 链接，解析方式：")}
-                  </span>
-                  <SegmentedControl<"auto" | "share_links">
-                    ariaLabel={t("HTTP(S) 链接解析方式")}
-                    size="sm"
-                    value={httpKind}
-                    onChange={setHttpKind}
-                    options={[
-                      { value: "auto", label: t("自动识别（订阅链接）") },
-                      { value: "share_links", label: t("按 HTTP 代理节点") },
-                    ]}
-                  />
-                </div>
-              )}
-            </div>
-          ) : (
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragActive(true);
-              }}
-              onDragLeave={() => setDragActive(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragActive(false);
-                const f = e.dataTransfer.files?.[0];
-                if (f) handleFile(f);
-              }}
-              className={`rounded-xl border border-dashed p-6 text-center transition-colors ${
-                dragActive
-                  ? "border-[var(--brand)] bg-[var(--brand-soft)]"
-                  : "border-[var(--line-strong)] bg-[var(--surface-2)]/40 hover:border-[var(--brand-line)]"
-              }`}
-            >
-              <div className="mx-auto mb-2.5 flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--line)] bg-[var(--surface)] text-[var(--brand-ink)]">
-                <FileUp className="h-5 w-5" />
-              </div>
-              {fileName ? (
-                <div className="space-y-1.5">
-                  <div className="text-xs font-semibold text-[var(--ink)]">
-                    {fileName}
-                  </div>
-                  <div className="text-[11px] text-[var(--muted)] tabular-nums">
-                    {formatBytes(inputBytes)}
-                    {inputSummary.kindLabel
-                      ? ` · ${inputSummary.kindLabel}`
-                      : ""}
-                  </div>
-                  <div className="pt-1">
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
-                    >
-                      {t("更换文件")}
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <div className="text-xs font-medium text-[var(--ink)]">
-                    {t("拖放配置文件到此处，或点击选择本地文件")}
-                  </div>
-                  <p className="text-[11px] text-[var(--muted)]">
-                    {t("支持 .yaml / .yml / .txt / .conf，最大 16 MiB")}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="btn-secondary mt-1 inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium"
-                  >
-                    <FileUp className="h-3.5 w-3.5" />
-                    {t("选择文件")}
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Live format detection & size feedback */}
-          {inputText.trim() && (
-            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {inputSummary.kindLabel && (
-                  <Badge tone="brand">{inputSummary.kindLabel}</Badge>
-                )}
-                {inputSummary.approxCount > 0 && (
-                  <Badge tone="neutral">
-                    {t("约 {0} 条", inputSummary.approxCount)}
-                  </Badge>
-                )}
-                <span className="text-[11px] text-[var(--muted)] tabular-nums">
-                  {formatBytes(inputBytes)}
-                </span>
-              </div>
-              <button
-                type="button"
-                disabled={previewing || inputTooLarge}
-                onClick={() => runPreview()}
-                className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium"
-              >
-                {previewing ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Eye className="h-3.5 w-3.5" />
-                )}
-                {t("解析预览")}
-              </button>
-            </div>
-          )}
-
-          {inputTooLarge && (
-            <AlertBanner tone="bad" className="mt-3">
-              {t(
-                "输入内容已超过 16 MiB 上限（当前 {0}），请精简后再试。",
-                formatBytes(inputBytes)
-              )}
-            </AlertBanner>
-          )}
-        </Card>
+        </section>
 
         {/* Collapsible Quick Filter */}
         <section className="card-surface overflow-hidden rounded-xl">
           {invite.filter_locked ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs sm:px-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs sm:px-4">
               <div className="flex items-center gap-2 font-medium text-[var(--ink-2)]">
                 <Filter className="h-3.5 w-3.5 text-[var(--muted)]" />
                 <span>{t("发起人已预设节点筛选")}</span>
@@ -1973,12 +2027,12 @@ export function InvitePage({
                 type="button"
                 onClick={() => setFilterOpen((v) => !v)}
                 aria-expanded={filterOpen}
-                className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--surface-2)]/50 sm:px-5"
+                className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--surface-2)]/50 sm:px-4"
               >
                 <div className="flex items-center gap-2">
-                  <Filter className="h-4 w-4 text-[var(--brand-ink)]" />
+                  <Filter className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
                   <span className="text-xs font-semibold text-[var(--ink)]">
-                    {t("节点筛选（可选）")}
+                    {t("代理节点筛选（可选）")}
                   </span>
                   {activeFilterCount > 0 && (
                     <Badge tone="brand">
@@ -1994,7 +2048,7 @@ export function InvitePage({
               </button>
 
               {filterOpen && (
-                <div className="space-y-3 border-t border-[var(--line)] px-4 py-3.5 sm:px-5">
+                <div className="space-y-3 border-t border-[var(--line)] px-3.5 py-3 sm:px-4">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div className="space-y-1">
                       <label
@@ -2081,7 +2135,7 @@ export function InvitePage({
           )}
         </section>
 
-        {/* Preview Error & Diagnostics Card */}
+        {/* Preview Error & Diagnostics */}
         {previewError && (
           <AlertBanner
             tone="bad"
@@ -2105,19 +2159,20 @@ export function InvitePage({
             <p>{previewError}</p>
             <p className="mt-1 text-[11px] text-[var(--muted)]">
               {t(
-                "本次邀请名额尚未消耗，若发起人调整了锁定状态或执行节点，已自动同步最新配置，确认后即可重新预览。"
+                "本次邀请名额尚未消耗，若发起人调整了锁定状态或测速后端，已自动同步最新配置，确认后即可继续提交。"
               )}
             </p>
           </AlertBanner>
         )}
 
+        {/* Optional Preview Panel */}
         {preview && (
           <Card
             title={t("解析预览与诊断")}
             actions={
               <div className="flex flex-wrap items-center gap-1.5">
                 {previewStale && (
-                  <Badge tone="warn">{t("内容已变动，需重新预览")}</Badge>
+                  <Badge tone="info">{t("配置已变更 · 提交时自动更新")}</Badge>
                 )}
                 <Badge tone={preview.filtered > 0 ? "ok" : "warn"}>
                   {t("命中 {0} / {1} 个节点", preview.filtered, preview.valid)}
@@ -2169,7 +2224,7 @@ export function InvitePage({
                 </div>
               )}
 
-            {preview.filtered <= 0 && (
+            {preview.filtered <= 0 && !previewStale && (
               <AlertBanner
                 tone="warn"
                 className="mt-3"

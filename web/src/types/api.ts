@@ -242,6 +242,13 @@ export interface TaskParams {
 
 export type ReportTheme = "light" | "dark" | "ocean" | "paper";
 
+export type BackendSelectionMode =
+  | "auto_single"
+  | "pinned"
+  | "manual_required"
+  | "none"
+  | string;
+
 export interface ReportPreferences {
   scale?: number;
   theme?: ReportTheme | string;
@@ -252,10 +259,13 @@ export interface ReportPreferences {
   sort_by?: string;
   mask_ip?: boolean;
   page_size?: number;
+  view_mode?: "" | "matrix" | "topology" | string;
 }
 
 export interface UserPreferences {
   default_rule_id?: string;
+  default_items?: string[];
+  default_backends?: string[];
   last_backends?: string[];
   last_items?: string[];
   last_filter?: NodeFilter;
@@ -320,6 +330,10 @@ export interface CatalogView {
   group_id?: string;
   backends: BackendView[];
   default_backends: string[];
+  default_backends_pinned?: string[];
+  backend_selection_mode?: BackendSelectionMode;
+  default_items?: string[];
+  default_items_source?: "custom" | "rule" | "preset" | string;
   items: TestItem[];
   backend_items: Record<string, Record<string, string>>;
   backend_speed?: Record<string, SpeedEffective>;
@@ -726,6 +740,8 @@ export interface GroupPolicy {
   telegram_users?: string[];
   private_details: boolean;
   direct_image?: boolean;
+  default_items?: string[];
+  default_backends?: string[];
 }
 
 export interface Group extends GroupAllocation {
@@ -824,6 +840,9 @@ export interface InviteContext {
   offered_items?: TestItem[];
   speed?: SpeedEffective | null;
   backends: InviteBackendSummary[];
+  available_backends?: InviteBackendSummary[];
+  max_backends?: number;
+  backend_selection_mode?: BackendSelectionMode;
   items?: string[];
   filter: NodeFilter;
   filter_locked: boolean;

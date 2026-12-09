@@ -121,7 +121,7 @@ export function failureOwnerLabel(owner?: string): string {
     case "target":
       return t("目标站限制");
     case "backend":
-      return t("执行节点环境");
+      return t("测速后端环境");
     case "config":
       return t("配置不完整");
     default:
@@ -450,9 +450,9 @@ export function buildCSV(result: TaskResult): string {
   }
   const esc = (v: string) => `"${String(v || "").replace(/"/g, '""')}"`;
   const headers = [
-    t("节点"),
+    t("代理节点"),
     t("协议"),
-    t("执行节点"),
+    t("测速后端"),
     ...items.map((id) => itemLabels.get(id) || id),
   ];
   const rows: string[] = [headers.map(esc).join(",")];

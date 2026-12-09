@@ -24,6 +24,7 @@ export interface InviteSyncContextLike {
   allow_pick: boolean;
   preset: InviteSyncPresetLike;
   available_presets?: InviteSyncPresetLike[];
+  available_backends?: ReadonlyArray<{ id: string; state: string }>;
   items?: string[];
   offered_items?: InviteSyncItemLike[];
   speed?: InviteSyncSpeedLike | null;
@@ -198,6 +199,7 @@ export function buildInvitePreviewBody(args: {
   selectedPresetKey: string;
   selectedPreset: InviteSyncPresetLike | null;
   selectedItems: readonly string[];
+  selectedBackends?: readonly string[];
   hasDownloadItem: boolean;
   downloadThreads: number;
   hasUploadItem: boolean;
@@ -207,6 +209,14 @@ export function buildInvitePreviewBody(args: {
     input: args.input,
     filter: args.filter,
   };
+  if (
+    args.invite.available_backends &&
+    args.invite.available_backends.length > 0 &&
+    args.selectedBackends &&
+    args.selectedBackends.length > 0
+  ) {
+    body.backends = [...args.selectedBackends];
+  }
   if (!args.invite.allow_pick) {
     return body;
   }

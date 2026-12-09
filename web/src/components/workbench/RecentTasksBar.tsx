@@ -48,7 +48,7 @@ export function RecentTasksBar({
               }`}
             />
             <span className="tabular-nums">
-              {t("在线节点 {0}/{1}", onlineBackendsCount, totalBackendsCount)}
+              {t("在线后端 {0}/{1}", onlineBackendsCount, totalBackendsCount)}
             </span>
           </span>
 

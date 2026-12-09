@@ -446,10 +446,10 @@ export function ExportNodesModal({
               options={[
                 ...result.backends.map((bid) => ({
                   value: bid,
-                  label: t("按执行节点：{0}", result.backend_names?.[bid] || bid),
+                  label: t("按测速后端：{0}", result.backend_names?.[bid] || bid),
                 })),
-                { value: "any", label: t("任一执行节点达标") },
-                { value: "all", label: t("全部执行节点均达标") },
+                { value: "any", label: t("任一测速后端达标") },
+                { value: "all", label: t("全部测速后端均达标") },
               ]}
             />
           </label>

@@ -222,6 +222,37 @@ describe("filterAndSortReportRows", () => {
 
     const byName = filterAndSortReportRows(rows, { sortCol: "name" });
     assert.equal(byName[0].nodeId, "n4"); // Broken-Node
+
+    const byNameDesc = filterAndSortReportRows(rows, {
+      sortCol: "name",
+      sortDir: "desc",
+    });
+    assert.equal(byNameDesc[0].nodeId, "n3"); // JP-BGP-01
+
+    const byProtocol = filterAndSortReportRows(rows, {
+      sortCol: "protocol",
+      sortDir: "asc",
+    });
+    assert.deepEqual(
+      byProtocol.map((r) => r.protocol),
+      ["ss", "trojan", "vless", "vmess"]
+    );
+
+    const byItemLatencyDesc = filterAndSortReportRows(rows, {
+      sortCol: "item:latency.tcp",
+      sortDir: "desc",
+    });
+    // Missing/failed n4 stays last even when descending
+    assert.deepEqual(
+      byItemLatencyDesc.map((r) => r.nodeId),
+      ["n3", "n2", "n1", "n4"]
+    );
+
+    const byItemDownload = filterAndSortReportRows(rows, {
+      sortCol: "item:bandwidth.download",
+    });
+    assert.equal(byItemDownload[0].nodeId, "n2"); // 220 Mbps
+    assert.equal(byItemDownload[1].nodeId, "n1"); // 100 Mbps
   });
 });
 

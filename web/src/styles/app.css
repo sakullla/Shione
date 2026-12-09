@@ -4,25 +4,25 @@
 
 :root {
   color-scheme: light;
-  --bg: #f6f8fa;
+  --bg: #f8fafc;
   --surface: #ffffff;
-  --surface-2: #f1f4f8;
-  --surface-3: #e5ebf2;
+  --surface-2: #f1f5f9;
+  --surface-3: #e2e8f0;
   --surface-elevated: #ffffff;
-  --line: rgba(15, 23, 42, 0.08);
-  --line-strong: rgba(15, 23, 42, 0.15);
+  --line: rgba(15, 23, 42, 0.085);
+  --line-strong: rgba(15, 23, 42, 0.16);
   --ink: #0f172a;
   --ink-2: #334155;
   --muted: #64748b;
 
-  --brand: #0a7b9a;
-  --brand-2: #0284c7;
-  --brand-hover: #086883;
-  --brand-soft: rgba(10, 123, 154, 0.085);
-  --brand-line: rgba(10, 123, 154, 0.24);
-  --brand-ink: #08637c;
+  --brand: #0284c7;
+  --brand-2: #0891b2;
+  --brand-hover: #0369a1;
+  --brand-soft: rgba(2, 132, 199, 0.085);
+  --brand-line: rgba(2, 132, 199, 0.24);
+  --brand-ink: #0369a1;
   --brand-on: #ffffff;
-  --ring: rgba(10, 123, 154, 0.22);
+  --ring: rgba(2, 132, 199, 0.24);
 
   --ok: #059669;
   --ok-soft: rgba(5, 150, 105, 0.09);
@@ -101,6 +101,8 @@
     background-color: var(--bg);
     color: var(--ink);
     font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;

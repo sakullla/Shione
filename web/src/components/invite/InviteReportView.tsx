@@ -1,8 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Activity,
-  ChevronLeft,
-  ChevronRight,
   Columns3,
   Copy,
   FileSpreadsheet,
@@ -32,10 +30,12 @@ import {
 import {
   buildTopologyFlow,
   computeReportKpis,
+  defaultSortDirForColumn,
   filterAndSortReportRows,
   normalizeReportRows,
   resolveActiveBackendRunning,
   type ReportRowFilter,
+  type ReportSortDir,
 } from "@/lib/reportMetrics";
 import { haptic } from "@/lib/telegram";
 import { computeColumnPeaks } from "@/components/NodeMetricBadges";
@@ -108,6 +108,7 @@ export function InviteReportView({
   const [search, setSearch] = useState("");
   const [rowFilter, setRowFilter] = useState<ReportRowFilter>("all");
   const [sortCol, setSortCol] = useState<string>("original");
+  const [sortDir, setSortDir] = useState<ReportSortDir>("asc");
   const [activeBackendTab, setActiveBackendTab] = useState<string>("");
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
 
@@ -125,8 +126,11 @@ export function InviteReportView({
     footer: "",
   });
   const [pngHideCols, setPngHideCols] = useState<string[]>([]);
+  const [pngPageSize, setPngPageSize] = useState<number>(DEFAULT_REPORT_PAGE_SIZE);
   const [pngPage, setPngPage] = useState<number>(1);
   const [pngLoading, setPngLoading] = useState<boolean>(true);
+  const [pngError, setPngError] = useState<boolean>(false);
+  const [pngRetryTick, setPngRetryTick] = useState<number>(0);
   const [copyingPng, setCopyingPng] = useState<boolean>(false);
   const [lightboxOpen, setLightboxOpen] = useState<boolean>(false);
 
@@ -225,8 +229,8 @@ export function InviteReportView({
   );
 
   const displayedRows = useMemo(
-    () => filterAndSortReportRows(rows, { search, rowFilter, sortCol }),
-    [rows, search, rowFilter, sortCol]
+    () => filterAndSortReportRows(rows, { search, rowFilter, sortCol, sortDir }),
+    [rows, search, rowFilter, sortCol, sortDir]
   );
 
   const topologyFlow = useMemo(
@@ -281,11 +285,12 @@ export function InviteReportView({
   );
 
   const totalPngPages = useMemo(() => {
+    if (pngPageSize <= 0) return 1;
     const count =
       result?.node_order?.length || taskStatus?.progress?.nodes_total || 0;
-    if (count <= DEFAULT_REPORT_PAGE_SIZE) return 1;
-    return Math.max(1, Math.ceil(count / DEFAULT_REPORT_PAGE_SIZE));
-  }, [result?.node_order?.length, taskStatus?.progress?.nodes_total]);
+    if (count <= pngPageSize) return 1;
+    return Math.max(1, Math.ceil(count / pngPageSize));
+  }, [pngPageSize, result?.node_order?.length, taskStatus?.progress?.nodes_total]);
 
   const effectivePngPage = Math.max(1, Math.min(pngPage, totalPngPages));
 
@@ -301,12 +306,15 @@ export function InviteReportView({
     params.set("lang", lang);
     params.set("mask_ip", String(pngMaskIP));
     params.set("hide_columns", pngHideCols.join(","));
-    params.set("page", String(effectivePngPage));
-    params.set("page_size", String(DEFAULT_REPORT_PAGE_SIZE));
+    if (pngPageSize > 0) {
+      params.set("page", String(effectivePngPage));
+      params.set("page_size", String(pngPageSize));
+    }
     if (pngSortBy) params.set("sort_by", pngSortBy);
     if (debouncedPngText.title) params.set("title", debouncedPngText.title);
     if (debouncedPngText.brand) params.set("brand", debouncedPngText.brand);
     if (debouncedPngText.footer) params.set("footer", debouncedPngText.footer);
+    if (pngRetryTick > 0) params.set("_r", String(pngRetryTick));
     return `/v1/telegram/invites/${encodeURIComponent(cleanId)}/report.png?${params.toString()}`;
   }, [
     cleanId,
@@ -316,14 +324,17 @@ export function InviteReportView({
     lang,
     pngMaskIP,
     pngHideCols,
+    pngPageSize,
     effectivePngPage,
     pngSortBy,
     debouncedPngText,
+    pngRetryTick,
   ]);
 
   useEffect(() => {
     if (effectiveView === "png" && pngUrl) {
       setPngLoading(true);
+      setPngError(false);
     }
   }, [effectiveView, pngUrl]);
 
@@ -512,7 +523,7 @@ export function InviteReportView({
       )}
 
       {backendNotices.length > 0 && (
-        <AlertBanner tone="info" title={t("执行节点说明")}>
+        <AlertBanner tone="info" title={t("测速后端说明")}>
           <ul className="space-y-0.5 text-xs">
             {backendNotices.map((n, i) => (
               <li key={i}>
@@ -734,131 +745,113 @@ export function InviteReportView({
         />
       )}
 
-      {/* Mode 1: Shared WYSIWYG PNG Studio + Pagination */}
+      {/* Mode 1: Shared WYSIWYG PNG Studio + Integrated Pagination */}
       {effectiveView === "png" && isTaskTerminal && (
-        <div className="space-y-3">
-          <PngStudioPanel
-            pngUrl={pngUrl}
-            title={reportTitle}
-            downloadName={`shione-invite-${cleanId.slice(0, 8)}-p${effectivePngPage}.png`}
-            pngLoading={pngLoading}
-            onImageLoad={() => setPngLoading(false)}
-            onImageError={() => setPngLoading(false)}
-            copyingPng={copyingPng}
-            onCopyPng={copyPngImage}
-            onOpenLightbox={() => setLightboxOpen(true)}
-            pngTheme={pngTheme}
-            onPngThemeChange={(v) => {
-              setPngTheme(v);
-              setPngPage(1);
-            }}
-            pngScale={pngScale}
-            onPngScaleChange={(v) => {
-              setPngScale(v);
-              setPngPage(1);
-            }}
-            pngSortBy={pngSortBy}
-            onPngSortByChange={(v) => {
-              setPngSortBy(v);
-              setPngPage(1);
-            }}
-            pngMaskIP={pngMaskIP}
-            onPngMaskIPChange={(v) => {
-              setPngMaskIP(v);
-              setPngLoading(true);
-            }}
-            pngTitle={pngTitle}
-            onPngTitleChange={setPngTitle}
-            pngBrand={pngBrand}
-            onPngBrandChange={setPngBrand}
-            pngFooter={pngFooter}
-            onPngFooterChange={setPngFooter}
-            pngHideCols={pngHideCols}
-            onToggleHideCol={(colId) => {
-              setPngHideCols((prev) =>
-                prev.includes(colId)
-                  ? prev.filter((x) => x !== colId)
-                  : [...prev, colId]
-              );
-              setPngLoading(true);
-            }}
-          />
-
-          {totalPngPages > 1 && (
-            <div className="card-surface flex items-center justify-between gap-2 rounded-xl px-4 py-2.5 text-xs">
-              <button
-                type="button"
-                disabled={effectivePngPage <= 1}
-                onClick={() =>
-                  setPngPage((p) => Math.max(1, Math.min(p, totalPngPages) - 1))
-                }
-                className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-medium disabled:opacity-40"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-                {t("上一页")}
-              </button>
-              <span className="text-[var(--muted)] tabular-nums">
-                {t("第 {0} / {1} 页", effectivePngPage, totalPngPages)}
-              </span>
-              <button
-                type="button"
-                disabled={effectivePngPage >= totalPngPages}
-                onClick={() =>
-                  setPngPage((p) =>
-                    Math.min(totalPngPages, Math.max(1, p) + 1)
-                  )
-                }
-                className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-medium disabled:opacity-40"
-              >
-                {t("下一页")}
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
-        </div>
+        <PngStudioPanel
+          pngUrl={pngUrl}
+          title={reportTitle}
+          downloadName={`shione-invite-${cleanId.slice(0, 8)}${totalPngPages > 1 ? `-p${effectivePngPage}` : ""}.png`}
+          pngLoading={pngLoading}
+          pngError={pngError}
+          onImageLoad={() => {
+            setPngLoading(false);
+            setPngError(false);
+          }}
+          onImageError={() => {
+            setPngLoading(false);
+            setPngError(true);
+          }}
+          onRetryPng={() => {
+            setPngError(false);
+            setPngLoading(true);
+            setPngRetryTick((n) => n + 1);
+          }}
+          copyingPng={copyingPng}
+          onCopyPng={copyPngImage}
+          onOpenLightbox={() => setLightboxOpen(true)}
+          pngTheme={pngTheme}
+          onPngThemeChange={(v) => {
+            setPngTheme(v);
+            setPngPage(1);
+          }}
+          pngScale={pngScale}
+          onPngScaleChange={(v) => {
+            setPngScale(v);
+            setPngPage(1);
+          }}
+          pngSortBy={pngSortBy}
+          onPngSortByChange={(v) => {
+            setPngSortBy(v);
+            setPngPage(1);
+          }}
+          pngMaskIP={pngMaskIP}
+          onPngMaskIPChange={(v) => {
+            setPngMaskIP(v);
+            setPngLoading(true);
+          }}
+          pngTitle={pngTitle}
+          onPngTitleChange={setPngTitle}
+          pngBrand={pngBrand}
+          onPngBrandChange={setPngBrand}
+          pngFooter={pngFooter}
+          onPngFooterChange={setPngFooter}
+          pngHideCols={pngHideCols}
+          onToggleHideCol={(colId) => {
+            setPngHideCols((prev) =>
+              prev.includes(colId)
+                ? prev.filter((x) => x !== colId)
+                : [...prev, colId]
+            );
+            setPngLoading(true);
+          }}
+          pngPage={effectivePngPage}
+          totalPngPages={totalPngPages}
+          onPngPageChange={setPngPage}
+          pngPageSize={pngPageSize}
+          onPngPageSizeChange={(size) => {
+            setPngPageSize(size);
+            setPngPage(1);
+          }}
+        />
       )}
 
-      {/* Mode 2: Shared Node Details Table + Inline SVG Topology */}
+      {/* Mode 2: Shared Node Details Table (topology decoupled to dedicated tab) */}
       {effectiveView === "table" &&
         hasMatchingResult &&
         result &&
         rows.length > 0 && (
-          <div className="space-y-4">
-            <NodeResultsTable
-              mode="table"
-              listKey={JSON.stringify([
-                cleanId,
-                activeBackend,
-                search,
-                rowFilter,
-                sortCol,
-              ])}
-              result={result}
-              rows={displayedRows}
-              itemLabels={itemMeta}
-              columnPeaks={columnPeaks}
-              search={search}
-              onSearchChange={setSearch}
-              rowFilter={rowFilter}
-              onRowFilterChange={setRowFilter}
-              sortCol={sortCol}
-              onSortColChange={setSortCol}
-              onSelectNode={setDrawerNodeId}
-              counts={{
-                all: rows.length,
-                healthy: kpis.healthy,
-                issues: kpis.issues,
-              }}
-            />
-
-            {hasTopology && (
-              <TopologyFlowView
-                flow={topologyFlow}
-                listKey={`${cleanId}:${activeBackend}`}
-                onSelectNode={setDrawerNodeId}
-              />
-            )}
-          </div>
+          <NodeResultsTable
+            mode="table"
+            listKey={JSON.stringify([
+              cleanId,
+              activeBackend,
+              search,
+              rowFilter,
+              sortCol,
+              sortDir,
+            ])}
+            result={result}
+            rows={displayedRows}
+            itemLabels={itemMeta}
+            columnPeaks={columnPeaks}
+            search={search}
+            onSearchChange={setSearch}
+            rowFilter={rowFilter}
+            onRowFilterChange={setRowFilter}
+            sortCol={sortCol}
+            sortDir={sortDir}
+            onSortColChange={(next) => {
+              setSortCol(next);
+              setSortDir(defaultSortDirForColumn(next));
+            }}
+            onSortDirChange={setSortDir}
+            onSelectNode={setDrawerNodeId}
+            counts={{
+              all: rows.length,
+              healthy: kpis.healthy,
+              issues: kpis.issues,
+            }}
+          />
         )}
 
       {/* Mode 3: Multi-Backend Side-by-Side Comparison */}
