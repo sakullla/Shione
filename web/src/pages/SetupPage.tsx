@@ -100,6 +100,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
     });
     return list;
   }, [
+    lang,
     accountReady,
     hasTargets,
     hasProbes,

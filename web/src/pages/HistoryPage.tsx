@@ -78,7 +78,7 @@ function statusDotClass(state?: string): string {
 }
 
 export function HistoryPage() {
-  const { activeGroup } = useApp();
+  const { activeGroup, lang } = useApp();
   const { toast, confirm } = useToast();
 
   const [loading, setLoading] = useState(true);
@@ -207,7 +207,7 @@ export function HistoryPage() {
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [tasks, query, stateFilter]);
+  }, [tasks, query, stateFilter, lang]);
 
   const deletableVisible = useMemo(
     () => filtered.filter((x) => isTerminalState(x.state)),

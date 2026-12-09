@@ -198,6 +198,18 @@ export function InvitePage({
   const [resultLoading, setResultLoading] = useState(false);
   const [resultError, setResultError] = useState("");
   const [resultReloadTick, setResultReloadTick] = useState(0);
+  const taskReqSeqRef = useRef(0);
+  const unmountedRef = useRef(false);
+  const taskStatusRef = useRef<TaskStatus | null>(null);
+  taskStatusRef.current = taskStatus;
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      taskReqSeqRef.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     document.title = `${t("群聊受邀测速")} · ${t("汐音")}`;
@@ -289,6 +301,7 @@ export function InvitePage({
 
   // Reset and load when inviteId or auth changes
   useEffect(() => {
+    taskReqSeqRef.current += 1;
     setInvite(null);
     setLoadError(null);
     setReleased(false);
@@ -365,21 +378,37 @@ export function InvitePage({
     if (!shouldPollInviteState) return;
     let timer = 0;
     let stopped = false;
+    let inFlight = false;
 
-    const poll = async () => {
+    const scheduleNext = () => {
       if (stopped || document.hidden) return;
-      await loadInvite({ silent: true });
-      if (!stopped) {
-        timer = window.setTimeout(poll, 3000);
-      }
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void poll();
+      }, 3000);
     };
 
-    timer = window.setTimeout(poll, 3000);
-    const onVis = () => {
-      if (!document.hidden && !stopped) {
-        window.clearTimeout(timer);
-        poll();
+    const poll = async () => {
+      if (stopped || document.hidden || inFlight) return;
+      inFlight = true;
+      window.clearTimeout(timer);
+      try {
+        await loadInvite({ silent: true });
+      } finally {
+        inFlight = false;
       }
+      scheduleNext();
+    };
+
+    scheduleNext();
+    const onVis = () => {
+      if (stopped || document.hidden) {
+        window.clearTimeout(timer);
+        return;
+      }
+      if (inFlight) return;
+      window.clearTimeout(timer);
+      void poll();
     };
     document.addEventListener("visibilitychange", onVis);
     return () => {
@@ -396,8 +425,10 @@ export function InvitePage({
   );
   const isTaskActive = Boolean(isSubmitted && !isTaskTerminal && !taskError);
 
-  const fetchTaskAndLiveResult = useCallback(async () => {
-    if (!cleanId) return;
+  const fetchTaskAndLiveResult = useCallback(async (): Promise<TaskStatus | null> => {
+    if (!cleanId) return null;
+    const seq = ++taskReqSeqRef.current;
+    const isStale = () => unmountedRef.current || seq !== taskReqSeqRef.current;
     try {
       const [freshStatus, freshResult] = await Promise.all([
         api<TaskStatus>(
@@ -407,19 +438,52 @@ export function InvitePage({
           `/v1/telegram/invites/${encodeURIComponent(cleanId)}/result`
         ).catch(() => null),
       ]);
-      setTaskStatus(freshStatus);
+      if (isStale()) return null;
+      const curStatus = taskStatusRef.current;
+      if (
+        curStatus &&
+        curStatus.task_id === freshStatus.task_id &&
+        isTerminalState(curStatus.state) &&
+        !isTerminalState(freshStatus.state)
+      ) {
+        return curStatus;
+      }
+      setTaskStatus((prev) => {
+        if (
+          prev &&
+          prev.task_id === freshStatus.task_id &&
+          isTerminalState(prev.state) &&
+          !isTerminalState(freshStatus.state)
+        ) {
+          return prev;
+        }
+        return freshStatus;
+      });
       setTaskError(null);
-      if (freshResult) {
-        setResult(freshResult);
+      if (freshResult && !isStale()) {
+        setResult((prev) => {
+          if (
+            prev &&
+            prev.task_id === freshResult.task_id &&
+            isTerminalState(prev.state) &&
+            !isTerminalState(freshResult.state)
+          ) {
+            return prev;
+          }
+          return freshResult;
+        });
         setResultError("");
       }
+      return freshStatus;
     } catch (err) {
+      if (isStale()) return null;
       if (err instanceof ApiError) {
         setTaskError({
           code: err.code || (err.status === 404 ? "not_found" : "error"),
           message: err.message,
         });
       }
+      return null;
     }
   }, [cleanId]);
 
@@ -427,6 +491,9 @@ export function InvitePage({
     if (!isSubmitted || !cleanId) return;
     if (taskStatus && taskStatus.task_id === invite?.task_id) return;
     let cancelled = false;
+    const seq = ++taskReqSeqRef.current;
+    const isStale = () =>
+      cancelled || unmountedRef.current || seq !== taskReqSeqRef.current;
     setTaskLoading(true);
     setTaskError(null);
     Promise.all([
@@ -438,7 +505,7 @@ export function InvitePage({
       ).catch(() => null),
     ])
       .then(([st, res]) => {
-        if (cancelled) return;
+        if (isStale()) return;
         setTaskStatus(st);
         setTaskError(null);
         if (res) {
@@ -447,7 +514,7 @@ export function InvitePage({
         }
       })
       .catch((err) => {
-        if (cancelled) return;
+        if (isStale()) return;
         if (err instanceof ApiError) {
           setTaskError({
             code: err.code || (err.status === 404 ? "not_found" : "error"),
@@ -462,7 +529,7 @@ export function InvitePage({
         }
       })
       .finally(() => {
-        if (!cancelled) setTaskLoading(false);
+        if (!isStale()) setTaskLoading(false);
       });
     return () => {
       cancelled = true;
@@ -473,21 +540,41 @@ export function InvitePage({
     if (!isTaskActive || !cleanId) return;
     let timer = 0;
     let stopped = false;
+    let inFlight = false;
 
-    const poll = async () => {
+    const scheduleNext = () => {
       if (stopped || document.hidden) return;
-      await fetchTaskAndLiveResult();
-      if (!stopped) {
-        timer = window.setTimeout(poll, 1500);
-      }
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void poll();
+      }, 1500);
     };
 
-    timer = window.setTimeout(poll, 1500);
-    const onVis = () => {
-      if (!document.hidden && !stopped) {
-        window.clearTimeout(timer);
-        poll();
+    const poll = async () => {
+      if (stopped || document.hidden || inFlight) return;
+      inFlight = true;
+      window.clearTimeout(timer);
+      try {
+        const freshStatus = await fetchTaskAndLiveResult();
+        if (stopped) return;
+        if (freshStatus && isTerminalState(freshStatus.state)) {
+          return;
+        }
+      } finally {
+        inFlight = false;
       }
+      scheduleNext();
+    };
+
+    scheduleNext();
+    const onVis = () => {
+      if (stopped || document.hidden) {
+        window.clearTimeout(timer);
+        return;
+      }
+      if (inFlight) return;
+      window.clearTimeout(timer);
+      void poll();
     };
     document.addEventListener("visibilitychange", onVis);
     return () => {
@@ -501,6 +588,9 @@ export function InvitePage({
   useEffect(() => {
     if (!isSubmitted || !isTaskTerminal || !cleanId) return;
     let cancelled = false;
+    const seq = ++taskReqSeqRef.current;
+    const isStale = () =>
+      cancelled || unmountedRef.current || seq !== taskReqSeqRef.current;
 
     const fetchFinalResult = async () => {
       setResultLoading(true);
@@ -509,13 +599,13 @@ export function InvitePage({
       for (let attempt = 0; attempt < 2; attempt++) {
         if (attempt > 0) {
           await new Promise((r) => window.setTimeout(r, 500));
-          if (cancelled) return;
+          if (isStale()) return;
         }
         try {
           const res = await api<TaskResult>(
             `/v1/telegram/invites/${encodeURIComponent(cleanId)}/result`
           );
-          if (cancelled) return;
+          if (isStale()) return;
           setResult(res);
           setResultError("");
           setResultLoading(false);
@@ -524,7 +614,7 @@ export function InvitePage({
           lastErr = err;
         }
       }
-      if (!cancelled) {
+      if (!isStale()) {
         setResultError(
           lastErr instanceof Error ? lastErr.message : t("无法加载节点明细。")
         );
@@ -546,7 +636,7 @@ export function InvitePage({
   const inputTooLarge = inputBytes > MAX_INPUT_BYTES;
   const inputSummary = useMemo(
     () => detectInputSummary(inputText),
-    [inputText]
+    [inputText, lang]
   );
 
   const selectedPreset = useMemo<InvitePresetOption | null>(() => {
