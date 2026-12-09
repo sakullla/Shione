@@ -3,6 +3,7 @@ package telegram
 import (
 	"fmt"
 	"html"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -442,15 +443,26 @@ func formatPreview(l lang, p control.Preview) string {
 		facts = append(facts, fact(l, "检测", trf(l, "%d 项：%s", len(labels), listPreview(l, labels, 3))))
 	}
 	if len(p.Backends) > 0 {
-		names := make([]string, 0, len(p.Backends))
-		for _, backend := range p.Backends {
-			name := esc(backend.Name)
-			if backend.State == model.BackendOffline || backend.State == model.BackendDegraded {
-				name += trf(l, "（%s）", backendStateName(l, backend.State))
+		if len(p.SelectedBackends) == 0 {
+			facts = append(facts, fact(l, "后端", tr(l, "未选择（请先选择执行后端）")))
+		} else {
+			names := make([]string, 0, len(p.SelectedBackends))
+			for _, backend := range p.Backends {
+				if !slices.Contains(p.SelectedBackends, backend.ID) {
+					continue
+				}
+				name := esc(backend.Name)
+				if backend.State == model.BackendOffline || backend.State == model.BackendDegraded {
+					name += trf(l, "（%s）", backendStateName(l, backend.State))
+				}
+				names = append(names, name)
 			}
-			names = append(names, name)
+			if len(names) > 0 {
+				facts = append(facts, fact(l, "后端", listJoin(l, names)))
+			} else {
+				facts = append(facts, fact(l, "后端", tr(l, "未选择（请先选择执行后端）")))
+			}
 		}
-		facts = append(facts, fact(l, "后端", listJoin(l, names)))
 	}
 	if tLine := previewThreadsLine(l, p); tLine != "" {
 		facts = append(facts, tLine)

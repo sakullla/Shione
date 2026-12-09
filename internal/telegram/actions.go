@@ -1401,13 +1401,20 @@ func (b *Bot) previewCard(ctx context.Context, s *session, p control.Preview, pr
 	zeroValid := p.Filtered == 0 && p.Valid == 0 && (s.Input != nil || len(p.BackendItems) == 0)
 	var rows [][]choice
 	if !zeroValid {
-		if p.Filtered > 0 && len(p.Selection.Selected) > 0 && len(p.Restrictions) == 0 {
+		needBackendPick := p.Filtered > 0 && len(p.Selection.Selected) > 0 && len(p.Restrictions) == 0 && len(p.SelectedBackends) == 0 && s.Input != nil
+		if p.Filtered > 0 && len(p.Selection.Selected) > 0 && len(p.Restrictions) == 0 && len(p.SelectedBackends) > 0 {
 			rows = append(rows, []choice{{lblLaunch, "confirm", draftVersion(p.DraftID, p.Revision)}})
+		} else if needBackendPick {
+			rows = append(rows, []choice{{lblBackends, "backends", ""}})
 		} else if s.Input != nil && p.Valid > 0 && p.Filtered == 0 && !p.Filter.Empty() {
 			rows = append(rows, []choice{{lblClearFilter, "filter-clear", ""}})
 		}
 		if s.Input != nil {
-			rows = append(rows, []choice{{lblItems, "items", ""}, {lblBackends, "backends", ""}}, []choice{{lblParams, "params", ""}, {lblAdjust, "more", ""}})
+			if needBackendPick {
+				rows = append(rows, []choice{{lblItems, "items", ""}, {lblParams, "params", ""}}, []choice{{lblAdjust, "more", ""}})
+			} else {
+				rows = append(rows, []choice{{lblItems, "items", ""}, {lblBackends, "backends", ""}}, []choice{{lblParams, "params", ""}, {lblAdjust, "more", ""}})
+			}
 		} else if len(p.BackendItems) > 0 {
 			rows = append(rows, []choice{{lblCapabilities, "capabilities", "0/0"}})
 		}
@@ -1503,6 +1510,8 @@ func (b *Bot) confirmReadyCard(ctx context.Context, s *session, p control.Previe
 	var rows [][]choice
 	if !zeroValid {
 		switch {
+		case len(p.SelectedBackends) == 0 && s.Input != nil:
+			rows = append(rows, []choice{{lblBackends, "backends", ""}})
 		case p.Filtered > 0 && len(p.Selection.Selected) > 0 && len(p.Unavailable) == 0 && len(p.Restrictions) == 0 && !allOffline && !quotaBlocked:
 			rows = append(rows, []choice{{lblLaunch, "confirm", draftVersion(p.DraftID, p.Revision)}})
 		case s.Input != nil && p.Valid > 0 && p.Filtered == 0 && !p.Filter.Empty():
@@ -1821,12 +1830,16 @@ func (b *Bot) pickBackend(ctx context.Context, s *session, id string) (next []st
 	if err != nil {
 		return nil, "", err
 	}
-	if !slices.ContainsFunc(list, func(v control.BackendView) bool { return v.ID == id }) {
+	idx := slices.IndexFunc(list, func(v control.BackendView) bool { return v.ID == id })
+	if idx < 0 {
 		return nil, tr(s.lang, "🚫 所选后端不可用"), nil
 	}
 	current := filterKnownBackends(s.Backends, list)
 	if slices.Contains(current, id) {
 		return slices.DeleteFunc(current, func(v string) bool { return v == id }), "", nil
+	}
+	if list[idx].State == model.BackendOffline {
+		return nil, tr(s.lang, "🔴 该后端当前离线，不可选择"), nil
 	}
 	limit := b.maxBackends(ctx)
 	if len(current) >= limit {

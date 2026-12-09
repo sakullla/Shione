@@ -59,12 +59,12 @@ func TestPageDeliveryReauthorizesAfterFirstPhoto(t *testing.T) {
 					t.Errorf("unlink: %v", err)
 				}
 			}
+			// Force fallback from sendMediaGroup to per-page uploads to verify
+			// per-page re-authorization between page 1 and page 2.
+			e.api.mu.Lock()
+			e.api.mediaGroupFault = true
+			e.api.mu.Unlock()
 			if mode == "auto-unlink" {
-				// Force fallback from sendMediaGroup to per-page uploads to verify
-				// per-page re-authorization between page 1 and page 2.
-				e.api.mu.Lock()
-				e.api.mediaGroupFault = true
-				e.api.mu.Unlock()
 				e.bot.drain(ctx)
 				var state string
 				if err := e.bot.db.QueryRow("SELECT state FROM tg_pages WHERE task=? AND page=2", id).Scan(&state); err != nil || state != "failed" {

@@ -16,7 +16,6 @@ import (
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/importer"
 	"github.com/tideecho/tideecho/internal/model"
-	"github.com/tideecho/tideecho/internal/report"
 )
 
 // Config configures a Bot. Controller and Client are required.
@@ -377,7 +376,17 @@ func (b *Bot) lockChat(key updateLockKey) func() {
 }
 
 func (b *Bot) lockCard(d delivery) func() {
-	key := cardLockKey{task: d.Task, chat: d.Chat, thread: d.Thread, kind: d.Kind}
+	return b.lockCardKey(cardLockKey{task: d.Task, chat: d.Chat, thread: d.Thread, kind: d.Kind})
+}
+
+func (b *Bot) lockInviteCard(chatID, cardID int64, invID string) func() {
+	if cardID > 0 {
+		return b.lockCardKey(cardLockKey{task: "msg:" + strconv.FormatInt(cardID, 10), chat: chatID, kind: "invite_msg"})
+	}
+	return b.lockCardKey(cardLockKey{task: "inv:" + invID, chat: chatID, kind: "invite"})
+}
+
+func (b *Bot) lockCardKey(key cardLockKey) func() {
 	b.cardMu.Lock()
 	if b.cardLocks == nil {
 		b.cardLocks = map[cardLockKey]*chatLockEntry{}
@@ -614,7 +623,11 @@ func (b *Bot) handleInput(ctx context.Context, sess *session, text string) error
 		return b.replyHint(ctx, sess.ChatID, "📭 输入为空")
 	}
 	b.sendTyping(sess.ChatID, sess.ThreadID, "typing")
+	keepExplicitBackends := sess.BackendsModified && sess.Input == nil && sess.DraftID == "" && sess.TaskID == ""
 	b.resetChoice(sess)
+	if !keepExplicitBackends {
+		sess.Backends = nil
+	}
 	sess.ConfirmMode = false
 	sess.Input = &req
 	sess.DraftID = ""
@@ -647,7 +660,11 @@ func (b *Bot) handleDocument(ctx context.Context, sess *session, doc *Document) 
 		return b.sessionErrorCard(ctx, sess, err)
 	}
 	req := control.InputRequest{Kind: model.InputAuto, Value: string(data), FileName: doc.FileName}
+	keepExplicitBackends := sess.BackendsModified && sess.Input == nil && sess.DraftID == "" && sess.TaskID == ""
 	b.resetChoice(sess)
+	if !keepExplicitBackends {
+		sess.Backends = nil
+	}
 	sess.ConfirmMode = false
 	sess.Input = &req
 	sess.DraftID = ""
@@ -1118,6 +1135,7 @@ func (b *Bot) handleBackends(ctx context.Context, sess *session, args string) er
 		return b.reply(ctx, sess.ChatID, trf(l, "❌ 单次测试最多 %d 个后端，已指定 %d 个", limit, len(selected)))
 	}
 	sess.Backends = selected
+	sess.BackendsModified = true
 	if sess.GroupID == "" {
 		chosen := slices.Clone(selected)
 		_ = b.updateUserPrefs(ctx, sess.Actor, func(p *control.UserPreferences) {
@@ -1785,29 +1803,7 @@ func (b *Bot) DeliverReport(ctx context.Context, actorID string, chatID int64, t
 }
 
 func (b *Bot) sendResultReport(ctx context.Context, actor string, chatID int64, result control.TaskResult) error {
-	if len(result.NodeOrder) == 0 && result.Failure == nil {
-		return b.reply(ctx, chatID, "📭 任务没有可渲染的节点")
-	}
-	l := b.langOf(ctx, chatID)
-	opts, size, total, err := b.reportOptions(ctx, actor, result, l)
-	if err != nil {
-		return b.replyControlError(ctx, chatID, err)
-	}
-	for i := 0; i < total; i++ {
-		page, err := report.RenderPage(result.ResultSet, model.NewPage(i, size, len(result.NodeOrder)), opts)
-		if err != nil {
-			return b.replyControlError(ctx, chatID, err)
-		}
-		caption := reportCaption(l, result, page)
-		filename := reportFilename(result, page.Index+1, page.Total)
-		if err := b.checkPrivateReportAccess(ctx, actor, chatID, result.TaskID); err != nil {
-			return err
-		}
-		if _, err := b.client.sendPage(ctx, chatID, filename, page.PNG, caption); err != nil {
-			return err
-		}
-	}
-	return nil
+	return b.deliverReportPages(ctx, actor, chatID, 0, result)
 }
 
 // ---------------------------------------------------------------------------
@@ -1846,6 +1842,8 @@ func localizeControlError(l lang, reqErr *control.RequestError) string {
 		out = trf(l, "❌ 单次测试最多 %d 个后端，已指定 %d 个", tooMany.MaxBackends, tooMany.Requested)
 	case lower == "backend is not available":
 		out = tr(l, "🚫 所选后端不可用")
+	case lower == "at least one backend is required":
+		out = tr(l, "🖥 请先选择至少一个在线执行后端")
 	case lower == "account already bound to telegram":
 		out = tr(l, "🔗 目标网页账号已绑定 Telegram，请先在网页端解绑后再试")
 	case lower == "telegram identity already bound to another account":
@@ -1965,7 +1963,7 @@ func errorNextSteps(e *control.RequestError) [][]choice {
 	switch {
 	case e.Code == control.CodeQuotaExceeded || lower == "insufficient remaining quota for this scope":
 		return [][]choice{{{lblAccount, "usage", ""}, homeChoice()}}
-	case e.Code == control.CodeBackendOffline || isTooMany || lower == "backend is not available" || lower == "backend is outside group allocation":
+	case e.Code == control.CodeBackendOffline || isTooMany || lower == "backend is not available" || lower == "backend is outside group allocation" || lower == "at least one backend is required":
 		return [][]choice{{{lblBackends, "backends", ""}, homeChoice()}}
 	case isSpeed || isConc:
 		return [][]choice{{{lblParams, "params", ""}, homeChoice()}}

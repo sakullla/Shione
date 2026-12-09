@@ -964,24 +964,56 @@ func (b *Bot) renderGroupInviteCard(ctx context.Context, ln launch, inv inviteRe
 }
 
 func (b *Bot) syncGroupInviteCard(ctx context.Context, ln launch, inv inviteRecord, lg lang) error {
-	if ln.Chat >= 0 || inv.State == inviteStateSubmitted {
+	if ln.Chat >= 0 || inv.State == inviteStateSubmitted || inv.TaskID != "" {
 		return nil
 	}
-	// Launches created without a group invite card (e.g. retest continuations)
-	// must never post a spurious canceled/expired card into the group topic.
-	if ln.Card == 0 && (inv.State == inviteStateCanceled || inv.State == inviteStateExpired) {
-		_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET card_synced_state=? WHERE id=?", inv.State, inv.ID)
+	// Read current state before locking to determine the card/message lock key
+	// and fetch LightCatalog without holding the card lock across RPCs.
+	curInv, curLn, err := b.readInvite(ctx, inv.ID)
+	if err != nil {
 		return nil
 	}
-	cat, _ := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
-	text, keys, err := b.renderGroupInviteCard(ctx, ln, inv, lg, cat)
+	if curLn.Chat >= 0 || curInv.State == inviteStateSubmitted || curInv.TaskID != "" || curInv.Claimed == -2 || (curLn.Task != "" && curLn.Task != "discarded") {
+		return nil
+	}
+	if curLn.Card == 0 && (curInv.State == inviteStateCanceled || curInv.State == inviteStateExpired) {
+		_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET card_synced_state=? WHERE id=? AND state=?", curInv.State, curInv.ID, curInv.State)
+		return nil
+	}
+	cat, _ := b.ctrl.LightCatalog(ctx, curLn.Actor, curLn.GroupID, curInv.Backends)
+
+	unlock := b.lockInviteCard(curLn.Chat, curLn.Card, curInv.ID)
+	defer unlock()
+
+	// Re-read SQLite under the per-card lock so a delayed async refresh can
+	// never clobber a newer submitted progress card, reissued card, or cancel.
+	freshInv, freshLn, err := b.readInvite(ctx, inv.ID)
+	if err != nil {
+		return nil
+	}
+	if freshLn.Chat >= 0 || freshInv.State == inviteStateSubmitted || freshInv.TaskID != "" || freshInv.Claimed == -2 || (freshLn.Task != "" && freshLn.Task != "discarded") {
+		return nil
+	}
+	if curLn.Card > 0 && freshLn.Card != curLn.Card {
+		return nil
+	}
+	// Launches created without a group invite card (e.g. retest continuations
+	// or superseded reissued invites) must never post a spurious card.
+	if freshLn.Card == 0 && (freshInv.State == inviteStateCanceled || freshInv.State == inviteStateExpired) {
+		_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET card_synced_state=? WHERE id=? AND state=?", freshInv.State, freshInv.ID, freshInv.State)
+		return nil
+	}
+	if freshLn.GroupID != curLn.GroupID || !slices.Equal(freshInv.Backends, curInv.Backends) {
+		cat, _ = b.ctrl.LightCatalog(ctx, freshLn.Actor, freshLn.GroupID, freshInv.Backends)
+	}
+	text, keys, err := b.renderGroupInviteCard(ctx, freshLn, freshInv, lg, cat)
 	if err != nil || text == "" {
 		return err
 	}
-	if ln.Card > 0 {
-		err = b.edit(ctx, ln.Chat, ln.Card, text, keys)
+	if freshLn.Card > 0 {
+		err = b.edit(ctx, freshLn.Chat, freshLn.Card, text, keys)
 		if err == nil {
-			_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET card_synced_state=? WHERE id=?", inv.State, inv.ID)
+			_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET card_synced_state=? WHERE id=? AND state=?", freshInv.State, freshInv.ID, freshInv.State)
 			return nil
 		}
 		var api *APIError
@@ -989,12 +1021,12 @@ func (b *Bot) syncGroupInviteCard(ctx context.Context, ln launch, inv inviteReco
 			return err
 		}
 	}
-	msg, sendErr := b.client.sendCard(ctx, ln.Chat, ln.Thread, text, keys)
+	msg, sendErr := b.client.sendCard(ctx, freshLn.Chat, freshLn.Thread, text, keys)
 	if sendErr != nil {
 		return sendErr
 	}
-	_, _ = b.db.ExecContext(ctx, "UPDATE tg_launches SET card=? WHERE id=?", msg.MessageID, ln.ID)
-	_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET card_synced_state=? WHERE id=?", inv.State, inv.ID)
+	_, _ = b.db.ExecContext(ctx, "UPDATE tg_launches SET card=? WHERE id=? AND (task='' OR task='discarded')", msg.MessageID, freshLn.ID)
+	_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET card_synced_state=? WHERE id=? AND state=?", freshInv.State, freshInv.ID, freshInv.State)
 	return nil
 }
 
@@ -1002,7 +1034,7 @@ func (b *Bot) syncGroupInviteCard(ctx context.Context, ln launch, inv inviteReco
 // handling async Telegram updates so the invitee receives their DM card
 // immediately without waiting on an extra group editMessageText RTT.
 func (b *Bot) syncGroupInviteCardAsync(ctx context.Context, ln launch, inv inviteRecord, lg lang) {
-	if ln.Chat >= 0 || inv.State == inviteStateSubmitted {
+	if ln.Chat >= 0 || inv.State == inviteStateSubmitted || inv.TaskID != "" {
 		return
 	}
 	if isAsyncDelivery(ctx) {
@@ -1253,7 +1285,9 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		newInv.TaskID = ""
 		newInv.InviteeChat = 0
 		newInv.CardSyncedState = ""
-		if len(filterKnownBackends(newInv.Backends, cat.Backends)) == 0 {
+		if online := filterOnlineBackends(newInv.Backends, cat.Backends); len(online) > 0 {
+			newInv.Backends = online
+		} else {
 			newInv.Backends = resolvedSpaceBackends(cat)
 		}
 
@@ -1359,11 +1393,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		}
 		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
 		b.answerAsync(ctx, q.ID)
-		text, keys, err := b.renderGroupInviteCard(ctx, ln, inv, lg, cat)
-		if err != nil {
-			return err
-		}
-		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
+		return b.syncGroupInviteCard(ctx, ln, inv, lg)
 
 	case "inv-presets":
 		b.answerAsync(ctx, q.ID)
@@ -1460,11 +1490,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		}
 		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
 		_ = b.answer(ctx, q.ID, tr(lg, "✅ 已切换方案"))
-		text, keys, err := b.renderGroupInviteCard(ctx, ln, inv, lg, cat)
-		if err != nil {
-			return err
-		}
-		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
+		return b.syncGroupInviteCard(ctx, ln, inv, lg)
 
 	case "inv-set-rule":
 		cat, err := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, nil)
@@ -1491,11 +1517,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		}
 		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
 		_ = b.answer(ctx, q.ID, tr(lg, "✅ 已切换方案"))
-		text, keys, err := b.renderGroupInviteCard(ctx, ln, inv, lg, cat)
-		if err != nil {
-			return err
-		}
-		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
+		return b.syncGroupInviteCard(ctx, ln, inv, lg)
 
 	case "inv-backends":
 		b.answerAsync(ctx, q.ID)
@@ -1607,7 +1629,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 			if _, err := b.db.ExecContext(ctx, "UPDATE tg_launches SET group_id='' WHERE id=?", ln.ID); err != nil {
 				return err
 			}
-			if rb := filterKnownBackends(inv.Backends, cat.Backends); len(rb) > 0 {
+			if rb := filterOnlineBackends(inv.Backends, cat.Backends); len(rb) > 0 {
 				inv.Backends = rb
 			} else {
 				inv.Backends = resolvedSpaceBackends(cat)
@@ -1634,7 +1656,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 			if _, err := b.db.ExecContext(ctx, "UPDATE tg_launches SET group_id=? WHERE id=?", groupID, ln.ID); err != nil {
 				return err
 			}
-			if rb := filterKnownBackends(inv.Backends, cat.Backends); len(rb) > 0 {
+			if rb := filterOnlineBackends(inv.Backends, cat.Backends); len(rb) > 0 {
 				inv.Backends = rb
 			} else {
 				inv.Backends = resolvedSpaceBackends(cat)
@@ -2295,11 +2317,14 @@ func (b *Bot) commitInviteDraft(ctx context.Context, id string, tg int64, name s
 			sl := b.langOf(ctx, ln.TGID)
 			body := groupSummary(sl, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now())
 			if keys, kErr := b.groupTaskKeys(ctx, d, summary.State.Terminal()); kErr == nil && ln.Card > 0 {
-				unlock := b.lockCard(d)
+				unlockMsg := b.lockInviteCard(ln.Chat, ln.Card, inv.ID)
+				unlockCard := b.lockCard(d)
 				if b.edit(ctx, ln.Chat, ln.Card, body, keys) == nil {
 					_ = b.setCard(ctx, d, ln.Card, body)
+					_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET card_synced_state=? WHERE id=? AND state=?", inviteStateSubmitted, inv.ID, inviteStateSubmitted)
 				}
-				unlock()
+				unlockCard()
+				unlockMsg()
 			}
 		}
 	} else {
@@ -3237,15 +3262,60 @@ func (b *Bot) sendInviteeAllPages(ctx context.Context, sponsorActor string, invi
 	if err != nil {
 		return err
 	}
+	const maxMediaGroup = 10
+	batch := make([]mediaItem, 0, min(total, maxMediaGroup))
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		if len(batch) > 1 {
+			_, sendErr := b.client.sendMediaGroup(ctx, inviteeChat, batch, 0, replyTo)
+			if sendErr == nil {
+				clear(batch)
+				batch = batch[:0]
+				replyTo = 0
+				return nil
+			}
+			var api *APIError
+			if !errors.As(sendErr, &api) || !(api.Code == 400 || api.Code == 413 || (api.Code == 429 && api.RetryAfter == 0)) {
+				return sendErr
+			}
+		}
+		for _, item := range batch {
+			if _, sendErr := b.client.sendPage(ctx, inviteeChat, item.Filename, item.Data, item.Caption, replyTo); sendErr != nil {
+				return sendErr
+			}
+			replyTo = 0
+		}
+		clear(batch)
+		batch = batch[:0]
+		return nil
+	}
 	for i := 0; i < total; i++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		p, err := report.RenderPage(res.ResultSet, model.NewPage(i, size, len(res.NodeOrder)), opts)
 		if err != nil {
 			return err
 		}
-		if _, err := b.client.sendPage(ctx, inviteeChat, reportFilename(res, p.Index+1, p.Total), p.PNG, reportCaption(lg, res, p), replyTo); err != nil {
-			return b.reply(ctx, inviteeChat, tr(lg, "❌ 报告未完全送达，可点选单页重新获取"))
+		asPhoto := shouldSendAsPhoto(p.PNG, inviteeChat < 0)
+		if len(batch) > 0 && asPhoto != batch[0].AsPhoto {
+			if err := flush(); err != nil {
+				return b.reply(ctx, inviteeChat, tr(lg, "❌ 报告未完全送达，可点选单页重新获取"))
+			}
 		}
-		replyTo = 0
+		batch = append(batch, mediaItem{
+			Filename: reportFilename(res, p.Index+1, p.Total),
+			Data:     p.PNG,
+			Caption:  reportCaption(lg, res, p),
+			AsPhoto:  asPhoto,
+		})
+		if len(batch) == maxMediaGroup || i+1 == total {
+			if err := flush(); err != nil {
+				return b.reply(ctx, inviteeChat, tr(lg, "❌ 报告未完全送达，可点选单页重新获取"))
+			}
+		}
 	}
 	return nil
 }

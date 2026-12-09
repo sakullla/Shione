@@ -598,3 +598,283 @@ func TestT3R1MultiBackendExplicitPickAndGroupDefaultItemsAndInviteHTTPContract(t
 		}
 	}
 }
+
+func TestT3A2AsyncClaimSyncNeverClobbersSubmittedOrCanceledCard(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnvWithExecutor(t, true, worker.NewLocalExecutor(worker.LocalOptions{StateDir: t.TempDir(), BackendID: "b1"}), func(c *Config) {
+		c.PollInterval = time.Hour
+	})
+	setupGroup(t, e)
+
+	// Case A: Stale claimed snapshot & delayed async claim sync MUST NOT overwrite a submitted live progress card.
+	e.groupMsg(t, &Message{
+		MessageID: 201, ThreadID: 81, From: &User{ID: 200, FirstName: "Sponsor"},
+		Text: "/invite@TestBot open",
+	})
+	openCard := e.api.cardAt(t, -10001, 81)
+	_, invID, _ := strings.Cut(findButton(t, openCard, "💬 私聊提交").URL, "?start=invite_")
+
+	// Claim invite as member 301 and capture the stale "claimed" snapshot before submission.
+	e.send(301, "/start invite_"+invID)
+	staleInv, staleLn, err := e.bot.readInvite(ctx, invID)
+	if err != nil || staleInv.State != inviteStateClaimed {
+		t.Fatalf("claimed snapshot = %+v err=%v", staleInv, err)
+	}
+
+	// Member 301 submits nodes -> group card evolves into live progress card.
+	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
+	e.click(t, 301, e.api.cardAt(t, 301, 0), "✅ 确认开测")
+	progressCard := e.api.cardAt(t, -10001, 81)
+	if progressCard.ID != openCard.ID || !strings.Contains(progressCard.Text, "⏳") {
+		t.Fatalf("expected live progress card after submit, got %+v", progressCard)
+	}
+
+	// Simulate a delayed background syncGroupInviteCard carrying the stale claimed snapshot!
+	if err := e.bot.syncGroupInviteCard(ctx, staleLn, staleInv, langZH); err != nil {
+		t.Fatalf("stale syncGroupInviteCard returned err: %v", err)
+	}
+	afterStaleSync := e.api.cardAt(t, -10001, 81)
+	if afterStaleSync.Text != progressCard.Text || strings.Contains(afterStaleSync.Text, "填写中") {
+		t.Fatalf("delayed stale claim sync clobbered live progress card!\ngot:  %q\nwant: %q", afterStaleSync.Text, progressCard.Text)
+	}
+	var syncedState string
+	_ = e.bot.db.QueryRowContext(ctx, `SELECT card_synced_state FROM tg_invites WHERE id=?`, invID).Scan(&syncedState)
+	if syncedState != inviteStateSubmitted {
+		t.Fatalf("card_synced_state = %q, want %q", syncedState, inviteStateSubmitted)
+	}
+
+	// Case A2: Real concurrent async claim sync racing with immediate submit under withAsyncDelivery!
+	eAsync := newBotEnvWithExecutor(t, true, worker.NewLocalExecutor(worker.LocalOptions{StateDir: t.TempDir(), BackendID: "b1"}), func(c *Config) {
+		c.PollInterval = time.Hour
+	})
+	setupGroup(t, eAsync)
+	eAsync.groupMsg(t, &Message{
+		MessageID: 203, ThreadID: 83, From: &User{ID: 200, FirstName: "Sponsor"},
+		Text: "/invite@TestBot open",
+	})
+	openCardAsync := eAsync.api.cardAt(t, -10001, 83)
+	_, invIDAsync, _ := strings.Cut(findButton(t, openCardAsync, "💬 私聊提交").URL, "?start=invite_")
+	asyncCtx := withAsyncDelivery(ctx)
+	if err := eAsync.bot.HandleUpdate(asyncCtx, Update{Message: &Message{
+		MessageID: 204, From: &User{ID: 301, FirstName: "Guest"}, Chat: Chat{ID: 301, Type: "private"}, Text: "/start invite_" + invIDAsync,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	eAsync.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
+	eAsync.click(t, 301, eAsync.api.cardAt(t, 301, 0), "✅ 确认开测")
+	eAsync.bot.Close()
+	finalAsyncCard := eAsync.api.cardAt(t, -10001, 83)
+	if finalAsyncCard.ID != openCardAsync.ID || !strings.Contains(finalAsyncCard.Text, "⏳") || strings.Contains(finalAsyncCard.Text, "填写中") {
+		t.Fatalf("concurrent async claim sync clobbered submitted progress card: %+v", finalAsyncCard)
+	}
+
+	// Case B: Stale claimed snapshot MUST NOT clobber a canceled invite card back to '填写中'.
+	e.groupMsg(t, &Message{
+		MessageID: 202, ThreadID: 82, From: &User{ID: 200, FirstName: "Sponsor"},
+		Text: "/invite@TestBot open",
+	})
+	openCard2 := e.api.cardAt(t, -10001, 82)
+	_, invID2, _ := strings.Cut(findButton(t, openCard2, "💬 私聊提交").URL, "?start=invite_")
+	e.send(301, "/start invite_"+invID2)
+	staleInv2, staleLn2, err := e.bot.readInvite(ctx, invID2)
+	if err != nil || staleInv2.State != inviteStateClaimed {
+		t.Fatalf("claimed snapshot 2 = %+v err=%v", staleInv2, err)
+	}
+	e.click(t, 200, e.api.cardAt(t, -10001, 82), lblCancel)
+	canceledCard := e.api.cardAt(t, -10001, 82)
+	if !strings.Contains(canceledCard.Text, "已取消") {
+		t.Fatalf("expected canceled card, got %q", canceledCard.Text)
+	}
+	if err := e.bot.syncGroupInviteCard(ctx, staleLn2, staleInv2, langZH); err != nil {
+		t.Fatalf("stale sync after cancel returned err: %v", err)
+	}
+	afterCancelSync := e.api.cardAt(t, -10001, 82)
+	if !strings.Contains(afterCancelSync.Text, "已取消") || strings.Contains(afterCancelSync.Text, "填写中") {
+		t.Fatalf("delayed stale claim sync clobbered canceled card: %q", afterCancelSync.Text)
+	}
+}
+
+func TestT3A2DMPreviewManualRequiredAndPickBackendOfflineRejection(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	registerBackend(t, e, "b2", "二号", false)
+	if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b3", Name: "离线节点", Kind: model.BackendLocal, State: model.BackendOffline,
+		Targets: []engine.Target{{Purpose: "latency", URL: "http://127.0.0.1:9"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed a stale backend on user 200's session (while UserPreferences has NO pinned DefaultBackends).
+	s, err := e.bot.loadSession(ctx, "200", 200, "personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Backends = []string{"b1"}
+	if err := e.bot.saveSession(ctx, s, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Fresh /preview MUST clear stale sess.Backends under manual_required, show unselected backend,
+	//    omit 🚀 立即开测, and present 🖥 执行后端 CTA!
+	e.send(200, "/preview "+nativeYAML)
+	prevCard := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(prevCard.Text, "未选择（请先选择执行后端）") {
+		t.Fatalf("DM /preview under manual_required did not show unselected backend: %q", prevCard.Text)
+	}
+	if strings.Contains(prevCard.Text, "离线节点") {
+		t.Fatalf("DM /preview displayed unselected backends as if selected: %q", prevCard.Text)
+	}
+	for _, row := range prevCard.Markup.Rows {
+		for _, btn := range row {
+			if btn.Text == lblLaunch {
+				t.Fatalf("DM /preview offered clickable launch button without any selected backend: %+v", prevCard.Markup.Rows)
+			}
+		}
+	}
+	findButton(t, prevCard, lblBackends)
+
+	// 2. Sending /run before selecting a backend MUST show localized backend-required message + backends button.
+	e.send(200, "/run")
+	runErrCard := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(runErrCard.Text, "请先选择至少一个在线执行后端") {
+		t.Fatalf("/run without backend returned unlocalized error: %q", runErrCard.Text)
+	}
+	findButton(t, runErrCard, lblBackends)
+
+	// 3. Open 🖥 执行后端 picker via the error card shortcut: clicking offline b3 MUST be rejected with toast and NOT select b3.
+	e.click(t, 200, runErrCard, lblBackends)
+	bkCard := e.api.cardAt(t, 200, 0)
+	e.click(t, 200, bkCard, "○ 离线节点")
+	if toast := e.api.lastToast(); !strings.Contains(toast, "离线") {
+		t.Fatalf("clicking offline backend toast = %q, want offline rejection", toast)
+	}
+	sAfterOffline, _ := e.bot.loadSession(ctx, "200", 200, "personal")
+	if slices.Contains(sAfterOffline.Backends, "b3") {
+		t.Fatalf("offline backend b3 was selected into sess.Backends: %v", sAfterOffline.Backends)
+	}
+
+	// 4. Selecting online b2 succeeds, returns to preview showing ONLY 二号, and unlocks 🚀 立即开测.
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 二号")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblDone)
+	readyPreview := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(readyPreview.Text, "二号") || strings.Contains(readyPreview.Text, "未选择") {
+		t.Fatalf("preview after selecting b2 = %q", readyPreview.Text)
+	}
+	findButton(t, readyPreview, lblLaunch)
+
+	// 5. Deselecting an already-selected backend that subsequently went offline MUST still be allowed in pickBackend.
+	sWithOffline := &session{Actor: "200", TGID: 200, ChatID: 200, Backends: []string{"b3"}, lang: langZH}
+	next, reject, err := e.bot.pickBackend(ctx, sWithOffline, "b3")
+	if err != nil || reject != "" || len(next) != 0 {
+		t.Fatalf("deselecting offline b3 failed: next=%v reject=%q err=%v", next, reject, err)
+	}
+}
+
+func TestT3A2ManualReportAndInviteeAllPagesUseSendMediaGroupAlbums(t *testing.T) {
+	ctx := context.Background()
+	var sb strings.Builder
+	sb.WriteString("proxies:\n")
+	for i := 1; i <= 20; i++ {
+		fmt.Fprintf(&sb, "  - {name: \"Node %02d\", type: trojan, server: 127.0.0.1, port: %d, password: p}\n", i, 4530+i)
+	}
+	twentyYAML := sb.String()
+
+	e := newBotEnvWithExecutor(t, true, worker.NewLocalExecutor(worker.LocalOptions{StateDir: t.TempDir(), BackendID: "b1"}), func(c *Config) {
+		c.PageSize = 10
+		c.PollInterval = time.Hour
+		c.DisableAutoReport = true
+	})
+	setupGroup(t, e)
+
+	// Case A: /report <taskID> (DeliverReport -> sendResultReport) batches multi-page output via sendMediaGroup!
+	e.send(200, "/test #fast "+twentyYAML)
+	dmTask := e.tasks("200")[0].TaskID
+	e.dispatch(dmTask)
+	e.send(200, "/report "+dmTask)
+
+	var reportAlbumCount int
+	for i := range e.api.photoCount() {
+		p := e.api.photo(i)
+		if p.ChatID == 200 && p.Method == "sendMediaGroup:photo" {
+			reportAlbumCount++
+		}
+	}
+	if reportAlbumCount != 2 {
+		t.Fatalf("/report multi-page album items = %d, want 2 (total uploads=%d)", reportAlbumCount, e.api.photoCount())
+	}
+
+	// Case B: Invitee "📥 发送全部页" (inv-pages-all -> sendInviteeAllPages) batches multi-page output via sendMediaGroup!
+	e.groupMsg(t, &Message{
+		MessageID: 210, ThreadID: 85, From: &User{ID: 200, FirstName: "Sponsor"},
+		ReplyTo: &Message{MessageID: 209, From: &User{ID: 301, FirstName: "Guest"}},
+		Text:    "/invite@TestBot",
+	})
+	_, invID, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 85), "💬 私聊提交").URL, "?start=invite_")
+	e.send(301, "/start invite_"+invID)
+	e.sendDocument(301, "nodes.yaml", []byte(twentyYAML))
+	e.click(t, 301, e.api.cardAt(t, 301, 0), "✅ 确认开测")
+	grpTasks, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
+	if err != nil || len(grpTasks) != 1 {
+		t.Fatalf("group tasks = %v err=%v", grpTasks, err)
+	}
+	e.dispatch(grpTasks[0].TaskID)
+	e.bot.drain(ctx)
+
+	// Invitee 301 clicks "私聊看原图" on group done card -> receives page 1 + pagination card with "📥 发送全部页".
+	e.click(t, 301, e.api.cardAt(t, -10001, 85), lblReportDM)
+	beforeAll := e.api.photoCount()
+	e.click(t, 301, e.api.cardAt(t, 301, 0), "📥 发送全部页")
+
+	var inviteeAlbumCount int
+	for i := beforeAll; i < e.api.photoCount(); i++ {
+		p := e.api.photo(i)
+		if p.ChatID == 301 && p.Method == "sendMediaGroup:photo" {
+			inviteeAlbumCount++
+		}
+	}
+	if inviteeAlbumCount != 2 {
+		t.Fatalf("invitee sendInviteeAllPages album items = %d, want 2 (uploads added=%d)", inviteeAlbumCount, e.api.photoCount()-beforeAll)
+	}
+}
+
+func TestT3A2ReissueAndQuotaToggleDropOfflineBackends(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	registerBackend(t, e, "b2", "二号", false)
+	registerBackend(t, e, "b3", "三号", false)
+	if _, err := e.ctrl.AllocateGroup(ctx, "100", control.GroupAllocation{
+		ID: "-10001", Name: "重发测试群", Enabled: true, Backends: []string{"b1", "b2", "b3"},
+		Limits: control.GroupLimits{Tasks: 20, UploadBytes: -1, DownloadBytes: -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sponsor creates invite, picks b2, then cancels it.
+	e.groupMsg(t, &Message{
+		MessageID: 220, ThreadID: 88, From: &User{ID: 200, FirstName: "Sponsor"},
+		ReplyTo: &Message{MessageID: 219, From: &User{ID: 301, FirstName: "Guest"}},
+		Text:    "/invite@TestBot",
+	})
+	e.click(t, 200, e.api.cardAt(t, -10001, 88), "🟢 二号")
+	e.click(t, 200, e.api.cardAt(t, -10001, 88), lblCancel)
+
+	// Now b2 goes OFFLINE while b1 & b3 remain online (manual_required).
+	if _, err := e.ctrl.Heartbeat(ctx, "100", "b2", model.BackendOffline, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sponsor clicks Reissue -> offline b2 MUST be dropped, prompting 1-step backend picker!
+	e.click(t, 200, e.api.cardAt(t, -10001, 88), "🔁 重新发起")
+	reissued := e.api.cardAt(t, -10001, 88)
+	if !strings.Contains(reissued.Text, "请先选择测速后端") {
+		t.Fatalf("reissued invite retained offline b2 instead of prompting backend picker: %q", reissued.Text)
+	}
+	var newBackendsRaw string
+	if err := e.bot.db.QueryRowContext(ctx, `SELECT backends FROM tg_invites ORDER BY rowid DESC LIMIT 1`).Scan(&newBackendsRaw); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(newBackendsRaw, "b2") {
+		t.Fatalf("reissued invite persisted offline backend b2: %q", newBackendsRaw)
+	}
+}
