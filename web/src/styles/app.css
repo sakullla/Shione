@@ -3,6 +3,7 @@
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 :root {
+  color-scheme: light;
   --bg: #f6f8fa;
   --surface: #ffffff;
   --surface-2: #f1f4f8;
@@ -49,6 +50,7 @@
 }
 
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --bg: #070c16;
   --surface: #0d1422;
   --surface-2: #131d2f;
@@ -87,6 +89,10 @@
   --shadow-sm: 0 2px 6px -1px rgba(0, 0, 0, 0.38);
   --shadow-md: 0 10px 26px -8px rgba(0, 0, 0, 0.52);
   --shadow-lg: 0 24px 52px -16px rgba(0, 0, 0, 0.72), 0 4px 14px -4px rgba(0, 0, 0, 0.42);
+}
+
+:root[data-tg-theme="1"] {
+  --surface-elevated: var(--surface);
 }
 
 @layer base {

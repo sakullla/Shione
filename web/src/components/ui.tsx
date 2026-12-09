@@ -262,6 +262,112 @@ export function Toggle({
   );
 }
 
+let bodyScrollLockCount = 0;
+let bodyScrollPrevOverflow = "";
+
+export function acquireBodyScrollLock(): () => void {
+  if (typeof document === "undefined") return () => {};
+  if (bodyScrollLockCount === 0) {
+    bodyScrollPrevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+  }
+  bodyScrollLockCount += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    bodyScrollLockCount = Math.max(0, bodyScrollLockCount - 1);
+    if (bodyScrollLockCount === 0) {
+      document.body.style.overflow = bodyScrollPrevOverflow;
+    }
+  };
+}
+
+interface OverlayEscapeEntry {
+  id: number;
+  onCloseRef: React.MutableRefObject<() => void>;
+}
+
+const overlayEscapeStack: OverlayEscapeEntry[] = [];
+let nextOverlayEscapeId = 1;
+let overlayEscapeListenerBound = false;
+
+function onGlobalOverlayEscape(e: KeyboardEvent) {
+  if (e.defaultPrevented || e.key !== "Escape") return;
+  const top = overlayEscapeStack[overlayEscapeStack.length - 1];
+  if (!top) return;
+  e.preventDefault();
+  e.stopPropagation();
+  top.onCloseRef.current();
+}
+
+export function useOverlayLayer({
+  open,
+  onClose,
+  containerRef,
+  skipRestoreFocusRef,
+  autoFocusContainer = false,
+}: {
+  open: boolean;
+  onClose: () => void;
+  containerRef?: React.RefObject<HTMLElement | null>;
+  skipRestoreFocusRef?: React.MutableRefObject<boolean>;
+  autoFocusContainer?: boolean;
+}): void {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!open || typeof document === "undefined") return;
+
+    const previouslyFocused =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+
+    const releaseScrollLock = acquireBodyScrollLock();
+
+    const entryId = nextOverlayEscapeId++;
+    overlayEscapeStack.push({ id: entryId, onCloseRef });
+    if (!overlayEscapeListenerBound) {
+      window.addEventListener("keydown", onGlobalOverlayEscape);
+      overlayEscapeListenerBound = true;
+    }
+
+    let focusRaf = 0;
+    if (autoFocusContainer) {
+      focusRaf = window.requestAnimationFrame(() => {
+        const container = containerRef?.current;
+        if (!container) return;
+        const active = document.activeElement;
+        if (!active || !container.contains(active)) {
+          container.focus({ preventScroll: true });
+        }
+      });
+    }
+
+    return () => {
+      if (focusRaf) window.cancelAnimationFrame(focusRaf);
+      const idx = overlayEscapeStack.findIndex((e) => e.id === entryId);
+      if (idx >= 0) overlayEscapeStack.splice(idx, 1);
+      if (overlayEscapeStack.length === 0 && overlayEscapeListenerBound) {
+        window.removeEventListener("keydown", onGlobalOverlayEscape);
+        overlayEscapeListenerBound = false;
+      }
+      releaseScrollLock();
+
+      if (
+        !skipRestoreFocusRef?.current &&
+        previouslyFocused &&
+        previouslyFocused.isConnected &&
+        previouslyFocused !== document.body
+      ) {
+        previouslyFocused.focus({ preventScroll: true });
+      }
+    };
+  }, [open, autoFocusContainer, containerRef, skipRestoreFocusRef]);
+}
+
 export function Modal({
   open,
   onClose,
@@ -279,23 +385,13 @@ export function Modal({
   footer?: React.ReactNode;
   size?: "sm" | "md" | "lg" | "xl";
 }) {
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    const prevOverflow = document.body.style.overflow;
-    window.addEventListener("keydown", onKey);
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [open, onClose]);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useOverlayLayer({
+    open,
+    onClose,
+    containerRef: dialogRef,
+    autoFocusContainer: true,
+  });
 
   if (!open || typeof document === "undefined") return null;
 
@@ -312,10 +408,12 @@ export function Modal({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`panel-elevated modal-enter flex max-h-[90vh] w-full flex-col overflow-hidden rounded-xl ${widthClass}`}
+        tabIndex={-1}
+        className={`panel-elevated modal-enter flex max-h-[90vh] w-full flex-col overflow-hidden rounded-xl focus:outline-none ${widthClass}`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--line)] px-4 py-3 sm:px-5 sm:py-3.5">
@@ -381,23 +479,13 @@ export function Drawer({
   ariaLabel,
   className = "",
 }: DrawerProps) {
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    const prevOverflow = document.body.style.overflow;
-    window.addEventListener("keydown", onKey);
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [open, onClose]);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useOverlayLayer({
+    open,
+    onClose,
+    containerRef: dialogRef,
+    autoFocusContainer: true,
+  });
 
   if (!open || typeof document === "undefined") return null;
 
@@ -418,10 +506,12 @@ export function Drawer({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={resolvedAriaLabel}
-        className={`panel-elevated flex h-full w-full flex-col overflow-hidden ${
+        tabIndex={-1}
+        className={`panel-elevated flex h-full w-full flex-col overflow-hidden focus:outline-none ${
           side === "left"
             ? "drawer-enter-left border-r border-l-0"
             : "drawer-enter-right border-l border-r-0"
@@ -917,16 +1007,24 @@ export function SegmentedControl<T extends string = string>({
     }
   };
 
+  const hasActiveEnabled = options.some(
+    (opt) => opt.value === value && !opt.disabled
+  );
+  const firstEnabledIdx = options.findIndex((opt) => !opt.disabled);
+
   return (
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className={`inline-flex max-w-full items-center gap-0.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-0.5 ${
-        fullWidth ? "flex w-full" : ""
-      } ${className}`}
+      className={`${
+        fullWidth ? "flex w-full" : "inline-flex"
+      } max-w-full items-center gap-0.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-0.5 ${className}`}
     >
       {options.map((opt, idx) => {
         const active = opt.value === value;
+        const isTabStop =
+          (active && !opt.disabled) ||
+          (!hasActiveEnabled && idx === firstEnabledIdx);
         return (
           <button
             key={opt.value}
@@ -936,7 +1034,7 @@ export function SegmentedControl<T extends string = string>({
             type="button"
             role="tab"
             aria-selected={active}
-            tabIndex={active ? 0 : -1}
+            tabIndex={isTabStop ? 0 : -1}
             disabled={opt.disabled}
             onClick={() => !opt.disabled && onChange(opt.value)}
             onKeyDown={(e) => handleKeyDown(e, idx)}
@@ -1017,7 +1115,10 @@ export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
       else if (ref) ref.current = el;
     };
 
+    const isInteractive = !rest.disabled && !rest.readOnly;
+
     const handleClear = () => {
+      if (!isInteractive) return;
       onChange("");
       onClear?.();
       innerRef.current?.focus();
@@ -1037,7 +1138,7 @@ export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Escape" && value) {
+            if (e.key === "Escape" && value && isInteractive) {
               e.preventDefault();
               e.stopPropagation();
               handleClear();
@@ -1051,7 +1152,7 @@ export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
           } ${className}`}
           {...rest}
         />
-        {value ? (
+        {value && isInteractive ? (
           <button
             type="button"
             aria-label={t("清空搜索")}
@@ -1061,7 +1162,9 @@ export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
             <X className="h-3.5 w-3.5" />
           </button>
         ) : (
-          shortcut && (
+          !value &&
+          shortcut &&
+          isInteractive && (
             <kbd className="kbd-chip pointer-events-none absolute right-2">
               {shortcut}
             </kbd>
@@ -1736,24 +1839,39 @@ export function LimitsEditor({
   const handleTasksChange = (raw: string) => {
     setTasksDraft(raw);
     const trimmed = raw.trim();
-    if (!trimmed) return;
+    if (!trimmed) {
+      if (value.tasks !== 0) onChange({ ...value, tasks: 0 });
+      return;
+    }
     const parsed = Number(trimmed);
     if (Number.isFinite(parsed) && parsed >= 0) {
-      onChange({ ...value, tasks: Math.floor(parsed) });
+      const next = Math.floor(parsed);
+      if (next !== value.tasks) onChange({ ...value, tasks: next });
     }
+  };
+
+  const commitTasksDraft = () => {
+    if (tasksUnlimited) return;
+    const trimmed = tasksDraft.trim();
+    if (trimmed === "") {
+      if (value.tasks !== 0) onChange({ ...value, tasks: 0 });
+      setTasksDraft("0");
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      const next = Math.floor(parsed);
+      if (next !== value.tasks) onChange({ ...value, tasks: next });
+      setTasksDraft(String(next));
+      return;
+    }
+    // Revert invalid non-empty text back to the current valid value instead of zeroing.
+    setTasksDraft(String(value.tasks));
   };
 
   const handleTasksBlur = () => {
     setFocusedField(null);
-    if (tasksUnlimited) return;
-    const trimmed = tasksDraft.trim();
-    const parsed = trimmed === "" ? 0 : Number(trimmed);
-    const next =
-      Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 0;
-    if (next !== value.tasks) {
-      onChange({ ...value, tasks: next });
-    }
-    setTasksDraft(String(next));
+    commitTasksDraft();
   };
 
   const handleBytesChange = (
@@ -1763,27 +1881,50 @@ export function LimitsEditor({
     if (field === "download_bytes") setDlDraft(raw);
     else setUlDraft(raw);
     const trimmed = raw.trim();
-    if (!trimmed || trimmed === "." || trimmed.endsWith(".")) return;
+    if (!trimmed) {
+      if (value[field] !== 0) onChange({ ...value, [field]: 0 });
+      return;
+    }
+    if (trimmed === ".") return;
     const parsed = Number(trimmed);
     if (Number.isFinite(parsed) && parsed >= 0) {
-      onChange({ ...value, [field]: Math.max(0, Math.round(parsed * unit)) });
+      const nextBytes = Math.max(0, Math.round(parsed * unit));
+      if (nextBytes !== value[field]) {
+        onChange({ ...value, [field]: nextBytes });
+      }
     }
+  };
+
+  const commitBytesDraft = (field: "download_bytes" | "upload_bytes") => {
+    const isDl = field === "download_bytes";
+    if (isDl ? dlUnlimited : ulUnlimited) return;
+    const setDraft = isDl ? setDlDraft : setUlDraft;
+    const raw = (isDl ? dlDraft : ulDraft).trim();
+    if (raw === "") {
+      if (value[field] !== 0) onChange({ ...value, [field]: 0 });
+      setDraft("0");
+      return;
+    }
+    if (raw === ".") {
+      setDraft(formatBytesInUnit(value[field], unit));
+      return;
+    }
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      const nextBytes = Math.round(parsed * unit);
+      if (nextBytes !== value[field]) {
+        onChange({ ...value, [field]: nextBytes });
+      }
+      setDraft(formatBytesInUnit(nextBytes, unit));
+      return;
+    }
+    // Revert invalid non-empty text back to the current valid value instead of zeroing.
+    setDraft(formatBytesInUnit(value[field], unit));
   };
 
   const handleBytesBlur = (field: "download_bytes" | "upload_bytes") => {
     setFocusedField(null);
-    const isDl = field === "download_bytes";
-    if (isDl ? dlUnlimited : ulUnlimited) return;
-    const raw = (isDl ? dlDraft : ulDraft).trim();
-    const parsed = raw === "" ? 0 : Number(raw);
-    const nextBytes =
-      Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed * unit) : 0;
-    if (nextBytes !== value[field]) {
-      onChange({ ...value, [field]: nextBytes });
-    }
-    const normalized = formatBytesInUnit(nextBytes, unit);
-    if (isDl) setDlDraft(normalized);
-    else setUlDraft(normalized);
+    commitBytesDraft(field);
   };
 
   return (
@@ -1819,6 +1960,9 @@ export function LimitsEditor({
           onFocus={() => setFocusedField("tasks")}
           onChange={(e) => handleTasksChange(e.target.value)}
           onBlur={handleTasksBlur}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") commitTasksDraft();
+          }}
           className="field-input tabular-nums"
         />
         {ceiling && (
@@ -1888,6 +2032,9 @@ export function LimitsEditor({
           onFocus={() => setFocusedField("dl")}
           onChange={(e) => handleBytesChange("download_bytes", e.target.value)}
           onBlur={() => handleBytesBlur("download_bytes")}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") commitBytesDraft("download_bytes");
+          }}
           className="field-input tabular-nums"
         />
         {ceiling && (
@@ -1936,6 +2083,9 @@ export function LimitsEditor({
           onFocus={() => setFocusedField("ul")}
           onChange={(e) => handleBytesChange("upload_bytes", e.target.value)}
           onBlur={() => handleBytesBlur("upload_bytes")}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") commitBytesDraft("upload_bytes");
+          }}
           className="field-input tabular-nums"
         />
         {ceiling && (

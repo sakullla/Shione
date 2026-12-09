@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { t } from "@/i18n";
 import { useApp } from "@/context/AppContext";
+import { useOverlayLayer } from "@/components/ui";
 import { navigateTo } from "@/lib/router";
 
 interface CommandItem {
@@ -67,8 +68,17 @@ export function CommandPalette({
 
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const skipRestoreFocusRef = useRef(false);
+
+  useOverlayLayer({
+    open,
+    onClose,
+    containerRef: dialogRef,
+    skipRestoreFocusRef,
+  });
 
   const showAdmin = activeGroup
     ? canManageGroup
@@ -334,16 +344,14 @@ export function CommandPalette({
 
   useEffect(() => {
     if (!open) return;
+    skipRestoreFocusRef.current = false;
     setQuery("");
     setActiveIndex(0);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
     const raf = window.requestAnimationFrame(() => {
       inputRef.current?.focus();
     });
     return () => {
       window.cancelAnimationFrame(raf);
-      document.body.style.overflow = prevOverflow;
     };
   }, [open]);
 
@@ -362,17 +370,14 @@ export function CommandPalette({
   if (!open || typeof document === "undefined") return null;
 
   const execute = (item: CommandItem) => {
+    if (item.group === "navigation" || item.id === "act-logout") {
+      skipRestoreFocusRef.current = true;
+    }
     onClose();
     item.run();
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      onClose();
-      return;
-    }
     if (flatItems.length === 0) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -395,10 +400,12 @@ export function CommandPalette({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={t("命令面板")}
-        className="panel-elevated palette-enter flex max-h-[72vh] w-full max-w-lg flex-col overflow-hidden rounded-xl"
+        tabIndex={-1}
+        className="panel-elevated palette-enter flex max-h-[72vh] w-full max-w-lg flex-col overflow-hidden rounded-xl focus:outline-none"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
