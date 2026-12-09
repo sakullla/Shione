@@ -447,8 +447,14 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   }, [result, hasMultiBackend, viewMode, compareMetric, isActive]);
 
   const compareRows = useMemo(
-    () => filterAndSortCompareRows(allCompareRows, { search, rowFilter, sortCol }),
-    [allCompareRows, search, rowFilter, sortCol]
+    () =>
+      filterAndSortCompareRows(allCompareRows, {
+        search,
+        rowFilter,
+        sortCol,
+        sortDir,
+      }),
+    [allCompareRows, search, rowFilter, sortCol, sortDir]
   );
 
   const compareCounts = useMemo(() => {
@@ -1107,6 +1113,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
               search,
               rowFilter,
               sortCol,
+              sortDir,
             ])}
             result={result}
             rows={displayedRows}
@@ -1120,7 +1127,12 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
             rowFilter={rowFilter}
             onRowFilterChange={setRowFilter}
             sortCol={sortCol}
-            onSortColChange={setSortCol}
+            sortDir={sortDir}
+            onSortColChange={(next) => {
+              setSortCol(next);
+              setSortDir(defaultSortDirForColumn(next));
+            }}
+            onSortDirChange={setSortDir}
             onSelectNode={setDrawerNodeId}
             onSelectCompareCell={(nodeId, bid) => {
               setActiveBackendTab(bid);

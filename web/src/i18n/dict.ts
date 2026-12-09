@@ -3284,6 +3284,7 @@ export const EN_DICT: Record<string, string> = {
   "查看进行中的测速任务与历史检测报告，支持筛选、复测与清理。": "View active test runs and past reports with filtering, retest, and cleanup.",
   "正在解析并提交…": "Parsing and submitting…",
   "每行高亮最优测速后端；点击单元格查看该节点详情": "Best test backend is highlighted per row; click any cell for node details",
+  "每页 {0} 个": "{0} per page",
   "每页 100 个": "100 per page",
   "每页 20 个": "20 per page",
   "每页 35 个": "35 per page",

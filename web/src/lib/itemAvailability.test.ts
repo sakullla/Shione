@@ -184,3 +184,44 @@ test("resolveInitialWorkbenchSelection auto-selects single online backend and re
   assert.equal(pinnedOffline.selectionMode, "manual_required");
   assert.deepEqual(pinnedOffline.pinnedOfflineNames, ["香港主节点"]);
 });
+
+test("resolveInitialWorkbenchSelection isolates group space from personal default_rule_id and preferences", () => {
+  // Group uses its own is_default rule even when user has personal default_rule_id
+  const groupWithRule = resolveInitialWorkbenchSelection({
+    group_id: "-100123456",
+    backends: [{ id: "b1", name: "B1", state: "online" }],
+    default_backends: ["b1"],
+    backend_selection_mode: "auto_single",
+    default_items: ["latency.tcp", "service.netflix"],
+    default_items_source: "rule",
+    rules: [
+      { id: "grp_rule_1", is_default: true, items: ["latency.tcp", "service.netflix"], sort_by: "unlocks_desc" },
+    ],
+    preferences: {
+      default_rule_id: "personal_rule_999",
+      default_items: ["bandwidth.download"],
+      last_items: ["bandwidth.upload"],
+    },
+  });
+  assert.equal(groupWithRule.activeRuleId, "grp_rule_1");
+  assert.equal(groupWithRule.sortBy, "unlocks_desc");
+  assert.deepEqual(groupWithRule.items, ["latency.tcp", "service.netflix"]);
+
+  // Group fallback without default_items must NOT read personal preferences.default_items or last_items
+  const groupFallback = resolveInitialWorkbenchSelection({
+    group_id: "-100123456",
+    backends: [{ id: "b1", name: "B1", state: "online" }],
+    default_backends: ["b1"],
+    backend_selection_mode: "auto_single",
+    quick_presets: [{ id: "fast", items: ["latency.tcp"], sort_by: "latency_asc" }],
+    rules: [],
+    preferences: {
+      default_rule_id: "personal_rule_999",
+      default_items: ["bandwidth.download"],
+      last_items: ["bandwidth.upload"],
+    },
+  });
+  assert.equal(groupFallback.itemsSource, "preset");
+  assert.equal(groupFallback.activePresetId, "fast");
+  assert.deepEqual(groupFallback.items, ["latency.tcp"]);
+});

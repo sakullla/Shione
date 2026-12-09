@@ -149,6 +149,7 @@ export function backendNotice(
 }
 
 export interface WorkbenchCatalogLike {
+  group_id?: string;
   backends?: ReadonlyArray<{ id: string; name?: string; state: string }>;
   default_backends?: readonly string[];
   default_backends_pinned?: readonly string[];
@@ -248,11 +249,15 @@ export function resolveInitialWorkbenchSelection(
     .filter((id) => !onlineSet.has(id))
     .map((id) => byId.get(id)?.name || id);
 
-  // Resolve default items
+  // Resolve default items with strict personal/group space isolation:
+  // Group spaces never read personal preferences (default_rule_id, default_items, last_items).
+  const isGroup = Boolean(cat.group_id);
   const defaultPreset = cat.quick_presets?.[0];
-  const prefRule = cat.preferences?.default_rule_id
-    ? cat.rules?.find((r) => r.id === cat.preferences?.default_rule_id)
-    : cat.rules?.find((r) => r.is_default);
+  const prefRule = isGroup
+    ? cat.rules?.find((r) => r.is_default)
+    : (cat.preferences?.default_rule_id
+        ? cat.rules?.find((r) => r.id === cat.preferences?.default_rule_id)
+        : undefined) || cat.rules?.find((r) => r.is_default);
 
   let items: string[] = [];
   let itemsSource: InitialWorkbenchSelection["itemsSource"] = "preset";
@@ -281,7 +286,7 @@ export function resolveInitialWorkbenchSelection(
       activeRuleId = prefRule.id;
       sortBy = prefRule.sort_by || "";
     }
-  } else if (cat.preferences?.default_items?.length) {
+  } else if (!isGroup && cat.preferences?.default_items?.length) {
     items = [...cat.preferences.default_items];
     itemsSource = "custom";
   } else if (prefRule && prefRule.items?.length) {
@@ -289,7 +294,7 @@ export function resolveInitialWorkbenchSelection(
     itemsSource = "rule";
     activeRuleId = prefRule.id;
     sortBy = prefRule.sort_by || "";
-  } else if (cat.preferences?.last_items?.length) {
+  } else if (!isGroup && cat.preferences?.last_items?.length) {
     items = [...cat.preferences.last_items];
     itemsSource = "custom";
   } else if (defaultPreset) {

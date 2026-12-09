@@ -156,5 +156,27 @@ describe("buildMultiBackendComparison", () => {
       issuesOnly.map((r) => r.nodeId),
       ["n3"]
     );
+
+    // Upload sort orders by bestUpload descending (and supports explicit sortDir)
+    const uploadResult: MultiBackendResultLike = {
+      backends: ["b1", "b2"],
+      node_order: ["u1", "u2", "u3"],
+      node_names: { u1: "U1", u2: "U2", u3: "U3" },
+      selected_items: ["bandwidth.upload"],
+      measurements: [
+        { node_id: "u1", backend_id: "b1", item_id: "bandwidth.upload", kind: "upload", unit: "Mbps", status: "success", has_value: true, value: 30 },
+        { node_id: "u2", backend_id: "b2", item_id: "bandwidth.upload", kind: "upload", unit: "Mbps", status: "success", has_value: true, value: 180 },
+        { node_id: "u3", backend_id: "b1", item_id: "bandwidth.upload", kind: "upload", unit: "Mbps", status: "success", has_value: true, value: 90 },
+      ],
+    };
+    const upRows = buildMultiBackendComparison(uploadResult, ["u1", "u2", "u3"], "upload");
+    assert.deepEqual(
+      filterAndSortCompareRows(upRows, { sortCol: "upload" }).map((r) => r.nodeId),
+      ["u2", "u3", "u1"]
+    );
+    assert.deepEqual(
+      filterAndSortCompareRows(upRows, { sortCol: "upload", sortDir: "asc" }).map((r) => r.nodeId),
+      ["u1", "u3", "u2"]
+    );
   });
 });

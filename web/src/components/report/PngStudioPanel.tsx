@@ -167,24 +167,31 @@ export function PngStudioPanel({
         </label>
       </div>
 
-      {onPngPageSizeChange && pngPageSize !== undefined && (
-        <label className="block space-y-1 font-medium text-[var(--ink-2)]">
-          <span>{t("单页节点数")}</span>
-          <Select
-            ariaLabel={t("单页节点数")}
-            value={pngPageSize}
-            onChange={(v) => onPngPageSizeChange(v)}
-            className="py-1.5 text-xs"
-            options={[
-              { value: 0, label: t("自动分页（清晰度优先）") },
-              { value: 20, label: t("每页 20 个") },
-              { value: 35, label: t("每页 35 个") },
-              { value: 50, label: t("每页 50 个") },
-              { value: 100, label: t("每页 100 个") },
-            ]}
-          />
-        </label>
-      )}
+      {onPngPageSizeChange && pngPageSize !== undefined && (() => {
+        const presetSizes = [20, 35, 50, 100];
+        const sizes =
+          pngPageSize > 0 && !presetSizes.includes(pngPageSize)
+            ? [...presetSizes, pngPageSize].sort((a, b) => a - b)
+            : presetSizes;
+        return (
+          <label className="block space-y-1 font-medium text-[var(--ink-2)]">
+            <span>{t("单页节点数")}</span>
+            <Select
+              ariaLabel={t("单页节点数")}
+              value={pngPageSize}
+              onChange={(v) => onPngPageSizeChange(v)}
+              className="py-1.5 text-xs"
+              options={[
+                { value: 0, label: t("自动分页（清晰度优先）") },
+                ...sizes.map((n) => ({
+                  value: n,
+                  label: t("每页 {0} 个", n),
+                })),
+              ]}
+            />
+          </label>
+        );
+      })()}
 
       <label className="block space-y-1 font-medium text-[var(--ink-2)]">
         <span>{t("自定义标题")}</span>

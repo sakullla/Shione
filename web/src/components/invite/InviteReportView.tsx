@@ -61,8 +61,6 @@ import {
 } from "@/components/invite/InviteStates";
 import type { InviteContext, TaskResult, TaskStatus } from "@/types/api";
 
-const DEFAULT_REPORT_PAGE_SIZE = 25;
-
 type InviteReportTab = "png" | "table" | "compare" | "topology";
 
 export interface InviteReportViewProps {
@@ -126,7 +124,7 @@ export function InviteReportView({
     footer: "",
   });
   const [pngHideCols, setPngHideCols] = useState<string[]>([]);
-  const [pngPageSize, setPngPageSize] = useState<number>(DEFAULT_REPORT_PAGE_SIZE);
+  const [pngPageSize, setPngPageSize] = useState<number>(0);
   const [pngPage, setPngPage] = useState<number>(1);
   const [pngLoading, setPngLoading] = useState<boolean>(true);
   const [pngError, setPngError] = useState<boolean>(false);
@@ -146,6 +144,7 @@ export function InviteReportView({
     setSortCol("original");
     setActiveBackendTab("");
     setDrawerNodeId(null);
+    setPngPageSize(0);
     setPngPage(1);
     setLightboxOpen(false);
   }, [cleanId]);
@@ -265,8 +264,13 @@ export function InviteReportView({
 
   const compareRows = useMemo(
     () =>
-      filterAndSortCompareRows(allCompareRows, { search, rowFilter, sortCol }),
-    [allCompareRows, search, rowFilter, sortCol]
+      filterAndSortCompareRows(allCompareRows, {
+        search,
+        rowFilter,
+        sortCol,
+        sortDir,
+      }),
+    [allCompareRows, search, rowFilter, sortCol, sortDir]
   );
 
   const compareCounts = useMemo(() => {
@@ -868,6 +872,7 @@ export function InviteReportView({
               search,
               rowFilter,
               sortCol,
+              sortDir,
             ])}
             result={result}
             rows={displayedRows}
@@ -881,7 +886,12 @@ export function InviteReportView({
             rowFilter={rowFilter}
             onRowFilterChange={setRowFilter}
             sortCol={sortCol}
-            onSortColChange={setSortCol}
+            sortDir={sortDir}
+            onSortColChange={(next) => {
+              setSortCol(next);
+              setSortDir(defaultSortDirForColumn(next));
+            }}
+            onSortDirChange={setSortDir}
             onSelectNode={setDrawerNodeId}
             onSelectCompareCell={(nodeId, bid) => {
               setActiveBackendTab(bid);

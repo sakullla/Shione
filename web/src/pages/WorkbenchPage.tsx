@@ -231,10 +231,37 @@ export function WorkbenchPage({
     );
   }, []);
 
+  const resetFilterAndParamOverrides = useCallback(() => {
+    setIncludeText("");
+    setExcludeText("");
+    setIncludeRegex("");
+    setExcludeRegex("");
+    setSelectedProtocols([]);
+    setDownloadSec("");
+    setUploadSec("");
+    setDownloadThreads("");
+    setUploadThreads("");
+    setPerNodeDlMiB("");
+    setPerNodeUlMiB("");
+    setConcurrency("");
+    setSingleTimeout("");
+    setScriptTimeout("");
+    setEphemeral(false);
+  }, []);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setLoadError("");
     setLoadedDraft(null);
+    // Clear previous space's preview, errors, and diagnostics so switching
+    // activeGroup can never reuse another space's draft_id or stale state.
+    setPreview(null);
+    setPreviewConfigKey("");
+    setPreviewSearch("");
+    setPreviewProtoFilter("");
+    setPreviewExpanded(false);
+    setLaunchError("");
+    setDiagnostics(null);
     try {
       const qs = activeGroup
         ? `?group_id=${encodeURIComponent(activeGroup)}`
@@ -255,11 +282,13 @@ export function WorkbenchPage({
       setDefaultItemsSource(initial.itemsSource);
 
       if (draftKey) {
+        resetFilterAndParamOverrides();
         const resolved = await api<{ resource: PreviewResponse }>(
           `/v1/workspace/draft/${encodeURIComponent(draftKey)}`
         );
         setLoadedDraft(resolved.resource);
       } else if (ruleKey) {
+        resetFilterAndParamOverrides();
         const resolved = await api<{ resource: Rule }>(
           `/v1/workspace/rule/${encodeURIComponent(ruleKey)}`
         );
@@ -273,6 +302,7 @@ export function WorkbenchPage({
           // Respect R1 multi-backend explicit selection policy even if a legacy rule had backends
           setSelectedBackends(initial.backends);
         } else {
+          resetFilterAndParamOverrides();
           setSelectedItems(initial.items);
           setActivePresetId(initial.activePresetId);
           setEditingRuleId("");
@@ -280,6 +310,7 @@ export function WorkbenchPage({
           setSortBy(initial.sortBy);
         }
       } else {
+        resetFilterAndParamOverrides();
         setSelectedItems(initial.items);
         setActivePresetId(initial.activePresetId);
         setEditingRuleId("");
@@ -293,7 +324,7 @@ export function WorkbenchPage({
     } finally {
       setLoading(false);
     }
-  }, [activeGroup, applyRuleToState, draftKey, ruleKey]);
+  }, [activeGroup, applyRuleToState, draftKey, resetFilterAndParamOverrides, ruleKey]);
 
   useEffect(() => {
     loadData();
@@ -425,6 +456,7 @@ export function WorkbenchPage({
   const currentConfigKey = useMemo(
     () =>
       JSON.stringify({
+        activeGroup: activeGroup || "",
         inputText,
         fileName,
         httpKind,
@@ -436,6 +468,7 @@ export function WorkbenchPage({
         ephemeral,
       }),
     [
+      activeGroup,
       inputText,
       fileName,
       httpKind,
@@ -734,8 +767,13 @@ export function WorkbenchPage({
       return;
     }
 
-    // Only reuse an active, matching preview draft; stale previews never block submission!
-    const useMatchingPreview = Boolean(preview && !previewStale);
+    // Only reuse an active, matching preview draft from the SAME space;
+    // stale or cross-space previews never block submission or leak draft_id!
+    const useMatchingPreview = Boolean(
+      preview &&
+        !previewStale &&
+        (preview.group_id || "") === (activeGroup || "")
+    );
     if (useMatchingPreview && preview) {
       const restrictions = preview.restrictions || [];
       const failures = preview.failures || [];
@@ -926,13 +964,29 @@ export function WorkbenchPage({
       setEditingRuleId(saved.id);
       setRuleModified(false);
       setSaveModalOpen(false);
+      // Update catalog.rules in place without calling loadData() so the user's
+      // current input, selected items, backends, filters, and params remain intact.
+      setCatalog((prev) => {
+        if (!prev) return prev;
+        const existingRules = prev.rules || [];
+        const normalized = existingRules.map((r) => {
+          if (r.id === saved.id) return saved;
+          if (saved.is_default && (r.group_id || "") === (saved.group_id || "")) {
+            return { ...r, is_default: false };
+          }
+          return r;
+        });
+        const nextRules = existingRules.some((r) => r.id === saved.id)
+          ? normalized
+          : [saved, ...normalized];
+        return { ...prev, rules: nextRules };
+      });
       toast(
         isUpdating
           ? t("已更新常用预设「{0}」。", saved.name)
           : t("已保存常用预设「{0}」。", saved.name),
         "ok"
       );
-      loadData();
     } catch (err) {
       toast(err instanceof Error ? err.message : t("保存预设失败"), "error");
     } finally {

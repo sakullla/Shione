@@ -364,11 +364,18 @@ export function filterAndSortCompareRows(
     search?: string;
     rowFilter?: "all" | "healthy" | "issues";
     sortCol?: string;
+    sortDir?: "asc" | "desc";
   }
 ): CompareNodeRow[] {
   const q = (opts.search || "").trim().toLowerCase();
   const rowFilter = opts.rowFilter || "all";
   const sortCol = opts.sortCol || "original";
+  const defaultDir: "asc" | "desc" =
+    sortCol === "download" || sortCol === "upload" || sortCol === "unlocks"
+      ? "desc"
+      : "asc";
+  const dir = opts.sortDir || defaultDir;
+  const mult = dir === "asc" ? 1 : -1;
 
   const list = rows.filter((r) => {
     if (rowFilter === "healthy" && !r.anyHealthy) return false;
@@ -381,13 +388,21 @@ export function filterAndSortCompareRows(
   });
 
   if (sortCol === "latency") {
-    list.sort((a, b) => a.bestLatency - b.bestLatency);
+    list.sort((a, b) => {
+      const aFin = Number.isFinite(a.bestLatency);
+      const bFin = Number.isFinite(b.bestLatency);
+      if (aFin !== bFin) return aFin ? -1 : 1;
+      if (!aFin && !bFin) return 0;
+      return (a.bestLatency - b.bestLatency) * mult;
+    });
   } else if (sortCol === "download") {
-    list.sort((a, b) => b.bestDownload - a.bestDownload);
+    list.sort((a, b) => (a.bestDownload - b.bestDownload) * mult);
+  } else if (sortCol === "upload") {
+    list.sort((a, b) => (a.bestUpload - b.bestUpload) * mult);
   } else if (sortCol === "unlocks") {
-    list.sort((a, b) => b.bestUnlocks - a.bestUnlocks);
+    list.sort((a, b) => (a.bestUnlocks - b.bestUnlocks) * mult);
   } else if (sortCol === "name") {
-    list.sort((a, b) => a.name.localeCompare(b.name));
+    list.sort((a, b) => a.name.localeCompare(b.name) * mult);
   }
   return list;
 }
