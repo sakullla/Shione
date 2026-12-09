@@ -1339,6 +1339,9 @@ func (c *Controller) deleteBackendRecord(ctx context.Context, actor, id string) 
 	if err = pruneGroupBackendTx(ctx, tx, id); err != nil {
 		return err
 	}
+	if err = pruneUserPreferencesBackendTx(ctx, tx, id, c.now()); err != nil {
+		return err
+	}
 	if actor != "" {
 		if err = auditIdentity(tx, c.now().UnixNano(), actor, "", "backend.delete", id); err != nil {
 			return err

@@ -724,5 +724,9 @@ func (c *Controller) saveKoipySlavesSetting(ctx context.Context, actor, subjectI
 			return err
 		}
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	c.store.bumpCatalogVersion()
+	return nil
 }

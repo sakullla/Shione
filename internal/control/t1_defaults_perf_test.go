@@ -733,3 +733,127 @@ func TestReportPreferencesViewModeAndHTTPQuery(t *testing.T) {
 		t.Fatalf("GET report.png?view=invalid status=%d body=%s, want 400", status, body)
 	}
 }
+
+func TestDeleteBackendPrunesUserPreferencesDefaultBackends(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b1", model.BackendOnline)
+	env.registerBackend("b2", model.BackendOnline)
+	env.registerBackend("b3", model.BackendOnline)
+
+	// Allow up to 2 backends so LastBackends retains both b1 and b2.
+	if _, err := env.ctrl.SaveTaskSettings(ctx, "root", TaskSettings{MaxBackends: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.SaveUserPreferences(ctx, "alice", UserPreferences{
+		DefaultBackends: []string{"b1"},
+		LastBackends:    []string{"b1", "b2"},
+		DefaultItems:    []string{engine.ItemTCPPing},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Admin deletes b1.
+	if err := env.ctrl.DeleteBackend(ctx, "root", "b1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// b1 must be pruned from both DefaultBackends and LastBackends while keeping b2 and DefaultItems.
+	prefs, err := env.ctrl.GetUserPreferences(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prefs.DefaultBackends) != 0 {
+		t.Fatalf("DefaultBackends after delete = %v, want empty", prefs.DefaultBackends)
+	}
+	if !slices.Equal(prefs.LastBackends, []string{"b2"}) {
+		t.Fatalf("LastBackends after delete = %v, want [b2]", prefs.LastBackends)
+	}
+	if !slices.Equal(prefs.DefaultItems, []string{engine.ItemTCPPing}) {
+		t.Fatalf("DefaultItems unexpectedly modified: %v", prefs.DefaultItems)
+	}
+
+	// Round-trip PUT /v1/preferences updating unrelated ReportPrefs must succeed (HTTP 200).
+	api := httptest.NewServer(NewServer(env.ctrl, HeaderAuthenticator()).Handler())
+	defer api.Close()
+	prefs.ReportPrefs.Theme = model.ReportThemeDark
+	status, body := apiDo(t, api.URL, http.MethodPut, "/v1/preferences", "alice", prefs)
+	if status != http.StatusOK {
+		t.Fatalf("round-trip PUT /v1/preferences after backend delete status=%d body=%s, want 200", status, body)
+	}
+
+	// Catalog gracefully falls back to manual_required with remaining 2 online backends.
+	cat, err := env.ctrl.LightCatalog(ctx, "alice", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cat.BackendSelectionMode != BackendSelectionManualRequired || len(cat.DefaultBackends) != 0 || len(cat.DefaultBackendsPinned) != 0 {
+		t.Fatalf("catalog after delete: mode=%q defaults=%v pinned=%v", cat.BackendSelectionMode, cat.DefaultBackends, cat.DefaultBackendsPinned)
+	}
+}
+
+func TestAvailabilityCacheInvalidatesOnEnrollAgentAndUpdateBackend(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+
+	// Persist shared detection targets (including download) BEFORE registering latency-only b1,
+	// so newly enrolled agents inherit download while b1 starts latency-only.
+	if _, err := env.ctrl.SaveTargets(ctx, "root", []TargetSpec{
+		{Purpose: string(engine.PurposeLatency), URL: "http://127.0.0.1:1/lat"},
+		{Purpose: string(engine.PurposeDownload), URL: "http://127.0.0.1:1/dl", SizeBytes: 1 << 20},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{
+		ID: "b1", Name: "b1", Kind: model.BackendLocal, State: model.BackendOnline,
+		Targets: []engine.Target{{Purpose: engine.PurposeLatency, URL: "http://127.0.0.1:1/lat"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Prime both wildcard "*" and specific ["b1"] entries in Controller.availCache.
+	allAvail, known := env.ctrl.backendItemAvailability(nil)
+	if !known || allAvail[engine.ItemDownload].Enabled {
+		t.Fatalf("initial wildcard availability known=%v download=%v, want known=true download=false", known, allAvail[engine.ItemDownload].Enabled)
+	}
+	cat, err := env.ctrl.LightCatalog(ctx, "alice", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cat.BackendItems["b1"][engine.ItemDownload]; got != "unavailable" {
+		t.Fatalf("initial b1 download = %q, want unavailable", got)
+	}
+
+	// 1. EnrollAgent inserts directly into backends -> must bump catalogVersion and invalidate availCache.
+	enroll, err := env.ctrl.CreateAgentEnrollment(ctx, "root", AgentEnrollmentInput{Name: "edge-agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.EnrollAgent(ctx, enroll.Code, AgentEnrollRequest{
+		Hostname: "edge-1", Version: "1.0.0", Platform: "linux/amd64",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	allAvailAfterEnroll, known := env.ctrl.backendItemAvailability(nil)
+	if !known || !allAvailAfterEnroll[engine.ItemDownload].Enabled {
+		t.Fatalf("after EnrollAgent wildcard availability known=%v download=%v, want known=true download=true", known, allAvailAfterEnroll[engine.ItemDownload].Enabled)
+	}
+
+	// 2. updateBackend mutates backends directly -> must bump catalogVersion and invalidate availCache.
+	if err := env.ctrl.updateBackend(ctx, "b1", func(b *Backend) {
+		b.Targets = append(b.Targets, engine.Target{
+			Purpose: engine.PurposeDownload, URL: "http://127.0.0.1:1/dl", SizeBytes: 1 << 20,
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	catAfterUpdate, err := env.ctrl.LightCatalog(ctx, "alice", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := catAfterUpdate.BackendItems["b1"][engine.ItemDownload]; got != "available" {
+		t.Fatalf("after updateBackend b1 download = %q, want available", got)
+	}
+}

@@ -208,6 +208,73 @@ func cleanStringList(in []string) []string {
 	return out
 }
 
+func pruneUserPreferencesBackendTx(ctx context.Context, tx *sql.Tx, backendID string, now time.Time) error {
+	rows, err := tx.QueryContext(ctx, `SELECT user_id, prefs_json FROM user_preferences`)
+	if err != nil {
+		return err
+	}
+	type prefRow struct {
+		userID string
+		raw    string
+	}
+	var all []prefRow
+	for rows.Next() {
+		var r prefRow
+		if err := rows.Scan(&r.userID, &r.raw); err != nil {
+			rows.Close()
+			return err
+		}
+		all = append(all, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	drop := func(list []string) ([]string, bool) {
+		if len(list) == 0 {
+			return list, false
+		}
+		out := make([]string, 0, len(list))
+		for _, id := range list {
+			if id != backendID {
+				out = append(out, id)
+			}
+		}
+		if len(out) == len(list) {
+			return list, false
+		}
+		if len(out) == 0 {
+			return nil, true
+		}
+		return out, true
+	}
+
+	for _, r := range all {
+		var prefs UserPreferences
+		if err := json.Unmarshal([]byte(r.raw), &prefs); err != nil {
+			return err
+		}
+		var changedDefault, changedLast bool
+		prefs.DefaultBackends, changedDefault = drop(prefs.DefaultBackends)
+		prefs.LastBackends, changedLast = drop(prefs.LastBackends)
+		if !changedDefault && !changedLast {
+			continue
+		}
+		prefs.UpdatedAt = now
+		updated, err := json.Marshal(prefs)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE user_preferences SET prefs_json = ?, updated_at = ? WHERE user_id = ?`,
+			string(updated), now.UnixNano(), r.userID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (c *Controller) validateDefaultItems(ctx context.Context, items []string) ([]string, error) {
 	cleaned := cleanStringList(items)
 	if len(cleaned) == 0 {

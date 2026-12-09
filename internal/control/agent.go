@@ -295,6 +295,7 @@ func (c *Controller) EnrollAgent(ctx context.Context, code string, in AgentEnrol
 	if err = tx.Commit(); err != nil {
 		return AgentEnrollResult{}, err
 	}
+	c.store.bumpCatalogVersion()
 	return AgentEnrollResult{BackendID: backendID, Credential: credential}, nil
 }
 
@@ -380,7 +381,12 @@ func (c *Controller) updateBackend(ctx context.Context, id string, change func(*
 	if _, err = tx.ExecContext(ctx, "UPDATE backends SET data=?,updated_at=? WHERE id=?", string(data), c.now().UnixNano(), id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	c.store.bumpCatalogVersion()
+	c.invalidateCapabilities(id)
+	return nil
 }
 
 // resetAgentStates marks every agent backend offline at startup.
