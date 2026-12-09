@@ -35,7 +35,7 @@ describe("buildPngReportUrl", () => {
     assert.equal(parsed.searchParams.get("view"), null);
   });
 
-  it("forces page=1 and sets view=topology when topology mode is active", () => {
+  it("forces page_size=0, page=1, and view=topology when topology mode is active even if opts.pageSize > 0", () => {
     const url = buildPngReportUrl("/v1/telegram/invites/inv_1/report.png", {
       theme: "light",
       scale: 1,
@@ -49,7 +49,7 @@ describe("buildPngReportUrl", () => {
     const parsed = new URL(url, "http://localhost");
     assert.equal(parsed.searchParams.get("view"), "topology");
     assert.equal(parsed.searchParams.get("page"), "1");
-    assert.equal(parsed.searchParams.get("page_size"), "20");
+    assert.equal(parsed.searchParams.get("page_size"), "0");
   });
 
   it("returns empty string when basePath is empty", () => {

@@ -59,9 +59,11 @@ export function buildPngReportUrl(
   const viewMode: PngViewMode =
     opts.viewMode === "topology" ? "topology" : "matrix";
   const normalizedPageSize =
-    Number.isFinite(opts.pageSize) && opts.pageSize > 0
-      ? Math.floor(opts.pageSize)
-      : 0;
+    viewMode === "topology"
+      ? 0
+      : Number.isFinite(opts.pageSize) && opts.pageSize > 0
+        ? Math.floor(opts.pageSize)
+        : 0;
   const normalizedPage =
     viewMode === "topology"
       ? 1
