@@ -762,9 +762,11 @@ export function AccountPage({
       (catalog?.default_items || []).length > 0
         ? [...(catalog?.default_items || [])]
         : (catalog?.quick_presets?.[0]?.items || []).slice();
+    const initialBackends = [...(catalog?.default_backends || [])];
     setPresetForm({
       ...EMPTY_PRESET_FORM,
       items: initialItems,
+      backends: initialBackends,
     });
     setPresetItemSearch("");
     setPresetAdvOpen(false);
@@ -837,6 +839,10 @@ export function AccountPage({
     }
     if (presetForm.items.length === 0) {
       toast(t("请至少选择 1 个检测项。"), "warn");
+      return;
+    }
+    if (presetForm.backends.length === 0) {
+      toast(t("请先选择至少 1 个在线测速后端。"), "warn");
       return;
     }
     if (presetIncludeRegexErr || presetExcludeRegexErr) {
@@ -2267,7 +2273,7 @@ export function AccountPage({
         open={presetModalOpen}
         onClose={() => setPresetModalOpen(false)}
         title={presetForm.id ? t("编辑常用预设") : t("新建常用预设")}
-        subtitle={t("配置预设名称、检测项、可选测速后端及高级筛选参数。")}
+        subtitle={t("配置预设名称、检测项、测速后端及高级筛选参数。")}
         size="xl"
         footer={
           <>
@@ -2285,6 +2291,7 @@ export function AccountPage({
                 savingPreset ||
                 !presetForm.name.trim() ||
                 presetForm.items.length === 0 ||
+                presetForm.backends.length === 0 ||
                 Boolean(presetIncludeRegexErr) ||
                 Boolean(presetExcludeRegexErr)
               }
@@ -2419,30 +2426,28 @@ export function AccountPage({
             )}
           </div>
 
-          {/* Preset Optional Backends */}
+          {/* Preset Required Backends */}
           {catalog && catalog.backends.length > 0 && (
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-[var(--ink)]">
-                  {t("指定测速后端（可选）")}
+                  {t("测速后端")} *
                 </span>
-                <span className="text-[11px] text-[var(--muted)]">
-                  {t("留空则遵循空间默认或每次手动选择")}
+                <span className="text-[11px] tabular-nums text-[var(--muted)]">
+                  {maxBackends > 1
+                    ? t("已选 {0} / 最多 {1} 个", presetForm.backends.length, maxBackends)
+                    : presetForm.backends.length > 0
+                      ? t("已选 1 个（单选）")
+                      : t("请至少选择 1 个在线测速后端")}
                 </span>
               </div>
+              {presetForm.backends.length === 0 && (
+                <div className="flex items-center gap-1.5 rounded-lg border border-[var(--warn-line)] bg-[var(--warn-soft)]/60 px-2.5 py-1.5 text-xs text-[var(--ink)]">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--warn)]" />
+                  <span>{t("请先选择至少 1 个在线测速后端。")}</span>
+                </div>
+              )}
               <div className="flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  aria-pressed={presetForm.backends.length === 0}
-                  onClick={() => setPresetForm((p) => ({ ...p, backends: [] }))}
-                  className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
-                    presetForm.backends.length === 0
-                      ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                      : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)]"
-                  }`}
-                >
-                  {t("不指定")}
-                </button>
                 {catalog.backends.map((b) => {
                   const checked = presetForm.backends.includes(b.id);
                   const offline = b.state === "offline";
@@ -2467,6 +2472,12 @@ export function AccountPage({
                         }`}
                       />
                       <span>{b.name}</span>
+                      {offline && (
+                        <span className="text-[10px] text-[var(--muted)]">
+                          ({t("离线")})
+                        </span>
+                      )}
+                      {checked && <Check className="h-3 w-3" />}
                     </button>
                   );
                 })}

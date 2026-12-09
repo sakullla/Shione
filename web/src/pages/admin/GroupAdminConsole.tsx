@@ -278,7 +278,9 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
   );
   const defaultItems = policy.default_items ?? [];
   const offlinePinned = enabledOptions.filter(
-    (o) => defaultBackends.includes(o.id) && o.state === "offline"
+    (o) =>
+      defaultBackends.includes(o.id) &&
+      (!o.state || o.state === "offline")
   );
 
   const effectiveDirectImage =
@@ -334,8 +336,13 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
       if (cur.includes(id)) {
         return { ...p, default_backends: cur.filter((x) => x !== id) };
       }
-      if (opt?.state === "offline") {
-        toast(t("该测速后端当前离线，不可固定为默认后端。"), "warn");
+      if (!opt?.state || opt.state === "offline") {
+        toast(
+          !opt?.state
+            ? t("该测速后端当前不可用，不可固定为默认后端。")
+            : t("该测速后端当前离线，不可固定为默认后端。"),
+          "warn"
+        );
         return p;
       }
       const limit = maxBackends > 0 ? maxBackends : 0;
@@ -615,8 +622,8 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                 </button>
                 {enabledOptions.map((o) => {
                   const checked = defaultBackends.includes(o.id);
-                  const offline = o.state === "offline";
-                  const blocked = offline && !checked;
+                  const unavailable = !o.state || o.state === "offline";
+                  const blocked = unavailable && !checked;
                   return (
                     <button
                       key={o.id}
@@ -642,9 +649,9 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                         />
                       )}
                       <span>{o.label}</span>
-                      {offline && (
+                      {unavailable && (
                         <span className="text-[10px] text-[var(--muted)]">
-                          ({t("离线")})
+                          ({o.state ? t("离线") : t("不可用")})
                         </span>
                       )}
                       {checked && <Check className="h-3 w-3" />}

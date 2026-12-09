@@ -17,7 +17,7 @@ const path = require("node:path");
     await page.getByLabel("账号").fill("test-admin");
     await page.getByLabel("密码").fill("workspace-fixture");
     await page.getByRole("button", { name: "登录" }).click();
-    await page.getByRole("heading", { name: "节点来源" }).waitFor();
+    await page.getByRole("heading", { name: "代理节点来源" }).waitFor();
     await page.screenshot({ path: path.join(outDir, "workbench.png"), fullPage: true });
 
     await page.goto(base + "/#history");
@@ -29,7 +29,7 @@ const path = require("node:path");
     await page.screenshot({ path: path.join(outDir, "admin-overview.png"), fullPage: true });
 
     await page.goto(base + "/#admin/backends");
-    await page.getByRole("heading", { name: "执行节点列表" }).waitFor();
+    await page.getByRole("heading", { name: "测速后端列表" }).waitFor();
     await page.screenshot({ path: path.join(outDir, "admin-backends.png"), fullPage: true });
 
     console.log("screens.cjs captured screenshots into", outDir);

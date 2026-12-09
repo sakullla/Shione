@@ -3479,4 +3479,8 @@ export const EN_DICT: Record<string, string> = {
   "允许使用的测速后端": "Allocated test backends",
   "新分配的测速后端默认在群内启用；标有「群内未启用」的后端已由群管理员关闭。": "Newly allocated test backends are enabled in the group by default; those marked “Off in group” were turned off by a group admin.",
   "测速后端（留空直连本机）": "Test backend (blank = direct local)",
+  "配置预设名称、检测项、测速后端及高级筛选参数。": "Configure preset name, test items, test backends, and advanced filter/execution options.",
+  "请至少选择 1 个在线测速后端": "Select at least 1 online test backend",
+  "该测速后端当前不可用，不可固定为默认后端。": "This test backend is unavailable and cannot be pinned as default.",
+  "不可用": "Unavailable",
 };
