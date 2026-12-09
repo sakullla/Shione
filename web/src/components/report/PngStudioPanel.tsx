@@ -26,12 +26,14 @@ const HIDEABLE_COLUMNS = [
 
 export interface PngStudioPanelProps {
   pngUrl: string;
+  /** Optional blob/object URL fetched by usePngPreview so <img> never fires a duplicate request. */
+  previewSrc?: string;
   title: string;
   downloadName: string;
   pngLoading: boolean;
   pngError?: boolean;
-  onImageLoad: () => void;
-  onImageError: () => void;
+  onImageLoad?: () => void;
+  onImageError?: () => void;
   onRetryPng?: () => void;
   copyingPng: boolean;
   onCopyPng: () => void;
@@ -66,6 +68,7 @@ export interface PngStudioPanelProps {
 
 export function PngStudioPanel({
   pngUrl,
+  previewSrc,
   title,
   downloadName,
   pngLoading,
@@ -310,7 +313,7 @@ export function PngStudioPanel({
             </a>
             <button
               type="button"
-              disabled={pngError}
+              disabled={pngError || (previewSrc !== undefined && !previewSrc)}
               onClick={onOpenLightbox}
               className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
             >
@@ -352,6 +355,17 @@ export function PngStudioPanel({
                 </button>
               )}
             </div>
+          ) : previewSrc !== undefined ? (
+            previewSrc ? (
+              <img
+                src={previewSrc}
+                alt={title}
+                onLoad={onImageLoad}
+                onError={onImageError}
+                className="max-w-full cursor-zoom-in rounded-lg shadow-[var(--shadow-sm)]"
+                onClick={onOpenLightbox}
+              />
+            ) : null
           ) : (
             <img
               src={pngUrl}

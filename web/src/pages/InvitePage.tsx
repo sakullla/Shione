@@ -37,6 +37,7 @@ import {
 import { allowedThreadPresets } from "@/lib/speedEffective";
 import {
   buildInvitePreviewBody,
+  canSelectInviteBackends,
   reconcileInviteSelection,
   shouldResyncInviteOnError,
 } from "@/lib/inviteSync";
@@ -253,8 +254,8 @@ export function InvitePage({
         setLoadError(null);
         setReleased(false);
 
-        // Reconcile selectable backends if provided by invite context
-        if (data.available_backends && data.available_backends.length > 0) {
+        // Reconcile selectable backends only when invite permits backend picking
+        if (canSelectInviteBackends(data) && data.available_backends) {
           const onlineSet = new Set(
             data.available_backends
               .filter((b) => b.state !== "offline")
@@ -669,9 +670,7 @@ export function InvitePage({
     [inputText, lang]
   );
 
-  const canPickBackends = Boolean(
-    invite?.available_backends && invite.available_backends.length > 0
-  );
+  const canPickBackends = canSelectInviteBackends(invite);
   const onlineAvailableBackends = useMemo(
     () =>
       (invite?.available_backends || []).filter((b) => b.state !== "offline"),
@@ -684,7 +683,7 @@ export function InvitePage({
   );
 
   function toggleInviteBackend(id: string) {
-    if (!invite?.available_backends) return;
+    if (!canPickBackends || !invite?.available_backends) return;
     const target = invite.available_backends.find((b) => b.id === id);
     if (!target || target.state === "offline") return;
     const maxB = Math.max(1, invite.max_backends || 1);

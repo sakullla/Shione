@@ -12,4 +12,9 @@ export {
   PngStudioPanel,
   type PngStudioPanelProps,
 } from "./PngStudioPanel";
+export {
+  usePngPreview,
+  type UsePngPreviewOptions,
+  type UsePngPreviewResult,
+} from "./usePngPreview";
 export { TopologyFlowView } from "./TopologyFlowView";

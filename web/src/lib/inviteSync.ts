@@ -24,10 +24,31 @@ export interface InviteSyncContextLike {
   allow_pick: boolean;
   preset: InviteSyncPresetLike;
   available_presets?: InviteSyncPresetLike[];
+  backends?: ReadonlyArray<{ id: string; state: string }>;
   available_backends?: ReadonlyArray<{ id: string; state: string }>;
+  backend_selection_mode?: string;
   items?: string[];
   offered_items?: InviteSyncItemLike[];
   speed?: InviteSyncSpeedLike | null;
+}
+
+/**
+ * canSelectInviteBackends reports whether the invitee is allowed to choose
+ * test backends on this invite.
+ *
+ * Locked invites (`!allow_pick`) do NOT allow overriding valid sponsor-selected
+ * backends unless the server requires manual selection (`manual_required`) or
+ * no sponsor backends are pre-bound (`backends` is empty).
+ */
+export function canSelectInviteBackends(
+  invite: InviteSyncContextLike | null | undefined
+): boolean {
+  if (!invite?.available_backends || invite.available_backends.length === 0) {
+    return false;
+  }
+  if (invite.allow_pick) return true;
+  if (invite.backend_selection_mode === "manual_required") return true;
+  return (invite.backends || []).length === 0;
 }
 
 export interface InviteSelectionState {
@@ -210,8 +231,7 @@ export function buildInvitePreviewBody(args: {
     filter: args.filter,
   };
   if (
-    args.invite.available_backends &&
-    args.invite.available_backends.length > 0 &&
+    canSelectInviteBackends(args.invite) &&
     args.selectedBackends &&
     args.selectedBackends.length > 0
   ) {

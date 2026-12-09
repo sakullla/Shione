@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildInvitePreviewBody,
+  canSelectInviteBackends,
   reconcileInviteSelection,
   shouldResyncInviteOnError,
   type InviteSyncContextLike,
@@ -194,14 +195,17 @@ describe("buildInvitePreviewBody", () => {
     assert.equal(body.upload_threads, undefined);
   });
 
-  it("includes selected backends only when invite offers available_backends", () => {
+  it("includes selected backends only when invite offers available_backends and picking is permitted", () => {
     const withBackends: InviteSyncContextLike = {
       ...baseInvite,
+      allow_pick: true,
+      backends: [{ id: "hk", state: "online" }],
       available_backends: [
         { id: "hk", state: "online" },
         { id: "jp", state: "online" },
       ],
     };
+    assert.equal(canSelectInviteBackends(withBackends), true);
     const body = buildInvitePreviewBody({
       input: { kind: "auto", value: "ss://..." },
       invite: withBackends,
@@ -215,6 +219,69 @@ describe("buildInvitePreviewBody", () => {
       uploadThreads: 0,
     });
     assert.deepEqual(body.backends, ["jp"]);
+  });
+
+  it("blocks backend override on locked invites when sponsor already bound backends", () => {
+    const lockedWithSponsorBackend: InviteSyncContextLike = {
+      ...baseInvite,
+      allow_pick: false,
+      backend_selection_mode: "pinned",
+      backends: [{ id: "hk", state: "online" }],
+      available_backends: [
+        { id: "hk", state: "online" },
+        { id: "jp", state: "online" },
+      ],
+    };
+    assert.equal(canSelectInviteBackends(lockedWithSponsorBackend), false);
+    const body = buildInvitePreviewBody({
+      input: { kind: "auto", value: "ss://..." },
+      invite: lockedWithSponsorBackend,
+      selectedPresetKey: "quick:fast",
+      selectedPreset: baseInvite.preset,
+      selectedItems: ["latency.tcp"],
+      selectedBackends: ["jp"],
+      hasDownloadItem: false,
+      downloadThreads: 0,
+      hasUploadItem: false,
+      uploadThreads: 0,
+    });
+    assert.equal(body.backends, undefined);
+  });
+
+  it("allows picking and sending backends on locked invites in manual_required or empty-backends mode", () => {
+    const lockedManual: InviteSyncContextLike = {
+      ...baseInvite,
+      allow_pick: false,
+      backend_selection_mode: "manual_required",
+      backends: [],
+      available_backends: [
+        { id: "hk", state: "online" },
+        { id: "jp", state: "online" },
+      ],
+    };
+    assert.equal(canSelectInviteBackends(lockedManual), true);
+    const body = buildInvitePreviewBody({
+      input: { kind: "auto", value: "ss://..." },
+      invite: lockedManual,
+      selectedPresetKey: "quick:fast",
+      selectedPreset: baseInvite.preset,
+      selectedItems: ["latency.tcp"],
+      selectedBackends: ["jp"],
+      hasDownloadItem: false,
+      downloadThreads: 0,
+      hasUploadItem: false,
+      uploadThreads: 0,
+    });
+    assert.deepEqual(body.backends, ["jp"]);
+    assert.equal(body.items, undefined);
+
+    const lockedEmptyBackends: InviteSyncContextLike = {
+      ...baseInvite,
+      allow_pick: false,
+      backends: [],
+      available_backends: [{ id: "hk", state: "online" }],
+    };
+    assert.equal(canSelectInviteBackends(lockedEmptyBackends), true);
   });
 });
 

@@ -37,6 +37,10 @@ import {
   type ReportRowFilter,
   type ReportSortDir,
 } from "@/lib/reportMetrics";
+import {
+  buildPngReportUrl,
+  computeFallbackTotalPages,
+} from "@/lib/pngReport";
 import { haptic } from "@/lib/telegram";
 import { computeColumnPeaks } from "@/components/NodeMetricBadges";
 import { PngLightbox } from "@/components/PngLightbox";
@@ -46,6 +50,7 @@ import {
   NodeResultsTable,
   PngStudioPanel,
   TopologyFlowView,
+  usePngPreview,
 } from "@/components/report";
 import {
   AlertBanner,
@@ -126,8 +131,7 @@ export function InviteReportView({
   const [pngHideCols, setPngHideCols] = useState<string[]>([]);
   const [pngPageSize, setPngPageSize] = useState<number>(0);
   const [pngPage, setPngPage] = useState<number>(1);
-  const [pngLoading, setPngLoading] = useState<boolean>(true);
-  const [pngError, setPngError] = useState<boolean>(false);
+  const [pngViewMode, setPngViewMode] = useState<"matrix" | "topology">("matrix");
   const [pngRetryTick, setPngRetryTick] = useState<number>(0);
   const [copyingPng, setCopyingPng] = useState<boolean>(false);
   const [lightboxOpen, setLightboxOpen] = useState<boolean>(false);
@@ -146,6 +150,8 @@ export function InviteReportView({
     setDrawerNodeId(null);
     setPngPageSize(0);
     setPngPage(1);
+    setPngViewMode("matrix");
+    setPngRetryTick(0);
     setLightboxOpen(false);
   }, [cleanId]);
 
@@ -244,6 +250,13 @@ export function InviteReportView({
 
   const hasTopology = topologyFlow.entries.length > 0;
 
+  useEffect(() => {
+    if (!hasTopology && pngViewMode === "topology") {
+      setPngViewMode("matrix");
+      setPngPage(1);
+    }
+  }, [hasTopology, pngViewMode]);
+
   // Effective view mode (falls back to table while PNG is not yet available)
   const effectiveView: InviteReportTab = useMemo(() => {
     if (viewTab === "png" && !isTaskTerminal) return "table";
@@ -288,38 +301,36 @@ export function InviteReportView({
     [result?.measurements, activeBackend]
   );
 
-  const totalPngPages = useMemo(() => {
-    if (pngPageSize <= 0) return 1;
+  const fallbackTotalPngPages = useMemo(() => {
     const count =
       result?.node_order?.length || taskStatus?.progress?.nodes_total || 0;
-    if (count <= pngPageSize) return 1;
-    return Math.max(1, Math.ceil(count / pngPageSize));
-  }, [pngPageSize, result?.node_order?.length, taskStatus?.progress?.nodes_total]);
-
-  const effectivePngPage = Math.max(1, Math.min(pngPage, totalPngPages));
-
-  useEffect(() => {
-    setPngPage((p) => (p > totalPngPages ? totalPngPages : p < 1 ? 1 : p));
-  }, [totalPngPages]);
+    return computeFallbackTotalPages(count, pngPageSize, pngViewMode);
+  }, [
+    pngViewMode,
+    pngPageSize,
+    result?.node_order?.length,
+    taskStatus?.progress?.nodes_total,
+  ]);
 
   const pngUrl = useMemo(() => {
     if (!cleanId || !isTaskTerminal) return "";
-    const params = new URLSearchParams();
-    params.set("theme", pngTheme);
-    params.set("scale", String(pngScale));
-    params.set("lang", lang);
-    params.set("mask_ip", String(pngMaskIP));
-    params.set("hide_columns", pngHideCols.join(","));
-    if (pngPageSize > 0) {
-      params.set("page", String(effectivePngPage));
-      params.set("page_size", String(pngPageSize));
-    }
-    if (pngSortBy) params.set("sort_by", pngSortBy);
-    if (debouncedPngText.title) params.set("title", debouncedPngText.title);
-    if (debouncedPngText.brand) params.set("brand", debouncedPngText.brand);
-    if (debouncedPngText.footer) params.set("footer", debouncedPngText.footer);
-    if (pngRetryTick > 0) params.set("_r", String(pngRetryTick));
-    return `/v1/telegram/invites/${encodeURIComponent(cleanId)}/report.png?${params.toString()}`;
+    return buildPngReportUrl(
+      `/v1/telegram/invites/${encodeURIComponent(cleanId)}/report.png`,
+      {
+        theme: pngTheme,
+        scale: pngScale,
+        lang,
+        maskIP: pngMaskIP,
+        hideColumns: pngHideCols,
+        page: pngPage,
+        pageSize: pngPageSize,
+        viewMode: pngViewMode,
+        sortBy: pngSortBy,
+        title: debouncedPngText.title,
+        brand: debouncedPngText.brand,
+        footer: debouncedPngText.footer,
+      }
+    );
   }, [
     cleanId,
     isTaskTerminal,
@@ -328,19 +339,30 @@ export function InviteReportView({
     lang,
     pngMaskIP,
     pngHideCols,
+    pngViewMode,
     pngPageSize,
-    effectivePngPage,
+    pngPage,
     pngSortBy,
     debouncedPngText,
-    pngRetryTick,
   ]);
 
+  const pngPreview = usePngPreview({
+    pngUrl,
+    enabled: effectiveView === "png" && isTaskTerminal && Boolean(pngUrl),
+    page: pngPage,
+    pageSize: pngPageSize,
+    viewMode: pngViewMode,
+    fallbackTotalPages: fallbackTotalPngPages,
+    retryTick: pngRetryTick,
+    onClampPage: setPngPage,
+  });
+
+  const totalPngPages = pngPreview.totalPages;
+  const effectivePngPage = Math.max(1, Math.min(pngPage, totalPngPages));
+
   useEffect(() => {
-    if (effectiveView === "png" && pngUrl) {
-      setPngLoading(true);
-      setPngError(false);
-    }
-  }, [effectiveView, pngUrl]);
+    setPngPage((p) => (p > totalPngPages ? totalPngPages : p < 1 ? 1 : p));
+  }, [totalPngPages]);
 
   async function copyPngImage() {
     if (!pngUrl || copyingPng) return;
@@ -353,12 +375,22 @@ export function InviteReportView({
     }
     setCopyingPng(true);
     try {
-      const resp = await fetch(pngUrl, {
-        credentials: "same-origin",
-        cache: "no-store",
-      });
-      if (!resp.ok) throw new Error(t("获取报告图片失败。"));
-      const blob = await resp.blob();
+      let blob: Blob;
+      if (
+        effectiveView === "png" &&
+        !pngPreview.loading &&
+        !pngPreview.error &&
+        pngPreview.blob
+      ) {
+        blob = pngPreview.blob;
+      } else {
+        const resp = await fetch(pngUrl, {
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        if (!resp.ok) throw new Error(t("获取报告图片失败。"));
+        blob = await resp.blob();
+      }
       await navigator.clipboard.write([
         new ClipboardItem({ "image/png": blob }),
       ]);
@@ -666,10 +698,7 @@ export function InviteReportView({
           <SegmentedControl<InviteReportTab>
             ariaLabel={t("报告视图切换")}
             value={effectiveView}
-            onChange={(next) => {
-              setViewTab(next);
-              if (next === "png") setPngLoading(true);
-            }}
+            onChange={setViewTab}
             options={viewOptions}
           />
         </div>
@@ -753,23 +782,12 @@ export function InviteReportView({
       {effectiveView === "png" && isTaskTerminal && (
         <PngStudioPanel
           pngUrl={pngUrl}
+          previewSrc={pngPreview.previewSrc}
           title={reportTitle}
           downloadName={`shione-invite-${cleanId.slice(0, 8)}${totalPngPages > 1 ? `-p${effectivePngPage}` : ""}.png`}
-          pngLoading={pngLoading}
-          pngError={pngError}
-          onImageLoad={() => {
-            setPngLoading(false);
-            setPngError(false);
-          }}
-          onImageError={() => {
-            setPngLoading(false);
-            setPngError(true);
-          }}
-          onRetryPng={() => {
-            setPngError(false);
-            setPngLoading(true);
-            setPngRetryTick((n) => n + 1);
-          }}
+          pngLoading={pngPreview.loading}
+          pngError={pngPreview.error}
+          onRetryPng={() => setPngRetryTick((n) => n + 1)}
           copyingPng={copyingPng}
           onCopyPng={copyPngImage}
           onOpenLightbox={() => setLightboxOpen(true)}
@@ -789,10 +807,7 @@ export function InviteReportView({
             setPngPage(1);
           }}
           pngMaskIP={pngMaskIP}
-          onPngMaskIPChange={(v) => {
-            setPngMaskIP(v);
-            setPngLoading(true);
-          }}
+          onPngMaskIPChange={setPngMaskIP}
           pngTitle={pngTitle}
           onPngTitleChange={setPngTitle}
           pngBrand={pngBrand}
@@ -806,7 +821,6 @@ export function InviteReportView({
                 ? prev.filter((x) => x !== colId)
                 : [...prev, colId]
             );
-            setPngLoading(true);
           }}
           pngPage={effectivePngPage}
           totalPngPages={totalPngPages}
@@ -814,6 +828,12 @@ export function InviteReportView({
           pngPageSize={pngPageSize}
           onPngPageSizeChange={(size) => {
             setPngPageSize(size);
+            setPngPage(1);
+          }}
+          hasTopology={hasTopology}
+          pngViewMode={pngViewMode}
+          onPngViewModeChange={(mode) => {
+            setPngViewMode(mode);
             setPngPage(1);
           }}
         />
@@ -929,11 +949,11 @@ export function InviteReportView({
 
       {/* Shared Fullscreen PNG Lightbox */}
       <PngLightbox
-        open={lightboxOpen && Boolean(pngUrl)}
-        src={pngUrl}
+        open={lightboxOpen && Boolean(pngPreview.previewSrc || pngUrl)}
+        src={pngPreview.previewSrc || pngUrl}
         alt={reportTitle}
         title={reportTitle}
-        downloadName={`shione-invite-${cleanId.slice(0, 8)}-p${effectivePngPage}.png`}
+        downloadName={`shione-invite-${cleanId.slice(0, 8)}${totalPngPages > 1 ? `-p${effectivePngPage}` : ""}.png`}
         onClose={() => setLightboxOpen(false)}
         onCopy={copyPngImage}
         copying={copyingPng}

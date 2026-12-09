@@ -44,6 +44,10 @@ import {
   type ReportRowFilter,
   type ReportSortDir,
 } from "@/lib/reportMetrics";
+import {
+  buildPngReportUrl,
+  computeFallbackTotalPages,
+} from "@/lib/pngReport";
 import { navigateTo } from "@/lib/router";
 import { computeColumnPeaks } from "@/components/NodeMetricBadges";
 import { ExportNodesModal } from "@/components/ExportNodesModal";
@@ -54,6 +58,7 @@ import {
   NodeResultsTable,
   PngStudioPanel,
   TopologyFlowView,
+  usePngPreview,
 } from "@/components/report";
 import {
   AlertBanner,
@@ -120,8 +125,6 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   const [pngPageSize, setPngPageSize] = useState<number>(0);
   const [pngPage, setPngPage] = useState<number>(1);
   const [pngViewMode, setPngViewMode] = useState<"matrix" | "topology">("matrix");
-  const [pngLoading, setPngLoading] = useState(false);
-  const [pngError, setPngError] = useState(false);
   const [pngRetryTick, setPngRetryTick] = useState(0);
   const [copyingPng, setCopyingPng] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -163,6 +166,9 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     setActiveBackendTab("");
     setDrawerNodeId(null);
     setViewMode("table");
+    setPngPage(1);
+    setPngViewMode("matrix");
+    setPngRetryTick(0);
     setExportModalOpen(false);
 
     try {
@@ -475,14 +481,16 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   useEffect(() => {
     if (viewMode === "compare" && !hasMultiBackend) setViewMode("table");
     if (viewMode === "topology" && !hasTopology) setViewMode("table");
-  }, [viewMode, hasMultiBackend, hasTopology]);
+    if (!hasTopology && pngViewMode === "topology") {
+      setPngViewMode("matrix");
+      setPngPage(1);
+    }
+  }, [viewMode, hasMultiBackend, hasTopology, pngViewMode]);
 
-  const totalPngPages = useMemo(() => {
-    if (pngViewMode === "topology" || pngPageSize <= 0) return 1;
+  const fallbackTotalPngPages = useMemo(() => {
     const count =
       result?.node_order?.length || status?.progress?.nodes_total || 0;
-    if (count <= pngPageSize) return 1;
-    return Math.max(1, Math.ceil(count / pngPageSize));
+    return computeFallbackTotalPages(count, pngPageSize, pngViewMode);
   }, [
     pngViewMode,
     pngPageSize,
@@ -490,35 +498,25 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     status?.progress?.nodes_total,
   ]);
 
-  const effectivePngPage = Math.max(1, Math.min(pngPage, totalPngPages));
-
-  useEffect(() => {
-    setPngPage((p) => (p > totalPngPages ? totalPngPages : p < 1 ? 1 : p));
-  }, [totalPngPages]);
-
   const pngUrl = useMemo(() => {
     if (!taskId) return "";
     const base = reportNumber
       ? `/v1/reports/${reportNumber}/image.png`
       : `/v1/tasks/${encodeURIComponent(taskId)}/report.png`;
-    const params = new URLSearchParams();
-    params.set("theme", pngTheme);
-    params.set("scale", String(pngScale));
-    params.set("lang", lang);
-    params.set("mask_ip", String(pngMaskIP));
-    params.set("hide_columns", pngHideCols.join(","));
-    if (pngViewMode === "topology") {
-      params.set("view", "topology");
-    } else if (pngPageSize > 0) {
-      params.set("page", String(effectivePngPage));
-      params.set("page_size", String(pngPageSize));
-    }
-    if (pngSortBy) params.set("sort_by", pngSortBy);
-    if (debouncedPngText.title) params.set("title", debouncedPngText.title);
-    if (debouncedPngText.brand) params.set("brand", debouncedPngText.brand);
-    if (debouncedPngText.footer) params.set("footer", debouncedPngText.footer);
-    if (pngRetryTick > 0) params.set("_r", String(pngRetryTick));
-    return `${base}?${params.toString()}`;
+    return buildPngReportUrl(base, {
+      theme: pngTheme,
+      scale: pngScale,
+      lang,
+      maskIP: pngMaskIP,
+      hideColumns: pngHideCols,
+      page: pngPage,
+      pageSize: pngPageSize,
+      viewMode: pngViewMode,
+      sortBy: pngSortBy,
+      title: debouncedPngText.title,
+      brand: debouncedPngText.brand,
+      footer: debouncedPngText.footer,
+    });
   }, [
     taskId,
     reportNumber,
@@ -529,18 +527,28 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     pngHideCols,
     pngViewMode,
     pngPageSize,
-    effectivePngPage,
+    pngPage,
     pngSortBy,
     debouncedPngText,
-    pngRetryTick,
   ]);
 
+  const pngPreview = usePngPreview({
+    pngUrl,
+    enabled: viewMode === "png" && isTerminal && Boolean(pngUrl),
+    page: pngPage,
+    pageSize: pngPageSize,
+    viewMode: pngViewMode,
+    fallbackTotalPages: fallbackTotalPngPages,
+    retryTick: pngRetryTick,
+    onClampPage: setPngPage,
+  });
+
+  const totalPngPages = pngPreview.totalPages;
+  const effectivePngPage = Math.max(1, Math.min(pngPage, totalPngPages));
+
   useEffect(() => {
-    if (viewMode === "png" && pngUrl) {
-      setPngLoading(true);
-      setPngError(false);
-    }
-  }, [viewMode, pngUrl]);
+    setPngPage((p) => (p > totalPngPages ? totalPngPages : p < 1 ? 1 : p));
+  }, [totalPngPages]);
 
   async function copyPngImage() {
     if (!pngUrl || copyingPng) return;
@@ -553,12 +561,22 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     }
     setCopyingPng(true);
     try {
-      const resp = await fetch(pngUrl, {
-        credentials: "same-origin",
-        cache: "no-store",
-      });
-      if (!resp.ok) throw new Error(t("获取报告图片失败。"));
-      const blob = await resp.blob();
+      let blob: Blob;
+      if (
+        viewMode === "png" &&
+        !pngPreview.loading &&
+        !pngPreview.error &&
+        pngPreview.blob
+      ) {
+        blob = pngPreview.blob;
+      } else {
+        const resp = await fetch(pngUrl, {
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        if (!resp.ok) throw new Error(t("获取报告图片失败。"));
+        blob = await resp.blob();
+      }
       await navigator.clipboard.write([
         new ClipboardItem({ "image/png": blob }),
       ]);
@@ -982,10 +1000,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           <SegmentedControl<ReportViewMode>
             ariaLabel={t("报告视图切换")}
             value={viewMode}
-            onChange={(next) => {
-              setViewMode(next);
-              if (next === "png") setPngLoading(true);
-            }}
+            onChange={setViewMode}
             options={viewOptions}
           />
         </div>
@@ -1158,23 +1173,12 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       {viewMode === "png" && isTerminal && (
         <PngStudioPanel
           pngUrl={pngUrl}
+          previewSrc={pngPreview.previewSrc}
           title={titleText}
           downloadName={`shione-report-${reportNumber || taskId}${totalPngPages > 1 ? `-p${effectivePngPage}` : ""}.png`}
-          pngLoading={pngLoading}
-          pngError={pngError}
-          onImageLoad={() => {
-            setPngLoading(false);
-            setPngError(false);
-          }}
-          onImageError={() => {
-            setPngLoading(false);
-            setPngError(true);
-          }}
-          onRetryPng={() => {
-            setPngError(false);
-            setPngLoading(true);
-            setPngRetryTick((n) => n + 1);
-          }}
+          pngLoading={pngPreview.loading}
+          pngError={pngPreview.error}
+          onRetryPng={() => setPngRetryTick((n) => n + 1)}
           copyingPng={copyingPng}
           onCopyPng={copyPngImage}
           onOpenLightbox={() => setLightboxOpen(true)}
@@ -1194,10 +1198,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
             setPngPage(1);
           }}
           pngMaskIP={pngMaskIP}
-          onPngMaskIPChange={(v) => {
-            setPngMaskIP(v);
-            setPngLoading(true);
-          }}
+          onPngMaskIPChange={setPngMaskIP}
           pngTitle={pngTitle}
           onPngTitleChange={setPngTitle}
           pngBrand={pngBrand}
@@ -1211,7 +1212,6 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
                 ? prev.filter((x) => x !== colId)
                 : [...prev, colId]
             );
-            setPngLoading(true);
           }}
           pngPage={effectivePngPage}
           totalPngPages={totalPngPages}
@@ -1262,11 +1262,11 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
 
       {/* Shared Fullscreen PNG Lightbox */}
       <PngLightbox
-        open={lightboxOpen}
-        src={pngUrl}
+        open={lightboxOpen && Boolean(pngPreview.previewSrc || pngUrl)}
+        src={pngPreview.previewSrc || pngUrl}
         alt={titleText}
         title={titleText}
-        downloadName={`shione-report-${reportNumber || taskId}.png`}
+        downloadName={`shione-report-${reportNumber || taskId}${totalPngPages > 1 ? `-p${effectivePngPage}` : ""}.png`}
         onClose={() => setLightboxOpen(false)}
         onCopy={copyPngImage}
         copying={copyingPng}
