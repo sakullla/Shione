@@ -60,6 +60,11 @@ func TestPageDeliveryReauthorizesAfterFirstPhoto(t *testing.T) {
 				}
 			}
 			if mode == "auto-unlink" {
+				// Force fallback from sendMediaGroup to per-page uploads to verify
+				// per-page re-authorization between page 1 and page 2.
+				e.api.mu.Lock()
+				e.api.mediaGroupFault = true
+				e.api.mu.Unlock()
 				e.bot.drain(ctx)
 				var state string
 				if err := e.bot.db.QueryRow("SELECT state FROM tg_pages WHERE task=? AND page=2", id).Scan(&state); err != nil || state != "failed" {
@@ -139,7 +144,7 @@ func TestDraftDiscardInvalidatesBothEntrypoints(t *testing.T) {
 			fresh := e.launchFor(t, 200, 7, "🏢 本群额度")
 			e.send(200, "/start launch_"+fresh)
 			e.send(200, nativeYAML)
-			e.click(t, 200, e.api.cardAt(t, 200, 0), lblLightRun)
+			e.click(t, 200, e.api.cardAt(t, 200, 0), lblLaunch)
 			jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 			if err != nil || len(jobs) != 1 {
 				t.Fatalf("new tasks=%v err=%v", jobs, err)
@@ -155,7 +160,7 @@ func TestRetestUsesSourceTopicAndPreservesOtherDraft(t *testing.T) {
 	a := e.launchFor(t, 200, 11, "🏢 本群额度")
 	e.send(200, "/start launch_"+a)
 	e.send(200, nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), lblLightRun)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblLaunch)
 	src, _ := e.bot.readLaunch(ctx, a)
 	e.dispatch(src.Task)
 	e.bot.drain(ctx)
@@ -203,7 +208,7 @@ func TestDisableAutoReportKeepsLiveProgressAndGroupSummary(t *testing.T) {
 	g := e.launchFor(t, 200, 52, "🏢 本群额度")
 	e.send(200, "/start launch_"+g)
 	e.send(200, nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), lblLightRun)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblLaunch)
 	launch, _ := e.bot.readLaunch(ctx, g)
 	e.dispatch(launch.Task)
 	deadline := time.Now().Add(4 * time.Second)

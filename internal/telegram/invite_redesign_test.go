@@ -288,33 +288,29 @@ func TestSponsorAdjustmentPanelRequireConfirmAndReissueInPlace(t *testing.T) {
 	dmBtn := findButton(t, card, "💬 私聊提交")
 	_, invID, _ := strings.Cut(dmBtn.URL, "?start=invite_")
 
-	// Non-sponsor clicking Adjust or Cancel gets explicit toast and card does NOT change.
-	e.click(t, 301, card, "🛠 调整")
+	// Non-sponsor clicking Change preset or Cancel gets explicit toast and card does NOT change.
+	e.click(t, 301, card, lblChangePreset)
 	if toast := e.api.lastToast(); !strings.Contains(toast, "仅发起人") {
-		t.Fatalf("non-sponsor adjust toast = %q", toast)
+		t.Fatalf("non-sponsor preset toast = %q", toast)
 	}
 	if after := e.api.cardAt(t, -10001, 21); after.Text != card.Text {
 		t.Fatalf("non-sponsor mutated card: %q", after.Text)
 	}
 
-	// Sponsor adjusts in place: switch preset -> allow_pick -> require_confirm -> back to invite card.
-	e.click(t, 200, card, "🛠 调整")
-	adj := e.api.cardAt(t, -10001, 21)
-	if adj.ID != card.ID || !strings.Contains(adj.Text, "调整邀请配置") {
-		t.Fatalf("adjust panel = %+v", adj)
-	}
-	e.click(t, 200, adj, "⚡ 快捷方案")
+	// Sponsor switches preset directly on the compact invite card in place.
+	e.click(t, 200, card, lblChangePreset)
 	e.click(t, 200, e.api.cardAt(t, -10001, 21), "🎬 全量解锁")
-	adj = e.api.cardAt(t, -10001, 21)
-	if !strings.Contains(adj.Text, "全量解锁") {
-		t.Fatalf("preset not updated: %q", adj.Text)
-	}
-	// New invites default to AllowPick=true; verify sponsor can toggle lock off and back on.
-	e.click(t, 200, adj, "✓ 允许受邀人自选")
-	e.click(t, 200, e.api.cardAt(t, -10001, 21), "☐ 允许受邀人自选")
-	e.click(t, 200, e.api.cardAt(t, -10001, 21), "☐ 需我确认后再测")
-	e.click(t, 200, e.api.cardAt(t, -10001, 21), "← 返回邀请卡")
 	updatedCard := e.api.cardAt(t, -10001, 21)
+	if updatedCard.ID != card.ID || !strings.Contains(updatedCard.Text, "全量解锁") {
+		t.Fatalf("preset not updated in place: %q", updatedCard.Text)
+	}
+	// Enable RequireConfirm on the invite and verify pending_confirm & reissue preserve it.
+	if _, err := e.bot.db.ExecContext(ctx, "UPDATE tg_invites SET require_confirm=1 WHERE id=?", invID); err != nil {
+		t.Fatal(err)
+	}
+	invRec, lnRec, _ := e.bot.readInvite(ctx, invID)
+	e.bot.syncGroupInviteCard(ctx, lnRec, invRec, langZH)
+	updatedCard = e.api.cardAt(t, -10001, 21)
 	if updatedCard.ID != card.ID || !strings.Contains(updatedCard.Text, "需发起人确认") || !strings.Contains(updatedCard.Text, "允许自选") {
 		t.Fatalf("updated invite card = %q", updatedCard.Text)
 	}
@@ -502,25 +498,19 @@ func TestPersonalQuotaGroupInviteDeliveryAndGroupPolicyDirectImage(t *testing.T)
 				t.Fatal(err)
 			}
 			card := e.api.cardAt(t, -10001, 44)
-			e.click(t, 200, card, "🛠 调整")
-			e.click(t, 200, e.api.cardAt(t, -10001, 44), "💳 切到个人额度")
-			adjustCard := e.api.cardAt(t, -10001, 44)
-			for _, row := range adjustCard.Markup.Rows {
-				for _, btn := range row {
-					if strings.Contains(btn.Text, "个人额度回群出图") {
-						t.Fatalf("retired user-level personal group report button still shown: %+v", adjustCard.Markup.Rows)
-					}
-				}
+			_, invID, _ := strings.Cut(findButton(t, card, "💬 私聊提交").URL, "?start=invite_")
+			if _, err := e.bot.db.ExecContext(ctx, "UPDATE tg_launches SET group_id='' WHERE id=?", invID); err != nil {
+				t.Fatal(err)
 			}
-			if allowDirectImage && !strings.Contains(adjustCard.Text, "个人额度 · 群内直出图") {
-				t.Fatalf("expected direct-image quota display, got: %q", adjustCard.Text)
-			}
-			if !allowDirectImage && !strings.Contains(adjustCard.Text, "个人额度 · 私聊看图") {
-				t.Fatalf("expected DM-only quota display, got: %q", adjustCard.Text)
-			}
-			e.click(t, 200, adjustCard, "← 返回邀请卡")
+			invRec, lnRec, _ := e.bot.readInvite(ctx, invID)
+			e.bot.syncGroupInviteCard(ctx, lnRec, invRec, langZH)
 			updated := e.api.cardAt(t, -10001, 44)
-			_, invID, _ := strings.Cut(findButton(t, updated, "💬 私聊提交").URL, "?start=invite_")
+			if allowDirectImage && !strings.Contains(updated.Text, "个人额度 · 群内直出图") {
+				t.Fatalf("expected direct-image quota display, got: %q", updated.Text)
+			}
+			if !allowDirectImage && !strings.Contains(updated.Text, "个人额度 · 私聊看图") {
+				t.Fatalf("expected DM-only quota display, got: %q", updated.Text)
+			}
 
 			e.send(301, "/start invite_"+invID)
 			e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
@@ -849,7 +839,6 @@ func TestInviteReviewP0NoCrossUserDraftHijackAndPresetPreserved(t *testing.T) {
 	if prevRec302.Code != http.StatusOK {
 		t.Fatalf("302 preview = %d %s", prevRec302.Code, prevRec302.Body.String())
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 61), "🛠 调整")
 	e.click(t, 200, e.api.cardAt(t, -10001, 61), "👤 切回仅本人提交")
 	if _, dErr := e.ctrl.ContinuationDraft(ctx, "200", invID); !control.IsCode(dErr, control.CodeNotFound) {
 		t.Fatalf("302's draft survived sponsor target edit: err=%v", dErr)
@@ -880,10 +869,10 @@ func TestInviteReviewP1StaleSponsorButtonsDoNotOverwriteSubmittedCard(t *testing
 	completedCard := e.api.cardAt(t, -10001, 62)
 	findButton(t, completedCard, lblReportDM)
 
-	// Clicking stale Adjust or Cancel from the original open invite card MUST NOT overwrite the completed card!
-	e.click(t, 200, staleOpenCard, "🛠 调整")
+	// Clicking stale Change preset or Cancel from the original open invite card MUST NOT overwrite the completed card!
+	e.click(t, 200, staleOpenCard, lblChangePreset)
 	if toast := e.api.lastToast(); !strings.Contains(toast, "已提交") {
-		t.Fatalf("stale adjust toast = %q", toast)
+		t.Fatalf("stale preset toast = %q", toast)
 	}
 	e.click(t, 200, staleOpenCard, "✖ 取消")
 	if toast := e.api.lastToast(); !strings.Contains(toast, "已提交") {
@@ -906,10 +895,10 @@ func TestInviteReviewP1PendingConfirmExpiryAndDiscardLifecycleSync(t *testing.T)
 	// Case A: Expired pending_confirm cannot be submitted even before sweepInvites runs.
 	msgA := &Message{MessageID: 110, ThreadID: 63, From: &User{ID: 200}, ReplyTo: &Message{MessageID: 109, From: &User{ID: 301}}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/invite"}
 	_ = e.bot.HandleUpdate(ctx, Update{Message: msgA})
-	e.click(t, 200, e.api.cardAt(t, -10001, 63), "🛠 调整")
-	e.click(t, 200, e.api.cardAt(t, -10001, 63), "☐ 需我确认后再测")
-	e.click(t, 200, e.api.cardAt(t, -10001, 63), "← 返回邀请卡")
 	_, invA, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 63), "💬 私聊提交").URL, "?start=invite_")
+	if _, err := e.bot.db.ExecContext(ctx, "UPDATE tg_invites SET require_confirm=1 WHERE id=?", invA); err != nil {
+		t.Fatal(err)
+	}
 
 	e.send(301, "/start invite_"+invA)
 	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
@@ -937,11 +926,11 @@ func TestInviteReviewP1PendingConfirmExpiryAndDiscardLifecycleSync(t *testing.T)
 	// Case B: Discarding a pending_confirm draft from Web/DM marks tg_invites canceled and syncs the group card!
 	msgB := &Message{MessageID: 112, ThreadID: 64, From: &User{ID: 200}, ReplyTo: &Message{MessageID: 111, From: &User{ID: 301}}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/invite"}
 	_ = e.bot.HandleUpdate(ctx, Update{Message: msgB})
-	e.click(t, 200, e.api.cardAt(t, -10001, 64), "🛠 调整")
-	e.click(t, 200, e.api.cardAt(t, -10001, 64), "☐ 需我确认后再测")
-	e.click(t, 200, e.api.cardAt(t, -10001, 64), "← 返回邀请卡")
 	cardB := e.api.cardAt(t, -10001, 64)
 	_, invB, _ := strings.Cut(findButton(t, cardB, "💬 私聊提交").URL, "?start=invite_")
+	if _, err := e.bot.db.ExecContext(ctx, "UPDATE tg_invites SET require_confirm=1 WHERE id=?", invB); err != nil {
+		t.Fatal(err)
+	}
 
 	e.send(301, "/start invite_"+invB)
 	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
@@ -1008,10 +997,10 @@ func TestInviteReviewP2PersonalQuotaGroupInviteRetestSucceeds(t *testing.T) {
 
 	msg := &Message{MessageID: 130, ThreadID: 66, From: &User{ID: 200}, ReplyTo: &Message{MessageID: 129, From: &User{ID: 301}}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/invite"}
 	_ = e.bot.HandleUpdate(ctx, Update{Message: msg})
-	e.click(t, 200, e.api.cardAt(t, -10001, 66), "🛠 调整")
-	e.click(t, 200, e.api.cardAt(t, -10001, 66), "💳 切到个人额度")
-	e.click(t, 200, e.api.cardAt(t, -10001, 66), "← 返回邀请卡")
 	_, invID, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 66), "💬 私聊提交").URL, "?start=invite_")
+	if _, err := e.bot.db.ExecContext(ctx, "UPDATE tg_launches SET group_id='' WHERE id=?", invID); err != nil {
+		t.Fatal(err)
+	}
 
 	e.send(301, "/start invite_"+invID)
 	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
@@ -1098,20 +1087,33 @@ func TestInviteReviewA2DMSelfInviteCustomAllowsLaunchContinuation(t *testing.T) 
 		c.PollInterval = time.Hour
 		c.MiniAppName = "shioneapp"
 	})
+	setupGroup(t, e)
 
-	e.send(200, "/invite")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "🧪 自选检测项")
-	slot, err := e.bot.activeKey(ctx, 200)
-	if err != nil || !strings.HasPrefix(slot, "invite_custom_") {
-		t.Fatalf("custom self-invite slot = %q err=%v", slot, err)
+	// Private /invite now shows concise guidance without creating a self-invite slot.
+	guide := e.send(200, "/invite")
+	if !strings.Contains(guide, "群聊") || !strings.Contains(guide, "/test") {
+		t.Fatalf("private /invite guidance = %q", guide)
 	}
-	invID, _ := invitePayloadParts(strings.TrimPrefix(slot, "invite_"))
+	if slot, _ := e.bot.activeKey(ctx, 200); strings.HasPrefix(slot, "invite_") {
+		t.Fatalf("private /invite unexpectedly created invite slot %q", slot)
+	}
 
-	// Send YAML -> transitions to pending_confirm and shows item picker.
-	e.send(200, nativeYAML)
+	// Group invite with require_confirm transitions to pending_confirm and serves GET /v1/telegram/launch/<id> with draft_id!
+	msg := &Message{MessageID: 150, ThreadID: 73, From: &User{ID: 200}, ReplyTo: &Message{MessageID: 149, From: &User{ID: 301}}, Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/invite"}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
+		t.Fatal(err)
+	}
+	_, invID, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 73), "💬 私聊提交").URL, "?start=invite_")
+	if _, err := e.bot.db.ExecContext(ctx, "UPDATE tg_invites SET require_confirm=1 WHERE id=?", invID); err != nil {
+		t.Fatal(err)
+	}
+	e.send(301, "/start invite_"+invID)
+	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
+	e.click(t, 301, e.api.cardAt(t, 301, 0), "📤 提交给发起人确认")
+
 	inv, _, err := e.bot.readInvite(ctx, invID)
 	if err != nil || inv.State != inviteStatePendingConfirm {
-		t.Fatalf("after custom self-invite YAML: state=%q err=%v, want pending_confirm", inv.State, err)
+		t.Fatalf("after pending_confirm submit: state=%q err=%v, want pending_confirm", inv.State, err)
 	}
 
 	// "在工作台继续" (?startapp=launch_<id>) calls GET /v1/telegram/launch/<id> -> MUST return 200 OK with draft_id!

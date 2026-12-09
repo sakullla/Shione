@@ -232,7 +232,7 @@ func TestKoipyTestCommandFiltersAndBackends(t *testing.T) {
 		if tasks := e.tasks("200"); len(tasks) != 0 {
 			t.Fatalf("rejected commands created tasks: %d", len(tasks))
 		}
-		if reply := e.send(200, "/test?foo=1 "+sub); !strings.Contains(e.api.allMessages(), "已忽略未知参数") || !strings.Contains(reply, "排队中") {
+		if reply := e.send(200, "/test?s=b1&foo=1 "+sub); !strings.Contains(e.api.allMessages(), "已忽略未知参数") || !strings.Contains(reply, "排队中") {
 			t.Fatalf("unknown key reply = %q", reply)
 		}
 	})
@@ -244,7 +244,7 @@ func TestKoipyGroupTestUsesSameParser(t *testing.T) {
 	setupGroup(t, e)
 	sub := koipySubscription(t)
 	msg := &Message{From: &User{ID: 200}, MessageID: 70, Chat: Chat{ID: -10001, Type: "supergroup"}, ThreadID: 71,
-		Text:    "/test?sort=o@TestBot x 日本 过期",
+		Text:    "/test?sort=o@TestBot #speed x 日本 过期",
 		ReplyTo: &Message{From: &User{ID: 200}, MessageID: 69, Chat: Chat{ID: -10001, Type: "supergroup"}, ThreadID: 71, Text: sub}}
 	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
 		t.Fatal(err)
@@ -289,17 +289,20 @@ func TestBackendKeyboardHiddenAndLimit(t *testing.T) {
 	if strings.Contains(card.Text, "隐藏机") {
 		t.Fatalf("hidden backend listed: %q", card.Text)
 	}
-	if !strings.Contains(card.Text, "最多 1 个后端") || !strings.Contains(card.Text, "已选 1/3") {
+	if !strings.Contains(card.Text, "最多 1 个后端") || !strings.Contains(card.Text, "已选 0/3") {
 		t.Fatalf("backend card = %q", card.Text)
 	}
-	findButton(t, card, "✓ 本地")
+	findButton(t, card, "○ 本地")
 	// Administrators still see (and may pick) the hidden backend, marked.
 	e.send(100, "/backends")
 	if admin := e.api.cardAt(t, 100, 0).Text; !strings.Contains(admin, "隐藏机") || !strings.Contains(admin, "已隐藏") {
 		t.Fatalf("admin backend card = %q", admin)
 	}
 
-	// N=1: picking another backend replaces the selection.
+	// N=1: picking a backend selects it; picking another replaces the selection.
+	e.click(t, 200, card, "○ 本地")
+	card = e.api.cardAt(t, 200, 0)
+	findButton(t, card, "✓ 本地")
 	e.click(t, 200, card, "○ 二号")
 	card = e.api.cardAt(t, 200, 0)
 	findButton(t, card, "✓ 二号")
@@ -330,6 +333,7 @@ func TestBackendKeyboardHiddenAndLimit(t *testing.T) {
 	}
 	e2.send(200, "/preview "+nativeYAML)
 	e2.click(t, 200, e2.api.cardAt(t, 200, 0), "🖥 执行后端")
+	e2.click(t, 200, e2.api.cardAt(t, 200, 0), "○ 本地")
 	e2.click(t, 200, e2.api.cardAt(t, 200, 0), "○ 二号")
 	card = e2.api.cardAt(t, 200, 0)
 	findButton(t, card, "✓ 本地")
@@ -350,7 +354,7 @@ func TestDirectLaunchClampsRememberedBackends(t *testing.T) {
 	if _, err := e.ctrl.SaveTaskSettings(ctx, "100", control.TaskSettings{MaxBackends: 2}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{LastBackends: []string{"b2", "b1"}}); err != nil {
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{DefaultBackends: []string{"b2", "b1"}}); err != nil {
 		t.Fatal(err)
 	}
 	// The administrator lowers the limit after the preference was saved.

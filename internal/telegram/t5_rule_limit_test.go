@@ -118,7 +118,7 @@ func TestGroupRuleAboveLimitIsRefusedAndNotesShown(t *testing.T) {
 	if _, err := e.ctrl.SaveTaskSettings(ctx, "100", control.TaskSettings{MaxBackends: 2}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{LastBackends: []string{"b2", "b1"}}); err != nil {
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{DefaultBackends: []string{"b2", "b1"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.ctrl.SaveTaskSettings(ctx, "100", control.TaskSettings{MaxBackends: 1}); err != nil {
@@ -135,7 +135,7 @@ func TestGroupRuleAboveLimitIsRefusedAndNotesShown(t *testing.T) {
 	}
 	e.groupSend(t, 200, 82, "/test@TestBot "+sub)
 	confirmCard := e.api.cardAt(t, -10001, 82)
-	if !strings.Contains(confirmCard.Text, "本次只使用") || !strings.Contains(confirmCard.Text, "二号") {
+	if !strings.Contains(confirmCard.Text, "二号") || !strings.Contains(confirmCard.Text, "已自动使用个人额度") {
 		t.Fatalf("group note confirm card = %q", confirmCard.Text)
 	}
 	e.click(t, 200, confirmCard, lblLaunch)
@@ -183,7 +183,7 @@ func TestReplyRuleTokenAndClampNotes(t *testing.T) {
 	if _, err := e.ctrl.SaveTaskSettings(ctx, "100", control.TaskSettings{MaxBackends: 2}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{LastBackends: []string{"b2", "b1"}}); err != nil {
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{DefaultBackends: []string{"b2", "b1"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.ctrl.SaveTaskSettings(ctx, "100", control.TaskSettings{MaxBackends: 1}); err != nil {

@@ -44,11 +44,19 @@ type Client struct {
 	FileBaseURL        string
 	HTTP               *http.Client
 	UploadKiBPerSecond int
+
+	defaultHTTP     *http.Client
+	pollHTTP        *http.Client
+	interactiveHTTP *http.Client
+	uploadHTTP      *http.Client
 }
 
 const (
 	defaultMaxIdleConns        = 64
 	defaultMaxIdleConnsPerHost = 32
+	pollHTTPTimeout            = 45 * time.Second
+	interactiveHTTPTimeout     = 12 * time.Second
+	uploadHTTPTimeout          = 90 * time.Second
 )
 
 func newDefaultHTTPTransport() *http.Transport {
@@ -67,15 +75,35 @@ func newDefaultHTTPTransport() *http.Transport {
 	return tr
 }
 
-// NewClient returns a client using the supplied HTTP client (nil gets a
-// high-reuse pooled default client).
+// NewClient returns a client using the supplied HTTP client. When httpClient is
+// nil, three independent transport pools are configured for long-polling (45s),
+// interactive RPCs (12s) and media uploads/downloads (90s) so slow uploads or
+// long-polls never head-of-line block interactive replies.
 func NewClient(token string, httpClient *http.Client) *Client {
 	if httpClient == nil {
-		httpClient = &http.Client{
-			Timeout:   70 * time.Second,
+		interactive := &http.Client{
+			Timeout:   interactiveHTTPTimeout,
 			Transport: newDefaultHTTPTransport(),
 		}
-	} else if httpClient.Transport == nil {
+		poll := &http.Client{
+			Timeout:   pollHTTPTimeout,
+			Transport: newDefaultHTTPTransport(),
+		}
+		upload := &http.Client{
+			Timeout:   uploadHTTPTimeout,
+			Transport: newDefaultHTTPTransport(),
+		}
+		return &Client{
+			Token:           token,
+			BaseURL:         DefaultBaseURL,
+			HTTP:            interactive,
+			defaultHTTP:     interactive,
+			pollHTTP:        poll,
+			interactiveHTTP: interactive,
+			uploadHTTP:      upload,
+		}
+	}
+	if httpClient.Transport == nil {
 		cp := *httpClient
 		cp.Transport = newDefaultHTTPTransport()
 		httpClient = &cp
@@ -177,7 +205,25 @@ type envelope struct {
 	} `json:"parameters"`
 }
 
-func (c *Client) httpClient() *http.Client {
+func (c *Client) httpClientFor(method string) *http.Client {
+	// Respect caller-injected HTTP clients (tests or custom proxies).
+	if c.HTTP != nil && c.HTTP != c.defaultHTTP {
+		return c.HTTP
+	}
+	switch method {
+	case "getUpdates":
+		if c.pollHTTP != nil {
+			return c.pollHTTP
+		}
+	case "sendPhoto", "sendDocument", "sendMediaGroup", "download":
+		if c.uploadHTTP != nil {
+			return c.uploadHTTP
+		}
+	default:
+		if c.interactiveHTTP != nil {
+			return c.interactiveHTTP
+		}
+	}
 	if c.HTTP != nil {
 		return c.HTTP
 	}
@@ -206,7 +252,7 @@ func withInteractiveRetry(ctx context.Context) context.Context {
 
 // maxInteractiveRetryAfter bounds how long an interactive request waits for
 // a Telegram rate limit before giving up.
-const maxInteractiveRetryAfter = 5 * time.Second
+const maxInteractiveRetryAfter = 2 * time.Second
 
 // interactiveRetry decides whether a failed interactive request is retried
 // once and after which delay. A 429 is retried after retry_after (at most
@@ -286,7 +332,7 @@ func (c *Client) do(ctx context.Context, method, contentType string, body []byte
 }
 
 func (c *Client) doRequest(req *http.Request, method string) (*envelope, error) {
-	client := c.httpClient()
+	client := c.httpClientFor(method)
 	if (method == "sendDocument" || method == "sendPhoto" || method == "sendMediaGroup") && c.UploadKiBPerSecond > 0 {
 		rate := int64(min(c.UploadKiBPerSecond, 1<<20)) * 1024
 		req.Body = io.NopCloser(&pacedBody{ctx: req.Context(), data: req.Body, remaining: req.ContentLength, bytesPerSecond: rate})
@@ -420,14 +466,16 @@ func (c *Client) SendPhoto(ctx context.Context, chatID int64, filename string, d
 	return err
 }
 
-// shouldSendAsPhoto returns true when a PNG fits comfortably within Telegram's
-// inline photo limits without aggressive downscaling or rejection. Taller or
-// larger reports (many nodes) are uploaded lossless via sendDocument.
-func shouldSendAsPhoto(data []byte, group bool) bool {
-	maxBytes, maxDimensions, maxRatio := 8<<20, 6400, 4
-	if group {
-		maxBytes, maxDimensions, maxRatio = 10_000_000, 10000, 20
-	}
+// shouldSendAsPhoto returns true when a PNG fits strictly within Telegram's
+// crisp inline photo threshold (<= 8 MiB, W+H <= 6000, aspect ratio <= 3.0)
+// for both private chats and groups. Larger or taller reports fall back to
+// lossless sendDocument so text stays sharp.
+func shouldSendAsPhoto(data []byte, _ bool) bool {
+	const (
+		maxBytes      = 8 << 20
+		maxDimensions = 6000
+		maxRatio      = 3
+	)
 	if len(data) == 0 || len(data) > maxBytes {
 		return false
 	}
@@ -937,7 +985,7 @@ func (c *Client) DownloadFile(ctx context.Context, filePath string) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.httpClient().Do(req)
+	resp, err := c.httpClientFor("download").Do(req)
 	if err != nil {
 		return nil, transportError("download", err)
 	}

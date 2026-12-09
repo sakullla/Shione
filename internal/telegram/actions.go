@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tideecho/tideecho/internal/control"
 	"github.com/tideecho/tideecho/internal/engine"
@@ -29,7 +30,7 @@ func isSponsorInviteCommand(cmd string) bool {
 	switch cmd {
 	case "inv-cfg", "inv-back", "inv-cancel", "inv-reissue", "inv-presets", "inv-set-quick", "inv-set-rule",
 		"inv-items", "inv-item-cat", "inv-item-toggle",
-		"inv-backends", "inv-toggle-backend", "inv-toggle-target", "inv-toggle-quota", "inv-toggle-pick",
+		"inv-backends", "inv-toggle-backend", "inv-pick-backend", "inv-toggle-target", "inv-toggle-quota", "inv-toggle-pick",
 		"inv-toggle-confirm", "inv-toggle-group-report":
 		return true
 	}
@@ -39,7 +40,7 @@ func isSponsorInviteCommand(cmd string) bool {
 func isGroupSourceCommand(cmd string) bool {
 	switch cmd {
 	case "gs-run", "gs-cfg", "gs-back", "gs-presets", "gs-set-quick", "gs-set-rule",
-		"gs-backends", "gs-toggle-backend", "gs-toggle-quota", "gs-clear-filter", "gs-reset-params":
+		"gs-backends", "gs-toggle-backend", "gs-pick-backend", "gs-toggle-quota", "gs-clear-filter", "gs-reset-params":
 		return true
 	}
 	return false
@@ -148,9 +149,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	switch a.Command {
 	case "stop", "params-dl", "params-ul", "params-dl-t", "params-ul-t", "params-set-conc", "pick-backend":
 	default:
-		if err = b.answer(ctx, q.ID, ""); err != nil {
-			return err
-		}
+		b.answerAsync(ctx, q.ID)
 		answered = true
 	}
 	s.replyTo = q.Message.MessageID
@@ -211,7 +210,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		s.ItemsModified = false
 		s.BackendsModified = false
 		b.hydratePersonalPrefs(ctx, s)
-		err = b.configCard(ctx, s)
+		err = b.settingsCard(ctx, s)
 	case "history":
 		err = b.tasksCard(ctx, s, atoi(a.Value))
 	case "rules":
@@ -250,7 +249,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		err = b.presetCard(ctx, s, atoi(a.Value))
 	case "preset-quick":
 		var cat control.CatalogView
-		cat, err = b.ctrl.Catalog(ctx, s.Actor, s.GroupID, catalogBackends(s))
+		cat, err = b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, catalogBackends(s))
 		if err == nil {
 			for _, qp := range cat.QuickPresets {
 				if qp.ID == a.Value {
@@ -264,7 +263,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		}
 	case "preset-rule":
 		var cat control.CatalogView
-		cat, err = b.ctrl.Catalog(ctx, s.Actor, s.GroupID, catalogBackends(s))
+		cat, err = b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, catalogBackends(s))
 		if err == nil {
 			for _, r := range cat.Rules {
 				if r.ID == a.Value {
@@ -519,14 +518,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 			err = b.styleCard(ctx, s)
 		}
 	case "invite-mode":
-		if err = b.startSelfInvitePreset(ctx, s, a.Value); err != nil {
-			var re *control.RequestError
-			if errors.As(err, &re) {
-				return b.replyControlError(ctx, a.Chat, err)
-			}
-			return err
-		}
-		return nil
+		err = b.selfInvite(ctx, s, "")
 	case "more":
 		err = b.moreCard(ctx, s)
 	case "current-preview":
@@ -541,7 +533,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		} else {
 			err = b.previewAndReply(ctx, s)
 		}
-	case "items":
+	case "items", "default-items":
 		if err = b.ensureOffered(ctx, s); err == nil {
 			err = b.itemsCategoryOverviewCard(ctx, s)
 		}
@@ -597,7 +589,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 			_ = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) { p.LastFilter = f })
 		}
 		err = b.protocolFilterCard(ctx, s)
-	case "backends":
+	case "backends", "default-backends":
 		err = b.backendsCard(ctx, s)
 	case "capabilities":
 		index, page, _ := strings.Cut(a.Value, "/")
@@ -620,11 +612,55 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		if pErr == nil && reject != "" {
 			return toast(reject)
 		}
-		_ = b.answer(ctx, q.ID, "")
+		b.answerAsync(ctx, q.ID)
 		if err = pErr; err == nil {
 			s.Backends = next
 			s.BackendsModified = true
 			err = b.backendsCard(ctx, s)
+		}
+	case "backends-clear":
+		s.Backends = nil
+		s.BackendsModified = false
+		if s.GroupID == "" {
+			_ = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) {
+				p.DefaultBackends = nil
+				p.LastBackends = nil
+			})
+		}
+		err = b.backendsCard(ctx, s)
+	case "pick-launch-backend":
+		if s.Input == nil {
+			err = b.noInputCard(ctx, s)
+		} else {
+			list, lErr := b.ctrl.ScopedBackends(ctx, s.Actor, s.GroupID)
+			if lErr != nil {
+				err = lErr
+			} else if !slices.ContainsFunc(list, func(v control.BackendView) bool { return v.ID == a.Value && v.State != model.BackendOffline }) {
+				err = b.card(ctx, s, tr(l, "🔴 该测速后端当前离线或不可用，请重新选择。"), navRow(homeChoice()))
+			} else {
+				s.Backends = []string{a.Value}
+				s.ConfirmMode = true
+				preview, pErr := b.refreshPreview(ctx, s)
+				if pErr != nil {
+					err = b.replySessionControlError(ctx, s, pErr)
+				} else {
+					err = b.confirmReadyCard(ctx, s, preview, "")
+				}
+			}
+		}
+	case "pick-direct-backend":
+		if s.Input == nil {
+			err = b.noInputCard(ctx, s)
+		} else {
+			list, lErr := b.ctrl.ScopedBackends(ctx, s.Actor, s.GroupID)
+			if lErr != nil {
+				err = lErr
+			} else if !slices.ContainsFunc(list, func(v control.BackendView) bool { return v.ID == a.Value && v.State != model.BackendOffline }) {
+				err = b.card(ctx, s, tr(l, "🔴 该测速后端当前离线或不可用，请重新选择。"), navRow(homeChoice()))
+			} else {
+				s.Backends = []string{a.Value}
+				err = b.directLaunchWithSession(ctx, s)
+			}
 		}
 	case "ready":
 		if s.GroupID == "" {
@@ -636,9 +672,11 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 				_ = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) {
 					if itemsModified {
 						p.DefaultRuleID = ""
+						p.DefaultItems = chosenItems
 						p.LastItems = chosenItems
 					}
 					if backendsModified {
+						p.DefaultBackends = chosenBackends
 						p.LastBackends = chosenBackends
 					}
 				})
@@ -651,7 +689,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		} else if hasActiveDraft(s) {
 			err = b.previewCard(ctx, s, s.LastPreview, "")
 		} else {
-			err = b.configCard(ctx, s)
+			err = b.settingsCard(ctx, s)
 		}
 	case "light":
 		if err = b.ensureOffered(ctx, s); err == nil {
@@ -667,7 +705,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		}
 	case "fix-drop-unavailable":
 		var cat control.CatalogView
-		cat, err = b.ctrl.Catalog(ctx, s.Actor, s.GroupID, s.Backends)
+		cat, err = b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, s.Backends)
 		if err == nil {
 			s.Offered = append([]model.TestItem(nil), cat.Items...)
 			filtered := intersectAvailable(effectiveItems(s), s.Offered)
@@ -796,9 +834,9 @@ func knownPrivateCommand(cmd string) bool {
 		"preset-rule", "params", "params-dl", "params-ul", "params-dl-t", "params-ul-t", "params-conc", "params-set-conc", "params-timeout", "params-set-timeout",
 		"params-set-single", "params-limit", "params-set-limit", "params-reset", "style", "style-theme", "style-scale", "style-sort-menu", "style-sort",
 		"style-mask", "style-hide", "style-hide-toggle", "style-hide-clear", "style-page", "style-set-page", "style-text", "style-title", "style-brand",
-		"style-footer", "style-clear-text", "style-reset", "invite-mode", "more", "current-preview", "preview", "items",
+		"style-footer", "style-clear-text", "style-reset", "invite-mode", "more", "current-preview", "preview", "items", "default-items",
 		"items-cat", "items-cat-toggle", "items-cat-on", "items-cat-off", "items-all", "items-none", "draft-options", "filter-proto",
-		"pick-proto", "filter-proto-clear", "backends", "capabilities", "pick-item", "pick-backend", "ready", "light",
+		"pick-proto", "filter-proto-clear", "backends", "default-backends", "backends-clear", "capabilities", "pick-item", "pick-backend", "pick-launch-backend", "pick-direct-backend", "ready", "light",
 		"light-run", "fix-drop-unavailable", "fix-reset-params", "include", "exclude", "include-regex", "exclude-regex", "save",
 		"filter-clear", "confirm", "status", "pages", "morepages", "pages-all", "live-report", "page",
 		"stop", "retest", "rule", "link", "share", "launch-discard":
@@ -833,12 +871,12 @@ func (b *Bot) inviteeGroupTaskAction(ctx context.Context, q *CallbackQuery, a ac
 		body := b.groupCardBody(ctx, d, sl, summary, "")
 		keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
 		if keyErr == nil {
-			b.deliveryMu.Lock()
+			unlock := b.lockCard(d)
 			if b.edit(ctx, a.Chat, q.Message.MessageID, body, keys) == nil {
 				_, _ = b.db.ExecContext(ctx, `UPDATE tg_delivery SET card=?,last_text=? WHERE task=? AND chat=? AND thread=? AND kind=? AND state='pending'`,
 					q.Message.MessageID, body, d.Task, d.Chat, d.Thread, d.Kind)
 			}
-			b.deliveryMu.Unlock()
+			unlock()
 		}
 		return toast("🔄 已刷新")
 	}
@@ -883,9 +921,7 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 		if e != nil {
 			return toast(toastGroupChanged)
 		}
-		if e := b.answer(ctx, q.ID, ""); e != nil {
-			return e
-		}
+		b.answerAsync(ctx, q.ID)
 		return b.startGroupInviteFromCallback(ctx, q, a, actor, g, l)
 	case "group-cancel":
 		if b.isDeliveryCard(ctx, a.Chat, q.Message.MessageID) {
@@ -900,9 +936,7 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 				return toast(toastExpired)
 			}
 		}
-		if e := b.answer(ctx, q.ID, ""); e != nil {
-			return e
-		}
+		b.answerAsync(ctx, q.ID)
 		// The staged input goes like an expired one: the source messages are
 		// deleted and the card is cleaned up after a short while.
 		return b.closeGroupCard(ctx, a.Chat, q.Message.MessageID, tr(l, "⏹ 已取消测试"))
@@ -934,12 +968,12 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 			body := b.groupCardBody(ctx, d, l, summary, "")
 			keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
 			if keyErr == nil {
-				b.deliveryMu.Lock()
+				unlock := b.lockCard(d)
 				if b.edit(ctx, a.Chat, q.Message.MessageID, body, keys) == nil {
 					_, _ = b.db.ExecContext(ctx, `UPDATE tg_delivery SET card=?,last_text=? WHERE task=? AND chat=? AND thread=? AND kind=? AND state='pending'`,
 						q.Message.MessageID, body, d.Task, d.Chat, d.Thread, d.Kind)
 				}
-				b.deliveryMu.Unlock()
+				unlock()
 			}
 			return toast("🔄 已刷新")
 		}
@@ -976,13 +1010,11 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 					return toast("❌ 暂时无法发起复测")
 				}
 			}
-			b.deliveryMu.Lock()
 			st, subErr := b.ctrl.Submit(ctx, actor, control.SubmitRequest{DraftID: p.DraftID, Revision: p.Revision})
 			if subErr == nil {
 				if retestKind == "group_personal" && !b.hasGroupPersonalDelivery(ctx, st.TaskID) {
 					cardSess := &session{Actor: actor, TGID: a.TGID, ChatID: a.TGID, Key: "personal", lang: b.langOf(ctx, a.TGID), TaskID: st.TaskID}
 					_ = b.bindPrivateProgressCard(ctx, cardSess, st)
-					b.deliveryMu.Unlock()
 					return toast("✅ 已用个人额度发起复测，请在私聊查看")
 				}
 				d := delivery{Task: st.TaskID, Actor: actor, TG: a.TGID, Chat: a.Chat, Thread: a.Thread, Kind: retestKind}
@@ -990,16 +1022,16 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 					body := groupSummary(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now())
 					keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
 					if keyErr == nil {
+						unlock := b.lockCard(d)
 						if msg, sendErr := b.client.sendCard(ctx, a.Chat, a.Thread, body, keys); sendErr == nil {
 							_ = b.setCard(ctx, d, msg.MessageID, body)
 						}
+						unlock()
 					}
 				}
-				b.deliveryMu.Unlock()
 				return toast("🔁 已在本话题发起复测")
 			}
-			b.deliveryMu.Unlock()
-			_ = b.answer(ctx, q.ID, "")
+			b.answerAsync(ctx, q.ID)
 			name, nameErr := b.botName(ctx)
 			var keys keyboard
 			if nameErr == nil {
@@ -1043,9 +1075,7 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 			return nil
 		})
 	case "personal", "group":
-		if err := b.answer(ctx, q.ID, ""); err != nil {
-			return err
-		}
+		b.answerAsync(ctx, q.ID)
 		return b.chooseGroup(ctx, launch{ID: q.Data, Actor: actor, TGID: a.TGID, Chat: a.Chat, Thread: a.Thread, Card: q.Message.MessageID}, a.Command, a.Value, l)
 	}
 	return toast("请在私聊操作")
@@ -1151,6 +1181,63 @@ func (b *Bot) handleGroupReportDoc(ctx context.Context, q *CallbackQuery, a acti
 		clearCooldown()
 		return toast("❌ 暂时无法获取报告")
 	}
+	sendGroupDocs := func(sendCtx context.Context, replyID int64) error {
+		const maxMediaGroup = 10
+		if total <= 1 {
+			firstPage, renderErr := report.RenderPage(res.ResultSet, model.NewPage(0, size, len(res.NodeOrder)), opts)
+			if renderErr != nil {
+				return renderErr
+			}
+			_, sendErr := b.client.sendDocumentTo(sendCtx, a.Chat, reportFilename(res, 1, firstPage.Total), firstPage.PNG, reportCaption(l, res, firstPage), a.Thread, replyID)
+			return sendErr
+		}
+		batch := make([]mediaItem, 0, min(total, maxMediaGroup))
+		flushDocs := func() error {
+			if len(batch) == 0 {
+				return nil
+			}
+			if len(batch) >= 2 {
+				if _, err := b.client.sendMediaGroup(sendCtx, a.Chat, batch, a.Thread, replyID); err == nil {
+					clear(batch)
+					batch = batch[:0]
+					replyID = 0
+					return nil
+				} else {
+					var api *APIError
+					if !errors.As(err, &api) || !(api.Code == 400 || api.Code == 413 || (api.Code == 429 && api.RetryAfter == 0)) {
+						return err
+					}
+				}
+			}
+			for _, item := range batch {
+				if _, sErr := b.client.sendDocumentTo(sendCtx, a.Chat, item.Filename, item.Data, item.Caption, a.Thread, replyID); sErr != nil {
+					return sErr
+				}
+				replyID = 0
+			}
+			clear(batch)
+			batch = batch[:0]
+			return nil
+		}
+		for i := 0; i < total; i++ {
+			page, pErr := report.RenderPage(res.ResultSet, model.NewPage(i, size, len(res.NodeOrder)), opts)
+			if pErr != nil {
+				return pErr
+			}
+			batch = append(batch, mediaItem{
+				Filename: reportFilename(res, page.Index+1, page.Total),
+				Data:     page.PNG,
+				Caption:  reportCaption(l, res, page),
+				AsPhoto:  false,
+			})
+			if len(batch) == maxMediaGroup || i+1 == total {
+				if err := flushDocs(); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
 	if isAsyncDelivery(ctx) {
 		var ack string
 		switch {
@@ -1168,59 +1255,30 @@ func (b *Bot) handleGroupReportDoc(ctx context.Context, q *CallbackQuery, a acti
 		b.sendTyping(a.Chat, a.Thread, "upload_document")
 		replyMsgID := q.Message.MessageID
 		return b.offloadDelivery(ctx, func(bgCtx context.Context) error {
-			firstPage, renderErr := report.RenderPage(res.ResultSet, model.NewPage(0, size, len(res.NodeOrder)), opts)
-			if renderErr != nil {
-				clearCooldown()
-				return renderErr
-			}
-			if _, sendErr := b.client.sendDocumentTo(bgCtx, a.Chat, reportFilename(res, 1, firstPage.Total), firstPage.PNG, reportCaption(l, res, firstPage), a.Thread, replyMsgID); sendErr != nil {
+			if sendErr := sendGroupDocs(bgCtx, replyMsgID); sendErr != nil {
 				clearCooldown()
 				if isTelegramPermissionError(sendErr) {
 					_, _ = b.client.replyCard(bgCtx, a.Chat, a.Thread, tr(l, "🚫 机器人缺少在本群发送文件的权限，请授权后重试，或点击「私聊看原图」/ 工作台查看"), nil, replyMsgID)
 				}
 				return sendErr
 			}
-			for i := 1; i < total; i++ {
-				page, pErr := report.RenderPage(res.ResultSet, model.NewPage(i, size, len(res.NodeOrder)), opts)
-				if pErr != nil {
-					return pErr
-				}
-				if _, sErr := b.client.sendDocumentTo(bgCtx, a.Chat, reportFilename(res, page.Index+1, page.Total), page.PNG, reportCaption(l, res, page), a.Thread, 0); sErr != nil {
-					return sErr
-				}
-			}
 			return nil
 		})
 	}
-	firstPage, renderErr := report.RenderPage(res.ResultSet, model.NewPage(0, size, len(res.NodeOrder)), opts)
-	if renderErr != nil {
-		clearCooldown()
-		return toast("❌ 报告渲染失败，请稍后重试")
-	}
-	if _, sendErr := b.client.sendDocumentTo(ctx, a.Chat, reportFilename(res, 1, firstPage.Total), firstPage.PNG, reportCaption(l, res, firstPage), a.Thread, q.Message.MessageID); sendErr != nil {
+	if sendErr := sendGroupDocs(ctx, q.Message.MessageID); sendErr != nil {
 		clearCooldown()
 		if isTelegramPermissionError(sendErr) {
 			return toast("🚫 机器人缺少在本群发送文件的权限，请授权后重试，或点击「私聊看原图」/ 工作台查看")
 		}
 		return toast("❌ 群内发送原图失败，请稍后重试或点击「私聊看原图」查看")
 	}
-	if total <= 1 {
-		if publish {
-			return toast("📤 已公开发送无损原图到本群")
-		}
-		return toast("🖼 已发送无损原图到本群")
+	if total > 1 {
+		return b.answer(ctx, q.ID, trf(l, "🖼 正在发送 %d 页无损原图到本群", total))
 	}
-	_ = b.answer(ctx, q.ID, trf(l, "🖼 正在发送 %d 页无损原图到本群", total))
-	for i := 1; i < total; i++ {
-		page, pErr := report.RenderPage(res.ResultSet, model.NewPage(i, size, len(res.NodeOrder)), opts)
-		if pErr != nil {
-			return pErr
-		}
-		if _, sErr := b.client.sendDocumentTo(ctx, a.Chat, reportFilename(res, page.Index+1, page.Total), page.PNG, reportCaption(l, res, page), a.Thread, 0); sErr != nil {
-			return sErr
-		}
+	if publish {
+		return toast("📤 已公开发送无损原图到本群")
 	}
-	return nil
+	return toast("🖼 已发送无损原图到本群")
 }
 
 // precheck validates a draft button against the session without side
@@ -1271,6 +1329,22 @@ func lightItems(s *session) []string {
 
 func (b *Bot) answer(ctx context.Context, id, text string) error {
 	return b.client.call(ctx, "answerCallbackQuery", map[string]any{"callback_query_id": id, "text": text}, nil)
+}
+
+// answerAsync dispatches an empty answerCallbackQuery in the background so
+// interactive callbacks do not pay an extra serial Telegram RTT before editing
+// the card.
+func (b *Bot) answerAsync(ctx context.Context, id string) {
+	if id == "" || b.client == nil {
+		return
+	}
+	if !b.startBackground(func(bgCtx context.Context) {
+		c, cancel := context.WithTimeout(bgCtx, 5*time.Second)
+		defer cancel()
+		_ = b.answer(withInteractiveRetry(c), id, "")
+	}) {
+		_ = b.answer(ctx, id, "")
+	}
 }
 func atoi(s string) int { n, _ := strconv.Atoi(s); return n }
 func toggled(ids []string, id string) []string {
@@ -1421,7 +1495,7 @@ func hasEnabledOffered(offered []model.TestItem) bool {
 // surfacing 2 primary actions (lblLaunch and lblAdjust) or 1-tap repair
 // controls when a fixable blocker prevents launch.
 func (b *Bot) confirmReadyCard(ctx context.Context, s *session, p control.Preview, prefix string) error {
-	cat, catErr := b.ctrl.Catalog(ctx, s.Actor, s.GroupID, s.Backends)
+	cat, catErr := b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, s.Backends)
 	allOffline := allBackendsOffline(p.Backends)
 	quotaBlocked, tasksExhausted := previewQuotaStatus(p)
 	text := prefix + formatConfirmCard(s.lang, p, cat, catErr == nil, allOffline, quotaBlocked)
@@ -1496,7 +1570,7 @@ func (b *Bot) moreCard(ctx context.Context, s *session) error {
 		{{lblPresets, "presets", ""}, {lblItems, "items", ""}},
 		{{lblFilter, "draft-options", ""}, {lblBackends, "backends", ""}},
 		{{lblParams, "params", ""}, {lblStyle, "style", ""}},
-		{{lblRules, "rules", ""}},
+		{{lblSavedPresets, "rules", ""}},
 		navRow(choice{back, "current-preview", ""}),
 	}
 	keys, err := b.keys(ctx, s, rows)
@@ -1605,7 +1679,7 @@ func (b *Bot) itemsCategoryOverviewCard(ctx context.Context, s *session) error {
 	}
 	rows = append(rows, []choice{{lblSelectAll, "items-all", ""}, {lblSelectNone, "items-none", ""}, {lblDone, "ready", ""}})
 	if !hasActiveDraft(s) {
-		rows = append(rows, []choice{{lblBackConfig, "config", ""}, homeChoice()})
+		rows = append(rows, []choice{{lblBackSettings, "settings", ""}, homeChoice()})
 	}
 	counts, selected, available, unavailable := itemCounts(l, s)
 	lines := []string{hb(trf(l, "🧪 检测项 · 已选 %d/%d", selected, available))}
@@ -1682,11 +1756,11 @@ func (b *Bot) backendsCard(ctx context.Context, s *session) error {
 		return err
 	}
 	if len(backends) == 0 {
-		return b.card(ctx, s, hb(tr(l, "🖥 执行后端"))+"\n"+tr(l, "尚未注册后端"), []choice{{lblBackConfig, "config", ""}, homeChoice()})
+		return b.card(ctx, s, hb(tr(l, "🖥 执行后端"))+"\n"+tr(l, "尚未注册后端"), []choice{{lblBackSettings, "settings", ""}, homeChoice()})
 	}
 	if isStandaloneSession(s) && !s.BackendsModified {
 		if prefs, pErr := b.ctrl.GetUserPreferences(ctx, s.Actor); pErr == nil {
-			s.Backends = filterKnownBackends(prefs.LastBackends, backends)
+			s.Backends = filterKnownBackends(prefs.DefaultBackends, backends)
 		}
 	}
 	limit := b.maxBackends(ctx)
@@ -1716,13 +1790,19 @@ func (b *Bot) backendsCard(ctx context.Context, s *session) error {
 	if hasActiveDraft(s) && len(s.LastPreview.BackendItems) > 0 {
 		rows = append(rows, []choice{{lblCapabilities, "capabilities", "0/0"}})
 	}
-	rows = append(rows, []choice{{lblDone, "ready", ""}})
+	if isStandaloneSession(s) && len(s.Backends) > 0 {
+		rows = append(rows, []choice{{lblManualBackend, "backends-clear", ""}, {lblDone, "ready", ""}})
+	} else {
+		rows = append(rows, []choice{{lblDone, "ready", ""}})
+	}
 	if !hasActiveDraft(s) {
-		rows = append(rows, []choice{{lblBackConfig, "config", ""}, homeChoice()})
+		rows = append(rows, []choice{{lblBackSettings, "settings", ""}, homeChoice()})
 	}
 	head := hb(trf(l, "🖥 后端 · 已选 %d/%d", selected, len(backends)))
 	hint := trf(l, "单次测试最多 %d 个后端", limit)
-	if limit == 1 {
+	if isStandaloneSession(s) && selected == 0 {
+		hint = tr(l, "未固定默认后端：多后端在线时每次手动选择。")
+	} else if limit == 1 {
 		hint += tr(l, "，点选即切换")
 	}
 	out := []string{head, "<blockquote>" + strings.Join(lines, "\n") + "</blockquote>", hint}
@@ -1759,97 +1839,24 @@ func (b *Bot) pickBackend(ctx context.Context, s *session, id string) (next []st
 }
 
 func (b *Bot) configCard(ctx context.Context, s *session) error {
-	l := s.lang
-	cat, err := b.ctrl.Catalog(ctx, s.Actor, s.GroupID, catalogBackends(s))
-	if err != nil {
-		return b.replySessionControlError(ctx, s, err)
-	}
-	speed, _, err := b.paramsPolicy(ctx, s)
-	if err != nil {
-		return b.replySessionControlError(ctx, s, err)
-	}
-	offered := cat.Items
-	var selectedItems []string
-	var effBackends []string
-	filter := s.Filter
-	params := s.Params
-	if isStandaloneSession(s) {
-		filter = cat.Preferences.LastFilter
-		params = cat.Preferences.LastParams
-		effBackends = filterKnownBackends(cat.Preferences.LastBackends, cat.Backends)
-		if len(effBackends) == 0 {
-			effBackends = cat.DefaultBackends
-		}
-		defaultRuleFound := false
-		if cat.Preferences.DefaultRuleID != "" {
-			for _, r := range cat.Rules {
-				if r.ID == cat.Preferences.DefaultRuleID {
-					defaultRuleFound = true
-					if len(r.Items) > 0 {
-						selectedItems = intersectAvailable(r.Items, offered)
-					}
-					break
-				}
-			}
-		}
-		if !defaultRuleFound && len(cat.Preferences.LastItems) > 0 {
-			selectedItems = intersectAvailable(cat.Preferences.LastItems, offered)
-		}
-	} else {
-		if len(s.Offered) > 0 {
-			offered = s.Offered
-		}
-		if s.ItemsKnown && s.Items == nil {
-			selectedItems = nil
-		} else if len(effectiveItems(s)) > 0 || s.ItemsKnown {
-			selectedItems = effectiveItems(s)
-		}
-		effBackends = s.Backends
-		if len(effBackends) == 0 {
-			effBackends = cat.DefaultBackends
-		}
-	}
-	if limit := maxBackendsOf(cat); len(effBackends) > limit {
-		effBackends = effBackends[:limit]
-	}
-	itemsSummary := formatItemsCompact(l, offered, selectedItems)
-	backendsSummary := formatBackendsSummary(l, cat.Backends, effBackends)
-	rows := [][]choice{
-		{{lblItems, "items", ""}, {lblBackends, "backends", ""}},
-		{{lblFilter, "draft-options", ""}, {lblParams, "params", ""}},
-	}
-	if hasActiveDraft(s) {
-		backLabel := lblBack
-		if s.ConfirmMode {
-			backLabel = lblBackConfirm
-		}
-		rows = append(rows, []choice{{backLabel, "current-preview", ""}, homeChoice()})
-	} else {
-		rows = append(rows, []choice{{lblPresets, "presets", ""}, {lblSettings, "settings", ""}})
-		rows = append(rows, []choice{homeChoice()})
-	}
-	text := formatConfigHub(l, itemsSummary, backendsSummary, filter, params, s.PerNodeLimit, speed.Combined)
-	return b.card(ctx, s, text, rows...)
+	return b.settingsCard(ctx, s)
 }
 
 func (b *Bot) settingsCard(ctx context.Context, s *session) error {
 	l := s.lang
-	cat, err := b.ctrl.Catalog(ctx, s.Actor, s.GroupID, catalogBackends(s))
+	cat, err := b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, catalogBackends(s))
 	if err != nil {
 		return b.replySessionControlError(ctx, s, err)
 	}
 	eff := effectiveReportPrefs(cat.Preferences.ReportPrefs, cat.ReportDefaults)
-	effBackends := filterKnownBackends(cat.Preferences.LastBackends, cat.Backends)
-	if len(effBackends) == 0 {
-		effBackends = cat.DefaultBackends
-	}
 	langPref := b.userLangPref(ctx, s.TGID)
-	text := formatSettingsHub(l, cat, eff, effBackends, langPref)
+	text := formatSettingsHub(l, cat, eff, langPref)
 	rows := [][]choice{
-		{{lblPresets, "presets", ""}, {lblStyle, "style", ""}},
-		{{lblConfig, "config", ""}, {lblParams, "params", ""}},
-		{{lblRules, "rules", ""}, {lblLanguage, "settings-lang", ""}},
-		{{lblAccount, "usage", ""}, homeChoice()},
+		{{lblDefaultItems, "default-items", ""}, {lblDefaultBackends, "default-backends", ""}},
+		{{lblStyle, "style", ""}, {lblSavedPresets, "rules", ""}},
+		{{lblPresets, "presets", ""}, {lblLanguage, "settings-lang", ""}},
+		{{lblAccount, "usage", ""}, {lblParams, "params", ""}},
+		navRow(homeChoice()),
 	}
 	return b.card(ctx, s, text, rows...)
 }
@@ -1896,7 +1903,7 @@ func (b *Bot) filterCard(ctx context.Context, s *session) error {
 		if !s.Filter.Empty() {
 			rows = append(rows, []choice{{lblClearFilter, "filter-clear", ""}})
 		}
-		rows = append(rows, []choice{{lblBackConfig, "config", ""}, homeChoice()})
+		rows = append(rows, []choice{{lblBackSettings, "settings", ""}, homeChoice()})
 	}
 	return b.card(ctx, s, formatFilter(s.lang, s.Filter), rows...)
 }
@@ -1930,7 +1937,7 @@ func (b *Bot) protocolFilterCard(ctx context.Context, s *session) error {
 func (b *Bot) paramsPolicy(ctx context.Context, s *session) (control.SpeedSummary, int, error) {
 	targetBackends := catalogBackends(s)
 	if isStandaloneSession(s) {
-		if cat, catErr := b.ctrl.Catalog(ctx, s.Actor, s.GroupID, nil); catErr == nil && len(cat.DefaultBackends) > 0 {
+		if cat, catErr := b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, nil); catErr == nil && len(cat.DefaultBackends) > 0 {
 			targetBackends = cat.DefaultBackends
 		}
 	}
@@ -2002,7 +2009,7 @@ func (b *Bot) paramsCard(ctx context.Context, s *session) error {
 	} else {
 		rows = append(rows,
 			[]choice{{lblResetDefault, "params-reset", ""}},
-			[]choice{{lblBackConfig, "config", ""}, homeChoice()},
+			[]choice{{lblBackSettings, "settings", ""}, homeChoice()},
 		)
 	}
 	return b.card(ctx, s, formatParams(l, s.Params, s.PerNodeLimit, speed.Combined, maxConc), rows...)
@@ -2205,7 +2212,7 @@ func (b *Bot) ruleDetailCard(ctx context.Context, s *session, id string) error {
 		}
 	}
 	var backendNames, itemNames []string
-	if cat, cErr := b.ctrl.Catalog(ctx, s.Actor, s.GroupID, nil); cErr == nil {
+	if cat, cErr := b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, nil); cErr == nil {
 		bMap := make(map[string]string, len(cat.Backends))
 		for _, bv := range cat.Backends {
 			bMap[bv.ID] = bv.Name
@@ -2250,8 +2257,6 @@ func (b *Bot) confirm(ctx context.Context, s *session, id string, rev int) error
 	if id == "" {
 		return b.noInputCard(ctx, s)
 	}
-	b.deliveryMu.Lock()
-	defer b.deliveryMu.Unlock()
 	// A button owns its preview bubble. A typed /run starts a new status reply.
 	if s.Launch != "" {
 		var saveErr error
@@ -2289,6 +2294,8 @@ func (b *Bot) confirm(ctx context.Context, s *session, id string, rev int) error
 		return err
 	}
 	if anchor > 0 {
+		unlock := b.lockCard(d)
+		defer unlock()
 		if err = b.edit(ctx, d.Chat, anchor, body, res); err != nil {
 			return err
 		}
@@ -2303,7 +2310,6 @@ func (b *Bot) confirm(ctx context.Context, s *session, id string, rev int) error
 
 // bindPrivateProgressCard atomically claims an unsent private delivery row and
 // sends the initial live progress card so deliveryLoop edits it in place.
-// Caller must hold b.deliveryMu.
 func (b *Bot) bindPrivateProgressCard(ctx context.Context, s *session, status model.TaskStatus) error {
 	res, err := b.keys(ctx, s, b.taskChoices(ctx, s.ChatID, status.TaskID, status.State.Terminal(), true))
 	if err != nil {
@@ -2315,6 +2321,8 @@ func (b *Bot) bindPrivateProgressCard(ctx context.Context, s *session, status mo
 	}
 	d := delivery{Task: status.TaskID, Chat: s.ChatID, Kind: "private"}
 	body := b.withCardNotes(ctx, d, liveStatusView(s.lang, sv, b.now()))
+	unlock := b.lockCard(d)
+	defer unlock()
 	result, err := b.db.ExecContext(ctx, "UPDATE tg_delivery SET state='uncertain',reason='尚未确认卡片送达' WHERE task=? AND chat=? AND kind='private' AND card=0 AND state='pending' AND next<=?", d.Task, d.Chat, b.now().UnixMilli())
 	if err != nil {
 		return err

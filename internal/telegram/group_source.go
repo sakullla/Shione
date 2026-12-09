@@ -21,9 +21,10 @@ type stagedGroupInput struct {
 	Overrides        testOverrides        `json:"overrides,omitempty"`
 	SponsorName      string               `json:"sponsor_name,omitempty"`
 	QuotaScope       string               `json:"quota_scope,omitempty"` // "group" or "personal"
-	PresetKind       string               `json:"preset_kind,omitempty"` // "quick" or "rule"
+	PresetKind       string               `json:"preset_kind,omitempty"` // "quick", "rule", or "custom"
 	PresetID         string               `json:"preset_id,omitempty"`
 	PresetName       string               `json:"preset_name,omitempty"`
+	Items            []string             `json:"items,omitempty"`
 	Backends         []string             `json:"backends,omitempty"`
 	ValidCount       int                  `json:"valid_count,omitempty"`
 	FilteredCount    int                  `json:"filtered_count,omitempty"`
@@ -34,8 +35,27 @@ type stagedGroupInput struct {
 	IgnorePrefParams bool                 `json:"ignore_pref_params,omitempty"`
 	StoredNotes      []string             `json:"notes,omitempty"`
 	DeletedQueued    bool                 `json:"deleted_queued,omitempty"`
+	AutoLaunch       bool                 `json:"auto_launch,omitempty"`
+	DraftID          string               `json:"draft_id,omitempty"`
+	DraftRev         int                  `json:"draft_rev,omitempty"`
+	DraftLaunchID    string               `json:"draft_launch_id,omitempty"`
+	DraftQuotaScope  string               `json:"draft_quota_scope,omitempty"`
+	DraftPresetKind  string               `json:"draft_preset_kind,omitempty"`
+	DraftPresetID    string               `json:"draft_preset_id,omitempty"`
+	DraftBackends    []string             `json:"draft_backends,omitempty"`
 	// Notes are transient launch notes before staging.
 	Notes []string `json:"-"`
+}
+
+func (s stagedGroupInput) draftMatchesCurrent() bool {
+	return s.DraftID != "" &&
+		s.DraftLaunchID != "" &&
+		s.DraftQuotaScope == s.QuotaScope &&
+		s.DraftPresetKind == s.PresetKind &&
+		s.DraftPresetID == s.PresetID &&
+		slices.Equal(s.DraftBackends, s.Backends) &&
+		!s.IgnorePrefFilter &&
+		!s.IgnorePrefParams
 }
 
 func (s stagedGroupInput) launch() testLaunch {
@@ -204,7 +224,6 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 	}
 	req.ContinuationID = l.ID
 
-	b.deliveryMu.Lock()
 	status, submitErr := b.ctrl.Submit(ctx, l.Actor, req)
 	if submitErr == nil {
 		cleanErr := cleanupSource(staged.DeletedQueued)
@@ -218,18 +237,20 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 			if summary, sumErr := b.ctrl.Summary(ctx, l.Actor, status.TaskID); sumErr == nil {
 				body := withNotes(groupSummary(lg, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now()), notes)
 				keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
-				if keyErr == nil && b.edit(ctx, l.Chat, l.Card, body, keys) == nil {
-					_ = b.setCard(ctx, d, l.Card, body)
+				if keyErr == nil {
+					unlock := b.lockCard(d)
+					if b.edit(ctx, l.Chat, l.Card, body, keys) == nil {
+						_ = b.setCard(ctx, d, l.Card, body)
+					}
+					unlock()
 				}
 			}
-			b.deliveryMu.Unlock()
 			return cleanErr
 		}
 		// Personal quota selected inside a group: bind private progress card and
 		// keep the group topic free of node details or personal results.
 		cardSess := &session{Actor: l.Actor, TGID: l.TGID, ChatID: l.TGID, Key: "personal", lang: b.langOf(ctx, l.TGID), TaskID: status.TaskID}
 		_ = b.bindPrivateProgressCard(ctx, cardSess, status)
-		b.deliveryMu.Unlock()
 		var keys keyboard
 		if name, nameErr := b.botName(ctx); nameErr == nil {
 			keys = keyboard{{{Text: tr(lg, lblDMOpen), URL: "https://t.me/" + name}}}
@@ -237,7 +258,6 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 		editErr := b.edit(ctx, l.Chat, l.Card, withNotes(hb(tr(lg, "✅ 已用个人额度开始测试"))+"\n"+tr(lg, "进度与报告在私聊查看"), notes), keys)
 		return errors.Join(cleanErr, editErr)
 	}
-	b.deliveryMu.Unlock()
 
 	// A saved rule whose backends exceed the limit or include one the user
 	// may not use is refused, never trimmed or swapped for defaults.
@@ -458,8 +478,8 @@ func (b *Bot) handleGroupTestWithInput(ctx context.Context, m *Message, actor, g
 	// If the command explicitly names a personal saved rule not present in the
 	// group space, automatically run under personal quota when available.
 	if quotaGroupID != "" && staged.Preset != "" && personalOK {
-		if gCat, err := b.ctrl.Catalog(ctx, actor, quotaGroupID, nil); err == nil && !resolvePresetToken(gCat, staged.Preset).Found {
-			if pCat, pErr := b.ctrl.Catalog(ctx, actor, "", nil); pErr == nil && resolvePresetToken(pCat, staged.Preset).Found {
+		if gCat, err := b.ctrl.LightCatalog(ctx, actor, quotaGroupID, nil); err == nil && !resolvePresetToken(gCat, staged.Preset).Found {
+			if pCat, pErr := b.ctrl.LightCatalog(ctx, actor, "", nil); pErr == nil && resolvePresetToken(pCat, staged.Preset).Found {
 				quotaGroupID = ""
 				staged.QuotaScope = "personal"
 			}
@@ -471,7 +491,7 @@ func (b *Bot) handleGroupTestWithInput(ctx context.Context, m *Message, actor, g
 		return b.launchDirectGroupInput(ctx, m, actor, quotaGroupID, source, staged, l)
 	}
 
-	cat, err := b.ctrl.Catalog(ctx, actor, quotaGroupID, nil)
+	cat, err := b.ctrl.LightCatalog(ctx, actor, quotaGroupID, nil)
 	if err != nil {
 		var reqErr *control.RequestError
 		msg := esc(err.Error())
@@ -481,34 +501,75 @@ func (b *Bot) handleGroupTestWithInput(ctx context.Context, m *Message, actor, g
 		_, e := b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, msg, nil)
 		return e
 	}
-	staged.PresetKind, staged.PresetID, staged.PresetName = pickDefaultQuickPreset(cat)
-	staged.Preset = staged.PresetID
-	staged.Backends = onlineBackendsFromCatalog(cat)
-	if quotaGroupID == "" && len(cat.Preferences.LastBackends) > 0 {
-		kept, note := clampBackends(l, cat.Preferences.LastBackends, cat.Backends, maxBackendsOf(cat))
-		if online := filterOnlineBackends(kept, cat.Backends); len(online) > 0 {
-			staged.Backends = online
-			if note != "" {
-				staged.StoredNotes = append(staged.StoredNotes, note)
+	pk, pid, pname, defItems := defaultSpacePreset(cat)
+	staged.PresetKind, staged.PresetID, staged.PresetName = pk, pid, pname
+	if pk == "custom" {
+		staged.Preset = ""
+		staged.Items = defItems
+	} else {
+		staged.Preset = pid
+		staged.Items = nil
+	}
+	staged.Backends = resolvedSpaceBackends(cat)
+
+	// When a backend is already resolved, preview once and KEEP the draft bound
+	// to a launch so clicking "立即开测" submits the already-imported nodes without
+	// fetching a remote subscription URL a second time.
+	// When >=2 online backends exist without a pinned default (manual_required),
+	// skip eager remote URL fetch until the initiator picks a backend (1 tap).
+	if len(staged.Backends) > 0 || !isSubscriptionURL(staged.Input.Value) {
+		var launchID string
+		if len(staged.Backends) > 0 {
+			launchID = nonce()
+			if lErr := b.createLaunch(ctx, launch{
+				ID:      launchID,
+				Actor:   actor,
+				TGID:    m.From.ID,
+				Chat:    m.Chat.ID,
+				Thread:  m.ThreadID,
+				GroupID: quotaGroupID,
+			}); lErr != nil {
+				launchID = ""
 			}
 		}
-	}
-
-	p, pErr := b.previewStagedGroupCounts(ctx, actor, quotaGroupID, staged, cat)
-	urlFetchFailed := isSubscriptionURL(staged.Input.Value) && (pErr != nil || (p.Valid == 0 && p.Recognized == 0 && len(p.Failures) > 0))
-	if !urlFetchFailed {
-		if pErr == nil && p.Valid == 0 {
-			_, e := b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, formatInputFailure(l, p, nil), nil)
-			return e
+		p, pErr := b.previewStagedGroupDraft(ctx, actor, quotaGroupID, staged, cat, launchID)
+		urlFetchFailed := isSubscriptionURL(staged.Input.Value) && (pErr != nil || (p.Valid == 0 && p.Recognized == 0 && len(p.Failures) > 0))
+		if !urlFetchFailed {
+			if pErr == nil && p.Valid == 0 {
+				if launchID != "" {
+					_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", launchID)
+				}
+				if p.DraftID != "" {
+					_ = b.ctrl.DiscardDraft(ctx, actor, p.DraftID)
+				}
+				_, e := b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, formatInputFailure(l, p, nil), nil)
+				return e
+			}
+			if pErr != nil {
+				if launchID != "" {
+					_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", launchID)
+				}
+				_, e := b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, formatInputFailure(l, p, pErr), nil)
+				return e
+			}
 		}
-		if pErr != nil {
-			_, e := b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, formatInputFailure(l, p, pErr), nil)
-			return e
+		if pErr == nil && p.Valid > 0 {
+			staged.ValidCount = p.Valid
+			staged.FilteredCount = p.Filtered
+			if launchID != "" && p.DraftID != "" && len(staged.Backends) > 0 {
+				staged.DraftID = p.DraftID
+				staged.DraftRev = p.Revision
+				staged.DraftLaunchID = launchID
+				staged.DraftQuotaScope = staged.QuotaScope
+				staged.DraftPresetKind = staged.PresetKind
+				staged.DraftPresetID = staged.PresetID
+				staged.DraftBackends = slices.Clone(staged.Backends)
+			} else if p.DraftID != "" {
+				_ = b.ctrl.DiscardDraft(ctx, actor, p.DraftID)
+			}
+		} else if launchID != "" {
+			_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", launchID)
 		}
-	}
-	if pErr == nil && p.Valid > 0 {
-		staged.ValidCount = p.Valid
-		staged.FilteredCount = p.Filtered
 	}
 	return b.stageAndSendGroupSourceCard(ctx, m, actor, source, staged, l)
 }
@@ -529,9 +590,11 @@ func filterOnlineBackends(ids []string, visible []control.BackendView) []string 
 	return out
 }
 
-func (b *Bot) previewStagedGroupCounts(ctx context.Context, actor, quotaGroupID string, staged stagedGroupInput, cat control.CatalogView) (control.Preview, error) {
+func (b *Bot) previewStagedGroupDraft(ctx context.Context, actor, quotaGroupID string, staged stagedGroupInput, cat control.CatalogView, continuationID string) (control.Preview, error) {
 	var items []string
-	if staged.PresetKind == "quick" {
+	if staged.PresetKind == "custom" && len(staged.Items) > 0 {
+		items = slices.Clone(staged.Items)
+	} else if staged.PresetKind == "quick" {
 		for _, qp := range cat.QuickPresets {
 			if qp.ID == staged.PresetID {
 				items = slices.Clone(qp.Items)
@@ -553,13 +616,18 @@ func (b *Bot) previewStagedGroupCounts(ctx context.Context, actor, quotaGroupID 
 	if staged.Overrides.Exclude != "" {
 		filter.ExcludeRegex = staged.Overrides.Exclude
 	}
-	p, err := b.ctrl.Preview(ctx, actor, control.PreviewRequest{
-		GroupID:  quotaGroupID,
-		Input:    staged.Input,
-		Filter:   filter,
-		Items:    items,
-		Backends: staged.Backends,
+	return b.ctrl.Preview(ctx, actor, control.PreviewRequest{
+		GroupID:        quotaGroupID,
+		Input:          staged.Input,
+		Filter:         filter,
+		Items:          items,
+		Backends:       staged.Backends,
+		ContinuationID: continuationID,
 	})
+}
+
+func (b *Bot) previewStagedGroupCounts(ctx context.Context, actor, quotaGroupID string, staged stagedGroupInput, cat control.CatalogView) (control.Preview, error) {
+	p, err := b.previewStagedGroupDraft(ctx, actor, quotaGroupID, staged, cat, "")
 	if err == nil && p.DraftID != "" {
 		_ = b.ctrl.DiscardDraft(ctx, actor, p.DraftID)
 	}
@@ -587,7 +655,11 @@ func populateStagedFromRequest(staged *stagedGroupInput, req control.SubmitReque
 			}
 		}
 		if staged.PresetKind == "" {
-			staged.PresetKind, staged.PresetID, staged.PresetName = pickDefaultQuickPreset(cat)
+			pk, pid, pname, defItems := defaultSpacePreset(cat)
+			staged.PresetKind, staged.PresetID, staged.PresetName = pk, pid, pname
+			if pk == "custom" {
+				staged.Items = defItems
+			}
 		}
 	}
 	if len(req.Backends) > 0 {
@@ -598,7 +670,7 @@ func populateStagedFromRequest(staged *stagedGroupInput, req control.SubmitReque
 		}
 	}
 	if len(staged.Backends) == 0 {
-		staged.Backends = onlineBackendsFromCatalog(cat)
+		staged.Backends = resolvedSpaceBackends(cat)
 	}
 }
 
@@ -614,6 +686,16 @@ func (b *Bot) launchDirectGroupInput(ctx context.Context, m *Message, actor, quo
 		return e
 	}
 	allNotes := append(slices.Clone(staged.StoredNotes), buildNotes...)
+	// R1: When >=2 online backends exist without a pinned default and the command
+	// did not specify a backend or rule with backends, prompt 1-step backend pick
+	// right in the group; tapping any backend immediately launches the test.
+	if len(req.Backends) == 0 && req.RuleID == "" && needsManualBackendPick(cat) {
+		populateStagedFromRequest(&staged, req, cat)
+		staged.Backends = nil
+		staged.AutoLaunch = true
+		staged.StoredNotes = allNotes
+		return b.stageAndSendGroupSourceCard(ctx, m, actor, source, staged, l)
+	}
 	ln := launch{
 		ID:      nonce(),
 		Actor:   actor,
@@ -627,7 +709,6 @@ func (b *Bot) launchDirectGroupInput(ctx context.Context, m *Message, actor, quo
 	}
 	req.ContinuationID = ln.ID
 
-	b.deliveryMu.Lock()
 	status, submitErr := b.ctrl.Submit(ctx, actor, req)
 	if submitErr == nil {
 		if ln.GroupID != "" || b.hasGroupPersonalDelivery(ctx, status.TaskID) {
@@ -641,18 +722,18 @@ func (b *Bot) launchDirectGroupInput(ctx context.Context, m *Message, actor, quo
 				body := withNotes(groupSummary(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now()), allNotes)
 				keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
 				if keyErr == nil {
+					unlock := b.lockCard(d)
 					if msg, sendErr := b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, body, keys); sendErr == nil {
 						_ = b.setCard(ctx, d, msg.MessageID, body)
 						_, _ = b.db.ExecContext(ctx, "UPDATE tg_launches SET card=? WHERE id=?", msg.MessageID, ln.ID)
 					}
+					unlock()
 				}
 			}
-			b.deliveryMu.Unlock()
 			return nil
 		}
 		cardSess := &session{Actor: actor, TGID: m.From.ID, ChatID: m.From.ID, Key: "personal", lang: b.langOf(ctx, m.From.ID), TaskID: status.TaskID}
 		_ = b.bindPrivateProgressCard(ctx, cardSess, status)
-		b.deliveryMu.Unlock()
 		var keys keyboard
 		if name, nameErr := b.botName(ctx); nameErr == nil {
 			keys = keyboard{{{Text: tr(l, lblDMOpen), URL: "https://t.me/" + name}}}
@@ -660,7 +741,6 @@ func (b *Bot) launchDirectGroupInput(ctx context.Context, m *Message, actor, quo
 		_, sendErr := b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, withNotes(hb(tr(l, "✅ 已用个人额度开始测试"))+"\n"+tr(l, "进度与报告在私聊查看"), allNotes), keys)
 		return sendErr
 	}
-	b.deliveryMu.Unlock()
 	_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", ln.ID)
 
 	// A saved rule whose backends exceed the limit or include an unavailable
@@ -733,7 +813,16 @@ func (b *Bot) stageAndSendGroupSourceCard(ctx context.Context, m *Message, actor
 	msg, err := b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, text, keys)
 	if err != nil {
 		_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_group_sources WHERE id=?", sourceID)
+		if staged.DraftLaunchID != "" {
+			_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", staged.DraftLaunchID)
+		}
+		if staged.DraftID != "" {
+			_ = b.ctrl.DiscardDraft(ctx, actor, staged.DraftID)
+		}
 		return err
+	}
+	if staged.DraftLaunchID != "" {
+		_, _ = b.db.ExecContext(ctx, "UPDATE tg_launches SET card=? WHERE id=?", msg.MessageID, staged.DraftLaunchID)
 	}
 	_, err = b.db.ExecContext(ctx, "UPDATE tg_group_sources SET card=? WHERE id=?", msg.MessageID, sourceID)
 	return err
@@ -767,7 +856,7 @@ func (b *Bot) saveGroupSource(ctx context.Context, chat int64, id string, staged
 
 func (b *Bot) renderGroupSourceCard(ctx context.Context, actor string, tgID, chatID, threadID int64, sourceID string, staged stagedGroupInput, expires int64, l lang) (string, keyboard, error) {
 	quotaGroupID := staged.effectiveGroupID(chatID)
-	cat, _ := b.ctrl.Catalog(ctx, actor, quotaGroupID, staged.Backends)
+	cat, _ := b.ctrl.LightCatalog(ctx, actor, quotaGroupID, staged.Backends)
 
 	var nodeText string
 	switch {
@@ -779,6 +868,49 @@ func (b *Bot) renderGroupSourceCard(ctx context.Context, actor string, tgID, cha
 		nodeText = esc(trf(l, "%d 个有效节点", staged.ValidCount))
 	default:
 		nodeText = esc(tr(l, "订阅链接（开测时拉取）"))
+	}
+
+	// R1: When >=2 online backends exist without a pinned default and no backend
+	// is selected yet, show a 1-step online backend picker right on the card.
+	if len(staged.Backends) == 0 && needsManualBackendPick(cat) {
+		lines := []string{
+			fact(l, "发起人", userMention(tgID, staged.SponsorName)),
+			fact(l, "节点", nodeText),
+			fact(l, "方案", esc(stagedPresetDisplay(l, staged))),
+			fact(l, "额度", esc(b.inviteQuotaDisplay(ctx, l, chatID, quotaGroupID))),
+		}
+		if staged.Overrides.Include != "" || staged.Overrides.Exclude != "" {
+			f := model.Filter{IncludeRegex: staged.Overrides.Include, ExcludeRegex: staged.Overrides.Exclude}
+			lines = append(lines, fact(l, "筛选", filterSummary(l, f)))
+		}
+		hint := tr(l, "本群有多个在线测速后端，请发起人先点选本次使用的后端：")
+		if len(cat.DefaultBackendsPinned) > 0 {
+			hint = tr(l, "⚠️ 本群默认测速后端当前离线，请发起人先点选在线后端：")
+		}
+		text := hb(tr(l, "🖥 请先选择测速后端")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>\n" + hint
+		if len(staged.StoredNotes) > 0 {
+			text += "\n" + strings.Join(staged.StoredNotes, "\n")
+		}
+		var rows [][]choice
+		var cur []choice
+		for _, bk := range onlineBackends(cat) {
+			name := bk.Name
+			if name == "" {
+				name = bk.ID
+			}
+			cur = append(cur, choice{backendDot(bk.State) + " " + name, "gs-pick-backend", sourceID + "|" + bk.ID})
+			if len(cur) == 2 {
+				rows = append(rows, cur)
+				cur = nil
+			}
+		}
+		if len(cur) > 0 {
+			rows = append(rows, cur)
+		}
+		rows = append(rows, []choice{{lblCancel, "group-cancel", sourceID}})
+		sess := &session{Actor: actor, TGID: tgID, ChatID: chatID, ThreadID: threadID, lang: l}
+		keys, err := b.keys(ctx, sess, rows)
+		return text, keys, err
 	}
 
 	lines := []string{
@@ -825,7 +957,7 @@ func (b *Bot) renderGroupSourceCard(ctx context.Context, actor string, tgID, cha
 func (b *Bot) renderGroupSourceAdjustCard(ctx context.Context, actor string, tgID, chatID, threadID int64, sourceID string, staged stagedGroupInput, l lang) (string, keyboard, error) {
 	quotaGroupID := staged.effectiveGroupID(chatID)
 	groupID := strconv.FormatInt(chatID, 10)
-	cat, _ := b.ctrl.Catalog(ctx, actor, quotaGroupID, staged.Backends)
+	cat, _ := b.ctrl.LightCatalog(ctx, actor, quotaGroupID, staged.Backends)
 	groupOK := b.groupBackendState(ctx, actor, groupID) == control.CatalogBackendsOK
 	personalOK := b.hasPersonalOnlineBackend(ctx, actor)
 
@@ -855,7 +987,7 @@ func (b *Bot) renderGroupSourceAdjustCard(ctx context.Context, actor string, tgI
 
 func (b *Bot) renderGroupSourcePresetsCard(ctx context.Context, actor string, tgID, chatID, threadID int64, sourceID string, staged stagedGroupInput, l lang) (string, keyboard, error) {
 	quotaGroupID := staged.effectiveGroupID(chatID)
-	cat, err := b.ctrl.Catalog(ctx, actor, quotaGroupID, staged.Backends)
+	cat, err := b.ctrl.LightCatalog(ctx, actor, quotaGroupID, staged.Backends)
 	if err != nil {
 		return "", nil, err
 	}
@@ -894,7 +1026,7 @@ func (b *Bot) renderGroupSourcePresetsCard(ctx context.Context, actor string, tg
 
 func (b *Bot) renderGroupSourceBackendsCard(ctx context.Context, actor string, tgID, chatID, threadID int64, sourceID string, staged stagedGroupInput, l lang) (string, keyboard, error) {
 	quotaGroupID := staged.effectiveGroupID(chatID)
-	cat, err := b.ctrl.Catalog(ctx, actor, quotaGroupID, nil)
+	cat, err := b.ctrl.LightCatalog(ctx, actor, quotaGroupID, nil)
 	if err != nil {
 		return "", nil, err
 	}
@@ -921,12 +1053,15 @@ func (b *Bot) renderGroupSourceBackendsCard(ctx context.Context, actor string, t
 
 func (b *Bot) buildStagedSubmitRequest(ctx context.Context, actor, quotaGroupID string, staged stagedGroupInput, l lang) (control.SubmitRequest, control.CatalogView, []string, error) {
 	launchArgs := staged.launch()
-	if staged.PresetID != "" {
+	if staged.PresetKind != "custom" && staged.PresetID != "" {
 		launchArgs.Preset = staged.PresetID
 	}
 	req, cat, notes, err := b.buildDirectRequest(ctx, actor, quotaGroupID, staged.Input, launchArgs, l)
 	if err != nil {
 		return req, cat, notes, err
+	}
+	if staged.PresetKind == "custom" && len(staged.Items) > 0 {
+		req.Items = slices.Clone(staged.Items)
 	}
 	if len(staged.Backends) > 0 && len(staged.Overrides.Backends) == 0 {
 		known := filterKnownBackends(staged.Backends, cat.Backends)
@@ -966,23 +1101,7 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 		return toast(toastGroupChanged)
 	}
 
-	if a.Command == "gs-run" {
-		raw, command, source, err := b.claimGroupSource(ctx, a.Chat, sourceID)
-		if err != nil {
-			return err
-		}
-		if raw == "" {
-			var existingTask string
-			if b.db.QueryRowContext(ctx, "SELECT task FROM tg_launches WHERE chat=? AND thread=? AND card=?", a.Chat, a.Thread, q.Message.MessageID).Scan(&existingTask) == nil && existingTask != "" {
-				return toast("✅ 任务已受理，进度见当前卡片")
-			}
-			_ = b.answer(ctx, q.ID, "")
-			return b.closeGroupCard(ctx, a.Chat, q.Message.MessageID, b.expiredSourceText(ctx, l))
-		}
-		staged, err := decodeStagedGroupInput(raw)
-		if err != nil {
-			return err
-		}
+	runStaged := func(staged stagedGroupInput, command, source int64) error {
 		cleanupSource := func() error {
 			tx, err := b.db.BeginTx(ctx, nil)
 			if err != nil {
@@ -1008,41 +1127,80 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 		if quotaGroupID == "" && !b.hasPersonalAccess(ctx, actor) {
 			return toast("🚫 你还没有个人测试权限，请切换为本群额度")
 		}
-		ln := launch{
-			ID:      nonce(),
-			Actor:   actor,
-			TGID:    a.TGID,
-			Chat:    a.Chat,
-			Thread:  a.Thread,
-			Card:    q.Message.MessageID,
-			GroupID: quotaGroupID,
-		}
-		if err := b.createLaunch(ctx, ln); err != nil {
-			return err
-		}
-		var chosen, task string
-		if err := b.db.QueryRowContext(ctx, "SELECT id,task FROM tg_launches WHERE chat=? AND thread=? AND card=?", ln.Chat, ln.Thread, ln.Card).Scan(&chosen, &task); err != nil {
-			return err
-		}
-		if chosen != ln.ID || task != "" {
-			return toast("✅ 任务已受理，进度见当前卡片")
-		}
 
-		req, cat, buildNotes, err := b.buildStagedSubmitRequest(ctx, actor, quotaGroupID, staged, l)
-		if err != nil {
-			_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", ln.ID)
-			var reqErr *control.RequestError
-			msgText := esc(err.Error())
-			if errors.As(err, &reqErr) {
-				msgText = localizeControlError(l, reqErr)
+		var (
+			ln          launch
+			req         control.SubmitRequest
+			cat         control.CatalogView
+			allNotes    []string
+			reusedDraft bool
+		)
+		if staged.draftMatchesCurrent() {
+			// Reuse the already-imported preview draft bound to staged.DraftLaunchID
+			// so remote subscription URLs are NEVER fetched a second time!
+			ln = launch{
+				ID:      staged.DraftLaunchID,
+				Actor:   actor,
+				TGID:    a.TGID,
+				Chat:    a.Chat,
+				Thread:  a.Thread,
+				Card:    q.Message.MessageID,
+				GroupID: quotaGroupID,
 			}
-			_ = b.answer(ctx, q.ID, "")
-			return errors.Join(cleanupSource(), b.edit(ctx, a.Chat, q.Message.MessageID, msgText, nil))
-		}
-		allNotes := append(slices.Clone(staged.StoredNotes), buildNotes...)
-		req.ContinuationID = ln.ID
+			_, _ = b.db.ExecContext(ctx, "UPDATE tg_launches SET card=? WHERE id=? AND task=''", q.Message.MessageID, ln.ID)
+			req = control.SubmitRequest{
+				DraftID:  staged.DraftID,
+				Revision: staged.DraftRev,
+			}
+			allNotes = slices.Clone(staged.StoredNotes)
+			reusedDraft = true
+		} else {
+			if staged.DraftLaunchID != "" {
+				_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", staged.DraftLaunchID)
+			}
+			if staged.DraftID != "" {
+				_ = b.ctrl.DiscardDraft(ctx, actor, staged.DraftID)
+			}
+			staged.DraftID = ""
+			staged.DraftRev = 0
+			staged.DraftLaunchID = ""
 
-		b.deliveryMu.Lock()
+			ln = launch{
+				ID:      nonce(),
+				Actor:   actor,
+				TGID:    a.TGID,
+				Chat:    a.Chat,
+				Thread:  a.Thread,
+				Card:    q.Message.MessageID,
+				GroupID: quotaGroupID,
+			}
+			if err := b.createLaunch(ctx, ln); err != nil {
+				return err
+			}
+			var chosen, task string
+			if err := b.db.QueryRowContext(ctx, "SELECT id,task FROM tg_launches WHERE chat=? AND thread=? AND card=?", ln.Chat, ln.Thread, ln.Card).Scan(&chosen, &task); err != nil {
+				return err
+			}
+			if chosen != ln.ID || task != "" {
+				return toast("✅ 任务已受理，进度见当前卡片")
+			}
+			var buildNotes []string
+			var err error
+			req, cat, buildNotes, err = b.buildStagedSubmitRequest(ctx, actor, quotaGroupID, staged, l)
+			if err != nil {
+				_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", ln.ID)
+				var reqErr *control.RequestError
+				msgText := esc(err.Error())
+				if errors.As(err, &reqErr) {
+					msgText = localizeControlError(l, reqErr)
+				}
+				b.answerAsync(ctx, q.ID)
+				return errors.Join(cleanupSource(), b.edit(ctx, a.Chat, q.Message.MessageID, msgText, nil))
+			}
+			allNotes = append(slices.Clone(staged.StoredNotes), buildNotes...)
+			req.ContinuationID = ln.ID
+		}
+
 		status, submitErr := b.ctrl.Submit(ctx, actor, req)
 		if submitErr == nil {
 			cleanErr := cleanupSource()
@@ -1056,18 +1214,20 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 				if summary, sumErr := b.ctrl.Summary(ctx, actor, status.TaskID); sumErr == nil {
 					body := withNotes(groupSummary(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now()), allNotes)
 					keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
-					if keyErr == nil && b.edit(ctx, a.Chat, q.Message.MessageID, body, keys) == nil {
-						_ = b.setCard(ctx, d, q.Message.MessageID, body)
+					if keyErr == nil {
+						unlock := b.lockCard(d)
+						if b.edit(ctx, a.Chat, q.Message.MessageID, body, keys) == nil {
+							_ = b.setCard(ctx, d, q.Message.MessageID, body)
+						}
+						unlock()
 					}
 				}
-				b.deliveryMu.Unlock()
-				_ = b.answer(ctx, q.ID, "")
+				b.answerAsync(ctx, q.ID)
 				return cleanErr
 			}
 			cardSess := &session{Actor: actor, TGID: a.TGID, ChatID: a.TGID, Key: "personal", lang: b.langOf(ctx, a.TGID), TaskID: status.TaskID}
 			_ = b.bindPrivateProgressCard(ctx, cardSess, status)
-			b.deliveryMu.Unlock()
-			_ = b.answer(ctx, q.ID, "")
+			b.answerAsync(ctx, q.ID)
 			var keys keyboard
 			if name, nameErr := b.botName(ctx); nameErr == nil {
 				keys = keyboard{{{Text: tr(l, lblDMOpen), URL: "https://t.me/" + name}}}
@@ -1075,12 +1235,18 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 			editErr := b.edit(ctx, a.Chat, q.Message.MessageID, withNotes(hb(tr(l, "✅ 已用个人额度开始测试"))+"\n"+tr(l, "进度与报告在私聊查看"), allNotes), keys)
 			return errors.Join(cleanErr, editErr)
 		}
-		b.deliveryMu.Unlock()
+		if reusedDraft {
+			_ = b.ctrl.DiscardDraft(ctx, actor, staged.DraftID)
+			staged.DraftID = ""
+			staged.DraftRev = 0
+			staged.DraftLaunchID = ""
+			cat, _ = b.ctrl.LightCatalog(ctx, actor, quotaGroupID, staged.Backends)
+		}
 		_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", ln.ID)
 
 		if req.RuleID != "" && len(req.Backends) == 0 {
 			if text, ok := ruleBackendErrorText(l, submitErr); ok {
-				_ = b.answer(ctx, q.ID, "")
+				b.answerAsync(ctx, q.ID)
 				return errors.Join(cleanupSource(), b.edit(ctx, a.Chat, q.Message.MessageID, text, nil))
 			}
 		}
@@ -1088,7 +1254,7 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 		if errors.As(submitErr, &reqErr) {
 			if diag, ok := reqErr.Details.(control.DirectLaunchDiagnostics); ok {
 				if diag.Valid == 0 && diag.Filtered == 0 {
-					_ = b.answer(ctx, q.ID, "")
+					b.answerAsync(ctx, q.ID)
 					return errors.Join(cleanupSource(), b.edit(ctx, a.Chat, q.Message.MessageID, formatInputFailure(l, previewFromDiagnostics(diag), nil), nil))
 				}
 				staged.ValidCount = diag.Valid
@@ -1115,7 +1281,73 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 			return err
 		}
 		_, _, _, expires, _ := b.readGroupSource(ctx, a.Chat, sourceID)
-		_ = b.answer(ctx, q.ID, "")
+		b.answerAsync(ctx, q.ID)
+		text, keys, err := b.renderGroupSourceCard(ctx, actor, a.TGID, a.Chat, a.Thread, sourceID, staged, expires, l)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, a.Chat, q.Message.MessageID, text, keys)
+	}
+
+	if a.Command == "gs-run" {
+		raw, command, source, err := b.claimGroupSource(ctx, a.Chat, sourceID)
+		if err != nil {
+			return err
+		}
+		if raw == "" {
+			var existingTask string
+			if b.db.QueryRowContext(ctx, "SELECT task FROM tg_launches WHERE chat=? AND thread=? AND card=?", a.Chat, a.Thread, q.Message.MessageID).Scan(&existingTask) == nil && existingTask != "" {
+				return toast("✅ 任务已受理，进度见当前卡片")
+			}
+			b.answerAsync(ctx, q.ID)
+			return b.closeGroupCard(ctx, a.Chat, q.Message.MessageID, b.expiredSourceText(ctx, l))
+		}
+		staged, err := decodeStagedGroupInput(raw)
+		if err != nil {
+			return err
+		}
+		return runStaged(staged, command, source)
+	}
+
+	if a.Command == "gs-pick-backend" {
+		raw, command, source, err := b.claimGroupSource(ctx, a.Chat, sourceID)
+		if err != nil {
+			return err
+		}
+		if raw == "" {
+			b.answerAsync(ctx, q.ID)
+			return b.closeGroupCard(ctx, a.Chat, q.Message.MessageID, b.expiredSourceText(ctx, l))
+		}
+		staged, err := decodeStagedGroupInput(raw)
+		if err != nil {
+			return err
+		}
+		cat, cErr := b.ctrl.LightCatalog(ctx, actor, staged.effectiveGroupID(a.Chat), nil)
+		if cErr != nil {
+			return toast("❌ 暂时无法加载后端")
+		}
+		var target *control.BackendView
+		for i := range cat.Backends {
+			if cat.Backends[i].ID == extra {
+				target = &cat.Backends[i]
+				break
+			}
+		}
+		if target == nil || target.State == model.BackendOffline {
+			return toast("🔴 该后端当前离线，无法选择")
+		}
+		staged.Backends = []string{extra}
+		staged.Overrides.Backends = nil
+		staged.BlockHint = ""
+		if staged.AutoLaunch {
+			staged.AutoLaunch = false
+			return runStaged(staged, command, source)
+		}
+		if err := b.saveGroupSource(ctx, a.Chat, sourceID, staged); err != nil {
+			return err
+		}
+		_, _, _, expires, _ := b.readGroupSource(ctx, a.Chat, sourceID)
+		b.answerAsync(ctx, q.ID)
 		text, keys, err := b.renderGroupSourceCard(ctx, actor, a.TGID, a.Chat, a.Thread, sourceID, staged, expires, l)
 		if err != nil {
 			return err
@@ -1134,7 +1366,7 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 
 	switch a.Command {
 	case "gs-back":
-		_ = b.answer(ctx, q.ID, "")
+		b.answerAsync(ctx, q.ID)
 		text, keys, err := b.renderGroupSourceCard(ctx, actor, a.TGID, a.Chat, a.Thread, sourceID, staged, expires, l)
 		if err != nil {
 			return err
@@ -1142,7 +1374,7 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 		return b.edit(ctx, a.Chat, q.Message.MessageID, text, keys)
 
 	case "gs-cfg":
-		_ = b.answer(ctx, q.ID, "")
+		b.answerAsync(ctx, q.ID)
 		text, keys, err := b.renderGroupSourceAdjustCard(ctx, actor, a.TGID, a.Chat, a.Thread, sourceID, staged, l)
 		if err != nil {
 			return err
@@ -1150,7 +1382,7 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 		return b.edit(ctx, a.Chat, q.Message.MessageID, text, keys)
 
 	case "gs-presets":
-		_ = b.answer(ctx, q.ID, "")
+		b.answerAsync(ctx, q.ID)
 		text, keys, err := b.renderGroupSourcePresetsCard(ctx, actor, a.TGID, a.Chat, a.Thread, sourceID, staged, l)
 		if err != nil {
 			return err
@@ -1158,7 +1390,7 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 		return b.edit(ctx, a.Chat, q.Message.MessageID, text, keys)
 
 	case "gs-set-quick":
-		cat, err := b.ctrl.Catalog(ctx, actor, staged.effectiveGroupID(a.Chat), staged.Backends)
+		cat, err := b.ctrl.LightCatalog(ctx, actor, staged.effectiveGroupID(a.Chat), staged.Backends)
 		if err != nil {
 			return toast("❌ 暂时无法加载方案")
 		}
@@ -1167,6 +1399,7 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 			if qp.ID == extra && len(qp.Items) > 0 {
 				staged.PresetKind, staged.PresetID, staged.PresetName = "quick", qp.ID, qp.Name
 				staged.Preset = qp.ID
+				staged.Items = nil
 				staged.BlockHint = ""
 				found = true
 				break
@@ -1186,7 +1419,7 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 		return b.edit(ctx, a.Chat, q.Message.MessageID, text, keys)
 
 	case "gs-set-rule":
-		cat, err := b.ctrl.Catalog(ctx, actor, staged.effectiveGroupID(a.Chat), nil)
+		cat, err := b.ctrl.LightCatalog(ctx, actor, staged.effectiveGroupID(a.Chat), nil)
 		if err != nil {
 			return toast("❌ 暂时无法加载规则")
 		}
@@ -1195,6 +1428,7 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 			if r.ID == extra {
 				staged.PresetKind, staged.PresetID, staged.PresetName = "rule", r.ID, r.Name
 				staged.Preset = r.ID
+				staged.Items = nil
 				staged.BlockHint = ""
 				if rb := filterKnownBackends(r.Backends, cat.Backends); len(rb) > 0 {
 					staged.Backends = rb
@@ -1217,7 +1451,7 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 		return b.edit(ctx, a.Chat, q.Message.MessageID, text, keys)
 
 	case "gs-backends":
-		_ = b.answer(ctx, q.ID, "")
+		b.answerAsync(ctx, q.ID)
 		text, keys, err := b.renderGroupSourceBackendsCard(ctx, actor, a.TGID, a.Chat, a.Thread, sourceID, staged, l)
 		if err != nil {
 			return err
@@ -1225,7 +1459,7 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 		return b.edit(ctx, a.Chat, q.Message.MessageID, text, keys)
 
 	case "gs-toggle-backend":
-		cat, err := b.ctrl.Catalog(ctx, actor, staged.effectiveGroupID(a.Chat), nil)
+		cat, err := b.ctrl.LightCatalog(ctx, actor, staged.effectiveGroupID(a.Chat), nil)
 		if err != nil {
 			return toast("❌ 暂时无法加载后端")
 		}
@@ -1269,7 +1503,7 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 		if err := b.saveGroupSource(ctx, a.Chat, sourceID, staged); err != nil {
 			return err
 		}
-		_ = b.answer(ctx, q.ID, "")
+		b.answerAsync(ctx, q.ID)
 		text, keys, err := b.renderGroupSourceBackendsCard(ctx, actor, a.TGID, a.Chat, a.Thread, sourceID, staged, l)
 		if err != nil {
 			return err
@@ -1281,36 +1515,50 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 			if !b.hasPersonalAccess(ctx, actor) {
 				return toast("🚫 你还没有个人测试权限，保持使用本群额度")
 			}
-			cat, err := b.ctrl.Catalog(ctx, actor, "", nil)
-			if err != nil || len(onlineBackendsFromCatalog(cat)) == 0 {
+			cat, err := b.ctrl.LightCatalog(ctx, actor, "", nil)
+			if err != nil || !hasOnlineBackend(cat) {
 				return toast("⛔ 个人空间暂无在线后端，保持使用本群额度")
 			}
 			staged.QuotaScope = "personal"
 			if rb := filterOnlineBackends(staged.Backends, cat.Backends); len(rb) > 0 {
 				staged.Backends = rb
 			} else {
-				staged.Backends = onlineBackendsFromCatalog(cat)
+				staged.Backends = resolvedSpaceBackends(cat)
 			}
 			if staged.PresetKind == "rule" {
-				staged.PresetKind, staged.PresetID, staged.PresetName = pickDefaultQuickPreset(cat)
-				staged.Preset = staged.PresetID
+				pk, pid, pname, defItems := defaultSpacePreset(cat)
+				staged.PresetKind, staged.PresetID, staged.PresetName = pk, pid, pname
+				if pk == "custom" {
+					staged.Preset = ""
+					staged.Items = defItems
+				} else {
+					staged.Preset = pid
+					staged.Items = nil
+				}
 			}
 			staged.BlockHint = ""
 			_ = b.answer(ctx, q.ID, tr(l, "✅ 已切换为个人额度"))
 		} else {
-			cat, err := b.ctrl.Catalog(ctx, actor, groupID, nil)
-			if err != nil || len(onlineBackendsFromCatalog(cat)) == 0 {
+			cat, err := b.ctrl.LightCatalog(ctx, actor, groupID, nil)
+			if err != nil || !hasOnlineBackend(cat) {
 				return toast("⛔ 本群暂无在线后端")
 			}
 			staged.QuotaScope = "group"
 			if rb := filterOnlineBackends(staged.Backends, cat.Backends); len(rb) > 0 {
 				staged.Backends = rb
 			} else {
-				staged.Backends = onlineBackendsFromCatalog(cat)
+				staged.Backends = resolvedSpaceBackends(cat)
 			}
 			if staged.PresetKind == "rule" {
-				staged.PresetKind, staged.PresetID, staged.PresetName = pickDefaultQuickPreset(cat)
-				staged.Preset = staged.PresetID
+				pk, pid, pname, defItems := defaultSpacePreset(cat)
+				staged.PresetKind, staged.PresetID, staged.PresetName = pk, pid, pname
+				if pk == "custom" {
+					staged.Preset = ""
+					staged.Items = defItems
+				} else {
+					staged.Preset = pid
+					staged.Items = nil
+				}
 			}
 			staged.BlockHint = ""
 			_ = b.answer(ctx, q.ID, tr(l, "✅ 已切换为本群额度"))

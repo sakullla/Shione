@@ -101,12 +101,12 @@ func TestTopicInputsAndPrivateDraftRemainIsolated(t *testing.T) {
 	e.send(200, "/start launch_"+c1)
 	e.send(200, strings.ReplaceAll(nativeYAML, "US Node", "secret-a"))
 	confirm := e.api.cardAt(t, 200, 0)
-	e.click(t, 301, confirm, lblLightRun)
-	e.click(t, 200, confirm, lblLightRun)
-	e.click(t, 200, confirm, lblLightRun)
+	e.click(t, 301, confirm, lblLaunch)
+	e.click(t, 200, confirm, lblLaunch)
+	e.click(t, 200, confirm, lblLaunch)
 	e.send(301, "/start launch_"+c2)
 	e.send(301, strings.ReplaceAll(nativeYAML, "US Node", "secret-b"))
-	e.click(t, 301, e.api.cardAt(t, 301, 0), lblLightRun)
+	e.click(t, 301, e.api.cardAt(t, 301, 0), lblLaunch)
 	e.click(t, 200, personal, "🚀 立即开测")
 	my, err := e.ctrl.ScopedTasks(ctx, "200", "")
 	if err != nil || len(my) != 1 {
@@ -191,6 +191,7 @@ func TestPagedDeliveryRetriesOnlyUnsentPageAfterRateLimit(t *testing.T) {
 	id := e.tasks("200")[0].TaskID
 	e.dispatch(id)
 	e.api.mu.Lock()
+	e.api.mediaGroupFault = true
 	e.api.photoFault = 2
 	e.api.photoCode = 429
 	e.api.mu.Unlock()
@@ -256,6 +257,7 @@ func TestUncertainPageRemainsManualAfterRestart(t *testing.T) {
 	task := e.tasks("200")[0].TaskID
 	e.dispatch(task)
 	e.api.mu.Lock()
+	e.api.mediaGroupFault = true
 	e.api.photoFault, e.api.photoCode = 2, 500
 	e.api.mu.Unlock()
 	e.bot.drain(ctx)

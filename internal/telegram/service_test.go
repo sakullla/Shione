@@ -160,13 +160,13 @@ func TestItemsPreselectMatchesSubmissionOnLimitedBackend(t *testing.T) {
 	}
 
 	reply := env.send(200, "/items")
-	if !strings.Contains(reply, "已选 4/4") || !strings.Contains(reply, "⚠️ 不可用") {
+	if !strings.Contains(reply, "已选 3/4") || !strings.Contains(reply, "⚠️ 不可用") {
 		t.Fatalf("limited backend items card = %q", reply)
 	}
 	if strings.Contains(reply, "🩵 带宽") || strings.Contains(reply, "🟠 流媒体与 AI") {
 		t.Fatalf("items screen preselects categories outside backend capability:\n%s", reply)
 	}
-	env.click(t, 200, env.api.cardAt(t, 200, 0), "🔵 连通性 4/4")
+	env.click(t, 200, env.api.cardAt(t, 200, 0), "🔵 连通性 3/4")
 	findButton(t, env.api.cardAt(t, 200, 0), "✓ TCP 延迟")
 	if reply := env.send(200, "/items bandwidth.download"); !strings.Contains(reply, "不可用") {
 		t.Fatalf("unavailable item was selectable: %q", reply)
@@ -209,8 +209,8 @@ func TestBackendAddServiceEnablesServiceItems(t *testing.T) {
 	if !strings.Contains(reply, "🟠 流媒体与 AI") {
 		t.Fatalf("service category not offered after service target was added: %q", reply)
 	}
-	env.click(t, 200, env.api.cardAt(t, 200, 0), "🟠 流媒体与 AI 12/12")
-	findButton(t, env.api.cardAt(t, 200, 0), "✓ Netflix")
+	env.click(t, 200, env.api.cardAt(t, 200, 0), "🟠 流媒体与 AI 0/12")
+	findButton(t, env.api.cardAt(t, 200, 0), "○ Netflix")
 
 	if reply := env.send(200, "/items latency.tcp,service.netflix"); !strings.Contains(reply, "已选 2 项") {
 		t.Fatalf("explicit service selection = %q", reply)

@@ -517,11 +517,7 @@ func TestGroupAndInviteCardsUseSharedVocabulary(t *testing.T) {
 		ReplyTo: &Message{MessageID: 91, From: &User{ID: 301, FirstName: "Guest"}, ThreadID: 31, Text: "hi"}})
 	invite := e.api.cardAt(t, -10001, 31)
 	cases = append(cases, cardCase{name: "invite", card: invite, dynamic: dynamic})
-	e.click(t, 200, invite, lblAdjust)
-	adjust := e.api.cardAt(t, -10001, 31)
-	cases = append(cases, cardCase{name: "invite adjust", card: adjust, dynamic: dynamic})
-	e.click(t, 200, adjust, lblBackInvite)
-	_, code, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 31), "💬 私聊提交").URL, "?start=invite_")
+	_, code, _ := strings.Cut(findButton(t, invite, "💬 私聊提交").URL, "?start=invite_")
 	e.send(301, "/start invite_"+code)
 	cases = append(cases, cardCase{name: "invitee", card: e.api.cardAt(t, 301, 0), dynamic: dynamic})
 	for _, c := range cases {
@@ -647,8 +643,14 @@ func TestUnifiedGroupFlowConfirmCardAdjustLaunchAndTerminalNewTest(t *testing.T)
 	if _, warn, _, ok := e.pendingDelete(t, -10001, 501); !ok || warn != 0 {
 		t.Fatalf("plain reply command warn=%d ok=%v, want warn=0", warn, ok)
 	}
+	// R1: With 2 online unpinned backends in group, /test@TestBot prompts 1-step backend selection first.
+	picker := e.api.cardAt(t, -10001, 41)
+	if !strings.Contains(picker.Text, "请先选择测速后端") {
+		t.Fatalf("expected R1 backend picker card, got = %q", picker.Text)
+	}
+	e.click(t, 200, picker, "🟢 本地")
 	confirm := e.api.cardAt(t, -10001, 41)
-	if !strings.Contains(confirm.Text, "群测试就绪") || !strings.Contains(confirm.Text, "4 个有效节点") ||
+	if confirm.ID != picker.ID || !strings.Contains(confirm.Text, "群测试就绪") || !strings.Contains(confirm.Text, "4 个有效节点") ||
 		!strings.Contains(confirm.Text, "本群额度") || strings.Contains(confirm.Text, "US Node") {
 		t.Fatalf("confirmation card = %q", confirm.Text)
 	}
@@ -716,17 +718,24 @@ func TestUnifiedGroupFlowConfirmCardAdjustLaunchAndTerminalNewTest(t *testing.T)
 	e.dispatch(jobs[0].TaskID)
 	e.bot.drain(ctx)
 
-	// 3. Terminal card "➕ 新测试" routes into the unified modern group test/invitation card.
+	// 3. Terminal card "➕ 新测试" routes into the unified modern group test/invitation card
+	//    (with 1-step R1 backend picker when >=2 online backends are unpinned).
 	doneCard := e.api.cardAt(t, -10001, 41)
 	e.click(t, 200, doneCard, lblNewTest)
+	newPicker := e.api.cardAt(t, -10001, 41)
+	if newPicker.ID == doneCard.ID || !strings.Contains(newPicker.Text, "请先选择测速后端") || !strings.Contains(newPicker.Text, "仅本人提交") {
+		t.Fatalf("terminal group-new picker card = %+v", newPicker)
+	}
+	e.click(t, 200, newPicker, "🟢 本地")
 	newInvite := e.api.cardAt(t, -10001, 41)
-	if newInvite.ID == doneCard.ID || !strings.Contains(newInvite.Text, "测试邀请") || !strings.Contains(newInvite.Text, "仅本人提交") {
+	if newInvite.ID != newPicker.ID || !strings.Contains(newInvite.Text, "测试邀请") || !strings.Contains(newInvite.Text, "仅本人提交") {
 		t.Fatalf("terminal group-new card = %+v", newInvite)
 	}
 	findButton(t, newInvite, lblAppSubmit)
 
 	// 4. User 301 without personal rights does NOT see the quota toggle button in adjust panel.
 	e.groupMsg(t, &Message{MessageID: 510, ThreadID: 42, From: &User{ID: 301}, Text: "/test@TestBot " + nativeYAML})
+	e.click(t, 301, e.api.cardAt(t, -10001, 42), "🟢 本地")
 	e.click(t, 301, e.api.cardAt(t, -10001, 42), lblAdjust)
 	adj301 := e.api.cardAt(t, -10001, 42)
 	for _, row := range adj301.Markup.Rows {
@@ -737,13 +746,17 @@ func TestUnifiedGroupFlowConfirmCardAdjustLaunchAndTerminalNewTest(t *testing.T)
 		}
 	}
 
-	// 5. Bare /test@bot, /new@bot, /start@bot, /invite, bare @bot all enter the unified invite card.
+	// 5. Bare /test@bot, /new@bot, /start@bot, /invite, bare @bot all enter the unified invite flow.
 	for i, cmd := range []string{"/test@TestBot", "/new@TestBot", "/start@TestBot", "/invite", "@TestBot"} {
 		th := int64(50 + i)
 		e.groupMsg(t, &Message{MessageID: 520 + int64(i), ThreadID: th, From: &User{ID: 200}, Text: cmd})
 		c := e.api.cardAt(t, -10001, th)
-		if !strings.Contains(c.Text, "测试邀请") {
-			t.Fatalf("%s did not enter unified invite card: %q", cmd, c.Text)
+		if !strings.Contains(c.Text, "请先选择测速后端") {
+			t.Fatalf("%s did not enter unified R1 backend picker: %q", cmd, c.Text)
+		}
+		e.click(t, 200, c, "🟢 本地")
+		if inv := e.api.cardAt(t, -10001, th); !strings.Contains(inv.Text, "测试邀请") {
+			t.Fatalf("%s did not enter unified invite card after backend pick: %q", cmd, inv.Text)
 		}
 		if _, warn, _, ok := e.pendingDelete(t, -10001, 520+int64(i)); !ok || warn != 0 {
 			t.Fatalf("%s plain command delete warn=%d ok=%v, want warn=0", cmd, warn, ok)
@@ -757,8 +770,13 @@ func TestUnifiedGroupFlowConfirmCardAdjustLaunchAndTerminalNewTest(t *testing.T)
 		t.Fatal(err)
 	}
 	e.click(t, 200, doneCard, lblNewTest)
+	fallbackPicker := e.api.cardAt(t, -10001, 41)
+	if !strings.Contains(fallbackPicker.Text, "请先选择测速后端") || !strings.Contains(fallbackPicker.Text, "自动使用个人额度") {
+		t.Fatalf("group-new personal fallback picker = %q", fallbackPicker.Text)
+	}
+	e.click(t, 200, fallbackPicker, "🟢 本地")
 	fallbackNew := e.api.cardAt(t, -10001, 41)
-	if !strings.Contains(fallbackNew.Text, "测试邀请") || !strings.Contains(fallbackNew.Text, "自动使用个人额度") {
+	if !strings.Contains(fallbackNew.Text, "测试邀请") || !strings.Contains(fallbackNew.Text, "个人额度") {
 		t.Fatalf("group-new personal fallback = %q", fallbackNew.Text)
 	}
 }

@@ -19,31 +19,34 @@ type delivery struct {
 	TG, Chat, Thread, Card         int64
 }
 
-// maxTelegramAutoPageSize is the safe upper bound on nodes per auto-merged PNG
-// report so single-image delivery stays well within the renderer's max height
-// budget even when topology sections and failure summaries are present.
-const maxTelegramAutoPageSize = 1000
-
-// reportOptions resolves effective HiDPI 2x, theme, language, sort order,
-// branding, IP masking and pagination for one task result. When PageSize <= 0
-// (auto mode), all nodes merge into a single PNG by default unless the node
-// count exceeds maxTelegramAutoPageSize.
+// reportOptions resolves effective HiDPI scale, theme, language, sort order,
+// branding, IP masking and pagination for one task result.
+// Precedence: user report_prefs > instance report_defaults > Bot.cfg.PageSize
+// fallback > AutoPageLayout (clarity-first automatic pagination).
 func (b *Bot) reportOptions(ctx context.Context, actor string, res control.TaskResult, l lang) (report.Options, int, int, error) {
-	var override model.ReportPreferences
-	if b.cfg.PageSize > 0 {
-		override.PageSize = b.cfg.PageSize
-	}
-	opts, err := b.ctrl.ResolveTaskReportOptions(ctx, actor, res.SortBy, override)
+	merged, err := b.ctrl.ResolveTaskReportPreferences(ctx, actor, res.SortBy, model.ReportPreferences{})
 	if err != nil {
 		return report.Options{}, 0, 0, err
 	}
-	opts.Lang = model.NormalizeReportLang(string(l))
-	pageSize := opts.PageSize
-	if pageSize <= 0 && len(res.NodeOrder) > maxTelegramAutoPageSize {
-		pageSize = maxTelegramAutoPageSize
+	if merged.PageSize == 0 && b.cfg.PageSize > 0 {
+		merged.PageSize = b.cfg.PageSize
 	}
-	opts.PageSize = pageSize
-	size := report.EffectivePageSize(pageSize, len(res.NodeOrder))
+	opts := report.OptionsFromPreferences(merged)
+	opts.Lang = model.NormalizeReportLang(string(l))
+	if opts.PageSize <= 0 {
+		sampleSize := len(res.NodeOrder)
+		if sampleSize > 40 {
+			sampleSize = 40
+		}
+		if sampleSize < 1 {
+			sampleSize = 1
+		}
+		sampleView := report.BuildView(res.ResultSet, model.NewPage(0, sampleSize, len(res.NodeOrder)), opts)
+		autoSize, autoScale := report.AutoPageLayout(sampleView, opts)
+		opts.PageSize = autoSize
+		opts.Scale = autoScale
+	}
+	size := report.EffectivePageSize(opts.PageSize, len(res.NodeOrder))
 	total := model.NewPage(0, size, len(res.NodeOrder)).TotalPages
 	return opts, size, total, nil
 }
@@ -198,8 +201,8 @@ func (b *Bot) updateGroupCardFailure(ctx context.Context, d delivery, baseCard s
 	if err != nil {
 		return
 	}
-	b.deliveryMu.Lock()
-	defer b.deliveryMu.Unlock()
+	unlock := b.lockCard(d)
+	defer unlock()
 	if b.edit(ctx, d.Chat, d.Card, updated, keys) == nil {
 		_, _ = b.db.ExecContext(ctx, `UPDATE tg_delivery SET last_text=? WHERE task=? AND chat=? AND thread=? AND kind=?`,
 			updated, d.Task, d.Chat, d.Thread, d.Kind)
@@ -354,13 +357,6 @@ func deliveryFault(err error) (state string, wait time.Duration) {
 	return "uncertain", 0
 }
 func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
-	b.deliveryMu.Lock()
-	locked := true
-	defer func() {
-		if locked {
-			b.deliveryMu.Unlock()
-		}
-	}()
 	var next int64
 	err := b.db.QueryRowContext(ctx, `SELECT card,last_text,state,next FROM tg_delivery WHERE task=? AND chat=? AND thread=? AND kind=?`, d.Task, d.Chat, d.Thread, d.Kind).Scan(&d.Card, &d.Last, &d.State, &next)
 	if err != nil || d.State != "pending" || next > b.now().UnixMilli() {
@@ -420,57 +416,88 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 	// The card keeps the launch adjustment notes on every edit; it is the only
 	// message of the task besides the report pages (no completion notice).
 	card := b.withCardNotes(ctx, d, body)
+	var keys keyboard
 	if card != d.Last {
-		var keys keyboard
 		if d.Chat > 0 {
 			sess := &session{Actor: d.Actor, TGID: d.TG, ChatID: d.Chat, Key: "personal", lang: l}
 			keys, err = b.keys(ctx, sess, b.taskChoices(ctx, d.Chat, d.Task, status.State.Terminal(), true))
 			if err != nil {
 				return err
 			}
-		}
-		if d.Chat < 0 {
+		} else if d.Chat < 0 {
 			keys, err = b.groupTaskKeys(cardCtx, d, status.State.Terminal())
 			if err != nil {
 				return err
 			}
 		}
-		if d.Card == 0 {
-			// Mark an unacknowledged send before contacting Telegram. An interrupted
-			// send can only be retried by the user; editing a known card is idempotent.
-			if err = b.recordDelivery(ctx, d, "uncertain", "尚未确认卡片送达", b.now()); err != nil {
+	}
+	// Hold the per-card sharded lock only for the brief card state check + edit/send.
+	var stopEarly bool
+	if err = func() error {
+		unlock := b.lockCard(d)
+		defer unlock()
+		var curNext int64
+		if qErr := b.db.QueryRowContext(ctx, `SELECT card,last_text,state,next FROM tg_delivery WHERE task=? AND chat=? AND thread=? AND kind=?`, d.Task, d.Chat, d.Thread, d.Kind).Scan(&d.Card, &d.Last, &d.State, &curNext); qErr != nil {
+			return qErr
+		}
+		if d.State != "pending" || curNext > b.now().UnixMilli() {
+			stopEarly = true
+			return nil
+		}
+		if card != d.Last {
+			if keys == nil {
+				if d.Chat > 0 {
+					sess := &session{Actor: d.Actor, TGID: d.TG, ChatID: d.Chat, Key: "personal", lang: l}
+					keys, err = b.keys(ctx, sess, b.taskChoices(ctx, d.Chat, d.Task, status.State.Terminal(), true))
+					if err != nil {
+						return err
+					}
+				} else if d.Chat < 0 {
+					keys, err = b.groupTaskKeys(cardCtx, d, status.State.Terminal())
+					if err != nil {
+						return err
+					}
+				}
+			}
+			if d.Card == 0 {
+				// Mark an unacknowledged send before contacting Telegram. An interrupted
+				// send can only be retried by the user; editing a known card is idempotent.
+				if err = b.recordDelivery(ctx, d, "uncertain", "尚未确认卡片送达", b.now()); err != nil {
+					return err
+				}
+				var msg *Message
+				msg, err = b.client.sendCard(ctx, d.Chat, d.Thread, card, keys)
+				if err == nil {
+					d.Card = msg.MessageID
+				}
+			} else {
+				err = b.edit(ctx, d.Chat, d.Card, card, keys)
+			}
+			if err != nil {
+				var api *APIError
+				if d.Card > 0 && errors.As(err, &api) && api.Code == 400 && strings.Contains(strings.ToLower(api.Description), "message to edit not found") {
+					stopEarly = true
+					return b.setCard(ctx, d, 0, "")
+				}
+				st, delay := deliveryFault(err)
+				if d.Card > 0 && st == "uncertain" {
+					st = "pending"
+					delay = time.Second
+				}
+				_ = b.recordDelivery(ctx, d, st, "卡片投递失败", b.now().Add(delay))
 				return err
 			}
-			var msg *Message
-			msg, err = b.client.sendCard(ctx, d.Chat, d.Thread, card, keys)
-			if err == nil {
-				d.Card = msg.MessageID
+			if err = b.setCard(ctx, d, d.Card, card); err != nil {
+				return err
 			}
-		} else {
-			err = b.edit(ctx, d.Chat, d.Card, card, keys)
 		}
-		if err != nil {
-			var api *APIError
-			if d.Card > 0 && errors.As(err, &api) && api.Code == 400 && strings.Contains(strings.ToLower(api.Description), "message to edit not found") {
-				return b.setCard(ctx, d, 0, "")
-			}
-			st, delay := deliveryFault(err)
-			if d.Card > 0 && st == "uncertain" {
-				st = "pending"
-				delay = time.Second
-			}
-			_ = b.recordDelivery(ctx, d, st, "卡片投递失败", b.now().Add(delay))
-			return err
+		if !status.State.Terminal() {
+			return b.recordDelivery(ctx, d, "pending", "", b.now().Add(b.cfg.PollInterval))
 		}
-		if err = b.setCard(ctx, d, d.Card, card); err != nil {
-			return err
-		}
+		return nil
+	}(); err != nil || stopEarly || !status.State.Terminal() || d.State != "pending" {
+		return err
 	}
-	if !status.State.Terminal() {
-		return b.recordDelivery(ctx, d, "pending", "", b.now().Add(b.cfg.PollInterval))
-	}
-	b.deliveryMu.Unlock()
-	locked = false
 	if groupImage || (d.Kind == "private" || d.Kind == "monitor") && !b.cfg.DisableAutoReport {
 		res, err := b.ctrl.Result(ctx, d.Actor, d.Task)
 		if err != nil {
@@ -488,12 +515,12 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 			}
 			return err
 		}
-		for i := 0; i < total; i++ {
-			page, err := report.RenderPage(res.ResultSet, model.NewPage(i, size, len(res.NodeOrder)), opts)
+		if total <= 1 {
+			page, err := report.RenderPage(res.ResultSet, model.NewPage(0, size, len(res.NodeOrder)), opts)
 			if err != nil {
 				if d.Chat < 0 {
-					_ = b.recordDelivery(ctx, d, "failed", fmt.Sprintf("第 %d 页待取", i+1), b.now())
-					b.updateGroupCardFailure(ctx, d, card, l, groupDeliveryFailureNote(l, "failed", i+1, err))
+					_ = b.recordDelivery(ctx, d, "failed", "第 1 页待取", b.now())
+					b.updateGroupCardFailure(ctx, d, card, l, groupDeliveryFailureNote(l, "failed", 1, err))
 				}
 				return err
 			}
@@ -511,6 +538,10 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 				}
 				return err
 			}
+		} else {
+			if err := b.deliverPagesAlbum(ctx, d, res, opts, size, total, card, l); err != nil {
+				return err
+			}
 		}
 		if d.Chat > 0 && d.Card > 0 {
 			// Every page arrived: retest and new test become the primary
@@ -523,6 +554,187 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 	return b.recordDelivery(ctx, d, "sent", "", b.now())
 }
 
+// deliverPagesAlbum renders and delivers multi-page reports via sendMediaGroup
+// (up to 10 compatible items per album), falling back gracefully to per-page
+// uploads on definite Telegram media-group rejections while preserving per-page
+// idempotency in tg_pages.
+func (b *Bot) deliverPagesAlbum(ctx context.Context, d delivery, res control.TaskResult, opts report.Options, size, total int, card string, l lang) error {
+	const maxMediaGroup = 10
+	type stagedPage struct {
+		pageNum int
+		item    mediaItem
+	}
+	recordPageFailure := func(pageNum int, state string, delay time.Duration, err error) error {
+		reason := fmt.Sprintf("第 %d 页待取", pageNum)
+		if isTelegramPermissionError(err) {
+			reason = "机器人缺少发图或发文件权限"
+		}
+		if state != "" {
+			_ = b.recordDelivery(ctx, d, state, reason, b.now().Add(delay))
+		}
+		if d.Chat < 0 {
+			b.updateGroupCardFailure(ctx, d, card, l, groupDeliveryFailureNote(l, state, pageNum, err))
+		}
+		return err
+	}
+	flush := func(batch []stagedPage, replyID int64) error {
+		if len(batch) == 0 {
+			return nil
+		}
+		// Atomically claim each page in the batch; skip pages already sent.
+		claimed := make([]stagedPage, 0, len(batch))
+		for _, sp := range batch {
+			if _, err := b.db.ExecContext(ctx, `INSERT OR IGNORE INTO tg_pages(task,chat,page,state) VALUES(?,?,?,'pending')`, d.Task, d.Chat, sp.pageNum); err != nil {
+				return err
+			}
+			resExec, err := b.db.ExecContext(ctx, `UPDATE tg_pages SET state='uncertain' WHERE task=? AND chat=? AND page=? AND state='pending' AND next<=?`, d.Task, d.Chat, sp.pageNum, b.now().UnixMilli())
+			if err != nil {
+				return err
+			}
+			n, err := resExec.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n == 1 {
+				claimed = append(claimed, sp)
+				continue
+			}
+			var st string
+			var nextMs int64
+			if qErr := b.db.QueryRowContext(ctx, `SELECT state,next FROM tg_pages WHERE task=? AND chat=? AND page=?`, d.Task, d.Chat, sp.pageNum).Scan(&st, &nextMs); qErr != nil {
+				return qErr
+			}
+			if st != "sent" {
+				return recordPageFailure(sp.pageNum, st, time.UnixMilli(nextMs).Sub(b.now()), nil)
+			}
+		}
+		if len(claimed) == 0 {
+			return nil
+		}
+		if err := b.checkDeliveryAccess(ctx, d); err != nil {
+			state, delay := "failed", time.Duration(0)
+			if errors.Is(err, control.ErrMembershipUnavailable) {
+				state, delay = "pending", 10*time.Second
+			}
+			nextAt := b.now().Add(delay).UnixMilli()
+			for _, sp := range claimed {
+				_, _ = b.db.ExecContext(ctx, `UPDATE tg_pages SET state=?,receipt=0,next=? WHERE task=? AND chat=? AND page=?`, state, nextAt, d.Task, d.Chat, sp.pageNum)
+			}
+			return recordPageFailure(claimed[0].pageNum, state, delay, err)
+		}
+		if len(claimed) >= 2 {
+			items := make([]mediaItem, len(claimed))
+			for i, sp := range claimed {
+				items[i] = sp.item
+			}
+			ids, err := b.client.sendMediaGroup(ctx, d.Chat, items, d.Thread, replyID)
+			if err == nil {
+				nowMs := b.now().UnixMilli()
+				for i, sp := range claimed {
+					_, _ = b.db.ExecContext(ctx, `UPDATE tg_pages SET state='sent',receipt=?,next=? WHERE task=? AND chat=? AND page=?`, ids[i], nowMs, d.Task, d.Chat, sp.pageNum)
+				}
+				return nil
+			}
+			var api *APIError
+			if !errors.As(err, &api) || !(api.Code == 400 || api.Code == 413 || (api.Code == 429 && api.RetryAfter == 0)) {
+				state, delay := deliveryFault(err)
+				nextAt := b.now().Add(delay).UnixMilli()
+				for _, sp := range claimed {
+					_, _ = b.db.ExecContext(ctx, `UPDATE tg_pages SET state=?,receipt=0,next=? WHERE task=? AND chat=? AND page=?`, state, nextAt, d.Task, d.Chat, sp.pageNum)
+				}
+				return recordPageFailure(claimed[0].pageNum, state, delay, err)
+			}
+			// Definite media-group rejection: fall back to individual page uploads.
+		}
+		for i, sp := range claimed {
+			if i > 0 {
+				if err := b.checkDeliveryAccess(ctx, d); err != nil {
+					state, delay := "failed", time.Duration(0)
+					if errors.Is(err, control.ErrMembershipUnavailable) {
+						state, delay = "pending", 10*time.Second
+					}
+					nextAt := b.now().Add(delay).UnixMilli()
+					for _, rem := range claimed[i:] {
+						_, _ = b.db.ExecContext(ctx, `UPDATE tg_pages SET state=?,receipt=0,next=? WHERE task=? AND chat=? AND page=?`, state, nextAt, d.Task, d.Chat, rem.pageNum)
+					}
+					return recordPageFailure(sp.pageNum, state, delay, err)
+				}
+			}
+			rID := replyID
+			if i > 0 {
+				rID = 0
+			}
+			id, sendErr := b.client.sendPageTo(ctx, d.Chat, sp.item.Filename, sp.item.Data, sp.item.Caption, d.Thread, rID)
+			if sendErr != nil {
+				state, delay := deliveryFault(sendErr)
+				nextAt := b.now().Add(delay).UnixMilli()
+				_, _ = b.db.ExecContext(ctx, `UPDATE tg_pages SET state=?,receipt=0,next=? WHERE task=? AND chat=? AND page=?`, state, nextAt, d.Task, d.Chat, sp.pageNum)
+				// Reset remaining unattempted pages back to pending so a retry can deliver them.
+				for _, rem := range claimed[i+1:] {
+					_, _ = b.db.ExecContext(ctx, `UPDATE tg_pages SET state='pending',next=? WHERE task=? AND chat=? AND page=?`, nextAt, d.Task, d.Chat, rem.pageNum)
+				}
+				return recordPageFailure(sp.pageNum, state, delay, sendErr)
+			}
+			_, _ = b.db.ExecContext(ctx, `UPDATE tg_pages SET state='sent',receipt=?,next=? WHERE task=? AND chat=? AND page=?`, id, b.now().UnixMilli(), d.Task, d.Chat, sp.pageNum)
+		}
+		return nil
+	}
+
+	batch := make([]stagedPage, 0, min(total, maxMediaGroup))
+	replyID := d.Card
+	for i := 0; i < total; i++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		pageNum := i + 1
+		var st string
+		if qErr := b.db.QueryRowContext(ctx, `SELECT state FROM tg_pages WHERE task=? AND chat=? AND page=?`, d.Task, d.Chat, pageNum).Scan(&st); qErr == nil && st == "sent" {
+			continue
+		}
+		page, err := report.RenderPage(res.ResultSet, model.NewPage(i, size, len(res.NodeOrder)), opts)
+		if err != nil {
+			if len(batch) > 0 {
+				if fErr := flush(batch, replyID); fErr != nil {
+					return fErr
+				}
+			}
+			return recordPageFailure(pageNum, "failed", 0, err)
+		}
+		asPhoto := shouldSendAsPhoto(page.PNG, d.Chat < 0)
+		if len(batch) > 0 && asPhoto != batch[0].item.AsPhoto {
+			if err := flush(batch, replyID); err != nil {
+				return err
+			}
+			clear(batch)
+			batch = batch[:0]
+			replyID = 0
+		}
+		batch = append(batch, stagedPage{
+			pageNum: pageNum,
+			item: mediaItem{
+				Filename: reportFilename(res, pageNum, page.Total),
+				Data:     page.PNG,
+				Caption:  reportCaption(l, res, page),
+				AsPhoto:  asPhoto,
+			},
+		})
+		if len(batch) == maxMediaGroup {
+			if err := flush(batch, replyID); err != nil {
+				return err
+			}
+			clear(batch)
+			batch = batch[:0]
+			replyID = 0
+		}
+	}
+	if len(batch) > 0 {
+		if err := flush(batch, replyID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // refreshPrivateTaskKeys re-renders the keyboard of a finished private
 // progress card after its report delivery changed.
 func (b *Bot) refreshPrivateTaskKeys(ctx context.Context, d delivery, body string, l lang) {
@@ -531,8 +743,8 @@ func (b *Bot) refreshPrivateTaskKeys(ctx context.Context, d delivery, body strin
 	if err != nil {
 		return
 	}
-	b.deliveryMu.Lock()
-	defer b.deliveryMu.Unlock()
+	unlock := b.lockCard(d)
+	defer unlock()
 	_ = b.edit(ctx, d.Chat, d.Card, body, keys)
 }
 

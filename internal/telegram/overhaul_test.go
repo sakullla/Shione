@@ -12,6 +12,7 @@ import (
 	"github.com/tideecho/tideecho/internal/control"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/worker"
 )
 
 func TestPrivateDirectLaunchAndTwoXHiDPIDelivery(t *testing.T) {
@@ -223,12 +224,12 @@ func TestPresetAndStyleCommandsSyncWithWebPreferences(t *testing.T) {
 	if !strings.Contains(card.Text, "快捷方案") {
 		t.Fatalf("preset card = %q", card.Text)
 	}
-	e.click(t, 200, card, "○ 极速连通")
+	e.click(t, 200, card, "○ 带宽测速")
 	prefs, err := e.ctrl.GetUserPreferences(ctx, "200")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if prefs.LastParams.SortBy != model.SortLatencyAsc || len(prefs.LastItems) == 0 {
+	if prefs.LastParams.SortBy != model.SortDownloadDesc || len(prefs.DefaultItems) == 0 {
 		t.Fatalf("prefs after quick preset = %+v", prefs)
 	}
 
@@ -762,10 +763,11 @@ func TestGroupSourceFallbackDeletesSourceOnParamLimitOrFilterEmpty(t *testing.T)
 	ctx := context.Background()
 
 	t.Run("over-concurrency-param", func(t *testing.T) {
-		e := newBotEnv(t, false)
+		e := newBotEnvWithExecutor(t, false, worker.NewLocalExecutor(worker.LocalOptions{StateDir: t.TempDir(), BackendID: "b1"}))
 		if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
 			ID: "b1", Name: "本地", Kind: model.BackendLocal, State: model.BackendOnline,
 			MaxConcurrentNodes: 2,
+			SpeedLimits:        &control.SpeedLimits{MaxDownloadSeconds: 30},
 			Targets: []engine.Target{
 				{Purpose: "latency", URL: "http://127.0.0.1:9"},
 				{Purpose: "download", URL: "http://127.0.0.1:9/file", SizeBytes: 1024},
@@ -788,7 +790,7 @@ func TestGroupSourceFallbackDeletesSourceOnParamLimitOrFilterEmpty(t *testing.T)
 		group := Chat{ID: -10001, Type: "supergroup"}
 		msg := &Message{
 			From: &User{ID: 200}, Chat: group, ThreadID: 96, MessageID: 701,
-			Text:    "/test@TestBot",
+			Text:    "/test?d=60@TestBot #speed",
 			ReplyTo: &Message{From: &User{ID: 200}, Chat: group, ThreadID: 96, MessageID: 700, Text: nativeYAML},
 		}
 		if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
@@ -803,14 +805,12 @@ func TestGroupSourceFallbackDeletesSourceOnParamLimitOrFilterEmpty(t *testing.T)
 			t.Fatalf("source messages not deleted immediately on receipt: deleted=%d", deleted)
 		}
 
-		e.click(t, 200, e.api.cardAt(t, -10001, 96), lblLaunch)
-
 		card := e.api.cardAt(t, -10001, 96)
 		if strings.Contains(card.Text, "未识别到可用节点") {
 			t.Fatalf("misleading no-nodes error on param ceiling: %q", card.Text)
 		}
-		if !strings.Contains(card.Text, "并发数 10") {
-			t.Fatalf("expected concurrency hint on fallback card: %q", card.Text)
+		if !strings.Contains(card.Text, "60s") && !strings.Contains(card.Text, "上限") {
+			t.Fatalf("expected speed duration limit hint on fallback card: %q", card.Text)
 		}
 		// Reset params in place and launch right from the confirmation card.
 		e.click(t, 200, card, lblResetDefault)
@@ -832,16 +832,11 @@ func TestGroupSourceFallbackDeletesSourceOnParamLimitOrFilterEmpty(t *testing.T)
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
-			LastFilter: model.Filter{IncludeRegex: "^NoSuchNode$"},
-		}); err != nil {
-			t.Fatal(err)
-		}
 
 		group := Chat{ID: -10001, Type: "supergroup"}
 		msg := &Message{
 			From: &User{ID: 200}, Chat: group, ThreadID: 97, MessageID: 711,
-			Text:    "/test@TestBot",
+			Text:    "/test?include=^NoSuchNode$@TestBot",
 			ReplyTo: &Message{From: &User{ID: 200}, Chat: group, ThreadID: 97, MessageID: 710, Text: nativeYAML},
 		}
 		if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
@@ -855,7 +850,6 @@ func TestGroupSourceFallbackDeletesSourceOnParamLimitOrFilterEmpty(t *testing.T)
 			t.Fatalf("source messages not deleted immediately on receipt: deleted=%d", deleted)
 		}
 
-		e.click(t, 200, e.api.cardAt(t, -10001, 97), lblLaunch)
 		card := e.api.cardAt(t, -10001, 97)
 		if !strings.Contains(card.Text, "筛选排除") {
 			t.Fatalf("expected filter exclusion hint: %q", card.Text)
@@ -1304,7 +1298,7 @@ func TestStandalonePresetAndParamsUsePreferredBackendAfterOneOffRule(t *testing.
 	}
 
 	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
-		LastBackends: []string{"b1"},
+		DefaultBackends: []string{"b1"},
 	}); err != nil {
 		t.Fatal(err)
 	}

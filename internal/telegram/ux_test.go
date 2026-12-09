@@ -237,7 +237,7 @@ func TestButtonStylesReflectActionSemantics(t *testing.T) {
 	// Secondary panel keeps all controls neutral.
 	e.click(t, 200, preview, "🛠 调整")
 	more := e.api.cardAt(t, 200, 0)
-	for _, label := range []string{"⚡ 快捷方案", "🧪 检测项目", "🔍 筛选节点", "🖥 执行后端", "⏱ 执行参数", "🎨 报告样式", "📚 常用规则", "← 返回"} {
+	for _, label := range []string{"⚡ 快捷方案", "🧪 检测项目", "🔍 筛选节点", "🖥 执行后端", "⏱ 执行参数", "🎨 报告样式", lblSavedPresets, "← 返回"} {
 		if got := findButton(t, more, label).Style; got != "" {
 			t.Fatalf("more button %q style = %q, want neutral empty", label, got)
 		}
@@ -531,9 +531,7 @@ func TestStreamlinedStyleSubViewsAndBlockquoteCards(t *testing.T) {
 	if strings.Contains(openCard.Text, "认领人") || !strings.Contains(openCard.Text, "截止") {
 		t.Fatalf("open invite card unexpected density: %q", openCard.Text)
 	}
-	e.click(t, 200, openCard, lblAdjust)
-	adj := e.api.cardAt(t, -10001, 55)
-	e.click(t, 200, adj, lblBackends)
+	e.click(t, 200, openCard, lblChangeBackend)
 	bkAdj := e.api.cardAt(t, -10001, 55)
 	if !strings.Contains(bkAdj.Text, "<blockquote>") {
 		t.Fatalf("invite backend adjust card lacks blockquote: %q", bkAdj.Text)
@@ -545,10 +543,10 @@ func TestStreamlinedStyleSubViewsAndBlockquoteCards(t *testing.T) {
 			}
 		}
 	}
-	e.click(t, 200, bkAdj, lblBackAdjust)
-	e.click(t, 200, e.api.cardAt(t, -10001, 55), lblPresets)
+	e.click(t, 200, bkAdj, lblBackInvite)
+	e.click(t, 200, e.api.cardAt(t, -10001, 55), lblChangePreset)
 	e.click(t, 200, e.api.cardAt(t, -10001, 55), "📌 MyRule")
-	e.click(t, 200, e.api.cardAt(t, -10001, 55), lblPresets)
+	e.click(t, 200, e.api.cardAt(t, -10001, 55), lblChangePreset)
 	presetAdj := e.api.cardAt(t, -10001, 55)
 	for _, row := range presetAdj.Markup.Rows {
 		for _, btn := range row {

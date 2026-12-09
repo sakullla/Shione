@@ -253,10 +253,11 @@ func TestListedOnlyDecoupledAndAutoReportSuppressionReasons(t *testing.T) {
 		if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
 			t.Fatal(err)
 		}
-		e.click(t, 200, e.api.cardAt(t, -10001, 73), lblAdjust)
-		e.click(t, 200, e.api.cardAt(t, -10001, 73), "💳 切到个人额度")
-		e.click(t, 200, e.api.cardAt(t, -10001, 73), lblBackInvite)
-		_, invID, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 73), "💬 私聊提交").URL, "?start=invite_")
+		card0 := e.api.cardAt(t, -10001, 73)
+		_, invID, _ := strings.Cut(findButton(t, card0, "💬 私聊提交").URL, "?start=invite_")
+		if _, err := e.bot.db.ExecContext(ctx, "UPDATE tg_launches SET group_id='' WHERE id=?", invID); err != nil {
+			t.Fatal(err)
+		}
 		e.send(301, "/start invite_"+invID)
 		e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
 		e.click(t, 301, e.api.cardAt(t, 301, 0), "✅ 确认开测")
@@ -711,8 +712,9 @@ func TestInviteDefaultAllowPickHTTPContractAndCategorizedItemPickers(t *testing.
 	}
 
 	// 4. Sponsor locks invite (AllowPick=false) -> custom items/preset/threads overrides are rejected!
-	e.click(t, 200, card, lblAdjust)
-	e.click(t, 200, e.api.cardAt(t, -10001, 95), "✓ 允许受邀人自选")
+	if _, err := e.bot.db.ExecContext(ctx, "UPDATE tg_invites SET allow_pick=0 WHERE id=?", invID); err != nil {
+		t.Fatal(err)
+	}
 	if r := doReq(http.MethodPost, "/v1/telegram/invites/"+invID+"/preview", map[string]any{
 		"input": map[string]any{"value": nativeYAML},
 		"items": []string{engine.ItemTCPPing},
@@ -732,36 +734,10 @@ func TestInviteDefaultAllowPickHTTPContractAndCategorizedItemPickers(t *testing.
 		t.Fatalf("locked invite default preview should succeed 200, got %d %s", r.Code, r.Body.String())
 	}
 
-	// 5. Sponsor categorized "☑️ 自选检测项" picker updates tg_invites.items in place.
-	e.click(t, 200, e.api.cardAt(t, -10001, 95), lblPickItems)
-	catCard := e.api.cardAt(t, -10001, 95)
-	if !strings.Contains(catCard.Text, "自选检测项") {
-		t.Fatalf("sponsor item category card = %q", catCard.Text)
+	// 5. Re-unlock AllowPick so invitee can pick custom items in DM.
+	if _, err := e.bot.db.ExecContext(ctx, "UPDATE tg_invites SET allow_pick=1 WHERE id=?", invID); err != nil {
+		t.Fatal(err)
 	}
-	// Open Connectivity category (🔵 连通性).
-	var connBtn string
-	for _, row := range catCard.Markup.Rows {
-		for _, btn := range row {
-			if strings.Contains(btn.Text, "连通性") {
-				connBtn = btn.Text
-			}
-		}
-	}
-	if connBtn == "" {
-		t.Fatalf("missing connectivity category button: %+v", catCard.Markup.Rows)
-	}
-	e.click(t, 200, catCard, connBtn)
-	detailCard := e.api.cardAt(t, -10001, 95)
-	// Toggle TCP 延迟 off (assuming multiple items are selected from fast preset).
-	e.click(t, 200, detailCard, "✓ TCP 延迟")
-	invAfterSponsorPick, _, err := e.bot.readInvite(ctx, invID)
-	if err != nil || invAfterSponsorPick.PresetKind != "custom" || slices.Contains(invAfterSponsorPick.Items, engine.ItemTCPPing) {
-		t.Fatalf("sponsor item toggle did not persist: kind=%q items=%v err=%v", invAfterSponsorPick.PresetKind, invAfterSponsorPick.Items, err)
-	}
-	// Re-unlock AllowPick so invitee can also pick custom items in DM.
-	e.click(t, 200, e.api.cardAt(t, -10001, 95), lblBackAdjust)
-	e.click(t, 200, e.api.cardAt(t, -10001, 95), "☐ 允许受邀人自选")
-	e.click(t, 200, e.api.cardAt(t, -10001, 95), lblBackInvite)
 
 	// 6. Invitee DM categorized "☑️ 自选检测项" picker updates dmSess.Items without mutating tg_invites.items.
 	e.send(301, "/start invite_"+invID)
@@ -778,11 +754,11 @@ func TestInviteDefaultAllowPickHTTPContractAndCategorizedItemPickers(t *testing.
 		}
 	}
 	e.click(t, 301, dmCat, dmConnBtn)
-	// Re-enable TCP 延迟 in invitee's DM draft!
-	e.click(t, 301, e.api.cardAt(t, 301, 0), "○ TCP 延迟")
+	// Toggle TCP 延迟 off in invitee's DM draft!
+	e.click(t, 301, e.api.cardAt(t, 301, 0), "✓ TCP 延迟")
 	// Verify tg_invites.items was NOT mutated by invitee.
 	invUnchanged, _, _ := e.bot.readInvite(ctx, invID)
-	if slices.Contains(invUnchanged.Items, engine.ItemTCPPing) {
+	if len(invUnchanged.Items) != 0 {
 		t.Fatalf("invitee DM toggle mutated tg_invites.items: %v", invUnchanged.Items)
 	}
 	e.click(t, 301, e.api.cardAt(t, 301, 0), lblBack)
@@ -797,8 +773,8 @@ func TestInviteDefaultAllowPickHTTPContractAndCategorizedItemPickers(t *testing.
 		t.Fatalf("expected 1 submitted group task, got %v err=%v", tasks, err)
 	}
 	res := e.result(tasks[0].TaskID)
-	if !slices.Contains(res.SelectedItems, engine.ItemTCPPing) {
-		t.Fatalf("submitted task did not run invitee's custom picked item: %v", res.SelectedItems)
+	if slices.Contains(res.SelectedItems, engine.ItemTCPPing) || !slices.Contains(res.SelectedItems, engine.ItemHTTP) {
+		t.Fatalf("submitted task did not reflect invitee's custom picked items: %v", res.SelectedItems)
 	}
 }
 
@@ -866,9 +842,9 @@ func TestInviteMidFlightLockDoesNotDeadlockDMSubmission(t *testing.T) {
 	e.click(t, 301, e.api.cardAt(t, 301, 0), "✓ TCP 延迟")
 
 	// 2. Sponsor locks the invite mid-flight (AllowPick=false).
-	e.click(t, 200, groupCard, lblAdjust)
-	e.click(t, 200, e.api.cardAt(t, -10001, 96), "✓ 允许受邀人自选")
-	e.click(t, 200, e.api.cardAt(t, -10001, 96), lblBackInvite)
+	if _, err := e.bot.db.ExecContext(ctx, "UPDATE tg_invites SET allow_pick=0 WHERE id=?", invID); err != nil {
+		t.Fatal(err)
+	}
 
 	// 3. Invitee clicks Back in DM and sends nodes.yaml — must NOT deadlock; submits under sponsor's locked preset!
 	e.click(t, 301, e.api.cardAt(t, 301, 0), lblBack)

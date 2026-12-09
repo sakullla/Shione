@@ -266,7 +266,7 @@ func TestAdjustPanelSubCardsReturnToConfirmation(t *testing.T) {
 	}
 
 	e.click(t, 200, back, lblAdjust)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), lblRules)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblSavedPresets)
 	rules := e.api.cardAt(t, 200, 0)
 	findButton(t, rules, lblSaveRule)
 	e.click(t, 200, rules, lblBackConfirm)

@@ -73,11 +73,11 @@ func (b *Bot) keys(ctx context.Context, s *session, rows [][]choice) (keyboard, 
 				"inv-page", "inv-pages", "inv-pages-all", "inv-dm-confirm", "inv-dm-abandon", "inv-dm-presets", "inv-dm-set-preset",
 				"inv-dm-items", "inv-dm-item-cat", "inv-dm-item-toggle", "inv-dm-filter", "inv-dm-resend", "inv-dm-back",
 				"inv-cfg", "inv-back", "inv-cancel", "inv-reissue", "inv-presets", "inv-set-quick", "inv-set-rule",
-				"inv-items", "inv-item-cat", "inv-item-toggle", "inv-backends", "inv-toggle-backend",
+				"inv-items", "inv-item-cat", "inv-item-toggle", "inv-backends", "inv-toggle-backend", "inv-pick-backend",
 				"inv-toggle-target", "inv-toggle-quota", "inv-toggle-pick", "inv-toggle-confirm", "inv-toggle-group-report",
 				"inv-slot-keep", "inv-slot-leave",
 				"gs-run", "gs-cfg", "gs-back", "gs-presets", "gs-set-quick", "gs-set-rule",
-				"gs-backends", "gs-toggle-backend", "gs-toggle-quota", "gs-clear-filter", "gs-reset-params", "group-cancel":
+				"gs-backends", "gs-toggle-backend", "gs-pick-backend", "gs-toggle-quota", "gs-clear-filter", "gs-reset-params", "group-cancel":
 				version = 0 // Task, invitation and top-level navigation actions recheck access cleanly across refreshes/binding.
 			}
 			_, err = tx.ExecContext(ctx, `INSERT INTO tg_actions(id,actor,tgid,chat,thread,slot,version,command,value,expires) VALUES(?,?,?,?,?,?,?,?,?,?)`, key, s.Actor, s.TGID, s.ChatID, s.ThreadID, s.Key, version, item.command, item.value, b.now().Add(24*time.Hour).Unix())
@@ -733,7 +733,7 @@ func (b *Bot) home(ctx context.Context, s *session) error {
 	if (s.Input != nil || s.DraftID != "") && s.TaskID == "" {
 		rows = append(rows, []choice{{lblDraft, "preview", ""}})
 	}
-	cat, catErr := b.ctrl.Catalog(ctx, s.Actor, s.GroupID, nil)
+	cat, catErr := b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, nil)
 	text := formatHomeDashboard(l, info, cat, catErr == nil)
 	keys, err := b.keys(ctx, s, rows)
 	if err != nil {

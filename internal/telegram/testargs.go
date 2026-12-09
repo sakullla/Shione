@@ -299,7 +299,7 @@ func (b *Bot) presetMatcher(ctx context.Context, actor, groupID string) func(str
 	return func(token string) bool {
 		if !loaded {
 			loaded = true
-			if c, err := b.ctrl.Catalog(ctx, actor, groupID, nil); err == nil {
+			if c, err := b.ctrl.LightCatalog(ctx, actor, groupID, nil); err == nil {
 				cat = &c
 			}
 		}

@@ -164,21 +164,21 @@ func TestRevokedUserCallbackShowsOnboardingInsteadOfIsolatedError(t *testing.T) 
 		t.Fatalf("revoked params-dl mutated LastParams: %+v err=%v", prefs.LastParams, err)
 	}
 
-	// 4. Sub-editor callback invite-mode must show onboarding and NOT create an invite slot.
+	// 4. Sub-editor callback style-theme must show onboarding and NOT mutate preferences.
 	e.send(100, "/grant 200")
-	e.send(200, "/invite")
-	inviteCard := e.api.cardAt(t, 200, 0)
-	if !strings.Contains(inviteCard.Text, "快捷单次提交") {
-		t.Fatalf("pre-revoke /invite = %q", inviteCard.Text)
+	e.send(200, "/style")
+	styleCard2 := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(styleCard2.Text, "报告样式") {
+		t.Fatalf("pre-revoke /style = %q", styleCard2.Text)
 	}
 	e.send(100, "/revoke 200")
-	e.click(t, 200, inviteCard, "⚡ 极速连通")
-	afterInvite := e.api.cardAt(t, 200, 0)
-	if afterInvite.ID != inviteCard.ID || !strings.Contains(afterInvite.Text, "尚未开通个人测试") {
-		t.Fatalf("revoked invite-mode got %+v, want onboarding card", afterInvite)
+	e.click(t, 200, styleCard2, "○ 深色")
+	afterStyle2 := e.api.cardAt(t, 200, 0)
+	if afterStyle2.ID != styleCard2.ID || !strings.Contains(afterStyle2.Text, "尚未开通个人测试") {
+		t.Fatalf("revoked style-theme got %+v, want onboarding card", afterStyle2)
 	}
-	if slot, err := e.bot.activeKey(ctx, 200); err != nil || strings.HasPrefix(slot, "invite_") {
-		t.Fatalf("revoked invite-mode created invite slot %q err=%v", slot, err)
+	if prefs, err := e.ctrl.GetUserPreferences(ctx, "200"); err != nil || prefs.ReportPrefs.Theme == model.ReportThemeDark {
+		t.Fatalf("revoked style-theme mutated ReportPrefs: %+v err=%v", prefs.ReportPrefs, err)
 	}
 }
 
@@ -212,59 +212,53 @@ func TestAuthorizedDashboardAndUnifiedConfigHub(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(home.Text, "🎯 方案") || !strings.Contains(home.Text, "🖥 后端") || !strings.Contains(home.Text, "1/2 在线") || !strings.Contains(home.Text, "🎨 样式") {
+	if !strings.Contains(home.Text, "🧪 默认项") || !strings.Contains(home.Text, "🖥 后端") || !strings.Contains(home.Text, "1/2 在线") || !strings.Contains(home.Text, "🎨 样式") {
 		t.Fatalf("home summary missing fields: %q", home.Text)
 	}
 
-	// Open unified ⚙️ 偏好与设置 -> ⚙️ 测试配置 hub and verify 4 summaries + 2x2 navigation + back navigation.
+	// Open flattened 1-level ⚙️ 偏好与设置 hub (no secondary ⚙️ 测试配置 indirection).
 	e.click(t, 200, home, "⚙️ 偏好与设置")
 	settingsHub := e.api.cardAt(t, 200, 0)
 	if settingsHub.ID != home.ID || !strings.Contains(settingsHub.Text, "<b>⚙️ 偏好与设置</b>") {
 		t.Fatalf("settings hub = %+v", settingsHub)
 	}
-	e.click(t, 200, settingsHub, "⚙️ 测试配置")
-	cfg := e.api.cardAt(t, 200, 0)
-	if cfg.ID != home.ID {
-		t.Fatalf("config hub sent a new card instead of editing home")
-	}
-	for _, want := range []string{"<b>⚙️ 测试配置</b>", "🧪 检测项目", "🖥 执行后端", "🔍 节点筛选", "⏱ 执行参数"} {
-		if !strings.Contains(cfg.Text, want) {
-			t.Fatalf("config hub missing %q:\n%s", want, cfg.Text)
+	for _, want := range []string{"<b>⚙️ 偏好与设置</b>", "🧪 默认项", "🖥 默认后端", "🎨 样式", "🌐 语言"} {
+		if !strings.Contains(settingsHub.Text, want) {
+			t.Fatalf("settings hub missing %q:\n%s", want, settingsHub.Text)
 		}
 	}
 
-	// Navigate to each of the 4 editors and back via "← 测试配置".
+	// Navigate directly from flat /settings to editors and back via "← 偏好与设置".
 	for _, editor := range []struct {
 		btn, titleSub string
 	}{
-		{"🧪 检测项目", "检测项 · 已选"},
-		{"🖥 执行后端", "后端 · 已选"},
-		{"🔍 筛选节点", "节点筛选"},
-		{"⏱ 执行参数", "执行参数"},
+		{lblDefaultItems, "检测项 · 已选"},
+		{lblDefaultBackends, "后端 · 已选"},
+		{lblParams, "执行参数"},
 	} {
 		e.click(t, 200, e.api.cardAt(t, 200, 0), editor.btn)
 		sub := e.api.cardAt(t, 200, 0)
 		if !strings.Contains(sub.Text, editor.titleSub) {
 			t.Fatalf("editor %q card = %q", editor.btn, sub.Text)
 		}
-		findButton(t, sub, "← 测试配置")
+		findButton(t, sub, lblBackSettings)
 		findButton(t, sub, "🏠 主页")
-		e.click(t, 200, sub, "← 测试配置")
-		if back := e.api.cardAt(t, 200, 0); !strings.Contains(back.Text, "<b>⚙️ 测试配置</b>") {
-			t.Fatalf("back from %q did not return to config hub: %q", editor.btn, back.Text)
+		e.click(t, 200, sub, lblBackSettings)
+		if back := e.api.cardAt(t, 200, 0); !strings.Contains(back.Text, "<b>⚙️ 偏好与设置</b>") {
+			t.Fatalf("back from %q did not return to settings hub: %q", editor.btn, back.Text)
 		}
 	}
 
-	// Standalone "完成" on items/backends persists and returns to ⚙️ 测试配置.
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "🖥 执行后端")
+	// Standalone "完成" on default backends persists and returns to ⚙️ 偏好与设置.
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblDefaultBackends)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), lblDone)
-	if afterDone := e.api.cardAt(t, 200, 0); !strings.Contains(afterDone.Text, "<b>⚙️ 测试配置</b>") {
-		t.Fatalf("standalone backends 完成 did not return to config hub: %q", afterDone.Text)
+	if afterDone := e.api.cardAt(t, 200, 0); !strings.Contains(afterDone.Text, "<b>⚙️ 偏好与设置</b>") {
+		t.Fatalf("standalone backends 完成 did not return to settings hub: %q", afterDone.Text)
 	}
 
-	// /config slash command also opens the unified hub directly.
+	// /config slash command also opens the unified flattened settings hub directly.
 	e.send(200, "/config")
-	if cmdCfg := e.api.cardAt(t, 200, 0); !strings.Contains(cmdCfg.Text, "<b>⚙️ 测试配置</b>") {
+	if cmdCfg := e.api.cardAt(t, 200, 0); !strings.Contains(cmdCfg.Text, "<b>⚙️ 偏好与设置</b>") {
 		t.Fatalf("/config card = %q", cmdCfg.Text)
 	}
 
@@ -317,16 +311,18 @@ func TestConfigHubStandaloneParamsAndEmptyItemsDefaultRule(t *testing.T) {
 	}
 	e.click(t, 200, backendsCard, lblDone)
 	cfg := e.api.cardAt(t, 200, 0)
-	if !strings.Contains(cfg.Text, "<b>⚙️ 测试配置</b>") {
-		t.Fatalf("expected config hub after standalone backends 完成, got %q", cfg.Text)
+	if !strings.Contains(cfg.Text, "<b>⚙️ 偏好与设置</b>") {
+		t.Fatalf("expected settings hub after standalone backends 完成, got %q", cfg.Text)
 	}
-	// Must display fresh LastParams from Web (not stale session Params).
-	if !strings.Contains(cfg.Text, "并发 6") || !strings.Contains(cfg.Text, "↓ 10s") || !strings.Contains(cfg.Text, "↑ 5s") {
-		t.Fatalf("config hub showed stale params:\n%s", cfg.Text)
+	// Default rule with empty Items must display the default rule (not LastItems "TCP 延迟").
+	if !strings.Contains(cfg.Text, "全量默认") || strings.Contains(cfg.Text, "未选择") || strings.Contains(cfg.Text, "TCP 延迟") {
+		t.Fatalf("settings hub misrendered empty-items default rule:\n%s", cfg.Text)
 	}
-	// Default rule with empty Items must display all-available (neither "未选择" nor LastItems "TCP 延迟").
-	if !strings.Contains(cfg.Text, "全部可用（") || strings.Contains(cfg.Text, "未选择") || strings.Contains(cfg.Text, "TCP 延迟") {
-		t.Fatalf("config hub misrendered empty-items default rule:\n%s", cfg.Text)
+	// Opening ⏱ 执行参数 must display fresh LastParams from Web (not stale session Params).
+	e.click(t, 200, cfg, lblParams)
+	params := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(params.Text, "并发　6") || !strings.Contains(params.Text, "下载 10s") || !strings.Contains(params.Text, "上传 5s") {
+		t.Fatalf("params card showed stale params:\n%s", params.Text)
 	}
 }
 
@@ -372,7 +368,7 @@ func TestEnglishOnboardingAndConfigHubHaveNoChinese(t *testing.T) {
 	checkEN("EN usage", usage)
 
 	cfg := sendEN(200, "/config")
-	if !strings.Contains(cfg.Text, "Test config") {
+	if !strings.Contains(cfg.Text, "Settings") {
 		t.Fatalf("EN config = %q", cfg.Text)
 	}
 	checkEN("EN config", cfg)

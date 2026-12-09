@@ -165,22 +165,20 @@ func TestEnglishUserGetsEnglishCards(t *testing.T) {
 	if settingsCard.ID != home.ID || !strings.Contains(settingsCard.Text, "Settings") {
 		t.Fatalf("settings hub = %+v", settingsCard)
 	}
-	findButton(t, settingsCard, "⚡ Quick presets")
+	findButton(t, settingsCard, "🧪 Default Items")
+	findButton(t, settingsCard, "🖥 Default Backends")
 	findButton(t, settingsCard, "🎨 Report style")
-	findButton(t, settingsCard, "⚙️ Test config")
+	findButton(t, settingsCard, "📚 Saved presets")
+	findButton(t, settingsCard, "⚡ Quick presets")
 	findButton(t, settingsCard, "🌐 Language")
 	noChinese("settings hub", settingsCard)
 
-	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, settingsCard, "⚙️ Test config")
-	cfgCard := e.api.cardAt(t, 200, 0)
-	if cfgCard.ID != home.ID || !strings.Contains(cfgCard.Text, "Test config") {
-		t.Fatalf("config hub = %+v", cfgCard)
+	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, settingsCard, "🧪 Default Items")
+	itemsCard := e.api.cardAt(t, 200, 0)
+	if itemsCard.ID != home.ID || !strings.Contains(itemsCard.Text, "Tests") {
+		t.Fatalf("items hub = %+v", itemsCard)
 	}
-	findButton(t, cfgCard, "🧪 Test items")
-	findButton(t, cfgCard, "🖥 Backends")
-	findButton(t, cfgCard, "🔍 Filter nodes")
-	findButton(t, cfgCard, "⏱ Run params")
-	noChinese("config hub", cfgCard)
+	noChinese("items hub", itemsCard)
 
 	send("/preset")
 	presetCard := e.api.cardAt(t, 200, 0)
@@ -232,7 +230,7 @@ func TestEnglishUserGetsEnglishCards(t *testing.T) {
 	}
 	findButton(t, more, "⚡ Quick presets")
 	findButton(t, more, "🔍 Filter nodes")
-	findButton(t, more, "📚 Saved rules")
+	findButton(t, more, "📚 Saved presets")
 	findButton(t, more, "← Back")
 	noChinese("adjust", more)
 

@@ -26,6 +26,9 @@ func TestHTMLParseModeAndStrictEscaping(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{DefaultBackends: []string{"b-html"}}); err != nil {
+		t.Fatal(err)
+	}
 
 	e.send(200, "/start")
 	home := e.api.cardAt(t, 200, 0)
@@ -41,8 +44,7 @@ func TestHTMLParseModeAndStrictEscaping(t *testing.T) {
 
 	// Edit preserves parse_mode=HTML.
 	e.click(t, 200, home, "⚙️ 偏好与设置")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚙️ 测试配置")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "🖥 执行后端")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblDefaultBackends)
 	backends := e.api.cardAt(t, 200, 0)
 	if backends.ParseMode != "HTML" {
 		t.Fatalf("edited backends parse_mode = %q, want HTML", backends.ParseMode)
@@ -141,10 +143,9 @@ func TestInteractiveParamsCardAndDurationPresets(t *testing.T) {
 		t.Fatalf("reset params card = %q", card.Text)
 	}
 
-	// Linked from Home (via 设置与方案 -> 测试配置 hub), Preview, and More.
+	// Linked from Home (via flat 偏好与设置), Preview, and More.
 	e.send(200, "/start")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚙️ 偏好与设置")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚙️ 测试配置")
 	findButton(t, e.api.cardAt(t, 200, 0), "⏱ 执行参数")
 	e.send(200, "/preview "+nativeYAML)
 	preview := e.api.cardAt(t, 200, 0)
@@ -234,11 +235,10 @@ func TestHomeShortcutsUsageFreshRulesAndPresetPagination(t *testing.T) {
 	}
 	e.click(t, 200, usage, "🏠 主页")
 
-	// Settings -> Test config hub summarizes and links to all 4 editors without dead ends.
+	// Flattened Settings hub links directly to defaults, style, presets, language, usage, and params.
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚙️ 偏好与设置")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚙️ 测试配置")
 	cfg := e.api.cardAt(t, 200, 0)
-	for _, label := range []string{"🧪 检测项目", "🖥 执行后端", "🔍 筛选节点", "⏱ 执行参数", "⚡ 快捷方案", "⚙️ 偏好与设置", "🏠 主页"} {
+	for _, label := range []string{lblDefaultItems, lblDefaultBackends, lblStyle, lblSavedPresets, lblPresets, lblLanguage, "📊 账号与用量", lblParams, lblHome} {
 		findButton(t, cfg, label)
 	}
 	e.click(t, 200, cfg, "🏠 主页")
@@ -416,7 +416,8 @@ func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
 	}
 	findButton(t, onlyGroup, lblAppSubmit)
 	findButton(t, onlyGroup, "💬 私聊提交")
-	findButton(t, onlyGroup, lblAdjust)
+	findButton(t, onlyGroup, lblChangeBackend)
+	findButton(t, onlyGroup, lblChangePreset)
 	findButton(t, onlyGroup, lblCancel)
 	// Legacy chooseGroup callback still falls back to lblGroupQuota + cancel once
 	// a user's personal grant is revoked.
@@ -505,29 +506,18 @@ func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
 		t.Fatalf("group-retest Mini App link = %q", appBtn.URL)
 	}
 
-	// 4. Private menu has exactly 5 core commands, and /invite offers modern QuickPresets selection.
+	// 4. Private menu has exactly 5 core commands, and private /invite shows concise guidance
+	//    instead of creating a redundant self-invite slot state machine.
 	if len(privateMenu) != 5 {
 		t.Fatalf("len(privateMenu) = %d, want 5: %+v", len(privateMenu), privateMenu)
 	}
 	e.send(200, "/invite")
-	inviteModesCard := e.api.cardAt(t, 200, 0)
-	findButton(t, inviteModesCard, "⚡ 极速连通")
-	findButton(t, inviteModesCard, "🎬 全量解锁")
-	findButton(t, inviteModesCard, "🌈 全量综合")
-	e.click(t, 200, inviteModesCard, "⚡ 极速连通")
-	slot, _ := e.bot.activeKey(ctx, 200)
-	if !strings.HasPrefix(slot, "invite_fast_") {
-		t.Fatalf("invite mode slot = %q, want invite_fast_*", slot)
+	inviteGuide := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(inviteGuide.Text, "群聊") || !strings.Contains(inviteGuide.Text, "/test") {
+		t.Fatalf("private /invite guidance = %q", inviteGuide.Text)
 	}
-	// Another command while submitting asks first; abandoning runs it.
-	e.send(200, "/start")
-	leave := e.api.cardAt(t, 200, 0)
-	if !strings.Contains(leave.Text, "你正在提交邀请") {
-		t.Fatalf("invite slot command = %q", leave.Text)
-	}
-	e.click(t, 200, leave, lblLeaveInvite)
-	if slot, _ = e.bot.activeKey(ctx, 200); slot != "personal" {
-		t.Fatalf("slot after abandoning = %q", slot)
+	if slot, _ := e.bot.activeKey(ctx, 200); strings.HasPrefix(slot, "invite_") {
+		t.Fatalf("private /invite unexpectedly created invite slot %q", slot)
 	}
 
 	// 5. Stray DM chitchat gives friendly guidance without resetting active draft or bumping version.
@@ -733,7 +723,7 @@ func TestStyleHideColumnsAndHTMLEscapingConsistency(t *testing.T) {
 	if !strings.Contains(enOverview.Text, "Streaming &amp; AI") || strings.Contains(enOverview.Text, "Streaming & AI") {
 		t.Fatalf("EN items overview has unescaped '&': %q", enOverview.Text)
 	}
-	e.clickAs(t, enUser, enOverview, "🟠 Streaming & AI 1/1")
+	e.clickAs(t, enUser, enOverview, "🟠 Streaming & AI 0/1")
 	enDetail := e.api.cardAt(t, 200, 0)
 	if !strings.Contains(enDetail.Text, "Streaming &amp; AI") || strings.Contains(enDetail.Text, "Streaming & AI") {
 		t.Fatalf("EN category detail has unescaped '&': %q", enDetail.Text)

@@ -24,14 +24,20 @@ const (
 	lblAdjust        = "🛠 调整"
 	lblBackConfirm   = "← 返回确认"
 	lblBack          = "← 返回"
-	lblItems         = "🧪 检测项目"
-	lblBackends      = "🖥 执行后端"
-	lblSwitchBackend = "🖥 切换后端"
-	lblParams        = "⏱ 执行参数"
-	lblFilter        = "🔍 筛选节点"
-	lblPresets       = "⚡ 快捷方案"
-	lblRules         = "📚 常用规则"
-	lblSaveRule      = "💾 存为规则"
+	lblItems           = "🧪 检测项目"
+	lblDefaultItems    = "🧪 默认测试项"
+	lblBackends        = "🖥 执行后端"
+	lblDefaultBackends = "🖥 默认后端"
+	lblManualBackend   = "🔄 每次手动选择"
+	lblSwitchBackend   = "🖥 切换后端"
+	lblChangeBackend   = "🖥 换后端"
+	lblChangePreset    = "⚡ 换方案"
+	lblParams          = "⏱ 执行参数"
+	lblFilter          = "🔍 筛选节点"
+	lblPresets         = "⚡ 快捷方案"
+	lblRules           = "📚 常用规则"
+	lblSavedPresets    = "📚 常用预设"
+	lblSaveRule        = "💾 存为规则"
 	lblStyle         = "🎨 报告样式"
 	lblConfig        = "⚙️ 测试配置"
 	lblLanguage      = "🌐 界面语言"
@@ -150,8 +156,8 @@ const (
 // only use the shared names.
 var vocabulary = []string{
 	lblHome, lblSettings, lblAccount, lblHelp, lblTasks, lblLaunch, lblAdjust,
-	lblBackConfirm, lblBack, lblItems, lblBackends, lblSwitchBackend, lblParams,
-	lblFilter, lblPresets, lblRules, lblSaveRule, lblStyle, lblConfig, lblLanguage,
+	lblBackConfirm, lblBack, lblItems, lblDefaultItems, lblBackends, lblDefaultBackends, lblManualBackend, lblSwitchBackend, lblChangeBackend, lblChangePreset, lblParams,
+	lblFilter, lblPresets, lblRules, lblSavedPresets, lblSaveRule, lblStyle, lblConfig, lblLanguage,
 	lblReport, lblRetest, lblNewTest, lblStop, lblRefresh, lblRefreshState,
 	lblLiveReport, lblPickPages, lblAllPages, lblTaskList, lblDraft, lblLight,
 	lblCapabilities, lblReview, lblBackConfig, lblBackSettings, lblPrevGroup, lblNextGroup, lblPrevPage, lblNextPage,

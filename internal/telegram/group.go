@@ -209,11 +209,11 @@ func (b *Bot) hasPersonalOnlineBackend(ctx context.Context, actor string) bool {
 	if !b.hasPersonalAccess(ctx, actor) {
 		return false
 	}
-	cat, err := b.ctrl.Catalog(ctx, actor, "", nil)
+	cat, err := b.ctrl.LightCatalog(ctx, actor, "", nil)
 	if err != nil {
 		return false
 	}
-	return len(onlineBackendsFromCatalog(cat)) > 0
+	return hasOnlineBackend(cat)
 }
 
 // groupQuotaRows is the scope picker of a group /test card. "My quota" is
@@ -237,11 +237,11 @@ func groupQuotaRows(personal, group bool, value string) [][]choice {
 // groupBackendState reads the backend diagnosis of a group space. A failed
 // catalog read counts as usable so the regular flow reports the real error.
 func (b *Bot) groupBackendState(ctx context.Context, actor, groupID string) control.CatalogBackendState {
-	cat, err := b.ctrl.Catalog(ctx, actor, groupID, nil)
+	cat, err := b.ctrl.LightCatalog(ctx, actor, groupID, nil)
 	if err != nil || cat.BackendState == "" {
 		return control.CatalogBackendsOK
 	}
-	if cat.BackendState == control.CatalogBackendsOK && len(onlineBackendsFromCatalog(cat)) == 0 {
+	if cat.BackendState == control.CatalogBackendsOK && !hasOnlineBackend(cat) {
 		return control.CatalogBackendsOffline
 	}
 	return cat.BackendState
@@ -322,7 +322,18 @@ func (b *Bot) takeGroupSource(ctx context.Context, chat int64, id string, submit
 			}
 		}
 	}
-	return true, tx.Commit()
+	if staged.DraftLaunchID != "" {
+		_, _ = tx.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", staged.DraftLaunchID)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	if staged.DraftID != "" && submitter > 0 {
+		if actor, aErr := b.ctrl.ResolveTelegram(ctx, strconv.FormatInt(submitter, 10)); aErr == nil {
+			_ = b.ctrl.DiscardDraft(ctx, actor, staged.DraftID)
+		}
+	}
+	return true, nil
 }
 
 // closeGroupCard leaves a final text without buttons on a group card and

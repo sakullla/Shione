@@ -89,13 +89,13 @@ func TestPrivateMenuFiveCommandsAndLegacyCompatibility(t *testing.T) {
 	}{
 		{"/preview " + nativeYAML, "测试预览"},
 		{"/preset", "快捷方案"},
-		{"/config", "测试配置"},
+		{"/config", "偏好与设置"},
 		{"/style", "报告样式"},
 		{"/filter", "节点筛选"},
 		{"/params", "执行参数"},
 		{"/rules", "常用规则"},
 		{"/whoami", "账号身份"},
-		{"/invite", "快捷单次提交"},
+		{"/invite", "群组邀请与私聊开测"},
 		{"/cancel", "已清除草稿"},
 	}
 	for _, tc := range checks {
@@ -142,7 +142,7 @@ func TestSettingsHubUnifiedAccessAndLanguageSwitch(t *testing.T) {
 	if !strings.Contains(settingsCard.Text, "<b>⚙️ 偏好与设置</b>") {
 		t.Fatalf("/settings card = %q", settingsCard.Text)
 	}
-	for _, label := range []string{"⚡ 快捷方案", "🎨 报告样式", "⚙️ 测试配置", "⏱ 执行参数", "📚 常用规则", "🌐 界面语言", "📊 账号与用量", "🏠 主页"} {
+	for _, label := range []string{"🧪 默认测试项", "🖥 默认后端", "🎨 报告样式", "📚 常用预设", "⚡ 快捷方案", "🌐 界面语言", "📊 账号与用量", "⏱ 执行参数", "🏠 主页"} {
 		findButton(t, settingsCard, label)
 	}
 
@@ -257,10 +257,10 @@ func TestRawDMConfirmationCardAllInputFormatsAndInPlaceAdjust(t *testing.T) {
 		t.Fatalf("adjust card = %+v", adjustCard)
 	}
 	e.click(t, 200, adjustCard, "⚡ 快捷方案")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 极速连通")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 带宽测速")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "← 返回确认")
 	updated := e.api.cardAt(t, 200, 0)
-	if updated.ID != confirmCard.ID || !strings.Contains(updated.Text, "准备就绪") || !strings.Contains(updated.Text, "极速连通") {
+	if updated.ID != confirmCard.ID || !strings.Contains(updated.Text, "准备就绪") || !strings.Contains(updated.Text, "带宽测速") {
 		t.Fatalf("updated confirm card after preset switch = %+v", updated)
 	}
 	e.click(t, 200, updated, "🛠 调整")
@@ -311,39 +311,43 @@ func TestSingleImageDefaultDelivery45NodesAndExplicitPagination(t *testing.T) {
 	taskID := jobs[0].TaskID
 	e.dispatch(taskID)
 
-	// Verify reportOptions keeps PageSize == 0 -> total == 1 (merged single image).
+	// Verify reportOptions uses clarity-first AutoPageLayout for 45 nodes:
+	// splits into 2 crisp pages (<= 36 rows/page) delivered as a photo album.
 	res := e.result(taskID)
 	opts, size, total, err := e.bot.reportOptions(ctx, "200", res, langZH)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if opts.PageSize != 0 || size != 45 || total != 1 {
-		t.Fatalf("45-node reportOptions = pageSize:%d size:%d total:%d, want 0/45/1", opts.PageSize, size, total)
+	if opts.PageSize <= 0 || size <= 0 || total < 2 {
+		t.Fatalf("45-node clarity-first reportOptions = pageSize:%d size:%d total:%d, want paginated album", opts.PageSize, size, total)
 	}
 
-	// Auto-delivery sends exactly 1 merged PNG (lossless sendDocument with JPEG thumbnail or sendPhoto).
+	// Auto-delivery sends the multi-page report via sendMediaGroup photo album,
+	// with every page crisp within Telegram's photo threshold (W+H <= 6000, ratio <= 3.0).
 	e.bot.drain(ctx)
-	if e.api.photoCount() != 1 {
-		t.Fatalf("45-node auto-delivery sent %d images, want 1 merged report", e.api.photoCount())
+	if e.api.photoCount() != total {
+		t.Fatalf("45-node auto-delivery sent %d images, want %d", e.api.photoCount(), total)
 	}
-	delivered := e.api.photo(0)
-	if !slices.Contains([]string{"sendPhoto", "sendDocument"}, delivered.Method) {
-		t.Fatalf("delivery method = %q", delivered.Method)
-	}
-	if strings.Contains(delivered.Caption, "第 1/") || !strings.Contains(delivered.Caption, "45 个节点") {
-		t.Fatalf("45-node caption = %q", delivered.Caption)
-	}
-	cfg, err := png.DecodeConfig(bytes.NewReader(delivered.Data))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-		t.Fatalf("invalid merged PNG: cfg=%+v err=%v", cfg, err)
-	}
-	if delivered.Method == "sendDocument" {
-		if len(delivered.Thumbnail) == 0 {
-			t.Fatal("tall 45-node sendDocument missing JPEG thumbnail")
+	for i := 0; i < total; i++ {
+		delivered := e.api.photo(i)
+		if !slices.Contains([]string{"sendMediaGroup:photo", "sendMediaGroup:document", "sendPhoto", "sendDocument"}, delivered.Method) {
+			t.Fatalf("delivery[%d] method = %q", i, delivered.Method)
 		}
-		thumbCfg, err := jpeg.DecodeConfig(bytes.NewReader(delivered.Thumbnail))
-		if err != nil || thumbCfg.Width > 320 || thumbCfg.Height > 320 {
-			t.Fatalf("invalid thumbnail: cfg=%+v err=%v", thumbCfg, err)
+		if !strings.Contains(delivered.Caption, "45 个节点") {
+			t.Fatalf("45-node caption[%d] = %q", i, delivered.Caption)
+		}
+		cfg, err := png.DecodeConfig(bytes.NewReader(delivered.Data))
+		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+			t.Fatalf("invalid PNG[%d]: cfg=%+v err=%v", i, cfg, err)
+		}
+		if delivered.Method == "sendDocument" {
+			if len(delivered.Thumbnail) == 0 {
+				t.Fatalf("page %d sendDocument missing JPEG thumbnail", i)
+			}
+			thumbCfg, err := jpeg.DecodeConfig(bytes.NewReader(delivered.Thumbnail))
+			if err != nil || thumbCfg.Width > 320 || thumbCfg.Height > 320 {
+				t.Fatalf("invalid thumbnail: cfg=%+v err=%v", thumbCfg, err)
+			}
 		}
 	}
 
@@ -362,17 +366,17 @@ func TestSingleImageDefaultDelivery45NodesAndExplicitPagination(t *testing.T) {
 		t.Fatalf("explicit PageSize=20 /report sent %d pages, want 3", got)
 	}
 
-	// Exceeding safe renderer ceiling (PageSize == 0, > maxTelegramAutoPageSize) auto-chunks cleanly.
+	// Large node counts (PageSize == 0, 1000+ nodes) auto-chunk cleanly into crisp pages.
 	e.send(200, "/style page 0")
 	huge := control.TaskResult{
-		ResultSet: model.ResultSet{NodeOrder: make([]string, maxTelegramAutoPageSize+50)},
+		ResultSet: model.ResultSet{NodeOrder: make([]string, 1050)},
 	}
 	_, hugeSize, hugeTotal, err := e.bot.reportOptions(ctx, "200", huge, langZH)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hugeSize != maxTelegramAutoPageSize || hugeTotal != 2 {
-		t.Fatalf("huge auto pagination = size:%d total:%d, want %d/2", hugeSize, hugeTotal, maxTelegramAutoPageSize)
+	if hugeSize <= 0 || hugeSize > 60 || hugeTotal < 18 {
+		t.Fatalf("huge auto pagination = size:%d total:%d, want crisp pagination", hugeSize, hugeTotal)
 	}
 }
 
@@ -402,8 +406,8 @@ func TestMultiBackendPerBackendByteQuotaNotFalselyBlocked(t *testing.T) {
 		}
 	}
 	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
-		LastBackends: []string{"b1", "b2"},
-		LastItems:    []string{engine.ItemDownload},
+		DefaultBackends: []string{"b1", "b2"},
+		DefaultItems:    []string{engine.ItemDownload},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -433,8 +437,8 @@ func TestMultiBackendPerBackendByteQuotaNotFalselyBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
-		LastBackends: []string{"b1"},
-		LastItems:    []string{engine.ItemDownload},
+		DefaultBackends: []string{"b1"},
+		DefaultItems:    []string{engine.ItemDownload},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -457,8 +461,8 @@ func TestMultiBackendPerBackendByteQuotaNotFalselyBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
-		LastBackends: []string{"b1", "b2"},
-		LastItems:    []string{engine.ItemDownload},
+		DefaultBackends: []string{"b1", "b2"},
+		DefaultItems:    []string{engine.ItemDownload},
 	}); err != nil {
 		t.Fatal(err)
 	}

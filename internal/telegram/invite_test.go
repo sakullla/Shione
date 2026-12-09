@@ -207,13 +207,26 @@ func TestPrivateTestCommandAndExpiredSelfInvitation(t *testing.T) {
 	if jobs := e.tasks("200"); len(jobs) != 1 {
 		t.Fatalf("expected 1 task from direct /test, got %d", len(jobs))
 	}
-	e.send(200, "/invite")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 带宽测速")
-	slot, err := e.bot.activeKey(ctx, 200)
-	if err != nil || !strings.HasPrefix(slot, "invite_speed_") {
-		t.Fatalf("expected a private speed invitation: %s %v", slot, err)
+	// Private /invite is retired as a self-invite slot and returns concise guidance instead.
+	guide := e.send(200, "/invite")
+	if !strings.Contains(guide, "群聊") || !strings.Contains(guide, "/test") {
+		t.Fatalf("private /invite guidance = %q", guide)
 	}
-	code := strings.TrimPrefix(slot, "invite_")
+	if slot, err := e.bot.activeKey(ctx, 200); err != nil || strings.HasPrefix(slot, "invite_") {
+		t.Fatalf("private /invite unexpectedly created slot %q err=%v", slot, err)
+	}
+	// Group invitation expires cleanly after 15m TTL.
+	setupGroup(t, e)
+	if err := e.bot.HandleUpdate(ctx, Update{Message: &Message{
+		MessageID: 15, ThreadID: 52, From: &User{ID: 200},
+		Chat: Chat{ID: -10001, Type: "supergroup"}, Text: "/invite@TestBot",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	_, code, ok := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 52), "💬 私聊提交").URL, "?start=invite_")
+	if !ok {
+		t.Fatal("missing group invite link")
+	}
 	future := e.bot.now().Add(16 * time.Minute)
 	e.bot.now = func() time.Time { return future }
 	if got := e.send(200, "/start invite_"+code); !strings.Contains(got, "过期") {
@@ -331,18 +344,15 @@ func TestInviteFiltersNodesBeforeSubmission(t *testing.T) {
 				}
 				return
 			case "private command":
-				e.send(200, "/invite speed"+patterns)
-				e.sendDocument(200, "nodes.yaml", []byte(koipyYAML))
+				e.send(200, "/test?include=日本&exclude=过期|剩余 #fast "+koipyYAML)
 			case "file caption":
-				e.send(200, "/invite speed")
-				e.sendDocumentWithCaption(200, "nodes.yaml", []byte(koipyYAML), "/filter"+patterns)
+				e.sendDocumentWithCaption(200, "nodes.yaml", []byte(koipyYAML), "/test?include=日本&exclude=过期|剩余 #fast")
 			case "subscription arguments":
-				e.send(200, "/invite speed")
 				sub := koipySubscription(t)
-				if got := e.send(200, sub+" ["); !strings.Contains(got, "无效") {
+				if got := e.send(200, "/test #fast "+sub+" ["); !strings.Contains(got, "无效") {
 					t.Fatalf("invalid regex: %s", got)
 				}
-				e.send(200, sub+patterns)
+				e.send(200, "/test #fast "+sub+patterns)
 			}
 			_, names := e.lastTask(t)
 			if !slices.Equal(names, []string{"日本 06"}) {
@@ -356,20 +366,17 @@ func TestPrivateSelfInviteUsesSingleLiveProgressCardAndActionableErrors(t *testi
 	ctx := context.Background()
 	e := newBotEnv(t, true, func(c *Config) { c.PollInterval = time.Hour })
 
-	e.send(200, "/invite speed")
-	afterPrompt := e.api.count()
-
-	// Unsupported protocol returns clear reason + format guidance without consuming the invite.
-	bad := e.send(200, "socks5://127.0.0.1:1080#bad")
+	// Unsupported protocol returns clear reason + format guidance without launching.
+	bad := e.send(200, "/test socks5://127.0.0.1:1080#bad")
 	if !strings.Contains(bad, "socks5://") || !strings.Contains(bad, "Clash/Mihomo YAML") {
-		t.Fatalf("unexpected invite error: %q", bad)
+		t.Fatalf("unexpected direct test error: %q", bad)
 	}
 	beforeValid := e.api.count()
 
-	// Valid YAML submits immediately and binds ONE live progress card (no extra text confirmation).
-	e.send(200, nativeYAML)
+	// Valid YAML via /test submits immediately and binds ONE live progress card (no extra text confirmation).
+	e.send(200, "/test #fast "+nativeYAML)
 	if got := e.api.count(); got != beforeValid+1 {
-		t.Fatalf("messages after submit = %d (was %d, prompt %d); history:\n%s", got, beforeValid, afterPrompt, e.api.allMessages())
+		t.Fatalf("messages after submit = %d (was %d); history:\n%s", got, beforeValid, e.api.allMessages())
 	}
 	progress := e.api.cardAt(t, 200, 0)
 	if !strings.HasPrefix(progress.Text, "<b>⏳ 排队中 · 0%</b>") {

@@ -1313,22 +1313,26 @@ func formatStyleCard(l lang, eff model.ReportPreferences) string {
 
 func activePresetLabel(l lang, cat control.CatalogView) string {
 	prefs := cat.Preferences
-	if prefs.DefaultRuleID != "" {
+	if cat.DefaultItemsSource == control.DefaultItemsSourceRule && prefs.DefaultRuleID != "" {
 		for _, r := range cat.Rules {
 			if r.ID == prefs.DefaultRuleID {
 				return trf(l, "默认规则 · %s", esc(r.Name))
 			}
 		}
 	}
-	if len(prefs.LastItems) == 0 {
+	items := cat.DefaultItems
+	if len(items) == 0 {
+		items = prefs.LastItems
+	}
+	if len(items) == 0 {
 		return tr(l, "全量综合")
 	}
 	for _, qp := range cat.QuickPresets {
-		if len(qp.Items) == len(prefs.LastItems) && equalStringSets(qp.Items, prefs.LastItems) {
+		if len(qp.Items) == len(items) && equalStringSets(qp.Items, items) {
 			return tr(l, qp.Name)
 		}
 	}
-	return trf(l, "自定义（%d 项）", len(prefs.LastItems))
+	return trf(l, "自定义（%d 项）", len(items))
 }
 
 func equalStringSets(a, b []string) bool {
@@ -1578,6 +1582,20 @@ func formatBackendsSummary(l lang, all []control.BackendView, selected []string)
 	return summary
 }
 
+func formatSpaceBackendsSummary(l lang, cat control.CatalogView) string {
+	if len(cat.Backends) == 0 {
+		return tr(l, "尚未注册后端")
+	}
+	if cat.BackendSelectionMode == control.BackendSelectionManualRequired {
+		online := len(onlineBackends(cat))
+		if len(cat.DefaultBackendsPinned) > 0 {
+			return trf(l, "默认后端离线（%d 个在线，需手动选择）", online)
+		}
+		return trf(l, "每次手动选择（%d/%d 在线）", online, len(cat.Backends))
+	}
+	return formatBackendsSummary(l, cat.Backends, cat.DefaultBackends)
+}
+
 func formatHomeDashboard(l lang, info accessInfo, cat control.CatalogView, hasCat bool) string {
 	title := tr(l, "🌊 汐音工作台")
 	if info.Username != "" {
@@ -1588,13 +1606,9 @@ func formatHomeDashboard(l lang, info accessInfo, cat control.CatalogView, hasCa
 	lines := []string{hb(title)}
 	if hasCat {
 		eff := effectiveReportPrefs(cat.Preferences.ReportPrefs, cat.ReportDefaults)
-		effBackends := filterKnownBackends(cat.Preferences.LastBackends, cat.Backends)
-		if len(effBackends) == 0 {
-			effBackends = cat.DefaultBackends
-		}
 		summary := []string{
-			"🎯 " + fact(l, "方案", activePresetLabel(l, cat)),
-			"🖥 " + fact(l, "后端", formatBackendsSummary(l, cat.Backends, effBackends)),
+			"🧪 " + fact(l, "默认项", activePresetLabel(l, cat)),
+			"🖥 " + fact(l, "后端", formatSpaceBackendsSummary(l, cat)),
 			"🎨 " + fact(l, "样式", formatStyleSummary(l, eff)),
 		}
 		lines = append(lines, "<blockquote>"+strings.Join(summary, "\n")+"</blockquote>")
@@ -1617,21 +1631,21 @@ func langPrefLabel(l lang, pref string) string {
 	}
 }
 
-func formatSettingsHub(l lang, cat control.CatalogView, eff model.ReportPreferences, effBackends []string, langPref string) string {
-	pageLabel := tr(l, "自动单图")
+func formatSettingsHub(l lang, cat control.CatalogView, eff model.ReportPreferences, langPref string) string {
+	pageLabel := tr(l, "自动分页")
 	if eff.PageSize > 0 {
 		pageLabel = trf(l, "%d 个/页", eff.PageSize)
 	}
 	summary := []string{
-		"🎯 " + fact(l, "方案", activePresetLabel(l, cat)),
-		"🖥 " + fact(l, "后端", formatBackendsSummary(l, cat.Backends, effBackends)),
+		"🧪 " + fact(l, "默认项", activePresetLabel(l, cat)),
+		"🖥 " + fact(l, "默认后端", formatSpaceBackendsSummary(l, cat)),
 		"🎨 " + fact(l, "样式", formatStyleSummary(l, eff)+" · "+pageLabel),
 		"🌐 " + fact(l, "语言", langPrefLabel(l, langPref)),
 	}
 	lines := []string{
 		hb(tr(l, "⚙️ 偏好与设置")),
 		"<blockquote>" + strings.Join(summary, "\n") + "</blockquote>",
-		tr(l, "统一管理默认方案、报告样式、筛选参数、常用规则、语言与账号，修改与网页端实时同步。"),
+		tr(l, "直接调整默认测试项、默认后端、报告样式与常用预设，修改与网页端实时同步。"),
 	}
 	return strings.Join(lines, "\n")
 }

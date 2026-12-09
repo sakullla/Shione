@@ -135,6 +135,23 @@ func (b *Bot) openDelivery() error {
 	if _, err = tx.Exec(`CREATE INDEX IF NOT EXISTS tg_invites_state_expiry ON tg_invites(state,expires)`); err != nil {
 		return err
 	}
+	for _, q := range []string{
+		`CREATE INDEX IF NOT EXISTS tg_actions_expires ON tg_actions(expires)`,
+		`CREATE INDEX IF NOT EXISTS tg_actions_actor_slot ON tg_actions(actor,slot)`,
+		`CREATE INDEX IF NOT EXISTS tg_sessions_expires ON tg_sessions(expires)`,
+		`CREATE INDEX IF NOT EXISTS tg_sessions_tgid ON tg_sessions(tgid)`,
+		`CREATE INDEX IF NOT EXISTS tg_active_slot ON tg_active(slot)`,
+		`CREATE INDEX IF NOT EXISTS tg_launches_expires ON tg_launches(expires)`,
+		`CREATE INDEX IF NOT EXISTS tg_invites_state_sync ON tg_invites(state,card_synced_state)`,
+		`CREATE INDEX IF NOT EXISTS tg_invites_recipient_state ON tg_invites(recipient,state,claim_expires)`,
+		`CREATE INDEX IF NOT EXISTS tg_delivery_task_actor ON tg_delivery(task,actor)`,
+		`CREATE INDEX IF NOT EXISTS tg_delivery_task_kind ON tg_delivery(task,kind)`,
+		`CREATE INDEX IF NOT EXISTS tg_preview_cards_chat_card ON tg_preview_cards(chat,card)`,
+	} {
+		if _, err = tx.Exec(q); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 

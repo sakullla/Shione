@@ -46,10 +46,13 @@ type inviteContextResponse struct {
 	PersonalGroupReport bool                   `json:"personal_group_report"`
 	RequireConfirm      bool                   `json:"require_confirm"`
 	AllowPick           bool                   `json:"allow_pick"`
-	Preset              invitePresetOption     `json:"preset"`
-	AvailablePresets    []invitePresetOption   `json:"available_presets,omitempty"`
-	Backends            []inviteBackendSummary  `json:"backends"`
-	Items               []string                `json:"items,omitempty"`
+	Preset               invitePresetOption      `json:"preset"`
+	AvailablePresets     []invitePresetOption    `json:"available_presets,omitempty"`
+	Backends             []inviteBackendSummary  `json:"backends"`
+	AvailableBackends    []inviteBackendSummary  `json:"available_backends,omitempty"`
+	MaxBackends          int                     `json:"max_backends,omitempty"`
+	BackendSelectionMode string                  `json:"backend_selection_mode,omitempty"`
+	Items                []string                `json:"items,omitempty"`
 	OfferedItems        []model.TestItem        `json:"offered_items,omitempty"`
 	Speed               *control.SpeedEffective `json:"speed,omitempty"`
 	Filter              model.Filter            `json:"filter"`
@@ -69,6 +72,7 @@ type invitePreviewRequest struct {
 	PresetKind      string               `json:"preset_kind,omitempty"`
 	PresetID        string               `json:"preset_id,omitempty"`
 	Items           []string             `json:"items,omitempty"`
+	Backends        []string             `json:"backends,omitempty"`
 	DownloadThreads int                  `json:"download_threads,omitempty"`
 	UploadThreads   int                  `json:"upload_threads,omitempty"`
 }
@@ -80,8 +84,9 @@ type invitePreviewResponse struct {
 }
 
 type inviteSubmitRequest struct {
-	DraftID  string `json:"draft_id"`
-	Revision int    `json:"revision"`
+	DraftID  string   `json:"draft_id"`
+	Revision int      `json:"revision"`
+	Backends []string `json:"backends,omitempty"`
 }
 
 type inviteSubmitResponse struct {
@@ -186,19 +191,40 @@ func (b *Bot) authenticateInviteCaller(r *http.Request, auth func(*http.Request)
 }
 
 func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord, role string, canSubmit bool) inviteContextResponse {
-	cat, _ := b.ctrl.Catalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
+	cat, _ := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
 	backends := make([]inviteBackendSummary, 0, len(inv.Backends))
+	availableBackends := make([]inviteBackendSummary, 0, len(cat.Backends))
 	byID := make(map[string]control.BackendView, len(cat.Backends))
 	for _, bk := range cat.Backends {
 		byID[bk.ID] = bk
+		name := bk.Name
+		if name == "" {
+			name = bk.ID
+		}
+		availableBackends = append(availableBackends, inviteBackendSummary{ID: bk.ID, Name: name, State: string(bk.State)})
 	}
 	targetIDs := inv.Backends
 	if len(targetIDs) == 0 {
-		targetIDs = onlineBackendsFromCatalog(cat)
-		if len(targetIDs) > 0 {
-			if resolvedCat, cErr := b.ctrl.Catalog(ctx, ln.Actor, ln.GroupID, targetIDs); cErr == nil {
+		targetIDs = resolvedSpaceBackends(cat)
+		if len(targetIDs) > 0 && len(cat.Backends) > 1 {
+			if resolvedCat, cErr := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, targetIDs); cErr == nil {
 				cat = resolvedCat
 			}
+		}
+	}
+	selectionMode := cat.BackendSelectionMode
+	if len(targetIDs) > 0 && len(inv.Backends) > 0 {
+		hasOnline := false
+		for _, id := range targetIDs {
+			if bk, ok := byID[id]; ok && bk.State != model.BackendOffline {
+				hasOnline = true
+				break
+			}
+		}
+		if hasOnline {
+			selectionMode = control.BackendSelectionPinned
+		} else if len(onlineBackends(cat)) >= 2 {
+			selectionMode = control.BackendSelectionManualRequired
 		}
 	}
 	for _, id := range targetIDs {
@@ -299,10 +325,13 @@ func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord
 		PersonalGroupReport: personalGroupReport,
 		RequireConfirm:      inv.RequireConfirm,
 		AllowPick:           inv.AllowPick,
-		Preset:              presetOpt,
-		AvailablePresets:    available,
-		Backends:            backends,
-		Items:               slices.Clone(inv.Items),
+		Preset:               presetOpt,
+		AvailablePresets:     available,
+		Backends:             backends,
+		AvailableBackends:    availableBackends,
+		MaxBackends:          maxBackendsOf(cat),
+		BackendSelectionMode: selectionMode,
+		Items:                slices.Clone(inv.Items),
 		OfferedItems:        slices.Clone(cat.Items),
 		Speed:               &speedEff,
 		Filter:              filter,
@@ -433,6 +462,8 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 			PresetID:        req.PresetID,
 			Items:           req.Items,
 			ItemsSet:        req.Items != nil,
+			Backends:        req.Backends,
+			BackendsSet:     req.Backends != nil,
 			DownloadThreads: req.DownloadThreads,
 			UploadThreads:   req.UploadThreads,
 		})
@@ -475,6 +506,14 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 			return
 		}
 		id := r.PathValue("id")
+		if len(req.Backends) > 0 {
+			if invCheck, lnCheck, rErr := b.readInvite(ctx, id); rErr == nil && invCheck.DraftID == req.DraftID {
+				if draft, dErr := b.ctrl.ContinuationDraft(ctx, lnCheck.Actor, invCheck.ID); dErr == nil && len(draft.SelectedBackends) > 0 && !equalStringSets(req.Backends, draft.SelectedBackends) {
+					writeInviteError(w, http.StatusConflict, "conflict", "测速后端已变更，请重新预览后再提交")
+					return
+				}
+			}
+		}
 		inv, _, status, err := b.commitInviteDraft(ctx, id, tgID, displayName, req.DraftID, req.Revision)
 		if err != nil {
 			writeInviteAccessErr(w, err)
@@ -619,6 +658,19 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 				pageIndex = parsed
 			}
 		}
+		if opts.PageSize <= 0 {
+			sampleSize := len(res.NodeOrder)
+			if sampleSize > 40 {
+				sampleSize = 40
+			}
+			if sampleSize < 1 {
+				sampleSize = 1
+			}
+			sampleView := report.BuildView(res.ResultSet, model.NewPage(0, sampleSize, len(res.NodeOrder)), opts)
+			autoSize, autoScale := report.AutoPageLayout(sampleView, opts)
+			opts.PageSize = autoSize
+			opts.Scale = autoScale
+		}
 		size := report.EffectivePageSize(opts.PageSize, len(res.NodeOrder))
 		selected := model.NewPage(pageIndex-1, size, len(res.NodeOrder))
 		if pageIndex > selected.TotalPages {
@@ -690,6 +742,9 @@ func parseInviteReportQueryPrefs(r *http.Request) (model.ReportPreferences, erro
 			return model.ReportPreferences{}, errors.New("page_size must be between 0 and 500")
 		}
 		prefs.PageSize = v
+	}
+	if raw := strings.TrimSpace(q.Get("view")); raw != "" {
+		prefs.ViewMode = raw
 	}
 	if err := prefs.Validate(); err != nil {
 		return model.ReportPreferences{}, err

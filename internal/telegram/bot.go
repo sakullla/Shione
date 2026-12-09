@@ -57,6 +57,18 @@ type chatLockEntry struct {
 	refs int
 }
 
+type updateLockKey struct {
+	chatID int64
+	userID int64
+}
+
+type cardLockKey struct {
+	task   string
+	chat   int64
+	thread int64
+	kind   string
+}
+
 type memberCacheKey struct {
 	group string
 	tg    string
@@ -89,7 +101,9 @@ type Bot struct {
 
 	mu               sync.Mutex
 	chatMu           sync.Mutex
-	chatLocks        map[int64]*chatLockEntry
+	chatLocks        map[updateLockKey]*chatLockEntry
+	cardMu           sync.Mutex
+	cardLocks        map[cardLockKey]*chatLockEntry
 	memberCacheTTL   time.Duration
 	memberCacheMu    sync.Mutex
 	memberCache      map[memberCacheKey]memberCacheEntry
@@ -97,7 +111,6 @@ type Bot struct {
 	langs            sync.Map // Telegram user ID -> detected client language
 	langPrefs        sync.Map // Telegram user ID -> explicit pref ("", "zh", "en")
 	deliverySlots    chan struct{}
-	deliveryMu       sync.Mutex
 	db               *sql.DB
 	usernameMu       sync.Mutex
 	username         string
@@ -234,7 +247,8 @@ func New(cfg Config) (*Bot, error) {
 	watchCtx, cancel := context.WithCancel(context.Background())
 	b := &Bot{
 		deliverySlots: make(chan struct{}, 6), ctrl: cfg.Controller, client: cfg.Client, cfg: cfg, now: now,
-		chatLocks:      map[int64]*chatLockEntry{},
+		chatLocks:      map[updateLockKey]*chatLockEntry{},
+		cardLocks:      map[cardLockKey]*chatLockEntry{},
 		memberCacheTTL: memberCacheTTL,
 		memberCache:    map[memberCacheKey]memberCacheEntry{},
 		db:             cfg.Controller.TelegramDB(), username: strings.TrimPrefix(cfg.Username, "@"),
@@ -324,15 +338,29 @@ func updateChatID(update Update) int64 {
 	return 0
 }
 
-func (b *Bot) lockChat(chatID int64) func() {
+func updateSerializationKey(update Update) updateLockKey {
+	chatID := updateChatID(update)
+	if chatID >= 0 {
+		return updateLockKey{chatID: chatID}
+	}
+	var userID int64
+	if q := update.CallbackQuery; q != nil && q.From != nil {
+		userID = q.From.ID
+	} else if m := update.Message; m != nil && m.From != nil {
+		userID = m.From.ID
+	}
+	return updateLockKey{chatID: chatID, userID: userID}
+}
+
+func (b *Bot) lockChat(key updateLockKey) func() {
 	b.chatMu.Lock()
 	if b.chatLocks == nil {
-		b.chatLocks = map[int64]*chatLockEntry{}
+		b.chatLocks = map[updateLockKey]*chatLockEntry{}
 	}
-	entry := b.chatLocks[chatID]
+	entry := b.chatLocks[key]
 	if entry == nil {
 		entry = &chatLockEntry{}
-		b.chatLocks[chatID] = entry
+		b.chatLocks[key] = entry
 	}
 	entry.refs++
 	b.chatMu.Unlock()
@@ -342,9 +370,34 @@ func (b *Bot) lockChat(chatID int64) func() {
 		b.chatMu.Lock()
 		entry.refs--
 		if entry.refs == 0 {
-			delete(b.chatLocks, chatID)
+			delete(b.chatLocks, key)
 		}
 		b.chatMu.Unlock()
+	}
+}
+
+func (b *Bot) lockCard(d delivery) func() {
+	key := cardLockKey{task: d.Task, chat: d.Chat, thread: d.Thread, kind: d.Kind}
+	b.cardMu.Lock()
+	if b.cardLocks == nil {
+		b.cardLocks = map[cardLockKey]*chatLockEntry{}
+	}
+	entry := b.cardLocks[key]
+	if entry == nil {
+		entry = &chatLockEntry{}
+		b.cardLocks[key] = entry
+	}
+	entry.refs++
+	b.cardMu.Unlock()
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		b.cardMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(b.cardLocks, key)
+		}
+		b.cardMu.Unlock()
 	}
 }
 
@@ -369,7 +422,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		maxConc = defaultMaxConcurrentUpdates
 	}
 	updateSlots := make(chan struct{}, maxConc)
-	perChatTail := map[int64]chan struct{}{}
+	perKeyTail := map[updateLockKey]chan struct{}{}
 	nextOffset := b.Offset()
 
 	var offsetMu sync.Mutex
@@ -423,21 +476,16 @@ func (b *Bot) Run(ctx context.Context) error {
 			continue
 		}
 		backoff = time.Second
-		for id, ch := range perChatTail {
+		for id, ch := range perKeyTail {
 			select {
 			case <-ch:
-				delete(perChatTail, id)
+				delete(perKeyTail, id)
 			default:
 			}
 		}
 		for _, update := range updates {
 			if update.UpdateID < nextOffset {
 				continue
-			}
-			select {
-			case updateSlots <- struct{}{}:
-			case <-ctx.Done():
-				return nil
 			}
 			nextOffset = update.UpdateID + 1
 			offsetMu.Lock()
@@ -447,16 +495,15 @@ func (b *Bot) Run(ctx context.Context) error {
 			}
 			offsetMu.Unlock()
 
-			chatID := updateChatID(update)
-			prev := perChatTail[chatID]
+			lockKey := updateSerializationKey(update)
+			prev := perKeyTail[lockKey]
 			done := make(chan struct{})
-			perChatTail[chatID] = done
+			perKeyTail[lockKey] = done
 
 			dispatchWG.Add(1)
 			go func(u Update, waitPrev, myDone chan struct{}) {
 				defer dispatchWG.Done()
 				defer close(myDone)
-				defer func() { <-updateSlots }()
 				defer markDone(u.UpdateID)
 				if waitPrev != nil {
 					select {
@@ -465,6 +512,12 @@ func (b *Bot) Run(ctx context.Context) error {
 						return
 					}
 				}
+				select {
+				case updateSlots <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
+				defer func() { <-updateSlots }()
 				if err := b.HandleUpdate(withAsyncDelivery(ctx), u); err != nil && ctx.Err() == nil {
 					slog.Warn("Telegram update handling failed", "update_id", u.UpdateID)
 				}
@@ -481,11 +534,12 @@ func (b *Bot) Offset() int64 {
 	return b.offset
 }
 
-// HandleUpdate processes one update synchronously for its chat. Different chats
-// execute concurrently via per-chat sharded locks while same-chat updates stay
-// serialized. Exported so tests can drive the session without a network long poll.
+// HandleUpdate processes one update synchronously for its serialization key
+// (private chats serialize per chatID; group chats serialize per (chatID, userID)
+// so one member's slow fetch never blocks another member's /invite or tap).
+// Exported so tests can drive the session without a network long poll.
 func (b *Bot) HandleUpdate(ctx context.Context, update Update) error {
-	unlock := b.lockChat(updateChatID(update))
+	unlock := b.lockChat(updateSerializationKey(update))
 	defer unlock()
 	ctx = withInteractiveRetry(ctx)
 	if q := update.CallbackQuery; q != nil {
@@ -952,7 +1006,7 @@ func (b *Bot) handleItems(ctx context.Context, sess *session, args string) error
 			return b.sessionErrorCard(ctx, sess, err)
 		}
 	} else {
-		cat, err := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, catalogBackends(sess))
+		cat, err := b.ctrl.LightCatalog(ctx, sess.Actor, sess.GroupID, catalogBackends(sess))
 		if err != nil {
 			return b.sessionErrorCard(ctx, sess, err)
 		}
@@ -961,7 +1015,7 @@ func (b *Bot) handleItems(ctx context.Context, sess *session, args string) error
 		if first != "all" && first != "none" {
 			if sess.GroupID == "" {
 				hydrateItemsFromCatalog(sess, cat)
-				sess.Backends = filterKnownBackends(cat.Preferences.LastBackends, cat.Backends)
+				sess.Backends = filterKnownBackends(cat.DefaultBackendsPinned, cat.Backends)
 			} else if !sess.ItemsKnown {
 				sess.Items, sess.ItemsKnown = nil, true
 			}
@@ -974,6 +1028,7 @@ func (b *Bot) handleItems(ctx context.Context, sess *session, args string) error
 		chosen := slices.Clone(sess.Items)
 		_ = b.updateUserPrefs(ctx, sess.Actor, func(p *control.UserPreferences) {
 			p.DefaultRuleID = ""
+			p.DefaultItems = chosen
 			p.LastItems = chosen
 		})
 	}
@@ -1027,6 +1082,16 @@ func (b *Bot) handleBackends(ctx context.Context, sess *session, args string) er
 	if len(fields) == 0 {
 		return b.backendsCard(ctx, sess)
 	}
+	if len(fields) == 1 && (strings.EqualFold(fields[0], "auto") || strings.EqualFold(fields[0], "clear") || strings.EqualFold(fields[0], "reset")) {
+		sess.Backends = nil
+		if sess.GroupID == "" {
+			_ = b.updateUserPrefs(ctx, sess.Actor, func(p *control.UserPreferences) {
+				p.DefaultBackends = nil
+				p.LastBackends = nil
+			})
+		}
+		return b.reply(ctx, sess.ChatID, tr(l, "🖥 已设为每次手动选择后端"))
+	}
 	var selected []string
 	seen := map[string]bool{}
 	for _, token := range parseList(fields) {
@@ -1056,6 +1121,7 @@ func (b *Bot) handleBackends(ctx context.Context, sess *session, args string) er
 	if sess.GroupID == "" {
 		chosen := slices.Clone(selected)
 		_ = b.updateUserPrefs(ctx, sess.Actor, func(p *control.UserPreferences) {
+			p.DefaultBackends = chosen
 			p.LastBackends = chosen
 		})
 	}
@@ -1205,7 +1271,7 @@ func (b *Bot) handleParams(ctx context.Context, sess *session, args string) erro
 	// selection is left untouched.
 	targetBackends := catalogBackends(sess)
 	if isStandaloneSession(sess) {
-		if cat, catErr := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, nil); catErr == nil && len(cat.DefaultBackends) > 0 {
+		if cat, catErr := b.ctrl.LightCatalog(ctx, sess.Actor, sess.GroupID, nil); catErr == nil && len(cat.DefaultBackends) > 0 {
 			targetBackends = cat.DefaultBackends
 		}
 	}
@@ -1991,6 +2057,8 @@ func (b *Bot) ensureBackends(ctx context.Context, sess *session) ([]string, erro
 
 // selectBackends is ensureBackends; with collect the clamp note is kept in
 // sess.notes for the progress card of a direct launch instead of being sent.
+// It honors R1: when >=2 online backends exist without a pinned default, it
+// never silently picks one.
 func (b *Bot) selectBackends(ctx context.Context, sess *session, collect bool) ([]string, error) {
 	list, err := b.ctrl.ScopedBackends(ctx, sess.Actor, sess.GroupID)
 	if err != nil {
@@ -2009,31 +2077,19 @@ func (b *Bot) selectBackends(ctx context.Context, sess *session, collect bool) (
 		sess.Backends = kept
 		return append([]string(nil), kept...), nil
 	}
-	online := map[string]bool{}
-	first := ""
-	for _, backend := range list {
-		if backend.State != model.BackendOffline {
-			online[backend.ID] = true
-			if first == "" {
-				first = backend.ID
-			}
+	if cat, catErr := b.ctrl.LightCatalog(ctx, sess.Actor, sess.GroupID, nil); catErr == nil {
+		if len(cat.DefaultBackends) > 0 {
+			sess.Backends = slices.Clone(cat.DefaultBackends)
+			return slices.Clone(cat.DefaultBackends), nil
+		}
+		if cat.BackendSelectionMode == control.BackendSelectionManualRequired {
+			sess.Backends = nil
+			return nil, nil
 		}
 	}
-	if sess.GroupID == "" {
-		if prefs, pErr := b.ctrl.GetUserPreferences(ctx, sess.Actor); pErr == nil {
-			for _, id := range prefs.LastBackends {
-				if online[id] {
-					first = id
-					break
-				}
-			}
-		}
-	}
-	if first == "" {
-		first = list[0].ID
-	}
-	sess.Backends = []string{first}
-	return []string{first}, nil
+	// Only 0 online backends remain (all offline): keep deterministic fallback for preview diagnostics.
+	sess.Backends = []string{list[0].ID}
+	return []string{list[0].ID}, nil
 }
 
 // maxBackends is the instance limit of backends one test may select.

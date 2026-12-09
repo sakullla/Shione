@@ -66,7 +66,92 @@ func catalogBackends(s *session) []string {
 	return s.Backends
 }
 
+// hasOnlineBackend reports whether cat has at least one visible online backend.
+func hasOnlineBackend(cat control.CatalogView) bool {
+	if cat.BackendSelectionMode != "" && cat.BackendSelectionMode != control.BackendSelectionNone {
+		return true
+	}
+	for _, bk := range cat.Backends {
+		if bk.State != model.BackendOffline {
+			return true
+		}
+	}
+	return false
+}
+
+// onlineBackends returns all visible non-offline backends in cat.
+func onlineBackends(cat control.CatalogView) []control.BackendView {
+	out := make([]control.BackendView, 0, len(cat.Backends))
+	for _, bk := range cat.Backends {
+		if bk.State != model.BackendOffline {
+			out = append(out, bk)
+		}
+	}
+	return out
+}
+
+// resolvedSpaceBackends returns the backends that may be auto-selected for this
+// space (auto_single or pinned). When >=2 online backends exist without a pinned
+// default (manual_required), it returns nil and NEVER silently picks one.
+func resolvedSpaceBackends(cat control.CatalogView) []string {
+	if len(cat.DefaultBackends) > 0 {
+		return slices.Clone(cat.DefaultBackends)
+	}
+	return nil
+}
+
+// needsManualBackendPick reports whether the space has >=2 online backends
+// without an active pinned default backend and therefore requires an explicit
+// 1-step backend choice before launching or inviting.
+func needsManualBackendPick(cat control.CatalogView) bool {
+	return cat.BackendSelectionMode == control.BackendSelectionManualRequired ||
+		(len(cat.DefaultBackends) == 0 && len(onlineBackends(cat)) >= 2)
+}
+
+// defaultSpacePreset resolves the space's default test items and preset label
+// from CatalogView (honoring GroupPolicy.DefaultItems / UserPreferences.DefaultItems
+// before default rules and built-in quick presets).
+func defaultSpacePreset(cat control.CatalogView) (kind, id, name string, items []string) {
+	if len(cat.DefaultItems) > 0 {
+		switch cat.DefaultItemsSource {
+		case control.DefaultItemsSourceCustom:
+			return "custom", "space_default", "默认配置", slices.Clone(cat.DefaultItems)
+		case control.DefaultItemsSourceRule:
+			if cat.GroupID == "" && cat.Preferences.DefaultRuleID != "" {
+				for _, r := range cat.Rules {
+					if r.ID == cat.Preferences.DefaultRuleID {
+						return "rule", r.ID, r.Name, slices.Clone(cat.DefaultItems)
+					}
+				}
+			}
+			for _, r := range cat.Rules {
+				if r.IsDefault {
+					return "rule", r.ID, r.Name, slices.Clone(cat.DefaultItems)
+				}
+			}
+		}
+		for _, qp := range cat.QuickPresets {
+			if len(qp.Items) > 0 && equalStringSets(qp.Items, cat.DefaultItems) {
+				return "quick", qp.ID, qp.Name, slices.Clone(qp.Items)
+			}
+		}
+		return "custom", "space_default", "默认配置", slices.Clone(cat.DefaultItems)
+	}
+	pk, pid, pname := pickDefaultQuickPreset(cat)
+	for _, qp := range cat.QuickPresets {
+		if qp.ID == pid {
+			return pk, pid, pname, slices.Clone(qp.Items)
+		}
+	}
+	return pk, pid, pname, nil
+}
+
 func hydrateItemsFromCatalog(s *session, cat control.CatalogView) {
+	if len(cat.DefaultItems) > 0 {
+		s.Items = intersectAvailable(cat.DefaultItems, s.Offered)
+		s.ItemsKnown = true
+		return
+	}
 	if cat.Preferences.DefaultRuleID != "" {
 		for _, r := range cat.Rules {
 			if r.ID == cat.Preferences.DefaultRuleID {
@@ -103,7 +188,7 @@ func (b *Bot) hydratePersonalPrefs(ctx context.Context, sess *session) {
 }
 
 func (b *Bot) maxConcurrencyFor(ctx context.Context, actor, groupID string, backends []string) (int, string) {
-	cat, err := b.ctrl.Catalog(ctx, actor, groupID, backends)
+	cat, err := b.ctrl.LightCatalog(ctx, actor, groupID, backends)
 	if err != nil {
 		return 0, ""
 	}
@@ -215,7 +300,7 @@ func (b *Bot) buildDirectRequest(ctx context.Context, actor, groupID string, inp
 }
 
 func (b *Bot) baseDirectRequest(ctx context.Context, actor, groupID string, input control.InputRequest, presetToken string, l lang) (control.SubmitRequest, control.CatalogView, error) {
-	cat, err := b.ctrl.Catalog(ctx, actor, groupID, nil)
+	cat, err := b.ctrl.LightCatalog(ctx, actor, groupID, nil)
 	if err != nil {
 		return control.SubmitRequest{}, control.CatalogView{}, err
 	}
@@ -232,15 +317,16 @@ func (b *Bot) baseDirectRequest(ctx context.Context, actor, groupID string, inpu
 		}
 		if resolved.Kind == "quick" {
 			req.Items = append([]string(nil), resolved.Quick.Items...)
-			req.Filter = prefs.LastFilter
-			p := prefs.LastParams
+			var p control.Params
+			if groupID == "" {
+				req.Filter = prefs.LastFilter
+				p = prefs.LastParams
+			}
 			if resolved.Quick.SortBy != "" {
 				p.SortBy = resolved.Quick.SortBy
 			}
 			req.Params = &p
-			if groupID == "" {
-				req.Backends = filterKnownBackends(prefs.LastBackends, cat.Backends)
-			}
+			req.Backends = resolvedSpaceBackends(cat)
 			return req, cat, nil
 		}
 		r := resolved.Rule
@@ -257,9 +343,48 @@ func (b *Bot) baseDirectRequest(ctx context.Context, actor, groupID string, inpu
 		return req, cat, nil
 	}
 
-	if groupID == "" && prefs.DefaultRuleID != "" {
+	if groupID == "" {
+		if len(prefs.DefaultItems) > 0 {
+			req.Filter = prefs.LastFilter
+			p := prefs.LastParams
+			req.Params = &p
+			req.Backends = resolvedSpaceBackends(cat)
+			req.Items = slices.Clone(prefs.DefaultItems)
+			return req, cat, nil
+		}
+		if prefs.DefaultRuleID != "" {
+			for _, r := range cat.Rules {
+				if r.ID == prefs.DefaultRuleID {
+					req.RuleID = r.ID
+					req.Filter = r.Filter
+					req.Items = append([]string(nil), r.Items...)
+					req.Backends = append([]string(nil), r.Backends...)
+					p := r.Params
+					if p.SortBy == "" {
+						p.SortBy = r.SortBy
+					}
+					req.Params = &p
+					req.PerNodeLimit = r.PerNodeLimit
+					return req, cat, nil
+				}
+			}
+		}
+		req.Filter = prefs.LastFilter
+		p := prefs.LastParams
+		req.Params = &p
+		req.Backends = resolvedSpaceBackends(cat)
+		if len(prefs.LastItems) > 0 {
+			req.Items = append([]string(nil), prefs.LastItems...)
+		} else if len(cat.DefaultItems) > 0 {
+			req.Items = slices.Clone(cat.DefaultItems)
+		}
+		return req, cat, nil
+	}
+
+	// Group space: strictly isolated from personal preferences.
+	if cat.DefaultItemsSource == control.DefaultItemsSourceRule {
 		for _, r := range cat.Rules {
-			if r.ID == prefs.DefaultRuleID {
+			if r.IsDefault {
 				req.RuleID = r.ID
 				req.Filter = r.Filter
 				req.Items = append([]string(nil), r.Items...)
@@ -274,15 +399,9 @@ func (b *Bot) baseDirectRequest(ctx context.Context, actor, groupID string, inpu
 			}
 		}
 	}
-
-	req.Filter = prefs.LastFilter
-	p := prefs.LastParams
-	req.Params = &p
-	if groupID == "" {
-		req.Backends = filterKnownBackends(prefs.LastBackends, cat.Backends)
-		if len(prefs.LastItems) > 0 {
-			req.Items = append([]string(nil), prefs.LastItems...)
-		}
+	req.Backends = resolvedSpaceBackends(cat)
+	if len(cat.DefaultItems) > 0 {
+		req.Items = slices.Clone(cat.DefaultItems)
 	}
 	return req, cat, nil
 }
@@ -413,6 +532,9 @@ func (b *Bot) confirmInput(ctx context.Context, sess *session, input control.Inp
 		sess.Params = control.Params{}
 	}
 	sess.PerNodeLimit = req.PerNodeLimit
+	if len(sess.Backends) == 0 && needsManualBackendPick(cat) {
+		return b.directBackendPickCard(ctx, sess, cat, false)
+	}
 	preview, err := b.refreshPreview(ctx, sess)
 	if err != nil {
 		var reqErr *control.RequestError
@@ -506,7 +628,48 @@ func (b *Bot) directLaunch(ctx context.Context, sess *session, input control.Inp
 	if req.Params != nil {
 		sess.Params = *req.Params
 	}
+	if len(sess.Backends) == 0 && req.RuleID == "" && needsManualBackendPick(cat) {
+		return b.directBackendPickCard(ctx, sess, cat, true)
+	}
 	return b.submitDirectSession(ctx, sess, req)
+}
+
+// directBackendPickCard presents a 1-step online backend picker when >=2 online
+// backends exist without a pinned default backend (R1). Tapping any online
+// backend immediately opens the confirm card (directRun == false) or starts
+// the test (directRun == true).
+func (b *Bot) directBackendPickCard(ctx context.Context, sess *session, cat control.CatalogView, directRun bool) error {
+	l := sess.lang
+	cmd := "pick-launch-backend"
+	prompt := tr(l, "当前有多个在线测速后端，请先选择本次执行后端（点选后进入确认）：")
+	if directRun {
+		cmd = "pick-direct-backend"
+		prompt = tr(l, "当前有多个在线测速后端，请先选择本次执行后端（点选即开测）：")
+	}
+	var lines []string
+	if len(cat.DefaultBackendsPinned) > 0 {
+		lines = append(lines, tr(l, "⚠️ 默认测速后端当前离线，请手动选择在线后端。"))
+	}
+	lines = append(lines, prompt)
+	var rows [][]choice
+	var row []choice
+	for _, bk := range onlineBackends(cat) {
+		name := bk.Name
+		if name == "" {
+			name = bk.ID
+		}
+		row = append(row, choice{backendDot(bk.State) + " " + name, cmd, bk.ID})
+		if len(row) == 2 {
+			rows = append(rows, row)
+			row = nil
+		}
+	}
+	if len(row) > 0 {
+		rows = append(rows, row)
+	}
+	rows = append(rows, []choice{{lblSettings, "settings", ""}, homeChoice()})
+	text := hb(tr(l, "🖥 请先选择测速后端")) + "\n" + strings.Join(lines, "\n")
+	return b.card(ctx, sess, text, rows...)
 }
 
 func (b *Bot) directLaunchWithSession(ctx context.Context, sess *session) error {
@@ -540,7 +703,6 @@ func (b *Bot) submitDirectSession(ctx context.Context, sess *session, req contro
 	}
 	req.ContinuationID = sess.Launch
 
-	b.deliveryMu.Lock()
 	if sess.Launch != "" {
 		if sess.editCard > 0 {
 			_, _ = b.db.ExecContext(ctx, `INSERT INTO tg_preview_cards(launch,chat,card) VALUES(?,?,?) ON CONFLICT(launch) DO UPDATE SET chat=excluded.chat,card=excluded.card`, sess.Launch, sess.ChatID, sess.editCard)
@@ -552,7 +714,6 @@ func (b *Bot) submitDirectSession(ctx context.Context, sess *session, req contro
 	notes := sess.notes
 	sess.notes = nil
 	if err != nil {
-		b.deliveryMu.Unlock()
 		if len(notes) > 0 {
 			if nErr := b.reply(ctx, sess.ChatID, strings.Join(notes, "\n")); nErr != nil {
 				return nErr
@@ -581,23 +742,20 @@ func (b *Bot) submitDirectSession(ctx context.Context, sess *session, req contro
 	if anchor > 0 {
 		res, keyErr := b.keys(ctx, sess, b.taskChoices(ctx, sess.ChatID, status.TaskID, status.State.Terminal(), true))
 		if keyErr != nil {
-			b.deliveryMu.Unlock()
 			return keyErr
 		}
 		body := b.withCardNotes(ctx, d, liveStatusView(sess.lang, sv, b.now()))
+		unlock := b.lockCard(d)
 		editErr := b.edit(ctx, d.Chat, anchor, body, res)
 		if editErr == nil {
 			editErr = b.setCard(ctx, d, anchor, body)
 		}
-		b.deliveryMu.Unlock()
+		unlock()
 		return editErr
 	}
 	if kind == "private" {
-		cardErr := b.bindPrivateProgressCard(ctx, sess, status)
-		b.deliveryMu.Unlock()
-		return cardErr
+		return b.bindPrivateProgressCard(ctx, sess, status)
 	}
-	b.deliveryMu.Unlock()
 	res, keyErr := b.keys(ctx, sess, b.taskChoices(ctx, sess.ChatID, status.TaskID, status.State.Terminal(), true))
 	if keyErr != nil {
 		return keyErr
@@ -736,6 +894,7 @@ func (b *Bot) handlePreset(ctx context.Context, sess *session, args string) erro
 		if sess.GroupID == "" {
 			if err := b.updateUserPrefs(ctx, sess.Actor, func(p *control.UserPreferences) {
 				p.DefaultRuleID = ""
+				p.DefaultItems = nil
 				p.LastItems = nil
 			}); err != nil {
 				return b.sessionErrorCard(ctx, sess, err)
@@ -744,7 +903,7 @@ func (b *Bot) handlePreset(ctx context.Context, sess *session, args string) erro
 		sess.Items, sess.ItemsKnown = nil, false
 		return b.presetCard(ctx, sess, 0)
 	}
-	cat, err := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, catalogBackends(sess))
+	cat, err := b.ctrl.LightCatalog(ctx, sess.Actor, sess.GroupID, catalogBackends(sess))
 	if err != nil {
 		return b.replySessionControlError(ctx, sess, err)
 	}
@@ -777,6 +936,7 @@ func (b *Bot) applyQuickPreset(ctx context.Context, sess *session, qp control.Qu
 	}
 	return b.updateUserPrefs(ctx, sess.Actor, func(p *control.UserPreferences) {
 		p.DefaultRuleID = ""
+		p.DefaultItems = items
 		p.LastItems = items
 		if qp.SortBy != "" {
 			p.LastParams.SortBy = qp.SortBy
@@ -799,6 +959,7 @@ func (b *Bot) applyDefaultRule(ctx context.Context, sess *session, rule control.
 	}
 	return b.updateUserPrefs(ctx, sess.Actor, func(p *control.UserPreferences) {
 		p.DefaultRuleID = rule.ID
+		p.DefaultItems = nil
 		p.LastBackends = append([]string(nil), rule.Backends...)
 		p.LastItems = append([]string(nil), rule.Items...)
 		p.LastFilter = rule.Filter
@@ -811,7 +972,7 @@ const presetRulesPerPage = 6
 func (b *Bot) presetCard(ctx context.Context, sess *session, offset int) error {
 	sess.ItemsModified = false
 	sess.BackendsModified = false
-	cat, err := b.ctrl.Catalog(ctx, sess.Actor, sess.GroupID, catalogBackends(sess))
+	cat, err := b.ctrl.LightCatalog(ctx, sess.Actor, sess.GroupID, catalogBackends(sess))
 	if err != nil {
 		return b.replySessionControlError(ctx, sess, err)
 	}
@@ -822,7 +983,11 @@ func (b *Bot) presetCard(ctx context.Context, sess *session, offset int) error {
 	for _, qp := range cat.QuickPresets {
 		mark := "○ "
 		if prefs.DefaultRuleID == "" {
-			if (len(prefs.LastItems) == 0 && qp.ID == "full") || (len(prefs.LastItems) > 0 && equalStringSets(qp.Items, prefs.LastItems)) {
+			activeItems := cat.DefaultItems
+			if len(activeItems) == 0 {
+				activeItems = prefs.LastItems
+			}
+			if (len(activeItems) == 0 && qp.ID == "full") || (len(activeItems) > 0 && equalStringSets(qp.Items, activeItems)) {
 				mark = "✓ "
 			}
 		}
@@ -1193,13 +1358,13 @@ func (b *Bot) ensureOffered(ctx context.Context, s *session) error {
 		if s.BackendsModified {
 			reqBackends = s.Backends
 		}
-		cat, err := b.ctrl.Catalog(ctx, s.Actor, s.GroupID, reqBackends)
+		cat, err := b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, reqBackends)
 		if err != nil {
 			return err
 		}
 		s.Offered = append([]model.TestItem(nil), cat.Items...)
 		if !s.BackendsModified {
-			s.Backends = filterKnownBackends(cat.Preferences.LastBackends, cat.Backends)
+			s.Backends = filterKnownBackends(cat.DefaultBackendsPinned, cat.Backends)
 		}
 		if !s.ItemsModified {
 			hydrateItemsFromCatalog(s, cat)
@@ -1209,13 +1374,13 @@ func (b *Bot) ensureOffered(ctx context.Context, s *session) error {
 	if len(s.Offered) > 0 {
 		return nil
 	}
-	cat, err := b.ctrl.Catalog(ctx, s.Actor, s.GroupID, s.Backends)
+	cat, err := b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, s.Backends)
 	if err != nil {
 		return err
 	}
 	s.Offered = append([]model.TestItem(nil), cat.Items...)
-	if !s.ItemsKnown && s.GroupID == "" && len(cat.Preferences.LastItems) > 0 {
-		s.Items = intersectAvailable(cat.Preferences.LastItems, s.Offered)
+	if !s.ItemsKnown && s.GroupID == "" && len(cat.DefaultItems) > 0 {
+		s.Items = intersectAvailable(cat.DefaultItems, s.Offered)
 		s.ItemsKnown = true
 	} else if !s.ItemsKnown && s.Items == nil {
 		var enabled []string
