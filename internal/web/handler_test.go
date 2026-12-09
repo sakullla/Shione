@@ -559,7 +559,7 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 	if css == "" || js == "" {
 		t.Fatalf("missing compiled css (%d) or js (%d) assets in dist/assets", len(css), len(js))
 	}
-	for _, req := range []string{`data-theme=dark`, "#f6f8fa", "#070c16", "#0a7b9a", "#38bdf8", "#2dd4bf", "tabular-nums"} {
+	for _, req := range []string{`data-theme=dark`, "#f8fafc", "#070c16", "#0284c7", "#38bdf8", "#2dd4bf", "tabular-nums"} {
 		if !strings.Contains(css, req) {
 			t.Errorf("compiled CSS missing token %q", req)
 		}
@@ -601,6 +601,15 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 		"仅发摘要卡片",
 		"确认切换为零存留模式？",
 		"确认覆盖导入",
+		"default_items",
+		"default_backends",
+		"backend_selection_mode",
+		"测速后端",
+		"常用预设",
+		"个人默认配置",
+		"群默认测试项目",
+		"群默认测速后端",
+		"全局执行与测速参数",
 	} {
 		if !strings.Contains(js, req) {
 			t.Errorf("compiled JS bundle missing expected feature/endpoint %q", req)
@@ -1311,17 +1320,28 @@ func TestAdminOverhaulEndpointsAndFieldPreservation(t *testing.T) {
 		t.Fatalf("expected 400 for unknown field on group policy, got %d", code)
 	}
 	code, body = do("PUT", "/v1/groups/-100999/policy", map[string]any{
-		"enabled":         true,
-		"backends":        []string{"local-fixture"},
-		"limits":          map[string]any{"tasks": 20, "download_bytes": 1048576, "upload_bytes": 1048576},
-		"max_concurrency": 3,
-		"listed_only":     true,
-		"telegram_users":  []string{"123456"},
-		"private_details": false,
-		"direct_image":    true,
+		"enabled":          true,
+		"backends":         []string{"local-fixture"},
+		"limits":           map[string]any{"tasks": 20, "download_bytes": 1048576, "upload_bytes": 1048576},
+		"max_concurrency":  3,
+		"listed_only":      true,
+		"telegram_users":   []string{"123456"},
+		"private_details":  false,
+		"direct_image":     true,
+		"default_items":    []string{"latency.tcp"},
+		"default_backends": []string{"local-fixture"},
 	}, me.CSRF)
-	if code != http.StatusOK || !bytes.Contains(body, []byte(`"direct_image":true`)) || !bytes.Contains(body, []byte(`"max_concurrency":3`)) {
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"direct_image":true`)) || !bytes.Contains(body, []byte(`"max_concurrency":3`)) || !bytes.Contains(body, []byte(`"default_items":["latency.tcp"]`)) || !bytes.Contains(body, []byte(`"default_backends":["local-fixture"]`)) {
 		t.Fatalf("save group policy failed: %d %s", code, body)
+	}
+
+	// 3b. Personal space default_items & default_backends round-trip on PUT /v1/preferences.
+	code, body = do("PUT", "/v1/preferences", map[string]any{
+		"default_items":    []string{"latency.tcp"},
+		"default_backends": []string{"local-fixture"},
+	}, me.CSRF)
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"default_items":["latency.tcp"]`)) || !bytes.Contains(body, []byte(`"default_backends":["local-fixture"]`)) {
+		t.Fatalf("save personal defaults failed: %d %s", code, body)
 	}
 
 	// 4. Audit filtered & paginated query.

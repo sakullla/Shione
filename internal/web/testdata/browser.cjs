@@ -32,12 +32,21 @@ function signedLaunch(start) {
     await page.getByLabel("账号").fill("test-admin");
     await page.getByLabel("密码").fill("workspace-fixture");
     await page.getByRole("button", { name: "登录" }).click();
-    await page.getByRole("heading", { name: "节点来源" }).waitFor();
+    await page.getByRole("heading", { name: "代理节点来源" }).waitFor();
 
     // 2. Primary nav has streamlined 4 destinations for admin
     for (const label of ["测速", "记录", "账号", "管理"]) {
       await page.getByRole("link", { name: label, exact: true }).first().waitFor();
     }
+
+    // 2b. Multi-backend explicit selection prompt: when >=2 online backends and
+    // unpinned, no backend is silently pre-selected until user picks one.
+    await page.getByTestId("backend-selection-prompt").waitFor();
+    await page.locator('[data-backend-id="local-fixture"]').click();
+    assert.equal(
+      await page.locator('[data-backend-id="local-fixture"]').getAttribute("aria-pressed"),
+      "true",
+    );
 
     // 3. HTTP proxy purpose selection does not fetch proxy URL as subscription
     const proxy = new URL(subURL);
@@ -46,7 +55,7 @@ function signedLaunch(start) {
     proxy.password = "fixture";
     proxy.search = "?flow=proxy";
     proxy.hash = "office-node";
-    await page.getByLabel("订阅或节点配置").fill(proxy.href);
+    await page.getByLabel("订阅或代理节点配置").fill(proxy.href);
     const httpKindTrigger = page.getByRole("combobox", { name: "HTTP(S) 地址用途" });
     await httpKindTrigger.click();
     await page.getByRole("option", { name: "作为单个 HTTP(S) 代理节点" }).click();
@@ -59,7 +68,7 @@ function signedLaunch(start) {
     assert.equal(preview.nodes[0].name, "office-node");
 
     // 4. Ordinary direct subscription launch
-    await page.getByLabel("订阅或节点配置").fill(subURL + "?flow=ordinary");
+    await page.getByLabel("订阅或代理节点配置").fill(subURL + "?flow=ordinary");
     await httpKindTrigger.click();
     await page.getByRole("option", { name: "自动识别（订阅链接）" }).click();
     const clearPrev = page.getByRole("button", { name: "清除预览" });
@@ -70,19 +79,20 @@ function signedLaunch(start) {
     await page.getByRole("button", { name: "开始测试" }).click();
     assert.equal((await taskResp).status(), 201);
 
-    // 5. Save & run rule workflow
+    // 5. Save & run preset workflow
     await page.goto(base + "/#home");
-    await page.getByRole("button", { name: "保存为常用方案" }).click();
-    const saveDialog = page.getByRole("dialog", { name: "保存为常用方案" });
+    await page.locator('[data-backend-id="local-fixture"]').click();
+    await page.getByRole("button", { name: "保存为常用预设" }).click();
+    const saveDialog = page.getByRole("dialog", { name: "保存为常用预设" });
     await saveDialog.waitFor();
-    await saveDialog.getByLabel("方案名称").fill("Browser QA Rule");
+    await saveDialog.getByLabel("预设名称").fill("Browser QA Rule");
     const ruleResp = page.waitForResponse(
       (r) => r.request().method() === "POST" && r.url().endsWith("/v1/rules"),
     );
-    await saveDialog.getByRole("button", { name: "保存方案" }).click();
+    await saveDialog.getByRole("button", { name: "保存预设" }).click();
     const savedRule = await (await ruleResp).json();
     await page.goto(base + "/#rule/" + savedRule.id);
-    await page.getByLabel("订阅或节点配置").fill(subURL + "?flow=rule");
+    await page.getByLabel("订阅或代理节点配置").fill(subURL + "?flow=rule");
     const ruleTaskResp = page.waitForResponse(
       (r) => r.request().method() === "POST" && r.url().endsWith("/v1/tasks"),
     );
@@ -92,8 +102,9 @@ function signedLaunch(start) {
     // 5b. Test items stay selectable once a backend is selected. Status
     // strings in backend_items used to disable every unchecked item.
     await page.goto(base + "/#home");
-    await page.getByRole("heading", { name: "节点来源" }).waitFor();
-    await page.getByRole("button", { name: "自定义 / 高级设置" }).click();
+    await page.getByRole("heading", { name: "代理节点来源" }).waitFor();
+    await page.locator('[data-backend-id="local-fixture"]').click();
+    await page.getByRole("button", { name: "自选检测项" }).click();
     await page.locator("[data-item-id]").first().waitFor();
     const pickable = page.locator(
       '[data-item-id][aria-pressed="false"]:not([data-unavailable])',
@@ -124,8 +135,8 @@ function signedLaunch(start) {
 
     // 6. Admin 5-module console: Overview, Backends (Agent Compose + Koipy), Testing, Integrations, Members
     await page.goto(base + "/#admin/backends");
-    await page.getByRole("button", { name: "添加执行节点" }).click();
-    const addDialog = page.getByRole("dialog", { name: "添加执行节点" });
+    await page.getByRole("button", { name: "添加测速后端" }).click();
+    const addDialog = page.getByRole("dialog", { name: "添加测速后端" });
     await addDialog.waitFor();
     await addDialog.getByLabel("节点名称").fill("Browser Compose Agent");
     const enrResp = page.waitForResponse(
@@ -152,7 +163,7 @@ function signedLaunch(start) {
           { times: 1 },
         );
       await page.goto(base + "/#home");
-      await page.getByRole("heading", { name: "节点来源" }).waitFor();
+      await page.getByRole("heading", { name: "代理节点来源" }).waitFor();
       // A non-iterable item list breaks the workbench render.
       await page.goto(base + "/#history");
       await breakOnce("/v1/catalog", (b) => { b.items = { broken: true }; });
@@ -160,14 +171,14 @@ function signedLaunch(start) {
       await crash.waitFor();
       assert.doesNotMatch(await crash.innerText(), /TypeError|at \w+ \(/);
       await crash.getByRole("button", { name: "重试" }).click();
-      await page.getByRole("heading", { name: "节点来源" }).waitFor();
+      await page.getByRole("heading", { name: "代理节点来源" }).waitFor();
       assert.equal(await crash.count(), 0);
       // The history page breaks the same way; home returns to the workbench.
       await breakOnce("/v1/tasks", (b) => { b.tasks = { broken: true }; });
       await page.goto(base + "/#history");
       await crash.waitFor();
       await crash.getByRole("button", { name: "返回首页" }).click();
-      await page.getByRole("heading", { name: "节点来源" }).waitFor();
+      await page.getByRole("heading", { name: "代理节点来源" }).waitFor();
       assert.equal(new URL(page.url()).hash, "#home");
       assert.equal(await crash.count(), 0);
     }
@@ -201,7 +212,7 @@ function signedLaunch(start) {
       };
     }, signedLaunch(""));
     await miniPage.goto(base + "/mini-app?group_id=-100321");
-    await miniPage.getByRole("heading", { name: "节点来源" }).waitFor();
+    await miniPage.getByRole("heading", { name: "代理节点来源" }).waitFor();
     await miniContext.close();
 
     // 7b. group_<id> start parameter opens that group space; a member who
@@ -235,7 +246,7 @@ function signedLaunch(start) {
     };
     {
       const { ctx, p } = await openMini("group_-100321");
-      await p.getByRole("heading", { name: "节点来源" }).waitFor();
+      await p.getByRole("heading", { name: "代理节点来源" }).waitFor();
       const landed = new URL(p.url());
       assert.equal(landed.searchParams.get("group_id"), "-100321");
       assert.equal(landed.hash, "#home");
@@ -253,11 +264,11 @@ function signedLaunch(start) {
       assert.equal(new URL(p.url()).searchParams.get("group_id"), "-100322");
       await p.evaluate(() => { window.location.hash = "#home"; });
       const noBackend = p.getByTestId("no-backend-state");
-      await noBackend.getByText("本群未启用执行节点").waitFor();
+      await noBackend.getByText("本群未启用测速后端").waitFor();
       assert.deepEqual(pageErrors, []);
       await noBackend.getByRole("button", { name: "前往群空间管理" }).click();
       await p.getByRole("heading", { name: "群空间管理" }).waitFor();
-      const groupBackend = p.getByRole("group", { name: "群内可用执行节点" }).getByRole("checkbox");
+      const groupBackend = p.getByRole("group", { name: "群内可用测速后端" }).getByRole("checkbox");
       assert.equal(await groupBackend.count(), 1);
       assert.equal(await groupBackend.getAttribute("aria-checked"), "false");
       // 321 is only a group administrator (no personal grant) and still
@@ -271,7 +282,7 @@ function signedLaunch(start) {
       const saved = await (await policyResp).json();
       assert.deepEqual(saved.policy.backends, ["local-fixture"]);
       await p.evaluate(() => { window.location.hash = "#home"; });
-      await p.getByRole("heading", { name: "节点来源" }).waitFor();
+      await p.getByRole("heading", { name: "代理节点来源" }).waitFor();
       assert.deepEqual(pageErrors, []);
       await ctx.close();
     }
@@ -280,8 +291,8 @@ function signedLaunch(start) {
     // reason and only the personal space entry, even to a group admin
     // (enabling is not the fix).
     for (const [gid, title] of [
-      ["-100323", "本群尚未分配执行节点"],
-      ["-100324", "本群执行节点离线或不可用"],
+      ["-100323", "本群尚未分配测速后端"],
+      ["-100324", "本群测速后端离线或不可用"],
     ]) {
       const { ctx, p } = await openMini("group_" + gid);
       const pageErrors = [];

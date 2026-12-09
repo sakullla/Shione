@@ -5,7 +5,6 @@ import {
   Code2,
   Download,
   Edit3,
-  Gauge,
   Globe,
   Loader2,
   Play,
@@ -30,17 +29,12 @@ import {
   Select,
   Toggle,
 } from "@/components/ui";
-import {
-  normalizeSpeedLimits,
-  SpeedLimitsFields,
-} from "./backends/SpeedLimitsFields";
 import { ProbeStudioModal } from "./testing/ProbeStudioModal";
 import { PresetPacksModal } from "./testing/PresetPacksModal";
 import type {
   AdminBackendDetail,
   CustomProbe,
   ScriptDetail,
-  SpeedLimits,
   SystemSettingsView,
   TargetSpec,
 } from "@/types/api";
@@ -85,16 +79,6 @@ export function AdminTesting({
       : subTab === "scripts"
         ? "scripts"
         : "targets";
-
-  // Global task & speed settings (collapsible summary bar)
-  const [limitsOpen, setLimitsOpen] = useState(false);
-  const [maxBackends, setMaxBackends] = useState(
-    settings.task?.max_backends || 1
-  );
-  const [speedLimits, setSpeedLimits] = useState<SpeedLimits>(() =>
-    normalizeSpeedLimits(settings.speed)
-  );
-  const [savingLimits, setSavingLimits] = useState(false);
 
   // Target list search & filter
   const [targetSearch, setTargetSearch] = useState("");
@@ -163,11 +147,6 @@ export function AdminTesting({
   const [importJson, setImportJson] = useState("");
   const [importKind, setImportKind] = useState<"targets" | "probes">("targets");
   const [importing, setImporting] = useState(false);
-
-  useEffect(() => {
-    setMaxBackends(settings.task?.max_backends || 1);
-    setSpeedLimits(normalizeSpeedLimits(settings.speed));
-  }, [settings]);
 
   const loadScripts = useCallback(async () => {
     setScriptsLoading(true);
@@ -250,25 +229,6 @@ export function AdminTesting({
       return true;
     });
   }, [scripts, scriptSearch, scriptStatusFilter]);
-
-  async function saveSpeedAndTask(e: React.FormEvent) {
-    e.preventDefault();
-    setSavingLimits(true);
-    try {
-      await Promise.all([
-        apiPut("/v1/admin/settings/task", {
-          max_backends: Math.max(1, Number(maxBackends) || 1),
-        }),
-        apiPut("/v1/admin/settings/speed", normalizeSpeedLimits(speedLimits)),
-      ]);
-      toast(t("全局测速与任务上限已保存。"), "ok");
-      await onReload();
-    } catch (err) {
-      toast(err instanceof Error ? err.message : t("保存失败"), "error");
-    } finally {
-      setSavingLimits(false);
-    }
-  }
 
   async function applyTargetPreset(presetId: string) {
     const preset = settings.target_presets?.find((p) => p.id === presetId);
@@ -528,7 +488,7 @@ export function AdminTesting({
         options={[
           {
             value: "targets",
-            label: t("基础检测目标与测速"),
+            label: t("基础检测目标"),
             icon: <Target className="h-3.5 w-3.5" />,
             badge: (settings.targets || []).length,
           },
@@ -546,106 +506,13 @@ export function AdminTesting({
         ]}
       />
 
-      {/* Sub-tab 1: Base Targets & Global Speed Limits */}
+      {/* Sub-tab 1: Base Targets */}
       {activeTab === "targets" && (
         <div className="space-y-5">
-          {/* Compact Collapsible Global Speed & Task Limits Summary Bar */}
-          <section className="card-surface overflow-hidden rounded-xl">
-            <button
-              type="button"
-              onClick={() => setLimitsOpen((v) => !v)}
-              aria-expanded={limitsOpen}
-              className="flex w-full flex-wrap items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--surface-2)]/40 sm:px-5"
-            >
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <Gauge className="h-4 w-4 shrink-0 text-[var(--brand)]" />
-                <span className="text-[13px] font-semibold text-[var(--ink)]">
-                  {t("全局测速与任务上限")}
-                </span>
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
-                  <Badge tone="neutral">
-                    {t("单次最多 {0} 节点", maxBackends)}
-                  </Badge>
-                  <Badge tone="neutral">
-                    {t(
-                      "下载 {0}s/{1}T (上限 {2}s/{3}T)",
-                      speedLimits.default_download_seconds || 15,
-                      speedLimits.default_download_threads || 1,
-                      speedLimits.max_download_seconds || "∞",
-                      speedLimits.max_download_threads || "∞"
-                    )}
-                  </Badge>
-                  <Badge tone="neutral">
-                    {t(
-                      "上传 {0}s/{1}T (上限 {2}s/{3}T)",
-                      speedLimits.default_upload_seconds || 15,
-                      speedLimits.default_upload_threads || 1,
-                      speedLimits.max_upload_seconds || "∞",
-                      speedLimits.max_upload_threads || "∞"
-                    )}
-                  </Badge>
-                </div>
-              </div>
-              <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[var(--brand-ink)]">
-                {limitsOpen ? t("收起") : t("展开调整")}
-                {limitsOpen ? (
-                  <ChevronUp className="h-3.5 w-3.5" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5" />
-                )}
-              </span>
-            </button>
-
-            {limitsOpen && (
-              <form
-                onSubmit={saveSpeedAndTask}
-                className="space-y-4 border-t border-[var(--line)] p-4 sm:p-5"
-              >
-                <div className="flex flex-wrap items-end justify-between gap-3">
-                  <label className="w-full space-y-1 text-xs font-medium text-[var(--ink-2)] sm:w-56">
-                    <span>{t("单次最多选执行节点数")}</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={20}
-                      value={maxBackends}
-                      onChange={(e) => setMaxBackends(Number(e.target.value))}
-                      className="field-input tabular-nums"
-                    />
-                  </label>
-                  <p className="text-[11px] text-[var(--muted)]">
-                    {t(
-                      "时长设为 0 表示引擎默认（15 秒）或不设上限；线程设为 0 表示默认 1 线程或不设上限（硬上限 32）。"
-                    )}
-                  </p>
-                </div>
-
-                <SpeedLimitsFields
-                  value={speedLimits}
-                  onChange={setSpeedLimits}
-                  showThreadPresets
-                />
-
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={savingLimits}
-                    className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
-                  >
-                    {savingLimits && (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    )}
-                    {t("保存全局参数")}
-                  </button>
-                </div>
-              </form>
-            )}
-          </section>
-
           <Card
             title={t("共享检测目标")}
             subtitle={t(
-              "保存即热生效，所有本机与沿用全局目标的在线反向节点将自动同步。"
+              "保存即热生效，所有本机与沿用全局目标的在线测速后端将自动同步。"
             )}
             actions={
               <>

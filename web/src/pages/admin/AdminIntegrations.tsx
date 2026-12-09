@@ -756,9 +756,9 @@ export function AdminIntegrations({
                       />
                     </div>
                     <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                      <span>{t("绑定的执行节点")}</span>
+                      <span>{t("绑定的测速后端")}</span>
                       <Select
-                        ariaLabel={t("绑定的执行节点")}
+                        ariaLabel={t("绑定的测速后端")}
                         value={compat.backend_id || ""}
                         onChange={(v) =>
                           setCompat((p) => ({ ...p, backend_id: v }))

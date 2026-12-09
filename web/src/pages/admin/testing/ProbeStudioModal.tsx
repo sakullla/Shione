@@ -600,9 +600,9 @@ export function ProbeStudioModal({
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("执行节点（留空直连本机）")}</span>
+                <span>{t("测速后端（留空直连本机）")}</span>
                 <Select
-                  ariaLabel={t("执行节点（留空直连本机）")}
+                  ariaLabel={t("测速后端（留空直连本机）")}
                   value={probeTestBackend}
                   onChange={setProbeTestBackend}
                   options={[

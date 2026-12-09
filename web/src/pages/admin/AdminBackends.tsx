@@ -3,12 +3,15 @@ import {
   Activity,
   AlertTriangle,
   ArrowUpCircle,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Copy,
   Cpu,
   Edit3,
   Eye,
   EyeOff,
+  Gauge,
   Loader2,
   Plus,
   RefreshCw,
@@ -37,6 +40,7 @@ import {
 import {
   EMPTY_SPEED_LIMITS,
   normalizeSpeedLimits,
+  SpeedLimitsFields,
 } from "./backends/SpeedLimitsFields";
 import {
   AddOrKoipyBackendModal,
@@ -51,6 +55,7 @@ import type {
   AgentEnrollment,
   AgentEnrollmentIssued,
   KoipySlaveSpec,
+  SpeedLimits,
   SystemSettingsView,
   TargetSpec,
 } from "@/types/api";
@@ -93,6 +98,40 @@ export function AdminBackends({
     {}
   );
   const [busyId, setBusyId] = useState("");
+
+  // Global task & speed execution settings (relocated from AdminTesting)
+  const [limitsOpen, setLimitsOpen] = useState(false);
+  const [maxBackends, setMaxBackends] = useState(
+    settings.task?.max_backends || 1
+  );
+  const [speedLimits, setSpeedLimits] = useState<SpeedLimits>(() =>
+    normalizeSpeedLimits(settings.speed)
+  );
+  const [savingLimits, setSavingLimits] = useState(false);
+
+  useEffect(() => {
+    setMaxBackends(settings.task?.max_backends || 1);
+    setSpeedLimits(normalizeSpeedLimits(settings.speed));
+  }, [settings]);
+
+  async function saveSpeedAndTask(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingLimits(true);
+    try {
+      await Promise.all([
+        apiPut("/v1/admin/settings/task", {
+          max_backends: Math.max(1, Number(maxBackends) || 1),
+        }),
+        apiPut("/v1/admin/settings/speed", normalizeSpeedLimits(speedLimits)),
+      ]);
+      toast(t("全局测速与任务上限已保存。"), "ok");
+      await onReload();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : t("保存失败"), "error");
+    } finally {
+      setSavingLimits(false);
+    }
+  }
 
   // List search & filters
   const [search, setSearch] = useState("");
@@ -286,7 +325,7 @@ export function AdminBackends({
         });
       }
       toast(
-        !b.hidden ? t("已隐藏该执行节点。") : t("已恢复显示该执行节点。"),
+        !b.hidden ? t("已隐藏该测速后端。") : t("已恢复显示该测速后端。"),
         "ok"
       );
       await onReload();
@@ -299,9 +338,9 @@ export function AdminBackends({
 
   async function deleteBackend(b: AdminBackendDetail) {
     const ok = await confirm({
-      title: t("删除执行节点「{0}」", b.name),
+      title: t("删除测速后端「{0}」", b.name),
       message: t(
-        "删除后该节点将立即停止接收任务，正在运行的任务会同步结算。确定删除？"
+        "删除后该后端将立即停止接收任务，正在运行的任务会同步结算。确定删除？"
       ),
       confirmText: t("确认删除"),
       danger: true,
@@ -310,7 +349,7 @@ export function AdminBackends({
     setBusyId(b.id);
     try {
       await apiDel(`/v1/admin/backends/${encodeURIComponent(b.id)}`);
-      toast(t("已删除执行节点。"), "ok");
+      toast(t("已删除测速后端。"), "ok");
       await onReload();
     } catch (e) {
       toast(e instanceof Error ? e.message : t("删除失败"), "error");
@@ -590,11 +629,11 @@ export function AdminBackends({
       });
       setStdEditOpen(false);
       setAddOpen(false);
-      toast(t("执行节点已保存。"), "ok");
+      toast(t("测速后端已保存。"), "ok");
       await onReload();
     } catch (err) {
       toast(
-        err instanceof Error ? err.message : t("保存执行节点失败"),
+        err instanceof Error ? err.message : t("保存测速后端失败"),
         "error"
       );
     } finally {
@@ -637,7 +676,7 @@ export function AdminBackends({
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <MetricStat
           compact
-          label={t("在线节点")}
+          label={t("在线后端")}
           value={stats.online}
           tone={stats.online > 0 ? "ok" : "warn"}
         />
@@ -649,7 +688,7 @@ export function AdminBackends({
         />
         <MetricStat
           compact
-          label={t("隐藏节点")}
+          label={t("隐藏后端")}
           value={stats.hidden}
           tone="neutral"
         />
@@ -661,10 +700,103 @@ export function AdminBackends({
         />
       </div>
 
+      {/* Global Execution & Speed Limits */}
+      <section className="card-surface overflow-hidden rounded-xl">
+        <button
+          type="button"
+          onClick={() => setLimitsOpen((v) => !v)}
+          aria-expanded={limitsOpen}
+          className="flex w-full flex-wrap items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--surface-2)]/40 sm:px-5"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Gauge className="h-4 w-4 shrink-0 text-[var(--brand)]" />
+            <span className="text-[13px] font-semibold text-[var(--ink)]">
+              {t("全局执行与测速参数")}
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
+              <Badge tone="neutral">
+                {t("单次最多 {0} 个测速后端", maxBackends)}
+              </Badge>
+              <Badge tone="neutral">
+                {t(
+                  "下载 {0}s/{1}T (上限 {2}s/{3}T)",
+                  speedLimits.default_download_seconds || 15,
+                  speedLimits.default_download_threads || 1,
+                  speedLimits.max_download_seconds || "∞",
+                  speedLimits.max_download_threads || "∞"
+                )}
+              </Badge>
+              <Badge tone="neutral">
+                {t(
+                  "上传 {0}s/{1}T (上限 {2}s/{3}T)",
+                  speedLimits.default_upload_seconds || 15,
+                  speedLimits.default_upload_threads || 1,
+                  speedLimits.max_upload_seconds || "∞",
+                  speedLimits.max_upload_threads || "∞"
+                )}
+              </Badge>
+            </div>
+          </div>
+          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[var(--brand-ink)]">
+            {limitsOpen ? t("收起") : t("展开调整")}
+            {limitsOpen ? (
+              <ChevronUp className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5" />
+            )}
+          </span>
+        </button>
+
+        {limitsOpen && (
+          <form
+            onSubmit={saveSpeedAndTask}
+            className="space-y-4 border-t border-[var(--line)] p-4 sm:p-5"
+          >
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <label className="w-full space-y-1 text-xs font-medium text-[var(--ink-2)] sm:w-56">
+                <span>{t("单次最多选测速后端数")}</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={maxBackends}
+                  onChange={(e) => setMaxBackends(Number(e.target.value))}
+                  className="field-input tabular-nums"
+                />
+              </label>
+              <p className="text-[11px] text-[var(--muted)]">
+                {t(
+                  "时长设为 0 表示引擎默认（15 秒）或不设上限；线程设为 0 表示默认 1 线程或不设上限（硬上限 32）。"
+                )}
+              </p>
+            </div>
+
+            <SpeedLimitsFields
+              value={speedLimits}
+              onChange={setSpeedLimits}
+              showThreadPresets
+            />
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={savingLimits}
+                className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+              >
+                {savingLimits && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                {t("保存全局参数")}
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
+
       <Card
-        title={t("执行节点列表")}
+        title={t("测速后端列表")}
         subtitle={t(
-          "统一管理反向 Agent、Koipy（MiaoSpeed）正向/反向节点、远端 Worker 与本机执行器。"
+          "统一管理反向 Agent、Koipy（MiaoSpeed）正向/反向后端、远端 Worker 与本机执行器。"
         )}
         actions={
           <>
@@ -682,7 +814,7 @@ export function AdminBackends({
               className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
             >
               <Plus className="h-4 w-4" />
-              {t("添加执行节点")}
+              {t("添加测速后端")}
             </button>
           </>
         }
@@ -759,15 +891,15 @@ export function AdminBackends({
           <div className="p-6">
             <EmptyState
               icon={<Server className="h-5 w-5" />}
-              title={t("暂无执行节点")}
+              title={t("暂无测速后端")}
               description={t(
-                "点击右上角「添加执行节点」，推荐使用 Docker Compose 一键接入轻量 shione-agent，或热接入 Koipy 节点。"
+                "点击右上角「添加测速后端」，推荐使用 Docker Compose 一键接入轻量 shione-agent，或热接入 Koipy 后端。"
               )}
             />
           </div>
         ) : filteredBackends.length === 0 ? (
           <div className="p-6 text-center text-xs text-[var(--muted)]">
-            {t("没有符合筛选条件的执行节点。")}
+            {t("没有符合筛选条件的测速后端。")}
           </div>
         ) : (
           <div className="divide-y divide-[var(--line)]">

@@ -57,12 +57,12 @@ export function AdminOverview({
     {
       id: "backends",
       ok: onlineCount > 0,
-      title: t("至少 1 个在线执行节点"),
+      title: t("至少 1 个在线测速后端"),
       desc:
         onlineCount > 0
-          ? t("当前已有 {0}/{1} 个节点在线。", onlineCount, backends.length)
-          : t("接入反向 Agent、Koipy 节点或启用本机执行器后即可运行测速。"),
-      actionLabel: t("配置执行节点"),
+          ? t("当前已有 {0}/{1} 个后端在线。", onlineCount, backends.length)
+          : t("接入反向 Agent、Koipy 后端或启用本机执行器后即可运行测速。"),
+      actionLabel: t("配置测速后端"),
       target: "admin/backends",
     },
     {
@@ -112,7 +112,7 @@ export function AdminOverview({
       {/* Instance Health Bento KPIs */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <MetricStat
-          label={t("执行节点")}
+          label={t("测速后端")}
           value={
             <span>
               {onlineCount}
@@ -183,7 +183,7 @@ export function AdminOverview({
           </div>
           <div className="mt-2 flex items-center gap-1 text-[11px] text-[var(--muted)] tabular-nums">
             <Shield className="h-3 w-3 shrink-0" />
-            <span>{t("单次最多 {0} 节点", settings.task?.max_backends || 1)}</span>
+            <span>{t("单次最多 {0} 个后端", settings.task?.max_backends || 1)}</span>
           </div>
         </div>
       </div>

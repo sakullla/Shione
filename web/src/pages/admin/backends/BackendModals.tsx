@@ -324,12 +324,12 @@ export function AddOrKoipyBackendModal({
       open={open}
       onClose={onClose}
       title={
-        koipyEditId ? t("编辑 Koipy（MiaoSpeed）节点") : t("添加执行节点")
+        koipyEditId ? t("编辑 Koipy（MiaoSpeed）后端") : t("添加测速后端")
       }
       subtitle={
         koipyEditId
           ? t("修改后立即热生效；Token 留空则保持原密钥不变。")
-          : t("按节点类型选择接入向导：轻量反向 Agent、Koipy 热接入或远端/本机执行器。")
+          : t("按后端类型选择接入向导：轻量反向 Agent、Koipy 热接入或远端/本机执行器。")
       }
       size="lg"
     >
@@ -1323,7 +1323,7 @@ export function StandardBackendEditModal({
     <Modal
       open={open}
       onClose={onClose}
-      title={t("编辑执行节点")}
+      title={t("编辑测速后端")}
       subtitle={editing ? `${editing.name} (${editing.id})` : ""}
       size="lg"
       footer={

@@ -1,0 +1,464 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  KeyRound,
+  UserCheck,
+  UserPlus,
+  UserX,
+} from "lucide-react";
+import { t } from "@/i18n";
+import { useApp } from "@/context/AppContext";
+import { useToast } from "@/context/ToastContext";
+import { api, apiPost, apiPut } from "@/lib/api";
+import {
+  Badge,
+  Card,
+  LimitsEditor,
+  Modal,
+  SearchInput,
+  Select,
+  Toggle,
+} from "@/components/ui";
+import type { Account, GroupLimits } from "@/types/api";
+
+export function AdminAccountsTab() {
+  const { account: selfAccount } = useApp();
+  const { toast, confirm } = useToast();
+
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState("all");
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newUser, setNewUser] = useState({
+    username: "",
+    name: "",
+    password: "",
+    grant: true,
+  });
+  const [resetTarget, setResetTarget] = useState<Account | null>(null);
+  const [resetPwd, setResetPwd] = useState("");
+  const [limitsTarget, setLimitsTarget] = useState<Account | null>(null);
+  const [limitsDraft, setLimitsDraft] = useState<GroupLimits>({
+    tasks: -1,
+    download_bytes: -1,
+    upload_bytes: -1,
+  });
+  const [modalSaving, setModalSaving] = useState(false);
+
+  const loadAccounts = useCallback(async () => {
+    setLoading(true);
+    try {
+      const list = (await api<Account[]>("/v1/admin/accounts")) || [];
+      setAccounts(list);
+    } catch {
+      setAccounts([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAccounts();
+  }, [loadAccounts]);
+
+  const filteredAccounts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return accounts.filter((acc) => {
+      if (filter === "admin" && acc.role !== "admin") return false;
+      if (filter === "authorized" && !acc.authorized) return false;
+      if (filter === "revoked" && acc.authorized) return false;
+      if (q) {
+        const hay = [acc.name, acc.username, acc.id, acc.telegram_id]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [accounts, search, filter]);
+
+  async function createAccount(e: React.FormEvent) {
+    e.preventDefault();
+    setModalSaving(true);
+    try {
+      await apiPost("/v1/admin/accounts", newUser);
+      setCreateOpen(false);
+      setNewUser({ username: "", name: "", password: "", grant: true });
+      toast(t("已创建新账号。"), "ok");
+      await loadAccounts();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : t("创建账号失败"), "error");
+    } finally {
+      setModalSaving(false);
+    }
+  }
+
+  async function resetPassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (!resetTarget) return;
+    setModalSaving(true);
+    try {
+      await apiPost(
+        `/v1/admin/accounts/${encodeURIComponent(resetTarget.id)}/reset`,
+        { password: resetPwd }
+      );
+      setResetTarget(null);
+      setResetPwd("");
+      toast(t("已重置该账号密码。"), "ok");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : t("重置密码失败"), "error");
+    } finally {
+      setModalSaving(false);
+    }
+  }
+
+  async function openUserLimits(acc: Account) {
+    setLimitsTarget(acc);
+    try {
+      const lim = await api<GroupLimits>(
+        `/v1/admin/users/${encodeURIComponent(acc.id)}/limits`
+      );
+      setLimitsDraft(lim);
+    } catch {
+      setLimitsDraft({ tasks: -1, download_bytes: -1, upload_bytes: -1 });
+    }
+  }
+
+  async function saveUserLimits(e: React.FormEvent) {
+    e.preventDefault();
+    if (!limitsTarget) return;
+    setModalSaving(true);
+    try {
+      await apiPut(
+        `/v1/admin/users/${encodeURIComponent(limitsTarget.id)}/limits`,
+        {
+          tasks: limitsDraft.tasks,
+          download_bytes: limitsDraft.download_bytes,
+          upload_bytes: limitsDraft.upload_bytes,
+        }
+      );
+      setLimitsTarget(null);
+      toast(t("已保存个人月度额度。"), "ok");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : t("保存额度失败"), "error");
+    } finally {
+      setModalSaving(false);
+    }
+  }
+
+  async function toggleGrant(acc: Account) {
+    try {
+      await apiPost(
+        `/v1/admin/users/${encodeURIComponent(acc.id)}/${
+          acc.authorized ? "revoke" : "grant"
+        }`
+      );
+      toast(
+        acc.authorized ? t("已停用测试权限。") : t("已开通测试权限。"),
+        "ok"
+      );
+      await loadAccounts();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : t("操作失败"), "error");
+    }
+  }
+
+  async function toggleRole(acc: Account) {
+    const nextRole = acc.role === "admin" ? "user" : "admin";
+    const ok = await confirm({
+      title:
+        nextRole === "admin"
+          ? t("提升「{0}」为实例管理员？", acc.name)
+          : t("将「{0}」降为普通成员？", acc.name),
+      confirmText: t("确认变更"),
+    });
+    if (!ok) return;
+    try {
+      await apiPut(`/v1/admin/accounts/${encodeURIComponent(acc.id)}/role`, {
+        role: nextRole,
+      });
+      toast(t("已更新账号角色。"), "ok");
+      await loadAccounts();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : t("更新角色失败"), "error");
+    }
+  }
+
+  return (
+    <>
+      <Card
+        title={t("用户与权限")}
+        subtitle={t("管理实例成员的访问权限、角色与月度配额。")}
+        actions={
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
+          >
+            <UserPlus className="h-3.5 w-3.5" />
+            {t("新建账号")}
+          </button>
+        }
+        noPadding
+      >
+        {accounts.length > 0 && (
+          <div className="flex flex-col gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/30 px-4 py-3 sm:flex-row sm:items-center sm:px-5">
+            <SearchInput
+              value={search}
+              onChange={setSearch}
+              size="sm"
+              placeholder={t("搜索名称、用户名、账号 ID 或 Telegram ID…")}
+              containerClassName="min-w-0 flex-1"
+            />
+            <Select
+              ariaLabel={t("筛选账号状态")}
+              value={filter}
+              onChange={setFilter}
+              minMenuWidth={136}
+              className="w-full py-1.5 text-xs sm:w-36"
+              options={[
+                { value: "all", label: t("全部账号") },
+                { value: "admin", label: t("仅管理员") },
+                { value: "authorized", label: t("仅已授权") },
+                { value: "revoked", label: t("仅已停用") },
+              ]}
+            />
+          </div>
+        )}
+
+        {loading ? (
+          <div className="p-5 text-xs text-[var(--muted)]">{t("加载中…")}</div>
+        ) : filteredAccounts.length === 0 ? (
+          <div className="p-6 text-center text-xs text-[var(--muted)]">
+            {t("没有符合筛选条件的账号。")}
+          </div>
+        ) : (
+          <div className="divide-y divide-[var(--line)]">
+            {filteredAccounts.map((acc) => (
+              <div
+                key={acc.id}
+                className="flex flex-col gap-3 px-4 py-3.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-5"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                    <span className="break-words text-sm font-semibold text-[var(--ink)]">
+                      {acc.name || acc.username || acc.id}
+                    </span>
+                    {acc.username && (
+                      <span className="break-all font-mono text-[var(--muted)]">
+                        @{acc.username}
+                      </span>
+                    )}
+                    <Badge tone={acc.role === "admin" ? "brand" : "neutral"}>
+                      {acc.role === "admin" ? t("管理员") : t("成员")}
+                    </Badge>
+                    <Badge tone={acc.authorized ? "ok" : "bad"}>
+                      {acc.authorized ? t("已授权") : t("已停用")}
+                    </Badge>
+                    {acc.telegram_id && (
+                      <Badge tone="info">TG: {acc.telegram_id}</Badge>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--line)] pt-2.5 sm:shrink-0 sm:border-t-0 sm:pt-0">
+                  <button
+                    type="button"
+                    onClick={() => openUserLimits(acc)}
+                    className="btn-secondary whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                  >
+                    {t("额度")}
+                  </button>
+                  {acc.username && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResetTarget(acc);
+                        setResetPwd("");
+                      }}
+                      className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                    >
+                      <KeyRound className="h-3 w-3" />
+                      {t("重置密码")}
+                    </button>
+                  )}
+                  {acc.id !== selfAccount?.id && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => toggleGrant(acc)}
+                        className="btn-ghost inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-medium"
+                      >
+                        {acc.authorized ? (
+                          <>
+                            <UserX className="h-3.5 w-3.5 text-[var(--bad)]" />
+                            {t("停用")}
+                          </>
+                        ) : (
+                          <>
+                            <UserCheck className="h-3.5 w-3.5 text-[var(--ok)]" />
+                            {t("授权")}
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleRole(acc)}
+                        className="btn-ghost whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--muted)]"
+                      >
+                        {acc.role === "admin" ? t("降为成员") : t("设为管理员")}
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      <Modal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title={t("新建成员账号")}
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setCreateOpen(false)}
+              className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+            >
+              {t("取消")}
+            </button>
+            <button
+              type="submit"
+              form="create-acc-form"
+              disabled={modalSaving}
+              className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
+            >
+              {t("创建账号")}
+            </button>
+          </>
+        }
+      >
+        <form id="create-acc-form" onSubmit={createAccount} className="space-y-3">
+          <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
+            <span>{t("登录用户名")}</span>
+            <input
+              type="text"
+              required
+              value={newUser.username}
+              onChange={(e) =>
+                setNewUser((p) => ({ ...p, username: e.target.value }))
+              }
+              className="field-input"
+            />
+          </label>
+          <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
+            <span>{t("显示名称")}</span>
+            <input
+              type="text"
+              value={newUser.name}
+              onChange={(e) =>
+                setNewUser((p) => ({ ...p, name: e.target.value }))
+              }
+              className="field-input"
+            />
+          </label>
+          <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
+            <span>{t("初始密码（至少 8 位）")}</span>
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={newUser.password}
+              onChange={(e) =>
+                setNewUser((p) => ({ ...p, password: e.target.value }))
+              }
+              className="field-input"
+            />
+          </label>
+          <Toggle
+            checked={newUser.grant}
+            onChange={(v) => setNewUser((p) => ({ ...p, grant: v }))}
+            label={t("创建后立即开通测试权限")}
+          />
+        </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(resetTarget)}
+        onClose={() => setResetTarget(null)}
+        title={t("重置密码")}
+        subtitle={resetTarget?.name || resetTarget?.username}
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setResetTarget(null)}
+              className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+            >
+              {t("取消")}
+            </button>
+            <button
+              type="submit"
+              form="reset-pwd-form"
+              disabled={modalSaving}
+              className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
+            >
+              {t("确认重置")}
+            </button>
+          </>
+        }
+      >
+        <form id="reset-pwd-form" onSubmit={resetPassword} className="space-y-3">
+          <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
+            <span>{t("新密码（至少 8 位）")}</span>
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={resetPwd}
+              onChange={(e) => setResetPwd(e.target.value)}
+              className="field-input"
+            />
+          </label>
+        </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(limitsTarget)}
+        onClose={() => setLimitsTarget(null)}
+        title={t("设置个人月度额度")}
+        subtitle={limitsTarget?.name || limitsTarget?.username}
+        size="md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setLimitsTarget(null)}
+              className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+            >
+              {t("取消")}
+            </button>
+            <button
+              type="submit"
+              form="user-limits-form"
+              disabled={modalSaving}
+              className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
+            >
+              {t("保存额度")}
+            </button>
+          </>
+        }
+      >
+        <form id="user-limits-form" onSubmit={saveUserLimits}>
+          <LimitsEditor value={limitsDraft} onChange={setLimitsDraft} />
+        </form>
+      </Modal>
+    </>
+  );
+}
