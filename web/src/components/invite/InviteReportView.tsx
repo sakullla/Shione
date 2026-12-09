@@ -1,0 +1,940 @@
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  Activity,
+  ChevronLeft,
+  ChevronRight,
+  Columns3,
+  Copy,
+  FileSpreadsheet,
+  GitBranch,
+  Image as ImageIcon,
+  RefreshCw,
+  Table as TableIcon,
+} from "lucide-react";
+import { t } from "@/i18n";
+import { useApp } from "@/context/AppContext";
+import { useToast } from "@/context/ToastContext";
+import {
+  buildCSV,
+  buildTextSummary,
+  copyText,
+  downloadTextFile,
+  formatDateTime,
+  isTerminalState,
+  statusLabel,
+  statusTone,
+} from "@/lib/format";
+import {
+  buildMultiBackendComparison,
+  filterAndSortCompareRows,
+  type CompareMetric,
+} from "@/lib/multiBackendCompare";
+import {
+  buildTopologyFlow,
+  computeReportKpis,
+  filterAndSortReportRows,
+  normalizeReportRows,
+  resolveActiveBackendRunning,
+  type ReportRowFilter,
+} from "@/lib/reportMetrics";
+import { haptic } from "@/lib/telegram";
+import { computeColumnPeaks } from "@/components/NodeMetricBadges";
+import { PngLightbox } from "@/components/PngLightbox";
+import {
+  LiveProgressBanner,
+  NodeDiagnosticDrawer,
+  NodeResultsTable,
+  PngStudioPanel,
+  TopologyFlowView,
+} from "@/components/report";
+import {
+  AlertBanner,
+  Badge,
+  Card,
+  EmptyState,
+  SegmentedControl,
+  Skeleton,
+} from "@/components/ui";
+import {
+  describeInviteError,
+  type InviteErrorInfo,
+} from "@/components/invite/InviteStates";
+import type { InviteContext, TaskResult, TaskStatus } from "@/types/api";
+
+const DEFAULT_REPORT_PAGE_SIZE = 25;
+
+type InviteReportTab = "png" | "table" | "compare" | "topology";
+
+export interface InviteReportViewProps {
+  cleanId: string;
+  invite: InviteContext;
+  mini: boolean;
+  taskStatus: TaskStatus | null;
+  taskLoading: boolean;
+  taskError: InviteErrorInfo | null;
+  result: TaskResult | null;
+  resultLoading: boolean;
+  resultError: string;
+  onRetryTask: () => void;
+  onRetryResult: () => void;
+  onCloseToGroup: () => void;
+}
+
+export function InviteReportView({
+  cleanId,
+  invite,
+  mini,
+  taskStatus,
+  taskLoading,
+  taskError,
+  result,
+  resultLoading,
+  resultError,
+  onRetryTask,
+  onRetryResult,
+  onCloseToGroup,
+}: InviteReportViewProps) {
+  const { theme, lang } = useApp();
+  const { toast } = useToast();
+
+  const isTaskTerminal = Boolean(
+    taskStatus && isTerminalState(taskStatus.state)
+  );
+  const isTaskActive = Boolean(taskStatus && !isTaskTerminal && !taskError);
+
+  // View state
+  const [viewTab, setViewTab] = useState<InviteReportTab>("png");
+  const [compareMetric, setCompareMetric] = useState<CompareMetric>("overview");
+  const [search, setSearch] = useState("");
+  const [rowFilter, setRowFilter] = useState<ReportRowFilter>("all");
+  const [sortCol, setSortCol] = useState<string>("original");
+  const [activeBackendTab, setActiveBackendTab] = useState<string>("");
+  const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
+
+  // PNG Studio state
+  const [pngTheme, setPngTheme] = useState<string>(theme);
+  const [pngScale, setPngScale] = useState<number>(2);
+  const [pngSortBy, setPngSortBy] = useState<string>("");
+  const [pngMaskIP, setPngMaskIP] = useState<boolean>(false);
+  const [pngTitle, setPngTitle] = useState<string>("");
+  const [pngBrand, setPngBrand] = useState<string>("");
+  const [pngFooter, setPngFooter] = useState<string>("");
+  const [debouncedPngText, setDebouncedPngText] = useState({
+    title: "",
+    brand: "",
+    footer: "",
+  });
+  const [pngHideCols, setPngHideCols] = useState<string[]>([]);
+  const [pngPage, setPngPage] = useState<number>(1);
+  const [pngLoading, setPngLoading] = useState<boolean>(true);
+  const [copyingPng, setCopyingPng] = useState<boolean>(false);
+  const [lightboxOpen, setLightboxOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    setPngTheme(theme);
+  }, [theme]);
+
+  // Reset per-invite presentation state on invite change
+  useEffect(() => {
+    setViewTab("png");
+    setSearch("");
+    setRowFilter("all");
+    setSortCol("original");
+    setActiveBackendTab("");
+    setDrawerNodeId(null);
+    setPngPage(1);
+    setLightboxOpen(false);
+  }, [cleanId]);
+
+  // Debounce free-text PNG inputs by 350ms
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedPngText((prev) => {
+        const next = {
+          title: pngTitle.trim(),
+          brand: pngBrand.trim(),
+          footer: pngFooter.trim(),
+        };
+        if (
+          prev.title === next.title &&
+          prev.brand === next.brand &&
+          prev.footer === next.footer
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [pngTitle, pngBrand, pngFooter]);
+
+  // Keep activeBackend valid when result arrives
+  const activeBackend = useMemo(() => {
+    if (!result?.backends?.length) return "";
+    if (activeBackendTab && result.backends.includes(activeBackendTab)) {
+      return activeBackendTab;
+    }
+    return result.backends[0];
+  }, [result, activeBackendTab]);
+
+  const itemMeta = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const it of result?.selection?.offered || []) {
+      map.set(it.id, it.label || it.id);
+    }
+    return map;
+  }, [result]);
+
+  const isActiveBackendRunning = useMemo(
+    () => resolveActiveBackendRunning(result, activeBackend, isTaskActive),
+    [result, activeBackend, isTaskActive]
+  );
+
+  const hasMultiBackend =
+    (result?.backends?.length || taskStatus?.backends?.length || 0) >= 2;
+
+  const backendNotices = useMemo(() => {
+    if (!result?.backend_states) return [];
+    const list: { backendName: string; text: string }[] = [];
+    for (const bid of result.backends || []) {
+      const outcome = result.backend_states[bid];
+      if (!outcome) continue;
+      const text =
+        lang === "en"
+          ? outcome.notice_en || outcome.notice || ""
+          : outcome.notice || outcome.notice_en || "";
+      if (text) {
+        list.push({
+          backendName: result.backend_names?.[bid] || bid,
+          text,
+        });
+      }
+    }
+    return list;
+  }, [result, lang]);
+
+  // Unified shared normalization, KPIs, filtering/sorting, and topology flow
+  const rows = useMemo(
+    () => normalizeReportRows(result, activeBackend, isActiveBackendRunning),
+    [result, activeBackend, isActiveBackendRunning]
+  );
+
+  const kpis = useMemo(
+    () => computeReportKpis(rows, isTaskActive),
+    [rows, isTaskActive]
+  );
+
+  const displayedRows = useMemo(
+    () => filterAndSortReportRows(rows, { search, rowFilter, sortCol }),
+    [rows, search, rowFilter, sortCol]
+  );
+
+  const topologyFlow = useMemo(
+    () =>
+      buildTopologyFlow(rows, {
+        lang,
+        directEntryLabel: t("直连 / 未解析入口"),
+        unknownExitLabel: t("未解析出口"),
+      }),
+    [rows, lang]
+  );
+
+  const hasTopology = topologyFlow.entries.length > 0;
+
+  // Effective view mode (falls back to table while PNG is not yet available)
+  const effectiveView: InviteReportTab = useMemo(() => {
+    if (viewTab === "png" && !isTaskTerminal) return "table";
+    if (viewTab === "compare" && !hasMultiBackend) return "table";
+    if (viewTab === "topology" && !hasTopology) return "table";
+    return viewTab;
+  }, [viewTab, isTaskTerminal, hasMultiBackend, hasTopology]);
+
+  const allCompareRows = useMemo(() => {
+    if (!result || !hasMultiBackend || effectiveView !== "compare") return [];
+    return buildMultiBackendComparison(
+      result,
+      result.node_order || [],
+      compareMetric,
+      isTaskActive
+    );
+  }, [result, hasMultiBackend, effectiveView, compareMetric, isTaskActive]);
+
+  const compareRows = useMemo(
+    () =>
+      filterAndSortCompareRows(allCompareRows, { search, rowFilter, sortCol }),
+    [allCompareRows, search, rowFilter, sortCol]
+  );
+
+  const compareCounts = useMemo(() => {
+    let healthy = 0;
+    let issues = 0;
+    for (const r of allCompareRows) {
+      if (r.anyHealthy) healthy++;
+      if (r.hasIssue) issues++;
+    }
+    return { all: allCompareRows.length, healthy, issues };
+  }, [allCompareRows]);
+
+  const columnPeaks = useMemo(
+    () => computeColumnPeaks(result?.measurements, activeBackend),
+    [result?.measurements, activeBackend]
+  );
+
+  const totalPngPages = useMemo(() => {
+    const count =
+      result?.node_order?.length || taskStatus?.progress?.nodes_total || 0;
+    if (count <= DEFAULT_REPORT_PAGE_SIZE) return 1;
+    return Math.max(1, Math.ceil(count / DEFAULT_REPORT_PAGE_SIZE));
+  }, [result?.node_order?.length, taskStatus?.progress?.nodes_total]);
+
+  const effectivePngPage = Math.max(1, Math.min(pngPage, totalPngPages));
+
+  useEffect(() => {
+    setPngPage((p) => (p > totalPngPages ? totalPngPages : p < 1 ? 1 : p));
+  }, [totalPngPages]);
+
+  const pngUrl = useMemo(() => {
+    if (!cleanId || !isTaskTerminal) return "";
+    const params = new URLSearchParams();
+    params.set("theme", pngTheme);
+    params.set("scale", String(pngScale));
+    params.set("lang", lang);
+    params.set("mask_ip", String(pngMaskIP));
+    params.set("hide_columns", pngHideCols.join(","));
+    params.set("page", String(effectivePngPage));
+    params.set("page_size", String(DEFAULT_REPORT_PAGE_SIZE));
+    if (pngSortBy) params.set("sort_by", pngSortBy);
+    if (debouncedPngText.title) params.set("title", debouncedPngText.title);
+    if (debouncedPngText.brand) params.set("brand", debouncedPngText.brand);
+    if (debouncedPngText.footer) params.set("footer", debouncedPngText.footer);
+    return `/v1/telegram/invites/${encodeURIComponent(cleanId)}/report.png?${params.toString()}`;
+  }, [
+    cleanId,
+    isTaskTerminal,
+    pngTheme,
+    pngScale,
+    lang,
+    pngMaskIP,
+    pngHideCols,
+    effectivePngPage,
+    pngSortBy,
+    debouncedPngText,
+  ]);
+
+  useEffect(() => {
+    if (effectiveView === "png" && pngUrl) {
+      setPngLoading(true);
+    }
+  }, [effectiveView, pngUrl]);
+
+  async function copyPngImage() {
+    if (!pngUrl || copyingPng) return;
+    if (
+      !navigator.clipboard?.write ||
+      typeof ClipboardItem === "undefined"
+    ) {
+      toast(t("当前浏览器不支持直接复制图片，请点击「下载 PNG」。"), "warn");
+      return;
+    }
+    setCopyingPng(true);
+    try {
+      const resp = await fetch(pngUrl, {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      if (!resp.ok) throw new Error(t("获取报告图片失败。"));
+      const blob = await resp.blob();
+      await navigator.clipboard.write([
+        new ClipboardItem({ "image/png": blob }),
+      ]);
+      haptic("success");
+      toast(t("已复制 PNG 报告图到剪贴板。"), "ok");
+    } catch {
+      toast(t("当前浏览器不支持直接复制图片，请点击「下载 PNG」。"), "warn");
+    } finally {
+      setCopyingPng(false);
+    }
+  }
+
+  if (taskError) {
+    const desc = describeInviteError(taskError);
+    return (
+      <AlertBanner
+        tone="bad"
+        title={desc.title}
+        actions={
+          desc.retryable ? (
+            <button
+              type="button"
+              onClick={onRetryTask}
+              className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
+            >
+              {t("重新加载")}
+            </button>
+          ) : undefined
+        }
+      >
+        {desc.description}
+      </AlertBanner>
+    );
+  }
+
+  if (taskLoading || !taskStatus) {
+    return <Skeleton kind="report" />;
+  }
+
+  const hasMatchingResult = Boolean(result);
+  const kpiPending = !hasMatchingResult && (isTaskActive || resultLoading);
+  const drawerRow = drawerNodeId
+    ? rows.find((r) => r.nodeId === drawerNodeId) || null
+    : null;
+  const reportTitle = invite.group_title || t("检测报告");
+
+  const viewOptions: {
+    value: InviteReportTab;
+    label: string;
+    icon: React.ReactNode;
+    badge?: number;
+  }[] = [
+    ...(isTaskTerminal
+      ? [
+          {
+            value: "png" as const,
+            label: t("报告图片"),
+            icon: <ImageIcon className="h-3.5 w-3.5" />,
+          },
+        ]
+      : []),
+    {
+      value: "table",
+      label: t("节点明细"),
+      icon: <TableIcon className="h-3.5 w-3.5" />,
+    },
+    ...(hasMultiBackend
+      ? [
+          {
+            value: "compare" as const,
+            label: t("同屏对比"),
+            icon: <Columns3 className="h-3.5 w-3.5" />,
+          },
+        ]
+      : []),
+    ...(hasTopology
+      ? [
+          {
+            value: "topology" as const,
+            label: t("拓扑分流"),
+            icon: <GitBranch className="h-3.5 w-3.5" />,
+            badge: topologyFlow.entryCount,
+          },
+        ]
+      : []),
+  ];
+
+  return (
+    <div className="space-y-4">
+      {/* Live progress banner while task is active */}
+      {isTaskActive && (
+        <LiveProgressBanner
+          status={taskStatus}
+          subtitle={t(
+            "测试完成后将自动展示完整报告图与节点明细，群聊卡片也会同步更新。"
+          )}
+          actions={
+            mini ? (
+              <button
+                type="button"
+                onClick={onCloseToGroup}
+                className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
+              >
+                {t("返回群聊")}
+              </button>
+            ) : undefined
+          }
+        />
+      )}
+
+      {/* Status & export strip when terminal */}
+      {isTaskTerminal && (
+        <div className="card-surface flex flex-wrap items-center justify-between gap-2.5 rounded-xl px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone={statusTone(taskStatus.state)}>
+              {statusLabel(taskStatus.state)}
+            </Badge>
+            <span className="text-xs text-[var(--muted)] tabular-nums">
+              {formatDateTime(taskStatus.updated_at || taskStatus.created_at)}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {result && (
+              <>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await copyText(buildTextSummary(result));
+                    toast(
+                      ok ? t("已复制结果摘要。") : t("复制失败。"),
+                      ok ? "ok" : "error"
+                    );
+                  }}
+                  className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  {t("复制摘要")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    downloadTextFile(
+                      `shione-invite-${cleanId.slice(0, 8)}.csv`,
+                      buildCSV(result),
+                      "text/csv;charset=utf-8"
+                    );
+                  }}
+                  className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  {t("导出 CSV")}
+                </button>
+              </>
+            )}
+            {mini && (
+              <button
+                type="button"
+                onClick={onCloseToGroup}
+                className="btn-primary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold"
+              >
+                {t("返回群聊")}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {backendNotices.length > 0 && (
+        <AlertBanner tone="info" title={t("执行节点说明")}>
+          <ul className="space-y-0.5 text-xs">
+            {backendNotices.map((n, i) => (
+              <li key={i}>
+                <strong>{n.backendName}</strong>: {n.text}
+              </li>
+            ))}
+          </ul>
+        </AlertBanner>
+      )}
+
+      {/* Unified Bento Core Insight Strip (matches TaskDetailPage KPI semantics) */}
+      <div
+        className={`grid grid-cols-2 gap-3 ${
+          kpis.hasServiceItems
+            ? "sm:grid-cols-3 lg:grid-cols-5"
+            : "sm:grid-cols-4"
+        }`}
+      >
+        <div className="card-surface rounded-xl px-3.5 py-3">
+          <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-[var(--muted)]">
+            <span>{t("可用率")}</span>
+            {isTaskActive && (
+              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--info)]">
+                <Activity className="h-2.5 w-2.5 animate-pulse" />
+                {t("实时")}
+              </span>
+            )}
+          </div>
+          {kpiPending ? (
+            <div className="skeleton-box mt-2 h-6 w-20 rounded-md" />
+          ) : (
+            <>
+              <div className="mt-1.5 flex items-baseline gap-2 tabular-nums">
+                <span className="text-xl font-semibold tracking-tight text-[var(--ink)]">
+                  {kpis.rate !== null ? `${kpis.rate}%` : "—"}
+                </span>
+                <span className="text-xs text-[var(--muted)]">
+                  {kpis.healthy}/{kpis.evaluated}
+                </span>
+              </div>
+              {kpis.rate !== null && (
+                <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
+                  <div
+                    className="h-full rounded-full transition-[width] duration-300"
+                    style={{
+                      width: `${kpis.rate}%`,
+                      background:
+                        kpis.rate >= 80
+                          ? "var(--ok)"
+                          : kpis.rate >= 50
+                            ? "var(--warn)"
+                            : "var(--bad)",
+                    }}
+                  />
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        <div className="card-surface rounded-xl px-3.5 py-3">
+          <div className="text-[11px] font-medium text-[var(--muted)]">
+            {t("正常 / 异常节点")}
+          </div>
+          {kpiPending ? (
+            <div className="skeleton-box mt-2 h-6 w-16 rounded-md" />
+          ) : (
+            <div className="mt-1.5 flex items-baseline gap-1.5 tabular-nums">
+              <span className="text-xl font-semibold tracking-tight text-[var(--ok)]">
+                {kpis.healthy}
+              </span>
+              <span className="text-sm text-[var(--muted)]">/</span>
+              <span
+                className={`text-xl font-semibold tracking-tight ${
+                  kpis.issues > 0 ? "text-[var(--bad)]" : "text-[var(--muted)]"
+                }`}
+              >
+                {kpis.issues}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="card-surface rounded-xl px-3.5 py-3">
+          <div className="text-[11px] font-medium text-[var(--muted)]">
+            {t("最低延迟")}
+          </div>
+          {kpiPending ? (
+            <div className="skeleton-box mt-2 h-6 w-16 rounded-md" />
+          ) : (
+            <div className="mt-1.5 text-xl font-semibold tracking-tight tabular-nums text-[var(--ink)]">
+              {kpis.fastestMs !== null ? `${kpis.fastestMs} ms` : "—"}
+            </div>
+          )}
+        </div>
+
+        <div className="card-surface rounded-xl px-3.5 py-3">
+          <div className="text-[11px] font-medium text-[var(--muted)]">
+            {kpis.peakMbps > 0 ? t("峰值下载") : t("节点总数")}
+          </div>
+          {kpiPending ? (
+            <div className="skeleton-box mt-2 h-6 w-20 rounded-md" />
+          ) : (
+            <div className="mt-1.5 text-xl font-semibold tracking-tight tabular-nums text-[var(--ink)]">
+              {kpis.peakMbps > 0
+                ? `${kpis.peakMbps.toFixed(1)} Mbps`
+                : kpis.total || "—"}
+            </div>
+          )}
+        </div>
+
+        {kpis.hasServiceItems && (
+          <div className="card-surface col-span-2 rounded-xl px-3.5 py-3 sm:col-span-1">
+            <div className="text-[11px] font-medium text-[var(--muted)]">
+              {t("解锁命中")}
+            </div>
+            {kpiPending ? (
+              <div className="skeleton-box mt-2 h-6 w-20 rounded-md" />
+            ) : (
+              <div className="mt-1.5 flex items-baseline gap-1.5 tabular-nums">
+                <span className="text-xl font-semibold tracking-tight text-[var(--brand-ink)]">
+                  {kpis.totalUnlocks}
+                </span>
+                <span className="text-[11px] text-[var(--muted)]">
+                  {t("{0} 节点解锁", kpis.unlockedNodes)}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* View Switcher + Multi-Backend Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="max-w-full overflow-x-auto">
+          <SegmentedControl<InviteReportTab>
+            ariaLabel={t("报告视图切换")}
+            value={effectiveView}
+            onChange={(next) => {
+              setViewTab(next);
+              if (next === "png") setPngLoading(true);
+            }}
+            options={viewOptions}
+          />
+        </div>
+
+        {(effectiveView === "table" || effectiveView === "topology") &&
+          (result?.backends?.length || 0) > 1 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {result!.backends.map((bid) => (
+                <button
+                  key={bid}
+                  type="button"
+                  onClick={() => setActiveBackendTab(bid)}
+                  className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    activeBackend === bid
+                      ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                      : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--ink)]"
+                  }`}
+                >
+                  {result!.backend_names?.[bid] || bid}
+                </button>
+              ))}
+            </div>
+          )}
+      </div>
+
+      {/* Data Loading / Error / Empty states for non-PNG tabs */}
+      {effectiveView !== "png" && !hasMatchingResult && !resultError && (
+        <Card>
+          <div
+            className="space-y-3"
+            aria-busy="true"
+            aria-label={t("正在加载节点明细…")}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="skeleton-box h-8 w-44 rounded-lg" />
+              <div className="skeleton-box h-8 w-32 rounded-lg" />
+            </div>
+            <div className="space-y-2 pt-1">
+              {[0, 1, 2, 3].map((idx) => (
+                <div
+                  key={idx}
+                  className="skeleton-box h-10 w-full rounded-lg"
+                />
+              ))}
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {effectiveView !== "png" &&
+        !kpiPending &&
+        resultError &&
+        !hasMatchingResult && (
+          <AlertBanner
+            tone="bad"
+            title={t("无法加载节点明细")}
+            actions={
+              <button
+                type="button"
+                onClick={onRetryResult}
+                className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                {t("重新加载")}
+              </button>
+            }
+          >
+            {resultError}
+          </AlertBanner>
+        )}
+
+      {effectiveView !== "png" && hasMatchingResult && rows.length === 0 && (
+        <EmptyState
+          icon={<TableIcon className="h-5 w-5" />}
+          title={t("暂无节点明细")}
+          description={t("本次任务未产生可展示的节点测试结果。")}
+        />
+      )}
+
+      {/* Mode 1: Shared WYSIWYG PNG Studio + Pagination */}
+      {effectiveView === "png" && isTaskTerminal && (
+        <div className="space-y-3">
+          <PngStudioPanel
+            pngUrl={pngUrl}
+            title={reportTitle}
+            downloadName={`shione-invite-${cleanId.slice(0, 8)}-p${effectivePngPage}.png`}
+            pngLoading={pngLoading}
+            onImageLoad={() => setPngLoading(false)}
+            onImageError={() => setPngLoading(false)}
+            copyingPng={copyingPng}
+            onCopyPng={copyPngImage}
+            onOpenLightbox={() => setLightboxOpen(true)}
+            pngTheme={pngTheme}
+            onPngThemeChange={(v) => {
+              setPngTheme(v);
+              setPngPage(1);
+            }}
+            pngScale={pngScale}
+            onPngScaleChange={(v) => {
+              setPngScale(v);
+              setPngPage(1);
+            }}
+            pngSortBy={pngSortBy}
+            onPngSortByChange={(v) => {
+              setPngSortBy(v);
+              setPngPage(1);
+            }}
+            pngMaskIP={pngMaskIP}
+            onPngMaskIPChange={(v) => {
+              setPngMaskIP(v);
+              setPngLoading(true);
+            }}
+            pngTitle={pngTitle}
+            onPngTitleChange={setPngTitle}
+            pngBrand={pngBrand}
+            onPngBrandChange={setPngBrand}
+            pngFooter={pngFooter}
+            onPngFooterChange={setPngFooter}
+            pngHideCols={pngHideCols}
+            onToggleHideCol={(colId) => {
+              setPngHideCols((prev) =>
+                prev.includes(colId)
+                  ? prev.filter((x) => x !== colId)
+                  : [...prev, colId]
+              );
+              setPngLoading(true);
+            }}
+          />
+
+          {totalPngPages > 1 && (
+            <div className="card-surface flex items-center justify-between gap-2 rounded-xl px-4 py-2.5 text-xs">
+              <button
+                type="button"
+                disabled={effectivePngPage <= 1}
+                onClick={() =>
+                  setPngPage((p) => Math.max(1, Math.min(p, totalPngPages) - 1))
+                }
+                className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-medium disabled:opacity-40"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                {t("上一页")}
+              </button>
+              <span className="text-[var(--muted)] tabular-nums">
+                {t("第 {0} / {1} 页", effectivePngPage, totalPngPages)}
+              </span>
+              <button
+                type="button"
+                disabled={effectivePngPage >= totalPngPages}
+                onClick={() =>
+                  setPngPage((p) =>
+                    Math.min(totalPngPages, Math.max(1, p) + 1)
+                  )
+                }
+                className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-medium disabled:opacity-40"
+              >
+                {t("下一页")}
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Mode 2: Shared Node Details Table + Inline SVG Topology */}
+      {effectiveView === "table" &&
+        hasMatchingResult &&
+        result &&
+        rows.length > 0 && (
+          <div className="space-y-4">
+            <NodeResultsTable
+              mode="table"
+              listKey={JSON.stringify([
+                cleanId,
+                activeBackend,
+                search,
+                rowFilter,
+                sortCol,
+              ])}
+              result={result}
+              rows={displayedRows}
+              itemLabels={itemMeta}
+              columnPeaks={columnPeaks}
+              search={search}
+              onSearchChange={setSearch}
+              rowFilter={rowFilter}
+              onRowFilterChange={setRowFilter}
+              sortCol={sortCol}
+              onSortColChange={setSortCol}
+              onSelectNode={setDrawerNodeId}
+              counts={{
+                all: rows.length,
+                healthy: kpis.healthy,
+                issues: kpis.issues,
+              }}
+            />
+
+            {hasTopology && (
+              <TopologyFlowView
+                flow={topologyFlow}
+                listKey={`${cleanId}:${activeBackend}`}
+                onSelectNode={setDrawerNodeId}
+              />
+            )}
+          </div>
+        )}
+
+      {/* Mode 3: Multi-Backend Side-by-Side Comparison */}
+      {effectiveView === "compare" &&
+        hasMatchingResult &&
+        result &&
+        hasMultiBackend &&
+        rows.length > 0 && (
+          <NodeResultsTable
+            mode="compare"
+            listKey={JSON.stringify([
+              cleanId,
+              "compare",
+              search,
+              rowFilter,
+              sortCol,
+            ])}
+            result={result}
+            rows={displayedRows}
+            compareRows={compareRows}
+            compareMetric={compareMetric}
+            onCompareMetricChange={setCompareMetric}
+            itemLabels={itemMeta}
+            columnPeaks={columnPeaks}
+            search={search}
+            onSearchChange={setSearch}
+            rowFilter={rowFilter}
+            onRowFilterChange={setRowFilter}
+            sortCol={sortCol}
+            onSortColChange={setSortCol}
+            onSelectNode={setDrawerNodeId}
+            onSelectCompareCell={(nodeId, bid) => {
+              setActiveBackendTab(bid);
+              setDrawerNodeId(nodeId);
+            }}
+            counts={compareCounts}
+          />
+        )}
+
+      {/* Mode 4: Interactive Entry -> Exit SVG Topology Flow */}
+      {effectiveView === "topology" &&
+        hasMatchingResult &&
+        result &&
+        hasTopology && (
+          <TopologyFlowView
+            flow={topologyFlow}
+            listKey={`${cleanId}:${activeBackend}:tab`}
+            onSelectNode={setDrawerNodeId}
+          />
+        )}
+
+      {/* Wide Shared Single-Node Diagnostic Drawer (SpeedChart + Bandwidth Stats + Raw Error Fold) */}
+      <NodeDiagnosticDrawer
+        open={Boolean(drawerRow)}
+        onClose={() => setDrawerNodeId(null)}
+        row={drawerRow}
+        selectedItems={result?.selected_items || []}
+        itemLabels={itemMeta}
+        lang={lang}
+        backends={result?.backends || []}
+        backendNames={result?.backend_names}
+        activeBackend={activeBackend}
+        onSelectBackend={hasMultiBackend ? setActiveBackendTab : undefined}
+      />
+
+      {/* Shared Fullscreen PNG Lightbox */}
+      <PngLightbox
+        open={lightboxOpen && Boolean(pngUrl)}
+        src={pngUrl}
+        alt={reportTitle}
+        title={reportTitle}
+        downloadName={`shione-invite-${cleanId.slice(0, 8)}-p${effectivePngPage}.png`}
+        onClose={() => setLightboxOpen(false)}
+        onCopy={copyPngImage}
+        copying={copyingPng}
+      />
+    </div>
+  );
+}

@@ -1,64 +1,27 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { PagedList } from "@/components/PagedList";
-import { SpeedChart } from "@/components/SpeedChart";
-import { ReportThemePicker } from "@/components/ReportThemePicker";
-import { PngLightbox } from "@/components/PngLightbox";
-import {
-  computeColumnPeaks,
-  isDownloadMeasurement,
-  isUploadMeasurement,
-  MetricCellView,
-} from "@/components/NodeMetricBadges";
 import {
   Activity,
-  AlertCircle,
   AlertTriangle,
   Bookmark,
   Check,
-  CheckCircle2,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   ChevronUp,
-  Clock,
-  Copy,
-  Download,
-  ExternalLink,
   Eye,
-  FileSpreadsheet,
   FileText,
   FileUp,
   Filter,
   Gauge,
   Globe,
-  Hourglass,
-  Image as ImageIcon,
   Layers,
-  Link2Off,
   Loader2,
   Lock,
-  LogIn,
-  Maximize2,
-  Moon,
   Play,
   RefreshCw,
-  Search,
-  SearchX,
   Send,
   Server,
-  ShieldAlert,
-  ShieldCheck,
-  ShieldOff,
   Sparkles,
-  Sun,
-  Table as TableIcon,
   Trash2,
-  UserCheck,
-  Users,
-  UserX,
   X,
-  XCircle,
   Zap,
 } from "lucide-react";
 import { t } from "@/i18n";
@@ -66,23 +29,10 @@ import { useApp } from "@/context/AppContext";
 import { useToast } from "@/context/ToastContext";
 import { api, apiPost, ApiError } from "@/lib/api";
 import {
-  buildCSV,
-  buildTextSummary,
-  copyText,
   detectInputSummary,
-  downloadTextFile,
-  failureOwnerLabel,
   formatBytes,
-  formatDateTime,
-  formatElapsed,
-  formatIPType,
-  formatMetricCell,
   isTerminalState,
   MiB,
-  readableReason,
-  statusLabel,
-  statusTone,
-  type Tone,
 } from "@/lib/format";
 import { allowedThreadPresets } from "@/lib/speedEffective";
 import {
@@ -90,22 +40,33 @@ import {
   reconcileInviteSelection,
   shouldResyncInviteOnError,
 } from "@/lib/inviteSync";
-import { navigateTo } from "@/lib/router";
 import { getTelegramBridge, haptic, isMiniApp } from "@/lib/telegram";
 import {
   AlertBanner,
   Badge,
   Card,
-  EmptyState,
-  Select,
-  Skeleton,
+  SearchInput,
+  SegmentedControl,
 } from "@/components/ui";
+import {
+  FATAL_INVITE_ERROR_CODES,
+  InviteChrome,
+  InviteContextHero,
+  InviteEmptyState,
+  InviteErrorState,
+  InviteLoadingState,
+  InvitePendingConfirmState,
+  InviteReleasedState,
+  InviteSponsorClaimedState,
+  InviteUnauthenticatedState,
+  type InviteErrorInfo,
+} from "@/components/invite/InviteStates";
+import { InviteReportView } from "@/components/invite/InviteReportView";
 import type {
   InviteContext,
   InvitePresetOption,
   InvitePreviewResponse,
   InviteSubmitResponse,
-  Measurement,
   NodeFilter,
   TaskResult,
   TaskStatus,
@@ -122,21 +83,6 @@ const CATEGORY_LABELS: Record<string, string> = {
 };
 
 const MAX_INPUT_BYTES = 16 * MiB;
-const DEFAULT_REPORT_PAGE_SIZE = 25;
-
-const FATAL_INVITE_ERROR_CODES = new Set([
-  "expired",
-  "canceled",
-  "used",
-  "claimed_by_other",
-  "not_group_member",
-  "group_disabled",
-  "wrong_recipient",
-  "sponsor_changed",
-  "not_found",
-  "forbidden",
-  "telegram_unlinked",
-]);
 
 const PROTOCOL_OPTIONS = [
   "ss",
@@ -151,27 +97,11 @@ const PROTOCOL_OPTIONS = [
   "anytls",
 ];
 
-const PNG_SORT_OPTIONS = [
-  { value: "", label: "默认顺序（保持原序）" },
-  { value: "latency_asc", label: "延迟从低到高" },
-  { value: "download_desc", label: "下载速度从高到低" },
-  { value: "upload_desc", label: "上传速度从高到低" },
-  { value: "unlocks_desc", label: "解锁数量从多到少" },
-  { value: "name", label: "节点名称排序" },
-];
-
 function parseCommaList(raw: string): string[] {
   return raw
     .split(/[,，\n]/)
     .map((s) => s.trim())
     .filter(Boolean);
-}
-
-function formatCountdown(ms: number): string {
-  const clamped = Math.max(0, Math.ceil(ms / 1000));
-  const min = Math.floor(clamped / 60);
-  const sec = clamped % 60;
-  return `${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
 }
 
 function presetIcon(p: InvitePresetOption): React.ReactNode {
@@ -192,239 +122,6 @@ function presetIcon(p: InvitePresetOption): React.ReactNode {
   }
 }
 
-interface InviteErrorInfo {
-  code: string;
-  message: string;
-  claimExpiresAt?: string;
-}
-
-function describeInviteError(err: InviteErrorInfo): {
-  icon: React.ReactNode;
-  tone: Tone;
-  title: string;
-  description: string;
-  retryable: boolean;
-} {
-  switch (err.code) {
-    case "expired":
-      return {
-        icon: <Clock className="h-6 w-6" />,
-        tone: "warn",
-        title: t("测试邀请已过期"),
-        description:
-          err.message ||
-          t("群聊邀请默认有效 15 分钟，请联系发起人在群内重新发起。"),
-        retryable: false,
-      };
-    case "canceled":
-      return {
-        icon: <XCircle className="h-6 w-6" />,
-        tone: "neutral",
-        title: t("测试邀请已取消"),
-        description:
-          err.message || t("发起人已取消此次邀请，如需测试请在群内重新发起。"),
-        retryable: false,
-      };
-    case "used":
-      return {
-        icon: <CheckCircle2 className="h-6 w-6" />,
-        tone: "info",
-        title: t("测试邀请已使用"),
-        description:
-          err.message || t("单次邀请名额已完成提交，无法重复使用。"),
-        retryable: false,
-      };
-    case "claimed_by_other":
-      return {
-        icon: <Users className="h-6 w-6" />,
-        tone: "warn",
-        title: t("开放邀请 · 他人填写中"),
-        description:
-          err.message ||
-          t("当前开放邀请名额已被其他群成员临时锁定，若对方放弃或租约到期将自动释放。"),
-        retryable: true,
-      };
-    case "wrong_recipient":
-      return {
-        icon: <Lock className="h-6 w-6" />,
-        tone: "bad",
-        title: t("此邀请已定向发给其他群成员"),
-        description:
-          err.message ||
-          t("该邀请已绑定给其他群成员，当前 Telegram 身份无法使用。"),
-        retryable: false,
-      };
-    case "not_group_member":
-      return {
-        icon: <ShieldAlert className="h-6 w-6" />,
-        tone: "bad",
-        title: t("仅当前群成员可参与此邀请"),
-        description:
-          err.message ||
-          t("系统未能核实您当前处于该 Telegram 群组中，无法继续访问。"),
-        retryable: true,
-      };
-    case "group_disabled":
-      return {
-        icon: <ShieldOff className="h-6 w-6" />,
-        tone: "bad",
-        title: t("本群暂未开通测试"),
-        description:
-          err.message ||
-          t("该群策略已停用或发起人权限已变更，请联系管理员检查群配置。"),
-        retryable: true,
-      };
-    case "sponsor_changed":
-      return {
-        icon: <UserX className="h-6 w-6" />,
-        tone: "bad",
-        title: t("发起人身份已变更"),
-        description:
-          err.message || t("发起人的账号绑定已变更，本次邀请已失效。"),
-        retryable: false,
-      };
-    case "telegram_unlinked":
-      return {
-        icon: <Link2Off className="h-6 w-6" />,
-        tone: "warn",
-        title: t("当前账号尚未绑定 Telegram"),
-        description:
-          err.message ||
-          t("请先在个人设置中绑定 Telegram 账号，或直接在 Telegram 群聊卡片中打开 Mini App。"),
-        retryable: false,
-      };
-    case "not_found":
-      return {
-        icon: <SearchX className="h-6 w-6" />,
-        tone: "neutral",
-        title: t("邀请不存在或已失效"),
-        description:
-          err.message ||
-          t("请确认邀请链接完整，或返回 Telegram 群聊重新打开最新邀请卡片。"),
-        retryable: false,
-      };
-    case "forbidden":
-      return {
-        icon: <ShieldAlert className="h-6 w-6" />,
-        tone: "bad",
-        title: t("无权访问此邀请"),
-        description:
-          err.message || t("仅本次邀请的发起人与受邀人可查看或操作此页面。"),
-        retryable: false,
-      };
-    default:
-      return {
-        icon: <AlertCircle className="h-6 w-6" />,
-        tone: "bad",
-        title: t("无法加载邀请信息"),
-        description:
-          err.message || t("请检查网络连接后重试，或从 Telegram 群聊重新打开。"),
-        retryable: true,
-      };
-  }
-}
-
-function InviteChrome({
-  children,
-  footer,
-}: {
-  children: React.ReactNode;
-  footer?: React.ReactNode;
-}) {
-  const { theme, toggleTheme, lang, toggleLang } = useApp();
-  const mini = isMiniApp();
-
-  function closeMini() {
-    haptic("light");
-    getTelegramBridge()?.close?.();
-  }
-
-  return (
-    <div className="relative flex min-h-screen flex-col bg-[var(--bg)] text-[var(--ink)]">
-      {/* Subtle light-precision tidal backdrop */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-x-0 top-0 h-64 opacity-70"
-        style={{
-          background:
-            "radial-gradient(ellipse 75% 55% at 50% -10%, var(--brand-soft), transparent 72%)",
-        }}
-      />
-
-      <header className="sticky top-0 z-30 border-b border-[var(--line)] bg-[var(--surface)]/85 backdrop-blur-md">
-        <div className="mx-auto flex h-13 max-w-2xl items-center justify-between gap-3 px-4">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <img
-              src="/assets/mark.svg"
-              alt=""
-              width={28}
-              height={28}
-              className="h-7 w-7 shrink-0 rounded-lg"
-            />
-            <div className="min-w-0">
-              <div className="truncate text-sm font-bold tracking-tight text-[var(--ink)]">
-                Shione
-              </div>
-              <div className="truncate text-[11px] leading-tight text-[var(--muted)]">
-                {t("群聊受邀测速")}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              onClick={toggleLang}
-              className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium"
-            >
-              <Globe className="h-3.5 w-3.5" />
-              {lang === "en" ? "中文" : "EN"}
-            </button>
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label={theme === "dark" ? t("切换到浅色") : t("切换到深色")}
-              className="btn-ghost rounded-lg p-1.5"
-            >
-              {theme === "dark" ? (
-                <Sun className="h-4 w-4" />
-              ) : (
-                <Moon className="h-4 w-4" />
-              )}
-            </button>
-            {mini && (
-              <button
-                type="button"
-                onClick={closeMini}
-                aria-label={t("返回群聊")}
-                className="btn-ghost rounded-lg p-1.5"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-        </div>
-      </header>
-
-      <main
-        className={`relative z-10 mx-auto w-full max-w-2xl flex-1 px-4 pt-4 ${
-          footer
-            ? "pb-[calc(5.75rem+env(safe-area-inset-bottom))]"
-            : "pb-[calc(2rem+env(safe-area-inset-bottom))]"
-        }`}
-      >
-        {children}
-      </main>
-
-      {footer && (
-        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-[var(--line)] bg-[var(--surface)]/92 backdrop-blur-md pb-[env(safe-area-inset-bottom)]">
-          <div className="mx-auto max-w-2xl px-4 py-3">{footer}</div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 export function InvitePage({
   inviteId,
   unauthenticated = false,
@@ -434,7 +131,7 @@ export function InvitePage({
   unauthenticated?: boolean;
   onRequestLogin?: () => void;
 }) {
-  const { account, theme, lang, openLaunchInWorkspace } = useApp();
+  const { account, lang, openLaunchInWorkspace } = useApp();
   const { toast, confirm } = useToast();
   const mini = isMiniApp();
   const cleanId = (inviteId || "").trim();
@@ -493,7 +190,7 @@ export function InvitePage({
   const [submitting, setSubmitting] = useState(false);
   const previewSeqRef = useRef(0);
 
-  // Task progress & completed result state (submitted state)
+  // Task progress & streaming/completed result state (submitted state)
   const [taskStatus, setTaskStatus] = useState<TaskStatus | null>(null);
   const [taskLoading, setTaskLoading] = useState(false);
   const [taskError, setTaskError] = useState<InviteErrorInfo | null>(null);
@@ -502,50 +199,11 @@ export function InvitePage({
   const [resultError, setResultError] = useState("");
   const [resultReloadTick, setResultReloadTick] = useState(0);
 
-  // Result presentation state
-  const [resultTab, setResultTab] = useState<"png" | "table">("png");
-  const [pngTheme, setPngTheme] = useState<string>(theme);
-  const [pngSortBy, setPngSortBy] = useState<string>("");
-  const [pngPage, setPngPage] = useState<number>(1);
-  const [pngImgLoading, setPngImgLoading] = useState<boolean>(true);
-  const [pngImgError, setPngImgError] = useState<boolean>(false);
-  const [copyingPng, setCopyingPng] = useState(false);
-  const [lightboxOpen, setLightboxOpen] = useState(false);
-  const [tableSearch, setTableSearch] = useState("");
-  const [tableRowFilter, setTableRowFilter] = useState<
-    "all" | "healthy" | "issues"
-  >("all");
-  const [activeBackendTab, setActiveBackendTab] = useState("");
-  const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
-
-  // Single-node drawer Escape key & scroll lock
-  useEffect(() => {
-    if (!drawerNodeId) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setDrawerNodeId(null);
-      }
-    };
-    const prevOverflow = document.body.style.overflow;
-    window.addEventListener("keydown", onKey);
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [drawerNodeId]);
-
   useEffect(() => {
     document.title = `${t("群聊受邀测速")} · ${t("汐音")}`;
   }, [lang]);
 
-  useEffect(() => {
-    setPngTheme(theme);
-  }, [theme]);
-
-  // 1s clock ticker for countdowns and elapsed display
+  // 1s clock ticker for countdowns and live elapsed display
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
@@ -563,7 +221,7 @@ export function InvitePage({
 
   const loadInvite = useCallback(
     async (opts?: { silent?: boolean }) => {
-      if (unauthenticated || !cleanId) return;
+      if (unauthenticated || !cleanId) return null;
       if (!opts?.silent) {
         setLoading(true);
         setLoadError(null);
@@ -641,9 +299,6 @@ export function InvitePage({
     setTaskError(null);
     setResult(null);
     setResultError("");
-    setPngPage(1);
-    setActiveBackendTab("");
-    setDrawerNodeId(null);
     setSelectedItems([]);
     setCustomItemsOpen(false);
     setItemSearch("");
@@ -734,21 +389,30 @@ export function InvitePage({
     };
   }, [shouldPollInviteState, loadInvite]);
 
-  // Submitted task status loading & decoupled polling
+  // Submitted task status + live streaming result polling
   const isSubmitted = Boolean(invite && invite.state === "submitted");
   const isTaskTerminal = Boolean(
     taskStatus && isTerminalState(taskStatus.state)
   );
   const isTaskActive = Boolean(isSubmitted && !isTaskTerminal && !taskError);
 
-  const fetchTaskStatus = useCallback(async () => {
+  const fetchTaskAndLiveResult = useCallback(async () => {
     if (!cleanId) return;
     try {
-      const fresh = await api<TaskStatus>(
-        `/v1/telegram/invites/${encodeURIComponent(cleanId)}/task`
-      );
-      setTaskStatus(fresh);
+      const [freshStatus, freshResult] = await Promise.all([
+        api<TaskStatus>(
+          `/v1/telegram/invites/${encodeURIComponent(cleanId)}/task`
+        ),
+        api<TaskResult>(
+          `/v1/telegram/invites/${encodeURIComponent(cleanId)}/result`
+        ).catch(() => null),
+      ]);
+      setTaskStatus(freshStatus);
       setTaskError(null);
+      if (freshResult) {
+        setResult(freshResult);
+        setResultError("");
+      }
     } catch (err) {
       if (err instanceof ApiError) {
         setTaskError({
@@ -765,11 +429,22 @@ export function InvitePage({
     let cancelled = false;
     setTaskLoading(true);
     setTaskError(null);
-    api<TaskStatus>(`/v1/telegram/invites/${encodeURIComponent(cleanId)}/task`)
-      .then((st) => {
+    Promise.all([
+      api<TaskStatus>(
+        `/v1/telegram/invites/${encodeURIComponent(cleanId)}/task`
+      ),
+      api<TaskResult>(
+        `/v1/telegram/invites/${encodeURIComponent(cleanId)}/result`
+      ).catch(() => null),
+    ])
+      .then(([st, res]) => {
         if (cancelled) return;
         setTaskStatus(st);
         setTaskError(null);
+        if (res) {
+          setResult(res);
+          setResultError("");
+        }
       })
       .catch((err) => {
         if (cancelled) return;
@@ -801,7 +476,7 @@ export function InvitePage({
 
     const poll = async () => {
       if (stopped || document.hidden) return;
-      await fetchTaskStatus();
+      await fetchTaskAndLiveResult();
       if (!stopped) {
         timer = window.setTimeout(poll, 1500);
       }
@@ -820,14 +495,14 @@ export function InvitePage({
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [isTaskActive, cleanId, fetchTaskStatus]);
+  }, [isTaskActive, cleanId, fetchTaskAndLiveResult]);
 
-  // Decoupled terminal result fetch (zero polling-completion race!)
+  // Final reconciliation TaskResult fetch when terminal (zero polling-completion race)
   useEffect(() => {
     if (!isSubmitted || !isTaskTerminal || !cleanId) return;
     let cancelled = false;
 
-    const fetchResult = async () => {
+    const fetchFinalResult = async () => {
       setResultLoading(true);
       setResultError("");
       let lastErr: unknown = null;
@@ -842,7 +517,6 @@ export function InvitePage({
           );
           if (cancelled) return;
           setResult(res);
-          if (res.backends?.length) setActiveBackendTab(res.backends[0]);
           setResultError("");
           setResultLoading(false);
           return;
@@ -858,7 +532,7 @@ export function InvitePage({
       }
     };
 
-    fetchResult();
+    fetchFinalResult();
     return () => {
       cancelled = true;
     };
@@ -1081,7 +755,11 @@ export function InvitePage({
         setPreviewError(t("输入内容超过 16 MiB 上限，请精简后再试。"));
         return null;
       }
-      if (invite.allow_pick && offeredItems.length > 0 && selectedItems.length === 0) {
+      if (
+        invite.allow_pick &&
+        offeredItems.length > 0 &&
+        selectedItems.length === 0
+      ) {
         setPreviewError(t("请至少选择 1 个检测项。"));
         return null;
       }
@@ -1403,255 +1081,113 @@ export function InvitePage({
     }
   }
 
-  // Computed KPI & table data for completed task result
-  const resultMetrics = useMemo(() => {
-    if (!result) return null;
-    const total = result.node_order?.length || 0;
-    const byNode = new Map<string, Measurement[]>();
-    let minLatency: number | null = null;
-    let peakDownloadMbps: number | null = null;
-
-    for (const m of result.measurements || []) {
-      if (!byNode.has(m.node_id)) byNode.set(m.node_id, []);
-      byNode.get(m.node_id)!.push(m);
-      if (m.status === "success" && m.has_value) {
-        if (m.unit === "ms" && m.value > 0) {
-          minLatency =
-            minLatency === null ? m.value : Math.min(minLatency, m.value);
-        }
-        if (m.direction === "download" || m.item_id.includes("download")) {
-          const mbps =
-            m.unit === "B/s"
-              ? (m.value * 8) / 1_000_000
-              : m.unit === "Mbps"
-                ? m.value
-                : null;
-          if (mbps !== null && mbps > 0) {
-            peakDownloadMbps =
-              peakDownloadMbps === null
-                ? mbps
-                : Math.max(peakDownloadMbps, mbps);
-          }
-        }
-      }
-    }
-
-    let healthy = 0;
-    for (const nid of result.node_order || []) {
-      const list = byNode.get(nid) || [];
-      if (
-        list.length > 0 &&
-        list.every((m) => m.status === "success" || m.status === "partial")
-      ) {
-        healthy++;
-      }
-    }
-    const issues = Math.max(0, total - healthy);
-    const rate = total > 0 ? Math.round((healthy / total) * 100) : 0;
-    return { total, healthy, issues, rate, minLatency, peakDownloadMbps };
-  }, [result]);
-
-  const itemLabels = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const it of result?.selection?.offered || []) {
-      map.set(it.id, it.label || it.id);
-    }
-    return map;
-  }, [result]);
-
-  const activeResultBackend = useMemo(
-    () => activeBackendTab || result?.backends?.[0] || "",
-    [activeBackendTab, result?.backends]
-  );
-
-  const columnPeaks = useMemo(
-    () => computeColumnPeaks(result?.measurements, activeResultBackend),
-    [result?.measurements, activeResultBackend]
-  );
-
-  const tableRows = useMemo(() => {
-    if (!result) return [];
-    const bid = activeResultBackend;
-    const byNode = new Map<string, Map<string, Measurement>>();
-    for (const m of result.measurements || []) {
-      if (bid && m.backend_id !== bid) continue;
-      if (!byNode.has(m.node_id)) byNode.set(m.node_id, new Map());
-      byNode.get(m.node_id)!.set(m.item_id, m);
-    }
-
-    const q = tableSearch.trim().toLowerCase();
-    return (result.node_order || [])
-      .map((nodeId) => {
-        const name = result.node_names?.[nodeId] || nodeId;
-        const protocol = result.node_protocols?.[nodeId] || "";
-        const entrances = result.node_entrances?.[nodeId] || [];
-        const mMap = byNode.get(nodeId) || new Map<string, Measurement>();
-        const vals = Array.from(mMap.values());
-        const healthy =
-          vals.length > 0 &&
-          vals.every((m) =>
-            ["success", "partial", "skipped", "unsupported"].includes(m.status)
-          );
-        return { nodeId, name, protocol, entrances, mMap, healthy };
-      })
-      .filter((row) => {
-        if (tableRowFilter === "healthy" && !row.healthy) return false;
-        if (tableRowFilter === "issues" && row.healthy) return false;
-        if (
-          q &&
-          !row.name.toLowerCase().includes(q) &&
-          !row.protocol.toLowerCase().includes(q)
-        ) {
-          return false;
-        }
-        return true;
-      });
-  }, [result, activeResultBackend, tableSearch, tableRowFilter]);
-
-  const drawerRow = useMemo(() => {
-    if (!drawerNodeId || !result) return null;
-    const found = tableRows.find((r) => r.nodeId === drawerNodeId);
-    if (found) return found;
-    const bid = activeResultBackend;
-    const mMap = new Map<string, Measurement>();
-    for (const m of result.measurements || []) {
-      if (m.node_id !== drawerNodeId) continue;
-      if (bid && m.backend_id !== bid) continue;
-      mMap.set(m.item_id, m);
-    }
-    const vals = Array.from(mMap.values());
-    return {
-      nodeId: drawerNodeId,
-      name: result.node_names?.[drawerNodeId] || drawerNodeId,
-      protocol: result.node_protocols?.[drawerNodeId] || "",
-      entrances: result.node_entrances?.[drawerNodeId] || [],
-      mMap,
-      healthy:
-        vals.length > 0 &&
-        vals.every((m) =>
-          ["success", "partial", "skipped", "unsupported"].includes(m.status)
-        ),
-    };
-  }, [drawerNodeId, result, tableRows, activeResultBackend]);
-
-  const drawerDownloadMeas = useMemo(() => {
-    if (!drawerRow) return null;
-    return (
-      Array.from(drawerRow.mMap.values()).find((m) =>
-        isDownloadMeasurement(m)
-      ) || null
-    );
-  }, [drawerRow]);
-
-  const drawerUploadMeas = useMemo(() => {
-    if (!drawerRow) return null;
-    return (
-      Array.from(drawerRow.mMap.values()).find((m) => isUploadMeasurement(m)) ||
-      null
-    );
-  }, [drawerRow]);
-
-  const totalPngPages = useMemo(() => {
-    const count =
-      result?.node_order?.length || taskStatus?.progress?.nodes_total || 0;
-    if (count <= DEFAULT_REPORT_PAGE_SIZE) return 1;
-    return Math.max(1, Math.ceil(count / DEFAULT_REPORT_PAGE_SIZE));
-  }, [result?.node_order?.length, taskStatus?.progress?.nodes_total]);
-
-  const effectivePngPage = Math.max(1, Math.min(pngPage, totalPngPages));
-
-  useEffect(() => {
-    setPngPage((p) => (p > totalPngPages ? totalPngPages : p < 1 ? 1 : p));
-  }, [totalPngPages]);
-
-  const pngUrl = useMemo(() => {
-    if (!cleanId || !isSubmitted || !isTaskTerminal) return "";
-    const params = new URLSearchParams();
-    params.set("theme", pngTheme);
-    params.set("scale", "2");
-    params.set("lang", lang);
-    params.set("page", String(effectivePngPage));
-    params.set("page_size", String(DEFAULT_REPORT_PAGE_SIZE));
-    if (pngSortBy) params.set("sort_by", pngSortBy);
-    return `/v1/telegram/invites/${encodeURIComponent(cleanId)}/report.png?${params.toString()}`;
-  }, [
-    cleanId,
-    isSubmitted,
-    isTaskTerminal,
-    pngTheme,
-    lang,
-    effectivePngPage,
-    pngSortBy,
-  ]);
-
-  useEffect(() => {
-    if (pngUrl) {
-      setPngImgLoading(true);
-      setPngImgError(false);
-    }
-  }, [pngUrl]);
-
-  async function copyPngImage() {
-    if (!pngUrl || copyingPng) return;
-    if (
-      !navigator.clipboard?.write ||
-      typeof ClipboardItem === "undefined"
-    ) {
-      toast(t("当前浏览器不支持直接复制图片，请点击「下载 PNG」。"), "warn");
-      return;
-    }
-    setCopyingPng(true);
-    try {
-      const resp = await fetch(pngUrl, {
-        credentials: "same-origin",
-        cache: "no-store",
-      });
-      if (!resp.ok) throw new Error(t("获取报告图片失败。"));
-      const blob = await resp.blob();
-      await navigator.clipboard.write([
-        new ClipboardItem({ "image/png": blob }),
-      ]);
-      haptic("success");
-      toast(t("已复制 PNG 报告图到剪贴板。"), "ok");
-    } catch {
-      toast(t("当前浏览器不支持直接复制图片，请点击「下载 PNG」。"), "warn");
-    } finally {
-      setCopyingPng(false);
-    }
-  }
-
   // ---------------------------------------------------------------------------
-  // State 1: Empty / invalid invite ID
+  // States 1–7: Delegated to InviteStates
   // ---------------------------------------------------------------------------
   if (!cleanId) {
     return (
-      <InviteChrome>
-        <div className="pt-8">
-          <EmptyState
-            icon={<SearchX className="h-5 w-5" />}
-            title={t("邀请链接不完整")}
-            description={t(
-              "未检测到有效的邀请标识，请返回 Telegram 群聊点击邀请卡片重新进入。"
-            )}
-            action={
-              mini ? (
-                <button
-                  type="button"
-                  onClick={closeToGroup}
-                  className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
-                >
-                  {t("返回群聊")}
-                </button>
-              ) : account?.authorized ? (
-                <button
-                  type="button"
-                  onClick={() => navigateTo("home")}
-                  className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
-                >
-                  {t("前往工作台")}
-                </button>
-              ) : undefined
-            }
+      <InviteEmptyState
+        mini={mini}
+        authorized={Boolean(account?.authorized)}
+        onCloseToGroup={closeToGroup}
+      />
+    );
+  }
+
+  if (unauthenticated) {
+    return <InviteUnauthenticatedState onRequestLogin={onRequestLogin} />;
+  }
+
+  if (loading) {
+    return <InviteLoadingState />;
+  }
+
+  if (loadError || !invite) {
+    return (
+      <InviteErrorState
+        error={
+          loadError || {
+            code: "not_found",
+            message: t("邀请不存在或已失效"),
+          }
+        }
+        claimRemainingMs={claimRemainingMs}
+        mini={mini}
+        authorized={Boolean(account?.authorized)}
+        onRetry={() => loadInvite()}
+        onCloseToGroup={closeToGroup}
+      />
+    );
+  }
+
+  if (released) {
+    return (
+      <InviteReleasedState
+        invite={invite}
+        mini={mini}
+        onReopen={() => loadInvite()}
+        onCloseToGroup={closeToGroup}
+      />
+    );
+  }
+
+  if (
+    invite.role === "sponsor" &&
+    !invite.can_submit &&
+    invite.state === "claimed"
+  ) {
+    return (
+      <InviteSponsorClaimedState
+        invite={invite}
+        inviteRemainingMs={inviteRemainingMs}
+        claimRemainingMs={claimRemainingMs}
+        mini={mini}
+        onRefresh={() => loadInvite()}
+        onCloseToGroup={closeToGroup}
+      />
+    );
+  }
+
+  if (invite.state === "pending_confirm") {
+    return (
+      <InvitePendingConfirmState
+        invite={invite}
+        inviteRemainingMs={inviteRemainingMs}
+        claimRemainingMs={claimRemainingMs}
+        mini={mini}
+        openingWorkspace={openingWorkspace}
+        onRefresh={() => loadInvite()}
+        onOpenSponsorWorkspace={handleOpenSponsorWorkspace}
+        onCloseToGroup={closeToGroup}
+      />
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // State 8: Submitted -> Adaptive Wide Report View (max-w-5xl)
+  // ---------------------------------------------------------------------------
+  if (invite.state === "submitted") {
+    return (
+      <InviteChrome wide>
+        <div className="space-y-4">
+          <InviteContextHero
+            invite={invite}
+            inviteRemainingMs={inviteRemainingMs}
+            claimRemainingMs={claimRemainingMs}
+          />
+          <InviteReportView
+            cleanId={cleanId}
+            invite={invite}
+            mini={mini}
+            taskStatus={taskStatus}
+            taskLoading={taskLoading}
+            taskError={taskError}
+            result={result}
+            resultLoading={resultLoading}
+            resultError={resultError}
+            onRetryTask={fetchTaskAndLiveResult}
+            onRetryResult={() => setResultReloadTick((n) => n + 1)}
+            onCloseToGroup={closeToGroup}
           />
         </div>
       </InviteChrome>
@@ -1659,1311 +1195,7 @@ export function InvitePage({
   }
 
   // ---------------------------------------------------------------------------
-  // State 2: Unauthenticated browser visitor guidance
-  // ---------------------------------------------------------------------------
-  if (unauthenticated) {
-    return (
-      <InviteChrome>
-        <div className="pt-4 space-y-4">
-          <div className="card-surface overflow-hidden rounded-2xl">
-            <div className="border-b border-[var(--line)] bg-gradient-to-br from-[var(--brand-soft)] via-transparent to-transparent px-5 py-6 text-center">
-              <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-[var(--brand-line)]">
-                <Send className="h-6 w-6" />
-              </div>
-              <h1 className="text-lg font-semibold tracking-tight text-[var(--ink)]">
-                {t("通过 Telegram 验证受邀身份")}
-              </h1>
-              <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-[var(--muted)]">
-                {t(
-                  "此页面为群聊受邀测速专属入口。为保护群组配额与您的订阅隐私，系统需核验您的 Telegram 身份与群成员资格，无需注册账号。"
-                )}
-              </p>
-            </div>
-
-            <div className="space-y-3 p-5">
-              <div className="rounded-xl border border-[var(--brand-line)] bg-[var(--brand-soft)]/50 p-4">
-                <div className="flex items-start gap-3">
-                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--surface)] text-[var(--brand-ink)] shadow-xs">
-                    <Sparkles className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold text-[var(--ink)]">
-                        {t("推荐：在 Telegram 内免登录打开")}
-                      </span>
-                      <Badge tone="brand">{t("零注册")}</Badge>
-                    </div>
-                    <p className="mt-1 text-xs leading-relaxed text-[var(--ink-2)]">
-                      {t(
-                        "请返回原 Telegram 群聊，点击邀请卡片上的「网页提交」或「私聊提交」按钮，系统将自动完成免登录验身。"
-                      )}
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              {onRequestLogin && (
-                <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-4">
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0 flex-1">
-                      <div className="text-sm font-semibold text-[var(--ink)]">
-                        {t("已有已绑定 Telegram 的网页账号？")}
-                      </div>
-                      <p className="mt-0.5 text-xs leading-relaxed text-[var(--muted)]">
-                        {t("登录该账号后，系统将自动返回此受邀测试页面。")}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={onRequestLogin}
-                      className="btn-secondary inline-flex shrink-0 items-center gap-1.5 self-start whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold sm:self-auto"
-                    >
-                      <LogIn className="h-3.5 w-3.5" />
-                      {t("登录已有账号")}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              <div className="flex items-start gap-2 rounded-xl border border-[var(--ok-line)] bg-[var(--ok-soft)] px-3.5 py-2.5 text-xs text-[var(--ink-2)]">
-                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ok)]" />
-                <span>
-                  {t(
-                    "原始订阅仅用于本次受邀解析，绝不发往群聊，也不会为您开通或暴露任何无关的工作台数据。"
-                  )}
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </InviteChrome>
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // State 3: Loading skeleton
-  // ---------------------------------------------------------------------------
-  if (loading) {
-    return (
-      <InviteChrome>
-        <div className="space-y-4">
-          <div className="flex items-center gap-2 text-xs text-[var(--muted)]">
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--brand)]" />
-            <span>{t("正在核验邀请状态与群成员资格…")}</span>
-          </div>
-          <Skeleton kind="form" />
-        </div>
-      </InviteChrome>
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // State 4: Dedicated Error / Invalid / Expired / Claimed-by-other State
-  // ---------------------------------------------------------------------------
-  if (loadError || !invite) {
-    const errInfo = loadError || {
-      code: "not_found",
-      message: t("邀请不存在或已失效"),
-    };
-    const desc = describeInviteError(errInfo);
-    const toneBox: Record<Tone, string> = {
-      ok: "bg-[var(--ok-soft)] text-[var(--ok)] ring-[var(--ok-line)]",
-      warn: "bg-[var(--warn-soft)] text-[var(--warn)] ring-[var(--warn-line)]",
-      bad: "bg-[var(--bad-soft)] text-[var(--bad)] ring-[var(--bad-line)]",
-      info: "bg-[var(--info-soft)] text-[var(--info)] ring-[var(--info-line)]",
-      neutral:
-        "bg-[var(--surface-2)] text-[var(--muted)] ring-[var(--line-strong)]",
-    };
-
-    return (
-      <InviteChrome>
-        <div className="pt-6">
-          <div className="card-surface mx-auto max-w-lg rounded-2xl p-6 text-center">
-            <div
-              className={`mx-auto mb-3.5 flex h-13 w-13 items-center justify-center rounded-2xl ring-1 ${toneBox[desc.tone]}`}
-            >
-              {desc.icon}
-            </div>
-            <h1 className="text-lg font-semibold tracking-tight text-[var(--ink)]">
-              {desc.title}
-            </h1>
-            <p className="mx-auto mt-2 max-w-sm text-xs leading-relaxed text-[var(--muted)]">
-              {desc.description}
-            </p>
-
-            {errInfo.code === "claimed_by_other" && claimRemainingMs > 0 && (
-              <div className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-[var(--warn-line)] bg-[var(--warn-soft)] px-3 py-1 text-xs font-medium text-[var(--warn)] tabular-nums">
-                <Clock className="h-3.5 w-3.5" />
-                {t("预计最迟释放倒计时：{0}", formatCountdown(claimRemainingMs))}
-              </div>
-            )}
-
-            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-              {desc.retryable && (
-                <button
-                  type="button"
-                  onClick={() => loadInvite()}
-                  className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  {t("重新检查")}
-                </button>
-              )}
-              {errInfo.code === "telegram_unlinked" && !mini && (
-                <button
-                  type="button"
-                  onClick={() => navigateTo("account")}
-                  className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  {t("前往绑定 Telegram")}
-                </button>
-              )}
-              {mini && (
-                <button
-                  type="button"
-                  onClick={closeToGroup}
-                  className={
-                    desc.retryable
-                      ? "btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
-                      : "btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
-                  }
-                >
-                  {t("返回群聊")}
-                </button>
-              )}
-              {!mini && account?.authorized && errInfo.code !== "telegram_unlinked" && (
-                <button
-                  type="button"
-                  onClick={() => navigateTo("home")}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
-                >
-                  {t("前往工作台")}
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      </InviteChrome>
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // State 5: Released confirmation
-  // ---------------------------------------------------------------------------
-  if (released) {
-    return (
-      <InviteChrome>
-        <div className="pt-6">
-          <div className="card-surface mx-auto max-w-lg rounded-2xl p-6 text-center">
-            <div className="mx-auto mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--surface-2)] text-[var(--muted)]">
-              <CheckCircle2 className="h-6 w-6" />
-            </div>
-            <h1 className="text-lg font-semibold text-[var(--ink)]">
-              {t("已放弃本次邀请")}
-            </h1>
-            <p className="mx-auto mt-2 max-w-sm text-xs leading-relaxed text-[var(--muted)]">
-              {invite.recipient_id === 0
-                ? t("名额已释放回群聊，其他群成员现在可以领取此开放邀请。")
-                : t("您已退出此次受邀提交，原群聊邀请在有效期内仍可重新打开。")}
-            </p>
-            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-              {mini && (
-                <button
-                  type="button"
-                  onClick={closeToGroup}
-                  className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
-                >
-                  {t("返回群聊")}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => loadInvite()}
-                className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                {t("重新打开邀请")}
-              </button>
-            </div>
-          </div>
-        </div>
-      </InviteChrome>
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // Shared Context Hero Card (for Form, Pending Confirm, Read-Only Sponsor, and Submitted)
-  // ---------------------------------------------------------------------------
-  const showExpiryCountdown =
-    invite.state === "open" ||
-    invite.state === "claimed" ||
-    invite.state === "pending_confirm";
-  const expiryWarn = inviteRemainingMs > 0 && inviteRemainingMs < 2 * 60 * 1000;
-
-  const contextHero = (
-    <section className="card-surface overflow-hidden rounded-2xl">
-      <div
-        className="h-1 w-full"
-        style={{
-          background:
-            "linear-gradient(90deg, var(--brand), var(--brand-2), #14b8a6)",
-        }}
-      />
-      <div className="px-4 py-3.5 sm:px-5">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="inline-flex max-w-full items-center gap-1.5 text-sm font-semibold text-[var(--ink)] sm:text-base">
-                <Users className="h-4 w-4 shrink-0 text-[var(--brand)]" />
-                <span className="truncate">
-                  {invite.group_title || invite.group_id}
-                </span>
-              </span>
-              {invite.recipient_id === 0 ? (
-                <Badge tone="brand">{t("群内开放名额")}</Badge>
-              ) : (
-                <Badge tone="info">
-                  <UserCheck className="h-3 w-3 shrink-0" />
-                  <span className="max-w-[160px] truncate">
-                    {invite.recipient_name
-                      ? t("定向 · {0}", invite.recipient_name)
-                      : t("定向邀请")}
-                  </span>
-                </Badge>
-              )}
-            </div>
-            <p className="mt-0.5 text-xs text-[var(--muted)]">
-              {t("由 {0} 发起邀请", invite.sponsor_name || t("群成员"))}
-            </p>
-          </div>
-
-          {showExpiryCountdown && (
-            <div className="flex flex-wrap items-center gap-2 sm:shrink-0 sm:flex-col sm:items-end sm:gap-0.5">
-              <span
-                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold tabular-nums ${
-                  expiryWarn
-                    ? "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]"
-                    : "border-[var(--line)] bg-[var(--surface-2)]/70 text-[var(--ink)]"
-                }`}
-              >
-                <Clock className="h-3 w-3" />
-                {t("剩余 {0}", formatCountdown(inviteRemainingMs))}
-              </span>
-              {invite.recipient_id === 0 &&
-                invite.can_submit &&
-                claimRemainingMs > 0 && (
-                  <span className="text-[11px] text-[var(--muted)] tabular-nums">
-                    {t("名额锁定 {0}", formatCountdown(claimRemainingMs))}
-                  </span>
-                )}
-            </div>
-          )}
-        </div>
-
-        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-          <Badge tone={invite.quota_scope === "personal" ? "info" : "neutral"}>
-            {invite.quota_scope === "personal"
-              ? t("个人额度赞助")
-              : t("本群额度")}
-          </Badge>
-          <Badge tone={invite.require_confirm ? "warn" : "ok"}>
-            {invite.require_confirm ? t("需发起人确认") : t("预览后直接开测")}
-          </Badge>
-          {(invite.backends || []).map((bk) => (
-            <Badge key={bk.id} tone="neutral">
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  bk.state === "online"
-                    ? "bg-[var(--ok)]"
-                    : bk.state === "degraded"
-                      ? "bg-[var(--warn)]"
-                      : "bg-[var(--bad)]"
-                }`}
-              />
-              {bk.name || bk.id}
-            </Badge>
-          ))}
-        </div>
-      </div>
-
-      <div className="flex items-center gap-2 border-t border-[var(--line)] bg-[var(--ok-soft)]/55 px-4 py-2 text-[11px] text-[var(--ink-2)] sm:px-5">
-        <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
-        <span>
-          {t("原始订阅仅用于本次解析，绝不发往群聊或泄露给无关成员。")}
-        </span>
-      </div>
-    </section>
-  );
-
-  // ---------------------------------------------------------------------------
-  // State 6: Sponsor watching an open invite currently claimed by another member
-  // ---------------------------------------------------------------------------
-  if (
-    invite.role === "sponsor" &&
-    !invite.can_submit &&
-    invite.state === "claimed"
-  ) {
-    return (
-      <InviteChrome>
-        <div className="space-y-4">
-          {contextHero}
-          <Card>
-            <div className="flex flex-col items-center py-5 text-center">
-              <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--info-soft)] text-[var(--info)]">
-                <Users className="h-6 w-6 animate-pulse" />
-              </div>
-              <h2 className="text-base font-semibold text-[var(--ink)]">
-                {t("已有群成员正在填写此开放邀请")}
-              </h2>
-              <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-[var(--muted)]">
-                {t(
-                  "为避免冲突，当前页面以只读模式展示。对方提交后将自动同步进度，若放弃或租约到期名额会自动释放。"
-                )}
-              </p>
-              {claimRemainingMs > 0 && (
-                <div className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--surface-2)] px-3 py-1 text-xs font-medium text-[var(--ink-2)] tabular-nums">
-                  <Clock className="h-3.5 w-3.5" />
-                  {t("当前租约剩余 {0}", formatCountdown(claimRemainingMs))}
-                </div>
-              )}
-              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => loadInvite()}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  {t("刷新状态")}
-                </button>
-                {mini && (
-                  <button
-                    type="button"
-                    onClick={closeToGroup}
-                    className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
-                  >
-                    {t("返回群聊")}
-                  </button>
-                )}
-              </div>
-            </div>
-          </Card>
-        </div>
-      </InviteChrome>
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // State 7: Pending Sponsor Confirmation
-  // ---------------------------------------------------------------------------
-  if (invite.state === "pending_confirm") {
-    return (
-      <InviteChrome>
-        <div className="space-y-4">
-          {contextHero}
-          <Card>
-            <div className="flex flex-col items-center py-5 text-center">
-              <div className="mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--warn-soft)] text-[var(--warn)] ring-1 ring-[var(--warn-line)]">
-                <Hourglass className="h-6 w-6 animate-pulse" />
-              </div>
-              <Badge tone="warn">{t("等待发起人确认")}</Badge>
-              <h2 className="mt-2.5 text-base font-semibold text-[var(--ink)]">
-                {t("已接收 {0} 个节点，等待确认开测", invite.draft_nodes || 0)}
-              </h2>
-              <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-[var(--muted)]">
-                {t(
-                  "发起人 {0} 确认后测试将立即启动，此页面会自动同步实时进度，您也可以直接返回群聊等待结果。",
-                  invite.sponsor_name || t("群成员")
-                )}
-              </p>
-
-              <div className="mt-4 grid w-full max-w-sm grid-cols-2 gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/60 p-3 text-left text-xs">
-                <div>
-                  <div className="text-[11px] text-[var(--muted)]">
-                    {t("测试方案")}
-                  </div>
-                  <div className="mt-0.5 truncate font-medium text-[var(--ink)]">
-                    {invite.preset?.name || t("默认方案")}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-[var(--muted)]">
-                    {t("已暂存节点")}
-                  </div>
-                  <div className="mt-0.5 font-medium text-[var(--ink)] tabular-nums">
-                    {t("{0} 个", invite.draft_nodes || 0)}
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => loadInvite()}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  {t("刷新状态")}
-                </button>
-                {invite.role === "sponsor" && invite.draft_id && (
-                  <button
-                    type="button"
-                    disabled={openingWorkspace}
-                    onClick={handleOpenSponsorWorkspace}
-                    className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
-                  >
-                    {openingWorkspace ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                    )}
-                    {t("前往工作台确认")}
-                  </button>
-                )}
-                {mini && (
-                  <button
-                    type="button"
-                    onClick={closeToGroup}
-                    className={
-                      invite.role === "sponsor" && invite.draft_id
-                        ? "btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
-                        : "btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
-                    }
-                  >
-                    {t("返回群聊")}
-                  </button>
-                )}
-              </div>
-            </div>
-          </Card>
-        </div>
-      </InviteChrome>
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // State 8: Submitted -> Live Progress & Completed Result View
-  // ---------------------------------------------------------------------------
-  if (invite.state === "submitted") {
-    const taskErrDesc = taskError ? describeInviteError(taskError) : null;
-
-    const total = taskStatus?.progress?.total || 0;
-    const completed =
-      (taskStatus?.progress?.done || 0) +
-      (taskStatus?.progress?.failed || 0) +
-      (taskStatus?.progress?.skipped || 0);
-    const pct =
-      total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0;
-
-    return (
-      <InviteChrome>
-        <div className="space-y-4">
-          {contextHero}
-
-          {taskErrDesc ? (
-            <AlertBanner
-              tone="bad"
-              title={taskErrDesc.title}
-              actions={
-                taskErrDesc.retryable ? (
-                  <button
-                    type="button"
-                    onClick={fetchTaskStatus}
-                    className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
-                  >
-                    {t("重新加载")}
-                  </button>
-                ) : undefined
-              }
-            >
-              {taskErrDesc.description}
-            </AlertBanner>
-          ) : taskLoading || !taskStatus ? (
-            <Skeleton kind="report" />
-          ) : !isTaskTerminal ? (
-            /* Live Progress View */
-            <Card>
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--brand-soft)] text-[var(--brand-ink)]">
-                    <Activity className="h-5 w-5 animate-pulse" />
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-2xl font-bold tabular-nums">
-                        {pct}%
-                      </span>
-                      <Badge tone={statusTone(taskStatus.state)}>
-                        {statusLabel(taskStatus.state)}
-                      </Badge>
-                    </div>
-                    <div className="mt-0.5 text-xs text-[var(--muted)] tabular-nums">
-                      {t("节点完成")} {taskStatus.progress?.nodes_done || 0} /{" "}
-                      {taskStatus.progress?.nodes_total || 0} · {t("检测项")}{" "}
-                      {completed} / {total} · {t("已耗时")}{" "}
-                      {formatElapsed(
-                        taskStatus.progress?.started_at || taskStatus.created_at
-                      )}
-                    </div>
-                  </div>
-                </div>
-                {mini && (
-                  <button
-                    type="button"
-                    onClick={closeToGroup}
-                    className="btn-secondary rounded-xl px-3.5 py-1.5 text-xs font-medium"
-                  >
-                    {t("返回群聊")}
-                  </button>
-                )}
-              </div>
-
-              <div className="mt-4 h-2.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
-                <div
-                  className="h-full rounded-full bg-gradient-to-r from-[var(--brand)] to-[var(--brand-2)] transition-all duration-300"
-                  style={{ width: `${Math.max(4, pct)}%` }}
-                />
-              </div>
-
-              {taskStatus.backend_progress &&
-                Object.keys(taskStatus.backend_progress).length > 0 && (
-                  <div className="mt-4 space-y-2 border-t border-[var(--line)] pt-3.5">
-                    <div className="text-xs font-semibold text-[var(--ink-2)]">
-                      {t("执行节点进度")}
-                    </div>
-                    {Object.entries(taskStatus.backend_progress).map(
-                      ([bid, bp]) => {
-                        const bDone = bp.done + bp.failed + bp.skipped;
-                        const bPct =
-                          bp.total > 0
-                            ? Math.min(100, Math.round((bDone / bp.total) * 100))
-                            : 0;
-                        return (
-                          <div
-                            key={bid}
-                            className="rounded-xl bg-[var(--surface-2)]/70 p-3"
-                          >
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="font-medium text-[var(--ink)]">
-                                {taskStatus.backend_names?.[bid] || bid}
-                              </span>
-                              <span className="text-[var(--muted)] tabular-nums">
-                                {bp.nodes_done}/{bp.nodes_total} {t("节点")} ·{" "}
-                                {bPct}%
-                              </span>
-                            </div>
-                            <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[var(--surface-3)]">
-                              <div
-                                className="h-full rounded-full bg-[var(--brand)] transition-all"
-                                style={{ width: `${bPct}%` }}
-                              />
-                            </div>
-                          </div>
-                        );
-                      }
-                    )}
-                  </div>
-                )}
-
-              <p className="mt-4 text-xs text-[var(--muted)]">
-                {t(
-                  "测试完成后将自动展示完整报告图与节点明细，群聊卡片也会同步更新。"
-                )}
-              </p>
-            </Card>
-          ) : (
-            /* Completed Task Result View */
-            <div className="space-y-4">
-              {/* Completion header + KPI strip */}
-              <Card>
-                <div className="flex flex-wrap items-center justify-between gap-2.5">
-                  <div className="flex items-center gap-2">
-                    <Badge tone={statusTone(taskStatus.state)}>
-                      {statusLabel(taskStatus.state)}
-                    </Badge>
-                    <span className="text-xs text-[var(--muted)]">
-                      {formatDateTime(taskStatus.updated_at || taskStatus.created_at)}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {result && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const ok = await copyText(buildTextSummary(result));
-                            toast(
-                              ok ? t("已复制结果摘要。") : t("复制失败。"),
-                              ok ? "ok" : "error"
-                            );
-                          }}
-                          className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                        >
-                          <Copy className="h-3.5 w-3.5" />
-                          {t("复制摘要")}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            downloadTextFile(
-                              `shione-invite-${cleanId.slice(0, 8)}.csv`,
-                              buildCSV(result),
-                              "text/csv;charset=utf-8"
-                            );
-                          }}
-                          className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                        >
-                          <FileSpreadsheet className="h-3.5 w-3.5" />
-                          {t("导出 CSV")}
-                        </button>
-                      </>
-                    )}
-                    {mini && (
-                      <button
-                        type="button"
-                        onClick={closeToGroup}
-                        className="btn-primary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold"
-                      >
-                        {t("返回群聊")}
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                  <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/60 p-3">
-                    <div className="text-[11px] text-[var(--muted)]">
-                      {t("可用率")}
-                    </div>
-                    <div className="mt-1 text-lg font-bold text-[var(--ink)] tabular-nums">
-                      {resultMetrics ? `${resultMetrics.rate}%` : "—"}
-                    </div>
-                  </div>
-                  <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/60 p-3">
-                    <div className="text-[11px] text-[var(--muted)]">
-                      {t("正常 / 异常节点")}
-                    </div>
-                    <div className="mt-1 text-lg font-bold tabular-nums">
-                      {resultMetrics ? (
-                        <>
-                          <span className="text-[var(--ok)]">
-                            {resultMetrics.healthy}
-                          </span>
-                          <span className="mx-1 text-xs text-[var(--muted)]">
-                            /
-                          </span>
-                          <span
-                            className={
-                              resultMetrics.issues > 0
-                                ? "text-[var(--bad)]"
-                                : "text-[var(--muted)]"
-                            }
-                          >
-                            {resultMetrics.issues}
-                          </span>
-                        </>
-                      ) : (
-                        "—"
-                      )}
-                    </div>
-                  </div>
-                  <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/60 p-3">
-                    <div className="text-[11px] text-[var(--muted)]">
-                      {t("最低延迟")}
-                    </div>
-                    <div className="mt-1 text-lg font-bold text-[var(--ink)] tabular-nums">
-                      {resultMetrics?.minLatency != null
-                        ? `${Math.round(resultMetrics.minLatency)} ms`
-                        : "—"}
-                    </div>
-                  </div>
-                  <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/60 p-3">
-                    <div className="text-[11px] text-[var(--muted)]">
-                      {resultMetrics?.peakDownloadMbps != null
-                        ? t("峰值下载")
-                        : t("节点总数")}
-                    </div>
-                    <div className="mt-1 text-lg font-bold text-[var(--ink)] tabular-nums">
-                      {resultMetrics?.peakDownloadMbps != null
-                        ? `${resultMetrics.peakDownloadMbps.toFixed(1)} Mbps`
-                        : resultMetrics
-                          ? resultMetrics.total
-                          : "—"}
-                    </div>
-                  </div>
-                </div>
-              </Card>
-
-              {/* View mode segmented switcher */}
-              <div className="flex items-center gap-1 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-1">
-                <button
-                  type="button"
-                  onClick={() => setResultTab("png")}
-                  className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
-                    resultTab === "png"
-                      ? "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                      : "text-[var(--muted)] hover:text-[var(--ink)]"
-                  }`}
-                >
-                  <ImageIcon className="h-3.5 w-3.5" />
-                  {t("报告图片")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setResultTab("table")}
-                  className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
-                    resultTab === "table"
-                      ? "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                      : "text-[var(--muted)] hover:text-[var(--ink)]"
-                  }`}
-                >
-                  <TableIcon className="h-3.5 w-3.5" />
-                  {t("节点明细")}
-                </button>
-              </div>
-
-              {resultTab === "png" ? (
-                <Card>
-                  <div className="mb-3.5 space-y-3">
-                    <ReportThemePicker
-                      ariaLabel={t("报告主题")}
-                      value={pngTheme}
-                      onChange={(v) => {
-                        setPngTheme(v);
-                        setPngPage(1);
-                      }}
-                      compact
-                    />
-
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <Select
-                        ariaLabel={t("节点排序")}
-                        value={pngSortBy}
-                        onChange={(v) => {
-                          setPngSortBy(v);
-                          setPngPage(1);
-                        }}
-                        options={PNG_SORT_OPTIONS.map((o) => ({
-                          value: o.value,
-                          label: t(o.label),
-                        }))}
-                        className="w-44 py-1.5 text-xs"
-                      />
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={copyPngImage}
-                          disabled={copyingPng || pngImgError}
-                          className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                        >
-                          {copyingPng ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Copy className="h-3.5 w-3.5" />
-                          )}
-                          {t("复制图片")}
-                        </button>
-                        <a
-                          href={pngUrl}
-                          download={`shione-invite-${cleanId.slice(0, 8)}-p${effectivePngPage}.png`}
-                          className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          {t("下载 PNG")}
-                        </a>
-                        <button
-                          type="button"
-                          onClick={() => setLightboxOpen(true)}
-                          disabled={pngImgError}
-                          className="btn-ghost rounded-lg p-1.5"
-                          aria-label={t("放大查看")}
-                        >
-                          <Maximize2 className="h-4 w-4" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="relative overflow-hidden rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50">
-                    {pngImgLoading && !pngImgError && (
-                      <div className="flex min-h-[200px] items-center justify-center gap-2 text-xs text-[var(--muted)]">
-                        <Loader2 className="h-4 w-4 animate-spin text-[var(--brand)]" />
-                        <span>{t("正在渲染报告图…")}</span>
-                      </div>
-                    )}
-                    {pngImgError ? (
-                      <div className="flex min-h-[180px] flex-col items-center justify-center gap-2 p-6 text-center">
-                        <AlertCircle className="h-5 w-5 text-[var(--bad)]" />
-                        <p className="text-xs text-[var(--muted)]">
-                          {t("报告图片加载失败，请重试。")}
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPngImgError(false);
-                            setPngImgLoading(true);
-                          }}
-                          className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
-                        >
-                          {t("重新加载")}
-                        </button>
-                      </div>
-                    ) : (
-                      <img
-                        src={pngUrl}
-                        alt={t("检测报告")}
-                        onLoad={() => setPngImgLoading(false)}
-                        onError={() => {
-                          setPngImgLoading(false);
-                          setPngImgError(true);
-                        }}
-                        className={`block w-full h-auto cursor-zoom-in ${
-                          pngImgLoading ? "hidden" : ""
-                        }`}
-                        onClick={() => setLightboxOpen(true)}
-                      />
-                    )}
-                  </div>
-
-                  {totalPngPages > 1 && (
-                    <div className="mt-3 flex items-center justify-between gap-2 text-xs">
-                      <button
-                        type="button"
-                        disabled={effectivePngPage <= 1}
-                        onClick={() =>
-                          setPngPage((p) => Math.max(1, Math.min(p, totalPngPages) - 1))
-                        }
-                        className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-medium disabled:opacity-40"
-                      >
-                        <ChevronLeft className="h-3.5 w-3.5" />
-                        {t("上一页")}
-                      </button>
-                      <span className="text-[var(--muted)] tabular-nums">
-                        {t("第 {0} / {1} 页", effectivePngPage, totalPngPages)}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={effectivePngPage >= totalPngPages}
-                        onClick={() =>
-                          setPngPage((p) =>
-                            Math.min(totalPngPages, Math.max(1, p) + 1)
-                          )
-                        }
-                        className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-medium disabled:opacity-40"
-                      >
-                        {t("下一页")}
-                        <ChevronRight className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  )}
-                </Card>
-              ) : (
-                /* Node Details Table */
-                <Card noPadding>
-                  {resultLoading && !result ? (
-                    <div className="p-5">
-                      <Skeleton kind="list" />
-                    </div>
-                  ) : resultError && !result ? (
-                    <div className="p-5">
-                      <AlertBanner
-                        tone="bad"
-                        title={resultError}
-                        actions={
-                          <button
-                            type="button"
-                            onClick={() => setResultReloadTick((n) => n + 1)}
-                            className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
-                          >
-                            {t("重新加载")}
-                          </button>
-                        }
-                      />
-                    </div>
-                  ) : !result || (result.node_order?.length || 0) === 0 ? (
-                    <div className="p-5">
-                      <EmptyState
-                        title={t("暂无节点明细")}
-                        description={t("本次任务未产生可展示的节点测试结果。")}
-                      />
-                    </div>
-                  ) : (
-                    <>
-                      <div className="flex flex-col gap-2.5 border-b border-[var(--line)] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-                        <div className="relative w-full min-w-0 sm:min-w-[160px] sm:flex-1">
-                          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted)]" />
-                          <input
-                            type="text"
-                            value={tableSearch}
-                            onChange={(e) => setTableSearch(e.target.value)}
-                            placeholder={t("搜索节点名称或协议…")}
-                            className="field-input pl-8 py-1.5 text-xs"
-                          />
-                        </div>
-                        <div className="flex items-center gap-1 rounded-lg bg-[var(--surface-2)] p-0.5 text-xs">
-                          {(
-                            [
-                              ["all", t("全部")],
-                              ["healthy", t("正常")],
-                              ["issues", t("异常")],
-                            ] as const
-                          ).map(([val, lbl]) => (
-                            <button
-                              key={val}
-                              type="button"
-                              onClick={() => setTableRowFilter(val)}
-                              className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
-                                tableRowFilter === val
-                                  ? "bg-[var(--surface)] text-[var(--ink)] shadow-xs"
-                                  : "text-[var(--muted)] hover:text-[var(--ink)]"
-                              }`}
-                            >
-                              {lbl}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      {result.backends && result.backends.length > 1 && (
-                        <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--line)] bg-[var(--surface-2)]/40 px-4 py-2">
-                          {result.backends.map((bid) => (
-                            <button
-                              key={bid}
-                              type="button"
-                              onClick={() => setActiveBackendTab(bid)}
-                              className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-                                (activeBackendTab || result.backends[0]) === bid
-                                  ? "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                                  : "text-[var(--muted)] hover:text-[var(--ink)]"
-                              }`}
-                            >
-                              {result.backend_names?.[bid] || bid}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-
-                      <PagedList
-                        key={JSON.stringify([
-                          cleanId,
-                          activeResultBackend,
-                          tableSearch,
-                          tableRowFilter,
-                        ])}
-                        items={tableRows}
-                        pageSize={50}
-                      >
-                        {(page) => (
-                          <>
-                            {/* Mobile dedicated node cards (tap any node for SpeedChart & full diagnostics) */}
-                            <div className="divide-y divide-[var(--line)] md:hidden">
-                              {page.map((row) => (
-                                <button
-                                  key={row.nodeId}
-                                  type="button"
-                                  onClick={() => setDrawerNodeId(row.nodeId)}
-                                  className="flex w-full flex-col gap-2 px-4 py-3 text-left transition-colors hover:bg-[var(--surface-2)]/50 active:bg-[var(--surface-2)]"
-                                >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <div className="flex min-w-0 items-center gap-2">
-                                      <span
-                                        className={`h-2 w-2 shrink-0 rounded-full ${
-                                          row.healthy
-                                            ? "bg-[var(--ok)]"
-                                            : "bg-[var(--bad)]"
-                                        }`}
-                                      />
-                                      <span className="truncate text-sm font-semibold text-[var(--ink)]">
-                                        {row.name}
-                                      </span>
-                                    </div>
-                                    <div className="flex shrink-0 items-center gap-1.5">
-                                      {row.protocol && (
-                                        <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--muted)]">
-                                          {row.protocol}
-                                        </span>
-                                      )}
-                                      <ChevronRight className="h-4 w-4 text-[var(--muted)]" />
-                                    </div>
-                                  </div>
-
-                                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs">
-                                    {(result.selected_items || [])
-                                      .slice(0, 6)
-                                      .map((itemId) => (
-                                        <div
-                                          key={itemId}
-                                          className="flex flex-col gap-0.5"
-                                        >
-                                          <span className="text-[10px] text-[var(--muted)]">
-                                            {itemLabels.get(itemId) || itemId}
-                                          </span>
-                                          <MetricCellView
-                                            measurement={row.mMap.get(itemId)}
-                                            peaks={columnPeaks}
-                                            compact
-                                          />
-                                        </div>
-                                      ))}
-                                    {(result.selected_items || []).length > 6 && (
-                                      <span className="self-end text-[11px] font-medium text-[var(--brand-ink)]">
-                                        +{result.selected_items.length - 6}{" "}
-                                        {t("项详情")}
-                                      </span>
-                                    )}
-                                  </div>
-                                </button>
-                              ))}
-                            </div>
-
-                            {/* Desktop table with inline visualizations & tap-to-inspect drawer */}
-                            <div className="hidden overflow-x-auto md:block">
-                              <table className="w-full border-collapse text-left text-xs">
-                                <thead>
-                                  <tr className="border-b border-[var(--line)] bg-[var(--surface-2)]/50 text-[11px] font-semibold text-[var(--muted)]">
-                                    <th className="sticky left-0 z-10 bg-[var(--surface)] px-3.5 py-2.5">
-                                      {t("节点")}
-                                    </th>
-                                    <th className="px-2.5 py-2.5">{t("协议")}</th>
-                                    {(result.selected_items || []).map((itemId) => (
-                                      <th
-                                        key={itemId}
-                                        className="whitespace-nowrap px-2.5 py-2.5"
-                                      >
-                                        {itemLabels.get(itemId) || itemId}
-                                      </th>
-                                    ))}
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-[var(--line)]">
-                                  {page.map((row) => (
-                                    <tr
-                                      key={row.nodeId}
-                                      onClick={() => setDrawerNodeId(row.nodeId)}
-                                      className="group cursor-pointer transition-colors hover:bg-[var(--surface-2)]"
-                                    >
-                                      <td className="sticky left-0 z-10 max-w-[190px] truncate bg-[var(--surface)] px-3.5 py-2.5 font-medium text-[var(--ink)] transition-colors group-hover:bg-[var(--surface-2)]">
-                                        <span className="inline-flex items-center gap-1.5">
-                                          <span
-                                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                              row.healthy
-                                                ? "bg-[var(--ok)]"
-                                                : "bg-[var(--bad)]"
-                                            }`}
-                                          />
-                                          <span className="truncate">{row.name}</span>
-                                        </span>
-                                      </td>
-                                      <td className="whitespace-nowrap px-2.5 py-2.5">
-                                        <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--muted)]">
-                                          {row.protocol || "—"}
-                                        </span>
-                                      </td>
-                                      {(result.selected_items || []).map((itemId) => (
-                                        <td
-                                          key={itemId}
-                                          className="whitespace-nowrap px-2.5 py-2.5 tabular-nums"
-                                        >
-                                          <MetricCellView
-                                            measurement={row.mMap.get(itemId)}
-                                            peaks={columnPeaks}
-                                          />
-                                        </td>
-                                      ))}
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
-                            </div>
-                          </>
-                        )}
-                      </PagedList>
-                    </>
-                  )}
-                </Card>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Single-Node Diagnostic Drawer with SpeedChart */}
-        {drawerRow &&
-          typeof document !== "undefined" &&
-          createPortal(
-            <div
-              className="fixed inset-0 z-[75] flex justify-end bg-black/50 backdrop-blur-[2px]"
-              onClick={() => setDrawerNodeId(null)}
-            >
-              <div
-                role="dialog"
-                aria-modal="true"
-                aria-label={drawerRow.name}
-                className="flex h-full w-full max-w-md flex-col border-l border-[var(--line)] bg-[var(--surface)] shadow-[var(--shadow-lg)]"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="flex items-start justify-between gap-3 border-b border-[var(--line)] px-5 py-4">
-                  <div className="min-w-0">
-                    <h3 className="truncate text-base font-semibold text-[var(--ink)]">
-                      {drawerRow.name}
-                    </h3>
-                    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
-                      {drawerRow.protocol && (
-                        <Badge tone="neutral">
-                          {drawerRow.protocol.toUpperCase()}
-                        </Badge>
-                      )}
-                      <Badge tone={drawerRow.healthy ? "ok" : "bad"}>
-                        {drawerRow.healthy ? t("正常") : t("存在异常")}
-                      </Badge>
-                      {activeResultBackend && (result?.backends?.length || 0) > 1 && (
-                        <Badge tone="brand">
-                          {result?.backend_names?.[activeResultBackend] ||
-                            activeResultBackend}
-                        </Badge>
-                      )}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    aria-label={t("关闭窗口")}
-                    onClick={() => setDrawerNodeId(null)}
-                    className="rounded-lg p-1.5 text-[var(--muted)] hover:bg-[var(--surface-2)]"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-
-                <div className="flex-1 space-y-3 overflow-y-auto p-5">
-                  {drawerRow.entrances.length > 0 && (
-                    <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-3">
-                      <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-                        {t("入口归属")}
-                      </div>
-                      {drawerRow.entrances.map((ent, idx) => (
-                        <div key={idx} className="mt-1 text-xs text-[var(--ink)]">
-                          {ent.flag} {ent.region || ent.country} {ent.ip}{" "}
-                          {ent.asn ? `· AS${ent.asn}` : ""} {ent.organization}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  <SpeedChart
-                    download={drawerDownloadMeas}
-                    upload={drawerUploadMeas}
-                  />
-
-                  {(result?.selected_items || []).map((itemId) => {
-                    const m = drawerRow.mMap.get(itemId);
-                    const cell = formatMetricCell(m);
-                    const reason = readableReason(m);
-                    const owner = failureOwnerLabel(m?.failure_owner);
-                    const iq = m?.ip_quality;
-                    return (
-                      <div
-                        key={itemId}
-                        className="rounded-xl border border-[var(--line)] p-3.5"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-[var(--ink)]">
-                            {itemLabels.get(itemId) || itemId}
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            {cell.badge && (
-                              <Badge tone={cell.badgeTone || "neutral"}>
-                                {cell.badge}
-                              </Badge>
-                            )}
-                            <Badge tone={cell.tone}>{cell.text}</Badge>
-                          </div>
-                        </div>
-
-                        {cell.hint && (
-                          <div
-                            className={`mt-1.5 text-[11px] font-medium ${
-                              m?.unlock_relation === "cross_region"
-                                ? "text-[var(--warn)]"
-                                : "text-[var(--ok)]"
-                            }`}
-                          >
-                            {cell.hint}
-                          </div>
-                        )}
-
-                        {iq && (
-                          <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
-                            {typeof iq.score === "number" && (
-                              <Badge tone={cell.tone}>
-                                {t("风险分")} {Math.round(iq.score)}/100
-                              </Badge>
-                            )}
-                            {iq.ip_type && (
-                              <Badge tone="neutral">
-                                {formatIPType(iq.ip_type)}
-                              </Badge>
-                            )}
-                            {iq.native === true && (
-                              <Badge tone="ok">{t("原生 IP")}</Badge>
-                            )}
-                            {iq.native === false && (
-                              <Badge tone="warn">{t("广播 IP")}</Badge>
-                            )}
-                            {iq.proxy && <Badge tone="warn">Proxy</Badge>}
-                            {iq.vpn && <Badge tone="warn">VPN</Badge>}
-                            {iq.tor && <Badge tone="bad">Tor</Badge>}
-                            {(iq.tags || []).slice(0, 4).map((tag) => (
-                              <Badge key={tag} tone="neutral">
-                                {tag}
-                              </Badge>
-                            ))}
-                          </div>
-                        )}
-
-                        {owner && (
-                          <div className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--warn)]">
-                            <AlertTriangle className="h-3 w-3" />
-                            {owner}
-                          </div>
-                        )}
-                        {reason && (
-                          <p className="mt-1 text-xs leading-relaxed text-[var(--ink-2)]">
-                            {reason}
-                          </p>
-                        )}
-                        {m?.network && (
-                          <div className="mt-1.5 text-xs text-[var(--muted)]">
-                            {m.network.flag} {m.network.region || m.network.country}{" "}
-                            {m.network.ip}{" "}
-                            {m.network.asn ? `· AS${m.network.asn}` : ""}{" "}
-                            {m.network.organization}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>,
-            document.body
-          )}
-
-        {/* Shared Fullscreen PNG Lightbox */}
-        <PngLightbox
-          open={lightboxOpen && Boolean(pngUrl)}
-          src={pngUrl}
-          alt={t("检测报告")}
-          title={invite.group_title || t("检测报告")}
-          downloadName={`shione-invite-${cleanId.slice(0, 8)}-p${effectivePngPage}.png`}
-          onClose={() => setLightboxOpen(false)}
-          onCopy={copyPngImage}
-          copying={copyingPng}
-        />
-      </InviteChrome>
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // State 9: Active Guest Submission Form
+  // State 9: Active Guest Submission Form (max-w-2xl)
   // ---------------------------------------------------------------------------
   const primaryDisabled =
     submitting ||
@@ -2987,25 +1219,25 @@ export function InvitePage({
             : t("开始测试（{0} 个节点）", preview.filtered);
 
   const bottomActionBar = (
-    <div className="flex items-center gap-2.5">
+    <div className="flex items-center gap-2">
       <button
         type="button"
         disabled={submitting || releasing}
         onClick={handleRelease}
-        className="btn-secondary inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--bad)]"
+        className="btn-secondary inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium text-[var(--muted)] hover:text-[var(--bad)]"
       >
         {releasing ? (
           <Loader2 className="h-3.5 w-3.5 animate-spin" />
         ) : (
           <X className="h-3.5 w-3.5" />
         )}
-        {t("放弃邀请")}
+        <span>{t("放弃邀请")}</span>
       </button>
       <button
         type="button"
         disabled={primaryDisabled}
         onClick={handleSubmit}
-        className="btn-primary flex min-w-0 flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold"
+        className="btn-primary flex min-w-0 flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold"
       >
         {submitting || previewing ? (
           <Loader2 className="h-4 w-4 animate-spin" />
@@ -3024,7 +1256,11 @@ export function InvitePage({
   return (
     <InviteChrome footer={bottomActionBar}>
       <div className="space-y-4">
-        {contextHero}
+        <InviteContextHero
+          invite={invite}
+          inviteRemainingMs={inviteRemainingMs}
+          claimRemainingMs={claimRemainingMs}
+        />
 
         {/* Preset Picker + Categorized Custom Item Selection (allow_pick=true) vs Locked Item Badges */}
         {invite.allow_pick ? (
@@ -3047,18 +1283,19 @@ export function InvitePage({
             }
           >
             {invite.available_presets && invite.available_presets.length > 0 && (
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-2 min-[380px]:grid-cols-2">
                 {invite.available_presets.map((p) => {
                   const key = `${p.kind}:${p.id}`;
-                  const active = Boolean(selectedPresetKey) && selectedPresetKey === key;
+                  const active =
+                    Boolean(selectedPresetKey) && selectedPresetKey === key;
                   return (
                     <button
                       key={key}
                       type="button"
                       onClick={() => selectInvitePreset(p)}
-                      className={`flex items-start gap-3 rounded-xl border p-3 text-left transition-all ${
+                      className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-all ${
                         active
-                          ? "border-[var(--brand)] bg-[var(--brand-soft)] shadow-xs"
+                          ? "border-[var(--brand)] bg-[var(--brand-soft)] shadow-[var(--shadow-xs)]"
                           : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)]/40"
                       }`}
                     >
@@ -3114,7 +1351,11 @@ export function InvitePage({
                     <Sparkles className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
                     <span>{t("自定义检测项")}</span>
                     <Badge tone={selectedItems.length > 0 ? "info" : "warn"}>
-                      {t("已选 {0} / {1}", selectedItems.length, offeredItems.filter((it) => it.enabled).length)}
+                      {t(
+                        "已选 {0} / {1}",
+                        selectedItems.length,
+                        offeredItems.filter((it) => it.enabled).length
+                      )}
                     </Badge>
                   </span>
                   {customItemsOpen ? (
@@ -3126,20 +1367,18 @@ export function InvitePage({
 
                 {customItemsOpen && (
                   <div className="space-y-3.5 border-t border-[var(--line)] p-3.5">
-                    <div className="relative">
-                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted)]" />
-                      <input
-                        type="text"
-                        value={itemSearch}
-                        onChange={(e) => setItemSearch(e.target.value)}
-                        placeholder={t("搜索检测项名称或 ID…")}
-                        className="field-input py-1.5 pl-8 text-xs"
-                      />
-                    </div>
+                    <SearchInput
+                      size="sm"
+                      value={itemSearch}
+                      onChange={setItemSearch}
+                      placeholder={t("搜索检测项名称或 ID…")}
+                    />
 
                     <div className="space-y-3">
                       {groupedOfferedItems.map(([cat, list]) => {
-                        const enabledCount = list.filter((it) => it.enabled).length;
+                        const enabledCount = list.filter(
+                          (it) => it.enabled
+                        ).length;
                         const pickedCount = list.filter((it) =>
                           selectedItems.includes(it.id)
                         ).length;
@@ -3153,15 +1392,16 @@ export function InvitePage({
                                 </span>
                               </span>
                               <div className="flex items-center gap-2 text-[11px]">
-                                {enabledCount > 0 && pickedCount < enabledCount && (
-                                  <button
-                                    type="button"
-                                    onClick={() => selectAllCategory(list)}
-                                    className="font-medium text-[var(--brand-ink)] hover:underline"
-                                  >
-                                    {t("全选")}
-                                  </button>
-                                )}
+                                {enabledCount > 0 &&
+                                  pickedCount < enabledCount && (
+                                    <button
+                                      type="button"
+                                      onClick={() => selectAllCategory(list)}
+                                      className="font-medium text-[var(--brand-ink)] hover:underline"
+                                    >
+                                      {t("全选")}
+                                    </button>
+                                  )}
                                 {pickedCount > 0 && (
                                   <button
                                     type="button"
@@ -3176,16 +1416,21 @@ export function InvitePage({
                             <div className="flex flex-wrap gap-1.5">
                               {list.map((item) => {
                                 const checked = selectedItems.includes(item.id);
-                                const disabledReason =
-                                  !item.enabled
-                                    ? item.reason || item.description || t("当前邀请所选执行节点不支持此检测项")
-                                    : item.description || "";
+                                const disabledReason = !item.enabled
+                                  ? item.reason ||
+                                    item.description ||
+                                    t("当前邀请所选执行节点不支持此检测项")
+                                  : item.description || "";
                                 return (
                                   <button
                                     key={item.id}
                                     type="button"
                                     aria-pressed={checked}
-                                    aria-disabled={!item.enabled && !checked ? true : undefined}
+                                    aria-disabled={
+                                      !item.enabled && !checked
+                                        ? true
+                                        : undefined
+                                    }
                                     onClick={() => toggleInviteItem(item)}
                                     title={disabledReason}
                                     className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
@@ -3214,7 +1459,10 @@ export function InvitePage({
                     </div>
 
                     {selectedItems.length === 0 && (
-                      <AlertBanner tone="warn" title={t("请至少选择 1 个检测项")} />
+                      <AlertBanner
+                        tone="warn"
+                        title={t("请至少选择 1 个检测项")}
+                      />
                     )}
                   </div>
                 )}
@@ -3252,9 +1500,14 @@ export function InvitePage({
                               : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)]"
                           }`}
                         >
-                          {t("默认 ({0}T)", invite.speed?.default_download_threads || 1)}
+                          {t(
+                            "默认 ({0}T)",
+                            invite.speed?.default_download_threads || 1
+                          )}
                         </button>
-                        {allowedThreadPresets(invite.speed?.max_download_threads).map((n) => (
+                        {allowedThreadPresets(
+                          invite.speed?.max_download_threads
+                        ).map((n) => (
                           <button
                             key={n}
                             type="button"
@@ -3297,9 +1550,14 @@ export function InvitePage({
                               : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)]"
                           }`}
                         >
-                          {t("默认 ({0}T)", invite.speed?.default_upload_threads || 1)}
+                          {t(
+                            "默认 ({0}T)",
+                            invite.speed?.default_upload_threads || 1
+                          )}
                         </button>
-                        {allowedThreadPresets(invite.speed?.max_upload_threads).map((n) => (
+                        {allowedThreadPresets(
+                          invite.speed?.max_upload_threads
+                        ).map((n) => (
                           <button
                             key={n}
                             type="button"
@@ -3324,7 +1582,7 @@ export function InvitePage({
             )}
           </Card>
         ) : (
-          <div className="card-surface space-y-3 rounded-2xl px-4 py-3.5 sm:px-5">
+          <div className="card-surface space-y-3 rounded-xl px-4 py-3.5 sm:px-5">
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex min-w-0 items-center gap-2.5">
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--brand-soft)] text-[var(--brand-ink)]">
@@ -3396,33 +1654,26 @@ export function InvitePage({
             ) : undefined
           }
         >
-          {/* Segmented mode switcher */}
-          <div className="mb-3 flex items-center gap-1 rounded-xl bg-[var(--surface-2)] p-1">
-            <button
-              type="button"
-              onClick={() => setInputMode("paste")}
-              className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                inputMode === "paste"
-                  ? "bg-[var(--surface)] text-[var(--ink)] shadow-xs"
-                  : "text-[var(--muted)] hover:text-[var(--ink)]"
-              }`}
-            >
-              <FileText className="h-3.5 w-3.5" />
-              {t("粘贴内容")}
-            </button>
-            <button
-              type="button"
-              onClick={() => setInputMode("file")}
-              className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                inputMode === "file"
-                  ? "bg-[var(--surface)] text-[var(--ink)] shadow-xs"
-                  : "text-[var(--muted)] hover:text-[var(--ink)]"
-              }`}
-            >
-              <FileUp className="h-3.5 w-3.5" />
-              {t("上传文件")}
-            </button>
-          </div>
+          <SegmentedControl<"paste" | "file">
+            ariaLabel={t("节点输入方式")}
+            fullWidth
+            size="sm"
+            className="mb-3"
+            value={inputMode}
+            onChange={setInputMode}
+            options={[
+              {
+                value: "paste",
+                label: t("粘贴内容"),
+                icon: <FileText className="h-3.5 w-3.5" />,
+              },
+              {
+                value: "file",
+                label: t("上传文件"),
+                icon: <FileUp className="h-3.5 w-3.5" />,
+              },
+            ]}
+          />
 
           <input
             ref={fileInputRef}
@@ -3449,38 +1700,24 @@ export function InvitePage({
                 placeholder={t(
                   "粘贴订阅链接、节点分享链接（ss / vmess / vless / trojan / hy2）、Base64 或 Clash YAML…"
                 )}
-                className="field-input min-h-[128px] resize-y font-mono text-xs leading-relaxed"
+                className="field-input min-h-[120px] resize-y font-mono text-xs leading-relaxed"
               />
 
               {inputSummary.isHTTPURL && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/60 px-3 py-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/55 px-3 py-2 text-xs">
                   <span className="text-[var(--ink-2)]">
                     {t("检测到 HTTP(S) 链接，解析方式：")}
                   </span>
-                  <div className="flex items-center gap-1 rounded-lg bg-[var(--surface)] p-0.5">
-                    <button
-                      type="button"
-                      onClick={() => setHttpKind("auto")}
-                      className={`rounded-md px-2 py-1 text-[11px] font-medium ${
-                        httpKind === "auto"
-                          ? "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                          : "text-[var(--muted)]"
-                      }`}
-                    >
-                      {t("自动识别（订阅链接）")}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setHttpKind("share_links")}
-                      className={`rounded-md px-2 py-1 text-[11px] font-medium ${
-                        httpKind === "share_links"
-                          ? "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                          : "text-[var(--muted)]"
-                      }`}
-                    >
-                      {t("按 HTTP 代理节点")}
-                    </button>
-                  </div>
+                  <SegmentedControl<"auto" | "share_links">
+                    ariaLabel={t("HTTP(S) 链接解析方式")}
+                    size="sm"
+                    value={httpKind}
+                    onChange={setHttpKind}
+                    options={[
+                      { value: "auto", label: t("自动识别（订阅链接）") },
+                      { value: "share_links", label: t("按 HTTP 代理节点") },
+                    ]}
+                  />
                 </div>
               )}
             </div>
@@ -3497,13 +1734,13 @@ export function InvitePage({
                 const f = e.dataTransfer.files?.[0];
                 if (f) handleFile(f);
               }}
-              className={`rounded-xl border-2 border-dashed p-6 text-center transition-colors ${
+              className={`rounded-xl border border-dashed p-6 text-center transition-colors ${
                 dragActive
                   ? "border-[var(--brand)] bg-[var(--brand-soft)]"
                   : "border-[var(--line-strong)] bg-[var(--surface-2)]/40 hover:border-[var(--brand-line)]"
               }`}
             >
-              <div className="mx-auto mb-2.5 flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--surface)] text-[var(--brand-ink)] shadow-xs">
+              <div className="mx-auto mb-2.5 flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--line)] bg-[var(--surface)] text-[var(--brand-ink)]">
                 <FileUp className="h-5 w-5" />
               </div>
               {fileName ? (
@@ -3538,7 +1775,7 @@ export function InvitePage({
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="btn-secondary mt-1 inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-medium"
+                    className="btn-secondary mt-1 inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium"
                   >
                     <FileUp className="h-3.5 w-3.5" />
                     {t("选择文件")}
@@ -3591,7 +1828,7 @@ export function InvitePage({
         </Card>
 
         {/* Collapsible Quick Filter */}
-        <section className="card-surface overflow-hidden rounded-2xl">
+        <section className="card-surface overflow-hidden rounded-xl">
           {invite.filter_locked ? (
             <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs sm:px-5">
               <div className="flex items-center gap-2 font-medium text-[var(--ink-2)]">
@@ -3640,7 +1877,7 @@ export function InvitePage({
                 type="button"
                 onClick={() => setFilterOpen((v) => !v)}
                 aria-expanded={filterOpen}
-                className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[var(--surface-2)]/50 sm:px-5"
+                className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--surface-2)]/50 sm:px-5"
               >
                 <div className="flex items-center gap-2">
                   <Filter className="h-4 w-4 text-[var(--brand-ink)]" />
@@ -3661,7 +1898,7 @@ export function InvitePage({
               </button>
 
               {filterOpen && (
-                <div className="space-y-3 border-t border-[var(--line)] px-4 py-4 sm:px-5">
+                <div className="space-y-3 border-t border-[var(--line)] px-4 py-3.5 sm:px-5">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div className="space-y-1">
                       <label
@@ -3771,7 +2008,9 @@ export function InvitePage({
           >
             <p>{previewError}</p>
             <p className="mt-1 text-[11px] text-[var(--muted)]">
-              {t("本次邀请名额尚未消耗，若发起人调整了锁定状态或执行节点，已自动同步最新配置，确认后即可重新预览。")}
+              {t(
+                "本次邀请名额尚未消耗，若发起人调整了锁定状态或执行节点，已自动同步最新配置，确认后即可重新预览。"
+              )}
             </p>
           </AlertBanner>
         )}
@@ -3791,27 +2030,27 @@ export function InvitePage({
             }
           >
             <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="rounded-xl bg-[var(--surface-2)]/70 px-2.5 py-2">
+              <div className="rounded-lg bg-[var(--surface-2)]/70 px-2.5 py-2">
                 <div className="text-[11px] text-[var(--muted)]">
                   {t("识别条数")}
                 </div>
-                <div className="mt-0.5 text-sm font-bold text-[var(--ink)] tabular-nums">
+                <div className="mt-0.5 text-sm font-semibold text-[var(--ink)] tabular-nums">
                   {preview.recognized}
                 </div>
               </div>
-              <div className="rounded-xl bg-[var(--surface-2)]/70 px-2.5 py-2">
+              <div className="rounded-lg bg-[var(--surface-2)]/70 px-2.5 py-2">
                 <div className="text-[11px] text-[var(--muted)]">
                   {t("有效节点")}
                 </div>
-                <div className="mt-0.5 text-sm font-bold text-[var(--ok)] tabular-nums">
+                <div className="mt-0.5 text-sm font-semibold text-[var(--ok)] tabular-nums">
                   {preview.valid}
                 </div>
               </div>
-              <div className="rounded-xl bg-[var(--surface-2)]/70 px-2.5 py-2">
+              <div className="rounded-lg bg-[var(--surface-2)]/70 px-2.5 py-2">
                 <div className="text-[11px] text-[var(--muted)]">
                   {t("待测命中")}
                 </div>
-                <div className="mt-0.5 text-sm font-bold text-[var(--brand-ink)] tabular-nums">
+                <div className="mt-0.5 text-sm font-semibold text-[var(--brand-ink)] tabular-nums">
                   {preview.filtered}
                 </div>
               </div>
@@ -3897,7 +2136,10 @@ export function InvitePage({
                   ))}
                   {preview.invalid && preview.invalid.length > 4 && (
                     <li className="text-[var(--muted)]">
-                      {t("另有 {0} 条无效条目已自动跳过。", preview.invalid.length - 4)}
+                      {t(
+                        "另有 {0} 条无效条目已自动跳过。",
+                        preview.invalid.length - 4
+                      )}
                     </li>
                   )}
                 </ul>
