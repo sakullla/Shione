@@ -275,7 +275,7 @@ func TestSpaceDefaultsAndMultiBackendExplicitSelectionEndToEnd(t *testing.T) {
 		return getJSON(t, client, base+"/v1/tasks/"+topoTask.TaskID, "alice-token", &st) == http.StatusOK && st.State.Terminal()
 	})
 
-	fetchPNG := func(query string) ([]byte, int, int) {
+	fetchPNG := func(query string) ([]byte, int, int, http.Header) {
 		t.Helper()
 		req, _ := http.NewRequest(http.MethodGet, base+"/v1/tasks/"+topoTask.TaskID+"/report.png"+query, nil)
 		req.Header.Set("Authorization", "Bearer alice-token")
@@ -292,15 +292,43 @@ func TestSpaceDefaultsAndMultiBackendExplicitSelectionEndToEnd(t *testing.T) {
 		if err != nil {
 			t.Fatalf("decode report.png%s: %v", query, err)
 		}
-		return raw, cfg.Width, cfg.Height
+		return raw, cfg.Width, cfg.Height, resp.Header.Clone()
 	}
-	matrixBytes, _, matrixH := fetchPNG("?scale=1")
-	topoBytes, _, topoH := fetchPNG("?scale=1&view=topology")
+	matrixBytes, _, matrixH, matrixHdr := fetchPNG("?scale=1&page_size=0")
+	if matrixHdr.Get("X-Report-Page") != "1" || matrixHdr.Get("X-Report-Total-Pages") != "1" {
+		t.Fatalf("matrix ?page_size=0 headers: page=%q total=%q", matrixHdr.Get("X-Report-Page"), matrixHdr.Get("X-Report-Total-Pages"))
+	}
+	if ps, err := strconv.Atoi(matrixHdr.Get("X-Report-Page-Size")); err != nil || ps <= 0 {
+		t.Fatalf("matrix ?page_size=0 X-Report-Page-Size = %q, want auto-computed > 0", matrixHdr.Get("X-Report-Page-Size"))
+	}
+	topoBytes, _, topoH, topoHdr := fetchPNG("?scale=1&view=topology&page_size=0")
+	if topoHdr.Get("X-Report-Total-Pages") != "1" || topoHdr.Get("X-Report-Page-Size") != "0" || topoHdr.Get("X-Report-Page") != "1" {
+		t.Fatalf("topology ?page_size=0 headers: total=%q size=%q page=%q, want 1/0/1",
+			topoHdr.Get("X-Report-Total-Pages"), topoHdr.Get("X-Report-Page-Size"), topoHdr.Get("X-Report-Page"))
+	}
 	if bytes.Equal(matrixBytes, topoBytes) {
 		t.Fatal("expected ?view=topology PNG to differ from regular matrix PNG")
 	}
 	if matrixH <= 0 || topoH <= 0 {
 		t.Fatalf("invalid PNG dimensions: matrixH=%d topoH=%d", matrixH, topoH)
+	}
+
+	// 5. Embedded standalone Web UI exposes blob-safe CSP and zero external CDN links.
+	webResp, err := client.Get(base + "/")
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	defer webResp.Body.Close()
+	webHTML, _ := io.ReadAll(webResp.Body)
+	if webResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET / status = %d", webResp.StatusCode)
+	}
+	csp := webResp.Header.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "img-src 'self' data: blob:") || !strings.Contains(csp, "script-src 'self'") || strings.Contains(csp, "telegram.org") {
+		t.Fatalf("standalone / CSP = %q, want img-src 'self' data: blob: and offline script-src", csp)
+	}
+	if strings.Contains(string(webHTML), "telegram.org") {
+		t.Fatalf("standalone / unexpectedly included telegram.org script")
 	}
 }
 
