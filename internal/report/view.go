@@ -115,11 +115,15 @@ const (
 )
 
 type autoPageMetrics struct {
-	logicalW int
-	chromeH  int
-	avgRowH  int
-	capRows  int
-	valid    bool
+	logicalW      int
+	singleChromeH int
+	firstChromeH  int
+	contChromeH   int
+	lastChromeH   int
+	avgRowH       int
+	minRowH       int
+	capRows       int
+	valid         bool
 }
 
 func measureAutoPageMetrics(view model.ReportView, opts Options) autoPageMetrics {
@@ -142,28 +146,99 @@ func measureAutoPageMetrics(view model.ReportView, opts Options) autoPageMetrics
 	if shouldRenderTopology(sample, opts) {
 		pt := prepareTopology(face, sample, opts)
 		m.logicalW = pt.width
-		m.chromeH = matrixHeaderH + 10 + 34 + 30 + 36
+		const colHeadH = 30
+		m.singleChromeH = matrixHeaderH + 10 + colHeadH + 10 + reportFooterH + 6
+		m.firstChromeH = matrixHeaderH + 10 + colHeadH + 10
+		m.contChromeH = matrixContHeaderH + 8 + colHeadH + 10
+		m.lastChromeH = matrixContHeaderH + 8 + colHeadH + 10 + reportFooterH + 6
 		totalH := pt.tableBodyH
 		if totalH <= 0 || len(sample.Nodes) == 0 {
 			m.avgRowH = 38
+			m.minRowH = 32
 		} else {
-			m.avgRowH = max(34, (totalH+len(sample.Nodes)-1)/len(sample.Nodes))
+			perNodeCeil := (totalH + len(sample.Nodes) - 1) / len(sample.Nodes)
+			perNodeFloor := totalH / len(sample.Nodes)
+			m.avgRowH = max(34, perNodeCeil)
+			m.minRowH = max(20, min(m.avgRowH, perNodeFloor))
 		}
 		m.capRows = autoPageTopoMaxRows
 	} else {
 		ml := sizeMatrix(face, sample, opts)
 		pm := ml.prepare(face, sample, false, opts)
 		m.logicalW = ml.width
-		m.chromeH = matrixHeaderH + 10 + pm.headerRowH + matrixSummaryRowH + 10 + reportFooterH + 12
+		m.singleChromeH = matrixHeaderH + 10 + pm.headerRowH + matrixSummaryRowH + 10 + reportFooterH + 6
+		m.firstChromeH = matrixHeaderH + 10 + pm.headerRowH + matrixSummaryRowH + 10
+		m.contChromeH = matrixContHeaderH + 8 + pm.headerRowH + matrixSummaryRowH + 10
+		m.lastChromeH = matrixContHeaderH + 8 + pm.headerRowH + matrixSummaryRowH + 10 + reportFooterH + 6
 		if len(pm.rows) == 0 {
 			m.avgRowH = matrixRowMinH
+			m.minRowH = matrixRowMinH
 		} else {
 			m.avgRowH = max(matrixRowMinH, (pm.bodyH+len(pm.rows)-1)/len(pm.rows))
+			minH := pm.rows[0].h
+			for _, r := range pm.rows[1:] {
+				if r.h < minH {
+					minH = r.h
+				}
+			}
+			m.minRowH = max(matrixRowMinH, minH)
 		}
 		m.capRows = autoPageDefaultRows
 	}
 	m.valid = m.logicalW > 0
 	return m
+}
+
+func (m autoPageMetrics) pageBounds(totalNodes, pageSize int) (pages, maxH, minH int) {
+	if pageSize <= 0 {
+		pageSize = 1
+	}
+	if totalNodes <= 0 {
+		totalNodes = 1
+	}
+	pages = 1
+	if totalNodes > pageSize {
+		pages = (totalNodes + pageSize - 1) / pageSize
+	}
+	if pages == 1 {
+		maxH = m.singleChromeH + totalNodes*m.avgRowH
+		minH = m.singleChromeH + totalNodes*m.minRowH
+		return pages, maxH, minH
+	}
+	lastRows := totalNodes - (pages-1)*pageSize
+	if lastRows < 1 {
+		lastRows = 1
+	}
+	firstMax := m.firstChromeH + pageSize*m.avgRowH
+	lastMax := m.lastChromeH + lastRows*m.avgRowH
+	maxH = max(firstMax, lastMax)
+
+	firstMin := m.firstChromeH + pageSize*m.minRowH
+	lastMin := m.lastChromeH + lastRows*m.minRowH
+	minH = min(firstMin, lastMin)
+	if pages >= 3 {
+		contMax := m.contChromeH + pageSize*m.avgRowH
+		contMin := m.contChromeH + pageSize*m.minRowH
+		maxH = max(maxH, contMax)
+		minH = min(minH, contMin)
+	}
+	return pages, maxH, minH
+}
+
+func (m autoPageMetrics) upperFits(totalNodes, pageSize, scale int) bool {
+	_, maxH, _ := m.pageBounds(totalNodes, pageSize)
+	if (m.logicalW+maxH)*scale > autoPageMaxDimSum {
+		return false
+	}
+	if float64(maxH) > autoPageMaxAspect*float64(m.logicalW) {
+		return false
+	}
+	return true
+}
+
+func (m autoPageMetrics) aspectFits(totalNodes, pageSize int) bool {
+	_, _, minH := m.pageBounds(totalNodes, pageSize)
+	return float64(m.logicalW) <= autoPageMaxAspect*float64(minH)
 }
 
 // balanceAutoPageSize spreads nodes evenly across the minimum page count when
@@ -178,18 +253,91 @@ func balanceAutoPageSize(maxRows, total int) int {
 	return (total + pages - 1) / pages
 }
 
+// planAutoPageSizeForScale finds the best balanced pageSize at a fixed scale,
+// validating actual first, continuation, and final page heights against both
+// W+H <= 5600 and aspect ratio <= 2.8:1. When allowRelaxCap is true (1x wide
+// tables), it may reduce page count / allow > capRows per page within the
+// upper W+H budget so wide tables never split into flat (>2.8:1) pages.
+func planAutoPageSizeForScale(m autoPageMetrics, totalNodes, scale int, allowRelaxCap bool) (pageSize int, fitsUpper bool, fitsAspect bool) {
+	maxHByRatio := int(math.Floor(autoPageMaxAspect * float64(m.logicalW)))
+	maxHBySum := autoPageMaxDimSum/scale - m.logicalW
+	maxHAllowed := min(maxHBySum, maxHByRatio)
+	hardMax1 := (maxHAllowed - m.singleChromeH) / m.avgRowH
+	hardMaxM := (maxHAllowed - max(m.firstChromeH, m.lastChromeH)) / m.avgRowH
+
+	// 1. Common case: all nodes fit on 1 page within the soft cap and upper bounds.
+	if totalNodes <= m.capRows && totalNodes <= hardMax1 {
+		ps := min(m.capRows, hardMax1)
+		if ps < totalNodes {
+			ps = totalNodes
+		}
+		return ps, m.upperFits(totalNodes, ps, scale), m.aspectFits(totalNodes, ps)
+	}
+
+	// 2. If upper budget cannot even hold 1 multi-page row, clamp cleanly.
+	if hardMaxM <= 0 {
+		return autoPageStrictMin, false, false
+	}
+
+	prefMax := min(m.capRows, hardMaxM)
+	if prefMax < autoPageStrictMin {
+		prefMax = max(1, hardMaxM)
+	}
+	prefPages := 1
+	if totalNodes > prefMax {
+		prefPages = (totalNodes + prefMax - 1) / prefMax
+	}
+	bal := (totalNodes + prefPages - 1) / prefPages
+	if prefPages == 1 {
+		bal = max(prefMax, totalNodes)
+	}
+	up := m.upperFits(totalNodes, bal, scale)
+	asp := m.aspectFits(totalNodes, bal)
+	if up && asp {
+		return bal, true, true
+	}
+
+	// 3. Wide-table aspect recovery: if splitting into prefPages made pages
+	// flatter than 2.8:1, try fewer (taller) pages within the upper W+H budget.
+	if allowRelaxCap && !asp && prefPages > 1 {
+		for p := prefPages - 1; p >= 1; p-- {
+			cand := (totalNodes + p - 1) / p
+			if !m.upperFits(totalNodes, cand, scale) {
+				break
+			}
+			if m.aspectFits(totalNodes, cand) {
+				return cand, true, true
+			}
+		}
+		// Even the fewest upper-fitting pages couldn't reach 2.8:1 (e.g. a very
+		// wide table with very few total nodes): return the tallest valid split.
+		for p := 1; p <= prefPages; p++ {
+			cand := (totalNodes + p - 1) / p
+			if m.upperFits(totalNodes, cand, scale) {
+				return cand, true, m.aspectFits(totalNodes, cand)
+			}
+		}
+	}
+
+	if bal < autoPageStrictMin && prefPages > 1 {
+		bal = autoPageStrictMin
+	}
+	return bal, m.upperFits(totalNodes, bal, scale), m.aspectFits(totalNodes, bal)
+}
+
 // AutoPageLayout computes a clarity-first (pageSize, scale) pair for auto
 // pagination (opts.PageSize <= 0). When opts.PageSize > 0, it preserves the
 // explicit page size and effective scale.
 //
-// In auto mode, it estimates the rendered logical width and compact row height
-// from view and opts so that rendered pages stay within Telegram's lossless
-// photo threshold (W+H <= 5600, aspect ratio <= 2.8:1):
+// In auto mode, it validates actual first, continuation (28pt, no bottom
+// footer), and final page heights so rendered pages stay within Telegram's
+// lossless photo threshold (W+H <= 5600, aspect ratio <= 2.8:1):
 //   - Common node sets (1–35 nodes on standard widths) stay on 1 sharp 2x PNG;
-//   - Moderately wide tables reduce rows/page while keeping 2x HiDPI;
-//   - Ultra-wide multi-column / multi-backend tables (where 2x cannot satisfy
-//     both W+H <= 5600 and W/H <= 2.8 with >= 12 rows) gracefully downgrade to
-//     scale=1 so pages remain sharp, well-proportioned, and album-ready.
+//   - Wide tables reduce rows/page while 2x satisfies both W+H and W/H bounds;
+//   - When 2x pagination would produce flat (>2.8:1) or oversized pages (e.g.
+//     wide/ultra-wide multi-column or multi-backend tables), it gracefully
+//     downgrades to scale=1 and adjusts page count so every page stays sharp,
+//     well-proportioned, and album-ready.
 func AutoPageLayout(view model.ReportView, opts Options) (pageSize int, scale int) {
 	scale = opts.effectiveScale()
 	if opts.PageSize > 0 {
@@ -201,51 +349,32 @@ func AutoPageLayout(view model.ReportView, opts Options) (pageSize int, scale in
 	}
 	totalNodes := max(view.Page.Total, len(view.Nodes))
 
-	maxHByRatio := int(math.Floor(autoPageMaxAspect * float64(m.logicalW)))
-	minHForAspect := int(math.Ceil(float64(m.logicalW) / autoPageMaxAspect))
-
 	if scale > 1 {
-		maxHBySum2x := autoPageMaxDimSum/scale - m.logicalW
-		maxH2x := min(maxHBySum2x, maxHByRatio)
-		rows2x := (maxH2x - m.chromeH) / m.avgRowH
-		if rows2x >= autoPageMinRows && maxHBySum2x >= minHForAspect {
-			if rows2x > m.capRows {
-				rows2x = m.capRows
-			}
-			return balanceAutoPageSize(rows2x, totalNodes), scale
+		ps2, up2, asp2 := planAutoPageSizeForScale(m, totalNodes, scale, false)
+		pages2, _, _ := m.pageBounds(totalNodes, ps2)
+		if up2 && asp2 && (pages2 == 1 || ps2 >= autoPageMinRows) {
+			return ps2, scale
 		}
-		// 2x cannot fit practical rows inside W+H <= 5600 and W/H <= 2.8:
-		// downgrade cleanly to 1x and size pages for 1x clarity bounds.
-		scale = 1
+		ps1, up1, asp1 := planAutoPageSizeForScale(m, totalNodes, 1, true)
+		if !up2 || (pages2 > 1 && ps2 < autoPageMinRows) || (up1 && asp1) {
+			return ps1, 1
+		}
+		// Both scales fail aspect only when totalNodes itself is tiny on 1 page;
+		// keep 2x if 1 page fits W+H <= 5600, else fall back to 1x.
+		if up2 && pages2 == 1 {
+			return ps2, scale
+		}
+		return ps1, 1
 	}
 
-	maxHBySum1x := autoPageMaxDimSum - m.logicalW
-	maxH1x := min(maxHBySum1x, maxHByRatio)
-	avail1x := maxH1x - m.chromeH
-	if avail1x <= 0 {
-		return balanceAutoPageSize(autoPageMinRows, totalNodes), 1
-	}
-	rows1x := avail1x / m.avgRowH
-	if rows1x < autoPageMinRows {
-		rows1x = autoPageMinRows
-	}
-	cap1x := m.capRows
-	if minHForAspect > m.chromeH+cap1x*m.avgRowH {
-		neededForAspect := (minHForAspect - m.chromeH + m.avgRowH - 1) / m.avgRowH
-		if neededForAspect > cap1x && neededForAspect <= rows1x {
-			cap1x = neededForAspect
-		}
-	}
-	if rows1x > cap1x {
-		rows1x = cap1x
-	}
-	return balanceAutoPageSize(rows1x, totalNodes), 1
+	ps1, _, _ := planAutoPageSizeForScale(m, totalNodes, 1, true)
+	return ps1, 1
 }
 
 // AutoPageSize computes a clarity-first page size (nodes per image) at
 // opts.effectiveScale() without altering scale. Callers that can also apply an
-// automatic 1x scale downgrade on ultra-wide tables (such as Telegram photo
-// delivery) should prefer AutoPageLayout(view, opts).
+// automatic 1x scale downgrade on wide/ultra-wide tables (such as Telegram
+// photo/album delivery) should prefer AutoPageLayout(view, opts).
 //
 // Unlike AutoPageLayout, AutoPageSize never switches to a 1x row budget while
 // the caller remains at 2x: on wide tables it reduces rows down to fit 2x
@@ -260,21 +389,8 @@ func AutoPageSize(view model.ReportView, opts Options) int {
 	}
 	totalNodes := max(view.Page.Total, len(view.Nodes))
 	scale := opts.effectiveScale()
-	maxHByRatio := int(math.Floor(autoPageMaxAspect * float64(m.logicalW)))
-	maxHBySum := autoPageMaxDimSum/scale - m.logicalW
-	maxH := min(maxHBySum, maxHByRatio)
-	availH := maxH - m.chromeH
-	if availH <= 0 {
-		return balanceAutoPageSize(autoPageStrictMin, totalNodes)
-	}
-	rows := availH / m.avgRowH
-	if rows < autoPageStrictMin {
-		rows = autoPageStrictMin
-	}
-	if rows > m.capRows {
-		rows = m.capRows
-	}
-	return balanceAutoPageSize(rows, totalNodes)
+	ps, _, _ := planAutoPageSizeForScale(m, totalNodes, scale, scale == 1)
+	return ps
 }
 
 func (o Options) effectiveScale() int {

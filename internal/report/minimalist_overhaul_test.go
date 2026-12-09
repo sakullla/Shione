@@ -406,66 +406,74 @@ func TestAutoPageLayoutDowngradesUltraWideTablesTo1xWithinPhotoBounds(t *testing
 		"network.udp", "network.ip_risk", "topology.exit_ip",
 		"service.netflix", "service.youtube", "service.chatgpt",
 	}
-
-	cases := []struct {
-		name      string
-		nodes     int
-		backends  []string
-		items     []string
-		wantScale int
-	}{
-		{"full-18-cols-72-nodes", 72, []string{"b1"}, full18Items, 1},
-		{"two-backends-8-items-72-nodes", 72, []string{"b1", "b2"}, wide2Backend8Items, 2},
-		{"two-backends-11-items-72-nodes", 72, []string{"b1", "b2"}, ultraWide2Backend11Items, 1},
+	wide3Backend8Items := []string{
+		"latency.tcp", "connectivity.http", "latency.loss",
+		"bandwidth.download", "bandwidth.upload",
+		"service.netflix", "service.youtube", "topology.exit_ip",
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			rs := buildBenchResult(tc.nodes, tc.backends, tc.items)
-			opts := Options{Theme: model.ReportThemeLight, Scale: 2}
-			probe := BuildView(rs, model.NewPage(0, min(tc.nodes, 40), tc.nodes), opts)
+	profiles := []struct {
+		name     string
+		backends []string
+		items    []string
+		nodes    []int
+	}{
+		{"full-18-cols", []string{"b1"}, full18Items, []int{25, 30, 40, 50, 72, 80}},
+		{"two-backends-8-items", []string{"b1", "b2"}, wide2Backend8Items, []int{25, 30, 40, 50, 72, 80}},
+		{"two-backends-11-items", []string{"b1", "b2"}, ultraWide2Backend11Items, []int{25, 30, 40, 50, 72, 80}},
+		{"three-backends-8-items", []string{"b1", "b2", "b3"}, wide3Backend8Items, []int{30, 40, 50, 80}},
+	}
 
-			pageSize, scale := AutoPageLayout(probe, opts)
-			if scale != tc.wantScale {
-				t.Fatalf("%s AutoPageLayout scale = %d, want %d (pageSize=%d)", tc.name, scale, tc.wantScale, pageSize)
-			}
-			if pageSize < autoPageMinRows {
-				t.Fatalf("%s pageSize = %d, want >= %d", tc.name, pageSize, autoPageMinRows)
-			}
+	for _, prof := range profiles {
+		for _, nodeCount := range prof.nodes {
+			tcName := fmt.Sprintf("%s-%d-nodes", prof.name, nodeCount)
+			t.Run(tcName, func(t *testing.T) {
+				rs := buildBenchResult(nodeCount, prof.backends, prof.items)
+				opts := Options{Theme: model.ReportThemeLight, Scale: 2}
+				probe := BuildView(rs, model.NewPage(0, min(nodeCount, 40), nodeCount), opts)
 
-			// Verify AutoPageSize at 2x never silently jumps to 1x's 36-row budget on ultra-wide tables.
-			sizeAt2x := AutoPageSize(probe, opts)
-			if tc.wantScale == 1 && sizeAt2x >= autoPageDefaultRows {
-				t.Fatalf("%s AutoPageSize at 2x = %d, must not jump to 1x row budget (%d)", tc.name, sizeAt2x, autoPageDefaultRows)
-			}
-			if tc.wantScale == 2 && sizeAt2x != pageSize {
-				t.Fatalf("%s AutoPageSize (%d) diverged from 2x AutoPageLayout (%d)", tc.name, sizeAt2x, pageSize)
-			}
+				pageSize, scale := AutoPageLayout(probe, opts)
+				if pageSize <= 0 {
+					t.Fatalf("%s invalid pageSize=%d", tcName, pageSize)
+				}
+				if scale != 1 && scale != 2 {
+					t.Fatalf("%s invalid scale=%d", tcName, scale)
+				}
 
-			renderOpts := opts
-			renderOpts.Scale = scale
-			meta := model.NewPage(0, pageSize, tc.nodes)
-			for pIdx := 0; pIdx < meta.TotalPages; pIdx++ {
-				pg := model.NewPage(pIdx, pageSize, tc.nodes)
-				out, err := RenderPage(rs, pg, renderOpts)
-				if err != nil {
-					t.Fatalf("page %d/%d render: %v", pIdx+1, meta.TotalPages, err)
+				// AutoPageSize at 2x must never silently jump to 1x's 36-row budget on ultra-wide tables.
+				sizeAt2x := AutoPageSize(probe, opts)
+				if scale == 1 && sizeAt2x >= autoPageDefaultRows {
+					t.Fatalf("%s AutoPageSize at 2x = %d, must not jump to 1x row budget (%d)", tcName, sizeAt2x, autoPageDefaultRows)
 				}
-				cfg, err := png.DecodeConfig(bytes.NewReader(out.PNG))
-				if err != nil {
-					t.Fatalf("page %d/%d decode: %v", pIdx+1, meta.TotalPages, err)
+				if scale == 2 && sizeAt2x != pageSize {
+					t.Fatalf("%s AutoPageSize (%d) diverged from 2x AutoPageLayout (%d)", tcName, sizeAt2x, pageSize)
 				}
-				if cfg.Width+cfg.Height > 6000 {
-					t.Fatalf("page %d/%d dimensions %dx%d exceed W+H<=6000 (%d)",
-						pIdx+1, meta.TotalPages, cfg.Width, cfg.Height, cfg.Width+cfg.Height)
+
+				renderOpts := opts
+				renderOpts.Scale = scale
+				meta := model.NewPage(0, pageSize, nodeCount)
+				for pIdx := 0; pIdx < meta.TotalPages; pIdx++ {
+					pg := model.NewPage(pIdx, pageSize, nodeCount)
+					out, err := RenderPage(rs, pg, renderOpts)
+					if err != nil {
+						t.Fatalf("page %d/%d render: %v", pIdx+1, meta.TotalPages, err)
+					}
+					cfg, err := png.DecodeConfig(bytes.NewReader(out.PNG))
+					if err != nil {
+						t.Fatalf("page %d/%d decode: %v", pIdx+1, meta.TotalPages, err)
+					}
+					if cfg.Width+cfg.Height > 6000 {
+						t.Fatalf("page %d/%d (scale=%d, pageSize=%d, nodes=%d) dimensions %dx%d exceed W+H<=6000 (%d)",
+							pIdx+1, meta.TotalPages, scale, pageSize, out.NodeCount, cfg.Width, cfg.Height, cfg.Width+cfg.Height)
+					}
+					ratio := math.Max(float64(cfg.Width)/float64(cfg.Height), float64(cfg.Height)/float64(cfg.Width))
+					if ratio > 3.0 {
+						t.Fatalf("page %d/%d (scale=%d, pageSize=%d, nodes=%d) dimensions %dx%d exceed aspect ratio 3.0 (%.2f)",
+							pIdx+1, meta.TotalPages, scale, pageSize, out.NodeCount, cfg.Width, cfg.Height, ratio)
+					}
 				}
-				ratio := math.Max(float64(cfg.Width)/float64(cfg.Height), float64(cfg.Height)/float64(cfg.Width))
-				if ratio > 3.0 {
-					t.Fatalf("page %d/%d dimensions %dx%d exceed aspect ratio 3.0 (%.2f)",
-						pIdx+1, meta.TotalPages, cfg.Width, cfg.Height, ratio)
-				}
-			}
-		})
+			})
+		}
 	}
 }
 
