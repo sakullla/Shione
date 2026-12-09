@@ -614,12 +614,12 @@ func (b *Bot) checkDeliveryAccess(ctx context.Context, d delivery) error {
 func groupSummary(l lang, state model.TaskState, nodes, ok, failed int, p model.Progress, now time.Time) string {
 	terminal := state.Terminal()
 	head := stateBadge(l, state)
-	lines := []string{hb(head)}
+	var block []string
 	if !terminal && p.Total > 0 {
-		lines[0] = hb(fmt.Sprintf("%s · %.0f%%", head, p.Percent()))
-		lines = append(lines, progressBar(p.Percent()))
+		head = fmt.Sprintf("%s · %.0f%%", head, p.Percent())
+		block = append(block, progressBar(p.Percent()))
 	}
-	lines = append(lines, trf(l, "节点 %d · 成功 %d · 失败 %d", nodes, ok, failed))
+	block = append(block, trf(l, "节点 %d · 成功 %d · 失败 %d", nodes, ok, failed))
 	if !terminal && p.Total > 0 {
 		facts := []string{trf(l, "检测项 %d/%d", min(p.Total, p.Done+p.Failed+p.Skipped), p.Total)}
 		if p.NodesTotal > 0 {
@@ -628,9 +628,9 @@ func groupSummary(l lang, state model.TaskState, nodes, ok, failed int, p model.
 		if p.StartedAt != nil {
 			facts = append(facts, trf(l, "用时 %s", now.Sub(*p.StartedAt).Truncate(time.Second).String()))
 		}
-		lines = append(lines, strings.Join(facts, " · "))
+		block = append(block, strings.Join(facts, " · "))
 	}
-	return strings.Join(lines, "\n")
+	return hb(head) + "\n<blockquote>" + strings.Join(block, "\n") + "</blockquote>"
 }
 
 // deliveryNote lists delivery problems worth the user's attention.

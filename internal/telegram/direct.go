@@ -1019,24 +1019,13 @@ func (b *Bot) styleCard(ctx context.Context, sess *session) error {
 			{mark(eff.Scale == 1, "1x 标准"), "style-scale", "1"},
 		},
 		{
-			{mark(eff.SortBy == "" || eff.SortBy == model.SortOriginal, "按原顺序"), "style-sort", model.SortOriginal},
-			{mark(eff.SortBy == model.SortName, "按名称"), "style-sort", model.SortName},
-			{mark(eff.SortBy == model.SortLatencyAsc, "延迟升序"), "style-sort", model.SortLatencyAsc},
-		},
-		{
-			{mark(eff.SortBy == model.SortDownloadDesc, "下载降序"), "style-sort", model.SortDownloadDesc},
-			{mark(eff.SortBy == model.SortUploadDesc, "上传降序"), "style-sort", model.SortUploadDesc},
-			{mark(eff.SortBy == model.SortUnlocksDesc, "解锁数降序"), "style-sort", model.SortUnlocksDesc},
-		},
-		{
 			{maskLabel, "style-mask", "toggle"},
+			{lblStyleSort, "style-sort-menu", ""},
+		},
+		{
 			{lblHideColumns, "style-hide", ""},
 			{lblPageSize, "style-page", ""},
-		},
-		{
-			{lblStyleTitle, "style-title", ""},
-			{lblStyleBrand, "style-brand", ""},
-			{lblStyleFooter, "style-footer", ""},
+			{lblStyleText, "style-text", ""},
 		},
 	}
 	nav := []choice{{lblResetDefault, "style-reset", ""}}
@@ -1051,6 +1040,75 @@ func (b *Bot) styleCard(ctx context.Context, sess *session) error {
 	}
 	rows = append(rows, nav)
 	return b.card(ctx, sess, formatStyleCard(l, eff), rows...)
+}
+
+func (b *Bot) styleSortCard(ctx context.Context, sess *session) error {
+	l := sess.lang
+	prefs, err := b.ctrl.GetUserPreferences(ctx, sess.Actor)
+	if err != nil {
+		return b.replySessionControlError(ctx, sess, err)
+	}
+	defaults, err := b.ctrl.LoadStoredReportDefaults(ctx)
+	if err != nil {
+		return b.replySessionControlError(ctx, sess, err)
+	}
+	eff := effectiveReportPrefs(prefs.ReportPrefs, defaults)
+	mark := func(active bool, label string) string {
+		if active {
+			return "✓ " + tr(l, label)
+		}
+		return "○ " + tr(l, label)
+	}
+	rows := [][]choice{
+		{
+			{mark(eff.SortBy == "" || eff.SortBy == model.SortOriginal, "按原顺序"), "style-sort", model.SortOriginal},
+			{mark(eff.SortBy == model.SortName, "按名称"), "style-sort", model.SortName},
+		},
+		{
+			{mark(eff.SortBy == model.SortLatencyAsc, "延迟升序"), "style-sort", model.SortLatencyAsc},
+			{mark(eff.SortBy == model.SortDownloadDesc, "下载降序"), "style-sort", model.SortDownloadDesc},
+		},
+		{
+			{mark(eff.SortBy == model.SortUploadDesc, "上传降序"), "style-sort", model.SortUploadDesc},
+			{mark(eff.SortBy == model.SortUnlocksDesc, "解锁数降序"), "style-sort", model.SortUnlocksDesc},
+		},
+		{{lblBackStyle, "style", ""}},
+	}
+	text := hb(tr(l, lblStyleSort)) + "\n<blockquote>" + fact(l, "当前", sortByLabel(l, eff.SortBy)) + "</blockquote>\n" +
+		tr(l, "选择节点在 PNG 报告中的排列顺序，选择后立即生效。")
+	return b.card(ctx, sess, text, rows...)
+}
+
+func (b *Bot) styleTextCard(ctx context.Context, sess *session) error {
+	l := sess.lang
+	prefs, err := b.ctrl.GetUserPreferences(ctx, sess.Actor)
+	if err != nil {
+		return b.replySessionControlError(ctx, sess, err)
+	}
+	defaults, err := b.ctrl.LoadStoredReportDefaults(ctx)
+	if err != nil {
+		return b.replySessionControlError(ctx, sess, err)
+	}
+	eff := effectiveReportPrefs(prefs.ReportPrefs, defaults)
+	valOrDef := func(v string) string {
+		if strings.TrimSpace(v) == "" {
+			return tr(l, "默认")
+		}
+		return esc(v)
+	}
+	summary := []string{
+		fact(l, "标题", valOrDef(eff.Title)),
+		fact(l, "品牌", valOrDef(eff.Brand)),
+		fact(l, "页脚", valOrDef(eff.Footer)),
+	}
+	rows := [][]choice{
+		{{lblStyleTitle, "style-title", ""}, {lblStyleBrand, "style-brand", ""}},
+		{{lblStyleFooter, "style-footer", ""}},
+		{{lblBackStyle, "style", ""}},
+	}
+	text := hb(tr(l, lblStyleText)) + "\n<blockquote>" + strings.Join(summary, "\n") + "</blockquote>\n" +
+		tr(l, "选择要自定义的报告文案，留空则沿用实例默认设置。")
+	return b.card(ctx, sess, text, rows...)
 }
 
 func (b *Bot) styleHideCard(ctx context.Context, sess *session) error {
@@ -1088,7 +1146,7 @@ func (b *Bot) styleHideCard(ctx context.Context, sess *session) error {
 		}
 		cur = listJoin(l, labels)
 	}
-	text := hb(tr(l, "隐藏列")) + "\n" + fact(l, "已隐藏", cur) + "\n" + tr(l, "勾选的列不会出现在 PNG 报告中。")
+	text := hb(tr(l, lblHideColumns)) + "\n<blockquote>" + fact(l, "已隐藏", cur) + "</blockquote>\n" + tr(l, "勾选的列不会出现在 PNG 报告中。")
 	return b.card(ctx, sess, text, rows...)
 }
 
@@ -1125,7 +1183,7 @@ func (b *Bot) stylePageCard(ctx context.Context, sess *session) error {
 	if eff.PageSize > 0 {
 		cur = trf(l, "%d 个/页", eff.PageSize)
 	}
-	text := hb(tr(l, "每页节点")) + "\n" + fact(l, "当前", cur) + "\n" + trf(l, "默认合并为单张长图直出；也可发送 %s 设定分页（0–500）。", hcode("/style page 30"))
+	text := hb(tr(l, lblPageSize)) + "\n<blockquote>" + fact(l, "当前", cur) + "</blockquote>\n" + trf(l, "默认合并为单张长图直出；也可发送 %s 设定分页（0–500）。", hcode("/style page 30"))
 	return b.card(ctx, sess, text, rows...)
 }
 

@@ -418,14 +418,17 @@ func formatPreview(l lang, p control.Preview) string {
 	if p.Filtered == 0 && p.Valid == 0 && (len(p.Failures) > 0 || len(p.Invalid) > 0) {
 		return formatInputFailure(l, p, nil)
 	}
-	lines := []string{hb(trf(l, "测试预览 · %s", quotaLabel(l, p.GroupID)))}
+	head := hb(trf(l, "测试预览 · %s", quotaLabel(l, p.GroupID)))
 	nodes := trf(l, "%d 个", p.Filtered)
 	if p.Recognized != p.Filtered || p.Valid != p.Filtered {
 		nodes += trf(l, "（识别 %d · 有效 %d）", p.Recognized, p.Valid)
 	}
-	lines = append(lines, fact(l, "节点", nodes), fact(l, "来源", inputKindLabel(l, p.Input.Kind)))
+	facts := []string{
+		fact(l, "节点", nodes),
+		fact(l, "来源", inputKindLabel(l, p.Input.Kind)),
+	}
 	if f := filterSummary(l, p.Filter); f != "" {
-		lines = append(lines, fact(l, "筛选", f))
+		facts = append(facts, fact(l, "筛选", f))
 	}
 	var labels []string
 	for _, id := range p.Selection.Selected {
@@ -434,9 +437,9 @@ func formatPreview(l lang, p control.Preview) string {
 		}
 	}
 	if len(labels) == 0 {
-		lines = append(lines, fact(l, "检测", tr(l, "未选择")))
+		facts = append(facts, fact(l, "检测", tr(l, "未选择")))
 	} else {
-		lines = append(lines, fact(l, "检测", trf(l, "%d 项：%s", len(labels), listPreview(l, labels, 3))))
+		facts = append(facts, fact(l, "检测", trf(l, "%d 项：%s", len(labels), listPreview(l, labels, 3))))
 	}
 	if len(p.Backends) > 0 {
 		names := make([]string, 0, len(p.Backends))
@@ -447,10 +450,10 @@ func formatPreview(l lang, p control.Preview) string {
 			}
 			names = append(names, name)
 		}
-		lines = append(lines, fact(l, "后端", listJoin(l, names)))
+		facts = append(facts, fact(l, "后端", listJoin(l, names)))
 	}
 	if tLine := previewThreadsLine(l, p); tLine != "" {
-		lines = append(lines, tLine)
+		facts = append(facts, tLine)
 	}
 	est, left := p.Estimate, p.Usage.Remaining
 	limited := left.Tasks >= 0 || left.DownloadBytes >= 0 || left.UploadBytes >= 0
@@ -459,10 +462,10 @@ func formatPreview(l lang, p control.Preview) string {
 		if !limited {
 			traffic += tr(l, " · 剩余不限")
 		}
-		lines = append(lines, fact(l, "流量", traffic))
+		facts = append(facts, fact(l, "流量", traffic))
 	}
 	if limited {
-		lines = append(lines, fact(l, "额度", trf(l, "剩余 %s · ↓ %s ↑ %s", quotaText(l, left.Tasks), formatBudgetBytes(l, left.DownloadBytes), formatBudgetBytes(l, left.UploadBytes))))
+		facts = append(facts, fact(l, "额度", trf(l, "剩余 %s · ↓ %s ↑ %s", quotaText(l, left.Tasks), formatBudgetBytes(l, left.DownloadBytes), formatBudgetBytes(l, left.UploadBytes))))
 	}
 	for _, bq := range p.Usage.Backends {
 		r := bq.Remaining
@@ -473,8 +476,9 @@ func formatPreview(l lang, p control.Preview) string {
 		if name == "" {
 			name = bq.ID
 		}
-		lines = append(lines, fact(l, "后端额度", esc(name)+" · "+trf(l, "剩余 %s · ↓ %s ↑ %s", quotaText(l, r.Tasks), formatBudgetBytes(l, r.DownloadBytes), formatBudgetBytes(l, r.UploadBytes))))
+		facts = append(facts, fact(l, "后端额度", esc(name)+" · "+trf(l, "剩余 %s · ↓ %s ↑ %s", quotaText(l, r.Tasks), formatBudgetBytes(l, r.DownloadBytes), formatBudgetBytes(l, r.UploadBytes))))
 	}
+	lines := []string{head, "<blockquote>" + strings.Join(facts, "\n") + "</blockquote>"}
 	if p.Valid > 0 && p.Filtered == 0 {
 		lines = append(lines, formatInputFailure(l, p, nil))
 	} else {
@@ -877,23 +881,22 @@ func formatFilter(l lang, filter model.Filter) string {
 	if len(filter.Exclude) > 0 {
 		exclude = esc(listJoin(l, filter.Exclude))
 	}
-	lines := []string{
-		hb(tr(l, "🔍 节点筛选")),
+	facts := []string{
 		fact(l, "包含", include),
 		fact(l, "排除", exclude),
 	}
 	if incRe := strings.TrimSpace(filter.IncludeRegex); incRe != "" {
-		lines = append(lines, fact(l, "包含正则", hcode(incRe)))
+		facts = append(facts, fact(l, "包含正则", hcode(incRe)))
 	}
 	if excRe := strings.TrimSpace(filter.ExcludeRegex); excRe != "" {
-		lines = append(lines, fact(l, "排除正则", hcode(excRe)))
+		facts = append(facts, fact(l, "排除正则", hcode(excRe)))
 	}
 	if len(filter.Protocols) > 0 {
-		lines = append(lines, fact(l, "协议", esc(listJoin(l, filter.Protocols))))
+		facts = append(facts, fact(l, "协议", esc(listJoin(l, filter.Protocols))))
 	} else {
-		lines = append(lines, fact(l, "协议", tr(l, "全部")))
+		facts = append(facts, fact(l, "协议", tr(l, "全部")))
 	}
-	return strings.Join(lines, "\n")
+	return hb(tr(l, "🔍 节点筛选")) + "\n<blockquote>" + strings.Join(facts, "\n") + "</blockquote>"
 }
 
 // itemCounts reports, per category in display order, how many available
@@ -1091,12 +1094,12 @@ func liveStatusView(l lang, view control.TaskStatusView, now time.Time) string {
 		pct = 0
 	}
 	head := stateBadge(l, status.State)
-	lines := []string{hb(head)}
+	var block []string
 	if !terminal {
-		lines[0] = hb(fmt.Sprintf("%s · %.0f%%", head, pct))
-		lines = append(lines, progressBar(pct))
+		head = fmt.Sprintf("%s · %.0f%%", head, pct)
+		block = append(block, progressBar(pct))
 	}
-	lines = append(lines, taskScopeLines(l, view)...)
+	block = append(block, taskScopeLines(l, view)...)
 	var facts []string
 	if p.NodesTotal > 0 {
 		facts = append(facts, trf(l, "节点 %d/%d", p.NodesDone, p.NodesTotal))
@@ -1109,18 +1112,21 @@ func liveStatusView(l lang, view control.TaskStatusView, now time.Time) string {
 	}
 	switch {
 	case len(facts) > 0:
-		lines = append(lines, strings.Join(facts, " · "))
+		block = append(block, strings.Join(facts, " · "))
 	case !terminal:
-		lines = append(lines, tr(l, "等待后端开始"))
+		block = append(block, tr(l, "等待后端开始"))
 	}
-	lines = append(lines, formatBackendRunLines(l, status, view.BackendRuns)...)
+	block = append(block, formatBackendRunLines(l, status, view.BackendRuns)...)
 	if p.Failed > 0 || p.Skipped > 0 {
-		lines = append(lines, fact(l, "异常", trf(l, "失败 %d · 跳过 %d", p.Failed, p.Skipped)))
+		block = append(block, fact(l, "异常", trf(l, "失败 %d · 跳过 %d", p.Failed, p.Skipped)))
 	}
 	if status.Failure != nil && status.Failure.Message != "" {
-		lines = append(lines, fact(l, "原因", esc(truncateRunes(friendlyFailure(l, status.Failure.Message), 120))))
+		block = append(block, fact(l, "原因", esc(truncateRunes(friendlyFailure(l, status.Failure.Message), 120))))
 	}
-	return strings.Join(lines, "\n")
+	if len(block) == 0 {
+		return hb(head)
+	}
+	return hb(head) + "\n<blockquote>" + strings.Join(block, "\n") + "</blockquote>"
 }
 
 // taskScopeLines summarize what this run covers: node count, backends and
@@ -1159,41 +1165,41 @@ func formatStatusView(l lang, view control.TaskStatusView) string {
 	if title == "" {
 		title = tr(l, "节点测试")
 	}
-	lines := []string{hb(stateBadge(l, status.State) + " · " + esc(title))}
+	head := hb(stateBadge(l, status.State) + " · " + esc(title))
 	when := status.CreatedAt.Local().Format("01/02 15:04")
 	if d := elapsed(status, time.Now()); d != "" && status.State.Terminal() {
 		when += " · " + trf(l, "用时 %s", d)
 	}
-	lines = append(lines, fact(l, "时间", when))
+	facts := []string{fact(l, "时间", when)}
 	if p.Total == 0 && !status.State.Terminal() {
-		lines = append(lines, fact(l, "进度", tr(l, "等待执行")))
+		facts = append(facts, fact(l, "进度", tr(l, "等待执行")))
 	} else {
-		lines = append(lines, fact(l, "进度", fmt.Sprintf("%s %.0f%%", progressBar(p.Percent()), p.Percent())))
+		facts = append(facts, fact(l, "进度", fmt.Sprintf("%s %.0f%%", progressBar(p.Percent()), p.Percent())))
 		counts := fmt.Sprintf("%d/%d", min(p.Total, p.Done+p.Failed+p.Skipped), p.Total)
 		if p.NodesTotal > 0 {
 			counts += " · " + trf(l, "节点 %d/%d", p.NodesDone, p.NodesTotal)
 		}
-		lines = append(lines, fact(l, "检测项", counts))
+		facts = append(facts, fact(l, "检测项", counts))
 	}
-	lines = append(lines, formatBackendRunLines(l, status, view.BackendRuns)...)
+	facts = append(facts, formatBackendRunLines(l, status, view.BackendRuns)...)
 	if len(status.ItemLabels) > 0 {
 		labels := make([]string, len(status.ItemLabels))
 		for i, label := range status.ItemLabels {
 			labels[i] = esc(tr(l, label))
 		}
-		lines = append(lines, fact(l, "检测", listPreview(l, labels, 4)))
+		facts = append(facts, fact(l, "检测", listPreview(l, labels, 4)))
 	}
 	if p.Failed > 0 || p.Skipped > 0 {
-		lines = append(lines, fact(l, "异常", trf(l, "失败 %d · 跳过 %d", p.Failed, p.Skipped)))
+		facts = append(facts, fact(l, "异常", trf(l, "失败 %d · 跳过 %d", p.Failed, p.Skipped)))
 	}
 	if status.Failure != nil {
 		reason := friendlyFailure(l, status.Failure.Message)
 		if reason == "" {
 			reason = status.Failure.Code
 		}
-		lines = append(lines, fact(l, "原因", esc(truncateRunes(reason, 120))))
+		facts = append(facts, fact(l, "原因", esc(truncateRunes(reason, 120))))
 	}
-	return strings.Join(lines, "\n")
+	return head + "\n<blockquote>" + strings.Join(facts, "\n") + "</blockquote>"
 }
 
 func sortByLabel(l lang, sortBy string) string {
@@ -1716,28 +1722,28 @@ func formatRuleDetail(l lang, rule control.Rule, isDefault bool, backendNames, i
 	if isDefault {
 		title = "★ " + trf(l, "规则详情 · %s", esc(rule.Name))
 	}
-	lines := []string{hb(title)}
+	var facts []string
 	if isDefault {
-		lines = append(lines, fact(l, "状态", tr(l, "当前默认规则")))
+		facts = append(facts, fact(l, "状态", tr(l, "当前默认规则")))
 	}
 	if len(itemNames) == 0 {
-		lines = append(lines, fact(l, "检测", tr(l, "默认全部可用项")))
+		facts = append(facts, fact(l, "检测", tr(l, "默认全部可用项")))
 	} else {
 		escaped := make([]string, len(itemNames))
 		for i, n := range itemNames {
 			escaped[i] = esc(n)
 		}
-		lines = append(lines, fact(l, "检测", trf(l, "%d 项：%s", len(escaped), listPreview(l, escaped, 4))))
+		facts = append(facts, fact(l, "检测", trf(l, "%d 项：%s", len(escaped), listPreview(l, escaped, 4))))
 	}
 	if len(backendNames) > 0 {
 		escaped := make([]string, len(backendNames))
 		for i, n := range backendNames {
 			escaped[i] = esc(n)
 		}
-		lines = append(lines, fact(l, "后端", listJoin(l, escaped)))
+		facts = append(facts, fact(l, "后端", listJoin(l, escaped)))
 	}
 	if f := filterSummary(l, rule.Filter); f != "" {
-		lines = append(lines, fact(l, "筛选", f))
+		facts = append(facts, fact(l, "筛选", f))
 	}
 	var pParts []string
 	if rule.Params.Concurrency > 0 {
@@ -1763,13 +1769,12 @@ func formatRuleDetail(l lang, rule control.Rule, isDefault bool, backendNames, i
 		pParts = append(pParts, sortByLabel(l, sortBy))
 	}
 	if len(pParts) > 0 {
-		lines = append(lines, fact(l, "参数", strings.Join(pParts, " · ")))
+		facts = append(facts, fact(l, "参数", strings.Join(pParts, " · ")))
 	}
 	if rule.PerNodeLimit != nil && (rule.PerNodeLimit.DownloadBytes > 0 || rule.PerNodeLimit.UploadBytes > 0) {
-		lines = append(lines, fact(l, "单节点流量", formatPerNodeLimit(l, rule.PerNodeLimit)))
+		facts = append(facts, fact(l, "单节点流量", formatPerNodeLimit(l, rule.PerNodeLimit)))
 	}
-	lines = append(lines, trf(l, "快捷直测：%s", hcode("/test #"+rule.Name)))
-	return strings.Join(lines, "\n")
+	return hb(title) + "\n<blockquote>" + strings.Join(facts, "\n") + "</blockquote>\n" + trf(l, "快捷直测：%s", hcode("/test #"+rule.Name))
 }
 
 const helpZH = `<b>❓ 汐音 · 使用帮助</b>

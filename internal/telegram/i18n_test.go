@@ -194,7 +194,24 @@ func TestEnglishUserGetsEnglishCards(t *testing.T) {
 	if !strings.Contains(styleCard.Text, "Report style") {
 		t.Fatalf("style = %q", styleCard.Text)
 	}
+	findButton(t, styleCard, "↕️ Sort order")
+	findButton(t, styleCard, "✍️ Title & copy")
 	noChinese("style", styleCard)
+
+	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, styleCard, "↕️ Sort order")
+	enSort := e.api.cardAt(t, 200, 0)
+	if enSort.ID != styleCard.ID || !strings.Contains(enSort.Text, "<blockquote>") {
+		t.Fatalf("en sort sub-view = %+v", enSort)
+	}
+	noChinese("style sort", enSort)
+	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, enSort, "← Back to style")
+
+	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, e.api.cardAt(t, 200, 0), "✍️ Title & copy")
+	enCopy := e.api.cardAt(t, 200, 0)
+	if enCopy.ID != styleCard.ID || !strings.Contains(enCopy.Text, "<blockquote>") {
+		t.Fatalf("en text sub-view = %+v", enCopy)
+	}
+	noChinese("style copy", enCopy)
 
 	send("/preview " + nativeYAML)
 	preview := e.api.cardAt(t, 200, 0)

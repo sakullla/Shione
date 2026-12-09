@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tideecho/tideecho/internal/control"
 	"github.com/tideecho/tideecho/internal/engine"
@@ -426,5 +427,134 @@ func TestUnsupportedProtocolShowsActionableGuidanceWithoutButtons(t *testing.T) 
 	}
 	if strings.Contains(mixedFiltered, "暂不支持 socks5:// 分享链接") {
 		t.Fatalf("mixed filtered preview showed unsupported-protocol block instead of filter exclusion: %q", mixedFiltered)
+	}
+}
+
+func TestStreamlinedStyleSubViewsAndBlockquoteCards(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+
+	// 1. /style main card is streamlined (<= 6 rows, <= 14 buttons) with Sort & Copy sub-views.
+	e.send(200, "/style")
+	sc := e.api.cardAt(t, 200, 0)
+	if len(sc.Markup.Rows) > 6 || buttonCount(sc, true) > 14 {
+		t.Fatalf("streamlined /style still overloaded: %d rows, %d buttons: %+v", len(sc.Markup.Rows), buttonCount(sc, true), sc.Markup.Rows)
+	}
+	findButton(t, sc, lblStyleSort)
+	findButton(t, sc, lblStyleText)
+	findButton(t, sc, lblHideColumns)
+	findButton(t, sc, lblPageSize)
+
+	// Sort sub-view updates SortBy and returns to the main style card.
+	e.click(t, 200, sc, lblStyleSort)
+	sortCard := e.api.cardAt(t, 200, 0)
+	if sortCard.ID != sc.ID || !strings.Contains(sortCard.Text, "<blockquote>") {
+		t.Fatalf("sort sub-view = %+v", sortCard)
+	}
+	e.click(t, 200, sortCard, "○ 解锁数降序")
+	afterSort := e.api.cardAt(t, 200, 0)
+	if afterSort.ID != sc.ID || !strings.Contains(afterSort.Text, "解锁数降序") {
+		t.Fatalf("style after sort = %+v", afterSort)
+	}
+
+	// Copy/Text sub-view exposes Title/Brand/Footer in blockquote layout.
+	e.click(t, 200, afterSort, lblStyleText)
+	textCard := e.api.cardAt(t, 200, 0)
+	if textCard.ID != sc.ID || !strings.Contains(textCard.Text, "<blockquote>") {
+		t.Fatalf("text sub-view = %+v", textCard)
+	}
+	findButton(t, textCard, lblStyleTitle)
+	findButton(t, textCard, lblStyleBrand)
+	findButton(t, textCard, lblStyleFooter)
+	e.click(t, 200, textCard, lblStyleTitle)
+	e.send(200, "Linear Digest")
+	if prefs, err := e.ctrl.GetUserPreferences(ctx, "200"); err != nil || prefs.ReportPrefs.Title != "Linear Digest" {
+		t.Fatalf("style title pref = %+v err=%v", prefs, err)
+	}
+
+	// Hide & Page sub-views use blockquote fact blocks.
+	e.send(200, "/style")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblHideColumns)
+	if hideCard := e.api.cardAt(t, 200, 0); !strings.Contains(hideCard.Text, "<blockquote>") {
+		t.Fatalf("styleHideCard lacks blockquote: %q", hideCard.Text)
+	}
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblBackStyle)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblPageSize)
+	if pageCard := e.api.cardAt(t, 200, 0); !strings.Contains(pageCard.Text, "<blockquote>") {
+		t.Fatalf("stylePageCard lacks blockquote: %q", pageCard.Text)
+	}
+
+	// 2. Upgraded formatting cards render structured blockquote fact blocks.
+	e.send(200, "/preview "+nativeYAML)
+	if prev := e.api.cardAt(t, 200, 0).Text; !strings.Contains(prev, "<blockquote>") {
+		t.Fatalf("formatPreview lacks blockquote: %q", prev)
+	}
+	if flt := formatFilter(langZH, model.Filter{Include: []string{"HK"}}); !strings.Contains(flt, "<blockquote>") {
+		t.Fatalf("formatFilter lacks blockquote: %q", flt)
+	}
+	now := time.Now()
+	st := model.TaskStatus{
+		State:     model.TaskRunning,
+		CreatedAt: now,
+		Progress:  model.Progress{Total: 4, Done: 2, NodesTotal: 2, NodesDone: 1, StartedAt: &now},
+	}
+	if live := liveStatusView(langZH, control.TaskStatusView{TaskStatus: st}, now); !strings.Contains(live, "<blockquote>") {
+		t.Fatalf("liveStatusView lacks blockquote: %q", live)
+	}
+	if detail := formatStatusView(langZH, control.TaskStatusView{TaskStatus: st}); !strings.Contains(detail, "<blockquote>") {
+		t.Fatalf("formatStatusView lacks blockquote: %q", detail)
+	}
+	if ruleText := formatRuleDetail(langZH, control.Rule{Name: "HK-Fast"}, true, []string{"本地"}, []string{"TCP 延迟"}); !strings.Contains(ruleText, "<blockquote>") {
+		t.Fatalf("formatRuleDetail lacks blockquote: %q", ruleText)
+	}
+	grp := groupSummary(langZH, model.TaskRunning, 4, 3, 1, st.Progress, now)
+	if !strings.Contains(grp, "<blockquote>") || !strings.HasPrefix(grp, "<b>⏳ 检测中") {
+		t.Fatalf("groupSummary lacks blockquote/header: %q", grp)
+	}
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblItems)
+	if itemsCard := e.api.cardAt(t, 200, 0).Text; !strings.Contains(itemsCard, "<blockquote>") {
+		t.Fatalf("itemsCategoryOverviewCard lacks blockquote: %q", itemsCard)
+	}
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblDone)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblBackends)
+	if bkCard := e.api.cardAt(t, 200, 0).Text; !strings.Contains(bkCard, "<blockquote>") {
+		t.Fatalf("backendsCard lacks blockquote: %q", bkCard)
+	}
+
+	// 3. Open invite card removes duplicate claimer line and eliminates stacked symbols on adjust sub-cards.
+	setupGroup(t, e)
+	if _, err := e.ctrl.SaveRule(ctx, "100", control.RuleInput{GroupID: "-10001", Name: "MyRule", Backends: []string{"b1"}, Items: []string{engine.ItemTCPPing}}); err != nil {
+		t.Fatal(err)
+	}
+	e.groupMsg(t, &Message{MessageID: 101, ThreadID: 55, From: &User{ID: 200, FirstName: "Sponsor"}, Text: "/invite@TestBot open"})
+	openCard := e.api.cardAt(t, -10001, 55)
+	if strings.Contains(openCard.Text, "认领人") || !strings.Contains(openCard.Text, "截止") {
+		t.Fatalf("open invite card unexpected density: %q", openCard.Text)
+	}
+	e.click(t, 200, openCard, lblAdjust)
+	adj := e.api.cardAt(t, -10001, 55)
+	e.click(t, 200, adj, lblBackends)
+	bkAdj := e.api.cardAt(t, -10001, 55)
+	if !strings.Contains(bkAdj.Text, "<blockquote>") {
+		t.Fatalf("invite backend adjust card lacks blockquote: %q", bkAdj.Text)
+	}
+	for _, row := range bkAdj.Markup.Rows {
+		for _, btn := range row {
+			if strings.Contains(btn.Text, "✓ 🟢") || strings.Contains(btn.Text, "✓ 🟡") || strings.Contains(btn.Text, "✓ 🔴") {
+				t.Fatalf("invite backend button stacked symbols: %q", btn.Text)
+			}
+		}
+	}
+	e.click(t, 200, bkAdj, lblBackAdjust)
+	e.click(t, 200, e.api.cardAt(t, -10001, 55), lblPresets)
+	e.click(t, 200, e.api.cardAt(t, -10001, 55), "📌 MyRule")
+	e.click(t, 200, e.api.cardAt(t, -10001, 55), lblPresets)
+	presetAdj := e.api.cardAt(t, -10001, 55)
+	for _, row := range presetAdj.Markup.Rows {
+		for _, btn := range row {
+			if strings.Contains(btn.Text, "✓ 📌") {
+				t.Fatalf("invite rule button stacked symbols: %q", btn.Text)
+			}
+		}
 	}
 }

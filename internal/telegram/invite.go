@@ -797,9 +797,9 @@ func (b *Bot) inviteModeDisplay(l lang, inv inviteRecord) string {
 func (b *Bot) inviteRecipientDisplay(l lang, ln launch, inv inviteRecord) string {
 	if inv.Recipient == 0 {
 		if inv.State == inviteStateClaimed && inv.ClaimedBy > 0 {
-			return trf(l, "开放邀请 · %s 填写中", userMention(inv.ClaimedBy, inv.ClaimedName))
+			return trf(l, "%s 填写中（2 分钟未提交自动释放）", userMention(inv.ClaimedBy, inv.ClaimedName))
 		}
-		return esc(tr(l, "本群开放（先到先得）"))
+		return esc(tr(l, "本群开放"))
 	}
 	if inv.Recipient == ln.TGID {
 		return userMention(ln.TGID, inv.SponsorName) + "（" + esc(tr(l, "仅本人提交")) + "）"
@@ -838,7 +838,7 @@ func (b *Bot) renderGroupInviteCard(ctx context.Context, ln launch, inv inviteRe
 			fact(lg, "状态", esc(tr(lg, "已由发起人取消"))),
 		}
 		text := hb(tr(lg, "⏹ 测试邀请已取消")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
-		keys, err := b.keys(ctx, sess, [][]choice{{{"🔁 重新发起", "inv-reissue", inv.ID}}})
+		keys, err := b.keys(ctx, sess, [][]choice{{{lblReissueInvite, "inv-reissue", inv.ID}}})
 		return text, keys, err
 
 	case inviteStateExpired:
@@ -849,7 +849,7 @@ func (b *Bot) renderGroupInviteCard(ctx context.Context, ln launch, inv inviteRe
 			fact(lg, "状态", esc(tr(lg, "已超过 15 分钟有效期"))),
 		}
 		text := hb(tr(lg, "⌛ 测试邀请已过期")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
-		keys, err := b.keys(ctx, sess, [][]choice{{{"🔁 重新发起", "inv-reissue", inv.ID}}})
+		keys, err := b.keys(ctx, sess, [][]choice{{{lblReissueInvite, "inv-reissue", inv.ID}}})
 		return text, keys, err
 
 	case inviteStatePendingConfirm:
@@ -866,7 +866,7 @@ func (b *Bot) renderGroupInviteCard(ctx context.Context, ln launch, inv inviteRe
 			fact(lg, "额度", quotaText),
 		}
 		text := hb(trf(lg, "⏳ 已接收 %d 个节点，等待发起人确认", inv.DraftNodes)) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
-		confirmRow := []button{{Text: tr(lg, "✅ 前往私聊确认"), URL: "https://t.me/" + name + "?start=launch_" + inv.ID, Style: "success"}}
+		confirmRow := []button{{Text: tr(lg, lblDMConfirmInvite), URL: "https://t.me/" + name + "?start=launch_" + inv.ID, Style: "success"}}
 		if b.cfg.MiniAppName != "" {
 			confirmRow = append(confirmRow, button{Text: tr(lg, lblAppContinue), URL: miniAppURL(name, b.cfg.MiniAppName, "launch_"+inv.ID)})
 		}
@@ -891,14 +891,10 @@ func (b *Bot) renderGroupInviteCard(ctx context.Context, ln launch, inv inviteRe
 			fact(lg, "方案", presetText),
 			fact(lg, "后端", backendsText),
 			fact(lg, "额度", quotaText),
-			fact(lg, "模式", modeText),
+			fact(lg, "模式", modeText+" · "+trf(lg, "%s 截止", esc(deadline))),
 		}
 		if filterLine != "" {
 			lines = append(lines, filterLine)
-		}
-		lines = append(lines, fact(lg, "截止", esc(deadline)))
-		if inv.State == inviteStateClaimed && inv.ClaimedBy > 0 {
-			lines = append(lines, fact(lg, "认领人", userMention(inv.ClaimedBy, inv.ClaimedName)+"（"+esc(tr(lg, "2 分钟未提交自动释放"))+"）"))
 		}
 		text := hb(title) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
 
@@ -907,9 +903,9 @@ func (b *Bot) renderGroupInviteCard(ctx context.Context, ln launch, inv inviteRe
 		if b.cfg.MiniAppName != "" {
 			appURL := miniAppURL(name, b.cfg.MiniAppName, "invite_"+inv.ID)
 			keys = append(keys, []button{{Text: tr(lg, lblAppSubmit), URL: appURL, Style: "primary"}})
-			keys = append(keys, []button{{Text: tr(lg, "💬 私聊提交"), URL: dmURL}})
+			keys = append(keys, []button{{Text: tr(lg, lblDMSubmit), URL: dmURL}})
 		} else {
-			keys = append(keys, []button{{Text: tr(lg, "💬 私聊提交"), URL: dmURL, Style: "primary"}})
+			keys = append(keys, []button{{Text: tr(lg, lblDMSubmit), URL: dmURL, Style: "primary"}})
 		}
 		ctrlKeys, err := b.keys(ctx, sess, [][]choice{
 			{{lblAdjust, "inv-cfg", inv.ID}, {lblCancel, "inv-cancel", inv.ID}},
@@ -969,21 +965,21 @@ func (b *Bot) renderInviteAdjustCard(ctx context.Context, ln launch, inv inviteR
 		fact(lg, "模式", esc(b.inviteModeDisplay(lg, inv))),
 	}
 	text := hb(tr(lg, "🛠 调整邀请配置")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
-	pickLabel := "☐ " + tr(lg, "允许受邀人自选")
+	pickLabel := lblAllowInviteePickOff
 	if inv.AllowPick {
-		pickLabel = "✓ " + tr(lg, "允许受邀人自选")
+		pickLabel = lblAllowInviteePickOn
 	}
-	confirmLabel := "☐ " + tr(lg, "需我确认后再测")
+	confirmLabel := lblRequireConfirmOff
 	if inv.RequireConfirm {
-		confirmLabel = "✓ " + tr(lg, "需我确认后再测")
+		confirmLabel = lblRequireConfirmOn
 	}
-	targetLabel := tr(lg, "👥 切换为开放邀请")
+	targetLabel := lblToggleOpenInvite
 	if inv.Recipient == 0 {
-		targetLabel = tr(lg, "👤 切回仅本人提交")
+		targetLabel = lblToggleSelfInvite
 	}
-	quotaBtn := tr(lg, "💳 切到个人额度")
+	quotaBtn := lblSwitchPersonalQuota
 	if ln.GroupID == "" {
-		quotaBtn = tr(lg, "💳 切回本群额度")
+		quotaBtn = lblSwitchGroupQuota
 	}
 	rows := [][]choice{
 		{{lblPresets, "inv-presets", inv.ID}, {lblPickItems, "inv-items", inv.ID}},
@@ -1024,7 +1020,7 @@ func (b *Bot) renderInvitePresetsAdjust(ctx context.Context, ln launch, inv invi
 	for _, r := range cat.Rules {
 		prefix := "📌 "
 		if inv.PresetKind == "rule" && inv.PresetID == r.ID {
-			prefix = "✓ 📌 "
+			prefix = "✓ "
 		}
 		rows = append(rows, []choice{{prefix + r.Name, "inv-set-rule", inv.ID + "|" + r.ID}})
 	}
@@ -1041,9 +1037,10 @@ func (b *Bot) renderInviteBackendsAdjust(ctx context.Context, ln launch, inv inv
 		return "", nil, err
 	}
 	var rows [][]choice
+	var lines []string
 	for _, bk := range cat.Backends {
 		selected := slices.Contains(inv.Backends, bk.ID)
-		mark := ""
+		mark := "○ "
 		if selected {
 			mark = "✓ "
 		}
@@ -1051,11 +1048,11 @@ func (b *Bot) renderInviteBackendsAdjust(ctx context.Context, ln launch, inv inv
 		if name == "" {
 			name = bk.ID
 		}
-		label := fmt.Sprintf("%s%s %s (%s)", mark, backendDot(bk.State), name, backendStateName(lg, bk.State))
-		rows = append(rows, []choice{{label, "inv-toggle-backend", inv.ID + "|" + bk.ID}})
+		lines = append(lines, backendDot(bk.State)+" "+fact(lg, name, backendStateName(lg, bk.State)))
+		rows = append(rows, []choice{{mark + name, "inv-toggle-backend", inv.ID + "|" + bk.ID}})
 	}
 	rows = append(rows, []choice{{lblBackAdjust, "inv-cfg", inv.ID}})
-	text := hb(tr(lg, "🖥 选择邀请执行后端")) + "\n" + tr(lg, "至少保留 1 个在线后端。")
+	text := hb(tr(lg, "🖥 选择邀请执行后端")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>\n" + tr(lg, "至少保留 1 个在线后端。")
 	sess := &session{Actor: ln.Actor, TGID: ln.TGID, ChatID: ln.Chat, ThreadID: ln.Thread, lang: lg}
 	keys, err := b.keys(ctx, sess, rows)
 	return text, keys, err
@@ -2342,7 +2339,7 @@ func (b *Bot) inviteModeCard(ctx context.Context, s *session) error {
 	if len(cur) > 0 {
 		rows = append(rows, cur)
 	}
-	rows = append(rows, []choice{{"🧪 自选检测项", "invite-mode", "custom"}})
+	rows = append(rows, []choice{{lblCustomItems, "invite-mode", "custom"}})
 	rows = append(rows, []choice{homeChoice()})
 	text := hb(tr(l, "🚀 快捷单次提交")) + "\n" + tr(l, "选择本次检测方案，随后发送订阅、节点链接或配置文件。")
 	return b.card(ctx, s, text, rows...)
@@ -2505,9 +2502,9 @@ func (b *Bot) invitePreviewConfirmCard(ctx context.Context, actor string, tg int
 	}
 	text := hb(tr(lg, "📋 受邀预览确认")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
 
-	cta := "✅ 确认开测"
+	cta := lblConfirmRun
 	if inv.RequireConfirm {
-		cta = "📤 提交给发起人确认"
+		cta = lblSubmitSponsorConfirm
 	}
 	rows := [][]choice{
 		{{cta, "inv-dm-confirm", inv.ID}},
@@ -2516,7 +2513,7 @@ func (b *Bot) invitePreviewConfirmCard(ctx context.Context, actor string, tg int
 		rows = append(rows, []choice{{lblPresets, "inv-dm-presets", inv.ID}, {lblPickItems, "inv-dm-items", inv.ID}})
 	}
 	rows = append(rows,
-		[]choice{{"🔍 关键词筛选", "inv-dm-filter", inv.ID}, {"🔁 重新发送", "inv-dm-resend", inv.ID}},
+		[]choice{{lblKeywordFilter, "inv-dm-filter", inv.ID}, {lblResend, "inv-dm-resend", inv.ID}},
 		[]choice{{lblAbandonInvite, "inv-dm-abandon", inv.ID}},
 	)
 	dmSess := &session{Actor: actor, TGID: tg, ChatID: tg, Key: "invite_" + inv.ID, lang: lg}
@@ -3030,7 +3027,7 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 		for _, r := range cat.Rules {
 			prefix := "📌 "
 			if displayInv.PresetKind == "rule" && displayInv.PresetID == r.ID {
-				prefix = "✓ 📌 "
+				prefix = "✓ "
 			}
 			rows = append(rows, []choice{{prefix + r.Name, "inv-dm-set-preset", inv.ID + "|rule:" + r.ID}})
 		}
@@ -3148,7 +3145,7 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 		_ = b.answer(ctx, q.ID, tr(lg, "✅ 已提交"))
 		var keys keyboard
 		if link := groupMessageLink(committedLn.Chat, committedLn.Card); link != "" {
-			keys = append(keys, []button{{Text: tr(lg, "💬 返回群聊"), URL: link, Style: "primary"}})
+			keys = append(keys, []button{{Text: tr(lg, lblBackGroup), URL: link, Style: "primary"}})
 		}
 		if committedInv.State == inviteStatePendingConfirm {
 			text := hb(tr(lg, "📤 已提交给发起人确认")) + "\n" +

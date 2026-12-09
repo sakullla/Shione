@@ -433,6 +433,10 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		if err == nil {
 			err = b.styleCard(ctx, s)
 		}
+	case "style-sort-menu":
+		err = b.styleSortCard(ctx, s)
+	case "style-text":
+		err = b.styleTextCard(ctx, s)
 	case "style-sort":
 		sortBy := a.Value
 		err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) { p.ReportPrefs.SortBy = sortBy })
@@ -777,8 +781,8 @@ func knownPrivateCommand(cmd string) bool {
 		"fresh", "home", "help", "settings", "settings-lang", "settings-set-lang", "config", "history",
 		"rules", "rule-detail", "rule-set-default", "rule-unset-default", "rule-delete", "usage", "presets", "preset-quick",
 		"preset-rule", "params", "params-dl", "params-ul", "params-dl-t", "params-ul-t", "params-conc", "params-set-conc", "params-timeout", "params-set-timeout",
-		"params-set-single", "params-limit", "params-set-limit", "params-reset", "style", "style-theme", "style-scale", "style-sort",
-		"style-mask", "style-hide", "style-hide-toggle", "style-hide-clear", "style-page", "style-set-page", "style-title", "style-brand",
+		"params-set-single", "params-limit", "params-set-limit", "params-reset", "style", "style-theme", "style-scale", "style-sort-menu", "style-sort",
+		"style-mask", "style-hide", "style-hide-toggle", "style-hide-clear", "style-page", "style-set-page", "style-text", "style-title", "style-brand",
 		"style-footer", "style-clear-text", "style-reset", "invite-mode", "more", "current-preview", "preview", "items",
 		"items-cat", "items-cat-toggle", "items-cat-on", "items-cat-off", "items-all", "items-none", "draft-options", "filter-proto",
 		"pick-proto", "filter-proto-clear", "backends", "capabilities", "pick-item", "pick-backend", "ready", "light",
@@ -1540,7 +1544,10 @@ func (b *Bot) itemsCategoryOverviewCard(ctx context.Context, s *session) error {
 		rows = append(rows, []choice{{lblBackConfig, "config", ""}, homeChoice()})
 	}
 	counts, selected, available, unavailable := itemCounts(l, s)
-	lines := append([]string{hb(trf(l, "🧪 检测项 · 已选 %d/%d", selected, available))}, counts...)
+	lines := []string{hb(trf(l, "🧪 检测项 · 已选 %d/%d", selected, available))}
+	if len(counts) > 0 {
+		lines = append(lines, "<blockquote>"+strings.Join(counts, "\n")+"</blockquote>")
+	}
 	if unavailable > 0 {
 		lines = append(lines, trf(l, "⚠️ 不可用 %d 项", unavailable))
 	}
@@ -1654,11 +1661,11 @@ func (b *Bot) backendsCard(ctx context.Context, s *session) error {
 	if limit == 1 {
 		hint += tr(l, "，点选即切换")
 	}
-	lines = append([]string{head, hint}, lines...)
+	out := []string{head, "<blockquote>" + strings.Join(lines, "\n") + "</blockquote>", hint}
 	if clampNote != "" {
-		lines = append(lines, clampNote)
+		out = append(out, clampNote)
 	}
-	return b.card(ctx, s, strings.Join(lines, "\n"), rows...)
+	return b.card(ctx, s, strings.Join(out, "\n"), rows...)
 }
 
 // pickBackend toggles one backend of the selection. Only backends the user

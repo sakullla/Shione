@@ -87,6 +87,8 @@ const (
 	lblBackParams     = "← 返回参数"
 	lblHideColumns    = "🙈 隐藏列"
 	lblPageSize       = "📑 每页节点"
+	lblStyleSort      = "↕️ 排序方式"
+	lblStyleText      = "✍️ 标题与文案"
 	lblStyleTitle     = "🏷 标题"
 	lblStyleBrand     = "🔖 品牌"
 	lblStyleFooter    = "🔻 页脚"
@@ -100,25 +102,42 @@ const (
 	lblShare          = "📤 分享到原话题"
 
 	// Group and invitation cards.
-	lblMyQuota       = "👤 我的额度"
-	lblGroupQuota    = "🏢 本群额度"
-	lblCancel        = "✖ 取消"
-	lblDiscardDraft  = "✖ 放弃草稿"
-	lblLiveReportDM    = "📊 私聊看实时报告"
-	lblReportDM        = "🖼 私聊看原图"
-	lblReportGroupDoc  = "🖼 群内发原图"
-	lblPublishGroupDoc = "📤 发到本群"
-	lblPickItems       = "☑️ 自选检测项"
-	lblDMAdjust        = "💬 私聊调整"
-	lblDMConfirm     = "💬 私聊确认"
-	lblDMFill        = "💬 私聊填写"
-	lblDMOpen        = "💬 前往私聊"
-	lblBackInvite    = "← 返回邀请卡"
-	lblBackAdjust    = "← 返回调整"
-	lblKeepInvite    = "✍️ 继续提交"
-	lblLeaveInvite   = "❌ 放弃邀请并执行"
-	lblAbandonInvite = "❌ 放弃邀请"
-	lblBackTask      = "← 返回任务"
+	lblMyQuota              = "👤 我的额度"
+	lblGroupQuota           = "🏢 本群额度"
+	lblCancel               = "✖ 取消"
+	lblDiscardDraft         = "✖ 放弃草稿"
+	lblLiveReportDM         = "📊 私聊看实时报告"
+	lblReportDM             = "🖼 私聊看原图"
+	lblReportGroupDoc       = "🖼 群内发原图"
+	lblPublishGroupDoc      = "📤 发到本群"
+	lblPickItems            = "☑️ 自选检测项"
+	lblCustomItems          = "🧪 自选检测项"
+	lblDMAdjust             = "💬 私聊调整"
+	lblDMConfirm            = "💬 私聊确认"
+	lblDMConfirmInvite      = "✅ 前往私聊确认"
+	lblDMSubmit             = "💬 私聊提交"
+	lblDMFill               = "💬 私聊填写"
+	lblDMOpen               = "💬 前往私聊"
+	lblBackInvite           = "← 返回邀请卡"
+	lblBackAdjust           = "← 返回调整"
+	lblBackGroup            = "💬 返回群聊"
+	lblReissueInvite        = "🔁 重新发起"
+	lblToggleOpenInvite     = "👥 切换为开放邀请"
+	lblToggleSelfInvite     = "👤 切回仅本人提交"
+	lblSwitchPersonalQuota  = "💳 切到个人额度"
+	lblSwitchGroupQuota     = "💳 切回本群额度"
+	lblAllowInviteePickOff  = "☐ 允许受邀人自选"
+	lblAllowInviteePickOn   = "✓ 允许受邀人自选"
+	lblRequireConfirmOff    = "☐ 需我确认后再测"
+	lblRequireConfirmOn     = "✓ 需我确认后再测"
+	lblConfirmRun           = "✅ 确认开测"
+	lblSubmitSponsorConfirm = "📤 提交给发起人确认"
+	lblKeywordFilter        = "🔍 关键词筛选"
+	lblResend               = "🔁 重新发送"
+	lblKeepInvite           = "✍️ 继续提交"
+	lblLeaveInvite          = "❌ 放弃邀请并执行"
+	lblAbandonInvite        = "❌ 放弃邀请"
+	lblBackTask             = "← 返回任务"
 
 	// Mini App buttons: exactly four names.
 	lblAppOpen     = "🌐 打开工作台"  // no context: home, onboarding, group cards
@@ -141,10 +160,13 @@ var vocabulary = []string{
 	lblDone, lblSelectAll, lblSelectNone, lblCategoryOn, lblCategoryOff, lblCategoryAll, lblCategoryNone,
 	lblBackCategories, lblInclude, lblExclude, lblIncludeRegex, lblExcludeRegex, lblFilterProto, lblAllProtocols,
 	lblConcurrency, lblTimeout, lblNodeLimit, lblUnlimited, lblResetDefault, lblBackParams, lblHideColumns,
-	lblPageSize, lblStyleTitle, lblStyleBrand, lblStyleFooter, lblShowAll, lblBackStyle, lblClearValue,
+	lblPageSize, lblStyleSort, lblStyleText, lblStyleTitle, lblStyleBrand, lblStyleFooter, lblShowAll, lblBackStyle, lblClearValue,
 	lblSetDefault, lblUnsetDefault, lblDeleteRule, lblConfirmLink, lblShare,
-	lblMyQuota, lblGroupQuota, lblCancel, lblDiscardDraft, lblLiveReportDM, lblReportDM, lblReportGroupDoc, lblPublishGroupDoc, lblPickItems, lblBackInvite, lblBackAdjust,
-	lblDMAdjust, lblDMConfirm, lblDMFill, lblDMOpen,
+	lblMyQuota, lblGroupQuota, lblCancel, lblDiscardDraft, lblLiveReportDM, lblReportDM, lblReportGroupDoc, lblPublishGroupDoc, lblPickItems, lblCustomItems, lblBackInvite, lblBackAdjust, lblBackGroup,
+	lblDMAdjust, lblDMConfirm, lblDMConfirmInvite, lblDMSubmit, lblDMFill, lblDMOpen,
+	lblReissueInvite, lblToggleOpenInvite, lblToggleSelfInvite, lblSwitchPersonalQuota, lblSwitchGroupQuota,
+	lblAllowInviteePickOff, lblAllowInviteePickOn, lblRequireConfirmOff, lblRequireConfirmOn,
+	lblConfirmRun, lblSubmitSponsorConfirm, lblKeywordFilter, lblResend,
 	lblKeepInvite, lblLeaveInvite, lblAbandonInvite, lblBackTask,
 	lblAppOpen, lblAppContinue, lblAppView, lblAppSubmit,
 }
