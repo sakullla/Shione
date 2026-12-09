@@ -38,7 +38,7 @@ export const REPORT_THEMES: ReportThemeOption[] = [
     label: "暗夜深蓝",
     desc: "护眼深邃感",
     canvas: "#070c16",
-    surface: "#0e1624",
+    surface: "#0d1422",
     border: "#22324c",
     ribbonFrom: "#38bdf8",
     ribbonTo: "#2dd4bf",
@@ -110,7 +110,7 @@ export function ReportThemePicker({
       role="radiogroup"
       aria-label={ariaLabel || t("报告主题")}
       className={`grid ${
-        compact ? "grid-cols-2 gap-2 sm:grid-cols-4" : "grid-cols-2 gap-2.5"
+        compact ? "grid-cols-2 gap-2 sm:grid-cols-4" : "grid-cols-2 gap-2"
       } ${className}`}
     >
       {REPORT_THEMES.map((item) => {
@@ -122,23 +122,23 @@ export function ReportThemePicker({
             role="radio"
             aria-checked={selected}
             onClick={() => onChange(item.id)}
-            className={`group relative flex flex-col overflow-hidden rounded-xl border p-2 text-left transition-all ${
+            className={`group relative flex flex-col overflow-hidden rounded-xl border p-1.5 text-left transition-all ${
               selected
-                ? "border-[var(--brand)] bg-[var(--brand-soft)] ring-1 ring-[var(--brand-line)] shadow-[var(--shadow-xs)]"
+                ? "border-[var(--brand)] bg-[var(--brand-soft)] ring-1 ring-inset ring-[var(--brand-line)]"
                 : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)]/50"
             }`}
           >
-            {/* Miniature report swatch preview */}
+            {/* Miniature precision report swatch */}
             <div
               className="relative w-full overflow-hidden rounded-lg border"
               style={{
                 backgroundColor: item.canvas,
                 borderColor: item.border,
-                height: compact ? "38px" : "46px",
+                height: compact ? "36px" : "44px",
               }}
             >
               <div
-                className="h-1 w-full"
+                className="h-[2px] w-full"
                 style={{
                   background: `linear-gradient(90deg, ${item.ribbonFrom}, ${item.ribbonTo})`,
                 }}
@@ -150,26 +150,29 @@ export function ReportThemePicker({
                     style={{ backgroundColor: item.ink }}
                   />
                   <span
-                    className="h-1.5 w-4 rounded-full"
+                    className="h-1.5 w-3.5 rounded-full"
                     style={{ backgroundColor: item.ok }}
                   />
                 </div>
                 <div
-                  className="flex items-center justify-between gap-1 rounded px-1 py-0.5"
-                  style={{ backgroundColor: item.surface }}
+                  className="flex items-center justify-between gap-1 rounded border px-1 py-0.5"
+                  style={{
+                    backgroundColor: item.surface,
+                    borderColor: item.border,
+                  }}
                 >
                   <span
-                    className="h-1 w-8 rounded-full opacity-50"
+                    className="h-1 w-7 rounded-full opacity-50"
                     style={{ backgroundColor: item.muted }}
                   />
                   <span
-                    className="h-1.5 w-7 rounded-full"
+                    className="h-1 w-6 rounded-full"
                     style={{ backgroundColor: item.accent }}
                   />
                 </div>
               </div>
               {selected && (
-                <span className="absolute right-1 top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--brand)] text-[var(--brand-on)] shadow-xs">
+                <span className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--brand)] text-[var(--brand-on)] shadow-xs">
                   <Check className="h-2.5 w-2.5 stroke-[3]" />
                 </span>
               )}

@@ -10,9 +10,9 @@ import {
 } from "@/lib/speedChart";
 import type { Measurement } from "@/types/api";
 
-const VIEW_W = 380;
-const VIEW_H = 152;
-const PLOT = { x: 42, y: 14, width: 324, height: 108 };
+const VIEW_W = 420;
+const VIEW_H = 160;
+const PLOT = { x: 42, y: 14, width: 364, height: 114 };
 
 function formatMbps(v: number): string {
   if (!Number.isFinite(v)) return "0";
@@ -35,8 +35,10 @@ export function SpeedChart({
 
   if (!dlSeries && !ulSeries) return null;
 
-  const showDl = Boolean(dlSeries) && (mode === "both" || mode === "download" || !ulSeries);
-  const showUl = Boolean(ulSeries) && (mode === "both" || mode === "upload" || !dlSeries);
+  const showDl =
+    Boolean(dlSeries) && (mode === "both" || mode === "download" || !ulSeries);
+  const showUl =
+    Boolean(ulSeries) && (mode === "both" || mode === "upload" || !dlSeries);
 
   const visibleDl = showDl ? dlSeries : null;
   const visibleUl = showUl ? ulSeries : null;
@@ -45,7 +47,6 @@ export function SpeedChart({
   const dlGeom = visibleDl ? buildSvgPath(visibleDl.points, bounds, PLOT) : null;
   const ulGeom = visibleUl ? buildSvgPath(visibleUl.points, bounds, PLOT) : null;
 
-  // All unique sample seconds across visible series for interactive scrubbing
   const sampleSecs = Array.from(
     new Set([
       ...(visibleDl ? visibleDl.points.map((p) => p.sec) : []),
@@ -57,7 +58,10 @@ export function SpeedChart({
   const xForSec = (sec: number) =>
     PLOT.x + ((sec - bounds.minSec) / secSpan) * PLOT.width;
   const yForMbps = (mbps: number) =>
-    PLOT.y + PLOT.height - (Math.min(mbps, bounds.maxMbps) / Math.max(0.001, bounds.maxMbps)) * PLOT.height;
+    PLOT.y +
+    PLOT.height -
+    (Math.min(mbps, bounds.maxMbps) / Math.max(0.001, bounds.maxMbps)) *
+      PLOT.height;
 
   const findPointAt = (series: SpeedSeries | null, sec: number | null) => {
     if (!series || sec === null) return null;
@@ -120,15 +124,15 @@ export function SpeedChart({
   return (
     <div
       data-testid="speed-chart"
-      className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/45 p-3.5 shadow-[var(--shadow-xs)]"
+      className="card-surface rounded-xl p-3.5"
     >
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-xs font-semibold tracking-tight text-[var(--ink)]">
           <Gauge className="h-3.5 w-3.5 text-[var(--brand)]" />
           <span>{t("逐秒速度采样曲线")}</span>
         </div>
         {dlSeries && ulSeries && (
-          <div className="inline-flex rounded-lg bg-[var(--surface)] p-0.5 text-[11px] border border-[var(--line)]">
+          <div className="inline-flex rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-0.5 text-[11px]">
             {(
               [
                 ["both", t("全部")],
@@ -143,10 +147,10 @@ export function SpeedChart({
                   setMode(k);
                   setActiveSec(null);
                 }}
-                className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
+                className={`rounded-md px-2 py-0.5 font-medium transition-all ${
                   mode === k
-                    ? "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                    : "text-[var(--muted)] hover:text-[var(--ink)]"
+                    ? "border border-[var(--line)] bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)]"
+                    : "border border-transparent text-[var(--muted)] hover:text-[var(--ink)]"
                 }`}
               >
                 {lbl}
@@ -157,7 +161,7 @@ export function SpeedChart({
       </div>
 
       {/* Interactive SVG chart */}
-      <div className="relative select-none">
+      <div className="relative select-none rounded-lg border border-[var(--line)] bg-[var(--bg)]/60 px-2 pt-2 pb-1.5">
         <svg
           viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
           role="img"
@@ -189,16 +193,15 @@ export function SpeedChart({
         >
           <defs>
             <linearGradient id={`dl-grad-${uid}`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--brand)" stopOpacity="0.28" />
-              <stop offset="100%" stopColor="var(--brand)" stopOpacity="0.02" />
+              <stop offset="0%" stopColor="var(--brand)" stopOpacity="0.24" />
+              <stop offset="100%" stopColor="var(--brand)" stopOpacity="0.01" />
             </linearGradient>
             <linearGradient id={`ul-grad-${uid}`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--ok)" stopOpacity="0.24" />
-              <stop offset="100%" stopColor="var(--ok)" stopOpacity="0.02" />
+              <stop offset="0%" stopColor="var(--ok)" stopOpacity="0.2" />
+              <stop offset="100%" stopColor="var(--ok)" stopOpacity="0.01" />
             </linearGradient>
           </defs>
 
-          {/* Horizontal grid lines & Y ticks */}
           {bounds.yTicks.map((tick) => {
             const y = yForMbps(tick);
             return (
@@ -209,7 +212,7 @@ export function SpeedChart({
                   x2={PLOT.x + PLOT.width}
                   y2={y}
                   stroke="var(--line-strong)"
-                  strokeOpacity="0.55"
+                  strokeOpacity={tick === 0 ? "0.7" : "0.42"}
                   strokeDasharray={tick === 0 ? undefined : "2 3"}
                   strokeWidth="1"
                 />
@@ -227,24 +230,24 @@ export function SpeedChart({
             );
           })}
 
-          {/* X-axis second ticks */}
-          {[bounds.minSec, Number(((bounds.minSec + bounds.maxSec) / 2).toFixed(1)), bounds.maxSec].map(
-            (sec, idx) => (
-              <text
-                key={`${sec}-${idx}`}
-                x={xForSec(sec)}
-                y={PLOT.y + PLOT.height + 16}
-                textAnchor={idx === 0 ? "start" : idx === 2 ? "end" : "middle"}
-                fill="var(--muted)"
-                fontSize="9.5"
-                className="tabular-nums"
-              >
-                {sec}s
-              </text>
-            )
-          )}
+          {[
+            bounds.minSec,
+            Number(((bounds.minSec + bounds.maxSec) / 2).toFixed(1)),
+            bounds.maxSec,
+          ].map((sec, idx) => (
+            <text
+              key={`${sec}-${idx}`}
+              x={xForSec(sec)}
+              y={PLOT.y + PLOT.height + 16}
+              textAnchor={idx === 0 ? "start" : idx === 2 ? "end" : "middle"}
+              fill="var(--muted)"
+              fontSize="9.5"
+              className="tabular-nums"
+            >
+              {sec}s
+            </text>
+          ))}
 
-          {/* Download area, line, average baseline */}
           {visibleDl && dlGeom && (
             <>
               <path d={dlGeom.areaPath} fill={`url(#dl-grad-${uid})`} />
@@ -254,22 +257,21 @@ export function SpeedChart({
                 x2={PLOT.x + PLOT.width}
                 y2={yForMbps(visibleDl.avgMbps)}
                 stroke="var(--brand)"
-                strokeOpacity="0.55"
+                strokeOpacity="0.5"
                 strokeDasharray="4 3"
-                strokeWidth="1.2"
+                strokeWidth="1.1"
               />
               <path
                 d={dlGeom.linePath}
                 fill="none"
                 stroke="var(--brand)"
-                strokeWidth="2"
+                strokeWidth="1.85"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
             </>
           )}
 
-          {/* Upload area, line, average baseline */}
           {visibleUl && ulGeom && (
             <>
               <path d={ulGeom.areaPath} fill={`url(#ul-grad-${uid})`} />
@@ -279,22 +281,21 @@ export function SpeedChart({
                 x2={PLOT.x + PLOT.width}
                 y2={yForMbps(visibleUl.avgMbps)}
                 stroke="var(--ok)"
-                strokeOpacity="0.55"
+                strokeOpacity="0.5"
                 strokeDasharray="4 3"
-                strokeWidth="1.2"
+                strokeWidth="1.1"
               />
               <path
                 d={ulGeom.linePath}
                 fill="none"
                 stroke="var(--ok)"
-                strokeWidth="2"
+                strokeWidth="1.85"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
             </>
           )}
 
-          {/* Active hover/touch crosshair & dots */}
           {activeX !== null && (
             <g>
               <line
@@ -303,7 +304,7 @@ export function SpeedChart({
                 x2={activeX}
                 y2={PLOT.y + PLOT.height}
                 stroke="var(--ink-2)"
-                strokeOpacity="0.45"
+                strokeOpacity="0.4"
                 strokeDasharray="2 2"
                 strokeWidth="1"
               />
@@ -311,7 +312,7 @@ export function SpeedChart({
                 <circle
                   cx={xForSec(activeDl.sec)}
                   cy={yForMbps(activeDl.mbps)}
-                  r="4"
+                  r="3.75"
                   fill="var(--brand)"
                   stroke="var(--surface)"
                   strokeWidth="1.5"
@@ -321,7 +322,7 @@ export function SpeedChart({
                 <circle
                   cx={xForSec(activeUl.sec)}
                   cy={yForMbps(activeUl.mbps)}
-                  r="4"
+                  r="3.75"
                   fill="var(--ok)"
                   stroke="var(--surface)"
                   strokeWidth="1.5"
@@ -331,10 +332,9 @@ export function SpeedChart({
           )}
         </svg>
 
-        {/* Live hover/tap readout bar */}
-        <div className="mt-1 flex min-h-[20px] flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums">
+        <div className="mt-1 flex min-h-[22px] flex-wrap items-center justify-between gap-2 px-1 text-[11px] tabular-nums">
           {activeSec !== null ? (
-            <div className="inline-flex flex-wrap items-center gap-2.5 rounded-lg bg-[var(--surface)] px-2.5 py-0.5 border border-[var(--line)]">
+            <div className="inline-flex flex-wrap items-center gap-2.5 rounded-md border border-[var(--line)] bg-[var(--surface)] px-2 py-0.5 shadow-[var(--shadow-xs)]">
               <span className="font-semibold text-[var(--ink)]">
                 {t("第 {0} 秒", activeSec)}
               </span>
@@ -356,16 +356,16 @@ export function SpeedChart({
               {t("悬停或点击曲线查看逐秒实时速率（虚线为均值）")}
             </span>
           )}
-          <span className="text-[10px] text-[var(--muted)]">Mbps</span>
+          <span className="font-mono text-[10px] text-[var(--muted)]">Mbps</span>
         </div>
       </div>
 
-      {/* Per-series summary stats */}
-      <div className="mt-2.5 space-y-1.5 border-t border-[var(--line)] pt-2.5 text-[11px] tabular-nums">
+      {/* Per-series summary telemetry */}
+      <div className="mt-2.5 space-y-1.5 text-[11px] tabular-nums">
         {statItems.map(({ key, label, color, series }) => (
           <div
             key={key}
-            className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1"
+            className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg bg-[var(--surface-2)]/55 px-2.5 py-1.5"
           >
             <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink)]">
               <span
@@ -373,16 +373,16 @@ export function SpeedChart({
                 style={{ backgroundColor: color }}
               />
               {label}
-              <span className="rounded bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--muted)] border border-[var(--line)]">
+              <span className="rounded border border-[var(--line)] bg-[var(--surface)] px-1.5 py-px font-mono text-[10px] font-medium text-[var(--muted)]">
                 {series.threads}T
               </span>
             </span>
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[var(--ink-2)]">
               <span>
-                {t("平均")} <strong>{formatMbps(series.avgMbps)}</strong> Mbps
+                {t("平均")} <strong className="text-[var(--ink)]">{formatMbps(series.avgMbps)}</strong> Mbps
               </span>
               <span>
-                {t("峰值")} <strong>{formatMbps(series.peakMbps)}</strong> Mbps
+                {t("峰值")} <strong className="text-[var(--ink)]">{formatMbps(series.peakMbps)}</strong> Mbps
               </span>
               {series.stddevMbps !== null && (
                 <span className="text-[var(--muted)]">

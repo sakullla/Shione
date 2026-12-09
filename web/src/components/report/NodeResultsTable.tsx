@@ -1,0 +1,634 @@
+import React from "react";
+import { Award, ChevronRight, Loader2 } from "lucide-react";
+import { t } from "@/i18n";
+import { PagedList } from "@/components/PagedList";
+import {
+  MetricCellView,
+  type ColumnPeaks,
+} from "@/components/NodeMetricBadges";
+import {
+  Badge,
+  Card,
+  SearchInput,
+  SegmentedControl,
+  Select,
+} from "@/components/ui";
+import { statusLabel, statusTone } from "@/lib/format";
+import {
+  formatCompactMbps,
+  type NormalizedReportRow,
+  type ReportRowFilter,
+} from "@/lib/reportMetrics";
+import type {
+  CompareCell,
+  CompareMetric,
+  CompareNodeRow,
+} from "@/lib/multiBackendCompare";
+import type { Measurement, NetworkInfo, TaskResult } from "@/types/api";
+
+export const COMPARE_METRICS: { id: CompareMetric; label: string }[] = [
+  { id: "overview", label: "综合概览" },
+  { id: "latency", label: "延迟" },
+  { id: "download", label: "下载速度" },
+  { id: "upload", label: "上传速度" },
+  { id: "unlocks", label: "解锁数量" },
+];
+
+function renderCompareValue(cell: CompareCell, metric: CompareMetric) {
+  if (cell.status === "offline") {
+    return <Badge tone="bad">{t("离线")}</Badge>;
+  }
+  if (
+    cell.status === "pending" &&
+    cell.minLatency === null &&
+    cell.maxDownload === null &&
+    cell.maxUpload === null &&
+    cell.unlockCount === 0
+  ) {
+    return (
+      <span className="inline-flex items-center gap-1 text-[var(--muted)]">
+        <Loader2 className="h-3 w-3 animate-spin text-[var(--brand)]" />
+        {t("检测中")}
+      </span>
+    );
+  }
+  if (cell.status === "failed") {
+    return <span className="font-medium text-[var(--bad)]">{t("失败")}</span>;
+  }
+  if (cell.status === "empty") {
+    return <span className="text-[var(--muted)]">—</span>;
+  }
+
+  if (metric === "latency") {
+    if (cell.minLatency === null) {
+      return <span className="text-[var(--muted)]">—</span>;
+    }
+    const v = Math.round(cell.minLatency);
+    const tone =
+      v <= 150
+        ? "text-[var(--ok)]"
+        : v <= 350
+          ? "text-[var(--warn)]"
+          : "text-[var(--bad)]";
+    return <span className={`font-semibold tabular-nums ${tone}`}>{v} ms</span>;
+  }
+
+  if (metric === "download") {
+    if (cell.maxDownload === null) {
+      return <span className="text-[var(--muted)]">—</span>;
+    }
+    const tone =
+      cell.maxDownload >= 50
+        ? "text-[var(--ok)]"
+        : cell.maxDownload >= 10
+          ? "text-[var(--info)]"
+          : "text-[var(--warn)]";
+    return (
+      <span className="inline-flex items-center gap-1 tabular-nums">
+        <span className={`font-semibold ${tone}`}>
+          {formatCompactMbps(cell.maxDownload)} Mbps
+        </span>
+        {cell.downloadThreads > 1 && (
+          <span className="rounded border border-[var(--line)] bg-[var(--surface-2)] px-1 py-px font-mono text-[10px] text-[var(--muted)]">
+            {cell.downloadThreads}T
+          </span>
+        )}
+      </span>
+    );
+  }
+
+  if (metric === "upload") {
+    if (cell.maxUpload === null) {
+      return <span className="text-[var(--muted)]">—</span>;
+    }
+    const tone =
+      cell.maxUpload >= 50
+        ? "text-[var(--ok)]"
+        : cell.maxUpload >= 10
+          ? "text-[var(--info)]"
+          : "text-[var(--warn)]";
+    return (
+      <span className="inline-flex items-center gap-1 tabular-nums">
+        <span className={`font-semibold ${tone}`}>
+          {formatCompactMbps(cell.maxUpload)} Mbps
+        </span>
+        {cell.uploadThreads > 1 && (
+          <span className="rounded border border-[var(--line)] bg-[var(--surface-2)] px-1 py-px font-mono text-[10px] text-[var(--muted)]">
+            {cell.uploadThreads}T
+          </span>
+        )}
+      </span>
+    );
+  }
+
+  if (metric === "unlocks") {
+    if (cell.serviceTotal === 0 && cell.unlockCount === 0) {
+      return <span className="text-[var(--muted)]">—</span>;
+    }
+    return (
+      <span
+        className={`font-semibold tabular-nums ${
+          cell.unlockCount > 0 ? "text-[var(--ok)]" : "text-[var(--muted)]"
+        }`}
+      >
+        {cell.serviceTotal > 0
+          ? `${cell.unlockCount}/${cell.serviceTotal}`
+          : cell.unlockCount}
+      </span>
+    );
+  }
+
+  const parts: string[] = [];
+  if (cell.minLatency !== null) parts.push(`${Math.round(cell.minLatency)}ms`);
+  if (cell.maxDownload !== null) {
+    parts.push(
+      `${formatCompactMbps(cell.maxDownload)}M${cell.downloadThreads > 1 ? `(${cell.downloadThreads}T)` : ""}`
+    );
+  }
+  if (cell.unlockCount > 0) parts.push(`${cell.unlockCount} ${t("解锁")}`);
+  return (
+    <span className="inline-flex items-center gap-1.5 tabular-nums">
+      <span
+        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+          cell.status === "ok"
+            ? "bg-[var(--ok)]"
+            : cell.status === "partial"
+              ? "bg-[var(--warn)]"
+              : "bg-[var(--info)] animate-pulse"
+        }`}
+      />
+      <span className="font-medium text-[var(--ink)]">
+        {parts.length > 0 ? parts.join(" · ") : statusLabel(cell.status)}
+      </span>
+    </span>
+  );
+}
+
+export interface NodeResultsTableProps {
+  mode: "table" | "compare";
+  listKey: string;
+  result: TaskResult;
+  rows: NormalizedReportRow<Measurement, NetworkInfo>[];
+  compareRows?: CompareNodeRow[];
+  compareMetric?: CompareMetric;
+  onCompareMetricChange?: (metric: CompareMetric) => void;
+  itemLabels: Map<string, string>;
+  columnPeaks: ColumnPeaks;
+  search: string;
+  onSearchChange: (val: string) => void;
+  rowFilter: ReportRowFilter;
+  onRowFilterChange: (val: ReportRowFilter) => void;
+  sortCol: string;
+  onSortColChange: (val: string) => void;
+  onSelectNode: (nodeId: string) => void;
+  onSelectCompareCell?: (nodeId: string, backendId: string) => void;
+  counts?: { all: number; healthy: number; issues: number };
+}
+
+export function NodeResultsTable({
+  mode,
+  listKey,
+  result,
+  rows,
+  compareRows = [],
+  compareMetric = "overview",
+  onCompareMetricChange,
+  itemLabels,
+  columnPeaks,
+  search,
+  onSearchChange,
+  rowFilter,
+  onRowFilterChange,
+  sortCol,
+  onSortColChange,
+  onSelectNode,
+  onSelectCompareCell,
+  counts,
+}: NodeResultsTableProps) {
+  const isCompare = mode === "compare";
+
+  return (
+    <Card noPadding>
+      {/* Unified Precision Toolbar */}
+      <div className="flex flex-col gap-2.5 border-b border-[var(--line)] px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+        <SearchInput
+          size="sm"
+          value={search}
+          onChange={onSearchChange}
+          placeholder={t("搜索节点名或协议…")}
+          aria-label={t("搜索节点名或协议…")}
+          containerClassName="w-full min-w-0 sm:min-w-[180px] sm:flex-1 sm:max-w-xs"
+        />
+
+        <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end">
+          <SegmentedControl<ReportRowFilter>
+            size="sm"
+            ariaLabel={t("节点状态筛选")}
+            value={rowFilter}
+            onChange={onRowFilterChange}
+            options={[
+              {
+                value: "all",
+                label: t("全部"),
+                badge: counts ? counts.all : undefined,
+              },
+              {
+                value: "healthy",
+                label: t("仅正常"),
+                badge: counts ? counts.healthy : undefined,
+              },
+              {
+                value: "issues",
+                label: t("仅异常"),
+                badge: counts ? counts.issues : undefined,
+              },
+            ]}
+          />
+
+          <Select
+            ariaLabel={t("排序方式")}
+            value={sortCol}
+            onChange={onSortColChange}
+            align="right"
+            minMenuWidth={144}
+            className="w-auto min-w-[116px] py-1.5 text-xs"
+            options={[
+              { value: "original", label: t("原始顺序") },
+              { value: "latency", label: t("延迟最低") },
+              { value: "download", label: t("下载最快") },
+              { value: "unlocks", label: t("解锁最多") },
+              { value: "name", label: t("名称排序") },
+            ]}
+          />
+        </div>
+      </div>
+
+      {/* Compare Dimension Bar */}
+      {isCompare && onCompareMetricChange && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/35 px-4 py-2">
+          <div className="overflow-x-auto max-w-full">
+            <SegmentedControl<CompareMetric>
+              size="sm"
+              ariaLabel={t("对比维度")}
+              value={compareMetric}
+              onChange={onCompareMetricChange}
+              options={COMPARE_METRICS.map((cm) => ({
+                value: cm.id,
+                label: t(cm.label),
+              }))}
+            />
+          </div>
+          <span className="hidden items-center gap-1.5 text-[11px] text-[var(--muted)] md:inline-flex">
+            <Award className="h-3.5 w-3.5 text-[var(--ok)]" />
+            {t("每行高亮最优执行节点；点击单元格查看该节点详情")}
+          </span>
+        </div>
+      )}
+
+      {/* Mode 1: Single-backend table & mobile cards */}
+      {!isCompare && (
+        <PagedList key={listKey} items={rows} pageSize={100}>
+          {(page) =>
+            page.length === 0 ? (
+              <div className="px-4 py-10 text-center text-xs text-[var(--muted)]">
+                {t("没有符合当前筛选条件的节点")}
+              </div>
+            ) : (
+              <>
+                {/* Mobile dedicated node cards */}
+                <div className="divide-y divide-[var(--line)] md:hidden">
+                  {page.map((row) => (
+                    <button
+                      key={row.nodeId}
+                      type="button"
+                      onClick={() => onSelectNode(row.nodeId)}
+                      className="flex w-full flex-col gap-2.5 px-4 py-3 text-left transition-colors hover:bg-[var(--surface-2)]/50 active:bg-[var(--surface-2)]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className={`h-2 w-2 shrink-0 rounded-full ${
+                              row.queued
+                                ? "bg-[var(--muted)]/60"
+                                : row.inProgress && !row.hasFailure
+                                  ? "bg-[var(--info)] animate-pulse"
+                                  : row.healthy
+                                    ? "bg-[var(--ok)]"
+                                    : "bg-[var(--bad)]"
+                            }`}
+                          />
+                          <span className="truncate text-[13px] font-semibold text-[var(--ink)]">
+                            {row.name}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {row.protocol && (
+                            <span className="rounded border border-[var(--line)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--muted)]">
+                              {row.protocol}
+                            </span>
+                          )}
+                          <ChevronRight className="h-4 w-4 text-[var(--muted)]" />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2 text-xs">
+                        {(result.selected_items || []).slice(0, 6).map((itemId) => {
+                          const meas = row.measurements.get(itemId);
+                          return (
+                            <div
+                              key={itemId}
+                              className="flex flex-col gap-0.5"
+                            >
+                              <span className="text-[10px] text-[var(--muted)]">
+                                {itemLabels.get(itemId) || itemId}
+                              </span>
+                              {!meas && (row.queued || row.inProgress) ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] text-[var(--muted)]">
+                                  {row.inProgress && (
+                                    <Loader2 className="h-3 w-3 animate-spin text-[var(--brand)]" />
+                                  )}
+                                  {row.queued ? t("排队中") : t("检测中")}
+                                </span>
+                              ) : (
+                                <MetricCellView
+                                  measurement={meas}
+                                  peaks={columnPeaks}
+                                  compact
+                                />
+                              )}
+                            </div>
+                          );
+                        })}
+                        {(result.selected_items || []).length > 6 && (
+                          <span className="self-end text-[11px] font-medium text-[var(--brand-ink)]">
+                            +{result.selected_items.length - 6} {t("项详情")}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+
+                {/* Desktop borderless precision table */}
+                <div className="hidden overflow-x-auto md:block">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[var(--line)] bg-[var(--surface-2)]/50 text-[11px] font-semibold tracking-wide text-[var(--muted)]">
+                        <th className="sticky left-0 z-10 border-r border-[var(--line)] bg-[var(--surface)] px-4 py-2.5">
+                          {t("节点")}
+                        </th>
+                        <th className="px-3 py-2.5">{t("协议")}</th>
+                        {(result.selected_items || []).map((itemId) => (
+                          <th
+                            key={itemId}
+                            className="whitespace-nowrap px-3 py-2.5"
+                          >
+                            {itemLabels.get(itemId) || itemId}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--line)]">
+                      {page.map((row) => (
+                        <tr
+                          key={row.nodeId}
+                          onClick={() => onSelectNode(row.nodeId)}
+                          className="group cursor-pointer transition-colors hover:bg-[var(--surface-2)]/70"
+                        >
+                          <td className="sticky left-0 z-10 max-w-[230px] truncate border-r border-[var(--line)] bg-[var(--surface)] px-4 py-2.5 font-medium text-[var(--ink)] transition-colors group-hover:bg-[var(--surface-2)]">
+                            <span className="inline-flex max-w-full items-center gap-2">
+                              <span
+                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                  row.queued
+                                    ? "bg-[var(--muted)]/60"
+                                    : row.inProgress && !row.hasFailure
+                                      ? "bg-[var(--info)] animate-pulse"
+                                      : row.healthy
+                                        ? "bg-[var(--ok)]"
+                                        : "bg-[var(--bad)]"
+                                }`}
+                              />
+                              <span className="truncate">{row.name}</span>
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] uppercase text-[var(--muted)]">
+                            {row.protocol || "—"}
+                          </td>
+                          {(result.selected_items || []).map((itemId) => {
+                            const meas = row.measurements.get(itemId);
+                            if (!meas && (row.queued || row.inProgress)) {
+                              return (
+                                <td
+                                  key={itemId}
+                                  className="whitespace-nowrap px-3 py-2.5 text-[var(--muted)]/80"
+                                >
+                                  <span className="inline-flex items-center gap-1 text-[11px]">
+                                    {row.inProgress && (
+                                      <Loader2 className="h-3 w-3 animate-spin text-[var(--brand)]" />
+                                    )}
+                                    {row.queued ? t("排队中") : t("检测中")}
+                                  </span>
+                                </td>
+                              );
+                            }
+                            return (
+                              <td
+                                key={itemId}
+                                className="whitespace-nowrap px-3 py-2.5 tabular-nums"
+                              >
+                                <MetricCellView
+                                  measurement={meas}
+                                  peaks={columnPeaks}
+                                />
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )
+          }
+        </PagedList>
+      )}
+
+      {/* Mode 2: Multi-backend comparison (Desktop table + Mobile cards!) */}
+      {isCompare && (
+        <PagedList key={listKey} items={compareRows} pageSize={100}>
+          {(page) =>
+            page.length === 0 ? (
+              <div className="px-4 py-10 text-center text-xs text-[var(--muted)]">
+                {t("没有符合当前筛选条件的节点")}
+              </div>
+            ) : (
+              <>
+                {/* Mobile card-based multi-backend comparison (no forced horizontal scroll!) */}
+                <div className="divide-y divide-[var(--line)] md:hidden">
+                  {page.map((row) => (
+                    <div key={row.nodeId} className="space-y-2 px-4 py-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className={`h-2 w-2 shrink-0 rounded-full ${
+                              row.allPending
+                                ? "bg-[var(--info)] animate-pulse"
+                                : row.anyHealthy
+                                  ? "bg-[var(--ok)]"
+                                  : "bg-[var(--bad)]"
+                            }`}
+                          />
+                          <span className="truncate text-[13px] font-semibold text-[var(--ink)]">
+                            {row.name}
+                          </span>
+                        </div>
+                        {row.protocol && (
+                          <span className="shrink-0 rounded border border-[var(--line)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--muted)]">
+                            {row.protocol}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-1.5">
+                        {result.backends.map((bid) => {
+                          const cell = row.cells[bid];
+                          const bName = result.backend_names?.[bid] || bid;
+                          return (
+                            <button
+                              key={bid}
+                              type="button"
+                              onClick={() =>
+                                onSelectCompareCell
+                                  ? onSelectCompareCell(row.nodeId, bid)
+                                  : onSelectNode(row.nodeId)
+                              }
+                              className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-colors ${
+                                cell?.isBest
+                                  ? "border-[var(--ok-line)] bg-[var(--ok-soft)]/60"
+                                  : "border-[var(--line)] bg-[var(--surface-2)]/40 hover:bg-[var(--surface-2)]"
+                              }`}
+                            >
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <span className="truncate font-medium text-[var(--ink-2)]">
+                                  {bName}
+                                </span>
+                                {cell?.isBest && (
+                                  <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-[var(--ok-soft)] px-1.5 py-px text-[10px] font-semibold text-[var(--ok)]">
+                                    <Award className="h-2.5 w-2.5" />
+                                    {t("最优")}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                {cell ? (
+                                  renderCompareValue(cell, compareMetric)
+                                ) : (
+                                  <span className="text-[var(--muted)]">—</span>
+                                )}
+                                <ChevronRight className="h-3.5 w-3.5 text-[var(--muted)]" />
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Desktop high-density comparison table */}
+                <div className="hidden overflow-x-auto md:block">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[var(--line)] bg-[var(--surface-2)]/50 text-[11px] font-semibold tracking-wide text-[var(--muted)]">
+                        <th className="sticky left-0 z-10 min-w-[150px] max-w-[220px] border-r border-[var(--line)] bg-[var(--surface)] px-4 py-2.5">
+                          {t("节点")}
+                        </th>
+                        <th className="whitespace-nowrap px-3 py-2.5">
+                          {t("协议")}
+                        </th>
+                        {result.backends.map((bid) => {
+                          const bState = result.backend_states?.[bid]?.state;
+                          return (
+                            <th
+                              key={bid}
+                              className="min-w-[136px] whitespace-nowrap px-3.5 py-2.5"
+                            >
+                              <span className="inline-flex items-center gap-1.5">
+                                <span className="text-[var(--ink)]">
+                                  {result.backend_names?.[bid] || bid}
+                                </span>
+                                {bState && bState !== "completed" && (
+                                  <Badge tone={statusTone(bState)}>
+                                    {statusLabel(bState)}
+                                  </Badge>
+                                )}
+                              </span>
+                            </th>
+                          );
+                        })}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--line)]">
+                      {page.map((row) => (
+                        <tr
+                          key={row.nodeId}
+                          className="group transition-colors hover:bg-[var(--surface-2)]/65"
+                        >
+                          <td className="sticky left-0 z-10 min-w-[150px] max-w-[220px] truncate border-r border-[var(--line)] bg-[var(--surface)] px-4 py-2.5 font-medium text-[var(--ink)] transition-colors group-hover:bg-[var(--surface-2)]">
+                            {row.name}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] uppercase text-[var(--muted)]">
+                            {row.protocol || "—"}
+                          </td>
+                          {result.backends.map((bid) => {
+                            const cell = row.cells[bid];
+                            if (!cell) {
+                              return (
+                                <td
+                                  key={bid}
+                                  className="whitespace-nowrap px-3.5 py-2.5 text-[var(--muted)]"
+                                >
+                                  —
+                                </td>
+                              );
+                            }
+                            return (
+                              <td
+                                key={bid}
+                                onClick={() =>
+                                  onSelectCompareCell
+                                    ? onSelectCompareCell(row.nodeId, bid)
+                                    : onSelectNode(row.nodeId)
+                                }
+                                className={`cursor-pointer whitespace-nowrap px-3.5 py-2.5 tabular-nums transition-colors ${
+                                  cell.isBest
+                                    ? "bg-[var(--ok-soft)]/55 ring-1 ring-inset ring-[var(--ok-line)]"
+                                    : "hover:bg-[var(--surface-2)]"
+                                }`}
+                              >
+                                <div className="inline-flex items-center gap-1.5">
+                                  {renderCompareValue(cell, compareMetric)}
+                                  {cell.isBest && (
+                                    <Award
+                                      aria-label={t("最优")}
+                                      className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]"
+                                    />
+                                  )}
+                                </div>
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )
+          }
+        </PagedList>
+      )}
+    </Card>
+  );
+}

@@ -1,0 +1,441 @@
+import React, { useMemo } from "react";
+import { AlertTriangle, ArrowRight, Globe, ShieldCheck } from "lucide-react";
+import { t } from "@/i18n";
+import { Badge, Drawer } from "@/components/ui";
+import { SpeedChart } from "@/components/SpeedChart";
+import {
+  failureOwnerLabel,
+  formatBytes,
+  formatIPType,
+  formatMetricCell,
+  readableReason,
+} from "@/lib/format";
+import {
+  findNodeBandwidthMeasurements,
+  formatCompactMbps,
+  formatNetworkSummary,
+  type NormalizedReportRow,
+} from "@/lib/reportMetrics";
+import type { Measurement, NetworkInfo } from "@/types/api";
+
+export interface NodeDiagnosticDrawerProps {
+  open: boolean;
+  onClose: () => void;
+  row: NormalizedReportRow<Measurement, NetworkInfo> | null;
+  selectedItems: string[];
+  itemLabels: Map<string, string>;
+  lang?: "zh" | "en" | string;
+  backends?: string[];
+  backendNames?: Record<string, string>;
+  activeBackend?: string;
+  onSelectBackend?: (backendId: string) => void;
+}
+
+export function NodeDiagnosticDrawer({
+  open,
+  onClose,
+  row,
+  selectedItems,
+  itemLabels,
+  lang = "zh",
+  backends = [],
+  backendNames,
+  activeBackend = "",
+  onSelectBackend,
+}: NodeDiagnosticDrawerProps) {
+  const { download: downloadMeas, upload: uploadMeas } = useMemo(
+    () =>
+      row
+        ? findNodeBandwidthMeasurements(row.measurements)
+        : { download: null, upload: null },
+    [row]
+  );
+
+  // Extract first IP quality measurement if present for top risk overview
+  const ipQualityMeas = useMemo(() => {
+    if (!row) return null;
+    for (const m of row.measurements.values()) {
+      if (m.ip_quality) return m;
+    }
+    return null;
+  }, [row]);
+
+  const entrySummary = row?.entrances?.[0]
+    ? formatNetworkSummary(row.entrances[0], lang)
+    : null;
+  const exitSummary = row?.exitNetwork
+    ? formatNetworkSummary(row.exitNetwork, lang)
+    : null;
+
+  const statusTone = !row
+    ? "neutral"
+    : row.queued || (row.inProgress && !row.hasFailure)
+      ? "info"
+      : row.healthy
+        ? "ok"
+        : "bad";
+
+  const statusText = !row
+    ? ""
+    : row.queued
+      ? t("排队中")
+      : row.inProgress && !row.hasFailure
+        ? t("检测中")
+        : row.healthy
+          ? t("正常")
+          : t("存在异常");
+
+  return (
+    <Drawer
+      open={open && Boolean(row)}
+      onClose={onClose}
+      size="lg"
+      ariaLabel={row?.name || t("节点诊断详情")}
+      title={
+        row ? (
+          <div className="flex flex-col gap-1.5">
+            <span className="break-words text-[15px] font-semibold text-[var(--ink)]">
+              {row.name}
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {row.protocol && (
+                <Badge tone="neutral">{row.protocol.toUpperCase()}</Badge>
+              )}
+              <Badge tone={statusTone}>{statusText}</Badge>
+              {Number.isFinite(row.minLatency) && (
+                <Badge tone="neutral" className="tabular-nums">
+                  {Math.round(row.minLatency)} ms
+                </Badge>
+              )}
+              {row.maxDownload > 0 && (
+                <Badge tone="brand" className="tabular-nums">
+                  ↓ {formatCompactMbps(row.maxDownload)} Mbps
+                </Badge>
+              )}
+              {activeBackend && backends.length > 1 && !onSelectBackend && (
+                <Badge tone="brand">
+                  {backendNames?.[activeBackend] || activeBackend}
+                </Badge>
+              )}
+            </div>
+          </div>
+        ) : (
+          ""
+        )
+      }
+    >
+      {row && (
+        <div className="space-y-4">
+          {/* Quick multi-backend switcher inside drawer */}
+          {backends.length > 1 && onSelectBackend && (
+            <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/50 p-1.5">
+              <span className="px-1.5 text-[11px] font-medium text-[var(--muted)]">
+                {t("执行节点")}
+              </span>
+              {backends.map((bid) => {
+                const active = bid === activeBackend;
+                return (
+                  <button
+                    key={bid}
+                    type="button"
+                    onClick={() => onSelectBackend(bid)}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-all ${
+                      active
+                        ? "border border-[var(--line)] bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)]"
+                        : "border border-transparent text-[var(--muted)] hover:text-[var(--ink)]"
+                    }`}
+                  >
+                    {backendNames?.[bid] || bid}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Entry -> Exit Network Attribution Card */}
+          {(row.entrances.length > 0 || row.exitNetwork) && (
+            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-3.5">
+              <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+                <Globe className="h-3.5 w-3.5 text-[var(--brand)]" />
+                <span>{t("入口与出口归属")}</span>
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_auto_1fr] sm:items-center">
+                <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2.5">
+                  <div className="text-[10px] font-medium uppercase tracking-wide text-[var(--muted)]">
+                    {t("入口归属")}
+                  </div>
+                  {row.entrances.length > 0 ? (
+                    <div className="mt-1 space-y-1">
+                      {row.entrances.map((ent, idx) => {
+                        const info = formatNetworkSummary(ent, lang);
+                        return (
+                          <div key={idx} className="text-xs leading-snug text-[var(--ink)]">
+                            <div className="font-medium">
+                              {info.flag ? `${info.flag} ` : ""}
+                              {info.region || info.label}
+                            </div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 font-mono text-[11px] text-[var(--muted)]">
+                              {info.ip && <span>{info.ip}</span>}
+                              {info.asn && <span>AS{info.asn}</span>}
+                              {info.organization && (
+                                <span className="font-sans">{info.organization}</span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="mt-1 text-xs text-[var(--muted)]">
+                      {t("直连 / 未解析入口")}
+                    </div>
+                  )}
+                </div>
+
+                <div className="hidden items-center justify-center text-[var(--muted)] sm:flex">
+                  <ArrowRight className="h-4 w-4" />
+                </div>
+
+                <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2.5">
+                  <div className="text-[10px] font-medium uppercase tracking-wide text-[var(--muted)]">
+                    {t("出口归属")}
+                  </div>
+                  {exitSummary ? (
+                    <div className="mt-1 text-xs leading-snug text-[var(--ink)]">
+                      <div className="font-medium">
+                        {exitSummary.flag ? `${exitSummary.flag} ` : ""}
+                        {exitSummary.region || exitSummary.label}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 font-mono text-[11px] text-[var(--muted)]">
+                        {exitSummary.ip && <span>{exitSummary.ip}</span>}
+                        {exitSummary.asn && <span>AS{exitSummary.asn}</span>}
+                        {exitSummary.organization && (
+                          <span className="font-sans">{exitSummary.organization}</span>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="mt-1 text-xs text-[var(--muted)]">
+                      {entrySummary ? "—" : t("未解析出口")}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Interactive SVG Speed Sampling Chart */}
+          <SpeedChart download={downloadMeas} upload={uploadMeas} />
+
+          {/* IP Risk Quick Profile Card (if available) */}
+          {ipQualityMeas?.ip_quality && (
+            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-3.5">
+              <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+                <ShieldCheck className="h-3.5 w-3.5 text-[var(--brand)]" />
+                <span>{t("IP 风险画像")}</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {typeof ipQualityMeas.ip_quality.score === "number" && (
+                  <Badge tone={formatMetricCell(ipQualityMeas).tone}>
+                    {t("风险分")} {Math.round(ipQualityMeas.ip_quality.score)}/100
+                  </Badge>
+                )}
+                {ipQualityMeas.ip_quality.ip_type && (
+                  <Badge tone="neutral">
+                    {formatIPType(ipQualityMeas.ip_quality.ip_type)}
+                  </Badge>
+                )}
+                {ipQualityMeas.ip_quality.native === true && (
+                  <Badge tone="ok">{t("原生 IP")}</Badge>
+                )}
+                {ipQualityMeas.ip_quality.native === false && (
+                  <Badge tone="warn">{t("广播 IP")}</Badge>
+                )}
+                {ipQualityMeas.ip_quality.proxy && <Badge tone="warn">Proxy</Badge>}
+                {ipQualityMeas.ip_quality.vpn && <Badge tone="warn">VPN</Badge>}
+                {ipQualityMeas.ip_quality.tor && <Badge tone="bad">Tor</Badge>}
+                {(ipQualityMeas.ip_quality.tags || []).slice(0, 6).map((tag) => (
+                  <Badge key={tag} tone="neutral">
+                    {tag}
+                  </Badge>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Per-Item Diagnostic List */}
+          <div className="space-y-2.5">
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+              {t("检测明细")} ({selectedItems.length})
+            </div>
+
+            {selectedItems.map((itemId) => {
+              const m = row.measurements.get(itemId);
+              if (!m && (row.queued || row.inProgress)) {
+                return (
+                  <div
+                    key={itemId}
+                    className="rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[var(--ink)]">
+                        {itemLabels.get(itemId) || itemId}
+                      </span>
+                      <Badge tone="info">
+                        {row.queued ? t("排队中") : t("检测中")}
+                      </Badge>
+                    </div>
+                  </div>
+                );
+              }
+              const cell = formatMetricCell(m);
+              const reason = readableReason(m);
+              const owner = failureOwnerLabel(m?.failure_owner);
+              const iq = m?.ip_quality;
+              return (
+                <div
+                  key={itemId}
+                  className="rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--ink)]">
+                      {itemLabels.get(itemId) || itemId}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {cell.badge && (
+                        <Badge tone={cell.badgeTone || "neutral"}>
+                          {cell.badge}
+                        </Badge>
+                      )}
+                      <Badge tone={cell.tone}>{cell.text}</Badge>
+                    </div>
+                  </div>
+
+                  {cell.hint && (
+                    <div
+                      className={`mt-1.5 text-[11px] font-medium ${
+                        m?.unlock_relation === "cross_region"
+                          ? "text-[var(--warn)]"
+                          : "text-[var(--ok)]"
+                      }`}
+                    >
+                      {cell.hint}
+                    </div>
+                  )}
+
+                  {iq && (
+                    <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
+                      {typeof iq.score === "number" && (
+                        <Badge tone={cell.tone}>
+                          {t("风险分")} {Math.round(iq.score)}/100
+                        </Badge>
+                      )}
+                      {iq.ip_type && (
+                        <Badge tone="neutral">{formatIPType(iq.ip_type)}</Badge>
+                      )}
+                      {iq.native === true && (
+                        <Badge tone="ok">{t("原生 IP")}</Badge>
+                      )}
+                      {iq.native === false && (
+                        <Badge tone="warn">{t("广播 IP")}</Badge>
+                      )}
+                      {iq.proxy && <Badge tone="warn">Proxy</Badge>}
+                      {iq.vpn && <Badge tone="warn">VPN</Badge>}
+                      {iq.tor && <Badge tone="bad">Tor</Badge>}
+                      {(iq.tags || []).slice(0, 4).map((tag) => (
+                        <Badge key={tag} tone="neutral">
+                          {tag}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+
+                  {m &&
+                    (m.kind === "download" ||
+                      m.kind === "upload" ||
+                      m.item_id.includes("download") ||
+                      m.item_id.includes("upload")) &&
+                    (m.stats ||
+                      (m.payload_bytes && m.payload_bytes > 0) ||
+                      (m.threads && m.threads > 1)) && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--muted)] tabular-nums">
+                        {m.threads && m.threads > 0 && (
+                          <span>
+                            {t("线程数")} {m.threads}T
+                          </span>
+                        )}
+                        {m.stats && m.stats.peak > 0 && (
+                          <span>
+                            {t("峰值")}{" "}
+                            {formatCompactMbps(
+                              m.unit === "B/s"
+                                ? (m.stats.peak * 8) / 1_000_000
+                                : m.stats.peak
+                            )}{" "}
+                            Mbps
+                          </span>
+                        )}
+                        {m.stats &&
+                          typeof m.stats.stddev === "number" &&
+                          m.stats.stddev >= 0 && (
+                            <span>
+                              σ{" "}
+                              {formatCompactMbps(
+                                m.unit === "B/s"
+                                  ? (m.stats.stddev * 8) / 1_000_000
+                                  : m.stats.stddev
+                              )}
+                            </span>
+                          )}
+                        {m.payload_bytes && m.payload_bytes > 0 && (
+                          <span>
+                            {t("传输量")} {formatBytes(m.payload_bytes)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                  {owner && (
+                    <div className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--warn)]">
+                      <AlertTriangle className="h-3 w-3" />
+                      {owner}
+                    </div>
+                  )}
+
+                  {reason && (
+                    <p className="mt-1 text-xs leading-relaxed text-[var(--ink-2)]">
+                      {reason}
+                    </p>
+                  )}
+
+                  {m?.network && (
+                    <div className="mt-1.5 font-mono text-[11px] text-[var(--muted)]">
+                      {m.network.flag}{" "}
+                      {lang === "en"
+                        ? m.network.region_en || m.network.region || m.network.country
+                        : m.network.region || m.network.country}{" "}
+                      {m.network.ip}{" "}
+                      {m.network.asn ? `· AS${m.network.asn}` : ""}{" "}
+                      {m.network.organization}
+                    </div>
+                  )}
+
+                  {m?.message && m.message !== reason && (
+                    <details className="mt-2">
+                      <summary className="cursor-pointer text-[11px] font-medium text-[var(--muted)] hover:text-[var(--ink-2)]">
+                        {t("原始技术详情")}
+                      </summary>
+                      <pre className="mt-1.5 overflow-x-auto rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/70 p-2.5 font-mono text-[11px] leading-relaxed text-[var(--ink-2)]">
+                        {m.message}
+                      </pre>
+                    </details>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </Drawer>
+  );
+}

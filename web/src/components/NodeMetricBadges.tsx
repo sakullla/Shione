@@ -69,12 +69,12 @@ const TONE_DOT: Record<Tone, string> = {
   neutral: "bg-[var(--muted)]",
 };
 
-const TONE_SOFT_BG: Record<Tone, string> = {
-  ok: "bg-[var(--ok-soft)] text-[var(--ok)]",
-  warn: "bg-[var(--warn-soft)] text-[var(--warn)]",
-  bad: "bg-[var(--bad-soft)] text-[var(--bad)]",
-  info: "bg-[var(--info-soft)] text-[var(--info)]",
-  neutral: "bg-[var(--surface-2)] text-[var(--muted)]",
+const TONE_PILL: Record<Tone, string> = {
+  ok: "bg-[var(--ok-soft)] text-[var(--ok)] border-[var(--ok-line)]/70",
+  warn: "bg-[var(--warn-soft)] text-[var(--warn)] border-[var(--warn-line)]/70",
+  bad: "bg-[var(--bad-soft)] text-[var(--bad)] border-[var(--bad-line)]/70",
+  info: "bg-[var(--info-soft)] text-[var(--info)] border-[var(--info-line)]/70",
+  neutral: "bg-[var(--surface-2)] text-[var(--ink-2)] border-[var(--line)]",
 };
 
 export function LatencyBadge({
@@ -86,7 +86,6 @@ export function LatencyBadge({
 }) {
   const v = Math.round(ms);
   const tone: Tone = v <= 150 ? "ok" : v <= 350 ? "warn" : "bad";
-  // Visual fill: faster nodes get a fuller bar, or proportional scale clamped 12%-100%
   const ratio = Math.max(12, Math.min(100, Math.round((v / 500) * 100)));
   const barColor =
     tone === "ok"
@@ -98,13 +97,14 @@ export function LatencyBadge({
   return (
     <div
       className={`inline-flex flex-col gap-1 tabular-nums ${
-        compact ? "min-w-[54px]" : "min-w-[66px]"
+        compact ? "min-w-[54px]" : "min-w-[64px]"
       }`}
     >
-      <span className={`font-semibold leading-none ${TONE_TEXT[tone]}`}>
-        {v} ms
+      <span className={`text-[12px] font-semibold leading-none ${TONE_TEXT[tone]}`}>
+        {v}
+        <span className="ml-0.5 text-[10px] font-medium opacity-75">ms</span>
       </span>
-      <span className="h-1 w-full overflow-hidden rounded-full bg-[var(--surface-3)]/80">
+      <span className="h-[3px] w-full overflow-hidden rounded-full bg-[var(--surface-3)]/75">
         <span
           className={`block h-full rounded-full ${barColor}`}
           style={{ width: `${ratio}%` }}
@@ -146,24 +146,31 @@ export function BandwidthBar({
   return (
     <div
       className={`inline-flex flex-col gap-1 tabular-nums ${
-        compact ? "min-w-[74px]" : "min-w-[92px]"
+        compact ? "min-w-[78px]" : "min-w-[96px]"
       }`}
     >
       <div className="flex items-center gap-1 leading-none">
+        {isPeak && (
+          <span
+            aria-hidden="true"
+            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand)]"
+          />
+        )}
         <span
-          className={`font-semibold ${
+          className={`text-[12px] font-semibold ${
             isPeak ? "text-[var(--brand-ink)]" : TONE_TEXT[tone]
           }`}
         >
-          {label} Mbps
+          {label}
+          <span className="ml-0.5 text-[10px] font-medium opacity-75">Mbps</span>
         </span>
         {threads && threads > 1 && (
-          <span className="rounded bg-[var(--surface-2)] px-1 py-0.5 font-mono text-[9px] font-semibold text-[var(--muted)]">
+          <span className="rounded border border-[var(--line)] bg-[var(--surface-2)] px-1 py-px font-mono text-[9px] font-semibold text-[var(--muted)]">
             {threads}T
           </span>
         )}
       </div>
-      <span className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-3)]/80">
+      <span className="h-1 w-full overflow-hidden rounded-full bg-[var(--surface-3)]/75">
         <span className="block h-full rounded-full transition-all" style={fillStyle} />
       </span>
     </div>
@@ -182,7 +189,6 @@ export function MetricCellView({
   const cell = formatMetricCell(measurement);
   const titleText = cell.sub || readableReason(measurement) || undefined;
 
-  // Latency with visual 4px capsule bar
   if (
     measurement &&
     measurement.has_value &&
@@ -196,7 +202,6 @@ export function MetricCellView({
     );
   }
 
-  // Bandwidth download / upload with relative speed bar
   if (
     measurement &&
     measurement.has_value &&
@@ -223,7 +228,6 @@ export function MetricCellView({
     }
   }
 
-  // Service unlock / IP risk / STUN NAT: borderless soft semantic micro-block + status dot
   if (
     measurement &&
     (measurement.kind === "service" ||
@@ -234,16 +238,16 @@ export function MetricCellView({
     return (
       <span
         title={titleText}
-        className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium leading-snug ${TONE_SOFT_BG[cell.tone]}`}
+        className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium leading-snug ${TONE_PILL[cell.tone]}`}
       >
         <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT[cell.tone]}`} />
         <span className="truncate">{cell.text}</span>
         {cell.badge && (
           <span
-            className={`rounded px-1 py-0.5 font-mono text-[9px] font-semibold ${
+            className={`rounded px-1 py-px font-mono text-[9px] font-semibold ${
               cell.badgeTone === "warn"
                 ? "bg-[var(--warn-soft)] text-[var(--warn)]"
-                : "bg-[var(--surface)]/70 text-[var(--muted)]"
+                : "bg-[var(--surface)]/80 text-[var(--muted)]"
             }`}
           >
             {cell.badge}
@@ -253,16 +257,15 @@ export function MetricCellView({
     );
   }
 
-  // Fallback for text, errors, skipped, percentage, topology, etc.
   return (
     <span
       title={titleText}
-      className={`inline-flex items-center gap-1 font-medium tabular-nums ${TONE_TEXT[cell.tone]}`}
+      className={`inline-flex items-center gap-1 text-[12px] font-medium tabular-nums ${TONE_TEXT[cell.tone]}`}
     >
       <span>{cell.text}</span>
       {cell.badge && (
         <span
-          className={`rounded px-1 py-0.5 font-mono text-[10px] font-semibold ${
+          className={`rounded px-1 py-px font-mono text-[10px] font-semibold ${
             cell.badgeTone === "warn"
               ? "bg-[var(--warn-soft)] text-[var(--warn)]"
               : "bg-[var(--surface-2)] text-[var(--muted)]"
