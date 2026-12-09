@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/importer"
@@ -21,14 +24,63 @@ import (
 // tables through public types.
 type Store struct {
 	db              *sql.DB
+	readDB          *sql.DB
+	catalogGen      atomic.Uint64
 	policyMu        sync.RWMutex
 	memberVerifier  GroupMemberVerifier
 	transferHistory IdentityHistoryTransfer
 }
 
+func isMemorySQLitePath(path string) bool {
+	trimmed := strings.TrimSpace(path)
+	lower := strings.ToLower(trimmed)
+	return trimmed == ":memory:" ||
+		strings.HasPrefix(lower, "file::memory:") ||
+		strings.Contains(lower, "mode=memory")
+}
+
+func sqliteReadOnlyDSN(mainFile string) (string, error) {
+	abs, err := filepath.Abs(mainFile)
+	if err != nil {
+		return "", err
+	}
+	u := &url.URL{
+		Scheme:   "file",
+		Path:     filepath.ToSlash(abs),
+		RawQuery: "mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(ON)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-16000)",
+	}
+	return u.String(), nil
+}
+
+// reader returns the read-only pool on file-backed databases (sharing the
+// single write connection for in-memory databases).
+func (s *Store) reader() *sql.DB {
+	if s == nil {
+		return nil
+	}
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.db
+}
+
+func (s *Store) bumpCatalogVersion() {
+	if s != nil {
+		s.catalogGen.Add(1)
+	}
+}
+
+func (s *Store) catalogVersion() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.catalogGen.Load()
+}
+
 // OpenStore opens (creating if needed) the SQLite database at path and applies
-// the schema. A single connection serializes writes, which keeps the
-// transaction and progress invariants simple for a single control instance.
+// the schema. A single write connection serializes writes and preserves quota
+// admission atomicity, while file-backed databases enable WAL and attach a
+// small read-only pool for concurrent high-frequency reads.
 func OpenStore(path string) (*Store, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("control: empty database path")
@@ -47,20 +99,70 @@ func OpenStore(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("control: enable foreign keys: %w", err)
 	}
-	s := &Store{db: db}
+	if !isMemorySQLitePath(path) {
+		if _, err := db.Exec("PRAGMA journal_mode = WAL"); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("control: enable WAL mode: %w", err)
+		}
+	}
+	if _, err := db.Exec("PRAGMA synchronous = NORMAL"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("control: set synchronous mode: %w", err)
+	}
+	if _, err := db.Exec("PRAGMA temp_store = MEMORY"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("control: set temp_store: %w", err)
+	}
+	if _, err := db.Exec("PRAGMA cache_size = -16000"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("control: set cache_size: %w", err)
+	}
+	s := &Store{db: db, readDB: db}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	var mainFile string
+	if err := db.QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&mainFile); err == nil && strings.TrimSpace(mainFile) != "" {
+		dsn, dsnErr := sqliteReadOnlyDSN(mainFile)
+		if dsnErr != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("control: build read-only dsn: %w", dsnErr)
+		}
+		readDB, openErr := sql.Open("sqlite", dsn)
+		if openErr != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("control: open read-only pool: %w", openErr)
+		}
+		readDB.SetMaxOpenConns(4)
+		readDB.SetMaxIdleConns(4)
+		if pingErr := readDB.Ping(); pingErr != nil {
+			_ = readDB.Close()
+			_ = db.Close()
+			return nil, fmt.Errorf("control: ping read-only pool: %w", pingErr)
+		}
+		s.readDB = readDB
 	}
 	return s, nil
 }
 
 // Close releases the database.
 func (s *Store) Close() error {
-	if s == nil || s.db == nil {
+	if s == nil {
 		return nil
 	}
-	return s.db.Close()
+	var readErr error
+	if s.readDB != nil && s.readDB != s.db {
+		readErr = s.readDB.Close()
+	}
+	var writeErr error
+	if s.db != nil {
+		writeErr = s.db.Close()
+	}
+	if writeErr != nil {
+		return writeErr
+	}
+	return readErr
 }
 
 func legacySchema(tx *sql.Tx) error {
@@ -249,7 +351,7 @@ func (s *Store) loadUser(id string) (User, error) {
 		createdAt int64
 		granted   bool
 	)
-	err := s.db.QueryRow(`SELECT u.id, u.name, u.role, u.created_at,
+	err := s.reader().QueryRow(`SELECT u.id, u.name, u.role, u.created_at,
 		EXISTS(SELECT 1 FROM grants g WHERE g.user_id = u.id) FROM users u WHERE u.id = `+canonicalUserSQL, id, id).
 		Scan(&user.ID, &user.Name, &user.Role, &createdAt, &granted)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -312,12 +414,15 @@ func (s *Store) putBackend(backend Backend, at time.Time, actor string) error {
 	err = s.execAdminChange(at, actor, "backend.configure", backend.ID, `INSERT INTO backends(id, data, updated_at) VALUES(?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`,
 		backend.ID, string(data), at.UnixNano())
+	if err == nil {
+		s.bumpCatalogVersion()
+	}
 	return err
 }
 
 func (s *Store) loadBackend(id string) (Backend, error) {
 	var data string
-	err := s.db.QueryRow(`SELECT data FROM backends WHERE id = ?`, id).Scan(&data)
+	err := s.reader().QueryRow(`SELECT data FROM backends WHERE id = ?`, id).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Backend{}, notFound("backend " + id)
 	}
@@ -332,7 +437,7 @@ func (s *Store) loadBackend(id string) (Backend, error) {
 }
 
 func (s *Store) listBackends() ([]Backend, error) {
-	rows, err := s.db.Query(`SELECT data FROM backends ORDER BY id`)
+	rows, err := s.reader().Query(`SELECT data FROM backends ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -360,11 +465,18 @@ func (s *Store) putScript(script Script, at time.Time, actor, action string) err
 	err = s.execAdminChange(at, actor, action, script.ID, `INSERT INTO scripts(id, data, source, updated_at) VALUES(?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET data = excluded.data, source = excluded.source, updated_at = excluded.updated_at`,
 		script.ID, string(data), script.Source, at.UnixNano())
+	if err == nil {
+		s.bumpCatalogVersion()
+	}
 	return err
 }
 
 func (s *Store) deleteScript(id string, at time.Time, actor string) error {
-	return s.execAdminChange(at, actor, "script.delete", id, `DELETE FROM scripts WHERE id = ?`, id)
+	err := s.execAdminChange(at, actor, "script.delete", id, `DELETE FROM scripts WHERE id = ?`, id)
+	if err == nil {
+		s.bumpCatalogVersion()
+	}
+	return err
 }
 
 func (s *Store) loadScript(id string) (Script, error) {
@@ -372,7 +484,7 @@ func (s *Store) loadScript(id string) (Script, error) {
 		data   string
 		source string
 	)
-	err := s.db.QueryRow(`SELECT data, source FROM scripts WHERE id = ?`, id).Scan(&data, &source)
+	err := s.reader().QueryRow(`SELECT data, source FROM scripts WHERE id = ?`, id).Scan(&data, &source)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Script{}, notFound("script " + id)
 	}
@@ -388,7 +500,7 @@ func (s *Store) loadScript(id string) (Script, error) {
 }
 
 func (s *Store) listScripts() ([]Script, error) {
-	rows, err := s.db.Query(`SELECT data, source FROM scripts ORDER BY id`)
+	rows, err := s.reader().Query(`SELECT data, source FROM scripts ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -560,7 +672,7 @@ func nonNilStrings(in []string) []string {
 }
 
 func (s *Store) loadTask(id string) (*taskRecord, error) {
-	row := s.db.QueryRow(`SELECT (SELECT number FROM tasks_links WHERE resource=tasks.id),id, group_id, user_id, rule_id, retry_of, state, input_kind, input_ref, input_file,
+	row := s.reader().QueryRow(`SELECT (SELECT number FROM tasks_links WHERE resource=tasks.id),id, group_id, user_id, rule_id, retry_of, state, input_kind, input_ref, input_file,
 		filter_json, items_json, backends_json, selection_json, params_json, progress_json, failure_json,
 		recognized, valid, filtered, created_at, updated_at
 		FROM tasks WHERE id = ?`, id)
@@ -611,7 +723,7 @@ func (s *Store) loadTask(id string) (*taskRecord, error) {
 		task.Failure = &failure
 	}
 	var requested string
-	err = s.db.QueryRow("SELECT requested_limit FROM task_budget WHERE task_id=?", id).Scan(&requested)
+	err = s.reader().QueryRow("SELECT requested_limit FROM task_budget WHERE task_id=?", id).Scan(&requested)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
@@ -638,7 +750,7 @@ func (s *Store) loadTask(id string) (*taskRecord, error) {
 
 func (s *Store) loadTaskInput(rec *taskRecord) error {
 	var kind string
-	err := s.db.QueryRow(`SELECT kind, value, file_name FROM task_inputs WHERE task_id = ?`, rec.Task.ID).
+	err := s.reader().QueryRow(`SELECT kind, value, file_name FROM task_inputs WHERE task_id = ?`, rec.Task.ID).
 		Scan(&kind, &rec.Input.Value, &rec.Input.FileName)
 	if errors.Is(err, sql.ErrNoRows) {
 		rec.Input.Kind = rec.Task.Input.Kind
@@ -652,7 +764,7 @@ func (s *Store) loadTaskInput(rec *taskRecord) error {
 }
 
 func (s *Store) loadTaskNodes(rec *taskRecord) error {
-	rows, err := s.db.Query(`SELECT instance_id, name, protocol, server, port, source_json, config_json
+	rows, err := s.reader().Query(`SELECT instance_id, name, protocol, server, port, source_json, config_json
 		FROM task_nodes WHERE task_id = ? ORDER BY seq`, rec.Task.ID)
 	if err != nil {
 		return err
@@ -681,7 +793,7 @@ func (s *Store) loadTaskNodes(rec *taskRecord) error {
 
 func (s *Store) loadTaskResolver(rec *taskRecord) error {
 	var profile string
-	err := s.db.QueryRow(`SELECT profile_json FROM task_resolvers WHERE task_id = ?`, rec.Task.ID).Scan(&profile)
+	err := s.reader().QueryRow(`SELECT profile_json FROM task_resolvers WHERE task_id = ?`, rec.Task.ID).Scan(&profile)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -697,7 +809,7 @@ func (s *Store) loadTaskResolver(rec *taskRecord) error {
 }
 
 func (s *Store) loadTaskScripts(rec *taskRecord) error {
-	rows, err := s.db.Query(`SELECT descriptor_json, source FROM task_scripts WHERE task_id = ? ORDER BY script_id`, rec.Task.ID)
+	rows, err := s.reader().Query(`SELECT descriptor_json, source FROM task_scripts WHERE task_id = ? ORDER BY script_id`, rec.Task.ID)
 	if err != nil {
 		return err
 	}
@@ -756,7 +868,7 @@ func (s *Store) listTaskStatuses(userID string, admin bool, group string) ([]mod
 		args = append(args, userID)
 	}
 	query += ` ORDER BY created_at DESC`
-	rows, err := s.db.Query(query, args...)
+	rows, err := s.reader().Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -805,7 +917,7 @@ func (s *Store) listTaskStatuses(userID string, admin bool, group string) ([]mod
 }
 
 func (s *Store) listNonTerminalTasks() ([]string, error) {
-	rows, err := s.db.Query(`SELECT id FROM tasks WHERE state IN (?, ?, ?) ORDER BY created_at`,
+	rows, err := s.reader().Query(`SELECT id FROM tasks WHERE state IN (?, ?, ?) ORDER BY created_at`,
 		string(model.TaskPending), string(model.TaskRunning), string(model.TaskCanceling))
 	if err != nil {
 		return nil, err
@@ -823,7 +935,7 @@ func (s *Store) listNonTerminalTasks() ([]string, error) {
 }
 
 func (s *Store) loadBackendRuns(taskID string) (map[string]BackendRun, error) {
-	rows, err := s.db.Query(`SELECT backend_id, state, attempt, failure_json, updated_at
+	rows, err := s.reader().Query(`SELECT backend_id, state, attempt, failure_json, updated_at
 		FROM task_backends WHERE task_id = ?`, taskID)
 	if err != nil {
 		return nil, err
@@ -855,7 +967,7 @@ func (s *Store) loadBackendRuns(taskID string) (map[string]BackendRun, error) {
 		return nil, err
 	}
 	rows.Close()
-	notices, err := s.db.Query(`SELECT backend_id, code FROM task_backend_notices WHERE task_id = ? ORDER BY backend_id, code`, taskID)
+	notices, err := s.reader().Query(`SELECT backend_id, code FROM task_backend_notices WHERE task_id = ? ORDER BY backend_id, code`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -912,7 +1024,7 @@ func marshalFailure(failure *model.Failure) (string, error) {
 func (s *Store) loadMeasurements(taskID string) ([]model.Measurement, error) {
 	// Attempt zero records a direction skipped at confirmation. All worker
 	// receipts have positive attempt numbers and only the current one is visible.
-	rows, err := s.db.Query(`SELECT m.data_json FROM measurements m
+	rows, err := s.reader().Query(`SELECT m.data_json FROM measurements m
 		JOIN task_backends tb ON tb.task_id = m.task_id AND tb.backend_id = m.backend_id
 		WHERE m.task_id = ? AND (m.attempt = tb.attempt OR m.attempt = 0)
 		ORDER BY m.backend_id, m.node_id, m.item_id`, taskID)
@@ -938,7 +1050,7 @@ func (s *Store) loadMeasurements(taskID string) ([]model.Measurement, error) {
 func (s *Store) loadScriptRuns(taskID string) ([]model.ScriptRun, error) {
 	// Only the current attempt of each backend is part of the result; rows
 	// retained from an earlier attempt must not be mixed into a retest's report.
-	rows, err := s.db.Query(`SELECT sr.data_json FROM script_runs sr
+	rows, err := s.reader().Query(`SELECT sr.data_json FROM script_runs sr
 		JOIN task_backends tb ON tb.task_id = sr.task_id AND tb.backend_id = sr.backend_id
 		WHERE sr.task_id = ? AND sr.attempt = tb.attempt
 		ORDER BY sr.backend_id, sr.node_id, sr.script_id`, taskID)
@@ -1117,7 +1229,7 @@ const ruleSelect = `SELECT id, group_id, per_node_limit, owner_id, name, descrip
 		created_at, updated_at,(SELECT number FROM rules_links WHERE resource=rules.id) FROM rules`
 
 func (s *Store) loadRule(id string) (Rule, error) {
-	rule, err := scanRule(s.db.QueryRow(ruleSelect+" WHERE id = ?", id))
+	rule, err := scanRule(s.reader().QueryRow(ruleSelect+" WHERE id = ?", id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Rule{}, notFound("rule " + id)
 	}
@@ -1165,7 +1277,7 @@ func (s *Store) listRules(ownerID string, admin bool, group string) ([]Rule, err
 		args = append(args, ownerID)
 	}
 	query += ` ORDER BY is_default DESC, created_at DESC`
-	rows, err := s.db.Query(query, args...)
+	rows, err := s.reader().Query(query, args...)
 	if err != nil {
 		return nil, err
 	}

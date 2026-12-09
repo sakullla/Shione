@@ -302,7 +302,7 @@ func maskSecret(s string) string {
 
 func (c *Controller) loadSettingJSON(ctx context.Context, key string, dst any) (bool, error) {
 	var raw string
-	err := c.store.db.QueryRowContext(ctx, "SELECT value FROM system_settings WHERE key=?", key).Scan(&raw)
+	err := c.store.reader().QueryRowContext(ctx, "SELECT value FROM system_settings WHERE key=?", key).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -335,7 +335,11 @@ func (c *Controller) saveSettingJSON(ctx context.Context, actor, key, action str
 			return err
 		}
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	c.store.bumpCatalogVersion()
+	return nil
 }
 
 // LoadStoredSubStore returns the persisted Sub-Store settings if present.
@@ -1340,7 +1344,12 @@ func (c *Controller) deleteBackendRecord(ctx context.Context, actor, id string) 
 			return err
 		}
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	c.store.bumpCatalogVersion()
+	c.invalidateCapabilities(id)
+	return nil
 }
 
 // BackendProbeResult reports live connectivity and capability check results.
@@ -1371,6 +1380,11 @@ func (c *Controller) ProbeBackend(ctx context.Context, actor, id string) (Backen
 	var caps worker.Capabilities
 	if m, ok := exec.(worker.ManagedExecutor); ok {
 		caps, err = m.Capabilities(probeCtx)
+		if err == nil {
+			c.setCachedCapabilities(b, caps)
+		} else {
+			c.invalidateCapabilities(b.ID)
+		}
 	} else if p, ok := exec.(interface{ Probe(context.Context) error }); ok {
 		err = p.Probe(probeCtx)
 	} else {
@@ -1420,6 +1434,7 @@ func (c *Controller) SaveRemoteBackendToken(ctx context.Context, backendID, toke
 }
 
 func (c *Controller) retireExecutor(id string) {
+	c.invalidateCapabilities(id)
 	c.execMu.Lock()
 	if old, ok := c.executors[id]; ok {
 		delete(c.executors, id)

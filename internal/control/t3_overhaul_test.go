@@ -950,9 +950,9 @@ func TestCatalogPerBackendCapabilitiesIndependentOfEffectiveIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Remember b_min in user preferences so effectiveIDs defaults to ["b_min"].
+	// Pin b_min in user preferences so effectiveIDs defaults to ["b_min"].
 	if _, err := env.ctrl.SaveUserPreferences(ctx, "alice", UserPreferences{
-		LastBackends: []string{"b_min"},
+		DefaultBackends: []string{"b_min"},
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -342,7 +342,7 @@ func (c *Controller) SaveSpeed(ctx context.Context, actor string, in SpeedLimits
 // unknown ID (for example a compatibility entry that is not registered as a
 // backend) uses the instance-wide settings only.
 func (c *Controller) EffectiveSpeed(ctx context.Context, backendID string) (SpeedEffective, error) {
-	global, err := loadSpeedSettings(ctx, c.store.db)
+	global, err := loadSpeedSettings(ctx, c.store.reader())
 	if err != nil {
 		return SpeedEffective{}, err
 	}
@@ -364,7 +364,11 @@ func (c *Controller) ScopedSpeed(ctx context.Context, actor, group string, ids [
 	if err != nil {
 		return SpeedSummary{}, err
 	}
-	global, err := loadSpeedSettings(ctx, c.store.db)
+	return c.speedSummaryFor(ctx, visible, ids)
+}
+
+func (c *Controller) speedSummaryFor(ctx context.Context, visible []BackendView, ids []string) (SpeedSummary, error) {
+	global, err := loadSpeedSettings(ctx, c.store.reader())
 	if err != nil {
 		return SpeedSummary{}, err
 	}
@@ -433,7 +437,7 @@ func (c *Controller) checkSpeed(ctx context.Context, params Params, backendIDs [
 	if params.DownloadSeconds == 0 && params.UploadSeconds == 0 && params.DownloadThreads == 0 && params.UploadThreads == 0 {
 		return nil
 	}
-	global, err := loadSpeedSettings(ctx, c.store.db)
+	global, err := loadSpeedSettings(ctx, c.store.reader())
 	if err != nil {
 		return err
 	}

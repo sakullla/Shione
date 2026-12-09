@@ -26,6 +26,10 @@ func (c *Controller) SetContinuationBinder(f ContinuationBinder) {
 // TelegramDB is for the in-process Bot adapter's private tg_ tables.
 func (c *Controller) TelegramDB() *sql.DB { return c.store.db }
 
+// TelegramReadDB returns the read-only pool on file-backed databases (or the
+// primary DB for in-memory stores) for read-only Bot queries.
+func (c *Controller) TelegramReadDB() *sql.DB { return c.store.reader() }
+
 func taskSchema(tx *sql.Tx) error {
 	_, err := tx.Exec(`
 ALTER TABLE tasks ADD COLUMN group_id TEXT NOT NULL DEFAULT '';
@@ -278,43 +282,54 @@ func readUsage(ctx context.Context, db usageReader, at time.Time, actor, group s
 	return v, err
 }
 func (c *Controller) scopeActor(ctx context.Context, actor, group string, manage bool) (string, Group, error) {
+	canonical, g, _, err := c.scopeActorWithRole(ctx, actor, group, manage)
+	return canonical, g, err
+}
+
+func (c *Controller) scopeActorWithRole(ctx context.Context, actor, group string, manage bool) (string, Group, bool, error) {
 	if group != "" {
 		if validTelegramID(actor) {
 			var err error
 			actor, err = c.ResolveTelegram(ctx, actor)
 			if err != nil {
-				return "", Group{}, err
+				return "", Group{}, false, err
 			}
 		}
-		g, err := c.RequireGroup(ctx, actor, group, manage)
-		return actor, g, err
+		g, isAdmin, err := c.requireGroupWithRole(ctx, actor, group, manage)
+		return actor, g, isAdmin, err
 	}
 	u, err := c.requireAuthorized(actor)
-	return u.ID, Group{}, err
+	return u.ID, Group{}, u.Role == RoleAdmin, err
 }
+
 func (c *Controller) Usage(ctx context.Context, actor, group string) (UsageView, error) {
-	actor, g, err := c.scopeActor(ctx, actor, group, false)
+	actor, g, groupAdmin, err := c.scopeActorWithRole(ctx, actor, group, false)
 	if err != nil {
 		return UsageView{}, err
 	}
+	return c.usageFor(ctx, actor, group, g, groupAdmin)
+}
+
+func (c *Controller) usageFor(ctx context.Context, actor, group string, g Group, groupAdmin bool) (UsageView, error) {
 	limits := g.Policy.Limits
 	members := false
+	var err error
 	if group == "" {
-		limits, err = personalLimits(ctx, c.store.db, actor)
+		limits, err = personalLimits(ctx, c.store.reader(), actor)
 	} else {
-		_, e := c.RequireGroup(ctx, actor, group, true)
-		members = e == nil
+		members = groupAdmin
 	}
 	if err != nil {
 		return UsageView{}, err
 	}
-	v, err := readUsage(ctx, c.store.db, c.now(), actor, group, limits, members)
+	v, err := readUsage(ctx, c.store.reader(), c.now(), actor, group, limits, members)
 	if err != nil {
 		return v, err
 	}
 	v.Backends, v.Editable, err = c.usageBackends(ctx, actor, group, g)
 	return v, err
 }
+
 // ScopedBackends lists the backends the actor may see in one space. Hidden
 // backends are only listed for administrators, also inside a group.
 func (c *Controller) ScopedBackends(ctx context.Context, actor, group string) ([]BackendView, error) {
@@ -322,8 +337,16 @@ func (c *Controller) ScopedBackends(ctx context.Context, actor, group string) ([
 	if err != nil {
 		return nil, err
 	}
+	return c.scopedBackendsFor(ctx, group, g, c.actorIsAdmin(ctx, canonical))
+}
+
+func (c *Controller) scopedBackendsFor(ctx context.Context, group string, g Group, admin bool) ([]BackendView, error) {
 	if group == "" {
-		return c.Backends(ctx, actor)
+		views, err := c.backendViewsFor(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		return visibleViews(views, admin), nil
 	}
 	if len(g.Policy.Backends) == 0 {
 		return []BackendView{}, nil
@@ -332,7 +355,7 @@ func (c *Controller) ScopedBackends(ctx context.Context, actor, group string) ([
 	if err != nil {
 		return nil, err
 	}
-	return visibleViews(views, c.actorIsAdmin(ctx, canonical)), nil
+	return visibleViews(views, admin), nil
 }
 func checkBackends(g Group, ids []string) error {
 	if g.ID != "" {

@@ -13,7 +13,7 @@ import (
 
 func (s *Server) reportID(r *http.Request, number string) (string, error) {
 	var id string
-	err := s.ctrl.store.db.QueryRowContext(r.Context(), "SELECT resource FROM tasks_links WHERE number=?", number).Scan(&id)
+	err := s.ctrl.store.reader().QueryRowContext(r.Context(), "SELECT resource FROM tasks_links WHERE number=?", number).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		if num, parseErr := strconv.ParseInt(number, 10, 64); parseErr == nil {
 			if entry, ok := s.ctrl.getEphemeralByNumber(num); ok {
@@ -138,6 +138,16 @@ func parseReportQueryPrefs(r *http.Request) (model.ReportPreferences, error) {
 			return model.ReportPreferences{}, requestError(CodeInvalid, "page_size must be between 0 and 500")
 		}
 		prefs.PageSize = v
+	}
+	rawView := strings.TrimSpace(q.Get("view"))
+	if rawView == "" {
+		rawView = strings.TrimSpace(q.Get("view_mode"))
+	}
+	if rawView != "" {
+		if !model.ValidReportViewMode(rawView) {
+			return model.ReportPreferences{}, requestError(CodeInvalid, "view: must be matrix or topology")
+		}
+		prefs.ViewMode = rawView
 	}
 	if err := prefs.Validate(); err != nil {
 		return model.ReportPreferences{}, requestError(CodeInvalid, "%s", err.Error())

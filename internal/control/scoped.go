@@ -28,30 +28,32 @@ func (c *Controller) ScopedTasks(ctx context.Context, actor, group string) ([]mo
 	return c.store.listTaskStatuses(actor, all, group)
 }
 func (c *Controller) ScopedRules(ctx context.Context, actor, group string) ([]Rule, error) {
-	var (
-		rules []Rule
-		admin bool
-		err   error
-	)
 	if group == "" {
 		u, err := c.requireAuthorized(actor)
 		if err != nil {
 			return nil, err
 		}
-		admin = u.Role == RoleAdmin
-		rules, err = c.store.listRules(u.ID, admin, "")
-		if err != nil {
-			return nil, err
-		}
+		return c.scopedRulesFor(u.ID, "", u.Role == RoleAdmin)
+	}
+	canonical, _, err := c.scopeActor(ctx, actor, group, false)
+	if err != nil {
+		return nil, err
+	}
+	return c.scopedRulesFor(canonical, group, c.actorIsAdmin(ctx, canonical))
+}
+
+func (c *Controller) scopedRulesFor(canonicalActor, group string, admin bool) ([]Rule, error) {
+	var (
+		rules []Rule
+		err   error
+	)
+	if group == "" {
+		rules, err = c.store.listRules(canonicalActor, admin, "")
 	} else {
-		canonical, _, err := c.scopeActor(ctx, actor, group, false)
-		if err != nil {
-			return nil, err
-		}
-		admin = c.actorIsAdmin(ctx, canonical)
-		if rules, err = c.store.listRules("", true, group); err != nil {
-			return nil, err
-		}
+		rules, err = c.store.listRules("", true, group)
+	}
+	if err != nil {
+		return nil, err
 	}
 	if !admin {
 		rules, err = c.hideFromRules(rules)

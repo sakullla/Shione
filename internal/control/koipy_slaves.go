@@ -314,6 +314,7 @@ func (c *Controller) SetDynamicSlaveSupports(supports map[string]func(itemID str
 	c.slaveMu.Lock()
 	c.dynamicSlaveSupports = cp
 	c.slaveMu.Unlock()
+	c.store.bumpCatalogVersion()
 }
 
 func (c *Controller) setDynamicSlaveSupportsFromRecords(slaves map[string]KoipySlaveRecord) {

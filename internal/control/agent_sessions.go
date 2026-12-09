@@ -113,6 +113,7 @@ type agentHub struct {
 	sessions map[string]*agentSession
 	closed   bool
 	active   sync.WaitGroup
+	onChange func(backendID string)
 }
 
 func newAgentHub() *agentHub {
@@ -123,24 +124,34 @@ func newAgentHub() *agentHub {
 // caller must call active.Done when its handler ends.
 func (h *agentHub) attach(s *agentSession) (*agentSession, bool) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if h.closed {
+		h.mu.Unlock()
 		return nil, false
 	}
 	old := h.sessions[s.backendID]
 	h.sessions[s.backendID] = s
 	h.active.Add(1)
+	cb := h.onChange
+	h.mu.Unlock()
+	if cb != nil {
+		cb(s.backendID)
+	}
 	return old, true
 }
 
 // detach removes s if it is still current and reports whether it was.
 func (h *agentHub) detach(s *agentSession) bool {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if h.sessions[s.backendID] != s {
+		h.mu.Unlock()
 		return false
 	}
 	delete(h.sessions, s.backendID)
+	cb := h.onChange
+	h.mu.Unlock()
+	if cb != nil {
+		cb(s.backendID)
+	}
 	return true
 }
 

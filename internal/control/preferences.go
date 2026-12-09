@@ -17,14 +17,29 @@ import (
 // UserPreferences stores cross-client (Web, Mini App, Telegram Bot) testing
 // and report appearance preferences per canonical user account.
 type UserPreferences struct {
-	DefaultRuleID string                  `json:"default_rule_id,omitempty"`
-	LastBackends  []string                `json:"last_backends,omitempty"`
-	LastItems     []string                `json:"last_items,omitempty"`
-	LastFilter    model.Filter            `json:"last_filter,omitempty"`
-	LastParams    Params                  `json:"last_params,omitempty"`
-	ReportPrefs   model.ReportPreferences `json:"report_prefs,omitempty"`
-	UpdatedAt     time.Time               `json:"updated_at,omitempty"`
+	DefaultRuleID   string                  `json:"default_rule_id,omitempty"`
+	DefaultItems    []string                `json:"default_items,omitempty"`
+	DefaultBackends []string                `json:"default_backends,omitempty"`
+	LastBackends    []string                `json:"last_backends,omitempty"`
+	LastItems       []string                `json:"last_items,omitempty"`
+	LastFilter      model.Filter            `json:"last_filter,omitempty"`
+	LastParams      Params                  `json:"last_params,omitempty"`
+	ReportPrefs     model.ReportPreferences `json:"report_prefs,omitempty"`
+	UpdatedAt       time.Time               `json:"updated_at,omitempty"`
 }
+
+// Backend selection modes reported by CatalogView and used to enforce explicit
+// selection when multiple online backends exist without a pinned default.
+const (
+	BackendSelectionAutoSingle     = "auto_single"
+	BackendSelectionPinned         = "pinned"
+	BackendSelectionManualRequired = "manual_required"
+	BackendSelectionNone           = "none"
+
+	DefaultItemsSourceCustom = "custom"
+	DefaultItemsSourceRule   = "rule"
+	DefaultItemsSourcePreset = "preset"
+)
 
 // QuickPreset describes a built-in one-click test combination exposed by
 // GET /v1/catalog alongside user/group saved rules.
@@ -39,21 +54,25 @@ type QuickPreset struct {
 // CatalogView is the side-effect-free initialization payload for the single-page
 // direct-launch workbench and Telegram menus (GET /v1/catalog).
 type CatalogView struct {
-	GroupID         string                       `json:"group_id,omitempty"`
-	Backends        []BackendView                `json:"backends"`
-	DefaultBackends []string                     `json:"default_backends"`
-	Items           []model.TestItem             `json:"items"`
-	BackendItems    map[string]map[string]string `json:"backend_items"`
-	BackendSpeed    map[string]SpeedEffective    `json:"backend_speed,omitempty"`
-	Speed           SpeedSummary                 `json:"speed"`
-	MaxConcurrency  map[string]int               `json:"max_concurrency"`
-	DefaultParams   Params                       `json:"default_params"`
-	QuickPresets    []QuickPreset                `json:"quick_presets"`
-	Rules           []Rule                       `json:"rules"`
-	Preferences     UserPreferences              `json:"preferences"`
-	ReportDefaults  model.ReportPreferences      `json:"report_defaults"`
-	Usage           UsageView                    `json:"usage"`
-	RetentionDays   int                          `json:"retention_days"`
+	GroupID               string                       `json:"group_id,omitempty"`
+	Backends              []BackendView                `json:"backends"`
+	DefaultBackends       []string                     `json:"default_backends"`
+	DefaultBackendsPinned []string                     `json:"default_backends_pinned"`
+	BackendSelectionMode  string                       `json:"backend_selection_mode"`
+	DefaultItems          []string                     `json:"default_items"`
+	DefaultItemsSource    string                       `json:"default_items_source"`
+	Items                 []model.TestItem             `json:"items"`
+	BackendItems          map[string]map[string]string `json:"backend_items"`
+	BackendSpeed          map[string]SpeedEffective    `json:"backend_speed,omitempty"`
+	Speed                 SpeedSummary                 `json:"speed"`
+	MaxConcurrency        map[string]int               `json:"max_concurrency"`
+	DefaultParams         Params                       `json:"default_params"`
+	QuickPresets          []QuickPreset                `json:"quick_presets"`
+	Rules                 []Rule                       `json:"rules"`
+	Preferences           UserPreferences              `json:"preferences"`
+	ReportDefaults        model.ReportPreferences      `json:"report_defaults"`
+	Usage                 UsageView                    `json:"usage"`
+	RetentionDays         int                          `json:"retention_days"`
 	// MaxBackends is the instance limit of backends one test may select.
 	MaxBackends int `json:"max_backends"`
 	// BackendState is a read-only diagnosis of why the space has no usable
@@ -132,7 +151,7 @@ func (c *Controller) loadUserPreferencesByID(ctx context.Context, userID string)
 		raw       string
 		updatedAt int64
 	)
-	err := c.store.db.QueryRowContext(ctx, "SELECT prefs_json, updated_at FROM user_preferences WHERE user_id = ?", userID).Scan(&raw, &updatedAt)
+	err := c.store.reader().QueryRowContext(ctx, "SELECT prefs_json, updated_at FROM user_preferences WHERE user_id = ?", userID).Scan(&raw, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserPreferences{}, nil
 	}
@@ -146,6 +165,9 @@ func (c *Controller) loadUserPreferencesByID(ctx context.Context, userID string)
 	prefs.ReportPrefs = prefs.ReportPrefs.Normalized()
 	if !model.ValidReportTheme(prefs.ReportPrefs.Theme) {
 		prefs.ReportPrefs.Theme = ""
+	}
+	if !model.ValidReportViewMode(prefs.ReportPrefs.ViewMode) {
+		prefs.ReportPrefs.ViewMode = ""
 	}
 	if updatedAt > 0 {
 		prefs.UpdatedAt = time.Unix(0, updatedAt)
@@ -186,6 +208,21 @@ func cleanStringList(in []string) []string {
 	return out
 }
 
+func (c *Controller) validateDefaultItems(ctx context.Context, items []string) ([]string, error) {
+	cleaned := cleanStringList(items)
+	if len(cleaned) == 0 {
+		return nil, nil
+	}
+	sel, unavailable, err := c.buildSelectionFrom(ctx, cleaned, nil, false)
+	if err != nil {
+		return nil, err
+	}
+	if len(unavailable) > 0 {
+		return nil, requestError(CodeInvalid, "unknown or disabled test item: %s", strings.Join(unavailable, ", "))
+	}
+	return sel.Selected, nil
+}
+
 // SaveUserPreferences validates and persists cross-client user preferences.
 func (c *Controller) SaveUserPreferences(ctx context.Context, actor string, in UserPreferences) (UserPreferences, error) {
 	userID, admin, err := c.resolvePreferenceActor(ctx, actor)
@@ -204,6 +241,17 @@ func (c *Controller) SaveUserPreferences(ctx context.Context, actor string, in U
 	in.DefaultRuleID = strings.TrimSpace(in.DefaultRuleID)
 	if in.DefaultRuleID != "" {
 		if _, err := c.visibleRule(ctx, actor, in.DefaultRuleID); err != nil {
+			return UserPreferences{}, err
+		}
+	}
+	in.DefaultItems, err = c.validateDefaultItems(ctx, in.DefaultItems)
+	if err != nil {
+		return UserPreferences{}, err
+	}
+	in.DefaultBackends = cleanStringList(in.DefaultBackends)
+	if len(in.DefaultBackends) > 0 {
+		in.DefaultBackends, err = c.authorizeBackends(ctx, userID, Group{}, in.DefaultBackends)
+		if err != nil {
 			return UserPreferences{}, err
 		}
 	}
@@ -235,27 +283,27 @@ func (c *Controller) ResolveReportOptions(ctx context.Context, actor string, que
 	return c.ResolveTaskReportOptions(ctx, actor, "", query)
 }
 
-// ResolveTaskReportOptions merges report rendering options for a specific task
-// in strict precedence:
+// ResolveTaskReportPreferences merges report preferences for a specific task in
+// strict precedence:
 // Query override > Task explicit SortBy > User report_prefs > Instance report_defaults > Built-in defaults (2x light).
-func (c *Controller) ResolveTaskReportOptions(ctx context.Context, actor, taskSortBy string, query model.ReportPreferences) (report.Options, error) {
+func (c *Controller) ResolveTaskReportPreferences(ctx context.Context, actor, taskSortBy string, query model.ReportPreferences) (model.ReportPreferences, error) {
 	if err := query.Validate(); err != nil {
-		return report.Options{}, requestError(CodeInvalid, "invalid report query: %s", err.Error())
+		return model.ReportPreferences{}, requestError(CodeInvalid, "invalid report query: %s", err.Error())
 	}
 	merged := model.DefaultReportPreferences()
 	if inst, err := c.LoadStoredReportDefaults(ctx); err == nil {
 		merged = merged.Merge(inst)
 	} else {
-		return report.Options{}, err
+		return model.ReportPreferences{}, err
 	}
 	if strings.TrimSpace(actor) != "" {
 		userID, _, err := c.resolvePreferenceActor(ctx, actor)
 		if err != nil {
-			return report.Options{}, err
+			return model.ReportPreferences{}, err
 		}
 		userPrefs, err := c.loadUserPreferencesByID(ctx, userID)
 		if err != nil {
-			return report.Options{}, err
+			return model.ReportPreferences{}, err
 		}
 		merged = merged.Merge(userPrefs.ReportPrefs)
 	}
@@ -263,6 +311,17 @@ func (c *Controller) ResolveTaskReportOptions(ctx context.Context, actor, taskSo
 		merged = merged.Merge(model.ReportPreferences{SortBy: taskSort})
 	}
 	merged = merged.Merge(query)
+	return merged, nil
+}
+
+// ResolveTaskReportOptions merges report rendering options for a specific task
+// in strict precedence:
+// Query override > Task explicit SortBy > User report_prefs > Instance report_defaults > Built-in defaults (2x light).
+func (c *Controller) ResolveTaskReportOptions(ctx context.Context, actor, taskSortBy string, query model.ReportPreferences) (report.Options, error) {
+	merged, err := c.ResolveTaskReportPreferences(ctx, actor, taskSortBy, query)
+	if err != nil {
+		return report.Options{}, err
+	}
 	return report.OptionsFromPreferences(merged), nil
 }
 
@@ -273,7 +332,7 @@ func (c *Controller) usableLastBackends(ctx context.Context, ids []string, admin
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	settings, err := loadTaskSettings(ctx, c.store.db)
+	settings, err := loadTaskSettings(ctx, c.store.reader())
 	if err != nil {
 		return nil, err
 	}
@@ -297,36 +356,142 @@ func (c *Controller) usableLastBackends(ctx context.Context, ids []string, admin
 	return out, nil
 }
 
-// resolveDefaultBackends returns the single default backend of a scope and the
-// backends visible there. The default is the first remembered backend that is
-// still visible and online, otherwise the first visible online backend. A test
-// selects one backend unless the user chooses more.
-func (c *Controller) resolveDefaultBackends(ctx context.Context, actor, groupID string, g Group, prefs UserPreferences) ([]string, []BackendView, error) {
-	visible, err := c.ScopedBackends(ctx, actor, groupID)
-	if err != nil {
-		return nil, nil, err
+// resolveDefaultBackends enforces the explicit multi-backend selection policy:
+//   - 0 visible online backends  -> [], mode "none"
+//   - 1 visible online backend   -> [onlyOnline], mode "auto_single"
+//   - >= 2 visible online        -> online subset of pinned (up to maxBackends)
+//     with mode "pinned", OR [] with mode "manual_required" when unpinned or all
+//     pinned backends are offline.
+//
+// It never silently falls back to LastBackends or alphabetical first backend
+// when multiple online backends are available.
+func resolveDefaultBackends(visible []BackendView, pinned []string, maxBackends int) ([]string, []string, string) {
+	if maxBackends < 1 {
+		maxBackends = DefaultMaxBackends
 	}
+	visibleSet := make(map[string]bool, len(visible))
 	onlineSet := make(map[string]bool, len(visible))
-	var firstOnline string
+	var onlineIDs []string
 	for _, b := range visible {
+		visibleSet[b.ID] = true
 		if b.State != model.BackendOffline {
 			onlineSet[b.ID] = true
-			if firstOnline == "" {
-				firstOnline = b.ID
-			}
+			onlineIDs = append(onlineIDs, b.ID)
 		}
 	}
-	if groupID == "" {
-		for _, id := range prefs.LastBackends {
+	visiblePinned := make([]string, 0, len(pinned))
+	seenPinned := make(map[string]bool, len(pinned))
+	for _, id := range pinned {
+		id = strings.TrimSpace(id)
+		if id == "" || seenPinned[id] || !visibleSet[id] {
+			continue
+		}
+		seenPinned[id] = true
+		visiblePinned = append(visiblePinned, id)
+	}
+	switch len(onlineIDs) {
+	case 0:
+		return []string{}, visiblePinned, BackendSelectionNone
+	case 1:
+		return []string{onlineIDs[0]}, visiblePinned, BackendSelectionAutoSingle
+	default:
+		pinnedOnline := make([]string, 0, min(len(visiblePinned), maxBackends))
+		for _, id := range visiblePinned {
 			if onlineSet[id] {
-				return []string{id}, visible, nil
+				pinnedOnline = append(pinnedOnline, id)
+				if len(pinnedOnline) >= maxBackends {
+					break
+				}
+			}
+		}
+		if len(pinnedOnline) > 0 {
+			return pinnedOnline, visiblePinned, BackendSelectionPinned
+		}
+		return []string{}, visiblePinned, BackendSelectionManualRequired
+	}
+}
+
+// resolveDefaultItems determines the space's default test items with strict
+// personal/group isolation:
+//   - Personal space: prefs.DefaultItems -> prefs.DefaultRuleID / personal is_default rule -> prefs.LastItems -> fast preset.
+//   - Group space:    g.Policy.DefaultItems -> group is_default rule -> fast preset (never reads personal prefs/rules).
+func resolveDefaultItems(groupID string, g Group, prefs UserPreferences, rules []Rule, items []model.TestItem, presets []QuickPreset) ([]string, string) {
+	enabledSet := make(map[string]bool, len(items))
+	for _, it := range items {
+		if it.Enabled {
+			enabledSet[it.ID] = true
+		}
+	}
+	filterEnabled := func(ids []string) []string {
+		out := make([]string, 0, len(ids))
+		seen := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			id = strings.TrimSpace(id)
+			if id == "" || seen[id] || !enabledSet[id] {
+				continue
+			}
+			seen[id] = true
+			out = append(out, id)
+		}
+		return out
+	}
+
+	if groupID != "" {
+		if len(g.Policy.DefaultItems) > 0 {
+			if got := filterEnabled(g.Policy.DefaultItems); len(got) > 0 {
+				return got, DefaultItemsSourceCustom
+			}
+		}
+		for _, r := range rules {
+			if r.GroupID == groupID && r.IsDefault {
+				if got := filterEnabled(r.Items); len(got) > 0 {
+					return got, DefaultItemsSourceRule
+				}
+			}
+		}
+	} else {
+		if len(prefs.DefaultItems) > 0 {
+			if got := filterEnabled(prefs.DefaultItems); len(got) > 0 {
+				return got, DefaultItemsSourceCustom
+			}
+		}
+		if prefs.DefaultRuleID != "" {
+			for _, r := range rules {
+				if r.GroupID == "" && r.ID == prefs.DefaultRuleID {
+					if got := filterEnabled(r.Items); len(got) > 0 {
+						return got, DefaultItemsSourceRule
+					}
+				}
+			}
+		}
+		for _, r := range rules {
+			if r.GroupID == "" && r.IsDefault {
+				if got := filterEnabled(r.Items); len(got) > 0 {
+					return got, DefaultItemsSourceRule
+				}
+			}
+		}
+		if len(prefs.LastItems) > 0 {
+			if got := filterEnabled(prefs.LastItems); len(got) > 0 {
+				return got, DefaultItemsSourceCustom
 			}
 		}
 	}
-	if firstOnline == "" {
-		return nil, visible, nil
+
+	for _, preset := range presets {
+		if preset.ID == "fast" {
+			if got := filterEnabled(preset.Items); len(got) > 0 {
+				return got, DefaultItemsSourcePreset
+			}
+			break
+		}
 	}
-	return []string{firstOnline}, visible, nil
+	for _, preset := range presets {
+		if got := filterEnabled(preset.Items); len(got) > 0 {
+			return got, DefaultItemsSourcePreset
+		}
+	}
+	return []string{}, DefaultItemsSourcePreset
 }
 
 func (c *Controller) buildQuickPresets(items []model.TestItem) []QuickPreset {
@@ -408,7 +573,18 @@ func (c *Controller) buildQuickPresets(items []model.TestItem) []QuickPreset {
 // limits, quick presets, saved rules, user preferences, report defaults and
 // quota usage.
 func (c *Controller) Catalog(ctx context.Context, actor, groupID string, backendIDs []string) (CatalogView, error) {
-	canonicalActor, g, err := c.scopeActor(ctx, actor, groupID, false)
+	return c.buildCatalog(ctx, actor, groupID, backendIDs, true)
+}
+
+// LightCatalog returns the same initialization state as Catalog while skipping
+// the monthly Usage() ledger scan and reusing a single scopeActor check and
+// cached item availability. Intended for high-frequency Telegram interactions.
+func (c *Controller) LightCatalog(ctx context.Context, actor, groupID string, backendIDs []string) (CatalogView, error) {
+	return c.buildCatalog(ctx, actor, groupID, backendIDs, false)
+}
+
+func (c *Controller) buildCatalog(ctx context.Context, actor, groupID string, backendIDs []string, includeUsage bool) (CatalogView, error) {
+	canonicalActor, g, groupAdmin, err := c.scopeActorWithRole(ctx, actor, groupID, false)
 	if err != nil {
 		return CatalogView{}, err
 	}
@@ -418,7 +594,7 @@ func (c *Controller) Catalog(ctx context.Context, actor, groupID string, backend
 			return CatalogView{}, err
 		}
 	}
-	taskSettings, err := loadTaskSettings(ctx, c.store.db)
+	taskSettings, err := loadTaskSettings(ctx, c.store.reader())
 	if err != nil {
 		return CatalogView{}, err
 	}
@@ -433,14 +609,26 @@ func (c *Controller) Catalog(ctx context.Context, actor, groupID string, backend
 			return CatalogView{}, err
 		}
 	}
-	defaultBackends, visibleBackends, err := c.resolveDefaultBackends(ctx, actor, groupID, g, prefs)
+	visibleBackends, err := c.scopedBackendsFor(ctx, groupID, g, admin)
 	if err != nil {
 		return CatalogView{}, err
 	}
+	pinnedSource := prefs.DefaultBackends
+	if groupID != "" {
+		pinnedSource = g.Policy.DefaultBackends
+	}
+	defaultBackends, defaultBackendsPinned, selectionMode := resolveDefaultBackends(visibleBackends, pinnedSource, taskSettings.MaxBackends)
 
 	effectiveIDs := backendIDs
 	if len(effectiveIDs) == 0 {
 		effectiveIDs = defaultBackends
+	}
+	if len(effectiveIDs) == 0 {
+		for _, b := range visibleBackends {
+			if b.State != model.BackendOffline {
+				effectiveIDs = append(effectiveIDs, b.ID)
+			}
+		}
 	}
 	if len(effectiveIDs) == 0 {
 		for _, b := range visibleBackends {
@@ -497,17 +685,20 @@ func (c *Controller) Catalog(ctx context.Context, actor, groupID string, backend
 		}
 	}
 
-	speedSummary, err := c.ScopedSpeed(ctx, actor, groupID, backendIDs)
+	speedSummary, err := c.speedSummaryFor(ctx, visibleBackends, backendIDs)
 	if err != nil {
 		return CatalogView{}, err
 	}
-	rules, err := c.ScopedRules(ctx, actor, groupID)
+	rules, err := c.scopedRulesFor(canonicalActor, groupID, admin)
 	if err != nil {
 		return CatalogView{}, err
 	}
-	usage, err := c.Usage(ctx, actor, groupID)
-	if err != nil {
-		return CatalogView{}, err
+	var usage UsageView
+	if includeUsage {
+		usage, err = c.usageFor(ctx, canonicalActor, groupID, g, groupAdmin)
+		if err != nil {
+			return CatalogView{}, err
+		}
 	}
 	reportDefaults, err := c.LoadStoredReportDefaults(ctx)
 	if err != nil {
@@ -531,28 +722,37 @@ func (c *Controller) Catalog(ctx context.Context, actor, groupID string, backend
 	if defaultBackends == nil {
 		defaultBackends = []string{}
 	}
+	if defaultBackendsPinned == nil {
+		defaultBackendsPinned = []string{}
+	}
 	if rules == nil {
 		rules = []Rule{}
 	}
-	backendState := catalogBackendState(groupID, g, len(defaultBackends) > 0)
+	quickPresets := c.buildQuickPresets(items)
+	defaultItems, defaultItemsSource := resolveDefaultItems(groupID, g, prefs, rules, items, quickPresets)
+	backendState := catalogBackendState(groupID, g, selectionMode != BackendSelectionNone)
 
 	return CatalogView{
-		GroupID:         groupID,
-		Backends:        visibleBackends,
-		DefaultBackends: defaultBackends,
-		Items:           items,
-		BackendItems:    backendItems,
-		BackendSpeed:    speedSummary.Backends,
-		Speed:           speedSummary,
-		MaxConcurrency:  maxConcurrency,
-		DefaultParams:   defaultParams,
-		QuickPresets:    c.buildQuickPresets(items),
-		Rules:           rules,
-		Preferences:     prefs,
-		ReportDefaults:  effectiveReportDefaults,
-		Usage:           usage,
-		RetentionDays:   c.RetentionDays(ctx),
-		MaxBackends:     taskSettings.MaxBackends,
-		BackendState:    backendState,
+		GroupID:               groupID,
+		Backends:              visibleBackends,
+		DefaultBackends:       defaultBackends,
+		DefaultBackendsPinned: defaultBackendsPinned,
+		BackendSelectionMode:  selectionMode,
+		DefaultItems:          defaultItems,
+		DefaultItemsSource:    defaultItemsSource,
+		Items:                 items,
+		BackendItems:          backendItems,
+		BackendSpeed:          speedSummary.Backends,
+		Speed:                 speedSummary,
+		MaxConcurrency:        maxConcurrency,
+		DefaultParams:         defaultParams,
+		QuickPresets:          quickPresets,
+		Rules:                 rules,
+		Preferences:           prefs,
+		ReportDefaults:        effectiveReportDefaults,
+		Usage:                 usage,
+		RetentionDays:         c.RetentionDays(ctx),
+		MaxBackends:           taskSettings.MaxBackends,
+		BackendState:          backendState,
 	}, nil
 }

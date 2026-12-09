@@ -547,9 +547,22 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 	multiThreadHonored := false
 	m, managed := exec.(worker.ManagedExecutor)
 	if managed {
-		probe, cancel := context.WithTimeout(ctx, 3*time.Second)
-		caps, e := m.Capabilities(probe)
-		cancel()
+		var (
+			caps worker.Capabilities
+			e    error
+		)
+		if pending {
+			caps, e = c.backendCapabilities(ctx, b, m)
+		} else {
+			probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+			caps, e = m.Capabilities(probe)
+			cancel()
+			if e == nil {
+				c.setCachedCapabilities(b, caps)
+			} else {
+				c.invalidateCapabilities(b.ID)
+			}
+		}
 		resolverHonored = caps.SubscriptionDNS
 		multiThreadHonored = caps.MultiThreadSpeed
 		if e != nil {

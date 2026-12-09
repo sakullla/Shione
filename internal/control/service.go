@@ -95,6 +95,13 @@ type Controller struct {
 	execMu    sync.Mutex
 	executors map[string]*executorLease
 
+	availCacheMu  sync.RWMutex
+	availCacheVer uint64
+	availCache    map[string]cachedAvailability
+
+	capsCacheMu sync.RWMutex
+	capsCache   map[string]cachedCapabilities
+
 	// agents holds the live reverse tunnels of agent backends.
 	agents        *agentHub
 	enrollLimiter *rateLimiter
@@ -136,17 +143,20 @@ func New(cfg Config) (*Controller, error) {
 	}
 	c := &Controller{geo: geo, geoOwned: geoOwned,
 		store: store, cfg: cfg, now: now,
-		executors:        map[string]*executorLease{},
-		taskLocks:        map[string]*sync.Mutex{},
-		ephemeral:        map[string]*ephemeralEntry{},
-		ephemeralByNum:   map[int64]string{},
-		ephemeralPending: map[string]bool{},
-		queue:            make(chan string, 256),
-		stopCh:           make(chan struct{}),
+		executors:            map[string]*executorLease{},
+		availCache:           map[string]cachedAvailability{},
+		capsCache:            map[string]cachedCapabilities{},
+		taskLocks:            map[string]*sync.Mutex{},
+		ephemeral:            map[string]*ephemeralEntry{},
+		ephemeralByNum:       map[int64]string{},
+		ephemeralPending:     map[string]bool{},
+		queue:                make(chan string, 256),
+		stopCh:               make(chan struct{}),
 		agents:               newAgentHub(),
 		enrollLimiter:        &rateLimiter{limit: enrollLimit, window: enrollWindow},
 		dynamicSlaveSupports: map[string]func(itemID string) bool{},
 	}
+	c.agents.onChange = c.invalidateCapabilities
 	c.SetIdentityHistoryTransfer(transferTaskHistory)
 	// No tunnel survives a restart: every agent is offline until it dials in.
 	if err := c.resetAgentStates(); err != nil {
@@ -628,6 +638,7 @@ func (c *Controller) Heartbeat(ctx context.Context, actorID, backendID string, s
 			}
 		}
 	}
+	prevState := backend.State
 	now := c.now()
 	backend.State = state
 	backend.Failure = redactFailure(failure)
@@ -636,6 +647,9 @@ func (c *Controller) Heartbeat(ctx context.Context, actorID, backendID string, s
 	}
 	if err := c.store.putBackend(backend, now, ""); err != nil {
 		return BackendView{}, err
+	}
+	if prevState != state || state == model.BackendOffline {
+		c.invalidateCapabilities(backend.ID)
 	}
 	return backendView(backend), nil
 }
@@ -1015,66 +1029,90 @@ func (c *Controller) buildSelectionFrom(ctx context.Context, requested []string,
 	return selection, unavailable, nil
 }
 
-// InviteSpeedBackend selects one download backend within the sponsor's scope.
-func (c *Controller) InviteSpeedBackend(ctx context.Context, actor, group string) (string, error) {
-	backends, err := c.ScopedBackends(ctx, actor, group)
-	if err != nil {
-		return "", err
-	}
-	var fallback string
-	for _, b := range backends {
-		if b.State == model.BackendOffline {
-			continue
-		}
-		items, known := c.backendItemAvailability([]string{b.ID})
-		if known && !items[engine.ItemDownload].Enabled {
-			continue
-		}
-		if b.State == model.BackendOnline && known {
-			return b.ID, nil
-		}
-		if fallback == "" {
-			fallback = b.ID
-		}
-	}
-	if fallback != "" {
-		return fallback, nil
-	}
-	return "", requestError(CodeInvalid, "没有可执行下载测速的后端")
+// cachedAvailability holds the versioned item availability result for a
+// canonical set of backend IDs. Callers must treat items as read-only.
+type cachedAvailability struct {
+	items map[string]model.TestItem
+	known bool
 }
 
-// AvailableInviteItems selects measurements offered in the invitation's scope.
-func (c *Controller) AvailableInviteItems(ctx context.Context, actor, group, mode string) ([]string, error) {
-	backends, err := c.ScopedBackends(ctx, actor, group)
-	if err != nil {
-		return nil, err
+// cachedCapabilities holds a short-TTL Capabilities() response for a backend.
+type cachedCapabilities struct {
+	caps      worker.Capabilities
+	kind      model.BackendKind
+	address   string
+	expiresAt time.Time
+}
+
+const capabilitiesCacheTTL = 30 * time.Second
+
+func (c *Controller) invalidateCapabilities(backendID string) {
+	if c == nil || backendID == "" {
+		return
 	}
-	var ids []string
-	for _, b := range backends {
-		ids = append(ids, b.ID)
+	c.capsCacheMu.Lock()
+	delete(c.capsCache, backendID)
+	c.capsCacheMu.Unlock()
+}
+
+func (c *Controller) setCachedCapabilities(b Backend, caps worker.Capabilities) {
+	if c == nil || b.ID == "" {
+		return
+	}
+	c.capsCacheMu.Lock()
+	if c.capsCache == nil {
+		c.capsCache = map[string]cachedCapabilities{}
+	}
+	c.capsCache[b.ID] = cachedCapabilities{
+		caps:      caps,
+		kind:      b.Kind,
+		address:   b.Address,
+		expiresAt: c.now().Add(capabilitiesCacheTTL),
+	}
+	c.capsCacheMu.Unlock()
+}
+
+// backendCapabilities returns the managed executor's capabilities using a 30s
+// in-process cache to avoid repeating 3s RPCs on every preview/paste. Only
+// successful responses are cached; config updates, heartbeats and agent
+// connect/disconnect events invalidate the entry immediately.
+func (c *Controller) backendCapabilities(ctx context.Context, b Backend, m worker.ManagedExecutor) (worker.Capabilities, error) {
+	now := c.now()
+	c.capsCacheMu.RLock()
+	entry, ok := c.capsCache[b.ID]
+	c.capsCacheMu.RUnlock()
+	if ok && entry.kind == b.Kind && entry.address == b.Address && now.Before(entry.expiresAt) {
+		return entry.caps, nil
+	}
+	timeout, cancel := context.WithTimeout(ctx, 3*time.Second)
+	caps, err := m.Capabilities(timeout)
+	cancel()
+	if err != nil {
+		return worker.Capabilities{}, err
+	}
+	c.setCachedCapabilities(b, caps)
+	return caps, nil
+}
+
+func availabilityCacheKey(backendIDs []string) string {
+	if len(backendIDs) == 0 {
+		return "*"
+	}
+	ids := make([]string, 0, len(backendIDs))
+	seen := make(map[string]bool, len(backendIDs))
+	for _, id := range backendIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
 	}
 	if len(ids) == 0 {
-		return nil, nil
+		return "*"
 	}
-	items := []string{engine.ItemNodeEntry, engine.ItemExitIP, engine.ItemExitV4, engine.ItemExitV6}
-	if mode == "check" {
-		items = []string{engine.ItemTCPPing, engine.ItemHTTP}
-		for _, spec := range engine.StaticSpecs() {
-			if spec.TestItem.Kind == model.MetricService {
-				items = append(items, spec.TestItem.ID)
-			}
-		}
-		if probes, pErr := c.LoadStoredCustomProbes(ctx); pErr == nil {
-			for _, probe := range probes {
-				if probe.Enabled && probe.ItemID() != "" {
-					items = append(items, probe.ItemID())
-				}
-			}
-		}
-		items = append(items, engine.ItemDNSRegion, engine.ItemIPRisk)
-	}
-	s, _, err := c.buildSelection(ctx, items, ids)
-	return s.Selected, err
+	sort.Strings(ids)
+	return strings.Join(ids, "\x00")
 }
 
 // backendItemAvailability resolves the union of targets declared by the
@@ -1083,6 +1121,17 @@ func (c *Controller) AvailableInviteItems(ctx context.Context, actor, group, mod
 // union means an item is offered while at least one selected backend can run
 // it; per-backend failures remain visible in the result.
 func (c *Controller) backendItemAvailability(backendIDs []string) (map[string]model.TestItem, bool) {
+	key := availabilityCacheKey(backendIDs)
+	ver := c.store.catalogVersion()
+	c.availCacheMu.RLock()
+	if c.availCacheVer == ver && c.availCache != nil {
+		if hit, ok := c.availCache[key]; ok {
+			c.availCacheMu.RUnlock()
+			return hit.items, hit.known
+		}
+	}
+	c.availCacheMu.RUnlock()
+
 	var (
 		backends []Backend
 		err      error
@@ -1119,6 +1168,7 @@ func (c *Controller) backendItemAvailability(backendIDs []string) (map[string]mo
 			continue
 		}
 		if backend.Kind != model.BackendLocal && backend.Kind != model.BackendAgent {
+			c.storeAvailabilityCache(ver, key, nil, false)
 			return nil, false
 		}
 		hasControlled = true
@@ -1137,7 +1187,24 @@ func (c *Controller) backendItemAvailability(backendIDs []string) (map[string]mo
 		}
 		availability[item.ID] = item
 	}
+	c.storeAvailabilityCache(ver, key, availability, true)
 	return availability, true
+}
+
+func (c *Controller) storeAvailabilityCache(ver uint64, key string, items map[string]model.TestItem, known bool) {
+	if c.store.catalogVersion() != ver {
+		return
+	}
+	c.availCacheMu.Lock()
+	defer c.availCacheMu.Unlock()
+	if c.store.catalogVersion() != ver {
+		return
+	}
+	if c.availCacheVer != ver || c.availCache == nil {
+		c.availCacheVer = ver
+		c.availCache = make(map[string]cachedAvailability, 8)
+	}
+	c.availCache[key] = cachedAvailability{items: items, known: known}
 }
 
 func customProbeTestItem(probe model.CustomProbe) model.TestItem {
@@ -1890,6 +1957,7 @@ func closeExecutor(e worker.Executor) error {
 	return nil
 }
 func (c *Controller) invalidateExecutor(id string) {
+	c.invalidateCapabilities(id)
 	c.execMu.Lock()
 	defer c.execMu.Unlock()
 	lease := c.executors[id]

@@ -46,6 +46,12 @@ type GroupPolicy struct {
 	// PrivateDetails is false), overrides global DisableAutoReport. When false,
 	// suppresses automatic group report images.
 	DirectImage *bool `json:"direct_image,omitempty"`
+	// DefaultItems specifies the group space's default test item IDs.
+	// Empty falls back to the group's default rule or built-in fast preset.
+	DefaultItems []string `json:"default_items,omitempty"`
+	// DefaultBackends pins one or more enabled group backends as the default
+	// selection. Empty means users choose explicitly whenever >= 2 backends are online.
+	DefaultBackends []string `json:"default_backends,omitempty"`
 }
 
 // DirectImageEnabled reports whether the policy explicitly enables direct
@@ -91,7 +97,7 @@ func (c *Controller) TelegramIDForActor(ctx context.Context, actor string) (stri
 
 func (c *Controller) telegramForActor(ctx context.Context, actor string) (string, error) {
 	var id string
-	err := c.store.db.QueryRowContext(ctx, "SELECT telegram_id FROM telegram_bindings WHERE user_id=?", actor).Scan(&id)
+	err := c.store.reader().QueryRowContext(ctx, "SELECT telegram_id FROM telegram_bindings WHERE user_id=?", actor).Scan(&id)
 	if err == nil {
 		return id, nil
 	}
@@ -140,6 +146,12 @@ func effectiveGroupMaxConcurrency(g Group) int {
 
 func constrained(p GroupPolicy, a GroupAllocation) GroupPolicy {
 	p.Backends = slices.DeleteFunc(slices.Clone(p.Backends), func(id string) bool { return !slices.Contains(a.Backends, id) })
+	if len(p.DefaultBackends) > 0 {
+		p.DefaultBackends = slices.DeleteFunc(slices.Clone(p.DefaultBackends), func(id string) bool { return !slices.Contains(p.Backends, id) })
+		if len(p.DefaultBackends) == 0 {
+			p.DefaultBackends = nil
+		}
+	}
 	p.Limits = GroupLimits{Tasks: limited(a.Limits.Tasks, p.Limits.Tasks), UploadBytes: limited(a.Limits.UploadBytes, p.Limits.UploadBytes), DownloadBytes: limited(a.Limits.DownloadBytes, p.Limits.DownloadBytes)}
 	if a.MaxConcurrency > 0 && (p.MaxConcurrency <= 0 || p.MaxConcurrency > a.MaxConcurrency) {
 		p.MaxConcurrency = a.MaxConcurrency
@@ -167,7 +179,7 @@ func readGroup(row *sql.Row) (Group, error) {
 }
 
 func (c *Controller) Group(ctx context.Context, id string) (Group, error) {
-	return readGroup(c.store.db.QueryRowContext(ctx, "SELECT allocation,policy FROM group_grants WHERE group_id=?", id))
+	return readGroup(c.store.reader().QueryRowContext(ctx, "SELECT allocation,policy FROM group_grants WHERE group_id=?", id))
 }
 
 // AllocateGroup is the instance-admin boundary. Per limit field, a policy value
@@ -264,33 +276,37 @@ func (c *Controller) requireGroupMembership(ctx context.Context, actor, group st
 }
 
 func (c *Controller) RequireGroup(ctx context.Context, actor, id string, manage bool) (Group, error) {
+	g, _, err := c.requireGroupWithRole(ctx, actor, id, manage)
+	return g, err
+}
+
+func (c *Controller) requireGroupWithRole(ctx context.Context, actor, id string, manage bool) (Group, bool, error) {
 	g, err := c.Group(ctx, id)
 	if err != nil {
-		return Group{}, err
+		return Group{}, false, err
 	}
-	if manage {
-		u, err := c.store.loadUser(actor)
-		if err != nil && !IsCode(err, CodeNotFound) {
-			return Group{}, err
-		}
-		if u.Role == RoleAdmin {
-			return g, nil
-		}
+	u, uErr := c.store.loadUser(actor)
+	if uErr != nil && !IsCode(uErr, CodeNotFound) {
+		return Group{}, false, uErr
+	}
+	isInstanceAdmin := uErr == nil && u.Role == RoleAdmin
+	if manage && isInstanceAdmin {
+		return g, true, nil
 	}
 	if !g.Enabled || (!manage && !g.Policy.Enabled) {
-		return Group{}, requestError(CodeForbidden, "group is disabled")
+		return Group{}, false, requestError(CodeForbidden, "group is disabled")
 	}
 	tg, m, err := c.requireGroupMembership(ctx, actor, id)
 	if err != nil {
-		return Group{}, err
+		return Group{}, false, err
 	}
 	if manage && !m.Admin {
-		return Group{}, requestError(CodeForbidden, "group administrator required")
+		return Group{}, false, requestError(CodeForbidden, "group administrator required")
 	}
 	if !manage && !m.Admin && g.Policy.ListedOnly && !slices.Contains(g.Policy.TelegramUsers, tg) {
-		return Group{}, requestError(CodeForbidden, "group policy does not grant access")
+		return Group{}, false, requestError(CodeForbidden, "group policy does not grant access")
 	}
-	return g, nil
+	return g, isInstanceAdmin || m.Admin, nil
 }
 
 // AllocatedBackend is one backend of the instance allocation as shown to a
@@ -370,6 +386,41 @@ func (c *Controller) ConfigureGroup(ctx context.Context, actor, id string, in Gr
 		}
 	}
 	in.Backends = canonicalIDs(in.Backends)
+	defaultItems, err := c.validateDefaultItems(ctx, in.DefaultItems)
+	if err != nil {
+		return Group{}, err
+	}
+	in.DefaultItems = defaultItems
+	in.DefaultBackends = cleanStringList(in.DefaultBackends)
+	if len(in.DefaultBackends) > 0 {
+		taskSettings, tsErr := loadTaskSettings(ctx, c.store.reader())
+		if tsErr != nil {
+			return Group{}, tsErr
+		}
+		if len(in.DefaultBackends) > taskSettings.MaxBackends {
+			return Group{}, &RequestError{
+				Code:    CodeInvalid,
+				Message: "too many default backends for group policy",
+				Details: TooManyBackends{MaxBackends: taskSettings.MaxBackends, Requested: len(in.DefaultBackends)},
+			}
+		}
+		isAdmin := c.actorIsAdmin(ctx, actor)
+		for _, bid := range in.DefaultBackends {
+			if !slices.Contains(in.Backends, bid) {
+				return Group{}, requestError(CodeInvalid, "default backend %q is not enabled in this group", bid)
+			}
+			b, bErr := c.store.loadBackend(bid)
+			if bErr != nil {
+				if IsCode(bErr, CodeNotFound) {
+					return Group{}, requestError(CodeInvalid, "unknown backend %q", bid)
+				}
+				return Group{}, bErr
+			}
+			if b.Hidden && !isAdmin {
+				return Group{}, requestError(CodeForbidden, "backend is not available")
+			}
+		}
+	}
 	tx, err := c.store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Group{}, err
@@ -519,7 +570,7 @@ func (c *Controller) AuditFiltered(ctx context.Context, actor, group string, que
 	sqlQuery += " ORDER BY id DESC LIMIT ? OFFSET ?"
 	args = append(args, limit, offset)
 
-	rows, err := c.store.db.QueryContext(ctx, sqlQuery, args...)
+	rows, err := c.store.reader().QueryContext(ctx, sqlQuery, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -538,7 +589,7 @@ func (c *Controller) AuditFiltered(ctx context.Context, actor, group string, que
 }
 
 func (c *Controller) Groups(ctx context.Context, actor string) ([]Group, error) {
-	rows, err := c.store.db.QueryContext(ctx, "SELECT group_id FROM group_grants ORDER BY group_id")
+	rows, err := c.store.reader().QueryContext(ctx, "SELECT group_id FROM group_grants ORDER BY group_id")
 	if err != nil {
 		return nil, err
 	}

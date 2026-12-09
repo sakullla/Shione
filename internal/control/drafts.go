@@ -195,7 +195,7 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 		return err
 	}
 	p.Params = normalizedParams(p.Params)
-	speed, err := loadSpeedSettings(ctx, c.store.db)
+	speed, err := loadSpeedSettings(ctx, c.store.reader())
 	if err != nil {
 		return err
 	}
@@ -225,16 +225,16 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 	}
 	limits := g.Policy.Limits
 	if r.GroupID == "" {
-		limits, err = personalLimits(ctx, c.store.db, actor)
+		limits, err = personalLimits(ctx, c.store.reader(), actor)
 		if err != nil {
 			return err
 		}
 	}
-	p.Usage, err = readUsage(ctx, c.store.db, c.now(), actor, r.GroupID, limits, false)
+	p.Usage, err = readUsage(ctx, c.store.reader(), c.now(), actor, r.GroupID, limits, false)
 	if err != nil {
 		return err
 	}
-	d.BackendLimits, err = loadBackendLimits(ctx, c.store.db, quotaScopeKey(actor, r.GroupID), r.Backends)
+	d.BackendLimits, err = loadBackendLimits(ctx, c.store.reader(), quotaScopeKey(actor, r.GroupID), r.Backends)
 	if err != nil {
 		return err
 	}
@@ -338,9 +338,7 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 			m, ok := exec.(worker.ManagedExecutor)
 			caps := worker.Capabilities{}
 			if ok && e == nil {
-				timeout, cancel := context.WithTimeout(ctx, 3*time.Second)
-				caps, e = m.Capabilities(timeout)
-				cancel()
+				caps, e = c.backendCapabilities(ctx, b, m)
 			}
 			// Only a backend that answered can be called outdated; an
 			// unreachable one is reported by dispatch instead.
@@ -394,7 +392,7 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 		}
 	}
 	_, adminErr := c.requireAdmin(actor)
-	if p.Usage.Backends, err = backendQuotaViews(ctx, c.store.db, c.now(), actor, r.GroupID, selected, d.BackendLimits, adminErr == nil); err != nil {
+	if p.Usage.Backends, err = backendQuotaViews(ctx, c.store.reader(), c.now(), actor, r.GroupID, selected, d.BackendLimits, adminErr == nil); err != nil {
 		return err
 	}
 	d.Stamp = hex.EncodeToString(digest.Sum(nil))
@@ -426,7 +424,7 @@ func (c *Controller) storeDraft(ctx context.Context, actor string, d *draftSnaps
 func (c *Controller) loadDraft(ctx context.Context, actor, id string) (draftSnapshot, string, error) {
 	var d draftSnapshot
 	var data, task string
-	err := c.store.db.QueryRowContext(ctx, "SELECT snapshot,task_id FROM drafts WHERE id=? AND actor=? AND expires>?", id, actor, c.now().Unix()).Scan(&data, &task)
+	err := c.store.reader().QueryRowContext(ctx, "SELECT snapshot,task_id FROM drafts WHERE id=? AND actor=? AND expires>?", id, actor, c.now().Unix()).Scan(&data, &task)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, "", notFound("draft has expired or is unavailable")
 	}
@@ -479,7 +477,7 @@ func (c *Controller) ContinuationDraft(ctx context.Context, actor, continuationI
 		}
 	}
 	var raw string
-	err := c.store.db.QueryRowContext(ctx, `SELECT snapshot FROM drafts WHERE actor=? AND expires>? AND task_id=''
+	err := c.store.reader().QueryRowContext(ctx, `SELECT snapshot FROM drafts WHERE actor=? AND expires>? AND task_id=''
         AND json_extract(snapshot,'$.Request.continuation_id')=? ORDER BY expires DESC,rowid DESC LIMIT 1`,
 		actor, c.now().Unix(), continuationID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -580,15 +578,39 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 	}
 
 	if req.Direct && len(req.Backends) == 0 {
-		prefs, pErr := c.loadUserPreferencesByID(ctx, canonicalActor)
-		if pErr != nil {
-			return none, pErr
+		admin := c.actorIsAdmin(ctx, canonicalActor)
+		var pinned []string
+		if req.GroupID != "" {
+			pinned = g.Policy.DefaultBackends
+		} else {
+			prefs, pErr := c.loadUserPreferencesByID(ctx, canonicalActor)
+			if pErr != nil {
+				return none, pErr
+			}
+			if !admin {
+				if prefs, pErr = c.hideFromPreferences(prefs); pErr != nil {
+					return none, pErr
+				}
+			}
+			pinned = prefs.DefaultBackends
 		}
-		defaults, visible, dErr := c.resolveDefaultBackends(ctx, actor, req.GroupID, g, prefs)
-		if dErr != nil {
-			return none, dErr
+		taskSettings, tsErr := loadTaskSettings(ctx, c.store.reader())
+		if tsErr != nil {
+			return none, tsErr
 		}
+		visible, vErr := c.scopedBackendsFor(ctx, req.GroupID, g, admin)
+		if vErr != nil {
+			return none, vErr
+		}
+		defaults, _, mode := resolveDefaultBackends(visible, pinned, taskSettings.MaxBackends)
 		if len(defaults) == 0 {
+			if mode == BackendSelectionManualRequired {
+				return none, &RequestError{
+					Code:    CodeInvalid,
+					Message: "multiple backends are online; please select a backend explicitly",
+					Details: DirectLaunchDiagnostics{Backends: visible},
+				}
+			}
 			var offline []string
 			for _, b := range visible {
 				if b.State == model.BackendOffline {

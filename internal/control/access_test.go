@@ -342,8 +342,8 @@ func TestMaxBackendsPerTest(t *testing.T) {
 		t.Fatalf("default task settings %+v %v", settings, err)
 	}
 	catalog, err := c.Catalog(ctx, "alice", "", nil)
-	if err != nil || catalog.MaxBackends != 1 || len(catalog.DefaultBackends) != 1 {
-		t.Fatalf("default catalog max=%d defaults=%v %v", catalog.MaxBackends, catalog.DefaultBackends, err)
+	if err != nil || catalog.MaxBackends != 1 || len(catalog.DefaultBackends) != 0 || catalog.BackendSelectionMode != BackendSelectionManualRequired || catalog.BackendState != CatalogBackendsOK {
+		t.Fatalf("default catalog max=%d defaults=%v mode=%q state=%q %v", catalog.MaxBackends, catalog.DefaultBackends, catalog.BackendSelectionMode, catalog.BackendState, err)
 	}
 
 	tooMany := func(name, actor string, err error, limit int) {
@@ -417,22 +417,28 @@ func TestMaxBackendsPerTest(t *testing.T) {
 		t.Fatalf("unknown fourth backend reported as limit: %v", err)
 	}
 
-	// Direct launch with three online backends still selects one.
-	s, err = c.Submit(ctx, "alice", SubmitRequest{Input: yamlInput(), Items: items, Direct: true})
-	if err != nil || len(s.Backends) != 1 {
-		t.Fatalf("direct default %v %v", s.Backends, err)
+	// Direct launch with three online backends and no pinned default refuses silent selection.
+	if _, err = c.Submit(ctx, "alice", SubmitRequest{Input: yamlInput(), Items: items, Direct: true}); !IsCode(err, CodeInvalid) {
+		t.Fatalf("direct unpinned multi-backend err = %v, want %s", err, CodeInvalid)
 	}
 	catalog, err = c.Catalog(ctx, "alice", "", nil)
-	if err != nil || len(catalog.DefaultBackends) != 1 {
-		t.Fatalf("catalog defaults %v %v", catalog.DefaultBackends, err)
+	if err != nil || len(catalog.DefaultBackends) != 0 || catalog.BackendSelectionMode != BackendSelectionManualRequired {
+		t.Fatalf("catalog defaults %v mode=%q %v", catalog.DefaultBackends, catalog.BackendSelectionMode, err)
 	}
-	// The remembered backend is preferred when it is online.
+	// Remembered LastBackends alone must NOT silently auto-select when multiple backends are online.
 	if _, err = c.SaveUserPreferences(ctx, "alice", UserPreferences{LastBackends: []string{"b3", "b2"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Submit(ctx, "alice", SubmitRequest{Input: yamlInput(), Items: items, Direct: true}); !IsCode(err, CodeInvalid) {
+		t.Fatalf("direct with only last_backends err = %v, want %s", err, CodeInvalid)
+	}
+	// An explicit pinned default backend is used when it is online.
+	if _, err = c.SaveUserPreferences(ctx, "alice", UserPreferences{DefaultBackends: []string{"b3"}, LastBackends: []string{"b3", "b2"}}); err != nil {
 		t.Fatal(err)
 	}
 	s, err = c.Submit(ctx, "alice", SubmitRequest{Input: yamlInput(), Items: items, Direct: true})
 	if err != nil || !slices.Equal(s.Backends, []string{"b3"}) {
-		t.Fatalf("direct remembered %v %v", s.Backends, err)
+		t.Fatalf("direct pinned %v %v", s.Backends, err)
 	}
 
 	// Lowering the limit refuses an older rule over it and trims preferences.

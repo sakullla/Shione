@@ -64,7 +64,7 @@ func loadTaskSettings(ctx context.Context, q interface {
 
 // LoadTaskSettings returns the effective instance-wide task settings.
 func (c *Controller) LoadTaskSettings(ctx context.Context) (TaskSettings, error) {
-	return loadTaskSettings(ctx, c.store.db)
+	return loadTaskSettings(ctx, c.store.reader())
 }
 
 // SaveTaskSettings validates and stores the instance-wide task settings
@@ -160,14 +160,15 @@ func (c *Controller) hideFromRules(rules []Rule) ([]Rule, error) {
 	return rules, nil
 }
 
-// hideFromPreferences removes hidden backends from remembered selections
-// shown to a non-administrator.
+// hideFromPreferences removes hidden backends from remembered and pinned
+// selections shown to a non-administrator.
 func (c *Controller) hideFromPreferences(p UserPreferences) (UserPreferences, error) {
 	hidden, err := c.hiddenBackends()
 	if err != nil {
 		return p, err
 	}
 	p.LastBackends = withoutHidden(p.LastBackends, hidden)
+	p.DefaultBackends = withoutHidden(p.DefaultBackends, hidden)
 	return p, nil
 }
 
@@ -270,7 +271,7 @@ func (c *Controller) authorizeBackends(ctx context.Context, actor string, g Grou
 			}
 		}
 	}
-	settings, err := loadTaskSettings(ctx, c.store.db)
+	settings, err := loadTaskSettings(ctx, c.store.reader())
 	if err != nil {
 		return nil, err
 	}

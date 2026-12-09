@@ -149,6 +149,9 @@ const (
 	SortDownloadDesc = "download_desc"
 	SortUploadDesc   = "upload_desc"
 	SortUnlocksDesc  = "unlocks_desc"
+
+	ReportViewMatrix   = "matrix"
+	ReportViewTopology = "topology"
 )
 
 // ReportThemes returns all supported report theme identifiers in canonical order.
@@ -204,6 +207,17 @@ func ValidSortBy(sortBy string) bool {
 	}
 }
 
+// ValidReportViewMode reports whether mode is empty (auto/default) or one of
+// the supported report view modes ("matrix", "topology").
+func ValidReportViewMode(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", ReportViewMatrix, ReportViewTopology:
+		return true
+	default:
+		return false
+	}
+}
+
 // ReportPreferences holds cross-client PNG/view report appearance preferences.
 // Zero/nil fields mean "inherit from lower-priority defaults".
 // For HideColumns, nil means unset/inherit whereas a non-nil empty slice
@@ -218,6 +232,7 @@ type ReportPreferences struct {
 	SortBy      string   `json:"sort_by,omitempty"`
 	MaskIP      *bool    `json:"mask_ip,omitempty"`
 	PageSize    int      `json:"page_size,omitempty"`
+	ViewMode    string   `json:"view_mode,omitempty"`
 }
 
 type reportPreferencesJSON struct {
@@ -230,6 +245,7 @@ type reportPreferencesJSON struct {
 	SortBy      string    `json:"sort_by,omitempty"`
 	MaskIP      *bool     `json:"mask_ip,omitempty"`
 	PageSize    int       `json:"page_size,omitempty"`
+	ViewMode    string    `json:"view_mode,omitempty"`
 }
 
 // MarshalJSON preserves the distinction between HideColumns == nil (omitted)
@@ -244,6 +260,7 @@ func (p ReportPreferences) MarshalJSON() ([]byte, error) {
 		SortBy:   p.SortBy,
 		MaskIP:   p.MaskIP,
 		PageSize: p.PageSize,
+		ViewMode: p.ViewMode,
 	}
 	if p.HideColumns != nil {
 		cols := p.HideColumns
@@ -270,6 +287,7 @@ func (p *ReportPreferences) UnmarshalJSON(data []byte) error {
 	p.SortBy = wire.SortBy
 	p.MaskIP = wire.MaskIP
 	p.PageSize = wire.PageSize
+	p.ViewMode = wire.ViewMode
 	if wire.HideColumns == nil || *wire.HideColumns == nil {
 		p.HideColumns = nil
 	} else {
@@ -289,7 +307,8 @@ func (p ReportPreferences) IsEmpty() bool {
 		p.HideColumns == nil &&
 		strings.TrimSpace(p.SortBy) == "" &&
 		p.MaskIP == nil &&
-		p.PageSize == 0
+		p.PageSize == 0 &&
+		strings.TrimSpace(p.ViewMode) == ""
 }
 
 // Clone returns a deep copy of p, preserving nil vs non-nil empty HideColumns.
@@ -317,6 +336,9 @@ func (p ReportPreferences) Validate() error {
 	if !ValidSortBy(p.SortBy) {
 		return fmt.Errorf("sort_by: unsupported sort order %q", p.SortBy)
 	}
+	if !ValidReportViewMode(p.ViewMode) {
+		return fmt.Errorf("view_mode: must be matrix or topology")
+	}
 	if p.PageSize < 0 || p.PageSize > 500 {
 		return fmt.Errorf("page_size: must be between 0 and 500")
 	}
@@ -341,6 +363,7 @@ func (p ReportPreferences) Normalized() ReportPreferences {
 	out.Brand = strings.TrimSpace(out.Brand)
 	out.Footer = strings.TrimSpace(out.Footer)
 	out.SortBy = strings.ToLower(strings.TrimSpace(out.SortBy))
+	out.ViewMode = strings.ToLower(strings.TrimSpace(out.ViewMode))
 	if out.HideColumns != nil {
 		clean := make([]string, 0, len(out.HideColumns))
 		seen := make(map[string]struct{}, len(out.HideColumns))
@@ -394,6 +417,9 @@ func (p ReportPreferences) Merge(override ReportPreferences) ReportPreferences {
 	}
 	if ov.PageSize > 0 {
 		out.PageSize = ov.PageSize
+	}
+	if ov.ViewMode != "" && ValidReportViewMode(ov.ViewMode) {
+		out.ViewMode = ov.ViewMode
 	}
 	return out
 }

@@ -353,11 +353,11 @@ func (c *Controller) usageBackends(ctx context.Context, actor, group string, g G
 	for _, b := range backends {
 		ids = append(ids, b.ID)
 	}
-	limits, err := loadBackendLimits(ctx, c.store.db, quotaScopeKey(actor, group), ids)
+	limits, err := loadBackendLimits(ctx, c.store.reader(), quotaScopeKey(actor, group), ids)
 	if err != nil {
 		return nil, admin, err
 	}
-	views, err := backendQuotaViews(ctx, c.store.db, c.now(), actor, group, backends, limits, admin)
+	views, err := backendQuotaViews(ctx, c.store.reader(), c.now(), actor, group, backends, limits, admin)
 	return views, admin, err
 }
 
@@ -555,10 +555,14 @@ func pruneGroupBackendTx(ctx context.Context, tx *sql.Tx, id string) error {
 		if err = json.Unmarshal([]byte(g.policy), &p); err != nil {
 			return err
 		}
-		var changedA, changedP bool
+		var changedA, changedP, changedD bool
 		a.Backends, changedA = drop(a.Backends)
 		p.Backends, changedP = drop(p.Backends)
-		if !changedA && !changedP {
+		p.DefaultBackends, changedD = drop(p.DefaultBackends)
+		if len(p.DefaultBackends) == 0 {
+			p.DefaultBackends = nil
+		}
+		if !changedA && !changedP && !changedD {
 			continue
 		}
 		rawA, err := json.Marshal(a)
