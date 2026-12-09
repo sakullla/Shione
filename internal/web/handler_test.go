@@ -594,6 +594,13 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 		"潮汐青",
 		"暖纸白",
 		"1:1 原图",
+		"clear_token",
+		"clear_build_token",
+		"compat_url",
+		"群内自动直出图",
+		"仅发摘要卡片",
+		"确认切换为零存留模式？",
+		"确认覆盖导入",
 	} {
 		if !strings.Contains(js, req) {
 			t.Errorf("compiled JS bundle missing expected feature/endpoint %q", req)
@@ -1137,6 +1144,194 @@ func TestWebHandlerDirectLaunchProbesAndReportCustomization(t *testing.T) {
 	}, me.CSRF)
 	if code != http.StatusOK || !bytes.Contains(body, []byte(`"default_download_threads":4`)) || !bytes.Contains(body, []byte(`"max_download_threads":8`)) {
 		t.Fatalf("save speed thread limits failed: %d %s", code, body)
+	}
+}
+
+func TestAdminOverhaulEndpointsAndFieldPreservation(t *testing.T) {
+	ctrl, _ := newTestControl(t)
+	h := NewHandler(ctrl, "", control.NewServer(ctrl, nil).Handler())
+	s := httptest.NewServer(h)
+	defer s.Close()
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+	do := func(method, path string, data any, csrf string) (int, []byte) {
+		t.Helper()
+		var body io.Reader
+		if data != nil {
+			encoded, err := json.Marshal(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body = bytes.NewReader(encoded)
+		}
+		req, err := http.NewRequest(method, s.URL+path, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if csrf != "" {
+			req.Header.Set(control.CSRFHeader, csrf)
+		}
+		r, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.StatusCode, b
+	}
+
+	if code, body := do("POST", "/v1/auth/login", map[string]string{
+		"username": "test-admin",
+		"password": "workspace-fixture",
+	}, ""); code != http.StatusOK {
+		t.Fatalf("login failed: %d %s", code, body)
+	}
+	code, body := do("GET", "/v1/auth/me", nil, "")
+	var me struct {
+		CSRF string `json:"csrf_token"`
+	}
+	if code != http.StatusOK || json.Unmarshal(body, &me) != nil || me.CSRF == "" {
+		t.Fatalf("auth/me failed: %d %s", code, body)
+	}
+
+	// 1. Telegram & Compat clear_token / clear_build_token round-trip.
+	code, body = do("PUT", "/v1/admin/settings/telegram", map[string]any{
+		"token":    "123456:fixture-token",
+		"username": "ShioneTestBot",
+	}, me.CSRF)
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"has_token":true`)) {
+		t.Fatalf("save telegram token failed: %d %s", code, body)
+	}
+	code, body = do("PUT", "/v1/admin/settings/telegram", map[string]any{
+		"clear_token": true,
+		"username":    "ShioneTestBot",
+	}, me.CSRF)
+	if code != http.StatusOK || bytes.Contains(body, []byte(`"has_token":true`)) {
+		t.Fatalf("clear telegram token failed: %d %s", code, body)
+	}
+
+	code, body = do("PUT", "/v1/admin/settings/compat", map[string]any{
+		"enabled":     false,
+		"listen":      "127.0.0.1:0",
+		"path":        "/ws",
+		"token":       "compat-secret",
+		"build_token": "compat-build-secret",
+	}, me.CSRF)
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"has_token":true`)) || !bytes.Contains(body, []byte(`"has_build_token":true`)) {
+		t.Fatalf("save compat secrets failed: %d %s", code, body)
+	}
+	code, body = do("PUT", "/v1/admin/settings/compat", map[string]any{
+		"enabled":           false,
+		"listen":            "127.0.0.1:0",
+		"path":              "/ws",
+		"clear_token":       true,
+		"clear_build_token": true,
+	}, me.CSRF)
+	if code != http.StatusOK || bytes.Contains(body, []byte(`"has_token":true`)) || bytes.Contains(body, []byte(`"has_build_token":true`)) {
+		t.Fatalf("clear compat secrets failed: %d %s", code, body)
+	}
+
+	// 2. Koipy slave preserves all 13 option fields and supports clear_build_token.
+	koipyOpts := map[string]any{
+		"STUNURL":           "udp://stun.miwifi.com:3478",
+		"DownloadURL":       "https://speed.cloudflare.com/__down?bytes=1000000",
+		"DownloadDuration":  12,
+		"DownloadThreading": 4,
+		"PingAverageOver":   3,
+		"PingAddress":       "https://www.gstatic.com/generate_204",
+		"TaskRetry":         2,
+		"DNSServers":        []string{"1.1.1.1", "8.8.8.8"},
+		"TaskTimeout":       15000,
+		"ApiVersion":        2,
+		"UploadURL":         "https://speed.cloudflare.com/__up",
+		"UploadDuration":    8,
+		"UploadThreading":   2,
+	}
+	code, body = do("POST", "/v1/admin/backends/koipy", map[string]any{
+		"id":          "koipy-t6",
+		"name":        "Koipy T6",
+		"mode":        "reverse",
+		"path":        "/ws",
+		"token":       "koipy-token",
+		"build_token": "koipy-build",
+		"api_version": 2,
+		"option":      koipyOpts,
+		"create_only": true,
+	}, me.CSRF)
+	if code != http.StatusCreated && code != http.StatusOK {
+		t.Fatalf("create koipy slave failed: %d %s", code, body)
+	}
+	code, body = do("PUT", "/v1/admin/backends/koipy/koipy-t6", map[string]any{
+		"id":                "koipy-t6",
+		"name":              "Koipy T6 Updated",
+		"mode":              "reverse",
+		"path":              "/ws",
+		"clear_build_token": true,
+		"api_version":       2,
+		"option":            koipyOpts,
+	}, me.CSRF)
+	if code != http.StatusOK {
+		t.Fatalf("update koipy slave failed: %d %s", code, body)
+	}
+	for _, want := range []string{`"STUNURL":"udp://stun.miwifi.com:3478"`, `"PingAverageOver":3`, `"TaskRetry":2`, `"TaskTimeout":15000`, `"UploadThreading":2`, `"1.1.1.1"`} {
+		if !bytes.Contains(body, []byte(want)) {
+			t.Errorf("updated koipy slave missing preserved option %s: %s", want, body)
+		}
+	}
+	if bytes.Contains(body, []byte(`"has_build_token":true`)) {
+		t.Errorf("expected clear_build_token to clear koipy build_token: %s", body)
+	}
+
+	// 3. Group allocation + policy strict decoding (DisallowUnknownFields) and visibility modes.
+	code, body = do("PUT", "/v1/admin/groups/-100999", map[string]any{
+		"id":              "-100999",
+		"name":            "T6 Group",
+		"enabled":         true,
+		"backends":        []string{"local-fixture"},
+		"limits":          map[string]any{"tasks": 50, "download_bytes": 1048576, "upload_bytes": 1048576},
+		"max_concurrency": 3,
+	}, me.CSRF)
+	if code != http.StatusOK {
+		t.Fatalf("allocate group failed: %d %s", code, body)
+	}
+	code, _ = do("PUT", "/v1/groups/-100999/policy", map[string]any{
+		"enabled":       true,
+		"backends":      []string{"local-fixture"},
+		"limits":        map[string]any{"tasks": 20, "download_bytes": 1048576, "upload_bytes": 1048576},
+		"unknown_field": "must-fail",
+	}, me.CSRF)
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown field on group policy, got %d", code)
+	}
+	code, body = do("PUT", "/v1/groups/-100999/policy", map[string]any{
+		"enabled":         true,
+		"backends":        []string{"local-fixture"},
+		"limits":          map[string]any{"tasks": 20, "download_bytes": 1048576, "upload_bytes": 1048576},
+		"max_concurrency": 3,
+		"listed_only":     true,
+		"telegram_users":  []string{"123456"},
+		"private_details": false,
+		"direct_image":    true,
+	}, me.CSRF)
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"direct_image":true`)) || !bytes.Contains(body, []byte(`"max_concurrency":3`)) {
+		t.Fatalf("save group policy failed: %d %s", code, body)
+	}
+
+	// 4. Audit filtered & paginated query.
+	code, body = do("GET", "/v1/admin/audit?action=settings&limit=2&offset=0", nil, "")
+	if code != http.StatusOK {
+		t.Fatalf("filtered audit failed: %d %s", code, body)
+	}
+	var auditPage []map[string]any
+	if err := json.Unmarshal(body, &auditPage); err != nil || len(auditPage) == 0 || len(auditPage) > 2 {
+		t.Fatalf("unexpected audit page: len=%d err=%v body=%s", len(auditPage), err, body)
 	}
 }
 

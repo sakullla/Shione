@@ -1,13 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Code2,
   Download,
   Edit3,
-  FlaskConical,
   Gauge,
   Globe,
-  Layers,
   Loader2,
   Play,
   Plus,
@@ -26,14 +25,22 @@ import {
   Card,
   EmptyState,
   Modal,
+  SearchInput,
+  SegmentedControl,
   Select,
   Toggle,
 } from "@/components/ui";
+import {
+  normalizeSpeedLimits,
+  SpeedLimitsFields,
+} from "./backends/SpeedLimitsFields";
+import { ProbeStudioModal } from "./testing/ProbeStudioModal";
+import { PresetPacksModal } from "./testing/PresetPacksModal";
 import type {
   AdminBackendDetail,
   CustomProbe,
-  ProbeMatch,
   ScriptDetail,
+  SpeedLimits,
   SystemSettingsView,
   TargetSpec,
 } from "@/types/api";
@@ -54,50 +61,9 @@ const PURPOSE_META: Record<string, { group: string; label: string }> = {
   ssh: { group: "其他", label: "SSH 连通探测" },
 };
 
-const EMPTY_PROBE: CustomProbe = {
-  id: "",
-  name: "",
-  description: "",
-  enabled: true,
-  url: "",
-  method: "GET",
-  headers: {},
-  body: "",
-  follow_redirects: true,
-  timeout_seconds: 8,
-  restricted: {},
-  full: { status_codes: [200] },
-  partial: {},
-  partial_label: "",
-  region_regex: "",
-  region_source: "body",
-};
-
-function parseStatusCodes(raw: string): number[] {
-  return raw
-    .split(/[,，\s]+/)
-    .map((s) => Number(s.trim()))
-    .filter((n) => Number.isInteger(n) && n >= 100 && n <= 599);
-}
-
-function headersToText(h?: Record<string, string>): string {
-  if (!h) return "";
-  return Object.entries(h)
-    .map(([k, v]) => `${k}: ${v}`)
-    .join("\n");
-}
-
-function textToHeaders(raw: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const line of raw.split(/\r?\n/)) {
-    const idx = line.indexOf(":");
-    if (idx <= 0) continue;
-    const k = line.slice(0, idx).trim();
-    const v = line.slice(idx + 1).trim();
-    if (k) out[k] = v;
-  }
-  return out;
-}
+const TARGET_GROUPS = Array.from(
+  new Set(Object.values(PURPOSE_META).map((m) => m.group))
+);
 
 export function AdminTesting({
   subTab,
@@ -120,34 +86,22 @@ export function AdminTesting({
         ? "scripts"
         : "targets";
 
-  // Global task & speed settings
+  // Global task & speed settings (collapsible summary bar)
+  const [limitsOpen, setLimitsOpen] = useState(false);
   const [maxBackends, setMaxBackends] = useState(
     settings.task?.max_backends || 1
   );
-  const [defDl, setDefDl] = useState(
-    settings.speed?.default_download_seconds || 0
-  );
-  const [maxDl, setMaxDl] = useState(settings.speed?.max_download_seconds || 0);
-  const [defUl, setDefUl] = useState(
-    settings.speed?.default_upload_seconds || 0
-  );
-  const [maxUl, setMaxUl] = useState(settings.speed?.max_upload_seconds || 0);
-  const [defDlThreads, setDefDlThreads] = useState(
-    settings.speed?.default_download_threads || 0
-  );
-  const [maxDlThreads, setMaxDlThreads] = useState(
-    settings.speed?.max_download_threads || 0
-  );
-  const [defUlThreads, setDefUlThreads] = useState(
-    settings.speed?.default_upload_threads || 0
-  );
-  const [maxUlThreads, setMaxUlThreads] = useState(
-    settings.speed?.max_upload_threads || 0
+  const [speedLimits, setSpeedLimits] = useState<SpeedLimits>(() =>
+    normalizeSpeedLimits(settings.speed)
   );
   const [savingLimits, setSavingLimits] = useState(false);
+
+  // Target list search & filter
+  const [targetSearch, setTargetSearch] = useState("");
+  const [targetGroupFilter, setTargetGroupFilter] = useState("all");
   const [targetPresetsOpen, setTargetPresetsOpen] = useState(false);
 
-  // Target edit modal (instant-save)
+  // Target edit modal (instant-save, preserving all TargetSpec fields)
   const [targetModalOpen, setTargetModalOpen] = useState(false);
   const [targetEditIdx, setTargetEditIdx] = useState<number>(-1);
   const [targetForm, setTargetForm] = useState<TargetSpec>({
@@ -156,6 +110,7 @@ export function AdminTesting({
     service: "",
     http_header: "",
   });
+  const [targetAdvOpen, setTargetAdvOpen] = useState(false);
   const [targetSaving, setTargetSaving] = useState(false);
   const [targetTesting, setTargetTesting] = useState(false);
   const [targetTestRes, setTargetTestRes] = useState<{
@@ -165,55 +120,53 @@ export function AdminTesting({
     error?: string;
   } | null>(null);
 
-  // Custom Probes & 13-Pack Preset Library & 3-Tab Studio Modal
+  // Custom Probes search/filter + modals
+  const [probeSearch, setProbeSearch] = useState("");
+  const [probeStatusFilter, setProbeStatusFilter] = useState("all");
   const [packsOpen, setPacksOpen] = useState(false);
   const [applyingPack, setApplyingPack] = useState("");
   const [studioOpen, setStudioOpen] = useState(false);
   const [studioIsEdit, setStudioIsEdit] = useState(false);
-  const [studioTab, setStudioTab] = useState<"basic" | "match" | "test">("basic");
-  const [tierTab, setTierTab] = useState<"full" | "restricted" | "partial">("full");
-  const [probeForm, setProbeForm] = useState<CustomProbe>(EMPTY_PROBE);
-  const [probeHeadersText, setProbeHeadersText] = useState("");
-  const [probeSaving, setProbeSaving] = useState(false);
-  const [probeTestBackend, setProbeTestBackend] = useState("");
-  const [probeTestNode, setProbeTestNode] = useState("");
-  const [probeTesting, setProbeTesting] = useState(false);
-  const [probeTestRes, setProbeTestRes] = useState<Record<string, unknown> | null>(
-    null
-  );
+  const [studioProbe, setStudioProbe] = useState<CustomProbe | null>(null);
 
-  // Scripts CRUD
+  // Scripts CRUD + search/filter
   const [scripts, setScripts] = useState<ScriptDetail[]>([]);
   const [scriptsLoading, setScriptsLoading] = useState(false);
+  const [scriptSearch, setScriptSearch] = useState("");
+  const [scriptStatusFilter, setScriptStatusFilter] = useState("all");
   const [scriptModalOpen, setScriptModalOpen] = useState(false);
   const [scriptEditId, setScriptEditId] = useState<string | null>(null);
-  const [scriptForm, setScriptForm] = useState({
+  const [scriptForm, setScriptForm] = useState<{
+    id: string;
+    name: string;
+    item_id: string;
+    version: string;
+    description: string;
+    kind: string;
+    timeout_seconds: number;
+    enabled: boolean;
+    code: string;
+  }>({
     id: "",
     name: "",
     item_id: "",
     version: "1",
     description: "",
+    kind: "",
     timeout_seconds: 20,
     enabled: true,
     code: "",
   });
   const [scriptSaving, setScriptSaving] = useState(false);
 
-  // JSON import modal
+  // JSON import state
   const [importJson, setImportJson] = useState("");
   const [importKind, setImportKind] = useState<"targets" | "probes">("targets");
   const [importing, setImporting] = useState(false);
 
   useEffect(() => {
     setMaxBackends(settings.task?.max_backends || 1);
-    setDefDl(settings.speed?.default_download_seconds || 0);
-    setMaxDl(settings.speed?.max_download_seconds || 0);
-    setDefUl(settings.speed?.default_upload_seconds || 0);
-    setMaxUl(settings.speed?.max_upload_seconds || 0);
-    setDefDlThreads(settings.speed?.default_download_threads || 0);
-    setMaxDlThreads(settings.speed?.max_download_threads || 0);
-    setDefUlThreads(settings.speed?.default_upload_threads || 0);
-    setMaxUlThreads(settings.speed?.max_upload_threads || 0);
+    setSpeedLimits(normalizeSpeedLimits(settings.speed));
   }, [settings]);
 
   const loadScripts = useCallback(async () => {
@@ -233,14 +186,70 @@ export function AdminTesting({
   }, [activeTab, loadScripts]);
 
   const groupedTargets = useMemo(() => {
+    const q = targetSearch.trim().toLowerCase();
     const map = new Map<string, { item: TargetSpec; index: number }[]>();
     (settings.targets || []).forEach((item, index) => {
       const group = PURPOSE_META[item.purpose]?.group || "其他";
+      if (targetGroupFilter !== "all" && group !== targetGroupFilter) return;
+      if (q) {
+        const meta = PURPOSE_META[item.purpose];
+        const hay = [
+          item.purpose,
+          meta?.label,
+          group,
+          item.url,
+          item.service,
+          item.item_id,
+          item.match,
+          item.http_header,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return;
+      }
       if (!map.has(group)) map.set(group, []);
       map.get(group)!.push({ item, index });
     });
     return Array.from(map.entries());
-  }, [settings.targets]);
+  }, [settings.targets, targetSearch, targetGroupFilter]);
+
+  const existingProbeIds = useMemo(
+    () => new Set((settings.custom_probes || []).map((p) => p.id)),
+    [settings.custom_probes]
+  );
+
+  const filteredProbes = useMemo(() => {
+    const q = probeSearch.trim().toLowerCase();
+    return (settings.custom_probes || []).filter((p) => {
+      if (probeStatusFilter === "enabled" && !p.enabled) return false;
+      if (probeStatusFilter === "disabled" && p.enabled) return false;
+      if (q) {
+        const hay = [p.name, p.id, p.description, p.url, p.method]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [settings.custom_probes, probeSearch, probeStatusFilter]);
+
+  const filteredScripts = useMemo(() => {
+    const q = scriptSearch.trim().toLowerCase();
+    return scripts.filter((s) => {
+      if (scriptStatusFilter === "enabled" && !s.enabled) return false;
+      if (scriptStatusFilter === "disabled" && s.enabled) return false;
+      if (q) {
+        const hay = [s.name, s.id, s.item_id, s.description, s.version]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [scripts, scriptSearch, scriptStatusFilter]);
 
   async function saveSpeedAndTask(e: React.FormEvent) {
     e.preventDefault();
@@ -250,16 +259,7 @@ export function AdminTesting({
         apiPut("/v1/admin/settings/task", {
           max_backends: Math.max(1, Number(maxBackends) || 1),
         }),
-        apiPut("/v1/admin/settings/speed", {
-          default_download_seconds: Math.max(0, Number(defDl) || 0),
-          max_download_seconds: Math.max(0, Number(maxDl) || 0),
-          default_upload_seconds: Math.max(0, Number(defUl) || 0),
-          max_upload_seconds: Math.max(0, Number(maxUl) || 0),
-          default_download_threads: Math.max(0, Number(defDlThreads) || 0),
-          max_download_threads: Math.max(0, Number(maxDlThreads) || 0),
-          default_upload_threads: Math.max(0, Number(defUlThreads) || 0),
-          max_upload_threads: Math.max(0, Number(maxUlThreads) || 0),
-        }),
+        apiPut("/v1/admin/settings/speed", normalizeSpeedLimits(speedLimits)),
       ]);
       toast(t("全局测速与任务上限已保存。"), "ok");
       await onReload();
@@ -274,7 +274,9 @@ export function AdminTesting({
     const preset = settings.target_presets?.find((p) => p.id === presetId);
     if (!preset) return;
     const cur = [...(settings.targets || [])];
-    const seen = new Set(cur.map((x) => `${x.purpose}|${x.service || ""}|${x.url}`));
+    const seen = new Set(
+      cur.map((x) => `${x.purpose}|${x.service || ""}|${x.url}`)
+    );
     let added = 0;
     for (const item of preset.targets) {
       const k = `${item.purpose}|${item.service || ""}|${item.url}`;
@@ -354,63 +356,10 @@ export function AdminTesting({
     }
   }
 
-  // Custom Probes actions
   function openProbeStudio(probe?: CustomProbe) {
-    if (probe) {
-      setStudioIsEdit(true);
-      setProbeForm({
-        ...EMPTY_PROBE,
-        ...probe,
-        restricted: { ...(probe.restricted || {}) },
-        full: { ...(probe.full || {}) },
-        partial: { ...(probe.partial || {}) },
-      });
-      setProbeHeadersText(headersToText(probe.headers));
-    } else {
-      setStudioIsEdit(false);
-      setProbeForm({ ...EMPTY_PROBE });
-      setProbeHeadersText("");
-    }
-    setStudioTab("basic");
-    setTierTab("full");
-    setProbeTestRes(null);
+    setStudioIsEdit(Boolean(probe));
+    setStudioProbe(probe || null);
     setStudioOpen(true);
-  }
-
-  function updateProbeTier(
-    tier: "full" | "restricted" | "partial",
-    patch: Partial<ProbeMatch>
-  ) {
-    setProbeForm((prev) => ({
-      ...prev,
-      [tier]: { ...(prev[tier] || {}), ...patch },
-    }));
-  }
-
-  async function saveProbe(e: React.FormEvent) {
-    e.preventDefault();
-    setProbeSaving(true);
-    try {
-      const payload: CustomProbe = {
-        ...probeForm,
-        id: probeForm.id.trim(),
-        name: probeForm.name.trim(),
-        url: probeForm.url.trim(),
-        headers: textToHeaders(probeHeadersText),
-      };
-      if (studioIsEdit) {
-        await apiPut(`/v1/admin/probes/${encodeURIComponent(payload.id)}`, payload);
-      } else {
-        await apiPost("/v1/admin/probes", payload);
-      }
-      setStudioOpen(false);
-      toast(t("自定义探测规则已保存并热生效。"), "ok");
-      await onReload();
-    } catch (err) {
-      toast(err instanceof Error ? err.message : t("保存规则失败"), "error");
-    } finally {
-      setProbeSaving(false);
-    }
   }
 
   async function toggleProbeEnabled(p: CustomProbe) {
@@ -458,35 +407,6 @@ export function AdminTesting({
     }
   }
 
-  async function runProbeLiveTest() {
-    setProbeTesting(true);
-    setProbeTestRes(null);
-    try {
-      const payload: Record<string, unknown> = {
-        probe: {
-          ...probeForm,
-          id: probeForm.id.trim() || "live_test",
-          name: probeForm.name.trim() || "Live Test",
-          headers: textToHeaders(probeHeadersText),
-        },
-      };
-      if (probeTestBackend) payload.backend_id = probeTestBackend;
-      if (probeTestNode.trim()) {
-        payload.node = { kind: "auto", value: probeTestNode.trim() };
-      }
-      const res = await apiPost<Record<string, unknown>>(
-        "/v1/admin/probes/test",
-        payload
-      );
-      setProbeTestRes(res);
-    } catch (e) {
-      toast(e instanceof Error ? e.message : t("在线试测失败"), "error");
-    } finally {
-      setProbeTesting(false);
-    }
-  }
-
-  // Scripts CRUD
   async function openEditScript(s: ScriptDetail) {
     try {
       const full = await api<ScriptDetail>(
@@ -499,6 +419,7 @@ export function AdminTesting({
         item_id: full.item_id,
         version: full.version || "1",
         description: full.description || "",
+        kind: full.kind || "",
         timeout_seconds: full.timeout_seconds || 20,
         enabled: full.enabled,
         code: full.code || "",
@@ -519,13 +440,21 @@ export function AdminTesting({
           item_id: scriptForm.item_id,
           version: scriptForm.version,
           description: scriptForm.description,
+          ...(scriptForm.kind ? { kind: scriptForm.kind } : {}),
           timeout_seconds: Number(scriptForm.timeout_seconds) || 20,
           enabled: scriptForm.enabled,
           code: scriptForm.code,
         });
       } else {
         await apiPost("/v1/admin/scripts", {
-          ...scriptForm,
+          id: scriptForm.id,
+          name: scriptForm.name,
+          item_id: scriptForm.item_id,
+          version: scriptForm.version,
+          description: scriptForm.description,
+          ...(scriptForm.kind ? { kind: scriptForm.kind } : {}),
+          timeout_seconds: Number(scriptForm.timeout_seconds) || 20,
+          enabled: scriptForm.enabled,
           source: scriptForm.code,
         });
       }
@@ -540,10 +469,39 @@ export function AdminTesting({
   }
 
   async function importJSONConfig() {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(importJson);
+      if (!Array.isArray(parsed)) {
+        throw new Error(t("请输入 JSON 数组"));
+      }
+    } catch (e) {
+      toast(e instanceof Error ? e.message : t("JSON 格式无效"), "error");
+      return;
+    }
+
+    const existingCount =
+      importKind === "targets"
+        ? (settings.targets || []).length
+        : (settings.custom_probes || []).length;
+    const kindName =
+      importKind === "targets" ? t("共享检测目标") : t("自定义解锁探测");
+
+    const ok = await confirm({
+      title: t("确认覆盖导入{0}？", kindName),
+      message: t(
+        "此操作将用新导入的 {0} 条配置完全替换当前全部 {1} 条{2}，且保存后立即热生效，原有未包含的条目将被移除！",
+        parsed.length,
+        existingCount,
+        kindName
+      ),
+      confirmText: t("确认覆盖导入"),
+      danger: true,
+    });
+    if (!ok) return;
+
     setImporting(true);
     try {
-      const parsed = JSON.parse(importJson);
-      if (!Array.isArray(parsed)) throw new Error(t("请输入 JSON 数组"));
       if (importKind === "targets") {
         await apiPut("/v1/admin/settings/targets", { targets: parsed });
         toast(t("已导入 {0} 条检测目标。", parsed.length), "ok");
@@ -560,197 +518,135 @@ export function AdminTesting({
     }
   }
 
-  const currentTierMatch = probeForm[tierTab] || {};
-
   return (
     <div className="space-y-5">
       {/* Sub-tabs */}
-      <div className="flex w-full flex-wrap gap-1 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-1 sm:inline-flex sm:w-auto">
-        {[
-          { id: "targets", label: t("基础检测目标与测速"), icon: <Target className="h-3.5 w-3.5" /> },
-          { id: "probes", label: t("自定义解锁探测"), icon: <Globe className="h-3.5 w-3.5" /> },
-          { id: "scripts", label: t("高级（脚本与导入导出）"), icon: <Code2 className="h-3.5 w-3.5" /> },
-        ].map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => onSubTabChange(item.id)}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors ${
-              activeTab === item.id
-                ? "bg-[var(--brand)] text-[var(--brand-on)]"
-                : "text-[var(--muted)] hover:text-[var(--ink)]"
-            }`}
-          >
-            {item.icon}
-            {item.label}
-          </button>
-        ))}
-      </div>
+      <SegmentedControl<"targets" | "probes" | "scripts">
+        ariaLabel={t("检测能力分区")}
+        value={activeTab}
+        onChange={onSubTabChange}
+        options={[
+          {
+            value: "targets",
+            label: t("基础检测目标与测速"),
+            icon: <Target className="h-3.5 w-3.5" />,
+            badge: (settings.targets || []).length,
+          },
+          {
+            value: "probes",
+            label: t("自定义解锁探测"),
+            icon: <Globe className="h-3.5 w-3.5" />,
+            badge: (settings.custom_probes || []).length,
+          },
+          {
+            value: "scripts",
+            label: t("高级（脚本与导入导出）"),
+            icon: <Code2 className="h-3.5 w-3.5" />,
+          },
+        ]}
+      />
 
       {/* Sub-tab 1: Base Targets & Global Speed Limits */}
       {activeTab === "targets" && (
         <div className="space-y-5">
-          <Card
-            title={
-              <span className="inline-flex items-center gap-1.5">
-                <Gauge className="h-4 w-4 text-[var(--brand)]" />
-                {t("全局测速与任务上限")}
+          {/* Compact Collapsible Global Speed & Task Limits Summary Bar */}
+          <section className="card-surface overflow-hidden rounded-xl">
+            <button
+              type="button"
+              onClick={() => setLimitsOpen((v) => !v)}
+              aria-expanded={limitsOpen}
+              className="flex w-full flex-wrap items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--surface-2)]/40 sm:px-5"
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <Gauge className="h-4 w-4 shrink-0 text-[var(--brand)]" />
+                <span className="text-[13px] font-semibold text-[var(--ink)]">
+                  {t("全局测速与任务上限")}
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
+                  <Badge tone="neutral">
+                    {t("单次最多 {0} 节点", maxBackends)}
+                  </Badge>
+                  <Badge tone="neutral">
+                    {t(
+                      "下载 {0}s/{1}T (上限 {2}s/{3}T)",
+                      speedLimits.default_download_seconds || 15,
+                      speedLimits.default_download_threads || 1,
+                      speedLimits.max_download_seconds || "∞",
+                      speedLimits.max_download_threads || "∞"
+                    )}
+                  </Badge>
+                  <Badge tone="neutral">
+                    {t(
+                      "上传 {0}s/{1}T (上限 {2}s/{3}T)",
+                      speedLimits.default_upload_seconds || 15,
+                      speedLimits.default_upload_threads || 1,
+                      speedLimits.max_upload_seconds || "∞",
+                      speedLimits.max_upload_threads || "∞"
+                    )}
+                  </Badge>
+                </div>
+              </div>
+              <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[var(--brand-ink)]">
+                {limitsOpen ? t("收起") : t("展开调整")}
+                {limitsOpen ? (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
               </span>
-            }
-            subtitle={t(
-              "时长设为 0 表示引擎默认（15 秒）或不设上限；线程设为 0 表示默认 1 线程或不设上限（硬上限 32）。"
+            </button>
+
+            {limitsOpen && (
+              <form
+                onSubmit={saveSpeedAndTask}
+                className="space-y-4 border-t border-[var(--line)] p-4 sm:p-5"
+              >
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                  <label className="w-full space-y-1 text-xs font-medium text-[var(--ink-2)] sm:w-56">
+                    <span>{t("单次最多选执行节点数")}</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={maxBackends}
+                      onChange={(e) => setMaxBackends(Number(e.target.value))}
+                      className="field-input tabular-nums"
+                    />
+                  </label>
+                  <p className="text-[11px] text-[var(--muted)]">
+                    {t(
+                      "时长设为 0 表示引擎默认（15 秒）或不设上限；线程设为 0 表示默认 1 线程或不设上限（硬上限 32）。"
+                    )}
+                  </p>
+                </div>
+
+                <SpeedLimitsFields
+                  value={speedLimits}
+                  onChange={setSpeedLimits}
+                  showThreadPresets
+                />
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={savingLimits}
+                    className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+                  >
+                    {savingLimits && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    )}
+                    {t("保存全局参数")}
+                  </button>
+                </div>
+              </form>
             )}
-          >
-            <form onSubmit={saveSpeedAndTask} className="space-y-4">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("单次最多选执行节点数")}</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={20}
-                    value={maxBackends}
-                    onChange={(e) => setMaxBackends(Number(e.target.value))}
-                    className="field-input tabular-nums"
-                  />
-                </label>
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("默认下载时长（秒）")}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={defDl}
-                    onChange={(e) => setDefDl(Number(e.target.value))}
-                    className="field-input tabular-nums"
-                  />
-                </label>
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("最大下载时长（秒）")}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={maxDl}
-                    onChange={(e) => setMaxDl(Number(e.target.value))}
-                    className="field-input tabular-nums"
-                  />
-                </label>
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("默认上传时长（秒）")}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={defUl}
-                    onChange={(e) => setDefUl(Number(e.target.value))}
-                    className="field-input tabular-nums"
-                  />
-                </label>
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("最大上传时长（秒）")}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={maxUl}
-                    onChange={(e) => setMaxUl(Number(e.target.value))}
-                    className="field-input tabular-nums"
-                  />
-                </label>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 border-t border-[var(--line)] pt-3.5 sm:grid-cols-2 lg:grid-cols-4">
-                <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("默认下载线程数")}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={32}
-                    value={defDlThreads}
-                    onChange={(e) => setDefDlThreads(Number(e.target.value))}
-                    className="field-input tabular-nums"
-                  />
-                  <div className="flex flex-wrap gap-1 pt-0.5">
-                    {[1, 4, 8].map((n) => (
-                      <button
-                        key={n}
-                        type="button"
-                        onClick={() => setDefDlThreads(n)}
-                        className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
-                          defDlThreads === n
-                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                            : "border-[var(--line)] text-[var(--muted)]"
-                        }`}
-                      >
-                        {n}T
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("最大下载线程数 (0=不限)")}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={32}
-                    value={maxDlThreads}
-                    onChange={(e) => setMaxDlThreads(Number(e.target.value))}
-                    className="field-input tabular-nums"
-                  />
-                </label>
-                <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("默认上传线程数")}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={32}
-                    value={defUlThreads}
-                    onChange={(e) => setDefUlThreads(Number(e.target.value))}
-                    className="field-input tabular-nums"
-                  />
-                  <div className="flex flex-wrap gap-1 pt-0.5">
-                    {[1, 4, 8].map((n) => (
-                      <button
-                        key={n}
-                        type="button"
-                        onClick={() => setDefUlThreads(n)}
-                        className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
-                          defUlThreads === n
-                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                            : "border-[var(--line)] text-[var(--muted)]"
-                        }`}
-                      >
-                        {n}T
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("最大上传线程数 (0=不限)")}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={32}
-                    value={maxUlThreads}
-                    onChange={(e) => setMaxUlThreads(Number(e.target.value))}
-                    className="field-input tabular-nums"
-                  />
-                </label>
-              </div>
-
-              <div>
-                <button
-                  type="submit"
-                  disabled={savingLimits}
-                  className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
-                >
-                  {savingLimits && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  {t("保存全局参数")}
-                </button>
-              </div>
-            </form>
-          </Card>
+          </section>
 
           <Card
             title={t("共享检测目标")}
-            subtitle={t("保存即热生效，所有本机与沿用全局目标的在线反向节点将自动同步。")}
+            subtitle={t(
+              "保存即热生效，所有本机与沿用全局目标的在线反向节点将自动同步。"
+            )}
             actions={
               <>
                 {(settings.target_presets || []).length > 0 && (
@@ -760,7 +656,9 @@ export function AdminTesting({
                     className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
                   >
                     <Sparkles className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
-                    {targetPresetsOpen ? t("收起目标预设") : t("预览并启用目标预设")}
+                    {targetPresetsOpen
+                      ? t("收起目标预设")
+                      : t("预览并启用目标预设")}
                   </button>
                 )}
                 <button
@@ -773,6 +671,7 @@ export function AdminTesting({
                       service: "",
                       http_header: "",
                     });
+                    setTargetAdvOpen(false);
                     setTargetTestRes(null);
                     setTargetModalOpen(true);
                   }}
@@ -825,12 +724,43 @@ export function AdminTesting({
                 ))}
               </div>
             )}
-            {groupedTargets.length === 0 ? (
+
+            {/* Target Search & Group Filter */}
+            {(settings.targets || []).length > 0 && (
+              <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center">
+                <SearchInput
+                  value={targetSearch}
+                  onChange={setTargetSearch}
+                  size="sm"
+                  placeholder={t("搜索 URL、用途、服务标识或请求头…")}
+                  containerClassName="min-w-0 flex-1"
+                />
+                <Select
+                  ariaLabel={t("按分类筛选")}
+                  value={targetGroupFilter}
+                  onChange={setTargetGroupFilter}
+                  minMenuWidth={168}
+                  className="w-full py-1.5 text-xs sm:w-44"
+                  options={[
+                    { value: "all", label: t("全部分类") },
+                    ...TARGET_GROUPS.map((g) => ({ value: g, label: t(g) })),
+                  ]}
+                />
+              </div>
+            )}
+
+            {(settings.targets || []).length === 0 ? (
               <EmptyState
                 icon={<Target className="h-5 w-5" />}
                 title={t("尚未配置检测目标")}
-                description={t("点击上方预设按钮即可一键添加推荐的延迟、测速与流媒体目标。")}
+                description={t(
+                  "点击上方预设按钮即可一键添加推荐的延迟、测速与流媒体目标。"
+                )}
               />
+            ) : groupedTargets.length === 0 ? (
+              <div className="py-8 text-center text-xs text-[var(--muted)]">
+                {t("没有符合筛选条件的检测目标。")}
+              </div>
             ) : (
               <div className="space-y-4">
                 {groupedTargets.map(([group, rows]) => (
@@ -847,10 +777,18 @@ export function AdminTesting({
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Badge tone="neutral">
-                                {t(PURPOSE_META[item.purpose]?.label || item.purpose)}
+                                {t(
+                                  PURPOSE_META[item.purpose]?.label ||
+                                    item.purpose
+                                )}
                               </Badge>
                               {item.service && (
                                 <Badge tone="brand">{item.service}</Badge>
+                              )}
+                              {item.item_id && (
+                                <Badge tone="info" className="font-mono">
+                                  {item.item_id}
+                                </Badge>
                               )}
                             </div>
                             <div className="mt-1.5 break-all font-mono text-[11px] text-[var(--muted)] sm:mt-1 sm:truncate">
@@ -863,6 +801,11 @@ export function AdminTesting({
                               onClick={() => {
                                 setTargetEditIdx(index);
                                 setTargetForm({ ...item });
+                                setTargetAdvOpen(
+                                  Boolean(
+                                    item.size_bytes || item.match || item.item_id
+                                  )
+                                );
                                 setTargetTestRes(null);
                                 setTargetModalOpen(true);
                               }}
@@ -895,7 +838,9 @@ export function AdminTesting({
       {activeTab === "probes" && (
         <Card
           title={t("自定义解锁探测")}
-          subtitle={t("支持按状态码、响应体/响应头/重定向 URL 正则判定解锁与地区，修改即热生效。")}
+          subtitle={t(
+            "支持按状态码、响应体/响应头/重定向 URL 正则判定解锁与地区，修改即热生效。"
+          )}
           actions={
             <>
               <button
@@ -904,7 +849,10 @@ export function AdminTesting({
                 className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                {t("区域预设库（{0} 分区）", settings.probe_preset_packs?.length || 13)}
+                {t(
+                  "区域预设库（{0} 分区）",
+                  settings.probe_preset_packs?.length || 13
+                )}
               </button>
               <button
                 type="button"
@@ -918,17 +866,47 @@ export function AdminTesting({
           }
           noPadding
         >
+          {(settings.custom_probes || []).length > 0 && (
+            <div className="flex flex-col gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/30 px-4 py-3 sm:flex-row sm:items-center sm:px-5">
+              <SearchInput
+                value={probeSearch}
+                onChange={setProbeSearch}
+                size="sm"
+                placeholder={t("搜索规则名称、ID、描述或 URL…")}
+                containerClassName="min-w-0 flex-1"
+              />
+              <Select
+                ariaLabel={t("按状态筛选")}
+                value={probeStatusFilter}
+                onChange={setProbeStatusFilter}
+                minMenuWidth={128}
+                className="w-full py-1.5 text-xs sm:w-32"
+                options={[
+                  { value: "all", label: t("全部状态") },
+                  { value: "enabled", label: t("仅已启用") },
+                  { value: "disabled", label: t("仅已停用") },
+                ]}
+              />
+            </div>
+          )}
+
           {(settings.custom_probes || []).length === 0 ? (
             <div className="p-6">
               <EmptyState
                 icon={<Globe className="h-5 w-5" />}
                 title={t("暂无自定义解锁规则")}
-                description={t("可点击「区域预设库」一键导入常用流媒体/AI 规则，或「新建规则」自定义探测。")}
+                description={t(
+                  "可点击「区域预设库」一键导入常用流媒体/AI 规则，或「新建规则」自定义探测。"
+                )}
               />
+            </div>
+          ) : filteredProbes.length === 0 ? (
+            <div className="p-6 text-center text-xs text-[var(--muted)]">
+              {t("没有符合筛选条件的探测规则。")}
             </div>
           ) : (
             <div className="divide-y divide-[var(--line)]">
-              {(settings.custom_probes || []).map((probe) => (
+              {filteredProbes.map((probe) => (
                 <div
                   key={probe.id}
                   className="flex flex-col gap-3 px-4 py-3.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-5"
@@ -944,7 +922,17 @@ export function AdminTesting({
                       <Badge tone={probe.enabled ? "ok" : "neutral"}>
                         {probe.enabled ? t("已启用") : t("已停用")}
                       </Badge>
+                      {typeof probe.order === "number" && probe.order !== 0 && (
+                        <Badge tone="neutral" className="tabular-nums">
+                          #{probe.order}
+                        </Badge>
+                      )}
                     </div>
+                    {probe.description && (
+                      <p className="mt-0.5 text-xs text-[var(--ink-2)]">
+                        {probe.description}
+                      </p>
+                    )}
                     <div className="mt-1 break-all font-mono text-[11px] text-[var(--muted)] sm:mt-0.5 sm:truncate">
                       {probe.method || "GET"} {probe.url}
                     </div>
@@ -965,6 +953,7 @@ export function AdminTesting({
                       type="button"
                       onClick={() => deleteProbe(probe)}
                       className="btn-ghost rounded-lg p-1.5 text-[var(--muted)] hover:text-[var(--bad)]"
+                      aria-label={t("删除")}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -993,6 +982,7 @@ export function AdminTesting({
                     item_id: "",
                     version: "1",
                     description: "",
+                    kind: "",
                     timeout_seconds: 20,
                     enabled: true,
                     code: "",
@@ -1007,8 +997,34 @@ export function AdminTesting({
             }
             noPadding
           >
+            {scripts.length > 0 && (
+              <div className="flex flex-col gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/30 px-4 py-3 sm:flex-row sm:items-center sm:px-5">
+                <SearchInput
+                  value={scriptSearch}
+                  onChange={setScriptSearch}
+                  size="sm"
+                  placeholder={t("搜索脚本名称、ID、检测项 ID 或描述…")}
+                  containerClassName="min-w-0 flex-1"
+                />
+                <Select
+                  ariaLabel={t("按状态筛选")}
+                  value={scriptStatusFilter}
+                  onChange={setScriptStatusFilter}
+                  minMenuWidth={128}
+                  className="w-full py-1.5 text-xs sm:w-32"
+                  options={[
+                    { value: "all", label: t("全部状态") },
+                    { value: "enabled", label: t("仅已启用") },
+                    { value: "disabled", label: t("仅已停用") },
+                  ]}
+                />
+              </div>
+            )}
+
             {scriptsLoading ? (
-              <div className="p-5 text-xs text-[var(--muted)]">{t("加载中…")}</div>
+              <div className="p-5 text-xs text-[var(--muted)]">
+                {t("加载中…")}
+              </div>
             ) : scripts.length === 0 ? (
               <div className="p-6">
                 <EmptyState
@@ -1016,9 +1032,13 @@ export function AdminTesting({
                   title={t("暂无扩展脚本")}
                 />
               </div>
+            ) : filteredScripts.length === 0 ? (
+              <div className="p-6 text-center text-xs text-[var(--muted)]">
+                {t("没有符合筛选条件的扩展脚本。")}
+              </div>
             ) : (
               <div className="divide-y divide-[var(--line)]">
-                {scripts.map((s) => (
+                {filteredScripts.map((s) => (
                   <div
                     key={s.id}
                     className="flex flex-col gap-3 px-4 py-3.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-3"
@@ -1031,8 +1051,16 @@ export function AdminTesting({
                         <span className="break-all font-mono text-[var(--muted)]">
                           {s.item_id}
                         </span>
+                        {s.version && (
+                          <Badge tone="neutral">v{s.version}</Badge>
+                        )}
                         {s.builtin && <Badge tone="neutral">{t("内置")}</Badge>}
                       </div>
+                      {s.description && (
+                        <p className="mt-0.5 text-xs text-[var(--muted)]">
+                          {s.description}
+                        </p>
+                      )}
                     </div>
                     <div className="flex flex-wrap items-center gap-2 border-t border-[var(--line)] pt-2.5 sm:shrink-0 sm:border-t-0 sm:pt-0">
                       <Toggle
@@ -1047,7 +1075,9 @@ export function AdminTesting({
                             await loadScripts();
                           } catch (e) {
                             toast(
-                              e instanceof Error ? e.message : t("切换状态失败"),
+                              e instanceof Error
+                                ? e.message
+                                : t("切换状态失败"),
                               "error"
                             );
                           }
@@ -1084,6 +1114,7 @@ export function AdminTesting({
                             }
                           }}
                           className="btn-ghost rounded-lg p-1.5 text-[var(--muted)] hover:text-[var(--bad)]"
+                          aria-label={t("删除")}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -1130,22 +1161,27 @@ export function AdminTesting({
               </button>
             </div>
 
-            <div className="mt-4 space-y-2 border-t border-[var(--line)] pt-4">
-              <div className="flex items-center gap-2 text-xs">
-                <span className="font-medium text-[var(--ink-2)]">
-                  {t("导入类型")}：
+            <div className="mt-4 space-y-2.5 border-t border-[var(--line)] pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2">
+                  <span className="font-medium text-[var(--ink-2)]">
+                    {t("导入类型")}：
+                  </span>
+                  <Select
+                    ariaLabel={t("导入类型")}
+                    value={importKind}
+                    onChange={setImportKind}
+                    minMenuWidth={168}
+                    className="w-auto min-w-[148px] py-1 text-xs"
+                    options={[
+                      { value: "targets", label: t("共享检测目标") },
+                      { value: "probes", label: t("自定义解锁探测") },
+                    ]}
+                  />
+                </div>
+                <span className="text-[11px] text-[var(--warn)]">
+                  {t("覆盖导入会替换该分类下的全部现有配置")}
                 </span>
-                <Select
-                  ariaLabel={t("导入类型")}
-                  value={importKind}
-                  onChange={setImportKind}
-                  minMenuWidth={168}
-                  className="w-auto min-w-[148px] py-1 text-xs"
-                  options={[
-                    { value: "targets", label: t("共享检测目标") },
-                    { value: "probes", label: t("自定义解锁探测") },
-                  ]}
-                />
               </div>
               <textarea
                 rows={5}
@@ -1158,9 +1194,13 @@ export function AdminTesting({
                 type="button"
                 disabled={importing || !importJson.trim()}
                 onClick={importJSONConfig}
-                className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+                className="btn-danger inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
               >
-                <Upload className="h-3.5 w-3.5" />
+                {importing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Upload className="h-3.5 w-3.5" />
+                )}
                 {t("覆盖导入")}
               </button>
             </div>
@@ -1168,7 +1208,7 @@ export function AdminTesting({
         </div>
       )}
 
-      {/* Edit/Add Target Modal (Instant Save + Connectivity Test) */}
+      {/* Edit/Add Target Modal (Instant Save + Connectivity Test + Preserve All Fields) */}
       <Modal
         open={targetModalOpen}
         onClose={() => setTargetModalOpen(false)}
@@ -1207,7 +1247,11 @@ export function AdminTesting({
           </>
         }
       >
-        <form id="target-modal-form" onSubmit={saveTargetModal} className="space-y-3.5">
+        <form
+          id="target-modal-form"
+          onSubmit={saveTargetModal}
+          className="space-y-3.5"
+        >
           <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
             <span>{t("目标用途")}</span>
             <Select
@@ -1233,19 +1277,23 @@ export function AdminTesting({
                 targetForm.purpose === "udp_echo"
                   ? "stun://stun.miwifi.com:3478"
                   : targetForm.purpose === "ip_risk"
-                    ? "https://api.ipapi.is/"
+                    ? "https://my.ippure.com/v1/info"
                     : "https://www.gstatic.com/generate_204"
               }
               className="field-input font-mono text-xs"
             />
             {targetForm.purpose === "udp_echo" && (
               <span className="block text-[11px] font-normal text-[var(--muted)]">
-                {t("支持标准 STUN 地址（stun://host:3478，可添加多条辅助判定 NAT）或自定义 UDP 回显地址。")}
+                {t(
+                  "支持标准 STUN 地址（stun://host:3478，可添加多条辅助判定 NAT）或自定义 UDP 回显地址。"
+                )}
               </span>
             )}
             {targetForm.purpose === "ip_risk" && (
               <span className="block text-[11px] font-normal text-[var(--muted)]">
-                {t("支持结构化 JSON IP 质量接口（风险分/住宅/机房/代理标记）及纯 0–100 风险分接口。")}
+                {t(
+                  "支持结构化 JSON IP 质量接口（风险分/住宅/机房/代理标记）及纯 0–100 风险分接口。"
+                )}
               </span>
             )}
           </label>
@@ -1275,6 +1323,72 @@ export function AdminTesting({
               className="field-input font-mono text-xs"
             />
           </label>
+
+          {/* Optional Advanced Target Fields (size_bytes, match, item_id) */}
+          <div className="rounded-xl border border-[var(--line)]">
+            <button
+              type="button"
+              onClick={() => setTargetAdvOpen((v) => !v)}
+              className="flex w-full items-center justify-between px-3 py-2 text-xs font-medium text-[var(--ink-2)]"
+            >
+              <span>{t("高级字段（size_bytes / match / item_id）")}</span>
+              {targetAdvOpen ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+            </button>
+            {targetAdvOpen && (
+              <div className="grid grid-cols-1 gap-3 border-t border-[var(--line)] p-3 sm:grid-cols-3">
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>size_bytes</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={targetForm.size_bytes ?? ""}
+                    onChange={(e) =>
+                      setTargetForm((p) => ({
+                        ...p,
+                        size_bytes: e.target.value
+                          ? Number(e.target.value)
+                          : undefined,
+                      }))
+                    }
+                    className="field-input font-mono text-xs tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>match</span>
+                  <input
+                    type="text"
+                    value={targetForm.match || ""}
+                    onChange={(e) =>
+                      setTargetForm((p) => ({
+                        ...p,
+                        match: e.target.value || undefined,
+                      }))
+                    }
+                    className="field-input font-mono text-xs"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>item_id</span>
+                  <input
+                    type="text"
+                    value={targetForm.item_id || ""}
+                    onChange={(e) =>
+                      setTargetForm((p) => ({
+                        ...p,
+                        item_id: e.target.value || undefined,
+                      }))
+                    }
+                    className="field-input font-mono text-xs"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+
           {targetTestRes && (
             <AlertBanner tone={targetTestRes.ok ? "ok" : "bad"}>
               {targetTestRes.ok
@@ -1291,396 +1405,24 @@ export function AdminTesting({
         </form>
       </Modal>
 
-      {/* 13-Pack Probe Preset Library Modal */}
-      <Modal
+      {/* Extracted Modals */}
+      <PresetPacksModal
         open={packsOpen}
         onClose={() => setPacksOpen(false)}
-        title={t("分区域流媒体与 AI 解锁预设库")}
-        subtitle={t("按区域按需一键导入，已存在的规则 ID 将自动跳过不覆盖。")}
-        size="xl"
-        footer={
-          <>
-            <button
-              type="button"
-              disabled={applyingPack === "all"}
-              onClick={() => applyProbePack("all")}
-              className="btn-secondary mr-auto rounded-xl px-4 py-2 text-xs font-medium"
-            >
-              {t("一键导入全部预设")}
-            </button>
-            <button
-              type="button"
-              onClick={() => setPacksOpen(false)}
-              className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
-            >
-              {t("关闭")}
-            </button>
-          </>
-        }
-      >
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {(settings.probe_preset_packs || []).map((pack) => (
-            <div
-              key={pack.id}
-              className="flex flex-col justify-between rounded-xl border border-[var(--line)] p-3.5"
-            >
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-[var(--ink)]">
-                    {pack.name}
-                  </span>
-                  <Badge tone="neutral">{pack.probes.length}</Badge>
-                </div>
-                {pack.description && (
-                  <p className="mt-1 text-xs leading-relaxed text-[var(--muted)]">
-                    {pack.description}
-                  </p>
-                )}
-              </div>
-              <button
-                type="button"
-                disabled={applyingPack === pack.id}
-                onClick={() => applyProbePack(pack.id)}
-                className="btn-secondary mt-3 w-full rounded-lg py-1.5 text-xs font-medium"
-              >
-                {applyingPack === pack.id ? t("导入中…") : t("导入此分区")}
-              </button>
-            </div>
-          ))}
-        </div>
-      </Modal>
+        packs={settings.probe_preset_packs || []}
+        existingProbeIds={existingProbeIds}
+        applyingPack={applyingPack}
+        onApplyPack={applyProbePack}
+      />
 
-      {/* 3-Tab Custom Probe Studio Modal */}
-      <Modal
+      <ProbeStudioModal
         open={studioOpen}
         onClose={() => setStudioOpen(false)}
-        title={studioIsEdit ? t("编辑自定义探测规则") : t("新建自定义探测规则")}
-        size="lg"
-        footer={
-          <>
-            <button
-              type="button"
-              onClick={() => setStudioOpen(false)}
-              className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
-            >
-              {t("取消")}
-            </button>
-            <button
-              type="submit"
-              form="probe-studio-form"
-              disabled={probeSaving}
-              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
-            >
-              {probeSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {t("保存规则")}
-            </button>
-          </>
-        }
-      >
-        <div className="mb-4 flex gap-1 border-b border-[var(--line)] pb-3 text-xs">
-          {[
-            ["basic", t("1. 基本信息与请求")],
-            ["match", t("2. 判定规则与地区")],
-            ["test", t("3. 在线试测")],
-          ].map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={studioTab === id}
-              onClick={() => setStudioTab(id as "basic" | "match" | "test")}
-              className={`rounded-lg px-3 py-1.5 font-medium ${
-                studioTab === id
-                  ? "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                  : "text-[var(--muted)] hover:text-[var(--ink)]"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        <form id="probe-studio-form" onSubmit={saveProbe} className="space-y-4">
-          {studioTab === "basic" && (
-            <div className="space-y-3.5">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("规则 ID（小写字母/数字/下划线）")}</span>
-                  <input
-                    type="text"
-                    required
-                    disabled={studioIsEdit}
-                    value={probeForm.id}
-                    onChange={(e) =>
-                      setProbeForm((p) => ({ ...p, id: e.target.value }))
-                    }
-                    placeholder="my_stream"
-                    className="field-input font-mono"
-                  />
-                </label>
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("显示名称")}</span>
-                  <input
-                    type="text"
-                    required
-                    value={probeForm.name}
-                    onChange={(e) =>
-                      setProbeForm((p) => ({ ...p, name: e.target.value }))
-                    }
-                    placeholder="My Streaming Service"
-                    className="field-input"
-                  />
-                </label>
-              </div>
-              <div className="grid grid-cols-[110px_1fr] gap-2">
-                <Select
-                  ariaLabel="HTTP Method"
-                  value={probeForm.method || "GET"}
-                  onChange={(v) => setProbeForm((p) => ({ ...p, method: v }))}
-                  className="font-mono text-xs"
-                  options={[
-                    { value: "GET", label: "GET" },
-                    { value: "POST", label: "POST" },
-                    { value: "HEAD", label: "HEAD" },
-                  ]}
-                />
-                <input
-                  type="url"
-                  required
-                  value={probeForm.url}
-                  onChange={(e) =>
-                    setProbeForm((p) => ({ ...p, url: e.target.value }))
-                  }
-                  placeholder="https://example.com/api/check"
-                  className="field-input font-mono text-xs"
-                />
-              </div>
-              <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("请求头（每行 Key: Value）")}</span>
-                <textarea
-                  rows={3}
-                  value={probeHeadersText}
-                  onChange={(e) => setProbeHeadersText(e.target.value)}
-                  className="field-input font-mono text-xs"
-                />
-              </label>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("超时（1–30 秒）")}</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={30}
-                    value={probeForm.timeout_seconds || 8}
-                    onChange={(e) =>
-                      setProbeForm((p) => ({
-                        ...p,
-                        timeout_seconds: Number(e.target.value),
-                      }))
-                    }
-                    className="field-input tabular-nums"
-                  />
-                </label>
-                <div className="flex items-end pb-1.5">
-                  <Toggle
-                    checked={probeForm.follow_redirects !== false}
-                    onChange={(v) =>
-                      setProbeForm((p) => ({ ...p, follow_redirects: v }))
-                    }
-                    label={t("跟随 HTTP 重定向")}
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-
-          {studioTab === "match" && (
-            <div className="space-y-4">
-              <div className="inline-flex rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-0.5 text-xs">
-                {(
-                  [
-                    ["full", t("完整解锁")],
-                    ["restricted", t("地区受限")],
-                    ["partial", t("部分解锁")],
-                  ] as const
-                ).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    role="tab"
-                    aria-selected={tierTab === id}
-                    onClick={() => setTierTab(id)}
-                    className={`rounded-md px-3 py-1 font-medium ${
-                      tierTab === id
-                        ? "bg-[var(--surface)] text-[var(--ink)] shadow-xs"
-                        : "text-[var(--muted)]"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("匹配 HTTP 状态码（逗号分隔）")}</span>
-                  <input
-                    type="text"
-                    value={(currentTierMatch.status_codes || []).join(", ")}
-                    onChange={(e) =>
-                      updateProbeTier(tierTab, {
-                        status_codes: parseStatusCodes(e.target.value),
-                      })
-                    }
-                    placeholder="200, 204"
-                    className="field-input font-mono text-xs"
-                  />
-                </label>
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("响应体正则 (body_regex)")}</span>
-                  <input
-                    type="text"
-                    value={currentTierMatch.body_regex || ""}
-                    onChange={(e) =>
-                      updateProbeTier(tierTab, { body_regex: e.target.value })
-                    }
-                    placeholder={`"available":true`}
-                    className="field-input font-mono text-xs"
-                  />
-                </label>
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("响应头正则 (header_regex)")}</span>
-                  <input
-                    type="text"
-                    value={currentTierMatch.header_regex || ""}
-                    onChange={(e) =>
-                      updateProbeTier(tierTab, { header_regex: e.target.value })
-                    }
-                    className="field-input font-mono text-xs"
-                  />
-                </label>
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("最终 URL 正则 (url_regex)")}</span>
-                  <input
-                    type="text"
-                    value={currentTierMatch.url_regex || ""}
-                    onChange={(e) =>
-                      updateProbeTier(tierTab, { url_regex: e.target.value })
-                    }
-                    className="field-input font-mono text-xs"
-                  />
-                </label>
-              </div>
-
-              {tierTab === "partial" && (
-                <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("部分解锁标签（如：仅自制剧）")}</span>
-                  <input
-                    type="text"
-                    value={probeForm.partial_label || ""}
-                    onChange={(e) =>
-                      setProbeForm((p) => ({
-                        ...p,
-                        partial_label: e.target.value,
-                      }))
-                    }
-                    className="field-input"
-                  />
-                </label>
-              )}
-
-              <div className="grid grid-cols-1 gap-3 border-t border-[var(--line)] pt-3 sm:grid-cols-2">
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("地区提取正则（第 1 捕获组）")}</span>
-                  <input
-                    type="text"
-                    value={probeForm.region_regex || ""}
-                    onChange={(e) =>
-                      setProbeForm((p) => ({
-                        ...p,
-                        region_regex: e.target.value,
-                      }))
-                    }
-                    placeholder={`"country":"([A-Z]{2})"`}
-                    className="field-input font-mono text-xs"
-                  />
-                </label>
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("地区提取来源")}</span>
-                  <Select
-                    ariaLabel={t("地区提取来源")}
-                    value={probeForm.region_source || "body"}
-                    onChange={(v) =>
-                      setProbeForm((p) => ({ ...p, region_source: v }))
-                    }
-                    options={[
-                      { value: "body", label: t("响应体 (body)") },
-                      { value: "header", label: t("响应头 (header)") },
-                      { value: "url", label: t("最终 URL (url)") },
-                    ]}
-                  />
-                </label>
-              </div>
-            </div>
-          )}
-
-          {studioTab === "test" && (
-            <div className="space-y-3.5">
-              <div className="text-xs font-semibold text-[var(--ink)]">
-                {t("在线规则试测器")}
-              </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("执行节点（留空直连本机）")}</span>
-                  <Select
-                    ariaLabel={t("执行节点（留空直连本机）")}
-                    value={probeTestBackend}
-                    onChange={setProbeTestBackend}
-                    options={[
-                      { value: "", label: t("控制端直接请求") },
-                      ...backends
-                        .filter(
-                          (b) => b.kind !== "miaospeed" && b.state === "online"
-                        )
-                        .map((b) => ({ value: b.id, label: b.name })),
-                    ]}
-                  />
-                </label>
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("示例代理节点（可选）")}</span>
-                  <input
-                    type="text"
-                    value={probeTestNode}
-                    onChange={(e) => setProbeTestNode(e.target.value)}
-                    placeholder="ss://... / vless://..."
-                    className="field-input font-mono text-xs"
-                  />
-                </label>
-              </div>
-
-              <button
-                type="button"
-                disabled={probeTesting}
-                onClick={runProbeLiveTest}
-                className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
-              >
-                {probeTesting ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <FlaskConical className="h-3.5 w-3.5" />
-                )}
-                {t("立即试测")}
-              </button>
-
-              {probeTestRes && (
-                <pre className="max-h-56 overflow-auto rounded-xl border border-[var(--line)] bg-[var(--surface-2)] p-3 font-mono text-xs">
-                  {JSON.stringify(probeTestRes, null, 2)}
-                </pre>
-              )}
-            </div>
-          )}
-        </form>
-      </Modal>
+        initialProbe={studioProbe}
+        isEdit={studioIsEdit}
+        backends={backends}
+        onSaved={onReload}
+      />
 
       {/* Script CRUD Modal */}
       <Modal
@@ -1701,8 +1443,11 @@ export function AdminTesting({
               type="submit"
               form="script-edit-form"
               disabled={scriptSaving}
-              className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
+              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
             >
+              {scriptSaving && (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              )}
               {t("保存脚本")}
             </button>
           </>
@@ -1748,18 +1493,47 @@ export function AdminTesting({
                 className="field-input font-mono"
               />
             </label>
-            <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-              <span>{t("版本")}</span>
-              <input
-                type="text"
-                value={scriptForm.version}
-                onChange={(e) =>
-                  setScriptForm((p) => ({ ...p, version: e.target.value }))
-                }
-                className="field-input"
-              />
-            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                <span>{t("版本")}</span>
+                <input
+                  type="text"
+                  value={scriptForm.version}
+                  onChange={(e) =>
+                    setScriptForm((p) => ({ ...p, version: e.target.value }))
+                  }
+                  className="field-input"
+                />
+              </label>
+              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                <span>{t("超时（秒）")}</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={300}
+                  value={scriptForm.timeout_seconds}
+                  onChange={(e) =>
+                    setScriptForm((p) => ({
+                      ...p,
+                      timeout_seconds: Number(e.target.value) || 20,
+                    }))
+                  }
+                  className="field-input tabular-nums"
+                />
+              </label>
+            </div>
           </div>
+          <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
+            <span>{t("脚本说明（可选）")}</span>
+            <input
+              type="text"
+              value={scriptForm.description}
+              onChange={(e) =>
+                setScriptForm((p) => ({ ...p, description: e.target.value }))
+              }
+              className="field-input"
+            />
+          </label>
           <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
             <span>{t("脚本内容")}</span>
             <textarea

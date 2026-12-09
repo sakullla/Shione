@@ -1,48 +1,53 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
   ArrowUpCircle,
-  Check,
-  ChevronDown,
-  ChevronUp,
-  Code2,
+  Clock,
   Copy,
-  Download,
+  Cpu,
   Edit3,
   Eye,
   EyeOff,
-  FileCode2,
-  KeyRound,
   Loader2,
   Plus,
   RefreshCw,
   Server,
-  Terminal,
   Trash2,
+  Wifi,
+  WifiOff,
 } from "lucide-react";
 import { t } from "@/i18n";
 import { useToast } from "@/context/ToastContext";
 import { api, apiDel, apiPost, apiPut } from "@/lib/api";
 import {
   copyText,
-  downloadTextFile,
   formatDateTime,
   statusLabel,
   statusTone,
 } from "@/lib/format";
 import {
-  AlertBanner,
   Badge,
   Card,
   EmptyState,
-  Modal,
+  MetricStat,
+  SearchInput,
   Select,
-  Toggle,
 } from "@/components/ui";
+import {
+  EMPTY_SPEED_LIMITS,
+  normalizeSpeedLimits,
+} from "./backends/SpeedLimitsFields";
+import {
+  AddOrKoipyBackendModal,
+  cloneKoipyOption,
+  DEFAULT_KOIPY_SPEC,
+  LegacyAgentMigrationModal,
+  StandardBackendEditModal,
+  type StandardBackendFormState,
+} from "./backends/BackendModals";
 import type {
   AdminBackendDetail,
-  AgentCommands,
   AgentEnrollment,
   AgentEnrollmentIssued,
   KoipySlaveSpec,
@@ -50,135 +55,25 @@ import type {
   TargetSpec,
 } from "@/types/api";
 
-type CmdTab = "compose" | "docker" | "shell";
-
-function CommandTabsPanel({
-  commands,
-  filename = "compose.yaml",
-  title,
-  onCopyOrDownload,
-}: {
-  commands: AgentCommands;
-  filename?: string;
-  title?: string;
-  onCopyOrDownload?: () => void;
-}) {
-  const { toast } = useToast();
-  const [tab, setTab] = useState<CmdTab>("compose");
-
-  const activeText =
-    tab === "compose"
-      ? commands.compose
-      : tab === "docker"
-        ? commands.docker
-        : commands.shell;
-
-  return (
-    <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex max-w-full flex-wrap rounded-lg border border-[var(--line)] bg-[var(--surface)] p-0.5 text-xs">
-          {(
-            [
-              ["compose", "Docker Compose", true],
-              ["docker", "docker run", false],
-              ["shell", "Shell", false],
-            ] as const
-          ).map(([id, label, rec]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setTab(id)}
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors ${
-                tab === id
-                  ? "bg-[var(--brand)] text-[var(--brand-on)]"
-                  : "text-[var(--muted)] hover:text-[var(--ink)]"
-              }`}
-            >
-              <span>{label}</span>
-              {rec && (
-                <span
-                  className={`rounded px-1 text-[10px] ${
-                    tab === id
-                      ? "bg-[var(--brand-on)]/15 text-[var(--brand-on)]"
-                      : "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                  }`}
-                >
-                  {t("推荐")}
-                </span>
-              )}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          {tab === "compose" && (
-            <button
-              type="button"
-              onClick={() => {
-                downloadTextFile(filename, commands.compose, "application/yaml");
-                onCopyOrDownload?.();
-                toast(t("已下载 {0}", filename), "ok");
-              }}
-              className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
-            >
-              <Download className="h-3.5 w-3.5" />
-              {t("下载 compose.yaml")}
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={async () => {
-              const ok = await copyText(activeText);
-              if (ok) onCopyOrDownload?.();
-              toast(
-                ok ? t("已复制到剪贴板。") : t("复制失败"),
-                ok ? "ok" : "error"
-              );
-            }}
-            className="btn-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
-          >
-            <Copy className="h-3.5 w-3.5" />
-            {tab === "compose" ? t("复制 YAML") : t("复制命令")}
-          </button>
-        </div>
-      </div>
-
-      {title && (
-        <div className="text-xs font-medium text-[var(--ink-2)]">{title}</div>
-      )}
-
-      {tab === "compose" && (
-        <ol className="list-decimal space-y-0.5 pl-4 text-xs text-[var(--muted)]">
-          <li>{t("将下方内容保存为目标机器上的 compose.yaml（或点击右上角一键下载）")}</li>
-          <li>
-            {t("在同一目录运行")}{" "}
-            <code className="rounded bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[var(--ink)]">
-              docker compose up -d
-            </code>
-          </li>
-        </ol>
-      )}
-
-      <pre className="max-h-72 overflow-x-auto rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3.5 font-mono text-xs leading-relaxed text-[var(--ink)]">
-        {activeText}
-      </pre>
-    </div>
-  );
+interface ProbeRecord {
+  state?: string;
+  latency_ms?: number;
+  error?: string;
+  at: number;
 }
 
-const DEFAULT_KOIPY_SPEC: KoipySlaveSpec = {
+const DEFAULT_STD_FORM: StandardBackendFormState = {
   id: "",
   name: "",
-  mode: "forward",
+  kind: "remote",
   address: "",
-  path: "/",
+  base_url: "",
   token: "",
-  build_token: "",
-  tls: false,
-  skip_cert_verify: false,
-  api_version: 2,
-  option: {},
+  clear_token: false,
+  max_concurrent_nodes: 4,
   hidden: false,
+  targetsJson: "",
+  speed: { ...EMPTY_SPEED_LIMITS },
 };
 
 export function AdminBackends({
@@ -194,11 +89,22 @@ export function AdminBackends({
 
   const [enrollments, setEnrollments] = useState<AgentEnrollment[]>([]);
   const [probingId, setProbingId] = useState("");
+  const [probeResults, setProbeResults] = useState<Record<string, ProbeRecord>>(
+    {}
+  );
   const [busyId, setBusyId] = useState("");
+
+  // List search & filters
+  const [search, setSearch] = useState("");
+  const [kindFilter, setKindFilter] = useState<string>("all");
+  const [stateFilter, setStateFilter] = useState<string>("all");
+  const [hiddenFilter, setHiddenFilter] = useState<string>("all");
 
   // Add Node Modal (3 modes: agent / koipy / standard)
   const [addOpen, setAddOpen] = useState(false);
-  const [addMode, setAddMode] = useState<"agent" | "koipy" | "standard">("agent");
+  const [addMode, setAddMode] = useState<"agent" | "koipy" | "standard">(
+    "agent"
+  );
 
   // Agent onboarding state
   const [agentName, setAgentName] = useState("");
@@ -208,9 +114,8 @@ export function AdminBackends({
   const [issuedSaved, setIssuedSaved] = useState(false);
 
   // Migration modal for legacy agent
-  const [migrateBackend, setMigrateBackend] = useState<AdminBackendDetail | null>(
-    null
-  );
+  const [migrateBackend, setMigrateBackend] =
+    useState<AdminBackendDetail | null>(null);
 
   // Koipy form + YAML import state
   const [koipyEditId, setKoipyEditId] = useState<string | null>(null);
@@ -222,7 +127,6 @@ export function AdminBackends({
   } | null>(null);
   const [koipyTab, setKoipyTab] = useState<"form" | "yaml">("form");
   const [koipyForm, setKoipyForm] = useState<KoipySlaveSpec>(DEFAULT_KOIPY_SPEC);
-  const [koipyAdvOpen, setKoipyAdvOpen] = useState(false);
   const [koipyYaml, setKoipyYaml] = useState("");
   const [koipyParsing, setKoipyParsing] = useState(false);
   const [koipyParsedList, setKoipyParsedList] = useState<KoipySlaveSpec[]>([]);
@@ -233,22 +137,8 @@ export function AdminBackends({
   // Standard (Local / Remote / Agent edit) Modal
   const [stdEditOpen, setStdEditOpen] = useState(false);
   const [stdEditing, setStdEditing] = useState<AdminBackendDetail | null>(null);
-  const [stdId, setStdId] = useState("");
-  const [stdName, setStdName] = useState("");
-  const [stdKind, setStdKind] = useState<"remote" | "local" | "agent">("remote");
-  const [stdAddress, setStdAddress] = useState("");
-  const [stdToken, setStdToken] = useState("");
-  const [stdConcurrency, setStdConcurrency] = useState(4);
-  const [stdHidden, setStdHidden] = useState(false);
-  const [stdTargetsJson, setStdTargetsJson] = useState("");
-  const [stdDefDlSec, setStdDefDlSec] = useState(0);
-  const [stdMaxDlSec, setStdMaxDlSec] = useState(0);
-  const [stdDefUlSec, setStdDefUlSec] = useState(0);
-  const [stdMaxUlSec, setStdMaxUlSec] = useState(0);
-  const [stdDefDlThreads, setStdDefDlThreads] = useState(0);
-  const [stdMaxDlThreads, setStdMaxDlThreads] = useState(0);
-  const [stdDefUlThreads, setStdDefUlThreads] = useState(0);
-  const [stdMaxUlThreads, setStdMaxUlThreads] = useState(0);
+  const [stdForm, setStdForm] =
+    useState<StandardBackendFormState>(DEFAULT_STD_FORM);
   const [stdSaving, setStdSaving] = useState(false);
 
   const loadEnrollments = useCallback(async () => {
@@ -286,6 +176,49 @@ export function AdminBackends({
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [issued, issuedSaved]);
 
+  const stats = useMemo(() => {
+    const online = backends.filter((b) => b.state === "online").length;
+    const offline = backends.filter((b) => b.state !== "online").length;
+    const hidden = backends.filter((b) => b.hidden).length;
+    return { online, offline, hidden };
+  }, [backends]);
+
+  const filteredBackends = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return backends.filter((b) => {
+      if (kindFilter !== "all" && b.kind !== kindFilter) return false;
+      if (stateFilter === "online" && b.state !== "online") return false;
+      if (stateFilter === "offline" && b.state === "online") return false;
+      if (hiddenFilter === "visible" && b.hidden) return false;
+      if (hiddenFilter === "hidden" && !b.hidden) return false;
+      if (q) {
+        const hay = [
+          b.name,
+          b.id,
+          b.address,
+          b.version,
+          b.platform,
+          b.kernel?.name,
+          b.kernel?.version,
+          b.koipy?.address,
+          b.koipy?.reverse_url,
+          b.failure?.message,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [backends, search, kindFilter, stateFilter, hiddenFilter]);
+
+  const hasActiveFilter =
+    Boolean(search.trim()) ||
+    kindFilter !== "all" ||
+    stateFilter !== "all" ||
+    hiddenFilter !== "all";
+
   async function probeBackend(b: AdminBackendDetail) {
     setProbingId(b.id);
     try {
@@ -294,17 +227,28 @@ export function AdminBackends({
         latency_ms: number;
         error?: string;
       }>(`/v1/admin/backends/${encodeURIComponent(b.id)}/probe`);
+      setProbeResults((prev) => ({
+        ...prev,
+        [b.id]: {
+          state: res.state,
+          latency_ms: res.latency_ms,
+          error: res.error,
+          at: Date.now(),
+        },
+      }));
       if (res.error) {
         toast(t("探活失败：{0}", res.error), "warn");
       } else {
-        toast(
-          t("节点在线（延迟 {0} ms）。", res.latency_ms || 0),
-          "ok"
-        );
+        toast(t("节点在线（延迟 {0} ms）。", res.latency_ms || 0), "ok");
       }
       await onReload();
     } catch (e) {
-      toast(e instanceof Error ? e.message : t("探活失败"), "error");
+      const msg = e instanceof Error ? e.message : t("探活失败");
+      setProbeResults((prev) => ({
+        ...prev,
+        [b.id]: { error: msg, at: Date.now() },
+      }));
+      toast(msg, "error");
     } finally {
       setProbingId("");
     }
@@ -323,10 +267,12 @@ export function AdminBackends({
           tls: Boolean(b.koipy.tls),
           skip_cert_verify: Boolean(b.koipy.skip_cert_verify),
           api_version: b.koipy.api_version,
-          option: b.koipy.option || {},
+          option: cloneKoipyOption(b.koipy.option),
           hidden: !b.hidden,
         });
       } else {
+        // Omit SpeedLimits fields so backend keeps existing speed settings;
+        // explicitly preserve targets and base_url.
         await apiPost("/v1/admin/backends", {
           id: b.id,
           name: b.name,
@@ -339,7 +285,10 @@ export function AdminBackends({
           hidden: !b.hidden,
         });
       }
-      toast(!b.hidden ? t("已隐藏该执行节点。") : t("已恢复显示该执行节点。"), "ok");
+      toast(
+        !b.hidden ? t("已隐藏该执行节点。") : t("已恢复显示该执行节点。"),
+        "ok"
+      );
       await onReload();
     } catch (e) {
       toast(e instanceof Error ? e.message : t("更新失败"), "error");
@@ -351,7 +300,9 @@ export function AdminBackends({
   async function deleteBackend(b: AdminBackendDetail) {
     const ok = await confirm({
       title: t("删除执行节点「{0}」", b.name),
-      message: t("删除后该节点将立即停止接收任务，正在运行的任务会同步结算。确定删除？"),
+      message: t(
+        "删除后该节点将立即停止接收任务，正在运行的任务会同步结算。确定删除？"
+      ),
       confirmText: t("确认删除"),
       danger: true,
     });
@@ -384,7 +335,10 @@ export function AdminBackends({
       await loadEnrollments();
       toast(t("已生成一次性接入命令（默认 Docker Compose）。"), "ok");
     } catch (err) {
-      toast(err instanceof Error ? err.message : t("生成接入命令失败"), "error");
+      toast(
+        err instanceof Error ? err.message : t("生成接入命令失败"),
+        "error"
+      );
     } finally {
       setAgentCreating(false);
     }
@@ -426,7 +380,6 @@ export function AdminBackends({
     setKoipySavedReverse(null);
   }
 
-  // Koipy YAML parsing
   async function parseKoipyYaml() {
     if (!koipyYaml.trim()) {
       toast(t("请先粘贴 Koipy YAML 片段。"), "warn");
@@ -445,7 +398,7 @@ export function AdminBackends({
           ...DEFAULT_KOIPY_SPEC,
           ...list[0],
           mode: list[0].mode === "reverse" ? "reverse" : "forward",
-          option: list[0].option || {},
+          option: cloneKoipyOption(list[0].option),
         });
         setKoipyTab("form");
         toast(t("已解析 1 条 Koipy 节点配置并填入表单。"), "ok");
@@ -473,7 +426,12 @@ export function AdminBackends({
           koipyForm.mode === "forward" ? (koipyForm.address || "").trim() : "",
         path: (koipyForm.path || "/").trim() || "/",
         token: (koipyForm.token || "").trim(),
-        build_token: (koipyForm.build_token || "").trim(),
+        clear_token: false,
+        build_token: koipyForm.clear_build_token
+          ? ""
+          : (koipyForm.build_token || "").trim(),
+        clear_build_token: Boolean(koipyForm.clear_build_token),
+        option: cloneKoipyOption(koipyForm.option),
         create_only: !koipyEditId,
       };
       const saved = koipyEditId
@@ -483,10 +441,7 @@ export function AdminBackends({
           )
         : await apiPost<AdminBackendDetail>("/v1/admin/backends/koipy", payload);
       await onReload();
-      toast(
-        t("Koipy 节点「{0}」已保存并热生效。", saved.name),
-        "ok"
-      );
+      toast(t("Koipy 节点「{0}」已保存并热生效。", saved.name), "ok");
       if (saved.koipy?.mode === "reverse" && saved.koipy?.reverse_url) {
         setKoipySavedReverse(saved);
       } else {
@@ -495,7 +450,10 @@ export function AdminBackends({
         setKoipyViewHint(null);
       }
     } catch (err) {
-      toast(err instanceof Error ? err.message : t("保存 Koipy 节点失败"), "error");
+      toast(
+        err instanceof Error ? err.message : t("保存 Koipy 节点失败"),
+        "error"
+      );
     } finally {
       setKoipySaving(false);
     }
@@ -521,11 +479,13 @@ export function AdminBackends({
         address: b.koipy?.address || "",
         path: b.koipy?.path || "/",
         token: "",
+        clear_token: false,
         build_token: "",
+        clear_build_token: false,
         tls: Boolean(b.koipy?.tls),
         skip_cert_verify: Boolean(b.koipy?.skip_cert_verify),
         api_version: b.koipy?.api_version ?? 2,
-        option: b.koipy?.option || {},
+        option: cloneKoipyOption(b.koipy?.option),
         hidden: Boolean(b.hidden),
       });
       setKoipyTab("form");
@@ -536,26 +496,21 @@ export function AdminBackends({
     }
 
     setStdEditing(b);
-    setStdId(b.id);
-    setStdName(b.name);
-    setStdKind(
-      b.kind === "local" ? "local" : b.kind === "agent" ? "agent" : "remote"
-    );
-    setStdAddress(b.address || b.base_url || "");
-    setStdToken("");
-    setStdConcurrency(b.max_concurrent_nodes || 4);
-    setStdHidden(Boolean(b.hidden));
-    setStdTargetsJson(
-      (b.targets || []).length > 0 ? JSON.stringify(b.targets, null, 2) : ""
-    );
-    setStdDefDlSec(b.default_download_seconds || 0);
-    setStdMaxDlSec(b.max_download_seconds || 0);
-    setStdDefUlSec(b.default_upload_seconds || 0);
-    setStdMaxUlSec(b.max_upload_seconds || 0);
-    setStdDefDlThreads(b.default_download_threads || 0);
-    setStdMaxDlThreads(b.max_download_threads || 0);
-    setStdDefUlThreads(b.default_upload_threads || 0);
-    setStdMaxUlThreads(b.max_upload_threads || 0);
+    setStdForm({
+      id: b.id,
+      name: b.name,
+      kind:
+        b.kind === "local" ? "local" : b.kind === "agent" ? "agent" : "remote",
+      address: b.address || b.base_url || "",
+      base_url: b.base_url || "",
+      token: "",
+      clear_token: false,
+      max_concurrent_nodes: b.max_concurrent_nodes || 4,
+      hidden: Boolean(b.hidden),
+      targetsJson:
+        (b.targets || []).length > 0 ? JSON.stringify(b.targets, null, 2) : "",
+      speed: normalizeSpeedLimits(b),
+    });
     setStdEditOpen(true);
   }
 
@@ -563,14 +518,16 @@ export function AdminBackends({
     const preset = settings.target_presets?.find((p) => p.id === presetId);
     if (!preset) return;
     let cur: TargetSpec[] = [];
-    if (stdTargetsJson.trim()) {
+    if (stdForm.targetsJson.trim()) {
       try {
-        cur = JSON.parse(stdTargetsJson);
+        cur = JSON.parse(stdForm.targetsJson);
       } catch {
         cur = [];
       }
     }
-    const seen = new Set(cur.map((x) => `${x.purpose}|${x.service || ""}|${x.url}`));
+    const seen = new Set(
+      cur.map((x) => `${x.purpose}|${x.service || ""}|${x.url}`)
+    );
     const merged = [...cur];
     for (const item of preset.targets) {
       const k = `${item.purpose}|${item.service || ""}|${item.url}`;
@@ -579,16 +536,23 @@ export function AdminBackends({
         merged.push(item);
       }
     }
-    setStdTargetsJson(JSON.stringify(merged, null, 2));
+    setStdForm((p) => ({
+      ...p,
+      targetsJson: JSON.stringify(merged, null, 2),
+    }));
   }
 
   async function saveStandardBackend(e: React.FormEvent) {
     e.preventDefault();
     let parsedTargets: TargetSpec[] = [];
-    if (stdTargetsJson.trim()) {
+    if (stdForm.kind === "remote") {
+      parsedTargets = stdEditing?.targets || [];
+    } else if (stdForm.targetsJson.trim()) {
       try {
-        const parsed = JSON.parse(stdTargetsJson);
-        if (!Array.isArray(parsed)) throw new Error(t("目标配置必须是 JSON 数组"));
+        const parsed = JSON.parse(stdForm.targetsJson);
+        if (!Array.isArray(parsed)) {
+          throw new Error(t("目标配置必须是 JSON 数组"));
+        }
         parsedTargets = parsed;
       } catch (err) {
         toast(
@@ -600,36 +564,39 @@ export function AdminBackends({
     }
     setStdSaving(true);
     try {
+      const speed = normalizeSpeedLimits(stdForm.speed);
       await apiPost("/v1/admin/backends", {
-        id: stdId.trim(),
-        name: stdName.trim() || stdId.trim(),
-        kind: stdKind,
+        id: stdForm.id.trim(),
+        name: stdForm.name.trim() || stdForm.id.trim(),
+        kind: stdForm.kind,
         state: stdEditing
           ? stdEditing.state
-          : stdKind === "local"
+          : stdForm.kind === "local"
             ? "online"
             : "unknown",
-        address: stdKind === "remote" ? stdAddress.trim() : "",
-        base_url: stdEditing?.base_url || "",
-        token: stdToken.trim() || undefined,
-        max_concurrent_nodes: Math.max(1, Number(stdConcurrency) || 1),
-        hidden: stdHidden,
+        address: stdForm.kind === "remote" ? stdForm.address.trim() : "",
+        base_url: stdForm.base_url || stdEditing?.base_url || "",
+        token: stdForm.clear_token
+          ? ""
+          : stdForm.token.trim() || undefined,
+        clear_token: stdForm.clear_token || undefined,
+        max_concurrent_nodes: Math.max(
+          1,
+          Number(stdForm.max_concurrent_nodes) || 1
+        ),
+        hidden: stdForm.hidden,
         targets: parsedTargets,
-        default_download_seconds: Math.max(0, Number(stdDefDlSec) || 0),
-        max_download_seconds: Math.max(0, Number(stdMaxDlSec) || 0),
-        default_upload_seconds: Math.max(0, Number(stdDefUlSec) || 0),
-        max_upload_seconds: Math.max(0, Number(stdMaxUlSec) || 0),
-        default_download_threads: Math.max(0, Number(stdDefDlThreads) || 0),
-        max_download_threads: Math.max(0, Number(stdMaxDlThreads) || 0),
-        default_upload_threads: Math.max(0, Number(stdDefUlThreads) || 0),
-        max_upload_threads: Math.max(0, Number(stdMaxUlThreads) || 0),
+        ...speed,
       });
       setStdEditOpen(false);
       setAddOpen(false);
       toast(t("执行节点已保存。"), "ok");
       await onReload();
     } catch (err) {
-      toast(err instanceof Error ? err.message : t("保存执行节点失败"), "error");
+      toast(
+        err instanceof Error ? err.message : t("保存执行节点失败"),
+        "error"
+      );
     } finally {
       setStdSaving(false);
     }
@@ -648,8 +615,52 @@ export function AdminBackends({
     return <Badge tone="neutral">{t("远端 Worker")}</Badge>;
   }
 
+  function openAddModal() {
+    setAddMode("agent");
+    setIssued(null);
+    setIssuedSaved(false);
+    setAgentName("");
+    setStdEditing(null);
+    setStdForm({ ...DEFAULT_STD_FORM, speed: { ...EMPTY_SPEED_LIMITS } });
+    setKoipyEditId(null);
+    setKoipyViewHint(null);
+    setKoipyForm({ ...DEFAULT_KOIPY_SPEC, option: {} });
+    setKoipyParsedList([]);
+    setKoipySavedReverse(null);
+    setKoipyTab("form");
+    setAddOpen(true);
+  }
+
   return (
     <div className="space-y-5">
+      {/* Compact Fleet Summary */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <MetricStat
+          compact
+          label={t("在线节点")}
+          value={stats.online}
+          tone={stats.online > 0 ? "ok" : "warn"}
+        />
+        <MetricStat
+          compact
+          label={t("离线 / 异常")}
+          value={stats.offline}
+          tone={stats.offline > 0 ? "bad" : "neutral"}
+        />
+        <MetricStat
+          compact
+          label={t("隐藏节点")}
+          value={stats.hidden}
+          tone="neutral"
+        />
+        <MetricStat
+          compact
+          label={t("待接入注册码")}
+          value={enrollments.length}
+          tone={enrollments.length > 0 ? "info" : "neutral"}
+        />
+      </div>
+
       <Card
         title={t("执行节点列表")}
         subtitle={t(
@@ -667,35 +678,7 @@ export function AdminBackends({
             </button>
             <button
               type="button"
-              onClick={() => {
-                setAddMode("agent");
-                setIssued(null);
-                setAgentName("");
-                setStdEditing(null);
-                setStdId("");
-                setStdName("");
-                setStdKind("remote");
-                setStdAddress("");
-                setStdToken("");
-                setStdConcurrency(4);
-                setStdHidden(false);
-                setStdTargetsJson("");
-                setStdDefDlSec(0);
-                setStdMaxDlSec(0);
-                setStdDefUlSec(0);
-                setStdMaxUlSec(0);
-                setStdDefDlThreads(0);
-                setStdMaxDlThreads(0);
-                setStdDefUlThreads(0);
-                setStdMaxUlThreads(0);
-                setKoipyEditId(null);
-                setKoipyViewHint(null);
-                setKoipyForm(DEFAULT_KOIPY_SPEC);
-                setKoipyParsedList([]);
-                setKoipySavedReverse(null);
-                setKoipyTab("form");
-                setAddOpen(true);
-              }}
+              onClick={openAddModal}
               className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
             >
               <Plus className="h-4 w-4" />
@@ -705,6 +688,73 @@ export function AdminBackends({
         }
         noPadding
       >
+        {/* Filter & Search Toolbar */}
+        {backends.length > 0 && (
+          <div className="flex flex-col gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/30 px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:px-5">
+            <SearchInput
+              value={search}
+              onChange={setSearch}
+              size="sm"
+              placeholder={t("搜索节点名称、ID、地址或内核…")}
+              containerClassName="min-w-0 flex-1 sm:min-w-[200px]"
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <Select
+                ariaLabel={t("按类型筛选")}
+                value={kindFilter}
+                onChange={setKindFilter}
+                minMenuWidth={140}
+                className="w-auto min-w-[116px] py-1.5 text-xs"
+                options={[
+                  { value: "all", label: t("全部类型") },
+                  { value: "agent", label: t("反向 Agent") },
+                  { value: "miaospeed", label: "Koipy" },
+                  { value: "remote", label: t("远端 Worker") },
+                  { value: "local", label: t("本机执行器") },
+                ]}
+              />
+              <Select
+                ariaLabel={t("按状态筛选")}
+                value={stateFilter}
+                onChange={setStateFilter}
+                minMenuWidth={128}
+                className="w-auto min-w-[104px] py-1.5 text-xs"
+                options={[
+                  { value: "all", label: t("全部状态") },
+                  { value: "online", label: t("仅在线") },
+                  { value: "offline", label: t("仅离线/异常") },
+                ]}
+              />
+              <Select
+                ariaLabel={t("按可见性筛选")}
+                value={hiddenFilter}
+                onChange={setHiddenFilter}
+                minMenuWidth={128}
+                className="w-auto min-w-[104px] py-1.5 text-xs"
+                options={[
+                  { value: "all", label: t("全部可见性") },
+                  { value: "visible", label: t("仅公开") },
+                  { value: "hidden", label: t("仅已隐藏") },
+                ]}
+              />
+              {hasActiveFilter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch("");
+                    setKindFilter("all");
+                    setStateFilter("all");
+                    setHiddenFilter("all");
+                  }}
+                  className="btn-ghost rounded-lg px-2 py-1 text-xs text-[var(--muted)] hover:text-[var(--ink)]"
+                >
+                  {t("重置")}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {backends.length === 0 ? (
           <div className="p-6">
             <EmptyState
@@ -715,179 +765,247 @@ export function AdminBackends({
               )}
             />
           </div>
+        ) : filteredBackends.length === 0 ? (
+          <div className="p-6 text-center text-xs text-[var(--muted)]">
+            {t("没有符合筛选条件的执行节点。")}
+          </div>
         ) : (
           <div className="divide-y divide-[var(--line)]">
-            {backends.map((b) => (
-              <div key={b.id} className="px-4 py-4 sm:px-5">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-                      <span
-                        className={`h-2.5 w-2.5 shrink-0 rounded-full ${
-                          b.state === "online"
-                            ? "bg-[var(--ok)]"
-                            : b.state === "offline"
-                              ? "bg-[var(--bad)]"
-                              : "bg-[var(--warn)]"
-                        }`}
-                      />
-                      <span className="break-words text-sm font-semibold text-[var(--ink)]">
-                        {b.name}
-                      </span>
-                      <span className="break-all font-mono text-xs text-[var(--muted)]">
-                        ({b.id})
-                      </span>
-                      {kindBadge(b)}
-                      <Badge tone={statusTone(b.state)}>
-                        {statusLabel(b.state)}
-                      </Badge>
-                      {b.hidden && <Badge tone="neutral">{t("已隐藏")}</Badge>}
-                      {b.koipy?.source === "config" && (
-                        <Badge tone="warn">{t("配置文件只读")}</Badge>
-                      )}
-                      {b.targets_missing && (
-                        <Badge tone="warn">{t("未配置检测目标")}</Badge>
-                      )}
-                      {b.legacy_agent && (
-                        <Badge tone="warn">{t("建议迁移")}</Badge>
-                      )}
-                    </div>
+            {filteredBackends.map((b) => {
+              const probe = probeResults[b.id];
+              const kernelLabel =
+                b.kernel && (b.kernel.name || b.kernel.version)
+                  ? [b.kernel.name, b.kernel.version].filter(Boolean).join(" ")
+                  : "";
+              const failureText = b.failure?.message || b.failure?.detail || "";
 
-                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--muted)]">
-                      {b.version && (
-                        <span>
-                          {t("版本")} {b.version}
-                          {b.platform ? ` · ${b.platform}` : ""}
+              return (
+                <div key={b.id} className="px-4 py-4 sm:px-5">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                        <span
+                          className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                            b.state === "online"
+                              ? "bg-[var(--ok)]"
+                              : b.state === "offline"
+                                ? "bg-[var(--bad)]"
+                                : "bg-[var(--warn)]"
+                          }`}
+                        />
+                        <span className="break-words text-sm font-semibold text-[var(--ink)]">
+                          {b.name}
                         </span>
-                      )}
-                      {b.address && (
-                        <span className="break-all font-mono">{b.address}</span>
-                      )}
-                      {b.kind !== "miaospeed" && (
-                        <span>
-                          {t("并发上限")} {b.max_concurrent_nodes || 1}
+                        <span className="break-all font-mono text-xs text-[var(--muted)]">
+                          ({b.id})
                         </span>
-                      )}
-                      {b.kind !== "miaospeed" &&
-                        ((b.default_download_threads || 0) > 0 ||
-                          (b.max_download_threads || 0) > 0 ||
-                          (b.default_upload_threads || 0) > 0 ||
-                          (b.max_upload_threads || 0) > 0) && (
-                          <span className="tabular-nums">
-                            {t("线程覆盖")}{" "}
-                            {t("下")} {b.default_download_threads || "—"}/{b.max_download_threads || "∞"} ·{" "}
-                            {t("上")} {b.default_upload_threads || "—"}/{b.max_upload_threads || "∞"}
+                        {kindBadge(b)}
+                        <Badge tone={statusTone(b.state)}>
+                          {statusLabel(b.state)}
+                        </Badge>
+                        {b.koipy?.mode === "reverse" && (
+                          <Badge tone={b.koipy.connected ? "ok" : "warn"}>
+                            {b.koipy.connected ? (
+                              <>
+                                <Wifi className="h-3 w-3" />
+                                {t("已回连")}
+                              </>
+                            ) : (
+                              <>
+                                <WifiOff className="h-3 w-3" />
+                                {t("等待回连")}
+                              </>
+                            )}
+                          </Badge>
+                        )}
+                        {probe &&
+                          (probe.error ? (
+                            <Badge tone="bad" className="max-w-[220px] truncate">
+                              {t("探活异常")}
+                            </Badge>
+                          ) : (
+                            <Badge tone="ok" className="tabular-nums">
+                              <Activity className="h-3 w-3" />
+                              {probe.latency_ms ?? 0} ms
+                            </Badge>
+                          ))}
+                        {b.agent_build && (
+                          <Badge tone="neutral">{b.agent_build}</Badge>
+                        )}
+                        {b.hidden && <Badge tone="neutral">{t("已隐藏")}</Badge>}
+                        {b.koipy?.source === "config" && (
+                          <Badge tone="warn">{t("配置文件只读")}</Badge>
+                        )}
+                        {b.targets_missing && (
+                          <Badge tone="warn">{t("未配置检测目标")}</Badge>
+                        )}
+                        {b.legacy_agent && (
+                          <Badge tone="warn">{t("建议迁移")}</Badge>
+                        )}
+                      </div>
+
+                      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--muted)]">
+                        {kernelLabel && (
+                          <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--ink-2)]">
+                            <Cpu className="h-3 w-3 text-[var(--muted)]" />
+                            {kernelLabel}
                           </span>
                         )}
-                      {b.kind !== "miaospeed" && b.kind !== "remote" && (
-                        <span>
-                          {(b.targets || []).length} {t("个专属目标")}
-                        </span>
+                        {b.version && (
+                          <span>
+                            {t("版本")} {b.version}
+                            {b.platform ? ` · ${b.platform}` : ""}
+                          </span>
+                        )}
+                        {b.last_seen && (
+                          <span className="inline-flex items-center gap-1 tabular-nums">
+                            <Clock className="h-3 w-3" />
+                            {t("最近活跃")} {formatDateTime(b.last_seen)}
+                          </span>
+                        )}
+                        {b.address && (
+                          <span className="break-all font-mono">
+                            {b.address}
+                          </span>
+                        )}
+                        {b.kind !== "miaospeed" && (
+                          <span>
+                            {t("并发上限")} {b.max_concurrent_nodes || 1}
+                          </span>
+                        )}
+                        {b.kind !== "miaospeed" &&
+                          ((b.default_download_threads || 0) > 0 ||
+                            (b.max_download_threads || 0) > 0 ||
+                            (b.default_upload_threads || 0) > 0 ||
+                            (b.max_upload_threads || 0) > 0) && (
+                            <span className="tabular-nums">
+                              {t("线程覆盖")}{" "}
+                              {t("下")} {b.default_download_threads || "—"}/
+                              {b.max_download_threads || "∞"} · {t("上")}{" "}
+                              {b.default_upload_threads || "—"}/
+                              {b.max_upload_threads || "∞"}
+                            </span>
+                          )}
+                        {b.kind !== "miaospeed" && b.kind !== "remote" && (
+                          <span>
+                            {(b.targets || []).length} {t("个专属目标")}
+                          </span>
+                        )}
+                        {b.koipy && (
+                          <span>
+                            API v{b.koipy.api_version}
+                            {b.koipy.has_token && b.koipy.token_hint
+                              ? ` · Token ${b.koipy.token_hint}`
+                              : ""}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Failure diagnostic line */}
+                      {(failureText || probe?.error) && (
+                        <div className="mt-2 flex items-start gap-1.5 rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)]/50 px-2.5 py-1.5 text-[11px] text-[var(--bad)]">
+                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                          <span className="break-words">
+                            {probe?.error || failureText}
+                          </span>
+                        </div>
                       )}
-                      {b.koipy && (
-                        <span>
-                          API v{b.koipy.api_version}
-                          {b.koipy.has_token && b.koipy.token_hint
-                            ? ` · Token ${b.koipy.token_hint}`
-                            : ""}
-                        </span>
+
+                      {/* Reverse Koipy copyable URL */}
+                      {b.koipy?.mode === "reverse" && b.koipy.reverse_url && (
+                        <div className="mt-2.5 flex max-w-full items-center gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs sm:inline-flex">
+                          <span className="shrink-0 text-[var(--muted)]">
+                            {t("反向回连地址")}:
+                          </span>
+                          <code className="min-w-0 flex-1 truncate font-mono text-[var(--ink)]">
+                            {b.koipy.reverse_url}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await copyText(b.koipy!.reverse_url!);
+                              toast(t("已复制反向回连地址。"), "ok");
+                            }}
+                            className="btn-ghost shrink-0 rounded p-0.5 text-[var(--brand-ink)]"
+                            title={t("复制")}
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       )}
                     </div>
 
-                    {/* Reverse Koipy copyable URL */}
-                    {b.koipy?.mode === "reverse" && b.koipy.reverse_url && (
-                      <div className="mt-2.5 flex max-w-full items-center gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs sm:inline-flex">
-                        <span className="shrink-0 text-[var(--muted)]">
-                          {t("反向回连地址")}:
-                        </span>
-                        <code className="min-w-0 flex-1 truncate font-mono text-[var(--ink)]">
-                          {b.koipy.reverse_url}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await copyText(b.koipy!.reverse_url!);
-                            toast(t("已复制反向回连地址。"), "ok");
-                          }}
-                          className="btn-ghost shrink-0 rounded p-0.5 text-[var(--brand-ink)]"
-                          title={t("复制")}
-                        >
-                          <Copy className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Row Actions */}
-                  <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--line)] pt-2.5 sm:shrink-0 sm:border-t-0 sm:pt-0">
-                    <button
-                      type="button"
-                      disabled={probingId === b.id}
-                      onClick={() => probeBackend(b)}
-                      className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                    >
-                      {probingId === b.id ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Activity className="h-3.5 w-3.5" />
-                      )}
-                      {t("探活")}
-                    </button>
-
-                    {b.legacy_agent && b.migration && (
+                    {/* Row Actions */}
+                    <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--line)] pt-2.5 sm:shrink-0 sm:border-t-0 sm:pt-0">
                       <button
                         type="button"
-                        onClick={() => setMigrateBackend(b)}
-                        className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--warn)]"
+                        disabled={probingId === b.id}
+                        onClick={() => probeBackend(b)}
+                        className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
                       >
-                        <ArrowUpCircle className="h-3.5 w-3.5" />
-                        {t("迁移升级")}
+                        {probingId === b.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Activity className="h-3.5 w-3.5" />
+                        )}
+                        {t("探活")}
                       </button>
-                    )}
 
-                    {b.koipy?.source !== "config" && (
-                      <>
+                      {b.legacy_agent && b.migration && (
                         <button
                           type="button"
-                          onClick={() => openEditBackend(b)}
-                          className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                          onClick={() => setMigrateBackend(b)}
+                          className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--warn)]"
                         >
-                          <Edit3 className="h-3.5 w-3.5" />
-                          {t("编辑")}
+                          <ArrowUpCircle className="h-3.5 w-3.5" />
+                          {t("迁移升级")}
                         </button>
-                        <button
-                          type="button"
-                          disabled={busyId === b.id}
-                          onClick={() => toggleHidden(b)}
-                          className="btn-ghost inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                        >
-                          {b.hidden ? (
-                            <>
-                              <Eye className="h-3.5 w-3.5" />
-                              {t("取消隐藏")}
-                            </>
-                          ) : (
-                            <>
-                              <EyeOff className="h-3.5 w-3.5" />
-                              {t("隐藏")}
-                            </>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyId === b.id}
-                          onClick={() => deleteBackend(b)}
-                          className="btn-ghost rounded-lg p-1.5 text-[var(--muted)] hover:text-[var(--bad)]"
-                          title={t("删除")}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </>
-                    )}
+                      )}
+
+                      {b.koipy?.source !== "config" && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEditBackend(b)}
+                            className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                            {t("编辑")}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === b.id}
+                            onClick={() => toggleHidden(b)}
+                            className="btn-ghost inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                          >
+                            {b.hidden ? (
+                              <>
+                                <Eye className="h-3.5 w-3.5" />
+                                {t("取消隐藏")}
+                              </>
+                            ) : (
+                              <>
+                                <EyeOff className="h-3.5 w-3.5" />
+                                {t("隐藏")}
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === b.id}
+                            onClick={() => deleteBackend(b)}
+                            className="btn-ghost rounded-lg p-1.5 text-[var(--muted)] hover:text-[var(--bad)]"
+                            title={t("删除")}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </Card>
@@ -909,7 +1027,7 @@ export function AdminBackends({
                   <span className="break-words font-semibold text-[var(--ink)]">
                     {enr.name || enr.id}
                   </span>
-                  <span className="mt-0.5 block text-[var(--muted)] tabular-nums sm:ml-2 sm:mt-0 sm:inline">
+                  <span className="mt-0.5 block tabular-nums text-[var(--muted)] sm:ml-2 sm:mt-0 sm:inline">
                     {t("有效期至")} {formatDateTime(enr.expires_at)}
                   </span>
                 </div>
@@ -928,1084 +1046,59 @@ export function AdminBackends({
         </Card>
       )}
 
-      {/* Add / Edit Execution Node Modal (Agent Compose / Koipy / Remote) */}
-      <Modal
+      {/* Modular Modals */}
+      <AddOrKoipyBackendModal
         open={addOpen}
         onClose={closeAddModal}
-        title={
-          koipyEditId
-            ? t("编辑 Koipy（MiaoSpeed）节点")
-            : t("添加执行节点")
-        }
-        subtitle={
-          koipyEditId
-            ? t("修改后立即热生效；Token 留空则保持原密钥不变。")
-            : t("支持轻量反向 Agent（首选 Docker Compose）、Koipy 热接入与远端 Worker。")
-        }
-        size="lg"
-      >
-        {/* 3-Mode Switcher (only when adding) */}
-        {!koipyEditId && (
-          <div className="mb-5 grid grid-cols-1 gap-2 sm:grid-cols-3">
-            {(
-              [
-                ["agent", t("反向 Agent"), t("Docker Compose 首选")],
-                ["koipy", t("Koipy 节点"), t("正向 / 反向热接入")],
-                ["standard", t("远端 / 本机"), t("Worker 或本机执行")],
-              ] as const
-            ).map(([id, title, sub]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => {
-                  setAddMode(id);
-                  setKoipySavedReverse(null);
-                }}
-                className={`rounded-xl border p-3 text-left transition-all ${
-                  addMode === id
-                    ? "border-[var(--brand)] bg-[var(--brand-soft)]"
-                    : "border-[var(--line)] hover:border-[var(--line-strong)]"
-                }`}
-              >
-                <div className="text-xs font-semibold text-[var(--ink)]">
-                  {title}
-                </div>
-                <div className="mt-0.5 text-[11px] text-[var(--muted)]">
-                  {sub}
-                </div>
-              </button>
-            ))}
-          </div>
-        )}
+        settings={settings}
+        addMode={addMode}
+        setAddMode={setAddMode}
+        agentName={agentName}
+        setAgentName={setAgentName}
+        agentTTL={agentTTL}
+        setAgentTTL={setAgentTTL}
+        agentCreating={agentCreating}
+        issued={issued}
+        setIssued={setIssued}
+        setIssuedSaved={setIssuedSaved}
+        onCreateEnrollment={createEnrollment}
+        koipyEditId={koipyEditId}
+        koipyViewHint={koipyViewHint}
+        koipyTab={koipyTab}
+        setKoipyTab={setKoipyTab}
+        koipyForm={koipyForm}
+        setKoipyForm={setKoipyForm}
+        koipyYaml={koipyYaml}
+        setKoipyYaml={setKoipyYaml}
+        koipyParsing={koipyParsing}
+        koipyParsedList={koipyParsedList}
+        koipySaving={koipySaving}
+        koipySavedReverse={koipySavedReverse}
+        setKoipySavedReverse={setKoipySavedReverse}
+        onParseKoipyYaml={parseKoipyYaml}
+        onSaveKoipy={saveKoipy}
+        stdForm={stdForm}
+        setStdForm={setStdForm}
+        stdSaving={stdSaving}
+        onSaveStandard={saveStandardBackend}
+      />
 
-        {/* Mode 1: Reverse Agent with Docker Compose Default */}
-        {addMode === "agent" && (
-          <div className="space-y-4">
-            {!issued ? (
-              <form onSubmit={createEnrollment} className="space-y-4">
-                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-                  <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                    <span>{t("节点名称")}</span>
-                    <input
-                      type="text"
-                      required
-                      value={agentName}
-                      onChange={(e) => setAgentName(e.target.value)}
-                      placeholder={t("例如：香港家宽 / 东京执行机")}
-                      className="field-input"
-                    />
-                  </label>
-                  <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                    <span>{t("注册码有效期")}</span>
-                    <Select
-                      ariaLabel={t("注册码有效期")}
-                      value={agentTTL}
-                      onChange={setAgentTTL}
-                      options={[
-                        { value: 1, label: t("1 小时") },
-                        { value: 24, label: t("24 小时（推荐）") },
-                        { value: 168, label: t("7 天") },
-                      ]}
-                    />
-                  </label>
-                </div>
-                <AlertBanner tone="info">
-                  {t(
-                    "反向 Agent 无需在执行机开放入站端口，启动后主动加密回连当前控制端；容器重启或升级镜像时自动复用卷内凭证，无需重新生成注册码。"
-                  )}
-                </AlertBanner>
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={agentCreating}
-                    className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
-                  >
-                    {agentCreating ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <KeyRound className="h-3.5 w-3.5" />
-                    )}
-                    {t("生成接入命令")}
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <div className="space-y-4">
-                <AlertBanner tone="warn" title={t("注册码只显示一次，请及时复制或下载 compose.yaml")}>
-                  {t("有效期至 {0} · 镜像：{1}", formatDateTime(issued.expires_at), issued.commands.image)}
-                </AlertBanner>
-                <CommandTabsPanel
-                  commands={issued.commands}
-                  filename="compose.yaml"
-                  onCopyOrDownload={() => setIssuedSaved(true)}
-                />
-                <div className="flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIssued(null);
-                      setIssuedSaved(false);
-                    }}
-                    className="btn-secondary rounded-xl px-3.5 py-2 text-xs font-medium"
-                  >
-                    {t("再生成一个")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={closeAddModal}
-                    className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
-                  >
-                    {t("完成")}
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Mode 2: Koipy (MiaoSpeed) Forward & Reverse + YAML Import */}
-        {addMode === "koipy" && (
-          <div className="space-y-4">
-            {koipySavedReverse?.koipy?.reverse_url ? (
-              <div className="space-y-4">
-                <AlertBanner
-                  tone="ok"
-                  title={t("反向 Koipy 节点「{0}」已就绪并热生效", koipySavedReverse.name)}
-                >
-                  {t("已自动复用当前 Shione 主端口挂载反向回连路径，无需在宿主机额外开放新端口。")}
-                </AlertBanner>
-                <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-4 text-xs">
-                  <div>
-                    <div className="font-semibold text-[var(--ink-2)]">
-                      {t("MiaoSpeed 反向回连 WebSocket 地址")}
-                    </div>
-                    <div className="mt-1 flex items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-2 font-mono">
-                      <code className="break-all">
-                        {koipySavedReverse.koipy.reverse_url}
-                      </code>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await copyText(koipySavedReverse.koipy!.reverse_url!);
-                          toast(t("已复制反向回连地址。"), "ok");
-                        }}
-                        className="btn-secondary shrink-0 rounded-md px-2 py-1 text-xs"
-                      >
-                        {t("复制")}
-                      </button>
-                    </div>
-                  </div>
-                  <div>
-                    <div className="font-semibold text-[var(--ink-2)]">
-                      {t("挂载路径")}
-                    </div>
-                    <code className="mt-1 block rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 font-mono">
-                      {koipySavedReverse.koipy.reverse_path}
-                    </code>
-                  </div>
-                </div>
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setKoipySavedReverse(null);
-                      setAddOpen(false);
-                    }}
-                    className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
-                  >
-                    {t("完成")}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <>
-                {!koipyEditId && (
-                  <div className="inline-flex rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-0.5 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setKoipyTab("form")}
-                      className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium ${
-                        koipyTab === "form"
-                          ? "bg-[var(--surface)] text-[var(--ink)] shadow-xs"
-                          : "text-[var(--muted)]"
-                      }`}
-                    >
-                      <Server className="h-3.5 w-3.5" />
-                      {t("可视化表单")}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setKoipyTab("yaml")}
-                      className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium ${
-                        koipyTab === "yaml"
-                          ? "bg-[var(--surface)] text-[var(--ink)] shadow-xs"
-                          : "text-[var(--muted)]"
-                      }`}
-                    >
-                      <FileCode2 className="h-3.5 w-3.5" />
-                      {t("粘贴 Koipy YAML 导入")}
-                    </button>
-                  </div>
-                )}
-
-                {koipyTab === "yaml" ? (
-                  <div className="space-y-3">
-                    <p className="text-xs text-[var(--muted)]">
-                      {t(
-                        "直接粘贴原版 Koipy 的 slaveConfig.slaves、slaves 列表或单条 slave YAML 片段，系统将自动解析并校验字段。"
-                      )}
-                    </p>
-                    <textarea
-                      rows={8}
-                      value={koipyYaml}
-                      onChange={(e) => setKoipyYaml(e.target.value)}
-                      placeholder={`id: hk-ms\ncomment: 香港 MiaoSpeed\naddress: 1.2.3.4:8765\npath: /ws\ntoken: your-secret-token\ntls: true`}
-                      className="field-input font-mono text-xs"
-                    />
-                    <div className="flex justify-end gap-2">
-                      <button
-                        type="button"
-                        disabled={koipyParsing}
-                        onClick={parseKoipyYaml}
-                        className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
-                      >
-                        {koipyParsing && (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        )}
-                        {t("解析并填充表单")}
-                      </button>
-                    </div>
-
-                    {koipyParsedList.length > 1 && (
-                      <div className="space-y-2 rounded-xl border border-[var(--line)] p-3">
-                        <div className="text-xs font-semibold text-[var(--ink)]">
-                          {t("识别到多个节点，点击任意一条填入表单：")}
-                        </div>
-                        {koipyParsedList.map((item, idx) => (
-                          <div
-                            key={idx}
-                            className="flex items-center justify-between rounded-lg bg-[var(--surface-2)] px-3 py-2 text-xs"
-                          >
-                            <div>
-                              <span className="font-semibold">{item.name}</span>{" "}
-                              <span className="font-mono text-[var(--muted)]">
-                                ({item.id} · {item.mode})
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setKoipyForm({
-                                  ...DEFAULT_KOIPY_SPEC,
-                                  ...item,
-                                  mode:
-                                    item.mode === "reverse"
-                                      ? "reverse"
-                                      : "forward",
-                                  option: item.option || {},
-                                });
-                                setKoipyTab("form");
-                              }}
-                              className="btn-secondary rounded-lg px-2.5 py-1 text-xs"
-                            >
-                              {t("填入表单")}
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <form onSubmit={saveKoipy} className="space-y-4">
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                        <span>{t("节点 ID")}</span>
-                        <input
-                          type="text"
-                          required
-                          disabled={Boolean(koipyEditId)}
-                          value={koipyForm.id}
-                          onChange={(e) =>
-                            setKoipyForm((p) => ({ ...p, id: e.target.value }))
-                          }
-                          placeholder="hk-miaospeed"
-                          className="field-input font-mono"
-                        />
-                      </label>
-                      <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                        <span>{t("显示名称")}</span>
-                        <input
-                          type="text"
-                          value={koipyForm.name}
-                          onChange={(e) =>
-                            setKoipyForm((p) => ({ ...p, name: e.target.value }))
-                          }
-                          placeholder={t("例如：香港 MiaoSpeed")}
-                          className="field-input"
-                        />
-                      </label>
-                    </div>
-
-                    <div>
-                      <span className="mb-1.5 block text-xs font-medium text-[var(--ink-2)]">
-                        {t("连接模式")}
-                      </span>
-                      <div className="grid grid-cols-2 gap-2">
-                        {(
-                          [
-                            ["forward", t("正向直连 (ws / wss)"), t("控制端主动连接 MiaoSpeed")],
-                            ["reverse", t("反向回连 (msr-v1)"), t("复用 Shione 主端口，无需额外开端口")],
-                          ] as const
-                        ).map(([mode, title, desc]) => (
-                          <button
-                            key={mode}
-                            type="button"
-                            onClick={() =>
-                              setKoipyForm((p) => ({ ...p, mode }))
-                            }
-                            className={`rounded-xl border p-3 text-left transition-colors ${
-                              koipyForm.mode === mode
-                                ? "border-[var(--brand)] bg-[var(--brand-soft)]"
-                                : "border-[var(--line)]"
-                            }`}
-                          >
-                            <div className="text-xs font-semibold text-[var(--ink)]">
-                              {title}
-                            </div>
-                            <div className="mt-0.5 text-[11px] text-[var(--muted)]">
-                              {desc}
-                            </div>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      {koipyForm.mode === "forward" ? (
-                        <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                          <span>{t("节点地址 (host:port)")}</span>
-                          <input
-                            type="text"
-                            required
-                            value={koipyForm.address || ""}
-                            onChange={(e) =>
-                              setKoipyForm((p) => ({
-                                ...p,
-                                address: e.target.value,
-                              }))
-                            }
-                            placeholder="1.2.3.4:8765"
-                            className="field-input font-mono"
-                          />
-                        </label>
-                      ) : (
-                        <div className="rounded-xl bg-[var(--surface-2)]/70 p-3 text-xs text-[var(--muted)]">
-                          <div>{t("反向挂载路径预览")}：</div>
-                          <code className="mt-1 block break-all font-mono text-[var(--ink)]">
-                            {(() => {
-                              const idPart = koipyForm.id.trim() || "<id>";
-                              const sub = (koipyForm.path || "")
-                                .trim()
-                                .replace(/^\/+|\/+$/g, "");
-                              const prefix = `v1/compat/reverse/${idPart}`;
-                              const cleanSub =
-                                sub === prefix
-                                  ? ""
-                                  : sub.startsWith(prefix + "/")
-                                    ? sub.slice(prefix.length + 1)
-                                    : sub;
-                              return cleanSub
-                                ? `/v1/compat/reverse/${idPart}/${cleanSub}`
-                                : `/v1/compat/reverse/${idPart}`;
-                            })()}
-                          </code>
-                        </div>
-                      )}
-
-                      <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                        <span>
-                          {koipyForm.mode === "forward"
-                            ? t("WebSocket 路径")
-                            : t("自定义子路径（可选）")}
-                        </span>
-                        <input
-                          type="text"
-                          value={koipyForm.path || ""}
-                          onChange={(e) =>
-                            setKoipyForm((p) => ({ ...p, path: e.target.value }))
-                          }
-                          placeholder={koipyForm.mode === "forward" ? "/" : "/ws"}
-                          className="field-input font-mono"
-                        />
-                      </label>
-
-                      <label className="space-y-1 text-xs font-medium text-[var(--ink-2)] sm:col-span-2">
-                        <span>
-                          {t("连接 Token")}
-                          {koipyViewHint?.hasToken && (
-                            <span className="ml-2 font-normal text-[var(--muted)]">
-                              ({t("已配置")} {koipyViewHint.tokenHint} ·{" "}
-                              {t("留空保持不变")})
-                            </span>
-                          )}
-                        </span>
-                        <input
-                          type="password"
-                          required={!koipyEditId}
-                          value={koipyForm.token || ""}
-                          onChange={(e) =>
-                            setKoipyForm((p) => ({
-                              ...p,
-                              token: e.target.value,
-                            }))
-                          }
-                          placeholder={
-                            koipyEditId
-                              ? t("留空则保留现有 Token")
-                              : t("输入 MiaoSpeed 共享 Token")
-                          }
-                          className="field-input font-mono"
-                        />
-                      </label>
-                    </div>
-
-                    {koipyForm.mode === "forward" && (
-                      <div className="flex flex-wrap gap-5">
-                        <Toggle
-                          checked={Boolean(koipyForm.tls)}
-                          onChange={(v) =>
-                            setKoipyForm((p) => ({ ...p, tls: v }))
-                          }
-                          label={t("启用 TLS (wss://)")}
-                        />
-                        {koipyForm.tls && (
-                          <Toggle
-                            checked={Boolean(koipyForm.skip_cert_verify)}
-                            onChange={(v) =>
-                              setKoipyForm((p) => ({
-                                ...p,
-                                skip_cert_verify: v,
-                              }))
-                            }
-                            label={t("跳过证书校验")}
-                          />
-                        )}
-                      </div>
-                    )}
-
-                    {/* Collapsible Advanced Koipy Options */}
-                    <div className="rounded-xl border border-[var(--line)]">
-                      <button
-                        type="button"
-                        onClick={() => setKoipyAdvOpen((v) => !v)}
-                        className="flex w-full items-center justify-between px-3.5 py-2.5 text-xs font-medium text-[var(--ink-2)]"
-                      >
-                        <span>{t("高级选项（Build Token / API 版本 / 测速参数）")}</span>
-                        {koipyAdvOpen ? (
-                          <ChevronUp className="h-4 w-4" />
-                        ) : (
-                          <ChevronDown className="h-4 w-4" />
-                        )}
-                      </button>
-                      {koipyAdvOpen && (
-                        <div className="space-y-3 border-t border-[var(--line)] p-3.5">
-                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                            <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                              <span>
-                                Build Token
-                                {koipyViewHint?.hasBuildToken && (
-                                  <span className="ml-1 font-normal text-[var(--muted)]">
-                                    ({koipyViewHint.buildTokenHint})
-                                  </span>
-                                )}
-                              </span>
-                              <input
-                                type="password"
-                                value={koipyForm.build_token || ""}
-                                onChange={(e) =>
-                                  setKoipyForm((p) => ({
-                                    ...p,
-                                    build_token: e.target.value,
-                                  }))
-                                }
-                                placeholder={t("可选，留空保持不变")}
-                                className="field-input font-mono"
-                              />
-                            </label>
-                            <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                              <span>{t("API 版本 (0–3)")}</span>
-                              <Select
-                                ariaLabel={t("API 版本 (0–3)")}
-                                value={koipyForm.api_version}
-                                onChange={(v) =>
-                                  setKoipyForm((p) => ({
-                                    ...p,
-                                    api_version: v,
-                                    option: {
-                                      ...(p.option || {}),
-                                      ApiVersion: v,
-                                    },
-                                  }))
-                                }
-                                options={[
-                                  { value: 0, label: "0" },
-                                  { value: 1, label: "1" },
-                                  { value: 2, label: `2 (${t("推荐")})` },
-                                  { value: 3, label: "3" },
-                                ]}
-                              />
-                            </label>
-                            <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                              <span>Download URL</span>
-                              <input
-                                type="text"
-                                value={koipyForm.option?.DownloadURL || ""}
-                                onChange={(e) =>
-                                  setKoipyForm((p) => ({
-                                    ...p,
-                                    option: {
-                                      ...(p.option || {}),
-                                      DownloadURL: e.target.value,
-                                    },
-                                  }))
-                                }
-                                placeholder="https://speed.cloudflare.com/__down?bytes=..."
-                                className="field-input text-xs"
-                              />
-                            </label>
-                            <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                              <span>Upload URL</span>
-                              <input
-                                type="text"
-                                value={koipyForm.option?.UploadURL || ""}
-                                onChange={(e) =>
-                                  setKoipyForm((p) => ({
-                                    ...p,
-                                    option: {
-                                      ...(p.option || {}),
-                                      UploadURL: e.target.value,
-                                    },
-                                  }))
-                                }
-                                placeholder="https://speed.cloudflare.com/__up"
-                                className="field-input text-xs"
-                              />
-                            </label>
-                            <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                              <span>{t("下载时长（秒）")}</span>
-                              <input
-                                type="number"
-                                min={0}
-                                value={koipyForm.option?.DownloadDuration || ""}
-                                onChange={(e) =>
-                                  setKoipyForm((p) => ({
-                                    ...p,
-                                    option: {
-                                      ...(p.option || {}),
-                                      DownloadDuration: Number(e.target.value) || 0,
-                                    },
-                                  }))
-                                }
-                                className="field-input tabular-nums"
-                              />
-                            </label>
-                            <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                              <span>{t("下载线程数")}</span>
-                              <input
-                                type="number"
-                                min={0}
-                                value={koipyForm.option?.DownloadThreading || ""}
-                                onChange={(e) =>
-                                  setKoipyForm((p) => ({
-                                    ...p,
-                                    option: {
-                                      ...(p.option || {}),
-                                      DownloadThreading:
-                                        Number(e.target.value) || 0,
-                                    },
-                                  }))
-                                }
-                                className="field-input tabular-nums"
-                              />
-                            </label>
-                          </div>
-                          <Toggle
-                            checked={Boolean(koipyForm.hidden)}
-                            onChange={(v) =>
-                              setKoipyForm((p) => ({ ...p, hidden: v }))
-                            }
-                            label={t("对普通成员隐藏此节点（仅管理员可见）")}
-                          />
-                        </div>
-                      )}
-                    </div>
-
-                    <p className="text-[11px] text-[var(--muted)]">
-                      {t("提示：Koipy 节点的测速时长与线程数由其自身配置决定，不受任务级带宽时长参数覆盖。")}
-                    </p>
-
-                    <div className="flex justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={closeAddModal}
-                        className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
-                      >
-                        {t("取消")}
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={koipySaving}
-                        className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
-                      >
-                        {koipySaving && (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        )}
-                        {t("保存并热生效")}
-                      </button>
-                    </div>
-                  </form>
-                )}
-              </>
-            )}
-          </div>
-        )}
-
-        {/* Mode 3: Remote Worker / Local */}
-        {addMode === "standard" && (
-          <form onSubmit={saveStandardBackend} className="space-y-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("节点 ID")}</span>
-                <input
-                  type="text"
-                  required
-                  value={stdId}
-                  onChange={(e) => setStdId(e.target.value)}
-                  placeholder="remote-jp-1"
-                  className="field-input font-mono"
-                />
-              </label>
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("显示名称")}</span>
-                <input
-                  type="text"
-                  value={stdName}
-                  onChange={(e) => setStdName(e.target.value)}
-                  placeholder={t("东京远端执行点")}
-                  className="field-input"
-                />
-              </label>
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("节点类型")}</span>
-                <Select
-                  ariaLabel={t("节点类型")}
-                  value={stdKind}
-                  onChange={setStdKind}
-                  options={[
-                    { value: "remote", label: t("远端 Worker") },
-                    { value: "local", label: t("本机执行器") },
-                  ]}
-                />
-              </label>
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("最大并发节点数")}</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={128}
-                  value={stdConcurrency}
-                  onChange={(e) => setStdConcurrency(Number(e.target.value))}
-                  className="field-input tabular-nums"
-                />
-              </label>
-              {stdKind === "remote" && (
-                <>
-                  <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                    <span>{t("Worker 地址")}</span>
-                    <input
-                      type="url"
-                      required
-                      value={stdAddress}
-                      onChange={(e) => setStdAddress(e.target.value)}
-                      placeholder="https://worker.example.com"
-                      className="field-input font-mono"
-                    />
-                  </label>
-                  <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                    <span>{t("认证 Token（可选）")}</span>
-                    <input
-                      type="password"
-                      value={stdToken}
-                      onChange={(e) => setStdToken(e.target.value)}
-                      className="field-input font-mono"
-                    />
-                  </label>
-                </>
-              )}
-            </div>
-            <div className="space-y-2.5 border-t border-[var(--line)] pt-3">
-              <div>
-                <div className="text-xs font-semibold text-[var(--ink)]">
-                  {t("单节点测速时长与线程覆盖（0 = 沿用全局设置）")}
-                </div>
-                <p className="mt-0.5 text-[11px] text-[var(--muted)]">
-                  {t("留 0 则自动继承「检测能力 → 全局测速与任务上限」的设置。")}
-                </p>
-              </div>
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("默认下载时长(秒)")}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={stdDefDlSec}
-                    onChange={(e) => setStdDefDlSec(Number(e.target.value))}
-                    className="field-input tabular-nums"
-                  />
-                </label>
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("最大下载时长(秒)")}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={stdMaxDlSec}
-                    onChange={(e) => setStdMaxDlSec(Number(e.target.value))}
-                    className="field-input tabular-nums"
-                  />
-                </label>
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("默认上传时长(秒)")}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={stdDefUlSec}
-                    onChange={(e) => setStdDefUlSec(Number(e.target.value))}
-                    className="field-input tabular-nums"
-                  />
-                </label>
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("最大上传时长(秒)")}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={stdMaxUlSec}
-                    onChange={(e) => setStdMaxUlSec(Number(e.target.value))}
-                    className="field-input tabular-nums"
-                  />
-                </label>
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("默认下载线程")}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={32}
-                    value={stdDefDlThreads}
-                    onChange={(e) => setStdDefDlThreads(Number(e.target.value))}
-                    className="field-input tabular-nums"
-                  />
-                </label>
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("最大下载线程")}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={32}
-                    value={stdMaxDlThreads}
-                    onChange={(e) => setStdMaxDlThreads(Number(e.target.value))}
-                    className="field-input tabular-nums"
-                  />
-                </label>
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("默认上传线程")}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={32}
-                    value={stdDefUlThreads}
-                    onChange={(e) => setStdDefUlThreads(Number(e.target.value))}
-                    className="field-input tabular-nums"
-                  />
-                </label>
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("最大上传线程")}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={32}
-                    value={stdMaxUlThreads}
-                    onChange={(e) => setStdMaxUlThreads(Number(e.target.value))}
-                    className="field-input tabular-nums"
-                  />
-                </label>
-              </div>
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={closeAddModal}
-                className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
-              >
-                {t("取消")}
-              </button>
-              <button
-                type="submit"
-                disabled={stdSaving}
-                className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
-              >
-                {t("保存节点")}
-              </button>
-            </div>
-          </form>
-        )}
-      </Modal>
-
-      {/* Edit Standard (Local / Remote / Agent) Modal */}
-      <Modal
+      <StandardBackendEditModal
         open={stdEditOpen}
         onClose={() => setStdEditOpen(false)}
-        title={t("编辑执行节点")}
-        subtitle={stdEditing?.name}
-        size="lg"
-        footer={
-          <>
-            <button
-              type="button"
-              onClick={() => setStdEditOpen(false)}
-              className="btn-secondary rounded-xl px-4 py-2 text-sm font-medium"
-            >
-              {t("取消")}
-            </button>
-            <button
-              type="submit"
-              form="std-edit-form"
-              disabled={stdSaving}
-              className="btn-primary rounded-xl px-4 py-2 text-sm font-medium"
-            >
-              {t("保存修改")}
-            </button>
-          </>
-        }
-      >
-        <form id="std-edit-form" onSubmit={saveStandardBackend} className="space-y-4">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-              <span>{t("显示名称")}</span>
-              <input
-                type="text"
-                required
-                value={stdName}
-                onChange={(e) => setStdName(e.target.value)}
-                className="field-input"
-              />
-            </label>
-            <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-              <span>{t("最大并发节点数")}</span>
-              <input
-                type="number"
-                min={1}
-                max={128}
-                value={stdConcurrency}
-                onChange={(e) => setStdConcurrency(Number(e.target.value))}
-                className="field-input tabular-nums"
-              />
-            </label>
-            {stdKind === "remote" && (
-              <>
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("Worker 地址")}</span>
-                  <input
-                    type="url"
-                    required
-                    value={stdAddress}
-                    onChange={(e) => setStdAddress(e.target.value)}
-                    className="field-input font-mono"
-                  />
-                </label>
-                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("认证 Token（留空保持不变）")}</span>
-                  <input
-                    type="password"
-                    value={stdToken}
-                    onChange={(e) => setStdToken(e.target.value)}
-                    placeholder={
-                      stdEditing?.has_token
-                        ? stdEditing.token_hint || "••••"
-                        : ""
-                    }
-                    className="field-input font-mono"
-                  />
-                </label>
-              </>
-            )}
-          </div>
+        editing={stdEditing}
+        settings={settings}
+        form={stdForm}
+        setForm={setStdForm}
+        saving={stdSaving}
+        onSave={saveStandardBackend}
+        onApplyPreset={applyTargetPresetToStd}
+      />
 
-          <Toggle
-            checked={stdHidden}
-            onChange={setStdHidden}
-            label={t("对普通成员隐藏此节点")}
-          />
-
-          <div className="space-y-2.5 border-t border-[var(--line)] pt-3">
-            <div>
-              <div className="text-xs font-semibold text-[var(--ink)]">
-                {t("单节点测速时长与线程覆盖（0 = 沿用全局设置）")}
-              </div>
-              <p className="mt-0.5 text-[11px] text-[var(--muted)] tabular-nums">
-                {t(
-                  "当前全局参考：下载 {0}s/{1}T（上限 {2}s/{3}T）· 上传 {4}s/{5}T（上限 {6}s/{7}T）",
-                  settings.speed?.default_download_seconds || 15,
-                  settings.speed?.default_download_threads || 1,
-                  settings.speed?.max_download_seconds || "∞",
-                  settings.speed?.max_download_threads || "∞",
-                  settings.speed?.default_upload_seconds || 15,
-                  settings.speed?.default_upload_threads || 1,
-                  settings.speed?.max_upload_seconds || "∞",
-                  settings.speed?.max_upload_threads || "∞"
-                )}
-              </p>
-            </div>
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("默认下载时长(秒)")}</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={stdDefDlSec}
-                  onChange={(e) => setStdDefDlSec(Number(e.target.value))}
-                  className="field-input tabular-nums"
-                />
-              </label>
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("最大下载时长(秒)")}</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={stdMaxDlSec}
-                  onChange={(e) => setStdMaxDlSec(Number(e.target.value))}
-                  className="field-input tabular-nums"
-                />
-              </label>
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("默认上传时长(秒)")}</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={stdDefUlSec}
-                  onChange={(e) => setStdDefUlSec(Number(e.target.value))}
-                  className="field-input tabular-nums"
-                />
-              </label>
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("最大上传时长(秒)")}</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={stdMaxUlSec}
-                  onChange={(e) => setStdMaxUlSec(Number(e.target.value))}
-                  className="field-input tabular-nums"
-                />
-              </label>
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("默认下载线程")}</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={32}
-                  value={stdDefDlThreads}
-                  onChange={(e) => setStdDefDlThreads(Number(e.target.value))}
-                  className="field-input tabular-nums"
-                />
-              </label>
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("最大下载线程")}</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={32}
-                  value={stdMaxDlThreads}
-                  onChange={(e) => setStdMaxDlThreads(Number(e.target.value))}
-                  className="field-input tabular-nums"
-                />
-              </label>
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("默认上传线程")}</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={32}
-                  value={stdDefUlThreads}
-                  onChange={(e) => setStdDefUlThreads(Number(e.target.value))}
-                  className="field-input tabular-nums"
-                />
-              </label>
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("最大上传线程")}</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={32}
-                  value={stdMaxUlThreads}
-                  onChange={(e) => setStdMaxUlThreads(Number(e.target.value))}
-                  className="field-input tabular-nums"
-                />
-              </label>
-            </div>
-          </div>
-
-          {stdKind !== "remote" && (
-            <div className="space-y-2 border-t border-[var(--line)] pt-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[var(--ink)]">
-                  {t("专属检测目标（JSON，留空沿用全局目标）")}
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {(settings.target_presets || []).map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => applyTargetPresetToStd(p.id)}
-                      className="btn-secondary rounded-lg px-2 py-1 text-[11px]"
-                    >
-                      + {p.name}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <textarea
-                rows={7}
-                value={stdTargetsJson}
-                onChange={(e) => setStdTargetsJson(e.target.value)}
-                placeholder="[]"
-                className="field-input font-mono text-xs"
-              />
-            </div>
-          )}
-        </form>
-      </Modal>
-
-      {/* Legacy Agent Migration Modal (Docker Compose Default) */}
-      <Modal
-        open={Boolean(migrateBackend?.migration)}
+      <LegacyAgentMigrationModal
+        backend={migrateBackend}
         onClose={() => setMigrateBackend(null)}
-        title={t("迁移到轻量 shione-agent")}
-        subtitle={
-          migrateBackend
-            ? t(
-                "节点「{0}」当前运行主程序 Agent，迁移后可自动复用现有数据卷凭证，无需重新生成注册码。",
-                migrateBackend.name
-              )
-            : ""
-        }
-        size="lg"
-      >
-        {migrateBackend?.migration && (
-          <CommandTabsPanel
-            commands={migrateBackend.migration}
-            filename="compose.yaml"
-            title={t("推荐使用 Docker Compose 无缝替换升级：")}
-          />
-        )}
-      </Modal>
+      />
     </div>
   );
 }
