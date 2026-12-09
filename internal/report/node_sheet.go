@@ -124,13 +124,12 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 	// 2. Compact Resolved Entry Route Strip (only when actual entry data is present)
 	if n.Entrance != "" && !hasEntryMetric(n) && !isPassiveEntranceNote(n.Entrance) {
 		tagW := int(math.Ceil(face.measureW(loc.entryTag, 11, weightMedium))) + 14
-		entryX := margin + 12 + tagW + 10
+		entryX := margin + 10 + tagW + 10
 		entryLines := wrapTextW(face, n.Entrance, 12, weightMedium, margin+w-14-entryX)
 		stripH := max(36, len(entryLines)*18+18)
 		c.softShadowCard(margin, y, w, stripH, 10)
-		c.roundRect(margin+1, y+8, 3, stripH-16, 2, pal.accent)
-		c.roundRect(margin+12, y+(stripH-22)/2, tagW, 22, 6, pal.badgeEntry.bg)
-		c.textCenterMidW(margin+12, tagW, y+(stripH-22)/2, 22, 11, weightSemiBold, loc.entryTag, pal.badgeEntry.fg)
+		c.roundRect(margin+10, y+(stripH-22)/2, tagW, 22, 6, pal.badgeEntry.bg)
+		c.textCenterMidW(margin+10, tagW, y+(stripH-22)/2, 22, 11, weightSemiBold, loc.entryTag, pal.badgeEntry.fg)
 		if len(entryLines) == 1 {
 			c.textMidW(entryX, y, stripH, 12, weightMedium, entryLines[0], pal.inkSecondary)
 		} else {
@@ -360,8 +359,8 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 			c.roundRect(margin+1, y+1, w-2, headH, 11, pal.surfaceSubtle)
 			c.rect(margin+1, y+headH-10, w-2, 10, pal.surfaceSubtle)
 			c.rect(margin+1, y+headH, w-2, 1, pal.border)
-			c.textMidW(margin+16, y, headH, 12, weightSemiBold, loc.colMetric, pal.muted)
-			c.textRightMidW(margin+w-16, y, headH, 12, weightSemiBold, loc.colResult, pal.muted)
+			c.textMidW(margin+16, y, headH, 11, weightSemiBold, loc.colMetric, pal.inkSecondary)
+			c.textRightMidW(margin+w-16, y, headH, 11, weightSemiBold, loc.colResult, pal.inkSecondary)
 
 			ry := y + headH
 			for i, r := range wideRows {
@@ -377,7 +376,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 				if dot == pal.ink {
 					dot = pal.success
 				}
-				c.circle(float64(margin+20), float64(ry)+float64(r.h)/2.0, 3.2, dot)
+				c.circle(float64(margin+20), float64(ry)+float64(r.h)/2.0, 2.8, dot)
 				c.textMidW(margin+32, ry, r.h, 14, weightMedium, fitW(face, r.label, 14, weightMedium, labelColW), pal.inkSecondary)
 
 				if r.isBadge {
@@ -388,7 +387,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 						bh := 26
 						bx := margin + w - 16 - bw
 						by := ry + (r.h-bh)/2
-						c.roundRect(bx, by, bw, bh, 7, bg)
+						c.roundRect(bx, by, bw, bh, 6, bg)
 						c.textMidW(bx+10, by, bh, 13, weightSemiBold, r.lines[0], fg)
 					} else {
 						maxTW := 0
@@ -399,7 +398,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 						bh := len(r.lines)*19 + 12
 						bx := margin + w - 16 - bw
 						by := ry + (r.h-bh)/2
-						c.roundRect(bx, by, bw, bh, 7, bg)
+						c.roundRect(bx, by, bw, bh, 6, bg)
 						startY := by + 6
 						for j, line := range r.lines {
 							c.textMidW(bx+10, startY+j*19, 19, 13, weightSemiBold, line, fg)
@@ -481,7 +480,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 }
 
 const (
-	tileLabelLeft   = 26 // stripe + dot + left margin before label
+	tileLabelLeft   = 26 // status dot + breathing room before label
 	tileMinGap      = 16 // guaranteed breathing room between label and value/badge
 	tileRightPad    = 14 // right inner margin
 	tileBadgePadX   = 20 // 10pt horizontal padding inside badge on each side
@@ -517,7 +516,8 @@ func metricFitsTile(face *fontFace, label, val string, m model.MetricView, isBad
 	return need <= tileW
 }
 
-// drawMetricTile renders a single compact, nest-free Bento metric tile.
+// drawMetricTile renders a single compact, nest-free Bento metric tile with
+// clean single-encoded semantic status indicator (no redundant left stripe).
 func drawMetricTile(c sheetCanvas, x, y, w, h int, label, val string, m model.MetricView, tone color.RGBA, isBadge bool) {
 	pal := c.pal
 	c.softShadowCard(x, y, w, h, 10)
@@ -525,9 +525,13 @@ func drawMetricTile(c sheetCanvas, x, y, w, h int, label, val string, m model.Me
 	if dot == pal.ink {
 		dot = pal.success
 	}
-	// Subtle semantic left stripe inside the elevated tile
-	c.roundRect(x+1, y+11, 3, h-22, 2, dot)
-	c.circle(float64(x+16), float64(y)+float64(h)/2.0, 3.0, dot)
+	dotY := float64(y) + float64(h)/2.0
+	haloA := uint8(34)
+	if pal.dark {
+		haloA = 48
+	}
+	c.circle(float64(x+14), dotY, 4.8, color.RGBA{dot.R, dot.G, dot.B, haloA})
+	c.circle(float64(x+14), dotY, 2.6, dot)
 	c.textMidW(x+tileLabelLeft, y, h, 13, weightMedium, label, pal.muted)
 
 	// Semantic badges render as borderless soft-tinted micro-blocks (no nested hard borders).
@@ -537,17 +541,17 @@ func drawMetricTile(c sheetCanvas, x, y, w, h int, label, val string, m model.Me
 		maxBadgeW := max(40, w-tileLabelLeft-labelW-tileMinGap-tileRightPad)
 		tw := int(math.Ceil(c.face.measureW(val, 13, weightSemiBold)))
 		bw := min(maxBadgeW, tw+tileBadgePadX)
-		bh := 26
+		bh := 25
 		bx := x + w - tileRightPad - bw
 		by := y + (h-bh)/2
-		c.roundRect(bx, by, bw, bh, 7, bg)
+		c.roundRect(bx, by, bw, bh, 6, bg)
 		c.textCenterMidW(bx, bw, by, bh, 13, weightSemiBold, fitW(c.face, val, 13, weightSemiBold, max(12, bw-12)), fg)
 		return
 	}
 
 	// Latency & packet loss render vivid colored readout + sleek 4pt mini capsule bar.
 	if isTileLatencyOrLoss(m) {
-		c.textRightMidW(x+w-tileRightPad, y+5, h-16, 15, weightBold, val, tone)
+		c.textRightMidW(x+w-tileRightPad, y+4, h-15, 15, weightBold, val, tone)
 		ratio := 0.25
 		if m.Unit == model.UnitMillisecond {
 			ratio = math.Max(0.14, math.Min(1.0, m.Value/500.0))
@@ -764,8 +768,8 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, lang string)
 	}
 
 	c.softShadowCard(x, y, w, h, 12)
-	// Smooth gradient accent bar inset along the top edge
-	c.hGradientRoundRect(x+16, y+1, w-32, 3, 2, accentCol, accentEnd)
+	// Sleek 2px precision gradient hairline inset along the top edge
+	c.hGradientRoundRect(x+14, y+1, w-28, 2, 1, accentCol, accentEnd)
 
 	// Header row: directional icon badge + title (+ optional multi-thread chip) on left, duration/sample pill on right
 	drawDirectionBadge(c, x+16, y+13, isUpload, accentCol, tintBadge.bg, tintBadge.border)
@@ -878,14 +882,23 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, lang string)
 	innerH := 68
 	baseLineY := float64(innerY + innerH)
 
-	// Subtle horizontal dashed gridlines at 100% and 50%, plus crisp baseline at 0
-	drawDashedHLine(c, innerX, innerY, innerW, pal.borderStrong, 0.45, 3, 4)
-	drawDashedHLine(c, innerX, innerY+innerH/2, innerW, pal.borderStrong, 0.45, 3, 4)
+	// Precision hairline dashed gridlines (100%, 75%, 50%, 25%) + crisp 0 baseline
+	majorGridA, minorGridA := 0.34, 0.16
+	if pal.dark {
+		majorGridA, minorGridA = 0.40, 0.20
+	}
+	drawDashedHLine(c, innerX, innerY, innerW, pal.borderStrong, majorGridA, 2, 4)
+	drawDashedHLine(c, innerX, innerY+innerH/4, innerW, pal.borderStrong, minorGridA, 2, 5)
+	drawDashedHLine(c, innerX, innerY+innerH/2, innerW, pal.borderStrong, majorGridA, 2, 4)
+	drawDashedHLine(c, innerX, innerY+innerH*3/4, innerW, pal.borderStrong, minorGridA, 2, 5)
 	c.rect(innerX, innerY+innerH, innerW, 1, pal.borderStrong)
 
-	// Y-axis Mbps tick labels
+	// Y-axis Mbps tick marks & labels
+	c.rect(innerX-3, innerY, 3, 1, pal.borderStrong)
+	c.rect(innerX-3, innerY+innerH/2, 3, 1, pal.borderStrong)
+	c.rect(innerX-3, innerY+innerH, 3, 1, pal.borderStrong)
 	yLabelRight := innerX - 7
-	c.textRightMidW(yLabelRight, innerY-6, 12, 9, weightMedium, fitW(c.face, yTopLabel, 9, weightMedium, yAxisW-10), pal.subtle)
+	c.textRightMidW(yLabelRight, innerY-6, 12, 9, weightMedium, fitW(c.face, yTopLabel, 9, weightMedium, yAxisW-10), pal.muted)
 	c.textRightMidW(yLabelRight, innerY+innerH/2-6, 12, 9, weightMedium, yMidLabel, pal.subtle)
 	c.textRightMidW(yLabelRight, innerY+innerH-6, 12, 9, weightMedium, yBotLabel, pal.subtle)
 
@@ -945,18 +958,18 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, lang string)
 	}
 
 	// Draw smooth spline gradient fill & crisp curve
-	topAlpha, botAlpha := 0.24, 0.02
+	topAlpha, botAlpha := 0.18, 0.01
 	if pal.dark {
-		topAlpha, botAlpha = 0.30, 0.03
+		topAlpha, botAlpha = 0.24, 0.02
 	}
 	if nSamples == 1 {
 		// Single-sample bar + area glow
 		sy := ys[0]
-		c.fillAreaSegment(float64(innerX), sy, float64(innerX+innerW), sy, baseLineY, accentCol, topAlpha*0.7, botAlpha)
+		c.fillAreaSegment(float64(innerX), sy, float64(innerX+innerW), sy, baseLineY, accentCol, topAlpha*0.75, botAlpha)
 		c.lineSegment(float64(innerX), sy, float64(innerX+innerW), sy, 2.2, accentCol, 1.0)
-		c.circle(xs[0], sy, 5.5, color.RGBA{accentCol.R, accentCol.G, accentCol.B, 55})
-		c.circle(xs[0], sy, 3.6, pal.surface)
-		c.circle(xs[0], sy, 2.4, accentCol)
+		c.circle(xs[0], sy, 5.2, color.RGBA{accentCol.R, accentCol.G, accentCol.B, 48})
+		c.circle(xs[0], sy, 3.4, pal.surface)
+		c.circle(xs[0], sy, 2.2, accentCol)
 	} else {
 		steps := max(72, min(200, innerW/2))
 		sx, sy := monotoneSpline(xs, ys, steps, float64(innerY), baseLineY)
@@ -964,17 +977,17 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, lang string)
 			c.fillAreaSegment(sx[i-1], sy[i-1], sx[i], sy[i], baseLineY, accentCol, topAlpha, botAlpha)
 		}
 
-		// Subtle vertical pulse markers at positive sample points when count is moderate
+		// Subtle vertical pulse hairlines at positive sample points when count is moderate
 		if nSamples <= 24 {
-			stemAlpha := 0.14
+			stemAlpha := 0.12
 			if pal.dark {
-				stemAlpha = 0.20
+				stemAlpha = 0.16
 			}
 			for i, s := range m.Samples {
 				if s.Value <= 0 {
 					continue
 				}
-				c.lineSegment(xs[i], ys[i]+2, xs[i], baseLineY-1, 2.0, accentCol, stemAlpha)
+				c.lineSegment(xs[i], ys[i]+2, xs[i], baseLineY-1, 1.2, accentCol, stemAlpha)
 			}
 		}
 
@@ -983,21 +996,21 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, lang string)
 		avgY := 0
 		if hasAvgLine {
 			avgY = int(math.Round(valToY(m.Value)))
-			drawDashedHLine(c, innerX, avgY, innerW, accentCol, 0.50, 4, 4)
+			drawDashedHLine(c, innerX, avgY, innerW, accentCol, 0.42, 3, 4)
 		}
 
 		// Crisp anti-aliased spline stroke
 		for i := 1; i < len(sx); i++ {
-			c.lineSegment(sx[i-1], sy[i-1], sx[i], sy[i], 2.3, accentCol, 1.0)
+			c.lineSegment(sx[i-1], sy[i-1], sx[i], sy[i], 2.2, accentCol, 1.0)
 		}
 
 		// Peak highlight marker (layered translucent halo + crisp ring + vivid center dot)
 		if peak > 0 && peakIdx >= 0 && peakIdx < len(xs) {
 			px, py := xs[peakIdx], ys[peakIdx]
-			c.circle(px, py, 8.5, color.RGBA{accentCol.R, accentCol.G, accentCol.B, 34})
-			c.circle(px, py, 5.5, color.RGBA{accentCol.R, accentCol.G, accentCol.B, 64})
-			c.circle(px, py, 3.6, pal.surface)
-			c.circle(px, py, 2.4, accentCol)
+			c.circle(px, py, 7.5, color.RGBA{accentCol.R, accentCol.G, accentCol.B, 28})
+			c.circle(px, py, 4.8, color.RGBA{accentCol.R, accentCol.G, accentCol.B, 56})
+			c.circle(px, py, 3.4, pal.surface)
+			c.circle(px, py, 2.2, accentCol)
 		}
 
 		// Crisp AVG micro-tag drawn above the stroke so the curve never cuts through text
@@ -1013,8 +1026,8 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, lang string)
 	}
 
 	// Bottom 3-column telemetry footer strip inside the card (non-redundant with hero Avg & Peak chip)
-	footY := y + 214
-	c.rect(x+16, footY-2, w-32, 1, pal.rule)
+	footY := y + 211
+	c.rect(x+16, footY-1, w-32, 1, pal.rule)
 
 	type kvCell struct {
 		k, v string
@@ -1040,14 +1053,14 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, lang string)
 	for i, cell := range cells {
 		cx := x + 16 + i*colW
 		if i > 0 {
-			c.rect(cx, footY+5, 1, 24, pal.rule)
+			c.rect(cx, footY+8, 1, 24, pal.rule)
 		}
 		padL := 0
 		if i > 0 {
-			padL = 10
+			padL = 12
 		}
-		c.textW(cx+padL, footY+3, 10, weightMedium, cell.k, pal.muted)
-		c.textW(cx+padL, footY+17, 12, weightSemiBold, fitW(c.face, cell.v, 12, weightSemiBold, colW-padL-6), pal.inkSecondary)
+		c.textMidW(cx+padL, footY+5, 13, 10, weightMedium, cell.k, pal.muted)
+		c.textMidW(cx+padL, footY+19, 17, 12, weightSemiBold, fitW(c.face, cell.v, 12, weightSemiBold, colW-padL-6), pal.ink)
 	}
 }
 

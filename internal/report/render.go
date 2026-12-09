@@ -510,9 +510,9 @@ func (c sheetCanvas) hGradientRoundRectPhys(x, y, w, h, r int, left, right color
 }
 
 // softShadowCard renders an elevated themed card. Light/paper themes cast a
-// subtle multi-layer soft drop shadow around the card perimeter; dark/ocean
-// themes add a crisp 1px top inner highlight line. Strictly band-safe and fast
-// even on tall multi-hundred-row tables.
+// tight, grounded 2-layer hairline drop shadow without hazy spread; dark/ocean
+// themes pair a tight underside shadow with a crisp 1px top inner specular
+// highlight line. Strictly band-safe and fast on tall multi-hundred-row tables.
 func (c sheetCanvas) softShadowCard(x, y, w, h, r int) {
 	if c.img == nil || w <= 0 || h <= 0 {
 		return
@@ -520,8 +520,8 @@ func (c sheetCanvas) softShadowCard(x, y, w, h, r int) {
 	s := c.s()
 	px, py, pw, ph, pr := x*s, y*s, w*s, h*s, r*s
 	b := c.img.Bounds()
-	// Shadow extends at most 4 logical px below and 2 logical px horizontally.
-	if py+ph+5*s <= b.Min.Y || py-s >= b.Max.Y {
+	// Tight precision shadow extends at most 2 logical px below the card.
+	if py+ph+3*s <= b.Min.Y || py-s >= b.Max.Y {
 		return
 	}
 
@@ -559,11 +559,11 @@ func (c sheetCanvas) softShadowCard(x, y, w, h, r int) {
 	}
 
 	if !c.pal.dark {
-		drawShadowLayer(px-s, py+4*s, pw+2*s, ph, pr+s, 0.022)
-		drawShadowLayer(px, py+2*s, pw, ph, pr, 0.038)
-		drawShadowLayer(px, py+s, pw, ph, pr, 0.048)
+		drawShadowLayer(px, py+2*s, pw, ph, pr, 0.026)
+		drawShadowLayer(px, py+s, pw, ph, pr, 0.044)
 	} else {
-		drawShadowLayer(px, py+2*s, pw, ph, pr, 0.16)
+		drawShadowLayer(px, py+2*s, pw, ph, pr, 0.08)
+		drawShadowLayer(px, py+s, pw, ph, pr, 0.14)
 	}
 
 	c.card(x, y, w, h, r)
@@ -576,7 +576,7 @@ func (c sheetCanvas) softShadowCard(x, y, w, h, r int) {
 			hx0 := max(b.Min.X, px+inset)
 			hx1 := min(b.Max.X, px+pw-inset)
 			baseA := float64(c.pal.cardHighlight.A) / 255.0
-			fadeSpan := float64(max(1, 14*s))
+			fadeSpan := float64(max(1, 18*s))
 			for gx := hx0; gx < hx1; gx++ {
 				fade := 1.0
 				dL := float64(gx - (px + inset))

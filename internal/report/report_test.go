@@ -2828,3 +2828,155 @@ func TestBrandWordmarkDynamicWidthPreventsTitleOverlap(t *testing.T) {
 		}
 	}
 }
+
+func TestPrecisionMinimalistVisualInvariantsAndBandedEquivalence(t *testing.T) {
+	face, err := loadedFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Tight hairline card shadow: no horizontal side bloat or >2px bottom haze,
+	// while keeping grounded 1-2px underside shadow and single-encoding Bento metric tiles.
+	for _, theme := range model.ReportThemes() {
+		pal := paletteFor(theme)
+		img := image.NewRGBA(image.Rect(0, 0, 260, 120))
+		for y := 0; y < 120; y++ {
+			for x := 0; x < 260; x++ {
+				img.SetRGBA(x, y, pal.paper)
+			}
+		}
+		c := sheetCanvas{img: img, face: face, pal: pal, scale: 1}
+		m := model.MetricView{
+			ItemID: "latency.tcp", Unit: model.UnitMillisecond,
+			Status: model.StatusSuccess, HasValue: true, Value: 42.5,
+		}
+		drawMetricTile(c, 20, 20, 220, 52, "TCP 延迟", "42.50 ms", m, pal.success, false)
+
+		// Outside left edge and 3px below card must stay pure paper (tight shadow, zero diffuse haze).
+		if got := img.RGBAAt(19, 46); got != pal.paper {
+			t.Fatalf("theme=%s left exterior pixel = %v, want pure paper %v (no side shadow bloat)", theme, got, pal.paper)
+		}
+		if got := img.RGBAAt(130, 75); got != pal.paper {
+			t.Fatalf("theme=%s 3px-below shadow pixel = %v, want pure paper %v", theme, got, pal.paper)
+		}
+		// 1px directly below card bottom should carry grounded shadow darkening.
+		if got := img.RGBAAt(130, 72); got == pal.paper {
+			t.Fatalf("theme=%s expected grounded 1px bottom shadow below card", theme)
+		}
+		// Left interior edge of Bento tile must be pure surface (redundant left stripe removed).
+		if got := img.RGBAAt(22, 46); got != pal.surface {
+			t.Fatalf("theme=%s tile left interior = %v, want pure surface %v (no left color bar)", theme, got, pal.surface)
+		}
+		// Single semantic status dot center at (x+14, y+h/2) renders semantic tone.
+		if got := img.RGBAAt(34, 46); got != pal.success {
+			t.Fatalf("theme=%s tile status dot center = %v, want %v", theme, got, pal.success)
+		}
+	}
+
+	// 2. All 4 themes render single-node, matrix, and topology flow sheets with byte-exact
+	// banded equivalence (64px strips crossing cards, speed plots, capsules, and Bezier ports).
+	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	e1 := netinfo.Network{Family: "IPv4", CIDR: "113.108.10.0/24", Country: "CN", ASN: 4134, Organization: "Chinanet"}
+	e2 := netinfo.Network{Family: "IPv4", CIDR: "203.0.113.0/24", Country: "HK", ASN: 4515, Organization: "HKT"}
+	ex1 := netinfo.Network{Family: "IPv4", CIDR: "198.51.100.0/24", Country: "JP", ASN: 2914, Organization: "NTT"}
+	ex2 := netinfo.Network{Family: "IPv4", CIDR: "198.51.101.0/24", Country: "US", ASN: 13335, Organization: "Cloudflare"}
+
+	singleView := model.ReportView{
+		Title: defaultReportTitle, State: model.TaskCompleted,
+		BackendNames: map[string]string{"b1": "上海"},
+		Page:         model.NewPage(0, 10, 1), GeneratedAt: at,
+		Nodes: []model.NodeView{{
+			NodeID: "n1", Name: "🇭🇰 HK-01", Protocol: "vless", Entrance: formatNetwork(e2, true),
+			Metrics: []model.MetricView{
+				{
+					ItemID: "bandwidth.download", BackendID: "b1", Label: "下载速度",
+					Kind: model.MetricDownload, Unit: model.UnitMegabit, Status: model.StatusSuccess,
+					HasValue: true, Value: 312.4, DisplayValue: "312.40 Mbps",
+					Samples: []model.Sample{
+						{Offset: time.Second, Value: 280},
+						{Offset: 2 * time.Second, Value: 345},
+						{Offset: 3 * time.Second, Value: 312},
+					},
+				},
+				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 34.2, DisplayValue: "34.20 ms"},
+				{ItemID: "service.netflix", BackendID: "b1", Label: "Netflix", Kind: model.MetricService, Status: model.StatusSuccess, Summary: "解锁 🇭🇰 HK", UnlockLevel: model.UnlockFull},
+			},
+		}},
+	}
+	matrixView := model.ReportView{
+		Title: defaultReportTitle, State: model.TaskPartial,
+		BackendNames: map[string]string{"b1": "上海"},
+		Page:         model.NewPage(0, 10, 2), GeneratedAt: at,
+		Nodes: []model.NodeView{
+			{NodeID: "n1", Name: "🇭🇰 HK-01", Protocol: "vless", Entrance: formatNetwork(e2, true), Metrics: []model.MetricView{
+				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 32, DisplayValue: "32.00 ms"},
+				{ItemID: "bandwidth.download", BackendID: "b1", Label: "下载速度", Kind: model.MetricDownload, Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: 360, DisplayValue: "360.00 Mbps"},
+				{ItemID: "service.netflix", BackendID: "b1", Label: "Netflix", Kind: model.MetricService, Status: model.StatusSuccess, Summary: "解锁 🇭🇰 HK", UnlockLevel: model.UnlockFull},
+			}},
+			{NodeID: "n2", Name: "🇯🇵 JP-02", Protocol: "trojan", Entrance: formatNetwork(e1, true), Metrics: []model.MetricView{
+				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusTimeout},
+				{ItemID: "bandwidth.download", BackendID: "b1", Label: "下载速度", Kind: model.MetricDownload, Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: 180, DisplayValue: "180.00 Mbps"},
+				{ItemID: "service.netflix", BackendID: "b1", Label: "Netflix", Kind: model.MetricService, Status: model.StatusPartial, Summary: "仅自制 🇯🇵 JP", UnlockLevel: model.UnlockPartial},
+			}},
+		},
+	}
+	topoView := model.ReportView{
+		Title: defaultReportTitle, State: model.TaskCompleted,
+		BackendNames: map[string]string{"b1": "上海"},
+		Page:         model.NewPage(0, 10, 2), GeneratedAt: at,
+		Nodes: []model.NodeView{
+			{NodeID: "n1", Name: "🇯🇵 JP-01", Entries: []netinfo.Network{e1}, Metrics: []model.MetricView{{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &ex1}}},
+			{NodeID: "n2", Name: "🇺🇸 US-02", Entries: []netinfo.Network{e2}, Metrics: []model.MetricView{{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &ex2}}},
+		},
+	}
+
+	checkBanded := func(t *testing.T, label string, pal reportPalette, w, h int, drawFn func(dst *image.RGBA)) {
+		t.Helper()
+		full := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				full.SetRGBA(x, y, pal.paper)
+			}
+		}
+		drawFn(full)
+
+		banded := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y0 := 0; y0 < h; y0 += 64 {
+			y1 := min(h, y0+64)
+			band := banded.SubImage(image.Rect(0, y0, w, y1)).(*image.RGBA)
+			for y := y0; y < y1; y++ {
+				for x := 0; x < w; x++ {
+					band.SetRGBA(x, y, pal.paper)
+				}
+			}
+			drawFn(band)
+		}
+		if !bytes.Equal(full.Pix, banded.Pix) {
+			t.Fatalf("%s: banded 64px render diverged from full-frame render", label)
+		}
+	}
+
+	for _, theme := range model.ReportThemes() {
+		pal := paletteFor(theme)
+		opts := Options{Theme: theme, Scale: 1}
+
+		sw := nodeSheetWidth(singleView)
+		sh := drawNodeSheet(nil, face, singleView, sw, pal, 1, opts)
+		checkBanded(t, theme+"/single", pal, sw, sh, func(dst *image.RGBA) {
+			drawNodeSheet(dst, face, singleView, sw, pal, 1, opts)
+		})
+
+		ml := sizeMatrix(face, matrixView, opts)
+		pm := ml.prepare(face, matrixView, false, true, opts)
+		mh := pm.draw(nil, face, matrixView, pal, 1, opts)
+		checkBanded(t, theme+"/matrix", pal, ml.width, mh, func(dst *image.RGBA) {
+			pm.draw(dst, face, matrixView, pal, 1, opts)
+		})
+
+		pt := prepareTopology(face, topoView, 0, true, opts)
+		th := pt.draw(nil, face, topoView, pal, 1, opts)
+		checkBanded(t, theme+"/topology", pal, pt.width, th, func(dst *image.RGBA) {
+			pt.draw(dst, face, topoView, pal, 1, opts)
+		})
+	}
+}

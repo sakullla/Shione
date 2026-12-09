@@ -692,38 +692,44 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 	protoX := nameX + l.name
 	entryX := protoX + colProtoW
 	if img == nil || ((y+totalHeaderH)*s > bandMinY && y*s < bandMaxY) {
-		c.roundRect(margin+1, y+1, cardW-2, totalHeaderH, 11, pal.surfaceSubtle)
-		c.rect(margin+1, y+totalHeaderH-10, cardW-2, 10, pal.surfaceSubtle)
+		if p.groupHeaderH > 0 {
+			groupBg := lerpRGBA(pal.surface, pal.surfaceSubtle, 0.52)
+			c.roundRect(margin+1, y+1, cardW-2, p.groupHeaderH+8, 11, groupBg)
+			c.rect(margin+1, y+p.groupHeaderH, cardW-2, p.headerRowH, pal.surfaceSubtle)
+		} else {
+			c.roundRect(margin+1, y+1, cardW-2, totalHeaderH, 11, pal.surfaceSubtle)
+			c.rect(margin+1, y+totalHeaderH-10, cardW-2, 10, pal.surfaceSubtle)
+		}
 		c.rect(margin+1, y+totalHeaderH, cardW-2, 1, pal.border)
 
 		if p.groupHeaderH > 0 {
 			gy := y
-			c.rect(margin+1, gy+p.groupHeaderH, cardW-2, 1, pal.border)
+			c.rect(margin+1, gy+p.groupHeaderH, cardW-2, 1, pal.rule)
 			for idx, grp := range p.groups {
 				if idx > 0 {
-					c.rect(grp.x, gy+4, 1, totalHeaderH-8, pal.border)
+					c.rect(grp.x, gy+5, 1, totalHeaderH-10, pal.rule)
 				}
-				c.textCenterMidW(grp.x, grp.w, gy+1, p.groupHeaderH-1, 10, weightSemiBold, fitW(face, grp.label, 10, weightSemiBold, grp.w-10), pal.subtle)
+				c.textCenterMidW(grp.x, grp.w, gy+1, p.groupHeaderH-1, 10, weightSemiBold, fitW(face, grp.label, 10, weightSemiBold, grp.w-10), pal.muted)
 			}
 		}
 
 		hy := y + p.groupHeaderH
-		c.textCenterMidW(colX, colIdxW, hy, p.headerRowH, 12, weightSemiBold, "#", pal.muted)
-		c.textMidW(nameX+8, hy, p.headerRowH, 12, weightSemiBold, loc.colNode, pal.muted)
+		c.textCenterMidW(colX, colIdxW, hy, p.headerRowH, 11, weightSemiBold, "#", pal.subtle)
+		c.textMidW(nameX+8, hy, p.headerRowH, 12, weightSemiBold, loc.colNode, pal.inkSecondary)
 		if !l.hideProto {
-			c.textMidW(protoX+8, hy, p.headerRowH, 12, weightSemiBold, loc.colProto, pal.muted)
+			c.textMidW(protoX+8, hy, p.headerRowH, 12, weightSemiBold, loc.colProto, pal.inkSecondary)
 		}
 		if l.entry > 0 {
-			c.textMidW(entryX+8, hy, p.headerRowH, 12, weightSemiBold, fitW(face, entryColTitleLang(l.maskIP, lang), 12, weightSemiBold, l.entry-16), pal.muted)
+			c.textMidW(entryX+8, hy, p.headerRowH, 12, weightSemiBold, fitW(face, entryColTitleLang(l.maskIP, lang), 12, weightSemiBold, l.entry-16), pal.inkSecondary)
 		}
 		x := entryX + l.entry
 		for i, m := range v.Nodes[0].Metrics {
 			label := localizeItemLabel(m.ItemID, m.Label, lang, l.maskIP)
 			if len(l.backends) > 1 {
-				c.textCenterMidW(x, l.columns[i], hy+5, 20, 12, weightSemiBold, fitW(face, label, 12, weightSemiBold, l.columns[i]-12), pal.muted)
-				c.textCenterMidW(x, l.columns[i], hy+25, 18, 11, weightMedium, fitW(face, loc.localizeBackendName(v.BackendNames[m.BackendID]), 11, weightMedium, l.columns[i]-12), pal.subtle)
+				c.textCenterMidW(x, l.columns[i], hy+5, 20, 12, weightSemiBold, fitW(face, label, 12, weightSemiBold, l.columns[i]-12), pal.inkSecondary)
+				c.textCenterMidW(x, l.columns[i], hy+25, 18, 10, weightMedium, fitW(face, loc.localizeBackendName(v.BackendNames[m.BackendID]), 10, weightMedium, l.columns[i]-12), pal.subtle)
 			} else {
-				c.textCenterMidW(x, l.columns[i], hy, p.headerRowH, 12, weightSemiBold, fitW(face, label, 12, weightSemiBold, l.columns[i]-12), pal.muted)
+				c.textCenterMidW(x, l.columns[i], hy, p.headerRowH, 12, weightSemiBold, fitW(face, label, 12, weightSemiBold, l.columns[i]-12), pal.inkSecondary)
 			}
 			x += l.columns[i]
 		}
@@ -765,8 +771,12 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 			if proto == "" {
 				c.textMidW(protoX+8, ry, mr.h, 12, weightRegular, "—", pal.subtle)
 			} else {
-				pText := fitW(face, proto, 11, weightSemiBold, colProtoW-16)
-				c.textMidW(protoX+8, ry, mr.h, 11, weightSemiBold, pText, pal.muted)
+				pText := fitW(face, proto, 10, weightSemiBold, colProtoW-24)
+				ptw := int(math.Ceil(face.measureW(pText, 10, weightSemiBold)))
+				chipW := min(colProtoW-12, ptw+12)
+				chipY := ry + (mr.h-20)/2
+				c.roundRect(protoX+6, chipY, chipW, 20, 5, pal.surfaceSubtle)
+				c.textCenterMidW(protoX+6, chipW, chipY, 20, 10, weightSemiBold, pText, pal.muted)
 			}
 		}
 
@@ -794,25 +804,25 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 				if len(mr.cells[i]) == 1 {
 					txt := mr.cells[i][0]
 					tw := int(math.Ceil(face.measureW(txt, 13, weightSemiBold)))
-					maxBW := cw - 8
-					showDot := dotCol.A > 0 && tw+26 <= maxBW
-					bw := min(maxBW, max(46, tw+18))
+					maxBW := cw - 10
+					showDot := dotCol.A > 0 && tw+24 <= maxBW
+					bw := min(maxBW, max(46, tw+16))
 					if showDot {
-						bw = min(maxBW, max(54, tw+28))
+						bw = min(maxBW, max(52, tw+24))
 					}
-					bh := 26
+					bh := 24
 					bx := x + (cw-bw)/2
 					by := ry + (mr.h-bh)/2
-					c.roundRect(bx, by, bw, bh, 7, bg)
+					c.roundRect(bx, by, bw, bh, 6, bg)
 					if showDot {
-						c.circle(float64(bx+10), float64(by)+float64(bh)/2.0, 2.7, dotCol)
-						c.textMidW(bx+18, by, bh, 13, weightSemiBold, txt, fg)
+						c.circle(float64(bx+9), float64(by)+float64(bh)/2.0, 2.5, dotCol)
+						c.textMidW(bx+16, by, bh, 13, weightSemiBold, txt, fg)
 					} else {
 						c.textCenterMidW(bx, bw, by, bh, 13, weightSemiBold, txt, fg)
 					}
 				} else {
-					padX, padY := 5, 5
-					c.roundRect(x+padX, ry+padY, cw-padX*2, mr.h-padY*2, 7, bg)
+					padX, padY := 6, 5
+					c.roundRect(x+padX, ry+padY, cw-padX*2, mr.h-padY*2, 6, bg)
 					startY := ry + (mr.h-len(mr.cells[i])*18)/2
 					for j, line := range mr.cells[i] {
 						tw := face.measureW(line, 13, weightSemiBold)
@@ -836,20 +846,20 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 				}
 				isPeak := maxBW > 0 && bwCount >= 2 && m.Value >= maxBW*0.999
 				if isPeak {
-					peakAlpha := 0.08
+					peakAlpha := 0.06
 					if pal.dark {
-						peakAlpha = 0.14
+						peakAlpha = 0.11
 					}
-					c.roundRectAlpha(x+4, ry+4, cw-8, mr.h-9, 7, fg, peakAlpha)
+					c.roundRectAlpha(x+5, ry+4, cw-10, mr.h-9, 6, fg, peakAlpha)
 				}
-				barTrackW := max(28, cw-22)
+				barTrackW := max(28, cw-24)
 				barX := x + (cw-barTrackW)/2
-				barY := ry + mr.h - 12
+				barY := ry + mr.h - 11
 				if maxBW > 0 && m.Value > 0 {
 					ratio := math.Min(1.0, math.Max(0.08, m.Value/maxBW))
-					c.progressCapsule(barX, barY, barTrackW, 5, ratio, pal.gaugeTrack, fg, fgEnd)
+					c.progressCapsule(barX, barY, barTrackW, 4, ratio, pal.gaugeTrack, fg, fgEnd)
 				} else {
-					c.progressCapsule(barX, barY, barTrackW, 5, 0, pal.gaugeTrack, fg, fgEnd)
+					c.progressCapsule(barX, barY, barTrackW, 4, 0, pal.gaugeTrack, fg, fgEnd)
 				}
 				valWt := weightSemiBold
 				if isPeak {
@@ -860,13 +870,13 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 						tw := face.measureW(mr.cells[i][0], 13, valWt)
 						textX := x + int((float64(cw)-tw)/2.0) + 4
 						if textX-9 > x+4 {
-							c.circle(float64(textX-7), float64(ry+3)+float64(mr.h-14)/2.0, 2.6, fg)
-							c.textMidW(textX, ry+3, mr.h-14, 13, valWt, mr.cells[i][0], fg)
+							c.circle(float64(textX-7), float64(ry+2)+float64(mr.h-13)/2.0, 2.4, fg)
+							c.textMidW(textX, ry+2, mr.h-13, 13, valWt, mr.cells[i][0], fg)
 						} else {
-							c.textCenterMidW(x, cw, ry+3, mr.h-14, 13, valWt, mr.cells[i][0], fg)
+							c.textCenterMidW(x, cw, ry+2, mr.h-13, 13, valWt, mr.cells[i][0], fg)
 						}
 					} else {
-						c.textCenterMidW(x, cw, ry+3, mr.h-14, 13, valWt, mr.cells[i][0], fg)
+						c.textCenterMidW(x, cw, ry+2, mr.h-13, 13, valWt, mr.cells[i][0], fg)
 					}
 				} else {
 					startY := ry + (mr.h-12-len(mr.cells[i])*18)/2
@@ -891,8 +901,8 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 					}
 				}
 				if len(mr.cells[i]) == 1 {
-					c.textCenterMidW(x, cw, ry+3, mr.h-14, 13, weightSemiBold, mr.cells[i][0], fg)
-					barW := min(48, max(20, cw-30))
+					c.textCenterMidW(x, cw, ry+2, mr.h-13, 13, weightSemiBold, mr.cells[i][0], fg)
+					barW := min(46, max(20, cw-32))
 					c.progressCapsule(x+(cw-barW)/2, ry+mr.h-11, barW, 4, ratio, pal.gaugeTrack, fg, fg)
 				} else {
 					startY := ry + (mr.h-len(mr.cells[i])*18)/2
@@ -940,7 +950,7 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 		x := entryX + l.entry
 		for i, cw := range l.columns {
 			if p.groupBounds[i] {
-				c.rect(x, ry+4, 1, footerRowH-8, pal.border)
+				c.rect(x, ry+6, 1, footerRowH-12, pal.rule)
 			}
 			if i < len(p.rated) && p.rated[i] == 0 && len(v.Nodes) > 0 {
 				c.textCenterMidW(x, cw, ry+6, 22, 13, weightBold, loc.noRate, pal.subtle)
@@ -948,7 +958,7 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 				pct := 100 * float64(p.success[i]) / float64(p.rated[i])
 				rc := pal.rateTone(pct)
 				c.textCenterMidW(x, cw, ry+7, 22, 13, weightBold, fmt.Sprintf("%.1f%%", pct), rc)
-				barW := min(cw-22, 78)
+				barW := min(cw-24, 74)
 				barX := x + (cw-barW)/2
 				barY := ry + 34
 				c.progressCapsule(barX, barY, barW, 6, pct/100.0, pal.gaugeTrack, rc, rc)
@@ -980,6 +990,10 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 
 func drawKPICardGrid(c sheetCanvas, x, y, totalW int, rows [][]summaryKPI) {
 	pal := c.pal
+	haloA := uint8(34)
+	if pal.dark {
+		haloA = 48
+	}
 	cy := y
 	for _, row := range rows {
 		n := len(row)
@@ -994,13 +1008,11 @@ func drawKPICardGrid(c sheetCanvas, x, y, totalW int, rows [][]summaryKPI) {
 				cw = x + totalW - cx
 			}
 			c.softShadowCard(cx, cy, cw, kpiCardH, 12)
-			// Sleek left accent stripe inside card
-			c.roundRect(cx+1, cy+12, 3, kpiCardH-24, 2, it.dot)
 
 			if it.hasGauge && cw >= 132 {
 				// Health rate Bento card with embedded anti-aliased ring gauge
 				const ringR = 19.0
-				const ringT = 4.6
+				const ringT = 4.4
 				gx := float64(cx+cw) - 32.0
 				gy := float64(cy) + float64(kpiCardH)/2.0
 				c.ringGauge(gx, gy, ringR, ringT, it.gaugePct, pal.gaugeTrack, it.gaugeCol, it.gaugeEnd)
@@ -1008,19 +1020,21 @@ func drawKPICardGrid(c sheetCanvas, x, y, totalW int, rows [][]summaryKPI) {
 					c.textCenterMidW(int(math.Round(gx-ringR)), int(ringR*2), int(math.Round(gy-8)), 16, 10, weightBold, it.sub, it.subCol)
 				}
 				textMaxW := max(44, cw-74)
-				c.circle(float64(cx+16), float64(cy+19), 2.8, it.dot)
-				c.textMidW(cx+24, cy+11, 16, 11, weightMedium, fitW(c.face, it.label, 11, weightMedium, textMaxW-10), pal.muted)
-				c.textMidW(cx+15, cy+31, 26, 20, weightBold, fitW(c.face, it.val, 20, weightBold, textMaxW), it.col)
+				c.circle(float64(cx+16), float64(cy+19), 4.6, color.RGBA{it.dot.R, it.dot.G, it.dot.B, haloA})
+				c.circle(float64(cx+16), float64(cy+19), 2.5, it.dot)
+				c.textMidW(cx+26, cy+11, 16, 11, weightMedium, fitW(c.face, it.label, 11, weightMedium, textMaxW-12), pal.muted)
+				c.textMidW(cx+14, cy+31, 26, 20, weightBold, fitW(c.face, it.val, 20, weightBold, textMaxW), it.col)
 			} else {
-				// Standard elevated Bento KPI tile
-				c.circle(float64(cx+16), float64(cy+19), 2.8, it.dot)
+				// Standard elevated Bento KPI tile (clean single semantic status indicator)
+				c.circle(float64(cx+16), float64(cy+19), 4.6, color.RGBA{it.dot.R, it.dot.G, it.dot.B, haloA})
+				c.circle(float64(cx+16), float64(cy+19), 2.5, it.dot)
 				subW := 0
 				if it.sub != "" {
 					subW = int(math.Ceil(c.face.measureW(it.sub, 11, weightSemiBold))) + 10
 					c.textRightMidW(cx+cw-14, cy+11, 16, 11, weightSemiBold, it.sub, it.subCol)
 				}
-				c.textMidW(cx+24, cy+11, 16, 11, weightMedium, fitW(c.face, it.label, 11, weightMedium, max(36, cw-38-subW)), pal.muted)
-				c.textMidW(cx+15, cy+31, 26, 20, weightBold, fitW(c.face, it.val, 20, weightBold, max(44, cw-28)), it.col)
+				c.textMidW(cx+26, cy+11, 16, 11, weightMedium, fitW(c.face, it.label, 11, weightMedium, max(36, cw-40-subW)), pal.muted)
+				c.textMidW(cx+14, cy+31, 26, 20, weightBold, fitW(c.face, it.val, 20, weightBold, max(44, cw-28)), it.col)
 			}
 			cx += cw + kpiCardGap
 		}

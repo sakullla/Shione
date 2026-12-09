@@ -3,6 +3,7 @@ package report
 import (
 	"fmt"
 	"image"
+	"image/color"
 	"math"
 	"slices"
 	"sort"
@@ -1122,9 +1123,9 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 			cx := margin
 			for i, title := range pt.inHeaders {
 				if i == 0 || i >= len(pt.inHeaders)-2 {
-					c.textCenterMidW(cx, pt.inWidths[i], ry, colHeadH, 12, weightSemiBold, fitW(face, title, 12, weightSemiBold, pt.inWidths[i]-8), pal.muted)
+					c.textCenterMidW(cx, pt.inWidths[i], ry, colHeadH, 12, weightSemiBold, fitW(face, title, 12, weightSemiBold, pt.inWidths[i]-8), pal.inkSecondary)
 				} else {
-					c.textMidW(cx+10, ry, colHeadH, 12, weightSemiBold, fitW(face, title, 12, weightSemiBold, pt.inWidths[i]-16), pal.muted)
+					c.textMidW(cx+10, ry, colHeadH, 12, weightSemiBold, fitW(face, title, 12, weightSemiBold, pt.inWidths[i]-16), pal.inkSecondary)
 				}
 				cx += pt.inWidths[i]
 			}
@@ -1153,9 +1154,9 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 					case k == 0:
 						drawEntryBadge(c, face, cx, cw, ry, er.h, er.vals[k])
 					case k == 2 && er.vals[k] != "—":
-						c.tag(cx+10, ry+(er.h-22)/2, 22, 11, er.vals[k], pal.surfaceSubtle, pal.rule, pal.inkSecondary)
+						c.tag(cx+10, ry+(er.h-20)/2, 20, 11, er.vals[k], pal.surfaceSubtle, pal.rule, pal.inkSecondary)
 					case k == 4 && er.vals[k] != "—":
-						c.tag(cx+10, ry+(er.h-22)/2, 22, 11, er.vals[k], pal.badgeInfo.bg, pal.badgeInfo.border, pal.badgeInfo.fg)
+						c.tag(cx+10, ry+(er.h-20)/2, 20, 11, er.vals[k], pal.badgeInfo.bg, pal.badgeInfo.border, pal.badgeInfo.fg)
 					case k >= len(pt.inWidths)-2:
 						c.textCenterMidW(cx, cw, ry, er.h, 13, weightSemiBold, er.vals[k], pal.ink)
 					default:
@@ -1202,7 +1203,7 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 			c.rect(margin+1, ry+colHeadH-1, cardW-2, 1, pal.border)
 			cx := margin
 			for i, title := range pt.outHeaders {
-				c.textMidW(cx+10, ry, colHeadH, 12, weightSemiBold, fitW(face, title, 12, weightSemiBold, pt.outWidths[i]-16), pal.muted)
+				c.textMidW(cx+10, ry, colHeadH, 12, weightSemiBold, fitW(face, title, 12, weightSemiBold, pt.outWidths[i]-16), pal.inkSecondary)
 				cx += pt.outWidths[i]
 			}
 		}
@@ -1317,37 +1318,37 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 				hdrBg = pal.entryAlt1
 			}
 			c.rect(startX+1, secTop, cardW-2, sec.headerH, hdrBg)
-			// Accent stripe along the left inner edge of the section header (color-linked to flow canvas)
+			// Sleek inset accent indicator along the left edge (color-linked to flow canvas)
 			stripeCol := pal.accent
 			if sec.entryTag == "—" {
 				stripeCol = pal.subtle
 			} else if firstNum, err := strconv.Atoi(strings.Split(strings.TrimPrefix(sec.entryTag, "#"), ",")[0]); err == nil && firstNum >= 1 {
 				stripeCol = pal.flowColor(firstNum - 1)
 			}
-			c.rect(startX+1, secTop, 3, sec.headerH, stripeCol)
+			c.roundRect(startX+1, secTop+7, 2, sec.headerH-14, 1, stripeCol)
 			if sIdx > 0 {
 				c.rect(startX+1, secTop, cardW-2, 1, pal.border)
 			}
-			c.rect(startX+1, secTop+sec.headerH-1, cardW-2, 1, pal.border)
+			c.rect(startX+1, secTop+sec.headerH-1, cardW-2, 1, pal.rule)
 
 			// Entry badge pill on left of header bar (generous width so multi-entry badges like #1,2,3,4 never clip)
 			badgeMaxW := min(180, cardW/3)
 			badgeText, bw := entryBadgeLayout(face, badgeMaxW, sec.entryTag)
-			bh := 22
+			bh := 21
 			bx := startX + 12
 			by := secTop + (sec.headerH-bh)/2
 			if sec.entryTag == "—" {
-				c.roundRectBorder(bx, by, bw, bh, 6, pal.badgeNeutral.bg, pal.badgeNeutral.border)
+				c.roundRectBorder(bx, by, bw, bh, 5, pal.badgeNeutral.bg, pal.badgeNeutral.border)
 				c.textCenterMidW(bx, bw, by, bh, 11, weightBold, badgeText, pal.badgeNeutral.fg)
 			} else {
-				c.roundRectBorder(bx, by, bw, bh, 6, pal.badgeEntry.bg, pal.badgeEntry.border)
+				c.roundRectBorder(bx, by, bw, bh, 5, pal.badgeEntry.bg, pal.badgeEntry.border)
 				c.textCenterMidW(bx, bw, by, bh, 11, weightBold, badgeText, pal.badgeEntry.fg)
 			}
 
 			// Right-aligned node/exit count pill
 			countW := int(math.Ceil(face.measureW(sec.countTag, 11, weightMedium))) + 14
 			countX := startX + cardW - 12 - countW
-			c.tag(countX, secTop+(sec.headerH-22)/2, 22, 11, sec.countTag, pal.surface, pal.border, pal.muted)
+			c.tag(countX, secTop+(sec.headerH-21)/2, 21, 11, sec.countTag, pal.surface, pal.border, pal.muted)
 
 			// Entry summary text between badge and count pill
 			sumX := bx + bw + 10
@@ -1379,9 +1380,9 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 				val := row.vals[col]
 				switch {
 				case col == 1 && val != "—":
-					c.tag(cx+10, top+(h-22)/2, 22, 11, val, pal.surfaceSubtle, pal.rule, pal.inkSecondary)
+					c.tag(cx+10, top+(h-20)/2, 20, 11, val, pal.surfaceSubtle, pal.rule, pal.inkSecondary)
 				case col == 3 && val != "—" && !strings.Contains(val, "/"):
-					c.tag(cx+10, top+(h-22)/2, 22, 11, val, pal.badgeInfo.bg, pal.badgeInfo.border, pal.badgeInfo.fg)
+					c.tag(cx+10, top+(h-20)/2, 20, 11, val, pal.badgeInfo.bg, pal.badgeInfo.border, pal.badgeInfo.fg)
 				default:
 					wt := exitColWeight(col, colCIDR, colNode)
 					colInk := pal.inkSecondary
@@ -1486,11 +1487,14 @@ func drawTopoFlowCard(c sheetCanvas, face *fontFace, margin, top, cardW int, flo
 	rightX := leftX + entryW + midW
 	canvasTop := top + secHeadH + colLabelH + 8
 
-	// Column micro-headers
+	// Column micro-headers with subtle semantic direction cues
 	if (top+secHeadH+colLabelH+6)*s > b.Min.Y && (top+secHeadH)*s < b.Max.Y {
 		ly := top + secHeadH + 8
-		c.textMidW(leftX+2, ly, 18, 10, weightSemiBold, loc.flowEntryHeader, pal.subtle)
-		c.textRightMidW(rightX+exitW-2, ly, 18, 10, weightSemiBold, loc.flowExitHeader, pal.subtle)
+		c.circle(float64(leftX+5), float64(ly)+9.0, 2.5, pal.accent)
+		c.textMidW(leftX+13, ly, 18, 10, weightSemiBold, loc.flowEntryHeader, pal.muted)
+		exitHdrW := int(math.Ceil(face.measureW(loc.flowExitHeader, 10, weightSemiBold)))
+		c.textRightMidW(rightX+exitW-2, ly, 18, 10, weightSemiBold, loc.flowExitHeader, pal.muted)
+		c.circle(float64(rightX+exitW-exitHdrW-10), float64(ly)+9.0, 2.5, pal.success)
 	}
 
 	// Subtle plot backdrop behind the flow corridor and cards
@@ -1500,14 +1504,17 @@ func drawTopoFlowCard(c sheetCanvas, face *fontFace, margin, top, cardW int, flo
 		c.roundRectBorder(margin+12, bgTop, cardW-24, bgH, 10, pal.plotBg, pal.rule)
 	}
 
-	// 1. Draw smooth cubic Bezier flow ribbons anchored directly to entry/exit ports.
+	// 1. Draw 2-layer smooth cubic Bezier flow ribbons (subtle fiber under-glow + crisp core)
+	// anchored directly to entry/exit socket ports.
 	x0 := float64(leftX + entryW)
 	x1 := float64(rightX)
-	cx1 := x0 + float64(midW)*0.48
-	cx2 := x1 - float64(midW)*0.48
-	baseAlpha := 0.56
+	cx1 := x0 + float64(midW)*0.46
+	cx2 := x1 - float64(midW)*0.46
+	glowAlpha := 0.07
+	baseAlpha := 0.48
 	if pal.dark {
-		baseAlpha = 0.68
+		glowAlpha = 0.12
+		baseAlpha = 0.58
 	}
 	for _, e := range flow.edges {
 		ent := flow.entries[e.entryIdx]
@@ -1520,22 +1527,42 @@ func drawTopoFlowCard(c sheetCanvas, face *fontFace, margin, top, cardW int, flo
 		if flow.maxEdgeNodes > 1 {
 			weightFrac = float64(e.nodeCount-1) / float64(flow.maxEdgeNodes-1)
 		}
-		thick := 1.9 + weightFrac*2.5
+		thick := 1.5 + weightFrac*2.2
 		col := pal.flowColor(e.entryIdx)
-		endCol := lerpRGBA(col, pal.accent2, 0.18)
-		alpha := math.Min(0.88, baseAlpha+weightFrac*0.14)
+		endCol := lerpRGBA(col, pal.accent2, 0.22)
+		c.cubicBezierRibbon(x0, y0, cx1, y0, cx2, y1, x1, y1, thick+2.6, col, endCol, glowAlpha+weightFrac*0.04)
+	}
+	for _, e := range flow.edges {
+		ent := flow.entries[e.entryIdx]
+		ex := flow.exits[e.exitIdx]
+
+		y0 := float64(canvasTop+ent.y) + float64(ent.h)/2.0
+		y1 := float64(canvasTop+ex.y) + float64(ex.h)/2.0
+
+		weightFrac := 0.0
+		if flow.maxEdgeNodes > 1 {
+			weightFrac = float64(e.nodeCount-1) / float64(flow.maxEdgeNodes-1)
+		}
+		thick := 1.5 + weightFrac*2.2
+		col := pal.flowColor(e.entryIdx)
+		endCol := lerpRGBA(col, pal.accent2, 0.22)
+		alpha := math.Min(0.86, baseAlpha+weightFrac*0.24)
 		c.cubicBezierRibbon(x0, y0, cx1, y0, cx2, y1, x1, y1, thick, col, endCol, alpha)
 	}
 
-	// 2. Draw Entry Gateway cards on the left column + right-edge anchors.
+	portHaloA := uint8(36)
+	if pal.dark {
+		portHaloA = 54
+	}
+
+	// 2. Draw Entry Gateway cards on the left column + right-edge precision socket ports.
 	for _, ent := range flow.entries {
 		ey := canvasTop + ent.y
-		if (ey+ent.h+4)*s <= b.Min.Y || (ey-4)*s >= b.Max.Y {
+		if (ey+ent.h+6)*s <= b.Min.Y || (ey-6)*s >= b.Max.Y {
 			continue
 		}
 		col := pal.flowColor(ent.idx)
-		c.roundRectBorder(leftX, ey, entryW, ent.h, 9, pal.surface, pal.border)
-		c.roundRect(leftX+1, ey+7, 4, ent.h-14, 2, col)
+		c.roundRectBorder(leftX, ey, entryW, ent.h, 8, pal.surface, pal.border)
 
 		// Top row: #N tag + region + node count badge
 		tagW := max(26, int(math.Ceil(face.measureW(ent.tag, 10, weightBold)))+10)
@@ -1545,7 +1572,7 @@ func drawTopoFlowCard(c sheetCanvas, face *fontFace, margin, top, cardW int, flo
 		cntText := loc.flowNodeBadge(ent.nodeCount)
 		cntW := int(math.Ceil(face.measureW(cntText, 10, weightSemiBold))) + 12
 		cntX := leftX + entryW - 10 - cntW
-		c.roundRect(cntX, ey+6, cntW, 18, 5, pal.surfaceSubtle)
+		c.roundRectBorder(cntX, ey+6, cntW, 18, 5, pal.surfaceSubtle, pal.rule)
 		c.textCenterMidW(cntX, cntW, ey+6, 18, 10, weightSemiBold, cntText, pal.muted)
 
 		regX := leftX + 10 + tagW + 7
@@ -1555,26 +1582,28 @@ func drawTopoFlowCard(c sheetCanvas, face *fontFace, margin, top, cardW int, flo
 		// Bottom row: ASN + Org + Family
 		c.textMidW(leftX+10, ey+27, 16, 11, weightRegular, fitW(face, ent.sub, 11, weightRegular, entryW-22), pal.muted)
 
-		// Right-edge anchor dot
+		// Right-edge precision socket anchor port
 		anchorY := float64(ey) + float64(ent.h)/2.0
-		c.circle(x0, anchorY, 4.4, pal.surface)
-		c.circle(x0, anchorY, 2.8, col)
+		c.circle(x0, anchorY, 5.6, color.RGBA{col.R, col.G, col.B, portHaloA})
+		c.circle(x0, anchorY, 4.1, pal.border)
+		c.circle(x0, anchorY, 3.2, pal.surface)
+		c.circle(x0, anchorY, 2.1, col)
 	}
 
-	// 3. Draw Exit Destination cards on the right column + left-edge anchors.
+	// 3. Draw Exit Destination cards on the right column + left-edge precision socket ports.
 	for _, ex := range flow.exits {
 		xy := canvasTop + ex.y
-		if (xy+ex.h+4)*s <= b.Min.Y || (xy-4)*s >= b.Max.Y {
+		if (xy+ex.h+6)*s <= b.Min.Y || (xy-6)*s >= b.Max.Y {
 			continue
 		}
 		col := pal.flowColor(ex.primaryEntry)
-		c.roundRectBorder(rightX, xy, exitW, ex.h, 9, pal.surface, pal.border)
+		c.roundRectBorder(rightX, xy, exitW, ex.h, 8, pal.surface, pal.border)
 
 		// Top row: region + node count badge
 		cntText := loc.flowNodeBadge(ex.nodeCount)
 		cntW := int(math.Ceil(face.measureW(cntText, 10, weightSemiBold))) + 12
 		cntX := rightX + exitW - 10 - cntW
-		c.roundRect(cntX, xy+5, cntW, 17, 5, pal.surfaceSubtle)
+		c.roundRectBorder(cntX, xy+5, cntW, 17, 5, pal.surfaceSubtle, pal.rule)
 		c.textCenterMidW(cntX, cntW, xy+5, 17, 10, weightSemiBold, cntText, pal.muted)
 
 		regMaxW := max(36, cntX-(rightX+12)-6)
@@ -1583,9 +1612,11 @@ func drawTopoFlowCard(c sheetCanvas, face *fontFace, margin, top, cardW int, flo
 		// Bottom row: ASN + Org + Family
 		c.textMidW(rightX+12, xy+22, 16, 11, weightRegular, fitW(face, ex.sub, 11, weightRegular, exitW-22), pal.muted)
 
-		// Left-edge anchor dot
+		// Left-edge precision socket anchor port
 		anchorY := float64(xy) + float64(ex.h)/2.0
-		c.circle(x1, anchorY, 4.2, pal.surface)
-		c.circle(x1, anchorY, 2.6, col)
+		c.circle(x1, anchorY, 5.6, color.RGBA{col.R, col.G, col.B, portHaloA})
+		c.circle(x1, anchorY, 4.1, pal.border)
+		c.circle(x1, anchorY, 3.2, pal.surface)
+		c.circle(x1, anchorY, 2.1, col)
 	}
 }
