@@ -878,3 +878,209 @@ func TestT3A2ReissueAndQuotaToggleDropOfflineBackends(t *testing.T) {
 		t.Fatalf("reissued invite persisted offline backend b2: %q", newBackendsRaw)
 	}
 }
+
+func TestT3A3InviteReportPNGExplicitAutoPageSizeHeadersAndTopology(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnvWithExecutor(t, true, worker.NewLocalExecutor(worker.LocalOptions{StateDir: t.TempDir(), BackendID: "b1"}), func(c *Config) {
+		c.PollInterval = time.Hour
+		c.DisableAutoReport = true
+	})
+	setupGroup(t, e)
+
+	// Store a large sponsor PageSize=500 so omitted page_size inherits 500 (single sheet for 120 nodes),
+	// whereas explicit ?page_size=0 must override it and trigger AutoPageLayout!
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+		ReportPrefs: model.ReportPreferences{PageSize: 500},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var sb strings.Builder
+	sb.WriteString("proxies:\n")
+	for i := 1; i <= 120; i++ {
+		fmt.Fprintf(&sb, "  - {name: \"Node %03d\", type: trojan, server: 127.0.0.1, port: %d, password: p}\n", i, 5000+i)
+	}
+	bigYAML := sb.String()
+
+	e.groupMsg(t, &Message{
+		MessageID: 230, ThreadID: 91, From: &User{ID: 200, FirstName: "Sponsor"},
+		ReplyTo: &Message{MessageID: 229, From: &User{ID: 301, FirstName: "Guest"}},
+		Text:    "/invite@TestBot",
+	})
+	_, invID, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 91), "💬 私聊提交").URL, "?start=invite_")
+	e.send(301, "/start invite_"+invID)
+	e.sendDocument(301, "nodes.yaml", []byte(bigYAML))
+	e.click(t, 301, e.api.cardAt(t, 301, 0), "✅ 确认开测")
+
+	tasks, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks = %v err=%v", tasks, err)
+	}
+	e.dispatch(tasks[0].TaskID)
+
+	sess301, err := e.ctrl.TelegramSession(ctx, "301")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := e.bot.InviteHandler(e.ctrl.HTTPAuthenticator(nil))
+	getPNG := func(query string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "http://localhost/v1/telegram/invites/"+invID+"/report.png"+query, nil)
+		req.AddCookie(&http.Cookie{Name: control.SessionCookie, Value: sess301.Token})
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Explicit ?page_size=0 overrides stored PageSize=500, runs AutoPageLayout, and emits all 3 X-Report-* headers.
+	p1 := getPNG("?page_size=0&page=1")
+	if p1.Code != http.StatusOK || p1.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("page 1 status=%d ct=%q body=%s", p1.Code, p1.Header().Get("Content-Type"), p1.Body.String())
+	}
+	totalStr := p1.Header().Get("X-Report-Total-Pages")
+	sizeStr := p1.Header().Get("X-Report-Page-Size")
+	pageStr := p1.Header().Get("X-Report-Page")
+	if atoi(totalStr) <= 1 || atoi(sizeStr) <= 0 || atoi(sizeStr) >= 120 || pageStr != "1" {
+		t.Fatalf("unexpected auto-paginated headers: total=%q size=%q page=%q", totalStr, sizeStr, pageStr)
+	}
+
+	// 2. Page 2 serves cleanly with X-Report-Page: 2 and matching total/page_size headers.
+	p2 := getPNG("?page_size=0&page=2")
+	if p2.Code != http.StatusOK || p2.Header().Get("X-Report-Page") != "2" ||
+		p2.Header().Get("X-Report-Total-Pages") != totalStr || p2.Header().Get("X-Report-Page-Size") != sizeStr {
+		t.Fatalf("page 2 status=%d total=%q size=%q page=%q", p2.Code, p2.Header().Get("X-Report-Total-Pages"), p2.Header().Get("X-Report-Page-Size"), p2.Header().Get("X-Report-Page"))
+	}
+
+	// 3. Out-of-range page returns 400.
+	if bad := getPNG("?page_size=0&page=999"); bad.Code != http.StatusBadRequest {
+		t.Fatalf("out-of-range page status=%d, want 400", bad.Code)
+	}
+
+	// 4. Topology view with ?view=topology&page_size=0 MUST NOT auto-paginate (TotalPages=1, PageSize=0).
+	topo := getPNG("?view=topology&page_size=0")
+	if topo.Code != http.StatusOK || topo.Header().Get("X-Report-Total-Pages") != "1" ||
+		topo.Header().Get("X-Report-Page-Size") != "0" || topo.Header().Get("X-Report-Page") != "1" {
+		t.Fatalf("topology headers: status=%d total=%q size=%q page=%q", topo.Code, topo.Header().Get("X-Report-Total-Pages"), topo.Header().Get("X-Report-Page-Size"), topo.Header().Get("X-Report-Page"))
+	}
+
+	// 5. Omitting page_size inherits sponsor's stored PageSize=500 (1 page for 120 nodes).
+	inherited := getPNG("")
+	if inherited.Code != http.StatusOK || inherited.Header().Get("X-Report-Total-Pages") != "1" ||
+		inherited.Header().Get("X-Report-Page-Size") != "500" || inherited.Header().Get("X-Report-Page") != "1" {
+		t.Fatalf("inherited headers: status=%d total=%q size=%q page=%q", inherited.Code, inherited.Header().Get("X-Report-Total-Pages"), inherited.Header().Get("X-Report-Page-Size"), inherited.Header().Get("X-Report-Page"))
+	}
+}
+
+func TestT3A3LockedInviteOfflineSponsorBackendFallback(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnvWithExecutor(t, false, worker.NewLocalExecutor(worker.LocalOptions{StateDir: t.TempDir(), BackendID: "b1"}), func(c *Config) {
+		c.PollInterval = time.Hour
+	})
+	registerBackend(t, e, "b2", "二号", false)
+	registerBackend(t, e, "b3", "三号", false)
+	if _, err := e.ctrl.AllocateGroup(ctx, "100", control.GroupAllocation{
+		ID: "-10001", Name: "锁定回退群", Enabled: true, Backends: []string{"b1", "b2", "b3"},
+		Limits: control.GroupLimits{Tasks: 20, UploadBytes: -1, DownloadBytes: -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sponsor creates invite, picks b1, and locks AllowPick=false.
+	e.groupMsg(t, &Message{
+		MessageID: 240, ThreadID: 92, From: &User{ID: 200, FirstName: "Sponsor"},
+		ReplyTo: &Message{MessageID: 239, From: &User{ID: 301, FirstName: "Guest"}},
+		Text:    "/invite@TestBot",
+	})
+	e.click(t, 200, e.api.cardAt(t, -10001, 92), "🟢 本地")
+	_, invID, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 92), "💬 私聊提交").URL, "?start=invite_")
+	if _, err := e.bot.db.ExecContext(ctx, "UPDATE tg_invites SET allow_pick=0 WHERE id=?", invID); err != nil {
+		t.Fatal(err)
+	}
+
+	sess301, err := e.ctrl.TelegramSession(ctx, "301")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := e.bot.InviteHandler(e.ctrl.HTTPAuthenticator(nil))
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr *bytes.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, "http://localhost"+path, rdr)
+		req.AddCookie(&http.Cookie{Name: control.SessionCookie, Value: sess301.Token})
+		if method != http.MethodGet {
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(control.CSRFHeader, sess301.CSRF)
+			req.Header.Set("Origin", "http://localhost")
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. While sponsor backend b1 is ONLINE, locked invite MUST reject backend override to b2!
+	getOnline := doReq(http.MethodGet, "/v1/telegram/invites/"+invID, nil)
+	if getOnline.Code != http.StatusOK {
+		t.Fatalf("GET online locked invite = %d %s", getOnline.Code, getOnline.Body.String())
+	}
+	var ctxOnline inviteContextResponse
+	_ = json.Unmarshal(getOnline.Body.Bytes(), &ctxOnline)
+	if ctxOnline.AllowPick || ctxOnline.BackendSelectionMode != control.BackendSelectionPinned {
+		t.Fatalf("online locked invite context: allow_pick=%v mode=%q", ctxOnline.AllowPick, ctxOnline.BackendSelectionMode)
+	}
+	if rec := doReq(http.MethodPost, "/v1/telegram/invites/"+invID+"/preview", map[string]any{
+		"input":    map[string]any{"value": nativeYAML},
+		"backends": []string{"b2"},
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("locked invite with online sponsor backend allowed override: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Now sponsor backend b1 goes OFFLINE while b2 & b3 stay ONLINE:
+	//    GET reports manual_required, and POST /preview with available online backend b2 MUST succeed!
+	if _, err := e.ctrl.Heartbeat(ctx, "100", "b1", model.BackendOffline, nil); err != nil {
+		t.Fatal(err)
+	}
+	getOffline := doReq(http.MethodGet, "/v1/telegram/invites/"+invID, nil)
+	if getOffline.Code != http.StatusOK {
+		t.Fatalf("GET offline-sponsor locked invite = %d %s", getOffline.Code, getOffline.Body.String())
+	}
+	var ctxOffline inviteContextResponse
+	_ = json.Unmarshal(getOffline.Body.Bytes(), &ctxOffline)
+	if ctxOffline.AllowPick || ctxOffline.BackendSelectionMode != control.BackendSelectionManualRequired || len(ctxOffline.AvailableBackends) != 3 {
+		t.Fatalf("offline-sponsor locked invite context: allow_pick=%v mode=%q avail=%+v", ctxOffline.AllowPick, ctxOffline.BackendSelectionMode, ctxOffline.AvailableBackends)
+	}
+
+	// Picking available online backend b2 succeeds (no deadlock).
+	okPrev := doReq(http.MethodPost, "/v1/telegram/invites/"+invID+"/preview", map[string]any{
+		"input":    map[string]any{"value": nativeYAML},
+		"backends": []string{"b2"},
+	})
+	if okPrev.Code != http.StatusOK {
+		t.Fatalf("locked invite offline fallback preview failed: %d %s", okPrev.Code, okPrev.Body.String())
+	}
+	var prevResp invitePreviewResponse
+	_ = json.Unmarshal(okPrev.Body.Bytes(), &prevResp)
+	if !slices.Equal(prevResp.SelectedBackends, []string{"b2"}) {
+		t.Fatalf("fallback preview selected backends = %v, want [b2]", prevResp.SelectedBackends)
+	}
+
+	// Exceeding max_backends=1 is still rejected 400.
+	if rec := doReq(http.MethodPost, "/v1/telegram/invites/"+invID+"/preview", map[string]any{
+		"input":    map[string]any{"value": nativeYAML},
+		"backends": []string{"b2", "b3"},
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("over-limit fallback backends = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+
+	// Items lock (!AllowPick) is still enforced even during offline backend fallback!
+	if rec := doReq(http.MethodPost, "/v1/telegram/invites/"+invID+"/preview", map[string]any{
+		"input":    map[string]any{"value": nativeYAML},
+		"backends": []string{"b2"},
+		"items":    []string{engine.ItemTCPPing},
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("locked invite allowed item override during offline backend fallback: %d %s", rec.Code, rec.Body.String())
+	}
+}

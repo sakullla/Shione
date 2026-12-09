@@ -2075,12 +2075,17 @@ func (b *Bot) previewClaimedInviteInput(ctx context.Context, inv inviteRecord, l
 	}
 	var overrideBackends []string
 	if opts.BackendsSet && len(opts.Backends) > 0 {
-		if !inv.AllowPick && len(inv.Backends) > 0 && !equalStringSets(opts.Backends, inv.Backends) {
-			return control.Preview{}, inv, ln, &inviteAccessError{Code: "invalid_request", Message: tr(lg, "发起人已锁定本次测试方案与检测项，不允许修改")}
-		}
 		catCheck, cErr := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, nil)
 		if cErr != nil {
 			return control.Preview{}, inv, ln, cErr
+		}
+		// Only enforce the sponsor backend lock when at least one sponsor-selected
+		// backend is currently online; if all sponsor backends went offline, allow
+		// picking from the space's available online backends instead of deadlocking.
+		if !inv.AllowPick && len(inv.Backends) > 0 && !equalStringSets(opts.Backends, inv.Backends) {
+			if len(filterOnlineBackends(inv.Backends, catCheck.Backends)) > 0 {
+				return control.Preview{}, inv, ln, &inviteAccessError{Code: "invalid_request", Message: tr(lg, "发起人已锁定本次测试方案与检测项，不允许修改")}
+			}
 		}
 		limit := maxBackendsOf(catCheck)
 		byID := make(map[string]control.BackendView, len(catCheck.Backends))

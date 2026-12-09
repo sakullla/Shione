@@ -644,6 +644,9 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 			writeInviteAccessErr(w, err)
 			return
 		}
+		if explicitAutoPageSizeQuery(r) {
+			opts.PageSize = 0
+		}
 		if rawLang := strings.TrimSpace(r.URL.Query().Get("lang")); rawLang != "" {
 			opts.Lang = model.NormalizeReportLang(rawLang)
 		} else {
@@ -652,13 +655,7 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 		if opts.Now.IsZero() {
 			opts.Now = b.now()
 		}
-		pageIndex := 1
-		if raw := strings.TrimSpace(r.URL.Query().Get("page")); raw != "" {
-			if parsed, parseErr := strconv.Atoi(raw); parseErr == nil && parsed > 0 {
-				pageIndex = parsed
-			}
-		}
-		if opts.PageSize <= 0 {
+		if opts.PageSize <= 0 && opts.ViewMode != model.ReportViewTopology {
 			sampleSize := len(res.NodeOrder)
 			if sampleSize > 40 {
 				sampleSize = 40
@@ -671,6 +668,12 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 			opts.PageSize = autoSize
 			opts.Scale = autoScale
 		}
+		pageIndex := 1
+		if raw := strings.TrimSpace(r.URL.Query().Get("page")); raw != "" {
+			if parsed, parseErr := strconv.Atoi(raw); parseErr == nil && parsed > 0 {
+				pageIndex = parsed
+			}
+		}
 		size := report.EffectivePageSize(opts.PageSize, len(res.NodeOrder))
 		selected := model.NewPage(pageIndex-1, size, len(res.NodeOrder))
 		if pageIndex > selected.TotalPages {
@@ -682,13 +685,34 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 			writeInviteAccessErr(w, err)
 			return
 		}
+		totalPages := max(1, selected.TotalPages)
+		currentPage := max(1, selected.Index+1)
+		if currentPage > totalPages {
+			currentPage = totalPages
+		}
 		w.Header().Set("Content-Type", "image/png")
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Report-Total-Pages", strconv.Itoa(totalPages))
+		w.Header().Set("X-Report-Page-Size", strconv.Itoa(opts.PageSize))
+		w.Header().Set("X-Report-Page", strconv.Itoa(currentPage))
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(page.PNG)
 	})
 
 	return mux
+}
+
+func explicitAutoPageSizeQuery(r *http.Request) bool {
+	q := r.URL.Query()
+	if !q.Has("page_size") {
+		return false
+	}
+	raw := strings.TrimSpace(q.Get("page_size"))
+	if raw == "" {
+		return false
+	}
+	v, err := strconv.Atoi(raw)
+	return err == nil && v == 0
 }
 
 func parseInviteReportQueryPrefs(r *http.Request) (model.ReportPreferences, error) {
@@ -743,8 +767,15 @@ func parseInviteReportQueryPrefs(r *http.Request) (model.ReportPreferences, erro
 		}
 		prefs.PageSize = v
 	}
-	if raw := strings.TrimSpace(q.Get("view")); raw != "" {
-		prefs.ViewMode = raw
+	rawView := strings.TrimSpace(q.Get("view"))
+	if rawView == "" {
+		rawView = strings.TrimSpace(q.Get("view_mode"))
+	}
+	if rawView != "" {
+		if !model.ValidReportViewMode(rawView) {
+			return model.ReportPreferences{}, errors.New("view: must be matrix or topology")
+		}
+		prefs.ViewMode = rawView
 	}
 	if err := prefs.Validate(); err != nil {
 		return model.ReportPreferences{}, err
