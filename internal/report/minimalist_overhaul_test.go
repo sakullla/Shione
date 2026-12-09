@@ -147,6 +147,17 @@ func buildBenchResult(nodeCount int, backends []string, items []string) model.Re
 		{ID: "service.netflix", Label: "Netflix", Kind: model.MetricService, Enabled: true},
 		{ID: "service.youtube", Label: "YouTube", Kind: model.MetricService, Enabled: true},
 		{ID: "service.chatgpt", Label: "ChatGPT", Kind: model.MetricService, Enabled: true},
+		{ID: "service.disney", Label: "Disney+", Kind: model.MetricService, Enabled: true},
+		{ID: "service.claude", Label: "Claude", Kind: model.MetricService, Enabled: true},
+		{ID: "service.tiktok", Label: "TikTok", Kind: model.MetricService, Enabled: true},
+		{ID: "service.spotify", Label: "Spotify", Kind: model.MetricService, Enabled: true},
+		{ID: "service.bilibili", Label: "Bilibili", Kind: model.MetricService, Enabled: true},
+		{ID: "service.copilot", Label: "Copilot", Kind: model.MetricService, Enabled: true},
+		{ID: "service.openai", Label: "OpenAI", Kind: model.MetricService, Enabled: true},
+		{ID: "service.viu", Label: "Viu", Kind: model.MetricService, Enabled: true},
+		{ID: "network.udp", Label: "UDP 类型", Kind: model.MetricTopology, Unit: model.UnitText, Enabled: true},
+		{ID: "network.dns", Label: "DNS 地区", Kind: model.MetricTopology, Unit: model.UnitText, Enabled: true},
+		{ID: "network.ip_risk", Label: "IP 风险", Kind: model.MetricTopology, Unit: model.UnitPercent, Enabled: true},
 		{ID: "topology.node_entry", Label: "入口地区", Kind: model.MetricTopology, Unit: model.UnitText, Enabled: true},
 		{ID: "topology.exit_ip", Label: "出口 IP 与地区", Kind: model.MetricTopology, Unit: model.UnitIP, Enabled: true},
 		{ID: "topology.exit_v4", Label: "IPv4 出口", Kind: model.MetricTopology, Unit: model.UnitIP, Enabled: true},
@@ -205,8 +216,18 @@ func buildBenchResult(nodeCount int, backends []string, items []string) model.Re
 							{Offset: 3 * time.Second, Value: 132},
 						}
 					}
-				case "service.netflix", "service.youtube", "service.chatgpt":
+				case "service.netflix", "service.youtube", "service.chatgpt",
+					"service.disney", "service.claude", "service.tiktok",
+					"service.spotify", "service.bilibili", "service.copilot",
+					"service.openai", "service.viu":
 					m.Kind, m.ServiceRegion, m.Evidence = model.MetricService, cc, "http_probe_full"
+				case "network.udp":
+					m.Kind, m.Unit, m.NATType = model.MetricTopology, model.UnitText, model.NATFullCone
+				case "network.dns":
+					m.Kind, m.Unit, m.HasText, m.Text = model.MetricTopology, model.UnitText, true, netinfo.Region(cc)
+				case "network.ip_risk":
+					score := 12.0
+					m.Kind, m.Unit, m.IPQuality = model.MetricTopology, model.UnitPercent, &model.IPQuality{Score: &score, RiskLevel: "low", IPType: "residential"}
 				case "topology.node_entry":
 					m.Kind, m.Unit, m.Entries = model.MetricTopology, model.UnitText, []netinfo.Network{ent}
 				case "topology.exit_ip", "topology.exit_v4":
@@ -362,5 +383,195 @@ func TestSingleNodeSpeedAxisFontMinimum(t *testing.T) {
 	}
 	if speedAvgTagFontSize < 11 {
 		t.Fatalf("speedAvgTagFontSize = %d, want >= 11pt", speedAvgTagFontSize)
+	}
+}
+
+func TestAutoPageLayoutDowngradesUltraWideTablesTo1xWithinPhotoBounds(t *testing.T) {
+	full18Items := []string{
+		"latency.tcp", "connectivity.http", "latency.loss",
+		"bandwidth.download", "bandwidth.upload",
+		"network.udp", "network.dns", "network.ip_risk", "topology.exit_ip",
+		"service.netflix", "service.youtube", "service.chatgpt",
+		"service.disney", "service.claude", "service.tiktok",
+		"service.spotify", "service.bilibili", "service.copilot",
+	}
+	wide2Backend8Items := []string{
+		"latency.tcp", "connectivity.http", "latency.loss",
+		"bandwidth.download", "bandwidth.upload",
+		"service.netflix", "service.youtube", "topology.exit_ip",
+	}
+	ultraWide2Backend11Items := []string{
+		"latency.tcp", "connectivity.http", "latency.loss",
+		"bandwidth.download", "bandwidth.upload",
+		"network.udp", "network.ip_risk", "topology.exit_ip",
+		"service.netflix", "service.youtube", "service.chatgpt",
+	}
+
+	cases := []struct {
+		name      string
+		nodes     int
+		backends  []string
+		items     []string
+		wantScale int
+	}{
+		{"full-18-cols-72-nodes", 72, []string{"b1"}, full18Items, 1},
+		{"two-backends-8-items-72-nodes", 72, []string{"b1", "b2"}, wide2Backend8Items, 2},
+		{"two-backends-11-items-72-nodes", 72, []string{"b1", "b2"}, ultraWide2Backend11Items, 1},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rs := buildBenchResult(tc.nodes, tc.backends, tc.items)
+			opts := Options{Theme: model.ReportThemeLight, Scale: 2}
+			probe := BuildView(rs, model.NewPage(0, min(tc.nodes, 40), tc.nodes), opts)
+
+			pageSize, scale := AutoPageLayout(probe, opts)
+			if scale != tc.wantScale {
+				t.Fatalf("%s AutoPageLayout scale = %d, want %d (pageSize=%d)", tc.name, scale, tc.wantScale, pageSize)
+			}
+			if pageSize < autoPageMinRows {
+				t.Fatalf("%s pageSize = %d, want >= %d", tc.name, pageSize, autoPageMinRows)
+			}
+
+			// Verify AutoPageSize at 2x never silently jumps to 1x's 36-row budget on ultra-wide tables.
+			sizeAt2x := AutoPageSize(probe, opts)
+			if tc.wantScale == 1 && sizeAt2x >= autoPageDefaultRows {
+				t.Fatalf("%s AutoPageSize at 2x = %d, must not jump to 1x row budget (%d)", tc.name, sizeAt2x, autoPageDefaultRows)
+			}
+			if tc.wantScale == 2 && sizeAt2x != pageSize {
+				t.Fatalf("%s AutoPageSize (%d) diverged from 2x AutoPageLayout (%d)", tc.name, sizeAt2x, pageSize)
+			}
+
+			renderOpts := opts
+			renderOpts.Scale = scale
+			meta := model.NewPage(0, pageSize, tc.nodes)
+			for pIdx := 0; pIdx < meta.TotalPages; pIdx++ {
+				pg := model.NewPage(pIdx, pageSize, tc.nodes)
+				out, err := RenderPage(rs, pg, renderOpts)
+				if err != nil {
+					t.Fatalf("page %d/%d render: %v", pIdx+1, meta.TotalPages, err)
+				}
+				cfg, err := png.DecodeConfig(bytes.NewReader(out.PNG))
+				if err != nil {
+					t.Fatalf("page %d/%d decode: %v", pIdx+1, meta.TotalPages, err)
+				}
+				if cfg.Width+cfg.Height > 6000 {
+					t.Fatalf("page %d/%d dimensions %dx%d exceed W+H<=6000 (%d)",
+						pIdx+1, meta.TotalPages, cfg.Width, cfg.Height, cfg.Width+cfg.Height)
+				}
+				ratio := math.Max(float64(cfg.Width)/float64(cfg.Height), float64(cfg.Height)/float64(cfg.Width))
+				if ratio > 3.0 {
+					t.Fatalf("page %d/%d dimensions %dx%d exceed aspect ratio 3.0 (%.2f)",
+						pIdx+1, meta.TotalPages, cfg.Width, cfg.Height, ratio)
+				}
+			}
+		})
+	}
+}
+
+func TestTableHeaderDoesNotBleedIntoFirstBodyRowAndZeroPageTotalFallback(t *testing.T) {
+	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	pal := lightPalette()
+	entry := netinfo.Network{Family: "IPv4", CIDR: "203.0.113.0/24", Country: "HK", ASN: 4515, Organization: "HKT"}
+	exit := netinfo.Network{Family: "IPv4", CIDR: "198.51.100.0/24", Country: "JP", ASN: 2914, Organization: "NTT"}
+
+	// 1. Matrix with zero Page{}: first body row top pixel must be pure pal.surface (zero 1pt header bleed),
+	// and footer must show "共 2 节点" instead of "共 0 节点".
+	matView := model.ReportView{
+		Title: defaultReportTitle, State: model.TaskCompleted,
+		BackendNames: map[string]string{"b1": "HK-1"},
+		GeneratedAt:  at,
+		Nodes: []model.NodeView{
+			{NodeID: "n1", Name: "HK-01", Protocol: "vless", Metrics: []model.MetricView{
+				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 30, DisplayValue: "30.00 ms"},
+			}},
+			{NodeID: "n2", Name: "JP-01", Protocol: "trojan", Metrics: []model.MetricView{
+				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 60, DisplayValue: "60.00 ms"},
+			}},
+		},
+	}
+	matPNG, err := RenderViewWithOptions(matView, Options{Scale: 1, Theme: model.ReportThemeLight})
+	if err != nil {
+		t.Fatalf("render matrix: %v", err)
+	}
+	matImg, err := png.Decode(bytes.NewReader(matPNG))
+	if err != nil {
+		t.Fatalf("decode matrix: %v", err)
+	}
+	// Header spans y=[56, 88); border at y=87; body row 0 starts at y=88.
+	const matBodyY = matrixHeaderH + 10 + 32
+	if got := color.RGBAModel.Convert(matImg.At(matrixMargin+4, matBodyY)); got != pal.surface {
+		t.Fatalf("matrix row 0 top pixel at y=%d = %v, want pure surface %v (no 1pt header bleed)", matBodyY, got, pal.surface)
+	}
+	// Compare zero Page{} footer pixels against explicit Page{Total: 2} footer pixels: must be identical!
+	matViewExplicit := matView
+	matViewExplicit.Page = model.NewPage(0, 10, 2)
+	matPNGExplicit, err := RenderViewWithOptions(matViewExplicit, Options{Scale: 1, Theme: model.ReportThemeLight})
+	if err != nil {
+		t.Fatalf("render matrix explicit page: %v", err)
+	}
+	if !bytes.Equal(matPNG, matPNGExplicit) {
+		t.Fatal("matrix with zero Page{} diverged from explicit Page{Total:2} (footer node count fallback failed)")
+	}
+
+	// 2. Single-node unified table header must not bleed 1pt into row 0.
+	singleView := model.ReportView{
+		Title: defaultReportTitle, State: model.TaskCompleted,
+		BackendNames: map[string]string{"b1": "HK-1"},
+		Page:         model.NewPage(0, 10, 1),
+		GeneratedAt:  at,
+		Nodes: []model.NodeView{{
+			NodeID: "n1", Name: "HK-01", Protocol: "vless",
+			Metrics: []model.MetricView{
+				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 30, DisplayValue: "30.00 ms"},
+			},
+		}},
+	}
+	singlePNG, err := RenderViewWithOptions(singleView, Options{Scale: 1, Theme: model.ReportThemeLight})
+	if err != nil {
+		t.Fatalf("render single: %v", err)
+	}
+	singleImg, err := png.Decode(bytes.NewReader(singlePNG))
+	if err != nil {
+		t.Fatalf("decode single: %v", err)
+	}
+	// Card starts at nodeSheetHeaderH(52)+10=62; headH=30 -> row 0 starts at y=92.
+	const singleBodyY = nodeSheetHeaderH + 10 + 30
+	if got := color.RGBAModel.Convert(singleImg.At(matrixMargin+4, singleBodyY)); got != pal.surface {
+		t.Fatalf("single-node row 0 top pixel at y=%d = %v, want pure surface %v (no 1pt header bleed)", singleBodyY, got, pal.surface)
+	}
+
+	// 3. Standalone topology with hide_columns=[entry] (flat exit table) must not bleed 1pt into row 0,
+	// and zero Page{} matches explicit Page{Total: 2}.
+	topoView := model.ReportView{
+		Title: defaultReportTitle, State: model.TaskCompleted,
+		BackendNames: map[string]string{"b1": "HK-1"},
+		GeneratedAt:  at,
+		Nodes: []model.NodeView{
+			{NodeID: "n1", Name: "HK-01", Entries: []netinfo.Network{entry}, Metrics: []model.MetricView{{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &exit}}},
+			{NodeID: "n2", Name: "JP-01", Entries: []netinfo.Network{entry}, Metrics: []model.MetricView{{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &exit}}},
+		},
+	}
+	topoPNG, err := RenderViewWithOptions(topoView, Options{Scale: 1, Theme: model.ReportThemeLight, HideColumns: []string{"entry"}})
+	if err != nil {
+		t.Fatalf("render topology: %v", err)
+	}
+	topoImg, err := png.Decode(bytes.NewReader(topoPNG))
+	if err != nil {
+		t.Fatalf("decode topology: %v", err)
+	}
+	// Card starts at matrixHeaderH(46)+10=56; colHeadH=30 -> row 0 starts at y=86.
+	const topoBodyY = matrixHeaderH + 10 + 30
+	if got := color.RGBAModel.Convert(topoImg.At(matrixMargin+4, topoBodyY)); got != pal.surface {
+		t.Fatalf("topology row 0 top pixel at y=%d = %v, want pure surface %v (no 1pt header bleed)", topoBodyY, got, pal.surface)
+	}
+	topoViewExplicit := topoView
+	topoViewExplicit.Page = model.NewPage(0, 10, 2)
+	topoPNGExplicit, err := RenderViewWithOptions(topoViewExplicit, Options{Scale: 1, Theme: model.ReportThemeLight, HideColumns: []string{"entry"}})
+	if err != nil {
+		t.Fatalf("render topology explicit page: %v", err)
+	}
+	if !bytes.Equal(topoPNG, topoPNGExplicit) {
+		t.Fatal("topology with zero Page{} diverged from explicit Page{Total:2} (footer node count fallback failed)")
 	}
 }

@@ -827,8 +827,9 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 		summaryLine += " · " + loc.pageOf(v.Page.Index+1, v.Page.TotalPages)
 	}
 
+	totalNodes := max(v.Page.Total, len(v.Nodes))
 	// 1. Minimalist Top Bar (46pt first page, 28pt continuation pages)
-	headerH := drawMinimalTopBar(c, width, title, v.State, v.GeneratedAt.Format(reportTimestampFormat), summaryLine, loc.totalNodesFooter(v.Page.Total), v.Page, lang)
+	headerH := drawMinimalTopBar(c, width, title, v.State, v.GeneratedAt.Format(reportTimestampFormat), summaryLine, loc.totalNodesFooter(totalNodes), v.Page, lang)
 	topGap := 10
 	if isContinuationPage(v.Page) {
 		topGap = 8
@@ -849,7 +850,7 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 		curY := y
 		if noteH > 0 {
 			if img == nil || ((curY+noteH)*s > bandMinY && curY*s < bandMaxY) {
-				c.roundRect(margin+1, curY+1, cardW-2, noteH, 7, pal.surfaceSubtle)
+				c.roundRect(margin+1, curY+1, cardW-2, noteH-1, 7, pal.surfaceSubtle)
 				c.rect(margin+1, curY+noteH-8, cardW-2, 8, pal.surfaceSubtle)
 				c.rect(margin+1, curY+noteH-1, cardW-2, 1, pal.rule)
 				c.textMidW(margin+12, curY, noteH, 12, weightMedium, fitW(face, pt.entryNote, 12, weightMedium, cardW-24), pal.muted)
@@ -859,7 +860,7 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 
 		if img == nil || ((curY+colHeadH)*s > bandMinY && curY*s < bandMaxY) {
 			if noteH == 0 {
-				c.roundRect(margin+1, curY+1, cardW-2, colHeadH, 7, pal.surfaceSubtle)
+				c.roundRect(margin+1, curY+1, cardW-2, colHeadH-1, 7, pal.surfaceSubtle)
 				c.rect(margin+1, curY+colHeadH-8, cardW-2, 8, pal.surfaceSubtle)
 			} else {
 				c.rect(margin+1, curY, cardW-2, colHeadH, pal.surfaceSubtle)
@@ -884,7 +885,7 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 		c.card(margin, y, cardW, inCardH, 8)
 
 		if img == nil || ((y+colHeadH)*s > bandMinY && y*s < bandMaxY) {
-			c.roundRect(margin+1, y+1, cardW-2, colHeadH, 7, pal.surfaceSubtle)
+			c.roundRect(margin+1, y+1, cardW-2, colHeadH-1, 7, pal.surfaceSubtle)
 			c.rect(margin+1, y+colHeadH-8, cardW-2, 8, pal.surfaceSubtle)
 			c.rect(margin+1, y+colHeadH-1, cardW-2, 1, pal.border)
 			cx := margin
@@ -989,7 +990,7 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 			footNote = loc.topoFooterMasked
 		}
 	}
-	drawReportFooter(c, margin, y, cardW, brand, footNote, loc.totalNodesFooter(v.Page.Total))
+	drawReportFooter(c, margin, y, cardW, brand, footNote, loc.totalNodesFooter(totalNodes))
 	return y + reportFooterH + 6
 }
 

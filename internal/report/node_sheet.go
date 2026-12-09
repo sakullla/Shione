@@ -343,7 +343,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 			const headH = 30
 			cardH := headH + bodyH
 			c.card(margin, y, w, cardH, 8)
-			c.roundRect(margin+1, y+1, w-2, headH, 7, pal.surfaceSubtle)
+			c.roundRect(margin+1, y+1, w-2, headH-1, 7, pal.surfaceSubtle)
 			c.rect(margin+1, y+headH-8, w-2, 8, pal.surfaceSubtle)
 			c.rect(margin+1, y+headH-1, w-2, 1, pal.border)
 			c.textMidW(margin+14, y, headH, 12, weightSemiBold, loc.colMetric, pal.inkSecondary)

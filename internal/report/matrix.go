@@ -564,9 +564,10 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 	if len(v.Nodes) == 0 {
 		summaryLine = loc.nodeCount(0)
 	}
+	totalNodes := max(v.Page.Total, len(v.Nodes))
 	contRight := loc.backendLabel(backendNames)
 	if contRight == "" {
-		contRight = loc.totalNodesFooter(v.Page.Total)
+		contRight = loc.totalNodesFooter(totalNodes)
 	}
 
 	// 1. Minimalist Top Bar (46pt first page, 28pt continuation pages)
@@ -596,7 +597,7 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 		}
 		y += eh + 10
 		if showBottomFooter(v.Page) {
-			drawReportFooter(c, margin, y, cardW, brand, customFooter, loc.totalNodesFooter(v.Page.Total))
+			drawReportFooter(c, margin, y, cardW, brand, customFooter, loc.totalNodesFooter(totalNodes))
 			return y + reportFooterH + 6
 		}
 		return y
@@ -620,7 +621,7 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 	protoX := nameX + l.name
 	entryX := protoX + colProtoW
 	if img == nil || ((y+p.headerRowH)*s > bandMinY && y*s < bandMaxY) {
-		c.roundRect(margin+1, y+1, cardW-2, p.headerRowH, 7, pal.surfaceSubtle)
+		c.roundRect(margin+1, y+1, cardW-2, p.headerRowH-1, 7, pal.surfaceSubtle)
 		c.rect(margin+1, y+p.headerRowH-8, cardW-2, 8, pal.surfaceSubtle)
 		c.rect(margin+1, y+p.headerRowH-1, cardW-2, 1, pal.border)
 
@@ -835,7 +836,7 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 	if !showBottomFooter(v.Page) {
 		return y
 	}
-	drawReportFooter(c, margin, y, cardW, brand, customFooter, loc.totalNodesFooter(v.Page.Total))
+	drawReportFooter(c, margin, y, cardW, brand, customFooter, loc.totalNodesFooter(totalNodes))
 	return y + reportFooterH + 6
 }
 
