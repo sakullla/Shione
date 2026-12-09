@@ -117,7 +117,7 @@ func NewHandlerWithTokenSource(ctrl *control.Controller, tokenSource func() stri
 			scriptSrc += " https://telegram.org"
 			frames += " https://web.telegram.org https://*.telegram.org"
 		}
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src "+scriptSrc+"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors "+frames+"; form-action 'self'; object-src 'none'; base-uri 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src "+scriptSrc+"; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors "+frames+"; form-action 'self'; object-src 'none'; base-uri 'none'")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

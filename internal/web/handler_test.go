@@ -879,14 +879,18 @@ func TestWebHandlerDirectLaunchProbesAndReportCustomization(t *testing.T) {
 	if code != http.StatusOK || len(rootHTML) == 0 {
 		t.Fatalf("GET /: status=%d len=%d", code, len(rootHTML))
 	}
-	if csp := hdr.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self'") || strings.Contains(csp, "telegram.org") {
+	if csp := hdr.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self'") || !strings.Contains(csp, "img-src 'self' data: blob:") || strings.Contains(csp, "telegram.org") {
 		t.Fatalf("unexpected standalone CSP on /: %q", csp)
 	}
 	if hdr.Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("missing nosniff header")
 	}
+	code, hdr, _ = do("GET", "/?invite=inv_csp_check", nil, "")
+	if code != http.StatusOK || !strings.Contains(hdr.Get("Content-Security-Policy"), "img-src 'self' data: blob:") || strings.Contains(hdr.Get("Content-Security-Policy"), "telegram.org") {
+		t.Fatalf("unexpected invite standalone CSP: status=%d csp=%q", code, hdr.Get("Content-Security-Policy"))
+	}
 	code, hdr, _ = do("GET", "/mini-app", nil, "")
-	if code != http.StatusOK || !strings.Contains(hdr.Get("Content-Security-Policy"), "https://telegram.org") {
+	if code != http.StatusOK || !strings.Contains(hdr.Get("Content-Security-Policy"), "https://telegram.org") || !strings.Contains(hdr.Get("Content-Security-Policy"), "img-src 'self' data: blob:") {
 		t.Fatalf("unexpected Mini App CSP: status=%d csp=%q", code, hdr.Get("Content-Security-Policy"))
 	}
 	assetRe := regexp.MustCompile(`(?:src|href)="(/assets/[^"]+)"`)
