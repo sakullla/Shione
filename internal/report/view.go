@@ -8,6 +8,7 @@ package report
 
 import (
 	"fmt"
+	"math"
 	"net/netip"
 	"regexp"
 	"sort"
@@ -63,6 +64,10 @@ type Options struct {
 	// MaskIP controls whether IP addresses and CIDR prefixes are masked/hidden.
 	// Nil defaults to true.
 	MaskIP *bool
+	// ViewMode selects the report layout ("", "matrix", or "topology").
+	// Empty renders standalone topology only for pure topology tasks and
+	// renders regular tasks as a compact matrix (with exit region inline).
+	ViewMode string
 	// Now overrides the generated timestamp. Zero uses time.Now.
 	Now time.Time
 }
@@ -78,6 +83,7 @@ func OptionsFromPreferences(prefs model.ReportPreferences) Options {
 		Brand:    p.Brand,
 		Footer:   p.Footer,
 		SortBy:   p.SortBy,
+		ViewMode: p.ViewMode,
 	}
 	if p.HideColumns != nil {
 		opts.HideColumns = make([]string, len(p.HideColumns))
@@ -97,6 +103,94 @@ func EffectivePageSize(pageSize, total int) int {
 		return pageSize
 	}
 	return max(1, total)
+}
+
+const (
+	autoPageMaxDimSum   = 5600
+	autoPageMaxAspect   = 2.8
+	autoPageDefaultRows = 36
+	autoPageTopoMaxRows = 30
+	autoPageMinRows     = 12
+)
+
+// AutoPageSize computes a clarity-first page size (nodes per image) for auto
+// pagination (opts.PageSize <= 0). When opts.PageSize > 0, the explicit page
+// size is returned directly.
+//
+// In auto mode, it estimates the rendered logical width and compact row height
+// from view and opts so that:
+//   - Common node sets (1–35 nodes on standard widths) stay on 1 sharp PNG;
+//   - Large or wide/multi-backend tables paginate cleanly to keep physical
+//     dimensions within Telegram's lossless photo threshold (W+H <= 5600,
+//     aspect ratio <= 2.8:1).
+func AutoPageSize(view model.ReportView, opts Options) int {
+	if opts.PageSize > 0 {
+		return opts.PageSize
+	}
+	if len(view.Nodes) <= 1 {
+		return autoPageDefaultRows
+	}
+	face, err := loadedFont()
+	if err != nil {
+		return autoPageDefaultRows
+	}
+
+	// Sample up to 40 nodes for fast, representative column width and row height measurement.
+	sample := view
+	if len(sample.Nodes) > 40 {
+		sample.Nodes = sample.Nodes[:40]
+	}
+	sample = applyViewOptions(sample, opts)
+	scale := opts.effectiveScale()
+
+	var logicalW, chromeH, avgRowH, capRows int
+	if shouldRenderTopology(sample, opts) {
+		pt := prepareTopology(face, sample, opts)
+		logicalW = pt.width
+		chromeH = matrixHeaderH + 10 + 34 + 30 + 36
+		totalH := pt.tableBodyH
+		if totalH <= 0 || len(sample.Nodes) == 0 {
+			avgRowH = 38
+		} else {
+			avgRowH = max(34, (totalH+len(sample.Nodes)-1)/len(sample.Nodes))
+		}
+		capRows = autoPageTopoMaxRows
+	} else {
+		ml := sizeMatrix(face, sample, opts)
+		pm := ml.prepare(face, sample, false, opts)
+		logicalW = ml.width
+		chromeH = matrixHeaderH + 10 + pm.headerRowH + matrixSummaryRowH + 10 + reportFooterH + 12
+		if len(pm.rows) == 0 {
+			avgRowH = matrixRowMinH
+		} else {
+			avgRowH = max(matrixRowMinH, (pm.bodyH+len(pm.rows)-1)/len(pm.rows))
+		}
+		capRows = autoPageDefaultRows
+	}
+
+	if logicalW <= 0 {
+		return autoPageDefaultRows
+	}
+	maxHByRatio := int(math.Floor(autoPageMaxAspect * float64(logicalW)))
+	maxHBySum := autoPageMaxDimSum/scale - logicalW
+	if scale > 1 && maxHBySum < chromeH+autoPageMinRows*avgRowH {
+		// Extremely wide table where 2x width alone consumes the sum budget:
+		// compute against 1x clarity bounds so pages stay practical rather than tiny.
+		maxHBySum = autoPageMaxDimSum - logicalW
+	}
+	maxH := min(maxHBySum, maxHByRatio)
+	availH := maxH - chromeH
+	if availH <= 0 {
+		return autoPageMinRows
+	}
+	rows := availH / avgRowH
+	if rows < autoPageMinRows {
+		rows = autoPageMinRows
+	}
+	if rows > capRows {
+		rows = capRows
+	}
+	return rows
 }
 
 func (o Options) effectiveScale() int {
@@ -131,6 +225,14 @@ func (o Options) effectiveSortBy() string {
 		return model.SortOriginal
 	}
 	return s
+}
+
+func (o Options) effectiveViewMode() string {
+	m := strings.ToLower(strings.TrimSpace(o.ViewMode))
+	if m == model.ReportViewMatrix || m == model.ReportViewTopology {
+		return m
+	}
+	return ""
 }
 
 func (o Options) maskIPEnabled() bool {
@@ -175,6 +277,7 @@ func normalized(opts Options) Options {
 	opts.Brand = opts.effectiveBrand()
 	opts.Footer = opts.effectiveFooter()
 	opts.SortBy = opts.effectiveSortBy()
+	opts.ViewMode = opts.effectiveViewMode()
 	if strings.TrimSpace(opts.Title) == "" {
 		opts.Title = localeFor(opts.Lang).defaultTitle
 	} else {

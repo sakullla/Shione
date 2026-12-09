@@ -256,6 +256,27 @@ func (loc reportLocale) nodeCount(n int) string {
 	return fmt.Sprintf("%d 个节点", n)
 }
 
+func (loc reportLocale) totalNodesFooter(n int) string {
+	if loc.en {
+		if n == 1 {
+			return "1 node"
+		}
+		return fmt.Sprintf("%d nodes", n)
+	}
+	return fmt.Sprintf("共 %d 节点", n)
+}
+
+func (loc reportLocale) backendLabel(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	joined := strings.Join(names, loc.listSep)
+	if loc.en {
+		return "Backend " + joined
+	}
+	return "后端 " + joined
+}
+
 func (loc reportLocale) pageOf(idx, total int) string {
 	if loc.en {
 		return fmt.Sprintf("Page %d/%d", idx, total)

@@ -112,8 +112,8 @@ func lightPalette() reportPalette {
 
 		ink:          color.RGBA{0x0b, 0x12, 0x20, 0xff}, // #0B1220
 		inkSecondary: color.RGBA{0x36, 0x41, 0x52, 0xff}, // #364152
-		muted:        color.RGBA{0x5e, 0x6c, 0x7e, 0xff}, // #5E6C7E
-		subtle:       color.RGBA{0x87, 0x95, 0xa6, 0xff}, // #8795A6
+		muted:        color.RGBA{0x47, 0x55, 0x69, 0xff}, // #475569 (>= 6.5:1 on paper/surface)
+		subtle:       color.RGBA{0x5b, 0x67, 0x77, 0xff}, // #5B6777 (>= 5.3:1 on paper/surface/surfaceSubtle)
 
 		accent:          color.RGBA{0x0a, 0x7b, 0x9a, 0xff}, // #0A7B9A (Shione Tide Teal-Blue)
 		accent2:         color.RGBA{0x02, 0x84, 0xc7, 0xff}, // #0284C7 (Ocean Sky)
@@ -194,7 +194,7 @@ func lightPalette() reportPalette {
 		badgeNeutral: badgeColors{
 			bg:     color.RGBA{0xf4, 0xf6, 0xf9, 0xff}, // #F4F6F9
 			border: color.RGBA{0xe2, 0xe8, 0xf0, 0xff}, // #E2E8F0
-			fg:     color.RGBA{0x5e, 0x6c, 0x7e, 0xff}, // #5E6C7E
+			fg:     color.RGBA{0x47, 0x55, 0x69, 0xff}, // #475569
 		},
 
 		calloutErrorBg:     color.RGBA{0xff, 0xf2, 0xf3, 0xff},
@@ -225,8 +225,8 @@ func darkPalette() reportPalette {
 
 		ink:          color.RGBA{0xf3, 0xf6, 0xfa, 0xff}, // #F3F6FA
 		inkSecondary: color.RGBA{0xcf, 0xd8, 0xe3, 0xff}, // #CFD8E3
-		muted:        color.RGBA{0x8d, 0x9f, 0xb7, 0xff}, // #8D9FB7
-		subtle:       color.RGBA{0x62, 0x74, 0x8b, 0xff}, // #62748B
+		muted:        color.RGBA{0x9f, 0xb0, 0xc6, 0xff}, // #9FB0C6 (>= 7.4:1 on dark surfaces)
+		subtle:       color.RGBA{0x85, 0x96, 0xac, 0xff}, // #8596AC (>= 5.4:1 on paper/surface/surfaceSubtle)
 
 		accent:          color.RGBA{0x38, 0xbd, 0xf8, 0xff}, // #38BDF8 (Bright Tidal Sky)
 		accent2:         color.RGBA{0x2d, 0xd4, 0xbf, 0xff}, // #2DD4BF (Bioluminescent Teal)
@@ -307,7 +307,7 @@ func darkPalette() reportPalette {
 		badgeNeutral: badgeColors{
 			bg:     color.RGBA{0x15, 0x1f, 0x30, 0xff},
 			border: color.RGBA{0x28, 0x37, 0x4f, 0xff},
-			fg:     color.RGBA{0x94, 0xa3, 0xb8, 0xff},
+			fg:     color.RGBA{0x9f, 0xb0, 0xc6, 0xff},
 		},
 
 		calloutErrorBg:     color.RGBA{0x28, 0x10, 0x1a, 0xff},
@@ -338,8 +338,8 @@ func oceanPalette() reportPalette {
 
 		ink:          color.RGBA{0xf0, 0xfd, 0xfe, 0xff}, // #F0FDFE (Ice Cyan White)
 		inkSecondary: color.RGBA{0xc2, 0xea, 0xfb, 0xff}, // #C2EAFB
-		muted:        color.RGBA{0x82, 0xb3, 0xc6, 0xff}, // #82B3C6
-		subtle:       color.RGBA{0x55, 0x84, 0x98, 0xff}, // #558498
+		muted:        color.RGBA{0x97, 0xc6, 0xd9, 0xff}, // #97C6D9 (>= 7.8:1 on ocean surfaces)
+		subtle:       color.RGBA{0x78, 0xa9, 0xbe, 0xff}, // #78A9BE (>= 5.7:1 on paper/surface/surfaceSubtle)
 
 		accent:          color.RGBA{0x2d, 0xd4, 0xbf, 0xff}, // #2DD4BF (Seafoam Tide)
 		accent2:         color.RGBA{0x22, 0xd3, 0xee, 0xff}, // #22D3EE (Crystal Cyan)
@@ -420,7 +420,7 @@ func oceanPalette() reportPalette {
 		badgeNeutral: badgeColors{
 			bg:     color.RGBA{0x0d, 0x27, 0x35, 0xff},
 			border: color.RGBA{0x1e, 0x46, 0x5a, 0xff},
-			fg:     color.RGBA{0x82, 0xb3, 0xc6, 0xff},
+			fg:     color.RGBA{0x97, 0xc6, 0xd9, 0xff},
 		},
 
 		calloutErrorBg:     color.RGBA{0x26, 0x11, 0x1c, 0xff},
@@ -451,8 +451,8 @@ func paperPalette() reportPalette {
 
 		ink:          color.RGBA{0x1c, 0x19, 0x16, 0xff}, // #1C1916 (Warm Charcoal)
 		inkSecondary: color.RGBA{0x42, 0x3c, 0x34, 0xff}, // #423C34
-		muted:        color.RGBA{0x70, 0x67, 0x5b, 0xff}, // #70675B
-		subtle:       color.RGBA{0x98, 0x8e, 0x80, 0xff}, // #988E80
+		muted:        color.RGBA{0x54, 0x4c, 0x42, 0xff}, // #544C42 (>= 7.2:1 on warm linen)
+		subtle:       color.RGBA{0x63, 0x5b, 0x50, 0xff}, // #635B50 (>= 5.7:1 on paper/surface/surfaceSubtle)
 
 		accent:          color.RGBA{0x0f, 0x6e, 0x6e, 0xff}, // #0F6E6E (Editorial Deep Teal)
 		accent2:         color.RGBA{0x1b, 0x70, 0x8c, 0xff}, // #1B708C (Slate Cyan)
@@ -533,7 +533,7 @@ func paperPalette() reportPalette {
 		badgeNeutral: badgeColors{
 			bg:     color.RGBA{0xf2, 0xee, 0xe6, 0xff},
 			border: color.RGBA{0xdf, 0xd8, 0xcb, 0xff},
-			fg:     color.RGBA{0x70, 0x67, 0x5b, 0xff},
+			fg:     color.RGBA{0x54, 0x4c, 0x42, 0xff},
 		},
 
 		calloutErrorBg:     color.RGBA{0xfd, 0xee, 0xf0, 0xff},

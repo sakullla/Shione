@@ -270,10 +270,10 @@ func TestSpeedBarsRequireRecordedSamples(t *testing.T) {
 					t.Fatalf("samples=%t: width = %d, want %d", sampled, img.Bounds().Dx(), wantW)
 				}
 				heights[sampled] = img.Bounds().Dy()
-				// Inspect the speed plot box: headerH(108) + gap(16) + plotYOffset(98) = 222..328 (logical)
+				// Inspect the speed plot box: nodeSheetHeaderH(52) + gap(10) + plotYOffset(88) = 150..272 (logical)
 				plotAccent := 0
-				for y := 228 * scale; y < 312*scale; y++ {
-					for x := 90 * scale; x < (singleNarrowWidth-44)*scale; x++ {
+				for y := 156 * scale; y < 248*scale; y++ {
+					for x := 96 * scale; x < (singleNarrowWidth-36)*scale; x++ {
 						if color.RGBAModel.Convert(img.At(x, y)) == pal.speedDown {
 							plotAccent++
 						}
@@ -323,8 +323,8 @@ func TestRenderPagesProducesPNGWithExpectedSizeAndColors(t *testing.T) {
 			if img.Bounds().Dy() < pageMinH*tc.wantScale {
 				t.Fatalf("height = %d, want >= %d", img.Bounds().Dy(), pageMinH*tc.wantScale)
 			}
-			if topAccent := color.RGBAModel.Convert(img.At(2, 1)); topAccent != pal.accent {
-				t.Fatalf("header top accent bar = %v, want %v", topAccent, pal.accent)
+			if topBar := color.RGBAModel.Convert(img.At(2, 1)); topBar != pal.surface {
+				t.Fatalf("header top surface = %v, want flat %v", topBar, pal.surface)
 			}
 			if topSurface := color.RGBAModel.Convert(img.At(2, 8*tc.wantScale)); topSurface != pal.surface {
 				t.Fatalf("header surface = %v, want %v", topSurface, pal.surface)
@@ -587,8 +587,8 @@ func TestUnpaginatedLargeNodeSetRendersSinglePNG(t *testing.T) {
 	if cfg.Width < 780*2 {
 		t.Fatalf("2x tall PNG width = %d, expected >= %d", cfg.Width, 780*2)
 	}
-	if cfg.Height < totalNodes*38*2 {
-		t.Fatalf("2x tall PNG height = %d, expected >= %d", cfg.Height, totalNodes*38*2)
+	if cfg.Height < totalNodes*matrixRowMinH*2 {
+		t.Fatalf("2x tall PNG height = %d, expected >= %d", cfg.Height, totalNodes*matrixRowMinH*2)
 	}
 	if _, err := png.Decode(bytes.NewReader(pages[0].PNG)); err != nil {
 		t.Fatalf("decode full tall PNG: %v", err)
@@ -598,9 +598,9 @@ func TestUnpaginatedLargeNodeSetRendersSinglePNG(t *testing.T) {
 }
 
 func TestHeightSafetyValveDowngradesTo1xWhenExceedingLimit(t *testing.T) {
-	// 2700 nodes * 38 logical px = ~102,800 logical px -> ~205,600 physical px at 2x
+	// 3200 nodes * 32 logical px = ~102,400 logical px -> ~205,000 physical px at 2x
 	// (> maxRenderHeight 200,000), so the safety valve must gracefully fall back to 1x.
-	const totalNodes = 2700
+	const totalNodes = 3200
 	view := model.ReportView{
 		Title: "超大节点安全阀测试", State: model.TaskCompleted,
 		BackendNames: map[string]string{"b1": "本机"},
@@ -744,23 +744,14 @@ func TestLightAndDarkThemesAcrossAllReportLayouts(t *testing.T) {
 				if err != nil {
 					t.Fatalf("decode(%s, %s): %v", theme, name, err)
 				}
-				// Top 5pt gradient brand ribbon starts at pal.accent (left) and finishes at pal.accent3 (right).
-				leftRibbon := color.RGBAModel.Convert(img.At(0, 1))
-				if leftRibbon != pal.accent {
-					t.Errorf("%s/%s left ribbon pixel = %v, want %v", theme, name, leftRibbon, pal.accent)
+				// Minimalist top bar is flat pal.surface across the full width (zero gradient ribbon/wash).
+				leftTop := color.RGBAModel.Convert(img.At(0, 1))
+				if leftTop != pal.surface {
+					t.Errorf("%s/%s left top bar pixel = %v, want flat surface %v", theme, name, leftTop, pal.surface)
 				}
-				rightRibbon := color.RGBAModel.Convert(img.At(img.Bounds().Dx()-1, 1))
-				if rightRibbon != pal.accent3 {
-					t.Errorf("%s/%s right ribbon pixel = %v, want %v", theme, name, rightRibbon, pal.accent3)
-				}
-				// Header ambient wash transitions from headerGradStart (left) to headerGradEnd (right).
-				leftHeader := color.RGBAModel.Convert(img.At(0, 16))
-				if leftHeader != pal.headerGradStart {
-					t.Errorf("%s/%s left header pixel = %v, want %v", theme, name, leftHeader, pal.headerGradStart)
-				}
-				rightHeader := color.RGBAModel.Convert(img.At(img.Bounds().Dx()-1, 16))
-				if rightHeader != pal.headerGradEnd {
-					t.Errorf("%s/%s right header pixel = %v, want %v", theme, name, rightHeader, pal.headerGradEnd)
+				rightTop := color.RGBAModel.Convert(img.At(img.Bounds().Dx()-1, 1))
+				if rightTop != pal.surface {
+					t.Errorf("%s/%s right top bar pixel = %v, want flat surface %v", theme, name, rightTop, pal.surface)
 				}
 				// Bottom-right outer margin must be cleared to the theme paper color.
 				bottomCorner := color.RGBAModel.Convert(img.At(img.Bounds().Dx()-3, img.Bounds().Dy()-3))
@@ -951,8 +942,8 @@ func TestCustomTitleBrandFooterAndHideColumns(t *testing.T) {
 	}
 	fullCfg, _ := png.DecodeConfig(bytes.NewReader(fullPages[0].PNG))
 	hiddenCfg, _ := png.DecodeConfig(bytes.NewReader(hiddenPages[0].PNG))
-	if hiddenCfg.Width >= fullCfg.Width || hiddenCfg.Height >= fullCfg.Height {
-		t.Fatalf("hiding protocol/entry/exit/http should produce a more compact image: hidden=%dx%d full=%dx%d",
+	if hiddenCfg.Width >= fullCfg.Width || hiddenCfg.Height > fullCfg.Height {
+		t.Fatalf("hiding protocol/entry/exit/http should produce a narrower compact image: hidden=%dx%d full=%dx%d",
 			hiddenCfg.Width, hiddenCfg.Height, fullCfg.Width, fullCfg.Height)
 	}
 
@@ -1308,48 +1299,58 @@ func TestApplyViewOptionsMasksAllMetricIPsAndMultiEntry(t *testing.T) {
 	}
 }
 
-func TestCombinedMatrixTopologyOmitsDuplicateFooter(t *testing.T) {
-	face, err := loadedFont()
-	if err != nil {
-		t.Fatal(err)
-	}
-	pal := lightPalette()
+func TestRegularTaskWithExitIPDecouplesTopologyAndSupportsViewMode(t *testing.T) {
 	entry := netinfo.Network{Family: "IPv4", CIDR: "203.0.113.0/24", Country: "HK", ASN: 4515, Organization: "HKT"}
 	exit := netinfo.Network{Family: "IPv4", CIDR: "198.51.100.0/24", Country: "JP", ASN: 2914, Organization: "NTT"}
 	view := model.ReportView{
-		Title: "组合报告", State: model.TaskCompleted,
+		Title: "常规测速报告", State: model.TaskCompleted,
 		BackendNames: map[string]string{"b1": "本机"},
 		Page:         model.NewPage(0, 10, 2),
 		GeneratedAt:  time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
 		Nodes: []model.NodeView{
 			{NodeID: "n1", Name: "🇭🇰 香港 01", Protocol: "vless", Entries: []netinfo.Network{entry}, Metrics: []model.MetricView{
 				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 30, DisplayValue: "30.00 ms"},
-				{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &exit},
+				{ItemID: "topology.exit_ip", BackendID: "b1", Label: "出口 IP 与地区", Unit: model.UnitIP, Status: model.StatusSuccess, HasText: true, Text: "🇯🇵 日本 · AS2914", Network: &exit},
 			}},
 			{NodeID: "n2", Name: "🇯🇵 东京 01", Protocol: "trojan", Entries: []netinfo.Network{entry}, Metrics: []model.MetricView{
 				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 60, DisplayValue: "60.00 ms"},
-				{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &exit},
+				{ItemID: "topology.exit_ip", BackendID: "b1", Label: "出口 IP 与地区", Unit: model.UnitIP, Status: model.StatusSuccess, HasText: true, Text: "🇯🇵 日本 · AS2914", Network: &exit},
 			}},
 		},
 	}
-	regular, topo := reportSections(view)
-	if !topo {
-		t.Fatal("expected topology section")
+	if shouldRenderTopology(view, Options{}) {
+		t.Fatal("regular task with topology.exit_ip must render as compact matrix, not topology sheet")
 	}
-	opts := Options{Brand: "BrandX", Footer: "FootY"}
-	ml := sizeMatrix(face, regular, opts)
-	withFooter := ml.prepare(face, regular, false, true, opts).draw(nil, face, regular, pal, 1, opts)
-	withoutFooter := ml.prepare(face, regular, false, false, opts).draw(nil, face, regular, pal, 1, opts)
-	if withFooter-withoutFooter != 30 {
-		t.Fatalf("expected stacked matrix to omit 30pt footer, got with=%d without=%d", withFooter, withoutFooter)
+	if !shouldRenderTopology(view, Options{ViewMode: model.ReportViewTopology}) {
+		t.Fatal("explicit ViewMode=topology must render standalone topology sheet")
 	}
-	// Also render combined image to ensure seam between matrix and topology is valid.
-	pngBytes, err := RenderViewWithOptions(view, opts)
+	if shouldRenderTopology(view, Options{ViewMode: model.ReportViewMatrix}) {
+		t.Fatal("explicit ViewMode=matrix must render matrix sheet")
+	}
+	// Regular matrix includes topology.exit_ip inline as a column and stays compact (no appended topology sheet).
+	matrixPNG, err := RenderViewWithOptions(view, Options{Scale: 1, Brand: "BrandX", Footer: "FootY"})
 	if err != nil {
-		t.Fatalf("RenderViewWithOptions(combined): %v", err)
+		t.Fatalf("RenderViewWithOptions(matrix): %v", err)
 	}
-	if _, err := png.Decode(bytes.NewReader(pngBytes)); err != nil {
-		t.Fatalf("decode combined PNG: %v", err)
+	mCfg, err := png.DecodeConfig(bytes.NewReader(matrixPNG))
+	if err != nil {
+		t.Fatalf("decode matrix PNG: %v", err)
+	}
+	if mCfg.Height > 260 {
+		t.Fatalf("2-node matrix with exit_ip too tall (%d px), looks like topology was still concatenated", mCfg.Height)
+	}
+	// Explicit ViewMode=topology renders the standalone denoised topology sheet cleanly.
+	topoPNG, err := RenderViewWithOptions(view, Options{Scale: 1, ViewMode: model.ReportViewTopology})
+	if err != nil {
+		t.Fatalf("RenderViewWithOptions(view=topology): %v", err)
+	}
+	if _, err := png.Decode(bytes.NewReader(topoPNG)); err != nil {
+		t.Fatalf("decode topology PNG: %v", err)
+	}
+	// Hiding exit column removes topology.exit_ip from regular matrix.
+	hiddenView := applyViewOptions(view, Options{HideColumns: []string{"exit"}})
+	if len(hiddenView.Nodes[0].Metrics) != 1 || hiddenView.Nodes[0].Metrics[0].ItemID != "latency.tcp" {
+		t.Fatalf("hide_columns=[exit] did not hide topology.exit_ip: %+v", hiddenView.Nodes[0].Metrics)
 	}
 }
 
@@ -1360,8 +1361,8 @@ func TestTopologyEntryBadgeDynamicWidthAndFit(t *testing.T) {
 	}
 	const colW = 76
 	txt1, bw1 := entryBadgeLayout(face, colW, "#1")
-	if txt1 != "#1" || bw1 != 36 {
-		t.Fatalf("single entry badge = (%q, %d), want (#1, 36)", txt1, bw1)
+	if txt1 != "#1" || bw1 != 34 {
+		t.Fatalf("single entry badge = (%q, %d), want (#1, 34)", txt1, bw1)
 	}
 	txt4, bw4 := entryBadgeLayout(face, colW, "#1,2,3,4")
 	if txt4 != "#1,2,3,4" || bw4 <= 42 || bw4 > colW-12 {
@@ -1642,10 +1643,7 @@ func TestMixedUnlockMatrixPreservesEntranceAndAllFooterBars(t *testing.T) {
 	if ml.entry == 0 {
 		t.Fatal("mixed unlock matrix lost Entrance column")
 	}
-	pm := ml.prepare(face, mixed, false, true, Options{})
-	if pm.groupHeaderH == 0 || len(pm.groups) < 4 {
-		t.Fatalf("expected column group headers for mixed matrix, got h=%d groups=%+v", pm.groupHeaderH, pm.groups)
-	}
+	pm := ml.prepare(face, mixed, false, Options{})
 	if pm.colMaxBW[1] != 300 {
 		t.Fatalf("colMaxBW[download] = %.1f, want 300", pm.colMaxBW[1])
 	}
@@ -1653,7 +1651,7 @@ func TestMixedUnlockMatrixPreservesEntranceAndAllFooterBars(t *testing.T) {
 		t.Fatalf("success counts = %v, want [1 2 1 2]", pm.success)
 	}
 
-	// Render 1x and inspect footer progress bar pixels in BOTH non-service (col 0: tcp, col 1: download) and service (col 2, col 3) columns.
+	// Render 1x and inspect text-only availability percentages in the compact summary row (no progress bars).
 	pal := lightPalette()
 	data, err := RenderViewWithOptions(mixed, Options{Scale: 1})
 	if err != nil {
@@ -1663,19 +1661,19 @@ func TestMixedUnlockMatrixPreservesEntranceAndAllFooterBars(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Footer progress bar sits near the bottom of the matrix card (y = matrixHeaderH+14 + summaryH + 14 + totalHeaderH + bodyH + 34).
-	footerBarY := matrixHeaderH + 14 + pm.summaryH + 14 + pm.groupHeaderH + pm.headerRowH + pm.bodyH + 34
-	colStartX := 24 + 48 + ml.name + 82 + ml.entry
+	summaryRowTop := matrixHeaderH + 10 + pm.headerRowH + pm.bodyH
+	colStartX := matrixMargin + matrixColIdxW + ml.name + matrixColProtoW + ml.entry
 	for i, cw := range ml.columns {
-		colored := 0
-		for x := colStartX + 4; x < colStartX+cw-4; x++ {
-			c := color.RGBAModel.Convert(img.At(x, footerBarY+2)).(color.RGBA)
-			if c == pal.success || c == pal.partial || c == pal.failure {
-				colored++
+		inkPx := 0
+		for y := summaryRowTop + 4; y < summaryRowTop+matrixSummaryRowH-4; y++ {
+			for x := colStartX + 4; x < colStartX+cw-4; x++ {
+				if color.RGBAModel.Convert(img.At(x, y)) != pal.surfaceSubtle {
+					inkPx++
+				}
 			}
 		}
-		if colored == 0 {
-			t.Fatalf("matrix column %d missing availability bar in footer at y=%d", i, footerBarY+2)
+		if inkPx == 0 {
+			t.Fatalf("matrix column %d missing availability percentage text in summary row", i)
 		}
 		colStartX += cw
 	}
@@ -1744,16 +1742,12 @@ func TestSummaryStripWrapsWithoutSilentTruncation(t *testing.T) {
 	}
 	opts := Options{SortBy: model.SortDownloadDesc, Lang: "en"}
 	ml := sizeMatrix(face, view, opts)
-	pm := ml.prepare(face, view, false, true, opts)
-	totalKPIs := 0
-	for _, row := range pm.summaryRows {
-		totalKPIs += len(row)
+	pm := ml.prepare(face, view, false, opts)
+	if len(pm.summaryItems) != 6 {
+		t.Fatalf("expected all 6 summary metrics retained in compact header line, got %d: %+v", len(pm.summaryItems), pm.summaryItems)
 	}
-	if totalKPIs != 6 {
-		t.Fatalf("expected all 6 summary KPIs retained, got %d across %d rows", totalKPIs, len(pm.summaryRows))
-	}
-	if len(pm.summaryRows) < 2 || pm.summaryH <= 40 {
-		t.Fatalf("narrow matrix with 6 KPIs + sort tag should wrap onto >=2 rows, got rows=%d h=%d", len(pm.summaryRows), pm.summaryH)
+	if pm.sortTag == "" {
+		t.Fatal("expected sortTag to be populated for SortDownloadDesc")
 	}
 	if _, err := RenderViewWithOptions(view, opts); err != nil {
 		t.Fatal(err)
@@ -1801,40 +1795,40 @@ func TestSingleNodeSpeedAxisTicksMultilineBadgesAndMultiBackend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Y-axis gutter: plotX = margin(24)+16 = 40, yAxis gutter is [42..88], plotY = 104+16+90 = 210..280.
+	// Y-axis gutter: plotX = margin(16)+14 = 30, plotY = nodeSheetHeaderH(52)+10+88 = 150, innerY = 164..242.
 	yAxisInk := 0
-	for y := 214; y <= 284; y++ {
-		for x := 42; x <= 88; x++ {
+	for y := 156; y <= 248; y++ {
+		for x := 32; x <= 96; x++ {
 			if color.RGBAModel.Convert(img.At(x, y)) != pal.plotBg {
 				yAxisInk++
 			}
 		}
 	}
 	if yAxisInk < 20 {
-		t.Fatalf("expected Y-axis Mbps tick labels in left plot gutter, found only %d non-bg pixels", yAxisInk)
+		t.Fatalf("expected >=11pt Y-axis Mbps tick labels in left plot gutter, found only %d non-bg pixels", yAxisInk)
 	}
-	// X-axis label strip: baseline is innerY(220)+innerH(60)=280, labels sit in [284..304].
+	// X-axis label strip: baseline is innerY(164)+innerH(78)=242, labels sit in [248..266].
 	xAxisInk := 0
-	for y := 284; y <= 304; y++ {
-		for x := 88; x <= singleNarrowWidth-44; x++ {
+	for y := 246; y <= 268; y++ {
+		for x := 88; x <= singleNarrowWidth-36; x++ {
 			if color.RGBAModel.Convert(img.At(x, y)) != pal.plotBg {
 				xAxisInk++
 			}
 		}
 	}
 	if xAxisInk < 15 {
-		t.Fatalf("expected X-axis time tick labels below plot baseline, found only %d non-bg pixels", xAxisInk)
+		t.Fatalf("expected >=11pt X-axis time tick labels below plot baseline, found only %d non-bg pixels", xAxisInk)
 	}
-	// Multiline service value must keep its badgeSuccess background container.
+	// Multiline service value must keep its badgeSuccess background container in the unified metrics table.
 	badgePixels := 0
-	for y := 340; y < img.Bounds().Dy()-30; y++ {
-		for x := singleNarrowWidth / 2; x < singleNarrowWidth-30; x++ {
+	for y := 330; y < img.Bounds().Dy()-24; y++ {
+		for x := singleNarrowWidth / 3; x < singleNarrowWidth-20; x++ {
 			if color.RGBAModel.Convert(img.At(x, y)) == pal.badgeSuccess.bg {
 				badgePixels++
 			}
 		}
 	}
-	if badgePixels < 2000 {
+	if badgePixels < 1500 {
 		t.Fatalf("expected multiline metric value to keep semantic badge container, found only %d badge pixels", badgePixels)
 	}
 
@@ -1924,19 +1918,19 @@ func TestTopologyNumericSortingAdaptiveWidthBadgesAndDiagnostics(t *testing.T) {
 		t.Fatalf("topology diagnostics = %+v, want 1 timeout diagnostic", diags)
 	}
 
-	pt := prepareTopology(face, view, 0, true, Options{MaskIP: boolPtr(false), Lang: "en"})
+	pt := prepareTopology(face, view, Options{MaskIP: boolPtr(false), Lang: "en"})
 	if len(pt.exitSections) != 14 {
 		t.Fatalf("expected 14 grouped exit sections, got %d", len(pt.exitSections))
 	}
 	if pt.exitSections[1].entryTag != "#1,2,3,4" {
 		t.Fatalf("section[1].entryTag = %q, want #1,2,3,4", pt.exitSections[1].entryTag)
 	}
-	badgeText, _ := entryBadgeLayout(face, min(180, (pt.width-48)/3), pt.exitSections[1].entryTag)
+	badgeText, _ := entryBadgeLayout(face, min(160, (pt.width-32)/3), pt.exitSections[1].entryTag)
 	if badgeText != "#1,2,3,4" {
 		t.Fatalf("multi-entry section header badge clipped to %q", badgeText)
 	}
-	if len(pt.summaryRows) == 0 || len(pt.diagLines) == 0 {
-		t.Fatalf("expected topology summary and diagnostics, got summary=%d diags=%d", len(pt.summaryRows), len(pt.diagLines))
+	if len(pt.diagLines) == 0 {
+		t.Fatalf("expected topology diagnostics, got 0")
 	}
 	if pngBytes, err := RenderViewWithOptions(view, Options{MaskIP: boolPtr(false), Lang: "en"}); err != nil {
 		t.Fatal(err)
@@ -2228,15 +2222,15 @@ func TestTopologyExitRowHeightMatchesDrawWeight(t *testing.T) {
 			Metrics: []model.MetricView{{ItemID: "topology.exit_v6", BackendID: "b1", Label: "IPv6 Exit", Status: model.StatusSuccess, Network: &exit}},
 		}},
 	}
-	pt := prepareTopology(face, view, 0, true, Options{MaskIP: boolPtr(false), Lang: "en"})
+	pt := prepareTopology(face, view, Options{MaskIP: boolPtr(false), Lang: "en"})
 	if len(pt.exitSections) != 1 || len(pt.exitSections[0].rows) != 1 {
 		t.Fatalf("unexpected topology exit sections=%d", len(pt.exitSections))
 	}
 	row := pt.exitSections[0].rows[0]
 	for col := 0; col < pt.outColNode; col++ {
 		wt := exitColWeight(col, pt.outColCIDR, pt.outColNode)
-		lines := wrapTextW(face, row.vals[col], 13, wt, pt.outWidths[col]-20)
-		needH := max(40, 19*len(lines)+18)
+		lines := wrapTextW(face, row.vals[col], 12, wt, pt.outWidths[col]-16)
+		needH := max(32, 17*len(lines)+14)
 		if row.h < needH {
 			t.Fatalf("col %d (wt=%d) drawn lines=%d need height %d > prepared height %d", col, wt, len(lines), needH, row.h)
 		}
@@ -2245,7 +2239,7 @@ func TestTopologyExitRowHeightMatchesDrawWeight(t *testing.T) {
 	for _, nl := range row.nodeLines {
 		nodeLines += len(nl)
 	}
-	if needH := max(40, 19*nodeLines+18); row.h < needH {
+	if needH := max(32, 17*nodeLines+14); row.h < needH {
 		t.Fatalf("node col drawn lines=%d need height %d > prepared height %d", nodeLines, needH, row.h)
 	}
 }
@@ -2291,14 +2285,13 @@ func TestVectorPrimitivesAreBandSafeAcrossThemes(t *testing.T) {
 		for _, scale := range []int{1, 2} {
 			drawScene := func(img *image.RGBA) {
 				c := sheetCanvas{img: img, pal: pal, scale: scale}
-				c.hGradientRect3(0, 0, logicalW, 6, pal.accent, pal.accent2, pal.accent3)
-				c.softShadowCard(14, 16, 130, 80, 12)
-				c.softShadowCard(160, 16, 146, 180, 12)
-				c.hGradientRoundRect(24, 30, 110, 16, 8, pal.speedDown, pal.speedDownEnd)
-				c.ringGauge(80, 148, 22, 5, 0.78, pal.gaugeTrack, pal.success, pal.accent3)
-				c.progressCapsule(20, 188, 120, 6, 0.65, pal.gaugeTrack, pal.speedUp, pal.speedUpEnd)
-				c.cubicBezierRibbon(170, 52, 215, 52, 245, 160, 290, 160, 3.2, pal.flowColor(0), pal.flowColor(1), 0.68)
-				c.cubicBezierRibbon(290, 60, 220, 120, 260, 180, 172, 172, 2.2, pal.flowColor(2), pal.flowColor(3), 0.55)
+				c.card(14, 16, 130, 80, 8)
+				c.card(160, 16, 146, 180, 8)
+				c.roundRect(24, 30, 110, 18, 5, pal.badgeInfo.bg)
+				c.roundRectBorder(24, 58, 110, 24, 6, pal.surfaceSubtle, pal.border)
+				c.circle(80, 148, 18, pal.accent)
+				c.fillAreaSegment(170, 80, 290, 140, 180, pal.speedDown, 0.20, 0.02)
+				c.lineSegment(170, 80, 290, 140, 2.0, pal.speedDown, 1.0)
 			}
 
 			physW, physH := logicalW*scale, logicalH*scale
@@ -2372,23 +2365,15 @@ func TestMatrixBandwidthBarsPeakHighlightAndHealthGauge(t *testing.T) {
 		t.Fatal(err)
 	}
 	ml := sizeMatrix(face, view, Options{})
-	pm := ml.prepare(face, view, false, true, Options{})
+	pm := ml.prepare(face, view, false, Options{})
 	if pm.colBWCount[1] != 2 || pm.colMaxBW[1] != 420.5 {
 		t.Fatalf("download bw stats = count:%d max:%.1f, want 2 / 420.5", pm.colBWCount[1], pm.colMaxBW[1])
 	}
 	if pm.colBWCount[2] != 2 || pm.colMaxBW[2] != 185.0 {
 		t.Fatalf("upload bw stats = count:%d max:%.1f, want 2 / 185.0", pm.colBWCount[2], pm.colMaxBW[2])
 	}
-	foundGauge := false
-	for _, row := range pm.summaryRows {
-		for _, k := range row {
-			if k.hasGauge && k.gaugePct > 0.6 && k.gaugePct < 0.7 {
-				foundGauge = true
-			}
-		}
-	}
-	if !foundGauge {
-		t.Fatalf("expected Healthy KPI card to configure ringGauge (~67%%), rows=%+v", pm.summaryRows)
+	if len(pm.summaryItems) == 0 || pm.summaryItems[0].val != "2/3" {
+		t.Fatalf("expected compact summary line to start with Healthy 2/3, got %+v", pm.summaryItems)
 	}
 
 	for _, theme := range model.ReportThemes() {
@@ -2401,10 +2386,10 @@ func TestMatrixBandwidthBarsPeakHighlightAndHealthGauge(t *testing.T) {
 		if err != nil {
 			t.Fatalf("theme=%s decode: %v", theme, err)
 		}
-		// Verify both download and upload speed gradient endpoints appear in the matrix body.
+		// Verify both download and upload semantic text colors appear in the matrix body.
 		var downPx, upPx int
 		b := img.Bounds()
-		for y := matrixHeaderH + pm.summaryH; y < b.Max.Y-40; y++ {
+		for y := matrixHeaderH + 10 + pm.headerRowH; y < b.Max.Y-28; y++ {
 			for x := b.Min.X; x < b.Max.X; x++ {
 				c := color.RGBAModel.Convert(img.At(x, y)).(color.RGBA)
 				if c == pal.speedDown {
@@ -2416,19 +2401,18 @@ func TestMatrixBandwidthBarsPeakHighlightAndHealthGauge(t *testing.T) {
 			}
 		}
 		if downPx < 20 || upPx < 20 {
-			t.Fatalf("theme=%s expected download/upload speed bar ink, got down=%d up=%d", theme, downPx, upPx)
+			t.Fatalf("theme=%s expected download/upload semantic numeral ink, got down=%d up=%d", theme, downPx, upPx)
 		}
 	}
 }
 
-func TestTopologyBezierFlowGraphAndLargeDegradation(t *testing.T) {
+func TestStandaloneTopologyDenoisedTableAndColumnHiding(t *testing.T) {
 	face, err := loadedFont()
 	if err != nil {
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
 
-	// 1. Moderate topology (2 entries -> 4 exits): Bezier flow canvas is enabled and draws colored curves.
 	e1 := netinfo.Network{Family: "IPv4", CIDR: "113.108.10.0/24", Country: "CN", ASN: 4134, Organization: "Chinanet"}
 	e2 := netinfo.Network{Family: "IPv4", CIDR: "203.0.113.0/24", Country: "HK", ASN: 4515, Organization: "HKT"}
 	exits := []netinfo.Network{
@@ -2449,179 +2433,38 @@ func TestTopologyBezierFlowGraphAndLargeDegradation(t *testing.T) {
 		},
 	}
 
-	pt := prepareTopology(face, moderate, 0, true, Options{Lang: "en"})
-	if !pt.flow.enabled || len(pt.flow.entries) != 2 || len(pt.flow.exits) != 4 || len(pt.flow.edges) != 4 {
-		t.Fatalf("moderate topology flow = enabled:%v entries:%d exits:%d edges:%d", pt.flow.enabled, len(pt.flow.entries), len(pt.flow.exits), len(pt.flow.edges))
+	pt := prepareTopology(face, moderate, Options{Lang: "en"})
+	if len(pt.groups) != 2 || pt.uniqueExits != 4 || len(pt.exitSections) != 2 {
+		t.Fatalf("moderate topology = groups:%d exits:%d sections:%d", len(pt.groups), pt.uniqueExits, len(pt.exitSections))
 	}
-	// Verify English flow labels have zero hardcoded CJK.
-	locEN := localeFor("en")
-	for _, s := range []string{locEN.flowTitle, locEN.flowEntryHeader, locEN.flowExitHeader, locEN.flowSummaryTag(2, 4), locEN.flowNodeBadge(3)} {
-		if containsCJK(s) {
-			t.Fatalf("English topology flow string leaked CJK: %q", s)
-		}
-	}
-
 	for _, theme := range model.ReportThemes() {
-		pal := paletteFor(theme)
 		data, err := RenderViewWithOptions(moderate, Options{Scale: 1, Theme: theme, Lang: "en"})
 		if err != nil {
 			t.Fatalf("theme=%s render moderate topology: %v", theme, err)
 		}
-		img, err := png.Decode(bytes.NewReader(data))
+		cfg, err := png.DecodeConfig(bytes.NewReader(data))
 		if err != nil {
 			t.Fatalf("theme=%s decode moderate topology: %v", theme, err)
 		}
-		// Middle corridor of the flow canvas should contain non-background ribbon pixels.
-		flowTop := matrixHeaderH + 14 + max(kpiCardH, pt.summaryH) + 14 + 40 + 26
-		flowBot := flowTop + pt.flow.diagramH
-		midX0 := pt.width/2 - 30
-		midX1 := pt.width/2 + 30
-		ribbonPx := 0
-		for y := flowTop; y < flowBot && y < img.Bounds().Max.Y; y++ {
-			for x := midX0; x < midX1; x++ {
-				if color.RGBAModel.Convert(img.At(x, y)) != pal.plotBg {
-					ribbonPx++
-				}
-			}
-		}
-		if ribbonPx < 80 {
-			t.Fatalf("theme=%s expected visible Bezier ribbons in flow corridor, got %d pixels", theme, ribbonPx)
+		// Compact denoised topology without flow canvas / KPI wall / triple repetition stays concise.
+		if cfg.Height > 380 {
+			t.Fatalf("theme=%s 4-node denoised topology height = %d, expected compact <= 380", theme, cfg.Height)
 		}
 	}
 
-	// Hidden entry or hidden exit disables flow canvas cleanly.
-	if ptHideIn := prepareTopology(face, moderate, 0, true, Options{HideColumns: []string{"entry"}}); ptHideIn.flow.enabled {
-		t.Fatal("flow graph should disable when entry column is hidden")
+	// Hidden entry renders flat exit rows without entry group headers; hidden exit renders entry summary table.
+	ptHideIn := prepareTopology(face, moderate, Options{HideColumns: []string{"entry"}})
+	if len(ptHideIn.exitSections) != 1 || ptHideIn.exitSections[0].headerH != 0 {
+		t.Fatalf("HideColumns=[entry] should flatten exit sections without entry header, got %+v", ptHideIn.exitSections)
 	}
-	if ptHideOut := prepareTopology(face, moderate, 0, true, Options{HideColumns: []string{"exit"}}); ptHideOut.flow.enabled {
-		t.Fatal("flow graph should disable when exit column is hidden")
-	}
-
-	// 2. Oversized topology (13 entries > 12) degrades gracefully to tables without flow canvas.
-	var bigNodes []model.NodeView
-	for i := 1; i <= 13; i++ {
-		ent := netinfo.Network{Family: "IPv4", CIDR: fmt.Sprintf("203.0.%d.0/24", i), Country: "HK", ASN: uint32(4500 + i), Organization: "ISP"}
-		ex := netinfo.Network{Family: "IPv4", CIDR: fmt.Sprintf("198.51.%d.0/24", i), Country: "JP", ASN: uint32(2900 + i), Organization: "ExitISP"}
-		bigNodes = append(bigNodes, model.NodeView{
-			NodeID: fmt.Sprintf("n%02d", i), Name: fmt.Sprintf("Node-%02d", i),
-			Entries: []netinfo.Network{ent},
-			Metrics: []model.MetricView{{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &ex}},
-		})
-	}
-	bigTopo := model.ReportView{
-		Title: defaultReportTitle, State: model.TaskCompleted,
-		BackendNames: map[string]string{"b1": "上海"},
-		Page:         model.NewPage(0, 50, len(bigNodes)), GeneratedAt: at,
-		Nodes: bigNodes,
-	}
-	ptBig := prepareTopology(face, bigTopo, 0, true, Options{MaskIP: boolPtr(false)})
-	if ptBig.flow.enabled {
-		t.Fatalf("oversized topology with %d entries (>%d) should gracefully disable flow canvas", len(ptBig.groups), topoFlowMaxEntries)
-	}
-	if data, err := RenderViewWithOptions(bigTopo, Options{Scale: 1, MaskIP: boolPtr(false)}); err != nil {
-		t.Fatalf("render oversized topology: %v", err)
+	if data, err := RenderViewWithOptions(moderate, Options{Scale: 1, HideColumns: []string{"exit"}, ViewMode: model.ReportViewTopology}); err != nil {
+		t.Fatalf("render topology with hidden exit: %v", err)
 	} else if _, err := png.Decode(bytes.NewReader(data)); err != nil {
-		t.Fatalf("decode oversized topology: %v", err)
-	}
-
-	// 3. Oversized exits (25 exits > 24 with 2 entries) also degrades gracefully.
-	var wideExitNodes []model.NodeView
-	for i := 1; i <= 25; i++ {
-		ent := e1
-		if i > 12 {
-			ent = e2
-		}
-		ex := netinfo.Network{Family: "IPv4", CIDR: fmt.Sprintf("198.51.%d.0/24", i), Country: "US", ASN: uint32(13000 + i), Organization: "Carrier"}
-		wideExitNodes = append(wideExitNodes, model.NodeView{
-			NodeID: fmt.Sprintf("w%02d", i), Name: fmt.Sprintf("Wide-%02d", i),
-			Entries: []netinfo.Network{ent},
-			Metrics: []model.MetricView{{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &ex}},
-		})
-	}
-	wideExitTopo := model.ReportView{
-		Title: defaultReportTitle, State: model.TaskCompleted,
-		BackendNames: map[string]string{"b1": "上海"},
-		Page:         model.NewPage(0, 50, len(wideExitNodes)), GeneratedAt: at,
-		Nodes: wideExitNodes,
-	}
-	ptWide := prepareTopology(face, wideExitTopo, 0, true, Options{MaskIP: boolPtr(false)})
-	if ptWide.flow.enabled {
-		t.Fatalf("oversized topology with %d exits (>%d) should gracefully disable flow canvas", ptWide.uniqueExits, topoFlowMaxExits)
+		t.Fatalf("decode topology with hidden exit: %v", err)
 	}
 }
 
-func TestSingleNodeMetricTileFitMatchesDrawnGeometryAndAvoidsOverlap(t *testing.T) {
-	face, err := loadedFont()
-	if err != nil {
-		t.Fatal(err)
-	}
-	const narrowTileW = (singleNarrowWidth - 48 - 12) / 2 // 330pt on 720pt narrow single-node sheet
-
-	// 1. Borderline long badge / latency / text metrics that exceed exact drawn
-	// geometry must NOT claim fitsTile=true (they fall back cleanly to wideRows).
-	borderlineBadge := model.MetricView{
-		ItemID: "service.netflix", Status: model.StatusSuccess,
-		UnlockLevel: model.UnlockFull,
-	}
-	// Long label + medium badge value that used to pass 12pt/62pad or hit w-96 truncation:
-	if metricFitsTile(face, "IP 质量与风控检测", "88.5 · Hosting · VPN · Tor", borderlineBadge, true, narrowTileW) {
-		t.Fatal("oversized label+badge must fall back to wideRows on narrow 330pt tile")
-	}
-	// Tight badge where label(13pt)+val(13pt)+76 > 330 must not squeeze or truncate:
-	if metricFitsTile(face, "Disney+ Streaming", "Originals 🇸🇬 SG · Cross-Region", borderlineBadge, true, narrowTileW) {
-		t.Fatal("wide badge value must fall back to wideRows rather than truncating in tile")
-	}
-
-	// 2. Any metric that DOES pass metricFitsTile must have >= 16pt clear gap
-	// between label and value/badge AND zero badge truncation.
-	fitCases := []struct {
-		name    string
-		label   string
-		val     string
-		m       model.MetricView
-		isBadge bool
-	}{
-		{"short tcp", "TCP 延迟", "38.40 ms", model.MetricView{ItemID: "latency.tcp", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 38.4}, false},
-		{"short loss", "RTT 丢包率", "0%", model.MetricView{ItemID: "latency.loss", Unit: model.UnitPercent, Status: model.StatusSuccess, HasValue: true, Value: 0}, false},
-		{"short unlock", "Netflix", "解锁 🇭🇰 HK", borderlineBadge, true},
-		{"medium stun", "UDP 类型", "Port Restricted Cone", model.MetricView{ItemID: "network.udp", Status: model.StatusSuccess, NATType: model.NATPortRestrictedCone}, true},
-		{"short exit", "出口地区", "🇭🇰 香港 · AS4515", model.MetricView{ItemID: "topology.exit_ip", Status: model.StatusSuccess}, false},
-	}
-	for _, tc := range fitCases {
-		if !metricFitsTile(face, tc.label, tc.val, tc.m, tc.isBadge, narrowTileW) {
-			continue
-		}
-		labelW := int(math.Ceil(face.measureW(tc.label, 13, weightMedium)))
-		labelRight := tileLabelLeft + labelW
-		if tc.isBadge {
-			tw := int(math.Ceil(face.measureW(tc.val, 13, weightSemiBold)))
-			maxBadgeW := max(40, narrowTileW-tileLabelLeft-labelW-tileMinGap-tileRightPad)
-			if tw+tileBadgePadX > maxBadgeW {
-				t.Fatalf("%s: badge width %d exceeds maxBadgeW %d (would truncate prematurely)", tc.name, tw+tileBadgePadX, maxBadgeW)
-			}
-			bw := min(maxBadgeW, tw+tileBadgePadX)
-			bx := narrowTileW - tileRightPad - bw
-			if bx-labelRight < tileMinGap {
-				t.Fatalf("%s: badge left %d - label right %d = %d < min gap %d", tc.name, bx, labelRight, bx-labelRight, tileMinGap)
-			}
-		} else {
-			wt := weightSemiBold
-			if isTileLatencyOrLoss(tc.m) {
-				wt = weightBold
-			}
-			valW := int(math.Ceil(face.measureW(tc.val, 15, wt)))
-			if isTileLatencyOrLoss(tc.m) {
-				valW = max(tileLatencyBarW, valW)
-			}
-			valLeft := narrowTileW - tileRightPad - valW
-			if valLeft-labelRight < tileMinGap {
-				t.Fatalf("%s: value left %d - label right %d = %d < min gap %d", tc.name, valLeft, labelRight, valLeft-labelRight, tileMinGap)
-			}
-		}
-	}
-
-	// 3. Render a 720pt narrow single-node sheet with both compact and borderline
-	// fallback metrics and verify crisp rendering in light & dark themes.
+func TestSingleNodeUnifiedTableAvoidsOverlapAndKeepsCompactWidth(t *testing.T) {
 	at := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	view := model.ReportView{
 		Title: defaultReportTitleEN, State: model.TaskCompleted,
@@ -2637,7 +2480,7 @@ func TestSingleNodeMetricTileFitMatchesDrawnGeometryAndAvoidsOverlap(t *testing.
 			},
 		}},
 	}
-	for _, theme := range []string{model.ReportThemeLight, model.ReportThemeDark} {
+	for _, theme := range model.ReportThemes() {
 		data, err := RenderViewWithOptions(view, Options{Scale: 1, Theme: theme, Lang: "en"})
 		if err != nil {
 			t.Fatalf("theme=%s render narrow single-node: %v", theme, err)
@@ -2649,182 +2492,8 @@ func TestSingleNodeMetricTileFitMatchesDrawnGeometryAndAvoidsOverlap(t *testing.
 		if cfg.Width != singleNarrowWidth {
 			t.Fatalf("theme=%s width = %d, want %d", theme, cfg.Width, singleNarrowWidth)
 		}
-	}
-}
-
-func TestBandedShadowClippingMatchesFullFrameForKPIAndFlowCards(t *testing.T) {
-	face, err := loadedFont()
-	if err != nil {
-		t.Fatal(err)
-	}
-	at := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
-	e1 := netinfo.Network{Family: "IPv4", CIDR: "113.108.10.0/24", Country: "CN", ASN: 4134, Organization: "Chinanet"}
-	ex1 := netinfo.Network{Family: "IPv4", CIDR: "198.51.100.0/24", Country: "JP", ASN: 2914, Organization: "NTT"}
-	ex2 := netinfo.Network{Family: "IPv4", CIDR: "198.51.101.0/24", Country: "US", ASN: 13335, Organization: "Cloudflare"}
-
-	pal := lightPalette()
-	opts := Options{Theme: model.ReportThemeLight, Scale: 1}
-
-	// Verify standalone topology (KPI cards + Bezier flow card) produces byte-identical
-	// pixels when sliced right through the 5pt shadow below KPI and flow cards.
-	topoView := model.ReportView{
-		Title: defaultReportTitle, State: model.TaskCompleted,
-		BackendNames: map[string]string{"b1": "上海"},
-		Page:         model.NewPage(0, 10, 2), GeneratedAt: at,
-		Nodes: []model.NodeView{
-			{NodeID: "n1", Name: "JP-01", Entries: []netinfo.Network{e1}, Metrics: []model.MetricView{{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &ex1}}},
-			{NodeID: "n2", Name: "US-02", Entries: []netinfo.Network{e1}, Metrics: []model.MetricView{{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 出口", Status: model.StatusSuccess, Network: &ex2}}},
-		},
-	}
-	pt := prepareTopology(face, topoView, 0, true, opts)
-	h := pt.draw(nil, face, topoView, pal, 1, opts)
-
-	kpiBottom := matrixHeaderH + 14 + max(kpiCardH, pt.summaryH)
-	flowBottom := kpiBottom + 14 + pt.flow.cardH
-
-	full := image.NewRGBA(image.Rect(0, 0, pt.width, h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < pt.width; x++ {
-			full.SetRGBA(x, y, pal.paper)
-		}
-	}
-	pt.draw(full, face, topoView, pal, 1, opts)
-
-	// Cut horizontal bands at exact card bottoms (kpiBottom+1 and flowBottom+1)
-	// so the lower 4px of each softShadowCard lands in the NEXT band.
-	seams := []int{0, kpiBottom + 1, flowBottom + 1, h}
-	banded := image.NewRGBA(image.Rect(0, 0, pt.width, h))
-	for i := 0; i < len(seams)-1; i++ {
-		y0, y1 := seams[i], seams[i+1]
-		band := banded.SubImage(image.Rect(0, y0, pt.width, y1)).(*image.RGBA)
-		for y := y0; y < y1; y++ {
-			for x := 0; x < pt.width; x++ {
-				band.SetRGBA(x, y, pal.paper)
-			}
-		}
-		pt.draw(band, face, topoView, pal, 1, opts)
-	}
-	if !bytes.Equal(full.Pix, banded.Pix) {
-		t.Fatalf("topology banded render with seams at card shadow edges (%v) diverged from full-frame render", seams)
-	}
-
-	// Same shadow-seam check for matrix KPI grid.
-	matView := model.ReportView{
-		Title: defaultReportTitle, State: model.TaskCompleted,
-		BackendNames: map[string]string{"b1": "上海"},
-		Page:         model.NewPage(0, 10, 2), GeneratedAt: at,
-		Nodes: []model.NodeView{
-			{NodeID: "n1", Name: "HK-01", Protocol: "vless", Metrics: []model.MetricView{{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 35, DisplayValue: "35.00 ms"}}},
-			{NodeID: "n2", Name: "JP-01", Protocol: "trojan", Metrics: []model.MetricView{{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 65, DisplayValue: "65.00 ms"}}},
-		},
-	}
-	ml := sizeMatrix(face, matView, opts)
-	pm := ml.prepare(face, matView, false, true, opts)
-	mh := pm.draw(nil, face, matView, pal, 1, opts)
-	mKpiBottom := matrixHeaderH + 14 + max(kpiCardH, pm.summaryH)
-
-	mFull := image.NewRGBA(image.Rect(0, 0, ml.width, mh))
-	for y := 0; y < mh; y++ {
-		for x := 0; x < ml.width; x++ {
-			mFull.SetRGBA(x, y, pal.paper)
-		}
-	}
-	pm.draw(mFull, face, matView, pal, 1, opts)
-
-	mBanded := image.NewRGBA(image.Rect(0, 0, ml.width, mh))
-	for _, seg := range [][2]int{{0, mKpiBottom + 1}, {mKpiBottom + 1, mh}} {
-		band := mBanded.SubImage(image.Rect(0, seg[0], ml.width, seg[1])).(*image.RGBA)
-		for y := seg[0]; y < seg[1]; y++ {
-			for x := 0; x < ml.width; x++ {
-				band.SetRGBA(x, y, pal.paper)
-			}
-		}
-		pm.draw(band, face, matView, pal, 1, opts)
-	}
-	if !bytes.Equal(mFull.Pix, mBanded.Pix) {
-		t.Fatalf("matrix banded render with seam at KPI shadow edge (y=%d) diverged from full-frame render", mKpiBottom+1)
-	}
-}
-
-func TestBrandWordmarkDynamicWidthPreventsTitleOverlap(t *testing.T) {
-	face, err := loadedFont()
-	if err != nil {
-		t.Fatal(err)
-	}
-	pal := lightPalette()
-	longBrand := "Shione Enterprise Telemetry Cloud Edition"
-	longTitle := "Ultra Long Custom Benchmark Title That Must Truncate Cleanly Before Reaching The Brand Pill"
-	pillW := sheetCanvas{face: face, pal: pal, scale: 1}.brandWordmark(700, 17, 26, longBrand)
-	if pillW <= 180 {
-		t.Fatalf("expected long brand pillW > 180, got %d", pillW)
-	}
-
-	at := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
-	entry := netinfo.Network{Family: "IPv4", CIDR: "203.0.113.0/24", Country: "HK", ASN: 4515, Organization: "HKT"}
-	exit := netinfo.Network{Family: "IPv4", CIDR: "198.51.100.0/24", Country: "JP", ASN: 2914, Organization: "NTT"}
-
-	layouts := map[string]struct {
-		view       model.ReportView
-		titleBandY [2]int
-	}{
-		"matrix": {
-			view: model.ReportView{
-				Title: longTitle, State: model.TaskCompleted, BackendNames: map[string]string{"b1": "Local"},
-				Page: model.NewPage(0, 10, 2), GeneratedAt: at,
-				Nodes: []model.NodeView{
-					{NodeID: "n1", Name: "HK-01", Protocol: "vless", Metrics: []model.MetricView{{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 35, DisplayValue: "35.00 ms"}}},
-					{NodeID: "n2", Name: "JP-01", Protocol: "trojan", Metrics: []model.MetricView{{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 55, DisplayValue: "55.00 ms"}}},
-				},
-			},
-			titleBandY: [2]int{16, 42},
-		},
-		"single": {
-			view: model.ReportView{
-				Title: longTitle, State: model.TaskCompleted, BackendNames: map[string]string{"b1": "Local"},
-				Page: model.NewPage(0, 10, 1), GeneratedAt: at,
-				Nodes: []model.NodeView{
-					{NodeID: "n1", Name: "HK-01", Protocol: "vless", Metrics: []model.MetricView{{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 35, DisplayValue: "35.00 ms"}}},
-				},
-			},
-			titleBandY: [2]int{14, 34},
-		},
-		"topology": {
-			view: model.ReportView{
-				Title: longTitle, State: model.TaskCompleted, BackendNames: map[string]string{"b1": "Local"},
-				Page: model.NewPage(0, 10, 2), GeneratedAt: at,
-				Nodes: []model.NodeView{
-					{NodeID: "n1", Name: "HK-01", Entries: []netinfo.Network{entry}, Metrics: []model.MetricView{{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 Exit", Status: model.StatusSuccess, Network: &exit}}},
-					{NodeID: "n2", Name: "JP-01", Entries: []netinfo.Network{entry}, Metrics: []model.MetricView{{ItemID: "topology.exit_v4", BackendID: "b1", Label: "IPv4 Exit", Status: model.StatusSuccess, Network: &exit}}},
-				},
-			},
-			titleBandY: [2]int{16, 42},
-		},
-	}
-
-	for name, tc := range layouts {
-		data, err := RenderViewWithOptions(tc.view, Options{Scale: 1, Theme: model.ReportThemeLight, Title: longTitle, Brand: longBrand})
-		if err != nil {
-			t.Fatalf("%s render: %v", name, err)
-		}
-		img, err := png.Decode(bytes.NewReader(data))
-		if err != nil {
-			t.Fatalf("%s decode: %v", name, err)
-		}
-		// Inspect a clean 10px gutter immediately left of the brand pill; it must contain
-		// only header gradient pixels (no dark title text ink colliding into the brand pill).
-		w := img.Bounds().Dx()
-		pillLeft := w - 24 - pillW
-		for y := tc.titleBandY[0]; y < tc.titleBandY[1]; y++ {
-			for x := pillLeft - 11; x <= pillLeft-2; x++ {
-				got := color.RGBAModel.Convert(img.At(x, y)).(color.RGBA)
-				want := lerpRGBA(pal.headerGradStart, pal.headerGradEnd, float64(x)/float64(max(1, w-1)))
-				dr := int(got.R) - int(want.R)
-				dg := int(got.G) - int(want.G)
-				db := int(got.B) - int(want.B)
-				if dr < -2 || dr > 2 || dg < -2 || dg > 2 || db < -2 || db > 2 {
-					t.Fatalf("%s: title text overlapped brand gutter at (%d,%d): got=%v want=%v (pillLeft=%d)", name, x, y, got, want, pillLeft)
-				}
-			}
+		if cfg.Height > 320 {
+			t.Fatalf("theme=%s 4-metric single-node unified table height = %d, expected compact <= 320", theme, cfg.Height)
 		}
 	}
 }
@@ -2835,46 +2504,7 @@ func TestPrecisionMinimalistVisualInvariantsAndBandedEquivalence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Tight hairline card shadow: no horizontal side bloat or >2px bottom haze,
-	// while keeping grounded 1-2px underside shadow and single-encoding Bento metric tiles.
-	for _, theme := range model.ReportThemes() {
-		pal := paletteFor(theme)
-		img := image.NewRGBA(image.Rect(0, 0, 260, 120))
-		for y := 0; y < 120; y++ {
-			for x := 0; x < 260; x++ {
-				img.SetRGBA(x, y, pal.paper)
-			}
-		}
-		c := sheetCanvas{img: img, face: face, pal: pal, scale: 1}
-		m := model.MetricView{
-			ItemID: "latency.tcp", Unit: model.UnitMillisecond,
-			Status: model.StatusSuccess, HasValue: true, Value: 42.5,
-		}
-		drawMetricTile(c, 20, 20, 220, 52, "TCP 延迟", "42.50 ms", m, pal.success, false)
-
-		// Outside left edge and 3px below card must stay pure paper (tight shadow, zero diffuse haze).
-		if got := img.RGBAAt(19, 46); got != pal.paper {
-			t.Fatalf("theme=%s left exterior pixel = %v, want pure paper %v (no side shadow bloat)", theme, got, pal.paper)
-		}
-		if got := img.RGBAAt(130, 75); got != pal.paper {
-			t.Fatalf("theme=%s 3px-below shadow pixel = %v, want pure paper %v", theme, got, pal.paper)
-		}
-		// 1px directly below card bottom should carry grounded shadow darkening.
-		if got := img.RGBAAt(130, 72); got == pal.paper {
-			t.Fatalf("theme=%s expected grounded 1px bottom shadow below card", theme)
-		}
-		// Left interior edge of Bento tile must be pure surface (redundant left stripe removed).
-		if got := img.RGBAAt(22, 46); got != pal.surface {
-			t.Fatalf("theme=%s tile left interior = %v, want pure surface %v (no left color bar)", theme, got, pal.surface)
-		}
-		// Single semantic status dot center at (x+14, y+h/2) renders semantic tone.
-		if got := img.RGBAAt(34, 46); got != pal.success {
-			t.Fatalf("theme=%s tile status dot center = %v, want %v", theme, got, pal.success)
-		}
-	}
-
-	// 2. All 4 themes render single-node, matrix, and topology flow sheets with byte-exact
-	// banded equivalence (64px strips crossing cards, speed plots, capsules, and Bezier ports).
+	// 1. Minimalist flat header & cards: zero gradient ribbon, zero shadow bloat, clean title-timestamp gutter.
 	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	e1 := netinfo.Network{Family: "IPv4", CIDR: "113.108.10.0/24", Country: "CN", ASN: 4134, Organization: "Chinanet"}
 	e2 := netinfo.Network{Family: "IPv4", CIDR: "203.0.113.0/24", Country: "HK", ASN: 4515, Organization: "HKT"}
@@ -2912,11 +2542,13 @@ func TestPrecisionMinimalistVisualInvariantsAndBandedEquivalence(t *testing.T) {
 				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 32, DisplayValue: "32.00 ms"},
 				{ItemID: "bandwidth.download", BackendID: "b1", Label: "下载速度", Kind: model.MetricDownload, Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: 360, DisplayValue: "360.00 Mbps"},
 				{ItemID: "service.netflix", BackendID: "b1", Label: "Netflix", Kind: model.MetricService, Status: model.StatusSuccess, Summary: "解锁 🇭🇰 HK", UnlockLevel: model.UnlockFull},
+				{ItemID: "topology.exit_ip", BackendID: "b1", Label: "出口 IP 与地区", Unit: model.UnitIP, Status: model.StatusSuccess, HasText: true, Text: "🇯🇵 日本 · AS2914", Network: &ex1},
 			}},
 			{NodeID: "n2", Name: "🇯🇵 JP-02", Protocol: "trojan", Entrance: formatNetwork(e1, true), Metrics: []model.MetricView{
 				{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusTimeout},
 				{ItemID: "bandwidth.download", BackendID: "b1", Label: "下载速度", Kind: model.MetricDownload, Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: 180, DisplayValue: "180.00 Mbps"},
 				{ItemID: "service.netflix", BackendID: "b1", Label: "Netflix", Kind: model.MetricService, Status: model.StatusPartial, Summary: "仅自制 🇯🇵 JP", UnlockLevel: model.UnlockPartial},
+				{ItemID: "topology.exit_ip", BackendID: "b1", Label: "出口 IP 与地区", Unit: model.UnitIP, Status: model.StatusSuccess, HasText: true, Text: "🇺🇸 美国 · AS13335", Network: &ex2},
 			}},
 		},
 	}
@@ -2967,13 +2599,25 @@ func TestPrecisionMinimalistVisualInvariantsAndBandedEquivalence(t *testing.T) {
 		})
 
 		ml := sizeMatrix(face, matrixView, opts)
-		pm := ml.prepare(face, matrixView, false, true, opts)
+		pm := ml.prepare(face, matrixView, false, opts)
 		mh := pm.draw(nil, face, matrixView, pal, 1, opts)
 		checkBanded(t, theme+"/matrix", pal, ml.width, mh, func(dst *image.RGBA) {
 			pm.draw(dst, face, matrixView, pal, 1, opts)
 		})
 
-		pt := prepareTopology(face, topoView, 0, true, opts)
+		// Top pixel row of matrix must be pure flat surface (no rainbow gradient bar).
+		flatImg := image.NewRGBA(image.Rect(0, 0, ml.width, mh))
+		for y := 0; y < mh; y++ {
+			for x := 0; x < ml.width; x++ {
+				flatImg.SetRGBA(x, y, pal.paper)
+			}
+		}
+		pm.draw(flatImg, face, matrixView, pal, 1, opts)
+		if got := flatImg.RGBAAt(ml.width/2, 0); got != pal.surface {
+			t.Fatalf("theme=%s matrix top bar pixel(mid,0) = %v, want flat surface %v (no gradient ribbon)", theme, got, pal.surface)
+		}
+
+		pt := prepareTopology(face, topoView, opts)
 		th := pt.draw(nil, face, topoView, pal, 1, opts)
 		checkBanded(t, theme+"/topology", pal, pt.width, th, func(dst *image.RGBA) {
 			pt.draw(dst, face, topoView, pal, 1, opts)

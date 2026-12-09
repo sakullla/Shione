@@ -107,16 +107,14 @@ func TestRunningReportMarksPendingCells(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := Options{}
-	pm := sizeMatrix(face, view, opts).prepare(face, view, false, true, opts)
+	pm := sizeMatrix(face, view, opts).prepare(face, view, false, opts)
 	// Columns: tcp@b1, tcp@b2, exit@b1, exit@b2.
 	if pm.rated[0] != 3 || pm.success[0] != 2 || pm.rated[1] != 0 || pm.rated[2] != 1 {
 		t.Fatalf("rated = %v success = %v, want tcp@b1 3 rated / 2 ok, tcp@b2 0 rated, exit@b1 1 rated", pm.rated, pm.success)
 	}
 	var kpis []string
-	for _, row := range pm.summaryRows {
-		for _, k := range row {
-			kpis = append(kpis, k.label+"="+k.val)
-		}
+	for _, k := range pm.summaryItems {
+		kpis = append(kpis, k.label+"="+k.val)
 	}
 	joined := strings.Join(kpis, ",")
 	if !strings.Contains(joined, "正常=0/1") || !strings.Contains(joined, "异常=1") || !strings.Contains(joined, "等待=2") {
@@ -127,8 +125,8 @@ func TestRunningReportMarksPendingCells(t *testing.T) {
 	if !strings.HasPrefix(joined, "已完成=1/3,") {
 		t.Fatalf("summary KPIs lack completed/total first: %s", joined)
 	}
-	enPM := sizeMatrix(face, en, Options{Lang: "en"}).prepare(face, en, false, true, Options{Lang: "en"})
-	if k := enPM.summaryRows[0][0]; k.label+"="+k.val != "Completed=1/3" {
+	enPM := sizeMatrix(face, en, Options{Lang: "en"}).prepare(face, en, false, Options{Lang: "en"})
+	if k := enPM.summaryItems[0]; k.label+"="+k.val != "Completed=1/3" {
 		t.Fatalf("english completed KPI = %s=%s", k.label, k.val)
 	}
 	// Topology diagnostics list only the real failure, never pending cells.
@@ -222,12 +220,10 @@ func TestFinishedReportSummaryHasNoCompletedKPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pm := sizeMatrix(face, view, Options{}).prepare(face, view, false, true, Options{})
-	for _, row := range pm.summaryRows {
-		for _, k := range row {
-			if k.label == localeFor("zh").kpiCompleted {
-				t.Fatalf("finished report shows %s=%s", k.label, k.val)
-			}
+	pm := sizeMatrix(face, view, Options{}).prepare(face, view, false, Options{})
+	for _, k := range pm.summaryItems {
+		if k.label == localeFor("zh").kpiCompleted {
+			t.Fatalf("finished report shows %s=%s", k.label, k.val)
 		}
 	}
 }
