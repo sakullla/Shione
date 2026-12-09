@@ -128,6 +128,68 @@ describe("normalizeReportRows & computeReportKpis", () => {
     assert.equal(kpis.issues, 1);
     assert.equal(kpis.fastestMs, 28);
   });
+
+  it("treats connected nodes with streaming geo-restriction or non-core unknown/unsupported as healthy while flagging core failures (R10)", () => {
+    const r10Result: ReportResultLike = {
+      backends: ["b1"],
+      node_order: ["ok-restricted", "core-bw-restricted", "core-tcp-unknown", "core-dead", "noncore-only-unknown"],
+      node_names: {
+        "ok-restricted": "Connected-GeoBlocked",
+        "core-bw-restricted": "Download-429",
+        "core-tcp-unknown": "TCP-Unknown",
+        "core-dead": "Dead-Node",
+        "noncore-only-unknown": "No-Observed",
+      },
+      selected_items: [
+        "latency.tcp",
+        "bandwidth.download",
+        "service.netflix",
+        "network.ip_risk",
+        "network.nat",
+      ],
+      measurements: [
+        // Connected node: latency & download ok, netflix restricted, ip_risk unknown, nat unsupported -> HEALTHY
+        { node_id: "ok-restricted", backend_id: "b1", item_id: "latency.tcp", kind: "latency", unit: "ms", status: "success", has_value: true, value: 45 },
+        { node_id: "ok-restricted", backend_id: "b1", item_id: "bandwidth.download", kind: "download", unit: "Mbps", status: "success", has_value: true, value: 120 },
+        { node_id: "ok-restricted", backend_id: "b1", item_id: "service.netflix", kind: "service", unit: "text", status: "restricted", has_value: false, value: 0 },
+        { node_id: "ok-restricted", backend_id: "b1", item_id: "network.ip_risk", kind: "quality", unit: "text", status: "unknown", has_value: false, value: 0 },
+        { node_id: "ok-restricted", backend_id: "b1", item_id: "network.nat", kind: "nat", unit: "text", status: "unsupported", has_value: false, value: 0 },
+
+        // Non-service download restricted (0 bytes + 429) -> ISSUE
+        { node_id: "core-bw-restricted", backend_id: "b1", item_id: "latency.tcp", kind: "latency", unit: "ms", status: "success", has_value: true, value: 50 },
+        { node_id: "core-bw-restricted", backend_id: "b1", item_id: "bandwidth.download", kind: "download", unit: "Mbps", status: "restricted", has_value: false, value: 0 },
+
+        // Core latency unknown -> ISSUE
+        { node_id: "core-tcp-unknown", backend_id: "b1", item_id: "latency.tcp", kind: "latency", unit: "ms", status: "unknown", has_value: false, value: 0 },
+        { node_id: "core-tcp-unknown", backend_id: "b1", item_id: "service.netflix", kind: "service", unit: "text", status: "success", has_value: false, value: 0 },
+
+        // Core latency failed -> ISSUE
+        { node_id: "core-dead", backend_id: "b1", item_id: "latency.tcp", kind: "latency", unit: "ms", status: "failed", has_value: false, value: 0 },
+        { node_id: "core-dead", backend_id: "b1", item_id: "service.netflix", kind: "service", unit: "text", status: "failed", has_value: false, value: 0 },
+
+        // Only non-core unknown (nothing observed) -> ISSUE
+        { node_id: "noncore-only-unknown", backend_id: "b1", item_id: "network.ip_risk", kind: "quality", unit: "text", status: "unknown", has_value: false, value: 0 },
+      ],
+    };
+
+    const rows = normalizeReportRows(r10Result, "b1", false);
+    const byId = new Map(rows.map((r) => [r.nodeId, r]));
+
+    assert.equal(byId.get("ok-restricted")?.healthy, true);
+    assert.equal(byId.get("ok-restricted")?.hasFailure, false);
+
+    assert.equal(byId.get("core-bw-restricted")?.healthy, false);
+    assert.equal(byId.get("core-bw-restricted")?.hasFailure, true);
+
+    assert.equal(byId.get("core-tcp-unknown")?.healthy, false);
+    assert.equal(byId.get("core-dead")?.healthy, false);
+    assert.equal(byId.get("noncore-only-unknown")?.healthy, false);
+
+    const kpis = computeReportKpis(rows, false);
+    assert.equal(kpis.healthy, 1);
+    assert.equal(kpis.issues, 4);
+    assert.equal(kpis.rate, 20);
+  });
 });
 
 describe("filterAndSortReportRows", () => {

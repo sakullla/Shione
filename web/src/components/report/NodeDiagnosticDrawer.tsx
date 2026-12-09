@@ -350,21 +350,24 @@ export function NodeDiagnosticDrawer({
                     </div>
                   )}
 
-                  {m &&
-                    (m.kind === "download" ||
-                      m.kind === "upload" ||
-                      m.item_id.includes("download") ||
-                      m.item_id.includes("upload")) &&
-                    (m.stats ||
-                      (m.payload_bytes && m.payload_bytes > 0) ||
-                      (m.threads && m.threads > 1)) && (
+                  {Boolean(
+                    m &&
+                      (m.kind === "download" ||
+                        m.kind === "upload" ||
+                        m.item_id.includes("download") ||
+                        m.item_id.includes("upload")) &&
+                      (m.stats ||
+                        (m.payload_bytes ?? 0) > 0 ||
+                        (m.threads ?? 0) > 1)
+                  ) &&
+                    m && (
                       <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--muted)] tabular-nums">
-                        {m.threads && m.threads > 0 && (
+                        {(m.threads ?? 0) > 0 && (
                           <span>
                             {t("线程数")} {m.threads}T
                           </span>
                         )}
-                        {m.stats && m.stats.peak > 0 && (
+                        {Boolean(m.stats && m.stats.peak > 0) && m.stats && (
                           <span>
                             {t("峰值")}{" "}
                             {formatCompactMbps(
@@ -375,19 +378,22 @@ export function NodeDiagnosticDrawer({
                             Mbps
                           </span>
                         )}
-                        {m.stats &&
-                          typeof m.stats.stddev === "number" &&
-                          m.stats.stddev >= 0 && (
+                        {Boolean(
+                          m.stats &&
+                            typeof m.stats.stddev === "number" &&
+                            m.stats.stddev >= 0
+                        ) &&
+                          m.stats && (
                             <span>
                               σ{" "}
                               {formatCompactMbps(
                                 m.unit === "B/s"
-                                  ? (m.stats.stddev * 8) / 1_000_000
-                                  : m.stats.stddev
+                                  ? (m.stats.stddev! * 8) / 1_000_000
+                                  : m.stats.stddev!
                               )}
                             </span>
                           )}
-                        {m.payload_bytes && m.payload_bytes > 0 && (
+                        {(m.payload_bytes ?? 0) > 0 && (
                           <span>
                             {t("传输量")} {formatBytes(m.payload_bytes)}
                           </span>

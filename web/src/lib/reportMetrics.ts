@@ -182,6 +182,23 @@ export function isServiceItem(
   return m.kind === "service" || m.item_id.startsWith("service.");
 }
 
+/**
+ * isCoreHealthItem mirrors internal/report/view.go:isCoreHealthItem (R10):
+ * items measuring core connectivity, bandwidth, or primary exit reachability
+ * (as opposed to auxiliary/streaming probes whose unknown/unsupported outcomes
+ * do not imply an unhealthy node).
+ */
+export function isCoreHealthItem(itemId: string): boolean {
+  return (
+    itemId === "latency.tcp" ||
+    itemId === "connectivity.http" ||
+    itemId === "latency.loss" ||
+    itemId === "bandwidth.download" ||
+    itemId === "bandwidth.upload" ||
+    itemId === "topology.exit_ip"
+  );
+}
+
 export function resolveActiveBackendRunning(
   result: ReportResultLike | null | undefined,
   activeBackend: string,
@@ -235,19 +252,9 @@ export function normalizeReportRows<
       list.length > 0 &&
       expectedCount > 0 &&
       list.length < expectedCount;
-    const hasFailure = list.some(
-      (m) => m.status === "failed" || m.status === "timeout"
-    );
-    const allOk =
-      list.length > 0 &&
-      list.every(
-        (m) =>
-          m.status === "success" ||
-          m.status === "partial" ||
-          m.status === "skipped" ||
-          m.status === "unsupported"
-      );
-
+    let observed = false;
+    let hasFailure = false;
+    let hasCoreMissing = false;
     let minLatency = Infinity;
     let maxDownload = 0;
     let maxUpload = 0;
@@ -255,6 +262,48 @@ export function normalizeReportRows<
     let exitNetwork: N | null = null;
 
     for (const m of list) {
+      const serviceItem = isServiceItem(m);
+      switch (m.status) {
+        case "success":
+          observed = true;
+          break;
+        case "partial":
+          if (serviceItem) {
+            observed = true;
+          } else {
+            hasFailure = true;
+          }
+          break;
+        case "restricted":
+          if (serviceItem) {
+            // Streaming/AI geo-restriction proves the node reached the
+            // service and is not a node connectivity failure (R10).
+            observed = true;
+          } else {
+            hasFailure = true;
+          }
+          break;
+        case "failed":
+        case "timeout":
+          hasFailure = true;
+          break;
+        case "unknown":
+        case "unsupported":
+        case "skipped":
+          // Non-core inconclusive/unsupported probes (e.g. IP risk unknown,
+          // service CAPTCHA unknown, UDP NAT unsupported) do not mark a
+          // connected node unhealthy.
+          if (isCoreHealthItem(m.item_id)) {
+            hasCoreMissing = true;
+          }
+          break;
+        default:
+          if (isCoreHealthItem(m.item_id)) {
+            hasCoreMissing = true;
+          }
+          break;
+      }
+
       if (
         m.has_value &&
         m.unit === "ms" &&
@@ -271,7 +320,7 @@ export function normalizeReportRows<
         if (mbps !== null) maxUpload = Math.max(maxUpload, mbps);
       }
       if (
-        isServiceItem(m) &&
+        serviceItem &&
         (m.status === "success" || m.status === "partial")
       ) {
         unlockCount++;
@@ -295,7 +344,12 @@ export function normalizeReportRows<
       measurements: mMap,
       queued,
       inProgress,
-      healthy: !queued && !inProgress && allOk && !hasFailure,
+      healthy:
+        !queued &&
+        !inProgress &&
+        observed &&
+        !hasFailure &&
+        !hasCoreMissing,
       hasFailure,
       minLatency,
       maxDownload,

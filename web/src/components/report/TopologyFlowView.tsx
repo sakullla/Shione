@@ -181,14 +181,13 @@ function EntryFlowRow({
           </div>
         </div>
 
-        {/* Center: Pure SVG Bézier Flow Connectors */}
-        <div className="relative" aria-hidden="true">
+        {/* Center: Pure SVG Bézier Flow Connectors (out-of-flow so grid height shrinks cleanly) */}
+        <div className="relative min-h-0 overflow-visible" aria-hidden="true">
           {geom.height > 0 && (
             <svg
-              width="100%"
-              height={geom.height}
               viewBox={`0 0 96 ${geom.height}`}
-              className="block overflow-visible"
+              preserveAspectRatio="none"
+              className="absolute inset-0 block h-full w-full overflow-visible"
             >
               {/* Entry origin dot */}
               <circle
@@ -396,9 +395,19 @@ function EntryFlowRow({
                     <button
                       type="button"
                       onClick={() => toggleExpandExit(ex.key)}
-                      className="rounded-md border border-dashed border-[var(--line-strong)] px-2 py-1 text-[11px] font-medium text-[var(--brand-ink)]"
+                      className="inline-flex items-center gap-0.5 rounded-md border border-dashed border-[var(--line-strong)] px-2 py-1 text-[11px] font-medium text-[var(--brand-ink)]"
                     >
-                      +{hiddenCount}
+                      <ChevronDown className="h-3 w-3" />+{hiddenCount}
+                    </button>
+                  )}
+                  {expanded && ex.nodes.length > 8 && (
+                    <button
+                      type="button"
+                      onClick={() => toggleExpandExit(ex.key)}
+                      className="inline-flex items-center gap-0.5 rounded-md border border-[var(--line)] px-2 py-1 text-[11px] font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                    >
+                      <ChevronUp className="h-3 w-3" />
+                      {t("收起")}
                     </button>
                   )}
                 </div>

@@ -648,6 +648,17 @@ export function WorkbenchPage({
     setIncludeRegex("");
     setExcludeRegex("");
     setSelectedProtocols([]);
+    setLaunchError("");
+  }
+
+  function removeUnavailableItems() {
+    if (unavailableSelected.length === 0) return;
+    const drop = new Set(unavailableSelected);
+    const removedCount = unavailableSelected.length;
+    setActivePresetId("");
+    setActiveRuleId("");
+    setSelectedItems((prev) => prev.filter((id) => !drop.has(id)));
+    toast(t("已移除 {0} 个不可用检测项。", removedCount), "ok");
   }
 
   function clearPreview() {
@@ -709,7 +720,23 @@ export function WorkbenchPage({
       setPreviewSearch("");
       setPreviewProtoFilter("");
       setPreviewExpanded(false);
-      toast(t("预览完成：匹配 {0} 个节点。", res.filtered), "ok");
+      if ((res.restrictions || []).length > 0) {
+        toast(t("预览受限：{0}", res.restrictions![0]), "warn");
+      } else if (res.filtered <= 0) {
+        toast(
+          res.valid > 0
+            ? t("筛选后匹配 0 个节点（共解析 {0} 个有效节点）。", res.valid)
+            : t("未解析出有效节点，请检查输入内容。"),
+          "warn"
+        );
+      } else if ((res.failures || []).length > 0) {
+        toast(
+          t("预览完成：匹配 {0} 个节点，存在解析异常。", res.filtered),
+          "warn"
+        );
+      } else {
+        toast(t("预览完成：匹配 {0} 个节点。", res.filtered), "ok");
+      }
     } catch (e) {
       setLaunchError(e instanceof Error ? e.message : t("预览失败，请检查输入。"));
     } finally {
@@ -728,6 +755,31 @@ export function WorkbenchPage({
         t("配置或输入已修改，旧预览已失效。请重新预览或清除预览后再开始测试。")
       );
       return;
+    }
+    if (preview && !previewStale) {
+      const restrictions = preview.restrictions || [];
+      const failures = preview.failures || [];
+      if (restrictions.length > 0) {
+        setLaunchError(
+          restrictions[0] || t("当前预览存在额度或策略限制，无法发起测试。")
+        );
+        setDiagnostics({
+          restrictions,
+          ...(failures.length > 0 ? { failures } : {}),
+        });
+        return;
+      }
+      if (preview.filtered <= 0) {
+        setLaunchError(
+          preview.valid > 0
+            ? t("当前筛选后匹配 0 个节点，请清空或调整筛选条件后再开始测试。")
+            : t("当前输入未解析出有效节点，请检查节点来源后再开始测试。")
+        );
+        if (failures.length > 0) {
+          setDiagnostics({ failures });
+        }
+        return;
+      }
     }
     if (unavailableSelected.length > 0) {
       const ok = await confirm({
@@ -1203,12 +1255,21 @@ export function WorkbenchPage({
                   selectedBackends.length
                 )}
                 {unavailableSelected.length > 0 && (
-                  <span className="ml-1.5 inline-flex items-center gap-1 font-medium text-[var(--warn)]">
+                  <span className="ml-1.5 inline-flex flex-wrap items-center gap-1.5 font-medium text-[var(--warn)]">
                     <AlertTriangle className="h-3.5 w-3.5" />
-                    {t(
-                      "{0} 个已选检测项在所选执行节点上不可用",
-                      unavailableSelected.length
-                    )}
+                    <span>
+                      {t(
+                        "{0} 个已选检测项在所选执行节点上不可用",
+                        unavailableSelected.length
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={removeUnavailableItems}
+                      className="rounded-md border border-[var(--warn-line)] bg-[var(--warn-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--warn)] transition-colors hover:bg-[var(--warn)] hover:text-white"
+                    >
+                      {t("移除不可用项")}
+                    </button>
                   </span>
                 )}
               </span>
@@ -1358,7 +1419,24 @@ export function WorkbenchPage({
 
               {/* Inline Launch Error & Structured Diagnostics */}
               {launchError && (
-                <AlertBanner tone="bad" title={launchError}>
+                <AlertBanner
+                  tone="bad"
+                  title={launchError}
+                  actions={
+                    hasActiveFilters &&
+                    preview &&
+                    preview.filtered <= 0 &&
+                    preview.valid > 0 ? (
+                      <button
+                        type="button"
+                        onClick={resetAllFilters}
+                        className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
+                      >
+                        {t("清空筛选")}
+                      </button>
+                    ) : undefined
+                  }
+                >
                   {diagnostics && (
                     <div className="mt-1.5 space-y-1 text-xs">
                       {Array.isArray(diagnostics.failures) &&
@@ -1384,171 +1462,243 @@ export function WorkbenchPage({
               )}
 
               {/* Interactive Preview Result Panel */}
-              {preview && (
-                <div
-                  className={`rounded-xl border p-3.5 transition-opacity ${
-                    previewStale
-                      ? "border-[var(--warn-line)] bg-[var(--warn-soft)]/35 opacity-80"
-                      : "border-[var(--line)] bg-[var(--surface)]"
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2 text-xs font-semibold sm:text-[13px]">
-                      <CheckCircle2 className="h-4 w-4 text-[var(--ok)]" />
-                      <span className="tabular-nums">
-                        {t("节点与额度预览")}：{preview.filtered} / {preview.valid}{" "}
-                        {t("个节点")}
-                      </span>
-                      {preview.valid > preview.filtered && (
-                        <Badge tone="neutral" className="tabular-nums">
-                          {t("已排除 {0}", preview.valid - preview.filtered)}
-                        </Badge>
-                      )}
-                      {preview.estimate?.download_bytes > 0 && (
-                        <Badge tone="info" className="tabular-nums">
-                          {t("预估下载")}{" "}
-                          {formatBytes(preview.estimate.download_bytes)}
-                        </Badge>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={clearPreview}
-                      aria-label={t("关闭预览")}
-                      className="btn-ghost rounded-lg p-1 text-xs text-[var(--muted)] hover:text-[var(--ink)]"
+              {preview &&
+                (() => {
+                  const previewRestrictions = preview.restrictions || [];
+                  const previewFailures = preview.failures || [];
+                  const previewZeroNodes = preview.filtered <= 0;
+                  const previewIsError =
+                    previewRestrictions.length > 0 ||
+                    (previewZeroNodes && preview.valid <= 0) ||
+                    (previewFailures.length > 0 && previewZeroNodes);
+                  const previewIsWarn =
+                    !previewIsError &&
+                    (previewZeroNodes ||
+                      previewFailures.length > 0 ||
+                      (preview.warnings || []).length > 0);
+                  return (
+                    <div
+                      className={`rounded-xl border p-3.5 transition-opacity ${
+                        previewStale
+                          ? "border-[var(--warn-line)] bg-[var(--warn-soft)]/35 opacity-80"
+                          : previewIsError
+                            ? "border-[var(--bad-line)] bg-[var(--bad-soft)]/25"
+                            : previewIsWarn
+                              ? "border-[var(--warn-line)] bg-[var(--warn-soft)]/25"
+                              : "border-[var(--line)] bg-[var(--surface)]"
+                      }`}
                     >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </div>
-
-                  {(preview.warnings || []).length > 0 && (
-                    <div className="mt-2 text-xs text-[var(--warn)]">
-                      {preview.warnings!.join(" · ")}
-                    </div>
-                  )}
-
-                  {(preview.nodes || []).length > 0 &&
-                    (() => {
-                      const q = previewSearch.trim().toLowerCase();
-                      const matchedNodes = preview.nodes.filter((n) => {
-                        if (
-                          previewProtoFilter &&
-                          (n.protocol || "unknown").toLowerCase() !==
-                            previewProtoFilter
-                        ) {
-                          return false;
-                        }
-                        if (!q) return true;
-                        return (
-                          n.name.toLowerCase().includes(q) ||
-                          n.protocol.toLowerCase().includes(q)
-                        );
-                      });
-                      const visibleNodes = previewExpanded
-                        ? matchedNodes
-                        : matchedNodes.slice(0, 12);
-                      const hiddenCount =
-                        matchedNodes.length - visibleNodes.length;
-                      return (
-                        <div className="mt-3 space-y-2.5">
-                          {/* Protocol quick filter strip + search */}
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            {previewProtocols.length > 1 && (
-                              <div className="flex flex-wrap items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => setPreviewProtoFilter("")}
-                                  className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                                    !previewProtoFilter
-                                      ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                                      : "border-[var(--line)] bg-[var(--surface-2)]/60 text-[var(--muted)] hover:text-[var(--ink)]"
-                                  }`}
-                                >
-                                  {t("全部")} ({preview.nodes.length})
-                                </button>
-                                {previewProtocols.map(([proto, count]) => (
-                                  <button
-                                    key={proto}
-                                    type="button"
-                                    onClick={() =>
-                                      setPreviewProtoFilter((prev) =>
-                                        prev === proto ? "" : proto
-                                      )
-                                    }
-                                    className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-medium uppercase transition-colors tabular-nums ${
-                                      previewProtoFilter === proto
-                                        ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                                        : "border-[var(--line)] bg-[var(--surface-2)]/60 text-[var(--muted)] hover:text-[var(--ink)]"
-                                    }`}
-                                  >
-                                    {proto} {count}
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-
-                            {preview.nodes.length > 6 && (
-                              <SearchInput
-                                size="sm"
-                                value={previewSearch}
-                                onChange={setPreviewSearch}
-                                placeholder={t("搜索预览节点或协议…")}
-                                aria-label={t("搜索预览节点或协议…")}
-                                containerClassName="w-full sm:w-56"
-                              />
-                            )}
-                          </div>
-
-                          {matchedNodes.length === 0 ? (
-                            <div className="py-2 text-xs text-[var(--muted)]">
-                              {t("没有匹配的预览节点")}
-                            </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold sm:text-[13px]">
+                          {previewIsError ? (
+                            <AlertTriangle className="h-4 w-4 text-[var(--bad)]" />
+                          ) : previewIsWarn ? (
+                            <AlertTriangle className="h-4 w-4 text-[var(--warn)]" />
                           ) : (
-                            <div
-                              className={`flex flex-wrap gap-1.5 ${
-                                previewExpanded
-                                  ? "max-h-60 overflow-y-auto pr-1"
-                                  : ""
-                              }`}
-                            >
-                              {visibleNodes.map((n) => (
-                                <span
-                                  key={n.instance_id}
-                                  className="inline-flex items-center gap-1 rounded-md border border-[var(--line)] bg-[var(--surface-2)]/70 px-2 py-0.5 text-xs"
-                                >
-                                  <span className="max-w-[180px] truncate text-[var(--ink)]">
-                                    {n.name}
-                                  </span>
-                                  <span className="font-mono text-[10px] uppercase text-[var(--muted)]">
-                                    {n.protocol}
-                                  </span>
-                                </span>
-                              ))}
-                              {hiddenCount > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => setPreviewExpanded(true)}
-                                  className="rounded-md border border-dashed border-[var(--line-strong)] px-2 py-0.5 text-xs font-medium text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
-                                >
-                                  +{hiddenCount} {t("展开全部")}
-                                </button>
-                              )}
-                              {previewExpanded && matchedNodes.length > 12 && (
-                                <button
-                                  type="button"
-                                  onClick={() => setPreviewExpanded(false)}
-                                  className="rounded-md border border-[var(--line)] px-2 py-0.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
-                                >
-                                  {t("收起节点列表")}
-                                </button>
-                              )}
-                            </div>
+                            <CheckCircle2 className="h-4 w-4 text-[var(--ok)]" />
+                          )}
+                          <span className="tabular-nums">
+                            {t("节点与额度预览")}：{preview.filtered} /{" "}
+                            {preview.valid} {t("个节点")}
+                          </span>
+                          {preview.valid > preview.filtered && (
+                            <Badge tone="neutral" className="tabular-nums">
+                              {t("已排除 {0}", preview.valid - preview.filtered)}
+                            </Badge>
+                          )}
+                          {preview.estimate?.download_bytes > 0 && (
+                            <Badge tone="info" className="tabular-nums">
+                              {t("预估下载")}{" "}
+                              {formatBytes(preview.estimate.download_bytes)}
+                            </Badge>
                           )}
                         </div>
-                      );
-                    })()}
-                </div>
-              )}
+                        <div className="flex items-center gap-1.5">
+                          {previewZeroNodes &&
+                            preview.valid > 0 &&
+                            hasActiveFilters && (
+                              <button
+                                type="button"
+                                onClick={resetAllFilters}
+                                className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
+                              >
+                                {t("清空筛选")}
+                              </button>
+                            )}
+                          <button
+                            type="button"
+                            onClick={clearPreview}
+                            aria-label={t("关闭预览")}
+                            className="btn-ghost rounded-lg p-1 text-xs text-[var(--muted)] hover:text-[var(--ink)]"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {previewRestrictions.length > 0 && (
+                        <div className="mt-2 space-y-1 text-xs font-medium text-[var(--bad)]">
+                          {previewRestrictions.map((r, i) => (
+                            <div key={i}>• {r}</div>
+                          ))}
+                        </div>
+                      )}
+
+                      {previewFailures.length > 0 && (
+                        <div className="mt-2 space-y-1 text-xs text-[var(--bad)]">
+                          {previewFailures.map((f, i) => (
+                            <div key={i}>
+                              • {f.message || f.detail || f.code || t("节点解析失败")}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {previewZeroNodes && previewRestrictions.length === 0 && (
+                        <div className="mt-2 text-xs text-[var(--ink-2)]">
+                          {preview.valid > 0
+                            ? t(
+                                "当前筛选条件排除了全部 {0} 个节点，请清空筛选或放宽匹配条件。",
+                                preview.valid
+                              )
+                            : t(
+                                "未从当前输入中解析出有效代理节点，请检查订阅链接或节点格式。"
+                              )}
+                        </div>
+                      )}
+
+                      {(preview.warnings || []).length > 0 && (
+                        <div className="mt-2 text-xs text-[var(--warn)]">
+                          {preview.warnings!.join(" · ")}
+                        </div>
+                      )}
+
+                      {(preview.nodes || []).length > 0 &&
+                        (() => {
+                          const q = previewSearch.trim().toLowerCase();
+                          const matchedNodes = preview.nodes.filter((n) => {
+                            if (
+                              previewProtoFilter &&
+                              (n.protocol || "unknown").toLowerCase() !==
+                                previewProtoFilter
+                            ) {
+                              return false;
+                            }
+                            if (!q) return true;
+                            return (
+                              n.name.toLowerCase().includes(q) ||
+                              n.protocol.toLowerCase().includes(q)
+                            );
+                          });
+                          const visibleNodes = previewExpanded
+                            ? matchedNodes
+                            : matchedNodes.slice(0, 12);
+                          const hiddenCount =
+                            matchedNodes.length - visibleNodes.length;
+                          return (
+                            <div className="mt-3 space-y-2.5">
+                              {/* Protocol quick filter strip + search */}
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                {previewProtocols.length > 1 && (
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => setPreviewProtoFilter("")}
+                                      className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                                        !previewProtoFilter
+                                          ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                                          : "border-[var(--line)] bg-[var(--surface-2)]/60 text-[var(--muted)] hover:text-[var(--ink)]"
+                                      }`}
+                                    >
+                                      {t("全部")} ({preview.nodes.length})
+                                    </button>
+                                    {previewProtocols.map(([proto, count]) => (
+                                      <button
+                                        key={proto}
+                                        type="button"
+                                        onClick={() =>
+                                          setPreviewProtoFilter((prev) =>
+                                            prev === proto ? "" : proto
+                                          )
+                                        }
+                                        className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-medium uppercase transition-colors tabular-nums ${
+                                          previewProtoFilter === proto
+                                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                                            : "border-[var(--line)] bg-[var(--surface-2)]/60 text-[var(--muted)] hover:text-[var(--ink)]"
+                                        }`}
+                                      >
+                                        {proto} {count}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {preview.nodes.length > 6 && (
+                                  <SearchInput
+                                    size="sm"
+                                    value={previewSearch}
+                                    onChange={setPreviewSearch}
+                                    placeholder={t("搜索预览节点或协议…")}
+                                    aria-label={t("搜索预览节点或协议…")}
+                                    containerClassName="w-full sm:w-56"
+                                  />
+                                )}
+                              </div>
+
+                              {matchedNodes.length === 0 ? (
+                                <div className="py-2 text-xs text-[var(--muted)]">
+                                  {t("没有匹配的预览节点")}
+                                </div>
+                              ) : (
+                                <div
+                                  className={`flex flex-wrap gap-1.5 ${
+                                    previewExpanded
+                                      ? "max-h-60 overflow-y-auto pr-1"
+                                      : ""
+                                  }`}
+                                >
+                                  {visibleNodes.map((n) => (
+                                    <span
+                                      key={n.instance_id}
+                                      className="inline-flex items-center gap-1 rounded-md border border-[var(--line)] bg-[var(--surface-2)]/70 px-2 py-0.5 text-xs"
+                                    >
+                                      <span className="max-w-[180px] truncate text-[var(--ink)]">
+                                        {n.name}
+                                      </span>
+                                      <span className="font-mono text-[10px] uppercase text-[var(--muted)]">
+                                        {n.protocol}
+                                      </span>
+                                    </span>
+                                  ))}
+                                  {hiddenCount > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setPreviewExpanded(true)}
+                                      className="rounded-md border border-dashed border-[var(--line-strong)] px-2 py-0.5 text-xs font-medium text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
+                                    >
+                                      +{hiddenCount} {t("展开全部")}
+                                    </button>
+                                  )}
+                                  {previewExpanded &&
+                                    matchedNodes.length > 12 && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setPreviewExpanded(false)
+                                        }
+                                        className="rounded-md border border-[var(--line)] px-2 py-0.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                                      >
+                                        {t("收起节点列表")}
+                                      </button>
+                                    )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+                    </div>
+                  );
+                })()}
 
               {/* Layered Collapsible Advanced Configuration Panel (single unified execution bar stays at bottom) */}
               {advancedOpen && (

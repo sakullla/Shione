@@ -164,7 +164,7 @@ export function BandwidthBar({
           {label}
           <span className="ml-0.5 text-[10px] font-medium opacity-75">Mbps</span>
         </span>
-        {threads && threads > 1 && (
+        {(threads ?? 0) > 1 && (
           <span className="rounded border border-[var(--line)] bg-[var(--surface-2)] px-1 py-px font-mono text-[9px] font-semibold text-[var(--muted)]">
             {threads}T
           </span>
