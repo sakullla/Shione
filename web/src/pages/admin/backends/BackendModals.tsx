@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -296,7 +296,18 @@ export function AddOrKoipyBackendModal({
   const { toast } = useToast();
   const [koipyAdvOpen, setKoipyAdvOpen] = useState(false);
 
-  const dnsText = (koipyForm.option?.DNSServers || []).join(", ");
+  const normalizedDnsText = (koipyForm.option?.DNSServers || []).join(", ");
+  const [dnsDraft, setDnsDraft] = useState(normalizedDnsText);
+  const dnsFocusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!open) {
+      dnsFocusedRef.current = false;
+    }
+    if (!dnsFocusedRef.current) {
+      setDnsDraft(normalizedDnsText);
+    }
+  }, [open, koipyEditId, koipyTab, normalizedDnsText]);
 
   function updateKoipyOpt(patch: Partial<KoipyOptionConfigs>) {
     setKoipyForm((p) => ({
@@ -1078,15 +1089,31 @@ export function AddOrKoipyBackendModal({
                             <span>{t("DNS 服务器（逗号分隔）")}</span>
                             <input
                               type="text"
-                              value={dnsText}
+                              value={dnsDraft}
+                              onFocus={() => {
+                                dnsFocusedRef.current = true;
+                              }}
                               onChange={(e) => {
-                                const list = e.target.value
+                                const raw = e.target.value;
+                                setDnsDraft(raw);
+                                const list = raw
                                   .split(/[,，\s]+/)
                                   .map((s) => s.trim())
                                   .filter(Boolean);
                                 updateKoipyOpt({
                                   DNSServers: list.length > 0 ? list : undefined,
                                 });
+                              }}
+                              onBlur={() => {
+                                dnsFocusedRef.current = false;
+                                const list = dnsDraft
+                                  .split(/[,，\s]+/)
+                                  .map((s) => s.trim())
+                                  .filter(Boolean);
+                                updateKoipyOpt({
+                                  DNSServers: list.length > 0 ? list : undefined,
+                                });
+                                setDnsDraft(list.join(", "));
                               }}
                               placeholder="1.1.1.1, 8.8.8.8"
                               className="field-input font-mono text-xs"

@@ -3205,4 +3205,5 @@ export const EN_DICT: Record<string, string> = {
   "响应片段": "Response snippet",
   "收起原始 JSON": "Hide raw JSON",
   "查看原始 JSON": "View raw JSON",
+  "自定义保留天数需为 1–3650 之间的整数。": "Custom retention days must be an integer between 1 and 3650.",
 };

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -137,13 +137,20 @@ export function AdminMembers({
   const [retSaving, setRetSaving] = useState(false);
   const [purging, setPurging] = useState(false);
 
-  // Audit state with backend q/action/actor/limit/offset support
+  // Audit state with separated input drafts and applied query (q/action/actor/offset)
   const [auditList, setAuditList] = useState<AuditEntry[]>([]);
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditQuery, setAuditQuery] = useState("");
   const [auditAction, setAuditAction] = useState("");
   const [auditActor, setAuditActor] = useState("");
-  const [auditOffset, setAuditOffset] = useState(0);
+  const [appliedAudit, setAppliedAudit] = useState({
+    q: "",
+    action: "",
+    actor: "",
+    offset: 0,
+    nonce: 0,
+  });
+  const auditReqSeqRef = useRef(0);
 
   const [modalSaving, setModalSaving] = useState(false);
 
@@ -179,44 +186,53 @@ export function AdminMembers({
     }
   }, []);
 
-  const loadAudit = useCallback(
-    async (opts?: {
-      q?: string;
-      action?: string;
-      actor?: string;
-      offset?: number;
-    }) => {
-      const q = opts?.q !== undefined ? opts.q : auditQuery;
-      const action = opts?.action !== undefined ? opts.action : auditAction;
-      const actor = opts?.actor !== undefined ? opts.actor : auditActor;
-      const offset = opts?.offset !== undefined ? opts.offset : auditOffset;
-
-      setAuditLoading(true);
-      try {
-        const params = new URLSearchParams();
-        params.set("limit", String(AUDIT_PAGE_SIZE));
-        params.set("offset", String(Math.max(0, offset)));
-        if (q.trim()) params.set("q", q.trim());
-        if (action.trim()) params.set("action", action.trim());
-        if (actor.trim()) params.set("actor", actor.trim());
-        const list =
-          (await api<AuditEntry[]>(`/v1/admin/audit?${params.toString()}`)) ||
-          [];
-        setAuditList(list);
-      } catch {
-        setAuditList([]);
-      } finally {
-        setAuditLoading(false);
-      }
-    },
-    [auditAction, auditActor, auditOffset, auditQuery]
-  );
-
   useEffect(() => {
     if (activeTab === "accounts") loadAccounts();
     if (activeTab === "groups") loadGroups();
-    if (activeTab === "audit") loadAudit();
-  }, [activeTab, loadAccounts, loadGroups, loadAudit]);
+  }, [activeTab, loadAccounts, loadGroups]);
+
+  useEffect(() => {
+    if (activeTab !== "audit") return;
+    const controller = new AbortController();
+    const reqSeq = ++auditReqSeqRef.current;
+
+    setAuditLoading(true);
+    const params = new URLSearchParams();
+    params.set("limit", String(AUDIT_PAGE_SIZE));
+    params.set("offset", String(Math.max(0, appliedAudit.offset)));
+    if (appliedAudit.q) params.set("q", appliedAudit.q);
+    if (appliedAudit.action) params.set("action", appliedAudit.action);
+    if (appliedAudit.actor) params.set("actor", appliedAudit.actor);
+
+    api<AuditEntry[]>(`/v1/admin/audit?${params.toString()}`, {
+      signal: controller.signal,
+    })
+      .then((list) => {
+        if (controller.signal.aborted || reqSeq !== auditReqSeqRef.current) {
+          return;
+        }
+        setAuditList(list || []);
+      })
+      .catch((err) => {
+        if (
+          controller.signal.aborted ||
+          reqSeq !== auditReqSeqRef.current ||
+          (err instanceof DOMException && err.name === "AbortError")
+        ) {
+          return;
+        }
+        setAuditList([]);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted && reqSeq === auditReqSeqRef.current) {
+          setAuditLoading(false);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [activeTab, appliedAudit]);
 
   const filteredAccounts = useMemo(() => {
     const q = accountSearch.trim().toLowerCase();
@@ -499,11 +515,16 @@ export function AdminMembers({
   }
 
   const retention = settings.retention;
-  const currentPage = Math.floor(auditOffset / AUDIT_PAGE_SIZE) + 1;
-  const hasPrevAudit = auditOffset > 0;
+  const currentPage = Math.floor(appliedAudit.offset / AUDIT_PAGE_SIZE) + 1;
+  const hasPrevAudit = appliedAudit.offset > 0;
   const hasNextAudit = auditList.length >= AUDIT_PAGE_SIZE;
   const hasAuditFilters = Boolean(
-    auditQuery.trim() || auditAction.trim() || auditActor.trim()
+    auditQuery.trim() ||
+      auditAction.trim() ||
+      auditActor.trim() ||
+      appliedAudit.q ||
+      appliedAudit.action ||
+      appliedAudit.actor
   );
 
   return (
@@ -1038,7 +1059,19 @@ export function AdminMembers({
               <button
                 type="button"
                 disabled={retSaving}
-                onClick={() => saveRetention(Number(customDays))}
+                onClick={() => {
+                  const trimmed = customDays.trim();
+                  if (!trimmed || !/^\d+$/.test(trimmed)) {
+                    toast(t("自定义保留天数需为 1–3650 之间的整数。"), "error");
+                    return;
+                  }
+                  const days = Number(trimmed);
+                  if (!Number.isInteger(days) || days < 1 || days > 3650) {
+                    toast(t("自定义保留天数需为 1–3650 之间的整数。"), "error");
+                    return;
+                  }
+                  saveRetention(days);
+                }}
                 className="btn-secondary rounded-xl px-3 py-1.5 text-xs font-medium"
               >
                 {t("应用天数")}
@@ -1136,13 +1169,13 @@ export function AdminMembers({
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              setAuditOffset(0);
-              loadAudit({
-                q: auditQuery,
-                action: auditAction,
-                actor: auditActor,
+              setAppliedAudit((prev) => ({
+                q: auditQuery.trim(),
+                action: auditAction.trim(),
+                actor: auditActor.trim(),
                 offset: 0,
-              });
+                nonce: prev.nonce + 1,
+              }));
             }}
             className="flex flex-col gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/30 px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:px-5"
           >
@@ -1183,8 +1216,13 @@ export function AdminMembers({
                     setAuditQuery("");
                     setAuditAction("");
                     setAuditActor("");
-                    setAuditOffset(0);
-                    loadAudit({ q: "", action: "", actor: "", offset: 0 });
+                    setAppliedAudit((prev) => ({
+                      q: "",
+                      action: "",
+                      actor: "",
+                      offset: 0,
+                      nonce: prev.nonce + 1,
+                    }));
                   }}
                   className="btn-ghost inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-[var(--muted)] hover:text-[var(--ink)]"
                 >
@@ -1270,7 +1308,7 @@ export function AdminMembers({
           )}
 
           {/* Pagination Footer */}
-          {(auditOffset > 0 || auditList.length > 0) && (
+          {(appliedAudit.offset > 0 || auditList.length > 0) && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] bg-[var(--surface-2)]/25 px-4 py-2.5 text-xs sm:px-5">
               <span className="tabular-nums text-[var(--muted)]">
                 {t(
@@ -1284,9 +1322,10 @@ export function AdminMembers({
                   type="button"
                   disabled={!hasPrevAudit || auditLoading}
                   onClick={() => {
-                    const next = Math.max(0, auditOffset - AUDIT_PAGE_SIZE);
-                    setAuditOffset(next);
-                    loadAudit({ offset: next });
+                    setAppliedAudit((prev) => ({
+                      ...prev,
+                      offset: Math.max(0, prev.offset - AUDIT_PAGE_SIZE),
+                    }));
                   }}
                   className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium"
                 >
@@ -1297,9 +1336,10 @@ export function AdminMembers({
                   type="button"
                   disabled={!hasNextAudit || auditLoading}
                   onClick={() => {
-                    const next = auditOffset + AUDIT_PAGE_SIZE;
-                    setAuditOffset(next);
-                    loadAudit({ offset: next });
+                    setAppliedAudit((prev) => ({
+                      ...prev,
+                      offset: prev.offset + AUDIT_PAGE_SIZE,
+                    }));
                   }}
                   className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium"
                 >
