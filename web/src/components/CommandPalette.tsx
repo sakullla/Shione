@@ -1,0 +1,518 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  Activity,
+  Bookmark,
+  Check,
+  FileSearch,
+  Globe,
+  History,
+  LayoutDashboard,
+  LogOut,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plug,
+  Search,
+  Server,
+  Shield,
+  SlidersHorizontal,
+  Sun,
+  Target,
+  User,
+  Users,
+  Zap,
+} from "lucide-react";
+import { t } from "@/i18n";
+import { useApp } from "@/context/AppContext";
+import { navigateTo } from "@/lib/router";
+
+interface CommandItem {
+  id: string;
+  group: "navigation" | "workspace" | "action";
+  label: string;
+  description?: string;
+  keywords: string;
+  icon: React.ReactNode;
+  active?: boolean;
+  tone?: "default" | "danger";
+  run: () => void;
+}
+
+export interface CommandPaletteProps {
+  open: boolean;
+  onClose: () => void;
+  sidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
+}
+
+export function CommandPalette({
+  open,
+  onClose,
+  sidebarCollapsed,
+  onToggleSidebar,
+}: CommandPaletteProps) {
+  const {
+    account,
+    groups,
+    activeGroup,
+    canManageGroup,
+    setActiveGroup,
+    theme,
+    toggleTheme,
+    lang,
+    toggleLang,
+    logout,
+  } = useApp();
+
+  const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const showAdmin = activeGroup
+    ? canManageGroup
+    : account?.role === "admin";
+
+  const allItems = useMemo<CommandItem[]>(() => {
+    const list: CommandItem[] = [
+      {
+        id: "nav-home",
+        group: "navigation",
+        label: t("测速工作台"),
+        description: t("解析订阅、筛选节点并发起检测"),
+        keywords: "home test workbench speed proxy 测速 工作台 新建测试",
+        icon: <Zap className="h-4 w-4" />,
+        run: () => navigateTo("home"),
+      },
+      {
+        id: "nav-history",
+        group: "navigation",
+        label: t("任务历史"),
+        description: t("查看过往检测任务与报告"),
+        keywords: "history tasks reports records 历史 记录 任务 报告",
+        icon: <History className="h-4 w-4" />,
+        run: () => navigateTo("history"),
+      },
+      {
+        id: "nav-account",
+        group: "navigation",
+        label: t("账号设置"),
+        description: t("管理个人资料与安全凭据"),
+        keywords: "account profile password telegram 账号 资料 设置",
+        icon: <User className="h-4 w-4" />,
+        run: () => navigateTo("account/profile"),
+      },
+      {
+        id: "nav-usage",
+        group: "navigation",
+        label: t("资源用量"),
+        description: t("查看本月任务次数与流量配额"),
+        keywords: "usage quota traffic bandwidth 用量 额度 配额 流量",
+        icon: <Activity className="h-4 w-4" />,
+        run: () => navigateTo("account/usage"),
+      },
+      {
+        id: "nav-rules",
+        group: "navigation",
+        label: t("常用规则"),
+        description: t("管理已保存的筛选与测速方案"),
+        keywords: "rules presets templates 规则 方案 模板",
+        icon: <Bookmark className="h-4 w-4" />,
+        run: () => navigateTo("account/rules"),
+      },
+    ];
+
+    if (showAdmin && activeGroup) {
+      list.push({
+        id: "nav-group-admin",
+        group: "navigation",
+        label: t("群空间管理"),
+        description: t("配置群内可用节点、结果可见性与成员策略"),
+        keywords: "group admin policy 群 空间 策略 管理",
+        icon: <SlidersHorizontal className="h-4 w-4" />,
+        run: () => navigateTo("admin"),
+      });
+    } else if (showAdmin) {
+      list.push(
+        {
+          id: "nav-admin-overview",
+          group: "navigation",
+          label: t("管理控制台 · 总览"),
+          description: t("查看实例状态与运行健康"),
+          keywords: "admin overview dashboard 管理 控制台 总览",
+          icon: <LayoutDashboard className="h-4 w-4" />,
+          run: () => navigateTo("admin/overview"),
+        },
+        {
+          id: "nav-admin-backends",
+          group: "navigation",
+          label: t("管理控制台 · 执行节点"),
+          description: t("管理 Agent 与 Koipy 执行节点"),
+          keywords: "admin backends nodes agent koipy 执行节点 后端",
+          icon: <Server className="h-4 w-4" />,
+          run: () => navigateTo("admin/backends"),
+        },
+        {
+          id: "nav-admin-testing",
+          group: "navigation",
+          label: t("管理控制台 · 检测能力"),
+          description: t("配置测速目标、解锁探测与扩展脚本"),
+          keywords: "admin testing targets probes scripts 检测 目标 探测 脚本",
+          icon: <Target className="h-4 w-4" />,
+          run: () => navigateTo("admin/testing"),
+        },
+        {
+          id: "nav-admin-integrations",
+          group: "navigation",
+          label: t("管理控制台 · 集成与接入"),
+          description: t("配置 Telegram Bot、Sub-Store 与兼容入口"),
+          keywords: "admin integrations telegram substore compat 集成 机器人",
+          icon: <Plug className="h-4 w-4" />,
+          run: () => navigateTo("admin/integrations"),
+        },
+        {
+          id: "nav-admin-members",
+          group: "navigation",
+          label: t("管理控制台 · 成员与系统"),
+          description: t("管理账号、群组配额与默认报告外观"),
+          keywords: "admin members accounts groups 成员 账号 群组 系统",
+          icon: <Users className="h-4 w-4" />,
+          run: () => navigateTo("admin/members"),
+        },
+        {
+          id: "nav-admin-retention",
+          group: "navigation",
+          label: t("留存策略"),
+          description: t("配置任务与报告保留周期"),
+          keywords: "admin retention cleanup zero 留存 清理 零存留",
+          icon: <Shield className="h-4 w-4" />,
+          run: () => navigateTo("admin/members/retention"),
+        },
+        {
+          id: "nav-admin-audit",
+          group: "navigation",
+          label: t("审计日志"),
+          description: t("检索管理变更与关键操作记录"),
+          keywords: "admin audit logs 审计 日志 记录",
+          icon: <FileSearch className="h-4 w-4" />,
+          run: () => navigateTo("admin/members/audit"),
+        }
+      );
+    }
+
+    if (groups.length > 0) {
+      list.push({
+        id: "ws-personal",
+        group: "workspace",
+        label: t("个人空间"),
+        description: t("切换到个人资源空间"),
+        keywords: "workspace personal space 个人 空间 切换",
+        icon: <User className="h-4 w-4" />,
+        active: !activeGroup,
+        run: () => {
+          void setActiveGroup("");
+        },
+      });
+      for (const g of groups) {
+        list.push({
+          id: `ws-${g.id}`,
+          group: "workspace",
+          label: g.name,
+          description: t("群共享空间"),
+          keywords: `workspace group space 群 空间 ${g.name} ${g.id}`,
+          icon: <Users className="h-4 w-4" />,
+          active: activeGroup === g.id,
+          run: () => {
+            void setActiveGroup(g.id);
+          },
+        });
+      }
+    }
+
+    list.push({
+      id: "act-theme",
+      group: "action",
+      label: theme === "dark" ? t("切换到浅色") : t("切换到深色"),
+      description: t("切换明暗主题外观"),
+      keywords: "theme dark light appearance 主题 浅色 深色 暗色 外观",
+      icon:
+        theme === "dark" ? (
+          <Sun className="h-4 w-4" />
+        ) : (
+          <Moon className="h-4 w-4" />
+        ),
+      run: () => toggleTheme(),
+    });
+
+    list.push({
+      id: "act-lang",
+      group: "action",
+      label: lang === "en" ? t("切换为简体中文") : t("切换为英文"),
+      description: lang === "en" ? "Switch interface to Chinese" : "Switch interface to English",
+      keywords: "language lang english chinese zh en 语言 中文 英文",
+      icon: <Globe className="h-4 w-4" />,
+      run: () => toggleLang(),
+    });
+
+    if (onToggleSidebar) {
+      list.push({
+        id: "act-sidebar",
+        group: "action",
+        label: sidebarCollapsed ? t("展开侧边栏") : t("折叠侧边栏"),
+        description: t("调整桌面端左侧导航宽度"),
+        keywords: "sidebar collapse expand navigation 侧边栏 折叠 展开 导航",
+        icon: sidebarCollapsed ? (
+          <PanelLeftOpen className="h-4 w-4" />
+        ) : (
+          <PanelLeftClose className="h-4 w-4" />
+        ),
+        run: () => onToggleSidebar(),
+      });
+    }
+
+    list.push({
+      id: "act-logout",
+      group: "action",
+      label: t("退出登录"),
+      description: t("结束当前会话并返回登录页"),
+      keywords: "logout signout exit 退出 登录 注销",
+      icon: <LogOut className="h-4 w-4" />,
+      tone: "danger",
+      run: () => {
+        void logout();
+      },
+    });
+
+    return list;
+  }, [
+    showAdmin,
+    activeGroup,
+    groups,
+    theme,
+    lang,
+    sidebarCollapsed,
+    onToggleSidebar,
+    setActiveGroup,
+    toggleTheme,
+    toggleLang,
+    logout,
+  ]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return allItems;
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return allItems.filter((item) => {
+      const hay =
+        `${item.label} ${item.description || ""} ${item.keywords}`.toLowerCase();
+      return tokens.every((tok) => hay.includes(tok));
+    });
+  }, [allItems, query]);
+
+  const sections = useMemo(() => {
+    const defs: { key: CommandItem["group"]; title: string }[] = [
+      { key: "navigation", title: t("页面导航") },
+      { key: "workspace", title: t("资源空间") },
+      { key: "action", title: t("快捷操作") },
+    ];
+    let cursor = 0;
+    return defs
+      .map((def) => {
+        const items = filtered
+          .filter((item) => item.group === def.key)
+          .map((item) => ({ item, index: cursor++ }));
+        return { ...def, items };
+      })
+      .filter((sec) => sec.items.length > 0);
+  }, [filtered]);
+
+  const flatItems = useMemo(
+    () => sections.flatMap((sec) => sec.items.map((x) => x.item)),
+    [sections]
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    setQuery("");
+    setActiveIndex(0);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const raf = window.requestAnimationFrame(() => {
+      inputRef.current?.focus();
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [open]);
+
+  useEffect(() => {
+    setActiveIndex((prev) => {
+      if (flatItems.length === 0) return -1;
+      return prev >= 0 && prev < flatItems.length ? prev : 0;
+    });
+  }, [flatItems.length]);
+
+  useEffect(() => {
+    if (!open || activeIndex < 0) return;
+    itemRefs.current[activeIndex]?.scrollIntoView({ block: "nearest" });
+  }, [open, activeIndex]);
+
+  if (!open || typeof document === "undefined") return null;
+
+  const execute = (item: CommandItem) => {
+    onClose();
+    item.run();
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+      return;
+    }
+    if (flatItems.length === 0) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % flatItems.length);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActiveIndex(
+        (prev) => (prev - 1 + flatItems.length) % flatItems.length
+      );
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const target = flatItems[activeIndex];
+      if (target) execute(target);
+    }
+  };
+
+  return createPortal(
+    <div
+      className="backdrop-enter fixed inset-0 z-[85] flex items-start justify-center bg-black/50 px-3 pt-[10vh] backdrop-blur-[3px] sm:px-4 sm:pt-[13vh]"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("命令面板")}
+        className="panel-elevated palette-enter flex max-h-[72vh] w-full max-w-lg flex-col overflow-hidden rounded-xl"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={handleKeyDown}
+      >
+        <div className="flex items-center gap-2.5 border-b border-[var(--line)] px-3.5 py-2.5">
+          <Search
+            aria-hidden="true"
+            className="h-4 w-4 shrink-0 text-[var(--muted)]"
+          />
+          <input
+            ref={inputRef}
+            type="text"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setActiveIndex(0);
+            }}
+            placeholder={t("跳转页面、切换空间或执行操作…")}
+            aria-label={t("搜索命令")}
+            className="min-w-0 flex-1 bg-transparent text-sm text-[var(--ink)] placeholder:text-[var(--muted)] focus:shadow-none"
+          />
+          <kbd className="kbd-chip shrink-0">Esc</kbd>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-2">
+          {sections.length === 0 ? (
+            <div className="px-4 py-10 text-center text-xs text-[var(--muted)]">
+              {t("未找到匹配的页面或操作")}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {sections.map((section) => (
+                <div key={section.key}>
+                  <div className="px-2.5 pb-1 text-[11px] font-medium text-[var(--muted)]">
+                    {section.title}
+                  </div>
+                  <div className="space-y-0.5">
+                    {section.items.map(({ item, index }) => {
+                      const isHighlighted = index === activeIndex;
+                      const isDanger = item.tone === "danger";
+                      return (
+                        <button
+                          key={item.id}
+                          ref={(el) => {
+                            itemRefs.current[index] = el;
+                          }}
+                          type="button"
+                          onMouseEnter={() => setActiveIndex(index)}
+                          onClick={() => execute(item)}
+                          className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                            isHighlighted
+                              ? isDanger
+                                ? "bg-[var(--bad-soft)] text-[var(--bad)]"
+                                : "bg-[var(--brand-soft)] text-[var(--ink)]"
+                              : isDanger
+                                ? "text-[var(--bad)] hover:bg-[var(--bad-soft)]"
+                                : "text-[var(--ink-2)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+                          }`}
+                        >
+                          <span
+                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border ${
+                              isHighlighted
+                                ? isDanger
+                                  ? "border-[var(--bad-line)] bg-[var(--surface)] text-[var(--bad)]"
+                                  : "border-[var(--brand-line)] bg-[var(--surface)] text-[var(--brand)]"
+                                : "border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)]"
+                            }`}
+                          >
+                            {item.icon}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-[13px] font-medium">
+                              {item.label}
+                            </span>
+                            {item.description && (
+                              <span className="block truncate text-[11px] text-[var(--muted)]">
+                                {item.description}
+                              </span>
+                            )}
+                          </span>
+                          {item.active && (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--brand-ink)]">
+                              <Check className="h-3 w-3" />
+                              {t("当前")}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between gap-3 border-t border-[var(--line)] bg-[var(--surface)]/70 px-3.5 py-2 text-[11px] text-[var(--muted)]">
+          <div className="flex items-center gap-3">
+            <span className="inline-flex items-center gap-1">
+              <kbd className="kbd-chip">↑</kbd>
+              <kbd className="kbd-chip">↓</kbd>
+              <span>{t("选择")}</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="kbd-chip">↵</kbd>
+              <span>{t("执行")}</span>
+            </span>
+          </div>
+          <span className="inline-flex items-center gap-1">
+            <kbd className="kbd-chip">Esc</kbd>
+            <span>{t("关闭")}</span>
+          </span>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}

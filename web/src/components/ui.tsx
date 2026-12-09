@@ -15,10 +15,11 @@ import {
   CheckCircle2,
   ChevronDown,
   Info,
+  Search,
   X,
 } from "lucide-react";
 import { t } from "@/i18n";
-import { GiB, MiB, type Tone } from "@/lib/format";
+import { formatBytes, GiB, MiB, type Tone } from "@/lib/format";
 import type { GroupLimits } from "@/types/api";
 
 const BADGE_CLASSES: Record<Tone | "brand", string> = {
@@ -28,6 +29,15 @@ const BADGE_CLASSES: Record<Tone | "brand", string> = {
   info: "bg-[var(--info-soft)] text-[var(--info)] border-[var(--info-line)]",
   brand: "bg-[var(--brand-soft)] text-[var(--brand-ink)] border-[var(--brand-line)]",
   neutral: "bg-[var(--surface-2)] text-[var(--ink-2)] border-[var(--line)]",
+};
+
+const TONE_DOT_CLASSES: Record<Tone | "brand", string> = {
+  ok: "bg-[var(--ok)]",
+  warn: "bg-[var(--warn)]",
+  bad: "bg-[var(--bad)]",
+  info: "bg-[var(--info)]",
+  brand: "bg-[var(--brand)]",
+  neutral: "bg-[var(--muted)]",
 };
 
 export function Badge({
@@ -41,7 +51,7 @@ export function Badge({
 }) {
   return (
     <span
-      className={`inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-xs font-medium leading-tight ${BADGE_CLASSES[tone]} ${className}`}
+      className={`inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium leading-tight ${BADGE_CLASSES[tone]} ${className}`}
     >
       {children}
     </span>
@@ -65,17 +75,19 @@ export function Card({
 }) {
   return (
     <section
-      className={`card-surface rounded-2xl ${noPadding ? "" : "p-4 sm:p-5"} ${className}`}
+      className={`card-surface rounded-xl ${noPadding ? "" : "p-4 sm:p-5"} ${className}`}
     >
       {(title || actions) && (
         <div
           className={`flex flex-wrap items-start justify-between gap-3 ${
-            noPadding ? "border-b border-[var(--line)] px-4 py-3.5 sm:px-5 sm:py-4" : "mb-4"
+            noPadding
+              ? "border-b border-[var(--line)] px-4 py-3 sm:px-5 sm:py-3.5"
+              : "mb-4"
           }`}
         >
           <div className="min-w-0 max-w-full">
             {title && (
-              <h2 className="break-words text-base font-semibold tracking-tight text-[var(--ink)]">
+              <h2 className="break-words text-[15px] font-semibold tracking-tight text-[var(--ink)]">
                 {title}
               </h2>
             )}
@@ -85,7 +97,11 @@ export function Card({
               </p>
             )}
           </div>
-          {actions && <div className="flex max-w-full flex-wrap items-center gap-2">{actions}</div>}
+          {actions && (
+            <div className="flex max-w-full flex-wrap items-center gap-2">
+              {actions}
+            </div>
+          )}
         </div>
       )}
       {children}
@@ -118,15 +134,19 @@ export function PageHeader({
             {backLabel}
           </a>
         )}
-        <h1 className="break-words text-xl font-semibold tracking-tight text-[var(--ink)] sm:text-2xl">
+        <h1 className="break-words text-lg font-semibold tracking-tight text-[var(--ink)] sm:text-xl">
           {title}
         </h1>
         {subtitle && (
-          <p className="mt-1 break-words text-sm text-[var(--muted)]">{subtitle}</p>
+          <p className="mt-1 break-words text-[13px] leading-relaxed text-[var(--muted)]">
+            {subtitle}
+          </p>
         )}
       </div>
       {actions && (
-        <div className="flex max-w-full flex-wrap items-center gap-2">{actions}</div>
+        <div className="flex max-w-full flex-wrap items-center gap-2">
+          {actions}
+        </div>
       )}
     </div>
   );
@@ -165,12 +185,12 @@ export function AlertBanner({
   return (
     <div
       role={tone === "bad" ? "alert" : "status"}
-      className={`flex flex-col gap-3 rounded-xl border px-3.5 py-3 text-sm sm:flex-row sm:items-start sm:justify-between ${styles[tone]} ${className}`}
+      className={`flex flex-col gap-3 rounded-xl border px-3.5 py-2.5 text-sm sm:flex-row sm:items-start sm:justify-between ${styles[tone]} ${className}`}
     >
       <div className="flex min-w-0 flex-1 items-start gap-2.5">
         <span className="mt-0.5">{icon}</span>
-        <div className="min-w-0 flex-1 space-y-1">
-          {title && <div className="break-words font-medium">{title}</div>}
+        <div className="min-w-0 flex-1 space-y-0.5">
+          {title && <div className="break-words text-[13px] font-medium">{title}</div>}
           {children && (
             <div className="break-words text-xs leading-relaxed text-[var(--ink-2)]">
               {children}
@@ -178,7 +198,11 @@ export function AlertBanner({
           )}
         </div>
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2 sm:shrink-0">{actions}</div>}
+      {actions && (
+        <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
+          {actions}
+        </div>
+      )}
     </div>
   );
 }
@@ -198,7 +222,7 @@ export function Toggle({
 }) {
   return (
     <label
-      className={`inline-flex cursor-pointer items-start gap-3 select-none ${
+      className={`inline-flex cursor-pointer items-start gap-2.5 select-none ${
         disabled ? "cursor-not-allowed opacity-50" : ""
       }`}
     >
@@ -223,7 +247,7 @@ export function Toggle({
       {(label || description) && (
         <span className="min-w-0">
           {label && (
-            <span className="block text-sm font-medium text-[var(--ink)]">
+            <span className="block text-[13px] font-medium text-[var(--ink)]">
               {label}
             </span>
           )}
@@ -284,21 +308,25 @@ export function Modal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/55 p-3 backdrop-blur-[3px] sm:p-5"
+      className="backdrop-enter fixed inset-0 z-[70] flex items-center justify-center bg-black/55 p-3 backdrop-blur-[3px] sm:p-5"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--surface)] shadow-[var(--shadow-lg)] ${widthClass}`}
+        className={`panel-elevated modal-enter flex max-h-[90vh] w-full flex-col overflow-hidden rounded-xl ${widthClass}`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--line)] px-4 py-3.5 sm:px-5 sm:py-4">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--line)] px-4 py-3 sm:px-5 sm:py-3.5">
           <div className="min-w-0">
-            <h2 className="break-words text-base font-semibold tracking-tight text-[var(--ink)]">{title}</h2>
+            <h2 className="break-words text-[15px] font-semibold tracking-tight text-[var(--ink)]">
+              {title}
+            </h2>
             {subtitle && (
-              <p className="mt-0.5 break-words text-xs text-[var(--muted)]">{subtitle}</p>
+              <p className="mt-0.5 break-words text-xs text-[var(--muted)]">
+                {subtitle}
+              </p>
             )}
           </div>
           <button
@@ -311,16 +339,831 @@ export function Modal({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-4 py-3.5 sm:px-5 sm:py-4">{children}</div>
+        <div className="flex-1 overflow-y-auto px-4 py-3.5 sm:px-5 sm:py-4">
+          {children}
+        </div>
 
         {footer && (
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2.5 border-t border-[var(--line)] bg-[var(--surface)] px-4 py-3 sm:px-5 sm:py-3.5">
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--line)] bg-[var(--surface)]/80 px-4 py-3 sm:px-5">
             {footer}
           </div>
         )}
       </div>
     </div>,
     document.body
+  );
+}
+
+export interface DrawerProps {
+  open: boolean;
+  onClose: () => void;
+  title: React.ReactNode;
+  subtitle?: React.ReactNode;
+  headerActions?: React.ReactNode;
+  children: React.ReactNode;
+  footer?: React.ReactNode;
+  size?: "md" | "lg" | "xl";
+  side?: "right" | "left";
+  ariaLabel?: string;
+  className?: string;
+}
+
+export function Drawer({
+  open,
+  onClose,
+  title,
+  subtitle,
+  headerActions,
+  children,
+  footer,
+  size = "lg",
+  side = "right",
+  ariaLabel,
+  className = "",
+}: DrawerProps) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    const prevOverflow = document.body.style.overflow;
+    window.addEventListener("keydown", onKey);
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [open, onClose]);
+
+  if (!open || typeof document === "undefined") return null;
+
+  const widthClass = {
+    md: "max-w-md",
+    lg: "max-w-xl",
+    xl: "max-w-2xl",
+  }[size];
+
+  const resolvedAriaLabel =
+    ariaLabel || (typeof title === "string" ? title : t("详情抽屉"));
+
+  return createPortal(
+    <div
+      className={`backdrop-enter fixed inset-0 z-[72] flex bg-black/50 backdrop-blur-[2px] ${
+        side === "left" ? "justify-start" : "justify-end"
+      }`}
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={resolvedAriaLabel}
+        className={`panel-elevated flex h-full w-full flex-col overflow-hidden ${
+          side === "left"
+            ? "drawer-enter-left border-r border-l-0"
+            : "drawer-enter-right border-l border-r-0"
+        } border-y-0 ${widthClass} ${className}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--line)] px-4 py-3.5 sm:px-5">
+          <div className="min-w-0 flex-1">
+            <div className="break-words text-[15px] font-semibold tracking-tight text-[var(--ink)]">
+              {title}
+            </div>
+            {subtitle && (
+              <div className="mt-0.5 break-words text-xs text-[var(--muted)]">
+                {subtitle}
+              </div>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {headerActions}
+            <button
+              type="button"
+              aria-label={t("关闭窗口")}
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-5">
+          {children}
+        </div>
+
+        {footer && (
+          <div className="safe-bottom flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--line)] bg-[var(--surface)]/90 px-4 py-3 sm:px-5">
+            {footer}
+          </div>
+        )}
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+export interface DropdownMenuItem {
+  id?: string;
+  label: string;
+  description?: string;
+  icon?: React.ReactNode;
+  shortcut?: string;
+  tone?: "default" | "danger";
+  disabled?: boolean;
+  href?: string;
+  download?: string;
+  target?: string;
+  rel?: string;
+  onSelect?: () => void;
+  dividerBefore?: boolean;
+  active?: boolean;
+}
+
+export interface DropdownMenuProps {
+  trigger: React.ReactNode | ((state: { open: boolean }) => React.ReactNode);
+  items: DropdownMenuItem[];
+  align?: "left" | "right";
+  minWidth?: number;
+  ariaLabel?: string;
+  triggerClassName?: string;
+  menuClassName?: string;
+  disabled?: boolean;
+}
+
+interface FloatingMenuPosition {
+  left: number;
+  top?: number;
+  bottom?: number;
+  width: number;
+  maxHeight: number;
+  placement: "bottom" | "top";
+}
+
+export function DropdownMenu({
+  trigger,
+  items,
+  align = "right",
+  minWidth = 204,
+  ariaLabel,
+  triggerClassName = "",
+  menuClassName = "",
+  disabled = false,
+}: DropdownMenuProps) {
+  const menuId = useId();
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const itemRefs = useRef<Array<HTMLElement | null>>([]);
+  const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const [menuPos, setMenuPos] = useState<FloatingMenuPosition | null>(null);
+
+  const findFirstEnabled = useCallback(
+    () => items.findIndex((item) => !item.disabled),
+    [items]
+  );
+
+  const findLastEnabled = useCallback(() => {
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (!items[i].disabled) return i;
+    }
+    return -1;
+  }, [items]);
+
+  const findNextEnabled = useCallback(
+    (start: number, step: 1 | -1) => {
+      if (items.length === 0) return -1;
+      for (let offset = 1; offset <= items.length; offset++) {
+        const idx = (start + step * offset + items.length) % items.length;
+        if (!items[idx].disabled) return idx;
+      }
+      return -1;
+    },
+    [items]
+  );
+
+  const updatePosition = useCallback(() => {
+    const btn = triggerRef.current;
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (
+      (rect.width === 0 && rect.height === 0) ||
+      rect.bottom < 0 ||
+      rect.top > vh
+    ) {
+      setOpen(false);
+      return;
+    }
+
+    const gap = 6;
+    const edgePad = 8;
+    const desiredWidth = Math.max(rect.width, minWidth);
+    const width = Math.min(desiredWidth, Math.max(160, vw - edgePad * 2));
+
+    let left = align === "right" ? rect.right - width : rect.left;
+    left = Math.max(edgePad, Math.min(left, vw - width - edgePad));
+
+    const spaceBelow = Math.max(0, vh - rect.bottom - gap - edgePad);
+    const spaceAbove = Math.max(0, rect.top - gap - edgePad);
+    const measuredHeight = menuRef.current
+      ? Math.min(menuRef.current.scrollHeight + 10, 340)
+      : Math.min(Math.max(items.length, 1) * 38 + 16, 340);
+
+    const flipTop =
+      spaceBelow < Math.min(measuredHeight, 180) && spaceAbove > spaceBelow;
+
+    if (flipTop) {
+      setMenuPos({
+        left,
+        bottom: Math.max(edgePad, vh - rect.top + gap),
+        width,
+        maxHeight: Math.min(340, Math.max(120, spaceAbove)),
+        placement: "top",
+      });
+    } else {
+      setMenuPos({
+        left,
+        top: Math.max(edgePad, rect.bottom + gap),
+        width,
+        maxHeight: Math.min(340, Math.max(120, spaceBelow)),
+        placement: "bottom",
+      });
+    }
+  }, [align, items.length, minWidth]);
+
+  useEffect(() => {
+    if (disabled && open) setOpen(false);
+  }, [disabled, open]);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setMenuPos(null);
+      return;
+    }
+    updatePosition();
+    const raf = window.requestAnimationFrame(updatePosition);
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, updatePosition]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onResize = () => updatePosition();
+    const onScroll = (e: Event) => {
+      const target = e.target as Node | null;
+      if (target && menuRef.current?.contains(target)) return;
+      updatePosition();
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (triggerRef.current?.contains(target)) return;
+      if (menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onWindowKeyDown, true);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onWindowKeyDown, true);
+    };
+  }, [open, updatePosition]);
+
+  useEffect(() => {
+    if (!open || activeIndex < 0) return;
+    itemRefs.current[activeIndex]?.scrollIntoView({ block: "nearest" });
+  }, [open, activeIndex]);
+
+  const executeItem = useCallback((item: DropdownMenuItem) => {
+    if (item.disabled) return;
+    setOpen(false);
+    item.onSelect?.();
+  }, []);
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (disabled) return;
+    if (!open) {
+      if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        setActiveIndex(findFirstEnabled());
+        setOpen(true);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setActiveIndex(findLastEnabled());
+        setOpen(true);
+      }
+      return;
+    }
+
+    switch (e.key) {
+      case "ArrowDown": {
+        e.preventDefault();
+        const next =
+          activeIndex < 0
+            ? findFirstEnabled()
+            : findNextEnabled(activeIndex, 1);
+        if (next >= 0) setActiveIndex(next);
+        break;
+      }
+      case "ArrowUp": {
+        e.preventDefault();
+        const prev =
+          activeIndex < 0
+            ? findLastEnabled()
+            : findNextEnabled(activeIndex, -1);
+        if (prev >= 0) setActiveIndex(prev);
+        break;
+      }
+      case "Home": {
+        e.preventDefault();
+        const first = findFirstEnabled();
+        if (first >= 0) setActiveIndex(first);
+        break;
+      }
+      case "End": {
+        e.preventDefault();
+        const last = findLastEnabled();
+        if (last >= 0) setActiveIndex(last);
+        break;
+      }
+      case "Enter":
+      case " ": {
+        e.preventDefault();
+        const chosen = items[activeIndex];
+        if (chosen && !chosen.disabled) {
+          if (chosen.href) {
+            itemRefs.current[activeIndex]?.click();
+          } else {
+            executeItem(chosen);
+          }
+        }
+        break;
+      }
+      case "Tab": {
+        setOpen(false);
+        break;
+      }
+    }
+  };
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        aria-label={ariaLabel}
+        disabled={disabled}
+        onClick={() => {
+          if (disabled) return;
+          if (open) {
+            setOpen(false);
+          } else {
+            setActiveIndex(findFirstEnabled());
+            setOpen(true);
+          }
+        }}
+        onKeyDown={handleKeyDown}
+        className={triggerClassName}
+      >
+        {typeof trigger === "function" ? trigger({ open }) : trigger}
+      </button>
+
+      {open &&
+        menuPos &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={menuRef}
+            id={menuId}
+            role="menu"
+            aria-label={ariaLabel}
+            data-placement={menuPos.placement}
+            tabIndex={-1}
+            onKeyDown={handleKeyDown}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "fixed",
+              left: `${menuPos.left}px`,
+              top: menuPos.top !== undefined ? `${menuPos.top}px` : undefined,
+              bottom:
+                menuPos.bottom !== undefined ? `${menuPos.bottom}px` : undefined,
+              width: `${menuPos.width}px`,
+              maxHeight: `${menuPos.maxHeight}px`,
+            }}
+            className={`select-menu z-[95] overflow-y-auto ${menuClassName}`}
+          >
+            {items.map((item, idx) => {
+              const isDanger = item.tone === "danger";
+              const isActive = idx === activeIndex;
+              const itemClasses = `flex min-h-[34px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors sm:text-[13px] ${
+                item.disabled
+                  ? "cursor-not-allowed text-[var(--muted)] opacity-45"
+                  : isDanger
+                    ? isActive
+                      ? "bg-[var(--bad-soft)] text-[var(--bad)]"
+                      : "text-[var(--bad)] hover:bg-[var(--bad-soft)]"
+                    : isActive
+                      ? "bg-[var(--surface-2)] text-[var(--ink)]"
+                      : "text-[var(--ink-2)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+              }`;
+
+              const content = (
+                <>
+                  {item.icon && (
+                    <span
+                      className={`flex shrink-0 items-center ${
+                        isDanger ? "text-[var(--bad)]" : "text-[var(--muted)]"
+                      }`}
+                    >
+                      {item.icon}
+                    </span>
+                  )}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium">
+                      {item.label}
+                    </span>
+                    {item.description && (
+                      <span className="block truncate text-[11px] font-normal text-[var(--muted)]">
+                        {item.description}
+                      </span>
+                    )}
+                  </span>
+                  {item.shortcut && (
+                    <kbd className="kbd-chip shrink-0">{item.shortcut}</kbd>
+                  )}
+                  {item.active && (
+                    <Check className="h-3.5 w-3.5 shrink-0 text-[var(--brand-ink)]" />
+                  )}
+                </>
+              );
+
+              return (
+                <React.Fragment key={item.id || `${item.label}-${idx}`}>
+                  {item.dividerBefore && idx > 0 && (
+                    <div
+                      role="separator"
+                      className="my-1 border-t border-[var(--line)]"
+                    />
+                  )}
+                  {item.href && !item.disabled ? (
+                    <a
+                      ref={(el) => {
+                        itemRefs.current[idx] = el;
+                      }}
+                      href={item.href}
+                      download={item.download}
+                      target={item.target}
+                      rel={item.rel}
+                      role="menuitem"
+                      onMouseEnter={() => setActiveIndex(idx)}
+                      onClick={() => {
+                        setOpen(false);
+                        item.onSelect?.();
+                      }}
+                      className={itemClasses}
+                    >
+                      {content}
+                    </a>
+                  ) : (
+                    <button
+                      ref={(el) => {
+                        itemRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      role="menuitem"
+                      disabled={item.disabled}
+                      onMouseEnter={() => {
+                        if (!item.disabled) setActiveIndex(idx);
+                      }}
+                      onClick={() => executeItem(item)}
+                      className={itemClasses}
+                    >
+                      {content}
+                    </button>
+                  )}
+                </React.Fragment>
+              );
+            })}
+          </div>,
+          document.body
+        )}
+    </>
+  );
+}
+
+export interface SegmentedOption<T extends string = string> {
+  value: T;
+  label: React.ReactNode;
+  icon?: React.ReactNode;
+  badge?: React.ReactNode;
+  disabled?: boolean;
+}
+
+export interface SegmentedControlProps<T extends string = string> {
+  value: T;
+  onChange: (value: T) => void;
+  options: SegmentedOption<T>[];
+  ariaLabel?: string;
+  size?: "sm" | "md";
+  fullWidth?: boolean;
+  className?: string;
+}
+
+export function SegmentedControl<T extends string = string>({
+  value,
+  onChange,
+  options,
+  ariaLabel,
+  size = "md",
+  fullWidth = false,
+  className = "",
+}: SegmentedControlProps<T>) {
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const handleKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    e.preventDefault();
+    const step = e.key === "ArrowRight" ? 1 : -1;
+    for (let offset = 1; offset <= options.length; offset++) {
+      const nextIdx = (idx + step * offset + options.length) % options.length;
+      const opt = options[nextIdx];
+      if (!opt.disabled) {
+        onChange(opt.value);
+        tabRefs.current[nextIdx]?.focus();
+        return;
+      }
+    }
+  };
+
+  return (
+    <div
+      role="tablist"
+      aria-label={ariaLabel}
+      className={`inline-flex max-w-full items-center gap-0.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-0.5 ${
+        fullWidth ? "flex w-full" : ""
+      } ${className}`}
+    >
+      {options.map((opt, idx) => {
+        const active = opt.value === value;
+        return (
+          <button
+            key={opt.value}
+            ref={(el) => {
+              tabRefs.current[idx] = el;
+            }}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            tabIndex={active ? 0 : -1}
+            disabled={opt.disabled}
+            onClick={() => !opt.disabled && onChange(opt.value)}
+            onKeyDown={(e) => handleKeyDown(e, idx)}
+            className={`inline-flex min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md font-medium transition-all ${
+              fullWidth ? "flex-1" : ""
+            } ${
+              size === "sm"
+                ? "px-2.5 py-1 text-xs"
+                : "px-3 py-1.5 text-[13px]"
+            } ${
+              opt.disabled
+                ? "cursor-not-allowed text-[var(--muted)] opacity-45"
+                : active
+                  ? "border border-[var(--line)] bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)]"
+                  : "border border-transparent text-[var(--ink-2)] hover:text-[var(--ink)]"
+            }`}
+          >
+            {opt.icon && (
+              <span
+                className={`shrink-0 ${
+                  active ? "text-[var(--brand)]" : "text-[var(--muted)]"
+                }`}
+              >
+                {opt.icon}
+              </span>
+            )}
+            <span className="truncate">{opt.label}</span>
+            {opt.badge !== undefined && opt.badge !== null && (
+              <span
+                className={`shrink-0 rounded-full px-1.5 py-0.25 text-[10px] tabular-nums ${
+                  active
+                    ? "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                    : "bg-[var(--surface-3)]/80 text-[var(--muted)]"
+                }`}
+              >
+                {opt.badge}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export interface SearchInputProps
+  extends Omit<
+    React.InputHTMLAttributes<HTMLInputElement>,
+    "value" | "onChange" | "size"
+  > {
+  value: string;
+  onChange: (value: string) => void;
+  onClear?: () => void;
+  size?: "sm" | "md";
+  shortcut?: string;
+  containerClassName?: string;
+}
+
+export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
+  function SearchInput(
+    {
+      value,
+      onChange,
+      onClear,
+      size = "md",
+      shortcut,
+      containerClassName = "",
+      className = "",
+      onKeyDown,
+      ...rest
+    },
+    ref
+  ) {
+    const innerRef = useRef<HTMLInputElement | null>(null);
+    const setRefs = (el: HTMLInputElement | null) => {
+      innerRef.current = el;
+      if (typeof ref === "function") ref(el);
+      else if (ref) ref.current = el;
+    };
+
+    const handleClear = () => {
+      onChange("");
+      onClear?.();
+      innerRef.current?.focus();
+    };
+
+    return (
+      <div className={`relative flex items-center ${containerClassName}`}>
+        <Search
+          aria-hidden="true"
+          className={`pointer-events-none absolute left-2.5 text-[var(--muted)] ${
+            size === "sm" ? "h-3.5 w-3.5" : "h-4 w-4"
+          }`}
+        />
+        <input
+          ref={setRefs}
+          type="text"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && value) {
+              e.preventDefault();
+              e.stopPropagation();
+              handleClear();
+            }
+            onKeyDown?.(e);
+          }}
+          className={`field-input ${
+            size === "sm"
+              ? "py-1.5 pl-8 pr-8 text-xs"
+              : "py-2 pl-9 pr-9 text-sm"
+          } ${className}`}
+          {...rest}
+        />
+        {value ? (
+          <button
+            type="button"
+            aria-label={t("清空搜索")}
+            onClick={handleClear}
+            className="absolute right-2 rounded-md p-0.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        ) : (
+          shortcut && (
+            <kbd className="kbd-chip pointer-events-none absolute right-2">
+              {shortcut}
+            </kbd>
+          )
+        )}
+      </div>
+    );
+  }
+);
+
+export interface MetricStatProps {
+  label: React.ReactNode;
+  value: React.ReactNode;
+  hint?: React.ReactNode;
+  icon?: React.ReactNode;
+  tone?: Tone | "brand";
+  delta?: React.ReactNode;
+  progress?: number;
+  className?: string;
+  compact?: boolean;
+}
+
+export function MetricStat({
+  label,
+  value,
+  hint,
+  icon,
+  tone = "neutral",
+  delta,
+  progress,
+  className = "",
+  compact = false,
+}: MetricStatProps) {
+  const clampedProgress =
+    typeof progress === "number" && Number.isFinite(progress)
+      ? Math.max(0, Math.min(100, progress))
+      : null;
+
+  const valueColor =
+    tone === "ok"
+      ? "text-[var(--ok)]"
+      : tone === "warn"
+        ? "text-[var(--warn)]"
+        : tone === "bad"
+          ? "text-[var(--bad)]"
+          : tone === "brand" || tone === "info"
+            ? "text-[var(--brand-ink)]"
+            : "text-[var(--ink)]";
+
+  return (
+    <div
+      className={`card-surface rounded-xl ${
+        compact ? "px-3 py-2.5" : "px-3.5 py-3 sm:px-4 sm:py-3.5"
+      } ${className}`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-[var(--muted)]">
+          {tone !== "neutral" && !icon && (
+            <span
+              aria-hidden="true"
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT_CLASSES[tone]}`}
+            />
+          )}
+          <span className="truncate">{label}</span>
+        </span>
+        {icon && (
+          <span className="shrink-0 text-[var(--muted)]" aria-hidden="true">
+            {icon}
+          </span>
+        )}
+      </div>
+
+      <div className="mt-1.5 flex items-baseline justify-between gap-2">
+        <div
+          className={`min-w-0 truncate font-semibold tracking-tight tabular-nums ${
+            compact ? "text-base" : "text-lg sm:text-xl"
+          } ${valueColor}`}
+        >
+          {value}
+        </div>
+        {delta && (
+          <div className="shrink-0 text-[11px] font-medium tabular-nums text-[var(--muted)]">
+            {delta}
+          </div>
+        )}
+      </div>
+
+      {clampedProgress !== null && (
+        <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
+          <div
+            className={`h-full rounded-full transition-[width] duration-300 ${TONE_DOT_CLASSES[tone]}`}
+            style={{ width: `${clampedProgress}%` }}
+          />
+        </div>
+      )}
+
+      {hint && (
+        <div className="mt-1 truncate text-[11px] text-[var(--muted)]">
+          {hint}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -336,9 +1179,9 @@ export function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--line-strong)] bg-[var(--surface)] px-6 py-12 text-center">
+    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--line-strong)] bg-[var(--surface)] px-6 py-10 text-center">
       {icon && (
-        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--surface-2)] text-[var(--muted)]">
+        <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)]">
           {icon}
         </div>
       )}
@@ -360,12 +1203,12 @@ export function Skeleton({ kind = "list" }: { kind?: "list" | "report" | "form" 
       {kind === "report" && (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {[0, 1, 2, 3].map((i) => (
-            <div key={i} className="skeleton-box h-20 rounded-2xl" />
+            <div key={i} className="skeleton-box h-20 rounded-xl" />
           ))}
         </div>
       )}
-      <div className="skeleton-box h-56 rounded-2xl" />
-      <div className="skeleton-box h-32 rounded-2xl" />
+      <div className="skeleton-box h-56 rounded-xl" />
+      <div className="skeleton-box h-32 rounded-xl" />
     </div>
   );
 }
@@ -395,15 +1238,6 @@ export interface SelectProps<T extends string | number = string> {
   emptyText?: string;
 }
 
-interface SelectMenuPosition {
-  left: number;
-  top?: number;
-  bottom?: number;
-  width: number;
-  maxHeight: number;
-  placement: "bottom" | "top";
-}
-
 export function Select<T extends string | number = string>({
   value,
   onChange,
@@ -425,7 +1259,7 @@ export function Select<T extends string | number = string>({
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
-  const [menuPos, setMenuPos] = useState<SelectMenuPosition | null>(null);
+  const [menuPos, setMenuPos] = useState<FloatingMenuPosition | null>(null);
 
   const selectedIndex = options.findIndex((o) => o.value === value);
   const selectedOption = selectedIndex >= 0 ? options[selectedIndex] : null;
@@ -824,12 +1658,22 @@ export function Select<T extends string | number = string>({
   );
 }
 
+function formatBytesInUnit(bytes: number, unit: number): string {
+  if (bytes < 0) return "";
+  if (bytes === 0) return "0";
+  return String(Number((bytes / unit).toPrecision(8)));
+}
+
 export function LimitsEditor({
   value,
   onChange,
+  ceiling,
+  disabled = false,
 }: {
   value: GroupLimits;
   onChange: (next: GroupLimits) => void;
+  ceiling?: GroupLimits | null;
+  disabled?: boolean;
 }) {
   const initialUnit =
     (value.download_bytes > 0 && value.download_bytes % GiB === 0) ||
@@ -837,49 +1681,159 @@ export function LimitsEditor({
     (value.download_bytes <= 0 && value.upload_bytes <= 0)
       ? GiB
       : MiB;
-  const [unit, setUnit] = React.useState<number>(initialUnit);
+  const [unit, setUnit] = useState<number>(initialUnit);
+  const [focusedField, setFocusedField] = useState<
+    "tasks" | "dl" | "ul" | null
+  >(null);
+
+  const [tasksDraft, setTasksDraft] = useState<string>(() =>
+    value.tasks < 0 ? "" : String(value.tasks)
+  );
+  const [dlDraft, setDlDraft] = useState<string>(() =>
+    formatBytesInUnit(value.download_bytes, initialUnit)
+  );
+  const [ulDraft, setUlDraft] = useState<string>(() =>
+    formatBytesInUnit(value.upload_bytes, initialUnit)
+  );
+
+  // Sync external value or unit changes into draft strings when not actively editing that field.
+  useEffect(() => {
+    if (focusedField !== "tasks") {
+      setTasksDraft(value.tasks < 0 ? "" : String(value.tasks));
+    }
+  }, [value.tasks, focusedField]);
+
+  useEffect(() => {
+    if (focusedField !== "dl") {
+      setDlDraft(formatBytesInUnit(value.download_bytes, unit));
+    }
+  }, [value.download_bytes, unit, focusedField]);
+
+  useEffect(() => {
+    if (focusedField !== "ul") {
+      setUlDraft(formatBytesInUnit(value.upload_bytes, unit));
+    }
+  }, [value.upload_bytes, unit, focusedField]);
 
   const tasksUnlimited = value.tasks < 0;
   const dlUnlimited = value.download_bytes < 0;
   const ulUnlimited = value.upload_bytes < 0;
 
-  const toUnitStr = (bytes: number) => {
-    if (bytes < 0) return "";
-    if (bytes === 0) return "0";
-    return String(Number((bytes / unit).toPrecision(8)));
+  const tasksCap = ceiling && ceiling.tasks >= 0 ? ceiling.tasks : null;
+  const dlCap =
+    ceiling && ceiling.download_bytes >= 0 ? ceiling.download_bytes : null;
+  const ulCap =
+    ceiling && ceiling.upload_bytes >= 0 ? ceiling.upload_bytes : null;
+
+  const tasksExceeded =
+    tasksCap !== null && (value.tasks < 0 || value.tasks > tasksCap);
+  const dlExceeded =
+    dlCap !== null &&
+    (value.download_bytes < 0 || value.download_bytes > dlCap);
+  const ulExceeded =
+    ulCap !== null && (value.upload_bytes < 0 || value.upload_bytes > ulCap);
+
+  const handleTasksChange = (raw: string) => {
+    setTasksDraft(raw);
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      onChange({ ...value, tasks: Math.floor(parsed) });
+    }
+  };
+
+  const handleTasksBlur = () => {
+    setFocusedField(null);
+    if (tasksUnlimited) return;
+    const trimmed = tasksDraft.trim();
+    const parsed = trimmed === "" ? 0 : Number(trimmed);
+    const next =
+      Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 0;
+    if (next !== value.tasks) {
+      onChange({ ...value, tasks: next });
+    }
+    setTasksDraft(String(next));
+  };
+
+  const handleBytesChange = (
+    field: "download_bytes" | "upload_bytes",
+    raw: string
+  ) => {
+    if (field === "download_bytes") setDlDraft(raw);
+    else setUlDraft(raw);
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === "." || trimmed.endsWith(".")) return;
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      onChange({ ...value, [field]: Math.max(0, Math.round(parsed * unit)) });
+    }
+  };
+
+  const handleBytesBlur = (field: "download_bytes" | "upload_bytes") => {
+    setFocusedField(null);
+    const isDl = field === "download_bytes";
+    if (isDl ? dlUnlimited : ulUnlimited) return;
+    const raw = (isDl ? dlDraft : ulDraft).trim();
+    const parsed = raw === "" ? 0 : Number(raw);
+    const nextBytes =
+      Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed * unit) : 0;
+    if (nextBytes !== value[field]) {
+      onChange({ ...value, [field]: nextBytes });
+    }
+    const normalized = formatBytesInUnit(nextBytes, unit);
+    if (isDl) setDlDraft(normalized);
+    else setUlDraft(normalized);
   };
 
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div className="space-y-1">
-        <div className="flex items-center justify-between text-xs font-medium text-[var(--ink-2)]">
+        <div className="flex items-center justify-between gap-2 text-xs font-medium text-[var(--ink-2)]">
           <span>{t("月任务数")}</span>
           <label className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--muted)]">
             <input
               type="checkbox"
+              disabled={disabled}
               checked={tasksUnlimited}
-              onChange={(e) =>
-                onChange({ ...value, tasks: e.target.checked ? -1 : 100 })
-              }
+              onChange={(e) => {
+                const next = e.target.checked
+                  ? -1
+                  : tasksCap !== null
+                    ? Math.min(100, tasksCap)
+                    : 100;
+                onChange({ ...value, tasks: next });
+                setTasksDraft(next < 0 ? "" : String(next));
+              }}
             />
             {t("不限")}
           </label>
         </div>
         <input
-          type="number"
-          min={0}
-          step={1}
-          disabled={tasksUnlimited}
+          type="text"
+          inputMode="numeric"
+          disabled={disabled || tasksUnlimited}
+          aria-invalid={tasksExceeded || undefined}
           placeholder={tasksUnlimited ? t("不限") : "0"}
-          value={tasksUnlimited ? "" : value.tasks}
-          onChange={(e) =>
-            onChange({
-              ...value,
-              tasks: Math.max(0, Math.floor(Number(e.target.value) || 0)),
-            })
-          }
+          value={tasksUnlimited ? "" : tasksDraft}
+          onFocus={() => setFocusedField("tasks")}
+          onChange={(e) => handleTasksChange(e.target.value)}
+          onBlur={handleTasksBlur}
           className="field-input tabular-nums"
         />
+        {ceiling && (
+          <div
+            className={`text-[11px] tabular-nums ${
+              tasksExceeded ? "font-medium text-[var(--bad)]" : "text-[var(--muted)]"
+            }`}
+          >
+            {tasksExceeded
+              ? t("超出实例上限（{0}）", tasksCap!)
+              : tasksCap !== null
+                ? t("实例上限：{0}", tasksCap)
+                : t("实例上限：不限")}
+          </div>
+        )}
       </div>
 
       <div className="space-y-1">
@@ -888,8 +1842,13 @@ export function LimitsEditor({
         </span>
         <Select
           ariaLabel={t("流量单位")}
+          disabled={disabled}
           value={unit}
-          onChange={setUnit}
+          onChange={(nextUnit) => {
+            setUnit(nextUnit);
+            setDlDraft(formatBytesInUnit(value.download_bytes, nextUnit));
+            setUlDraft(formatBytesInUnit(value.upload_bytes, nextUnit));
+          }}
           options={[
             { value: GiB, label: "GiB" },
             { value: MiB, label: "MiB" },
@@ -899,77 +1858,99 @@ export function LimitsEditor({
       </div>
 
       <div className="space-y-1">
-        <div className="flex items-center justify-between text-xs font-medium text-[var(--ink-2)]">
+        <div className="flex items-center justify-between gap-2 text-xs font-medium text-[var(--ink-2)]">
           <span>{t("月下载额度")}</span>
           <label className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--muted)]">
             <input
               type="checkbox"
+              disabled={disabled}
               checked={dlUnlimited}
-              onChange={(e) =>
-                onChange({
-                  ...value,
-                  download_bytes: e.target.checked ? -1 : 10 * GiB,
-                })
-              }
+              onChange={(e) => {
+                const next = e.target.checked
+                  ? -1
+                  : dlCap !== null
+                    ? Math.min(10 * GiB, dlCap)
+                    : 10 * GiB;
+                onChange({ ...value, download_bytes: next });
+                setDlDraft(formatBytesInUnit(next, unit));
+              }}
             />
             {t("不限")}
           </label>
         </div>
         <input
-          type="number"
-          min={0}
-          step="any"
-          disabled={dlUnlimited}
+          type="text"
+          inputMode="decimal"
+          disabled={disabled || dlUnlimited}
+          aria-invalid={dlExceeded || undefined}
           placeholder={dlUnlimited ? t("不限") : "0"}
-          value={toUnitStr(value.download_bytes)}
-          onChange={(e) =>
-            onChange({
-              ...value,
-              download_bytes: Math.max(
-                0,
-                Math.round((Number(e.target.value) || 0) * unit)
-              ),
-            })
-          }
+          value={dlUnlimited ? "" : dlDraft}
+          onFocus={() => setFocusedField("dl")}
+          onChange={(e) => handleBytesChange("download_bytes", e.target.value)}
+          onBlur={() => handleBytesBlur("download_bytes")}
           className="field-input tabular-nums"
         />
+        {ceiling && (
+          <div
+            className={`text-[11px] tabular-nums ${
+              dlExceeded ? "font-medium text-[var(--bad)]" : "text-[var(--muted)]"
+            }`}
+          >
+            {dlExceeded
+              ? t("超出实例上限（{0}）", formatBytes(dlCap!))
+              : dlCap !== null
+                ? t("实例上限：{0}", formatBytes(dlCap))
+                : t("实例上限：不限")}
+          </div>
+        )}
       </div>
 
       <div className="space-y-1">
-        <div className="flex items-center justify-between text-xs font-medium text-[var(--ink-2)]">
+        <div className="flex items-center justify-between gap-2 text-xs font-medium text-[var(--ink-2)]">
           <span>{t("月上传额度")}</span>
           <label className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--muted)]">
             <input
               type="checkbox"
+              disabled={disabled}
               checked={ulUnlimited}
-              onChange={(e) =>
-                onChange({
-                  ...value,
-                  upload_bytes: e.target.checked ? -1 : 10 * GiB,
-                })
-              }
+              onChange={(e) => {
+                const next = e.target.checked
+                  ? -1
+                  : ulCap !== null
+                    ? Math.min(10 * GiB, ulCap)
+                    : 10 * GiB;
+                onChange({ ...value, upload_bytes: next });
+                setUlDraft(formatBytesInUnit(next, unit));
+              }}
             />
             {t("不限")}
           </label>
         </div>
         <input
-          type="number"
-          min={0}
-          step="any"
-          disabled={ulUnlimited}
+          type="text"
+          inputMode="decimal"
+          disabled={disabled || ulUnlimited}
+          aria-invalid={ulExceeded || undefined}
           placeholder={ulUnlimited ? t("不限") : "0"}
-          value={toUnitStr(value.upload_bytes)}
-          onChange={(e) =>
-            onChange({
-              ...value,
-              upload_bytes: Math.max(
-                0,
-                Math.round((Number(e.target.value) || 0) * unit)
-              ),
-            })
-          }
+          value={ulUnlimited ? "" : ulDraft}
+          onFocus={() => setFocusedField("ul")}
+          onChange={(e) => handleBytesChange("upload_bytes", e.target.value)}
+          onBlur={() => handleBytesBlur("upload_bytes")}
           className="field-input tabular-nums"
         />
+        {ceiling && (
+          <div
+            className={`text-[11px] tabular-nums ${
+              ulExceeded ? "font-medium text-[var(--bad)]" : "text-[var(--muted)]"
+            }`}
+          >
+            {ulExceeded
+              ? t("超出实例上限（{0}）", formatBytes(ulCap!))
+              : ulCap !== null
+                ? t("实例上限：{0}", formatBytes(ulCap))
+                : t("实例上限：不限")}
+          </div>
+        )}
       </div>
     </div>
   );
