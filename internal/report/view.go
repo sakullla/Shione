@@ -456,8 +456,8 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 						}
 					case model.StatusFailed, model.StatusTimeout:
 						failed = true
-					case model.StatusUnknown, model.StatusUnsupported:
-						// Non-core inconclusive/unsupported probes (e.g. service CAPTCHA,
+					case model.StatusUnknown, model.StatusUnsupported, model.StatusSkipped:
+						// Non-core inconclusive/unsupported/skipped probes (e.g. service CAPTCHA,
 						// IP risk unavailable, UDP unsupported) do not mark a connected
 						// node unhealthy.
 						if isCoreHealthItem(m.ItemID) {

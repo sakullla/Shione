@@ -326,7 +326,7 @@ func TestNodeHealthStatsIgnoreServiceRestrictedAndNonCoreUnknown(t *testing.T) {
 		Selection: model.ItemSelection{
 			Selected: []string{
 				"latency.tcp", "bandwidth.download", "topology.exit_ip",
-				"network.ip_risk", "network.udp",
+				"network.ip_risk", "network.udp", "network.ssh22",
 				"service.chatgpt", "service.claude",
 			},
 			Offered: []model.TestItem{
@@ -335,17 +335,19 @@ func TestNodeHealthStatsIgnoreServiceRestrictedAndNonCoreUnknown(t *testing.T) {
 				{ID: "topology.exit_ip", Label: "出口", Kind: model.MetricTopology, Unit: model.UnitIP, Enabled: true},
 				{ID: "network.ip_risk", Label: "IP 风险", Kind: model.MetricTopology, Unit: model.UnitPercent, Enabled: true},
 				{ID: "network.udp", Label: "UDP 类型", Kind: model.MetricTopology, Unit: model.UnitText, Enabled: true},
+				{ID: "network.ssh22", Label: "SSH 22", Kind: model.MetricTopology, Unit: model.UnitBoolean, Enabled: true},
 				{ID: "service.chatgpt", Label: "ChatGPT", Kind: model.MetricService, Unit: model.UnitText, Enabled: true},
 				{ID: "service.claude", Label: "Claude", Kind: model.MetricService, Unit: model.UnitText, Enabled: true},
 			},
 		},
 		Measurements: []model.Measurement{
-			// healthy-geo: all core items OK; ChatGPT geo-restricted; Claude CAPTCHA unknown; IP risk unknown; UDP unsupported -> Healthy!
+			// healthy-geo: all core items OK; ChatGPT geo-restricted; Claude CAPTCHA unknown; IP risk unknown; UDP unsupported; SSH skipped -> Healthy!
 			{NodeID: "healthy-geo", BackendID: "b1", ItemID: "latency.tcp", Status: model.StatusSuccess, HasValue: true, Value: 32},
 			{NodeID: "healthy-geo", BackendID: "b1", ItemID: "bandwidth.download", Status: model.StatusSuccess, HasValue: true, Value: 280},
 			{NodeID: "healthy-geo", BackendID: "b1", ItemID: "topology.exit_ip", Status: model.StatusSuccess, HasText: true, Text: "ExitIP: 1.2.3.4 Location: HK"},
 			{NodeID: "healthy-geo", BackendID: "b1", ItemID: "network.ip_risk", Status: model.StatusUnknown, Message: "no quality fields"},
 			{NodeID: "healthy-geo", BackendID: "b1", ItemID: "network.udp", Status: model.StatusUnsupported, Message: "udp unsupported"},
+			{NodeID: "healthy-geo", BackendID: "b1", ItemID: "network.ssh22", Status: model.StatusSkipped, Message: "skipped"},
 			{NodeID: "healthy-geo", BackendID: "b1", ItemID: "service.chatgpt", Status: model.StatusRestricted, Message: "地区受限"},
 			{NodeID: "healthy-geo", BackendID: "b1", ItemID: "service.claude", Status: model.StatusUnknown, Message: "需要人机验证"},
 
@@ -355,6 +357,7 @@ func TestNodeHealthStatsIgnoreServiceRestrictedAndNonCoreUnknown(t *testing.T) {
 			{NodeID: "dead-core", BackendID: "b1", ItemID: "topology.exit_ip", Status: model.StatusFailed},
 			{NodeID: "dead-core", BackendID: "b1", ItemID: "network.ip_risk", Status: model.StatusFailed},
 			{NodeID: "dead-core", BackendID: "b1", ItemID: "network.udp", Status: model.StatusUnsupported},
+			{NodeID: "dead-core", BackendID: "b1", ItemID: "network.ssh22", Status: model.StatusSkipped},
 			{NodeID: "dead-core", BackendID: "b1", ItemID: "service.chatgpt", Status: model.StatusFailed},
 			{NodeID: "dead-core", BackendID: "b1", ItemID: "service.claude", Status: model.StatusFailed},
 
@@ -364,6 +367,7 @@ func TestNodeHealthStatsIgnoreServiceRestrictedAndNonCoreUnknown(t *testing.T) {
 			{NodeID: "partial-core", BackendID: "b1", ItemID: "topology.exit_ip", Status: model.StatusSuccess, HasText: true, Text: "ExitIP: 5.6.7.8 Location: JP"},
 			{NodeID: "partial-core", BackendID: "b1", ItemID: "network.ip_risk", Status: model.StatusUnknown},
 			{NodeID: "partial-core", BackendID: "b1", ItemID: "network.udp", Status: model.StatusUnsupported},
+			{NodeID: "partial-core", BackendID: "b1", ItemID: "network.ssh22", Status: model.StatusSkipped},
 			{NodeID: "partial-core", BackendID: "b1", ItemID: "service.chatgpt", Status: model.StatusSuccess},
 			{NodeID: "partial-core", BackendID: "b1", ItemID: "service.claude", Status: model.StatusSuccess},
 
@@ -373,6 +377,7 @@ func TestNodeHealthStatsIgnoreServiceRestrictedAndNonCoreUnknown(t *testing.T) {
 			{NodeID: "unknown-only", BackendID: "b1", ItemID: "topology.exit_ip", Status: model.StatusUnknown},
 			{NodeID: "unknown-only", BackendID: "b1", ItemID: "network.ip_risk", Status: model.StatusUnknown},
 			{NodeID: "unknown-only", BackendID: "b1", ItemID: "network.udp", Status: model.StatusUnsupported},
+			{NodeID: "unknown-only", BackendID: "b1", ItemID: "network.ssh22", Status: model.StatusSkipped},
 			{NodeID: "unknown-only", BackendID: "b1", ItemID: "service.chatgpt", Status: model.StatusUnknown},
 			{NodeID: "unknown-only", BackendID: "b1", ItemID: "service.claude", Status: model.StatusUnknown},
 		},

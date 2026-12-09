@@ -630,6 +630,7 @@ func runDownloadWorker(
 	var out workerOutcome
 	setupBudget := max(r.engine.Config.SingleTimeout, duration)
 	rateLimitRetries := 0
+	lastRateLimitStatus := 0
 	for {
 		if ctx.Err() != nil {
 			out.err = ctx.Err()
@@ -641,11 +642,18 @@ func runDownloadWorker(
 			}
 			return out
 		}
-		if dlTransport.stopped.Load() || reqCtx.Err() != nil || r.engine.Config.Clock.Now().Sub(meter.startTime()) >= duration {
-			if !errors.Is(context.Cause(reqCtx), errTransferByteCapped) && meter.totalBytes() < maxBytes {
-				out.durationCapped = true
+		durationReached := dlTransport.firstRespSeen.Load() && r.engine.Config.Clock.Now().Sub(meter.startTime()) >= duration
+		if dlTransport.stopped.Load() || reqCtx.Err() != nil || durationReached {
+			if meter.totalBytes() > 0 {
+				if !errors.Is(context.Cause(reqCtx), errTransferByteCapped) && meter.totalBytes() < maxBytes {
+					out.durationCapped = true
+				}
+				out.clean = true
+			} else if lastRateLimitStatus != 0 {
+				out.httpStatus = lastRateLimitStatus
+			} else if reqCtx.Err() != nil {
+				out.err = context.Cause(reqCtx)
 			}
-			out.clean = true
 			return out
 		}
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, reqURL, nil)
@@ -689,6 +697,10 @@ func runDownloadWorker(
 				return out
 			}
 			if !dlTransport.firstRespSeen.Load() && errors.Is(context.Cause(reqCtx), context.DeadlineExceeded) {
+				if lastRateLimitStatus != 0 {
+					out.httpStatus = lastRateLimitStatus
+					return out
+				}
 				out.err = context.DeadlineExceeded
 				return out
 			}
@@ -699,6 +711,7 @@ func runDownloadWorker(
 			retryAfter := resp.Header.Get("Retry-After")
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden {
+				lastRateLimitStatus = resp.StatusCode
 				var maxWait time.Duration
 				if dlTransport.firstRespSeen.Load() {
 					rem := duration - r.engine.Config.Clock.Now().Sub(meter.startTime())

@@ -474,3 +474,65 @@ func TestDownload429BackoffHonorsContextCancel(t *testing.T) {
 		t.Fatalf("unexpected measurement on canceled backoff: %+v", got)
 	}
 }
+
+func TestDownloadInitial429BackoffBeyondDownloadSecondsUsesSetupTimeout(t *testing.T) {
+	oldDelays := downloadRetryDelays
+	downloadRetryDelays = []time.Duration{1200 * time.Millisecond}
+	t.Cleanup(func() { downloadRetryDelays = oldDelays })
+
+	t.Run("retries_and_succeeds_when_backoff_exceeds_download_seconds_within_single_timeout", func(t *testing.T) {
+		var hits atomic.Int32
+		const capBytes int64 = 64 << 10
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if hits.Add(1) == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(make([]byte, capBytes))
+		}))
+		defer srv.Close()
+
+		eng := New(Config{
+			Targets:         []Target{{Purpose: PurposeDownload, URL: srv.URL, SizeBytes: capBytes}},
+			SingleTimeout:   4 * time.Second,
+			DownloadSeconds: 1, // shorter than 1.2s backoff before first 2xx
+			DownloadThreads: 1,
+		}, nil)
+		m := runOne(t, eng, &fakePath{}, ItemDownload)
+		if m.Status != model.StatusSuccess || !m.HasValue || m.PayloadBytes != capBytes {
+			t.Fatalf("initial 429 backoff > DownloadSeconds should still retry & succeed, got %+v", m)
+		}
+		if hits.Load() != 2 {
+			t.Fatalf("expected 2 requests (429 then 200), got %d", hits.Load())
+		}
+	})
+
+	t.Run("preserves_429_as_restricted_when_setup_timeout_expires_with_zero_bytes", func(t *testing.T) {
+		downloadRetryDelays = []time.Duration{100 * time.Millisecond}
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if hits.Add(1) == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			// Stall retry until setupTimeout expires with 0 bytes transferred.
+			select {
+			case <-r.Context().Done():
+			case <-time.After(3 * time.Second):
+			}
+		}))
+		defer srv.Close()
+
+		eng := New(Config{
+			Targets:         []Target{{Purpose: PurposeDownload, URL: srv.URL, SizeBytes: 64 << 10}},
+			SingleTimeout:   1 * time.Second,
+			DownloadSeconds: 1,
+			DownloadThreads: 1,
+		}, nil)
+		m := runOne(t, eng, &fakePath{}, ItemDownload)
+		if m.Status != model.StatusRestricted || m.FailureOwner != model.OwnerTarget || m.PayloadBytes != 0 {
+			t.Fatalf("expected StatusRestricted after 429 + 0-byte setup timeout, got %+v", m)
+		}
+	})
+}
