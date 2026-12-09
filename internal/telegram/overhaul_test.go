@@ -264,6 +264,7 @@ func TestPresetAndStyleCommandsSyncWithWebPreferences(t *testing.T) {
 	e.send(200, "/style")
 	styleCard := e.api.cardAt(t, 200, 0)
 	e.click(t, 200, styleCard, "○ 深色")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblStyleSort)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 解锁数降序")
 	prefs, err = e.ctrl.GetUserPreferences(ctx, "200")
 	if err != nil {
