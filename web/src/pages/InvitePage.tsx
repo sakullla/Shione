@@ -309,8 +309,10 @@ export function InvitePage({
     setPreviewConfigKey("");
     setPreviewError("");
     setTaskStatus(null);
+    setTaskLoading(false);
     setTaskError(null);
     setResult(null);
+    setResultLoading(false);
     setResultError("");
     setSelectedItems([]);
     setCustomItemsOpen(false);
@@ -423,7 +425,9 @@ export function InvitePage({
   const isTaskTerminal = Boolean(
     taskStatus && isTerminalState(taskStatus.state)
   );
-  const isTaskActive = Boolean(isSubmitted && !isTaskTerminal && !taskError);
+  const isTaskActive = Boolean(
+    isSubmitted && taskStatus && !isTaskTerminal && !taskError
+  );
 
   const fetchTaskAndLiveResult = useCallback(async (): Promise<TaskStatus | null> => {
     if (!cleanId) return null;
@@ -484,6 +488,8 @@ export function InvitePage({
         });
       }
       return null;
+    } finally {
+      if (!isStale()) setTaskLoading(false);
     }
   }, [cleanId]);
 
