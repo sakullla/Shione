@@ -31,7 +31,7 @@ telegram:
   token: ""                  # 填入 @BotFather 发放的 token 后启用机器人
   poll_timeout_seconds: 30
   poll_interval_seconds: 2
-  page_size: 50
+  page_size: 0               # 0 启用清晰度优先的智能自动分页
   upload_kib_per_second: 0   # 0 为不限速，上传大图频繁断连的代理线路可设为 14
   disable_auto_report: false
 

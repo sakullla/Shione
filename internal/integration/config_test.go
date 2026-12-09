@@ -134,3 +134,26 @@ func TestLoadConfigRejectsUnknownFields(t *testing.T) {
 		t.Fatal("unknown configuration field was accepted")
 	}
 }
+
+func TestDeployExampleConfigsLoadAndEnableAutoPaging(t *testing.T) {
+	examples := []struct {
+		file            string
+		checkAutoPaging bool
+	}{
+		{file: "config.standalone.example.yaml", checkAutoPaging: true},
+		{file: "config.control.example.yaml", checkAutoPaging: true},
+		{file: "config.backend.example.yaml"},
+		{file: "config.docker.example.yaml"},
+		{file: "config.web.example.yaml"},
+	}
+	for _, tc := range examples {
+		path := filepath.Join("..", "..", "deploy", tc.file)
+		cfg, err := LoadConfig(path)
+		if err != nil {
+			t.Fatalf("LoadConfig(%s): %v", tc.file, err)
+		}
+		if tc.checkAutoPaging && cfg.Telegram.PageSize != 0 {
+			t.Fatalf("%s: telegram.page_size = %d, want 0 (auto paging)", tc.file, cfg.Telegram.PageSize)
+		}
+	}
+}
