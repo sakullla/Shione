@@ -56,9 +56,25 @@ func (s *Server) reportPNG(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if explicitAutoPageSizeQuery(r) {
+		opts.PageSize = 0
+	}
 	opts.Lang = parseReportQueryLang(r)
 	if opts.Now.IsZero() {
 		opts.Now = s.ctrl.now()
+	}
+	if opts.PageSize <= 0 && opts.ViewMode != model.ReportViewTopology {
+		sampleSize := len(result.NodeOrder)
+		if sampleSize > 40 {
+			sampleSize = 40
+		}
+		if sampleSize < 1 {
+			sampleSize = 1
+		}
+		sampleView := report.BuildView(result.ResultSet, model.NewPage(0, sampleSize, len(result.NodeOrder)), opts)
+		autoSize, autoScale := report.AutoPageLayout(sampleView, opts)
+		opts.PageSize = autoSize
+		opts.Scale = autoScale
 	}
 	index := 1
 	if raw := strings.TrimSpace(r.URL.Query().Get("page")); raw != "" {
@@ -77,10 +93,31 @@ func (s *Server) reportPNG(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	totalPages := max(1, selected.TotalPages)
+	currentPage := max(1, selected.Index+1)
+	if currentPage > totalPages {
+		currentPage = totalPages
+	}
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Report-Total-Pages", strconv.Itoa(totalPages))
+	w.Header().Set("X-Report-Page-Size", strconv.Itoa(opts.PageSize))
+	w.Header().Set("X-Report-Page", strconv.Itoa(currentPage))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(page.PNG)
+}
+
+func explicitAutoPageSizeQuery(r *http.Request) bool {
+	q := r.URL.Query()
+	if !q.Has("page_size") {
+		return false
+	}
+	raw := strings.TrimSpace(q.Get("page_size"))
+	if raw == "" {
+		return false
+	}
+	v, err := strconv.Atoi(raw)
+	return err == nil && v == 0
 }
 
 func parseReportQueryPrefs(r *http.Request) (model.ReportPreferences, error) {

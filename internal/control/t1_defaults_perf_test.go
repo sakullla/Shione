@@ -1,12 +1,16 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -855,5 +859,147 @@ func TestAvailabilityCacheInvalidatesOnEnrollAgentAndUpdateBackend(t *testing.T)
 	}
 	if got := catAfterUpdate.BackendItems["b1"][engine.ItemDownload]; got != "available" {
 		t.Fatalf("after updateBackend b1 download = %q, want available", got)
+	}
+}
+
+func TestReportPNGAutoPaginationHeadersAndExplicitZeroOverride(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b1", model.BackendOnline)
+
+	// Build an 80-node task so auto-pagination produces > 1 page.
+	var sb strings.Builder
+	sb.WriteString("proxies:\n")
+	for i := 1; i <= 80; i++ {
+		fmt.Fprintf(&sb, "  - name: \"Node-%02d\"\n    type: socks5\n    server: 127.0.0.1\n    port: %d\n", i, 20000+i)
+	}
+	st, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
+		Input:    InputRequest{Kind: model.InputNativeYAML, Value: sb.String()},
+		Items:    []string{engine.ItemTCPPing, engine.ItemHTTP},
+		Backends: []string{"b1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ctrl.DispatchTask(ctx, st.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := env.ctrl.store.loadTask(st.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Store instance report_defaults page_size=10 and user report_prefs page_size=12.
+	if _, err := env.ctrl.SaveReportDefaults(ctx, "root", model.ReportPreferences{PageSize: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.SaveUserPreferences(ctx, "alice", UserPreferences{
+		ReportPrefs: model.ReportPreferences{PageSize: 12},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	api := httptest.NewServer(NewServer(env.ctrl, HeaderAuthenticator()).Handler())
+	defer api.Close()
+
+	fetch := func(path string) (int, http.Header, []byte) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, api.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-TideEcho-User", "alice")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, resp.Header, body
+	}
+
+	// 1. Without page_size query, inherits stored user page_size=12 (80/12 -> 7 pages).
+	code, hdr, body := fetch("/v1/tasks/" + st.TaskID + "/report.png")
+	if code != http.StatusOK || len(body) < 8 {
+		t.Fatalf("default report.png status=%d len=%d", code, len(body))
+	}
+	if hdr.Get("X-Report-Page-Size") != "12" || hdr.Get("X-Report-Total-Pages") != "7" || hdr.Get("X-Report-Page") != "1" {
+		t.Fatalf("inherited headers = page_size=%q total=%q page=%q, want 12/7/1",
+			hdr.Get("X-Report-Page-Size"), hdr.Get("X-Report-Total-Pages"), hdr.Get("X-Report-Page"))
+	}
+
+	// 2. Explicit ?page_size=0 overrides stored user page_size=12 (and instance page_size=10)
+	// and uses AutoPageLayout for 80 nodes -> TotalPages > 1 and auto page size != 12, != 10.
+	code, hdrAuto1, pngAuto1 := fetch("/v1/tasks/" + st.TaskID + "/report.png?page_size=0")
+	if code != http.StatusOK || len(pngAuto1) < 8 {
+		t.Fatalf("auto report.png?page_size=0 status=%d len=%d", code, len(pngAuto1))
+	}
+	autoTotal, err := strconv.Atoi(hdrAuto1.Get("X-Report-Total-Pages"))
+	if err != nil || autoTotal <= 1 {
+		t.Fatalf("X-Report-Total-Pages = %q, want > 1", hdrAuto1.Get("X-Report-Total-Pages"))
+	}
+	autoSize, err := strconv.Atoi(hdrAuto1.Get("X-Report-Page-Size"))
+	if err != nil || autoSize <= 0 || autoSize == 12 || autoSize == 10 {
+		t.Fatalf("X-Report-Page-Size = %q, want auto-computed > 0 (overriding 12/10)", hdrAuto1.Get("X-Report-Page-Size"))
+	}
+	if hdrAuto1.Get("X-Report-Page") != "1" {
+		t.Fatalf("X-Report-Page = %q, want 1", hdrAuto1.Get("X-Report-Page"))
+	}
+
+	// 3. Requesting ?page_size=0&page=2 returns Page 2 PNG with X-Report-Page: 2.
+	code, hdrAuto2, pngAuto2 := fetch("/v1/tasks/" + st.TaskID + "/report.png?page_size=0&page=2")
+	if code != http.StatusOK || len(pngAuto2) < 8 {
+		t.Fatalf("auto report.png?page_size=0&page=2 status=%d len=%d", code, len(pngAuto2))
+	}
+	if hdrAuto2.Get("X-Report-Page") != "2" ||
+		hdrAuto2.Get("X-Report-Total-Pages") != strconv.Itoa(autoTotal) ||
+		hdrAuto2.Get("X-Report-Page-Size") != strconv.Itoa(autoSize) {
+		t.Fatalf("page 2 headers = page=%q total=%q size=%q, want 2/%d/%d",
+			hdrAuto2.Get("X-Report-Page"), hdrAuto2.Get("X-Report-Total-Pages"), hdrAuto2.Get("X-Report-Page-Size"), autoTotal, autoSize)
+	}
+	if bytes.Equal(pngAuto1, pngAuto2) {
+		t.Fatalf("expected page 2 PNG to differ from page 1 PNG")
+	}
+
+	// 4. /v1/reports/{n}/image.png emits identical pagination headers.
+	code, hdrNum, pngNum := fetch(fmt.Sprintf("/v1/reports/%d/image.png?page_size=0&page=2", rec.ReportNumber))
+	if code != http.StatusOK || len(pngNum) < 8 {
+		t.Fatalf("image.png?page_size=0&page=2 status=%d len=%d", code, len(pngNum))
+	}
+	if hdrNum.Get("X-Report-Page") != "2" ||
+		hdrNum.Get("X-Report-Total-Pages") != strconv.Itoa(autoTotal) ||
+		hdrNum.Get("X-Report-Page-Size") != strconv.Itoa(autoSize) {
+		t.Fatalf("image.png headers = page=%q total=%q size=%q, want 2/%d/%d",
+			hdrNum.Get("X-Report-Page"), hdrNum.Get("X-Report-Total-Pages"), hdrNum.Get("X-Report-Page-Size"), autoTotal, autoSize)
+	}
+
+	// 5. Clear user page_size -> inherits instance default (10 -> 8 pages), while ?page_size=0 overrides instance default too.
+	if _, err := env.ctrl.SaveUserPreferences(ctx, "alice", UserPreferences{}); err != nil {
+		t.Fatal(err)
+	}
+	code, hdrInst, _ := fetch("/v1/tasks/" + st.TaskID + "/report.png")
+	if code != http.StatusOK || hdrInst.Get("X-Report-Page-Size") != "10" || hdrInst.Get("X-Report-Total-Pages") != "8" {
+		t.Fatalf("instance default headers status=%d size=%q total=%q, want 200 10/8",
+			code, hdrInst.Get("X-Report-Page-Size"), hdrInst.Get("X-Report-Total-Pages"))
+	}
+	code, hdrInstAuto, _ := fetch("/v1/tasks/" + st.TaskID + "/report.png?page_size=0")
+	if code != http.StatusOK || hdrInstAuto.Get("X-Report-Page-Size") != strconv.Itoa(autoSize) || hdrInstAuto.Get("X-Report-Total-Pages") != strconv.Itoa(autoTotal) {
+		t.Fatalf("?page_size=0 over instance default status=%d size=%q total=%q, want 200 %d/%d",
+			code, hdrInstAuto.Get("X-Report-Page-Size"), hdrInstAuto.Get("X-Report-Total-Pages"), autoSize, autoTotal)
+	}
+
+	// 6. Out-of-range page returns 400; ?view=topology&page_size=0 does not auto-paginate.
+	code, _, _ = fetch("/v1/tasks/" + st.TaskID + "/report.png?page_size=0&page=99")
+	if code != http.StatusBadRequest {
+		t.Fatalf("out-of-range page status=%d, want 400", code)
+	}
+	code, hdrTopo, _ := fetch("/v1/tasks/" + st.TaskID + "/report.png?view=topology&page_size=0")
+	if code != http.StatusOK || hdrTopo.Get("X-Report-Total-Pages") != "1" || hdrTopo.Get("X-Report-Page-Size") != "0" || hdrTopo.Get("X-Report-Page") != "1" {
+		t.Fatalf("topology headers status=%d total=%q size=%q page=%q, want 200 1/0/1",
+			code, hdrTopo.Get("X-Report-Total-Pages"), hdrTopo.Get("X-Report-Page-Size"), hdrTopo.Get("X-Report-Page"))
 	}
 }
