@@ -682,6 +682,8 @@ func TestTelegramMultiBackendGroupConcurrencyAndAlbumDeliveryEndToEnd(t *testing
 			break
 		}
 	}
+	// Picking Edge A on a max_backends=1 multi-backend picker card starts the test immediately
+	// in one step (no redundant group ready confirmation card) and begins the slow fetch.
 	pushUpdate(telegram.Update{
 		CallbackQuery: &telegram.CallbackQuery{
 			ID:   "cb-user-a-pick-edge-a",
@@ -694,40 +696,10 @@ func TestTelegramMultiBackendGroupConcurrencyAndAlbumDeliveryEndToEnd(t *testing
 			Data: userAEdgeAData,
 		},
 	})
-	userAReady := waitCard(5*time.Second, "User A ready card after picking Edge A", func(ev tgCardEvent) bool {
-		if ev.ChatID != groupChatID || ev.MsgID != userAPicker.MsgID {
-			return false
-		}
-		for _, btn := range ev.Buttons {
-			if btn.Text == "🚀 立即开测" {
-				return true
-			}
-		}
-		return false
-	})
-	var userALaunchData string
-	for _, btn := range userAReady.Buttons {
-		if btn.Text == "🚀 立即开测" {
-			userALaunchData = btn.Data
-			break
-		}
-	}
-	pushUpdate(telegram.Update{
-		CallbackQuery: &telegram.CallbackQuery{
-			ID:   "cb-user-a-launch",
-			From: &telegram.User{ID: 2001, FirstName: "UserA"},
-			Message: &telegram.Message{
-				MessageID: userAPicker.MsgID,
-				ThreadID:  11,
-				Chat:      groupChat,
-			},
-			Data: userALaunchData,
-		},
-	})
 	select {
 	case <-slowStarted:
 	case <-time.After(5 * time.Second):
-		t.Fatal("User A slow subscription fetch did not start after launching")
+		t.Fatal("User A slow subscription fetch did not start immediately after picking Edge A")
 	}
 
 	// 2. While User A is STILL blocked in slowSub, User B (2002) invokes /invite in the SAME group.
@@ -792,7 +764,7 @@ func TestTelegramMultiBackendGroupConcurrencyAndAlbumDeliveryEndToEnd(t *testing
 	}
 
 	// --- Part B: Auto-paging (PageSize=0) + multi-page PNG album delivery (sendMediaGroup) ---
-	// Pin edge-a & latency.tcp for admin 3001 so DM raw YAML goes straight to confirmation card.
+	// Pin edge-a & latency.tcp for admin 3001 so DM raw YAML launches immediately in one step.
 	if _, err := app.Controller().SaveUserPreferences(ctx, "3001", control.UserPreferences{
 		DefaultBackends: []string{"edge-a"},
 		DefaultItems:    []string{engine.ItemTCPPing},
@@ -800,8 +772,8 @@ func TestTelegramMultiBackendGroupConcurrencyAndAlbumDeliveryEndToEnd(t *testing
 		t.Fatalf("save admin prefs: %v", err)
 	}
 
-	// Submit a 45-node YAML in DM: with PageSize=0, AutoPageLayout splits into 2 crisp pages
-	// and auto-delivery batches them via sendMediaGroup!
+	// Submit a 45-node YAML in DM: with pinned backend, direct launch starts immediately,
+	// PageSize=0 AutoPageLayout splits into 2 crisp pages, and auto-delivery batches them via sendMediaGroup!
 	dmChat := telegram.Chat{ID: 3001, Type: "private"}
 	pushUpdate(telegram.Update{
 		Message: &telegram.Message{
@@ -809,35 +781,6 @@ func TestTelegramMultiBackendGroupConcurrencyAndAlbumDeliveryEndToEnd(t *testing
 			From:      &telegram.User{ID: 3001, FirstName: "Admin"},
 			Chat:      dmChat,
 			Text:      multiNodeYAML(proxy.Port(), 45),
-		},
-	})
-	confirmCard := waitCard(10*time.Second, "DM 45-node confirmation card", func(ev tgCardEvent) bool {
-		if ev.ChatID != 3001 {
-			return false
-		}
-		for _, btn := range ev.Buttons {
-			if btn.Text == "🚀 立即开测" {
-				return true
-			}
-		}
-		return false
-	})
-	var launchData string
-	for _, btn := range confirmCard.Buttons {
-		if btn.Text == "🚀 立即开测" {
-			launchData = btn.Data
-			break
-		}
-	}
-	pushUpdate(telegram.Update{
-		CallbackQuery: &telegram.CallbackQuery{
-			ID:   "cb-dm-launch-album",
-			From: &telegram.User{ID: 3001, FirstName: "Admin"},
-			Message: &telegram.Message{
-				MessageID: confirmCard.MsgID,
-				Chat:      dmChat,
-			},
-			Data: launchData,
 		},
 	})
 

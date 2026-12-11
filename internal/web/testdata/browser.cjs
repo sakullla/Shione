@@ -133,7 +133,12 @@ function signedLaunch(start) {
       await page.locator('[aria-live="polite"]').getByText(reason).first().waitFor();
     }
 
-    // 6. Admin 5-module console: Overview, Backends (Agent Compose + Koipy), Testing, Integrations, Members
+    // 6. Admin 5-module console: Overview (dual-mode return), Backends (Agent Compose + Koipy), Testing, Integrations, Members
+    await page.goto(base + "/#admin/overview");
+    await page.getByRole("heading", { name: "开箱检查清单" }).waitFor();
+    await page.getByRole("link", { name: "返回测速" }).click();
+    await page.getByRole("heading", { name: "代理节点来源" }).waitFor();
+
     await page.goto(base + "/#admin/backends");
     await page.getByRole("button", { name: "添加测速后端" }).click();
     const addDialog = page.getByRole("dialog", { name: "添加测速后端" });

@@ -25,6 +25,7 @@
     "--surface",
     "--surface-2",
     "--surface-3",
+    "--glass",
     "--line",
     "--line-strong",
     "--ink",
@@ -37,6 +38,7 @@
     "--brand-line",
     "--brand-ink",
     "--brand-on",
+    "--brand-glow",
     "--ring",
   ];
   window.__applyTelegramTheme = function (useNative) {
@@ -75,6 +77,10 @@
       root.style.setProperty(
         "--surface-3",
         "color-mix(in srgb, " + surface + " 88%, var(--ink))"
+      );
+      root.style.setProperty(
+        "--glass",
+        "color-mix(in srgb, " + surface + " 86%, transparent)"
       );
     }
     if (ink) {
@@ -122,6 +128,10 @@
       root.style.setProperty("--brand-ink", accentText || brand);
       root.style.setProperty("--brand-on", btnText);
       root.style.setProperty(
+        "--brand-glow",
+        "color-mix(in srgb, " + brand + " 24%, transparent)"
+      );
+      root.style.setProperty(
         "--ring",
         "color-mix(in srgb, " + brand + " 26%, transparent)"
       );
@@ -139,7 +149,7 @@
   var meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
     meta.content =
-      (applied && applied.bg) || (dark ? "#070c16" : "#f6f8fa");
+      (applied && applied.bg) || (dark ? "#0b0f17" : "#f6f7f9");
   }
 
   var user = tg && tg.initDataUnsafe && tg.initDataUnsafe.user,

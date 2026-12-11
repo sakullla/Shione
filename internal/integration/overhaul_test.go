@@ -271,10 +271,9 @@ func TestTelegramPrivateChatOneStepDirectLaunchToReport(t *testing.T) {
 	fake := newFakeTelegram(t, "bot-token")
 
 	var (
-		confirmMu    sync.Mutex
-		confirmMsgID int64
-		confirmData  string
-		confirmText  string
+		cardMu   sync.Mutex
+		sentText []string
+		hasStop  bool
 	)
 	tgProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -292,7 +291,7 @@ func TestTelegramPrivateChatOneStepDirectLaunchToReport(t *testing.T) {
 		}
 		defer resp.Body.Close()
 		respBody, _ := io.ReadAll(resp.Body)
-		if strings.HasSuffix(r.URL.Path, "/sendMessage") {
+		if strings.HasSuffix(r.URL.Path, "/sendMessage") || strings.HasSuffix(r.URL.Path, "/editMessageText") {
 			var sent struct {
 				Text        string `json:"text"`
 				ReplyMarkup struct {
@@ -302,23 +301,17 @@ func TestTelegramPrivateChatOneStepDirectLaunchToReport(t *testing.T) {
 					} `json:"inline_keyboard"`
 				} `json:"reply_markup"`
 			}
-			var res struct {
-				Result struct {
-					MessageID int64 `json:"message_id"`
-				} `json:"result"`
-			}
-			if json.Unmarshal(body, &sent) == nil && json.Unmarshal(respBody, &res) == nil {
+			if json.Unmarshal(body, &sent) == nil {
+				cardMu.Lock()
+				sentText = append(sentText, sent.Text)
 				for _, row := range sent.ReplyMarkup.InlineKeyboard {
 					for _, btn := range row {
-						if btn.Text == "🚀 立即开测" {
-							confirmMu.Lock()
-							confirmMsgID = res.Result.MessageID
-							confirmData = btn.CallbackData
-							confirmText = sent.Text
-							confirmMu.Unlock()
+						if strings.Contains(btn.Text, "中止") {
+							hasStop = true
 						}
 					}
 				}
+				cardMu.Unlock()
 			}
 		}
 		for k, vv := range resp.Header {
@@ -360,7 +353,8 @@ func TestTelegramPrivateChatOneStepDirectLaunchToReport(t *testing.T) {
 		t.Fatal("telegram bot was not started")
 	}
 
-	// Sending raw YAML in private chat returns 1 concise confirmation card (no auto-submit).
+	// Sending raw YAML in private chat with a single unambiguous online backend
+	// launches immediately in one step (no confirmation card) and delivers the 2x PNG report.
 	if err := bot.HandleUpdate(ctx, telegram.Update{
 		UpdateID: 1,
 		Message: &telegram.Message{
@@ -372,34 +366,8 @@ func TestTelegramPrivateChatOneStepDirectLaunchToReport(t *testing.T) {
 		t.Fatalf("handle raw YAML update: %v", err)
 	}
 
-	if jobs, err := app.Controller().Tasks(ctx, "3003"); err != nil || len(jobs) != 0 {
-		t.Fatalf("raw DM YAML unexpectedly created tasks before confirmation: jobs=%d err=%v", len(jobs), err)
-	}
-	confirmMu.Lock()
-	msgID, cbData, cardText := confirmMsgID, confirmData, confirmText
-	confirmMu.Unlock()
-	if msgID == 0 || cbData == "" || !strings.Contains(cardText, "准备就绪") {
-		t.Fatalf("missing confirmation card/button: msgID=%d cbData=%q text=%q", msgID, cbData, cardText)
-	}
-
-	// Tapping "🚀 立即开测" launches the task and delivers the 2x PNG report.
-	if err := bot.HandleUpdate(ctx, telegram.Update{
-		UpdateID: 2,
-		CallbackQuery: &telegram.CallbackQuery{
-			ID:   "cb-confirm-start",
-			From: &telegram.User{ID: 3003},
-			Message: &telegram.Message{
-				MessageID: msgID,
-				Chat:      telegram.Chat{ID: 3003},
-			},
-			Data: cbData,
-		},
-	}); err != nil {
-		t.Fatalf("handle confirm callback: %v", err)
-	}
-
 	var taskID string
-	waitFor(t, 10*time.Second, "confirm callback creates task", func() bool {
+	waitFor(t, 10*time.Second, "raw DM YAML directly creates task", func() bool {
 		jobs, err := app.Controller().Tasks(ctx, "3003")
 		if err != nil || len(jobs) != 1 {
 			return false
@@ -424,6 +392,23 @@ func TestTelegramPrivateChatOneStepDirectLaunchToReport(t *testing.T) {
 	waitFor(t, 10*time.Second, "auto-delivered 2x PNG report", func() bool {
 		return len(fake.photosSnapshot()) > 0
 	})
+	cardMu.Lock()
+	sawStop := hasStop
+	cardsCopy := append([]string(nil), sentText...)
+	cardMu.Unlock()
+	if !sawStop {
+		// Fast local task may still emit a live progress card with stop button before completion;
+		// ensure at least one status/result card was sent without a stale confirmation card.
+		for _, txt := range cardsCopy {
+			if strings.Contains(txt, "准备就绪") {
+				t.Fatalf("direct DM launch unexpectedly stopped on confirmation card: %q", txt)
+			}
+		}
+		if len(cardsCopy) == 0 {
+			t.Fatalf("expected progress/result card to be sent for direct DM launch")
+		}
+	}
+
 	photo := fake.photosSnapshot()[0]
 	imgCfg, err := png.DecodeConfig(bytes.NewReader(photo.Data))
 	if err != nil {
@@ -431,6 +416,33 @@ func TestTelegramPrivateChatOneStepDirectLaunchToReport(t *testing.T) {
 	}
 	if imgCfg.Width < 1000 || imgCfg.Height <= 0 {
 		t.Fatalf("expected 2x HiDPI report dimensions, got %dx%d", imgCfg.Width, imgCfg.Height)
+	}
+
+	// Explicit /preview still inspects the session input without auto-starting a second task.
+	if err := bot.HandleUpdate(ctx, telegram.Update{
+		UpdateID: 2,
+		Message: &telegram.Message{
+			From: &telegram.User{ID: 3003},
+			Chat: telegram.Chat{ID: 3003},
+			Text: "/preview",
+		},
+	}); err != nil {
+		t.Fatalf("handle /preview update: %v", err)
+	}
+	if jobs, err := app.Controller().Tasks(ctx, "3003"); err != nil || len(jobs) != 1 {
+		t.Fatalf("/preview unexpectedly started another task: jobs=%d err=%v", len(jobs), err)
+	}
+	cardMu.Lock()
+	var sawPreview bool
+	for _, txt := range sentText {
+		if strings.Contains(txt, "测试预览") {
+			sawPreview = true
+			break
+		}
+	}
+	cardMu.Unlock()
+	if !sawPreview {
+		t.Fatalf("explicit /preview did not render preview card; sent=%v", sentText)
 	}
 }
 

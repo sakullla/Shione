@@ -526,7 +526,7 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 		}
 	}
 
-	for _, req := range []string{"tide-theme", "tide-lang", "__applyTelegramTheme", "#f6f8fa", "#070c16"} {
+	for _, req := range []string{"tide-theme", "tide-lang", "__applyTelegramTheme", "#f6f7f9", "#0b0f17"} {
 		if !strings.Contains(themeBoot, req) {
 			t.Errorf("dist/assets/theme-boot.js missing %q", req)
 		}
@@ -559,7 +559,7 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 	if css == "" || js == "" {
 		t.Fatalf("missing compiled css (%d) or js (%d) assets in dist/assets", len(css), len(js))
 	}
-	for _, req := range []string{`data-theme=dark`, "#f8fafc", "#070c16", "#0284c7", "#38bdf8", "#2dd4bf", "tabular-nums"} {
+	for _, req := range []string{`data-theme=dark`, "#f6f7f9", "#0b0f17", "#121826", "#0284c7", "#0d9488", "#38bdf8", "#2dd4bf", "tabular-nums"} {
 		if !strings.Contains(css, req) {
 			t.Errorf("compiled CSS missing token %q", req)
 		}
@@ -610,6 +610,9 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 		"群默认测试项目",
 		"群默认测速后端",
 		"全局执行与测速参数",
+		"返回测速",
+		"平均延迟",
+		"通过率",
 	} {
 		if !strings.Contains(js, req) {
 			t.Errorf("compiled JS bundle missing expected feature/endpoint %q", req)

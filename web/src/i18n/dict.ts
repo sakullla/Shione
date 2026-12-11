@@ -3483,4 +3483,12 @@ export const EN_DICT: Record<string, string> = {
   "请至少选择 1 个在线测速后端": "Select at least 1 online test backend",
   "该测速后端当前不可用，不可固定为默认后端。": "This test backend is unavailable and cannot be pinned as default.",
   "不可用": "Unavailable",
+  "返回测速": "Back to Test",
+  "部分": "Partial",
+  "平均延迟": "Avg latency",
+  "今天": "Today",
+  "昨天": "Yesterday",
+  "通过率 {0}% ({1}/{2})": "Pass rate {0}% ({1}/{2})",
+  "通过率": "Pass rate",
+  "设为默认备选方案": "Set as fallback default preset",
 };
