@@ -37,7 +37,9 @@ import {
 import { allowedThreadPresets } from "@/lib/speedEffective";
 import {
   buildInvitePreviewBody,
+  buildInviteSubmitBody,
   canSelectInviteBackends,
+  extractPreviewFromSubmitError,
   reconcileInviteSelection,
   shouldResyncInviteOnError,
 } from "@/lib/inviteSync";
@@ -1069,10 +1071,12 @@ export function InvitePage({
     if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
-  // One-click direct submit: automatically previews if needed, then commits immediately!
+  // One-click atomic direct submit: uses POST /v1/telegram/invites/{id}/submit
+  // with input in a single HTTP request (or reuses a fresh optional preview draft).
   async function handleSubmit() {
     if (!invite || !cleanId || submitting || previewing) return;
-    if (!inputText.trim()) {
+    const raw = inputText.trim();
+    if (!raw) {
       setPreviewError(t("请先粘贴订阅链接、节点文本或拖入配置文件。"));
       return;
     }
@@ -1089,26 +1093,48 @@ export function InvitePage({
       return;
     }
 
-    let activePreview = preview && !previewStale ? preview : null;
-    if (!activePreview) {
-      activePreview = await runPreview({ silentToast: true });
-      if (!activePreview) return;
-    }
-    if (activePreview.filtered <= 0) {
+    const activePreview = preview && !previewStale ? preview : null;
+    if (activePreview && activePreview.filtered <= 0) {
       haptic("warning");
       setPreviewError(t("未解析出可用节点，请检查输入内容或筛选条件。"));
       return;
     }
+
+    const summary = detectInputSummary(raw);
+    const kind = summary.isHTTPURL
+      ? httpKind === "share_links"
+        ? "share_links"
+        : "subscription_url"
+      : "auto";
+    const reqConfigKey = currentConfigKey;
+
+    const submitBody = buildInviteSubmitBody({
+      input: {
+        kind,
+        value: raw,
+        file_name: fileName || undefined,
+      },
+      filter: currentFilter,
+      invite,
+      selectedPresetKey,
+      selectedPreset,
+      selectedItems,
+      selectedBackends: canPickBackends ? selectedBackends : undefined,
+      hasDownloadItem,
+      downloadThreads,
+      hasUploadItem,
+      uploadThreads,
+      matchedDraft: activePreview
+        ? { draft_id: activePreview.draft_id, revision: activePreview.revision }
+        : null,
+    });
 
     setSubmitting(true);
     setPreviewError("");
     try {
       const res = await apiPost<InviteSubmitResponse>(
         `/v1/telegram/invites/${encodeURIComponent(cleanId)}/submit`,
-        {
-          draft_id: activePreview.draft_id,
-          revision: activePreview.revision,
-        }
+        submitBody
       );
       haptic("success");
       setInvite((prev) =>
@@ -1147,14 +1173,24 @@ export function InvitePage({
           claimExpiresAt: claimExp,
         });
         setInvite(null);
-      } else if (
-        err instanceof ApiError &&
-        shouldResyncInviteOnError(err.status, err.code)
-      ) {
-        setPreviewError(err.message);
-        setPreview(null);
-        setPreviewConfigKey("");
-        void loadInvite({ silent: true });
+      } else if (err instanceof ApiError) {
+        const embeddedPreview =
+          extractPreviewFromSubmitError<InvitePreviewResponse>(err.data);
+        if (embeddedPreview) {
+          setPreview({
+            ...embeddedPreview,
+            preset: embeddedPreview.preset || invite.preset,
+          });
+          setPreviewConfigKey(reqConfigKey);
+          setPreviewError(err.message);
+        } else if (shouldResyncInviteOnError(err.status, err.code)) {
+          setPreviewError(err.message);
+          setPreview(null);
+          setPreviewConfigKey("");
+          void loadInvite({ silent: true });
+        } else {
+          setPreviewError(err.message);
+        }
       } else {
         setPreviewError(
           err instanceof Error ? err.message : t("提交失败，请重试。")
@@ -1340,20 +1376,20 @@ export function InvitePage({
     (Boolean(matchedPreview) && matchedPreview!.filtered <= 0);
 
   const primaryLabel = submitting
-    ? t("正在提交…")
-    : previewing
-      ? t("正在解析并提交…")
-      : needsBackendSelection
-        ? t("请先选择测速后端")
-        : matchedPreview && matchedPreview.filtered <= 0
-          ? t("暂无可用节点")
-          : invite.require_confirm
-            ? matchedPreview
-              ? t("提交给发起人确认（{0}）", matchedPreview.filtered)
-              : t("提交给发起人确认")
-            : matchedPreview
-              ? t("开始测试（{0} 个节点）", matchedPreview.filtered)
-              : t("开始测试");
+    ? matchedPreview
+      ? t("正在提交…")
+      : t("正在解析并提交…")
+    : needsBackendSelection
+      ? t("请先选择测速后端")
+      : matchedPreview && matchedPreview.filtered <= 0
+        ? t("暂无可用节点")
+        : invite.require_confirm
+          ? matchedPreview
+            ? t("提交给发起人确认（{0}）", matchedPreview.filtered)
+            : t("提交给发起人确认")
+          : matchedPreview
+            ? t("开始测试（{0} 个节点）", matchedPreview.filtered)
+            : t("开始测试");
 
   const lockedItems =
     invite.items && invite.items.length > 0
@@ -1361,12 +1397,12 @@ export function InvitePage({
       : invite.preset?.items || [];
 
   const bottomActionBar = (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-2.5">
       <button
         type="button"
         disabled={submitting || releasing}
         onClick={handleRelease}
-        className="btn-secondary inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium text-[var(--muted)] hover:text-[var(--bad)]"
+        className="btn-secondary inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--bad)]"
       >
         {releasing ? (
           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1380,9 +1416,9 @@ export function InvitePage({
         data-main="true"
         disabled={primaryDisabled}
         onClick={handleSubmit}
-        className="btn-primary flex min-w-0 flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold"
+        className="btn-primary flex min-w-0 flex-1 items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold"
       >
-        {submitting || previewing ? (
+        {submitting ? (
           <Loader2 className="h-4 w-4 animate-spin" />
         ) : invite.require_confirm ? (
           <Send className="h-4 w-4" />
@@ -1406,15 +1442,15 @@ export function InvitePage({
         />
 
         {/* First-Screen Unified Paste + File Upload Input Card */}
-        <section className="card-surface overflow-hidden rounded-xl">
-          <div className="p-3.5 sm:p-4">
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <section className="card-surface overflow-hidden rounded-2xl">
+          <div className="p-4 sm:p-5">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                <h1 className="text-[14px] font-semibold tracking-tight text-[var(--ink)]">
+                <h1 className="text-[14.5px] font-semibold tracking-tight text-[var(--ink)]">
                   {t("粘贴或上传代理节点")}
                 </h1>
                 {inputSummary.kindLabel && (
-                  <Badge tone="brand" className="tabular-nums">
+                  <Badge tone="brand" dot className="tabular-nums">
                     {inputSummary.kindLabel}
                     {inputSummary.approxCount > 0 &&
                       ` · ~${inputSummary.approxCount}`}
@@ -1442,7 +1478,7 @@ export function InvitePage({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium"
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
                 >
                   <FileUp className="h-3.5 w-3.5" />
                   {t("上传文件")}
@@ -1451,7 +1487,7 @@ export function InvitePage({
                   <button
                     type="button"
                     onClick={clearInput}
-                    className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--muted)] hover:text-[var(--bad)]"
+                    className="btn-ghost inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs text-[var(--muted)] hover:text-[var(--bad)]"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     {t("清空")}
@@ -1472,12 +1508,12 @@ export function InvitePage({
                 const f = e.dataTransfer.files?.[0];
                 if (f) handleFile(f);
               }}
-              className={`relative overflow-hidden rounded-xl border transition-colors ${
+              className={`relative overflow-hidden rounded-2xl border transition-all duration-150 ${
                 dragActive
                   ? "border-[var(--brand)] bg-[var(--brand-soft)] ring-2 ring-[var(--ring)]"
                   : inputTooLarge
-                    ? "border-[var(--bad)] bg-[var(--bad-soft)]/40"
-                    : "border-[var(--line-strong)] bg-[var(--bg)]/55 focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--ring)]"
+                    ? "border-[var(--bad)] bg-[var(--bad-soft)]/35"
+                    : "border-[var(--line-strong)] bg-[var(--surface-2)]/42 focus-within:border-[var(--brand)] focus-within:bg-[var(--surface)] focus-within:ring-3 focus-within:ring-[var(--ring)]"
               }`}
             >
               <textarea
@@ -1493,10 +1529,10 @@ export function InvitePage({
                 placeholder={t(
                   "粘贴订阅链接、节点分享链接（ss / vmess / vless / trojan / hy2）、Base64 或 Clash YAML，或直接拖入配置文件…"
                 )}
-                className="w-full min-h-[108px] resize-y bg-transparent px-3 py-2.5 font-mono text-[13px] leading-relaxed text-[var(--ink)] placeholder:font-sans placeholder:text-[var(--muted)] focus:outline-none"
+                className="w-full min-h-[112px] resize-y bg-transparent px-3.5 py-3 font-mono text-[13px] leading-relaxed text-[var(--ink)] placeholder:font-sans placeholder:text-[var(--muted)] focus:outline-none"
               />
 
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] bg-[var(--surface)]/80 px-3 py-1.5 text-[11px] text-[var(--muted)]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] bg-[var(--surface)]/80 px-3.5 py-2 text-[11px] text-[var(--muted)]">
                 <span className="tabular-nums">
                   {inputText.trim()
                     ? `${formatBytes(inputBytes)} / 16 MiB`
@@ -1510,7 +1546,7 @@ export function InvitePage({
                       previewing || inputTooLarge || needsBackendSelection
                     }
                     onClick={() => runPreview()}
-                    className="btn-ghost inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
+                    className="btn-ghost inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
                   >
                     {previewing ? (
                       <Loader2 className="h-3 w-3 animate-spin" />
@@ -1580,7 +1616,7 @@ export function InvitePage({
             )}
 
             {canPickBackends ? (
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap gap-2">
                 {invite.available_backends!.map((bk) => {
                   const offline = bk.state === "offline";
                   const checked = selectedBackends.includes(bk.id);
@@ -1591,11 +1627,11 @@ export function InvitePage({
                       disabled={offline}
                       aria-pressed={checked}
                       onClick={() => toggleInviteBackend(bk.id)}
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-all ${
+                      className={`inline-flex items-center gap-1.5 rounded-2xl border px-3 py-1.5 text-xs font-medium transition-all ${
                         offline
                           ? "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)] opacity-55"
                           : checked
-                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[var(--shadow-xs)] ring-1 ring-inset ring-[var(--brand-line)]"
                             : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)]"
                       }`}
                     >
@@ -1977,7 +2013,7 @@ export function InvitePage({
         </section>
 
         {/* Collapsible Quick Filter */}
-        <section className="card-surface overflow-hidden rounded-xl">
+        <section className="card-surface overflow-hidden rounded-2xl">
           {invite.filter_locked ? (
             <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs sm:px-4">
               <div className="flex items-center gap-2 font-medium text-[var(--ink-2)]">

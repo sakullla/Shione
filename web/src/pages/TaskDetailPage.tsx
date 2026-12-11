@@ -57,6 +57,7 @@ import {
   NodeDiagnosticDrawer,
   NodeResultsTable,
   PngStudioPanel,
+  ReportKpiStrip,
   TopologyFlowView,
   usePngPreview,
 } from "@/components/report";
@@ -793,7 +794,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
               type="button"
               disabled={canceling || status.state === "canceling"}
               onClick={cancelTask}
-              className="btn-danger inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold"
+              className="btn-danger inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
             >
               {canceling ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -808,7 +809,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
                 <button
                   type="button"
                   onClick={() => setExportModalOpen(true)}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg border-[var(--brand-line)] bg-[var(--brand-soft)]/50 px-3 py-2 text-xs font-semibold text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl border-[var(--brand-line)] bg-[var(--brand-soft)]/50 px-3.5 py-2 text-xs font-semibold text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
                 >
                   <PackageOpen className="h-3.5 w-3.5" />
                   {t("导出可用节点")}
@@ -819,7 +820,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
                 <a
                   href={pngUrl}
                   download={`shione-report-${reportNumber || taskId}.png`}
-                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold"
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
                 >
                   <Download className="h-3.5 w-3.5" />
                   {t("下载 PNG")}
@@ -831,7 +832,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
                 align="right"
                 minWidth={196}
                 items={moreMenuItems}
-                triggerClassName="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium"
+                triggerClassName="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium"
                 trigger={
                   <>
                     <MoreHorizontal className="h-4 w-4" />
@@ -867,132 +868,13 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         </AlertBanner>
       )}
 
-      {/* Bento Core Insight Strip */}
-      <div
-        className={`grid grid-cols-2 gap-3 ${
-          kpis.hasServiceItems
-            ? "sm:grid-cols-3 lg:grid-cols-5"
-            : "sm:grid-cols-4"
-        }`}
-      >
-        {/* Availability Rate */}
-        <div className="card-surface rounded-xl px-3.5 py-3 sm:px-4">
-          <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-[var(--muted)]">
-            <span>{t("可用率")}</span>
-            {isActive && (
-              <span className="text-[10px] font-semibold text-[var(--info)]">
-                {t("实时")}
-              </span>
-            )}
-          </div>
-          {kpiPending ? (
-            <div className="skeleton-box mt-2 h-6 w-20 rounded-md" />
-          ) : (
-            <>
-              <div className="mt-1.5 flex items-baseline gap-2 tabular-nums">
-                <span className="text-xl font-semibold tracking-tight text-[var(--ink)]">
-                  {kpis.rate !== null ? `${kpis.rate}%` : "—"}
-                </span>
-                <span className="text-xs text-[var(--muted)]">
-                  {kpis.healthy}/{kpis.evaluated}
-                </span>
-              </div>
-              {kpis.rate !== null && (
-                <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
-                  <div
-                    className="h-full rounded-full transition-[width] duration-300"
-                    style={{
-                      width: `${kpis.rate}%`,
-                      background:
-                        kpis.rate >= 80
-                          ? "var(--ok)"
-                          : kpis.rate >= 50
-                            ? "var(--warn)"
-                            : "var(--bad)",
-                    }}
-                  />
-                </div>
-              )}
-            </>
-          )}
-        </div>
-
-        {/* Healthy / Issue Nodes */}
-        <div className="card-surface rounded-xl px-3.5 py-3 sm:px-4">
-          <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-[var(--muted)]">
-            <span>{t("正常 / 异常节点")}</span>
-            {isActive && (
-              <span className="text-[10px] font-semibold text-[var(--info)]">
-                {t("实时")}
-              </span>
-            )}
-          </div>
-          {kpiPending ? (
-            <div className="skeleton-box mt-2 h-6 w-16 rounded-md" />
-          ) : (
-            <div className="mt-1.5 flex items-baseline gap-1.5 tabular-nums">
-              <span className="text-xl font-semibold tracking-tight text-[var(--ok)]">
-                {kpis.healthy}
-              </span>
-              <span className="text-sm text-[var(--muted)]">/</span>
-              <span className="text-xl font-semibold tracking-tight text-[var(--bad)]">
-                {kpis.issues}
-              </span>
-            </div>
-          )}
-        </div>
-
-        {/* Lowest Latency */}
-        <div className="card-surface rounded-xl px-3.5 py-3 sm:px-4">
-          <div className="text-[11px] font-medium text-[var(--muted)]">
-            {t("最低延迟")}
-          </div>
-          {kpiPending ? (
-            <div className="skeleton-box mt-2 h-6 w-16 rounded-md" />
-          ) : (
-            <div className="mt-1.5 text-xl font-semibold tracking-tight tabular-nums text-[var(--ink)]">
-              {kpis.fastestMs !== null ? `${kpis.fastestMs} ms` : "—"}
-            </div>
-          )}
-        </div>
-
-        {/* Peak Download */}
-        <div className="card-surface rounded-xl px-3.5 py-3 sm:px-4">
-          <div className="text-[11px] font-medium text-[var(--muted)]">
-            {t("峰值下载")}
-          </div>
-          {kpiPending ? (
-            <div className="skeleton-box mt-2 h-6 w-20 rounded-md" />
-          ) : (
-            <div className="mt-1.5 text-xl font-semibold tracking-tight tabular-nums text-[var(--ink)]">
-              {kpis.peakMbps > 0 ? `${kpis.peakMbps.toFixed(1)} Mbps` : "—"}
-            </div>
-          )}
-        </div>
-
-        {/* Unlock Overview (shown when service unlock items are included) */}
-        {kpis.hasServiceItems && (
-          <div className="card-surface col-span-2 rounded-xl px-3.5 py-3 sm:col-span-1 sm:px-4">
-            <div className="text-[11px] font-medium text-[var(--muted)]">
-              {t("解锁命中")}
-            </div>
-            {kpiPending ? (
-              <div className="skeleton-box mt-2 h-6 w-20 rounded-md" />
-            ) : (
-              <>
-                <div className="mt-1.5 flex items-baseline gap-1.5 tabular-nums">
-                  <span className="text-xl font-semibold tracking-tight text-[var(--brand-ink)]">
-                    {kpis.totalUnlocks}
-                  </span>
-                  <span className="text-[11px] text-[var(--muted)]">
-                    {t("{0} 节点解锁", kpis.unlockedNodes)}
-                  </span>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-      </div>
+      {/* Shared Luminous Bento KPI Strip */}
+      <ReportKpiStrip
+        kpis={kpis}
+        rows={rows}
+        isActive={isActive}
+        pending={kpiPending}
+      />
 
       {/* View Switcher + Multi-backend Selector */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -1014,10 +896,10 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
                   key={bid}
                   type="button"
                   onClick={() => setActiveBackendTab(bid)}
-                  className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  className={`rounded-full border px-3 py-1 text-xs font-medium transition-all ${
                     activeBackend === bid
-                      ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                      : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--ink)]"
+                      ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[var(--shadow-xs)]"
+                      : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
                   }`}
                 >
                   {result!.backend_names?.[bid] || bid}

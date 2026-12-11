@@ -1160,7 +1160,7 @@ export function WorkbenchPage({
     onlineBackends.length > 0 && selectedBackends.length === 0;
 
   return (
-    <div className="space-y-4">
+    <div className="mx-auto max-w-4xl space-y-4 sm:space-y-5">
       {/* Compact Studio Status & Collapsible Recent Tasks Strip */}
       {!noBackendNotice && (
         <RecentTasksBar
@@ -1210,8 +1210,8 @@ export function WorkbenchPage({
           />
         </div>
       ) : (
-        /* Unified Modern Workbench Card */
-        <div className="card-surface overflow-hidden rounded-xl">
+        /* Unified Modern Centered Workbench Card */
+        <div className="card-surface overflow-hidden rounded-2xl">
           {/* Step 1: High-focus Proxy Node Source Input */}
           <InputCanvas
             inputText={inputText}
@@ -1279,7 +1279,7 @@ export function WorkbenchPage({
 
           {/* Optional Diagnostics / Non-Blocking Preview / Advanced Drawer */}
           {(launchError || preview || advancedOpen) && (
-            <div className="space-y-3.5 border-b border-[var(--line)] bg-[var(--surface-2)]/25 p-4 sm:p-5">
+            <div className="space-y-4 border-b border-[var(--line)] bg-[var(--surface-2)]/28 p-5 sm:p-6">
               {/* Inline Launch Error & Structured Diagnostics */}
               {launchError && (
                 <AlertBanner
@@ -1343,14 +1343,14 @@ export function WorkbenchPage({
                       (preview.warnings || []).length > 0);
                   return (
                     <div
-                      className={`rounded-xl border p-3.5 transition-opacity ${
+                      className={`rounded-2xl border p-4 transition-opacity ${
                         previewStale
-                          ? "border-[var(--line-strong)] bg-[var(--surface)]/80"
+                          ? "border-[var(--line-strong)] bg-[var(--surface)]/85"
                           : previewIsError
                             ? "border-[var(--bad-line)] bg-[var(--bad-soft)]/25"
                             : previewIsWarn
                               ? "border-[var(--warn-line)] bg-[var(--warn-soft)]/25"
-                              : "border-[var(--line)] bg-[var(--surface)]"
+                              : "border-[var(--line)] bg-[var(--surface)] shadow-[var(--shadow-xs)]"
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1405,10 +1405,12 @@ export function WorkbenchPage({
                           <button
                             type="button"
                             onClick={clearPreview}
-                            aria-label={t("关闭预览")}
-                            className="btn-ghost rounded-lg p-1 text-xs text-[var(--muted)] hover:text-[var(--ink)]"
+                            aria-label={t("清除预览")}
+                            title={t("清除预览")}
+                            className="btn-ghost inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs text-[var(--muted)] hover:text-[var(--ink)]"
                           >
-                            <X className="h-4 w-4" />
+                            <X className="h-3.5 w-3.5" />
+                            <span className="hidden sm:inline">{t("清除预览")}</span>
                           </button>
                         </div>
                       </div>
@@ -1683,14 +1685,14 @@ export function WorkbenchPage({
             </div>
           )}
 
-          {/* Step 3: Clean Unified Execution Bar */}
-          <div className="flex flex-col gap-3 bg-[var(--surface-2)]/40 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+          {/* Step 3: Clean Unified Luminous Launch Bar */}
+          <div className="flex flex-col gap-3 bg-[var(--surface-2)]/42 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 aria-expanded={advancedOpen}
                 onClick={() => setAdvancedOpen((v) => !v)}
-                className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium"
+                className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium"
               >
                 <SlidersHorizontal className="h-3.5 w-3.5" />
                 <span>{t("筛选与高级参数")}</span>
@@ -1723,7 +1725,7 @@ export function WorkbenchPage({
                     }
                     setSaveModalOpen(true);
                   }}
-                  className="btn-ghost inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium"
+                  className="btn-ghost inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
                 >
                   <Save className="h-3.5 w-3.5" />
                   {editingRule
@@ -1740,12 +1742,12 @@ export function WorkbenchPage({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
                 disabled={previewing || submitting || needsBackendPick}
                 onClick={runPreview}
-                className="btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium sm:flex-none sm:text-[13px]"
+                className="btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-medium sm:flex-none sm:text-[13px]"
               >
                 {previewing ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1760,7 +1762,7 @@ export function WorkbenchPage({
                 data-main="true"
                 disabled={submitting || inputTooLarge || needsBackendPick}
                 onClick={startTest}
-                className="btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-5 py-2 text-[13px] font-semibold sm:flex-none"
+                className="btn-primary inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-6 py-2.5 text-sm font-semibold sm:flex-none"
               >
                 {submitting ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -1870,7 +1872,7 @@ export function WorkbenchPage({
           <Toggle
             checked={ruleDefault}
             onChange={setRuleDefault}
-            label={t("同时设为旧版默认预设回退")}
+            label={t("设为默认备选方案")}
             description={t("空间默认配置优先；未设置空间自定义默认项时将使用此预设。")}
           />
         </form>

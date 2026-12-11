@@ -206,14 +206,7 @@ export function reconcileInviteSelection(
   };
 }
 
-/**
- * buildInvitePreviewBody builds the POST /v1/telegram/invites/{id}/preview
- * request body. When allow_pick is false, no preset/item/thread overrides are
- * sent. When allow_pick is true and the user kept the sponsor's unchanged
- * default preset, preset_kind/preset_id are omitted so a mid-flight sponsor
- * lock does not spuriously fail an unmodified default preview.
- */
-export function buildInvitePreviewBody(args: {
+export interface BuildInvitePayloadArgs {
   input: { kind: string; value: string; file_name?: string };
   filter?: unknown;
   invite: InviteSyncContextLike;
@@ -225,7 +218,18 @@ export function buildInvitePreviewBody(args: {
   downloadThreads: number;
   hasUploadItem: boolean;
   uploadThreads: number;
-}): Record<string, unknown> {
+}
+
+/**
+ * buildInvitePreviewBody builds the POST /v1/telegram/invites/{id}/preview
+ * request body. When allow_pick is false, no preset/item/thread overrides are
+ * sent. When allow_pick is true and the user kept the sponsor's unchanged
+ * default preset, preset_kind/preset_id are omitted so a mid-flight sponsor
+ * lock does not spuriously fail an unmodified default preview.
+ */
+export function buildInvitePreviewBody(
+  args: BuildInvitePayloadArgs
+): Record<string, unknown> {
   const body: Record<string, unknown> = {
     input: args.input,
     filter: args.filter,
@@ -261,6 +265,62 @@ export function buildInvitePreviewBody(args: {
     body.upload_threads = args.uploadThreads;
   }
   return body;
+}
+
+/**
+ * buildInviteSubmitBody builds the POST /v1/telegram/invites/{id}/submit
+ * request body.
+ *
+ * - If the user already has a matching, non-stale preview draft (draft_id +
+ *   revision), it reuses the draft directly without re-fetching subscription
+ *   sources (also passing selected backends when backend picking is permitted
+ *   so the server can verify backend consistency).
+ * - Otherwise, it sends the one-step atomic payload (input + optional filter,
+ *   backends, preset/items, threads) so the server previews, validates, and
+ *   starts the task (or enters pending_confirm) in a single HTTP round trip.
+ */
+export function buildInviteSubmitBody(
+  args: BuildInvitePayloadArgs & {
+    matchedDraft?: { draft_id: string; revision: number } | null;
+  }
+): Record<string, unknown> {
+  if (args.matchedDraft && args.matchedDraft.draft_id) {
+    const body: Record<string, unknown> = {
+      draft_id: args.matchedDraft.draft_id,
+      revision: args.matchedDraft.revision,
+    };
+    if (
+      canSelectInviteBackends(args.invite) &&
+      args.selectedBackends &&
+      args.selectedBackends.length > 0
+    ) {
+      body.backends = [...args.selectedBackends];
+    }
+    return body;
+  }
+  return buildInvitePreviewBody(args);
+}
+
+/**
+ * extractPreviewFromSubmitError extracts an embedded diagnostic preview
+ * returned by the one-step POST /v1/telegram/invites/{id}/submit endpoint
+ * when node parsing/filtering yields 0 runnable nodes (HTTP 400).
+ */
+export function extractPreviewFromSubmitError<T = Record<string, unknown>>(
+  data?: Record<string, unknown> | null
+): T | null {
+  if (!data || typeof data !== "object") return null;
+  const raw = data.preview;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  if (
+    typeof rec.recognized !== "number" &&
+    typeof rec.valid !== "number" &&
+    typeof rec.filtered !== "number"
+  ) {
+    return null;
+  }
+  return raw as T;
 }
 
 /**

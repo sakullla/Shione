@@ -1,5 +1,5 @@
 import React, { useRef, useState } from "react";
-import { FileUp, Trash2 } from "lucide-react";
+import { FileUp, Link2, Trash2 } from "lucide-react";
 import { t } from "@/i18n";
 import { formatBytes } from "@/lib/format";
 import { Badge, Select } from "@/components/ui";
@@ -37,14 +37,17 @@ export function InputCanvas({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   return (
-    <div className="border-b border-[var(--line)] p-4 sm:p-5">
-      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+    <div className="border-b border-[var(--line)] p-5 sm:p-6">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h2 className="text-[14px] font-semibold tracking-tight text-[var(--ink)]">
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand)]">
+            <Link2 className="h-3.5 w-3.5" />
+          </span>
+          <h2 className="text-[15px] font-semibold tracking-tight text-[var(--ink)]">
             {t("代理节点来源")}
           </h2>
           {inputSummary.kindLabel && (
-            <Badge tone="brand" className="tabular-nums">
+            <Badge tone="brand" dot className="tabular-nums">
               {inputSummary.kindLabel}
               {inputSummary.approxCount > 0 && ` · ~${inputSummary.approxCount}`}
             </Badge>
@@ -71,7 +74,7 @@ export function InputCanvas({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+            className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
           >
             <FileUp className="h-3.5 w-3.5" />
             {t("上传文件")}
@@ -80,7 +83,7 @@ export function InputCanvas({
             <button
               type="button"
               onClick={onClear}
-              className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--bad)]"
+              className="btn-ghost inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--bad)]"
             >
               <Trash2 className="h-3.5 w-3.5" />
               {fileName ? t("清除文件") : t("清空输入")}
@@ -101,12 +104,12 @@ export function InputCanvas({
           const f = e.dataTransfer.files?.[0];
           if (f) onFileSelected(f);
         }}
-        className={`relative overflow-hidden rounded-xl border transition-colors ${
+        className={`relative overflow-hidden rounded-2xl border transition-all duration-150 ${
           dragActive
             ? "border-[var(--brand)] bg-[var(--brand-soft)] ring-2 ring-[var(--ring)]"
             : inputTooLarge
-              ? "border-[var(--bad)] bg-[var(--bad-soft)]/40"
-              : "border-[var(--line-strong)] bg-[var(--bg)]/55 focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--ring)]"
+              ? "border-[var(--bad)] bg-[var(--bad-soft)]/35"
+              : "border-[var(--line-strong)] bg-[var(--surface-2)]/42 focus-within:border-[var(--brand)] focus-within:bg-[var(--surface)] focus-within:ring-3 focus-within:ring-[var(--ring)]"
         }`}
       >
         <textarea
@@ -117,10 +120,10 @@ export function InputCanvas({
           placeholder={t(
             "粘贴订阅链接、节点分享链接（ss / vmess / vless / trojan / hy2）、Base64 或 Clash YAML，或直接拖入配置文件…"
           )}
-          className="w-full resize-y bg-transparent px-3.5 py-3 font-mono text-[13px] leading-relaxed text-[var(--ink)] placeholder:font-sans placeholder:text-[var(--muted)] focus:outline-none"
+          className="w-full min-h-[118px] resize-y bg-transparent px-4 py-3.5 font-mono text-[13px] leading-relaxed text-[var(--ink)] placeholder:font-sans placeholder:text-[var(--muted)] focus:outline-none"
         />
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] bg-[var(--surface)]/75 px-3.5 py-2 text-xs text-[var(--muted)]">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--line)] bg-[var(--surface)]/80 px-4 py-2.5 text-xs text-[var(--muted)]">
           <span className="tabular-nums">
             {inputText.trim()
               ? `${formatBytes(inputByteSize)} / 16 MiB`

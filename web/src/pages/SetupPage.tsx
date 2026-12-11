@@ -223,29 +223,29 @@ export function SetupPage({ info }: { info: SetupStatus }) {
     <div className="tide-backdrop min-h-screen bg-[var(--bg)] px-4 py-8 sm:py-12">
       <div className="mx-auto max-w-2xl">
         {/* Top brand & utility header */}
-        <div className="mb-5 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+        <div className="mb-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3.5">
             <img
               src="/assets/mark.svg"
               alt=""
-              width={36}
-              height={36}
-              className="h-9 w-9 rounded-xl shadow-[var(--shadow-xs)]"
+              width={40}
+              height={40}
+              className="h-10 w-10 rounded-2xl shadow-[var(--shadow-sm)]"
             />
             <div>
-              <h1 className="text-lg font-semibold tracking-tight text-[var(--ink)] sm:text-xl">
+              <h1 className="text-xl font-bold tracking-tight text-[var(--ink)] sm:text-2xl">
                 {t("初始化汐音实例")}
               </h1>
-              <p className="text-xs text-[var(--muted)]">
+              <p className="mt-0.5 text-xs text-[var(--muted)] sm:text-[13px]">
                 {t("创建首位管理员账号并选择推荐检测预设，完成即可开测。")}
               </p>
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="nav-glass flex shrink-0 items-center gap-1 rounded-full border border-[var(--line)] p-1 shadow-[var(--shadow-xs)]">
             <button
               type="button"
               onClick={toggleLang}
-              className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+              className="btn-ghost inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-xs font-medium"
             >
               <Globe className="h-3.5 w-3.5" />
               {lang === "en" ? "中文" : "EN"}
@@ -254,7 +254,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
               type="button"
               onClick={toggleTheme}
               aria-label={theme === "dark" ? t("切换到浅色") : t("切换到深色")}
-              className="btn-ghost rounded-lg p-2"
+              className="btn-ghost inline-flex h-8 w-8 items-center justify-center rounded-full"
             >
               {theme === "dark" ? (
                 <Sun className="h-4 w-4" />
@@ -268,7 +268,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
         {/* Interactive Stepper Bar */}
         <nav
           aria-label={t("初始化步骤")}
-          className="card-surface mb-5 grid grid-cols-2 gap-1 rounded-xl p-1.5 sm:flex sm:items-center"
+          className="card-surface mb-6 grid grid-cols-2 gap-1.5 rounded-2xl p-1.5 sm:flex sm:items-center"
         >
           {steps.map((st, idx) => {
             const active = idx === stepIdx;
@@ -280,12 +280,12 @@ export function SetupPage({ info }: { info: SetupStatus }) {
                 type="button"
                 aria-current={active ? "step" : undefined}
                 onClick={() => goToStep(idx)}
-                className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium transition-all ${
+                className={`inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-medium transition-all ${
                   active
-                    ? "border border-[var(--line)] bg-[var(--surface-2)] text-[var(--ink)] shadow-[var(--shadow-xs)]"
+                    ? "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[var(--shadow-xs)]"
                     : blocked
                       ? "text-[var(--muted)] opacity-60 hover:opacity-80"
-                      : "text-[var(--muted)] hover:bg-[var(--surface-2)]/60 hover:text-[var(--ink)]"
+                      : "text-[var(--muted)] hover:bg-[var(--surface-2)]/70 hover:text-[var(--ink)]"
                 }`}
               >
                 <span
@@ -804,12 +804,12 @@ export function SetupPage({ info }: { info: SetupStatus }) {
           )}
 
           {/* Wizard Navigation Footer */}
-          <div className="flex items-center justify-between gap-3 pt-1">
+          <div className="flex items-center justify-between gap-3 pt-2">
             <button
               type="button"
               onClick={handlePrev}
               disabled={isFirstStep || submitting}
-              className={`btn-secondary inline-flex items-center gap-1.5 rounded-lg px-4 py-2.5 text-xs font-medium ${
+              className={`btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-medium ${
                 isFirstStep ? "invisible" : ""
               }`}
             >
@@ -821,7 +821,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
               <button
                 type="submit"
                 disabled={submitting}
-                className="btn-primary inline-flex items-center justify-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold"
+                className="btn-primary inline-flex items-center justify-center gap-2 rounded-xl px-6 py-2.5 text-sm font-semibold"
               >
                 {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
                 {t("完成初始化并进入工作台")}
@@ -829,7 +829,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
             ) : (
               <button
                 type="submit"
-                className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-5 py-2.5 text-sm font-semibold"
+                className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-6 py-2.5 text-sm font-semibold"
               >
                 {t("下一步")}
                 <ArrowRight className="h-4 w-4" />

@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Columns3,
   Loader2,
+  Sparkles,
 } from "lucide-react";
 import { t } from "@/i18n";
 import { PagedList } from "@/components/PagedList";
@@ -23,7 +24,13 @@ import {
   Select,
   type DropdownMenuItem,
 } from "@/components/ui";
-import { statusLabel, statusTone } from "@/lib/format";
+import {
+  formatMetricCell,
+  readableReason,
+  statusLabel,
+  statusTone,
+  type Tone,
+} from "@/lib/format";
 import {
   defaultSortDirForColumn,
   formatCompactMbps,
@@ -206,6 +213,65 @@ function renderCompareValue(cell: CompareCell, metric: CompareMetric) {
       <span className="font-medium text-[var(--ink)]">
         {parts.length > 0 ? parts.join(" · ") : statusLabel(cell.status)}
       </span>
+    </span>
+  );
+}
+
+const UNLOCK_BADGE_TONE: Record<Tone, string> = {
+  ok: "border-[var(--ok-line)] bg-[var(--ok-soft)] text-[var(--ok)]",
+  warn: "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]",
+  bad: "border-[var(--bad-line)] bg-[var(--bad-soft)] text-[var(--bad)]",
+  info: "border-[var(--info-line)] bg-[var(--info-soft)] text-[var(--info)]",
+  neutral: "border-[var(--line)] bg-[var(--surface-2)]/80 text-[var(--muted)]",
+};
+
+const UNLOCK_DOT_TONE: Record<Tone, string> = {
+  ok: "bg-[var(--ok)]",
+  warn: "bg-[var(--warn)]",
+  bad: "bg-[var(--bad)]",
+  info: "bg-[var(--info)]",
+  neutral: "bg-[var(--muted)]",
+};
+
+function UnlockBadgeChip({
+  label,
+  measurement,
+}: {
+  label: string;
+  measurement?: Measurement | null;
+}) {
+  const cell = formatMetricCell(measurement);
+  const titleText = [label, cell.text, cell.sub || readableReason(measurement)]
+    .filter(Boolean)
+    .join(" · ");
+  const region = measurement?.service_region;
+  const suffix =
+    measurement?.status === "success"
+      ? region || ""
+      : measurement?.status === "partial"
+        ? region
+          ? `${measurement.partial_label || t("部分")}·${region}`
+          : measurement.partial_label || t("部分")
+        : cell.text;
+
+  return (
+    <span
+      title={titleText}
+      className={`inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-tight ${UNLOCK_BADGE_TONE[cell.tone]}`}
+    >
+      <span
+        aria-hidden="true"
+        className={`h-1.5 w-1.5 shrink-0 rounded-full ${UNLOCK_DOT_TONE[cell.tone]}`}
+      />
+      <span className="truncate font-semibold">{label}</span>
+      {suffix && (
+        <span className="shrink-0 opacity-85">{suffix}</span>
+      )}
+      {cell.badge && (
+        <span className="rounded-full bg-[var(--surface)]/80 px-1 font-mono text-[9px] font-bold">
+          {cell.badge}
+        </span>
+      )}
     </span>
   );
 }
@@ -509,73 +575,118 @@ export function NodeResultsTable({
               </div>
             ) : (
               <>
-                {/* Mobile complete node cards (no hidden truncation!) */}
+                {/* Mobile high-readability structured node cards */}
                 <div className="divide-y divide-[var(--line)] md:hidden">
-                  {page.map((row) => (
-                    <button
-                      key={row.nodeId}
-                      type="button"
-                      onClick={() => onSelectNode(row.nodeId)}
-                      className="flex w-full flex-col gap-2.5 px-4 py-3 text-left transition-colors hover:bg-[var(--surface-2)]/50 active:bg-[var(--surface-2)]"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span
-                            className={`h-2 w-2 shrink-0 rounded-full ${
-                              row.queued
-                                ? "bg-[var(--muted)]/60"
-                                : row.inProgress && !row.hasFailure
-                                  ? "bg-[var(--info)] animate-pulse"
-                                  : row.healthy
-                                    ? "bg-[var(--ok)]"
-                                    : "bg-[var(--bad)]"
-                            }`}
-                          />
-                          <span className="truncate text-[13.5px] font-semibold text-[var(--ink)]">
-                            {row.name}
-                          </span>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {showProtocolCol && row.protocol && (
-                            <span className="rounded border border-[var(--line)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--muted)]">
-                              {row.protocol}
+                  {page.map((row) => {
+                    const serviceItems = visibleItems.filter(
+                      (id) => inferItemCategory(id, offeredCatMap) === "service"
+                    );
+                    const coreItems = visibleItems.filter(
+                      (id) => inferItemCategory(id, offeredCatMap) !== "service"
+                    );
+                    return (
+                      <button
+                        key={row.nodeId}
+                        type="button"
+                        onClick={() => onSelectNode(row.nodeId)}
+                        className="flex w-full flex-col gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[var(--surface-2)]/50 active:bg-[var(--surface-2)]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span
+                              className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                                row.queued
+                                  ? "bg-[var(--muted)]/60"
+                                  : row.inProgress && !row.hasFailure
+                                    ? "bg-[var(--info)] animate-pulse"
+                                    : row.healthy
+                                      ? "bg-[var(--ok)]"
+                                      : "bg-[var(--bad)]"
+                              }`}
+                            />
+                            <span className="truncate text-[14px] font-semibold text-[var(--ink)]">
+                              {row.name}
                             </span>
-                          )}
-                          <ChevronRight className="h-4 w-4 text-[var(--muted)]" />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs min-[440px]:grid-cols-3">
-                        {visibleItems.map((itemId) => {
-                          const meas = row.measurements.get(itemId);
-                          return (
-                            <div
-                              key={itemId}
-                              className="flex min-w-0 flex-col gap-0.5 rounded-lg bg-[var(--surface-2)]/45 px-2 py-1.5"
-                            >
-                              <span className="truncate text-[10.5px] text-[var(--muted)]">
-                                {itemLabels.get(itemId) || itemId}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {showProtocolCol && row.protocol && (
+                              <span className="rounded-full border border-[var(--line)] bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[10px] font-medium uppercase text-[var(--muted)]">
+                                {row.protocol}
                               </span>
-                              {!meas && (row.queued || row.inProgress) ? (
-                                <span className="inline-flex items-center gap-1 text-[11px] text-[var(--muted)]">
-                                  {row.inProgress && (
-                                    <Loader2 className="h-3 w-3 animate-spin text-[var(--brand)]" />
+                            )}
+                            <ChevronRight className="h-4 w-4 text-[var(--muted)]" />
+                          </div>
+                        </div>
+
+                        {coreItems.length > 0 && (
+                          <div className="grid grid-cols-2 gap-2 text-xs min-[440px]:grid-cols-3">
+                            {coreItems.map((itemId) => {
+                              const meas = row.measurements.get(itemId);
+                              return (
+                                <div
+                                  key={itemId}
+                                  className="flex min-w-0 flex-col gap-1 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-2.5 py-2"
+                                >
+                                  <span className="truncate text-[10.5px] font-medium text-[var(--muted)]">
+                                    {itemLabels.get(itemId) || itemId}
+                                  </span>
+                                  {!meas && (row.queued || row.inProgress) ? (
+                                    <span className="inline-flex items-center gap-1 text-[11px] text-[var(--muted)]">
+                                      {row.inProgress && (
+                                        <Loader2 className="h-3 w-3 animate-spin text-[var(--brand)]" />
+                                      )}
+                                      {row.queued ? t("排队中") : t("检测中")}
+                                    </span>
+                                  ) : (
+                                    <MetricCellView
+                                      measurement={meas}
+                                      peaks={columnPeaks}
+                                      compact
+                                    />
                                   )}
-                                  {row.queued ? t("排队中") : t("检测中")}
-                                </span>
-                              ) : (
-                                <MetricCellView
-                                  measurement={meas}
-                                  peaks={columnPeaks}
-                                  compact
-                                />
-                              )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {serviceItems.length > 0 && (
+                          <div className="space-y-1.5">
+                            <div className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[var(--muted)]">
+                              <Sparkles className="h-3 w-3 text-[var(--brand)]" />
+                              <span>{t("流媒体与 AI 解锁")}</span>
                             </div>
-                          );
-                        })}
-                      </div>
-                    </button>
-                  ))}
+                            <div className="flex flex-wrap gap-1.5">
+                              {serviceItems.map((itemId) => {
+                                const meas = row.measurements.get(itemId);
+                                const label = itemLabels.get(itemId) || itemId;
+                                if (!meas && (row.queued || row.inProgress)) {
+                                  return (
+                                    <span
+                                      key={itemId}
+                                      className="inline-flex items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--surface-2)]/60 px-2 py-0.5 text-[11px] text-[var(--muted)]"
+                                    >
+                                      {row.inProgress && (
+                                        <Loader2 className="h-2.5 w-2.5 animate-spin text-[var(--brand)]" />
+                                      )}
+                                      <span>{label}</span>
+                                    </span>
+                                  );
+                                }
+                                return (
+                                  <UnlockBadgeChip
+                                    key={itemId}
+                                    label={label}
+                                    measurement={meas}
+                                  />
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
 
                 {/* Desktop borderless precision table with clickable sortable headers */}
@@ -634,12 +745,12 @@ export function NodeResultsTable({
                         <tr
                           key={row.nodeId}
                           onClick={() => onSelectNode(row.nodeId)}
-                          className="group cursor-pointer transition-colors hover:bg-[var(--surface-2)]/70"
+                          className="group cursor-pointer transition-colors hover:bg-[var(--surface-2)]/65"
                         >
-                          <td className="sticky left-0 z-10 max-w-[260px] truncate border-r border-[var(--line)] bg-[var(--surface)] px-4 py-2.5 font-medium text-[var(--ink)] transition-colors group-hover:bg-[var(--surface-2)]">
+                          <td className="sticky left-0 z-10 max-w-[260px] truncate border-r border-[var(--line)] bg-[var(--surface)] px-4 py-3 font-medium text-[var(--ink)] transition-colors group-hover:bg-[var(--surface-2)]">
                             <span className="inline-flex max-w-full items-center gap-2">
                               <span
-                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                className={`h-2 w-2 shrink-0 rounded-full ${
                                   row.queued
                                     ? "bg-[var(--muted)]/60"
                                     : row.inProgress && !row.hasFailure
@@ -653,8 +764,10 @@ export function NodeResultsTable({
                             </span>
                           </td>
                           {showProtocolCol && (
-                            <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] uppercase text-[var(--muted)]">
-                              {row.protocol || "—"}
+                            <td className="whitespace-nowrap px-3 py-3 font-mono text-[11px] uppercase text-[var(--muted)]">
+                              <span className="rounded-full border border-[var(--line)] bg-[var(--surface-2)]/70 px-2 py-0.5 text-[10px]">
+                                {row.protocol || "—"}
+                              </span>
                             </td>
                           )}
                           {visibleItems.map((itemId) => {
@@ -663,7 +776,7 @@ export function NodeResultsTable({
                               return (
                                 <td
                                   key={itemId}
-                                  className="whitespace-nowrap px-3 py-2.5 text-[var(--muted)]/80"
+                                  className="whitespace-nowrap px-3 py-3 text-[var(--muted)]/80"
                                 >
                                   <span className="inline-flex items-center gap-1 text-xs">
                                     {row.inProgress && (
@@ -677,7 +790,7 @@ export function NodeResultsTable({
                             return (
                               <td
                                 key={itemId}
-                                className="whitespace-nowrap px-3 py-2.5 tabular-nums"
+                                className="whitespace-nowrap px-3 py-3 tabular-nums"
                               >
                                 <MetricCellView
                                   measurement={meas}

@@ -294,7 +294,7 @@ export function PngStudioPanel({
               type="button"
               disabled={copyingPng || pngError}
               onClick={onCopyPng}
-              className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+              className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
             >
               {copyingPng ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -306,7 +306,7 @@ export function PngStudioPanel({
             <a
               href={pngUrl}
               download={downloadName}
-              className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
+              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold"
             >
               <Download className="h-3.5 w-3.5" />
               <span>{t("下载 PNG")}</span>
@@ -315,7 +315,7 @@ export function PngStudioPanel({
               type="button"
               disabled={pngError || (previewSrc !== undefined && !previewSrc)}
               onClick={onOpenLightbox}
-              className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+              className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
             >
               <Maximize2 className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">{t("全屏查看")}</span>
@@ -323,7 +323,7 @@ export function PngStudioPanel({
           </>
         }
       >
-        <div className="relative flex min-h-[280px] items-center justify-center overflow-auto rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/55 p-3">
+        <div className="relative flex min-h-[300px] items-center justify-center overflow-auto rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/55 p-4">
           {pngLoading && !pngError && (
             <div className="absolute inset-0 z-10 flex items-center justify-center gap-2 bg-[var(--surface)]/75 text-xs font-medium text-[var(--ink-2)] backdrop-blur-[2px]">
               <Loader2 className="h-5 w-5 animate-spin text-[var(--brand)]" />
@@ -379,17 +379,17 @@ export function PngStudioPanel({
         </div>
 
         {totalPngPages > 1 && onPngPageChange && (
-          <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3.5 py-2 text-xs">
+          <div className="mt-3.5 flex items-center justify-between gap-2 rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/45 px-4 py-2.5 text-xs">
             <button
               type="button"
               disabled={pngPage <= 1}
               onClick={() => onPngPageChange(Math.max(1, pngPage - 1))}
-              className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium disabled:opacity-40"
+              className="btn-secondary inline-flex items-center gap-1 rounded-xl px-3 py-1 font-medium disabled:opacity-40"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
               {t("上一页")}
             </button>
-            <span className="font-medium text-[var(--ink-2)] tabular-nums">
+            <span className="font-semibold text-[var(--ink-2)] tabular-nums">
               {t("第 {0} / {1} 页", pngPage, totalPngPages)}
             </span>
             <button
@@ -398,7 +398,7 @@ export function PngStudioPanel({
               onClick={() =>
                 onPngPageChange(Math.min(totalPngPages, pngPage + 1))
               }
-              className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium disabled:opacity-40"
+              className="btn-secondary inline-flex items-center gap-1 rounded-xl px-3 py-1 font-medium disabled:opacity-40"
             >
               {t("下一页")}
               <ChevronRight className="h-3.5 w-3.5" />
@@ -414,7 +414,7 @@ export function PngStudioPanel({
             type="button"
             aria-expanded={mobileControlsOpen}
             onClick={() => setMobileControlsOpen((v) => !v)}
-            className="card-surface flex w-full items-center justify-between gap-2 rounded-xl px-4 py-3 text-left text-xs font-semibold text-[var(--ink)]"
+            className="card-surface flex w-full items-center justify-between gap-2 rounded-2xl px-4 py-3.5 text-left text-xs font-semibold text-[var(--ink)]"
           >
             <span className="inline-flex items-center gap-2">
               <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--brand)]" />

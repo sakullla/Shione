@@ -90,9 +90,9 @@ export function FilterPresetsBar({
   hasActiveFilters?: boolean;
 }) {
   return (
-    <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-3">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink-2)]">
+    <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-3.5">
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-2)]">
           <Sparkles className="h-3.5 w-3.5 text-[var(--brand)]" />
           {t("快捷筛选预设")}
         </span>
@@ -100,7 +100,7 @@ export function FilterPresetsBar({
           <button
             type="button"
             onClick={onResetFilters}
-            className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--muted)] transition-colors hover:text-[var(--bad)]"
+            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--bad)]"
           >
             <RotateCcw className="h-3 w-3" />
             {t("清空筛选")}
@@ -125,12 +125,12 @@ export function FilterPresetsBar({
                   onChangeExclude(toggleTokens(excludeText, preset.keywords));
                 }
               }}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-all ${
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-all ${
                 active
                   ? preset.mode === "exclude"
-                    ? "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]"
-                    : "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                  : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)]"
+                    ? "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)] shadow-[var(--shadow-xs)]"
+                    : "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[var(--shadow-xs)]"
+                  : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:bg-[var(--surface-2)]"
               }`}
             >
               {active && <Check className="h-3 w-3 shrink-0" />}

@@ -1,5 +1,5 @@
 import React, { useMemo } from "react";
-import { AlertTriangle, ArrowRight, Globe, ShieldCheck } from "lucide-react";
+import { AlertTriangle, ArrowRight, Globe, ShieldCheck, Sparkles } from "lucide-react";
 import { t } from "@/i18n";
 import { Badge, Drawer } from "@/components/ui";
 import { SpeedChart } from "@/components/SpeedChart";
@@ -59,6 +59,19 @@ export function NodeDiagnosticDrawer({
     }
     return null;
   }, [row]);
+
+  // Extract streaming & AI unlock items for a scannable top badge matrix
+  const unlockItems = useMemo(() => {
+    if (!row) return [];
+    const list: { id: string; label: string; m: Measurement }[] = [];
+    for (const id of selectedItems) {
+      const m = row.measurements.get(id);
+      if (m && (m.kind === "service" || id.startsWith("service."))) {
+        list.push({ id, label: itemLabels.get(id) || id, m });
+      }
+    }
+    return list;
+  }, [row, selectedItems, itemLabels]);
 
   const entrySummary = row?.entrances?.[0]
     ? formatNetworkSummary(row.entrances[0], lang)
@@ -154,7 +167,7 @@ export function NodeDiagnosticDrawer({
 
           {/* Entry -> Exit Network Attribution Card */}
           {(row.entrances.length > 0 || row.exitNetwork) && (
-            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-3.5">
+            <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-4">
               <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
                 <Globe className="h-3.5 w-3.5 text-[var(--brand)]" />
                 <span>{t("入口与出口归属")}</span>
@@ -229,8 +242,8 @@ export function NodeDiagnosticDrawer({
 
           {/* IP Risk Quick Profile Card (if available) */}
           {ipQualityMeas?.ip_quality && (
-            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-3.5">
-              <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+            <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4">
+              <div className="mb-2.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
                 <ShieldCheck className="h-3.5 w-3.5 text-[var(--brand)]" />
                 <span>{t("IP 风险画像")}</span>
               </div>
@@ -259,6 +272,37 @@ export function NodeDiagnosticDrawer({
                     {tag}
                   </Badge>
                 ))}
+              </div>
+            </div>
+          )}
+
+          {/* Streaming & AI Unlock Matrix Card (if service probes are present) */}
+          {unlockItems.length > 0 && (
+            <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4">
+              <div className="mb-2.5 flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+                <span className="inline-flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5 text-[var(--brand)]" />
+                  <span>{t("流媒体与 AI 解锁")}</span>
+                </span>
+                <span className="font-mono tabular-nums">
+                  {row.unlockCount}/{unlockItems.length}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {unlockItems.map(({ id, label, m }) => {
+                  const cell = formatMetricCell(m);
+                  return (
+                    <Badge key={id} tone={cell.tone} dot>
+                      <span className="font-semibold">{label}</span>
+                      <span className="opacity-85">· {cell.text}</span>
+                      {cell.badge && (
+                        <span className="rounded bg-[var(--surface)]/80 px-1 font-mono text-[9px]">
+                          {cell.badge}
+                        </span>
+                      )}
+                    </Badge>
+                  );
+                })}
               </div>
             </div>
           )}

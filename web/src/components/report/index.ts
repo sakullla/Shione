@@ -13,6 +13,10 @@ export {
   type PngStudioPanelProps,
 } from "./PngStudioPanel";
 export {
+  ReportKpiStrip,
+  type ReportKpiStripProps,
+} from "./ReportKpiStrip";
+export {
   usePngPreview,
   type UsePngPreviewOptions,
   type UsePngPreviewResult,

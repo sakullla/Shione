@@ -2,7 +2,9 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildInvitePreviewBody,
+  buildInviteSubmitBody,
   canSelectInviteBackends,
+  extractPreviewFromSubmitError,
   reconcileInviteSelection,
   shouldResyncInviteOnError,
   type InviteSyncContextLike,
@@ -292,5 +294,121 @@ describe("shouldResyncInviteOnError", () => {
     assert.equal(shouldResyncInviteOnError(400, "item_not_available"), true);
     assert.equal(shouldResyncInviteOnError(400, "backend_offline"), true);
     assert.equal(shouldResyncInviteOnError(500, "internal_error"), false);
+  });
+});
+
+describe("buildInviteSubmitBody", () => {
+  it("builds a one-step atomic submit payload with input and overrides when no matched draft exists", () => {
+    const withBackends: InviteSyncContextLike = {
+      ...baseInvite,
+      allow_pick: true,
+      backends: [{ id: "hk", state: "online" }],
+      available_backends: [
+        { id: "hk", state: "online" },
+        { id: "jp", state: "online" },
+      ],
+    };
+    const speedPreset = baseInvite.available_presets![1];
+    const body = buildInviteSubmitBody({
+      input: { kind: "subscription_url", value: "https://example.com/sub" },
+      filter: { include: ["HK"] },
+      invite: withBackends,
+      selectedPresetKey: "quick:speed",
+      selectedPreset: speedPreset,
+      selectedItems: ["latency.tcp", "bandwidth.download"],
+      selectedBackends: ["jp"],
+      hasDownloadItem: true,
+      downloadThreads: 4,
+      hasUploadItem: false,
+      uploadThreads: 0,
+      matchedDraft: null,
+    });
+    assert.equal(body.draft_id, undefined);
+    assert.equal(body.revision, undefined);
+    assert.deepEqual(body.input, {
+      kind: "subscription_url",
+      value: "https://example.com/sub",
+    });
+    assert.deepEqual(body.filter, { include: ["HK"] });
+    assert.deepEqual(body.backends, ["jp"]);
+    assert.equal(body.preset_kind, "quick");
+    assert.equal(body.preset_id, "speed");
+    assert.equal(body.download_threads, 4);
+  });
+
+  it("reuses draft_id and revision when a fresh matched preview draft already exists", () => {
+    const withBackends: InviteSyncContextLike = {
+      ...baseInvite,
+      allow_pick: true,
+      backends: [{ id: "hk", state: "online" }],
+      available_backends: [
+        { id: "hk", state: "online" },
+        { id: "jp", state: "online" },
+      ],
+    };
+    const body = buildInviteSubmitBody({
+      input: { kind: "auto", value: "ss://demo" },
+      invite: withBackends,
+      selectedPresetKey: "quick:fast",
+      selectedPreset: baseInvite.preset,
+      selectedItems: ["latency.tcp"],
+      selectedBackends: ["jp"],
+      hasDownloadItem: false,
+      downloadThreads: 0,
+      hasUploadItem: false,
+      uploadThreads: 0,
+      matchedDraft: { draft_id: "draft_123", revision: 2 },
+    });
+    assert.equal(body.draft_id, "draft_123");
+    assert.equal(body.revision, 2);
+    assert.equal(body.input, undefined);
+    assert.deepEqual(body.backends, ["jp"]);
+  });
+
+  it("omits preset/item overrides in one-step submit when invite is locked", () => {
+    const lockedInvite: InviteSyncContextLike = {
+      ...baseInvite,
+      allow_pick: false,
+      backends: [{ id: "hk", state: "online" }],
+      available_backends: [{ id: "hk", state: "online" }],
+    };
+    const body = buildInviteSubmitBody({
+      input: { kind: "auto", value: "ss://demo" },
+      invite: lockedInvite,
+      selectedPresetKey: "quick:speed",
+      selectedPreset: baseInvite.available_presets![1],
+      selectedItems: ["bandwidth.download"],
+      selectedBackends: ["hk"],
+      hasDownloadItem: true,
+      downloadThreads: 8,
+      hasUploadItem: false,
+      uploadThreads: 0,
+    });
+    assert.deepEqual(body.input, { kind: "auto", value: "ss://demo" });
+    assert.equal(body.preset_kind, undefined);
+    assert.equal(body.preset_id, undefined);
+    assert.equal(body.items, undefined);
+    assert.equal(body.backends, undefined);
+    assert.equal(body.download_threads, undefined);
+  });
+});
+
+describe("extractPreviewFromSubmitError", () => {
+  it("extracts diagnostic preview object from one-step submit 400 payload", () => {
+    const preview = extractPreviewFromSubmitError({
+      code: "invalid_request",
+      error: "没有符合条件的有效节点",
+      preview: { recognized: 5, valid: 5, filtered: 0, nodes: [] },
+    });
+    assert.ok(preview);
+    assert.equal(preview.valid, 5);
+    assert.equal(preview.filtered, 0);
+  });
+
+  it("returns null for payloads without a valid preview object", () => {
+    assert.equal(extractPreviewFromSubmitError(undefined), null);
+    assert.equal(extractPreviewFromSubmitError({ code: "invalid_request" }), null);
+    assert.equal(extractPreviewFromSubmitError({ preview: "bad" }), null);
+    assert.equal(extractPreviewFromSubmitError({ preview: {} }), null);
   });
 });

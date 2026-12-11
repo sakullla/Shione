@@ -127,8 +127,8 @@ export function AdvancedDrawer({
   const showBandwidthParams = hasDownloadItem || hasUploadItem;
 
   return (
-    <div className="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-4">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-3">
+    <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4 shadow-[var(--shadow-xs)] sm:p-5">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-3.5">
         <SegmentedControl<"filter" | "params">
           size="sm"
           ariaLabel={t("高级设置分组")}
@@ -152,7 +152,7 @@ export function AdvancedDrawer({
         <button
           type="button"
           onClick={onClose}
-          className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+          className="btn-ghost inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
         >
           <ChevronUp className="h-3.5 w-3.5" />
           {t("收起高级设置")}

@@ -860,6 +860,23 @@ export interface InvitePreviewResponse extends PreviewResponse {
   claim_expires_at?: string | null;
 }
 
+export interface InviteSubmitRequest {
+  draft_id?: string;
+  revision?: number;
+  input?: {
+    kind: string;
+    value: string;
+    file_name?: string;
+  };
+  filter?: NodeFilter;
+  preset_kind?: string;
+  preset_id?: string;
+  items?: string[];
+  backends?: string[];
+  download_threads?: number;
+  upload_threads?: number;
+}
+
 export interface InviteSubmitResponse {
   id: string;
   state: InviteState;

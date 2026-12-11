@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
-  Activity,
   Columns3,
   Copy,
   FileSpreadsheet,
@@ -49,6 +48,7 @@ import {
   NodeDiagnosticDrawer,
   NodeResultsTable,
   PngStudioPanel,
+  ReportKpiStrip,
   TopologyFlowView,
   usePngPreview,
 } from "@/components/report";
@@ -503,9 +503,9 @@ export function InviteReportView({
 
       {/* Status & export strip when terminal */}
       {isTaskTerminal && (
-        <div className="card-surface flex flex-wrap items-center justify-between gap-2.5 rounded-xl px-4 py-3">
+        <div className="card-surface flex flex-wrap items-center justify-between gap-2.5 rounded-2xl px-4 py-3 sm:px-5">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge tone={statusTone(taskStatus.state)}>
+            <Badge tone={statusTone(taskStatus.state)} dot>
               {statusLabel(taskStatus.state)}
             </Badge>
             <span className="text-xs text-[var(--muted)] tabular-nums">
@@ -524,7 +524,7 @@ export function InviteReportView({
                       ok ? "ok" : "error"
                     );
                   }}
-                  className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
                 >
                   <Copy className="h-3.5 w-3.5" />
                   {t("复制摘要")}
@@ -538,7 +538,7 @@ export function InviteReportView({
                       "text/csv;charset=utf-8"
                     );
                   }}
-                  className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
                 >
                   <FileSpreadsheet className="h-3.5 w-3.5" />
                   {t("导出 CSV")}
@@ -549,7 +549,7 @@ export function InviteReportView({
               <button
                 type="button"
                 onClick={onCloseToGroup}
-                className="btn-primary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold"
+                className="btn-primary inline-flex items-center gap-1 rounded-xl px-3.5 py-1.5 text-xs font-semibold"
               >
                 {t("返回群聊")}
               </button>
@@ -570,127 +570,14 @@ export function InviteReportView({
         </AlertBanner>
       )}
 
-      {/* Unified Bento Core Insight Strip (matches TaskDetailPage KPI semantics) */}
-      <div
-        className={`grid grid-cols-2 gap-3 ${
-          kpis.hasServiceItems
-            ? "sm:grid-cols-3 lg:grid-cols-5"
-            : "sm:grid-cols-4"
-        }`}
-      >
-        <div className="card-surface rounded-xl px-3.5 py-3">
-          <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-[var(--muted)]">
-            <span>{t("可用率")}</span>
-            {isTaskActive && (
-              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--info)]">
-                <Activity className="h-2.5 w-2.5 animate-pulse" />
-                {t("实时")}
-              </span>
-            )}
-          </div>
-          {kpiPending ? (
-            <div className="skeleton-box mt-2 h-6 w-20 rounded-md" />
-          ) : (
-            <>
-              <div className="mt-1.5 flex items-baseline gap-2 tabular-nums">
-                <span className="text-xl font-semibold tracking-tight text-[var(--ink)]">
-                  {kpis.rate !== null ? `${kpis.rate}%` : "—"}
-                </span>
-                <span className="text-xs text-[var(--muted)]">
-                  {kpis.healthy}/{kpis.evaluated}
-                </span>
-              </div>
-              {kpis.rate !== null && (
-                <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
-                  <div
-                    className="h-full rounded-full transition-[width] duration-300"
-                    style={{
-                      width: `${kpis.rate}%`,
-                      background:
-                        kpis.rate >= 80
-                          ? "var(--ok)"
-                          : kpis.rate >= 50
-                            ? "var(--warn)"
-                            : "var(--bad)",
-                    }}
-                  />
-                </div>
-              )}
-            </>
-          )}
-        </div>
-
-        <div className="card-surface rounded-xl px-3.5 py-3">
-          <div className="text-[11px] font-medium text-[var(--muted)]">
-            {t("正常 / 异常节点")}
-          </div>
-          {kpiPending ? (
-            <div className="skeleton-box mt-2 h-6 w-16 rounded-md" />
-          ) : (
-            <div className="mt-1.5 flex items-baseline gap-1.5 tabular-nums">
-              <span className="text-xl font-semibold tracking-tight text-[var(--ok)]">
-                {kpis.healthy}
-              </span>
-              <span className="text-sm text-[var(--muted)]">/</span>
-              <span
-                className={`text-xl font-semibold tracking-tight ${
-                  kpis.issues > 0 ? "text-[var(--bad)]" : "text-[var(--muted)]"
-                }`}
-              >
-                {kpis.issues}
-              </span>
-            </div>
-          )}
-        </div>
-
-        <div className="card-surface rounded-xl px-3.5 py-3">
-          <div className="text-[11px] font-medium text-[var(--muted)]">
-            {t("最低延迟")}
-          </div>
-          {kpiPending ? (
-            <div className="skeleton-box mt-2 h-6 w-16 rounded-md" />
-          ) : (
-            <div className="mt-1.5 text-xl font-semibold tracking-tight tabular-nums text-[var(--ink)]">
-              {kpis.fastestMs !== null ? `${kpis.fastestMs} ms` : "—"}
-            </div>
-          )}
-        </div>
-
-        <div className="card-surface rounded-xl px-3.5 py-3">
-          <div className="text-[11px] font-medium text-[var(--muted)]">
-            {kpis.peakMbps > 0 ? t("峰值下载") : t("节点总数")}
-          </div>
-          {kpiPending ? (
-            <div className="skeleton-box mt-2 h-6 w-20 rounded-md" />
-          ) : (
-            <div className="mt-1.5 text-xl font-semibold tracking-tight tabular-nums text-[var(--ink)]">
-              {kpis.peakMbps > 0
-                ? `${kpis.peakMbps.toFixed(1)} Mbps`
-                : kpis.total || "—"}
-            </div>
-          )}
-        </div>
-
-        {kpis.hasServiceItems && (
-          <div className="card-surface col-span-2 rounded-xl px-3.5 py-3 sm:col-span-1">
-            <div className="text-[11px] font-medium text-[var(--muted)]">
-              {t("解锁命中")}
-            </div>
-            {kpiPending ? (
-              <div className="skeleton-box mt-2 h-6 w-20 rounded-md" />
-            ) : (
-              <div className="mt-1.5 flex items-baseline gap-1.5 tabular-nums">
-                <span className="text-xl font-semibold tracking-tight text-[var(--brand-ink)]">
-                  {kpis.totalUnlocks}
-                </span>
-                <span className="text-[11px] text-[var(--muted)]">
-                  {t("{0} 节点解锁", kpis.unlockedNodes)}
-                </span>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+      {/* Shared Luminous Bento KPI Strip */}
+      <ReportKpiStrip
+        kpis={kpis}
+        rows={rows}
+        isActive={isTaskActive}
+        pending={kpiPending}
+        fallbackTotalNodes
+      />
 
       {/* View Switcher + Multi-Backend Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -711,10 +598,10 @@ export function InviteReportView({
                   key={bid}
                   type="button"
                   onClick={() => setActiveBackendTab(bid)}
-                  className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  className={`rounded-full border px-3 py-1 text-xs font-medium transition-all ${
                     activeBackend === bid
-                      ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                      : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--ink)]"
+                      ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[var(--shadow-xs)]"
+                      : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
                   }`}
                 >
                   {result!.backend_names?.[bid] || bid}

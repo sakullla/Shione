@@ -14,7 +14,7 @@ import {
   Zap,
 } from "lucide-react";
 import { PagedList } from "@/components/PagedList";
-import { t } from "@/i18n";
+import { getLocale, t } from "@/i18n";
 import { useApp } from "@/context/AppContext";
 import { useToast } from "@/context/ToastContext";
 import { api, apiDel, apiPost } from "@/lib/api";
@@ -60,6 +60,41 @@ function getTaskDurationLabel(task: TaskStatus, nowMs: number): string {
   const endMs = terminal ? Date.parse(task.updated_at || "") : nowMs;
   if (Number.isNaN(endMs) || endMs < startMs) return "";
   return formatDurationMs(endMs - startMs);
+}
+
+function formatTimelineDay(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  const sameDay = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate();
+  if (sameDay(d, now)) return t("今天");
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (sameDay(d, yesterday)) return t("昨天");
+  return new Intl.DateTimeFormat(getLocale(), {
+    month: "2-digit",
+    day: "2-digit",
+  }).format(d);
+}
+
+function taskPassRate(task: TaskStatus): {
+  pct: number;
+  done: number;
+  evaluated: number;
+} | null {
+  const done = task.progress?.done || 0;
+  const failed = task.progress?.failed || 0;
+  const evaluated = done + failed;
+  if (evaluated <= 0) return null;
+  return {
+    pct: Math.round((done / evaluated) * 100),
+    done,
+    evaluated,
+  };
 }
 
 function statusDotClass(state?: string): string {
@@ -354,14 +389,14 @@ export function HistoryPage() {
             <button
               type="button"
               onClick={() => loadTasks()}
-              className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+              className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               {t("刷新")}
             </button>
             <a
               href="#home"
-              className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold"
+              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
             >
               <Zap className="h-3.5 w-3.5" />
               {t("发起新测速")}
@@ -473,11 +508,11 @@ export function HistoryPage() {
         />
       ) : (
         <Card noPadding>
-          <div className="flex items-center justify-between border-b border-[var(--line)] bg-[var(--surface-2)]/50 px-3 py-1.5 text-xs text-[var(--muted)] sm:px-4">
+          <div className="flex items-center justify-between border-b border-[var(--line)] bg-[var(--surface-2)]/45 px-4 py-2 text-xs text-[var(--muted)] sm:px-5">
             <button
               type="button"
               onClick={toggleSelectAll}
-              className="inline-flex min-h-[32px] items-center gap-2 rounded-md px-1.5 py-1 font-medium transition-colors hover:bg-[var(--surface)] hover:text-[var(--ink)]"
+              className="inline-flex min-h-[32px] items-center gap-2 rounded-lg px-1.5 py-1 font-medium transition-colors hover:bg-[var(--surface)] hover:text-[var(--ink)]"
             >
               {deletableVisible.length > 0 &&
               deletableVisible.every((x) => selected.has(x.task_id)) ? (
@@ -490,7 +525,7 @@ export function HistoryPage() {
               </span>
             </button>
             {selected.size > 0 && (
-              <span className="text-[11px] font-medium text-[var(--brand-ink)] tabular-nums">
+              <span className="rounded-full bg-[var(--brand-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--brand-ink)] tabular-nums">
                 {t("已选 {0} 条", selected.size)}
               </span>
             )}
@@ -503,9 +538,14 @@ export function HistoryPage() {
           >
             {(page) => (
               <div className="divide-y divide-[var(--line)]">
-                {page.map((task) => {
+                {page.map((task, idx) => {
                   const terminal = isTerminalState(task.state);
                   const checked = selected.has(task.task_id);
+                  const dayLabel = formatTimelineDay(task.created_at);
+                  const prevDayLabel =
+                    idx > 0 ? formatTimelineDay(page[idx - 1].created_at) : "";
+                  const showDayHeader = Boolean(dayLabel && dayLabel !== prevDayLabel);
+
                   const pct =
                     task.progress?.total > 0
                       ? Math.min(
@@ -521,150 +561,197 @@ export function HistoryPage() {
                       : terminal
                         ? 100
                         : 0;
+                  const passInfo = terminal ? taskPassRate(task) : null;
                   const durationLabel = getTaskDurationLabel(task, nowMs);
                   const backendText = (task.backends || [])
                     .map((id) => task.backend_names?.[id] || id)
                     .join(", ");
 
                   return (
-                    <div
-                      key={task.task_id}
-                      className={`group flex items-start gap-1.5 px-3 py-2.5 transition-colors sm:items-center sm:gap-2.5 sm:px-4 ${
-                        checked
-                          ? "bg-[var(--brand-soft)]/30"
-                          : "hover:bg-[var(--surface-2)]/45"
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        disabled={!terminal}
-                        onClick={() => terminal && toggleSelect(task.task_id)}
-                        aria-label={t("选择此任务")}
-                        aria-pressed={checked}
-                        className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors sm:mt-0 ${
-                          terminal
-                            ? "text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--brand)]"
-                            : "cursor-not-allowed opacity-30"
+                    <React.Fragment key={task.task_id}>
+                      {showDayHeader && (
+                        <div className="flex items-center gap-2 bg-[var(--surface-2)]/30 px-4 py-1.5 text-[11px] font-semibold tracking-wide text-[var(--muted)] sm:px-5">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--brand)]/60" />
+                          <span>{dayLabel}</span>
+                        </div>
+                      )}
+                      <div
+                        className={`group flex items-start gap-2 px-3.5 py-3 transition-colors sm:items-center sm:gap-3 sm:px-5 ${
+                          checked
+                            ? "bg-[var(--brand-soft)]/35"
+                            : "hover:bg-[var(--surface-2)]/45"
                         }`}
                       >
-                        {checked ? (
-                          <CheckSquare className="h-3.5 w-3.5 text-[var(--brand)]" />
-                        ) : (
-                          <Square className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-
-                      <a
-                        href={`#task/${encodeURIComponent(task.task_id)}`}
-                        className="min-w-0 flex-1 py-0.5"
-                      >
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                          <span
-                            aria-hidden="true"
-                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass(task.state)}`}
-                          />
-                          <span className="max-w-full truncate text-[13px] font-semibold text-[var(--ink)] sm:text-sm">
-                            {task.title ||
-                              task.source_label ||
-                              (task.report_number
-                                ? `${t("检测报告")} #${task.report_number}`
-                                : task.task_id)}
-                          </span>
-                          {task.report_number ? (
-                            <span className="font-mono text-[11px] text-[var(--muted)] tabular-nums">
-                              #{task.report_number}
-                            </span>
-                          ) : null}
-                          <Badge tone={statusTone(task.state)}>
-                            {statusLabel(task.state)}
-                            {!terminal ? ` ${pct}%` : ""}
-                          </Badge>
-                          {task.ephemeral && (
-                            <Badge tone="warn">
-                              <Shield className="h-3 w-3" />
-                              {t("零存留")}
-                            </Badge>
+                        <button
+                          type="button"
+                          disabled={!terminal}
+                          onClick={() => terminal && toggleSelect(task.task_id)}
+                          aria-label={t("选择此任务")}
+                          aria-pressed={checked}
+                          className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition-colors sm:mt-0 ${
+                            terminal
+                              ? "text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--brand)]"
+                              : "cursor-not-allowed opacity-30"
+                          }`}
+                        >
+                          {checked ? (
+                            <CheckSquare className="h-4 w-4 text-[var(--brand)]" />
+                          ) : (
+                            <Square className="h-4 w-4" />
                           )}
-                        </div>
+                        </button>
 
-                        {!terminal && (
-                          <div className="mt-1.5 h-1 w-full max-w-xs overflow-hidden rounded-full bg-[var(--surface-2)]">
-                            <div
-                              className="h-full rounded-full transition-[width] duration-300"
-                              style={{
-                                width: `${Math.max(4, pct)}%`,
-                                background:
-                                  "linear-gradient(90deg, var(--brand), var(--brand-2))",
-                              }}
-                            />
-                          </div>
-                        )}
-
-                        <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-[var(--muted)] tabular-nums">
-                          <span>{formatDateTime(task.created_at)}</span>
-                          {durationLabel && (
-                            <span className="inline-flex items-center gap-1 text-[var(--ink-2)]">
-                              <Clock className="h-3 w-3 text-[var(--muted)]" />
-                              {durationLabel}
-                            </span>
-                          )}
-                          {task.progress?.nodes_total ? (
-                            <span>
-                              {task.progress.nodes_total} {t("个代理节点")}
-                            </span>
-                          ) : null}
-                          {backendText && (
-                            <span className="max-w-[200px] truncate sm:max-w-[240px]">
-                              {backendText}
-                            </span>
-                          )}
-                          {task.item_labels?.length ? (
-                            <span className="hidden max-w-[280px] truncate md:inline">
-                              {task.item_labels.slice(0, 4).join(" · ")}
-                              {task.item_labels.length > 4 ? "…" : ""}
-                            </span>
-                          ) : null}
-                        </div>
-                      </a>
-
-                      <div className="flex shrink-0 items-center gap-0.5 self-center">
-                        {terminal && !task.ephemeral && (
-                          <button
-                            type="button"
-                            disabled={busyId === task.task_id}
-                            title={t("一键复测")}
-                            aria-label={t("一键复测")}
-                            onClick={() => retestTask(task)}
-                            className="btn-ghost rounded-lg p-1.5 text-[var(--muted)] hover:text-[var(--brand-ink)]"
-                          >
-                            {busyId === task.task_id ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <RotateCcw className="h-3.5 w-3.5" />
-                            )}
-                          </button>
-                        )}
-                        {terminal && (
-                          <button
-                            type="button"
-                            disabled={busyId === task.task_id}
-                            title={t("删除记录")}
-                            aria-label={t("删除记录")}
-                            onClick={() => deleteSingle(task)}
-                            className="btn-ghost rounded-lg p-1.5 text-[var(--muted)] hover:text-[var(--bad)]"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
                         <a
                           href={`#task/${encodeURIComponent(task.task_id)}`}
-                          className="btn-ghost rounded-lg p-1.5 text-[var(--muted)] group-hover:text-[var(--ink)]"
-                          aria-label={t("查看详情")}
+                          className="min-w-0 flex-1 py-0.5"
                         >
-                          <ChevronRight className="h-4 w-4" />
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <span
+                              aria-hidden="true"
+                              className={`h-2 w-2 shrink-0 rounded-full ${statusDotClass(task.state)}`}
+                            />
+                            <span className="max-w-full truncate text-[13.5px] font-semibold text-[var(--ink)] sm:text-[14px]">
+                              {task.title ||
+                                task.source_label ||
+                                (task.report_number
+                                  ? `${t("检测报告")} #${task.report_number}`
+                                  : task.task_id)}
+                            </span>
+                            {task.report_number ? (
+                              <span className="rounded-full bg-[var(--surface-2)] px-2 py-px font-mono text-[10.5px] font-medium text-[var(--muted)] tabular-nums">
+                                #{task.report_number}
+                              </span>
+                            ) : null}
+                            <Badge tone={statusTone(task.state)}>
+                              {statusLabel(task.state)}
+                              {!terminal ? ` ${pct}%` : ""}
+                            </Badge>
+                            {task.ephemeral && (
+                              <Badge tone="warn">
+                                <Shield className="h-3 w-3" />
+                                {t("零存留")}
+                              </Badge>
+                            )}
+                          </div>
+
+                          {/* Live flowing progress bar when running, or pass-rate micro-bar when terminal */}
+                          {!terminal ? (
+                            <div className="mt-2 flex items-center gap-2.5">
+                              <div className="h-1.5 w-full max-w-[220px] overflow-hidden rounded-full bg-[var(--surface-2)]">
+                                <div
+                                  className="tide-progress-bar h-full rounded-full transition-[width] duration-300"
+                                  style={{ width: `${Math.max(5, pct)}%` }}
+                                />
+                              </div>
+                              <span className="text-[11px] font-semibold text-[var(--brand-ink)] tabular-nums">
+                                {pct}%
+                              </span>
+                            </div>
+                          ) : passInfo ? (
+                            <div className="mt-2 flex items-center gap-2.5">
+                              <div
+                                className="h-1.5 w-28 overflow-hidden rounded-full bg-[var(--surface-2)] sm:w-36"
+                                title={t(
+                                  "通过率 {0}% ({1}/{2})",
+                                  passInfo.pct,
+                                  passInfo.done,
+                                  passInfo.evaluated
+                                )}
+                              >
+                                <div
+                                  className="h-full rounded-full transition-[width] duration-300"
+                                  style={{
+                                    width: `${Math.max(passInfo.pct > 0 ? 4 : 0, passInfo.pct)}%`,
+                                    backgroundColor:
+                                      passInfo.pct >= 80
+                                        ? "var(--ok)"
+                                        : passInfo.pct >= 50
+                                          ? "var(--warn)"
+                                          : "var(--bad)",
+                                  }}
+                                />
+                              </div>
+                              <span
+                                className={`text-[11px] font-semibold tabular-nums ${
+                                  passInfo.pct >= 80
+                                    ? "text-[var(--ok)]"
+                                    : passInfo.pct >= 50
+                                      ? "text-[var(--warn)]"
+                                      : "text-[var(--bad)]"
+                                }`}
+                              >
+                                {t("通过率")} {passInfo.pct}%
+                              </span>
+                            </div>
+                          ) : null}
+
+                          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--muted)] tabular-nums">
+                            <span>{formatDateTime(task.created_at)}</span>
+                            {durationLabel && (
+                              <span className="inline-flex items-center gap-1 text-[var(--ink-2)]">
+                                <Clock className="h-3 w-3 text-[var(--muted)]" />
+                                {durationLabel}
+                              </span>
+                            )}
+                            {task.progress?.nodes_total ? (
+                              <span>
+                                {task.progress.nodes_total} {t("个代理节点")}
+                              </span>
+                            ) : null}
+                            {backendText && (
+                              <span className="max-w-[200px] truncate sm:max-w-[240px]">
+                                {backendText}
+                              </span>
+                            )}
+                            {task.item_labels?.length ? (
+                              <span className="hidden max-w-[280px] truncate md:inline">
+                                {task.item_labels.slice(0, 4).join(" · ")}
+                                {task.item_labels.length > 4 ? "…" : ""}
+                              </span>
+                            ) : null}
+                          </div>
                         </a>
+
+                        <div className="flex shrink-0 items-center gap-1 self-center">
+                          {terminal && !task.ephemeral && (
+                            <button
+                              type="button"
+                              disabled={busyId === task.task_id}
+                              title={t("一键复测")}
+                              aria-label={t("一键复测")}
+                              onClick={() => retestTask(task)}
+                              className="btn-ghost inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--brand-ink)]"
+                            >
+                              {busyId === task.task_id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <RotateCcw className="h-3.5 w-3.5" />
+                              )}
+                              <span className="hidden sm:inline">{t("复测")}</span>
+                            </button>
+                          )}
+                          {terminal && (
+                            <button
+                              type="button"
+                              disabled={busyId === task.task_id}
+                              title={t("删除记录")}
+                              aria-label={t("删除记录")}
+                              onClick={() => deleteSingle(task)}
+                              className="btn-ghost rounded-xl p-2 text-[var(--muted)] hover:text-[var(--bad)]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          <a
+                            href={`#task/${encodeURIComponent(task.task_id)}`}
+                            className="btn-ghost rounded-xl p-2 text-[var(--muted)] group-hover:text-[var(--ink)]"
+                            aria-label={t("查看详情")}
+                          >
+                            <ChevronRight className="h-4 w-4" />
+                          </a>
+                        </div>
                       </div>
-                    </div>
+                    </React.Fragment>
                   );
                 })}
               </div>
