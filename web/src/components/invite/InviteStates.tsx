@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -202,6 +202,14 @@ export function InviteChrome({
   const { theme, toggleTheme, lang, toggleLang } = useApp();
   const mini = isMiniApp();
   const widthClass = wide ? "max-w-[1320px]" : "max-w-2xl";
+
+  // Keep Telegram Mini App BackButton hidden by default in InviteChrome so
+  // the native Close button stays visible unless an overlay claims BackButton.
+  useEffect(() => {
+    const bridge = getTelegramBridge();
+    if (!bridge?.isVersionAtLeast?.("6.1") || !bridge.BackButton) return;
+    bridge.BackButton.hide();
+  }, []);
 
   function closeMini() {
     haptic("light");

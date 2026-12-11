@@ -40,7 +40,7 @@ import {
   buildPngReportUrl,
   computeFallbackTotalPages,
 } from "@/lib/pngReport";
-import { haptic } from "@/lib/telegram";
+import { getTelegramBridge, haptic } from "@/lib/telegram";
 import { computeColumnPeaks } from "@/components/NodeMetricBadges";
 import { PngLightbox } from "@/components/PngLightbox";
 import {
@@ -139,6 +139,30 @@ export function InviteReportView({
   useEffect(() => {
     setPngTheme(theme);
   }, [theme]);
+
+  // Sync Telegram Mini App native BackButton with open overlays (lightbox / diagnostic drawer)
+  useEffect(() => {
+    const bridge = getTelegramBridge();
+    if (!bridge?.isVersionAtLeast?.("6.1") || !bridge.BackButton) return;
+    if (!lightboxOpen && !drawerNodeId) {
+      bridge.BackButton.hide();
+      return;
+    }
+    bridge.BackButton.show();
+    const handler = () => {
+      haptic("light");
+      if (lightboxOpen) {
+        setLightboxOpen(false);
+      } else {
+        setDrawerNodeId(null);
+      }
+    };
+    bridge.BackButton.onClick(handler);
+    return () => {
+      bridge.BackButton?.offClick?.(handler);
+      bridge.BackButton?.hide?.();
+    };
+  }, [lightboxOpen, drawerNodeId]);
 
   // Reset per-invite presentation state on invite change
   useEffect(() => {

@@ -193,6 +193,8 @@ export function InvitePage({
   const [previewError, setPreviewError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const previewSeqRef = useRef(0);
+  const submittingRef = useRef(false);
+  const releasingRef = useRef(false);
 
   // Task progress & streaming/completed result state (submitted state)
   const [taskStatus, setTaskStatus] = useState<TaskStatus | null>(null);
@@ -211,6 +213,7 @@ export function InvitePage({
     unmountedRef.current = false;
     return () => {
       unmountedRef.current = true;
+      previewSeqRef.current += 1;
       taskReqSeqRef.current += 1;
     };
   }, []);
@@ -331,6 +334,8 @@ export function InvitePage({
 
   // Reset and load when inviteId or auth changes
   useEffect(() => {
+    previewSeqRef.current += 1;
+    setPreviewing(false);
     taskReqSeqRef.current += 1;
     setInvite(null);
     setLoadError(null);
@@ -824,7 +829,9 @@ export function InvitePage({
   }
 
   async function refreshInviteConfig() {
-    if (refreshingInvite) return;
+    if (refreshingInvite || submitting || releasing) return;
+    previewSeqRef.current += 1;
+    setPreviewing(false);
     setRefreshingInvite(true);
     setPreview(null);
     setPreviewConfigKey("");
@@ -903,7 +910,16 @@ export function InvitePage({
       fileName?: string;
       silentToast?: boolean;
     }) => {
-      if (!invite || !cleanId) return null;
+      if (
+        !invite ||
+        !cleanId ||
+        submitting ||
+        releasing ||
+        submittingRef.current ||
+        releasingRef.current
+      ) {
+        return null;
+      }
       const raw = (override?.rawText ?? inputText).trim();
       const fname = override?.fileName ?? fileName;
       if (!raw) {
@@ -973,7 +989,14 @@ export function InvitePage({
           `/v1/telegram/invites/${encodeURIComponent(cleanId)}/preview`,
           body
         );
-        if (seq !== previewSeqRef.current) return null;
+        if (
+          unmountedRef.current ||
+          submittingRef.current ||
+          releasingRef.current ||
+          seq !== previewSeqRef.current
+        ) {
+          return null;
+        }
         setPreview(res);
         setPreviewConfigKey(reqConfigKey);
         setPreviewError("");
@@ -987,7 +1010,14 @@ export function InvitePage({
         }
         return res;
       } catch (err) {
-        if (seq !== previewSeqRef.current) return null;
+        if (
+          unmountedRef.current ||
+          submittingRef.current ||
+          releasingRef.current ||
+          seq !== previewSeqRef.current
+        ) {
+          return null;
+        }
         haptic("error");
         if (
           err instanceof ApiError &&
@@ -1018,7 +1048,7 @@ export function InvitePage({
         );
         return null;
       } finally {
-        if (seq === previewSeqRef.current) {
+        if (!unmountedRef.current && seq === previewSeqRef.current) {
           setPreviewing(false);
         }
       }
@@ -1026,6 +1056,8 @@ export function InvitePage({
     [
       invite,
       cleanId,
+      submitting,
+      releasing,
       inputText,
       fileName,
       httpKind,
@@ -1063,6 +1095,8 @@ export function InvitePage({
   }
 
   function clearInput() {
+    previewSeqRef.current += 1;
+    setPreviewing(false);
     setInputText("");
     setFileName("");
     setPreview(null);
@@ -1074,7 +1108,17 @@ export function InvitePage({
   // One-click atomic direct submit: uses POST /v1/telegram/invites/{id}/submit
   // with input in a single HTTP request (or reuses a fresh optional preview draft).
   async function handleSubmit() {
-    if (!invite || !cleanId || submitting || previewing) return;
+    if (
+      !invite ||
+      !cleanId ||
+      submitting ||
+      releasing ||
+      previewing ||
+      submittingRef.current ||
+      releasingRef.current
+    ) {
+      return;
+    }
     const raw = inputText.trim();
     if (!raw) {
       setPreviewError(t("请先粘贴订阅链接、节点文本或拖入配置文件。"));
@@ -1129,6 +1173,10 @@ export function InvitePage({
         : null,
     });
 
+    // Invalidate any in-flight preview callback before starting atomic submit
+    previewSeqRef.current += 1;
+    setPreviewing(false);
+    submittingRef.current = true;
     setSubmitting(true);
     setPreviewError("");
     try {
@@ -1136,6 +1184,7 @@ export function InvitePage({
         `/v1/telegram/invites/${encodeURIComponent(cleanId)}/submit`,
         submitBody
       );
+      if (unmountedRef.current) return;
       haptic("success");
       setInvite((prev) =>
         prev
@@ -1158,6 +1207,7 @@ export function InvitePage({
         toast(t("测试任务已启动。"), "ok");
       }
     } catch (err) {
+      if (unmountedRef.current) return;
       haptic("error");
       if (
         err instanceof ApiError &&
@@ -1197,7 +1247,10 @@ export function InvitePage({
         );
       }
     } finally {
-      setSubmitting(false);
+      submittingRef.current = false;
+      if (!unmountedRef.current) {
+        setSubmitting(false);
+      }
     }
   }
 
@@ -1222,7 +1275,16 @@ export function InvitePage({
   }
 
   async function handleRelease() {
-    if (!invite || !cleanId || releasing) return;
+    if (
+      !invite ||
+      !cleanId ||
+      releasing ||
+      submitting ||
+      releasingRef.current ||
+      submittingRef.current
+    ) {
+      return;
+    }
     const ok = await confirm({
       title: t("放弃本次邀请"),
       message:
@@ -1233,23 +1295,34 @@ export function InvitePage({
       danger: true,
     });
     if (!ok) return;
+    if (unmountedRef.current || submittingRef.current || releasingRef.current) {
+      return;
+    }
+    previewSeqRef.current += 1;
+    setPreviewing(false);
+    releasingRef.current = true;
     setReleasing(true);
     try {
       await apiPost(
         `/v1/telegram/invites/${encodeURIComponent(cleanId)}/release`,
         {}
       );
+      if (unmountedRef.current) return;
       haptic("light");
       setReleased(true);
       toast(t("已放弃本次邀请。"), "ok");
     } catch (err) {
+      if (unmountedRef.current) return;
       haptic("error");
       toast(
         err instanceof Error ? err.message : t("操作失败，请稍后重试。"),
         "error"
       );
     } finally {
-      setReleasing(false);
+      releasingRef.current = false;
+      if (!unmountedRef.current) {
+        setReleasing(false);
+      }
     }
   }
 
@@ -1543,7 +1616,12 @@ export function InvitePage({
                   <button
                     type="button"
                     disabled={
-                      previewing || inputTooLarge || needsBackendSelection
+                      previewing ||
+                      submitting ||
+                      releasing ||
+                      inputTooLarge ||
+                      needsBackendSelection ||
+                      customSelectionEmpty
                     }
                     onClick={() => runPreview()}
                     className="btn-ghost inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
