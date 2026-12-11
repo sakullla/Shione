@@ -653,7 +653,10 @@ func (b *Bot) directLaunch(ctx context.Context, sess *session, input control.Inp
 	sess.Filter = req.Filter
 	if req.Params != nil {
 		sess.Params = *req.Params
+	} else {
+		sess.Params = control.Params{}
 	}
+	sess.PerNodeLimit = req.PerNodeLimit
 	populateSessionPickPreset(sess, cat, launch.Preset, req.RuleID)
 	if len(sess.Backends) == 0 && (req.RuleID == "" || !ruleHasBackends(cat, req.RuleID)) && needsManualBackendPick(cat) {
 		return b.directBackendPickCard(ctx, sess, cat, true)
@@ -831,6 +834,24 @@ func (b *Bot) directBackendPickCard(ctx context.Context, sess *session, cat cont
 	return b.card(ctx, sess, text, rows...)
 }
 
+func selectedBackendsOfflineNames(backends []control.BackendView, selected []string) []string {
+	byID := make(map[string]control.BackendView, len(backends))
+	for _, bk := range backends {
+		byID[bk.ID] = bk
+	}
+	var names []string
+	for _, id := range selected {
+		if bk, ok := byID[id]; ok && bk.State == model.BackendOffline {
+			name := bk.Name
+			if name == "" {
+				name = bk.ID
+			}
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // launchFromDirectPicker submits either a fresh direct input or a retest draft
 // after the user finishes choosing backend(s) or a preset.
 func (b *Bot) launchFromDirectPicker(ctx context.Context, sess *session) error {
@@ -840,10 +861,11 @@ func (b *Bot) launchFromDirectPicker(ctx context.Context, sess *session) error {
 			return b.replySessionControlError(ctx, sess, err)
 		}
 		allOffline := allBackendsOffline(preview.Backends)
+		hasSelectedOffline := len(selectedBackendsOfflineNames(preview.Backends, preview.SelectedBackends)) > 0
 		quotaBlocked, _ := previewQuotaStatus(preview)
 		if preview.Filtered > 0 && len(preview.Selection.Selected) > 0 &&
 			len(preview.Unavailable) == 0 && len(preview.Restrictions) == 0 &&
-			!allOffline && !quotaBlocked && len(preview.SelectedBackends) > 0 {
+			!allOffline && !hasSelectedOffline && !quotaBlocked && len(preview.SelectedBackends) > 0 {
 			sess.confirmCard = sess.editCard
 			return b.confirm(ctx, sess, preview.DraftID, preview.Revision)
 		}

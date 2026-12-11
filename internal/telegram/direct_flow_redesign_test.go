@@ -405,3 +405,186 @@ func TestInviteHTTPOneStepSubmitAndLegacyTwoStepCompat(t *testing.T) {
 		t.Fatalf("legacy submit resp = %+v", legResp)
 	}
 }
+
+func TestRetestPickRuleNeverSilentlySubstitutesOfflineBackendOrDeletedRule(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	registerBackend(t, e, "b2", "二号", false)
+	if _, err := e.ctrl.SaveTaskSettings(ctx, "100", control.TaskSettings{MaxBackends: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+		DefaultBackends: []string{"b1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run initial task on b1 and finish it.
+	e.send(200, nativeYAML)
+	firstTask := e.tasks("200")[0].TaskID
+	e.dispatch(firstTask)
+	e.bot.drain(ctx)
+	terminal := e.api.cardAt(t, 200, 0)
+
+	// Save rules: (1) pinned solely to b2, (2) pinned to [b1, b2], (3) rule that will be deleted mid-flight.
+	ruleOfflineOnly, err := e.ctrl.SaveRule(ctx, "200", control.RuleInput{
+		Name:     "仅二号",
+		Items:    []string{engine.ItemTCPPing},
+		Backends: []string{"b2"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ruleMulti, err := e.ctrl.SaveRule(ctx, "200", control.RuleInput{
+		Name:     "双后端对比",
+		Items:    []string{engine.ItemTCPPing},
+		Backends: []string{"b1", "b2"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ruleTemp, err := e.ctrl.SaveRule(ctx, "200", control.RuleInput{
+		Name:     "临时规则",
+		Items:    []string{engine.ItemTCPPing},
+		Backends: []string{"b1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = ruleOfflineOnly
+	_ = ruleMulti
+
+	// Mark b2 offline now.
+	if _, err := e.ctrl.Heartbeat(ctx, "100", "b2", model.BackendOffline, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case A: Rule pinned solely to offline b2 MUST NOT silently run on prior task's b1.
+	e.click(t, 200, terminal, lblRetestPreset)
+	pickerA := e.api.cardAt(t, 200, 0)
+	e.click(t, 200, pickerA, "☆ 仅二号")
+	cardA := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(cardA.Text, "离线") || !strings.Contains(cardA.Text, "二号") {
+		t.Fatalf("offline rule retest card = %q, want offline notice naming 二号", cardA.Text)
+	}
+	findButton(t, cardA, lblSwitchBackend)
+	if n := len(e.tasks("200")); n != 1 {
+		t.Fatalf("offline rule silently created task! tasks = %d, want 1", n)
+	}
+
+	// Case B: Multi-backend rule [b1, b2] with b2 offline MUST NOT silently strip b2 and run on b1.
+	e.click(t, 200, terminal, lblRetestPreset)
+	pickerB := e.api.cardAt(t, 200, 0)
+	e.click(t, 200, pickerB, "☆ 双后端对比")
+	cardB := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(cardB.Text, "离线") || !strings.Contains(cardB.Text, "二号") {
+		t.Fatalf("partial-offline multi-backend rule retest card = %q, want offline notice naming 二号", cardB.Text)
+	}
+	if n := len(e.tasks("200")); n != 1 {
+		t.Fatalf("partial-offline rule silently launched! tasks = %d, want 1", n)
+	}
+
+	// Case C: Clicking a rule that was deleted after the preset picker card rendered MUST NOT re-run stale settings.
+	e.click(t, 200, terminal, lblRetestPreset)
+	pickerC := e.api.cardAt(t, 200, 0)
+	if err := e.ctrl.DeleteRule(ctx, "200", ruleTemp.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.click(t, 200, pickerC, "☆ 临时规则")
+	cardC := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(cardC.Text, "规则已不存在") {
+		t.Fatalf("deleted rule retest card = %q, want 规则已不存在", cardC.Text)
+	}
+	if n := len(e.tasks("200")); n != 1 {
+		t.Fatalf("deleted rule silently launched! tasks = %d, want 1", n)
+	}
+
+	// Case D: Clicking an unavailable/missing quick preset MUST NOT re-run stale settings.
+	e.click(t, 200, terminal, lblRetestPreset)
+	pickerD := e.api.cardAt(t, 200, 0)
+	if _, err := e.bot.db.ExecContext(ctx, `UPDATE tg_actions SET value='no_such_quick_preset' WHERE command='retest-pick-quick'`); err != nil {
+		t.Fatal(err)
+	}
+	e.click(t, 200, pickerD, "✓ 极速连通")
+	cardD := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(cardD.Text, "所选方案当前不可用") {
+		t.Fatalf("unavailable quick preset retest card = %q, want 所选方案当前不可用", cardD.Text)
+	}
+	if n := len(e.tasks("200")); n != 1 {
+		t.Fatalf("unavailable quick preset silently launched! tasks = %d, want 1", n)
+	}
+}
+
+func TestDirectLaunchRulePerNodeLimitPreservedThroughBackendPicker(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnvWithExecutor(t, false, worker.NewLocalExecutor(worker.LocalOptions{StateDir: t.TempDir(), BackendID: "b1"}))
+	targets := []engine.Target{
+		{Purpose: "latency", URL: "http://127.0.0.1:9"},
+		{Purpose: "download", URL: "http://127.0.0.1:9/file", SizeBytes: 100 << 20},
+	}
+	for _, b := range []struct{ id, name string }{{"b1", "本地"}, {"b2", "二号"}} {
+		if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+			ID: b.id, Name: b.name, Kind: model.BackendLocal, State: model.BackendOnline,
+			MaxConcurrentNodes: 8,
+			Targets:            targets,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Personal download quota = 100 MiB total:
+	// 4 nodes * 100 MiB = 400 MiB (blocked without PerNodeLimit),
+	// 4 nodes * 10 MiB  = 40 MiB <= 100 MiB (passes ONLY when rule's PerNodeLimit is preserved!).
+	if err := e.ctrl.SetPersonalLimits(ctx, "100", "200", control.GroupLimits{
+		Tasks: 10, DownloadBytes: 100 << 20, UploadBytes: -1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Save a rule with PerNodeLimit = 10 MiB and explicit concurrency = 2, then clear
+	// its pinned backends to model a backend-less saved rule hitting the 1-screen picker.
+	limit := model.PayloadBytes{DownloadBytes: 10 << 20}
+	rule, err := e.ctrl.SaveRule(ctx, "200", control.RuleInput{
+		Name:         "限流规则",
+		Items:        []string{engine.ItemDownload},
+		Backends:     []string{"b1"},
+		Params:       &control.Params{Concurrency: 2},
+		PerNodeLimit: &limit,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.bot.db.ExecContext(ctx, `UPDATE rules SET backends_json='[]' WHERE id=?`, rule.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed unrelated stale session params (limit_down=90, concurrency=6) before running the rule.
+	e.send(200, "/params limit_down=90 concurrency=6")
+
+	// Running "#限流规则 <yaml>" with 2 unpinned online backends opens the 1-screen backend picker.
+	e.send(200, "#限流规则 "+nativeYAML)
+	picker := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(picker.Text, "请先选择测速后端") {
+		t.Fatalf("expected backend picker for backend-less rule, got %q", picker.Text)
+	}
+	// Verify session captured the rule's PerNodeLimit (10 MiB) and Params (Concurrency=2), not stale 90 MiB / 6.
+	s, err := e.bot.loadSession(ctx, "200", 200, "personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.PerNodeLimit == nil || s.PerNodeLimit.DownloadBytes != 10<<20 {
+		t.Fatalf("session PerNodeLimit = %+v, want 10 MiB", s.PerNodeLimit)
+	}
+	if s.Params.Concurrency != 2 {
+		t.Fatalf("session Params.Concurrency = %d, want 2", s.Params.Concurrency)
+	}
+
+	// Picking 二号 launches immediately and passes the 100 MiB quota because PerNodeLimit=10 MiB is preserved!
+	e.click(t, 200, picker, "🟢 二号")
+	live := e.api.cardAt(t, 200, 0)
+	if !strings.HasPrefix(live.Text, "<b>⏳ 排队中") {
+		t.Fatalf("backend-less rule with PerNodeLimit failed after backend pick: %q", live.Text)
+	}
+	jobs := e.tasks("200")
+	if len(jobs) != 1 || !slices.Equal(e.result(jobs[0].TaskID).Backends, []string{"b2"}) {
+		t.Fatalf("tasks = %d backends=%v", len(jobs), e.result(jobs[0].TaskID).Backends)
+	}
+}

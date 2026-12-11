@@ -913,6 +913,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 			if cErr != nil {
 				err = cErr
 			} else {
+				found := false
 				for _, qp := range cat.QuickPresets {
 					if qp.ID == a.Value && len(qp.Items) > 0 {
 						s.Items = slices.Clone(qp.Items)
@@ -921,10 +922,25 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 							s.Params.SortBy = qp.SortBy
 						}
 						s.PickPresetKind, s.PickPresetID, s.PickPresetName = "quick", qp.ID, qp.Name
+						found = true
 						break
 					}
 				}
-				if len(filterOnlineBackends(s.Backends, cat.Backends)) == 0 && needsManualBackendPick(cat) {
+				if !found {
+					err = b.card(ctx, s, tr(l, "⛔ 所选方案当前不可用"), []choice{{lblSettings, "settings", ""}, homeChoice()})
+				} else if offlineNames := selectedBackendsOfflineNames(cat.Backends, s.Backends); len(offlineNames) > 0 {
+					if len(filterOnlineBackends(s.Backends, cat.Backends)) == 0 && needsManualBackendPick(cat) {
+						s.Backends = nil
+						s.PickMulti = false
+						err = b.directBackendPickCard(ctx, s, cat, true)
+					} else {
+						text := trf(l, "🔴 所选后端离线：%s\n请切换在线后端后重试。", esc(listJoin(l, offlineNames)))
+						err = b.card(ctx, s, text,
+							[]choice{{lblSwitchBackend, "backends", ""}, {lblReview, "preview", ""}},
+							navRow(homeChoice()),
+						)
+					}
+				} else if len(filterOnlineBackends(s.Backends, cat.Backends)) == 0 && needsManualBackendPick(cat) {
 					s.Backends = nil
 					s.PickMulti = false
 					err = b.directBackendPickCard(ctx, s, cat, true)
@@ -941,29 +957,70 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 			if cErr != nil {
 				err = cErr
 			} else {
+				var chosen control.Rule
+				found := false
 				for _, r := range cat.Rules {
 					if r.ID == a.Value {
-						s.Items = slices.Clone(r.Items)
-						s.ItemsKnown = true
-						s.Filter = r.Filter
-						s.Params = r.Params
-						if s.Params.SortBy == "" {
-							s.Params.SortBy = r.SortBy
-						}
-						s.PerNodeLimit = r.PerNodeLimit
-						if rb := filterOnlineBackends(r.Backends, cat.Backends); len(rb) > 0 {
-							s.Backends = rb
-						}
-						s.PickPresetKind, s.PickPresetID, s.PickPresetName = "rule", r.ID, r.Name
+						chosen = r
+						found = true
 						break
 					}
 				}
-				if len(filterOnlineBackends(s.Backends, cat.Backends)) == 0 && needsManualBackendPick(cat) {
-					s.Backends = nil
-					s.PickMulti = false
-					err = b.directBackendPickCard(ctx, s, cat, true)
+				if !found {
+					err = b.card(ctx, s, tr(l, "⌛ 规则已不存在"), []choice{{lblSettings, "settings", ""}, homeChoice()})
 				} else {
-					err = b.launchFromDirectPicker(ctx, s)
+					if chosen.Items != nil {
+						s.Items = slices.Clone(chosen.Items)
+					} else {
+						s.Items = nil
+					}
+					s.ItemsKnown = true
+					s.Filter = chosen.Filter
+					s.Params = chosen.Params
+					if s.Params.SortBy == "" {
+						s.Params.SortBy = chosen.SortBy
+					}
+					s.PerNodeLimit = chosen.PerNodeLimit
+					s.PickPresetKind, s.PickPresetID, s.PickPresetName = "rule", chosen.ID, chosen.Name
+					if len(chosen.Backends) > 0 {
+						known := filterKnownBackends(chosen.Backends, cat.Backends)
+						limit := maxBackendsOf(cat)
+						switch {
+						case len(known) != len(chosen.Backends):
+							err = b.card(ctx, s, tr(l, "🚫 规则包含当前不可用的后端，请编辑规则"), []choice{{lblSettings, "settings", ""}, homeChoice()})
+						case len(known) > limit:
+							err = b.card(ctx, s, trf(l, "❌ 单次测试最多 %d 个后端，请编辑规则", limit), []choice{{lblSettings, "settings", ""}, homeChoice()})
+						default:
+							s.Backends = known
+							if offlineNames := selectedBackendsOfflineNames(cat.Backends, known); len(offlineNames) > 0 {
+								text := trf(l, "🔴 所选后端离线：%s\n请切换在线后端后重试。", esc(listJoin(l, offlineNames)))
+								err = b.card(ctx, s, text,
+									[]choice{{lblSwitchBackend, "backends", ""}, {lblReview, "preview", ""}},
+									navRow(homeChoice()),
+								)
+							} else {
+								err = b.launchFromDirectPicker(ctx, s)
+							}
+						}
+					} else if offlineNames := selectedBackendsOfflineNames(cat.Backends, s.Backends); len(offlineNames) > 0 {
+						if len(filterOnlineBackends(s.Backends, cat.Backends)) == 0 && needsManualBackendPick(cat) {
+							s.Backends = nil
+							s.PickMulti = false
+							err = b.directBackendPickCard(ctx, s, cat, true)
+						} else {
+							text := trf(l, "🔴 所选后端离线：%s\n请切换在线后端后重试。", esc(listJoin(l, offlineNames)))
+							err = b.card(ctx, s, text,
+								[]choice{{lblSwitchBackend, "backends", ""}, {lblReview, "preview", ""}},
+								navRow(homeChoice()),
+							)
+						}
+					} else if len(filterOnlineBackends(s.Backends, cat.Backends)) == 0 && needsManualBackendPick(cat) {
+						s.Backends = nil
+						s.PickMulti = false
+						err = b.directBackendPickCard(ctx, s, cat, true)
+					} else {
+						err = b.launchFromDirectPicker(ctx, s)
+					}
 				}
 			}
 		}
