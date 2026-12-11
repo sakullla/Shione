@@ -235,10 +235,10 @@ func TestHomeShortcutsUsageFreshRulesAndPresetPagination(t *testing.T) {
 	}
 	e.click(t, 200, usage, "🏠 主页")
 
-	// Flattened Settings hub links directly to defaults, style, presets, language, usage, and params.
+	// Flattened Settings hub links directly to default test plan, backends, style, language, usage, and params.
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚙️ 偏好与设置")
 	cfg := e.api.cardAt(t, 200, 0)
-	for _, label := range []string{lblDefaultItems, lblDefaultBackends, lblStyle, lblSavedPresets, lblPresets, lblLanguage, "📊 账号与用量", lblParams, lblHome} {
+	for _, label := range []string{lblDefaultPlan, lblDefaultBackends, lblStyle, lblLanguage, "📊 账号与用量", lblParams, lblHome} {
 		findButton(t, cfg, label)
 	}
 	e.click(t, 200, cfg, "🏠 主页")
@@ -679,13 +679,9 @@ func TestPreviewParamsAndProtocolFilterRefreshBeforeConfirmAndDirectLaunchPerNod
 	}
 	e.send(200, "/cancel")
 	e.send(200, "/params limit_down=10")
-	confirmReply := e.send(200, nativeYAML)
-	if !strings.Contains(confirmReply, "准备就绪") {
-		t.Fatalf("raw YAML confirmation ignored PerNodeLimit from /params: %q", confirmReply)
-	}
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 立即开测")
-	if directReply := e.api.cardAt(t, 200, 0).Text; !strings.HasPrefix(directReply, "<b>⏳ 排队中") {
-		t.Fatalf("confirm launch ignored PerNodeLimit from /params: %q", directReply)
+	directReply := e.send(200, nativeYAML)
+	if !strings.HasPrefix(directReply, "<b>⏳ 排队中") {
+		t.Fatalf("direct launch ignored PerNodeLimit from /params: %q", directReply)
 	}
 }
 

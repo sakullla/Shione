@@ -134,11 +134,10 @@ func TestGroupRuleAboveLimitIsRefusedAndNotesShown(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.groupSend(t, 200, 82, "/test@TestBot "+sub)
-	confirmCard := e.api.cardAt(t, -10001, 82)
-	if !strings.Contains(confirmCard.Text, "二号") || !strings.Contains(confirmCard.Text, "已自动使用个人额度") {
-		t.Fatalf("group note confirm card = %q", confirmCard.Text)
+	noticeCard := e.api.cardAt(t, -10001, 82)
+	if !strings.Contains(noticeCard.Text, "已用个人额度开始测试") || !strings.Contains(noticeCard.Text, "已自动使用个人额度") {
+		t.Fatalf("group personal fallback notice = %q", noticeCard.Text)
 	}
-	e.click(t, 200, confirmCard, lblLaunch)
 	if task, _ := e.lastTask(t); !slices.Equal(task.Backends, []string{"b2"}) {
 		t.Fatalf("backends = %v", task.Backends)
 	}

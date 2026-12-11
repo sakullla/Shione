@@ -88,7 +88,7 @@ func TestPrivateMenuFiveCommandsAndLegacyCompatibility(t *testing.T) {
 		wantSub string
 	}{
 		{"/preview " + nativeYAML, "测试预览"},
-		{"/preset", "快捷方案"},
+		{"/preset", "默认测试方案"},
 		{"/config", "偏好与设置"},
 		{"/style", "报告样式"},
 		{"/filter", "节点筛选"},
@@ -142,7 +142,7 @@ func TestSettingsHubUnifiedAccessAndLanguageSwitch(t *testing.T) {
 	if !strings.Contains(settingsCard.Text, "<b>⚙️ 偏好与设置</b>") {
 		t.Fatalf("/settings card = %q", settingsCard.Text)
 	}
-	for _, label := range []string{"🧪 默认测试项", "🖥 默认后端", "🎨 报告样式", "📚 常用预设", "⚡ 快捷方案", "🌐 界面语言", "📊 账号与用量", "⏱ 执行参数", "🏠 主页"} {
+	for _, label := range []string{lblDefaultPlan, lblDefaultBackends, lblStyle, lblLanguage, "📊 账号与用量", lblParams, "🏠 主页"} {
 		findButton(t, settingsCard, label)
 	}
 
@@ -230,26 +230,22 @@ func TestRawDMConfirmationCardAllInputFormatsAndInPlaceAdjust(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			beforeTasks := len(e.tasks("200"))
 			reply := tc.send()
-			if !strings.Contains(reply, "准备就绪") || !strings.Contains(reply, tc.wantSource) || !strings.Contains(reply, tc.wantNodes) || !strings.Contains(reply, "本地") {
-				t.Fatalf("%s confirm card = %q", tc.name, reply)
+			if !strings.HasPrefix(reply, "<b>⏳ 排队中") || !strings.Contains(reply, "本地") {
+				t.Fatalf("%s direct launch reply = %q", tc.name, reply)
 			}
-			if len(e.tasks("200")) != beforeTasks {
-				t.Fatalf("%s created task before tapping start", tc.name)
+			if len(e.tasks("200")) != beforeTasks+1 {
+				t.Fatalf("%s did not create task immediately", tc.name)
 			}
 			card := e.api.cardAt(t, 200, 0)
-			if len(card.Markup.Rows) != 2 {
-				t.Fatalf("%s confirm card rows = %d, want 2: %+v", tc.name, len(card.Markup.Rows), card.Markup.Rows)
+			stopBtn := findButton(t, card, lblStop)
+			if stopBtn.Style != "danger" {
+				t.Fatalf("%s stop button style = %q, want danger", tc.name, stopBtn.Style)
 			}
-			startBtn := findButton(t, card, "🚀 立即开测")
-			if startBtn.Style != "success" {
-				t.Fatalf("%s start button style = %q, want success", tc.name, startBtn.Style)
-			}
-			findButton(t, card, "🛠 调整")
 		})
 	}
 
-	// Adjust scenario & filter in-place from confirmation card, then return and start in 1 tap.
-	e.send(200, nativeYAML)
+	// Explicit /preview still allows in-place adjust (preset + filter) before launch.
+	e.send(200, "/preview "+nativeYAML)
 	confirmCard := e.api.cardAt(t, 200, 0)
 	e.click(t, 200, confirmCard, "🛠 调整")
 	adjustCard := e.api.cardAt(t, 200, 0)
@@ -258,17 +254,17 @@ func TestRawDMConfirmationCardAllInputFormatsAndInPlaceAdjust(t *testing.T) {
 	}
 	e.click(t, 200, adjustCard, "⚡ 快捷方案")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 带宽测速")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "← 返回确认")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "← 返回")
 	updated := e.api.cardAt(t, 200, 0)
-	if updated.ID != confirmCard.ID || !strings.Contains(updated.Text, "准备就绪") || !strings.Contains(updated.Text, "带宽测速") {
-		t.Fatalf("updated confirm card after preset switch = %+v", updated)
+	if updated.ID != confirmCard.ID || !strings.Contains(updated.Text, "测试预览") {
+		t.Fatalf("updated preview card after preset switch = %+v", updated)
 	}
 	e.click(t, 200, updated, "🛠 调整")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "🔍 筛选节点")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), lblExclude)
 	filteredConfirm := e.send(200, "Excluded")
-	if !strings.Contains(filteredConfirm, "准备就绪") || !strings.Contains(filteredConfirm, "3 个节点") {
-		t.Fatalf("filtered confirm card = %q", filteredConfirm)
+	if !strings.Contains(filteredConfirm, "测试预览") || !strings.Contains(filteredConfirm, "3 个") {
+		t.Fatalf("filtered preview card = %q", filteredConfirm)
 	}
 	confirmBeforeStart := e.api.cardAt(t, 200, 0)
 	e.click(t, 200, confirmBeforeStart, "🚀 立即开测")
@@ -277,8 +273,8 @@ func TestRawDMConfirmationCardAllInputFormatsAndInPlaceAdjust(t *testing.T) {
 		t.Fatalf("progress card after confirm = %+v", progressCard)
 	}
 	jobs := e.tasks("200")
-	if len(jobs) != 1 || len(e.result(jobs[0].TaskID).NodeOrder) != 3 {
-		t.Fatalf("submitted task count=%d nodes=%d, want 1 task with 3 nodes", len(jobs), len(e.result(jobs[0].TaskID).NodeOrder))
+	if len(jobs) != 5 || len(e.result(jobs[0].TaskID).NodeOrder) != 3 {
+		t.Fatalf("submitted task count=%d nodes=%d, want 5 tasks with latest 3 nodes", len(jobs), len(e.result(jobs[0].TaskID).NodeOrder))
 	}
 
 	// Unauthorized user sending raw URL or file sees copyable Telegram ID and clear onboarding.
@@ -414,16 +410,10 @@ func TestMultiBackendPerBackendByteQuotaNotFalselyBlocked(t *testing.T) {
 
 	reply := e.send(200, nativeYAML)
 	if strings.Contains(reply, "额度不足") {
-		t.Fatalf("multi-backend preview falsely reported quota exceeded: %q", reply)
+		t.Fatalf("multi-backend direct launch falsely reported quota exceeded: %q", reply)
 	}
-	card := e.api.cardAt(t, 200, 0)
-	startBtn := findButton(t, card, "🚀 立即开测")
-	if startBtn.Style != "success" {
-		t.Fatalf("start button style = %q, want success", startBtn.Style)
-	}
-	e.click(t, 200, card, "🚀 立即开测")
-	if got := e.api.cardAt(t, 200, 0).Text; !strings.HasPrefix(got, "<b>⏳ 排队中") {
-		t.Fatalf("confirmed multi-backend task failed: %q", got)
+	if !strings.HasPrefix(reply, "<b>⏳ 排队中") {
+		t.Fatalf("direct multi-backend launch failed: %q", reply)
 	}
 	if jobs := e.tasks("200"); len(jobs) != 1 {
 		t.Fatalf("submitted tasks = %d, want 1", len(jobs))
@@ -483,13 +473,7 @@ func TestDirectLaunchClearsConfirmModeForRepairPreview(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
 
-	// Enter ConfirmMode via raw DM input first.
-	e.send(200, nativeYAML)
-	if !strings.Contains(e.api.cardAt(t, 200, 0).Text, "准备就绪") {
-		t.Fatalf("expected confirm card first, got %q", e.api.cardAt(t, 200, 0).Text)
-	}
-
-	// Trigger a /test repair card (filter excludes all nodes) and tap "预览微调".
+	// Trigger a direct launch repair card (filter excludes all nodes) and tap "📝 核对并调整".
 	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
 		LastFilter: model.Filter{Include: []string{"NO_MATCH_KEYWORD"}},
 	}); err != nil {

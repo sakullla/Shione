@@ -197,6 +197,15 @@ type session struct {
 	// input (subscription/share links/YAML/file) and should render the streamlined
 	// 1-card confirmation rather than the legacy /preview card.
 	ConfirmMode bool
+	// PickMulti is true when the 1-step direct backend picker is in multi-select
+	// comparison mode (available when max_backends > 1).
+	PickMulti bool
+	// PickPresetKind / PickPresetID / PickPresetName track the active preset label
+	// displayed on the 1-step direct backend picker so in-place quick preset switches
+	// stay isolated to the current run without overwriting account defaults.
+	PickPresetKind string
+	PickPresetID   string
+	PickPresetName string
 	// previewed tracks the input and filter the current Offered snapshot was
 	// computed for, so a stale selection is refreshed before it is shown or
 	// submitted.
@@ -640,7 +649,7 @@ func (b *Bot) handleInput(ctx context.Context, sess *session, text string) error
 // control defaults.
 
 func (b *Bot) resetChoice(sess *session) {
-	sess.Offered, sess.Items, sess.ItemsKnown, sess.ItemsModified, sess.BackendsModified, sess.previewed = nil, nil, false, false, false, previewKey{}
+	sess.Offered, sess.Items, sess.ItemsKnown, sess.ItemsModified, sess.BackendsModified, sess.PickMulti, sess.PickPresetKind, sess.PickPresetID, sess.PickPresetName, sess.previewed = nil, nil, false, false, false, false, "", "", "", previewKey{}
 }
 
 func (b *Bot) handleDocument(ctx context.Context, sess *session, doc *Document) error {

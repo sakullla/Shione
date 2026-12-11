@@ -148,9 +148,9 @@ func TestProgressCardIsNotRepurposed(t *testing.T) {
 		t.Fatalf("terminal card = %+v", terminal)
 	}
 	// Without an automatic report, fetching it is the primary action; retest
-	// and new test follow on one row. All terminal buttons stay neutral.
-	if len(terminal.Markup.Rows) != 2 || len(terminal.Markup.Rows[0]) != 1 || terminal.Markup.Rows[0][0].Text != "📥 获取报告" || len(terminal.Markup.Rows[1]) != 2 {
-		t.Fatalf("terminal rows = %+v, want [📥 获取报告] / [🔁 复测][➕ 新测试]", terminal.Markup.Rows)
+	// actions and new test follow cleanly. All terminal buttons stay neutral.
+	if len(terminal.Markup.Rows) != 3 || len(terminal.Markup.Rows[0]) != 1 || terminal.Markup.Rows[0][0].Text != "📥 获取报告" || len(terminal.Markup.Rows[1]) != 2 || len(terminal.Markup.Rows[2]) != 2 {
+		t.Fatalf("terminal rows = %+v, want [📥 获取报告] / [🔁 复测][🔄 换后端重测] / [⚡ 换方案重测][➕ 新测试]", terminal.Markup.Rows)
 	}
 	for _, row := range terminal.Markup.Rows {
 		for _, b := range row {
@@ -160,10 +160,12 @@ func TestProgressCardIsNotRepurposed(t *testing.T) {
 		}
 	}
 	findButton(t, terminal, "🔁 复测")
+	findButton(t, terminal, "🔄 换后端重测")
+	findButton(t, terminal, "⚡ 换方案重测")
 	e.click(t, 200, terminal, "🔁 复测")
 	retest := e.api.cardAt(t, 200, 0)
-	if retest.ID == terminal.ID || !strings.Contains(retest.Text, "测试预览") {
-		t.Fatalf("retest replaced the progress card: %+v", retest)
+	if retest.ID == terminal.ID || !strings.HasPrefix(retest.Text, "<b>⏳ 排队中") {
+		t.Fatalf("retest replaced the progress card or did not launch: %+v", retest)
 	}
 	e.api.mu.Lock()
 	defer e.api.mu.Unlock()
@@ -180,9 +182,8 @@ func TestHomeAndTaskListNavigateInPlace(t *testing.T) {
 	e := newBotEnv(t, false)
 	e.send(200, "/items latency.tcp")
 	e.send(200, nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 立即开测")
 	home := e.send(200, "/start")
-	if !strings.HasPrefix(home, "<b>🌊 汐音工作台</b>") || !strings.Contains(home, "直接发送订阅链接、节点或配置文件，确认后开测") {
+	if !strings.HasPrefix(home, "<b>🌊 汐音工作台</b>") || !strings.Contains(home, "直接发送订阅链接、分享链接或配置文件即可立即开测") {
 		t.Fatalf("home = %q", home)
 	}
 	card := e.api.cardAt(t, 200, 0)

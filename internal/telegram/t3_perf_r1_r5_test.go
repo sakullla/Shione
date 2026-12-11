@@ -283,18 +283,12 @@ func TestT3GroupSourceZeroDoubleSubscriptionFetch(t *testing.T) {
 		MessageID: 40, ThreadID: 15, From: &User{ID: 200, FirstName: "Alice"},
 		Text: "/test@TestBot " + subSrv.URL,
 	})
-	confirm := e.api.cardAt(t, -10001, 15)
-	if !strings.Contains(confirm.Text, "群测试就绪") || !strings.Contains(confirm.Text, "4 个有效节点") {
-		t.Fatalf("confirm card = %q", confirm.Text)
+	live := e.api.cardAt(t, -10001, 15)
+	if !strings.Contains(live.Text, "⏳ 排队中") || !strings.Contains(live.Text, "节点 4") {
+		t.Fatalf("direct group launch card = %q", live.Text)
 	}
 	if got := fetches.Load(); got != 1 {
-		t.Fatalf("fetch count after preview = %d, want 1", got)
-	}
-
-	// Clicking 🚀 立即开测 MUST reuse the staged preview draft without fetching the URL again!
-	e.click(t, 200, confirm, lblLaunch)
-	if got := fetches.Load(); got != 1 {
-		t.Fatalf("fetch count after launch = %d, want 1 (zero double-fetch)", got)
+		t.Fatalf("fetch count after direct group launch = %d, want 1 (zero double-fetch)", got)
 	}
 	tasks, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if err != nil || len(tasks) != 1 {
@@ -434,16 +428,17 @@ func TestT3R1MultiBackendExplicitPickAndGroupDefaultItemsAndInviteHTTPContract(t
 	})
 	registerBackend(t, e, "b2", "二号", false)
 
-	// 1. DM raw input with 2 online unpinned backends -> MUST prompt 1-step backend picker (no blind pick).
+	// 1. DM raw input with 2 online unpinned backends -> MUST prompt 1-step backend picker (no blind pick),
+	//    and tapping an online backend launches directly!
 	e.send(200, nativeYAML)
 	dmPicker := e.api.cardAt(t, 200, 0)
 	if !strings.Contains(dmPicker.Text, "请先选择测速后端") {
 		t.Fatalf("DM raw input blind-picked instead of prompting: %q", dmPicker.Text)
 	}
 	e.click(t, 200, dmPicker, "🟢 二号")
-	dmConfirm := e.api.cardAt(t, 200, 0)
-	if !strings.Contains(dmConfirm.Text, "准备就绪") || !strings.Contains(dmConfirm.Text, "二号") {
-		t.Fatalf("DM confirm card after backend pick = %q", dmConfirm.Text)
+	dmStarted := e.api.cardAt(t, 200, 0)
+	if !strings.HasPrefix(dmStarted.Text, "<b>⏳ 排队中") || !strings.Contains(dmStarted.Text, "二号") {
+		t.Fatalf("DM direct launch after backend pick = %q", dmStarted.Text)
 	}
 
 	// 2. DM /test with 2 online unpinned backends -> prompts 1-step backend picker, then launches on chosen backend.
@@ -454,8 +449,8 @@ func TestT3R1MultiBackendExplicitPickAndGroupDefaultItemsAndInviteHTTPContract(t
 	}
 	e.click(t, 200, launchPicker, "🟢 二号")
 	tasks200 := e.tasks("200")
-	if len(tasks200) != 1 {
-		t.Fatalf("expected 1 task from DM /test after backend pick, got %d", len(tasks200))
+	if len(tasks200) != 2 {
+		t.Fatalf("expected 2 tasks from DM raw + /test after backend pick, got %d", len(tasks200))
 	}
 	res200 := e.result(tasks200[0].TaskID)
 	if !slices.Equal(res200.Backends, []string{"b2"}) {
@@ -621,9 +616,8 @@ func TestT3A2AsyncClaimSyncNeverClobbersSubmittedOrCanceledCard(t *testing.T) {
 		t.Fatalf("claimed snapshot = %+v err=%v", staleInv, err)
 	}
 
-	// Member 301 submits nodes -> group card evolves into live progress card.
+	// Member 301 submits nodes -> directly starts and evolves group card into live progress card.
 	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
-	e.click(t, 301, e.api.cardAt(t, 301, 0), "✅ 确认开测")
 	progressCard := e.api.cardAt(t, -10001, 81)
 	if progressCard.ID != openCard.ID || !strings.Contains(progressCard.Text, "⏳") {
 		t.Fatalf("expected live progress card after submit, got %+v", progressCard)
@@ -661,7 +655,6 @@ func TestT3A2AsyncClaimSyncNeverClobbersSubmittedOrCanceledCard(t *testing.T) {
 		t.Fatal(err)
 	}
 	eAsync.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
-	eAsync.click(t, 301, eAsync.api.cardAt(t, 301, 0), "✅ 确认开测")
 	eAsync.bot.Close()
 	finalAsyncCard := eAsync.api.cardAt(t, -10001, 83)
 	if finalAsyncCard.ID != openCardAsync.ID || !strings.Contains(finalAsyncCard.Text, "⏳") || strings.Contains(finalAsyncCard.Text, "填写中") {
@@ -813,7 +806,6 @@ func TestT3A2ManualReportAndInviteeAllPagesUseSendMediaGroupAlbums(t *testing.T)
 	_, invID, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 85), "💬 私聊提交").URL, "?start=invite_")
 	e.send(301, "/start invite_"+invID)
 	e.sendDocument(301, "nodes.yaml", []byte(twentyYAML))
-	e.click(t, 301, e.api.cardAt(t, 301, 0), "✅ 确认开测")
 	grpTasks, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if err != nil || len(grpTasks) != 1 {
 		t.Fatalf("group tasks = %v err=%v", grpTasks, err)
@@ -910,7 +902,6 @@ func TestT3A3InviteReportPNGExplicitAutoPageSizeHeadersAndTopology(t *testing.T)
 	_, invID, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 91), "💬 私聊提交").URL, "?start=invite_")
 	e.send(301, "/start invite_"+invID)
 	e.sendDocument(301, "nodes.yaml", []byte(bigYAML))
-	e.click(t, 301, e.api.cardAt(t, 301, 0), "✅ 确认开测")
 
 	tasks, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if err != nil || len(tasks) != 1 {

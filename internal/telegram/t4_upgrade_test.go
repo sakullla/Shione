@@ -260,7 +260,6 @@ func TestListedOnlyDecoupledAndAutoReportSuppressionReasons(t *testing.T) {
 		}
 		e.send(301, "/start invite_"+invID)
 		e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
-		e.click(t, 301, e.api.cardAt(t, 301, 0), "✅ 确认开测")
 
 		tasks := e.tasks("200")
 		e.dispatch(tasks[0].TaskID)
@@ -312,7 +311,20 @@ func TestGroupPolicyDirectImageOverridesAndPersonalGroupTest(t *testing.T) {
 		}
 		findButton(t, e.api.cardAt(t, -10001, 95), lblReportGroupDoc)
 
-		// 2. Personal-quota /test@bot in the same group (switched in place) also updates the group card and auto-delivers image.
+		// 2. Personal-quota /test@bot in the same group (via multi-backend picker quota toggle) also updates the group card and auto-delivers image.
+		registerBackend(t, e, "b2", "二号", false)
+		if _, err := e.ctrl.AllocateGroup(ctx, "100", control.GroupAllocation{
+			ID: "-10001", Name: "测试群", Enabled: true, Backends: []string{"b1", "b2"},
+			Limits: control.GroupLimits{Tasks: 20, DownloadBytes: 50000, UploadBytes: -1},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		g, _ = e.ctrl.Group(ctx, "-10001")
+		g.Policy.Backends = []string{"b1", "b2"}
+		g.Policy.DirectImage = &trVal
+		if _, err := e.ctrl.ConfigureGroup(ctx, "100", g.ID, g.Policy); err != nil {
+			t.Fatal(err)
+		}
 		msgPersonal := &Message{
 			From: &User{ID: 200}, Chat: Chat{ID: -10001, Type: "supergroup"}, ThreadID: 96, MessageID: 601,
 			Text:    "/test@TestBot",
@@ -321,10 +333,8 @@ func TestGroupPolicyDirectImageOverridesAndPersonalGroupTest(t *testing.T) {
 		if err := e.bot.HandleUpdate(ctx, Update{Message: msgPersonal}); err != nil {
 			t.Fatal(err)
 		}
-		e.click(t, 200, e.api.cardAt(t, -10001, 96), lblAdjust)
 		e.click(t, 200, e.api.cardAt(t, -10001, 96), "💳 切到个人额度")
-		e.click(t, 200, e.api.cardAt(t, -10001, 96), lblBackConfirm)
-		e.click(t, 200, e.api.cardAt(t, -10001, 96), lblLaunch)
+		e.click(t, 200, e.api.cardAt(t, -10001, 96), "🟢 本地")
 		tasks := e.tasks("200")
 		var personalTaskID string
 		for _, tk := range tasks {
@@ -763,11 +773,10 @@ func TestInviteDefaultAllowPickHTTPContractAndCategorizedItemPickers(t *testing.
 	}
 	e.click(t, 301, e.api.cardAt(t, 301, 0), lblBack)
 	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
-	dmPrev := e.api.cardAt(t, 301, 0)
-	if !strings.Contains(dmPrev.Text, "自定义检测项") {
-		t.Fatalf("invitee preview did not reflect custom picked items: %q", dmPrev.Text)
+	dmReceipt := e.api.cardAt(t, 301, 0)
+	if !strings.Contains(dmReceipt.Text, "已开始测试") {
+		t.Fatalf("invitee direct submit receipt = %q", dmReceipt.Text)
 	}
-	e.click(t, 301, dmPrev, "✅ 确认开测")
 	tasks, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if err != nil || len(tasks) != 1 {
 		t.Fatalf("expected 1 submitted group task, got %v err=%v", tasks, err)
@@ -846,14 +855,13 @@ func TestInviteMidFlightLockDoesNotDeadlockDMSubmission(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 3. Invitee clicks Back in DM and sends nodes.yaml — must NOT deadlock; submits under sponsor's locked preset!
+	// 3. Invitee clicks Back in DM and sends nodes.yaml — must NOT deadlock; submits directly under sponsor's locked preset!
 	e.click(t, 301, e.api.cardAt(t, 301, 0), lblBack)
 	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
-	prevCard := e.api.cardAt(t, 301, 0)
-	if !strings.Contains(prevCard.Text, "受邀预览确认") || !strings.Contains(prevCard.Text, "已锁定") {
-		t.Fatalf("DM invitee deadlocked after mid-flight lock: %q", prevCard.Text)
+	receipt := e.api.cardAt(t, 301, 0)
+	if !strings.Contains(receipt.Text, "已开始测试") {
+		t.Fatalf("DM invitee deadlocked after mid-flight lock: %q", receipt.Text)
 	}
-	e.click(t, 301, prevCard, "✅ 确认开测")
 	tasks, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if err != nil || len(tasks) != 1 {
 		t.Fatalf("expected 1 submitted task after mid-flight lock, got %v err=%v", tasks, err)

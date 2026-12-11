@@ -909,7 +909,7 @@ func TestAdminGrantRevokeBackendAndScripts(t *testing.T) {
 	if reply := env.send(100, "/grant 300"); !strings.Contains(reply, "已授权用户 300") {
 		t.Fatalf("grant reply = %q", reply)
 	}
-	if reply := env.send(300, nativeYAML); !strings.Contains(reply, "准备就绪") {
+	if reply := env.send(300, nativeYAML); !strings.Contains(reply, "⏳ 排队中") {
 		t.Fatalf("granted user was rejected: %q", reply)
 	}
 	if reply := env.send(100, "/revoke 300"); !strings.Contains(reply, "已撤销用户 300") {
@@ -985,10 +985,9 @@ func TestRuleSaveSubmitAndRetestKeepConditions(t *testing.T) {
 		t.Fatalf("run reply = %q", reply)
 	}
 	first := env.tasks("200")[0]
-	if reply := env.send(200, "/retest "+first.TaskID); !strings.Contains(reply, "测试预览") {
+	if reply := env.send(200, "/retest "+first.TaskID); !strings.Contains(reply, "⏳ 排队中") {
 		t.Fatalf("retest reply = %q", reply)
 	}
-	env.send(200, "/run")
 	env.send(200, "/preview "+nativeYAML)
 	if reply := env.send(200, "/rule_run "+ruleID); !strings.Contains(reply, "测试预览") {
 		t.Fatalf("rule run reply = %q", reply)

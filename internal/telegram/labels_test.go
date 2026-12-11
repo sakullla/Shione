@@ -136,14 +136,14 @@ func TestCardsUseSharedVocabularyAndLayout(t *testing.T) {
 			cases = append(cases, cardCase{name: "help", card: help, dynamic: noDynamic})
 			usage := send("/test")
 			cases = append(cases, cardCase{name: "test usage", card: usage, dynamic: noDynamic})
-			confirm := send(nativeYAML)
-			cases = append(cases, cardCase{name: "confirm", card: confirm, dynamic: noDynamic, first: lblLaunch})
+			confirm := send("/preview " + nativeYAML)
+			cases = append(cases, cardCase{name: "preview", card: confirm, dynamic: noDynamic, first: lblLaunch})
 			adjust := click(confirm, lblAdjust)
 			cases = append(cases, cardCase{name: "adjust", card: adjust, dynamic: noDynamic})
 			if n := buttonCount(adjust, false); n > 9 {
 				t.Errorf("adjust panel has %d buttons, want at most 9", n)
 			}
-			running := send("/test #fast " + nativeYAML)
+			running := send(nativeYAML)
 			cases = append(cases, cardCase{name: "running", card: running, dynamic: noDynamic, first: lblStop})
 			e.dispatch(e.tasks("200")[0].TaskID)
 			e.bot.drain(ctx)
@@ -236,11 +236,8 @@ func buttonCount(c sentMessage, withApp bool) int {
 // into the rules card; each returns to the confirmation in one tap.
 func TestAdjustPanelSubCardsReturnToConfirmation(t *testing.T) {
 	e := newBotEnv(t, false)
-	e.send(200, nativeYAML)
+	e.send(200, "/preview "+nativeYAML)
 	confirm := e.api.cardAt(t, 200, 0)
-	if len(confirm.Markup.Rows) != 2 {
-		t.Fatalf("confirm rows = %+v", confirm.Markup.Rows)
-	}
 	e.click(t, 200, confirm, lblAdjust)
 	adjust := e.api.cardAt(t, 200, 0)
 	for _, gone := range []string{"轻量检查", "后端能力", "套用规则", "存为规则", lblLight, lblCapabilities, lblSaveRule} {
@@ -253,7 +250,7 @@ func TestAdjustPanelSubCardsReturnToConfirmation(t *testing.T) {
 		}
 	}
 	last := adjust.Markup.Rows[len(adjust.Markup.Rows)-1]
-	if len(last) != 1 || last[0].Text != lblBackConfirm {
+	if len(last) != 1 || last[0].Text != lblBack {
 		t.Fatalf("adjust nav = %+v", last)
 	}
 
@@ -261,16 +258,16 @@ func TestAdjustPanelSubCardsReturnToConfirmation(t *testing.T) {
 	items := e.api.cardAt(t, 200, 0)
 	e.click(t, 200, items, lblLight)
 	back := e.api.cardAt(t, 200, 0)
-	if back.ID != confirm.ID || !strings.Contains(back.Text, "准备就绪") {
-		t.Fatalf("quick check did not return to the confirmation: %q", back.Text)
+	if back.ID != confirm.ID || !strings.Contains(back.Text, "测试预览") {
+		t.Fatalf("quick check did not return to the preview: %q", back.Text)
 	}
 
 	e.click(t, 200, back, lblAdjust)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), lblSavedPresets)
 	rules := e.api.cardAt(t, 200, 0)
 	findButton(t, rules, lblSaveRule)
-	e.click(t, 200, rules, lblBackConfirm)
-	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "准备就绪") {
+	e.click(t, 200, rules, lblBack)
+	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "测试预览") {
 		t.Fatalf("rules back = %q", c.Text)
 	}
 
@@ -279,7 +276,7 @@ func TestAdjustPanelSubCardsReturnToConfirmation(t *testing.T) {
 	backends := e.api.cardAt(t, 200, 0)
 	findButton(t, backends, lblCapabilities)
 	e.click(t, 200, backends, lblDone)
-	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "准备就绪") {
+	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "测试预览") {
 		t.Fatalf("backends done = %q", c.Text)
 	}
 }
@@ -329,7 +326,7 @@ func TestTerminalKeysFollowReportDelivery(t *testing.T) {
 			}
 		}
 		e.api.mu.Unlock()
-		if rows := done.Markup.Rows; len(rows) == 2 && rows[0][0].Text == lblRetest && rows[1][0].Text == lblReport {
+		if rows := done.Markup.Rows; len(rows) == 3 && rows[0][0].Text == lblRetest && rows[0][1].Text == lblRetestBackend && rows[1][0].Text == lblRetestPreset && rows[2][0].Text == lblReport {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -436,7 +433,7 @@ func TestCallbackFeedbackSeparatesExpiredOwnerAndGroup(t *testing.T) {
 	setupGroup(t, e)
 	code := e.launchFor(t, 200, 7, "🏢 本群额度")
 	e.send(200, "/start launch_"+code)
-	e.send(200, nativeYAML)
+	e.send(200, "/preview "+nativeYAML)
 	groupConfirm := e.api.cardAt(t, 200, 0)
 	if _, err := e.ctrl.AllocateGroup(ctx, "100", control.GroupAllocation{ID: "-10001", Name: "测试群", Enabled: false, Backends: []string{"b1"}}); err != nil {
 		t.Fatal(err)
@@ -504,7 +501,7 @@ func TestSessionErrorCardActsOnFailingDraft(t *testing.T) {
 	setupGroup(t, e)
 	code := e.launchFor(t, 200, 7, "🏢 本群额度")
 	e.send(200, "/start launch_"+code)
-	e.send(200, nativeYAML)
+	e.send(200, "/preview "+nativeYAML)
 	s, err := e.bot.loadSession(ctx, "200", 200, code)
 	if err != nil || s.GroupID != "-10001" || !hasActiveDraft(s) {
 		t.Fatalf("group draft = %+v err=%v", s, err)
@@ -531,7 +528,7 @@ func TestSessionErrorCardActsOnFailingDraft(t *testing.T) {
 		t.Fatal(err)
 	}
 	card := e.api.cardAt(t, 200, 0)
-	if got := card.Markup.Rows; len(got) != 1 || len(got[0]) != 2 || got[0][0].Text != lblBackends || got[0][1].Text != lblBackConfirm {
+	if got := card.Markup.Rows; len(got) != 1 || len(got[0]) != 2 || got[0][0].Text != lblBackends || got[0][1].Text != lblBack {
 		t.Fatalf("group draft error buttons = %+v", got)
 	}
 	e.click(t, 200, card, lblBackends)
@@ -570,7 +567,7 @@ func TestSessionErrorCardActsOnFailingDraft(t *testing.T) {
 		t.Fatal(err)
 	}
 	card = e.api.cardAt(t, 200, 0)
-	e.click(t, 200, card, lblBackConfirm)
+	e.click(t, 200, card, lblBack)
 	if back := e.api.cardAt(t, 200, 0); findButton(t, back, lblAdjust).Data == "" {
 		t.Fatalf("back card = %+v", back)
 	}
@@ -582,7 +579,7 @@ func TestSessionErrorCardActsOnFailingDraft(t *testing.T) {
 func TestConfirmCardBlockedFirstRowResolves(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
-	e.send(200, nativeYAML)
+	e.send(200, "/preview "+nativeYAML)
 	s, err := e.bot.loadSession(ctx, "200", 200, "personal")
 	if err != nil || !hasActiveDraft(s) {
 		t.Fatalf("draft = %+v err=%v", s, err)

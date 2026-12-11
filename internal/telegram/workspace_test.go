@@ -100,13 +100,10 @@ func TestTopicInputsAndPrivateDraftRemainIsolated(t *testing.T) {
 	c2 := e.launchFor(t, 301, 29, "🏢 本群额度") // No personal grant or existing account.
 	e.send(200, "/start launch_"+c1)
 	e.send(200, strings.ReplaceAll(nativeYAML, "US Node", "secret-a"))
-	confirm := e.api.cardAt(t, 200, 0)
-	e.click(t, 301, confirm, lblLaunch)
-	e.click(t, 200, confirm, lblLaunch)
-	e.click(t, 200, confirm, lblLaunch)
 	e.send(301, "/start launch_"+c2)
 	e.send(301, strings.ReplaceAll(nativeYAML, "US Node", "secret-b"))
-	e.click(t, 301, e.api.cardAt(t, 301, 0), lblLaunch)
+	e.click(t, 301, personal, "🚀 立即开测")
+	e.click(t, 200, personal, "🚀 立即开测")
 	e.click(t, 200, personal, "🚀 立即开测")
 	my, err := e.ctrl.ScopedTasks(ctx, "200", "")
 	if err != nil || len(my) != 1 {

@@ -256,6 +256,19 @@ func resolvePresetToken(cat control.CatalogView, token string) resolvedPreset {
 	return resolvedPreset{}
 }
 
+// ruleHasBackends reports whether ruleID in cat explicitly pins any backend IDs.
+func ruleHasBackends(cat control.CatalogView, ruleID string) bool {
+	if ruleID == "" {
+		return false
+	}
+	for _, r := range cat.Rules {
+		if r.ID == ruleID {
+			return len(r.Backends) > 0
+		}
+	}
+	return false
+}
+
 // ruleBackends returns the visible backends of the catalog rule ruleID.
 func ruleBackends(cat control.CatalogView, ruleID string) []string {
 	if ruleID == "" {
@@ -457,34 +470,44 @@ func (b *Bot) directBlockHint(l lang, err error) string {
 	return ""
 }
 
-func (b *Bot) handleConfirmInput(ctx context.Context, sess *session, text string) error {
+func (b *Bot) extractDirectPreset(ctx context.Context, sess *session, text string) (string, testLaunch) {
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, "#") {
+		return text, testLaunch{}
+	}
+	preset, rest := parsePresetAndInput(trimmed)
+	if preset == "" || rest == "" {
+		return text, testLaunch{}
+	}
+	if b.presetMatcher(ctx, sess.Actor, sess.GroupID)(preset) {
+		return rest, testLaunch{Preset: preset}
+	}
+	lowerRest := strings.ToLower(rest)
+	if !strings.Contains(lowerRest, "proxies:") && !strings.Contains(lowerRest, "outbounds") &&
+		(isSubscriptionURL(rest) || strings.Contains(rest, "://")) {
+		return rest, testLaunch{Preset: preset}
+	}
+	return text, testLaunch{}
+}
+
+func (b *Bot) handleDirectRawInput(ctx context.Context, sess *session, text string) error {
 	if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
 		return err
 	}
-	req, ok := DetectInput(text)
+	inputText, launch := b.extractDirectPreset(ctx, sess, text)
+	req, ok := DetectInput(inputText)
 	if !ok {
 		return b.replyHint(ctx, sess.ChatID, "📭 输入为空")
 	}
-	return b.confirmInput(ctx, sess, req)
+	return b.directLaunch(ctx, sess, req, launch)
+}
+
+func (b *Bot) handleConfirmInput(ctx context.Context, sess *session, text string) error {
+	return b.handleDirectRawInput(ctx, sess, text)
 }
 
 func (b *Bot) handleConfirmDocument(ctx context.Context, sess *session, doc *Document) error {
-	if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
-		return err
-	}
-	if doc.FileSize > 16<<20 {
-		return b.replyHint(ctx, sess.ChatID, "❌ 文件超过 16 MiB")
-	}
-	file, err := b.client.GetFile(ctx, doc.FileID)
-	if err != nil {
-		return b.sessionErrorCard(ctx, sess, err)
-	}
-	data, err := b.client.DownloadFile(ctx, file.FilePath)
-	if err != nil {
-		return b.sessionErrorCard(ctx, sess, err)
-	}
-	req := control.InputRequest{Kind: model.InputAuto, Value: string(data), FileName: doc.FileName}
-	return b.confirmInput(ctx, sess, req)
+	return b.handleDirectDocument(ctx, sess, doc, testLaunch{})
 }
 
 // confirmInput prepares a preview draft hydrated from the user's current
@@ -602,6 +625,9 @@ func (b *Bot) directLaunch(ctx context.Context, sess *session, input control.Inp
 		}
 		return b.reply(ctx, sess.ChatID, esc(err.Error()))
 	}
+	if len(cat.Backends) == 0 {
+		return b.noVisibleBackendCard(ctx, sess)
+	}
 	// Adjustment notes are attached to the progress card (or shown with a
 	// failure) so a direct /test produces a single message.
 	sess.notes = append(append([]string(nil), launch.Notes...), notes...)
@@ -628,37 +654,155 @@ func (b *Bot) directLaunch(ctx context.Context, sess *session, input control.Inp
 	if req.Params != nil {
 		sess.Params = *req.Params
 	}
-	if len(sess.Backends) == 0 && req.RuleID == "" && needsManualBackendPick(cat) {
+	populateSessionPickPreset(sess, cat, launch.Preset, req.RuleID)
+	if len(sess.Backends) == 0 && (req.RuleID == "" || !ruleHasBackends(cat, req.RuleID)) && needsManualBackendPick(cat) {
 		return b.directBackendPickCard(ctx, sess, cat, true)
 	}
 	return b.submitDirectSession(ctx, sess, req)
 }
 
-// directBackendPickCard presents a 1-step online backend picker when >=2 online
-// backends exist without a pinned default backend (R1). Tapping any online
-// backend immediately opens the confirm card (directRun == false) or starts
-// the test (directRun == true).
+func populateSessionPickPreset(sess *session, cat control.CatalogView, presetToken, ruleID string) {
+	if presetToken != "" {
+		if res := resolvePresetToken(cat, presetToken); res.Found {
+			if res.Kind == "quick" {
+				sess.PickPresetKind, sess.PickPresetID, sess.PickPresetName = "quick", res.Quick.ID, res.Quick.Name
+				return
+			}
+			sess.PickPresetKind, sess.PickPresetID, sess.PickPresetName = "rule", res.Rule.ID, res.Rule.Name
+			return
+		}
+	}
+	if ruleID != "" {
+		for _, r := range cat.Rules {
+			if r.ID == ruleID {
+				sess.PickPresetKind, sess.PickPresetID, sess.PickPresetName = "rule", r.ID, r.Name
+				return
+			}
+		}
+	}
+	if len(sess.Items) > 0 {
+		for _, qp := range cat.QuickPresets {
+			if len(qp.Items) > 0 && equalStringSets(qp.Items, sess.Items) {
+				sess.PickPresetKind, sess.PickPresetID, sess.PickPresetName = "quick", qp.ID, qp.Name
+				return
+			}
+		}
+	}
+	pk, pid, pname, _ := defaultSpacePreset(cat)
+	sess.PickPresetKind, sess.PickPresetID, sess.PickPresetName = pk, pid, pname
+}
+
+func sessionPickPresetDisplay(l lang, sess *session, cat control.CatalogView) string {
+	if sess.PickPresetKind != "" || sess.PickPresetName != "" {
+		return localizedPresetLabel(l, sess.PickPresetKind, sess.PickPresetID, sess.PickPresetName)
+	}
+	return activePresetLabel(l, cat)
+}
+
+// quickPresetSwitchRows builds compact 1-layer quick preset switcher rows
+// (up to 3 per row for <=3 presets, or 2 per row for 4+).
+func quickPresetSwitchRows(l lang, cat control.CatalogView, activeKind, activeID, cmd, prefixVal string) [][]choice {
+	var valid []control.QuickPreset
+	for _, qp := range cat.QuickPresets {
+		if len(qp.Items) > 0 {
+			valid = append(valid, qp)
+		}
+	}
+	if len(valid) == 0 {
+		return nil
+	}
+	perRow := 3
+	if len(valid) == 4 {
+		perRow = 2
+	}
+	var rows [][]choice
+	var row []choice
+	for _, qp := range valid {
+		mark := quickPresetIcon(qp.ID) + " "
+		if activeKind == "quick" && activeID == qp.ID {
+			mark = "✓ "
+		}
+		val := qp.ID
+		if prefixVal != "" {
+			val = prefixVal + "|" + qp.ID
+		}
+		row = append(row, choice{mark + tr(l, qp.Name), cmd, val})
+		if len(row) == perRow {
+			rows = append(rows, row)
+			row = nil
+		}
+	}
+	if len(row) > 0 {
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// directBackendPickCard presents a 1-screen online backend picker when >=2
+// online backends exist without a pinned default backend (R1). Row 1 provides
+// in-place quick preset switching; tapping an online backend starts the test
+// immediately in single mode, or toggles multi-backend comparison when
+// max_backends > 1.
 func (b *Bot) directBackendPickCard(ctx context.Context, sess *session, cat control.CatalogView, directRun bool) error {
 	l := sess.lang
-	cmd := "pick-launch-backend"
-	prompt := tr(l, "当前有多个在线测速后端，请先选择本次执行后端（点选后进入确认）：")
-	if directRun {
-		cmd = "pick-direct-backend"
-		prompt = tr(l, "当前有多个在线测速后端，请先选择本次执行后端（点选即开测）：")
+	limit := maxBackendsOf(cat)
+	if limit <= 1 {
+		sess.PickMulti = false
 	}
+	online := onlineBackends(cat)
+	if sess.PickMulti {
+		sess.Backends = filterOnlineBackends(sess.Backends, cat.Backends)
+		if len(sess.Backends) > limit {
+			sess.Backends = sess.Backends[:limit]
+		}
+	}
+
+	facts := []string{
+		fact(l, "方案", esc(sessionPickPresetDisplay(l, sess, cat))),
+	}
+	if sess.PickMulti {
+		selText := trf(l, "未选择（最多 %d 个）", limit)
+		if len(sess.Backends) > 0 {
+			selText = backendNamesSummary(cat, sess.Backends)
+		}
+		facts = append(facts, fact(l, "已选后端", esc(selText)))
+	}
+
 	var lines []string
 	if len(cat.DefaultBackendsPinned) > 0 {
 		lines = append(lines, tr(l, "⚠️ 默认测速后端当前离线，请手动选择在线后端。"))
 	}
-	lines = append(lines, prompt)
+	switch {
+	case sess.PickMulti:
+		lines = append(lines, trf(l, "勾选 1–%d 个在线后端对比测速，选好后点击下方开始测试：", limit))
+	case limit > 1:
+		lines = append(lines, tr(l, "点选在线后端立即单测，或切换多选对比："))
+	default:
+		lines = append(lines, tr(l, "点选在线后端即可立即开测："))
+	}
+
 	var rows [][]choice
+	rows = append(rows, quickPresetSwitchRows(l, cat, sess.PickPresetKind, sess.PickPresetID, "pick-direct-preset", "")...)
+
 	var row []choice
-	for _, bk := range onlineBackends(cat) {
+	for _, bk := range online {
 		name := bk.Name
 		if name == "" {
 			name = bk.ID
 		}
-		row = append(row, choice{backendDot(bk.State) + " " + name, cmd, bk.ID})
+		if sess.PickMulti {
+			mark := "○ "
+			if slices.Contains(sess.Backends, bk.ID) {
+				mark = "✓ "
+			}
+			row = append(row, choice{mark + backendDot(bk.State) + " " + name, "pick-direct-toggle", bk.ID})
+		} else {
+			cmd := "pick-direct-backend"
+			if !directRun {
+				cmd = "pick-launch-backend"
+			}
+			row = append(row, choice{backendDot(bk.State) + " " + name, cmd, bk.ID})
+		}
 		if len(row) == 2 {
 			rows = append(rows, row)
 			row = nil
@@ -667,9 +811,46 @@ func (b *Bot) directBackendPickCard(ctx context.Context, sess *session, cat cont
 	if len(row) > 0 {
 		rows = append(rows, row)
 	}
+	if limit > 1 {
+		if sess.PickMulti {
+			if len(sess.Backends) > 0 {
+				rows = append(rows, []choice{{trf(l, "🚀 开始测试（%d）", len(sess.Backends)), "pick-direct-start", ""}})
+			}
+			rows = append(rows, []choice{{lblSingleSelectBackend, "pick-backend-multi", ""}})
+		} else {
+			rows = append(rows, []choice{{lblMultiSelectBackend, "pick-backend-multi", ""}})
+		}
+	}
 	rows = append(rows, []choice{{lblSettings, "settings", ""}, homeChoice()})
-	text := hb(tr(l, "🖥 请先选择测速后端")) + "\n" + strings.Join(lines, "\n")
+
+	title := tr(l, "🖥 请先选择测速后端")
+	if sess.PickMulti {
+		title = tr(l, "🖥 选择测速后端 · 多选对比")
+	}
+	text := hb(title) + "\n<blockquote>" + strings.Join(facts, "\n") + "</blockquote>\n" + strings.Join(lines, "\n")
 	return b.card(ctx, sess, text, rows...)
+}
+
+// launchFromDirectPicker submits either a fresh direct input or a retest draft
+// after the user finishes choosing backend(s) or a preset.
+func (b *Bot) launchFromDirectPicker(ctx context.Context, sess *session) error {
+	if sess.Input != nil && sess.Input.Value == "" && sess.DraftID != "" {
+		preview, err := b.refreshPreview(ctx, sess)
+		if err != nil {
+			return b.replySessionControlError(ctx, sess, err)
+		}
+		allOffline := allBackendsOffline(preview.Backends)
+		quotaBlocked, _ := previewQuotaStatus(preview)
+		if preview.Filtered > 0 && len(preview.Selection.Selected) > 0 &&
+			len(preview.Unavailable) == 0 && len(preview.Restrictions) == 0 &&
+			!allOffline && !quotaBlocked && len(preview.SelectedBackends) > 0 {
+			sess.confirmCard = sess.editCard
+			return b.confirm(ctx, sess, preview.DraftID, preview.Revision)
+		}
+		sess.ConfirmMode = true
+		return b.confirmReadyCard(ctx, sess, preview, "")
+	}
+	return b.directLaunchWithSession(ctx, sess)
 }
 
 func (b *Bot) directLaunchWithSession(ctx context.Context, sess *session) error {
@@ -1028,8 +1209,8 @@ func (b *Bot) presetCard(ctx context.Context, sess *session, offset int) error {
 	if len(ruleNav) > 0 {
 		rows = append(rows, ruleNav)
 	}
-	rows = append(rows, []choice{{lblItems, "items", ""}, {lblFilter, "draft-options", ""}}, []choice{{lblParams, "params", ""}})
 	if hasActiveDraft(sess) {
+		rows = append(rows, []choice{{lblItems, "items", ""}, {lblFilter, "draft-options", ""}}, []choice{{lblParams, "params", ""}})
 		backLabel := lblBack
 		if sess.ConfirmMode {
 			backLabel = lblBackConfirm
@@ -1040,7 +1221,8 @@ func (b *Bot) presetCard(ctx context.Context, sess *session, offset int) error {
 		}
 		rows = append(rows, []choice{{backLabel, backCmd, ""}})
 	} else {
-		rows = append(rows, []choice{{lblSettings, "settings", ""}, homeChoice()})
+		rows = append(rows, []choice{{lblItems, "items", ""}, {lblSavedPresets, "rules", ""}})
+		rows = append(rows, []choice{{lblBackSettings, "settings", ""}, homeChoice()})
 	}
 	return b.card(ctx, sess, formatPresetCard(l, cat), rows...)
 }

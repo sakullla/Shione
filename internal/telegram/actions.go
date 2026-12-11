@@ -40,7 +40,8 @@ func isSponsorInviteCommand(cmd string) bool {
 func isGroupSourceCommand(cmd string) bool {
 	switch cmd {
 	case "gs-run", "gs-cfg", "gs-back", "gs-presets", "gs-set-quick", "gs-set-rule",
-		"gs-backends", "gs-toggle-backend", "gs-pick-backend", "gs-toggle-quota", "gs-clear-filter", "gs-reset-params":
+		"gs-backends", "gs-toggle-backend", "gs-pick-backend", "gs-pick-preset", "gs-toggle-multi", "gs-multi-toggle",
+		"gs-toggle-quota", "gs-clear-filter", "gs-reset-params":
 		return true
 	}
 	return false
@@ -147,7 +148,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	}
 	answered := false
 	switch a.Command {
-	case "stop", "params-dl", "params-ul", "params-dl-t", "params-ul-t", "params-set-conc", "pick-backend":
+	case "stop", "params-dl", "params-ul", "params-dl-t", "params-ul-t", "params-set-conc", "pick-backend", "pick-direct-toggle", "pick-direct-start":
 	default:
 		b.answerAsync(ctx, q.ID)
 		answered = true
@@ -245,7 +246,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		}
 	case "usage":
 		err = b.usageCard(ctx, s)
-	case "presets":
+	case "presets", "default-plan":
 		err = b.presetCard(ctx, s, atoi(a.Value))
 	case "preset-quick":
 		var cat control.CatalogView
@@ -649,7 +650,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 			}
 		}
 	case "pick-direct-backend":
-		if s.Input == nil {
+		if s.Input == nil && s.DraftID == "" {
 			err = b.noInputCard(ctx, s)
 		} else {
 			list, lErr := b.ctrl.ScopedBackends(ctx, s.Actor, s.GroupID)
@@ -659,7 +660,102 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 				err = b.card(ctx, s, tr(l, "🔴 该测速后端当前离线或不可用，请重新选择。"), navRow(homeChoice()))
 			} else {
 				s.Backends = []string{a.Value}
-				err = b.directLaunchWithSession(ctx, s)
+				s.PickMulti = false
+				err = b.launchFromDirectPicker(ctx, s)
+			}
+		}
+	case "pick-direct-preset":
+		if s.Input == nil && s.DraftID == "" {
+			err = b.noInputCard(ctx, s)
+		} else {
+			cat, cErr := b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, nil)
+			if cErr != nil {
+				err = cErr
+			} else {
+				for _, qp := range cat.QuickPresets {
+					if qp.ID == a.Value && len(qp.Items) > 0 {
+						s.Items = slices.Clone(qp.Items)
+						s.ItemsKnown = true
+						if qp.SortBy != "" {
+							s.Params.SortBy = qp.SortBy
+						}
+						s.PickPresetKind, s.PickPresetID, s.PickPresetName = "quick", qp.ID, qp.Name
+						break
+					}
+				}
+				err = b.directBackendPickCard(ctx, s, cat, true)
+			}
+		}
+	case "pick-backend-multi":
+		if s.Input == nil && s.DraftID == "" {
+			err = b.noInputCard(ctx, s)
+		} else {
+			cat, cErr := b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, nil)
+			if cErr != nil {
+				err = cErr
+			} else {
+				s.PickMulti = !s.PickMulti
+				if !s.PickMulti {
+					s.Backends = nil
+				}
+				err = b.directBackendPickCard(ctx, s, cat, true)
+			}
+		}
+	case "pick-direct-toggle":
+		if s.Input == nil && s.DraftID == "" {
+			b.answerAsync(ctx, q.ID)
+			err = b.noInputCard(ctx, s)
+		} else {
+			cat, cErr := b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, nil)
+			if cErr != nil {
+				b.answerAsync(ctx, q.ID)
+				err = cErr
+			} else {
+				idx := slices.IndexFunc(cat.Backends, func(v control.BackendView) bool { return v.ID == a.Value })
+				if idx < 0 {
+					return toast("🚫 所选后端不可用")
+				}
+				current := filterOnlineBackends(s.Backends, cat.Backends)
+				if slices.Contains(current, a.Value) {
+					s.Backends = slices.DeleteFunc(current, func(v string) bool { return v == a.Value })
+				} else {
+					if cat.Backends[idx].State == model.BackendOffline {
+						return toast("🔴 该后端当前离线，不可选择")
+					}
+					limit := maxBackendsOf(cat)
+					if len(current) >= limit {
+						if limit == 1 {
+							s.Backends = []string{a.Value}
+						} else {
+							return toast(trf(l, "⚠️ 单次测试最多 %d 个后端，请先取消一个", limit))
+						}
+					} else {
+						s.Backends = append(current, a.Value)
+					}
+				}
+				b.answerAsync(ctx, q.ID)
+				s.PickMulti = true
+				err = b.directBackendPickCard(ctx, s, cat, true)
+			}
+		}
+	case "pick-direct-start":
+		if s.Input == nil && s.DraftID == "" {
+			b.answerAsync(ctx, q.ID)
+			err = b.noInputCard(ctx, s)
+		} else {
+			cat, cErr := b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, nil)
+			if cErr != nil {
+				b.answerAsync(ctx, q.ID)
+				err = cErr
+			} else {
+				online := filterOnlineBackends(s.Backends, cat.Backends)
+				if len(online) == 0 {
+					return toast("🖥 请至少选择 1 个在线后端")
+				}
+				b.answerAsync(ctx, q.ID)
+				s.Backends = online
+				s.PickMulti = false
+				err = b.launchFromDirectPicker(ctx, s)
 			}
 		}
 	case "ready":
@@ -805,6 +901,72 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		}
 	case "retest":
 		err = b.retestCard(ctx, s, a.Value)
+	case "retest-backend":
+		err = b.retestBackendCard(ctx, s, a.Value)
+	case "retest-preset":
+		err = b.retestPresetCard(ctx, s, a.Value)
+	case "retest-pick-quick":
+		if s.DraftID == "" {
+			err = b.noInputCard(ctx, s)
+		} else {
+			cat, cErr := b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, nil)
+			if cErr != nil {
+				err = cErr
+			} else {
+				for _, qp := range cat.QuickPresets {
+					if qp.ID == a.Value && len(qp.Items) > 0 {
+						s.Items = slices.Clone(qp.Items)
+						s.ItemsKnown = true
+						if qp.SortBy != "" {
+							s.Params.SortBy = qp.SortBy
+						}
+						s.PickPresetKind, s.PickPresetID, s.PickPresetName = "quick", qp.ID, qp.Name
+						break
+					}
+				}
+				if len(filterOnlineBackends(s.Backends, cat.Backends)) == 0 && needsManualBackendPick(cat) {
+					s.Backends = nil
+					s.PickMulti = false
+					err = b.directBackendPickCard(ctx, s, cat, true)
+				} else {
+					err = b.launchFromDirectPicker(ctx, s)
+				}
+			}
+		}
+	case "retest-pick-rule":
+		if s.DraftID == "" {
+			err = b.noInputCard(ctx, s)
+		} else {
+			cat, cErr := b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, nil)
+			if cErr != nil {
+				err = cErr
+			} else {
+				for _, r := range cat.Rules {
+					if r.ID == a.Value {
+						s.Items = slices.Clone(r.Items)
+						s.ItemsKnown = true
+						s.Filter = r.Filter
+						s.Params = r.Params
+						if s.Params.SortBy == "" {
+							s.Params.SortBy = r.SortBy
+						}
+						s.PerNodeLimit = r.PerNodeLimit
+						if rb := filterOnlineBackends(r.Backends, cat.Backends); len(rb) > 0 {
+							s.Backends = rb
+						}
+						s.PickPresetKind, s.PickPresetID, s.PickPresetName = "rule", r.ID, r.Name
+						break
+					}
+				}
+				if len(filterOnlineBackends(s.Backends, cat.Backends)) == 0 && needsManualBackendPick(cat) {
+					s.Backends = nil
+					s.PickMulti = false
+					err = b.directBackendPickCard(ctx, s, cat, true)
+				} else {
+					err = b.launchFromDirectPicker(ctx, s)
+				}
+			}
+		}
 	case "rule":
 		err = b.ruleCard(ctx, s, a.Value)
 	case "link":
@@ -830,16 +992,16 @@ func knownPrivateCommand(cmd string) bool {
 	switch cmd {
 	case
 		"fresh", "home", "help", "settings", "settings-lang", "settings-set-lang", "config", "history",
-		"rules", "rule-detail", "rule-set-default", "rule-unset-default", "rule-delete", "usage", "presets", "preset-quick",
+		"rules", "rule-detail", "rule-set-default", "rule-unset-default", "rule-delete", "usage", "presets", "default-plan", "preset-quick",
 		"preset-rule", "params", "params-dl", "params-ul", "params-dl-t", "params-ul-t", "params-conc", "params-set-conc", "params-timeout", "params-set-timeout",
 		"params-set-single", "params-limit", "params-set-limit", "params-reset", "style", "style-theme", "style-scale", "style-sort-menu", "style-sort",
 		"style-mask", "style-hide", "style-hide-toggle", "style-hide-clear", "style-page", "style-set-page", "style-text", "style-title", "style-brand",
 		"style-footer", "style-clear-text", "style-reset", "invite-mode", "more", "current-preview", "preview", "items", "default-items",
 		"items-cat", "items-cat-toggle", "items-cat-on", "items-cat-off", "items-all", "items-none", "draft-options", "filter-proto",
-		"pick-proto", "filter-proto-clear", "backends", "default-backends", "backends-clear", "capabilities", "pick-item", "pick-backend", "pick-launch-backend", "pick-direct-backend", "ready", "light",
+		"pick-proto", "filter-proto-clear", "backends", "default-backends", "backends-clear", "capabilities", "pick-item", "pick-backend", "pick-launch-backend", "pick-direct-backend", "pick-direct-preset", "pick-backend-multi", "pick-direct-toggle", "pick-direct-start", "ready", "light",
 		"light-run", "fix-drop-unavailable", "fix-reset-params", "include", "exclude", "include-regex", "exclude-regex", "save",
 		"filter-clear", "confirm", "status", "pages", "morepages", "pages-all", "live-report", "page",
-		"stop", "retest", "rule", "link", "share", "launch-discard":
+		"stop", "retest", "retest-backend", "retest-preset", "retest-pick-quick", "retest-pick-rule", "rule", "link", "share", "launch-discard":
 		return true
 	}
 	return false
@@ -1865,9 +2027,8 @@ func (b *Bot) settingsCard(ctx context.Context, s *session) error {
 	langPref := b.userLangPref(ctx, s.TGID)
 	text := formatSettingsHub(l, cat, eff, langPref)
 	rows := [][]choice{
-		{{lblDefaultItems, "default-items", ""}, {lblDefaultBackends, "default-backends", ""}},
-		{{lblStyle, "style", ""}, {lblSavedPresets, "rules", ""}},
-		{{lblPresets, "presets", ""}, {lblLanguage, "settings-lang", ""}},
+		{{lblDefaultPlan, "default-plan", ""}, {lblDefaultBackends, "default-backends", ""}},
+		{{lblStyle, "style", ""}, {lblLanguage, "settings-lang", ""}},
 		{{lblAccount, "usage", ""}, {lblParams, "params", ""}},
 		navRow(homeChoice()),
 	}
@@ -2385,9 +2546,17 @@ func (b *Bot) taskChoices(ctx context.Context, chat int64, id string, terminal, 
 	case !terminal:
 		rows = append(rows, []choice{{lblStop, "stop", id}}, []choice{{lblLiveReport, "live-report", id}, {lblPickPages, "pages", id}})
 	case b.reportDelivered(ctx, chat, id):
-		rows = append(rows, []choice{{lblRetest, "retest", id}, {lblNewTest, "fresh", ""}}, []choice{{lblReport, "pages", id}})
+		rows = append(rows,
+			[]choice{{lblRetest, "retest", id}, {lblRetestBackend, "retest-backend", id}},
+			[]choice{{lblRetestPreset, "retest-preset", id}, {lblNewTest, "fresh", ""}},
+			[]choice{{lblReport, "pages", id}},
+		)
 	default:
-		rows = append(rows, []choice{{lblReport, "pages", id}}, []choice{{lblRetest, "retest", id}, {lblNewTest, "fresh", ""}})
+		rows = append(rows,
+			[]choice{{lblReport, "pages", id}},
+			[]choice{{lblRetest, "retest", id}, {lblRetestBackend, "retest-backend", id}},
+			[]choice{{lblRetestPreset, "retest-preset", id}, {lblNewTest, "fresh", ""}},
+		)
 	}
 	if share && !b.hasGroupPersonalDelivery(ctx, id) {
 		var count int
@@ -2551,22 +2720,124 @@ func (b *Bot) reuseOrigin(ctx context.Context, s *session, group, previous strin
 	}
 	return l.ID, nil
 }
-func (b *Bot) retestCard(ctx context.Context, s *session, id string) error {
+func (b *Bot) prepareRetestSession(ctx context.Context, s *session, id string) (control.Preview, error) {
 	status, err := b.ctrl.Status(ctx, s.Actor, id)
 	if err != nil {
-		return b.retestErrorCard(ctx, s, id, "", err)
+		return control.Preview{}, b.retestErrorCard(ctx, s, id, "", err)
 	}
 	l, err := b.reuseOrigin(ctx, s, status.GroupID, id)
 	if err != nil {
-		return b.retestErrorCard(ctx, s, id, status.GroupID, err)
+		return control.Preview{}, b.retestErrorCard(ctx, s, id, status.GroupID, err)
 	}
 	p, err := b.ctrl.RetestPreview(ctx, s.Actor, id, l)
 	if err != nil {
-		return b.retestErrorCard(ctx, s, id, status.GroupID, err)
+		return control.Preview{}, b.retestErrorCard(ctx, s, id, status.GroupID, err)
 	}
 	s.Launch = l
 	s.Key = l
-	return b.acceptPreview(ctx, s, p)
+	s.ConfirmMode = false
+	s.restorePreview(p)
+	s.Input = &control.InputRequest{}
+	return p, nil
+}
+
+func (b *Bot) retestCard(ctx context.Context, s *session, id string) error {
+	p, err := b.prepareRetestSession(ctx, s, id)
+	if err != nil || p.DraftID == "" {
+		return err
+	}
+	cat, catErr := b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, nil)
+	if catErr == nil {
+		populateSessionPickPreset(s, cat, "", "")
+		onlineSelected := filterOnlineBackends(p.SelectedBackends, cat.Backends)
+		if len(onlineSelected) == 0 && needsManualBackendPick(cat) {
+			s.Backends = nil
+			s.PickMulti = false
+			return b.directBackendPickCard(ctx, s, cat, true)
+		}
+	}
+	allOffline := allBackendsOffline(p.Backends)
+	quotaBlocked, _ := previewQuotaStatus(p)
+	if p.Filtered > 0 && len(p.Selection.Selected) > 0 && len(p.Unavailable) == 0 &&
+		len(p.Restrictions) == 0 && !allOffline && !quotaBlocked && len(p.SelectedBackends) > 0 {
+		s.confirmCard = s.editCard
+		return b.confirm(ctx, s, p.DraftID, p.Revision)
+	}
+	s.ConfirmMode = true
+	return b.confirmReadyCard(ctx, s, p, "")
+}
+
+func (b *Bot) retestBackendCard(ctx context.Context, s *session, id string) error {
+	p, err := b.prepareRetestSession(ctx, s, id)
+	if err != nil || p.DraftID == "" {
+		return err
+	}
+	cat, err := b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, nil)
+	if err != nil {
+		return b.replySessionControlError(ctx, s, err)
+	}
+	if len(onlineBackends(cat)) == 0 {
+		return b.noVisibleBackendCard(ctx, s)
+	}
+	populateSessionPickPreset(s, cat, "", "")
+	s.Backends = nil
+	s.PickMulti = false
+	return b.directBackendPickCard(ctx, s, cat, true)
+}
+
+func (b *Bot) retestPresetCard(ctx context.Context, s *session, id string) error {
+	p, err := b.prepareRetestSession(ctx, s, id)
+	if err != nil || p.DraftID == "" {
+		return err
+	}
+	cat, err := b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, s.Backends)
+	if err != nil {
+		return b.replySessionControlError(ctx, s, err)
+	}
+	l := s.lang
+	populateSessionPickPreset(s, cat, "", "")
+	var rows [][]choice
+	var quickRow []choice
+	for _, qp := range cat.QuickPresets {
+		if len(qp.Items) == 0 {
+			continue
+		}
+		mark := quickPresetIcon(qp.ID) + " "
+		if s.PickPresetKind == "quick" && s.PickPresetID == qp.ID {
+			mark = "✓ "
+		}
+		quickRow = append(quickRow, choice{mark + tr(l, qp.Name), "retest-pick-quick", qp.ID})
+		if len(quickRow) == 2 {
+			rows = append(rows, quickRow)
+			quickRow = nil
+		}
+	}
+	if len(quickRow) > 0 {
+		rows = append(rows, quickRow)
+	}
+	var ruleRow []choice
+	for _, r := range cat.Rules[:min(len(cat.Rules), presetRulesPerPage)] {
+		mark := "☆ "
+		if s.PickPresetKind == "rule" && s.PickPresetID == r.ID {
+			mark = "★ "
+		}
+		ruleRow = append(ruleRow, choice{mark + r.Name, "retest-pick-rule", r.ID})
+		if len(ruleRow) == 2 {
+			rows = append(rows, ruleRow)
+			ruleRow = nil
+		}
+	}
+	if len(ruleRow) > 0 {
+		rows = append(rows, ruleRow)
+	}
+	rows = append(rows, navRow(homeChoice()))
+	facts := []string{
+		fact(l, "当前方案", esc(sessionPickPresetDisplay(l, s, cat))),
+		fact(l, "后端", esc(backendNamesSummary(cat, s.Backends))),
+	}
+	text := hb(tr(l, "⚡ 换方案重测")) + "\n<blockquote>" + strings.Join(facts, "\n") + "</blockquote>\n" +
+		tr(l, "点选下方方案将沿用原订阅立即重新开测：")
+	return b.card(ctx, s, text, rows...)
 }
 func (b *Bot) ruleCard(ctx context.Context, s *session, id string) error {
 	rules, err := b.ctrl.ScopedRules(ctx, s.Actor, s.GroupID)

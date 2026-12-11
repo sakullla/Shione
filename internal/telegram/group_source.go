@@ -36,6 +36,7 @@ type stagedGroupInput struct {
 	StoredNotes      []string             `json:"notes,omitempty"`
 	DeletedQueued    bool                 `json:"deleted_queued,omitempty"`
 	AutoLaunch       bool                 `json:"auto_launch,omitempty"`
+	MultiSelect      bool                 `json:"multi_select,omitempty"`
 	DraftID          string               `json:"draft_id,omitempty"`
 	DraftRev         int                  `json:"draft_rev,omitempty"`
 	DraftLaunchID    string               `json:"draft_launch_id,omitempty"`
@@ -486,92 +487,7 @@ func (b *Bot) handleGroupTestWithInput(ctx context.Context, m *Message, actor, g
 		}
 	}
 
-	explicit := staged.Preset != "" || !staged.Overrides.empty()
-	if explicit {
-		return b.launchDirectGroupInput(ctx, m, actor, quotaGroupID, source, staged, l)
-	}
-
-	cat, err := b.ctrl.LightCatalog(ctx, actor, quotaGroupID, nil)
-	if err != nil {
-		var reqErr *control.RequestError
-		msg := esc(err.Error())
-		if errors.As(err, &reqErr) {
-			msg = localizeControlError(l, reqErr)
-		}
-		_, e := b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, msg, nil)
-		return e
-	}
-	pk, pid, pname, defItems := defaultSpacePreset(cat)
-	staged.PresetKind, staged.PresetID, staged.PresetName = pk, pid, pname
-	if pk == "custom" {
-		staged.Preset = ""
-		staged.Items = defItems
-	} else {
-		staged.Preset = pid
-		staged.Items = nil
-	}
-	staged.Backends = resolvedSpaceBackends(cat)
-
-	// When a backend is already resolved, preview once and KEEP the draft bound
-	// to a launch so clicking "立即开测" submits the already-imported nodes without
-	// fetching a remote subscription URL a second time.
-	// When >=2 online backends exist without a pinned default (manual_required),
-	// skip eager remote URL fetch until the initiator picks a backend (1 tap).
-	if len(staged.Backends) > 0 || !isSubscriptionURL(staged.Input.Value) {
-		var launchID string
-		if len(staged.Backends) > 0 {
-			launchID = nonce()
-			if lErr := b.createLaunch(ctx, launch{
-				ID:      launchID,
-				Actor:   actor,
-				TGID:    m.From.ID,
-				Chat:    m.Chat.ID,
-				Thread:  m.ThreadID,
-				GroupID: quotaGroupID,
-			}); lErr != nil {
-				launchID = ""
-			}
-		}
-		p, pErr := b.previewStagedGroupDraft(ctx, actor, quotaGroupID, staged, cat, launchID)
-		urlFetchFailed := isSubscriptionURL(staged.Input.Value) && (pErr != nil || (p.Valid == 0 && p.Recognized == 0 && len(p.Failures) > 0))
-		if !urlFetchFailed {
-			if pErr == nil && p.Valid == 0 {
-				if launchID != "" {
-					_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", launchID)
-				}
-				if p.DraftID != "" {
-					_ = b.ctrl.DiscardDraft(ctx, actor, p.DraftID)
-				}
-				_, e := b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, formatInputFailure(l, p, nil), nil)
-				return e
-			}
-			if pErr != nil {
-				if launchID != "" {
-					_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", launchID)
-				}
-				_, e := b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, formatInputFailure(l, p, pErr), nil)
-				return e
-			}
-		}
-		if pErr == nil && p.Valid > 0 {
-			staged.ValidCount = p.Valid
-			staged.FilteredCount = p.Filtered
-			if launchID != "" && p.DraftID != "" && len(staged.Backends) > 0 {
-				staged.DraftID = p.DraftID
-				staged.DraftRev = p.Revision
-				staged.DraftLaunchID = launchID
-				staged.DraftQuotaScope = staged.QuotaScope
-				staged.DraftPresetKind = staged.PresetKind
-				staged.DraftPresetID = staged.PresetID
-				staged.DraftBackends = slices.Clone(staged.Backends)
-			} else if p.DraftID != "" {
-				_ = b.ctrl.DiscardDraft(ctx, actor, p.DraftID)
-			}
-		} else if launchID != "" {
-			_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", launchID)
-		}
-	}
-	return b.stageAndSendGroupSourceCard(ctx, m, actor, source, staged, l)
+	return b.launchDirectGroupInput(ctx, m, actor, quotaGroupID, source, staged, l)
 }
 
 func filterOnlineBackends(ids []string, visible []control.BackendView) []string {
@@ -686,13 +602,14 @@ func (b *Bot) launchDirectGroupInput(ctx context.Context, m *Message, actor, quo
 		return e
 	}
 	allNotes := append(slices.Clone(staged.StoredNotes), buildNotes...)
-	// R1: When >=2 online backends exist without a pinned default and the command
+	// R1/R2: When >=2 online backends exist without a pinned default and the command
 	// did not specify a backend or rule with backends, prompt 1-step backend pick
 	// right in the group; tapping any backend immediately launches the test.
-	if len(req.Backends) == 0 && req.RuleID == "" && needsManualBackendPick(cat) {
+	if len(req.Backends) == 0 && (req.RuleID == "" || !ruleHasBackends(cat, req.RuleID)) && needsManualBackendPick(cat) {
 		populateStagedFromRequest(&staged, req, cat)
 		staged.Backends = nil
 		staged.AutoLaunch = true
+		staged.MultiSelect = false
 		staged.StoredNotes = allNotes
 		return b.stageAndSendGroupSourceCard(ctx, m, actor, source, staged, l)
 	}
@@ -870,35 +787,70 @@ func (b *Bot) renderGroupSourceCard(ctx context.Context, actor string, tgID, cha
 		nodeText = esc(tr(l, "订阅链接（开测时拉取）"))
 	}
 
-	// R1: When >=2 online backends exist without a pinned default and no backend
-	// is selected yet, show a 1-step online backend picker right on the card.
-	if len(staged.Backends) == 0 && needsManualBackendPick(cat) {
+	// R2: When >=2 online backends exist without a pinned default (or in multi-select
+	// comparison mode), show a 1-screen backend picker with in-place quick preset
+	// switching and optional quota toggle right on the group card.
+	limit := maxBackendsOf(cat)
+	if limit <= 1 {
+		staged.MultiSelect = false
+	}
+	if (len(staged.Backends) == 0 && needsManualBackendPick(cat)) || staged.MultiSelect {
+		selectedOnline := filterOnlineBackends(staged.Backends, cat.Backends)
+		if len(selectedOnline) > limit {
+			selectedOnline = selectedOnline[:limit]
+		}
 		lines := []string{
 			fact(l, "发起人", userMention(tgID, staged.SponsorName)),
-			fact(l, "节点", nodeText),
 			fact(l, "方案", esc(stagedPresetDisplay(l, staged))),
 			fact(l, "额度", esc(b.inviteQuotaDisplay(ctx, l, chatID, quotaGroupID))),
+		}
+		if staged.MultiSelect {
+			selText := trf(l, "未选择（最多 %d 个）", limit)
+			if len(selectedOnline) > 0 {
+				selText = backendNamesSummary(cat, selectedOnline)
+			}
+			lines = append(lines, fact(l, "已选后端", esc(selText)))
 		}
 		if staged.Overrides.Include != "" || staged.Overrides.Exclude != "" {
 			f := model.Filter{IncludeRegex: staged.Overrides.Include, ExcludeRegex: staged.Overrides.Exclude}
 			lines = append(lines, fact(l, "筛选", filterSummary(l, f)))
 		}
-		hint := tr(l, "本群有多个在线测速后端，请发起人先点选本次使用的后端：")
-		if len(cat.DefaultBackendsPinned) > 0 {
+		var hint string
+		switch {
+		case len(cat.DefaultBackendsPinned) > 0:
 			hint = tr(l, "⚠️ 本群默认测速后端当前离线，请发起人先点选在线后端：")
+		case staged.MultiSelect:
+			hint = trf(l, "勾选 1–%d 个在线后端对比测速，选好后点击下方开始测试：", limit)
+		case limit > 1:
+			hint = tr(l, "点选在线后端立即单测，或切换多选对比：")
+		default:
+			hint = tr(l, "点选在线后端即可立即开测：")
 		}
-		text := hb(tr(l, "🖥 请先选择测速后端")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>\n" + hint
+		title := tr(l, "🖥 请先选择测速后端")
+		if staged.MultiSelect {
+			title = tr(l, "🖥 选择测速后端 · 多选对比")
+		}
+		text := hb(title) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>\n" + hint
 		if len(staged.StoredNotes) > 0 {
 			text += "\n" + strings.Join(staged.StoredNotes, "\n")
 		}
 		var rows [][]choice
+		rows = append(rows, quickPresetSwitchRows(l, cat, staged.PresetKind, staged.PresetID, "gs-pick-preset", sourceID)...)
 		var cur []choice
 		for _, bk := range onlineBackends(cat) {
 			name := bk.Name
 			if name == "" {
 				name = bk.ID
 			}
-			cur = append(cur, choice{backendDot(bk.State) + " " + name, "gs-pick-backend", sourceID + "|" + bk.ID})
+			if staged.MultiSelect {
+				mark := "○ "
+				if slices.Contains(selectedOnline, bk.ID) {
+					mark = "✓ "
+				}
+				cur = append(cur, choice{mark + backendDot(bk.State) + " " + name, "gs-multi-toggle", sourceID + "|" + bk.ID})
+			} else {
+				cur = append(cur, choice{backendDot(bk.State) + " " + name, "gs-pick-backend", sourceID + "|" + bk.ID})
+			}
 			if len(cur) == 2 {
 				rows = append(rows, cur)
 				cur = nil
@@ -906,6 +858,26 @@ func (b *Bot) renderGroupSourceCard(ctx context.Context, actor string, tgID, cha
 		}
 		if len(cur) > 0 {
 			rows = append(rows, cur)
+		}
+		if limit > 1 {
+			if staged.MultiSelect {
+				if len(selectedOnline) > 0 {
+					rows = append(rows, []choice{{trf(l, "🚀 开始测试（%d）", len(selectedOnline)), "gs-run", sourceID}})
+				}
+				rows = append(rows, []choice{{lblSingleSelectBackend, "gs-toggle-multi", sourceID}})
+			} else {
+				rows = append(rows, []choice{{lblMultiSelectBackend, "gs-toggle-multi", sourceID}})
+			}
+		}
+		groupID := strconv.FormatInt(chatID, 10)
+		groupOK := b.groupBackendState(ctx, actor, groupID) == control.CatalogBackendsOK
+		personalOK := b.hasPersonalOnlineBackend(ctx, actor)
+		if groupOK && personalOK {
+			quotaBtn := lblSwitchPersonalQuota
+			if quotaGroupID == "" {
+				quotaBtn = lblSwitchGroupQuota
+			}
+			rows = append(rows, []choice{{quotaBtn, "gs-toggle-quota", sourceID}})
 		}
 		rows = append(rows, []choice{{lblCancel, "group-cancel", sourceID}})
 		sess := &session{Actor: actor, TGID: tgID, ChatID: chatID, ThreadID: threadID, lang: l}
@@ -1306,6 +1278,10 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 		if err != nil {
 			return err
 		}
+		if staged.MultiSelect && len(staged.Backends) == 0 {
+			return toast("🖥 请至少选择 1 个在线后端")
+		}
+		staged.MultiSelect = false
 		return runStaged(staged, command, source)
 	}
 
@@ -1339,20 +1315,9 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 		staged.Backends = []string{extra}
 		staged.Overrides.Backends = nil
 		staged.BlockHint = ""
-		if staged.AutoLaunch {
-			staged.AutoLaunch = false
-			return runStaged(staged, command, source)
-		}
-		if err := b.saveGroupSource(ctx, a.Chat, sourceID, staged); err != nil {
-			return err
-		}
-		_, _, _, expires, _ := b.readGroupSource(ctx, a.Chat, sourceID)
-		b.answerAsync(ctx, q.ID)
-		text, keys, err := b.renderGroupSourceCard(ctx, actor, a.TGID, a.Chat, a.Thread, sourceID, staged, expires, l)
-		if err != nil {
-			return err
-		}
-		return b.edit(ctx, a.Chat, q.Message.MessageID, text, keys)
+		staged.AutoLaunch = false
+		staged.MultiSelect = false
+		return runStaged(staged, command, source)
 	}
 
 	staged, _, _, expires, err := b.readGroupSource(ctx, a.Chat, sourceID)
@@ -1376,6 +1341,97 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 	case "gs-cfg":
 		b.answerAsync(ctx, q.ID)
 		text, keys, err := b.renderGroupSourceAdjustCard(ctx, actor, a.TGID, a.Chat, a.Thread, sourceID, staged, l)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, a.Chat, q.Message.MessageID, text, keys)
+
+	case "gs-pick-preset":
+		cat, err := b.ctrl.LightCatalog(ctx, actor, staged.effectiveGroupID(a.Chat), nil)
+		if err != nil {
+			return toast("❌ 暂时无法加载方案")
+		}
+		found := false
+		for _, qp := range cat.QuickPresets {
+			if qp.ID == extra && len(qp.Items) > 0 {
+				staged.PresetKind, staged.PresetID, staged.PresetName = "quick", qp.ID, qp.Name
+				staged.Preset = qp.ID
+				staged.Items = nil
+				staged.BlockHint = ""
+				found = true
+				break
+			}
+		}
+		if !found {
+			return toast("⛔ 当前后端不支持该方案")
+		}
+		if err := b.saveGroupSource(ctx, a.Chat, sourceID, staged); err != nil {
+			return err
+		}
+		_ = b.answer(ctx, q.ID, tr(l, "✅ 已切换方案"))
+		text, keys, err := b.renderGroupSourceCard(ctx, actor, a.TGID, a.Chat, a.Thread, sourceID, staged, expires, l)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, a.Chat, q.Message.MessageID, text, keys)
+
+	case "gs-toggle-multi":
+		staged.MultiSelect = !staged.MultiSelect
+		if !staged.MultiSelect && staged.AutoLaunch {
+			staged.Backends = nil
+		}
+		if err := b.saveGroupSource(ctx, a.Chat, sourceID, staged); err != nil {
+			return err
+		}
+		b.answerAsync(ctx, q.ID)
+		text, keys, err := b.renderGroupSourceCard(ctx, actor, a.TGID, a.Chat, a.Thread, sourceID, staged, expires, l)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, a.Chat, q.Message.MessageID, text, keys)
+
+	case "gs-multi-toggle":
+		cat, err := b.ctrl.LightCatalog(ctx, actor, staged.effectiveGroupID(a.Chat), nil)
+		if err != nil {
+			return toast("❌ 暂时无法加载后端")
+		}
+		var target *control.BackendView
+		for i := range cat.Backends {
+			if cat.Backends[i].ID == extra {
+				target = &cat.Backends[i]
+				break
+			}
+		}
+		if target == nil {
+			return toast("⌛ 后端已不可用")
+		}
+		next := filterOnlineBackends(staged.Backends, cat.Backends)
+		if idx := slices.Index(next, extra); idx >= 0 {
+			next = slices.Delete(next, idx, idx+1)
+		} else {
+			if target.State == model.BackendOffline {
+				return toast("🔴 该后端当前离线，无法选择")
+			}
+			limit := maxBackendsOf(cat)
+			if len(next) >= limit {
+				if limit == 1 {
+					next = []string{extra}
+				} else {
+					return toast(trf(l, "🖥 单次最多选择 %d 个后端", limit))
+				}
+			} else {
+				next = append(next, extra)
+			}
+		}
+		staged.Backends = next
+		staged.Overrides.Backends = nil
+		staged.BlockHint = ""
+		staged.MultiSelect = true
+		if err := b.saveGroupSource(ctx, a.Chat, sourceID, staged); err != nil {
+			return err
+		}
+		b.answerAsync(ctx, q.ID)
+		text, keys, err := b.renderGroupSourceCard(ctx, actor, a.TGID, a.Chat, a.Thread, sourceID, staged, expires, l)
 		if err != nil {
 			return err
 		}
@@ -1565,6 +1621,13 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 		}
 		if err := b.saveGroupSource(ctx, a.Chat, sourceID, staged); err != nil {
 			return err
+		}
+		if staged.AutoLaunch || staged.MultiSelect || len(staged.Backends) == 0 {
+			text, keys, err := b.renderGroupSourceCard(ctx, actor, a.TGID, a.Chat, a.Thread, sourceID, staged, expires, l)
+			if err != nil {
+				return err
+			}
+			return b.edit(ctx, a.Chat, q.Message.MessageID, text, keys)
 		}
 		text, keys, err := b.renderGroupSourceAdjustCard(ctx, actor, a.TGID, a.Chat, a.Thread, sourceID, staged, l)
 		if err != nil {

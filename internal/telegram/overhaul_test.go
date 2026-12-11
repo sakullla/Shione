@@ -19,17 +19,10 @@ func TestPrivateDirectLaunchAndTwoXHiDPIDelivery(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, true, func(c *Config) { c.PollInterval = time.Hour })
 
-	// Sending YAML directly returns 1 concise confirmation card; 1 tap starts the test.
+	// Sending YAML directly launches immediately with 1 live progress card.
 	reply := e.send(200, nativeYAML)
-	if !strings.Contains(reply, "准备就绪") || !strings.Contains(reply, "4 个节点") {
-		t.Fatalf("confirm card reply = %q", reply)
-	}
-	if len(e.tasks("200")) != 0 {
-		t.Fatal("confirmation card unexpectedly created task before tap")
-	}
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 立即开测")
-	if started := e.api.cardAt(t, 200, 0).Text; !strings.HasPrefix(started, "<b>⏳ 排队中 · 0%</b>") {
-		t.Fatalf("confirmed launch card = %q", started)
+	if !strings.HasPrefix(reply, "<b>⏳ 排队中 · 0%</b>") || !strings.Contains(reply, "节点 4") {
+		t.Fatalf("direct launch reply = %q", reply)
 	}
 	jobs := e.tasks("200")
 	if len(jobs) != 1 {
@@ -180,7 +173,8 @@ func TestDirectLaunchRepairCardsAndOneTapFixes(t *testing.T) {
 		if len(e.tasks("200")) != 0 {
 			t.Fatal("quota-blocked launch created a task")
 		}
-		findButton(t, e.api.cardAt(t, 200, 0), "🛠 调整")
+		findButton(t, e.api.cardAt(t, 200, 0), lblSwitchBackend)
+		findButton(t, e.api.cardAt(t, 200, 0), lblReview)
 	})
 
 	// 4. Concurrency limit exceeded -> repair card + 1-tap "恢复默认参数并开测".
@@ -221,7 +215,7 @@ func TestPresetAndStyleCommandsSyncWithWebPreferences(t *testing.T) {
 	// /preset card toggles quick preset and persists to shared UserPreferences.
 	e.send(200, "/preset")
 	card := e.api.cardAt(t, 200, 0)
-	if !strings.Contains(card.Text, "快捷方案") {
+	if !strings.Contains(card.Text, "默认测试方案") {
 		t.Fatalf("preset card = %q", card.Text)
 	}
 	e.click(t, 200, card, "○ 带宽测速")
@@ -249,9 +243,8 @@ func TestPresetAndStyleCommandsSyncWithWebPreferences(t *testing.T) {
 	if err != nil || prefs.DefaultRuleID != rule.ID {
 		t.Fatalf("default rule not saved in prefs: %+v err=%v", prefs, err)
 	}
-	// Next raw YAML prepares confirmation card using the default rule (only JP Node) and launches on 1 tap.
+	// Next raw YAML launches directly using the default rule (only JP Node).
 	e.send(200, nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 立即开测")
 	jobs := e.tasks("200")
 	if len(jobs) != 1 {
 		t.Fatalf("tasks = %d, want 1", len(jobs))
@@ -327,7 +320,6 @@ func TestUpgradedFilterAndParamsCommands(t *testing.T) {
 	}
 
 	e.send(200, nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 立即开测")
 	jobs := e.tasks("200")
 	if len(jobs) != 1 {
 		t.Fatalf("tasks = %d, want 1", len(jobs))
@@ -527,7 +519,12 @@ func TestGroupTopicDirectLaunchRefreshRetestAndSmartPagination(t *testing.T) {
 	e.api.nonMember = nil
 	e.api.mu.Unlock()
 
-	// Personal quota chosen in group via in-place adjust launches without leaking to group.
+	// Personal quota chosen in group when group backends are empty launches without leaking to group.
+	g2, _ := e.ctrl.Group(ctx, "-10001")
+	g2.Policy.Backends = nil
+	if _, err := e.ctrl.ConfigureGroup(ctx, "100", g2.ID, g2.Policy); err != nil {
+		t.Fatal(err)
+	}
 	msgPersonal := &Message{
 		From: &User{ID: 200}, Chat: group, ThreadID: 92, MessageID: 505,
 		Text:    "/test@TestBot",
@@ -536,10 +533,6 @@ func TestGroupTopicDirectLaunchRefreshRetestAndSmartPagination(t *testing.T) {
 	if err := e.bot.HandleUpdate(ctx, Update{Message: msgPersonal}); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, e.api.cardAt(t, -10001, 92), lblAdjust)
-	e.click(t, 200, e.api.cardAt(t, -10001, 92), "💳 切到个人额度")
-	e.click(t, 200, e.api.cardAt(t, -10001, 92), lblBackConfirm)
-	e.click(t, 200, e.api.cardAt(t, -10001, 92), lblLaunch)
 	pTopicCard := e.api.cardAt(t, -10001, 92)
 	if !strings.Contains(pTopicCard.Text, "已用个人额度开始测试") || strings.Contains(pTopicCard.Text, "US Node") {
 		t.Fatalf("personal-in-group topic card = %q", pTopicCard.Text)
@@ -669,11 +662,30 @@ func TestPresetReturnPreservesDefaultRuleAndWorksOnInputlessDraft(t *testing.T) 
 		t.Fatalf("DefaultRuleID wiped after 后端 -> 完成: %+v err=%v", prefs, err)
 	}
 
-	// On an inputless draft (/retest), opening /preset and tapping 返回预览 must
+	// On an inputless preview draft, opening /preset and tapping 返回 must
 	// return to the preview card instead of looping on presetCard.
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 立即开测")
 	taskID := e.tasks("200")[0].TaskID
-	e.send(200, "/retest "+taskID)
+	lCode, err := e.bot.reuseOrigin(ctx, &session{Actor: "200", TGID: 200, ChatID: 200}, "", taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rp, err := e.ctrl.RetestPreview(ctx, "200", taskID, lCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sDraft, err := e.bot.loadSession(ctx, "200", 200, lCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sDraft.Launch = lCode
+	sDraft.Key = lCode
+	if err := e.bot.acceptPreview(ctx, sDraft, rp); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.bot.saveSession(ctx, sDraft, true); err != nil {
+		t.Fatal(err)
+	}
 	e.send(200, "/preset")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "← 返回")
 	if back := e.api.cardAt(t, 200, 0); !strings.Contains(back.Text, "测试预览") {
@@ -911,8 +923,7 @@ func TestFilterAndParamsHydrateWebPreferencesAfterFreshSession(t *testing.T) {
 
 	// After another fresh reset, tapping protocol callback must ALSO hydrate and preserve existing fields.
 	e.send(200, "/cancel")
-	e.send(200, "/preset")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "🔍 筛选节点")
+	e.send(200, "/filter")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), lblFilterProto)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ vless")
 	prefs, err = e.ctrl.GetUserPreferences(ctx, "200")

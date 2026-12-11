@@ -330,19 +330,11 @@ func TestSponsorAdjustmentPanelRequireConfirmAndReissueInPlace(t *testing.T) {
 	findButton(t, guidance, "⚡ 快捷方案")
 	findButton(t, guidance, "❌ 放弃邀请")
 
-	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
-	preview := e.api.cardAt(t, 301, 0)
-	if !strings.Contains(preview.Text, "受邀预览确认") {
-		t.Fatalf("preview confirm card = %q", preview.Text)
+	e.sendDocumentWithCaption(301, "nodes.yaml", []byte(nativeYAML), "/filter JP")
+	receipt := e.api.cardAt(t, 301, 0)
+	if !strings.Contains(receipt.Text, "已提交给发起人确认") || !strings.Contains(receipt.Text, "已接收 1 个节点") {
+		t.Fatalf("pending_confirm direct receipt = %q", receipt.Text)
 	}
-	// Keyword filter in DM preview card.
-	e.click(t, 301, preview, "🔍 关键词筛选")
-	e.send(301, "JP")
-	filteredPreview := e.api.cardAt(t, 301, 0)
-	if !strings.Contains(filteredPreview.Text, "筛选后 1 个") {
-		t.Fatalf("filtered preview card = %q", filteredPreview.Text)
-	}
-	e.click(t, 301, filteredPreview, "📤 提交给发起人确认")
 
 	// Verify tg_active cleared for invitee 301.
 	if slot, _ := e.bot.activeKey(ctx, 301); strings.HasPrefix(slot, "invite_") {
@@ -419,7 +411,6 @@ func TestInviteeSingleTaskReportClosureInPrivateGroupAndPersonalQuota(t *testing
 	_, invID, _ := strings.Cut(findButton(t, card, "💬 私聊提交").URL, "?start=invite_")
 	e.send(301, "/start invite_"+invID)
 	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
-	e.click(t, 301, e.api.cardAt(t, 301, 0), "✅ 确认开测")
 
 	tasks, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if err != nil || len(tasks) != 1 {
@@ -514,7 +505,6 @@ func TestPersonalQuotaGroupInviteDeliveryAndGroupPolicyDirectImage(t *testing.T)
 
 			e.send(301, "/start invite_"+invID)
 			e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
-			e.click(t, 301, e.api.cardAt(t, 301, 0), "✅ 确认开测")
 
 			tasks := e.tasks("200")
 			if len(tasks) != 1 || tasks[0].GroupID != "" {
@@ -861,7 +851,6 @@ func TestInviteReviewP1StaleSponsorButtonsDoNotOverwriteSubmittedCard(t *testing
 
 	e.send(301, "/start invite_"+invID)
 	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
-	e.click(t, 301, e.api.cardAt(t, 301, 0), "✅ 确认开测")
 
 	tasks, _ := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	e.dispatch(tasks[0].TaskID)
@@ -902,7 +891,6 @@ func TestInviteReviewP1PendingConfirmExpiryAndDiscardLifecycleSync(t *testing.T)
 
 	e.send(301, "/start invite_"+invA)
 	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
-	e.click(t, 301, e.api.cardAt(t, 301, 0), "📤 提交给发起人确认")
 	recA, _, _ := e.bot.readInvite(ctx, invA)
 	if recA.State != inviteStatePendingConfirm {
 		t.Fatalf("state = %q, want pending_confirm", recA.State)
@@ -934,7 +922,6 @@ func TestInviteReviewP1PendingConfirmExpiryAndDiscardLifecycleSync(t *testing.T)
 
 	e.send(301, "/start invite_"+invB)
 	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
-	e.click(t, 301, e.api.cardAt(t, 301, 0), "📤 提交给发起人确认")
 	recB, _, _ := e.bot.readInvite(ctx, invB)
 
 	// Simulate Web DELETE /v1/drafts/{id} via ctrl.DiscardDraft.
@@ -1004,7 +991,6 @@ func TestInviteReviewP2PersonalQuotaGroupInviteRetestSucceeds(t *testing.T) {
 
 	e.send(301, "/start invite_"+invID)
 	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
-	e.click(t, 301, e.api.cardAt(t, 301, 0), "✅ 确认开测")
 
 	tasks := e.tasks("200")
 	if len(tasks) != 1 {
@@ -1109,7 +1095,6 @@ func TestInviteReviewA2DMSelfInviteCustomAllowsLaunchContinuation(t *testing.T) 
 	}
 	e.send(301, "/start invite_"+invID)
 	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
-	e.click(t, 301, e.api.cardAt(t, 301, 0), "📤 提交给发起人确认")
 
 	inv, _, err := e.bot.readInvite(ctx, invID)
 	if err != nil || inv.State != inviteStatePendingConfirm {
@@ -1229,7 +1214,6 @@ func TestReportFourThemesInStyleAndInviteReportPNG(t *testing.T) {
 	_, invID, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 48), "💬 私聊提交").URL, "?start=invite_")
 	e.send(200, "/start invite_"+invID)
 	e.send(200, nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "✅ 确认开测")
 	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if err != nil || len(jobs) != 1 {
 		t.Fatalf("invite tasks = %v err=%v", jobs, err)

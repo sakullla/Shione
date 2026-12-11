@@ -412,8 +412,27 @@ func TestRunRefusesParamsChangedAfterInputlessPreview(t *testing.T) {
 		t.Fatalf("run reply = %q", reply)
 	}
 	first := env.tasks("200")[0]
-	if reply := env.send(200, "/retest "+first.TaskID); !strings.Contains(reply, "测试预览") {
-		t.Fatalf("retest reply = %q", reply)
+	// Load an inputless preview draft via RetestPreview directly (the same state
+	// reached when a blocked retest falls back to the confirmation card).
+	l, err := env.bot.reuseOrigin(context.Background(), &session{Actor: "200", TGID: 200, ChatID: 200}, "", first.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := env.ctrl.RetestPreview(context.Background(), "200", first.TaskID, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := env.bot.loadSession(context.Background(), "200", 200, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Launch = l
+	s.Key = l
+	if err := env.bot.acceptPreview(context.Background(), s, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.bot.saveSession(context.Background(), s, true); err != nil {
+		t.Fatal(err)
 	}
 	env.send(200, "/params download=9")
 	if reply := env.send(200, "/run"); !strings.Contains(reply, "预览后修改了参数") {

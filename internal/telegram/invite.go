@@ -911,6 +911,9 @@ func (b *Bot) renderGroupInviteCard(ctx context.Context, ln launch, inv inviteRe
 			if len(cur) > 0 {
 				rows = append(rows, cur)
 			}
+			if maxBackendsOf(cat) > 1 {
+				rows = append(rows, []choice{{lblMultiSelectBackend, "inv-backends", inv.ID}})
+			}
 			rows = append(rows, []choice{{lblCancel, "inv-cancel", inv.ID}})
 			keys, err := b.keys(ctx, sess, rows)
 			return text, keys, err
@@ -2515,8 +2518,11 @@ func (b *Bot) inviteGuidanceCard(ctx context.Context, actor string, tg int64, ln
 	if sponsorSess, sErr := b.loadSession(ctx, ln.Actor, ln.TGID, ln.ID); sErr == nil && !sponsorSess.Filter.Empty() {
 		lines = append(lines, fact(lg, "预设筛选", filterSummary(lg, sponsorSess.Filter)))
 	}
-	text := hb(tr(lg, "📨 受邀提交节点")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>\n" +
-		tr(lg, "请直接发送订阅链接、分享链接或 Clash/Mihomo YAML 配置文件。")
+	prompt := tr(lg, "请直接发送订阅链接、分享链接或 Clash/Mihomo YAML 配置文件，解析通过后将直接开测。")
+	if inv.RequireConfirm {
+		prompt = tr(lg, "请直接发送订阅链接、分享链接或 Clash/Mihomo YAML 配置文件，解析通过后将提交给发起人确认。")
+	}
+	text := hb(tr(lg, "📨 受邀提交节点")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>\n" + prompt
 
 	var keys keyboard
 	if b.cfg.MiniAppName != "" {
@@ -2795,7 +2801,32 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 		return nil
 	}
 
-	// Group invitation: always present the interactive R4 preview confirmation card.
+	// Group invitation (R2): when input is valid with no blocking issues,
+	// immediately commit (direct launch if RequireConfirm==false, or submit for
+	// sponsor approval if RequireConfirm==true) without a second confirmation tap.
+	quotaBlocked, _ := previewQuotaStatus(p)
+	hasBlocker := allBackendsOffline(p.Backends) || len(p.Unavailable) > 0 || len(p.Restrictions) > 0 || quotaBlocked || len(p.Selection.Selected) == 0
+	if !hasBlocker {
+		committedInv, committedLn, _, submitErr := b.commitInviteDraft(ctx, inv.ID, tg, displayUserName(m.From), p.DraftID, p.Revision)
+		if submitErr == nil {
+			text, keys := b.inviteSubmittedReceipt(ctx, committedInv, committedLn, lg)
+			_, err = b.client.replyCard(ctx, tg, 0, text, keys, m.MessageID)
+			return err
+		}
+		var accErr *inviteAccessError
+		if errors.As(submitErr, &accErr) {
+			b.clearInviteActiveSlotForUser(ctx, tg, inv.ID)
+			return b.reply(ctx, tg, tr(lg, inviteErrorBanner(accErr.Code)))
+		}
+		var reqErr *control.RequestError
+		if errors.As(submitErr, &reqErr) {
+			return b.replyControlError(ctx, tg, submitErr)
+		}
+		return b.reply(ctx, tg, tr(lg, "❌ 提交失败，请稍后重试"))
+	}
+
+	// Fixable blocking condition: fall back to the interactive DM preview card
+	// so the invitee can adjust preset/items/filter, resend, or abandon.
 	dmSess.Input = &input
 	dmSess.DraftID = p.DraftID
 	dmSess.Revision = p.Revision
@@ -2813,6 +2844,30 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 	}
 	_, err = b.client.replyCard(ctx, tg, 0, cardText, keys, m.MessageID)
 	return err
+}
+
+func (b *Bot) inviteSubmittedReceipt(ctx context.Context, committedInv inviteRecord, committedLn launch, lg lang) (string, keyboard) {
+	var keys keyboard
+	if link := groupMessageLink(committedLn.Chat, committedLn.Card); link != "" {
+		keys = append(keys, []button{{Text: tr(lg, lblBackGroup), URL: link, Style: "primary"}})
+	}
+	if committedInv.State == inviteStatePendingConfirm {
+		text := hb(tr(lg, "📤 已提交给发起人确认")) + "\n" +
+			trf(lg, "已接收 %d 个节点，发起人确认后将在原群话题同步进度。", committedInv.DraftNodes)
+		return text, keys
+	}
+	hint := tr(lg, "进度已同步到原群话题，完成后可点击群卡片「私聊看原图」获取完整报告。")
+	if committedLn.Chat < 0 {
+		kind := "group"
+		if committedLn.GroupID == "" {
+			kind = "group_personal"
+		}
+		if pub, _, _ := b.groupImagePolicy(ctx, delivery{Task: committedInv.TaskID, Chat: committedLn.Chat, Kind: kind}); pub {
+			hint = tr(lg, "进度已同步到原群话题，完成后可在群卡片点击「群内发原图」获取完整无损报告。")
+		}
+	}
+	text := hb(tr(lg, "🚀 已开始测试")) + "\n" + hint
+	return text, keys
 }
 
 func updatedPresetKind(s *session) string {
@@ -3213,26 +3268,7 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 			return toast("❌ 提交失败，请稍后重试")
 		}
 		_ = b.answer(ctx, q.ID, tr(lg, "✅ 已提交"))
-		var keys keyboard
-		if link := groupMessageLink(committedLn.Chat, committedLn.Card); link != "" {
-			keys = append(keys, []button{{Text: tr(lg, lblBackGroup), URL: link, Style: "primary"}})
-		}
-		if committedInv.State == inviteStatePendingConfirm {
-			text := hb(tr(lg, "📤 已提交给发起人确认")) + "\n" +
-				trf(lg, "已接收 %d 个节点，发起人确认后将在原群话题同步进度。", committedInv.DraftNodes)
-			return b.edit(ctx, tg, q.Message.MessageID, text, keys)
-		}
-		hint := tr(lg, "进度已同步到原群话题，完成后可点击群卡片「私聊看原图」获取完整报告。")
-		if committedLn.Chat < 0 {
-			kind := "group"
-			if committedLn.GroupID == "" {
-				kind = "group_personal"
-			}
-			if pub, _, _ := b.groupImagePolicy(ctx, delivery{Task: committedInv.TaskID, Chat: committedLn.Chat, Kind: kind}); pub {
-				hint = tr(lg, "进度已同步到原群话题，完成后可在群卡片点击「群内发原图」获取完整无损报告。")
-			}
-		}
-		text := hb(tr(lg, "🚀 已开始测试")) + "\n" + hint
+		text, keys := b.inviteSubmittedReceipt(ctx, committedInv, committedLn, lg)
 		return b.edit(ctx, tg, q.Message.MessageID, text, keys)
 	}
 	return toast("⌛ 未知操作")

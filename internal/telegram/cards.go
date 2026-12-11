@@ -29,7 +29,7 @@ type button struct {
 // and explicit destructive/stop actions; all other controls stay neutral.
 func buttonStyle(c choice) string {
 	switch c.command {
-	case "confirm", "link", "light-run", "fix-drop-unavailable", "fix-reset-params", "inv-dm-confirm", "gs-run":
+	case "confirm", "link", "light-run", "fix-drop-unavailable", "fix-reset-params", "inv-dm-confirm", "gs-run", "pick-direct-start":
 		return "success"
 	case "stop", "group-stop", "group-cancel", "items-none", "items-cat-off", "filter-clear", "rule-delete", "inv-cancel", "inv-dm-abandon", "inv-slot-leave", "launch-discard":
 		return "danger"
@@ -69,7 +69,7 @@ func (b *Bot) keys(ctx context.Context, s *session, rows [][]choice) (keyboard, 
 			key := nonce()
 			version := s.Version
 			switch item.command {
-			case "status", "pages", "page", "morepages", "pages-all", "live-report", "retest", "stop", "share", "home", "help", "settings",
+			case "status", "pages", "page", "morepages", "pages-all", "live-report", "retest", "retest-backend", "retest-preset", "stop", "share", "home", "help", "settings",
 				"inv-page", "inv-pages", "inv-pages-all", "inv-dm-confirm", "inv-dm-abandon", "inv-dm-presets", "inv-dm-set-preset",
 				"inv-dm-items", "inv-dm-item-cat", "inv-dm-item-toggle", "inv-dm-filter", "inv-dm-resend", "inv-dm-back",
 				"inv-cfg", "inv-back", "inv-cancel", "inv-reissue", "inv-presets", "inv-set-quick", "inv-set-rule",
@@ -77,7 +77,8 @@ func (b *Bot) keys(ctx context.Context, s *session, rows [][]choice) (keyboard, 
 				"inv-toggle-target", "inv-toggle-quota", "inv-toggle-pick", "inv-toggle-confirm", "inv-toggle-group-report",
 				"inv-slot-keep", "inv-slot-leave",
 				"gs-run", "gs-cfg", "gs-back", "gs-presets", "gs-set-quick", "gs-set-rule",
-				"gs-backends", "gs-toggle-backend", "gs-pick-backend", "gs-toggle-quota", "gs-clear-filter", "gs-reset-params", "group-cancel":
+				"gs-backends", "gs-toggle-backend", "gs-pick-backend", "gs-pick-preset", "gs-toggle-multi", "gs-multi-toggle",
+				"gs-toggle-quota", "gs-clear-filter", "gs-reset-params", "group-cancel":
 				version = 0 // Task, invitation and top-level navigation actions recheck access cleanly across refreshes/binding.
 			}
 			_, err = tx.ExecContext(ctx, `INSERT INTO tg_actions(id,actor,tgid,chat,thread,slot,version,command,value,expires) VALUES(?,?,?,?,?,?,?,?,?,?)`, key, s.Actor, s.TGID, s.ChatID, s.ThreadID, s.Key, version, item.command, item.value, b.now().Add(24*time.Hour).Unix())
@@ -564,7 +565,11 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 		}
 	case m.Document != nil:
 		b.sendTyping(s.ChatID, s.ThreadID, "typing")
-		actionErr = b.handleConfirmDocument(ctx, s, m.Document)
+		var launch testLaunch
+		if capPreset, _ := parsePresetAndInput(m.Caption); capPreset != "" {
+			launch.Preset = capPreset
+		}
+		actionErr = b.handleDirectDocument(ctx, s, m.Document, launch)
 	case strings.TrimSpace(rawText) == "":
 		return nil
 	case strings.HasPrefix(rawText, "/"):
@@ -590,11 +595,11 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 			actionErr = b.handleStyle(ctx, s, "footer "+rawText)
 		default:
 			b.sendTyping(s.ChatID, s.ThreadID, "typing")
-			actionErr = b.handleConfirmInput(ctx, s, rawText)
+			actionErr = b.handleDirectRawInput(ctx, s, rawText)
 		}
 	default:
 		b.sendTyping(s.ChatID, s.ThreadID, "typing")
-		actionErr = b.handleConfirmInput(ctx, s, rawText)
+		actionErr = b.handleDirectRawInput(ctx, s, rawText)
 	}
 	return errors.Join(actionErr, b.saveSession(ctx, s, true))
 }

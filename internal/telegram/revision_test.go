@@ -144,7 +144,6 @@ func TestDraftDiscardInvalidatesBothEntrypoints(t *testing.T) {
 			fresh := e.launchFor(t, 200, 7, "🏢 本群额度")
 			e.send(200, "/start launch_"+fresh)
 			e.send(200, nativeYAML)
-			e.click(t, 200, e.api.cardAt(t, 200, 0), lblLaunch)
 			jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 			if err != nil || len(jobs) != 1 {
 				t.Fatalf("new tasks=%v err=%v", jobs, err)
@@ -160,7 +159,6 @@ func TestRetestUsesSourceTopicAndPreservesOtherDraft(t *testing.T) {
 	a := e.launchFor(t, 200, 11, "🏢 本群额度")
 	e.send(200, "/start launch_"+a)
 	e.send(200, nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), lblLaunch)
 	src, _ := e.bot.readLaunch(ctx, a)
 	e.dispatch(src.Task)
 	e.bot.drain(ctx)
@@ -169,7 +167,6 @@ func TestRetestUsesSourceTopicAndPreservesOtherDraft(t *testing.T) {
 	e.send(200, "/preview "+nativeYAML)
 	before, _ := e.ctrl.ContinuationDraft(ctx, "200", b)
 	e.send(200, "/retest "+src.Task)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 立即开测")
 	var newTask string
 	var thread int64
 	err := e.bot.db.QueryRow("SELECT task,thread FROM tg_delivery WHERE task<>? AND kind='group'", src.Task).Scan(&newTask, &thread)
@@ -193,7 +190,6 @@ func TestDisableAutoReportKeepsLiveProgressAndGroupSummary(t *testing.T) {
 	setupGroup(t, e)
 	e.send(200, "/items latency.tcp")
 	e.send(200, nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "🚀 立即开测")
 	private := e.tasks("200")[0].TaskID
 	e.dispatch(private)
 	// Let the background loop finish the private progress card first; card
@@ -208,7 +204,6 @@ func TestDisableAutoReportKeepsLiveProgressAndGroupSummary(t *testing.T) {
 	g := e.launchFor(t, 200, 52, "🏢 本群额度")
 	e.send(200, "/start launch_"+g)
 	e.send(200, nativeYAML)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), lblLaunch)
 	launch, _ := e.bot.readLaunch(ctx, g)
 	e.dispatch(launch.Task)
 	deadline := time.Now().Add(4 * time.Second)

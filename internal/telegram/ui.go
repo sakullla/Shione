@@ -1372,9 +1372,9 @@ func formatPresetCard(l lang, cat control.CatalogView) string {
 		summary = append(summary, fact(l, "筛选", f))
 	}
 	lines := []string{
-		hb(tr(l, "⚡ 快捷方案 · 与网页端同步")),
+		hb(tr(l, "🧪 默认测试方案 · 与网页端同步")),
 		"<blockquote>" + strings.Join(summary, "\n") + "</blockquote>",
-		trf(l, "发送订阅时默认采用当前方案，也可用 %s 直接开测。", hcode(tr(l, "/test #方案名"))),
+		trf(l, "发送订阅时默认采用当前方案，也可点选下方自选检测项或管理常用预设；前导 %s 可临时切换。", hcode(tr(l, "#方案名"))),
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1619,13 +1619,13 @@ func formatHomeDashboard(l lang, info accessInfo, cat control.CatalogView, hasCa
 	if hasCat {
 		eff := effectiveReportPrefs(cat.Preferences.ReportPrefs, cat.ReportDefaults)
 		summary := []string{
-			"🧪 " + fact(l, "默认项", activePresetLabel(l, cat)),
-			"🖥 " + fact(l, "后端", formatSpaceBackendsSummary(l, cat)),
-			"🎨 " + fact(l, "样式", formatStyleSummary(l, eff)),
+			"🧪 " + fact(l, "默认方案", activePresetLabel(l, cat)),
+			"🖥 " + fact(l, "默认后端", formatSpaceBackendsSummary(l, cat)),
+			"🎨 " + fact(l, "报告样式", formatStyleSummary(l, eff)),
 		}
 		lines = append(lines, "<blockquote>"+strings.Join(summary, "\n")+"</blockquote>")
 	}
-	lines = append(lines, trf(l, "直接发送订阅链接、节点或配置文件，确认后开测；也可用 %s 直接开测。", hcode(tr(l, "/test 链接"))))
+	lines = append(lines, trf(l, "直接发送订阅链接、分享链接或配置文件即可立即开测；前导 %s 可临时切换方案，%s 可先预检节点。", hcode(tr(l, "#方案")), hcode("/preview")))
 	return strings.Join(lines, "\n")
 }
 
@@ -1649,7 +1649,7 @@ func formatSettingsHub(l lang, cat control.CatalogView, eff model.ReportPreferen
 		pageLabel = trf(l, "%d 个/页", eff.PageSize)
 	}
 	summary := []string{
-		"🧪 " + fact(l, "默认项", activePresetLabel(l, cat)),
+		"🧪 " + fact(l, "默认方案", activePresetLabel(l, cat)),
 		"🖥 " + fact(l, "默认后端", formatSpaceBackendsSummary(l, cat)),
 		"🎨 " + fact(l, "样式", formatStyleSummary(l, eff)+" · "+pageLabel),
 		"🌐 " + fact(l, "语言", langPrefLabel(l, langPref)),
@@ -1657,7 +1657,7 @@ func formatSettingsHub(l lang, cat control.CatalogView, eff model.ReportPreferen
 	lines := []string{
 		hb(tr(l, "⚙️ 偏好与设置")),
 		"<blockquote>" + strings.Join(summary, "\n") + "</blockquote>",
-		tr(l, "直接调整默认测试项、默认后端、报告样式与常用预设，修改与网页端实时同步。"),
+		tr(l, "统一管理默认测试方案、默认后端、报告样式、语言、用量与执行参数，修改与网页端实时同步。"),
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1806,20 +1806,21 @@ func formatRuleDetail(l lang, rule control.Rule, isDefault bool, backendNames, i
 const helpZH = `<b>❓ 汐音 · 使用帮助</b>
 
 <b>🚀 开始测试</b>
-· 粘贴确认：直接发送订阅链接、分享链接或配置文件 → 核对确认卡 → 点「🚀 立即开测」；可先点「🛠 调整」换方案、筛选或后端。
-· 直接开测：<code>/test</code> [#方案] 链接 [包含] [排除] 跳过确认卡立即开测（支持 <code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=</code>）。
+· 直发即测：直接发送订阅链接、分享链接或配置文件立即开测（支持前导 <code>#方案</code> 临时切换；多后端未固定时弹出一步选测卡）。
+· 命令直测：<code>/test</code> [#方案] 链接 [包含] [排除] 支持筛选与参数覆盖（<code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=</code>）。
+· 显式预检：发送 <code>/preview</code> 链接/文件 可先查看节点预览与微调后再开测。
 
 <b>📋 任务与报告</b>
-<code>/tasks</code>　最近任务、进度与报告；报告完成后自动发送，也可点「📥 获取报告」再取
+<code>/tasks</code>　最近任务、进度与报告；终态卡支持一键复测、换后端重测与换方案重测
 
 <b>⚙️ 偏好与设置</b>
-<code>/settings</code>　默认方案、报告样式、参数、规则、语言与账号
+<code>/settings</code>　默认测试方案、默认后端、报告样式、语言、用量与执行参数
 <code>/start</code>　工作台主页 · <code>/help</code>　本帮助
 
 <b>👥 群组用法</b>
-<code>/test@机器人</code> 订阅　在群内发起测试
-<code>/invite@机器人</code> [包含] [排除]　邀请成员私聊提交节点；回复成员可定向邀请
-<code>@机器人</code> 订阅　同 /test@机器人；只发 <code>@机器人</code> 即发起测试邀请
+<code>/test@机器人</code> 订阅　自动清理源消息并直接开测（多后端一步点选即测）
+<code>/invite@机器人</code> [包含] [排除]　隐私提交 / 邀请测试；回复成员可定向邀请
+<code>@机器人</code> 订阅　同 /test@机器人；只发 <code>@机器人</code> 即发起隐私提交邀请
 
 兼容命令：<code>/preview</code> <code>/preset</code> <code>/config</code> <code>/style</code> <code>/filter</code> <code>/params</code> <code>/rules</code> <code>/report</code> <code>/stop</code> <code>/cancel</code> <code>/whoami</code> <code>/link</code> <code>/invite</code>`
 
@@ -1830,7 +1831,7 @@ func helpText(l lang) string { return tr(l, helpZH) }
 func testUsageText(l lang) string {
 	return hb(tr(l, "🚀 /test 直接开测")) + "\n" +
 		tr(l, "用法：/test [#方案] 订阅链接 [包含] [排除]，或回复节点消息发送 /test [#方案] x [包含] [排除]") + "\n" +
-		tr(l, "跳过确认卡立即开测；想先核对节点与方案，请直接发送订阅链接。")
+		tr(l, "直接发送订阅链接也会立即开测；如需先核对节点与方案，请发送 /preview。")
 }
 
 const backendAddUsage = `用法 / Usage: /backend_add ID [名称] [local|remote] [地址] [目标…]

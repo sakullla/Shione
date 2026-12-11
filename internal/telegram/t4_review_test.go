@@ -90,7 +90,7 @@ func TestCardsNeverMixIconAndPlainButtons(t *testing.T) {
 				code = "en"
 			}
 			user := &User{ID: 200, LanguageCode: code}
-			if err := e.bot.HandleUpdate(ctx, Update{Message: &Message{MessageID: 1, From: user, Chat: Chat{ID: 200, Type: "private"}, Text: nativeYAML}}); err != nil {
+			if err := e.bot.HandleUpdate(ctx, Update{Message: &Message{MessageID: 1, From: user, Chat: Chat{ID: 200, Type: "private"}, Text: "/preview " + nativeYAML}}); err != nil {
 				t.Fatal(err)
 			}
 			s, err := e.bot.loadSession(ctx, "200", 200, "personal")
@@ -376,7 +376,13 @@ func TestUnopenedGroupRemovesSubscriptionsAndAnswersMembers(t *testing.T) {
 func TestGroupNoticeThrottleRecordedOnlyAfterSend(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
-	setupGroup(t, e)
+	registerBackend(t, e, "b2", "二号", false)
+	if _, err := e.ctrl.AllocateGroup(ctx, "100", control.GroupAllocation{
+		ID: "-10001", Name: "测试群", Enabled: true, Backends: []string{"b1", "b2"},
+		Limits: control.GroupLimits{Tasks: 20, DownloadBytes: 50000, UploadBytes: -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now()
 	e.bot.now = func() time.Time { return now }
 	e.api.mu.Lock()
@@ -439,9 +445,10 @@ func TestBareReplyTestOnlyHints(t *testing.T) {
 	if e.api.count() != before {
 		t.Fatalf("reply to another bot answered: %s", e.api.lastMessage())
 	}
-	// /test@bot replying to the subscription still stages it into the confirmation card.
-	e.groupMsg(t, &Message{MessageID: 63, From: &User{ID: 200}, ThreadID: 11, Text: "/test@TestBot", ReplyTo: sub})
-	if c := e.api.cardAt(t, -10001, 11); !strings.Contains(c.Text, "群测试就绪") {
+	// /test@bot replying to a node message launches directly!
+	validSub := &Message{MessageID: 60, From: &User{ID: 301}, ThreadID: 9, Text: nativeYAML}
+	e.groupMsg(t, &Message{MessageID: 63, From: &User{ID: 200}, ThreadID: 11, Text: "/test@TestBot", ReplyTo: validSub})
+	if c := e.api.cardAt(t, -10001, 11); !strings.Contains(c.Text, "⏳ 排队中") {
 		t.Fatalf("/test@bot reply = %q", c.Text)
 	}
 	// A reply to this bot's own message keeps addressing it and opens the unified invite card.
@@ -457,7 +464,13 @@ func TestBareReplyTestOnlyHints(t *testing.T) {
 func TestClaimedGroupSourceSurvivesExpirySweep(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
-	setupGroup(t, e)
+	registerBackend(t, e, "b2", "二号", false)
+	if _, err := e.ctrl.AllocateGroup(ctx, "100", control.GroupAllocation{
+		ID: "-10001", Name: "测试群", Enabled: true, Backends: []string{"b1", "b2"},
+		Limits: control.GroupLimits{Tasks: 20, DownloadBytes: 50000, UploadBytes: -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now()
 	e.bot.now = func() time.Time { return now }
 	e.groupMsg(t, &Message{MessageID: 70, From: &User{ID: 200}, ThreadID: 13, Text: "/test@TestBot " + nativeYAML})

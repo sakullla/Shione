@@ -645,20 +645,21 @@ var enDict = map[string]string{
 	helpZH: `<b>❓ Shione · Help</b>
 
 <b>🚀 Start a test</b>
-· Paste and confirm: send a subscription link, share links or a config file → review the confirmation card → tap "🚀 Start test"; tap "🛠 Adjust" first to change the preset, filter or backends.
-· Direct test: <code>/test</code> [#preset] link [include] [exclude] skips the confirmation and starts right away (supports <code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=</code>).
+· Direct launch: send a subscription link, share links or a config file to start testing right away (supports leading <code>#preset</code>; shows a 1-step backend picker when multiple backends are unpinned).
+· Command launch: <code>/test</code> [#preset] link [include] [exclude] supports filter and param overrides (<code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=</code>).
+· Explicit preview: send <code>/preview</code> link/file to inspect and tweak nodes before running.
 
 <b>📋 Tasks & reports</b>
-<code>/tasks</code>  Recent tasks, progress and reports; finished reports are sent automatically, or tap "📥 Get report" again
+<code>/tasks</code>  Recent tasks, progress and reports; terminal cards support 1-tap retest, change-backend retest, and change-preset retest
 
 <b>⚙️ Preferences</b>
-<code>/settings</code>  Presets, report style, params, rules, language & account
+<code>/settings</code>  Default test plan, default backends, report style, language, usage & execution params
 <code>/start</code>  Workbench home · <code>/help</code>  This help
 
 <b>👥 Group usage</b>
-<code>/test@bot</code> subscription  Start a test in the group
-<code>/invite@bot</code> [include] [exclude]  Invite members to submit nodes privately; reply to a member to target them
-<code>@bot</code> subscription  Same as /test@bot; <code>@bot</code> alone starts a test invitation
+<code>/test@bot</code> subscription  Auto-deletes source message and launches directly (1-step backend pick when multiple)
+<code>/invite@bot</code> [include] [exclude]  Private submission / test invite; reply to a member to target them
+<code>@bot</code> subscription  Same as /test@bot; <code>@bot</code> alone starts a private submission invite
 
 Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</code> <code>/style</code> <code>/filter</code> <code>/params</code> <code>/rules</code> <code>/report</code> <code>/stop</code> <code>/cancel</code> <code>/whoami</code> <code>/link</code> <code>/invite</code>`,
 
@@ -1117,4 +1118,29 @@ Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</c
 	"🖥 请先选择测速后端":                                         "🖥 Select Test Backend",
 	"🖥 默认后端":                                             "🖥 Default Backends",
 	"🧪 默认测试项":                                            "🧪 Default Items",
+	"🧪 默认测试方案":                                           "🧪 Default Test Plan",
+	"🧪 默认测试方案 · 与网页端同步":                                  "🧪 Default Test Plan · Synced with Web",
+	"#方案":                                                 "#preset",
+	"#方案名":                                                "#preset",
+	"☑️ 多选对比":                                             "☑️ Multi-select",
+	"⚡ 单点直测":                                              "⚡ Single-tap run",
+	"⚡ 换方案重测":                                             "⚡ Retest w/ Preset",
+	"🔄 换后端重测":                                             "🔄 Retest w/ Backend",
+	"已选后端":                                                "Selected backends",
+	"当前方案":                                                "Current plan",
+	"未选择（最多 %d 个）":                                         "None selected (up to %d)",
+	"勾选 1–%d 个在线后端对比测速，选好后点击下方开始测试：":                        "Select 1–%d online backends to compare, then tap Start below:",
+	"点选在线后端立即单测，或切换多选对比：":                                  "Tap an online backend to test now, or switch to multi-select:",
+	"点选在线后端即可立即开测：":                                        "Tap an online backend to start testing right away:",
+	"🖥 选择测速后端 · 多选对比":                                     "🖥 Select Backends · Compare",
+	"🚀 开始测试（%d）":                                          "🚀 Start Test (%d)",
+	"🖥 请至少选择 1 个在线后端":                                     "🖥 Please select at least 1 online backend",
+	"点选下方方案将沿用原订阅立即重新开测：":                                  "Tap a plan below to retest immediately with the same subscription:",
+	"发送订阅时默认采用当前方案，也可点选下方自选检测项或管理常用预设；前导 %s 可临时切换。":    "New subscriptions use this plan by default. Customize items or saved presets below, or prefix with %s to override.",
+	"直接发送订阅链接、分享链接或配置文件即可立即开测；前导 %s 可临时切换方案，%s 可先预检节点。": "Send a subscription URL, share links, or YAML file to start testing right away; prefix with %s to switch plans, or use %s to inspect first.",
+	"直接发送订阅链接也会立即开测；如需先核对节点与方案，请发送 /preview。":             "Sending a subscription link directly also starts immediately; use /preview to inspect nodes and options first.",
+	"统一管理默认测试方案、默认后端、报告样式、语言、用量与执行参数，修改与网页端实时同步。":     "Manage default test plan, default backends, report style, language, usage, and execution params. Changes sync with Web.",
+	"请直接发送订阅链接、分享链接或 Clash/Mihomo YAML 配置文件，解析通过后将直接开测。":   "Send a subscription link, share links, or Clash/Mihomo YAML file directly — testing starts automatically once validated.",
+	"请直接发送订阅链接、分享链接或 Clash/Mihomo YAML 配置文件，解析通过后将提交给发起人确认。": "Send a subscription link, share links, or Clash/Mihomo YAML file directly — it will be submitted to the sponsor for confirmation.",
+	"未识别到可用节点，请检查订阅链接或节点配置":                                 "No usable nodes found; please check the subscription URL or proxy config",
 }

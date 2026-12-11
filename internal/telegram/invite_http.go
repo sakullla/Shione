@@ -84,9 +84,16 @@ type invitePreviewResponse struct {
 }
 
 type inviteSubmitRequest struct {
-	DraftID  string   `json:"draft_id"`
-	Revision int      `json:"revision"`
-	Backends []string `json:"backends,omitempty"`
+	DraftID         string                `json:"draft_id,omitempty"`
+	Revision        int                   `json:"revision,omitempty"`
+	Input           *control.InputRequest `json:"input,omitempty"`
+	Filter          *model.Filter         `json:"filter,omitempty"`
+	PresetKind      string                `json:"preset_kind,omitempty"`
+	PresetID        string                `json:"preset_id,omitempty"`
+	Items           []string              `json:"items,omitempty"`
+	Backends        []string              `json:"backends,omitempty"`
+	DownloadThreads int                   `json:"download_threads,omitempty"`
+	UploadThreads   int                   `json:"upload_threads,omitempty"`
 }
 
 type inviteSubmitResponse struct {
@@ -496,16 +503,69 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 		}
 		var req inviteSubmitRequest
 		if r.Body != nil {
-			if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			body := http.MaxBytesReader(w, r.Body, 17<<20)
+			if err := json.NewDecoder(body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 				writeInviteError(w, http.StatusBadRequest, "invalid_request", "无效的提交参数")
 				return
 			}
+		}
+		id := r.PathValue("id")
+		if req.Input != nil && strings.TrimSpace(req.Input.Value) != "" {
+			if len(req.Input.Value) > 16<<20 {
+				writeInviteError(w, http.StatusBadRequest, "invalid_request", "节点配置超过 16 MiB 上限")
+				return
+			}
+			p, _, _, err := b.previewInviteInput(ctx, id, tgID, displayName, *req.Input, invitePreviewOptions{
+				Filter:          req.Filter,
+				PresetKind:      req.PresetKind,
+				PresetID:        req.PresetID,
+				Items:           req.Items,
+				ItemsSet:        req.Items != nil,
+				Backends:        req.Backends,
+				BackendsSet:     req.Backends != nil,
+				DownloadThreads: req.DownloadThreads,
+				UploadThreads:   req.UploadThreads,
+			})
+			if err != nil {
+				writeInviteAccessErr(w, err)
+				return
+			}
+			if p.Filtered == 0 {
+				errMsg := "没有符合条件的有效节点"
+				if p.Valid == 0 {
+					errMsg = "未识别到可用节点，请检查订阅链接或节点配置"
+				}
+				writeInviteError(w, http.StatusBadRequest, "invalid_request", errMsg, func(m map[string]any) {
+					m["preview"] = p
+				})
+				return
+			}
+			inv, _, status, err := b.commitInviteDraft(ctx, id, tgID, displayName, p.DraftID, p.Revision)
+			if err != nil {
+				writeInviteAccessErr(w, err)
+				return
+			}
+			resp := inviteSubmitResponse{
+				ID:         inv.ID,
+				State:      inv.State,
+				TaskID:     inv.TaskID,
+				DraftID:    inv.DraftID,
+				DraftNodes: inv.DraftNodes,
+			}
+			if status.TaskID != "" {
+				resp.Status = &status
+			}
+			writeInviteJSON(w, http.StatusOK, resp)
+			return
+		}
+		if req.Input != nil && strings.TrimSpace(req.DraftID) == "" {
+			writeInviteError(w, http.StatusBadRequest, "invalid_request", "请提供订阅链接、分享链接或节点配置")
+			return
 		}
 		if strings.TrimSpace(req.DraftID) == "" {
 			writeInviteError(w, http.StatusBadRequest, "invalid_request", "请先预览有效节点后再提交")
 			return
 		}
-		id := r.PathValue("id")
 		if len(req.Backends) > 0 {
 			if invCheck, lnCheck, rErr := b.readInvite(ctx, id); rErr == nil && invCheck.DraftID == req.DraftID {
 				if draft, dErr := b.ctrl.ContinuationDraft(ctx, lnCheck.Actor, invCheck.ID); dErr == nil && len(draft.SelectedBackends) > 0 && !equalStringSets(req.Backends, draft.SelectedBackends) {

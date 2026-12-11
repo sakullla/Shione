@@ -24,14 +24,17 @@ const (
 	lblAdjust        = "🛠 调整"
 	lblBackConfirm   = "← 返回确认"
 	lblBack          = "← 返回"
-	lblItems           = "🧪 检测项目"
-	lblDefaultItems    = "🧪 默认测试项"
-	lblBackends        = "🖥 执行后端"
-	lblDefaultBackends = "🖥 默认后端"
-	lblManualBackend   = "🔄 每次手动选择"
-	lblSwitchBackend   = "🖥 切换后端"
-	lblChangeBackend   = "🖥 换后端"
-	lblChangePreset    = "⚡ 换方案"
+	lblItems               = "🧪 检测项目"
+	lblDefaultItems        = "🧪 默认测试项"
+	lblDefaultPlan         = "🧪 默认测试方案"
+	lblBackends            = "🖥 执行后端"
+	lblDefaultBackends     = "🖥 默认后端"
+	lblManualBackend       = "🔄 每次手动选择"
+	lblMultiSelectBackend  = "☑️ 多选对比"
+	lblSingleSelectBackend = "⚡ 单点直测"
+	lblSwitchBackend       = "🖥 切换后端"
+	lblChangeBackend       = "🖥 换后端"
+	lblChangePreset        = "⚡ 换方案"
 	lblParams          = "⏱ 执行参数"
 	lblFilter          = "🔍 筛选节点"
 	lblPresets         = "⚡ 快捷方案"
@@ -43,6 +46,8 @@ const (
 	lblLanguage      = "🌐 界面语言"
 	lblReport        = "📥 获取报告"
 	lblRetest        = "🔁 复测"
+	lblRetestBackend = "🔄 换后端重测"
+	lblRetestPreset  = "⚡ 换方案重测"
 	lblNewTest       = "➕ 新测试"
 	lblStop          = "⏹ 中止"
 	lblRefresh       = "🔄 刷新"
@@ -156,9 +161,9 @@ const (
 // only use the shared names.
 var vocabulary = []string{
 	lblHome, lblSettings, lblAccount, lblHelp, lblTasks, lblLaunch, lblAdjust,
-	lblBackConfirm, lblBack, lblItems, lblDefaultItems, lblBackends, lblDefaultBackends, lblManualBackend, lblSwitchBackend, lblChangeBackend, lblChangePreset, lblParams,
+	lblBackConfirm, lblBack, lblItems, lblDefaultItems, lblDefaultPlan, lblBackends, lblDefaultBackends, lblManualBackend, lblMultiSelectBackend, lblSingleSelectBackend, lblSwitchBackend, lblChangeBackend, lblChangePreset, lblParams,
 	lblFilter, lblPresets, lblRules, lblSavedPresets, lblSaveRule, lblStyle, lblConfig, lblLanguage,
-	lblReport, lblRetest, lblNewTest, lblStop, lblRefresh, lblRefreshState,
+	lblReport, lblRetest, lblRetestBackend, lblRetestPreset, lblNewTest, lblStop, lblRefresh, lblRefreshState,
 	lblLiveReport, lblPickPages, lblAllPages, lblTaskList, lblDraft, lblLight,
 	lblCapabilities, lblReview, lblBackConfig, lblBackSettings, lblPrevGroup, lblNextGroup, lblPrevPage, lblNextPage,
 	lblPrevBackend, lblNextBackend,

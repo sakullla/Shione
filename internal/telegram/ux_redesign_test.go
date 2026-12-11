@@ -212,7 +212,7 @@ func TestAuthorizedDashboardAndUnifiedConfigHub(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(home.Text, "🧪 默认项") || !strings.Contains(home.Text, "🖥 后端") || !strings.Contains(home.Text, "1/2 在线") || !strings.Contains(home.Text, "🎨 样式") {
+	if !strings.Contains(home.Text, "🧪 默认方案") || !strings.Contains(home.Text, "🖥 默认后端") || !strings.Contains(home.Text, "1/2 在线") || !strings.Contains(home.Text, "🎨 报告样式") {
 		t.Fatalf("home summary missing fields: %q", home.Text)
 	}
 
@@ -222,7 +222,7 @@ func TestAuthorizedDashboardAndUnifiedConfigHub(t *testing.T) {
 	if settingsHub.ID != home.ID || !strings.Contains(settingsHub.Text, "<b>⚙️ 偏好与设置</b>") {
 		t.Fatalf("settings hub = %+v", settingsHub)
 	}
-	for _, want := range []string{"<b>⚙️ 偏好与设置</b>", "🧪 默认项", "🖥 默认后端", "🎨 样式", "🌐 语言"} {
+	for _, want := range []string{"<b>⚙️ 偏好与设置</b>", "🧪 默认方案", "🖥 默认后端", "🎨 样式", "🌐 语言"} {
 		if !strings.Contains(settingsHub.Text, want) {
 			t.Fatalf("settings hub missing %q:\n%s", want, settingsHub.Text)
 		}
@@ -232,7 +232,7 @@ func TestAuthorizedDashboardAndUnifiedConfigHub(t *testing.T) {
 	for _, editor := range []struct {
 		btn, titleSub string
 	}{
-		{lblDefaultItems, "检测项 · 已选"},
+		{lblDefaultPlan, "默认测试方案"},
 		{lblDefaultBackends, "后端 · 已选"},
 		{lblParams, "执行参数"},
 	} {

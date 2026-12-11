@@ -151,7 +151,7 @@ func TestEnglishUserGetsEnglishCards(t *testing.T) {
 	}
 	send("/start")
 	home := e.api.cardAt(t, 200, 0)
-	if !strings.Contains(home.Text, "Shione Workbench") || !strings.Contains(home.Text, "Send a subscription link") {
+	if !strings.Contains(home.Text, "Shione Workbench") || !strings.Contains(home.Text, "Send a subscription URL") {
 		t.Fatalf("home = %q", home.Text)
 	}
 	findButton(t, home, "📋 Tasks & reports")
@@ -165,15 +165,22 @@ func TestEnglishUserGetsEnglishCards(t *testing.T) {
 	if settingsCard.ID != home.ID || !strings.Contains(settingsCard.Text, "Settings") {
 		t.Fatalf("settings hub = %+v", settingsCard)
 	}
-	findButton(t, settingsCard, "🧪 Default Items")
+	findButton(t, settingsCard, "🧪 Default Test Plan")
 	findButton(t, settingsCard, "🖥 Default Backends")
 	findButton(t, settingsCard, "🎨 Report style")
-	findButton(t, settingsCard, "📚 Saved presets")
-	findButton(t, settingsCard, "⚡ Quick presets")
 	findButton(t, settingsCard, "🌐 Language")
+	findButton(t, settingsCard, "📊 Account & usage")
+	findButton(t, settingsCard, "⏱ Run params")
 	noChinese("settings hub", settingsCard)
 
-	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, settingsCard, "🧪 Default Items")
+	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, settingsCard, "🧪 Default Test Plan")
+	planCard := e.api.cardAt(t, 200, 0)
+	if planCard.ID != home.ID || !strings.Contains(planCard.Text, "Default Test Plan") {
+		t.Fatalf("default test plan = %+v", planCard)
+	}
+	noChinese("default test plan", planCard)
+
+	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, planCard, "🧪 Test items")
 	itemsCard := e.api.cardAt(t, 200, 0)
 	if itemsCard.ID != home.ID || !strings.Contains(itemsCard.Text, "Tests") {
 		t.Fatalf("items hub = %+v", itemsCard)
@@ -182,7 +189,7 @@ func TestEnglishUserGetsEnglishCards(t *testing.T) {
 
 	send("/preset")
 	presetCard := e.api.cardAt(t, 200, 0)
-	if !strings.Contains(presetCard.Text, "Quick presets") {
+	if !strings.Contains(presetCard.Text, "Default Test Plan") {
 		t.Fatalf("preset = %q", presetCard.Text)
 	}
 	noChinese("preset", presetCard)
@@ -245,20 +252,8 @@ func TestEnglishUserGetsEnglishCards(t *testing.T) {
 	}
 	noChinese("backends", backends)
 
-	// Raw DM input in English renders the concise EN confirmation card and launches on 1 tap.
+	// Raw DM input in English launches directly with a single live progress card.
 	send(nativeYAML)
-	confirmCard := e.api.cardAt(t, 200, 0)
-	if !strings.Contains(confirmCard.Text, "Ready to test") || !strings.Contains(confirmCard.Text, "4 nodes") {
-		t.Fatalf("confirm card = %q", confirmCard.Text)
-	}
-	if confirmCard.ParseMode != "HTML" {
-		t.Fatalf("confirm parse_mode = %q, want HTML", confirmCard.ParseMode)
-	}
-	findButton(t, confirmCard, "🚀 Start test")
-	findButton(t, confirmCard, "🛠 Adjust")
-	noChinese("confirm", confirmCard)
-
-	e.clickAs(t, &User{ID: 200, LanguageCode: "en"}, confirmCard, "🚀 Start test")
 	direct := e.api.cardAt(t, 200, 0)
 	if !strings.HasPrefix(direct.Text, "<b>⏳ Queued") {
 		t.Fatalf("direct launch = %q", direct.Text)
@@ -266,6 +261,7 @@ func TestEnglishUserGetsEnglishCards(t *testing.T) {
 	if direct.ParseMode != "HTML" {
 		t.Fatalf("direct parse_mode = %q, want HTML", direct.ParseMode)
 	}
+	findButton(t, direct, "⏹ Stop")
 	noChinese("direct", direct)
 
 	send("/help")

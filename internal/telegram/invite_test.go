@@ -45,11 +45,10 @@ func TestGroupInviteWithoutMemberOffersPrivateSubmission(t *testing.T) {
 			}
 			if tc.name == "mention" {
 				e.sendDocument(200, "nodes.yaml", []byte(nativeYAML))
-				previewCard := e.api.cardAt(t, 200, 0)
-				if !strings.Contains(previewCard.Text, "受邀预览确认") {
-					t.Fatalf("expected invitee preview confirm card, got: %s", previewCard.Text)
+				startedCard := e.api.cardAt(t, 200, 0)
+				if !strings.Contains(startedCard.Text, "已开始测试") {
+					t.Fatalf("expected direct-start receipt card, got: %s", startedCard.Text)
 				}
-				e.click(t, 200, previewCard, "✅ 确认开测")
 				tasks, err := e.ctrl.ScopedTasks(t.Context(), "200", "-10001")
 				if err != nil || len(tasks) != 1 {
 					t.Fatalf("group tasks after submission: %v, %v", tasks, err)
@@ -110,11 +109,10 @@ func TestInvitationIsBoundToRecipientAndSponsor(t *testing.T) {
 		t.Fatal(got)
 	}
 	e.sendDocument(301, "nodes.yaml", []byte(nativeYAML))
-	preview := e.api.cardAt(t, 301, 0)
-	if !strings.Contains(preview.Text, "受邀预览确认") {
-		t.Fatalf("expected preview confirmation card: %s", preview.Text)
+	receipt := e.api.cardAt(t, 301, 0)
+	if !strings.Contains(receipt.Text, "已开始测试") {
+		t.Fatalf("expected direct-start receipt card: %s", receipt.Text)
 	}
-	e.click(t, 301, preview, "✅ 确认开测")
 	if got := e.send(301, "/start invite_"+code); !strings.Contains(got, "已使用") {
 		t.Fatalf("replay: %s; history: %s", got, e.api.allMessages())
 	}
@@ -244,8 +242,8 @@ func TestGroupReplySourceDeletedAfterDraftAndPrivateCardRestored(t *testing.T) {
 		t.Fatal(err)
 	}
 	card := e.api.cardAt(t, -10001, 76)
-	if !strings.Contains(card.Text, "群测试就绪") || !strings.Contains(card.Text, "4 个有效节点") || strings.Contains(card.Text, "US Node") {
-		t.Fatalf("confirmation card = %q", card.Text)
+	if !strings.Contains(card.Text, "⏳ 排队中") || !strings.Contains(card.Text, "节点 4") || strings.Contains(card.Text, "US Node") {
+		t.Fatalf("direct group progress card = %q", card.Text)
 	}
 	// Sensitive replied source (79) and command (81) are queued immediately on receipt.
 	e.bot.cleanGroupSources(ctx)
@@ -256,12 +254,6 @@ func TestGroupReplySourceDeletedAfterDraftAndPrivateCardRestored(t *testing.T) {
 	if len(d) != 2 || d[0][0] != -10001 || d[1][0] != -10001 ||
 		!(d[0][1] == 79 && d[1][1] == 81 || d[0][1] == 81 && d[1][1] == 79) {
 		t.Fatal(d)
-	}
-	// Clicking "立即开测" launches in place and edits the confirmation card into progress.
-	e.click(t, 200, card, lblLaunch)
-	live := e.api.cardAt(t, -10001, 76)
-	if live.ID != card.ID || !strings.Contains(live.Text, "⏳ 排队中") {
-		t.Fatalf("in-place progress card = %+v", live)
 	}
 	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if err != nil || len(jobs) != 1 {
@@ -333,7 +325,6 @@ func TestInviteFiltersNodesBeforeSubmission(t *testing.T) {
 				_, payload, _ := strings.Cut(findButton(t, card, "💬 私聊提交").URL, "?start=")
 				e.send(301, "/start "+payload)
 				e.sendDocument(301, "nodes.yaml", []byte(koipyYAML))
-				e.click(t, 301, e.api.cardAt(t, 301, 0), "✅ 确认开测")
 				tasks, err := e.ctrl.ScopedTasks(t.Context(), "200", "-10001")
 				if err != nil || len(tasks) != 1 {
 					t.Fatalf("group tasks: %v, %v; messages: %s", tasks, err, e.api.allMessages())
