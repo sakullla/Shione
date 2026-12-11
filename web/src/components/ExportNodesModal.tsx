@@ -269,11 +269,11 @@ export function ExportNodesModal({
         </div>
       }
     >
-      <div className="space-y-4 text-xs">
+      <div className="space-y-5 text-xs">
         {/* Format Selection */}
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           <div className="font-semibold text-[var(--ink)]">{t("导出格式")}</div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             {(
               [
                 [
@@ -305,16 +305,16 @@ export function ExportNodesModal({
                   key={id}
                   type="button"
                   onClick={() => setFormat(id)}
-                  className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-all ${
+                  className={`flex items-start gap-2.5 rounded-2xl border p-3.5 text-left transition-all ${
                     active
-                      ? "border-[var(--brand)] bg-[var(--brand-soft)]"
-                      : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)]"
+                      ? "border-[var(--brand)] bg-[var(--brand-soft)] shadow-[var(--shadow-xs)] ring-1 ring-inset ring-[var(--brand-line)]"
+                      : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)]/50"
                   }`}
                 >
                   <span
-                    className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                    className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition-colors ${
                       active
-                        ? "bg-[var(--brand)] text-[var(--brand-on)]"
+                        ? "bg-[var(--brand)] text-[var(--brand-on)] shadow-[var(--shadow-xs)]"
                         : "bg-[var(--surface-2)] text-[var(--muted)]"
                     }`}
                   >
@@ -325,7 +325,7 @@ export function ExportNodesModal({
                       <span className="truncate">{label}</span>
                       {rec && <Badge tone="brand">{t("推荐")}</Badge>}
                     </div>
-                    <div className="mt-0.5 text-[11px] text-[var(--muted)]">
+                    <div className="mt-0.5 text-[11px] leading-snug text-[var(--muted)]">
                       {desc}
                     </div>
                   </div>
@@ -385,10 +385,10 @@ export function ExportNodesModal({
                   key={chip.label}
                   type="button"
                   onClick={() => setMaxLatency(chip.val)}
-                  className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
+                  className={`rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium tabular-nums transition-colors ${
                     maxLatency === chip.val
                       ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                      : "border-[var(--line)] text-[var(--muted)] hover:text-[var(--ink)]"
+                      : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
                   }`}
                 >
                   {chip.label}
@@ -421,10 +421,10 @@ export function ExportNodesModal({
                   key={chip.label}
                   type="button"
                   onClick={() => setMinDownload(chip.val)}
-                  className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
+                  className={`rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium tabular-nums transition-colors ${
                     minDownload === chip.val
                       ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                      : "border-[var(--line)] text-[var(--muted)] hover:text-[var(--ink)]"
+                      : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
                   }`}
                 >
                   {chip.label}
@@ -484,10 +484,10 @@ export function ExportNodesModal({
                           : [...prev, id]
                       )
                     }
-                    className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
                       active
                         ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                        : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--ink)]"
+                        : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
                     }`}
                   >
                     {itemLabels.get(id) || id}
@@ -550,10 +550,10 @@ export function ExportNodesModal({
                 key={mode}
                 type="button"
                 onClick={() => setNaming(mode)}
-                className={`rounded-xl border px-3 py-2 text-left transition-colors ${
+                className={`rounded-2xl border px-3.5 py-2.5 text-left transition-all ${
                   naming === mode
-                    ? "border-[var(--brand)] bg-[var(--brand-soft)]"
-                    : "border-[var(--line)] hover:border-[var(--line-strong)]"
+                    ? "border-[var(--brand)] bg-[var(--brand-soft)] ring-1 ring-inset ring-[var(--brand-line)]"
+                    : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)]/50"
                 }`}
               >
                 <div className="font-semibold text-[var(--ink)]">{lbl}</div>

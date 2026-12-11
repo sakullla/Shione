@@ -54,18 +54,18 @@ export class ErrorBoundary extends React.Component<
     return (
       <div
         role="alert"
-        className="mx-auto flex max-w-md flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--line-strong)] bg-[var(--surface)] px-6 py-12 text-center"
+        className="card-surface mx-auto my-8 flex max-w-md flex-col items-center justify-center rounded-2xl px-6 py-12 text-center"
       >
-        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--warn-soft)] text-[var(--warn)]">
+        <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]">
           <AlertTriangle className="h-5 w-5" />
         </div>
-        <h2 className="text-sm font-semibold text-[var(--ink)]">
+        <h2 className="text-base font-semibold tracking-tight text-[var(--ink)]">
           {t("页面出错了")}
         </h2>
-        <p className="mt-1 max-w-sm text-xs leading-relaxed text-[var(--muted)]">
+        <p className="mt-1.5 max-w-sm text-[13px] leading-relaxed text-[var(--muted)]">
           {t("这个页面暂时无法显示，请重试或返回首页。")}
         </p>
-        <div className="mt-4 flex flex-wrap justify-center gap-2">
+        <div className="mt-5 flex flex-wrap justify-center gap-2.5">
           <button
             type="button"
             onClick={this.retry}

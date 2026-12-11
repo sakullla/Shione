@@ -110,7 +110,7 @@ export function ReportThemePicker({
       role="radiogroup"
       aria-label={ariaLabel || t("报告主题")}
       className={`grid ${
-        compact ? "grid-cols-2 gap-2 sm:grid-cols-4" : "grid-cols-2 gap-2"
+        compact ? "grid-cols-2 gap-2.5 sm:grid-cols-4" : "grid-cols-2 gap-2.5"
       } ${className}`}
     >
       {REPORT_THEMES.map((item) => {
@@ -122,47 +122,47 @@ export function ReportThemePicker({
             role="radio"
             aria-checked={selected}
             onClick={() => onChange(item.id)}
-            className={`group relative flex flex-col overflow-hidden rounded-xl border p-1.5 text-left transition-all ${
+            className={`group relative flex flex-col overflow-hidden rounded-2xl border p-2 text-left transition-all ${
               selected
-                ? "border-[var(--brand)] bg-[var(--brand-soft)] ring-1 ring-inset ring-[var(--brand-line)]"
-                : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)]/50"
+                ? "border-[var(--brand)] bg-[var(--brand-soft)] shadow-[var(--shadow-sm)] ring-1 ring-inset ring-[var(--brand-line)]"
+                : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)]/50 hover:shadow-[var(--shadow-xs)]"
             }`}
           >
             {/* Miniature precision report swatch */}
             <div
-              className="relative w-full overflow-hidden rounded-lg border"
+              className="relative w-full overflow-hidden rounded-xl border"
               style={{
                 backgroundColor: item.canvas,
                 borderColor: item.border,
-                height: compact ? "36px" : "44px",
+                height: compact ? "38px" : "48px",
               }}
             >
               <div
-                className="h-[2px] w-full"
+                className="h-[3px] w-full"
                 style={{
                   background: `linear-gradient(90deg, ${item.ribbonFrom}, ${item.ribbonTo})`,
                 }}
               />
-              <div className="space-y-1 p-1.5">
+              <div className="space-y-1.5 p-1.5">
                 <div className="flex items-center justify-between gap-1">
                   <span
                     className="h-1.5 w-10 rounded-full opacity-85"
                     style={{ backgroundColor: item.ink }}
                   />
                   <span
-                    className="h-1.5 w-3.5 rounded-full"
+                    className="h-1.5 w-4 rounded-full"
                     style={{ backgroundColor: item.ok }}
                   />
                 </div>
                 <div
-                  className="flex items-center justify-between gap-1 rounded border px-1 py-0.5"
+                  className="flex items-center justify-between gap-1 rounded-md border px-1.5 py-0.5"
                   style={{
                     backgroundColor: item.surface,
                     borderColor: item.border,
                   }}
                 >
                   <span
-                    className="h-1 w-7 rounded-full opacity-50"
+                    className="h-1 w-7 rounded-full opacity-55"
                     style={{ backgroundColor: item.muted }}
                   />
                   <span
@@ -172,13 +172,13 @@ export function ReportThemePicker({
                 </div>
               </div>
               {selected && (
-                <span className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--brand)] text-[var(--brand-on)] shadow-xs">
+                <span className="absolute right-1.5 top-1.5 flex h-4.5 w-4.5 items-center justify-center rounded-full bg-[var(--brand)] text-[var(--brand-on)] shadow-sm">
                   <Check className="h-2.5 w-2.5 stroke-[3]" />
                 </span>
               )}
             </div>
 
-            <div className="mt-1.5 flex items-center justify-between gap-1 px-0.5">
+            <div className="mt-2 flex items-center justify-between gap-1 px-0.5">
               <div className="min-w-0">
                 <div
                   className={`truncate text-xs font-semibold ${
@@ -188,7 +188,7 @@ export function ReportThemePicker({
                   {t(item.label)}
                 </div>
                 {!compact && (
-                  <div className="truncate text-[10px] text-[var(--muted)]">
+                  <div className="truncate text-[10.5px] text-[var(--muted)]">
                     {t(item.desc)}
                   </div>
                 )}

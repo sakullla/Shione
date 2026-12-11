@@ -70,10 +70,10 @@ const TONE_DOT: Record<Tone, string> = {
 };
 
 const TONE_PILL: Record<Tone, string> = {
-  ok: "bg-[var(--ok-soft)] text-[var(--ok)] border-[var(--ok-line)]/70",
-  warn: "bg-[var(--warn-soft)] text-[var(--warn)] border-[var(--warn-line)]/70",
-  bad: "bg-[var(--bad-soft)] text-[var(--bad)] border-[var(--bad-line)]/70",
-  info: "bg-[var(--info-soft)] text-[var(--info)] border-[var(--info-line)]/70",
+  ok: "bg-[var(--ok-soft)] text-[var(--ok)] border-[var(--ok-line)]/80",
+  warn: "bg-[var(--warn-soft)] text-[var(--warn)] border-[var(--warn-line)]/80",
+  bad: "bg-[var(--bad-soft)] text-[var(--bad)] border-[var(--bad-line)]/80",
+  info: "bg-[var(--info-soft)] text-[var(--info)] border-[var(--info-line)]/80",
   neutral: "bg-[var(--surface-2)] text-[var(--ink-2)] border-[var(--line)]",
 };
 
@@ -86,31 +86,22 @@ export function LatencyBadge({
 }) {
   const v = Math.round(ms);
   const tone: Tone = v <= 150 ? "ok" : v <= 350 ? "warn" : "bad";
-  const ratio = Math.max(12, Math.min(100, Math.round((v / 500) * 100)));
-  const barColor =
-    tone === "ok"
-      ? "bg-[var(--ok)]"
-      : tone === "warn"
-        ? "bg-[var(--warn)]"
-        : "bg-[var(--bad)]";
 
   return (
-    <div
-      className={`inline-flex flex-col gap-1 tabular-nums ${
-        compact ? "min-w-[54px]" : "min-w-[64px]"
-      }`}
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-full border font-semibold leading-none tabular-nums ${
+        compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-1 text-[12px]"
+      } ${TONE_PILL[tone]}`}
     >
-      <span className={`text-[12px] font-semibold leading-none ${TONE_TEXT[tone]}`}>
+      <span
+        aria-hidden="true"
+        className={`h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT[tone]}`}
+      />
+      <span>
         {v}
         <span className="ml-0.5 text-[10px] font-medium opacity-75">ms</span>
       </span>
-      <span className="h-[3px] w-full overflow-hidden rounded-full bg-[var(--surface-3)]/75">
-        <span
-          className={`block h-full rounded-full ${barColor}`}
-          style={{ width: `${ratio}%` }}
-        />
-      </span>
-    </div>
+    </span>
   );
 }
 
@@ -145,15 +136,15 @@ export function BandwidthBar({
 
   return (
     <div
-      className={`inline-flex flex-col gap-1 tabular-nums ${
-        compact ? "min-w-[78px]" : "min-w-[96px]"
+      className={`inline-flex flex-col gap-1.5 tabular-nums ${
+        compact ? "min-w-[82px]" : "min-w-[104px]"
       }`}
     >
       <div className="flex items-center gap-1 leading-none">
         {isPeak && (
           <span
             aria-hidden="true"
-            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand)]"
+            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand)] shadow-[0_0_6px_var(--brand)]"
           />
         )}
         <span
@@ -165,13 +156,16 @@ export function BandwidthBar({
           <span className="ml-0.5 text-[10px] font-medium opacity-75">Mbps</span>
         </span>
         {(threads ?? 0) > 1 && (
-          <span className="rounded border border-[var(--line)] bg-[var(--surface-2)] px-1 py-px font-mono text-[9px] font-semibold text-[var(--muted)]">
+          <span className="rounded-full border border-[var(--line)] bg-[var(--surface-2)] px-1.5 py-px font-mono text-[9px] font-semibold text-[var(--muted)]">
             {threads}T
           </span>
         )}
       </div>
-      <span className="h-1 w-full overflow-hidden rounded-full bg-[var(--surface-3)]/75">
-        <span className="block h-full rounded-full transition-all" style={fillStyle} />
+      <span className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-3)]/70">
+        <span
+          className="block h-full rounded-full transition-[width] duration-300"
+          style={fillStyle}
+        />
       </span>
     </div>
   );
@@ -238,16 +232,16 @@ export function MetricCellView({
     return (
       <span
         title={titleText}
-        className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium leading-snug ${TONE_PILL[cell.tone]}`}
+        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium leading-snug ${TONE_PILL[cell.tone]}`}
       >
         <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT[cell.tone]}`} />
         <span className="truncate">{cell.text}</span>
         {cell.badge && (
           <span
-            className={`rounded px-1 py-px font-mono text-[9px] font-semibold ${
+            className={`rounded-full px-1.5 py-px font-mono text-[9px] font-semibold ${
               cell.badgeTone === "warn"
                 ? "bg-[var(--warn-soft)] text-[var(--warn)]"
-                : "bg-[var(--surface)]/80 text-[var(--muted)]"
+                : "bg-[var(--surface)]/85 text-[var(--muted)]"
             }`}
           >
             {cell.badge}

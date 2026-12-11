@@ -124,15 +124,17 @@ export function SpeedChart({
   return (
     <div
       data-testid="speed-chart"
-      className="card-surface rounded-xl p-3.5"
+      className="card-surface rounded-2xl p-4"
     >
-      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-xs font-semibold tracking-tight text-[var(--ink)]">
-          <Gauge className="h-3.5 w-3.5 text-[var(--brand)]" />
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs font-semibold tracking-tight text-[var(--ink)]">
+          <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-[var(--brand-soft)] text-[var(--brand)]">
+            <Gauge className="h-3.5 w-3.5" />
+          </span>
           <span>{t("逐秒速度采样曲线")}</span>
         </div>
         {dlSeries && ulSeries && (
-          <div className="inline-flex rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-0.5 text-[11px]">
+          <div className="inline-flex rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/90 p-0.5 text-[11px]">
             {(
               [
                 ["both", t("全部")],
@@ -147,10 +149,10 @@ export function SpeedChart({
                   setMode(k);
                   setActiveSec(null);
                 }}
-                className={`rounded-md px-2 py-0.5 font-medium transition-all ${
+                className={`rounded-lg px-2.5 py-1 font-medium transition-all ${
                   mode === k
-                    ? "border border-[var(--line)] bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)]"
-                    : "border border-transparent text-[var(--muted)] hover:text-[var(--ink)]"
+                    ? "bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)] ring-1 ring-[var(--line)]"
+                    : "text-[var(--muted)] hover:text-[var(--ink)]"
                 }`}
               >
                 {lbl}
@@ -161,7 +163,7 @@ export function SpeedChart({
       </div>
 
       {/* Interactive SVG chart */}
-      <div className="relative select-none rounded-lg border border-[var(--line)] bg-[var(--bg)]/60 px-2 pt-2 pb-1.5">
+      <div className="relative select-none rounded-xl border border-[var(--line)] bg-[var(--bg)]/65 px-2.5 pt-2.5 pb-2">
         <svg
           viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
           role="img"
@@ -332,9 +334,9 @@ export function SpeedChart({
           )}
         </svg>
 
-        <div className="mt-1 flex min-h-[22px] flex-wrap items-center justify-between gap-2 px-1 text-[11px] tabular-nums">
+        <div className="mt-1.5 flex min-h-[24px] flex-wrap items-center justify-between gap-2 px-1 text-[11px] tabular-nums">
           {activeSec !== null ? (
-            <div className="inline-flex flex-wrap items-center gap-2.5 rounded-md border border-[var(--line)] bg-[var(--surface)] px-2 py-0.5 shadow-[var(--shadow-xs)]">
+            <div className="inline-flex flex-wrap items-center gap-2.5 rounded-full border border-[var(--line)] bg-[var(--surface)] px-3 py-0.5 shadow-[var(--shadow-xs)]">
               <span className="font-semibold text-[var(--ink)]">
                 {t("第 {0} 秒", activeSec)}
               </span>
@@ -361,11 +363,11 @@ export function SpeedChart({
       </div>
 
       {/* Per-series summary telemetry */}
-      <div className="mt-2.5 space-y-1.5 text-[11px] tabular-nums">
+      <div className="mt-3 space-y-2 text-[11px] tabular-nums">
         {statItems.map(({ key, label, color, series }) => (
           <div
             key={key}
-            className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg bg-[var(--surface-2)]/55 px-2.5 py-1.5"
+            className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 px-3 py-2"
           >
             <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink)]">
               <span
@@ -373,7 +375,7 @@ export function SpeedChart({
                 style={{ backgroundColor: color }}
               />
               {label}
-              <span className="rounded border border-[var(--line)] bg-[var(--surface)] px-1.5 py-px font-mono text-[10px] font-medium text-[var(--muted)]">
+              <span className="rounded-full border border-[var(--line)] bg-[var(--surface)] px-1.5 py-px font-mono text-[10px] font-medium text-[var(--muted)]">
                 {series.threads}T
               </span>
             </span>

@@ -10,8 +10,6 @@ import {
   LayoutDashboard,
   LogOut,
   Moon,
-  PanelLeftClose,
-  PanelLeftOpen,
   Plug,
   Search,
   Server,
@@ -43,16 +41,9 @@ interface CommandItem {
 export interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
-  sidebarCollapsed?: boolean;
-  onToggleSidebar?: () => void;
 }
 
-export function CommandPalette({
-  open,
-  onClose,
-  sidebarCollapsed,
-  onToggleSidebar,
-}: CommandPaletteProps) {
+export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const {
     account,
     groups,
@@ -259,27 +250,14 @@ export function CommandPalette({
       id: "act-lang",
       group: "action",
       label: lang === "en" ? t("切换为简体中文") : t("切换为英文"),
-      description: lang === "en" ? "Switch interface to Chinese" : "Switch interface to English",
+      description:
+        lang === "en"
+          ? "Switch interface to Chinese"
+          : "Switch interface to English",
       keywords: "language lang english chinese zh en 语言 中文 英文",
       icon: <Globe className="h-4 w-4" />,
       run: () => toggleLang(),
     });
-
-    if (onToggleSidebar) {
-      list.push({
-        id: "act-sidebar",
-        group: "action",
-        label: sidebarCollapsed ? t("展开侧边栏") : t("折叠侧边栏"),
-        description: t("调整桌面端左侧导航宽度"),
-        keywords: "sidebar collapse expand navigation 侧边栏 折叠 展开 导航",
-        icon: sidebarCollapsed ? (
-          <PanelLeftOpen className="h-4 w-4" />
-        ) : (
-          <PanelLeftClose className="h-4 w-4" />
-        ),
-        run: () => onToggleSidebar(),
-      });
-    }
 
     list.push({
       id: "act-logout",
@@ -301,8 +279,6 @@ export function CommandPalette({
     groups,
     theme,
     lang,
-    sidebarCollapsed,
-    onToggleSidebar,
     setActiveGroup,
     toggleTheme,
     toggleLang,
@@ -396,7 +372,7 @@ export function CommandPalette({
 
   return createPortal(
     <div
-      className="backdrop-enter fixed inset-0 z-[85] flex items-start justify-center bg-black/50 px-3 pt-[10vh] backdrop-blur-[3px] sm:px-4 sm:pt-[13vh]"
+      className="backdrop-enter fixed inset-0 z-[85] flex items-start justify-center bg-slate-950/45 px-3 pt-[10vh] backdrop-blur-sm sm:px-4 sm:pt-[12vh]"
       onClick={onClose}
     >
       <div
@@ -405,11 +381,11 @@ export function CommandPalette({
         aria-modal="true"
         aria-label={t("命令面板")}
         tabIndex={-1}
-        className="panel-elevated palette-enter flex max-h-[72vh] w-full max-w-lg flex-col overflow-hidden rounded-xl focus:outline-none"
+        className="panel-elevated palette-enter flex max-h-[72vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl focus:outline-none"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
-        <div className="flex items-center gap-2.5 border-b border-[var(--line)] px-3.5 py-2.5">
+        <div className="flex items-center gap-3 border-b border-[var(--line)] px-4 py-3.5">
           <Search
             aria-hidden="true"
             className="h-4 w-4 shrink-0 text-[var(--muted)]"
@@ -429,16 +405,16 @@ export function CommandPalette({
           <kbd className="kbd-chip shrink-0">Esc</kbd>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-2">
+        <div className="flex-1 overflow-y-auto p-2.5">
           {sections.length === 0 ? (
-            <div className="px-4 py-10 text-center text-xs text-[var(--muted)]">
+            <div className="px-4 py-12 text-center text-xs text-[var(--muted)]">
               {t("未找到匹配的页面或操作")}
             </div>
           ) : (
-            <div className="space-y-2.5">
+            <div className="space-y-3">
               {sections.map((section) => (
                 <div key={section.key}>
-                  <div className="px-2.5 pb-1 text-[11px] font-medium text-[var(--muted)]">
+                  <div className="px-2.5 pb-1.5 text-[11px] font-medium text-[var(--muted)]">
                     {section.title}
                   </div>
                   <div className="space-y-0.5">
@@ -454,7 +430,7 @@ export function CommandPalette({
                           type="button"
                           onMouseEnter={() => setActiveIndex(index)}
                           onClick={() => execute(item)}
-                          className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                          className={`flex w-full items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-colors ${
                             isHighlighted
                               ? isDanger
                                 ? "bg-[var(--bad-soft)] text-[var(--bad)]"
@@ -465,11 +441,11 @@ export function CommandPalette({
                           }`}
                         >
                           <span
-                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border ${
+                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition-colors ${
                               isHighlighted
                                 ? isDanger
                                   ? "border-[var(--bad-line)] bg-[var(--surface)] text-[var(--bad)]"
-                                  : "border-[var(--brand-line)] bg-[var(--surface)] text-[var(--brand)]"
+                                  : "border-[var(--brand-line)] bg-[var(--surface)] text-[var(--brand)] shadow-[var(--shadow-xs)]"
                                 : "border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)]"
                             }`}
                           >
@@ -486,7 +462,7 @@ export function CommandPalette({
                             )}
                           </span>
                           {item.active && (
-                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--brand-ink)]">
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--brand-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--brand-ink)]">
                               <Check className="h-3 w-3" />
                               {t("当前")}
                             </span>
@@ -501,7 +477,7 @@ export function CommandPalette({
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-3 border-t border-[var(--line)] bg-[var(--surface)]/70 px-3.5 py-2 text-[11px] text-[var(--muted)]">
+        <div className="flex items-center justify-between gap-3 border-t border-[var(--line)] bg-[var(--surface-2)]/45 px-4 py-2.5 text-[11px] text-[var(--muted)]">
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1">
               <kbd className="kbd-chip">↑</kbd>

@@ -43,16 +43,24 @@ const TONE_DOT_CLASSES: Record<Tone | "brand", string> = {
 export function Badge({
   children,
   tone = "neutral",
+  dot = false,
   className = "",
 }: {
   children: React.ReactNode;
   tone?: Tone | "brand";
+  dot?: boolean;
   className?: string;
 }) {
   return (
     <span
-      className={`inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium leading-tight ${BADGE_CLASSES[tone]} ${className}`}
+      className={`inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-medium leading-tight ${BADGE_CLASSES[tone]} ${className}`}
     >
+      {dot && (
+        <span
+          aria-hidden="true"
+          className={`h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT_CLASSES[tone]}`}
+        />
+      )}
       {children}
     </span>
   );
@@ -75,24 +83,24 @@ export function Card({
 }) {
   return (
     <section
-      className={`card-surface rounded-xl ${noPadding ? "" : "p-4 sm:p-5"} ${className}`}
+      className={`card-surface rounded-2xl ${noPadding ? "" : "p-5 sm:p-6"} ${className}`}
     >
       {(title || actions) && (
         <div
           className={`flex flex-wrap items-start justify-between gap-3 ${
             noPadding
-              ? "border-b border-[var(--line)] px-4 py-3 sm:px-5 sm:py-3.5"
+              ? "border-b border-[var(--line)] px-5 py-4 sm:px-6"
               : "mb-4"
           }`}
         >
           <div className="min-w-0 max-w-full">
             {title && (
-              <h2 className="break-words text-[15px] font-semibold tracking-tight text-[var(--ink)]">
+              <h2 className="break-words text-[15px] font-semibold tracking-tight text-[var(--ink)] sm:text-base">
                 {title}
               </h2>
             )}
             {subtitle && (
-              <p className="mt-0.5 break-words text-[13px] leading-relaxed text-[var(--muted)]">
+              <p className="mt-1 break-words text-[13px] leading-relaxed text-[var(--muted)]">
                 {subtitle}
               </p>
             )}
@@ -123,22 +131,22 @@ export function PageHeader({
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="mb-4 flex flex-wrap items-start justify-between gap-3 sm:mb-5">
+    <div className="mb-5 flex flex-wrap items-start justify-between gap-3 sm:mb-6">
       <div className="min-w-0 max-w-full">
         {backHref && backLabel && (
           <a
             href={backHref}
-            className="mb-1.5 inline-flex items-center gap-1 text-xs font-medium text-[var(--muted)] transition-colors hover:text-[var(--brand-ink)]"
+            className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--surface)]/80 px-2.5 py-1 text-xs font-medium text-[var(--muted)] shadow-[var(--shadow-xs)] transition-colors hover:border-[var(--brand-line)] hover:text-[var(--brand-ink)]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             {backLabel}
           </a>
         )}
-        <h1 className="break-words text-xl font-semibold tracking-tight text-[var(--ink)] sm:text-[22px]">
+        <h1 className="break-words text-[22px] font-bold tracking-tight text-[var(--ink)] sm:text-2xl">
           {title}
         </h1>
         {subtitle && (
-          <p className="mt-1 break-words text-[13.5px] leading-relaxed text-[var(--muted)]">
+          <p className="mt-1.5 break-words text-[13.5px] leading-relaxed text-[var(--muted)] sm:text-sm">
             {subtitle}
           </p>
         )}
@@ -185,12 +193,18 @@ export function AlertBanner({
   return (
     <div
       role={tone === "bad" ? "alert" : "status"}
-      className={`flex flex-col gap-3 rounded-xl border px-3.5 py-2.5 text-sm sm:flex-row sm:items-start sm:justify-between ${styles[tone]} ${className}`}
+      className={`flex flex-col gap-3 rounded-2xl border px-4 py-3 text-sm sm:flex-row sm:items-start sm:justify-between ${styles[tone]} ${className}`}
     >
       <div className="flex min-w-0 flex-1 items-start gap-2.5">
-        <span className="mt-0.5">{icon}</span>
+        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--surface)]/75">
+          {icon}
+        </span>
         <div className="min-w-0 flex-1 space-y-0.5">
-          {title && <div className="break-words text-[13.5px] font-medium">{title}</div>}
+          {title && (
+            <div className="break-words text-[13.5px] font-semibold">
+              {title}
+            </div>
+          )}
           {children && (
             <div className="break-words text-[13px] leading-relaxed text-[var(--ink-2)]">
               {children}
@@ -222,7 +236,7 @@ export function Toggle({
 }) {
   return (
     <label
-      className={`inline-flex cursor-pointer items-start gap-2.5 select-none ${
+      className={`inline-flex cursor-pointer items-start gap-3 select-none ${
         disabled ? "cursor-not-allowed opacity-50" : ""
       }`}
     >
@@ -232,15 +246,15 @@ export function Toggle({
         aria-checked={checked}
         disabled={disabled}
         onClick={() => !disabled && onChange(!checked)}
-        className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+        className={`relative mt-0.5 inline-flex h-5.5 w-10 shrink-0 items-center rounded-full border transition-all duration-200 ${
           checked
-            ? "border-transparent bg-[var(--brand)]"
+            ? "border-transparent bg-[var(--brand)] shadow-[0_2px_8px_-2px_var(--brand-glow)]"
             : "border-[var(--line-strong)] bg-[var(--surface-3)]"
         }`}
       >
         <span
-          className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
-            checked ? "translate-x-4" : "translate-x-0.5"
+          className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200 ${
+            checked ? "translate-x-5" : "translate-x-0.5"
           }`}
         />
       </button>
@@ -404,7 +418,7 @@ export function Modal({
 
   return createPortal(
     <div
-      className="backdrop-enter fixed inset-0 z-[70] flex items-center justify-center bg-black/55 p-3 backdrop-blur-[3px] sm:p-5"
+      className="backdrop-enter fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/45 p-3 backdrop-blur-sm sm:p-5"
       onClick={onClose}
     >
       <div
@@ -413,16 +427,16 @@ export function Modal({
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        className={`panel-elevated modal-enter flex max-h-[90vh] w-full flex-col overflow-hidden rounded-xl focus:outline-none ${widthClass}`}
+        className={`panel-elevated modal-enter flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl focus:outline-none ${widthClass}`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--line)] px-4 py-3 sm:px-5 sm:py-3.5">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--line)] px-5 py-4 sm:px-6">
           <div className="min-w-0">
-            <h2 className="break-words text-[15px] font-semibold tracking-tight text-[var(--ink)]">
+            <h2 className="break-words text-base font-semibold tracking-tight text-[var(--ink)]">
               {title}
             </h2>
             {subtitle && (
-              <p className="mt-0.5 break-words text-xs text-[var(--muted)]">
+              <p className="mt-0.5 break-words text-xs leading-relaxed text-[var(--muted)]">
                 {subtitle}
               </p>
             )}
@@ -431,18 +445,18 @@ export function Modal({
             type="button"
             aria-label={t("关闭窗口")}
             onClick={onClose}
-            className="shrink-0 rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+            className="shrink-0 rounded-full p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-4 py-3.5 sm:px-5 sm:py-4">
+        <div className="flex-1 overflow-y-auto px-5 py-4 sm:px-6 sm:py-5">
           {children}
         </div>
 
         {footer && (
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--line)] bg-[var(--surface)]/80 px-4 py-3 sm:px-5">
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--line)] bg-[var(--surface-2)]/45 px-5 py-3.5 sm:px-6">
             {footer}
           </div>
         )}
@@ -500,7 +514,7 @@ export function Drawer({
 
   return createPortal(
     <div
-      className={`backdrop-enter fixed inset-0 z-[72] flex bg-black/50 backdrop-blur-[2px] ${
+      className={`backdrop-enter fixed inset-0 z-[72] flex bg-slate-950/45 backdrop-blur-[3px] ${
         side === "left" ? "justify-start" : "justify-end"
       }`}
       onClick={onClose}
@@ -513,18 +527,18 @@ export function Drawer({
         tabIndex={-1}
         className={`panel-elevated flex h-full w-full flex-col overflow-hidden focus:outline-none ${
           side === "left"
-            ? "drawer-enter-left border-r border-l-0"
-            : "drawer-enter-right border-l border-r-0"
+            ? "drawer-enter-left border-r border-l-0 sm:rounded-r-2xl"
+            : "drawer-enter-right border-l border-r-0 sm:rounded-l-2xl"
         } border-y-0 ${widthClass} ${className}`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--line)] px-4 py-3.5 sm:px-5">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--line)] px-5 py-4 sm:px-6">
           <div className="min-w-0 flex-1">
-            <div className="break-words text-[15px] font-semibold tracking-tight text-[var(--ink)]">
+            <div className="break-words text-base font-semibold tracking-tight text-[var(--ink)]">
               {title}
             </div>
             {subtitle && (
-              <div className="mt-0.5 break-words text-xs text-[var(--muted)]">
+              <div className="mt-0.5 break-words text-xs leading-relaxed text-[var(--muted)]">
                 {subtitle}
               </div>
             )}
@@ -535,19 +549,19 @@ export function Drawer({
               type="button"
               aria-label={t("关闭窗口")}
               onClick={onClose}
-              className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+              className="rounded-full p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-5">
+        <div className="flex-1 overflow-y-auto px-5 py-4 sm:px-6 sm:py-5">
           {children}
         </div>
 
         {footer && (
-          <div className="safe-bottom flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--line)] bg-[var(--surface)]/90 px-4 py-3 sm:px-5">
+          <div className="safe-bottom flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--line)] bg-[var(--surface-2)]/45 px-5 py-3.5 sm:px-6">
             {footer}
           </div>
         )}
@@ -867,7 +881,7 @@ export function DropdownMenu({
             {items.map((item, idx) => {
               const isDanger = item.tone === "danger";
               const isActive = idx === activeIndex;
-              const itemClasses = `flex min-h-[34px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors sm:text-[13px] ${
+              const itemClasses = `flex min-h-[36px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs transition-colors sm:text-[13px] ${
                 item.disabled
                   ? "cursor-not-allowed text-[var(--muted)] opacity-45"
                   : isDanger
@@ -1018,7 +1032,7 @@ export function SegmentedControl<T extends string = string>({
       aria-label={ariaLabel}
       className={`${
         fullWidth ? "flex w-full" : "inline-flex"
-      } max-w-full items-center gap-0.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-0.5 ${className}`}
+      } max-w-full items-center gap-1 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/90 p-1 ${className}`}
     >
       {options.map((opt, idx) => {
         const active = opt.value === value;
@@ -1038,18 +1052,18 @@ export function SegmentedControl<T extends string = string>({
             disabled={opt.disabled}
             onClick={() => !opt.disabled && onChange(opt.value)}
             onKeyDown={(e) => handleKeyDown(e, idx)}
-            className={`inline-flex min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md font-medium transition-all ${
+            className={`inline-flex min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-medium transition-all ${
               fullWidth ? "flex-1" : ""
             } ${
               size === "sm"
                 ? "px-2.5 py-1 text-xs"
-                : "px-3 py-1.5 text-[13px]"
+                : "px-3.5 py-1.5 text-[13px]"
             } ${
               opt.disabled
                 ? "cursor-not-allowed text-[var(--muted)] opacity-45"
                 : active
-                  ? "border border-[var(--line)] bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)]"
-                  : "border border-transparent text-[var(--ink-2)] hover:text-[var(--ink)]"
+                  ? "bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)] ring-1 ring-[var(--line)]"
+                  : "text-[var(--ink-2)] hover:text-[var(--ink)]"
             }`}
           >
             {opt.icon && (
@@ -1128,7 +1142,7 @@ export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
       <div className={`relative flex items-center ${containerClassName}`}>
         <Search
           aria-hidden="true"
-          className={`pointer-events-none absolute left-2.5 text-[var(--muted)] ${
+          className={`pointer-events-none absolute left-3 text-[var(--muted)] ${
             size === "sm" ? "h-3.5 w-3.5" : "h-4 w-4"
           }`}
         />
@@ -1147,8 +1161,8 @@ export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
           }}
           className={`field-input ${
             size === "sm"
-              ? "py-1.5 pl-8 pr-8 text-xs"
-              : "py-2 pl-9 pr-9 text-sm"
+              ? "py-1.5 pl-8.5 pr-8 text-xs"
+              : "py-2 pl-9.5 pr-9 text-sm"
           } ${className}`}
           {...rest}
         />
@@ -1157,7 +1171,7 @@ export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
             type="button"
             aria-label={t("清空搜索")}
             onClick={handleClear}
-            className="absolute right-2 rounded-md p-0.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+            className="absolute right-2 rounded-full p-1 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -1165,7 +1179,7 @@ export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
           !value &&
           shortcut &&
           isInteractive && (
-            <kbd className="kbd-chip pointer-events-none absolute right-2">
+            <kbd className="kbd-chip pointer-events-none absolute right-2.5">
               {shortcut}
             </kbd>
           )
@@ -1214,14 +1228,22 @@ export function MetricStat({
             ? "text-[var(--brand-ink)]"
             : "text-[var(--ink)]";
 
+  const progressStyle =
+    tone === "brand" || tone === "info"
+      ? {
+          width: `${clampedProgress}%`,
+          background: "linear-gradient(90deg, var(--brand), var(--brand-2))",
+        }
+      : { width: `${clampedProgress}%` };
+
   return (
     <div
-      className={`card-surface rounded-xl ${
-        compact ? "px-3 py-2.5" : "px-3.5 py-3 sm:px-4 sm:py-3.5"
+      className={`card-surface rounded-2xl ${
+        compact ? "px-3.5 py-3" : "px-4 py-3.5 sm:px-5 sm:py-4"
       } ${className}`}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-[var(--muted)]">
+        <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-[var(--muted)]">
           {tone !== "neutral" && !icon && (
             <span
               aria-hidden="true"
@@ -1231,16 +1253,19 @@ export function MetricStat({
           <span className="truncate">{label}</span>
         </span>
         {icon && (
-          <span className="shrink-0 text-[var(--muted)]" aria-hidden="true">
+          <span
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[var(--surface-2)] text-[var(--muted)]"
+            aria-hidden="true"
+          >
             {icon}
           </span>
         )}
       </div>
 
-      <div className="mt-1.5 flex items-baseline justify-between gap-2">
+      <div className="mt-2 flex items-baseline justify-between gap-2">
         <div
-          className={`min-w-0 truncate font-semibold tracking-tight tabular-nums ${
-            compact ? "text-base" : "text-lg sm:text-xl"
+          className={`min-w-0 truncate font-bold tracking-tight tabular-nums ${
+            compact ? "text-lg" : "text-xl sm:text-2xl"
           } ${valueColor}`}
         >
           {value}
@@ -1253,16 +1278,18 @@ export function MetricStat({
       </div>
 
       {clampedProgress !== null && (
-        <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
+        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
           <div
-            className={`h-full rounded-full transition-[width] duration-300 ${TONE_DOT_CLASSES[tone]}`}
-            style={{ width: `${clampedProgress}%` }}
+            className={`h-full rounded-full transition-[width] duration-300 ${
+              tone === "brand" || tone === "info" ? "" : TONE_DOT_CLASSES[tone]
+            }`}
+            style={progressStyle}
           />
         </div>
       )}
 
       {hint && (
-        <div className="mt-1 truncate text-[11px] text-[var(--muted)]">
+        <div className="mt-1.5 truncate text-[11.5px] text-[var(--muted)]">
           {hint}
         </div>
       )}
@@ -1282,19 +1309,21 @@ export function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--line-strong)] bg-[var(--surface)] px-6 py-10 text-center">
+    <div className="card-surface flex flex-col items-center justify-center rounded-2xl border-dashed border-[var(--line-strong)] px-6 py-12 text-center shadow-none">
       {icon && (
-        <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)]">
+        <div className="mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/80 text-[var(--muted)] shadow-[var(--shadow-xs)]">
           {icon}
         </div>
       )}
-      <h3 className="text-sm font-semibold text-[var(--ink)]">{title}</h3>
+      <h3 className="text-[15px] font-semibold tracking-tight text-[var(--ink)]">
+        {title}
+      </h3>
       {description && (
-        <p className="mt-1 max-w-sm text-xs leading-relaxed text-[var(--muted)]">
+        <p className="mt-1.5 max-w-sm text-[13px] leading-relaxed text-[var(--muted)]">
           {description}
         </p>
       )}
-      {action && <div className="mt-4">{action}</div>}
+      {action && <div className="mt-5">{action}</div>}
     </div>
   );
 }
@@ -1302,16 +1331,16 @@ export function EmptyState({
 export function Skeleton({ kind = "list" }: { kind?: "list" | "report" | "form" }) {
   return (
     <div className="space-y-4" aria-hidden="true">
-      <div className="skeleton-box h-7 w-48 rounded-lg" />
+      <div className="skeleton-box h-7 w-48 rounded-xl" />
       {kind === "report" && (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-4">
           {[0, 1, 2, 3].map((i) => (
-            <div key={i} className="skeleton-box h-20 rounded-xl" />
+            <div key={i} className="skeleton-box h-24 rounded-2xl" />
           ))}
         </div>
       )}
-      <div className="skeleton-box h-56 rounded-xl" />
-      <div className="skeleton-box h-32 rounded-xl" />
+      <div className="skeleton-box h-56 rounded-2xl" />
+      <div className="skeleton-box h-32 rounded-2xl" />
     </div>
   );
 }
@@ -1708,7 +1737,7 @@ export function Select<T extends string | number = string>({
                       e.stopPropagation();
                       if (!opt.disabled) commitValue(opt.value);
                     }}
-                    className={`flex min-h-[34px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors sm:text-[13px] ${
+                    className={`flex min-h-[36px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs transition-colors sm:text-[13px] ${
                       opt.disabled
                         ? "cursor-not-allowed text-[var(--muted)] opacity-45"
                         : isSelected
@@ -1928,8 +1957,8 @@ export function LimitsEditor({
   };
 
   return (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-      <div className="space-y-1">
+    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+      <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2 text-xs font-medium text-[var(--ink-2)]">
           <span>{t("月任务数")}</span>
           <label className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--muted)]">
@@ -1937,6 +1966,7 @@ export function LimitsEditor({
               type="checkbox"
               disabled={disabled}
               checked={tasksUnlimited}
+              className="accent-[var(--brand)]"
               onChange={(e) => {
                 const next = e.target.checked
                   ? -1
@@ -2001,7 +2031,7 @@ export function LimitsEditor({
         />
       </div>
 
-      <div className="space-y-1">
+      <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2 text-xs font-medium text-[var(--ink-2)]">
           <span>{t("月下载额度")}</span>
           <label className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--muted)]">
@@ -2009,6 +2039,7 @@ export function LimitsEditor({
               type="checkbox"
               disabled={disabled}
               checked={dlUnlimited}
+              className="accent-[var(--brand)]"
               onChange={(e) => {
                 const next = e.target.checked
                   ? -1
@@ -2052,7 +2083,7 @@ export function LimitsEditor({
         )}
       </div>
 
-      <div className="space-y-1">
+      <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2 text-xs font-medium text-[var(--ink-2)]">
           <span>{t("月上传额度")}</span>
           <label className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--muted)]">
@@ -2060,6 +2091,7 @@ export function LimitsEditor({
               type="checkbox"
               disabled={disabled}
               checked={ulUnlimited}
+              className="accent-[var(--brand)]"
               onChange={(e) => {
                 const next = e.target.checked
                   ? -1
