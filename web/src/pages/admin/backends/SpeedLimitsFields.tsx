@@ -137,10 +137,10 @@ export function SpeedLimitsFields({
                   onClick={() =>
                     onChange({ ...value, default_download_threads: n })
                   }
-                  className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
+                  className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium tabular-nums transition-colors ${
                     value.default_download_threads === n
                       ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                      : "border-[var(--line)] text-[var(--muted)] hover:text-[var(--ink)]"
+                      : "border-[var(--line)] text-[var(--muted)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
                   }`}
                 >
                   {n}T
@@ -181,10 +181,10 @@ export function SpeedLimitsFields({
                   onClick={() =>
                     onChange({ ...value, default_upload_threads: n })
                   }
-                  className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
+                  className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium tabular-nums transition-colors ${
                     value.default_upload_threads === n
                       ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                      : "border-[var(--line)] text-[var(--muted)] hover:text-[var(--ink)]"
+                      : "border-[var(--line)] text-[var(--muted)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
                   }`}
                 >
                   {n}T

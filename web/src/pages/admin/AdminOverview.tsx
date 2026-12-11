@@ -110,7 +110,7 @@ export function AdminOverview({
   return (
     <div className="space-y-5">
       {/* Instance Health Bento KPIs */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3.5 xl:grid-cols-4">
         <MetricStat
           label={t("测速后端")}
           value={
@@ -165,23 +165,30 @@ export function AdminOverview({
           }
         />
 
-        <div className="card-surface flex flex-col justify-between rounded-xl px-3.5 py-3 sm:px-4 sm:py-3.5">
-          <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--muted)]">
-            <span>{t("运行集成")}</span>
-            <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+        <div className="card-surface flex flex-col justify-between rounded-2xl px-4 py-3.5 sm:px-5 sm:py-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-[var(--muted)]">
+              {t("运行集成")}
+            </span>
+            <span
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[var(--surface-2)] text-[var(--muted)]"
+              aria-hidden="true"
+            >
+              <Radio className="h-3.5 w-3.5" />
+            </span>
           </div>
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            <Badge tone={settings.runtime?.telegram_running ? "ok" : "neutral"}>
+          <div className="mt-2.5 flex flex-wrap gap-1.5">
+            <Badge dot tone={settings.runtime?.telegram_running ? "ok" : "neutral"}>
               Telegram
             </Badge>
-            <Badge tone={settings.runtime?.compat_running ? "ok" : "neutral"}>
+            <Badge dot tone={settings.runtime?.compat_running ? "ok" : "neutral"}>
               Koipy
             </Badge>
-            <Badge tone={settings.substore?.base_url ? "info" : "neutral"}>
+            <Badge dot tone={settings.substore?.base_url ? "info" : "neutral"}>
               Sub-Store
             </Badge>
           </div>
-          <div className="mt-2 flex items-center gap-1 text-[11px] text-[var(--muted)] tabular-nums">
+          <div className="mt-2.5 flex items-center gap-1 text-[11.5px] text-[var(--muted)] tabular-nums">
             <Shield className="h-3 w-3 shrink-0" />
             <span>{t("单次最多 {0} 个后端", settings.task?.max_backends || 1)}</span>
           </div>
@@ -202,15 +209,17 @@ export function AdminOverview({
           checklist.length
         )}
         actions={
-          <div className="flex items-center gap-2 text-xs tabular-nums">
-            <div className="h-1.5 w-20 overflow-hidden rounded-full bg-[var(--surface-2)]">
+          <div className="flex items-center gap-2.5 text-xs tabular-nums">
+            <div className="h-2 w-24 overflow-hidden rounded-full bg-[var(--surface-2)]">
               <div
-                className={`h-full rounded-full transition-[width] duration-300 ${
-                  completedSteps === checklist.length
-                    ? "bg-[var(--ok)]"
-                    : "bg-[var(--brand)]"
-                }`}
-                style={{ width: `${checklistPct}%` }}
+                className="h-full rounded-full transition-[width] duration-300"
+                style={{
+                  width: `${checklistPct}%`,
+                  background:
+                    completedSteps === checklist.length
+                      ? "var(--ok)"
+                      : "linear-gradient(90deg, var(--brand), var(--brand-2))",
+                }}
               />
             </div>
             <Badge tone={completedSteps === checklist.length ? "ok" : "brand"}>
@@ -219,27 +228,35 @@ export function AdminOverview({
           </div>
         }
       >
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {checklist.map((item) => (
             <div
               key={item.id}
-              className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 transition-colors ${
+              className={`flex flex-col justify-between gap-3.5 rounded-2xl border p-4 transition-all ${
                 item.ok
-                  ? "border-[var(--line)] bg-[var(--surface-2)]/30"
-                  : "border-[var(--warn-line)] bg-[var(--warn-soft)]/30"
+                  ? "border-[var(--line)] bg-[var(--surface-2)]/35 hover:border-[var(--line-strong)]"
+                  : "border-[var(--warn-line)] bg-[var(--warn-soft)]/35"
               }`}
             >
-              <div className="flex items-start gap-2.5">
-                {item.ok ? (
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ok)]" />
-                ) : (
-                  <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-[var(--warn)]" />
-                )}
+              <div className="flex items-start gap-3">
+                <span
+                  className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl ${
+                    item.ok
+                      ? "bg-[var(--ok-soft)] text-[var(--ok)]"
+                      : "bg-[var(--warn-soft)] text-[var(--warn)]"
+                  }`}
+                >
+                  {item.ok ? (
+                    <CheckCircle2 className="h-4 w-4" />
+                  ) : (
+                    <CircleAlert className="h-4 w-4" />
+                  )}
+                </span>
                 <div className="min-w-0 flex-1">
-                  <div className="text-[13px] font-semibold text-[var(--ink)]">
+                  <div className="text-[13.5px] font-semibold text-[var(--ink)]">
                     {item.title}
                   </div>
-                  <p className="mt-0.5 break-words text-xs leading-relaxed text-[var(--muted)]">
+                  <p className="mt-1 break-words text-xs leading-relaxed text-[var(--muted)]">
                     {item.desc}
                   </p>
                 </div>
@@ -248,10 +265,10 @@ export function AdminOverview({
                 <button
                   type="button"
                   onClick={() => navigateTo(item.target)}
-                  className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium"
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
                 >
                   {item.actionLabel}
-                  <ArrowRight className="h-3 w-3" />
+                  <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               </div>
             </div>
@@ -260,7 +277,7 @@ export function AdminOverview({
       </Card>
 
       {/* Retention Details & Geo DB Status */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         <Card
           title={
             <span className="inline-flex items-center gap-2">
@@ -272,7 +289,7 @@ export function AdminOverview({
             <button
               type="button"
               onClick={() => navigateTo("admin/members/retention")}
-              className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--brand-ink)]"
+              className="btn-ghost inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-medium text-[var(--brand-ink)]"
             >
               {t("调整策略")}
               <ArrowRight className="h-3 w-3" />
@@ -280,35 +297,35 @@ export function AdminOverview({
           }
         >
           <dl className="grid grid-cols-2 gap-3 text-xs">
-            <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/35 px-3 py-2">
+            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3.5 py-2.5">
               <dt className="text-[11px] text-[var(--muted)]">{t("留存周期")}</dt>
-              <dd className="mt-0.5 font-semibold text-[var(--ink)]">
+              <dd className="mt-1 font-semibold text-[var(--ink)]">
                 {retentionLabel(retention?.days ?? 7)}
               </dd>
             </div>
-            <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/35 px-3 py-2">
+            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3.5 py-2.5">
               <dt className="text-[11px] text-[var(--muted)]">
                 {t("落盘 / 内存临时")}
               </dt>
-              <dd className="mt-0.5 font-semibold tabular-nums text-[var(--ink)]">
+              <dd className="mt-1 font-semibold tabular-nums text-[var(--ink)]">
                 {storedTasks} / {ephemeralTasks}
               </dd>
             </div>
-            <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/35 px-3 py-2">
+            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3.5 py-2.5">
               <dt className="text-[11px] text-[var(--muted)]">
                 {t("最早落盘记录")}
               </dt>
-              <dd className="mt-0.5 truncate tabular-nums text-[var(--ink-2)]">
+              <dd className="mt-1 truncate tabular-nums text-[var(--ink-2)]">
                 {retention?.oldest_task_at
                   ? formatDateTime(retention.oldest_task_at)
                   : "—"}
               </dd>
             </div>
-            <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/35 px-3 py-2">
+            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3.5 py-2.5">
               <dt className="text-[11px] text-[var(--muted)]">
                 {t("最近清理")}
               </dt>
-              <dd className="mt-0.5 truncate tabular-nums text-[var(--ink-2)]">
+              <dd className="mt-1 truncate tabular-nums text-[var(--ink-2)]">
                 {retention?.last_cleanup_at
                   ? t(
                       "{0}（清理 {1} 条）",
@@ -329,7 +346,7 @@ export function AdminOverview({
             </span>
           }
           actions={
-            <Badge tone={geoReady ? "ok" : "warn"}>
+            <Badge dot tone={geoReady ? "ok" : "warn"}>
               {geoLoadedCount}/{geoList.length}
             </Badge>
           }
@@ -339,11 +356,11 @@ export function AdminOverview({
               {t("暂无地理数据库状态上报。")}
             </p>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               {geoList.map((g, i) => (
                 <div
                   key={`${g.kind}-${i}`}
-                  className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/35 px-3 py-2.5 text-xs"
+                  className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3.5 py-3 text-xs"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold uppercase tracking-wide text-[var(--ink)]">
@@ -356,13 +373,13 @@ export function AdminOverview({
                           {formatDateTime(g.updated_at)}
                         </span>
                       )}
-                      <Badge tone={g.source ? "ok" : "warn"}>
+                      <Badge dot tone={g.source ? "ok" : "warn"}>
                         {g.source ? t("已加载") : t("未配置")}
                       </Badge>
                     </div>
                   </div>
                   <div
-                    className={`mt-1 truncate font-mono text-[11px] ${
+                    className={`mt-1.5 truncate font-mono text-[11px] ${
                       g.error && !g.source
                         ? "text-[var(--bad)]"
                         : "text-[var(--muted)]"

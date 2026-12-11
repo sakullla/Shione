@@ -92,7 +92,7 @@ export function AdminAuditTab() {
             nonce: prev.nonce + 1,
           }));
         }}
-        className="flex flex-col gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/30 px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:px-5"
+        className="flex flex-col gap-2.5 border-b border-[var(--line)] bg-[var(--surface-2)]/30 px-5 py-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:px-6"
       >
         <SearchInput
           value={auditQuery}
@@ -120,7 +120,7 @@ export function AdminAuditTab() {
         <div className="flex items-center gap-1.5">
           <button
             type="submit"
-            className="btn-primary shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
+            className="btn-primary shrink-0 whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs font-medium"
           >
             {t("查询")}
           </button>
@@ -178,8 +178,10 @@ export function AdminAuditTab() {
                     <td className="px-4 py-2.5 font-medium text-[var(--ink)]">
                       {entry.actor_name || entry.actor}
                     </td>
-                    <td className="px-4 py-2.5 font-mono text-[var(--brand-ink)]">
-                      {entry.action}
+                    <td className="px-4 py-2.5">
+                      <span className="rounded-md bg-[var(--brand-soft)]/60 px-1.5 py-0.5 font-mono text-[11px] text-[var(--brand-ink)]">
+                        {entry.action}
+                      </span>
                     </td>
                     <td className="break-all px-4 py-2.5 font-mono text-[var(--muted)]">
                       {entry.subject || "—"}
@@ -219,7 +221,7 @@ export function AdminAuditTab() {
       )}
 
       {(applied.offset > 0 || auditList.length > 0) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] bg-[var(--surface-2)]/25 px-4 py-2.5 text-xs sm:px-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] bg-[var(--surface-2)]/25 px-5 py-3 text-xs sm:px-6">
           <span className="tabular-nums text-[var(--muted)]">
             {t("第 {0} 页 · 本页 {1} 条", currentPage, auditList.length)}
           </span>
@@ -233,7 +235,7 @@ export function AdminAuditTab() {
                   offset: Math.max(0, prev.offset - AUDIT_PAGE_SIZE),
                 }))
               }
-              className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium"
+              className="btn-secondary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
               {t("上一页")}
@@ -247,7 +249,7 @@ export function AdminAuditTab() {
                   offset: prev.offset + AUDIT_PAGE_SIZE,
                 }))
               }
-              className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium"
+              className="btn-secondary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium"
             >
               {t("下一页")}
               <ChevronRight className="h-3.5 w-3.5" />

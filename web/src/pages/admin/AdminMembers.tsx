@@ -34,7 +34,7 @@ export function AdminMembers({
 
   return (
     <div className="space-y-5">
-      <div className="max-w-full overflow-x-auto">
+      <div className="max-w-full overflow-x-auto pb-0.5">
         <SegmentedControl<MembersSection>
           ariaLabel={t("成员与系统分区")}
           value={activeTab}

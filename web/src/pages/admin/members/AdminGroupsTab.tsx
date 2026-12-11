@@ -147,7 +147,7 @@ export function AdminGroupsTab({
         noPadding
       >
         {groups.length > 0 && (
-          <div className="flex flex-col gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/30 px-4 py-3 sm:flex-row sm:items-center sm:px-5">
+          <div className="flex flex-col gap-2.5 border-b border-[var(--line)] bg-[var(--surface-2)]/30 px-5 py-3.5 sm:flex-row sm:items-center sm:px-6">
             <SearchInput
               value={search}
               onChange={setSearch}
@@ -191,7 +191,7 @@ export function AdminGroupsTab({
               return (
                 <div
                   key={g.id}
-                  className="flex flex-col gap-3 px-4 py-3.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-5"
+                  className="flex flex-col gap-3 px-5 py-4 text-xs transition-colors hover:bg-[var(--surface-2)]/30 sm:flex-row sm:items-center sm:justify-between sm:px-6"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
@@ -201,7 +201,7 @@ export function AdminGroupsTab({
                       <span className="break-all font-mono text-[var(--muted)]">
                         {g.id}
                       </span>
-                      <Badge tone={g.enabled ? "ok" : "neutral"}>
+                      <Badge dot tone={g.enabled ? "ok" : "neutral"}>
                         {g.enabled ? t("已启用") : t("已停用")}
                       </Badge>
                       {g.enabled && g.policy && !g.policy.enabled && (
@@ -247,7 +247,7 @@ export function AdminGroupsTab({
                     <button
                       type="button"
                       onClick={() => openGroupSpaceManage(g.id)}
-                      className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--brand-ink)]"
+                      className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium text-[var(--brand-ink)]"
                     >
                       <SlidersHorizontal className="h-3.5 w-3.5" />
                       {t("群空间管理")}
@@ -267,7 +267,7 @@ export function AdminGroupsTab({
                         });
                         setModalOpen(true);
                       }}
-                      className="btn-secondary whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
+                      className="btn-secondary whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
                     >
                       {t("编辑分配")}
                     </button>
@@ -394,10 +394,10 @@ export function AdminGroupsTab({
                           : [...p.backends, b.id],
                       }))
                     }
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium ${
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
                       active
-                        ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                        : "border-[var(--line-strong)] text-[var(--muted)]"
+                        ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
+                        : "border-[var(--line-strong)] text-[var(--muted)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
                     }`}
                   >
                     <span>{b.name}</span>

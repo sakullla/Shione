@@ -10,11 +10,7 @@ import { t } from "@/i18n";
 import { useApp } from "@/context/AppContext";
 import { api } from "@/lib/api";
 import { navigateTo, type AdminModule } from "@/lib/router";
-import {
-  AlertBanner,
-  PageHeader,
-  Skeleton,
-} from "@/components/ui";
+import { AlertBanner, Skeleton } from "@/components/ui";
 import { AdminOverview } from "./AdminOverview";
 import { AdminBackends } from "./AdminBackends";
 import { AdminTesting } from "./AdminTesting";
@@ -84,6 +80,7 @@ export function AdminPage({
     label: string;
     icon: React.ReactNode;
     badge?: string;
+    badgeTone?: "ok" | "neutral";
   }[] = [
     {
       id: "overview",
@@ -95,6 +92,7 @@ export function AdminPage({
       label: t("测速后端"),
       icon: <Server className="h-4 w-4" />,
       badge: `${onlineBackends}/${backends.length}`,
+      badgeTone: onlineBackends > 0 ? "ok" : "neutral",
     },
     {
       id: "testing",
@@ -113,15 +111,11 @@ export function AdminPage({
     },
   ];
 
+  const activeModuleMeta =
+    modules.find((m) => m.id === module) || modules[0];
+
   return (
     <div className="space-y-5">
-      <PageHeader
-        title={t("管理控制台")}
-        subtitle={t(
-          "扁平化实例管理视图：总览、测速后端与执行参数、检测能力、集成接入及成员与系统。"
-        )}
-      />
-
       {error && (
         <AlertBanner
           tone="bad"
@@ -129,7 +123,7 @@ export function AdminPage({
             <button
               type="button"
               onClick={loadAll}
-              className="btn-secondary rounded-lg px-3 py-1.5 text-xs"
+              className="btn-secondary rounded-xl px-3.5 py-1.5 text-xs font-medium"
             >
               {t("重试")}
             </button>
@@ -139,103 +133,116 @@ export function AdminPage({
         </AlertBanner>
       )}
 
-      {/* Flattened Horizontal Module Navigation (replaces nested inner desktop sidebar) */}
-      <nav
-        aria-label={t("管理模块")}
-        role="tablist"
-        className="-mx-1 flex items-center gap-1 overflow-x-auto border-b border-[var(--line)] px-1 pb-px"
-      >
-        {modules.map((m) => {
-          const active = module === m.id;
-          return (
-            <button
-              key={m.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => navigateTo(`admin/${m.id}`)}
-              className={`group relative inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-t-lg px-3.5 py-2.5 text-[13px] font-medium transition-colors ${
-                active
-                  ? "text-[var(--brand-ink)]"
-                  : "text-[var(--ink-2)] hover:bg-[var(--surface-2)]/60 hover:text-[var(--ink)]"
-              }`}
-            >
-              <span
-                className={
-                  active
-                    ? "text-[var(--brand)]"
-                    : "text-[var(--muted)] group-hover:text-[var(--ink)]"
-                }
-              >
-                {m.icon}
-              </span>
-              <span>{m.label}</span>
-              {m.badge && (
-                <span
-                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium tabular-nums ${
+      {/* Standalone Admin Workspace: Single-layer Module Rail + Spacious Content Canvas */}
+      <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:gap-7">
+        <aside className="lg:sticky lg:top-20 lg:w-56 lg:shrink-0">
+          <div className="mb-3 hidden px-2 lg:block">
+            <h1 className="text-lg font-bold tracking-tight text-[var(--ink)]">
+              {t("管理控制台")}
+            </h1>
+            <p className="mt-0.5 text-xs text-[var(--muted)]">
+              {activeModuleMeta.label}
+            </p>
+          </div>
+
+          <nav
+            aria-label={t("管理模块")}
+            role="tablist"
+            className="card-surface flex items-center gap-1 overflow-x-auto rounded-2xl p-1.5 lg:flex-col lg:items-stretch lg:overflow-visible lg:p-2"
+          >
+            {modules.map((m) => {
+              const active = module === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => navigateTo(`admin/${m.id}`)}
+                  className={`group inline-flex shrink-0 items-center justify-between gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-[13px] font-medium transition-all lg:w-full lg:px-3.5 lg:py-2.5 ${
                     active
-                      ? "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                      : "bg-[var(--surface-2)] text-[var(--muted)]"
+                      ? "bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[var(--shadow-xs)] ring-1 ring-inset ring-[var(--brand-line)]"
+                      : "text-[var(--ink-2)] hover:bg-[var(--surface-2)]/75 hover:text-[var(--ink)]"
                   }`}
                 >
-                  {m.badge}
-                </span>
-              )}
-              {active && (
-                <span
-                  aria-hidden="true"
-                  className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-[var(--brand)]"
-                />
-              )}
-            </button>
-          );
-        })}
-      </nav>
+                  <span className="inline-flex min-w-0 items-center gap-2.5">
+                    <span
+                      className={
+                        active
+                          ? "text-[var(--brand)]"
+                          : "text-[var(--muted)] group-hover:text-[var(--ink)]"
+                      }
+                    >
+                      {m.icon}
+                    </span>
+                    <span className="truncate">{m.label}</span>
+                  </span>
+                  {m.badge && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                        active
+                          ? "bg-[var(--surface)]/85 text-[var(--brand-ink)]"
+                          : m.badgeTone === "ok"
+                            ? "bg-[var(--ok-soft)] text-[var(--ok)]"
+                            : "bg-[var(--surface-2)] text-[var(--muted)]"
+                      }`}
+                    >
+                      {m.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </aside>
 
-      <div className="min-w-0">
-        {loading || !settings ? (
-          <Skeleton kind="form" />
-        ) : module === "overview" ? (
-          <AdminOverview settings={settings} backends={backends} />
-        ) : module === "backends" ? (
-          <AdminBackends
-            settings={settings}
-            backends={backends}
-            onReload={loadAll}
-          />
-        ) : module === "testing" ? (
-          <AdminTesting
-            subTab={sub}
-            settings={settings}
-            backends={backends}
-            onReload={loadAll}
-            onSubTabChange={(nextSub) =>
-              navigateTo(`admin/testing/${nextSub}`)
-            }
-          />
-        ) : module === "integrations" ? (
-          <AdminIntegrations
-            subTab={sub}
-            settings={settings}
-            backends={backends}
-            onReload={loadAll}
-            onSubTabChange={(nextSub) =>
-              navigateTo(
-                nextSub ? `admin/integrations/${nextSub}` : "admin/integrations"
-              )
-            }
-          />
-        ) : (
-          <AdminMembers
-            subTab={sub}
-            settings={settings}
-            backends={backends}
-            onReload={loadAll}
-            onSubTabChange={(nextSub) =>
-              navigateTo(`admin/members/${nextSub}`)
-            }
-          />
-        )}
+        <div className="min-w-0 flex-1">
+          {loading || !settings ? (
+            <Skeleton kind="form" />
+          ) : module === "overview" ? (
+            <AdminOverview settings={settings} backends={backends} />
+          ) : module === "backends" ? (
+            <AdminBackends
+              settings={settings}
+              backends={backends}
+              onReload={loadAll}
+            />
+          ) : module === "testing" ? (
+            <AdminTesting
+              subTab={sub}
+              settings={settings}
+              backends={backends}
+              onReload={loadAll}
+              onSubTabChange={(nextSub) =>
+                navigateTo(`admin/testing/${nextSub}`)
+              }
+            />
+          ) : module === "integrations" ? (
+            <AdminIntegrations
+              subTab={sub}
+              settings={settings}
+              backends={backends}
+              onReload={loadAll}
+              onSubTabChange={(nextSub) =>
+                navigateTo(
+                  nextSub
+                    ? `admin/integrations/${nextSub}`
+                    : "admin/integrations"
+                )
+              }
+            />
+          ) : (
+            <AdminMembers
+              subTab={sub}
+              settings={settings}
+              backends={backends}
+              onReload={loadAll}
+              onSubTabChange={(nextSub) =>
+                navigateTo(`admin/members/${nextSub}`)
+              }
+            />
+          )}
+        </div>
       </div>
     </div>
   );

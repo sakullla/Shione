@@ -360,7 +360,7 @@ export function AdminReportRetentionTab({
             retention?.stored_tasks ?? 0
           )}
         >
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {RETENTION_TILES.map((tile) => {
               const active = retDays === tile.days;
               return (
@@ -369,12 +369,12 @@ export function AdminReportRetentionTab({
                   type="button"
                   disabled={retSaving}
                   onClick={() => saveRetention(tile.days)}
-                  className={`rounded-xl border p-3.5 text-left transition-all ${
+                  className={`rounded-2xl border p-4 text-left transition-all ${
                     active
-                      ? "border-[var(--brand)] bg-[var(--brand-soft)]/75"
+                      ? "border-[var(--brand)] bg-[var(--brand-soft)]/75 shadow-[var(--shadow-xs)] ring-1 ring-inset ring-[var(--brand-line)]"
                       : tile.days === 0
-                        ? "border-[var(--line)] hover:border-[var(--bad-line)]"
-                        : "border-[var(--line)] hover:border-[var(--line-strong)]"
+                        ? "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--bad-line)]"
+                        : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)]"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -441,7 +441,7 @@ export function AdminReportRetentionTab({
               {settings.geo!.map((g, i) => (
                 <div
                   key={i}
-                  className="rounded-xl border border-[var(--line)] p-3.5 text-xs"
+                  className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4 text-xs"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold uppercase text-[var(--ink)]">
@@ -454,7 +454,7 @@ export function AdminReportRetentionTab({
                           {formatDateTime(g.updated_at)}
                         </span>
                       )}
-                      <Badge tone={g.source ? "ok" : "warn"}>
+                      <Badge dot tone={g.source ? "ok" : "warn"}>
                         {g.source ? t("已加载") : t("未配置")}
                       </Badge>
                     </div>
@@ -475,6 +475,7 @@ export function AdminReportRetentionTab({
         )}
 
         <Card
+          className="border-[var(--bad-line)]"
           title={
             <span className="inline-flex items-center gap-1.5 text-[var(--bad)]">
               <ShieldAlert className="h-4 w-4" />

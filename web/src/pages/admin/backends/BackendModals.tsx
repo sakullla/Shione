@@ -147,7 +147,7 @@ export function CommandTabsPanel({
         : commands.shell;
 
   return (
-    <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-4">
+    <div className="space-y-3 rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <SegmentedControl<CmdTab>
           size="sm"
@@ -170,7 +170,7 @@ export function CommandTabsPanel({
                 onCopyOrDownload?.();
                 toast(t("已下载 {0}", filename), "ok");
               }}
-              className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+              className="btn-secondary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium"
             >
               <Download className="h-3.5 w-3.5" />
               {t("下载 compose.yaml")}
@@ -186,7 +186,7 @@ export function CommandTabsPanel({
                 ok ? "ok" : "error"
               );
             }}
-            className="btn-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+            className="btn-primary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium"
           >
             <Copy className="h-3.5 w-3.5" />
             {tab === "compose" ? t("复制 YAML") : t("复制命令")}

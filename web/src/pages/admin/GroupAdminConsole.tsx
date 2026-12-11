@@ -12,6 +12,7 @@ import {
   Lock,
   Pin,
   RotateCcw,
+  Save,
   Server,
   Shield,
   Sparkles,
@@ -415,7 +416,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
     policy.listed_only && parsedAllowlist.invalid.length > 0;
 
   return (
-    <div className="space-y-5">
+    <div className="mx-auto max-w-5xl space-y-5">
       <PageHeader
         title={t("群空间管理")}
         subtitle={`${group.name} (${group.id})`}
@@ -425,13 +426,14 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
               <button
                 type="button"
                 onClick={backToInstanceGroups}
-                className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+                className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 {t("返回群组管理")}
               </button>
             )}
             <Badge
+              dot
               tone={group.enabled ? (policy.enabled ? "ok" : "warn") : "bad"}
             >
               {!group.enabled
@@ -450,263 +452,321 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
         </AlertBanner>
       )}
 
-      <Card
-        title={t("群内测试策略与默认配置")}
-        subtitle={t(
-          "一站式管理本群测速开关、结果可见性、可用测速后端、群默认测试项、群默认测速后端、白名单与月度额度。"
-        )}
-      >
-        <form onSubmit={save} className="space-y-5">
-          {/* Master Enable + Whitelist toggles */}
-          <div className="flex flex-wrap gap-5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 px-3.5 py-3">
-            <Toggle
-              checked={policy.enabled}
-              onChange={(v) => setPolicy((p) => (p ? { ...p, enabled: v } : p))}
-              label={t("启用群内测速")}
-            />
-            <Toggle
-              checked={policy.listed_only}
-              onChange={(v) =>
-                setPolicy((p) => (p ? { ...p, listed_only: v } : p))
-              }
-              label={t("仅白名单成员可使用")}
-            />
-          </div>
-
-          {/* 3-State Result Visibility Selector */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[var(--ink)]">
-                {t("群内结果可见性与推送策略")}
-              </span>
-              <span className="text-[11px] text-[var(--muted)]">
-                {t("互斥三选一")}
-              </span>
+      <form onSubmit={save} className="space-y-5">
+        {/* Card 1: Core Switches, Result Visibility & Whitelist */}
+        <Card
+          title={t("群内测试策略与默认配置")}
+          subtitle={t(
+            "一站式管理本群测速开关、结果可见性、可用测速后端、群默认测试项、群默认测速后端、白名单与月度额度。"
+          )}
+        >
+          <div className="space-y-5">
+            {/* Master Enable + Whitelist toggles */}
+            <div className="flex flex-wrap gap-x-8 gap-y-3 rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-4 py-3.5">
+              <Toggle
+                checked={policy.enabled}
+                onChange={(v) =>
+                  setPolicy((p) => (p ? { ...p, enabled: v } : p))
+                }
+                label={t("启用群内测速")}
+              />
+              <Toggle
+                checked={policy.listed_only}
+                onChange={(v) =>
+                  setPolicy((p) => (p ? { ...p, listed_only: v } : p))
+                }
+                label={t("仅白名单成员可使用")}
+              />
             </div>
-            <div
-              role="radiogroup"
-              aria-label={t("群内结果可见性与推送策略")}
-              className="grid grid-cols-1 gap-2.5 sm:grid-cols-3"
-            >
-              {visibilityCards.map((card) => {
-                const active = visibilityMode === card.id;
-                return (
-                  <button
-                    key={card.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    onClick={() => setVisibilityMode(card.id)}
-                    className={`flex flex-col items-start rounded-xl border p-3 text-left transition-all ${
-                      active
-                        ? "border-[var(--brand)] bg-[var(--brand-soft)]/70 shadow-[var(--shadow-xs)]"
-                        : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)]"
+
+            {/* 3-State Result Visibility Selector */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--ink)]">
+                  {t("群内结果可见性与推送策略")}
+                </span>
+                <span className="text-[11px] text-[var(--muted)]">
+                  {t("互斥三选一")}
+                </span>
+              </div>
+              <div
+                role="radiogroup"
+                aria-label={t("群内结果可见性与推送策略")}
+                className="grid grid-cols-1 gap-3 sm:grid-cols-3"
+              >
+                {visibilityCards.map((card) => {
+                  const active = visibilityMode === card.id;
+                  return (
+                    <button
+                      key={card.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => setVisibilityMode(card.id)}
+                      className={`flex flex-col items-start rounded-2xl border p-4 text-left transition-all ${
+                        active
+                          ? "border-[var(--brand)] bg-[var(--brand-soft)]/70 shadow-[var(--shadow-xs)] ring-1 ring-inset ring-[var(--brand-line)]"
+                          : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)]"
+                      }`}
+                    >
+                      <div className="flex w-full items-center justify-between gap-2">
+                        <span
+                          className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
+                            active
+                              ? "text-[var(--brand-ink)]"
+                              : "text-[var(--ink)]"
+                          }`}
+                        >
+                          {card.icon}
+                          {card.title}
+                        </span>
+                        <span
+                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2 ${
+                            active
+                              ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
+                              : "border-[var(--line-strong)]"
+                          }`}
+                        >
+                          {active && <Check className="h-2.5 w-2.5" />}
+                        </span>
+                      </div>
+                      <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--muted)]">
+                        {card.desc}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Allowlist */}
+            {policy.listed_only && (
+              <div className="space-y-1.5 border-t border-[var(--line)] pt-4">
+                <label className="block space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span>{t("白名单 Telegram ID（逗号分隔）")}</span>
+                    <span className="font-normal tabular-nums text-[var(--muted)]">
+                      {t("已识别 {0} 个有效 ID", parsedAllowlist.users.length)}
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    value={allowUsersText}
+                    onChange={(e) => setAllowUsersText(e.target.value)}
+                    placeholder="123456789, 987654321"
+                    aria-invalid={hasInvalidAllowlist}
+                    className={`field-input font-mono ${
+                      hasInvalidAllowlist ? "border-[var(--bad)]" : ""
                     }`}
-                  >
-                    <div className="flex w-full items-center justify-between gap-2">
-                      <span
-                        className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
-                          active ? "text-[var(--brand-ink)]" : "text-[var(--ink)]"
+                  />
+                </label>
+                {hasInvalidAllowlist ? (
+                  <p className="text-[11px] text-[var(--bad)]">
+                    {t(
+                      "白名单仅支持正整数 Telegram 用户 ID，以下条目格式无效：{0}",
+                      parsedAllowlist.invalid.join(", ")
+                    )}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-[var(--muted)]">
+                    {t("使用逗号、空格或换行分隔多个数字 Telegram ID。")}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </Card>
+
+        {/* Card 2: Group Enabled & Default Backends */}
+        <Card
+          title={
+            <span className="inline-flex items-center gap-2">
+              <Server className="h-4 w-4 text-[var(--brand)]" />
+              {t("测速后端")}
+            </span>
+          }
+          actions={
+            <Badge tone={defaultBackends.length > 0 ? "brand" : "neutral"}>
+              {defaultBackends.length > 0
+                ? t("已固定 {0} 个后端", defaultBackends.length)
+                : t("每次手动选择")}
+            </Badge>
+          }
+        >
+          <div className="space-y-5">
+            {/* Allocated & Enabled Backends — preserves exact role="group" / role="checkbox" / innerText contract */}
+            <fieldset className="space-y-2">
+              <legend className="mb-1.5 text-xs font-semibold text-[var(--ink)]">
+                {t("群内可用测速后端")}
+              </legend>
+              {grantedOptions.length === 0 ? (
+                <p className="text-xs text-[var(--muted)]">
+                  {t("实例管理员尚未给本群分配测速后端。")}
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {grantedOptions.map((o) => {
+                    const active = policy.backends.includes(o.id);
+                    return (
+                      <button
+                        key={o.id}
+                        type="button"
+                        role="checkbox"
+                        aria-checked={active}
+                        onClick={() => toggleBackend(o.id)}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-all ${
+                          active
+                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
+                            : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
                         }`}
                       >
-                        {card.icon}
-                        {card.title}
-                      </span>
-                      <span
-                        className={`h-3.5 w-3.5 shrink-0 rounded-full border-2 ${
-                          active
-                            ? "border-[var(--brand)] bg-[var(--brand)]"
-                            : "border-[var(--line-strong)]"
-                        }`}
-                      />
-                    </div>
-                    <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--muted)]">
-                      {card.desc}
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Allocated & Enabled Backends */}
-          <fieldset className="space-y-1.5 border-t border-[var(--line)] pt-4">
-            <legend className="mb-1.5 text-xs font-semibold text-[var(--ink)]">
-              {t("群内可用测速后端")}
-            </legend>
-            {grantedOptions.length === 0 ? (
-              <p className="text-xs text-[var(--muted)]">
-                {t("实例管理员尚未给本群分配测速后端。")}
+                        {o.state && (
+                          <span
+                            title={o.state === "online" ? t("在线") : t("离线")}
+                            className={`h-2 w-2 rounded-full ${
+                              o.state === "online"
+                                ? "bg-[var(--ok)]"
+                                : "bg-[var(--bad)]"
+                            }`}
+                          />
+                        )}
+                        <span>{o.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <p className="text-[11px] text-[var(--muted)]">
+                {grantedOptions.length > 0 && enabledCount === 0
+                  ? t("未启用任何测速后端时，群成员无法在本群发起测试。")
+                  : t("选项为实例管理员分配给本群的测速后端；新分配的后端默认启用。")}
               </p>
-            ) : (
-              <div className="flex flex-wrap gap-1.5">
-                {grantedOptions.map((o) => {
-                  const active = policy.backends.includes(o.id);
-                  return (
-                    <button
-                      key={o.id}
-                      type="button"
-                      role="checkbox"
-                      aria-checked={active}
-                      onClick={() => toggleBackend(o.id)}
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
-                        active
-                          ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                          : "border-[var(--line-strong)] text-[var(--muted)] hover:text-[var(--ink)]"
-                      }`}
-                    >
-                      {o.state && (
-                        <span
-                          title={o.state === "online" ? t("在线") : t("离线")}
-                          className={`h-2 w-2 rounded-full ${
-                            o.state === "online"
-                              ? "bg-[var(--ok)]"
-                              : "bg-[var(--bad)]"
-                          }`}
-                        />
-                      )}
-                      <span>{o.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-            <p className="text-[11px] text-[var(--muted)]">
-              {grantedOptions.length > 0 && enabledCount === 0
-                ? t("未启用任何测速后端时，群成员无法在本群发起测试。")
-                : t("选项为实例管理员分配给本群的测速后端；新分配的后端默认启用。")}
-            </p>
-          </fieldset>
+            </fieldset>
 
-          {/* Group Default Backends (R1) */}
-          <div className="space-y-2 border-t border-[var(--line)] pt-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
-                <Server className="h-3.5 w-3.5 text-[var(--brand)]" />
+            {/* Group Default Backends */}
+            <div className="space-y-2.5 border-t border-[var(--line)] pt-5">
+              <span className="block text-xs font-semibold text-[var(--ink)]">
                 {t("群默认测速后端")}
               </span>
-              <Badge tone={defaultBackends.length > 0 ? "brand" : "neutral"}>
-                {defaultBackends.length > 0
-                  ? t("已固定 {0} 个后端", defaultBackends.length)
-                  : t("每次手动选择")}
-              </Badge>
-            </div>
-            <p className="text-[11px] leading-relaxed text-[var(--muted)]">
-              {t(
-                "未固定时：仅 1 个在线测速后端自动选中；2 个及以上在线后端时，群内 /invite、/test@bot 与 Web 群空间均先引导点选，绝不静默代选。"
-              )}
-            </p>
-
-            {enabledOptions.length === 0 ? (
-              <p className="text-xs text-[var(--muted)]">
-                {t("请先在上方启用至少 1 个测速后端。")}
+              <p className="text-[11.5px] leading-relaxed text-[var(--muted)]">
+                {t(
+                  "未固定时：仅 1 个在线测速后端自动选中；2 个及以上在线后端时，群内 /invite、/test@bot 与 Web 群空间均先引导点选，绝不静默代选。"
+                )}
               </p>
-            ) : (
-              <div className="flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  aria-pressed={defaultBackends.length === 0}
-                  onClick={() =>
-                    setPolicy((p) => (p ? { ...p, default_backends: [] } : p))
-                  }
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
-                    defaultBackends.length === 0
-                      ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                      : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)]"
-                  }`}
-                >
-                  {defaultBackends.length === 0 && (
-                    <Check className="h-3 w-3 text-[var(--brand)]" />
-                  )}
-                  {t("每次手动选择（推荐）")}
-                </button>
-                {enabledOptions.map((o) => {
-                  const checked = defaultBackends.includes(o.id);
-                  const unavailable = !o.state || o.state === "offline";
-                  const blocked = unavailable && !checked;
-                  return (
-                    <button
-                      key={o.id}
-                      type="button"
-                      disabled={blocked}
-                      aria-pressed={checked}
-                      onClick={() => toggleDefaultBackend(o.id)}
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
-                        blocked
-                          ? "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)] opacity-55"
-                          : checked
-                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                            : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)]"
-                      }`}
-                    >
-                      {o.state && (
-                        <span
-                          className={`h-2 w-2 rounded-full ${
-                            o.state === "online"
-                              ? "bg-[var(--ok)]"
-                              : "bg-[var(--muted)]"
-                          }`}
-                        />
-                      )}
-                      <span>{o.label}</span>
-                      {unavailable && (
-                        <span className="text-[10px] text-[var(--muted)]">
-                          ({o.state ? t("离线") : t("不可用")})
-                        </span>
-                      )}
-                      {checked && <Check className="h-3 w-3" />}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
 
-            {offlinePinned.length > 0 && (
-              <div className="flex items-center gap-2 rounded-lg border border-[var(--warn-line)] bg-[var(--warn-soft)]/70 px-3 py-2 text-xs text-[var(--ink)]">
-                <AlertCircle className="h-4 w-4 shrink-0 text-[var(--warn)]" />
-                <span>
-                  {t(
-                    "已固定的群默认后端（{0}）当前离线；离线期间多后端模式下将自动退回手动选择。",
-                    offlinePinned.map((o) => o.label).join(", ")
-                  )}
-                </span>
-              </div>
-            )}
+              {enabledOptions.length === 0 ? (
+                <p className="text-xs text-[var(--muted)]">
+                  {t("请先在上方启用至少 1 个测速后端。")}
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    aria-pressed={defaultBackends.length === 0}
+                    onClick={() =>
+                      setPolicy((p) => (p ? { ...p, default_backends: [] } : p))
+                    }
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-all ${
+                      defaultBackends.length === 0
+                        ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
+                        : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)]"
+                    }`}
+                  >
+                    {defaultBackends.length === 0 && (
+                      <Check className="h-3 w-3 text-[var(--brand)]" />
+                    )}
+                    {t("每次手动选择（推荐）")}
+                  </button>
+                  {enabledOptions.map((o) => {
+                    const checked = defaultBackends.includes(o.id);
+                    const unavailable = !o.state || o.state === "offline";
+                    const blocked = unavailable && !checked;
+                    return (
+                      <button
+                        key={o.id}
+                        type="button"
+                        disabled={blocked}
+                        aria-pressed={checked}
+                        onClick={() => toggleDefaultBackend(o.id)}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-all ${
+                          blocked
+                            ? "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)] opacity-55"
+                            : checked
+                              ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
+                              : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)]"
+                        }`}
+                      >
+                        {o.state && (
+                          <span
+                            className={`h-2 w-2 rounded-full ${
+                              o.state === "online"
+                                ? "bg-[var(--ok)]"
+                                : "bg-[var(--muted)]"
+                            }`}
+                          />
+                        )}
+                        <span>{o.label}</span>
+                        {unavailable && (
+                          <span className="text-[10px] text-[var(--muted)]">
+                            ({o.state ? t("离线") : t("不可用")})
+                          </span>
+                        )}
+                        {checked && <Check className="h-3 w-3" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {offlinePinned.length > 0 && (
+                <div className="flex items-center gap-2 rounded-xl border border-[var(--warn-line)] bg-[var(--warn-soft)]/70 px-3.5 py-2.5 text-xs text-[var(--ink)]">
+                  <AlertCircle className="h-4 w-4 shrink-0 text-[var(--warn)]" />
+                  <span>
+                    {t(
+                      "已固定的群默认后端（{0}）当前离线；离线期间多后端模式下将自动退回手动选择。",
+                      offlinePinned.map((o) => o.label).join(", ")
+                    )}
+                  </span>
+                </div>
+              )}
+            </div>
           </div>
+        </Card>
 
-          {/* Group Default Test Items (R1) */}
-          <div className="space-y-2.5 border-t border-[var(--line)] pt-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
-                  <Pin className="h-3.5 w-3.5 text-[var(--brand)]" />
-                  {t("群默认测试项目")}
-                </span>
-                <Badge tone={defaultItems.length > 0 ? "brand" : "neutral"}>
-                  {defaultItems.length > 0
-                    ? t("已自定义 {0} 项", defaultItems.length)
-                    : t("沿用系统默认（极速连通）")}
-                </Badge>
-              </div>
+        {/* Card 3: Group Default Test Items */}
+        <Card
+          title={
+            <span className="inline-flex items-center gap-2">
+              <Pin className="h-4 w-4 text-[var(--brand)]" />
+              {t("群默认测试项目")}
+            </span>
+          }
+          subtitle={t(
+            "本群 /invite、/test@bot 与 Web 群空间默认采用此测试项目组合，不受成员个人默认配置覆盖。"
+          )}
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone={defaultItems.length > 0 ? "brand" : "neutral"}>
+                {defaultItems.length > 0
+                  ? t("已自定义 {0} 项", defaultItems.length)
+                  : t("沿用系统默认（极速连通）")}
+              </Badge>
               {defaultItems.length > 0 && (
                 <button
                   type="button"
                   onClick={() =>
                     setPolicy((p) => (p ? { ...p, default_items: [] } : p))
                   }
-                  className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                  className="btn-ghost inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
                 >
                   <RotateCcw className="h-3 w-3" />
                   {t("恢复系统默认")}
                 </button>
               )}
             </div>
-            <p className="text-[11px] leading-relaxed text-[var(--muted)]">
-              {t(
-                "本群 /invite、/test@bot 与 Web 群空间默认采用此测试项目组合，不受成员个人默认配置覆盖。"
-              )}
-            </p>
-
+          }
+        >
+          <div className="space-y-3.5">
             {quickPresets.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-xs text-[var(--muted)]">
@@ -722,9 +782,11 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                         p ? { ...p, default_items: [...(qp.items || [])] } : p
                       )
                     }
-                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-2)] transition-colors hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)]/50 hover:text-[var(--brand-ink)]"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--line-strong)] bg-[var(--surface)] px-3 py-1 text-xs font-medium text-[var(--ink-2)] transition-all hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)]/55 hover:text-[var(--brand-ink)]"
                   >
-                    {presetIcon(qp.id)}
+                    <span className="text-[var(--brand)]">
+                      {presetIcon(qp.id)}
+                    </span>
                     <span>{qp.name}</span>
                     <span className="text-[10px] opacity-65 tabular-nums">
                       {(qp.items || []).length}
@@ -739,7 +801,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                 {defaultItems.map((id) => (
                   <span
                     key={id}
-                    className="inline-flex items-center gap-1 rounded-md border border-[var(--brand-line)] bg-[var(--brand-soft)]/60 px-2 py-0.5 text-xs font-medium text-[var(--brand-ink)]"
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--brand-line)] bg-[var(--brand-soft)]/65 px-2.5 py-0.5 text-xs font-medium text-[var(--brand-ink)]"
                   >
                     <span>{itemsById.get(id)?.label || id}</span>
                     <button
@@ -757,7 +819,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                             : p
                         )
                       }
-                      className="rounded p-0.5 hover:bg-[var(--brand-soft)]"
+                      className="rounded-full p-0.5 hover:bg-[var(--brand-soft)]"
                     >
                       <X className="h-3 w-3" />
                     </button>
@@ -767,8 +829,8 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
             )}
 
             {offeredItems.length > 0 ? (
-              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/30 p-3.5">
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4">
+                <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[var(--ink)]">
                     {t("勾选群默认测试项目")}
                   </span>
@@ -777,10 +839,10 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                     value={itemSearch}
                     onChange={setItemSearch}
                     placeholder={t("搜索检测项名称或 ID…")}
-                    containerClassName="w-full sm:w-56"
+                    containerClassName="w-full sm:w-60"
                   />
                 </div>
-                <div className="space-y-3">
+                <div className="space-y-3.5">
                   {groupedItems.map(([cat, list]) => {
                     const enabledList = list.filter((it) => it.enabled);
                     const pickedCount = list.filter((it) =>
@@ -795,7 +857,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                               ({pickedCount}/{enabledList.length})
                             </span>
                           </span>
-                          <div className="flex items-center gap-2 text-[11px]">
+                          <div className="flex items-center gap-2.5 text-[11px]">
                             {enabledList.length > 0 &&
                               pickedCount < enabledList.length && (
                                 <button
@@ -859,9 +921,9 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                                     ? item.description || ""
                                     : item.reason || t("当前不可用")
                                 }
-                                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-all ${
                                   checked
-                                    ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                                    ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[var(--shadow-xs)]"
                                     : item.enabled
                                       ? "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)]"
                                       : "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)] opacity-55"
@@ -879,67 +941,38 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                 </div>
               </div>
             ) : (
-              <p className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/30 px-3 py-2 text-xs text-[var(--muted)]">
-                {t("启用群内测速及至少 1 个在线测速后端并保存后，即可在此勾选群默认测试项。")}
+              <p className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 px-3.5 py-2.5 text-xs text-[var(--muted)]">
+                {t(
+                  "启用群内测速及至少 1 个在线测速后端并保存后，即可在此勾选群默认测试项。"
+                )}
               </p>
             )}
           </div>
+        </Card>
 
-          {/* Allowlist */}
-          {policy.listed_only && (
-            <div className="space-y-1.5 border-t border-[var(--line)] pt-4">
-              <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <div className="flex items-center justify-between gap-2">
-                  <span>{t("白名单 Telegram ID（逗号分隔）")}</span>
-                  <span className="font-normal tabular-nums text-[var(--muted)]">
-                    {t("已识别 {0} 个有效 ID", parsedAllowlist.users.length)}
-                  </span>
-                </div>
-                <input
-                  type="text"
-                  value={allowUsersText}
-                  onChange={(e) => setAllowUsersText(e.target.value)}
-                  placeholder="123456789, 987654321"
-                  aria-invalid={hasInvalidAllowlist}
-                  className={`field-input font-mono ${
-                    hasInvalidAllowlist ? "border-[var(--bad)]" : ""
-                  }`}
-                />
-              </label>
-              {hasInvalidAllowlist ? (
-                <p className="text-[11px] text-[var(--bad)]">
-                  {t(
-                    "白名单仅支持正整数 Telegram 用户 ID，以下条目格式无效：{0}",
-                    parsedAllowlist.invalid.join(", ")
-                  )}
-                </p>
-              ) : (
-                <p className="text-[11px] text-[var(--muted)]">
-                  {t("使用逗号、空格或换行分隔多个数字 Telegram ID。")}
-                </p>
+        {/* Card 4: Monthly Limits & Save Action */}
+        <Card
+          title={
+            <span className="inline-flex items-center gap-2">
+              <Shield className="h-4 w-4 text-[var(--brand)]" />
+              {t("群月度额度上限")}
+            </span>
+          }
+          actions={
+            <span className="rounded-full border border-[var(--line)] bg-[var(--surface-2)]/70 px-3 py-1 text-[11px] tabular-nums text-[var(--muted)]">
+              {t(
+                "实例分配上限：任务 {0} · 下载 {1} · 上传 {2}",
+                ceilingTasks,
+                ceilingDl,
+                ceilingUl
               )}
-            </div>
-          )}
-
-          {/* Monthly Limits with Instance Allocation Ceiling */}
-          <div className="space-y-2.5 border-t border-[var(--line)] pt-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
-                <Shield className="h-3.5 w-3.5 text-[var(--brand)]" />
-                {t("群月度额度上限")}
-              </span>
-              <span className="rounded-md border border-[var(--line)] bg-[var(--surface-2)]/60 px-2 py-0.5 text-[11px] tabular-nums text-[var(--muted)]">
-                {t(
-                  "实例分配上限：任务 {0} · 下载 {1} · 上传 {2}",
-                  ceilingTasks,
-                  ceilingDl,
-                  ceilingUl
-                )}
-                {group.max_concurrency && group.max_concurrency > 0
-                  ? ` · ${t("并发 {0}", group.max_concurrency)}`
-                  : ""}
-              </span>
-            </div>
+              {group.max_concurrency && group.max_concurrency > 0
+                ? ` · ${t("并发 {0}", group.max_concurrency)}`
+                : ""}
+            </span>
+          }
+        >
+          <div className="space-y-5">
             <LimitsEditor
               value={policy.limits}
               ceiling={group.limits}
@@ -947,20 +980,24 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                 setPolicy((p) => (p ? { ...p, limits } : p))
               }
             />
-          </div>
 
-          <div className="flex items-center justify-end border-t border-[var(--line)] pt-4">
-            <button
-              type="submit"
-              disabled={saving || hasInvalidAllowlist}
-              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
-            >
-              {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {t("保存群策略")}
-            </button>
+            <div className="flex items-center justify-end border-t border-[var(--line)] pt-4">
+              <button
+                type="submit"
+                disabled={saving || hasInvalidAllowlist}
+                className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-5 py-2.5 text-xs font-semibold"
+              >
+                {saving ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" />
+                )}
+                {t("保存群策略")}
+              </button>
+            </div>
           </div>
-        </form>
-      </Card>
+        </Card>
+      </form>
 
       {/* Group Audit Section */}
       <Card
@@ -978,7 +1015,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
               onChange={setAuditSearch}
               size="sm"
               placeholder={t("筛选操作者或动作…")}
-              containerClassName="w-full sm:w-52"
+              containerClassName="w-full sm:w-56"
             />
           ) : undefined
         }
@@ -1001,14 +1038,14 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
             {filteredAudit.map((a, i) => (
               <div
                 key={`${a.at}-${i}`}
-                className="flex flex-col gap-1.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-5 sm:py-2.5"
+                className="flex flex-col gap-1.5 px-4 py-3 transition-colors hover:bg-[var(--surface-2)]/30 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-6"
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                     <span className="font-medium text-[var(--ink)]">
                       {a.actor_name || a.actor}
                     </span>
-                    <span className="break-all font-mono text-[var(--brand-ink)]">
+                    <span className="break-all rounded-md bg-[var(--brand-soft)]/60 px-1.5 py-0.5 font-mono text-[11px] text-[var(--brand-ink)]">
                       {a.action}
                     </span>
                   </div>

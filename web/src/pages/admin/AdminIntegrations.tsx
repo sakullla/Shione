@@ -194,33 +194,35 @@ export function AdminIntegrations({
   return (
     <div className="space-y-5">
       {/* Quick Sub-route Segmented Switcher */}
-      <SegmentedControl<IntegrationTab>
-        ariaLabel={t("集成模块切换")}
-        value={activeTab}
-        onChange={(next) => onSubTabChange?.(next === "all" ? "" : next)}
-        options={[
-          {
-            value: "all",
-            label: t("全部集成"),
-            icon: <Layers className="h-3.5 w-3.5" />,
-          },
-          {
-            value: "telegram",
-            label: "Telegram Bot",
-            icon: <Send className="h-3.5 w-3.5" />,
-          },
-          {
-            value: "substore",
-            label: "Sub-Store",
-            icon: <Globe className="h-3.5 w-3.5" />,
-          },
-          {
-            value: "compat",
-            label: t("Koipy 兼容入口"),
-            icon: <Radio className="h-3.5 w-3.5" />,
-          },
-        ]}
-      />
+      <div className="max-w-full overflow-x-auto pb-0.5">
+        <SegmentedControl<IntegrationTab>
+          ariaLabel={t("集成模块切换")}
+          value={activeTab}
+          onChange={(next) => onSubTabChange?.(next === "all" ? "" : next)}
+          options={[
+            {
+              value: "all",
+              label: t("全部集成"),
+              icon: <Layers className="h-3.5 w-3.5" />,
+            },
+            {
+              value: "telegram",
+              label: "Telegram Bot",
+              icon: <Send className="h-3.5 w-3.5" />,
+            },
+            {
+              value: "substore",
+              label: "Sub-Store",
+              icon: <Globe className="h-3.5 w-3.5" />,
+            },
+            {
+              value: "compat",
+              label: t("Koipy 兼容入口"),
+              icon: <Radio className="h-3.5 w-3.5" />,
+            },
+          ]}
+        />
+      </div>
 
       {/* Telegram Bot Card */}
       {showTelegram && (
@@ -230,6 +232,7 @@ export function AdminIntegrations({
               <Send className="h-4 w-4 shrink-0 text-[var(--brand)]" />
               Telegram Bot
               <Badge
+                dot
                 tone={settings.runtime?.telegram_running ? "ok" : "neutral"}
               >
                 {settings.runtime?.telegram_running ? t("运行中") : t("未运行")}
@@ -327,21 +330,21 @@ export function AdminIntegrations({
               </label>
             </div>
 
-            <div className="rounded-xl border border-[var(--line)]">
+            <div className="overflow-hidden rounded-2xl border border-[var(--line)]">
               <button
                 type="button"
                 onClick={() => setTgAdv((v) => !v)}
-                className="flex w-full items-center justify-between px-3.5 py-2.5 text-xs font-medium text-[var(--ink-2)]"
+                className="flex w-full items-center justify-between px-4 py-3 text-xs font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-2)]/45"
               >
                 <span>{t("高级选项（自定义 API 地址 / 分页 / 限速）")}</span>
                 {tgAdv ? (
-                  <ChevronUp className="h-4 w-4" />
+                  <ChevronUp className="h-4 w-4 text-[var(--muted)]" />
                 ) : (
-                  <ChevronDown className="h-4 w-4" />
+                  <ChevronDown className="h-4 w-4 text-[var(--muted)]" />
                 )}
               </button>
               {tgAdv && (
-                <div className="space-y-3 border-t border-[var(--line)] p-3.5">
+                <div className="space-y-3.5 border-t border-[var(--line)] bg-[var(--surface-2)]/20 p-4">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                       <span>{t("自定义 Bot API URL")}</span>
@@ -431,7 +434,7 @@ export function AdminIntegrations({
             <span className="inline-flex flex-wrap items-center gap-2">
               <Globe className="h-4 w-4 shrink-0 text-[var(--brand)]" />
               Sub-Store
-              <Badge tone={settings.substore?.base_url ? "ok" : "neutral"}>
+              <Badge dot tone={settings.substore?.base_url ? "ok" : "neutral"}>
                 {settings.substore?.base_url ? t("已配置") : t("未启用")}
               </Badge>
             </span>
@@ -465,21 +468,21 @@ export function AdminIntegrations({
               </label>
             </div>
 
-            <div className="rounded-xl border border-[var(--line)]">
+            <div className="overflow-hidden rounded-2xl border border-[var(--line)]">
               <button
                 type="button"
                 onClick={() => setSubAdv((v) => !v)}
-                className="flex w-full items-center justify-between px-3.5 py-2.5 text-xs font-medium text-[var(--ink-2)]"
+                className="flex w-full items-center justify-between px-4 py-3 text-xs font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-2)]/45"
               >
                 <span>{t("高级选项（订阅名 / 超时 / 内容转换）")}</span>
                 {subAdv ? (
-                  <ChevronUp className="h-4 w-4" />
+                  <ChevronUp className="h-4 w-4 text-[var(--muted)]" />
                 ) : (
-                  <ChevronDown className="h-4 w-4" />
+                  <ChevronDown className="h-4 w-4 text-[var(--muted)]" />
                 )}
               </button>
               {subAdv && (
-                <div className="space-y-3 border-t border-[var(--line)] p-3.5">
+                <div className="space-y-3.5 border-t border-[var(--line)] bg-[var(--surface-2)]/20 p-4">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                       <span>{t("默认订阅名称")}</span>
@@ -557,7 +560,7 @@ export function AdminIntegrations({
             <span className="inline-flex flex-wrap items-center gap-2">
               <Radio className="h-4 w-4 shrink-0 text-[var(--brand)]" />
               {t("Koipy 兼容服务端入口")}
-              <Badge tone={settings.runtime?.compat_running ? "ok" : "neutral"}>
+              <Badge dot tone={settings.runtime?.compat_running ? "ok" : "neutral"}>
                 {settings.runtime?.compat_running ? t("监听中") : t("未启用")}
               </Badge>
             </span>
@@ -685,21 +688,21 @@ export function AdminIntegrations({
               </div>
             </div>
 
-            <div className="rounded-xl border border-[var(--line)]">
+            <div className="overflow-hidden rounded-2xl border border-[var(--line)]">
               <button
                 type="button"
                 onClick={() => setCompatAdv((v) => !v)}
-                className="flex w-full items-center justify-between px-3.5 py-2.5 text-xs font-medium text-[var(--ink-2)]"
+                className="flex w-full items-center justify-between px-4 py-3 text-xs font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-2)]/45"
               >
                 <span>{t("高级选项（Build Token / 绑定后端 / 上传开关）")}</span>
                 {compatAdv ? (
-                  <ChevronUp className="h-4 w-4" />
+                  <ChevronUp className="h-4 w-4 text-[var(--muted)]" />
                 ) : (
-                  <ChevronDown className="h-4 w-4" />
+                  <ChevronDown className="h-4 w-4 text-[var(--muted)]" />
                 )}
               </button>
               {compatAdv && (
-                <div className="space-y-3 border-t border-[var(--line)] p-3.5">
+                <div className="space-y-3.5 border-t border-[var(--line)] bg-[var(--surface-2)]/20 p-4">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                     <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                       <div className="flex items-center justify-between gap-2">

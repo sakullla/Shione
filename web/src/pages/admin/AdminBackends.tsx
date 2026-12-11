@@ -673,7 +673,7 @@ export function AdminBackends({
   return (
     <div className="space-y-5">
       {/* Compact Fleet Summary */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-4">
         <MetricStat
           compact
           label={t("在线后端")}
@@ -701,16 +701,18 @@ export function AdminBackends({
       </div>
 
       {/* Global Execution & Speed Limits */}
-      <section className="card-surface overflow-hidden rounded-xl">
+      <section className="card-surface overflow-hidden rounded-2xl">
         <button
           type="button"
           onClick={() => setLimitsOpen((v) => !v)}
           aria-expanded={limitsOpen}
-          className="flex w-full flex-wrap items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--surface-2)]/40 sm:px-5"
+          className="flex w-full flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-left transition-colors hover:bg-[var(--surface-2)]/40 sm:px-6"
         >
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <Gauge className="h-4 w-4 shrink-0 text-[var(--brand)]" />
-            <span className="text-[13px] font-semibold text-[var(--ink)]">
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[var(--brand-soft)] text-[var(--brand)]">
+              <Gauge className="h-4 w-4" />
+            </span>
+            <span className="text-[13.5px] font-semibold text-[var(--ink)]">
               {t("全局执行与测速参数")}
             </span>
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
@@ -737,7 +739,7 @@ export function AdminBackends({
               </Badge>
             </div>
           </div>
-          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[var(--brand-ink)]">
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--surface-2)]/70 px-2.5 py-1 text-xs font-medium text-[var(--brand-ink)]">
             {limitsOpen ? t("收起") : t("展开调整")}
             {limitsOpen ? (
               <ChevronUp className="h-3.5 w-3.5" />
@@ -750,7 +752,7 @@ export function AdminBackends({
         {limitsOpen && (
           <form
             onSubmit={saveSpeedAndTask}
-            className="space-y-4 border-t border-[var(--line)] p-4 sm:p-5"
+            className="space-y-4 border-t border-[var(--line)] bg-[var(--surface-2)]/20 p-5 sm:p-6"
           >
             <div className="flex flex-wrap items-end justify-between gap-3">
               <label className="w-full space-y-1 text-xs font-medium text-[var(--ink-2)] sm:w-56">
@@ -822,7 +824,7 @@ export function AdminBackends({
       >
         {/* Filter & Search Toolbar */}
         {backends.length > 0 && (
-          <div className="flex flex-col gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/30 px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:px-5">
+          <div className="flex flex-col gap-2.5 border-b border-[var(--line)] bg-[var(--surface-2)]/30 px-5 py-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:px-6">
             <SearchInput
               value={search}
               onChange={setSearch}
@@ -912,7 +914,10 @@ export function AdminBackends({
               const failureText = b.failure?.message || b.failure?.detail || "";
 
               return (
-                <div key={b.id} className="px-4 py-4 sm:px-5">
+                <div
+                  key={b.id}
+                  className="px-5 py-4 transition-colors hover:bg-[var(--surface-2)]/30 sm:px-6"
+                >
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
@@ -932,7 +937,7 @@ export function AdminBackends({
                           ({b.id})
                         </span>
                         {kindBadge(b)}
-                        <Badge tone={statusTone(b.state)}>
+                        <Badge dot tone={statusTone(b.state)}>
                           {statusLabel(b.state)}
                         </Badge>
                         {b.koipy?.mode === "reverse" && (
@@ -1035,7 +1040,7 @@ export function AdminBackends({
 
                       {/* Failure diagnostic line */}
                       {(failureText || probe?.error) && (
-                        <div className="mt-2 flex items-start gap-1.5 rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)]/50 px-2.5 py-1.5 text-[11px] text-[var(--bad)]">
+                        <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-[var(--bad-line)] bg-[var(--bad-soft)]/55 px-3 py-2 text-[11.5px] text-[var(--bad)]">
                           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                           <span className="break-words">
                             {probe?.error || failureText}
@@ -1045,7 +1050,7 @@ export function AdminBackends({
 
                       {/* Reverse Koipy copyable URL */}
                       {b.koipy?.mode === "reverse" && b.koipy.reverse_url && (
-                        <div className="mt-2.5 flex max-w-full items-center gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs sm:inline-flex">
+                        <div className="mt-2.5 flex max-w-full items-center gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/70 px-3 py-1.5 text-xs sm:inline-flex">
                           <span className="shrink-0 text-[var(--muted)]">
                             {t("反向回连地址")}:
                           </span>
@@ -1058,7 +1063,7 @@ export function AdminBackends({
                               await copyText(b.koipy!.reverse_url!);
                               toast(t("已复制反向回连地址。"), "ok");
                             }}
-                            className="btn-ghost shrink-0 rounded p-0.5 text-[var(--brand-ink)]"
+                            className="btn-ghost shrink-0 rounded-lg p-1 text-[var(--brand-ink)]"
                             title={t("复制")}
                           >
                             <Copy className="h-3.5 w-3.5" />
@@ -1073,7 +1078,7 @@ export function AdminBackends({
                         type="button"
                         disabled={probingId === b.id}
                         onClick={() => probeBackend(b)}
-                        className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                        className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
                       >
                         {probingId === b.id ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1087,7 +1092,7 @@ export function AdminBackends({
                         <button
                           type="button"
                           onClick={() => setMigrateBackend(b)}
-                          className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--warn)]"
+                          className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium text-[var(--warn)]"
                         >
                           <ArrowUpCircle className="h-3.5 w-3.5" />
                           {t("迁移升级")}
@@ -1099,7 +1104,7 @@ export function AdminBackends({
                           <button
                             type="button"
                             onClick={() => openEditBackend(b)}
-                            className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                            className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
                           >
                             <Edit3 className="h-3.5 w-3.5" />
                             {t("编辑")}
@@ -1108,7 +1113,7 @@ export function AdminBackends({
                             type="button"
                             disabled={busyId === b.id}
                             onClick={() => toggleHidden(b)}
-                            className="btn-ghost inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                            className="btn-ghost inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium"
                           >
                             {b.hidden ? (
                               <>
@@ -1126,7 +1131,7 @@ export function AdminBackends({
                             type="button"
                             disabled={busyId === b.id}
                             onClick={() => deleteBackend(b)}
-                            className="btn-ghost rounded-lg p-1.5 text-[var(--muted)] hover:text-[var(--bad)]"
+                            className="btn-ghost rounded-xl p-1.5 text-[var(--muted)] hover:text-[var(--bad)]"
                             title={t("删除")}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -1153,7 +1158,7 @@ export function AdminBackends({
             {enrollments.map((enr) => (
               <div
                 key={enr.id}
-                className="flex flex-col gap-2.5 px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-5"
+                className="flex flex-col gap-2.5 px-5 py-3.5 text-xs transition-colors hover:bg-[var(--surface-2)]/30 sm:flex-row sm:items-center sm:justify-between sm:px-6"
               >
                 <div className="min-w-0 flex-1">
                   <span className="break-words font-semibold text-[var(--ink)]">
@@ -1167,7 +1172,7 @@ export function AdminBackends({
                   <button
                     type="button"
                     onClick={() => revokeEnrollment(enr)}
-                    className="btn-secondary whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--bad)]"
+                    className="btn-secondary whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium text-[var(--bad)]"
                   >
                     {t("撤销")}
                   </button>

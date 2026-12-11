@@ -95,7 +95,7 @@ export function PresetPacksModal({
               return (
                 <div
                   key={pack.id}
-                  className="flex flex-col justify-between rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3.5"
+                  className="flex flex-col justify-between rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4 shadow-[var(--shadow-xs)] transition-colors hover:border-[var(--line-strong)]"
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2">
@@ -184,7 +184,7 @@ export function PresetPacksModal({
                     type="button"
                     disabled={applyingPack === pack.id || allImported}
                     onClick={() => onApplyPack(pack.id)}
-                    className={`mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium ${
+                    className={`mt-3.5 inline-flex w-full items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-medium ${
                       allImported
                         ? "border border-[var(--line)] bg-[var(--surface-2)]/50 text-[var(--muted)] cursor-default"
                         : "btn-secondary"

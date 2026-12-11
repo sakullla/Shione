@@ -551,11 +551,11 @@ export function AdminTesting({
             }
           >
             {targetPresetsOpen && (settings.target_presets || []).length > 0 && (
-              <div className="mb-4 grid grid-cols-1 gap-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-3.5 sm:grid-cols-2">
+              <div className="mb-4 grid grid-cols-1 gap-3.5 rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-4 sm:grid-cols-2">
                 {(settings.target_presets || []).map((preset) => (
                   <div
                     key={preset.id}
-                    className="flex flex-col justify-between rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3 text-xs"
+                    className="flex flex-col justify-between rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-3.5 text-xs shadow-[var(--shadow-xs)]"
                   >
                     <div>
                       <div className="flex items-center justify-between gap-2">
@@ -569,7 +569,7 @@ export function AdminTesting({
                       <p className="mt-1 text-[11px] leading-relaxed text-[var(--muted)]">
                         {preset.description}
                       </p>
-                      <ul className="mt-2 max-h-28 space-y-1 overflow-y-auto rounded-lg bg-[var(--surface-2)]/60 p-2 font-mono text-[10px] text-[var(--ink-2)]">
+                      <ul className="mt-2.5 max-h-28 space-y-1 overflow-y-auto rounded-xl bg-[var(--surface-2)]/65 p-2.5 font-mono text-[10px] text-[var(--ink-2)]">
                         {preset.targets.map((tg, i) => (
                           <li key={i} className="truncate" title={tg.url}>
                             <span className="text-[var(--muted)]">
@@ -583,7 +583,7 @@ export function AdminTesting({
                     <button
                       type="button"
                       onClick={() => applyTargetPreset(preset.id)}
-                      className="btn-secondary mt-2.5 w-full rounded-lg py-1.5 text-xs font-medium"
+                      className="btn-secondary mt-3 w-full rounded-xl py-1.5 text-xs font-medium"
                     >
                       + {t("启用此预设目标")}
                     </button>
@@ -635,11 +635,11 @@ export function AdminTesting({
                     <div className="text-xs font-semibold text-[var(--muted)]">
                       {t(group)} ({rows.length})
                     </div>
-                    <div className="divide-y divide-[var(--line)] rounded-xl border border-[var(--line)]">
+                    <div className="divide-y divide-[var(--line)] overflow-hidden rounded-2xl border border-[var(--line)]">
                       {rows.map(({ item, index }) => (
                         <div
                           key={index}
-                          className="flex flex-col gap-2.5 px-3.5 py-3 text-xs sm:flex-row sm:items-center sm:justify-between sm:py-2.5"
+                          className="flex flex-col gap-2.5 px-4 py-3 text-xs transition-colors hover:bg-[var(--surface-2)]/30 sm:flex-row sm:items-center sm:justify-between"
                         >
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -734,7 +734,7 @@ export function AdminTesting({
           noPadding
         >
           {(settings.custom_probes || []).length > 0 && (
-            <div className="flex flex-col gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/30 px-4 py-3 sm:flex-row sm:items-center sm:px-5">
+            <div className="flex flex-col gap-2.5 border-b border-[var(--line)] bg-[var(--surface-2)]/30 px-5 py-3.5 sm:flex-row sm:items-center sm:px-6">
               <SearchInput
                 value={probeSearch}
                 onChange={setProbeSearch}
@@ -776,7 +776,7 @@ export function AdminTesting({
               {filteredProbes.map((probe) => (
                 <div
                   key={probe.id}
-                  className="flex flex-col gap-3 px-4 py-3.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-5"
+                  className="flex flex-col gap-3 px-5 py-4 text-xs transition-colors hover:bg-[var(--surface-2)]/30 sm:flex-row sm:items-center sm:justify-between sm:px-6"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
@@ -786,7 +786,7 @@ export function AdminTesting({
                       <span className="break-all font-mono text-[11px] text-[var(--muted)]">
                         {probe.id}
                       </span>
-                      <Badge tone={probe.enabled ? "ok" : "neutral"}>
+                      <Badge dot tone={probe.enabled ? "ok" : "neutral"}>
                         {probe.enabled ? t("已启用") : t("已停用")}
                       </Badge>
                       {typeof probe.order === "number" && probe.order !== 0 && (
@@ -812,14 +812,14 @@ export function AdminTesting({
                     <button
                       type="button"
                       onClick={() => openProbeStudio(probe)}
-                      className="btn-secondary whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                      className="btn-secondary whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
                     >
                       {t("编辑")}
                     </button>
                     <button
                       type="button"
                       onClick={() => deleteProbe(probe)}
-                      className="btn-ghost rounded-lg p-1.5 text-[var(--muted)] hover:text-[var(--bad)]"
+                      className="btn-ghost rounded-xl p-1.5 text-[var(--muted)] hover:text-[var(--bad)]"
                       aria-label={t("删除")}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -865,7 +865,7 @@ export function AdminTesting({
             noPadding
           >
             {scripts.length > 0 && (
-              <div className="flex flex-col gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/30 px-4 py-3 sm:flex-row sm:items-center sm:px-5">
+              <div className="flex flex-col gap-2.5 border-b border-[var(--line)] bg-[var(--surface-2)]/30 px-5 py-3.5 sm:flex-row sm:items-center sm:px-6">
                 <SearchInput
                   value={scriptSearch}
                   onChange={setScriptSearch}
@@ -908,7 +908,7 @@ export function AdminTesting({
                 {filteredScripts.map((s) => (
                   <div
                     key={s.id}
-                    className="flex flex-col gap-3 px-4 py-3.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-3"
+                    className="flex flex-col gap-3 px-5 py-4 text-xs transition-colors hover:bg-[var(--surface-2)]/30 sm:flex-row sm:items-center sm:justify-between sm:px-6"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
@@ -953,7 +953,7 @@ export function AdminTesting({
                       <button
                         type="button"
                         onClick={() => openEditScript(s)}
-                        className="btn-secondary whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                        className="btn-secondary whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
                       >
                         {t("编辑")}
                       </button>

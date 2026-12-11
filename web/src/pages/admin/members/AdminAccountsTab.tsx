@@ -204,7 +204,7 @@ export function AdminAccountsTab() {
         noPadding
       >
         {accounts.length > 0 && (
-          <div className="flex flex-col gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/30 px-4 py-3 sm:flex-row sm:items-center sm:px-5">
+          <div className="flex flex-col gap-2.5 border-b border-[var(--line)] bg-[var(--surface-2)]/30 px-5 py-3.5 sm:flex-row sm:items-center sm:px-6">
             <SearchInput
               value={search}
               onChange={setSearch}
@@ -236,84 +236,100 @@ export function AdminAccountsTab() {
           </div>
         ) : (
           <div className="divide-y divide-[var(--line)]">
-            {filteredAccounts.map((acc) => (
-              <div
-                key={acc.id}
-                className="flex flex-col gap-3 px-4 py-3.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-5"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-                    <span className="break-words text-sm font-semibold text-[var(--ink)]">
-                      {acc.name || acc.username || acc.id}
+            {filteredAccounts.map((acc) => {
+              const display = acc.name || acc.username || acc.id;
+              const initial = Array.from(display)[0]?.toUpperCase() || "U";
+              return (
+                <div
+                  key={acc.id}
+                  className="flex flex-col gap-3 px-5 py-4 text-xs transition-colors hover:bg-[var(--surface-2)]/30 sm:flex-row sm:items-center sm:justify-between sm:px-6"
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                    <span
+                      aria-hidden="true"
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs font-bold ${
+                        acc.role === "admin"
+                          ? "bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
+                          : "bg-[var(--surface-2)] text-[var(--ink-2)]"
+                      }`}
+                    >
+                      {initial}
                     </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                        <span className="break-words text-sm font-semibold text-[var(--ink)]">
+                          {display}
+                        </span>
+                        {acc.username && (
+                          <span className="break-all font-mono text-[var(--muted)]">
+                            @{acc.username}
+                          </span>
+                        )}
+                        <Badge tone={acc.role === "admin" ? "brand" : "neutral"}>
+                          {acc.role === "admin" ? t("管理员") : t("成员")}
+                        </Badge>
+                        <Badge dot tone={acc.authorized ? "ok" : "bad"}>
+                          {acc.authorized ? t("已授权") : t("已停用")}
+                        </Badge>
+                        {acc.telegram_id && (
+                          <Badge tone="info">TG: {acc.telegram_id}</Badge>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--line)] pt-2.5 sm:shrink-0 sm:border-t-0 sm:pt-0">
+                    <button
+                      type="button"
+                      onClick={() => openUserLimits(acc)}
+                      className="btn-secondary whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
+                    >
+                      {t("额度")}
+                    </button>
                     {acc.username && (
-                      <span className="break-all font-mono text-[var(--muted)]">
-                        @{acc.username}
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setResetTarget(acc);
+                          setResetPwd("");
+                        }}
+                        className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
+                      >
+                        <KeyRound className="h-3 w-3" />
+                        {t("重置密码")}
+                      </button>
                     )}
-                    <Badge tone={acc.role === "admin" ? "brand" : "neutral"}>
-                      {acc.role === "admin" ? t("管理员") : t("成员")}
-                    </Badge>
-                    <Badge tone={acc.authorized ? "ok" : "bad"}>
-                      {acc.authorized ? t("已授权") : t("已停用")}
-                    </Badge>
-                    {acc.telegram_id && (
-                      <Badge tone="info">TG: {acc.telegram_id}</Badge>
+                    {acc.id !== selfAccount?.id && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => toggleGrant(acc)}
+                          className="btn-ghost inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium"
+                        >
+                          {acc.authorized ? (
+                            <>
+                              <UserX className="h-3.5 w-3.5 text-[var(--bad)]" />
+                              {t("停用")}
+                            </>
+                          ) : (
+                            <>
+                              <UserCheck className="h-3.5 w-3.5 text-[var(--ok)]" />
+                              {t("授权")}
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleRole(acc)}
+                          className="btn-ghost whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium text-[var(--muted)]"
+                        >
+                          {acc.role === "admin" ? t("降为成员") : t("设为管理员")}
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--line)] pt-2.5 sm:shrink-0 sm:border-t-0 sm:pt-0">
-                  <button
-                    type="button"
-                    onClick={() => openUserLimits(acc)}
-                    className="btn-secondary whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                  >
-                    {t("额度")}
-                  </button>
-                  {acc.username && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setResetTarget(acc);
-                        setResetPwd("");
-                      }}
-                      className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                    >
-                      <KeyRound className="h-3 w-3" />
-                      {t("重置密码")}
-                    </button>
-                  )}
-                  {acc.id !== selfAccount?.id && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => toggleGrant(acc)}
-                        className="btn-ghost inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-medium"
-                      >
-                        {acc.authorized ? (
-                          <>
-                            <UserX className="h-3.5 w-3.5 text-[var(--bad)]" />
-                            {t("停用")}
-                          </>
-                        ) : (
-                          <>
-                            <UserCheck className="h-3.5 w-3.5 text-[var(--ok)]" />
-                            {t("授权")}
-                          </>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => toggleRole(acc)}
-                        className="btn-ghost whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--muted)]"
-                      >
-                        {acc.role === "admin" ? t("降为成员") : t("设为管理员")}
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </Card>
