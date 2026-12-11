@@ -76,7 +76,7 @@ export function Shell({
     ? canManageGroup
     : account?.role === "admin";
 
-  const isAdminMode = route.page === "admin";
+  const isAdminMode = route.page === "admin" && showAdmin;
 
   const dailyNavItems: {
     id: PrimaryPage;
@@ -144,10 +144,14 @@ export function Shell({
       test: t("测速"),
       history: route.rawPage === "task" ? t("检测报告") : t("记录"),
       account: lang === "en" ? "Account" : "账号",
-      admin: activeGroup ? t("群空间管理") : t("管理控制台"),
+      admin: showAdmin
+        ? activeGroup
+          ? t("群空间管理")
+          : t("管理控制台")
+        : t("管理"),
     };
     document.title = `${titles[route.page]} · ${t("汐音")}`;
-  }, [route.page, route.rawPage, activeGroup, lang]);
+  }, [route.page, route.rawPage, activeGroup, showAdmin, lang]);
 
   const displayName =
     account?.name || account?.username || t("Telegram 用户");
@@ -187,23 +191,30 @@ export function Shell({
     <div className="tide-backdrop flex min-h-screen flex-col bg-[var(--bg)] text-[var(--ink)]">
       <a
         href="#content"
-        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-xl focus:border focus:border-[var(--brand-line)] focus:bg-[var(--surface)] focus:px-3.5 py-2 focus:text-xs focus:font-medium focus:text-[var(--ink)] focus:shadow-[var(--shadow-md)]"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-xl focus:border focus:border-[var(--brand-line)] focus:bg-[var(--surface)] focus:px-3.5 focus:py-2 focus:text-xs focus:font-medium focus:text-[var(--ink)] focus:shadow-[var(--shadow-md)]"
       >
         {t("跳到主要内容")}
       </a>
 
       {/* Dual-Mode 56px Floating Frosted Top Navigation */}
       <header className="nav-glass sticky top-0 z-30 h-14 border-b border-[var(--line)]">
-        <div className="mx-auto flex h-full w-full max-w-[1360px] items-center justify-between gap-2 px-3.5 sm:gap-3 sm:px-6">
+        <div className="mx-auto flex h-full w-full max-w-[1360px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
           {isAdminMode ? (
             /* Admin Workspace Header Left: One-click Return + Workspace Context */
             <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
               <a
                 href="#home"
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--line-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink-2)] shadow-[var(--shadow-xs)] transition-all hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-ink)]"
+                title={t("返回测速")}
+                className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full border border-[var(--line-strong)] bg-[var(--surface)] text-xs font-medium text-[var(--ink-2)] shadow-[var(--shadow-xs)] transition-all hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-ink)] ${
+                  groups.length > 0
+                    ? "h-8 w-8 sm:h-auto sm:w-auto sm:px-3 sm:py-1.5"
+                    : "px-3 py-1.5"
+                }`}
               >
-                <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5" />
-                <span>{t("返回测速")}</span>
+                <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                <span className={groups.length > 0 ? "sr-only sm:not-sr-only" : ""}>
+                  {t("返回测速")}
+                </span>
               </a>
 
               <span
@@ -211,13 +222,13 @@ export function Shell({
                 className="hidden h-4 w-px bg-[var(--line-strong)] sm:block"
               />
 
-              <div className="flex min-w-0 items-center gap-2">
+              <div className="hidden min-w-0 items-center gap-2 sm:flex">
                 <img
                   src="/assets/mark.svg"
                   alt=""
                   width={24}
                   height={24}
-                  className="hidden h-6 w-6 shrink-0 rounded-lg shadow-[var(--shadow-xs)] sm:block"
+                  className="h-6 w-6 shrink-0 rounded-lg shadow-[var(--shadow-xs)]"
                 />
                 <span className="truncate text-[14px] font-semibold tracking-tight text-[var(--ink)]">
                   {activeGroup ? t("群空间管理") : t("管理控制台")}
@@ -243,7 +254,11 @@ export function Shell({
                   height={28}
                   className="h-7 w-7 shrink-0 rounded-xl shadow-[var(--shadow-xs)] transition-transform duration-150 group-hover:scale-[1.04]"
                 />
-                <span className="text-[15px] font-bold tracking-tight text-[var(--ink)]">
+                <span
+                  className={`text-[15px] font-bold tracking-tight text-[var(--ink)] ${
+                    groups.length > 0 ? "hidden min-[400px]:inline" : ""
+                  }`}
+                >
                   Shione
                 </span>
               </a>
@@ -294,7 +309,7 @@ export function Shell({
                   options={workspaceOptions}
                   align="right"
                   minMenuWidth={208}
-                  className="max-w-[116px] rounded-full border-[var(--line)] bg-[var(--surface-2)]/70 px-2.5 py-1.5 text-xs font-medium min-[420px]:max-w-[152px] sm:max-w-[184px]"
+                  className="min-w-[112px] max-w-[144px] rounded-full border-[var(--line)] bg-[var(--surface-2)]/70 px-2.5 py-1.5 text-xs font-medium min-[420px]:max-w-[164px] sm:max-w-[192px]"
                 />
               </div>
             )}
@@ -327,9 +342,9 @@ export function Shell({
             <button
               type="button"
               onClick={toggleLang}
-              className="btn-ghost inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-xs font-medium"
+              className="btn-ghost inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-xs font-medium sm:px-2.5"
             >
-              <Globe aria-hidden="true" className="h-3.5 w-3.5" />
+              <Globe aria-hidden="true" className="hidden h-3.5 w-3.5 sm:block" />
               <span>{lang === "en" ? "中文" : "EN"}</span>
             </button>
 
