@@ -29,12 +29,13 @@ export function LiveProgressBanner({
 
   return (
     <section
-      className={`card-surface relative overflow-hidden rounded-2xl p-4.5 sm:p-5 ${className}`}
+      className={`card-surface hud-frame relative overflow-hidden rounded-2xl p-4.5 sm:p-5 ${className}`}
       aria-live="polite"
     >
+      <div aria-hidden="true" className="prism-ribbon absolute inset-x-0 top-0" />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3.5">
-          <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand)] shadow-[0_2px_12px_-4px_var(--brand-glow)]">
+          <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-[var(--brand-line)] bg-gradient-to-br from-[var(--brand-soft)] to-transparent text-[var(--brand)] shadow-[0_4px_16px_-6px_var(--brand-glow)]">
             <Activity className="h-5 w-5 animate-pulse" />
           </div>
           <div className="min-w-0">

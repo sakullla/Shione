@@ -1,1 +1,32 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0a7b9a"/><stop offset=".55" stop-color="#0284c7"/><stop offset="1" stop-color="#14b8a6"/></linearGradient></defs><rect width="48" height="48" rx="14" fill="url(#g)"/><g fill="none" stroke="#ffffff" stroke-width="3.4" stroke-linecap="round"><path d="M8 20c6 0 8-10 15-10s9 10 17 10" opacity=".58"/><path d="M8 27c7 0 8-11 15-11s10 11 17 11" opacity=".82"/><path d="M8 34c7 0 9-10 15-10s10 10 17 10"/></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="shione-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0ea5e9"/>
+      <stop offset="52%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#8b5cf6"/>
+    </linearGradient>
+    <linearGradient id="shione-sheen" x1="0" y1="0" x2="0.8" y2="0.9">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.34"/>
+      <stop offset="48%" stop-color="#ffffff" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#f472b6" stop-opacity="0.22"/>
+    </linearGradient>
+    <linearGradient id="shione-wave" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#e0f7ff"/>
+      <stop offset="55%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#fde2f3"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="18" fill="url(#shione-bg)"/>
+  <rect width="64" height="64" rx="18" fill="url(#shione-sheen)"/>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="none" stroke="#ffffff" stroke-opacity="0.28" stroke-width="1.25"/>
+  <!-- Subtle crystalline diamond facet -->
+  <path d="M32 7 L57 32 L32 57 L7 32 Z" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="1"/>
+  <!-- Flowing acoustic tide waves -->
+  <g fill="none" stroke="url(#shione-wave)" stroke-linecap="round">
+    <path d="M11 28c7.5 0 9.5-12 18.5-12s11.5 12 23.5 12" stroke-width="3.6" opacity="0.62"/>
+    <path d="M11 36.5c8.5 0 10.5-13.5 19.5-13.5s12 13.5 22.5 13.5" stroke-width="4.1" opacity="0.92"/>
+    <path d="M11 45c8 0 11-11.5 20-11.5s11.5 11.5 22 11.5" stroke-width="4.4"/>
+  </g>
+  <!-- 4-point anime starlight glint -->
+  <path d="M47 11 L48.8 15.2 L53 17 L48.8 18.8 L47 23 L45.2 18.8 L41 17 L45.2 15.2 Z" fill="#ffffff"/>
+</svg>

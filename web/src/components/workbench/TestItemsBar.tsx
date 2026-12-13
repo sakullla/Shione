@@ -16,6 +16,7 @@ import {
   Zap,
 } from "lucide-react";
 import { t } from "@/i18n";
+import { StarGlint } from "@/components/AnimeVisuals";
 import { PagedList } from "@/components/PagedList";
 import { Badge, SearchInput } from "@/components/ui";
 import type { ItemAvailability } from "@/lib/itemAvailability";
@@ -30,20 +31,48 @@ const CATEGORY_LABELS: Record<string, string> = {
   script: "扩展脚本",
 };
 
-function presetIcon(id: string): React.ReactNode {
+function presetAccent(id: string): {
+  icon: React.ReactNode;
+  iconBg: string;
+  bar: string;
+} {
   switch (id) {
     case "fast":
-      return <Zap className="h-4 w-4" />;
+      return {
+        icon: <Zap className="h-4 w-4" />,
+        iconBg: "from-sky-500 to-cyan-400",
+        bar: "from-sky-400 to-cyan-400",
+      };
     case "unlock":
-      return <Sparkles className="h-4 w-4" />;
+      return {
+        icon: <Sparkles className="h-4 w-4" />,
+        iconBg: "from-violet-500 to-pink-400",
+        bar: "from-violet-400 to-pink-400",
+      };
     case "speed":
-      return <Gauge className="h-4 w-4" />;
+      return {
+        icon: <Gauge className="h-4 w-4" />,
+        iconBg: "from-emerald-500 to-teal-400",
+        bar: "from-emerald-400 to-teal-400",
+      };
     case "topology":
-      return <Globe className="h-4 w-4" />;
+      return {
+        icon: <Globe className="h-4 w-4" />,
+        iconBg: "from-amber-500 to-sky-400",
+        bar: "from-amber-400 to-sky-400",
+      };
     case "full":
-      return <Layers className="h-4 w-4" />;
+      return {
+        icon: <Layers className="h-4 w-4" />,
+        iconBg: "from-sky-500 via-indigo-500 to-pink-400",
+        bar: "from-sky-400 via-indigo-400 to-pink-400",
+      };
     default:
-      return <Sparkles className="h-4 w-4" />;
+      return {
+        icon: <Sparkles className="h-4 w-4" />,
+        iconBg: "from-[var(--brand)] to-[var(--brand-2)]",
+        bar: "from-[var(--brand)] to-[var(--brand-2)]",
+      };
   }
 }
 
@@ -121,15 +150,14 @@ export function TestItemsBar({
   }, [items, itemSearch]);
 
   return (
-    <div className="border-b border-[var(--line)] px-5 py-4 sm:px-6 sm:py-5">
+    <div className="px-5 py-4 sm:px-6 sm:py-5">
       {/* Row 1: Header + Space Default & Picker Toggle */}
       <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand)]">
-            <Sparkles className="h-3.5 w-3.5" />
-          </span>
-          <h2 className="text-[15px] font-semibold tracking-tight text-[var(--ink)]">
-            {t("测试项目")}
+          <span className="step-pill shrink-0">03</span>
+          <h2 className="inline-flex items-center gap-1.5 text-[15px] font-bold tracking-tight text-[var(--ink)]">
+            <Sparkles className="h-4 w-4 text-[var(--brand)]" aria-hidden="true" />
+            <span>{t("测试项目")}</span>
           </h2>
           <Badge tone={selectedItems.length > 0 ? "neutral" : "warn"}>
             {t("已选 {0} 项", selectedItems.length)}
@@ -145,7 +173,7 @@ export function TestItemsBar({
               type="button"
               disabled={savingSpaceDefault}
               onClick={onOpenSaveSpaceDefault}
-              className="btn-ghost inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
+              className="btn-ghost inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
             >
               {savingSpaceDefault ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -160,12 +188,16 @@ export function TestItemsBar({
             type="button"
             aria-expanded={pickerOpen}
             onClick={() => setPickerOpen((v) => !v)}
-            className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-all ${
+              pickerOpen
+                ? "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                : "btn-secondary"
+            }`}
           >
             <Plus className="h-3.5 w-3.5" />
             <span>{t("自选检测项")}</span>
             {pickerOpen ? (
-              <ChevronUp className="h-3.5 w-3.5 text-[var(--muted)]" />
+              <ChevronUp className="h-3.5 w-3.5 text-[var(--brand)]" />
             ) : (
               <ChevronDown className="h-3.5 w-3.5 text-[var(--muted)]" />
             )}
@@ -173,19 +205,22 @@ export function TestItemsBar({
         </div>
       </div>
 
-      {/* Row 2: Scenario-Based Quick Preset Cards */}
+      {/* Row 2: Color-Coded Modern Anime Scenario Preset Cards */}
       {quickPresets.length > 0 && (
         <div
           className={`grid grid-cols-2 gap-2.5 ${
-            quickPresets.length >= 4
-              ? "sm:grid-cols-4"
-              : quickPresets.length === 3
-                ? "sm:grid-cols-3"
-                : "sm:grid-cols-2"
+            quickPresets.length === 5
+              ? "sm:grid-cols-3 xl:grid-cols-5"
+              : quickPresets.length >= 4
+                ? "sm:grid-cols-4"
+                : quickPresets.length === 3
+                  ? "sm:grid-cols-3"
+                  : "sm:grid-cols-2"
           }`}
         >
           {quickPresets.map((preset) => {
             const active = activePresetId === preset.id;
+            const accent = presetAccent(preset.id);
             return (
               <button
                 key={preset.id}
@@ -193,36 +228,49 @@ export function TestItemsBar({
                 aria-pressed={active}
                 title={preset.description}
                 onClick={() => onSelectPreset(preset.id)}
-                className={`group flex flex-col items-start gap-1.5 rounded-2xl border p-3 text-left transition-all duration-150 ${
+                className={`group relative flex flex-col items-start gap-2 overflow-hidden rounded-2xl border p-3.5 text-left transition-all duration-150 ${
                   active
-                    ? "border-[var(--brand)] bg-[var(--brand-soft)] shadow-[0_2px_12px_-4px_var(--brand-glow)] ring-1 ring-inset ring-[var(--brand-line)]"
-                    : "border-[var(--line)] bg-[var(--surface-2)]/35 hover:-translate-y-px hover:border-[var(--brand-line)] hover:bg-[var(--surface)] hover:shadow-[var(--shadow-xs)]"
+                    ? "border-[var(--brand)] bg-[var(--brand-soft)] shadow-[0_6px_18px_-8px_var(--brand-glow)] ring-1 ring-inset ring-[var(--brand-line)]"
+                    : "border-[var(--line)] bg-[var(--surface-2)]/40 hover:-translate-y-0.5 hover:border-[var(--brand-line)] hover:bg-[var(--surface)] hover:shadow-[var(--shadow-sm)]"
                 }`}
               >
+                {/* Top color-coded prism stripe */}
+                <span
+                  aria-hidden="true"
+                  className={`absolute inset-x-0 top-0 h-[2.5px] bg-gradient-to-r ${accent.bar} transition-opacity ${
+                    active ? "opacity-100" : "opacity-35 group-hover:opacity-85"
+                  }`}
+                />
+
                 <div className="flex w-full items-center justify-between gap-2">
                   <span
-                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-xl transition-colors ${
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition-all ${
                       active
-                        ? "bg-[var(--brand)] text-[var(--brand-on)] shadow-[0_2px_6px_-2px_var(--brand-glow)]"
-                        : "bg-[var(--surface)] text-[var(--muted)] shadow-[var(--shadow-xs)] group-hover:text-[var(--brand)]"
+                        ? `bg-gradient-to-br ${accent.iconBg} text-white shadow-[0_3px_10px_-3px_var(--brand-glow)]`
+                        : "border border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] shadow-[var(--shadow-xs)] group-hover:text-[var(--brand)]"
                     }`}
                   >
-                    {presetIcon(preset.id)}
+                    {accent.icon}
                   </span>
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold tabular-nums ${
-                      active
-                        ? "bg-[var(--surface)]/85 text-[var(--brand-ink)]"
-                        : "bg-[var(--surface)] text-[var(--muted)]"
-                    }`}
-                  >
-                    {(preset.items ?? []).length}
-                  </span>
+                  <div className="flex items-center gap-1">
+                    {active && (
+                      <StarGlint className="h-3 w-3 text-[var(--brand)]" />
+                    )}
+                    <span
+                      className={`rounded-full px-2 py-0.5 font-mono text-[10.5px] font-bold tabular-nums ${
+                        active
+                          ? "bg-[var(--surface)]/90 text-[var(--brand-ink)]"
+                          : "bg-[var(--surface)] text-[var(--muted)]"
+                      }`}
+                    >
+                      {(preset.items ?? []).length}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="min-w-0 w-full">
                   <div
-                    className={`truncate text-[13px] font-semibold ${
+                    className={`truncate text-[13px] font-bold ${
                       active ? "text-[var(--brand-ink)]" : "text-[var(--ink)]"
                     }`}
                   >
@@ -242,8 +290,8 @@ export function TestItemsBar({
 
       {/* Row 2B: Saved Custom Presets Strip */}
       {rules.length > 0 && (
-        <div className="mt-3 flex flex-wrap items-center gap-1.5">
-          <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--muted)]">
+        <div className="mt-3.5 flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--muted)]">
             <Bookmark className="h-3.5 w-3.5" />
             {t("常用预设")}
           </span>
@@ -264,7 +312,7 @@ export function TestItemsBar({
                     type="button"
                     aria-pressed={active}
                     onClick={() => onSelectRule(rule)}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-all ${
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-all ${
                       active
                         ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[var(--shadow-xs)]"
                         : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:bg-[var(--surface-2)]"
@@ -299,7 +347,7 @@ export function TestItemsBar({
                 className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
                   isUnavailable
                     ? "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]"
-                    : "border-[var(--line)] bg-[var(--surface-2)]/75 text-[var(--ink-2)]"
+                    : "border-[var(--line)] bg-[var(--surface-2)]/80 text-[var(--ink-2)]"
                 }`}
               >
                 {isUnavailable && <AlertTriangle className="h-3 w-3 shrink-0" />}
@@ -323,7 +371,7 @@ export function TestItemsBar({
           <button
             type="button"
             onClick={onRemoveUnavailable}
-            className="inline-flex items-center gap-1 rounded-full border border-[var(--warn-line)] bg-[var(--warn-soft)] px-3 py-0.5 text-xs font-medium text-[var(--warn)] transition-colors hover:bg-[var(--warn)] hover:text-white"
+            className="inline-flex items-center gap-1 rounded-full border border-[var(--warn-line)] bg-[var(--warn-soft)] px-3 py-0.5 text-xs font-semibold text-[var(--warn)] transition-colors hover:bg-[var(--warn)] hover:text-white"
           >
             <AlertTriangle className="h-3 w-3" />
             {t("移除 {0} 个不可用项", unavailableSelected.length)}
@@ -333,9 +381,9 @@ export function TestItemsBar({
 
       {/* Expandable Categorized Item Picker Panel */}
       {pickerOpen && (
-        <div className="mt-4 rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4">
+        <div className="mt-4 rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-2)]/42 p-4">
           <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2.5">
-            <span className="text-xs font-semibold text-[var(--ink)]">
+            <span className="text-xs font-bold text-[var(--ink)]">
               {t("全部可用检测项")}
             </span>
             <SearchInput
@@ -359,9 +407,9 @@ export function TestItemsBar({
               return (
                 <div key={cat}>
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--muted)]">
                       {t(CATEGORY_LABELS[cat] || cat)}{" "}
-                      <span className="font-normal tabular-nums">
+                      <span className="font-mono font-normal tabular-nums">
                         ({pickedCount}/{availableList.length})
                       </span>
                     </span>
@@ -371,7 +419,7 @@ export function TestItemsBar({
                           <button
                             type="button"
                             onClick={() => onSelectCategoryAll(availableList)}
-                            className="font-medium text-[var(--brand-ink)] hover:underline"
+                            className="font-semibold text-[var(--brand-ink)] hover:underline"
                           >
                             {t("全选")}
                           </button>
@@ -414,7 +462,7 @@ export function TestItemsBar({
                             checked && !avail.available
                               ? "border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)]"
                               : checked
-                                ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[var(--shadow-xs)]"
+                                ? "border-[var(--brand)] bg-[var(--brand-soft)] font-semibold text-[var(--brand-ink)] shadow-[var(--shadow-xs)]"
                                 : avail.available
                                   ? "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
                                   : "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)] opacity-55"

@@ -142,82 +142,108 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           aria-live="polite"
           className="fixed bottom-20 right-4 z-[80] flex max-w-sm flex-col gap-2 sm:bottom-5"
         >
-          {toasts.map((item) => (
-            <div
-              key={item.id}
-              role={item.tone === "error" ? "alert" : "status"}
-              className="flex items-start gap-2.5 rounded-xl border border-[var(--line-strong)] bg-[var(--surface)] px-3.5 py-2.5 text-sm text-[var(--ink)] shadow-[var(--shadow-md)]"
-            >
-              <span className="mt-0.5">{toneIcon(item.tone)}</span>
-              <span className="flex-1 leading-snug">{item.message}</span>
-              <button
-                type="button"
-                aria-label={t("关闭提示")}
-                onClick={() => dismiss(item.id)}
-                className="rounded-md p-0.5 text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+          {toasts.map((item) => {
+            const barTone =
+              item.tone === "error"
+                ? "bg-[var(--bad)]"
+                : item.tone === "warn"
+                  ? "bg-[var(--warn)]"
+                  : item.tone === "info"
+                    ? "bg-[var(--brand)]"
+                    : "bg-[var(--ok)]";
+            return (
+              <div
+                key={item.id}
+                role={item.tone === "error" ? "alert" : "status"}
+                className="panel-elevated modal-enter relative flex items-start gap-2.5 overflow-hidden rounded-2xl px-4 py-3 pl-4.5 text-sm text-[var(--ink)]"
               >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          ))}
+                <span
+                  aria-hidden="true"
+                  className={`absolute inset-y-0 left-0 w-1 ${barTone}`}
+                />
+                <span className="mt-0.5">{toneIcon(item.tone)}</span>
+                <span className="flex-1 leading-snug font-medium">
+                  {item.message}
+                </span>
+                <button
+                  type="button"
+                  aria-label={t("关闭提示")}
+                  onClick={() => dismiss(item.id)}
+                  className="rounded-full p-0.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
 
       {/* Confirm Dialog */}
       {confirmState && (
         <div
-          className="fixed inset-0 z-[90] flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+          className="backdrop-enter fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
           onClick={() => settleConfirm(false)}
         >
           <div
             role="alertdialog"
             aria-modal="true"
-            className="w-full max-w-md rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 shadow-[var(--shadow-lg)]"
+            className="panel-elevated modal-enter w-full max-w-md overflow-hidden rounded-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start gap-3">
-              <div
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                  confirmState.opts.danger
-                    ? "bg-[var(--bad-soft)] text-[var(--bad)]"
-                    : "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                }`}
-              >
-                {confirmState.opts.danger ? (
-                  <AlertTriangle className="h-5 w-5" />
-                ) : (
-                  <Info className="h-5 w-5" />
-                )}
+            <div
+              aria-hidden="true"
+              className={
+                confirmState.opts.danger
+                  ? "h-[2.5px] w-full bg-[var(--bad)]"
+                  : "prism-ribbon"
+              }
+            />
+            <div className="p-5 sm:p-6">
+              <div className="flex items-start gap-3">
+                <div
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
+                    confirmState.opts.danger
+                      ? "border-[var(--bad-line)] bg-[var(--bad-soft)] text-[var(--bad)]"
+                      : "border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                  }`}
+                >
+                  {confirmState.opts.danger ? (
+                    <AlertTriangle className="h-5 w-5" />
+                  ) : (
+                    <Info className="h-5 w-5" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h2 className="text-base font-bold text-[var(--ink)]">
+                    {confirmState.opts.title}
+                  </h2>
+                  {confirmState.opts.message && (
+                    <p className="mt-1.5 text-sm leading-relaxed text-[var(--muted)]">
+                      {confirmState.opts.message}
+                    </p>
+                  )}
+                </div>
               </div>
-              <div className="min-w-0 flex-1">
-                <h2 className="text-base font-semibold text-[var(--ink)]">
-                  {confirmState.opts.title}
-                </h2>
-                {confirmState.opts.message && (
-                  <p className="mt-1.5 text-sm leading-relaxed text-[var(--muted)]">
-                    {confirmState.opts.message}
-                  </p>
-                )}
+              <div className="mt-5 flex justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => settleConfirm(false)}
+                  className="btn-secondary rounded-xl px-4 py-2 text-sm font-medium"
+                >
+                  {confirmState.opts.cancelText || t("取消")}
+                </button>
+                <button
+                  type="button"
+                  autoFocus={!confirmState.opts.danger}
+                  onClick={() => settleConfirm(true)}
+                  className={`${
+                    confirmState.opts.danger ? "btn-danger" : "btn-primary"
+                  } rounded-xl px-4 py-2 text-sm font-semibold`}
+                >
+                  {confirmState.opts.confirmText || t("确认")}
+                </button>
               </div>
-            </div>
-            <div className="mt-5 flex justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={() => settleConfirm(false)}
-                className="btn-secondary rounded-xl px-4 py-2 text-sm font-medium"
-              >
-                {confirmState.opts.cancelText || t("取消")}
-              </button>
-              <button
-                type="button"
-                autoFocus={!confirmState.opts.danger}
-                onClick={() => settleConfirm(true)}
-                className={`${
-                  confirmState.opts.danger ? "btn-danger" : "btn-primary"
-                } rounded-xl px-4 py-2 text-sm font-medium`}
-              >
-                {confirmState.opts.confirmText || t("确认")}
-              </button>
             </div>
           </div>
         </div>

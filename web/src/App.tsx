@@ -42,14 +42,33 @@ function WorkspaceRouter() {
 
   if (stage === "loading") {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] text-sm text-[var(--muted)]">
-        <div className="flex items-center gap-2.5">
-          <Loader2 className="h-4 w-4 animate-spin text-[var(--brand)]" />
-          <span>
-            {route.rawPage === "invite"
-              ? t("正在验证受邀身份…")
-              : t("正在打开汐音工作台…")}
-          </span>
+      <div className="tide-backdrop flex min-h-screen items-center justify-center bg-[var(--bg)] p-6 text-sm text-[var(--muted)]">
+        <div className="card-surface hud-frame flex flex-col items-center gap-3.5 rounded-3xl px-8 py-7 text-center">
+          <div className="relative">
+            <div
+              aria-hidden="true"
+              className="absolute -inset-2 rounded-2xl opacity-55 blur-lg"
+              style={{
+                background:
+                  "linear-gradient(135deg, var(--brand), var(--brand-2))",
+              }}
+            />
+            <img
+              src="/assets/mark.svg"
+              alt=""
+              width={44}
+              height={44}
+              className="relative h-11 w-11 rounded-2xl shadow-[var(--shadow-sm)]"
+            />
+          </div>
+          <div className="flex items-center gap-2 text-xs font-medium text-[var(--ink-2)]">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--brand)]" />
+            <span>
+              {route.rawPage === "invite"
+                ? t("正在验证受邀身份…")
+                : t("正在打开汐音工作台…")}
+            </span>
+          </div>
         </div>
       </div>
     );

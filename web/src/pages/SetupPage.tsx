@@ -265,11 +265,15 @@ export function SetupPage({ info }: { info: SetupStatus }) {
           </div>
         </div>
 
-        {/* Interactive Stepper Bar */}
+        {/* Interactive Crystalline Stepper Bar */}
         <nav
           aria-label={t("初始化步骤")}
-          className="card-surface mb-6 grid grid-cols-2 gap-1.5 rounded-2xl p-1.5 sm:flex sm:items-center"
+          className="card-surface relative mb-6 grid grid-cols-2 gap-1.5 overflow-hidden rounded-2xl p-1.5 sm:flex sm:items-center"
         >
+          <div
+            aria-hidden="true"
+            className="prism-ribbon absolute inset-x-0 top-0 opacity-85"
+          />
           {steps.map((st, idx) => {
             const active = idx === stepIdx;
             const passed = idx < stepIdx && st.done;

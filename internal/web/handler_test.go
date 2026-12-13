@@ -526,12 +526,12 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 		}
 	}
 
-	for _, req := range []string{"tide-theme", "tide-lang", "__applyTelegramTheme", "#f6f7f9", "#0b0f17"} {
+	for _, req := range []string{"tide-theme", "tide-lang", "__applyTelegramTheme", "#f1f5fc", "#070b16"} {
 		if !strings.Contains(themeBoot, req) {
 			t.Errorf("dist/assets/theme-boot.js missing %q", req)
 		}
 	}
-	for _, req := range []string{"linearGradient", "#0a7b9a", "#0284c7", "#14b8a6"} {
+	for _, req := range []string{"linearGradient", "#0ea5e9", "#3b82f6", "#8b5cf6"} {
 		if !strings.Contains(markSVG, req) {
 			t.Errorf("dist/assets/mark.svg missing %q", req)
 		}
@@ -559,7 +559,7 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 	if css == "" || js == "" {
 		t.Fatalf("missing compiled css (%d) or js (%d) assets in dist/assets", len(css), len(js))
 	}
-	for _, req := range []string{`data-theme=dark`, "#f6f7f9", "#0b0f17", "#121826", "#0284c7", "#0d9488", "#38bdf8", "#2dd4bf", "tabular-nums"} {
+	for _, req := range []string{`data-theme=dark`, "#f1f5fc", "#070b16", "#0e1526", "#0ea5e9", "#6366f1", "#38d6ff", "#818cf8", "tabular-nums"} {
 		if !strings.Contains(css, req) {
 			t.Errorf("compiled CSS missing token %q", req)
 		}

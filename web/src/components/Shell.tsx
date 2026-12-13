@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { Select } from "@/components/ui";
 import { CommandPalette } from "@/components/CommandPalette";
+import { StarGlint } from "@/components/AnimeVisuals";
 import { t } from "@/i18n";
 import { useApp } from "@/context/AppContext";
 import {
@@ -180,10 +181,12 @@ export function Shell({
   );
 
   const mainMaxWidth = isAdminMode
-    ? "max-w-[1320px]"
+    ? "max-w-[1340px]"
     : route.page === "history" && route.rawPage === "task"
-      ? "max-w-[1360px]"
-      : "max-w-[1160px]";
+      ? "max-w-[1380px]"
+      : route.page === "test"
+        ? "max-w-[1280px]"
+        : "max-w-[1160px]";
 
   const paletteTooltip = `${t("命令面板")} (${isMac ? "⌘K" : "Ctrl+K"})`;
 
@@ -196,9 +199,10 @@ export function Shell({
         {t("跳到主要内容")}
       </a>
 
-      {/* Dual-Mode 56px Floating Frosted Top Navigation */}
-      <header className="nav-glass sticky top-0 z-30 h-14 border-b border-[var(--line)]">
-        <div className="mx-auto flex h-full w-full max-w-[1360px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
+      {/* Dual-Mode Floating Crystal Navigation Bar */}
+      <header className="nav-glass sticky top-0 z-30 border-b border-[var(--line)]">
+        <div aria-hidden="true" className="prism-ribbon opacity-90" />
+        <div className="mx-auto flex h-14 w-full max-w-[1380px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
           {isAdminMode ? (
             /* Admin Workspace Header Left: One-click Return + Workspace Context */
             <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
@@ -222,54 +226,70 @@ export function Shell({
                 className="hidden h-4 w-px bg-[var(--line-strong)] sm:block"
               />
 
-              <div className="hidden min-w-0 items-center gap-2 sm:flex">
+              <div className="hidden min-w-0 items-center gap-2.5 sm:flex">
                 <img
                   src="/assets/mark.svg"
                   alt=""
-                  width={24}
-                  height={24}
-                  className="h-6 w-6 shrink-0 rounded-lg shadow-[var(--shadow-xs)]"
+                  width={26}
+                  height={26}
+                  className="h-6.5 w-6.5 shrink-0 rounded-lg shadow-[var(--shadow-xs)]"
                 />
-                <span className="truncate text-[14px] font-semibold tracking-tight text-[var(--ink)]">
+                <span className="truncate text-[14px] font-bold tracking-tight text-[var(--ink)]">
                   {activeGroup ? t("群空间管理") : t("管理控制台")}
                 </span>
                 {activeGroupObj && (
-                  <span className="hidden max-w-[180px] truncate rounded-full border border-[var(--brand-line)] bg-[var(--brand-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--brand-ink)] md:inline-block">
+                  <span className="hidden max-w-[180px] truncate rounded-full border border-[var(--brand-line)] bg-[var(--brand-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--brand-ink)] md:inline-block">
                     {activeGroupObj.name}
                   </span>
                 )}
               </div>
             </div>
           ) : (
-            /* Daily Testing Header Left: Brand Lockup */
+            /* Daily Testing Header Left: Crystalline Brand Lockup */
             <div className="flex min-w-0 items-center gap-2.5">
               <a
                 href="#home"
-                className="group flex shrink-0 items-center gap-2.5 rounded-xl py-1 pr-1"
+                className="group flex shrink-0 items-center gap-2.5 rounded-xl py-1 pr-1.5"
               >
-                <img
-                  src="/assets/mark.svg"
-                  alt=""
-                  width={28}
-                  height={28}
-                  className="h-7 w-7 shrink-0 rounded-xl shadow-[var(--shadow-xs)] transition-transform duration-150 group-hover:scale-[1.04]"
-                />
+                <span className="relative flex shrink-0">
+                  <span
+                    aria-hidden="true"
+                    className="absolute -inset-1 rounded-xl opacity-0 blur-md transition-opacity duration-200 group-hover:opacity-75"
+                    style={{
+                      background:
+                        "linear-gradient(135deg, var(--brand), var(--brand-2))",
+                    }}
+                  />
+                  <img
+                    src="/assets/mark.svg"
+                    alt=""
+                    width={30}
+                    height={30}
+                    className="relative h-7.5 w-7.5 shrink-0 rounded-xl shadow-[var(--shadow-xs)] transition-transform duration-200 group-hover:scale-[1.06]"
+                  />
+                </span>
                 <span
-                  className={`text-[15px] font-bold tracking-tight text-[var(--ink)] ${
-                    groups.length > 0 ? "hidden min-[400px]:inline" : ""
+                  className={`flex items-baseline gap-1.5 ${
+                    groups.length > 0 ? "hidden min-[400px]:inline-flex" : "inline-flex"
                   }`}
                 >
-                  Shione
+                  <span className="text-[15.5px] font-extrabold tracking-tight text-[var(--ink)]">
+                    Shione
+                  </span>
+                  <span className="hidden items-center gap-0.5 rounded-md border border-[var(--brand-line)] bg-[var(--brand-soft)] px-1.5 py-px font-mono text-[10px] font-semibold tracking-wider text-[var(--brand-ink)] sm:inline-flex">
+                    <StarGlint className="h-2.5 w-2.5" />
+                    汐音
+                  </span>
                 </span>
               </a>
             </div>
           )}
 
-          {/* Daily Testing Header Center: Streamlined Capsule Primary Navigation */}
+          {/* Daily Testing Header Center: Crystalline Capsule Navigation */}
           {!isAdminMode && (
             <nav
               aria-label={t("主导航")}
-              className="hidden items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--surface-2)]/80 p-1 shadow-[var(--shadow-xs)] md:flex"
+              className="hidden items-center gap-1 rounded-full border border-[var(--line-strong)] bg-[var(--surface-2)]/75 p-1 shadow-[var(--shadow-xs)] md:flex"
             >
               {dailyNavItems.map((item) => {
                 const active = route.page === item.id;
@@ -278,9 +298,9 @@ export function Shell({
                     key={item.id}
                     href={item.href}
                     aria-current={active ? "page" : undefined}
-                    className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-all ${
+                    className={`relative inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[13px] font-semibold transition-all duration-150 ${
                       active
-                        ? "bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)] ring-1 ring-[var(--line)]"
+                        ? "bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)] ring-1 ring-[var(--brand-line)]"
                         : "text-[var(--ink-2)] hover:text-[var(--ink)]"
                     }`}
                   >
@@ -292,13 +312,16 @@ export function Shell({
                       {item.icon}
                     </span>
                     <span>{item.label}</span>
+                    {active && (
+                      <StarGlint className="h-2.5 w-2.5 text-[var(--brand)]" />
+                    )}
                   </a>
                 );
               })}
             </nav>
           )}
 
-          {/* Right Controls: Workspace Switcher, Admin Entry, Utilities & Account */}
+          {/* Right Controls: Workspace Switcher, Admin Entry, Search Pill & Utilities */}
           <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
             {groups.length > 0 && (
               <div className="min-w-0">
@@ -308,8 +331,12 @@ export function Shell({
                   onChange={setActiveGroup}
                   options={workspaceOptions}
                   align="right"
-                  minMenuWidth={208}
-                  className="min-w-[112px] max-w-[144px] rounded-full border-[var(--line)] bg-[var(--surface-2)]/70 px-2.5 py-1.5 text-xs font-medium min-[420px]:max-w-[164px] sm:max-w-[192px]"
+                  minMenuWidth={216}
+                  className={`min-w-[112px] max-w-[144px] rounded-full px-2.5 py-1.5 text-xs font-semibold min-[420px]:max-w-[168px] sm:max-w-[196px] ${
+                    activeGroup
+                      ? "border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                      : "border-[var(--line)] bg-[var(--surface-2)]/75"
+                  }`}
                 />
               </div>
             )}
@@ -317,7 +344,7 @@ export function Shell({
             {!isAdminMode && showAdmin && (
               <a
                 href="#admin"
-                className="hidden items-center gap-1.5 rounded-full border border-[var(--line-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink-2)] shadow-[var(--shadow-xs)] transition-all hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-ink)] md:inline-flex"
+                className="hidden items-center gap-1.5 rounded-full border border-[var(--line-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-2)] shadow-[var(--shadow-xs)] transition-all hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-ink)] md:inline-flex"
               >
                 <SlidersHorizontal aria-hidden="true" className="h-3.5 w-3.5" />
                 <span>{t("管理")}</span>
@@ -334,15 +361,18 @@ export function Shell({
               onClick={() => setPaletteOpen(true)}
               title={paletteTooltip}
               aria-label={t("命令面板")}
-              className="btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
+              className="btn-ghost inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full px-2 text-xs text-[var(--muted)] hover:text-[var(--ink)] lg:border lg:border-[var(--line)] lg:bg-[var(--surface)]/75 lg:px-2.5"
             >
-              <Search aria-hidden="true" className="h-4 w-4" />
+              <Search aria-hidden="true" className="h-3.5 w-3.5" />
+              <kbd className="hidden font-mono text-[10px] font-semibold text-[var(--muted)] lg:inline">
+                {isMac ? "⌘K" : "Ctrl K"}
+              </kbd>
             </button>
 
             <button
               type="button"
               onClick={toggleLang}
-              className="btn-ghost inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-xs font-medium sm:px-2.5"
+              className="btn-ghost inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-xs font-semibold sm:px-2.5"
             >
               <Globe aria-hidden="true" className="hidden h-3.5 w-3.5 sm:block" />
               <span>{lang === "en" ? "中文" : "EN"}</span>
@@ -358,9 +388,9 @@ export function Shell({
               className="btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
             >
               {theme === "dark" ? (
-                <Sun aria-hidden="true" className="h-4 w-4" />
+                <Sun aria-hidden="true" className="h-4 w-4 text-amber-300" />
               ) : (
-                <Moon aria-hidden="true" className="h-4 w-4" />
+                <Moon aria-hidden="true" className="h-4 w-4 text-indigo-500" />
               )}
             </button>
 
@@ -368,7 +398,7 @@ export function Shell({
               href="#account"
               title={displayName}
               aria-label={displayName}
-              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[var(--brand)] to-[var(--brand-2)] text-xs font-semibold text-[var(--brand-on)] shadow-[var(--shadow-xs)] transition-transform hover:scale-[1.04] sm:inline-flex"
+              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[var(--brand)] via-[var(--brand-2)] to-[var(--brand-3)] text-xs font-bold text-white shadow-[0_2px_10px_-2px_var(--brand-glow)] ring-2 ring-[var(--surface)] transition-transform hover:scale-[1.06] sm:inline-flex"
             >
               {avatarChar}
             </a>
@@ -406,10 +436,10 @@ export function Shell({
         {children}
       </main>
 
-      {/* Mobile Native-Feel Frosted Bottom Navigation */}
+      {/* Mobile Native-Feel Frosted Crystal Bottom Dock */}
       <nav
         aria-label={t("主导航")}
-        className="nav-glass safe-bottom fixed inset-x-0 bottom-0 z-40 flex border-t border-[var(--line)] px-2 md:hidden"
+        className="nav-glass safe-bottom fixed inset-x-0 bottom-0 z-40 flex border-t border-[var(--line-strong)] px-2 md:hidden"
       >
         {mobileNavItems.map((item) => {
           const active = route.page === item.id;
@@ -418,14 +448,24 @@ export function Shell({
               key={item.id}
               href={item.href}
               aria-current={active ? "page" : undefined}
-              className={`flex min-h-[56px] flex-1 flex-col items-center justify-center gap-0.5 py-1.5 text-[11px] font-medium transition-colors ${
+              className={`relative flex min-h-[58px] flex-1 flex-col items-center justify-center gap-0.5 py-1.5 text-[11px] font-semibold transition-colors ${
                 active ? "text-[var(--brand-ink)]" : "text-[var(--muted)]"
               }`}
             >
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-0 h-[2.5px] w-8 rounded-b-full"
+                  style={{
+                    background:
+                      "linear-gradient(90deg, var(--brand), var(--brand-2))",
+                  }}
+                />
+              )}
               <span
                 className={`flex h-7 w-12 items-center justify-center rounded-full transition-all ${
                   active
-                    ? "bg-[var(--brand-soft)] text-[var(--brand)] ring-1 ring-inset ring-[var(--brand-line)]"
+                    ? "bg-[var(--brand-soft)] text-[var(--brand)] shadow-[0_2px_10px_-3px_var(--brand-glow)] ring-1 ring-inset ring-[var(--brand-line)]"
                     : ""
                 }`}
               >

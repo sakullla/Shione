@@ -323,7 +323,7 @@ export function PngStudioPanel({
           </>
         }
       >
-        <div className="relative flex min-h-[300px] items-center justify-center overflow-auto rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/55 p-4">
+        <div className="anime-grid-bg relative flex min-h-[320px] items-center justify-center overflow-auto rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-2)]/60 p-4 sm:p-5">
           {pngLoading && !pngError && (
             <div className="absolute inset-0 z-10 flex items-center justify-center gap-2 bg-[var(--surface)]/75 text-xs font-medium text-[var(--ink-2)] backdrop-blur-[2px]">
               <Loader2 className="h-5 w-5 animate-spin text-[var(--brand)]" />

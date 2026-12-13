@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { t } from "@/i18n";
+import { StarGlint } from "@/components/AnimeVisuals";
 import { formatBytes, GiB, MiB, type Tone } from "@/lib/format";
 import type { GroupLimits } from "@/types/api";
 
@@ -142,7 +143,7 @@ export function PageHeader({
             {backLabel}
           </a>
         )}
-        <h1 className="break-words text-[22px] font-bold tracking-tight text-[var(--ink)] sm:text-2xl">
+        <h1 className="break-words text-[22px] font-extrabold tracking-tight text-[var(--ink)] sm:text-[26px]">
           {title}
         </h1>
         {subtitle && (
@@ -430,6 +431,7 @@ export function Modal({
         className={`panel-elevated modal-enter flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl focus:outline-none ${widthClass}`}
         onClick={(e) => e.stopPropagation()}
       >
+        <div aria-hidden="true" className="prism-ribbon shrink-0 opacity-90" />
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--line)] px-5 py-4 sm:px-6">
           <div className="min-w-0">
             <h2 className="break-words text-base font-semibold tracking-tight text-[var(--ink)]">
@@ -532,6 +534,7 @@ export function Drawer({
         } border-y-0 ${widthClass} ${className}`}
         onClick={(e) => e.stopPropagation()}
       >
+        <div aria-hidden="true" className="prism-ribbon shrink-0 opacity-90" />
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--line)] px-5 py-4 sm:px-6">
           <div className="min-w-0 flex-1">
             <div className="break-words text-base font-semibold tracking-tight text-[var(--ink)]">
@@ -1052,7 +1055,7 @@ export function SegmentedControl<T extends string = string>({
             disabled={opt.disabled}
             onClick={() => !opt.disabled && onChange(opt.value)}
             onKeyDown={(e) => handleKeyDown(e, idx)}
-            className={`inline-flex min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-medium transition-all ${
+            className={`inline-flex min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-semibold transition-all ${
               fullWidth ? "flex-1" : ""
             } ${
               size === "sm"
@@ -1062,7 +1065,7 @@ export function SegmentedControl<T extends string = string>({
               opt.disabled
                 ? "cursor-not-allowed text-[var(--muted)] opacity-45"
                 : active
-                  ? "bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)] ring-1 ring-[var(--line)]"
+                  ? "bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)] ring-1 ring-[var(--brand-line)]"
                   : "text-[var(--ink-2)] hover:text-[var(--ink)]"
             }`}
           >
@@ -1236,14 +1239,29 @@ export function MetricStat({
         }
       : { width: `${clampedProgress}%` };
 
+  const accentStripe =
+    tone === "ok"
+      ? "bg-[var(--ok)]"
+      : tone === "warn"
+        ? "bg-[var(--warn)]"
+        : tone === "bad"
+          ? "bg-[var(--bad)]"
+          : tone === "brand" || tone === "info"
+            ? "prism-ribbon"
+            : "bg-[var(--line-strong)]";
+
   return (
     <div
-      className={`card-surface rounded-2xl ${
+      className={`card-surface relative overflow-hidden rounded-2xl ${
         compact ? "px-3.5 py-3" : "px-4 py-3.5 sm:px-5 sm:py-4"
       } ${className}`}
     >
+      <div
+        aria-hidden="true"
+        className={`absolute inset-x-0 top-0 h-[2px] opacity-85 ${accentStripe}`}
+      />
       <div className="flex items-center justify-between gap-2">
-        <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-[var(--muted)]">
+        <span className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-[var(--muted)]">
           {tone !== "neutral" && !icon && (
             <span
               aria-hidden="true"
@@ -1254,7 +1272,7 @@ export function MetricStat({
         </span>
         {icon && (
           <span
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[var(--surface-2)] text-[var(--muted)]"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/85 text-[var(--brand)]"
             aria-hidden="true"
           >
             {icon}
@@ -1309,13 +1327,14 @@ export function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="card-surface flex flex-col items-center justify-center rounded-2xl border-dashed border-[var(--line-strong)] px-6 py-12 text-center shadow-none">
+    <div className="card-surface anime-grid-bg hud-frame flex flex-col items-center justify-center rounded-2xl border-dashed border-[var(--line-strong)] px-6 py-12 text-center shadow-none">
       {icon && (
-        <div className="mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/80 text-[var(--muted)] shadow-[var(--shadow-xs)]">
+        <div className="relative mb-4 flex h-13 w-13 items-center justify-center rounded-2xl border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand)] shadow-[0_4px_16px_-6px_var(--brand-glow)]">
           {icon}
+          <StarGlint className="absolute -right-1.5 -top-1.5 h-3.5 w-3.5 text-[var(--brand-2)]" />
         </div>
       )}
-      <h3 className="text-[15px] font-semibold tracking-tight text-[var(--ink)]">
+      <h3 className="text-[15px] font-bold tracking-tight text-[var(--ink)]">
         {title}
       </h3>
       {description && (

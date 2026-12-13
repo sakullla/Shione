@@ -148,8 +148,12 @@ export function AdminPage({
           <nav
             aria-label={t("管理模块")}
             role="tablist"
-            className="card-surface flex items-center gap-1 overflow-x-auto rounded-2xl p-1.5 lg:flex-col lg:items-stretch lg:overflow-visible lg:p-2"
+            className="card-surface relative flex items-center gap-1 overflow-x-auto rounded-2xl p-1.5 lg:flex-col lg:items-stretch lg:overflow-hidden lg:p-2"
           >
+            <div
+              aria-hidden="true"
+              className="prism-ribbon absolute inset-x-0 top-0 hidden opacity-90 lg:block"
+            />
             {modules.map((m) => {
               const active = module === m.id;
               return (
