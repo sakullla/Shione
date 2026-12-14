@@ -214,6 +214,7 @@ func (b *Bot) handleGroupSubInfo(ctx context.Context, m *Message, actor, groupID
 func parseCheckSlaveFilter(query, args string) (control.BackendCheckFilter, bool) {
 	var f control.BackendCheckFilter
 	probeNow := true
+	seenSlave := false
 	if strings.TrimSpace(query) != "" {
 		for _, pair := range strings.Split(query, "&") {
 			if strings.TrimSpace(pair) == "" {
@@ -240,9 +241,17 @@ func parseCheckSlaveFilter(query, args string) (control.BackendCheckFilter, bool
 				}
 			case "s", "slave", "slaves":
 				tokens := parseList([]string{value})
-				if len(tokens) == 1 && f.Slave == "" {
+				if len(tokens) == 1 && !seenSlave {
 					f.Slave = tokens[0]
-				} else {
+					seenSlave = true
+				} else if len(tokens) > 0 {
+					seenSlave = true
+					if f.Slave != "" {
+						if !slices.Contains(f.Include, f.Slave) {
+							f.Include = append(f.Include, f.Slave)
+						}
+						f.Slave = ""
+					}
 					for _, tok := range tokens {
 						if !slices.Contains(f.Include, tok) {
 							f.Include = append(f.Include, tok)
@@ -508,7 +517,7 @@ func (b *Bot) applyRetestOverridesToDraft(ctx context.Context, actor, groupID st
 			req.Backends = slices.Clone(base.SelectedBackends)
 		}
 	}
-	if resolvedQuickID != "" && len(launch.Overrides.Backends) > 0 && len(req.Backends) > 0 {
+	if resolvedQuickID != "" && len(req.Backends) > 0 {
 		if scopedCat, cErr := b.ctrl.LightCatalog(ctx, actor, groupID, req.Backends); cErr == nil {
 			if sr := resolvePresetToken(scopedCat, resolvedQuickID); sr.Found && sr.Kind == "quick" {
 				req.Items = slices.Clone(sr.Quick.Items)
@@ -568,19 +577,28 @@ func (b *Bot) handleQuickRetestCommand(ctx context.Context, s *session, query, a
 		return b.card(ctx, s, tr(l, "🔒 上一次任务启用了零存留模式，未保留原始订阅，无法复测，请重新发送订阅链接。"), navRow(homeChoice()))
 	}
 	b.sendTyping(s.ChatID, s.ThreadID, "typing")
-	p, err := b.prepareRetestSession(ctx, s, taskID)
-	if err != nil || p.DraftID == "" {
-		return err
+	launchID, err := b.reuseOrigin(ctx, s, status.GroupID, taskID)
+	if err != nil {
+		return b.retestErrorCard(ctx, s, taskID, status.GroupID, err)
 	}
-	updated, notes, err := b.applyRetestOverridesToDraft(ctx, s.Actor, s.GroupID, p, launch, l)
+	p, err := b.ctrl.RetestPreview(ctx, s.Actor, taskID, launchID)
+	if err != nil {
+		_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", launchID)
+		return b.retestErrorCard(ctx, s, taskID, status.GroupID, err)
+	}
+	updated, notes, err := b.applyRetestOverridesToDraft(ctx, s.Actor, status.GroupID, p, launch, l)
 	if err != nil {
 		_ = b.ctrl.DiscardDraft(ctx, s.Actor, p.DraftID)
+		_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", launchID)
 		var reqErr *control.RequestError
 		if errors.As(err, &reqErr) {
 			return b.sessionErrorCard(ctx, s, err)
 		}
 		return b.reply(ctx, s.ChatID, esc(err.Error()))
 	}
+	s.Launch = launchID
+	s.Key = launchID
+	s.ConfirmMode = false
 	p = updated
 	s.restorePreview(p)
 	s.Input = &control.InputRequest{}
@@ -694,6 +712,7 @@ func (b *Bot) handleGroupQuickRetest(ctx context.Context, m *Message, actor, gro
 	st, subErr := b.ctrl.Submit(ctx, actor, control.SubmitRequest{DraftID: p.DraftID, Revision: p.Revision})
 	if subErr == nil {
 		if retestKind == "group_personal" && !b.hasGroupPersonalDelivery(ctx, st.TaskID) {
+			_ = b.setCardNotes(ctx, delivery{Task: st.TaskID, Chat: m.From.ID, Kind: "private"}, notes)
 			cardSess := &session{Actor: actor, TGID: m.From.ID, ChatID: m.From.ID, Key: "personal", lang: b.langOf(ctx, m.From.ID), TaskID: st.TaskID, notes: notes}
 			_ = b.bindPrivateProgressCard(ctx, cardSess, st)
 			var keys keyboard

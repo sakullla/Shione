@@ -243,7 +243,7 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 			d := delivery{Task: status.TaskID, Actor: l.Actor, TG: l.TGID, Chat: l.Chat, Thread: l.Thread, Card: l.Card, Kind: kind}
 			_ = b.setCardNotes(ctx, d, notes)
 			if summary, sumErr := b.ctrl.Summary(ctx, l.Actor, status.TaskID); sumErr == nil {
-				body := withNotes(groupSummary(lg, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now()), notes)
+				body := withNotes(groupSummaryWithQueue(lg, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, status.QueuePosition, status.QueueLength, b.now()), notes)
 				keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
 				if keyErr == nil {
 					unlock := b.lockCard(d)
@@ -655,7 +655,7 @@ func (b *Bot) launchDirectGroupInput(ctx context.Context, m *Message, actor, quo
 			d := delivery{Task: status.TaskID, Actor: actor, TG: m.From.ID, Chat: m.Chat.ID, Thread: m.ThreadID, Kind: kind}
 			_ = b.setCardNotes(ctx, d, allNotes)
 			if summary, sumErr := b.ctrl.Summary(ctx, actor, status.TaskID); sumErr == nil {
-				body := withNotes(groupSummary(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now()), allNotes)
+				body := withNotes(groupSummaryWithQueue(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, status.QueuePosition, status.QueueLength, b.now()), allNotes)
 				keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
 				if keyErr == nil {
 					unlock := b.lockCard(d)
@@ -1203,7 +1203,7 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 				d := delivery{Task: status.TaskID, Actor: actor, TG: a.TGID, Chat: a.Chat, Thread: a.Thread, Card: q.Message.MessageID, Kind: kind}
 				_ = b.setCardNotes(ctx, d, allNotes)
 				if summary, sumErr := b.ctrl.Summary(ctx, actor, status.TaskID); sumErr == nil {
-					body := withNotes(groupSummary(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now()), allNotes)
+					body := withNotes(groupSummaryWithQueue(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, status.QueuePosition, status.QueueLength, b.now()), allNotes)
 					keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
 					if keyErr == nil {
 						unlock := b.lockCard(d)

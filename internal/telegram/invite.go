@@ -2327,7 +2327,7 @@ func (b *Bot) commitInviteDraft(ctx context.Context, id string, tg int64, name s
 		d := delivery{Task: status.TaskID, Actor: ln.Actor, TG: ln.TGID, Chat: ln.Chat, Thread: ln.Thread, Card: ln.Card, Kind: kind}
 		if summary, sumErr := b.ctrl.Summary(ctx, ln.Actor, status.TaskID); sumErr == nil {
 			sl := b.langOf(ctx, ln.TGID)
-			body := groupSummary(sl, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now())
+			body := groupSummaryWithQueue(sl, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, status.QueuePosition, status.QueueLength, b.now())
 			if keys, kErr := b.groupTaskKeys(ctx, d, summary.State.Terminal()); kErr == nil && ln.Card > 0 {
 				unlockMsg := b.lockInviteCard(ln.Chat, ln.Card, inv.ID)
 				unlockCard := b.lockCard(d)

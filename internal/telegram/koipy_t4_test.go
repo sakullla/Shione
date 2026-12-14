@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -187,6 +188,11 @@ func TestCheckSlaveSpaceIsolationFilterAndRefresh(t *testing.T) {
 	bySlave := e.send(200, "/checkslave?slave=hk-1")
 	if !strings.Contains(bySlave, "香港节点") || strings.Contains(bySlave, "本地") {
 		t.Fatalf("filtered /checkslave?slave=hk-1 = %q", bySlave)
+	}
+	// Repeated ?s=a&s=b performs union filtering matching ?s=a,b.
+	multiSlave := e.send(200, "/checkslave?s=b1&s=hk-1")
+	if !strings.Contains(multiSlave, "本地") || !strings.Contains(multiSlave, "香港节点") || strings.Contains(multiSlave, "日本离线") {
+		t.Fatalf("repeated /checkslave?s=b1&s=hk-1 = %q", multiSlave)
 	}
 	byPos := e.send(200, "/checkslave 香港")
 	if !strings.Contains(byPos, "香港节点") || strings.Contains(byPos, "本地") {
@@ -753,5 +759,278 @@ func TestInviteEventsSSEAuthorizationAndStreaming(t *testing.T) {
 	text := string(spBody)
 	if !strings.Contains(text, "event: status") || !strings.Contains(text, "event: done") {
 		t.Fatalf("sponsor SSE body = %q", text)
+	}
+}
+
+func TestPrivateQuickRetestFailurePreservesSessionAndCleansLaunch(t *testing.T) {
+	ctx := context.Background()
+	sub := koipySubscription(t)
+	e := newBotEnv(t, false)
+
+	// Run an initial task so history exists.
+	if first := e.send(200, "/test #fast "+sub); !strings.Contains(first, "排队中") {
+		t.Fatalf("first /test reply = %q", first)
+	}
+
+	// Open an active preview draft in private chat.
+	if prevReply := e.send(200, "/preview "+nativeYAML); !strings.Contains(prevReply, "测试预览") {
+		t.Fatalf("preview reply = %q", prevReply)
+	}
+	sessBefore, err := e.bot.loadSession(ctx, "200", 200, "personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sessBefore.DraftID == "" || sessBefore.Input == nil {
+		t.Fatalf("expected active preview draft before /re failure, got %+v", sessBefore)
+	}
+	var unusedBefore int
+	if err := e.bot.db.QueryRowContext(ctx, "SELECT count(*) FROM tg_launches WHERE task=''").Scan(&unusedBefore); err != nil {
+		t.Fatal(err)
+	}
+
+	// Invalid /re overrides (?s=unknown and #badpreset) must fail without polluting session or leaking tg_launches.
+	if badSlave := e.send(200, "/re?s=nonexistent"); !strings.Contains(badSlave, "未知后端") {
+		t.Fatalf("/re?s=nonexistent reply = %q", badSlave)
+	}
+	if badPreset := e.send(200, "/re #badpreset"); !strings.Contains(badPreset, "未找到方案") {
+		t.Fatalf("/re #badpreset reply = %q", badPreset)
+	}
+
+	var unusedAfter int
+	if err := e.bot.db.QueryRowContext(ctx, "SELECT count(*) FROM tg_launches WHERE task=''").Scan(&unusedAfter); err != nil {
+		t.Fatal(err)
+	}
+	if unusedAfter != unusedBefore {
+		t.Fatalf("leaked tg_launches rows: before=%d after=%d", unusedBefore, unusedAfter)
+	}
+	activeKey, err := e.bot.activeKey(ctx, 200)
+	if err != nil || activeKey != "personal" {
+		t.Fatalf("activeKey after failed /re = %q err=%v, want personal", activeKey, err)
+	}
+	sessAfter, err := e.bot.loadSession(ctx, "200", 200, "personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sessAfter.DraftID != sessBefore.DraftID || sessAfter.Launch != sessBefore.Launch || sessAfter.Input == nil {
+		t.Fatalf("session corrupted after failed /re: before=%+v after=%+v", sessBefore, sessAfter)
+	}
+
+	// Subsequent /filter and /preview continue working cleanly on the intact draft.
+	if fltReply := e.send(200, "/filter include alpha"); !strings.Contains(fltReply, "测试预览") {
+		t.Fatalf("/filter after failed /re = %q", fltReply)
+	}
+}
+
+func TestQuickRetestQuickPresetUsesHistoricalBackendWithoutSlaveOverride(t *testing.T) {
+	ctx := context.Background()
+	sub := koipySubscription(t)
+	e := newBotEnv(t, false)
+
+	// Default b1 has no upload or topology target; non-default b-full has both.
+	if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b-full", Name: "全能机", Kind: model.BackendLocal, State: model.BackendOnline,
+		Targets: []engine.Target{
+			{Purpose: "latency", URL: "http://127.0.0.1:9"},
+			{Purpose: "download", URL: "http://127.0.0.1:9/file", SizeBytes: 1024},
+			{Purpose: "upload", URL: "http://127.0.0.1:9/up", SizeBytes: 1024},
+			{Purpose: "exit_echo", URL: "http://127.0.0.1:9/ip"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{DefaultBackends: []string{"b1"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Run initial task on non-default b-full.
+	if r := e.send(200, "/test?s=b-full #fast "+sub+" 香港"); !strings.Contains(r, "排队中") {
+		t.Fatalf("initial /test?s=b-full reply = %q", r)
+	}
+	// /re #uspeed (without ?s=) must evaluate uspeed against b-full and succeed.
+	if r := e.send(200, "/re #uspeed"); !strings.Contains(r, "排队中") {
+		t.Fatalf("/re #uspeed on b-full history reply = %q", r)
+	}
+	tasks := e.tasks("200")
+	resUp, err := e.ctrl.Result(ctx, "200", tasks[0].TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(resUp.Backends, []string{"b-full"}) || !slices.Contains(resUp.Selection.Selected, engine.ItemUpload) {
+		t.Fatalf("/re #uspeed backends=%v items=%v", resUp.Backends, resUp.Selection.Selected)
+	}
+
+	// /re #topo (without ?s=) must evaluate topology against b-full and succeed.
+	if r := e.send(200, "/re #topo"); !strings.Contains(r, "排队中") {
+		t.Fatalf("/re #topo on b-full history reply = %q", r)
+	}
+	tasks = e.tasks("200")
+	resTopo, err := e.ctrl.Result(ctx, "200", tasks[0].TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(resTopo.Backends, []string{"b-full"}) || !slices.Contains(resTopo.Selection.Selected, engine.ItemExitIP) {
+		t.Fatalf("/re #topo backends=%v items=%v", resTopo.Backends, resTopo.Selection.Selected)
+	}
+
+	// 2. Run a task on b1 (lacks upload/topology) -> /re #uspeed (without ?s=) must refuse cleanly.
+	if r := e.send(200, "/test?s=b1 #fast "+sub+" 香港"); !strings.Contains(r, "排队中") {
+		t.Fatalf("/test?s=b1 reply = %q", r)
+	}
+	if r := e.send(200, "/re #uspeed"); !strings.Contains(r, "上传测速") {
+		t.Fatalf("/re #uspeed on b1 history should fail cleanly, got %q", r)
+	}
+}
+
+type blockingFakeExecutor struct {
+	*fakeExecutor
+	started chan string
+	release chan struct{}
+}
+
+func (b *blockingFakeExecutor) Run(ctx context.Context, req worker.ExecRequest) (worker.ExecResult, error) {
+	select {
+	case b.started <- req.TaskID:
+	default:
+	}
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+		return worker.ExecResult{}, ctx.Err()
+	}
+	return b.fakeExecutor.Run(ctx, req)
+}
+
+func TestGroupInitialProgressCardShowsQueuePosition(t *testing.T) {
+	ctx := context.Background()
+	sub := koipySubscription(t)
+	exec := &blockingFakeExecutor{
+		fakeExecutor: &fakeExecutor{},
+		started:      make(chan string, 4),
+		release:      make(chan struct{}),
+	}
+	api := newFakeTelegram(t)
+	ctrl, err := control.New(control.Config{
+		Path:                 filepath.Join(t.TempDir(), "queue.db"),
+		Admins:               []string{"100"},
+		AutoDispatch:         true,
+		DisableGeoAutoUpdate: true,
+		ExecutorFor: func(backend control.Backend) (worker.Executor, error) {
+			return exec, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b1", Name: "本地", Kind: model.BackendLocal, State: model.BackendOnline,
+		Targets: []engine.Target{
+			{Purpose: "latency", URL: "http://127.0.0.1:9"},
+			{Purpose: "download", URL: "http://127.0.0.1:9/file", SizeBytes: 1024},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctrl.CreateUser(ctx, "100", control.UserInput{ID: "200", Name: "user"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctrl.Grant(ctx, "100", "200"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctrl.SaveTaskSettings(ctx, "100", control.TaskSettings{
+		MaxBackends:        1,
+		MaxConcurrentTasks: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	client := NewClient(testToken, api.server.Client())
+	client.BaseURL = api.server.URL
+	bot, err := New(Config{
+		Controller:        ctrl,
+		Client:            client,
+		PollInterval:      time.Hour,
+		DisableAutoReport: true,
+		MemberCacheTTL:    -1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		close(exec.release)
+		bot.Close()
+		_ = ctrl.Close()
+	})
+	e := &botEnv{t: t, ctrl: ctrl, bot: bot, api: api}
+	setupGroup(t, e)
+	ctrl.Start()
+
+	// Task 1 occupies the single scheduler slot.
+	if r := e.send(200, "/test #fast "+sub+" 香港"); !strings.Contains(r, "排队中") {
+		t.Fatalf("first task reply = %q", r)
+	}
+	select {
+	case <-exec.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first task did not start in scheduler")
+	}
+
+	// Task 2 submitted in group must be queued and its INITIAL topic progress card must show queue position immediately.
+	gMsg := &Message{
+		MessageID: 701,
+		ThreadID:  81,
+		From:      &User{ID: 200},
+		Chat:      Chat{ID: -10001, Type: "supergroup"},
+		Text:      "/test@TestBot #fast " + sub + " 香港",
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: gMsg}); err != nil {
+		t.Fatal(err)
+	}
+	card := e.api.cardAt(t, -10001, 81)
+	if !strings.Contains(card.Text, "排队　第 1 位 · 等待空闲执行槽位") {
+		t.Fatalf("initial group progress card missing queue position:\n%s", card.Text)
+	}
+}
+
+func TestGroupPersonalQuickRetestPersistsNotesOnPrivateProgressCard(t *testing.T) {
+	ctx := context.Background()
+	sub := koipySubscription(t)
+	e := newBotEnv(t, false)
+	setupGroup(t, e)
+
+	// Disable group's enabled backends so group /test falls back to personal quota.
+	g, err := e.ctrl.Group(ctx, "-10001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Policy.Backends = []string{}
+	if _, err := e.ctrl.ConfigureGroup(ctx, "100", g.ID, g.Policy); err != nil {
+		t.Fatal(err)
+	}
+
+	initMsg := &Message{
+		MessageID: 801,
+		ThreadID:  91,
+		From:      &User{ID: 200},
+		Chat:      Chat{ID: -10001, Type: "supergroup"},
+		Text:      "/test@TestBot #fast " + sub + " 香港",
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: initMsg}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Group /re with unknown param key produces a note that must appear on the bound private progress card.
+	reMsg := &Message{
+		MessageID: 802,
+		ThreadID:  91,
+		From:      &User{ID: 200},
+		Chat:      Chat{ID: -10001, Type: "supergroup"},
+		Text:      "/re?foo=bar@TestBot",
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: reMsg}); err != nil {
+		t.Fatal(err)
+	}
+	dmCard := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(dmCard.Text, "已忽略未知参数") || !strings.Contains(dmCard.Text, "foo") {
+		t.Fatalf("private progress card missing group-personal /re notes:\n%s", dmCard.Text)
 	}
 }

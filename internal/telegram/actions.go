@@ -1251,7 +1251,7 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 				}
 				d := delivery{Task: st.TaskID, Actor: actor, TG: a.TGID, Chat: a.Chat, Thread: a.Thread, Kind: retestKind}
 				if summary, sumErr := b.ctrl.Summary(ctx, actor, st.TaskID); sumErr == nil {
-					body := groupSummary(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now())
+					body := groupSummaryWithQueue(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, st.QueuePosition, st.QueueLength, b.now())
 					keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
 					if keyErr == nil {
 						unlock := b.lockCard(d)
