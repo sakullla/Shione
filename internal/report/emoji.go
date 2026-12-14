@@ -91,7 +91,20 @@ func isSupportedEmoji(r rune) bool {
 		'🎮', '🎬', '📺', '🎵', '🎶', '🏠', '🏢', '📡', '📶',
 		'✅', '✔', '❌', '⚠', '❤', '💙', '💚', '💜',
 		'🔴', '🟠', '🟡', '🟢', '🔵', '🟣', '⚪', '⚫',
-		'☀', '☁', '🌊', '❄', '🎯', '🧭', '⚙', '📌', '🏷':
+		'☀', '☁', '🌊', '❄', '🎯', '🧭', '⚙', '📌', '🏷',
+		// Transport / high-speed / relay
+		'🚄', '🚅', '🛸', '🏎', '🚗', '🚢', '🛰', '🛫', '🛬',
+		// Billing / multiplier / VIP / bonus / energy
+		'💰', '💵', '🎁', '🏆', '🥇', '🎖', '🎫', '🔋', '🪫', '💯',
+		// Network / AI / hardware / security / notice
+		'🤖', '💻', '🖥', '📱', '🔌', '🔗', '🔑', '🔓', '🧪', '🔔', '📢', '📣',
+		// Status / alerts / badges / geometric indicators
+		'🚫', '⛔', '❗', '❓', 'ℹ', '🆕', '🆓', '🆙', '🆘',
+		'🟩', '🟥', '🟨', '🟦', '🟧', '🟪', '🔶', '🔷', '🔸', '🔹',
+		// Region / nature / time / charts / reactions / flags
+		'🌈', '🌙', '🌸', '🍁', '🍀', '🌲', '🏝', '🗼', '🗽', '🌉',
+		'⏰', '⏳', '📅', '📊', '📈', '📉',
+		'💛', '🧡', '🖤', '🤍', '👍', '🎉', '🏴', '🚩':
 		return true
 	}
 	return false
@@ -351,10 +364,691 @@ func drawEmojiIcon(dst *image.RGBA, penX, baseline float64, size, scale int, r r
 	case '📌', '🏷':
 		fillCircleAA(dst, cx, oy+0.32*s, s*0.22, red)
 		strokeLineAA(dst, cx, oy+0.50*s, cx, oy+0.88*s, math.Max(1.4, s*0.10), slate, 1.0)
+
+	// --- Transport / High-speed / Relay ---
+	case '🚄', '🚅': // High-speed bullet train
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.10, 0.34), pt(0.68, 0.34), pt(0.92, 0.56),
+			pt(0.86, 0.72), pt(0.10, 0.72),
+		}, sky)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.10, 0.54), pt(0.84, 0.54), pt(0.88, 0.62), pt(0.10, 0.62),
+		}, blue)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.56, 0.38), pt(0.74, 0.38), pt(0.82, 0.49), pt(0.56, 0.49),
+		}, white)
+		strokeLineAA(dst, ox+0.10*s, oy+0.80*s, ox+0.90*s, oy+0.80*s, math.Max(1.2, s*0.08), slate, 1.0)
+	case '🛸': // Flying saucer / UFO
+		fillCircleAA(dst, cx, oy+0.42*s, s*0.22, sky)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.08, 0.54), pt(0.28, 0.42), pt(0.72, 0.42),
+			pt(0.92, 0.54), pt(0.72, 0.68), pt(0.28, 0.68),
+		}, slate)
+		fillCircleAA(dst, ox+0.30*s, oy+0.55*s, s*0.06, amberBright)
+		fillCircleAA(dst, cx, oy+0.57*s, s*0.06, cyan)
+		fillCircleAA(dst, ox+0.70*s, oy+0.55*s, s*0.06, amberBright)
+	case '🏎', '🚗': // Car / racing car
+		bodyCol := red
+		if r == '🚗' {
+			bodyCol = blue
+		}
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.12, 0.68), pt(0.18, 0.44), pt(0.36, 0.30),
+			pt(0.68, 0.30), pt(0.82, 0.46), pt(0.90, 0.52), pt(0.90, 0.68),
+		}, bodyCol)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.36, 0.36), pt(0.64, 0.36), pt(0.72, 0.48), pt(0.28, 0.48),
+		}, sky)
+		fillCircleAA(dst, ox+0.28*s, oy+0.72*s, s*0.11, slate)
+		fillCircleAA(dst, ox+0.72*s, oy+0.72*s, s*0.11, slate)
+	case '🚢': // Ship / sea cable
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.30, 0.24), pt(0.70, 0.24), pt(0.74, 0.50), pt(0.26, 0.50),
+		}, slate)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.44, 0.12), pt(0.56, 0.12), pt(0.56, 0.26), pt(0.44, 0.26),
+		}, red)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.12, 0.50), pt(0.88, 0.50), pt(0.76, 0.78), pt(0.24, 0.78),
+		}, tide)
+		strokeLineAA(dst, ox+0.12*s, oy+0.84*s, ox+0.88*s, oy+0.84*s, math.Max(1.3, s*0.09), cyan, 1.0)
+	case '🛰': // Satellite
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.10, 0.24), pt(0.34, 0.12), pt(0.44, 0.32), pt(0.20, 0.44),
+		}, blue)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.56, 0.68), pt(0.80, 0.56), pt(0.90, 0.76), pt(0.66, 0.88),
+		}, blue)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.38, 0.36), pt(0.60, 0.36), pt(0.64, 0.64), pt(0.42, 0.64),
+		}, slate)
+		strokeLineAA(dst, ox+0.28*s, oy+0.74*s, ox+0.44*s, oy+0.58*s, math.Max(1.2, s*0.08), cyan, 1.0)
+	case '🛫', '🛬': // Airplane departure / arrival
+		if r == '🛫' {
+			fillPolyAA(dst, []pixelPoint{
+				pt(0.14, 0.64), pt(0.78, 0.28), pt(0.90, 0.34),
+				pt(0.56, 0.56), pt(0.22, 0.74),
+			}, sky)
+			fillPolyAA(dst, []pixelPoint{
+				pt(0.38, 0.44), pt(0.52, 0.20), pt(0.60, 0.24), pt(0.54, 0.42),
+			}, blue)
+		} else {
+			fillPolyAA(dst, []pixelPoint{
+				pt(0.14, 0.32), pt(0.84, 0.62), pt(0.76, 0.72),
+				pt(0.42, 0.56), pt(0.10, 0.42),
+			}, sky)
+			fillPolyAA(dst, []pixelPoint{
+				pt(0.42, 0.44), pt(0.56, 0.24), pt(0.64, 0.28), pt(0.56, 0.50),
+			}, blue)
+		}
+		strokeLineAA(dst, ox+0.12*s, oy+0.84*s, ox+0.88*s, oy+0.84*s, math.Max(1.2, s*0.08), slate, 1.0)
+
+	// --- Billing / Multiplier / VIP / Bonus / Energy ---
+	case '💰': // Money bag
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.34, 0.14), pt(0.66, 0.14), pt(0.58, 0.30), pt(0.42, 0.30),
+		}, amber)
+		fillCircleAA(dst, cx, oy+0.60*s, s*0.32, amberBright)
+		strokeLineAA(dst, ox+0.36*s, oy+0.30*s, ox+0.64*s, oy+0.30*s, math.Max(1.3, s*0.09), orange, 1.0)
+		strokeLineAA(dst, cx, oy+0.44*s, cx, oy+0.76*s, math.Max(1.2, s*0.08), orange, 1.0)
+	case '💵': // Banknote
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.08, 0.26), pt(0.92, 0.26), pt(0.92, 0.74), pt(0.08, 0.74),
+		}, green)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.16, 0.34), pt(0.84, 0.34), pt(0.84, 0.66), pt(0.16, 0.66),
+		}, white)
+		fillCircleAA(dst, cx, cy, s*0.14, green)
+	case '🎁': // Gift box
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.16, 0.34), pt(0.84, 0.34), pt(0.84, 0.88), pt(0.16, 0.88),
+		}, red)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.12, 0.26), pt(0.88, 0.26), pt(0.88, 0.42), pt(0.12, 0.42),
+		}, orange)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.44, 0.26), pt(0.56, 0.26), pt(0.56, 0.88), pt(0.44, 0.88),
+		}, amberBright)
+		fillCircleAA(dst, ox+0.38*s, oy+0.20*s, s*0.09, amberBright)
+		fillCircleAA(dst, ox+0.62*s, oy+0.20*s, s*0.09, amberBright)
+	case '🏆': // Trophy
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.22, 0.16), pt(0.78, 0.16), pt(0.70, 0.56), pt(0.30, 0.56),
+		}, amber)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.44, 0.56), pt(0.56, 0.56), pt(0.56, 0.76), pt(0.44, 0.76),
+		}, amberBright)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.28, 0.76), pt(0.72, 0.76), pt(0.76, 0.88), pt(0.24, 0.88),
+		}, orange)
+	case '🥇', '🎖': // Medal
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.26, 0.10), pt(0.44, 0.10), pt(0.54, 0.42), pt(0.38, 0.42),
+		}, blue)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.74, 0.10), pt(0.56, 0.10), pt(0.46, 0.42), pt(0.62, 0.42),
+		}, red)
+		fillCircleAA(dst, cx, oy+0.64*s, s*0.26, amber)
+		fillCircleAA(dst, cx, oy+0.64*s, s*0.16, amberBright)
+	case '🎫': // Ticket
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.10, 0.28), pt(0.90, 0.28), pt(0.90, 0.72), pt(0.10, 0.72),
+		}, amber)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.22, 0.38), pt(0.78, 0.38), pt(0.78, 0.62), pt(0.22, 0.62),
+		}, orange)
+	case '🔋', '🪫': // Battery
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.10, 0.28), pt(0.82, 0.28), pt(0.82, 0.74), pt(0.10, 0.74),
+		}, slate)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.82, 0.40), pt(0.92, 0.40), pt(0.92, 0.62), pt(0.82, 0.62),
+		}, slate)
+		if r == '🔋' {
+			fillPolyAA(dst, []pixelPoint{
+				pt(0.16, 0.34), pt(0.74, 0.34), pt(0.74, 0.68), pt(0.16, 0.68),
+			}, green)
+		} else {
+			fillPolyAA(dst, []pixelPoint{
+				pt(0.16, 0.34), pt(0.34, 0.34), pt(0.34, 0.68), pt(0.16, 0.68),
+			}, red)
+		}
+	case '💯': // 100 full score
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.10, 0.16), pt(0.90, 0.16), pt(0.90, 0.84), pt(0.10, 0.84),
+		}, red)
+		strokeLineAA(dst, ox+0.24*s, oy+0.30*s, ox+0.24*s, oy+0.64*s, math.Max(1.3, s*0.09), white, 1.0)
+		fillCircleAA(dst, ox+0.47*s, oy+0.47*s, s*0.13, white)
+		fillCircleAA(dst, ox+0.47*s, oy+0.47*s, s*0.06, red)
+		fillCircleAA(dst, ox+0.73*s, oy+0.47*s, s*0.13, white)
+		fillCircleAA(dst, ox+0.73*s, oy+0.47*s, s*0.06, red)
+		strokeLineAA(dst, ox+0.22*s, oy+0.74*s, ox+0.78*s, oy+0.74*s, math.Max(1.1, s*0.07), white, 1.0)
+
+	// --- Network / AI / Hardware / Security / Notice ---
+	case '🤖': // Robot / AI
+		strokeLineAA(dst, cx, oy+0.12*s, cx, oy+0.28*s, math.Max(1.2, s*0.08), slate, 1.0)
+		fillCircleAA(dst, cx, oy+0.12*s, s*0.07, cyan)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.16, 0.28), pt(0.84, 0.28), pt(0.84, 0.84), pt(0.16, 0.84),
+		}, slate)
+		fillCircleAA(dst, ox+0.36*s, oy+0.50*s, s*0.09, cyan)
+		fillCircleAA(dst, ox+0.64*s, oy+0.50*s, s*0.09, cyan)
+		strokeLineAA(dst, ox+0.32*s, oy+0.70*s, ox+0.68*s, oy+0.70*s, math.Max(1.2, s*0.08), white, 1.0)
+	case '💻', '🖥': // Laptop / Desktop server
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.16, 0.18), pt(0.84, 0.18), pt(0.84, 0.68), pt(0.16, 0.68),
+		}, slate)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.22, 0.24), pt(0.78, 0.24), pt(0.78, 0.62), pt(0.22, 0.62),
+		}, sky)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.08, 0.72), pt(0.92, 0.72), pt(0.86, 0.84), pt(0.14, 0.84),
+		}, slate)
+	case '📱': // Mobile phone
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.26, 0.10), pt(0.74, 0.10), pt(0.74, 0.90), pt(0.26, 0.90),
+		}, slate)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.32, 0.18), pt(0.68, 0.18), pt(0.68, 0.78), pt(0.32, 0.78),
+		}, sky)
+		fillCircleAA(dst, cx, oy+0.84*s, s*0.04, white)
+	case '🔌': // Electric plug
+		strokeLineAA(dst, ox+0.36*s, oy+0.12*s, ox+0.36*s, oy+0.34*s, math.Max(1.4, s*0.10), slate, 1.0)
+		strokeLineAA(dst, ox+0.64*s, oy+0.12*s, ox+0.64*s, oy+0.34*s, math.Max(1.4, s*0.10), slate, 1.0)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.24, 0.34), pt(0.76, 0.34), pt(0.66, 0.66), pt(0.34, 0.66),
+		}, tide)
+		strokeLineAA(dst, cx, oy+0.66*s, cx, oy+0.90*s, math.Max(1.5, s*0.11), slate, 1.0)
+	case '🔗': // Chain link
+		strokeLineAA(dst, ox+0.24*s, oy+0.62*s, ox+0.52*s, oy+0.34*s, math.Max(1.8, s*0.16), slate, 1.0)
+		strokeLineAA(dst, ox+0.48*s, oy+0.66*s, ox+0.76*s, oy+0.38*s, math.Max(1.8, s*0.16), blue, 1.0)
+		strokeLineAA(dst, ox+0.38*s, oy+0.62*s, ox+0.62*s, oy+0.38*s, math.Max(1.3, s*0.10), cyan, 1.0)
+	case '🔑': // Key
+		fillCircleAA(dst, ox+0.32*s, oy+0.44*s, s*0.20, amber)
+		fillCircleAA(dst, ox+0.32*s, oy+0.44*s, s*0.09, white)
+		strokeLineAA(dst, ox+0.48*s, oy+0.48*s, ox+0.88*s, oy+0.72*s, math.Max(1.6, s*0.12), amber, 1.0)
+		strokeLineAA(dst, ox+0.74*s, oy+0.64*s, ox+0.68*s, oy+0.78*s, math.Max(1.3, s*0.10), amber, 1.0)
+	case '🔓': // Unlocked padlock
+		strokeArcTopAA(dst, ox+0.62*s, oy+0.38*s, s*0.20, math.Max(1.4, s*0.11), slate)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.20, 0.42), pt(0.80, 0.42), pt(0.80, 0.90), pt(0.20, 0.90),
+		}, green)
+	case '🧪': // Test tube
+		strokeLineAA(dst, ox+0.32*s, oy+0.20*s, ox+0.72*s, oy+0.78*s, math.Max(2.2, s*0.22), slate, 0.65)
+		strokeLineAA(dst, ox+0.48*s, oy+0.44*s, ox+0.72*s, oy+0.78*s, math.Max(1.8, s*0.18), green, 1.0)
+	case '🔔': // Bell
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.50, 0.14), pt(0.74, 0.34), pt(0.82, 0.72),
+			pt(0.18, 0.72), pt(0.26, 0.34),
+		}, amber)
+		fillCircleAA(dst, cx, oy+0.80*s, s*0.10, orange)
+	case '📢', '📣': // Megaphone
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.14, 0.44), pt(0.78, 0.18), pt(0.78, 0.78), pt(0.14, 0.58),
+		}, red)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.26, 0.58), pt(0.40, 0.58), pt(0.44, 0.84), pt(0.30, 0.84),
+		}, slate)
+
+	// --- Status / Alerts / Badges / Geometric Indicators ---
+	case '🚫', '⛔': // Prohibited / No entry
+		fillCircleAA(dst, cx, cy, s*0.42, red)
+		if r == '⛔' {
+			fillPolyAA(dst, []pixelPoint{
+				pt(0.22, 0.42), pt(0.78, 0.42), pt(0.78, 0.58), pt(0.22, 0.58),
+			}, white)
+		} else {
+			fillCircleAA(dst, cx, cy, s*0.28, white)
+			strokeLineAA(dst, ox+0.24*s, oy+0.24*s, ox+0.76*s, oy+0.76*s, math.Max(1.5, s*0.12), red, 1.0)
+		}
+	case '❗': // Exclamation
+		strokeLineAA(dst, cx, oy+0.14*s, cx, oy+0.62*s, math.Max(2.0, s*0.16), red, 1.0)
+		fillCircleAA(dst, cx, oy+0.82*s, s*0.09, red)
+	case '❓': // Question mark
+		strokeArcTopAA(dst, cx, oy+0.34*s, s*0.18, math.Max(1.6, s*0.13), red)
+		strokeLineAA(dst, ox+0.68*s, oy+0.34*s, cx, oy+0.58*s, math.Max(1.6, s*0.13), red, 1.0)
+		fillCircleAA(dst, cx, oy+0.80*s, s*0.09, red)
+	case 'ℹ': // Info circle
+		fillCircleAA(dst, cx, cy, s*0.42, blue)
+		fillCircleAA(dst, cx, oy+0.28*s, s*0.07, white)
+		strokeLineAA(dst, cx, oy+0.44*s, cx, oy+0.74*s, math.Max(1.5, s*0.12), white, 1.0)
+	case '🆕', '🆓', '🆙', '🆘': // Pill status markers
+		badgeCol := blue
+		switch r {
+		case '🆓':
+			badgeCol = green
+		case '🆙':
+			badgeCol = indigo
+		case '🆘':
+			badgeCol = red
+		}
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.10, 0.18), pt(0.90, 0.18), pt(0.90, 0.82), pt(0.10, 0.82),
+		}, badgeCol)
+		strokeLineAA(dst, ox+0.26*s, oy+0.50*s, ox+0.74*s, oy+0.50*s, math.Max(1.6, s*0.14), white, 1.0)
+		if r == '🆙' {
+			strokeLineAA(dst, cx, oy+0.30*s, cx, oy+0.70*s, math.Max(1.5, s*0.12), white, 1.0)
+		}
+	case '🟩', '🟥', '🟨', '🟦', '🟧', '🟪': // Colored squares
+		sqCol := green
+		switch r {
+		case '🟥':
+			sqCol = red
+		case '🟨':
+			sqCol = amberBright
+		case '🟦':
+			sqCol = blue
+		case '🟧':
+			sqCol = orange
+		case '🟪':
+			sqCol = purple
+		}
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.14, 0.14), pt(0.86, 0.14), pt(0.86, 0.86), pt(0.14, 0.86),
+		}, sqCol)
+	case '🔶', '🔷', '🔸', '🔹': // Colored diamonds
+		dCol := orange
+		if r == '🔷' || r == '🔹' {
+			dCol = blue
+		}
+		rad := 0.42
+		if r == '🔸' || r == '🔹' {
+			rad = 0.28
+		}
+		fillPolyAA(dst, []pixelPoint{
+			{x: cx, y: cy - rad*s},
+			{x: cx + rad*s, y: cy},
+			{x: cx, y: cy + rad*s},
+			{x: cx - rad*s, y: cy},
+		}, dCol)
+
+	// --- Region / Nature / Time / Charts / Reactions / Flags ---
+	case '🌈': // Rainbow
+		strokeArcTopAA(dst, cx, oy+0.76*s, s*0.40, math.Max(1.4, s*0.11), red)
+		strokeArcTopAA(dst, cx, oy+0.76*s, s*0.30, math.Max(1.4, s*0.11), amberBright)
+		strokeArcTopAA(dst, cx, oy+0.76*s, s*0.20, math.Max(1.4, s*0.11), sky)
+	case '🌙': // Crescent moon
+		fillCircleAA(dst, cx, cy, s*0.38, amberBright)
+		fillCircleAA(dst, ox+0.64*s, oy+0.42*s, s*0.30, color.RGBA{0x1e, 0x29, 0x3b, 0xff})
+	case '🌸': // Sakura blossom
+		pink := color.RGBA{0xf4, 0x72, 0xb6, 0xff}
+		for i := 0; i < 5; i++ {
+			ang := -math.Pi/2 + float64(i)*2*math.Pi/5.0
+			fillCircleAA(dst, cx+math.Cos(ang)*s*0.22, cy+math.Sin(ang)*s*0.22, s*0.17, pink)
+		}
+		fillCircleAA(dst, cx, cy, s*0.11, amberBright)
+	case '🍁': // Maple leaf
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.50, 0.08), pt(0.62, 0.34), pt(0.88, 0.32), pt(0.70, 0.54),
+			pt(0.82, 0.72), pt(0.56, 0.68), pt(0.50, 0.90), pt(0.44, 0.68),
+			pt(0.18, 0.72), pt(0.30, 0.54), pt(0.12, 0.32), pt(0.38, 0.34),
+		}, orange)
+	case '🍀': // Four-leaf clover
+		for _, off := range [][2]float64{{-0.18, -0.18}, {0.18, -0.18}, {-0.18, 0.16}, {0.18, 0.16}} {
+			fillCircleAA(dst, cx+off[0]*s, cy+off[1]*s, s*0.18, green)
+		}
+		strokeLineAA(dst, cx, oy+0.62*s, ox+0.62*s, oy+0.90*s, math.Max(1.3, s*0.09), green, 1.0)
+	case '🌲': // Evergreen tree
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.50, 0.10), pt(0.84, 0.72), pt(0.16, 0.72),
+		}, green)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.42, 0.72), pt(0.58, 0.72), pt(0.58, 0.90), pt(0.42, 0.90),
+		}, orange)
+	case '🏝': // Island
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.12, 0.78), pt(0.32, 0.64), pt(0.68, 0.64), pt(0.88, 0.78),
+		}, amberBright)
+		strokeLineAA(dst, ox+0.48*s, oy+0.66*s, ox+0.42*s, oy+0.34*s, math.Max(1.4, s*0.10), orange, 1.0)
+		fillCircleAA(dst, ox+0.34*s, oy+0.30*s, s*0.15, green)
+		fillCircleAA(dst, ox+0.54*s, oy+0.28*s, s*0.15, green)
+		strokeLineAA(dst, ox+0.10*s, oy+0.84*s, ox+0.90*s, oy+0.84*s, math.Max(1.4, s*0.09), cyan, 1.0)
+	case '🗼': // Tokyo tower
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.50, 0.08), pt(0.76, 0.88), pt(0.24, 0.88),
+		}, red)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.34, 0.56), pt(0.66, 0.56), pt(0.68, 0.66), pt(0.32, 0.66),
+		}, white)
+	case '🗽': // Statue of Liberty
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.30, 0.88), pt(0.38, 0.36), pt(0.62, 0.36), pt(0.70, 0.88),
+		}, cyan)
+		fillCircleAA(dst, cx, oy+0.30*s, s*0.14, green)
+		fillCircleAA(dst, ox+0.68*s, oy+0.16*s, s*0.09, amberBright)
+	case '🌉': // Bridge
+		strokeLineAA(dst, ox+0.10*s, oy+0.66*s, ox+0.90*s, oy+0.66*s, math.Max(1.5, s*0.11), orange, 1.0)
+		strokeLineAA(dst, ox+0.28*s, oy+0.24*s, ox+0.28*s, oy+0.84*s, math.Max(1.5, s*0.11), red, 1.0)
+		strokeLineAA(dst, ox+0.72*s, oy+0.24*s, ox+0.72*s, oy+0.84*s, math.Max(1.5, s*0.11), red, 1.0)
+		strokeLineAA(dst, ox+0.28*s, oy+0.28*s, cx, oy+0.56*s, math.Max(1.1, s*0.07), amber, 1.0)
+		strokeLineAA(dst, cx, oy+0.56*s, ox+0.72*s, oy+0.28*s, math.Max(1.1, s*0.07), amber, 1.0)
+	case '⏰': // Alarm clock
+		fillCircleAA(dst, cx, oy+0.54*s, s*0.36, red)
+		fillCircleAA(dst, cx, oy+0.54*s, s*0.26, white)
+		strokeLineAA(dst, cx, oy+0.54*s, cx, oy+0.36*s, math.Max(1.2, s*0.08), slate, 1.0)
+		strokeLineAA(dst, cx, oy+0.54*s, ox+0.64*s, oy+0.54*s, math.Max(1.2, s*0.08), slate, 1.0)
+	case '⏳': // Hourglass
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.24, 0.14), pt(0.76, 0.14), pt(0.50, 0.50),
+		}, amberBright)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.50, 0.50), pt(0.76, 0.86), pt(0.24, 0.86),
+		}, amber)
+		strokeLineAA(dst, ox+0.20*s, oy+0.14*s, ox+0.80*s, oy+0.14*s, math.Max(1.4, s*0.09), slate, 1.0)
+		strokeLineAA(dst, ox+0.20*s, oy+0.86*s, ox+0.80*s, oy+0.86*s, math.Max(1.4, s*0.09), slate, 1.0)
+	case '📅': // Calendar
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.14, 0.18), pt(0.86, 0.18), pt(0.86, 0.86), pt(0.14, 0.86),
+		}, white)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.14, 0.18), pt(0.86, 0.18), pt(0.86, 0.38), pt(0.14, 0.38),
+		}, red)
+		strokeLineAA(dst, ox+0.14*s, oy+0.86*s, ox+0.86*s, oy+0.86*s, math.Max(1.2, s*0.08), slate, 1.0)
+	case '📊': // Bar chart
+		fillPolyAA(dst, []pixelPoint{pt(0.16, 0.54), pt(0.34, 0.54), pt(0.34, 0.86), pt(0.16, 0.86)}, blue)
+		fillPolyAA(dst, []pixelPoint{pt(0.41, 0.24), pt(0.59, 0.24), pt(0.59, 0.86), pt(0.41, 0.86)}, green)
+		fillPolyAA(dst, []pixelPoint{pt(0.66, 0.40), pt(0.84, 0.40), pt(0.84, 0.86), pt(0.66, 0.86)}, orange)
+	case '📈', '📉': // Chart increasing / decreasing
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.12, 0.16), pt(0.88, 0.16), pt(0.88, 0.84), pt(0.12, 0.84),
+		}, white)
+		if r == '📈' {
+			strokeLineAA(dst, ox+0.20*s, oy+0.72*s, ox+0.46*s, oy+0.50*s, math.Max(1.5, s*0.10), green, 1.0)
+			strokeLineAA(dst, ox+0.46*s, oy+0.50*s, ox+0.60*s, oy+0.60*s, math.Max(1.5, s*0.10), green, 1.0)
+			strokeLineAA(dst, ox+0.60*s, oy+0.60*s, ox+0.82*s, oy+0.26*s, math.Max(1.5, s*0.10), green, 1.0)
+		} else {
+			strokeLineAA(dst, ox+0.20*s, oy+0.28*s, ox+0.46*s, oy+0.50*s, math.Max(1.5, s*0.10), red, 1.0)
+			strokeLineAA(dst, ox+0.46*s, oy+0.50*s, ox+0.60*s, oy+0.40*s, math.Max(1.5, s*0.10), red, 1.0)
+			strokeLineAA(dst, ox+0.60*s, oy+0.40*s, ox+0.82*s, oy+0.74*s, math.Max(1.5, s*0.10), red, 1.0)
+		}
+	case '💛', '🧡', '🖤', '🤍':
+		hcol := amberBright
+		switch r {
+		case '🧡':
+			hcol = orange
+		case '🖤':
+			hcol = fg
+		case '🤍':
+			hcol = slate
+		}
+		fillCircleAA(dst, ox+0.34*s, oy+0.36*s, s*0.22, hcol)
+		fillCircleAA(dst, ox+0.66*s, oy+0.36*s, s*0.22, hcol)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.14, 0.44), pt(0.86, 0.44), pt(0.50, 0.88),
+		}, hcol)
+	case '👍': // Thumbs up
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.16, 0.44), pt(0.34, 0.44), pt(0.34, 0.84), pt(0.16, 0.84),
+		}, blue)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.36, 0.44), pt(0.50, 0.18), pt(0.62, 0.22), pt(0.56, 0.42),
+			pt(0.84, 0.42), pt(0.80, 0.84), pt(0.36, 0.84),
+		}, amberBright)
+	case '🎉': // Party popper
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.14, 0.86), pt(0.38, 0.34), pt(0.66, 0.62),
+		}, amber)
+		fillCircleAA(dst, ox+0.66*s, oy+0.24*s, s*0.09, red)
+		fillCircleAA(dst, ox+0.82*s, oy+0.40*s, s*0.08, cyan)
+		fillCircleAA(dst, ox+0.50*s, oy+0.20*s, s*0.07, purple)
+	case '🏴', '🚩': // Black / Red flag
+		fCol := red
+		if r == '🏴' {
+			fCol = slate
+		}
+		strokeLineAA(dst, ox+0.22*s, oy+0.14*s, ox+0.22*s, oy+0.90*s, math.Max(1.4, s*0.10), slate, 1.0)
+		fillPolyAA(dst, []pixelPoint{
+			pt(0.24, 0.16), pt(0.86, 0.32), pt(0.24, 0.56),
+		}, fCol)
 	default:
 		return false
 	}
 	return true
+}
+
+var romanUpper = [...]string{"I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"}
+var romanLower = [...]string{"i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii"}
+
+// fallbackGlyphText maps unmapped Unicode symbols (circled/enclosed numbers and
+// letters, Roman numerals, mathematical styled ASCII, superscripts/subscripts,
+// arrows, geometric ornaments, fullwidth ASCII/punctuation) to crisp readable
+// text so proxy node names degrade gracefully instead of drawing missing-glyph
+// diamonds.
+func fallbackGlyphText(r rune) (string, bool) {
+	switch {
+	// Circled & enclosed numbers
+	case r == 0x24EA || r == 0x24FF: // ⓪, ⓿
+		return "0", true
+	case r >= 0x2460 && r <= 0x2473: // ①..⑳
+		return smallIntString(int(r-0x2460) + 1), true
+	case r >= 0x3251 && r <= 0x325F: // ㉑..㉟
+		return smallIntString(int(r-0x3251) + 21), true
+	case r >= 0x32B1 && r <= 0x32BF: // ㊱..㊿
+		return smallIntString(int(r-0x32B1) + 36), true
+	case r >= 0x2776 && r <= 0x277F: // ❶..❿
+		return smallIntString(int(r-0x2776) + 1), true
+	case r >= 0x24EB && r <= 0x24F4: // ⓫..⓴
+		return smallIntString(int(r-0x24EB) + 11), true
+	case r >= 0x2780 && r <= 0x2789: // ➀..➉
+		return smallIntString(int(r-0x2780) + 1), true
+	case r >= 0x278A && r <= 0x2793: // ➊..➓
+		return smallIntString(int(r-0x278A) + 1), true
+	case r >= 0x24F5 && r <= 0x24FE: // ⓵..⓾
+		return smallIntString(int(r-0x24F5) + 1), true
+	case r >= 0x2474 && r <= 0x2487: // ⑴..⒇
+		return "(" + smallIntString(int(r-0x2474)+1) + ")", true
+	case r >= 0x2488 && r <= 0x249B: // ⒈..⒛
+		return smallIntString(int(r-0x2488)+1) + ".", true
+
+	// Enclosed Latin letters
+	case r >= 0x24B6 && r <= 0x24CF: // Ⓐ..Ⓩ
+		return string(rune('A' + (r - 0x24B6))), true
+	case r >= 0x24D0 && r <= 0x24E9: // ⓐ..ⓩ
+		return string(rune('a' + (r - 0x24D0))), true
+	case r >= 0x249C && r <= 0x24B5: // ⒜..⒵
+		return "(" + string(rune('a'+(r-0x249C))) + ")", true
+	case r >= 0x1F130 && r <= 0x1F149: // 🄰..🅉
+		return string(rune('A' + (r - 0x1F130))), true
+	case r >= 0x1F150 && r <= 0x1F169: // 🅐..🅩
+		return string(rune('A' + (r - 0x1F150))), true
+	case r >= 0x1F170 && r <= 0x1F189: // 🅰..🆉
+		return string(rune('A' + (r - 0x1F170))), true
+
+	// Roman numerals
+	case r >= 0x2160 && r <= 0x216B: // Ⅰ..Ⅻ
+		return romanUpper[r-0x2160], true
+	case r >= 0x2170 && r <= 0x217B: // ⅰ..ⅻ
+		return romanLower[r-0x2170], true
+
+	// Mathematical styled Latin letters (Bold, Italic, Sans, Mono, etc.)
+	case r >= 0x1D400 && r <= 0x1D6A3:
+		off := int(r-0x1D400) % 52
+		if off < 26 {
+			return string(rune('A' + off)), true
+		}
+		return string(rune('a' + off - 26)), true
+	// Mathematical styled digits
+	case r >= 0x1D7CE && r <= 0x1D7FF:
+		return string(rune('0' + int(r-0x1D7CE)%10)), true
+
+	// Superscript & subscript digits
+	case r == 0x2070:
+		return "0", true
+	case r == 0x00B9:
+		return "1", true
+	case r == 0x00B2:
+		return "2", true
+	case r == 0x00B3:
+		return "3", true
+	case r >= 0x2074 && r <= 0x2079:
+		return string(rune('4' + (r - 0x2074))), true
+	case r >= 0x2080 && r <= 0x2089:
+		return string(rune('0' + (r - 0x2080))), true
+
+	// Fullwidth ASCII (！..～)
+	case r >= 0xFF01 && r <= 0xFF5E:
+		return string(rune(r - 0xFF00 + 0x20)), true
+	}
+
+	switch r {
+	// Roman numeral higher letters
+	case 'Ⅼ':
+		return "L", true
+	case 'Ⅽ':
+		return "C", true
+	case 'Ⅾ':
+		return "D", true
+	case 'Ⅿ':
+		return "M", true
+	case 'ⅼ':
+		return "l", true
+	case 'ⅽ':
+		return "c", true
+	case 'ⅾ':
+		return "d", true
+	case 'ⅿ':
+		return "m", true
+
+	// BMP math-alphanumeric holes (letterlike symbols)
+	case 'ℎ':
+		return "h", true
+	case 'ℂ':
+		return "C", true
+	case 'ℍ':
+		return "H", true
+	case 'ℕ':
+		return "N", true
+	case 'ℙ':
+		return "P", true
+	case 'ℚ':
+		return "Q", true
+	case 'ℝ':
+		return "R", true
+	case 'ℤ':
+		return "Z", true
+	case 'ℬ':
+		return "B", true
+	case 'ℰ':
+		return "E", true
+	case 'ℱ':
+		return "F", true
+	case 'ℋ':
+		return "H", true
+	case 'ℐ':
+		return "I", true
+	case 'ℒ':
+		return "L", true
+	case 'ℳ':
+		return "M", true
+	case 'ℛ':
+		return "R", true
+
+	// Superscript / subscript signs
+	case '⁺', '₊':
+		return "+", true
+	case '⁻', '₋':
+		return "-", true
+	case '⁼', '₌':
+		return "=", true
+	case '⁽', '₍':
+		return "(", true
+	case '⁾', '₎':
+		return ")", true
+
+	// Arrows
+	case '→', '⇒', '➡', '➔', '➜', '➝', '➞', '➟', '➠', '➢', '➣', '➤', '➥', '➦', '➧', '➨', '⟶', '⟹', '↗', '↘':
+		return "->", true
+	case '←', '⇐', '⬅', '⟵', '⟸', '↖', '↙':
+		return "<-", true
+	case '↔', '⇔', '⇄', '⇆', '⇌':
+		return "<->", true
+	case '↑', '⇑', '⬆', '▲', '△', '▴', '▵':
+		return "^", true
+	case '↓', '⇓', '⬇', '▼', '▽', '▾', '▿':
+		return "v", true
+	case '↕', '⇕':
+		return "^v", true
+	case '▶', '▷', '▸', '▹', '►', '▻':
+		return ">", true
+	case '◀', '◁', '◂', '◃', '◄', '◅':
+		return "<", true
+
+	// Geometric & decorative symbols
+	case '●', '○', '◎', '◉', '•', '◦', '‣', '⁃', '∙', '▪', '▫', '■', '□', '◆', '◇', '◈', '❖':
+		return "·", true
+	case '★', '☆', '✦', '✧', '✩', '✪', '✫', '✬', '✭', '✮', '✯', '✰', '✱', '✲', '✳', '✴', '✵', '✶', '✷', '✸', '✹', '✺', '✻', '✼', '✽', '✾', '✿', '❀':
+		return "*", true
+	case '✓', '☑':
+		return "v", true
+	case '✕', '✖', '✗', '✘':
+		return "x", true
+	case '│', '┃', '║':
+		return "|", true
+	case '─', '━', '═', '—', '–', '―':
+		return "-", true
+
+	// CJK / fullwidth punctuation & space
+	case '\u3000':
+		return " ", true
+	case '【', '〔', '「', '『':
+		return "[", true
+	case '】', '〕', '」', '』':
+		return "]", true
+	case '《':
+		return "<<", true
+	case '》':
+		return ">>", true
+	case '〈':
+		return "<", true
+	case '〉':
+		return ">", true
+	case '、':
+		return ",", true
+	case '。':
+		return ".", true
+	case '…':
+		return "...", true
+	case '￥':
+		return "Y", true
+
+	// Common typographic / math symbols
+	case '™':
+		return "TM", true
+	case '®':
+		return "(R)", true
+	case '©':
+		return "(C)", true
+	case '№':
+		return "No.", true
+	case '×':
+		return "x", true
+	case '÷':
+		return "/", true
+	case '±':
+		return "+/-", true
+	case '≈':
+		return "~", true
+	case '≠':
+		return "!=", true
+	case '≤':
+		return "<=", true
+	case '≥':
+		return ">=", true
+	case '∞':
+		return "inf", true
+	case '‰':
+		return "%o", true
+	case '°':
+		return "deg", true
+	}
+	return "", false
+}
+
+func smallIntString(n int) string {
+	if n < 10 {
+		return string(rune('0' + n))
+	}
+	return string([]byte{byte('0' + n/10), byte('0' + n%10)})
 }
 
 // drawMissingGlyphFallback renders a subtle clean diamond bullet instead of the

@@ -1284,12 +1284,52 @@ func (f *fontFace) measureWScaled(text string, size, weight, scale int) float64 
 		}
 		gid := f.glyphIndex(r)
 		if gid == 0 {
+			if fb, ok := fallbackGlyphText(r); ok {
+				total += f.measureFallbackText(fb, size, weight, scale)
+				continue
+			}
 			total += fallbackGlyphAdvanceFor(size, scale)
 			continue
 		}
 		total += f.advanceForW(gid, size, weight)
 	}
 	return total
+}
+
+func (f *fontFace) measureFallbackText(text string, size, weight, scale int) float64 {
+	total := 0.0
+	for _, r := range text {
+		gid := f.glyphIndex(r)
+		if gid == 0 {
+			total += fallbackGlyphAdvanceFor(size, scale)
+			continue
+		}
+		total += f.advanceForW(gid, size, weight)
+	}
+	return total
+}
+
+func (f *fontFace) drawFallbackText(dst *image.RGBA, pen, baseline float64, text string, size, weight, scale int, col color.RGBA) float64 {
+	for _, r := range text {
+		gid := f.glyphIndex(r)
+		if gid == 0 {
+			drawMissingGlyphFallback(dst, pen, baseline, size, scale, col)
+			pen += fallbackGlyphAdvanceFor(size, scale)
+			continue
+		}
+		mask := f.maskW(gid, size, weight)
+		if mask != nil && mask.w > 0 && mask.h > 0 {
+			ox := int(math.Round(pen)) + mask.xoff
+			oy := int(math.Round(baseline)) + mask.yoff
+			blendMask(dst, ox, oy, mask, col)
+			if mask.advance == 0 {
+				pen += mask.advance
+				continue
+			}
+		}
+		pen += f.advanceForW(gid, size, weight)
+	}
+	return pen
 }
 
 func (f *fontFace) ascentPixels(size int) float64 {
@@ -1361,6 +1401,10 @@ func (f *fontFace) drawTextWScaled(dst *image.RGBA, x, top float64, text string,
 		}
 		gid := f.glyphIndex(r)
 		if gid == 0 {
+			if fb, ok := fallbackGlyphText(r); ok {
+				pen = f.drawFallbackText(dst, pen, baseline, fb, size, weight, scale, col)
+				continue
+			}
 			drawMissingGlyphFallback(dst, pen, baseline, size, scale, col)
 			pen += fallbackGlyphAdvanceFor(size, scale)
 			continue

@@ -426,7 +426,7 @@ func RenderViewWithOptions(view model.ReportView, opts Options) ([]byte, error) 
 	norm := normalized(opts)
 	lang := norm.Lang
 	loc := localeFor(lang)
-	pal := paletteFor(norm.Theme)
+	pal := paletteForOptions(norm)
 	scale := norm.Scale
 
 	width := singleNarrowWidth
@@ -482,8 +482,12 @@ func RenderViewWithOptions(view model.ReportView, opts Options) ([]byte, error) 
 		return nil, fmt.Errorf("%s", loc.reportTooLarge)
 	}
 
+	wm := prepareWatermark(face, pal, scale, norm)
 	drawBand := func(band *image.RGBA) {
 		renderAt(band, scale)
+		if wm != nil {
+			wm.applyBand(band)
+		}
 	}
 	data, err := encodeBandedPNG(physW, physH, pal.paper, drawBand)
 	if err != nil {

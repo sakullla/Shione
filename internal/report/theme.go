@@ -77,18 +77,270 @@ type reportPalette struct {
 	calloutErrorTitle  color.RGBA
 
 	flagBorder color.RGBA
+
+	grading colorGrading
 }
 
+type colorGrading struct {
+	preset            string
+	latencyThresholds []int
+	speedThresholds   []float64
+	latencyScale      []color.RGBA
+	speedScale        []color.RGBA
+	tintCells         bool
+	speedEnabled      bool
+}
+
+var (
+	defaultBaselineLatencyThresholds = []int{200, 500}
+	defaultPresetLatencyThresholds   = []int{100, 200, 350, 600}
+	defaultPresetSpeedThresholds     = []float64{10, 50, 150, 300}
+)
+
 func paletteFor(theme string) reportPalette {
+	var p reportPalette
 	switch model.NormalizeReportTheme(theme) {
 	case model.ReportThemeDark:
-		return darkPalette()
+		p = darkPalette()
 	case model.ReportThemeOcean:
-		return oceanPalette()
+		p = oceanPalette()
 	case model.ReportThemePaper:
-		return paperPalette()
+		p = paperPalette()
 	default:
-		return lightPalette()
+		p = lightPalette()
+	}
+	return p.withColorGrading(model.ColorPresetDefault, nil, nil)
+}
+
+func paletteForOptions(opts Options) reportPalette {
+	return paletteFor(opts.effectiveTheme()).withColorGrading(
+		opts.effectiveColorPreset(),
+		opts.effectiveLatencyThresholds(),
+		opts.effectiveSpeedThresholds(),
+	)
+}
+
+func (p reportPalette) withColorGrading(preset string, customLatency []int, customSpeed []float64) reportPalette {
+	preset = model.NormalizeReportColorPreset(preset)
+	g := colorGrading{preset: preset}
+
+	switch preset {
+	case model.ColorPresetVivid:
+		g.tintCells = true
+		g.speedEnabled = true
+		g.latencyThresholds = defaultPresetLatencyThresholds
+		g.speedThresholds = defaultPresetSpeedThresholds
+		if p.dark {
+			g.latencyScale = []color.RGBA{
+				{0x34, 0xd3, 0x99, 0xff}, // #34D399 Emerald
+				{0x4a, 0xde, 0x80, 0xff}, // #4ADE80 Mint
+				{0xa3, 0xe6, 0x35, 0xff}, // #A3E635 Lime
+				{0xfb, 0xbf, 0x24, 0xff}, // #FBBF24 Amber
+				{0xfb, 0x92, 0x3c, 0xff}, // #FB923C Orange
+				{0xfb, 0x71, 0x85, 0xff}, // #FB7185 Rose
+			}
+			g.speedScale = []color.RGBA{
+				{0x94, 0xa3, 0xb8, 0xff}, // #94A3B8 Slate
+				{0xfb, 0xbf, 0x24, 0xff}, // #FBBF24 Amber
+				{0x38, 0xbd, 0xf8, 0xff}, // #38BDF8 Sky
+				{0x2d, 0xd4, 0xbf, 0xff}, // #2DD4BF Teal
+				{0x34, 0xd3, 0x99, 0xff}, // #34D399 Emerald
+				{0xc0, 0x84, 0xfc, 0xff}, // #C084FC Violet
+			}
+		} else {
+			g.latencyScale = []color.RGBA{
+				{0x04, 0x78, 0x57, 0xff}, // #047857 Deep Emerald
+				{0x15, 0x80, 0x3d, 0xff}, // #15803D Forest Green
+				{0x4d, 0x7c, 0x0f, 0xff}, // #4D7C0F Olive Lime
+				{0xb4, 0x53, 0x09, 0xff}, // #B45309 Rich Amber
+				{0xc2, 0x41, 0x0c, 0xff}, // #C2410C Burnt Orange
+				{0xbe, 0x12, 0x3c, 0xff}, // #BE123C Crimson Rose
+			}
+			g.speedScale = []color.RGBA{
+				{0x47, 0x55, 0x69, 0xff}, // #475569 Slate
+				{0xb4, 0x53, 0x09, 0xff}, // #B45309 Warm Amber
+				{0x03, 0x69, 0xa1, 0xff}, // #0369A1 Ocean Sky
+				{0x0f, 0x76, 0x6e, 0xff}, // #0F766E Deep Teal
+				{0x04, 0x78, 0x57, 0xff}, // #047857 Deep Emerald
+				{0x6d, 0x28, 0xd9, 0xff}, // #6D28D9 Vivid Violet
+			}
+		}
+	case model.ColorPresetHighContrast:
+		g.tintCells = false
+		g.speedEnabled = true
+		g.latencyThresholds = defaultPresetLatencyThresholds
+		g.speedThresholds = defaultPresetSpeedThresholds
+		if p.dark {
+			g.latencyScale = []color.RGBA{
+				{0x6e, 0xe7, 0xb7, 0xff}, // #6EE7B7 Bright Emerald
+				{0x86, 0xef, 0xac, 0xff}, // #86EFAC Bright Mint
+				{0xd9, 0xf9, 0x9d, 0xff}, // #D9F99D Bright Lime
+				{0xfd, 0xe0, 0x47, 0xff}, // #FDE047 Bright Yellow
+				{0xfd, 0xba, 0x74, 0xff}, // #FDBA74 Bright Peach
+				{0xfd, 0xa4, 0xaf, 0xff}, // #FDA4AF Bright Rose
+			}
+			g.speedScale = []color.RGBA{
+				{0xcb, 0xd5, 0xe1, 0xff}, // #CBD5E1 Bright Slate
+				{0xfd, 0xe0, 0x47, 0xff}, // #FDE047 Bright Yellow
+				{0x7d, 0xd3, 0xfc, 0xff}, // #7DD3FC Bright Sky
+				{0x5e, 0xea, 0xd4, 0xff}, // #5EEAD4 Bright Teal
+				{0x6e, 0xe7, 0xb7, 0xff}, // #6EE7B7 Bright Emerald
+				{0xc7, 0xd2, 0xfe, 0xff}, // #C7D2FE Bright Indigo
+			}
+		} else {
+			g.latencyScale = []color.RGBA{
+				{0x06, 0x5f, 0x46, 0xff}, // #065F46 Dark Emerald
+				{0x16, 0x65, 0x34, 0xff}, // #166534 Dark Forest
+				{0x3f, 0x62, 0x12, 0xff}, // #3F6212 Deep Olive
+				{0x92, 0x40, 0x0e, 0xff}, // #92400E Deep Ochre
+				{0x9a, 0x34, 0x12, 0xff}, // #9A3412 Deep Rust
+				{0x9f, 0x12, 0x39, 0xff}, // #9F1239 Deep Crimson
+			}
+			g.speedScale = []color.RGBA{
+				{0x33, 0x41, 0x55, 0xff}, // #334155 Charcoal Slate
+				{0x92, 0x40, 0x0e, 0xff}, // #92400E Deep Ochre
+				{0x07, 0x59, 0x85, 0xff}, // #075985 Deep Sky
+				{0x11, 0x5e, 0x59, 0xff}, // #115E59 Deep Teal
+				{0x06, 0x5f, 0x46, 0xff}, // #065F46 Dark Emerald
+				{0x37, 0x30, 0xa3, 0xff}, // #3730A3 Deep Indigo
+			}
+		}
+	case model.ColorPresetOceanGrad:
+		g.tintCells = true
+		g.speedEnabled = true
+		g.latencyThresholds = defaultPresetLatencyThresholds
+		g.speedThresholds = defaultPresetSpeedThresholds
+		if p.dark {
+			g.latencyScale = []color.RGBA{
+				{0x22, 0xd3, 0xee, 0xff}, // #22D3EE Crystal Cyan
+				{0x2d, 0xd4, 0xbf, 0xff}, // #2DD4BF Seafoam
+				{0x38, 0xbd, 0xf8, 0xff}, // #38BDF8 Sky
+				{0xfc, 0xd3, 0x4d, 0xff}, // #FCD34D Warm Gold
+				{0xfb, 0x92, 0x3c, 0xff}, // #FB923C Coral
+				{0xfb, 0x71, 0x85, 0xff}, // #FB7185 Rose
+			}
+			g.speedScale = []color.RGBA{
+				{0x94, 0xa3, 0xb8, 0xff}, // #94A3B8 Mist Slate
+				{0x5e, 0xea, 0xd4, 0xff}, // #5EEAD4 Seafoam
+				{0x22, 0xd3, 0xee, 0xff}, // #22D3EE Crystal Cyan
+				{0x38, 0xbd, 0xf8, 0xff}, // #38BDF8 Ocean Sky
+				{0x60, 0xa5, 0xfa, 0xff}, // #60A5FA Bright Azure
+				{0x81, 0x8c, 0xf8, 0xff}, // #818CF8 Bioluminescent Indigo
+			}
+		} else {
+			g.latencyScale = []color.RGBA{
+				{0x0e, 0x74, 0x90, 0xff}, // #0E7490 Shione Tide
+				{0x0f, 0x76, 0x6e, 0xff}, // #0F766E Seafoam Teal
+				{0x03, 0x69, 0xa1, 0xff}, // #0369A1 Ocean Sky
+				{0xb4, 0x53, 0x09, 0xff}, // #B45309 Warm Sand
+				{0xc2, 0x41, 0x0c, 0xff}, // #C2410C Sunset Coral
+				{0xbe, 0x12, 0x3c, 0xff}, // #BE123C Reef Crimson
+			}
+			g.speedScale = []color.RGBA{
+				{0x47, 0x55, 0x69, 0xff}, // #475569 Mist Slate
+				{0x0f, 0x76, 0x6e, 0xff}, // #0F766E Shallow Teal
+				{0x0e, 0x74, 0x90, 0xff}, // #0E7490 Lagoon Cyan
+				{0x03, 0x69, 0xa1, 0xff}, // #0369A1 Ocean Sky
+				{0x1d, 0x4e, 0xd8, 0xff}, // #1D4ED8 Deep Azure
+				{0x43, 0x38, 0xca, 0xff}, // #4338CA Abyssal Indigo
+			}
+		}
+	default:
+		g.tintCells = false
+		g.speedEnabled = len(customSpeed) > 0
+		g.latencyThresholds = defaultBaselineLatencyThresholds
+		if p.dark {
+			g.latencyScale = []color.RGBA{
+				p.success,
+				{0x2d, 0xd4, 0xbf, 0xff},
+				{0xa3, 0xe6, 0x35, 0xff},
+				p.partial,
+				{0xfb, 0xa2, 0x30, 0xff},
+				p.restricted,
+			}
+			g.speedScale = []color.RGBA{
+				p.muted,
+				p.partial,
+				p.speedDown,
+				p.accent2,
+				p.success,
+				p.speedUp,
+			}
+		} else {
+			g.latencyScale = []color.RGBA{
+				p.success,
+				{0x0f, 0x76, 0x6e, 0xff},
+				{0x4d, 0x7c, 0x0f, 0xff},
+				p.partial,
+				{0xc2, 0x41, 0x0c, 0xff},
+				p.restricted,
+			}
+			g.speedScale = []color.RGBA{
+				p.muted,
+				p.partial,
+				p.speedDown,
+				p.accent,
+				p.success,
+				p.speedUp,
+			}
+		}
+	}
+
+	if len(customLatency) >= 2 && len(customLatency) <= 5 {
+		g.latencyThresholds = append([]int(nil), customLatency...)
+	}
+	if len(customSpeed) >= 2 && len(customSpeed) <= 5 {
+		g.speedThresholds = append([]float64(nil), customSpeed...)
+		g.speedEnabled = true
+	}
+	p.grading = g
+	return p
+}
+
+func pickScaleColor(scale []color.RGBA, bucket, totalBuckets int) color.RGBA {
+	if len(scale) == 0 {
+		return color.RGBA{0x47, 0x55, 0x69, 0xff}
+	}
+	if totalBuckets <= 1 || bucket <= 0 {
+		return scale[0]
+	}
+	if bucket >= totalBuckets-1 {
+		return scale[len(scale)-1]
+	}
+	idx := (bucket*(len(scale)-1) + (totalBuckets-1)/2) / (totalBuckets - 1)
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(scale) {
+		idx = len(scale) - 1
+	}
+	return scale[idx]
+}
+
+func blendRGBA(bg, fg color.RGBA, alpha float64) color.RGBA {
+	if alpha <= 0 {
+		return bg
+	}
+	if alpha >= 1 {
+		return fg
+	}
+	return color.RGBA{
+		R: uint8(float64(fg.R)*alpha + float64(bg.R)*(1-alpha) + 0.5),
+		G: uint8(float64(fg.G)*alpha + float64(bg.G)*(1-alpha) + 0.5),
+		B: uint8(float64(fg.B)*alpha + float64(bg.B)*(1-alpha) + 0.5),
+		A: 255,
+	}
+}
+
+func (p reportPalette) tintedBadgeFor(accent color.RGBA) badgeColors {
+	bgAlpha, borderAlpha := 0.11, 0.34
+	if p.dark {
+		bgAlpha, borderAlpha = 0.20, 0.45
+	}
+	return badgeColors{
+		bg:     blendRGBA(p.surface, accent, bgAlpha),
+		border: blendRGBA(p.surface, accent, borderAlpha),
+		fg:     accent,
 	}
 }
 
@@ -599,15 +851,62 @@ func (p reportPalette) lossTone(pct float64) color.RGBA {
 	}
 }
 
-func (p reportPalette) latencyTone(ms float64) color.RGBA {
-	switch {
-	case ms < 200:
-		return p.success
-	case ms < 500:
-		return p.partial
-	default:
-		return p.restricted
+func (p reportPalette) latencyBucket(ms float64) (bucket, totalBuckets int) {
+	thresholds := p.grading.latencyThresholds
+	if len(thresholds) < 2 {
+		thresholds = defaultBaselineLatencyThresholds
 	}
+	totalBuckets = len(thresholds) + 1
+	for i, th := range thresholds {
+		if ms < float64(th) {
+			return i, totalBuckets
+		}
+	}
+	return len(thresholds), totalBuckets
+}
+
+func (p reportPalette) latencyTone(ms float64) color.RGBA {
+	bucket, total := p.latencyBucket(ms)
+	if len(p.grading.latencyScale) == 0 {
+		switch {
+		case ms < 200:
+			return p.success
+		case ms < 500:
+			return p.partial
+		default:
+			return p.restricted
+		}
+	}
+	return pickScaleColor(p.grading.latencyScale, bucket, total)
+}
+
+func (p reportPalette) speedGraded() bool {
+	return p.grading.speedEnabled && len(p.grading.speedThresholds) >= 2 && len(p.grading.speedScale) > 0
+}
+
+func (p reportPalette) speedBucket(mbps float64) (bucket, totalBuckets int) {
+	thresholds := p.grading.speedThresholds
+	if len(thresholds) < 2 {
+		thresholds = defaultPresetSpeedThresholds
+	}
+	totalBuckets = len(thresholds) + 1
+	for i, th := range thresholds {
+		if mbps < th {
+			return i, totalBuckets
+		}
+	}
+	return len(thresholds), totalBuckets
+}
+
+func (p reportPalette) speedTone(mbps float64, isUpload bool) color.RGBA {
+	if !p.speedGraded() {
+		if isUpload {
+			return p.speedUp
+		}
+		return p.speedDown
+	}
+	bucket, total := p.speedBucket(mbps)
+	return pickScaleColor(p.grading.speedScale, bucket, total)
 }
 
 func (p reportPalette) rateTone(pct float64) color.RGBA {
@@ -696,13 +995,14 @@ func (p reportPalette) metricBadge(m model.MetricView) (bg, border, fg color.RGB
 		return p.badgeRateLimited.bg, p.badgeRateLimited.border, p.badgeRateLimited.fg
 	case model.StatusSuccess:
 		if m.Unit == model.UnitMillisecond && m.HasValue {
+			bucket, total := p.latencyBucket(m.Value)
 			switch {
-			case m.Value < 200:
+			case bucket == 0:
 				return p.badgeSuccess.bg, p.badgeSuccess.border, p.badgeSuccess.fg
-			case m.Value < 500:
-				return p.badgePartial.bg, p.badgePartial.border, p.badgePartial.fg
-			default:
+			case bucket >= total-1:
 				return p.badgeRestricted.bg, p.badgeRestricted.border, p.badgeRestricted.fg
+			default:
+				return p.badgePartial.bg, p.badgePartial.border, p.badgePartial.fg
 			}
 		}
 		if m.ItemID == "latency.loss" && m.HasValue {

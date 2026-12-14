@@ -658,6 +658,10 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, lang string)
 		accentCol = pal.speedUp
 		tintBadge = pal.badgeIndigo
 	}
+	if m.Status == model.StatusSuccess && m.HasValue && pal.speedGraded() {
+		accentCol = pal.speedTone(m.Value, isUpload)
+		tintBadge = pal.tintedBadgeFor(accentCol)
+	}
 
 	c.card(x, y, w, h, 8)
 

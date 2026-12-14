@@ -68,6 +68,24 @@ type Options struct {
 	// Empty renders standalone topology only for pure topology tasks and
 	// renders regular tasks as a compact matrix (with exit region inline).
 	ViewMode string
+	// WatermarkEnabled controls whether a diagonal tiled watermark is overlaid on
+	// rendered PNG reports. Nil or false disables the watermark.
+	WatermarkEnabled *bool
+	// WatermarkText overrides the tiled watermark text. When WatermarkEnabled is
+	// true and WatermarkText is empty, the effective Brand is used.
+	WatermarkText string
+	// WatermarkOpacity controls watermark alpha in percentage points [1..35].
+	// Zero defaults to model.DefaultWatermarkOpacity (10).
+	WatermarkOpacity int
+	// ColorPreset selects the latency/speed color grading preset ("default",
+	// "vivid", "high_contrast", or "ocean_grad"). Empty defaults to "default".
+	ColorPreset string
+	// LatencyThresholds overrides latency grading thresholds in milliseconds
+	// (2..5 strictly increasing positive integers). Empty uses built-in defaults.
+	LatencyThresholds []int
+	// SpeedThresholds overrides bandwidth grading thresholds in Mbps
+	// (2..5 strictly increasing positive floats). Empty uses built-in defaults.
+	SpeedThresholds []float64
 	// Now overrides the generated timestamp. Zero uses time.Now.
 	Now time.Time
 }
@@ -76,14 +94,17 @@ type Options struct {
 func OptionsFromPreferences(prefs model.ReportPreferences) Options {
 	p := prefs.Normalized()
 	opts := Options{
-		PageSize: p.PageSize,
-		Scale:    p.Scale,
-		Theme:    p.Theme,
-		Title:    p.Title,
-		Brand:    p.Brand,
-		Footer:   p.Footer,
-		SortBy:   p.SortBy,
-		ViewMode: p.ViewMode,
+		PageSize:         p.PageSize,
+		Scale:            p.Scale,
+		Theme:            p.Theme,
+		Title:            p.Title,
+		Brand:            p.Brand,
+		Footer:           p.Footer,
+		SortBy:           p.SortBy,
+		ViewMode:         p.ViewMode,
+		WatermarkText:    p.WatermarkText,
+		WatermarkOpacity: p.WatermarkOpacity,
+		ColorPreset:      p.ColorPreset,
 	}
 	if p.HideColumns != nil {
 		opts.HideColumns = make([]string, len(p.HideColumns))
@@ -92,6 +113,18 @@ func OptionsFromPreferences(prefs model.ReportPreferences) Options {
 	if p.MaskIP != nil {
 		v := *p.MaskIP
 		opts.MaskIP = &v
+	}
+	if p.WatermarkEnabled != nil {
+		v := *p.WatermarkEnabled
+		opts.WatermarkEnabled = &v
+	}
+	if len(p.LatencyThresholds) > 0 {
+		opts.LatencyThresholds = make([]int, len(p.LatencyThresholds))
+		copy(opts.LatencyThresholds, p.LatencyThresholds)
+	}
+	if len(p.SpeedThresholds) > 0 {
+		opts.SpeedThresholds = make([]float64, len(p.SpeedThresholds))
+		copy(opts.SpeedThresholds, p.SpeedThresholds)
 	}
 	return opts
 }
@@ -439,6 +472,65 @@ func (o Options) maskIPEnabled() bool {
 	return o.MaskIP == nil || *o.MaskIP
 }
 
+func (o Options) watermarkEnabled() bool {
+	return o.WatermarkEnabled != nil && *o.WatermarkEnabled
+}
+
+func (o Options) effectiveWatermarkText() string {
+	if s := strings.TrimSpace(o.WatermarkText); s != "" {
+		return s
+	}
+	return o.effectiveBrand()
+}
+
+func (o Options) effectiveWatermarkOpacity() int {
+	if o.WatermarkOpacity <= 0 {
+		return model.DefaultWatermarkOpacity
+	}
+	if o.WatermarkOpacity > model.MaxWatermarkOpacity {
+		return model.MaxWatermarkOpacity
+	}
+	return o.WatermarkOpacity
+}
+
+func (o Options) effectiveColorPreset() string {
+	return model.NormalizeReportColorPreset(o.ColorPreset)
+}
+
+func (o Options) effectiveLatencyThresholds() []int {
+	if len(o.LatencyThresholds) < 2 || len(o.LatencyThresholds) > 5 {
+		return nil
+	}
+	for i, v := range o.LatencyThresholds {
+		if v <= 0 || v > 60000 {
+			return nil
+		}
+		if i > 0 && v <= o.LatencyThresholds[i-1] {
+			return nil
+		}
+	}
+	out := make([]int, len(o.LatencyThresholds))
+	copy(out, o.LatencyThresholds)
+	return out
+}
+
+func (o Options) effectiveSpeedThresholds() []float64 {
+	if len(o.SpeedThresholds) < 2 || len(o.SpeedThresholds) > 5 {
+		return nil
+	}
+	for i, v := range o.SpeedThresholds {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > 100000 {
+			return nil
+		}
+		if i > 0 && v <= o.SpeedThresholds[i-1] {
+			return nil
+		}
+	}
+	out := make([]float64, len(o.SpeedThresholds))
+	copy(out, o.SpeedThresholds)
+	return out
+}
+
 func (o Options) hasCustomTitle() bool {
 	return strings.TrimSpace(o.Title) != ""
 }
@@ -478,6 +570,10 @@ func normalized(opts Options) Options {
 	opts.Footer = opts.effectiveFooter()
 	opts.SortBy = opts.effectiveSortBy()
 	opts.ViewMode = opts.effectiveViewMode()
+	opts.WatermarkText = strings.TrimSpace(opts.WatermarkText)
+	opts.ColorPreset = opts.effectiveColorPreset()
+	opts.LatencyThresholds = opts.effectiveLatencyThresholds()
+	opts.SpeedThresholds = opts.effectiveSpeedThresholds()
 	if strings.TrimSpace(opts.Title) == "" {
 		opts.Title = localeFor(opts.Lang).defaultTitle
 	} else {

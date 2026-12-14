@@ -417,7 +417,7 @@ func (p *preparedMatrix) buildSummaryItems(v model.ReportView, opts Options) {
 	}
 	lang := opts.effectiveLang()
 	loc := localeFor(lang)
-	pal := paletteFor(opts.effectiveTheme())
+	pal := paletteForOptions(opts)
 
 	var items []summaryItem
 	if p.stats.pendingNodes > 0 || p.stats.canceledNodes > 0 {
@@ -442,9 +442,9 @@ func (p *preparedMatrix) buildSummaryItems(v model.ReportView, opts Options) {
 		items = append(items, summaryItem{label: loc.kpiBestLatency, val: fmt.Sprintf("%.1f ms", p.stats.bestLatency), col: pal.latencyTone(p.stats.bestLatency)})
 	}
 	if p.stats.hasPeakDownload {
-		items = append(items, summaryItem{label: loc.kpiPeakDown, val: fmt.Sprintf("%.1f Mbps", p.stats.peakDownload), col: pal.speedDown})
+		items = append(items, summaryItem{label: loc.kpiPeakDown, val: fmt.Sprintf("%.1f Mbps", p.stats.peakDownload), col: pal.speedTone(p.stats.peakDownload, false)})
 	} else if p.stats.hasPeakUpload {
-		items = append(items, summaryItem{label: loc.kpiPeakUp, val: fmt.Sprintf("%.1f Mbps", p.stats.peakUpload), col: pal.speedUp})
+		items = append(items, summaryItem{label: loc.kpiPeakUp, val: fmt.Sprintf("%.1f Mbps", p.stats.peakUpload), col: pal.speedTone(p.stats.peakUpload, true)})
 	}
 	if p.stats.serviceCells > 0 {
 		items = append(items, summaryItem{label: loc.kpiFullUnlock, val: fmt.Sprintf("%d", p.stats.fullUnlocks), col: pal.success})
@@ -723,10 +723,8 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 					}
 				}
 			} else if isBandwidthMetric(m) && m.HasValue && m.Status == model.StatusSuccess {
-				fg := pal.speedDown
-				if m.ItemID == "bandwidth.upload" || m.Kind == model.MetricUpload {
-					fg = pal.speedUp
-				}
+				isUpload := m.ItemID == "bandwidth.upload" || m.Kind == model.MetricUpload
+				fg := pal.speedTone(m.Value, isUpload)
 				maxBW := 0.0
 				bwCount := 0
 				if i < len(p.colMaxBW) {
@@ -743,7 +741,16 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 					if pal.dark {
 						peakAlpha = 0.14
 					}
+					if pal.grading.tintCells {
+						peakAlpha += 0.06
+					}
 					c.roundRectAlpha(x+4, ry+4, cw-8, mr.h-9, 5, fg, peakAlpha)
+				} else if pal.grading.tintCells {
+					tintAlpha := 0.08
+					if pal.dark {
+						tintAlpha = 0.14
+					}
+					c.roundRectAlpha(x+4, ry+4, cw-8, mr.h-9, 5, fg, tintAlpha)
 				}
 				if len(mr.cells[i]) == 1 {
 					c.textCenterMidW(x, cw, ry, mr.h, 12, valWt, mr.cells[i][0], fg)
@@ -758,6 +765,13 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 				fg := pal.ink
 				if m.Unit == model.UnitMillisecond {
 					fg = pal.latencyTone(m.Value)
+					if pal.grading.tintCells {
+						tintAlpha := 0.08
+						if pal.dark {
+							tintAlpha = 0.14
+						}
+						c.roundRectAlpha(x+4, ry+4, cw-8, mr.h-9, 5, fg, tintAlpha)
+					}
 				} else if m.ItemID == "latency.loss" {
 					fg = pal.lossTone(m.Value)
 				}
