@@ -634,6 +634,26 @@ func TestParseAndValidateSocks5AndSSRLinks(t *testing.T) {
 		t.Fatalf("SSR = %+v", ssr.Config)
 	}
 
+	// Standard Base64 values containing '+' in SSR query params must not be corrupted into spaces.
+	stdObfs := base64.StdEncoding.EncodeToString([]byte(">>>cdn.example.com"))
+	stdProto := base64.StdEncoding.EncodeToString([]byte(">>>123:tok"))
+	stdRemark := base64.StdEncoding.EncodeToString([]byte(">>>SSR+Plus"))
+	if !strings.Contains(stdObfs, "+") || !strings.Contains(stdProto, "+") || !strings.Contains(stdRemark, "+") {
+		t.Fatalf("test fixture did not produce '+' in StdEncoding: %q %q %q", stdObfs, stdProto, stdRemark)
+	}
+	ssrStdPlus := "ssr://" + base64.StdEncoding.EncodeToString([]byte(
+		"198.51.100.20:8388:auth_aes128_md5:aes-128-cfb:tls1.2_ticket_auth:"+base64.StdEncoding.EncodeToString([]byte(">>>pass"))+
+			"/?obfsparam="+stdObfs+"&protoparam="+stdProto+"&remarks="+stdRemark,
+	))
+	repPlus := kernelImporter(Options{}).Import(context.Background(), Request{Kind: KindShareLinks, Content: ssrStdPlus})
+	if repPlus.Failed() || len(repPlus.Nodes) != 1 {
+		t.Fatalf("SSR standard base64 '+' import failed: invalid=%+v failures=%+v", repPlus.Invalid, repPlus.Failures)
+	}
+	nPlus := repPlus.Nodes[0]
+	if nPlus.Name != ">>>SSR+Plus" || nPlus.Config["obfs-param"] != ">>>cdn.example.com" || nPlus.Config["protocol-param"] != ">>>123:tok" || nPlus.Config["password"] != ">>>pass" {
+		t.Fatalf("SSR '+' decoded = name=%q cfg=%+v", nPlus.Name, nPlus.Config)
+	}
+
 	// Invalid links fail cleanly without panicking or returning UnsupportedError.
 	for _, bad := range []string{
 		"socks5://missing-port",

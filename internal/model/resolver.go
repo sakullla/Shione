@@ -58,6 +58,13 @@ func (p *ResolverProfile) Active() bool {
 	return p != nil && (p.HostsEnabled() || len(p.ServerNameservers()) > 0)
 }
 
+// Persistable reports whether the profile carries any settings that must be
+// persisted with the frozen task snapshot, including subscription-declared
+// Fake-IP ranges even when no custom hosts or nameservers are configured.
+func (p *ResolverProfile) Persistable() bool {
+	return p != nil && (p.Active() || len(p.FakeIPRanges) > 0)
+}
+
 // Clone returns a deep copy.
 func (p *ResolverProfile) Clone() *ResolverProfile {
 	if p == nil {

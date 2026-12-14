@@ -738,30 +738,27 @@ func parseSSRLink(raw string) (map[string]any, error) {
 	var obfsParam, protoParam string
 	udp := true
 	if queryText != "" {
-		q, err := url.ParseQuery(queryText)
-		if err != nil {
-			return nil, fmt.Errorf("parse ssr query: %w", err)
-		}
-		if rawRemarks := strings.TrimSpace(q.Get("remarks")); rawRemarks != "" {
+		q := parseSSRQuery(queryText)
+		if rawRemarks := q["remarks"]; rawRemarks != "" {
 			if b, err := decodeBase64(rawRemarks); err == nil && len(b) > 0 {
 				name = string(b)
 			}
 		}
-		if rawObfs := strings.TrimSpace(q.Get("obfsparam")); rawObfs != "" {
+		if rawObfs := q["obfsparam"]; rawObfs != "" {
 			b, err := decodeBase64(rawObfs)
 			if err != nil {
 				return nil, fmt.Errorf("decode ssr obfsparam: %w", err)
 			}
 			obfsParam = string(b)
 		}
-		if rawProto := strings.TrimSpace(q.Get("protoparam")); rawProto != "" {
+		if rawProto := q["protoparam"]; rawProto != "" {
 			b, err := decodeBase64(rawProto)
 			if err != nil {
 				return nil, fmt.Errorf("decode ssr protoparam: %w", err)
 			}
 			protoParam = string(b)
 		}
-		if rawUDP := strings.TrimSpace(q.Get("udp")); rawUDP != "" {
+		if rawUDP := q["udp"]; rawUDP != "" {
 			if v, err := strconv.ParseBool(rawUDP); err == nil {
 				udp = v
 			}
@@ -789,6 +786,32 @@ func parseSSRLink(raw string) (map[string]any, error) {
 		m["protocol-param"] = protoParam
 	}
 	return m, nil
+}
+
+func parseSSRQuery(queryText string) map[string]string {
+	params := make(map[string]string)
+	for _, part := range strings.Split(queryText, "&") {
+		if part == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(k))
+		if key == "" {
+			continue
+		}
+		// Keep literal '+' intact for standard Base64 payloads (url.ParseQuery
+		// would turn '+' into a space and corrupt StdEncoding values).
+		if strings.Contains(v, "%") {
+			if unescaped, err := url.PathUnescape(v); err == nil {
+				v = unescaped
+			}
+		}
+		params[key] = strings.TrimSpace(v)
+	}
+	return params
 }
 
 func isPrintableUTF8(b []byte) bool {

@@ -732,6 +732,16 @@ func TestResolverProfileFakeIPAndReason(t *testing.T) {
 	if p.FakeIPRanges[0] != "198.18.0.0/16" {
 		t.Fatal("ResolverProfile.Clone aliased FakeIPRanges")
 	}
+	if (*ResolverProfile)(nil).Persistable() || (&ResolverProfile{}).Persistable() {
+		t.Fatal("nil or empty ResolverProfile must not be persistable")
+	}
+	fakeOnly := &ResolverProfile{FakeIPRanges: []string{"100.64.0.0/10"}}
+	if fakeOnly.Active() || !fakeOnly.Persistable() {
+		t.Fatalf("fakeOnly Active=%v Persistable=%v, want false/true", fakeOnly.Active(), fakeOnly.Persistable())
+	}
+	if !p.Active() || !p.Persistable() {
+		t.Fatalf("full profile Active=%v Persistable=%v, want true/true", p.Active(), p.Persistable())
+	}
 	raw, err := json.Marshal(p)
 	if err != nil {
 		t.Fatal(err)

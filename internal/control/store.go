@@ -594,7 +594,7 @@ func (s *Store) insertTask(tx *sql.Tx, rec *taskRecord, at time.Time) error {
 			return err
 		}
 	}
-	if rec.Resolver.Active() {
+	if rec.Resolver.Persistable() {
 		profile, err := json.Marshal(rec.Resolver)
 		if err != nil {
 			return err

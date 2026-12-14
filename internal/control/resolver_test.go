@@ -335,3 +335,59 @@ DELETE FROM migration_history WHERE version >= 9; PRAGMA user_version = 8;`); er
 		t.Fatalf("outcome after upgrade = %+v, want the notice", o)
 	}
 }
+
+func TestFakeIPOnlyResolverPersistsAcrossReloadAndDispatch(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b1", model.BackendOnline)
+
+	const fakeIPOnlySub = `dns:
+  enable: true
+  fake-ip-range: 100.64.0.1/10
+  fake-ip-range6: fd00:1234::1/48
+proxies:
+  - name: "A"
+    type: socks5
+    server: node-a.fixture.test
+    port: 1080
+`
+	status, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
+		Input:    InputRequest{Kind: model.InputNativeYAML, Value: fakeIPOnlySub},
+		Items:    []string{engine.ItemTCPPing},
+		Backends: []string{"b1"},
+	})
+	if err != nil {
+		t.Fatalf("submit fake-ip-only subscription: %v", err)
+	}
+
+	// Reopen SQLite before dispatch to prove FakeIPRanges survives persistence + reload.
+	env.reopen(false)
+	rec, err := env.ctrl.store.loadTask(status.TaskID)
+	if err != nil {
+		t.Fatalf("loadTask after reopen: %v", err)
+	}
+	wantRanges := []string{"100.64.0.0/10", "fd00:1234::/48"}
+	if rec.Resolver == nil || !slices.Equal(rec.Resolver.FakeIPRanges, wantRanges) {
+		t.Fatalf("reloaded resolver = %+v, want FakeIPRanges=%v", rec.Resolver, wantRanges)
+	}
+	if rec.Resolver.Active() || !rec.Resolver.Persistable() {
+		t.Fatalf("reloaded resolver Active=%v Persistable=%v, want false/true", rec.Resolver.Active(), rec.Resolver.Persistable())
+	}
+
+	// Dispatch carries FakeIPRanges to the backend without raising an outdated custom-DNS notice.
+	if err := env.ctrl.DispatchTask(ctx, status.TaskID); err != nil {
+		t.Fatalf("DispatchTask after reopen: %v", err)
+	}
+	req, ok := env.executor("b1").lastRequest()
+	if !ok || req.Resolver == nil || !slices.Equal(req.Resolver.FakeIPRanges, wantRanges) {
+		t.Fatalf("dispatched resolver = %+v, want FakeIPRanges=%v", req.Resolver, wantRanges)
+	}
+	result, err := env.ctrl.Result(ctx, "alice", status.TaskID)
+	if err != nil {
+		t.Fatalf("Result: %v", err)
+	}
+	if o := result.BackendStates["b1"]; o.Notice != "" {
+		t.Fatalf("fake-ip-only profile must not trigger custom-DNS notice: %+v", o)
+	}
+}
