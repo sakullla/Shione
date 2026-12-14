@@ -588,6 +588,31 @@ export function InvitePage({
     if (!isTaskActive || !cleanId) return;
     let stopped = false;
 
+    // Fetch initial result skeleton once so incremental SSE measurements have
+    // node_order / node_names / backends ready immediately on first delta.
+    api<TaskResult>(
+      `/v1/telegram/invites/${encodeURIComponent(cleanId)}/result`
+    )
+      .then((res) => {
+        if (stopped || !res) return;
+        setResult((prev) => {
+          if (
+            prev &&
+            prev.task_id === res.task_id &&
+            isTerminalState(prev.state) &&
+            !isTerminalState(res.state)
+          ) {
+            return prev;
+          }
+          if (prev && prev.task_id === res.task_id && prev.measurements.length > 0) {
+            return mergeTaskMeasurements(res, prev.measurements);
+          }
+          return res;
+        });
+        setResultError("");
+      })
+      .catch(() => {});
+
     const handle = subscribeTaskStream<TaskStatus, Measurement>({
       eventsUrl: `/v1/telegram/invites/${encodeURIComponent(cleanId)}/events`,
       onModeChange: (m) => {
@@ -610,9 +635,13 @@ export function InvitePage({
       },
       onMeasurements: (payload) => {
         if (stopped) return;
-        setResult((prev) =>
-          prev ? mergeTaskMeasurements(prev, payload.measurements) : prev
-        );
+        setResult((prev) => {
+          if (!prev) return prev;
+          if (payload.task_id && prev.task_id && payload.task_id !== prev.task_id) {
+            return prev;
+          }
+          return mergeTaskMeasurements(prev, payload.measurements);
+        });
       },
       onDone: (finalStatus) => {
         if (stopped) return;

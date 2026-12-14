@@ -42,6 +42,7 @@ export type TaskCompareSortKey =
   | "delayDelta"
   | "downDelta"
   | "upDelta"
+  | "lossDelta"
   | "unlockDelta"
   | "diffKind";
 
@@ -181,6 +182,7 @@ function extractNodeMetrics<M extends CompareMeasurementLike>(
     const list = byNode.get(nodeId) || [];
     let latencyMs: number | null = null;
     let latencyPriority = 99;
+    let lossPriority = 99;
     let downloadMbps: number | null = null;
     let uploadMbps: number | null = null;
     let lossPercent: number | null = null;
@@ -202,6 +204,28 @@ function extractNodeMetrics<M extends CompareMeasurementLike>(
         if (ok) coreOk++;
       }
 
+      // Extract packet loss even when status is failed/timeout (e.g. 100% loss).
+      if (
+        m.stats &&
+        typeof m.stats.loss_percent === "number" &&
+        Number.isFinite(m.stats.loss_percent) &&
+        (m.unit === "ms" || m.kind === "latency")
+      ) {
+        const prio =
+          m.item_id === "latency.http"
+            ? 1
+            : m.item_id === "latency.tcp"
+              ? 2
+              : 3;
+        if (prio < lossPriority) {
+          lossPercent = m.stats.loss_percent;
+          lossPriority = prio;
+        }
+      } else if (m.unit === "%" && m.has_value && Number.isFinite(m.value)) {
+        lossPercent = m.value;
+        lossPriority = 0;
+      }
+
       if (m.has_value && Number.isFinite(m.value) && ok) {
         if (m.unit === "ms") {
           const prio =
@@ -214,15 +238,6 @@ function extractNodeMetrics<M extends CompareMeasurementLike>(
             latencyMs = m.value;
             latencyPriority = prio;
           }
-          if (
-            m.stats &&
-            typeof m.stats.loss_percent === "number" &&
-            Number.isFinite(m.stats.loss_percent)
-          ) {
-            lossPercent = m.stats.loss_percent;
-          }
-        } else if (m.unit === "%") {
-          lossPercent = m.value;
         } else if (
           m.item_id === "bandwidth.download" ||
           (m.kind === "bandwidth" && m.item_id.includes("download"))
@@ -386,7 +401,8 @@ export function buildTaskComparison<M extends CompareMeasurementLike>(
       const metricPresenceChanged =
         (a.latencyMs === null) !== (b.latencyMs === null) ||
         (a.downloadMbps === null) !== (b.downloadMbps === null) ||
-        (a.uploadMbps === null) !== (b.uploadMbps === null);
+        (a.uploadMbps === null) !== (b.uploadMbps === null) ||
+        (a.lossPercent === null) !== (b.lossPercent === null);
       const changed =
         a.healthy !== b.healthy ||
         metricPresenceChanged ||
@@ -573,6 +589,9 @@ export function filterAndSortTaskCompareRows(
         break;
       case "upDelta":
         diff = cmpNullable(x.upDeltaMbps, y.upDeltaMbps);
+        break;
+      case "lossDelta":
+        diff = cmpNullable(x.lossDelta, y.lossDelta);
         break;
       case "unlockDelta":
         diff = (x.unlockDelta - y.unlockDelta) * dir;

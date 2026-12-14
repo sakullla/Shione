@@ -1360,10 +1360,10 @@ export function WorkbenchPage({
               inputTooLarge={inputTooLarge}
             />
 
-            {(subInfo || preview?.subscription_info) && (
+            {subInfo && (
               <div className="border-b border-[var(--line)] bg-[var(--surface-2)]/20 px-5 py-3 sm:px-6">
                 <SubscriptionInfoCard
-                  info={(subInfo || preview?.subscription_info)!}
+                  info={subInfo}
                   source={subInfoSource}
                   onDismiss={() => {
                     setSubInfo(null);

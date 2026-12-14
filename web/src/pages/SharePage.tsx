@@ -19,7 +19,7 @@ import {
 import { t } from "@/i18n";
 import { useApp } from "@/context/AppContext";
 import { useToast } from "@/context/ToastContext";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import {
   buildCSV,
   buildTextSummary,
@@ -144,11 +144,16 @@ export function SharePage({ token }: { token: string }) {
   }, [pngTitle, pngBrand, pngFooter]);
 
   const loadShare = useCallback(
-    async (opts?: { silent?: boolean }) => {
+    async (
+      opts?: { silent?: boolean }
+    ): Promise<{ data: SharedTaskView | null; fatal: boolean }> => {
       if (!cleanToken) {
+        setShareMeta(null);
+        setStatus(null);
+        setResult(null);
         setError(t("分享链接无效或已过期。"));
         setLoading(false);
-        return null;
+        return { data: null, fatal: true };
       }
       if (!opts?.silent) {
         setLoading(true);
@@ -169,14 +174,22 @@ export function SharePage({ token }: { token: string }) {
               : data.result.backends[0]
           );
         }
-        return data;
+        return { data, fatal: false };
       } catch (e) {
-        if (!opts?.silent) {
+        const isFatal =
+          e instanceof ApiError &&
+          (e.status === 404 || e.status === 403 || e.status === 410);
+        if (!opts?.silent || isFatal) {
+          if (isFatal) {
+            setShareMeta(null);
+            setStatus(null);
+            setResult(null);
+          }
           setError(
             e instanceof Error ? e.message : t("该分享链接无效、已撤销或已过期。")
           );
         }
-        return null;
+        return { data: null, fatal: isFatal };
       } finally {
         if (!opts?.silent) {
           setLoading(false);
@@ -207,18 +220,23 @@ export function SharePage({ token }: { token: string }) {
         setStatus(fresh);
       },
       onMeasurements: (payload) => {
-        setResult((prev) =>
-          prev ? mergeTaskMeasurements(prev, payload.measurements) : prev
-        );
+        setResult((prev) => {
+          if (!prev) return prev;
+          if (payload.task_id && prev.task_id && payload.task_id !== prev.task_id) {
+            return prev;
+          }
+          return mergeTaskMeasurements(prev, payload.measurements);
+        });
       },
       onDone: (finalStatus) => {
         setStatus(finalStatus);
         void loadShare({ silent: true });
       },
       pollFn: async () => {
-        const data = await loadShare({ silent: true });
+        const { data, fatal } = await loadShare({ silent: true });
         return {
-          terminal: Boolean(data?.status && isTerminalState(data.status.state)),
+          terminal:
+            fatal || Boolean(data?.status && isTerminalState(data.status.state)),
         };
       },
     });

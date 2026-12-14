@@ -499,6 +499,7 @@ export function ComparePage({
                     { value: "delayDelta", label: t("按延迟差值") },
                     { value: "downDelta", label: t("按下载差值") },
                     { value: "upDelta", label: t("按上传差值") },
+                    { value: "lossDelta", label: t("按丢包差值") },
                     { value: "unlockDelta", label: t("按解锁变化") },
                     { value: "diffKind", label: t("按差异类型") },
                     { value: "name", label: t("按节点名称") },
@@ -544,7 +545,7 @@ export function ComparePage({
               >
                 {(page) => (
                   <div className="overflow-x-auto">
-                    <table className="w-full min-w-[720px] border-collapse text-left text-xs">
+                    <table className="w-full min-w-[820px] border-collapse text-left text-xs">
                       <thead>
                         <tr className="border-b border-[var(--line)] bg-[var(--surface-2)]/45 text-[11px] font-semibold text-[var(--muted)]">
                           <th className="px-4 py-2.5">{t("代理节点")}</th>
@@ -552,6 +553,7 @@ export function ComparePage({
                           <th className="px-3 py-2.5">
                             {t("延迟")} ({labelA} → {labelB})
                           </th>
+                          <th className="px-3 py-2.5">{t("丢包")}</th>
                           <th className="px-3 py-2.5">{t("下载速度")}</th>
                           <th className="px-3 py-2.5">{t("上传速度")}</th>
                           <th className="px-3 py-2.5">{t("解锁变化")}</th>
@@ -589,6 +591,30 @@ export function ComparePage({
                                   className={`text-[11px] ${deltaToneClass(row.delayDeltaMs, false)}`}
                                 >
                                   {formatSigned(row.delayDeltaMs, "ms", 0)}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 tabular-nums">
+                              <div className="text-[var(--ink-2)]">
+                                {row.a?.lossPercent !== null &&
+                                row.a?.lossPercent !== undefined
+                                  ? `${Number(row.a.lossPercent.toFixed(1))}%`
+                                  : "—"}{" "}
+                                →{" "}
+                                {row.b?.lossPercent !== null &&
+                                row.b?.lossPercent !== undefined
+                                  ? `${Number(row.b.lossPercent.toFixed(1))}%`
+                                  : "—"}
+                              </div>
+                              {row.lossDelta !== null && (
+                                <div
+                                  className={`text-[11px] ${deltaToneClass(row.lossDelta, false)}`}
+                                >
+                                  {formatSigned(
+                                    row.lossDelta,
+                                    "%",
+                                    Math.abs(row.lossDelta % 1) > 0.05 ? 1 : 0
+                                  )}
                                 </div>
                               )}
                             </td>

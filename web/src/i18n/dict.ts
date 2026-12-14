@@ -3573,6 +3573,8 @@ export const EN_DICT: Record<string, string> = {
   "按延迟差值": "By Latency Delta",
   "按下载差值": "By Download Delta",
   "按上传差值": "By Upload Delta",
+  "按丢包差值": "By Packet Loss Delta",
+  "丢包": "Loss",
   "按解锁变化": "By Unlock Change",
   "按差异类型": "By Diff Type",
   "按节点名称": "By Node Name",

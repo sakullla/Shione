@@ -97,4 +97,88 @@ describe("buildTaskComparison & filterAndSortTaskCompareRows", () => {
     assert.equal(report.rows[0].diffKind, "changed");
     assert.equal(report.rows[0].delayDeltaMs, 50);
   });
+
+  it("extracts 100% packet loss on failed/timeout latency items and sorts by lossDelta", () => {
+    const taskA: CompareResultLike = {
+      backends: ["b1"],
+      node_order: ["n1", "n2"],
+      node_names: { n1: "HK 01", n2: "JP 01" },
+      node_keys: { n1: "k-hk", n2: "k-jp" },
+      measurements: [
+        {
+          node_id: "n1",
+          backend_id: "b1",
+          item_id: "latency.http",
+          kind: "latency",
+          unit: "ms",
+          status: "success",
+          has_value: true,
+          value: 60,
+          stats: { loss_percent: 0 },
+        },
+        {
+          node_id: "n2",
+          backend_id: "b1",
+          item_id: "latency.http",
+          kind: "latency",
+          unit: "ms",
+          status: "success",
+          has_value: true,
+          value: 80,
+          stats: { loss_percent: 25 },
+        },
+      ],
+    };
+    const taskB: CompareResultLike = {
+      backends: ["b1"],
+      node_order: ["m1", "m2"],
+      node_names: { m1: "HK 01", m2: "JP 01" },
+      node_keys: { m1: "k-hk", m2: "k-jp" },
+      measurements: [
+        {
+          node_id: "m1",
+          backend_id: "b1",
+          item_id: "latency.http",
+          kind: "latency",
+          unit: "ms",
+          status: "timeout",
+          has_value: false,
+          value: 0,
+          stats: { loss_percent: 100 },
+        },
+        {
+          node_id: "m2",
+          backend_id: "b1",
+          item_id: "latency.http",
+          kind: "latency",
+          unit: "ms",
+          status: "success",
+          has_value: true,
+          value: 78,
+          stats: { loss_percent: 0 },
+        },
+      ],
+    };
+
+    const report = buildTaskComparison(taskA, taskB);
+    const hk = report.rows.find((r) => r.matchKey === "k:k-hk")!;
+    const jp = report.rows.find((r) => r.matchKey === "k:k-jp")!;
+
+    assert.equal(hk.a?.lossPercent, 0);
+    assert.equal(hk.b?.lossPercent, 100);
+    assert.equal(hk.lossDelta, 100);
+    assert.equal(hk.diffKind, "changed");
+
+    assert.equal(jp.a?.lossPercent, 25);
+    assert.equal(jp.b?.lossPercent, 0);
+    assert.equal(jp.lossDelta, -25);
+    assert.equal(jp.diffKind, "changed");
+
+    const byLossDesc = filterAndSortTaskCompareRows(report.rows, {
+      sortBy: "lossDelta",
+      sortDir: "desc",
+    });
+    assert.equal(byLossDesc[0].matchKey, "k:k-hk");
+    assert.equal(byLossDesc[1].matchKey, "k:k-jp");
+  });
 });
