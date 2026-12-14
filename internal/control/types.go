@@ -68,6 +68,11 @@ type Backend struct {
 	// AgentBuild is the build variant an agent reported ("lite" for the
 	// standalone shione-agent; empty for an agent run by the main program).
 	AgentBuild string `json:"agent_build,omitempty"`
+	// ProbeLatencyMS, ProbeCheckedAt and ConsecutiveFailures record the latest
+	// background or manual health probe observation for forward backends.
+	ProbeLatencyMS      int        `json:"probe_latency_ms,omitempty"`
+	ProbeCheckedAt      *time.Time `json:"probe_checked_at,omitempty"`
+	ConsecutiveFailures int        `json:"consecutive_failures,omitempty"`
 	// SpeedLimits override the instance duration defaults and limits; zero
 	// fields use the instance value. A koipy slave ignores them.
 	SpeedLimits
@@ -188,6 +193,11 @@ type BackendView struct {
 	// LegacyAgent marks an agent backend run by the main program ("shione
 	// agent run"); it should migrate to the lightweight agent.
 	LegacyAgent bool `json:"legacy_agent,omitempty"`
+	// ProbeLatencyMS, ProbeCheckedAt and ConsecutiveFailures expose the latest
+	// health probe telemetry without leaking internal addresses or credentials.
+	ProbeLatencyMS      int        `json:"probe_latency_ms,omitempty"`
+	ProbeCheckedAt      *time.Time `json:"probe_checked_at,omitempty"`
+	ConsecutiveFailures int        `json:"consecutive_failures,omitempty"`
 }
 
 // Script is a versioned detection script plus its restricted source. Source is
@@ -325,6 +335,9 @@ type Preview struct {
 	// BackendSpeed is the effective duration default and limit of each
 	// backend in scope whose durations follow task parameters.
 	BackendSpeed map[string]SpeedEffective `json:"backend_speed,omitempty"`
+	// SubscriptionInfo holds parsed Subscription-Userinfo traffic and expiration
+	// counters when the previewed subscription returned that header.
+	SubscriptionInfo *model.SubscriptionUserInfo `json:"subscription_info,omitempty"`
 }
 
 // SubmitRequest creates a task. Items nil means "all currently enabled items".

@@ -17,23 +17,125 @@ const taskSettingKey = "task"
 
 // DefaultMaxBackends is the number of backends one test may use when the
 // administrator has not configured a limit.
-const DefaultMaxBackends = 1
+const (
+	DefaultMaxBackends                   = 1
+	DefaultMaxConcurrentTasks            = 4
+	MaxAllowedConcurrentTasks            = 32
+	DefaultSubmitRateLimitPerMinute      = 10
+	DefaultGroupSubmitRateLimitPerMinute = 20
+	DefaultHealthProbeIntervalSeconds    = 60
+	MinHealthProbeIntervalSeconds        = 15
+	MaxHealthProbeIntervalSeconds        = 3600
+	DefaultHealthProbeFailureThreshold   = 2
+	MaxHealthProbeFailureThreshold       = 5
+)
 
-// TaskSettings are the instance-wide task admission settings (system_settings
-// key "task").
+// TaskSettings are the instance-wide task admission, scheduling, rate limit
+// and background health probe settings (system_settings key "task").
 type TaskSettings struct {
 	// MaxBackends is the largest number of backends a single test may select.
 	// Zero or a missing setting means DefaultMaxBackends. It applies to every
 	// user, administrators included.
 	MaxBackends int `json:"max_backends"`
+	// MaxConcurrentTasks limits how many tasks run simultaneously across the
+	// instance (default 4, range 1..32).
+	MaxConcurrentTasks int `json:"max_concurrent_tasks"`
+	// SerializeSameBackendBandwidth keeps bandwidth tests (download/upload) on
+	// the same backend serialized to avoid bandwidth contention (default true).
+	SerializeSameBackendBandwidth *bool `json:"serialize_same_backend_bandwidth"`
+	// SubmitRateLimitPerMinute bounds task submissions per user per minute
+	// (default 10; 0 disables user submit rate limiting).
+	SubmitRateLimitPerMinute int `json:"submit_rate_limit_per_minute"`
+	// GroupSubmitRateLimitPerMinute bounds task submissions per group per
+	// minute (default 20; 0 disables group submit rate limiting).
+	GroupSubmitRateLimitPerMinute int `json:"group_submit_rate_limit_per_minute"`
+	// HealthProbeIntervalSeconds sets the background health probe interval for
+	// forward remote/miaospeed backends (default 60; 0 pauses; 15..3600).
+	HealthProbeIntervalSeconds int `json:"health_probe_interval_seconds"`
+	// HealthProbeFailureThreshold sets consecutive probe failures required to
+	// mark an idle forward backend offline (default 2, range 1..5).
+	HealthProbeFailureThreshold int `json:"health_probe_failure_threshold"`
 }
 
-// Normalized fills the defaults of unset fields.
+func boolPtr(v bool) *bool { return &v }
+
+// DefaultTaskSettings returns the recommended out-of-the-box task settings.
+func DefaultTaskSettings() TaskSettings {
+	return TaskSettings{
+		MaxBackends:                   DefaultMaxBackends,
+		MaxConcurrentTasks:            DefaultMaxConcurrentTasks,
+		SerializeSameBackendBandwidth: boolPtr(true),
+		SubmitRateLimitPerMinute:      DefaultSubmitRateLimitPerMinute,
+		GroupSubmitRateLimitPerMinute: DefaultGroupSubmitRateLimitPerMinute,
+		HealthProbeIntervalSeconds:    DefaultHealthProbeIntervalSeconds,
+		HealthProbeFailureThreshold:   DefaultHealthProbeFailureThreshold,
+	}
+}
+
+// SerializeBandwidth reports whether bandwidth tests on the same backend are
+// serialized. Nil defaults to true.
+func (s TaskSettings) SerializeBandwidth() bool {
+	return s.SerializeSameBackendBandwidth == nil || *s.SerializeSameBackendBandwidth
+}
+
+// Normalized fills the defaults of unset fields without overwriting explicit 0
+// values on fields where 0 means disabled/paused.
 func (s TaskSettings) Normalized() TaskSettings {
 	if s.MaxBackends < 1 {
 		s.MaxBackends = DefaultMaxBackends
 	}
+	if s.MaxConcurrentTasks < 1 {
+		s.MaxConcurrentTasks = DefaultMaxConcurrentTasks
+	} else if s.MaxConcurrentTasks > MaxAllowedConcurrentTasks {
+		s.MaxConcurrentTasks = MaxAllowedConcurrentTasks
+	}
+	if s.SerializeSameBackendBandwidth == nil {
+		s.SerializeSameBackendBandwidth = boolPtr(true)
+	}
+	if s.SubmitRateLimitPerMinute < 0 {
+		s.SubmitRateLimitPerMinute = DefaultSubmitRateLimitPerMinute
+	}
+	if s.GroupSubmitRateLimitPerMinute < 0 {
+		s.GroupSubmitRateLimitPerMinute = DefaultGroupSubmitRateLimitPerMinute
+	}
+	if s.HealthProbeIntervalSeconds < 0 {
+		s.HealthProbeIntervalSeconds = DefaultHealthProbeIntervalSeconds
+	} else if s.HealthProbeIntervalSeconds > 0 {
+		if s.HealthProbeIntervalSeconds < MinHealthProbeIntervalSeconds {
+			s.HealthProbeIntervalSeconds = MinHealthProbeIntervalSeconds
+		} else if s.HealthProbeIntervalSeconds > MaxHealthProbeIntervalSeconds {
+			s.HealthProbeIntervalSeconds = MaxHealthProbeIntervalSeconds
+		}
+	}
+	if s.HealthProbeFailureThreshold < 1 {
+		s.HealthProbeFailureThreshold = DefaultHealthProbeFailureThreshold
+	} else if s.HealthProbeFailureThreshold > MaxHealthProbeFailureThreshold {
+		s.HealthProbeFailureThreshold = MaxHealthProbeFailureThreshold
+	}
 	return s
+}
+
+// Validate checks explicit administrator-provided TaskSettings bounds.
+func (s TaskSettings) Validate() error {
+	if s.MaxBackends < 1 {
+		return requestError(CodeInvalid, "max_backends must be an integer of at least 1")
+	}
+	if s.MaxConcurrentTasks < 0 || s.MaxConcurrentTasks > MaxAllowedConcurrentTasks {
+		return requestError(CodeInvalid, "max_concurrent_tasks must be between 1 and %d", MaxAllowedConcurrentTasks)
+	}
+	if s.SubmitRateLimitPerMinute < 0 || s.SubmitRateLimitPerMinute > 10000 {
+		return requestError(CodeInvalid, "submit_rate_limit_per_minute must be between 0 and 10000")
+	}
+	if s.GroupSubmitRateLimitPerMinute < 0 || s.GroupSubmitRateLimitPerMinute > 10000 {
+		return requestError(CodeInvalid, "group_submit_rate_limit_per_minute must be between 0 and 10000")
+	}
+	if s.HealthProbeIntervalSeconds < 0 || (s.HealthProbeIntervalSeconds > 0 && (s.HealthProbeIntervalSeconds < MinHealthProbeIntervalSeconds || s.HealthProbeIntervalSeconds > MaxHealthProbeIntervalSeconds)) {
+		return requestError(CodeInvalid, "health_probe_interval_seconds must be 0 (paused) or between %d and %d", MinHealthProbeIntervalSeconds, MaxHealthProbeIntervalSeconds)
+	}
+	if s.HealthProbeFailureThreshold < 0 || s.HealthProbeFailureThreshold > MaxHealthProbeFailureThreshold {
+		return requestError(CodeInvalid, "health_probe_failure_threshold must be between 1 and %d", MaxHealthProbeFailureThreshold)
+	}
+	return nil
 }
 
 // TooManyBackends is the RequestError detail of a selection above the
@@ -47,7 +149,7 @@ type TooManyBackends struct {
 func loadTaskSettings(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }) (TaskSettings, error) {
-	var s TaskSettings
+	s := DefaultTaskSettings()
 	var raw string
 	err := q.QueryRowContext(ctx, "SELECT value FROM system_settings WHERE key=?", taskSettingKey).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -57,7 +159,7 @@ func loadTaskSettings(ctx context.Context, q interface {
 		return s.Normalized(), err
 	}
 	if err = json.Unmarshal([]byte(raw), &s); err != nil {
-		return TaskSettings{}.Normalized(), err
+		return DefaultTaskSettings(), err
 	}
 	return s.Normalized(), nil
 }
@@ -73,15 +175,21 @@ func (c *Controller) SaveTaskSettings(ctx context.Context, actor string, in Task
 	if _, err := c.requireAdmin(actor); err != nil {
 		return TaskSettings{}, err
 	}
-	if in.MaxBackends < 1 {
-		return TaskSettings{}, requestError(CodeInvalid, "max_backends must be an integer of at least 1")
-	}
-	// Serialize with admission so a task is checked under one setting.
-	c.configMu.Lock()
-	defer c.configMu.Unlock()
-	if err := c.saveSettingJSON(ctx, actor, taskSettingKey, "settings.task", in); err != nil {
+	if err := in.Validate(); err != nil {
 		return TaskSettings{}, err
 	}
+	in = in.Normalized()
+	// Serialize with admission so a task is checked under one setting.
+	c.configMu.Lock()
+	if err := c.saveSettingJSON(ctx, actor, taskSettingKey, "settings.task", in); err != nil {
+		c.configMu.Unlock()
+		return TaskSettings{}, err
+	}
+	c.configMu.Unlock()
+	if c.scheduler != nil {
+		c.scheduler.signal()
+	}
+	c.wakeHealthProbe()
 	return in, nil
 }
 

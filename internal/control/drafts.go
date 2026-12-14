@@ -103,7 +103,7 @@ func (c *Controller) savePreview(ctx context.Context, actor string, r PreviewReq
 	report, candidates := c.runImportWithCandidates(ctx, r.Input, r.Filter)
 	d := draftSnapshot{Request: r, Nodes: report.Nodes, Resolver: report.Resolver, ImportWarnings: slices.Clone(report.Warnings), RuleID: rule, RetryOf: retry}
 	d.Preview = Preview{Input: redactedInput(r.Input, model.InputKind(report.Kind)), Recognized: report.Recognized, Valid: report.Valid, Filtered: report.Filtered,
-		Failures: report.Failures, Invalid: report.Invalid, Warnings: report.Warnings, Duplicates: report.Duplicates, GroupID: r.GroupID, Filter: r.Filter, SelectedBackends: r.Backends, PerNodeLimit: r.PerNodeLimit}
+		Failures: report.Failures, Invalid: report.Invalid, Warnings: report.Warnings, Duplicates: report.Duplicates, GroupID: r.GroupID, Filter: r.Filter, SelectedBackends: r.Backends, PerNodeLimit: r.PerNodeLimit, SubscriptionInfo: report.SubInfo}
 	for _, node := range report.Nodes {
 		d.Preview.Nodes = append(d.Preview.Nodes, NodeInfo{InstanceID: node.InstanceID, Name: node.Name, Protocol: node.Protocol, Source: node.Source})
 	}
@@ -692,6 +692,7 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 			Filter:           req.Filter,
 			SelectedBackends: req.Backends,
 			PerNodeLimit:     req.PerNodeLimit,
+			SubscriptionInfo: importReport.SubInfo,
 		}
 		for _, node := range importReport.Nodes {
 			d.Preview.Nodes = append(d.Preview.Nodes, NodeInfo{
@@ -746,6 +747,9 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 		}
 	}
 
+	if err := c.checkSubmitRateLimit(ctx, canonicalActor, p.GroupID); err != nil {
+		return none, err
+	}
 	scripts, err := c.store.listScripts()
 	if err != nil {
 		return none, err
@@ -852,20 +856,25 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 	if isEphemeral {
 		c.markEphemeralPending(taskID)
 		if rec.Task.State.Terminal() {
-			lock := c.taskLock(taskID)
-			lock.Lock()
+			unlock := c.lockTask(taskID)
 			_ = c.finalizeEphemeralLocked(ctx, taskID)
-			lock.Unlock()
+			unlock()
 			if entry, ok := c.getEphemeral(taskID); ok {
 				return entry.Status, nil
 			}
 		}
 	}
 	if rec.Task.State == model.TaskPending && c.cfg.AutoDispatch {
-		c.enqueue(taskID)
+		c.enqueueTask(rec)
 	}
 	st := statusOf(rec)
 	st.Ephemeral = isEphemeral
+	if st.State == model.TaskPending {
+		if pos, length := c.scheduler.queuePosition(taskID); pos > 0 {
+			st.QueuePosition = pos
+			st.QueueLength = length
+		}
+	}
 	return st, nil
 }
 
@@ -921,6 +930,9 @@ func (c *Controller) confirm(ctx context.Context, actor, id string, revision int
 	}
 	if !legacy && len(d.Nodes) == 0 {
 		return none, requestError(CodeInvalid, "no usable nodes in this preview")
+	}
+	if err := c.checkSubmitRateLimit(ctx, actor, p.GroupID); err != nil {
+		return none, err
 	}
 	scripts, err := c.store.listScripts()
 	if err != nil {
@@ -1030,20 +1042,25 @@ func (c *Controller) confirm(ctx context.Context, actor, id string, revision int
 	if isEphemeral {
 		c.markEphemeralPending(taskID)
 		if rec.Task.State.Terminal() {
-			lock := c.taskLock(taskID)
-			lock.Lock()
+			unlock := c.lockTask(taskID)
 			_ = c.finalizeEphemeralLocked(ctx, taskID)
-			lock.Unlock()
+			unlock()
 			if entry, ok := c.getEphemeral(taskID); ok {
 				return entry.Status, nil
 			}
 		}
 	}
 	if rec.Task.State == model.TaskPending && c.cfg.AutoDispatch {
-		c.enqueue(taskID)
+		c.enqueueTask(rec)
 	}
 	st := statusOf(rec)
 	st.Ephemeral = isEphemeral
+	if st.State == model.TaskPending {
+		if pos, length := c.scheduler.queuePosition(taskID); pos > 0 {
+			st.QueuePosition = pos
+			st.QueueLength = length
+		}
+	}
 	return st, nil
 }
 

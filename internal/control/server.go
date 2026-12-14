@@ -2,6 +2,7 @@ package control
 
 import (
 	"bytes"
+	"context"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
@@ -61,17 +62,21 @@ func (s *Server) Handler() http.Handler {
 	s.identityRoutes(mux)
 	s.taskRoutes(mux)
 	s.agentRoutes(mux)
+	s.shareRoutes(mux)
+	s.tokenRoutes(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("GET /v1/catalog", s.catalog)
 	mux.HandleFunc("GET /v1/preferences", s.getPreferences)
 	mux.HandleFunc("PUT /v1/preferences", s.savePreferences)
+	mux.HandleFunc("POST /v1/subinfo", s.subInfo)
 	mux.HandleFunc("POST /v1/preview", s.preview)
 	mux.HandleFunc("POST /v1/tasks", s.createTask)
 	mux.HandleFunc("GET /v1/tasks", s.listTasks)
 	mux.HandleFunc("GET /v1/workspace/{kind}/{key}", s.workspaceLink)
 	mux.HandleFunc("GET /v1/tasks/{id}", s.taskStatus)
+	mux.HandleFunc("GET /v1/tasks/{id}/events", s.taskEvents)
 	mux.HandleFunc("GET /v1/tasks/{id}/result", s.taskResult)
 	mux.HandleFunc("GET /v1/tasks/{id}/report.png", s.reportPNG)
 	mux.HandleFunc("GET /v1/reports/{number}/image.png", s.reportPNG)
@@ -83,6 +88,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/rules", s.listRules)
 	mux.HandleFunc("POST /v1/rules/{id}/submit", s.submitRule)
 	mux.HandleFunc("GET /v1/backends", s.listBackends)
+	mux.HandleFunc("GET /v1/backends/check", s.checkBackends)
 	mux.HandleFunc("GET /v1/system/info", s.systemInfo)
 	mux.HandleFunc("POST /v1/admin/users", s.adminCreateUser)
 	mux.HandleFunc("POST /v1/admin/users/{id}/grant", s.adminGrant)
@@ -124,7 +130,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/admin/scripts/{id}/enable", s.adminEnableScript)
 	mux.HandleFunc("POST /v1/admin/scripts/{id}/disable", s.adminDisableScript)
 	mux.HandleFunc("POST /v1/internal/receipts", s.internalReceipt)
-	return mux
+	return GzipMiddleware(mux)
 }
 
 func (s *Server) actorID(r *http.Request) (string, bool) {
@@ -176,6 +182,20 @@ func (s *Server) savePreferences(w http.ResponseWriter, r *http.Request) {
 	}
 	saved, err := s.ctrl.SaveUserPreferences(r.Context(), actor, req)
 	identityResponse(w, saved, err)
+}
+
+func (s *Server) subInfo(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	var req SubInfoRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	res, err := s.ctrl.SubInfoScoped(r.Context(), actor, req.GroupID, req.URL)
+	identityResponse(w, res, err)
 }
 
 func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
@@ -291,6 +311,18 @@ func (s *Server) taskStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) taskEvents(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	id := r.PathValue("id")
+	s.ctrl.ServeTaskEvents(w, r, id, func(ctx context.Context) (TaskStatusView, error) {
+		return s.ctrl.StatusView(ctx, actor, id)
+	})
 }
 
 func (s *Server) taskResult(w http.ResponseWriter, r *http.Request) {
@@ -439,6 +471,38 @@ func (s *Server) listBackends(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"backends": backends})
+}
+
+func (s *Server) checkBackends(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorID(r)
+	if !ok {
+		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	q := r.URL.Query()
+	splitQuery := func(key string) []string {
+		var out []string
+		for _, entry := range q[key] {
+			for _, part := range strings.Split(entry, ",") {
+				if v := strings.TrimSpace(part); v != "" {
+					out = append(out, v)
+				}
+			}
+		}
+		return out
+	}
+	probeNow := false
+	if raw := strings.TrimSpace(q.Get("probe")); raw != "" {
+		if parsed, err := strconv.ParseBool(raw); err == nil {
+			probeNow = parsed
+		}
+	}
+	res, err := s.ctrl.CheckBackends(r.Context(), actor, strings.TrimSpace(q.Get("group_id")), BackendCheckFilter{
+		Include: splitQuery("include"),
+		Exclude: splitQuery("exclude"),
+		Slave:   strings.TrimSpace(q.Get("slave")),
+	}, probeNow)
+	identityResponse(w, res, err)
 }
 
 func (s *Server) adminCreateUser(w http.ResponseWriter, r *http.Request) {
@@ -754,7 +818,13 @@ func (s *Server) adminSaveTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
 		return
 	}
-	var req TaskSettings
+	req, err := s.ctrl.LoadTaskSettings(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	// Require max_backends to be supplied explicitly in PUT /v1/admin/settings/task.
+	req.MaxBackends = 0
 	if !decode(w, r, &req) {
 		return
 	}
@@ -1040,6 +1110,22 @@ func decode(w http.ResponseWriter, r *http.Request, out any) bool {
 	return true
 }
 
+func decodeOptional(w http.ResponseWriter, r *http.Request, out any) bool {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeError(w, &RequestError{Code: CodeInvalid, Message: "invalid JSON body: " + importer.Redact(err.Error())})
+		return false
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return true
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		writeError(w, &RequestError{Code: CodeInvalid, Message: "invalid JSON body: " + importer.Redact(err.Error())})
+		return false
+	}
+	return true
+}
+
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
@@ -1073,6 +1159,9 @@ func writeError(w http.ResponseWriter, err error) {
 			status = http.StatusGone
 		case CodeRateLimited:
 			status = http.StatusTooManyRequests
+			if rl, ok := details.(RateLimitExceeded); ok && rl.RetryAfterSeconds > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(rl.RetryAfterSeconds))
+			}
 		}
 	}
 	payload := map[string]any{"error": message, "code": code}

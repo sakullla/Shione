@@ -16,7 +16,7 @@ const identitySchemaVersion = 1
 
 // currentSchemaVersion is the newest layout this build writes. Older builds
 // refuse to open a newer file, so upgrades are one-way without a backup.
-const currentSchemaVersion = 10
+const currentSchemaVersion = 11
 
 // Built-in Cloudflare bandwidth preset endpoints (legacy fixed-size / 100 MiB
 // chunk vs. 50 MiB duration-driven sustained testing under Cloudflare's
@@ -43,6 +43,9 @@ func (s *Store) migrate() error {
 	}
 	if version == currentSchemaVersion {
 		return nil
+	}
+	if version == 10 {
+		return s.upgradeTaskSchema(v11ShareAndAPITokensSchema)
 	}
 	if version == 9 {
 		return s.upgradeTaskSchema(groupBackendsEnabledV10Schema)
@@ -516,6 +519,44 @@ func groupBackendsEnabledV10Schema(tx *sql.Tx) error {
 	_, err = tx.Exec(`
 INSERT OR REPLACE INTO migration_history VALUES(10,unixepoch(),0);
 PRAGMA user_version=10;
+`)
+	if err != nil {
+		return err
+	}
+	return v11ShareAndAPITokensSchema(tx)
+}
+
+// v11ShareAndAPITokensSchema (v11) adds read-only sanitized task share links
+// (task_shares) and self-service personal API tokens (user_api_tokens), both
+// cascading cleanly when their owning task or user is removed.
+func v11ShareAndAPITokensSchema(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+CREATE TABLE IF NOT EXISTS task_shares (
+	id TEXT PRIMARY KEY,
+	task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+	token TEXT NOT NULL UNIQUE,
+	created_by TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	expires_at INTEGER NOT NULL,
+	revoked_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS task_shares_task_idx ON task_shares(task_id, created_at);
+CREATE INDEX IF NOT EXISTS task_shares_expires_idx ON task_shares(expires_at);
+CREATE TABLE IF NOT EXISTS user_api_tokens (
+	id TEXT PRIMARY KEY,
+	user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	token_hash BLOB NOT NULL UNIQUE,
+	token_prefix TEXT NOT NULL,
+	created_by TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	expires_at INTEGER NOT NULL DEFAULT 0,
+	last_used_at INTEGER NOT NULL DEFAULT 0,
+	revoked_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS user_api_tokens_user_idx ON user_api_tokens(user_id, created_at);
+INSERT OR REPLACE INTO migration_history VALUES(11,unixepoch(),0);
+PRAGMA user_version=11;
 `)
 	return err
 }

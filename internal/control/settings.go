@@ -1394,6 +1394,7 @@ func (c *Controller) ProbeBackend(ctx context.Context, actor, id string) (Backen
 		_, err = exec.Status(probeCtx, "_probe", b.ID, 1)
 	}
 	elapsed := time.Since(start).Milliseconds()
+	now := c.now()
 	if err != nil {
 		if b.Kind == model.BackendAgent && c.agents.get(b.ID) != nil {
 			// An agent's state follows its tunnel: a failed probe over a
@@ -1402,11 +1403,45 @@ func (c *Controller) ProbeBackend(ctx context.Context, actor, id string) (Backen
 			return BackendProbeResult{BackendView: backendView(b), LatencyMS: elapsed, Error: importer.Redact(err.Error())}, nil
 		}
 		fail := &model.Failure{Code: CodeBackendOffline, Owner: model.OwnerBackend, BackendID: b.ID, Message: importer.Redact(err.Error())}
-		view, _ := c.Heartbeat(ctx, actor, b.ID, model.BackendOffline, fail)
-		return BackendProbeResult{BackendView: view, LatencyMS: elapsed, Error: importer.Redact(err.Error())}, nil
+		c.configMu.Lock()
+		if cur, lErr := c.store.loadBackend(b.ID); lErr == nil {
+			cur.State = model.BackendOffline
+			cur.Failure = redactFailure(fail)
+			cur.ProbeCheckedAt = &now
+			cur.ProbeLatencyMS = 0
+			cur.ConsecutiveFailures++
+			if pErr := c.store.putBackend(cur, now, ""); pErr == nil {
+				b = cur
+			}
+		}
+		c.configMu.Unlock()
+		c.invalidateCapabilities(b.ID)
+		return BackendProbeResult{BackendView: backendView(b), LatencyMS: elapsed, Error: importer.Redact(err.Error())}, nil
 	}
-	view, _ := c.Heartbeat(ctx, actor, b.ID, model.BackendOnline, nil)
-	return BackendProbeResult{BackendView: view, LatencyMS: elapsed, Capabilities: caps}, nil
+	recordedLatency := int(elapsed)
+	if recordedLatency < 1 {
+		recordedLatency = 1
+	}
+	c.configMu.Lock()
+	if cur, lErr := c.store.loadBackend(b.ID); lErr == nil {
+		cur.State = model.BackendOnline
+		cur.Failure = nil
+		cur.LastSeen = now
+		cur.ProbeCheckedAt = &now
+		cur.ProbeLatencyMS = recordedLatency
+		cur.ConsecutiveFailures = 0
+		if v := clipText(caps.Version, 64); v != "" {
+			cur.Version = v
+		}
+		if caps.Kernel.Name != "" {
+			cur.Kernel = caps.Kernel
+		}
+		if pErr := c.store.putBackend(cur, now, ""); pErr == nil {
+			b = cur
+		}
+	}
+	c.configMu.Unlock()
+	return BackendProbeResult{BackendView: backendView(b), LatencyMS: elapsed, Capabilities: caps}, nil
 }
 
 // SaveRemoteBackendToken updates and hot-applies a remote backend's bearer token.

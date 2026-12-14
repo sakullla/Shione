@@ -9,23 +9,40 @@ import (
 )
 
 func (c *Controller) ScopedTasks(ctx context.Context, actor, group string) ([]model.TaskStatus, error) {
+	var (
+		list []model.TaskStatus
+		err  error
+	)
 	if group == "" {
-		u, err := c.requireAuthorized(actor)
-		if err != nil {
-			return nil, err
+		u, uErr := c.requireAuthorized(actor)
+		if uErr != nil {
+			return nil, uErr
 		}
-		return c.store.listTaskStatuses(u.ID, u.Role == RoleAdmin, "")
+		list, err = c.store.listTaskStatuses(u.ID, u.Role == RoleAdmin, "")
+	} else {
+		actor, g, sErr := c.scopeActor(ctx, actor, group, false)
+		if sErr != nil {
+			return nil, sErr
+		}
+		all := !g.Policy.PrivateDetails
+		if !all {
+			_, e := c.RequireGroup(ctx, actor, group, true)
+			all = e == nil
+		}
+		list, err = c.store.listTaskStatuses(actor, all, group)
 	}
-	actor, g, err := c.scopeActor(ctx, actor, group, false)
 	if err != nil {
 		return nil, err
 	}
-	all := !g.Policy.PrivateDetails
-	if !all {
-		_, e := c.RequireGroup(ctx, actor, group, true)
-		all = e == nil
+	for i := range list {
+		if list[i].State == model.TaskPending {
+			if pos, length := c.scheduler.queuePosition(list[i].TaskID); pos > 0 {
+				list[i].QueuePosition = pos
+				list[i].QueueLength = length
+			}
+		}
 	}
-	return c.store.listTaskStatuses(actor, all, group)
+	return list, nil
 }
 func (c *Controller) ScopedRules(ctx context.Context, actor, group string) ([]Rule, error) {
 	if group == "" {

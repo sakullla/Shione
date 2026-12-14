@@ -61,8 +61,8 @@ func TestMigrateV9ToV10EnablesGrantedBackendsForEmptyGroupPolicy(t *testing.T) {
 
 	ctrl := env.reopen(false)
 	db := ctrl.store.db
-	if v := schemaVersion(t, db); v != 10 || currentSchemaVersion != 10 {
-		t.Fatalf("schema version after upgrade = %d, want 10", v)
+	if v := schemaVersion(t, db); v != 11 || currentSchemaVersion != 11 {
+		t.Fatalf("schema version after upgrade = %d, want 11", v)
 	}
 	var history int
 	if err := db.QueryRow("SELECT count(*) FROM migration_history WHERE version=10").Scan(&history); err != nil || history != 1 {

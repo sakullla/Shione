@@ -668,7 +668,16 @@ func (c *Controller) DeleteTask(ctx context.Context, actor, id string) error {
 	if err := rollupAndDeleteTaskTx(ctx, tx, id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if removed, remaining := c.scheduler.removeQueued(id); removed {
+		for _, qid := range remaining {
+			c.publishTaskStatus(ctx, qid)
+		}
+	}
+	c.publishTaskStatus(ctx, id)
+	return nil
 }
 
 // BatchDeleteTasks deletes up to MaxBatchDeleteTasks authorized terminal tasks

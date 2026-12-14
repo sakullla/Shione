@@ -427,8 +427,8 @@ PRAGMA user_version = 8;`); err != nil {
 		t.Fatalf("GET /mini-app bridge/CSP unexpected: code=%d csp=%q", code, hdr.Get("Content-Security-Policy"))
 	}
 	code, _, themeBoot := fetch("/assets/theme-boot.js")
-	if code != http.StatusOK || !strings.Contains(themeBoot, "#f6f7f9") || !strings.Contains(themeBoot, "#0b0f17") {
-		t.Fatalf("theme-boot.js missing Luminous Tide palette: code=%d", code)
+	if code != http.StatusOK || !strings.Contains(themeBoot, "#f1f5fc") || !strings.Contains(themeBoot, "#070b16") {
+		t.Fatalf("theme-boot.js missing Clear Sky Prism palette: code=%d", code)
 	}
 
 	assetRe := regexp.MustCompile(`(?:src|href)="(/assets/[^"]+)"`)
@@ -450,9 +450,9 @@ PRAGMA user_version = 8;`); err != nil {
 			combinedJS.WriteString(body)
 		}
 	}
-	for _, tok := range []string{"#f6f7f9", "#0b0f17", "#0284c7", "tabular-nums"} {
+	for _, tok := range []string{"#f1f5fc", "#070b16", "#0284c7", "tabular-nums"} {
 		if !strings.Contains(combinedCSS.String(), tok) {
-			t.Fatalf("served CSS missing Luminous Tide token %q", tok)
+			t.Fatalf("served CSS missing Clear Sky Prism token %q", tok)
 		}
 	}
 	for _, feat := range []string{"/v1/telegram/invites/", "返回测速", "平均延迟", "通过率"} {

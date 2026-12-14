@@ -52,6 +52,16 @@ func (c *Controller) HTTPAuthenticator(legacy func(*http.Request) (string, bool)
 			}
 			return s.ActorID, true
 		}
+		if bearer := extractBearerToken(r); bearer != "" {
+			if userID, ok := c.AuthenticateAPIToken(r.Context(), bearer); ok {
+				return userID, true
+			}
+			// Personal API tokens carry a dedicated prefix; an invalid, expired
+			// or revoked PAT never falls back to legacy credentials.
+			if strings.HasPrefix(bearer, apiTokenPrefix) {
+				return "", false
+			}
+		}
 		if legacy == nil || !sameOrigin(r) && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 			return "", false
 		}

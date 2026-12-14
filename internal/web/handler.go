@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
 	"io"
 	"io/fs"
@@ -44,11 +45,36 @@ func NewHandlerWithTokenSource(ctrl *control.Controller, tokenSource func() stri
 	if err != nil {
 		panic(err)
 	}
+	flagsETag := shortETag(regionflags.PNG)
+	assetETags := computeAssetETags(assets)
+	assetServer := http.StripPrefix("/assets/", http.FileServerFS(assets))
+
 	mux.HandleFunc("GET /assets/flags.png", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.Header().Set("ETag", flagsETag)
+		if etagMatches(r.Header.Get("If-None-Match"), flagsETag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		_, _ = w.Write(regionflags.PNG)
 	})
-	mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServerFS(assets)))
+	mux.HandleFunc("GET /assets/", func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(r.URL.Path, "/assets/")
+		if etag, ok := assetETags[name]; ok {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			w.Header().Set("ETag", etag)
+			if etagMatches(r.Header.Get("If-None-Match"), etag) {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
+		assetServer.ServeHTTP(w, r)
+	})
 	// The reverse-agent installer is public: remote hosts fetch it with curl
 	// before they hold any credential. It carries no secrets.
 	mux.Handle("GET /install/agent.sh", install.Handler(buildinfo.Version))
@@ -125,11 +151,51 @@ func NewHandlerWithTokenSource(ctrl *control.Controller, tokenSource func() stri
 	}
 	mux.HandleFunc("GET /{$}", render)
 	mux.HandleFunc("GET /mini-app", render)
+	mux.HandleFunc("GET /share/{token}", render)
 	mux.Handle("/", api)
+	handler := control.GzipMiddleware(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		mux.ServeHTTP(w, r)
+		handler.ServeHTTP(w, r)
 	})
+}
+
+func shortETag(data []byte) string {
+	sum := sha256.Sum256(data)
+	return fmt.Sprintf(`"%x"`, sum[:8])
+}
+
+func computeAssetETags(assets fs.FS) map[string]string {
+	out := map[string]string{}
+	_ = fs.WalkDir(assets, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		data, rErr := fs.ReadFile(assets, p)
+		if rErr != nil {
+			return nil
+		}
+		out[p] = shortETag(data)
+		return nil
+	})
+	return out
+}
+
+func etagMatches(header, etag string) bool {
+	if header == "" || etag == "" {
+		return false
+	}
+	target := strings.TrimPrefix(strings.TrimSpace(etag), "W/")
+	for _, part := range strings.Split(header, ",") {
+		p := strings.TrimSpace(part)
+		if p == "*" {
+			return true
+		}
+		if strings.TrimPrefix(p, "W/") == target {
+			return true
+		}
+	}
+	return false
 }
 
 func validateInitData(raw, token string, now time.Time) (userID, start string, err error) {

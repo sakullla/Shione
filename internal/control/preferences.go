@@ -591,6 +591,10 @@ func (c *Controller) buildQuickPresets(items []model.TestItem) []QuickPreset {
 	fastItems := filterEnabled(engine.ItemTCPPing, engine.ItemHTTP, engine.ItemPacketLoss, engine.ItemExitIP)
 	unlockItems := filterEnabled(append([]string{engine.ItemTCPPing, engine.ItemExitIP}, serviceIDs...)...)
 	speedItems := filterEnabled(engine.ItemTCPPing, engine.ItemDownload, engine.ItemUpload, engine.ItemExitIP)
+	uspeedItems := []string{}
+	if enabled[engine.ItemUpload] {
+		uspeedItems = filterEnabled(engine.ItemTCPPing, engine.ItemUpload, engine.ItemExitIP)
+	}
 	// Entry resolution is part of the topology preset whenever it is
 	// available: without it a domain entry has no region or ASN.
 	topologyItems := filterEnabled(engine.ItemNodeEntry, engine.ItemExitIP, engine.ItemExitV4, engine.ItemExitV6, engine.ItemDNSRegion)
@@ -616,6 +620,13 @@ func (c *Controller) buildQuickPresets(items []model.TestItem) []QuickPreset {
 			Description: "延迟、下载与上传吞吐测速及出口地区",
 			Items:       speedItems,
 			SortBy:      model.SortDownloadDesc,
+		},
+		{
+			ID:          "uspeed",
+			Name:        "上传测速",
+			Description: "延迟、上传吞吐测速及出口地区（需后端启用上传目标）",
+			Items:       uspeedItems,
+			SortBy:      model.SortUploadDesc,
 		},
 		{
 			ID:          "topology",

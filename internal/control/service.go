@@ -105,17 +105,20 @@ type Controller struct {
 	// agents holds the live reverse tunnels of agent backends.
 	agents        *agentHub
 	enrollLimiter *rateLimiter
+	submitLimiter *rateLimiter
 
 	closeErr error
 
 	dispatchMu sync.Mutex
-	taskLocks  map[string]*sync.Mutex
+	taskLocks  map[string]*taskLockEntry
 
-	queue     chan string
-	startOnce sync.Once
-	stopCh    chan struct{}
-	stopOnce  sync.Once
-	wg        sync.WaitGroup
+	scheduler   *taskScheduler
+	events      *taskEventHub
+	probeWakeCh chan struct{}
+	startOnce   sync.Once
+	stopCh      chan struct{}
+	stopOnce    sync.Once
+	wg          sync.WaitGroup
 }
 
 // New opens the database and returns a controller.
@@ -146,16 +149,19 @@ func New(cfg Config) (*Controller, error) {
 		executors:            map[string]*executorLease{},
 		availCache:           map[string]cachedAvailability{},
 		capsCache:            map[string]cachedCapabilities{},
-		taskLocks:            map[string]*sync.Mutex{},
+		taskLocks:            map[string]*taskLockEntry{},
 		ephemeral:            map[string]*ephemeralEntry{},
 		ephemeralByNum:       map[int64]string{},
 		ephemeralPending:     map[string]bool{},
-		queue:                make(chan string, 256),
+		events:               newTaskEventHub(),
+		probeWakeCh:          make(chan struct{}, 1),
 		stopCh:               make(chan struct{}),
 		agents:               newAgentHub(),
 		enrollLimiter:        &rateLimiter{limit: enrollLimit, window: enrollWindow},
+		submitLimiter:        &rateLimiter{window: time.Minute},
 		dynamicSlaveSupports: map[string]func(itemID string) bool{},
 	}
+	c.scheduler = newTaskScheduler(c)
 	c.agents.onChange = c.invalidateCapabilities
 	c.SetIdentityHistoryTransfer(transferTaskHistory)
 	// No tunnel survives a restart: every agent is offline until it dials in.
@@ -237,45 +243,53 @@ func geoConfig(dbPath string, autoUpdate bool) netinfo.GeoConfig {
 // update attempt.
 func (c *Controller) GeoStatus() []netinfo.SourceStatus { return c.geo.Status() }
 
-// Start launches the background dispatch loop. It is idempotent.
+// Start launches the decoupled background scheduler, recovery, retention
+// maintenance, forward health probe and GeoIP loops. It is idempotent.
 func (c *Controller) Start() {
 	c.startOnce.Do(func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			<-c.stopCh
+			cancel()
+		}()
+
+		// 1. Concurrent task scheduler loop.
 		c.wg.Add(1)
 		go func() {
 			defer c.wg.Done()
+			c.scheduler.run(ctx)
+		}()
+
+		// 2. Non-blocking durable recovery scan loop (never waits on DispatchTask).
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			_ = c.recoverNonBlocking(ctx)
 			ticker := time.NewTicker(2 * time.Second)
 			defer ticker.Stop()
-			retentionTicker := time.NewTicker(1 * time.Hour)
-			defer retentionTicker.Stop()
-			ephemeralTicker := time.NewTicker(1 * time.Minute)
-			defer ephemeralTicker.Stop()
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			if c.geoOwned {
-				// Refresh the geo databases every 30 days (no-op when
-				// disabled or when the operator pins both databases).
-				c.wg.Add(1)
-				go func() {
-					defer c.wg.Done()
-					c.geo.Run(ctx)
-				}()
-			}
-			_, _ = c.PurgeExpiredTasks(ctx)
-			go func() {
-				select {
-				case <-c.stopCh:
-					cancel()
-				case <-ctx.Done():
-				}
-			}()
 			for {
 				select {
 				case <-ctx.Done():
 					return
-				case id := <-c.queue:
-					_ = c.DispatchTask(ctx, id)
 				case <-ticker.C:
-					_ = c.Recover(ctx)
+					_ = c.recoverNonBlocking(ctx)
+				}
+			}
+		}()
+
+		// 3. Independent retention & ephemeral sweep maintenance loop.
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			_, _ = c.PurgeExpiredTasks(ctx)
+			retentionTicker := time.NewTicker(1 * time.Hour)
+			defer retentionTicker.Stop()
+			ephemeralTicker := time.NewTicker(1 * time.Minute)
+			defer ephemeralTicker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
 				case <-retentionTicker.C:
 					_, _ = c.PurgeExpiredTasks(ctx)
 				case <-ephemeralTicker.C:
@@ -283,6 +297,22 @@ func (c *Controller) Start() {
 				}
 			}
 		}()
+
+		// 4. Forward remote & miaospeed background health probe loop.
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.healthProbeLoop(ctx)
+		}()
+
+		// 5. GeoIP auto-update loop.
+		if c.geoOwned {
+			c.wg.Add(1)
+			go func() {
+				defer c.wg.Done()
+				c.geo.Run(ctx)
+			}()
+		}
 	})
 }
 
@@ -506,7 +536,13 @@ func (c *Controller) RegisterBackend(ctx context.Context, actorID string, in Bac
 	address := strings.TrimSpace(in.Address)
 	now := c.now()
 	registered, lastSeen := now, now
-	var failure *model.Failure
+	var (
+		failure             *model.Failure
+		version             string
+		probeLatencyMS      int
+		probeCheckedAt      *time.Time
+		consecutiveFailures int
+	)
 	if loadErr == nil {
 		// Updating a registered backend (for example toggling hidden) keeps
 		// what the backend itself reported: an omitted kernel or capacity is
@@ -523,6 +559,10 @@ func (c *Controller) RegisterBackend(ctx context.Context, actorID string, in Bac
 			if capacity == (model.Capacity{}) {
 				capacity = existing.Capacity
 			}
+			version = existing.Version
+			probeLatencyMS = existing.ProbeLatencyMS
+			probeCheckedAt = existing.ProbeCheckedAt
+			consecutiveFailures = existing.ConsecutiveFailures
 			if existing.State == state {
 				if !existing.LastSeen.IsZero() {
 					lastSeen = existing.LastSeen
@@ -540,11 +580,15 @@ func (c *Controller) RegisterBackend(ctx context.Context, actorID string, in Bac
 			State: state, Kernel: kernel, Capacity: capacity,
 			Registered: registered, LastSeen: lastSeen, Failure: failure,
 		},
-		Targets:            in.Targets,
-		BaseURL:            in.BaseURL,
-		MaxConcurrentNodes: in.MaxConcurrentNodes,
-		SpeedLimits:        speed,
-		Hidden:             hidden,
+		Targets:             in.Targets,
+		BaseURL:             in.BaseURL,
+		MaxConcurrentNodes:  in.MaxConcurrentNodes,
+		Version:             version,
+		ProbeLatencyMS:      probeLatencyMS,
+		ProbeCheckedAt:      probeCheckedAt,
+		ConsecutiveFailures: consecutiveFailures,
+		SpeedLimits:         speed,
+		Hidden:              hidden,
 	}
 	if backend.MaxConcurrentNodes <= 0 {
 		backend.MaxConcurrentNodes = 1
@@ -673,10 +717,13 @@ func backendView(b Backend) BackendView {
 		ID: b.ID, Name: b.Name, Kind: b.Kind, State: b.State,
 		Kernel: b.Kernel, LastSeen: b.LastSeen, Failure: redactFailure(b.Failure),
 		Version: b.Version, Platform: b.Platform,
-		TargetsMissing: b.Kind == model.BackendAgent && len(b.Targets) == 0,
-		Hidden:         b.Hidden,
-		AgentBuild:     b.AgentBuild,
-		LegacyAgent:    legacyAgent(b),
+		TargetsMissing:      b.Kind == model.BackendAgent && len(b.Targets) == 0,
+		Hidden:              b.Hidden,
+		AgentBuild:          b.AgentBuild,
+		LegacyAgent:         legacyAgent(b),
+		ProbeLatencyMS:      b.ProbeLatencyMS,
+		ProbeCheckedAt:      b.ProbeCheckedAt,
+		ConsecutiveFailures: b.ConsecutiveFailures,
 	}
 }
 
@@ -1363,12 +1410,55 @@ func importTaskFailure(report *importer.Report, taskID string) *model.Failure {
 	return nil
 }
 
-func (c *Controller) enqueue(taskID string) {
-	select {
-	case c.queue <- taskID:
-	default:
-		// The durable recovery scan picks up a full queue.
+// SubInfoRequest queries a subscription URL's Subscription-Userinfo header
+// without downloading or testing proxy nodes.
+type SubInfoRequest struct {
+	URL     string `json:"url"`
+	GroupID string `json:"group_id,omitempty"`
+}
+
+// SubInfoResponse returns sanitized traffic and expiration metadata extracted
+// from Subscription-Userinfo without ever echoing the raw subscription URL.
+type SubInfoResponse struct {
+	Available        bool                        `json:"available"`
+	Source           string                      `json:"source,omitempty"`
+	SubscriptionInfo *model.SubscriptionUserInfo `json:"subscription_info,omitempty"`
+	Message          string                      `json:"message,omitempty"`
+}
+
+// SubInfo performs a lightweight Subscription-Userinfo lookup for a personal-scope caller.
+func (c *Controller) SubInfo(ctx context.Context, actor, rawURL string) (SubInfoResponse, error) {
+	return c.SubInfoScoped(ctx, actor, "", rawURL)
+}
+
+// SubInfoScoped performs a lightweight Subscription-Userinfo lookup enforcing
+// either personal authorization or group membership when groupID is non-empty.
+func (c *Controller) SubInfoScoped(ctx context.Context, actor, groupID, rawURL string) (SubInfoResponse, error) {
+	if _, _, err := c.scopeActor(ctx, actor, groupID, false); err != nil {
+		return SubInfoResponse{}, err
 	}
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return SubInfoResponse{}, requestError(CodeInvalid, "subscription url is required")
+	}
+	imp := importer.New(importer.Options{SubStore: c.currentSubStore(), Fetch: c.cfg.Fetch})
+	info, err := imp.FetchSubInfo(ctx, rawURL)
+	if err != nil {
+		return SubInfoResponse{}, requestError(CodeInvalid, "%s", importer.Redact(err.Error()))
+	}
+	src := importer.HostRef(rawURL)
+	if info == nil {
+		return SubInfoResponse{
+			Available: false,
+			Source:    src,
+			Message:   "该订阅未提供流量信息",
+		}, nil
+	}
+	return SubInfoResponse{
+		Available:        true,
+		Source:           src,
+		SubscriptionInfo: info,
+	}, nil
 }
 
 func (c *Controller) backendNames(ctx context.Context, ids []string) map[string]string {
@@ -1556,6 +1646,12 @@ func (c *Controller) status(ctx context.Context, actorID, taskID string) (model.
 	}
 	if c.isEphemeralPending(taskID) {
 		status.Ephemeral = true
+	}
+	if status.State == model.TaskPending {
+		if pos, length := c.scheduler.queuePosition(taskID); pos > 0 {
+			status.QueuePosition = pos
+			status.QueueLength = length
+		}
 	}
 	status.BackendNames = c.backendNames(ctx, rec.Task.Backends)
 	if status.Progress.NodesTotal == 0 && len(rec.Nodes) > 0 {
@@ -1811,6 +1907,9 @@ func (c *Controller) SubmitRuleWithOptions(ctx context.Context, actorID, ruleID 
 		if params.SortBy == "" {
 			params.SortBy = rule.Params.SortBy
 		}
+		if params.BackendMode == "" {
+			params.BackendMode = rule.Params.BackendMode
+		}
 	}
 	if params.SortBy == "" && rule.SortBy != "" {
 		params.SortBy = rule.SortBy
@@ -1933,15 +2032,32 @@ func selectFailedNodes(nodes []model.ProxyNode, measurements []model.Measurement
 // ---------------------------------------------------------------------------
 // dispatch and receipts
 
-func (c *Controller) taskLock(taskID string) *sync.Mutex {
+type taskLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lockTask acquires the per-task mutex and returns an unlock function that
+// reclaims the map entry once no other goroutine references it.
+func (c *Controller) lockTask(taskID string) func() {
 	c.dispatchMu.Lock()
-	defer c.dispatchMu.Unlock()
-	lock := c.taskLocks[taskID]
-	if lock == nil {
-		lock = &sync.Mutex{}
-		c.taskLocks[taskID] = lock
+	entry := c.taskLocks[taskID]
+	if entry == nil {
+		entry = &taskLockEntry{}
+		c.taskLocks[taskID] = entry
 	}
-	return lock
+	entry.refs++
+	c.dispatchMu.Unlock()
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		c.dispatchMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(c.taskLocks, taskID)
+		}
+		c.dispatchMu.Unlock()
+	}
 }
 
 type executorLease struct {
@@ -2058,17 +2174,20 @@ func (c *Controller) ApplyReceipt(ctx context.Context, receipt Receipt) (bool, e
 	if receipt.Failure != nil {
 		receipt.Failure.Message = importer.Redact(receipt.Failure.Message)
 	}
-	lock := c.taskLock(receipt.TaskID)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := c.lockTask(receipt.TaskID)
 	applied, err := c.applyReceiptLocked(ctx, receipt)
+	if err == nil && applied {
+		err = c.aggregateTaskLocked(ctx, receipt.TaskID)
+	}
+	unlock()
 	if err != nil {
-		return false, err
+		return applied, err
 	}
 	if applied {
-		if err := c.aggregateTaskLocked(ctx, receipt.TaskID); err != nil {
-			return true, err
+		if len(receipt.Measurements) > 0 {
+			c.publishTaskMeasurements(receipt.TaskID, receipt.BackendID, receipt.Measurements)
 		}
+		c.publishTaskStatus(ctx, receipt.TaskID)
 	}
 	return applied, nil
 }

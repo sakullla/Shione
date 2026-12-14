@@ -120,8 +120,65 @@ type rateWindow struct {
 }
 
 func (l *rateLimiter) allow(key string, now time.Time) bool {
+	ok, _ := l.allowWithLimit(key, l.limit, now)
+	return ok
+}
+
+type rateLimitSpec struct {
+	key   string
+	limit int
+}
+
+// allowWithLimit enforces a per-key fixed-window limit and returns the
+// remaining cooldown duration when the limit has been reached.
+func (l *rateLimiter) allowWithLimit(key string, limit int, now time.Time) (bool, time.Duration) {
+	if limit <= 0 {
+		return true, 0
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.pruneLocked(now)
+	w := l.windowForLocked(key, now)
+	if w.count >= limit {
+		l.windows[key] = w
+		return false, l.retryAfterLocked(w, now)
+	}
+	w.count++
+	l.windows[key] = w
+	return true, 0
+}
+
+// allowAll atomically verifies every positive limit in specs before recording
+// usage on any of them. It returns the index of the first exceeded spec and
+// its remaining cooldown duration, or (-1, 0) when all pass.
+func (l *rateLimiter) allowAll(specs []rateLimitSpec, now time.Time) (int, time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.pruneLocked(now)
+	active := make([]rateWindow, len(specs))
+	for i, sp := range specs {
+		if sp.limit <= 0 {
+			continue
+		}
+		w := l.windowForLocked(sp.key, now)
+		active[i] = w
+		if w.count >= sp.limit {
+			l.windows[sp.key] = w
+			return i, l.retryAfterLocked(w, now)
+		}
+	}
+	for i, sp := range specs {
+		if sp.limit <= 0 {
+			continue
+		}
+		w := active[i]
+		w.count++
+		l.windows[sp.key] = w
+	}
+	return -1, 0
+}
+
+func (l *rateLimiter) pruneLocked(now time.Time) {
 	if l.windows == nil {
 		l.windows = map[string]rateWindow{}
 	}
@@ -132,15 +189,20 @@ func (l *rateLimiter) allow(key string, now time.Time) bool {
 			}
 		}
 	}
-	w := l.windows[key]
-	if now.Sub(w.start) >= l.window {
-		w = rateWindow{start: now}
+}
+
+func (l *rateLimiter) windowForLocked(key string, now time.Time) rateWindow {
+	w, ok := l.windows[key]
+	if !ok || now.Sub(w.start) >= l.window || now.Before(w.start) {
+		return rateWindow{start: now}
 	}
-	if w.count >= l.limit {
-		l.windows[key] = w
-		return false
+	return w
+}
+
+func (l *rateLimiter) retryAfterLocked(w rateWindow, now time.Time) time.Duration {
+	rem := l.window - now.Sub(w.start)
+	if rem < time.Second {
+		return time.Second
 	}
-	w.count++
-	l.windows[key] = w
-	return true
+	return rem
 }

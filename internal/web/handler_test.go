@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -1427,5 +1428,103 @@ func TestWebI18nDictionaryCompleteness(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("walk %s: %v", srcRoot, err)
+	}
+}
+
+func TestShareRouteStaticAssetCachingETag304AndGzip(t *testing.T) {
+	ctrl, _ := newTestControl(t)
+	h := NewHandler(ctrl, "fixture", control.NewServer(ctrl, nil).Handler())
+	s := httptest.NewServer(h)
+	defer s.Close()
+
+	// Disable automatic decompression so we can inspect raw Content-Encoding: gzip.
+	client := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+
+	// 1. GET /share/{token} serves SPA index.html with standalone CSP and no-store.
+	resp, err := client.Get(s.URL + "/share/demo-token-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shareHTML, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /share/{token} status=%d, want 200", resp.StatusCode)
+	}
+	if resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("GET /share/{token} headers unexpected: %v", resp.Header)
+	}
+	if bytes.Contains(shareHTML, []byte("telegram.org/js")) {
+		t.Fatal("/share/{token} must not load remote Telegram SDK")
+	}
+
+	// 2. /assets/flags.png -> max-age=86400, ETag, 304 on If-None-Match, never gzipped.
+	reqFlags, _ := http.NewRequest(http.MethodGet, s.URL+"/assets/flags.png", nil)
+	reqFlags.Header.Set("Accept-Encoding", "gzip")
+	respFlags, err := client.Do(reqFlags)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flagsBody, _ := io.ReadAll(respFlags.Body)
+	respFlags.Body.Close()
+	if respFlags.StatusCode != http.StatusOK || !bytes.HasPrefix(flagsBody, []byte{0x89, 'P', 'N', 'G'}) {
+		t.Fatalf("flags.png status=%d len=%d", respFlags.StatusCode, len(flagsBody))
+	}
+	flagsETag := respFlags.Header.Get("ETag")
+	if flagsETag == "" || respFlags.Header.Get("Cache-Control") != "public, max-age=86400" {
+		t.Fatalf("flags.png cache headers: ETag=%q Cache-Control=%q", flagsETag, respFlags.Header.Get("Cache-Control"))
+	}
+	if respFlags.Header.Get("Content-Encoding") != "" {
+		t.Fatalf("flags.png must not be gzipped: Content-Encoding=%q", respFlags.Header.Get("Content-Encoding"))
+	}
+
+	reqFlags304, _ := http.NewRequest(http.MethodGet, s.URL+"/assets/flags.png", nil)
+	reqFlags304.Header.Set("If-None-Match", flagsETag)
+	respFlags304, err := client.Do(reqFlags304)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respFlags304.Body.Close()
+	if respFlags304.StatusCode != http.StatusNotModified {
+		t.Fatalf("flags.png If-None-Match status=%d, want 304", respFlags304.StatusCode)
+	}
+
+	// 3. /assets/theme-boot.js -> immutable cache, ETag, 304 on If-None-Match, gzipped when requested.
+	reqJS, _ := http.NewRequest(http.MethodGet, s.URL+"/assets/theme-boot.js", nil)
+	reqJS.Header.Set("Accept-Encoding", "gzip")
+	respJS, err := client.Do(reqJS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsGZ, _ := io.ReadAll(respJS.Body)
+	respJS.Body.Close()
+	if respJS.StatusCode != http.StatusOK {
+		t.Fatalf("theme-boot.js status=%d", respJS.StatusCode)
+	}
+	jsETag := respJS.Header.Get("ETag")
+	if jsETag == "" || respJS.Header.Get("Cache-Control") != "public, max-age=31536000, immutable" {
+		t.Fatalf("theme-boot.js cache headers: ETag=%q Cache-Control=%q", jsETag, respJS.Header.Get("Cache-Control"))
+	}
+	if respJS.Header.Get("Content-Encoding") != "gzip" || !strings.Contains(respJS.Header.Get("Vary"), "Accept-Encoding") {
+		t.Fatalf("theme-boot.js expected gzip+Vary: CE=%q Vary=%q", respJS.Header.Get("Content-Encoding"), respJS.Header.Get("Vary"))
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(jsGZ))
+	if err != nil {
+		t.Fatalf("gunzip theme-boot.js: %v", err)
+	}
+	plainJS, err := io.ReadAll(zr)
+	_ = zr.Close()
+	if err != nil || !bytes.Contains(plainJS, []byte("__applyTelegramTheme")) {
+		t.Fatalf("decompressed theme-boot.js invalid: len=%d err=%v", len(plainJS), err)
+	}
+
+	reqJS304, _ := http.NewRequest(http.MethodGet, s.URL+"/assets/theme-boot.js", nil)
+	reqJS304.Header.Set("If-None-Match", jsETag)
+	respJS304, err := client.Do(reqJS304)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respJS304.Body.Close()
+	if respJS304.StatusCode != http.StatusNotModified {
+		t.Fatalf("theme-boot.js If-None-Match status=%d, want 304", respJS304.StatusCode)
 	}
 }

@@ -52,6 +52,9 @@ type GroupPolicy struct {
 	// DefaultBackends pins one or more enabled group backends as the default
 	// selection. Empty means users choose explicitly whenever >= 2 backends are online.
 	DefaultBackends []string `json:"default_backends,omitempty"`
+	// AllowPublicShare controls whether task initiators and instance admins may
+	// create anonymous read-only masked share links for tasks in this group.
+	AllowPublicShare bool `json:"allow_public_share"`
 }
 
 // DirectImageEnabled reports whether the policy explicitly enables direct

@@ -35,16 +35,22 @@ func (c *Controller) Cancel(ctx context.Context, actor, id string) (model.TaskSt
 	if _, err := c.actionTask(ctx, actor, id, true); err != nil {
 		return model.TaskStatus{}, err
 	}
-	lock := c.taskLock(id)
-	lock.Lock()
+	removedFromQueue, remainingQueued := c.scheduler.removeQueued(id)
+	unlock := c.lockTask(id)
 	err := c.cancelState(ctx, id)
 	if err == nil && (c.isEphemeralPending(id) || c.RetentionDays(ctx) == 0) {
 		_ = c.finalizeEphemeralLocked(ctx, id)
 	}
-	lock.Unlock()
+	unlock()
 	if err != nil {
 		return model.TaskStatus{}, err
 	}
+	if removedFromQueue {
+		for _, qid := range remainingQueued {
+			c.publishTaskStatus(ctx, qid)
+		}
+	}
+	c.publishTaskStatus(ctx, id)
 	// The running monitor observes the durable request. A newly reopened control
 	// can also contact each original worker directly without waiting for the queue.
 	runs, err := c.store.loadBackendRuns(id)
@@ -169,51 +175,80 @@ func (c *Controller) DispatchTask(ctx context.Context, id string) error {
 	// Revoke new admissions only. A previously accepted attempt still needs
 	// reconciliation even when the owner no longer has testing privileges.
 	_, g, authErr := c.scopeActor(ctx, rec.Task.UserID, rec.GroupID, false)
-	var wg sync.WaitGroup
-	errs := make(chan error, len(runs))
-	for _, backendID := range rec.Task.Backends {
-		run := runs[backendID]
-		if backendTerminal(run.State) {
-			continue
+	runOne := func(backendID string, run BackendRun) error {
+		if run.State == RunPending {
+			if authErr != nil && (errors.Is(authErr, ErrMembershipUnavailable) || !IsCode(authErr, CodeForbidden) && !IsCode(authErr, CodeUnauthorized) && !IsCode(authErr, CodeNotFound)) {
+				return authErr
+			}
+			if authErr != nil || checkBackends(g, []string{backendID}) != nil {
+				return c.skip(ctx, rec.Task.ID, backendID, "permission_revoked", "authorization revoked before dispatch", model.OwnerTask, RunFailed)
+			}
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if run.State == RunPending {
-				if authErr != nil && (errors.Is(authErr, ErrMembershipUnavailable) || !IsCode(authErr, CodeForbidden) && !IsCode(authErr, CodeUnauthorized) && !IsCode(authErr, CodeNotFound)) {
-					errs <- authErr
-					return
-				}
-				if authErr != nil || checkBackends(g, []string{backendID}) != nil {
-					errs <- c.skip(ctx, rec.Task.ID, backendID, "permission_revoked", "authorization revoked before dispatch", model.OwnerTask, RunFailed)
-					return
-				}
+		var limit *model.PayloadBytes
+		var speed *FrozenSpeed
+		backendStrict := strict
+		if v, ok := caps[backendID]; ok {
+			limit = &v.PayloadBytes
+			speed = v.Speed
+			if v.RequireMetering != nil {
+				backendStrict = *v.RequireMetering
 			}
-			var limit *model.PayloadBytes
-			var speed *FrozenSpeed
-			backendStrict := strict
-			if v, ok := caps[backendID]; ok {
-				limit = &v.PayloadBytes
-				speed = v.Speed
-				if v.RequireMetering != nil {
-					backendStrict = *v.RequireMetering
-				}
-			}
-			errs <- c.dispatchBackend(ctx, rec, g, backendID, run, scripts, limit, speed, backendStrict)
-		}()
+		}
+		return c.dispatchBackend(ctx, rec, g, backendID, run, scripts, limit, speed, backendStrict)
 	}
-	wg.Wait()
-	close(errs)
+
 	var all []error
-	for e := range errs {
-		if e != nil {
-			all = append(all, e)
+	if model.NormalizeBackendMode(rec.Params.BackendMode) == model.BackendModeSerial && len(rec.Task.Backends) > 1 {
+		for _, backendID := range rec.Task.Backends {
+			if ctx.Err() != nil {
+				all = append(all, ctx.Err())
+				break
+			}
+			run := runs[backendID]
+			if backendTerminal(run.State) {
+				continue
+			}
+			if run.State == RunPending {
+				var curState model.TaskState
+				if sErr := c.store.reader().QueryRowContext(ctx, "SELECT state FROM tasks WHERE id=?", id).Scan(&curState); sErr == nil && (curState == model.TaskCanceling || curState.Terminal()) {
+					break
+				}
+			}
+			if e := runOne(backendID, run); e != nil {
+				all = append(all, e)
+			}
+			unlockMid := c.lockTask(id)
+			_ = c.aggregateTaskLocked(ctx, id)
+			unlockMid()
+			c.publishTaskStatus(ctx, id)
+		}
+	} else {
+		var wg sync.WaitGroup
+		errs := make(chan error, len(rec.Task.Backends))
+		for _, backendID := range rec.Task.Backends {
+			run := runs[backendID]
+			if backendTerminal(run.State) {
+				continue
+			}
+			wg.Add(1)
+			go func(bid string, r BackendRun) {
+				defer wg.Done()
+				errs <- runOne(bid, r)
+			}(backendID, run)
+		}
+		wg.Wait()
+		close(errs)
+		for e := range errs {
+			if e != nil {
+				all = append(all, e)
+			}
 		}
 	}
-	lock := c.taskLock(id)
-	lock.Lock()
-	defer lock.Unlock()
-	return errors.Join(append(all, c.aggregateTaskLocked(ctx, id))...)
+	unlock := c.lockTask(id)
+	aggErr := c.aggregateTaskLocked(ctx, id)
+	unlock()
+	c.publishTaskStatus(ctx, id)
+	return errors.Join(append(all, aggErr)...)
 }
 func (c *Controller) skip(ctx context.Context, id, bid, code, msg string, owner model.FailureOwner, state BackendRunState) error {
 	failure := model.Failure{Code: code, TaskID: id, BackendID: bid, Owner: owner, Message: msg}
@@ -388,16 +423,15 @@ func (c *Controller) settleDeletedBackendAttempt(ctx context.Context, id, bid st
 // settleDeletedBackendRun settles one non-terminal backend run after its
 // backend record has been deleted.
 func (c *Controller) settleDeletedBackendRun(ctx context.Context, id, bid string, agent bool) error {
-	lock := c.taskLock(id)
-	lock.Lock()
+	unlock := c.lockTask(id)
 	runs, err := c.store.loadBackendRuns(id)
 	if err != nil {
-		lock.Unlock()
+		unlock()
 		return err
 	}
 	run, ok := runs[bid]
 	if !ok || backendTerminal(run.State) {
-		lock.Unlock()
+		unlock()
 		return nil
 	}
 	if run.Attempt <= 0 || run.State == RunPending {
@@ -406,11 +440,12 @@ func (c *Controller) settleDeletedBackendRun(ctx context.Context, id, bid string
 		if err == nil {
 			err = c.aggregateTaskLocked(ctx, id)
 		}
-		lock.Unlock()
+		unlock()
+		c.publishTaskStatus(ctx, id)
 		return err
 	}
 	attempt := run.Attempt
-	lock.Unlock()
+	unlock()
 	return c.settleDeletedBackendAttempt(ctx, id, bid, attempt, agent)
 }
 
