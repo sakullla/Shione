@@ -81,17 +81,18 @@ type InvalidEntry struct {
 // Report is the structured result of one import. Failures are batch level;
 // Invalid holds per-entry problems that did not discard the other entries.
 type Report struct {
-	Kind       Kind              `json:"kind"`
-	Source     string            `json:"source,omitempty"`
-	SubStore   *SubStoreTrace    `json:"substore,omitempty"`
-	Recognized int               `json:"recognized"`
-	Valid      int               `json:"valid"`
-	Filtered   int               `json:"filtered"`
-	Nodes      []model.ProxyNode `json:"nodes"`
-	Invalid    []InvalidEntry    `json:"invalid,omitempty"`
-	Failures   []model.Failure   `json:"failures,omitempty"`
-	Warnings   []string          `json:"warnings,omitempty"`
-	Duplicates []string          `json:"duplicate_names,omitempty"`
+	Kind       Kind                        `json:"kind"`
+	Source     string                      `json:"source,omitempty"`
+	SubStore   *SubStoreTrace              `json:"substore,omitempty"`
+	SubInfo    *model.SubscriptionUserInfo `json:"subscription_info,omitempty"`
+	Recognized int                         `json:"recognized"`
+	Valid      int                         `json:"valid"`
+	Filtered   int                         `json:"filtered"`
+	Nodes      []model.ProxyNode           `json:"nodes"`
+	Invalid    []InvalidEntry              `json:"invalid,omitempty"`
+	Failures   []model.Failure             `json:"failures,omitempty"`
+	Warnings   []string                    `json:"warnings,omitempty"`
+	Duplicates []string                    `json:"duplicate_names,omitempty"`
 	// Resolver holds the hosts/dns settings of a full Mihomo configuration.
 	// It can name private DoH servers, so it is never serialized with the
 	// report; callers store it with the node snapshot only.

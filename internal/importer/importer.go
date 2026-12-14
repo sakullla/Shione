@@ -121,8 +121,11 @@ func subscriptionPath(raw string) bool {
 
 func (i *Importer) importURL(ctx context.Context, req Request, rep *Report) ([]rawEntry, []InvalidEntry) {
 	if i.opts.SubStore != nil {
-		converted, trace, err := i.opts.SubStore.convertURL(ctx, req.URL)
+		converted, trace, subInfo, err := i.opts.SubStore.convertURL(ctx, req.URL)
 		rep.SubStore = trace
+		if subInfo != nil {
+			rep.SubInfo = subInfo
+		}
 		if err != nil {
 			code := CodeSubStoreResponse
 			var se *SubStoreError
@@ -145,16 +148,29 @@ func (i *Importer) importURL(ctx context.Context, req Request, rep *Report) ([]r
 				rep.AddFailure(origin.code, origin.err.Error(), model.OwnerInput)
 				return nil, nil
 			}
+			if rep.SubInfo == nil && origin.subInfo != nil {
+				rep.SubInfo = origin.subInfo
+			}
 			return i.parseAny(string(origin.body), rep)
 		}
+		originFetched := false
 		if rep.Resolver == nil && len(raws) > 0 {
 			// Sub-Store usually returns only proxies; the hosts/dns settings
 			// live in the original document, so read them from there.
+			originFetched = true
 			res := fetchResolverOrigin(ctx, req.URL, i.opts.Fetch)
 			if res.err != nil {
 				rep.Warnings = append(rep.Warnings, SubStoreResolverUnknownWarning)
 			} else {
 				rep.Resolver = resolverProfileFromText(string(res.body))
+				if rep.SubInfo == nil && res.subInfo != nil {
+					rep.SubInfo = res.subInfo
+				}
+			}
+		}
+		if rep.SubInfo == nil && !originFetched && len(raws) > 0 {
+			if info, err := fetchSubInfoHeader(ctx, req.URL, i.opts.Fetch); err == nil && info != nil {
+				rep.SubInfo = info
 			}
 		}
 		return raws, invalid
@@ -165,6 +181,7 @@ func (i *Importer) importURL(ctx context.Context, req Request, rep *Report) ([]r
 		rep.AddFailure(res.code, res.err.Error(), model.OwnerInput)
 		return nil, nil
 	}
+	rep.SubInfo = res.subInfo
 	return i.parseAny(string(res.body), rep)
 }
 

@@ -64,7 +64,7 @@ jobs:
           binary="$RUNNER_TEMP/tideecho-$GOOS-$GOARCH"
           go build -mod=readonly -trimpath -ldflags="$ldflags" -o "$binary" ./cmd/tideecho
           python3 tools/package_release.py "$binary" "$GOOS" "$GOARCH"
-          # Lightweight reverse agent: no control service, Web, report or Chromium.
+          # Lightweight reverse agent: no control service, Web or report.
           agent="$RUNNER_TEMP/shione-agent-$GOOS-$GOARCH"
           go build -mod=readonly -trimpath -ldflags="$ldflags" -o "$agent" ./cmd/shione-agent
           if go list -deps ./cmd/shione-agent | grep -E '/internal/(control|web|report|telegram|compat|integration)$'; then
@@ -110,7 +110,6 @@ jobs:
             --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.version=$GITHUB_REF_NAME" -t "$image" .
           docker run --rm "$image" -config /etc/shione/config.yaml -check-config
           docker run --rm "$image" -version | grep -F "\"version\": \"$GITHUB_REF_NAME\""
-          docker run --rm --entrypoint chromium "$image" --version
           docker run --rm "$image" -check-geo /usr/share/shione/geo
           docker run --rm -e TZ=Asia/Shanghai "$image" -version >/dev/null
           docker push "$image"
@@ -146,8 +145,8 @@ jobs:
             --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.version=$GITHUB_REF_NAME" -t "$image" .
           docker run --rm "$image" -version | tee /dev/stderr | grep -F "\"version\": \"$GITHUB_REF_NAME\""
           docker run --rm "$image" -version | grep -F '"build": "lite"'
-          if docker run --rm --entrypoint sh "$image" -c 'command -v chromium || ls /usr/share/shione/geo' >/dev/null 2>&1; then
-            echo "agent image must not ship chromium or geo databases" >&2; exit 1
+          if docker run --rm --entrypoint sh "$image" -c 'ls /usr/share/shione/geo' >/dev/null 2>&1; then
+            echo "agent image must not ship geo databases" >&2; exit 1
           fi
           docker image ls "$image"
           docker push "$image"

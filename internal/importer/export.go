@@ -241,6 +241,10 @@ func encodeNodeShareLink(name, proto string, cfg map[string]any) (string, *expor
 	switch proto {
 	case "ss", "shadowsocks":
 		return encodeSSLink(name, cfg)
+	case "ssr", "shadowsocksr":
+		return encodeSSRLink(name, cfg)
+	case "socks5", "socks":
+		return encodeSocks5Link(name, cfg)
 	case "vmess":
 		return encodeVMessLink(name, cfg)
 	case "vless":
@@ -881,6 +885,103 @@ func encodeHTTPLink(name, proto string, cfg map[string]any) (string, *exportSkip
 		Host:   net.JoinHostPort(server, strconv.Itoa(port)),
 	}
 	return u.String() + encodeQuerySorted(q) + formatFragment(name), nil
+}
+
+func encodeSocks5Link(name string, cfg map[string]any) (string, *exportSkipReason) {
+	allowed := map[string]bool{
+		"name": true, "type": true, "server": true, "port": true,
+		"username": true, "password": true, "tls": true, "skip-cert-verify": true,
+		"udp": true, "fingerprint": true,
+	}
+	if extra := checkAllowedKeys(cfg, allowed); len(extra) > 0 {
+		return "", skipUnsupportedFields(extra)
+	}
+	server, port, skip := exportServerPort(cfg)
+	if skip != nil {
+		return "", skip
+	}
+	var user *url.Userinfo
+	username := mapString(cfg, "username")
+	password := mapString(cfg, "password")
+	if username != "" {
+		if password != "" {
+			user = url.UserPassword(username, password)
+		} else {
+			user = url.User(username)
+		}
+	} else if password != "" {
+		return "", skipUnsupportedFields([]string{"password"})
+	}
+	q := url.Values{}
+	if mapBool(cfg, "tls") {
+		q.Set("tls", "1")
+	}
+	if mapBool(cfg, "skip-cert-verify") {
+		q.Set("insecure", "1")
+	}
+	if fp := strings.TrimSpace(mapString(cfg, "fingerprint")); fp != "" {
+		q.Set("fingerprint", fp)
+	}
+	if rawUDP, exists := cfg["udp"]; exists {
+		if b, ok := rawUDP.(bool); ok && !b {
+			q.Set("udp", "false")
+		}
+	}
+	u := &url.URL{
+		Scheme: "socks5",
+		User:   user,
+		Host:   net.JoinHostPort(server, strconv.Itoa(port)),
+	}
+	return u.String() + encodeQuerySorted(q) + formatFragment(name), nil
+}
+
+func encodeSSRLink(name string, cfg map[string]any) (string, *exportSkipReason) {
+	allowed := map[string]bool{
+		"name": true, "type": true, "server": true, "port": true,
+		"cipher": true, "password": true, "protocol": true, "protocol-param": true,
+		"obfs": true, "obfs-param": true, "udp": true,
+	}
+	if extra := checkAllowedKeys(cfg, allowed); len(extra) > 0 {
+		return "", skipUnsupportedFields(extra)
+	}
+	server, port, skip := exportServerPort(cfg)
+	if skip != nil {
+		return "", skip
+	}
+	cipher := strings.TrimSpace(mapString(cfg, "cipher"))
+	password := mapString(cfg, "password")
+	protocol := strings.TrimSpace(mapString(cfg, "protocol"))
+	obfs := strings.TrimSpace(mapString(cfg, "obfs"))
+	if cipher == "" || password == "" || protocol == "" || obfs == "" {
+		return "", skipInvalidConfig("SSR 缺少必要字段（加密方式、密码、协议或混淆）", "SSR node missing required cipher, password, protocol or obfs")
+	}
+	host := server
+	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+		host = "[" + host + "]"
+	}
+	passB64 := base64.RawURLEncoding.EncodeToString([]byte(password))
+	core := fmt.Sprintf("%s:%d:%s:%s:%s:%s", host, port, protocol, cipher, obfs, passB64)
+
+	var params []string
+	if obfsParam := mapString(cfg, "obfs-param"); obfsParam != "" {
+		params = append(params, "obfsparam="+base64.RawURLEncoding.EncodeToString([]byte(obfsParam)))
+	}
+	if protoParam := mapString(cfg, "protocol-param"); protoParam != "" {
+		params = append(params, "protoparam="+base64.RawURLEncoding.EncodeToString([]byte(protoParam)))
+	}
+	if name != "" {
+		params = append(params, "remarks="+base64.RawURLEncoding.EncodeToString([]byte(name)))
+	}
+	if rawUDP, exists := cfg["udp"]; exists {
+		if b, ok := rawUDP.(bool); ok && !b {
+			params = append(params, "udp=false")
+		}
+	}
+	payload := core
+	if len(params) > 0 {
+		payload += "/?" + strings.Join(params, "&")
+	}
+	return "ssr://" + base64.RawURLEncoding.EncodeToString([]byte(payload)), nil
 }
 
 func applyExportTLS(q url.Values, cfg map[string]any, defaultTLS bool) *exportSkipReason {

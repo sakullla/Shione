@@ -134,3 +134,38 @@ func TestRunCarriesResolverProfile(t *testing.T) {
 		t.Fatalf("legacy request resolver = %+v", exec.runs[1].Resolver)
 	}
 }
+
+type managedStubExecutor struct {
+	fakeExecutor
+	caps worker.Capabilities
+}
+
+func (m *managedStubExecutor) Start(context.Context, worker.ExecRequest) (worker.ExecStatus, error) {
+	return worker.ExecStatus{State: worker.ExecPending}, nil
+}
+
+func (m *managedStubExecutor) Cancel(context.Context, string, string, int) (worker.ExecStatus, error) {
+	return worker.ExecStatus{State: worker.ExecCanceled}, nil
+}
+
+func (m *managedStubExecutor) Capabilities(context.Context) (worker.Capabilities, error) {
+	return m.caps, nil
+}
+
+func TestCapabilitiesEndpointReturnsVersionAndKernel(t *testing.T) {
+	h := New(&managedStubExecutor{caps: worker.Capabilities{Cancellation: true, Metered: true}}, "")
+	rec := do(t, h, http.MethodGet, "/capabilities", "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("capabilities: %d %s", rec.Code, rec.Body)
+	}
+	var caps worker.Capabilities
+	if err := json.Unmarshal(rec.Body.Bytes(), &caps); err != nil {
+		t.Fatal(err)
+	}
+	if caps.Version == "" {
+		t.Fatalf("capabilities version empty: %s", rec.Body)
+	}
+	if caps.Kernel.Name != "mihomo" || caps.Kernel.CoreVersion == "" {
+		t.Fatalf("capabilities kernel = %+v, body = %s", caps.Kernel, rec.Body)
+	}
+}

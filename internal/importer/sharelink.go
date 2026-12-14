@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // UnsupportedError means the link scheme is valid but TideEcho has no native
@@ -87,9 +88,9 @@ func parseShareLink(raw string) (map[string]any, error) {
 	case "ss":
 		return parseSSLink(line)
 	case "ssr":
-		return nil, unsupported("ssr")
+		return parseSSRLink(line)
 	case "socks5", "socks":
-		return nil, unsupported(scheme)
+		return parseSocks5Link(line, scheme)
 	default:
 		return nil, unsupported(scheme)
 	}
@@ -556,6 +557,250 @@ func parseSSLink(raw string) (map[string]any, error) {
 		}
 	}
 	return m, nil
+}
+
+// parseSocks5Link handles socks5:// and socks:// share links in standard URI
+// form (user:pass@host:port), Base64-userinfo form (base64(user:pass)@host:port),
+// and full-Base64 payload form (base64(user:pass@host:port)).
+func parseSocks5Link(raw, scheme string) (map[string]any, error) {
+	body := strings.TrimSpace(stripScheme(raw))
+	name := ""
+	if i := strings.IndexByte(body, '#'); i >= 0 {
+		name = decodePercent(body[i+1:])
+		body = body[:i]
+	}
+	queryText := ""
+	if i := strings.IndexByte(body, '?'); i >= 0 {
+		queryText = body[i+1:]
+		body = body[:i]
+	}
+	if body == "" {
+		return nil, fmt.Errorf("%s link missing server", scheme)
+	}
+
+	var username, password, hostport string
+	if at := strings.LastIndexByte(body, '@'); at >= 0 {
+		userinfo, host := body[:at], body[at+1:]
+		hostport = host
+		if strings.Contains(userinfo, ":") {
+			u, p := splitUserInfo(userinfo)
+			username, password = decodePercent(u), decodePercent(p)
+		} else if plain := decodePercent(userinfo); strings.Contains(plain, ":") {
+			username, password = splitUserInfo(plain)
+		} else if decoded, err := decodeBase64(userinfo); err == nil && isPrintableUTF8(decoded) && strings.Contains(string(decoded), ":") {
+			username, password = splitUserInfo(string(decoded))
+		} else {
+			username = plain
+		}
+	} else {
+		candidate := strings.TrimSuffix(body, "/")
+		if _, _, err := net.SplitHostPort(candidate); err == nil {
+			hostport = candidate
+		} else if decoded, err := decodeBase64(candidate); err == nil && isPrintableUTF8(decoded) {
+			text := strings.TrimSpace(string(decoded))
+			if at := strings.LastIndexByte(text, '@'); at >= 0 {
+				username, password = splitUserInfo(text[:at])
+				hostport = text[at+1:]
+			} else {
+				hostport = text
+			}
+		} else {
+			hostport = candidate
+		}
+	}
+
+	hostport = strings.TrimSuffix(hostport, "/")
+	if i := strings.IndexByte(hostport, '/'); i >= 0 {
+		hostport = hostport[:i]
+	}
+	host, portText, err := net.SplitHostPort(hostport)
+	if err != nil {
+		return nil, fmt.Errorf("%s link invalid server: %w", scheme, err)
+	}
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return nil, fmt.Errorf("%s link has no server", scheme)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port <= 0 || port > 65535 {
+		return nil, fmt.Errorf("%s link has invalid port %q", scheme, portText)
+	}
+	if name == "" {
+		name = "socks5-" + net.JoinHostPort(host, strconv.Itoa(port))
+	}
+
+	m := map[string]any{
+		"name":   name,
+		"type":   "socks5",
+		"server": host,
+		"port":   port,
+		"udp":    true,
+	}
+	if username != "" {
+		m["username"] = username
+	}
+	if password != "" {
+		m["password"] = password
+	}
+	if queryText != "" {
+		if q, err := url.ParseQuery(queryText); err == nil {
+			tlsFlag := strings.ToLower(q.Get("tls"))
+			security := strings.ToLower(q.Get("security"))
+			if tlsFlag == "1" || tlsFlag == "true" || security == "tls" {
+				m["tls"] = true
+			}
+			if insecure(q) || strings.EqualFold(q.Get("skip-cert-verify"), "true") || q.Get("skip-cert-verify") == "1" {
+				m["skip-cert-verify"] = true
+			}
+			if fp := strings.TrimSpace(q.Get("fingerprint")); fp != "" {
+				m["fingerprint"] = fp
+			}
+			if rawUDP := strings.TrimSpace(q.Get("udp")); rawUDP != "" {
+				if v, err := strconv.ParseBool(rawUDP); err == nil {
+					m["udp"] = v
+				}
+			}
+		}
+	}
+	return m, nil
+}
+
+// parseSSRLink decodes standard ssr://<base64> links into Mihomo's native
+// type: "ssr" proxy map.
+func parseSSRLink(raw string) (map[string]any, error) {
+	body := strings.TrimSpace(stripScheme(raw))
+	fallbackName := ""
+	if i := strings.IndexByte(body, '#'); i >= 0 {
+		fallbackName = decodePercent(body[i+1:])
+		body = body[:i]
+	}
+	decoded, err := decodeBase64(body)
+	if err != nil {
+		return nil, fmt.Errorf("decode ssr payload: %w", err)
+	}
+	text := strings.TrimSpace(string(decoded))
+	if text == "" {
+		return nil, errors.New("ssr link has empty payload")
+	}
+
+	core := text
+	queryText := ""
+	if idx := strings.Index(text, "/?"); idx >= 0 {
+		core = text[:idx]
+		queryText = text[idx+2:]
+	} else if idx := strings.IndexByte(text, '?'); idx >= 0 {
+		core = text[:idx]
+		queryText = text[idx+1:]
+	}
+	core = strings.TrimSuffix(core, "/")
+
+	// Split the 6 colon-separated fields from the right so IPv6 hosts
+	// (bracketed or unbracketed) stay intact.
+	fields := make([]string, 6)
+	rest := core
+	for i := 5; i >= 1; i-- {
+		sep := strings.LastIndexByte(rest, ':')
+		if sep < 0 {
+			return nil, errors.New("ssr link missing required fields")
+		}
+		fields[i] = rest[sep+1:]
+		rest = rest[:sep]
+	}
+	fields[0] = rest
+
+	server := strings.Trim(strings.TrimSpace(fields[0]), "[]")
+	portStr := strings.TrimSpace(fields[1])
+	protocol := strings.TrimSpace(fields[2])
+	cipher := strings.TrimSpace(fields[3])
+	obfs := strings.TrimSpace(fields[4])
+	passB64 := strings.TrimSpace(fields[5])
+
+	if server == "" {
+		return nil, errors.New("ssr link missing server")
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 || port > 65535 {
+		return nil, fmt.Errorf("ssr link invalid port %q", portStr)
+	}
+	if protocol == "" || cipher == "" || obfs == "" {
+		return nil, errors.New("ssr link missing protocol, cipher or obfs")
+	}
+	if passB64 == "" {
+		return nil, errors.New("ssr link missing password")
+	}
+	passBytes, err := decodeBase64(passB64)
+	if err != nil {
+		return nil, fmt.Errorf("decode ssr password: %w", err)
+	}
+	password := string(passBytes)
+
+	name := fallbackName
+	var obfsParam, protoParam string
+	udp := true
+	if queryText != "" {
+		q, err := url.ParseQuery(queryText)
+		if err != nil {
+			return nil, fmt.Errorf("parse ssr query: %w", err)
+		}
+		if rawRemarks := strings.TrimSpace(q.Get("remarks")); rawRemarks != "" {
+			if b, err := decodeBase64(rawRemarks); err == nil && len(b) > 0 {
+				name = string(b)
+			}
+		}
+		if rawObfs := strings.TrimSpace(q.Get("obfsparam")); rawObfs != "" {
+			b, err := decodeBase64(rawObfs)
+			if err != nil {
+				return nil, fmt.Errorf("decode ssr obfsparam: %w", err)
+			}
+			obfsParam = string(b)
+		}
+		if rawProto := strings.TrimSpace(q.Get("protoparam")); rawProto != "" {
+			b, err := decodeBase64(rawProto)
+			if err != nil {
+				return nil, fmt.Errorf("decode ssr protoparam: %w", err)
+			}
+			protoParam = string(b)
+		}
+		if rawUDP := strings.TrimSpace(q.Get("udp")); rawUDP != "" {
+			if v, err := strconv.ParseBool(rawUDP); err == nil {
+				udp = v
+			}
+		}
+	}
+	if name == "" {
+		name = "ssr-" + net.JoinHostPort(server, strconv.Itoa(port))
+	}
+
+	m := map[string]any{
+		"name":     name,
+		"type":     "ssr",
+		"server":   server,
+		"port":     port,
+		"cipher":   cipher,
+		"password": password,
+		"protocol": protocol,
+		"obfs":     obfs,
+		"udp":      udp,
+	}
+	if obfsParam != "" {
+		m["obfs-param"] = obfsParam
+	}
+	if protoParam != "" {
+		m["protocol-param"] = protoParam
+	}
+	return m, nil
+}
+
+func isPrintableUTF8(b []byte) bool {
+	if !utf8.Valid(b) {
+		return false
+	}
+	for _, r := range string(b) {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 func applySSPlugin(m map[string]any, raw string) {

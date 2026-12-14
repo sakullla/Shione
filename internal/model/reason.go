@@ -102,6 +102,10 @@ func withCause(zh, en, lower string) (string, string) {
 var reasonRules = []reasonRule{
 	// Node server resolved with the subscription's own hosts/dns settings.
 	{match: prefix(SubscriptionDNSFailurePrefix), format: func(msg, _ string) (string, string) { return subscriptionDNSReason(msg) }},
+	// Fake-IP pollution guard (both subscription DNS and system DNS paths).
+	{match: func(_, lower string) bool {
+		return strings.Contains(lower, "fake_ip") || strings.Contains(lower, "fake-ip")
+	}, zh: resolveFakeIPZH, en: resolveFakeIPEN},
 
 	// Configuration of the backend.
 	{match: func(_, lower string) bool { return noTargetRe.MatchString(lower) }, format: func(_, lower string) (string, string) {

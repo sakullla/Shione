@@ -239,6 +239,63 @@ func (p Progress) Percent() float64 {
 	return float64(done) * 100 / float64(p.Total)
 }
 
+// BackendMode controls how a task executes across multiple selected backends.
+const (
+	BackendModeParallel = "parallel"
+	BackendModeSerial   = "serial"
+)
+
+// ValidBackendMode reports whether mode is empty (default/parallel),
+// "parallel", or "serial".
+func ValidBackendMode(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", BackendModeParallel, BackendModeSerial:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeBackendMode normalizes a multi-backend dispatch mode to "parallel"
+// or "serial", defaulting empty or unknown values to "parallel".
+func NormalizeBackendMode(mode string) string {
+	if strings.ToLower(strings.TrimSpace(mode)) == BackendModeSerial {
+		return BackendModeSerial
+	}
+	return BackendModeParallel
+}
+
+// SubscriptionUserInfo holds parsed traffic and expiration metadata from a
+// subscription's Subscription-Userinfo HTTP response header. Expire is a Unix
+// timestamp in seconds (0 means unknown or unlimited).
+type SubscriptionUserInfo struct {
+	Upload   int64 `json:"upload"`
+	Download int64 `json:"download"`
+	Total    int64 `json:"total"`
+	Expire   int64 `json:"expire"`
+}
+
+// Used returns combined upload and download bytes, clamped at zero.
+func (u SubscriptionUserInfo) Used() int64 {
+	used := u.Upload + u.Download
+	if used < 0 {
+		return 0
+	}
+	return used
+}
+
+// Remaining returns remaining bytes when Total > 0, clamped at zero.
+func (u SubscriptionUserInfo) Remaining() int64 {
+	if u.Total <= 0 {
+		return 0
+	}
+	rem := u.Total - u.Used()
+	if rem < 0 {
+		return 0
+	}
+	return rem
+}
+
 // TaskStatus is the lightweight status returned by the API and Telegram.
 type TaskStatus struct {
 	Title        string            `json:"title,omitempty"`
@@ -259,6 +316,10 @@ type TaskStatus struct {
 	TaskID      string    `json:"task_id"`
 	State       TaskState `json:"state"`
 	Progress    Progress  `json:"progress"`
+	// QueuePosition is the 1-based FIFO queue position while waiting for a
+	// scheduler slot; QueueLength is the total number of queued tasks.
+	QueuePosition int `json:"queue_position,omitempty"`
+	QueueLength   int `json:"queue_length,omitempty"`
 	// BackendProgress splits Progress by backend ID, in the same units.
 	// Tasks aggregated before it existed have none.
 	BackendProgress map[string]BackendProgress `json:"backend_progress,omitempty"`

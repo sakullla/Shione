@@ -211,6 +211,13 @@ func vmessLink(name, host, path, sni string) string {
 
 func TestImportShareLinks(t *testing.T) {
 	ssUser := base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:secret"))
+	ssrPass := base64.RawURLEncoding.EncodeToString([]byte("ssr-pass"))
+	ssrObfs := base64.RawURLEncoding.EncodeToString([]byte("cdn.example.com"))
+	ssrProto := base64.RawURLEncoding.EncodeToString([]byte("12345:token"))
+	ssrRemark := base64.RawURLEncoding.EncodeToString([]byte("SSR-1"))
+	ssrLink := "ssr://" + base64.RawURLEncoding.EncodeToString([]byte(
+		"127.0.0.1:8388:auth_aes128_md5:aes-128-cfb:tls1.2_ticket_auth:"+ssrPass+"/?obfsparam="+ssrObfs+"&protoparam="+ssrProto+"&remarks="+ssrRemark,
+	))
 	content := strings.Join([]string{
 		vmessLink("VM-WS", "cdn.example.com", "/ws", "sni.example.com"),
 		"vless://22222222-2222-2222-2222-222222222222@127.0.0.1:443?encryption=none&security=tls&sni=sni.example.com&type=ws&host=cdn.example.com&path=%2Fws&fp=chrome#VL-WS",
@@ -218,14 +225,16 @@ func TestImportShareLinks(t *testing.T) {
 		"ss://" + ssUser + "@127.0.0.1:8388#SS-1",
 		"ss://" + ssUser + "@127.0.0.1:8389?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dexample.com#SS-OBFS",
 		"hysteria2://password@127.0.0.1:443?sni=example.com&insecure=1#HY2",
-		"ssr://not-supported",
+		"socks5://alice:s3cr3t@127.0.0.1:1080#SOCKS-1",
+		ssrLink,
+		"wireguard://not-supported",
 	}, "\n")
 
 	rep := kernelImporter(Options{}).Import(context.Background(), Request{Kind: KindShareLinks, Content: content})
-	if rep.Valid != 6 || rep.Filtered != 6 {
+	if rep.Valid != 8 || rep.Filtered != 8 {
 		t.Fatalf("valid=%d filtered=%d invalid=%+v failures=%+v", rep.Valid, rep.Filtered, rep.Invalid, rep.Failures)
 	}
-	if len(rep.Invalid) != 1 || rep.Invalid[0].Code != CodeProtocolUnsupported || rep.Invalid[0].Protocol != "ssr" {
+	if len(rep.Invalid) != 1 || rep.Invalid[0].Code != CodeProtocolUnsupported || rep.Invalid[0].Protocol != "wireguard" {
 		t.Fatalf("invalid = %+v", rep.Invalid)
 	}
 	byName := map[string]model.ProxyNode{}
@@ -268,7 +277,15 @@ func TestImportShareLinks(t *testing.T) {
 	if hy.Protocol != "hysteria2" || hy.Config["skip-cert-verify"] != true {
 		t.Fatalf("hysteria2 = %#v", hy.Config)
 	}
-	if rep.Invalid[0].Line != 7 {
+	s5 := byName["SOCKS-1"]
+	if s5.Protocol != "socks5" || s5.Config["username"] != "alice" || s5.Config["password"] != "s3cr3t" {
+		t.Fatalf("socks5 = %#v", s5.Config)
+	}
+	ssr := byName["SSR-1"]
+	if ssr.Protocol != "ssr" || ssr.Config["cipher"] != "aes-128-cfb" || ssr.Config["obfs-param"] != "cdn.example.com" || ssr.Config["protocol-param"] != "12345:token" {
+		t.Fatalf("ssr = %#v", ssr.Config)
+	}
+	if rep.Invalid[0].Line != 9 {
 		t.Fatalf("invalid line = %d", rep.Invalid[0].Line)
 	}
 }
@@ -555,11 +572,77 @@ func TestAnyTLSLinkPreservesTLSAndSessionOptions(t *testing.T) {
 }
 
 func TestParseShareLinkUnsupportedScheme(t *testing.T) {
-	for _, line := range []string{"ssr://abc", "wireguard://x", "socks5://example.com:1080"} {
+	for _, line := range []string{"wireguard://x", "snell://example.com:443", "mieru://example.com:443"} {
 		_, err := parseShareLink(line)
 		var ue *UnsupportedError
 		if err == nil || !errors.As(err, &ue) {
 			t.Fatalf("%s => %v", line, err)
+		}
+	}
+}
+
+func TestParseAndValidateSocks5AndSSRLinks(t *testing.T) {
+	b64User := base64.StdEncoding.EncodeToString([]byte("b64user:b64:pass"))
+	b64Full := base64.RawURLEncoding.EncodeToString([]byte("fulluser:fullpass@198.51.100.12:1081"))
+	ssrPass := base64.RawURLEncoding.EncodeToString([]byte("p@ss/word"))
+	ssrObfs := base64.RawURLEncoding.EncodeToString([]byte("bing.com"))
+	ssrProto := base64.RawURLEncoding.EncodeToString([]byte("42:param"))
+	ssrRemarks := base64.RawURLEncoding.EncodeToString([]byte("日本 SSR"))
+	ssrIPv6 := "ssr://" + base64.RawURLEncoding.EncodeToString([]byte(
+		"[2001:db8::1]:8388:origin:aes-256-cfb:http_simple:"+ssrPass+"/?obfsparam="+ssrObfs+"&protoparam="+ssrProto+"&remarks="+ssrRemarks,
+	))
+
+	links := strings.Join([]string{
+		"socks5://user:p%40ss@198.51.100.10:1080?tls=1&insecure=1&udp=false#Socks-TLS",
+		"socks://" + b64User + "@198.51.100.11:1080#Socks-B64User",
+		"socks://" + b64Full + "#Socks-B64Full",
+		"socks5://[::1]:1082#Socks-V6",
+		ssrIPv6,
+	}, "\n")
+
+	rep := kernelImporter(Options{}).Import(context.Background(), Request{Kind: KindShareLinks, Content: links})
+	if rep.Failed() || rep.Valid != 5 || len(rep.Invalid) != 0 {
+		t.Fatalf("import socks5/ssr failed: valid=%d invalid=%+v failures=%+v", rep.Valid, rep.Invalid, rep.Failures)
+	}
+
+	byName := map[string]model.ProxyNode{}
+	for _, n := range rep.Nodes {
+		byName[n.Name] = n
+	}
+
+	sTLS := byName["Socks-TLS"]
+	if sTLS.Protocol != "socks5" || sTLS.Config["username"] != "user" || sTLS.Config["password"] != "p@ss" || sTLS.Config["tls"] != true || sTLS.Config["skip-cert-verify"] != true || sTLS.Config["udp"] != false {
+		t.Fatalf("Socks-TLS = %+v", sTLS.Config)
+	}
+	sB64User := byName["Socks-B64User"]
+	if sB64User.Config["username"] != "b64user" || sB64User.Config["password"] != "b64:pass" {
+		t.Fatalf("Socks-B64User = %+v", sB64User.Config)
+	}
+	sB64Full := byName["Socks-B64Full"]
+	if sB64Full.Server != "198.51.100.12" || sB64Full.Port != 1081 || sB64Full.Config["username"] != "fulluser" || sB64Full.Config["password"] != "fullpass" {
+		t.Fatalf("Socks-B64Full = %+v", sB64Full)
+	}
+	sV6 := byName["Socks-V6"]
+	if sV6.Server != "::1" || sV6.Port != 1082 {
+		t.Fatalf("Socks-V6 = %+v", sV6)
+	}
+	ssr := byName["日本 SSR"]
+	if ssr.Protocol != "ssr" || ssr.Server != "2001:db8::1" || ssr.Port != 8388 ||
+		ssr.Config["cipher"] != "aes-256-cfb" || ssr.Config["password"] != "p@ss/word" ||
+		ssr.Config["protocol"] != "origin" || ssr.Config["obfs"] != "http_simple" ||
+		ssr.Config["obfs-param"] != "bing.com" || ssr.Config["protocol-param"] != "42:param" {
+		t.Fatalf("SSR = %+v", ssr.Config)
+	}
+
+	// Invalid links fail cleanly without panicking or returning UnsupportedError.
+	for _, bad := range []string{
+		"socks5://missing-port",
+		"socks5://127.0.0.1:99999",
+		"ssr://not-valid-base64!!!",
+		"ssr://" + base64.RawURLEncoding.EncodeToString([]byte("too:few:fields")),
+	} {
+		if _, err := parseShareLink(bad); err == nil || errors.Is(err, ErrUnsupportedLink) {
+			t.Fatalf("bad link %q => %v, want parse error", bad, err)
 		}
 	}
 }

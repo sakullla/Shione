@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/tideecho/tideecho/internal/model"
 )
 
 // FetchConfig controls subscription downloads. Tests use a local httptest
@@ -62,9 +64,10 @@ func fetchResolverOrigin(ctx context.Context, rawURL string, cfg FetchConfig) fe
 }
 
 type fetchResult struct {
-	body []byte
-	code string
-	err  error
+	body    []byte
+	subInfo *model.SubscriptionUserInfo
+	code    string
+	err     error
 }
 
 func fetchSubscription(ctx context.Context, rawURL string, cfg FetchConfig) fetchResult {
@@ -88,6 +91,7 @@ func fetchSubscription(ctx context.Context, rawURL string, cfg FetchConfig) fetc
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return fetchResult{code: CodeSubscriptionFetch, err: fmt.Errorf("subscription returned HTTP %d", resp.StatusCode)}
 	}
+	subInfo, _ := ParseSubscriptionUserInfo(resp.Header.Get("Subscription-Userinfo"))
 	limited := io.LimitReader(resp.Body, cfg.MaxBytes+1)
 	body, err := io.ReadAll(limited)
 	if err != nil {
@@ -96,5 +100,5 @@ func fetchSubscription(ctx context.Context, rawURL string, cfg FetchConfig) fetc
 	if int64(len(body)) > cfg.MaxBytes {
 		return fetchResult{code: CodeInputTooLarge, err: fmt.Errorf("subscription body exceeds %d bytes", cfg.MaxBytes)}
 	}
-	return fetchResult{body: body}
+	return fetchResult{body: body, subInfo: subInfo}
 }

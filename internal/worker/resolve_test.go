@@ -344,3 +344,81 @@ func TestResolveTimeoutHasFloor(t *testing.T) {
 		t.Fatal("ip-version preference not applied")
 	}
 }
+
+func TestLocalExecutorFakeIPGuardWithoutSubscriptionResolver(t *testing.T) {
+	oldLookup := systemLookupNetIP
+	t.Cleanup(func() { systemLookupNetIP = oldLookup })
+
+	systemLookupNetIP = func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "fake-only.fixture.test":
+			return []netip.Addr{netip.MustParseAddr("198.18.0.5"), netip.MustParseAddr("fc00::5")}, nil
+		case "mixed.fixture.test":
+			return []netip.Addr{netip.MustParseAddr("198.18.0.6"), netip.MustParseAddr("198.51.100.42")}, nil
+		case "custom-fake.fixture.test":
+			return []netip.Addr{netip.MustParseAddr("100.64.0.8")}, nil
+		default:
+			return nil, errors.New("nxdomain")
+		}
+	}
+
+	nodes := []model.ProxyNode{
+		{InstanceID: "n-fake", Name: "FakeDomain", Protocol: "trojan", Server: "fake-only.fixture.test", Port: 443,
+			Config: map[string]any{"name": "FakeDomain", "type": "trojan", "server": "fake-only.fixture.test", "port": 443, "password": "secret"}},
+		{InstanceID: "n-mixed", Name: "MixedDomain", Protocol: "trojan", Server: "mixed.fixture.test", Port: 443,
+			Config: map[string]any{"name": "MixedDomain", "type": "trojan", "server": "mixed.fixture.test", "port": 443, "password": "secret"}},
+		{InstanceID: "n-literal", Name: "LiteralFake", Protocol: "ss", Server: "198.18.0.9", Port: 8388,
+			Config: map[string]any{"name": "LiteralFake", "type": "ss", "server": "198.18.0.9", "port": 8388, "cipher": "aes-128-gcm", "password": "secret"}},
+		{InstanceID: "n-custom", Name: "CustomFake", Protocol: "trojan", Server: "custom-fake.fixture.test", Port: 443,
+			Config: map[string]any{"name": "CustomFake", "type": "trojan", "server": "custom-fake.fixture.test", "port": 443, "password": "secret"}},
+	}
+
+	paths := &recordingPathFactory{}
+	exec := NewLocalExecutor(LocalOptions{BackendID: "local", Paths: paths})
+	res, err := exec.Run(context.Background(), ExecRequest{
+		TaskID:    "task-fakeip",
+		BackendID: "local",
+		Attempt:   1,
+		Nodes:     nodes,
+		Selection: entrySelection(),
+		// Only FakeIPRanges set (no hosts/nameserver => !Resolver.Active()).
+		Resolver: &model.ResolverProfile{FakeIPRanges: []string{"100.64.0.0/10"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// FakeDomain, LiteralFake, CustomFake must never be built and must fail with Fake-IP diagnostic.
+	for _, tc := range []struct {
+		name string
+		id   string
+	}{
+		{"FakeDomain", "n-fake"},
+		{"LiteralFake", "n-literal"},
+		{"CustomFake", "n-custom"},
+	} {
+		if _, built := paths.node(tc.name); built {
+			t.Fatalf("%s must not be built when resolved only to Fake-IP", tc.name)
+		}
+		m := measurementFor(t, res, tc.id)
+		if m.Status != model.StatusFailed {
+			t.Fatalf("%s status = %q, want failed", tc.name, m.Status)
+		}
+		if zh, en, ok := model.FriendlyReason(m.Message); !ok || !strings.Contains(zh, "Fake-IP") || !strings.Contains(en, "Fake-IP") {
+			t.Fatalf("%s FriendlyReason(%q) = (%q, %q, %v)", tc.name, m.Message, zh, en, ok)
+		}
+	}
+
+	// MixedDomain filters out 198.18.0.6 and pins the real IP 198.51.100.42 with original SNI.
+	mixed, ok := paths.node("MixedDomain")
+	if !ok {
+		t.Fatal("MixedDomain was not built")
+	}
+	if mixed.Config["server"] != "198.51.100.42" || mixed.Config["sni"] != "mixed.fixture.test" {
+		t.Fatalf("MixedDomain config = %v", mixed.Config)
+	}
+	entry := measurementFor(t, res, "n-mixed")
+	if entry.Status != model.StatusSuccess || entry.Text != "198.51.100.42" {
+		t.Fatalf("MixedDomain entry = %+v", entry)
+	}
+}

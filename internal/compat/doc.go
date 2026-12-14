@@ -1,6 +1,6 @@
-// Package compat implements a forward (client connects to us) WebSocket
-// MiaoSpeed server so an unmodified original koipy deployment can use
-// TideEcho as a test backend (R6).
+// Package compat implements MiaoSpeed WebSocket protocol compatibility so an
+// unmodified koipy deployment can use TideEcho as a forward WSS test backend,
+// and TideEcho can connect to forward or reverse (msr-v1) MiaoSpeed slaves.
 //
 // # Independent implementation
 //
@@ -8,9 +8,9 @@
 // documentation and from the observable request/response exchange of the
 // fixed reference versions listed below. No koipy, MiaoSpeed or AirportR
 // source code is imported, copied or linked; the only shared dependency is the
-// TideEcho execution engine (internal/engine). The package deliberately does
-// not implement the reverse (msr-v1) connection mode; forward WSS is the mode
-// required by the task and by R6.
+// TideEcho execution engine (internal/engine). Forward WSS server/client mode
+// and reverse (msr-v1) slave connection mode (slave_reverse.go) are both
+// supported independently in Go.
 //
 // # Fixed references used for message-shape checks
 //

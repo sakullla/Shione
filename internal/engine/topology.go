@@ -507,7 +507,7 @@ func (p *ipv4PreferredPath) HTTPClient(timeout time.Duration) *http.Client {
 				if lErr == nil {
 					for _, ip := range ips {
 						v4 := ip.Unmap()
-						if !v4.Is4() {
+						if !v4.Is4() || IsFakeIP(v4, nil) {
 							continue
 						}
 						conn, dErr := baseDial(dialCtx, "tcp4", net.JoinHostPort(v4.String(), port))
@@ -1230,13 +1230,33 @@ func nodeEntryItem(ctx context.Context, r *run, item model.TestItem) model.Measu
 	base := r.base(item)
 	host := strings.Trim(r.batch.Server, "[]")
 	if ip, err := netip.ParseAddr(host); err == nil {
-		return okText(base, ip.Unmap().String())
+		unmapped := ip.Unmap()
+		if IsFakeIP(unmapped, nil) {
+			return fail(base, model.OwnerInput, model.SubscriptionDNSFailure(model.ResolveCauseFakeIP))
+		}
+		return okText(base, unmapped.String())
 	}
 	if host == "" {
 		return unknownMeasurement(base, "未记录入口主机", "")
 	}
 	if len(r.batch.ServerIPs) > 0 {
-		out := slices.Clone(r.batch.ServerIPs)
+		var out []string
+		fakeCount := 0
+		for _, raw := range r.batch.ServerIPs {
+			if ip, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(raw), "[]")); err == nil {
+				unmapped := ip.Unmap()
+				if IsFakeIP(unmapped, nil) {
+					fakeCount++
+					continue
+				}
+				out = append(out, unmapped.String())
+				continue
+			}
+			out = append(out, raw)
+		}
+		if len(out) == 0 && fakeCount > 0 {
+			return fail(base, model.OwnerInput, model.SubscriptionDNSFailure(model.ResolveCauseFakeIP))
+		}
 		slices.Sort(out)
 		return okText(base, strings.Join(slices.Compact(out), " "))
 	}
@@ -1246,9 +1266,13 @@ func nodeEntryItem(ctx context.Context, r *run, item model.TestItem) model.Measu
 	if err != nil || len(addrs) == 0 {
 		return unknownMeasurement(base, "入口主机解析无结果", "")
 	}
+	real, filtered := FilterFakeIPs(addrs, nil)
+	if len(real) == 0 && filtered > 0 {
+		return fail(base, model.OwnerInput, model.SubscriptionDNSFailure(model.ResolveCauseFakeIP))
+	}
 	var out []string
-	for _, ip := range addrs {
-		out = append(out, ip.Unmap().String())
+	for _, ip := range real {
+		out = append(out, ip.String())
 	}
 	slices.Sort(out)
 	return okText(base, strings.Join(slices.Compact(out), " "))

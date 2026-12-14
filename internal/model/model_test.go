@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 )
@@ -649,5 +650,195 @@ func TestMeasurementAndMetricViewProbeExtensionsJSON(t *testing.T) {
 	}
 	if mvDec.Threads != 8 || mvDec.NATType != NATSymmetric || mvDec.UnlockRelation != UnlockRelationNative || mvDec.ExitRegion != "JP" || mvDec.IPQuality == nil {
 		t.Fatalf("decoded MetricView mismatch: %+v", mvDec)
+	}
+}
+
+func TestTaskStatusQueueBackendModeAndSubInfo(t *testing.T) {
+	// QueuePosition / QueueLength omitempty and backwards compatibility.
+	legacy := `{"actor_id":"u1","task_id":"t1","state":"pending","progress":{"total":10}}`
+	var st TaskStatus
+	if err := json.Unmarshal([]byte(legacy), &st); err != nil {
+		t.Fatalf("unmarshal legacy TaskStatus: %v", err)
+	}
+	if st.QueuePosition != 0 || st.QueueLength != 0 {
+		t.Fatalf("legacy queue fields = %d/%d", st.QueuePosition, st.QueueLength)
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "queue_position") || strings.Contains(string(raw), "queue_length") {
+		t.Fatalf("zero queue fields not omitted: %s", raw)
+	}
+	st.QueuePosition = 2
+	st.QueueLength = 5
+	raw, err = json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st2 TaskStatus
+	if err := json.Unmarshal(raw, &st2); err != nil {
+		t.Fatal(err)
+	}
+	if st2.QueuePosition != 2 || st2.QueueLength != 5 {
+		t.Fatalf("round-trip queue fields = %d/%d", st2.QueuePosition, st2.QueueLength)
+	}
+
+	// BackendMode helpers.
+	for _, valid := range []string{"", "parallel", "serial", " SERIAL ", "Parallel"} {
+		if !ValidBackendMode(valid) {
+			t.Fatalf("ValidBackendMode(%q) = false, want true", valid)
+		}
+	}
+	if ValidBackendMode("round_robin") {
+		t.Fatal("ValidBackendMode(round_robin) = true, want false")
+	}
+	if NormalizeBackendMode(" SERIAL ") != BackendModeSerial || NormalizeBackendMode("") != BackendModeParallel {
+		t.Fatal("NormalizeBackendMode mismatch")
+	}
+
+	// SubscriptionUserInfo helpers & JSON round-trip.
+	sub := SubscriptionUserInfo{Upload: 100, Download: 300, Total: 1000, Expire: 1735689600}
+	if sub.Used() != 400 || sub.Remaining() != 600 {
+		t.Fatalf("sub used=%d rem=%d", sub.Used(), sub.Remaining())
+	}
+	over := SubscriptionUserInfo{Upload: 600, Download: 600, Total: 1000}
+	if over.Remaining() != 0 {
+		t.Fatalf("over-quota remaining = %d, want 0", over.Remaining())
+	}
+	subRaw, err := json.Marshal(sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var subDec SubscriptionUserInfo
+	if err := json.Unmarshal(subRaw, &subDec); err != nil {
+		t.Fatal(err)
+	}
+	if subDec != sub {
+		t.Fatalf("sub round-trip = %+v, want %+v", subDec, sub)
+	}
+}
+
+func TestResolverProfileFakeIPAndReason(t *testing.T) {
+	if ResolveCauseFakeIP != "fake_ip" {
+		t.Fatalf("ResolveCauseFakeIP = %q, want fake_ip", ResolveCauseFakeIP)
+	}
+	p := &ResolverProfile{
+		Hosts:        map[string][]string{"a.test": {"1.2.3.4"}},
+		FakeIPRanges: []string{"198.18.0.0/16", "fc00::/18"},
+	}
+	cp := p.Clone()
+	cp.FakeIPRanges[0] = "100.64.0.0/10"
+	if p.FakeIPRanges[0] != "198.18.0.0/16" {
+		t.Fatal("ResolverProfile.Clone aliased FakeIPRanges")
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dec ResolverProfile
+	if err := json.Unmarshal(raw, &dec); err != nil {
+		t.Fatal(err)
+	}
+	if len(dec.FakeIPRanges) != 2 || dec.FakeIPRanges[0] != "198.18.0.0/16" {
+		t.Fatalf("round-trip FakeIPRanges = %v", dec.FakeIPRanges)
+	}
+	for _, msg := range []string{
+		SubscriptionDNSFailure(ResolveCauseFakeIP),
+		SubscriptionDNSFailurePrefix + ResolveCauseFakeIP,
+		"resolved to fake-ip address",
+	} {
+		zh, en, ok := FriendlyReason(msg)
+		if !ok || !strings.Contains(zh, "Fake-IP") || !strings.Contains(en, "Fake-IP") {
+			t.Fatalf("FriendlyReason(%q) = (%q, %q, %v)", msg, zh, en, ok)
+		}
+	}
+}
+
+func TestReportPreferencesWatermarkAndColorPreset(t *testing.T) {
+	// Legacy JSON without new fields stays backwards compatible.
+	var legacy ReportPreferences
+	if err := json.Unmarshal([]byte(`{"scale":2,"theme":"ocean"}`), &legacy); err != nil {
+		t.Fatalf("unmarshal legacy prefs: %v", err)
+	}
+	if legacy.WatermarkEnabled != nil || legacy.WatermarkText != "" || legacy.WatermarkOpacity != 0 ||
+		legacy.ColorPreset != "" || len(legacy.LatencyThresholds) != 0 || len(legacy.SpeedThresholds) != 0 {
+		t.Fatalf("legacy prefs polluted: %+v", legacy)
+	}
+
+	wm := true
+	prefs := ReportPreferences{
+		Theme:             ReportThemeDark,
+		WatermarkEnabled:  &wm,
+		WatermarkText:     "  Shione Lab  ",
+		WatermarkOpacity:  15,
+		ColorPreset:       " VIVID ",
+		LatencyThresholds: []int{80, 180, 350},
+		SpeedThresholds:   []float64{20, 100, 300},
+	}
+	if prefs.IsEmpty() {
+		t.Fatal("prefs with watermark/color should not be empty")
+	}
+	if err := prefs.Validate(); err != nil {
+		t.Fatalf("valid prefs rejected: %v", err)
+	}
+	norm := prefs.Normalized()
+	if norm.WatermarkText != "Shione Lab" || norm.ColorPreset != ColorPresetVivid {
+		t.Fatalf("normalized = %+v", norm)
+	}
+
+	// JSON round-trip preserves all new fields.
+	raw, err := json.Marshal(norm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dec ReportPreferences
+	if err := json.Unmarshal(raw, &dec); err != nil {
+		t.Fatal(err)
+	}
+	if dec.WatermarkEnabled == nil || !*dec.WatermarkEnabled || dec.WatermarkText != "Shione Lab" ||
+		dec.WatermarkOpacity != 15 || dec.ColorPreset != ColorPresetVivid ||
+		len(dec.LatencyThresholds) != 3 || len(dec.SpeedThresholds) != 3 {
+		t.Fatalf("decoded prefs = %+v", dec)
+	}
+
+	// Clone independence.
+	cloned := dec.Clone()
+	*cloned.WatermarkEnabled = false
+	cloned.LatencyThresholds[0] = 999
+	cloned.SpeedThresholds[0] = 999
+	if !*dec.WatermarkEnabled || dec.LatencyThresholds[0] != 80 || dec.SpeedThresholds[0] != 20 {
+		t.Fatal("ReportPreferences.Clone aliased original")
+	}
+
+	// Merge overlays and inherits properly.
+	base := DefaultReportPreferences().Merge(dec)
+	if base.WatermarkEnabled == nil || !*base.WatermarkEnabled || base.ColorPreset != ColorPresetVivid {
+		t.Fatalf("merged base = %+v", base)
+	}
+	wmOff := false
+	overridden := base.Merge(ReportPreferences{WatermarkEnabled: &wmOff, ColorPreset: ColorPresetOceanGrad})
+	if overridden.WatermarkEnabled == nil || *overridden.WatermarkEnabled || overridden.ColorPreset != ColorPresetOceanGrad || overridden.WatermarkText != "Shione Lab" {
+		t.Fatalf("overridden = %+v", overridden)
+	}
+
+	// Validation boundary failures.
+	for _, bad := range []ReportPreferences{
+		{WatermarkOpacity: -1},
+		{WatermarkOpacity: MaxWatermarkOpacity + 1},
+		{WatermarkText: strings.Repeat("水", 65)},
+		{ColorPreset: "rainbow"},
+		{LatencyThresholds: []int{100}},
+		{LatencyThresholds: []int{200, 100}},
+		{LatencyThresholds: []int{0, 100}},
+		{LatencyThresholds: []int{10, 20, 30, 40, 50, 60}},
+		{SpeedThresholds: []float64{50}},
+		{SpeedThresholds: []float64{100, 100}},
+		{SpeedThresholds: []float64{-1, 50}},
+		{SpeedThresholds: []float64{math.NaN(), 50}},
+	} {
+		if err := bad.Validate(); err == nil {
+			t.Fatalf("invalid ReportPreferences accepted: %+v", bad)
+		}
 	}
 }

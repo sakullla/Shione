@@ -45,9 +45,10 @@ func (e *ResolveError) Unwrap() error { return e.Err }
 // asks for the system resolver in Mihomo, so it keeps the hosts table and
 // leaves unmapped names to the kernel, like a profile without nameservers.
 type ServerResolver struct {
-	hosts *trie.DomainTrie[resolver.HostValue]
-	dns   *dns.Resolver
-	ipv6  bool
+	hosts   *trie.DomainTrie[resolver.HostValue]
+	dns     *dns.Resolver
+	ipv6    bool
+	fakeIPs []netip.Prefix
 }
 
 // ServerResolution is the outcome for one host. Host is the name after hosts
@@ -64,7 +65,10 @@ func NewServerResolver(p *model.ResolverProfile) (*ServerResolver, error) {
 	if !p.Active() {
 		return nil, nil
 	}
-	r := &ServerResolver{ipv6: p.IPv6}
+	r := &ServerResolver{
+		ipv6:    p.IPv6,
+		fakeIPs: ParseFakeIPPrefixes(p.FakeIPRanges),
+	}
 	if p.HostsEnabled() {
 		tree := trie.New[resolver.HostValue]()
 		for _, domain := range p.HostKeys() {
@@ -115,9 +119,17 @@ func NewServerResolver(p *model.ResolverProfile) (*ServerResolver, error) {
 
 // Resolve maps host through the hosts table and the configured nameservers.
 func (r *ServerResolver) Resolve(ctx context.Context, host string) (ServerResolution, error) {
+	var extraFakeIPs []netip.Prefix
+	if r != nil {
+		extraFakeIPs = r.fakeIPs
+	}
 	name := strings.TrimSuffix(strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]")), ".")
 	if ip, err := netip.ParseAddr(name); err == nil {
-		return ServerResolution{Host: name, IPs: []netip.Addr{ip.Unmap()}}, nil
+		unmapped := ip.Unmap()
+		if IsFakeIP(unmapped, extraFakeIPs) {
+			return ServerResolution{}, &ResolveError{Cause: model.ResolveCauseFakeIP, Err: errors.New("server address is in fake-ip range")}
+		}
+		return ServerResolution{Host: name, IPs: []netip.Addr{unmapped}}, nil
 	}
 	if r == nil {
 		return ServerResolution{Host: name}, nil
@@ -131,15 +143,19 @@ func (r *ServerResolver) Resolve(ctx context.Context, host string) (ServerResolu
 			}
 			value := node.Data()
 			if !value.IsDomain {
-				ips := make([]netip.Addr, 0, len(value.IPs))
-				for _, ip := range value.IPs {
-					ips = append(ips, ip.Unmap())
+				ips, filtered := FilterFakeIPs(value.IPs, r.fakeIPs)
+				if len(ips) == 0 && filtered > 0 {
+					return ServerResolution{}, &ResolveError{Cause: model.ResolveCauseFakeIP, Err: errors.New("hosts mapped server to fake-ip address")}
 				}
 				return ServerResolution{Host: name, IPs: ips}, nil
 			}
 			next := strings.ToLower(strings.TrimSuffix(value.Domain, "."))
 			if ip, err := netip.ParseAddr(next); err == nil {
-				return ServerResolution{Host: name, IPs: []netip.Addr{ip.Unmap()}}, nil
+				unmapped := ip.Unmap()
+				if IsFakeIP(unmapped, r.fakeIPs) {
+					return ServerResolution{}, &ResolveError{Cause: model.ResolveCauseFakeIP, Err: errors.New("hosts mapped server to fake-ip address")}
+				}
+				return ServerResolution{Host: name, IPs: []netip.Addr{unmapped}}, nil
 			}
 			if seen[next] || hop >= maxHostsHops {
 				return ServerResolution{}, &ResolveError{Cause: model.ResolveCauseHostsLoop, Err: errors.New("hosts chain does not end")}
@@ -186,8 +202,12 @@ func (r *ServerResolver) lookup(ctx context.Context, name string) ([]netip.Addr,
 			err = a.err
 		}
 	}
-	if len(out) > 0 {
-		return out, nil
+	real, filtered := FilterFakeIPs(out, r.fakeIPs)
+	if len(real) > 0 {
+		return real, nil
+	}
+	if filtered > 0 {
+		return nil, &ResolveError{Cause: model.ResolveCauseFakeIP, Err: errors.New("dns returned only fake-ip addresses")}
 	}
 	return nil, classifyResolveError(ctx, err)
 }

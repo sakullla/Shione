@@ -33,6 +33,7 @@ type Params struct {
 	ScriptTimeoutSeconds int    `json:"script_timeout_seconds,omitempty"`
 	Concurrency          int    `json:"concurrency,omitempty"`
 	SortBy               string `json:"sort_by,omitempty"`
+	BackendMode          string `json:"backend_mode,omitempty"`
 }
 
 // Normalized applies the documented defaults without mutating p.
@@ -69,6 +70,7 @@ func (p Params) Normalized() Params {
 		p.Concurrency = 0
 	}
 	p.SortBy = strings.ToLower(strings.TrimSpace(p.SortBy))
+	p.BackendMode = strings.ToLower(strings.TrimSpace(p.BackendMode))
 	return p
 }
 
@@ -94,6 +96,9 @@ func (p Params) Validate() error {
 	}
 	if !model.ValidSortBy(p.SortBy) {
 		return fmt.Errorf("sort_by: unsupported sort order %q", p.SortBy)
+	}
+	if !model.ValidBackendMode(p.BackendMode) {
+		return fmt.Errorf("backend_mode: must be parallel or serial")
 	}
 	return nil
 }
@@ -209,6 +214,10 @@ type Capabilities struct {
 	// and Params.UploadThreads. Older agents and workers omit it and execute
 	// single-threaded bandwidth tests.
 	MultiThreadSpeed bool `json:"multi_thread_speed,omitempty"`
+	// Version is the release version of the worker binary.
+	Version string `json:"version,omitempty"`
+	// Kernel describes the compiled-in proxy kernel of the worker.
+	Kernel model.KernelVersion `json:"kernel,omitzero"`
 }
 
 // JournalExecutor binds all attempt operations to the specified durable journal.

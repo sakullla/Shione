@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -152,6 +153,14 @@ const (
 
 	ReportViewMatrix   = "matrix"
 	ReportViewTopology = "topology"
+
+	ColorPresetDefault      = "default"
+	ColorPresetVivid        = "vivid"
+	ColorPresetHighContrast = "high_contrast"
+	ColorPresetOceanGrad    = "ocean_grad"
+
+	DefaultWatermarkOpacity = 10
+	MaxWatermarkOpacity     = 35
 )
 
 // ReportThemes returns all supported report theme identifiers in canonical order.
@@ -218,49 +227,99 @@ func ValidReportViewMode(mode string) bool {
 	}
 }
 
+// ReportColorPresets returns all supported report color preset identifiers in
+// canonical order.
+func ReportColorPresets() []string {
+	return []string{ColorPresetDefault, ColorPresetVivid, ColorPresetHighContrast, ColorPresetOceanGrad}
+}
+
+// ValidReportColorPreset reports whether preset is empty (unset/inherit) or one
+// of the supported color presets (default, vivid, high_contrast, ocean_grad).
+func ValidReportColorPreset(preset string) bool {
+	switch strings.ToLower(strings.TrimSpace(preset)) {
+	case "", ColorPresetDefault, ColorPresetVivid, ColorPresetHighContrast, ColorPresetOceanGrad:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeReportColorPreset normalizes a color preset identifier to one of the
+// supported presets, safely defaulting empty or unsupported values to "default".
+func NormalizeReportColorPreset(preset string) string {
+	switch strings.ToLower(strings.TrimSpace(preset)) {
+	case ColorPresetVivid:
+		return ColorPresetVivid
+	case ColorPresetHighContrast:
+		return ColorPresetHighContrast
+	case ColorPresetOceanGrad:
+		return ColorPresetOceanGrad
+	default:
+		return ColorPresetDefault
+	}
+}
+
 // ReportPreferences holds cross-client PNG/view report appearance preferences.
 // Zero/nil fields mean "inherit from lower-priority defaults".
 // For HideColumns, nil means unset/inherit whereas a non-nil empty slice
 // ([]string{}) explicitly overrides lower-priority defaults to show all columns.
 type ReportPreferences struct {
-	Scale       int      `json:"scale,omitempty"`
-	Theme       string   `json:"theme,omitempty"`
-	Title       string   `json:"title,omitempty"`
-	Brand       string   `json:"brand,omitempty"`
-	Footer      string   `json:"footer,omitempty"`
-	HideColumns []string `json:"hide_columns,omitempty"`
-	SortBy      string   `json:"sort_by,omitempty"`
-	MaskIP      *bool    `json:"mask_ip,omitempty"`
-	PageSize    int      `json:"page_size,omitempty"`
-	ViewMode    string   `json:"view_mode,omitempty"`
+	Scale             int       `json:"scale,omitempty"`
+	Theme             string    `json:"theme,omitempty"`
+	Title             string    `json:"title,omitempty"`
+	Brand             string    `json:"brand,omitempty"`
+	Footer            string    `json:"footer,omitempty"`
+	HideColumns       []string  `json:"hide_columns,omitempty"`
+	SortBy            string    `json:"sort_by,omitempty"`
+	MaskIP            *bool     `json:"mask_ip,omitempty"`
+	PageSize          int       `json:"page_size,omitempty"`
+	ViewMode          string    `json:"view_mode,omitempty"`
+	WatermarkEnabled  *bool     `json:"watermark_enabled,omitempty"`
+	WatermarkText     string    `json:"watermark_text,omitempty"`
+	WatermarkOpacity  int       `json:"watermark_opacity,omitempty"`
+	ColorPreset       string    `json:"color_preset,omitempty"`
+	LatencyThresholds []int     `json:"latency_thresholds,omitempty"`
+	SpeedThresholds   []float64 `json:"speed_thresholds,omitempty"`
 }
 
 type reportPreferencesJSON struct {
-	Scale       int       `json:"scale,omitempty"`
-	Theme       string    `json:"theme,omitempty"`
-	Title       string    `json:"title,omitempty"`
-	Brand       string    `json:"brand,omitempty"`
-	Footer      string    `json:"footer,omitempty"`
-	HideColumns *[]string `json:"hide_columns,omitempty"`
-	SortBy      string    `json:"sort_by,omitempty"`
-	MaskIP      *bool     `json:"mask_ip,omitempty"`
-	PageSize    int       `json:"page_size,omitempty"`
-	ViewMode    string    `json:"view_mode,omitempty"`
+	Scale             int       `json:"scale,omitempty"`
+	Theme             string    `json:"theme,omitempty"`
+	Title             string    `json:"title,omitempty"`
+	Brand             string    `json:"brand,omitempty"`
+	Footer            string    `json:"footer,omitempty"`
+	HideColumns       *[]string `json:"hide_columns,omitempty"`
+	SortBy            string    `json:"sort_by,omitempty"`
+	MaskIP            *bool     `json:"mask_ip,omitempty"`
+	PageSize          int       `json:"page_size,omitempty"`
+	ViewMode          string    `json:"view_mode,omitempty"`
+	WatermarkEnabled  *bool     `json:"watermark_enabled,omitempty"`
+	WatermarkText     string    `json:"watermark_text,omitempty"`
+	WatermarkOpacity  int       `json:"watermark_opacity,omitempty"`
+	ColorPreset       string    `json:"color_preset,omitempty"`
+	LatencyThresholds []int     `json:"latency_thresholds,omitempty"`
+	SpeedThresholds   []float64 `json:"speed_thresholds,omitempty"`
 }
 
 // MarshalJSON preserves the distinction between HideColumns == nil (omitted)
 // and HideColumns == []string{} (emitted as "hide_columns":[]).
 func (p ReportPreferences) MarshalJSON() ([]byte, error) {
 	wire := reportPreferencesJSON{
-		Scale:    p.Scale,
-		Theme:    p.Theme,
-		Title:    p.Title,
-		Brand:    p.Brand,
-		Footer:   p.Footer,
-		SortBy:   p.SortBy,
-		MaskIP:   p.MaskIP,
-		PageSize: p.PageSize,
-		ViewMode: p.ViewMode,
+		Scale:             p.Scale,
+		Theme:             p.Theme,
+		Title:             p.Title,
+		Brand:             p.Brand,
+		Footer:            p.Footer,
+		SortBy:            p.SortBy,
+		MaskIP:            p.MaskIP,
+		PageSize:          p.PageSize,
+		ViewMode:          p.ViewMode,
+		WatermarkEnabled:  p.WatermarkEnabled,
+		WatermarkText:     p.WatermarkText,
+		WatermarkOpacity:  p.WatermarkOpacity,
+		ColorPreset:       p.ColorPreset,
+		LatencyThresholds: p.LatencyThresholds,
+		SpeedThresholds:   p.SpeedThresholds,
 	}
 	if p.HideColumns != nil {
 		cols := p.HideColumns
@@ -288,6 +347,12 @@ func (p *ReportPreferences) UnmarshalJSON(data []byte) error {
 	p.MaskIP = wire.MaskIP
 	p.PageSize = wire.PageSize
 	p.ViewMode = wire.ViewMode
+	p.WatermarkEnabled = wire.WatermarkEnabled
+	p.WatermarkText = wire.WatermarkText
+	p.WatermarkOpacity = wire.WatermarkOpacity
+	p.ColorPreset = wire.ColorPreset
+	p.LatencyThresholds = wire.LatencyThresholds
+	p.SpeedThresholds = wire.SpeedThresholds
 	if wire.HideColumns == nil || *wire.HideColumns == nil {
 		p.HideColumns = nil
 	} else {
@@ -308,7 +373,13 @@ func (p ReportPreferences) IsEmpty() bool {
 		strings.TrimSpace(p.SortBy) == "" &&
 		p.MaskIP == nil &&
 		p.PageSize == 0 &&
-		strings.TrimSpace(p.ViewMode) == ""
+		strings.TrimSpace(p.ViewMode) == "" &&
+		p.WatermarkEnabled == nil &&
+		strings.TrimSpace(p.WatermarkText) == "" &&
+		p.WatermarkOpacity == 0 &&
+		strings.TrimSpace(p.ColorPreset) == "" &&
+		len(p.LatencyThresholds) == 0 &&
+		len(p.SpeedThresholds) == 0
 }
 
 // Clone returns a deep copy of p, preserving nil vs non-nil empty HideColumns.
@@ -322,10 +393,25 @@ func (p ReportPreferences) Clone() ReportPreferences {
 		v := *p.MaskIP
 		out.MaskIP = &v
 	}
+	if p.WatermarkEnabled != nil {
+		v := *p.WatermarkEnabled
+		out.WatermarkEnabled = &v
+	}
+	if len(p.LatencyThresholds) > 0 {
+		out.LatencyThresholds = append([]int(nil), p.LatencyThresholds...)
+	} else {
+		out.LatencyThresholds = nil
+	}
+	if len(p.SpeedThresholds) > 0 {
+		out.SpeedThresholds = append([]float64(nil), p.SpeedThresholds...)
+	} else {
+		out.SpeedThresholds = nil
+	}
 	return out
 }
 
-// Validate checks scale, theme, sort order, page size and text length bounds.
+// Validate checks scale, theme, sort order, page size, watermark, color preset,
+// threshold ordering and text length bounds.
 func (p ReportPreferences) Validate() error {
 	if p.Scale != 0 && p.Scale != 1 && p.Scale != 2 {
 		return fmt.Errorf("scale: must be 1 or 2")
@@ -351,6 +437,41 @@ func (p ReportPreferences) Validate() error {
 	if utf8.RuneCountInString(strings.TrimSpace(p.Footer)) > 160 {
 		return fmt.Errorf("footer: must be at most 160 characters")
 	}
+	if utf8.RuneCountInString(strings.TrimSpace(p.WatermarkText)) > 64 {
+		return fmt.Errorf("watermark_text: must be at most 64 characters")
+	}
+	if p.WatermarkOpacity < 0 || p.WatermarkOpacity > MaxWatermarkOpacity {
+		return fmt.Errorf("watermark_opacity: must be between 0 and %d", MaxWatermarkOpacity)
+	}
+	if !ValidReportColorPreset(p.ColorPreset) {
+		return fmt.Errorf("color_preset: must be default, vivid, high_contrast, or ocean_grad")
+	}
+	if len(p.LatencyThresholds) > 0 {
+		if len(p.LatencyThresholds) < 2 || len(p.LatencyThresholds) > 5 {
+			return fmt.Errorf("latency_thresholds: must contain between 2 and 5 values")
+		}
+		for i, v := range p.LatencyThresholds {
+			if v <= 0 || v > 60000 {
+				return fmt.Errorf("latency_thresholds[%d]: must be between 1 and 60000", i)
+			}
+			if i > 0 && v <= p.LatencyThresholds[i-1] {
+				return fmt.Errorf("latency_thresholds: values must be strictly increasing")
+			}
+		}
+	}
+	if len(p.SpeedThresholds) > 0 {
+		if len(p.SpeedThresholds) < 2 || len(p.SpeedThresholds) > 5 {
+			return fmt.Errorf("speed_thresholds: must contain between 2 and 5 values")
+		}
+		for i, v := range p.SpeedThresholds {
+			if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > 100000 {
+				return fmt.Errorf("speed_thresholds[%d]: must be between 0 and 100000", i)
+			}
+			if i > 0 && v <= p.SpeedThresholds[i-1] {
+				return fmt.Errorf("speed_thresholds: values must be strictly increasing")
+			}
+		}
+	}
 	return nil
 }
 
@@ -364,6 +485,8 @@ func (p ReportPreferences) Normalized() ReportPreferences {
 	out.Footer = strings.TrimSpace(out.Footer)
 	out.SortBy = strings.ToLower(strings.TrimSpace(out.SortBy))
 	out.ViewMode = strings.ToLower(strings.TrimSpace(out.ViewMode))
+	out.WatermarkText = strings.TrimSpace(out.WatermarkText)
+	out.ColorPreset = strings.ToLower(strings.TrimSpace(out.ColorPreset))
 	if out.HideColumns != nil {
 		clean := make([]string, 0, len(out.HideColumns))
 		seen := make(map[string]struct{}, len(out.HideColumns))
@@ -420,6 +543,25 @@ func (p ReportPreferences) Merge(override ReportPreferences) ReportPreferences {
 	}
 	if ov.ViewMode != "" && ValidReportViewMode(ov.ViewMode) {
 		out.ViewMode = ov.ViewMode
+	}
+	if ov.WatermarkEnabled != nil {
+		v := *ov.WatermarkEnabled
+		out.WatermarkEnabled = &v
+	}
+	if ov.WatermarkText != "" {
+		out.WatermarkText = ov.WatermarkText
+	}
+	if ov.WatermarkOpacity > 0 && ov.WatermarkOpacity <= MaxWatermarkOpacity {
+		out.WatermarkOpacity = ov.WatermarkOpacity
+	}
+	if ov.ColorPreset != "" && ValidReportColorPreset(ov.ColorPreset) {
+		out.ColorPreset = ov.ColorPreset
+	}
+	if len(ov.LatencyThresholds) > 0 {
+		out.LatencyThresholds = append([]int(nil), ov.LatencyThresholds...)
+	}
+	if len(ov.SpeedThresholds) > 0 {
+		out.SpeedThresholds = append([]float64(nil), ov.SpeedThresholds...)
 	}
 	return out
 }

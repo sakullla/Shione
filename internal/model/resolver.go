@@ -30,6 +30,10 @@ type ResolverProfile struct {
 	// Listen is the subscription's dns.listen, kept for diagnostics.
 	Listen string `json:"listen,omitempty"`
 	IPv6   bool   `json:"ipv6,omitempty"`
+	// FakeIPRanges records subscription-declared dns.fake-ip-range /
+	// dns.fake-ip-range6 CIDRs so executors reject Fake-IP answers alongside
+	// the built-in 198.18.0.0/15 and fc00::/18 ranges.
+	FakeIPRanges []string `json:"fake_ip_ranges,omitempty"`
 }
 
 // HostsEnabled reports whether the hosts table applies.
@@ -73,6 +77,7 @@ func (p *ResolverProfile) Clone() *ResolverProfile {
 	out.Nameserver = append([]string(nil), p.Nameserver...)
 	out.ProxyServerNameserver = append([]string(nil), p.ProxyServerNameserver...)
 	out.DefaultNameserver = append([]string(nil), p.DefaultNameserver...)
+	out.FakeIPRanges = append([]string(nil), p.FakeIPRanges...)
 	return &out
 }
 
@@ -103,6 +108,13 @@ const (
 	ResolveCauseConfig      = "DNS 配置无效"
 	ResolveCauseHostsLoop   = "hosts 映射存在循环"
 	ResolveCauseNoServer    = "没有可用的 DNS 服务器"
+	ResolveCauseFakeIP      = "fake_ip"
+)
+
+const (
+	resolveFakeIPCauseZH = "解析结果均为 Fake-IP，已拒绝拨号"
+	resolveFakeIPZH      = "DNS 解析结果均为 Fake-IP（疑似宿主机 TUN/代理污染），已拒绝拨号"
+	resolveFakeIPEN      = "DNS resolved only to Fake-IP addresses (possible host TUN/proxy pollution); dial rejected"
 )
 
 var resolveCauseEN = map[string]string{
@@ -112,15 +124,23 @@ var resolveCauseEN = map[string]string{
 	ResolveCauseConfig:      "invalid DNS configuration",
 	ResolveCauseHostsLoop:   "hosts mapping loop",
 	ResolveCauseNoServer:    "no usable DNS server",
+	ResolveCauseFakeIP:      resolveFakeIPEN,
+	resolveFakeIPCauseZH:    resolveFakeIPEN,
 }
 
 // SubscriptionDNSFailure returns the measurement message for cause.
 func SubscriptionDNSFailure(cause string) string {
+	if cause == ResolveCauseFakeIP {
+		return SubscriptionDNSFailurePrefix + resolveFakeIPCauseZH
+	}
 	return SubscriptionDNSFailurePrefix + cause
 }
 
 func subscriptionDNSReason(msg string) (string, string) {
 	cause := strings.TrimSpace(strings.TrimPrefix(msg, SubscriptionDNSFailurePrefix))
+	if cause == ResolveCauseFakeIP || cause == resolveFakeIPCauseZH {
+		return resolveFakeIPZH, resolveFakeIPEN
+	}
 	en, ok := resolveCauseEN[cause]
 	if !ok {
 		en = "unknown cause"

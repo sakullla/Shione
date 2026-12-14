@@ -400,8 +400,11 @@ func TestLocalExecutorCustomProbesHotUpdateAndExecRequestPassthrough(t *testing.
 }
 
 func TestParamsValidateBounds(t *testing.T) {
-	if err := (Params{TimeoutSeconds: 30, SingleTimeoutSeconds: 8, Concurrency: 4, SortBy: model.SortDownloadDesc}).Validate(); err != nil {
+	if err := (Params{TimeoutSeconds: 30, SingleTimeoutSeconds: 8, Concurrency: 4, SortBy: model.SortDownloadDesc, BackendMode: model.BackendModeSerial}).Validate(); err != nil {
 		t.Fatalf("valid params rejected: %v", err)
+	}
+	if got := (Params{BackendMode: " SERIAL "}).Normalized().BackendMode; got != model.BackendModeSerial {
+		t.Fatalf("normalized backend_mode = %q, want serial", got)
 	}
 	for _, bad := range []Params{
 		{TimeoutSeconds: 4},
@@ -409,9 +412,24 @@ func TestParamsValidateBounds(t *testing.T) {
 		{SingleTimeoutSeconds: 61},
 		{Concurrency: -1},
 		{SortBy: "invalid_sort"},
+		{BackendMode: "invalid_mode"},
 	} {
 		if err := bad.Validate(); err == nil {
 			t.Fatalf("invalid params accepted: %+v", bad)
 		}
+	}
+}
+
+func TestLocalExecutorCapabilitiesIncludeVersionAndKernel(t *testing.T) {
+	exec := NewLocalExecutor(LocalOptions{BackendID: "local", Paths: &testPathFactory{}})
+	caps, err := exec.Capabilities(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caps.Version == "" {
+		t.Fatal("Capabilities.Version must be non-empty")
+	}
+	if caps.Kernel.Name != "mihomo" || caps.Kernel.CoreVersion == "" {
+		t.Fatalf("Capabilities.Kernel = %+v, want mihomo kernel version", caps.Kernel)
 	}
 }

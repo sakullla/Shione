@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tideecho/tideecho/internal/buildinfo"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
 )
@@ -88,6 +89,8 @@ func (e *LocalExecutor) Capabilities(context.Context) (Capabilities, error) {
 		Metered:          true,
 		SubscriptionDNS:  true,
 		MultiThreadSpeed: true,
+		Version:          buildinfo.Version,
+		Kernel:           engine.KernelVersion(),
 	}
 	if e.journal != nil {
 		caps.JournalID = e.journal.id

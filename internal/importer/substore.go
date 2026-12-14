@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/tideecho/tideecho/internal/model"
 )
 
 // SubStoreConfig points at a self-hosted Sub-Store instance.
@@ -82,10 +84,10 @@ type previewPayload struct {
 }
 
 // convertURL asks Sub-Store to fetch and convert a subscription.
-func (c *SubStoreConfig) convertURL(ctx context.Context, subURL string) ([]byte, *SubStoreTrace, error) {
+func (c *SubStoreConfig) convertURL(ctx context.Context, subURL string) ([]byte, *SubStoreTrace, *model.SubscriptionUserInfo, error) {
 	cfg := c.normalized()
 	if cfg.BaseURL == "" {
-		return nil, nil, &SubStoreError{Code: CodeSubStoreUnreachable, Message: "Sub-Store base URL is not configured"}
+		return nil, nil, nil, &SubStoreError{Code: CodeSubStoreUnreachable, Message: "Sub-Store base URL is not configured"}
 	}
 	trace := &SubStoreTrace{Endpoint: cfg.BaseURL, Target: cfg.Target}
 	start := time.Now()
@@ -93,23 +95,25 @@ func (c *SubStoreConfig) convertURL(ctx context.Context, subURL string) ([]byte,
 
 	var (
 		body []byte
+		hdr  http.Header
 		err  error
 	)
 	if cfg.SubscriptionName != "" {
 		trace.Mode = "download"
 		endpoint := cfg.BaseURL + "/download/" + url.PathEscape(cfg.SubscriptionName) + "?target=" + url.QueryEscape(cfg.Target) + "&url=" + url.QueryEscape(subURL)
 		trace.Endpoint = endpointWithoutQuery(endpoint)
-		body, trace.HTTPStatus, err = doRequest(ctx, cfg, http.MethodGet, endpoint, nil)
+		body, trace.HTTPStatus, hdr, err = doRequest(ctx, cfg, http.MethodGet, endpoint, nil)
 		if err != nil {
 			trace.OK = false
-			return nil, trace, err
+			return nil, trace, nil, err
 		}
 		if trace.HTTPStatus < 200 || trace.HTTPStatus >= 300 {
 			trace.OK = false
-			return nil, trace, responseError(body, trace.HTTPStatus)
+			return nil, trace, nil, responseError(body, trace.HTTPStatus)
 		}
 		trace.OK = true
-		return body, trace, nil
+		subInfo, _ := ParseSubscriptionUserInfo(hdr.Get("Subscription-Userinfo"))
+		return body, trace, subInfo, nil
 	}
 
 	trace.Mode = "preview"
@@ -122,22 +126,23 @@ func (c *SubStoreConfig) convertURL(ctx context.Context, subURL string) ([]byte,
 		"mergeSources": "",
 	}
 	encoded, _ := json.Marshal(payload)
-	body, trace.HTTPStatus, err = doRequest(ctx, cfg, http.MethodPost, endpoint, encoded)
+	body, trace.HTTPStatus, hdr, err = doRequest(ctx, cfg, http.MethodPost, endpoint, encoded)
 	if err != nil {
 		trace.OK = false
-		return nil, trace, err
+		return nil, trace, nil, err
 	}
 	if trace.HTTPStatus < 200 || trace.HTTPStatus >= 300 {
 		trace.OK = false
-		return nil, trace, responseError(body, trace.HTTPStatus)
+		return nil, trace, nil, responseError(body, trace.HTTPStatus)
 	}
 	converted, err := extractPreview(body)
 	if err != nil {
 		trace.OK = false
-		return nil, trace, err
+		return nil, trace, nil, err
 	}
 	trace.OK = true
-	return converted, trace, nil
+	subInfo, _ := ParseSubscriptionUserInfo(hdr.Get("Subscription-Userinfo"))
+	return converted, trace, subInfo, nil
 }
 
 // convertContent asks Sub-Store to parse and convert inline content.
@@ -158,7 +163,7 @@ func (c *SubStoreConfig) convertContent(ctx context.Context, content string) ([]
 		"mergeSources": "",
 	}
 	encoded, _ := json.Marshal(payload)
-	body, status, err := doRequest(ctx, cfg, http.MethodPost, endpoint, encoded)
+	body, status, _, err := doRequest(ctx, cfg, http.MethodPost, endpoint, encoded)
 	trace.HTTPStatus = status
 	if err != nil {
 		trace.OK = false
@@ -177,14 +182,14 @@ func (c *SubStoreConfig) convertContent(ctx context.Context, content string) ([]
 	return converted, trace, nil
 }
 
-func doRequest(ctx context.Context, cfg *SubStoreConfig, method, endpoint string, body []byte) ([]byte, int, error) {
+func doRequest(ctx context.Context, cfg *SubStoreConfig, method, endpoint string, body []byte) ([]byte, int, http.Header, error) {
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
 	if err != nil {
-		return nil, 0, &SubStoreError{Code: CodeSubStoreUnreachable, Message: "build Sub-Store request: " + err.Error()}
+		return nil, 0, nil, &SubStoreError{Code: CodeSubStoreUnreachable, Message: "build Sub-Store request: " + err.Error()}
 	}
 	req.Header.Set("User-Agent", cfg.UserAgent)
 	req.Header.Set("Accept", "application/json, text/yaml, text/plain")
@@ -193,14 +198,14 @@ func doRequest(ctx context.Context, cfg *SubStoreConfig, method, endpoint string
 	}
 	resp, err := cfg.HTTPClient.Do(req)
 	if err != nil {
-		return nil, 0, &SubStoreError{Code: CodeSubStoreUnreachable, Message: Redact("Sub-Store request failed: " + err.Error())}
+		return nil, 0, nil, &SubStoreError{Code: CodeSubStoreUnreachable, Message: Redact("Sub-Store request failed: " + err.Error())}
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
-		return nil, resp.StatusCode, &SubStoreError{Code: CodeSubStoreUnreachable, HTTPStatus: resp.StatusCode, Message: Redact("read Sub-Store response: " + err.Error())}
+		return nil, resp.StatusCode, resp.Header.Clone(), &SubStoreError{Code: CodeSubStoreUnreachable, HTTPStatus: resp.StatusCode, Message: Redact("read Sub-Store response: " + err.Error())}
 	}
-	return data, resp.StatusCode, nil
+	return data, resp.StatusCode, resp.Header.Clone(), nil
 }
 
 func responseError(body []byte, status int) error {

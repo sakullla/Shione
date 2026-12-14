@@ -13,7 +13,8 @@ import (
 )
 
 // rawResolverDoc is the subset of a full Mihomo configuration that controls
-// how proxy server names resolve. fake-ip, tun, rules and policies are ignored.
+// how proxy server names resolve (including declared fake-ip CIDRs so backends
+// can actively reject Fake-IP answers). tun, rules and policies are ignored.
 type rawResolverDoc struct {
 	Hosts map[string]any `yaml:"hosts"`
 	DNS   *struct {
@@ -24,6 +25,8 @@ type rawResolverDoc struct {
 		Nameserver            any   `yaml:"nameserver"`
 		ProxyServerNameserver any   `yaml:"proxy-server-nameserver"`
 		DefaultNameserver     any   `yaml:"default-nameserver"`
+		FakeIPRange           any   `yaml:"fake-ip-range"`
+		FakeIPRange6          any   `yaml:"fake-ip-range6"`
 	} `yaml:"dns"`
 }
 
@@ -72,11 +75,37 @@ func (doc rawResolverDoc) profile() *model.ResolverProfile {
 			p.ProxyServerNameserver = dropSelfListen(toStrings(d.ProxyServerNameserver), p.Listen)
 			p.DefaultNameserver = dropSelfListen(toStrings(d.DefaultNameserver), p.Listen)
 		}
+		p.FakeIPRanges = extractValidCIDRs(append(toStrings(d.FakeIPRange), toStrings(d.FakeIPRange6)...))
 	}
-	if len(p.Hosts) == 0 && len(p.Nameserver) == 0 && len(p.ProxyServerNameserver) == 0 && len(p.DefaultNameserver) == 0 {
+	if len(p.Hosts) == 0 && len(p.Nameserver) == 0 && len(p.ProxyServerNameserver) == 0 && len(p.DefaultNameserver) == 0 && len(p.FakeIPRanges) == 0 {
 		return nil
 	}
 	return p
+}
+
+func extractValidCIDRs(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, entry := range raw {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(entry)
+		if err != nil {
+			continue
+		}
+		canonical := prefix.Masked().String()
+		if _, dup := seen[canonical]; dup {
+			continue
+		}
+		seen[canonical] = struct{}{}
+		out = append(out, canonical)
+	}
+	return out
 }
 
 // SubStoreResolverUnknownWarning is the import warning when Sub-Store

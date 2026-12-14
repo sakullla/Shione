@@ -13,7 +13,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/tideecho/tideecho/internal/buildinfo"
+	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/importer"
+	"github.com/tideecho/tideecho/internal/model"
 	"github.com/tideecho/tideecho/internal/worker"
 )
 
@@ -167,6 +170,12 @@ func (s *workerServer) capabilities(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeWorkerError(w, http.StatusServiceUnavailable, "worker journal unavailable")
 		return
+	}
+	if caps.Version == "" {
+		caps.Version = buildinfo.Version
+	}
+	if caps.Kernel == (model.KernelVersion{}) {
+		caps.Kernel = engine.KernelVersion()
 	}
 	writeWorkerJSON(w, http.StatusOK, caps)
 }

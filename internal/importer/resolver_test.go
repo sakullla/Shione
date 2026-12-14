@@ -85,6 +85,9 @@ func TestImportExtractsResolverProfile(t *testing.T) {
 	if p.UseHosts == nil || !*p.UseHosts {
 		t.Fatalf("use-hosts = %v", p.UseHosts)
 	}
+	if !reflect.DeepEqual(p.FakeIPRanges, []string{"198.18.0.0/16"}) {
+		t.Fatalf("fake_ip_ranges = %v, want [198.18.0.0/16]", p.FakeIPRanges)
+	}
 
 	// The report is serialized to clients; the profile must never be part of it.
 	raw, err := json.Marshal(rep)
@@ -264,5 +267,28 @@ func TestSubStoreContentKeepsResolverProfile(t *testing.T) {
 	rep := New(Options{SubStore: NewSubStoreConfig(subStore.URL)}).Import(context.Background(), Request{Kind: KindBase64File, Content: encoded})
 	if rep.Failed() || rep.Resolver == nil || len(rep.Resolver.Hosts) == 0 {
 		t.Fatalf("failures=%+v resolver=%+v", rep.Failures, rep.Resolver)
+	}
+}
+
+func TestImportExtractsFakeIPRangesOnlyProfile(t *testing.T) {
+	doc := `
+dns:
+  enable: true
+  fake-ip-range: 100.64.0.1/10
+  fake-ip-range6: fd00:1234::1/48
+proxies:
+  - {name: A, type: ss, server: 1.2.3.4, port: 8388, cipher: aes-128-gcm, password: x}
+`
+	rep := New(Options{}).Import(context.Background(), Request{Kind: KindNativeYAML, Content: doc})
+	if rep.Failed() || rep.Resolver == nil {
+		t.Fatalf("import failed or resolver nil: failures=%+v resolver=%+v", rep.Failures, rep.Resolver)
+	}
+	want := []string{"100.64.0.0/10", "fd00:1234::/48"}
+	if !reflect.DeepEqual(rep.Resolver.FakeIPRanges, want) {
+		t.Fatalf("FakeIPRanges = %v, want %v", rep.Resolver.FakeIPRanges, want)
+	}
+	// Fake-IP ranges alone do not activate custom DNS nameserver resolution.
+	if rep.Resolver.Active() {
+		t.Fatal("FakeIPRanges-only profile must not mark Active()=true")
 	}
 }
