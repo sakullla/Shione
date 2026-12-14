@@ -227,6 +227,8 @@ func quickPresetIcon(id string) string {
 		return "🎬"
 	case "speed":
 		return "🚀"
+	case "uspeed":
+		return "⬆️"
 	case "topology":
 		return "🌐"
 	case "full":
@@ -254,6 +256,8 @@ func localizedPresetLabel(l lang, kind, id, name string) string {
 			return tr(l, "全量解锁")
 		case "speed":
 			return tr(l, "带宽测速")
+		case "uspeed":
+			return tr(l, "上传测速")
 		case "topology":
 			return tr(l, "拓扑分析")
 		case "full":

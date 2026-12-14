@@ -90,10 +90,12 @@ const (
 	lblExcludeRegex   = "✴️ 排除正则"
 	lblFilterProto    = "📶 按协议筛选"
 	lblAllProtocols   = "📶 全部协议"
-	lblConcurrency    = "🔀 并发"
-	lblTimeout        = "⏳ 超时"
-	lblNodeLimit      = "📦 单节点流量"
-	lblUnlimited      = "♾️ 不限"
+	lblConcurrency         = "🔀 并发"
+	lblTimeout             = "⏳ 超时"
+	lblNodeLimit           = "📦 单节点流量"
+	lblBackendModeParallel = "⚡ 多后端：并发联测"
+	lblBackendModeSerial   = "🔗 多后端：串行依次"
+	lblUnlimited           = "♾️ 不限"
 	lblResetDefault   = "♻️ 恢复默认"
 	lblBackParams     = "← 返回参数"
 	lblHideColumns    = "🙈 隐藏列"
@@ -170,7 +172,7 @@ var vocabulary = []string{
 	lblClearFilter, lblDropUnavailable, lblLightRun, lblResetParamsRun,
 	lblDone, lblSelectAll, lblSelectNone, lblCategoryOn, lblCategoryOff, lblCategoryAll, lblCategoryNone,
 	lblBackCategories, lblInclude, lblExclude, lblIncludeRegex, lblExcludeRegex, lblFilterProto, lblAllProtocols,
-	lblConcurrency, lblTimeout, lblNodeLimit, lblUnlimited, lblResetDefault, lblBackParams, lblHideColumns,
+	lblConcurrency, lblTimeout, lblNodeLimit, lblBackendModeParallel, lblBackendModeSerial, lblUnlimited, lblResetDefault, lblBackParams, lblHideColumns,
 	lblPageSize, lblStyleSort, lblStyleText, lblStyleTitle, lblStyleBrand, lblStyleFooter, lblShowAll, lblBackStyle, lblClearValue,
 	lblSetDefault, lblUnsetDefault, lblDeleteRule, lblConfirmLink, lblShare,
 	lblMyQuota, lblGroupQuota, lblCancel, lblDiscardDraft, lblLiveReportDM, lblReportDM, lblReportGroupDoc, lblPublishGroupDoc, lblPickItems, lblCustomItems, lblBackInvite, lblBackAdjust, lblBackGroup,

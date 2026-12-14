@@ -419,6 +419,17 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		s.PerNodeLimit = nil
 		b.persistSessionParams(ctx, s)
 		err = b.paramsCard(ctx, s)
+	case "params-mode":
+		b.hydratePersonalPrefs(ctx, s)
+		if model.NormalizeBackendMode(s.Params.BackendMode) == model.BackendModeSerial {
+			s.Params.BackendMode = model.BackendModeParallel
+		} else {
+			s.Params.BackendMode = model.BackendModeSerial
+		}
+		b.persistSessionParams(ctx, s)
+		err = b.paramsCard(ctx, s)
+	case "checkslave-refresh":
+		err = b.handleCheckSlaveRefresh(ctx, s, a.Value)
 	case "style":
 		err = b.styleCard(ctx, s)
 	case "style-theme":
@@ -1051,7 +1062,7 @@ func knownPrivateCommand(cmd string) bool {
 		"fresh", "home", "help", "settings", "settings-lang", "settings-set-lang", "config", "history",
 		"rules", "rule-detail", "rule-set-default", "rule-unset-default", "rule-delete", "usage", "presets", "default-plan", "preset-quick",
 		"preset-rule", "params", "params-dl", "params-ul", "params-dl-t", "params-ul-t", "params-conc", "params-set-conc", "params-timeout", "params-set-timeout",
-		"params-set-single", "params-limit", "params-set-limit", "params-reset", "style", "style-theme", "style-scale", "style-sort-menu", "style-sort",
+		"params-set-single", "params-limit", "params-set-limit", "params-reset", "params-mode", "checkslave-refresh", "style", "style-theme", "style-scale", "style-sort-menu", "style-sort",
 		"style-mask", "style-hide", "style-hide-toggle", "style-hide-clear", "style-page", "style-set-page", "style-text", "style-title", "style-brand",
 		"style-footer", "style-clear-text", "style-reset", "invite-mode", "more", "current-preview", "preview", "items", "default-items",
 		"items-cat", "items-cat-toggle", "items-cat-on", "items-cat-off", "items-all", "items-none", "draft-options", "filter-proto",
@@ -1135,6 +1146,8 @@ func (b *Bot) inviteeGroupTaskAction(ctx context.Context, q *CallbackQuery, a ac
 func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord, actor string, l lang) error {
 	toast := func(text string) error { return b.answer(ctx, q.ID, tr(l, text)) }
 	switch a.Command {
+	case "group-checkslave-refresh":
+		return b.handleGroupCheckSlaveRefresh(ctx, q, a, actor, l)
 	case "group-new":
 		g, e := b.ctrl.RequireGroup(ctx, actor, strconv.FormatInt(a.Chat, 10), false)
 		if e != nil {
@@ -1602,7 +1615,10 @@ func (s *session) matchesPreview() bool {
 // backend, which is not necessarily the engine default an explicit value may
 // equal, so a draft previewed with one cannot be confirmed for the other.
 func sameParams(a, b control.Params) bool {
-	return a.Normalized() == b.Normalized() &&
+	na, nb := a.Normalized(), b.Normalized()
+	na.BackendMode = model.NormalizeBackendMode(na.BackendMode)
+	nb.BackendMode = model.NormalizeBackendMode(nb.BackendMode)
+	return na == nb &&
 		a.DownloadSeconds == b.DownloadSeconds &&
 		a.UploadSeconds == b.UploadSeconds &&
 		a.DownloadThreads == b.DownloadThreads &&
@@ -2224,12 +2240,17 @@ func (b *Bot) paramsCard(ctx context.Context, s *session) error {
 		}
 		return row
 	}
+	modeLabel := lblBackendModeParallel
+	if model.NormalizeBackendMode(s.Params.BackendMode) == model.BackendModeSerial {
+		modeLabel = lblBackendModeSerial
+	}
 	rows := [][]choice{
 		durRow("↓", "params-dl", s.Params.DownloadSeconds),
 		durRow("↑", "params-ul", s.Params.UploadSeconds),
 		threadRow("↓", "params-dl-t", s.Params.DownloadThreads),
 		threadRow("↑", "params-ul-t", s.Params.UploadThreads),
 		{{lblConcurrency, "params-conc", ""}, {lblTimeout, "params-timeout", ""}, {lblNodeLimit, "params-limit", ""}},
+		{{modeLabel, "params-mode", ""}},
 	}
 	if hasActiveDraft(s) {
 		backLabel := lblBack
@@ -2501,6 +2522,8 @@ func (b *Bot) confirm(ctx context.Context, s *session, id string, rev int) error
 		}
 	}
 	status, err := b.ctrl.Submit(ctx, s.Actor, control.SubmitRequest{DraftID: id, Revision: rev})
+	notes := s.notes
+	s.notes = nil
 	if err != nil {
 		return b.sessionErrorCard(ctx, s, err)
 	}
@@ -2513,12 +2536,13 @@ func (b *Bot) confirm(ctx context.Context, s *session, id string, rev int) error
 	if full, svErr := b.ctrl.StatusView(ctx, s.Actor, status.TaskID); svErr == nil {
 		sv = full
 	}
-	body := liveStatusView(s.lang, sv, b.now())
 	kind := "private"
 	if s.GroupID != "" || b.hasGroupPersonalDelivery(ctx, status.TaskID) {
 		kind = "monitor"
 	}
 	d := delivery{Task: status.TaskID, Chat: s.ChatID, Kind: kind}
+	_ = b.setCardNotes(ctx, d, notes)
+	body := b.withCardNotes(ctx, d, liveStatusView(s.lang, sv, b.now()))
 	var anchor int64
 	err = b.db.QueryRowContext(ctx, "SELECT card FROM tg_delivery WHERE task=? AND chat=? AND kind=?", d.Task, d.Chat, kind).Scan(&anchor)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {

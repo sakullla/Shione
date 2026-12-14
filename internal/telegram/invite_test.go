@@ -358,8 +358,8 @@ func TestPrivateSelfInviteUsesSingleLiveProgressCardAndActionableErrors(t *testi
 	e := newBotEnv(t, true, func(c *Config) { c.PollInterval = time.Hour })
 
 	// Unsupported protocol returns clear reason + format guidance without launching.
-	bad := e.send(200, "/test socks5://127.0.0.1:1080#bad")
-	if !strings.Contains(bad, "socks5://") || !strings.Contains(bad, "Clash/Mihomo YAML") {
+	bad := e.send(200, "/test wireguard://127.0.0.1:51820#bad")
+	if !strings.Contains(bad, "wireguard://") || !strings.Contains(bad, "Clash/Mihomo YAML") {
 		t.Fatalf("unexpected direct test error: %q", bad)
 	}
 	beforeValid := e.api.count()

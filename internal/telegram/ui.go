@@ -385,10 +385,10 @@ func formatInputFailure(l lang, p control.Preview, err error) string {
 		return trf(l, "⚠️ 识别到 %d 个有效节点，但均被当前筛选排除\n请调整或清除筛选条件。", p.Valid)
 	}
 	if schemes := unsupportedProtocols(p); len(schemes) > 0 {
-		return trf(l, "❌ 暂不支持 %s 分享链接\n请改发订阅链接、支持的分享链接（vmess/vless/trojan/ss/hy2/tuic/anytls/http）或 Clash/Mihomo YAML 配置。", listJoin(l, schemes))
+		return trf(l, "❌ 暂不支持 %s 分享链接\n请改发订阅链接、支持的分享链接（vmess/vless/trojan/ss/ssr/hy2/tuic/anytls/socks5/http）或 Clash/Mihomo YAML 配置。", listJoin(l, schemes))
 	}
 	if hasFailureCode(p, importer.CodeProtocolUnsupported) {
-		return tr(l, "❌ 暂不支持该分享链接协议\n请改发订阅链接、支持的分享链接（vmess/vless/trojan/ss/hy2/tuic/anytls/http）或 Clash/Mihomo YAML 配置。")
+		return tr(l, "❌ 暂不支持该分享链接协议\n请改发订阅链接、支持的分享链接（vmess/vless/trojan/ss/ssr/hy2/tuic/anytls/socks5/http）或 Clash/Mihomo YAML 配置。")
 	}
 	switch {
 	case hasFailureCode(p, importer.CodeSubscriptionFetch):
@@ -411,7 +411,7 @@ func formatInputFailure(l lang, p control.Preview, err error) string {
 		}
 		return trf(l, "❌ 识别到 %d 条节点但均无效\n请检查节点配置，支持订阅链接、分享链接或 Clash/Mihomo YAML。", p.Recognized)
 	}
-	return tr(l, "❌ 未识别到可用节点\n请发送订阅链接、支持的分享链接（vmess/vless/trojan/ss/hy2/tuic/anytls/http）或 Clash/Mihomo YAML 配置。")
+	return tr(l, "❌ 未识别到可用节点\n请发送订阅链接、支持的分享链接（vmess/vless/trojan/ss/ssr/hy2/tuic/anytls/socks5/http）或 Clash/Mihomo YAML 配置。")
 }
 
 // formatPreview renders the draft card body.
@@ -1111,6 +1111,9 @@ func liveStatusView(l lang, view control.TaskStatusView, now time.Time) string {
 		head = fmt.Sprintf("%s · %.0f%%", head, pct)
 		block = append(block, progressBar(pct))
 	}
+	if qLine := queuePositionFact(l, status.State, status.QueuePosition, status.QueueLength); qLine != "" {
+		block = append(block, qLine)
+	}
 	block = append(block, taskScopeLines(l, view)...)
 	var facts []string
 	if p.NodesTotal > 0 {
@@ -1173,7 +1176,7 @@ func formatStatus(l lang, status model.TaskStatus) string {
 func formatStatusView(l lang, view control.TaskStatusView) string {
 	status := view.TaskStatus
 	p := status.Progress
-	title := status.Title
+	title := tr(l, strings.TrimSpace(status.Title))
 	if title == "" {
 		title = tr(l, "节点测试")
 	}
@@ -1183,6 +1186,9 @@ func formatStatusView(l lang, view control.TaskStatusView) string {
 		when += " · " + trf(l, "用时 %s", d)
 	}
 	facts := []string{fact(l, "时间", when)}
+	if qLine := queuePositionFact(l, status.State, status.QueuePosition, status.QueueLength); qLine != "" {
+		facts = append(facts, qLine)
+	}
 	if p.Total == 0 && !status.State.Terminal() {
 		facts = append(facts, fact(l, "进度", tr(l, "等待执行")))
 	} else {
@@ -1212,6 +1218,23 @@ func formatStatusView(l lang, view control.TaskStatusView) string {
 		facts = append(facts, fact(l, "原因", esc(truncateRunes(reason, 120))))
 	}
 	return head + "\n<blockquote>" + strings.Join(facts, "\n") + "</blockquote>"
+}
+
+func queuePositionFact(l lang, state model.TaskState, pos, total int) string {
+	if state != model.TaskPending || pos <= 0 {
+		return ""
+	}
+	if total > 1 {
+		return fact(l, "排队", trf(l, "第 %d/%d 位 · 等待空闲执行槽位", pos, total))
+	}
+	return fact(l, "排队", trf(l, "第 %d 位 · 等待空闲执行槽位", pos))
+}
+
+func backendModeLabel(l lang, mode string) string {
+	if model.NormalizeBackendMode(mode) == model.BackendModeSerial {
+		return tr(l, "串行依次")
+	}
+	return tr(l, "并发联测")
 }
 
 func sortByLabel(l lang, sortBy string) string {
@@ -1423,13 +1446,14 @@ func formatParams(l lang, params control.Params, limit *model.PayloadBytes, spee
 		fact(l, "上限", trf(l, "下载 %s · 上传 %s", secondsLimit(l, speed.MaxDownloadSeconds), secondsLimit(l, speed.MaxUploadSeconds))),
 		fact(l, "线程", trf(l, "下载 %s（上限 %s） · 上传 %s（上限 %s）", threads(params.DownloadThreads, speed.DefaultDownloadThreads), threadsLimit(l, speed.MaxDownloadThreads), threads(params.UploadThreads, speed.DefaultUploadThreads), threadsLimit(l, speed.MaxUploadThreads))),
 		fact(l, "并发", conc+" · "+fact(l, "排序", sortByLabel(l, params.SortBy))),
+		fact(l, "多后端调度", backendModeLabel(l, params.BackendMode)),
 		fact(l, "超时", trf(l, "总 %ds · 单项 %ds · 脚本 %ds", n.TimeoutSeconds, n.SingleTimeoutSeconds, n.ScriptTimeoutSeconds)),
 		fact(l, "单节点流量", formatPerNodeLimit(l, limit)),
 	}
 	lines := []string{
 		hb(tr(l, "⏱ 执行参数")),
 		"<blockquote>" + strings.Join(summary, "\n") + "</blockquote>",
-		trf(l, "命令示例：%s", hcode("/params download=15 dl_threads=4 ul_threads=4 concurrency=8")),
+		trf(l, "命令示例：%s", hcode("/params download=15 dl_threads=4 ul_threads=4 concurrency=8 mode=serial")),
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1718,6 +1742,9 @@ func formatParamsCompact(l lang, params control.Params, limit *model.PayloadByte
 		dlText,
 		ulText,
 	}
+	if model.NormalizeBackendMode(params.BackendMode) == model.BackendModeSerial {
+		parts = append(parts, tr(l, "多后端串行"))
+	}
 	if limit != nil && (limit.DownloadBytes > 0 || limit.UploadBytes > 0) {
 		parts = append(parts, formatPerNodeLimit(l, limit))
 	}
@@ -1794,6 +1821,9 @@ func formatRuleDetail(l lang, rule control.Rule, isDefault bool, backendNames, i
 	if sortBy != "" && sortBy != model.SortOriginal {
 		pParts = append(pParts, sortByLabel(l, sortBy))
 	}
+	if model.NormalizeBackendMode(rule.Params.BackendMode) == model.BackendModeSerial {
+		pParts = append(pParts, backendModeLabel(l, rule.Params.BackendMode))
+	}
 	if len(pParts) > 0 {
 		facts = append(facts, fact(l, "参数", strings.Join(pParts, " · ")))
 	}
@@ -1807,7 +1837,9 @@ const helpZH = `<b>❓ 汐音 · 使用帮助</b>
 
 <b>🚀 开始测试</b>
 · 直发即测：直接发送订阅链接、分享链接或配置文件立即开测（支持前导 <code>#方案</code> 临时切换；多后端未固定时弹出一步选测卡）。
-· 命令直测：<code>/test</code> [#方案] 链接 [包含] [排除] 支持筛选与参数覆盖（<code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=</code>）。
+· 命令直测：<code>/test</code> [#方案] 链接 [包含] [排除] 支持筛选与参数覆盖（<code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=&amp;mode=serial</code>）。
+· 场景快捷：<code>/speed</code> 下载测速 · <code>/uspeed</code> 上传测速 · <code>/topo</code> 拓扑分析 · <code>/re</code> 覆写复测上次任务。
+· 实用工具：<code>/subinfo</code>（<code>/traffic</code>）查询订阅流量与到期 · <code>/checkslave</code> 查看可见后端健康与延迟。
 · 显式预检：发送 <code>/preview</code> 链接/文件 可先查看节点预览与微调后再开测。
 
 <b>📋 任务与报告</b>
@@ -1818,7 +1850,8 @@ const helpZH = `<b>❓ 汐音 · 使用帮助</b>
 <code>/start</code>　工作台主页 · <code>/help</code>　本帮助
 
 <b>👥 群组用法</b>
-<code>/test@机器人</code> 订阅　自动清理源消息并直接开测（多后端一步点选即测）
+<code>/test@机器人</code> 订阅　自动清理源消息并直接开测（同样支持 <code>/speed</code> <code>/uspeed</code> <code>/topo</code> <code>/re</code>）
+<code>/subinfo@机器人</code> 订阅　查询订阅流量并自动清理原消息 · <code>/checkslave@机器人</code> 体检群内后端
 <code>/invite@机器人</code> [包含] [排除]　隐私提交 / 邀请测试；回复成员可定向邀请
 <code>@机器人</code> 订阅　同 /test@机器人；只发 <code>@机器人</code> 即发起隐私提交邀请
 

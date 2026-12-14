@@ -25,8 +25,8 @@ func TestPrivateMenuFiveCommandsAndLegacyCompatibility(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
 
-	// 1. Private menu registers exactly 5 core commands; group menu stays at 3.
-	wantPrivate := []string{"start", "test", "tasks", "settings", "help"}
+	// 1. Private menu registers core + koipy parity commands; group menu matches group shortcuts.
+	wantPrivate := []string{"start", "test", "speed", "uspeed", "topo", "re", "subinfo", "checkslave", "tasks", "settings", "help"}
 	if len(privateMenu) != len(wantPrivate) {
 		t.Fatalf("len(privateMenu) = %d, want %d: %+v", len(privateMenu), len(wantPrivate), privateMenu)
 	}
@@ -44,13 +44,22 @@ func TestPrivateMenuFiveCommandsAndLegacyCompatibility(t *testing.T) {
 			t.Fatalf("localized EN privateMenu[%d] = %+v", i, c)
 		}
 	}
-	wantGroup := []string{"test", "invite", "help"}
+	wantGroup := []string{"test", "speed", "uspeed", "topo", "re", "subinfo", "checkslave", "invite", "help"}
 	if len(groupMenu) != len(wantGroup) {
 		t.Fatalf("len(groupMenu) = %d, want %d", len(groupMenu), len(wantGroup))
 	}
 	for i, want := range wantGroup {
 		if groupMenu[i].Command != want {
 			t.Fatalf("groupMenu[%d] = %q, want %q", i, groupMenu[i].Command, want)
+		}
+		if len([]rune(groupMenu[i].Description)) > 8 {
+			t.Fatalf("groupMenu[%d] description %q exceeds 8 runes", i, groupMenu[i].Description)
+		}
+	}
+	enGroup := localizedMenu(langEN, groupMenu)
+	for i, c := range enGroup {
+		if c.Description == "" || hasHan(c.Description) {
+			t.Fatalf("localized EN groupMenu[%d] = %+v", i, c)
 		}
 	}
 
@@ -77,8 +86,8 @@ func TestPrivateMenuFiveCommandsAndLegacyCompatibility(t *testing.T) {
 		t.Fatalf("setMyCommands private calls = %d, want 2 (zh + en)", len(privatePayloads))
 	}
 	for idx, cmds := range privatePayloads {
-		if len(cmds) != 5 {
-			t.Fatalf("private menu payload %d has %d commands, want 5: %+v", idx, len(cmds), cmds)
+		if len(cmds) != len(wantPrivate) {
+			t.Fatalf("private menu payload %d has %d commands, want %d: %+v", idx, len(cmds), len(wantPrivate), cmds)
 		}
 	}
 

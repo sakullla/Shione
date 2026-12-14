@@ -240,7 +240,8 @@ var enDict = map[string]string{
 	"用法：/filter include|exclude|regex|exclude_regex|proto|clear 条件": "Usage: /filter include|exclude|regex|exclude_regex|proto|clear [value]",
 	"用法：/params concurrency=8 latency=5 download=10 upload=5 timeout=15 single=5 sort=latency_asc": "Usage: /params concurrency=8 latency=5 download=10 upload=5 timeout=15 single=5 sort=latency_asc",
 	"用法：/params concurrency=8 latency=5 download=15 upload=15 timeout=90 single=5 limit_down=100 sort=latency_asc": "Usage: /params concurrency=8 latency=5 download=15 upload=15 timeout=90 single=5 limit_down=100 sort=latency_asc",
-	"用法：/params concurrency=8 latency=5 download=15 upload=15 dl_threads=4 ul_threads=4 timeout=90 single=5 limit_down=100 sort=latency_asc": "Usage: /params concurrency=8 latency=5 download=15 upload=15 dl_threads=4 ul_threads=4 timeout=90 single=5 limit_down=100 sort=latency_asc",
+	"用法：/params concurrency=8 latency=5 download=15 upload=15 dl_threads=4 ul_threads=4 timeout=90 single=5 limit_down=100 sort=latency_asc":                  "Usage: /params concurrency=8 latency=5 download=15 upload=15 dl_threads=4 ul_threads=4 timeout=90 single=5 limit_down=100 sort=latency_asc",
+	"用法：/params concurrency=8 latency=5 download=15 upload=15 dl_threads=4 ul_threads=4 timeout=90 single=5 limit_down=100 sort=latency_asc mode=parallel|serial": "Usage: /params concurrency=8 latency=5 download=15 upload=15 dl_threads=4 ul_threads=4 timeout=90 single=5 limit_down=100 sort=latency_asc mode=parallel|serial",
 	"用法：/style sort original|name|latency_asc|download_desc|upload_desc|unlocks_desc": "Usage: /style sort original|name|latency_asc|download_desc|upload_desc|unlocks_desc",
 	"用法：/style mask on|off": "Usage: /style mask on|off",
 	"用法：/style light|dark|2x|1x|sort [方式]|mask on|off|page [数]|hide [列]|brand [名]|title [文本]|footer [文本]|reset": "Usage: /style light|dark|2x|1x|sort [order]|mask on|off|page [n]|hide [cols]|brand [name]|title [text]|footer [text]|reset",
@@ -646,7 +647,9 @@ var enDict = map[string]string{
 
 <b>🚀 Start a test</b>
 · Direct launch: send a subscription link, share links or a config file to start testing right away (supports leading <code>#preset</code>; shows a 1-step backend picker when multiple backends are unpinned).
-· Command launch: <code>/test</code> [#preset] link [include] [exclude] supports filter and param overrides (<code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=</code>).
+· Command launch: <code>/test</code> [#preset] link [include] [exclude] supports filter and param overrides (<code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=&amp;mode=serial</code>).
+· Scene shortcuts: <code>/speed</code> download speed · <code>/uspeed</code> upload speed · <code>/topo</code> topology · <code>/re</code> retest last task with overrides.
+· Utilities: <code>/subinfo</code> (<code>/traffic</code>) check subscription traffic &amp; expiry · <code>/checkslave</code> check visible backend health &amp; latency.
 · Explicit preview: send <code>/preview</code> link/file to inspect and tweak nodes before running.
 
 <b>📋 Tasks & reports</b>
@@ -657,7 +660,8 @@ var enDict = map[string]string{
 <code>/start</code>  Workbench home · <code>/help</code>  This help
 
 <b>👥 Group usage</b>
-<code>/test@bot</code> subscription  Auto-deletes source message and launches directly (1-step backend pick when multiple)
+<code>/test@bot</code> subscription  Auto-deletes source message and launches directly (also supports <code>/speed</code> <code>/uspeed</code> <code>/topo</code> <code>/re</code>)
+<code>/subinfo@bot</code> subscription  Check subscription traffic &amp; auto-delete source · <code>/checkslave@bot</code> check group backends
 <code>/invite@bot</code> [include] [exclude]  Private submission / test invite; reply to a member to target them
 <code>@bot</code> subscription  Same as /test@bot; <code>@bot</code> alone starts a private submission invite
 
@@ -1142,5 +1146,73 @@ Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</c
 	"统一管理默认测试方案、默认后端、报告样式、语言、用量与执行参数，修改与网页端实时同步。":     "Manage default test plan, default backends, report style, language, usage, and execution params. Changes sync with Web.",
 	"请直接发送订阅链接、分享链接或 Clash/Mihomo YAML 配置文件，解析通过后将直接开测。":   "Send a subscription link, share links, or Clash/Mihomo YAML file directly — testing starts automatically once validated.",
 	"请直接发送订阅链接、分享链接或 Clash/Mihomo YAML 配置文件，解析通过后将提交给发起人确认。": "Send a subscription link, share links, or Clash/Mihomo YAML file directly — it will be submitted to the sponsor for confirmation.",
-	"未识别到可用节点，请检查订阅链接或节点配置":                                 "No usable nodes found; please check the subscription URL or proxy config",
+	"未识别到可用节点，请检查订阅链接或节点配置": "No usable nodes found; please check the subscription URL or proxy config",
+
+	// --- T4: koipy parity commands, queue position, multi-backend dispatch & rate limit ---
+	"%s [#方案] [订阅]\u3000发起测试（同样支持 /speed /uspeed /topo /re）": "%s [#preset] [subscription]  Start a test (also supports /speed /uspeed /topo /re)",
+	"%s [关键词]\u3000查看本群可见执行后端健康与延迟":                           "%s [keyword]  Check visible group backend health & latency",
+	"%s 订阅链接\u3000查询订阅流量并自动清理原消息":                              "%s link  Query subscription traffic & auto-delete source message",
+	"%s（不足 1 天）":                                                "%s (< 1 day left)",
+	"%s（剩余 %d 天）":                                               "%s (%d days left)",
+	"/subinfo 订阅链接":                                             "/subinfo link",
+	"… 另有 %d 个后端未展开":                                            "… %d more backend(s) not shown",
+	"ℹ️ 已忽略未知参数：%s（支持 s、include、exclude、sort、d、t、mode）":          "ℹ️ Ignored unknown parameter(s): %s (supports s, include, exclude, sort, d, t, mode)",
+	"ℹ️ 该订阅未提供流量信息（未返回 Subscription-Userinfo 响应头）":               "ℹ️ This subscription did not provide traffic info (no Subscription-Userinfo header).",
+	"⌛ 上一次任务已过期或已清理，无法复测，请重新发起测试。":                              "⌛ The previous task expired or was purged and cannot be retested. Please start a new test.",
+	"⌛ 上一次任务已过期或已清理，无法复测，请重新发送订阅链接。":                            "⌛ The previous task expired or was purged and cannot be retested. Please send the subscription link again.",
+	"⚠️ 当前所选后端未启用上传测速目标，无法执行上传测速（/uspeed）":                       "⚠️ Upload speed testing is not enabled on the selected backend(s) (/uspeed unavailable).",
+	"⚠️ 当前所选后端未启用拓扑检测目标，无法执行拓扑分析（/topo）":                         "⚠️ Topology targets are not enabled on the selected backend(s) (/topo unavailable).",
+	"⚡ 多后端：并发联测":                                                 "⚡ Multi-backend: Parallel",
+	"🔗 多后端：串行依次":                                                 "🔗 Multi-backend: Serial",
+	"✅ 已用个人额度发起复测":                                               "✅ Retest started with personal quota",
+	"❌ 不支持的多后端调度模式：%s（支持 parallel/serial）":                       "❌ Unsupported multi-backend mode: %s (supports parallel/serial)",
+	"❌ 无法查询订阅流量，请检查订阅链接是否有效且可访问。":                                "❌ Unable to query subscription traffic. Please verify the subscription URL is valid and reachable.",
+	"❌ 暂不支持 %s 分享链接\n请改发订阅链接、支持的分享链接（vmess/vless/trojan/ss/ssr/hy2/tuic/anytls/socks5/http）或 Clash/Mihomo YAML 配置。": "❌ Unsupported share link protocol: %s\nPlease send a subscription URL, supported share links (vmess/vless/trojan/ss/ssr/hy2/tuic/anytls/socks5/http), or a Clash/Mihomo YAML config.",
+	"❌ 暂不支持该分享链接协议\n请改发订阅链接、支持的分享链接（vmess/vless/trojan/ss/ssr/hy2/tuic/anytls/socks5/http）或 Clash/Mihomo YAML 配置。": "❌ Unsupported share link protocol.\nPlease send a subscription URL, supported share links (vmess/vless/trojan/ss/ssr/hy2/tuic/anytls/socks5/http), or a Clash/Mihomo YAML config.",
+	"❌ 未识别到可用节点\n请发送订阅链接、支持的分享链接（vmess/vless/trojan/ss/ssr/hy2/tuic/anytls/socks5/http）或 Clash/Mihomo YAML 配置。":     "❌ No usable nodes found.\nPlease send a subscription URL, supported share links (vmess/vless/trojan/ss/ssr/hy2/tuic/anytls/socks5/http), or a Clash/Mihomo YAML config.",
+	"⬆️ /uspeed 上传测速":                                           "⬆️ /uspeed Upload Speed",
+	"上传测速":                                                       "Upload Speed",
+	"下载测速":                                                       "Download Speed",
+	"串行依次":                                                       "Serial",
+	"共 %d 个 · 🟢 在线 %d · 🟡 受限 %d · 🔴 离线 %d":                      "Total %d · 🟢 Online %d · 🟡 Degraded %d · 🔴 Offline %d",
+	"到期":                                                         "Expires",
+	"剩余":                                                         "Remaining",
+	"后端健康体检":                                                     "Backend health",
+	"复测上次任务":                                                     "Retest last",
+	"多后端串行":                                                      "Multi-backend serial",
+	"多后端调度":                                                      "Multi-backend",
+	"已到期":                                                        "Expired",
+	"已用":                                                         "Used",
+	"并发联测":                                                       "Parallel",
+	"快速检测入口解析、出口地区与 DNS 地区；支持 ?s=、?t=、?mode=serial 参数覆盖。":         "Quickly check entry resolution, exit region, and DNS region; supports ?s=, ?t=, ?mode=serial overrides.",
+	"总量":                                                         "Total",
+	"排队":                                                         "Queue",
+	"排队#%d":                                                      "Queue #%d",
+	"支持 ?s=、?d=、?t=、?sort=、?mode=serial 参数覆盖。":                   "Supports ?s=, ?d=, ?t=, ?sort=, ?mode=serial overrides.",
+	"未匹配到当前空间可见的执行后端。":                                           "No visible backends matched in the current space.",
+	"未标明 / 不限":                                                   "Unspecified / Unlimited",
+	"本机":                                                         "Local",
+	"第 %d 位 · 等待空闲执行槽位":                                          "#%d in queue · waiting for free slot",
+	"第 %d/%d 位 · 等待空闲执行槽位":                                       "#%d/%d in queue · waiting for free slot",
+	"订阅流量查询":                                                     "Sub traffic",
+	"远程":                                                         "Remote",
+	"长期有效 / 未标明":                                                 "Never / Unspecified",
+	"需要所选后端已启用上传测速目标；支持 ?s=、?d=、?t=、?sort=、?mode=serial 参数覆盖。":  "Requires upload speed target enabled on selected backend(s); supports ?s=, ?d=, ?t=, ?sort=, ?mode=serial overrides.",
+	"🌐 /topo 拓扑分析":                                              "🌐 /topo Topology",
+	"📊 订阅流量查询":                                                   "📊 Subscription Traffic",
+	"📊 订阅流量概览":                                                   "📊 Subscription Traffic Overview",
+	"📭 你在本群暂无可复测的历史任务，请先使用 /test 发起一次测试。":                       "📭 You have no previous task to retest in this group. Use /test to start one first.",
+	"📭 暂无可复测的历史任务，请先发送订阅或配置文件发起一次测试。":                            "📭 No previous task to retest. Send a subscription link or config file first.",
+	"🔒 上一次任务启用了零存留模式，未保留原始订阅，无法复测。":                              "🔒 The previous task used zero-retention mode and did not keep the source input, so it cannot be retested.",
+	"🔒 上一次任务启用了零存留模式，未保留原始订阅，无法复测，请重新发送订阅链接。":                     "🔒 The previous task used zero-retention mode and did not keep the source input. Please send the subscription link again.",
+	"🚀 /speed 下载测速":                                             "🚀 /speed Download Speed",
+	"🚦 提交过于频繁，请 %d 秒后再试":                                         "🚦 Too many submissions. Please try again in %d second(s).",
+	"🚦 提交过于频繁，请稍后再试":                                            "🚦 Too many submissions. Please try again shortly.",
+	"🚦 本群提交过于频繁，请 %d 秒后再试":                                       "🚦 This group is submitting too frequently. Please try again in %d second(s).",
+	"🩺 后端健康体检":                                                   "🩺 Backend Health Check",
+	"🩺 后端健康体检 · 群空间":                                             "🩺 Backend Health Check · Group",
+	"用法：/speed 订阅链接 [包含] [排除]，或回复节点消息发送 /speed x [包含] [排除]":       "Usage: /speed <link> [include] [exclude], or reply /speed x [include] [exclude] to a node message",
+	"用法：/uspeed 订阅链接 [包含] [排除]，或回复节点消息发送 /uspeed x [包含] [排除]":     "Usage: /uspeed <link> [include] [exclude], or reply /uspeed x [include] [exclude] to a node message",
+	"用法：/topo 订阅链接 [包含] [排除]，或回复节点消息发送 /topo x [包含] [排除]":         "Usage: /topo <link> [include] [exclude], or reply /topo x [include] [exclude] to a node message",
+	"用法：%s，或回复含订阅链接的消息发送 %s。":                                    "Usage: %s, or reply %s to a message containing a subscription link.",
 }

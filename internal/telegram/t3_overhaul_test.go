@@ -448,7 +448,7 @@ func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
 	badMsg := &Message{
 		From: &User{ID: 200}, Chat: Chat{ID: -10001, Type: "supergroup"}, ThreadID: 62, MessageID: 901,
 		Text:    "/test@TestBot",
-		ReplyTo: &Message{From: &User{ID: 200}, Chat: Chat{ID: -10001, Type: "supergroup"}, ThreadID: 62, MessageID: 900, Text: "socks5://127.0.0.1:1080#secret"},
+		ReplyTo: &Message{From: &User{ID: 200}, Chat: Chat{ID: -10001, Type: "supergroup"}, ThreadID: 62, MessageID: 900, Text: "wireguard://127.0.0.1:51820#secret"},
 	}
 	if err := e.bot.HandleUpdate(ctx, Update{Message: badMsg}); err != nil {
 		t.Fatal(err)
@@ -506,10 +506,10 @@ func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
 		t.Fatalf("group-retest Mini App link = %q", appBtn.URL)
 	}
 
-	// 4. Private menu has exactly 5 core commands, and private /invite shows concise guidance
+	// 4. Private menu registers core + koipy parity commands, and private /invite shows concise guidance
 	//    instead of creating a redundant self-invite slot state machine.
-	if len(privateMenu) != 5 {
-		t.Fatalf("len(privateMenu) = %d, want 5: %+v", len(privateMenu), privateMenu)
+	if len(privateMenu) != 11 {
+		t.Fatalf("len(privateMenu) = %d, want 11: %+v", len(privateMenu), privateMenu)
 	}
 	e.send(200, "/invite")
 	inviteGuide := e.api.cardAt(t, 200, 0)

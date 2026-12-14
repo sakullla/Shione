@@ -91,6 +91,10 @@ func decodeStagedGroupInput(raw string) (stagedGroupInput, error) {
 // Capture an explicitly submitted group input while the initiator chooses its scope.
 // The private payload expires and is removed once the controller owns the task or draft.
 func (b *Bot) groupTestInput(ctx context.Context, m *Message, actor, query, args string, l lang) (stagedGroupInput, int64, bool, error) {
+	return b.groupTestInputWithPreset(ctx, m, actor, query, args, "", l)
+}
+
+func (b *Bot) groupTestInputWithPreset(ctx context.Context, m *Message, actor, query, args, defaultPreset string, l lang) (stagedGroupInput, int64, bool, error) {
 	replyDoc, replyText := replySource(m)
 	replyHasInput := replyDoc != nil || looksImportable(replyText)
 	kind := sourceNone
@@ -109,6 +113,9 @@ func (b *Bot) groupTestInput(ctx context.Context, m *Message, actor, query, args
 		return stagedGroupInput{}, 0, false, &testArgsError{msg: err.Error()}
 	}
 	preset, rest := parsed.Launch.Preset, parsed.Input
+	if preset == "" && defaultPreset != "" {
+		preset = defaultPreset
+	}
 	source := m
 	if rest == "" && m.Document == nil {
 		if !replyHasInput {
@@ -532,12 +539,24 @@ func (b *Bot) previewStagedGroupDraft(ctx context.Context, actor, quotaGroupID s
 	if staged.Overrides.Exclude != "" {
 		filter.ExcludeRegex = staged.Overrides.Exclude
 	}
+	var params *control.Params
+	if staged.Overrides.SortBy != "" || staged.Overrides.Duration > 0 || staged.Overrides.Thread > 0 || staged.Overrides.BackendMode != "" {
+		p := control.Params{
+			SortBy:          staged.Overrides.SortBy,
+			DownloadSeconds: staged.Overrides.Duration,
+			UploadSeconds:   staged.Overrides.Duration,
+			Concurrency:     staged.Overrides.Thread,
+			BackendMode:     staged.Overrides.BackendMode,
+		}
+		params = &p
+	}
 	return b.ctrl.Preview(ctx, actor, control.PreviewRequest{
 		GroupID:        quotaGroupID,
 		Input:          staged.Input,
 		Filter:         filter,
 		Items:          items,
 		Backends:       staged.Backends,
+		Params:         params,
 		ContinuationID: continuationID,
 	})
 }

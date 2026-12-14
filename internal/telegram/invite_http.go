@@ -657,6 +657,32 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 		writeInviteJSON(w, http.StatusOK, sv)
 	})
 
+	mux.HandleFunc("GET /v1/telegram/invites/{id}/events", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		_, tgID, _, st, code, msg := b.authenticateInviteCaller(r, auth)
+		if st != 0 {
+			writeInviteError(w, st, code, msg)
+			return
+		}
+		inviteID := r.PathValue("id")
+		inv, ln, _, err := b.authorizeInviteTask(ctx, inviteID, "", tgID)
+		if err != nil {
+			writeInviteAccessErr(w, err)
+			return
+		}
+		if _, err := b.ctrl.StatusView(ctx, ln.Actor, inv.TaskID); err != nil {
+			writeInviteAccessErr(w, err)
+			return
+		}
+		b.ctrl.ServeTaskEvents(w, r, inv.TaskID, func(checkCtx context.Context) (control.TaskStatusView, error) {
+			curInv, curLn, _, aErr := b.authorizeInviteTask(checkCtx, inviteID, inv.TaskID, tgID)
+			if aErr != nil {
+				return control.TaskStatusView{}, aErr
+			}
+			return b.ctrl.StatusView(checkCtx, curLn.Actor, curInv.TaskID)
+		})
+	})
+
 	mux.HandleFunc("GET /v1/telegram/invites/{id}/result", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		_, tgID, _, st, code, msg := b.authenticateInviteCaller(r, auth)

@@ -96,7 +96,9 @@ func mentionRoute(m *Message, rest string) string {
 // groupHelpLines lists the group commands; /help and usage notices share them.
 func groupHelpLines(l lang, name string) []string {
 	return []string{
-		trf(l, "%s [#方案] [订阅]　发起测试", hcode("/test@"+name)),
+		trf(l, "%s [#方案] [订阅]　发起测试（同样支持 /speed /uspeed /topo /re）", hcode("/test@"+name)),
+		trf(l, "%s 订阅链接　查询订阅流量并自动清理原消息", hcode("/subinfo@"+name)),
+		trf(l, "%s [关键词]　查看本群可见执行后端健康与延迟", hcode("/checkslave@"+name)),
 		trf(l, "%s [open] [#方案] [包含] [排除]　发起测试邀请；回复成员可定向邀请", hcode("/invite@"+name)),
 		trf(l, "%s 订阅链接　同 %s；只发 %s 即发起测试邀请", hcode("@"+name), hcode("/test@"+name), hcode("@"+name)),
 	}

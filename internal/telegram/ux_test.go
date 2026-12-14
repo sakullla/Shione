@@ -337,9 +337,9 @@ func TestUnsupportedProtocolShowsActionableGuidanceWithoutButtons(t *testing.T) 
 	ctx := context.Background()
 
 	// Chinese private chat
-	reply := e.send(200, "socks5://user:pass@127.0.0.1:1080#my-socks")
-	if !strings.Contains(reply, "socks5://") || !strings.Contains(reply, "Clash/Mihomo YAML") {
-		t.Fatalf("expected actionable socks5 guidance, got: %q", reply)
+	reply := e.send(200, "wireguard://user:pass@127.0.0.1:51820#my-wg")
+	if !strings.Contains(reply, "wireguard://") || !strings.Contains(reply, "Clash/Mihomo YAML") {
+		t.Fatalf("expected actionable wireguard guidance, got: %q", reply)
 	}
 	card := e.api.cardAt(t, 200, 0)
 	if len(card.Markup.Rows) != 1 || len(card.Markup.Rows[0]) != 1 || card.Markup.Rows[0][0].Text != "❓ 使用帮助" {
@@ -347,12 +347,12 @@ func TestUnsupportedProtocolShowsActionableGuidanceWithoutButtons(t *testing.T) 
 	}
 
 	// English private chat
-	if err := e.bot.HandleUpdate(ctx, Update{Message: &Message{MessageID: 10, From: &User{ID: 200, LanguageCode: "en-US"}, Chat: Chat{ID: 200, Type: "private"}, Text: "socks5://127.0.0.1:1080"}}); err != nil {
+	if err := e.bot.HandleUpdate(ctx, Update{Message: &Message{MessageID: 10, From: &User{ID: 200, LanguageCode: "en-US"}, Chat: Chat{ID: 200, Type: "private"}, Text: "wireguard://127.0.0.1:51820"}}); err != nil {
 		t.Fatal(err)
 	}
 	enCard := e.api.cardAt(t, 200, 0)
-	if !strings.Contains(enCard.Text, "Unsupported share link protocol: socks5://") || hasHan(enCard.Text) {
-		t.Fatalf("unexpected English socks5 error: %q", enCard.Text)
+	if !strings.Contains(enCard.Text, "Unsupported share link protocol: wireguard://") || hasHan(enCard.Text) {
+		t.Fatalf("unexpected English wireguard error: %q", enCard.Text)
 	}
 	if len(enCard.Markup.Rows) != 1 || enCard.Markup.Rows[0][0].Text != "❓ Help" {
 		t.Fatalf("English zero-valid-node card should only link the help: %+v", enCard.Markup.Rows)
@@ -369,19 +369,19 @@ func TestUnsupportedProtocolShowsActionableGuidanceWithoutButtons(t *testing.T) 
 		t.Fatalf("clear filter button style = %q, want danger", got)
 	}
 
-	// Group /test replying to socks5:// shows actionable guidance without leaking credentials.
+	// Group /test replying to wireguard:// shows actionable guidance without leaking credentials.
 	setupGroup(t, e)
 	group := Chat{ID: -10001, Type: "supergroup"}
 	msg := &Message{
 		From: &User{ID: 200}, Chat: group, ThreadID: 88, MessageID: 91, Text: "/test@TestBot",
-		ReplyTo: &Message{From: &User{ID: 200}, Chat: group, ThreadID: 88, MessageID: 90, Text: "socks5://secretuser:secretpass@1.2.3.4:1080#PrivateNode"},
+		ReplyTo: &Message{From: &User{ID: 200}, Chat: group, ThreadID: 88, MessageID: 90, Text: "wireguard://secretuser:secretpass@1.2.3.4:51820#PrivateNode"},
 	}
 	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
 		t.Fatal(err)
 	}
 	groupErr := e.api.cardAt(t, -10001, 88).Text
-	if !strings.Contains(groupErr, "socks5://") || !strings.Contains(groupErr, "Clash/Mihomo YAML") {
-		t.Fatalf("group socks5 error = %q", groupErr)
+	if !strings.Contains(groupErr, "wireguard://") || !strings.Contains(groupErr, "Clash/Mihomo YAML") {
+		t.Fatalf("group wireguard error = %q", groupErr)
 	}
 	if strings.Contains(groupErr, "secret") || strings.Contains(groupErr, "PrivateNode") {
 		t.Fatalf("group error leaked source secrets: %q", groupErr)
@@ -390,7 +390,7 @@ func TestUnsupportedProtocolShowsActionableGuidanceWithoutButtons(t *testing.T) 
 	// Group /test replying to text with secrets/spaces before "://" must not echo raw prefix.
 	msgPrefixSecret := &Message{
 		From: &User{ID: 200}, Chat: group, ThreadID: 89, MessageID: 93, Text: "/test@TestBot",
-		ReplyTo: &Message{From: &User{ID: 200}, Chat: group, ThreadID: 89, MessageID: 92, Text: "token=secret123 socks5://1.2.3.4:1080"},
+		ReplyTo: &Message{From: &User{ID: 200}, Chat: group, ThreadID: 89, MessageID: 92, Text: "token=secret123 wireguard://1.2.3.4:51820"},
 	}
 	if err := e.bot.HandleUpdate(ctx, Update{Message: msgPrefixSecret}); err != nil {
 		t.Fatal(err)

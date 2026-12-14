@@ -242,6 +242,8 @@ func resolvePresetToken(cat control.CatalogView, token string) resolvedPreset {
 		alias = "fast"
 	case "all":
 		alias = "full"
+	case "topo":
+		alias = "topology"
 	}
 	for _, qp := range cat.QuickPresets {
 		if strings.EqualFold(qp.ID, alias) || strings.EqualFold(qp.Name, t) {
@@ -309,7 +311,28 @@ func (b *Bot) buildDirectRequest(ctx context.Context, actor, groupID string, inp
 		return req, cat, nil, err
 	}
 	notes, err := applyTestOverrides(l, cat, &req, launch.Overrides)
-	return req, cat, notes, err
+	if err != nil {
+		return req, cat, nil, err
+	}
+	if launch.Preset != "" {
+		resolved := resolvePresetToken(cat, launch.Preset)
+		if resolved.Found && resolved.Kind == "quick" {
+			if len(launch.Overrides.Backends) > 0 && len(req.Backends) > 0 {
+				if scopedCat, cErr := b.ctrl.LightCatalog(ctx, actor, groupID, req.Backends); cErr == nil {
+					if scopedResolved := resolvePresetToken(scopedCat, resolved.Quick.ID); scopedResolved.Found && scopedResolved.Kind == "quick" {
+						req.Items = append([]string(nil), scopedResolved.Quick.Items...)
+					}
+				}
+			}
+			if resolved.Quick.ID == "uspeed" && len(req.Items) == 0 {
+				return req, cat, nil, errors.New(tr(l, "⚠️ 当前所选后端未启用上传测速目标，无法执行上传测速（/uspeed）"))
+			}
+			if resolved.Quick.ID == "topology" && len(req.Items) == 0 {
+				return req, cat, nil, errors.New(tr(l, "⚠️ 当前所选后端未启用拓扑检测目标，无法执行拓扑分析（/topo）"))
+			}
+		}
+	}
+	return req, cat, notes, nil
 }
 
 func (b *Bot) baseDirectRequest(ctx context.Context, actor, groupID string, input control.InputRequest, presetToken string, l lang) (control.SubmitRequest, control.CatalogView, error) {
@@ -444,6 +467,8 @@ func (b *Bot) directBlockHint(l lang, err error) string {
 			return quotaExceededText(l, q)
 		}
 		return tr(l, "💳 额度不足，可减少节点或改做轻量检查")
+	case reqErr.Code == control.CodeRateLimited:
+		return rateLimitedText(l, reqErr)
 	case reqErr.Code == control.CodeBackendOffline:
 		return tr(l, "🔴 所选后端离线，请切换在线后端")
 	case reqErr.Code == control.CodeItemDisabled:

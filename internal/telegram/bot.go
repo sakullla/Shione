@@ -1321,7 +1321,7 @@ func (b *Bot) handleParams(ctx context.Context, sess *session, args string) erro
 		}
 		key, value, ok := strings.Cut(field, "=")
 		if !ok {
-			return b.commandHint(ctx, sess, "用法：/params concurrency=8 latency=5 download=15 upload=15 dl_threads=4 ul_threads=4 timeout=90 single=5 limit_down=100 sort=latency_asc", choice{lblParams, "params", ""})
+			return b.commandHint(ctx, sess, "用法：/params concurrency=8 latency=5 download=15 upload=15 dl_threads=4 ul_threads=4 timeout=90 single=5 limit_down=100 sort=latency_asc mode=parallel|serial", choice{lblParams, "params", ""})
 		}
 		k := strings.ToLower(key)
 		if k == "sort" || k == "sort_by" {
@@ -1330,6 +1330,18 @@ func (b *Bot) handleParams(ctx context.Context, sess *session, args string) erro
 				return b.commandHint(ctx, sess, trf(sess.lang, "❌ 不支持的排序方式：%s", esc(value)), choice{lblParams, "params", ""})
 			}
 			next.SortBy = v
+			continue
+		}
+		if k == "mode" || k == "backend_mode" {
+			if strings.EqualFold(strings.TrimSpace(value), "default") {
+				next.BackendMode = ""
+				continue
+			}
+			mode, valid := parseBackendModeValue(value)
+			if !valid {
+				return b.commandHint(ctx, sess, trf(sess.lang, "❌ 不支持的多后端调度模式：%s（支持 parallel/serial）", esc(value)), choice{lblParams, "params", ""})
+			}
+			next.BackendMode = mode
 			continue
 		}
 		n, err := strconv.Atoi(value)
@@ -1843,6 +1855,8 @@ func localizeControlError(l lang, reqErr *control.RequestError) string {
 	switch {
 	case reqErr.Code == control.CodeQuotaExceeded && isQuota:
 		out = quotaExceededText(l, quota)
+	case reqErr.Code == control.CodeRateLimited:
+		out = rateLimitedText(l, reqErr)
 	case reqErr.Code == control.CodeInvalid && isSpeed:
 		out = speedExceededText(l, speed)
 	case reqErr.Code == control.CodeInvalid && isConc:

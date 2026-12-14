@@ -70,6 +70,7 @@ func (b *Bot) keys(ctx context.Context, s *session, rows [][]choice) (keyboard, 
 			version := s.Version
 			switch item.command {
 			case "status", "pages", "page", "morepages", "pages-all", "live-report", "retest", "retest-backend", "retest-preset", "stop", "share", "home", "help", "settings",
+				"checkslave-refresh", "group-checkslave-refresh",
 				"inv-page", "inv-pages", "inv-pages-all", "inv-dm-confirm", "inv-dm-abandon", "inv-dm-presets", "inv-dm-set-preset",
 				"inv-dm-items", "inv-dm-item-cat", "inv-dm-item-toggle", "inv-dm-filter", "inv-dm-resend", "inv-dm-back",
 				"inv-cfg", "inv-back", "inv-cancel", "inv-reissue", "inv-presets", "inv-set-quick", "inv-set-rule",
@@ -273,7 +274,7 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	bare, query, target, _ := splitCommandQuery(command[0])
 	cmd, at := "/"+bare, target != ""
 	switch cmd {
-	case "/start", "/new", "/test", "/help", "/invite":
+	case "/start", "/new", "/test", "/speed", "/uspeed", "/topo", "/re", "/subinfo", "/traffic", "/checkslave", "/checkslaves", "/help", "/invite":
 	default:
 		return nil
 	}
@@ -285,7 +286,7 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	// @bot, or a reply to one of its own messages. A /test without @bot that
 	// replies to a member (koipy's usual pattern) only gets the usage notice.
 	if !at && cmd != "/invite" && (m.ReplyTo == nil || m.ReplyTo.From == nil || !m.ReplyTo.From.IsBot) {
-		if cmd == "/test" {
+		if cmd == "/test" || cmd == "/speed" || cmd == "/uspeed" || cmd == "/topo" {
 			return b.bareTestNotice(ctx, m, args)
 		}
 		return nil
@@ -320,13 +321,22 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 		if m.Document != nil || looksImportable(args) {
 			sensitive = append(sensitive, m.MessageID)
 		}
-		if cmd == "/test" && replyImportable(m) {
+		if (cmd == "/test" || cmd == "/speed" || cmd == "/uspeed" || cmd == "/topo" || cmd == "/subinfo" || cmd == "/traffic") && replyImportable(m) {
 			sensitive = append(sensitive, m.ReplyTo.MessageID)
 		}
 		return b.groupOnboardingCard(ctx, m, l, err, sensitive)
 	}
 	if cmd == "/help" {
 		return say(hb(tr(l, "汐音 · 群组")) + "\n" + strings.Join(groupHelpLines(l, name), "\n"))
+	}
+	if cmd == "/subinfo" || cmd == "/traffic" {
+		return b.handleGroupSubInfo(ctx, m, actor, groupID, args, l)
+	}
+	if cmd == "/checkslave" || cmd == "/checkslaves" {
+		return b.handleGroupCheckSlave(ctx, m, actor, groupID, query, args, l)
+	}
+	if cmd == "/re" {
+		return b.handleGroupQuickRetest(ctx, m, actor, groupID, query, args, l)
 	}
 	if cmd == "/invite" {
 		_, _, _, inviteArgs := splitCommandQuery(text)
@@ -335,7 +345,7 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	if cmd == "/start" || cmd == "/new" {
 		return b.startGroupInvite(ctx, m, actor, g, l, false, "")
 	}
-	staged, source, hasInput, e := b.groupTestInput(ctx, m, actor, query, args, l)
+	staged, source, hasInput, e := b.groupTestInputWithPreset(ctx, m, actor, query, args, shortcutPresetFor(bare), l)
 	if e != nil {
 		if m.Document != nil || looksImportable(args) {
 			if delErr := b.queueSensitiveDelete(ctx, m.Chat.ID, m.MessageID, m.From.ID); delErr != nil {
@@ -404,6 +414,10 @@ func replySource(m *Message) (*Document, string) {
 // arguments (parseTestArgs) choose the input, filters, backends and
 // parameters, then the test starts directly.
 func (b *Bot) handleTestCommand(ctx context.Context, s *session, m *Message, query, args string) error {
+	return b.handleTestCommandWithPreset(ctx, s, m, query, args, "test", "")
+}
+
+func (b *Bot) handleTestCommandWithPreset(ctx context.Context, s *session, m *Message, query, args, cmd, defaultPreset string) error {
 	if ok, err := b.requireUser(ctx, s); !ok || err != nil {
 		return err
 	}
@@ -419,6 +433,9 @@ func (b *Bot) handleTestCommand(ctx context.Context, s *session, m *Message, que
 	if err != nil {
 		return b.reply(ctx, s.ChatID, esc(err.Error()))
 	}
+	if parsed.Launch.Preset == "" && defaultPreset != "" {
+		parsed.Launch.Preset = defaultPreset
+	}
 	switch {
 	case m.Document != nil:
 		b.sendTyping(s.ChatID, s.ThreadID, "typing")
@@ -432,6 +449,9 @@ func (b *Bot) handleTestCommand(ctx context.Context, s *session, m *Message, que
 	case replyText != "":
 		b.sendTyping(s.ChatID, s.ThreadID, "typing")
 		return b.handleDirectInput(ctx, s, replyText, parsed.Launch)
+	}
+	if defaultPreset != "" {
+		return b.card(ctx, s, shortcutUsageText(s.lang, cmd), []choice{{lblHelp, "help", ""}, homeChoice()})
 	}
 	return b.testUsageCard(ctx, s)
 }
@@ -540,10 +560,21 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 		if args != "" {
 			return actionErr
 		}
-	case strings.HasPrefix(rawText, "/") && cmd == "test":
+	case strings.HasPrefix(rawText, "/") && (cmd == "test" || cmd == "speed" || cmd == "uspeed" || cmd == "topo"):
 		s.Pending = ""
 		_, query, _, _ := splitCommandQuery(rawText)
-		actionErr = b.handleTestCommand(ctx, s, m, query, args)
+		actionErr = b.handleTestCommandWithPreset(ctx, s, m, query, args, cmd, shortcutPresetFor(cmd))
+	case strings.HasPrefix(rawText, "/") && (cmd == "subinfo" || cmd == "traffic"):
+		s.Pending = ""
+		actionErr = b.handleSubInfoCommand(ctx, s, m, args)
+	case strings.HasPrefix(rawText, "/") && (cmd == "checkslave" || cmd == "checkslaves"):
+		s.Pending = ""
+		_, query, _, _ := splitCommandQuery(rawText)
+		actionErr = b.handleCheckSlaveCommand(ctx, s, query, args)
+	case strings.HasPrefix(rawText, "/") && cmd == "re":
+		s.Pending = ""
+		_, query, _, _ := splitCommandQuery(rawText)
+		actionErr = b.handleQuickRetestCommand(ctx, s, query, args)
 	case strings.HasPrefix(rawText, "/") && cmd == "preview":
 		s.Pending = ""
 		s.ConfirmMode = false
@@ -823,7 +854,9 @@ func taskListLabel(l lang, task model.TaskStatus) string {
 	}
 	head := stateIcon(task.State) + " " + task.CreatedAt.Local().Format("01/02 15:04")
 	tail := ""
-	if n := task.Progress.NodesTotal; n > 0 {
+	if task.State == model.TaskPending && task.QueuePosition > 0 {
+		tail = " · " + trf(l, "排队#%d", task.QueuePosition)
+	} else if n := task.Progress.NodesTotal; n > 0 {
 		tail = " · " + trf(l, "%d节点", n)
 	}
 	budget := 32 - len([]rune(head)) - len([]rune(tail)) - 3

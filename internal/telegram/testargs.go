@@ -22,13 +22,14 @@ type testOverrides struct {
 	// Include and Exclude are case-insensitive RE2 patterns ("(?i)…").
 	Include  string `json:"include,omitempty"`
 	Exclude  string `json:"exclude,omitempty"`
-	SortBy   string `json:"sort_by,omitempty"`
-	Duration int    `json:"duration,omitempty"`
-	Thread   int    `json:"thread,omitempty"`
+	SortBy      string `json:"sort_by,omitempty"`
+	Duration    int    `json:"duration,omitempty"`
+	Thread      int    `json:"thread,omitempty"`
+	BackendMode string `json:"backend_mode,omitempty"`
 }
 
 func (o testOverrides) empty() bool {
-	return len(o.Backends) == 0 && o.Include == "" && o.Exclude == "" && o.SortBy == "" && o.Duration == 0 && o.Thread == 0
+	return len(o.Backends) == 0 && o.Include == "" && o.Exclude == "" && o.SortBy == "" && o.Duration == 0 && o.Thread == 0 && o.BackendMode == ""
 }
 
 // testLaunch is everything /test asks for besides the node input.
@@ -247,6 +248,12 @@ func parseTestQuery(l lang, raw string) (testOverrides, []string, error) {
 			} else {
 				ov.Thread = n
 			}
+		case "mode", "m", "backend_mode":
+			mode, ok := parseBackendModeValue(value)
+			if !ok {
+				return ov, nil, errors.New(trf(l, "❌ 不支持的多后端调度模式：%s（支持 parallel/serial）", value))
+			}
+			ov.BackendMode = mode
 		default:
 			if !slices.Contains(unknown, key) {
 				unknown = append(unknown, key)
@@ -254,9 +261,22 @@ func parseTestQuery(l lang, raw string) (testOverrides, []string, error) {
 		}
 	}
 	if len(unknown) > 0 {
-		notes = append(notes, trf(l, "ℹ️ 已忽略未知参数：%s（支持 s、include、exclude、sort、d、t）", esc(strings.Join(unknown, ", "))))
+		notes = append(notes, trf(l, "ℹ️ 已忽略未知参数：%s（支持 s、include、exclude、sort、d、t、mode）", esc(strings.Join(unknown, ", "))))
 	}
 	return ov, notes, nil
+}
+
+// parseBackendModeValue maps user-entered mode tokens (parallel/p/并发 or
+// serial/s/串行) to a canonical model.BackendMode constant.
+func parseBackendModeValue(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case model.BackendModeParallel, "p", "par", "并发", "并行", "并发联测":
+		return model.BackendModeParallel, true
+	case model.BackendModeSerial, "s", "seq", "serial_order", "串行", "顺序", "串行依次":
+		return model.BackendModeSerial, true
+	default:
+		return "", false
+	}
 }
 
 // koipySort maps a koipy sort name or shorthand (or a Shione sort id) to a
@@ -438,7 +458,7 @@ func applyTestOverrides(l lang, cat control.CatalogView, req *control.SubmitRequ
 		req.Filter.Exclude = nil
 		req.Filter.ExcludeRegex = ov.Exclude
 	}
-	if ov.SortBy != "" || ov.Duration > 0 || ov.Thread > 0 {
+	if ov.SortBy != "" || ov.Duration > 0 || ov.Thread > 0 || ov.BackendMode != "" {
 		var p control.Params
 		if req.Params != nil {
 			p = *req.Params
@@ -452,6 +472,9 @@ func applyTestOverrides(l lang, cat control.CatalogView, req *control.SubmitRequ
 		}
 		if ov.Thread > 0 {
 			p.Concurrency = ov.Thread
+		}
+		if ov.BackendMode != "" {
+			p.BackendMode = ov.BackendMode
 		}
 		req.Params = &p
 	}

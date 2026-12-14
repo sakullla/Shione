@@ -175,7 +175,13 @@ func (b *Bot) storedGroupDeliveryFailureNote(ctx context.Context, d delivery, l 
 }
 
 func (b *Bot) groupCardBody(ctx context.Context, d delivery, l lang, summary control.TaskSummary, failureNote string) string {
-	body := b.withCardNotes(ctx, d, groupSummary(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now()))
+	var qPos, qLen int
+	if summary.State == model.TaskPending {
+		if st, err := b.ctrl.Status(ctx, d.Actor, d.Task); err == nil {
+			qPos, qLen = st.QueuePosition, st.QueueLength
+		}
+	}
+	body := b.withCardNotes(ctx, d, groupSummaryWithQueue(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, qPos, qLen, b.now()))
 	if !summary.State.Terminal() {
 		return body
 	}
@@ -390,7 +396,13 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 		summary, e := b.ctrl.Summary(cardCtx, d.Actor, d.Task)
 		err = e
 		if err == nil {
-			body = groupSummary(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, b.now())
+			var qPos, qLen int
+			if summary.State == model.TaskPending {
+				if st, sErr := b.ctrl.Status(cardCtx, d.Actor, d.Task); sErr == nil {
+					qPos, qLen = st.QueuePosition, st.QueueLength
+				}
+			}
+			body = groupSummaryWithQueue(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, qPos, qLen, b.now())
 			if summary.State.Terminal() && !groupImage && suppressReason != "" {
 				body += "\n" + tr(l, suppressReason)
 			}
@@ -824,12 +836,19 @@ func (b *Bot) checkDeliveryAccess(ctx context.Context, d delivery) error {
 // groupSummary is the topic card body: counts only, never node names, inputs
 // or task IDs.
 func groupSummary(l lang, state model.TaskState, nodes, ok, failed int, p model.Progress, now time.Time) string {
+	return groupSummaryWithQueue(l, state, nodes, ok, failed, p, 0, 0, now)
+}
+
+func groupSummaryWithQueue(l lang, state model.TaskState, nodes, ok, failed int, p model.Progress, queuePos, queueLen int, now time.Time) string {
 	terminal := state.Terminal()
 	head := stateBadge(l, state)
 	var block []string
 	if !terminal && p.Total > 0 {
 		head = fmt.Sprintf("%s · %.0f%%", head, p.Percent())
 		block = append(block, progressBar(p.Percent()))
+	}
+	if qLine := queuePositionFact(l, state, queuePos, queueLen); qLine != "" {
+		block = append(block, qLine)
 	}
 	block = append(block, trf(l, "节点 %d · 成功 %d · 失败 %d", nodes, ok, failed))
 	if !terminal && p.Total > 0 {
