@@ -46,6 +46,7 @@ export interface PngStudioPanelProps {
   onPngSortByChange: (v: string) => void;
   pngMaskIP: boolean;
   onPngMaskIPChange: (v: boolean) => void;
+  maskIPLocked?: boolean;
   pngTitle: string;
   onPngTitleChange: (v: string) => void;
   pngBrand: string;
@@ -87,6 +88,7 @@ export function PngStudioPanel({
   onPngSortByChange,
   pngMaskIP,
   onPngMaskIPChange,
+  maskIPLocked = false,
   pngTitle,
   onPngTitleChange,
   pngBrand,
@@ -257,11 +259,17 @@ export function PngStudioPanel({
       </div>
 
       <div className="pt-1">
-        <Toggle
-          checked={pngMaskIP}
-          onChange={onPngMaskIPChange}
-          label={t("隐藏 / 脱敏 IP 地址")}
-        />
+        {maskIPLocked ? (
+          <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/50 px-3 py-2 text-[11.5px] text-[var(--muted)]">
+            {t("只读分享页已强制开启 IP 地址脱敏保护。")}
+          </div>
+        ) : (
+          <Toggle
+            checked={pngMaskIP}
+            onChange={onPngMaskIPChange}
+            label={t("隐藏 / 脱敏 IP 地址")}
+          />
+        )}
       </div>
 
       {onSavePrefs && (

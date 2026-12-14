@@ -34,6 +34,22 @@ export function friendlyMessage(
   const code = typeof data?.code === "string" ? data.code : "";
   const details = (data?.details || {}) as Record<string, unknown>;
 
+  if (code === "rate_limited") {
+    const retry = Math.max(
+      0,
+      Math.ceil(Number(details.retry_after_seconds || 0))
+    );
+    const scope = String(details.scope || "");
+    if (scope === "group") {
+      return retry > 0
+        ? t("本群提交过于频繁，请 {0} 秒后重试。", retry)
+        : t("本群提交过于频繁，请稍后重试。");
+    }
+    return retry > 0
+      ? t("提交过于频繁，请 {0} 秒后重试。", retry)
+      : t("提交过于频繁，请稍后重试。");
+  }
+
   if (code === "quota_exceeded" && details) {
     const resMap: Record<string, string> = {
       tasks: t("月任务数"),
@@ -216,8 +232,26 @@ export function friendlyMessage(
   if (/already belongs to a .* backend/i.test(message)) {
     return t("该 ID 已被其他类型的测速后端占用，请更换其他 ID。");
   }
+  if (message === "zero-retention tasks cannot be shared") {
+    return t("零存留任务不支持创建公开分享链接。");
+  }
+  if (message === "public sharing is disabled for this group") {
+    return t("本群尚未开启公开分享开关，请联系群管理员在群空间管理中启用。");
+  }
   if (
-    /^(?:probe\[\d+\][^:]*:|id:|name:|url:|method:|headers:|timeout_seconds:|single_timeout_seconds:|script_timeout_seconds:|concurrency:|(?:restricted|full|partial)(?:\.[a-z_]+|_url_regex)?:|partial_label:|region_regex:|region_source:|match:|scale:|theme:|sort_by:|page_size:|title:|brand:|footer:|invalid (?:report defaults|report preferences|report query):)/i.test(
+    message ===
+    "only the task initiator or an administrator can manage share links"
+  ) {
+    return t("仅任务发起人或实例管理员可管理分享链接。");
+  }
+  if (message === "maximum number of active API tokens reached") {
+    return t("有效 API Token 数量已达上限，请先吊销不再使用的 Token。");
+  }
+  if (message === "token name is required") {
+    return t("请填写 API Token 名称。");
+  }
+  if (
+    /^(?:probe\[\d+\][^:]*:|id:|name:|url:|method:|headers:|timeout_seconds:|single_timeout_seconds:|script_timeout_seconds:|concurrency:|(?:restricted|full|partial)(?:\.[a-z_]+|_url_regex)?:|partial_label:|region_regex:|region_source:|match:|scale:|theme:|sort_by:|page_size:|title:|brand:|footer:|watermark_text:|watermark_opacity:|color_preset:|latency_thresholds|speed_thresholds|invalid (?:report defaults|report preferences|report query):)/i.test(
       message
     )
   ) {
@@ -269,11 +303,30 @@ export async function api<T = unknown>(
   }
 
   if (!res.ok) {
+    if (res.status === 429) {
+      const retryHeader = Number(res.headers.get("Retry-After") || 0);
+      if (typeof data.code !== "string") {
+        data.code = "rate_limited";
+      }
+      if (retryHeader > 0) {
+        const curDetails =
+          data.details && typeof data.details === "object"
+            ? (data.details as Record<string, unknown>)
+            : {};
+        if (!curDetails.retry_after_seconds) {
+          data.details = {
+            ...curDetails,
+            retry_after_seconds: Math.ceil(retryHeader),
+          };
+        }
+      }
+    }
     const statusMsgs: Record<number, string> = {
       401: "会话已失效，请重新登录。",
       403: "当前账号没有此操作的权限。",
       404: "此记录不存在或已不可访问。",
       409: "内容已变更，请重新预览并确认。",
+      429: "提交过于频繁，请稍后重试。",
     };
     const rawMsg = typeof data.error === "string" ? data.error : "";
     const friendly = friendlyMessage(rawMsg, data);

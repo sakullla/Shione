@@ -47,6 +47,33 @@ export interface BackendView {
   hidden?: boolean;
   agent_build?: string;
   legacy_agent?: boolean;
+  probe_latency_ms?: number;
+  probe_checked_at?: string | null;
+  consecutive_failures?: number;
+}
+
+export interface BackendCheckItem {
+  id: string;
+  name: string;
+  kind: BackendView["kind"];
+  state: BackendView["state"];
+  latency_ms?: number;
+  checked_at?: string | null;
+  version?: string;
+  kernel?: KernelVersion;
+  consecutive_failures?: number;
+  summary?: string;
+  error?: string;
+}
+
+export interface BackendCheckResult {
+  group_id?: string;
+  checked_at: string;
+  total: number;
+  online: number;
+  degraded: number;
+  offline: number;
+  backends: BackendCheckItem[];
 }
 
 export interface AgentCommands {
@@ -238,9 +265,15 @@ export interface TaskParams {
   script_timeout_seconds?: number;
   concurrency?: number;
   sort_by?: string;
+  backend_mode?: "" | "parallel" | "serial" | string;
 }
 
 export type ReportTheme = "light" | "dark" | "ocean" | "paper";
+export type ReportColorPreset =
+  | "default"
+  | "vivid"
+  | "high_contrast"
+  | "ocean_grad";
 
 export type BackendSelectionMode =
   | "auto_single"
@@ -260,6 +293,12 @@ export interface ReportPreferences {
   mask_ip?: boolean;
   page_size?: number;
   view_mode?: "" | "matrix" | "topology" | string;
+  watermark_enabled?: boolean;
+  watermark_text?: string;
+  watermark_opacity?: number;
+  color_preset?: ReportColorPreset | string;
+  latency_thresholds?: number[];
+  speed_thresholds?: number[];
 }
 
 export interface UserPreferences {
@@ -368,6 +407,20 @@ export interface InvalidEntry {
   message: string;
 }
 
+export interface SubscriptionUserInfo {
+  upload: number;
+  download: number;
+  total: number;
+  expire: number;
+}
+
+export interface SubInfoResponse {
+  available: boolean;
+  source?: string;
+  subscription_info?: SubscriptionUserInfo | null;
+  message?: string;
+}
+
 export interface PreviewResponse {
   draft_id: string;
   draft_number?: number;
@@ -395,6 +448,7 @@ export interface PreviewResponse {
   invalid?: InvalidEntry[];
   warnings?: string[];
   duplicate_names?: string[];
+  subscription_info?: SubscriptionUserInfo | null;
 }
 
 export interface BackendProgress {
@@ -431,6 +485,8 @@ export interface TaskStatus {
   updated_at: string;
   state: "pending" | "running" | "partial" | "completed" | "failed" | "canceling" | "canceled" | string;
   progress: TaskProgress;
+  queue_position?: number;
+  queue_length?: number;
   backend_progress?: Record<string, BackendProgress>;
   failure?: Failure | null;
   ephemeral?: boolean;
@@ -544,6 +600,7 @@ export interface TaskResult {
   sort_by?: string;
   node_order: string[];
   node_names: Record<string, string>;
+  node_keys?: Record<string, string>;
   node_protocols?: Record<string, string>;
   node_entrances?: Record<string, NetworkInfo[]>;
   node_entrance_notes?: Record<string, string>;
@@ -698,6 +755,16 @@ export interface GeoSourceStatus {
   error?: string;
 }
 
+export interface TaskSettings {
+  max_backends: number;
+  max_concurrent_tasks?: number;
+  serialize_same_backend_bandwidth?: boolean;
+  submit_rate_limit_per_minute?: number;
+  group_submit_rate_limit_per_minute?: number;
+  health_probe_interval_seconds?: number;
+  health_probe_failure_threshold?: number;
+}
+
 export interface SystemSettingsView {
   retention: RetentionStatus;
   targets: TargetSpec[];
@@ -710,7 +777,7 @@ export interface SystemSettingsView {
   compat: CompatSettings;
   runtime: RuntimeStatus;
   speed: SpeedLimits;
-  task: { max_backends: number };
+  task: TaskSettings;
   geo?: GeoSourceStatus[];
 }
 
@@ -742,6 +809,48 @@ export interface GroupPolicy {
   direct_image?: boolean;
   default_items?: string[];
   default_backends?: string[];
+  allow_public_share?: boolean;
+}
+
+export interface TaskShare {
+  id: string;
+  task_id: string;
+  token: string;
+  share_path: string;
+  created_by: string;
+  created_at: string;
+  expires_at: string;
+  revoked_at?: string | null;
+  active: boolean;
+}
+
+export interface SharedMeta {
+  expires_at: string;
+  read_only: boolean;
+}
+
+export interface SharedTaskView {
+  share: SharedMeta;
+  status: TaskStatus;
+  result: TaskResult;
+}
+
+export interface APITokenView {
+  id: string;
+  user_id: string;
+  name: string;
+  token_prefix: string;
+  created_by: string;
+  created_at: string;
+  expires_at?: string | null;
+  last_used_at?: string | null;
+  revoked_at?: string | null;
+  active: boolean;
+  expired?: boolean;
+}
+
+export interface APITokenCreated extends APITokenView {
+  token: string;
 }
 
 export interface Group extends GroupAllocation {

@@ -12,6 +12,8 @@ import { SetupPage } from "@/pages/SetupPage";
 import { WorkbenchPage } from "@/pages/WorkbenchPage";
 import { HistoryPage } from "@/pages/HistoryPage";
 import { TaskDetailPage } from "@/pages/TaskDetailPage";
+import { ComparePage } from "@/pages/ComparePage";
+import { SharePage } from "@/pages/SharePage";
 import { AccountPage } from "@/pages/AccountPage";
 import { InvitePage } from "@/pages/InvitePage";
 
@@ -39,6 +41,17 @@ function WorkspaceRouter() {
       setAllowInviteLogin(false);
     }
   }, [stage, route.rawPage, route.id]);
+
+  if (route.rawPage === "share") {
+    return (
+      <ErrorBoundary
+        resetKey={`share/${route.shareToken || route.id}`}
+        onHome={() => navigateTo("home")}
+      >
+        <SharePage token={route.shareToken || route.id} />
+      </ErrorBoundary>
+    );
+  }
 
   if (stage === "loading") {
     return (
@@ -131,7 +144,12 @@ function WorkspaceRouter() {
           />
         )}
         {route.page === "history" &&
-          (route.rawPage === "task" && route.id ? (
+          (route.rawPage === "compare" ? (
+            <ComparePage
+              taskAId={route.compareA || ""}
+              taskBId={route.compareB || ""}
+            />
+          ) : route.rawPage === "task" && route.id ? (
             <TaskDetailPage taskKey={route.id} />
           ) : (
             <HistoryPage />

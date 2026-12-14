@@ -4,7 +4,9 @@ import {
   CheckSquare,
   ChevronRight,
   Clock,
+  Columns3,
   History,
+  Hourglass,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -521,6 +523,32 @@ export function HistoryPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {selected.size === 2 && (
+            <button
+              type="button"
+              onClick={() => {
+                const pair = Array.from(selected)
+                  .map((id) => tasks.find((x) => x.task_id === id))
+                  .filter((x): x is TaskStatus => Boolean(x))
+                  .sort(
+                    (a, b) =>
+                      Date.parse(a.created_at || "") -
+                      Date.parse(b.created_at || "")
+                  );
+                const [idA, idB] =
+                  pair.length === 2
+                    ? [pair[0].task_id, pair[1].task_id]
+                    : Array.from(selected);
+                navigateTo(
+                  `compare?a=${encodeURIComponent(idA)}&b=${encodeURIComponent(idB)}`
+                );
+              }}
+              className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
+            >
+              <Columns3 className="h-3.5 w-3.5" />
+              {t("对比所选")}
+            </button>
+          )}
           {selected.size > 0 && (
             <button
               type="button"
@@ -698,8 +726,28 @@ export function HistoryPage() {
                             ) : null}
                             <Badge tone={statusTone(task.state)}>
                               {statusLabel(task.state)}
-                              {!terminal ? ` ${pct}%` : ""}
+                              {!terminal &&
+                              !(
+                                task.state === "pending" &&
+                                Number(task.queue_position || 0) > 0
+                              )
+                                ? ` ${pct}%`
+                                : ""}
                             </Badge>
+                            {task.state === "pending" &&
+                              Number(task.queue_position || 0) > 0 && (
+                                <Badge tone="warn" className="tabular-nums">
+                                  <Hourglass className="h-3 w-3" />
+                                  {t(
+                                    "排队第 {0}/{1} 位",
+                                    task.queue_position || 1,
+                                    Math.max(
+                                      task.queue_position || 1,
+                                      task.queue_length || 0
+                                    )
+                                  )}
+                                </Badge>
+                              )}
                             {task.ephemeral && (
                               <Badge tone="warn">
                                 <Shield className="h-3 w-3" />
@@ -708,19 +756,29 @@ export function HistoryPage() {
                             )}
                           </div>
 
-                          {/* Live flowing progress bar when running, or pass-rate micro-bar when terminal */}
+                          {/* Live flowing progress bar when running, queue wait hint when queued, or pass-rate micro-bar when terminal */}
                           {!terminal ? (
-                            <div className="mt-2 flex items-center gap-2.5">
-                              <div className="h-1.5 w-full max-w-[220px] overflow-hidden rounded-full bg-[var(--surface-2)]">
-                                <div
-                                  className="tide-progress-bar h-full rounded-full transition-[width] duration-300"
-                                  style={{ width: `${Math.max(5, pct)}%` }}
-                                />
+                            task.state === "pending" &&
+                            Number(task.queue_position || 0) > 0 ? (
+                              <div className="mt-2 flex items-center gap-2 text-[11px] font-medium text-[var(--warn)]">
+                                <Hourglass className="h-3 w-3" />
+                                <span>
+                                  {t("等待空闲调度槽位，就绪后自动开始…")}
+                                </span>
                               </div>
-                              <span className="text-[11px] font-semibold text-[var(--brand-ink)] tabular-nums">
-                                {pct}%
-                              </span>
-                            </div>
+                            ) : (
+                              <div className="mt-2 flex items-center gap-2.5">
+                                <div className="h-1.5 w-full max-w-[220px] overflow-hidden rounded-full bg-[var(--surface-2)]">
+                                  <div
+                                    className="tide-progress-bar h-full rounded-full transition-[width] duration-300"
+                                    style={{ width: `${Math.max(5, pct)}%` }}
+                                  />
+                                </div>
+                                <span className="text-[11px] font-semibold text-[var(--brand-ink)] tabular-nums">
+                                  {pct}%
+                                </span>
+                              </div>
+                            )
                           ) : passInfo ? (
                             <div className="mt-2 flex items-center gap-2.5">
                               <div

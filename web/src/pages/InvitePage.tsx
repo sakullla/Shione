@@ -43,6 +43,11 @@ import {
   reconcileInviteSelection,
   shouldResyncInviteOnError,
 } from "@/lib/inviteSync";
+import {
+  mergeTaskMeasurements,
+  subscribeTaskStream,
+  type TaskStreamMode,
+} from "@/lib/taskStream";
 import { getTelegramBridge, haptic, isMiniApp } from "@/lib/telegram";
 import {
   AlertBanner,
@@ -70,6 +75,7 @@ import type {
   InvitePresetOption,
   InvitePreviewResponse,
   InviteSubmitResponse,
+  Measurement,
   NodeFilter,
   TaskResult,
   TaskStatus,
@@ -89,6 +95,7 @@ const MAX_INPUT_BYTES = 16 * MiB;
 
 const PROTOCOL_OPTIONS = [
   "ss",
+  "ssr",
   "vmess",
   "vless",
   "trojan",
@@ -115,6 +122,7 @@ function presetIcon(p: InvitePresetOption): React.ReactNode {
     case "unlock":
       return <Sparkles className="h-3.5 w-3.5" />;
     case "speed":
+    case "uspeed":
       return <Gauge className="h-3.5 w-3.5" />;
     case "topology":
       return <Globe className="h-3.5 w-3.5" />;
@@ -204,6 +212,7 @@ export function InvitePage({
   const [resultLoading, setResultLoading] = useState(false);
   const [resultError, setResultError] = useState("");
   const [resultReloadTick, setResultReloadTick] = useState(0);
+  const [streamMode, setStreamMode] = useState<TaskStreamMode>("sse");
   const taskReqSeqRef = useRef(0);
   const unmountedRef = useRef(false);
   const taskStatusRef = useRef<TaskStatus | null>(null);
@@ -577,49 +586,49 @@ export function InvitePage({
 
   useEffect(() => {
     if (!isTaskActive || !cleanId) return;
-    let timer = 0;
     let stopped = false;
-    let inFlight = false;
 
-    const scheduleNext = () => {
-      if (stopped || document.hidden) return;
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        void poll();
-      }, 1500);
-    };
-
-    const poll = async () => {
-      if (stopped || document.hidden || inFlight) return;
-      inFlight = true;
-      window.clearTimeout(timer);
-      try {
-        const freshStatus = await fetchTaskAndLiveResult();
+    const handle = subscribeTaskStream<TaskStatus, Measurement>({
+      eventsUrl: `/v1/telegram/invites/${encodeURIComponent(cleanId)}/events`,
+      onModeChange: (m) => {
+        if (!stopped) setStreamMode(m);
+      },
+      onStatus: (freshStatus) => {
         if (stopped) return;
-        if (freshStatus && isTerminalState(freshStatus.state)) {
-          return;
-        }
-      } finally {
-        inFlight = false;
-      }
-      scheduleNext();
-    };
+        setTaskStatus((prev) => {
+          if (
+            prev &&
+            prev.task_id === freshStatus.task_id &&
+            isTerminalState(prev.state) &&
+            !isTerminalState(freshStatus.state)
+          ) {
+            return prev;
+          }
+          return freshStatus;
+        });
+        setTaskError(null);
+      },
+      onMeasurements: (payload) => {
+        if (stopped) return;
+        setResult((prev) =>
+          prev ? mergeTaskMeasurements(prev, payload.measurements) : prev
+        );
+      },
+      onDone: (finalStatus) => {
+        if (stopped) return;
+        setTaskStatus(finalStatus);
+      },
+      pollFn: async () => {
+        const freshStatus = await fetchTaskAndLiveResult();
+        return {
+          terminal: Boolean(freshStatus && isTerminalState(freshStatus.state)),
+        };
+      },
+    });
 
-    scheduleNext();
-    const onVis = () => {
-      if (stopped || document.hidden) {
-        window.clearTimeout(timer);
-        return;
-      }
-      if (inFlight) return;
-      window.clearTimeout(timer);
-      void poll();
-    };
-    document.addEventListener("visibilitychange", onVis);
     return () => {
       stopped = true;
-      window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVis);
+      handle.close();
     };
   }, [isTaskActive, cleanId, fetchTaskAndLiveResult]);
 
@@ -1427,6 +1436,7 @@ export function InvitePage({
             result={result}
             resultLoading={resultLoading}
             resultError={resultError}
+            streamMode={streamMode}
             onRetryTask={fetchTaskAndLiveResult}
             onRetryResult={() => setResultReloadTick((n) => n + 1)}
             onCloseToGroup={closeToGroup}
@@ -1653,6 +1663,16 @@ export function InvitePage({
                   ]}
                 />
               </div>
+            )}
+
+            {inputSummary.unsupportedCount > 0 && (
+              <AlertBanner tone="warn" className="mt-2.5">
+                {t(
+                  "检测到暂不支持直接解析的分享链接协议（{0}，共 {1} 条），建议改用 Clash / Mihomo YAML 或通过 Sub-Store 转换后导入。",
+                  inputSummary.unsupportedSchemes.join(", "),
+                  inputSummary.unsupportedCount
+                )}
+              </AlertBanner>
             )}
 
             {inputTooLarge && (

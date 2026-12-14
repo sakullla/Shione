@@ -36,6 +36,7 @@ import {
   MetricStat,
   SearchInput,
   Select,
+  Toggle,
 } from "@/components/ui";
 import {
   EMPTY_SPEED_LIMITS,
@@ -104,6 +105,24 @@ export function AdminBackends({
   const [maxBackends, setMaxBackends] = useState(
     settings.task?.max_backends || 1
   );
+  const [maxConcurrentTasks, setMaxConcurrentTasks] = useState(
+    settings.task?.max_concurrent_tasks ?? 4
+  );
+  const [serializeBandwidth, setSerializeBandwidth] = useState(
+    settings.task?.serialize_same_backend_bandwidth ?? true
+  );
+  const [submitRateLimit, setSubmitRateLimit] = useState(
+    settings.task?.submit_rate_limit_per_minute ?? 10
+  );
+  const [groupSubmitRateLimit, setGroupSubmitRateLimit] = useState(
+    settings.task?.group_submit_rate_limit_per_minute ?? 20
+  );
+  const [probeIntervalSec, setProbeIntervalSec] = useState(
+    settings.task?.health_probe_interval_seconds ?? 60
+  );
+  const [probeFailureThreshold, setProbeFailureThreshold] = useState(
+    settings.task?.health_probe_failure_threshold ?? 2
+  );
   const [speedLimits, setSpeedLimits] = useState<SpeedLimits>(() =>
     normalizeSpeedLimits(settings.speed)
   );
@@ -111,20 +130,55 @@ export function AdminBackends({
 
   useEffect(() => {
     setMaxBackends(settings.task?.max_backends || 1);
+    setMaxConcurrentTasks(settings.task?.max_concurrent_tasks ?? 4);
+    setSerializeBandwidth(
+      settings.task?.serialize_same_backend_bandwidth ?? true
+    );
+    setSubmitRateLimit(settings.task?.submit_rate_limit_per_minute ?? 10);
+    setGroupSubmitRateLimit(
+      settings.task?.group_submit_rate_limit_per_minute ?? 20
+    );
+    setProbeIntervalSec(settings.task?.health_probe_interval_seconds ?? 60);
+    setProbeFailureThreshold(
+      settings.task?.health_probe_failure_threshold ?? 2
+    );
     setSpeedLimits(normalizeSpeedLimits(settings.speed));
   }, [settings]);
 
   async function saveSpeedAndTask(e: React.FormEvent) {
     e.preventDefault();
+    const probeInt = Math.max(0, Math.floor(Number(probeIntervalSec) || 0));
+    if (probeInt > 0 && (probeInt < 15 || probeInt > 3600)) {
+      toast(t("正向后端巡检间隔需为 0（暂停）或 15–3600 秒。"), "error");
+      return;
+    }
     setSavingLimits(true);
     try {
       await Promise.all([
         apiPut("/v1/admin/settings/task", {
-          max_backends: Math.max(1, Number(maxBackends) || 1),
+          max_backends: Math.max(1, Math.floor(Number(maxBackends) || 1)),
+          max_concurrent_tasks: Math.min(
+            32,
+            Math.max(1, Math.floor(Number(maxConcurrentTasks) || 4))
+          ),
+          serialize_same_backend_bandwidth: Boolean(serializeBandwidth),
+          submit_rate_limit_per_minute: Math.min(
+            10000,
+            Math.max(0, Math.floor(Number(submitRateLimit) || 0))
+          ),
+          group_submit_rate_limit_per_minute: Math.min(
+            10000,
+            Math.max(0, Math.floor(Number(groupSubmitRateLimit) || 0))
+          ),
+          health_probe_interval_seconds: probeInt,
+          health_probe_failure_threshold: Math.min(
+            5,
+            Math.max(1, Math.floor(Number(probeFailureThreshold) || 2))
+          ),
         }),
         apiPut("/v1/admin/settings/speed", normalizeSpeedLimits(speedLimits)),
       ]);
-      toast(t("全局测速与任务上限已保存。"), "ok");
+      toast(t("全局调度、限流、巡检与测速参数已保存。"), "ok");
       await onReload();
     } catch (err) {
       toast(err instanceof Error ? err.message : t("保存失败"), "error");
@@ -717,7 +771,15 @@ export function AdminBackends({
             </span>
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
               <Badge tone="neutral">
+                {t("并发上限 {0}", maxConcurrentTasks)}
+              </Badge>
+              <Badge tone="neutral">
                 {t("单次最多 {0} 个测速后端", maxBackends)}
+              </Badge>
+              <Badge tone="neutral">
+                {probeIntervalSec > 0
+                  ? t("巡检 {0}s", probeIntervalSec)
+                  : t("巡检已暂停")}
               </Badge>
               <Badge tone="neutral">
                 {t(
@@ -754,18 +816,93 @@ export function AdminBackends({
             onSubmit={saveSpeedAndTask}
             className="space-y-4 border-t border-[var(--line)] bg-[var(--surface-2)]/20 p-5 sm:p-6"
           >
-            <div className="flex flex-wrap items-end justify-between gap-3">
-              <label className="w-full space-y-1 text-xs font-medium text-[var(--ink-2)] sm:w-56">
-                <span>{t("单次最多选测速后端数")}</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={20}
-                  value={maxBackends}
-                  onChange={(e) => setMaxBackends(Number(e.target.value))}
-                  className="field-input tabular-nums"
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("全局并发任务上限 (1–32)")}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={32}
+                    value={maxConcurrentTasks}
+                    onChange={(e) =>
+                      setMaxConcurrentTasks(Number(e.target.value))
+                    }
+                    className="field-input tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("单次最多选测速后端数")}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={maxBackends}
+                    onChange={(e) => setMaxBackends(Number(e.target.value))}
+                    className="field-input tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("用户每分钟提交上限 (0=不限)")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={10000}
+                    value={submitRateLimit}
+                    onChange={(e) => setSubmitRateLimit(Number(e.target.value))}
+                    className="field-input tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("群每分钟提交上限 (0=不限)")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={10000}
+                    value={groupSubmitRateLimit}
+                    onChange={(e) =>
+                      setGroupSubmitRateLimit(Number(e.target.value))
+                    }
+                    className="field-input tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("正向后端巡检间隔秒数 (0=暂停, 15–3600)")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={3600}
+                    value={probeIntervalSec}
+                    onChange={(e) => setProbeIntervalSec(Number(e.target.value))}
+                    className="field-input tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("巡检连续失败离线阈值 (1–5)")}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={5}
+                    value={probeFailureThreshold}
+                    onChange={(e) =>
+                      setProbeFailureThreshold(Number(e.target.value))
+                    }
+                    className="field-input tabular-nums"
+                  />
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2.5">
+                <Toggle
+                  checked={serializeBandwidth}
+                  onChange={setSerializeBandwidth}
+                  label={t("同后端带宽测速串行保护")}
+                  description={t(
+                    "开启后，指向同一后端的下载/上传带宽测速任务自动串行排队，避免争抢带宽导致结果失真。"
+                  )}
                 />
-              </label>
+              </div>
+
               <p className="text-[11px] text-[var(--muted)]">
                 {t(
                   "时长设为 0 表示引擎默认（15 秒）或不设上限；线程设为 0 表示默认 1 线程或不设上限（硬上限 32）。"
@@ -955,8 +1092,8 @@ export function AdminBackends({
                             )}
                           </Badge>
                         )}
-                        {probe &&
-                          (probe.error ? (
+                        {probe ? (
+                          probe.error ? (
                             <Badge tone="bad" className="max-w-[220px] truncate">
                               {t("探活异常")}
                             </Badge>
@@ -965,7 +1102,27 @@ export function AdminBackends({
                               <Activity className="h-3 w-3" />
                               {probe.latency_ms ?? 0} ms
                             </Badge>
-                          ))}
+                          )
+                        ) : b.probe_latency_ms && b.probe_latency_ms > 0 ? (
+                          <Badge
+                            tone={
+                              b.probe_latency_ms <= 300
+                                ? "ok"
+                                : b.probe_latency_ms <= 800
+                                  ? "warn"
+                                  : "bad"
+                            }
+                            className="tabular-nums"
+                          >
+                            <Activity className="h-3 w-3" />
+                            {b.probe_latency_ms} ms
+                          </Badge>
+                        ) : null}
+                        {(b.consecutive_failures || 0) > 0 && (
+                          <Badge tone="warn" className="tabular-nums">
+                            {t("连续失败 {0} 次", b.consecutive_failures || 0)}
+                          </Badge>
+                        )}
                         {b.agent_build && (
                           <Badge tone="neutral">{b.agent_build}</Badge>
                         )}
@@ -998,6 +1155,12 @@ export function AdminBackends({
                           <span className="inline-flex items-center gap-1 tabular-nums">
                             <Clock className="h-3 w-3" />
                             {t("最近活跃")} {formatDateTime(b.last_seen)}
+                          </span>
+                        )}
+                        {b.probe_checked_at && (
+                          <span className="inline-flex items-center gap-1 tabular-nums">
+                            <Activity className="h-3 w-3" />
+                            {t("最近巡检")} {formatDateTime(b.probe_checked_at)}
                           </span>
                         )}
                         {b.address && (

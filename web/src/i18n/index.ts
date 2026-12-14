@@ -1,4 +1,4 @@
-import { EN_DICT } from "./dict";
+import { EN_DICT } from "./dict.ts";
 
 export type Lang = "zh" | "en";
 

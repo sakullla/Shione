@@ -11,6 +11,7 @@ import { SegmentedControl, Select, Toggle } from "@/components/ui";
 
 const PROTOCOL_OPTIONS = [
   "ss",
+  "ssr",
   "vmess",
   "vless",
   "trojan",
@@ -74,6 +75,8 @@ export interface AdvancedDrawerProps {
   defaultScriptTimeout: number;
   sortBy: string;
   onChangeSortBy: (v: string) => void;
+  backendMode?: "parallel" | "serial";
+  onChangeBackendMode?: (v: "parallel" | "serial") => void;
   ephemeral: boolean;
   onChangeEphemeral: (v: boolean) => void;
 }
@@ -120,6 +123,8 @@ export function AdvancedDrawer({
   defaultScriptTimeout,
   sortBy,
   onChangeSortBy,
+  backendMode = "parallel",
+  onChangeBackendMode,
   ephemeral,
   onChangeEphemeral,
 }: AdvancedDrawerProps) {
@@ -515,6 +520,31 @@ export function AdvancedDrawer({
               />
             </label>
           </div>
+
+          {selectedBackendsCount >= 2 && onChangeBackendMode && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/45 px-3.5 py-3">
+              <div className="space-y-0.5">
+                <div className="text-xs font-semibold text-[var(--ink)]">
+                  {t("多后端调度模式")}
+                </div>
+                <p className="text-[11px] text-[var(--muted)]">
+                  {backendMode === "serial"
+                    ? t("按所选顺序逐一执行各测速后端，避免节点同时被多端压测互相干扰。")
+                    : t("所有已选测速后端同时并行执行，总耗时更短（默认）。")}
+                </p>
+              </div>
+              <SegmentedControl<"parallel" | "serial">
+                size="sm"
+                ariaLabel={t("多后端调度模式")}
+                value={backendMode}
+                onChange={onChangeBackendMode}
+                options={[
+                  { value: "parallel", label: t("并发联测") },
+                  { value: "serial", label: t("串行依次") },
+                ]}
+              />
+            </div>
+          )}
 
           <div className="border-t border-[var(--line)] pt-3">
             <Toggle

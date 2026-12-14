@@ -1,18 +1,22 @@
 import React from "react";
-import { Activity, Clock, Layers } from "lucide-react";
+import { Activity, Clock, Hourglass, Layers, Radio } from "lucide-react";
 import { t } from "@/i18n";
 import { formatElapsed } from "@/lib/format";
+import type { TaskStreamMode } from "@/lib/taskStream";
+import { Badge } from "@/components/ui";
 import type { TaskStatus } from "@/types/api";
 
 export function LiveProgressBanner({
   status,
   subtitle,
   actions,
+  streamMode,
   className = "",
 }: {
   status: TaskStatus;
   subtitle?: string;
   actions?: React.ReactNode;
+  streamMode?: TaskStreamMode;
   className?: string;
 }) {
   const progressTotal = status.progress?.total || 0;
@@ -25,7 +29,29 @@ export function LiveProgressBanner({
       ? Math.min(100, Math.round((progressDone / progressTotal) * 100))
       : 0;
 
+  const isQueued =
+    status.state === "pending" && Number(status.queue_position || 0) > 0;
+  const queuePos = Number(status.queue_position || 0);
+  const queueLen = Math.max(queuePos, Number(status.queue_length || 0));
+
   const backendEntries = Object.entries(status.backend_progress || {});
+
+  const streamBadge =
+    streamMode === "sse" ? (
+      <Badge tone="ok" className="text-[11px]">
+        <Radio className="h-3 w-3" />
+        {t("实时推送")}
+      </Badge>
+    ) : streamMode === "reconnecting" ? (
+      <Badge tone="warn" className="text-[11px]">
+        <Radio className="h-3 w-3 animate-pulse" />
+        {t("重连中…")}
+      </Badge>
+    ) : streamMode === "polling" ? (
+      <Badge tone="neutral" className="text-[11px]">
+        {t("轮询同步")}
+      </Badge>
+    ) : null;
 
   return (
     <section
@@ -35,31 +61,56 @@ export function LiveProgressBanner({
       <div aria-hidden="true" className="prism-ribbon absolute inset-x-0 top-0" />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3.5">
-          <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-[var(--brand-line)] bg-gradient-to-br from-[var(--brand-soft)] to-transparent text-[var(--brand)] shadow-[0_4px_16px_-6px_var(--brand-glow)]">
-            <Activity className="h-5 w-5 animate-pulse" />
+          <div
+            className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border shadow-[0_4px_16px_-6px_var(--brand-glow)] ${
+              isQueued
+                ? "border-[var(--warn-line)] bg-gradient-to-br from-[var(--warn-soft)] to-transparent text-[var(--warn)]"
+                : "border-[var(--brand-line)] bg-gradient-to-br from-[var(--brand-soft)] to-transparent text-[var(--brand)]"
+            }`}
+          >
+            {isQueued ? (
+              <Hourglass className="h-5 w-5 animate-pulse" />
+            ) : (
+              <Activity className="h-5 w-5 animate-pulse" />
+            )}
           </div>
           <div className="min-w-0">
-            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 tabular-nums">
-              <span className="text-2xl font-bold tracking-tight text-[var(--ink)]">
-                {progressPct}%
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--surface-2)]/75 px-2.5 py-0.5 text-xs font-medium text-[var(--ink-2)]">
-                {t("节点完成")} {status.progress?.nodes_done || 0} /{" "}
-                {status.progress?.nodes_total || 0}
-              </span>
-              <span className="inline-flex items-center gap-1 text-xs text-[var(--muted)]">
-                <Layers className="h-3.5 w-3.5" />
-                {t("检测项")} {progressDone} / {progressTotal}
-              </span>
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 tabular-nums">
+              {isQueued ? (
+                <span className="text-lg font-bold tracking-tight text-[var(--ink)] sm:text-xl">
+                  {t("排队等待中 · 第 {0} / {1} 位", queuePos, queueLen)}
+                </span>
+              ) : (
+                <span className="text-2xl font-bold tracking-tight text-[var(--ink)]">
+                  {progressPct}%
+                </span>
+              )}
+              {!isQueued && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--surface-2)]/75 px-2.5 py-0.5 text-xs font-medium text-[var(--ink-2)]">
+                  {t("节点完成")} {status.progress?.nodes_done || 0} /{" "}
+                  {status.progress?.nodes_total || 0}
+                </span>
+              )}
+              {!isQueued && (
+                <span className="inline-flex items-center gap-1 text-xs text-[var(--muted)]">
+                  <Layers className="h-3.5 w-3.5" />
+                  {t("检测项")} {progressDone} / {progressTotal}
+                </span>
+              )}
               <span className="inline-flex items-center gap-1 text-xs text-[var(--muted)]">
                 <Clock className="h-3.5 w-3.5" />
-                {t("已耗时")}{" "}
+                {isQueued ? t("已等待") : t("已耗时")}{" "}
                 {formatElapsed(status.progress?.started_at || status.created_at)}
               </span>
+              {streamBadge}
             </div>
             <p className="mt-1 text-xs text-[var(--muted)]">
-              {subtitle ||
-                t("已完成的节点将实时流式展示在下方表格中，无需等待全部完成。")}
+              {isQueued
+                ? t(
+                    "当前正在等待并发槽位或同后端带宽测速释放，就绪后将按 FIFO 顺序自动开始。"
+                  )
+                : subtitle ||
+                  t("已完成的节点将实时流式展示在下方表格中，无需等待全部完成。")}
             </p>
           </div>
         </div>
@@ -70,16 +121,23 @@ export function LiveProgressBanner({
 
       {/* Flowing Luminous Tidal Progress Bar */}
       <div className="mt-4 h-2.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)] p-0.5">
-        <div
-          className="tide-progress-bar h-full rounded-full transition-[width] duration-300"
-          style={{
-            width: `${Math.max(4, progressPct)}%`,
-          }}
-        />
+        {isQueued ? (
+          <div
+            className="h-full rounded-full bg-[var(--warn)]/45 transition-[width] duration-300"
+            style={{ width: "100%" }}
+          />
+        ) : (
+          <div
+            className="tide-progress-bar h-full rounded-full transition-[width] duration-300"
+            style={{
+              width: `${Math.max(4, progressPct)}%`,
+            }}
+          />
+        )}
       </div>
 
       {/* Per-backend micro-grid when multiple backends are active */}
-      {backendEntries.length > 1 && (
+      {!isQueued && backendEntries.length > 1 && (
         <div className="mt-4 grid grid-cols-1 gap-2.5 border-t border-[var(--line)] pt-3.5 sm:grid-cols-2 lg:grid-cols-3">
           {backendEntries.map(([bid, bp]) => {
             const bDone = bp.done + bp.failed + bp.skipped;

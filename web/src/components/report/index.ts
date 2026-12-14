@@ -22,3 +22,7 @@ export {
   type UsePngPreviewResult,
 } from "./usePngPreview";
 export { TopologyFlowView } from "./TopologyFlowView";
+export {
+  TaskShareModal,
+  type TaskShareModalProps,
+} from "./TaskShareModal";

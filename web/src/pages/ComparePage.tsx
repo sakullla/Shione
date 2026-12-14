@@ -1,0 +1,663 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ArrowDown,
+  ArrowLeftRight,
+  ArrowUp,
+  Columns3,
+  Filter,
+  Loader2,
+  RefreshCw,
+} from "lucide-react";
+import { t } from "@/i18n";
+import { useApp } from "@/context/AppContext";
+import { api } from "@/lib/api";
+import { formatDateTime, isTerminalState } from "@/lib/format";
+import { navigateTo } from "@/lib/router";
+import {
+  buildTaskComparison,
+  filterAndSortTaskCompareRows,
+  type TaskCompareDiffKind,
+  type TaskCompareSortKey,
+} from "@/lib/taskCompare";
+import { PagedList } from "@/components/PagedList";
+import {
+  AlertBanner,
+  Badge,
+  Card,
+  EmptyState,
+  PageHeader,
+  SearchInput,
+  Select,
+  Skeleton,
+} from "@/components/ui";
+import type { TaskResult, TaskStatus } from "@/types/api";
+
+function formatSigned(
+  val: number | null,
+  unit: string,
+  digits = 1
+): string {
+  if (val === null || !Number.isFinite(val)) return "—";
+  if (Math.abs(val) < 10 ** -digits / 2) return `0${unit ? " " + unit : ""}`;
+  const sign = val > 0 ? "+" : "";
+  const formatted = digits === 0 ? String(Math.round(val)) : val.toFixed(digits);
+  return `${sign}${formatted}${unit ? " " + unit : ""}`;
+}
+
+function deltaToneClass(
+  delta: number | null,
+  higherIsBetter: boolean
+): string {
+  if (delta === null || !Number.isFinite(delta) || Math.abs(delta) < 0.05) {
+    return "text-[var(--muted)]";
+  }
+  const improved = higherIsBetter ? delta > 0 : delta < 0;
+  return improved ? "text-[var(--ok)] font-semibold" : "text-[var(--bad)] font-semibold";
+}
+
+function diffBadge(kind: TaskCompareDiffKind) {
+  switch (kind) {
+    case "changed":
+      return <Badge tone="info">{t("变化")}</Badge>;
+    case "added":
+      return <Badge tone="ok">{t("新增")}</Badge>;
+    case "removed":
+      return <Badge tone="bad">{t("移除")}</Badge>;
+    default:
+      return <Badge tone="neutral">{t("无变化")}</Badge>;
+  }
+}
+
+function taskOptionLabel(task: TaskStatus): string {
+  const name =
+    task.title ||
+    task.source_label ||
+    (task.report_number ? `#${task.report_number}` : task.task_id);
+  return `${name} (${formatDateTime(task.created_at)})`;
+}
+
+export function ComparePage({
+  taskAId,
+  taskBId,
+}: {
+  taskAId: string;
+  taskBId: string;
+}) {
+  const { activeGroup } = useApp();
+
+  const [historyTasks, setHistoryTasks] = useState<TaskStatus[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [statusA, setStatusA] = useState<TaskStatus | null>(null);
+  const [statusB, setStatusB] = useState<TaskStatus | null>(null);
+  const [resultA, setResultA] = useState<TaskResult | null>(null);
+  const [resultB, setResultB] = useState<TaskResult | null>(null);
+
+  const [backendA, setBackendA] = useState("");
+  const [backendB, setBackendB] = useState("");
+  const [onlyDiff, setOnlyDiff] = useState(false);
+  const [search, setSearch] = useState("");
+  const [sortBy, setSortBy] = useState<TaskCompareSortKey>("original");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+
+  // Load recent terminal tasks for task selector dropdowns
+  useEffect(() => {
+    const qs = activeGroup ? `?group_id=${encodeURIComponent(activeGroup)}` : "";
+    api<{ tasks: TaskStatus[] }>(`/v1/tasks${qs}`)
+      .then((res) => {
+        setHistoryTasks(
+          (res.tasks || []).filter((item) => isTerminalState(item.state))
+        );
+      })
+      .catch(() => setHistoryTasks([]));
+  }, [activeGroup]);
+
+  const loadPair = useCallback(async () => {
+    if (!taskAId || !taskBId) {
+      setStatusA(null);
+      setStatusB(null);
+      setResultA(null);
+      setResultB(null);
+      setError("");
+      return;
+    }
+    setLoading(true);
+    setError("");
+    try {
+      const [sA, rA, sB, rB] = await Promise.all([
+        api<TaskStatus>(`/v1/tasks/${encodeURIComponent(taskAId)}`),
+        api<TaskResult>(`/v1/tasks/${encodeURIComponent(taskAId)}/result`),
+        api<TaskStatus>(`/v1/tasks/${encodeURIComponent(taskBId)}`),
+        api<TaskResult>(`/v1/tasks/${encodeURIComponent(taskBId)}/result`),
+      ]);
+      setStatusA(sA);
+      setResultA(rA);
+      setStatusB(sB);
+      setResultB(rB);
+      setBackendA(rA.backends?.[0] || "");
+      setBackendB(rB.backends?.[0] || "");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("加载对比任务数据失败。"));
+    } finally {
+      setLoading(false);
+    }
+  }, [taskAId, taskBId]);
+
+  useEffect(() => {
+    void loadPair();
+  }, [loadPair]);
+
+  const updatePair = (nextA: string, nextB: string) => {
+    const params = new URLSearchParams();
+    if (nextA) params.set("a", nextA);
+    if (nextB) params.set("b", nextB);
+    navigateTo(`compare?${params.toString()}`);
+  };
+
+  const report = useMemo(() => {
+    if (!resultA || !resultB) return null;
+    return buildTaskComparison(resultA, resultB, { backendA, backendB });
+  }, [resultA, resultB, backendA, backendB]);
+
+  const displayedRows = useMemo(() => {
+    if (!report) return [];
+    return filterAndSortTaskCompareRows(report.rows, {
+      onlyDiff,
+      search,
+      sortBy,
+      sortDir,
+    });
+  }, [report, onlyDiff, search, sortBy, sortDir]);
+
+  const taskOptions = useMemo(() => {
+    const opts = historyTasks.map((tk) => ({
+      value: tk.task_id,
+      label: taskOptionLabel(tk),
+    }));
+    if (taskAId && !opts.some((o) => o.value === taskAId)) {
+      opts.unshift({
+        value: taskAId,
+        label: statusA ? taskOptionLabel(statusA) : taskAId,
+      });
+    }
+    if (taskBId && !opts.some((o) => o.value === taskBId)) {
+      opts.unshift({
+        value: taskBId,
+        label: statusB ? taskOptionLabel(statusB) : taskBId,
+      });
+    }
+    return [{ value: "", label: t("选择已完成任务…") }, ...opts];
+  }, [historyTasks, taskAId, taskBId, statusA, statusB]);
+
+  const labelA =
+    statusA?.title ||
+    statusA?.source_label ||
+    (statusA?.report_number ? `#${statusA.report_number}` : taskAId || "A");
+  const labelB =
+    statusB?.title ||
+    statusB?.source_label ||
+    (statusB?.report_number ? `#${statusB.report_number}` : taskBId || "B");
+
+  const unlockLabel = (id: string) =>
+    report?.itemLabels[id] || id.replace(/^service\./, "");
+
+  return (
+    <div className="space-y-4 sm:space-y-5">
+      <PageHeader
+        backHref="#history"
+        backLabel={t("返回历史")}
+        title={
+          <span className="inline-flex items-center gap-2">
+            <Columns3 className="h-5 w-5 text-[var(--brand)]" />
+            <span>{t("双任务历史对比")}</span>
+          </span>
+        }
+        subtitle={t(
+          "按节点唯一键或节点名自动对齐，对比延迟、带宽、丢包与流媒体解锁变化（以任务 A 为基准，展示任务 B 相对变化）。"
+        )}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            {taskAId && taskBId && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => updatePair(taskBId, taskAId)}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
+                >
+                  <ArrowLeftRight className="h-3.5 w-3.5" />
+                  {t("互换基准")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void loadPair()}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  {t("刷新")}
+                </button>
+              </>
+            )}
+          </div>
+        }
+      />
+
+      {/* Task A / Task B Selector Bar */}
+      <Card>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_auto_1fr] md:items-end">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[var(--ink-2)]">
+              <span className="inline-flex items-center gap-1.5">
+                <Badge tone="neutral">A</Badge>
+                {t("基准任务")}
+              </span>
+              {resultA && (resultA.backends || []).length > 1 && (
+                <Select
+                  ariaLabel={t("任务 A 测速后端")}
+                  value={backendA}
+                  onChange={setBackendA}
+                  className="w-auto min-w-[120px] py-1 text-[11px]"
+                  options={(resultA.backends || []).map((bid) => ({
+                    value: bid,
+                    label: resultA.backend_names?.[bid] || bid,
+                  }))}
+                />
+              )}
+            </div>
+            <Select
+              ariaLabel={t("选择基准任务 A")}
+              value={taskAId}
+              onChange={(val) => updatePair(val, taskBId)}
+              options={taskOptions}
+            />
+          </div>
+
+          <div className="hidden pb-2 md:block">
+            <button
+              type="button"
+              disabled={!taskAId || !taskBId}
+              onClick={() => updatePair(taskBId, taskAId)}
+              title={t("互换基准")}
+              className="btn-ghost flex h-9 w-9 items-center justify-center rounded-xl text-[var(--muted)] hover:text-[var(--brand)]"
+            >
+              <ArrowLeftRight className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[var(--ink-2)]">
+              <span className="inline-flex items-center gap-1.5">
+                <Badge tone="brand">B</Badge>
+                {t("对比任务")}
+              </span>
+              {resultB && (resultB.backends || []).length > 1 && (
+                <Select
+                  ariaLabel={t("任务 B 测速后端")}
+                  value={backendB}
+                  onChange={setBackendB}
+                  className="w-auto min-w-[120px] py-1 text-[11px]"
+                  options={(resultB.backends || []).map((bid) => ({
+                    value: bid,
+                    label: resultB.backend_names?.[bid] || bid,
+                  }))}
+                />
+              )}
+            </div>
+            <Select
+              ariaLabel={t("选择对比任务 B")}
+              value={taskBId}
+              onChange={(val) => updatePair(taskAId, val)}
+              options={taskOptions}
+            />
+          </div>
+        </div>
+      </Card>
+
+      {error && <AlertBanner tone="bad">{error}</AlertBanner>}
+
+      {loading ? (
+        <Skeleton kind="report" />
+      ) : !taskAId || !taskBId ? (
+        <EmptyState
+          icon={<Columns3 className="h-5 w-5" />}
+          title={t("请选择两个已完成任务进行对比")}
+          description={t(
+            "可在上方直接选择两个历史任务，或在「记录」页面勾选 2 条任务后点击「对比所选」。"
+          )}
+        />
+      ) : !report ? (
+        <div className="flex items-center justify-center py-8 text-xs text-[var(--muted)]">
+          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+          {t("正在准备对比数据…")}
+        </div>
+      ) : (
+        <>
+          {/* Summary Diff Bento Strip */}
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+            <div className="card-surface rounded-2xl p-4">
+              <div className="text-[11.5px] font-semibold text-[var(--muted)]">
+                {t("可用节点")}
+              </div>
+              <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+                <span className="text-lg font-bold text-[var(--ink)]">
+                  {report.summary.healthyA} → {report.summary.healthyB}
+                </span>
+                <span
+                  className={`text-xs ${deltaToneClass(report.summary.healthyDelta, true)}`}
+                >
+                  {formatSigned(report.summary.healthyDelta, "", 0)}
+                </span>
+              </div>
+              <div className="mt-1 text-[11px] text-[var(--muted)] tabular-nums">
+                {t("总数")} {report.summary.totalA} → {report.summary.totalB}
+              </div>
+            </div>
+
+            <div className="card-surface rounded-2xl p-4">
+              <div className="text-[11.5px] font-semibold text-[var(--muted)]">
+                {t("平均延迟")}
+              </div>
+              <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+                <span className="text-lg font-bold text-[var(--ink)]">
+                  {report.summary.avgLatencyA !== null
+                    ? `${Math.round(report.summary.avgLatencyA)}`
+                    : "—"}{" "}
+                  →{" "}
+                  {report.summary.avgLatencyB !== null
+                    ? `${Math.round(report.summary.avgLatencyB)} ms`
+                    : "—"}
+                </span>
+              </div>
+              <div
+                className={`mt-1 text-xs tabular-nums ${deltaToneClass(report.summary.avgLatencyDelta, false)}`}
+              >
+                {formatSigned(report.summary.avgLatencyDelta, "ms", 0)}
+              </div>
+            </div>
+
+            <div className="card-surface rounded-2xl p-4">
+              <div className="text-[11.5px] font-semibold text-[var(--muted)]">
+                {t("平均 / 峰值下载")}
+              </div>
+              <div className="mt-1 flex items-baseline gap-1.5 tabular-nums">
+                <span className="text-base font-bold text-[var(--ink)]">
+                  {report.summary.avgDownA !== null
+                    ? report.summary.avgDownA.toFixed(1)
+                    : "—"}{" "}
+                  →{" "}
+                  {report.summary.avgDownB !== null
+                    ? `${report.summary.avgDownB.toFixed(1)} Mbps`
+                    : "—"}
+                </span>
+              </div>
+              <div className="mt-1 flex items-center justify-between text-[11px] tabular-nums">
+                <span className={deltaToneClass(report.summary.avgDownDelta, true)}>
+                  {formatSigned(report.summary.avgDownDelta, "Mbps", 1)}
+                </span>
+                {report.summary.peakDownB !== null && (
+                  <span className="text-[var(--muted)]">
+                    {t("峰值")} {report.summary.peakDownB.toFixed(0)}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="card-surface rounded-2xl p-4">
+              <div className="text-[11.5px] font-semibold text-[var(--muted)]">
+                {t("平均 / 峰值上传")}
+              </div>
+              <div className="mt-1 flex items-baseline gap-1.5 tabular-nums">
+                <span className="text-base font-bold text-[var(--ink)]">
+                  {report.summary.avgUpA !== null
+                    ? report.summary.avgUpA.toFixed(1)
+                    : "—"}{" "}
+                  →{" "}
+                  {report.summary.avgUpB !== null
+                    ? `${report.summary.avgUpB.toFixed(1)} Mbps`
+                    : "—"}
+                </span>
+              </div>
+              <div className="mt-1 flex items-center justify-between text-[11px] tabular-nums">
+                <span className={deltaToneClass(report.summary.avgUpDelta, true)}>
+                  {formatSigned(report.summary.avgUpDelta, "Mbps", 1)}
+                </span>
+                {report.summary.peakUpB !== null && (
+                  <span className="text-[var(--muted)]">
+                    {t("峰值")} {report.summary.peakUpB.toFixed(0)}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="card-surface rounded-2xl p-4">
+              <div className="text-[11.5px] font-semibold text-[var(--muted)]">
+                {t("流媒体通过项")}
+              </div>
+              <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+                <span className="text-lg font-bold text-[var(--ink)]">
+                  {report.summary.unlockPassA} → {report.summary.unlockPassB}
+                </span>
+                <span
+                  className={`text-xs ${deltaToneClass(report.summary.unlockPassDelta, true)}`}
+                >
+                  {formatSigned(report.summary.unlockPassDelta, "", 0)}
+                </span>
+              </div>
+              <div className="mt-1 text-[11px] text-[var(--muted)] tabular-nums">
+                {t("匹配 {0} 个节点", report.summary.matchedCount)}
+              </div>
+            </div>
+          </div>
+
+          {/* Filter & Sort Toolbar */}
+          <Card noPadding>
+            <div className="flex flex-col gap-2.5 border-b border-[var(--line)] bg-[var(--surface-2)]/35 px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-5">
+              <div className="flex flex-wrap items-center gap-2">
+                <SearchInput
+                  size="sm"
+                  value={search}
+                  onChange={setSearch}
+                  placeholder={t("搜索节点名称或协议…")}
+                  containerClassName="w-full sm:w-52"
+                />
+                <button
+                  type="button"
+                  aria-pressed={onlyDiff}
+                  onClick={() => setOnlyDiff((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors ${
+                    onlyDiff
+                      ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                      : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:text-[var(--ink)]"
+                  }`}
+                >
+                  <Filter className="h-3.5 w-3.5" />
+                  {t("仅看差异")}
+                </button>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
+                  <Badge tone="info">
+                    {t("变化")} {report.summary.changedCount}
+                  </Badge>
+                  <Badge tone="ok">
+                    {t("新增")} {report.summary.addedCount}
+                  </Badge>
+                  <Badge tone="bad">
+                    {t("移除")} {report.summary.removedCount}
+                  </Badge>
+                  <Badge tone="neutral">
+                    {t("无变化")} {report.summary.unchangedCount}
+                  </Badge>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <Select<TaskCompareSortKey>
+                  ariaLabel={t("排序方式")}
+                  value={sortBy}
+                  onChange={setSortBy}
+                  className="w-auto min-w-[136px] py-1.5 text-xs"
+                  options={[
+                    { value: "original", label: t("原始顺序") },
+                    { value: "delayDelta", label: t("按延迟差值") },
+                    { value: "downDelta", label: t("按下载差值") },
+                    { value: "upDelta", label: t("按上传差值") },
+                    { value: "unlockDelta", label: t("按解锁变化") },
+                    { value: "diffKind", label: t("按差异类型") },
+                    { value: "name", label: t("按节点名称") },
+                  ]}
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSortDir((d) => (d === "asc" ? "desc" : "asc"))
+                  }
+                  aria-label={t("切换排序方向")}
+                  className="btn-secondary inline-flex h-8 w-8 items-center justify-center rounded-xl"
+                >
+                  {sortDir === "asc" ? (
+                    <ArrowUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ArrowDown className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {displayedRows.length === 0 ? (
+              <div className="p-6 text-center text-xs text-[var(--muted)]">
+                {onlyDiff
+                  ? t("两次测试结果无显著差异。")
+                  : t("没有匹配的对比节点。")}
+              </div>
+            ) : (
+              <PagedList
+                key={JSON.stringify([
+                  taskAId,
+                  taskBId,
+                  backendA,
+                  backendB,
+                  onlyDiff,
+                  search,
+                  sortBy,
+                  sortDir,
+                ])}
+                items={displayedRows}
+                pageSize={50}
+              >
+                {(page) => (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[720px] border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-[var(--line)] bg-[var(--surface-2)]/45 text-[11px] font-semibold text-[var(--muted)]">
+                          <th className="px-4 py-2.5">{t("代理节点")}</th>
+                          <th className="px-3 py-2.5">{t("状态")}</th>
+                          <th className="px-3 py-2.5">
+                            {t("延迟")} ({labelA} → {labelB})
+                          </th>
+                          <th className="px-3 py-2.5">{t("下载速度")}</th>
+                          <th className="px-3 py-2.5">{t("上传速度")}</th>
+                          <th className="px-3 py-2.5">{t("解锁变化")}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--line)]">
+                        {page.map((row) => (
+                          <tr
+                            key={row.matchKey}
+                            className="transition-colors hover:bg-[var(--surface-2)]/35"
+                          >
+                            <td className="max-w-[240px] px-4 py-2.5">
+                              <div className="truncate font-semibold text-[var(--ink)]">
+                                {row.name}
+                              </div>
+                              {row.protocol && (
+                                <span className="font-mono text-[10px] uppercase text-[var(--muted)]">
+                                  {row.protocol}
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5">{diffBadge(row.diffKind)}</td>
+                            <td className="px-3 py-2.5 tabular-nums">
+                              <div className="text-[var(--ink-2)]">
+                                {row.a?.latencyMs !== null && row.a?.latencyMs !== undefined
+                                  ? `${Math.round(row.a.latencyMs)}`
+                                  : "—"}{" "}
+                                →{" "}
+                                {row.b?.latencyMs !== null && row.b?.latencyMs !== undefined
+                                  ? `${Math.round(row.b.latencyMs)} ms`
+                                  : "—"}
+                              </div>
+                              {row.delayDeltaMs !== null && (
+                                <div
+                                  className={`text-[11px] ${deltaToneClass(row.delayDeltaMs, false)}`}
+                                >
+                                  {formatSigned(row.delayDeltaMs, "ms", 0)}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 tabular-nums">
+                              <div className="text-[var(--ink-2)]">
+                                {row.a?.downloadMbps !== null && row.a?.downloadMbps !== undefined
+                                  ? row.a.downloadMbps.toFixed(1)
+                                  : "—"}{" "}
+                                →{" "}
+                                {row.b?.downloadMbps !== null && row.b?.downloadMbps !== undefined
+                                  ? `${row.b.downloadMbps.toFixed(1)} Mbps`
+                                  : "—"}
+                              </div>
+                              {row.downDeltaMbps !== null && (
+                                <div
+                                  className={`text-[11px] ${deltaToneClass(row.downDeltaMbps, true)}`}
+                                >
+                                  {formatSigned(row.downDeltaMbps, "Mbps", 1)}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 tabular-nums">
+                              <div className="text-[var(--ink-2)]">
+                                {row.a?.uploadMbps !== null && row.a?.uploadMbps !== undefined
+                                  ? row.a.uploadMbps.toFixed(1)
+                                  : "—"}{" "}
+                                →{" "}
+                                {row.b?.uploadMbps !== null && row.b?.uploadMbps !== undefined
+                                  ? `${row.b.uploadMbps.toFixed(1)} Mbps`
+                                  : "—"}
+                              </div>
+                              {row.upDeltaMbps !== null && (
+                                <div
+                                  className={`text-[11px] ${deltaToneClass(row.upDeltaMbps, true)}`}
+                                >
+                                  {formatSigned(row.upDeltaMbps, "Mbps", 1)}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5">
+                              {row.gainedUnlocks.length === 0 &&
+                              row.lostUnlocks.length === 0 ? (
+                                <span className="text-[var(--muted)]">—</span>
+                              ) : (
+                                <div className="flex flex-wrap gap-1">
+                                  {row.gainedUnlocks.map((id) => (
+                                    <Badge key={`+${id}`} tone="ok">
+                                      +{unlockLabel(id)}
+                                    </Badge>
+                                  ))}
+                                  {row.lostUnlocks.map((id) => (
+                                    <Badge key={`-${id}`} tone="bad">
+                                      -{unlockLabel(id)}
+                                    </Badge>
+                                  ))}
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </PagedList>
+            )}
+          </Card>
+        </>
+      )}
+    </div>
+  );
+}

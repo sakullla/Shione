@@ -12,6 +12,7 @@ import {
   PackageOpen,
   RefreshCw,
   RotateCcw,
+  Share2,
   StopCircle,
   Table as TableIcon,
 } from "lucide-react";
@@ -48,6 +49,11 @@ import {
   buildPngReportUrl,
   computeFallbackTotalPages,
 } from "@/lib/pngReport";
+import {
+  mergeTaskMeasurements,
+  subscribeTaskStream,
+  type TaskStreamMode,
+} from "@/lib/taskStream";
 import { navigateTo } from "@/lib/router";
 import { computeColumnPeaks } from "@/components/NodeMetricBadges";
 import { ExportNodesModal } from "@/components/ExportNodesModal";
@@ -58,6 +64,7 @@ import {
   NodeResultsTable,
   PngStudioPanel,
   ReportKpiStrip,
+  TaskShareModal,
   TopologyFlowView,
   usePngPreview,
 } from "@/components/report";
@@ -67,12 +74,14 @@ import {
   Card,
   DropdownMenu,
   EmptyState,
+  Modal,
   PageHeader,
   SegmentedControl,
   Skeleton,
   type DropdownMenuItem,
 } from "@/components/ui";
 import type {
+  Measurement,
   ReportPreferences,
   TaskResult,
   TaskStatus,
@@ -82,7 +91,7 @@ import type {
 type ReportViewMode = "table" | "compare" | "topology" | "png";
 
 export function TaskDetailPage({ taskKey }: { taskKey: string }) {
-  const { theme, lang } = useApp();
+  const { account, activeGroup, theme, lang } = useApp();
   const { toast, confirm } = useToast();
 
   const [loading, setLoading] = useState(true);
@@ -94,9 +103,16 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   const [resultLoading, setResultLoading] = useState(false);
   const [resultError, setResultError] = useState("");
   const [resultReloadTick, setResultReloadTick] = useState(0);
+  const [streamMode, setStreamMode] = useState<TaskStreamMode>("sse");
   const loadReqRef = useRef(0);
   const [canceling, setCanceling] = useState(false);
   const [retesting, setRetesting] = useState(false);
+
+  // Share & Compare modals
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [comparePickerOpen, setComparePickerOpen] = useState(false);
+  const [compareCandidates, setCompareCandidates] = useState<TaskStatus[]>([]);
+  const [compareLoading, setCompareLoading] = useState(false);
 
   // Report view state (preserved across live updates & terminal transition)
   const [viewMode, setViewMode] = useState<ReportViewMode>("table");
@@ -228,57 +244,65 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   const isTerminal = Boolean(status && isTerminalState(status.state));
   const isActive = Boolean(status && !isTerminalState(status.state));
 
-  // Live streaming polling during active states
+  // Live SSE incremental streaming during active states (with exponential backoff & 1.5s polling fallback)
   useEffect(() => {
     if (!taskId || !isActive) return;
-    let timer = 0;
     let stopped = false;
 
-    const poll = async () => {
-      if (stopped || document.hidden) return;
-      try {
+    const applyResult = (freshResult: TaskResult | null) => {
+      if (stopped || !freshResult || freshResult.task_id !== taskId) return;
+      setResult(freshResult);
+      setResultError("");
+      if (freshResult.backends?.length) {
+        setActiveBackendTab((prev) =>
+          prev && freshResult.backends.includes(prev)
+            ? prev
+            : freshResult.backends[0]
+        );
+      }
+    };
+
+    // Fetch initial result skeleton once so incremental SSE measurements have node_order/names
+    api<TaskResult>(`/v1/tasks/${encodeURIComponent(taskId)}/result`)
+      .then((res) => applyResult(res))
+      .catch(() => {});
+
+    const handle = subscribeTaskStream<TaskStatus, Measurement>({
+      eventsUrl: `/v1/tasks/${encodeURIComponent(taskId)}/events`,
+      onModeChange: (m) => {
+        if (!stopped) setStreamMode(m);
+      },
+      onStatus: (freshStatus) => {
+        if (stopped) return;
+        setStatus(freshStatus);
+      },
+      onMeasurements: (payload) => {
+        if (stopped || payload.task_id !== taskId) return;
+        setResult((prev) =>
+          prev ? mergeTaskMeasurements(prev, payload.measurements) : prev
+        );
+      },
+      onDone: (finalStatus) => {
+        if (stopped) return;
+        setStatus(finalStatus);
+      },
+      pollFn: async () => {
         const [freshStatus, freshResult] = await Promise.all([
           api<TaskStatus>(`/v1/tasks/${encodeURIComponent(taskId)}`),
           api<TaskResult>(`/v1/tasks/${encodeURIComponent(taskId)}/result`).catch(
             () => null
           ),
         ]);
-        if (stopped) return;
+        if (stopped) return { terminal: true };
         setStatus(freshStatus);
-        if (freshResult && freshResult.task_id === taskId) {
-          setResult(freshResult);
-          setResultError("");
-          if (freshResult.backends?.length) {
-            setActiveBackendTab((prev) =>
-              prev && freshResult.backends.includes(prev)
-                ? prev
-                : freshResult.backends[0]
-            );
-          }
-        }
-        if (isTerminalState(freshStatus.state)) {
-          return;
-        }
-      } catch {
-        // Keep rendered rows on transient errors
-      }
-      if (!stopped) {
-        timer = window.setTimeout(poll, 1500);
-      }
-    };
+        applyResult(freshResult);
+        return { terminal: isTerminalState(freshStatus.state) };
+      },
+    });
 
-    poll();
-    const onVis = () => {
-      if (!document.hidden && !stopped) {
-        window.clearTimeout(timer);
-        poll();
-      }
-    };
-    document.addEventListener("visibilitychange", onVis);
     return () => {
       stopped = true;
-      window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVis);
+      handle.close();
     };
   }, [taskId, isActive]);
 
@@ -390,6 +414,33 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   const isActiveBackendRunning = useMemo(
     () => resolveActiveBackendRunning(result, activeBackend, isActive),
     [result, activeBackend, isActive]
+  );
+
+  const openComparePicker = useCallback(async () => {
+    setComparePickerOpen(true);
+    setCompareLoading(true);
+    try {
+      const qs = activeGroup
+        ? `?group_id=${encodeURIComponent(activeGroup)}`
+        : "";
+      const res = await api<{ tasks: TaskStatus[] }>(`/v1/tasks${qs}`);
+      setCompareCandidates(
+        (res.tasks || []).filter(
+          (item) => isTerminalState(item.state) && item.task_id !== taskId
+        )
+      );
+    } catch {
+      setCompareCandidates([]);
+    } finally {
+      setCompareLoading(false);
+    }
+  }, [activeGroup, taskId]);
+
+  const canManageShares = Boolean(
+    status &&
+      !status.ephemeral &&
+      account &&
+      (account.role === "admin" || account.id === status.actor_id)
   );
 
   const hasMultiBackend =
@@ -689,6 +740,29 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           },
         ]
       : []),
+    ...(isTerminal && !status.ephemeral
+      ? [
+          {
+            id: "compare-history",
+            label: t("与历史任务对比"),
+            icon: <Columns3 className="h-3.5 w-3.5" />,
+            dividerBefore: true,
+            onSelect: () => {
+              void openComparePicker();
+            },
+          },
+        ]
+      : []),
+    ...(canManageShares
+      ? [
+          {
+            id: "share-report",
+            label: t("分享只读链接"),
+            icon: <Share2 className="h-3.5 w-3.5" />,
+            onSelect: () => setShareModalOpen(true),
+          },
+        ]
+      : []),
     ...(!status.ephemeral
       ? [
           {
@@ -805,6 +879,17 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
             </button>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
+              {canManageShares && (
+                <button
+                  type="button"
+                  onClick={() => setShareModalOpen(true)}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium"
+                >
+                  <Share2 className="h-3.5 w-3.5 text-[var(--brand)]" />
+                  {t("分享")}
+                </button>
+              )}
+
               {canExportNodes && (
                 <button
                   type="button"
@@ -846,7 +931,9 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       />
 
       {/* Shared Live Progress Banner while Active */}
-      {isActive && <LiveProgressBanner status={status} />}
+      {isActive && (
+        <LiveProgressBanner status={status} streamMode={streamMode} />
+      )}
 
       {status.ephemeral && (
         <AlertBanner tone="warn" title={t("零存留临时报告")}>
@@ -1141,6 +1228,71 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           itemLabels={itemMeta}
         />
       )}
+
+      {/* Initiator / Admin Read-Only Share Modal */}
+      {canManageShares && (
+        <TaskShareModal
+          open={shareModalOpen}
+          onClose={() => setShareModalOpen(false)}
+          taskId={taskId}
+          taskTitle={titleText}
+        />
+      )}
+
+      {/* Historical Task Compare Picker Modal */}
+      <Modal
+        open={comparePickerOpen}
+        onClose={() => setComparePickerOpen(false)}
+        title={t("选择要对比的历史任务")}
+        subtitle={t("将以所选历史任务作为基准 A，与当前任务 B 进行同屏差值对比。")}
+        size="md"
+      >
+        {compareLoading ? (
+          <div className="flex items-center justify-center gap-2 py-8 text-xs text-[var(--muted)]">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            {t("正在加载历史任务…")}
+          </div>
+        ) : compareCandidates.length === 0 ? (
+          <div className="py-6 text-center text-xs text-[var(--muted)]">
+            {t("当前空间暂无其他已完成的历史任务可供对比。")}
+          </div>
+        ) : (
+          <div className="max-h-72 divide-y divide-[var(--line)] overflow-y-auto rounded-xl border border-[var(--line)]">
+            {compareCandidates.slice(0, 25).map((item) => (
+              <button
+                key={item.task_id}
+                type="button"
+                onClick={() => {
+                  setComparePickerOpen(false);
+                  navigateTo(
+                    `compare?a=${encodeURIComponent(item.task_id)}&b=${encodeURIComponent(taskId)}`
+                  );
+                }}
+                className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-xs transition-colors hover:bg-[var(--surface-2)]/50"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-semibold text-[var(--ink)]">
+                    {item.title ||
+                      item.source_label ||
+                      (item.report_number
+                        ? `${t("检测报告")} #${item.report_number}`
+                        : item.task_id)}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--muted)] tabular-nums">
+                    {formatDateTime(item.created_at)}
+                    {item.progress?.nodes_total
+                      ? ` · ${item.progress.nodes_total} ${t("个代理节点")}`
+                      : ""}
+                  </div>
+                </div>
+                <Badge tone={statusTone(item.state)}>
+                  {statusLabel(item.state)}
+                </Badge>
+              </button>
+            ))}
+          </div>
+        )}
+      </Modal>
 
       {/* Shared Fullscreen PNG Lightbox */}
       <PngLightbox

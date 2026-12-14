@@ -23,6 +23,100 @@ import {
 import { ReportThemePicker } from "@/components/ReportThemePicker";
 import type { ReportPreferences, SystemSettingsView } from "@/types/api";
 
+const COLOR_PRESETS: {
+  id: "default" | "vivid" | "high_contrast" | "ocean_grad";
+  label: string;
+  desc: string;
+  lightLatency: string[];
+  darkLatency: string[];
+  lightSpeed: string[];
+  darkSpeed: string[];
+}[] = [
+  {
+    id: "default",
+    label: "默认清爽",
+    desc: "经典高对比清爽配色，低延迟绿 / 中黄 / 高红",
+    lightLatency: ["#047857", "#B45309", "#BE123C"],
+    darkLatency: ["#34D399", "#FBBF24", "#FB7185"],
+    lightSpeed: ["#475569", "#0369A1", "#047857"],
+    darkSpeed: ["#94A3B8", "#38BDF8", "#34D399"],
+  },
+  {
+    id: "vivid",
+    label: "鲜明分级",
+    desc: "六段渐变色阶 + 单元格浅底着色，一目了然",
+    lightLatency: ["#047857", "#15803D", "#4D7C0F", "#B45309", "#C2410C", "#BE123C"],
+    darkLatency: ["#34D399", "#4ADE80", "#A3E635", "#FBBF24", "#FB923C", "#FB7185"],
+    lightSpeed: ["#475569", "#B45309", "#0369A1", "#0F766E", "#047857", "#6D28D9"],
+    darkSpeed: ["#94A3B8", "#FBBF24", "#38BDF8", "#2DD4BF", "#34D399", "#C084FC"],
+  },
+  {
+    id: "high_contrast",
+    label: "高对比度",
+    desc: "强对比纯文字色阶，适合投影与高密矩阵",
+    lightLatency: ["#065F46", "#166534", "#3F6212", "#92400E", "#9A3412", "#9F1239"],
+    darkLatency: ["#6EE7B7", "#86EFAC", "#D9F99D", "#FDE047", "#FDBA74", "#FDA4AF"],
+    lightSpeed: ["#334155", "#92400E", "#075985", "#115E59", "#065F46", "#3730A3"],
+    darkSpeed: ["#CBD5E1", "#FDE047", "#7DD3FC", "#5EEAD4", "#6EE7B7", "#C7D2FE"],
+  },
+  {
+    id: "ocean_grad",
+    label: "汐海渐变",
+    desc: "青蓝海潮渐变色阶，适配深海与亮色主题",
+    lightLatency: ["#0E7490", "#0F766E", "#0369A1", "#B45309", "#C2410C", "#BE123C"],
+    darkLatency: ["#22D3EE", "#2DD4BF", "#38BDF8", "#FCD34D", "#FB923C", "#FB7185"],
+    lightSpeed: ["#475569", "#0F766E", "#0E7490", "#0369A1", "#1D4ED8", "#4338CA"],
+    darkSpeed: ["#94A3B8", "#5EEAD4", "#22D3EE", "#38BDF8", "#60A5FA", "#818CF8"],
+  },
+];
+
+function parseNumberThresholds(
+  raw: string,
+  integerOnly: boolean,
+  maxVal: number
+): { values: number[]; error: string } {
+  const clean = raw.trim();
+  if (!clean) return { values: [], error: "" };
+  const parts = clean
+    .split(/[,，\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length < 2 || parts.length > 5) {
+    return { values: [], error: t("需填写 2–5 个严格递增的正数阈值，或留空使用预设默认。") };
+  }
+  const nums: number[] = [];
+  for (const p of parts) {
+    const n = Number(p);
+    if (
+      !Number.isFinite(n) ||
+      n <= 0 ||
+      n > maxVal ||
+      (integerOnly && !Number.isInteger(n))
+    ) {
+      return { values: [], error: t("阈值「{0}」格式无效。", p) };
+    }
+    if (nums.length > 0 && n <= nums[nums.length - 1]) {
+      return { values: [], error: t("阈值必须严格递增。") };
+    }
+    nums.push(n);
+  }
+  return { values: nums, error: "" };
+}
+
+function pickScaleColor(
+  scale: string[],
+  bucketIndex: number,
+  bucketCount: number
+): string {
+  if (scale.length === 0) return "currentColor";
+  if (bucketCount <= 1) return scale[0];
+  const idx = Math.min(
+    scale.length - 1,
+    Math.round((bucketIndex / (bucketCount - 1)) * (scale.length - 1))
+  );
+  return scale[idx];
+}
+
 const RETENTION_TILES = [
   { days: 0, label: "零存留", desc: "任务完成后不落盘，仅内存临时保留 15 分钟" },
   { days: 7, label: "7 天", desc: "默认推荐，自动清理过期任务记录" },
@@ -46,6 +140,12 @@ export function AdminReportRetentionTab({
   const [reportPrefs, setReportPrefs] = useState<ReportPreferences>(() => ({
     ...(settings.report_defaults || {}),
   }));
+  const [latencyThresholdsText, setLatencyThresholdsText] = useState<string>(
+    () => (settings.report_defaults?.latency_thresholds || []).join(", ")
+  );
+  const [speedThresholdsText, setSpeedThresholdsText] = useState<string>(() =>
+    (settings.report_defaults?.speed_thresholds || []).join(", ")
+  );
   const [savingReport, setSavingReport] = useState(false);
 
   const [retDays, setRetDays] = useState<number>(settings.retention?.days ?? 7);
@@ -59,6 +159,12 @@ export function AdminReportRetentionTab({
 
   useEffect(() => {
     setReportPrefs({ ...(settings.report_defaults || {}) });
+    setLatencyThresholdsText(
+      (settings.report_defaults?.latency_thresholds || []).join(", ")
+    );
+    setSpeedThresholdsText(
+      (settings.report_defaults?.speed_thresholds || []).join(", ")
+    );
     setRetDays(settings.retention?.days ?? 7);
     if (settings.retention?.days && settings.retention.days > 0) {
       setCustomDays(String(settings.retention.days));
@@ -74,11 +180,34 @@ export function AdminReportRetentionTab({
     }
   }, [focusRetention]);
 
+  const parsedLatency = parseNumberThresholds(latencyThresholdsText, true, 60000);
+  const parsedSpeed = parseNumberThresholds(speedThresholdsText, false, 100000);
+
   async function saveReportDefaults(e: React.FormEvent) {
     e.preventDefault();
+    if (parsedLatency.error) {
+      toast(`${t("延迟分段阈值")}：${parsedLatency.error}`, "error");
+      return;
+    }
+    if (parsedSpeed.error) {
+      toast(`${t("速度分段阈值")}：${parsedSpeed.error}`, "error");
+      return;
+    }
     setSavingReport(true);
     try {
-      await apiPut("/v1/admin/settings/report", reportPrefs);
+      const payload: ReportPreferences = {
+        ...reportPrefs,
+        watermark_enabled: Boolean(reportPrefs.watermark_enabled),
+        watermark_text: (reportPrefs.watermark_text || "").trim(),
+        watermark_opacity: Math.min(
+          35,
+          Math.max(0, Math.round(Number(reportPrefs.watermark_opacity ?? 10)))
+        ),
+        color_preset: reportPrefs.color_preset || "default",
+        latency_thresholds: parsedLatency.values,
+        speed_thresholds: parsedSpeed.values,
+      };
+      await apiPut("/v1/admin/settings/report", payload);
       toast(t("默认报告外观已保存。"), "ok");
       await onReload();
     } catch (err) {
@@ -289,6 +418,315 @@ export function AdminReportRetentionTab({
             onChange={(v) => setReportPrefs((p) => ({ ...p, mask_ip: v }))}
             label={t("默认在报告中隐藏/脱敏 IP 地址")}
           />
+
+          {/* Diagonal Watermark & Color Grading Settings */}
+          <div className="space-y-4 rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4">
+            <div className="space-y-3">
+              <Toggle
+                checked={Boolean(reportPrefs.watermark_enabled)}
+                onChange={(v) =>
+                  setReportPrefs((p) => ({
+                    ...p,
+                    watermark_enabled: v,
+                    watermark_opacity: p.watermark_opacity || 10,
+                  }))
+                }
+                label={t("启用斜向平铺防盗水印")}
+                description={t(
+                  "在矩阵图、单节点详单与拓扑图上叠加 -28° 半透明平铺水印，保护截图归属且不影响阅读。"
+                )}
+              />
+
+              {reportPrefs.watermark_enabled && (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                    <span>{t("水印文案（最多 64 字，留空使用品牌名）")}</span>
+                    <input
+                      type="text"
+                      maxLength={64}
+                      value={reportPrefs.watermark_text || ""}
+                      onChange={(e) =>
+                        setReportPrefs((p) => ({
+                          ...p,
+                          watermark_text: e.target.value,
+                        }))
+                      }
+                      placeholder={reportPrefs.brand || "Shione"}
+                      className="field-input"
+                    />
+                  </label>
+                  <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                    <div className="flex items-center justify-between">
+                      <span>{t("水印透明度 (1%–35%)")}</span>
+                      <span className="font-mono text-[var(--brand-ink)] tabular-nums">
+                        {reportPrefs.watermark_opacity || 10}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={35}
+                      value={reportPrefs.watermark_opacity || 10}
+                      onChange={(e) =>
+                        setReportPrefs((p) => ({
+                          ...p,
+                          watermark_opacity: Number(e.target.value),
+                        }))
+                      }
+                      className="mt-2 w-full accent-[var(--brand)]"
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2.5 border-t border-[var(--line)] pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--ink)]">
+                  {t("延迟 / 速度分段配色预设")}
+                </span>
+                <span className="text-[11px] text-[var(--muted)]">
+                  {t("控制 PNG 矩阵与单节点卡的数值分段着色风格")}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                {COLOR_PRESETS.map((preset) => {
+                  const active =
+                    (reportPrefs.color_preset || "default") === preset.id;
+                  const darkTheme =
+                    reportPrefs.theme === "dark" ||
+                    reportPrefs.theme === "ocean";
+                  const swatches = darkTheme
+                    ? preset.darkLatency
+                    : preset.lightLatency;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() =>
+                        setReportPrefs((p) => ({
+                          ...p,
+                          color_preset: preset.id,
+                        }))
+                      }
+                      className={`flex flex-col items-start rounded-xl border p-3 text-left transition-all ${
+                        active
+                          ? "border-[var(--brand)] bg-[var(--brand-soft)]/70 ring-1 ring-inset ring-[var(--brand-line)]"
+                          : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)]"
+                      }`}
+                    >
+                      <span className="text-xs font-semibold text-[var(--ink)]">
+                        {t(preset.label)}
+                      </span>
+                      <span className="mt-1 text-[11px] leading-snug text-[var(--muted)]">
+                        {t(preset.desc)}
+                      </span>
+                      <div className="mt-2.5 flex w-full gap-1">
+                        {swatches.map((hex, idx) => (
+                          <span
+                            key={idx}
+                            className="h-2 flex-1 rounded-full"
+                            style={{ backgroundColor: hex }}
+                          />
+                        ))}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-[var(--ink-2)]">
+                    {t("自定义延迟分段阈值 (ms，逗号分隔 2–5 个)")}
+                  </label>
+                  <input
+                    type="text"
+                    value={latencyThresholdsText}
+                    onChange={(e) => setLatencyThresholdsText(e.target.value)}
+                    placeholder="100, 200, 350, 600"
+                    className="field-input font-mono text-xs"
+                  />
+                  {parsedLatency.error && (
+                    <p className="text-[11px] text-[var(--bad)]">
+                      {parsedLatency.error}
+                    </p>
+                  )}
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-[var(--ink-2)]">
+                    {t("自定义速度分段阈值 (Mbps，逗号分隔 2–5 个)")}
+                  </label>
+                  <input
+                    type="text"
+                    value={speedThresholdsText}
+                    onChange={(e) => setSpeedThresholdsText(e.target.value)}
+                    placeholder="10, 50, 150, 300"
+                    className="field-input font-mono text-xs"
+                  />
+                  {parsedSpeed.error && (
+                    <p className="text-[11px] text-[var(--bad)]">
+                      {parsedSpeed.error}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Live Visual Preview Card */}
+            {(() => {
+              const activePreset =
+                COLOR_PRESETS.find(
+                  (p) => p.id === (reportPrefs.color_preset || "default")
+                ) || COLOR_PRESETS[0];
+              const tKey = reportPrefs.theme || "light";
+              const isDark = tKey === "dark" || tKey === "ocean";
+              const previewBg =
+                tKey === "dark"
+                  ? "#0F172A"
+                  : tKey === "ocean"
+                    ? "#082032"
+                    : tKey === "paper"
+                      ? "#FAF8F5"
+                      : "#FFFFFF";
+              const previewInk = isDark ? "#F1F5F9" : "#0F172A";
+              const latScale = isDark
+                ? activePreset.darkLatency
+                : activePreset.lightLatency;
+              const spdScale = isDark
+                ? activePreset.darkSpeed
+                : activePreset.lightSpeed;
+              const latTh =
+                parsedLatency.values.length >= 2
+                  ? parsedLatency.values
+                  : activePreset.id === "default"
+                    ? [200, 500]
+                    : [100, 200, 350, 600];
+              const spdTh =
+                parsedSpeed.values.length >= 2
+                  ? parsedSpeed.values
+                  : [10, 50, 150, 300];
+              const latLabels = [
+                `<${latTh[0]}ms`,
+                ...latTh
+                  .slice(0, -1)
+                  .map((v, i) => `${v}-${latTh[i + 1]}ms`),
+                `≥${latTh[latTh.length - 1]}ms`,
+              ];
+              const spdLabels = [
+                `<${spdTh[0]}M`,
+                ...spdTh
+                  .slice(0, -1)
+                  .map((v, i) => `${v}-${spdTh[i + 1]}M`),
+                `≥${spdTh[spdTh.length - 1]}M`,
+              ];
+              const wmText =
+                (reportPrefs.watermark_text || "").trim() ||
+                (reportPrefs.brand || "").trim() ||
+                "Shione";
+              const wmOpacity = Math.min(
+                35,
+                Math.max(1, Number(reportPrefs.watermark_opacity || 10))
+              );
+
+              return (
+                <div
+                  className="relative overflow-hidden rounded-xl border border-[var(--line-strong)] p-4 transition-colors"
+                  style={{ backgroundColor: previewBg, color: previewInk }}
+                >
+                  {reportPrefs.watermark_enabled && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -inset-8 flex flex-wrap items-center justify-center gap-8 overflow-hidden select-none"
+                      style={{
+                        transform: "rotate(-28deg)",
+                        opacity: wmOpacity / 100,
+                      }}
+                    >
+                      {Array.from({ length: 12 }).map((_, i) => (
+                        <span
+                          key={i}
+                          className="whitespace-nowrap text-sm font-bold tracking-wider"
+                        >
+                          {wmText}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="relative space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold">
+                        {t("实时视觉预览")} · {t(activePreset.label)}
+                      </span>
+                      <span className="text-[11px] opacity-70">
+                        {reportPrefs.watermark_enabled
+                          ? t("水印 {0}%", wmOpacity)
+                          : t("无水印")}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="text-[10.5px] opacity-75">
+                        {t("延迟色阶")}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 tabular-nums">
+                        {latLabels.map((lbl, idx) => {
+                          const c = pickScaleColor(
+                            latScale,
+                            idx,
+                            latLabels.length
+                          );
+                          return (
+                            <span
+                              key={lbl}
+                              className="rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold"
+                              style={{
+                                color: c,
+                                backgroundColor: `${c}1f`,
+                                border: `1px solid ${c}44`,
+                              }}
+                            >
+                              {lbl}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="text-[10.5px] opacity-75">
+                        {t("速度色阶")} (Mbps)
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 tabular-nums">
+                        {spdLabels.map((lbl, idx) => {
+                          const c = pickScaleColor(
+                            spdScale,
+                            idx,
+                            spdLabels.length
+                          );
+                          return (
+                            <span
+                              key={lbl}
+                              className="rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold"
+                              style={{
+                                color: c,
+                                backgroundColor: `${c}1f`,
+                                border: `1px solid ${c}44`,
+                              }}
+                            >
+                              {lbl}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
 
           <div>
             <button

@@ -64,6 +64,7 @@ function presetIcon(id: string): React.ReactNode {
     case "unlock":
       return <Sparkles className="h-3.5 w-3.5" />;
     case "speed":
+    case "uspeed":
       return <Gauge className="h-3.5 w-3.5" />;
     case "topology":
       return <Globe className="h-3.5 w-3.5" />;
@@ -134,6 +135,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
           : {}),
         default_items: [...(g.policy.default_items ?? [])],
         default_backends: [...(g.policy.default_backends ?? [])],
+        allow_public_share: Boolean(g.policy.allow_public_share),
       });
       setAllowUsersText((g.policy.telegram_users || []).join(", "));
       setAudit(a || []);
@@ -234,6 +236,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
       private_details: Boolean(policy.private_details),
       default_items: [...(policy.default_items ?? [])],
       default_backends: cleanedDefaultBackends,
+      allow_public_share: Boolean(policy.allow_public_share),
     };
     if (
       typeof policy.max_concurrency === "number" &&
@@ -476,6 +479,16 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                   setPolicy((p) => (p ? { ...p, listed_only: v } : p))
                 }
                 label={t("仅白名单成员可使用")}
+              />
+              <Toggle
+                checked={Boolean(policy.allow_public_share)}
+                onChange={(v) =>
+                  setPolicy((p) => (p ? { ...p, allow_public_share: v } : p))
+                }
+                label={t("允许创建匿名只读分享链接")}
+                description={t(
+                  "开启后，本群任务发起人与实例管理员可创建脱敏只读分享链接；关闭将立即令已创建的群分享失效。"
+                )}
               />
             </div>
 

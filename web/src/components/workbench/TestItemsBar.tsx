@@ -50,10 +50,17 @@ function presetAccent(id: string): {
         bar: "from-violet-400 to-pink-400",
       };
     case "speed":
+    case "uspeed":
       return {
         icon: <Gauge className="h-4 w-4" />,
-        iconBg: "from-emerald-500 to-teal-400",
-        bar: "from-emerald-400 to-teal-400",
+        iconBg:
+          id === "uspeed"
+            ? "from-cyan-500 to-emerald-400"
+            : "from-emerald-500 to-teal-400",
+        bar:
+          id === "uspeed"
+            ? "from-cyan-400 to-emerald-400"
+            : "from-emerald-400 to-teal-400",
       };
     case "topology":
       return {

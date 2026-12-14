@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   KeyRound,
+  Loader2,
+  Shield,
+  Trash2,
   UserCheck,
   UserPlus,
   UserX,
@@ -8,7 +11,8 @@ import {
 import { t } from "@/i18n";
 import { useApp } from "@/context/AppContext";
 import { useToast } from "@/context/ToastContext";
-import { api, apiPost, apiPut } from "@/lib/api";
+import { api, apiDel, apiPost, apiPut } from "@/lib/api";
+import { formatDateTime } from "@/lib/format";
 import {
   Badge,
   Card,
@@ -18,7 +22,7 @@ import {
   Select,
   Toggle,
 } from "@/components/ui";
-import type { Account, GroupLimits } from "@/types/api";
+import type { Account, APITokenView, GroupLimits } from "@/types/api";
 
 export function AdminAccountsTab() {
   const { account: selfAccount } = useApp();
@@ -44,6 +48,10 @@ export function AdminAccountsTab() {
     download_bytes: -1,
     upload_bytes: -1,
   });
+  const [tokensTarget, setTokensTarget] = useState<Account | null>(null);
+  const [userTokens, setUserTokens] = useState<APITokenView[]>([]);
+  const [userTokensLoading, setUserTokensLoading] = useState(false);
+  const [revokingTokenId, setRevokingTokenId] = useState("");
   const [modalSaving, setModalSaving] = useState(false);
 
   const loadAccounts = useCallback(async () => {
@@ -145,6 +153,45 @@ export function AdminAccountsTab() {
       toast(err instanceof Error ? err.message : t("保存额度失败"), "error");
     } finally {
       setModalSaving(false);
+    }
+  }
+
+  async function openUserTokens(acc: Account) {
+    setTokensTarget(acc);
+    setUserTokensLoading(true);
+    try {
+      const res = await api<{ tokens: APITokenView[] }>(
+        `/v1/admin/users/${encodeURIComponent(acc.id)}/tokens`
+      );
+      setUserTokens(res.tokens || []);
+    } catch (err) {
+      setUserTokens([]);
+      toast(err instanceof Error ? err.message : t("加载 Token 失败"), "error");
+    } finally {
+      setUserTokensLoading(false);
+    }
+  }
+
+  async function adminRevokeToken(tok: APITokenView) {
+    if (!tokensTarget) return;
+    const ok = await confirm({
+      title: t("吊销「{0}」的 API Token", tokensTarget.name || tokensTarget.id),
+      message: t("将立即吊销 Token「{0}」，吊销后不可恢复。", tok.name),
+      confirmText: t("确认吊销"),
+      danger: true,
+    });
+    if (!ok) return;
+    setRevokingTokenId(tok.id);
+    try {
+      await apiDel(
+        `/v1/admin/users/${encodeURIComponent(tokensTarget.id)}/tokens/${encodeURIComponent(tok.id)}`
+      );
+      toast(t("已吊销该用户的 API Token。"), "ok");
+      await openUserTokens(tokensTarget);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : t("吊销失败"), "error");
+    } finally {
+      setRevokingTokenId("");
     }
   }
 
@@ -284,6 +331,14 @@ export function AdminAccountsTab() {
                       className="btn-secondary whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
                     >
                       {t("额度")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openUserTokens(acc)}
+                      className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
+                    >
+                      <Shield className="h-3 w-3" />
+                      API Token
                     </button>
                     {acc.username && (
                       <button
@@ -474,6 +529,85 @@ export function AdminAccountsTab() {
         <form id="user-limits-form" onSubmit={saveUserLimits}>
           <LimitsEditor value={limitsDraft} onChange={setLimitsDraft} />
         </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(tokensTarget)}
+        onClose={() => setTokensTarget(null)}
+        title={t("用户 API Token 管理")}
+        subtitle={tokensTarget?.name || tokensTarget?.username || tokensTarget?.id}
+        size="md"
+      >
+        {userTokensLoading ? (
+          <div className="flex items-center justify-center gap-2 py-6 text-xs text-[var(--muted)]">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            {t("正在加载 API Token…")}
+          </div>
+        ) : userTokens.length === 0 ? (
+          <div className="py-6 text-center text-xs text-[var(--muted)]">
+            {t("该用户尚未创建任何个人 API Token。")}
+          </div>
+        ) : (
+          <div className="max-h-72 divide-y divide-[var(--line)] overflow-y-auto rounded-xl border border-[var(--line)]">
+            {userTokens.map((tok) => {
+              const statusText = tok.revoked_at
+                ? t("已吊销")
+                : tok.expired
+                  ? t("已过期")
+                  : t("有效");
+              const tone = tok.revoked_at
+                ? "neutral"
+                : tok.expired
+                  ? "warn"
+                  : "ok";
+              return (
+                <div
+                  key={tok.id}
+                  className="flex items-center justify-between gap-3 px-4 py-3 text-xs"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-[var(--ink)]">
+                        {tok.name}
+                      </span>
+                      <code className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ink-2)]">
+                        {tok.token_prefix}…
+                      </code>
+                      <Badge tone={tone} dot>
+                        {statusText}
+                      </Badge>
+                    </div>
+                    <div className="flex flex-wrap gap-x-3 text-[11px] text-[var(--muted)] tabular-nums">
+                      <span>
+                        {t("创建于")} {formatDateTime(tok.created_at)}
+                      </span>
+                      <span>
+                        {tok.last_used_at
+                          ? `${t("最近使用")} ${formatDateTime(tok.last_used_at)}`
+                          : t("尚未使用")}
+                      </span>
+                    </div>
+                  </div>
+                  {tok.active && (
+                    <button
+                      type="button"
+                      disabled={revokingTokenId === tok.id}
+                      onClick={() => adminRevokeToken(tok)}
+                      className="btn-secondary inline-flex shrink-0 items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-[var(--bad)]"
+                    >
+                      {revokingTokenId === tok.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                      {t("吊销")}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </Modal>
     </>
   );

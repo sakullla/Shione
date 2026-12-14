@@ -1,0 +1,848 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Activity,
+  Clock,
+  Columns3,
+  Copy,
+  Download,
+  FileSpreadsheet,
+  GitBranch,
+  Image as ImageIcon,
+  Languages,
+  Loader2,
+  Moon,
+  RefreshCw,
+  Shield,
+  Sun,
+  Table as TableIcon,
+} from "lucide-react";
+import { t } from "@/i18n";
+import { useApp } from "@/context/AppContext";
+import { useToast } from "@/context/ToastContext";
+import { api } from "@/lib/api";
+import {
+  buildCSV,
+  buildTextSummary,
+  copyText,
+  downloadTextFile,
+  formatDateTime,
+  isTerminalState,
+  statusLabel,
+  statusTone,
+} from "@/lib/format";
+import {
+  buildMultiBackendComparison,
+  filterAndSortCompareRows,
+  type CompareMetric,
+} from "@/lib/multiBackendCompare";
+import {
+  buildTopologyFlow,
+  computeReportKpis,
+  defaultSortDirForColumn,
+  filterAndSortReportRows,
+  normalizeReportRows,
+  resolveActiveBackendRunning,
+  type ReportRowFilter,
+  type ReportSortDir,
+} from "@/lib/reportMetrics";
+import {
+  buildPngReportUrl,
+  computeFallbackTotalPages,
+} from "@/lib/pngReport";
+import {
+  mergeTaskMeasurements,
+  subscribeTaskStream,
+  type TaskStreamMode,
+} from "@/lib/taskStream";
+import { computeColumnPeaks } from "@/components/NodeMetricBadges";
+import { PngLightbox } from "@/components/PngLightbox";
+import {
+  LiveProgressBanner,
+  NodeDiagnosticDrawer,
+  NodeResultsTable,
+  PngStudioPanel,
+  ReportKpiStrip,
+  TopologyFlowView,
+  usePngPreview,
+} from "@/components/report";
+import {
+  AlertBanner,
+  Badge,
+  EmptyState,
+  SegmentedControl,
+  Skeleton,
+} from "@/components/ui";
+import type {
+  Measurement,
+  SharedMeta,
+  SharedTaskView,
+  TaskResult,
+  TaskStatus,
+} from "@/types/api";
+
+type ShareViewMode = "table" | "compare" | "topology" | "png";
+
+export function SharePage({ token }: { token: string }) {
+  const { theme, lang, toggleTheme, toggleLang } = useApp();
+  const { toast } = useToast();
+  const cleanToken = (token || "").trim();
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [shareMeta, setShareMeta] = useState<SharedMeta | null>(null);
+  const [status, setStatus] = useState<TaskStatus | null>(null);
+  const [result, setResult] = useState<TaskResult | null>(null);
+  const [streamMode, setStreamMode] = useState<TaskStreamMode>("sse");
+
+  // View state
+  const [viewMode, setViewMode] = useState<ShareViewMode>("table");
+  const [compareMetric, setCompareMetric] = useState<CompareMetric>("overview");
+  const [search, setSearch] = useState("");
+  const [rowFilter, setRowFilter] = useState<ReportRowFilter>("all");
+  const [sortCol, setSortCol] = useState<string>("original");
+  const [sortDir, setSortDir] = useState<ReportSortDir>("asc");
+  const [activeBackendTab, setActiveBackendTab] = useState<string>("");
+  const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
+
+  // PNG Studio state (MaskIP is strictly enforced by server for shares)
+  const [pngTheme, setPngTheme] = useState<string>(theme);
+  const [pngScale, setPngScale] = useState<number>(2);
+  const [pngSortBy, setPngSortBy] = useState<string>("");
+  const [pngTitle, setPngTitle] = useState<string>("");
+  const [pngBrand, setPngBrand] = useState<string>("");
+  const [pngFooter, setPngFooter] = useState<string>("");
+  const [debouncedPngText, setDebouncedPngText] = useState({
+    title: "",
+    brand: "",
+    footer: "",
+  });
+  const [pngHideCols, setPngHideCols] = useState<string[]>([]);
+  const [pngPageSize, setPngPageSize] = useState<number>(0);
+  const [pngPage, setPngPage] = useState<number>(1);
+  const [pngViewMode, setPngViewMode] = useState<"matrix" | "topology">("matrix");
+  const [pngRetryTick, setPngRetryTick] = useState(0);
+  const [copyingPng, setCopyingPng] = useState(false);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+
+  useEffect(() => {
+    setPngTheme(theme);
+  }, [theme]);
+
+  useEffect(() => {
+    document.title = `${t("只读分享报告")} · ${t("汐音")}`;
+  }, [lang]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedPngText({
+        title: pngTitle.trim(),
+        brand: pngBrand.trim(),
+        footer: pngFooter.trim(),
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [pngTitle, pngBrand, pngFooter]);
+
+  const loadShare = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!cleanToken) {
+        setError(t("分享链接无效或已过期。"));
+        setLoading(false);
+        return null;
+      }
+      if (!opts?.silent) {
+        setLoading(true);
+        setError("");
+      }
+      try {
+        const data = await api<SharedTaskView>(
+          `/v1/shares/${encodeURIComponent(cleanToken)}`
+        );
+        setShareMeta(data.share);
+        setStatus(data.status);
+        setResult(data.result);
+        setError("");
+        if (data.result?.backends?.length) {
+          setActiveBackendTab((prev) =>
+            prev && data.result.backends.includes(prev)
+              ? prev
+              : data.result.backends[0]
+          );
+        }
+        return data;
+      } catch (e) {
+        if (!opts?.silent) {
+          setError(
+            e instanceof Error ? e.message : t("该分享链接无效、已撤销或已过期。")
+          );
+        }
+        return null;
+      } finally {
+        if (!opts?.silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [cleanToken]
+  );
+
+  useEffect(() => {
+    setViewMode("table");
+    setDrawerNodeId(null);
+    setPngPage(1);
+    setPngViewMode("matrix");
+    void loadShare();
+  }, [loadShare]);
+
+  const isTerminal = Boolean(status && isTerminalState(status.state));
+  const isActive = Boolean(status && !isTerminal);
+
+  // SSE incremental stream while shared task is active, with exponential backoff + 1.5s polling fallback
+  useEffect(() => {
+    if (!cleanToken || !isActive) return;
+    const handle = subscribeTaskStream<TaskStatus, Measurement>({
+      eventsUrl: `/v1/shares/${encodeURIComponent(cleanToken)}/events`,
+      onModeChange: setStreamMode,
+      onStatus: (fresh) => {
+        setStatus(fresh);
+      },
+      onMeasurements: (payload) => {
+        setResult((prev) =>
+          prev ? mergeTaskMeasurements(prev, payload.measurements) : prev
+        );
+      },
+      onDone: (finalStatus) => {
+        setStatus(finalStatus);
+        void loadShare({ silent: true });
+      },
+      pollFn: async () => {
+        const data = await loadShare({ silent: true });
+        return {
+          terminal: Boolean(data?.status && isTerminalState(data.status.state)),
+        };
+      },
+    });
+    return () => handle.close();
+  }, [cleanToken, isActive, loadShare]);
+
+  const itemMeta = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const it of result?.selection?.offered || []) {
+      map.set(it.id, it.label || it.id);
+    }
+    return map;
+  }, [result]);
+
+  const activeBackend = useMemo(() => {
+    if (!result?.backends?.length) return "";
+    if (activeBackendTab && result.backends.includes(activeBackendTab)) {
+      return activeBackendTab;
+    }
+    return result.backends[0];
+  }, [result, activeBackendTab]);
+
+  const isActiveBackendRunning = useMemo(
+    () => resolveActiveBackendRunning(result, activeBackend, isActive),
+    [result, activeBackend, isActive]
+  );
+
+  const hasMultiBackend =
+    (result?.backends?.length || status?.backends?.length || 0) >= 2;
+
+  const rows = useMemo(
+    () => normalizeReportRows(result, activeBackend, isActiveBackendRunning),
+    [result, activeBackend, isActiveBackendRunning]
+  );
+
+  const kpis = useMemo(() => computeReportKpis(rows, isActive), [rows, isActive]);
+
+  const displayedRows = useMemo(
+    () => filterAndSortReportRows(rows, { search, rowFilter, sortCol, sortDir }),
+    [rows, search, rowFilter, sortCol, sortDir]
+  );
+
+  const topologyFlow = useMemo(
+    () =>
+      buildTopologyFlow(rows, {
+        lang,
+        directEntryLabel: t("直连 / 未解析入口"),
+        unknownExitLabel: t("未解析出口"),
+      }),
+    [rows, lang]
+  );
+
+  const hasTopology = topologyFlow.entries.length > 0;
+
+  const allCompareRows = useMemo(() => {
+    if (!result || !hasMultiBackend || viewMode !== "compare") return [];
+    return buildMultiBackendComparison(
+      result,
+      result.node_order || [],
+      compareMetric,
+      isActive
+    );
+  }, [result, hasMultiBackend, viewMode, compareMetric, isActive]);
+
+  const compareRows = useMemo(
+    () =>
+      filterAndSortCompareRows(allCompareRows, {
+        search,
+        rowFilter,
+        sortCol,
+        sortDir,
+      }),
+    [allCompareRows, search, rowFilter, sortCol, sortDir]
+  );
+
+  const compareCounts = useMemo(() => {
+    let healthy = 0;
+    let issues = 0;
+    for (const r of allCompareRows) {
+      if (r.anyHealthy) healthy++;
+      if (r.hasIssue) issues++;
+    }
+    return { all: allCompareRows.length, healthy, issues };
+  }, [allCompareRows]);
+
+  const columnPeaks = useMemo(
+    () => computeColumnPeaks(result?.measurements, activeBackend),
+    [result?.measurements, activeBackend]
+  );
+
+  useEffect(() => {
+    if (viewMode === "compare" && !hasMultiBackend) setViewMode("table");
+    if (viewMode === "topology" && !hasTopology) setViewMode("table");
+    if (!hasTopology && pngViewMode === "topology") {
+      setPngViewMode("matrix");
+      setPngPage(1);
+    }
+  }, [viewMode, hasMultiBackend, hasTopology, pngViewMode]);
+
+  const fallbackTotalPngPages = useMemo(() => {
+    const count =
+      result?.node_order?.length || status?.progress?.nodes_total || 0;
+    return computeFallbackTotalPages(count, pngPageSize, pngViewMode);
+  }, [
+    pngViewMode,
+    pngPageSize,
+    result?.node_order?.length,
+    status?.progress?.nodes_total,
+  ]);
+
+  const pngUrl = useMemo(() => {
+    if (!cleanToken) return "";
+    return buildPngReportUrl(
+      `/v1/shares/${encodeURIComponent(cleanToken)}/report.png`,
+      {
+        theme: pngTheme,
+        scale: pngScale,
+        lang,
+        maskIP: true,
+        hideColumns: pngHideCols,
+        page: pngPage,
+        pageSize: pngPageSize,
+        viewMode: pngViewMode,
+        sortBy: pngSortBy,
+        title: debouncedPngText.title,
+        brand: debouncedPngText.brand,
+        footer: debouncedPngText.footer,
+      }
+    );
+  }, [
+    cleanToken,
+    pngTheme,
+    pngScale,
+    lang,
+    pngHideCols,
+    pngPage,
+    pngPageSize,
+    pngViewMode,
+    pngSortBy,
+    debouncedPngText,
+  ]);
+
+  const pngPreview = usePngPreview({
+    pngUrl,
+    enabled: viewMode === "png" && isTerminal && Boolean(pngUrl),
+    page: pngPage,
+    pageSize: pngPageSize,
+    viewMode: pngViewMode,
+    fallbackTotalPages: fallbackTotalPngPages,
+    retryTick: pngRetryTick,
+    onClampPage: setPngPage,
+  });
+
+  const totalPngPages = pngPreview.totalPages;
+  const effectivePngPage = Math.max(1, Math.min(pngPage, totalPngPages));
+
+  useEffect(() => {
+    setPngPage((p) => (p > totalPngPages ? totalPngPages : p < 1 ? 1 : p));
+  }, [totalPngPages]);
+
+  async function copyPngImage() {
+    if (!pngUrl || copyingPng) return;
+    if (
+      !navigator.clipboard?.write ||
+      typeof ClipboardItem === "undefined"
+    ) {
+      toast(t("当前浏览器不支持直接复制图片，请点击「下载 PNG」。"), "warn");
+      return;
+    }
+    setCopyingPng(true);
+    try {
+      let blob: Blob;
+      if (
+        viewMode === "png" &&
+        !pngPreview.loading &&
+        !pngPreview.error &&
+        pngPreview.blob
+      ) {
+        blob = pngPreview.blob;
+      } else {
+        const resp = await fetch(pngUrl, { cache: "no-store" });
+        if (!resp.ok) throw new Error(t("获取报告图片失败。"));
+        blob = await resp.blob();
+      }
+      await navigator.clipboard.write([
+        new ClipboardItem({ "image/png": blob }),
+      ]);
+      toast(t("已复制 PNG 报告图到剪贴板。"), "ok");
+    } catch {
+      toast(t("当前浏览器不支持直接复制图片，请点击「下载 PNG」。"), "warn");
+    } finally {
+      setCopyingPng(false);
+    }
+  }
+
+  const titleText =
+    status?.title ||
+    (status?.report_number
+      ? `${t("检测报告")} #${status.report_number}`
+      : t("检测报告"));
+
+  const drawerRow = drawerNodeId
+    ? rows.find((r) => r.nodeId === drawerNodeId) || null
+    : null;
+
+  const viewOptions: {
+    value: ShareViewMode;
+    label: string;
+    icon: React.ReactNode;
+    badge?: number;
+  }[] = [
+    {
+      value: "table",
+      label: t("节点明细"),
+      icon: <TableIcon className="h-3.5 w-3.5" />,
+    },
+    ...(hasMultiBackend
+      ? [
+          {
+            value: "compare" as const,
+            label: t("同屏对比"),
+            icon: <Columns3 className="h-3.5 w-3.5" />,
+          },
+        ]
+      : []),
+    ...(hasTopology
+      ? [
+          {
+            value: "topology" as const,
+            label: t("拓扑分流"),
+            icon: <GitBranch className="h-3.5 w-3.5" />,
+            badge: topologyFlow.entryCount,
+          },
+        ]
+      : []),
+    ...(isTerminal
+      ? [
+          {
+            value: "png" as const,
+            label: t("PNG 预览与导出"),
+            icon: <ImageIcon className="h-3.5 w-3.5" />,
+          },
+        ]
+      : []),
+  ];
+
+  return (
+    <div className="tide-backdrop min-h-screen bg-[var(--bg)] text-[var(--ink)]">
+      {/* Standalone Anonymous Share Chrome */}
+      <header className="sticky top-0 z-30 border-b border-[var(--line)] bg-[var(--surface)]/90 backdrop-blur-md">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <img
+              src="/assets/mark.svg"
+              alt=""
+              width={28}
+              height={28}
+              className="h-7 w-7 shrink-0 rounded-xl shadow-[var(--shadow-xs)]"
+            />
+            <span className="truncate text-sm font-bold tracking-tight text-[var(--ink)]">
+              {t("汐音")}
+            </span>
+            <Badge tone="brand">
+              <Shield className="h-3 w-3" />
+              {t("脱敏只读分享")}
+            </Badge>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {shareMeta?.expires_at && (
+              <span className="hidden items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--surface-2)]/65 px-2.5 py-1 text-[11px] text-[var(--muted)] tabular-nums sm:inline-flex">
+                <Clock className="h-3 w-3" />
+                {t("有效期至")} {formatDateTime(shareMeta.expires_at)}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={toggleLang}
+              aria-label={t("切换语言")}
+              className="btn-ghost inline-flex h-8 items-center gap-1 rounded-xl px-2.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+            >
+              <Languages className="h-3.5 w-3.5" />
+              <span className="uppercase">{lang}</span>
+            </button>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={theme === "dark" ? t("切换到浅色") : t("切换到深色")}
+              className="btn-ghost inline-flex h-8 w-8 items-center justify-center rounded-xl text-[var(--muted)] hover:text-[var(--ink)]"
+            >
+              {theme === "dark" ? (
+                <Sun className="h-4 w-4" />
+              ) : (
+                <Moon className="h-4 w-4" />
+              )}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-7xl space-y-4 px-4 py-5 sm:space-y-5 sm:px-6">
+        {loading ? (
+          <Skeleton kind="report" />
+        ) : error || !status ? (
+          <div className="mx-auto max-w-xl py-10">
+            <EmptyState
+              icon={<Shield className="h-5 w-5" />}
+              title={t("分享报告不可访问")}
+              description={
+                error ||
+                t("该分享链接无效、已过期、已被发起人撤销，或所在群已关闭公开分享。")
+              }
+              action={
+                <button
+                  type="button"
+                  onClick={() => void loadShare()}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  {t("重新检查")}
+                </button>
+              }
+            />
+          </div>
+        ) : (
+          <>
+            {/* Report Title & Read-Only Export Strip */}
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="truncate text-xl font-bold tracking-tight text-[var(--ink)]">
+                    {titleText}
+                  </h1>
+                  <Badge tone={statusTone(status.state)}>
+                    {statusLabel(status.state)}
+                  </Badge>
+                  {isActive && (
+                    <Badge tone="info">
+                      <Activity className="h-3 w-3 animate-pulse" />
+                      {t("检测中（实时）")}
+                    </Badge>
+                  )}
+                </div>
+                <p className="mt-1 text-xs text-[var(--muted)] tabular-nums">
+                  {formatDateTime(status.created_at)}
+                  {(result?.backends || status.backends || []).length > 0 &&
+                    ` · ${(result?.backends || status.backends || [])
+                      .map(
+                        (id) =>
+                          result?.backend_names?.[id] ||
+                          status.backend_names?.[id] ||
+                          id
+                      )
+                      .join(", ")}`}
+                </p>
+              </div>
+
+              {isTerminal && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {result && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const ok = await copyText(
+                            buildTextSummary(result, status.report_number)
+                          );
+                          toast(
+                            ok ? t("已复制文字摘要。") : t("复制失败"),
+                            ok ? "ok" : "error"
+                          );
+                        }}
+                        className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                        {t("复制摘要")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadTextFile(
+                            `shione-share-${cleanToken.slice(0, 8)}.csv`,
+                            buildCSV(result),
+                            "text/csv;charset=utf-8"
+                          )
+                        }
+                        className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
+                      >
+                        <FileSpreadsheet className="h-3.5 w-3.5" />
+                        {t("导出 CSV")}
+                      </button>
+                    </>
+                  )}
+                  {viewMode !== "png" && (
+                    <a
+                      href={pngUrl}
+                      download={`shione-share-${cleanToken.slice(0, 8)}.png`}
+                      className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      {t("下载 PNG")}
+                    </a>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {isActive && (
+              <LiveProgressBanner status={status} streamMode={streamMode} />
+            )}
+
+            <AlertBanner tone="info">
+              {t(
+                "当前正在查看脱敏只读分享报告：所有 IP 地址、原始节点配置与订阅来源均已自动隐藏。"
+              )}
+            </AlertBanner>
+
+            <ReportKpiStrip
+              kpis={kpis}
+              rows={rows}
+              isActive={isActive}
+              pending={!result && isActive}
+            />
+
+            {/* View Switcher + Multi-Backend Tabs */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="max-w-full overflow-x-auto">
+                <SegmentedControl<ShareViewMode>
+                  ariaLabel={t("报告视图切换")}
+                  value={viewMode}
+                  onChange={setViewMode}
+                  options={viewOptions}
+                />
+              </div>
+
+              {(viewMode === "table" || viewMode === "topology") &&
+                (result?.backends?.length || 0) > 1 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {result!.backends.map((bid) => (
+                      <button
+                        key={bid}
+                        type="button"
+                        onClick={() => setActiveBackendTab(bid)}
+                        className={`rounded-full border px-3 py-1 text-xs font-medium transition-all ${
+                          activeBackend === bid
+                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[var(--shadow-xs)]"
+                            : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
+                        }`}
+                      >
+                        {result!.backend_names?.[bid] || bid}
+                      </button>
+                    ))}
+                  </div>
+                )}
+            </div>
+
+            {viewMode === "table" && result && rows.length > 0 && (
+              <NodeResultsTable
+                mode="table"
+                listKey={JSON.stringify([
+                  cleanToken,
+                  activeBackend,
+                  search,
+                  rowFilter,
+                  sortCol,
+                  sortDir,
+                ])}
+                result={result}
+                rows={displayedRows}
+                itemLabels={itemMeta}
+                columnPeaks={columnPeaks}
+                search={search}
+                onSearchChange={setSearch}
+                rowFilter={rowFilter}
+                onRowFilterChange={setRowFilter}
+                sortCol={sortCol}
+                sortDir={sortDir}
+                onSortColChange={(next) => {
+                  setSortCol(next);
+                  setSortDir(defaultSortDirForColumn(next));
+                }}
+                onSortDirChange={setSortDir}
+                onSelectNode={setDrawerNodeId}
+                counts={{
+                  all: rows.length,
+                  healthy: kpis.healthy,
+                  issues: kpis.issues,
+                }}
+              />
+            )}
+
+            {viewMode === "compare" && result && hasMultiBackend && rows.length > 0 && (
+              <NodeResultsTable
+                mode="compare"
+                listKey={JSON.stringify([
+                  cleanToken,
+                  "compare",
+                  search,
+                  rowFilter,
+                  sortCol,
+                  sortDir,
+                ])}
+                result={result}
+                rows={displayedRows}
+                compareRows={compareRows}
+                compareMetric={compareMetric}
+                onCompareMetricChange={setCompareMetric}
+                itemLabels={itemMeta}
+                columnPeaks={columnPeaks}
+                search={search}
+                onSearchChange={setSearch}
+                rowFilter={rowFilter}
+                onRowFilterChange={setRowFilter}
+                sortCol={sortCol}
+                sortDir={sortDir}
+                onSortColChange={(next) => {
+                  setSortCol(next);
+                  setSortDir(defaultSortDirForColumn(next));
+                }}
+                onSortDirChange={setSortDir}
+                onSelectNode={setDrawerNodeId}
+                onSelectCompareCell={(nodeId, bid) => {
+                  setActiveBackendTab(bid);
+                  setDrawerNodeId(nodeId);
+                }}
+                counts={compareCounts}
+              />
+            )}
+
+            {viewMode === "topology" && result && hasTopology && (
+              <TopologyFlowView
+                flow={topologyFlow}
+                listKey={`${cleanToken}:${activeBackend}:tab`}
+                onSelectNode={setDrawerNodeId}
+              />
+            )}
+
+            {viewMode === "png" && isTerminal && (
+              <PngStudioPanel
+                pngUrl={pngUrl}
+                previewSrc={pngPreview.previewSrc}
+                title={titleText}
+                downloadName={`shione-share-${cleanToken.slice(0, 8)}${totalPngPages > 1 ? `-p${effectivePngPage}` : ""}.png`}
+                pngLoading={pngPreview.loading}
+                pngError={pngPreview.error}
+                onRetryPng={() => setPngRetryTick((n) => n + 1)}
+                copyingPng={copyingPng}
+                onCopyPng={copyPngImage}
+                onOpenLightbox={() => setLightboxOpen(true)}
+                pngTheme={pngTheme}
+                onPngThemeChange={(v) => {
+                  setPngTheme(v);
+                  setPngPage(1);
+                }}
+                pngScale={pngScale}
+                onPngScaleChange={(v) => {
+                  setPngScale(v);
+                  setPngPage(1);
+                }}
+                pngSortBy={pngSortBy}
+                onPngSortByChange={(v) => {
+                  setPngSortBy(v);
+                  setPngPage(1);
+                }}
+                pngMaskIP={true}
+                onPngMaskIPChange={() => {}}
+                maskIPLocked
+                pngTitle={pngTitle}
+                onPngTitleChange={setPngTitle}
+                pngBrand={pngBrand}
+                onPngBrandChange={setPngBrand}
+                pngFooter={pngFooter}
+                onPngFooterChange={setPngFooter}
+                pngHideCols={pngHideCols}
+                onToggleHideCol={(colId) => {
+                  setPngHideCols((prev) =>
+                    prev.includes(colId)
+                      ? prev.filter((x) => x !== colId)
+                      : [...prev, colId]
+                  );
+                }}
+                pngPage={effectivePngPage}
+                totalPngPages={totalPngPages}
+                onPngPageChange={setPngPage}
+                pngPageSize={pngPageSize}
+                onPngPageSizeChange={(size) => {
+                  setPngPageSize(size);
+                  setPngPage(1);
+                }}
+                hasTopology={hasTopology}
+                pngViewMode={pngViewMode}
+                onPngViewModeChange={(mode) => {
+                  setPngViewMode(mode);
+                  setPngPage(1);
+                }}
+              />
+            )}
+
+            <NodeDiagnosticDrawer
+              open={Boolean(drawerRow)}
+              onClose={() => setDrawerNodeId(null)}
+              row={drawerRow}
+              selectedItems={result?.selected_items || []}
+              itemLabels={itemMeta}
+              lang={lang}
+              backends={result?.backends || []}
+              backendNames={result?.backend_names}
+              activeBackend={activeBackend}
+              onSelectBackend={hasMultiBackend ? setActiveBackendTab : undefined}
+            />
+
+            <PngLightbox
+              open={lightboxOpen && Boolean(pngPreview.previewSrc || pngUrl)}
+              src={pngPreview.previewSrc || pngUrl}
+              alt={titleText}
+              title={titleText}
+              downloadName={`shione-share-${cleanToken.slice(0, 8)}${totalPngPages > 1 ? `-p${effectivePngPage}` : ""}.png`}
+              onClose={() => setLightboxOpen(false)}
+              onCopy={copyPngImage}
+              copying={copyingPng}
+            />
+          </>
+        )}
+      </main>
+    </div>
+  );
+}

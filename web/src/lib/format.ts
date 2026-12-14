@@ -1,4 +1,4 @@
-import { getLang, getLocale, t } from "@/i18n";
+import { getLang, getLocale, t } from "../i18n/index.ts";
 import type { Measurement, TaskResult } from "@/types/api";
 
 export const GiB = 1073741824;
@@ -394,46 +394,99 @@ export function downloadTextFile(
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function detectInputSummary(raw: string): {
+export interface InputSummary {
   kindLabel: string;
   approxCount: number;
   isHTTPURL: boolean;
-} {
+  supportedCount: number;
+  unsupportedCount: number;
+  unsupportedSchemes: string[];
+}
+
+export const SUPPORTED_SHARE_SCHEME_RE =
+  /^(?:ss|ssr|vmess|vless|trojan|hysteria2?|hy2|tuic|socks5?|http|https|anytls):\/\//i;
+
+const GENERIC_SCHEME_RE = /^([a-z][a-z0-9+.-]*):\/\//i;
+
+export function detectInputSummary(raw: string): InputSummary {
+  const empty: InputSummary = {
+    kindLabel: "",
+    approxCount: 0,
+    isHTTPURL: false,
+    supportedCount: 0,
+    unsupportedCount: 0,
+    unsupportedSchemes: [],
+  };
   const trimmed = raw.trim();
-  if (!trimmed) return { kindLabel: "", approxCount: 0, isHTTPURL: false };
+  if (!trimmed) return empty;
   const lines = trimmed
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
   if (lines.length === 1 && /^https?:\/\/\S+$/i.test(lines[0])) {
     return {
+      ...empty,
       kindLabel: t("订阅链接 / HTTP 地址"),
-      approxCount: 0,
       isHTTPURL: true,
-    };
-  }
-  const shareScheme =
-    /^(?:ss|ssr|vmess|vless|trojan|hysteria2?|hy2|tuic|socks5?|http|https|wireguard|wg|anytls):\/\//i;
-  const shareCount = lines.filter((l) => shareScheme.test(l)).length;
-  if (shareCount > 0) {
-    return {
-      kindLabel: t("节点分享链接"),
-      approxCount: shareCount,
-      isHTTPURL: false,
     };
   }
   if (/^\s*proxies\s*:/m.test(trimmed)) {
     const matches = trimmed.match(/^\s*-\s+/gm);
     return {
+      ...empty,
       kindLabel: t("Clash / Mihomo YAML"),
       approxCount: matches ? matches.length : 0,
+    };
+  }
+  let supportedCount = 0;
+  let unsupportedCount = 0;
+  const unsupportedSet = new Set<string>();
+  for (const line of lines) {
+    if (SUPPORTED_SHARE_SCHEME_RE.test(line)) {
+      supportedCount++;
+      continue;
+    }
+    const m = GENERIC_SCHEME_RE.exec(line);
+    if (m) {
+      unsupportedCount++;
+      unsupportedSet.add(m[1].toLowerCase());
+    }
+  }
+  if (supportedCount > 0 || unsupportedCount > 0) {
+    return {
+      kindLabel:
+        supportedCount > 0
+          ? t("节点分享链接")
+          : t("不支持直接解析的分享链接"),
+      approxCount: supportedCount,
       isHTTPURL: false,
+      supportedCount,
+      unsupportedCount,
+      unsupportedSchemes: Array.from(unsupportedSet),
     };
   }
   if (/^[A-Za-z0-9+/=\r\n_-]{24,}$/.test(trimmed)) {
-    return { kindLabel: t("Base64 订阅内容"), approxCount: 0, isHTTPURL: false };
+    return {
+      ...empty,
+      kindLabel: t("Base64 订阅内容"),
+    };
   }
-  return { kindLabel: t("自定义文本配置"), approxCount: lines.length, isHTTPURL: false };
+  return {
+    ...empty,
+    kindLabel: t("自定义文本配置"),
+    approxCount: lines.length,
+  };
+}
+
+export function formatUnixDate(unixSec?: number | null): string {
+  if (!unixSec || !Number.isFinite(unixSec) || unixSec <= 0) return "";
+  const d = new Date(unixSec * 1000);
+  if (Number.isNaN(d.getTime())) return "";
+  return new Intl.DateTimeFormat(getLocale(), {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(d);
 }
 
 export function buildCSV(result: TaskResult): string {

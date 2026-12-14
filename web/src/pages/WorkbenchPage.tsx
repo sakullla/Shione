@@ -37,6 +37,7 @@ import {
   Toggle,
 } from "@/components/ui";
 import { InputCanvas } from "@/components/workbench/InputCanvas";
+import { SubscriptionInfoCard } from "@/components/workbench/SubscriptionInfoCard";
 import { BackendSelectorBar } from "@/components/workbench/BackendSelectorBar";
 import { TestItemsBar } from "@/components/workbench/TestItemsBar";
 import { AdvancedDrawer } from "@/components/workbench/AdvancedDrawer";
@@ -49,6 +50,8 @@ import type {
   NodeFilter,
   PreviewResponse,
   Rule,
+  SubInfoResponse,
+  SubscriptionUserInfo,
   TaskParams,
   TaskStatus,
   TestItem,
@@ -142,7 +145,13 @@ export function WorkbenchPage({
   const [singleTimeout, setSingleTimeout] = useState<string>("");
   const [scriptTimeout, setScriptTimeout] = useState<string>("");
   const [sortBy, setSortBy] = useState<string>("");
+  const [backendMode, setBackendMode] = useState<"parallel" | "serial">("parallel");
   const [ephemeral, setEphemeral] = useState(false);
+
+  // Subscription traffic/expiry overview
+  const [subInfo, setSubInfo] = useState<SubscriptionUserInfo | null>(null);
+  const [subInfoSource, setSubInfoSource] = useState("");
+  const [subInfoLoading, setSubInfoLoading] = useState(false);
 
   // Optional non-blocking preview state
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
@@ -220,6 +229,9 @@ export function WorkbenchPage({
         : ""
     );
     setSortBy(rule.sort_by || rule.params?.sort_by || "");
+    setBackendMode(
+      rule.params?.backend_mode === "serial" ? "serial" : "parallel"
+    );
     setPerNodeDlMiB(
       rule.per_node_limit?.download_bytes
         ? String(Math.round(rule.per_node_limit.download_bytes / MiB))
@@ -247,6 +259,7 @@ export function WorkbenchPage({
     setConcurrency("");
     setSingleTimeout("");
     setScriptTimeout("");
+    setBackendMode("parallel");
     setEphemeral(false);
   }, []);
 
@@ -261,6 +274,8 @@ export function WorkbenchPage({
     setPreviewSearch("");
     setPreviewProtoFilter("");
     setPreviewExpanded(false);
+    setSubInfo(null);
+    setSubInfoSource("");
     setLaunchError("");
     setDiagnostics(null);
     try {
@@ -420,6 +435,9 @@ export function WorkbenchPage({
     if (sortBy) {
       p.sort_by = sortBy;
     }
+    if (selectedBackends.length >= 2 && backendMode === "serial") {
+      p.backend_mode = "serial";
+    }
     return p;
   }, [
     hasDownloadItem,
@@ -432,6 +450,8 @@ export function WorkbenchPage({
     singleTimeout,
     scriptTimeout,
     sortBy,
+    selectedBackends.length,
+    backendMode,
   ]);
 
   const currentPerNodeLimit = useMemo(() => {
@@ -728,6 +748,8 @@ export function WorkbenchPage({
     setPreviewSearch("");
     setPreviewProtoFilter("");
     setPreviewExpanded(false);
+    setSubInfo(null);
+    setSubInfoSource("");
     setLaunchError("");
   }
 
@@ -757,6 +779,34 @@ export function WorkbenchPage({
     };
   }
 
+  async function fetchSubInfo() {
+    const raw = inputText.trim();
+    if (!raw || !inputSummary.isHTTPURL) return;
+    setSubInfoLoading(true);
+    try {
+      const res = await apiPost<SubInfoResponse>("/v1/subinfo", {
+        url: raw,
+        group_id: activeGroup || undefined,
+      });
+      if (res.available && res.subscription_info) {
+        setSubInfo(res.subscription_info);
+        setSubInfoSource(res.source || "");
+        toast(t("已获取订阅流量与到期信息。"), "ok");
+      } else {
+        setSubInfo(null);
+        setSubInfoSource("");
+        toast(
+          res.message || t("该订阅未返回 Subscription-Userinfo 流量信息头。"),
+          "info"
+        );
+      }
+    } catch (e) {
+      toast(e instanceof Error ? e.message : t("查询订阅流量失败。"), "error");
+    } finally {
+      setSubInfoLoading(false);
+    }
+  }
+
   async function runPreview() {
     const err = validateBeforeRequest();
     if (err) {
@@ -779,6 +829,10 @@ export function WorkbenchPage({
       });
       setPreview(res);
       setPreviewConfigKey(currentConfigKey);
+      if (res.subscription_info) {
+        setSubInfo(res.subscription_info);
+        setSubInfoSource("");
+      }
       setPreviewSearch("");
       setPreviewProtoFilter("");
       setPreviewExpanded(false);
@@ -1065,6 +1119,7 @@ export function WorkbenchPage({
             : {}),
           default_items: selectedItems,
           default_backends: nextDefaultBackends,
+          allow_public_share: Boolean(current.policy.allow_public_share),
         };
         await apiPut(
           `/v1/groups/${encodeURIComponent(activeGroup)}/policy`,
@@ -1270,6 +1325,10 @@ export function WorkbenchPage({
               onInputTextChange={(val) => {
                 setInputText(val);
                 if (fileName) setFileName("");
+                if (subInfo) {
+                  setSubInfo(null);
+                  setSubInfoSource("");
+                }
                 setLaunchError("");
               }}
               fileName={fileName}
@@ -1282,9 +1341,15 @@ export function WorkbenchPage({
                   void startTest();
                 }
               }}
+              onFetchSubInfo={() => {
+                void fetchSubInfo();
+              }}
+              subInfoLoading={subInfoLoading}
               onClear={() => {
                 setInputText("");
                 setFileName("");
+                setSubInfo(null);
+                setSubInfoSource("");
                 clearPreview();
                 setDiagnostics(null);
               }}
@@ -1294,6 +1359,19 @@ export function WorkbenchPage({
               inputByteSize={inputByteSize}
               inputTooLarge={inputTooLarge}
             />
+
+            {(subInfo || preview?.subscription_info) && (
+              <div className="border-b border-[var(--line)] bg-[var(--surface-2)]/20 px-5 py-3 sm:px-6">
+                <SubscriptionInfoCard
+                  info={(subInfo || preview?.subscription_info)!}
+                  source={subInfoSource}
+                  onDismiss={() => {
+                    setSubInfo(null);
+                    setSubInfoSource("");
+                  }}
+                />
+              </div>
+            )}
 
             {/* Step 02: Flat First-Screen Test Backend Selector Bar */}
             <BackendSelectorBar
@@ -1736,6 +1814,11 @@ export function WorkbenchPage({
                   sortBy={sortBy}
                   onChangeSortBy={(v) => {
                     setSortBy(v);
+                    if (editingRuleId) setRuleModified(true);
+                  }}
+                  backendMode={backendMode}
+                  onChangeBackendMode={(v) => {
+                    setBackendMode(v);
                     if (editingRuleId) setRuleModified(true);
                   }}
                   ephemeral={ephemeral}

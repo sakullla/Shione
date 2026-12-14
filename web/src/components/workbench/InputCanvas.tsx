@@ -1,7 +1,16 @@
 import React, { useRef, useState } from "react";
-import { ClipboardPaste, FileUp, Link2, Trash2, UploadCloud } from "lucide-react";
+import {
+  AlertTriangle,
+  ClipboardPaste,
+  FileUp,
+  Gauge,
+  Link2,
+  Loader2,
+  Trash2,
+  UploadCloud,
+} from "lucide-react";
 import { t } from "@/i18n";
-import { formatBytes } from "@/lib/format";
+import { formatBytes, type InputSummary } from "@/lib/format";
 import { Badge, Select } from "@/components/ui";
 
 export interface InputCanvasProps {
@@ -12,13 +21,11 @@ export interface InputCanvasProps {
   onClear: () => void;
   onPasteClipboard?: () => void;
   onQuickLaunch?: () => void;
+  onFetchSubInfo?: () => void;
+  subInfoLoading?: boolean;
   httpKind: "auto" | "share_links";
   onHttpKindChange: (val: "auto" | "share_links") => void;
-  inputSummary: {
-    kindLabel: string;
-    approxCount: number;
-    isHTTPURL: boolean;
-  };
+  inputSummary: InputSummary;
   inputByteSize: number;
   inputTooLarge: boolean;
 }
@@ -31,6 +38,8 @@ export function InputCanvas({
   onClear,
   onPasteClipboard,
   onQuickLaunch,
+  onFetchSubInfo,
+  subInfoLoading = false,
   httpKind,
   onHttpKindChange,
   inputSummary,
@@ -50,7 +59,16 @@ export function InputCanvas({
             <span>{t("代理节点来源")}</span>
           </h2>
           {inputSummary.kindLabel && (
-            <Badge tone="brand" dot className="tabular-nums">
+            <Badge
+              tone={
+                inputSummary.unsupportedCount > 0 &&
+                inputSummary.supportedCount === 0
+                  ? "warn"
+                  : "brand"
+              }
+              dot
+              className="tabular-nums"
+            >
               {inputSummary.kindLabel}
               {inputSummary.approxCount > 0 && ` · ~${inputSummary.approxCount}`}
             </Badge>
@@ -144,7 +162,7 @@ export function InputCanvas({
             }
           }}
           placeholder={t(
-            "粘贴订阅链接、节点分享链接（ss / vmess / vless / trojan / hy2）、Base64 或 Clash YAML，或直接拖入配置文件…"
+            "粘贴订阅链接、节点分享链接（ss / ssr / vmess / vless / trojan / hy2 / socks5）、Base64 或 Clash YAML，或直接拖入配置文件…"
           )}
           className="w-full min-h-[124px] resize-y bg-transparent px-4 py-3.5 font-mono text-[13px] leading-relaxed text-[var(--ink)] placeholder:font-sans placeholder:text-[var(--muted)] focus:outline-none"
         />
@@ -160,6 +178,21 @@ export function InputCanvas({
 
           {inputSummary.isHTTPURL && (
             <div className="flex flex-wrap items-center gap-2">
+              {httpKind === "auto" && onFetchSubInfo && (
+                <button
+                  type="button"
+                  disabled={subInfoLoading}
+                  onClick={onFetchSubInfo}
+                  className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium"
+                >
+                  {subInfoLoading ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Gauge className="h-3 w-3 text-[var(--brand)]" />
+                  )}
+                  {t("查流量")}
+                </button>
+              )}
               <label
                 htmlFor="http-kind-select"
                 className="font-medium text-[var(--ink-2)]"
@@ -184,6 +217,19 @@ export function InputCanvas({
           )}
         </div>
       </div>
+
+      {inputSummary.unsupportedCount > 0 && (
+        <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-[var(--warn-line)] bg-[var(--warn-soft)]/65 px-3.5 py-2.5 text-xs text-[var(--ink)]">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--warn)]" />
+          <div className="leading-relaxed">
+            {t(
+              "检测到暂不支持直接解析的分享链接协议（{0}，共 {1} 条），建议改用 Clash / Mihomo YAML 配置文件或通过 Sub-Store 转换后导入。",
+              inputSummary.unsupportedSchemes.join(", "),
+              inputSummary.unsupportedCount
+            )}
+          </div>
+        </div>
+      )}
 
       {inputTooLarge && (
         <p className="mt-2 text-xs font-medium text-[var(--bad)]">

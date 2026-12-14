@@ -12,11 +12,20 @@ export interface ParsedRoute {
   rawPage: string;
   id: string;
   inviteId?: string;
+  shareToken?: string;
+  compareA?: string;
+  compareB?: string;
   bookmarkKind?: "task" | "draft" | "rule";
   bookmarkKey?: string;
   accountTab?: "profile" | "usage" | "rules";
   adminModule: AdminModule;
   adminSub: string;
+}
+
+export interface LocationLike {
+  href: string;
+  pathname?: string;
+  hash: string;
 }
 
 const LEGACY_ADMIN_MAP: Record<string, [AdminModule, string]> = {
@@ -56,8 +65,30 @@ export function resolveAdminRoute(rawKey: string): {
   return { module: "overview", sub: "" };
 }
 
-export function parseLocation(loc: Location = window.location): ParsedRoute {
+function safeDecode(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+export function parseLocation(loc: LocationLike = window.location): ParsedRoute {
   const url = new URL(loc.href);
+  const pathname = loc.pathname ?? url.pathname;
+  const sharePathMatch = /^\/share\/([^/?#]+)\/?$/i.exec(pathname);
+  if (sharePathMatch && (!loc.hash || loc.hash === "#")) {
+    const token = safeDecode(sharePathMatch[1]).trim();
+    return {
+      page: "history",
+      rawPage: "share",
+      id: token,
+      shareToken: token,
+      adminModule: "overview",
+      adminSub: "",
+    };
+  }
+
   if (!loc.hash || loc.hash === "#") {
     if (url.searchParams.has("invite")) {
       const inviteId = (url.searchParams.get("invite") || "").trim();
@@ -105,21 +136,41 @@ export function parseLocation(loc: Location = window.location): ParsedRoute {
     }
   }
 
-  const hash = loc.hash.replace(/^#\/?/, "");
-  const parts = hash.split("/").filter(Boolean);
+  const rawHash = loc.hash.replace(/^#\/?/, "");
+  const qIdx = rawHash.indexOf("?");
+  const hashPath = qIdx >= 0 ? rawHash.slice(0, qIdx) : rawHash;
+  const hashQuery = qIdx >= 0 ? rawHash.slice(qIdx + 1) : "";
+  const hashParams = new URLSearchParams(hashQuery);
+
+  const parts = hashPath.split("/").filter(Boolean);
   const first = parts[0] || "home";
-  const rest = parts
-    .slice(1)
-    .map((p) => {
-      try {
-        return decodeURIComponent(p);
-      } catch {
-        return p;
-      }
-    })
-    .join("/");
+  const rest = parts.slice(1).map(safeDecode).join("/");
 
   switch (first) {
+    case "share": {
+      const token = rest.trim();
+      return {
+        page: "history",
+        rawPage: "share",
+        id: token,
+        shareToken: token,
+        adminModule: "overview",
+        adminSub: "",
+      };
+    }
+    case "compare": {
+      const compareA = (hashParams.get("a") || "").trim();
+      const compareB = (hashParams.get("b") || "").trim();
+      return {
+        page: "history",
+        rawPage: "compare",
+        id: compareA && compareB ? `${compareA}:${compareB}` : "",
+        compareA,
+        compareB,
+        adminModule: "overview",
+        adminSub: "",
+      };
+    }
     case "invite": {
       const inviteId = rest.trim();
       return {
@@ -230,6 +281,9 @@ export function parseLocation(loc: Location = window.location): ParsedRoute {
 
 export function navigateTo(hash: string): void {
   const url = new URL(window.location.href);
+  if (/^\/share\//i.test(url.pathname)) {
+    url.pathname = "/";
+  }
   url.searchParams.delete("invite");
   url.searchParams.delete("report");
   url.searchParams.delete("draft");

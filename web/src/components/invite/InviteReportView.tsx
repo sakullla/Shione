@@ -41,6 +41,7 @@ import {
   computeFallbackTotalPages,
 } from "@/lib/pngReport";
 import { getTelegramBridge, haptic } from "@/lib/telegram";
+import type { TaskStreamMode } from "@/lib/taskStream";
 import { computeColumnPeaks } from "@/components/NodeMetricBadges";
 import { PngLightbox } from "@/components/PngLightbox";
 import {
@@ -78,6 +79,7 @@ export interface InviteReportViewProps {
   result: TaskResult | null;
   resultLoading: boolean;
   resultError: string;
+  streamMode?: TaskStreamMode;
   onRetryTask: () => void;
   onRetryResult: () => void;
   onCloseToGroup: () => void;
@@ -93,6 +95,7 @@ export function InviteReportView({
   result,
   resultLoading,
   resultError,
+  streamMode,
   onRetryTask,
   onRetryResult,
   onCloseToGroup,
@@ -508,6 +511,7 @@ export function InviteReportView({
       {isTaskActive && (
         <LiveProgressBanner
           status={taskStatus}
+          streamMode={streamMode}
           subtitle={t(
             "测试完成后将自动展示完整报告图与节点明细，群聊卡片也会同步更新。"
           )}

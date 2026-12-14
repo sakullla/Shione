@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   Check,
   CheckCircle2,
@@ -6,18 +6,24 @@ import {
   KeyRound,
   Link2,
   Loader2,
+  Plus,
   RefreshCw,
   Send,
   ShieldCheck,
+  Trash2,
   Unlink,
 } from "lucide-react";
 import { t } from "@/i18n";
 import { useApp } from "@/context/AppContext";
 import { useToast } from "@/context/ToastContext";
-import { api, apiPost, apiPut } from "@/lib/api";
-import { copyText } from "@/lib/format";
-import { AlertBanner, Badge, Card } from "@/components/ui";
-import type { LinkChallenge } from "@/types/api";
+import { api, apiDel, apiPost, apiPut } from "@/lib/api";
+import { copyText, formatDateTime } from "@/lib/format";
+import { AlertBanner, Badge, Card, Modal, Select } from "@/components/ui";
+import type {
+  APITokenCreated,
+  APITokenView,
+  LinkChallenge,
+} from "@/types/api";
 
 export function AccountProfileTab() {
   const { account, authSource, refreshAccount, logout } = useApp();
@@ -36,6 +42,77 @@ export function AccountProfileTab() {
   const [challenge, setChallenge] = useState<LinkChallenge | null>(null);
   const [manualCode, setManualCode] = useState("");
   const [tgBusy, setTgBusy] = useState(false);
+
+  // Personal API Tokens
+  const [tokens, setTokens] = useState<APITokenView[]>([]);
+  const [tokensLoading, setTokensLoading] = useState(false);
+  const [createTokenOpen, setCreateTokenOpen] = useState(false);
+  const [newTokenName, setNewTokenName] = useState("");
+  const [newTokenDays, setNewTokenDays] = useState<number>(90);
+  const [creatingToken, setCreatingToken] = useState(false);
+  const [createdToken, setCreatedToken] = useState<APITokenCreated | null>(null);
+  const [revokingTokenId, setRevokingTokenId] = useState("");
+
+  const loadTokens = useCallback(async () => {
+    setTokensLoading(true);
+    try {
+      const res = await api<{ tokens: APITokenView[] }>("/v1/account/tokens");
+      setTokens(res.tokens || []);
+    } catch {
+      setTokens([]);
+    } finally {
+      setTokensLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadTokens();
+  }, [loadTokens]);
+
+  async function createToken(e: React.FormEvent) {
+    e.preventDefault();
+    const name = newTokenName.trim();
+    if (!name) {
+      toast(t("请填写 API Token 名称。"), "warn");
+      return;
+    }
+    setCreatingToken(true);
+    try {
+      const created = await apiPost<APITokenCreated>("/v1/account/tokens", {
+        name,
+        expires_in_days: newTokenDays,
+      });
+      setCreatedToken(created);
+      setNewTokenName("");
+      setCreateTokenOpen(false);
+      await loadTokens();
+      toast(t("已创建个人 API Token，请立即复制保存。"), "ok");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : t("创建失败"), "error");
+    } finally {
+      setCreatingToken(false);
+    }
+  }
+
+  async function revokeToken(tok: APITokenView) {
+    const ok = await confirm({
+      title: t("吊销 API Token「{0}」", tok.name),
+      message: t("吊销后使用该 Token 的自动化脚本或接口调用将立即失效。"),
+      confirmText: t("确认吊销"),
+      danger: true,
+    });
+    if (!ok) return;
+    setRevokingTokenId(tok.id);
+    try {
+      await apiDel(`/v1/account/tokens/${encodeURIComponent(tok.id)}`);
+      toast(t("已吊销 API Token。"), "ok");
+      await loadTokens();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : t("吊销失败"), "error");
+    } finally {
+      setRevokingTokenId("");
+    }
+  }
 
   useEffect(() => {
     setDisplayName(account?.name || "");
@@ -558,6 +635,210 @@ export function AccountProfileTab() {
           </form>
         </Card>
       )}
+
+      {/* Personal Self-Service API Tokens */}
+      <Card
+        title={
+          <span className="inline-flex items-center gap-2">
+            <KeyRound className="h-4 w-4 text-[var(--brand)]" />
+            {t("个人 API Token")}
+          </span>
+        }
+        subtitle={t(
+          "用于 CLI / 脚本通过 Authorization: Bearer <token> 调用接口。明文仅在创建时展示一次。"
+        )}
+        actions={
+          <button
+            type="button"
+            onClick={() => {
+              setNewTokenName("");
+              setNewTokenDays(90);
+              setCreateTokenOpen(true);
+            }}
+            className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            {t("创建 API Token")}
+          </button>
+        }
+        className="lg:col-span-2"
+      >
+        {createdToken && (
+          <div className="mb-4 space-y-2.5 rounded-2xl border border-[var(--ok-line)] bg-[var(--ok-soft)]/55 p-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-[var(--ink)]">
+                {t("新 API Token 已生成（仅展示这一次）")}：{createdToken.name}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCreatedToken(null)}
+                className="btn-ghost rounded-lg px-2 py-1 text-[11px] text-[var(--muted)]"
+              >
+                {t("我已保存，关闭提示")}
+              </button>
+            </div>
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2.5 font-mono text-xs">
+              <code className="min-w-0 break-all text-[var(--ink)]">
+                {createdToken.token}
+              </code>
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await copyText(createdToken.token);
+                  toast(
+                    ok ? t("已复制 API Token 明文。") : t("复制失败"),
+                    ok ? "ok" : "error"
+                  );
+                }}
+                className="btn-primary inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 text-[11px] font-semibold"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                {t("复制明文")}
+              </button>
+            </div>
+            <p className="text-[11px] text-[var(--muted)]">
+              {t("请妥善保存此明文 Token，关闭后系统仅保留前缀与哈希值，无法再次查看。")}
+            </p>
+          </div>
+        )}
+
+        {tokensLoading ? (
+          <div className="flex items-center gap-2 py-4 text-xs text-[var(--muted)]">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            {t("正在加载 API Token…")}
+          </div>
+        ) : tokens.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[var(--line-strong)] py-6 text-center text-xs text-[var(--muted)]">
+            {t("尚未创建个人 API Token。")}
+          </div>
+        ) : (
+          <div className="divide-y divide-[var(--line)] rounded-xl border border-[var(--line)]">
+            {tokens.map((tok) => {
+              const statusText = tok.revoked_at
+                ? t("已吊销")
+                : tok.expired
+                  ? t("已过期")
+                  : t("有效");
+              const tone = tok.revoked_at
+                ? "neutral"
+                : tok.expired
+                  ? "warn"
+                  : "ok";
+              return (
+                <div
+                  key={tok.id}
+                  className="flex flex-col gap-2 px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-[var(--ink)]">
+                        {tok.name}
+                      </span>
+                      <code className="rounded-md bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-2)]">
+                        {tok.token_prefix}…
+                      </code>
+                      <Badge tone={tone} dot>
+                        {statusText}
+                      </Badge>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[var(--muted)] tabular-nums">
+                      <span>
+                        {t("创建于")} {formatDateTime(tok.created_at)}
+                      </span>
+                      <span>
+                        {tok.expires_at
+                          ? `${t("到期于")} ${formatDateTime(tok.expires_at)}`
+                          : t("永不过期")}
+                      </span>
+                      <span>
+                        {tok.last_used_at
+                          ? `${t("最近使用")} ${formatDateTime(tok.last_used_at)}`
+                          : t("尚未使用")}
+                      </span>
+                    </div>
+                  </div>
+                  {tok.active && (
+                    <button
+                      type="button"
+                      disabled={revokingTokenId === tok.id}
+                      onClick={() => revokeToken(tok)}
+                      className="btn-secondary inline-flex shrink-0 items-center gap-1 self-start rounded-xl px-3 py-1.5 text-xs font-medium text-[var(--bad)] sm:self-auto"
+                    >
+                      {revokingTokenId === tok.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                      {t("吊销")}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Card>
+
+      <Modal
+        open={createTokenOpen}
+        onClose={() => setCreateTokenOpen(false)}
+        title={t("创建个人 API Token")}
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setCreateTokenOpen(false)}
+              className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+            >
+              {t("取消")}
+            </button>
+            <button
+              type="submit"
+              form="create-api-token-form"
+              disabled={creatingToken}
+              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+            >
+              {creatingToken && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {t("生成 Token")}
+            </button>
+          </>
+        }
+      >
+        <form
+          id="create-api-token-form"
+          onSubmit={createToken}
+          className="space-y-3"
+        >
+          <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
+            <span>{t("Token 名称（用于识别用途）")}</span>
+            <input
+              type="text"
+              required
+              maxLength={64}
+              value={newTokenName}
+              onChange={(e) => setNewTokenName(e.target.value)}
+              placeholder={t("例如：CI 脚本 / 本地 CLI")}
+              className="field-input"
+            />
+          </label>
+          <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
+            <span>{t("有效期")}</span>
+            <Select<number>
+              ariaLabel={t("有效期")}
+              value={newTokenDays}
+              onChange={setNewTokenDays}
+              options={[
+                { value: 30, label: t("30 天") },
+                { value: 90, label: t("90 天") },
+                { value: 180, label: t("180 天") },
+                { value: 365, label: t("365 天") },
+                { value: 0, label: t("永不过期") },
+              ]}
+            />
+          </label>
+        </form>
+      </Modal>
     </div>
   );
 }
