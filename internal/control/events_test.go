@@ -396,8 +396,9 @@ func TestTaskEventsSSERevokedGroupAccessDisconnectsWithoutLeaking(t *testing.T) 
 			BackendID: "b1",
 			ItemID:    engine.ItemTCPPing,
 			Status:    model.StatusSuccess,
-			Value:     999,
+			Value:     9876543,
 			HasValue:  true,
+			Message:   "post_revocation_secret_measurement",
 		}},
 	})
 	if err != nil {
@@ -410,8 +411,11 @@ func TestTaskEventsSSERevokedGroupAccessDisconnectsWithoutLeaking(t *testing.T) 
 	case <-time.After(2 * time.Second):
 		t.Fatal("SSE stream did not close after group membership revocation")
 	}
+	if len(frames) != 1 || frames[0].event != EventTypeStatus {
+		t.Fatalf("expected only initial status frame before revocation, got %+v", frames)
+	}
 	for _, f := range frames {
-		if f.event == EventTypeMeasurements || strings.Contains(f.data, "999") {
+		if f.event == EventTypeMeasurements || strings.Contains(f.data, "9876543") || strings.Contains(f.data, "post_revocation_secret_measurement") {
 			t.Fatalf("SSE leaked post-revocation measurement: %+v", f)
 		}
 	}
