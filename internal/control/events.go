@@ -339,10 +339,8 @@ func (c *Controller) serveTaskEvents(w http.ResponseWriter, r *http.Request, tas
 		case <-c.stopCh:
 			return
 		case <-ping.C:
-			if maskShare {
-				if _, sErr := fetchStatus(ctx); sErr != nil {
-					return
-				}
+			if _, sErr := fetchStatus(ctx); sErr != nil {
+				return
 			}
 			if _, wErr := fmt.Fprint(w, ": ping\n\n"); wErr != nil {
 				return
@@ -380,10 +378,10 @@ func (c *Controller) serveTaskEvents(w http.ResponseWriter, r *http.Request, tas
 				if !ok {
 					continue
 				}
+				if _, sErr := fetchStatus(ctx); sErr != nil {
+					return
+				}
 				if maskShare {
-					if _, sErr := fetchStatus(ctx); sErr != nil {
-						return
-					}
 					payload.Measurements = maskMeasurementsStrict(payload.Measurements)
 				}
 				if !writeEvent(EventTypeMeasurements, payload) {

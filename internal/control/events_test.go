@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -273,5 +274,152 @@ func TestGzipMiddlewareCompressesLargeJSONAndSkipsSmallAndBinary(t *testing.T) {
 	h.ServeHTTP(recImg, reqImg)
 	if recImg.Header().Get("Content-Encoding") != "" || recImg.Body.Len() != 2048 {
 		t.Fatalf("image should not be gzipped: ce=%q len=%d", recImg.Header().Get("Content-Encoding"), recImg.Body.Len())
+	}
+
+	// Explicit q=0.0 disables gzip compression.
+	recQ0 := httptest.NewRecorder()
+	reqQ0 := httptest.NewRequest(http.MethodGet, "/large", nil)
+	reqQ0.Header.Set("Accept-Encoding", "gzip;q=0.0")
+	h.ServeHTTP(recQ0, reqQ0)
+	if recQ0.Header().Get("Content-Encoding") != "" || recQ0.Body.String() != largeJSON {
+		t.Fatalf("gzip;q=0.0 must not compress: ce=%q len=%d", recQ0.Header().Get("Content-Encoding"), recQ0.Body.Len())
+	}
+}
+
+func TestAcceptsGzipQValues(t *testing.T) {
+	cases := []struct {
+		header string
+		want   bool
+	}{
+		{"", false},
+		{"gzip", true},
+		{"deflate, gzip", true},
+		{"gzip;q=0", false},
+		{"gzip;q=0.0", false},
+		{"gzip;q=0.000", false},
+		{"br;q=1.0, gzip; q=0.0", false},
+		{"gzip;q=-0.5", false},
+		{"gzip;q=invalid", false},
+		{"gzip;q=0.5", true},
+		{"br;q=1.0, gzip; q=0.5", true},
+		{"gzip;q=1.0", true},
+	}
+	for _, tc := range cases {
+		if got := acceptsGzip(tc.header); got != tc.want {
+			t.Errorf("acceptsGzip(%q) = %v, want %v", tc.header, got, tc.want)
+		}
+	}
+}
+
+func TestTaskEventsSSERevokedGroupAccessDisconnectsWithoutLeaking(t *testing.T) {
+	origPing := ssePingInterval
+	ssePingInterval = 40 * time.Millisecond
+	t.Cleanup(func() { ssePingInterval = origPing })
+
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.registerBackend("b1", model.BackendOnline)
+
+	var memberActive atomic.Bool
+	memberActive.Store(true)
+	env.ctrl.SetGroupMemberVerifier(func(ctx context.Context, groupID, telegramID string) (GroupMembership, error) {
+		if telegramID == "501" {
+			return GroupMembership{Member: memberActive.Load()}, nil
+		}
+		return GroupMembership{}, nil
+	})
+	if _, err := env.ctrl.AllocateGroup(ctx, "root", GroupAllocation{
+		ID: "-10088", Name: "SSEGroup", Enabled: true, Backends: []string{"b1"}, Limits: GroupLimits{-1, -1, -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := env.ctrl.Submit(ctx, "501", SubmitRequest{
+		GroupID:  "-10088",
+		Input:    yamlInput(),
+		Items:    []string{engine.ItemTCPPing},
+		Backends: []string{"b1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := env.ctrl.store.loadTask(st.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	api := httptest.NewServer(NewServer(env.ctrl, HeaderAuthenticator()).Handler())
+	defer api.Close()
+
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(reqCtx, http.MethodGet, api.URL+"/v1/tasks/"+st.TaskID+"/events", nil)
+	req.Header.Set(UserHeader, "501")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("SSE status=%d, want 200", resp.StatusCode)
+	}
+
+	// Read frames in a goroutine; once initial status arrives, revoke membership
+	// and publish a measurement — stream must close immediately without leaking it.
+	gotInitial := make(chan struct{})
+	doneCh := make(chan []sseFrame, 1)
+	go func() {
+		var once bool
+		frames := readSSEFrames(t, resp.Body, func(f sseFrame) bool {
+			if !once && f.event == EventTypeStatus {
+				once = true
+				close(gotInitial)
+			}
+			return false
+		})
+		doneCh <- frames
+	}()
+
+	select {
+	case <-gotInitial:
+	case <-time.After(2 * time.Second):
+		t.Fatal("did not receive initial SSE status event")
+	}
+
+	// Revoke group membership mid-stream, then emit a measurement.
+	memberActive.Store(false)
+	_, err = env.ctrl.ApplyReceipt(ctx, Receipt{
+		TaskID:    st.TaskID,
+		BackendID: "b1",
+		Attempt:   1,
+		Measurements: []model.Measurement{{
+			NodeID:    rec.Nodes[0].InstanceID,
+			BackendID: "b1",
+			ItemID:    engine.ItemTCPPing,
+			Status:    model.StatusSuccess,
+			Value:     999,
+			HasValue:  true,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var frames []sseFrame
+	select {
+	case frames = <-doneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SSE stream did not close after group membership revocation")
+	}
+	for _, f := range frames {
+		if f.event == EventTypeMeasurements || strings.Contains(f.data, "999") {
+			t.Fatalf("SSE leaked post-revocation measurement: %+v", f)
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && env.ctrl.events.subscriberCount(st.TaskID) > 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := env.ctrl.events.subscriberCount(st.TaskID); n != 0 {
+		t.Fatalf("SSE subscriber leaked after revocation: count=%d", n)
 	}
 }

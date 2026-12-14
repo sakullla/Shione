@@ -1488,7 +1488,7 @@ func TestShareRouteStaticAssetCachingETag304AndGzip(t *testing.T) {
 		t.Fatalf("flags.png If-None-Match status=%d, want 304", respFlags304.StatusCode)
 	}
 
-	// 3. /assets/theme-boot.js -> immutable cache, ETag, 304 on If-None-Match, gzipped when requested.
+	// 3. Unhashed /assets/theme-boot.js -> revalidatable max-age=86400 (NOT immutable), ETag, 304, gzipped.
 	reqJS, _ := http.NewRequest(http.MethodGet, s.URL+"/assets/theme-boot.js", nil)
 	reqJS.Header.Set("Accept-Encoding", "gzip")
 	respJS, err := client.Do(reqJS)
@@ -1501,8 +1501,8 @@ func TestShareRouteStaticAssetCachingETag304AndGzip(t *testing.T) {
 		t.Fatalf("theme-boot.js status=%d", respJS.StatusCode)
 	}
 	jsETag := respJS.Header.Get("ETag")
-	if jsETag == "" || respJS.Header.Get("Cache-Control") != "public, max-age=31536000, immutable" {
-		t.Fatalf("theme-boot.js cache headers: ETag=%q Cache-Control=%q", jsETag, respJS.Header.Get("Cache-Control"))
+	if jsETag == "" || respJS.Header.Get("Cache-Control") != "public, max-age=86400" {
+		t.Fatalf("unhashed theme-boot.js cache headers: ETag=%q Cache-Control=%q, want max-age=86400", jsETag, respJS.Header.Get("Cache-Control"))
 	}
 	if respJS.Header.Get("Content-Encoding") != "gzip" || !strings.Contains(respJS.Header.Get("Vary"), "Accept-Encoding") {
 		t.Fatalf("theme-boot.js expected gzip+Vary: CE=%q Vary=%q", respJS.Header.Get("Content-Encoding"), respJS.Header.Get("Vary"))
@@ -1526,5 +1526,47 @@ func TestShareRouteStaticAssetCachingETag304AndGzip(t *testing.T) {
 	respJS304.Body.Close()
 	if respJS304.StatusCode != http.StatusNotModified {
 		t.Fatalf("theme-boot.js If-None-Match status=%d, want 304", respJS304.StatusCode)
+	}
+
+	// 4. Vite content-hashed asset (discovered from /share/{token} HTML) -> immutable cache, ETag, 304, gzip.
+	assetRe := regexp.MustCompile(`(?:src|href)="(/assets/[^"]+)"`)
+	var hashedPath string
+	for _, m := range assetRe.FindAllSubmatch(shareHTML, -1) {
+		p := string(m[1])
+		if isHashedAsset(strings.TrimPrefix(p, "/assets/")) {
+			hashedPath = p
+			break
+		}
+	}
+	if hashedPath == "" {
+		t.Fatal("no content-hashed Vite asset found in index.html")
+	}
+	reqHashed, _ := http.NewRequest(http.MethodGet, s.URL+hashedPath, nil)
+	reqHashed.Header.Set("Accept-Encoding", "gzip")
+	respHashed, err := client.Do(reqHashed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(respHashed.Body)
+	respHashed.Body.Close()
+	if respHashed.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s status=%d", hashedPath, respHashed.StatusCode)
+	}
+	hashedETag := respHashed.Header.Get("ETag")
+	if hashedETag == "" || respHashed.Header.Get("Cache-Control") != "public, max-age=31536000, immutable" {
+		t.Fatalf("hashed asset %s cache headers: ETag=%q Cache-Control=%q", hashedPath, hashedETag, respHashed.Header.Get("Cache-Control"))
+	}
+	if respHashed.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("hashed asset %s expected gzip, got %q", hashedPath, respHashed.Header.Get("Content-Encoding"))
+	}
+	reqHashed304, _ := http.NewRequest(http.MethodGet, s.URL+hashedPath, nil)
+	reqHashed304.Header.Set("If-None-Match", hashedETag)
+	respHashed304, err := client.Do(reqHashed304)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respHashed304.Body.Close()
+	if respHashed304.StatusCode != http.StatusNotModified {
+		t.Fatalf("hashed asset %s If-None-Match status=%d, want 304", hashedPath, respHashed304.StatusCode)
 	}
 }

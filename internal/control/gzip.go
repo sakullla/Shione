@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -47,15 +48,28 @@ func acceptsGzip(header string) bool {
 	}
 	for _, part := range strings.Split(header, ",") {
 		part = strings.TrimSpace(part)
-		enc, params, _ := strings.Cut(part, ";")
+		enc, params, hasParams := strings.Cut(part, ";")
 		if !strings.EqualFold(strings.TrimSpace(enc), "gzip") {
 			continue
 		}
-		if strings.Contains(strings.ReplaceAll(strings.ToLower(params), " ", ""), "q=0") &&
-			!strings.Contains(strings.ReplaceAll(strings.ToLower(params), " ", ""), "q=0.") {
-			return false
+		if !hasParams {
+			return true
 		}
-		return true
+		q := 1.0
+		for _, param := range strings.Split(params, ";") {
+			k, v, ok := strings.Cut(param, "=")
+			if !ok || !strings.EqualFold(strings.TrimSpace(k), "q") {
+				continue
+			}
+			parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+			if err != nil {
+				q = 0
+			} else {
+				q = parsed
+			}
+			break
+		}
+		return q > 0
 	}
 	return false
 }

@@ -15,6 +15,8 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"path"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -66,7 +68,11 @@ func NewHandlerWithTokenSource(ctrl *control.Controller, tokenSource func() stri
 	mux.HandleFunc("GET /assets/", func(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(r.URL.Path, "/assets/")
 		if etag, ok := assetETags[name]; ok {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			if isHashedAsset(name) {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else {
+				w.Header().Set("Cache-Control", "public, max-age=86400")
+			}
 			w.Header().Set("ETag", etag)
 			if etagMatches(r.Header.Get("If-None-Match"), etag) {
 				w.WriteHeader(http.StatusNotModified)
@@ -158,6 +164,12 @@ func NewHandlerWithTokenSource(ctrl *control.Controller, tokenSource func() stri
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		handler.ServeHTTP(w, r)
 	})
+}
+
+var hashedAssetPattern = regexp.MustCompile(`-[A-Za-z0-9_-]{8,}\.[^./]+$`)
+
+func isHashedAsset(name string) bool {
+	return hashedAssetPattern.MatchString(path.Base(name))
 }
 
 func shortETag(data []byte) string {

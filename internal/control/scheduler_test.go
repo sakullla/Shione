@@ -557,3 +557,125 @@ func waitTerminal(t *testing.T, ctrl *Controller, actor, taskID string) model.Ta
 	t.Fatalf("task %s did not reach terminal state; last=%+v", taskID, st)
 	return model.TaskStatus{}
 }
+
+func TestSchedulerBandwidthBusySetPreservesMutualExclusionAcrossPolicyToggle(t *testing.T) {
+	ctx := context.Background()
+	started := make(chan string, 8)
+	var (
+		mu       sync.Mutex
+		releases = map[string]chan struct{}{}
+	)
+
+	env := newTestEnvWith(t, func(cfg *Config) {
+		cfg.AutoDispatch = true
+		cfg.ExecutorFor = func(b Backend) (worker.Executor, error) {
+			return &routingExecutor{
+				onRun: func(ctx context.Context, req worker.ExecRequest) (worker.ExecResult, error) {
+					ch := make(chan struct{})
+					mu.Lock()
+					releases[req.TaskID] = ch
+					mu.Unlock()
+					started <- req.TaskID
+					select {
+					case <-ch:
+					case <-ctx.Done():
+						return worker.ExecResult{}, ctx.Err()
+					}
+					return (&blockingExecutor{}).Run(ctx, req)
+				},
+			}, nil
+		}
+	})
+	env.setupUsers("alice")
+	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{
+		ID: "b1", Name: "B1", Kind: model.BackendLocal, State: model.BackendOnline,
+		Targets: []engine.Target{
+			{Purpose: engine.PurposeDownload, URL: "http://127.0.0.1:1/down"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start with SerializeSameBackendBandwidth=false so two bandwidth tasks run concurrently on b1.
+	ts := DefaultTaskSettings()
+	ts.SerializeSameBackendBandwidth = boolPtr(false)
+	if _, err := env.ctrl.SaveTaskSettings(ctx, "root", ts); err != nil {
+		t.Fatal(err)
+	}
+
+	submitBW := func() model.TaskStatus {
+		t.Helper()
+		st, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
+			Input:    yamlInput(),
+			Items:    []string{engine.ItemDownload},
+			Backends: []string{"b1"},
+		})
+		if err != nil {
+			t.Fatalf("submit bandwidth: %v", err)
+		}
+		return st
+	}
+
+	t1 := submitBW()
+	t2 := submitBW()
+	gotStart := map[string]bool{}
+	for i := 0; i < 2; i++ {
+		select {
+		case id := <-started:
+			gotStart[id] = true
+		case <-time.After(3 * time.Second):
+			t.Fatalf("expected t1 and t2 to start concurrently on b1, got %v", gotStart)
+		}
+	}
+	if !gotStart[t1.TaskID] || !gotStart[t2.TaskID] {
+		t.Fatalf("unexpected started set: %v", gotStart)
+	}
+
+	// Re-enable SerializeSameBackendBandwidth=true while BOTH t1 and t2 are running.
+	ts.SerializeSameBackendBandwidth = boolPtr(true)
+	if _, err := env.ctrl.SaveTaskSettings(ctx, "root", ts); err != nil {
+		t.Fatal(err)
+	}
+
+	// Submit t3 -> must queue behind active bandwidth tasks on b1.
+	t3 := submitBW()
+	sv3, err := env.ctrl.StatusView(ctx, "alice", t3.TaskID)
+	if err != nil || sv3.QueuePosition != 1 || sv3.QueueLength != 1 {
+		t.Fatalf("t3 should be queued (1/1), got (%d/%d) err=%v", sv3.QueuePosition, sv3.QueueLength, err)
+	}
+
+	// Finish ONLY t1 while t2 is still running -> t3 must NOT start prematurely!
+	mu.Lock()
+	close(releases[t1.TaskID])
+	mu.Unlock()
+	waitTerminal(t, env.ctrl, "alice", t1.TaskID)
+
+	select {
+	case id := <-started:
+		t.Fatalf("t3 (%s) started prematurely while t2 was still running bandwidth on b1", id)
+	case <-time.After(150 * time.Millisecond):
+	}
+	sv3Still, err := env.ctrl.StatusView(ctx, "alice", t3.TaskID)
+	if err != nil || sv3Still.QueuePosition != 1 {
+		t.Fatalf("t3 must still be queued at pos 1 while t2 runs, got pos=%d state=%s err=%v", sv3Still.QueuePosition, sv3Still.State, err)
+	}
+
+	// Now finish t2 -> t3 must start and finish cleanly.
+	mu.Lock()
+	close(releases[t2.TaskID])
+	mu.Unlock()
+	waitTerminal(t, env.ctrl, "alice", t2.TaskID)
+
+	select {
+	case id := <-started:
+		if id != t3.TaskID {
+			t.Fatalf("expected t3 (%s) to start, got %s", t3.TaskID, id)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("t3 did not start after t2 finished")
+	}
+	mu.Lock()
+	close(releases[t3.TaskID])
+	mu.Unlock()
+	waitTerminal(t, env.ctrl, "alice", t3.TaskID)
+}

@@ -38,7 +38,7 @@ type taskScheduler struct {
 	queued        []queuedTask
 	queuedSet     map[string]struct{}
 	running       map[string]runningTask
-	bandwidthBusy map[string]string // backendID -> taskID
+	bandwidthBusy map[string]map[string]struct{} // backendID -> set of active bandwidth taskIDs
 	notifyCh      chan struct{}
 }
 
@@ -47,7 +47,7 @@ func newTaskScheduler(ctrl *Controller) *taskScheduler {
 		ctrl:          ctrl,
 		queuedSet:     map[string]struct{}{},
 		running:       map[string]runningTask{},
-		bandwidthBusy: map[string]string{},
+		bandwidthBusy: map[string]map[string]struct{}{},
 		notifyCh:      make(chan struct{}, 1),
 	}
 }
@@ -132,8 +132,11 @@ func (s *taskScheduler) finish(taskID string) {
 		delete(s.running, taskID)
 		if rt.hasBandwidth {
 			for _, bid := range rt.backends {
-				if s.bandwidthBusy[bid] == taskID {
-					delete(s.bandwidthBusy, bid)
+				if set := s.bandwidthBusy[bid]; set != nil {
+					delete(set, taskID)
+					if len(set) == 0 {
+						delete(s.bandwidthBusy, bid)
+					}
 				}
 			}
 		}
@@ -238,7 +241,7 @@ func (s *taskScheduler) pump(ctx context.Context) {
 			if serializeBW && cand.hasBandwidth {
 				blocked := false
 				for _, bid := range cand.backends {
-					if s.bandwidthBusy[bid] != "" {
+					if len(s.bandwidthBusy[bid]) > 0 {
 						blocked = true
 						break
 					}
@@ -256,7 +259,12 @@ func (s *taskScheduler) pump(ctx context.Context) {
 			}
 			if cand.hasBandwidth {
 				for _, bid := range cand.backends {
-					s.bandwidthBusy[bid] = cand.id
+					set := s.bandwidthBusy[bid]
+					if set == nil {
+						set = map[string]struct{}{}
+						s.bandwidthBusy[bid] = set
+					}
+					set[cand.id] = struct{}{}
 				}
 			}
 			toStart = append(toStart, cand)
