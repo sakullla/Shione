@@ -766,6 +766,44 @@ func quickPresetSwitchRows(l lang, cat control.CatalogView, activeKind, activeID
 	return rows
 }
 
+const backendsPerPage = 16
+
+func paginateBackends(list []control.BackendView, page int) (slice []control.BackendView, curPage, totalPages int) {
+	if len(list) == 0 {
+		return nil, 0, 1
+	}
+	totalPages = (len(list) + backendsPerPage - 1) / backendsPerPage
+	if page < 0 {
+		page = 0
+	}
+	if page >= totalPages {
+		page = totalPages - 1
+	}
+	start := page * backendsPerPage
+	end := min(len(list), start+backendsPerPage)
+	return list[start:end], page, totalPages
+}
+
+func backendPagerRow(page, totalPages int, cmd, valuePrefix string) []choice {
+	if totalPages <= 1 {
+		return nil
+	}
+	makeVal := func(p int) string {
+		if valuePrefix == "" {
+			return strconv.Itoa(p)
+		}
+		return valuePrefix + "|" + strconv.Itoa(p)
+	}
+	var nav []choice
+	if page > 0 {
+		nav = append(nav, choice{lblPrevPage, cmd, makeVal(page - 1)})
+	}
+	if page+1 < totalPages {
+		nav = append(nav, choice{lblNextPage, cmd, makeVal(page + 1)})
+	}
+	return nav
+}
+
 // directBackendPickCard presents a 1-screen online backend picker when >=2
 // online backends exist without a pinned default backend (R1). Row 1 provides
 // in-place quick preset switching; tapping an online backend starts the test
@@ -784,9 +822,14 @@ func (b *Bot) directBackendPickCard(ctx context.Context, sess *session, cat cont
 			sess.Backends = sess.Backends[:limit]
 		}
 	}
+	pageSlice, curPage, totalPages := paginateBackends(online, sess.BackendPage)
+	sess.BackendPage = curPage
 
 	facts := []string{
 		fact(l, "方案", esc(sessionPickPresetDisplay(l, sess, cat))),
+	}
+	if totalPages > 1 {
+		facts = append(facts, fact(l, "在线后端", trf(l, "%d 个 · 第 %d/%d 页", len(online), curPage+1, totalPages)))
 	}
 	if sess.PickMulti {
 		selText := trf(l, "未选择（最多 %d 个）", limit)
@@ -813,7 +856,7 @@ func (b *Bot) directBackendPickCard(ctx context.Context, sess *session, cat cont
 	rows = append(rows, quickPresetSwitchRows(l, cat, sess.PickPresetKind, sess.PickPresetID, "pick-direct-preset", "")...)
 
 	var row []choice
-	for _, bk := range online {
+	for _, bk := range pageSlice {
 		name := bk.Name
 		if name == "" {
 			name = bk.ID
@@ -838,6 +881,9 @@ func (b *Bot) directBackendPickCard(ctx context.Context, sess *session, cat cont
 	}
 	if len(row) > 0 {
 		rows = append(rows, row)
+	}
+	if nav := backendPagerRow(curPage, totalPages, "pick-backend-page", map[bool]string{true: "1", false: "0"}[directRun]); len(nav) > 0 {
+		rows = append(rows, nav)
 	}
 	if limit > 1 {
 		if sess.PickMulti {

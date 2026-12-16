@@ -30,7 +30,7 @@ func isSponsorInviteCommand(cmd string) bool {
 	switch cmd {
 	case "inv-cfg", "inv-back", "inv-cancel", "inv-reissue", "inv-presets", "inv-set-quick", "inv-set-rule",
 		"inv-items", "inv-item-cat", "inv-item-toggle",
-		"inv-backends", "inv-toggle-backend", "inv-pick-backend", "inv-toggle-target", "inv-toggle-quota", "inv-toggle-pick",
+		"inv-backends", "inv-toggle-backend", "inv-pick-backend", "inv-pick-page", "inv-toggle-target", "inv-toggle-quota", "inv-toggle-pick",
 		"inv-toggle-confirm", "inv-toggle-group-report":
 		return true
 	}
@@ -40,7 +40,7 @@ func isSponsorInviteCommand(cmd string) bool {
 func isGroupSourceCommand(cmd string) bool {
 	switch cmd {
 	case "gs-run", "gs-cfg", "gs-back", "gs-presets", "gs-set-quick", "gs-set-rule",
-		"gs-backends", "gs-toggle-backend", "gs-pick-backend", "gs-pick-preset", "gs-toggle-multi", "gs-multi-toggle",
+		"gs-backends", "gs-toggle-backend", "gs-pick-backend", "gs-pick-page", "gs-pick-preset", "gs-toggle-multi", "gs-multi-toggle",
 		"gs-toggle-quota", "gs-clear-filter", "gs-reset-params":
 		return true
 	}
@@ -602,6 +602,11 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		}
 		err = b.protocolFilterCard(ctx, s)
 	case "backends", "default-backends":
+		if a.Value != "" {
+			s.BackendPage = atoi(a.Value)
+		} else {
+			s.BackendPage = 0
+		}
 		err = b.backendsCard(ctx, s)
 	case "capabilities":
 		index, page, _ := strings.Cut(a.Value, "/")
@@ -710,6 +715,19 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 					s.Backends = nil
 				}
 				err = b.directBackendPickCard(ctx, s, cat, true)
+			}
+		}
+	case "pick-backend-page":
+		if s.Input == nil && s.DraftID == "" {
+			err = b.noInputCard(ctx, s)
+		} else {
+			cat, cErr := b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, nil)
+			if cErr != nil {
+				err = cErr
+			} else {
+				modeStr, pageStr, _ := strings.Cut(a.Value, "|")
+				s.BackendPage = atoi(pageStr)
+				err = b.directBackendPickCard(ctx, s, cat, modeStr != "0")
 			}
 		}
 	case "pick-direct-toggle":
@@ -1066,7 +1084,7 @@ func knownPrivateCommand(cmd string) bool {
 		"style-mask", "style-hide", "style-hide-toggle", "style-hide-clear", "style-page", "style-set-page", "style-text", "style-title", "style-brand",
 		"style-footer", "style-clear-text", "style-reset", "invite-mode", "more", "current-preview", "preview", "items", "default-items",
 		"items-cat", "items-cat-toggle", "items-cat-on", "items-cat-off", "items-all", "items-none", "draft-options", "filter-proto",
-		"pick-proto", "filter-proto-clear", "backends", "default-backends", "backends-clear", "capabilities", "pick-item", "pick-backend", "pick-launch-backend", "pick-direct-backend", "pick-direct-preset", "pick-backend-multi", "pick-direct-toggle", "pick-direct-start", "ready", "light",
+		"pick-proto", "filter-proto-clear", "backends", "default-backends", "backends-clear", "capabilities", "pick-item", "pick-backend", "pick-launch-backend", "pick-direct-backend", "pick-direct-preset", "pick-backend-multi", "pick-backend-page", "pick-direct-toggle", "pick-direct-start", "ready", "light",
 		"light-run", "fix-drop-unavailable", "fix-reset-params", "include", "exclude", "include-regex", "exclude-regex", "save",
 		"filter-clear", "confirm", "status", "pages", "morepages", "pages-all", "live-report", "page",
 		"stop", "retest", "retest-backend", "retest-preset", "retest-pick-quick", "retest-pick-rule", "rule", "link", "share", "launch-discard":
@@ -2014,14 +2032,22 @@ func (b *Bot) backendsCard(ctx context.Context, s *session) error {
 	if len(s.Backends) > 0 {
 		s.Backends, clampNote = clampBackends(l, s.Backends, backends, limit)
 	}
-	var rows [][]choice
-	var lines []string
 	selected := 0
 	for _, backend := range backends {
+		if slices.Contains(s.Backends, backend.ID) {
+			selected++
+		}
+	}
+	pageSlice, curPage, totalPages := paginateBackends(backends, s.BackendPage)
+	s.BackendPage = curPage
+
+	var rows [][]choice
+	var lines []string
+	var cur []choice
+	for _, backend := range pageSlice {
 		mark := "○ "
 		if slices.Contains(s.Backends, backend.ID) {
 			mark = "✓ "
-			selected++
 		}
 		state := backendStateName(l, backend.State)
 		if backend.Hidden {
@@ -2029,7 +2055,22 @@ func (b *Bot) backendsCard(ctx context.Context, s *session) error {
 			state += " · " + tr(l, "🙈 已隐藏")
 		}
 		lines = append(lines, backendDot(backend.State)+" "+fact(l, backend.Name, state))
-		rows = append(rows, []choice{{mark + backend.Name, "pick-backend", backend.ID}})
+		btn := choice{mark + backend.Name, "pick-backend", backend.ID}
+		if totalPages > 1 {
+			cur = append(cur, btn)
+			if len(cur) == 2 {
+				rows = append(rows, cur)
+				cur = nil
+			}
+		} else {
+			rows = append(rows, []choice{btn})
+		}
+	}
+	if len(cur) > 0 {
+		rows = append(rows, cur)
+	}
+	if nav := backendPagerRow(curPage, totalPages, "backends", ""); len(nav) > 0 {
+		rows = append(rows, nav)
 	}
 	if hasActiveDraft(s) && len(s.LastPreview.BackendItems) > 0 {
 		rows = append(rows, []choice{{lblCapabilities, "capabilities", "0/0"}})
@@ -2043,6 +2084,9 @@ func (b *Bot) backendsCard(ctx context.Context, s *session) error {
 		rows = append(rows, []choice{{lblBackSettings, "settings", ""}, homeChoice()})
 	}
 	head := hb(trf(l, "🖥 后端 · 已选 %d/%d", selected, len(backends)))
+	if totalPages > 1 {
+		head = hb(trf(l, "🖥 后端 · 已选 %d/%d · 第 %d/%d 页", selected, len(backends), curPage+1, totalPages))
+	}
 	hint := trf(l, "单次测试最多 %d 个后端", limit)
 	if isStandaloneSession(s) && selected == 0 {
 		hint = tr(l, "未固定默认后端：多后端在线时每次手动选择。")

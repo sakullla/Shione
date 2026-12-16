@@ -37,6 +37,7 @@ type stagedGroupInput struct {
 	DeletedQueued    bool                 `json:"deleted_queued,omitempty"`
 	AutoLaunch       bool                 `json:"auto_launch,omitempty"`
 	MultiSelect      bool                 `json:"multi_select,omitempty"`
+	BackendPage      int                  `json:"backend_page,omitempty"`
 	DraftID          string               `json:"draft_id,omitempty"`
 	DraftRev         int                  `json:"draft_rev,omitempty"`
 	DraftLaunchID    string               `json:"draft_launch_id,omitempty"`
@@ -845,6 +846,11 @@ func (b *Bot) renderGroupSourceCard(ctx context.Context, actor string, tgID, cha
 		default:
 			hint = tr(l, "点选在线后端即可立即开测：")
 		}
+		online := onlineBackends(cat)
+		pageSlice, curPage, totalPages := paginateBackends(online, staged.BackendPage)
+		if totalPages > 1 {
+			lines = append(lines, fact(l, "在线后端", trf(l, "%d 个 · 第 %d/%d 页", len(online), curPage+1, totalPages)))
+		}
 		title := tr(l, "🖥 请先选择测速后端")
 		if staged.MultiSelect {
 			title = tr(l, "🖥 选择测速后端 · 多选对比")
@@ -856,7 +862,7 @@ func (b *Bot) renderGroupSourceCard(ctx context.Context, actor string, tgID, cha
 		var rows [][]choice
 		rows = append(rows, quickPresetSwitchRows(l, cat, staged.PresetKind, staged.PresetID, "gs-pick-preset", sourceID)...)
 		var cur []choice
-		for _, bk := range onlineBackends(cat) {
+		for _, bk := range pageSlice {
 			name := bk.Name
 			if name == "" {
 				name = bk.ID
@@ -877,6 +883,9 @@ func (b *Bot) renderGroupSourceCard(ctx context.Context, actor string, tgID, cha
 		}
 		if len(cur) > 0 {
 			rows = append(rows, cur)
+		}
+		if nav := backendPagerRow(curPage, totalPages, "gs-pick-page", sourceID); len(nav) > 0 {
+			rows = append(rows, nav)
 		}
 		if limit > 1 {
 			if staged.MultiSelect {
@@ -1015,14 +1024,20 @@ func (b *Bot) renderGroupSourcePresetsCard(ctx context.Context, actor string, tg
 	return text, keys, err
 }
 
-func (b *Bot) renderGroupSourceBackendsCard(ctx context.Context, actor string, tgID, chatID, threadID int64, sourceID string, staged stagedGroupInput, l lang) (string, keyboard, error) {
+func (b *Bot) renderGroupSourceBackendsCard(ctx context.Context, actor string, tgID, chatID, threadID int64, sourceID string, staged stagedGroupInput, l lang, page ...int) (string, keyboard, error) {
 	quotaGroupID := staged.effectiveGroupID(chatID)
 	cat, err := b.ctrl.LightCatalog(ctx, actor, quotaGroupID, nil)
 	if err != nil {
 		return "", nil, err
 	}
+	reqPage := 0
+	if len(page) > 0 {
+		reqPage = page[0]
+	}
+	pageSlice, curPage, totalPages := paginateBackends(cat.Backends, reqPage)
 	var rows [][]choice
-	for _, bk := range cat.Backends {
+	var cur []choice
+	for _, bk := range pageSlice {
 		selected := slices.Contains(staged.Backends, bk.ID)
 		mark := ""
 		if selected {
@@ -1033,10 +1048,33 @@ func (b *Bot) renderGroupSourceBackendsCard(ctx context.Context, actor string, t
 			name = bk.ID
 		}
 		label := fmt.Sprintf("%s%s %s (%s)", mark, backendDot(bk.State), name, backendStateName(l, bk.State))
-		rows = append(rows, []choice{{label, "gs-toggle-backend", sourceID + "|" + bk.ID}})
+		val := sourceID + "|" + bk.ID
+		if totalPages > 1 {
+			val += "|" + strconv.Itoa(curPage)
+		}
+		btn := choice{label, "gs-toggle-backend", val}
+		if totalPages > 1 {
+			cur = append(cur, btn)
+			if len(cur) == 2 {
+				rows = append(rows, cur)
+				cur = nil
+			}
+		} else {
+			rows = append(rows, []choice{btn})
+		}
+	}
+	if len(cur) > 0 {
+		rows = append(rows, cur)
+	}
+	if nav := backendPagerRow(curPage, totalPages, "gs-backends", sourceID); len(nav) > 0 {
+		rows = append(rows, nav)
 	}
 	rows = append(rows, []choice{{lblBackAdjust, "gs-cfg", sourceID}})
-	text := hb(tr(l, "🖥 选择执行后端")) + "\n" + tr(l, "至少保留 1 个在线后端。")
+	title := tr(l, "🖥 选择执行后端")
+	if totalPages > 1 {
+		title = trf(l, "🖥 选择执行后端 · 第 %d/%d 页", curPage+1, totalPages)
+	}
+	text := hb(title) + "\n" + tr(l, "至少保留 1 个在线后端。")
 	sess := &session{Actor: actor, TGID: tgID, ChatID: chatID, ThreadID: threadID, lang: l}
 	keys, err := b.keys(ctx, sess, rows)
 	return text, keys, err
@@ -1394,6 +1432,18 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 		}
 		return b.edit(ctx, a.Chat, q.Message.MessageID, text, keys)
 
+	case "gs-pick-page":
+		staged.BackendPage = atoi(extra)
+		if err := b.saveGroupSource(ctx, a.Chat, sourceID, staged); err != nil {
+			return err
+		}
+		b.answerAsync(ctx, q.ID)
+		text, keys, err := b.renderGroupSourceCard(ctx, actor, a.TGID, a.Chat, a.Thread, sourceID, staged, expires, l)
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, a.Chat, q.Message.MessageID, text, keys)
+
 	case "gs-toggle-multi":
 		staged.MultiSelect = !staged.MultiSelect
 		if !staged.MultiSelect && staged.AutoLaunch {
@@ -1527,20 +1577,21 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 
 	case "gs-backends":
 		b.answerAsync(ctx, q.ID)
-		text, keys, err := b.renderGroupSourceBackendsCard(ctx, actor, a.TGID, a.Chat, a.Thread, sourceID, staged, l)
+		text, keys, err := b.renderGroupSourceBackendsCard(ctx, actor, a.TGID, a.Chat, a.Thread, sourceID, staged, l, atoi(extra))
 		if err != nil {
 			return err
 		}
 		return b.edit(ctx, a.Chat, q.Message.MessageID, text, keys)
 
 	case "gs-toggle-backend":
+		backendID, pageStr, _ := strings.Cut(extra, "|")
 		cat, err := b.ctrl.LightCatalog(ctx, actor, staged.effectiveGroupID(a.Chat), nil)
 		if err != nil {
 			return toast("❌ 暂时无法加载后端")
 		}
 		var target *control.BackendView
 		for i := range cat.Backends {
-			if cat.Backends[i].ID == extra {
+			if cat.Backends[i].ID == backendID {
 				target = &cat.Backends[i]
 				break
 			}
@@ -1549,7 +1600,7 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 			return toast("⌛ 后端已不可用")
 		}
 		next := slices.Clone(staged.Backends)
-		if idx := slices.Index(next, extra); idx >= 0 {
+		if idx := slices.Index(next, backendID); idx >= 0 {
 			if len(next) <= 1 {
 				return toast("🖥 请至少保留 1 个后端")
 			}
@@ -1561,12 +1612,12 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 			limit := maxBackendsOf(cat)
 			if len(next) >= limit {
 				if limit == 1 {
-					next = []string{extra}
+					next = []string{backendID}
 				} else {
 					return toast(trf(l, "🖥 单次最多选择 %d 个后端", limit))
 				}
 			} else {
-				next = append(next, extra)
+				next = append(next, backendID)
 			}
 		}
 		if len(filterOnlineBackends(next, cat.Backends)) == 0 {
@@ -1579,7 +1630,7 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 			return err
 		}
 		b.answerAsync(ctx, q.ID)
-		text, keys, err := b.renderGroupSourceBackendsCard(ctx, actor, a.TGID, a.Chat, a.Thread, sourceID, staged, l)
+		text, keys, err := b.renderGroupSourceBackendsCard(ctx, actor, a.TGID, a.Chat, a.Thread, sourceID, staged, l, atoi(pageStr))
 		if err != nil {
 			return err
 		}

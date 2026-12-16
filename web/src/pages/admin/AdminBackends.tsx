@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   ArrowUpCircle,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Clock,
   Copy,
@@ -29,6 +31,7 @@ import {
   statusLabel,
   statusTone,
 } from "@/lib/format";
+import { paginatePickerItems } from "@/lib/backendPicker";
 import {
   Badge,
   Card,
@@ -192,6 +195,7 @@ export function AdminBackends({
   const [kindFilter, setKindFilter] = useState<string>("all");
   const [stateFilter, setStateFilter] = useState<string>("all");
   const [hiddenFilter, setHiddenFilter] = useState<string>("all");
+  const [listPage, setListPage] = useState(0);
 
   // Add Node Modal (3 modes: agent / koipy / standard)
   const [addOpen, setAddOpen] = useState(false);
@@ -277,14 +281,18 @@ export function AdminBackends({
   }, [backends]);
 
   const filteredBackends = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const terms = search
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
     return backends.filter((b) => {
       if (kindFilter !== "all" && b.kind !== kindFilter) return false;
       if (stateFilter === "online" && b.state !== "online") return false;
       if (stateFilter === "offline" && b.state === "online") return false;
       if (hiddenFilter === "visible" && b.hidden) return false;
       if (hiddenFilter === "hidden" && !b.hidden) return false;
-      if (q) {
+      if (terms.length > 0) {
         const hay = [
           b.name,
           b.id,
@@ -300,11 +308,20 @@ export function AdminBackends({
           .filter(Boolean)
           .join(" ")
           .toLowerCase();
-        if (!hay.includes(q)) return false;
+        if (!terms.every((term) => hay.includes(term))) return false;
       }
       return true;
     });
   }, [backends, search, kindFilter, stateFilter, hiddenFilter]);
+
+  const pagedBackends = useMemo(
+    () => paginatePickerItems(filteredBackends, listPage, 24),
+    [filteredBackends, listPage]
+  );
+
+  useEffect(() => {
+    setListPage(0);
+  }, [search, kindFilter, stateFilter, hiddenFilter]);
 
   const hasActiveFilter =
     Boolean(search.trim()) ||
@@ -1041,8 +1058,9 @@ export function AdminBackends({
             {t("没有符合筛选条件的测速后端。")}
           </div>
         ) : (
-          <div className="divide-y divide-[var(--line)]">
-            {filteredBackends.map((b) => {
+          <>
+            <div className="divide-y divide-[var(--line)]">
+              {pagedBackends.items.map((b) => {
               const probe = probeResults[b.id];
               const kernelLabel =
                 b.kernel && (b.kernel.name || b.kernel.version)
@@ -1306,7 +1324,43 @@ export function AdminBackends({
                 </div>
               );
             })}
-          </div>
+            </div>
+            {pagedBackends.totalPages > 1 && (
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--line)] bg-[var(--surface-2)]/40 px-5 py-3 text-xs tabular-nums sm:px-6">
+                <span className="text-[var(--muted)]">
+                  {t(
+                    "显示 {0}–{1} / 共 {2} 个",
+                    pagedBackends.start + 1,
+                    pagedBackends.end,
+                    filteredBackends.length
+                  )}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={pagedBackends.page === 0}
+                    onClick={() => setListPage(pagedBackends.page - 1)}
+                    className="btn-secondary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    {t("上一页")}
+                  </button>
+                  <span className="min-w-[48px] text-center font-medium text-[var(--ink-2)]">
+                    {pagedBackends.page + 1} / {pagedBackends.totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={pagedBackends.page + 1 >= pagedBackends.totalPages}
+                    onClick={() => setListPage(pagedBackends.page + 1)}
+                    className="btn-secondary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium"
+                  >
+                    {t("下一页")}
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
         )}
       </Card>
 

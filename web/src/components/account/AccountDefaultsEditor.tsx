@@ -14,6 +14,7 @@ import { useToast } from "@/context/ToastContext";
 import { api, apiPut } from "@/lib/api";
 import { navigateTo } from "@/lib/router";
 import { AlertBanner, Badge, Card, SearchInput } from "@/components/ui";
+import { BackendPicker, type BackendPickerItem } from "@/components/BackendPicker";
 import {
   CATEGORY_LABELS,
   presetIcon,
@@ -70,6 +71,23 @@ export function AccountDefaultsEditor({
     }
     return map;
   }, [catalog?.backends]);
+
+  const backendPickerItems = useMemo<BackendPickerItem[]>(() => {
+    const checkedSet = new Set(defaultBackendsDraft);
+    return (catalog?.backends || []).map((b) => {
+      const offline = b.state === "offline";
+      return {
+        id: b.id,
+        name: b.name || b.id,
+        state: b.state,
+        online: !offline,
+        hidden: b.hidden,
+        disabled: offline && !checkedSet.has(b.id),
+        searchText: b.kind,
+        title: offline ? t("该测速后端当前离线") : b.name || b.id,
+      };
+    });
+  }, [catalog?.backends, defaultBackendsDraft]);
 
   const maxBackends = Math.max(1, catalog?.max_backends || 1);
 
@@ -251,66 +269,31 @@ export function AccountDefaultsEditor({
             )}
           </p>
 
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              aria-pressed={defaultBackendsDraft.length === 0}
-              onClick={() => setDefaultBackendsDraft([])}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-all ${
-                defaultBackendsDraft.length === 0
-                  ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
-                  : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
-              }`}
-            >
-              {defaultBackendsDraft.length === 0 && (
-                <Check className="h-3.5 w-3.5 text-[var(--brand)]" />
-              )}
-              {t("每次手动选择（不固定）")}
-            </button>
-
-            {catalog.backends.map((b) => {
-              const checked = defaultBackendsDraft.includes(b.id);
-              const offline = b.state === "offline";
-              const blocked = offline && !checked;
-              return (
-                <button
-                  key={b.id}
-                  type="button"
-                  disabled={blocked}
-                  aria-pressed={checked}
-                  onClick={() => toggleDefaultBackend(b.id)}
-                  title={offline ? t("该测速后端当前离线") : b.name}
-                  className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-all ${
-                    blocked
-                      ? "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)]/70 text-[var(--muted)] opacity-55"
-                      : checked
-                        ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
-                        : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
-                  }`}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`h-2 w-2 shrink-0 rounded-full ${
-                      offline
-                        ? "bg-[var(--muted)]"
-                        : b.state === "degraded"
-                          ? "bg-[var(--warn)]"
-                          : "bg-[var(--ok)]"
-                    }`}
-                  />
-                  <span className="max-w-[180px] truncate">{b.name}</span>
-                  {offline && (
-                    <span className="rounded-full bg-[var(--surface-3)] px-1.5 py-px text-[10px] text-[var(--muted)]">
-                      {t("离线")}
-                    </span>
-                  )}
-                  {checked && (
-                    <Check className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]" />
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          <BackendPicker
+            items={backendPickerItems}
+            selectedIds={defaultBackendsDraft}
+            onToggle={toggleDefaultBackend}
+            alwaysShowToolbar
+            columns={3}
+            maxHeightClass="max-h-60"
+            leadingSlot={
+              <button
+                type="button"
+                aria-pressed={defaultBackendsDraft.length === 0}
+                onClick={() => setDefaultBackendsDraft([])}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-all ${
+                  defaultBackendsDraft.length === 0
+                    ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
+                    : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
+                }`}
+              >
+                {defaultBackendsDraft.length === 0 && (
+                  <Check className="h-3.5 w-3.5 text-[var(--brand)]" />
+                )}
+                {t("每次手动选择（不固定）")}
+              </button>
+            }
+          />
 
           {offlinePinnedDefaults.length > 0 && (
             <div className="flex items-center gap-2 rounded-xl border border-[var(--warn-line)] bg-[var(--warn-soft)]/70 px-3.5 py-2.5 text-xs text-[var(--ink)]">

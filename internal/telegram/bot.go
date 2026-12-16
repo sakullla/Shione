@@ -200,6 +200,8 @@ type session struct {
 	// PickMulti is true when the 1-step direct backend picker is in multi-select
 	// comparison mode (available when max_backends > 1).
 	PickMulti bool
+	// BackendPage tracks the current 0-based page in paginated backend pickers.
+	BackendPage int
 	// PickPresetKind / PickPresetID / PickPresetName track the active preset label
 	// displayed on the 1-step direct backend picker so in-place quick preset switches
 	// stay isolated to the current run without overwriting account defaults.
@@ -649,7 +651,7 @@ func (b *Bot) handleInput(ctx context.Context, sess *session, text string) error
 // control defaults.
 
 func (b *Bot) resetChoice(sess *session) {
-	sess.Offered, sess.Items, sess.ItemsKnown, sess.ItemsModified, sess.BackendsModified, sess.PickMulti, sess.PickPresetKind, sess.PickPresetID, sess.PickPresetName, sess.previewed = nil, nil, false, false, false, false, "", "", "", previewKey{}
+	sess.Offered, sess.Items, sess.ItemsKnown, sess.ItemsModified, sess.BackendsModified, sess.PickMulti, sess.BackendPage, sess.PickPresetKind, sess.PickPresetID, sess.PickPresetName, sess.previewed = nil, nil, false, false, false, false, 0, "", "", "", previewKey{}
 }
 
 func (b *Bot) handleDocument(ctx context.Context, sess *session, doc *Document) error {

@@ -11,6 +11,7 @@ import { useToast } from "@/context/ToastContext";
 import { apiPost, apiPut } from "@/lib/api";
 import { MiB } from "@/lib/format";
 import { Modal, SearchInput, Select, Toggle } from "@/components/ui";
+import { BackendPicker, type BackendPickerItem } from "@/components/BackendPicker";
 import {
   CATEGORY_LABELS,
   PROTOCOL_OPTIONS,
@@ -66,6 +67,23 @@ export function AccountPresetModal({
     }
     return map;
   }, [catalog?.backends]);
+
+  const backendPickerItems = useMemo<BackendPickerItem[]>(() => {
+    const checkedSet = new Set(presetForm.backends);
+    return (catalog?.backends || []).map((b) => {
+      const offline = b.state === "offline";
+      return {
+        id: b.id,
+        name: b.name || b.id,
+        state: b.state,
+        online: !offline,
+        hidden: b.hidden,
+        disabled: offline && !checkedSet.has(b.id),
+        searchText: b.kind,
+        title: offline ? t("该测速后端当前离线，不可选择。") : b.name || b.id,
+      };
+    });
+  }, [catalog?.backends, presetForm.backends]);
 
   const maxBackends = Math.max(1, catalog?.max_backends || 1);
 
@@ -426,41 +444,14 @@ export function AccountPresetModal({
                 <span>{t("请先选择至少 1 个在线测速后端。")}</span>
               </div>
             )}
-            <div className="flex flex-wrap gap-1.5">
-              {catalog.backends.map((b) => {
-                const checked = presetForm.backends.includes(b.id);
-                const offline = b.state === "offline";
-                return (
-                  <button
-                    key={b.id}
-                    type="button"
-                    disabled={offline && !checked}
-                    aria-pressed={checked}
-                    onClick={() => togglePresetBackend(b.id)}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-all ${
-                      offline && !checked
-                        ? "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)] opacity-55"
-                        : checked
-                          ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                          : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)]"
-                    }`}
-                  >
-                    <span
-                      className={`h-2 w-2 rounded-full ${
-                        offline ? "bg-[var(--muted)]" : "bg-[var(--ok)]"
-                      }`}
-                    />
-                    <span>{b.name}</span>
-                    {offline && (
-                      <span className="text-[10px] text-[var(--muted)]">
-                        ({t("离线")})
-                      </span>
-                    )}
-                    {checked && <Check className="h-3 w-3" />}
-                  </button>
-                );
-              })}
-            </div>
+            <BackendPicker
+              items={backendPickerItems}
+              selectedIds={presetForm.backends}
+              onToggle={togglePresetBackend}
+              alwaysShowToolbar
+              columns={3}
+              maxHeightClass="max-h-56"
+            />
           </div>
         )}
 

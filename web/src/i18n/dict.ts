@@ -3700,4 +3700,17 @@ export const EN_DICT: Record<string, string> = {
   "已吊销该用户的 API Token。": "User API token revoked.",
   "用户 API Token 管理": "User API Token Management",
   "该用户尚未创建任何个人 API Token。": "This user has not created any personal API tokens.",
+  // Scalable backend picker & searchable select
+  "已选": "Selected",
+  "搜索节点名称或 ID（支持空格多关键词）…": "Search node name or ID (space-separated keywords)…",
+  "匹配 {0} / 共 {1} 个 · 已选 {2} 个": "{0} of {1} matched · {2} selected",
+  "共 {0} 个 · 已选 {1} 个": "{0} total · {1} selected",
+  "全选当前筛选": "Select filtered",
+  "取消当前筛选": "Deselect filtered",
+  "清空已选": "Clear selected",
+  "没有匹配的测速后端": "No matching test backends",
+  "显示 {0}–{1} / 共 {2} 个": "Showing {0}–{1} of {2}",
+  "搜索选项…": "Search options…",
+  "没有匹配的选项": "No matching options",
+  "仅展示前 {0} / 共 {1} 项，请输入关键词筛选": "Showing first {0} of {1} items; type to filter",
 };

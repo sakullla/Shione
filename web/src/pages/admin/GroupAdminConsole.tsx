@@ -37,6 +37,7 @@ import {
   Skeleton,
   Toggle,
 } from "@/components/ui";
+import { BackendPicker, type BackendPickerItem } from "@/components/BackendPicker";
 import type {
   AuditEntry,
   CatalogView,
@@ -309,6 +310,21 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
         return { ...p, direct_image: false, private_details: true };
       }
       return { ...p, direct_image: false, private_details: false };
+    });
+  }
+
+  function setEnabledBackends(nextBackends: string[]) {
+    setPolicy((p) => {
+      if (!p) return p;
+      const enabledSet = new Set(nextBackends);
+      const nextDefaultBackends = (p.default_backends ?? []).filter((id) =>
+        enabledSet.has(id)
+      );
+      return {
+        ...p,
+        backends: nextBackends,
+        default_backends: nextDefaultBackends,
+      };
     });
   }
 
@@ -617,37 +633,23 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                   {t("实例管理员尚未给本群分配测速后端。")}
                 </p>
               ) : (
-                <div className="flex flex-wrap gap-2">
-                  {grantedOptions.map((o) => {
-                    const active = policy.backends.includes(o.id);
-                    return (
-                      <button
-                        key={o.id}
-                        type="button"
-                        role="checkbox"
-                        aria-checked={active}
-                        onClick={() => toggleBackend(o.id)}
-                        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-all ${
-                          active
-                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
-                            : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
-                        }`}
-                      >
-                        {o.state && (
-                          <span
-                            title={o.state === "online" ? t("在线") : t("离线")}
-                            className={`h-2 w-2 rounded-full ${
-                              o.state === "online"
-                                ? "bg-[var(--ok)]"
-                                : "bg-[var(--bad)]"
-                            }`}
-                          />
-                        )}
-                        <span>{o.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
+                <BackendPicker
+                  items={grantedOptions.map(
+                    (o): BackendPickerItem => ({
+                      id: o.id,
+                      name: o.label,
+                      state: o.state,
+                      online: o.state === "online" || o.state === "degraded",
+                    })
+                  )}
+                  selectedIds={policy.backends}
+                  onToggle={toggleBackend}
+                  onChangeSelected={setEnabledBackends}
+                  alwaysShowToolbar
+                  itemRole="checkbox"
+                  columns={3}
+                  maxHeightClass="max-h-60"
+                />
               )}
               <p className="text-[11px] text-[var(--muted)]">
                 {grantedOptions.length > 0 && enabledCount === 0
@@ -672,63 +674,47 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                   {t("请先在上方启用至少 1 个测速后端。")}
                 </p>
               ) : (
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    aria-pressed={defaultBackends.length === 0}
-                    onClick={() =>
-                      setPolicy((p) => (p ? { ...p, default_backends: [] } : p))
-                    }
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-all ${
-                      defaultBackends.length === 0
-                        ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
-                        : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)]"
-                    }`}
-                  >
-                    {defaultBackends.length === 0 && (
-                      <Check className="h-3 w-3 text-[var(--brand)]" />
-                    )}
-                    {t("每次手动选择（推荐）")}
-                  </button>
-                  {enabledOptions.map((o) => {
+                <BackendPicker
+                  items={enabledOptions.map((o): BackendPickerItem => {
                     const checked = defaultBackends.includes(o.id);
                     const unavailable = !o.state || o.state === "offline";
-                    const blocked = unavailable && !checked;
-                    return (
-                      <button
-                        key={o.id}
-                        type="button"
-                        disabled={blocked}
-                        aria-pressed={checked}
-                        onClick={() => toggleDefaultBackend(o.id)}
-                        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-all ${
-                          blocked
-                            ? "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)] opacity-55"
-                            : checked
-                              ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
-                              : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)]"
-                        }`}
-                      >
-                        {o.state && (
-                          <span
-                            className={`h-2 w-2 rounded-full ${
-                              o.state === "online"
-                                ? "bg-[var(--ok)]"
-                                : "bg-[var(--muted)]"
-                            }`}
-                          />
-                        )}
-                        <span>{o.label}</span>
-                        {unavailable && (
-                          <span className="text-[10px] text-[var(--muted)]">
-                            ({o.state ? t("离线") : t("不可用")})
-                          </span>
-                        )}
-                        {checked && <Check className="h-3 w-3" />}
-                      </button>
-                    );
+                    return {
+                      id: o.id,
+                      name: o.label,
+                      state: o.state || "offline",
+                      online: !unavailable,
+                      disabled: unavailable && !checked,
+                      badge: !o.state ? t("不可用") : undefined,
+                      badgeTone: !o.state ? "neutral" : undefined,
+                    };
                   })}
-                </div>
+                  selectedIds={defaultBackends}
+                  onToggle={toggleDefaultBackend}
+                  alwaysShowToolbar
+                  columns={3}
+                  maxHeightClass="max-h-60"
+                  leadingSlot={
+                    <button
+                      type="button"
+                      aria-pressed={defaultBackends.length === 0}
+                      onClick={() =>
+                        setPolicy((p) =>
+                          p ? { ...p, default_backends: [] } : p
+                        )
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-all ${
+                        defaultBackends.length === 0
+                          ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
+                          : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)]"
+                      }`}
+                    >
+                      {defaultBackends.length === 0 && (
+                        <Check className="h-3 w-3 text-[var(--brand)]" />
+                      )}
+                      {t("每次手动选择（推荐）")}
+                    </button>
+                  }
+                />
               )}
 
               {offlinePinned.length > 0 && (

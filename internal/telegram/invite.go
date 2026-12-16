@@ -812,6 +812,10 @@ func (b *Bot) inviteRecipientDisplay(l lang, ln launch, inv inviteRecord) string
 }
 
 func (b *Bot) renderGroupInviteCard(ctx context.Context, ln launch, inv inviteRecord, lg lang, cat control.CatalogView) (string, keyboard, error) {
+	return b.renderGroupInviteCardWithPage(ctx, ln, inv, lg, cat, 0)
+}
+
+func (b *Bot) renderGroupInviteCardWithPage(ctx context.Context, ln launch, inv inviteRecord, lg lang, cat control.CatalogView, backendPage int) (string, keyboard, error) {
 	name, err := b.botName(ctx)
 	if err != nil {
 		return "", nil, err
@@ -894,6 +898,11 @@ func (b *Bot) renderGroupInviteCard(ctx context.Context, ln launch, inv inviteRe
 			if filterLine != "" {
 				lines = append(lines, filterLine)
 			}
+			online := onlineBackends(cat)
+			pageSlice, curPage, totalPages := paginateBackends(online, backendPage)
+			if totalPages > 1 {
+				lines = append(lines, fact(lg, "在线后端", trf(lg, "%d 个 · 第 %d/%d 页", len(online), curPage+1, totalPages)))
+			}
 			hint := tr(lg, "本群有多个在线测速后端，请发起人先点选本次使用的后端：")
 			if len(cat.DefaultBackendsPinned) > 0 {
 				hint = tr(lg, "⚠️ 本群默认测速后端当前离线，请发起人先点选在线后端：")
@@ -901,7 +910,7 @@ func (b *Bot) renderGroupInviteCard(ctx context.Context, ln launch, inv inviteRe
 			text := hb(tr(lg, "🖥 请先选择测速后端")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>\n" + hint
 			var rows [][]choice
 			var cur []choice
-			for _, bk := range onlineBackends(cat) {
+			for _, bk := range pageSlice {
 				bName := bk.Name
 				if bName == "" {
 					bName = bk.ID
@@ -914,6 +923,9 @@ func (b *Bot) renderGroupInviteCard(ctx context.Context, ln launch, inv inviteRe
 			}
 			if len(cur) > 0 {
 				rows = append(rows, cur)
+			}
+			if nav := backendPagerRow(curPage, totalPages, "inv-pick-page", inv.ID); len(nav) > 0 {
+				rows = append(rows, nav)
 			}
 			if maxBackendsOf(cat) > 1 {
 				rows = append(rows, []choice{{lblMultiSelectBackend, "inv-backends", inv.ID}})
@@ -1097,14 +1109,20 @@ func (b *Bot) renderInvitePresetsAdjust(ctx context.Context, ln launch, inv invi
 	return text, keys, err
 }
 
-func (b *Bot) renderInviteBackendsAdjust(ctx context.Context, ln launch, inv inviteRecord, lg lang) (string, keyboard, error) {
+func (b *Bot) renderInviteBackendsAdjust(ctx context.Context, ln launch, inv inviteRecord, lg lang, page ...int) (string, keyboard, error) {
 	cat, err := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, nil)
 	if err != nil {
 		return "", nil, err
 	}
+	reqPage := 0
+	if len(page) > 0 {
+		reqPage = page[0]
+	}
+	pageSlice, curPage, totalPages := paginateBackends(cat.Backends, reqPage)
 	var rows [][]choice
 	var lines []string
-	for _, bk := range cat.Backends {
+	var cur []choice
+	for _, bk := range pageSlice {
 		selected := slices.Contains(inv.Backends, bk.ID)
 		mark := "○ "
 		if selected {
@@ -1115,10 +1133,33 @@ func (b *Bot) renderInviteBackendsAdjust(ctx context.Context, ln launch, inv inv
 			name = bk.ID
 		}
 		lines = append(lines, backendDot(bk.State)+" "+fact(lg, name, backendStateName(lg, bk.State)))
-		rows = append(rows, []choice{{mark + name, "inv-toggle-backend", inv.ID + "|" + bk.ID}})
+		val := inv.ID + "|" + bk.ID
+		if totalPages > 1 {
+			val += "|" + strconv.Itoa(curPage)
+		}
+		btn := choice{mark + name, "inv-toggle-backend", val}
+		if totalPages > 1 {
+			cur = append(cur, btn)
+			if len(cur) == 2 {
+				rows = append(rows, cur)
+				cur = nil
+			}
+		} else {
+			rows = append(rows, []choice{btn})
+		}
+	}
+	if len(cur) > 0 {
+		rows = append(rows, cur)
+	}
+	if nav := backendPagerRow(curPage, totalPages, "inv-backends", inv.ID); len(nav) > 0 {
+		rows = append(rows, nav)
 	}
 	rows = append(rows, []choice{{lblBackInvite, "inv-back", inv.ID}})
-	text := hb(tr(lg, "🖥 选择邀请执行后端")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>\n" + tr(lg, "至少保留 1 个在线后端。")
+	title := tr(lg, "🖥 选择邀请执行后端")
+	if totalPages > 1 {
+		title = trf(lg, "🖥 选择邀请执行后端 · 第 %d/%d 页", curPage+1, totalPages)
+	}
+	text := hb(title) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>\n" + tr(lg, "至少保留 1 个在线后端。")
 	sess := &session{Actor: ln.Actor, TGID: ln.TGID, ChatID: ln.Chat, ThreadID: ln.Thread, lang: lg}
 	keys, err := b.keys(ctx, sess, rows)
 	return text, keys, err
@@ -1402,6 +1443,18 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		b.answerAsync(ctx, q.ID)
 		return b.syncGroupInviteCard(ctx, ln, inv, lg)
 
+	case "inv-pick-page":
+		cat, err := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, nil)
+		if err != nil {
+			return toast("❌ 暂时无法加载后端")
+		}
+		b.answerAsync(ctx, q.ID)
+		text, keys, err := b.renderGroupInviteCardWithPage(ctx, ln, inv, lg, cat, atoi(extra))
+		if err != nil {
+			return err
+		}
+		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
+
 	case "inv-presets":
 		b.answerAsync(ctx, q.ID)
 		text, keys, err := b.renderInvitePresetsAdjust(ctx, ln, inv, lg)
@@ -1528,20 +1581,21 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 
 	case "inv-backends":
 		b.answerAsync(ctx, q.ID)
-		text, keys, err := b.renderInviteBackendsAdjust(ctx, ln, inv, lg)
+		text, keys, err := b.renderInviteBackendsAdjust(ctx, ln, inv, lg, atoi(extra))
 		if err != nil {
 			return err
 		}
 		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
 
 	case "inv-toggle-backend":
+		backendID, pageStr, _ := strings.Cut(extra, "|")
 		cat, err := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, nil)
 		if err != nil {
 			return toast("❌ 暂时无法加载后端")
 		}
 		var target *control.BackendView
 		for i := range cat.Backends {
-			if cat.Backends[i].ID == extra {
+			if cat.Backends[i].ID == backendID {
 				target = &cat.Backends[i]
 				break
 			}
@@ -1550,7 +1604,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 			return toast("⌛ 后端已不可用")
 		}
 		next := slices.Clone(inv.Backends)
-		if idx := slices.Index(next, extra); idx >= 0 {
+		if idx := slices.Index(next, backendID); idx >= 0 {
 			if len(next) <= 1 {
 				return toast("🖥 请至少保留 1 个后端")
 			}
@@ -1562,12 +1616,12 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 			limit := maxBackendsOf(cat)
 			if len(next) >= limit {
 				if limit == 1 {
-					next = []string{extra}
+					next = []string{backendID}
 				} else {
 					return toast(trf(lg, "🖥 单次最多选择 %d 个后端", limit))
 				}
 			} else {
-				next = append(next, extra)
+				next = append(next, backendID)
 			}
 		}
 		// Ensure at least one selected backend is online.
@@ -1588,7 +1642,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		}
 		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
 		b.answerAsync(ctx, q.ID)
-		text, keys, err := b.renderInviteBackendsAdjust(ctx, ln, inv, lg)
+		text, keys, err := b.renderInviteBackendsAdjust(ctx, ln, inv, lg, atoi(pageStr))
 		if err != nil {
 			return err
 		}

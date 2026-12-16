@@ -964,8 +964,9 @@ func TestGroupInitialProgressCardShowsQueuePosition(t *testing.T) {
 	setupGroup(t, e)
 	ctrl.Start()
 
-	// Task 1 occupies the single scheduler slot.
-	if r := e.send(200, "/test #fast "+sub+" 香港"); !strings.Contains(r, "排队中") {
+	// Task 1 occupies the single scheduler slot (it may already transition from
+	// queued to running before the initial reply card is rendered).
+	if r := e.send(200, "/test #fast "+sub+" 香港"); !strings.Contains(r, "排队中") && !strings.Contains(r, "检测中") {
 		t.Fatalf("first task reply = %q", r)
 	}
 	select {

@@ -16,6 +16,7 @@ import {
   Select,
   Toggle,
 } from "@/components/ui";
+import { BackendPicker, type BackendPickerItem } from "@/components/BackendPicker";
 import type {
   AdminBackendDetail,
   Group,
@@ -74,6 +75,34 @@ export function AdminGroupsTab({
       return true;
     });
   }, [groups, search, statusFilter]);
+
+  const editingGroup = useMemo(
+    () => (isEdit ? groups.find((g) => g.id === groupForm.id) : undefined),
+    [isEdit, groups, groupForm.id]
+  );
+
+  const backendPickerItems = useMemo<BackendPickerItem[]>(() => {
+    const activeSet = new Set(groupForm.backends);
+    const allocatedSet = new Set(editingGroup?.backends ?? []);
+    const policySet = new Set(editingGroup?.policy?.backends ?? []);
+    return backends.map((b) => {
+      const notEnabled =
+        activeSet.has(b.id) &&
+        Boolean(editingGroup) &&
+        allocatedSet.has(b.id) &&
+        !policySet.has(b.id);
+      return {
+        id: b.id,
+        name: b.name || b.id,
+        state: b.state,
+        online: b.state !== "offline",
+        hidden: b.hidden,
+        badge: notEnabled ? t("群内未启用") : undefined,
+        badgeTone: notEnabled ? "warn" : undefined,
+        searchText: [b.kind, b.address].filter(Boolean).join(" "),
+      };
+    });
+  }, [backends, groupForm.backends, editingGroup]);
 
   async function saveGroupAllocation(e: React.FormEvent) {
     e.preventDefault();
@@ -366,48 +395,29 @@ export function AdminGroupsTab({
             <span className="mb-1.5 block text-xs font-medium text-[var(--ink-2)]">
               {t("允许使用的测速后端")}
             </span>
-            <p className="mb-1.5 text-[11px] text-[var(--muted)]">
+            <p className="mb-2 text-[11px] text-[var(--muted)]">
               {t(
                 "新分配的测速后端默认在群内启用；标有「群内未启用」的后端已由群管理员关闭。"
               )}
             </p>
-            <div className="flex flex-wrap gap-1.5">
-              {backends.map((b) => {
-                const active = groupForm.backends.includes(b.id);
-                const editing = isEdit
-                  ? groups.find((g) => g.id === groupForm.id)
-                  : undefined;
-                const notEnabled =
-                  active &&
-                  Boolean(editing) &&
-                  (editing!.backends ?? []).includes(b.id) &&
-                  !(editing!.policy?.backends ?? []).includes(b.id);
-                return (
-                  <button
-                    key={b.id}
-                    type="button"
-                    onClick={() =>
-                      setGroupForm((p) => ({
-                        ...p,
-                        backends: active
-                          ? p.backends.filter((x) => x !== b.id)
-                          : [...p.backends, b.id],
-                      }))
-                    }
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                      active
-                        ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
-                        : "border-[var(--line-strong)] text-[var(--muted)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
-                    }`}
-                  >
-                    <span>{b.name}</span>
-                    {notEnabled && (
-                      <Badge tone="warn">{t("群内未启用")}</Badge>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+            <BackendPicker
+              items={backendPickerItems}
+              selectedIds={groupForm.backends}
+              alwaysShowToolbar
+              columns={2}
+              maxHeightClass="max-h-60"
+              onToggle={(id) =>
+                setGroupForm((p) => ({
+                  ...p,
+                  backends: p.backends.includes(id)
+                    ? p.backends.filter((x) => x !== id)
+                    : [...p.backends, id],
+                }))
+              }
+              onChangeSelected={(next) =>
+                setGroupForm((p) => ({ ...p, backends: next }))
+              }
+            />
           </div>
           <LimitsEditor
             value={groupForm.limits}

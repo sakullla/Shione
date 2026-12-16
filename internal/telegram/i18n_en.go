@@ -1215,4 +1215,9 @@ Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</c
 	"用法：/uspeed 订阅链接 [包含] [排除]，或回复节点消息发送 /uspeed x [包含] [排除]":     "Usage: /uspeed <link> [include] [exclude], or reply /uspeed x [include] [exclude] to a node message",
 	"用法：/topo 订阅链接 [包含] [排除]，或回复节点消息发送 /topo x [包含] [排除]":         "Usage: /topo <link> [include] [exclude], or reply /topo x [include] [exclude] to a node message",
 	"用法：%s，或回复含订阅链接的消息发送 %s。":                                    "Usage: %s, or reply %s to a message containing a subscription link.",
+	"在线后端":                                                        "Online backends",
+	"%d 个 · 第 %d/%d 页":                                            "%d total · Page %d/%d",
+	"🖥 后端 · 已选 %d/%d · 第 %d/%d 页":                                "🖥 Backends · Selected %d/%d · Page %d/%d",
+	"🖥 选择邀请执行后端 · 第 %d/%d 页":                                     "🖥 Select Invite Backends · Page %d/%d",
+	"🖥 选择执行后端 · 第 %d/%d 页":                                       "🖥 Select Execution Backends · Page %d/%d",
 }

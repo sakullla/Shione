@@ -3,6 +3,7 @@ import React, {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -1387,7 +1388,13 @@ export interface SelectProps<T extends string | number = string> {
   align?: "left" | "right";
   minMenuWidth?: number;
   emptyText?: string;
+  /** Show inline search filter in menu ("auto" enables when options.length > 10). */
+  searchable?: boolean | "auto";
+  searchPlaceholder?: string;
 }
+
+const SELECT_AUTO_SEARCH_THRESHOLD = 10;
+const SELECT_MAX_RENDERED_OPTIONS = 100;
 
 export function Select<T extends string | number = string>({
   value,
@@ -1403,39 +1410,78 @@ export function Select<T extends string | number = string>({
   align = "left",
   minMenuWidth,
   emptyText,
+  searchable = "auto",
+  searchPlaceholder,
 }: SelectProps<T>) {
   const listboxId = useId();
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
+  const [searchQuery, setSearchQuery] = useState("");
   const [menuPos, setMenuPos] = useState<FloatingMenuPosition | null>(null);
 
-  const selectedIndex = options.findIndex((o) => o.value === value);
-  const selectedOption = selectedIndex >= 0 ? options[selectedIndex] : null;
+  const isSearchable =
+    searchable === true ||
+    (searchable === "auto" && options.length > SELECT_AUTO_SEARCH_THRESHOLD);
+
+  const selectedOption = useMemo(
+    () => options.find((o) => o.value === value) ?? null,
+    [options, value]
+  );
+
+  const filteredOptions = useMemo(() => {
+    if (!isSearchable) return options;
+    const terms = searchQuery
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (terms.length === 0) return options;
+    return options.filter((opt) => {
+      const hay = `${opt.label} ${opt.description || ""} ${String(opt.value)}`.toLowerCase();
+      return terms.every((term) => hay.includes(term));
+    });
+  }, [isSearchable, options, searchQuery]);
+
+  const visibleOptions = useMemo(
+    () =>
+      filteredOptions.length > SELECT_MAX_RENDERED_OPTIONS
+        ? filteredOptions.slice(0, SELECT_MAX_RENDERED_OPTIONS)
+        : filteredOptions,
+    [filteredOptions]
+  );
+
+  const selectedVisibleIndex = useMemo(
+    () => visibleOptions.findIndex((o) => o.value === value),
+    [visibleOptions, value]
+  );
 
   const findFirstEnabled = useCallback(() => {
-    return options.findIndex((o) => !o.disabled);
-  }, [options]);
+    return visibleOptions.findIndex((o) => !o.disabled);
+  }, [visibleOptions]);
 
   const findLastEnabled = useCallback(() => {
-    for (let i = options.length - 1; i >= 0; i--) {
-      if (!options[i].disabled) return i;
+    for (let i = visibleOptions.length - 1; i >= 0; i--) {
+      if (!visibleOptions[i].disabled) return i;
     }
     return -1;
-  }, [options]);
+  }, [visibleOptions]);
 
   const findNextEnabled = useCallback(
     (start: number, step: 1 | -1) => {
-      if (options.length === 0) return -1;
-      for (let offset = 1; offset <= options.length; offset++) {
-        const idx = (start + step * offset + options.length) % options.length;
-        if (!options[idx].disabled) return idx;
+      if (visibleOptions.length === 0) return -1;
+      for (let offset = 1; offset <= visibleOptions.length; offset++) {
+        const idx =
+          (start + step * offset + visibleOptions.length) %
+          visibleOptions.length;
+        if (!visibleOptions[idx].disabled) return idx;
       }
       return -1;
     },
-    [options]
+    [visibleOptions]
   );
 
   const updatePosition = useCallback(() => {
@@ -1463,9 +1509,13 @@ export function Select<T extends string | number = string>({
 
     const spaceBelow = Math.max(0, vh - rect.bottom - gap - edgePad);
     const spaceAbove = Math.max(0, rect.top - gap - edgePad);
+    const maxMenuCap = isSearchable ? 330 : 280;
     const measuredHeight = menuRef.current
-      ? Math.min(menuRef.current.scrollHeight + 10, 280)
-      : Math.min(Math.max(options.length, 1) * 38 + 14, 280);
+      ? Math.min(menuRef.current.scrollHeight + 10, maxMenuCap)
+      : Math.min(
+          Math.max(visibleOptions.length, 1) * 38 + (isSearchable ? 56 : 14),
+          maxMenuCap
+        );
 
     const flipTop =
       spaceBelow < Math.min(measuredHeight, 180) && spaceAbove > spaceBelow;
@@ -1475,7 +1525,7 @@ export function Select<T extends string | number = string>({
         left,
         bottom: Math.max(edgePad, vh - rect.top + gap),
         width,
-        maxHeight: Math.min(280, Math.max(110, spaceAbove)),
+        maxHeight: Math.min(maxMenuCap, Math.max(110, spaceAbove)),
         placement: "top",
       });
     } else {
@@ -1483,11 +1533,11 @@ export function Select<T extends string | number = string>({
         left,
         top: Math.max(edgePad, rect.bottom + gap),
         width,
-        maxHeight: Math.min(280, Math.max(110, spaceBelow)),
+        maxHeight: Math.min(maxMenuCap, Math.max(110, spaceBelow)),
         placement: "bottom",
       });
     }
-  }, [align, minMenuWidth, options.length]);
+  }, [align, minMenuWidth, visibleOptions.length, isSearchable]);
 
   useEffect(() => {
     if (disabled && open) setOpen(false);
@@ -1547,6 +1597,18 @@ export function Select<T extends string | number = string>({
   }, [open, updatePosition]);
 
   useEffect(() => {
+    if (!open) {
+      setSearchQuery("");
+      return;
+    }
+    if (!isSearchable) return;
+    const raf = window.requestAnimationFrame(() => {
+      searchInputRef.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, isSearchable]);
+
+  useEffect(() => {
     if (!open || activeIndex < 0) return;
     optionRefs.current[activeIndex]?.scrollIntoView({ block: "nearest" });
   }, [open, activeIndex]);
@@ -1554,16 +1616,17 @@ export function Select<T extends string | number = string>({
   const openMenu = useCallback(
     (initialIdx?: number) => {
       if (disabled) return;
+      setSearchQuery("");
       const targetIdx =
         typeof initialIdx === "number" && initialIdx >= 0
           ? initialIdx
-          : selectedIndex >= 0 && !options[selectedIndex]?.disabled
-            ? selectedIndex
+          : selectedVisibleIndex >= 0 && !visibleOptions[selectedVisibleIndex]?.disabled
+            ? selectedVisibleIndex
             : findFirstEnabled();
       setActiveIndex(targetIdx);
       setOpen(true);
     },
-    [disabled, selectedIndex, options, findFirstEnabled]
+    [disabled, selectedVisibleIndex, visibleOptions, findFirstEnabled]
   );
 
   const commitValue = useCallback(
@@ -1577,6 +1640,7 @@ export function Select<T extends string | number = string>({
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (disabled) return;
+    const inSearchInput = e.target instanceof HTMLInputElement;
     if (!open) {
       if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
         e.preventDefault();
@@ -1584,8 +1648,8 @@ export function Select<T extends string | number = string>({
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         openMenu(
-          selectedIndex >= 0 && !options[selectedIndex]?.disabled
-            ? selectedIndex
+          selectedVisibleIndex >= 0 && !visibleOptions[selectedVisibleIndex]?.disabled
+            ? selectedVisibleIndex
             : findLastEnabled()
         );
       } else if (e.key === "Home") {
@@ -1618,21 +1682,33 @@ export function Select<T extends string | number = string>({
         break;
       }
       case "Home": {
+        if (inSearchInput) break;
         e.preventDefault();
         const first = findFirstEnabled();
         if (first >= 0) setActiveIndex(first);
         break;
       }
       case "End": {
+        if (inSearchInput) break;
         e.preventDefault();
         const last = findLastEnabled();
         if (last >= 0) setActiveIndex(last);
         break;
       }
-      case "Enter":
       case " ": {
+        if (inSearchInput) break;
         e.preventDefault();
-        const chosen = options[activeIndex];
+        const chosen = visibleOptions[activeIndex];
+        if (chosen && !chosen.disabled) {
+          commitValue(chosen.value);
+        } else {
+          setOpen(false);
+        }
+        break;
+      }
+      case "Enter": {
+        e.preventDefault();
+        const chosen = visibleOptions[activeIndex];
         if (chosen && !chosen.disabled) {
           commitValue(chosen.value);
         } else {
@@ -1726,82 +1802,134 @@ export function Select<T extends string | number = string>({
               width: `${menuPos.width}px`,
               maxHeight: `${menuPos.maxHeight}px`,
             }}
-            className={`select-menu z-[95] overflow-y-auto ${menuClassName}`}
+            className={`select-menu z-[95] flex flex-col overflow-hidden ${menuClassName}`}
           >
-            {options.length === 0 ? (
-              <div className="px-3 py-2.5 text-center text-xs text-[var(--muted)]">
-                {emptyText || t("暂无可选项")}
+            {isSearchable && (
+              <div className="shrink-0 border-b border-[var(--line)] p-1.5">
+                <div className="relative">
+                  <Search
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted)]"
+                  />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setActiveIndex(0);
+                    }}
+                    placeholder={searchPlaceholder || t("搜索选项…")}
+                    className="field-input w-full py-1 pl-8 pr-7 text-xs"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      aria-label={t("清空搜索")}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setSearchQuery("");
+                        setActiveIndex(0);
+                        searchInputRef.current?.focus();
+                      }}
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
               </div>
-            ) : (
-              options.map((opt, idx) => {
-                const isSelected = opt.value === value;
-                const isActive = idx === activeIndex;
-                return (
-                  <button
-                    key={String(opt.value)}
-                    ref={(el) => {
-                      optionRefs.current[idx] = el;
-                    }}
-                    id={`${listboxId}-opt-${idx}`}
-                    type="button"
-                    role="option"
-                    aria-selected={isSelected}
-                    aria-disabled={opt.disabled || undefined}
-                    disabled={opt.disabled}
-                    onMouseEnter={() => {
-                      if (!opt.disabled) setActiveIndex(idx);
-                    }}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (!opt.disabled) commitValue(opt.value);
-                    }}
-                    className={`flex min-h-[36px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs transition-colors sm:text-[13px] ${
-                      opt.disabled
-                        ? "cursor-not-allowed text-[var(--muted)] opacity-45"
-                        : isSelected
-                          ? isActive
-                            ? "bg-[var(--brand-soft)] font-medium text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
-                            : "bg-[var(--brand-soft)] font-medium text-[var(--brand-ink)]"
-                          : isActive
-                            ? "bg-[var(--surface-2)] text-[var(--ink)]"
-                            : "text-[var(--ink-2)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
-                    }`}
-                  >
-                    {opt.icon && (
-                      <span
-                        className={`flex shrink-0 items-center ${
-                          isSelected
-                            ? "text-[var(--brand-ink)]"
-                            : "text-[var(--muted)]"
+            )}
+
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {visibleOptions.length === 0 ? (
+                <div className="px-3 py-2.5 text-center text-xs text-[var(--muted)]">
+                  {searchQuery.trim()
+                    ? t("没有匹配的选项")
+                    : emptyText || t("暂无可选项")}
+                </div>
+              ) : (
+                <>
+                  {visibleOptions.map((opt, idx) => {
+                    const isSelected = opt.value === value;
+                    const isActive = idx === activeIndex;
+                    return (
+                      <button
+                        key={String(opt.value)}
+                        ref={(el) => {
+                          optionRefs.current[idx] = el;
+                        }}
+                        id={`${listboxId}-opt-${idx}`}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        aria-disabled={opt.disabled || undefined}
+                        disabled={opt.disabled}
+                        onMouseEnter={() => {
+                          if (!opt.disabled) setActiveIndex(idx);
+                        }}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (!opt.disabled) commitValue(opt.value);
+                        }}
+                        className={`flex min-h-[36px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs transition-colors sm:text-[13px] ${
+                          opt.disabled
+                            ? "cursor-not-allowed text-[var(--muted)] opacity-45"
+                            : isSelected
+                              ? isActive
+                                ? "bg-[var(--brand-soft)] font-medium text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
+                                : "bg-[var(--brand-soft)] font-medium text-[var(--brand-ink)]"
+                              : isActive
+                                ? "bg-[var(--surface-2)] text-[var(--ink)]"
+                                : "text-[var(--ink-2)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
                         }`}
                       >
-                        {opt.icon}
-                      </span>
-                    )}
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate">{opt.label}</span>
-                      {opt.description && (
-                        <span className="block truncate text-[11px] font-normal text-[var(--muted)]">
-                          {opt.description}
+                        {opt.icon && (
+                          <span
+                            className={`flex shrink-0 items-center ${
+                              isSelected
+                                ? "text-[var(--brand-ink)]"
+                                : "text-[var(--muted)]"
+                            }`}
+                          >
+                            {opt.icon}
+                          </span>
+                        )}
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate">{opt.label}</span>
+                          {opt.description && (
+                            <span className="block truncate text-[11px] font-normal text-[var(--muted)]">
+                              {opt.description}
+                            </span>
+                          )}
                         </span>
+                        {opt.badge && (
+                          <span className="shrink-0">{opt.badge}</span>
+                        )}
+                        <span
+                          className="flex h-3.5 w-3.5 shrink-0 items-center justify-center"
+                          aria-hidden="true"
+                        >
+                          {isSelected && (
+                            <Check className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  {filteredOptions.length > SELECT_MAX_RENDERED_OPTIONS && (
+                    <div className="border-t border-[var(--line)] px-3 py-1.5 text-center text-[11px] text-[var(--muted)] tabular-nums">
+                      {t(
+                        "仅展示前 {0} / 共 {1} 项，请输入关键词筛选",
+                        SELECT_MAX_RENDERED_OPTIONS,
+                        filteredOptions.length
                       )}
-                    </span>
-                    {opt.badge && (
-                      <span className="shrink-0">{opt.badge}</span>
-                    )}
-                    <span
-                      className="flex h-3.5 w-3.5 shrink-0 items-center justify-center"
-                      aria-hidden="true"
-                    >
-                      {isSelected && (
-                        <Check className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
-                      )}
-                    </span>
-                  </button>
-                );
-              })
-            )}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           </div>,
           document.body
         )}

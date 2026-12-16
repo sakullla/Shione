@@ -56,6 +56,7 @@ import {
   SearchInput,
   SegmentedControl,
 } from "@/components/ui";
+import { BackendPicker, type BackendPickerItem } from "@/components/BackendPicker";
 import {
   FATAL_INVITE_ERROR_CODES,
   InviteChrome,
@@ -1743,49 +1744,29 @@ export function InvitePage({
             )}
 
             {canPickBackends ? (
-              <div className="flex flex-wrap gap-2">
-                {invite.available_backends!.map((bk) => {
-                  const offline = bk.state === "offline";
-                  const checked = selectedBackends.includes(bk.id);
-                  return (
-                    <button
-                      key={bk.id}
-                      type="button"
-                      disabled={offline}
-                      aria-pressed={checked}
-                      onClick={() => toggleInviteBackend(bk.id)}
-                      className={`inline-flex items-center gap-1.5 rounded-2xl border px-3 py-1.5 text-xs font-medium transition-all ${
-                        offline
-                          ? "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)] opacity-55"
-                          : checked
-                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[var(--shadow-xs)] ring-1 ring-inset ring-[var(--brand-line)]"
-                            : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)]"
-                      }`}
-                    >
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          offline
-                            ? "bg-[var(--muted)]"
-                            : bk.state === "degraded"
-                              ? "bg-[var(--warn)]"
-                              : "bg-[var(--ok)]"
-                        }`}
-                      />
-                      <span>{bk.name || bk.id}</span>
-                      {offline && (
-                        <span className="text-[10px] text-[var(--muted)]">
-                          {t("离线")}
-                        </span>
-                      )}
-                      {checked && !offline && (
-                        <Check className="h-3 w-3 text-[var(--brand)]" />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+              <BackendPicker
+                items={(invite.available_backends || []).map(
+                  (bk): BackendPickerItem => {
+                    const offline = bk.state === "offline";
+                    return {
+                      id: bk.id,
+                      name: bk.name || bk.id,
+                      state: bk.state,
+                      online: !offline,
+                      disabled: offline,
+                      title: offline ? t("离线") : bk.name || bk.id,
+                    };
+                  }
+                )}
+                selectedIds={selectedBackends}
+                onToggle={toggleInviteBackend}
+                compactThreshold={8}
+                columns={3}
+                maxHeightClass="max-h-64"
+                highlightUnselected={needsBackendSelection}
+              />
             ) : (
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
                 {(invite.backends || []).map((bk) => (
                   <Badge key={bk.id} tone="neutral">
                     <span
