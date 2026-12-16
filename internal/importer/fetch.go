@@ -33,7 +33,10 @@ func (c FetchConfig) normalized() FetchConfig {
 		c.Timeout = 20 * time.Second
 	}
 	if c.UserAgent == "" {
-		c.UserAgent = defaultUserAgent
+		// Providers return the full Mihomo YAML document (including hosts, dns
+		// and transport fields) to Clash/Mihomo agents, and often a bare
+		// share-link list without DNS settings to unknown agents.
+		c.UserAgent = resolverOriginUserAgent
 	}
 	if c.Client == nil {
 		c.Client = &http.Client{Timeout: c.Timeout}

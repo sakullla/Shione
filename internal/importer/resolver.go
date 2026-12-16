@@ -18,15 +18,17 @@ import (
 type rawResolverDoc struct {
 	Hosts map[string]any `yaml:"hosts"`
 	DNS   *struct {
-		Enable                *bool `yaml:"enable"`
-		Listen                any   `yaml:"listen"`
-		IPv6                  any   `yaml:"ipv6"`
-		UseHosts              any   `yaml:"use-hosts"`
-		Nameserver            any   `yaml:"nameserver"`
-		ProxyServerNameserver any   `yaml:"proxy-server-nameserver"`
-		DefaultNameserver     any   `yaml:"default-nameserver"`
-		FakeIPRange           any   `yaml:"fake-ip-range"`
-		FakeIPRange6          any   `yaml:"fake-ip-range6"`
+		Enable                      *bool          `yaml:"enable"`
+		Listen                      any            `yaml:"listen"`
+		IPv6                        any            `yaml:"ipv6"`
+		UseHosts                    any            `yaml:"use-hosts"`
+		Nameserver                  any            `yaml:"nameserver"`
+		ProxyServerNameserver       any            `yaml:"proxy-server-nameserver"`
+		DefaultNameserver           any            `yaml:"default-nameserver"`
+		NameserverPolicy            map[string]any `yaml:"nameserver-policy"`
+		ProxyServerNameserverPolicy map[string]any `yaml:"proxy-server-nameserver-policy"`
+		FakeIPRange                 any            `yaml:"fake-ip-range"`
+		FakeIPRange6                any            `yaml:"fake-ip-range6"`
 	} `yaml:"dns"`
 }
 
@@ -74,13 +76,59 @@ func (doc rawResolverDoc) profile() *model.ResolverProfile {
 			p.Nameserver = dropSelfListen(toStrings(d.Nameserver), p.Listen)
 			p.ProxyServerNameserver = dropSelfListen(toStrings(d.ProxyServerNameserver), p.Listen)
 			p.DefaultNameserver = dropSelfListen(toStrings(d.DefaultNameserver), p.Listen)
+			p.NameserverPolicy = extractNameserverPolicy(d.NameserverPolicy, p.Listen)
+			p.ProxyServerNameserverPolicy = extractNameserverPolicy(d.ProxyServerNameserverPolicy, p.Listen)
 		}
 		p.FakeIPRanges = extractValidCIDRs(append(toStrings(d.FakeIPRange), toStrings(d.FakeIPRange6)...))
 	}
-	if len(p.Hosts) == 0 && len(p.Nameserver) == 0 && len(p.ProxyServerNameserver) == 0 && len(p.DefaultNameserver) == 0 && len(p.FakeIPRanges) == 0 {
+	if len(p.Hosts) == 0 && len(p.Nameserver) == 0 && len(p.ProxyServerNameserver) == 0 &&
+		len(p.NameserverPolicy) == 0 && len(p.ProxyServerNameserverPolicy) == 0 &&
+		len(p.DefaultNameserver) == 0 && len(p.FakeIPRanges) == 0 {
 		return nil
 	}
 	return p
+}
+
+// extractNameserverPolicy normalizes Mihomo dns.nameserver-policy and
+// dns.proxy-server-nameserver-policy domain entries. Comma-separated domain
+// keys are expanded, self-listen targets are dropped, and rule-set/geosite
+// selectors (which have no rule database in the isolated backend resolver)
+// are skipped.
+func extractNameserverPolicy(raw map[string]any, listen string) map[string][]string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var out map[string][]string
+	for rawKey, value := range raw {
+		servers := dropSelfListen(toStrings(value), listen)
+		if len(servers) == 0 {
+			continue
+		}
+		for _, domain := range splitPolicyDomains(rawKey) {
+			if out == nil {
+				out = map[string][]string{}
+			}
+			out[domain] = append([]string(nil), servers...)
+		}
+	}
+	return out
+}
+
+func splitPolicyDomains(rawKey string) []string {
+	key := strings.ToLower(strings.TrimSpace(rawKey))
+	if key == "" || strings.HasPrefix(key, "geosite:") || strings.HasPrefix(key, "rule-set:") {
+		return nil
+	}
+	parts := strings.Split(key, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		domain := strings.TrimSpace(part)
+		if domain == "" || strings.HasPrefix(domain, "geosite:") || strings.HasPrefix(domain, "rule-set:") {
+			continue
+		}
+		out = append(out, domain)
+	}
+	return out
 }
 
 func extractValidCIDRs(raw []string) []string {

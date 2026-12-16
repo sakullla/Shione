@@ -391,3 +391,71 @@ proxies:
 		t.Fatalf("fake-ip-only profile must not trigger custom-DNS notice: %+v", o)
 	}
 }
+
+func TestNameserverPolicyPersistsAcrossReloadAndStaysRedacted(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("b1", model.BackendOnline)
+
+	const policySub = `dns:
+  enable: true
+  nameserver:
+    - https://doh.pub/dns-query
+  nameserver-policy:
+    "+.provider.fixture.test":
+      - https://198.51.100.238:8080/dns-query
+proxies:
+  - name: "A"
+    type: socks5
+    server: hk01.provider.fixture.test
+    port: 1080
+`
+	api := NewServer(env.ctrl, HeaderAuthenticator()).Handler()
+	w := doAuthedJSON(t, api, "alice", http.MethodPost, "/v1/preview", mustJSON(t, PreviewRequest{
+		Input:    InputRequest{Kind: model.InputNativeYAML, Value: policySub},
+		Items:    []string{engine.ItemTCPPing},
+		Backends: []string{"b1"},
+	}))
+	if w.Code != http.StatusOK {
+		t.Fatalf("preview: %d %s", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), "198.51.100.238") {
+		t.Fatalf("preview leaks policy DoH: %s", w.Body)
+	}
+	var preview Preview
+	if err := json.Unmarshal(w.Body.Bytes(), &preview); err != nil {
+		t.Fatal(err)
+	}
+	status, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{DraftID: preview.DraftID, Revision: preview.Revision})
+	if err != nil {
+		t.Fatalf("confirm draft: %v", err)
+	}
+
+	env.reopen(false)
+	rec, err := env.ctrl.store.loadTask(status.TaskID)
+	if err != nil || rec.Resolver == nil {
+		t.Fatalf("reloaded resolver = %+v err=%v", rec.Resolver, err)
+	}
+	wantPolicy := []string{"https://198.51.100.238:8080/dns-query"}
+	if !slices.Equal(rec.Resolver.NameserverPolicy["+.provider.fixture.test"], wantPolicy) {
+		t.Fatalf("reloaded NameserverPolicy = %v, want %v", rec.Resolver.NameserverPolicy, wantPolicy)
+	}
+	if err := env.ctrl.DispatchTask(ctx, status.TaskID); err != nil {
+		t.Fatalf("DispatchTask: %v", err)
+	}
+	req, ok := env.executor("b1").lastRequest()
+	if !ok || req.Resolver == nil || !slices.Equal(req.Resolver.NameserverPolicy["+.provider.fixture.test"], wantPolicy) {
+		t.Fatalf("dispatched resolver = %+v", req.Resolver)
+	}
+	api = NewServer(env.ctrl, HeaderAuthenticator()).Handler()
+	for _, path := range []string{"/v1/tasks/" + status.TaskID, "/v1/tasks/" + status.TaskID + "/result"} {
+		w = doAuthedJSON(t, api, "alice", http.MethodGet, path, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+		if strings.Contains(w.Body.String(), "198.51.100.238") {
+			t.Fatalf("%s leaks policy DoH: %s", path, w.Body)
+		}
+	}
+}

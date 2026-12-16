@@ -20,13 +20,16 @@ type ResolverProfile struct {
 	// UseHosts is nil when the subscription omits use-hosts (Mihomo default:
 	// true). An explicit false disables the hosts table.
 	UseHosts *bool `json:"use_hosts,omitempty"`
-	// Nameserver, ProxyServerNameserver and DefaultNameserver keep the Mihomo
-	// address syntax (udp://, tcp://, tls://, https://, quic://, plain IP).
-	// Entries that pointed at the subscription's own dns.listen have already
-	// been removed: they mean "use this configuration's nameserver".
-	Nameserver            []string `json:"nameserver,omitempty"`
-	ProxyServerNameserver []string `json:"proxy_server_nameserver,omitempty"`
-	DefaultNameserver     []string `json:"default_nameserver,omitempty"`
+	// Nameserver, ProxyServerNameserver, DefaultNameserver and their policy
+	// maps keep the Mihomo address syntax (udp://, tcp://, tls://, https://,
+	// quic://, plain IP). Entries that pointed at the subscription's own
+	// dns.listen have already been removed: they mean "use this configuration's
+	// nameserver".
+	Nameserver                  []string            `json:"nameserver,omitempty"`
+	ProxyServerNameserver       []string            `json:"proxy_server_nameserver,omitempty"`
+	DefaultNameserver           []string            `json:"default_nameserver,omitempty"`
+	NameserverPolicy            map[string][]string `json:"nameserver_policy,omitempty"`
+	ProxyServerNameserverPolicy map[string][]string `json:"proxy_server_nameserver_policy,omitempty"`
 	// Listen is the subscription's dns.listen, kept for diagnostics.
 	Listen string `json:"listen,omitempty"`
 	IPv6   bool   `json:"ipv6,omitempty"`
@@ -53,9 +56,22 @@ func (p *ResolverProfile) ServerNameservers() []string {
 	return p.Nameserver
 }
 
+// ServerNameserverPolicy returns the domain-to-nameserver policy matching
+// ServerNameservers(): proxy-server-nameserver-policy when
+// proxy-server-nameserver is set, otherwise nameserver-policy.
+func (p *ResolverProfile) ServerNameserverPolicy() map[string][]string {
+	if p == nil {
+		return nil
+	}
+	if len(p.ProxyServerNameserver) > 0 {
+		return p.ProxyServerNameserverPolicy
+	}
+	return p.NameserverPolicy
+}
+
 // Active reports whether the profile changes how node servers resolve.
 func (p *ResolverProfile) Active() bool {
-	return p != nil && (p.HostsEnabled() || len(p.ServerNameservers()) > 0)
+	return p != nil && (p.HostsEnabled() || len(p.ServerNameservers()) > 0 || len(p.ServerNameserverPolicy()) > 0)
 }
 
 // Persistable reports whether the profile carries any settings that must be
@@ -84,6 +100,18 @@ func (p *ResolverProfile) Clone() *ResolverProfile {
 	out.Nameserver = append([]string(nil), p.Nameserver...)
 	out.ProxyServerNameserver = append([]string(nil), p.ProxyServerNameserver...)
 	out.DefaultNameserver = append([]string(nil), p.DefaultNameserver...)
+	if p.NameserverPolicy != nil {
+		out.NameserverPolicy = make(map[string][]string, len(p.NameserverPolicy))
+		for k, v := range p.NameserverPolicy {
+			out.NameserverPolicy[k] = append([]string(nil), v...)
+		}
+	}
+	if p.ProxyServerNameserverPolicy != nil {
+		out.ProxyServerNameserverPolicy = make(map[string][]string, len(p.ProxyServerNameserverPolicy))
+		for k, v := range p.ProxyServerNameserverPolicy {
+			out.ProxyServerNameserverPolicy[k] = append([]string(nil), v...)
+		}
+	}
 	out.FakeIPRanges = append([]string(nil), p.FakeIPRanges...)
 	return &out
 }

@@ -292,3 +292,101 @@ proxies:
 		t.Fatal("FakeIPRanges-only profile must not mark Active()=true")
 	}
 }
+
+func TestImportExtractsNameserverPolicyAndProxyPolicy(t *testing.T) {
+	doc := `
+dns:
+  enable: true
+  listen: 127.0.0.1:1053
+  default-nameserver: [119.29.29.29, 114.114.114.114]
+  nameserver: ['https://doh.pub/dns-query']
+  nameserver-policy:
+    "+.Provider.Example, +.Alt.Example": ['https://198.51.100.10:8080/dns-query', '127.0.0.1:1053']
+    "single.example": 'https://198.51.100.11:8080/dns-query'
+    "selfonly.example": ['udp://127.0.0.1:1053']
+    "geosite:cn": 223.5.5.5
+    "rule-set:direct,private": 119.29.29.29
+  proxy-server-nameserver-policy:
+    "+.edge.example": ['https://198.51.100.12:8080/dns-query']
+proxies:
+  - {name: A, type: anytls, server: hk01.provider.example, port: 443, password: secret, sni: cdn.example, skip-cert-verify: true}
+`
+	rep := New(Options{}).Import(context.Background(), Request{Kind: KindNativeYAML, Content: doc})
+	if rep.Failed() || len(rep.Nodes) != 1 || rep.Resolver == nil {
+		t.Fatalf("import failed: failures=%+v resolver=%+v", rep.Failures, rep.Resolver)
+	}
+	wantPolicy := map[string][]string{
+		"+.provider.example": {"https://198.51.100.10:8080/dns-query"},
+		"+.alt.example":      {"https://198.51.100.10:8080/dns-query"},
+		"single.example":     {"https://198.51.100.11:8080/dns-query"},
+	}
+	if !reflect.DeepEqual(rep.Resolver.NameserverPolicy, wantPolicy) {
+		t.Fatalf("NameserverPolicy = %v, want %v", rep.Resolver.NameserverPolicy, wantPolicy)
+	}
+	wantProxyPolicy := map[string][]string{
+		"+.edge.example": {"https://198.51.100.12:8080/dns-query"},
+	}
+	if !reflect.DeepEqual(rep.Resolver.ProxyServerNameserverPolicy, wantProxyPolicy) {
+		t.Fatalf("ProxyServerNameserverPolicy = %v, want %v", rep.Resolver.ProxyServerNameserverPolicy, wantProxyPolicy)
+	}
+
+	// Report JSON must never leak private DoH endpoints from nameserver-policy.
+	raw, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"198.51.100.10", "198.51.100.11", "198.51.100.12", "nameserver"} {
+		if strings.Contains(string(raw), secret) {
+			t.Fatalf("report JSON leaks %q: %s", secret, raw)
+		}
+	}
+
+	// dns.enable: false drops policy entries just like nameserver entries.
+	disabled := strings.Replace(doc, "enable: true", "enable: false", 1)
+	rep = New(Options{}).Import(context.Background(), Request{Kind: KindNativeYAML, Content: disabled})
+	if rep.Resolver != nil {
+		t.Fatalf("disabled dns profile = %+v, want nil", rep.Resolver)
+	}
+}
+
+func TestDirectSubscriptionFetchSendsMihomoUserAgent(t *testing.T) {
+	var seenUA string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenUA = r.UserAgent()
+		if strings.Contains(strings.ToLower(seenUA), "clash") {
+			_, _ = w.Write([]byte(`
+dns:
+  enable: true
+  nameserver: ['https://doh.pub/dns-query']
+  nameserver-policy:
+    "+.provider.example": ['https://198.51.100.10:8080/dns-query']
+proxies:
+  - {name: HK, type: anytls, server: hk.provider.example, port: 443, password: secret, sni: cdn.example, skip-cert-verify: true}
+`))
+			return
+		}
+		_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString([]byte("anytls://secret@hk.provider.example:443/?sni=cdn.example&insecure=1#HK"))))
+	}))
+	defer srv.Close()
+
+	// Default FetchConfig sends clash.meta so providers return full Mihomo YAML with dns.
+	rep := New(Options{}).Import(context.Background(), Request{Kind: KindSubscriptionURL, URL: srv.URL + "/sub"})
+	if rep.Failed() || len(rep.Nodes) != 1 {
+		t.Fatalf("import failed: failures=%+v nodes=%d", rep.Failures, len(rep.Nodes))
+	}
+	if seenUA != "clash.meta" {
+		t.Fatalf("direct fetch User-Agent = %q, want clash.meta", seenUA)
+	}
+	if rep.Resolver == nil || len(rep.Resolver.NameserverPolicy["+.provider.example"]) != 1 {
+		t.Fatalf("resolver policy missing on direct fetch: %+v", rep.Resolver)
+	}
+
+	// Explicit FetchConfig.UserAgent override is still honored.
+	rep = New(Options{Fetch: FetchConfig{UserAgent: "CustomAgent/1.0"}}).Import(context.Background(), Request{Kind: KindSubscriptionURL, URL: srv.URL + "/sub"})
+	if rep.Failed() || len(rep.Nodes) != 1 {
+		t.Fatalf("custom UA import failed: failures=%+v", rep.Failures)
+	}
+	if seenUA != "CustomAgent/1.0" {
+		t.Fatalf("custom User-Agent = %q, want CustomAgent/1.0", seenUA)
+	}
+}

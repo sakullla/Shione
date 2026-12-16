@@ -422,3 +422,54 @@ func TestLocalExecutorFakeIPGuardWithoutSubscriptionResolver(t *testing.T) {
 		t.Fatalf("MixedDomain entry = %+v", entry)
 	}
 }
+
+func TestLocalExecutorResolvesWithNameserverPolicy(t *testing.T) {
+	sys := trapSystem(t)
+	mainNS, askedMain := startUDPDNS(t, map[string]string{})
+	policyNS, askedPolicy := startUDPDNS(t, map[string]string{"hk02.speedtest.provider.test": "198.51.100.88"})
+
+	doc := `
+dns:
+  enable: true
+  listen: 127.0.0.1:1053
+  nameserver:
+    - udp://` + mainNS + `
+  nameserver-policy:
+    "+.provider.test":
+      - udp://` + policyNS + `
+proxies:
+  - { name: HK-ANYTLS, type: anytls, server: hk02.speedtest.provider.test, port: 25001, password: secret, sni: cdn.example, skip-cert-verify: true }
+`
+	rep := importer.New(importer.Options{}).Import(context.Background(), importer.Request{Kind: importer.KindNativeYAML, Content: doc})
+	if rep.Failed() || len(rep.Nodes) != 1 || rep.Resolver == nil {
+		t.Fatalf("import failed: failures=%+v resolver=%+v", rep.Failures, rep.Resolver)
+	}
+
+	paths := &recordingPathFactory{}
+	exec := NewLocalExecutor(LocalOptions{BackendID: "local", Paths: paths})
+	res, err := exec.Run(context.Background(), ExecRequest{
+		TaskID: "task-policy", BackendID: "local", Attempt: 1, Nodes: rep.Nodes,
+		Selection: entrySelection(), Resolver: rep.Resolver,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, ok := paths.node("HK-ANYTLS")
+	if !ok {
+		t.Fatalf("HK-ANYTLS not built: %+v", res.Measurements)
+	}
+	if node.Config["server"] != "198.51.100.88" || node.Config["sni"] != "cdn.example" {
+		t.Fatalf("HK-ANYTLS config = %v, want server=198.51.100.88 sni=cdn.example", node.Config)
+	}
+	if askedPolicy("hk02.speedtest.provider.test") == 0 || askedMain("hk02.speedtest.provider.test") != 0 {
+		t.Fatalf("expected policy NS queried and main NS untouched: policy=%d main=%d",
+			askedPolicy("hk02.speedtest.provider.test"), askedMain("hk02.speedtest.provider.test"))
+	}
+	entry := measurementFor(t, res, rep.Nodes[0].InstanceID)
+	if entry.Status != model.StatusSuccess || entry.Text != "198.51.100.88" {
+		t.Fatalf("entry = %+v, want 198.51.100.88", entry)
+	}
+	if sys.calls.Load() != 0 {
+		t.Fatal("system resolver used")
+	}
+}

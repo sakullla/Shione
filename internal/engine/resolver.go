@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"sort"
 	"strings"
 
 	"github.com/metacubex/mihomo/component/resolver"
@@ -45,10 +46,13 @@ func (e *ResolveError) Unwrap() error { return e.Err }
 // asks for the system resolver in Mihomo, so it keeps the hosts table and
 // leaves unmapped names to the kernel, like a profile without nameservers.
 type ServerResolver struct {
-	hosts   *trie.DomainTrie[resolver.HostValue]
-	dns     *dns.Resolver
-	ipv6    bool
-	fakeIPs []netip.Prefix
+	hosts        *trie.DomainTrie[resolver.HostValue]
+	policyTrie   *trie.DomainTrie[bool]
+	dns          *dns.Resolver
+	hasMain      bool
+	mainIsSystem bool
+	ipv6         bool
+	fakeIPs      []netip.Prefix
 }
 
 // ServerResolution is the outcome for one host. Host is the name after hosts
@@ -81,13 +85,59 @@ func NewServerResolver(p *model.ResolverProfile) (*ServerResolver, error) {
 		tree.Optimize()
 		r.hosts = tree
 	}
-	if servers := p.ServerNameservers(); len(servers) > 0 {
-		main, needBootstrap, systemSeen, err := parseNameservers(servers)
-		if err != nil {
-			return nil, &ResolveError{Cause: model.ResolveCauseConfig, Err: err}
+	servers := p.ServerNameservers()
+	rawPolicy := p.ServerNameserverPolicy()
+	if len(servers) > 0 || len(rawPolicy) > 0 {
+		var (
+			main           []dns.NameServer
+			needBootstrap  bool
+			mainSystemSeen bool
+			err            error
+		)
+		if len(servers) > 0 {
+			main, needBootstrap, mainSystemSeen, err = parseNameservers(servers)
+			if err != nil {
+				return nil, &ResolveError{Cause: model.ResolveCauseConfig, Err: err}
+			}
 		}
-		if len(main) == 0 {
-			if systemSeen {
+
+		var (
+			policies   []dns.Policy
+			policyTrie *trie.DomainTrie[bool]
+		)
+		if len(rawPolicy) > 0 {
+			keys := make([]string, 0, len(rawPolicy))
+			for k := range rawPolicy {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, domain := range keys {
+				if _, derr := trie.ValidAndSplitDomain(domain); derr != nil {
+					continue // Ignore non-domain selectors (e.g. geosite:/rule-set:) and invalid patterns.
+				}
+				pNS, pNeedBoot, pSystemSeen, perr := parseNameservers(rawPolicy[domain])
+				if perr != nil {
+					return nil, &ResolveError{Cause: model.ResolveCauseConfig, Err: perr}
+				}
+				if len(pNS) > 0 {
+					if policyTrie == nil {
+						policyTrie = trie.New[bool]()
+					}
+					if err := policyTrie.Insert(domain, true); err == nil {
+						policies = append(policies, dns.Policy{Domain: domain, NameServers: pNS})
+						needBootstrap = needBootstrap || pNeedBoot
+					}
+				} else if pSystemSeen {
+					if policyTrie == nil {
+						policyTrie = trie.New[bool]()
+					}
+					_ = policyTrie.Insert(domain, false)
+				}
+			}
+		}
+
+		if len(main) == 0 && len(policies) == 0 {
+			if mainSystemSeen || len(servers) == 0 {
 				// Mihomo resolves with the system resolver here: only the
 				// hosts table is ours to apply.
 				if r.hosts == nil {
@@ -97,6 +147,7 @@ func NewServerResolver(p *model.ResolverProfile) (*ServerResolver, error) {
 			}
 			return nil, &ResolveError{Cause: model.ResolveCauseNoServer, Err: errors.New("no supported nameserver")}
 		}
+
 		defaults := p.DefaultNameserver
 		if len(defaults) == 0 && needBootstrap {
 			defaults = mihomoDefaultNameservers
@@ -111,8 +162,14 @@ func NewServerResolver(p *model.ResolverProfile) (*ServerResolver, error) {
 		if needBootstrap && len(boot) == 0 {
 			return nil, &ResolveError{Cause: model.ResolveCauseConfig, Err: errors.New("domain nameserver without an IP default-nameserver")}
 		}
-		rs := dns.NewResolver(dns.Config{Main: main, Default: boot, IPv6: p.IPv6})
+		rs := dns.NewResolver(dns.Config{Main: main, Default: boot, Policy: policies, IPv6: p.IPv6})
 		r.dns = rs.Resolver
+		r.hasMain = len(main) > 0
+		r.mainIsSystem = len(main) == 0 && (mainSystemSeen || len(servers) == 0)
+		if policyTrie != nil {
+			policyTrie.Optimize()
+			r.policyTrie = policyTrie
+		}
 	}
 	return r, nil
 }
@@ -166,6 +223,24 @@ func (r *ServerResolver) Resolve(ctx context.Context, host string) (ServerResolu
 	}
 	if r.dns == nil {
 		return ServerResolution{Host: name}, nil
+	}
+	if r.policyTrie != nil {
+		if node := r.policyTrie.Search(name); node != nil {
+			if !node.Data() {
+				// Matched a system-only policy entry; leave resolution to the kernel.
+				return ServerResolution{Host: name}, nil
+			}
+		} else if !r.hasMain {
+			if r.mainIsSystem {
+				return ServerResolution{Host: name}, nil
+			}
+			return ServerResolution{}, &ResolveError{Cause: model.ResolveCauseNoServer, Err: errors.New("no supported nameserver")}
+		}
+	} else if !r.hasMain {
+		if r.mainIsSystem {
+			return ServerResolution{Host: name}, nil
+		}
+		return ServerResolution{}, &ResolveError{Cause: model.ResolveCauseNoServer, Err: errors.New("no supported nameserver")}
 	}
 	ips, err := r.lookup(ctx, name)
 	if err != nil {

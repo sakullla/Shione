@@ -329,3 +329,134 @@ func TestNodeEntryReusesResolvedServer(t *testing.T) {
 		t.Fatalf("entry = %+v", m)
 	}
 }
+
+func TestServerResolverNameserverPolicyMatchesPrivateDoH(t *testing.T) {
+	sys := trapSystemResolvers(t)
+	// Main nameserver does not know *.private.test; policy DoH resolves it.
+	mainDNS := startFakeUDPDNS(t, map[string]string{"public.other.test": "192.0.2.10"})
+	policyDoH, dohSrv := startFakeDoH(t, map[string]string{"hk02.speedtest.private.test": "198.51.100.214"})
+
+	p := &model.ResolverProfile{
+		Nameserver: []string{"udp://" + mainDNS.addr},
+		NameserverPolicy: map[string][]string{
+			"+.private.test": {dohSrv.URL + "/dns-query"},
+			"geosite:cn":     {"223.5.5.5"}, // non-domain selector ignored gracefully
+		},
+	}
+	r, err := NewServerResolver(p)
+	if err != nil || r == nil {
+		t.Fatalf("NewServerResolver = %v, %v", r, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Policy-matched domain resolves via policyDoH without touching mainDNS.
+	res, err := r.Resolve(ctx, "hk02.speedtest.private.test")
+	if err != nil {
+		t.Fatalf("Resolve policy domain: %v", err)
+	}
+	if len(res.IPs) != 1 || res.IPs[0].String() != "198.51.100.214" {
+		t.Fatalf("policy resolution = %+v, want 198.51.100.214", res)
+	}
+	if got := policyDoH.names(); len(got) == 0 || got[0] != "hk02.speedtest.private.test" {
+		t.Fatalf("policy DoH asked %v", got)
+	}
+	if got := mainDNS.names(); len(got) != 0 {
+		t.Fatalf("main DNS must not be queried for policy-matched domain, got %v", got)
+	}
+
+	// Unmatched domain falls through to mainDNS.
+	res, err = r.Resolve(ctx, "public.other.test")
+	if err != nil || len(res.IPs) != 1 || res.IPs[0].String() != "192.0.2.10" {
+		t.Fatalf("unmatched domain resolution = %+v, %v", res, err)
+	}
+	if sys.calls.Load() != 0 {
+		t.Fatal("system resolver used")
+	}
+}
+
+func TestServerResolverProxyPolicyAndBootstrapAndSystemMix(t *testing.T) {
+	sys := trapSystemResolvers(t)
+
+	// 1. When proxy-server-nameserver is set, proxy-server-nameserver-policy wins
+	// and nameserver-policy is not applied (matching Mihomo).
+	proxyMain := startFakeUDPDNS(t, map[string]string{"other.private.test": "192.0.2.30"})
+	proxyPolicy := startFakeUDPDNS(t, map[string]string{"node.edge.test": "198.51.100.31"})
+	mainPolicy := startFakeUDPDNS(t, map[string]string{"other.private.test": "198.51.100.99"})
+
+	r, err := NewServerResolver(&model.ResolverProfile{
+		Nameserver:            []string{"udp://" + mainPolicy.addr},
+		NameserverPolicy:      map[string][]string{"+.private.test": {"udp://" + mainPolicy.addr}},
+		ProxyServerNameserver: []string{"udp://" + proxyMain.addr},
+		ProxyServerNameserverPolicy: map[string][]string{
+			"+.edge.test": {"udp://" + proxyPolicy.addr},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.Resolve(context.Background(), "node.edge.test")
+	if err != nil || len(res.IPs) != 1 || res.IPs[0].String() != "198.51.100.31" {
+		t.Fatalf("proxy policy = %+v, %v", res, err)
+	}
+	res, err = r.Resolve(context.Background(), "other.private.test")
+	if err != nil || len(res.IPs) != 1 || res.IPs[0].String() != "192.0.2.30" {
+		t.Fatalf("proxy main = %+v, %v (nameserver-policy must not apply when proxy-server-nameserver is set)", res, err)
+	}
+
+	// 2. Domain-named policy DoH server bootstraps via default-nameserver even
+	// when main is pure IP.
+	policyDoH, dohSrv := startFakeDoH(t, map[string]string{"node.boot.test": "198.51.100.40"})
+	_, dohPort, _ := net.SplitHostPort(dohSrv.Listener.Addr().String())
+	boot := startFakeUDPDNS(t, map[string]string{"doh.policy.test": "127.0.0.1"})
+	r, err = NewServerResolver(&model.ResolverProfile{
+		Nameserver:        []string{"udp://" + proxyMain.addr},
+		DefaultNameserver: []string{boot.addr},
+		NameserverPolicy: map[string][]string{
+			"+.boot.test": {"http://doh.policy.test:" + dohPort + "/dns-query"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = r.Resolve(context.Background(), "node.boot.test")
+	if err != nil || len(res.IPs) != 1 || res.IPs[0].String() != "198.51.100.40" {
+		t.Fatalf("bootstrapped policy DoH = %+v, %v", res, err)
+	}
+	if len(policyDoH.names()) == 0 || len(boot.names()) == 0 {
+		t.Fatalf("expected policy DoH and bootstrap to be queried: doh=%v boot=%v", policyDoH.names(), boot.names())
+	}
+
+	// 3. system main + custom policy: matching domain uses policy, unmatched
+	// domain is left to the kernel; system policy entry overrides custom main.
+	r, err = NewServerResolver(&model.ResolverProfile{
+		Nameserver:       []string{"system"},
+		NameserverPolicy: map[string][]string{"+.edge.test": {"udp://" + proxyPolicy.addr}},
+	})
+	if err != nil || r == nil {
+		t.Fatalf("system main + policy = %v, %v", r, err)
+	}
+	if res, err := r.Resolve(context.Background(), "node.edge.test"); err != nil || len(res.IPs) != 1 || res.IPs[0].String() != "198.51.100.31" {
+		t.Fatalf("system main matched policy = %+v, %v", res, err)
+	}
+	if res, err := r.Resolve(context.Background(), "unmatched.test"); err != nil || len(res.IPs) != 0 || res.Host != "unmatched.test" {
+		t.Fatalf("system main unmatched = %+v, %v", res, err)
+	}
+
+	r, err = NewServerResolver(&model.ResolverProfile{
+		Nameserver: []string{"udp://" + proxyMain.addr},
+		NameserverPolicy: map[string][]string{
+			"+.edge.test":   {"udp://" + proxyPolicy.addr},
+			"sys.edge.test": {"system"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := r.Resolve(context.Background(), "sys.edge.test"); err != nil || len(res.IPs) != 0 || res.Host != "sys.edge.test" {
+		t.Fatalf("system policy override = %+v, %v", res, err)
+	}
+	if sys.calls.Load() != 0 {
+		t.Fatal("system resolver used")
+	}
+}

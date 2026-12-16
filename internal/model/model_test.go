@@ -765,6 +765,54 @@ func TestResolverProfileFakeIPAndReason(t *testing.T) {
 	}
 }
 
+func TestResolverProfileNameserverPolicyCloneAndPrecedence(t *testing.T) {
+	p := &ResolverProfile{
+		Nameserver: []string{"https://doh.pub/dns-query"},
+		NameserverPolicy: map[string][]string{
+			"+.example.test": {"https://198.51.100.1:8080/dns-query"},
+		},
+		ProxyServerNameserverPolicy: map[string][]string{
+			"+.proxy.test": {"https://198.51.100.2:8080/dns-query"},
+		},
+	}
+	if got := p.ServerNameserverPolicy(); len(got) != 1 || got["+.example.test"][0] != "https://198.51.100.1:8080/dns-query" {
+		t.Fatalf("ServerNameserverPolicy without proxy-server-nameserver = %v", got)
+	}
+	p.ProxyServerNameserver = []string{"1.1.1.1"}
+	if got := p.ServerNameserverPolicy(); len(got) != 1 || got["+.proxy.test"][0] != "https://198.51.100.2:8080/dns-query" {
+		t.Fatalf("ServerNameserverPolicy with proxy-server-nameserver = %v", got)
+	}
+	policyOnly := &ResolverProfile{
+		NameserverPolicy: map[string][]string{"+.example.test": {"1.1.1.1"}},
+	}
+	if !policyOnly.Active() || !policyOnly.Persistable() {
+		t.Fatalf("policy-only profile Active=%v Persistable=%v, want true/true", policyOnly.Active(), policyOnly.Persistable())
+	}
+
+	cp := p.Clone()
+	cp.NameserverPolicy["+.example.test"][0] = "mutated"
+	cp.ProxyServerNameserverPolicy["+.proxy.test"][0] = "mutated"
+	if p.NameserverPolicy["+.example.test"][0] != "https://198.51.100.1:8080/dns-query" {
+		t.Fatal("Clone aliased NameserverPolicy")
+	}
+	if p.ProxyServerNameserverPolicy["+.proxy.test"][0] != "https://198.51.100.2:8080/dns-query" {
+		t.Fatal("Clone aliased ProxyServerNameserverPolicy")
+	}
+
+	raw, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dec ResolverProfile
+	if err := json.Unmarshal(raw, &dec); err != nil {
+		t.Fatal(err)
+	}
+	if dec.NameserverPolicy["+.example.test"][0] != "https://198.51.100.1:8080/dns-query" ||
+		dec.ProxyServerNameserverPolicy["+.proxy.test"][0] != "https://198.51.100.2:8080/dns-query" {
+		t.Fatalf("round-trip policy = %+v", dec)
+	}
+}
+
 func TestReportPreferencesWatermarkAndColorPreset(t *testing.T) {
 	// Legacy JSON without new fields stays backwards compatible.
 	var legacy ReportPreferences
