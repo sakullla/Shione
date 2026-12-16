@@ -1,6 +1,7 @@
 package compat
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -67,12 +68,19 @@ func ReadSlaves(path string) ([]Slave, error) {
 // baseDir. When baseDir is empty (in-memory/Web YAML snippet parsing), reverse
 // slaves may omit reverseListen because they share the control server port.
 func ParseSlavesYAML(data []byte, baseDir string) ([]Slave, error) {
-	if strings.TrimSpace(string(data)) == "" {
+	raw := bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
+	if strings.TrimSpace(string(raw)) == "" {
 		return nil, errors.New("empty koipy YAML")
 	}
 	var root yaml.Node
-	if err := yaml.Unmarshal(data, &root); err != nil {
-		return nil, errors.New("invalid koipy YAML or slave options")
+	if err := yaml.Unmarshal(raw, &root); err != nil {
+		if baseDir != "" {
+			return nil, errors.New("invalid koipy YAML or slave options")
+		}
+		repaired, ok := repairPastedYAMLIndent(raw)
+		if !ok || yaml.Unmarshal(repaired, &root) != nil {
+			return nil, errors.New("invalid koipy YAML or slave options")
+		}
 	}
 	node := &root
 	if node.Kind == yaml.DocumentNode {
@@ -205,6 +213,91 @@ func yamlMappingField(mapping *yaml.Node, key string) *yaml.Node {
 		}
 	}
 	return nil
+}
+
+// repairPastedYAMLIndent restores missing leading spaces on the first content
+// line of a pasted YAML snippet (for example, copying from "- address:" out of
+// an indented Koipy slaveConfig.slaves block so line 1 starts at column 0 while
+// subsequent fields stay indented).
+func repairPastedYAMLIndent(data []byte) ([]byte, bool) {
+	normalized := strings.ReplaceAll(string(data), "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	lines := strings.Split(normalized, "\n")
+
+	firstIdx := -1
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		firstIdx = i
+		break
+	}
+	if firstIdx < 0 {
+		return nil, false
+	}
+
+	firstLine := lines[firstIdx]
+	firstIndent := countLeadingSpaces(firstLine)
+	firstRest := firstLine[firstIndent:]
+
+	isSeqItem := false
+	dashPrefixLen := 0
+	if strings.TrimRight(firstRest, " \t") == "-" {
+		isSeqItem = true
+	} else if strings.HasPrefix(firstRest, "- ") {
+		isSeqItem = true
+		dashPrefixLen = 1 + countLeadingSpaces(firstRest[1:])
+	}
+
+	foundSub := false
+	minSubIndent := 0
+	minSubIsSeq := false
+	for i := firstIdx + 1; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		ind := countLeadingSpaces(lines[i])
+		rest := lines[i][ind:]
+		lineIsSeq := strings.TrimRight(rest, " \t") == "-" || strings.HasPrefix(rest, "- ")
+		if !foundSub || ind < minSubIndent {
+			foundSub = true
+			minSubIndent = ind
+			minSubIsSeq = lineIsSeq
+		} else if ind == minSubIndent && lineIsSeq {
+			minSubIsSeq = true
+		}
+	}
+	if !foundSub {
+		return nil, false
+	}
+
+	var targetIndent int
+	switch {
+	case isSeqItem && minSubIsSeq:
+		targetIndent = minSubIndent
+	case isSeqItem && dashPrefixLen > 0:
+		targetIndent = minSubIndent - dashPrefixLen
+	case !isSeqItem:
+		targetIndent = minSubIndent
+	default:
+		return nil, false
+	}
+	if targetIndent <= firstIndent {
+		return nil, false
+	}
+
+	lines[firstIdx] = strings.Repeat(" ", targetIndent-firstIndent) + firstLine
+	return []byte(strings.Join(lines, "\n")), true
+}
+
+func countLeadingSpaces(s string) int {
+	n := 0
+	for n < len(s) && s[n] == ' ' {
+		n++
+	}
+	return n
 }
 
 type SlaveClient struct {

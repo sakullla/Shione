@@ -188,6 +188,30 @@ option:
 		t.Fatalf("unexpected parsed slave: %+v", parsed.Slaves[0])
 	}
 
+	// 2b. Parse pasted sequence item missing leading spaces on the first line.
+	code, _, body = doReq("root", http.MethodPost, "/v1/admin/backends/koipy/parse", KoipyParseRequest{
+		YAML: "- address: 10.1.2.4:6366\r\n" +
+			"    comment: Pasted Node\r\n" +
+			"    id: pasted-1\r\n" +
+			"    path: customPath\r\n" +
+			"    skipCertVerify: true\r\n" +
+			"    tls: true\r\n" +
+			"    token: pasted-token-1\r\n" +
+			"    type: miaospeed\r\n" +
+			"    option:\r\n" +
+			"      apiVersion: 1\r\n" +
+			"      dnsServer: []\r\n",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("parse unaligned pasted snippet status = %d: %s", code, body)
+	}
+	var pastedParsed KoipyParseResult
+	if err := json.Unmarshal(body, &pastedParsed); err != nil || len(pastedParsed.Slaves) != 1 ||
+		pastedParsed.Slaves[0].ID != "pasted-1" || pastedParsed.Slaves[0].Path != "/customPath" ||
+		pastedParsed.Slaves[0].APIVersion != 1 {
+		t.Fatalf("unexpected pasted parse result: %+v err=%v", pastedParsed, err)
+	}
+
 	// 3. Invalid YAML fails with 400.
 	code, _, _ = doReq("root", http.MethodPost, "/v1/admin/backends/koipy/parse", KoipyParseRequest{YAML: "id: [broken"})
 	if code != http.StatusBadRequest {

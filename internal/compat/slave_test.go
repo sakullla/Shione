@@ -225,6 +225,98 @@ slaveConfig:
 		}
 	})
 
+	t.Run("pasted snippet missing leading indent on first line", func(t *testing.T) {
+		t.Run("single sequence item with CRLF", func(t *testing.T) {
+			raw := []byte("- address: 10.0.0.10:6366\r\n" +
+				"    buildtoken: SAMPLE|TOKEN|PIPE|VALUE\r\n" +
+				"    caCertFile: ''\r\n" +
+				"    clientCertFile: ''\r\n" +
+				"    clientKeyFile: ''\r\n" +
+				"    comment: Test Node\r\n" +
+				"    hidden: false\r\n" +
+				"    id: node-a\r\n" +
+				"    mtls: false\r\n" +
+				"    option:\r\n" +
+				"      apiVersion: 1\r\n" +
+				"      dnsServer: []\r\n" +
+				"      downloadDuration: 10\r\n" +
+				"      downloadThreading: 1\r\n" +
+				"      downloadURL: https://example.org/large\r\n" +
+				"      pingAddress: http://example.org/success.html\r\n" +
+				"      pingAverageOver: 20\r\n" +
+				"      stunURL: udp://stun.example.org:443\r\n" +
+				"      taskRetry: 3\r\n" +
+				"      taskTimeout: 2500\r\n" +
+				"      uploadDuration: 10\r\n" +
+				"      uploadThreading: 1\r\n" +
+				"      uploadURL: https://example.org/__up\r\n" +
+				"    path: customPath\r\n" +
+				"    reverse: false\r\n" +
+				"    reverseCertFile: ''\r\n" +
+				"    reverseKeyFile: ''\r\n" +
+				"    reverseListen: ''\r\n" +
+				"    reverseTLS: false\r\n" +
+				"    skipCertVerify: true\r\n" +
+				"    tls: true\r\n" +
+				"    token: sample-token-1\r\n" +
+				"    type: miaospeed\r\n")
+			slaves, err := ParseSlavesYAML(raw, "")
+			if err != nil {
+				t.Fatalf("ParseSlavesYAML failed: %v", err)
+			}
+			if len(slaves) != 1 {
+				t.Fatalf("got %d slaves, want 1", len(slaves))
+			}
+			got := slaves[0]
+			if got.ID != "node-a" || got.Comment != "Test Node" || got.Address != "10.0.0.10:6366" ||
+				got.Path != "/customPath" || got.Token != "sample-token-1" || got.BuildToken != "SAMPLE|TOKEN|PIPE|VALUE" ||
+				!got.TLS || !got.SkipVerify || got.Option.ApiVersion != 1 || got.Option.TaskTimeout != 2500 {
+				t.Fatalf("unexpected slave: %+v", got)
+			}
+			// File mode does not silently repair malformed indentation.
+			if _, err := ParseSlavesYAML(raw, "/etc/koipy"); err == nil {
+				t.Fatal("expected file mode to reject malformed indentation")
+			}
+		})
+
+		t.Run("multiple sequence items with 4-space original indent and BOM", func(t *testing.T) {
+			raw := append([]byte{0xEF, 0xBB, 0xBF}, []byte("\n# copied from slaveConfig.slaves\n"+
+				"- id: node-1\n"+
+				"      address: 10.0.0.1:8765\n"+
+				"      token: tok-1\n"+
+				"      option:\n"+
+				"        apiVersion: 2\n"+
+				"    - id: node-2\n"+
+				"      address: 10.0.0.2:8765\n"+
+				"      token: tok-2\n"+
+				"      option:\n"+
+				"        apiVersion: 3\n")...)
+			slaves, err := ParseSlavesYAML(raw, "")
+			if err != nil {
+				t.Fatalf("ParseSlavesYAML multi-item failed: %v", err)
+			}
+			if len(slaves) != 2 || slaves[0].ID != "node-1" || slaves[1].ID != "node-2" ||
+				slaves[0].Option.ApiVersion != 2 || slaves[1].Option.ApiVersion != 3 {
+				t.Fatalf("unexpected slaves: %+v", slaves)
+			}
+		})
+
+		t.Run("single mapping missing first line indent", func(t *testing.T) {
+			raw := []byte("address: 10.0.0.3:8765\n" +
+				"    id: node-map\n" +
+				"    token: tok-map\n" +
+				"    option:\n" +
+				"      apiVersion: 1\n")
+			slaves, err := ParseSlavesYAML(raw, "")
+			if err != nil {
+				t.Fatalf("ParseSlavesYAML single mapping failed: %v", err)
+			}
+			if len(slaves) != 1 || slaves[0].ID != "node-map" || slaves[0].Address != "10.0.0.3:8765" {
+				t.Fatalf("unexpected slave: %+v", slaves)
+			}
+		})
+	})
+
 	t.Run("validation errors", func(t *testing.T) {
 		cases := []struct {
 			name    string
