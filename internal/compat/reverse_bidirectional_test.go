@@ -451,3 +451,156 @@ func waitUntil(t *testing.T, timeout time.Duration, cond func() bool, label stri
 	}
 	t.Fatalf("timed out waiting for %s", label)
 }
+
+func TestReverseClientSessionSurvivesHeartbeatDuringLongTaskAndDetectsCancel(t *testing.T) {
+	slave, err := NewSlaveClient(Slave{
+		ID:      "rev-hb",
+		Reverse: true,
+		Path:    "/rev-hb",
+		Token:   fixtureToken,
+		Option:  Configs{ApiVersion: 3, PingAddress: "https://www.gstatic.com/generate_204"},
+	}, "bot-hb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slave.Close()
+	slave.reverseHeartbeatOverride = 60 * time.Millisecond
+
+	var (
+		mode           atomic.Int32 // 0 = slow complete, 1 = block until canceled
+		cancelObserved = make(chan struct{}, 1)
+		taskStarted    = make(chan struct{}, 1)
+	)
+	exec := &ctxExecutor{
+		run: func(ctx context.Context, task TaskNode) NodeResult {
+			if mode.Load() == 0 {
+				// Sleep across multiple 60ms heartbeat ping/pong cycles while
+				// runCompatTask is running; must NOT abort on ping timeout.
+				select {
+				case <-time.After(320 * time.Millisecond):
+					return defaultNodeOutcome(task)
+				case <-ctx.Done():
+					return failedNodeResult(task, model.OwnerBackend, "canceled unexpectedly")
+				}
+			}
+			select {
+			case taskStarted <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+			select {
+			case cancelObserved <- struct{}{}:
+			default:
+			}
+			return failedNodeResult(task, model.OwnerBackend, "canceled")
+		},
+	}
+
+	srv := httptest.NewServer(slave.ReverseHandler(context.Background()))
+	defer srv.Close()
+
+	rc, err := NewReverseClient(ReverseClientConfig{
+		ID:                "agent-hb",
+		URL:               "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/rev-hb",
+		Token:             fixtureToken,
+		Version:           "4.8.0-hb",
+		PoolSize:          1,
+		Executor:          exec,
+		HeartbeatInterval: 60 * time.Millisecond,
+		MinBackoff:        30 * time.Millisecond,
+		MaxBackoff:        100 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc.Start(context.Background())
+	defer rc.Close()
+
+	waitUntil(t, 3*time.Second, func() bool {
+		return slave.ActiveSessions() >= 1
+	}, "session ready")
+
+	// 1. Long task surviving multiple concurrent WebSocket Ping/Pong cycles.
+	req := worker.ExecRequest{
+		TaskID:    "hb-long-1",
+		BackendID: "koipy-hb",
+		Attempt:   1,
+		Nodes:     []model.ProxyNode{{InstanceID: "n0", Config: map[string]any{"name": "n0", "type": "ss", "server": "127.0.0.1", "port": 1080}}},
+		Selection: selectionForIDs(engine.ItemTCPPing),
+	}
+	res, err := slave.Run(context.Background(), req)
+	if err != nil || res.Failure != nil || len(res.Measurements) != 1 || res.Measurements[0].Status != model.StatusSuccess {
+		t.Fatalf("long task across heartbeats failed: res=%+v err=%v", res, err)
+	}
+
+	// Wait for session replenishment.
+	waitUntil(t, 3*time.Second, func() bool {
+		return slave.ActiveSessions() >= 1
+	}, "session replenished")
+
+	// 2. Peer-initiated cancel via SlaveClient.Cancel must cancel Executor.RunNode ctx promptly.
+	mode.Store(1)
+	req.TaskID = "hb-cancel-2"
+	if _, err := slave.Start(context.Background(), req); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	select {
+	case <-taskStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("reverse task did not start")
+	}
+	if st, err := slave.Cancel(context.Background(), req.TaskID, req.BackendID, req.Attempt); err != nil || st.State != worker.ExecCanceled {
+		t.Fatalf("Cancel = (%+v, %v)", st, err)
+	}
+	select {
+	case <-cancelObserved:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ReverseClient did not observe peer disconnect/cancel during runCompatTask")
+	}
+}
+
+type ctxExecutor struct {
+	run func(context.Context, TaskNode) NodeResult
+}
+
+func (e *ctxExecutor) RunNode(ctx context.Context, task TaskNode) NodeResult {
+	return e.run(ctx, task)
+}
+
+func TestReverseClientSanitizesDialErrorURLSecrets(t *testing.T) {
+	rc, err := NewReverseClient(ReverseClientConfig{
+		ID:         "secret-check",
+		URL:        "ws://alice:supersecretpass@127.0.0.1:1/rev?token=querysecret123",
+		Token:      "sharedtoksecret",
+		Executor:   &fakeExecutor{},
+		MinBackoff: 50 * time.Millisecond,
+		MaxBackoff: 100 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewReverseClient: %v", err)
+	}
+	rc.Start(context.Background())
+	defer rc.Close()
+
+	waitUntil(t, 3*time.Second, func() bool {
+		return rc.Status().LastError != ""
+	}, "dial error recorded")
+
+	st := rc.Status()
+	for _, secret := range []string{"alice", "supersecretpass", "querysecret123", "sharedtoksecret", "token="} {
+		if strings.Contains(st.LastError, secret) {
+			t.Errorf("LastError leaked secret %q: %q", secret, st.LastError)
+		}
+		if strings.Contains(st.URL, secret) {
+			t.Errorf("Status.URL leaked secret %q: %q", secret, st.URL)
+		}
+	}
+	// Also test direct http(s):// rewrite scrubbing in sanitizeReverseError.
+	raw := `Get "https://alice:supersecretpass@127.0.0.1:1/rev?token=querysecret123": dial tcp: connection refused`
+	scrubbed := sanitizeReverseError(raw, "sharedtoksecret", DefaultBuildToken, "wss://alice:supersecretpass@127.0.0.1:1/rev?token=querysecret123", "wss://127.0.0.1:1/rev")
+	for _, secret := range []string{"alice", "supersecretpass", "querysecret123", "token="} {
+		if strings.Contains(scrubbed, secret) {
+			t.Errorf("sanitizeReverseError leaked %q in %q", secret, scrubbed)
+		}
+	}
+}

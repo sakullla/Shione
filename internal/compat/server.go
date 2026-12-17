@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -203,6 +202,27 @@ func (sess *session) writeError(id, message string) {
 	_ = sess.write(Response{ID: id, Error: message})
 }
 
+// writeNodeProgress decrements remaining and writes the Progress frame
+// atomically under sess.mu so concurrent workers always emit strictly monotonic
+// Queuing counts in wire order.
+func (sess *session) writeNodeProgress(taskID, version string, index int, slot EntrySlot, remaining *int) error {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	*remaining--
+	rem := max(*remaining, 0)
+	data, err := json.Marshal(Response{
+		ID:               taskID,
+		MiaoSpeedVersion: version,
+		Progress:         &Progress{Index: index, Record: slot, Queuing: rem},
+	})
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return sess.conn.Write(ctx, websocket.MessageText, data)
+}
+
 // taskRunnerConfig holds the execution parameters shared between the forward
 // Server and the outbound ReverseClient.
 type taskRunnerConfig struct {
@@ -266,8 +286,7 @@ func runCompatTask(ctx context.Context, cfg taskRunnerConfig, sess *session, tas
 		taskCtx, cancelTask := context.WithCancel(ctx)
 		defer cancelTask()
 
-		var remaining atomic.Int32
-		remaining.Store(int32(n))
+		remaining := n
 
 		jobs := make(chan preparedNode, n)
 		for _, node := range task.Nodes {
@@ -299,14 +318,7 @@ func runCompatTask(ctx context.Context, cfg taskRunnerConfig, sess *session, tas
 					slot := buildEntrySlot(task, node, outcome)
 					slot.InvokeDuration = nowFn().Sub(started).Milliseconds()
 					results[node.Index] = slot
-					rem := int(remaining.Add(-1))
-					if rem < 0 {
-						rem = 0
-					}
-					if err := sess.write(Response{
-						ID: taskID, MiaoSpeedVersion: cfg.Version,
-						Progress: &Progress{Index: node.Index, Record: slot, Queuing: rem},
-					}); err != nil {
+					if err := sess.writeNodeProgress(taskID, cfg.Version, node.Index, slot, &remaining); err != nil {
 						cancelTask()
 						return
 					}

@@ -154,7 +154,7 @@ func (r *slaveRun) snapshotLocked() worker.ExecStatus {
 		runs []model.ScriptRun
 	)
 	if r.acc != nil {
-		if r.state == worker.ExecCompleted {
+		if r.state == worker.ExecCompleted && r.failure == nil {
 			ms, runs = r.acc.snapshotAll()
 		} else {
 			ms, runs = r.acc.snapshotPartial()
@@ -229,7 +229,7 @@ func (c *SlaveClient) Start(_ context.Context, req worker.ExecRequest) (worker.E
 	if len(plan.matrices) == 0 {
 		run := &slaveRun{
 			key:       key,
-			state:     worker.ExecCompleted,
+			state:     worker.ExecFailed,
 			seq:       1,
 			failure:   &model.Failure{Code: "unsupported", Message: "slave does not support the selected items", Owner: model.OwnerBackend},
 			updatedAt: now,
@@ -250,7 +250,7 @@ func (c *SlaveClient) Start(_ context.Context, req worker.ExecRequest) (worker.E
 		if errors.As(err, &refusal) {
 			run := &slaveRun{
 				key:       key,
-				state:     worker.ExecCompleted,
+				state:     worker.ExecFailed,
 				seq:       1,
 				failure:   &model.Failure{Code: "slave_rejected", Owner: model.OwnerBackend, Message: refusal.Error()},
 				updatedAt: now,
@@ -280,7 +280,7 @@ func (c *SlaveClient) Start(_ context.Context, req worker.ExecRequest) (worker.E
 	run := &slaveRun{
 		key:       key,
 		state:     worker.ExecRunning,
-		seq:       0,
+		seq:       1,
 		acc:       newSlaveAccumulator(req, plan),
 		updatedAt: now,
 		cancel:    runCancel,
@@ -343,7 +343,7 @@ func (c *SlaveClient) executeManagedRun(runCtx context.Context, run *slaveRun, m
 			if c.clientCtx.Err() != nil {
 				run.state = worker.ExecCanceled
 			} else {
-				run.state = worker.ExecCompleted
+				run.state = worker.ExecFailed
 				run.failure = &model.Failure{Code: "slave_rejected", Owner: model.OwnerBackend, Message: refusal.Error()}
 			}
 			run.seq++

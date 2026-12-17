@@ -1,6 +1,8 @@
 package compat
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"math"
 	"regexp"
@@ -65,7 +67,9 @@ func isBridgedScriptItem(id string) bool {
 }
 
 func bridgeScriptID(itemID string) string {
-	return "shione_" + strings.NewReplacer(".", "_", ":", "_", "-", "_").Replace(itemID)
+	sanitized := strings.NewReplacer(".", "_", ":", "_").Replace(itemID)
+	sum := sha256.Sum256([]byte(itemID))
+	return "shione_" + sanitized + "_" + hex.EncodeToString(sum[:4])
 }
 
 func buildBridgedScript(
@@ -265,6 +269,19 @@ function handler() {
 }
 
 const bridgeJSCommon = `
+var _safeParse = (typeof safeParse === "function") ? safeParse : function(s) {
+  try { return JSON.parse(String(s || "")); } catch (e) { return null; }
+};
+var _get = (typeof get === "function") ? get : function(obj, path, defVal) {
+  if (obj == null) return defVal;
+  var parts = String(path || "").split(".");
+  var cur = obj;
+  for (var i = 0; i < parts.length; i++) {
+    if (cur == null || typeof cur !== "object" || !(parts[i] in cur)) return defVal;
+    cur = cur[parts[i]];
+  }
+  return cur === undefined ? defVal : cur;
+};
 function _out(obj, bg) {
   return {
     text: "SHIONE_V1:" + JSON.stringify(obj),
@@ -521,12 +538,12 @@ function handler() {
   var hdrs = { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36" };
   var r1 = fetch("https://api.bilibili.com/pgc/player/web/playurl?avid=82846771&qn=0&type=&otype=json&ep_id=307247&fourk=1", { headers: hdrs, timeout: 8000 });
   if (!r1) return _out({ status: "failed", summary: "经节点连接服务失败" });
-  var j1 = safeParse(r1.body);
+  var j1 = _safeParse(r1.body);
   if (j1 && j1.code === 0) {
     return _out({ status: "success", summary: "完整解锁", evidence: "http_probe_full", region: "CN", region_source: "服务区域" });
   }
   var r2 = fetch("https://api.bilibili.com/pgc/player/web/playurl?avid=18281381&qn=0&type=&otype=json&ep_id=285145&fourk=1", { headers: hdrs, timeout: 8000 });
-  var j2 = r2 ? safeParse(r2.body) : null;
+  var j2 = r2 ? _safeParse(r2.body) : null;
   if (j2 && j2.code === 0) {
     return _out({ status: "partial", summary: "仅海外", evidence: "http_probe_partial", partial_label: "仅海外", region: "HK", region_source: "服务区域" });
   }
@@ -542,7 +559,7 @@ function handler() {
   var r = fetch("https://en.wikipedia.org/api/rest_v1/page/summary/Go_(programming_language)", { headers: { "User-Agent": "ShioneProbe/1.0" }, timeout: 8000 });
   if (!r) return _out({ status: "failed", summary: "经节点连接服务失败" });
   if (r.statusCode === 200) {
-    var j = safeParse(r.body);
+    var j = _safeParse(r.body);
     if (j && j.extract) {
       return _out({ status: "success", summary: "可访问", evidence: "article_extract" });
     }
@@ -567,7 +584,7 @@ function handler() {
   for (var i = 0; i < urls.length; i++) {
     var r = fetch(urls[i], { headers: { "User-Agent": "Mozilla/5.0" }, timeout: 6000 });
     if (!r || r.statusCode !== 200) continue;
-    var j = safeParse(r.body);
+    var j = _safeParse(r.body);
     if (!j || typeof j !== "object") continue;
     var score = null;
     if (typeof j.fraudScore === "number") score = j.fraudScore;
@@ -637,9 +654,9 @@ function handler() {
   var r = fetch("https://edns.ip-api.com/json", { headers: { "User-Agent": "Mozilla/5.0" }, timeout: 6000 });
   if (!r) return _out({ status: "failed", message: "edns request failed" });
   if (r.statusCode !== 200) return _out({ status: "unknown", message: "edns HTTP " + r.statusCode });
-  var j = safeParse(r.body);
-  var geo = String(get(j, "dns.geo", "") || "").trim();
-  var ip = String(get(j, "dns.ip", "") || "").trim();
+  var j = _safeParse(r.body);
+  var geo = String(_get(j, "dns.geo", "") || "").trim();
+  var ip = String(_get(j, "dns.ip", "") || "").trim();
   if (!geo && !ip) {
     return _out({ status: "unknown", message: "edns response missing dns info" });
   }

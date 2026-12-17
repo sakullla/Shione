@@ -557,14 +557,16 @@ func decodePacketLossMatrix(base model.Measurement, first func(string) (MatrixRe
 	if !ok {
 		return m
 	}
-	var data valueFloat
-	if json.Unmarshal([]byte(v.Payload), &data) != nil || math.IsNaN(data.Value) || math.IsInf(data.Value, 0) || data.Value < 0 {
+	var data struct {
+		Value *float64 `json:"Value"`
+	}
+	if json.Unmarshal([]byte(v.Payload), &data) != nil || data.Value == nil || math.IsNaN(*data.Value) || math.IsInf(*data.Value, 0) || *data.Value < 0 {
 		m.Status = model.StatusUnknown
 		m.FailureOwner = ""
 		m.Message = "packet loss returned no usable value"
 		return m
 	}
-	val := data.Value
+	val := *data.Value
 	if val > 100 {
 		val = 100
 	}

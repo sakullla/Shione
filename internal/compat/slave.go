@@ -667,19 +667,53 @@ func (c *SlaveClient) Close() error {
 	return nil
 }
 
-func (c *SlaveClient) stallTimeout() time.Duration {
+func (c *SlaveClient) stallTimeoutFor(r Request) time.Duration {
 	if c.stallTimeoutOverride > 0 {
 		return c.stallTimeoutOverride
 	}
 	d := 60 * time.Second
-	if c.config.Option.TaskTimeout > 0 {
-		// Derive from per-attempt TaskTimeout (ms), bounded 30s-180s.
-		d = time.Duration(c.config.Option.TaskTimeout) * time.Millisecond * 12
+	taskTimeoutMS := r.Configs.TaskTimeout
+	if taskTimeoutMS <= 0 {
+		taskTimeoutMS = c.config.Option.TaskTimeout
 	}
-	// Ensure a long speed test duration does not falsely trigger the watchdog.
-	maxDur := max(c.config.Option.DownloadDuration, c.config.Option.UploadDuration)
-	if maxDur > 0 {
-		need := time.Duration(maxDur+25) * time.Second
+	if taskTimeoutMS > 0 {
+		// Derive from per-attempt TaskTimeout (ms), bounded 30s-180s.
+		d = time.Duration(taskTimeoutMS) * time.Millisecond * 12
+	}
+	// Account for active download and/or upload matrices on the wire (including
+	// task-level Params overrides and sequential download+upload on one node).
+	var hasDownload, hasUpload bool
+	for _, m := range r.Options.Matrices {
+		switch m.Type {
+		case MatrixAverageSpeed, MatrixMaxSpeed, MatrixPerSecondSpeed:
+			hasDownload = true
+		case MatrixAverageUpload, MatrixMaxUpload, MatrixPerSecondUpload:
+			hasUpload = true
+		}
+	}
+	var speedSec int64
+	if hasDownload {
+		dl := r.Configs.DownloadDuration
+		if dl <= 0 {
+			dl = c.config.Option.DownloadDuration
+		}
+		if dl <= 0 {
+			dl = engine.DefaultDownloadSeconds
+		}
+		speedSec += dl
+	}
+	if hasUpload {
+		ul := r.Configs.UploadDuration
+		if ul <= 0 {
+			ul = c.config.Option.UploadDuration
+		}
+		if ul <= 0 {
+			ul = engine.DefaultUploadSeconds
+		}
+		speedSec += ul
+	}
+	if speedSec > 0 {
+		need := time.Duration(speedSec+25) * time.Second
 		if need > d {
 			d = need
 		}
@@ -847,13 +881,13 @@ func (c *SlaveClient) exchangeStream(ctx context.Context, r Request, onProgress 
 		}
 		return nil, "", errors.New("could not send slave request")
 	}
-	return c.readFrames(reqCtx, ctx, conn, onProgress)
+	return c.readFrames(reqCtx, ctx, conn, r, onProgress)
 }
 
 var errSlaveStalled = errors.New("slave stalled: no progress before watchdog timeout")
 
-func (c *SlaveClient) readFrames(reqCtx, callerCtx context.Context, conn *websocket.Conn, onProgress func(Response)) (*TaskResult, string, error) {
-	stall := c.stallTimeout()
+func (c *SlaveClient) readFrames(reqCtx, callerCtx context.Context, conn *websocket.Conn, r Request, onProgress func(Response)) (*TaskResult, string, error) {
+	stall := c.stallTimeoutFor(r)
 	var observedVersion string
 	for {
 		frameCtx, cancelFrame := context.WithTimeout(reqCtx, stall)

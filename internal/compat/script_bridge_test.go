@@ -457,3 +457,30 @@ function Export(ctx) {
 		t.Errorf("ScriptRuns count = %d, want %d", len(res.ScriptRuns), len(items))
 	}
 }
+
+func TestPacketLossEmptyJSONIsUnknownAndBridgeScriptIDsAreCollisionFree(t *testing.T) {
+	base := model.Measurement{ItemID: engine.ItemPacketLoss, Status: model.StatusFailed}
+
+	// Empty JSON object '{}' must decode as StatusUnknown, NOT 0% loss.
+	emptyRes := decodePacketLossMatrix(base, func(typ string) (MatrixResponse, bool) {
+		return MatrixResponse{Type: MatrixPacketLoss, Payload: `{}`}, true
+	})
+	if emptyRes.Status != model.StatusUnknown || emptyRes.HasValue {
+		t.Fatalf("empty packet loss JSON = %+v, want StatusUnknown with HasValue=false", emptyRes)
+	}
+
+	// Explicit {"Value":0} must decode as 0% packet loss (StatusSuccess).
+	zeroRes := decodePacketLossMatrix(base, func(typ string) (MatrixResponse, bool) {
+		return MatrixResponse{Type: MatrixPacketLoss, Payload: `{"Value":0}`}, true
+	})
+	if zeroRes.Status != model.StatusSuccess || !zeroRes.HasValue || zeroRes.Value != 0 {
+		t.Fatalf("zero packet loss JSON = %+v, want StatusSuccess with Value=0", zeroRes)
+	}
+
+	// Distinct item IDs differing only by '-' vs '_' must produce distinct script IDs.
+	idA := bridgeScriptID(model.CustomProbeItemPrefix + "my-probe")
+	idB := bridgeScriptID(model.CustomProbeItemPrefix + "my_probe")
+	if idA == idB {
+		t.Fatalf("bridgeScriptID collided for '-' vs '_': %q == %q", idA, idB)
+	}
+}

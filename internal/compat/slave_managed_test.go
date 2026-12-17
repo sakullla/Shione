@@ -613,3 +613,131 @@ func generateSignedCert(t *testing.T, ca *x509.Certificate, caKey *ecdsa.Private
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
 		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
 }
+
+func TestSlaveClientStallTimeoutReflectsRequestOverridesAndCombinedSpeed(t *testing.T) {
+	c, err := NewSlaveClient(Slave{
+		ID:      "stall-calc",
+		Address: "127.0.0.1:1",
+		Token:   fixtureToken,
+		Option: Configs{
+			ApiVersion:       3,
+			TaskTimeout:      2500,
+			DownloadDuration: 10,
+			UploadDuration:   10,
+		},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	// Ping-only with 2500ms TaskTimeout -> 30s (clamped min).
+	pingReq := Request{
+		Options: Options{Matrices: []MatrixEntry{{Type: MatrixRTTPing}}},
+		Configs: Configs{TaskTimeout: 2500},
+	}
+	if got := c.stallTimeoutFor(pingReq); got != 30*time.Second {
+		t.Errorf("ping stall timeout = %v, want 30s", got)
+	}
+
+	// Task-level DownloadSeconds=40 override -> 40+25 = 65s!
+	dlReq := Request{
+		Options: Options{Matrices: []MatrixEntry{{Type: MatrixPerSecondSpeed, Params: "0"}}},
+		Configs: Configs{TaskTimeout: 2500, DownloadDuration: 40},
+	}
+	if got := c.stallTimeoutFor(dlReq); got != 65*time.Second {
+		t.Errorf("download override stall timeout = %v, want 65s", got)
+	}
+
+	// Combined download (30s) + upload (30s) -> 30+30+25 = 85s!
+	bothReq := Request{
+		Options: Options{Matrices: []MatrixEntry{
+			{Type: MatrixPerSecondSpeed, Params: "0"},
+			{Type: MatrixPerSecondUpload, Params: "0"},
+		}},
+		Configs: Configs{TaskTimeout: 2500, DownloadDuration: 30, UploadDuration: 30},
+	}
+	if got := c.stallTimeoutFor(bothReq); got != 85*time.Second {
+		t.Errorf("combined download+upload stall timeout = %v, want 85s", got)
+	}
+
+	// Upper bound clamp at 180s.
+	hugeReq := Request{
+		Options: Options{Matrices: []MatrixEntry{
+			{Type: MatrixPerSecondSpeed, Params: "0"},
+			{Type: MatrixPerSecondUpload, Params: "0"},
+		}},
+		Configs: Configs{TaskTimeout: 2500, DownloadDuration: 120, UploadDuration: 120},
+	}
+	if got := c.stallTimeoutFor(hugeReq); got != 180*time.Second {
+		t.Errorf("huge stall timeout = %v, want 180s", got)
+	}
+}
+
+func TestSlaveClientManagedRejectionSetsExecFailedWithoutFabricatedMeasurements(t *testing.T) {
+	srv := httptest.NewServer(testServer(t, Config{Executor: &fakeExecutor{}}))
+	defer srv.Close()
+
+	// Wrong token triggers remote rejection during managed Start().
+	client, err := NewSlaveClient(Slave{
+		ID:      "rej-ms",
+		Address: strings.TrimPrefix(srv.URL, "http://"),
+		Path:    "/miaospeed",
+		Token:   "wrong-token",
+		Option:  Configs{ApiVersion: 3, PingAddress: "https://www.gstatic.com/generate_204"},
+	}, "123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	req := worker.ExecRequest{
+		TaskID:    "task-rej",
+		BackendID: "koipy-rej",
+		Attempt:   1,
+		Nodes: []model.ProxyNode{
+			{InstanceID: "n0", Config: map[string]any{"name": "n0", "type": "ss", "server": "1.1.1.1", "port": 443}},
+			{InstanceID: "n1", Config: map[string]any{"name": "n1", "type": "ss", "server": "1.1.1.2", "port": 443}},
+		},
+		Selection: selectionForIDs(engine.ItemTCPPing),
+	}
+
+	st, err := client.Start(context.Background(), req)
+	if err != nil || st.State != worker.ExecRunning {
+		t.Fatalf("Start = (%+v, %v)", st, err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		st, err = client.Status(context.Background(), req.TaskID, req.BackendID, req.Attempt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.State != worker.ExecRunning {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if st.State != worker.ExecFailed {
+		t.Fatalf("rejected run State = %q, want ExecFailed", st.State)
+	}
+	if st.Failure == nil || st.Failure.Code != "slave_rejected" {
+		t.Fatalf("rejected run Failure = %+v, want slave_rejected", st.Failure)
+	}
+	if st.Result != nil && len(st.Result.Measurements) != 0 {
+		t.Fatalf("rejected run fabricated %d measurements: %+v", len(st.Result.Measurements), st.Result.Measurements)
+	}
+
+	// Unsupported-only selection also returns ExecFailed with zero fabricated measurements.
+	req.TaskID = "task-unsup"
+	req.Selection = selectionForIDs(engine.ItemKernel)
+	st2, err := client.Start(context.Background(), req)
+	if err != nil {
+		t.Fatalf("unsupported Start err: %v", err)
+	}
+	if st2.State != worker.ExecFailed || st2.Failure == nil || st2.Failure.Code != "unsupported" {
+		t.Fatalf("unsupported Start = %+v, want ExecFailed/unsupported", st2)
+	}
+	if st2.Result != nil && len(st2.Result.Measurements) != 0 {
+		t.Fatalf("unsupported run fabricated measurements: %+v", st2.Result.Measurements)
+	}
+}

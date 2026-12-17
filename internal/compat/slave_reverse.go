@@ -383,7 +383,7 @@ dispatch:
 		return
 	}
 
-	stall := c.stallTimeout()
+	stall := c.stallTimeoutFor(j.req)
 	stallTimer := time.NewTimer(stall)
 	defer stallTimer.Stop()
 	resetStall := func() {

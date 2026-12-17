@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -330,14 +331,49 @@ func (c *ReverseClient) recordError(msg string) {
 	c.statusMu.Unlock()
 }
 
+var (
+	reURLUserinfo = regexp.MustCompile(`(?i)\b((?:ws|wss|http|https)://)[^/\s@]+@`)
+	reURLQuery    = regexp.MustCompile(`(?i)\b((?:ws|wss|http|https)://[^\s?"']+)\?[^\s"']+`)
+)
+
 func sanitizeReverseError(msg, token, buildToken, rawURL, redactedURL string) string {
 	msg = strings.TrimSpace(msg)
 	if msg == "" {
 		return ""
 	}
-	if rawURL != "" && redactedURL != "" && rawURL != redactedURL {
-		msg = strings.ReplaceAll(msg, rawURL, redactedURL)
+	if rawURL != "" && redactedURL != "" {
+		if rawURL != redactedURL {
+			msg = strings.ReplaceAll(msg, rawURL, redactedURL)
+		}
+		if u, err := url.Parse(rawURL); err == nil {
+			// coder/websocket rewrites ws:// -> http:// and wss:// -> https://
+			// before calling http.Client.Do, so scrub those variants too.
+			httpCopy := *u
+			switch strings.ToLower(httpCopy.Scheme) {
+			case "ws":
+				httpCopy.Scheme = "http"
+			case "wss":
+				httpCopy.Scheme = "https"
+			}
+			if alt := httpCopy.String(); alt != "" && alt != redactedURL {
+				msg = strings.ReplaceAll(msg, alt, redactedURL)
+			}
+			if u.User != nil {
+				if userInfo := u.User.String(); userInfo != "" {
+					msg = strings.ReplaceAll(msg, userInfo+"@", "")
+				}
+				if pw, ok := u.User.Password(); ok && pw != "" {
+					msg = strings.ReplaceAll(msg, pw, "[redacted]")
+				}
+			}
+			if u.RawQuery != "" {
+				msg = strings.ReplaceAll(msg, "?"+u.RawQuery, "")
+				msg = strings.ReplaceAll(msg, u.RawQuery, "[redacted]")
+			}
+		}
 	}
+	msg = reURLUserinfo.ReplaceAllString(msg, "$1")
+	msg = reURLQuery.ReplaceAllString(msg, "$1")
 	if token != "" {
 		msg = strings.ReplaceAll(msg, token, "[redacted]")
 	}
@@ -368,6 +404,10 @@ func (c *ReverseClient) dialAndHandshake(ctx context.Context, role string) (*web
 	})
 	cancelDial()
 	if err != nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) && urlErr.Err != nil {
+			err = urlErr.Err
+		}
 		return nil, ReverseAck{}, fmt.Errorf("connect failed: %v", err)
 	}
 	conn.SetReadLimit(maxMessageBytes)
@@ -619,6 +659,44 @@ func (c *ReverseClient) serveSingleSession(ctx context.Context, conn *websocket.
 
 	sess := &session{conn: conn, now: c.cfg.Now}
 
+	// Keep a dedicated conn.Read pump running for the entire session lifetime
+	// (including while runCompatTask executes) so coder/websocket consumes
+	// Pong/Close frames for concurrent conn.Ping heartbeats and cancels
+	// connCtx immediately if the peer disconnects or cancels the task.
+	frames := make(chan []byte, 4)
+	var dispatched atomic.Bool
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		defer close(frames)
+		defer cancel()
+		for {
+			messageType, data, err := conn.Read(connCtx)
+			if err != nil {
+				return
+			}
+			if messageType != websocket.MessageText {
+				continue
+			}
+			if kind := inspectReverseKeepalive(data); kind != "" {
+				if kind == "ping" || kind == "heartbeat" {
+					_ = sess.write(ReverseControlMsg{Type: "pong", Timestamp: c.cfg.Now().Unix()})
+				}
+				continue
+			}
+			if dispatched.Load() {
+				// Ignore unexpected extra text frames while a task is already
+				// running on this single-task session; keep pumping Pong/Close.
+				continue
+			}
+			select {
+			case frames <- data:
+			case <-connCtx.Done():
+				return
+			}
+		}
+	}()
+
 	// Periodic WebSocket ping keepalive while idle or executing.
 	pingDone := make(chan struct{})
 	go func() {
@@ -643,44 +721,42 @@ func (c *ReverseClient) serveSingleSession(ctx context.Context, conn *websocket.
 	defer func() {
 		cancel()
 		<-pingDone
+		<-readDone
 	}()
 
-	for {
-		messageType, data, err := conn.Read(connCtx)
-		if err != nil {
+	var data []byte
+	select {
+	case <-connCtx.Done():
+		return false
+	case frame, ok := <-frames:
+		if !ok {
 			return false
 		}
-		if messageType != websocket.MessageText {
-			continue
-		}
-		if kind := inspectReverseKeepalive(data); kind != "" {
-			if kind == "ping" || kind == "heartbeat" {
-				_ = sess.write(ReverseControlMsg{Type: "pong", Timestamp: c.cfg.Now().Unix()})
-			}
-			continue
-		}
-		var req Request
-		if err := json.Unmarshal(data, &req); err != nil {
-			sess.writeError("", "invalid request")
-			_ = conn.Close(websocket.StatusPolicyViolation, "invalid request")
-			return false
-		}
-		if !verifyChallenge(req, c.cfg.Token, c.cfg.BuildToken) {
-			sess.writeError("", errInvalidToken)
-			_ = conn.Close(websocket.StatusPolicyViolation, "unauthorized")
-			return false
-		}
-		req.Challenge = ""
-		if uploadRequested(req.Options.Matrices) && !c.cfg.UploadEnabled {
-			sess.writeError("", errUploadDisabled)
-			_ = conn.Close(websocket.StatusPolicyViolation, "upload disabled")
-			return true
-		}
-		taskID := c.cfg.IDGenerator()
-		runCompatTask(connCtx, c.runnerConfig(), sess, taskID, req)
-		_ = conn.Close(websocket.StatusNormalClosure, "task completed")
+		data = frame
+	}
+	dispatched.Store(true)
+
+	var req Request
+	if err := json.Unmarshal(data, &req); err != nil {
+		sess.writeError("", "invalid request")
+		_ = conn.Close(websocket.StatusPolicyViolation, "invalid request")
+		return false
+	}
+	if !verifyChallenge(req, c.cfg.Token, c.cfg.BuildToken) {
+		sess.writeError("", errInvalidToken)
+		_ = conn.Close(websocket.StatusPolicyViolation, "unauthorized")
+		return false
+	}
+	req.Challenge = ""
+	if uploadRequested(req.Options.Matrices) && !c.cfg.UploadEnabled {
+		sess.writeError("", errUploadDisabled)
+		_ = conn.Close(websocket.StatusPolicyViolation, "upload disabled")
 		return true
 	}
+	taskID := c.cfg.IDGenerator()
+	runCompatTask(connCtx, c.runnerConfig(), sess, taskID, req)
+	_ = conn.Close(websocket.StatusNormalClosure, "task completed")
+	return true
 }
 
 func nextBackoff(cur, maxBackoff time.Duration) time.Duration {
