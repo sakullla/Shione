@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -509,5 +512,278 @@ func TestMiaoSpeedReverseAlongsideShioneAgent(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "connecting outbound MiaoSpeed reverse msr-v1") {
 		t.Fatalf("expected outbound reverse startup log, stderr=%q", stderr.String())
+	}
+}
+
+type loopbackNodePath struct{}
+
+func (loopbackNodePath) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	return (&net.Dialer{}).DialContext(ctx, network, address)
+}
+
+func (loopbackNodePath) DialPacket(ctx context.Context, network, address string) (net.Conn, error) {
+	return (&net.Dialer{}).DialContext(ctx, network, address)
+}
+
+func (loopbackNodePath) HTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout}
+}
+
+func (loopbackNodePath) TLSClient(timeout time.Duration, cfg *tls.Config) *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = cfg
+	return &http.Client{Timeout: timeout, Transport: tr}
+}
+
+func (loopbackNodePath) Describe() string  { return "loopback-test" }
+func (loopbackNodePath) SupportsUDP() bool { return false }
+
+type loopbackPathFactory struct{}
+
+func (loopbackPathFactory) Build(model.ProxyNode) (engine.NodePath, func() error, error) {
+	return loopbackNodePath{}, nil, nil
+}
+
+func TestAgentCompatExecutorStandaloneDefaultTargets(t *testing.T) {
+	withUpload := &agentCompatExecutor{dataDir: t.TempDir(), backendID: "agent-standalone", uploadEnabled: true}
+	bid, targets := withUpload.resolveTargets()
+	if bid != "agent-standalone" {
+		t.Fatalf("backendID = %q, want agent-standalone", bid)
+	}
+	if problems := engine.ValidateTargets(targets); len(problems) > 0 {
+		t.Fatalf("standalone default targets invalid: %v", problems)
+	}
+	got := map[string]bool{}
+	for _, tgt := range targets {
+		got[string(tgt.Purpose)] = true
+	}
+	for _, want := range []string{
+		string(engine.PurposeLatency),
+		string(engine.PurposeDownload),
+		string(engine.PurposeUpload),
+		string(engine.PurposeExitEcho),
+		string(engine.PurposeUDPEcho),
+		string(engine.PurposeSpeedtest),
+	} {
+		if !got[want] {
+			t.Fatalf("missing default target purpose %q in %+v", want, targets)
+		}
+	}
+
+	withoutUpload := &agentCompatExecutor{dataDir: t.TempDir(), backendID: "agent-no-up", uploadEnabled: false}
+	_, targetsNoUp := withoutUpload.resolveTargets()
+	for _, tgt := range targetsNoUp {
+		if tgt.Purpose == engine.PurposeUpload {
+			t.Fatalf("did not expect upload target when uploadEnabled=false: %+v", targetsNoUp)
+		}
+	}
+}
+
+func TestMiaoSpeedReverseRealEngineExecutorWithTargetsAndLiveReload(t *testing.T) {
+	const revToken = "real-engine-rev-token"
+
+	payload := bytes.Repeat([]byte("A"), 256<<10)
+	var v1PingHits atomic.Int32
+	targetSrv1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ping":
+			v1PingHits.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		case "/download":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(payload)
+		case "/upload":
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.WriteHeader(http.StatusOK)
+		case "/exit":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ip":"203.0.113.55","country_code":"JP","country":"Japan","isp":"TestNet","asn":64500}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer targetSrv1.Close()
+
+	var v2PingHits atomic.Int32
+	targetSrv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v2PingHits.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer targetSrv2.Close()
+
+	// Persist local targets into agent.json (without Server/Credential so shione-agent
+	// runs in standalone reverse mode while still consuming agent.json targets).
+	dataDir := t.TempDir()
+	initialState := agent.State{
+		BackendID: "agent-real-exec",
+		Targets: []engine.Target{
+			{Purpose: engine.PurposeLatency, URL: targetSrv1.URL + "/ping"},
+			{Purpose: engine.PurposeDownload, URL: targetSrv1.URL + "/download", SizeBytes: int64(len(payload))},
+			{Purpose: engine.PurposeUpload, URL: targetSrv1.URL + "/upload"},
+			{Purpose: engine.PurposeExitEcho, URL: targetSrv1.URL + "/exit"},
+		},
+	}
+	if err := agent.SaveState(dataDir, initialState); err != nil {
+		t.Fatalf("SaveState initial: %v", err)
+	}
+
+	slave, err := compat.NewSlaveClient(compat.Slave{
+		ID:       "agent-real-rev",
+		Reverse:  true,
+		Path:     "/rev",
+		Token:    revToken,
+		PoolSize: 2,
+		Option: compat.Configs{
+			ApiVersion:        3,
+			PingAddress:       targetSrv1.URL + "/ping",
+			DownloadURL:       targetSrv1.URL + "/download",
+			UploadURL:         targetSrv1.URL + "/upload",
+			DownloadDuration:  1,
+			UploadDuration:    1,
+			DownloadThreading: 1,
+			UploadThreading:   1,
+			PingAverageOver:   1,
+		},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slave.Close()
+
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	defer srvCancel()
+	revSrv := httptest.NewServer(slave.ReverseHandler(srvCtx))
+	defer revSrv.Close()
+	wsURL := strings.Replace(revSrv.URL, "http://", "ws://", 1) + "/rev"
+
+	agentCtx, agentCancel := context.WithCancel(context.Background())
+	var stdout, stderr bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		// Leave compatExec == nil so shione-agent runs the REAL agentCompatExecutor
+		// backed by compat.NewEngineExecutor and internal/engine!
+		done <- runWithHooks(agentCtx, []string{
+			"run",
+			"--data-dir", dataDir,
+			"--miaospeed-connect", wsURL,
+			"--miaospeed-token", revToken,
+			"--miaospeed-upload",
+			"--miaospeed-concurrency", "1",
+		}, &stdout, &stderr, nil, runHooks{compatPaths: loopbackPathFactory{}})
+	}()
+	defer func() {
+		agentCancel()
+		<-done
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && (!slave.ReverseConnected() || !slave.ControlConnected()) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !slave.ReverseConnected() {
+		t.Fatalf("shione-agent real-engine reverse did not connect: stderr=%q", stderr.String())
+	}
+
+	sel := model.ItemSelection{
+		Selected: []string{
+			engine.ItemTCPPing,
+			engine.ItemHTTP,
+			engine.ItemDownload,
+			engine.ItemUpload,
+			engine.ItemExitIP,
+			engine.ItemSpeedHijack,
+		},
+		Offered: []model.TestItem{
+			{ID: engine.ItemTCPPing, Kind: model.MetricLatency, Enabled: true},
+			{ID: engine.ItemHTTP, Kind: model.MetricHTTP, Enabled: true},
+			{ID: engine.ItemDownload, Kind: model.MetricDownload, Direction: model.DirectionDownload, Enabled: true},
+			{ID: engine.ItemUpload, Kind: model.MetricUpload, Direction: model.DirectionUpload, Enabled: true},
+			{ID: engine.ItemExitIP, Kind: model.MetricTopology, Enabled: true},
+			{ID: engine.ItemSpeedHijack, Kind: model.MetricTopology, Enabled: true},
+		},
+	}
+	res, err := slave.Run(context.Background(), worker.ExecRequest{
+		TaskID:    "t-real-engine-1",
+		BackendID: "agent-real-rev",
+		Attempt:   1,
+		Selection: sel,
+		Params: worker.Params{
+			DownloadSeconds: 1,
+			UploadSeconds:   1,
+			DownloadThreads: 1,
+			UploadThreads:   1,
+			LatencySamples:  1,
+		},
+		Nodes: []model.ProxyNode{
+			{
+				InstanceID: "n1",
+				Name:       "n1",
+				Protocol:   "socks5",
+				Server:     "127.0.0.1",
+				Port:       1080,
+				Config:     map[string]any{"name": "n1", "type": "socks5", "server": "127.0.0.1", "port": 1080},
+			},
+		},
+	})
+	if err != nil || res.Failure != nil {
+		t.Fatalf("real compat.NewEngineExecutor task failed: res=%+v err=%v", res, err)
+	}
+	byItem := map[string]model.Measurement{}
+	for _, m := range res.Measurements {
+		byItem[m.ItemID] = m
+		if strings.Contains(m.Message, "target configured") {
+			t.Fatalf("item %s failed with missing target: %+v", m.ItemID, m)
+		}
+	}
+	for _, id := range sel.Selected {
+		m, ok := byItem[id]
+		if !ok {
+			t.Fatalf("missing measurement for %s in %+v", id, res.Measurements)
+		}
+		if m.Status != model.StatusSuccess {
+			t.Fatalf("item %s status = %s (msg=%q text=%q), want success", id, m.Status, m.Message, m.Text)
+		}
+	}
+	if !strings.Contains(byItem[engine.ItemExitIP].Text, "203.0.113.55") {
+		t.Fatalf("exit_ip text = %q, want 203.0.113.55", byItem[engine.ItemExitIP].Text)
+	}
+	if v1PingHits.Load() < 1 {
+		t.Fatalf("expected targetSrv1 /ping hits >= 1, got %d", v1PingHits.Load())
+	}
+
+	// Simulate live PUT /agent/config updating agent.json to targetSrv2 without restarting shione-agent.
+	updatedState := initialState
+	updatedState.Targets = []engine.Target{
+		{Purpose: engine.PurposeLatency, URL: targetSrv2.URL + "/ping-v2"},
+	}
+	if err := agent.SaveState(dataDir, updatedState); err != nil {
+		t.Fatalf("SaveState updated: %v", err)
+	}
+
+	res2, err := slave.Run(context.Background(), worker.ExecRequest{
+		TaskID:    "t-real-engine-2",
+		BackendID: "agent-real-rev",
+		Attempt:   1,
+		Selection: model.ItemSelection{
+			Selected: []string{engine.ItemTCPPing},
+			Offered:  []model.TestItem{{ID: engine.ItemTCPPing, Kind: model.MetricLatency, Enabled: true}},
+		},
+		Params: worker.Params{LatencySamples: 1},
+		Nodes: []model.ProxyNode{
+			{
+				InstanceID: "n1",
+				Name:       "n1",
+				Protocol:   "socks5",
+				Server:     "127.0.0.1",
+				Port:       1080,
+				Config:     map[string]any{"name": "n1", "type": "socks5", "server": "127.0.0.1", "port": 1080},
+			},
+		},
+	})
+	if err != nil || res2.Failure != nil {
+		t.Fatalf("live-reloaded task failed: res=%+v err=%v", res2, err)
+	}
+	if v2PingHits.Load() < 1 {
+		t.Fatalf("expected targetSrv2 /ping-v2 hits >= 1 after live agent.json update, got %d", v2PingHits.Load())
 	}
 }

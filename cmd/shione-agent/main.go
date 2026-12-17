@@ -55,13 +55,109 @@ func main() {
 	os.Exit(code)
 }
 
+const (
+	defaultCompatLatencyURL  = "https://www.gstatic.com/generate_204"
+	defaultCompatDownloadURL = "https://speed.cloudflare.com/__down?bytes=52428800"
+	defaultCompatUploadURL   = "https://speed.cloudflare.com/__up"
+	defaultCompatExitEchoURL = "https://www.cloudflare.com/cdn-cgi/trace"
+	defaultCompatSTUNPrimary = "stun://stun.miwifi.com:3478"
+	defaultCompatSTUNBackup  = "stun://stun.syncthing.net:3478"
+)
+
+type runHooks struct {
+	compatExec   compat.Executor
+	compatPaths  compat.PathFactory
+	compatProber engine.Prober
+}
+
+// agentCompatExecutor wraps compat.EngineExecutor so outbound MiaoSpeed msr-v1
+// requests always run with up-to-date targets: targets persisted in agent.json
+// (including live PUT /agent/config pushes from Shione control) take precedence,
+// and missing native MiaoSpeed purposes fall back to curated defaults so
+// standalone --miaospeed-connect mode executes all native matrices cleanly.
+type agentCompatExecutor struct {
+	dataDir       string
+	backendID     string
+	uploadEnabled bool
+	paths         compat.PathFactory
+	prober        engine.Prober
+}
+
+func (e *agentCompatExecutor) resolveTargets() (string, []engine.Target) {
+	backendID := e.backendID
+	var merged []engine.Target
+	hasPurpose := map[string]bool{}
+	var firstDownloadURL string
+
+	if strings.TrimSpace(e.dataDir) != "" {
+		if st, ok, err := agent.LoadState(e.dataDir); err == nil && ok {
+			if id := strings.TrimSpace(st.BackendID); id != "" {
+				backendID = id
+			}
+			for _, t := range st.Targets {
+				if !t.ValidURL() {
+					continue
+				}
+				merged = append(merged, t)
+				hasPurpose[string(t.Purpose)] = true
+				if t.Purpose == engine.PurposeDownload && firstDownloadURL == "" {
+					firstDownloadURL = t.URL
+				}
+			}
+		}
+	}
+
+	if !hasPurpose[string(engine.PurposeLatency)] {
+		merged = append(merged, engine.Target{Purpose: engine.PurposeLatency, URL: defaultCompatLatencyURL})
+	}
+	if !hasPurpose[string(engine.PurposeDownload)] {
+		merged = append(merged, engine.Target{Purpose: engine.PurposeDownload, URL: defaultCompatDownloadURL})
+		firstDownloadURL = defaultCompatDownloadURL
+	}
+	if e.uploadEnabled && !hasPurpose[string(engine.PurposeUpload)] {
+		merged = append(merged, engine.Target{Purpose: engine.PurposeUpload, URL: defaultCompatUploadURL})
+	}
+	if !hasPurpose[string(engine.PurposeExitEcho)] {
+		merged = append(merged, engine.Target{Purpose: engine.PurposeExitEcho, URL: defaultCompatExitEchoURL})
+	}
+	if !hasPurpose[string(engine.PurposeUDPEcho)] {
+		merged = append(merged,
+			engine.Target{Purpose: engine.PurposeUDPEcho, URL: defaultCompatSTUNPrimary},
+			engine.Target{Purpose: engine.PurposeUDPEcho, URL: defaultCompatSTUNBackup},
+		)
+	}
+	if !hasPurpose[string(engine.PurposeSpeedtest)] && firstDownloadURL != "" {
+		merged = append(merged, engine.Target{Purpose: engine.PurposeSpeedtest, URL: firstDownloadURL})
+	}
+	return backendID, merged
+}
+
+func (e *agentCompatExecutor) RunNode(ctx context.Context, task compat.TaskNode) compat.NodeResult {
+	backendID, targets := e.resolveTargets()
+	paths := e.paths
+	if paths == nil {
+		paths = worker.NewKernelPathFactory()
+	}
+	exec := compat.NewEngineExecutor(compat.EngineExecutorOptions{
+		BackendID: backendID,
+		Paths:     paths,
+		Targets:   targets,
+		Prober:    e.prober,
+	})
+	return exec.RunNode(ctx, task)
+}
+
 // run executes one command line and returns the exit status. client is nil
 // outside tests.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, client *http.Client) int {
-	return runWithCompatExecutor(ctx, args, stdout, stderr, client, nil)
+	return runWithHooks(ctx, args, stdout, stderr, client, runHooks{})
 }
 
 func runWithCompatExecutor(ctx context.Context, args []string, stdout, stderr io.Writer, client *http.Client, compatExec compat.Executor) int {
+	return runWithHooks(ctx, args, stdout, stderr, client, runHooks{compatExec: compatExec})
+}
+
+func runWithHooks(ctx context.Context, args []string, stdout, stderr io.Writer, client *http.Client, hooks runHooks) int {
 	// "shione-agent agent run" keeps commands written for the main program
 	// working after only the binary or image name was changed.
 	if len(args) > 0 && args[0] == "agent" {
@@ -178,12 +274,19 @@ func runWithCompatExecutor(ctx context.Context, args []string, stdout, stderr io
 		} else if host, herr := os.Hostname(); herr == nil && strings.TrimSpace(host) != "" {
 			backendID = strings.TrimSpace(host)
 		}
-		exec := compatExec
+		exec := hooks.compatExec
 		if exec == nil {
-			exec = compat.NewEngineExecutor(compat.EngineExecutorOptions{
-				BackendID: backendID,
-				Paths:     worker.NewKernelPathFactory(),
-			})
+			paths := hooks.compatPaths
+			if paths == nil {
+				paths = worker.NewKernelPathFactory()
+			}
+			exec = &agentCompatExecutor{
+				dataDir:       opts.DataDir,
+				backendID:     backendID,
+				uploadEnabled: *miaoUpload,
+				paths:         paths,
+				prober:        hooks.compatProber,
+			}
 		}
 		var revErr error
 		revClient, revErr = compat.NewReverseClient(compat.ReverseClientConfig{

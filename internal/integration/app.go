@@ -532,7 +532,10 @@ func (a *App) executorFor(backend control.Backend) (worker.Executor, error) {
 			return nil, fmt.Errorf("slave %q is not configured", backend.ID)
 		}
 		a.syncSlaveFallbackSpeedURLs(client)
-		return slaveExecutor{client: client}, nil
+		return slaveExecutor{
+			client:           client,
+			refreshSpeedURLs: func() { a.syncSlaveFallbackSpeedURLs(client) },
+		}, nil
 	case model.BackendLocal:
 		var customProbes []model.CustomProbe
 		if a.ctrl != nil {

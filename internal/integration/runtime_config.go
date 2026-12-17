@@ -172,20 +172,29 @@ func (a *App) remoteToken(id string) string {
 // compat.SlaveClient without exposing Close() to Controller's executor cache,
 // since App owns SlaveClient lifecycle across hot reloads and shutdown.
 type slaveExecutor struct {
-	client *compat.SlaveClient
+	client           *compat.SlaveClient
+	refreshSpeedURLs func()
 }
 
 var _ worker.ManagedExecutor = slaveExecutor{}
+
+func (e slaveExecutor) syncFallbackSpeedURLs() {
+	if e.refreshSpeedURLs != nil {
+		e.refreshSpeedURLs()
+	}
+}
 
 func (e slaveExecutor) Capabilities(ctx context.Context) (worker.Capabilities, error) {
 	return e.client.Capabilities(ctx)
 }
 
 func (e slaveExecutor) Start(ctx context.Context, req worker.ExecRequest) (worker.ExecStatus, error) {
+	e.syncFallbackSpeedURLs()
 	return e.client.Start(ctx, req)
 }
 
 func (e slaveExecutor) Run(ctx context.Context, req worker.ExecRequest) (worker.ExecResult, error) {
+	e.syncFallbackSpeedURLs()
 	return e.client.Run(ctx, req)
 }
 
@@ -198,10 +207,12 @@ func (e slaveExecutor) Cancel(ctx context.Context, taskID, backendID string, att
 }
 
 func (e slaveExecutor) Probe(ctx context.Context) error {
+	e.syncFallbackSpeedURLs()
 	return e.client.Probe(ctx)
 }
 
 func (e slaveExecutor) ProbeVersion(ctx context.Context) (string, error) {
+	e.syncFallbackSpeedURLs()
 	return e.client.ProbeVersion(ctx)
 }
 

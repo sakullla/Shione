@@ -669,3 +669,149 @@ func TestConfigValidationForCompatReverseTargets(t *testing.T) {
 		t.Fatalf("resolved DownloadURL = %q, want https://dl.example.test/10mb", got)
 	}
 }
+
+func TestDynamicAllFallbackSpeedURLsRefreshAfterSaveTargets(t *testing.T) {
+	ctx := context.Background()
+
+	gotDownloadURL := make(chan string, 8)
+	mockFwd := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		var req compat.Request
+		if err := wsjson.Read(r.Context(), conn, &req); err != nil {
+			return
+		}
+		if len(req.Options.Matrices) > 0 {
+			gotDownloadURL <- req.Configs.DownloadURL
+		}
+		slots := make([]compat.EntrySlot, 0, len(req.Nodes))
+		for _, n := range req.Nodes {
+			var matrices []compat.MatrixResponse
+			for _, m := range req.Options.Matrices {
+				switch m.Type {
+				case compat.MatrixAverageSpeed:
+					matrices = append(matrices, compat.MatrixResponse{Type: compat.MatrixAverageSpeed, Payload: `{"Value":2097152}`})
+				case compat.MatrixPerSecondSpeed:
+					matrices = append(matrices, compat.MatrixResponse{Type: compat.MatrixPerSecondSpeed, Payload: `{"Average":2097152,"Max":3145728,"Speeds":[2097152]}`})
+				}
+			}
+			slots = append(slots, compat.EntrySlot{
+				ProxyInfo: compat.ProxyInfo{Name: n.Name, Type: "socks5"},
+				Matrices:  matrices,
+			})
+		}
+		_ = wsjson.Write(r.Context(), conn, compat.Response{
+			ID:               req.Basics.ID,
+			MiaoSpeedVersion: "4.9.0-dyn-refresh",
+			Result:           &compat.TaskResult{Request: req, Results: slots},
+		})
+	}))
+	defer mockFwd.Close()
+
+	cfg := DefaultConfig()
+	cfg.Role = RoleControl
+	cfg.DataDir = t.TempDir()
+	cfg.Control.Listen = "127.0.0.1:0"
+	cfg.Control.Admins = []string{"root"}
+	cfg.Control.APIAuth = APIAuth{Mode: "header"}
+
+	app, err := Start(ctx, cfg)
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer app.Close()
+
+	// 1. Register DYNAMIC:ALL slave while NO download targets exist, then ProbeBackend
+	// so Controller.acquire caches slaveExecutor in c.executors["dyn-cached"].
+	if _, err := app.Controller().SaveKoipySlave(ctx, "root", control.KoipySlaveSpec{
+		ID:         "dyn-cached",
+		Name:       "Cached Dynamic Slave",
+		Mode:       control.KoipyModeForward,
+		Address:    strings.TrimPrefix(mockFwd.URL, "http://"),
+		Path:       "/ws",
+		Token:      "dyn-cached-secret",
+		APIVersion: 3,
+		Option: compat.Configs{
+			PingAddress: "https://www.gstatic.com/generate_204",
+			DownloadURL: "DYNAMIC:ALL",
+		},
+	}); err != nil {
+		t.Fatalf("SaveKoipySlave failed: %v", err)
+	}
+	if probeRes, err := app.Controller().ProbeBackend(ctx, "root", "dyn-cached"); err != nil || probeRes.Error != "" {
+		t.Fatalf("initial ProbeBackend failed: %+v err=%v", probeRes, err)
+	}
+
+	submitAndWait := func(wantCompleted bool) model.TaskState {
+		t.Helper()
+		sub, err := app.Controller().Submit(ctx, "root", control.SubmitRequest{
+			Input: control.InputRequest{
+				Kind:  model.InputNativeYAML,
+				Value: "proxies:\n  - {name: HK-1, type: socks5, server: 127.0.0.1, port: 1080}\n",
+			},
+			Items:    []string{engine.ItemDownload},
+			Backends: []string{"dyn-cached"},
+		})
+		if err != nil {
+			t.Fatalf("Submit failed: %v", err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			st, err := app.Controller().Status(ctx, "root", sub.TaskID)
+			if err != nil {
+				t.Fatalf("Status failed: %v", err)
+			}
+			if st.State.Terminal() {
+				if wantCompleted && st.State != model.TaskCompleted {
+					res, _ := app.Controller().Result(ctx, "root", sub.TaskID)
+					t.Fatalf("task %s ended with state=%s, want completed (backends=%+v measurements=%+v)", sub.TaskID, st.State, st.Backends, res.Measurements)
+				}
+				return st.State
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("task %s did not finish before deadline", sub.TaskID)
+		return ""
+	}
+
+	// 2. Add shared download target v1 via Controller.SaveTargets (without restarting or re-saving slave).
+	if _, err := app.Controller().SaveTargets(ctx, "root", []control.TargetSpec{
+		{Purpose: "download", URL: "https://dl-v1.example.test/10mb"},
+	}); err != nil {
+		t.Fatalf("SaveTargets v1 failed: %v", err)
+	}
+	submitAndWait(true)
+	if got := <-gotDownloadURL; got != "https://dl-v1.example.test/10mb" {
+		t.Fatalf("task 1 DownloadURL = %q, want https://dl-v1.example.test/10mb", got)
+	}
+
+	// 3. Hot-update shared download target to v2 via Controller.SaveTargets -> cached slaveExecutor refreshes immediately!
+	if _, err := app.Controller().SaveTargets(ctx, "root", []control.TargetSpec{
+		{Purpose: "download", URL: "https://dl-v2.example.test/50mb"},
+	}); err != nil {
+		t.Fatalf("SaveTargets v2 failed: %v", err)
+	}
+	submitAndWait(true)
+	if got := <-gotDownloadURL; got != "https://dl-v2.example.test/50mb" {
+		t.Fatalf("task 2 DownloadURL = %q, want https://dl-v2.example.test/50mb", got)
+	}
+
+	// 4. Remove all download targets via Controller.SaveTargets -> cached slaveExecutor clears stale fallback URLs!
+	if _, err := app.Controller().SaveTargets(ctx, "root", []control.TargetSpec{
+		{Purpose: "latency", URL: "https://ping.example.test/204"},
+	}); err != nil {
+		t.Fatalf("SaveTargets clear download failed: %v", err)
+	}
+	state := submitAndWait(false)
+	if state == model.TaskCompleted {
+		t.Fatalf("expected download task to fail after removing all download targets, got state=%s", state)
+	}
+	select {
+	case stale := <-gotDownloadURL:
+		t.Fatalf("cached slaveExecutor sent stale deleted DownloadURL %q", stale)
+	default:
+	}
+}
