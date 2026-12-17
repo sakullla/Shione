@@ -64,8 +64,8 @@ func TestBuildEntrySlotMapsMatricesToReferencePayloads(t *testing.T) {
 			{ItemID: engine.ItemUpload, Status: model.StatusSuccess, HasValue: true, Value: 50},
 			{ItemID: engine.ItemUDP, Status: model.StatusSuccess, HasText: true, Text: "org"},
 			{ItemID: engine.ItemExitIP, Status: model.StatusSuccess, HasText: true, Text: "ExitIP: 1.2.3.4 Location: US"},
-			{ItemID: engine.ItemEntryIP, Status: model.StatusSuccess, HasText: true, Text: "EntryIP: 5.6.7.8 Location: Unknown"},
-			{ItemID: scriptItem, Status: model.StatusSuccess, HasText: true, Text: "ok"},
+			{ItemID: engine.ItemNodeEntry, Status: model.StatusSuccess, HasText: true, Text: "5.6.7.8"},
+			{ItemID: scriptItem, Status: model.StatusSuccess, HasText: true, Text: "ok", ScriptColor: "#ffffff", ScriptBackground: "#22c55e"},
 		},
 		ScriptRuns: []model.ScriptRun{{
 			ScriptID: scriptID, Status: model.StatusSuccess, Duration: 5 * time.Millisecond,

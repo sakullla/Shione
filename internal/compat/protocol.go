@@ -1,6 +1,12 @@
 package compat
 
-import "encoding/json"
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+)
 
 // Wire-level matrix identifiers. These strings are the fixed protocol
 // identifiers sent by the original client; TideEcho resolves them to engine
@@ -227,4 +233,101 @@ func mustJSON(v any) string {
 		return "{}"
 	}
 	return string(b)
+}
+
+// ReverseProtocolV1 is the msr-v1 reverse WebSocket protocol identifier shared
+// with upstream koipy and MiaoSpeed reverse agents.
+const ReverseProtocolV1 = "msr-v1"
+
+// ReverseTimestamp accepts both JSON integers (1700000000) and numeric JSON
+// strings ("1700000000") during msr-v1 reverse handshakes, and marshals as a
+// standard JSON integer.
+type ReverseTimestamp int64
+
+func (t *ReverseTimestamp) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*t = 0
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			*t = 0
+			return nil
+		}
+		v, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return fmt.Errorf("invalid reverse timestamp %q: %w", s, err)
+		}
+		*t = ReverseTimestamp(v)
+		return nil
+	}
+	var v int64
+	if err := json.Unmarshal(trimmed, &v); err != nil {
+		return err
+	}
+	*t = ReverseTimestamp(v)
+	return nil
+}
+
+func (t ReverseTimestamp) MarshalJSON() ([]byte, error) {
+	return strconv.AppendInt(nil, int64(t), 10), nil
+}
+
+// ReverseHello is the client-to-server handshake frame for msr-v1 connections.
+// Role is "", "session", or "control".
+type ReverseHello struct {
+	Type      string           `json:"Type"`
+	Protocol  string           `json:"Protocol"`
+	Nonce     string           `json:"Nonce"`
+	Timestamp ReverseTimestamp `json:"Timestamp"`
+	Sign      string           `json:"Sign"`
+	Role      string           `json:"Role,omitempty"`
+	Version   string           `json:"Version,omitempty"`
+	Name      string           `json:"Name,omitempty"`
+}
+
+// ReverseAck is the server-to-client acknowledgment frame for msr-v1.
+type ReverseAck struct {
+	Type      string `json:"Type"`
+	Protocol  string `json:"Protocol"`
+	Sign      string `json:"Sign"`
+	Version   string `json:"Version"`
+	Name      string `json:"Name"`
+	Timestamp int64  `json:"Timestamp"`
+	SessionID string `json:"SessionID"`
+	Heartbeat int    `json:"Heartbeat"`
+	MaxTasks  int    `json:"MaxTasks,omitempty"`
+	Pool      int    `json:"Pool"`
+	Control   bool   `json:"Control"`
+}
+
+// ReverseScale instructs a reverse control peer to resize its session pool.
+type ReverseScale struct {
+	Type string `json:"Type"`
+	Pool int    `json:"Pool"`
+	Seq  uint64 `json:"Seq"`
+}
+
+// ReverseScaleAck acknowledges a ReverseScale command.
+type ReverseScaleAck struct {
+	Type  string `json:"Type"`
+	Seq   uint64 `json:"Seq"`
+	Pool  int    `json:"Pool"`
+	Error string `json:"Error,omitempty"`
+}
+
+// ReverseControlMsg is a flexible envelope for msr-v1 control channel messages
+// (scale, scale_ack, ping, pong, heartbeat, error).
+type ReverseControlMsg struct {
+	Type      string `json:"Type"`
+	Pool      int    `json:"Pool,omitempty"`
+	Seq       uint64 `json:"Seq,omitempty"`
+	Timestamp int64  `json:"Timestamp,omitempty"`
+	Error     string `json:"Error,omitempty"`
 }

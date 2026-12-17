@@ -20,31 +20,119 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/worker"
+)
+
+const (
+	minStallTimeout = 30 * time.Second
+	maxStallTimeout = 180 * time.Second
+	minReversePool  = 1
+	maxReversePool  = 16
 )
 
 // Slave reads only the execution settings from koipy's slaveConfig. Bot,
 // licensing, callbacks and user databases belong to their original instance.
 type Slave struct {
-	ID          string  `yaml:"id"`
-	Comment     string  `yaml:"comment"`
-	Address     string  `yaml:"address"`
-	Path        string  `yaml:"path"`
-	Token       string  `yaml:"token"`
-	BuildToken  string  `yaml:"buildtoken"`
-	Hidden      bool    `yaml:"hidden"`
-	TLS         bool    `yaml:"tls"`
-	SkipVerify  bool    `yaml:"skipCertVerify"`
-	MTLS        bool    `yaml:"mtls"`
-	CA          string  `yaml:"caCertFile"`
-	Cert        string  `yaml:"clientCertFile"`
-	Key         string  `yaml:"clientKeyFile"`
-	Reverse     bool    `yaml:"reverse"`
-	Listen      string  `yaml:"reverseListen"`
-	ReverseTLS  bool    `yaml:"reverseTLS"`
-	ReverseCert string  `yaml:"reverseCertFile"`
-	ReverseKey  string  `yaml:"reverseKeyFile"`
-	Type        string  `yaml:"type"`
-	Option      Configs `yaml:"option"`
+	ID          string   `yaml:"id"`
+	Comment     string   `yaml:"comment"`
+	Address     string   `yaml:"address"`
+	Path        string   `yaml:"path"`
+	Token       string   `yaml:"token"`
+	BuildToken  string   `yaml:"buildtoken"`
+	Invoker     string   `yaml:"invoker,omitempty"`
+	Proxy       string   `yaml:"proxy,omitempty"`
+	SpeedFiles  []string `yaml:"speedFiles,omitempty"`
+	PoolSize    int      `yaml:"poolSize,omitempty"`
+	Hidden      bool     `yaml:"hidden"`
+	TLS         bool     `yaml:"tls"`
+	SkipVerify  bool     `yaml:"skipCertVerify"`
+	MTLS        bool     `yaml:"mtls"`
+	CA          string   `yaml:"caCertFile"`
+	Cert        string   `yaml:"clientCertFile"`
+	Key         string   `yaml:"clientKeyFile"`
+	CAPEM       string   `yaml:"-"`
+	CertPEM     string   `yaml:"-"`
+	KeyPEM      string   `yaml:"-"`
+	Reverse     bool     `yaml:"reverse"`
+	Listen      string   `yaml:"reverseListen"`
+	ReverseTLS  bool     `yaml:"reverseTLS"`
+	ReverseCert string   `yaml:"reverseCertFile"`
+	ReverseKey  string   `yaml:"reverseKeyFile"`
+	Type        string   `yaml:"type"`
+	Option      Configs  `yaml:"option"`
+}
+
+// ValidateProxyURL validates an optional forward HTTP/HTTPS proxy URL without
+// echoing credentials in returned errors.
+func ValidateProxyURL(raw string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return nil, errors.New("invalid slave proxy URL")
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return nil, errors.New("slave proxy URL must use http or https scheme")
+	}
+	if strings.TrimSpace(u.Hostname()) == "" {
+		return nil, errors.New("slave proxy URL must include a host")
+	}
+	return u, nil
+}
+
+// MaskProxyURL returns a credential-free display hint for a proxy URL.
+func MaskProxyURL(raw string) string {
+	u, err := ValidateProxyURL(raw)
+	if err != nil || u == nil {
+		return ""
+	}
+	clean := url.URL{
+		Scheme: strings.ToLower(u.Scheme),
+		Host:   u.Host,
+	}
+	if u.User != nil {
+		return clean.Scheme + "://***@" + clean.Host
+	}
+	return clean.String()
+}
+
+func clampPoolSize(n int) int {
+	if n < minReversePool {
+		return minReversePool
+	}
+	if n > maxReversePool {
+		return maxReversePool
+	}
+	return n
+}
+
+func cleanSpeedFiles(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	seen := make(map[string]struct{}, len(in))
+	for _, raw := range in {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func ReadSlaves(path string) ([]Slave, error) {
@@ -104,6 +192,9 @@ func ParseSlavesYAML(data []byte, baseDir string) ([]Slave, error) {
 		s.Path = strings.TrimSpace(s.Path)
 		s.Token = strings.TrimSpace(s.Token)
 		s.BuildToken = strings.TrimSpace(s.BuildToken)
+		s.Invoker = strings.TrimSpace(s.Invoker)
+		s.Proxy = strings.TrimSpace(s.Proxy)
+		s.SpeedFiles = cleanSpeedFiles(s.SpeedFiles)
 		s.Listen = strings.TrimSpace(s.Listen)
 		s.Type = strings.TrimSpace(s.Type)
 
@@ -128,7 +219,14 @@ func ParseSlavesYAML(data []byte, baseDir string) ([]Slave, error) {
 			return nil, fmt.Errorf("invalid id, token or API version in koipy slave %d", i+1)
 		}
 		seen[s.ID] = true
-		if s.MTLS && (s.Reverse || !s.TLS || s.Key == "" || s.Cert == "") {
+		if s.Proxy != "" {
+			if _, perr := ValidateProxyURL(s.Proxy); perr != nil {
+				return nil, fmt.Errorf("slave %d: %w", i+1, perr)
+			}
+		}
+		hasClientCert := strings.TrimSpace(s.Cert) != "" || strings.TrimSpace(s.CertPEM) != ""
+		hasClientKey := strings.TrimSpace(s.Key) != "" || strings.TrimSpace(s.KeyPEM) != ""
+		if s.MTLS && (s.Reverse || !s.TLS || !hasClientCert || !hasClientKey) {
 			return nil, fmt.Errorf("slave %d requires forward TLS and a client certificate/key for mTLS", i+1)
 		}
 		s.Path = "/" + strings.TrimLeft(s.Path, "/")
@@ -304,52 +402,112 @@ type SlaveClient struct {
 	config        Slave
 	invokerMu     sync.RWMutex
 	invoker       string
+	versionMu     sync.RWMutex
+	lastVersion   string
+	speedMu       sync.RWMutex
+	fallbackURLs  []string
+	speedURLSeq   atomic.Uint64
 	http          *http.Client
 	reverseJobs   chan reverseJob
 	clientCtx     context.Context
 	clientCancel  context.CancelFunc
 	closeOnce     sync.Once
 	reverseActive atomic.Int32
+	controlActive atomic.Int32
 	reverseHookMu sync.RWMutex
 	reverseHook   func(connected bool)
 	nonceMu       sync.Mutex
 	nonces        map[string]int64
+	controlMu     sync.Mutex
+	controlPeers  map[uint64]chan int
+	controlSeq    atomic.Uint64
+	desiredPool   atomic.Int32
+	runsMu        sync.Mutex
+	runs          map[slaveRunKey]*slaveRun
+
+	// Test-only timing overrides (zero means production default).
+	stallTimeoutOverride     time.Duration
+	reverseHeartbeatOverride time.Duration
 }
 
 func NewSlaveClient(s Slave, invoker string) (*SlaveClient, error) {
+	s.Invoker = strings.TrimSpace(s.Invoker)
+	s.Proxy = strings.TrimSpace(s.Proxy)
+	s.SpeedFiles = cleanSpeedFiles(s.SpeedFiles)
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: s.SkipVerify}
-	if !s.Reverse && s.CA != "" {
-		pem, err := os.ReadFile(s.CA)
+
+	if !s.Reverse && s.Proxy != "" {
+		proxyURL, err := ValidateProxyURL(s.Proxy)
 		if err != nil {
 			return nil, err
 		}
-		pool, err := x509.SystemCertPool()
-		if err != nil {
-			return nil, err
+		t.Proxy = http.ProxyURL(proxyURL)
+	}
+	if !s.Reverse {
+		var caBytes []byte
+		switch {
+		case strings.TrimSpace(s.CAPEM) != "":
+			caBytes = []byte(s.CAPEM)
+		case strings.TrimSpace(s.CA) != "":
+			var err error
+			caBytes, err = os.ReadFile(s.CA)
+			if err != nil {
+				return nil, err
+			}
 		}
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, errors.New("invalid slave CA certificate")
+		if len(caBytes) > 0 {
+			pool, err := x509.SystemCertPool()
+			if err != nil || pool == nil {
+				pool = x509.NewCertPool()
+			}
+			if !pool.AppendCertsFromPEM(caBytes) {
+				return nil, errors.New("invalid slave CA certificate")
+			}
+			t.TLSClientConfig.RootCAs = pool
 		}
-		t.TLSClientConfig.RootCAs = pool
 	}
 	if !s.Reverse && s.MTLS {
-		cert, err := tls.LoadX509KeyPair(s.Cert, s.Key)
+		var (
+			cert tls.Certificate
+			err  error
+		)
+		hasCertPEM := strings.TrimSpace(s.CertPEM) != ""
+		hasKeyPEM := strings.TrimSpace(s.KeyPEM) != ""
+		switch {
+		case hasCertPEM || hasKeyPEM:
+			if !hasCertPEM || !hasKeyPEM {
+				return nil, errors.New("incomplete mTLS client certificate or key PEM")
+			}
+			cert, err = tls.X509KeyPair([]byte(s.CertPEM), []byte(s.KeyPEM))
+		case strings.TrimSpace(s.Cert) != "" && strings.TrimSpace(s.Key) != "":
+			cert, err = tls.LoadX509KeyPair(s.Cert, s.Key)
+		default:
+			return nil, errors.New("incomplete mTLS client certificate or key")
+		}
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("invalid slave mTLS certificate: %w", err)
 		}
 		t.TLSClientConfig.Certificates = []tls.Certificate{cert}
 	}
+	effInvoker := s.Invoker
+	if effInvoker == "" {
+		effInvoker = strings.TrimSpace(invoker)
+	}
 	clientCtx, clientCancel := context.WithCancel(context.Background())
-	return &SlaveClient{
+	c := &SlaveClient{
 		config:       s,
-		invoker:      invoker,
+		invoker:      effInvoker,
 		http:         &http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		reverseJobs:  make(chan reverseJob),
 		clientCtx:    clientCtx,
 		clientCancel: clientCancel,
 		nonces:       make(map[string]int64),
-	}, nil
+		controlPeers: make(map[uint64]chan int),
+		runs:         make(map[slaveRunKey]*slaveRun),
+	}
+	c.desiredPool.Store(int32(clampPoolSize(s.PoolSize)))
+	return c, nil
 }
 
 // Config returns a copy of the slave's static configuration.
@@ -360,6 +518,73 @@ func (c *SlaveClient) Config() Slave {
 	return c.config
 }
 
+// Version returns the last observed MiaoSpeedVersion reported by this slave.
+func (c *SlaveClient) Version() string {
+	if c == nil {
+		return ""
+	}
+	c.versionMu.RLock()
+	v := c.lastVersion
+	c.versionMu.RUnlock()
+	return v
+}
+
+func (c *SlaveClient) recordVersion(v string) {
+	v = strings.TrimSpace(v)
+	if c == nil || v == "" {
+		return
+	}
+	c.versionMu.Lock()
+	c.lastVersion = v
+	c.versionMu.Unlock()
+}
+
+// SetFallbackSpeedURLs configures Shione-wide fallback download URLs used when
+// a slave's DownloadURL is set to DYNAMIC:ALL and the slave has no per-slave
+// SpeedFiles list.
+func (c *SlaveClient) SetFallbackSpeedURLs(urls []string) {
+	if c == nil {
+		return
+	}
+	cleaned := cleanSpeedFiles(urls)
+	c.speedMu.Lock()
+	c.fallbackURLs = cleaned
+	c.speedMu.Unlock()
+}
+
+func (c *SlaveClient) resolveDownloadURL(raw string, required bool) (string, error) {
+	if !engine.IsDynamicSpeedURL(raw) {
+		return raw, nil
+	}
+	pool := c.config.SpeedFiles
+	if len(pool) == 0 {
+		c.speedMu.RLock()
+		pool = c.fallbackURLs
+		c.speedMu.RUnlock()
+	}
+	valid := make([]string, 0, len(pool))
+	for _, u := range pool {
+		parsed, err := url.Parse(strings.TrimSpace(u))
+		if err != nil || parsed.Host == "" {
+			continue
+		}
+		if parsed.Scheme == "http" || parsed.Scheme == "https" {
+			valid = append(valid, strings.TrimSpace(u))
+		}
+	}
+	if len(valid) == 0 {
+		if required {
+			return "", rejected("DYNAMIC:ALL download URL pool is empty")
+		}
+		return raw, nil
+	}
+	if !required {
+		return valid[0], nil
+	}
+	idx := c.speedURLSeq.Add(1) - 1
+	return valid[idx%uint64(len(valid))], nil
+}
+
 // SetInvoker dynamically updates the bot invoker ID included in signed
 // MiaoSpeed requests without recreating the client or dropping reverse sessions.
 func (c *SlaveClient) SetInvoker(invoker string) {
@@ -367,7 +592,7 @@ func (c *SlaveClient) SetInvoker(invoker string) {
 		return
 	}
 	c.invokerMu.Lock()
-	c.invoker = invoker
+	c.invoker = strings.TrimSpace(invoker)
 	c.invokerMu.Unlock()
 }
 
@@ -376,6 +601,24 @@ func (c *SlaveClient) currentInvoker() string {
 	invoker := c.invoker
 	c.invokerMu.RUnlock()
 	return invoker
+}
+
+// ActiveSessions returns the number of currently connected msr-v1 reverse
+// session WebSockets.
+func (c *SlaveClient) ActiveSessions() int {
+	if c == nil {
+		return 0
+	}
+	return int(c.reverseActive.Load())
+}
+
+// ControlConnected reports whether at least one msr-v1 control WebSocket is
+// connected.
+func (c *SlaveClient) ControlConnected() bool {
+	if c == nil {
+		return false
+	}
+	return c.controlActive.Load() > 0
 }
 
 // ReverseConnected reports whether at least one authenticated msr-v1 reverse
@@ -424,13 +667,127 @@ func (c *SlaveClient) Close() error {
 	return nil
 }
 
+func (c *SlaveClient) stallTimeout() time.Duration {
+	if c.stallTimeoutOverride > 0 {
+		return c.stallTimeoutOverride
+	}
+	d := 60 * time.Second
+	if c.config.Option.TaskTimeout > 0 {
+		// Derive from per-attempt TaskTimeout (ms), bounded 30s-180s.
+		d = time.Duration(c.config.Option.TaskTimeout) * time.Millisecond * 12
+	}
+	// Ensure a long speed test duration does not falsely trigger the watchdog.
+	maxDur := max(c.config.Option.DownloadDuration, c.config.Option.UploadDuration)
+	if maxDur > 0 {
+		need := time.Duration(maxDur+25) * time.Second
+		if need > d {
+			d = need
+		}
+	}
+	if d < minStallTimeout {
+		d = minStallTimeout
+	}
+	if d > maxStallTimeout {
+		d = maxStallTimeout
+	}
+	return d
+}
+
 func (c *SlaveClient) request(task string, nodes []Node, matrices []MatrixEntry) Request {
+	r, _ := c.buildRequest(task, nodes, matrices, nil, nil, nil)
+	return r
+}
+
+func (c *SlaveClient) buildRequest(
+	task string,
+	nodes []Node,
+	matrices []MatrixEntry,
+	scripts []Script,
+	params *worker.Params,
+	resolver *model.ResolverProfile,
+) (Request, error) {
 	cfg := c.config.Option
-	cfg.Scripts = []Script{}
-	if cfg.DNSServers == nil {
+	if len(cfg.DNSServers) > 0 {
+		dnsCopy := make([]string, len(cfg.DNSServers))
+		copy(dnsCopy, cfg.DNSServers)
+		cfg.DNSServers = dnsCopy
+	} else {
 		cfg.DNSServers = []string{}
 	}
-	r := Request{Basics: Basics{ID: task, Slave: c.config.ID, SlaveName: c.config.Comment, Invoker: c.currentInvoker(), Version: "Shione"}, Options: Options{Matrices: matrices}, Vendor: "Clash", Configs: cfg, Nodes: nodes, RandomSequence: newTaskID()}
+
+	downloadNeeded := false
+	for _, m := range matrices {
+		switch m.Type {
+		case MatrixAverageSpeed, MatrixMaxSpeed, MatrixPerSecondSpeed, MatrixHijack:
+			downloadNeeded = true
+		}
+	}
+	resolvedDL, err := c.resolveDownloadURL(cfg.DownloadURL, downloadNeeded)
+	if err != nil {
+		return Request{}, err
+	}
+	cfg.DownloadURL = resolvedDL
+
+	if params != nil {
+		if params.DownloadSeconds > 0 {
+			cfg.DownloadDuration = int64(params.DownloadSeconds)
+		}
+		if params.DownloadThreads > 0 {
+			cfg.DownloadThreading = min(params.DownloadThreads, engine.MaxSpeedThreads)
+		}
+		if params.UploadSeconds > 0 {
+			cfg.UploadDuration = int64(params.UploadSeconds)
+		}
+		if params.UploadThreads > 0 {
+			cfg.UploadThreading = min(params.UploadThreads, engine.MaxSpeedThreads)
+		}
+		if params.LatencySamples > 0 {
+			cfg.PingAverageOver = params.LatencySamples
+		}
+		if cfg.TaskTimeout <= 0 && params.SingleTimeoutSeconds > 0 {
+			cfg.TaskTimeout = params.SingleTimeoutSeconds * 1000
+		}
+	}
+
+	if resolver != nil && resolver.Active() {
+		token, err := engine.EncodeMihomoDNSToken(resolver)
+		if err != nil {
+			return Request{}, rejected(err.Error())
+		}
+		if token != "" {
+			hasToken := false
+			for _, existing := range cfg.DNSServers {
+				if existing == token {
+					hasToken = true
+					break
+				}
+			}
+			if !hasToken {
+				cfg.DNSServers = append([]string{token}, cfg.DNSServers...)
+			}
+		}
+	}
+
+	cfg.Scripts = nonNilScripts(scripts)
+	nodes = nonNilNodes(nodes)
+	if matrices == nil {
+		matrices = []MatrixEntry{}
+	}
+
+	r := Request{
+		Basics: Basics{
+			ID:        task,
+			Slave:     c.config.ID,
+			SlaveName: c.config.Comment,
+			Invoker:   c.currentInvoker(),
+			Version:   "Shione",
+		},
+		Options:        Options{Matrices: matrices},
+		Vendor:         "Clash",
+		Configs:        cfg,
+		Nodes:          nodes,
+		RandomSequence: newTaskID(),
+	}
 	var body any
 	switch cfg.ApiVersion {
 	case 0, 1:
@@ -442,15 +799,20 @@ func (c *SlaveClient) request(task string, nodes []Node, matrices []MatrixEntry)
 	}
 	raw, _ := json.Marshal(body)
 	r.Challenge = signRequest(c.config.Token, c.config.BuildToken, string(raw))
-	return r
+	return r, nil
 }
 
 func (c *SlaveClient) exchange(ctx context.Context, r Request) (*TaskResult, error) {
+	res, _, err := c.exchangeStream(ctx, r, nil)
+	return res, err
+}
+
+func (c *SlaveClient) exchangeStream(ctx context.Context, r Request, onProgress func(Response)) (*TaskResult, string, error) {
 	if c.config.Reverse {
-		return c.reverseExchange(ctx, r)
+		return c.reverseExchangeStream(ctx, r, onProgress)
 	}
 	if c.clientCtx.Err() != nil {
-		return nil, rejected("slave client closed")
+		return nil, "", rejected("slave client closed")
 	}
 	reqCtx, cancelReq := context.WithCancel(ctx)
 	defer cancelReq()
@@ -467,31 +829,62 @@ func (c *SlaveClient) exchange(ctx context.Context, r Request) (*TaskResult, err
 	cancelDial()
 	if err != nil {
 		if c.clientCtx.Err() != nil {
-			return nil, rejected("slave client closed")
+			return nil, "", rejected("slave client closed")
 		}
-		return nil, rejected("slave WebSocket connection failed")
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
+		}
+		return nil, "", rejected("slave WebSocket connection failed")
 	}
 	defer conn.CloseNow()
 	conn.SetReadLimit(maxMessageBytes)
 	if err = wsjson.Write(reqCtx, conn, r); err != nil {
 		if c.clientCtx.Err() != nil {
-			return nil, rejected("slave client closed")
+			return nil, "", rejected("slave client closed")
 		}
-		return nil, errors.New("could not send slave request")
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
+		}
+		return nil, "", errors.New("could not send slave request")
 	}
+	return c.readFrames(reqCtx, ctx, conn, onProgress)
+}
+
+var errSlaveStalled = errors.New("slave stalled: no progress before watchdog timeout")
+
+func (c *SlaveClient) readFrames(reqCtx, callerCtx context.Context, conn *websocket.Conn, onProgress func(Response)) (*TaskResult, string, error) {
+	stall := c.stallTimeout()
+	var observedVersion string
 	for {
+		frameCtx, cancelFrame := context.WithTimeout(reqCtx, stall)
 		var frame Response
-		if err = wsjson.Read(reqCtx, conn, &frame); err != nil {
+		err := wsjson.Read(frameCtx, conn, &frame)
+		frameTimedOut := errors.Is(frameCtx.Err(), context.DeadlineExceeded) && reqCtx.Err() == nil
+		cancelFrame()
+		if err != nil {
 			if c.clientCtx.Err() != nil {
-				return nil, rejected("slave client closed")
+				return nil, observedVersion, rejected("slave client closed")
 			}
-			return nil, errors.New("slave disconnected before final result")
+			if callerCtx.Err() != nil {
+				return nil, observedVersion, callerCtx.Err()
+			}
+			if frameTimedOut {
+				return nil, observedVersion, errSlaveStalled
+			}
+			return nil, observedVersion, errors.New("slave disconnected before final result")
+		}
+		if v := strings.TrimSpace(frame.MiaoSpeedVersion); v != "" {
+			observedVersion = v
+			c.recordVersion(v)
 		}
 		if frame.Error != "" {
-			return nil, slaveError(frame.Error)
+			return nil, observedVersion, slaveError(frame.Error)
+		}
+		if frame.Progress != nil && onProgress != nil {
+			onProgress(frame)
 		}
 		if frame.Result != nil {
-			return frame.Result, nil
+			return frame.Result, observedVersion, nil
 		}
 	}
 }

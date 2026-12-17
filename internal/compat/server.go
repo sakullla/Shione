@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -37,6 +38,9 @@ type Config struct {
 	// UploadEnabled advertises and executes upload speed matrices. R6 requires
 	// the original upload capability to be explicitly enabled.
 	UploadEnabled bool
+	// MaxConcurrentNodes bounds how many nodes execute concurrently per task.
+	// Values <= 0 default to 1 (sequential).
+	MaxConcurrentNodes int
 	// Version is reported in the MiaoSpeedVersion response field.
 	Version string
 	// BackendID is the deployment identity stamped on dispatched tasks so
@@ -81,6 +85,9 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
+	}
+	if cfg.MaxConcurrentNodes <= 0 {
+		cfg.MaxConcurrentNodes = 1
 	}
 	return &Server{cfg: cfg}, nil
 }
@@ -196,52 +203,123 @@ func (sess *session) writeError(id, message string) {
 	_ = sess.write(Response{ID: id, Error: message})
 }
 
-// runTask executes one authenticated request. Nodes run in request order; each
-// finished node produces one progress message and the terminal result follows.
+// taskRunnerConfig holds the execution parameters shared between the forward
+// Server and the outbound ReverseClient.
+type taskRunnerConfig struct {
+	UploadEnabled      bool
+	MaxConcurrentNodes int
+	Version            string
+	BackendID          string
+	Executor           Executor
+	Now                func() time.Time
+}
+
+func (s *Server) runnerConfig() taskRunnerConfig {
+	return taskRunnerConfig{
+		UploadEnabled:      s.cfg.UploadEnabled,
+		MaxConcurrentNodes: s.cfg.MaxConcurrentNodes,
+		Version:            s.cfg.Version,
+		BackendID:          s.cfg.BackendID,
+		Executor:           s.cfg.Executor,
+		Now:                s.cfg.Now,
+	}
+}
+
+// runTask executes one authenticated request. Nodes run concurrently up to
+// MaxConcurrentNodes; each finished node produces one progress message and the
+// terminal result preserves the original request node order.
 func (s *Server) runTask(ctx context.Context, sess *session, taskID string, req Request) {
+	runCompatTask(ctx, s.runnerConfig(), sess, taskID, req)
+}
+
+func runCompatTask(ctx context.Context, cfg taskRunnerConfig, sess *session, taskID string, req Request) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			sess.writeError(taskID, "internal server error")
 		}
 	}()
-	task := prepareTask(req, s.cfg.UploadEnabled)
-	task.TaskID = taskID
-	task.BackendID = s.cfg.BackendID
-	if req.Configs.ApiVersion >= 2 {
-		_ = sess.write(Response{
-			ID: taskID, MiaoSpeedVersion: s.cfg.Version,
-			Progress: &Progress{Index: 0, Queuing: len(task.Nodes)},
-		})
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
 	}
-	results := make([]EntrySlot, 0, len(task.Nodes))
-	for _, node := range task.Nodes {
-		if ctx.Err() != nil {
+	task := prepareTask(req, cfg.UploadEnabled)
+	task.TaskID = taskID
+	task.BackendID = cfg.BackendID
+	if req.Configs.ApiVersion >= 2 {
+		if err := sess.write(Response{
+			ID: taskID, MiaoSpeedVersion: cfg.Version,
+			Progress: &Progress{Index: 0, Queuing: len(task.Nodes)},
+		}); err != nil {
 			return
 		}
-		started := s.cfg.Now()
-		var outcome NodeResult
-		if node.Failure != nil {
-			outcome = failureOutcome(task, node)
-		} else {
-			outcome = safeRunNode(ctx, s.cfg.Executor, TaskNode{
-				TaskID: taskID, BackendID: s.cfg.BackendID, NodeID: node.NodeID, Node: node.Proxy,
-				Selection: task.Selection, Scripts: task.Scripts, Params: task.Params,
-				Upload: task.Upload,
-			})
+	}
+	n := len(task.Nodes)
+	results := make([]EntrySlot, n)
+	if n > 0 {
+		concurrency := cfg.MaxConcurrentNodes
+		if concurrency <= 0 {
+			concurrency = 1
 		}
-		slot := buildEntrySlot(task, node, outcome)
-		slot.InvokeDuration = s.cfg.Now().Sub(started).Milliseconds()
-		results = append(results, slot)
-		err := sess.write(Response{
-			ID: taskID, MiaoSpeedVersion: s.cfg.Version,
-			Progress: &Progress{Index: node.Index, Record: slot, Queuing: len(task.Nodes) - node.Index - 1},
-		})
-		if err != nil {
+		if concurrency > n {
+			concurrency = n
+		}
+		taskCtx, cancelTask := context.WithCancel(ctx)
+		defer cancelTask()
+
+		var remaining atomic.Int32
+		remaining.Store(int32(n))
+
+		jobs := make(chan preparedNode, n)
+		for _, node := range task.Nodes {
+			jobs <- node
+		}
+		close(jobs)
+
+		var wg sync.WaitGroup
+		for range concurrency {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for node := range jobs {
+					if taskCtx.Err() != nil {
+						return
+					}
+					started := nowFn()
+					var outcome NodeResult
+					if node.Failure != nil {
+						outcome = failureOutcome(task, node)
+					} else {
+						outcome = safeRunNode(taskCtx, cfg.Executor, TaskNode{
+							TaskID: taskID, BackendID: cfg.BackendID, NodeID: node.NodeID, Node: node.Proxy,
+							Selection: task.Selection, Scripts: task.Scripts, Params: task.Params,
+							Resolver: task.Resolver, ResolverErr: task.ResolverErr,
+							Upload: task.Upload,
+						})
+					}
+					slot := buildEntrySlot(task, node, outcome)
+					slot.InvokeDuration = nowFn().Sub(started).Milliseconds()
+					results[node.Index] = slot
+					rem := int(remaining.Add(-1))
+					if rem < 0 {
+						rem = 0
+					}
+					if err := sess.write(Response{
+						ID: taskID, MiaoSpeedVersion: cfg.Version,
+						Progress: &Progress{Index: node.Index, Record: slot, Queuing: rem},
+					}); err != nil {
+						cancelTask()
+						return
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		if taskCtx.Err() != nil {
 			return
 		}
 	}
 	_ = sess.write(Response{
-		ID: taskID, MiaoSpeedVersion: s.cfg.Version,
+		ID: taskID, MiaoSpeedVersion: cfg.Version,
 		Result: &TaskResult{Request: req, Results: results},
 	})
 }

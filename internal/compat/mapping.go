@@ -3,6 +3,7 @@ package compat
 import (
 	"fmt"
 	"math"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/netinfo"
 )
 
 // ExecParams are the per-task limits derived from the original request. They
@@ -76,15 +78,17 @@ type preparedNode struct {
 // script set. TaskID and BackendID are the execution identity stamped on
 // failure outcomes so they match the engine's successful measurements.
 type preparedTask struct {
-	Request   Request
-	TaskID    string
-	BackendID string
-	Nodes     []preparedNode
-	Plans     []matrixPlan
-	Selection model.ItemSelection
-	Scripts   []engine.ScriptSource
-	Params    ExecParams
-	Upload    bool
+	Request     Request
+	TaskID      string
+	BackendID   string
+	Nodes       []preparedNode
+	Plans       []matrixPlan
+	Selection   model.ItemSelection
+	Scripts     []engine.ScriptSource
+	Params      ExecParams
+	Resolver    *model.ResolverProfile
+	ResolverErr error
+	Upload      bool
 }
 
 // uploadRequested reports whether the request asks for an upload matrix.
@@ -112,6 +116,14 @@ func prepareTask(req Request, uploadEnabled bool) *preparedTask {
 	}
 	task.Plans, task.Scripts = buildPlans(req)
 	task.Selection = buildSelection(task.Plans)
+	if len(req.Configs.DNSServers) > 0 {
+		resolver, err := engine.ResolverProfileFromDNSServers(req.Configs.DNSServers)
+		if err != nil {
+			task.ResolverErr = err
+		} else {
+			task.Resolver = resolver
+		}
+	}
 	return task
 }
 
@@ -246,7 +258,7 @@ func itemForMatrix(matrixType string) string {
 	case MatrixUDPType:
 		return engine.ItemUDP
 	case MatrixInboundGeoIP:
-		return engine.ItemEntryIP
+		return engine.ItemNodeEntry
 	case MatrixOutboundGeoIP:
 		return engine.ItemExitIP
 	case MatrixHijack:
@@ -359,7 +371,32 @@ func buildSelection(plans []matrixPlan) model.ItemSelection {
 			selection.Selected = append(selection.Selected, id)
 		}
 	}
+	// Request dual-stack IPv4/IPv6 companions alongside GEOIP_OUTBOUND so
+	// IPv4Stack and IPv6Stack carry complete dual-stack GeoIP when configured.
+	if requestsOutboundGeoIP(plans) {
+		for _, id := range []string{engine.ItemExitV4, engine.ItemExitV6} {
+			if seen[id] {
+				continue
+			}
+			item, ok := native[id]
+			if !ok {
+				continue
+			}
+			seen[id] = true
+			selection.Offered = append(selection.Offered, item)
+			selection.Selected = append(selection.Selected, id)
+		}
+	}
 	return selection
+}
+
+func requestsOutboundGeoIP(plans []matrixPlan) bool {
+	for _, plan := range plans {
+		if plan.ItemID != "" && plan.Entry.Type == MatrixOutboundGeoIP {
+			return true
+		}
+	}
+	return false
 }
 
 // requestsHijack reports whether any executable plan asks for the speed-test
@@ -411,12 +448,12 @@ func buildEntrySlot(task *preparedTask, node preparedNode, outcome NodeResult) E
 		measurements[m.ItemID] = m
 	}
 	for _, plan := range task.Plans {
-		slot.Matrices = append(slot.Matrices, matrixResponse(plan, measurements, outcome))
+		slot.Matrices = append(slot.Matrices, matrixResponse(node, plan, measurements, outcome))
 	}
 	return slot
 }
 
-func matrixResponse(plan matrixPlan, measurements map[string]model.Measurement, outcome NodeResult) MatrixResponse {
+func matrixResponse(node preparedNode, plan matrixPlan, measurements map[string]model.Measurement, outcome NodeResult) MatrixResponse {
 	if plan.Entry.Type == MatrixScriptTest {
 		return scriptMatrixResponse(plan, measurements, outcome)
 	}
@@ -467,8 +504,10 @@ func matrixResponse(plan matrixPlan, measurements map[string]model.Measurement, 
 			text = "Unknown"
 		}
 		return MatrixResponse{Type: plan.Entry.Type, Payload: mustJSON(valueString{Value: text})}
-	case MatrixInboundGeoIP, MatrixOutboundGeoIP:
-		return MatrixResponse{Type: plan.Entry.Type, Payload: mustJSON(geoFromMeasurement(m))}
+	case MatrixInboundGeoIP:
+		return MatrixResponse{Type: plan.Entry.Type, Payload: mustJSON(inboundGeoFromMeasurements(node, measurements))}
+	case MatrixOutboundGeoIP:
+		return MatrixResponse{Type: plan.Entry.Type, Payload: mustJSON(outboundGeoFromMeasurements(measurements))}
 	case MatrixHijack:
 		// The speed-test-side address is the exit IP observed through the node;
 		// the real address is the backend's own (entry) IP. Both come from real
@@ -497,6 +536,8 @@ func scriptMatrixResponse(plan matrixPlan, measurements map[string]model.Measure
 	m, ok := measurements[plan.ItemID]
 	if ok {
 		payload.Text = scriptText(m)
+		payload.Color = m.ScriptColor
+		payload.Background = m.ScriptBackground
 		for _, run := range outcome.ScriptRuns {
 			if run.ScriptID == plan.Script.ScriptID {
 				payload.TimeElapsed = run.Duration.Milliseconds()
@@ -619,36 +660,241 @@ func httpCodes(m model.Measurement) []int {
 	return out
 }
 
-// geoFromMeasurement converts the engine's exit/entry text into the
-// reference MultiStacks payload. Location text without a decidable region
-// stays empty rather than being invented.
+// geoFromMeasurement converts one exit/entry measurement into a MultiStacks
+// payload. Location text without a decidable region stays empty rather than
+// being invented.
 func geoFromMeasurement(m model.Measurement) geoResult {
-	// koipy 2.1 reads MainStack even for an unavailable observation.
 	out := geoResult{MainStack: &geoInfo{}, IPv4Stack: []*geoInfo{}, IPv6Stack: []*geoInfo{}}
-	if !m.HasText {
+	info := geoInfoFromMeasurement(m)
+	if info == nil {
 		return out
 	}
-	ip, _ := parseKeyValue(m.Text, "IP")
-	location, _ := parseKeyValue(m.Text, "Location")
-	if ip == "" {
-		return out
-	}
-	if location == "未知" || location == "unknown" || location == "Unknown" {
-		location = ""
-	}
-	info := &geoInfo{IP: ip, Country: location, StackType: "IPv4"}
 	out.MainStack = info
-	// The engine has no continent mapping; a two-letter country code is not a
-	// continent code, so only CountryCode is set and ContinentCode stays
-	// omitted.
-	info.CountryCode = normalizeCountryCode(location)
-	if strings.Contains(ip, ":") {
-		info.StackType = "IPv6"
+	if info.StackType == "IPv6" {
 		out.IPv6Stack = append(out.IPv6Stack, info)
 	} else {
 		out.IPv4Stack = append(out.IPv4Stack, info)
 	}
 	return out
+}
+
+func outboundGeoFromMeasurements(measurements map[string]model.Measurement) geoResult {
+	out := geoResult{MainStack: &geoInfo{}, IPv4Stack: []*geoInfo{}, IPv6Stack: []*geoInfo{}}
+	mainInfo := geoInfoFromMeasurement(measurements[engine.ItemExitIP])
+	v4Info := geoInfoFromMeasurement(measurements[engine.ItemExitV4])
+	v6Info := geoInfoFromMeasurement(measurements[engine.ItemExitV6])
+
+	seenV4 := map[string]bool{}
+	seenV6 := map[string]bool{}
+	addStack := func(info *geoInfo) {
+		if info == nil || info.IP == "" {
+			return
+		}
+		if info.StackType == "IPv6" {
+			if !seenV6[info.IP] {
+				seenV6[info.IP] = true
+				out.IPv6Stack = append(out.IPv6Stack, info)
+			}
+		} else {
+			if !seenV4[info.IP] {
+				seenV4[info.IP] = true
+				out.IPv4Stack = append(out.IPv4Stack, info)
+			}
+		}
+	}
+
+	if v4Info != nil && v4Info.StackType == "IPv4" {
+		addStack(v4Info)
+	}
+	if v6Info != nil && v6Info.StackType == "IPv6" {
+		addStack(v6Info)
+	}
+	if mainInfo != nil {
+		// Enrich mainInfo from matching stack entry when missing metadata.
+		for _, peer := range []*geoInfo{v4Info, v6Info} {
+			if peer != nil && peer.IP == mainInfo.IP {
+				mergeGeoInfo(mainInfo, peer)
+			}
+		}
+		addStack(mainInfo)
+		out.MainStack = mainInfo
+	} else if len(out.IPv4Stack) > 0 {
+		out.MainStack = out.IPv4Stack[0]
+	} else if len(out.IPv6Stack) > 0 {
+		out.MainStack = out.IPv6Stack[0]
+	}
+	return out
+}
+
+func inboundGeoFromMeasurements(node preparedNode, measurements map[string]model.Measurement) geoResult {
+	out := geoResult{MainStack: &geoInfo{}, IPv4Stack: []*geoInfo{}, IPv6Stack: []*geoInfo{}}
+	if host := strings.Trim(strings.TrimSpace(node.Proxy.Server), "[]"); host != "" {
+		if _, err := netip.ParseAddr(host); err != nil {
+			out.Domain = host
+		}
+	}
+	m, ok := measurements[engine.ItemNodeEntry]
+	if !ok || !m.HasText {
+		return out
+	}
+	// Support labeled format ("EntryIP: x Location: y" / "IP: x Location: y")
+	// as well as nodeEntryItem's native space-separated IP list ("1.2.3.4 2001:db8::1").
+	if _, hasLabeled := parseKeyValue(m.Text, "EntryIP"); hasLabeled {
+		res := geoFromMeasurement(m)
+		res.Domain = out.Domain
+		return res
+	}
+	if _, hasLabeled := parseKeyValue(m.Text, "IP"); hasLabeled {
+		res := geoFromMeasurement(m)
+		res.Domain = out.Domain
+		return res
+	}
+
+	echoNet := engine.ParseEchoNetwork(m.Message)
+	seen := map[string]bool{}
+	for idx, field := range strings.Fields(m.Text) {
+		addr, err := netip.ParseAddr(strings.Trim(field, "[]"))
+		if err != nil {
+			continue
+		}
+		ipStr := addr.Unmap().String()
+		if seen[ipStr] {
+			continue
+		}
+		seen[ipStr] = true
+		info := &geoInfo{IP: ipStr, StackType: "IPv4"}
+		if addr.Unmap().Is6() {
+			info.StackType = "IPv6"
+		}
+		// Enrich from structured entry metadata when available.
+		var netMeta *netinfo.Network
+		if idx < len(m.Entries) {
+			entry := m.Entries[idx]
+			netMeta = &entry
+		} else if len(m.Entries) > 0 {
+			for i := range m.Entries {
+				if m.Entries[i].Family == info.StackType {
+					entry := m.Entries[i]
+					netMeta = &entry
+					break
+				}
+			}
+		} else if m.Network != nil {
+			netMeta = m.Network
+		}
+		enrichGeoInfo(info, "", echoNet, netMeta)
+		if info.StackType == "IPv6" {
+			out.IPv6Stack = append(out.IPv6Stack, info)
+		} else {
+			out.IPv4Stack = append(out.IPv4Stack, info)
+		}
+	}
+	if len(out.IPv4Stack) > 0 {
+		out.MainStack = out.IPv4Stack[0]
+	} else if len(out.IPv6Stack) > 0 {
+		out.MainStack = out.IPv6Stack[0]
+	}
+	return out
+}
+
+func geoInfoFromMeasurement(m model.Measurement) *geoInfo {
+	if !m.HasText {
+		return nil
+	}
+	ip, _ := parseKeyValue(m.Text, "ExitIP")
+	if ip == "" {
+		ip, _ = parseKeyValue(m.Text, "EntryIP")
+	}
+	if ip == "" {
+		ip, _ = parseKeyValue(m.Text, "IP")
+	}
+	if ip == "" {
+		if addr, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(m.Text), "[]")); err == nil {
+			ip = addr.Unmap().String()
+		}
+	}
+	if ip == "" {
+		return nil
+	}
+	location, _ := parseKeyValue(m.Text, "Location")
+	if location == "未知" || location == "unknown" || location == "Unknown" {
+		location = ""
+	}
+	info := &geoInfo{IP: ip, StackType: "IPv4"}
+	if addr, err := netip.ParseAddr(strings.Trim(ip, "[]")); err == nil {
+		ip = addr.Unmap().String()
+		info.IP = ip
+		if addr.Unmap().Is6() {
+			info.StackType = "IPv6"
+		}
+	} else if strings.Contains(ip, ":") {
+		info.StackType = "IPv6"
+	}
+	enrichGeoInfo(info, location, engine.ParseEchoNetwork(m.Message), m.Network)
+	return info
+}
+
+func enrichGeoInfo(info *geoInfo, location string, echoNet engine.EchoNetwork, netMeta *netinfo.Network) {
+	if info == nil {
+		return
+	}
+	cc := normalizeCountryCode(location)
+	if cc == "" && location != "" {
+		cc = netinfo.CountryCodeFromName(location)
+	}
+	if cc == "" && netMeta != nil {
+		cc = netinfo.CanonicalCountry(netMeta.Country)
+	}
+	info.CountryCode = cc
+	if location != "" {
+		info.Country = location
+	} else if cc != "" {
+		info.Country = cc
+	}
+	if echoNet.ASN != "" {
+		raw := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(echoNet.ASN), "AS"), "as")
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			info.ASN = n
+		}
+	}
+	if info.ASN == 0 && netMeta != nil && netMeta.ASN > 0 {
+		info.ASN = int(netMeta.ASN)
+	}
+	org := strings.TrimSpace(echoNet.Organization)
+	if org == "" && netMeta != nil {
+		org = strings.TrimSpace(netMeta.Organization)
+	}
+	isp := strings.TrimSpace(echoNet.ISP)
+	if isp == "" {
+		isp = org
+	}
+	info.Organization = org
+	info.ASNOrg = org
+	info.ISP = isp
+}
+
+func mergeGeoInfo(dst, src *geoInfo) {
+	if dst == nil || src == nil {
+		return
+	}
+	if dst.CountryCode == "" {
+		dst.CountryCode = src.CountryCode
+	}
+	if dst.Country == "" {
+		dst.Country = src.Country
+	}
+	if dst.ASN == 0 {
+		dst.ASN = src.ASN
+	}
+	if dst.Organization == "" {
+		dst.Organization = src.Organization
+	}
+	if dst.ASNOrg == "" {
+		dst.ASNOrg = src.ASNOrg
+	}
+	if dst.ISP == "" {
+		dst.ISP = src.ISP
+	}
 }
 
 func normalizeCountryCode(location string) string {

@@ -2,24 +2,28 @@ package compat
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/worker"
 )
 
 // TaskNode is one node dispatch. The real executor receives the frozen
 // selection snapshot and the request scripts exactly as prepared from the
 // protocol message.
 type TaskNode struct {
-	TaskID    string
-	BackendID string
-	NodeID    string
-	Node      model.ProxyNode
-	Selection model.ItemSelection
-	Scripts   []engine.ScriptSource
-	Params    ExecParams
-	Upload    bool
+	TaskID      string
+	BackendID   string
+	NodeID      string
+	Node        model.ProxyNode
+	Selection   model.ItemSelection
+	Scripts     []engine.ScriptSource
+	Params      ExecParams
+	Resolver    *model.ResolverProfile
+	ResolverErr error
+	Upload      bool
 }
 
 // NodeResult is the outcome of one node dispatch. Per-item failures stay in
@@ -90,7 +94,40 @@ func (e *EngineExecutor) RunNode(ctx context.Context, task TaskNode) NodeResult 
 	if e.opts.Paths == nil {
 		return failedNodeResult(task, model.OwnerBackend, "compat executor has no node path factory")
 	}
-	path, release, err := e.opts.Paths.Build(task.Node)
+	if task.ResolverErr != nil {
+		return failedNodeResult(task, model.OwnerInput, "invalid DNS config: "+task.ResolverErr.Error())
+	}
+	var (
+		srvResolver  *engine.ServerResolver
+		fakeIPRanges []string
+	)
+	if task.Resolver.Active() {
+		var rerr error
+		srvResolver, rerr = engine.NewServerResolver(task.Resolver)
+		if rerr != nil {
+			msg := rerr.Error()
+			var re *engine.ResolveError
+			if errors.As(rerr, &re) {
+				msg = re.Error()
+			}
+			return failedNodeResult(task, model.OwnerInput, msg)
+		}
+		fakeIPRanges = task.Resolver.FakeIPRanges
+	}
+	resolveTimeout := task.Params.SingleTimeout
+	if resolveTimeout < 5*time.Second {
+		resolveTimeout = 5 * time.Second
+	}
+	pinned, entry, perr := worker.PinNodeServer(ctx, srvResolver, fakeIPRanges, task.Node, resolveTimeout)
+	if perr != nil {
+		msg := perr.Error()
+		var re *engine.ResolveError
+		if errors.As(perr, &re) {
+			msg = re.Error()
+		}
+		return failedNodeResult(task, model.OwnerInput, msg)
+	}
+	path, release, err := e.opts.Paths.Build(pinned)
 	if err != nil {
 		return failedNodeResult(task, model.OwnerKernel, "node setup failed: "+err.Error())
 	}
@@ -99,9 +136,16 @@ func (e *EngineExecutor) RunNode(ctx context.Context, task TaskNode) NodeResult 
 	}
 	cfg := e.engineConfig(ctx, task.Params)
 	eng := engine.NewWithScripts(cfg, task.Scripts)
+	batchServer, batchIPs := entry.BatchServer(task.Node.Server)
 	batch := engine.Batch{
-		TaskID: task.TaskID, NodeID: task.NodeID, BackendID: e.opts.BackendID,
-		Attempt: 1, Selection: &task.Selection, Selected: task.Selection.Selected,
+		Server:    batchServer,
+		ServerIPs: batchIPs,
+		TaskID:    task.TaskID,
+		NodeID:    task.NodeID,
+		BackendID: e.opts.BackendID,
+		Attempt:   1,
+		Selection: &task.Selection,
+		Selected:  task.Selection.Selected,
 	}
 	measurements, scriptRuns := eng.RunNodeWithScriptRuns(ctx, path, batch)
 	return NodeResult{NodeID: task.NodeID, Measurements: measurements, ScriptRuns: scriptRuns}
