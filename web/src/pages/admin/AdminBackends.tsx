@@ -52,6 +52,7 @@ import {
   DEFAULT_KOIPY_SPEC,
   LegacyAgentMigrationModal,
   StandardBackendEditModal,
+  type KoipyViewHint,
   type StandardBackendFormState,
 } from "./backends/BackendModals";
 import type {
@@ -216,12 +217,7 @@ export function AdminBackends({
 
   // Koipy form + YAML import state
   const [koipyEditId, setKoipyEditId] = useState<string | null>(null);
-  const [koipyViewHint, setKoipyViewHint] = useState<{
-    hasToken: boolean;
-    tokenHint?: string;
-    hasBuildToken: boolean;
-    buildTokenHint?: string;
-  } | null>(null);
+  const [koipyViewHint, setKoipyViewHint] = useState<KoipyViewHint | null>(null);
   const [koipyTab, setKoipyTab] = useState<"form" | "yaml">("form");
   const [koipyForm, setKoipyForm] = useState<KoipySlaveSpec>(DEFAULT_KOIPY_SPEC);
   const [koipyYaml, setKoipyYaml] = useState("");
@@ -303,6 +299,8 @@ export function AdminBackends({
           b.kernel?.version,
           b.koipy?.address,
           b.koipy?.reverse_url,
+          b.koipy?.invoker,
+          b.koipy?.proxy_hint,
           b.failure?.message,
         ]
           .filter(Boolean)
@@ -374,10 +372,15 @@ export function AdminBackends({
           mode: b.koipy.mode,
           address: b.koipy.address || "",
           path: b.koipy.path || "/",
+          invoker: b.koipy.invoker || "",
+          speed_files: b.koipy.speed_files ? [...b.koipy.speed_files] : [],
+          pool_size: b.koipy.pool_size || 0,
           tls: Boolean(b.koipy.tls),
           skip_cert_verify: Boolean(b.koipy.skip_cert_verify),
+          mtls: Boolean(b.koipy.mtls),
           api_version: b.koipy.api_version,
           option: cloneKoipyOption(b.koipy.option),
+          max_concurrent_nodes: b.max_concurrent_nodes || 0,
           hidden: !b.hidden,
         });
       } else {
@@ -508,6 +511,7 @@ export function AdminBackends({
           ...DEFAULT_KOIPY_SPEC,
           ...list[0],
           mode: list[0].mode === "reverse" ? "reverse" : "forward",
+          speed_files: list[0].speed_files ? [...list[0].speed_files] : [],
           option: cloneKoipyOption(list[0].option),
         });
         setKoipyTab("form");
@@ -528,12 +532,13 @@ export function AdminBackends({
     e.preventDefault();
     setKoipySaving(true);
     try {
+      const isForward = koipyForm.mode === "forward";
+      const speed = normalizeSpeedLimits(koipyForm);
       const payload: KoipySlaveSpec = {
         ...koipyForm,
         id: koipyForm.id.trim(),
         name: koipyForm.name.trim() || koipyForm.id.trim(),
-        address:
-          koipyForm.mode === "forward" ? (koipyForm.address || "").trim() : "",
+        address: isForward ? (koipyForm.address || "").trim() : "",
         path: (koipyForm.path || "/").trim() || "/",
         token: (koipyForm.token || "").trim(),
         clear_token: false,
@@ -541,6 +546,42 @@ export function AdminBackends({
           ? ""
           : (koipyForm.build_token || "").trim(),
         clear_build_token: Boolean(koipyForm.clear_build_token),
+        invoker: (koipyForm.invoker || "").trim(),
+        proxy:
+          isForward && !koipyForm.clear_proxy
+            ? (koipyForm.proxy || "").trim()
+            : "",
+        clear_proxy: isForward && Boolean(koipyForm.clear_proxy),
+        speed_files: (koipyForm.speed_files || [])
+          .map((u) => u.trim())
+          .filter(Boolean),
+        pool_size: !isForward
+          ? Math.max(0, Math.min(16, Number(koipyForm.pool_size) || 0))
+          : 0,
+        tls: isForward && Boolean(koipyForm.tls),
+        skip_cert_verify:
+          isForward && Boolean(koipyForm.tls) && Boolean(koipyForm.skip_cert_verify),
+        mtls: isForward && Boolean(koipyForm.tls) && Boolean(koipyForm.mtls),
+        ca_pem:
+          isForward && Boolean(koipyForm.tls) && !koipyForm.clear_ca
+            ? (koipyForm.ca_pem || "").trim()
+            : "",
+        clear_ca: isForward && Boolean(koipyForm.clear_ca),
+        cert_pem:
+          isForward && Boolean(koipyForm.tls) && !koipyForm.clear_client_cert
+            ? (koipyForm.cert_pem || "").trim()
+            : "",
+        clear_client_cert: isForward && Boolean(koipyForm.clear_client_cert),
+        key_pem:
+          isForward && Boolean(koipyForm.tls) && !koipyForm.clear_client_key
+            ? (koipyForm.key_pem || "").trim()
+            : "",
+        clear_client_key: isForward && Boolean(koipyForm.clear_client_key),
+        max_concurrent_nodes: Math.max(
+          0,
+          Number(koipyForm.max_concurrent_nodes) || 0
+        ),
+        ...speed,
         option: cloneKoipyOption(koipyForm.option),
         create_only: !koipyEditId,
       };
@@ -581,8 +622,18 @@ export function AdminBackends({
         tokenHint: b.koipy?.token_hint || b.token_hint,
         hasBuildToken: Boolean(b.koipy?.has_build_token || b.has_build_token),
         buildTokenHint: b.koipy?.build_token_hint || b.build_token_hint,
+        hasProxy: Boolean(b.koipy?.has_proxy),
+        proxyHint: b.koipy?.proxy_hint,
+        hasCA: Boolean(b.koipy?.has_ca),
+        hasClientCert: Boolean(b.koipy?.has_client_cert),
+        hasClientKey: Boolean(b.koipy?.has_client_key),
+        version: b.version,
+        connected: Boolean(b.koipy?.connected),
+        controlConnected: Boolean(b.koipy?.control_connected),
+        activeSessions: b.koipy?.active_sessions,
       });
       setKoipyForm({
+        ...DEFAULT_KOIPY_SPEC,
         id: b.id,
         name: b.name,
         mode: b.koipy?.mode === "reverse" ? "reverse" : "forward",
@@ -592,11 +643,25 @@ export function AdminBackends({
         clear_token: false,
         build_token: "",
         clear_build_token: false,
+        invoker: b.koipy?.invoker || "",
+        proxy: "",
+        clear_proxy: false,
+        speed_files: b.koipy?.speed_files ? [...b.koipy.speed_files] : [],
+        pool_size: b.koipy?.pool_size || 0,
         tls: Boolean(b.koipy?.tls),
         skip_cert_verify: Boolean(b.koipy?.skip_cert_verify),
+        mtls: Boolean(b.koipy?.mtls),
+        ca_pem: "",
+        clear_ca: false,
+        cert_pem: "",
+        clear_client_cert: false,
+        key_pem: "",
+        clear_client_key: false,
         api_version: b.koipy?.api_version ?? 2,
         option: cloneKoipyOption(b.koipy?.option),
         hidden: Boolean(b.hidden),
+        max_concurrent_nodes: b.max_concurrent_nodes || 0,
+        ...normalizeSpeedLimits(b),
       });
       setKoipyTab("form");
       setKoipySavedReverse(null);
@@ -1096,11 +1161,17 @@ export function AdminBackends({
                           {statusLabel(b.state)}
                         </Badge>
                         {b.koipy?.mode === "reverse" && (
-                          <Badge tone={b.koipy.connected ? "ok" : "warn"}>
+                          <Badge
+                            tone={b.koipy.connected ? "ok" : "warn"}
+                            className="tabular-nums"
+                          >
                             {b.koipy.connected ? (
                               <>
                                 <Wifi className="h-3 w-3" />
-                                {t("已回连")}
+                                {t(
+                                  "已回连 · {0} 会话",
+                                  b.koipy.active_sessions ?? 0
+                                )}
                               </>
                             ) : (
                               <>
@@ -1108,6 +1179,25 @@ export function AdminBackends({
                                 {t("等待回连")}
                               </>
                             )}
+                          </Badge>
+                        )}
+                        {b.koipy?.mode === "reverse" &&
+                          b.koipy.control_connected && (
+                            <Badge tone="brand">{t("控制链")}</Badge>
+                          )}
+                        {b.kind === "miaospeed" && b.version && (
+                          <Badge tone="info" className="font-mono">
+                            MiaoSpeed {b.version}
+                          </Badge>
+                        )}
+                        {b.koipy?.mtls && <Badge tone="brand">mTLS</Badge>}
+                        {b.koipy?.has_ca && !b.koipy.mtls && (
+                          <Badge tone="neutral">CA</Badge>
+                        )}
+                        {b.koipy?.option?.DownloadURL?.toUpperCase() ===
+                          "DYNAMIC:ALL" && (
+                          <Badge tone="info" className="font-mono">
+                            DYNAMIC:ALL
                           </Badge>
                         )}
                         {probe ? (
@@ -1186,24 +1276,21 @@ export function AdminBackends({
                             {b.address}
                           </span>
                         )}
-                        {b.kind !== "miaospeed" && (
-                          <span>
-                            {t("并发上限")} {b.max_concurrent_nodes || 1}
+                        <span>
+                          {t("并发上限")} {b.max_concurrent_nodes || 1}
+                        </span>
+                        {((b.default_download_threads || 0) > 0 ||
+                          (b.max_download_threads || 0) > 0 ||
+                          (b.default_upload_threads || 0) > 0 ||
+                          (b.max_upload_threads || 0) > 0) && (
+                          <span className="tabular-nums">
+                            {t("线程覆盖")}{" "}
+                            {t("下")} {b.default_download_threads || "—"}/
+                            {b.max_download_threads || "∞"} · {t("上")}{" "}
+                            {b.default_upload_threads || "—"}/
+                            {b.max_upload_threads || "∞"}
                           </span>
                         )}
-                        {b.kind !== "miaospeed" &&
-                          ((b.default_download_threads || 0) > 0 ||
-                            (b.max_download_threads || 0) > 0 ||
-                            (b.default_upload_threads || 0) > 0 ||
-                            (b.max_upload_threads || 0) > 0) && (
-                            <span className="tabular-nums">
-                              {t("线程覆盖")}{" "}
-                              {t("下")} {b.default_download_threads || "—"}/
-                              {b.max_download_threads || "∞"} · {t("上")}{" "}
-                              {b.default_upload_threads || "—"}/
-                              {b.max_upload_threads || "∞"}
-                            </span>
-                          )}
                         {b.kind !== "miaospeed" && b.kind !== "remote" && (
                           <span>
                             {(b.targets || []).length} {t("个专属目标")}
@@ -1214,6 +1301,20 @@ export function AdminBackends({
                             API v{b.koipy.api_version}
                             {b.koipy.has_token && b.koipy.token_hint
                               ? ` · Token ${b.koipy.token_hint}`
+                              : ""}
+                            {b.koipy.invoker
+                              ? ` · ${t("调用方")} ${b.koipy.invoker}`
+                              : ""}
+                            {b.koipy.has_proxy && b.koipy.proxy_hint
+                              ? ` · ${t("代理")} ${b.koipy.proxy_hint}`
+                              : ""}
+                            {(b.koipy.speed_files || []).length > 0
+                              ? ` · ${t("测速池 {0}", b.koipy.speed_files!.length)}`
+                              : ""}
+                            {b.koipy.option?.STUNURL ? " · STUN" : ""}
+                            {b.koipy.mode === "reverse" &&
+                            (b.koipy.pool_size || 0) > 0
+                              ? ` · ${t("池 {0}", b.koipy.pool_size!)}`
                               : ""}
                           </span>
                         )}

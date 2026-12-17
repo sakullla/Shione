@@ -14,10 +14,19 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
-import { t } from "@/i18n";
+import { getLang, t } from "@/i18n";
 import { useApp } from "@/context/AppContext";
 import { useToast } from "@/context/ToastContext";
-import { api, apiDel, apiPost, apiPut, ApiError } from "@/lib/api";
+import {
+  api,
+  apiDel,
+  apiPost,
+  apiPut,
+  ApiError,
+  extractUnavailableItems,
+  formatItemLabel,
+  formatUnavailableItemsMessage,
+} from "@/lib/api";
 import { detectInputSummary, formatBytes, MiB } from "@/lib/format";
 import { navigateTo } from "@/lib/router";
 import {
@@ -44,6 +53,7 @@ import { AdvancedDrawer } from "@/components/workbench/AdvancedDrawer";
 import { RecentTasksBar } from "@/components/workbench/RecentTasksBar";
 import { StarGlint } from "@/components/AnimeVisuals";
 import type {
+  BackendDispatchMode,
   CatalogView,
   GroupManageView,
   GroupPolicy,
@@ -145,7 +155,7 @@ export function WorkbenchPage({
   const [singleTimeout, setSingleTimeout] = useState<string>("");
   const [scriptTimeout, setScriptTimeout] = useState<string>("");
   const [sortBy, setSortBy] = useState<string>("");
-  const [backendMode, setBackendMode] = useState<"parallel" | "serial">("parallel");
+  const [backendMode, setBackendMode] = useState<BackendDispatchMode>("parallel");
   const [ephemeral, setEphemeral] = useState(false);
 
   // Subscription traffic/expiry overview
@@ -230,7 +240,10 @@ export function WorkbenchPage({
     );
     setSortBy(rule.sort_by || rule.params?.sort_by || "");
     setBackendMode(
-      rule.params?.backend_mode === "serial" ? "serial" : "parallel"
+      rule.params?.backend_mode === "serial" ||
+        rule.params?.backend_mode === "pipeline"
+        ? rule.params.backend_mode
+        : "parallel"
     );
     setPerNodeDlMiB(
       rule.per_node_limit?.download_bytes
@@ -435,8 +448,11 @@ export function WorkbenchPage({
     if (sortBy) {
       p.sort_by = sortBy;
     }
-    if (selectedBackends.length >= 2 && backendMode === "serial") {
-      p.backend_mode = "serial";
+    if (
+      selectedBackends.length >= 2 &&
+      (backendMode === "serial" || backendMode === "pipeline")
+    ) {
+      p.backend_mode = backendMode;
     }
     return p;
   }, [
@@ -533,7 +549,8 @@ export function WorkbenchPage({
       concurrency ||
       singleTimeout ||
       scriptTimeout ||
-      sortBy !== baselineSort
+      sortBy !== baselineSort ||
+      (selectedBackends.length >= 2 && backendMode !== "parallel")
     ) {
       count++;
     }
@@ -555,6 +572,8 @@ export function WorkbenchPage({
     singleTimeout,
     scriptTimeout,
     sortBy,
+    selectedBackends.length,
+    backendMode,
     ephemeral,
     activePresetId,
     editingRuleId,
@@ -567,6 +586,11 @@ export function WorkbenchPage({
 
   const itemsById = useMemo(
     () => new Map((catalog?.items ?? []).map((i) => [i.id, i])),
+    [catalog]
+  );
+
+  const itemLabelsById = useMemo(
+    () => new Map((catalog?.items ?? []).map((i) => [i.id, i.label])),
     [catalog]
   );
 
@@ -854,7 +878,17 @@ export function WorkbenchPage({
         toast(t("预览完成：匹配 {0} 个节点。", res.filtered), "ok");
       }
     } catch (e) {
-      setLaunchError(e instanceof Error ? e.message : t("预览失败，请检查输入。"));
+      if (e instanceof ApiError && e.code === "item_not_available") {
+        const unavailIds = extractUnavailableItems(e.data);
+        setLaunchError(formatUnavailableItemsMessage(unavailIds, itemLabelsById));
+        if (unavailIds.length > 0) {
+          setDiagnostics({ unavailable: unavailIds });
+        }
+      } else {
+        setLaunchError(
+          e instanceof Error ? e.message : t("预览失败，请检查输入。")
+        );
+      }
     } finally {
       setPreviewing(false);
     }
@@ -944,9 +978,29 @@ export function WorkbenchPage({
       navigateTo(`task/${encodeURIComponent(created.task_id)}`);
     } catch (e) {
       if (e instanceof ApiError) {
-        setLaunchError(e.message);
-        if (e.data?.details && typeof e.data.details === "object") {
-          setDiagnostics(e.data.details as Record<string, unknown>);
+        if (e.code === "item_not_available") {
+          const unavailIds = extractUnavailableItems(e.data);
+          setLaunchError(
+            formatUnavailableItemsMessage(unavailIds, itemLabelsById)
+          );
+          if (
+            e.data?.details &&
+            typeof e.data.details === "object" &&
+            !Array.isArray(e.data.details)
+          ) {
+            setDiagnostics(e.data.details as Record<string, unknown>);
+          } else if (unavailIds.length > 0) {
+            setDiagnostics({ unavailable: unavailIds });
+          }
+        } else {
+          setLaunchError(e.message);
+          if (
+            e.data?.details &&
+            typeof e.data.details === "object" &&
+            !Array.isArray(e.data.details)
+          ) {
+            setDiagnostics(e.data.details as Record<string, unknown>);
+          }
         }
       } else {
         setLaunchError(
@@ -988,7 +1042,21 @@ export function WorkbenchPage({
       toast(t("测试任务已启动。"), "ok");
       navigateTo(`task/${encodeURIComponent(created.task_id)}`);
     } catch (e) {
-      toast(e instanceof Error ? e.message : t("提交失败"), "error");
+      if (e instanceof ApiError && e.code === "item_not_available") {
+        const draftLabels = new Map(itemLabelsById);
+        for (const it of loadedDraft.selection?.offered || []) {
+          if (it.id && it.label) draftLabels.set(it.id, it.label);
+        }
+        toast(
+          formatUnavailableItemsMessage(
+            extractUnavailableItems(e.data),
+            draftLabels
+          ),
+          "error"
+        );
+      } else {
+        toast(e instanceof Error ? e.message : t("提交失败"), "error");
+      }
     } finally {
       setDraftSubmitting(false);
     }
@@ -1419,48 +1487,100 @@ export function WorkbenchPage({
           {(launchError || preview || advancedOpen) && (
             <div className="space-y-4 border-b border-[var(--line)] bg-[var(--surface-2)]/28 p-5 sm:p-6">
               {/* Inline Launch Error & Structured Diagnostics */}
-              {launchError && (
-                <AlertBanner
-                  tone="bad"
-                  title={launchError}
-                  actions={
-                    hasActiveFilters &&
-                    preview &&
-                    preview.filtered <= 0 &&
-                    preview.valid > 0 ? (
-                      <button
-                        type="button"
-                        onClick={resetAllFilters}
-                        className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
-                      >
-                        {t("清空筛选")}
-                      </button>
-                    ) : undefined
-                  }
-                >
-                  {diagnostics && (
-                    <div className="mt-1.5 space-y-1 text-xs">
-                      {Array.isArray(diagnostics.failures) &&
-                        diagnostics.failures.map((f, i) => (
-                          <div key={i}>
-                            • {String((f as { message?: string }).message || "")}
-                          </div>
-                        ))}
-                      {Array.isArray(diagnostics.restrictions) &&
-                        diagnostics.restrictions.map((r, i) => (
-                          <div key={i}>• {String(r)}</div>
-                        ))}
-                      {Array.isArray(diagnostics.offline_backends) &&
-                        diagnostics.offline_backends.length > 0 && (
+              {launchError && (() => {
+                const diagUnavailable = Array.isArray(diagnostics?.unavailable)
+                  ? (diagnostics!.unavailable as unknown[])
+                      .map((id) => String(id || "").trim())
+                      .filter(Boolean)
+                  : [];
+                const removableUnavailable = diagUnavailable.filter((id) =>
+                  selectedItems.includes(id)
+                );
+                const showResetFilter =
+                  hasActiveFilters &&
+                  preview &&
+                  preview.filtered <= 0 &&
+                  preview.valid > 0;
+                return (
+                  <AlertBanner
+                    tone="bad"
+                    title={launchError}
+                    actions={
+                      removableUnavailable.length > 0 || showResetFilter ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {removableUnavailable.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const drop = new Set(removableUnavailable);
+                                setActivePresetId("");
+                                if (editingRuleId) setRuleModified(true);
+                                setSelectedItems((prev) =>
+                                  prev.filter((id) => !drop.has(id))
+                                );
+                                setLaunchError("");
+                                setDiagnostics(null);
+                                toast(
+                                  t(
+                                    "已移除 {0} 个不可用检测项。",
+                                    removableUnavailable.length
+                                  ),
+                                  "ok"
+                                );
+                              }}
+                              className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
+                            >
+                              {t("移除不可用项")}
+                            </button>
+                          )}
+                          {showResetFilter && (
+                            <button
+                              type="button"
+                              onClick={resetAllFilters}
+                              className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
+                            >
+                              {t("清空筛选")}
+                            </button>
+                          )}
+                        </div>
+                      ) : undefined
+                    }
+                  >
+                    {diagnostics && (
+                      <div className="mt-1.5 space-y-1 text-xs">
+                        {diagUnavailable.length > 0 && (
                           <div>
-                            • {t("离线后端")}：
-                            {diagnostics.offline_backends.join(", ")}
+                            • {t("不可用检测项")}：
+                            {diagUnavailable
+                              .map((id) => formatItemLabel(id, itemLabelsById))
+                              .join(getLang() === "en" ? ", " : "、")}
                           </div>
                         )}
-                    </div>
-                  )}
-                </AlertBanner>
-              )}
+                        {Array.isArray(diagnostics.failures) &&
+                          diagnostics.failures.map((f, i) => (
+                            <div key={i}>
+                              •{" "}
+                              {String(
+                                (f as { message?: string }).message || ""
+                              )}
+                            </div>
+                          ))}
+                        {Array.isArray(diagnostics.restrictions) &&
+                          diagnostics.restrictions.map((r, i) => (
+                            <div key={i}>• {String(r)}</div>
+                          ))}
+                        {Array.isArray(diagnostics.offline_backends) &&
+                          diagnostics.offline_backends.length > 0 && (
+                            <div>
+                              • {t("离线后端")}：
+                              {diagnostics.offline_backends.join(", ")}
+                            </div>
+                          )}
+                      </div>
+                    )}
+                  </AlertBanner>
+                );
+              })()}
 
               {/* Non-Blocking Interactive Preview Result Panel */}
               {preview &&

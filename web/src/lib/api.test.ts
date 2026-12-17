@@ -1,0 +1,137 @@
+import { describe, it, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { setLang } from "../i18n/index.ts";
+import {
+  extractUnavailableItems,
+  formatItemLabel,
+  formatUnavailableItemsMessage,
+  friendlyMessage,
+} from "./api.ts";
+
+afterEach(() => {
+  setLang("zh");
+});
+
+describe("item_not_available localization", () => {
+  it("extracts deduplicated unavailable IDs from both array and DirectLaunchDiagnostics details", () => {
+    assert.deepEqual(
+      extractUnavailableItems({
+        code: "item_not_available",
+        details: ["topology.exit_ip", "topology.node_entry", "topology.exit_ip"],
+      }),
+      ["topology.exit_ip", "topology.node_entry"]
+    );
+    assert.deepEqual(
+      extractUnavailableItems({
+        code: "item_not_available",
+        details: {
+          unavailable: ["bandwidth.upload", "network.udp"],
+          recognized: 3,
+        },
+      }),
+      ["bandwidth.upload", "network.udp"]
+    );
+    assert.deepEqual(extractUnavailableItems({ code: "item_not_available" }), []);
+  });
+
+  it("localizes item_not_available in Chinese without leaking raw item IDs", () => {
+    setLang("zh");
+    const msg = friendlyMessage("selected test item is not available", {
+      code: "item_not_available",
+      details: { unavailable: ["topology.exit_ip", "topology.node_entry"] },
+    });
+    assert.match(msg, /出口 IP 与地区/);
+    assert.match(msg, /节点入口解析/);
+    assert.ok(!msg.includes("topology.exit_ip"), `raw ID leaked: ${msg}`);
+    assert.ok(!msg.includes("topology.node_entry"), `raw ID leaked: ${msg}`);
+  });
+
+  it("localizes item_not_available in English without leaking raw item IDs", () => {
+    setLang("en");
+    const msg = friendlyMessage("selected test item is not available", {
+      code: "item_not_available",
+      details: ["bandwidth.upload", "network.udp", "topology.exit_ip"],
+    });
+    assert.match(msg, /Upload speed/);
+    assert.match(msg, /UDP type/);
+    assert.match(msg, /Exit IP & region/);
+    assert.ok(!msg.includes("bandwidth.upload"), `raw ID leaked: ${msg}`);
+    assert.ok(!msg.includes("network.udp"), `raw ID leaked: ${msg}`);
+    assert.ok(!msg.includes("topology.exit_ip"), `raw ID leaked: ${msg}`);
+  });
+
+  it("prefers catalog labels for custom probes and scripts and falls back gracefully", () => {
+    setLang("zh");
+    const catalogMap = new Map<string, string>([
+      ["custom.hk_tvb", "TVB 香港解锁"],
+      ["script.ip_pure", "IPPure 风险脚本"],
+    ]);
+    assert.equal(formatItemLabel("custom.hk_tvb", catalogMap), "TVB 香港解锁");
+    assert.equal(
+      formatItemLabel("script.ip_pure", catalogMap),
+      "IPPure 风险脚本"
+    );
+    const msg = formatUnavailableItemsMessage(
+      ["custom.hk_tvb", "script.other_check"],
+      catalogMap
+    );
+    assert.match(msg, /TVB 香港解锁/);
+    assert.match(msg, /扩展脚本「other_check」/);
+    assert.ok(!msg.includes("custom.hk_tvb"));
+    assert.ok(!msg.includes("script.other_check"));
+  });
+
+  it("returns localized generic message when details are empty", () => {
+    setLang("zh");
+    const zhMsg = friendlyMessage("selected test item is not available", {
+      code: "item_not_available",
+    });
+    assert.match(zhMsg, /所选检测项在当前测速后端上均不可用/);
+
+    setLang("en");
+    const enMsg = friendlyMessage("selected test item is not available", {
+      code: "item_not_available",
+    });
+    assert.match(enMsg, /Selected test items are unavailable/);
+  });
+});
+
+describe("koipy and compat validation error translations", () => {
+  it("translates koipy proxy, mTLS, speed_files, and compat reverse errors", () => {
+    setLang("zh");
+    assert.match(
+      friendlyMessage("invalid proxy URL scheme"),
+      /代理地址格式无效/
+    );
+    assert.match(
+      friendlyMessage("mTLS requires forward TLS and both client certificate and key PEM"),
+      /mTLS/
+    );
+    assert.match(
+      friendlyMessage("invalid speed_files URL (must be http:// or https://)"),
+      /测速文件池/
+    );
+    assert.match(
+      friendlyMessage("pool_size must be between 0 and 16"),
+      /反向连接池大小/
+    );
+    assert.match(
+      friendlyMessage('compat reverse target "r1" requires a token when enabled'),
+      /反向回连目标/
+    );
+    assert.match(
+      friendlyMessage('compat reverse target "r1" has invalid CA certificate PEM'),
+      /CA 证书 PEM/
+    );
+
+    setLang("en");
+    assert.match(
+      friendlyMessage("invalid proxy URL scheme"),
+      /Invalid proxy URL/
+    );
+    assert.match(
+      friendlyMessage('compat reverse target "r1" requires a token when enabled'),
+      /connection token is required/i
+    );
+  });
+});

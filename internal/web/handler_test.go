@@ -614,6 +614,13 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 		"返回测速",
 		"平均延迟",
 		"通过率",
+		"item_not_available",
+		"pipeline",
+		"DYNAMIC:ALL",
+		"speed_files",
+		"reverse_targets",
+		"compat_reverse",
+		"miaospeed",
 	} {
 		if !strings.Contains(js, req) {
 			t.Errorf("compiled JS bundle missing expected feature/endpoint %q", req)

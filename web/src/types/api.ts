@@ -104,8 +104,17 @@ export interface KoipySlaveView {
   source: "web" | "config" | string;
   address?: string;
   path?: string;
+  invoker?: string;
+  has_proxy?: boolean;
+  proxy_hint?: string;
+  speed_files?: string[];
+  pool_size?: number;
   tls?: boolean;
   skip_cert_verify?: boolean;
+  mtls?: boolean;
+  has_ca?: boolean;
+  has_client_cert?: boolean;
+  has_client_key?: boolean;
   api_version: number;
   option?: KoipyOptionConfigs;
   has_token: boolean;
@@ -115,6 +124,8 @@ export interface KoipySlaveView {
   reverse_path?: string;
   reverse_url?: string;
   connected?: boolean;
+  control_connected?: boolean;
+  active_sessions?: number;
 }
 
 export interface KoipySlaveSpec {
@@ -127,11 +138,32 @@ export interface KoipySlaveSpec {
   clear_token?: boolean;
   build_token?: string;
   clear_build_token?: boolean;
+  invoker?: string;
+  proxy?: string;
+  clear_proxy?: boolean;
+  speed_files?: string[];
+  pool_size?: number;
   tls?: boolean;
   skip_cert_verify?: boolean;
+  mtls?: boolean;
+  ca_pem?: string;
+  clear_ca?: boolean;
+  cert_pem?: string;
+  clear_client_cert?: boolean;
+  key_pem?: string;
+  clear_client_key?: boolean;
   api_version: number;
   option?: KoipyOptionConfigs;
   hidden?: boolean;
+  max_concurrent_nodes?: number;
+  default_download_seconds?: number;
+  default_upload_seconds?: number;
+  max_download_seconds?: number;
+  max_upload_seconds?: number;
+  default_download_threads?: number;
+  default_upload_threads?: number;
+  max_download_threads?: number;
+  max_upload_threads?: number;
   source?: string;
   create_only?: boolean;
 }
@@ -256,6 +288,8 @@ export interface PayloadBytes {
   upload_bytes: number;
 }
 
+export type BackendDispatchMode = "parallel" | "pipeline" | "serial";
+
 export interface TaskParams {
   download_seconds?: number;
   upload_seconds?: number;
@@ -265,7 +299,7 @@ export interface TaskParams {
   script_timeout_seconds?: number;
   concurrency?: number;
   sort_by?: string;
-  backend_mode?: "" | "parallel" | "serial" | string;
+  backend_mode?: "" | BackendDispatchMode | string;
 }
 
 export type ReportTheme = "light" | "dark" | "ocean" | "paper";
@@ -547,6 +581,8 @@ export interface Measurement {
   samples?: Sample[];
   has_text?: boolean;
   text?: string;
+  script_color?: string;
+  script_background?: string;
   message?: string;
   reason?: string;
   reason_en?: string;
@@ -723,6 +759,41 @@ export interface TelegramSettings {
   disable_auto_report: boolean;
 }
 
+export interface CompatReverseTarget {
+  id: string;
+  url: string;
+  token?: string;
+  clear_token?: boolean;
+  has_token?: boolean;
+  token_hint?: string;
+  build_token?: string;
+  clear_build_token?: boolean;
+  has_build_token?: boolean;
+  build_token_hint?: string;
+  skip_cert_verify?: boolean;
+  ca_file?: string;
+  ca_pem?: string;
+  clear_ca?: boolean;
+  has_ca?: boolean;
+  upload_enabled?: boolean;
+  max_concurrent_nodes?: number;
+  pool_size?: number;
+  backend_id?: string;
+  version?: string;
+  enabled: boolean;
+}
+
+export interface CompatReverseClientStatus {
+  id: string;
+  url: string;
+  connected: boolean;
+  control_connected: boolean;
+  active_sessions: number;
+  pool_target: number;
+  last_error?: string;
+  last_connected_at?: string | null;
+}
+
 export interface CompatSettings {
   enabled: boolean;
   listen: string;
@@ -736,8 +807,10 @@ export interface CompatSettings {
   has_build_token?: boolean;
   build_token_hint?: string;
   upload_enabled: boolean;
+  max_concurrent_nodes?: number;
   backend_id: string;
   version: string;
+  reverse_targets?: CompatReverseTarget[];
 }
 
 export interface RuntimeStatus {
@@ -746,6 +819,7 @@ export interface RuntimeStatus {
   compat_running: boolean;
   compat_url?: string;
   compat_error?: string;
+  compat_reverse?: CompatReverseClientStatus[];
 }
 
 export interface GeoSourceStatus {
@@ -889,6 +963,7 @@ export interface ScriptDetail {
   version: string;
   description?: string;
   kind?: string;
+  format?: "" | "auto" | "shione" | "miaospeed" | string;
   item_id: string;
   enabled: boolean;
   code?: string;

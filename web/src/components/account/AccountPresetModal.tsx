@@ -10,7 +10,13 @@ import { t } from "@/i18n";
 import { useToast } from "@/context/ToastContext";
 import { apiPost, apiPut } from "@/lib/api";
 import { MiB } from "@/lib/format";
-import { Modal, SearchInput, Select, Toggle } from "@/components/ui";
+import {
+  Modal,
+  SearchInput,
+  SegmentedControl,
+  Select,
+  Toggle,
+} from "@/components/ui";
 import { BackendPicker, type BackendPickerItem } from "@/components/BackendPicker";
 import {
   CATEGORY_LABELS,
@@ -21,6 +27,7 @@ import {
   type PresetFormState,
 } from "./accountHelpers";
 import type {
+  BackendDispatchMode,
   CatalogView,
   NodeFilter,
   Rule,
@@ -212,6 +219,13 @@ export function AccountPresetModal({
     }
     if (presetForm.sort_by) {
       params.sort_by = presetForm.sort_by;
+    }
+    if (
+      presetForm.backends.length >= 2 &&
+      (presetForm.backendMode === "serial" ||
+        presetForm.backendMode === "pipeline")
+    ) {
+      params.backend_mode = presetForm.backendMode;
     }
 
     const dlCap =
@@ -733,6 +747,36 @@ export function AccountPresetModal({
                   />
                 </label>
               </div>
+
+              {presetForm.backends.length >= 2 && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2.5">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-semibold text-[var(--ink)]">
+                      {t("多后端调度模式")}
+                    </div>
+                    <p className="text-[11px] text-[var(--muted)]">
+                      {presetForm.backendMode === "serial"
+                        ? t("按所选顺序逐一执行各测速后端，避免节点同时被多端压测互相干扰。")
+                        : presetForm.backendMode === "pipeline"
+                          ? t("前一个测速后端产出首个节点进度后即启动下一个后端，兼顾总耗时与出口带宽错峰。")
+                          : t("所有已选测速后端同时并行执行，总耗时更短（默认）。")}
+                    </p>
+                  </div>
+                  <SegmentedControl<BackendDispatchMode>
+                    size="sm"
+                    ariaLabel={t("多后端调度模式")}
+                    value={presetForm.backendMode}
+                    onChange={(v) =>
+                      setPresetForm((p) => ({ ...p, backendMode: v }))
+                    }
+                    options={[
+                      { value: "parallel", label: t("并发联测") },
+                      { value: "pipeline", label: t("流水线") },
+                      { value: "serial", label: t("串行依次") },
+                    ]}
+                  />
+                </div>
+              )}
             </div>
           )}
         </div>

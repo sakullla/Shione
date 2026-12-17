@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronUp,
   Code2,
   Download,
   Edit3,
+  FileCode2,
   Globe,
   Loader2,
   Play,
@@ -58,6 +59,51 @@ const PURPOSE_META: Record<string, { group: string; label: string }> = {
 const TARGET_GROUPS = Array.from(
   new Set(Object.values(PURPOSE_META).map((m) => m.group))
 );
+
+const MAX_SCRIPT_FILE_BYTES = 512 * 1024;
+
+const MIAOSPEED_SCRIPT_TEMPLATE = `// MiaoSpeed / Koipy 兼容脚本（所有后端通用：本机 / Agent / Remote / MiaoSpeed）
+function handler() {
+  var resp = fetch("https://www.cloudflare.com/cdn-cgi/trace");
+  if (!resp || resp.status !== 200) {
+    return { text: "失败", background: "#ef4444" };
+  }
+  var m = String(resp.body || "").match(/loc=([A-Z]{2})/);
+  var region = m ? m[1] : "OK";
+  return { text: "解锁(" + region + ")", background: "#22c55e" };
+}
+`;
+
+const SHIONE_SCRIPT_TEMPLATE = `// Shione 原生脚本格式（使用 __request 经节点代理发起请求）
+function Export() {
+  var res = __request({ url: "https://www.cloudflare.com/cdn-cgi/trace", method: "GET" });
+  if (!res || res.status !== 200) {
+    return { status: "failed", text: "请求失败" };
+  }
+  var m = String(res.body || "").match(/loc=([A-Z]{2})/);
+  return { status: "success", text: m ? m[1] : "OK" };
+}
+`;
+
+function detectScriptFormatFromCode(
+  code: string
+): "miaospeed" | "shione" | "auto" {
+  if (/\bfunction\s+handler\s*\(/.test(code) || /\bconst\s+handler\s*=/.test(code)) {
+    return "miaospeed";
+  }
+  if (/\bfunction\s+Export\s*\(/.test(code) || /\b__request\s*\(/.test(code)) {
+    return "shione";
+  }
+  return "auto";
+}
+
+function slugFromFilename(filename: string): string {
+  const stem = filename.replace(/\.[^.]+$/, "").trim().toLowerCase();
+  return stem
+    .replace(/[^a-z0-9._-]+/g, "_")
+    .replace(/^[^a-z0-9]+/, "")
+    .slice(0, 48);
+}
 
 export function AdminTesting({
   subTab,
@@ -120,6 +166,7 @@ export function AdminTesting({
   const [scriptStatusFilter, setScriptStatusFilter] = useState("all");
   const [scriptModalOpen, setScriptModalOpen] = useState(false);
   const [scriptEditId, setScriptEditId] = useState<string | null>(null);
+  const scriptFileInputRef = useRef<HTMLInputElement | null>(null);
   const [scriptForm, setScriptForm] = useState<{
     id: string;
     name: string;
@@ -127,6 +174,7 @@ export function AdminTesting({
     version: string;
     description: string;
     kind: string;
+    format: "auto" | "shione" | "miaospeed";
     timeout_seconds: number;
     enabled: boolean;
     code: string;
@@ -137,6 +185,7 @@ export function AdminTesting({
     version: "1",
     description: "",
     kind: "",
+    format: "auto",
     timeout_seconds: 20,
     enabled: true,
     code: "",
@@ -372,6 +421,10 @@ export function AdminTesting({
       const full = await api<ScriptDetail>(
         `/v1/admin/scripts/${encodeURIComponent(s.id)}`
       );
+      const fmt =
+        full.format === "shione" || full.format === "miaospeed"
+          ? full.format
+          : "auto";
       setScriptEditId(full.id);
       setScriptForm({
         id: full.id,
@@ -380,6 +433,7 @@ export function AdminTesting({
         version: full.version || "1",
         description: full.description || "",
         kind: full.kind || "",
+        format: fmt,
         timeout_seconds: full.timeout_seconds || 20,
         enabled: full.enabled,
         code: full.code || "",
@@ -390,9 +444,57 @@ export function AdminTesting({
     }
   }
 
+  function handleScriptFileImport(file: File) {
+    if (file.size > MAX_SCRIPT_FILE_BYTES) {
+      toast(t("脚本文件超过 512 KiB 上限。"), "error");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result || "");
+      const detected = detectScriptFormatFromCode(text);
+      const slug = slugFromFilename(file.name);
+      setScriptForm((prev) => ({
+        ...prev,
+        code: text,
+        format: detected !== "auto" ? detected : prev.format,
+        ...(!scriptEditId && slug
+          ? {
+              id: prev.id.trim() ? prev.id : slug,
+              name: prev.name.trim() ? prev.name : slug,
+              item_id: prev.item_id.trim() ? prev.item_id : `script.${slug}`,
+            }
+          : {}),
+      }));
+      toast(t("已导入脚本文件「{0}」。", file.name), "ok");
+    };
+    reader.readAsText(file);
+  }
+
+  async function applyScriptTemplate(kind: "miaospeed" | "shione") {
+    if (scriptForm.code.trim()) {
+      const ok = await confirm({
+        title: t("替换为示例模板？"),
+        message: t("当前编辑器中已有脚本内容，插入模板将覆盖现有代码。"),
+        confirmText: t("确认替换"),
+      });
+      if (!ok) return;
+    }
+    setScriptForm((prev) => ({
+      ...prev,
+      format: kind,
+      code:
+        kind === "miaospeed"
+          ? MIAOSPEED_SCRIPT_TEMPLATE
+          : SHIONE_SCRIPT_TEMPLATE,
+    }));
+  }
+
   async function saveScript(e: React.FormEvent) {
     e.preventDefault();
     setScriptSaving(true);
+    const normalizedFormat =
+      scriptForm.format === "auto" ? "" : scriptForm.format;
     try {
       if (scriptEditId) {
         await apiPut(`/v1/admin/scripts/${encodeURIComponent(scriptEditId)}`, {
@@ -401,6 +503,7 @@ export function AdminTesting({
           version: scriptForm.version,
           description: scriptForm.description,
           ...(scriptForm.kind ? { kind: scriptForm.kind } : {}),
+          format: normalizedFormat,
           timeout_seconds: Number(scriptForm.timeout_seconds) || 20,
           enabled: scriptForm.enabled,
           code: scriptForm.code,
@@ -413,6 +516,7 @@ export function AdminTesting({
           version: scriptForm.version,
           description: scriptForm.description,
           ...(scriptForm.kind ? { kind: scriptForm.kind } : {}),
+          format: normalizedFormat,
           timeout_seconds: Number(scriptForm.timeout_seconds) || 20,
           enabled: scriptForm.enabled,
           source: scriptForm.code,
@@ -850,6 +954,7 @@ export function AdminTesting({
                     version: "1",
                     description: "",
                     kind: "",
+                    format: "auto",
                     timeout_seconds: 20,
                     enabled: true,
                     code: "",
@@ -921,6 +1026,21 @@ export function AdminTesting({
                         {s.version && (
                           <Badge tone="neutral">v{s.version}</Badge>
                         )}
+                        <Badge
+                          tone={
+                            s.format === "miaospeed"
+                              ? "info"
+                              : s.format === "shione"
+                                ? "brand"
+                                : "neutral"
+                          }
+                        >
+                          {s.format === "miaospeed"
+                            ? "MiaoSpeed"
+                            : s.format === "shione"
+                              ? "Shione"
+                              : t("自动识别")}
+                        </Badge>
                         {s.builtin && <Badge tone="neutral">{t("内置")}</Badge>}
                       </div>
                       {s.description && (
@@ -1390,29 +1510,108 @@ export function AdminTesting({
               </label>
             </div>
           </div>
-          <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
-            <span>{t("脚本说明（可选）")}</span>
-            <input
-              type="text"
-              value={scriptForm.description}
-              onChange={(e) =>
-                setScriptForm((p) => ({ ...p, description: e.target.value }))
-              }
-              className="field-input"
-            />
-          </label>
-          <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
-            <span>{t("脚本内容")}</span>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+              <span>{t("脚本格式")}</span>
+              <Select
+                ariaLabel={t("脚本格式")}
+                value={scriptForm.format}
+                onChange={(v) =>
+                  setScriptForm((p) => ({
+                    ...p,
+                    format: v as "auto" | "shione" | "miaospeed",
+                  }))
+                }
+                options={[
+                  { value: "auto", label: t("自动识别 (auto)") },
+                  {
+                    value: "miaospeed",
+                    label: t("MiaoSpeed / Koipy (handler / fetch)"),
+                  },
+                  {
+                    value: "shione",
+                    label: t("Shione 原生 (Export / __request)"),
+                  },
+                ]}
+              />
+            </label>
+            <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+              <span>{t("脚本说明（可选）")}</span>
+              <input
+                type="text"
+                value={scriptForm.description}
+                onChange={(e) =>
+                  setScriptForm((p) => ({ ...p, description: e.target.value }))
+                }
+                className="field-input"
+              />
+            </label>
+          </div>
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[var(--ink-2)]">
+                {t("脚本内容")}
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  ref={scriptFileInputRef}
+                  type="file"
+                  accept=".js,.mjs,.txt,text/javascript,application/javascript"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleScriptFileImport(f);
+                    e.target.value = "";
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => scriptFileInputRef.current?.click()}
+                  className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium"
+                >
+                  <Upload className="h-3 w-3" />
+                  {t("导入 .js 文件")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void applyScriptTemplate("miaospeed");
+                  }}
+                  className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium"
+                >
+                  <FileCode2 className="h-3 w-3" />
+                  {t("插入 MiaoSpeed 模板")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void applyScriptTemplate("shione");
+                  }}
+                  className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium"
+                >
+                  <Code2 className="h-3 w-3" />
+                  {t("插入 Shione 模板")}
+                </button>
+              </div>
+            </div>
             <textarea
-              rows={8}
+              rows={9}
               required
               value={scriptForm.code}
               onChange={(e) =>
                 setScriptForm((p) => ({ ...p, code: e.target.value }))
               }
+              placeholder={t(
+                "粘贴 MiaoSpeed handler() 或 Shione Export() 脚本，或点击上方按钮导入 .js 文件…"
+              )}
               className="field-input font-mono text-xs"
             />
-          </label>
+            <p className="text-[11px] text-[var(--muted)]">
+              {t(
+                "支持全后端运行（本机 / Agent / Remote / MiaoSpeed）：MiaoSpeed 格式提供 handler()、fetch()、netcat()、safeParse()、get()；Shione 格式提供 Export() 与 __request()。"
+              )}
+            </p>
+          </div>
           <Toggle
             checked={scriptForm.enabled}
             onChange={(v) => setScriptForm((p) => ({ ...p, enabled: v }))}

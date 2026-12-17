@@ -9,6 +9,7 @@ import { navigateTo } from "@/lib/router";
 import { Badge, Card, EmptyState } from "@/components/ui";
 import { AccountPresetModal } from "./AccountPresetModal";
 import {
+  backendModeLabel,
   EMPTY_PRESET_FORM,
   hasRuleFilter,
   hasRuleParams,
@@ -397,6 +398,13 @@ export function AccountPresetsSection({
                                       {t("并发 {0}", r.params.concurrency)}
                                     </span>
                                   ) : null}
+                                  {(r.params?.backend_mode === "pipeline" ||
+                                    r.params?.backend_mode === "serial") && (
+                                    <span>
+                                      {t("调度模式")}：
+                                      {backendModeLabel(r.params.backend_mode)}
+                                    </span>
+                                  )}
                                   {r.per_node_limit?.download_bytes ? (
                                     <span>
                                       {t("单节点下载上限")}{" "}

@@ -608,9 +608,7 @@ export function ProbeStudioModal({
                   options={[
                     { value: "", label: t("控制端直接请求") },
                     ...backends
-                      .filter(
-                        (b) => b.kind !== "miaospeed" && b.state === "online"
-                      )
+                      .filter((b) => b.state === "online")
                       .map((b) => ({ value: b.id, label: b.name })),
                   ]}
                 />

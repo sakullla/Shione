@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronUp,
   Copy,
@@ -7,14 +8,17 @@ import {
   Layers,
   Loader2,
   Play,
+  Plus,
   Radio,
   Send,
   Trash2,
+  Wifi,
+  WifiOff,
 } from "lucide-react";
 import { t } from "@/i18n";
 import { useToast } from "@/context/ToastContext";
 import { apiPost, apiPut } from "@/lib/api";
-import { copyText } from "@/lib/format";
+import { copyText, formatDateTime } from "@/lib/format";
 import {
   AlertBanner,
   Badge,
@@ -25,11 +29,27 @@ import {
 } from "@/components/ui";
 import type {
   AdminBackendDetail,
+  CompatReverseClientStatus,
+  CompatReverseTarget,
   CompatSettings,
   SubStoreSettings,
   SystemSettingsView,
   TelegramSettings,
 } from "@/types/api";
+
+function cloneReverseTargetsForEdit(
+  list?: CompatReverseTarget[]
+): CompatReverseTarget[] {
+  return (list || []).map((item) => ({
+    ...item,
+    token: "",
+    clear_token: false,
+    build_token: "",
+    clear_build_token: false,
+    ca_pem: "",
+    clear_ca: false,
+  }));
+}
 
 type IntegrationTab = "all" | "telegram" | "substore" | "compat";
 
@@ -72,16 +92,32 @@ export function AdminIntegrations({
   const [subSaving, setSubSaving] = useState(false);
   const [subTesting, setSubTesting] = useState(false);
 
-  // Koipy Compat Server state
+  // Koipy Compat Server + Outbound Reverse msr-v1 state
   const [compat, setCompat] = useState<CompatSettings>({
     ...settings.compat,
     token: "",
     clear_token: false,
     build_token: "",
     clear_build_token: false,
+    reverse_targets: cloneReverseTargetsForEdit(settings.compat?.reverse_targets),
   });
   const [compatAdv, setCompatAdv] = useState(false);
+  const [expandedReverseId, setExpandedReverseId] = useState<string>("");
   const [compatSaving, setCompatSaving] = useState(false);
+
+  const reverseStatusById = useMemo(() => {
+    const map = new Map<string, CompatReverseClientStatus>();
+    for (const st of settings.runtime?.compat_reverse || []) {
+      map.set(st.id, st);
+    }
+    return map;
+  }, [settings.runtime?.compat_reverse]);
+
+  const reverseSummary = useMemo(() => {
+    const list = settings.runtime?.compat_reverse || [];
+    const connected = list.filter((s) => s.connected).length;
+    return { total: list.length, connected };
+  }, [settings.runtime?.compat_reverse]);
 
   useEffect(() => {
     setTg({ ...settings.telegram, token: "", clear_token: false });
@@ -92,8 +128,61 @@ export function AdminIntegrations({
       clear_token: false,
       build_token: "",
       clear_build_token: false,
+      reverse_targets: cloneReverseTargetsForEdit(
+        settings.compat?.reverse_targets
+      ),
     });
   }, [settings]);
+
+  function addReverseTarget() {
+    const existingIds = new Set(
+      (compat.reverse_targets || []).map((x) => x.id.trim())
+    );
+    let idx = (compat.reverse_targets || []).length + 1;
+    while (existingIds.has(`reverse-${idx}`)) idx++;
+    const newId = `reverse-${idx}`;
+    const next: CompatReverseTarget = {
+      id: newId,
+      url: "",
+      token: "",
+      clear_token: false,
+      build_token: "",
+      clear_build_token: false,
+      skip_cert_verify: false,
+      ca_pem: "",
+      clear_ca: false,
+      upload_enabled: false,
+      max_concurrent_nodes: 0,
+      pool_size: 1,
+      backend_id: "",
+      version: "",
+      enabled: true,
+    };
+    setCompat((p) => ({
+      ...p,
+      reverse_targets: [...(p.reverse_targets || []), next],
+    }));
+    setExpandedReverseId(newId);
+  }
+
+  function updateReverseTarget(
+    index: number,
+    patch: Partial<CompatReverseTarget>
+  ) {
+    setCompat((p) => ({
+      ...p,
+      reverse_targets: (p.reverse_targets || []).map((item, i) =>
+        i === index ? { ...item, ...patch } : item
+      ),
+    }));
+  }
+
+  function removeReverseTarget(index: number) {
+    setCompat((p) => ({
+      ...p,
+      reverse_targets: (p.reverse_targets || []).filter((_, i) => i !== index),
+    }));
+  }
 
   async function saveTelegram(e: React.FormEvent) {
     e.preventDefault();
@@ -168,14 +257,41 @@ export function AdminIntegrations({
     e.preventDefault();
     setCompatSaving(true);
     try {
+      const normalizedReverse = (compat.reverse_targets || []).map((item) => ({
+        id: (item.id || "").trim(),
+        url: (item.url || "").trim(),
+        token: item.clear_token ? "" : (item.token || "").trim(),
+        clear_token: Boolean(item.clear_token),
+        build_token: item.clear_build_token
+          ? ""
+          : (item.build_token || "").trim(),
+        clear_build_token: Boolean(item.clear_build_token),
+        skip_cert_verify: Boolean(item.skip_cert_verify),
+        ca_pem: item.clear_ca ? "" : (item.ca_pem || "").trim(),
+        clear_ca: Boolean(item.clear_ca),
+        upload_enabled: Boolean(item.upload_enabled),
+        max_concurrent_nodes: Math.max(
+          0,
+          Number(item.max_concurrent_nodes) || 0
+        ),
+        pool_size: Math.max(0, Math.min(16, Number(item.pool_size) || 0)),
+        backend_id: (item.backend_id || "").trim(),
+        version: (item.version || "").trim(),
+        enabled: Boolean(item.enabled),
+      }));
       await apiPut("/v1/admin/settings/compat", {
         ...compat,
         token: compat.clear_token ? "" : compat.token || "",
         clear_token: Boolean(compat.clear_token),
         build_token: compat.clear_build_token ? "" : compat.build_token || "",
         clear_build_token: Boolean(compat.clear_build_token),
+        max_concurrent_nodes: Math.max(
+          0,
+          Number(compat.max_concurrent_nodes) || 0
+        ),
+        reverse_targets: normalizedReverse,
       });
-      toast(t("Koipy 兼容服务端已保存并热生效。"), "ok");
+      toast(t("Koipy 兼容服务端与反向回连配置已保存并热生效。"), "ok");
       await onReload();
     } catch (err) {
       toast(
@@ -563,10 +679,23 @@ export function AdminIntegrations({
               <Badge dot tone={settings.runtime?.compat_running ? "ok" : "neutral"}>
                 {settings.runtime?.compat_running ? t("监听中") : t("未启用")}
               </Badge>
+              {reverseSummary.total > 0 && (
+                <Badge
+                  dot
+                  tone={reverseSummary.connected > 0 ? "ok" : "warn"}
+                  className="tabular-nums"
+                >
+                  {t(
+                    "反向回连 {0}/{1}",
+                    reverseSummary.connected,
+                    reverseSummary.total
+                  )}
+                </Badge>
+              )}
             </span>
           }
           subtitle={t(
-            "对外暴露 MiaoSpeed 兼容 WebSocket 服务端，供 Koipy / Miaospeed 客户端接入。"
+            "对外提供 MiaoSpeed 正向 WSS 服务端，并支持通过 msr-v1 主动反向回连至上游 Koipy 控制端。"
           )}
         >
           {settings.runtime?.compat_error && (
@@ -786,6 +915,26 @@ export function AdminIntegrations({
                         className="field-input"
                       />
                     </label>
+                    <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                      <span>{t("最大并发节点数 (0 = 默认)")}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={128}
+                        value={compat.max_concurrent_nodes || ""}
+                        onChange={(e) =>
+                          setCompat((p) => ({
+                            ...p,
+                            max_concurrent_nodes: Math.max(
+                              0,
+                              Number(e.target.value) || 0
+                            ),
+                          }))
+                        }
+                        placeholder="4"
+                        className="field-input tabular-nums"
+                      />
+                    </label>
                   </div>
                   <Toggle
                     checked={Boolean(compat.upload_enabled)}
@@ -794,6 +943,432 @@ export function AdminIntegrations({
                     }
                     label={t("允许通过兼容入口执行上传测速")}
                   />
+                </div>
+              )}
+            </div>
+
+            {/* Outbound msr-v1 Reverse Client Targets */}
+            <div className="space-y-3 border-t border-[var(--line)] pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-[var(--ink)]">
+                    {t("反向回连目标 (msr-v1)")}
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-[var(--muted)]">
+                    {t(
+                      "让 Shione 主动发起 msr-v1 控制链与会话连接池回连上游 Koipy 或 Shione，无需开放入站端口。"
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={addReverseTarget}
+                  className="btn-secondary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {t("添加回连目标")}
+                </button>
+              </div>
+
+              {(compat.reverse_targets || []).length === 0 ? (
+                <div className="rounded-xl border border-dashed border-[var(--line-strong)] bg-[var(--surface-2)]/25 px-4 py-4 text-center text-xs text-[var(--muted)]">
+                  {t("尚未配置反向回连目标。点击右上角「添加回连目标」可回连上游原版 Koipy。")}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {(compat.reverse_targets || []).map((target, idx) => {
+                    const st = reverseStatusById.get(target.id.trim());
+                    const isExpanded =
+                      expandedReverseId === target.id || !target.url.trim();
+                    return (
+                      <div
+                        key={idx}
+                        className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/25 p-3.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-wrap items-center gap-2">
+                            <span className="font-mono text-xs font-semibold text-[var(--ink)]">
+                              {target.id.trim() || `#${idx + 1}`}
+                            </span>
+                            <Badge tone={target.enabled ? "brand" : "neutral"}>
+                              {target.enabled ? t("已启用") : t("已停用")}
+                            </Badge>
+                            {st && (
+                              <>
+                                <Badge
+                                  tone={st.connected ? "ok" : "warn"}
+                                  className="tabular-nums"
+                                >
+                                  {st.connected ? (
+                                    <>
+                                      <Wifi className="h-3 w-3" />
+                                      {t(
+                                        "已连接 · {0}/{1} 会话",
+                                        st.active_sessions,
+                                        st.pool_target
+                                      )}
+                                    </>
+                                  ) : (
+                                    <>
+                                      <WifiOff className="h-3 w-3" />
+                                      {t("未连接")}
+                                    </>
+                                  )}
+                                </Badge>
+                                {st.control_connected && (
+                                  <Badge tone="info">{t("控制链已连接")}</Badge>
+                                )}
+                              </>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <Toggle
+                              checked={Boolean(target.enabled)}
+                              onChange={(v) =>
+                                updateReverseTarget(idx, { enabled: v })
+                              }
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedReverseId(
+                                  isExpanded ? "" : target.id
+                                )
+                              }
+                              className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--muted)] hover:text-[var(--ink)]"
+                            >
+                              {isExpanded ? t("收起") : t("展开")}
+                              {isExpanded ? (
+                                <ChevronUp className="h-3.5 w-3.5" />
+                              ) : (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => removeReverseTarget(idx)}
+                              aria-label={t("删除")}
+                              className="btn-ghost rounded-lg p-1.5 text-[var(--muted)] hover:text-[var(--bad)]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {st && (st.last_connected_at || st.last_error) && (
+                          <div className="mt-2 space-y-1.5 text-[11px]">
+                            {st.last_connected_at && (
+                              <div className="tabular-nums text-[var(--muted)]">
+                                {t("最近连接")}：{formatDateTime(st.last_connected_at)}
+                              </div>
+                            )}
+                            {st.last_error && (
+                              <div className="flex items-start gap-1.5 rounded-xl border border-[var(--bad-line)] bg-[var(--bad-soft)]/50 px-2.5 py-1.5 text-[var(--bad)]">
+                                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                                <span className="break-words">{st.last_error}</span>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                          <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                            <span>{t("目标 ID")}</span>
+                            <input
+                              type="text"
+                              required
+                              value={target.id}
+                              onChange={(e) => {
+                                const nextId = e.target.value;
+                                if (expandedReverseId === target.id) {
+                                  setExpandedReverseId(nextId);
+                                }
+                                updateReverseTarget(idx, { id: nextId });
+                              }}
+                              placeholder="koipy-upstream-1"
+                              className="field-input font-mono text-xs"
+                            />
+                          </label>
+                          <label className="space-y-1 text-xs font-medium text-[var(--ink-2)] sm:col-span-2">
+                            <span>{t("回连 WebSocket 地址 (ws:// 或 wss://)")}</span>
+                            <input
+                              type="text"
+                              required
+                              value={target.url}
+                              onChange={(e) =>
+                                updateReverseTarget(idx, {
+                                  url: e.target.value,
+                                })
+                              }
+                              placeholder="wss://koipy.example.com/v1/compat/reverse/node1"
+                              className="field-input font-mono text-xs"
+                            />
+                          </label>
+                        </div>
+
+                        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                            <div className="flex items-center justify-between gap-2">
+                              <span>
+                                {t("连接 Token")}
+                                {target.has_token && (
+                                  <span className="ml-1 font-normal text-[var(--muted)]">
+                                    ({target.token_hint || t("已配置")})
+                                  </span>
+                                )}
+                              </span>
+                              {target.has_token && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateReverseTarget(idx, {
+                                      clear_token: !target.clear_token,
+                                      token: !target.clear_token
+                                        ? ""
+                                        : target.token,
+                                    })
+                                  }
+                                  className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                                    target.clear_token
+                                      ? "bg-[var(--bad-soft)] text-[var(--bad)]"
+                                      : "text-[var(--muted)] hover:text-[var(--bad)]"
+                                  }`}
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                  {target.clear_token
+                                    ? t("保存时清除")
+                                    : t("清除密钥")}
+                                </button>
+                              )}
+                            </div>
+                            <input
+                              type="password"
+                              required={Boolean(target.enabled && !target.has_token)}
+                              disabled={Boolean(target.clear_token)}
+                              value={target.token || ""}
+                              onChange={(e) =>
+                                updateReverseTarget(idx, {
+                                  token: e.target.value,
+                                  clear_token: false,
+                                })
+                              }
+                              placeholder={
+                                target.clear_token
+                                  ? t("保存后将清空连接 Token")
+                                  : target.has_token
+                                    ? t("留空保持不变")
+                                    : t("输入对端反向连接 Token")
+                              }
+                              className="field-input font-mono text-xs"
+                            />
+                          </div>
+
+                          <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                            <div className="flex items-center justify-between gap-2">
+                              <span>
+                                Build Token
+                                {target.has_build_token && (
+                                  <span className="ml-1 font-normal text-[var(--muted)]">
+                                    ({target.build_token_hint || t("已配置")})
+                                  </span>
+                                )}
+                              </span>
+                              {target.has_build_token && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateReverseTarget(idx, {
+                                      clear_build_token:
+                                        !target.clear_build_token,
+                                      build_token: !target.clear_build_token
+                                        ? ""
+                                        : target.build_token,
+                                    })
+                                  }
+                                  className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                                    target.clear_build_token
+                                      ? "bg-[var(--bad-soft)] text-[var(--bad)]"
+                                      : "text-[var(--muted)] hover:text-[var(--bad)]"
+                                  }`}
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                  {target.clear_build_token
+                                    ? t("保存时清除")
+                                    : t("清除密钥")}
+                                </button>
+                              )}
+                            </div>
+                            <input
+                              type="password"
+                              disabled={Boolean(target.clear_build_token)}
+                              value={target.build_token || ""}
+                              onChange={(e) =>
+                                updateReverseTarget(idx, {
+                                  build_token: e.target.value,
+                                  clear_build_token: false,
+                                })
+                              }
+                              placeholder={
+                                target.clear_build_token
+                                  ? t("保存后将清空已保存的 Build Token")
+                                  : t("可选，留空保持不变")
+                              }
+                              className="field-input font-mono text-xs"
+                            />
+                          </div>
+                        </div>
+
+                        {isExpanded && (
+                          <div className="mt-3 space-y-3 border-t border-[var(--line)] pt-3">
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                                <span>{t("绑定的测速后端")}</span>
+                                <Select
+                                  ariaLabel={t("绑定的测速后端")}
+                                  value={target.backend_id || ""}
+                                  onChange={(v) =>
+                                    updateReverseTarget(idx, { backend_id: v })
+                                  }
+                                  options={[
+                                    { value: "", label: t("默认本机执行器") },
+                                    ...backends.map((b) => ({
+                                      value: b.id,
+                                      label: `${b.name} (${b.id})`,
+                                    })),
+                                  ]}
+                                />
+                              </label>
+                              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                                <span>{t("会话池大小 (0–16)")}</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={16}
+                                  value={target.pool_size ?? 1}
+                                  onChange={(e) =>
+                                    updateReverseTarget(idx, {
+                                      pool_size: Math.max(
+                                        0,
+                                        Math.min(16, Number(e.target.value) || 0)
+                                      ),
+                                    })
+                                  }
+                                  className="field-input tabular-nums"
+                                />
+                              </label>
+                              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                                <span>{t("最大并发节点数 (0 = 默认)")}</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={128}
+                                  value={target.max_concurrent_nodes || ""}
+                                  onChange={(e) =>
+                                    updateReverseTarget(idx, {
+                                      max_concurrent_nodes: Math.max(
+                                        0,
+                                        Number(e.target.value) || 0
+                                      ),
+                                    })
+                                  }
+                                  placeholder="4"
+                                  className="field-input tabular-nums"
+                                />
+                              </label>
+                              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                                <span>{t("通告版本")}</span>
+                                <input
+                                  type="text"
+                                  value={target.version || ""}
+                                  onChange={(e) =>
+                                    updateReverseTarget(idx, {
+                                      version: e.target.value,
+                                    })
+                                  }
+                                  placeholder="Shione"
+                                  className="field-input text-xs"
+                                />
+                              </label>
+                            </div>
+
+                            <div className="flex flex-wrap gap-5">
+                              <Toggle
+                                checked={Boolean(target.upload_enabled)}
+                                onChange={(v) =>
+                                  updateReverseTarget(idx, { upload_enabled: v })
+                                }
+                                label={t("允许上传测速")}
+                              />
+                              <Toggle
+                                checked={Boolean(target.skip_cert_verify)}
+                                onChange={(v) =>
+                                  updateReverseTarget(idx, {
+                                    skip_cert_verify: v,
+                                  })
+                                }
+                                label={t("跳过 TLS 证书校验")}
+                              />
+                            </div>
+
+                            <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                              <div className="flex items-center justify-between gap-2">
+                                <span>
+                                  {t("自定义 CA 证书 PEM（可选）")}
+                                  {target.has_ca && (
+                                    <span className="ml-1 font-normal text-[var(--ok)]">
+                                      ({t("已配置")})
+                                    </span>
+                                  )}
+                                </span>
+                                {target.has_ca && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateReverseTarget(idx, {
+                                        clear_ca: !target.clear_ca,
+                                        ca_pem: !target.clear_ca
+                                          ? ""
+                                          : target.ca_pem,
+                                      })
+                                    }
+                                    className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                                      target.clear_ca
+                                        ? "bg-[var(--bad-soft)] text-[var(--bad)]"
+                                        : "text-[var(--muted)] hover:text-[var(--bad)]"
+                                    }`}
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                    {target.clear_ca
+                                      ? t("保存时清除")
+                                      : t("清除证书")}
+                                  </button>
+                                )}
+                              </div>
+                              <textarea
+                                rows={3}
+                                disabled={Boolean(target.clear_ca)}
+                                value={target.ca_pem || ""}
+                                onChange={(e) =>
+                                  updateReverseTarget(idx, {
+                                    ca_pem: e.target.value,
+                                    clear_ca: false,
+                                  })
+                                }
+                                placeholder={
+                                  target.clear_ca
+                                    ? t("保存后将清空自定义 CA 证书")
+                                    : target.has_ca
+                                      ? t("留空保持现有 CA 证书不变")
+                                      : "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"
+                                }
+                                className="field-input font-mono text-[11px]"
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

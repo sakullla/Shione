@@ -25,7 +25,11 @@ import {
   Select,
   Toggle,
 } from "@/components/ui";
-import { SpeedLimitsFields } from "./SpeedLimitsFields";
+import {
+  EMPTY_SPEED_LIMITS,
+  normalizeSpeedLimits,
+  SpeedLimitsFields,
+} from "./SpeedLimitsFields";
 import type {
   AdminBackendDetail,
   AgentCommands,
@@ -38,6 +42,22 @@ import type {
 
 type CmdTab = "compose" | "docker" | "shell";
 
+export interface KoipyViewHint {
+  hasToken: boolean;
+  tokenHint?: string;
+  hasBuildToken: boolean;
+  buildTokenHint?: string;
+  hasProxy?: boolean;
+  proxyHint?: string;
+  hasCA?: boolean;
+  hasClientCert?: boolean;
+  hasClientKey?: boolean;
+  version?: string;
+  connected?: boolean;
+  controlConnected?: boolean;
+  activeSessions?: number;
+}
+
 export const DEFAULT_KOIPY_SPEC: KoipySlaveSpec = {
   id: "",
   name: "",
@@ -48,11 +68,25 @@ export const DEFAULT_KOIPY_SPEC: KoipySlaveSpec = {
   clear_token: false,
   build_token: "",
   clear_build_token: false,
+  invoker: "",
+  proxy: "",
+  clear_proxy: false,
+  speed_files: [],
+  pool_size: 0,
   tls: false,
   skip_cert_verify: false,
+  mtls: false,
+  ca_pem: "",
+  clear_ca: false,
+  cert_pem: "",
+  clear_client_cert: false,
+  key_pem: "",
+  clear_client_key: false,
   api_version: 2,
   option: {},
   hidden: false,
+  max_concurrent_nodes: 0,
+  ...EMPTY_SPEED_LIMITS,
 };
 
 /** Clone and preserve all 13 KoipyOptionConfigs fields without dropping any. */
@@ -269,12 +303,7 @@ export function AddOrKoipyBackendModal({
   setIssuedSaved: (v: boolean) => void;
   onCreateEnrollment: (e: React.FormEvent) => void;
   koipyEditId: string | null;
-  koipyViewHint: {
-    hasToken: boolean;
-    tokenHint?: string;
-    hasBuildToken: boolean;
-    buildTokenHint?: string;
-  } | null;
+  koipyViewHint: KoipyViewHint | null;
   koipyTab: "form" | "yaml";
   setKoipyTab: (t: "form" | "yaml") => void;
   koipyForm: KoipySlaveSpec;
@@ -300,14 +329,30 @@ export function AddOrKoipyBackendModal({
   const [dnsDraft, setDnsDraft] = useState(normalizedDnsText);
   const dnsFocusedRef = useRef(false);
 
+  const normalizedSpeedFilesText = (koipyForm.speed_files || []).join("\n");
+  const [speedFilesDraft, setSpeedFilesDraft] = useState(
+    normalizedSpeedFilesText
+  );
+  const speedFilesFocusedRef = useRef(false);
+
   useEffect(() => {
     if (!open) {
       dnsFocusedRef.current = false;
+      speedFilesFocusedRef.current = false;
     }
     if (!dnsFocusedRef.current) {
       setDnsDraft(normalizedDnsText);
     }
-  }, [open, koipyEditId, koipyTab, normalizedDnsText]);
+    if (!speedFilesFocusedRef.current) {
+      setSpeedFilesDraft(normalizedSpeedFilesText);
+    }
+  }, [
+    open,
+    koipyEditId,
+    koipyTab,
+    normalizedDnsText,
+    normalizedSpeedFilesText,
+  ]);
 
   function updateKoipyOpt(patch: Partial<KoipyOptionConfigs>) {
     setKoipyForm((p) => ({
@@ -634,6 +679,9 @@ export function AddOrKoipyBackendModal({
                                   item.mode === "reverse"
                                     ? "reverse"
                                     : "forward",
+                                speed_files: item.speed_files
+                                  ? [...item.speed_files]
+                                  : [],
                                 option: cloneKoipyOption(item.option),
                               });
                               setKoipyTab("form");
@@ -649,6 +697,34 @@ export function AddOrKoipyBackendModal({
                 </div>
               ) : (
                 <form onSubmit={onSaveKoipy} className="space-y-4">
+                  {koipyEditId &&
+                    (koipyViewHint?.version || koipyForm.mode === "reverse") && (
+                      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/45 px-3.5 py-2.5 text-xs">
+                        {koipyViewHint?.version && (
+                          <Badge tone="info" className="font-mono">
+                            MiaoSpeed {koipyViewHint.version}
+                          </Badge>
+                        )}
+                        {koipyForm.mode === "reverse" && (
+                          <>
+                            <Badge
+                              tone={koipyViewHint?.connected ? "ok" : "warn"}
+                            >
+                              {koipyViewHint?.connected
+                                ? t(
+                                    "已回连 · {0} 会话",
+                                    koipyViewHint.activeSessions ?? 0
+                                  )
+                                : t("等待回连")}
+                            </Badge>
+                            {koipyViewHint?.controlConnected && (
+                              <Badge tone="brand">{t("控制链已连接")}</Badge>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                       <span>{t("节点 ID")}</span>
@@ -808,27 +884,318 @@ export function AddOrKoipyBackendModal({
                     </label>
                   </div>
 
-                  {koipyForm.mode === "forward" && (
-                    <div className="flex flex-wrap gap-5">
-                      <Toggle
-                        checked={Boolean(koipyForm.tls)}
-                        onChange={(v) =>
-                          setKoipyForm((p) => ({ ...p, tls: v }))
-                        }
-                        label={t("启用 TLS (wss://)")}
-                      />
-                      {koipyForm.tls && (
+                  {koipyForm.mode === "forward" ? (
+                    <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/25 p-3.5">
+                      <div className="flex flex-wrap gap-5">
                         <Toggle
-                          checked={Boolean(koipyForm.skip_cert_verify)}
+                          checked={Boolean(koipyForm.tls)}
                           onChange={(v) =>
                             setKoipyForm((p) => ({
                               ...p,
-                              skip_cert_verify: v,
+                              tls: v,
+                              ...(v ? {} : { mtls: false }),
                             }))
                           }
-                          label={t("跳过证书校验")}
+                          label={t("启用 TLS (wss://)")}
                         />
+                        {koipyForm.tls && (
+                          <>
+                            <Toggle
+                              checked={Boolean(koipyForm.skip_cert_verify)}
+                              onChange={(v) =>
+                                setKoipyForm((p) => ({
+                                  ...p,
+                                  skip_cert_verify: v,
+                                }))
+                              }
+                              label={t("跳过证书校验")}
+                            />
+                            <Toggle
+                              checked={Boolean(koipyForm.mtls)}
+                              onChange={(v) =>
+                                setKoipyForm((p) => ({
+                                  ...p,
+                                  mtls: v,
+                                }))
+                              }
+                              label={t("启用 mTLS 双向认证")}
+                            />
+                          </>
+                        )}
+                      </div>
+
+                      <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span>
+                            {t("正向 HTTP / SOCKS5 代理（可选）")}
+                            {koipyViewHint?.hasProxy && (
+                              <span className="ml-1 font-normal text-[var(--muted)]">
+                                ({koipyViewHint.proxyHint || t("已配置")})
+                              </span>
+                            )}
+                          </span>
+                          {koipyEditId && koipyViewHint?.hasProxy && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setKoipyForm((p) => ({
+                                  ...p,
+                                  clear_proxy: !p.clear_proxy,
+                                  proxy: !p.clear_proxy ? "" : p.proxy,
+                                }))
+                              }
+                              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                                koipyForm.clear_proxy
+                                  ? "bg-[var(--bad-soft)] text-[var(--bad)]"
+                                  : "text-[var(--muted)] hover:text-[var(--bad)]"
+                              }`}
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              {koipyForm.clear_proxy
+                                ? t("保存时清除")
+                                : t("清除代理")}
+                            </button>
+                          )}
+                        </div>
+                        <input
+                          type="text"
+                          disabled={Boolean(koipyForm.clear_proxy)}
+                          value={koipyForm.proxy || ""}
+                          onChange={(e) =>
+                            setKoipyForm((p) => ({
+                              ...p,
+                              proxy: e.target.value,
+                              clear_proxy: false,
+                            }))
+                          }
+                          placeholder={
+                            koipyForm.clear_proxy
+                              ? t("保存后将清空代理配置")
+                              : koipyViewHint?.hasProxy
+                                ? t("留空保持原代理不变")
+                                : "http://user:pass@127.0.0.1:7890"
+                          }
+                          className="field-input font-mono text-xs"
+                        />
+                      </div>
+
+                      {koipyForm.tls && (
+                        <div className="space-y-3 border-t border-[var(--line)] pt-3">
+                          <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                            <div className="flex items-center justify-between gap-2">
+                              <span>
+                                {t("自定义 CA 证书 PEM（可选）")}
+                                {koipyViewHint?.hasCA && (
+                                  <span className="ml-1 font-normal text-[var(--ok)]">
+                                    ({t("已配置")})
+                                  </span>
+                                )}
+                              </span>
+                              {koipyEditId && koipyViewHint?.hasCA && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setKoipyForm((p) => ({
+                                      ...p,
+                                      clear_ca: !p.clear_ca,
+                                      ca_pem: !p.clear_ca ? "" : p.ca_pem,
+                                    }))
+                                  }
+                                  className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                                    koipyForm.clear_ca
+                                      ? "bg-[var(--bad-soft)] text-[var(--bad)]"
+                                      : "text-[var(--muted)] hover:text-[var(--bad)]"
+                                  }`}
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                  {koipyForm.clear_ca
+                                    ? t("保存时清除")
+                                    : t("清除证书")}
+                                </button>
+                              )}
+                            </div>
+                            <textarea
+                              rows={3}
+                              disabled={Boolean(koipyForm.clear_ca)}
+                              value={koipyForm.ca_pem || ""}
+                              onChange={(e) =>
+                                setKoipyForm((p) => ({
+                                  ...p,
+                                  ca_pem: e.target.value,
+                                  clear_ca: false,
+                                }))
+                              }
+                              placeholder={
+                                koipyForm.clear_ca
+                                  ? t("保存后将清空自定义 CA 证书")
+                                  : koipyViewHint?.hasCA
+                                    ? t("留空保持现有 CA 证书不变")
+                                    : "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"
+                              }
+                              className="field-input font-mono text-[11px]"
+                            />
+                          </div>
+
+                          {koipyForm.mtls && (
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                              <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span>
+                                    {t("mTLS 客户端证书 PEM")}
+                                    {koipyViewHint?.hasClientCert && (
+                                      <span className="ml-1 font-normal text-[var(--ok)]">
+                                        ({t("已配置")})
+                                      </span>
+                                    )}
+                                  </span>
+                                  {koipyEditId &&
+                                    koipyViewHint?.hasClientCert && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setKoipyForm((p) => ({
+                                            ...p,
+                                            clear_client_cert:
+                                              !p.clear_client_cert,
+                                            cert_pem: !p.clear_client_cert
+                                              ? ""
+                                              : p.cert_pem,
+                                          }))
+                                        }
+                                        className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                                          koipyForm.clear_client_cert
+                                            ? "bg-[var(--bad-soft)] text-[var(--bad)]"
+                                            : "text-[var(--muted)] hover:text-[var(--bad)]"
+                                        }`}
+                                      >
+                                        <Trash2 className="h-3 w-3" />
+                                        {koipyForm.clear_client_cert
+                                          ? t("保存时清除")
+                                          : t("清除证书")}
+                                      </button>
+                                    )}
+                                </div>
+                                <textarea
+                                  rows={3}
+                                  disabled={Boolean(koipyForm.clear_client_cert)}
+                                  value={koipyForm.cert_pem || ""}
+                                  onChange={(e) =>
+                                    setKoipyForm((p) => ({
+                                      ...p,
+                                      cert_pem: e.target.value,
+                                      clear_client_cert: false,
+                                    }))
+                                  }
+                                  placeholder={
+                                    koipyForm.clear_client_cert
+                                      ? t("保存后将清空客户端证书")
+                                      : koipyViewHint?.hasClientCert
+                                        ? t("留空保持现有证书不变")
+                                        : "-----BEGIN CERTIFICATE-----"
+                                  }
+                                  className="field-input font-mono text-[11px]"
+                                />
+                              </div>
+                              <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span>
+                                    {t("mTLS 客户端私钥 PEM")}
+                                    {koipyViewHint?.hasClientKey && (
+                                      <span className="ml-1 font-normal text-[var(--ok)]">
+                                        ({t("已配置")})
+                                      </span>
+                                    )}
+                                  </span>
+                                  {koipyEditId &&
+                                    koipyViewHint?.hasClientKey && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setKoipyForm((p) => ({
+                                            ...p,
+                                            clear_client_key:
+                                              !p.clear_client_key,
+                                            key_pem: !p.clear_client_key
+                                              ? ""
+                                              : p.key_pem,
+                                          }))
+                                        }
+                                        className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                                          koipyForm.clear_client_key
+                                            ? "bg-[var(--bad-soft)] text-[var(--bad)]"
+                                            : "text-[var(--muted)] hover:text-[var(--bad)]"
+                                        }`}
+                                      >
+                                        <Trash2 className="h-3 w-3" />
+                                        {koipyForm.clear_client_key
+                                          ? t("保存时清除")
+                                          : t("清除私钥")}
+                                      </button>
+                                    )}
+                                </div>
+                                <textarea
+                                  rows={3}
+                                  disabled={Boolean(koipyForm.clear_client_key)}
+                                  value={koipyForm.key_pem || ""}
+                                  onChange={(e) =>
+                                    setKoipyForm((p) => ({
+                                      ...p,
+                                      key_pem: e.target.value,
+                                      clear_client_key: false,
+                                    }))
+                                  }
+                                  placeholder={
+                                    koipyForm.clear_client_key
+                                      ? t("保存后将清空客户端私钥")
+                                      : koipyViewHint?.hasClientKey
+                                        ? t("留空保持现有私钥不变")
+                                        : "-----BEGIN PRIVATE KEY-----"
+                                  }
+                                  className="field-input font-mono text-[11px]"
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
                       )}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                        <span>{t("反向连接池大小 (0–16，0 = 默认)")}</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={16}
+                          value={koipyForm.pool_size || ""}
+                          onChange={(e) =>
+                            setKoipyForm((p) => ({
+                              ...p,
+                              pool_size: Math.max(
+                                0,
+                                Math.min(16, Number(e.target.value) || 0)
+                              ),
+                            }))
+                          }
+                          placeholder="1"
+                          className="field-input tabular-nums"
+                        />
+                      </label>
+                      <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                        <span>{t("调用方标识 (invoker，可选)")}</span>
+                        <input
+                          type="text"
+                          value={koipyForm.invoker || ""}
+                          onChange={(e) =>
+                            setKoipyForm((p) => ({
+                              ...p,
+                              invoker: e.target.value,
+                            }))
+                          }
+                          placeholder={t("默认自动沿用 Telegram Bot ID")}
+                          className="field-input font-mono text-xs"
+                        />
+                      </label>
                     </div>
                   )}
 
@@ -840,7 +1207,9 @@ export function AddOrKoipyBackendModal({
                       className="flex w-full items-center justify-between px-3.5 py-2.5 text-xs font-medium text-[var(--ink-2)]"
                     >
                       <span>
-                        {t("高级选项（Build Token / API 版本 / 完整测速与探测参数）")}
+                        {t(
+                          "高级选项（Invoker / Build Token / 测速池 / 探测与覆写上限）"
+                        )}
                       </span>
                       {koipyAdvOpen ? (
                         <ChevronUp className="h-4 w-4" />
@@ -930,18 +1299,70 @@ export function AddOrKoipyBackendModal({
                             />
                           </label>
 
+                          {koipyForm.mode === "forward" && (
+                            <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                              <span>{t("调用方标识 (invoker，可选)")}</span>
+                              <input
+                                type="text"
+                                value={koipyForm.invoker || ""}
+                                onChange={(e) =>
+                                  setKoipyForm((p) => ({
+                                    ...p,
+                                    invoker: e.target.value,
+                                  }))
+                                }
+                                placeholder={t("默认自动沿用 Telegram Bot ID")}
+                                className="field-input font-mono text-xs"
+                              />
+                            </label>
+                          )}
+
                           <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                            <span>Download URL</span>
+                            <span>{t("最大并发节点数 (0 = 默认)")}</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={128}
+                              value={koipyForm.max_concurrent_nodes || ""}
+                              onChange={(e) =>
+                                setKoipyForm((p) => ({
+                                  ...p,
+                                  max_concurrent_nodes: Math.max(
+                                    0,
+                                    Number(e.target.value) || 0
+                                  ),
+                                }))
+                              }
+                              placeholder="1"
+                              className="field-input tabular-nums"
+                            />
+                          </label>
+
+                          <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                            <div className="flex items-center justify-between gap-2">
+                              <span>Download URL</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateKoipyOpt({
+                                    DownloadURL: "DYNAMIC:ALL",
+                                  })
+                                }
+                                className="rounded-md border border-[var(--brand-line)] bg-[var(--brand-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--brand-ink)] hover:opacity-90"
+                              >
+                                DYNAMIC:ALL
+                              </button>
+                            </div>
                             <input
                               type="text"
                               value={koipyForm.option?.DownloadURL || ""}
                               onChange={(e) =>
                                 updateKoipyOpt({ DownloadURL: e.target.value })
                               }
-                              placeholder="https://speed.cloudflare.com/__down?bytes=..."
+                              placeholder="https://speed.cloudflare.com/__down?bytes=... 或 DYNAMIC:ALL"
                               className="field-input text-xs"
                             />
-                          </label>
+                          </div>
                           <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                             <span>Upload URL</span>
                             <input
@@ -954,6 +1375,62 @@ export function AddOrKoipyBackendModal({
                               className="field-input text-xs"
                             />
                           </label>
+
+                          <div className="space-y-1 text-xs font-medium text-[var(--ink-2)] sm:col-span-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span>
+                                {t("动态测速文件池 (speed_files，每行一个 URL)")}
+                              </span>
+                              {(koipyForm.speed_files || []).length > 0 && (
+                                <Badge tone="info" className="tabular-nums">
+                                  {t(
+                                    "{0} 个地址",
+                                    (koipyForm.speed_files || []).length
+                                  )}
+                                </Badge>
+                              )}
+                            </div>
+                            <textarea
+                              rows={3}
+                              value={speedFilesDraft}
+                              onFocus={() => {
+                                speedFilesFocusedRef.current = true;
+                              }}
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                setSpeedFilesDraft(raw);
+                                const list = raw
+                                  .split(/\r?\n/)
+                                  .map((s) => s.trim())
+                                  .filter(Boolean);
+                                setKoipyForm((p) => ({
+                                  ...p,
+                                  speed_files: list,
+                                }));
+                              }}
+                              onBlur={() => {
+                                speedFilesFocusedRef.current = false;
+                                const list = speedFilesDraft
+                                  .split(/\r?\n/)
+                                  .map((s) => s.trim())
+                                  .filter(Boolean);
+                                setKoipyForm((p) => ({
+                                  ...p,
+                                  speed_files: list,
+                                }));
+                                setSpeedFilesDraft(list.join("\n"));
+                              }}
+                              placeholder={
+                                "https://speed.cloudflare.com/__down?bytes=50000000\nhttps://cachefly.cachefly.net/100mb.test"
+                              }
+                              className="field-input font-mono text-[11px]"
+                            />
+                            <p className="text-[11px] font-normal text-[var(--muted)]">
+                              {t(
+                                "将 Download URL 设为 DYNAMIC:ALL 时，每次测速会从上方地址池动态选取测速文件。"
+                              )}
+                            </p>
+                          </div>
 
                           <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                             <span>{t("下载时长（秒）")}</span>
@@ -1121,6 +1598,22 @@ export function AddOrKoipyBackendModal({
                           </label>
                         </div>
 
+                        <div className="border-t border-[var(--line)] pt-3">
+                          <SpeedLimitsFields
+                            value={normalizeSpeedLimits(koipyForm)}
+                            onChange={(speed) =>
+                              setKoipyForm((p) => ({ ...p, ...speed }))
+                            }
+                            title={t(
+                              "任务级测速时长与线程覆写限制（0 = 沿用全局设置）"
+                            )}
+                            subtitle={t(
+                              "任务发起时指定的时长与线程会按需覆写发往 MiaoSpeed 的请求参数，并受此上限约束。"
+                            )}
+                            globalReference={settings.speed}
+                          />
+                        </div>
+
                         <Toggle
                           checked={Boolean(koipyForm.hidden)}
                           onChange={(v) =>
@@ -1131,12 +1624,6 @@ export function AddOrKoipyBackendModal({
                       </div>
                     )}
                   </div>
-
-                  <p className="text-[11px] text-[var(--muted)]">
-                    {t(
-                      "提示：Koipy 节点的测速时长与线程数由其自身配置决定，不受任务级带宽时长参数覆盖。"
-                    )}
-                  </p>
 
                   <div className="flex justify-end gap-2">
                     <button

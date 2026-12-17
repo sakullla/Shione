@@ -8,6 +8,7 @@ import {
 } from "@/lib/speedEffective";
 import { FilterPresetsBar } from "@/components/workbench/FilterPresetsBar";
 import { SegmentedControl, Select, Toggle } from "@/components/ui";
+import type { BackendDispatchMode } from "@/types/api";
 
 const PROTOCOL_OPTIONS = [
   "ss",
@@ -75,8 +76,8 @@ export interface AdvancedDrawerProps {
   defaultScriptTimeout: number;
   sortBy: string;
   onChangeSortBy: (v: string) => void;
-  backendMode?: "parallel" | "serial";
-  onChangeBackendMode?: (v: "parallel" | "serial") => void;
+  backendMode?: BackendDispatchMode;
+  onChangeBackendMode?: (v: BackendDispatchMode) => void;
   ephemeral: boolean;
   onChangeEphemeral: (v: boolean) => void;
 }
@@ -530,16 +531,19 @@ export function AdvancedDrawer({
                 <p className="text-[11px] text-[var(--muted)]">
                   {backendMode === "serial"
                     ? t("按所选顺序逐一执行各测速后端，避免节点同时被多端压测互相干扰。")
-                    : t("所有已选测速后端同时并行执行，总耗时更短（默认）。")}
+                    : backendMode === "pipeline"
+                      ? t("前一个测速后端产出首个节点进度后即启动下一个后端，兼顾总耗时与出口带宽错峰。")
+                      : t("所有已选测速后端同时并行执行，总耗时更短（默认）。")}
                 </p>
               </div>
-              <SegmentedControl<"parallel" | "serial">
+              <SegmentedControl<BackendDispatchMode>
                 size="sm"
                 ariaLabel={t("多后端调度模式")}
                 value={backendMode}
                 onChange={onChangeBackendMode}
                 options={[
                   { value: "parallel", label: t("并发联测") },
+                  { value: "pipeline", label: t("流水线") },
                   { value: "serial", label: t("串行依次") },
                 ]}
               />

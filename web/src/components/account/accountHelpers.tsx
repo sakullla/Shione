@@ -2,7 +2,7 @@ import React from "react";
 import { Gauge, Globe, Sparkles, Zap } from "lucide-react";
 import { t } from "@/i18n";
 import { MiB, type Tone } from "@/lib/format";
-import type { NodeFilter, Rule } from "@/types/api";
+import type { BackendDispatchMode, NodeFilter, Rule } from "@/types/api";
 
 export type AccountTab = "profile" | "usage" | "rules";
 
@@ -131,6 +131,7 @@ export interface PresetFormState {
   scriptTimeout: string;
   perNodeDlMiB: string;
   perNodeUlMiB: string;
+  backendMode: BackendDispatchMode;
 }
 
 export const EMPTY_PRESET_FORM: PresetFormState = {
@@ -155,9 +156,11 @@ export const EMPTY_PRESET_FORM: PresetFormState = {
   scriptTimeout: "",
   perNodeDlMiB: "",
   perNodeUlMiB: "",
+  backendMode: "parallel",
 };
 
 export function ruleToForm(rule: Rule): PresetFormState {
+  const mode = rule.params?.backend_mode;
   return {
     id: rule.id,
     name: rule.name || "",
@@ -198,7 +201,20 @@ export function ruleToForm(rule: Rule): PresetFormState {
     perNodeUlMiB: rule.per_node_limit?.upload_bytes
       ? String(Math.round(rule.per_node_limit.upload_bytes / MiB))
       : "",
+    backendMode:
+      mode === "serial" || mode === "pipeline" ? mode : "parallel",
   };
+}
+
+export function backendModeLabel(mode?: string): string {
+  switch (mode) {
+    case "pipeline":
+      return t("流水线");
+    case "serial":
+      return t("串行依次");
+    default:
+      return t("并发联测");
+  }
 }
 
 export function sortLabel(sortBy?: string): string {
@@ -227,6 +243,8 @@ export function hasRuleParams(r: Rule): boolean {
       p?.concurrency ||
       p?.single_timeout_seconds ||
       p?.script_timeout_seconds ||
+      p?.backend_mode === "pipeline" ||
+      p?.backend_mode === "serial" ||
       r.per_node_limit?.download_bytes ||
       r.per_node_limit?.upload_bytes
   );

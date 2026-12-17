@@ -1,4 +1,107 @@
-import { getLocale, hasTranslation, t } from "@/i18n";
+import { getLang, getLocale, hasTranslation, t } from "../i18n/index.ts";
+
+const BUILTIN_ITEM_LABELS: Record<string, string> = {
+  "node.kernel": "内核版本",
+  "latency.tcp": "TCP 延迟",
+  "connectivity.http": "HTTP 时延",
+  "latency.http": "HTTP 时延",
+  "latency.loss": "RTT 丢包率",
+  "bandwidth.download": "下载速度",
+  "bandwidth.upload": "上传速度",
+  "bandwidth.tls_verify": "测速 TLS 证书",
+  "topology.entry_ip": "后端公网出口",
+  "topology.node_entry": "节点入口解析",
+  "topology.exit_ip": "出口 IP 与地区",
+  "topology.exit_v4": "IPv4 出口",
+  "topology.exit_v6": "IPv6 出口",
+  "network.udp": "UDP 类型",
+  "network.dns": "DNS 地区",
+  "network.ip_risk": "IP 风险",
+  "network.speed_hijack": "测速劫持",
+  "network.ssh22": "SSH 22 端口",
+  "service.youtube": "YouTube",
+  "service.disney": "Disney+",
+  "service.chatgpt": "ChatGPT",
+  "service.openai": "OpenAI",
+  "service.netflix": "Netflix",
+  "service.tiktok": "TikTok",
+  "service.wikipedia": "Wikipedia",
+  "service.claude": "Claude",
+  "service.bilibili": "Bilibili",
+  "service.copilot": "Copilot",
+  "service.spotify": "Spotify",
+  "service.viu": "Viu",
+};
+
+export function extractUnavailableItems(
+  data?: Record<string, unknown>
+): string[] {
+  const details = data?.details;
+  const rawList: unknown[] = Array.isArray(details)
+    ? details
+    : details &&
+        typeof details === "object" &&
+        Array.isArray((details as Record<string, unknown>).unavailable)
+      ? ((details as Record<string, unknown>).unavailable as unknown[])
+      : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of rawList) {
+    const id = String(entry || "").trim();
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+export function formatItemLabel(
+  id: string,
+  catalogLabels?: ReadonlyMap<string, string> | Record<string, string>
+): string {
+  const clean = String(id || "").trim();
+  if (!clean) return "";
+  if (catalogLabels) {
+    const mapped =
+      catalogLabels instanceof Map
+        ? catalogLabels.get(clean)
+        : (catalogLabels as Record<string, string>)[clean];
+    if (mapped) return mapped;
+  }
+  const zhKey = BUILTIN_ITEM_LABELS[clean];
+  if (zhKey) return t(zhKey);
+  if (clean.startsWith("service.")) {
+    const svc = clean.slice("service.".length);
+    return svc ? svc.charAt(0).toUpperCase() + svc.slice(1) : clean;
+  }
+  if (clean.startsWith("custom.")) {
+    return t("自定义探测「{0}」", clean.slice("custom.".length));
+  }
+  if (clean.startsWith("script.")) {
+    return t("扩展脚本「{0}」", clean.slice("script.".length));
+  }
+  return clean;
+}
+
+export function formatUnavailableItemsMessage(
+  itemIds: readonly string[],
+  catalogLabels?: ReadonlyMap<string, string> | Record<string, string>
+): string {
+  if (!itemIds.length) {
+    return t(
+      "所选检测项在当前测速后端上均不可用，请调整检测项或切换测速后端后重试。"
+    );
+  }
+  const sep = getLang() === "en" ? ", " : "、";
+  const labels = itemIds
+    .map((id) => formatItemLabel(id, catalogLabels))
+    .join(sep);
+  return t(
+    "所选检测项在当前测速后端上不可用：{0}。请调整检测项或切换测速后端后重试。",
+    labels
+  );
+}
 
 export class ApiError extends Error {
   status: number;
@@ -32,7 +135,15 @@ export function friendlyMessage(
 ): string {
   const message = String(rawMessage || "").trim();
   const code = typeof data?.code === "string" ? data.code : "";
-  const details = (data?.details || {}) as Record<string, unknown>;
+  const details = (
+    data?.details && typeof data.details === "object" && !Array.isArray(data.details)
+      ? data.details
+      : {}
+  ) as Record<string, unknown>;
+
+  if (code === "item_not_available") {
+    return formatUnavailableItemsMessage(extractUnavailableItems(data));
+  }
 
   if (code === "rate_limited") {
     const retry = Math.max(
@@ -225,6 +336,30 @@ export function friendlyMessage(
   }
   if (/reverse path .* conflicts/i.test(message)) {
     return t("反向回连路径与其他节点冲突，请更换路径或节点 ID。");
+  }
+  if (/invalid proxy URL/i.test(message)) {
+    return t("代理地址格式无效，需使用 http://、https:// 或 socks5:// 协议。");
+  }
+  if (/mTLS requires forward TLS/i.test(message)) {
+    return t("启用 mTLS 需要同时开启正向 TLS 并提供客户端证书与私钥 PEM。");
+  }
+  if (/invalid speed_files URL/i.test(message)) {
+    return t("测速文件池 URL 格式无效，需以 http:// 或 https:// 开头。");
+  }
+  if (/pool_size must be between/i.test(message)) {
+    return t("反向连接池大小需在 0 至 16 之间。");
+  }
+  if (/compat reverse target.*requires a token/i.test(message)) {
+    return t("启用反向回连目标时请填写连接 Token。");
+  }
+  if (/compat reverse target.*invalid CA certificate PEM/i.test(message)) {
+    return t("反向回连目标的 CA 证书 PEM 格式无效。");
+  }
+  if (/duplicate compat reverse target id/i.test(message)) {
+    return t("反向回连目标 ID 重复，请使用唯一 ID。");
+  }
+  if (/reverse target URL/i.test(message)) {
+    return t("反向回连目标地址无效，需以 ws:// 或 wss:// 开头并包含主机名。");
   }
   if (/backend id .* already exists/i.test(message)) {
     return t("该测速后端 ID 已存在，请更换其他 ID。");
