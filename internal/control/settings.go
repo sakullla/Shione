@@ -1538,7 +1538,44 @@ func (c *Controller) ProbeBackend(ctx context.Context, actor, id string) (Backen
 	defer cancel()
 	start := time.Now()
 	var caps worker.Capabilities
-	if m, ok := exec.(worker.ManagedExecutor); ok {
+	if b.Kind == model.BackendMiaoSpeed {
+		// SlaveClient.Capabilities() is static+cached so preview/dispatch never
+		// consume a reverse session; manual ProbeBackend calls ProbeVersion/Probe
+		// explicitly to test live network reachability and refresh version.
+		if pv, ok := exec.(interface{ ProbeVersion(context.Context) (string, error) }); ok {
+			var ver string
+			ver, err = pv.ProbeVersion(probeCtx)
+			if err == nil {
+				if m, ok := exec.(worker.ManagedExecutor); ok {
+					if mc, cErr := m.Capabilities(probeCtx); cErr == nil {
+						caps = mc
+					}
+				}
+				if ver != "" {
+					caps.Version = ver
+				}
+				if caps.Cancellation || caps.SubscriptionDNS || caps.MultiThreadSpeed {
+					c.setCachedCapabilities(b, caps)
+				}
+			} else {
+				c.invalidateCapabilities(b.ID)
+			}
+		} else if p, ok := exec.(interface{ Probe(context.Context) error }); ok {
+			err = p.Probe(probeCtx)
+			if err != nil {
+				c.invalidateCapabilities(b.ID)
+			}
+		} else if m, ok := exec.(worker.ManagedExecutor); ok {
+			caps, err = m.Capabilities(probeCtx)
+			if err == nil {
+				c.setCachedCapabilities(b, caps)
+			} else {
+				c.invalidateCapabilities(b.ID)
+			}
+		} else {
+			_, err = exec.Status(probeCtx, "_probe", b.ID, 1)
+		}
+	} else if m, ok := exec.(worker.ManagedExecutor); ok {
 		caps, err = m.Capabilities(probeCtx)
 		if err == nil {
 			c.setCachedCapabilities(b, caps)

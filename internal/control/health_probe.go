@@ -93,7 +93,8 @@ func (c *Controller) healthProbeLoop(ctx context.Context) {
 }
 
 // ProbeForwardBackendsOnce executes one bounded health probe sweep across all
-// registered forward remote and forward miaospeed backends.
+// registered forward remote, forward miaospeed, and connected reverse
+// miaospeed backends.
 func (c *Controller) ProbeForwardBackendsOnce(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
@@ -113,7 +114,7 @@ func (c *Controller) ProbeForwardBackendsOnce(ctx context.Context) {
 	reverseSlaves := c.reverseKoipyBackendSet(ctx)
 	var targets []Backend
 	for _, b := range list {
-		if c.isForwardProbeBackend(b, reverseSlaves) {
+		if c.isCheckProbeBackend(b, reverseSlaves) {
 			targets = append(targets, b)
 		}
 	}
@@ -127,12 +128,13 @@ func (c *Controller) ProbeForwardBackendsOnce(ctx context.Context) {
 			break
 		}
 		b := b
+		isRev := reverseSlaves[b.ID]
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			_, _, _ = c.probeAndRecordForwardBackend(ctx, b, threshold)
+			_, _, _ = c.probeAndRecordBackend(ctx, b, threshold, isRev)
 		}()
 	}
 	wg.Wait()
@@ -210,6 +212,30 @@ func (c *Controller) probeExecutor(ctx context.Context, b Backend) (worker.Capab
 	defer release()
 	probeCtx, cancel := context.WithTimeout(ctx, healthProbeTimeout)
 	defer cancel()
+	// For MiaoSpeed backends, Capabilities() is static+cached (to avoid burning
+	// msr-v1 reverse sessions during preview/dispatch), so explicit health
+	// probes must call ProbeVersion/Probe directly to verify live connectivity
+	// and refresh MiaoSpeedVersion.
+	if b.Kind == model.BackendMiaoSpeed {
+		if pv, ok := exec.(interface{ ProbeVersion(context.Context) (string, error) }); ok {
+			ver, e := pv.ProbeVersion(probeCtx)
+			if e != nil {
+				return worker.Capabilities{}, false, e
+			}
+			if m, ok := exec.(worker.ManagedExecutor); ok {
+				if caps, cErr := m.Capabilities(probeCtx); cErr == nil {
+					if ver != "" {
+						caps.Version = ver
+					}
+					return caps, true, nil
+				}
+			}
+			return worker.Capabilities{Version: ver}, false, nil
+		}
+		if p, ok := exec.(interface{ Probe(context.Context) error }); ok {
+			return worker.Capabilities{}, false, p.Probe(probeCtx)
+		}
+	}
 	if m, ok := exec.(worker.ManagedExecutor); ok {
 		caps, e := m.Capabilities(probeCtx)
 		return caps, e == nil, e

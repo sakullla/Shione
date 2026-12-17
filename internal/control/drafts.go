@@ -37,6 +37,10 @@ type backendBudget struct {
 	// this backend at confirmation time. They are pre-seeded as attempt=0
 	// StatusUnsupported placeholders and filtered out before dispatch.
 	UnsupportedItems []string `json:"unsupported_items,omitempty"`
+	// PreserveSlaveLatencySamples records that the task did not explicitly
+	// specify LatencySamples for a MiaoSpeed backend so dispatch keeps
+	// LatencySamples=0 and SlaveClient retains its configured PingAverageOver.
+	PreserveSlaveLatencySamples bool `json:"preserve_slave_latency_samples,omitempty"`
 }
 
 type draftSnapshot struct {
@@ -188,8 +192,10 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 		p.BackendItems[backend.ID] = items
 	}
 	p.Params = Params{}
+	explicitLatencySamples := false
 	if r.Params != nil {
 		p.Params = *r.Params
+		explicitLatencySamples = r.Params.LatencySamples > 0
 	}
 	// Durations stay as requested: zero means each backend's own default.
 	if err = validateParams(p.Params); err != nil {
@@ -203,6 +209,7 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 	if err != nil {
 		return err
 	}
+	koipyOpts := c.koipySlaveOptions(ctx)
 	// Report every backend in scope so a client can show the limit of any
 	// selection it is about to make.
 	p.BackendSpeed = nil
@@ -221,7 +228,7 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 			if p.BackendSpeed == nil {
 				p.BackendSpeed = map[string]SpeedEffective{}
 			}
-			p.BackendSpeed[b.ID] = effectiveSpeed(speed, b.SpeedLimits)
+			p.BackendSpeed[b.ID] = effectiveSpeedForBackend(speed, b, koipyOpts)
 		}
 	}
 	if r.PerNodeLimit != nil && (r.PerNodeLimit.DownloadBytes < 0 || r.PerNodeLimit.UploadBytes < 0) {
@@ -271,7 +278,7 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 		}
 		var frozen *FrozenSpeed
 		if speedConfigurable(b.Kind) {
-			f, e := effectiveSpeed(speed, b.SpeedLimits).freeze(p.Params, b)
+			f, e := effectiveSpeedForBackend(speed, b, koipyOpts).freeze(p.Params, b)
 			if e != nil {
 				return e
 			}
@@ -365,7 +372,14 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 				}
 			}
 		}
-		d.Caps[id] = backendBudget{PayloadBytes: cap, RequireMetering: &requireMetering, Estimate: &estimate, Speed: frozen, UnsupportedItems: unsupported}
+		d.Caps[id] = backendBudget{
+			PayloadBytes:                cap,
+			RequireMetering:             &requireMetering,
+			Estimate:                    &estimate,
+			Speed:                       frozen,
+			UnsupportedItems:            unsupported,
+			PreserveSlaveLatencySamples: b.Kind == model.BackendMiaoSpeed && !explicitLatencySamples,
+		}
 		resolverActive := d.Resolver.Active() && len(d.Nodes) > 0
 		multiThreadActive := speedConfigurable(b.Kind) && frozen != nil && ((cap.DownloadBytes > 0 && frozen.DownloadThreads > 1) || (cap.UploadBytes > 0 && frozen.UploadThreads > 1))
 		if transfer || resolverActive {

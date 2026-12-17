@@ -182,15 +182,13 @@ func (r *slaveRun) snapshotLocked() worker.ExecStatus {
 	}
 }
 
-// Capabilities probes the slave to verify connectivity, authentication, and
-// real MiaoSpeedVersion, then reports the ManagedExecutor features supported by
-// SlaveClient. Cancellation is true so control streams incremental Progress
-// receipts and cancels active WebSocket runs promptly; Metered remains false
-// because external MiaoSpeed backends do not enforce Shione's byte-cap journal.
-func (c *SlaveClient) Capabilities(ctx context.Context) (worker.Capabilities, error) {
-	ver, err := c.ProbeVersion(ctx)
-	if err != nil {
-		return worker.Capabilities{}, err
+// Capabilities reports the static ManagedExecutor features supported by
+// SlaveClient along with the last observed MiaoSpeedVersion without opening a
+// probe WebSocket or consuming an msr-v1 reverse session. Explicit liveness and
+// version probes should call ProbeVersion(ctx) or Probe(ctx).
+func (c *SlaveClient) Capabilities(context.Context) (worker.Capabilities, error) {
+	if c.clientCtx.Err() != nil {
+		return worker.Capabilities{}, rejected("slave client closed")
 	}
 	return worker.Capabilities{
 		Cancellation:     true,
@@ -198,7 +196,7 @@ func (c *SlaveClient) Capabilities(ctx context.Context) (worker.Capabilities, er
 		Durable:          false,
 		SubscriptionDNS:  true,
 		MultiThreadSpeed: true,
-		Version:          ver,
+		Version:          c.Version(),
 	}, nil
 }
 

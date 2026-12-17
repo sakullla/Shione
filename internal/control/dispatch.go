@@ -188,16 +188,18 @@ func (c *Controller) DispatchTask(ctx context.Context, id string) error {
 		var limit *model.PayloadBytes
 		var speed *FrozenSpeed
 		var unsupported []string
+		var preserveSlaveLatency bool
 		backendStrict := strict
 		if v, ok := caps[backendID]; ok {
 			limit = &v.PayloadBytes
 			speed = v.Speed
 			unsupported = v.UnsupportedItems
+			preserveSlaveLatency = v.PreserveSlaveLatencySamples
 			if v.RequireMetering != nil {
 				backendStrict = *v.RequireMetering
 			}
 		}
-		return c.dispatchBackend(ctx, rec, g, backendID, run, scripts, limit, speed, unsupported, backendStrict)
+		return c.dispatchBackend(ctx, rec, g, backendID, run, scripts, limit, speed, unsupported, preserveSlaveLatency, backendStrict)
 	}
 
 	var all []error
@@ -471,8 +473,8 @@ func projectPayloadSelection(s model.ItemSelection, limit *model.PayloadBytes) (
 	return s, skipped
 }
 
-func (c *Controller) dispatchBackend(ctx context.Context, rec *taskRecord, group Group, bid string, run BackendRun, scripts []engine.ScriptSource, limit *model.PayloadBytes, speed *FrozenSpeed, unsupported []string, strict bool) error {
-	if err := c.dispatchBackendOnce(ctx, rec, group, bid, run, scripts, limit, speed, unsupported, strict); err != nil {
+func (c *Controller) dispatchBackend(ctx context.Context, rec *taskRecord, group Group, bid string, run BackendRun, scripts []engine.ScriptSource, limit *model.PayloadBytes, speed *FrozenSpeed, unsupported []string, preserveSlaveLatency bool, strict bool) error {
+	if err := c.dispatchBackendOnce(ctx, rec, group, bid, run, scripts, limit, speed, unsupported, preserveSlaveLatency, strict); err != nil {
 		return err
 	}
 	return c.settleLostAgentAttempt(ctx, rec.Task.ID, bid)
@@ -654,7 +656,7 @@ func (c *Controller) settleLostAgentAttempt(ctx context.Context, id, bid string)
 
 // speed is the backend's frozen duration; it overrides the task parameters so
 // setting changes after confirmation never alter the dispatched request.
-func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, group Group, bid string, run BackendRun, scripts []engine.ScriptSource, limit *model.PayloadBytes, speed *FrozenSpeed, unsupported []string, strict bool) error {
+func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, group Group, bid string, run BackendRun, scripts []engine.ScriptSource, limit *model.PayloadBytes, speed *FrozenSpeed, unsupported []string, preserveSlaveLatency bool, strict bool) error {
 	id := rec.Task.ID
 	pending := run.State == RunPending
 	b, err := c.store.loadBackend(bid)
@@ -732,6 +734,9 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 		canManage = caps.Cancellation
 		isMetered = caps.Metered && caps.Cancellation
 	}
+	if b.Kind == model.BackendMiaoSpeed && !hasManaged {
+		multiThreadHonored = true
+	}
 	if prior.journal != "" && (!canManage || !isDurable || prior.journal != journal) {
 		return c.markUncertain(ctx, id, bid)
 	}
@@ -791,7 +796,7 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 		}
 	}
 	customProbes := frozenCustomProbes(c.loadedCustomProbesBestEffort(ctx), selection)
-	execParams := withFrozenSpeed(rec.Params, speed)
+	execParams := withFrozenSpeedForBackend(rec.Params, b.Kind, speed, preserveSlaveLatency)
 	hasDownload := slices.Contains(selection.Selected, engine.ItemDownload)
 	hasUpload := slices.Contains(selection.Selected, engine.ItemUpload)
 	multiThreadRequested := speedConfigurable(b.Kind) && ((hasDownload && execParams.DownloadThreads > 1) || (hasUpload && execParams.UploadThreads > 1))

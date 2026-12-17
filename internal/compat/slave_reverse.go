@@ -223,8 +223,10 @@ func (c *SlaveClient) serveReverseControl(ctx context.Context, conn *websocket.C
 	c.controlPeers[peerID] = scaleCh
 	c.controlMu.Unlock()
 	c.controlActive.Add(1)
+	c.updateReverseState()
 	defer func() {
 		c.controlActive.Add(-1)
+		c.updateReverseState()
 		c.controlMu.Lock()
 		delete(c.controlPeers, peerID)
 		c.controlMu.Unlock()
@@ -300,13 +302,11 @@ func (c *SlaveClient) serveReverseSession(ctx context.Context, conn *websocket.C
 	connCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	if c.reverseActive.Add(1) == 1 {
-		c.notifyReverseState(true)
-	}
+	c.reverseActive.Add(1)
+	c.updateReverseState()
 	defer func() {
-		if c.reverseActive.Add(-1) == 0 {
-			c.notifyReverseState(false)
-		}
+		c.reverseActive.Add(-1)
+		c.updateReverseState()
 	}()
 
 	conn.SetReadLimit(maxMessageBytes)

@@ -412,10 +412,12 @@ type SlaveClient struct {
 	clientCtx     context.Context
 	clientCancel  context.CancelFunc
 	closeOnce     sync.Once
-	reverseActive atomic.Int32
-	controlActive atomic.Int32
-	reverseHookMu sync.RWMutex
-	reverseHook   func(connected bool)
+	reverseActive   atomic.Int32
+	controlActive   atomic.Int32
+	reverseNotifyMu sync.Mutex
+	reverseOnline   bool
+	reverseHookMu   sync.RWMutex
+	reverseHook     func(connected bool)
 	nonceMu       sync.Mutex
 	nonces        map[string]int64
 	controlMu     sync.Mutex
@@ -621,13 +623,30 @@ func (c *SlaveClient) ControlConnected() bool {
 	return c.controlActive.Load() > 0
 }
 
-// ReverseConnected reports whether at least one authenticated msr-v1 reverse
-// session is currently connected.
+// ReverseConnected reports whether this reverse slave is currently online via
+// either an active msr-v1 control channel or at least one authenticated session
+// WebSocket. Keeping online state tied to the control channel prevents a
+// PoolSize=1 slave from flapping offline while its sole session replenishes
+// after completing a probe or task.
 func (c *SlaveClient) ReverseConnected() bool {
 	if c == nil {
 		return false
 	}
-	return c.reverseActive.Load() > 0
+	return c.reverseActive.Load() > 0 || c.controlActive.Load() > 0
+}
+
+func (c *SlaveClient) updateReverseState() {
+	if c == nil {
+		return
+	}
+	c.reverseNotifyMu.Lock()
+	defer c.reverseNotifyMu.Unlock()
+	connected := c.reverseActive.Load() > 0 || c.controlActive.Load() > 0
+	if c.reverseOnline == connected {
+		return
+	}
+	c.reverseOnline = connected
+	c.notifyReverseState(connected)
 }
 
 // SetReverseStateHook registers a callback invoked when reverse connectivity

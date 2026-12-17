@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/tideecho/tideecho/internal/compat"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
 )
@@ -154,15 +155,77 @@ func effectiveSpeed(global, backend SpeedLimits) SpeedEffective {
 	return e
 }
 
+// effectiveSpeedForBackend resolves a backend's effective speed defaults and
+// limits. For BackendMiaoSpeed, unspecified defaults fall back to the slave's
+// own configured option (if known) before any instance-wide default, and remain
+// 0 (deferring to the slave's native config) rather than forcing Shione's
+// hardcoded engine defaults (15s / 1 thread). Administrator Max* limits still
+// clamp defaults and reject over-limit requests.
+func effectiveSpeedForBackend(global SpeedLimits, b Backend, koipyOpts map[string]compat.Configs) SpeedEffective {
+	if b.Kind != model.BackendMiaoSpeed {
+		return effectiveSpeed(global, b.SpeedLimits)
+	}
+	var opt compat.Configs
+	if koipyOpts != nil {
+		opt = koipyOpts[b.ID]
+	}
+	e := SpeedEffective{
+		MaxDownloadSeconds:     pick(b.MaxDownloadSeconds, global.MaxDownloadSeconds),
+		MaxUploadSeconds:       pick(b.MaxUploadSeconds, global.MaxUploadSeconds),
+		DefaultDownloadSeconds: pick(b.DefaultDownloadSeconds, int(opt.DownloadDuration), global.DefaultDownloadSeconds),
+		DefaultUploadSeconds:   pick(b.DefaultUploadSeconds, int(opt.UploadDuration), global.DefaultUploadSeconds),
+		MaxDownloadThreads:     min(pick(b.MaxDownloadThreads, global.MaxDownloadThreads), engine.MaxSpeedThreads),
+		MaxUploadThreads:       min(pick(b.MaxUploadThreads, global.MaxUploadThreads), engine.MaxSpeedThreads),
+		DefaultDownloadThreads: min(pick(b.DefaultDownloadThreads, opt.DownloadThreading, global.DefaultDownloadThreads), engine.MaxSpeedThreads),
+		DefaultUploadThreads:   min(pick(b.DefaultUploadThreads, opt.UploadThreading, global.DefaultUploadThreads), engine.MaxSpeedThreads),
+	}
+	if e.MaxDownloadSeconds > 0 && e.DefaultDownloadSeconds > e.MaxDownloadSeconds {
+		e.DefaultDownloadSeconds = e.MaxDownloadSeconds
+	}
+	if e.MaxUploadSeconds > 0 && e.DefaultUploadSeconds > e.MaxUploadSeconds {
+		e.DefaultUploadSeconds = e.MaxUploadSeconds
+	}
+	if e.MaxDownloadThreads > 0 && e.DefaultDownloadThreads > e.MaxDownloadThreads {
+		e.DefaultDownloadThreads = e.MaxDownloadThreads
+	}
+	if e.MaxUploadThreads > 0 && e.DefaultUploadThreads > e.MaxUploadThreads {
+		e.DefaultUploadThreads = e.MaxUploadThreads
+	}
+	return e
+}
+
+func (c *Controller) koipySlaveOptions(ctx context.Context) map[string]compat.Configs {
+	out := map[string]compat.Configs{}
+	for id, rec := range c.staticKoipySlaves() {
+		out[id] = rec.Option
+	}
+	if stored, err := c.LoadStoredKoipySlaves(ctx); err == nil {
+		for id, rec := range stored {
+			out[id] = rec.Option
+		}
+	}
+	return out
+}
+
 // freeze returns the durations and thread counts a task requesting params uses
 // on this backend, or a SpeedLimitExceeded error when a requested value is
 // above the effective limit.
 func (e SpeedEffective) freeze(params Params, b Backend) (FrozenSpeed, error) {
-	f := FrozenSpeed{
-		DownloadSeconds: pick(params.DownloadSeconds, e.DefaultDownloadSeconds),
-		UploadSeconds:   pick(params.UploadSeconds, e.DefaultUploadSeconds),
-		DownloadThreads: pick(params.DownloadThreads, e.DefaultDownloadThreads, engine.DefaultDownloadThreads),
-		UploadThreads:   pick(params.UploadThreads, e.DefaultUploadThreads, engine.DefaultUploadThreads),
+	var f FrozenSpeed
+	if b.Kind == model.BackendMiaoSpeed {
+		f = FrozenSpeed{
+			DownloadSeconds: pick(params.DownloadSeconds, e.DefaultDownloadSeconds),
+			UploadSeconds:   pick(params.UploadSeconds, e.DefaultUploadSeconds),
+			DownloadThreads: pick(params.DownloadThreads, e.DefaultDownloadThreads),
+			UploadThreads:   pick(params.UploadThreads, e.DefaultUploadThreads),
+		}
+	} else {
+		f = FrozenSpeed{
+			DownloadSeconds: pick(params.DownloadSeconds, e.DefaultDownloadSeconds),
+			UploadSeconds:   pick(params.UploadSeconds, e.DefaultUploadSeconds),
+			DownloadThreads: pick(params.DownloadThreads, e.DefaultDownloadThreads, engine.DefaultDownloadThreads),
+			UploadThreads:   pick(params.UploadThreads, e.DefaultUploadThreads, engine.DefaultUploadThreads),
+		}
 	}
 	exceededDuration := func(direction string, requested, limit int) error {
 		return &RequestError{Code: CodeInvalid,
@@ -354,12 +417,11 @@ func (c *Controller) EffectiveSpeed(ctx context.Context, backendID string) (Spee
 		}
 		return SpeedEffective{}, err
 	}
-	return effectiveSpeed(global, b.SpeedLimits), nil
+	return effectiveSpeedForBackend(global, b, c.koipySlaveOptions(ctx)), nil
 }
 
 // ScopedSpeed reports the effective durations of the given backends (or of
-// every backend visible in the scope when ids is empty). Backends whose
-// durations are set by koipy are left out.
+// every backend visible in the scope when ids is empty).
 func (c *Controller) ScopedSpeed(ctx context.Context, actor, group string, ids []string) (SpeedSummary, error) {
 	visible, err := c.ScopedBackends(ctx, actor, group)
 	if err != nil {
@@ -373,6 +435,7 @@ func (c *Controller) speedSummaryFor(ctx context.Context, visible []BackendView,
 	if err != nil {
 		return SpeedSummary{}, err
 	}
+	koipyOpts := c.koipySlaveOptions(ctx)
 	out := SpeedSummary{Backends: map[string]SpeedEffective{}, Names: map[string]string{}}
 	first := true
 	for _, view := range visible {
@@ -389,7 +452,7 @@ func (c *Controller) speedSummaryFor(ctx context.Context, visible []BackendView,
 		if !speedConfigurable(b.Kind) {
 			continue
 		}
-		e := effectiveSpeed(global, b.SpeedLimits)
+		e := effectiveSpeedForBackend(global, b, koipyOpts)
 		out.Backends[b.ID] = e
 		out.Names[b.ID] = b.Name
 		out.Combined = combineSpeed(out.Combined, e, first)
@@ -402,13 +465,13 @@ func (c *Controller) speedSummaryFor(ctx context.Context, visible []BackendView,
 }
 
 // combineSpeed narrows acc by e: the smallest non-zero limit and the smallest
-// default. Each default is at most its own limit, so the smallest default is
-// within the smallest limit.
+// non-zero default. Each default is at most its own limit, so the smallest
+// default is within the smallest limit.
 func combineSpeed(acc, e SpeedEffective, first bool) SpeedEffective {
 	if first {
 		return e
 	}
-	minLimit := func(a, b int) int {
+	minNonZero := func(a, b int) int {
 		switch {
 		case a == 0:
 			return b
@@ -418,14 +481,14 @@ func combineSpeed(acc, e SpeedEffective, first bool) SpeedEffective {
 		return min(a, b)
 	}
 	return SpeedEffective{
-		DefaultDownloadSeconds: min(acc.DefaultDownloadSeconds, e.DefaultDownloadSeconds),
-		DefaultUploadSeconds:   min(acc.DefaultUploadSeconds, e.DefaultUploadSeconds),
-		MaxDownloadSeconds:     minLimit(acc.MaxDownloadSeconds, e.MaxDownloadSeconds),
-		MaxUploadSeconds:       minLimit(acc.MaxUploadSeconds, e.MaxUploadSeconds),
-		DefaultDownloadThreads: min(acc.DefaultDownloadThreads, e.DefaultDownloadThreads),
-		DefaultUploadThreads:   min(acc.DefaultUploadThreads, e.DefaultUploadThreads),
-		MaxDownloadThreads:     minLimit(acc.MaxDownloadThreads, e.MaxDownloadThreads),
-		MaxUploadThreads:       minLimit(acc.MaxUploadThreads, e.MaxUploadThreads),
+		DefaultDownloadSeconds: minNonZero(acc.DefaultDownloadSeconds, e.DefaultDownloadSeconds),
+		DefaultUploadSeconds:   minNonZero(acc.DefaultUploadSeconds, e.DefaultUploadSeconds),
+		MaxDownloadSeconds:     minNonZero(acc.MaxDownloadSeconds, e.MaxDownloadSeconds),
+		MaxUploadSeconds:       minNonZero(acc.MaxUploadSeconds, e.MaxUploadSeconds),
+		DefaultDownloadThreads: minNonZero(acc.DefaultDownloadThreads, e.DefaultDownloadThreads),
+		DefaultUploadThreads:   minNonZero(acc.DefaultUploadThreads, e.DefaultUploadThreads),
+		MaxDownloadThreads:     minNonZero(acc.MaxDownloadThreads, e.MaxDownloadThreads),
+		MaxUploadThreads:       minNonZero(acc.MaxUploadThreads, e.MaxUploadThreads),
 	}
 }
 
@@ -442,6 +505,7 @@ func (c *Controller) checkSpeed(ctx context.Context, params Params, backendIDs [
 	if err != nil {
 		return err
 	}
+	koipyOpts := c.koipySlaveOptions(ctx)
 	for _, id := range backendIDs {
 		b, err := c.store.loadBackend(id)
 		if err != nil {
@@ -450,7 +514,7 @@ func (c *Controller) checkSpeed(ctx context.Context, params Params, backendIDs [
 		if !speedConfigurable(b.Kind) {
 			continue
 		}
-		if _, err = effectiveSpeed(global, b.SpeedLimits).freeze(params, b); err != nil {
+		if _, err = effectiveSpeedForBackend(global, b, koipyOpts).freeze(params, b); err != nil {
 			return err
 		}
 	}
@@ -496,6 +560,25 @@ func withFrozenSpeed(p Params, f *FrozenSpeed) Params {
 		if f.UploadThreads > 0 {
 			p.UploadThreads = f.UploadThreads
 		}
+	}
+	return p
+}
+
+// withFrozenSpeedForBackend applies a backend's frozen speed parameters while
+// preserving MiaoSpeed's configured defaults (0 = leave slave option intact)
+// for any unspecified speed or latency sample fields.
+func withFrozenSpeedForBackend(p Params, kind model.BackendKind, f *FrozenSpeed, preserveSlaveLatency bool) Params {
+	if kind != model.BackendMiaoSpeed {
+		return withFrozenSpeed(p, f)
+	}
+	if f != nil {
+		p.DownloadSeconds = f.DownloadSeconds
+		p.UploadSeconds = f.UploadSeconds
+		p.DownloadThreads = f.DownloadThreads
+		p.UploadThreads = f.UploadThreads
+	}
+	if preserveSlaveLatency {
+		p.LatencySamples = 0
 	}
 	return p
 }

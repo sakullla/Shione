@@ -2460,6 +2460,8 @@ func (c *Controller) aggregateTaskLocked(ctx context.Context, taskID string) err
 			nodeItems[m.NodeID]++
 			anyResults = true
 			switch {
+			case m.Attempt == 0 && m.Status == model.StatusUnsupported:
+				bp.Skipped++
 			case observationCompleted(m):
 				bp.Done++
 				anyObserved = true

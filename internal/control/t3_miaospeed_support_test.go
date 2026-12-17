@@ -1095,3 +1095,503 @@ func TestExpandedKoipyScriptAndCompatPersistenceAndMasking(t *testing.T) {
 		t.Fatalf("AdminSettings missing compat_reverse or reverse_targets: %s", body)
 	}
 }
+
+// TestMiaoSpeedPreservesSlaveOptionDefaultsAndLatencySamples verifies Finding 1:
+// unspecified speed and latency parameters fall back to the MiaoSpeed slave's
+// configured option (or 0 to defer to MiaoSpeed's native default) instead of
+// being overwritten with Shione's hardcoded 15s / 1 thread / 3 samples, while
+// explicit overrides and admin Max* limits are still honored.
+func TestMiaoSpeedPreservesSlaveOptionDefaultsAndLatencySamples(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	setMaxBackends(t, env.ctrl, 3)
+
+	applier := &fakeKoipyStatusApplier{
+		fakeKoipyApplier: fakeKoipyApplier{reverseConn: map[string]bool{}, reverseH: map[string]http.Handler{}},
+	}
+	env.ctrl.SetSettingsApplier(applier)
+
+	// Slave 1: explicit koipy Option defaults, no SpeedLimits overrides.
+	if _, err := env.ctrl.SaveKoipySlave(ctx, "root", KoipySlaveSpec{
+		ID: "ms-custom-opt", Name: "CustomOpt", Mode: KoipyModeForward,
+		Address: "127.0.0.1:8771", Token: "tok-1", APIVersion: 3,
+		Option: compat.Configs{
+			ApiVersion:        3,
+			DownloadURL:       "https://dl.example/file",
+			UploadURL:         "https://ul.example/file",
+			PingAddress:       "https://www.gstatic.com/generate_204",
+			DownloadDuration:  9,
+			UploadDuration:    7,
+			DownloadThreading: 3,
+			UploadThreading:   2,
+			PingAverageOver:   5,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Slave 2: zero Option defaults (defer to MiaoSpeed binary defaults).
+	if _, err := env.ctrl.SaveKoipySlave(ctx, "root", KoipySlaveSpec{
+		ID: "ms-native-opt", Name: "NativeOpt", Mode: KoipyModeForward,
+		Address: "127.0.0.1:8772", Token: "tok-2", APIVersion: 3,
+		Option: compat.Configs{
+			ApiVersion:  3,
+			DownloadURL: "https://dl.example/file",
+			PingAddress: "https://www.gstatic.com/generate_204",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Bring both online for dispatch.
+	for _, id := range []string{"ms-custom-opt", "ms-native-opt"} {
+		if _, err := env.ctrl.Heartbeat(ctx, "root", id, model.BackendOnline, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Unspecified params: ms-custom-opt resolves its Option defaults & LatencySamples=0;
+	// ms-native-opt receives 0 across all speed/latency fields (never hardcoded 15/1/3).
+	st1, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
+		Input:    yamlInput(),
+		Items:    []string{engine.ItemTCPPing, engine.ItemDownload},
+		Backends: []string{"ms-custom-opt", "ms-native-opt"},
+	})
+	if err != nil {
+		t.Fatalf("submit unspecified params failed: %v", err)
+	}
+	if err := env.ctrl.DispatchTask(ctx, st1.TaskID); err != nil {
+		t.Fatalf("dispatch unspecified params failed: %v", err)
+	}
+	reqCustom, ok := env.executor("ms-custom-opt").lastRequest()
+	if !ok {
+		t.Fatal("ms-custom-opt was not dispatched")
+	}
+	if reqCustom.Params.DownloadSeconds != 9 || reqCustom.Params.UploadSeconds != 7 ||
+		reqCustom.Params.DownloadThreads != 3 || reqCustom.Params.UploadThreads != 2 ||
+		reqCustom.Params.LatencySamples != 0 {
+		t.Fatalf("ms-custom-opt unspecified params = %+v, want 9s/7s/3t/2t/0 samples", reqCustom.Params)
+	}
+	reqNative, ok := env.executor("ms-native-opt").lastRequest()
+	if !ok {
+		t.Fatal("ms-native-opt was not dispatched")
+	}
+	if reqNative.Params.DownloadSeconds != 0 || reqNative.Params.UploadSeconds != 0 ||
+		reqNative.Params.DownloadThreads != 0 || reqNative.Params.UploadThreads != 0 ||
+		reqNative.Params.LatencySamples != 0 {
+		t.Fatalf("ms-native-opt unspecified params = %+v, want all zero to preserve slave defaults", reqNative.Params)
+	}
+
+	// 2. Explicit task overrides are forwarded verbatim.
+	st2, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
+		Input:    yamlInput(),
+		Items:    []string{engine.ItemTCPPing, engine.ItemDownload},
+		Backends: []string{"ms-custom-opt"},
+		Params:   &Params{DownloadSeconds: 6, DownloadThreads: 2, LatencySamples: 4},
+	})
+	if err != nil {
+		t.Fatalf("submit explicit params failed: %v", err)
+	}
+	if err := env.ctrl.DispatchTask(ctx, st2.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	reqOverride, ok := env.executor("ms-custom-opt").lastRequest()
+	if !ok {
+		t.Fatal("ms-custom-opt was not dispatched on explicit override")
+	}
+	if reqOverride.Params.DownloadSeconds != 6 || reqOverride.Params.DownloadThreads != 2 || reqOverride.Params.LatencySamples != 4 {
+		t.Fatalf("ms-custom-opt explicit override params = %+v, want 6s/2t/4 samples", reqOverride.Params)
+	}
+
+	// 3. Admin MaxDownloadSeconds clamps slave Option default (9s -> 8s) and rejects > 8s.
+	if _, err := env.ctrl.SaveKoipySlave(ctx, "root", KoipySlaveSpec{
+		ID: "ms-custom-opt", Name: "CustomOpt", Mode: KoipyModeForward,
+		Address: "127.0.0.1:8771", APIVersion: 3,
+		SpeedLimits: &SpeedLimits{MaxDownloadSeconds: 8},
+		Option: compat.Configs{
+			ApiVersion: 3, DownloadURL: "https://dl.example/file", PingAddress: "https://www.gstatic.com/generate_204",
+			DownloadDuration: 9, DownloadThreading: 3, PingAverageOver: 5,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.Heartbeat(ctx, "root", "ms-custom-opt", model.BackendOnline, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.Preview(ctx, "alice", PreviewRequest{
+		Input: yamlInput(), Items: []string{engine.ItemDownload}, Backends: []string{"ms-custom-opt"},
+		Params: &Params{DownloadSeconds: 10},
+	}); !IsCode(err, CodeInvalid) {
+		t.Fatalf("over-limit download duration err = %v, want %s", err, CodeInvalid)
+	}
+	st3, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
+		Input: yamlInput(), Items: []string{engine.ItemDownload}, Backends: []string{"ms-custom-opt"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ctrl.DispatchTask(ctx, st3.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	reqClamped, _ := env.executor("ms-custom-opt").lastRequest()
+	if reqClamped.Params.DownloadSeconds != 8 {
+		t.Fatalf("clamped download duration = %d, want 8", reqClamped.Params.DownloadSeconds)
+	}
+}
+
+type managedStaticWithLiveProbeExecutor struct {
+	capsVersion  string
+	probeVersion string
+	failProbe    atomic.Bool
+	capsCalls    atomic.Int32
+	probeCalls   atomic.Int32
+}
+
+func (e *managedStaticWithLiveProbeExecutor) Capabilities(context.Context) (worker.Capabilities, error) {
+	e.capsCalls.Add(1)
+	return worker.Capabilities{
+		Cancellation:     true,
+		Metered:          false,
+		Durable:          false,
+		SubscriptionDNS:  true,
+		MultiThreadSpeed: true,
+		Version:          e.capsVersion,
+	}, nil
+}
+func (e *managedStaticWithLiveProbeExecutor) ProbeVersion(context.Context) (string, error) {
+	e.probeCalls.Add(1)
+	if e.failProbe.Load() {
+		return "", errors.New("slave unreachable")
+	}
+	return e.probeVersion, nil
+}
+func (e *managedStaticWithLiveProbeExecutor) Run(ctx context.Context, req worker.ExecRequest) (worker.ExecResult, error) {
+	return defaultSuccessResult(req), nil
+}
+func (e *managedStaticWithLiveProbeExecutor) Start(ctx context.Context, req worker.ExecRequest) (worker.ExecStatus, error) {
+	res := defaultSuccessResult(req)
+	return worker.ExecStatus{State: worker.ExecCompleted, Result: &res, UpdatedAt: time.Now()}, nil
+}
+func (e *managedStaticWithLiveProbeExecutor) Status(context.Context, string, string, int) (worker.ExecStatus, error) {
+	return worker.ExecStatus{State: worker.ExecUnknown}, nil
+}
+func (e *managedStaticWithLiveProbeExecutor) Cancel(context.Context, string, string, int) (worker.ExecStatus, error) {
+	return worker.ExecStatus{State: worker.ExecCanceled}, nil
+}
+
+// TestBackgroundHealthProbeAndExplicitMiaoSpeedProbeVersion verifies Findings 2 & 3:
+// - ProbeForwardBackendsOnce (background patrol) probes BOTH forward and connected
+//   reverse MiaoSpeed slaves (skipping disconnected reverse slaves)
+// - ProbeBackend / ProbeForwardBackendsOnce / CheckBackends call ProbeVersion
+//   explicitly even when the executor implements ManagedExecutor with static Capabilities()
+// - Preview / DispatchTask use static Capabilities() and never call ProbeVersion().
+func TestBackgroundHealthProbeAndExplicitMiaoSpeedProbeVersion(t *testing.T) {
+	ctx := context.Background()
+	fwdExec := &managedStaticWithLiveProbeExecutor{capsVersion: "stale-fwd", probeVersion: "4.9.1-fwd"}
+	revOnExec := &managedStaticWithLiveProbeExecutor{capsVersion: "stale-rev", probeVersion: "4.9.2-rev"}
+	revOffExec := &managedStaticWithLiveProbeExecutor{capsVersion: "stale-off", probeVersion: "4.9.0-off"}
+
+	env := newTestEnvWith(t, func(cfg *Config) {
+		cfg.AutoDispatch = false
+		cfg.ExecutorFor = func(b Backend) (worker.Executor, error) {
+			switch b.ID {
+			case "ms-fwd-p":
+				return fwdExec, nil
+			case "ms-rev-on-p":
+				return revOnExec, nil
+			case "ms-rev-off-p":
+				return revOffExec, nil
+			default:
+				return &fakeExecutor{}, nil
+			}
+		}
+	})
+	env.setupUsers("alice")
+
+	applier := &fakeKoipyStatusApplier{
+		fakeKoipyApplier: fakeKoipyApplier{
+			reverseConn: map[string]bool{"ms-rev-on-p": true, "ms-rev-off-p": false},
+			reverseH:    map[string]http.Handler{},
+		},
+		revStatus: map[string]KoipyReverseStatus{
+			"ms-rev-on-p": {Connected: true, ControlConnected: true, ActiveSessions: 1},
+		},
+	}
+	env.ctrl.SetSettingsApplier(applier)
+
+	for _, spec := range []KoipySlaveSpec{
+		{ID: "ms-fwd-p", Name: "FwdP", Mode: KoipyModeForward, Address: "127.0.0.1:8781", Token: "t1", APIVersion: 3,
+			Option: compat.Configs{ApiVersion: 3, DownloadURL: "https://dl.example/a", PingAddress: "https://www.gstatic.com/generate_204"}},
+		{ID: "ms-rev-on-p", Name: "RevOnP", Mode: KoipyModeReverse, Token: "t2", APIVersion: 3,
+			Option: compat.Configs{ApiVersion: 3, DownloadURL: "https://dl.example/a", PingAddress: "https://www.gstatic.com/generate_204"}},
+		{ID: "ms-rev-off-p", Name: "RevOffP", Mode: KoipyModeReverse, Token: "t3", APIVersion: 3,
+			Option: compat.Configs{ApiVersion: 3, PingAddress: "https://www.gstatic.com/generate_204"}},
+	} {
+		if _, err := env.ctrl.SaveKoipySlave(ctx, "root", spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Preview + Submit + DispatchTask on ms-rev-on-p MUST use static Capabilities()
+	// and NEVER invoke ProbeVersion (0 reverse sessions burned).
+	st, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
+		Input: yamlInput(), Items: []string{engine.ItemDownload}, Backends: []string{"ms-rev-on-p"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ctrl.DispatchTask(ctx, st.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if revOnExec.probeCalls.Load() != 0 {
+		t.Fatalf("Preview/DispatchTask must not call ProbeVersion, got %d calls", revOnExec.probeCalls.Load())
+	}
+	if revOnExec.capsCalls.Load() == 0 {
+		t.Fatal("expected static Capabilities() to be called during preview/dispatch")
+	}
+
+	// 2. Background patrol (ProbeForwardBackendsOnce) probes BOTH forward and
+	// connected reverse MiaoSpeed slaves via ProbeVersion and skips disconnected reverse.
+	env.ctrl.ProbeForwardBackendsOnce(ctx)
+	if fwdExec.probeCalls.Load() != 1 || revOnExec.probeCalls.Load() != 1 || revOffExec.probeCalls.Load() != 0 {
+		t.Fatalf("patrol probeCalls fwd=%d revOn=%d revOff=%d, want 1/1/0",
+			fwdExec.probeCalls.Load(), revOnExec.probeCalls.Load(), revOffExec.probeCalls.Load())
+	}
+	bFwd, _ := env.ctrl.store.loadBackend("ms-fwd-p")
+	bRevOn, _ := env.ctrl.store.loadBackend("ms-rev-on-p")
+	if bFwd.Version != "4.9.1-fwd" || bFwd.ProbeLatencyMS < 1 || bFwd.State != model.BackendOnline {
+		t.Fatalf("ms-fwd-p after patrol = %+v", bFwd)
+	}
+	if bRevOn.Version != "4.9.2-rev" || bRevOn.ProbeLatencyMS < 1 || bRevOn.State != model.BackendOnline {
+		t.Fatalf("ms-rev-on-p after patrol = %+v", bRevOn)
+	}
+
+	// 3. Manual ProbeBackend calls ProbeVersion explicitly and detects an unreachable
+	// forward slave even though static Capabilities() still succeeds!
+	fwdExec.failProbe.Store(true)
+	probeRes, err := env.ctrl.ProbeBackend(ctx, "root", "ms-fwd-p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probeRes.Error == "" || probeRes.State != model.BackendOffline {
+		t.Fatalf("unreachable forward ProbeBackend = %+v, want error + offline", probeRes)
+	}
+}
+
+// TestSingleSessionReverseSlaveEndToEndTaskAndProbe verifies Finding 3 end-to-end
+// using a real compat.SlaveClient + compat.ReverseClient with default PoolSize=1:
+// preview, dispatch, and ProbeBackend complete cleanly without spurious BackendOffline.
+func TestSingleSessionReverseSlaveEndToEndTaskAndProbe(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	slaveCfg := compat.Slave{
+		ID: "ms-rev-e2e", Comment: "RevE2E", Token: "e2e-rev-tok",
+		Reverse: true, Path: "/v1/compat/reverse/ms-rev-e2e", PoolSize: 1, Type: "miaospeed",
+		Option: compat.Configs{
+			ApiVersion:  3,
+			DownloadURL: "https://dl.example/file",
+			PingAddress: "https://www.gstatic.com/generate_204",
+		},
+	}
+	slaveClient, err := compat.NewSlaveClient(slaveCfg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slaveClient.Close()
+
+	env := newTestEnvWith(t, func(cfg *Config) {
+		cfg.AutoDispatch = false
+		cfg.ExecutorFor = func(b Backend) (worker.Executor, error) {
+			if b.ID == "ms-rev-e2e" {
+				return slaveClient, nil
+			}
+			return &fakeExecutor{}, nil
+		}
+	})
+	env.setupUsers("alice")
+
+	applier := &fakeKoipyStatusApplier{
+		fakeKoipyApplier: fakeKoipyApplier{reverseConn: map[string]bool{}, reverseH: map[string]http.Handler{}},
+	}
+	env.ctrl.SetSettingsApplier(applier)
+
+	if _, err := env.ctrl.SaveKoipySlave(ctx, "root", KoipySlaveSpec{
+		ID: "ms-rev-e2e", Name: "RevE2E", Mode: KoipyModeReverse,
+		Token: "e2e-rev-tok", PoolSize: 1, APIVersion: 3, Option: slaveCfg.Option,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	slaveClient.SetReverseStateHook(func(connected bool) {
+		applier.mu.Lock()
+		applier.reverseConn["ms-rev-e2e"] = connected
+		applier.mu.Unlock()
+		state := model.BackendOffline
+		if connected {
+			state = model.BackendOnline
+		}
+		env.ctrl.SetKoipyReverseState(context.Background(), "ms-rev-e2e", state)
+	})
+
+	revSrv := httptest.NewServer(slaveClient.ReverseHandler(ctx))
+	defer revSrv.Close()
+	wsURL := "ws" + strings.TrimPrefix(revSrv.URL, "http") + "/v1/compat/reverse/ms-rev-e2e"
+
+	revClient, err := compat.NewReverseClient(compat.ReverseClientConfig{
+		ID:       "rc-e2e",
+		URL:      wsURL,
+		Token:    "e2e-rev-tok",
+		PoolSize: 1,
+		Version:  "4.9.5-e2e",
+		Executor: stubCompatExecutor{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	revClient.Start(ctx)
+	defer revClient.Close()
+
+	// Wait for control + session handshake to complete.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if slaveClient.ControlConnected() && slaveClient.ActiveSessions() >= 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !slaveClient.ControlConnected() || slaveClient.ActiveSessions() < 1 {
+		t.Fatalf("reverse client did not connect: control=%v sessions=%d", slaveClient.ControlConnected(), slaveClient.ActiveSessions())
+	}
+
+	// Preview + Submit + DispatchTask with transfer item (triggers materialize capability check).
+	p, err := env.ctrl.Preview(ctx, "alice", PreviewRequest{
+		Input: yamlInput(), Items: []string{engine.ItemTCPPing, engine.ItemDownload}, Backends: []string{"ms-rev-e2e"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{DraftID: p.DraftID, Revision: p.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ctrl.DispatchTask(ctx, st.TaskID); err != nil {
+		t.Fatalf("single-session reverse DispatchTask failed: %v", err)
+	}
+	res, err := env.ctrl.Result(ctx, "alice", st.TaskID)
+	if err != nil || res.State != model.TaskCompleted {
+		t.Fatalf("single-session reverse task state=%s err=%v runs=%+v", res.State, err, res.BackendRuns)
+	}
+
+	// Wait briefly for ReverseClient to replenish session, then run ProbeBackend.
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && slaveClient.ActiveSessions() < 1 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	probeRes, err := env.ctrl.ProbeBackend(ctx, "root", "ms-rev-e2e")
+	if err != nil || probeRes.Error != "" || probeRes.Version != "4.9.5-e2e" || probeRes.State != model.BackendOnline {
+		t.Fatalf("single-session reverse ProbeBackend = %+v err=%v", probeRes, err)
+	}
+	b, _ := env.ctrl.store.loadBackend("ms-rev-e2e")
+	if b.State != model.BackendOnline || b.Version != "4.9.5-e2e" {
+		t.Fatalf("persisted reverse backend after probe = %+v", b)
+	}
+}
+
+// TestDegradedTaskOfflineOrFailedEndsAsTaskFailedWithZeroDone verifies Finding 4:
+// pre-seeded attempt=0 StatusUnsupported placeholders count as Skipped (not Done
+// or anyObserved), so a degraded task whose backend is offline or fails completely
+// resolves to TaskFailed with Done=0 instead of TaskPartial with Done>0.
+func TestDegradedTaskOfflineOrFailedEndsAsTaskFailedWithZeroDone(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnvWith(t, func(cfg *Config) {
+		cfg.AutoDispatch = false
+		cfg.SlaveSupports = map[string]func(string) bool{
+			"ms-deg": func(id string) bool { return id == engine.ItemTCPPing },
+		}
+	})
+	env.setupUsers("alice")
+	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{
+		ID: "ms-deg", Name: "MiaoDeg", Kind: model.BackendMiaoSpeed, State: model.BackendOnline,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case A: Backend goes offline before dispatch -> TaskFailed with Done=0, Skipped=N, Failed=N.
+	stOff, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
+		Input: yamlInput(), Items: []string{engine.ItemTCPPing, engine.ItemEntryIP}, Backends: []string{"ms-deg"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.Heartbeat(ctx, "root", "ms-deg", model.BackendOffline, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ctrl.DispatchTask(ctx, stOff.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	gotOff, err := env.ctrl.Status(ctx, "alice", stOff.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotOff.State != model.TaskFailed {
+		t.Fatalf("offline degraded task state = %s, want failed", gotOff.State)
+	}
+	if gotOff.Progress.Done != 0 || gotOff.Progress.Skipped != gotOff.Progress.NodesTotal || gotOff.Progress.Failed != gotOff.Progress.NodesTotal {
+		t.Fatalf("offline degraded task progress = %+v, want Done=0 Skipped=%d Failed=%d",
+			gotOff.Progress, gotOff.Progress.NodesTotal, gotOff.Progress.NodesTotal)
+	}
+
+	// Case B: Backend is online, executor fails with zero measurements -> TaskFailed with Done=0.
+	if _, err := env.ctrl.Heartbeat(ctx, "root", "ms-deg", model.BackendOnline, nil); err != nil {
+		t.Fatal(err)
+	}
+	var failRun atomic.Bool
+	failRun.Store(true)
+	env.executors["ms-deg"] = &fakeExecutor{
+		runFn: func(req worker.ExecRequest) (worker.ExecResult, error) {
+			if failRun.Load() {
+				return worker.ExecResult{
+					TaskID: req.TaskID, BackendID: req.BackendID, Attempt: req.Attempt,
+					Failure: &model.Failure{Code: "slave_error", Owner: model.OwnerBackend, Message: "connection dropped"},
+				}, nil
+			}
+			return defaultSuccessResult(req), nil
+		},
+	}
+	stFail, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
+		Input: yamlInput(), Items: []string{engine.ItemTCPPing, engine.ItemEntryIP}, Backends: []string{"ms-deg"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ctrl.DispatchTask(ctx, stFail.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	gotFail, err := env.ctrl.Status(ctx, "alice", stFail.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotFail.State != model.TaskFailed || gotFail.Progress.Done != 0 {
+		t.Fatalf("failed degraded task = state:%s progress:%+v, want failed with Done=0", gotFail.State, gotFail.Progress)
+	}
+
+	// Case C: Backend succeeds on executable ItemTCPPing -> TaskCompleted with Done=N, Skipped=N, Percent=100.
+	failRun.Store(false)
+	stOK, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
+		Input: yamlInput(), Items: []string{engine.ItemTCPPing, engine.ItemEntryIP}, Backends: []string{"ms-deg"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ctrl.DispatchTask(ctx, stOK.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	gotOK, err := env.ctrl.Status(ctx, "alice", stOK.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotOK.State != model.TaskCompleted || gotOK.Progress.Done != gotOK.Progress.NodesTotal ||
+		gotOK.Progress.Skipped != gotOK.Progress.NodesTotal || gotOK.Progress.Percent() != 100 {
+		t.Fatalf("succeeded degraded task = state:%s progress:%+v", gotOK.State, gotOK.Progress)
+	}
+}
