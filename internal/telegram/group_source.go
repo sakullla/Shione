@@ -541,13 +541,21 @@ func (b *Bot) previewStagedGroupDraft(ctx context.Context, actor, quotaGroupID s
 		filter.ExcludeRegex = staged.Overrides.Exclude
 	}
 	var params *control.Params
-	if staged.Overrides.SortBy != "" || staged.Overrides.Duration > 0 || staged.Overrides.Thread > 0 || staged.Overrides.BackendMode != "" {
+	if staged.Overrides.SortBy != "" || staged.Overrides.Duration > 0 || staged.Overrides.Thread > 0 || staged.Overrides.DownloadThreads > 0 || staged.Overrides.UploadThreads > 0 || staged.Overrides.BackendMode != "" {
 		p := control.Params{
 			SortBy:          staged.Overrides.SortBy,
 			DownloadSeconds: staged.Overrides.Duration,
 			UploadSeconds:   staged.Overrides.Duration,
-			Concurrency:     staged.Overrides.Thread,
 			BackendMode:     staged.Overrides.BackendMode,
+		}
+		if staged.Overrides.Thread > 0 {
+			applyThreadOverrideForBackends(cat, staged.Backends, &p, staged.Overrides.Thread)
+		}
+		if staged.Overrides.DownloadThreads > 0 {
+			p.DownloadThreads = staged.Overrides.DownloadThreads
+		}
+		if staged.Overrides.UploadThreads > 0 {
+			p.UploadThreads = staged.Overrides.UploadThreads
 		}
 		params = &p
 	}
@@ -1104,7 +1112,7 @@ func (b *Bot) buildStagedSubmitRequest(ctx context.Context, actor, quotaGroupID 
 	if staged.PresetKind != "custom" && staged.PresetID != "" {
 		launchArgs.Preset = staged.PresetID
 	}
-	if staged.PresetKind == "quick" && len(staged.Backends) > 0 && len(launchArgs.Overrides.Backends) == 0 {
+	if staged.PresetKind != "rule" && len(staged.Backends) > 0 && len(launchArgs.Overrides.Backends) == 0 {
 		launchArgs.Overrides.Backends = slices.Clone(staged.Backends)
 	}
 	req, cat, notes, err := b.buildDirectRequest(ctx, actor, quotaGroupID, staged.Input, launchArgs, l)
@@ -1121,6 +1129,23 @@ func (b *Bot) buildStagedSubmitRequest(ctx context.Context, actor, quotaGroupID 
 				req.Backends = known
 			} else if rb := ruleBackends(cat, req.RuleID); !slices.Equal(known, rb) {
 				req.Backends = known
+			}
+			if staged.Overrides.Thread > 0 {
+				var p control.Params
+				if req.Params != nil {
+					p = *req.Params
+				}
+				if p.Concurrency == staged.Overrides.Thread && backendsAllMiaoSpeed(cat.Backends, known) {
+					p.Concurrency = 0
+				}
+				applyThreadOverrideForBackends(cat, known, &p, staged.Overrides.Thread)
+				if staged.Overrides.DownloadThreads > 0 {
+					p.DownloadThreads = staged.Overrides.DownloadThreads
+				}
+				if staged.Overrides.UploadThreads > 0 {
+					p.UploadThreads = staged.Overrides.UploadThreads
+				}
+				req.Params = &p
 			}
 		}
 	}

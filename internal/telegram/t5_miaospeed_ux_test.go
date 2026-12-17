@@ -906,3 +906,211 @@ func TestRetestPickQuickScopesToSelectedBackends(t *testing.T) {
 		t.Fatalf("retest-pick-quick created unexpected task: %d", len(e.tasks("200")))
 	}
 }
+
+func TestUnsupportedItemsBackendNoticeLines(t *testing.T) {
+	notice := control.UnsupportedItemsNotice([]string{
+		engine.ItemExitIP,
+		engine.ItemEntryIP,
+		engine.ItemDownload,
+		engine.ServiceBilibili,
+		"custom.demo",
+	})
+	runs := []control.BackendRun{{
+		BackendID: "ms1",
+		State:     control.RunCompleted,
+		Notices:   []string{notice},
+	}}
+	status := model.TaskStatus{BackendNames: map[string]string{"ms1": "MiaoSpeed-HK"}}
+
+	zhLines := strings.Join(formatBackendRunLines(langZH, status, runs), "\n")
+	for _, want := range []string{"该后端自动跳过不支持的项", "出口 IP 与地区", "后端公网出口", "下载速度", "哔哩哔哩", "…"} {
+		if !strings.Contains(zhLines, want) {
+			t.Fatalf("formatBackendRunLines(ZH) missing %q:\n%s", want, zhLines)
+		}
+	}
+	for _, raw := range []string{engine.ItemExitIP, engine.ItemEntryIP, engine.ItemDownload, engine.ServiceBilibili, "custom.demo"} {
+		if strings.Contains(zhLines, raw) {
+			t.Fatalf("formatBackendRunLines(ZH) leaked raw item ID %q:\n%s", raw, zhLines)
+		}
+	}
+
+	enLines := strings.Join(formatBackendRunLines(langEN, status, runs), "\n")
+	if hasHan(enLines) {
+		t.Fatalf("formatBackendRunLines(EN) contains Chinese:\n%s", enLines)
+	}
+	for _, want := range []string{"Auto-skipped unsupported items on this backend", "Exit IP &amp; region", "Backend public exit", "Download speed", "Bilibili", "…"} {
+		if !strings.Contains(enLines, want) {
+			t.Fatalf("formatBackendRunLines(EN) missing %q:\n%s", want, enLines)
+		}
+	}
+	for _, raw := range []string{engine.ItemExitIP, engine.ItemEntryIP, engine.ItemDownload, engine.ServiceBilibili, "custom.demo"} {
+		if strings.Contains(enLines, raw) {
+			t.Fatalf("formatBackendRunLines(EN) leaked raw item ID %q:\n%s", raw, enLines)
+		}
+	}
+}
+
+func TestQueryThreadAndDurationOverridesForMiaoSpeedAndLocal(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. parseTestQuery accepts dl_threads / ul_threads alongside d / t.
+	ov, notes, err := parseTestQuery(langZH, "d=5&t=2&dl_threads=4&ul_threads=3")
+	if err != nil || len(notes) != 0 {
+		t.Fatalf("parseTestQuery err=%v notes=%v", err, notes)
+	}
+	if ov.Duration != 5 || ov.Thread != 2 || ov.DownloadThreads != 4 || ov.UploadThreads != 3 {
+		t.Fatalf("parsed overrides = %+v", ov)
+	}
+
+	// 2. End-to-end bot with b1 (Local, MaxConcurrentNodes=4) and ms1 (MiaoSpeed, MaxConcurrentNodes=1).
+	api := newFakeTelegram(t)
+	ctrl, err := control.New(control.Config{
+		Path:                 filepath.Join(t.TempDir(), "threads.db"),
+		Admins:               []string{"100"},
+		AutoDispatch:         false,
+		DisableGeoAutoUpdate: true,
+		SlaveSupports: map[string]func(string) bool{
+			"ms1": func(id string) bool {
+				return id == engine.ItemTCPPing || id == engine.ItemDownload || id == engine.ItemUpload
+			},
+		},
+		ExecutorFor: func(control.Backend) (worker.Executor, error) { return &fakeExecutor{}, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ctrl.Close() })
+	if _, err := ctrl.CreateUser(ctx, "100", control.UserInput{ID: "200", Name: "Alice"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctrl.Grant(ctx, "100", "200"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b1", Name: "本地", Kind: model.BackendLocal, State: model.BackendOnline, MaxConcurrentNodes: 4,
+		Targets: []engine.Target{
+			{Purpose: "latency", URL: "http://127.0.0.1:9"},
+			{Purpose: "download", URL: "http://127.0.0.1:9/dl", SizeBytes: 1024},
+			{Purpose: "upload", URL: "http://127.0.0.1:9/ul", SizeBytes: 1024},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "ms1", Name: "苗速机", Kind: model.BackendMiaoSpeed, State: model.BackendOnline, MaxConcurrentNodes: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctrl.SaveTaskSettings(ctx, "100", control.TaskSettings{MaxBackends: 2}); err != nil {
+		t.Fatal(err)
+	}
+
+	client := NewClient(testToken, api.server.Client())
+	client.BaseURL = api.server.URL
+	bot, err := New(Config{Controller: ctrl, Client: client, DisableAutoReport: true, PollInterval: time.Hour, MemberCacheTTL: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { bot.Close() })
+
+	send := func(text string) sentMessage {
+		t.Helper()
+		if err := bot.HandleUpdate(ctx, Update{Message: &Message{
+			MessageID: 1, From: &User{ID: 200}, Chat: Chat{ID: 200, Type: "private"}, Text: text,
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		return api.cardAt(t, 200, 0)
+	}
+	latestParams := func() control.Params {
+		t.Helper()
+		tasks, err := ctrl.ScopedTasks(ctx, "200", "")
+		if err != nil || len(tasks) == 0 {
+			t.Fatalf("ScopedTasks = %+v err=%v", tasks, err)
+		}
+		prev, err := ctrl.RetestPreview(ctx, "200", tasks[0].TaskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return prev.Params
+	}
+
+	// 2a. ?s=ms1&d=5&t=2 against MiaoSpeed (MaxConcurrentNodes=1):
+	// must NOT trip checkConcurrency and must set DownloadThreads=2, UploadThreads=2, DownloadSeconds=5, UploadSeconds=5.
+	msReply := send("/test?s=ms1&d=5&t=2 " + nativeYAML)
+	if !strings.Contains(msReply.Text, "排队中") {
+		t.Fatalf("/test?s=ms1&d=5&t=2 reply = %q", msReply.Text)
+	}
+	msParams := latestParams()
+	if msParams.DownloadSeconds != 5 || msParams.UploadSeconds != 5 || msParams.DownloadThreads != 2 || msParams.UploadThreads != 2 || msParams.Concurrency != 0 {
+		t.Fatalf("MiaoSpeed ?d=5&t=2 params = %+v", msParams)
+	}
+
+	// 2b. ?s=b1&d=5&t=2 against Local preserves Concurrency=2.
+	localReply := send("/test?s=b1&d=5&t=2 " + nativeYAML)
+	if !strings.Contains(localReply.Text, "排队中") {
+		t.Fatalf("/test?s=b1&d=5&t=2 reply = %q", localReply.Text)
+	}
+	localParams := latestParams()
+	if localParams.Concurrency != 2 || localParams.DownloadSeconds != 5 || localParams.UploadSeconds != 5 {
+		t.Fatalf("Local ?d=5&t=2 params = %+v", localParams)
+	}
+
+	// 2c. Explicit ?dl_threads=4&ul_threads=3 works on Local and MiaoSpeed.
+	explicitReply := send("/test?s=b1&dl_threads=4&ul_threads=3 " + nativeYAML)
+	if !strings.Contains(explicitReply.Text, "排队中") {
+		t.Fatalf("/test?s=b1&dl_threads=4&ul_threads=3 reply = %q", explicitReply.Text)
+	}
+	explicitParams := latestParams()
+	if explicitParams.DownloadThreads != 4 || explicitParams.UploadThreads != 3 {
+		t.Fatalf("explicit thread params = %+v", explicitParams)
+	}
+
+	// 2d. Manual backend pick: /test?d=5&t=2 (no ?s=) -> pick ms1 -> maps to DownloadThreads=2, UploadThreads=2!
+	pickCard := send("/test?d=5&t=2 " + nativeYAML)
+	if !strings.Contains(pickCard.Text, "请先选择测速后端") {
+		t.Fatalf("expected backend picker, got %q", pickCard.Text)
+	}
+	btn := findButton(t, pickCard, "🟢 苗速机")
+	if err := bot.HandleUpdate(ctx, Update{CallbackQuery: &CallbackQuery{
+		ID:      "cb-pick-ms1-thread",
+		From:    &User{ID: 200},
+		Message: &Message{MessageID: pickCard.ID, Chat: Chat{ID: 200, Type: "private"}},
+		Data:    btn.Data,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	afterPickMS := api.cardAt(t, 200, 0).Text
+	if !strings.Contains(afterPickMS, "排队中") {
+		t.Fatalf("manual pick ms1 with ?d=5&t=2 failed: %q", afterPickMS)
+	}
+	pickedMSParams := latestParams()
+	if pickedMSParams.DownloadThreads != 2 || pickedMSParams.UploadThreads != 2 || pickedMSParams.Concurrency != 0 {
+		t.Fatalf("manual pick ms1 params = %+v", pickedMSParams)
+	}
+}
+
+func TestGroupQuickRetestItemDisabledOffersDMAdjust(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	if _, err := e.ctrl.AllocateGroup(ctx, "100", control.GroupAllocation{
+		ID: "-10001", Name: "测试群", Enabled: true,
+		Backends: []string{"b1"},
+		Limits:   control.GroupLimits{Tasks: -1, UploadBytes: -1, DownloadBytes: -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Seed a group task on b1 (no upload target).
+	e.groupMsg(t, &Message{MessageID: 90, From: &User{ID: 200}, ThreadID: 0, Text: "/test@TestBot #fast " + nativeYAML})
+	tasks, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
+	if err != nil || len(tasks) == 0 {
+		t.Fatalf("expected initial group task, tasks=%+v err=%v", tasks, err)
+	}
+	// Run /re@TestBot #uspeed -> b1 lacks upload -> should offer DM adjust button instead of dead-end plain text.
+	e.groupMsg(t, &Message{MessageID: 91, From: &User{ID: 200}, ThreadID: 0, Text: "/re@TestBot #uspeed"})
+	card := e.api.cardAt(t, -10001, 0)
+	if !strings.Contains(card.Text, "上传测速") {
+		t.Fatalf("group /re #uspeed card = %q", card.Text)
+	}
+	findButton(t, card, lblDMAdjust)
+}

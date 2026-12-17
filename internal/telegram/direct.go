@@ -764,6 +764,9 @@ func (b *Bot) directLaunch(ctx context.Context, sess *session, input control.Inp
 	sess.PerNodeLimit = req.PerNodeLimit
 	populateSessionPickPreset(sess, cat, launch.Preset, req.RuleID)
 	if len(sess.Backends) == 0 && (req.RuleID == "" || !ruleHasBackends(cat, req.RuleID)) && needsManualBackendPick(cat) {
+		if launch.Overrides.Thread > 0 {
+			sess.PendingThread = launch.Overrides.Thread
+		}
 		return b.directBackendPickCard(ctx, sess, cat, true)
 	}
 	return b.submitDirectSession(ctx, sess, req)
@@ -1041,6 +1044,13 @@ func (b *Bot) directLaunchWithSession(ctx context.Context, sess *session) error 
 		_, _ = b.selectBackends(ctx, sess, true)
 	}
 	params := sess.Params
+	if sess.PendingThread > 0 && len(sess.Backends) > 0 {
+		if cat, err := b.scopedLightCatalog(ctx, sess.Actor, sess.GroupID, sess.Backends); err == nil {
+			applyThreadOverrideForBackends(cat, sess.Backends, &params, sess.PendingThread)
+		} else {
+			params.Concurrency = sess.PendingThread
+		}
+	}
 	items := effectiveItems(sess)
 	var reqItems []string
 	if sess.PickPresetKind == "quick" {

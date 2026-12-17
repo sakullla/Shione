@@ -417,6 +417,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	case "params-reset":
 		s.Params = control.Params{}
 		s.PerNodeLimit = nil
+		s.PendingThread = 0
 		b.persistSessionParams(ctx, s)
 		err = b.paramsCard(ctx, s)
 	case "params-mode":
@@ -866,6 +867,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		}
 	case "fix-reset-params":
 		s.Params = control.Params{}
+		s.PendingThread = 0
 		if s.GroupID == "" {
 			_ = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) {
 				p.LastParams = control.Params{}

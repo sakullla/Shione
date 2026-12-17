@@ -673,6 +673,7 @@ Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</c
 
 	// --- backend execution notices ---
 	"⚠️ 该执行节点版本过旧或不支持订阅 DNS 配置，节点服务器按其自身 DNS 解析。": "⚠️ This backend is outdated or does not support the subscription DNS config; node servers were resolved with its own DNS.",
+	"ℹ️ 该后端自动跳过不支持的项：%s":                        "ℹ️ Auto-skipped unsupported items on this backend: %s",
 
 	// --- streamlined 5-command menu, /settings hub, 1-card confirmation & single-image default ---
 	"主页与指引":  "Home & guide",

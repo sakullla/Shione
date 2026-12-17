@@ -694,16 +694,30 @@ func (b *Bot) handleGroupQuickRetest(ctx context.Context, m *Message, actor, gro
 		}
 		return say(tr(l, "❌ 无法复用原任务配置"))
 	}
-	p, notes, err := b.applyRetestOverridesToDraft(ctx, actor, retestGroupID, p, retestLaunch, l)
+	updated, notes, err := b.applyRetestOverridesToDraft(ctx, actor, retestGroupID, p, retestLaunch, l)
 	if err != nil {
+		var reqErr *control.RequestError
+		if errors.As(err, &reqErr) && reqErr.Code == control.CodeItemDisabled {
+			name, nameErr := b.botName(ctx)
+			var keys keyboard
+			if nameErr == nil {
+				keys = keyboard{{{Text: tr(l, lblDMAdjust), URL: "https://t.me/" + name + "?start=launch_" + newLaunch.ID, Style: "primary"}}}
+				if b.cfg.MiniAppName != "" {
+					keys = append(keys, []button{{Text: tr(l, lblAppContinue), URL: miniAppURL(name, b.cfg.MiniAppName, "launch_"+newLaunch.ID)}})
+				}
+			}
+			lines := []string{hb(tr(l, "⚠️ 复测未能直接启动，请在私聊调整")), localizeControlError(l, reqErr)}
+			_, sendErr := b.client.replyCard(ctx, m.Chat.ID, m.ThreadID, strings.Join(lines, "\n"), keys, m.MessageID)
+			return sendErr
+		}
 		_ = b.ctrl.DiscardDraft(ctx, actor, p.DraftID)
 		_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", newLaunch.ID)
-		var reqErr *control.RequestError
 		if errors.As(err, &reqErr) {
 			return say(localizeControlError(l, reqErr))
 		}
 		return say(esc(err.Error()))
 	}
+	p = updated
 	if p.Filtered == 0 {
 		_ = b.ctrl.DiscardDraft(ctx, actor, p.DraftID)
 		_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", newLaunch.ID)

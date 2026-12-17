@@ -1073,7 +1073,8 @@ func formatBackendRunLines(l lang, status model.TaskStatus, runs []control.Backe
 }
 
 // backendNoticeLines renders a backend run's execution notice codes, such as
-// an outdated backend that ignored the subscription DNS settings.
+// an outdated backend that ignored the subscription DNS settings or items that
+// were auto-skipped because the backend does not support them.
 func backendNoticeLines(l lang, codes []string) []string {
 	var out []string
 	for _, code := range codes {
@@ -1082,6 +1083,12 @@ func backendNoticeLines(l lang, codes []string) []string {
 			out = append(out, tr(l, "⚠️ 该执行节点版本过旧或不支持订阅 DNS 配置，节点服务器按其自身 DNS 解析。"))
 		case control.NoticeMultiThreadUnsupported:
 			out = append(out, tr(l, "⚠️ 该执行节点版本过旧或不支持多线程测速，已自动降级为单线程执行。"))
+		default:
+			if items, ok := control.ParseUnsupportedItemsNotice(code); ok && len(items) > 0 {
+				if labels := localizeItemIDs(l, items, nil); len(labels) > 0 {
+					out = append(out, trf(l, "ℹ️ 该后端自动跳过不支持的项：%s", esc(listPreview(l, labels, 4))))
+				}
+			}
 		}
 	}
 	return out

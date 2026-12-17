@@ -20,16 +20,18 @@ type testOverrides struct {
 	// Backends are the raw backend tokens (ID or name) of s|slave|slaves|sg.
 	Backends []string `json:"backends,omitempty"`
 	// Include and Exclude are case-insensitive RE2 patterns ("(?i)…").
-	Include  string `json:"include,omitempty"`
-	Exclude  string `json:"exclude,omitempty"`
-	SortBy      string `json:"sort_by,omitempty"`
-	Duration    int    `json:"duration,omitempty"`
-	Thread      int    `json:"thread,omitempty"`
-	BackendMode string `json:"backend_mode,omitempty"`
+	Include         string `json:"include,omitempty"`
+	Exclude         string `json:"exclude,omitempty"`
+	SortBy          string `json:"sort_by,omitempty"`
+	Duration        int    `json:"duration,omitempty"`
+	Thread          int    `json:"thread,omitempty"`
+	DownloadThreads int    `json:"download_threads,omitempty"`
+	UploadThreads   int    `json:"upload_threads,omitempty"`
+	BackendMode     string `json:"backend_mode,omitempty"`
 }
 
 func (o testOverrides) empty() bool {
-	return len(o.Backends) == 0 && o.Include == "" && o.Exclude == "" && o.SortBy == "" && o.Duration == 0 && o.Thread == 0 && o.BackendMode == ""
+	return len(o.Backends) == 0 && o.Include == "" && o.Exclude == "" && o.SortBy == "" && o.Duration == 0 && o.Thread == 0 && o.DownloadThreads == 0 && o.UploadThreads == 0 && o.BackendMode == ""
 }
 
 // testLaunch is everything /test asks for besides the node input.
@@ -238,15 +240,20 @@ func parseTestQuery(l lang, raw string) (testOverrides, []string, error) {
 			if approx {
 				notes = append(notes, trf(l, "ℹ️ 排序「%s」暂无对应项，已改用%s", esc(value), sortByLabel(l, sortBy)))
 			}
-		case "d", "duration", "t", "thread":
+		case "d", "duration", "t", "thread", "dl_threads", "dthreads", "download_threads", "ul_threads", "uthreads", "upload_threads":
 			n, err := strconv.Atoi(value)
 			if err != nil || n <= 0 {
 				return ov, nil, errors.New(trf(l, "❌ 参数须为正整数：%s", key+"="+value))
 			}
-			if key == "d" || key == "duration" {
+			switch key {
+			case "d", "duration":
 				ov.Duration = n
-			} else {
+			case "t", "thread":
 				ov.Thread = n
+			case "dl_threads", "dthreads", "download_threads":
+				ov.DownloadThreads = n
+			case "ul_threads", "uthreads", "upload_threads":
+				ov.UploadThreads = n
 			}
 		case "mode", "m", "backend_mode":
 			mode, ok := parseBackendModeValue(value)
@@ -460,7 +467,7 @@ func applyTestOverrides(l lang, cat control.CatalogView, req *control.SubmitRequ
 		req.Filter.Exclude = nil
 		req.Filter.ExcludeRegex = ov.Exclude
 	}
-	if ov.SortBy != "" || ov.Duration > 0 || ov.Thread > 0 || ov.BackendMode != "" {
+	if ov.SortBy != "" || ov.Duration > 0 || ov.Thread > 0 || ov.DownloadThreads > 0 || ov.UploadThreads > 0 || ov.BackendMode != "" {
 		var p control.Params
 		if req.Params != nil {
 			p = *req.Params
@@ -472,8 +479,22 @@ func applyTestOverrides(l lang, cat control.CatalogView, req *control.SubmitRequ
 			p.DownloadSeconds = ov.Duration
 			p.UploadSeconds = ov.Duration
 		}
+		targetBackends := req.Backends
+		if len(targetBackends) == 0 && req.RuleID != "" {
+			targetBackends = ruleBackends(cat, req.RuleID)
+		}
 		if ov.Thread > 0 {
-			p.Concurrency = ov.Thread
+			if len(targetBackends) > 0 {
+				applyThreadOverrideForBackends(cat, targetBackends, &p, ov.Thread)
+			} else if !needsManualBackendPick(cat) {
+				p.Concurrency = ov.Thread
+			}
+		}
+		if ov.DownloadThreads > 0 {
+			p.DownloadThreads = ov.DownloadThreads
+		}
+		if ov.UploadThreads > 0 {
+			p.UploadThreads = ov.UploadThreads
 		}
 		if ov.BackendMode != "" {
 			p.BackendMode = ov.BackendMode
@@ -481,4 +502,60 @@ func applyTestOverrides(l lang, cat control.CatalogView, req *control.SubmitRequ
 		req.Params = &p
 	}
 	return notes, nil
+}
+
+func backendsAllMiaoSpeed(visible []control.BackendView, selected []string) bool {
+	if len(selected) == 0 {
+		return false
+	}
+	byID := make(map[string]model.BackendKind, len(visible))
+	for _, v := range visible {
+		byID[v.ID] = v.Kind
+	}
+	for _, id := range selected {
+		if byID[id] != model.BackendMiaoSpeed {
+			return false
+		}
+	}
+	return true
+}
+
+func backendsHasMiaoSpeed(visible []control.BackendView, selected []string) bool {
+	byID := make(map[string]model.BackendKind, len(visible))
+	for _, v := range visible {
+		byID[v.ID] = v.Kind
+	}
+	for _, id := range selected {
+		if byID[id] == model.BackendMiaoSpeed {
+			return true
+		}
+	}
+	return false
+}
+
+func exceedsBackendMaxConcurrency(cat control.CatalogView, selected []string, requested int) bool {
+	for _, id := range selected {
+		if c := cat.MaxConcurrency[id]; c > 0 && requested > c {
+			return true
+		}
+	}
+	return false
+}
+
+// applyThreadOverrideForBackends maps koipy's ?t=/?thread= override to speedtest
+// DownloadThreads/UploadThreads when targeting MiaoSpeed backends (avoiding
+// checkConcurrency failures on MiaoSpeed's default MaxConcurrentNodes=1 while
+// overriding DownloadThreading/UploadThreading), and preserves Concurrency for
+// native/local/agent/remote backends.
+func applyThreadOverrideForBackends(cat control.CatalogView, targetBackends []string, p *control.Params, thread int) {
+	if thread <= 0 || p == nil {
+		return
+	}
+	if backendsAllMiaoSpeed(cat.Backends, targetBackends) ||
+		(backendsHasMiaoSpeed(cat.Backends, targetBackends) && exceedsBackendMaxConcurrency(cat, targetBackends, thread)) {
+		p.DownloadThreads = thread
+		p.UploadThreads = thread
+		return
+	}
+	p.Concurrency = thread
 }

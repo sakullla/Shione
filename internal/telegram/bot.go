@@ -208,6 +208,10 @@ type session struct {
 	PickPresetKind string
 	PickPresetID   string
 	PickPresetName string
+	// PendingThread remembers a ?t=/?thread= override while awaiting manual
+	// backend selection so it maps to speedtest threads for MiaoSpeed or node
+	// concurrency for native backends once the user picks.
+	PendingThread int
 	// previewed tracks the input and filter the current Offered snapshot was
 	// computed for, so a stale selection is refreshed before it is shown or
 	// submitted.
@@ -651,7 +655,7 @@ func (b *Bot) handleInput(ctx context.Context, sess *session, text string) error
 // control defaults.
 
 func (b *Bot) resetChoice(sess *session) {
-	sess.Offered, sess.Items, sess.ItemsKnown, sess.ItemsModified, sess.BackendsModified, sess.PickMulti, sess.BackendPage, sess.PickPresetKind, sess.PickPresetID, sess.PickPresetName, sess.previewed = nil, nil, false, false, false, false, 0, "", "", "", previewKey{}
+	sess.Offered, sess.Items, sess.ItemsKnown, sess.ItemsModified, sess.BackendsModified, sess.PickMulti, sess.BackendPage, sess.PickPresetKind, sess.PickPresetID, sess.PickPresetName, sess.PendingThread, sess.previewed = nil, nil, false, false, false, false, 0, "", "", "", 0, previewKey{}
 }
 
 func (b *Bot) handleDocument(ctx context.Context, sess *session, doc *Document) error {
