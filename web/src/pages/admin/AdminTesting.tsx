@@ -65,7 +65,8 @@ const MAX_SCRIPT_FILE_BYTES = 512 * 1024;
 const MIAOSPEED_SCRIPT_TEMPLATE = `// MiaoSpeed / Koipy 兼容脚本（所有后端通用：本机 / Agent / Remote / MiaoSpeed）
 function handler() {
   var resp = fetch("https://www.cloudflare.com/cdn-cgi/trace");
-  if (!resp || resp.status !== 200) {
+  var code = resp ? (resp.statusCode || resp.status || 0) : 0;
+  if (code !== 200) {
     return { text: "失败", background: "#ef4444" };
   }
   var m = String(resp.body || "").match(/loc=([A-Z]{2})/);
@@ -76,12 +77,15 @@ function handler() {
 
 const SHIONE_SCRIPT_TEMPLATE = `// Shione 原生脚本格式（使用 __request 经节点代理发起请求）
 function Export() {
-  var res = __request({ url: "https://www.cloudflare.com/cdn-cgi/trace", method: "GET" });
-  if (!res || res.status !== 200) {
-    return { status: "failed", text: "请求失败" };
+  var res = __request("https://www.cloudflare.com/cdn-cgi/trace", "GET", {}, "", 0);
+  if (!res || res.error || res.status !== 200) {
+    return { success: false, text: String((res && res.error) || "请求失败") };
   }
-  var m = String(res.body || "").match(/loc=([A-Z]{2})/);
-  return { status: "success", text: m ? m[1] : "OK" };
+  return {
+    success: true,
+    text: "HTTP " + res.status + (res.host ? " " + res.host : ""),
+    value: res.duration_ms,
+  };
 }
 `;
 

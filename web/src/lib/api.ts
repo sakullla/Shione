@@ -337,8 +337,8 @@ export function friendlyMessage(
   if (/reverse path .* conflicts/i.test(message)) {
     return t("反向回连路径与其他节点冲突，请更换路径或节点 ID。");
   }
-  if (/invalid proxy URL/i.test(message)) {
-    return t("代理地址格式无效，需使用 http://、https:// 或 socks5:// 协议。");
+  if (/slave proxy URL|invalid proxy URL/i.test(message)) {
+    return t("代理地址格式无效，需使用 http:// 或 https:// 协议并包含主机名。");
   }
   if (/mTLS requires forward TLS/i.test(message)) {
     return t("启用 mTLS 需要同时开启正向 TLS 并提供客户端证书与私钥 PEM。");

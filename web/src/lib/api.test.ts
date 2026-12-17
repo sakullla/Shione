@@ -99,10 +99,17 @@ describe("item_not_available localization", () => {
 describe("koipy and compat validation error translations", () => {
   it("translates koipy proxy, mTLS, speed_files, and compat reverse errors", () => {
     setLang("zh");
-    assert.match(
-      friendlyMessage("invalid proxy URL scheme"),
-      /代理地址格式无效/
-    );
+    for (const raw of [
+      "invalid slave proxy URL",
+      "slave proxy URL must use http or https scheme",
+      "slave proxy URL must include a host",
+    ]) {
+      assert.match(
+        friendlyMessage(raw),
+        /代理地址格式无效，需使用 http:\/\/ 或 https:\/\/ 协议并包含主机名。/,
+        `expected zh proxy translation for ${raw}`
+      );
+    }
     assert.match(
       friendlyMessage("mTLS requires forward TLS and both client certificate and key PEM"),
       /mTLS/
@@ -125,10 +132,17 @@ describe("koipy and compat validation error translations", () => {
     );
 
     setLang("en");
-    assert.match(
-      friendlyMessage("invalid proxy URL scheme"),
-      /Invalid proxy URL/
-    );
+    for (const raw of [
+      "invalid slave proxy URL",
+      "slave proxy URL must use http or https scheme",
+      "slave proxy URL must include a host",
+    ]) {
+      assert.match(
+        friendlyMessage(raw),
+        /Invalid proxy URL\. Use an http:\/\/ or https:\/\/ URL with a host\./,
+        `expected en proxy translation for ${raw}`
+      );
+    }
     assert.match(
       friendlyMessage('compat reverse target "r1" requires a token when enabled'),
       /connection token is required/i

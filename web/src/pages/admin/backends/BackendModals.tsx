@@ -927,7 +927,7 @@ export function AddOrKoipyBackendModal({
                       <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                         <div className="flex items-center justify-between gap-2">
                           <span>
-                            {t("正向 HTTP / SOCKS5 代理（可选）")}
+                            {t("正向 HTTP / HTTPS 代理（可选）")}
                             {koipyViewHint?.hasProxy && (
                               <span className="ml-1 font-normal text-[var(--muted)]">
                                 ({koipyViewHint.proxyHint || t("已配置")})
@@ -1359,7 +1359,7 @@ export function AddOrKoipyBackendModal({
                               onChange={(e) =>
                                 updateKoipyOpt({ DownloadURL: e.target.value })
                               }
-                              placeholder="https://speed.cloudflare.com/__down?bytes=... 或 DYNAMIC:ALL"
+                              placeholder="https://speed.cloudflare.com/__down?bytes=... | DYNAMIC:ALL"
                               className="field-input text-xs"
                             />
                           </div>
