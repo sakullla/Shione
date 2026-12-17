@@ -2,12 +2,11 @@ package control
 
 import (
 	"context"
+	"crypto/x509"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/tideecho/tideecho/internal/buildinfo"
-	"github.com/tideecho/tideecho/internal/netinfo"
 	"io"
 	"net"
 	"net/http"
@@ -15,9 +14,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tideecho/tideecho/internal/buildinfo"
+	"github.com/tideecho/tideecho/internal/compat"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/importer"
 	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/netinfo"
 	"github.com/tideecho/tideecho/internal/worker"
 )
 
@@ -223,31 +225,88 @@ type TelegramSettings struct {
 	DisableAutoReport  bool   `json:"disable_auto_report"`
 }
 
-// CompatSettings is the persisted forward WSS MiaoSpeed compat configuration.
+// CompatReverseTarget configures one outbound msr-v1 reverse connection from
+// this Shione instance to an upstream koipy or Shione reverse listener.
+// Plaintext Token, BuildToken, CAPEM, and CAFile are never returned to clients.
+type CompatReverseTarget struct {
+	ID                 string `json:"id"`
+	URL                string `json:"url"`
+	Token              string `json:"token,omitempty"`
+	ClearToken         bool   `json:"clear_token,omitempty"`
+	HasToken           bool   `json:"has_token,omitempty"`
+	TokenHint          string `json:"token_hint,omitempty"`
+	BuildToken         string `json:"build_token,omitempty"`
+	ClearBuildToken    bool   `json:"clear_build_token,omitempty"`
+	HasBuildToken      bool   `json:"has_build_token,omitempty"`
+	BuildTokenHint     string `json:"build_token_hint,omitempty"`
+	SkipCertVerify     bool   `json:"skip_cert_verify,omitempty"`
+	CAFile             string `json:"ca_file,omitempty"`
+	CAPEM              string `json:"ca_pem,omitempty"`
+	ClearCA            bool   `json:"clear_ca,omitempty"`
+	HasCA              bool   `json:"has_ca,omitempty"`
+	UploadEnabled      bool   `json:"upload_enabled,omitempty"`
+	MaxConcurrentNodes int    `json:"max_concurrent_nodes,omitempty"`
+	PoolSize           int    `json:"pool_size,omitempty"`
+	BackendID          string `json:"backend_id,omitempty"`
+	Version            string `json:"version,omitempty"`
+	Enabled            bool   `json:"enabled"`
+}
+
+// CompatSettings is the persisted MiaoSpeed compat configuration (forward WSS
+// listener plus optional outbound msr-v1 reverse client targets).
 type CompatSettings struct {
-	Enabled         bool   `json:"enabled"`
-	Listen          string `json:"listen"`
-	Path            string `json:"path"`
-	Token           string `json:"token,omitempty"`
-	ClearToken      bool   `json:"clear_token,omitempty"`
-	HasToken        bool   `json:"has_token,omitempty"`
-	TokenHint       string `json:"token_hint,omitempty"`
-	BuildToken      string `json:"build_token,omitempty"`
-	ClearBuildToken bool   `json:"clear_build_token,omitempty"`
-	HasBuildToken   bool   `json:"has_build_token,omitempty"`
-	BuildTokenHint  string `json:"build_token_hint,omitempty"`
-	UploadEnabled   bool   `json:"upload_enabled"`
-	BackendID       string `json:"backend_id"`
-	Version         string `json:"version"`
+	Enabled            bool                  `json:"enabled"`
+	Listen             string                `json:"listen"`
+	Path               string                `json:"path"`
+	Token              string                `json:"token,omitempty"`
+	ClearToken         bool                  `json:"clear_token,omitempty"`
+	HasToken           bool                  `json:"has_token,omitempty"`
+	TokenHint          string                `json:"token_hint,omitempty"`
+	BuildToken         string                `json:"build_token,omitempty"`
+	ClearBuildToken    bool                  `json:"clear_build_token,omitempty"`
+	HasBuildToken      bool                  `json:"has_build_token,omitempty"`
+	BuildTokenHint     string                `json:"build_token_hint,omitempty"`
+	UploadEnabled      bool                  `json:"upload_enabled"`
+	MaxConcurrentNodes int                   `json:"max_concurrent_nodes,omitempty"`
+	BackendID          string                `json:"backend_id"`
+	Version            string                `json:"version"`
+	ReverseTargets     []CompatReverseTarget `json:"reverse_targets,omitempty"`
 }
 
 // RuntimeStatus reports live status of dynamically managed components.
 type RuntimeStatus struct {
-	TelegramRunning bool   `json:"telegram_running"`
-	TelegramError   string `json:"telegram_error,omitempty"`
-	CompatRunning   bool   `json:"compat_running"`
-	CompatURL       string `json:"compat_url,omitempty"`
-	CompatError     string `json:"compat_error,omitempty"`
+	TelegramRunning bool                         `json:"telegram_running"`
+	TelegramError   string                       `json:"telegram_error,omitempty"`
+	CompatRunning   bool                         `json:"compat_running"`
+	CompatURL       string                       `json:"compat_url,omitempty"`
+	CompatError     string                       `json:"compat_error,omitempty"`
+	CompatReverse   []compat.ReverseClientStatus `json:"compat_reverse,omitempty"`
+}
+
+// KoipyReverseStatus reports live msr-v1 reverse pool state for one Koipy slave.
+type KoipyReverseStatus struct {
+	Connected        bool
+	ControlConnected bool
+	ActiveSessions   int
+}
+
+// KoipyReverseStatusProvider is an optional extension of SettingsApplier that
+// exposes live reverse session counts and control-channel connectivity.
+type KoipyReverseStatusProvider interface {
+	KoipyReverseStatus(id string) KoipyReverseStatus
+}
+
+func (c *Controller) koipyReverseStatus(applier SettingsApplier, id string) KoipyReverseStatus {
+	if applier == nil {
+		return KoipyReverseStatus{}
+	}
+	if p, ok := applier.(KoipyReverseStatusProvider); ok {
+		return p.KoipyReverseStatus(id)
+	}
+	if applier.KoipyReverseConnected(id) {
+		return KoipyReverseStatus{Connected: true, ActiveSessions: 1}
+	}
+	return KoipyReverseStatus{}
 }
 
 // SettingsApplier lets the integration host apply Web-saved runtime settings
@@ -697,15 +756,7 @@ func (c *Controller) AdminSettings(ctx context.Context, actor string) (SystemSet
 	if comp.Path == "" {
 		comp.Path = "/ws"
 	}
-	compSanitized := comp
-	compSanitized.HasToken = strings.TrimSpace(comp.Token) != ""
-	compSanitized.TokenHint = maskSecret(comp.Token)
-	compSanitized.Token = ""
-	compSanitized.ClearToken = false
-	compSanitized.HasBuildToken = strings.TrimSpace(comp.BuildToken) != ""
-	compSanitized.BuildTokenHint = maskSecret(comp.BuildToken)
-	compSanitized.BuildToken = ""
-	compSanitized.ClearBuildToken = false
+	compSanitized := sanitizeCompatSettings(comp)
 
 	var rt RuntimeStatus
 	if applier != nil {
@@ -1090,7 +1141,40 @@ func (c *Controller) SaveTelegram(ctx context.Context, actor string, in Telegram
 	return sanitized, nil
 }
 
-// SaveCompat validates, persists, and hot-reloads the forward WSS MiaoSpeed compatibility server.
+func sanitizeCompatSettings(comp CompatSettings) CompatSettings {
+	out := comp
+	out.HasToken = strings.TrimSpace(comp.Token) != ""
+	out.TokenHint = maskSecret(comp.Token)
+	out.Token = ""
+	out.ClearToken = false
+	out.HasBuildToken = strings.TrimSpace(comp.BuildToken) != ""
+	out.BuildTokenHint = maskSecret(comp.BuildToken)
+	out.BuildToken = ""
+	out.ClearBuildToken = false
+	if len(comp.ReverseTargets) > 0 {
+		out.ReverseTargets = make([]CompatReverseTarget, len(comp.ReverseTargets))
+		for i, t := range comp.ReverseTargets {
+			st := t
+			st.HasToken = strings.TrimSpace(t.Token) != ""
+			st.TokenHint = maskSecret(t.Token)
+			st.Token = ""
+			st.ClearToken = false
+			st.HasBuildToken = strings.TrimSpace(t.BuildToken) != ""
+			st.BuildTokenHint = maskSecret(t.BuildToken)
+			st.BuildToken = ""
+			st.ClearBuildToken = false
+			st.HasCA = strings.TrimSpace(t.CAPEM) != "" || strings.TrimSpace(t.CAFile) != ""
+			st.CAPEM = ""
+			st.CAFile = ""
+			st.ClearCA = false
+			out.ReverseTargets[i] = st
+		}
+	}
+	return out
+}
+
+// SaveCompat validates, persists, and hot-reloads the MiaoSpeed compatibility
+// server and outbound reverse msr-v1 client targets.
 func (c *Controller) SaveCompat(ctx context.Context, actor string, in CompatSettings) (CompatSettings, error) {
 	if _, err := c.requireAdmin(actor); err != nil {
 		return CompatSettings{}, err
@@ -1108,15 +1192,20 @@ func (c *Controller) SaveCompat(ctx context.Context, actor string, in CompatSett
 		existing = applier.DefaultCompat()
 	}
 
+	if in.MaxConcurrentNodes < 0 {
+		return CompatSettings{}, requestError(CodeInvalid, "compat max_concurrent_nodes must be non-negative")
+	}
+
 	merged := CompatSettings{
-		Enabled:       in.Enabled,
-		Listen:        strings.TrimSpace(in.Listen),
-		Path:          strings.TrimSpace(in.Path),
-		Token:         strings.TrimSpace(in.Token),
-		BuildToken:    strings.TrimSpace(in.BuildToken),
-		UploadEnabled: in.UploadEnabled,
-		BackendID:     strings.TrimSpace(in.BackendID),
-		Version:       strings.TrimSpace(in.Version),
+		Enabled:            in.Enabled,
+		Listen:             strings.TrimSpace(in.Listen),
+		Path:               strings.TrimSpace(in.Path),
+		Token:              strings.TrimSpace(in.Token),
+		BuildToken:         strings.TrimSpace(in.BuildToken),
+		UploadEnabled:      in.UploadEnabled,
+		MaxConcurrentNodes: in.MaxConcurrentNodes,
+		BackendID:          strings.TrimSpace(in.BackendID),
+		Version:            strings.TrimSpace(in.Version),
 	}
 	if merged.Path == "" {
 		merged.Path = "/ws"
@@ -1142,6 +1231,84 @@ func (c *Controller) SaveCompat(ctx context.Context, actor string, in CompatSett
 			return CompatSettings{}, requestError(CodeInvalid, "compat token is required when enabled")
 		}
 	}
+
+	if len(in.ReverseTargets) > 0 {
+		existingByID := make(map[string]CompatReverseTarget, len(existing.ReverseTargets))
+		for _, t := range existing.ReverseTargets {
+			existingByID[strings.TrimSpace(t.ID)] = t
+		}
+		seenIDs := make(map[string]bool, len(in.ReverseTargets))
+		merged.ReverseTargets = make([]CompatReverseTarget, 0, len(in.ReverseTargets))
+		for _, raw := range in.ReverseTargets {
+			id := strings.TrimSpace(raw.ID)
+			if err := validateKoipySlaveID(id); err != nil {
+				return CompatSettings{}, requestError(CodeInvalid, "compat reverse target: %s", err.Error())
+			}
+			if seenIDs[id] {
+				return CompatSettings{}, requestError(CodeInvalid, "duplicate compat reverse target id %q", id)
+			}
+			seenIDs[id] = true
+
+			targetURL := strings.TrimSpace(raw.URL)
+			if _, err := compat.ValidateReverseURL(targetURL); err != nil {
+				return CompatSettings{}, requestError(CodeInvalid, "compat reverse target %q: %s", id, err.Error())
+			}
+			if raw.MaxConcurrentNodes < 0 {
+				return CompatSettings{}, requestError(CodeInvalid, "compat reverse target %q: max_concurrent_nodes must be non-negative", id)
+			}
+			if raw.PoolSize < 0 || raw.PoolSize > 16 {
+				return CompatSettings{}, requestError(CodeInvalid, "compat reverse target %q: pool_size must be between 0 and 16", id)
+			}
+
+			prev, hadPrev := existingByID[id]
+			tok := strings.TrimSpace(raw.Token)
+			if raw.ClearToken {
+				tok = ""
+			} else if tok == "" && hadPrev {
+				tok = prev.Token
+			}
+			if raw.Enabled && tok == "" {
+				return CompatSettings{}, requestError(CodeInvalid, "compat reverse target %q requires a token when enabled", id)
+			}
+			buildTok := strings.TrimSpace(raw.BuildToken)
+			if raw.ClearBuildToken {
+				buildTok = ""
+			} else if buildTok == "" && hadPrev {
+				buildTok = prev.BuildToken
+			}
+			caPEM := strings.TrimSpace(raw.CAPEM)
+			caFile := prev.CAFile
+			if raw.ClearCA {
+				caPEM = ""
+				caFile = ""
+			} else if caPEM == "" && hadPrev {
+				caPEM = prev.CAPEM
+			}
+			if caPEM != "" {
+				pool := x509.NewCertPool()
+				if !pool.AppendCertsFromPEM([]byte(caPEM)) {
+					return CompatSettings{}, requestError(CodeInvalid, "compat reverse target %q has invalid CA certificate PEM", id)
+				}
+			}
+
+			merged.ReverseTargets = append(merged.ReverseTargets, CompatReverseTarget{
+				ID:                 id,
+				URL:                targetURL,
+				Token:              tok,
+				BuildToken:         buildTok,
+				SkipCertVerify:     raw.SkipCertVerify,
+				CAFile:             caFile,
+				CAPEM:              caPEM,
+				UploadEnabled:      raw.UploadEnabled,
+				MaxConcurrentNodes: raw.MaxConcurrentNodes,
+				PoolSize:           raw.PoolSize,
+				BackendID:          strings.TrimSpace(raw.BackendID),
+				Version:            strings.TrimSpace(raw.Version),
+				Enabled:            raw.Enabled,
+			})
+		}
+	}
+
 	if applier != nil {
 		if err := applier.ApplyCompat(ctx, merged); err != nil {
 			return CompatSettings{}, requestError(CodeInvalid, "compat reload failed: %s", err.Error())
@@ -1150,16 +1317,7 @@ func (c *Controller) SaveCompat(ctx context.Context, actor string, in CompatSett
 	if err := c.saveSettingJSON(ctx, actor, "compat", "settings.compat", merged); err != nil {
 		return CompatSettings{}, err
 	}
-	sanitized := merged
-	sanitized.HasToken = merged.Token != ""
-	sanitized.TokenHint = maskSecret(merged.Token)
-	sanitized.Token = ""
-	sanitized.ClearToken = false
-	sanitized.HasBuildToken = merged.BuildToken != ""
-	sanitized.BuildTokenHint = maskSecret(merged.BuildToken)
-	sanitized.BuildToken = ""
-	sanitized.ClearBuildToken = false
-	return sanitized, nil
+	return sanitizeCompatSettings(merged), nil
 }
 
 // AdminBackendDetail exposes full backend configuration for the admin edit form
@@ -1175,8 +1333,7 @@ type AdminBackendDetail struct {
 	HasBuildToken      bool         `json:"has_build_token,omitempty"`
 	BuildTokenHint     string       `json:"build_token_hint,omitempty"`
 	// SpeedLimits are the backend's own duration overrides (zero: instance
-	// value). SpeedConfigurable is false for a koipy slave, whose durations
-	// come from its koipy configuration.
+	// value). SpeedConfigurable is true for all backends including MiaoSpeed.
 	SpeedLimits
 	SpeedConfigurable bool `json:"speed_configurable"`
 	// Migration is set for an agent run by the main program: the commands
@@ -1220,22 +1377,22 @@ func (c *Controller) adminBackends(ctx context.Context, actor, server string) ([
 		var koipyView *KoipySlaveView
 		if b.Kind == model.BackendMiaoSpeed {
 			if rec, ok := staticKoipy[b.ID]; ok {
-				connected := false
-				if applier != nil && rec.Mode == KoipyModeReverse {
-					connected = applier.KoipyReverseConnected(b.ID)
+				var st KoipyReverseStatus
+				if rec.Mode == KoipyModeReverse {
+					st = c.koipyReverseStatus(applier, b.ID)
 				}
-				v := rec.View(server, connected)
+				v := rec.ViewWithStatus(server, st)
 				koipyView = &v
 				hasToken = v.HasToken
 				tokenHint = v.TokenHint
 				hasBuildToken = v.HasBuildToken
 				buildTokenHint = v.BuildTokenHint
 			} else if rec, ok := webKoipy[b.ID]; ok {
-				connected := false
-				if applier != nil && rec.Mode == KoipyModeReverse {
-					connected = applier.KoipyReverseConnected(b.ID)
+				var st KoipyReverseStatus
+				if rec.Mode == KoipyModeReverse {
+					st = c.koipyReverseStatus(applier, b.ID)
 				}
-				v := rec.View(server, connected)
+				v := rec.ViewWithStatus(server, st)
 				koipyView = &v
 				hasToken = v.HasToken
 				tokenHint = v.TokenHint
@@ -1388,6 +1545,12 @@ func (c *Controller) ProbeBackend(ctx context.Context, actor, id string) (Backen
 		} else {
 			c.invalidateCapabilities(b.ID)
 		}
+	} else if pv, ok := exec.(interface{ ProbeVersion(context.Context) (string, error) }); ok {
+		var ver string
+		ver, err = pv.ProbeVersion(probeCtx)
+		if err == nil {
+			caps.Version = ver
+		}
 	} else if p, ok := exec.(interface{ Probe(context.Context) error }); ok {
 		err = p.Probe(probeCtx)
 	} else {
@@ -1400,6 +1563,12 @@ func (c *Controller) ProbeBackend(ctx context.Context, actor, id string) (Backen
 			// An agent's state follows its tunnel: a failed probe over a
 			// live session (a busy agent timing out) is reported, not
 			// recorded as offline.
+			return BackendProbeResult{BackendView: backendView(b), LatencyMS: elapsed, Error: importer.Redact(err.Error())}, nil
+		}
+		if b.Kind == model.BackendMiaoSpeed && c.reverseKoipyBackendSet(ctx)[b.ID] && c.isReverseKoipyConnected(b.ID, b) {
+			// A reverse MiaoSpeed slave's online state follows its msr-v1
+			// sessions: a transient probe error while connected is reported,
+			// not recorded as offline.
 			return BackendProbeResult{BackendView: backendView(b), LatencyMS: elapsed, Error: importer.Redact(err.Error())}, nil
 		}
 		fail := &model.Failure{Code: CodeBackendOffline, Owner: model.OwnerBackend, BackendID: b.ID, Message: importer.Redact(err.Error())}

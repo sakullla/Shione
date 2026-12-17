@@ -991,6 +991,14 @@ func (s *Store) addBackendNotice(taskID, backendID, code string) error {
 	return err
 }
 
+func addBackendNoticeTx(tx *sql.Tx, taskID, backendID, code string) error {
+	if code == "" {
+		return nil
+	}
+	_, err := tx.Exec(`INSERT OR IGNORE INTO task_backend_notices(task_id, backend_id, code) VALUES(?, ?, ?)`, taskID, backendID, code)
+	return err
+}
+
 func (s *Store) setBackendRun(taskID, backendID string, state BackendRunState, attempt int, failure *model.Failure, at time.Time) error {
 	failureJSON, err := marshalFailure(failure)
 	if err != nil {

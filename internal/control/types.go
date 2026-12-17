@@ -74,7 +74,7 @@ type Backend struct {
 	ProbeCheckedAt      *time.Time `json:"probe_checked_at,omitempty"`
 	ConsecutiveFailures int        `json:"consecutive_failures,omitempty"`
 	// SpeedLimits override the instance duration defaults and limits; zero
-	// fields use the instance value. A koipy slave ignores them.
+	// fields use the instance value.
 	SpeedLimits
 }
 
@@ -214,9 +214,11 @@ type ScriptInput struct {
 	Version        string           `json:"version"`
 	Description    string           `json:"description,omitempty"`
 	Kind           model.ScriptKind `json:"kind,omitempty"`
+	Format         string           `json:"format,omitempty"`
 	ItemID         string           `json:"item_id"`
 	TimeoutSeconds int              `json:"timeout_seconds,omitempty"`
 	Enabled        bool             `json:"enabled"`
+	Code           string           `json:"code,omitempty"`
 	Source         string           `json:"source"`
 }
 
@@ -235,6 +237,7 @@ type ScriptUpdateInput struct {
 	Version        *string           `json:"version,omitempty"`
 	Description    *string           `json:"description,omitempty"`
 	Kind           *model.ScriptKind `json:"kind,omitempty"`
+	Format         *string           `json:"format,omitempty"`
 	ItemID         *string           `json:"item_id,omitempty"`
 	TimeoutSeconds *int              `json:"timeout_seconds,omitempty"`
 	Enabled        *bool             `json:"enabled,omitempty"`
@@ -289,6 +292,7 @@ type PreviewRequest struct {
 	Input          InputRequest        `json:"input"`
 	Filter         model.Filter        `json:"filter"`
 	Items          []string            `json:"items,omitempty"`
+	RequiredItems  []string            `json:"required_items,omitempty"`
 	Backends       []string            `json:"backends,omitempty"`
 }
 
@@ -350,6 +354,7 @@ type SubmitRequest struct {
 	Input          InputRequest        `json:"input"`
 	Filter         model.Filter        `json:"filter"`
 	Items          []string            `json:"items,omitempty"`
+	RequiredItems  []string            `json:"required_items,omitempty"`
 	Backends       []string            `json:"backends"`
 	Params         *Params             `json:"params,omitempty"`
 	// RuleID is internal: rule submission records which rule produced the task.

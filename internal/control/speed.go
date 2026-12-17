@@ -109,10 +109,11 @@ func (l SpeedLimits) validate() error {
 	return nil
 }
 
-// speedConfigurable reports whether a backend honours task durations. A koipy
-// (miaospeed) slave uses the durations of its own koipy configuration.
-func speedConfigurable(kind model.BackendKind) bool {
-	return kind != model.BackendMiaoSpeed
+// speedConfigurable reports whether a backend honours task duration and thread
+// overrides. All Shione backends—including MiaoSpeed/koipy slaves—apply task
+// speed parameters within administrator limits.
+func speedConfigurable(_ model.BackendKind) bool {
+	return true
 }
 
 func pick(values ...int) int {

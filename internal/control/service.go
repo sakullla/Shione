@@ -109,8 +109,10 @@ type Controller struct {
 
 	closeErr error
 
-	dispatchMu sync.Mutex
-	taskLocks  map[string]*taskLockEntry
+	dispatchMu      sync.Mutex
+	taskLocks       map[string]*taskLockEntry
+	pipelineMu      sync.Mutex
+	pipelineSignals map[string]map[string]chan struct{}
 
 	scheduler   *taskScheduler
 	events      *taskEventHub
@@ -150,6 +152,7 @@ func New(cfg Config) (*Controller, error) {
 		availCache:           map[string]cachedAvailability{},
 		capsCache:            map[string]cachedCapabilities{},
 		taskLocks:            map[string]*taskLockEntry{},
+		pipelineSignals:      map[string]map[string]chan struct{}{},
 		ephemeral:            map[string]*ephemeralEntry{},
 		ephemeralByNum:       map[int64]string{},
 		ephemeralPending:     map[string]bool{},
@@ -741,8 +744,15 @@ func (c *Controller) AddScript(ctx context.Context, actorID string, in ScriptInp
 	if strings.TrimSpace(in.ItemID) == "" {
 		return model.Script{}, requestError(CodeInvalid, "script item id is required")
 	}
-	if strings.TrimSpace(in.Source) == "" {
+	src := in.Source
+	if strings.TrimSpace(src) == "" && strings.TrimSpace(in.Code) != "" {
+		src = in.Code
+	}
+	if strings.TrimSpace(src) == "" {
 		return model.Script{}, requestError(CodeInvalid, "script source is required")
+	}
+	if !model.ValidScriptFormat(in.Format) {
+		return model.Script{}, requestError(CodeInvalid, "unsupported script format %q", in.Format)
 	}
 	kind := in.Kind
 	if kind == "" {
@@ -751,10 +761,10 @@ func (c *Controller) AddScript(ctx context.Context, actorID string, in ScriptInp
 	now := c.now()
 	script := Script{Script: model.Script{
 		ID: id, Name: firstNonEmpty(in.Name, id), Version: in.Version,
-		Description: in.Description, Kind: kind, Enabled: in.Enabled,
+		Description: in.Description, Kind: kind, Format: model.NormalizeScriptFormat(in.Format), Enabled: in.Enabled,
 		ItemID: in.ItemID, Timeout: time.Duration(in.TimeoutSeconds) * time.Second,
 		Source: "db:" + id,
-	}, Source: in.Source}
+	}, Source: src}
 	if err := c.store.putScript(script, now, actorID, "script.configure"); err != nil {
 		return model.Script{}, err
 	}
@@ -866,6 +876,12 @@ func (c *Controller) UpdateScript(ctx context.Context, actorID, scriptID string,
 	}
 	if in.Kind != nil && *in.Kind != "" {
 		script.Kind = *in.Kind
+	}
+	if in.Format != nil {
+		if !model.ValidScriptFormat(*in.Format) {
+			return ScriptDetail{}, requestError(CodeInvalid, "unsupported script format %q", *in.Format)
+		}
+		script.Format = model.NormalizeScriptFormat(*in.Format)
 	}
 	if in.ItemID != nil {
 		itemID := strings.TrimSpace(*in.ItemID)
@@ -1040,7 +1056,15 @@ func (c *Controller) buildSelectionFrom(ctx context.Context, requested []string,
 		if !script.Enabled || script.ItemID == "" || found[script.ItemID] {
 			continue
 		}
-		selection.Offered = append(selection.Offered, scriptTestItem(script))
+		item := scriptTestItem(script)
+		if known {
+			if resolved, ok := availability[item.ID]; ok {
+				item = resolved
+			} else {
+				item.Enabled = false
+			}
+		}
+		selection.Offered = append(selection.Offered, item)
 		found[script.ItemID] = true
 	}
 	var unavailable []string
@@ -1233,6 +1257,25 @@ func (c *Controller) backendItemAvailability(backendIDs []string) (map[string]mo
 			}
 		}
 		availability[item.ID] = item
+	}
+	if scripts, sErr := c.store.listScripts(); sErr == nil {
+		for _, s := range scripts {
+			if !s.Enabled || s.ItemID == "" {
+				continue
+			}
+			if _, exists := availability[s.ItemID]; exists {
+				continue
+			}
+			item := scriptTestItem(s.Script)
+			item.Enabled = hasControlled
+			for _, id := range slaves {
+				if supports := c.slaveSupportsFor(id); supports != nil && supports(item.ID) {
+					item.Enabled = true
+					break
+				}
+			}
+			availability[item.ID] = item
+		}
 	}
 	c.storeAvailabilityCache(ver, key, availability, true)
 	return availability, true
@@ -2140,7 +2183,22 @@ func (c *Controller) buildExecutor(backend Backend) (worker.Executor, error) {
 			if loadErr != nil {
 				err = loadErr
 			} else if rec, ok := slaves[backend.ID]; ok {
-				executor, err = compat.NewSlaveClient(rec.ToCompatSlave(), "")
+				var client *compat.SlaveClient
+				client, err = compat.NewSlaveClient(rec.ToCompatSlave(), "")
+				if err == nil {
+					if shared, ok, sErr := c.LoadStoredTargets(context.Background()); sErr == nil && ok {
+						var fallbackURLs []string
+						for _, t := range shared {
+							if t.Purpose == engine.PurposeDownload && t.ValidURL() {
+								fallbackURLs = append(fallbackURLs, t.URL)
+							}
+						}
+						if len(fallbackURLs) > 0 {
+							client.SetFallbackSpeedURLs(fallbackURLs)
+						}
+					}
+					executor = client
+				}
 			} else {
 				err = fmt.Errorf("slave %q is not configured", backend.ID)
 			}
@@ -2176,14 +2234,29 @@ func (c *Controller) ApplyReceipt(ctx context.Context, receipt Receipt) (bool, e
 	}
 	unlock := c.lockTask(receipt.TaskID)
 	applied, err := c.applyReceiptLocked(ctx, receipt)
+	var signalPipeline bool
 	if err == nil && applied {
 		err = c.aggregateTaskLocked(ctx, receipt.TaskID)
+		if err == nil {
+			if receipt.Final {
+				signalPipeline = true
+			} else if len(receipt.Measurements) > 0 {
+				if rec, lErr := c.store.loadTask(receipt.TaskID); lErr == nil {
+					if bp, ok := rec.Task.Progress.Backends[receipt.BackendID]; ok && bp.NodesDone > 0 {
+						signalPipeline = true
+					}
+				}
+			}
+		}
 	}
 	unlock()
 	if err != nil {
 		return applied, err
 	}
 	if applied {
+		if signalPipeline {
+			c.signalPipelineBackend(receipt.TaskID, receipt.BackendID)
+		}
 		if len(receipt.Measurements) > 0 {
 			c.publishTaskMeasurements(receipt.TaskID, receipt.BackendID, receipt.Measurements)
 		}

@@ -871,15 +871,8 @@ func TestCustomProbeBackendAndNodeSelection(t *testing.T) {
 		t.Fatal("failed to mark agent online")
 	}
 
-	// 1. MiaoSpeed backend is rejected.
-	if _, err := env.ctrl.TestCustomProbe(ctx, "root", CustomProbeTestRequest{
-		Probe: probe, BackendID: "koipy-1",
-	}); !IsCode(err, CodeInvalid) {
-		t.Fatalf("MiaoSpeed probe test err = %v, want %s", err, CodeInvalid)
-	}
-
-	// 2. Non-local backend (agent or remote) without a sample node is rejected (no silent control-host fallback).
-	for _, bid := range []string{agentID, "remote-1"} {
+	// 1. Non-local backends (MiaoSpeed, agent, or remote) without a sample node are rejected (no silent control-host fallback).
+	for _, bid := range []string{"koipy-1", agentID, "remote-1"} {
 		if _, err := env.ctrl.TestCustomProbe(ctx, "root", CustomProbeTestRequest{
 			Probe: probe, BackendID: bid,
 		}); !IsCode(err, CodeInvalid) {
@@ -890,11 +883,34 @@ func TestCustomProbeBackendAndNodeSelection(t *testing.T) {
 		t.Fatalf("expected 0 direct control-host hits, got %d", directHits)
 	}
 
+	// 2. MiaoSpeed backend with a sample node executes through the backend executor.
+	koipyCalled := false
+	env.executors["koipy-1"] = &fakeExecutor{
+		runFn: func(req worker.ExecRequest) (worker.ExecResult, error) {
+			koipyCalled = true
+			return worker.ExecResult{
+				TaskID: req.TaskID, BackendID: req.BackendID, Attempt: req.Attempt,
+				Measurements: []model.Measurement{{
+					TaskID: req.TaskID, NodeID: req.Nodes[0].InstanceID, BackendID: req.BackendID,
+					ItemID: probe.ItemID(), Kind: model.MetricService, Unit: model.UnitText,
+					Status: model.StatusSuccess, HasText: true, Text: "完整解锁 · SG",
+					ServiceRegion: "SG", Evidence: "miaospeed_script",
+				}},
+			}, nil
+		},
+	}
+	sampleNode := yamlInput()
+	koipyRes, err := env.ctrl.TestCustomProbe(ctx, "root", CustomProbeTestRequest{
+		Probe: probe, BackendID: "koipy-1", Node: &sampleNode,
+	})
+	if err != nil || !koipyCalled || koipyRes.Status != model.StatusSuccess || koipyRes.Region != "SG" {
+		t.Fatalf("MiaoSpeed custom probe test = (%+v, %v) koipyCalled=%v", koipyRes, err, koipyCalled)
+	}
+
 	// 3. Sample node without BackendID auto-selects online BackendRemote when agent is offline.
 	s.close()
 	env.ctrl.agents.detach(s)
 	env.ctrl.setAgentConnected(agentID, s, false, "")
-	sampleNode := yamlInput()
 	res, err := env.ctrl.TestCustomProbe(ctx, "root", CustomProbeTestRequest{
 		Probe: probe, Node: &sampleNode,
 	})
@@ -910,6 +926,9 @@ func TestCustomProbeBackendAndNodeSelection(t *testing.T) {
 
 	// 4. Sample node with ALL eligible backends offline returns CodeBackendOffline (no control-host fallback).
 	if _, err := env.ctrl.Heartbeat(ctx, "root", "remote-1", model.BackendOffline, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.Heartbeat(ctx, "root", "koipy-1", model.BackendOffline, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := env.ctrl.TestCustomProbe(ctx, "root", CustomProbeTestRequest{

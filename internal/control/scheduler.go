@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -20,15 +21,15 @@ type RateLimitExceeded struct {
 }
 
 type queuedTask struct {
-	id           string
-	backends     []string
-	hasBandwidth bool
+	id                string
+	backends          []string
+	bandwidthBackends []string
 }
 
 type runningTask struct {
-	id           string
-	backends     []string
-	hasBandwidth bool
+	id                string
+	backends          []string
+	bandwidthBackends []string
 }
 
 type taskScheduler struct {
@@ -87,6 +88,7 @@ func (s *taskScheduler) enqueue(item queuedTask) (added bool, queuedIDs []string
 		return false, nil
 	}
 	item.backends = slices.Clone(item.backends)
+	item.bandwidthBackends = slices.Clone(item.bandwidthBackends)
 	s.queued = append(s.queued, item)
 	s.queuedSet[item.id] = struct{}{}
 	queuedIDs = s.queuedIDsLocked()
@@ -130,13 +132,11 @@ func (s *taskScheduler) finish(taskID string) {
 	s.mu.Lock()
 	if rt, ok := s.running[taskID]; ok {
 		delete(s.running, taskID)
-		if rt.hasBandwidth {
-			for _, bid := range rt.backends {
-				if set := s.bandwidthBusy[bid]; set != nil {
-					delete(set, taskID)
-					if len(set) == 0 {
-						delete(s.bandwidthBusy, bid)
-					}
+		for _, bid := range rt.bandwidthBackends {
+			if set := s.bandwidthBusy[bid]; set != nil {
+				delete(set, taskID)
+				if len(set) == 0 {
+					delete(s.bandwidthBusy, bid)
 				}
 			}
 		}
@@ -238,9 +238,9 @@ func (s *taskScheduler) pump(ctx context.Context) {
 				kept = append(kept, cand)
 				continue
 			}
-			if serializeBW && cand.hasBandwidth {
+			if serializeBW && len(cand.bandwidthBackends) > 0 {
 				blocked := false
-				for _, bid := range cand.backends {
+				for _, bid := range cand.bandwidthBackends {
 					if len(s.bandwidthBusy[bid]) > 0 {
 						blocked = true
 						break
@@ -253,19 +253,17 @@ func (s *taskScheduler) pump(ctx context.Context) {
 			}
 			delete(s.queuedSet, cand.id)
 			s.running[cand.id] = runningTask{
-				id:           cand.id,
-				backends:     cand.backends,
-				hasBandwidth: cand.hasBandwidth,
+				id:                cand.id,
+				backends:          cand.backends,
+				bandwidthBackends: cand.bandwidthBackends,
 			}
-			if cand.hasBandwidth {
-				for _, bid := range cand.backends {
-					set := s.bandwidthBusy[bid]
-					if set == nil {
-						set = map[string]struct{}{}
-						s.bandwidthBusy[bid] = set
-					}
-					set[cand.id] = struct{}{}
+			for _, bid := range cand.bandwidthBackends {
+				set := s.bandwidthBusy[bid]
+				if set == nil {
+					set = map[string]struct{}{}
+					s.bandwidthBusy[bid] = set
 				}
+				set[cand.id] = struct{}{}
 			}
 			toStart = append(toStart, cand)
 		}
@@ -305,16 +303,47 @@ func (c *Controller) enqueueTask(rec *taskRecord) {
 	if len(items) == 0 {
 		items = rec.Task.Items
 	}
+	bwBackends := c.bandwidthBackendsForTask(rec.Task.ID, rec.Task.Backends, items)
 	added, queuedIDs := c.scheduler.enqueue(queuedTask{
-		id:           rec.Task.ID,
-		backends:     rec.Task.Backends,
-		hasBandwidth: itemsIncludeBandwidth(items),
+		id:                rec.Task.ID,
+		backends:          rec.Task.Backends,
+		bandwidthBackends: bwBackends,
 	})
 	if added {
 		for _, qid := range queuedIDs {
 			c.publishTaskStatus(context.Background(), qid)
 		}
 	}
+}
+
+func (c *Controller) bandwidthBackendsForTask(taskID string, backends, items []string) []string {
+	hasDown := slices.Contains(items, engine.ItemDownload)
+	hasUp := slices.Contains(items, engine.ItemUpload)
+	if !hasDown && !hasUp {
+		return nil
+	}
+	var capsJSON string
+	if err := c.store.reader().QueryRow("SELECT caps FROM task_budget WHERE task_id=?", taskID).Scan(&capsJSON); err != nil || capsJSON == "" {
+		return slices.Clone(backends)
+	}
+	var caps map[string]backendBudget
+	if err := json.Unmarshal([]byte(capsJSON), &caps); err != nil || len(caps) == 0 {
+		return slices.Clone(backends)
+	}
+	var out []string
+	for _, bid := range backends {
+		cap, ok := caps[bid]
+		if !ok {
+			out = append(out, bid)
+			continue
+		}
+		execDown := hasDown && cap.DownloadBytes > 0 && !slices.Contains(cap.UnsupportedItems, engine.ItemDownload)
+		execUp := hasUp && cap.UploadBytes > 0 && !slices.Contains(cap.UnsupportedItems, engine.ItemUpload)
+		if execDown || execUp {
+			out = append(out, bid)
+		}
+	}
+	return out
 }
 
 func (c *Controller) enqueue(taskID string) {

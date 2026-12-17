@@ -459,9 +459,6 @@ func (c *Controller) TestCustomProbe(ctx context.Context, actor string, req Cust
 		if err != nil {
 			return engine.CustomProbeTestResult{}, err
 		}
-		if b.Kind == model.BackendMiaoSpeed {
-			return engine.CustomProbeTestResult{}, requestError(CodeInvalid, "MiaoSpeed backend %q does not support custom HTTP probe testing", b.Name)
-		}
 		if b.State == model.BackendOffline {
 			return engine.CustomProbeTestResult{}, requestError(CodeBackendOffline, "backend %q is offline", b.Name)
 		}
@@ -489,13 +486,23 @@ func (c *Controller) TestCustomProbe(ctx context.Context, actor string, req Cust
 		}
 		node := rep.Nodes[0]
 		if !hasBackend {
-			// Auto-select the first online eligible backend (local, agent, or remote).
+			// Auto-select the first online eligible backend (preferring local,
+			// agent, or remote before falling back to MiaoSpeed).
 			if list, err := c.store.listBackends(); err == nil {
 				for _, b := range list {
 					if b.State == model.BackendOnline && (b.Kind == model.BackendLocal || b.Kind == model.BackendAgent || b.Kind == model.BackendRemote) {
 						backend = b
 						hasBackend = true
 						break
+					}
+				}
+				if !hasBackend {
+					for _, b := range list {
+						if b.State == model.BackendOnline && b.Kind == model.BackendMiaoSpeed {
+							backend = b
+							hasBackend = true
+							break
+						}
 					}
 				}
 			}

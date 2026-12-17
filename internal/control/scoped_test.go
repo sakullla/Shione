@@ -638,14 +638,14 @@ func TestDirectionalBackendReservations(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			skipped := 0
+			unsupported := 0
 			for _, measurement := range result.Measurements {
-				if measurement.BackendID == "latency" && measurement.ItemID == tc.item && measurement.Status == model.StatusSkipped {
-					skipped++
+				if measurement.BackendID == "latency" && measurement.ItemID == tc.item && measurement.Status == model.StatusUnsupported {
+					unsupported++
 				}
 			}
-			if skipped != 4 {
-				t.Fatalf("report recorded %d skipped directional checks", skipped)
+			if unsupported != 4 {
+				t.Fatalf("report recorded %d unsupported directional checks", unsupported)
 			}
 			if err = c.SetPersonalLimits(ctx, "root", "alice", GroupLimits{Tasks: 2, UploadBytes: tc.quota.UploadBytes * 2, DownloadBytes: tc.quota.DownloadBytes * 2}); err != nil {
 				t.Fatal(err)

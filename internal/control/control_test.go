@@ -1150,10 +1150,43 @@ func TestSelectionUsesBackendTargets(t *testing.T) {
 	if item, ok := preview.Selection.Item(engine.ItemDownload); !ok || item.Enabled {
 		t.Fatalf("download item = %+v ok=%v", item, ok)
 	}
-	if _, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
+	// Partially unsupported items degrade cleanly rather than failing the whole
+	// task, while requesting only unavailable items or missing RequiredItems
+	// still fails with CodeItemDisabled.
+	degraded, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
 		Input: yamlInput(), Items: items, Backends: []string{"latency-only"},
+	})
+	if err != nil {
+		t.Fatalf("degraded submit err = %v", err)
+	}
+	if err := env.ctrl.DispatchTask(ctx, degraded.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	degradedRes, err := env.ctrl.Result(ctx, "alice", degraded.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if degradedRes.State != model.TaskCompleted {
+		t.Fatalf("degraded task state = %s, want completed", degradedRes.State)
+	}
+	unsupportedDL := 0
+	for _, m := range degradedRes.Measurements {
+		if m.ItemID == engine.ItemDownload && m.Status == model.StatusUnsupported {
+			unsupportedDL++
+		}
+	}
+	if unsupportedDL != len(degradedRes.NodeOrder) || len(degradedRes.NodeOrder) == 0 {
+		t.Fatalf("unsupported download placeholders = %d, want %d", unsupportedDL, len(degradedRes.NodeOrder))
+	}
+	if _, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
+		Input: yamlInput(), Items: []string{engine.ItemDownload}, Backends: []string{"latency-only"},
 	}); !IsCode(err, CodeItemDisabled) {
-		t.Fatalf("submit of unavailable item error = %v", err)
+		t.Fatalf("submit with zero executable items error = %v", err)
+	}
+	if _, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
+		Input: yamlInput(), Items: items, RequiredItems: []string{engine.ItemDownload}, Backends: []string{"latency-only"},
+	}); !IsCode(err, CodeItemDisabled) {
+		t.Fatalf("submit with missing required item error = %v", err)
 	}
 
 	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{

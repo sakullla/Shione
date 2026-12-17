@@ -169,6 +169,26 @@ func (c *Controller) isForwardProbeBackend(b Backend, reverseSlaves map[string]b
 	}
 }
 
+func (c *Controller) isReverseKoipyConnected(id string, b Backend) bool {
+	c.settingsMu.RLock()
+	applier := c.applier
+	c.settingsMu.RUnlock()
+	if applier != nil {
+		return applier.KoipyReverseConnected(id)
+	}
+	return b.State == model.BackendOnline
+}
+
+func (c *Controller) isCheckProbeBackend(b Backend, reverseSlaves map[string]bool) bool {
+	if c.isForwardProbeBackend(b, reverseSlaves) {
+		return true
+	}
+	if b.Kind == model.BackendMiaoSpeed && reverseSlaves[b.ID] && c.slaveSupportsFor(b.ID) != nil {
+		return c.isReverseKoipyConnected(b.ID, b)
+	}
+	return false
+}
+
 func (c *Controller) isBackendBusy(ctx context.Context, backendID string) bool {
 	if c.scheduler != nil && c.scheduler.isBackendRunning(backendID) {
 		return true
@@ -194,6 +214,10 @@ func (c *Controller) probeExecutor(ctx context.Context, b Backend) (worker.Capab
 		caps, e := m.Capabilities(probeCtx)
 		return caps, e == nil, e
 	}
+	if pv, ok := exec.(interface{ ProbeVersion(context.Context) (string, error) }); ok {
+		ver, e := pv.ProbeVersion(probeCtx)
+		return worker.Capabilities{Version: ver}, false, e
+	}
 	if p, ok := exec.(interface{ Probe(context.Context) error }); ok {
 		return worker.Capabilities{}, false, p.Probe(probeCtx)
 	}
@@ -202,6 +226,10 @@ func (c *Controller) probeExecutor(ctx context.Context, b Backend) (worker.Capab
 }
 
 func (c *Controller) probeAndRecordForwardBackend(ctx context.Context, b Backend, threshold int) (Backend, worker.Capabilities, error) {
+	return c.probeAndRecordBackend(ctx, b, threshold, false)
+}
+
+func (c *Controller) probeAndRecordBackend(ctx context.Context, b Backend, threshold int, isReverse bool) (Backend, worker.Capabilities, error) {
 	if threshold < 1 {
 		threshold = DefaultHealthProbeFailureThreshold
 	}
@@ -240,6 +268,13 @@ func (c *Controller) probeAndRecordForwardBackend(ctx context.Context, b Backend
 			c.setCachedCapabilities(cur, caps)
 		}
 		return cur, caps, nil
+	}
+
+	// A connected reverse MiaoSpeed slave's online/offline state tracks its
+	// msr-v1 session lifecycle: a transient probe timeout while sessions are
+	// still connected must not flip it offline.
+	if isReverse && c.isReverseKoipyConnected(cur.ID, cur) {
+		return cur, caps, probeErr
 	}
 
 	fail := &model.Failure{
@@ -295,15 +330,16 @@ func (c *Controller) CheckBackends(ctx context.Context, actor, groupID string, f
 			if lErr != nil {
 				continue
 			}
-			if !c.isForwardProbeBackend(b, reverseSlaves) {
+			if !c.isCheckProbeBackend(b, reverseSlaves) {
 				continue
 			}
+			isRev := reverseSlaves[b.ID]
 			wg.Add(1)
 			sem <- struct{}{}
 			go func() {
 				defer wg.Done()
 				defer func() { <-sem }()
-				cur, _, _ := c.probeAndRecordForwardBackend(ctx, b, threshold)
+				cur, _, _ := c.probeAndRecordBackend(ctx, b, threshold, isRev)
 				mu.Lock()
 				updated[cur.ID] = backendView(cur)
 				mu.Unlock()

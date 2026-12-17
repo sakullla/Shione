@@ -45,6 +45,7 @@ func (c *Controller) Cancel(ctx context.Context, actor, id string) (model.TaskSt
 	if err != nil {
 		return model.TaskStatus{}, err
 	}
+	c.clearPipelineSignals(id)
 	if removedFromQueue {
 		for _, qid := range remainingQueued {
 			c.publishTaskStatus(ctx, qid)
@@ -186,19 +187,23 @@ func (c *Controller) DispatchTask(ctx context.Context, id string) error {
 		}
 		var limit *model.PayloadBytes
 		var speed *FrozenSpeed
+		var unsupported []string
 		backendStrict := strict
 		if v, ok := caps[backendID]; ok {
 			limit = &v.PayloadBytes
 			speed = v.Speed
+			unsupported = v.UnsupportedItems
 			if v.RequireMetering != nil {
 				backendStrict = *v.RequireMetering
 			}
 		}
-		return c.dispatchBackend(ctx, rec, g, backendID, run, scripts, limit, speed, backendStrict)
+		return c.dispatchBackend(ctx, rec, g, backendID, run, scripts, limit, speed, unsupported, backendStrict)
 	}
 
 	var all []error
-	if model.NormalizeBackendMode(rec.Params.BackendMode) == model.BackendModeSerial && len(rec.Task.Backends) > 1 {
+	mode := model.NormalizeBackendMode(rec.Params.BackendMode)
+	switch {
+	case mode == model.BackendModeSerial && len(rec.Task.Backends) > 1:
 		for _, backendID := range rec.Task.Backends {
 			if ctx.Err() != nil {
 				all = append(all, ctx.Err())
@@ -222,7 +227,50 @@ func (c *Controller) DispatchTask(ctx context.Context, id string) error {
 			unlockMid()
 			c.publishTaskStatus(ctx, id)
 		}
-	} else {
+	case mode == model.BackendModePipeline && len(rec.Task.Backends) > 1:
+		sigs := c.initPipelineSignals(id, rec.Task.Backends)
+		defer c.clearPipelineSignals(id)
+		var wg sync.WaitGroup
+		errs := make(chan error, len(rec.Task.Backends))
+		for i, backendID := range rec.Task.Backends {
+			if ctx.Err() != nil {
+				all = append(all, ctx.Err())
+				break
+			}
+			run := runs[backendID]
+			if backendTerminal(run.State) {
+				c.signalPipelineBackend(id, backendID)
+				continue
+			}
+			if run.State == RunPending {
+				var curState model.TaskState
+				if sErr := c.store.reader().QueryRowContext(ctx, "SELECT state FROM tasks WHERE id=?", id).Scan(&curState); sErr == nil && (curState == model.TaskCanceling || curState.Terminal()) {
+					break
+				}
+			}
+			sigCh := sigs[backendID]
+			wg.Add(1)
+			go func(bid string, r BackendRun) {
+				defer wg.Done()
+				defer c.signalPipelineBackend(id, bid)
+				errs <- runOne(bid, r)
+			}(backendID, run)
+			if i+1 < len(rec.Task.Backends) {
+				select {
+				case <-sigCh:
+				case <-ctx.Done():
+					all = append(all, ctx.Err())
+				}
+			}
+		}
+		wg.Wait()
+		close(errs)
+		for e := range errs {
+			if e != nil {
+				all = append(all, e)
+			}
+		}
+	default:
 		var wg sync.WaitGroup
 		errs := make(chan error, len(rec.Task.Backends))
 		for _, backendID := range rec.Task.Backends {
@@ -250,6 +298,51 @@ func (c *Controller) DispatchTask(ctx context.Context, id string) error {
 	c.publishTaskStatus(ctx, id)
 	return errors.Join(append(all, aggErr)...)
 }
+func (c *Controller) initPipelineSignals(taskID string, backends []string) map[string]chan struct{} {
+	sigs := make(map[string]chan struct{}, len(backends))
+	for _, bid := range backends {
+		sigs[bid] = make(chan struct{})
+	}
+	c.pipelineMu.Lock()
+	if c.pipelineSignals == nil {
+		c.pipelineSignals = map[string]map[string]chan struct{}{}
+	}
+	c.pipelineSignals[taskID] = sigs
+	c.pipelineMu.Unlock()
+	return sigs
+}
+
+func (c *Controller) signalPipelineBackend(taskID, backendID string) {
+	c.pipelineMu.Lock()
+	defer c.pipelineMu.Unlock()
+	byBackend := c.pipelineSignals[taskID]
+	if byBackend == nil {
+		return
+	}
+	if ch, ok := byBackend[backendID]; ok {
+		close(ch)
+		delete(byBackend, backendID)
+	}
+}
+
+func (c *Controller) clearPipelineSignals(taskID string) {
+	c.pipelineMu.Lock()
+	defer c.pipelineMu.Unlock()
+	byBackend := c.pipelineSignals[taskID]
+	for bid, ch := range byBackend {
+		close(ch)
+		delete(byBackend, bid)
+	}
+	delete(c.pipelineSignals, taskID)
+}
+
+func (c *Controller) completeUnsupportedBackend(ctx context.Context, id, bid string) error {
+	_, err := c.store.db.ExecContext(ctx,
+		"UPDATE task_backends SET state=?,failure_json='',updated_at=? WHERE task_id=? AND backend_id=? AND state=?",
+		RunCompleted, c.now().UnixNano(), id, bid, RunPending)
+	return err
+}
+
 func (c *Controller) skip(ctx context.Context, id, bid, code, msg string, owner model.FailureOwner, state BackendRunState) error {
 	failure := model.Failure{Code: code, TaskID: id, BackendID: bid, Owner: owner, Message: msg}
 	data, err := json.Marshal(failure)
@@ -340,6 +433,25 @@ func bindJournal(exec worker.Executor, id string) (worker.ManagedExecutor, error
 	return binder.BindJournal(id)
 }
 
+// projectBackendSelection removes items known to be unsupported by one backend
+// so the worker only runs executable items while the task keeps the full matrix.
+func projectBackendSelection(s model.ItemSelection, unsupported []string) (model.ItemSelection, []string) {
+	if len(unsupported) == 0 {
+		return s, nil
+	}
+	var skipped []string
+	selected := make([]string, 0, len(s.Selected))
+	for _, id := range s.Selected {
+		if slices.Contains(unsupported, id) {
+			skipped = append(skipped, id)
+		} else {
+			selected = append(selected, id)
+		}
+	}
+	s.Selected = selected
+	return s, skipped
+}
+
 // Per-backend caps are frozen at confirmation. A known unavailable or
 // zero-budget direction is never offered to a worker, including older workers.
 func projectPayloadSelection(s model.ItemSelection, limit *model.PayloadBytes) (model.ItemSelection, []string) {
@@ -359,8 +471,8 @@ func projectPayloadSelection(s model.ItemSelection, limit *model.PayloadBytes) (
 	return s, skipped
 }
 
-func (c *Controller) dispatchBackend(ctx context.Context, rec *taskRecord, group Group, bid string, run BackendRun, scripts []engine.ScriptSource, limit *model.PayloadBytes, speed *FrozenSpeed, strict bool) error {
-	if err := c.dispatchBackendOnce(ctx, rec, group, bid, run, scripts, limit, speed, strict); err != nil {
+func (c *Controller) dispatchBackend(ctx context.Context, rec *taskRecord, group Group, bid string, run BackendRun, scripts []engine.ScriptSource, limit *model.PayloadBytes, speed *FrozenSpeed, unsupported []string, strict bool) error {
+	if err := c.dispatchBackendOnce(ctx, rec, group, bid, run, scripts, limit, speed, unsupported, strict); err != nil {
 		return err
 	}
 	return c.settleLostAgentAttempt(ctx, rec.Task.ID, bid)
@@ -542,7 +654,7 @@ func (c *Controller) settleLostAgentAttempt(ctx context.Context, id, bid string)
 
 // speed is the backend's frozen duration; it overrides the task parameters so
 // setting changes after confirmation never alter the dispatched request.
-func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, group Group, bid string, run BackendRun, scripts []engine.ScriptSource, limit *model.PayloadBytes, speed *FrozenSpeed, strict bool) error {
+func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, group Group, bid string, run BackendRun, scripts []engine.ScriptSource, limit *model.PayloadBytes, speed *FrozenSpeed, unsupported []string, strict bool) error {
 	id := rec.Task.ID
 	pending := run.State == RunPending
 	b, err := c.store.loadBackend(bid)
@@ -552,8 +664,12 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 		}
 		return c.skip(ctx, id, bid, CodeBackendOffline, "backend is offline", model.OwnerBackend, RunOffline)
 	}
-	selection, _ := projectPayloadSelection(rec.Task.Selection, limit)
+	selection, skippedUnsupported := projectBackendSelection(rec.Task.Selection, unsupported)
+	selection, skippedPayload := projectPayloadSelection(selection, limit)
 	if pending && len(selection.Selected) == 0 {
+		if len(skippedUnsupported) > 0 && len(skippedPayload) == 0 {
+			return c.completeUnsupportedBackend(ctx, id, bid)
+		}
 		return c.skip(ctx, id, bid, "no_executable_items", "no selected items are executable within this backend budget", model.OwnerBackend, RunFailed)
 	}
 	if limit != nil && limit.DownloadBytes == 0 && limit.UploadBytes == 0 {
@@ -580,8 +696,11 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 	journal := ""
 	resolverHonored := false
 	multiThreadHonored := false
-	m, managed := exec.(worker.ManagedExecutor)
-	if managed {
+	canManage := false
+	isMetered := false
+	isDurable := false
+	m, hasManaged := exec.(worker.ManagedExecutor)
+	if hasManaged {
 		var (
 			caps worker.Capabilities
 			e    error
@@ -606,21 +725,20 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 			}
 			return c.skip(ctx, id, bid, "executor_unavailable", "cannot verify backend capabilities", model.OwnerBackend, RunFailed)
 		}
-		if caps.Durable {
+		isDurable = caps.Durable
+		if isDurable {
 			journal = caps.JournalID
 		}
-		managed = caps.Metered && caps.Cancellation
-		if strict && !caps.Durable {
-			managed = false
-		}
+		canManage = caps.Cancellation
+		isMetered = caps.Metered && caps.Cancellation
 	}
-	if prior.journal != "" && (!managed || prior.journal != journal) {
+	if prior.journal != "" && (!canManage || !isDurable || prior.journal != journal) {
 		return c.markUncertain(ctx, id, bid)
 	}
 	if !pending {
 		journal = prior.journal
 	}
-	if managed && journal != "" {
+	if canManage && journal != "" {
 		m, err = bindJournal(exec, journal)
 		if err != nil {
 			if !pending {
@@ -630,7 +748,7 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 		}
 		exec = m
 	}
-	if strict && !managed {
+	if strict && (!isMetered || !isDurable) {
 		if !pending {
 			return c.markUncertain(ctx, id, bid)
 		}
@@ -642,7 +760,7 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 			return c.markUncertain(ctx, id, bid)
 		}
 		if st.State != worker.ExecUnknown {
-			if managed {
+			if canManage {
 				return c.monitor(ctx, m, id, bid, run.Attempt, st)
 			}
 			_, err := c.observe(ctx, id, bid, run.Attempt, st)
@@ -654,8 +772,8 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 			return c.replayDispatch(ctx, m, rec, run, prior)
 		}
 		// Preserve legacy non-transfer recovery for old executors. An unknown
-		// managed or bandwidth attempt may have incurred usage and cannot be rerun.
-		if managed || strict || run.State == RunReconciling || limit != nil && (limit.UploadBytes > 0 || limit.DownloadBytes > 0) {
+		// metered or bandwidth attempt may have incurred usage and cannot be rerun.
+		if isMetered || strict || run.State == RunReconciling || limit != nil && (limit.UploadBytes > 0 || limit.DownloadBytes > 0) {
 			return c.markUncertain(ctx, id, bid)
 		}
 		if run.Attempt >= c.cfg.MaxAttempts {
@@ -664,7 +782,7 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 			return err
 		}
 	}
-	unmetered := !managed && limit != nil && (limit.UploadBytes > 0 || limit.DownloadBytes > 0)
+	unmetered := !isMetered && limit != nil && (limit.UploadBytes > 0 || limit.DownloadBytes > 0)
 	attempt := run.Attempt + 1
 	maxConcurrent := max(1, b.MaxConcurrentNodes)
 	if group.ID != "" {
@@ -707,7 +825,7 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 			return err
 		}
 	}
-	if managed {
+	if canManage {
 		first, e := m.Start(ctx, req)
 		if e != nil {
 			return c.markUncertain(ctx, id, bid)

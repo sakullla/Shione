@@ -30,9 +30,13 @@ type backendBudget struct {
 	// existed have none and reserve nothing on the backend.
 	Estimate *GroupLimits `json:"estimate,omitempty"`
 	// Speed is the duration this backend runs, frozen so later setting changes
-	// do not affect the task. Older budgets and koipy slaves have none and
-	// use the task parameters as stored.
+	// do not affect the task. Older budgets have none and use the task
+	// parameters as stored.
 	Speed *FrozenSpeed `json:"speed,omitempty"`
+	// UnsupportedItems lists selected items that are known to be unsupported by
+	// this backend at confirmation time. They are pre-seeded as attempt=0
+	// StatusUnsupported placeholders and filtered out before dispatch.
+	UnsupportedItems []string `json:"unsupported_items,omitempty"`
 }
 
 type draftSnapshot struct {
@@ -284,23 +288,35 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 		if backendUp {
 			cap.UploadBytes = engine.DefaultUploadBytes
 		}
-		needDownload, needUpload := backendDown, backendUp
+		var maxDownloadCap, maxUploadCap int64
 		for _, target := range b.Targets {
-			if !target.ValidURL() {
+			if !target.ValidURL() && !engine.IsDynamicSpeedURL(target.URL) {
 				continue
 			}
 			switch {
-			case needDownload && target.Purpose == engine.PurposeDownload:
-				needDownload = false
-				if target.SizeBytes > 0 {
-					cap.DownloadBytes = target.SizeBytes
+			case backendDown && target.Purpose == engine.PurposeDownload:
+				sz := target.SizeBytes
+				if sz <= 0 {
+					sz = engine.DefaultDownloadBytes
 				}
-			case needUpload && target.Purpose == engine.PurposeUpload:
-				needUpload = false
-				if target.SizeBytes > 0 {
-					cap.UploadBytes = target.SizeBytes
+				if sz > maxDownloadCap {
+					maxDownloadCap = sz
+				}
+			case backendUp && target.Purpose == engine.PurposeUpload:
+				sz := target.SizeBytes
+				if sz <= 0 {
+					sz = engine.DefaultUploadBytes
+				}
+				if sz > maxUploadCap {
+					maxUploadCap = sz
 				}
 			}
+		}
+		if backendDown && maxDownloadCap > 0 {
+			cap.DownloadBytes = maxDownloadCap
+		}
+		if backendUp && maxUploadCap > 0 {
+			cap.UploadBytes = maxUploadCap
 		}
 		if r.PerNodeLimit != nil {
 			cap.UploadBytes = min(cap.UploadBytes, r.PerNodeLimit.UploadBytes)
@@ -327,7 +343,29 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 		if n := int64(len(d.Nodes)); n > 0 {
 			estimate.UploadBytes, estimate.DownloadBytes = n*cap.UploadBytes, n*cap.DownloadBytes
 		}
-		d.Caps[id] = backendBudget{PayloadBytes: cap, RequireMetering: &requireMetering, Estimate: &estimate, Speed: frozen}
+		var unsupported []string
+		if len(p.Selection.Selected) > 0 || len(p.Unavailable) > 0 {
+			var (
+				avail map[string]model.TestItem
+				known bool
+			)
+			if b.Kind != model.BackendRemote {
+				avail, known = c.backendItemAvailability([]string{b.ID})
+			}
+			for _, itemID := range p.Selection.Selected {
+				if b.Kind != model.BackendRemote && known {
+					if it, ok := avail[itemID]; !ok || !it.Enabled {
+						unsupported = append(unsupported, itemID)
+					}
+				}
+			}
+			for _, itemID := range p.Unavailable {
+				if !slices.Contains(unsupported, itemID) {
+					unsupported = append(unsupported, itemID)
+				}
+			}
+		}
+		d.Caps[id] = backendBudget{PayloadBytes: cap, RequireMetering: &requireMetering, Estimate: &estimate, Speed: frozen, UnsupportedItems: unsupported}
 		resolverActive := d.Resolver.Active() && len(d.Nodes) > 0
 		multiThreadActive := speedConfigurable(b.Kind) && frozen != nil && ((cap.DownloadBytes > 0 && frozen.DownloadThreads > 1) || (cap.UploadBytes > 0 && frozen.UploadThreads > 1))
 		if transfer || resolverActive {
@@ -638,6 +676,7 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 		Input:          req.Input,
 		Filter:         req.Filter,
 		Items:          req.Items,
+		RequiredItems:  req.RequiredItems,
 		Backends:       req.Backends,
 	}
 	var d draftSnapshot
@@ -708,6 +747,7 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 		return none, err
 	}
 	p := d.Preview
+	reqMissing := missingRequiredItems(d.Request.RequiredItems, p.Selection.Selected)
 	if req.Direct {
 		diag := directDiagnosticsFromPreview(p)
 		if len(p.Backends) == 0 || len(diag.Offline) == len(req.Backends) {
@@ -726,20 +766,27 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 			}
 			return none, &RequestError{Code: CodeInvalid, Message: msg, Details: diag}
 		}
-		if len(p.Unavailable) > 0 {
+		if len(reqMissing) > 0 {
+			diag.Unavailable = mergeUniqueStrings(diag.Unavailable, reqMissing)
 			return none, &RequestError{Code: CodeItemDisabled, Message: "selected test item is not available", Details: diag}
 		}
 		if len(p.Selection.Selected) == 0 {
+			if len(p.Unavailable) > 0 {
+				return none, &RequestError{Code: CodeItemDisabled, Message: "selected test item is not available", Details: diag}
+			}
 			return none, &RequestError{Code: CodeInvalid, Message: "no test items selected", Details: diag}
 		}
 		if len(p.Restrictions) > 0 {
 			return none, &RequestError{Code: CodeInvalid, Message: "backend capabilities do not support this budget", Details: diag}
 		}
 	} else {
-		if len(p.Unavailable) > 0 {
-			return none, &RequestError{Code: CodeItemDisabled, Message: "selected test item is not available", Details: p.Unavailable}
+		if len(reqMissing) > 0 {
+			return none, &RequestError{Code: CodeItemDisabled, Message: "selected test item is not available", Details: mergeUniqueStrings(p.Unavailable, reqMissing)}
 		}
 		if len(p.Selection.Selected) == 0 {
+			if len(p.Unavailable) > 0 {
+				return none, &RequestError{Code: CodeItemDisabled, Message: "selected test item is not available", Details: p.Unavailable}
+			}
 			return none, requestError(CodeInvalid, "no test items selected")
 		}
 		if len(p.Restrictions) > 0 {
@@ -753,6 +800,10 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 	scripts, err := c.store.listScripts()
 	if err != nil {
 		return none, err
+	}
+	taskSelection := p.Selection
+	if len(p.Unavailable) > 0 {
+		taskSelection.Selected = mergeUniqueStrings(p.Selection.Selected, p.Unavailable)
 	}
 	now := c.now()
 	taskID := newID("task")
@@ -768,7 +819,7 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 		PerNodeLimit: d.Request.PerNodeLimit,
 		Task: model.Task{
 			ID: taskID, UserID: canonicalActor, Input: p.Input, Filter: p.Filter,
-			Items: p.Selection.Selected, Backends: p.SelectedBackends, Selection: p.Selection,
+			Items: taskSelection.Selected, Backends: p.SelectedBackends, Selection: taskSelection,
 			State: model.TaskPending, CreatedAt: now, UpdatedAt: now,
 			RecognizedNodes: p.Recognized, ValidNodes: p.Valid, FilteredNodes: p.Filtered,
 		},
@@ -804,27 +855,8 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 	if err = c.store.insertTask(tx, rec, now); err != nil {
 		return none, err
 	}
-	for bid, cap := range d.Caps {
-		_, skipped := projectPayloadSelection(p.Selection, &cap.PayloadBytes)
-		if len(skipped) == 0 {
-			continue
-		}
-		receipt := Receipt{TaskID: taskID, BackendID: bid}
-		for _, id := range skipped {
-			item, _ := p.Selection.Item(id)
-			reason := "payload limit is zero"
-			if p.BackendItems[bid][id] == "unavailable" {
-				reason = "this backend does not offer the selected direction"
-			}
-			for _, node := range rec.Nodes {
-				receipt.Measurements = append(receipt.Measurements, model.Measurement{
-					NodeID: node.InstanceID, ItemID: id, Kind: item.Kind, Unit: item.Unit, Direction: item.Direction, Status: model.StatusSkipped, Message: reason,
-				})
-			}
-		}
-		if err = applyMeasurements(tx, receipt, now); err != nil {
-			return none, err
-		}
+	if err = seedSkippedBackendMeasurements(tx, taskID, taskSelection, rec.Nodes, d.Caps, now); err != nil {
+		return none, err
 	}
 	capJSON, err := json.Marshal(d.Caps)
 	if err != nil {
@@ -919,10 +951,14 @@ func (c *Controller) confirm(ctx context.Context, actor, id string, revision int
 		return none, &RequestError{Code: CodeConflict, Message: "budget, backend or selection changed; review the new preview", Details: d.Preview}
 	}
 	p := d.Preview
-	if len(p.Unavailable) > 0 {
-		return none, &RequestError{Code: CodeItemDisabled, Message: "selected test item is not available", Details: p.Unavailable}
+	reqMissing := missingRequiredItems(d.Request.RequiredItems, p.Selection.Selected)
+	if len(reqMissing) > 0 {
+		return none, &RequestError{Code: CodeItemDisabled, Message: "selected test item is not available", Details: mergeUniqueStrings(p.Unavailable, reqMissing)}
 	}
 	if len(p.Selection.Selected) == 0 {
+		if len(p.Unavailable) > 0 {
+			return none, &RequestError{Code: CodeItemDisabled, Message: "selected test item is not available", Details: p.Unavailable}
+		}
 		return none, requestError(CodeInvalid, "no test items selected")
 	}
 	if len(p.Restrictions) > 0 {
@@ -938,10 +974,14 @@ func (c *Controller) confirm(ctx context.Context, actor, id string, revision int
 	if err != nil {
 		return none, err
 	}
+	taskSelection := p.Selection
+	if len(p.Unavailable) > 0 {
+		taskSelection.Selected = mergeUniqueStrings(p.Selection.Selected, p.Unavailable)
+	}
 	now := c.now()
 	taskID := newID("task")
 	rec := &taskRecord{GroupID: p.GroupID, RuleID: d.RuleID, RetryOf: d.RetryOf, Params: p.Params, Nodes: d.Nodes, Resolver: d.Resolver, Input: d.Request.Input, Scripts: frozenScripts(scripts, p.Selection), Task: model.Task{
-		ID: taskID, UserID: actor, Input: p.Input, Filter: p.Filter, Items: p.Selection.Selected, Backends: p.SelectedBackends, Selection: p.Selection, State: model.TaskPending,
+		ID: taskID, UserID: actor, Input: p.Input, Filter: p.Filter, Items: taskSelection.Selected, Backends: p.SelectedBackends, Selection: taskSelection, State: model.TaskPending,
 		CreatedAt: now, UpdatedAt: now, RecognizedNodes: p.Recognized, ValidNodes: p.Valid, FilteredNodes: p.Filtered}}
 	if len(d.Nodes) == 0 {
 		rec.Task.State = model.TaskFailed
@@ -986,29 +1026,11 @@ func (c *Controller) confirm(ctx context.Context, actor, id string, revision int
 	if err = c.store.insertTask(tx, rec, now); err != nil {
 		return none, err
 	}
-	// Keep the user's full selection visible in reports even when a direction
-	// cannot run on this backend. These entries never count as payload.
-	for bid, cap := range d.Caps {
-		_, skipped := projectPayloadSelection(p.Selection, &cap.PayloadBytes)
-		if len(skipped) == 0 {
-			continue
-		}
-		receipt := Receipt{TaskID: taskID, BackendID: bid}
-		for _, id := range skipped {
-			item, _ := p.Selection.Item(id)
-			reason := "payload limit is zero"
-			if p.BackendItems[bid][id] == "unavailable" {
-				reason = "this backend does not offer the selected direction"
-			}
-			for _, node := range rec.Nodes {
-				receipt.Measurements = append(receipt.Measurements, model.Measurement{
-					NodeID: node.InstanceID, ItemID: id, Kind: item.Kind, Unit: item.Unit, Direction: item.Direction, Status: model.StatusSkipped, Message: reason,
-				})
-			}
-		}
-		if err = applyMeasurements(tx, receipt, now); err != nil {
-			return none, err
-		}
+	// Keep the user's full selection visible in reports even when an item
+	// cannot run on this backend. Unsupported items are pre-seeded as attempt=0
+	// StatusUnsupported placeholders and never consume payload quota.
+	if err = seedSkippedBackendMeasurements(tx, taskID, taskSelection, rec.Nodes, d.Caps, now); err != nil {
+		return none, err
 	}
 	capJSON, err := json.Marshal(d.Caps)
 	if err != nil {
@@ -1085,4 +1107,79 @@ func recheckScope(ctx context.Context, tx *sql.Tx, actor string, g Group) (Group
 		return GroupLimits{}, requestError(CodeForbidden, "personal authorization revoked")
 	}
 	return personalLimits(ctx, tx, actor)
+}
+
+func missingRequiredItems(required, selected []string) []string {
+	if len(required) == 0 {
+		return nil
+	}
+	var missing []string
+	seen := make(map[string]bool, len(required))
+	for _, raw := range required {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if !slices.Contains(selected, id) {
+			missing = append(missing, id)
+		}
+	}
+	return missing
+}
+
+func mergeUniqueStrings(lists ...[]string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, list := range lists {
+		for _, raw := range list {
+			id := strings.TrimSpace(raw)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func seedSkippedBackendMeasurements(tx *sql.Tx, taskID string, selection model.ItemSelection, nodes []model.ProxyNode, caps map[string]backendBudget, now time.Time) error {
+	for bid, cap := range caps {
+		remaining, skippedUnsupported := projectBackendSelection(selection, cap.UnsupportedItems)
+		_, skippedPayload := projectPayloadSelection(remaining, &cap.PayloadBytes)
+		if len(skippedUnsupported) == 0 && len(skippedPayload) == 0 {
+			continue
+		}
+		receipt := Receipt{TaskID: taskID, BackendID: bid}
+		for _, id := range skippedUnsupported {
+			item, _ := selection.Item(id)
+			for _, node := range nodes {
+				receipt.Measurements = append(receipt.Measurements, model.Measurement{
+					NodeID: node.InstanceID, ItemID: id, Kind: item.Kind, Unit: item.Unit, Direction: item.Direction,
+					Status: model.StatusUnsupported, Message: "当前后端不支持此检测项",
+				})
+			}
+		}
+		for _, id := range skippedPayload {
+			item, _ := selection.Item(id)
+			for _, node := range nodes {
+				receipt.Measurements = append(receipt.Measurements, model.Measurement{
+					NodeID: node.InstanceID, ItemID: id, Kind: item.Kind, Unit: item.Unit, Direction: item.Direction,
+					Status: model.StatusSkipped, Message: "payload limit is zero",
+				})
+			}
+		}
+		if len(receipt.Measurements) > 0 {
+			if err := applyMeasurements(tx, receipt, now); err != nil {
+				return err
+			}
+		}
+		if len(skippedUnsupported) > 0 {
+			if err := addBackendNoticeTx(tx, taskID, bid, UnsupportedItemsNotice(skippedUnsupported)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
