@@ -49,10 +49,11 @@ type App struct {
 
 	servers []*managedServer
 
-	controlServer  *managedServer
-	workerServer   *managedServer
-	workerExecutor *worker.LocalExecutor
-	compatServer   *managedServer
+	controlServer        *managedServer
+	workerServer         *managedServer
+	workerExecutor       *worker.LocalExecutor
+	compatServer         *managedServer
+	compatReverseClients []*compat.ReverseClient
 
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
@@ -193,21 +194,21 @@ func (a *App) startControl(ctx context.Context, registerLocal bool) error {
 }
 
 func (a *App) startBackend(ctx context.Context) error {
-	targets, err := a.cfg.targetsOrDefault(a.cfg.Backend.Targets)
-	if err != nil {
-		return err
-	}
-	executor := worker.NewLocalExecutor(worker.LocalOptions{
-		StateDir:           filepath.Join(a.cfg.DataDir, "worker-state"),
-		BackendID:          a.cfg.Backend.ID,
-		Targets:            targets,
-		MaxConcurrentNodes: a.cfg.Backend.MaxConcurrentNodes,
-	})
-	a.workerExecutor = executor
-	if _, err := executor.Capabilities(ctx); err != nil {
-		return fmt.Errorf("open worker journal: %w", err)
-	}
 	if strings.TrimSpace(a.cfg.Backend.Listen) != "" {
+		targets, err := a.cfg.targetsOrDefault(a.cfg.Backend.Targets)
+		if err != nil {
+			return err
+		}
+		executor := worker.NewLocalExecutor(worker.LocalOptions{
+			StateDir:           filepath.Join(a.cfg.DataDir, "worker-state"),
+			BackendID:          a.cfg.Backend.ID,
+			Targets:            targets,
+			MaxConcurrentNodes: a.cfg.Backend.MaxConcurrentNodes,
+		})
+		a.workerExecutor = executor
+		if _, err := executor.Capabilities(ctx); err != nil {
+			return fmt.Errorf("open worker journal: %w", err)
+		}
 		server, err := a.serve("worker", a.cfg.Backend.Listen, a.cfg.Backend.TLS,
 			NewWorkerServer(executor, a.cfg.Backend.Token))
 		if err != nil {
@@ -215,13 +216,17 @@ func (a *App) startBackend(ctx context.Context) error {
 		}
 		a.workerServer = server
 	}
-	if a.cfg.Compat.Enabled {
-		if err := a.startCompat(); err != nil {
+	if a.cfg.Compat.Enabled || a.cfg.Compat.hasEnabledReverseTargets() {
+		if err := a.startCompat(ctx); err != nil {
 			return err
 		}
 	}
-	if len(a.servers) == 0 {
-		return errors.New("backend role started no listener")
+	a.rtMu.Lock()
+	hasListeners := len(a.servers) > 0
+	hasReverse := len(a.compatReverseClients) > 0
+	a.rtMu.Unlock()
+	if !hasListeners && !hasReverse {
+		return errors.New("backend role started no listener or reverse client")
 	}
 	return nil
 }
@@ -259,36 +264,112 @@ func (a *App) startTelegram(ctx context.Context) error {
 	return nil
 }
 
-func (a *App) startCompat() error {
+func (a *App) startCompat(ctx context.Context) error {
 	targets, err := a.cfg.compatTargets()
 	if err != nil {
 		return err
 	}
-	executor := compat.NewEngineExecutor(compat.EngineExecutorOptions{
-		BackendID: a.cfg.Compat.BackendID,
-		Paths:     worker.NewKernelPathFactory(),
-		Targets:   targets,
-		BaseURL:   a.cfg.Compat.BaseURL,
-		Durations: a.compatDurations(a.cfg.Compat.BackendID),
-		Threads:   a.compatThreads(a.cfg.Compat.BackendID),
-	})
-	compatServer, err := compat.NewServer(compat.Config{
-		Token:         a.cfg.Compat.Token,
-		BuildToken:    a.cfg.Compat.BuildToken,
-		Path:          a.cfg.Compat.Path,
-		UploadEnabled: a.cfg.Compat.UploadEnabled,
-		Version:       a.cfg.Compat.Version,
-		BackendID:     a.cfg.Compat.BackendID,
-		Executor:      executor,
-	})
-	if err != nil {
-		return fmt.Errorf("configure compat server: %w", err)
+	defaultConcurrency := a.cfg.Compat.MaxConcurrentNodes
+	if defaultConcurrency <= 0 {
+		defaultConcurrency = a.cfg.Backend.MaxConcurrentNodes
 	}
-	server, err := a.serve("compat", a.cfg.Compat.Listen, a.cfg.Compat.TLS, compatServer.Handler())
-	if err != nil {
-		return err
+	if defaultConcurrency <= 0 {
+		defaultConcurrency = 1
 	}
-	a.compatServer = server
+
+	var forwardServer *compat.Server
+	if a.cfg.Compat.Enabled {
+		executor := compat.NewEngineExecutor(compat.EngineExecutorOptions{
+			BackendID: a.cfg.Compat.BackendID,
+			Paths:     worker.NewKernelPathFactory(),
+			Targets:   targets,
+			BaseURL:   a.cfg.Compat.BaseURL,
+			Durations: a.compatDurations(a.cfg.Compat.BackendID),
+			Threads:   a.compatThreads(a.cfg.Compat.BackendID),
+		})
+		forwardServer, err = compat.NewServer(compat.Config{
+			Token:              a.cfg.Compat.Token,
+			BuildToken:         a.cfg.Compat.BuildToken,
+			Path:               a.cfg.Compat.Path,
+			UploadEnabled:      a.cfg.Compat.UploadEnabled,
+			MaxConcurrentNodes: defaultConcurrency,
+			Version:            a.cfg.Compat.Version,
+			BackendID:          a.cfg.Compat.BackendID,
+			Executor:           executor,
+		})
+		if err != nil {
+			return fmt.Errorf("configure compat server: %w", err)
+		}
+	}
+
+	var revClients []*compat.ReverseClient
+	for _, rt := range a.cfg.Compat.ReverseTargets {
+		if !rt.isEnabled() {
+			continue
+		}
+		bid := strings.TrimSpace(rt.BackendID)
+		if bid == "" {
+			bid = a.cfg.Compat.BackendID
+		}
+		conc := rt.MaxConcurrentNodes
+		if conc <= 0 {
+			conc = defaultConcurrency
+		}
+		ver := strings.TrimSpace(rt.Version)
+		if ver == "" {
+			ver = a.cfg.Compat.Version
+		}
+		exec := compat.NewEngineExecutor(compat.EngineExecutorOptions{
+			BackendID: bid,
+			Paths:     worker.NewKernelPathFactory(),
+			Targets:   targets,
+			BaseURL:   a.cfg.Compat.BaseURL,
+			Durations: a.compatDurations(bid),
+			Threads:   a.compatThreads(bid),
+		})
+		rc, err := compat.NewReverseClient(compat.ReverseClientConfig{
+			ID:                 rt.ID,
+			URL:                rt.URL,
+			Token:              rt.Token,
+			BuildToken:         rt.BuildToken,
+			SkipCertVerify:     rt.SkipCertVerify,
+			CAFile:             rt.CAFile,
+			CAPEM:              rt.CAPEM,
+			UploadEnabled:      rt.UploadEnabled,
+			MaxConcurrentNodes: conc,
+			Version:            ver,
+			BackendID:          bid,
+			PoolSize:           rt.PoolSize,
+			Executor:           exec,
+		})
+		if err != nil {
+			for _, created := range revClients {
+				_ = created.Close()
+			}
+			return fmt.Errorf("configure compat reverse target %q: %w", rt.ID, err)
+		}
+		revClients = append(revClients, rc)
+	}
+
+	if forwardServer != nil {
+		server, err := a.serve("compat", a.cfg.Compat.Listen, a.cfg.Compat.TLS, forwardServer.Handler())
+		if err != nil {
+			for _, created := range revClients {
+				_ = created.Close()
+			}
+			return err
+		}
+		a.rtMu.Lock()
+		a.compatServer = server
+		a.rtMu.Unlock()
+	}
+
+	for _, rc := range revClients {
+		rc.Start(ctx)
+	}
+	a.rtMu.Lock()
+	a.compatReverseClients = revClients
+	a.rtMu.Unlock()
 	return nil
 }
 
@@ -450,6 +531,7 @@ func (a *App) executorFor(backend control.Backend) (worker.Executor, error) {
 		if client == nil {
 			return nil, fmt.Errorf("slave %q is not configured", backend.ID)
 		}
+		a.syncSlaveFallbackSpeedURLs(client)
 		return slaveExecutor{client: client}, nil
 	case model.BackendLocal:
 		var customProbes []model.CustomProbe
@@ -588,10 +670,17 @@ func (a *App) Close() error {
 				slaves = append(slaves, sc)
 			}
 		}
+		revClients := append([]*compat.ReverseClient(nil), a.compatReverseClients...)
+		a.compatReverseClients = nil
 		a.rtMu.Unlock()
 		for _, sc := range slaves {
 			sc.SetReverseStateHook(nil)
 			_ = sc.Close()
+		}
+		for _, rc := range revClients {
+			if rc != nil {
+				_ = rc.Close()
+			}
 		}
 		if botCancel != nil {
 			botCancel()
@@ -672,6 +761,24 @@ func (a *App) CompatWSURL() string {
 		path = "/" + path
 	}
 	return strings.Replace(strings.Replace(base, "https://", "wss://", 1), "http://", "ws://", 1) + path
+}
+
+// CompatReverseStatuses returns sanitized live statuses for all active
+// outbound msr-v1 reverse clients.
+func (a *App) CompatReverseStatuses() []compat.ReverseClientStatus {
+	a.rtMu.Lock()
+	revClients := append([]*compat.ReverseClient(nil), a.compatReverseClients...)
+	a.rtMu.Unlock()
+	if len(revClients) == 0 {
+		return nil
+	}
+	out := make([]compat.ReverseClientStatus, 0, len(revClients))
+	for _, rc := range revClients {
+		if rc != nil {
+			out = append(out, rc.Status())
+		}
+	}
+	return out
 }
 
 // compatTargets resolves the detection endpoints for the compatibility

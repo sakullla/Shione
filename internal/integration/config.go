@@ -75,6 +75,7 @@ func (c Config) CheckSlaves(ctx context.Context, w io.Writer, timeout time.Durat
 			check, cancel := context.WithTimeout(ctx, timeout)
 			err = client.Probe(check)
 			cancel()
+			_ = client.Close()
 		}
 		if err != nil {
 			fmt.Fprintf(w, "slave %d: %s\n", i+1, err)
@@ -238,19 +239,63 @@ type Worker struct {
 	TLS                TLS      `yaml:"tls"`
 }
 
-// Compat configures the forward WSS MiaoSpeed compatibility listener.
+// CompatReverseTarget configures one outbound msr-v1 reverse connection from
+// this process to an upstream koipy or Shione reverse listener.
+type CompatReverseTarget struct {
+	ID                 string `yaml:"id,omitempty"`
+	URL                string `yaml:"url"`
+	Token              string `yaml:"token,omitempty"`
+	BuildToken         string `yaml:"build_token,omitempty"`
+	SkipCertVerify     bool   `yaml:"skip_cert_verify,omitempty"`
+	CAFile             string `yaml:"ca_file,omitempty"`
+	CAPEM              string `yaml:"ca_pem,omitempty"`
+	UploadEnabled      bool   `yaml:"upload_enabled,omitempty"`
+	MaxConcurrentNodes int    `yaml:"max_concurrent_nodes,omitempty"`
+	PoolSize           int    `yaml:"pool_size,omitempty"`
+	BackendID          string `yaml:"backend_id,omitempty"`
+	Version            string `yaml:"version,omitempty"`
+	Enabled            *bool  `yaml:"enabled,omitempty"`
+}
+
+func (t CompatReverseTarget) isEnabled() bool {
+	return t.Enabled == nil || *t.Enabled
+}
+
+// Compat configures the forward WSS MiaoSpeed compatibility listener and
+// optional outbound msr-v1 reverse client targets.
 type Compat struct {
-	Enabled       bool     `yaml:"enabled"`
-	Listen        string   `yaml:"listen,omitempty"`
-	Token         string   `yaml:"token,omitempty"`
-	BuildToken    string   `yaml:"build_token,omitempty"`
-	Path          string   `yaml:"path,omitempty"`
-	UploadEnabled bool     `yaml:"upload_enabled,omitempty"`
-	BackendID     string   `yaml:"backend_id,omitempty"`
-	Version       string   `yaml:"version,omitempty"`
-	BaseURL       string   `yaml:"base_url,omitempty"`
-	Targets       []Target `yaml:"targets,omitempty"`
-	TLS           TLS      `yaml:"tls"`
+	Enabled            bool                  `yaml:"enabled"`
+	Listen             string                `yaml:"listen,omitempty"`
+	Token              string                `yaml:"token,omitempty"`
+	BuildToken         string                `yaml:"build_token,omitempty"`
+	Path               string                `yaml:"path,omitempty"`
+	UploadEnabled      bool                  `yaml:"upload_enabled,omitempty"`
+	MaxConcurrentNodes int                   `yaml:"max_concurrent_nodes,omitempty"`
+	BackendID          string                `yaml:"backend_id,omitempty"`
+	Version            string                `yaml:"version,omitempty"`
+	BaseURL            string                `yaml:"base_url,omitempty"`
+	Targets            []Target              `yaml:"targets,omitempty"`
+	TLS                TLS                   `yaml:"tls"`
+	ReverseTargets     []CompatReverseTarget `yaml:"reverse_targets,omitempty"`
+}
+
+func (c Compat) hasEnabledReverseTargets() bool {
+	for _, t := range c.ReverseTargets {
+		if t.isEnabled() {
+			return true
+		}
+	}
+	return false
+}
+
+func (c Compat) enabledReverseTargetCount() int {
+	n := 0
+	for _, t := range c.ReverseTargets {
+		if t.isEnabled() {
+			n++
+		}
+	}
+	return n
 }
 
 // TLS enables direct TLS termination when both files are supplied. An empty
@@ -348,7 +393,7 @@ func (c *Config) Normalize() error {
 	if strings.TrimSpace(c.Backend.ID) == "" {
 		c.Backend.ID = "backend-1"
 	}
-	if strings.TrimSpace(c.Backend.Listen) == "" {
+	if strings.TrimSpace(c.Backend.Listen) == "" && !c.Compat.Enabled && !c.Compat.hasEnabledReverseTargets() {
 		c.Backend.Listen = "127.0.0.1:8443"
 	}
 	if c.Backend.MaxConcurrentNodes <= 0 {
@@ -369,6 +414,27 @@ func (c *Config) Normalize() error {
 	}
 	if strings.TrimSpace(c.Compat.BackendID) == "" {
 		c.Compat.BackendID = c.Backend.ID
+	}
+	for i := range c.Compat.ReverseTargets {
+		t := &c.Compat.ReverseTargets[i]
+		t.ID = strings.TrimSpace(t.ID)
+		if t.ID == "" {
+			t.ID = fmt.Sprintf("reverse-%d", i+1)
+		}
+		t.URL = strings.TrimSpace(t.URL)
+		t.Token = strings.TrimSpace(t.Token)
+		t.BuildToken = strings.TrimSpace(t.BuildToken)
+		t.CAFile = strings.TrimSpace(t.CAFile)
+		t.CAPEM = strings.TrimSpace(t.CAPEM)
+		t.BackendID = strings.TrimSpace(t.BackendID)
+		if t.BackendID == "" {
+			t.BackendID = c.Compat.BackendID
+		}
+		t.Version = strings.TrimSpace(t.Version)
+		if t.Enabled == nil {
+			enabled := true
+			t.Enabled = &enabled
+		}
 	}
 	if c.Telegram.PollTimeoutSeconds <= 0 {
 		c.Telegram.PollTimeoutSeconds = 30
@@ -419,8 +485,8 @@ func (c Config) Validate() error {
 			}
 		}
 	case RoleBackend:
-		if !c.Compat.Enabled && strings.TrimSpace(c.Backend.Listen) == "" {
-			return fmt.Errorf("backend role needs backend.listen or compat.enabled")
+		if !c.Compat.Enabled && !c.Compat.hasEnabledReverseTargets() && strings.TrimSpace(c.Backend.Listen) == "" {
+			return fmt.Errorf("backend role needs backend.listen, compat.enabled, or compat.reverse_targets")
 		}
 	default:
 		return fmt.Errorf("unknown role %q", c.Role)
@@ -450,12 +516,38 @@ func (c Config) Validate() error {
 	if err := c.Compat.TLS.validate("compat.tls"); err != nil {
 		return err
 	}
+	if c.Compat.MaxConcurrentNodes < 0 {
+		return fmt.Errorf("compat.max_concurrent_nodes must be non-negative")
+	}
 	if c.Compat.Enabled {
 		if strings.TrimSpace(c.Compat.Token) == "" {
 			return fmt.Errorf("compat.token is required when compat is enabled")
 		}
 		if strings.TrimSpace(c.Compat.Listen) == "" {
 			return fmt.Errorf("compat.listen is required when compat is enabled")
+		}
+	}
+	seenReverse := map[string]bool{}
+	for i, rt := range c.Compat.ReverseTargets {
+		id := strings.TrimSpace(rt.ID)
+		if id == "" {
+			return fmt.Errorf("compat.reverse_targets[%d]: id is required", i)
+		}
+		if seenReverse[id] {
+			return fmt.Errorf("duplicate compat reverse target id %q", id)
+		}
+		seenReverse[id] = true
+		if _, err := compat.ValidateReverseURL(rt.URL); err != nil {
+			return fmt.Errorf("compat.reverse_targets[%d] (%s): %w", i, id, err)
+		}
+		if rt.isEnabled() && strings.TrimSpace(rt.Token) == "" {
+			return fmt.Errorf("compat.reverse_targets[%d] (%s): token is required when enabled", i, id)
+		}
+		if rt.MaxConcurrentNodes < 0 {
+			return fmt.Errorf("compat.reverse_targets[%d] (%s): max_concurrent_nodes must be non-negative", i, id)
+		}
+		if rt.PoolSize < 0 || rt.PoolSize > 16 {
+			return fmt.Errorf("compat.reverse_targets[%d] (%s): pool_size must be between 0 and 16", i, id)
 		}
 	}
 	if _, err := c.buildTargets(c.Targets); err != nil {
@@ -515,11 +607,14 @@ func (c Config) Summary() string {
 	if c.Role == RoleControl || c.Role == RoleStandalone {
 		parts = append(parts, "control="+c.Control.Listen, "db="+c.Control.DBPath)
 	}
-	if c.Role == RoleBackend {
+	if c.Role == RoleBackend && strings.TrimSpace(c.Backend.Listen) != "" {
 		parts = append(parts, "worker="+c.Backend.Listen)
 	}
 	if c.Compat.Enabled {
 		parts = append(parts, "compat="+c.Compat.Listen)
+	}
+	if n := c.Compat.enabledReverseTargetCount(); n > 0 {
+		parts = append(parts, fmt.Sprintf("compat_reverse=%d", n))
 	}
 	if c.Telegram.Token != "" && (c.Role == RoleControl || c.Role == RoleStandalone) {
 		parts = append(parts, "telegram=enabled")

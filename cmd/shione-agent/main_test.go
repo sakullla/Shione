@@ -11,10 +11,15 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/agent"
+	"github.com/tideecho/tideecho/internal/compat"
+	"github.com/tideecho/tideecho/internal/engine"
+	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/worker"
 	"github.com/tideecho/tideecho/internal/workerhttp"
 )
 
@@ -32,7 +37,7 @@ func TestDependenciesStayLight(t *testing.T) {
 	if len(deps) == 0 {
 		t.Fatal("go list returned no packages")
 	}
-	banned := []string{"internal/control", "internal/web", "internal/report", "internal/telegram", "internal/compat", "internal/integration"}
+	banned := []string{"internal/control", "internal/web", "internal/report", "internal/telegram", "internal/integration"}
 	for _, pkg := range deps {
 		for _, b := range banned {
 			if strings.HasSuffix(pkg, "/"+b) || strings.Contains(pkg, "/"+b+"/") {
@@ -43,7 +48,7 @@ func TestDependenciesStayLight(t *testing.T) {
 			t.Errorf("shione-agent depends on %s", pkg)
 		}
 	}
-	for _, want := range []string{"internal/agent", "internal/workerhttp", "internal/worker"} {
+	for _, want := range []string{"internal/agent", "internal/workerhttp", "internal/worker", "internal/compat"} {
 		found := false
 		for _, pkg := range deps {
 			found = found || strings.HasSuffix(pkg, "/"+want)
@@ -234,5 +239,275 @@ func TestComposeRestartWithStaleRevokedCodeIdlesThenEnrollsFreshCode(t *testing.
 	}
 	if got := control.count("/v1/agent/enroll"); got != 2 {
 		t.Fatalf("enroll count after post-revocation restart = %d, want 2", got)
+	}
+}
+
+type fakeCompatExec struct {
+	delay     time.Duration
+	inFlight  atomic.Int32
+	maxActive atomic.Int32
+}
+
+func (e *fakeCompatExec) RunNode(_ context.Context, task compat.TaskNode) compat.NodeResult {
+	cur := e.inFlight.Add(1)
+	for {
+		prev := e.maxActive.Load()
+		if cur <= prev || e.maxActive.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	if e.delay > 0 {
+		time.Sleep(e.delay)
+	}
+	e.inFlight.Add(-1)
+
+	ms := make([]model.Measurement, 0, len(task.Selection.Selected))
+	for _, itemID := range task.Selection.Selected {
+		val := 42.0
+		if itemID == engine.ItemUpload {
+			val = 88.0
+		}
+		ms = append(ms, model.Measurement{
+			NodeID:   task.NodeID,
+			ItemID:   itemID,
+			Status:   model.StatusSuccess,
+			HasValue: true,
+			Value:    val,
+		})
+	}
+	return compat.NodeResult{NodeID: task.NodeID, Measurements: ms}
+}
+
+func TestMiaoSpeedReverseValidation(t *testing.T) {
+	dir := t.TempDir()
+	// Missing token -> exit 2 without leaking anything.
+	code, _, errOut := runCLI(t, nil, "run", "--data-dir", dir, "--miaospeed-connect", "ws://127.0.0.1:19999/rev")
+	if code != 2 || !strings.Contains(errOut, "miaospeed-token") {
+		t.Fatalf("missing token: code=%d err=%q", code, errOut)
+	}
+	// Invalid URL scheme -> exit 2.
+	code, _, errOut = runCLI(t, nil, "run", "--data-dir", dir, "--miaospeed-connect", "http://127.0.0.1:19999/rev", "--miaospeed-token", "top-secret-token")
+	if code != 2 || strings.Contains(errOut, "top-secret-token") {
+		t.Fatalf("invalid url: code=%d err=%q", code, errOut)
+	}
+	// Invalid concurrency -> exit 2.
+	code, _, errOut = runCLI(t, nil, "run", "--data-dir", dir, "--miaospeed-connect", "ws://127.0.0.1:19999/rev", "--miaospeed-token", "tok", "--miaospeed-concurrency", "0")
+	if code != 2 || !strings.Contains(errOut, "miaospeed-concurrency") {
+		t.Fatalf("invalid concurrency flag: code=%d err=%q", code, errOut)
+	}
+	// Invalid SHIONE_MIAOSPEED_CONCURRENCY env -> exit 2.
+	t.Setenv("SHIONE_MIAOSPEED_CONCURRENCY", "not-a-number")
+	code, _, errOut = runCLI(t, nil, "run", "--data-dir", dir, "--miaospeed-connect", "ws://127.0.0.1:19999/rev", "--miaospeed-token", "tok")
+	if code != 2 || !strings.Contains(errOut, "SHIONE_MIAOSPEED_CONCURRENCY") {
+		t.Fatalf("invalid concurrency env: code=%d err=%q", code, errOut)
+	}
+}
+
+func TestMiaoSpeedReverseStandaloneAndSkipVerify(t *testing.T) {
+	const (
+		revToken      = "agent-msr-token-secret"
+		revBuildToken = "agent-msr-build-secret"
+	)
+
+	// 1. Standalone mode via CLI flags over ws:// with concurrency=2 and upload=true.
+	slave, err := compat.NewSlaveClient(compat.Slave{
+		ID:         "agent-standalone",
+		Reverse:    true,
+		Path:       "/rev",
+		Token:      revToken,
+		BuildToken: revBuildToken,
+		PoolSize:   2,
+		Option: compat.Configs{
+			ApiVersion:  3,
+			PingAddress: "https://www.gstatic.com/generate_204",
+			UploadURL:   "https://speed.example.test/upload",
+		},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slave.Close()
+
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	defer srvCancel()
+	revSrv := httptest.NewServer(slave.ReverseHandler(srvCtx))
+	defer revSrv.Close()
+	wsURL := strings.Replace(revSrv.URL, "http://", "ws://", 1) + "/rev?secret=do-not-log"
+
+	exec := &fakeCompatExec{delay: 50 * time.Millisecond}
+	agentCtx, agentCancel := context.WithCancel(context.Background())
+	var stdout, stderr bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- runWithCompatExecutor(agentCtx, []string{
+			"run",
+			"--data-dir", t.TempDir(),
+			"--miaospeed-connect", wsURL,
+			"--miaospeed-token", revToken,
+			"--miaospeed-build-token", revBuildToken,
+			"--miaospeed-upload",
+			"--miaospeed-concurrency", "2",
+		}, &stdout, &stderr, nil, exec)
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && (!slave.ReverseConnected() || !slave.ControlConnected()) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !slave.ReverseConnected() || !slave.ControlConnected() {
+		agentCancel()
+		<-done
+		t.Fatalf("standalone shione-agent failed to connect msr-v1: stderr=%q", stderr.String())
+	}
+
+	ver, err := slave.ProbeVersion(context.Background())
+	if err != nil || !strings.Contains(ver, "shione-agent") {
+		agentCancel()
+		<-done
+		t.Fatalf("ProbeVersion = (%q, %v), want *-shione-agent", ver, err)
+	}
+
+	sel := model.ItemSelection{
+		Selected: []string{engine.ItemTCPPing, engine.ItemUpload},
+		Offered: []model.TestItem{
+			{ID: engine.ItemTCPPing, Kind: model.MetricLatency, Enabled: true},
+			{ID: engine.ItemUpload, Kind: model.MetricUpload, Direction: model.DirectionUpload, Enabled: true},
+		},
+	}
+	res, err := slave.Run(context.Background(), worker.ExecRequest{
+		TaskID:    "t-agent-rev",
+		BackendID: "agent-standalone",
+		Attempt:   1,
+		Selection: sel,
+		Nodes: []model.ProxyNode{
+			{InstanceID: "n1", Name: "n1", Protocol: "socks5", Server: "127.0.0.1", Port: 1080, Config: map[string]any{"name": "n1", "type": "socks5", "server": "127.0.0.1", "port": 1080}},
+			{InstanceID: "n2", Name: "n2", Protocol: "socks5", Server: "127.0.0.1", Port: 1081, Config: map[string]any{"name": "n2", "type": "socks5", "server": "127.0.0.1", "port": 1081}},
+		},
+	})
+	if err != nil || res.Failure != nil {
+		agentCancel()
+		<-done
+		t.Fatalf("slave.Run via shione-agent failed: res=%+v err=%v", res, err)
+	}
+	if exec.maxActive.Load() < 2 {
+		t.Fatalf("expected concurrency >= 2, got maxActive=%d", exec.maxActive.Load())
+	}
+	agentCancel()
+	if code := <-done; code != 0 {
+		t.Fatalf("standalone exit code = %d, stderr=%q", code, stderr.String())
+	}
+	if strings.Contains(stderr.String(), revToken) || strings.Contains(stderr.String(), revBuildToken) || strings.Contains(stderr.String(), "do-not-log") {
+		t.Fatalf("stderr leaked secrets: %q", stderr.String())
+	}
+
+	// 2. Env-var mode with SHIONE_MIAOSPEED_SKIP_VERIFY=true against self-signed TLS wss://.
+	tlsSlave, err := compat.NewSlaveClient(compat.Slave{
+		ID:      "agent-tls",
+		Reverse: true,
+		Path:    "/rev-tls",
+		Token:   revToken,
+		Option:  compat.Configs{ApiVersion: 2, PingAddress: "https://www.gstatic.com/generate_204"},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tlsSlave.Close()
+	tlsSrv := httptest.NewTLSServer(tlsSlave.ReverseHandler(srvCtx))
+	defer tlsSrv.Close()
+	wssURL := strings.Replace(tlsSrv.URL, "https://", "wss://", 1) + "/rev-tls"
+
+	t.Setenv("SHIONE_DATA_DIR", t.TempDir())
+	t.Setenv("SHIONE_MIAOSPEED_CONNECT", wssURL)
+	t.Setenv("SHIONE_MIAOSPEED_TOKEN", revToken)
+	t.Setenv("SHIONE_MIAOSPEED_SKIP_VERIFY", "true")
+	t.Setenv("SHIONE_MIAOSPEED_CONCURRENCY", "2")
+
+	tlsCtx, tlsCancel := context.WithCancel(context.Background())
+	var tlsOut, tlsErr bytes.Buffer
+	tlsDone := make(chan int, 1)
+	go func() {
+		tlsDone <- runWithCompatExecutor(tlsCtx, []string{"run"}, &tlsOut, &tlsErr, nil, &fakeCompatExec{})
+	}()
+
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && !tlsSlave.ReverseConnected() {
+		time.Sleep(15 * time.Millisecond)
+	}
+	connected := tlsSlave.ReverseConnected()
+	tlsCancel()
+	if code := <-tlsDone; code != 0 || !connected {
+		t.Fatalf("TLS skip-verify env mode failed: connected=%v code=%d stderr=%q", connected, code, tlsErr.String())
+	}
+}
+
+func TestMiaoSpeedReverseAlongsideShioneAgent(t *testing.T) {
+	const revToken = "combined-rev-token"
+	slave, err := compat.NewSlaveClient(compat.Slave{
+		ID:      "agent-combined",
+		Reverse: true,
+		Path:    "/rev",
+		Token:   revToken,
+		Option:  compat.Configs{ApiVersion: 2, PingAddress: "https://www.gstatic.com/generate_204"},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slave.Close()
+
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	defer srvCancel()
+	revSrv := httptest.NewServer(slave.ReverseHandler(srvCtx))
+	defer revSrv.Close()
+	wsURL := strings.Replace(revSrv.URL, "http://", "ws://", 1) + "/rev"
+
+	var sawReverseWhileConnecting atomic.Bool
+	ctrl := &fakeControl{}
+	ctrlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctrl.record(r.URL.Path, r.Header)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/agent/enroll":
+			_, _ = w.Write([]byte(`{"backend_id":"agent-0001","credential":"secret-credential"}`))
+		case "/v1/agent/connect":
+			// Wait briefly for the concurrent msr-v1 reverse client to connect before returning revoked.
+			waitUntil := time.Now().Add(3 * time.Second)
+			for time.Now().Before(waitUntil) && !slave.ReverseConnected() {
+				time.Sleep(15 * time.Millisecond)
+			}
+			sawReverseWhileConnecting.Store(slave.ReverseConnected())
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"revoked","code":"credential_revoked"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ctrlSrv.Close()
+
+	dir := t.TempDir()
+	code, _, errOut := runCLI(t, ctrlSrv.Client(), "enroll", "--server", ctrlSrv.URL, "--code", "good-code", "--data-dir", dir)
+	if code != 0 {
+		t.Fatalf("enroll failed: %d %q", code, errOut)
+	}
+
+	var stdout, stderr bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	exitCode := runWithCompatExecutor(ctx, []string{
+		"run",
+		"--data-dir", dir,
+		"--miaospeed-connect", wsURL,
+		"--miaospeed-token", revToken,
+	}, &stdout, &stderr, ctrlSrv.Client(), &fakeCompatExec{})
+	if exitCode != agent.ExitRevoked {
+		t.Fatalf("combined mode exit = %d, want %d; stderr=%q", exitCode, agent.ExitRevoked, stderr.String())
+	}
+	if !sawReverseWhileConnecting.Load() {
+		t.Fatalf("expected msr-v1 reverse client connected concurrently with Shione agent tunnel; stderr=%q", stderr.String())
+	}
+	if ctrl.count("/v1/agent/connect") != 1 {
+		t.Fatalf("expected Shione agent tunnel dial, count=%d", ctrl.count("/v1/agent/connect"))
+	}
+	if !strings.Contains(stderr.String(), "connecting outbound MiaoSpeed reverse msr-v1") {
+		t.Fatalf("expected outbound reverse startup log, stderr=%q", stderr.String())
 	}
 }

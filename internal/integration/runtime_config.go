@@ -62,14 +62,23 @@ func (a *App) applyStoredSettings(ctx context.Context) error {
 	if stored, ok, err := a.ctrl.LoadStoredCompat(ctx); err == nil && ok {
 		compCfg = stored
 	}
-	if compCfg.Enabled {
+	if compCfg.Enabled || hasEnabledControlReverseTargets(compCfg.ReverseTargets) {
 		if err := a.ApplyCompat(ctx, compCfg); err != nil {
-			if a.cfg.Compat.Enabled && compCfg.Listen == a.cfg.Compat.Listen {
+			if (a.cfg.Compat.Enabled && compCfg.Listen == a.cfg.Compat.Listen) || a.cfg.Compat.hasEnabledReverseTargets() {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func hasEnabledControlReverseTargets(targets []control.CompatReverseTarget) bool {
+	for _, t := range targets {
+		if t.Enabled {
+			return true
+		}
+	}
+	return false
 }
 
 // DefaultTelegram returns the startup YAML Telegram baseline.
@@ -88,15 +97,38 @@ func (a *App) DefaultTelegram() control.TelegramSettings {
 
 // DefaultCompat returns the startup YAML Compat baseline.
 func (a *App) DefaultCompat() control.CompatSettings {
+	var revTargets []control.CompatReverseTarget
+	if len(a.cfg.Compat.ReverseTargets) > 0 {
+		revTargets = make([]control.CompatReverseTarget, 0, len(a.cfg.Compat.ReverseTargets))
+		for _, rt := range a.cfg.Compat.ReverseTargets {
+			revTargets = append(revTargets, control.CompatReverseTarget{
+				ID:                 rt.ID,
+				URL:                rt.URL,
+				Token:              rt.Token,
+				BuildToken:         rt.BuildToken,
+				SkipCertVerify:     rt.SkipCertVerify,
+				CAFile:             rt.CAFile,
+				CAPEM:              rt.CAPEM,
+				UploadEnabled:      rt.UploadEnabled,
+				MaxConcurrentNodes: rt.MaxConcurrentNodes,
+				PoolSize:           rt.PoolSize,
+				BackendID:          rt.BackendID,
+				Version:            rt.Version,
+				Enabled:            rt.isEnabled(),
+			})
+		}
+	}
 	return control.CompatSettings{
-		Enabled:       a.cfg.Compat.Enabled,
-		Listen:        a.cfg.Compat.Listen,
-		Path:          a.cfg.Compat.Path,
-		Token:         a.cfg.Compat.Token,
-		BuildToken:    a.cfg.Compat.BuildToken,
-		UploadEnabled: a.cfg.Compat.UploadEnabled,
-		BackendID:     a.cfg.Compat.BackendID,
-		Version:       a.cfg.Compat.Version,
+		Enabled:            a.cfg.Compat.Enabled,
+		Listen:             a.cfg.Compat.Listen,
+		Path:               a.cfg.Compat.Path,
+		Token:              a.cfg.Compat.Token,
+		BuildToken:         a.cfg.Compat.BuildToken,
+		UploadEnabled:      a.cfg.Compat.UploadEnabled,
+		MaxConcurrentNodes: a.cfg.Compat.MaxConcurrentNodes,
+		BackendID:          a.cfg.Compat.BackendID,
+		Version:            a.cfg.Compat.Version,
+		ReverseTargets:     revTargets,
 	}
 }
 
@@ -136,11 +168,21 @@ func (a *App) remoteToken(id string) string {
 	return a.remoteTokens[id]
 }
 
-// slaveExecutor delegates execution and probing to a live compat.SlaveClient
-// without exposing Close() to Controller's executor cache, since App owns
-// SlaveClient lifecycle across hot reloads and shutdown.
+// slaveExecutor delegates managed execution and probing to a live
+// compat.SlaveClient without exposing Close() to Controller's executor cache,
+// since App owns SlaveClient lifecycle across hot reloads and shutdown.
 type slaveExecutor struct {
 	client *compat.SlaveClient
+}
+
+var _ worker.ManagedExecutor = slaveExecutor{}
+
+func (e slaveExecutor) Capabilities(ctx context.Context) (worker.Capabilities, error) {
+	return e.client.Capabilities(ctx)
+}
+
+func (e slaveExecutor) Start(ctx context.Context, req worker.ExecRequest) (worker.ExecStatus, error) {
+	return e.client.Start(ctx, req)
 }
 
 func (e slaveExecutor) Run(ctx context.Context, req worker.ExecRequest) (worker.ExecResult, error) {
@@ -151,8 +193,39 @@ func (e slaveExecutor) Status(ctx context.Context, taskID, backendID string, att
 	return e.client.Status(ctx, taskID, backendID, attempt)
 }
 
+func (e slaveExecutor) Cancel(ctx context.Context, taskID, backendID string, attempt int) (worker.ExecStatus, error) {
+	return e.client.Cancel(ctx, taskID, backendID, attempt)
+}
+
 func (e slaveExecutor) Probe(ctx context.Context) error {
 	return e.client.Probe(ctx)
+}
+
+func (e slaveExecutor) ProbeVersion(ctx context.Context) (string, error) {
+	return e.client.ProbeVersion(ctx)
+}
+
+func (a *App) syncSlaveFallbackSpeedURLs(client *compat.SlaveClient) {
+	if client == nil {
+		return
+	}
+	var targets []engine.Target
+	if a.ctrl != nil {
+		if stored, ok, err := a.ctrl.LoadStoredTargets(context.Background()); err == nil && ok {
+			targets = stored
+		} else {
+			targets, _ = a.cfg.buildTargets(a.cfg.Targets)
+		}
+	} else {
+		targets, _ = a.cfg.buildTargets(a.cfg.Targets)
+	}
+	var urls []string
+	for _, t := range targets {
+		if t.Purpose == engine.PurposeDownload && t.ValidURL() {
+			urls = append(urls, t.URL)
+		}
+	}
+	client.SetFallbackSpeedURLs(urls)
 }
 
 // ApplyKoipySlaves hot-reloads Web-managed Koipy (MiaoSpeed) slave clients
@@ -274,6 +347,24 @@ func (a *App) KoipyReverseConnected(id string) bool {
 	return client.ReverseConnected()
 }
 
+var _ control.KoipyReverseStatusProvider = (*App)(nil)
+
+// KoipyReverseStatus reports live reverse session pool telemetry for a Koipy
+// slave without exposing any credentials.
+func (a *App) KoipyReverseStatus(id string) control.KoipyReverseStatus {
+	a.rtMu.Lock()
+	client := a.slaves[id]
+	a.rtMu.Unlock()
+	if client == nil {
+		return control.KoipyReverseStatus{}
+	}
+	return control.KoipyReverseStatus{
+		Connected:        client.ReverseConnected(),
+		ControlConnected: client.ControlConnected(),
+		ActiveSessions:   client.ActiveSessions(),
+	}
+}
+
 // StaticKoipySlaves returns read-only metadata for slaves loaded from koipy_config.
 func (a *App) StaticKoipySlaves() map[string]control.KoipySlaveRecord {
 	a.rtMu.Lock()
@@ -300,6 +391,19 @@ func (a *App) onKoipyReverseState(id string, client *compat.SlaveClient, connect
 	ctrl.SetKoipyReverseState(context.Background(), id, state)
 }
 
+func refreshSlaveInvokers(slaves []*compat.SlaveClient, fallbackInvoker string) {
+	for _, sc := range slaves {
+		if sc == nil {
+			continue
+		}
+		// Preserve explicit per-slave invoker overrides configured on the slave.
+		if strings.TrimSpace(sc.Config().Invoker) != "" {
+			continue
+		}
+		sc.SetInvoker(fallbackInvoker)
+	}
+}
+
 func (a *App) setTelegramTokenAndRefreshSlaves(rawToken string) {
 	token := strings.TrimSpace(rawToken)
 	invoker, _, _ := strings.Cut(token, ":")
@@ -312,9 +416,7 @@ func (a *App) setTelegramTokenAndRefreshSlaves(rawToken string) {
 		}
 	}
 	a.rtMu.Unlock()
-	for _, sc := range slaves {
-		sc.SetInvoker(invoker)
-	}
+	refreshSlaveInvokers(slaves, invoker)
 }
 
 // ApplyTelegram hot-starts, reloads, or stops the Telegram bot without process restart.
@@ -337,9 +439,7 @@ func (a *App) ApplyTelegram(_ context.Context, cfg control.TelegramSettings) err
 		}
 	}
 	a.rtMu.Unlock()
-	for _, sc := range slaves {
-		sc.SetInvoker(invoker)
-	}
+	refreshSlaveInvokers(slaves, invoker)
 
 	if oldCancel != nil {
 		oldCancel()
@@ -406,22 +506,30 @@ func (a *App) ApplyTelegram(_ context.Context, cfg control.TelegramSettings) err
 	return nil
 }
 
-// ApplyCompat hot-starts, reloads, or stops the forward WSS MiaoSpeed compat listener.
+// ApplyCompat hot-starts, reloads, or stops both the forward WSS MiaoSpeed
+// compat listener and outbound msr-v1 reverse client instances.
 func (a *App) ApplyCompat(ctx context.Context, cfg control.CompatSettings) error {
-	a.rtMu.Lock()
-	oldSrv := a.compatServer
-	a.compatServer = nil
-	a.compatErr = ""
-	a.compatPath = cfg.Path
-	a.rtMu.Unlock()
+	hasReverse := hasEnabledControlReverseTargets(cfg.ReverseTargets)
+	if !cfg.Enabled && !hasReverse {
+		a.rtMu.Lock()
+		oldSrv := a.compatServer
+		oldRev := a.compatReverseClients
+		a.compatServer = nil
+		a.compatReverseClients = nil
+		a.compatErr = ""
+		a.compatPath = cfg.Path
+		a.rtMu.Unlock()
 
-	if oldSrv != nil {
-		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = oldSrv.srv.Shutdown(shutCtx)
-		cancel()
-	}
-
-	if !cfg.Enabled {
+		if oldSrv != nil {
+			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = oldSrv.srv.Shutdown(shutCtx)
+			cancel()
+		}
+		for _, rc := range oldRev {
+			if rc != nil {
+				_ = rc.Close()
+			}
+		}
 		return nil
 	}
 
@@ -445,42 +553,156 @@ func (a *App) ApplyCompat(ctx context.Context, cfg control.CompatSettings) error
 	if backendID == "" {
 		backendID = a.cfg.Compat.BackendID
 	}
+	defaultConcurrency := cfg.MaxConcurrentNodes
+	if defaultConcurrency <= 0 {
+		defaultConcurrency = a.cfg.Compat.MaxConcurrentNodes
+	}
+	if defaultConcurrency <= 0 {
+		defaultConcurrency = a.cfg.Backend.MaxConcurrentNodes
+	}
+	if defaultConcurrency <= 0 {
+		defaultConcurrency = 1
+	}
 	path := strings.TrimSpace(cfg.Path)
 	if path == "" {
 		path = "/ws"
 	}
-	executor := compat.NewEngineExecutor(compat.EngineExecutorOptions{
-		BackendID: backendID,
-		Paths:     worker.NewKernelPathFactory(),
-		Targets:   targets,
-		BaseURL:   a.cfg.Compat.BaseURL,
-		Durations: a.compatDurations(backendID),
-		Threads:   a.compatThreads(backendID),
-	})
-	compatServer, err := compat.NewServer(compat.Config{
-		Token:         cfg.Token,
-		BuildToken:    cfg.BuildToken,
-		Path:          path,
-		UploadEnabled: cfg.UploadEnabled,
-		Version:       cfg.Version,
-		BackendID:     backendID,
-		Executor:      executor,
-	})
-	if err != nil {
-		a.rtMu.Lock()
-		a.compatErr = err.Error()
-		a.rtMu.Unlock()
-		return fmt.Errorf("configure compat server: %w", err)
+
+	var (
+		forwardServer *compat.Server
+		err           error
+	)
+	if cfg.Enabled {
+		executor := compat.NewEngineExecutor(compat.EngineExecutorOptions{
+			BackendID: backendID,
+			Paths:     worker.NewKernelPathFactory(),
+			Targets:   targets,
+			BaseURL:   a.cfg.Compat.BaseURL,
+			Durations: a.compatDurations(backendID),
+			Threads:   a.compatThreads(backendID),
+		})
+		forwardServer, err = compat.NewServer(compat.Config{
+			Token:              cfg.Token,
+			BuildToken:         cfg.BuildToken,
+			Path:               path,
+			UploadEnabled:      cfg.UploadEnabled,
+			MaxConcurrentNodes: defaultConcurrency,
+			Version:            cfg.Version,
+			BackendID:          backendID,
+			Executor:           executor,
+		})
+		if err != nil {
+			a.rtMu.Lock()
+			a.compatErr = err.Error()
+			a.rtMu.Unlock()
+			return fmt.Errorf("configure compat server: %w", err)
+		}
 	}
-	server, err := a.serve("compat", cfg.Listen, a.cfg.Compat.TLS, compatServer.Handler())
-	if err != nil {
-		a.rtMu.Lock()
-		a.compatErr = err.Error()
-		a.rtMu.Unlock()
-		return err
+
+	var newRevClients []*compat.ReverseClient
+	for _, rt := range cfg.ReverseTargets {
+		if !rt.Enabled {
+			continue
+		}
+		rtBackendID := strings.TrimSpace(rt.BackendID)
+		if rtBackendID == "" {
+			rtBackendID = backendID
+		}
+		rtConc := rt.MaxConcurrentNodes
+		if rtConc <= 0 {
+			rtConc = defaultConcurrency
+		}
+		rtVersion := strings.TrimSpace(rt.Version)
+		if rtVersion == "" {
+			rtVersion = strings.TrimSpace(cfg.Version)
+		}
+		if rtVersion == "" {
+			rtVersion = a.cfg.Compat.Version
+		}
+		rtExec := compat.NewEngineExecutor(compat.EngineExecutorOptions{
+			BackendID: rtBackendID,
+			Paths:     worker.NewKernelPathFactory(),
+			Targets:   targets,
+			BaseURL:   a.cfg.Compat.BaseURL,
+			Durations: a.compatDurations(rtBackendID),
+			Threads:   a.compatThreads(rtBackendID),
+		})
+		rc, rcErr := compat.NewReverseClient(compat.ReverseClientConfig{
+			ID:                 rt.ID,
+			URL:                rt.URL,
+			Token:              rt.Token,
+			BuildToken:         rt.BuildToken,
+			SkipCertVerify:     rt.SkipCertVerify,
+			CAFile:             rt.CAFile,
+			CAPEM:              rt.CAPEM,
+			UploadEnabled:      rt.UploadEnabled,
+			MaxConcurrentNodes: rtConc,
+			Version:            rtVersion,
+			BackendID:          rtBackendID,
+			PoolSize:           rt.PoolSize,
+			Executor:           rtExec,
+		})
+		if rcErr != nil {
+			for _, created := range newRevClients {
+				_ = created.Close()
+			}
+			a.rtMu.Lock()
+			a.compatErr = rcErr.Error()
+			a.rtMu.Unlock()
+			return fmt.Errorf("configure compat reverse target %q: %w", rt.ID, rcErr)
+		}
+		newRevClients = append(newRevClients, rc)
 	}
+
+	// Tear down previous forward listener and reverse clients before binding the
+	// replacement listener (which may reuse the same listen address).
 	a.rtMu.Lock()
-	a.compatServer = server
+	oldSrv := a.compatServer
+	oldRev := a.compatReverseClients
+	a.compatServer = nil
+	a.compatReverseClients = nil
+	a.compatErr = ""
+	a.compatPath = path
+	a.rtMu.Unlock()
+
+	if oldSrv != nil {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = oldSrv.srv.Shutdown(shutCtx)
+		cancel()
+	}
+	for _, rc := range oldRev {
+		if rc != nil {
+			_ = rc.Close()
+		}
+	}
+
+	var newSrv *managedServer
+	if forwardServer != nil {
+		newSrv, err = a.serve("compat", cfg.Listen, a.cfg.Compat.TLS, forwardServer.Handler())
+		if err != nil {
+			for _, created := range newRevClients {
+				_ = created.Close()
+			}
+			a.rtMu.Lock()
+			a.compatErr = err.Error()
+			a.rtMu.Unlock()
+			return err
+		}
+	}
+
+	if a.runCtx.Err() != nil {
+		for _, created := range newRevClients {
+			_ = created.Close()
+		}
+		return a.runCtx.Err()
+	}
+	for _, rc := range newRevClients {
+		rc.Start(a.runCtx)
+	}
+
+	a.rtMu.Lock()
+	a.compatServer = newSrv
+	a.compatReverseClients = newRevClients
 	a.compatPath = path
 	a.compatErr = ""
 	a.rtMu.Unlock()
@@ -490,22 +712,37 @@ func (a *App) ApplyCompat(ctx context.Context, cfg control.CompatSettings) error
 // RuntimeStatus reports the live status of dynamically managed components.
 func (a *App) RuntimeStatus() control.RuntimeStatus {
 	a.rtMu.Lock()
-	defer a.rtMu.Unlock()
+	botRunning := a.bot != nil && a.telegramErr == ""
+	tgErr := a.telegramErr
+	compSrv := a.compatServer
+	compPath := a.compatPath
+	compErr := a.compatErr
+	revClients := append([]*compat.ReverseClient(nil), a.compatReverseClients...)
+	a.rtMu.Unlock()
+
 	st := control.RuntimeStatus{
-		TelegramRunning: a.bot != nil && a.telegramErr == "",
-		TelegramError:   a.telegramErr,
-		CompatRunning:   a.compatServer != nil,
-		CompatError:     a.compatErr,
+		TelegramRunning: botRunning,
+		TelegramError:   tgErr,
+		CompatRunning:   compSrv != nil,
+		CompatError:     compErr,
 	}
-	if a.compatServer != nil {
-		p := a.compatPath
+	if compSrv != nil {
+		p := compPath
 		if p == "" {
 			p = "/"
 		}
 		if !strings.HasPrefix(p, "/") {
 			p = "/" + p
 		}
-		st.CompatURL = strings.Replace(strings.Replace(a.compatServer.url, "https://", "wss://", 1), "http://", "ws://", 1) + p
+		st.CompatURL = strings.Replace(strings.Replace(compSrv.url, "https://", "wss://", 1), "http://", "ws://", 1) + p
+	}
+	if len(revClients) > 0 {
+		st.CompatReverse = make([]compat.ReverseClientStatus, 0, len(revClients))
+		for _, rc := range revClients {
+			if rc != nil {
+				st.CompatReverse = append(st.CompatReverse, rc.Status())
+			}
+		}
 	}
 	return st
 }

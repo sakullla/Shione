@@ -27,7 +27,7 @@ backend:
       service: netflix
       url: http://10.0.0.12:8081
 
-# 可选：原版 koipy 直接连接此处的正向 WSS MiaoSpeed 入口。
+# 可选：原版 koipy 直接连接此处的正向 WSS MiaoSpeed 入口，或主动反向连接上游 koipy/Shione (msr-v1)。
 compat:
   enabled: true
   listen: 0.0.0.0:9443
@@ -35,7 +35,19 @@ compat:
   build_token: ""
   path: /ws
   upload_enabled: true      # R6 上行测速需要显式启用
+  max_concurrent_nodes: 2
   backend_id: hk-1
   tls:
     cert_file: /etc/tideecho/fullchain.pem
     key_file: /etc/tideecho/privkey.pem
+  # 可选：主动连接上游 koipy 或 Shione 的反向 msr-v1 入口（即使 backend.listen 与 compat.enabled 均关闭也可独立运行）。
+  reverse_targets:
+    - id: upstream-koipy
+      enabled: false
+      url: wss://koipy.example.com/v1/compat/reverse/hk-1
+      token: "replace-with-the-reverse-token"
+      build_token: ""
+      skip_cert_verify: false
+      upload_enabled: true
+      max_concurrent_nodes: 2
+      pool_size: 2

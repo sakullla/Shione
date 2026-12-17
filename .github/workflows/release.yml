@@ -67,7 +67,7 @@ jobs:
           # Lightweight reverse agent: no control service, Web or report.
           agent="$RUNNER_TEMP/shione-agent-$GOOS-$GOARCH"
           go build -mod=readonly -trimpath -ldflags="$ldflags" -o "$agent" ./cmd/shione-agent
-          if go list -deps ./cmd/shione-agent | grep -E '/internal/(control|web|report|telegram|compat|integration)$'; then
+          if go list -deps ./cmd/shione-agent | grep -E '/internal/(control|web|report|telegram|integration)$'; then
             echo "shione-agent links control-plane packages" >&2; exit 1
           fi
           python3 tools/package_release.py --name shione-agent "$agent" "$GOOS" "$GOARCH"

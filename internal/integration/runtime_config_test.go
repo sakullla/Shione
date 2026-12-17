@@ -403,34 +403,41 @@ option:
 
 	// Connect a mock MiaoSpeed reverse client over the shared main control port!
 	wsURL := strings.Replace(app.ControlURL(), "http://", "ws://", 1) + "/v1/compat/reverse/web-rev/edge"
-	dialCtx, dialCancel := context.WithTimeout(ctx, 5*time.Second)
-	defer dialCancel()
-	revConn, _, err := websocket.Dial(dialCtx, wsURL, nil)
-	if err != nil {
-		t.Fatalf("reverse ws dial %s failed: %v", wsURL, err)
+	dialReverseSession := func(nonce string) *websocket.Conn {
+		t.Helper()
+		dialCtx, dialCancel := context.WithTimeout(ctx, 5*time.Second)
+		defer dialCancel()
+		c, _, err := websocket.Dial(dialCtx, wsURL, nil)
+		if err != nil {
+			t.Fatalf("reverse ws dial %s failed: %v", wsURL, err)
+		}
+		now := time.Now().Unix()
+		helloSign := signCompat(revToken, "", fmt.Sprintf("reverse-hello|%s|%d", nonce, now))
+		if err := wsjson.Write(dialCtx, c, map[string]any{
+			"Type":      "hello",
+			"Protocol":  "msr-v1",
+			"Nonce":     nonce,
+			"Timestamp": now,
+			"Sign":      helloSign,
+		}); err != nil {
+			c.CloseNow()
+			t.Fatalf("reverse hello write failed: %v", err)
+		}
+		var ack struct {
+			Type string `json:"Type"`
+			Sign string `json:"Sign"`
+		}
+		if err := wsjson.Read(dialCtx, c, &ack); err != nil || ack.Type != "ack" || ack.Sign != signCompat(revToken, "", helloSign) {
+			c.CloseNow()
+			t.Fatalf("reverse ack invalid: %+v err=%v", ack, err)
+		}
+		return c
 	}
-	defer revConn.CloseNow()
 
-	now := time.Now().Unix()
-	helloSign := signCompat(revToken, "", fmt.Sprintf("reverse-hello|n1|%d", now))
-	if err := wsjson.Write(dialCtx, revConn, map[string]any{
-		"Type":      "hello",
-		"Protocol":  "msr-v1",
-		"Nonce":     "n1",
-		"Timestamp": now,
-		"Sign":      helloSign,
-	}); err != nil {
-		t.Fatalf("reverse hello write failed: %v", err)
-	}
-	var ack struct {
-		Type string `json:"Type"`
-		Sign string `json:"Sign"`
-	}
-	if err := wsjson.Read(dialCtx, revConn, &ack); err != nil || ack.Type != "ack" || ack.Sign != signCompat(revToken, "", helloSign) {
-		t.Fatalf("reverse ack invalid: %+v err=%v", ack, err)
-	}
+	probeConn := dialReverseSession("n1")
+	defer probeConn.CloseNow()
 
-	// Probe reverse Koipy slave now reports online!
+	// Probe reverse Koipy slave executes a real ProbeVersion exchange over the live session!
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if app.KoipyReverseConnected("web-rev") {
@@ -438,9 +445,39 @@ option:
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
+	probeResponderDone := make(chan error, 1)
+	go func() {
+		var req compat.Request
+		readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := wsjson.Read(readCtx, probeConn, &req); err != nil {
+			probeResponderDone <- err
+			return
+		}
+		slots := make([]compat.EntrySlot, 0, len(req.Nodes))
+		for _, n := range req.Nodes {
+			slots = append(slots, compat.EntrySlot{ProxyInfo: compat.ProxyInfo{Name: n.Name, Type: "socks5"}})
+		}
+		probeResponderDone <- wsjson.Write(readCtx, probeConn, compat.Response{
+			ID:               req.Basics.ID,
+			MiaoSpeedVersion: "test-rev",
+			Result:           &compat.TaskResult{Request: req, Results: slots},
+		})
+	}()
 	code, body = doAdmin(app.ControlURL(), http.MethodPost, "/v1/admin/backends/web-rev/probe", nil)
-	if code != 200 || !strings.Contains(string(body), `"state":"online"`) {
-		t.Fatalf("expected online reverse probe while connected: %d %s", code, body)
+	if code != 200 || !strings.Contains(string(body), `"state":"online"`) || !strings.Contains(string(body), `"test-rev"`) {
+		t.Fatalf("expected online reverse probe with version while connected: %d %s", code, body)
+	}
+	if err := <-probeResponderDone; err != nil {
+		t.Fatalf("reverse probe responder failed: %v", err)
+	}
+
+	// Replenish a fresh session (msr-v1 sessions handle one request each) to serve one task.
+	revConn := dialReverseSession("n2")
+	defer revConn.CloseNow()
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && !app.KoipyReverseConnected("web-rev") {
+		time.Sleep(15 * time.Millisecond)
 	}
 
 	// Serve one task over the live reverse WebSocket session.

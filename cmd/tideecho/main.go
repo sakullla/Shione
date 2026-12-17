@@ -253,6 +253,9 @@ func main() {
 	if url := app.CompatWSURL(); url != "" {
 		fmt.Fprintf(os.Stdout, "forward WSS: %s\n", url)
 	}
+	for _, rev := range app.CompatReverseStatuses() {
+		fmt.Fprintf(os.Stdout, "reverse msr-v1 [%s]: %s\n", rev.ID, rev.URL)
+	}
 
 	<-ctx.Done()
 	stop()
@@ -310,7 +313,7 @@ func printVersion() {
 		"engine":       engine.Version,
 		"compat":       compat.ReferenceMiaoSpeedVersion,
 		"upstream":     nodes.UpstreamModule + "@" + nodes.UpstreamVersion,
-		"capabilities": "control, backend, standalone, agent, substore, telegram, web, mini-app, forward-wss-miaospeed",
+		"capabilities": "control, backend, standalone, agent, substore, telegram, web, mini-app, forward-wss-miaospeed, reverse-msr-v1",
 	}
 	encoded, _ := json.MarshalIndent(info, "", "  ")
 	fmt.Fprintln(os.Stdout, string(encoded))

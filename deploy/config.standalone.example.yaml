@@ -66,8 +66,8 @@ backend:
   max_concurrent_nodes: 2
   targets: []                # 空则使用顶层 targets
 
-# 正向 WSS MiaoSpeed 兼容入口。直接对公网提供服务时配置 TLS 证书；
-# 置于反向代理之后时可保持为空，并由代理终止 wss。
+# 正向 WSS MiaoSpeed 兼容入口与可选出站反向 msr-v1 客户端。
+# 直接对公网提供服务时配置 TLS 证书；置于反向代理之后时可保持为空，并由代理终止 wss。
 compat:
   enabled: false
   listen: 127.0.0.1:9443
@@ -75,7 +75,9 @@ compat:
   build_token: ""            # 留空使用原版客户端默认 build token
   path: /ws
   upload_enabled: true
+  max_concurrent_nodes: 2
   backend_id: local-1
   tls:
     cert_file: ""
     key_file: ""
+  reverse_targets: []        # 可选：主动连接上游 koipy/Shione 的反向 msr-v1 目标列表
