@@ -301,6 +301,36 @@ func filterKnownBackends(ids []string, visible []control.BackendView) []string {
 	return out
 }
 
+// scopedLightCatalog queries LightCatalog scoped to backends when non-empty,
+// falling back to the unscoped space catalog if the selection is empty or stale.
+func (b *Bot) scopedLightCatalog(ctx context.Context, actor, groupID string, backends []string) (control.CatalogView, error) {
+	if len(backends) > 0 {
+		if cat, err := b.ctrl.LightCatalog(ctx, actor, groupID, backends); err == nil {
+			return cat, nil
+		}
+	}
+	return b.ctrl.LightCatalog(ctx, actor, groupID, nil)
+}
+
+// requiredItemsForPreset returns the required item(s) for exclusive scene
+// presets (/uspeed, /topo) so control blocks with CodeItemDisabled instead of
+// degrading away the core requested check.
+func requiredItemsForPreset(presetID string, items []string) []string {
+	switch presetID {
+	case "uspeed":
+		return []string{engine.ItemUpload}
+	case "topology":
+		for _, id := range []string{engine.ItemNodeEntry, engine.ItemExitIP, engine.ItemExitV4, engine.ItemExitV6, engine.ItemDNSRegion} {
+			if slices.Contains(items, id) {
+				return []string{id}
+			}
+		}
+		return []string{engine.ItemExitIP}
+	default:
+		return nil
+	}
+}
+
 // buildDirectRequest builds a direct launch from the preset or rule named by
 // launch.Preset (else the default rule or remembered preferences), then
 // applies the /test overrides and keeps the backends within the visible ones
@@ -324,11 +354,17 @@ func (b *Bot) buildDirectRequest(ctx context.Context, actor, groupID string, inp
 					}
 				}
 			}
-			if resolved.Quick.ID == "uspeed" && len(req.Items) == 0 {
-				return req, cat, nil, errors.New(tr(l, "⚠️ 当前所选后端未启用上传测速目标，无法执行上传测速（/uspeed）"))
+			if resolved.Quick.ID == "uspeed" {
+				if len(req.Items) == 0 {
+					return req, cat, nil, errors.New(tr(l, "⚠️ 当前所选后端未启用上传测速目标，无法执行上传测速（/uspeed）"))
+				}
+				req.RequiredItems = requiredItemsForPreset("uspeed", req.Items)
 			}
-			if resolved.Quick.ID == "topology" && len(req.Items) == 0 {
-				return req, cat, nil, errors.New(tr(l, "⚠️ 当前所选后端未启用拓扑检测目标，无法执行拓扑分析（/topo）"))
+			if resolved.Quick.ID == "topology" {
+				if len(req.Items) == 0 {
+					return req, cat, nil, errors.New(tr(l, "⚠️ 当前所选后端未启用拓扑检测目标，无法执行拓扑分析（/topo）"))
+				}
+				req.RequiredItems = requiredItemsForPreset("topology", req.Items)
 			}
 		}
 	}
@@ -472,6 +508,9 @@ func (b *Bot) directBlockHint(l lang, err error) string {
 	case reqErr.Code == control.CodeBackendOffline:
 		return tr(l, "🔴 所选后端离线，请切换在线后端")
 	case reqErr.Code == control.CodeItemDisabled:
+		if labels := localizeItemIDs(l, unavailableItemIDsFromError(reqErr), nil); len(labels) > 0 {
+			return trf(l, "⚠️ 以下检测项在当前后端不可用：%s", esc(listPreview(l, labels, 4)))
+		}
 		return tr(l, "⚠️ 部分检测项在当前后端不可用")
 	}
 	if speed, ok := reqErr.Details.(control.SpeedLimitExceeded); ok {
@@ -822,6 +861,12 @@ func (b *Bot) directBackendPickCard(ctx context.Context, sess *session, cat cont
 			sess.Backends = sess.Backends[:limit]
 		}
 	}
+	if scoped := filterOnlineBackends(sess.Backends, cat.Backends); len(scoped) > 0 {
+		if scopedCat, cErr := b.ctrl.LightCatalog(ctx, sess.Actor, sess.GroupID, scoped); cErr == nil {
+			cat = scopedCat
+			online = onlineBackends(cat)
+		}
+	}
 	pageSlice, curPage, totalPages := paginateBackends(online, sess.BackendPage)
 	sess.BackendPage = curPage
 
@@ -955,15 +1000,21 @@ func (b *Bot) directLaunchWithSession(ctx context.Context, sess *session) error 
 		_, _ = b.selectBackends(ctx, sess, true)
 	}
 	params := sess.Params
+	items := effectiveItems(sess)
+	var reqItems []string
+	if sess.PickPresetKind == "quick" {
+		reqItems = requiredItemsForPreset(sess.PickPresetID, items)
+	}
 	req := control.SubmitRequest{
-		Direct:       true,
-		GroupID:      sess.GroupID,
-		Input:        *sess.Input,
-		Filter:       sess.Filter,
-		Items:        effectiveItems(sess),
-		Backends:     append([]string(nil), sess.Backends...),
-		Params:       &params,
-		PerNodeLimit: sess.PerNodeLimit,
+		Direct:        true,
+		GroupID:       sess.GroupID,
+		Input:         *sess.Input,
+		Filter:        sess.Filter,
+		Items:         items,
+		RequiredItems: reqItems,
+		Backends:      append([]string(nil), sess.Backends...),
+		Params:        &params,
+		PerNodeLimit:  sess.PerNodeLimit,
 	}
 	if !sess.ItemsKnown && len(req.Items) == 0 {
 		req.Items = nil
@@ -1089,16 +1140,7 @@ func (b *Bot) handleDirectLaunchFailure(ctx context.Context, sess *session, err 
 
 	// Selected items unavailable on selected backend(s).
 	if reqErr.Code == control.CodeItemDisabled {
-		var labels []string
-		if hasDiag {
-			for _, id := range diag.Unavailable {
-				if item, ok := offeredItem(sess.Offered, id); ok {
-					labels = append(labels, itemLabel(l, item))
-				} else {
-					labels = append(labels, id)
-				}
-			}
-		}
+		labels := localizeItemIDs(l, unavailableItemIDsFromError(reqErr), sess.Offered)
 		text := tr(l, "⚠️ 部分检测项在当前后端不可用")
 		if len(labels) > 0 {
 			text = trf(l, "⚠️ 以下检测项在当前后端不可用：%s", esc(listPreview(l, labels, 4)))

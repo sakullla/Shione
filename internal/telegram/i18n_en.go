@@ -45,6 +45,9 @@ var enDict = map[string]string{
 	"后端公网出口": "Backend public exit", "出口 IP 与地区": "Exit IP & region", "UDP 类型": "UDP type",
 	"DNS 地区": "DNS region", "IP 风险": "IP risk", "测速劫持": "Speedtest hijack",
 	"SSH 22 端口": "SSH port 22", "测速 TLS 证书": "Speedtest TLS cert", "示例检测脚本": "Example script",
+	"哔哩哔哩":      "Bilibili",
+	"自定义探测（%s）": "Custom probe (%s)",
+	"自定义脚本（%s）": "Custom script (%s)",
 
 	// --- invite modes ----------------------------------------------------------
 	"下行": "Download", "上行": "Upload", "全量": "Full", "延迟": "Latency",
@@ -241,7 +244,8 @@ var enDict = map[string]string{
 	"用法：/params concurrency=8 latency=5 download=10 upload=5 timeout=15 single=5 sort=latency_asc": "Usage: /params concurrency=8 latency=5 download=10 upload=5 timeout=15 single=5 sort=latency_asc",
 	"用法：/params concurrency=8 latency=5 download=15 upload=15 timeout=90 single=5 limit_down=100 sort=latency_asc": "Usage: /params concurrency=8 latency=5 download=15 upload=15 timeout=90 single=5 limit_down=100 sort=latency_asc",
 	"用法：/params concurrency=8 latency=5 download=15 upload=15 dl_threads=4 ul_threads=4 timeout=90 single=5 limit_down=100 sort=latency_asc":                  "Usage: /params concurrency=8 latency=5 download=15 upload=15 dl_threads=4 ul_threads=4 timeout=90 single=5 limit_down=100 sort=latency_asc",
-	"用法：/params concurrency=8 latency=5 download=15 upload=15 dl_threads=4 ul_threads=4 timeout=90 single=5 limit_down=100 sort=latency_asc mode=parallel|serial": "Usage: /params concurrency=8 latency=5 download=15 upload=15 dl_threads=4 ul_threads=4 timeout=90 single=5 limit_down=100 sort=latency_asc mode=parallel|serial",
+	"用法：/params concurrency=8 latency=5 download=15 upload=15 dl_threads=4 ul_threads=4 timeout=90 single=5 limit_down=100 sort=latency_asc mode=parallel|serial":          "Usage: /params concurrency=8 latency=5 download=15 upload=15 dl_threads=4 ul_threads=4 timeout=90 single=5 limit_down=100 sort=latency_asc mode=parallel|serial",
+	"用法：/params concurrency=8 latency=5 download=15 upload=15 dl_threads=4 ul_threads=4 timeout=90 single=5 limit_down=100 sort=latency_asc mode=parallel|pipeline|serial": "Usage: /params concurrency=8 latency=5 download=15 upload=15 dl_threads=4 ul_threads=4 timeout=90 single=5 limit_down=100 sort=latency_asc mode=parallel|pipeline|serial",
 	"用法：/style sort original|name|latency_asc|download_desc|upload_desc|unlocks_desc": "Usage: /style sort original|name|latency_asc|download_desc|upload_desc|unlocks_desc",
 	"用法：/style mask on|off": "Usage: /style mask on|off",
 	"用法：/style light|dark|2x|1x|sort [方式]|mask on|off|page [数]|hide [列]|brand [名]|title [文本]|footer [文本]|reset": "Usage: /style light|dark|2x|1x|sort [order]|mask on|off|page [n]|hide [cols]|brand [name]|title [text]|footer [text]|reset",
@@ -647,7 +651,7 @@ var enDict = map[string]string{
 
 <b>🚀 Start a test</b>
 · Direct launch: send a subscription link, share links or a config file to start testing right away (supports leading <code>#preset</code>; shows a 1-step backend picker when multiple backends are unpinned).
-· Command launch: <code>/test</code> [#preset] link [include] [exclude] supports filter and param overrides (<code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=&amp;mode=serial</code>).
+· Command launch: <code>/test</code> [#preset] link [include] [exclude] supports filter and param overrides (<code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=&amp;mode=parallel|pipeline|serial</code>).
 · Scene shortcuts: <code>/speed</code> download speed · <code>/uspeed</code> upload speed · <code>/topo</code> topology · <code>/re</code> retest last task with overrides.
 · Utilities: <code>/subinfo</code> (<code>/traffic</code>) check subscription traffic &amp; expiry · <code>/checkslave</code> check visible backend health &amp; latency.
 · Explicit preview: send <code>/preview</code> link/file to inspect and tweak nodes before running.
@@ -1162,10 +1166,15 @@ Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</c
 	"⌛ 上一次任务已过期或已清理，无法复测，请重新发送订阅链接。":                            "⌛ The previous task expired or was purged and cannot be retested. Please send the subscription link again.",
 	"⚠️ 当前所选后端未启用上传测速目标，无法执行上传测速（/uspeed）":                       "⚠️ Upload speed testing is not enabled on the selected backend(s) (/uspeed unavailable).",
 	"⚠️ 当前所选后端未启用拓扑检测目标，无法执行拓扑分析（/topo）":                         "⚠️ Topology targets are not enabled on the selected backend(s) (/topo unavailable).",
-	"⚡ 多后端：并发联测":                                                 "⚡ Multi-backend: Parallel",
-	"🔗 多后端：串行依次":                                                 "🔗 Multi-backend: Serial",
-	"✅ 已用个人额度发起复测":                                               "✅ Retest started with personal quota",
-	"❌ 不支持的多后端调度模式：%s（支持 parallel/serial）":                       "❌ Unsupported multi-backend mode: %s (supports parallel/serial)",
+	"⚡ 多后端：并发联测":                                         "⚡ Multi-backend: Parallel",
+	"⏩ 多后端：流水线":                                          "⏩ Multi-backend: Pipeline",
+	"🔗 多后端：串行依次":                                         "🔗 Multi-backend: Serial",
+	"✅ 已用个人额度发起复测":                                       "✅ Retest started with personal quota",
+	"❌ 不支持的多后端调度模式：%s（支持 parallel/pipeline/serial）":        "❌ Unsupported multi-backend mode: %s (supports parallel/pipeline/serial)",
+	"⚠️ 当前所选后端不支持以下检测项：%s\n请切换后端或调整检测项目。":                  "⚠️ The selected backend(s) do not support: %s\nPlease switch backends or adjust test items.",
+	"⚠️ 当前所选后端不支持所选检测项\n请切换后端或调整检测项目。":                     "⚠️ The selected backend(s) do not support the chosen test items\nPlease switch backends or adjust test items.",
+	"ℹ️ 远程后端的检测项可用性由远端实时决定":                                 "ℹ️ Remote backend test availability is determined remotely at runtime.",
+	"⚠️ %d 项不可用（当前后端不支持或缺少检测目标）":                           "⚠️ %d tests unavailable (unsupported or missing targets on selected backend)",
 	"❌ 无法查询订阅流量，请检查订阅链接是否有效且可访问。":                                "❌ Unable to query subscription traffic. Please verify the subscription URL is valid and reachable.",
 	"❌ 暂不支持 %s 分享链接\n请改发订阅链接、支持的分享链接（vmess/vless/trojan/ss/ssr/hy2/tuic/anytls/socks5/http）或 Clash/Mihomo YAML 配置。": "❌ Unsupported share link protocol: %s\nPlease send a subscription URL, supported share links (vmess/vless/trojan/ss/ssr/hy2/tuic/anytls/socks5/http), or a Clash/Mihomo YAML config.",
 	"❌ 暂不支持该分享链接协议\n请改发订阅链接、支持的分享链接（vmess/vless/trojan/ss/ssr/hy2/tuic/anytls/socks5/http）或 Clash/Mihomo YAML 配置。": "❌ Unsupported share link protocol.\nPlease send a subscription URL, supported share links (vmess/vless/trojan/ss/ssr/hy2/tuic/anytls/socks5/http), or a Clash/Mihomo YAML config.",
@@ -1180,15 +1189,17 @@ Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</c
 	"后端健康体检":                                                     "Backend health",
 	"复测上次任务":                                                     "Retest last",
 	"多后端串行":                                                      "Multi-backend serial",
+	"多后端流水线":                                                     "Multi-backend pipeline",
 	"多后端调度":                                                      "Multi-backend",
 	"已到期":                                                        "Expired",
 	"已用":                                                         "Used",
 	"并发联测":                                                       "Parallel",
-	"快速检测入口解析、出口地区与 DNS 地区；支持 ?s=、?t=、?mode=serial 参数覆盖。":         "Quickly check entry resolution, exit region, and DNS region; supports ?s=, ?t=, ?mode=serial overrides.",
+	"流水线":                                                        "Pipeline",
+	"快速检测入口解析、出口地区与 DNS 地区；支持 ?s=、?t=、?mode=parallel|pipeline|serial 参数覆盖。":        "Quickly check entry resolution, exit region, and DNS region; supports ?s=, ?t=, ?mode=parallel|pipeline|serial overrides.",
 	"总量":                                                         "Total",
 	"排队":                                                         "Queue",
 	"排队#%d":                                                      "Queue #%d",
-	"支持 ?s=、?d=、?t=、?sort=、?mode=serial 参数覆盖。":                   "Supports ?s=, ?d=, ?t=, ?sort=, ?mode=serial overrides.",
+	"支持 ?s=、?d=、?t=、?sort=、?mode=parallel|pipeline|serial 参数覆盖。":                  "Supports ?s=, ?d=, ?t=, ?sort=, ?mode=parallel|pipeline|serial overrides.",
 	"未匹配到当前空间可见的执行后端。":                                           "No visible backends matched in the current space.",
 	"未标明 / 不限":                                                   "Unspecified / Unlimited",
 	"本机":                                                         "Local",
@@ -1197,7 +1208,7 @@ Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</c
 	"订阅流量查询":                                                     "Sub traffic",
 	"远程":                                                         "Remote",
 	"长期有效 / 未标明":                                                 "Never / Unspecified",
-	"需要所选后端已启用上传测速目标；支持 ?s=、?d=、?t=、?sort=、?mode=serial 参数覆盖。":  "Requires upload speed target enabled on selected backend(s); supports ?s=, ?d=, ?t=, ?sort=, ?mode=serial overrides.",
+	"需要所选后端已启用上传测速目标；支持 ?s=、?d=、?t=、?sort=、?mode=parallel|pipeline|serial 参数覆盖。": "Requires upload speed target enabled on selected backend(s); supports ?s=, ?d=, ?t=, ?sort=, ?mode=parallel|pipeline|serial overrides.",
 	"🌐 /topo 拓扑分析":                                              "🌐 /topo Topology",
 	"📊 订阅流量查询":                                                   "📊 Subscription Traffic",
 	"📊 订阅流量概览":                                                   "📊 Subscription Traffic Overview",

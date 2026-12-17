@@ -421,10 +421,13 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		err = b.paramsCard(ctx, s)
 	case "params-mode":
 		b.hydratePersonalPrefs(ctx, s)
-		if model.NormalizeBackendMode(s.Params.BackendMode) == model.BackendModeSerial {
-			s.Params.BackendMode = model.BackendModeParallel
-		} else {
+		switch model.NormalizeBackendMode(s.Params.BackendMode) {
+		case model.BackendModeParallel:
+			s.Params.BackendMode = model.BackendModePipeline
+		case model.BackendModePipeline:
 			s.Params.BackendMode = model.BackendModeSerial
+		default:
+			s.Params.BackendMode = model.BackendModeParallel
 		}
 		b.persistSessionParams(ctx, s)
 		err = b.paramsCard(ctx, s)
@@ -684,7 +687,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		if s.Input == nil && s.DraftID == "" {
 			err = b.noInputCard(ctx, s)
 		} else {
-			cat, cErr := b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, nil)
+			cat, cErr := b.scopedLightCatalog(ctx, s.Actor, s.GroupID, s.Backends)
 			if cErr != nil {
 				err = cErr
 			} else {
@@ -2285,7 +2288,10 @@ func (b *Bot) paramsCard(ctx context.Context, s *session) error {
 		return row
 	}
 	modeLabel := lblBackendModeParallel
-	if model.NormalizeBackendMode(s.Params.BackendMode) == model.BackendModeSerial {
+	switch model.NormalizeBackendMode(s.Params.BackendMode) {
+	case model.BackendModePipeline:
+		modeLabel = lblBackendModePipeline
+	case model.BackendModeSerial:
 		modeLabel = lblBackendModeSerial
 	}
 	rows := [][]choice{

@@ -251,7 +251,7 @@ func parseTestQuery(l lang, raw string) (testOverrides, []string, error) {
 		case "mode", "m", "backend_mode":
 			mode, ok := parseBackendModeValue(value)
 			if !ok {
-				return ov, nil, errors.New(trf(l, "❌ 不支持的多后端调度模式：%s（支持 parallel/serial）", value))
+				return ov, nil, errors.New(trf(l, "❌ 不支持的多后端调度模式：%s（支持 parallel/pipeline/serial）", value))
 			}
 			ov.BackendMode = mode
 		default:
@@ -266,12 +266,14 @@ func parseTestQuery(l lang, raw string) (testOverrides, []string, error) {
 	return ov, notes, nil
 }
 
-// parseBackendModeValue maps user-entered mode tokens (parallel/p/并发 or
-// serial/s/串行) to a canonical model.BackendMode constant.
+// parseBackendModeValue maps user-entered mode tokens (parallel/p/并发,
+// pipeline/pipe/流水线, or serial/s/串行) to a canonical model.BackendMode constant.
 func parseBackendModeValue(raw string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case model.BackendModeParallel, "p", "par", "并发", "并行", "并发联测":
 		return model.BackendModeParallel, true
+	case model.BackendModePipeline, "pipe", "pl", "流水", "流水线", "流水线并发":
+		return model.BackendModePipeline, true
 	case model.BackendModeSerial, "s", "seq", "serial_order", "串行", "顺序", "串行依次":
 		return model.BackendModeSerial, true
 	default:

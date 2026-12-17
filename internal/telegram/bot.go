@@ -1188,11 +1188,13 @@ func (b *Bot) availabilityNote(ctx context.Context, sess *session) string {
 	for _, view := range names {
 		kind[view.ID] = view.Kind
 	}
-	// Remote backends carry their own targets; control cannot decide
-	// availability here and uses the static catalog.
+	hasRemote := false
+	allRemote := true
 	for _, id := range sess.Backends {
-		if kind[id] != model.BackendLocal {
-			return ""
+		if kind[id] == model.BackendRemote {
+			hasRemote = true
+		} else {
+			allRemote = false
 		}
 	}
 	var unavailable []string
@@ -1202,10 +1204,13 @@ func (b *Bot) availabilityNote(ctx context.Context, sess *session) string {
 		}
 	}
 	if len(unavailable) == 0 {
+		if allRemote && hasRemote {
+			return "\n" + tr(sess.lang, "ℹ️ 远程后端的检测项可用性由远端实时决定")
+		}
 		return ""
 	}
 	if len(unavailable) > 8 {
-		return "\n" + trf(sess.lang, "⚠️ %d 项不可用（后端缺少检测目标）", len(unavailable))
+		return "\n" + trf(sess.lang, "⚠️ %d 项不可用（当前后端不支持或缺少检测目标）", len(unavailable))
 	}
 	return "\n" + trf(sess.lang, "⚠️ 不可用：%s", listJoin(sess.lang, unavailable))
 }
@@ -1323,7 +1328,7 @@ func (b *Bot) handleParams(ctx context.Context, sess *session, args string) erro
 		}
 		key, value, ok := strings.Cut(field, "=")
 		if !ok {
-			return b.commandHint(ctx, sess, "用法：/params concurrency=8 latency=5 download=15 upload=15 dl_threads=4 ul_threads=4 timeout=90 single=5 limit_down=100 sort=latency_asc mode=parallel|serial", choice{lblParams, "params", ""})
+			return b.commandHint(ctx, sess, "用法：/params concurrency=8 latency=5 download=15 upload=15 dl_threads=4 ul_threads=4 timeout=90 single=5 limit_down=100 sort=latency_asc mode=parallel|pipeline|serial", choice{lblParams, "params", ""})
 		}
 		k := strings.ToLower(key)
 		if k == "sort" || k == "sort_by" {
@@ -1341,7 +1346,7 @@ func (b *Bot) handleParams(ctx context.Context, sess *session, args string) erro
 			}
 			mode, valid := parseBackendModeValue(value)
 			if !valid {
-				return b.commandHint(ctx, sess, trf(sess.lang, "❌ 不支持的多后端调度模式：%s（支持 parallel/serial）", esc(value)), choice{lblParams, "params", ""})
+				return b.commandHint(ctx, sess, trf(sess.lang, "❌ 不支持的多后端调度模式：%s（支持 parallel/pipeline/serial）", esc(value)), choice{lblParams, "params", ""})
 			}
 			next.BackendMode = mode
 			continue
@@ -1889,6 +1894,12 @@ func localizeControlError(l lang, reqErr *control.RequestError) string {
 		out = tr(l, "ℹ️ 原任务没有需要复测的失败节点")
 	case lower == "group report details are restricted":
 		out = tr(l, "🚫 本群策略限制查看详细报告")
+	case reqErr.Code == control.CodeItemDisabled:
+		labels := localizeItemIDs(l, unavailableItemIDsFromError(reqErr), nil)
+		if len(labels) > 0 {
+			return trf(l, "⚠️ 当前所选后端不支持以下检测项：%s\n请切换后端或调整检测项目。", esc(listPreview(l, labels, 4)))
+		}
+		return tr(l, "⚠️ 当前所选后端不支持所选检测项\n请切换后端或调整检测项目。")
 	case reqErr.Code == control.CodeBackendOffline:
 		out = tr(l, "🔴 当前没有可用的在线后端")
 	case reqErr.Code == control.CodeUnauthorized:
@@ -1988,6 +1999,11 @@ func errorNextSteps(e *control.RequestError) [][]choice {
 	switch {
 	case e.Code == control.CodeQuotaExceeded || lower == "insufficient remaining quota for this scope":
 		return [][]choice{{{lblAccount, "usage", ""}, homeChoice()}}
+	case e.Code == control.CodeItemDisabled:
+		return [][]choice{
+			{{lblSwitchBackend, "backends", ""}, {lblItems, "items", ""}},
+			navRow(homeChoice()),
+		}
 	case e.Code == control.CodeBackendOffline || isTooMany || lower == "backend is not available" || lower == "backend is outside group allocation" || lower == "at least one backend is required":
 		return [][]choice{{{lblBackends, "backends", ""}, homeChoice()}}
 	case isSpeed || isConc:

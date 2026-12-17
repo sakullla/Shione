@@ -94,6 +94,7 @@ const (
 	lblTimeout             = "⏳ 超时"
 	lblNodeLimit           = "📦 单节点流量"
 	lblBackendModeParallel = "⚡ 多后端：并发联测"
+	lblBackendModePipeline = "⏩ 多后端：流水线"
 	lblBackendModeSerial   = "🔗 多后端：串行依次"
 	lblUnlimited           = "♾️ 不限"
 	lblResetDefault   = "♻️ 恢复默认"
@@ -172,7 +173,7 @@ var vocabulary = []string{
 	lblClearFilter, lblDropUnavailable, lblLightRun, lblResetParamsRun,
 	lblDone, lblSelectAll, lblSelectNone, lblCategoryOn, lblCategoryOff, lblCategoryAll, lblCategoryNone,
 	lblBackCategories, lblInclude, lblExclude, lblIncludeRegex, lblExcludeRegex, lblFilterProto, lblAllProtocols,
-	lblConcurrency, lblTimeout, lblNodeLimit, lblBackendModeParallel, lblBackendModeSerial, lblUnlimited, lblResetDefault, lblBackParams, lblHideColumns,
+	lblConcurrency, lblTimeout, lblNodeLimit, lblBackendModeParallel, lblBackendModePipeline, lblBackendModeSerial, lblUnlimited, lblResetDefault, lblBackParams, lblHideColumns,
 	lblPageSize, lblStyleSort, lblStyleText, lblStyleTitle, lblStyleBrand, lblStyleFooter, lblShowAll, lblBackStyle, lblClearValue,
 	lblSetDefault, lblUnsetDefault, lblDeleteRule, lblConfirmLink, lblShare,
 	lblMyQuota, lblGroupQuota, lblCancel, lblDiscardDraft, lblLiveReportDM, lblReportDM, lblReportGroupDoc, lblPublishGroupDoc, lblPickItems, lblCustomItems, lblBackInvite, lblBackAdjust, lblBackGroup,

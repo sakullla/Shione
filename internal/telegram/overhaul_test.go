@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"image/png"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -112,16 +113,17 @@ func TestPrivateDirectLaunchAndTwoXHiDPIDelivery(t *testing.T) {
 func TestDirectLaunchRepairCardsAndOneTapFixes(t *testing.T) {
 	ctx := context.Background()
 
-	// 1. Unavailable items -> concise repair card + 1-tap "剔除不可用项并开测".
+	// 1. All-unavailable items -> concise repair card + 1-tap "剔除不可用项并开测";
+	// partially unavailable items degrade cleanly without blocking.
 	t.Run("unavailable-items", func(t *testing.T) {
 		e := newBotEnv(t, false)
 		if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
-			LastItems: []string{engine.ItemTCPPing, engine.ServiceNetflix},
+			LastItems: []string{engine.ServiceNetflix},
 		}); err != nil {
 			t.Fatal(err)
 		}
 		reply := e.send(200, nativeYAML)
-		if !strings.Contains(reply, "不可用") || !strings.Contains(reply, "Netflix") {
+		if !strings.Contains(reply, "不可用") || !strings.Contains(reply, "Netflix") || strings.Contains(reply, engine.ServiceNetflix) {
 			t.Fatalf("unavailable repair card = %q", reply)
 		}
 		if len(e.tasks("200")) != 0 {
@@ -136,7 +138,7 @@ func TestDirectLaunchRepairCardsAndOneTapFixes(t *testing.T) {
 			t.Fatalf("after 1-tap fix = %q", got)
 		}
 		jobs := e.tasks("200")
-		if len(jobs) != 1 || strings.Join(e.result(jobs[0].TaskID).SelectedItems, ",") != engine.ItemTCPPing {
+		if len(jobs) != 1 || !slices.Contains(e.result(jobs[0].TaskID).SelectedItems, engine.ItemTCPPing) || slices.Contains(e.result(jobs[0].TaskID).SelectedItems, engine.ServiceNetflix) {
 			t.Fatalf("tasks after drop-unavailable = %+v", jobs)
 		}
 	})

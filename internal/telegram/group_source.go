@@ -1404,7 +1404,7 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 		return b.edit(ctx, a.Chat, q.Message.MessageID, text, keys)
 
 	case "gs-pick-preset":
-		cat, err := b.ctrl.LightCatalog(ctx, actor, staged.effectiveGroupID(a.Chat), nil)
+		cat, err := b.scopedLightCatalog(ctx, actor, staged.effectiveGroupID(a.Chat), staged.Backends)
 		if err != nil {
 			return toast("❌ 暂时无法加载方案")
 		}

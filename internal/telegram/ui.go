@@ -165,6 +165,59 @@ func listPreview(l lang, names []string, limit int) string {
 // shown as registered.
 func itemLabel(l lang, item model.TestItem) string { return tr(l, item.Label) }
 
+var staticItemLabels = func() map[string]string {
+	m := make(map[string]string, 32)
+	for _, spec := range engine.StaticSpecs() {
+		m[spec.TestItem.ID] = spec.TestItem.Label
+	}
+	return m
+}()
+
+// localizeItemID resolves an item identifier (built-in, service, custom probe,
+// or script) into a localized user-facing label without leaking raw IDs.
+func localizeItemID(l lang, id string, offered []model.TestItem) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ""
+	}
+	if item, ok := offeredItem(offered, id); ok && strings.TrimSpace(item.Label) != "" {
+		return itemLabel(l, item)
+	}
+	if label, ok := staticItemLabels[id]; ok {
+		return tr(l, label)
+	}
+	if name, ok := strings.CutPrefix(id, "custom."); ok && name != "" {
+		return trf(l, "自定义探测（%s）", name)
+	}
+	if name, ok := strings.CutPrefix(id, "script."); ok && name != "" {
+		return trf(l, "自定义脚本（%s）", name)
+	}
+	return id
+}
+
+func localizeItemIDs(l lang, ids []string, offered []model.TestItem) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if label := localizeItemID(l, id, offered); label != "" && !slices.Contains(out, label) {
+			out = append(out, label)
+		}
+	}
+	return out
+}
+
+func unavailableItemIDsFromError(reqErr *control.RequestError) []string {
+	if reqErr == nil {
+		return nil
+	}
+	switch d := reqErr.Details.(type) {
+	case []string:
+		return d
+	case control.DirectLaunchDiagnostics:
+		return d.Unavailable
+	}
+	return nil
+}
+
 func filterSummary(l lang, filter model.Filter) string {
 	var parts []string
 	if len(filter.Include) > 0 {
@@ -514,8 +567,8 @@ func formatPreview(l lang, p control.Preview) string {
 	}
 	var unavailable []string
 	for _, id := range p.Unavailable {
-		if item, ok := p.Selection.Item(id); ok {
-			unavailable = append(unavailable, esc(itemLabel(l, item)))
+		if label := localizeItemID(l, id, p.Selection.Offered); label != "" {
+			unavailable = append(unavailable, esc(label))
 		}
 	}
 	switch n := len(unavailable); {
@@ -657,8 +710,8 @@ func formatConfirmCard(l lang, p control.Preview, cat control.CatalogView, hasCa
 	}
 	var unavailable []string
 	for _, id := range p.Unavailable {
-		if item, ok := p.Selection.Item(id); ok {
-			unavailable = append(unavailable, esc(itemLabel(l, item)))
+		if label := localizeItemID(l, id, p.Selection.Offered); label != "" {
+			unavailable = append(unavailable, esc(label))
 		}
 	}
 	switch n := len(unavailable); {
@@ -1231,10 +1284,14 @@ func queuePositionFact(l lang, state model.TaskState, pos, total int) string {
 }
 
 func backendModeLabel(l lang, mode string) string {
-	if model.NormalizeBackendMode(mode) == model.BackendModeSerial {
+	switch model.NormalizeBackendMode(mode) {
+	case model.BackendModePipeline:
+		return tr(l, "流水线")
+	case model.BackendModeSerial:
 		return tr(l, "串行依次")
+	default:
+		return tr(l, "并发联测")
 	}
-	return tr(l, "并发联测")
 }
 
 func sortByLabel(l lang, sortBy string) string {
@@ -1453,7 +1510,7 @@ func formatParams(l lang, params control.Params, limit *model.PayloadBytes, spee
 	lines := []string{
 		hb(tr(l, "⏱ 执行参数")),
 		"<blockquote>" + strings.Join(summary, "\n") + "</blockquote>",
-		trf(l, "命令示例：%s", hcode("/params download=15 dl_threads=4 ul_threads=4 concurrency=8 mode=serial")),
+		trf(l, "命令示例：%s", hcode("/params download=15 dl_threads=4 ul_threads=4 concurrency=8 mode=pipeline")),
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1742,7 +1799,10 @@ func formatParamsCompact(l lang, params control.Params, limit *model.PayloadByte
 		dlText,
 		ulText,
 	}
-	if model.NormalizeBackendMode(params.BackendMode) == model.BackendModeSerial {
+	switch model.NormalizeBackendMode(params.BackendMode) {
+	case model.BackendModePipeline:
+		parts = append(parts, tr(l, "多后端流水线"))
+	case model.BackendModeSerial:
 		parts = append(parts, tr(l, "多后端串行"))
 	}
 	if limit != nil && (limit.DownloadBytes > 0 || limit.UploadBytes > 0) {
@@ -1821,8 +1881,8 @@ func formatRuleDetail(l lang, rule control.Rule, isDefault bool, backendNames, i
 	if sortBy != "" && sortBy != model.SortOriginal {
 		pParts = append(pParts, sortByLabel(l, sortBy))
 	}
-	if model.NormalizeBackendMode(rule.Params.BackendMode) == model.BackendModeSerial {
-		pParts = append(pParts, backendModeLabel(l, rule.Params.BackendMode))
+	if mode := model.NormalizeBackendMode(rule.Params.BackendMode); mode != model.BackendModeParallel {
+		pParts = append(pParts, backendModeLabel(l, mode))
 	}
 	if len(pParts) > 0 {
 		facts = append(facts, fact(l, "参数", strings.Join(pParts, " · ")))
@@ -1837,7 +1897,7 @@ const helpZH = `<b>❓ 汐音 · 使用帮助</b>
 
 <b>🚀 开始测试</b>
 · 直发即测：直接发送订阅链接、分享链接或配置文件立即开测（支持前导 <code>#方案</code> 临时切换；多后端未固定时弹出一步选测卡）。
-· 命令直测：<code>/test</code> [#方案] 链接 [包含] [排除] 支持筛选与参数覆盖（<code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=&amp;mode=serial</code>）。
+· 命令直测：<code>/test</code> [#方案] 链接 [包含] [排除] 支持筛选与参数覆盖（<code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=&amp;mode=parallel|pipeline|serial</code>）。
 · 场景快捷：<code>/speed</code> 下载测速 · <code>/uspeed</code> 上传测速 · <code>/topo</code> 拓扑分析 · <code>/re</code> 覆写复测上次任务。
 · 实用工具：<code>/subinfo</code>（<code>/traffic</code>）查询订阅流量与到期 · <code>/checkslave</code> 查看可见后端健康与延迟。
 · 显式预检：发送 <code>/preview</code> 链接/文件 可先查看节点预览与微调后再开测。

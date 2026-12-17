@@ -34,15 +34,15 @@ func shortcutUsageText(l lang, cmd string) string {
 	case "speed":
 		return hb(tr(l, "🚀 /speed 下载测速")) + "\n" +
 			tr(l, "用法：/speed 订阅链接 [包含] [排除]，或回复节点消息发送 /speed x [包含] [排除]") + "\n" +
-			tr(l, "支持 ?s=、?d=、?t=、?sort=、?mode=serial 参数覆盖。")
+			tr(l, "支持 ?s=、?d=、?t=、?sort=、?mode=parallel|pipeline|serial 参数覆盖。")
 	case "uspeed":
 		return hb(tr(l, "⬆️ /uspeed 上传测速")) + "\n" +
 			tr(l, "用法：/uspeed 订阅链接 [包含] [排除]，或回复节点消息发送 /uspeed x [包含] [排除]") + "\n" +
-			tr(l, "需要所选后端已启用上传测速目标；支持 ?s=、?d=、?t=、?sort=、?mode=serial 参数覆盖。")
+			tr(l, "需要所选后端已启用上传测速目标；支持 ?s=、?d=、?t=、?sort=、?mode=parallel|pipeline|serial 参数覆盖。")
 	case "topo":
 		return hb(tr(l, "🌐 /topo 拓扑分析")) + "\n" +
 			tr(l, "用法：/topo 订阅链接 [包含] [排除]，或回复节点消息发送 /topo x [包含] [排除]") + "\n" +
-			tr(l, "快速检测入口解析、出口地区与 DNS 地区；支持 ?s=、?t=、?mode=serial 参数覆盖。")
+			tr(l, "快速检测入口解析、出口地区与 DNS 地区；支持 ?s=、?t=、?mode=parallel|pipeline|serial 参数覆盖。")
 	default:
 		return testUsageText(l)
 	}
@@ -531,15 +531,16 @@ func (b *Bot) applyRetestOverridesToDraft(ctx context.Context, actor, groupID st
 		return control.Preview{}, nil, errors.New(tr(l, "⚠️ 当前所选后端未启用拓扑检测目标，无法执行拓扑分析（/topo）"))
 	}
 	updated, err := b.ctrl.Preview(ctx, actor, control.PreviewRequest{
-		DraftID:      base.DraftID,
-		Revision:     base.Revision,
-		GroupID:      groupID,
-		Input:        control.InputRequest{},
-		Filter:       req.Filter,
-		Items:        req.Items,
-		Backends:     req.Backends,
-		Params:       req.Params,
-		PerNodeLimit: req.PerNodeLimit,
+		DraftID:       base.DraftID,
+		Revision:      base.Revision,
+		GroupID:       groupID,
+		Input:         control.InputRequest{},
+		Filter:        req.Filter,
+		Items:         req.Items,
+		RequiredItems: requiredItemsForPreset(resolvedQuickID, req.Items),
+		Backends:      req.Backends,
+		Params:        req.Params,
+		PerNodeLimit:  req.PerNodeLimit,
 	})
 	if err != nil {
 		return control.Preview{}, nil, err
