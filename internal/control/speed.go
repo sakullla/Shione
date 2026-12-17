@@ -196,13 +196,13 @@ func effectiveSpeedForBackend(global SpeedLimits, b Backend, koipyOpts map[strin
 
 func (c *Controller) koipySlaveOptions(ctx context.Context) map[string]compat.Configs {
 	out := map[string]compat.Configs{}
-	for id, rec := range c.staticKoipySlaves() {
-		out[id] = rec.Option
-	}
 	if stored, err := c.LoadStoredKoipySlaves(ctx); err == nil {
 		for id, rec := range stored {
 			out[id] = rec.Option
 		}
+	}
+	for id, rec := range c.staticKoipySlaves() {
+		out[id] = rec.Option
 	}
 	return out
 }
@@ -465,8 +465,8 @@ func (c *Controller) speedSummaryFor(ctx context.Context, visible []BackendView,
 }
 
 // combineSpeed narrows acc by e: the smallest non-zero limit and the smallest
-// non-zero default. Each default is at most its own limit, so the smallest
-// default is within the smallest limit.
+// non-zero default, clamped to the combined limit so each default stays within
+// every combined backend's ceiling.
 func combineSpeed(acc, e SpeedEffective, first bool) SpeedEffective {
 	if first {
 		return e
@@ -480,7 +480,7 @@ func combineSpeed(acc, e SpeedEffective, first bool) SpeedEffective {
 		}
 		return min(a, b)
 	}
-	return SpeedEffective{
+	out := SpeedEffective{
 		DefaultDownloadSeconds: minNonZero(acc.DefaultDownloadSeconds, e.DefaultDownloadSeconds),
 		DefaultUploadSeconds:   minNonZero(acc.DefaultUploadSeconds, e.DefaultUploadSeconds),
 		MaxDownloadSeconds:     minNonZero(acc.MaxDownloadSeconds, e.MaxDownloadSeconds),
@@ -490,6 +490,19 @@ func combineSpeed(acc, e SpeedEffective, first bool) SpeedEffective {
 		MaxDownloadThreads:     minNonZero(acc.MaxDownloadThreads, e.MaxDownloadThreads),
 		MaxUploadThreads:       minNonZero(acc.MaxUploadThreads, e.MaxUploadThreads),
 	}
+	if out.MaxDownloadSeconds > 0 && out.DefaultDownloadSeconds > out.MaxDownloadSeconds {
+		out.DefaultDownloadSeconds = out.MaxDownloadSeconds
+	}
+	if out.MaxUploadSeconds > 0 && out.DefaultUploadSeconds > out.MaxUploadSeconds {
+		out.DefaultUploadSeconds = out.MaxUploadSeconds
+	}
+	if out.MaxDownloadThreads > 0 && out.DefaultDownloadThreads > out.MaxDownloadThreads {
+		out.DefaultDownloadThreads = out.MaxDownloadThreads
+	}
+	if out.MaxUploadThreads > 0 && out.DefaultUploadThreads > out.MaxUploadThreads {
+		out.DefaultUploadThreads = out.MaxUploadThreads
+	}
+	return out
 }
 
 // checkSpeed validates params against every selected backend that honours

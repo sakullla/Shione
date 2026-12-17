@@ -1595,3 +1595,267 @@ func TestDegradedTaskOfflineOrFailedEndsAsTaskFailedWithZeroDone(t *testing.T) {
 		t.Fatalf("succeeded degraded task = state:%s progress:%+v", gotOK.State, gotOK.Progress)
 	}
 }
+
+// TestCombineSpeedClampsDefaultsToCombinedLimitsAndStaticKoipyPrecedence verifies:
+// - combineSpeed clamps combined Default* <= combined Max* when combining a Local
+//   backend (Default=15, Max=0) and a MiaoSpeed backend (Default=0, Max=10)
+// - koipySlaveOptions prefers static koipy_config over stored Web records on ID collision.
+func TestCombineSpeedClampsDefaultsToCombinedLimitsAndStaticKoipyPrecedence(t *testing.T) {
+	local := SpeedEffective{
+		DefaultDownloadSeconds: 15,
+		DefaultUploadSeconds:   15,
+		DefaultDownloadThreads: 4,
+		DefaultUploadThreads:   4,
+	}
+	miao := SpeedEffective{
+		MaxDownloadSeconds: 10,
+		MaxUploadSeconds:   8,
+		MaxDownloadThreads: 2,
+		MaxUploadThreads:   3,
+	}
+	combined := combineSpeed(local, miao, false)
+	if combined.MaxDownloadSeconds != 10 || combined.DefaultDownloadSeconds != 10 {
+		t.Fatalf("combined download = %+v, want max=10 default=10", combined)
+	}
+	if combined.MaxUploadSeconds != 8 || combined.DefaultUploadSeconds != 8 {
+		t.Fatalf("combined upload = %+v, want max=8 default=8", combined)
+	}
+	if combined.MaxDownloadThreads != 2 || combined.DefaultDownloadThreads != 2 {
+		t.Fatalf("combined download threads = %+v, want max=2 default=2", combined)
+	}
+	if combined.MaxUploadThreads != 3 || combined.DefaultUploadThreads != 3 {
+		t.Fatalf("combined upload threads = %+v, want max=3 default=3", combined)
+	}
+
+	// Verify end-to-end through ScopedSpeed and static koipy precedence.
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	env.registerBackend("local-1", model.BackendOnline)
+
+	// Insert a stored Web record and a colliding static koipy record with the same ID.
+	if err := env.ctrl.saveKoipySlavesSetting(ctx, "root", "collide-ms", map[string]KoipySlaveRecord{
+		"collide-ms": {
+			ID: "collide-ms", Name: "Stored", Mode: KoipyModeForward, Address: "127.0.0.1:8791", Token: "t",
+			APIVersion: 3, Source: KoipySourceWeb,
+			Option: compat.Configs{ApiVersion: 3, DownloadDuration: 20},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	applier := &fakeKoipyStatusApplier{
+		fakeKoipyApplier: fakeKoipyApplier{
+			staticRecs: map[string]KoipySlaveRecord{
+				"collide-ms": {
+					ID: "collide-ms", Name: "Static", Mode: KoipyModeForward, Address: "127.0.0.1:8791", Token: "t",
+					APIVersion: 3, Source: KoipySourceConfig,
+					Option: compat.Configs{ApiVersion: 3, DownloadDuration: 7},
+				},
+			},
+			reverseConn: map[string]bool{},
+			reverseH:    map[string]http.Handler{},
+		},
+	}
+	env.ctrl.SetSettingsApplier(applier)
+
+	opts := env.ctrl.koipySlaveOptions(ctx)
+	if opts["collide-ms"].DownloadDuration != 7 {
+		t.Fatalf("koipySlaveOptions static precedence = %d, want 7", opts["collide-ms"].DownloadDuration)
+	}
+
+	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{
+		ID: "ms-cap", Name: "MiaoCap", Kind: model.BackendMiaoSpeed, State: model.BackendOnline,
+		SpeedLimits: &SpeedLimits{MaxDownloadSeconds: 10},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	env.ctrl.cfg.SlaveSupports = map[string]func(string) bool{"ms-cap": func(string) bool { return true }}
+	summary, err := env.ctrl.ScopedSpeed(ctx, "alice", "", []string{"local-1", "ms-cap"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.Combined.MaxDownloadSeconds != 10 || summary.Combined.DefaultDownloadSeconds != 10 {
+		t.Fatalf("ScopedSpeed.Combined = %+v, want max=10 default=10", summary.Combined)
+	}
+}
+
+type nonDurableFaultyManagedExecutor struct {
+	startErr      error
+	cancelUnknown bool
+	statusUnknown bool
+	started       chan worker.ExecRequest
+}
+
+func (e *nonDurableFaultyManagedExecutor) Capabilities(context.Context) (worker.Capabilities, error) {
+	return worker.Capabilities{
+		Cancellation:     true,
+		Metered:          false,
+		Durable:          false,
+		SubscriptionDNS:  true,
+		MultiThreadSpeed: true,
+		Version:          "4.9.0-test",
+	}, nil
+}
+func (e *nonDurableFaultyManagedExecutor) Run(context.Context, worker.ExecRequest) (worker.ExecResult, error) {
+	return worker.ExecResult{}, errors.New("Run should not be invoked when Cancellation is true")
+}
+func (e *nonDurableFaultyManagedExecutor) Start(_ context.Context, req worker.ExecRequest) (worker.ExecStatus, error) {
+	if e.startErr != nil {
+		return worker.ExecStatus{}, e.startErr
+	}
+	if e.started != nil {
+		e.started <- req
+	}
+	return worker.ExecStatus{State: worker.ExecRunning, UpdatedAt: time.Now()}, nil
+}
+func (e *nonDurableFaultyManagedExecutor) Status(context.Context, string, string, int) (worker.ExecStatus, error) {
+	if e.statusUnknown {
+		return worker.ExecStatus{State: worker.ExecUnknown}, nil
+	}
+	return worker.ExecStatus{State: worker.ExecRunning, UpdatedAt: time.Now()}, nil
+}
+func (e *nonDurableFaultyManagedExecutor) Cancel(context.Context, string, string, int) (worker.ExecStatus, error) {
+	if e.cancelUnknown {
+		return worker.ExecStatus{State: worker.ExecUnknown}, nil
+	}
+	return worker.ExecStatus{State: worker.ExecCanceled, UpdatedAt: time.Now()}, nil
+}
+
+// TestNonDurableManagedStartErrorSettlesFailedAndReleasesQuota verifies that when
+// a non-durable, non-metered ManagedExecutor returns an error from Start() on a
+// non-bandwidth task, dispatch settles immediately to terminal TaskFailed (not
+// RunReconciling) and closes/releases the quota reservation.
+func TestNonDurableManagedStartErrorSettlesFailedAndReleasesQuota(t *testing.T) {
+	ctx := context.Background()
+	faulty := &nonDurableFaultyManagedExecutor{startErr: errors.New("ws dial failed")}
+	env := newTestEnvWith(t, func(cfg *Config) {
+		cfg.AutoDispatch = false
+		cfg.SlaveSupports = map[string]func(string) bool{
+			"ms-start-err": func(id string) bool { return id == engine.ItemTCPPing },
+		}
+		cfg.ExecutorFor = func(b Backend) (worker.Executor, error) {
+			if b.ID == "ms-start-err" {
+				return faulty, nil
+			}
+			return &fakeExecutor{}, nil
+		}
+	})
+	env.setupUsers("alice")
+	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{
+		ID: "ms-start-err", Name: "MSStartErr", Kind: model.BackendMiaoSpeed, State: model.BackendOnline,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ctrl.SetPersonalLimits(ctx, "root", "alice", GroupLimits{Tasks: 5, DownloadBytes: -1, UploadBytes: -1}); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
+		Input: yamlInput(), Items: []string{engine.ItemTCPPing}, Backends: []string{"ms-start-err"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ctrl.DispatchTask(ctx, st.TaskID); err != nil {
+		t.Fatalf("DispatchTask returned err = %v", err)
+	}
+	res, err := env.ctrl.Result(ctx, "alice", st.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.State != model.TaskFailed {
+		t.Fatalf("task state = %s, want failed", res.State)
+	}
+	if len(res.BackendRuns) != 1 || res.BackendRuns[0].State != RunFailed {
+		t.Fatalf("backend runs = %+v, want single RunFailed (not RunReconciling)", res.BackendRuns)
+	}
+	var closed, uncertain bool
+	if err := env.ctrl.store.db.QueryRow("SELECT closed,uncertain FROM task_budget WHERE task_id=?", st.TaskID).Scan(&closed, &uncertain); err != nil {
+		t.Fatal(err)
+	}
+	if !closed || uncertain {
+		t.Fatalf("task_budget closed=%v uncertain=%v, want closed=true uncertain=false", closed, uncertain)
+	}
+	usage, err := env.ctrl.Usage(ctx, "alice", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage.Reserved.Tasks != 0 || usage.PendingReconciliation != 0 {
+		t.Fatalf("quota leaked after Start error: usage=%+v", usage)
+	}
+}
+
+// TestNonDurableManagedCancelUnknownSettlesTerminalAndReleasesQuota verifies that
+// canceling a running non-durable ManagedExecutor attempt whose Cancel returns
+// ExecUnknown (e.g. after hot-reload or process restart) settles cleanly to a
+// terminal state instead of hanging in TaskCanceling/RunReconciling, and releases quota.
+func TestNonDurableManagedCancelUnknownSettlesTerminalAndReleasesQuota(t *testing.T) {
+	ctx := context.Background()
+	faulty := &nonDurableFaultyManagedExecutor{
+		cancelUnknown: true,
+		started:       make(chan worker.ExecRequest, 2),
+	}
+	env := newTestEnvWith(t, func(cfg *Config) {
+		cfg.AutoDispatch = false
+		cfg.SlaveSupports = map[string]func(string) bool{
+			"ms-cancel-unk": func(id string) bool { return id == engine.ItemTCPPing },
+		}
+		cfg.ExecutorFor = func(b Backend) (worker.Executor, error) {
+			if b.ID == "ms-cancel-unk" {
+				return faulty, nil
+			}
+			return &fakeExecutor{}, nil
+		}
+	})
+	env.setupUsers("alice")
+	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{
+		ID: "ms-cancel-unk", Name: "MSCancelUnk", Kind: model.BackendMiaoSpeed, State: model.BackendOnline,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ctrl.SetPersonalLimits(ctx, "root", "alice", GroupLimits{Tasks: 5, DownloadBytes: -1, UploadBytes: -1}); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
+		Input: yamlInput(), Items: []string{engine.ItemTCPPing}, Backends: []string{"ms-cancel-unk"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- env.ctrl.DispatchTask(ctx, st.TaskID) }()
+	<-faulty.started
+
+	canceledStatus, err := env.ctrl.Cancel(ctx, "alice", st.TaskID)
+	if err != nil {
+		t.Fatalf("Cancel failed: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("DispatchTask after Cancel failed: %v", err)
+	}
+	if canceledStatus.State != model.TaskCanceled {
+		t.Fatalf("canceled task state = %s, want canceled (not stuck in canceling)", canceledStatus.State)
+	}
+	res, err := env.ctrl.Result(ctx, "alice", st.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.BackendRuns) != 1 || res.BackendRuns[0].State == RunReconciling || !backendTerminal(res.BackendRuns[0].State) {
+		t.Fatalf("backend runs after Cancel(ExecUnknown) = %+v, want terminal state", res.BackendRuns)
+	}
+	var closed, uncertain bool
+	if err := env.ctrl.store.db.QueryRow("SELECT closed,uncertain FROM task_budget WHERE task_id=?", st.TaskID).Scan(&closed, &uncertain); err != nil {
+		t.Fatal(err)
+	}
+	if !closed || uncertain {
+		t.Fatalf("task_budget closed=%v uncertain=%v, want closed=true uncertain=false", closed, uncertain)
+	}
+	usage, err := env.ctrl.Usage(ctx, "alice", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage.Reserved.Tasks != 0 || usage.PendingReconciliation != 0 {
+		t.Fatalf("quota leaked after Cancel(ExecUnknown): usage=%+v", usage)
+	}
+}

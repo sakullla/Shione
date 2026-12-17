@@ -88,17 +88,25 @@ func (c *Controller) Cancel(ctx context.Context, actor, id string) (model.TaskSt
 		if e != nil {
 			return model.TaskStatus{}, e
 		}
+		durable := prior.journal != ""
 		if prior.journal != "" {
 			m, e = bindJournal(executor, prior.journal)
 			if e != nil {
 				continue
 			}
+		} else {
+			caps, cErr := c.backendCapabilities(ctx, b, m)
+			durable = cErr != nil || caps.Durable
 		}
 		cancelled, e := m.Cancel(ctx, id, b.ID, run.Attempt)
 		if e == nil {
-			_, err = c.observe(ctx, id, b.ID, run.Attempt, cancelled)
+			_, err = c.observe(ctx, id, b.ID, run.Attempt, cancelled, durable)
 			if err != nil {
 				return model.TaskStatus{}, err
+			}
+		} else if !durable {
+			if serr := c.settleNonDurableAttempt(ctx, id, b.ID, run.Attempt, worker.ExecStatus{}, "executor_canceled", importer.Redact(e.Error())); serr != nil {
+				return model.TaskStatus{}, serr
 			}
 		}
 	}
@@ -762,19 +770,30 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 	if !pending {
 		st, e := exec.Status(ctx, id, bid, run.Attempt)
 		if e != nil {
+			if canManage && !isDurable && !isMetered && prior.journal == "" {
+				return c.settleNonDurableAttempt(ctx, id, bid, run.Attempt, worker.ExecStatus{}, "executor_error", importer.Redact(e.Error()))
+			}
 			return c.markUncertain(ctx, id, bid)
 		}
 		if st.State != worker.ExecUnknown {
 			if canManage {
-				return c.monitor(ctx, m, id, bid, run.Attempt, st)
+				return c.monitor(ctx, m, id, bid, run.Attempt, st, isDurable)
 			}
-			_, err := c.observe(ctx, id, bid, run.Attempt, st)
+			_, err := c.observe(ctx, id, bid, run.Attempt, st, isDurable)
 			return err
 		}
 		if prior.journal != "" {
 			// A matching journal reported no admission. Resend the exact original key and deadline.
 			// A lost first response or concurrent arrival is deduplicated by the journal itself.
 			return c.replayDispatch(ctx, m, rec, run, prior)
+		}
+		if canManage && !isDurable && !isMetered && !strict {
+			if rec.Task.State == model.TaskCanceling {
+				return c.settleNonDurableAttempt(ctx, id, bid, run.Attempt, st, "executor_canceled", "backend canceled")
+			}
+			if run.State == RunReconciling || (limit != nil && (limit.UploadBytes > 0 || limit.DownloadBytes > 0)) {
+				return c.settleNonDurableAttempt(ctx, id, bid, run.Attempt, st, "executor_interrupted", "backend execution was interrupted")
+			}
 		}
 		// Preserve legacy non-transfer recovery for old executors. An unknown
 		// metered or bandwidth attempt may have incurred usage and cannot be rerun.
@@ -833,9 +852,20 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 	if canManage {
 		first, e := m.Start(ctx, req)
 		if e != nil {
+			if !isDurable && !isMetered && (limit == nil || (limit.UploadBytes == 0 && limit.DownloadBytes == 0)) {
+				result := worker.ExecResult{
+					Failure: &model.Failure{
+						Code:    "executor_error",
+						Owner:   model.OwnerBackend,
+						Message: importer.Redact(e.Error()),
+					},
+				}
+				_, err = c.ApplyReceipt(ctx, receiptFromResult(result, id, bid, attempt))
+				return err
+			}
 			return c.markUncertain(ctx, id, bid)
 		}
-		return c.monitor(ctx, m, id, bid, attempt, first)
+		return c.monitor(ctx, m, id, bid, attempt, first, isDurable)
 	}
 	runCtx, cancel := context.WithTimeout(ctx, c.cfg.TaskTimeout)
 	defer cancel()
@@ -881,12 +911,37 @@ func (c *Controller) replayDispatch(ctx context.Context, m worker.ManagedExecuto
 	if err != nil {
 		return c.markUncertain(ctx, req.TaskID, req.BackendID)
 	}
-	return c.monitor(ctx, m, req.TaskID, req.BackendID, run.Attempt, st)
+	return c.monitor(ctx, m, req.TaskID, req.BackendID, run.Attempt, st, true)
 }
 
-func (c *Controller) monitor(ctx context.Context, m worker.ManagedExecutor, id, bid string, attempt int, st worker.ExecStatus) error {
+func (c *Controller) settleNonDurableAttempt(ctx context.Context, id, bid string, attempt int, st worker.ExecStatus, fallbackCode, fallbackMsg string) error {
+	var result worker.ExecResult
+	if st.Result != nil {
+		result = *st.Result
+	}
+	if result.Failure == nil {
+		result.Failure = st.Failure
+	}
+	if result.Failure == nil {
+		code, msg := fallbackCode, fallbackMsg
+		var taskState model.TaskState
+		if err := c.store.reader().QueryRowContext(ctx, "SELECT state FROM tasks WHERE id=?", id).Scan(&taskState); err == nil && taskState == model.TaskCanceling {
+			code, msg = "executor_canceled", "backend canceled"
+		}
+		if code == "" {
+			code, msg = "executor_interrupted", "backend execution was interrupted"
+		}
+		result.Failure = &model.Failure{Code: code, Owner: model.OwnerBackend, Message: msg}
+	}
+	receipt := receiptFromResult(result, id, bid, attempt)
+	receipt.Final = true
+	_, err := c.ApplyReceipt(ctx, receipt)
+	return err
+}
+
+func (c *Controller) monitor(ctx context.Context, m worker.ManagedExecutor, id, bid string, attempt int, st worker.ExecStatus, durable bool) error {
 	for {
-		stop, err := c.observe(ctx, id, bid, attempt, st)
+		stop, err := c.observe(ctx, id, bid, attempt, st, durable)
 		if err != nil || stop {
 			return err
 		}
@@ -908,13 +963,19 @@ func (c *Controller) monitor(ctx context.Context, m worker.ManagedExecutor, id, 
 			st, err = m.Status(ctx, id, bid, attempt)
 		}
 		if err != nil {
+			if !durable {
+				return c.settleNonDurableAttempt(ctx, id, bid, attempt, worker.ExecStatus{}, "executor_error", importer.Redact(err.Error()))
+			}
 			return c.markUncertain(ctx, id, bid)
 		}
 	}
 }
-func (c *Controller) observe(ctx context.Context, id, bid string, attempt int, st worker.ExecStatus) (bool, error) {
+func (c *Controller) observe(ctx context.Context, id, bid string, attempt int, st worker.ExecStatus, durable bool) (bool, error) {
 	terminal := st.State == worker.ExecCompleted || st.State == worker.ExecCanceled || st.State == worker.ExecFailed
 	interrupted := st.State == worker.ExecInterrupted || st.State == worker.ExecUnknown
+	if interrupted && !durable {
+		return true, c.settleNonDurableAttempt(ctx, id, bid, attempt, st, "executor_interrupted", "backend execution was interrupted")
+	}
 	if st.Result != nil || terminal {
 		var result worker.ExecResult
 		if st.Result != nil {
