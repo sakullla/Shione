@@ -604,3 +604,116 @@ func TestReverseClientSanitizesDialErrorURLSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestReverseConnectedStaysOnlineAndCapabilitiesDoesNotConsumePoolOneSession(t *testing.T) {
+	slave, err := NewSlaveClient(Slave{
+		ID:       "rev-pool1",
+		Reverse:  true,
+		Path:     "/rev-pool1",
+		Token:    fixtureToken,
+		PoolSize: 1,
+		Option:   Configs{ApiVersion: 3, PingAddress: "https://www.gstatic.com/generate_204"},
+	}, "bot-p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slave.Close()
+
+	var (
+		hookMu sync.Mutex
+		events []bool
+	)
+	slave.SetReverseStateHook(func(connected bool) {
+		hookMu.Lock()
+		events = append(events, connected)
+		hookMu.Unlock()
+	})
+
+	srv := httptest.NewServer(slave.ReverseHandler(context.Background()))
+	defer srv.Close()
+
+	rc, err := NewReverseClient(ReverseClientConfig{
+		ID:         "agent-p1",
+		URL:        "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/rev-pool1",
+		Token:      fixtureToken,
+		Version:    "4.8.2-pool1",
+		PoolSize:   1,
+		Executor:   &fakeExecutor{},
+		MinBackoff: 30 * time.Millisecond,
+		MaxBackoff: 100 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc.Start(context.Background())
+	defer rc.Close()
+
+	waitUntil(t, 3*time.Second, func() bool {
+		return slave.ControlConnected() && slave.ActiveSessions() == 1 && slave.ReverseConnected()
+	}, "control and pool-1 session connected")
+
+	// Capabilities() must return static ManagedExecutor flags + cached version
+	// WITHOUT consuming the sole reverse session or triggering any offline flip.
+	for range 3 {
+		caps, err := slave.Capabilities(context.Background())
+		if err != nil {
+			t.Fatalf("Capabilities: %v", err)
+		}
+		if !caps.Cancellation || caps.Metered || !caps.SubscriptionDNS || !caps.MultiThreadSpeed {
+			t.Fatalf("unexpected Capabilities: %+v", caps)
+		}
+		if caps.Version != "4.8.2-pool1" {
+			t.Fatalf("Capabilities.Version = %q, want 4.8.2-pool1", caps.Version)
+		}
+		if slave.ActiveSessions() != 1 {
+			t.Fatalf("Capabilities consumed reverse session: active=%d, want 1", slave.ActiveSessions())
+		}
+	}
+
+	// ProbeVersion consumes the sole session, yet ReverseConnected must remain
+	// true and NO offline hook may fire while the control channel stays connected.
+	ver, err := slave.ProbeVersion(context.Background())
+	if err != nil || ver != "4.8.2-pool1" {
+		t.Fatalf("ProbeVersion = (%q, %v), want 4.8.2-pool1", ver, err)
+	}
+	if !slave.ReverseConnected() || !slave.ControlConnected() {
+		t.Fatalf("reverse flipped offline after ProbeVersion: connected=%v control=%v", slave.ReverseConnected(), slave.ControlConnected())
+	}
+
+	// Immediately running a task after ProbeVersion must also succeed without
+	// flapping offline while the PoolSize=1 session replenishes.
+	req := worker.ExecRequest{
+		TaskID:    "pool1-task",
+		BackendID: "koipy-p1",
+		Attempt:   1,
+		Nodes:     []model.ProxyNode{{InstanceID: "n0", Config: map[string]any{"name": "n0", "type": "ss", "server": "127.0.0.1", "port": 1080}}},
+		Selection: selectionForIDs(engine.ItemTCPPing),
+	}
+	res, err := slave.Run(context.Background(), req)
+	if err != nil || res.Failure != nil || len(res.Measurements) != 1 || res.Measurements[0].Status != model.StatusSuccess {
+		t.Fatalf("Run after ProbeVersion failed: res=%+v err=%v", res, err)
+	}
+
+	hookMu.Lock()
+	midEvents := append([]bool(nil), events...)
+	hookMu.Unlock()
+	if len(midEvents) != 1 || !midEvents[0] {
+		t.Fatalf("expected exactly one [true] state transition while control stayed connected, got %v", midEvents)
+	}
+
+	// Closing ReverseClient disconnects both control and session, firing a single
+	// false transition.
+	if err := rc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		return !slave.ReverseConnected() && !slave.ControlConnected() && slave.ActiveSessions() == 0
+	}, "full disconnect after Close")
+
+	hookMu.Lock()
+	finalEvents := append([]bool(nil), events...)
+	hookMu.Unlock()
+	if len(finalEvents) != 2 || !finalEvents[0] || finalEvents[1] {
+		t.Fatalf("expected [true false] state transitions across lifecycle, got %v", finalEvents)
+	}
+}
