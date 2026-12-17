@@ -559,26 +559,31 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		}
 	case "items-cat-toggle":
 		if err = b.ensureOffered(ctx, s); err == nil {
+			s.clearPickPreset()
 			toggleCategoryItems(s, a.Value)
 			err = b.itemsCategoryOverviewCard(ctx, s)
 		}
 	case "items-cat-on":
 		if err = b.ensureOffered(ctx, s); err == nil {
+			s.clearPickPreset()
 			setCategoryItems(s, a.Value, true)
 			err = b.itemsCategoryDetailCard(ctx, s, a.Value, 0)
 		}
 	case "items-cat-off":
 		if err = b.ensureOffered(ctx, s); err == nil {
+			s.clearPickPreset()
 			setCategoryItems(s, a.Value, false)
 			err = b.itemsCategoryDetailCard(ctx, s, a.Value, 0)
 		}
 	case "items-all":
 		if err = b.ensureOffered(ctx, s); err == nil {
+			s.clearPickPreset()
 			s.Items, s.ItemsKnown, s.ItemsModified = nil, true, true
 			err = b.itemsCategoryOverviewCard(ctx, s)
 		}
 	case "items-none":
 		if err = b.ensureOffered(ctx, s); err == nil {
+			s.clearPickPreset()
 			s.Items, s.ItemsKnown, s.ItemsModified = []string{}, true, true
 			err = b.itemsCategoryOverviewCard(ctx, s)
 		}
@@ -617,6 +622,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	case "pick-item":
 		idxStr, rest, hasCat := strings.Cut(a.Value, "|")
 		index := atoi(idxStr)
+		s.clearPickPreset()
 		s.Items = toggled(effectiveItems(s), s.Offered[index].ID)
 		s.ItemsKnown = true
 		s.ItemsModified = true
@@ -821,12 +827,14 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		}
 	case "light":
 		if err = b.ensureOffered(ctx, s); err == nil {
+			s.clearPickPreset()
 			s.Items = lightItems(s)
 			s.ItemsKnown = true
 			err = b.previewAndReply(ctx, s)
 		}
 	case "light-run":
 		if err = b.ensureOffered(ctx, s); err == nil {
+			s.clearPickPreset()
 			s.Items = lightItems(s)
 			s.ItemsKnown = true
 			err = b.directLaunchWithSession(ctx, s)
@@ -835,6 +843,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		var cat control.CatalogView
 		cat, err = b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, s.Backends)
 		if err == nil {
+			s.clearPickPreset()
 			s.Offered = append([]model.TestItem(nil), cat.Items...)
 			filtered := intersectAvailable(effectiveItems(s), s.Offered)
 			if len(filtered) == 0 {
@@ -941,7 +950,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		if s.DraftID == "" {
 			err = b.noInputCard(ctx, s)
 		} else {
-			cat, cErr := b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, nil)
+			cat, cErr := b.scopedLightCatalog(ctx, s.Actor, s.GroupID, s.Backends)
 			if cErr != nil {
 				err = cErr
 			} else {

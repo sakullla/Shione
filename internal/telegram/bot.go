@@ -1895,6 +1895,9 @@ func localizeControlError(l lang, reqErr *control.RequestError) string {
 	case lower == "group report details are restricted":
 		out = tr(l, "🚫 本群策略限制查看详细报告")
 	case reqErr.Code == control.CodeItemDisabled:
+		if _, ok := reqErr.Details.(exclusivePresetUnavailable); ok && reqErr.Message != "" {
+			return esc(tr(l, reqErr.Message))
+		}
 		labels := localizeItemIDs(l, unavailableItemIDsFromError(reqErr), nil)
 		if len(labels) > 0 {
 			return trf(l, "⚠️ 当前所选后端不支持以下检测项：%s\n请切换后端或调整检测项目。", esc(listPreview(l, labels, 4)))

@@ -614,6 +614,22 @@ func (b *Bot) launchDirectGroupInput(ctx context.Context, m *Message, actor, quo
 	req, cat, buildNotes, err := b.buildDirectRequest(ctx, actor, quotaGroupID, staged.Input, staged.launch(), l)
 	if err != nil {
 		var reqErr *control.RequestError
+		if errors.As(err, &reqErr) && reqErr.Code == control.CodeItemDisabled && len(cat.Backends) > 0 {
+			populateStagedFromRequest(&staged, req, cat)
+			staged.StoredNotes = append(slices.Clone(staged.StoredNotes), buildNotes...)
+			hint := b.directBlockHint(l, err)
+			if hint == "" {
+				hint = localizeControlError(l, reqErr)
+			}
+			staged.BlockHint = hint
+			if staged.ValidCount == 0 {
+				if p, pErr := b.previewStagedGroupCounts(ctx, actor, quotaGroupID, staged, cat); pErr == nil && p.Valid > 0 {
+					staged.ValidCount = p.Valid
+					staged.FilteredCount = p.Filtered
+				}
+			}
+			return b.stageAndSendGroupSourceCard(ctx, m, actor, source, staged, l)
+		}
 		msgText := esc(err.Error())
 		if errors.As(err, &reqErr) {
 			msgText = localizeControlError(l, reqErr)
@@ -856,6 +872,9 @@ func (b *Bot) renderGroupSourceCard(ctx context.Context, actor string, tgID, cha
 			title = tr(l, "🖥 选择测速后端 · 多选对比")
 		}
 		text := hb(title) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>\n" + hint
+		if staged.BlockHint != "" {
+			text += "\n" + staged.BlockHint
+		}
 		if len(staged.StoredNotes) > 0 {
 			text += "\n" + strings.Join(staged.StoredNotes, "\n")
 		}
@@ -1085,6 +1104,9 @@ func (b *Bot) buildStagedSubmitRequest(ctx context.Context, actor, quotaGroupID 
 	if staged.PresetKind != "custom" && staged.PresetID != "" {
 		launchArgs.Preset = staged.PresetID
 	}
+	if staged.PresetKind == "quick" && len(staged.Backends) > 0 && len(launchArgs.Overrides.Backends) == 0 {
+		launchArgs.Overrides.Backends = slices.Clone(staged.Backends)
+	}
 	req, cat, notes, err := b.buildDirectRequest(ctx, actor, quotaGroupID, staged.Input, launchArgs, l)
 	if err != nil {
 		return req, cat, notes, err
@@ -1219,6 +1241,24 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 			if err != nil {
 				_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", ln.ID)
 				var reqErr *control.RequestError
+				if errors.As(err, &reqErr) && reqErr.Code == control.CodeItemDisabled {
+					populateStagedFromRequest(&staged, req, cat)
+					hint := b.directBlockHint(l, err)
+					if hint == "" {
+						hint = localizeControlError(l, reqErr)
+					}
+					staged.BlockHint = hint
+					if saveErr := b.saveGroupSource(ctx, a.Chat, sourceID, staged); saveErr != nil {
+						return saveErr
+					}
+					_, _, _, expires, _ := b.readGroupSource(ctx, a.Chat, sourceID)
+					b.answerAsync(ctx, q.ID)
+					text, keys, renderErr := b.renderGroupSourceCard(ctx, actor, a.TGID, a.Chat, a.Thread, sourceID, staged, expires, l)
+					if renderErr != nil {
+						return renderErr
+					}
+					return b.edit(ctx, a.Chat, q.Message.MessageID, text, keys)
+				}
 				msgText := esc(err.Error())
 				if errors.As(err, &reqErr) {
 					msgText = localizeControlError(l, reqErr)

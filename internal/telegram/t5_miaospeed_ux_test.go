@@ -615,3 +615,294 @@ func TestCheckSlaveForwardAndReverseMiaoSpeedVersionAndLatency(t *testing.T) {
 		}
 	}
 }
+
+func TestExclusivePresetPrecheckActionableCards(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Sole / pinned-default / ?s= MiaoSpeed v2 backend without upload:
+	//    private /uspeed, /topo, /re #uspeed, and group /uspeed@TestBot all render actionable cards.
+	t.Run("private sole, pinned-default, ?s=, and /re render actionable switch-backend and items buttons", func(t *testing.T) {
+		api := newFakeTelegram(t)
+		ctrl, err := control.New(control.Config{
+			Path:                 filepath.Join(t.TempDir(), "excl.db"),
+			Admins:               []string{"100"},
+			AutoDispatch:         false,
+			DisableGeoAutoUpdate: true,
+			SlaveSupports: map[string]func(string) bool{
+				"ms-v2": func(id string) bool {
+					// Simulates MiaoSpeed apiVersion < 3 (no upload) and no topology.
+					return id == engine.ItemTCPPing || id == engine.ItemDownload
+				},
+			},
+			ExecutorFor: func(control.Backend) (worker.Executor, error) { return &fakeExecutor{}, nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ctrl.Close() })
+		if _, err := ctrl.CreateUser(ctx, "100", control.UserInput{ID: "200", Name: "Alice"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ctrl.Grant(ctx, "100", "200"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+			ID: "ms-v2", Name: "MiaoV2", Kind: model.BackendMiaoSpeed, State: model.BackendOnline,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		client := NewClient(testToken, api.server.Client())
+		client.BaseURL = api.server.URL
+		bot, err := New(Config{Controller: ctrl, Client: client, DisableAutoReport: true, PollInterval: time.Hour, MemberCacheTTL: -1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { bot.Close() })
+
+		send := func(text string) sentMessage {
+			t.Helper()
+			if err := bot.HandleUpdate(ctx, Update{Message: &Message{
+				MessageID: 1, From: &User{ID: 200}, Chat: Chat{ID: 200, Type: "private"}, Text: text,
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			return api.cardAt(t, 200, 0)
+		}
+
+		// Sole backend: /uspeed returns card with "上传测速" + actionable buttons.
+		usCard := send("/uspeed " + nativeYAML)
+		if !strings.Contains(usCard.Text, "上传测速") {
+			t.Fatalf("sole /uspeed text = %q", usCard.Text)
+		}
+		findButton(t, usCard, lblSwitchBackend)
+		findButton(t, usCard, lblItems)
+
+		// Sole backend: /topo returns card with "拓扑" + actionable buttons.
+		topoCard := send("/topo " + nativeYAML)
+		if !strings.Contains(topoCard.Text, "拓扑") {
+			t.Fatalf("sole /topo text = %q", topoCard.Text)
+		}
+		findButton(t, topoCard, lblSwitchBackend)
+		findButton(t, topoCard, lblItems)
+
+		// English user: /uspeed renders localized EN card with buttons and zero Chinese.
+		if err := bot.HandleUpdate(ctx, Update{Message: &Message{
+			MessageID: 2, From: &User{ID: 200, LanguageCode: "en-US"}, Chat: Chat{ID: 200, Type: "private"}, Text: "/uspeed " + nativeYAML,
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		enCard := api.cardAt(t, 200, 0)
+		if hasHan(enCard.Text) || !strings.Contains(enCard.Text, "/uspeed") {
+			t.Fatalf("EN /uspeed card = %q", enCard.Text)
+		}
+		findButton(t, enCard, tr(langEN, lblSwitchBackend))
+		findButton(t, enCard, tr(langEN, lblItems))
+
+		// Run a valid task on ms-v2 so /re #uspeed has history, then add an upload-capable backend b-up.
+		if okCard := send("/test " + nativeYAML); !strings.Contains(okCard.Text, "排队中") {
+			t.Fatalf("seed /test card = %q", okCard.Text)
+		}
+		if _, err := ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+			ID: "b-up", Name: "上传机", Kind: model.BackendLocal, State: model.BackendOnline,
+			Targets: []engine.Target{
+				{Purpose: "latency", URL: "http://127.0.0.1:9"},
+				{Purpose: "upload", URL: "http://127.0.0.1:9/ul", SizeBytes: 1024},
+				{Purpose: "exit_echo", URL: "http://127.0.0.1:9/ip"},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// ?s=ms-v2 with b-up present: /uspeed?s=ms-v2 renders actionable card.
+		explicitCard := send("/uspeed?s=ms-v2 " + nativeYAML)
+		if !strings.Contains(explicitCard.Text, "上传测速") {
+			t.Fatalf("/uspeed?s=ms-v2 text = %q", explicitCard.Text)
+		}
+		findButton(t, explicitCard, lblSwitchBackend)
+		findButton(t, explicitCard, lblItems)
+
+		// Pinned default backend = ms-v2: /uspeed renders actionable card.
+		if _, err := ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+			DefaultBackends: []string{"ms-v2"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		pinnedCard := send("/uspeed " + nativeYAML)
+		if !strings.Contains(pinnedCard.Text, "上传测速") {
+			t.Fatalf("pinned /uspeed text = %q", pinnedCard.Text)
+		}
+		findButton(t, pinnedCard, lblSwitchBackend)
+		findButton(t, pinnedCard, lblItems)
+
+		// /re #uspeed on ms-v2 history task renders actionable card.
+		reCard := send("/re #uspeed")
+		if !strings.Contains(reCard.Text, "上传测速") {
+			t.Fatalf("/re #uspeed text = %q", reCard.Text)
+		}
+		findButton(t, reCard, lblSwitchBackend)
+		findButton(t, reCard, lblItems)
+
+		// Group /uspeed@TestBot on group whose default backend lacks upload falls back
+		// to the adjustable group source card with BlockHint + buttons (not nil markup).
+		if _, err := ctrl.AllocateGroup(ctx, "100", control.GroupAllocation{
+			ID: "-10001", Name: "测试群", Enabled: true,
+			Backends: []string{"ms-v2", "b-up"},
+			Limits:   control.GroupLimits{Tasks: -1, UploadBytes: -1, DownloadBytes: -1},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ctrl.ConfigureGroup(ctx, "100", "-10001", control.GroupPolicy{
+			Enabled:         true,
+			Backends:        []string{"ms-v2", "b-up"},
+			DefaultBackends: []string{"ms-v2"},
+			Limits:          control.GroupLimits{Tasks: -1, UploadBytes: -1, DownloadBytes: -1},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := bot.HandleUpdate(ctx, Update{Message: &Message{
+			MessageID: 80, From: &User{ID: 200}, Chat: Chat{ID: -10001, Type: "supergroup"},
+			Text: "/uspeed@TestBot " + nativeYAML,
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		gCard := api.cardAt(t, -10001, 0)
+		if !strings.Contains(gCard.Text, "上传测速") {
+			t.Fatalf("group /uspeed card text = %q", gCard.Text)
+		}
+		if len(gCard.Markup.Rows) == 0 {
+			t.Fatalf("group /uspeed card has no buttons (dead-end plain text)")
+		}
+		findButton(t, gCard, lblAdjust)
+		findButton(t, gCard, lblCancel)
+	})
+}
+
+func TestFixDropUnavailableAndLightRunClearExclusivePreset(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	// b1 has latency + download only (no upload, no topology); b2 has upload + topology.
+	if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b2", Name: "全能机", Kind: model.BackendLocal, State: model.BackendOnline,
+		Targets: []engine.Target{
+			{Purpose: "latency", URL: "http://127.0.0.1:9"},
+			{Purpose: "download", URL: "http://127.0.0.1:9/dl", SizeBytes: 1024},
+			{Purpose: "upload", URL: "http://127.0.0.1:9/ul", SizeBytes: 1024},
+			{Purpose: "exit_echo", URL: "http://127.0.0.1:9/ip"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ctrl.SaveTaskSettings(ctx, "100", control.TaskSettings{MaxBackends: 2}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. /uspeed -> pick b1 (fails with CodeItemDisabled) -> click fix-drop-unavailable -> succeeds!
+	e.send(200, "/uspeed "+nativeYAML)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🟢 本地")
+	uspeedErrCard := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(uspeedErrCard.Text, "上传速度") {
+		t.Fatalf("/uspeed on b1 card = %q", uspeedErrCard.Text)
+	}
+	e.click(t, 200, uspeedErrCard, lblDropUnavailable)
+	afterUspeedFix := e.api.cardAt(t, 200, 0).Text
+	if !strings.HasPrefix(afterUspeedFix, "<b>⏳ 排队中") {
+		t.Fatalf("fix-drop-unavailable after /uspeed looped instead of launching: %q", afterUspeedFix)
+	}
+	if len(e.tasks("200")) != 1 {
+		t.Fatalf("tasks after /uspeed fix-drop-unavailable = %d, want 1", len(e.tasks("200")))
+	}
+
+	// 2. /topo -> pick b1 (fails with CodeItemDisabled) -> click fix-drop-unavailable -> succeeds!
+	e.send(200, "/topo "+nativeYAML)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🟢 本地")
+	topoErrCard := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(topoErrCard.Text, "节点入口解析") && !strings.Contains(topoErrCard.Text, "出口 IP 与地区") {
+		t.Fatalf("/topo on b1 card = %q", topoErrCard.Text)
+	}
+	e.click(t, 200, topoErrCard, lblDropUnavailable)
+	afterTopoFix := e.api.cardAt(t, 200, 0).Text
+	if !strings.HasPrefix(afterTopoFix, "<b>⏳ 排队中") {
+		t.Fatalf("fix-drop-unavailable after /topo looped instead of launching: %q", afterTopoFix)
+	}
+	if len(e.tasks("200")) != 2 {
+		t.Fatalf("tasks after /topo fix-drop-unavailable = %d, want 2", len(e.tasks("200")))
+	}
+
+	// 3. light-run after /uspeed rejection clears PickPresetKind/PickPresetID and succeeds!
+	e.send(200, "/uspeed "+nativeYAML)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🟢 本地")
+	s, err := e.bot.loadSession(ctx, "200", 200, "personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := e.bot.keys(ctx, s, [][]choice{{{lblLightRun, "light-run", ""}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{CallbackQuery: &CallbackQuery{
+		ID:      "cb-light-run-after-uspeed",
+		From:    &User{ID: 200},
+		Message: &Message{MessageID: e.api.cardAt(t, 200, 0).ID, Chat: Chat{ID: 200, Type: "private"}},
+		Data:    keys[0][0].Data,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	afterLightRun := e.api.cardAt(t, 200, 0).Text
+	if !strings.HasPrefix(afterLightRun, "<b>⏳ 排队中") {
+		t.Fatalf("light-run after /uspeed looped instead of launching: %q", afterLightRun)
+	}
+	if len(e.tasks("200")) != 3 {
+		t.Fatalf("tasks after light-run = %d, want 3", len(e.tasks("200")))
+	}
+}
+
+func TestRetestPickQuickScopesToSelectedBackends(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	// b1 has latency + download only (NO upload); b2 has upload.
+	if _, err := e.ctrl.RegisterBackend(ctx, "100", control.BackendInput{
+		ID: "b2", Name: "上传机", Kind: model.BackendLocal, State: model.BackendOnline,
+		Targets: []engine.Target{
+			{Purpose: "latency", URL: "http://127.0.0.1:9"},
+			{Purpose: "upload", URL: "http://127.0.0.1:9/ul", SizeBytes: 1024},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Run a task on b1 and open a retest preview draft on b1.
+	if r := e.send(200, "/test?s=b1 "+nativeYAML); !strings.Contains(r, "排队中") {
+		t.Fatalf("seed task reply = %q", r)
+	}
+	task, _ := e.lastTask(t)
+	s, err := e.bot.loadSession(ctx, "200", 200, "personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.bot.retestPresetCard(ctx, s, task.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.bot.saveSession(ctx, s, false); err != nil {
+		t.Fatal(err)
+	}
+	card := e.api.cardAt(t, 200, 0)
+	// Invoke retest-pick-quick with "uspeed" while s.Backends=["b1"].
+	keys, err := e.bot.keys(ctx, s, [][]choice{{{"uspeed", "retest-pick-quick", "uspeed"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{CallbackQuery: &CallbackQuery{
+		ID:      "cb-retest-uspeed-b1",
+		From:    &User{ID: 200},
+		Message: &Message{MessageID: card.ID, Chat: Chat{ID: 200, Type: "private"}},
+		Data:    keys[0][0].Data,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	got := e.api.cardAt(t, 200, 0).Text
+	if !strings.Contains(got, "所选方案当前不可用") {
+		t.Fatalf("retest-pick-quick on upload-less b1 should reject uspeed, got %q", got)
+	}
+	if len(e.tasks("200")) != 1 {
+		t.Fatalf("retest-pick-quick created unexpected task: %d", len(e.tasks("200")))
+	}
+}

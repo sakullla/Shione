@@ -525,10 +525,10 @@ func (b *Bot) applyRetestOverridesToDraft(ctx context.Context, actor, groupID st
 		}
 	}
 	if resolvedQuickID == "uspeed" && len(req.Items) == 0 {
-		return control.Preview{}, nil, errors.New(tr(l, "⚠️ 当前所选后端未启用上传测速目标，无法执行上传测速（/uspeed）"))
+		return control.Preview{}, nil, exclusivePresetUnavailableError("uspeed")
 	}
 	if resolvedQuickID == "topology" && len(req.Items) == 0 {
-		return control.Preview{}, nil, errors.New(tr(l, "⚠️ 当前所选后端未启用拓扑检测目标，无法执行拓扑分析（/topo）"))
+		return control.Preview{}, nil, exclusivePresetUnavailableError("topology")
 	}
 	updated, err := b.ctrl.Preview(ctx, actor, control.PreviewRequest{
 		DraftID:       base.DraftID,

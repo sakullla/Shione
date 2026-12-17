@@ -331,6 +331,34 @@ func requiredItemsForPreset(presetID string, items []string) []string {
 	}
 }
 
+type exclusivePresetUnavailable struct {
+	PresetID string
+	Items    []string
+}
+
+func exclusivePresetUnavailableError(presetID string) *control.RequestError {
+	switch presetID {
+	case "uspeed":
+		return &control.RequestError{
+			Code:    control.CodeItemDisabled,
+			Message: "⚠️ 当前所选后端未启用上传测速目标，无法执行上传测速（/uspeed）",
+			Details: exclusivePresetUnavailable{PresetID: "uspeed", Items: []string{engine.ItemUpload}},
+		}
+	case "topology":
+		return &control.RequestError{
+			Code:    control.CodeItemDisabled,
+			Message: "⚠️ 当前所选后端未启用拓扑检测目标，无法执行拓扑分析（/topo）",
+			Details: exclusivePresetUnavailable{PresetID: "topology", Items: []string{engine.ItemExitIP}},
+		}
+	default:
+		return nil
+	}
+}
+
+func (s *session) clearPickPreset() {
+	s.PickPresetKind, s.PickPresetID, s.PickPresetName = "", "", ""
+}
+
 // buildDirectRequest builds a direct launch from the preset or rule named by
 // launch.Preset (else the default rule or remembered preferences), then
 // applies the /test overrides and keeps the backends within the visible ones
@@ -356,13 +384,13 @@ func (b *Bot) buildDirectRequest(ctx context.Context, actor, groupID string, inp
 			}
 			if resolved.Quick.ID == "uspeed" {
 				if len(req.Items) == 0 {
-					return req, cat, nil, errors.New(tr(l, "⚠️ 当前所选后端未启用上传测速目标，无法执行上传测速（/uspeed）"))
+					return req, cat, nil, exclusivePresetUnavailableError("uspeed")
 				}
 				req.RequiredItems = requiredItemsForPreset("uspeed", req.Items)
 			}
 			if resolved.Quick.ID == "topology" {
 				if len(req.Items) == 0 {
-					return req, cat, nil, errors.New(tr(l, "⚠️ 当前所选后端未启用拓扑检测目标，无法执行拓扑分析（/topo）"))
+					return req, cat, nil, exclusivePresetUnavailableError("topology")
 				}
 				req.RequiredItems = requiredItemsForPreset("topology", req.Items)
 			}
@@ -508,6 +536,9 @@ func (b *Bot) directBlockHint(l lang, err error) string {
 	case reqErr.Code == control.CodeBackendOffline:
 		return tr(l, "🔴 所选后端离线，请切换在线后端")
 	case reqErr.Code == control.CodeItemDisabled:
+		if _, ok := reqErr.Details.(exclusivePresetUnavailable); ok && reqErr.Message != "" {
+			return esc(tr(l, reqErr.Message))
+		}
 		if labels := localizeItemIDs(l, unavailableItemIDsFromError(reqErr), nil); len(labels) > 0 {
 			return trf(l, "⚠️ 以下检测项在当前后端不可用：%s", esc(listPreview(l, labels, 4)))
 		}
@@ -685,6 +716,16 @@ func (b *Bot) directLaunch(ctx context.Context, sess *session, input control.Inp
 	if err != nil {
 		var reqErr *control.RequestError
 		if errors.As(err, &reqErr) {
+			if reqErr.Code == control.CodeItemDisabled {
+				if len(cat.Items) > 0 {
+					sess.Offered = append([]model.TestItem(nil), cat.Items...)
+				}
+				if len(req.Backends) > 0 {
+					sess.Backends = append([]string(nil), req.Backends...)
+				} else if len(cat.DefaultBackends) > 0 {
+					sess.Backends = append([]string(nil), cat.DefaultBackends...)
+				}
+			}
 			return b.sessionErrorCard(ctx, sess, err)
 		}
 		return b.reply(ctx, sess.ChatID, esc(err.Error()))
